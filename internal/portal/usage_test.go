@@ -218,18 +218,22 @@ func adminRowIDs(body string) []string {
 	return ids
 }
 
-// adminRow is the row of ns/name in the Admin table, its text.
+// adminRow is the row of ns/name in the Admin table with its detail panel,
+// their text.
 func adminRow(t *testing.T, body, anchor string) string {
 	t.Helper()
-	row := regexp.MustCompile(`(?s)<tr id="` + regexp.QuoteMeta(anchor) + `">.*?</tr>`).FindString(body)
+	a := regexp.QuoteMeta(anchor)
+	row := regexp.MustCompile(`(?s)<tr id="` + a + `">.*?</tr>\s*<tr class="detail" id="detail-` + a + `">.*?</tr>`).FindString(body)
 	if row == "" {
 		t.Fatalf("no row %s", anchor)
 	}
 	return textOf(row)
 }
 
-// TestAdminUsageColumns (design §4): the Admin table shows Peak / reserved,
-// GPU use, Last activity, State and Suggested size, from the status only.
+// TestAdminUsageColumns (design §4, decision 33): the Admin table's Usage
+// cell shows the state and the peak over the reserved size; the row's panel
+// the GPU use, the last activity and the suggested size, from the status
+// only.
 func TestAdminUsageColumns(t *testing.T) {
 	t.Parallel()
 	s := newAdminServer(t)
@@ -239,12 +243,18 @@ func TestAdminUsageColumns(t *testing.T) {
 		t.Fatalf("GET /admin: %d", rec.Code)
 	}
 	body := rec.Body.String()
-	for _, col := range []string{"Peak / reserved", "GPU use (avg / peak)", "Last activity", "State", "Suggested size"} {
-		if !strings.Contains(body, ">"+col+"</a>") {
-			t.Errorf("no sortable column %q", col)
+	now := s.clk.Now()
+	short := func(t time.Time) string { return t.UTC().Format("2 Jan 15:04 UTC") }
+	for name, want := range map[string]string{
+		"active": "Active 9.6 GB / 80 GB", "idle": "Idle since " + short(now.Add(-6*time.Hour)) + " 9.6 GB / 20 GB",
+		"scheduled": "Release at " + short(scheduled) + " 9.6 GB / 20 GB", "unknown": "Unknown since " + short(now.Add(-95*time.Minute)) + " 9.6 GB / 20 GB",
+		"fresh": "Active", "unmeasured": "Not measured",
+	} {
+		c := regexp.MustCompile(`(?s)<td class="usage-cell">.*?</td>`).FindString(adminMainRow(t, body, "team-b/"+name))
+		if got := textOf(c); got != want {
+			t.Errorf("%s: usage cell %q, want %q", name, got, want)
 		}
 	}
-	now := s.clk.Now()
 	tests := []struct {
 		name string
 		want []string
@@ -253,8 +263,8 @@ func TestAdminUsageColumns(t *testing.T) {
 		{name: "fresh", want: []string{"never", "Active", "No hint before any activity"}},
 		{name: "held", want: []string{"12 GB / 20 GB", "0 % / 0 %", "never", "No hint before any activity"}},
 		{name: "idle", want: []string{"Idle for 6 h", "6 h ago", "A 20 GB slice"}},
-		{name: "scheduled", want: []string{"Release at " + scheduled.Format(timeFormat), "Idle for 25 h, in 23 h"}},
-		{name: "unknown", want: []string{"Unknown since " + now.Add(-95*time.Minute).UTC().Format(timeFormat)}},
+		{name: "scheduled", want: []string{"Release at " + short(scheduled), "Idle for 25 h, in 23 h"}},
+		{name: "unknown", want: []string{"Unknown since " + short(now.Add(-95*time.Minute))}},
 		{name: "pending", want: []string{"Release at "}},
 		{name: "lifetime", want: []string{"Idle for 8 h", "Never released"}},
 		{name: "whole", want: []string{"133 GB / 2 whole cards", "Whole cards: not resized"}},
@@ -309,11 +319,21 @@ func TestAdminUsageSort(t *testing.T) {
 	}
 	t.Run("links keep the filters and reverse", func(t *testing.T) {
 		t.Parallel()
+		// The Usage header sorts by peak (decision 33); the other sorts stay
+		// reachable by their URL.
 		body := s.do("GET", "/admin?namespace=team-b&sort=state", "root").Body.String()
-		for _, w := range []string{`href="/admin?namespace=team-b&amp;sort=peak"`, `href="/admin?namespace=team-b&amp;sort=-state"`, `aria-sort="ascending"`} {
+		if !strings.Contains(body, `href="/admin?namespace=team-b&amp;sort=peak"`) || strings.Contains(body, "aria-sort") {
+			t.Error("the Usage header loses the filters or marks a sort it does not show")
+		}
+		body = s.do("GET", "/admin?namespace=team-b&sort=peak", "root").Body.String()
+		for _, w := range []string{`href="/admin?namespace=team-b&amp;sort=-peak"`, `aria-sort="ascending"`} {
 			if !strings.Contains(body, w) {
 				t.Errorf("lacks %s", w)
 			}
+		}
+		body = s.do("GET", "/admin?namespace=team-b&sort=-peak", "root").Body.String()
+		if !strings.Contains(body, `href="/admin?namespace=team-b&amp;sort=peak"`) || !strings.Contains(body, `aria-sort="descending"`) {
+			t.Error("the reversed sort does not say so or does not reverse again")
 		}
 	})
 	t.Run("unknown sort", func(t *testing.T) {
@@ -344,14 +364,14 @@ func TestAdminUsageSortBeforeCap(t *testing.T) {
 	if ids := adminRowIDs(byName); len(ids) != adminTableCap || slices.Contains(ids, "team-b/zz-active") {
 		t.Errorf("by name: %d rows, zz-active shown %v", len(ids), slices.Contains(ids, "team-b/zz-active"))
 	}
-	if !strings.Contains(byName, fmt.Sprintf("The table shows the first %d assignments, by namespace and name", adminTableCap)) {
+	if !strings.Contains(byName, fmt.Sprintf("The table shows the first %d reservations, by namespace and name", adminTableCap)) {
 		t.Error("the cap warning does not name the order by name")
 	}
 	sorted := s.do("GET", "/admin?sort=state", "root").Body.String()
 	if ids := adminRowIDs(sorted); len(ids) != adminTableCap || ids[0] != "team-b/zz-active" {
 		t.Errorf("by state: %d rows, first %v", len(ids), ids[:min(len(ids), 1)])
 	}
-	for _, w := range []string{fmt.Sprintf("The table shows the first %d assignments, in the order of the sorted column", adminTableCap),
+	for _, w := range []string{fmt.Sprintf("The table shows the first %d reservations, in the order of the sorted column", adminTableCap),
 		`<input type="hidden" name="sort" value="state">`} {
 		if !strings.Contains(sorted, w) {
 			t.Errorf("sorted page lacks %s", w)

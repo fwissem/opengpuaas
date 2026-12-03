@@ -22,6 +22,7 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
 	"github.com/fwissem/opengpuaas/internal/controller"
+	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
@@ -205,7 +206,9 @@ func (s *Server) adminPage(w http.ResponseWriter, r *http.Request, id auth.Ident
 
 // eventView is one event of the history.
 type eventView struct {
-	Type, Reason, Message, Namespace, Name, When string
+	Type, Reason, Message, Namespace, Name string
+	// When is the event's last time, in UTC.
+	When time.Time
 	// Object names the object of the event: namespace/name for an
 	// assignment, "GPUPool name" or "GPUTeam name" for the other kinds.
 	Object string
@@ -218,7 +221,6 @@ type eventView struct {
 	Source     string
 	Unverified bool
 	Count      int32
-	when       time.Time
 }
 
 // adminAssignmentsPage is the data of the Admin view's assignments page.
@@ -229,9 +231,9 @@ type adminAssignmentsPage struct {
 	// Namespaces are the namespaces that hold assignments, for the filter.
 	Namespaces []string
 	// Assignments are the rows shown: the first TableCap of those that
-	// match the filters, by namespace and name, or by the usage column of
+	// match the filters, by namespace and name, or by the usage sort of
 	// Sort ("" for none, a leading "-" when reversed).
-	Assignments []AssignmentView
+	Assignments []reservationRow
 	Sort        string
 	// Total is the number of assignments before the filters, Matching the
 	// number that match them; Capped tells that rows were left out.
@@ -258,7 +260,7 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 	id, _ := auth.FromContext(r.Context())
 	ctx := r.Context()
 	q := r.URL.Query()
-	page := &adminAssignmentsPage{Phases: adminPhases, Assignments: []AssignmentView{}, Events: []eventView{},
+	page := &adminAssignmentsPage{Phases: adminPhases, Assignments: []reservationRow{}, Events: []eventView{},
 		TableCap: adminTableCap, EventsRead: eventPageSize, HistorySeconds: int(historyCacheTTL.Seconds())}
 	if ns := q.Get(queryNamespace); ns != "" {
 		if len(validation.IsDNS1123Label(ns)) > 0 {
@@ -334,7 +336,15 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 		if v.AccessWithdrawn != "" {
 			v.AccessReason = meta.FindStatusCondition(a.Status.Conditions, v1alpha1.ConditionTeamAccess).Reason
 		}
-		page.Assignments = append(page.Assignments, v)
+		// The panel shows the end date once, as a <time>: the sentences
+		// shared with My namespaces say "its end date" here.
+		v.Notice, v.ChipNote = withoutDate(v.Notice, v.ExpiresText), withoutDate(v.ChipNote, v.ExpiresText)
+		for i := range v.Holds {
+			v.Holds[i] = withoutDate(v.Holds[i], v.ExpiresText)
+		}
+		row := reservationRow{AssignmentView: v, PoolSlice: poolSlice(a, v.PoolTitle), Decide: waitingDecision(a)}
+		row.Problem, row.ProblemText = adminProblem(a, &v)
+		page.Assignments = append(page.Assignments, row)
 	}
 	events, capped, err := s.historyEvents(ctx)
 	if err != nil {
@@ -491,7 +501,7 @@ func (s *Server) historyEvents(ctx context.Context) ([]eventView, bool, error) {
 		out = append(out, r.views...)
 		capped = capped || r.capped
 	}
-	slices.SortStableFunc(out, func(a, b eventView) int { return b.when.Compare(a.when) })
+	slices.SortStableFunc(out, func(a, b eventView) int { return b.When.Compare(a.When) })
 	if len(out) > historySize {
 		out = slices.Clip(out[:historySize])
 	}
@@ -591,7 +601,91 @@ func eventViewOf(e *corev1.Event, kind string) (eventView, bool) {
 	return eventView{
 		Type: e.Type, Reason: e.Reason, Message: truncateMessage(e.Message),
 		Namespace: e.InvolvedObject.Namespace, Name: e.InvolvedObject.Name, Object: label,
-		When: when.UTC().Format("2006-01-02 15:04:05 UTC"), Count: max(e.Count, 1), when: when,
+		When: when.UTC(), Count: max(e.Count, 1),
 		Source: source, Unverified: source != eventComponent && source != controller.ControllerName,
 	}, true
+}
+
+// reservationRow is one row of the Admin reservations table (decision 33):
+// the reservation and what its seven columns and its detail panel add.
+type reservationRow struct {
+	AssignmentView
+	// PoolSlice is the pool and the size in readable words, once: "A100
+	// 80 GB, 20 GB slice", "A100 80 GB, 2 cards".
+	PoolSlice string
+	// Problem is the warning chip of the worst problem, ProblemText its
+	// explanation in the panel; "" when none.
+	Problem, ProblemText string
+	// Decide links a Lifetime request waiting for a decision to its row on
+	// the Approvals page.
+	Decide bool
+}
+
+// poolSlice writes the pool and the size of ga in readable words.
+func poolSlice(ga *v1alpha1.GPUReservation, title string) string {
+	if n, whole := ga.Spec.WholeCards(); whole {
+		if n == 1 {
+			return title + ", 1 card"
+		}
+		return title + ", " + strconv.Itoa(int(n)) + " cards"
+	}
+	if ga.Spec.Memory != nil {
+		return title + ", " + pools.MemoryLabel(*ga.Spec.Memory) + " slice"
+	}
+	return title
+}
+
+// adminProblem is the warning chip of the worst problem of ga, in this order
+// (decision 33): no team label (or another loss of team access), no level,
+// mode mismatch, team over quota, release scheduled, idle; why explains it
+// for the panel. "" when there is none.
+func adminProblem(ga *v1alpha1.GPUReservation, v *AssignmentView) (word, why string) {
+	conds := ga.Status.Conditions
+	failing := func(typ string, reasons ...string) *metav1.Condition {
+		c := meta.FindStatusCondition(conds, typ)
+		if c == nil || c.Status != metav1.ConditionFalse || (len(reasons) > 0 && !slices.Contains(reasons, c.Reason)) {
+			return nil
+		}
+		return c
+	}
+	words := func(c *metav1.Condition, fallback string) string {
+		return cmp.Or(strings.TrimSuffix(truncateMessage(c.Message), "."), fallback) + "."
+	}
+	if v.AccessWithdrawn != "" {
+		word = "No team access"
+		if v.AccessReason == v1alpha1.ReasonNoTeamLabel {
+			word = "No team label"
+		}
+		return word, "GPU access withdrawn: " + v.AccessWithdrawn + ". It runs until its end date and cannot be renewed."
+	}
+	if c := cmp.Or(failing(v1alpha1.ConditionReserved, v1alpha1.ReasonNoLevel), failing(v1alpha1.ConditionPoolAccess, v1alpha1.ReasonNoLevel)); c != nil {
+		return "No level", words(c, "The namespace has no GPU service level")
+	}
+	if c := failing(v1alpha1.ConditionReserved, v1alpha1.ReasonMIGModeMismatch, v1alpha1.ReasonPoolModeMismatch); c != nil {
+		return "Mode mismatch", words(c, "The pool's mode and the request disagree")
+	}
+	if c := failing(v1alpha1.ConditionWithinQuota); c != nil {
+		why = "The team is over its quota in the pool: it cannot be renewed."
+		if c.Reason == v1alpha1.ReasonOverNamespaceCap {
+			why = "The namespace is over its cap in the pool: it cannot be renewed."
+		}
+		return "Over quota", why
+	}
+	switch u := v.Usage; {
+	case u == nil:
+	case u.ReleaseIn != "":
+		return "Release scheduled", "No GPU activity: it is released at the date under Usage state unless its GPU is used."
+	case u.State == usageIdle:
+		return "Idle", u.Label + "."
+	}
+	return "", ""
+}
+
+// withoutDate puts "its end date" in place of the expiry date in a sentence
+// shared with My namespaces: the panel shows the date once, as a <time>.
+func withoutDate(s, date string) string {
+	if date == "" {
+		return s
+	}
+	return strings.ReplaceAll(s, date, "its end date")
 }

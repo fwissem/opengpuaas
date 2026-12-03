@@ -1295,7 +1295,7 @@ func TestReleaseConfirmation(t *testing.T) {
 		t.Fatalf("confirmation: %d %s", rec.Code, body)
 	}
 	// It says when the pods are stopped: the release sets the date.
-	if want := "the later of the assignment's expiry plus the controller's grace"; !strings.Contains(body, want) || strings.Contains(body, "does not stop them") {
+	if want := "the later of the reservation's end date plus the grace period (three days unless the administrator set another)"; !strings.Contains(body, want) || strings.Contains(body, "does not stop them") {
 		t.Errorf("confirmation lacks %q: %s", want, body)
 	}
 	// An expired assignment's stored date is the stop date.
@@ -1306,7 +1306,7 @@ func TestReleaseConfirmation(t *testing.T) {
 	s.kube.put(expired)
 	expired = s.kube.get("team-b", "expired")
 	rec = s.do("GET", "/namespaces/team-b/assignments/expired/release?uid="+string(expired.UID), "alice")
-	if want := "then stops them, each within its own termination grace period: on " + deleteAfter.UTC().Format("2006-01-02 15:04 UTC") + ", the assignment's deletion date"; rec.Code != 200 || !strings.Contains(rec.Body.String(), want) {
+	if want := "stopped then, each with its own time to shut down: on " + deleteAfter.UTC().Format("2006-01-02 15:04 UTC") + ", the reservation's deletion date"; rec.Code != 200 || !strings.Contains(rec.Body.String(), want) {
 		t.Errorf("confirmation of an expired assignment: %d, lacks %q", rec.Code, want)
 	}
 	if rec := s.do("GET", "/namespaces/team-b/assignments/busy/release?uid=00000000-0000-4000-8000-999999999999", "alice"); rec.Code != http.StatusConflict {

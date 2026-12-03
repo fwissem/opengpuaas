@@ -3,11 +3,17 @@ package portal
 import (
 	"encoding/json"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"html/template"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -15,6 +21,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 
@@ -216,17 +223,18 @@ func TestAdminAssignmentsPage(t *testing.T) {
 	}
 	body := rec.Body.String()
 	for _, want := range []string{
-		`<th scope="row">team-a/first</th>`, `<th scope="row">team-b/second</th>`, `<th scope="row">other/opted-out</th>`,
+		`>team-a/first</a></th>`, `>team-b/second</a></th>`, `>other/opted-out</a></th>`,
 		`&lt;b&gt;bob&lt;/b&gt;`, "card-0-part-1", "GPU-0", "Reserved: claim is reserved &lt;b&gt;x&lt;/b&gt;",
 		`action="/admin/assignments/team-a/first/renew"`, `href="/admin/assignments/team-a/first/delete?uid=`,
 		`action="/admin/assignments/team-b/second/delete"`, `name="csrf_token" value="`,
 		"Reason59", "message &lt;i&gt;59&lt;/i&gt;", "Showing 4 of 4", `href="/admin" aria-current="page" class="pf-v6-c-nav__link pf-m-current"`,
 		`<li class="pf-v6-c-tabs__item pf-m-current"><a class="pf-v6-c-tabs__link" href="/admin" aria-current="page"><span class="pf-v6-c-tabs__item-text">Reservations</span>`,
-		`<th scope="col">Deleted on / pods stopped on</th>`, "<td>" + deleteAfter.UTC().Format("2006-01-02 15:04 UTC") + "</td>",
-		"<td>pods stopped on " + stopAt.UTC().Format("2006-01-02 15:04 UTC") + "</td>",
+		// In the row's detail panel (decision 33), each time a <time>.
+		`<dt>Deleted on / pods stopped on</dt><dd><time datetime="` + deleteAfter.UTC().Format(time.RFC3339) + `"`,
+		`<dd>pods stopped on <time datetime="` + stopAt.UTC().Format(time.RFC3339) + `"`,
 		// The team access of an assignment that lost it, with its end, and the
 		// cluster administrator's command.
-		`<th scope="col">Team access</th>`, "no team label, until " + gone.Status.ExpiresAt.UTC().Format("2006-01-02 15:04 UTC"),
+		`<dt>Team access</dt>`, `no team label, until <time datetime="` + gone.Status.ExpiresAt.UTC().Format(time.RFC3339) + `"`,
 		"<code>oc label namespace other " + teams.DefaultTeamKey + "=old-team</code>",
 	} {
 		if !strings.Contains(body, want) {
@@ -258,15 +266,15 @@ func TestAdminAssignmentsPage(t *testing.T) {
 
 	// Filters.
 	body = s.do("GET", "/admin?namespace=team-b", "root").Body.String()
-	if !strings.Contains(body, "team-b/second") || strings.Contains(body, "team-a/first</th>") || !strings.Contains(body, `<option value="team-b" selected>`) {
+	if !strings.Contains(body, "team-b/second") || strings.Contains(body, "team-a/first</a></th>") || !strings.Contains(body, `<option value="team-b" selected>`) {
 		t.Errorf("namespace filter:\n%s", body)
 	}
 	body = s.do("GET", "/admin?phase=Pending", "root").Body.String()
-	if !strings.Contains(body, "team-b/second") || strings.Contains(body, "team-a/first</th>") || !strings.Contains(body, `<option value="Pending" selected>`) {
+	if !strings.Contains(body, "team-b/second") || strings.Contains(body, "team-a/first</a></th>") || !strings.Contains(body, `<option value="Pending" selected>`) {
 		t.Errorf("phase filter:\n%s", body)
 	}
 	body = s.do("GET", "/admin?phase=Pending&namespace=team-a", "root").Body.String()
-	if !strings.Contains(body, "No assignment matches the filters.") {
+	if !strings.Contains(body, "No reservation matches the filters.") {
 		t.Errorf("combined filters:\n%s", body)
 	}
 	body = s.do("GET", "/admin?namespace=%3Cscript%3E&phase=Nope", "root").Body.String()
@@ -779,5 +787,397 @@ func TestAdminPoolsBrokenClass(t *testing.T) {
 	// The broken class selects nothing; the others are evaluated as before.
 	if !strings.Contains(body, "name: sim-c-40gb.gpu-a.example.com") || !strings.Contains(body, "<code>other-d</code>") || strings.Contains(body, "<h2>SIM-A-80GB") {
 		t.Errorf("a broken class changed the listing:\n%s", body)
+	}
+}
+
+// tableHeaderCounts is the number of column headers of each table of page,
+// in order: decision 33 allows at most eight on every table of the portal.
+func tableHeaderCounts(page string) []int {
+	var counts []int
+	for _, table := range regexp.MustCompile(`(?s)<table.*?</table>`).FindAllString(page, -1) {
+		counts = append(counts, strings.Count(table, `<th scope="col"`))
+	}
+	return counts
+}
+
+// adminTable is the Admin reservations table of page.
+func adminTable(t *testing.T, page string) string {
+	t.Helper()
+	table := regexp.MustCompile(`(?s)<table class="table table-compact admin-table">.*?</table>`).FindString(page)
+	if table == "" {
+		t.Fatal("no reservations table")
+	}
+	return table
+}
+
+// adminPanel is the detail panel of the row ns/name, its markup.
+func adminPanel(t *testing.T, page, anchor string) string {
+	t.Helper()
+	panel := regexp.MustCompile(`(?s)<tr class="detail" id="detail-` + regexp.QuoteMeta(anchor) + `">.*?</tr>`).FindString(page)
+	if panel == "" {
+		t.Fatalf("no detail panel for %s", anchor)
+	}
+	return panel
+}
+
+// adminMainRow is the row of ns/name without its panel, its markup.
+func adminMainRow(t *testing.T, page, anchor string) string {
+	t.Helper()
+	row := regexp.MustCompile(`(?s)<tr id="` + regexp.QuoteMeta(anchor) + `">.*?</tr>`).FindString(page)
+	if row == "" {
+		t.Fatalf("no row %s", anchor)
+	}
+	return row
+}
+
+// TestAdminReservationsColumns (decision 33): seven headers in this order,
+// at most eight on each table of the page, the sort control on the sortable
+// header only; the pool and the slice in readable words, once.
+func TestAdminReservationsColumns(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	usageFixture(s)
+	body := s.do("GET", "/admin", "root").Body.String()
+	table := adminTable(t, body)
+	var got []string
+	for _, m := range regexp.MustCompile(`(?s)<th scope="col"[^>]*>(.*?)</th>`).FindAllStringSubmatch(table, -1) {
+		got = append(got, textOf(m[1]))
+	}
+	want := []string{"Namespace / name", "Requester", "Pool and slice", "Status", "Usage", "Ends", "Actions"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("headers\n got %q\nwant %q", got, want)
+	}
+	for i, n := range tableHeaderCounts(body) {
+		if n > 8 {
+			t.Errorf("table %d has %d column headers, more than eight", i, n)
+		}
+	}
+	sortable := regexp.MustCompile(`(?s)<th scope="col" class="pf-v6-c-table__sort[^"]*"[^>]*>.*?</th>`).FindAllString(table, -1)
+	if len(sortable) != 1 || textOf(sortable[0]) != "Usage" || !strings.Contains(sortable[0], `href="/admin?sort=peak"`) ||
+		strings.Count(table, `class="pf-v6-c-table__sort-indicator"`) != 1 || strings.Contains(table, "aria-sort") {
+		t.Errorf("the sort control is not on Usage alone, unsorted: %q", sortable)
+	}
+	sorted := adminTable(t, s.do("GET", "/admin?namespace=team-b&sort=peak", "root").Body.String())
+	containsAll(t, "the table sorted by peak", sorted,
+		`<th scope="col" class="pf-v6-c-table__sort pf-m-selected" aria-sort="ascending">`, `href="/admin?namespace=team-b&amp;sort=-peak"`)
+	containsAll(t, "the row", adminMainRow(t, body, "team-b/active"), "team-b/active", "alice", "SIM-A-80GB 80 GB, 80 GB slice")
+	if whole := textOf(adminMainRow(t, body, "team-b/whole")); !strings.Contains(whole, "SIM-A-80GB 80 GB, 2 cards") {
+		t.Errorf("a whole-card row: %s", whole)
+	}
+}
+
+// TestAdminDetailPanel (decision 33): every figure that left the row is in
+// the row's panel, which the name opens.
+func TestAdminDetailPanel(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	now := s.clk.Now()
+	usageFixture(s)
+	gone := reservedAssignment("other", "opted-out", now.Add(-time.Hour), now.Add(-time.Minute))
+	gone.Status.Phase = v1alpha1.PhaseExpired
+	gone.Status.Team = "old-team"
+	gone.Status.Conditions = append(gone.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionTeamAccess, Status: "False",
+		Reason: v1alpha1.ReasonNoTeamLabel, Message: "namespace other has no team"})
+	deleteAfter := metav1.NewTime(now.Add(time.Hour))
+	gone.Status.DeleteAfter = &deleteAfter
+	gone.Status.ResourcePool = "node-a"
+	s.kube.put(gone)
+	body := s.do("GET", "/admin", "root").Body.String()
+	stamp := func(t time.Time) string { return `<time datetime="` + t.UTC().Format(time.RFC3339) + `"` }
+
+	row, panel := adminMainRow(t, body, "team-b/active"), adminPanel(t, body, "team-b/active")
+	// The fragment is percent-encoded; browsers decode it to find the panel.
+	// portal.js adds aria-expanded and aria-controls; without it the link is the state.
+	if !strings.Contains(row, `<a class="toggle" href="#detail-team-b%2factive">team-b/active</a>`) {
+		t.Errorf("the name does not open the panel: %s", row)
+	}
+	containsAll(t, "the panel", panel,
+		"<dt>Device and card</dt>", "<dt>Pods</dt><dd>2</dd>", "<dt>Peak / reserved</dt><dd>9.6 GB / 80 GB</dd>",
+		"<dt>GPU use (avg / peak)</dt><dd>6 % / 35 %</dd>", "2 h ago", stamp(now.Add(-2*time.Hour)),
+		"<dt>Suggested size</dt><dd>A 20 GB slice</dd>", "Reserved: claim is reserved &lt;b&gt;x&lt;/b&gt;",
+		"<dt>Duration</dt><dd>72h</dd>", "<code>card-0-part-1</code>", "<code>GPU-0</code>", "<code>pool-a</code>",
+		"<code>active-gpu</code>")
+	// The end date stays in the row's Ends column, once.
+	if !strings.Contains(row, stamp(now.Add(71*time.Hour))) || strings.Contains(panel, stamp(now.Add(71*time.Hour))) {
+		t.Error("the end date is not in the row once")
+	}
+	for _, moved := range []string{"card-0-part-1", "6 % / 35 %", "A 20 GB slice", "claim is reserved", "<dt>Duration</dt>"} {
+		if strings.Contains(row, moved) {
+			t.Errorf("the row still holds %q", moved)
+		}
+	}
+	containsAll(t, "a Lifetime request's panel", adminPanel(t, body, "team-b/pending"), "Lifetime requested, waiting for an administrator")
+	containsAll(t, "a scheduled release's panel", adminPanel(t, body, "team-b/scheduled"), "Idle for 25 h, in 23 h")
+
+	panel = adminPanel(t, body, "other/opted-out")
+	containsAll(t, "the panel of a reservation without team access", panel,
+		"<dt>Deleted on / pods stopped on</dt><dd>"+stamp(deleteAfter.Time), "no team label, until "+stamp(gone.Status.ExpiresAt.Time),
+		`<div class="code-block"><pre class="snippet" id="team-other/opted-out"><code>oc label namespace other `+teams.DefaultTeamKey+`=old-team</code></pre>`,
+		`<button type="button" class="btn btn-link" data-copy="team-other/opted-out" hidden>Copy</button>`, "<code>node-a</code>")
+	if strings.Contains(adminMainRow(t, body, "other/opted-out"), "oc label") {
+		t.Error("the team access command is still in the row")
+	}
+}
+
+// TestAdminProblem (decision 33): the warning chip names the worst problem,
+// no team label > no level > mode mismatch > team over quota > release
+// scheduled > idle; none for a reservation without one.
+func TestAdminProblem(t *testing.T) {
+	t.Parallel()
+	cond := func(typ, status, reason string) metav1.Condition {
+		return metav1.Condition{Type: typ, Status: metav1.ConditionStatus(status), Reason: reason, Message: "the controller's words"}
+	}
+	var (
+		noTeam   = cond(v1alpha1.ConditionTeamAccess, "False", v1alpha1.ReasonNoTeamLabel)
+		teamOff  = cond(v1alpha1.ConditionTeamAccess, "False", v1alpha1.ReasonTeamDisabled)
+		noLevel  = cond(v1alpha1.ConditionPoolAccess, "False", v1alpha1.ReasonNoLevel)
+		refused  = cond(v1alpha1.ConditionReserved, "False", v1alpha1.ReasonNoLevel)
+		mismatch = cond(v1alpha1.ConditionReserved, "False", v1alpha1.ReasonMIGModeMismatch)
+		poolMode = cond(v1alpha1.ConditionReserved, "False", v1alpha1.ReasonPoolModeMismatch)
+		overCap  = cond(v1alpha1.ConditionWithinQuota, "False", v1alpha1.ReasonOverQuota)
+	)
+	idle := &UsageView{State: usageIdle, Label: "Idle for 6 h"}
+	release := &UsageView{State: usageIdle, Label: "Idle for 25 h", ReleaseIn: "23 h"}
+	tests := []struct {
+		name  string
+		conds []metav1.Condition
+		usage *UsageView
+		want  string
+	}{
+		{name: "none", want: ""},
+		{name: "active", usage: &UsageView{State: usageActive}, want: ""},
+		{name: "idle", usage: idle, want: "Idle"},
+		{name: "release over idle", usage: release, want: "Release scheduled"},
+		{name: "quota over release", conds: []metav1.Condition{overCap}, usage: release, want: "Over quota"},
+		{name: "mismatch over quota", conds: []metav1.Condition{mismatch, overCap}, usage: release, want: "Mode mismatch"},
+		{name: "pool mode mismatch", conds: []metav1.Condition{poolMode}, want: "Mode mismatch"},
+		{name: "no level over mismatch", conds: []metav1.Condition{mismatch, noLevel, overCap}, usage: idle, want: "No level"},
+		{name: "no level refused", conds: []metav1.Condition{refused}, want: "No level"},
+		{name: "no team label over all", conds: []metav1.Condition{noTeam, mismatch, noLevel, overCap}, usage: release, want: "No team label"},
+		{name: "team switched off", conds: []metav1.Condition{teamOff, overCap}, want: "No team access"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ga := &v1alpha1.GPUReservation{Status: v1alpha1.GPUReservationStatus{Conditions: tt.conds, Team: "team-a"}}
+			v := &AssignmentView{Usage: tt.usage, AccessWithdrawn: accessWithdrawn(ga, "")}
+			if c := meta.FindStatusCondition(tt.conds, v1alpha1.ConditionTeamAccess); c != nil {
+				v.AccessReason = c.Reason
+			}
+			word, why := adminProblem(ga, v)
+			if word != tt.want || (word != "") != (why != "") {
+				t.Errorf("adminProblem = %q, %q; want %q with an explanation", word, why, tt.want)
+			}
+		})
+	}
+}
+
+// TestAdminStatusCell (decision 33): one phase chip, the "Ends in" chip by
+// direction A's rule and at most one warning chip, the worst.
+func TestAdminStatusCell(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	now := s.clk.Now()
+	usageFixture(s)
+	short := reservedAssignment("team-b", "short", now.Add(-time.Hour), now.Add(time.Hour))
+	short.Status.Conditions = append(short.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionWithinQuota, Status: "False",
+		Reason: v1alpha1.ReasonOverQuota, Message: "over"})
+	s.kube.put(withUsage(short, v1alpha1.GPUReservationUsage{IdleSince: at(s, -25*time.Hour), ReleaseAt: at(s, 23*time.Hour)}, metav1.ConditionTrue))
+	body := s.do("GET", "/admin", "root").Body.String()
+	tests := []struct {
+		anchor, text string
+		warning      bool
+	}{
+		{anchor: "team-b/short", text: "Reserved Ends in 1 h Over quota", warning: true},
+		{anchor: "team-b/scheduled", text: "Reserved Ends in 2 d 23 h Release scheduled", warning: true},
+		{anchor: "team-b/idle", text: "Reserved Ends in 2 d 23 h Idle", warning: true},
+		{anchor: "team-b/active", text: "Reserved Ends in 2 d 23 h"},
+	}
+	for _, tt := range tests {
+		c := regexp.MustCompile(`(?s)<td class="status-cell">.*?</td>`).FindString(adminMainRow(t, body, tt.anchor))
+		if n := strings.Count(c, `<span class="status status-`); n != 1 {
+			t.Errorf("%s: %d phase chips", tt.anchor, n)
+		}
+		if n := strings.Count(c, `<span class="label label-orange">`); n != map[bool]int{true: 1, false: 0}[tt.warning] {
+			t.Errorf("%s: %d warning chips", tt.anchor, n)
+		}
+		if got := textOf(c); got != tt.text {
+			t.Errorf("%s: status cell %q, want %q", tt.anchor, got, tt.text)
+		}
+	}
+}
+
+// TestAdminActionsMenu (decision 33): one menu per row, listing the actions
+// that apply, each still a form with the CSRF token or a link to its
+// confirmation page; a row with none has no menu.
+func TestAdminActionsMenu(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	now := s.clk.Now()
+	s.kube.put(reservedAssignment("team-b", "used", now.Add(-time.Hour), now.Add(5*time.Hour)))
+	idleAssignment(s, "team-b", "free")
+	failed := reservedAssignment("team-b", "failed", now.Add(-time.Hour), now.Add(5*time.Hour))
+	failed.Status.Phase, failed.Status.Consumers = v1alpha1.PhaseFailed, nil
+	s.kube.put(failed)
+	released := reservedAssignment("team-b", "released", now.Add(-time.Hour), now.Add(5*time.Hour))
+	released.DeletionTimestamp = &metav1.Time{Time: now}
+	released.Finalizers = []string{"opengpuaas.io/release"}
+	s.kube.put(released)
+	s.kube.put(lifetimeRequest(s, "waiting", nil, v1alpha1.ReasonAwaitingApproval))
+	body := s.do("GET", "/admin", "root").Body.String()
+	actions := func(menu, anchor string) []string {
+		var out []string
+		for name, mark := range map[string]string{
+			"Renew":                `action="/admin/assignments/` + anchor + `/renew"`,
+			"Make Lifetime":        `href="/admin/assignments/` + anchor + `/lifetime?uid=`,
+			"Approve or refuse":    `href="/admin/approvals#req-` + strings.Replace(anchor, "/", "-", 1) + `"`,
+			"Delete":               `action="/admin/assignments/` + anchor + `/delete"`,
+			"Delete, confirmation": `href="/admin/assignments/` + anchor + `/delete?uid=`,
+		} {
+			if strings.Contains(menu, mark) {
+				out = append(out, name)
+			}
+		}
+		slices.Sort(out)
+		return out
+	}
+	for anchor, want := range map[string][]string{
+		"team-b/used":     {"Delete, confirmation", "Make Lifetime", "Renew"},
+		"team-b/free":     {"Delete", "Make Lifetime", "Renew"},
+		"team-b/failed":   {"Delete"},
+		"team-b/released": nil,
+		"team-b/waiting":  {"Approve or refuse", "Delete, confirmation", "Renew"},
+	} {
+		row := adminMainRow(t, body, anchor)
+		menus := regexp.MustCompile(`(?s)<details class="kebab">.*?</details>`).FindAllString(row, -1)
+		if want == nil {
+			if len(menus) != 0 || strings.Contains(row, "/admin/assignments/") {
+				t.Errorf("%s offers actions: %s", anchor, row)
+			}
+			continue
+		}
+		if len(menus) != 1 {
+			t.Errorf("%s: %d menus", anchor, len(menus))
+			continue
+		}
+		if got := actions(menus[0], anchor); strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Errorf("%s: actions %v, want %v", anchor, got, want)
+		}
+		for _, form := range regexp.MustCompile(`(?s)<form .*?</form>`).FindAllString(menus[0], -1) {
+			if !regexp.MustCompile(`<input type="hidden" name="csrf_token" value="[^"]+">`).MatchString(form) {
+				t.Errorf("%s: a form without the CSRF token: %s", anchor, form)
+			}
+		}
+		if strings.Contains(strings.Replace(row, menus[0], "", 1), "/admin/assignments/") {
+			t.Errorf("%s: an action outside the menu", anchor)
+		}
+	}
+}
+
+// TestAdminTimes (decision 33): every absolute time of the page is a <time>
+// with its RFC 3339 UTC value and the UTC text as its title; none is left as
+// text outside one.
+func TestAdminTimes(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	now := s.clk.Now()
+	usageFixture(s)
+	gone := reservedAssignment("other", "opted-out", now.Add(-time.Hour), now.Add(-time.Minute))
+	gone.Status.Phase = v1alpha1.PhaseExpired
+	gone.Status.Team = "old-team"
+	gone.Status.Conditions = append(gone.Status.Conditions,
+		metav1.Condition{Type: v1alpha1.ConditionTeamAccess, Status: "False", Reason: v1alpha1.ReasonNoTeamLabel, Message: "no team"},
+		metav1.Condition{Type: v1alpha1.ConditionWithinQuota, Status: "False", Reason: v1alpha1.ReasonOverQuota, Message: "over"})
+	deleteAfter := metav1.NewTime(now.Add(time.Hour))
+	gone.Status.DeleteAfter = &deleteAfter
+	s.kube.put(gone)
+	s.kube.events = append(s.kube.events, assignmentEvent("team-b", "active", "Reserved", "reserved", now.Add(-time.Minute)))
+	body := mainContent(s.do("GET", "/admin", "root").Body.String())
+	times := regexp.MustCompile(`<time datetime="([^"]*)" title="([^"]*)">([^<]*)</time>`).FindAllStringSubmatch(body, -1)
+	if len(times) < 10 || strings.Count(body, "<time") != len(times) {
+		t.Fatalf("%d well-formed <time> of %d", len(times), strings.Count(body, "<time"))
+	}
+	for _, m := range times {
+		at, err := time.Parse(time.RFC3339, m[1])
+		if err != nil || !strings.HasSuffix(m[1], "Z") || m[2] != at.Format("2006-01-02 15:04 UTC") || m[3] != at.Format("2 Jan 15:04 UTC") {
+			t.Errorf("a <time> with %q, title %q, text %q", m[1], m[2], m[3])
+		}
+	}
+	rest := regexp.MustCompile(`(?s)<time .*?</time>|<[^>]*>`).ReplaceAllString(body, " ")
+	if m := regexp.MustCompile(`\d{4}-\d\d-\d\d[ T]\d\d:\d\d|\d{1,2} [A-Z][a-z]{2} \d\d:\d\d`).FindString(rest); m != "" {
+		t.Errorf("a time outside <time>: %q", m)
+	}
+	history := regexp.MustCompile(`(?s)<h2>History</h2>.*?</table>`).FindString(body)
+	containsAll(t, "the history", history, `<th scope="col">When</th>`, `<td><time datetime="`+now.Add(-time.Minute).UTC().Format(time.RFC3339)+`"`)
+}
+
+// TestReservationsWording (decision 33): no text a person reads says
+// "assignment": the visible text of every template and the portal's
+// strings, except API, route and log names and the exceptions named here.
+func TestReservationsWording(t *testing.T) {
+	t.Parallel()
+	// The one page another step rewrites: the user manual replaces
+	// help.html (decision 31, step 10i).
+	exceptTemplates := map[string]bool{"help.html": true}
+	files, err := filepath.Glob("ui/templates/*.html")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("templates: %v %v", files, err)
+	}
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := regexp.MustCompile(`(?s)\{\{.*?\}\}|<[^>]*>`).ReplaceAllString(string(b), " ")
+		if strings.Contains(strings.ToLower(text), "assignment") && !exceptTemplates[filepath.Base(f)] {
+			t.Errorf("%s: %q", f, regexp.MustCompile(`(?i)[^.>]*assignment[^.<]*`).FindString(text))
+		}
+	}
+	fset := token.NewFileSet()
+	pkgs, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range pkgs {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		skip := map[*ast.BasicLit]bool{}
+		ast.Inspect(f, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.Field:
+				skip[n.Tag] = true
+			case *ast.CallExpr:
+				// Log lines (x.log.Info, ...) and wrapped errors (fmt.Errorf,
+				// errors.New): what an operator reads with the API's names.
+				sel, ok := n.Fun.(*ast.SelectorExpr)
+				if !ok {
+					break
+				}
+				logger, isLog := sel.X.(*ast.SelectorExpr)
+				pkg, isPkg := sel.X.(*ast.Ident)
+				logLine := isLog && logger.Sel.Name == "log" && slices.Contains([]string{"Debug", "Info", "Warn", "Error"}, sel.Sel.Name)
+				wrapped := isPkg && (pkg.Name == "fmt" && sel.Sel.Name == "Errorf" || pkg.Name == "errors" && sel.Sel.Name == "New")
+				if logLine || wrapped {
+					for _, a := range n.Args {
+						if lit, ok := a.(*ast.BasicLit); ok {
+							skip[lit] = true
+						}
+					}
+				}
+			case *ast.BasicLit:
+				s, err := strconv.Unquote(n.Value)
+				// A route, or an API or JSON name ("assignments", "assignmentsHidden").
+				routeOrName := strings.HasPrefix(s, "/") || regexp.MustCompile(`^[a-z][A-Za-z]*$`).MatchString(s)
+				if n.Kind == token.STRING && err == nil && !skip[n] && !routeOrName && strings.Contains(strings.ToLower(s), "assignment") {
+					t.Errorf("%s: %q", fset.Position(n.Pos()), s)
+				}
+			}
+			return true
+		})
 	}
 }

@@ -55,19 +55,22 @@ func TestAdminPageLoadBounded(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newAdminServer(t)
 			now := s.clk.Now()
+			// Realistic names: namespace/name of 42 characters.
+			nsName := func(i int) string { return fmt.Sprintf("load-research-team-%03d", i) }
+			gaName := func(j int) string { return fmt.Sprintf("training-job-a100-%02d", j) }
 			s.kube.mu.Lock()
 			for i := range tc.namespaces {
-				ns := fmt.Sprintf("load-%03d", i)
+				ns := nsName(i)
 				s.kube.namespaces[ns] = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns, Labels: teamed(ns)}}
 			}
 			for i := range tc.events {
-				s.kube.events = append(s.kube.events, assignmentEvent(fmt.Sprintf("load-%03d", i%max(tc.namespaces, 1)), fmt.Sprintf("gpu-%02d", i%20),
+				s.kube.events = append(s.kube.events, assignmentEvent(nsName(i%max(tc.namespaces, 1)), gaName(i%20),
 					fmt.Sprintf("Reason%04d", i), strings.Repeat("m", 200), now.Add(-time.Duration(i)*time.Second)))
 			}
 			s.kube.mu.Unlock()
 			for i := range tc.namespaces {
 				for j := range tc.perNS {
-					s.kube.put(reservedAssignment(fmt.Sprintf("load-%03d", i), fmt.Sprintf("gpu-%02d", j), now.Add(-time.Hour), now.Add(5*time.Hour)))
+					s.kube.put(reservedAssignment(nsName(i), gaName(j), now.Add(-time.Hour), now.Add(5*time.Hour)))
 				}
 			}
 
@@ -104,12 +107,12 @@ func TestAdminPageLoadBounded(t *testing.T) {
 			if !strings.Contains(body, wantShowing) {
 				t.Errorf("the page lacks %q", wantShowing)
 			}
-			capped := strings.Contains(body, fmt.Sprintf("The table shows the first %d assignments", adminTableCap))
+			capped := strings.Contains(body, fmt.Sprintf("The table shows the first %d reservations", adminTableCap))
 			if capped != (tc.wantTotal > adminTableCap) {
 				t.Errorf("table cap notice shown=%v, want %v", capped, tc.wantTotal > adminTableCap)
 			}
 			if tc.events == 0 {
-				if !strings.Contains(body, "No event (events are kept") || !strings.Contains(body, "No assignment.") {
+				if !strings.Contains(body, "No event (events are kept") || !strings.Contains(body, "No reservation.") {
 					t.Error("the empty page lacks its empty rows")
 				}
 			} else {
@@ -150,7 +153,7 @@ func TestAdminPageFiltersPastTheCap(t *testing.T) {
 	}
 	// A filter reaches the rows the cap left out, and says what it counts.
 	body = s.do("GET", "/admin?namespace=team-c", "root").Body.String()
-	if !strings.Contains(body, `<th scope="row">team-c/last</th>`) ||
+	if !strings.Contains(body, `>team-c/last</a></th>`) ||
 		!strings.Contains(body, fmt.Sprintf("Showing 1 of 1 matching the filters (%d in all)", adminTableCap+11)) ||
 		strings.Contains(body, "The table shows the first") {
 		t.Errorf("filtered table:\n%s", body)
