@@ -183,7 +183,7 @@ func TestAdminTeamAccessColumn(t *testing.T) {
 	s.kube.put(moved)
 	body := s.do("GET", "/admin", "root").Body.String()
 	for _, want := range []string{
-		"moved from team team-x to team team-b, until " + moved.Status.ExpiresAt.UTC().Format("2006-01-02 15:04 UTC"),
+		`moved from team team-x to team team-b, until <time datetime="` + moved.Status.ExpiresAt.UTC().Format(time.RFC3339) + `"`,
 		"<code>oc label namespace team-b " + teams.DefaultTeamKey + "=team-x</code>",
 	} {
 		if !strings.Contains(body, want) {

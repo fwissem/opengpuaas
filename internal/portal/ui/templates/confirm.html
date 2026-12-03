@@ -4,7 +4,7 @@
 <div class="page-header">
   <h1>{{.Verb}} {{.Namespace}}/{{.Name}}?</h1>
 </div>
-<div class="alert alert-warning" role="alert">Pods use this GPU{{if .Device}} (device {{.Device}}){{end}}: once it is deleted, nobody can renew it, and the GPU goes back to the pool when these pods stop. The controller waits for them until a stop date, then stops them, each within its own termination grace period: {{if .StopText}}on {{.StopText}}, the assignment's deletion date{{else}}the later of the assignment's expiry plus the controller's grace (--expiry-grace, three days by default) and this deletion plus that grace. The date is shown on the page once the release starts{{end}}.</div>
+<div class="alert alert-warning" role="alert">Pods use this GPU{{if .Device}} (device {{.Device}}){{end}}: once it is deleted, nobody can renew it, and the GPU goes back to the pool when these pods stop. Pods still running on a stop date are stopped then, each with its own time to shut down: {{if .StopText}}on {{.StopText}}, the reservation's deletion date{{else}}the later of the reservation's end date plus the grace period (three days unless the administrator set another) and this deletion plus that grace period. The date is shown on the page once the release starts{{end}}.</div>
 <section class="card">
   <h2>Pods using it</h2>
   <ul class="pod-list">{{range .Consumers}}<li><code>{{.}}</code></li>{{end}}</ul>
