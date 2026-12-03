@@ -360,6 +360,41 @@ func TestIdleThresholdSetting(t *testing.T) {
 	}
 }
 
+// TestIdleReleaseSettings: absent in the spec, the release is On after 48h;
+// the spec's values are kept; the delay is bounded to 2m-720h; the parameter
+// ConfigMap carries both keys.
+func TestIdleReleaseSettings(t *testing.T) {
+	spec := customSpec()
+	spec.Idle.Release, spec.Idle.ReleaseDelay = "", nil
+	s := FromSpec(spec, Images{})
+	if !s.IdleRelease || s.IdleReleaseDelay != 48*time.Hour {
+		t.Errorf("an absent spec.idle.release and releaseDelay became %v and %s, want On and 48h", s.IdleRelease, s.IdleReleaseDelay)
+	}
+	r, err := Render(s)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	cm := decode[corev1.ConfigMap](t, r.Find("ConfigMap", PolicyParamsConfigMap))
+	if got := [2]string{cm.Data["idleRelease"], cm.Data["idleReleaseDelay"]}; got != [2]string{"On", "48h"} {
+		t.Errorf("idleRelease, idleReleaseDelay = %q, want On and 48h", got)
+	}
+
+	spec.Idle.Release, spec.Idle.ReleaseDelay = v1alpha1.IdleReleaseOff, &metav1.Duration{Duration: 4 * time.Minute}
+	s = FromSpec(spec, Images{})
+	if s.IdleRelease || s.IdleReleaseDelay != 4*time.Minute {
+		t.Errorf("spec Off and 4m became %v and %s", s.IdleRelease, s.IdleReleaseDelay)
+	}
+	if err := s.Validate("opengpuaas-operator", "apps.example.com"); err != nil {
+		t.Errorf("idle.releaseDelay 4m refused: %v", err)
+	}
+	for _, d := range []time.Duration{time.Minute, 721 * time.Hour} {
+		s.IdleReleaseDelay = d
+		if err := s.Validate("opengpuaas-operator", "apps.example.com"); err == nil || !strings.Contains(err.Error(), "idle.releaseDelay") {
+			t.Errorf("idle.releaseDelay %s: %v, want refused", d, err)
+		}
+	}
+}
+
 // TestCRDPatternsAreTheOperatorsOwn ties the copies of the image and attribute
 // rules together: the patterns in the CRD (the one controller-gen wrote from the
 // markers, and the one in the bundle) are the regular expressions Validate uses.

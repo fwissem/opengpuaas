@@ -89,6 +89,10 @@ type Settings struct {
 	// IdleThreshold is the params key idleThreshold, read live by the
 	// controller.
 	IdleThreshold time.Duration
+	// IdleRelease and IdleReleaseDelay are the params keys idleRelease and
+	// idleReleaseDelay, read live by the controller.
+	IdleRelease      bool
+	IdleReleaseDelay time.Duration
 	// MIGMode (Static or Dynamic) and MIGAcknowledged are the params keys
 	// migMode and migTechnologyPreviewAcknowledged, read live by the
 	// controller (decision 26).
@@ -136,6 +140,8 @@ func FromSpec(spec v1alpha1.OpenGPUaaSSpec, images Images) Settings {
 		OrganisationLabel:     spec.OrganisationLabel,
 		NewPoolsDefault:       true,
 		IdleThreshold:         usage.DefaultThreshold,
+		IdleRelease:           spec.Idle.Release != v1alpha1.IdleReleaseOff,
+		IdleReleaseDelay:      usage.DefaultReleaseDelay,
 		MIGMode:               or(spec.MIG.Mode, v1alpha1.MIGModeStatic),
 		MIGAcknowledged:       spec.MIG.TechnologyPreviewAcknowledged,
 		Packing:               or(spec.Placement.Packing, DefaultPacking),
@@ -184,6 +190,9 @@ func FromSpec(spec v1alpha1.OpenGPUaaSSpec, images Images) Settings {
 	}
 	if spec.Idle.Threshold != nil {
 		s.IdleThreshold = spec.Idle.Threshold.Duration
+	}
+	if spec.Idle.ReleaseDelay != nil {
+		s.IdleReleaseDelay = spec.Idle.ReleaseDelay.Duration
 	}
 	p := spec.Placement
 	if p.SerializePerPool != nil {
@@ -311,6 +320,9 @@ func (s Settings) Validate(operatorNamespace, ingressDomain string) error {
 	}
 	if s.IdleThreshold < usage.MinThreshold || s.IdleThreshold > usage.MaxThreshold {
 		add("idle.threshold must be from %s to %s", formatDuration(usage.MinThreshold), formatDuration(usage.MaxThreshold))
+	}
+	if s.IdleReleaseDelay < usage.MinReleaseDelay || s.IdleReleaseDelay > usage.MaxReleaseDelay {
+		add("idle.releaseDelay must be from %s to %s", formatDuration(usage.MinReleaseDelay), formatDuration(usage.MaxReleaseDelay))
 	}
 	switch s.MIGMode {
 	case v1alpha1.MIGModeStatic:

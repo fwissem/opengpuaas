@@ -124,12 +124,25 @@ func newAssignment(ns, name string) *v1alpha1.GPUReservation {
 	}
 }
 
+// createAssignment creates the reservation. Admission reads the namespace's
+// team and level labels from the API server's namespace cache, which can lag
+// a label written a moment ago: a denial that names a missing label right
+// after labelTeam is retried for a few seconds, any other denial is final.
 func createAssignment(t *testing.T, ga *v1alpha1.GPUReservation) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if err := k8sClient.Create(ctx, ga); err != nil {
-		t.Fatalf("create assignment %s/%s: %v", ga.Namespace, ga.Name, err)
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		err := k8sClient.Create(ctx, ga)
+		cancel()
+		if err == nil {
+			break
+		}
+		lag := apierrors.IsForbidden(err) && (strings.Contains(err.Error(), "has no GPU service level") || strings.Contains(err.Error(), "has no team"))
+		if !lag || time.Now().After(deadline) {
+			t.Fatalf("create assignment %s/%s: %v", ga.Namespace, ga.Name, err)
+		}
+		time.Sleep(500 * time.Millisecond)
 	}
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

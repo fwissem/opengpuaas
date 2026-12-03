@@ -135,7 +135,8 @@ func customSpec() v1alpha1.OpenGPUaaSSpec {
 		},
 		NewPoolsDefault: ptr(false),
 		ExpiryGrace:     &grace,
-		Idle:            v1alpha1.OpenGPUaaSIdle{Threshold: &metav1.Duration{Duration: 30 * time.Minute}},
+		Idle: v1alpha1.OpenGPUaaSIdle{Threshold: &metav1.Duration{Duration: 30 * time.Minute},
+			Release: v1alpha1.IdleReleaseOff, ReleaseDelay: &metav1.Duration{Duration: 6 * time.Hour}},
 		Placement: v1alpha1.OpenGPUaaSPlacement{
 			Packing: "none", SerializePerPool: ptr(false), SerializeTimeout: &metav1.Duration{Duration: 10 * time.Minute},
 			PositionPreference: ptr(true),
@@ -288,7 +289,8 @@ func TestRenderAppliesSettings(t *testing.T) {
 	}
 
 	cm := decode[corev1.ConfigMap](t, r.Find("ConfigMap", PolicyParamsConfigMap))
-	wantCM := map[string]string{"pools": pools, "teamLabel": s.TeamLabel, "organisationLabel": s.OrganisationLabel, "newPoolsDefault": "false", "idleThreshold": "30m", "controllerServiceAccount": ctrlSA, "portalServiceAccount": portalSA,
+	wantCM := map[string]string{"pools": pools, "teamLabel": s.TeamLabel, "organisationLabel": s.OrganisationLabel, "newPoolsDefault": "false", "idleThreshold": "30m",
+		"idleRelease": "Off", "idleReleaseDelay": "6h", "controllerServiceAccount": ctrlSA, "portalServiceAccount": portalSA,
 		"levelLabel": "example.com/tier", "levels": "bronze,silver",
 		"timedDefault.bronze": "1h", "timedMaximum.bronze": "8h", "timedDefault.silver": "72h", "timedMaximum.silver": "720h",
 		"migMode": "Static", "migTechnologyPreviewAcknowledged": "false"}
@@ -378,8 +380,8 @@ func TestConfigMapsCarryOnlyOperatorKeys(t *testing.T) {
 			keys = append(keys, k)
 		}
 		slices.Sort(keys)
-		want := []string{"controllerServiceAccount", "idleThreshold", "levelLabel", "levels", "migMode", "migTechnologyPreviewAcknowledged",
-			"newPoolsDefault", "organisationLabel", "pools", "portalServiceAccount", "teamLabel",
+		want := []string{"controllerServiceAccount", "idleRelease", "idleReleaseDelay", "idleThreshold", "levelLabel", "levels",
+			"migMode", "migTechnologyPreviewAcknowledged", "newPoolsDefault", "organisationLabel", "pools", "portalServiceAccount", "teamLabel",
 			"timedDefault.bronze", "timedDefault.silver", "timedMaximum.bronze", "timedMaximum.silver"}
 		if !slices.Equal(keys, want) {
 			t.Errorf("ConfigMap %s applies keys %v, want %v", u.GetName(), keys, want)

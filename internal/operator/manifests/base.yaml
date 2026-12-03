@@ -777,6 +777,14 @@ spec:
                     description: PeakMemory is the highest GPU memory used.
                     pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                     x-kubernetes-int-or-string: true
+                  releaseAt:
+                    description: |-
+                      ReleaseAt is when this idle Timed reservation will be released for
+                      inactivity unless its GPU is used: published a warning lead before it
+                      (condition IdleReleaseScheduled), it only moves later while it stands,
+                      and it is removed when the release is withdrawn.
+                    format: date-time
+                    type: string
                   sampledAt:
                     description: SampledAt is the end of the last measured window.
                     format: date-time
@@ -1803,6 +1811,8 @@ subjects:
 apiVersion: v1
 data:
   controllerServiceAccount: system:serviceaccount:opengpuaas:opengpuaas-controller
+  idleRelease: "On"
+  idleReleaseDelay: 48h
   idleThreshold: 4h
   levelLabel: opengpuaas.io/level
   levels: default,gold,premium

@@ -140,7 +140,7 @@ endif
 # Static), e2e,dynamic for dynamic MIG (make sim-mode MODE=dynamic first).
 # Static-only files carry e2e && !dynamic, dynamic-only ones e2e && dynamic.
 E2E_TAGS ?= e2e
-E2E_TIMEOUT ?= 30m
+E2E_TIMEOUT ?= 60m
 # The dynamic smoke subset: reserve, pack, release, quota, whole card.
 E2E_DYNAMIC_SMOKE ?= ^(TestAssignmentReservesClaim|TestPackingFillsUsedCardFirst|TestNoCapacityThenRelease|TestTeamQuotaSharedAcrossNamespaces|TestWholeCardsOnOneNode)$$
 

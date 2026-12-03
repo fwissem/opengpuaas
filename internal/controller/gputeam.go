@@ -68,10 +68,12 @@ type TeamPublisher struct {
 	limit, orgLimit atomic.Int32
 	// readMu serialises readSettings, which the team publisher and, through
 	// NewPoolsDefault, the sizes publisher both call; it guards badKeys,
-	// badDefault, badLevelKey, badLevels, badIdle and badMIG (the last invalid values
-	// logged, so each is logged once) and the keys-changed notification.
-	readMu                                                       sync.Mutex
-	badKeys, badDefault, badLevelKey, badLevels, badIdle, badMIG string
+	// badDefault, badLevelKey, badLevels, badIdle, badRelease,
+	// badReleaseDelay and badMIG (the last invalid values logged, so each is
+	// logged once) and the keys-changed notification.
+	readMu                                               sync.Mutex
+	badKeys, badDefault, badLevelKey, badLevels, badIdle string
+	badRelease, badReleaseDelay, badMIG                  string
 	// migModeChanged, when set, is called after a change of the MIG setting
 	// is stored (the sizes publisher rewrites the GPUPool conditions).
 	migModeChanged func()
@@ -106,9 +108,10 @@ type Settings struct {
 	// every extension (7k2).
 	Levels      teams.Levels
 	Reservation reservation.Settings
-	// IdleThreshold is how long without GPU activity flags a reservation
-	// idle (the key idleThreshold).
-	IdleThreshold time.Duration
+	// Idle are the idle settings: the threshold that flags a reservation
+	// idle (the key idleThreshold) and its release (idleRelease,
+	// idleReleaseDelay).
+	Idle usage.Settings
 	// MIGMode is the cluster's MIG setting, Static or Dynamic (the keys
 	// migMode and migTechnologyPreviewAcknowledged): it only holds new
 	// placements on pools whose driver disagrees (migGate).
@@ -143,7 +146,7 @@ func NewTeamPublisher(c cache.Cache, writer client.Client, params types.Namespac
 		p.settings.Store(&Settings{
 			Keys:            teams.Keys{Team: teams.DefaultTeamKey, Level: teams.DefaultLevelKey},
 			NewPoolsDefault: true, Levels: teams.DefaultLevels(),
-			IdleThreshold: usage.DefaultThreshold, MIGMode: inventory.ModeStatic,
+			Idle: usage.DefaultSettings(), MIGMode: inventory.ModeStatic,
 		})
 	}
 	return p
@@ -170,14 +173,23 @@ func (p *TeamPublisher) inForce() (Settings, bool) {
 
 // Settings returns the settings in force without reading the ConfigMap
 // again: the last valid ones, or the defaults (newPoolsDefault true) before
-// any was read.
+// any was read, with the idle release off: nothing is released until a
+// valid idleRelease (or none, which means On) has been read.
 func (p *TeamPublisher) Settings() Settings {
 	if p != nil {
 		if s := p.settings.Load(); s != nil {
 			return *s
 		}
 	}
-	return Settings{NewPoolsDefault: true, IdleThreshold: usage.DefaultThreshold, MIGMode: inventory.ModeStatic}
+	return Settings{NewPoolsDefault: true, Idle: idleBeforeRead(), MIGMode: inventory.ModeStatic}
+}
+
+// idleBeforeRead are the idle settings before the parameters have been read:
+// the defaults with the release off (fail safe).
+func idleBeforeRead() usage.Settings {
+	s := usage.DefaultSettings()
+	s.Release = false
+	return s
 }
 
 // Ready reports whether the first read of the keys has been attempted (Start).
@@ -307,7 +319,7 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 	}
 	p.warnOldWholeCardKeys(ctx, cm.Data)
 	newDefault := p.parseNewPoolsDefault(ctx, cm.Data[teams.ParamNewPoolsDefault])
-	idle := p.parseIdleThreshold(ctx, cm.Data[usage.ParamIdleThreshold])
+	idle := p.parseIdle(ctx, cm.Data)
 	team, org := cm.Data[teams.ParamTeamLabel], cm.Data[teams.ParamOrgLabel]
 	k, err := teams.ParseKeys(team, org, "")
 	if err != nil {
@@ -332,23 +344,38 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 	levels, timed := p.parseLevels(ctx, cm.Data)
 	mig := p.parseMIGMode(ctx, cm.Data)
 	// Store first: the reconcile the event triggers must read the new keys.
-	p.settings.Store(&Settings{Keys: k, NewPoolsDefault: newDefault, Levels: levels, Reservation: timed, IdleThreshold: idle, MIGMode: mig})
+	p.settings.Store(&Settings{Keys: k, NewPoolsDefault: newDefault, Levels: levels, Reservation: timed, Idle: idle, MIGMode: mig})
 	if (old == nil || old.MIGMode != mig) && p.migModeChanged != nil {
 		// The GPUPools' MIGModeMismatch condition follows the setting (the
 		// sizes publisher may have run before this first read).
 		p.migModeChanged()
 	}
-	if old == nil || old.Keys != k || !slices.Equal(old.Levels, levels) ||
-		!maps.Equal(old.Reservation.Timed, timed.Timed) || old.MIGMode != mig {
+	keysChanged := old == nil || old.Keys != k || !slices.Equal(old.Levels, levels) ||
+		!maps.Equal(old.Reservation.Timed, timed.Timed)
+	// A changed idle setting schedules or withdraws releases: switched Off,
+	// every scheduled release is withdrawn at once.
+	idleChanged := old != nil && old.Idle != idle
+	// A changed MIG setting holds or releases new placements (migGate).
+	migChanged := old != nil && old.MIGMode != mig
+	if keysChanged || idleChanged || migChanged {
 		// Every GPUReservation is judged again under the new keys and levels:
 		// the level opens the pools and its maximum bounds every extension.
 		select {
 		case p.keysChanged <- event.GenericEvent{Object: &v1alpha1.GPUReservation{}}:
 		default:
 		}
-		logf.FromContext(ctx).Info("team label keys, service levels or MIG mode changed", "team", k.Team, "organisation", k.Org,
-			"level", k.Level, "levels", levels, "migMode", mig, "previousTeam", prev.Keys.Team, "previousOrganisation", prev.Keys.Org,
-			"previousLevel", prev.Keys.Level, "previousLevels", prev.Levels, "previousMIGMode", prev.MIGMode)
+	}
+	if keysChanged {
+		logf.FromContext(ctx).Info("team label keys or service levels changed", "team", k.Team, "organisation", k.Org,
+			"level", k.Level, "levels", levels, "previousTeam", prev.Keys.Team, "previousOrganisation", prev.Keys.Org,
+			"previousLevel", prev.Keys.Level, "previousLevels", prev.Levels)
+	}
+	if migChanged || old == nil {
+		logf.FromContext(ctx).Info("MIG mode setting", "migMode", mig, "previousMIGMode", prev.MIGMode)
+	}
+	if idleChanged {
+		logf.FromContext(ctx).Info("idle settings changed", "idleThreshold", idle.Threshold.String(),
+			"idleRelease", usage.FormatRelease(idle.Release), "idleReleaseDelay", idle.ReleaseDelay.String())
 	}
 	return true
 }
@@ -458,27 +485,45 @@ func (p *TeamPublisher) parseNewPoolsDefault(ctx context.Context, v string) bool
 	return true
 }
 
-// parseIdleThreshold reads the value of idleThreshold: absent or empty is
-// the default (4h); a value usage.ParseThreshold refuses keeps the last valid
-// one (the default before any), logged once: as an error with an activity
-// source, at debug level without one, which reads nothing.
-func (p *TeamPublisher) parseIdleThreshold(ctx context.Context, v string) time.Duration {
-	d, err := usage.ParseThreshold(v)
-	if err == nil {
-		p.badIdle = ""
-		return d
+// parseIdle reads the idle settings, each key on its own: idleThreshold
+// (4h when absent or empty), idleRelease (On) and idleReleaseDelay (48h). A
+// value the usage package refuses keeps the last valid one (the default
+// before any).
+func (p *TeamPublisher) parseIdle(ctx context.Context, data map[string]string) usage.Settings {
+	keep := p.Settings().Idle
+	return usage.Settings{
+		Threshold: idleValue(ctx, p, usage.ParamIdleThreshold, data[usage.ParamIdleThreshold], usage.ParseThreshold,
+			keep.Threshold, &p.badIdle),
+		Release: idleValue(ctx, p, usage.ParamIdleRelease, data[usage.ParamIdleRelease], usage.ParseRelease,
+			keep.Release, &p.badRelease),
+		ReleaseDelay: idleValue(ctx, p, usage.ParamIdleReleaseDelay, data[usage.ParamIdleReleaseDelay], usage.ParseReleaseDelay,
+			keep.ReleaseDelay, &p.badReleaseDelay),
 	}
-	keep := p.Settings().IdleThreshold
-	if p.badIdle != v {
-		p.badIdle = v
+}
+
+// idleValue parses one idle setting; an invalid value keeps keep, logged once
+// (bad holds the last one logged): as an error with an activity source, at
+// debug level without one, which reads nothing.
+func idleValue[T any](ctx context.Context, p *TeamPublisher, key, v string, parse func(string) (T, error), keep T, bad *string) T {
+	got, err := parse(v)
+	if err == nil {
+		*bad = ""
+		return got
+	}
+	if *bad != v {
+		*bad = v
 		log := logf.FromContext(ctx)
+		value := fmt.Sprint(keep)
+		if on, ok := any(keep).(bool); ok {
+			value = usage.FormatRelease(on) // idleRelease reads On or Off
+		}
 		switch {
 		case !p.measuresIdle:
-			log.V(1).Info("idleThreshold is not valid; no activity source reads it", "error", err.Error())
+			log.V(1).Info("an idle setting is not valid; no activity source reads it", "key", key, "error", err.Error())
 		case p.settings.Load() == nil:
-			log.Error(err, "using the default idleThreshold", "idleThreshold", keep.String())
+			log.Error(err, "using the default of an idle setting (for idleRelease: Off, until a valid value is read)", "key", key, "value", value)
 		default:
-			log.Error(err, "keeping the last valid value of idleThreshold", "idleThreshold", keep.String())
+			log.Error(err, "keeping the last valid value of an idle setting", "key", key, "value", value)
 		}
 	}
 	return keep

@@ -184,18 +184,40 @@ type OpenGPUaaSSpec struct {
 	Reviewed string `json:"reviewed,omitempty"`
 }
 
-// OpenGPUaaSIdle sets the idle flag of reservations.
+// OpenGPUaaSIdle sets the idle flag of reservations and their release for
+// inactivity.
 type OpenGPUaaSIdle struct {
 	// Threshold is how long a reservation's GPU must go without activity
 	// for the reservation to be flagged idle (condition Idle), from 1m to
 	// 720h. Empty: 4h. The operator writes it into the policy parameters
-	// (key idleThreshold), which the controller reads live. It flags only:
-	// nothing is released.
+	// (key idleThreshold), which the controller reads live. The flag itself
+	// releases nothing.
 	// +optional
 	// +kubebuilder:validation:Type=string
 	// +kubebuilder:validation:MaxLength=32
 	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('1m') && duration(self) <= duration('720h')",message="idle.threshold must be from 1m to 720h"
 	Threshold *metav1.Duration `json:"threshold,omitempty"`
+	// Release switches the release of idle Timed reservations: On (the
+	// default when empty) or Off. On, a Timed reservation whose GPU had no
+	// activity for releaseDelay is released (Expired, then deleted, its pods
+	// stopped), after a warning a lead before (a day, or half the delay when
+	// shorter). An active Lifetime reservation is never released for
+	// inactivity. The operator writes it into the policy parameters (key
+	// idleRelease), which the controller reads live; Off withdraws every
+	// scheduled release at once. Without an activity source nothing is
+	// measured, so nothing is released.
+	// +optional
+	// +kubebuilder:validation:Enum=On;Off
+	Release IdleRelease `json:"release,omitempty"`
+	// ReleaseDelay is how long without GPU activity releases an idle Timed
+	// reservation, from 2m to 720h; the threshold when that is longer.
+	// Empty: 48h. Written into the policy parameters (key
+	// idleReleaseDelay), read live.
+	// +optional
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('2m') && duration(self) <= duration('720h')",message="idle.releaseDelay must be from 2m to 720h"
+	ReleaseDelay *metav1.Duration `json:"releaseDelay,omitempty"`
 }
 
 // MIG modes of the install setting and of the detection (decision 26).
@@ -259,6 +281,15 @@ type OpenGPUaaSMIGStatus struct {
 	// +optional
 	Note string `json:"note,omitempty"`
 }
+
+// IdleRelease switches the release of idle reservations.
+type IdleRelease string
+
+// The values of OpenGPUaaS spec.idle.release.
+const (
+	IdleReleaseOn  IdleRelease = "On"
+	IdleReleaseOff IdleRelease = "Off"
+)
 
 // MaxServiceLevels bounds OpenGPUaaS spec.levels (the CRD's MaxItems) and the
 // levels the parameters may name.

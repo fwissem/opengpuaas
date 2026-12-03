@@ -46,6 +46,8 @@ const (
 	metricReservationsIdle      = "opengpuaas_reservations_idle"
 	metricReservationsUnknown   = "opengpuaas_reservations_usage_unknown"
 	metricReservationsOversized = "opengpuaas_reservations_oversized"
+	// The idle release gauge (8b), read from the IdleReleaseScheduled condition.
+	metricReservationsIdleReleaseScheduled = "opengpuaas_reservations_idle_release_scheduled"
 	// The MIG mode gauges (decision 26), read from the GPUPools' status and
 	// the DevicePublished condition.
 	metricPoolMIGMode              = "opengpuaas_pool_mig_mode"
@@ -151,6 +153,9 @@ var (
 	oversizedDesc = prometheus.NewDesc(metricReservationsOversized,
 		"GPUReservations of a pool and reserved size (one the pool publishes, or unknown) for which a smaller size would hold the peak memory used (status.usage.suggestedSize).",
 		[]string{"pool", "size"}, nil)
+	idleReleaseScheduledDesc = prometheus.NewDesc(metricReservationsIdleReleaseScheduled,
+		"GPUReservations of a pool whose release for inactivity is scheduled (condition IdleReleaseScheduled True, status.usage.releaseAt): their users have been warned. One series per listed pool, 0 when none.",
+		[]string{"pool"}, nil)
 
 	// The MIG mode (decision 26): pools from --pools, modes the five values
 	// of migModes.
@@ -266,7 +271,7 @@ func (c *stateCollector) Describe(ch chan<- *prometheus.Desc) {
 	for _, d := range []*prometheus.Desc{assignmentsDesc, expiringDesc, expiredDesc,
 		teamQuotaLimitDesc, teamQuotaUsedDesc, teamPoolOpenDesc, namespaceQuotaUsedDesc, namespaceCapDesc,
 		assignmentsByKindDesc, lifetimeAwaitingDesc, teamLifetimeLimitDesc, teamLifetimeUsedDesc,
-		namespacesByLevelDesc, idleDesc, unknownDesc, oversizedDesc,
+		namespacesByLevelDesc, idleDesc, unknownDesc, oversizedDesc, idleReleaseScheduledDesc,
 		poolMIGModeDesc, poolMIGMismatchDesc, notPublishedDesc} {
 		ch <- d
 	}
@@ -402,6 +407,10 @@ func collectState(ctx context.Context, src *stateSource, now time.Time, ch chan<
 	}
 	// The usage gauges, keyed by [pool, team] and [pool, size].
 	idle, unknown, oversized := map[[2]string]int{}, map[string]int{}, map[[2]string]int{}
+	scheduled := make(map[string]int, len(src.pools))
+	for _, p := range src.pools {
+		scheduled[p] = 0
+	}
 	for i := range gas.Items {
 		ga := &gas.Items[i]
 		if !namespaces[ga.Namespace] {
@@ -449,6 +458,12 @@ func collectState(ctx context.Context, src *stateSource, now time.Time, ch chan<
 				oversized[[2]string{pool, size}]++
 			}
 		}
+		// Scheduled and not released yet: a released one is counted by
+		// opengpuaas_reservations_idle_released_total once deleted.
+		if ga.DeletionTimestamp.IsZero() && !isIdleReleased(ga) &&
+			meta.IsStatusConditionTrue(ga.Status.Conditions, v1alpha1.ConditionIdleReleaseScheduled) {
+			scheduled[pool]++
+		}
 
 		// As applyExpiry: a failed assignment does not expire, and an active
 		// Lifetime has no expiry.
@@ -488,6 +503,9 @@ func collectState(ctx context.Context, src *stateSource, now time.Time, ch chan<
 	}
 	for k, n := range oversized {
 		ch <- prometheus.MustNewConstMetric(oversizedDesc, prometheus.GaugeValue, float64(n), k[0], k[1])
+	}
+	for pool, n := range scheduled {
+		ch <- prometheus.MustNewConstMetric(idleReleaseScheduledDesc, prometheus.GaugeValue, float64(n), pool)
 	}
 	for p, n := range notPublished {
 		ch <- prometheus.MustNewConstMetric(notPublishedDesc, prometheus.GaugeValue, float64(n), p)

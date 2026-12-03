@@ -204,9 +204,18 @@ const (
 	// ConditionIdle tells whether the reservation's GPU has had no activity
 	// for the idle threshold (the setting idleThreshold). True (NoActivity);
 	// False (Active); Unknown (SourceUnavailable) while its usage cannot be
-	// measured. Absent when the controller has no activity source. It flags
-	// only: nothing is released.
+	// measured. Absent when the controller has no activity source. The flag
+	// itself releases nothing (see IdleReleaseScheduled).
 	ConditionIdle = "Idle"
+	// ConditionIdleReleaseScheduled tells whether an idle reservation will be
+	// released for inactivity (the settings idleRelease and
+	// idleReleaseDelay): True (ReleaseScheduled) from the warning, a lead
+	// before status.usage.releaseAt; False (IdleReleaseCancelled) once a
+	// scheduled release is withdrawn, the message saying why (GPU activity,
+	// usage unknown, the release switched off, an active Lifetime, a timed
+	// expiry first). Absent until a release is first scheduled. An active
+	// Lifetime reservation is never released for inactivity.
+	ConditionIdleReleaseScheduled = "IdleReleaseScheduled"
 	// ConditionDevicePublished is False (DeviceNotPublished) on a Reserved
 	// reservation whose device the driver no longer publishes (an
 	// administrator changed the card's layout and restarted the driver), and
@@ -227,6 +236,17 @@ const (
 	ReasonNoActivity        = "NoActivity"
 	ReasonActive            = "Active"
 	ReasonSourceUnavailable = "SourceUnavailable"
+)
+
+// Reasons of condition IdleReleaseScheduled, and of condition Expired for a
+// reservation released for inactivity.
+const (
+	ReasonReleaseScheduled     = "ReleaseScheduled"
+	ReasonIdleReleaseCancelled = "IdleReleaseCancelled"
+	// ReasonIdleReleased: Expired True because the reservation was released
+	// for inactivity at status.usage.releaseAt; its deletion date is that
+	// date, with no grace added, and a renewal does not undo it.
+	ReasonIdleReleased = "IdleReleased"
 )
 
 // Condition reasons of a GPUReservation.
@@ -563,6 +583,12 @@ type GPUReservationUsage struct {
 	// the source is unavailable or reports nothing for its device.
 	// +optional
 	UnknownSince *metav1.Time `json:"unknownSince,omitempty"`
+	// ReleaseAt is when this idle Timed reservation will be released for
+	// inactivity unless its GPU is used: published a warning lead before it
+	// (condition IdleReleaseScheduled), it only moves later while it stands,
+	// and it is removed when the release is withdrawn.
+	// +optional
+	ReleaseAt *metav1.Time `json:"releaseAt,omitempty"`
 }
 
 // GPUReservation assigns a GPU slice to a namespace for a limited time.

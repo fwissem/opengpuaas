@@ -17,11 +17,11 @@ var descName = regexp.MustCompile(`fqName: "([^"]+)"`)
 // (internal/portal) sees every name and no other.
 func TestMetricNames(t *testing.T) {
 	collectors := []prometheus.Collector{poolDevices, cardRemainingRatio, placements, requestsRejected, queueLength,
-		fullCardOnlyCards, expiryPodsStopped, expiryDeleted, poolInfo, stateMetrics,
+		fullCardOnlyCards, expiryPodsStopped, expiryDeleted, idleReleased, poolInfo, stateMetrics,
 		activitySourceUp, activitySourceInfo, activityPolls, activityDevicesUnmatched}
 	var want []string
 	for _, c := range collectors {
-		ch := make(chan *prometheus.Desc, 64) // room for every Desc of one collector (the state collector has 19)
+		ch := make(chan *prometheus.Desc, 64) // Describe blocks on a full channel
 		c.Describe(ch)
 		close(ch)
 		for d := range ch {
