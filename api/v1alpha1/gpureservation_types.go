@@ -246,6 +246,27 @@ const (
 	EventCardRecovered = "CardRecovered"
 )
 
+// ConditionMaintenance is True on a reservation that holds a device of a
+// card in maintenance (GPUPool spec.maintenance) and runs past the date:
+// Scheduled before it, InProgress from it; False (Cleared) once the entry
+// is removed or no longer concerns it. Absent on a reservation never
+// concerned. Nothing is stopped: the reservation keeps running and its
+// renewals end at the date at the latest.
+const ConditionMaintenance = "Maintenance"
+
+// Reasons of condition Maintenance, and its events.
+const (
+	ReasonMaintenanceScheduled  = "Scheduled"
+	ReasonMaintenanceInProgress = "InProgress"
+	ReasonMaintenanceCleared    = "Cleared"
+	// EventMaintenanceScheduled (Warning: set or the date moved),
+	// EventMaintenanceStarted (Warning: the date passed while it runs) and
+	// EventMaintenanceCleared (Normal).
+	EventMaintenanceScheduled = "MaintenanceScheduled"
+	EventMaintenanceStarted   = "MaintenanceStarted"
+	EventMaintenanceCleared   = "MaintenanceCleared"
+)
+
 // Reasons of condition DevicePublished.
 const (
 	ReasonDevicePublished    = "DevicePublished"

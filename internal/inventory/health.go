@@ -49,26 +49,33 @@ func deviceHealth(d *resourcev1.Device) Health {
 	return h
 }
 
-// markUnhealthy takes an unhealthy card out of the pool: its devices that
-// would be free stop being free and are counted unhealthy, on the card and in
-// the pool's sizes; every member carries the card's health. Its memory
-// figures stay those of the card (layout.finish ran first), but none of its
-// free memory is said to be split. Run before holdBack, which looks at free
-// devices only.
+// markUnhealthy takes an unhealthy card out of the pool (withdraw), its
+// devices counted unhealthy; every member carries the card's health.
 func (c *Card) markUnhealthy(sizes map[string]*Size) {
+	for i := range c.Members {
+		c.Members[i].Health = c.Health
+	}
+	c.withdraw(sizes, func(s *Size) *int { return &s.Unhealthy })
+}
+
+// withdraw takes the card out of the pool: its devices that would be free
+// stop being free and are counted in the field counter returns, on the card
+// and in the pool's sizes. Its memory figures stay those of the card
+// (layout.finish ran first), but none of its free memory is said to be
+// split. Run before holdBack, which looks at free devices only.
+func (c *Card) withdraw(sizes map[string]*Size, counter func(*Size) *int) {
 	c.memory.Fragmented = false
 	for i := range c.Members {
 		m := &c.Members[i]
-		m.Health = c.Health
 		if !m.Free {
 			continue
 		}
 		m.Free = false
 		cs, ps := c.size(m.Memory), sizes[sizeKey(m.Memory)]
 		cs.Free--
-		cs.Unhealthy++
+		*counter(cs)++
 		ps.Free--
-		ps.Unhealthy++
+		*counter(ps)++
 	}
 }
 
@@ -90,6 +97,40 @@ func (p *Pool) Unhealthy() []Card {
 // (cards are found as Build finds them). known is false while nothing can be
 // said: the resource pool has no slice or is still being published.
 func CardHealth(all []resourcev1.ResourceSlice, driver, resourcePool, device string, opts Options) (h Health, known bool) {
+	siblings, found, known := cardDevices(all, driver, resourcePool, device, opts)
+	switch {
+	case !known:
+		return HealthOK, false
+	case !found:
+		return HealthGone, true
+	}
+	for _, sd := range siblings {
+		if h := deviceHealth(sd.dev); h != HealthOK {
+			return h, true
+		}
+	}
+	return HealthOK, true
+}
+
+// CardAttribute returns the card attribute's value of the card that holds a
+// device of the driver, as Build gives it (Card.Attribute): "" when the
+// device is no longer published or its card's devices disagree. known is as
+// for CardHealth.
+func CardAttribute(all []resourcev1.ResourceSlice, driver, resourcePool, device string, opts Options) (attribute string, known bool) {
+	siblings, _, known := cardDevices(all, driver, resourcePool, device, opts)
+	var c Card
+	for _, sd := range siblings {
+		c.noteAttribute(sd.dev.Attributes, driver, opts.CardAttribute)
+	}
+	return c.Attribute, known
+}
+
+// cardDevices returns the devices of the card that holds a device of the
+// driver, from the newest generation of its resource pool (cards are found
+// as Build finds them); found is false when the device is no longer
+// published, known false while the resource pool has no slice or is still
+// being published.
+func cardDevices(all []resourcev1.ResourceSlice, driver, resourcePool, device string, opts Options) (siblings []sliceDevice, found, known bool) {
 	var own []resourcev1.ResourceSlice
 	for i := range all {
 		if all[i].Spec.Driver == driver && all[i].Spec.Pool.Name == resourcePool {
@@ -98,14 +139,14 @@ func CardHealth(all []resourcev1.ResourceSlice, driver, resourcePool, device str
 	}
 	current, err := newestSlices(own, driver)
 	if err != nil || len(current) == 0 {
-		return HealthOK, false
+		return nil, false, false
 	}
 	var lay layout = dynamicLayout{driver: driver, opts: opts}
 	if detect(current, driver, opts) == ModeStatic {
 		lay = staticLayout{driver: driver, opts: opts}
 	}
 	var devices []sliceDevice
-	id, found := "", false
+	id := ""
 	for _, s := range current {
 		for j := range s.Spec.Devices {
 			sd := sliceDevice{pool: resourcePool, dev: &s.Spec.Devices[j]}
@@ -116,12 +157,12 @@ func CardHealth(all []resourcev1.ResourceSlice, driver, resourcePool, device str
 		}
 	}
 	if !found {
-		return HealthGone, true
+		return nil, false, true
 	}
 	for _, sd := range devices {
-		if h := deviceHealth(sd.dev); h != HealthOK && lay.card(sd).ID == id {
-			return h, true
+		if lay.card(sd).ID == id {
+			siblings = append(siblings, sd)
 		}
 	}
-	return HealthOK, true
+	return siblings, true, true
 }

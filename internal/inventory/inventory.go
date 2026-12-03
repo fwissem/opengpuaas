@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -38,6 +39,15 @@ type Options struct {
 	// match no card are ignored, and so are MIG cards of static MIG, which
 	// cannot be taken whole.
 	FullCardOnly map[string]bool
+	// Maintenance are the cards in maintenance (GPUPool spec.maintenance),
+	// by the value of the card attribute, each with the date it starts
+	// (Card.Maintenance). A card whose date is before MaintenanceEnd is
+	// withdrawn: none of its devices is free (Size.Maintenance). Values that
+	// match no card are ignored.
+	Maintenance map[string]time.Time
+	// MaintenanceEnd is the end of the reservation being placed, or now for
+	// a view of the pool. Zero: no card is withdrawn.
+	MaintenanceEnd time.Time
 	// PositionAttribute is the device attribute that gives a device's
 	// position on its card (Device.Position), such as the simulated
 	// driver's partition index. Empty, or missing on a device: the device
@@ -105,6 +115,9 @@ type Size struct {
 	// is unhealthy (Card.Health). The size stays offered (Total), so a
 	// request waits for capacity instead of being refused.
 	Unhealthy int
+	// Maintenance is the number of devices that would be free but whose
+	// healthy card is withdrawn for maintenance (Card.Withdrawn).
+	Maintenance int
 }
 
 // Card is a physical card: a counter set of the driver, the parent of a MIG
@@ -149,6 +162,12 @@ type Card struct {
 	// first of its devices (by name) the driver taints. An unhealthy card
 	// leaves the pool: none of its devices is free.
 	Health Health
+	// Maintenance is the date the card goes into maintenance
+	// (Options.Maintenance); nil when it has none. Withdrawn tells that the
+	// date is before Options.MaintenanceEnd: the card leaves the pool, none
+	// of its devices is free.
+	Maintenance *time.Time
+	Withdrawn   bool
 	// Attribute is the value of the card attribute (Options.CardAttribute)
 	// that every device of the card carries; empty when one lacks it or
 	// they disagree. AttributeInt tells that it is an integer attribute,
@@ -667,6 +686,13 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 		if c.Health != HealthOK {
 			// After finish: the memory figures describe the card as it is.
 			c.markUnhealthy(sizes)
+		}
+		if from, ok := opts.Maintenance[c.Attribute]; ok && c.Attribute != "" {
+			c.Maintenance = &from
+			if from.Before(opts.MaintenanceEnd) {
+				c.Withdrawn = true
+				c.withdraw(sizes, func(s *Size) *int { return &s.Maintenance })
+			}
 		}
 		if c.Attribute != "" && opts.FullCardOnly[c.Attribute] && lay.marks(c) {
 			c.holdBack(sizes)
