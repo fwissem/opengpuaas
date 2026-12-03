@@ -36,11 +36,13 @@
       var source = document.getElementById(button.getAttribute('data-copy'));
       if (!source) return;
       var label = button.textContent;
+      var timer;
       button.hidden = false;
       button.addEventListener('click', function () {
         navigator.clipboard.writeText(source.textContent).then(function () {
           button.textContent = 'Copied';
-          setTimeout(function () { button.textContent = label; }, 1500);
+          clearTimeout(timer);
+          timer = setTimeout(function () { button.textContent = label; }, 1500);
         }, function () {});
       });
     });

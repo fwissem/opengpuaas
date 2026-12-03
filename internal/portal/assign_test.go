@@ -2119,45 +2119,6 @@ func TestTeamViewUsesTheListingsKey(t *testing.T) {
 	}
 }
 
-// wantInOrder checks that body holds every string of wants, in that order.
-func wantInOrder(t *testing.T, what, body string, wants ...string) {
-	t.Helper()
-	rest := body
-	for _, w := range wants {
-		_, after, ok := strings.Cut(rest, w)
-		if !ok {
-			t.Errorf("%s: lacks %q after the parts before it:\n%s", what, w, body)
-			return
-		}
-		rest = after
-	}
-}
-
-// TestMessagePageLook: the message page sits in a narrow column; its alert
-// is the success or the danger one by kind, with the same text, then the
-// code block and the way back.
-func TestMessagePageLook(t *testing.T) {
-	t.Parallel()
-	s := newTestServer(t)
-	for _, tt := range []struct {
-		name  string
-		done  bool
-		alert string
-	}{
-		{name: "refusal", alert: `<div class="alert alert-danger" role="alert">x &amp; y</div>`},
-		{name: "success", done: true, alert: `<div class="alert alert-success" role="status">x &amp; y</div>`},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			rec := httptest.NewRecorder()
-			msg := &messagePage{Title: "Done or not", Text: "x & y", Done: tt.done, Code: "kubectl get pods", Back: routeInventory, BackText: "Back to the inventory"}
-			s.srv.renderStatus(rec, httptest.NewRequest(http.MethodGet, "/x", nil), http.StatusOK, "message", pageData{User: "alice", Message: msg})
-			wantInOrder(t, tt.name, mainContent(rec.Body.String()),
-				`<div class="narrow">`, `<div class="page-header">`, `<h1>Done or not</h1>`, tt.alert,
-				`<pre class="snippet">kubectl get pods</pre>`, `<p><a href="/inventory">Back to the inventory</a></p>`)
-		})
-	}
-}
-
 // TestConfirmPageLook: the confirmation keeps its warning, lists the pods
 // in a compact list, and ends with the danger button and "Keep it" drawn as
 // a link button.
@@ -2172,8 +2133,12 @@ func TestConfirmPageLook(t *testing.T) {
 		t.Fatalf("GET the release confirmation: %d", rec.Code)
 	}
 	wantInOrder(t, "confirm", mainContent(rec.Body.String()),
-		`<h1>Release team-b/busy?</h1>`, `<div class="alert alert-warning" role="alert">Pods use this GPU`,
-		`<h2>Pods using it</h2>`, `<ul class="pod-list"><li><code>pod-1</code></li>`,
+		`<h1>Release team-b/busy?</h1>`,
+		`<div class="alert alert-warning" role="alert">Pods use this GPU`,
+		`<h2>Pods using it</h2>`,
+		`<ul class="pod-list"><li><code>pod-1</code></li>`,
 		`<form method="post" action="/namespaces/team-b/assignments/busy/release" class="inline-form confirm-actions">`,
-		`<button type="submit" class="btn btn-danger">Release it</button>`, `>Keep it</a>`)
+		`<button type="submit" class="btn btn-danger">Release it</button>`,
+		`>Keep it</a>`,
+	)
 }

@@ -91,19 +91,28 @@ func TestSignedOutPagesAreANarrowCard(t *testing.T) {
 	r := httptest.NewRequest(http.MethodGet, "/inventory", nil)
 	r.Header.Set(auth.DefaultTokenHeader, "refused-token")
 	r.AddCookie(&http.Cookie{Name: reloginCookie, Value: "1"})
-	for name, tt := range map[string]struct {
+	for _, tt := range []struct {
+		name string
 		rec  *httptest.ResponseRecorder
 		last string
 	}{
-		"signed out":    {signedOut, `<a href="/oauth/sign_out">Continue</a>`},
-		"sign in again": {serve(newStrictServer(t), r), `<a href="/oauth/sign_out">Sign in again</a>`},
+		{name: "signed out", rec: signedOut, last: `<a href="/oauth/sign_out">Continue</a>`},
+		{name: "sign in again", rec: serve(newStrictServer(t), r), last: `<a href="/oauth/sign_out">Sign in again</a>`},
 	} {
-		body := mainContent(tt.rec.Body.String())
-		_, card, ok := strings.Cut(body, `<section class="card card-narrow">`)
-		card, _, _ = strings.Cut(card, "</section>")
-		if !ok || !strings.HasPrefix(strings.TrimSpace(card), `<div class="page-header">`) || !strings.Contains(card, tt.last) {
-			t.Errorf("%s: the body is not one narrow card:\n%s", name, body)
-		}
+		t.Run(tt.name, func(t *testing.T) {
+			body := mainContent(tt.rec.Body.String())
+			_, card, ok := strings.Cut(body, `<section class="card card-narrow">`)
+			if !ok {
+				t.Fatalf("no narrow card:\n%s", body)
+			}
+			card, _, _ = strings.Cut(card, "</section>")
+			if !strings.HasPrefix(strings.TrimSpace(card), `<div class="page-header">`) {
+				t.Errorf("the card does not start with the page header:\n%s", card)
+			}
+			if !strings.Contains(card, tt.last) {
+				t.Errorf("the card lacks %q:\n%s", tt.last, card)
+			}
+		})
 	}
 }
 
@@ -374,5 +383,19 @@ func TestPortalScriptWiresTheCopyButtons(t *testing.T) {
 		if !strings.Contains(string(src), want) {
 			t.Errorf("portal.js lacks %q", want)
 		}
+	}
+}
+
+// An element with the hidden attribute stays hidden whatever its class
+// draws: .btn sets display, so without this rule a Copy button would show
+// (and do nothing) before or without the script.
+func TestStylesheetKeepsHiddenElementsHidden(t *testing.T) {
+	t.Parallel()
+	css, err := fs.ReadFile(ui.Static(), "portal.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(css), "[hidden] { display: none !important; }") {
+		t.Error("portal.css lacks the global [hidden] rule")
 	}
 }

@@ -81,9 +81,9 @@ func TestHelpPageSteps(t *testing.T) {
 	for _, m := range regexp.MustCompile(`<li><strong>([^<]+)</strong>`).FindAllStringSubmatch(list, -1) {
 		leads = append(leads, m[1])
 	}
-	want := []string{"Namespace.", "Pools and quota.", "Request.", "Use.", "Extend or release.", "Who to ask."}
-	if strings.Join(leads, "|") != strings.Join(want, "|") || strings.Count(list, "<li>") != len(want) {
-		t.Errorf("steps led by %q, want %q", leads, want)
+	wantLeads := []string{"Namespace.", "Pools and quota.", "Request.", "Use.", "Extend or release.", "Who to ask."}
+	if strings.Join(leads, "|") != strings.Join(wantLeads, "|") || strings.Count(list, "<li>") != len(wantLeads) {
+		t.Errorf("steps led by %q, want %q", leads, wantLeads)
 	}
 	for _, want := range []string{
 		`<pre class="snippet" id="help-snippet">spec:`,

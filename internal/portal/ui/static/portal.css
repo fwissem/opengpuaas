@@ -5,6 +5,8 @@
    used. */
 
 * { box-sizing: border-box; }
+/* The hidden attribute wins over a class that sets display (.btn does). */
+[hidden] { display: none !important; }
 
 body {
   margin: 0;
@@ -174,7 +176,7 @@ input[type="number"] { width: 6em; }
   white-space: nowrap;
 }
 .btn:hover, .btn:focus { text-decoration: none; }
-.btn:focus-visible { outline: var(--pf-t--global--border--width--strong) solid var(--pf-t--global--focus-ring--color--default); outline-offset: var(--pf-t--global--focus-ring--position--offset); }
+.btn:focus-visible, .confirm-actions > a:focus-visible { outline: var(--pf-t--global--border--width--strong) solid var(--pf-t--global--focus-ring--color--default); outline-offset: var(--pf-t--global--focus-ring--position--offset); }
 .btn.btn-primary { background: var(--pf-t--global--color--brand--default); color: var(--pf-t--global--text--color--on-brand--default); }
 .btn.btn-primary:hover { background: var(--pf-t--global--color--brand--hover); color: var(--pf-t--global--text--color--on-brand--default); }
 .btn.btn-secondary { border-color: var(--pf-t--global--border--color--brand--default); color: var(--pf-t--global--text--color--brand--default); }
@@ -231,7 +233,7 @@ input[type="number"] { width: 6em; }
 /* Confirmation: the pods as a compact list, "Keep it" as a link button. */
 .pod-list { margin: var(--pf-t--global--spacer--sm) 0 var(--pf-t--global--spacer--md); padding-inline-start: var(--pf-t--global--spacer--lg); }
 .pod-list li + li { margin-block-start: var(--pf-t--global--spacer--xs); }
-.confirm-actions > a { padding: var(--pf-t--global--spacer--control--vertical--default) var(--pf-t--global--spacer--control--horizontal--default); }
+.confirm-actions > a { display: inline-flex; padding: var(--pf-t--global--spacer--control--vertical--default) var(--pf-t--global--spacer--control--horizontal--default); line-height: var(--pf-t--global--font--line-height--body); border: var(--pf-t--global--border--width--action--default) solid transparent; border-radius: var(--pf-t--global--border--radius--pill); }
 .confirm-actions > a:hover, .confirm-actions > a:focus { text-decoration: none; }
 
 /* Admin view: filters */
