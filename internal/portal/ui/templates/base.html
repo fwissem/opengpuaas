@@ -52,21 +52,27 @@
 </body>
 </html>
 {{define "adminnav"}}{{$s := .AdminSection}}
-<nav class="subnav" aria-label="Admin view">
-  <a href="/admin"{{if eq $s "assignments"}} class="subnav-current" aria-current="page"{{end}}>Reservations</a>
-  <a href="/admin/namespaces"{{if eq $s "namespaces"}} class="subnav-current" aria-current="page"{{end}}>Namespaces</a>
-  <a href="/admin/teams"{{if eq $s "teams"}} class="subnav-current" aria-current="page"{{end}}>Teams</a>
-  <a href="/admin/pools"{{if eq $s "pools"}} class="subnav-current" aria-current="page"{{end}}>Pools</a>
-  <a href="/admin/settings"{{if eq $s "settings"}} class="subnav-current" aria-current="page"{{end}}>Settings</a>
-  <a href="/admin/approvals"{{if eq $s "approvals"}} class="subnav-current" aria-current="page"{{end}}>Approvals{{if .ApprovalsWaiting}} <span class="badge" aria-label="{{.ApprovalsWaiting}} waiting">{{.ApprovalsWaiting}}</span>{{end}}</a>
-  <a href="/admin/fragmentation"{{if eq $s "fragmentation"}} class="subnav-current" aria-current="page"{{end}}>Fragmentation</a>
+<nav class="pf-v6-c-tabs" aria-label="Admin view">
+  <ul class="pf-v6-c-tabs__list" role="list">
+    <li class="pf-v6-c-tabs__item{{if eq $s "assignments"}} pf-m-current{{end}}"><a class="pf-v6-c-tabs__link" href="/admin"{{if eq $s "assignments"}} aria-current="page"{{end}}><span class="pf-v6-c-tabs__item-text">Reservations</span></a></li>
+    <li class="pf-v6-c-tabs__item{{if eq $s "namespaces"}} pf-m-current{{end}}"><a class="pf-v6-c-tabs__link" href="/admin/namespaces"{{if eq $s "namespaces"}} aria-current="page"{{end}}><span class="pf-v6-c-tabs__item-text">Namespaces</span></a></li>
+    <li class="pf-v6-c-tabs__item{{if eq $s "teams"}} pf-m-current{{end}}"><a class="pf-v6-c-tabs__link" href="/admin/teams"{{if eq $s "teams"}} aria-current="page"{{end}}><span class="pf-v6-c-tabs__item-text">Teams</span></a></li>
+    <li class="pf-v6-c-tabs__item{{if eq $s "pools"}} pf-m-current{{end}}"><a class="pf-v6-c-tabs__link" href="/admin/pools"{{if eq $s "pools"}} aria-current="page"{{end}}><span class="pf-v6-c-tabs__item-text">Pools</span></a></li>
+    <li class="pf-v6-c-tabs__item{{if eq $s "settings"}} pf-m-current{{end}}"><a class="pf-v6-c-tabs__link" href="/admin/settings"{{if eq $s "settings"}} aria-current="page"{{end}}><span class="pf-v6-c-tabs__item-text">Settings</span></a></li>
+    <li class="pf-v6-c-tabs__item{{if eq $s "approvals"}} pf-m-current{{end}}"><a class="pf-v6-c-tabs__link" href="/admin/approvals"{{if eq $s "approvals"}} aria-current="page"{{end}}><span class="pf-v6-c-tabs__item-text">Approvals</span>{{if .ApprovalsWaiting}} <span class="pf-v6-c-badge pf-m-unread">{{.ApprovalsWaiting}}<span class="pf-v6-screen-reader"> waiting</span></span>{{end}}</a></li>
+    <li class="pf-v6-c-tabs__item{{if eq $s "fragmentation"}} pf-m-current{{end}}"><a class="pf-v6-c-tabs__link" href="/admin/fragmentation"{{if eq $s "fragmentation"}} aria-current="page"{{end}}><span class="pf-v6-c-tabs__item-text">Fragmentation</span></a></li>
+  </ul>
 </nav>
 {{end}}
 {{define "nonamespace"}}
-<section class="card">
-  <h2>No namespace with a team for you</h2>
-  <p>No namespace you can deploy to has a team yet, so none can get GPUs.</p>
-  <p>A cluster administrator must give the namespace a team (its team label).</p>
-  <p>Meanwhile, see which pools and slice sizes the cluster offers in the <a href="/inventory">Inventory</a>. <a href="/help">How to get GPU access</a></p>
+<section class="pf-v6-c-empty-state">
+  <div class="pf-v6-c-empty-state__content">
+    <h2 class="pf-v6-c-empty-state__title-text">No namespace with a team for you</h2>
+    <div class="pf-v6-c-empty-state__body">
+      <p>No namespace you can deploy to has a team yet, so none can get GPUs.</p>
+      <p>A cluster administrator must give the namespace a team (its team label).</p>
+      <p>Meanwhile, see which pools and slice sizes the cluster offers in the <a href="/inventory">Inventory</a>. <a href="/help">How to get GPU access</a></p>
+    </div>
+  </div>
 </section>
 {{end}}

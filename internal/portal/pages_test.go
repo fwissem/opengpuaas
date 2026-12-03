@@ -184,6 +184,11 @@ func TestStatic(t *testing.T) {
 			t.Errorf("stylesheet contains %q", bad)
 		}
 	}
+	// The hand-written palette (--pf-blue-400 and the like) was removed in
+	// step 10b: a rule that still names one of its variables draws nothing.
+	if old := regexp.MustCompile(`var\(--pf-(black|blue|white|red|green|gold|orange|purple|cyan)-?\d*\)`).FindAllString(css, -1); len(old) != 0 {
+		t.Errorf("stylesheet uses the removed palette: %v", old)
+	}
 	if got := s.do("HEAD", "/static/portal.css", "").Code; got != 200 {
 		t.Errorf("HEAD = %d", got)
 	}
