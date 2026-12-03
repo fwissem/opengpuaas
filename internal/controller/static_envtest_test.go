@@ -14,24 +14,65 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/inventory"
 )
 
+// setMIGMode sets the cluster's MIG mode in the parameter ConfigMap (with the
+// acknowledgment for Dynamic) and waits until the controller reads it; the
+// suite's mode (Dynamic) is back, and read, when the test ends.
+func setMIGMode(t *testing.T, mode inventory.Mode) {
+	t.Helper()
+	wait := func(want inventory.Mode) error {
+		ctx, cancel := context.WithTimeout(context.Background(), waitTimeout)
+		defer cancel()
+		for testReconciler.teamPublisher.Settings().MIGMode != want {
+			testReconciler.teamPublisher.Notify()
+			select {
+			case <-ctx.Done():
+				return fmt.Errorf("the controller still reads MIG mode %s, want %s", testReconciler.teamPublisher.Settings().MIGMode, want)
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+		return nil
+	}
+	// Registered first, so it runs after the keys are restored.
+	t.Cleanup(func() {
+		if err := wait(inventory.Mode(initialParams[inventory.ParamMIGMode])); err != nil {
+			t.Error(err)
+		}
+	})
+	ack := "false"
+	if mode == inventory.ModeDynamic {
+		ack = "true"
+	}
+	setParamKey(t, inventory.ParamMIGMode, string(mode))
+	setParamKey(t, inventory.ParamMIGTechnologyPreviewAcknowledged, ack)
+	if err := wait(mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// setPoolASlice replaces the devices of pool a's slice with devices in a new
+// generation, as a driver restarting with another layout does.
+func setPoolASlice(ctx context.Context, devices []resourcev1.Device) error {
+	var s resourcev1.ResourceSlice
+	if err := k8sClient.Get(ctx, client.ObjectKey{Name: testDriver + "-" + testSlicePool}, &s); err != nil {
+		return err
+	}
+	s.Spec.Pool.Generation++
+	s.Spec.Devices = devices
+	return k8sClient.Update(ctx, &s)
+}
+
 // republishPoolA replaces the devices of pool a's slice with devs, as a
-// driver restart with another layout does (a new generation), and restores
-// the suite's devices when the test ends, waiting for the published sizes to
-// come back.
+// driver restart with another layout does (a new generation), on a cluster
+// set to static MIG (setMIGMode), and restores the suite's devices when the
+// test ends, waiting for the published sizes to come back.
 func republishPoolA(t *testing.T, devs ...resourcev1.Device) {
 	t.Helper()
+	setMIGMode(t, inventory.ModeStatic)
 	key := client.ObjectKey{Name: testDriver + "-" + testSlicePool}
-	set := func(ctx context.Context, devices []resourcev1.Device) error {
-		var s resourcev1.ResourceSlice
-		if err := k8sClient.Get(ctx, key, &s); err != nil {
-			return err
-		}
-		s.Spec.Pool.Generation++
-		s.Spec.Devices = devices
-		return k8sClient.Update(ctx, &s)
-	}
+	set := setPoolASlice
 	var orig resourcev1.ResourceSlice
 	if err := k8sClient.Get(testCtx(t), key, &orig); err != nil {
 		t.Fatal(err)
