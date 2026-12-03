@@ -55,7 +55,7 @@
         <th scope="row">Card #{{.Number}}</th>
         <td>{{if .TotalMemory}}<progress class="bar" max="100" value="{{.UsedPercent}}">{{.UsedPercent}}%</progress> <span class="muted nowrap">{{.UsedMemory}} of {{.TotalMemory}}</span>{{else}}<span class="muted">-</span>{{end}}</td>
         <td class="num">{{.BusyDevices}} of {{.TotalDevices}}</td>
-        <td>{{if .Health}}<span class="label label-red">Unhealthy: {{.Health}}</span>{{end}}{{if .FullCardOnly}}<span class="label label-purple">Whole card only</span>{{end}}</td>
+        <td>{{if .Health}}<span class="label label-red">Unhealthy: {{.Health}}</span>{{else if .Maintenance}}<span class="label label-yellow">Maintenance from {{withLocalTimes .Maintenance}}</span>{{end}}{{if .FullCardOnly}}<span class="label label-purple">Whole card only</span>{{end}}</td>
       </tr>
     {{else}}
       <tr><td colspan="4" class="muted">No card found.</td></tr>
@@ -188,6 +188,55 @@
     </div>{{end}}
     <button type="submit" class="btn btn-primary">Add price entry</button>
   </form>
+  {{end}}
+  <h4 id="maintenance-{{$p.Name}}">Maintenance</h4>
+  <p class="muted">A card in maintenance from a date takes no reservation that would still run then, and no renewal past the date; reservations already running keep running and their teams are told. A reservation ending at the date still holds the card through the expiry grace: the card is free from the date plus that grace. Remove the entry when the work is done.</p>
+  {{with .Maintenance}}
+  {{if .Rows}}
+  <table class="table table-compact">
+    <thead><tr><th scope="col">Card</th><th scope="col">From</th><th scope="col">Reservations on it</th><th scope="col">Action</th></tr></thead>
+    <tbody>
+    {{range .Rows}}<tr><th scope="row">{{if .Missing}}<span class="muted">not found in the pool</span>{{else}}Card #{{.Number}}{{end}} <code>{{.Card}}</code>{{if .Node}}<br><span class="muted">node {{.Node}}</span>{{end}}</th>
+      <td class="nowrap">{{withLocalTimes .From}}{{if .Started}}<br><span class="label label-red">In maintenance</span>{{end}}</td>
+      <td>{{range .Holders}}<p><code>{{.Name}}</code>, team {{if .Team}}{{.Team}}{{else}}<span class="muted">none</span>{{end}}, ends {{withLocalTimes .Ends}}{{if .AfterStart}} <span class="label label-orange">ends after maintenance starts</span>{{end}}</p>{{else}}<span class="muted">none</span>{{end}}</td>
+      <td><form method="post" action="/admin/pools/{{$p.Name}}" class="inline-form">
+        <input type="hidden" name="{{$field}}" value="{{$csrf}}">
+        <input type="hidden" name="resourceVersion" value="{{$p.Version}}">
+        <input type="hidden" name="action" value="clear-maintenance">
+        <input type="hidden" name="maintenanceCard" value="{{.Card}}">
+        <button type="submit" class="btn btn-link" aria-label="Clear the maintenance of {{.Card}} of {{$p.Title}}">Clear</button>
+      </form></td></tr>
+    {{end}}
+    </tbody>
+  </table>
+  <h5>Teams to warn</h5>
+  <p class="muted">The product sends no mail: copy this text to the teams.</p>
+  <div class="code-block">
+  <pre class="snippet" id="maintenance-copy-{{$p.Name}}">{{.CopyText}}</pre>
+  <button type="button" class="btn btn-link" data-copy="maintenance-copy-{{$p.Name}}" hidden>Copy</button>
+  </div>
+  {{end}}
+  {{if .Targets}}
+  <form method="post" action="/admin/pools/{{$p.Name}}" class="form">
+    <input type="hidden" name="{{$field}}" value="{{$csrf}}">
+    <input type="hidden" name="resourceVersion" value="{{$p.Version}}">
+    <input type="hidden" name="action" value="set-maintenance">
+    <div class="field">
+      <label for="maintenanceTarget-{{$p.Name}}">Card or node</label>
+      <select id="maintenanceTarget-{{$p.Name}}" name="maintenanceTarget">
+        {{range .Targets}}<option value="{{.Value}}">{{.Text}}</option>
+        {{end}}
+      </select>
+      <p class="muted">A node puts each card of this pool on it in maintenance, one entry per card; a card added to the node later is not covered.</p>
+    </div>
+    <div class="field">
+      <label for="maintenanceFrom-{{$p.Name}}">In maintenance from (UTC)</label>
+      <input type="datetime-local" id="maintenanceFrom-{{$p.Name}}" name="maintenanceFrom" min="{{.Min}}" value="{{.Min}}" step="60" required>
+      <p class="muted">A date and time in UTC, to the minute, in the future. A card already in maintenance moves to the new date.</p>
+    </div>
+    <button type="submit" class="btn btn-primary">Put in maintenance</button>
+  </form>
+  {{else}}<p class="muted">No card of this pool carries the card attribute, so none can be put in maintenance from the page.</p>{{end}}
   {{end}}
   {{else}}
   <p class="muted">This pool has no GPUPool object yet: the controller creates it, the portal never does, so there is nothing to edit.</p>

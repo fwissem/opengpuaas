@@ -1,0 +1,225 @@
+package portal
+
+import (
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/inventory"
+)
+
+var maintNow = time.Date(2026, time.December, 10, 9, 30, 0, 0, time.UTC)
+
+// maintCards are cards #1 and #2 on node-a, #3 on node-b, #4 on no node and
+// #5 without the card attribute.
+func maintCards() []CardView {
+	return []CardView{
+		{Number: 1, Attribute: "GPU-0", node: "node-a"},
+		{Number: 2, Attribute: "GPU-1", node: "node-a"},
+		{Number: 3, Attribute: "GPU-2", node: "node-b"},
+		{Number: 4, Attribute: "GPU-3"},
+		{Number: 5, node: "node-a"},
+	}
+}
+
+// TestMaintenanceCards: a card target names one card of the pool that
+// carries the attribute; a node target every such card of that node; any
+// other value is refused.
+func TestMaintenanceCards(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		target string
+		want   []string
+		bad    bool
+	}{
+		{"card:GPU-1", []string{"GPU-1"}, false},
+		{"node:node-a", []string{"GPU-0", "GPU-1"}, false},
+		{"node:node-b", []string{"GPU-2"}, false},
+		{"card:GPU-9", nil, true},
+		{"node:", nil, true},
+		{"node:node-z", nil, true},
+		{"GPU-1", nil, true},
+		{"", nil, true},
+	}
+	for _, tt := range tests {
+		got, err := maintenanceCards(tt.target, maintCards())
+		if (err != nil) != tt.bad || !slices.Equal(got, tt.want) {
+			t.Errorf("maintenanceCards(%q) = %v, %v; want %v, error %v", tt.target, got, err, tt.want, tt.bad)
+		}
+	}
+	if got := maintenanceTargets(maintCards()); len(got) != 6 || got[0].Value != "card:GPU-0" || got[4].Value != "node:node-a" ||
+		got[5].Value != "node:node-b" || !strings.Contains(got[0].Text, "Card #1") || !strings.Contains(got[4].Text, "node-a") {
+		t.Errorf("targets %+v, want the four named cards then nodes node-a and node-b", got)
+	}
+}
+
+// TestSetMaintenance: a date to the minute, in UTC, after now; an entry of a
+// card already there moves; at most 64 entries; the words of the trail.
+func TestSetMaintenance(t *testing.T) {
+	t.Parallel()
+	past := metav1.NewTime(maintNow.Add(-time.Hour))
+	spec := v1alpha1.GPUPoolSpec{Maintenance: []v1alpha1.CardMaintenance{{Card: "GPU-0", From: past}, {Card: "GPU-404", From: past}}}
+	for _, from := range []string{"2026-12-10T09:30", "2026-12-09T10:00", "2026-12-12", "12/12/2026 10:00", "2026-12-12T10:00:30", ""} {
+		s := *spec.DeepCopy()
+		if _, err := setMaintenance(&s, []string{"GPU-1"}, from, maintNow); err == nil {
+			t.Errorf("from %q accepted", from)
+		}
+	}
+	got, err := setMaintenance(&spec, []string{"GPU-1", "GPU-0"}, "2026-12-12T10:00", maintNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "maintenance: GPU-0, GPU-1 from 2026-12-12 10:00 UTC"; got != want {
+		t.Errorf("words %q, want %q", got, want)
+	}
+	at := time.Date(2026, time.December, 12, 10, 0, 0, 0, time.UTC)
+	if len(spec.Maintenance) != 3 || spec.Maintenance[0].Card != "GPU-0" || !spec.Maintenance[0].From.Time.Equal(at) ||
+		spec.Maintenance[1].Card != "GPU-1" || !spec.Maintenance[1].From.Time.Equal(at) || !spec.Maintenance[2].From.Equal(&past) {
+		t.Errorf("entries %+v, want GPU-0 moved, GPU-1 added, GPU-404 kept with its past date", spec.Maintenance)
+	}
+	full := v1alpha1.GPUPoolSpec{}
+	for i := range maxMaintenanceEntries {
+		full.Maintenance = append(full.Maintenance, v1alpha1.CardMaintenance{Card: fmt.Sprintf("GPU-%d", 100+i), From: past})
+	}
+	if _, err := setMaintenance(&full, []string{"GPU-1"}, "2026-12-12T10:00", maintNow); err == nil {
+		t.Error("a 65th entry accepted")
+	}
+	if _, err := setMaintenance(&full, []string{"GPU-100"}, "2026-12-12T10:00", maintNow); err != nil {
+		t.Errorf("moving an entry of a full list: %v", err)
+	}
+}
+
+// TestClearMaintenance: an entry is removed at any time, a past date and a
+// card the pool no longer has included.
+func TestClearMaintenance(t *testing.T) {
+	t.Parallel()
+	spec := v1alpha1.GPUPoolSpec{Maintenance: []v1alpha1.CardMaintenance{
+		{Card: "GPU-0", From: metav1.NewTime(maintNow.Add(-time.Hour))}, {Card: "GPU-404", From: metav1.NewTime(maintNow)},
+	}}
+	if got, err := clearMaintenance(&spec, "GPU-404"); err != nil || got != "maintenance: −GPU-404" || len(spec.Maintenance) != 1 {
+		t.Errorf("clear: %q, %v, %+v", got, err, spec.Maintenance)
+	}
+	if _, err := clearMaintenance(&spec, "GPU-9"); err == nil {
+		t.Error("clearing an entry that is not there accepted")
+	}
+}
+
+// TestMaintenanceRows: each entry with its card (or not found in the pool),
+// its node, and the reservations holding a device of the card, marked when
+// they run past the date; the copy text has one line per team, teams
+// sorted, with only those reservations.
+func TestMaintenanceRows(t *testing.T) {
+	t.Parallel()
+	from := time.Date(2026, time.December, 12, 10, 0, 0, 0, time.UTC)
+	member := func(name string) inventory.Device { return inventory.Device{Name: name, Pool: "node-a"} }
+	cards := maintCards()
+	cards[1].card = &inventory.Card{Members: []inventory.Device{member("card-1-part-0"), member("card-1-part-1"), member("card-1-part-2")}}
+	gp := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: "pool-a"}, Spec: v1alpha1.GPUPoolSpec{Maintenance: []v1alpha1.CardMaintenance{
+		{Card: "GPU-1", From: metav1.NewTime(from)}, {Card: "GPU-404", From: metav1.NewTime(from)},
+	}}}
+	holder := func(ns, name, team, device string, end time.Time) v1alpha1.GPUReservation {
+		a := assignment(name, "pool-a", "node-a", device, v1alpha1.PhaseReserved)
+		a.Namespace, a.Status.Team, a.Status.ExpiresAt = ns, team, &metav1.Time{Time: end}
+		return a
+	}
+	lifetime := holder("ns-c", "forever", "team-a", "card-1-part-2", from.Add(-time.Hour))
+	lifetime.Spec.Kind, lifetime.Spec.Approval = v1alpha1.KindLifetime, &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved}
+	meta.SetStatusCondition(&lifetime.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionLifetime, Status: metav1.ConditionTrue, Reason: "LifetimeActive"})
+	gas := []v1alpha1.GPUReservation{
+		holder("ns-x", "r1", "team-b", "card-1-part-0", from.Add(72*time.Hour)),
+		holder("ns-y", "early", "team-a", "card-1-part-1", from.Add(-time.Hour)),
+		lifetime,
+	}
+	got := maintenanceRows(gp, cards, gas, maintNow)
+	if len(got) != 2 || got[0].Number != 2 || got[0].Node != "node-a" || got[0].Missing || !got[1].Missing || got[1].Card != "GPU-404" {
+		t.Fatalf("rows %+v", got)
+	}
+	var names []string
+	for _, h := range got[0].Holders {
+		names = append(names, fmt.Sprintf("%s:%v:%s", h.Name, h.AfterStart, h.Ends))
+	}
+	if want := []string{"ns-x/r1:true:2026-12-15 10:00 UTC", "ns-y/early:false:2026-12-12 09:00 UTC", "ns-c/forever:true:never: Lifetime"}; !slices.Equal(names, want) {
+		t.Errorf("holders %v, want %v", names, want)
+	}
+	text := maintenanceCopy("SIM 80 GB", got)
+	want := "Card #2 of SIM 80 GB (node node-a) goes into maintenance on 2026-12-12 10:00 UTC. Reservations still running then:\n" +
+		"team-a: ns-c/forever (never: Lifetime)\n" +
+		"team-b: ns-x/r1 (ends 2026-12-15 10:00 UTC)\n"
+	if text != want {
+		t.Errorf("copy text\n got %q\nwant %q", text, want)
+	}
+}
+
+// TestAdminPoolsMaintenanceEditor: the Pools page puts a card, or every card
+// of a node, in maintenance from a date in the future and clears an entry;
+// each write changes spec.maintenance only and adds a trail entry; a bad
+// form is refused with 422 and writes nothing.
+func TestAdminPoolsMaintenanceEditor(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	s.clk.Advance(maintNow.Sub(s.clk.Now()))
+	post := func(kv ...string) int {
+		t.Helper()
+		rv := s.kube.pool("pool-a").ResourceVersion
+		return s.adminPost(t, "/admin/pools/pool-a", "root", poolSave(rv, kv...), true).Code
+	}
+	for _, tc := range [][]string{
+		{"action", "set-maintenance", "maintenanceTarget", "card:GPU-1", "maintenanceFrom", "2026-12-10T09:00"},
+		{"action", "set-maintenance", "maintenanceTarget", "card:GPU-9", "maintenanceFrom", "2026-12-12T10:00"},
+		{"action", "set-maintenance", "maintenanceTarget", "node:node-z", "maintenanceFrom", "2026-12-12T10:00"},
+		{"action", "clear-maintenance", "maintenanceCard", "GPU-1"},
+	} {
+		if code := post(tc...); code != http.StatusUnprocessableEntity {
+			t.Errorf("%v: %d, want 422", tc, code)
+		}
+	}
+	if got := s.kube.pool("pool-a"); len(got.Spec.Maintenance) != 0 || len(trailOf(got)) != 0 {
+		t.Fatalf("a refusal wrote: %+v", got.Spec.Maintenance)
+	}
+	if code := post("action", "set-maintenance", "maintenanceTarget", "card:GPU-1", "maintenanceFrom", "2026-12-12T10:00"); code != http.StatusSeeOther {
+		t.Fatalf("set: %d", code)
+	}
+	got := s.kube.pool("pool-a")
+	if len(got.Spec.Maintenance) != 1 || got.Spec.Maintenance[0].Card != "GPU-1" || !got.Spec.Enabled {
+		t.Fatalf("after the set: %+v", got.Spec)
+	}
+	if tr := trailOf(got); len(tr) != 1 || tr[0].What != "Pool pool-a: maintenance: GPU-1 from 2026-12-12 10:00 UTC" {
+		t.Errorf("trail %+v", tr)
+	}
+	if code := post("action", "set-maintenance", "maintenanceTarget", "node:node-a", "maintenanceFrom", "2026-12-13T08:15"); code != http.StatusSeeOther {
+		t.Fatalf("set the node: %d", code)
+	}
+	if got := s.kube.pool("pool-a"); len(got.Spec.Maintenance) != 2 || got.Spec.Maintenance[0].Card != "GPU-0" || got.Spec.Maintenance[1].Card != "GPU-1" {
+		t.Errorf("the node shortcut: %+v, want GPU-0 and GPU-1", got.Spec.Maintenance)
+	}
+
+	body := s.do("GET", "/admin/pools", "root").Body.String()
+	section := poolSection(body, "pool-a")
+	for _, want := range []string{
+		"Maintenance", `name="maintenanceTarget"`, `value="node:node-a"`, `name="maintenanceFrom"`, `type="datetime-local"`,
+		`data-copy="maintenance-copy-pool-a"`, "goes into maintenance on", `name="maintenanceCard" value="GPU-0"`,
+		"Maintenance from",
+	} {
+		if !strings.Contains(section, want) {
+			t.Errorf("the section of pool-a lacks %q", want)
+		}
+	}
+
+	if code := post("action", "clear-maintenance", "maintenanceCard", "GPU-0"); code != http.StatusSeeOther {
+		t.Fatalf("clear: %d", code)
+	}
+	got = s.kube.pool("pool-a")
+	if len(got.Spec.Maintenance) != 1 || got.Spec.Maintenance[0].Card != "GPU-1" {
+		t.Errorf("after the clear: %+v", got.Spec.Maintenance)
+	}
+	if tr := trailOf(got); tr[len(tr)-1].What != "Pool pool-a: maintenance: −GPU-0" {
+		t.Errorf("trail %+v", tr)
+	}
+}
