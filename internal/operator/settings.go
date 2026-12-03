@@ -99,9 +99,9 @@ type Settings struct {
 	// ActivitySource is the controller's --activity-source, none or
 	// prometheus; with prometheus, ActivityURL and ActivityNamespace (the
 	// defaults filled in) are its --activity-url and --activity-namespace.
-	ActivitySource      v1alpha1.ActivitySource
-	ActivityURL         string
-	ActivityNamespace   string
+	ActivitySource    v1alpha1.ActivitySource
+	ActivityURL       string
+	ActivityNamespace string
 	// MIGMode (Static or Dynamic) and MIGAcknowledged are the params keys
 	// migMode and migTechnologyPreviewAcknowledged, read live by the
 	// controller (decision 26).
