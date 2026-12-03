@@ -31,16 +31,21 @@ const (
 	// ServiceCAFile is the service CA OpenShift adds to the ServiceAccount
 	// volume of every pod, which signs the querier's serving certificate.
 	ServiceCAFile = "/var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt"
-	// TokenFile is the pod's projected ServiceAccount token.
-	TokenFile = "/var/run/secrets/kubernetes.io/serviceaccount/token" //nolint:gosec // G101: the path of the pod's token file, not a credential
 )
 
 const (
+	// defaultTokenFile is the pod's projected ServiceAccount token.
+	defaultTokenFile = "/var/run/secrets/kubernetes.io/serviceaccount/token" //nolint:gosec // G101: the path of the pod's token file, not a credential
 	// maxResponseBytes bounds one answer of the querier.
 	maxResponseBytes = 16 << 20
 	// requestTimeout bounds one query when the caller's context does not;
 	// the poller bounds the whole poll to the same.
 	requestTimeout = 20 * time.Second
+	// scrapeSlack widens each query's range by one scrape interval of the
+	// exporter, so that samples near the edge of two polls, ingested late or
+	// stamped by a skewed clock, fall in at least one window: the overlap can
+	// only add activity. The exporter's interval is to confirm at step 9.
+	scrapeSlack = 30 * time.Second
 )
 
 // PrometheusConfig is where and how the Prometheus source reads.
@@ -51,9 +56,11 @@ type PrometheusConfig struct {
 	// label filter of every query.
 	Namespace string
 	// CAFile holds the PEM certificates that may sign the querier's
-	// certificate (https only). Empty: ServiceCAFile.
+	// certificate (https only), read once by NewPrometheus. Empty:
+	// ServiceCAFile.
 	CAFile string
-	// TokenFile holds the bearer token, read at every Read. Empty: TokenFile.
+	// TokenFile holds the bearer token, read at every Read. Empty: the pod's
+	// ServiceAccount token.
 	TokenFile string
 }
 
@@ -79,24 +86,39 @@ func ValidatePrometheus(rawURL, namespace string) error {
 	return err
 }
 
+// RedactURL is a URL as logs and errors may show it: its password replaced,
+// or a placeholder when it does not parse (the raw text may hold one).
+func RedactURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "(not a URL)"
+	}
+	return u.Redacted()
+}
+
 func parseTarget(rawURL, namespace string) (*url.URL, error) {
 	if msgs := validation.IsDNS1123Label(namespace); len(msgs) > 0 {
 		return nil, fmt.Errorf("activity namespace %q: %s", namespace, strings.Join(msgs, "; "))
 	}
 	u, err := url.Parse(rawURL)
 	if err != nil {
-		return nil, fmt.Errorf("activity url: %w", err)
+		// The *url.Error repeats the raw URL; its cause does not.
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
+		return nil, fmt.Errorf("activity url is not a URL: %w", err)
 	}
 	host := u.Hostname()
 	ip := net.ParseIP(host)
 	loopback := host == "localhost" || (ip != nil && ip.IsLoopback())
 	switch {
 	case u.Scheme != "https" && (u.Scheme != "http" || !loopback):
-		return nil, fmt.Errorf("activity url %q: want https (http only on a loopback host)", rawURL)
+		return nil, fmt.Errorf("activity url %q: want https (http only on a loopback host)", u.Redacted())
 	case host == "":
-		return nil, fmt.Errorf("activity url %q has no host", rawURL)
+		return nil, fmt.Errorf("activity url %q has no host", u.Redacted())
 	case u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "":
-		return nil, fmt.Errorf("activity url %q: want no credentials, query or fragment", rawURL)
+		return nil, fmt.Errorf("activity url %q: want no credentials, query or fragment", u.Redacted())
 	}
 	return u.JoinPath("api", "v1", "query"), nil
 }
@@ -113,11 +135,11 @@ func NewPrometheus(c PrometheusConfig) (*Prometheus, error) {
 		caFile := cmp.Or(c.CAFile, ServiceCAFile)
 		pem, err := os.ReadFile(caFile) //nolint:gosec // G304: the path is the administrator's --activity-ca-file or the service CA
 		if err != nil {
-			return nil, fmt.Errorf("activity CA: %w", err)
+			return nil, fmt.Errorf("activity ca: %w", err)
 		}
 		tlsConfig.RootCAs = x509.NewCertPool()
 		if !tlsConfig.RootCAs.AppendCertsFromPEM(pem) {
-			return nil, fmt.Errorf("activity CA %s holds no PEM certificate", caFile)
+			return nil, fmt.Errorf("activity ca %s holds no PEM certificate", caFile)
 		}
 	}
 	return &Prometheus{
@@ -137,7 +159,7 @@ func NewPrometheus(c PrometheusConfig) (*Prometheus, error) {
 		},
 		endpoint:  endpoint,
 		namespace: c.Namespace,
-		tokenFile: cmp.Or(c.TokenFile, TokenFile),
+		tokenFile: cmp.Or(c.TokenFile, defaultTokenFile),
 	}, nil
 }
 
@@ -153,21 +175,24 @@ func (p *Prometheus) Read(ctx context.Context, window time.Duration) (map[Device
 	if token == "" {
 		return nil, fmt.Errorf("the token file %s is empty", p.tokenFile)
 	}
+	// One evaluation time for the three queries: the poll's.
+	now := time.Now()
 	var values [3]map[Device]float64
 	for i, q := range queries(p.namespace, window) {
-		if values[i], err = p.query(ctx, token, q); err != nil {
+		if values[i], err = p.query(ctx, token, q, now); err != nil {
 			return nil, err
 		}
 	}
-	return toReadings(values[0], values[1], values[2], time.Now()), nil
+	return toReadings(values[0], values[1], values[2], now), nil
 }
 
 // queries are the peak activity, the mean activity (both percent: the
 // engine activity ratio times 100, or else the GPU utilisation) and the
-// peak framebuffer used (MiB), one value per card and GPU instance. Only the
-// namespace, validated as a DNS label, and the window enter them.
+// peak framebuffer used (MiB), one value per card and GPU instance, over the
+// window widened by scrapeSlack. Only the namespace, validated as a DNS
+// label, and the range in seconds enter them.
 func queries(namespace string, window time.Duration) [3]string {
-	secs := max(int64((window+time.Second-1)/time.Second), 1)
+	secs := max(int64((window+time.Second-1)/time.Second), 1) + int64(scrapeSlack/time.Second)
 	series := func(fn, metric, scale string) string {
 		return fmt.Sprintf("max by (%s, %s) (%s(%s{namespace=%q}[%ds])%s)", labelUUID, labelInstance, fn, metric, namespace, secs, scale)
 	}
@@ -177,11 +202,19 @@ func queries(namespace string, window time.Duration) [3]string {
 	return [3]string{activity("max_over_time"), activity("avg_over_time"), series("max_over_time", metricFBUsed, "")}
 }
 
-// query runs one instant query and returns its value per device.
-func (p *Prometheus) query(ctx context.Context, token, query string) (map[Device]float64, error) {
+// query runs one instant query at the time at and returns its value per
+// device.
+func (p *Prometheus) query(ctx context.Context, token, query string, at time.Time) (map[Device]float64, error) {
 	u := *p.endpoint
-	// namespace is the parameter the tenancy port checks the token against.
-	u.RawQuery = url.Values{"query": {query}, "namespace": {p.namespace}}.Encode()
+	u.RawQuery = url.Values{
+		"query": {query},
+		// The parameter the tenancy port checks the token against.
+		"namespace": {p.namespace},
+		"time":      {strconv.FormatFloat(float64(at.UnixMilli())/1000, 'f', 3, 64)},
+		// A store that does not answer fails the query rather than
+		// leaving out its samples (Thanos); warnings are refused below.
+		"partial_response": {"false"},
+	}.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return nil, fmt.Errorf("build the query: %w", err)
@@ -208,9 +241,10 @@ func (p *Prometheus) query(ctx context.Context, token, query string) (map[Device
 
 // vector is the answer of an instant query.
 type vector struct {
-	Status string `json:"status"`
-	Error  string `json:"error"`
-	Data   struct {
+	Status   string   `json:"status"`
+	Error    string   `json:"error"`
+	Warnings []string `json:"warnings"`
+	Data     struct {
 		ResultType string `json:"resultType"`
 		Result     []struct {
 			Metric map[string]string `json:"metric"`
@@ -220,8 +254,10 @@ type vector struct {
 }
 
 // parseVector reads an instant vector: the value of each series by its UUID
-// and GPU_I_ID labels. A series without a UUID is left out (it must never
-// read as the zero Device); of two series of one device, the higher counts.
+// and GPU_I_ID labels. An answer with warnings (a partial answer) is an
+// error. A series without a UUID is left out (it must never read as the zero
+// Device), and so is a value that is not finite; of two series of one
+// device, the higher counts.
 func parseVector(body []byte) (map[Device]float64, error) {
 	var v vector
 	if err := json.Unmarshal(body, &v); err != nil {
@@ -229,6 +265,9 @@ func parseVector(body []byte) (map[Device]float64, error) {
 	}
 	if v.Status != "success" {
 		return nil, fmt.Errorf("the activity source answered status %q: %q", v.Status, truncate([]byte(v.Error), 256))
+	}
+	if len(v.Warnings) > 0 {
+		return nil, fmt.Errorf("the activity source answered with %d warnings (a partial answer): %q", len(v.Warnings), truncate([]byte(v.Warnings[0]), 256))
 	}
 	if v.Data.ResultType != "vector" {
 		return nil, fmt.Errorf("the activity source answered a %q, want a vector", v.Data.ResultType)
@@ -244,7 +283,10 @@ func parseVector(body []byte) (map[Device]float64, error) {
 			return nil, fmt.Errorf("the activity source answered the value %q: %w", truncate([]byte(text), 64), err)
 		}
 		d := Device{UUID: s.Metric[labelUUID], Instance: s.Metric[labelInstance]}
-		if old, seen := out[d]; d.UUID != "" && (!seen || f > old) {
+		if d.UUID == "" || !finite(f) {
+			continue
+		}
+		if old, seen := out[d]; !seen || f > old {
 			out[d] = f
 		}
 	}

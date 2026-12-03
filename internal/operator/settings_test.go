@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -457,6 +458,18 @@ func TestActivitySettings(t *testing.T) {
 	} {
 		if c[k] != v {
 			t.Errorf("controller %s=%q, want %q", k, c[k], v)
+		}
+	}
+	// A Deployment that already carries the arguments (a base that gains
+	// them) keeps one of each: they are replaced, not appended.
+	d := r.Find("Deployment", ControllerDeployment)
+	if err := setDeployment(d, s); err != nil {
+		t.Fatalf("set the Deployment again: %v", err)
+	}
+	args := decode[appsv1.Deployment](t, d).Spec.Template.Spec.Containers[0].Args
+	for _, flag := range []string{"--activity-source", "--activity-url", "--activity-namespace"} {
+		if n := argIndex(args, flag); n < 0 || argIndex(args[n+1:], flag) >= 0 {
+			t.Errorf("controller args %q: want %s once", args, flag)
 		}
 	}
 

@@ -73,7 +73,7 @@ func main() {
 	flag.StringVar(&cfg.Activity.Namespace, "activity-namespace", usage.DefaultPrometheusNamespace,
 		"Namespace of the DCGM exporter, a DNS label: every query of --activity-source=prometheus filters on it.")
 	flag.StringVar(&cfg.Activity.CAFile, "activity-ca-file", "",
-		"PEM file of the CA that signs the querier's certificate (--activity-source=prometheus). Empty: the service CA of the ServiceAccount volume ("+usage.ServiceCAFile+").")
+		"PEM file of the CA that signs the querier's certificate (--activity-source=prometheus), read once at start: restart the controller after the CA rotates. Empty: the service CA of the ServiceAccount volume ("+usage.ServiceCAFile+").")
 	flag.DurationVar(&cfg.Activity.Interval, "activity-interval", controller.DefaultActivityInterval,
 		"Time between two reads of the activity source, from 10s to 10m.")
 	flag.StringVar(&activityUUID, "activity-uuid-attributes", controller.DefaultActivityUUIDAttributes,
@@ -108,7 +108,7 @@ func main() {
 		"expiryGrace", expiryGrace.String(),
 		"activitySource", cfg.Activity.Source, "activityInterval", cfg.Activity.Interval.String(),
 		"activityUUIDAttributes", cfg.Activity.UUIDAttributes, "activityInstanceAttribute", cfg.Activity.InstanceAttribute,
-		"activityURL", cfg.Activity.URL, "activityNamespace", cfg.Activity.Namespace, "activityCAFile", cfg.Activity.CAFile,
+		"activityURL", usage.RedactURL(cfg.Activity.URL), "activityNamespace", cfg.Activity.Namespace, "activityCAFile", cfg.Activity.CAFile,
 		"metricsBindAddress", metricsAddr, "metricsSecure", metricsSecure, "metricsCertDir", metricsCertDir)
 	if cfg.Activity.Source == controller.ActivitySimulated {
 		logger.Warn("--activity-source=simulated: GPU usage is read from a ConfigMap that anyone who may edit the application namespace can write, " +

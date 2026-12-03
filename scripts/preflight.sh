@@ -39,6 +39,10 @@
 #     serviceaccount:ns/name that check 16 does not report: trusted
 #     provisioning identities. Check 16 only asks (oc adm policy who-can makes
 #     ResourceAccessReviews, which store nothing).
+#   PREFLIGHT_ALLOW_SIMULATED=1  lets check 19 pass an overlay that sets
+#     --activity-source=simulated (deploy/components/sim-activity), for a
+#     development cluster only: anyone who may edit the application namespace
+#     can fake its GPU activity.
 # Needs only oc (and bash and awk), logged in to the target cluster; check
 # 19 also uses curl when it is installed.
 
@@ -1245,23 +1249,44 @@ fi
 # get pods.metrics.k8s.io there, the right the Thanos querier's tenancy port
 # 9092 checks (to confirm on real GPUs); and the querier holds framebuffer
 # series of that namespace (a warning only: the exporter may come later).
-# Input: the records of ag_awk. Output: none, simulated, "prometheus <url>
-# <namespace>" with the controller's defaults, or "bad <reason>".
+# The simulated source (development only) fails, unless
+# PREFLIGHT_ALLOW_SIMULATED=1.
+# Input: the records of ag_awk, and allowsim (PREFLIGHT_ALLOW_SIMULATED).
+# Output: none, simulated (allowed), "prometheus <url> <namespace>" with the
+# controller's defaults, or "bad <reason>".
 IFS= read -r -d '' ac_awk <<'AWK' || true
 $1 == "deploy" && $2 == "controller" && $3 == "activitysource" { src = $4 }
 $1 == "deploy" && $2 == "controller" && $3 == "activityurl" { url = $4 }
 $1 == "deploy" && $2 == "controller" && $3 == "activityns" { ns = $4 }
 END {
-  if (src == "" || src == "none" || src == "simulated") { print (src == "" ? "none" : src); exit }
+  if (src == "" || src == "none") { print "none"; exit }
+  if (src == "simulated" && allowsim == "1") { print "simulated"; exit }
+  if (src == "simulated") {
+    print "bad --activity-source=simulated is for development clusters only (anyone who may edit the application namespace can fake GPU activity with it): remove deploy/components/sim-activity from the overlay, or set PREFLIGHT_ALLOW_SIMULATED=1 on a development cluster"; exit
+  }
   if (src != "prometheus") { print "bad --activity-source=" src " is not none, prometheus or simulated"; exit }
   if (url == "") url = "https://thanos-querier.openshift-monitoring.svc:9092"
   if (ns == "") ns = "nvidia-gpu-operator"
   if (length(ns) > 63 || ns !~ /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/) { print "bad --activity-namespace=" ns " is not a DNS label"; exit }
-  if (url !~ /^https:\/\/[^\/?#@]+(\/[^?#@]*)?$/ && url !~ /^http:\/\/(localhost|127\.[0-9]+\.[0-9]+\.[0-9]+|\[::1\])(:[0-9]+)?(\/[^?#@]*)?$/) {
+  # A host (a name, or an IPv6 address in brackets), then an optional
+  # numeric port, as Go's url.Parse and Hostname require.
+  if (url !~ /^https:\/\/(\[[0-9a-fA-F:.]+\]|[^][\/?#@:]+)(:[0-9]*)?(\/[^?#@]*)?$/ && url !~ /^http:\/\/(localhost|127\.[0-9]+\.[0-9]+\.[0-9]+|\[::1\])(:[0-9]*)?(\/[^?#@]*)?$/) {
     print "bad --activity-url=" url " must be https (http only on loopback), with a host and no credentials, query or fragment"; exit
   }
   print "prometheus " url " " ns
 }
+AWK
+# ar_awk: "yes" when the rendered overlay holds the Role
+# opengpuaas-activity-reader in the namespace ns (a namespace transformer may
+# have moved it; a RoleBinding of that name does not count). Run by
+# internal/pools TestPreflightActivityRole.
+IFS= read -r -d '' ar_awk <<'AWK' || true
+function flush() { if (kind == "Role" && name == "opengpuaas-activity-reader" && nsp == ns) found = 1; kind = name = nsp = ""; top = "" }
+/^---/ { flush(); next }
+/^[A-Za-z]/ { top = $1; if ($1 == "kind:") kind = $2; next }
+top == "metadata:" && /^  name: / { name = $2 }
+top == "metadata:" && /^  namespace: / { nsp = $2 }
+END { flush(); if (found) print "yes" }
 AWK
 # ac_series NAMESPACE: the number of DCGM_FI_DEV_FB_USED series of the
 # namespace, read through the querier's Route with this login's token (sent
@@ -1286,9 +1311,10 @@ ac_series() {
     *) echo "?the querier answered: $(printf '%s' "$ac_ans" | head -c 200)" ;;
   esac
 }
-ac="$(printf '%s\n' "$ag_out" | awk "$ac_awk")"
+ac="$(printf '%s\n' "$ag_out" | awk -v allowsim="${PREFLIGHT_ALLOW_SIMULATED:-}" "$ac_awk")"
 case "$ac" in
   bad\ *) fail "activity source: ${ac#bad }" ;;
+  simulated) warn "activity source simulated (development only), allowed by PREFLIGHT_ALLOW_SIMULATED=1: anyone who may edit the application namespace can fake GPU activity" ;;
   prometheus\ *)
     ac_ns="${ac##* }"
     ac_sa="system:serviceaccount:${ns:-opengpuaas}:opengpuaas-controller"
@@ -1298,10 +1324,10 @@ case "$ac" in
       pass "activity source prometheus: the DCGM exporter's namespace $ac_ns exists"
       if [ "$(oc auth can-i get pods.metrics.k8s.io -n "$ac_ns" --as="$ac_sa" 2>/dev/null)" = yes ]; then
         pass "activity source prometheus: $ac_sa may get pods.metrics.k8s.io in $ac_ns (the right the querier's tenancy port checks; to confirm on real GPUs)"
-      elif printf '%s\n' "$rendered" | grep -q '^  name: opengpuaas-activity-reader$'; then
-        warn "activity source prometheus: $ac_sa may not get pods.metrics.k8s.io in $ac_ns yet (or you may not impersonate it): the overlay's Role opengpuaas-activity-reader grants it at install; run this again after"
+      elif [ "$(printf '%s\n' "$rendered" | tr -d '\r' | awk -v ns="$ac_ns" "$ar_awk")" = yes ]; then
+        warn "activity source prometheus: $ac_sa may not get pods.metrics.k8s.io in $ac_ns yet (or you may not impersonate it): the overlay's Role opengpuaas-activity-reader in $ac_ns grants it at install; run this again after"
       else
-        fail "activity source prometheus: $ac_sa may not get pods.metrics.k8s.io in $ac_ns and the overlay grants it nowhere: include deploy/components/activity-prometheus, or every read is refused and every reservation's usage stays unknown"
+        fail "activity source prometheus: $ac_sa may not get pods.metrics.k8s.io in $ac_ns and the overlay has no Role opengpuaas-activity-reader in $ac_ns: include deploy/components/activity-prometheus (with no namespace transformer moving its Role), or every read is refused and every reservation's usage stays unknown"
       fi
     fi
     ac_n="$(ac_series "$ac_ns")"

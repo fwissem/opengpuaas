@@ -15,19 +15,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// The DCGM series the sources read, with the labels that name a device.
-const (
-	// metricEngineActive is the graphics engine activity, a 0-1 ratio, per
-	// GPU instance on MIG.
-	metricEngineActive = "DCGM_FI_PROF_GR_ENGINE_ACTIVE"
-	// metricGPUUtil is the GPU utilisation in percent, per whole GPU.
-	metricGPUUtil = "DCGM_FI_DEV_GPU_UTIL"
-	// metricFBUsed is the framebuffer used, in MiB.
-	metricFBUsed  = "DCGM_FI_DEV_FB_USED"
-	labelUUID     = "UUID"
-	labelInstance = "GPU_I_ID"
-)
-
 // SimulatedConfigMap is the ConfigMap the simulated source reads, in the
 // controller's namespace. Its key series holds DCGM series in Prometheus text
 // format, each value the current one; its key unlisted says what a device not

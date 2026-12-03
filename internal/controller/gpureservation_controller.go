@@ -292,17 +292,12 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err := mgr.Add(tp); err != nil {
 		return fmt.Errorf("add the team publisher: %w", err)
 	}
-	if a := r.cfg.Activity; a.Source == ActivitySimulated || a.Source == ActivityPrometheus {
-		var src usage.Source
-		if a.Source == ActivityPrometheus {
-			prom, err := usage.NewPrometheus(usage.PrometheusConfig{URL: a.URL, Namespace: a.Namespace, CAFile: a.CAFile})
-			if err != nil {
-				return fmt.Errorf("the prometheus activity source: %w", err)
-			}
-			src = prom
-		} else {
-			src = usage.NewSimulated(r.apiReader, types.NamespacedName{Namespace: r.cfg.PolicyParams.Namespace, Name: usage.SimulatedConfigMap})
-		}
+	src, err := newActivitySource(r.cfg.Activity, r.apiReader, r.cfg.PolicyParams)
+	if err != nil {
+		return err
+	}
+	if src != nil {
+		a := r.cfg.Activity
 		p := newUsagePoller(mgr.GetCache(), src, usage.Attributes{UUID: a.UUIDAttributes, Instance: a.InstanceAttribute},
 			a.Interval, r.idleSettings, r.usageChanged)
 		r.usage.Store(p)
@@ -311,6 +306,24 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		}
 	}
 	return nil
+}
+
+// newActivitySource builds the source of the activity configuration, nil
+// for none. The simulated source reads its ConfigMap through reader in the
+// namespace of params; the Prometheus source fails here when its CA cannot
+// be read, so the controller does not start.
+func newActivitySource(a ActivityConfig, reader client.Reader, params types.NamespacedName) (usage.Source, error) {
+	switch a.Source {
+	case ActivityPrometheus:
+		prom, err := usage.NewPrometheus(usage.PrometheusConfig{URL: a.URL, Namespace: a.Namespace, CAFile: a.CAFile})
+		if err != nil {
+			return nil, fmt.Errorf("the prometheus activity source: %w", err)
+		}
+		return prom, nil
+	case ActivitySimulated:
+		return usage.NewSimulated(reader, types.NamespacedName{Namespace: params.Namespace, Name: usage.SimulatedConfigMap}), nil
+	}
+	return nil, nil
 }
 
 // assignmentsInNamespace maps a namespace, or an object in a namespace, to the

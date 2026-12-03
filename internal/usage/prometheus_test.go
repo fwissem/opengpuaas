@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -21,13 +22,14 @@ import (
 )
 
 // The three queries for the default namespace and a 90 s window, written out:
-// the namespace is a constant label filter and the window is in seconds.
+// the namespace is a constant label filter and the range is the window in
+// seconds widened by one scrape interval (30 s), so 120 s.
 const (
-	wantPeakQuery = `max by (UUID, GPU_I_ID) (max_over_time(DCGM_FI_PROF_GR_ENGINE_ACTIVE{namespace="nvidia-gpu-operator"}[90s]) * 100)` +
-		` or max by (UUID, GPU_I_ID) (max_over_time(DCGM_FI_DEV_GPU_UTIL{namespace="nvidia-gpu-operator"}[90s]))`
-	wantAvgQuery = `max by (UUID, GPU_I_ID) (avg_over_time(DCGM_FI_PROF_GR_ENGINE_ACTIVE{namespace="nvidia-gpu-operator"}[90s]) * 100)` +
-		` or max by (UUID, GPU_I_ID) (avg_over_time(DCGM_FI_DEV_GPU_UTIL{namespace="nvidia-gpu-operator"}[90s]))`
-	wantMemQuery = `max by (UUID, GPU_I_ID) (max_over_time(DCGM_FI_DEV_FB_USED{namespace="nvidia-gpu-operator"}[90s]))`
+	wantPeakQuery = `max by (UUID, GPU_I_ID) (max_over_time(DCGM_FI_PROF_GR_ENGINE_ACTIVE{namespace="nvidia-gpu-operator"}[120s]) * 100)` +
+		` or max by (UUID, GPU_I_ID) (max_over_time(DCGM_FI_DEV_GPU_UTIL{namespace="nvidia-gpu-operator"}[120s]))`
+	wantAvgQuery = `max by (UUID, GPU_I_ID) (avg_over_time(DCGM_FI_PROF_GR_ENGINE_ACTIVE{namespace="nvidia-gpu-operator"}[120s]) * 100)` +
+		` or max by (UUID, GPU_I_ID) (avg_over_time(DCGM_FI_DEV_GPU_UTIL{namespace="nvidia-gpu-operator"}[120s]))`
+	wantMemQuery = `max by (UUID, GPU_I_ID) (max_over_time(DCGM_FI_DEV_FB_USED{namespace="nvidia-gpu-operator"}[120s]))`
 )
 
 // querier is a fake Thanos querier: it answers each query text with a
@@ -38,6 +40,8 @@ type querier struct {
 	queries  []string
 	auth     []string
 	nsParams []string
+	times    []string
+	partial  []string
 }
 
 func (q *querier) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -47,6 +51,8 @@ func (q *querier) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	q.queries = append(q.queries, query)
 	q.auth = append(q.auth, r.Header.Get("Authorization"))
 	q.nsParams = append(q.nsParams, r.URL.Query().Get("namespace"))
+	q.times = append(q.times, r.URL.Query().Get("time"))
+	q.partial = append(q.partial, r.URL.Query().Get("partial_response"))
 	body, ok := q.bodies[query]
 	if r.URL.Path != "/api/v1/query" || !ok {
 		http.Error(w, `{"status":"error","error":"unexpected query"}`, http.StatusBadRequest)
@@ -95,10 +101,11 @@ func allQueries(peak, avg, mem string) *querier {
 }
 
 // TestPrometheusRead: the exact queries (the namespace constant, the window
-// rounded up to whole seconds), the vector parse, the GPU_UTIL arm of the
-// or (a whole GPU without GPU_I_ID), memory in MiB as bytes, the percent
-// that PromQL computed from the ratio, and the namespace parameter that the
-// tenancy port checks.
+// rounded up to whole seconds and widened by one scrape interval), the vector
+// parse, the GPU_UTIL arm of the or (a whole GPU without GPU_I_ID), memory in
+// MiB as bytes, the percent that PromQL computed from the ratio, the
+// namespace parameter that the tenancy port checks, partial_response=false,
+// and one evaluation time, the read's, for the three queries.
 func TestPrometheusRead(t *testing.T) {
 	q := allQueries(
 		vectorBody(sample(`{"UUID":"GPU-A","GPU_I_ID":"2"}`, "35"), sample(`{"UUID":"GPU-B"}`, "50")),
@@ -117,8 +124,15 @@ func TestPrometheusRead(t *testing.T) {
 		if ns != DefaultPrometheusNamespace {
 			t.Errorf("query %d: namespace parameter %q, want %q", i, ns, DefaultPrometheusNamespace)
 		}
+		if q.partial[i] != "false" {
+			t.Errorf("query %d: partial_response %q, want false", i, q.partial[i])
+		}
 	}
 	a := got[Device{UUID: "GPU-A", Instance: "2"}]
+	want := strconv.FormatFloat(float64(a.At.UnixMilli())/1000, 'f', 3, 64)
+	if len(q.times) != 3 || q.times[0] != want || q.times[1] != want || q.times[2] != want {
+		t.Errorf("time parameters = %q, want %s (the read's time) on each query", q.times, want)
+	}
 	if a.PeakPercent != 35 || a.AvgPercent != 6.5 || a.PeakMemory != 9*gi || a.At.IsZero() {
 		t.Errorf("GPU-A/2 = %+v; want peak 35 %%, average 6.5 %%, 9Gi and the read time", a)
 	}
@@ -135,10 +149,14 @@ func TestPrometheusRead(t *testing.T) {
 // activity peak and a mean; memory alone is no reading; a series without a
 // UUID never becomes the zero Device (which would stand for every device);
 // an activity that is not a non-negative number leaves the device unknown;
-// a percent above 100 is capped.
+// a percent above 100 is capped; of two series of one device the higher
+// counts, and a NaN that comes first does not hide a later number.
 func TestPrometheusReadings(t *testing.T) {
 	q := allQueries(
 		vectorBody(
+			sample(`{"UUID":"GPU-DUP"}`, "NaN"),
+			sample(`{"UUID":"GPU-DUP"}`, "7"),
+			sample(`{"UUID":"GPU-DUP"}`, "5"),
 			sample(`{"UUID":"GPU-A"}`, "10"),
 			sample(`{"UUID":"GPU-NOAVG"}`, "10"),
 			sample(`{"GPU_I_ID":"1"}`, "10"),
@@ -147,6 +165,7 @@ func TestPrometheusReadings(t *testing.T) {
 			sample(`{"UUID":"GPU-HOT"}`, "250"),
 		),
 		vectorBody(
+			sample(`{"UUID":"GPU-DUP"}`, "3"),
 			sample(`{"UUID":"GPU-A"}`, "5"),
 			sample(`{"GPU_I_ID":"1"}`, "5"),
 			sample(`{"UUID":"GPU-NAN"}`, "5"),
@@ -165,6 +184,9 @@ func TestPrometheusReadings(t *testing.T) {
 	}
 	if r := got[Device{UUID: "GPU-HOT"}]; r.PeakPercent != 100 || r.AvgPercent != 100 {
 		t.Errorf("GPU-HOT = %+v; want the percents capped at 100", r)
+	}
+	if r, ok := got[Device{UUID: "GPU-DUP"}]; !ok || r.PeakPercent != 7 || r.AvgPercent != 3 {
+		t.Errorf("GPU-DUP = %+v, %v; want the higher of its series, 7 %%, past the NaN", r, ok)
 	}
 	for _, d := range []Device{{UUID: "GPU-NOAVG"}, {}, {Instance: "1"}, {UUID: "GPU-NAN"}, {UUID: "GPU-NEG"}, {UUID: "GPU-MEM"}} {
 		if r, ok := got[d]; ok {
@@ -299,6 +321,9 @@ func TestPrometheusErrors(t *testing.T) {
 			_, _ = w.Write([]byte(`{"status":"error","errorType":"bad_data","error":"parse error","data":{"resultType":"vector","result":[]}}`))
 		},
 		"malformed JSON": func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"status":"success","data":`)) },
+		"warnings (a partial answer)": func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"status":"success","warnings":["store 10.0.0.1:10901 unavailable"],"data":{"resultType":"vector","result":[]}}`))
+		},
 		"not a vector": func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"matrix","result":[]}}`))
 		},
@@ -372,15 +397,31 @@ func TestValidatePrometheus(t *testing.T) {
 		"no scheme":             {"thanos-querier:9092", "a"},
 		"another scheme":        {"ftp://thanos-querier:9092", "a"},
 		"no host":               {"https:///api", "a"},
-		"credentials":           {"https://user:pw@thanos-querier:9092", "a"},
+		"credentials":           {"https://user:s3cret@thanos-querier:9092", "a"},
+		"credentials, http":     {"http://user:s3cret@thanos-querier:9092", "a"},
+		"credentials, bad URL":  {"https://user:s3cret@thanos querier", "a"},
 		"query":                 {"https://thanos-querier:9092/?query=up", "a"},
 		"fragment":              {"https://thanos-querier:9092/#x", "a"},
 		"not a URL":             {"https://thanos querier", "a"},
 		"loopback-looking name": {"http://127.0.0.1.example.com", "a"},
+		"no host, a port":       {"https://:9092", "a"},
+		"port not a number":     {"https://thanos-querier:abc", "a"},
 	} {
-		if err := ValidatePrometheus(c.url, c.ns); err == nil {
+		err := ValidatePrometheus(c.url, c.ns)
+		if err == nil {
 			t.Errorf("%s: ValidatePrometheus(%q, %q): no error", name, c.url, c.ns)
 		}
+		if err != nil && strings.Contains(err.Error(), "s3cret") {
+			t.Errorf("%s: the error shows the password: %v", name, err)
+		}
+	}
+	for _, raw := range []string{"https://user:s3cret@thanos-querier:9092", "https://user:s3cret@thanos querier"} {
+		if got := RedactURL(raw); strings.Contains(got, "s3cret") {
+			t.Errorf("RedactURL(%q) = %q, shows the password", raw, got)
+		}
+	}
+	if got := RedactURL(DefaultPrometheusURL); got != DefaultPrometheusURL {
+		t.Errorf("RedactURL(%q) = %q, want it unchanged", DefaultPrometheusURL, got)
 	}
 	if _, err := NewPrometheus(PrometheusConfig{URL: DefaultPrometheusURL, Namespace: "GPU"}); err == nil {
 		t.Error("NewPrometheus with a namespace that is not a DNS label: no error")

@@ -507,18 +507,24 @@ func setDeployment(u *unstructured.Unstructured, s Settings) error {
 		}
 		argList[i] = flag + "=" + value
 	}
-	if u.GetName() == ControllerDeployment && s.ExpiryGrace != nil {
-		arg := "--expiry-grace=" + formatDuration(*s.ExpiryGrace)
-		if i := argIndex(argList, "--expiry-grace"); i >= 0 {
-			argList[i] = arg
+	// Arguments the base may not carry: replaced where it does, else added
+	// after its arguments.
+	setArg := func(flag, value string) {
+		if i := argIndex(argList, flag); i >= 0 {
+			argList[i] = flag + "=" + value
 		} else {
-			argList = append(argList, arg)
+			argList = append(argList, flag+"="+value)
 		}
 	}
-	// The base measures nothing; the prometheus source is added after the
-	// base's arguments. Its read Role is not rendered (see OpenGPUaaSActivity).
+	if u.GetName() == ControllerDeployment && s.ExpiryGrace != nil {
+		setArg("--expiry-grace", formatDuration(*s.ExpiryGrace))
+	}
+	// The base measures nothing. The prometheus source's read Role is not
+	// rendered (see OpenGPUaaSActivity).
 	if u.GetName() == ControllerDeployment && s.ActivitySource == v1alpha1.ActivitySourcePrometheus {
-		argList = append(argList, "--activity-source=prometheus", "--activity-url="+s.ActivityURL, "--activity-namespace="+s.ActivityNamespace)
+		setArg("--activity-source", string(v1alpha1.ActivitySourcePrometheus))
+		setArg("--activity-url", s.ActivityURL)
+		setArg("--activity-namespace", s.ActivityNamespace)
 	}
 	if err := unstructured.SetNestedStringSlice(c, argList, "args"); err != nil {
 		return err

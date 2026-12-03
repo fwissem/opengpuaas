@@ -16,15 +16,24 @@
 # series carry namespace=nvidia-gpu-operator.
 #
 # The exporter in another namespace: change the namespace of the Role and
-# RoleBinding below and add --activity-namespace=<it>. Another querier (the
+# RoleBinding in activity-prometheus.yaml and add --activity-namespace=<it>.
+# The application in another namespace than opengpuaas: set the RoleBinding
+# subject's namespace to it. Another querier (the
 # fallback is port 9091, which needs cluster-monitoring-view, a read of
 # every metric of the cluster): add --activity-url=<it>. A CA other than the
-# service CA: --activity-ca-file=<a mounted file>. A namespace transformer
+# service CA: --activity-ca-file=<a mounted file>; the controller reads the
+# CA once at start, so restart it after the CA rotates. A namespace transformer
 # in your overlay (namespace:) would move the Role into the application
 # namespace: keep it in the GPU operator's.
 #
 # Without the Role, every read fails (403): every reservation's usage is
 # unknown, never idle, never released.
+#
+# Installed by the operator (spec.activity.source: prometheus): the operator
+# does not create the Role. Apply activity-prometheus.yaml alone with
+# oc apply -f (a Component does not build on its own with oc apply -k), the
+# Role's namespace set to the GPU operator's namespace and the RoleBinding
+# subject's namespace to the application namespace (spec.namespace).
 apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component
 resources:

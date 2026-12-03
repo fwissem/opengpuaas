@@ -92,10 +92,15 @@ spec:
                       Source is none (the default: nothing is measured, so nothing is
                       flagged idle or released) or prometheus: the NVIDIA DCGM exporter's
                       series, read through the Thanos querier with the controller's
-                      ServiceAccount token and the service CA. The token must be allowed to
-                      read the metrics of the namespace below: the operator does not create
-                      that Role; a cluster administrator applies the Role and RoleBinding
-                      of deploy/components/activity-prometheus.
+                      ServiceAccount token and the service CA (read once at start: restart
+                      the controller after it rotates). The token must be allowed to read
+                      the metrics of the namespace below, and the operator does not create
+                      that Role: a cluster administrator applies the file
+                      deploy/components/activity-prometheus/activity-prometheus.yaml alone
+                      (oc apply -f), with the Role's namespace set to the GPU operator's
+                      namespace and the RoleBinding subject's namespace set to the
+                      application namespace (spec.namespace). Without it every read is
+                      refused and every reservation's usage stays unknown.
                     enum:
                     - none
                     - prometheus
@@ -104,7 +109,10 @@ spec:
                     description: |-
                       URL is the querier, https. Empty: the tenancy port of the Thanos
                       querier, https://thanos-querier.openshift-monitoring.svc:9092, which
-                      lets the token read the one namespace below.
+                      lets the token read the one namespace below. The controller sends its
+                      ServiceAccount token, which carries its cluster-wide rights, to this
+                      host: name only the cluster's own querier. Only those who may escalate
+                      ClusterRoles may change this object.
                     maxLength: 2048
                     pattern: ^https://[^\s?#@]+$
                     type: string
@@ -760,10 +768,15 @@ spec:
                           Source is none (the default: nothing is measured, so nothing is
                           flagged idle or released) or prometheus: the NVIDIA DCGM exporter's
                           series, read through the Thanos querier with the controller's
-                          ServiceAccount token and the service CA. The token must be allowed to
-                          read the metrics of the namespace below: the operator does not create
-                          that Role; a cluster administrator applies the Role and RoleBinding
-                          of deploy/components/activity-prometheus.
+                          ServiceAccount token and the service CA (read once at start: restart
+                          the controller after it rotates). The token must be allowed to read
+                          the metrics of the namespace below, and the operator does not create
+                          that Role: a cluster administrator applies the file
+                          deploy/components/activity-prometheus/activity-prometheus.yaml alone
+                          (oc apply -f), with the Role's namespace set to the GPU operator's
+                          namespace and the RoleBinding subject's namespace set to the
+                          application namespace (spec.namespace). Without it every read is
+                          refused and every reservation's usage stays unknown.
                         enum:
                         - none
                         - prometheus
@@ -772,7 +785,10 @@ spec:
                         description: |-
                           URL is the querier, https. Empty: the tenancy port of the Thanos
                           querier, https://thanos-querier.openshift-monitoring.svc:9092, which
-                          lets the token read the one namespace below.
+                          lets the token read the one namespace below. The controller sends its
+                          ServiceAccount token, which carries its cluster-wide rights, to this
+                          host: name only the cluster's own querier. Only those who may escalate
+                          ClusterRoles may change this object.
                         maxLength: 2048
                         pattern: ^https://[^\s?#@]+$
                         type: string

@@ -2,6 +2,11 @@ package controller
 
 import (
 	"encoding/json"
+	"encoding/pem"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -509,6 +514,44 @@ func TestConfigValidateActivity(t *testing.T) {
 		if err := c.Validate(); err == nil {
 			t.Errorf("%s: no error", name)
 		}
+	}
+}
+
+// TestNewActivitySource: the branch of SetupWithManager that builds the
+// source. Prometheus with a CA file that cannot be read fails the set-up
+// (the controller does not start); with a readable CA it builds the
+// Prometheus source; simulated builds the ConfigMap source; none builds
+// nothing.
+func TestNewActivitySource(t *testing.T) {
+	params := types.NamespacedName{Namespace: "opengpuaas", Name: "params"}
+	prom := ActivityConfig{Source: ActivityPrometheus, URL: usage.DefaultPrometheusURL, Namespace: usage.DefaultPrometheusNamespace}
+
+	bad := prom
+	bad.CAFile = filepath.Join(t.TempDir(), "absent.crt")
+	if src, err := newActivitySource(bad, nil, params); err == nil {
+		t.Errorf("prometheus with an absent CA file: %T, no error", src)
+	}
+
+	good := prom
+	good.CAFile = filepath.Join(t.TempDir(), "ca.crt")
+	srv := httptest.NewTLSServer(http.NotFoundHandler())
+	srv.Close()
+	if err := os.WriteFile(good.CAFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if src, err := newActivitySource(good, nil, params); err != nil {
+		t.Errorf("prometheus: %v", err)
+	} else if _, ok := src.(*usage.Prometheus); !ok {
+		t.Errorf("prometheus built a %T", src)
+	}
+
+	if src, err := newActivitySource(ActivityConfig{Source: ActivitySimulated}, nil, params); err != nil {
+		t.Errorf("simulated: %v", err)
+	} else if _, ok := src.(*usage.Simulated); !ok {
+		t.Errorf("simulated built a %T", src)
+	}
+	if src, err := newActivitySource(ActivityConfig{Source: ActivityNone}, nil, params); src != nil || err != nil {
+		t.Errorf("none built %T, %v; want nothing", src, err)
 	}
 }
 
