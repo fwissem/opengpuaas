@@ -205,6 +205,7 @@ func (r *GPUReservationReconciler) applyBilling(ctx context.Context, be *billing
 	}
 	be.ledger.Set(out)
 	if !exhausted(rec) && exhausted(out) {
+		billingSplitsExhausted.Inc()
 		r.recorder.Eventf(ga, corev1.EventTypeWarning, eventBillingSplitsExhausted,
 			"the billing record has %d intervals: it records no further change of team, organisation, level, kind or price until this hold ends",
 			len(out.Intervals))
@@ -333,6 +334,7 @@ func (k *billingKeeper) run(ctx context.Context) {
 			continue
 		}
 		retired++
+		billingRecordsRetired.Inc()
 	}
 	notEnded, err := be.store.List(ctx, billing.Query{NotEnded: true})
 	if err != nil {
@@ -353,6 +355,7 @@ func (k *billingKeeper) run(ctx context.Context) {
 		}
 		be.ledger.Set(closed)
 		orphans++
+		billingOrphansClosed.Inc()
 		k.r.recorder.Eventf(&v1alpha1.GPUUsageRecord{ObjectMeta: metav1.ObjectMeta{Namespace: k.r.cfg.PolicyParams.Namespace, Name: string(rec.UID)}},
 			corev1.EventTypeWarning, eventBillingOrphaned,
 			"reservation %s/%s is gone without its release: its billing record is closed now, an estimated end", rec.Namespace, rec.Name)
