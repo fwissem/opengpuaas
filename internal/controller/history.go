@@ -191,10 +191,13 @@ func (w *historyWriter) flush(ctx context.Context, deadline time.Time) {
 	hours := w.poolSamples.Take()
 	days := historyDays.Load()
 	for _, pool := range w.pools {
-		pts, deltas := hours[pool], days.Take(pool)
-		if len(pts) == 0 && len(deltas) == 0 {
+		// One write per pool per hour, at the hour's end: the day's counts
+		// wait for it.
+		pts := hours[pool]
+		if len(pts) == 0 {
 			continue
 		}
+		deltas := days.Take(pool)
 		if late() || !w.writePool(ctx, pool, pts, deltas) {
 			w.poolSamples.Requeue(pool, pts)
 			days.Requeue(pool, deltas)
