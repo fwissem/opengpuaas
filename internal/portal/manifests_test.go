@@ -1354,17 +1354,46 @@ func TestControllerRestrictionsSystemNamespaceMatchesRule(t *testing.T) {
 	}
 }
 
-// TestLabelerRole checks the role scope target of decision 24: the
+// TestPortalHasNoInstallObjectRight: decision 35 gives the portal's
+// ServiceAccount no right on the install object; the MIG switch writes it
+// with the administrator's own token. Neither the portal's ClusterRole nor
+// its Role on the parameters holds a rule on opengpuaas (TestPortalRole pins
+// the ClusterRole's exact rules).
+func TestPortalHasNoInstallObjectRight(t *testing.T) {
+	t.Parallel()
+	var role rbacv1.ClusterRole
+	decodeOne(t, "portal/clusterrole.yaml", &role)
+	rules := role.Rules
+	for _, doc := range manifestDocs(t, "portal/params-role.yaml") {
+		var r rbacv1.Role
+		if err := yaml.Unmarshal(doc, &r); err != nil {
+			t.Fatal(err)
+		}
+		rules = append(rules, r.Rules...)
+	}
+	for _, r := range rules {
+		if slices.ContainsFunc(r.Resources, func(res string) bool { return res == "*" || res == "opengpuaas" || strings.HasPrefix(res, "opengpuaas/") }) &&
+			(slices.Contains(r.APIGroups, "opengpuaas.io") || slices.Contains(r.APIGroups, "*")) {
+			t.Errorf("the portal's ServiceAccount holds %+v on the install object", r)
+		}
+	}
+}
+
+// TestLabelerRole checks the role scope target of decisions 24 and 35: the
 // ClusterRole opengpuaas-namespace-labeler grants exactly get and patch on
-// namespaces, and no binding anywhere in deploy/base names it. It is the
-// reference of the scope role:opengpuaas-namespace-labeler:*, which narrows
-// an administrator's own token to what that user may already do; bound to a
-// subject it would be a grant.
+// namespaces and on the install object OpenGPUaaS named cluster, and no
+// binding anywhere in deploy/base names it. It is the reference of the scope
+// role:opengpuaas-namespace-labeler:*, which narrows an administrator's own
+// token to what that user may already do; bound to a subject it would be a
+// grant.
 func TestLabelerRole(t *testing.T) {
 	t.Parallel()
 	var role rbacv1.ClusterRole
 	decodeOne(t, "portal/labeler-clusterrole.yaml", &role)
-	want := []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"namespaces"}, Verbs: []string{"get", "patch"}}}
+	want := []rbacv1.PolicyRule{
+		{APIGroups: []string{""}, Resources: []string{"namespaces"}, Verbs: []string{"get", "patch"}},
+		{APIGroups: []string{"opengpuaas.io"}, Resources: []string{"opengpuaas"}, ResourceNames: []string{"cluster"}, Verbs: []string{"get", "patch"}},
+	}
 	if role.Kind != "ClusterRole" || role.Name != auth.LabelerRole || role.AggregationRule != nil || !reflect.DeepEqual(role.Rules, want) {
 		t.Errorf("%s %s (aggregation %v) rules %+v, want ClusterRole %s with exactly %+v", role.Kind, role.Name, role.AggregationRule, role.Rules, auth.LabelerRole, want)
 	}
