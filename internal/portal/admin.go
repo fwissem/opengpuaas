@@ -384,20 +384,31 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 // for a decision, and the cards of inv; nil inv (the inventory cannot be
 // read) leaves the Cards tile out rather than show a figure it cannot know.
 func adminTiles(items []v1alpha1.GPUReservation, waiting int, inv *InventoryView) []tile {
+	named := []v1alpha1.GPUReservationPhase{v1alpha1.PhaseReserved, v1alpha1.PhasePending, v1alpha1.PhaseExpired,
+		v1alpha1.PhaseReleasing, v1alpha1.PhaseFailed}
 	phases := map[v1alpha1.GPUReservationPhase]int{}
-	idle := 0
+	idle, other := 0, 0
 	for i := range items {
-		phases[items[i].Status.Phase]++
-		if meta.IsStatusConditionTrue(items[i].Status.Conditions, v1alpha1.ConditionIdle) {
+		a := &items[i]
+		if !slices.Contains(named, a.Status.Phase) {
+			other++ // not reconciled yet, or a phase this page does not name
+		}
+		phases[a.Status.Phase]++
+		// Idle means a running reservation: not one in its expiry grace,
+		// being released, or deleted.
+		if a.Status.Phase == v1alpha1.PhaseReserved && a.DeletionTimestamp == nil &&
+			meta.IsStatusConditionTrue(a.Status.Conditions, v1alpha1.ConditionIdle) {
 			idle++
 		}
 	}
 	var counts []string
-	for _, ph := range []v1alpha1.GPUReservationPhase{v1alpha1.PhaseReserved, v1alpha1.PhasePending, v1alpha1.PhaseExpired,
-		v1alpha1.PhaseReleasing, v1alpha1.PhaseFailed} {
+	for _, ph := range named {
 		if n := phases[ph]; n > 0 {
 			counts = append(counts, strconv.Itoa(n)+" "+strings.ToLower(string(ph)))
 		}
+	}
+	if other > 0 {
+		counts = append(counts, strconv.Itoa(other)+" other")
 	}
 	if len(counts) == 0 {
 		counts = []string{"none yet"}
@@ -411,42 +422,6 @@ func adminTiles(items []v1alpha1.GPUReservation, waiting int, inv *InventoryView
 		tiles = append(tiles, cardsTile(inv))
 	}
 	return tiles
-}
-
-// cardsTile is the Cards tile: the cards of every pool, the pools shown (a
-// pool with a Problem is not), and the unhealthy cards and those in
-// maintenance when there are any.
-func cardsTile(inv *InventoryView) tile {
-	cards, shown, unhealthy, maintenance := 0, 0, 0, 0
-	for _, p := range inv.Pools {
-		cards += p.CardCount
-		if p.Problem == "" {
-			shown++
-		}
-		for _, c := range p.Cards {
-			if c.Health != "" {
-				unhealthy++
-			}
-			if c.Maintenance != "" {
-				maintenance++
-			}
-		}
-	}
-	note := "in " + strconv.Itoa(shown) + " pool"
-	if shown != 1 {
-		note += "s"
-	}
-	var states []string
-	if unhealthy > 0 {
-		states = append(states, strconv.Itoa(unhealthy)+" unhealthy")
-	}
-	if maintenance > 0 {
-		states = append(states, strconv.Itoa(maintenance)+" in maintenance")
-	}
-	if len(states) > 0 {
-		note += "; " + strings.Join(states, ", ")
-	}
-	return tile{Label: "Cards", Figure: strconv.Itoa(cards), Note: note}
 }
 
 // adminNamespaceInfo is what the table needs of an assignment's namespace.

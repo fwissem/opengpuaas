@@ -58,12 +58,12 @@ func (s *Server) handleAdminFragmentationPage(w http.ResponseWriter, r *http.Req
 		return
 	}
 	page := &adminFragmentationPage{GeneratedAt: inv.GeneratedAt, Pools: []fragPool{}}
-	classes := segClasses(list.Items)
+	colours := teamColoursOf(list.Items)
 	for _, pv := range inv.Pools {
 		fp := fragPool{Name: pv.Name, Title: pv.ReadableName, Model: pv.Model, Problem: pv.Problem, Cards: []fragCard{}}
 		cp, _ := inv.catalog.Pool(pv.Name)
 		for _, c := range pv.Cards {
-			segs := colour(sliceBar(c.card, pv.migMode, holderWords(pv.Name, c.Attribute, list.Items)), classes)
+			segs := sliceBar(c.card, pv.migMode, holderWords(pv.Name, c.Attribute, list.Items, colours))
 			fc := fragCard{Card: c, PartlyUsed: c.BusyDevices > 0 && c.FreeDevices > 0, Shapes: c.Sizes, Holders: []fragHolder{},
 				Bar: newCardBar(c.Number, c.card, pv.migMode, segs)}
 			for i := range list.Items {

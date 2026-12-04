@@ -246,7 +246,7 @@ The DRA driver reports a faulty card with a taint of effect `NoSchedule` or `NoE
 
 `--expiry-grace` on the controller (default `72h`, from `0` to `720h`) is the time between a reservation's end date and its deletion date. The controller refuses to start with a value outside these bounds.
 
-- **At the end date** the reservation turns `Expired`; `status.deleteAfter` holds the deletion date, and the `Expired` condition and event say when it will be deleted. My namespaces shows "Will be deleted on"; the Admin view shows the date in the reservation's detail panel. Renewing before the deletion date clears both.
+- **At the end date** the reservation turns `Expired`; `status.deleteAfter` holds the deletion date, and the `Expired` condition and event say when it will be deleted. My namespaces shows "Will be deleted on"; the Administration menu's Reservations page shows the date in the reservation's detail panel. Renewing before the deletion date clears both.
 - **The published date only moves later.** It is the latest of the date already published, the end date plus the grace, and the first publication plus the grace. The controller acts on a date only after reading it back from the API server, never in the reconcile that set or moved it. Raising `--expiry-grace` moves the dates of expired reservations later; lowering it moves none earlier. A grace of 0 (tests and development clusters) deletes at the end date. The one exception is **Reclaim now**: it moves the stop date of the deleted reservation to now (condition `Released=False`, reason `Reclaimed`).
 - **At the deletion date** the controller deletes the `GPUReservation` (event `DeletedAfterExpiry`) and stops the pods that use its claim, as listed in the claim's `status.reservedFor`. Each such pod is deleted once with its own `terminationGracePeriodSeconds`, never forced, and gets the event `PodStopped`, also recorded on the reservation. When the claim carries the scheduler's delete-protection finalizer, the claim is deleted first, so the scheduler gives it to no new pod. The reservation is `Releasing` with reason `StoppingPods` until no pod uses the claim; then the claim goes and the GPU goes back to the pool. The pods are deleted, not evicted: PodDisruptionBudgets are not consulted.
 - **Pods made by a controller** (Deployments, StatefulSets, Jobs and the like) are stopped the same way; their owner is left alone and its replacement pod stays `Pending`. The `PodStopped` event names the owner. Tell the namespace's users to scale such workloads down or move them to a new reservation before the deletion date.
@@ -256,7 +256,7 @@ The DRA driver reports a faulty card with a taint of effect `NoSchedule` or `NoE
 
 ## How deleting and expiry work
 
-This is what the Reservations page of the Admin view refers to under its table.
+This is what the Reservations page of the Administration menu refers to under its table.
 
 - **Deleting a reservation** gives its GPU back to the pool. While no pod uses it, it goes at once. While pods still use it, the reservation waits until a stop date, shown in its detail panel as "pods stopped on": the reservation's own deletion date if it had one, otherwise the later of its end date plus the grace period and the moment of the delete plus that grace period. The grace period is three days unless it was set to another length at install time (from none to 30 days). On that date the platform stops those pods, each within its own termination grace period, and then gives the GPU back.
 - **An expired reservation** is deleted on the date shown in its detail panel under "Deleted on". The date is set when it expires and is never moved earlier. On that date the platform first stops the pods that still use the reservation, then gives the GPU back.
@@ -264,7 +264,7 @@ This is what the Reservations page of the Admin view refers to under its table.
 - **A reservation that lost its team access** (its namespace has no team label any more, moved to another team, or its team is switched off) cannot be renewed and runs until its end date. Nothing is stopped. Its detail panel says what gives access back.
 - **The usage figures** are what the platform publishes on each reservation, at most every 5 minutes; the portal queries no monitoring system. The Usage header sorts the table by the peak over the reserved size (again to reverse); reservations without the figure come last. The table can also be sorted by GPU use, last activity, usage state (Active, Idle with the longest first, Release at with the soonest first, Unknown) or suggested size with the `sort` parameter of the page's address (`use`, `activity`, `state`, `suggested`; a leading `-` reverses).
 
-## The Admin view
+## The Administration pages
 
 Only holders of the `opengpuaas-admin` role see these pages. A fresh install has none unless `scripts/install.sh` was given `--admin-user` or `--admin-group`. Add or remove administrators with `scripts/grant-admin.sh --user <name>` (or `--group <name>`, `--remove` to withdraw), which keeps them in one ClusterRoleBinding, `opengpuaas-admins`, and refuses `system:` names such as `system:authenticated`. The portal asks the API server, fresh on every request, whether the user holds the marker permission (verb `administer` on `gpureservations/admin`). Anyone else gets "not found" on every `/admin` route, so the surface is not advertised; a failed review answers 503. Every write goes through the portal's write path (fresh identity, CSRF token bound to the identity, Origin check, body limit, 10 writes per minute per identity) and produces one structured log line.
 
@@ -367,7 +367,7 @@ The portal serves `/metrics` over HTTPS on `--metrics-bind-address` (`:8444` in 
 | `portal_sar_total` | SubjectAccessReviews sent, by result; cached answers are not counted. |
 | `opengpuaas_namespace_label_fence_present` | 1 when `namespace-label-fence` and its binding were found at the portal's last read of them, 0 when either was missing: alert on 0 for 5 minutes. |
 
-The 95th percentile of the Admin view's latency:
+The 95th percentile of the Administration pages' latency:
 
 ```
 histogram_quantile(0.95, sum by (le) (rate(portal_http_request_duration_seconds_bucket{route="/admin"}[5m])))
@@ -426,7 +426,7 @@ When the portal refuses a state-changing request (a cross-origin POST, a public-
 - **Administrators.** The portal acts with its own ServiceAccount for a user whose fresh review says `administer` on `gpureservations/admin`: renew or delete any reservation, decide Lifetime requests, change the settings of pools and teams, and read every reservation, event, pool, team and card. The portal never writes its own configuration (the `OpenGPUaaS` object) and creates no DeviceClass.
 - **Admission policies** (ValidatingAdmissionPolicy, installed with the application) reject GPU `ResourceClaim` and `ResourceClaimTemplate` writes for the pools and allocation pod writes from anyone but the controller, reject pods that request a pool as an extended resource, guard the policy parameters, and validate `GPUReservation` objects: team and level of the namespace, offered pool and size, duration within the level's maximum, requester, approval and finalizer.
 - **Controller restrictions.** The policies `controller-restrictions-assignments`, `controller-restrictions-claims` and `controller-restrictions-pods` limit the controller's own writes: reservations deleted only when expired with a stored date, claims only in the allowed shapes, allocation pods only in namespaces with a team, and pod deletes only of pods that use a reservation's claim, never with a shorter grace period than their own.
-- **What users can never do:** create or edit GPU claims, templates or allocation pods; request a GPU as an extended resource; write `GPUReservation` status or remove the controller's finalizer; set their namespace's team or level; use a pool not open to their team; go over their team's quota or their level's maximum; see the Admin view.
+- **What users can never do:** create or edit GPU claims, templates or allocation pods; request a GPU as an extended resource; write `GPUReservation` status or remove the controller's finalizer; set their namespace's team or level; use a pool not open to their team; go over their team's quota or their level's maximum; see the Administration pages.
 - **Metrics.** `/metrics` of both components over TLS, readable only with a token allowed to get `/metrics`, and reachable only from the platform Prometheus pods; see [Scraping and access](#scraping-and-access).
 - **Pod security.** Restricted SCC for every pod, read-only root filesystem, no added capabilities, TLS inside the cluster, default-deny ingress, no secret in the repository.
 - Full details, including the threat decisions behind them: [architecture.md](architecture.md), section 9.

@@ -33,6 +33,7 @@
   <div class="card-title"><h2>Namespaces</h2><span class="muted">{{.Rows.Total}}; system namespaces are not listed</span></div>
   {{if .Rows.Capped}}<p class="muted">Showing the first {{.Rows.Cap}} of {{.Rows.Total}}.</p>{{end}}
   <datalist id="known-teams">{{range .Teams}}<option value="{{.}}">{{end}}</datalist>
+  {{if .Rows.Rows}}
   <table class="table" id="namespaces">
     <thead><tr><th scope="col">Namespace</th><th scope="col">Team</th>{{if .OrgKey}}<th scope="col">Organisation</th>{{end}}<th scope="col">Level</th><th scope="col">Reservations held</th><th scope="col">Change</th></tr></thead>
     <tbody>
@@ -64,12 +65,10 @@
           </form>
         </td>
       </tr>
-    {{else}}
-      <tr><td colspan="6" class="muted">No namespace.</td></tr>
     {{end}}
     </tbody>
   </table>
-  {{if not .Rows.Rows}}{{template "emptystate" (emptyState 3 "No namespace yet" "Every namespace of the cluster but the system ones shows here, to be given its team and service level." "/admin/guide" "Open the guide")}}{{end}}
+  {{else}}{{template "emptystate" (emptyState 3 "No namespace." "Every namespace of the cluster but the system ones shows here, to be given its team and service level." "/admin/guide" "Open the guide")}}{{end}}
 </section>
 {{end}}
 {{end}}

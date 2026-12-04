@@ -45,13 +45,22 @@ func member(name, memory string, free bool) inventory.Device {
 
 // heldWords returns words for the devices named in words (by device name, on
 // node-a), "" for the others: a held func as the pages pass one.
-func heldWords(words map[string]string) func(pool, device string) string {
-	return func(pool, device string) string {
+func heldWords(words map[string]string) heldFunc {
+	return func(pool, device string) (string, string) {
 		if pool != "node-a" {
-			return ""
+			return "", ""
 		}
-		return words[device]
+		return words[device], ""
 	}
+}
+
+// teamHeld names device s-0 on node-a as an admin page does for an idle
+// holder of the third team.
+func teamHeld(pool, device string) (string, string) {
+	if pool == "node-a" && device == "s-0" {
+		return "held by team-a/one, idle", "team-3 seg-idle"
+	}
+	return "", ""
 }
 
 // dynamicCard is an 80Gi card under Dynamic MIG with free memory left of
@@ -70,7 +79,7 @@ func dynamicCard(free string, members []inventory.Device, sizes ...inventory.Siz
 // of its pool, their words and their width in eighths of the card.
 func TestSliceBar(t *testing.T) {
 	t.Parallel()
-	none := func(string, string) string { return "" }
+	none := func(string, string) (string, string) { return "", "" }
 	dynamicMembers := []inventory.Device{
 		member("part-0", "20Gi", false), member("part-1", "20Gi", false),
 		member("part-2", "20Gi", true), member("part-3", "20Gi", true),
@@ -81,7 +90,7 @@ func TestSliceBar(t *testing.T) {
 		name string
 		card *inventory.Card
 		mode inventory.Mode
-		held func(pool, device string) string
+		held heldFunc
 		want []barSegment
 	}{
 		{
@@ -224,6 +233,33 @@ func TestSliceBar(t *testing.T) {
 			},
 		},
 		{
+			name: "static: the holder's classes on its segment (an admin page's team colour)",
+			card: &inventory.Card{FullSize: qty("80Gi"), Members: []inventory.Device{member("s-0", "40Gi", false), member("s-1", "40Gi", true)}},
+			mode: inventory.ModeStatic,
+			held: teamHeld,
+			want: []barSegment{
+				{Size: "40Gi", Text: "held by team-a/one, idle", State: segUsed, Units: 4, Class: "team-3 seg-idle"},
+				{Size: "40Gi", Text: "free", State: segFree, Units: 4},
+			},
+		},
+		{
+			name: "dynamic: the holder's classes on its segment",
+			card: dynamicCard("60Gi", []inventory.Device{member("s-0", "20Gi", false)}, inventory.Size{Memory: qty("20Gi"), Total: 4, Free: 3}),
+			mode: inventory.ModeDynamic,
+			held: teamHeld,
+			want: []barSegment{
+				{Size: "20Gi", Text: "held by team-a/one, idle", State: segUsed, Units: 2, Class: "team-3 seg-idle"},
+				{Size: "60Gi", Text: "free, largest slice 20Gi, split", State: segFree, Units: 6},
+			},
+		},
+		{
+			name: "unhealthy card: the unhealthy look wins over the holder's classes",
+			card: &inventory.Card{FullSize: qty("80Gi"), Health: inventory.HealthMemoryErrors, Members: []inventory.Device{member("s-0", "80Gi", false)}},
+			mode: inventory.ModeNone,
+			held: teamHeld,
+			want: []barSegment{{Size: "80Gi", Text: "held by team-a/one, idle; card unhealthy: memory errors", State: segUnhealthy, Units: 8}},
+		},
+		{
 			name: "mixed: no bar",
 			card: &inventory.Card{FullSize: qty("80Gi"), Members: []inventory.Device{member("s-0", "20Gi", false)}},
 			mode: inventory.ModeMixed,
@@ -287,36 +323,39 @@ func TestHeldWords(t *testing.T) {
 		}},
 	}}}}
 	inUse := inUseWords(claims)
-	if got := inUse("node-a", "s-0-0"); got != "in use" {
-		t.Errorf("Inventory: allocated device = %q, want %q", got, "in use")
+	if got, class := inUse("node-a", "s-0-0"); got != "in use" || class != "" {
+		t.Errorf("Inventory: allocated device = %q, class %q, want %q and no class", got, class, "in use")
 	}
 	for _, d := range [][2]string{{"node-b", "s-0-0"}, {"node-a", "s-0-1"}} {
-		if got := inUse(d[0], d[1]); got != "" {
+		if got, _ := inUse(d[0], d[1]); got != "" {
 			t.Errorf("Inventory: %s/%s = %q, want none", d[0], d[1], got)
 		}
 	}
 
 	one := assignment("one", "pool-a", "node-a", "s-0-0", v1alpha1.PhaseReserved)
-	admin := holderWords("pool-a", "GPU-0", []v1alpha1.GPUReservation{one})
-	if got := admin("node-a", "s-0-0"); got != "held by team-a/one" {
+	list := []v1alpha1.GPUReservation{one}
+	admin := holderWords("pool-a", "GPU-0", list, teamColoursOf(list))
+	if got, _ := admin("node-a", "s-0-0"); got != "held by team-a/one" {
 		t.Errorf("admin: allocated device = %q, want %q", got, "held by team-a/one")
 	}
-	if got := admin("node-b", "s-0-0"); got != "" {
+	if got, _ := admin("node-b", "s-0-0"); got != "" {
 		t.Errorf("admin: another node's device of the same name = %q, want none", got)
 	}
 	// An idle holder says so: the amber block is written as well as coloured.
 	one.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionIdle, Status: metav1.ConditionTrue, Reason: "NoActivity"}}
-	admin = holderWords("pool-a", "GPU-0", []v1alpha1.GPUReservation{one})
-	if got := admin("node-a", "s-0-0"); got != "held by team-a/one, idle" {
+	list = []v1alpha1.GPUReservation{one}
+	admin = holderWords("pool-a", "GPU-0", list, teamColoursOf(list))
+	if got, _ := admin("node-a", "s-0-0"); got != "held by team-a/one, idle" {
 		t.Errorf("admin: idle holder = %q, want %q", got, "held by team-a/one, idle")
 	}
 }
 
-// TestSegClasses: on the admin pages a held slice carries its team's colour,
-// team-N with N the team's place among the sorted teams of the reservations
-// read, modulo 8, so two slices of one team match; an idle holder adds
-// seg-idle (decision 34). The classes are keyed by the holder's words.
-func TestSegClasses(t *testing.T) {
+// TestTeamColours: on the admin pages a held slice carries its team's
+// colour, team-N with N the team's place among the sorted teams of the
+// reservations read, modulo 8, so two slices of one team match; an idle
+// holder adds seg-idle (decision 34). holderWords gives the classes with
+// the words, from the reservation itself.
+func TestTeamColours(t *testing.T) {
 	t.Parallel()
 	res := func(name, team string, idle bool) v1alpha1.GPUReservation {
 		a := assignment(name, "pool-a", "node-a", "s-"+name, v1alpha1.PhaseReserved)
@@ -333,42 +372,20 @@ func TestSegClasses(t *testing.T) {
 	for i := range 9 {
 		list = append(list, res(fmt.Sprintf("x%d", i), fmt.Sprintf("team-x%d", i), false))
 	}
-	got := segClasses(list)
-	for words, want := range map[string]string{
-		"held by team-a/b1":              "team-2",
-		"held by team-a/a1, idle":        "team-1 seg-idle",
-		"held by team-a/b2":              "team-2",
-		"held by team-a/idle-none, idle": "seg-idle",
-		"held by team-a/x0":              "team-3",
-		"held by team-a/x5":              "team-8",
-		"held by team-a/x6":              "team-1",
-		"held by team-a/x8":              "team-3",
+	held := holderWords("pool-a", "GPU-0", list, teamColoursOf(list))
+	for _, tc := range []struct{ name, words, class string }{
+		{"b1", "held by team-a/b1", "team-2"},
+		{"a1", "held by team-a/a1, idle", "team-1 seg-idle"},
+		{"b2", "held by team-a/b2", "team-2"},
+		{"none", "held by team-a/none", ""},
+		{"idle-none", "held by team-a/idle-none, idle", "seg-idle"},
+		{"x0", "held by team-a/x0", "team-3"},
+		{"x5", "held by team-a/x5", "team-8"},
+		{"x6", "held by team-a/x6", "team-1"},
+		{"x8", "held by team-a/x8", "team-3"},
 	} {
-		if got[words] != want {
-			t.Errorf("%s: class %q, want %q", words, got[words], want)
-		}
-	}
-	if c, ok := got["held by team-a/none"]; ok {
-		t.Errorf("a holder without a team or idleness has the class %q", c)
-	}
-}
-
-// TestColour: only a held segment takes a class, from its words; free, held
-// back, gone and unhealthy segments keep their own look.
-func TestColour(t *testing.T) {
-	t.Parallel()
-	classes := map[string]string{"held by team-a/one": "team-1", "held by team-a/two, idle": "team-2 seg-idle"}
-	got := colour([]barSegment{
-		{Size: "20Gi", Text: "held by team-a/one", State: segUsed, Units: 2},
-		{Size: "20Gi", Text: "held by team-a/two, idle", State: segUsed, Units: 2},
-		{Size: "20Gi", Text: "in use", State: segUsed, Units: 2},
-		{Size: "20Gi, no longer published", Text: "held by team-a/one", State: segGone, Units: 2},
-		{Size: "20Gi", Text: "free", State: segFree, Units: 2},
-	}, classes)
-	want := []string{"team-1", "team-2 seg-idle", "", "", ""}
-	for i, s := range got {
-		if s.Class != want[i] {
-			t.Errorf("segment %d (%s, %s): class %q, want %q", i, s.State, s.Text, s.Class, want[i])
+		if words, class := held("node-a", "s-"+tc.name); words != tc.words || class != tc.class {
+			t.Errorf("%s: %q, class %q; want %q, class %q", tc.name, words, class, tc.words, tc.class)
 		}
 	}
 }

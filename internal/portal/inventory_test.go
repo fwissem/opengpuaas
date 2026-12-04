@@ -620,3 +620,32 @@ func TestInventoryTiles(t *testing.T) {
 		})
 	}
 }
+
+// TestCardsTile: the Cards tile of the Inventory and the Admin Reservations
+// page, one rule for both: a pool with a problem counts nowhere, not its
+// cards nor their states.
+func TestCardsTile(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		pools []PoolView
+		want  tile
+	}{
+		{name: "one pool", pools: []PoolView{{CardCount: 1, Cards: []CardView{{}}}},
+			want: tile{Label: "Cards", Figure: "1", Note: "in 1 pool"}},
+		{name: "unhealthy and maintenance; a pool with a problem is skipped whole", pools: []PoolView{
+			{CardCount: 3, Cards: []CardView{{Health: "memory errors"}, {Maintenance: "2026-12-05T10:43:00Z"}, {}}},
+			{CardCount: 2, Cards: []CardView{{}, {Health: "off the bus"}}},
+			{Problem: "the DeviceClass is missing", CardCount: 4, Cards: []CardView{{Health: "off the bus"}, {Maintenance: "2026-12-05T10:43:00Z"}}},
+		}, want: tile{Label: "Cards", Figure: "5", Note: "in 2 pools; 2 unhealthy, 1 in maintenance"}},
+		{name: "maintenance only", pools: []PoolView{{CardCount: 1, Cards: []CardView{{Maintenance: "2026-12-05T10:43:00Z"}}}},
+			want: tile{Label: "Cards", Figure: "1", Note: "in 1 pool; 1 in maintenance"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := cardsTile(&InventoryView{Pools: tc.pools}); got != tc.want {
+				t.Errorf("cardsTile = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}

@@ -1234,15 +1234,27 @@ func TestAdminReservationsTiles(t *testing.T) {
 		a.Status.Phase = phase
 		return a
 	}
+	idleCond := metav1.Condition{Type: v1alpha1.ConditionIdle, Status: metav1.ConditionTrue, Reason: "NoActivity"}
+	idleAt := func(ns, name string, phase v1alpha1.GPUReservationPhase) *v1alpha1.GPUReservation {
+		a := at(ns, name, phase)
+		a.Status.Conditions = append(a.Status.Conditions, idleCond)
+		return a
+	}
 	s.kube.put(at("team-a", "first", v1alpha1.PhaseReserved))
-	idle := at("team-b", "idle", v1alpha1.PhaseReserved)
-	idle.Status.Conditions = append(idle.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionIdle, Status: metav1.ConditionTrue, Reason: "NoActivity"})
-	s.kube.put(idle)
+	s.kube.put(idleAt("team-b", "idle", v1alpha1.PhaseReserved))
 	waitingLifetimeRequest(s, "team-b", "wanted")
 	s.kube.put(at("team-c", "pending", v1alpha1.PhasePending))
-	s.kube.put(at("team-c", "old", v1alpha1.PhaseExpired))
+	// Idle but not a running reservation: in its expiry grace, being
+	// released, or Reserved and already deleted. None counts as idle.
+	s.kube.put(idleAt("team-c", "old", v1alpha1.PhaseExpired))
+	s.kube.put(idleAt("team-c", "leaving", v1alpha1.PhaseReleasing))
+	deleting := idleAt("team-c", "deleting", v1alpha1.PhaseReserved)
+	deleting.DeletionTimestamp = &metav1.Time{Time: now}
+	s.kube.put(deleting)
+	// Not reconciled yet: no phase, counted as other so the note adds up.
+	s.kube.put(at("team-c", "fresh", ""))
 	want := `<dl class="tiles">` +
-		`<div class="tile"><dt>Reservations</dt><dd class="tile-figure">5</dd><dd class="tile-note">3 reserved, 1 pending, 1 expired</dd></div>` +
+		`<div class="tile"><dt>Reservations</dt><dd class="tile-figure">8</dd><dd class="tile-note">4 reserved, 1 pending, 1 expired, 1 releasing, 1 other</dd></div>` +
 		`<div class="tile"><dt>Waiting for approval</dt><dd class="tile-figure">1</dd><dd class="tile-note">Lifetime requests; see Approvals</dd></div>` +
 		`<div class="tile"><dt>Idle</dt><dd class="tile-figure">1</dd><dd class="tile-note">reserved, no GPU activity</dd></div>` +
 		`<div class="tile"><dt>Cards</dt><dd class="tile-figure">3</dd><dd class="tile-note">in 2 pools</dd></div>` +
@@ -1254,34 +1266,6 @@ func TestAdminReservationsTiles(t *testing.T) {
 			t.Errorf("%s lacks the tiles %s:\n%s", path, want, body)
 		}
 		wantInOrder(t, path, body, "<h1>Reservations</h1>", `<dl class="tiles">`, "<h2>Reservations</h2>", "<h2>History</h2>")
-	}
-}
-
-// The Cards tile: the cards of every pool, the pools that can be shown, and
-// the unhealthy cards and those in maintenance when there are any.
-func TestCardsTile(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		inv  *InventoryView
-		want tile
-	}{
-		{name: "one pool", inv: &InventoryView{Pools: []PoolView{{CardCount: 1, Cards: []CardView{{}}}}},
-			want: tile{Label: "Cards", Figure: "1", Note: "in 1 pool"}},
-		{name: "unhealthy and maintenance; a pool with a problem is not counted", inv: &InventoryView{Pools: []PoolView{
-			{CardCount: 3, Cards: []CardView{{Health: "memory errors"}, {Maintenance: "2026-12-05T10:43:00Z"}, {}}},
-			{CardCount: 2, Cards: []CardView{{}, {Health: "off the bus"}}},
-			{Problem: "the DeviceClass is missing"},
-		}}, want: tile{Label: "Cards", Figure: "5", Note: "in 2 pools; 2 unhealthy, 1 in maintenance"}},
-		{name: "maintenance only", inv: &InventoryView{Pools: []PoolView{{CardCount: 1, Cards: []CardView{{Maintenance: "2026-12-05T10:43:00Z"}}}}},
-			want: tile{Label: "Cards", Figure: "1", Note: "in 1 pool; 1 in maintenance"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			if got := cardsTile(tc.inv); got != tc.want {
-				t.Errorf("cardsTile = %+v, want %+v", got, tc.want)
-			}
-		})
 	}
 }
 
@@ -1379,12 +1363,13 @@ func TestAdminEmptyStates(t *testing.T) {
 		not  []string
 	}{
 		{
-			name: "reservations: the row the tests read stays, the empty state under the table",
+			name: "reservations: the empty state alone, titled with the words the load test reads",
 			body: emptyBody("/admin"),
-			want: []string{"No reservation.</td>", `<h3 class="pf-v6-c-empty-state__title-text">No reservation yet</h3>`,
+			want: []string{`<h3 class="pf-v6-c-empty-state__title-text">No reservation.</h3>`,
 				"<p>Reservations appear here when a team reserves a GPU.</p>", `<a class="btn btn-primary" href="/inventory">See the inventory</a>`,
 				"No event (events are kept for a limited time by the cluster).",
 				`<dt>Reservations</dt><dd class="tile-figure">0</dd><dd class="tile-note">none yet</dd>`},
+			not: []string{"admin-table", "No reservation.</td>"},
 		},
 		{
 			name: "reservations filtered: the row alone",
@@ -1400,7 +1385,8 @@ func TestAdminEmptyStates(t *testing.T) {
 			name: "approvals",
 			body: emptyBody("/admin/approvals"),
 			want: []string{`<h3 class="pf-v6-c-empty-state__title-text">No Lifetime request is waiting</h3>`,
-				"<p>Requests from the teams wait here for a decision.</p>", `<a class="btn btn-primary" href="/admin">See the reservations</a>`},
+				"<p>Requests from the teams wait here for a decision; a Timed reservation can also be made Lifetime directly from the Reservations page.</p>",
+				`<a class="btn btn-primary" href="/admin">See the reservations</a>`},
 			not: []string{"<table"},
 		},
 		{
@@ -1417,11 +1403,12 @@ func TestAdminEmptyStates(t *testing.T) {
 			not:  []string{"pf-v6-c-empty-state"},
 		},
 		{
-			name: "namespaces: the row stays, the empty state under the table",
+			name: "namespaces: the empty state alone, titled with the row's old words",
 			body: pageContent(t, "admin_namespaces", pageData{AdminN: &adminNamespacesPage{}}),
-			want: []string{"No namespace.</td>", `<h3 class="pf-v6-c-empty-state__title-text">No namespace yet</h3>`,
+			want: []string{`<h3 class="pf-v6-c-empty-state__title-text">No namespace.</h3>`,
 				"<p>Every namespace of the cluster but the system ones shows here, to be given its team and service level.</p>",
 				`<a class="btn btn-primary" href="/admin/guide">Open the guide</a>`},
+			not: []string{"<table", "No namespace.</td>"},
 		},
 		{
 			name: "teams",
