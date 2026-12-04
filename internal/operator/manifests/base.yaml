@@ -2286,6 +2286,7 @@ rules:
   - admissionregistration.k8s.io
   resourceNames:
   - namespace-label-fence
+  - opengpuaas-write-protection
   resources:
   - validatingadmissionpolicies
   - validatingadmissionpolicybindings

@@ -18,8 +18,10 @@ import (
 	"testing"
 	"time"
 
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
@@ -523,14 +525,117 @@ func TestMIGSwitchTrailLine(t *testing.T) {
 			t.Errorf("the card lacks %q:\n%s", want, mig)
 		}
 	}
-	// Applied: set Dynamic, the drivers still static.
+	// Applied: set Dynamic, the drivers still static, so the controller
+	// holds both pools.
 	s.kube.mu.Lock()
 	s.kube.params.Data["migMode"], s.kube.params.Data["migTechnologyPreviewAcknowledged"] = "Dynamic", "true"
+	for i := range s.kube.gpuPools {
+		s.kube.gpuPools[i].Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionMIGModeMismatch, Status: metav1.ConditionTrue,
+			Reason: v1alpha1.MIGReasonSettingDynamic, Message: "held"}}
+	}
 	s.kube.mu.Unlock()
 	mig = section(t, s.do("GET", routeAdminSettings, "root").Body.String(), "mig")
 	if !strings.Contains(mig, "Set and detected differ: the pools") || !strings.Contains(mig, "take no new reservation") ||
 		!strings.Contains(mig, "Switch to Static") || strings.Contains(mig, "Set on the install object") {
 		t.Errorf("the card after the operator applied it:\n%s", mig)
+	}
+}
+
+// TestMIGSwitchNeedsCSRFAndOrigin: the write guard of every POST holds on the
+// switch: without the CSRF token, or from another origin, 403, and the
+// install object is neither read nor patched.
+func TestMIGSwitchNeedsCSRFAndOrigin(t *testing.T) {
+	t.Parallel()
+	s, f, _ := newMIGServer(t)
+	form := migForm("Dynamic", "Static", "7", true)
+	if rec := s.adminPost(t, routeAdminSettingsMIG, "root", form, false); rec.Code != http.StatusForbidden {
+		t.Errorf("POST without the CSRF token: %d, want 403", rec.Code)
+	}
+	if rec := s.adminPost(t, routeAdminSettingsMIG, "root", form, true, "Origin", "https://evil.example.com"); rec.Code != http.StatusForbidden {
+		t.Errorf("POST from a foreign origin: %d, want 403", rec.Code)
+	}
+	if gets, patches := f.calls(); len(gets)+len(patches) != 0 {
+		t.Errorf("the install object was read %d and patched %d times", len(gets), len(patches))
+	}
+}
+
+// TestMIGSwitchNeedsTheWriteProtection: without the operator's write
+// protection, or with one that does not guard, the portal sends nothing
+// (503): the operator would mark a spec written on RBAC alone untrusted.
+func TestMIGSwitchNeedsTheWriteProtection(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(k *fakeKube){
+		"missing": func(k *fakeKube) { k.writeProtectionMissing = true },
+		"binding warns only": func(k *fakeKube) {
+			k.writeProtectionBinding.Spec.ValidationActions = []admissionregistrationv1.ValidationAction{admissionregistrationv1.Warn}
+		},
+		"matches no update": func(k *fakeKube) {
+			k.writeProtection.Spec.MatchConstraints.ResourceRules[0].Resources = []string{"gpupools"}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, f, _ := newMIGServer(t)
+			s.kube.mu.Lock()
+			change(s.kube)
+			s.kube.mu.Unlock()
+			if rec := s.adminPost(t, routeAdminSettingsMIG, "root", migForm("Dynamic", "Static", "7", true), true); rec.Code != http.StatusServiceUnavailable {
+				t.Errorf("POST: %d, want 503", rec.Code)
+			}
+			if _, patches := f.calls(); len(patches) != 0 {
+				t.Error("patched without the write protection")
+			}
+		})
+	}
+}
+
+// TestMIGSwitchReadRefusals: a failed read of the install object is answered
+// as a read, never as a refused change.
+func TestMIGSwitchReadRefusals(t *testing.T) {
+	t.Parallel()
+	gr := schema.GroupResource{Group: "opengpuaas.io", Resource: "opengpuaas"}
+	for _, tc := range []struct {
+		name string
+		err  error
+		code int
+		text string
+	}{
+		{name: "forbidden", err: apierrors.NewForbidden(gr, "cluster", errors.New("no")), code: http.StatusForbidden, text: "refused to show you the OpenGPUaaS"},
+		{name: "unreachable", err: errors.New("connection refused"), code: http.StatusServiceUnavailable},
+		{name: "token expired", err: apierrors.NewUnauthorized("Unauthorized"), code: http.StatusUnauthorized, text: textSignInAgain},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s, f, _ := newMIGServer(t)
+			f.set(nil, tc.err)
+			for _, rec := range []*httptest.ResponseRecorder{
+				s.do("GET", routeAdminSettingsMIG+"?mode=Dynamic", "root"),
+				s.adminPost(t, routeAdminSettingsMIG, "root", migForm("Dynamic", "Static", "7", true), true),
+			} {
+				body := html.UnescapeString(rec.Body.String())
+				if rec.Code != tc.code || !strings.Contains(body, tc.text) || strings.Contains(body, "refused the change") {
+					t.Errorf("%d, want %d with %q and not a refused change: %.400s", rec.Code, tc.code, tc.text, body)
+				}
+			}
+			if _, patches := f.calls(); len(patches) != 0 {
+				t.Error("patched after a failed read")
+			}
+		})
+	}
+}
+
+// TestMIGSwitchCardBoundsTheTrail: the trail is an annotation that whoever
+// passes the write protection may write; the card shows a bounded line.
+func TestMIGSwitchCardBoundsTheTrail(t *testing.T) {
+	t.Parallel()
+	s, f, _ := newMIGServer(t)
+	obj := installObject(v1alpha1.MIGModeStatic, 3, 0)
+	long := strings.Repeat("w", 5000)
+	obj.SetAnnotations(map[string]string{annotationTrail: `[{"at":"2026-01-01T00:00:00Z","by":"` + long + `","what":"` + long + `","generation":3}]`})
+	f.set(obj, nil)
+	mig := section(t, s.do("GET", routeAdminSettings, "root").Body.String(), "mig")
+	if !strings.Contains(mig, "Last change: ") || strings.Contains(mig, strings.Repeat("w", trailWhatMax+1)) {
+		t.Errorf("the last change is not bounded: %d bytes of card", len(mig))
 	}
 }
 

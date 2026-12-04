@@ -76,6 +76,10 @@ func TestPortalSwitchesMIGMode(t *testing.T) {
 	tr := ingressTransport(t, host, oauth)
 	dyn := adminDynamic(t)
 
+	// Read only, before any cleanup is registered: on an operator install
+	// the test stops here, and nothing (make sim-mode included) touches the
+	// operator's parameters.
+	requireKustomizeInstall(t)
 	t.Cleanup(func() {
 		if out, err := simMode(t, "static"); err != nil {
 			t.Errorf("make sim-mode MODE=static: %v\n%s", err, out)
@@ -233,6 +237,29 @@ func simMode(t *testing.T, mode string) (string, error) {
 	cmd.Env = os.Environ()
 	out, err := cmd.CombinedOutput()
 	return string(out), err
+}
+
+// requireKustomizeInstall fails the test, reading only, when the OpenGPUaaS
+// CRD or the write protection exists and is not the test's own: an operator
+// install, where the scenario does not run.
+func requireKustomizeInstall(t *testing.T) {
+	t.Helper()
+	for _, o := range []struct{ group, kind, name string }{
+		{"apiextensions.k8s.io", "CustomResourceDefinition", openGPUaaSCRD},
+		{"admissionregistration.k8s.io", "ValidatingAdmissionPolicy", operator.WriteProtectionPolicy},
+		{"admissionregistration.k8s.io", "ValidatingAdmissionPolicyBinding", operator.WriteProtectionPolicy},
+	} {
+		u := &unstructured.Unstructured{}
+		u.SetGroupVersionKind(schema.GroupVersionKind{Group: o.group, Version: "v1", Kind: o.kind})
+		err := k8sClient.Get(opCtx(t), client.ObjectKey{Name: o.name}, u)
+		switch {
+		case apierrors.IsNotFound(err):
+		case err != nil:
+			t.Fatalf("read %s %s: %v", o.kind, o.name, err)
+		case u.GetLabels()[migE2ELabel] != migE2EValue:
+			t.Fatalf("%s %s exists and is not the test's: an operator install; the scenario needs the Kustomize development cluster", o.kind, o.name)
+		}
+	}
 }
 
 // sweepMIGSwitch deletes what the scenario creates, all labelled: the

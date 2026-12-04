@@ -1553,12 +1553,33 @@ func testWriteProtectionPortalToken(t *testing.T) {
 	if err := patch(scoped, toStatic); err != nil {
 		t.Errorf("the switch to Static with the portal's scope: %v", err)
 	}
+	if err := patch(scoped, `{`+trail+`}`); err != nil {
+		t.Errorf("the trail alone with the portal's scope: %v", err)
+	}
+	// An annotation that is there (a real write), so that its removal can be
+	// tried; removed again when the step ends.
+	annotate := func(value string) error {
+		obj := unstr(v1alpha1.GroupVersion.String(), "OpenGPUaaS")
+		obj.SetName(v1alpha1.OpenGPUaaSName)
+		return admin.Patch(ctx, obj, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"example.com/kept":`+value+`}}}`)))
+	}
+	if err := annotate(`"x"`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := annotate("null"); err != nil {
+			t.Errorf("remove the test's annotation: %v", err)
+		}
+	})
 	for what, body := range map[string]string{
 		"spec.teamLabel":            `{"spec":{"teamLabel":"example.com/squad"}}`,
 		"spec.mig with spec.images": `{"spec":{"mig":{"mode":"Dynamic","technologyPreviewAcknowledged":true},"images":{"application":"` + digestOther + `"}}}`,
 		"a label":                   `{"metadata":{"labels":{"example.com/probe":"x"}}}`,
 		"a finalizer":               `{"metadata":{"finalizers":["example.com/probe"]}}`,
 		"another annotation":        `{"metadata":{"annotations":{"example.com/probe":"x"}}}`,
+		"an annotation removed":     `{"metadata":{"annotations":{"example.com/kept":null}}}`,
+		"an owner reference": `{"metadata":{"ownerReferences":[{"apiVersion":"v1","kind":"Namespace","name":"default",` +
+			`"uid":"00000000-0000-0000-0000-000000000001"}]}}`,
 	} {
 		if err := deniedBy(patch(scoped, body)); err != nil {
 			t.Errorf("%s with the portal's scope: %v", what, err)
@@ -1591,6 +1612,9 @@ func testWriteProtectionPortalToken(t *testing.T) {
 	})
 	if err := deniedBy(patch(scoped, toDynamic)); err != nil {
 		t.Errorf("the switch of an untrusted spec with the portal's scope: %v", err)
+	}
+	if err := deniedBy(patch(scoped, `{`+trail+`}`)); err != nil {
+		t.Errorf("the trail alone on an untrusted spec with the portal's scope: %v", err)
 	}
 	if err := patch(unscoped, toDynamic); err != nil {
 		t.Errorf("the same as a cluster administrator without the scope: %v", err)

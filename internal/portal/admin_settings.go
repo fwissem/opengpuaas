@@ -285,9 +285,20 @@ type migSettingView struct {
 	Target, Why, Requested, Last string
 }
 
-// migSetting fills the MIG block from the parameters and the GPUPools. The
-// portal writes neither (decision 19).
-func (s *Server) migSetting(ctx context.Context, params map[string]string, page *adminSettingsPage) {
+// migPools lists the GPUPools for migSetting; a failed list is logged and
+// leaves the detected mode unknown.
+func (s *Server) migPools(ctx context.Context) *v1alpha1.GPUPoolList {
+	var list v1alpha1.GPUPoolList
+	if err := s.kube.List(ctx, &list); err != nil {
+		s.log.Warn("listing the GPUPools failed; the detected MIG mode is not shown", "error", err)
+		return nil
+	}
+	return &list
+}
+
+// migSetting fills the MIG block from the parameters and the GPUPools (nil:
+// not known now). The portal writes neither here.
+func (s *Server) migSetting(params map[string]string, list *v1alpha1.GPUPoolList, page *adminSettingsPage) {
 	v := &page.MIG
 	if params != nil {
 		v.Known = true
@@ -305,9 +316,7 @@ func (s *Server) migSetting(ctx context.Context, params map[string]string, page 
 		v.Patch = ocPatch(map[string]any{"spec": map[string]any{"mig": mig}})
 		v.Overlay = inventory.ParamMIGMode + ": " + v.Mode + "\n" + inventory.ParamMIGTechnologyPreviewAcknowledged + ": " + strconv.Quote(strconv.FormatBool(ack))
 	}
-	var list v1alpha1.GPUPoolList
-	if err := s.kube.List(ctx, &list); err != nil {
-		s.log.Warn("listing the GPUPools failed; the detected MIG mode is not shown", "error", err)
+	if list == nil {
 		v.Detected = "not known now"
 		return
 	}
@@ -320,11 +329,10 @@ func (s *Server) migSetting(ctx context.Context, params map[string]string, page 
 		if p.Status.MIGMode != "" {
 			seen[p.Status.MIGMode] = true
 		}
-		if v.Known && p.Status.MIGMode != "" && p.Status.MIGMode != v1alpha1.MIGModeNone && p.Status.MIGMode != v.Mode {
-			v.Waiting = append(v.Waiting, p.Name)
-		}
+		// One source for both: the pool's MIGModeMismatch condition.
 		if m := migMismatch(p); m != "" {
 			v.Mismatch = append(v.Mismatch, m)
+			v.Waiting = append(v.Waiting, p.Name)
 		}
 	}
 	slices.Sort(v.Waiting)
@@ -417,7 +425,7 @@ func (s *Server) handleAdminSettingsPage(w http.ResponseWriter, r *http.Request)
 	s.newPoolsSetting(params, page)
 	fillLevelsSetting(keys, params, metas, page)
 	s.idleSetting(r.Context(), params, page)
-	s.migSetting(r.Context(), params, page)
+	s.migSetting(params, s.migPools(r.Context()), page)
 	s.migSwitch(r, id, &page.MIG)
 	page.Creations = creationLimit(params)
 	retentionSetting(params, page)
@@ -460,7 +468,7 @@ func (s *Server) handleAdminSettingsPreview(w http.ResponseWriter, r *http.Reque
 	s.newPoolsSetting(params, page)
 	fillLevelsSetting(keys, params, metas, page)
 	s.idleSetting(r.Context(), params, page)
-	s.migSetting(r.Context(), params, page)
+	s.migSetting(params, s.migPools(r.Context()), page)
 	s.migSwitch(r, id, &page.MIG)
 	page.Creations = creationLimit(params)
 	retentionSetting(params, page)

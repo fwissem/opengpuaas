@@ -994,13 +994,15 @@ func TestPortalRole(t *testing.T) {
 	banned := []string{"pods", "secrets", "configmaps", "resourceclaims", "resourceclaimtemplates", "resourcequotas"}
 	got := map[string][]string{}
 	for _, rule := range role.Rules {
+		// The two policies that fence the administrator's token (decisions
+		// 24 and 35), get by name only.
 		fence := slices.Equal(rule.APIGroups, []string{"admissionregistration.k8s.io"}) &&
-			slices.Equal(rule.ResourceNames, []string{fencePolicy})
+			slices.Equal(rule.ResourceNames, []string{fencePolicy, writeProtectionPolicy}) && slices.Equal(rule.Verbs, []string{"get"})
 		if len(rule.NonResourceURLs) > 0 || (len(rule.ResourceNames) > 0 && !fence) {
 			t.Errorf("rule %+v: no non-resource URLs or resource names expected", rule)
 		}
 		if slices.Contains(rule.APIGroups, "admissionregistration.k8s.io") && !fence {
-			t.Errorf("rule %+v: the portal may read namespace-label-fence only, by name", rule)
+			t.Errorf("rule %+v: the portal may get namespace-label-fence and opengpuaas-write-protection only, by name", rule)
 		}
 		for _, v := range rule.Verbs {
 			if strings.Contains(v, "*") {

@@ -86,6 +86,12 @@ type fakeKube struct {
 	fence        *admissionregistrationv1.ValidatingAdmissionPolicy
 	fenceBinding *admissionregistrationv1.ValidatingAdmissionPolicyBinding
 	fenceMissing bool
+	// writeProtection and its binding are the operator's
+	// opengpuaas-write-protection, as it matches the OpenGPUaaS;
+	// writeProtectionMissing makes both absent (a Kustomize install).
+	writeProtection        *admissionregistrationv1.ValidatingAdmissionPolicy
+	writeProtectionBinding *admissionregistrationv1.ValidatingAdmissionPolicyBinding
+	writeProtectionMissing bool
 }
 
 // newUID returns a UID of the form the API server gives.
@@ -134,6 +140,16 @@ func newFakeKube() *fakeKube {
 	k.fenceBinding = &admissionregistrationv1.ValidatingAdmissionPolicyBinding{ObjectMeta: metav1.ObjectMeta{Name: fencePolicy},
 		Spec: admissionregistrationv1.ValidatingAdmissionPolicyBindingSpec{PolicyName: fencePolicy,
 			ValidationActions: []admissionregistrationv1.ValidationAction{admissionregistrationv1.Deny}}}
+	k.writeProtection = &admissionregistrationv1.ValidatingAdmissionPolicy{ObjectMeta: metav1.ObjectMeta{Name: writeProtectionPolicy},
+		Spec: admissionregistrationv1.ValidatingAdmissionPolicySpec{MatchConstraints: &admissionregistrationv1.MatchResources{
+			ResourceRules: []admissionregistrationv1.NamedRuleWithOperations{{RuleWithOperations: admissionregistrationv1.RuleWithOperations{
+				Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create, admissionregistrationv1.Update, admissionregistrationv1.Delete},
+				Rule:       admissionregistrationv1.Rule{APIGroups: []string{"opengpuaas.io"}, APIVersions: []string{"*"}, Resources: []string{"opengpuaas", "opengpuaas/*"}},
+			}}},
+		}}}
+	k.writeProtectionBinding = &admissionregistrationv1.ValidatingAdmissionPolicyBinding{ObjectMeta: metav1.ObjectMeta{Name: writeProtectionPolicy},
+		Spec: admissionregistrationv1.ValidatingAdmissionPolicyBindingSpec{PolicyName: writeProtectionPolicy,
+			ValidationActions: []admissionregistrationv1.ValidationAction{admissionregistrationv1.Deny}}}
 	return k
 }
 
@@ -178,15 +194,23 @@ func (k *fakeKube) Get(_ context.Context, key client.ObjectKey, obj client.Objec
 	case *v1alpha1.GPUPool, *v1alpha1.GPUTeam:
 		return k.getCluster(key, obj)
 	case *admissionregistrationv1.ValidatingAdmissionPolicy:
-		if k.fenceMissing || k.fence == nil || key.Name != k.fence.Name {
+		switch {
+		case key.Name == writeProtectionPolicy && !k.writeProtectionMissing:
+			*o = *k.writeProtection.DeepCopy()
+		case k.fenceMissing || k.fence == nil || key.Name != k.fence.Name:
 			return apierrors.NewNotFound(schema.GroupResource{Group: "admissionregistration.k8s.io", Resource: "validatingadmissionpolicies"}, key.Name)
+		default:
+			*o = *k.fence.DeepCopy()
 		}
-		*o = *k.fence.DeepCopy()
 	case *admissionregistrationv1.ValidatingAdmissionPolicyBinding:
-		if k.fenceMissing || k.fenceBinding == nil || key.Name != k.fenceBinding.Name {
+		switch {
+		case key.Name == writeProtectionPolicy && !k.writeProtectionMissing:
+			*o = *k.writeProtectionBinding.DeepCopy()
+		case k.fenceMissing || k.fenceBinding == nil || key.Name != k.fenceBinding.Name:
 			return apierrors.NewNotFound(schema.GroupResource{Group: "admissionregistration.k8s.io", Resource: "validatingadmissionpolicybindings"}, key.Name)
+		default:
+			*o = *k.fenceBinding.DeepCopy()
 		}
-		*o = *k.fenceBinding.DeepCopy()
 	case *v1alpha1.GPUReservation:
 		a, ok := k.assignments[key.Namespace+"/"+key.Name]
 		if !ok {

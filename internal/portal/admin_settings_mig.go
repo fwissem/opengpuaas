@@ -19,7 +19,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/version"
-	apiversion "k8s.io/apimachinery/pkg/version"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
@@ -46,10 +45,14 @@ const (
 	// (cluster-scoped: the event lives in the default namespace).
 	reasonAdminMIGModeChanged = "AdminMIGModeChanged"
 	resourceOpenGPUaaS        = "opengpuaas"
-	formFrom                  = "from"
-	formAcknowledge           = "acknowledge"
-	backSettingsText          = "Back to the settings"
-	migCard                   = routeAdminSettings + "#mig"
+	// writeProtectionPolicy is the operator's policy (and binding) that
+	// limits a portal token to spec.mig and the trail; the portal switches
+	// nothing while it is missing.
+	writeProtectionPolicy = "opengpuaas-write-protection"
+	formFrom              = "from"
+	formAcknowledge       = "acknowledge"
+	backSettingsText      = "Back to the settings"
+	migCard               = routeAdminSettings + "#mig"
 
 	textMIGOnlyClusterAdmin = "Only a cluster administrator who may patch the OpenGPUaaS changes the mode here."
 	textMIGKustomize        = "This cluster was installed without the operator: change migMode in the overlay (below)."
@@ -125,22 +128,19 @@ func (s *Server) SetClusterVersion(v ClusterVersion) { s.clusterVersion = v }
 
 // DiscoveryClusterVersion reads /version with base, the portal's own
 // identity: /version is open to every caller (system:public-info-viewer), so
-// it needs no right.
+// it needs no right. discovery takes no context: the read is bound by
+// patchTimeout instead.
 func DiscoveryClusterVersion(base *rest.Config) ClusterVersion {
-	return func(ctx context.Context) (string, error) {
-		dc, err := discovery.NewDiscoveryClientForConfig(base)
+	return func(context.Context) (string, error) {
+		cfg := rest.CopyConfig(base)
+		cfg.Timeout = patchTimeout
+		dc, err := discovery.NewDiscoveryClientForConfig(cfg)
 		if err != nil {
 			return "", err
 		}
-		ctx, cancel := context.WithTimeout(ctx, patchTimeout)
-		defer cancel()
-		raw, err := dc.RESTClient().Get().AbsPath("/version").Do(ctx).Raw()
+		info, err := dc.ServerVersion()
 		if err != nil {
 			return "", err
-		}
-		var info apiversion.Info
-		if err := json.Unmarshal(raw, &info); err != nil {
-			return "", fmt.Errorf("decode /version: %w", err)
 		}
 		return info.GitVersion, nil
 	}
@@ -177,21 +177,19 @@ func (s *Server) dynamicProblem(ctx context.Context) string {
 	return dynamicVersionProblem(v, err)
 }
 
-// canFresh is the fresh access review, of the checker on a GET and of the
-// write's FreshChecker on the POST.
-type canFresh interface {
-	CanFresh(ctx context.Context, id auth.Identity, verb, group, resource, namespace, name string) (bool, error)
-}
+// accessReview is an access review of id: the checker's cached Can on the
+// Settings page, CanFresh on the confirmation and the write.
+type accessReview func(ctx context.Context, id auth.Identity, verb, group, resource, namespace, name string) (bool, error)
 
-// mayPatchInstallObject asks, without the cache, both rights the switch
-// needs: patch on the OpenGPUaaS cluster (RBAC) and escalate on ClusterRoles
-// (the write protection's cluster administrator).
-func mayPatchInstallObject(ctx context.Context, c canFresh, id auth.Identity) (bool, error) {
-	ok, err := c.CanFresh(ctx, id, verbPatch, v1alpha1.GroupVersion.Group, resourceOpenGPUaaS, "", v1alpha1.OpenGPUaaSName)
+// mayPatchInstallObject asks both rights the switch needs: patch on the
+// OpenGPUaaS cluster (RBAC) and escalate on ClusterRoles (the write
+// protection's cluster administrator).
+func mayPatchInstallObject(ctx context.Context, can accessReview, id auth.Identity) (bool, error) {
+	ok, err := can(ctx, id, verbPatch, v1alpha1.GroupVersion.Group, resourceOpenGPUaaS, "", v1alpha1.OpenGPUaaSName)
 	if err != nil || !ok {
 		return false, err
 	}
-	return c.CanFresh(ctx, id, "escalate", "rbac.authorization.k8s.io", "clusterroles", "", "")
+	return can(ctx, id, "escalate", "rbac.authorization.k8s.io", "clusterroles", "", "")
 }
 
 // noInstallObject tells a cluster without the install object or its CRD
@@ -223,13 +221,14 @@ func otherMIGMode(mode string) string {
 // reviews pass and the administrator's token reads a trusted install object,
 // which also gives the mode set on it and its last change. Otherwise Why
 // says why the card stays read-only. The token is read only after both
-// reviews pass.
+// reviews pass; the reviews are the cached ones of a read page, the
+// confirmation and the write ask afresh.
 func (s *Server) migSwitch(r *http.Request, id auth.Identity, v *migSettingView) {
 	if !v.Known || s.installObject == nil {
 		return
 	}
 	ctx := r.Context()
-	ok, err := mayPatchInstallObject(ctx, s.checker, id)
+	ok, err := mayPatchInstallObject(ctx, s.checker.Can, id)
 	if err != nil {
 		s.log.Warn("access review failed: the MIG card is drawn read-only", "user", id.User, "error", err)
 		v.Why = "Your rights cannot be checked now, so the switch is not shown."
@@ -241,6 +240,8 @@ func (s *Server) migSwitch(r *http.Request, id auth.Identity, v *migSettingView)
 	}
 	token, err := s.authn.Token(r)
 	if err != nil {
+		s.log.Warn("the request's token cannot be read: the MIG card is drawn read-only", "user", id.User, "error", err)
+		v.Why = "Your session's token cannot be read now, so the switch is not shown."
 		return
 	}
 	obj, err := s.installObject.Get(ctx, token)
@@ -261,8 +262,11 @@ func (s *Server) migSwitch(r *http.Request, id auth.Identity, v *migSettingView)
 	if set != v.Mode {
 		v.Requested = set
 	}
+	// The trail is an annotation whoever passes the write protection may
+	// write: bounded on read as on write. The event and the API audit log are
+	// the record.
 	if rows := trailRows(obj); len(rows) > 0 {
-		v.Last = rows[0].What + ", by " + rows[0].By + ", " + rows[0].When
+		v.Last = shorten(rows[0].What, trailWhatMax) + ", by " + shorten(rows[0].By, trailByMax) + ", " + shorten(rows[0].When, 40)
 	}
 	v.CanSwitch, v.Target = true, otherMIGMode(set)
 }
@@ -293,13 +297,13 @@ type migSwitchPage struct {
 // newMIGSwitchPage reads what the confirmation shows: the mode in force and
 // the detected one (migSetting), each listed pool and its reservations.
 func (s *Server) newMIGSwitchPage(ctx context.Context, to, from, rv string) (*migSwitchPage, error) {
-	params, perr := s.readParams(ctx)
-	var settings adminSettingsPage
-	s.migSetting(ctx, s.paramsOrNil(params, perr), &settings)
 	var pools v1alpha1.GPUPoolList
 	if err := s.kube.List(ctx, &pools); err != nil {
 		return nil, fmt.Errorf("list GPUPools: %w", err)
 	}
+	params, perr := s.readParams(ctx)
+	var settings adminSettingsPage
+	s.migSetting(s.paramsOrNil(params, perr), &pools, &settings)
 	var gas v1alpha1.GPUReservationList
 	if err := s.kube.List(ctx, &gas); err != nil {
 		return nil, fmt.Errorf("list GPUReservations: %w", err)
@@ -349,8 +353,8 @@ func (s *Server) newMIGSwitchPage(ctx context.Context, to, from, rv string) (*mi
 }
 
 // migRights writes the refusal unless id passes both fresh reviews.
-func (s *Server) migRights(w http.ResponseWriter, r *http.Request, id auth.Identity, c canFresh) bool {
-	ok, err := mayPatchInstallObject(r.Context(), c, id)
+func (s *Server) migRights(w http.ResponseWriter, r *http.Request, id auth.Identity, fresh accessReview) bool {
+	ok, err := mayPatchInstallObject(r.Context(), fresh, id)
 	if err != nil {
 		s.log.Error("access review failed", "user", id.User, "error", err)
 		s.refuseUnavailable(w, r)
@@ -367,32 +371,55 @@ func (s *Server) migRights(w http.ResponseWriter, r *http.Request, id auth.Ident
 
 // migInstall reads the install object with the administrator's token, or
 // writes the refusal: none (a Kustomize install), unreadable, or untrusted.
-func (s *Server) migInstall(w http.ResponseWriter, r *http.Request, id auth.Identity) (*unstructured.Unstructured, string, bool) {
+// The token stays inside: the write reads it again (migWrite).
+func (s *Server) migInstall(w http.ResponseWriter, r *http.Request, id auth.Identity) (*unstructured.Unstructured, bool) {
 	if s.installObject == nil {
 		s.log.Error("MIG switch refused: no install object client configured")
 		s.refuseUnavailable(w, r)
-		return nil, "", false
+		return nil, false
 	}
 	token, err := s.authn.Token(r)
 	if err != nil {
 		s.refuseAuth(w, r, err)
-		return nil, "", false
+		return nil, false
 	}
 	obj, err := s.installObject.Get(r.Context(), token)
-	if noInstallObject(err) {
+	switch {
+	case noInstallObject(err):
 		s.adminRefuse(w, r, id, migCard, backSettingsText, http.StatusNotFound, "No install object",
 			"This cluster was installed without the operator: change migMode in the overlay. Nothing was changed.")
-		return nil, "", false
-	}
-	if !s.adminWritten(w, r, id, err, nil, true, migCard, backSettingsText) {
-		return nil, "", false
-	}
-	if untrustedSpec(obj) {
+		return nil, false
+	case apierrors.IsUnauthorized(err):
+		s.log.Info("reading the OpenGPUaaS was refused: the session's token is not valid", "user", id.User)
+		s.refuseAuth(w, r, fmt.Errorf("%w: the cluster refused the token", auth.ErrUnauthenticated))
+		return nil, false
+	case apierrors.IsForbidden(err):
+		s.log.Warn("reading the OpenGPUaaS with the administrator's token was refused", "user", id.User, "message", apiMessage(err))
+		s.adminRefuse(w, r, id, migCard, backSettingsText, http.StatusForbidden, "Not allowed",
+			"The cluster refused to show you the OpenGPUaaS: "+apiMessage(err)+". Nothing was changed.")
+		return nil, false
+	case err != nil:
+		s.log.Error("reading the OpenGPUaaS with the administrator's token failed", "user", id.User,
+			"reason", apierrors.ReasonForError(err), "message", apiMessage(err))
+		s.refuseUnavailable(w, r)
+		return nil, false
+	case untrustedSpec(obj):
 		s.adminRefuse(w, r, id, migCard, backSettingsText, http.StatusConflict, "Spec untrusted",
 			"The operator reports this spec untrusted: a cluster administrator reviews it with oc first (spec.reviewed). Nothing was changed.")
-		return nil, "", false
+		return nil, false
 	}
-	return obj, token, true
+	return obj, true
+}
+
+// migWrite sends the switch's patch with the administrator's token, read
+// here, just before the write, and answers its refusal.
+func (s *Server) migWrite(w http.ResponseWriter, r *http.Request, id auth.Identity, body []byte) bool {
+	token, err := s.authn.Token(r)
+	if err != nil {
+		s.refuseAuth(w, r, err)
+		return false
+	}
+	return s.adminWritten(w, r, id, s.installObject.Patch(r.Context(), token, body), nil, true, migCard, backSettingsText)
 }
 
 func validMIGMode(mode string) bool {
@@ -409,10 +436,10 @@ func (s *Server) handleAdminSettingsMIGConfirm(w http.ResponseWriter, r *http.Re
 		s.adminRefuse(w, r, id, migCard, backSettingsText, http.StatusBadRequest, invalidTitle, "The MIG mode is Static or Dynamic.")
 		return
 	}
-	if !s.migRights(w, r, id, s.checker) {
+	if !s.migRights(w, r, id, s.checker.CanFresh) {
 		return
 	}
-	obj, _, ok := s.migInstall(w, r, id)
+	obj, ok := s.migInstall(w, r, id)
 	if !ok {
 		return
 	}
@@ -443,7 +470,7 @@ func (s *Server) handleAdminSettingsMIG(w http.ResponseWriter, r *http.Request, 
 	if !s.allowWrite(w, r, id) {
 		return
 	}
-	if !s.migRights(w, r, id, fresh) {
+	if !s.migRights(w, r, id, fresh.CanFresh) {
 		return
 	}
 	if err := r.ParseForm(); err != nil {
@@ -468,7 +495,7 @@ func (s *Server) handleAdminSettingsMIG(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 	}
-	obj, token, ok := s.migInstall(w, r, id)
+	obj, ok := s.migInstall(w, r, id)
 	if !ok {
 		return
 	}
@@ -491,7 +518,14 @@ func (s *Server) handleAdminSettingsMIG(w http.ResponseWriter, r *http.Request, 
 		s.refuseInternal(w, r)
 		return
 	}
-	if !s.adminWritten(w, r, id, s.installObject.Patch(ctx, token, body), nil, true, migCard, backSettingsText) {
+	// Without its write protection, the operator would mark a spec written on
+	// RBAC alone untrusted: the portal sends nothing then.
+	if err := s.policyGuards(ctx, writeProtectionPolicy, v1alpha1.GroupVersion.Group, v1alpha1.GroupVersion.Version, resourceOpenGPUaaS); err != nil {
+		s.log.Error("MIG switch refused: the write protection of the OpenGPUaaS cannot be read or does not guard", "user", id.User, "error", err)
+		s.refuseUnavailable(w, r)
+		return
+	}
+	if !s.migWrite(w, r, id, body) {
 		return
 	}
 	ref := &corev1.ObjectReference{Kind: "OpenGPUaaS", APIVersion: v1alpha1.GroupVersion.String(), Name: obj.GetName(), UID: obj.GetUID()}
