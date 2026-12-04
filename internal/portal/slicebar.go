@@ -3,10 +3,12 @@ package portal
 import (
 	"cmp"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
 	resourcev1 "k8s.io/api/resource/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -18,10 +20,12 @@ import (
 // section 5): its size, the words of its state, the state (used, free, held
 // or gone: the class seg-<state>) and its width in eighths of the card (the
 // class seg-<units>, 1 to 8). The state is always written, never shown by
-// colour alone.
+// colour alone. Class is what an admin page adds after them (colour): the
+// holder's team colour and seg-idle for an idle holder.
 type barSegment struct {
 	Size, Text, State string
 	Units             int
+	Class             string
 }
 
 // The states of a segment, each the class seg-<state> in portal.css.
@@ -217,13 +221,64 @@ func inUseWords(claims []resourcev1.ResourceClaim) func(pool, device string) str
 }
 
 // holderWords is the held func of the admin pages for a card of pool whose
-// attribute is card: "held by namespace/name" of the reservation that holds
-// the device (sliceHolder).
+// attribute is card: the holderText of the reservation that holds the
+// device (sliceHolder).
 func holderWords(pool, card string, reservations []v1alpha1.GPUReservation) func(rp, device string) string {
 	return func(rp, device string) string {
-		if h := sliceHolder(pool, card, device, rp, reservations); h != "" {
-			return "held by " + h
+		if a := sliceHolder(pool, card, device, rp, reservations); a != nil {
+			return holderText(a)
 		}
 		return ""
 	}
+}
+
+// holderText is how the admin pages' bars name a holder: "held by
+// namespace/name", and ", idle" while its GPU shows no activity.
+func holderText(a *v1alpha1.GPUReservation) string {
+	text := "held by " + a.Namespace + "/" + a.Name
+	if meta.IsStatusConditionTrue(a.Status.Conditions, v1alpha1.ConditionIdle) {
+		text += ", idle"
+	}
+	return text
+}
+
+// segClasses are the classes of the admin pages' held segments, keyed by
+// their words (holderText): team-N for the holder's team, N its place in the
+// sorted teams of reservations modulo 8 (one colour per team within a page,
+// distinct for up to eight teams), and seg-idle for an idle holder.
+func segClasses(reservations []v1alpha1.GPUReservation) map[string]string {
+	var teams []string
+	for i := range reservations {
+		if t := reservations[i].Status.Team; t != "" {
+			teams = append(teams, t)
+		}
+	}
+	slices.Sort(teams)
+	teams = slices.Compact(teams)
+	classes := map[string]string{}
+	for i := range reservations {
+		a := &reservations[i]
+		var class []string
+		if n, ok := slices.BinarySearch(teams, a.Status.Team); ok {
+			class = append(class, "team-"+strconv.Itoa(n%8+1))
+		}
+		if meta.IsStatusConditionTrue(a.Status.Conditions, v1alpha1.ConditionIdle) {
+			class = append(class, "seg-idle")
+		}
+		if len(class) > 0 {
+			classes[holderText(a)] = strings.Join(class, " ")
+		}
+	}
+	return classes
+}
+
+// colour gives each held segment of segs its class from classes, by its
+// words; the other states keep their own look.
+func colour(segs []barSegment, classes map[string]string) []barSegment {
+	for i := range segs {
+		if segs[i].State == segUsed {
+			segs[i].Class = classes[segs[i].Text]
+		}
+	}
+	return segs
 }

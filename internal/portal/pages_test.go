@@ -19,6 +19,13 @@ import (
 func TestInventoryPage(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
+	// Holders with a team, one idle: the admin pages colour them, the
+	// Inventory does not (design O4, decision 34).
+	r := s.srv.inventory.reader.(*invReader)
+	for i := range r.assignments {
+		r.assignments[i].Status.Team = "team-a"
+		r.assignments[i].Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionIdle, Status: metav1.ConditionTrue, Reason: "NoActivity"}}
+	}
 	rec := s.do("GET", "/inventory", "alice")
 	if rec.Code != 200 {
 		t.Fatalf("code = %d, body %q, log %s", rec.Code, rec.Body.String(), s.logs.String())
@@ -56,10 +63,13 @@ func TestInventoryPage(t *testing.T) {
 		}
 	}
 	// Inventory never names who holds a slice (design O4).
-	for _, holder := range []string{"team-a/", "held by"} {
+	for _, holder := range []string{"team-a/", "held by", ", idle"} {
 		if strings.Contains(body, holder) {
 			t.Errorf("the Inventory names a holder: %q", holder)
 		}
+	}
+	if m := regexp.MustCompile(`<li class="seg [^"]*(team-|seg-idle)[^"]*"`).FindString(body); m != "" {
+		t.Errorf("the Inventory colours a slice by its holder: %s", m)
 	}
 	// A user without the admin marker gets no Admin badge.
 	if strings.Contains(body, "pf-m-blue") {

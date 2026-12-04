@@ -9,6 +9,7 @@ import (
 
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/inventory"
@@ -24,7 +25,8 @@ func TestSliceBarStylesheet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, sel := range []string{".slicebar", ".seg", ".seg-" + segUsed, ".seg-" + segFree, ".seg-" + segHeld, ".seg-" + segGone, ".seg-" + segUnhealthy} {
+	for _, sel := range []string{".slicebar", ".seg", ".seg-" + segUsed, ".seg-" + segFree, ".seg-" + segHeld, ".seg-" + segGone, ".seg-" + segUnhealthy,
+		".seg-idle", ".seg.team-1", ".seg.team-2", ".seg.team-3", ".seg.team-4", ".seg.team-5", ".seg.team-6", ".seg.team-7", ".seg.team-8"} {
 		if !regexp.MustCompile(regexp.QuoteMeta(sel) + `[ ,{]`).Match(css) {
 			t.Errorf("portal.css does not style %s", sel)
 		}
@@ -301,5 +303,72 @@ func TestHeldWords(t *testing.T) {
 	}
 	if got := admin("node-b", "s-0-0"); got != "" {
 		t.Errorf("admin: another node's device of the same name = %q, want none", got)
+	}
+	// An idle holder says so: the amber block is written as well as coloured.
+	one.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionIdle, Status: metav1.ConditionTrue, Reason: "NoActivity"}}
+	admin = holderWords("pool-a", "GPU-0", []v1alpha1.GPUReservation{one})
+	if got := admin("node-a", "s-0-0"); got != "held by team-a/one, idle" {
+		t.Errorf("admin: idle holder = %q, want %q", got, "held by team-a/one, idle")
+	}
+}
+
+// TestSegClasses: on the admin pages a held slice carries its team's colour,
+// team-N with N the team's place among the sorted teams of the reservations
+// read, modulo 8, so two slices of one team match; an idle holder adds
+// seg-idle (decision 34). The classes are keyed by the holder's words.
+func TestSegClasses(t *testing.T) {
+	t.Parallel()
+	res := func(name, team string, idle bool) v1alpha1.GPUReservation {
+		a := assignment(name, "pool-a", "node-a", "s-"+name, v1alpha1.PhaseReserved)
+		a.Status.Team = team
+		if idle {
+			a.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionIdle, Status: metav1.ConditionTrue, Reason: "NoActivity"}}
+		}
+		return a
+	}
+	list := []v1alpha1.GPUReservation{res("b1", "team-b", false), res("a1", "team-a", true), res("b2", "team-b", false),
+		res("none", "", false), res("idle-none", "", true)}
+	// Nine more teams, team-x0 to team-x8: the eleventh team in sorted
+	// order, team-x8, wraps round to team-3.
+	for i := range 9 {
+		list = append(list, res(fmt.Sprintf("x%d", i), fmt.Sprintf("team-x%d", i), false))
+	}
+	got := segClasses(list)
+	for words, want := range map[string]string{
+		"held by team-a/b1":              "team-2",
+		"held by team-a/a1, idle":        "team-1 seg-idle",
+		"held by team-a/b2":              "team-2",
+		"held by team-a/idle-none, idle": "seg-idle",
+		"held by team-a/x0":              "team-3",
+		"held by team-a/x5":              "team-8",
+		"held by team-a/x6":              "team-1",
+		"held by team-a/x8":              "team-3",
+	} {
+		if got[words] != want {
+			t.Errorf("%s: class %q, want %q", words, got[words], want)
+		}
+	}
+	if c, ok := got["held by team-a/none"]; ok {
+		t.Errorf("a holder without a team or idleness has the class %q", c)
+	}
+}
+
+// TestColour: only a held segment takes a class, from its words; free, held
+// back, gone and unhealthy segments keep their own look.
+func TestColour(t *testing.T) {
+	t.Parallel()
+	classes := map[string]string{"held by team-a/one": "team-1", "held by team-a/two, idle": "team-2 seg-idle"}
+	got := colour([]barSegment{
+		{Size: "20Gi", Text: "held by team-a/one", State: segUsed, Units: 2},
+		{Size: "20Gi", Text: "held by team-a/two, idle", State: segUsed, Units: 2},
+		{Size: "20Gi", Text: "in use", State: segUsed, Units: 2},
+		{Size: "20Gi, no longer published", Text: "held by team-a/one", State: segGone, Units: 2},
+		{Size: "20Gi", Text: "free", State: segFree, Units: 2},
+	}, classes)
+	want := []string{"team-1", "team-2 seg-idle", "", "", ""}
+	for i, s := range got {
+		if s.Class != want[i] {
+			t.Errorf("segment %d (%s, %s): class %q, want %q", i, s.State, s.Text, s.Class, want[i])
+		}
 	}
 }

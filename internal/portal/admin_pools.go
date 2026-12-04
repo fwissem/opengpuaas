@@ -560,12 +560,13 @@ func migMismatch(o *v1alpha1.GPUPool) string {
 // the pool whose device is no longer published.
 func cardLayouts(pool string, mode inventory.Mode, cards []CardView, reservations []v1alpha1.GPUReservation) []cardLayout {
 	out := make([]cardLayout, 0, len(cards))
+	classes := segClasses(reservations)
 	for _, c := range cards {
 		if c.card == nil {
 			out = append(out, cardLayout{Number: c.Number})
 			continue
 		}
-		segs := sliceBar(c.card, mode, holderWords(pool, c.Attribute, reservations))
+		segs := colour(sliceBar(c.card, mode, holderWords(pool, c.Attribute, reservations)), classes)
 		total := cardTotal(c.card)
 		for i := range reservations {
 			a := &reservations[i]
@@ -583,15 +584,15 @@ func cardLayouts(pool string, mode inventory.Mode, cards []CardView, reservation
 	return out
 }
 
-// sliceHolder names the reservation of pool that holds device on the
-// driver's resource pool resourcePool (a node's), on the card whose
-// attribute is card; "" when none can be named. Device names repeat from
-// node to node: a reservation that records its resource pool is named only
-// on that one, and the first such match wins. A reservation that records
-// none is named only when its status names the same card, never on another
-// node's device of the same name.
-func sliceHolder(pool, card, device, resourcePool string, reservations []v1alpha1.GPUReservation) string {
-	legacy := ""
+// sliceHolder is the reservation of pool that holds device on the driver's
+// resource pool resourcePool (a node's), on the card whose attribute is
+// card; nil when none can be named. Device names repeat from node to node:
+// a reservation that records its resource pool is named only on that one,
+// and the first such match wins. A reservation that records none is named
+// only when its status names the same card, never on another node's device
+// of the same name.
+func sliceHolder(pool, card, device, resourcePool string, reservations []v1alpha1.GPUReservation) *v1alpha1.GPUReservation {
+	var legacy *v1alpha1.GPUReservation
 	for i := range reservations {
 		a := &reservations[i]
 		if a.Spec.Pool != pool || !holdsDevice(a) ||
@@ -600,9 +601,9 @@ func sliceHolder(pool, card, device, resourcePool string, reservations []v1alpha
 		}
 		switch {
 		case resourcePool != "" && a.Status.ResourcePool == resourcePool:
-			return a.Namespace + "/" + a.Name
-		case a.Status.ResourcePool == "" && legacy == "" && card != "" && a.Status.Card == card:
-			legacy = a.Namespace + "/" + a.Name
+			return a
+		case a.Status.ResourcePool == "" && legacy == nil && card != "" && a.Status.Card == card:
+			legacy = a
 		}
 	}
 	return legacy
