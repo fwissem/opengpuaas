@@ -1,0 +1,349 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"context"
+	"fmt"
+	"os/exec"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	resourcev1 "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/billing"
+)
+
+// The usage histories and the node of a reservation (decision 38). The
+// history scenarios need the development component deploy/components/
+// sim-activity: the simulated source and --usage-history-step=30s.
+
+// historyDenial is the refusal of gpuusagehistory-write-protection.
+const historyDenial = "GPU usage histories are written only by the GPU portal controller and cluster administrators"
+
+// historyWait bounds the wait for a written slot: the 30 s step, the
+// writer's 30 s wake and a poll or two of the source.
+const historyWait = 3 * time.Minute
+
+// requireHistoryStep fails unless the controller steps its histories by 30 s.
+func requireHistoryStep(t *testing.T) {
+	t.Helper()
+	requireSimulatedActivity(t)
+	if v, _ := controllerArg(t, "usage-history-step"); v != "30s" {
+		t.Fatalf("the controller runs with --usage-history-step=%q, this test needs 30s: include deploy/components/sim-activity in the overlay you deploy from", v)
+	}
+}
+
+// wholeCardReservation reserves the largest size of the first pool that
+// publishes two (a whole card: power and temperature are kept) and makes the
+// simulated source report it at 35 %, 9 GiB, 300 W and 55 °C.
+func wholeCardReservation(t *testing.T, prefix string) (*v1alpha1.GPUReservation, string) {
+	t.Helper()
+	requireAssignmentAPI(t)
+	var pool string
+	var largest resource.Quantity
+	for _, p := range deployedPools(t) {
+		var gp v1alpha1.GPUPool
+		if err := k8sClient.Get(opContext(t), client.ObjectKey{Name: p}, &gp); err == nil && len(gp.Status.Sizes) >= 2 {
+			pool, largest = p, gp.Status.Sizes[len(gp.Status.Sizes)-1]
+			break
+		}
+	}
+	if pool == "" {
+		t.Fatal("no pool publishes two sizes, this test needs one (the simulated driver's pool A or B)")
+	}
+	ns := newTestNamespace(t, prefix)
+	joinTeam(t, ns)
+	ga := newAssignment(ns, "e2e")
+	ga.Spec.Pool, ga.Spec.Memory = pool, &largest
+	createAssignment(t, ga)
+	got := waitForAssignment(t, ga, 3*time.Minute, "phase Reserved with a device", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.Phase == v1alpha1.PhaseReserved && g.Status.Device != ""
+	})
+	uuid, instance := simDevice(t, got)
+	card := fmt.Sprintf("DCGM_FI_DEV_POWER_USAGE{UUID=%q} 300\nDCGM_FI_DEV_GPU_TEMP{UUID=%q} 55\n", uuid, uuid)
+	setSimActivity(t, simSeries(uuid, instance, 0.35, 9216)+card, "unknown")
+	return got, instance
+}
+
+// waitForHistory polls the reservation's history until check accepts it.
+func waitForHistory(t *testing.T, ga *v1alpha1.GPUReservation, timeout time.Duration, what string, check func(*v1alpha1.GPUUsageHistory) bool) *v1alpha1.GPUUsageHistory {
+	t.Helper()
+	h := &v1alpha1.GPUUsageHistory{}
+	poll(t, timeout, what, func(ctx context.Context) (bool, string) {
+		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), h); err != nil {
+			return false, err.Error()
+		}
+		if h.Spec.Fine == nil {
+			return false, "no fine series"
+		}
+		f := h.Spec.Fine
+		return check(h), fmt.Sprintf("end %s memory %v util %v power %v temp %v", f.End, f.MemoryMiB, f.UtilizationPercent, f.PowerWatts, f.TemperatureCelsius)
+	})
+	return h
+}
+
+// TestUsageHistoryWritten: the simulated 35 % and 9 GiB of a whole card
+// appear in its reservation's history as 35 and 9216 MiB, with 300 W and
+// 55 °C; the history is owned by the reservation.
+func TestUsageHistoryWritten(t *testing.T) {
+	requireHistoryStep(t)
+	ga, instance := wholeCardReservation(t, "history")
+	if instance != "" {
+		t.Logf("the largest size is a slice (instance %q): power and temperature are not kept", instance)
+	}
+	h := waitForHistory(t, ga, historyWait, "a slot of 35 % and 9216 MiB", func(h *v1alpha1.GPUUsageHistory) bool {
+		f := h.Spec.Fine
+		for i := range f.MemoryMiB {
+			if f.MemoryMiB[i] == 9216 && f.UtilizationPercent[i] == 35 &&
+				(instance != "" || (len(f.PowerWatts) > i && f.PowerWatts[i] == 300 && f.TemperatureCelsius[i] == 55)) {
+				return true
+			}
+		}
+		return false
+	})
+	ref := metav1.GetControllerOf(h)
+	if ref == nil || ref.Kind != "GPUReservation" || ref.UID != ga.UID || h.Spec.Reservation == nil || h.Spec.Reservation.UID != ga.UID {
+		t.Errorf("history owners %+v, subject %+v; want the reservation %s", h.OwnerReferences, h.Spec.Reservation, ga.UID)
+	}
+	if h.Spec.Fine.StepSeconds != 30 {
+		t.Errorf("fine step %d s, want 30", h.Spec.Fine.StepSeconds)
+	}
+}
+
+// TestUsageHistoryFenced: a namespace editor with create on histories (as
+// OLM's -edit aggregation gives) cannot write one; a viewer of the
+// namespace reads it; a viewer of another namespace does not.
+func TestUsageHistoryFenced(t *testing.T) {
+	requireAssignmentAPI(t)
+	ns := newTestNamespace(t, "history-fence")
+	other := newTestNamespace(t, "history-other")
+	joinTeam(t, ns)
+	grantEdit(t, ns)
+	role := &rbacv1.ClusterRole{
+		ObjectMeta: metav1.ObjectMeta{Name: "e2e-gpuusagehistories-edit", Labels: map[string]string{"opengpuaas/test": "true"}},
+		Rules:      []rbacv1.PolicyRule{{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"gpuusagehistories"}, Verbs: []string{"create", "update", "delete"}}},
+	}
+	if err := k8sClient.Create(opContext(t), role); err != nil && !apierrors.IsAlreadyExists(err) {
+		t.Fatalf("create role: %v", err)
+	}
+	t.Cleanup(func() { _ = k8sClient.Delete(context.Background(), role) })
+	grantRole(t, ns, testUser, role.Name)
+	forged := func() *v1alpha1.GPUUsageHistory {
+		return &v1alpha1.GPUUsageHistory{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "forged"},
+			Spec: v1alpha1.GPUUsageHistorySpec{
+				Reservation: &v1alpha1.HistoryReservationRef{Name: "forged", UID: "00000000-0000-0000-0000-000000000000"},
+				Pool:        firstPool(),
+				Fine: &v1alpha1.UsageSeries{StepSeconds: 300, End: metav1.NewTime(time.Now().UTC().Truncate(5 * time.Minute)),
+					MemoryMiB: []int32{1}, UtilizationPercent: []int32{1}},
+			},
+		}
+	}
+	alice := userClient(t)
+	poll(t, time.Minute, "the policy refuses the history", func(ctx context.Context) (bool, string) {
+		err := alice.Create(ctx, forged(), client.DryRunAll)
+		return err != nil && strings.Contains(err.Error(), historyDenial), fmt.Sprint(err)
+	})
+	// A cluster administrator may write one; the viewers read it.
+	h := forged()
+	if err := k8sClient.Create(opContext(t), h); err != nil {
+		t.Fatalf("a cluster administrator creates a history: %v", err)
+	}
+	wantPolicyDenial(t, "a namespace editor deletes a history", alice.Delete(opContext(t), h.DeepCopy(), client.DryRunAll), historyDenial)
+	const viewer, stranger = "e2e-history-viewer", "e2e-history-stranger"
+	bindView := func(ns, user string) {
+		rb := &rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: user + "-view", Namespace: ns},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "view"},
+			Subjects:   []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: user}},
+		}
+		if err := k8sClient.Create(opContext(t), rb); err != nil {
+			t.Fatalf("bind view to %s in %s: %v", user, ns, err)
+		}
+	}
+	bindView(ns, viewer)
+	bindView(other, stranger)
+	poll(t, time.Minute, "the namespace's viewer reads its history", func(ctx context.Context) (bool, string) {
+		err := clientAs(t, viewer).Get(ctx, client.ObjectKeyFromObject(h), &v1alpha1.GPUUsageHistory{})
+		return err == nil, fmt.Sprint(err)
+	})
+	if err := clientAs(t, stranger).Get(opContext(t), client.ObjectKeyFromObject(h), &v1alpha1.GPUUsageHistory{}); !apierrors.IsForbidden(err) {
+		t.Errorf("another namespace's viewer reads the history: %v, want forbidden", err)
+	}
+}
+
+// TestUsageHistoryGoesWithReservation: once the reservation is deleted and
+// its billing record ended, the garbage collector deletes its history
+// (envtest runs no garbage collector: only this proves it).
+func TestUsageHistoryGoesWithReservation(t *testing.T) {
+	requireHistoryStep(t)
+	ga, _ := wholeCardReservation(t, "history-gc")
+	h := waitForHistory(t, ga, historyWait, "a written slot", func(h *v1alpha1.GPUUsageHistory) bool {
+		return slices.Contains(h.Spec.Fine.MemoryMiB, 9216)
+	})
+	if err := k8sClient.Delete(opContext(t), ga); err != nil {
+		t.Fatalf("delete the reservation: %v", err)
+	}
+	poll(t, 2*time.Minute, "the billing record ended", func(ctx context.Context) (bool, string) {
+		r, found, err := (&billing.CRStore{Reader: k8sClient, Writer: k8sClient, Namespace: policyNamespace}).Get(ctx, ga.UID)
+		return err == nil && found && r.Ended(), fmt.Sprintf("found %v, err %v", found, err)
+	})
+	poll(t, 3*time.Minute, "the history deleted with the reservation", func(ctx context.Context) (bool, string) {
+		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(h), &v1alpha1.GPUUsageHistory{})
+		return apierrors.IsNotFound(err), fmt.Sprint(err)
+	})
+	t.Cleanup(func() {
+		rec := &v1alpha1.GPUUsageRecord{ObjectMeta: metav1.ObjectMeta{Namespace: policyNamespace, Name: string(ga.UID)}}
+		_ = k8sClient.Delete(context.Background(), rec)
+	})
+}
+
+// TestUsageHistoryControllerRestart: a controller restart between slots
+// loses no stored slot and stores none twice: the slots written before are
+// kept as they were, and the series goes on after it.
+func TestUsageHistoryControllerRestart(t *testing.T) {
+	requireHistoryStep(t)
+	ga, _ := wholeCardReservation(t, "history-restart")
+	before := waitForHistory(t, ga, historyWait, "two written slots", func(h *v1alpha1.GPUUsageHistory) bool {
+		n := 0
+		for _, m := range h.Spec.Fine.MemoryMiB {
+			if m == 9216 {
+				n++
+			}
+		}
+		return n >= 2
+	})
+	restartController(t)
+	after := waitForHistory(t, ga, 4*time.Minute, "a slot written after the restart", func(h *v1alpha1.GPUUsageHistory) bool {
+		return h.Spec.Fine.End.After(before.Spec.Fine.End.Add(time.Minute))
+	})
+	// k slots between the ends; slot i of before is slot i+len(a)-len(b)-k
+	// of after (the same index until the ring is full).
+	k := int(after.Spec.Fine.End.Sub(before.Spec.Fine.End.Time) / (30 * time.Second))
+	b, a := before.Spec.Fine.MemoryMiB, after.Spec.Fine.MemoryMiB
+	if k <= 0 || len(a) != min(len(b)+k, v1alpha1.HistoryFinePoints) {
+		t.Fatalf("after the restart %d slots ending %s, before %d ending %s: want one slot per 30 s, none twice", len(a), after.Spec.Fine.End, len(b), before.Spec.Fine.End)
+	}
+	for i := range b {
+		if j := i + len(a) - len(b) - k; j >= 0 && b[i] != -1 && a[j] != b[i] {
+			t.Errorf("slot %d was %d before the restart, %d after", i, b[i], a[j])
+		}
+	}
+}
+
+// restartController deletes the controller's pods and waits for a new one
+// to be ready.
+func restartController(t *testing.T) {
+	t.Helper()
+	selector := client.MatchingLabels{"app.kubernetes.io/component": "controller"}
+	var pods corev1.PodList
+	if err := k8sClient.List(opContext(t), &pods, client.InNamespace(policyNamespace), selector); err != nil || len(pods.Items) == 0 {
+		t.Fatalf("list the controller pods: %d, %v", len(pods.Items), err)
+	}
+	old := map[string]bool{}
+	for i := range pods.Items {
+		old[string(pods.Items[i].UID)] = true
+		if err := k8sClient.Delete(opContext(t), &pods.Items[i]); err != nil && !apierrors.IsNotFound(err) {
+			t.Fatalf("delete controller pod %s: %v", pods.Items[i].Name, err)
+		}
+	}
+	poll(t, 3*time.Minute, "a new controller pod ready", func(ctx context.Context) (bool, string) {
+		var now corev1.PodList
+		if err := k8sClient.List(ctx, &now, client.InNamespace(policyNamespace), selector); err != nil {
+			return false, err.Error()
+		}
+		for _, p := range now.Items {
+			if old[string(p.UID)] || !p.DeletionTimestamp.IsZero() {
+				continue
+			}
+			for _, c := range p.Status.Conditions {
+				if c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue {
+					return true, ""
+				}
+			}
+		}
+		return false, fmt.Sprintf("%d pods", len(now.Items))
+	})
+}
+
+// TestReservationNode: a reservation names the node of its device, the
+// slice's; oc get shows it in the Node column; its billing record keeps it.
+func TestReservationNode(t *testing.T) {
+	_, ga := reservedAssignment(t, "node")
+	claim := getClaim(t, ga.Namespace, ga.Status.ClaimName)
+	res := claim.Status.Allocation.Devices.Results[0]
+	var sliceList resourcev1.ResourceSliceList
+	if err := k8sClient.List(opContext(t), &sliceList); err != nil {
+		t.Fatalf("list resource slices: %v", err)
+	}
+	want := ""
+	for _, s := range sliceList.Items {
+		if s.Spec.Driver == res.Driver && s.Spec.Pool.Name == res.Pool && s.Spec.NodeName != nil &&
+			containsDevice(s.Spec.Devices, res.Device) {
+			want = *s.Spec.NodeName
+		}
+	}
+	if want == "" {
+		t.Fatalf("no slice with a node lists the device %s/%s", res.Pool, res.Device)
+	}
+	got := waitForAssignment(t, ga, time.Minute, "status.node", func(g *v1alpha1.GPUReservation) bool { return g.Status.Node != "" })
+	if got.Status.Node != want {
+		t.Errorf("status.node %q, want the slice's %q", got.Status.Node, want)
+	}
+	out, err := exec.CommandContext(opContext(t), ocBinary(t), "get", "gpureservation", ga.Name, "-n", ga.Namespace).CombinedOutput()
+	if err != nil {
+		t.Fatalf("oc get: %v: %s", err, out)
+	}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(lines) != 2 || !slices.Contains(strings.Fields(lines[0]), "NODE") || !strings.Contains(lines[1], want) {
+		t.Errorf("oc get gpureservation:\n%s\nwant a NODE column with %s", out, want)
+	}
+	poll(t, time.Minute, "the billing record keeps the node", func(ctx context.Context) (bool, string) {
+		r, found, err := (&billing.CRStore{Reader: k8sClient, Writer: k8sClient, Namespace: policyNamespace}).Get(ctx, ga.UID)
+		return err == nil && found && r.Node == want, fmt.Sprintf("found %v, node %q, err %v", found, r.Node, err)
+	})
+	t.Cleanup(func() {
+		rec := &v1alpha1.GPUUsageRecord{ObjectMeta: metav1.ObjectMeta{Namespace: policyNamespace, Name: string(ga.UID)}}
+		_ = k8sClient.Delete(context.Background(), rec)
+	})
+}
+
+func containsDevice(devs []resourcev1.Device, name string) bool {
+	return slices.ContainsFunc(devs, func(d resourcev1.Device) bool { return d.Name == name })
+}
+
+// TestPoolHistoryWritten: every listed pool gets a GPUPoolHistory owned by
+// its GPUPool, with an hour of capacity (twelve 30 s steps: 6 minutes in
+// the development component).
+func TestPoolHistoryWritten(t *testing.T) {
+	requireHistoryStep(t)
+	pool := firstPool()
+	var gp v1alpha1.GPUPool
+	if err := k8sClient.Get(opContext(t), client.ObjectKey{Name: pool}, &gp); err != nil {
+		t.Fatalf("read GPUPool %s: %v", pool, err)
+	}
+	ph := &v1alpha1.GPUPoolHistory{}
+	poll(t, 9*time.Minute, "the pool's history with a capacity", func(ctx context.Context) (bool, string) {
+		if err := k8sClient.Get(ctx, client.ObjectKey{Name: pool}, ph); err != nil {
+			return false, err.Error()
+		}
+		h := ph.Spec.Hourly
+		return h != nil && slices.ContainsFunc(h.CapacityMiB, func(v int32) bool { return v > 0 }), fmt.Sprintf("%+v", h)
+	})
+	if ref := metav1.GetControllerOf(ph); ref == nil || ref.Kind != "GPUPool" || ref.UID != gp.UID {
+		t.Errorf("pool history owners %+v, want the GPUPool %s", ph.OwnerReferences, gp.UID)
+	}
+	if ph.Spec.Hourly.StepSeconds != 360 {
+		t.Errorf("hourly step %d s, want 360 (twelve 30 s steps)", ph.Spec.Hourly.StepSeconds)
+	}
+}

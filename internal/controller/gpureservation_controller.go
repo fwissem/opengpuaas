@@ -38,6 +38,7 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/billing"
 	"github.com/fwissem/opengpuaas/internal/churn"
+	"github.com/fwissem/opengpuaas/internal/history"
 	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/placement"
 	"github.com/fwissem/opengpuaas/internal/pools"
@@ -149,6 +150,9 @@ type GPUReservationReconciler struct {
 	creations       *churn.Log
 	creationsSynced func() bool
 	creationWindow  *atomic.Int64
+	// history writes the usage histories (decision 38), fed by the usage
+	// poller and the sizes publisher. A pointer, shared by the copies.
+	history *historyWriter
 }
 
 // NewGPUReservationReconciler builds the reconciler from the manager.
@@ -160,6 +164,7 @@ func NewGPUReservationReconciler(mgr ctrl.Manager, cfg Config) (*GPUReservationR
 	position.Store(cfg.PositionPreferenceOn())
 	initTimeToReserved(cfg.Pools)
 	initDemand(cfg.Pools)
+	historyDays.Store(history.NewDays(cfg.Pools, refusalReasons()))
 	initExpiryMetrics(cfg.Pools)
 	initActivityMetrics(cfg.Activity.Source)
 	grace := &atomic.Int64{}
@@ -185,6 +190,7 @@ func NewGPUReservationReconciler(mgr ctrl.Manager, cfg Config) (*GPUReservationR
 
 		creations:      churn.New(time.Now),
 		creationWindow: window,
+		history:        newHistoryWriter(mgr.GetClient(), mgr.GetAPIReader(), cfg),
 	}, nil
 }
 
@@ -322,8 +328,12 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	p.migMode = func() inventory.Mode { return tp.Settings().MIGMode }
 	tp.migModeChanged = p.Notify
 	demandFigures.Load().SetNotify(p.Notify)
+	p.history = r.history
 	if err := mgr.Add(p); err != nil {
 		return fmt.Errorf("add the sizes publisher: %w", err)
+	}
+	if err := mgr.Add(r.history); err != nil {
+		return fmt.Errorf("add the usage history writer: %w", err)
 	}
 	if err := mgr.Add(tp); err != nil {
 		return fmt.Errorf("add the team publisher: %w", err)
@@ -354,6 +364,7 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		a := r.cfg.Activity
 		p := newUsagePoller(mgr.GetCache(), src, usage.Attributes{UUID: a.UUIDAttributes, Instance: a.InstanceAttribute},
 			a.Interval, r.idleSettings, r.usageChanged)
+		p.history = r.history
 		r.usage.Store(p)
 		if err := mgr.Add(p); err != nil {
 			return fmt.Errorf("add the usage poller: %w", err)
@@ -415,7 +426,9 @@ func (r *GPUReservationReconciler) assignmentsInNamespace(ctx context.Context, o
 // whole cards because no node holds as many (TooManyCards) or the cards
 // differ in memory (CardMemoryUnknown), or because the driver's MIG mode
 // disagrees with the setting (MIGModeMismatch). An assignment whose pool's
-// DeviceClass cannot be read is requeued anyway.
+// DeviceClass cannot be read is requeued anyway. Only the listed pools are
+// read, each through the pool index and without copying (F19): an
+// assignment of another pool is refused and no slice changes that.
 func (r *GPUReservationReconciler) assignmentsForSlice(ctx context.Context, obj client.Object) []reconcile.Request {
 	slice, ok := obj.(*resourcev1.ResourceSlice)
 	if !ok {
@@ -423,28 +436,29 @@ func (r *GPUReservationReconciler) assignmentsForSlice(ctx context.Context, obj 
 	}
 	ctx, cancel := context.WithTimeout(ctx, mapTimeout)
 	defer cancel()
-	var list v1alpha1.GPUReservationList
-	if err := r.client.List(ctx, &list); err != nil {
-		logf.FromContext(ctx).Error(err, "list assignments")
-		return nil
-	}
-	drivers := map[string]string{}
 	var reqs []reconcile.Request
-	for _, ga := range list.Items {
-		if !sliceAffects(&ga, slice) {
+	for _, pool := range r.cfg.Pools {
+		var list v1alpha1.GPUReservationList
+		if err := r.client.List(ctx, &list, client.MatchingFields{gpuReservationPoolField: pool}, client.UnsafeDisableDeepCopy); err != nil {
+			logf.FromContext(ctx).Error(err, "list assignments", "pool", pool)
 			continue
 		}
-		driver, known := drivers[ga.Spec.Pool]
-		if !known {
-			var class resourcev1.DeviceClass
-			if err := r.client.Get(ctx, client.ObjectKey{Name: ga.Spec.Pool}, &class); err == nil {
-				driver = DriverName(&class)
+		var affected []reconcile.Request
+		for _, ga := range list.Items {
+			if sliceAffects(&ga, slice) {
+				affected = append(affected, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ga.Namespace, Name: ga.Name}})
 			}
-			drivers[ga.Spec.Pool] = driver
 		}
-		if driver == "" || driver == slice.Spec.Driver {
-			reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ga.Namespace, Name: ga.Name}})
+		if len(affected) == 0 {
+			continue
 		}
+		var class resourcev1.DeviceClass
+		if err := r.client.Get(ctx, client.ObjectKey{Name: pool}, &class); err == nil {
+			if driver := DriverName(&class); driver != "" && driver != slice.Spec.Driver {
+				continue
+			}
+		}
+		reqs = append(reqs, affected...)
 	}
 	return reqs
 }
@@ -493,27 +507,19 @@ func waitsForPool(ga *v1alpha1.GPUReservation, reasons ...string) bool {
 
 // noCapacityAssignmentsForClaim maps the release of one of the controller's
 // claims to the assignments waiting with NoCapacity on the claim's pool (its
-// device class).
+// device class). A claim with no class requeues nothing (F10): a namespace
+// user may label a claim as the portal's, and point it at a reservation
+// they can read, but cannot write a claim of a listed pool
+// (gpu-claim-write-protection), and the cache keeps the class of those only
+// (trimClaim).
 func (r *GPUReservationReconciler) noCapacityAssignmentsForClaim(ctx context.Context, obj client.Object) []reconcile.Request {
 	claim, ok := obj.(*resourcev1.ResourceClaim)
 	if !ok {
 		return nil
 	}
-	pool := claimClass(claim)
-	ctx, cancel := context.WithTimeout(ctx, mapTimeout)
-	defer cancel()
-	var list v1alpha1.GPUReservationList
-	if err := r.client.List(ctx, &list); err != nil {
-		logf.FromContext(ctx).Error(err, "list assignments")
-		return nil
-	}
-	var reqs []reconcile.Request
-	for _, ga := range list.Items {
-		if (pool == "" || ga.Spec.Pool == pool) && waitsForPool(&ga, v1alpha1.ReasonNoCapacity) {
-			reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ga.Namespace, Name: ga.Name}})
-		}
-	}
-	return reqs
+	return r.assignmentsOfPoolWhere(ctx, claimClass(claim), "", func(ga *v1alpha1.GPUReservation) bool {
+		return waitsForPool(ga, v1alpha1.ReasonNoCapacity)
+	})
 }
 
 // claimClass returns the device class of a claim's first request that has
@@ -701,8 +707,14 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 				r.setPending(&ga, reason, rejection)
 			} else {
 				r.reject(&ga, reason, rejection)
+				// Refused for good: deleted after refusedReservationTTL (F3).
+				r.scheduleRefusedDeletion(&ga, time.Now())
 			}
-			return r.finish(ctx, orig, &ga, ctrl.Result{}, nil)
+			res, err := r.finish(ctx, orig, &ga, ctrl.Result{}, nil)
+			if err != nil || r.events.dropped {
+				return res, err
+			}
+			return r.deleteRefused(ctx, orig, &ga, res)
 		}
 		if !hasFinalizer {
 			before := ga.DeepCopy()
@@ -861,6 +873,13 @@ func (r *GPUReservationReconciler) admit(ctx context.Context, ga *v1alpha1.GPURe
 	// counts whatever else refuses it.
 	if msg := r.overCreationLimit(ga); msg != "" {
 		return v1alpha1.ReasonOverCreationLimit, msg, nil
+	}
+	// Then the stock of the namespace (F3), from the cache.
+	switch msg, err := r.overStock(ctx, ga); {
+	case err != nil:
+		return "", "", err
+	case msg != "":
+		return v1alpha1.ReasonOverStock, msg, nil
 	}
 	var ns corev1.Namespace
 	if err := r.client.Get(ctx, client.ObjectKey{Name: ga.Namespace}, &ns); err != nil {
@@ -1031,9 +1050,10 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		// No queue for quota (O1): a refusal stays until the reservation is
 		// deleted and requested again.
 		reason := reservedReason(ga)
-		// Nor for the churn limit (decision 32), whose refusal is final.
+		// Nor for the refusals for good of admission (finalRefusals: the churn
+		// limit, decision 32, and the stock, F3).
 		refused := reason == v1alpha1.ReasonOverQuota || reason == v1alpha1.ReasonOverNamespaceCap ||
-			reason == v1alpha1.ReasonOverCreationLimit
+			slices.Contains(finalRefusals, reason)
 		if ga.Status.Phase == v1alpha1.PhaseFailed && refused {
 			return nil, false, 0, nil
 		}
@@ -1459,8 +1479,7 @@ func unknownSizeMessage(pool *inventory.Pool, size resource.Quantity) string {
 // publish recovers it.
 func (r *GPUReservationReconciler) unknownSize(ga *v1alpha1.GPUReservation, pool *inventory.Pool) {
 	r.reject(ga, v1alpha1.ReasonUnknownSize, unknownSizeMessage(pool, ga.Spec.SliceSize()))
-	ga.Status.Device, ga.Status.ResourcePool, ga.Status.Model, ga.Status.Card, ga.Status.ReadableDevice = "", "", "", "", ""
-	ga.Status.Consumers = nil
+	clearDevice(&ga.Status)
 }
 
 // noCapacityMessage says that no device of the size is free in the pool,
@@ -1620,15 +1639,13 @@ func (r *GPUReservationReconciler) conflict(ga *v1alpha1.GPUReservation, msg str
 		r.recorder.Event(ga, corev1.EventTypeWarning, eventNameConflict, msg)
 	}
 	ga.Status.Phase = v1alpha1.PhaseFailed
-	ga.Status.Device, ga.Status.ResourcePool, ga.Status.Model, ga.Status.Card, ga.Status.ReadableDevice = "", "", "", "", ""
-	ga.Status.Consumers = nil
+	clearDevice(&ga.Status)
 	setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonNameConflict, msg)
 }
 
 func (r *GPUReservationReconciler) setPending(ga *v1alpha1.GPUReservation, reason, msg string) {
 	ga.Status.Phase = v1alpha1.PhasePending
-	ga.Status.Device, ga.Status.ResourcePool, ga.Status.Model, ga.Status.Card, ga.Status.ReadableDevice = "", "", "", "", ""
-	ga.Status.Consumers = nil
+	clearDevice(&ga.Status)
 	setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionFalse, reason, msg)
 }
 
@@ -1758,6 +1775,9 @@ func (r *GPUReservationReconciler) reserve(ctx context.Context, ga *v1alpha1.GPU
 		if found || st.Device != prevDevice {
 			st.Model, st.Card = info.model, info.card
 		}
+		if node := nodeOf(sliceList.Items, results[0], claim.Status.Allocation); node != "" || st.Device != prevDevice {
+			st.Node = node
+		}
 		prevName := st.ReadableDevice
 		if otherDevice {
 			prevName = "" // the name of another device
@@ -1766,7 +1786,7 @@ func (r *GPUReservationReconciler) reserve(ctx context.Context, ga *v1alpha1.GPU
 		r.applyDevicePublished(ga, claim, sliceList.Items)
 		r.applyCardHealth(ga, claim, sliceList.Items)
 	} else {
-		st.Model, st.Card, st.ReadableDevice = "", "", ""
+		st.Model, st.Card, st.ReadableDevice, st.Node = "", "", "", ""
 	}
 	st.Consumers = Consumers(claim.Status.ReservedFor, allocUID)
 	st.Phase = v1alpha1.PhaseReserved
@@ -1777,7 +1797,10 @@ func (r *GPUReservationReconciler) reserve(ctx context.Context, ga *v1alpha1.GPU
 	}
 	if d, ok := reservedAfter(ga, prevReserved); ok {
 		pool := ga.Spec.Pool
-		r.count(func() { observeTimeToReserved(pool, d) })
+		r.count(func() {
+			observeTimeToReserved(pool, d)
+			historyDays.Load().Wait(pool, d, time.Now())
+		})
 	}
 	// Once per allocation: when the assignment becomes reserved.
 	if !prevReserved && len(results) > 0 {

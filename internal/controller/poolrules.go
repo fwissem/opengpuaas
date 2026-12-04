@@ -103,8 +103,7 @@ func poolNotOpenMessage(ga *v1alpha1.GPUReservation, a pools.Access, f pools.Lev
 // quota).
 func (r *GPUReservationReconciler) overQuota(ga *v1alpha1.GPUReservation, reason, msg string) {
 	r.reject(ga, reason, msg)
-	ga.Status.Device, ga.Status.ResourcePool, ga.Status.Model = "", "", ""
-	ga.Status.Card, ga.Status.ReadableDevice, ga.Status.Consumers = "", "", nil
+	clearDevice(&ga.Status)
 }
 
 // namespaceResourceQuota holds back a request whose claim a site's own

@@ -200,6 +200,12 @@ spec:
                   interval.
                 maxLength: 64
                 type: string
+              node:
+                description: |-
+                  Node is the node of the device (status.node) at the first interval;
+                  absent on records written before the field existed.
+                maxLength: 253
+                type: string
               pool:
                 description: Pool is the reservation's pool.
                 maxLength: 253
@@ -261,6 +267,9 @@ spec:
                 && (!has(self.cards) || self.cards == oldSelf.cards) && has(self.quotaTeam)
                 == has(oldSelf.quotaTeam) && (!has(self.quotaTeam) || self.quotaTeam
                 == oldSelf.quotaTeam)
+            - message: node is immutable
+              rule: has(self.node) == has(oldSelf.node) && (!has(self.node) || self.node
+                == oldSelf.node)
         required:
         - spec
         type: object

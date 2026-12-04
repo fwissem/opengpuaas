@@ -89,6 +89,8 @@ func (e Export) rowCells(r Row) []cell {
 		{"close_reason", string(r.CloseReason), textCell},
 		{"end_reason", string(r.EndReason), textCell},
 		{"estimated", strconv.FormatBool(r.Estimated), flagCell},
+		// Last, so the columns before keep their positions (decision 38).
+		{"node", r.Node, textCell},
 	})
 }
 

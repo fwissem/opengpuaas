@@ -18,10 +18,12 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/auth"
 	"github.com/fwissem/opengpuaas/internal/controller"
 	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/pools"
@@ -186,9 +188,13 @@ type CardView struct {
 	members []cardMember
 	// card is the inventory card, for naming holders on that page only.
 	card *inventory.Card
-	// node is the card's node, for the Admin pages only (never serialised:
-	// the node is shown to administrators only).
+	// node is the card's node, kept out of the shared cached view (never
+	// serialised): the Admin pages read it, and Node carries it only in a
+	// reader's own copy, for the pools open to his teams (withNodes).
 	node string
+	// Node is the card's node in a reader's copy of the view, for the pools
+	// open to his teams (decision 38); empty in the shared view.
+	Node string `json:"node,omitempty"`
 	// Bar is the card's slice bar on the Inventory page, its holders named
 	// for the reader (inventoryPage); nil for a mixed pool. Line is the
 	// card's figures in words ("60 of 80 GB in use, 1 slice free"). Not part
@@ -640,6 +646,74 @@ func readableName(title string) string {
 // sizeTwice is a title made of a model ending in its size and the card
 // memory: 1 the model without the token, 2 the token's number, 3 the memory.
 var sizeTwice = regexp.MustCompile(`(?i)^(.+?)[-_ ](\d+) ?G(?:B|i)? (\d+) GB$`)
+
+// withNodes is the reader's copy of v: the cards of the pools open to the
+// teams of the namespaces he may write (membership as addTeams judges it)
+// carry their node; no other card does (decision 38, F6). The shared cached
+// view is not changed; the copy is shallow but for the cards it fills. When
+// the teams cannot be read, no card carries a node.
+func (s *Server) withNodes(ctx context.Context, id auth.Identity, v *InventoryView) *InventoryView {
+	open := s.openPools(ctx, id, v)
+	if len(open) == 0 {
+		return v
+	}
+	out := *v
+	out.Pools = slices.Clone(v.Pools)
+	for i := range out.Pools {
+		p := &out.Pools[i]
+		if !open[p.Name] {
+			continue
+		}
+		p.Cards = slices.Clone(p.Cards)
+		for j := range p.Cards {
+			p.Cards[j].Node = p.Cards[j].node
+		}
+	}
+	return &out
+}
+
+// openPools are the pools open to the teams of the namespaces the reader
+// may write, each at its namespace's level; nil when they cannot be read.
+func (s *Server) openPools(ctx context.Context, id auth.Identity, v *InventoryView) map[string]bool {
+	if v.catalog == nil {
+		return nil
+	}
+	nss, keys, err := s.namespaces.UserNamespacesKeys(ctx, id)
+	if err != nil {
+		s.log.Warn("the user's namespaces cannot be read; the inventory shows no node", "error", err)
+		return nil
+	}
+	if !slices.ContainsFunc(nss, func(n Namespace) bool { return n.Writable }) {
+		return nil
+	}
+	metas, err := s.namespaces.TeamNamespaces(ctx, keys)
+	if err != nil {
+		s.log.Warn("the namespaces cannot be listed; the inventory shows no node", "error", err)
+		return nil
+	}
+	gpuTeams, err := s.gpuTeams(ctx)
+	if err != nil {
+		s.log.Warn("the GPUTeams cannot be read; the inventory shows no node", "error", err)
+		return nil
+	}
+	levels := s.levelSettingsOf(s.readParams(ctx))
+	snap := teams.Resolve(keys, metas)
+	open := map[string]bool{}
+	for _, n := range nss {
+		m, ok := snap.Of(n.Name)
+		i := slices.IndexFunc(metas, func(o metav1.ObjectMeta) bool { return o.Name == n.Name })
+		if !n.Writable || !ok || i < 0 {
+			continue
+		}
+		lvl := levels.of(&corev1.Namespace{ObjectMeta: metas[i]})
+		for _, a := range v.catalog.TeamPools(teams.Lookup(gpuTeams, m.Team), lvl.rank) {
+			if a.Open {
+				open[a.Pool] = true
+			}
+		}
+	}
+	return open
+}
 
 // inventoryTiles are the Inventory page's tiles (decision 34): counts over
 // the pools the view already holds, a pool with a problem left out; nil

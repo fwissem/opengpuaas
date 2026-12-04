@@ -31,6 +31,7 @@ resources:
   - gpupool-write-protection.yaml
   - gputeam-write-protection.yaml
   - gpuusagerecord-write-protection.yaml
+  - gpuusagehistory-write-protection.yaml
   - controller-restrictions-pods.yaml
   - controller-restrictions-claims.yaml
   - controller-restrictions-assignments.yaml

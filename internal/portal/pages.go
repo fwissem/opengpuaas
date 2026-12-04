@@ -366,7 +366,8 @@ func (s *Server) teamQuotaTile(ctx context.Context, mine *readerTeamSet) (tile, 
 
 func (s *Server) handleInventoryAPI(w http.ResponseWriter, r *http.Request) {
 	if v, ok := s.inventoryView(w, r); ok {
-		writeJSON(w, v)
+		id, _ := auth.FromContext(r.Context())
+		writeJSON(w, s.withNodes(r.Context(), id, v))
 	}
 }
 

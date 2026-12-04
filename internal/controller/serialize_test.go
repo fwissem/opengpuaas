@@ -22,6 +22,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/quota"
@@ -544,13 +545,23 @@ func (g gateReader) Get(_ context.Context, key client.ObjectKey, obj client.Obje
 	return apierrors.NewNotFound(schema.GroupResource{}, key.Name)
 }
 
-func (g gateReader) List(_ context.Context, list client.ObjectList, _ ...client.ListOption) error {
+// List serves the assignments, only those of one pool for the spec.pool
+// index, as the cache does.
+func (g gateReader) List(_ context.Context, list client.ObjectList, opts ...client.ListOption) error {
 	l, ok := list.(*v1alpha1.GPUReservationList)
 	if !ok {
 		return fmt.Errorf("list %T is not supported", list)
 	}
+	o := &client.ListOptions{}
+	o.ApplyOptions(opts)
+	pool, byPool := "", false
+	if o.FieldSelector != nil {
+		pool, byPool = o.FieldSelector.RequiresExactMatch(gpuReservationPoolField)
+	}
 	for i := range g.assignments {
-		l.Items = append(l.Items, *g.assignments[i].DeepCopy())
+		if !byPool || g.assignments[i].Spec.Pool == pool {
+			l.Items = append(l.Items, *g.assignments[i].DeepCopy())
+		}
 	}
 	return nil
 }
@@ -697,6 +708,104 @@ func TestHeldOfTeamForClaimRequeuesOverQuota(t *testing.T) {
 	slices.Sort(got)
 	if want := []string{"over", "reserved"}; !slices.Equal(got, want) {
 		t.Errorf("requeued %v, want %v", got, want)
+	}
+}
+
+// listRecorder is gateReader recording the field selector of each list.
+type listRecorder struct {
+	gateReader
+	selectors *[]string
+}
+
+func (l listRecorder) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	o := &client.ListOptions{}
+	o.ApplyOptions(opts)
+	sel := ""
+	if o.FieldSelector != nil {
+		sel = o.FieldSelector.String()
+	}
+	*l.selectors = append(*l.selectors, sel)
+	return l.gateReader.List(ctx, list, opts...)
+}
+
+// requestNames are the names of reqs, sorted.
+func requestNames(reqs []reconcile.Request) []string {
+	got := make([]string, 0, len(reqs))
+	for _, req := range reqs {
+		got = append(got, req.Name)
+	}
+	slices.Sort(got)
+	return got
+}
+
+// TestClaimMappersIgnoreForeignClaims (F10, F8): a claim a namespace user
+// labelled as the portal's, with no device class, or with an owner
+// reference to a reservation but no pool, requeues nothing: before, its
+// empty class stood for every pool and its change requeued every queued and
+// waiting reservation of the cluster.
+func TestClaimMappersIgnoreForeignClaims(t *testing.T) {
+	const pool = "gate.example.com"
+	queued := queueAssignment("queued", pool, 0, v1alpha1.PhasePending, v1alpha1.ReasonQueued)
+	waiting := queueAssignment("waiting", pool, 1, v1alpha1.PhasePending, v1alpha1.ReasonNoCapacity)
+	var selectors []string
+	r := &GPUReservationReconciler{
+		client:        listRecorder{gateReader: gateReader{assignments: []v1alpha1.GPUReservation{queued, waiting}}, selectors: &selectors},
+		queues:        newPoolQueues(true, 0),
+		teamPublisher: NewTeamPublisher(nil, nil, types.NamespacedName{}),
+	}
+	bare := &resourcev1.ResourceClaim{ObjectMeta: metav1.ObjectMeta{Name: "mine", Namespace: "tenant",
+		Labels: map[string]string{LabelPartOf: PartOfValue}}}
+	forged := queueClaim(&queued, false)
+	forged.Namespace = "tenant"
+	mappers := map[string]func(context.Context, client.Object) []reconcile.Request{
+		"queuedForClaim": r.queuedForClaim, "noCapacityAssignmentsForClaim": r.noCapacityAssignmentsForClaim,
+		"heldOfTeamForClaim": r.heldOfTeamForClaim,
+	}
+	for _, claim := range []*resourcev1.ResourceClaim{bare, forged} {
+		for name, mapper := range mappers {
+			if got := requestNames(mapper(context.Background(), claim)); len(got) != 0 {
+				t.Errorf("%s of a claim with no pool (owner %v) requeued %v, want none", name, claim.OwnerReferences != nil, got)
+			}
+		}
+	}
+	if len(selectors) != 0 {
+		t.Errorf("a claim with no pool still listed the reservations %d times", len(selectors))
+	}
+}
+
+// TestPoolMappersListOnePool (F19, F10): the claim and slice mappers read
+// the reservations of one pool through the spec.pool index, never the whole
+// cache, and requeue only that pool's.
+func TestPoolMappersListOnePool(t *testing.T) {
+	const pool, other = "gate.example.com", "other.example.com"
+	mine := queueAssignment("mine", pool, 0, v1alpha1.PhasePending, v1alpha1.ReasonNoCapacity)
+	theirs := queueAssignment("theirs", other, 1, v1alpha1.PhasePending, v1alpha1.ReasonNoCapacity)
+	var selectors []string
+	r := &GPUReservationReconciler{
+		client:        listRecorder{gateReader: gateReader{assignments: []v1alpha1.GPUReservation{mine, theirs}}, selectors: &selectors},
+		queues:        newPoolQueues(true, 0),
+		teamPublisher: NewTeamPublisher(nil, nil, types.NamespacedName{}),
+		cfg:           Config{Pools: []string{pool}},
+	}
+	claim := queueClaim(&mine, false)
+	claim.Spec = buildClaim(&mine, pool, pool, nil).Spec
+	slice := &resourcev1.ResourceSlice{Spec: resourcev1.ResourceSliceSpec{Driver: pool}}
+	for name, got := range map[string][]reconcile.Request{
+		"queuedForClaim":                r.queuedForClaim(context.Background(), claim),
+		"noCapacityAssignmentsForClaim": r.noCapacityAssignmentsForClaim(context.Background(), claim),
+		"assignmentsForSlice":           r.assignmentsForSlice(context.Background(), slice),
+	} {
+		if names := requestNames(got); !slices.Equal(names, []string{"mine"}) {
+			t.Errorf("%s requeued %v, want [mine]", name, names)
+		}
+	}
+	for _, sel := range selectors {
+		if sel != gpuReservationPoolField+"="+pool {
+			t.Errorf("a mapper listed the reservations with the field selector %q, want %s=%s", sel, gpuReservationPoolField, pool)
+		}
+	}
+	if len(selectors) == 0 {
+		t.Error("no list recorded")
 	}
 }
 

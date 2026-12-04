@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -137,7 +138,51 @@ func (r *GPUReservationReconciler) warnMissingAttribute(ctx context.Context, res
 // findDevice returns the device of the driver's pool with the given name, as
 // listed by the newest generation of the pool's slices, or nil.
 func findDevice(slices []resourcev1.ResourceSlice, driver, pool, name string) *resourcev1.Device {
+	d, _ := findDeviceSlice(slices, driver, pool, name)
+	return d
+}
+
+// nodeOf is the node of an allocated device, the first that applies: the
+// slice's nodeName; the device's own nodeName when the slice selects nodes
+// per device; the allocation's node selector when it is one term naming one
+// node by metadata.name; else "" (a device published for several nodes, or
+// gone from the slices). Every device of a claim is on one node. Cut to 253.
+func nodeOf(slices []resourcev1.ResourceSlice, res resourcev1.DeviceRequestAllocationResult, alloc *resourcev1.AllocationResult) string {
+	dev, s := findDeviceSlice(slices, res.Driver, res.Pool, res.Device)
+	switch {
+	case s != nil && s.Spec.NodeName != nil && *s.Spec.NodeName != "":
+		return truncate(*s.Spec.NodeName, maxNodeLength)
+	case dev != nil && dev.NodeName != nil && *dev.NodeName != "":
+		return truncate(*dev.NodeName, maxNodeLength)
+	}
+	if alloc == nil || alloc.NodeSelector == nil || len(alloc.NodeSelector.NodeSelectorTerms) != 1 {
+		return ""
+	}
+	term := alloc.NodeSelector.NodeSelectorTerms[0]
+	if len(term.MatchExpressions) != 0 || len(term.MatchFields) != 1 {
+		return ""
+	}
+	if f := term.MatchFields[0]; f.Key == "metadata.name" && f.Operator == corev1.NodeSelectorOpIn && len(f.Values) == 1 {
+		return truncate(f.Values[0], maxNodeLength)
+	}
+	return ""
+}
+
+// maxNodeLength bounds status.node (the CRD allows 253).
+const maxNodeLength = 253
+
+// clearDevice takes a reservation off its device: every field that names
+// the device, its node and the pods that used it. The one place for it, so
+// no path leaves a stale node.
+func clearDevice(st *v1alpha1.GPUReservationStatus) {
+	st.Device, st.ResourcePool, st.Node, st.Model, st.Card, st.ReadableDevice = "", "", "", "", "", ""
+	st.Devices, st.Consumers = nil, nil
+}
+
+// findDeviceSlice is findDevice with the slice that lists the device.
+func findDeviceSlice(slices []resourcev1.ResourceSlice, driver, pool, name string) (*resourcev1.Device, *resourcev1.ResourceSlice) {
 	var found *resourcev1.Device
+	var foundIn *resourcev1.ResourceSlice
 	var generation int64
 	for i := range slices {
 		s := &slices[i]
@@ -149,12 +194,12 @@ func findDevice(slices []resourcev1.ResourceSlice, driver, pool, name string) *r
 		}
 		for j := range s.Spec.Devices {
 			if s.Spec.Devices[j].Name == name {
-				found, generation = &s.Spec.Devices[j], s.Spec.Pool.Generation
+				found, foundIn, generation = &s.Spec.Devices[j], s, s.Spec.Pool.Generation
 				break
 			}
 		}
 	}
-	return found
+	return found, foundIn
 }
 
 // attributeString returns a device attribute as a string. name may be

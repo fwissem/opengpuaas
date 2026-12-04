@@ -32,6 +32,9 @@ const (
 	metricIdleReleased       = "opengpuaas_reservations_idle_released_total"
 	metricReclaims           = "opengpuaas_reclaims_total"
 	metricPoolInfo           = "opengpuaas_pool_info"
+	// metricRefusedDeleted counts the reservations refused for good at
+	// admission that the controller deleted after refusedReservationTTL (F3).
+	metricRefusedDeleted = "opengpuaas_refused_reservations_deleted_total"
 
 	// Card health (Part B): the unhealthy cards by bounded reason, and the
 	// transitions of cards between healthy and unhealthy.
@@ -58,6 +61,11 @@ const (
 	metricActivityPolls            = "opengpuaas_activity_polls_total"
 	metricActivityPollDuration     = "opengpuaas_activity_poll_duration_seconds"
 	metricActivityDevicesUnmatched = "opengpuaas_activity_devices_unmatched"
+
+	// The usage histories (decision 38): their writes by kind and result,
+	// and their size as this leader last wrote them.
+	metricUsageHistoryWrites = "opengpuaas_usage_history_writes_total"
+	metricUsageHistoryBytes  = "opengpuaas_usage_history_bytes"
 
 	// The billing record (decision 16): holds that are not in it, and the
 	// health of its store and of the leader's ledger.
@@ -139,6 +147,13 @@ var (
 		Name: metricIdleReleased,
 		Help: "Reservations the controller released for inactivity (no GPU activity for idleReleaseDelay, after the warning) and deleted. Not counted in " + metricExpiryDeleted + ".",
 	}, []string{"pool"})
+	// PromQL: increase(opengpuaas_refused_reservations_deleted_total[1h]) by
+	// reason; the stock per namespace is sum by (namespace)
+	// (opengpuaas_assignments).
+	refusedDeleted = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: metricRefusedDeleted,
+		Help: "Reservations refused for good at admission (OverCreationLimit, OverStock) that the controller deleted refusedReservationTTL after the refusal, by reason. They held no GPU and leave no billing record.",
+	}, []string{"reason"})
 	reclaims = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: metricReclaims,
 		Help: "Reservations reclaimed now (Reclaim now) whose pods the controller then stopped at once, counted when it moves the stop date to now. The pods count in " + metricExpiryPodsStopped + ".",
@@ -192,6 +207,22 @@ var (
 		Help: "Allocated devices of the reservations whose usage was unknown in the last successful poll: a device the attributes cannot name, or one the source does not report.",
 	}, nil)
 
+	// historyWrites counts the history writes by kind (reservation, card,
+	// pool) and result (written, skipped, conflict, failed; dropped: slots
+	// past the pending bound; capped: cards past the card bound). Alert:
+	//   sum by (kind) (rate(opengpuaas_usage_history_writes_total{result="failed"}[15m])) > 0
+	historyWrites = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: metricUsageHistoryWrites,
+		Help: "Writes of the usage histories (GPUUsageHistory, GPUPoolHistory) by kind and result; dropped counts slots lost past the pending bound, capped cards past the card bound.",
+	}, []string{"kind", "result"})
+	// historyBytes is the serialised size of every history as this leader
+	// last wrote it, by kind; reset at election. At most (measured
+	// reservations + cards) x 18 KiB, plus pools x 44 KiB.
+	historyBytes = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: metricUsageHistoryBytes,
+		Help: "Serialised size in bytes of the usage histories as this leader last wrote them, by kind (reservation, card, pool).",
+	}, []string{"kind"})
+
 	billingHoldNotRecorded = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: metricBillingHoldNotRecorded,
 		Help: "Holds of a GPU released without being in their billing record (a BillingHoldNotRecorded Warning each), by reason: no_team, namespace_gone, card_memory_unknown, record_full, store_unwritable, attributes_unknown, record_deleted, no_record, unknown.",
@@ -241,20 +272,31 @@ var rejectionReasons = []string{
 	v1alpha1.ReasonNoLevel, v1alpha1.ReasonBelowLevel,
 	v1alpha1.ReasonTooManyCards, v1alpha1.ReasonPoolModeMismatch, v1alpha1.ReasonCardMemoryUnknown,
 	v1alpha1.ReasonOverLifetimeLimit, v1alpha1.ReasonMIGModeMismatch, v1alpha1.ReasonOverCreationLimit,
+	v1alpha1.ReasonOverStock,
 }
 
 func init() {
 	metrics.Registry.MustRegister(poolDevices, cardRemainingRatio, placements, requestsRejected, queueLength, fullCardOnlyCards,
-		expiryPodsStopped, expiryDeleted, idleReleased, reclaims, poolInfo, cardsUnhealthy, cardHealthTransitions, cardsInMaintenance,
+		expiryPodsStopped, expiryDeleted, idleReleased, reclaims, refusedDeleted, poolInfo, cardsUnhealthy, cardHealthTransitions, cardsInMaintenance,
 		activitySourceUp, activitySourceInfo, activityPolls, activityPollDuration, activityDevicesUnmatched,
 		billingHoldNotRecorded, billingStoreUnwritable, billingLedgerReady, billingUpdateErrors,
-		billingRecordWrites, billingWriteFailures, billingRecordsRetired, billingOrphansClosed, billingSplitsExhausted)
+		billingRecordWrites, billingWriteFailures, billingRecordsRetired, billingOrphansClosed, billingSplitsExhausted,
+		historyWrites, historyBytes)
 	// Every reason starts at zero, so a rate is defined before the first refusal.
 	for _, r := range rejectionReasons {
 		requestsRejected.WithLabelValues(r)
 	}
+	for _, k := range []string{historyReservation, historyCard, historyPool} {
+		historyBytes.WithLabelValues(k)
+		for _, r := range []string{historyWritten, historySkipped, historyConflict, historyFailed, historyDropped, historyCapped} {
+			historyWrites.WithLabelValues(k, r)
+		}
+	}
 	for _, r := range holdReasons {
 		billingHoldNotRecorded.WithLabelValues(r)
+	}
+	for _, r := range finalRefusals {
+		refusedDeleted.WithLabelValues(r)
 	}
 }
 
@@ -381,6 +423,7 @@ func MetricNames() []string {
 	return []string{
 		metricPoolDevices, metricCardRemainingRatio, metricPlacements, metricRequestsRejected, metricQueueLength,
 		metricFullCardOnlyCards, metricExpiryPodsStopped, metricExpiryDeleted, metricIdleReleased, metricReclaims, metricPoolInfo,
+		metricRefusedDeleted,
 		metricAssignments, metricAssignmentsExpiring, metricAssignmentsExpired,
 		metricTeamQuotaLimit, metricTeamQuotaUsed, metricTeamPoolOpen, metricNamespaceQuotaUsed, metricNamespaceCap,
 		metricNamespacesByLevel,
@@ -400,6 +443,7 @@ func MetricNames() []string {
 		metricBillingSplitsExhausted,
 		metricRequestsRejectedByPool, metricRequestsWaited, metricRequestsWaiting, metricPoolInUsePeak, metricPoolFullSeconds,
 		metricWaitingListLength, metricWaitingListOldest,
+		metricUsageHistoryWrites, metricUsageHistoryBytes,
 	}
 }
 

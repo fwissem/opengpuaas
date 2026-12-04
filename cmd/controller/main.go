@@ -82,6 +82,8 @@ func main() {
 		"Comma-separated device attributes giving the UUID of a device's card as the monitoring names it, the first one present wins; any but the last names the card of a slice, whose instance must then be known.")
 	flag.StringVar(&cfg.Activity.InstanceAttribute, "activity-instance-attribute", "",
 		"Device attribute giving the GPU instance id of a slice (the simulated driver's partition). Empty: not known, so the usage of a slice of a card is unknown.")
+	flag.DurationVar(&cfg.HistoryStep, "usage-history-step", v1alpha1.HistoryFineStep,
+		"Fine step of the usage histories (24 hours of 288 slots at the default), from 30s to 5m, dividing an hour; a pool's history steps by 12 of them. Shorter than 5m only on development clusters (the e2e suites).")
 	flag.Parse()
 	cfg.Pools = controller.ParsePools(pools)
 	cfg.AllocationPodTolerationKeys = controller.ParseTolerationKeys(tolerations)
@@ -138,7 +140,8 @@ func main() {
 
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
 		Scheme:                        scheme,
-		Cache:                         controller.CacheOptions(cfg.PolicyParams),
+		Cache:                         controller.CacheOptions(cfg.PolicyParams, cfg.Pools),
+		Client:                        controller.ClientOptions(),
 		Metrics:                       metricsOpts,
 		HealthProbeBindAddress:        probeAddr,
 		LeaderElection:                leaderElect,

@@ -1,5 +1,7 @@
 # Lets whoever can view a namespace see its GPUReservations, status included
-# (get on the main resource returns the status).
+# (get on the main resource returns the status), and their usage histories
+# (decision 38). Nothing is added to the edit aggregate: only the controller
+# writes a history.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -9,5 +11,5 @@ metadata:
     rbac.authorization.k8s.io/aggregate-to-view: "true"
 rules:
   - apiGroups: ["opengpuaas.io"]
-    resources: ["gpureservations"]
+    resources: ["gpureservations", "gpuusagehistories"]
     verbs: ["get", "list", "watch"]

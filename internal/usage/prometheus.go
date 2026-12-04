@@ -175,31 +175,37 @@ func (p *Prometheus) Read(ctx context.Context, window time.Duration) (map[Device
 	if token == "" {
 		return nil, fmt.Errorf("the token file %s is empty", p.tokenFile)
 	}
-	// One evaluation time for the three queries: the poll's.
+	// One evaluation time for the five queries: the poll's.
 	now := time.Now()
-	var values [3]map[Device]float64
+	var values [5]map[Device]float64
 	for i, q := range queries(p.namespace, window) {
 		if values[i], err = p.query(ctx, token, q, now); err != nil {
 			return nil, err
 		}
 	}
-	return toReadings(values[0], values[1], values[2], now), nil
+	return toReadings(values[0], values[1], values[2], values[3], values[4], now), nil
 }
 
 // queries are the peak activity, the mean activity (both percent: the
 // engine activity ratio times 100, or else the GPU utilisation) and the
-// peak framebuffer used (MiB), one value per card and GPU instance, over the
-// window widened by scrapeSlack. Only the namespace, validated as a DNS
-// label, and the range in seconds enter them.
-func queries(namespace string, window time.Duration) [3]string {
+// peak framebuffer used (MiB), one value per card and GPU instance, then the
+// mean power draw (W) and the highest temperature (°C), one value per card,
+// over the window widened by scrapeSlack. A series the exporter does not
+// give answers an empty vector: no value, not an error. Only the namespace,
+// validated as a DNS label, and the range in seconds enter them.
+func queries(namespace string, window time.Duration) [5]string {
 	secs := max(int64((window+time.Second-1)/time.Second), 1) + int64(scrapeSlack/time.Second)
 	series := func(fn, metric, scale string) string {
 		return fmt.Sprintf("max by (%s, %s) (%s(%s{namespace=%q}[%ds])%s)", labelUUID, labelInstance, fn, metric, namespace, secs, scale)
 	}
+	card := func(fn, metric string) string {
+		return fmt.Sprintf("max by (%s) (%s(%s{namespace=%q}[%ds]))", labelUUID, fn, metric, namespace, secs)
+	}
 	activity := func(fn string) string {
 		return series(fn, metricEngineActive, " * 100") + " or " + series(fn, metricGPUUtil, "")
 	}
-	return [3]string{activity("max_over_time"), activity("avg_over_time"), series("max_over_time", metricFBUsed, "")}
+	return [5]string{activity("max_over_time"), activity("avg_over_time"), series("max_over_time", metricFBUsed, ""),
+		card("avg_over_time", metricPower), card("max_over_time", metricTemp)}
 }
 
 // query runs one instant query at the time at and returns its value per

@@ -39,6 +39,9 @@ const (
 // it, Secrets included; then the remaining cluster-scoped objects. The CRD
 // of GPUReservation stays: OLM owns it, and deleting it would delete the
 // users' assignments. So does the write protection of the OpenGPUaaS.
+// The usage histories refuse nothing (unlike the billing records): a
+// reservation's goes with its reservation, a card's with the application
+// namespace, a pool's with its GPUPool, and all of them with their CRDs.
 var UninstallSteps = [][]string{
 	{"ValidatingAdmissionPolicyBinding", "ClusterRoleBinding"},
 	{"Namespace"},

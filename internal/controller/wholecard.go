@@ -202,6 +202,5 @@ func (r *GPUReservationReconciler) cardMemoryUnknown(ga *v1alpha1.GPUReservation
 // recovers it.
 func (r *GPUReservationReconciler) refuseShape(ga *v1alpha1.GPUReservation, reason, msg string) {
 	r.reject(ga, reason, msg)
-	ga.Status.Device, ga.Status.ResourcePool, ga.Status.Model, ga.Status.Card, ga.Status.ReadableDevice = "", "", "", "", ""
-	ga.Status.Devices, ga.Status.Consumers = nil, nil
+	clearDevice(&ga.Status)
 }

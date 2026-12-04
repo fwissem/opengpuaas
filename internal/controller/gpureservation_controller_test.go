@@ -300,11 +300,14 @@ func allocateThrough(t *testing.T, ga *v1alpha1.GPUReservation, pod *corev1.Pod,
 			}
 			request += "/" + sub
 		}
+		// The suite's slices are published for all nodes; the scheduler
+		// still names the node it chose, here the resource pool's name.
 		c.Status.Allocation = &resourcev1.AllocationResult{Devices: resourcev1.DeviceAllocationResult{
 			Results: []resourcev1.DeviceRequestAllocationResult{{
 				Request: request, Driver: driver, Pool: pool, Device: device,
 			}},
-		}}
+		}, NodeSelector: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{MatchFields: []corev1.NodeSelectorRequirement{
+			{Key: "metadata.name", Operator: corev1.NodeSelectorOpIn, Values: []string{pool}}}}}}}
 		c.Status.ReservedFor = append(c.Status.ReservedFor, podEntry(pod.Name, pod.UID))
 	})
 }
@@ -582,6 +585,10 @@ func TestAssignmentPendingToReserved(t *testing.T) {
 	}
 	if reserved.Status.ResourcePool != testSlicePool {
 		t.Errorf("resourcePool = %q, want %q", reserved.Status.ResourcePool, testSlicePool)
+	}
+	// The node the allocation names (decision 38).
+	if reserved.Status.Node != testSlicePool {
+		t.Errorf("node = %q, want %q", reserved.Status.Node, testSlicePool)
 	}
 	// Read from the device's attributes in the ResourceSlice of pool a.
 	if reserved.Status.Model != testModelA || reserved.Status.Card != testCardA {
@@ -1439,7 +1446,8 @@ func TestApplyDurationAllowed(t *testing.T) {
 		"the namespace has no GPU service level with a known maximum duration: renewals are held", 2)
 }
 
-// namespaceGetter serves one namespace; any other call panics (nil client).
+// namespaceGetter serves one namespace and lists nothing; any other call
+// panics (nil client).
 type namespaceGetter struct {
 	client.Client
 	ns corev1.Namespace
@@ -1447,6 +1455,11 @@ type namespaceGetter struct {
 
 func (g namespaceGetter) Get(_ context.Context, _ client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
 	*obj.(*corev1.Namespace) = *g.ns.DeepCopy()
+	return nil
+}
+
+// List finds no other reservation in the namespace (the stock, F3).
+func (g namespaceGetter) List(context.Context, client.ObjectList, ...client.ListOption) error {
 	return nil
 }
 

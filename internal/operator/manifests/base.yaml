@@ -18,6 +18,204 @@ metadata:
   labels:
     app.kubernetes.io/name: opengpuaas
     app.kubernetes.io/part-of: opengpuaas
+  name: gpupoolhistories.opengpuaas.io
+spec:
+  group: opengpuaas.io
+  names:
+    kind: GPUPoolHistory
+    listKind: GPUPoolHistoryList
+    plural: gpupoolhistories
+    shortNames:
+    - gpuph
+    singular: gpupoolhistory
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.hourly.end
+      name: Last hour
+      type: string
+    - jsonPath: .spec.daily.end
+      name: Last day
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          GPUPoolHistory is the bounded history of one pool (decision 38): its
+          capacity, held, idle and unavailable memory by the hour over 30 days, and
+          its refusals and waits by day. Named like the pool, owned by its GPUPool,
+          written only by the controller.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: 'GPUPoolHistorySpec is the whole history of a pool: it has
+              no status.'
+            properties:
+              daily:
+                description: Daily is the pool's demand by UTC day.
+                properties:
+                  end:
+                    description: End is 00:00 UTC of the newest day.
+                    format: date-time
+                    type: string
+                  refused:
+                    description: Refused are the requests refused, by reason.
+                    items:
+                      description: PoolReasonDays is a reason's count by day.
+                      properties:
+                        counts:
+                          items:
+                            format: int32
+                            maximum: 999999
+                            minimum: 0
+                            type: integer
+                          maxItems: 30
+                          type: array
+                          x-kubernetes-list-type: atomic
+                        reason:
+                          maxLength: 64
+                          minLength: 1
+                          pattern: ^[A-Za-z]+$
+                          type: string
+                      required:
+                      - counts
+                      - reason
+                      type: object
+                    maxItems: 32
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - reason
+                    x-kubernetes-list-type: map
+                  waits:
+                    description: |-
+                      Waits are the requests reserved, by their wait from creation to
+                      reserved: one entry per bucket of WaitBucketSeconds, then one above.
+                    items:
+                      description: PoolDayCounts is a count by day.
+                      properties:
+                        counts:
+                          items:
+                            format: int32
+                            maximum: 999999
+                            minimum: 0
+                            type: integer
+                          maxItems: 30
+                          type: array
+                          x-kubernetes-list-type: atomic
+                      required:
+                      - counts
+                      type: object
+                    maxItems: 16
+                    type: array
+                    x-kubernetes-list-type: atomic
+                required:
+                - end
+                type: object
+              hourly:
+                description: Hourly is the pool's capacity and its use by the hour.
+                properties:
+                  capacityMiB:
+                    description: CapacityMiB is the memory of the pool's cards.
+                    items:
+                      format: int32
+                      maximum: 268435455
+                      minimum: -1
+                      type: integer
+                    maxItems: 720
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  end:
+                    description: End is the start of the newest slot, UTC.
+                    format: date-time
+                    type: string
+                  heldMiB:
+                    description: HeldMiB is the memory the pool's reservations hold.
+                    items:
+                      format: int32
+                      maximum: 268435455
+                      minimum: -1
+                      type: integer
+                    maxItems: 720
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  idleMiB:
+                    description: IdleMiB is the part of HeldMiB whose reservations
+                      are idle.
+                    items:
+                      format: int32
+                      maximum: 268435455
+                      minimum: -1
+                      type: integer
+                    maxItems: 720
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  stepSeconds:
+                    description: |-
+                      StepSeconds is an hour; twelve fine steps of a usage history where
+                      that step is shortened (development overlays).
+                    format: int32
+                    maximum: 3600
+                    minimum: 360
+                    type: integer
+                  unavailableMiB:
+                    description: |-
+                      UnavailableMiB is the free memory of unhealthy cards and of cards in
+                      maintenance.
+                    items:
+                      format: int32
+                      maximum: 268435455
+                      minimum: -1
+                      type: integer
+                    maxItems: 720
+                    type: array
+                    x-kubernetes-list-type: atomic
+                required:
+                - capacityMiB
+                - end
+                - heldMiB
+                - idleMiB
+                - stepSeconds
+                - unavailableMiB
+                type: object
+                x-kubernetes-validations:
+                - message: every array of the hourly series has the same length
+                  rule: size(self.heldMiB) == size(self.capacityMiB) && size(self.idleMiB)
+                    == size(self.capacityMiB) && size(self.unavailableMiB) == size(self.capacityMiB)
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  labels:
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: gpupools.opengpuaas.io
 spec:
   group: opengpuaas.io
@@ -674,6 +872,9 @@ spec:
     - jsonPath: .status.readableDevice
       name: GPU
       type: string
+    - jsonPath: .status.node
+      name: Node
+      type: string
     - jsonPath: .status.device
       name: Device
       priority: 1
@@ -948,6 +1149,13 @@ spec:
                   device's attributes in the driver's ResourceSlices. It is display data
                   supplied by the driver, cut to 64 characters.
                 maxLength: 64
+                type: string
+              node:
+                description: |-
+                  Node is the node of the allocated devices (all on one node), read
+                  from the driver's ResourceSlices at placement; informational, display
+                  data. Absent when the driver names no single node.
+                maxLength: 253
                 type: string
               observedGeneration:
                 description: ObservedGeneration is the generation the status was computed
@@ -1501,6 +1709,318 @@ metadata:
   labels:
     app.kubernetes.io/name: opengpuaas
     app.kubernetes.io/part-of: opengpuaas
+  name: gpuusagehistories.opengpuaas.io
+spec:
+  group: opengpuaas.io
+  names:
+    kind: GPUUsageHistory
+    listKind: GPUUsageHistoryList
+    plural: gpuusagehistories
+    shortNames:
+    - gpuuh
+    singular: gpuusagehistory
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.reservation.name
+      name: Reservation
+      type: string
+    - jsonPath: .spec.card.id
+      name: Card
+      type: string
+    - jsonPath: .spec.pool
+      name: Pool
+      type: string
+    - jsonPath: .spec.fine.end
+      name: Last
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          GPUUsageHistory is the bounded usage history of one reservation or one
+          card (decision 38): GPU memory, utilisation and, on whole cards, power and
+          temperature, over 24 hours and 14 days. Written only by the controller; a
+          reservation's history is owned by it and goes with it.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              GPUUsageHistorySpec is the whole history: it has no status. Exactly one of
+              reservation and card names its subject; neither changes, nor does the pool.
+            properties:
+              card:
+                description: |-
+                  Card is the card whose usage the history keeps, in the application
+                  namespace, without owner.
+                properties:
+                  id:
+                    description: ID is the card's identity in the inventory (the pool
+                      page's card).
+                    maxLength: 128
+                    minLength: 1
+                    type: string
+                  node:
+                    description: Node is the card's node; absent when its slice names
+                      none.
+                    maxLength: 253
+                    type: string
+                required:
+                - id
+                type: object
+              coarse:
+                description: |-
+                  Coarse is the last 14 days (336 slots) by the hour, each the roll-up
+                  of the fine slots of its hour.
+                properties:
+                  end:
+                    description: End is the start of the newest slot, UTC, a multiple
+                      of the step.
+                    format: date-time
+                    type: string
+                  memoryMiB:
+                    description: |-
+                      MemoryMiB is the highest GPU memory used in the slot, in MiB (the sum
+                      over the cards of a reservation of several).
+                    items:
+                      format: int32
+                      maximum: 16777215
+                      minimum: -1
+                      type: integer
+                    maxItems: 336
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  powerWatts:
+                    description: PowerWatts is the mean power draw of the slot, whole
+                      cards only.
+                    items:
+                      format: int32
+                      maximum: 10000
+                      minimum: -1
+                      type: integer
+                    maxItems: 336
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  state:
+                    description: |-
+                      State is a card's state in the slot: 0 in service, bit 1 unhealthy,
+                      bit 2 in maintenance. Cards only.
+                    items:
+                      format: int32
+                      maximum: 3
+                      minimum: -1
+                      type: integer
+                    maxItems: 336
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  stepSeconds:
+                    description: StepSeconds is the time between two slots.
+                    format: int32
+                    maximum: 3600
+                    minimum: 30
+                    type: integer
+                  temperatureCelsius:
+                    description: |-
+                      TemperatureCelsius is the highest GPU temperature of the slot, whole
+                      cards only.
+                    items:
+                      format: int32
+                      maximum: 150
+                      minimum: -1
+                      type: integer
+                    maxItems: 336
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  utilizationPercent:
+                    description: |-
+                      UtilizationPercent is the time-weighted mean GPU utilisation of the
+                      slot, 0 to 100.
+                    items:
+                      format: int32
+                      maximum: 100
+                      minimum: -1
+                      type: integer
+                    maxItems: 336
+                    type: array
+                    x-kubernetes-list-type: atomic
+                required:
+                - end
+                - memoryMiB
+                - stepSeconds
+                - utilizationPercent
+                type: object
+                x-kubernetes-validations:
+                - message: every array of a series has the same length
+                  rule: size(self.utilizationPercent) == size(self.memoryMiB) && (!has(self.powerWatts)
+                    || size(self.powerWatts) == size(self.memoryMiB)) && (!has(self.temperatureCelsius)
+                    || size(self.temperatureCelsius) == size(self.memoryMiB)) && (!has(self.state)
+                    || size(self.state) == size(self.memoryMiB))
+              fine:
+                description: Fine is the last 24 hours (288 slots) at the fine step.
+                properties:
+                  end:
+                    description: End is the start of the newest slot, UTC, a multiple
+                      of the step.
+                    format: date-time
+                    type: string
+                  memoryMiB:
+                    description: |-
+                      MemoryMiB is the highest GPU memory used in the slot, in MiB (the sum
+                      over the cards of a reservation of several).
+                    items:
+                      format: int32
+                      maximum: 16777215
+                      minimum: -1
+                      type: integer
+                    maxItems: 336
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  powerWatts:
+                    description: PowerWatts is the mean power draw of the slot, whole
+                      cards only.
+                    items:
+                      format: int32
+                      maximum: 10000
+                      minimum: -1
+                      type: integer
+                    maxItems: 336
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  state:
+                    description: |-
+                      State is a card's state in the slot: 0 in service, bit 1 unhealthy,
+                      bit 2 in maintenance. Cards only.
+                    items:
+                      format: int32
+                      maximum: 3
+                      minimum: -1
+                      type: integer
+                    maxItems: 336
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  stepSeconds:
+                    description: StepSeconds is the time between two slots.
+                    format: int32
+                    maximum: 3600
+                    minimum: 30
+                    type: integer
+                  temperatureCelsius:
+                    description: |-
+                      TemperatureCelsius is the highest GPU temperature of the slot, whole
+                      cards only.
+                    items:
+                      format: int32
+                      maximum: 150
+                      minimum: -1
+                      type: integer
+                    maxItems: 336
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  utilizationPercent:
+                    description: |-
+                      UtilizationPercent is the time-weighted mean GPU utilisation of the
+                      slot, 0 to 100.
+                    items:
+                      format: int32
+                      maximum: 100
+                      minimum: -1
+                      type: integer
+                    maxItems: 336
+                    type: array
+                    x-kubernetes-list-type: atomic
+                required:
+                - end
+                - memoryMiB
+                - stepSeconds
+                - utilizationPercent
+                type: object
+                x-kubernetes-validations:
+                - message: every array of a series has the same length
+                  rule: size(self.utilizationPercent) == size(self.memoryMiB) && (!has(self.powerWatts)
+                    || size(self.powerWatts) == size(self.memoryMiB)) && (!has(self.temperatureCelsius)
+                    || size(self.temperatureCelsius) == size(self.memoryMiB)) && (!has(self.state)
+                    || size(self.state) == size(self.memoryMiB))
+              pool:
+                description: Pool is the subject's pool.
+                maxLength: 253
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: pool is immutable
+                  rule: self == oldSelf
+              reservation:
+                description: |-
+                  Reservation is the reservation of the same name and namespace whose
+                  usage the history keeps; it owns the history.
+                properties:
+                  name:
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                  uid:
+                    description: |-
+                      UID is a type that holds unique ID values, including UUIDs.  Because we
+                      don't ONLY use UUIDs, this is an alias to string.  Being a type captures
+                      intent and helps make sure that UIDs and names do not get conflated.
+                    maxLength: 36
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                - uid
+                type: object
+            required:
+            - pool
+            type: object
+            x-kubernetes-validations:
+            - message: 'a usage history has exactly one subject: a reservation or
+                a card'
+              rule: has(self.reservation) != has(self.card)
+            - message: reservation is immutable
+              rule: has(self.reservation) == has(oldSelf.reservation) && (!has(self.reservation)
+                || self.reservation == oldSelf.reservation)
+            - message: card is immutable
+              rule: has(self.card) == has(oldSelf.card) && (!has(self.card) || self.card
+                == oldSelf.card)
+            - message: fine holds at most 288 slots of 30 seconds to 5 minutes
+              rule: '!has(self.fine) || (self.fine.stepSeconds >= 30 && self.fine.stepSeconds
+                <= 300 && size(self.fine.memoryMiB) <= 288)'
+            - message: coarse holds hourly slots
+              rule: '!has(self.coarse) || self.coarse.stepSeconds == 3600'
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  labels:
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: gpuusagerecords.opengpuaas.io
 spec:
   group: opengpuaas.io
@@ -1697,6 +2217,12 @@ spec:
                   interval.
                 maxLength: 64
                 type: string
+              node:
+                description: |-
+                  Node is the node of the device (status.node) at the first interval;
+                  absent on records written before the field existed.
+                maxLength: 253
+                type: string
               pool:
                 description: Pool is the reservation's pool.
                 maxLength: 253
@@ -1758,6 +2284,9 @@ spec:
                 && (!has(self.cards) || self.cards == oldSelf.cards) && has(self.quotaTeam)
                 == has(oldSelf.quotaTeam) && (!has(self.quotaTeam) || self.quotaTeam
                 == oldSelf.quotaTeam)
+            - message: node is immutable
+              rule: has(self.node) == has(oldSelf.node) && (!has(self.node) || self.node
+                == oldSelf.node)
         required:
         - spec
         type: object
@@ -1972,6 +2501,15 @@ rules:
 - apiGroups:
   - opengpuaas.io
   resources:
+  - gpuusagehistories
+  - gpupoolhistories
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - opengpuaas.io
+  resources:
   - gpureservations/admin
   verbs:
   - administer
@@ -2025,6 +2563,16 @@ rules:
   verbs:
   - update
   - patch
+- apiGroups:
+  - opengpuaas.io
+  resources:
+  - gpuusagehistories
+  - gpupoolhistories
+  verbs:
+  - get
+  - create
+  - patch
+  - delete
 - apiGroups:
   - opengpuaas.io
   resources:
@@ -2155,6 +2703,7 @@ rules:
   - opengpuaas.io
   resources:
   - gpureservations
+  - gpuusagehistories
   verbs:
   - get
   - list
@@ -2988,10 +3537,12 @@ spec:
       resources:
       - gpureservations
   validations:
-  - expression: '!variables.checkDelete || (variables.expiredPhase && variables.expiredCondition
-      && variables.hasDeleteAfter)'
+  - expression: '!variables.checkDelete || (variables.hasDeleteAfter && ((variables.expiredPhase
+      && variables.expiredCondition) || variables.refusedForGood))'
     message: the GPU portal controller may delete only an expired GPUReservation (phase
-      Expired, condition Expired True) with a published deletion date (status.deleteAfter)
+      Expired, condition Expired True) or one refused for good at admission without
+      a claim (phase Failed, reason OverCreationLimit or OverStock), with a published
+      deletion date (status.deleteAfter)
     reason: Forbidden
   - expression: '!variables.checkDelete || !variables.lifetimeActive'
     message: the GPU portal controller never deletes an active Lifetime reservation;
@@ -3024,6 +3575,11 @@ spec:
     name: expiredCondition
   - expression: has(oldObject.status) && has(oldObject.status.deleteAfter)
     name: hasDeleteAfter
+  - expression: has(oldObject.status) && has(oldObject.status.phase) && oldObject.status.phase
+      == "Failed" && !has(oldObject.status.claimName) && has(oldObject.status.conditions)
+      && oldObject.status.conditions.exists(c, c.type == "Reserved" && c.status ==
+      "False" && c.reason in ["OverCreationLimit", "OverStock"])
+    name: refusedForGood
   - expression: has(oldObject.spec.kind) && oldObject.spec.kind == "Lifetime" && has(oldObject.spec.approval)
       && oldObject.spec.approval.decision == "Approved" && has(oldObject.status) &&
       has(oldObject.status.conditions) && oldObject.status.conditions.exists(c, c.type
@@ -3878,6 +4434,19 @@ spec:
     message: the finalizer opengpuaas.io/release is added by the GPU portal controller
       only
     reason: Forbidden
+  - expression: size(variables.addedForeignFinalizers) == 0 || variables.isController
+      || variables.isClusterAdmin
+    message: only the GPU portal controller or a cluster administrator adds a finalizer
+      to a GPUReservation
+    messageExpression: '"only the GPU portal controller or a cluster administrator
+      adds a finalizer to a GPUReservation: remove " + variables.addedForeignFinalizers.join(",
+      ")'
+    reason: Forbidden
+  - expression: '!has(object.metadata.ownerReferences) || size(object.metadata.ownerReferences)
+      <= 8 || (!variables.isCreate && has(oldObject.metadata.ownerReferences) && size(object.metadata.ownerReferences)
+      <= size(oldObject.metadata.ownerReferences))'
+    message: a GPUReservation has at most 8 owner references
+    reason: Forbidden
   - expression: '!variables.approvalChanged || variables.isClusterAdmin || (!variables.isCreate
       && variables.isPortal)'
     message: only an administrator approves or refuses a Lifetime request, through
@@ -3938,6 +4507,10 @@ spec:
     name: hadReleaseFinalizer
   - expression: has(object.metadata.finalizers) && "opengpuaas.io/release" in object.metadata.finalizers
     name: keepsReleaseFinalizer
+  - expression: 'has(object.metadata.finalizers) ? object.metadata.finalizers.filter(f,
+      f != "opengpuaas.io/release" && (variables.isCreate || !has(oldObject.metadata.finalizers)
+      || !(f in oldObject.metadata.finalizers))) : []'
+    name: addedForeignFinalizers
   - expression: 'has(namespaceObject.metadata.labels) && "levelLabel" in params.data
       && params.data.levelLabel in namespaceObject.metadata.labels ? namespaceObject.metadata.labels[params.data.levelLabel]
       : ""'
@@ -4181,6 +4754,82 @@ spec:
       has(object.metadata.finalizers) == has(oldObject.metadata.finalizers) && (!has(object.metadata.finalizers)
       || object.metadata.finalizers == oldObject.metadata.finalizers))'
     name: metadataKept
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: gpuusagehistory-write-protection
+  namespace: opengpuaas
+spec:
+  failurePolicy: Fail
+  matchConditions:
+  - expression: |-
+      !(request.userInfo.username in [
+
+          "system:serviceaccount:kube-system:generic-garbage-collector",
+          "system:serviceaccount:kube-system:namespace-controller"
+        ])
+    name: not-a-kubernetes-writer
+  matchConstraints:
+    resourceRules:
+    - apiGroups:
+      - opengpuaas.io
+      apiVersions:
+      - '*'
+      operations:
+      - CREATE
+      - UPDATE
+      - DELETE
+      resources:
+      - gpuusagehistories
+      - gpupoolhistories
+  validations:
+  - expression: variables.isController || authorizer.group("rbac.authorization.k8s.io").resource("clusterroles").check("escalate").allowed()
+    message: GPU usage histories are written only by the GPU portal controller and
+      cluster administrators
+    reason: Forbidden
+  - expression: '!variables.controllerWrite || !has(object.metadata.finalizers) ||
+      size(object.metadata.finalizers) == 0'
+    message: the GPU portal controller sets no finalizer on a usage history
+    reason: Forbidden
+  - expression: '!variables.controllerWrite || request.resource.resource != "gpuusagehistories"
+      || !has(dyn(object.spec).reservation) || (has(object.metadata.ownerReferences)
+      && size(object.metadata.ownerReferences) == 1 && object.metadata.ownerReferences[0].kind
+      == "GPUReservation" && object.metadata.ownerReferences[0].apiVersion.startsWith("opengpuaas.io/")
+      && object.metadata.ownerReferences[0].name == object.metadata.name && object.metadata.ownerReferences[0].uid
+      == dyn(object.spec).reservation.uid && dyn(object.spec).reservation.name ==
+      object.metadata.name && has(object.metadata.ownerReferences[0].controller) &&
+      object.metadata.ownerReferences[0].controller)'
+    message: the GPU portal controller writes a reservation's usage history only owned
+      by that reservation
+    reason: Forbidden
+  - expression: '!variables.controllerWrite || request.resource.resource != "gpuusagehistories"
+      || !has(dyn(object.spec).card) || (request.namespace == variables.applicationNamespace
+      && (!has(object.metadata.ownerReferences) || size(object.metadata.ownerReferences)
+      == 0))'
+    message: the GPU portal controller writes a card's usage history only in its own
+      namespace, without owner
+    reason: Forbidden
+  - expression: '!variables.controllerWrite || request.resource.resource != "gpupoolhistories"
+      || (has(object.metadata.ownerReferences) && size(object.metadata.ownerReferences)
+      == 1 && object.metadata.ownerReferences[0].kind == "GPUPool" && object.metadata.ownerReferences[0].apiVersion.startsWith("opengpuaas.io/")
+      && object.metadata.ownerReferences[0].name == object.metadata.name)'
+    message: the GPU portal controller writes a pool's history only owned by that
+      GPUPool
+    reason: Forbidden
+  variables:
+  - expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
+    name: controllerServiceAccount
+  - expression: '"opengpuaas"'
+    name: applicationNamespace
+  - expression: request.userInfo.username == variables.controllerServiceAccount
+    name: isController
+  - expression: variables.isController && request.operation != "DELETE"
+    name: controllerWrite
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
@@ -4580,6 +5229,20 @@ metadata:
   namespace: opengpuaas
 spec:
   policyName: gputeam-write-protection
+  validationActions:
+  - Deny
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: gpuusagehistory-write-protection
+  namespace: opengpuaas
+spec:
+  policyName: gpuusagehistory-write-protection
   validationActions:
   - Deny
 ---

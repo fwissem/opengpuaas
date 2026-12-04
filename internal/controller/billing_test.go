@@ -1074,6 +1074,17 @@ func TestUnrecordedReason(t *testing.T) {
 	}
 }
 
+// TestNewRecordCarriesNode: a new record keeps the device's node with its
+// model (decision 38); the record's node never changes afterwards (CRD).
+func TestNewRecordCarriesNode(t *testing.T) {
+	ga := &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"},
+		Spec:   v1alpha1.GPUReservationSpec{Pool: testDeviceClass, Memory: sliceOf("20Gi")},
+		Status: v1alpha1.GPUReservationStatus{Model: "M", Node: "worker-gpu-1"}}
+	if rec := (&GPUReservationReconciler{}).newRecord(t.Context(), ga); rec.Node != "worker-gpu-1" || rec.Model != "M" {
+		t.Errorf("newRecord = %+v, want node worker-gpu-1 and model M", rec)
+	}
+}
+
 // TestBillingKeeper: past retention an ended record is deleted, within it
 // kept; an open record is never deleted; an orphan (its reservation gone)
 // is closed as Orphaned at the time it is found.

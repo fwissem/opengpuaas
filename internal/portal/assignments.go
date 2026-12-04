@@ -55,6 +55,12 @@ const (
 	maxMessageLength = 1024
 )
 
+// ConsumerPod is a pod that uses a reservation, and its node.
+type ConsumerPod struct {
+	Name string `json:"name"`
+	Node string `json:"node,omitempty"`
+}
+
 // AssignmentView is one GPUReservation as the pages and the API show it.
 type AssignmentView struct {
 	Name      string `json:"name"`
@@ -74,17 +80,24 @@ type AssignmentView struct {
 	// ReadableDevice names the device as the inventory page does (card
 	// number and size), from the pool's current catalog, else from
 	// status.readableDevice.
-	ReadableDevice string     `json:"readableDevice,omitempty"`
-	Card           string     `json:"card,omitempty"`
-	Model          string     `json:"model,omitempty"`
-	Consumers      int        `json:"consumers"`
-	Requester      string     `json:"requester,omitempty"`
-	CreatedAt      time.Time  `json:"createdAt"`
-	ExpiresAt      *time.Time `json:"expiresAt,omitempty"`
+	ReadableDevice string `json:"readableDevice,omitempty"`
+	Card           string `json:"card,omitempty"`
+	Model          string `json:"model,omitempty"`
+	// Node is the node of the device (status.node, decision 38).
+	Node      string `json:"node,omitempty"`
+	Consumers int    `json:"consumers"`
+	// ConsumerPods are the pods using the reservation, each on the device's
+	// node: a pod is a consumer only once the scheduler placed it there, so
+	// no pod is read (the portal has no right to).
+	ConsumerPods []ConsumerPod `json:"consumerPods,omitempty"`
+	Requester    string        `json:"requester,omitempty"`
+	CreatedAt    time.Time     `json:"createdAt"`
+	ExpiresAt    *time.Time    `json:"expiresAt,omitempty"`
 	// DeleteAfter is status.deleteAfter: for an expired assignment its
 	// deletion date, when the controller stops the pods that still use the
 	// claim and deletes the assignment; for one being released while pods
-	// use its claim, when the controller stops those pods.
+	// use its claim, when the controller stops those pods; for one refused
+	// for good (Failed), when the controller deletes it.
 	DeleteAfter *time.Time `json:"deleteAfter,omitempty"`
 	Expiring    bool       `json:"expiring"`
 	Expired     bool       `json:"expired"`
@@ -449,6 +462,7 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 		ReadableDevice: st.ReadableDevice,
 		Card:           st.Card,
 		Model:          st.Model,
+		Node:           st.Node,
 		Consumers:      len(st.Consumers),
 		Requester:      a.Spec.Requester,
 		CreatedAt:      a.CreationTimestamp.UTC(),
@@ -458,6 +472,9 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 		UID:            string(a.UID),
 
 		Generation: a.Generation,
+	}
+	for _, pod := range st.Consumers {
+		v.ConsumerPods = append(v.ConsumerPods, ConsumerPod{Name: pod, Node: st.Node})
 	}
 	if a.Spec.Duration != nil {
 		v.Duration = formatDuration(a.Spec.Duration.Duration)
@@ -496,7 +513,9 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 		v.Expired, v.Expiring = true, false
 	}
 	v.Status, v.StatusClass, v.StatusIcon = statusChip(st.Phase, v.Reason, v.Expired, v.Deleting)
-	if st.DeleteAfter != nil && (v.Expired || v.Deleting) {
+	// A Failed reservation with a date was refused for good: the controller
+	// deletes it then (F3).
+	if st.DeleteAfter != nil && (v.Expired || v.Deleting || st.Phase == v1alpha1.PhaseFailed) {
 		t := st.DeleteAfter.UTC()
 		v.DeleteAfter = &t
 		if v.Deleting {

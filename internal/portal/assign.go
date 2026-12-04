@@ -1018,7 +1018,9 @@ func (s *Server) renderConfirmIn(w http.ResponseWriter, r *http.Request, id auth
 		Namespace: ga.Namespace, Name: ga.Name, UID: string(ga.UID), Consumers: ga.Status.Consumers, Device: ga.Status.Device,
 		Action: f.action, Back: f.back, Verb: f.verb, Reclaim: f.verb == verbReclaim,
 	}}
-	if ga.Status.DeleteAfter != nil {
+	// A refused reservation's date is when it is deleted, not when pods stop
+	// (F3): it never had pods.
+	if ga.Status.DeleteAfter != nil && ga.Status.Phase != v1alpha1.PhaseFailed {
 		stop := ga.Status.DeleteAfter.UTC()
 		data.Confirm.StopAt = &stop
 	}

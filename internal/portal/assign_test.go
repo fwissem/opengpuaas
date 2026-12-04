@@ -29,6 +29,7 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
 	"github.com/fwissem/opengpuaas/internal/pools"
+	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
@@ -1169,6 +1170,28 @@ func TestAssignmentsAPI(t *testing.T) {
 	}
 }
 
+// TestAssignmentsAPINode: a reservation's JSON names its device's node and
+// lists its pods, each on that node (a pod is a consumer once scheduled
+// there: no pod is read; decision 38).
+func TestAssignmentsAPINode(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	now := s.clk.Now()
+	a := reservedAssignment("team-b", "placed", now.Add(-time.Hour), now.Add(23*time.Hour))
+	a.Status.Node, a.Status.Consumers = "worker-gpu-1", []string{"train-0", "train-1"}
+	s.kube.put(a)
+	rec := s.do("GET", "/api/v1/namespaces/team-b/assignments", "alice")
+	var got NamespaceView
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || len(got.Assignments) != 1 {
+		t.Fatalf("GET: %d %s", rec.Code, rec.Body.String())
+	}
+	v := got.Assignments[0]
+	want := []ConsumerPod{{Name: "train-0", Node: "worker-gpu-1"}, {Name: "train-1", Node: "worker-gpu-1"}}
+	if v.Node != "worker-gpu-1" || !slices.Equal(v.ConsumerPods, want) || v.Consumers != 2 {
+		t.Errorf("node %q, pods %+v, consumers %d; want worker-gpu-1, %+v, 2", v.Node, v.ConsumerPods, v.Consumers, want)
+	}
+}
+
 // idleAssignment is a reserved assignment no pod uses.
 func idleAssignment(s testServer, ns, name string) *v1alpha1.GPUReservation {
 	now := s.clk.Now()
@@ -1293,6 +1316,32 @@ func TestReleaseOfAnAssignmentThatGotAPod(t *testing.T) {
 	}
 	if len(s.kube.deleted) != 0 {
 		t.Fatal("deleted without the confirmation")
+	}
+}
+
+// TestRefusedForGoodDeletionDate (F3): a reservation refused for good
+// carries the date the controller deletes it: the view shows it as its
+// deletion date, and the confirmation never presents it as the date pods
+// are stopped.
+func TestRefusedForGoodDeletionDate(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	now := s.clk.Now()
+	refused := reservedAssignment("team-b", "refused", now.Add(-time.Minute), now.Add(time.Hour))
+	at := metav1.NewTime(now.Add(14 * time.Minute))
+	refused.Status = v1alpha1.GPUReservationStatus{Phase: v1alpha1.PhaseFailed, DeleteAfter: &at,
+		Consumers: []string{"pod-1"}, // as a confirmation is asked only while pods use it
+		Conditions: []metav1.Condition{{Type: v1alpha1.ConditionReserved, Status: "False", Reason: v1alpha1.ReasonOverStock,
+			Message: "namespace team-b holds 100 GPU reservations"}}}
+	v := s.srv.assignmentView(refused, true, "", reservation.Timed{}, now, nil)
+	if v.DeleteAfter == nil || !v.DeleteAfter.Equal(at.UTC()) || v.DeleteText == "" || v.StopText != "" {
+		t.Errorf("view: deleteAfter %v, deleteText %q, stopText %q; want the deletion date", v.DeleteAfter, v.DeleteText, v.StopText)
+	}
+	s.kube.put(refused)
+	refused = s.kube.get("team-b", "refused")
+	rec := s.do("GET", "/namespaces/team-b/assignments/refused/release?uid="+string(refused.UID), "alice")
+	if body := rec.Body.String(); rec.Code != 200 || strings.Contains(body, "the reservation's deletion date") {
+		t.Errorf("confirmation of a refused reservation: %d, shows its deletion date as a stop date", rec.Code)
 	}
 }
 

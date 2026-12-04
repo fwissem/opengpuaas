@@ -52,7 +52,7 @@ func (s *Simulated) Read(ctx context.Context, _ time.Duration) (map[Device]Readi
 	switch cm.Data["unlisted"] {
 	case "", "unknown":
 	case "idle":
-		out[Device{}] = Reading{At: now}
+		out[Device{}] = Reading{At: now, PowerWatts: math.NaN(), TemperatureC: math.NaN()}
 	default:
 		return nil, fmt.Errorf("the simulated activity %s: unlisted is %q, want unknown or idle", s.key, cm.Data["unlisted"])
 	}
@@ -62,8 +62,9 @@ func (s *Simulated) Read(ctx context.Context, _ time.Duration) (map[Device]Readi
 // parseSeries reads DCGM series in Prometheus text format. A device has a
 // reading when it has an activity series: the engine activity (a ratio, as a
 // percent), else the GPU utilisation; its memory is the framebuffer used
-// (MiB, as bytes, saturating), 0 when absent. Other series are ignored; of a
-// series given twice, the last value counts.
+// (MiB, as bytes, saturating), 0 when absent; its power and temperature
+// those of its card (by UUID, any instance label ignored), none when absent.
+// Other series are ignored; of a series given twice, the last value counts.
 func parseSeries(text string, at time.Time) (map[Device]Reading, error) {
 	// The parser needs a final newline, which --from-literal does not write.
 	if text != "" && !strings.HasSuffix(text, "\n") {
@@ -75,7 +76,7 @@ func parseSeries(text string, at time.Time) (map[Device]Reading, error) {
 		return nil, err
 	}
 	values := map[string]map[Device]float64{}
-	for _, name := range []string{metricEngineActive, metricGPUUtil, metricFBUsed} {
+	for _, name := range []string{metricEngineActive, metricGPUUtil, metricFBUsed, metricPower, metricTemp} {
 		f, ok := families[name]
 		if !ok {
 			continue
@@ -95,6 +96,9 @@ func parseSeries(text string, at time.Time) (map[Device]Reading, error) {
 					d.Instance = l.GetValue()
 				}
 			}
+			if name == metricPower || name == metricTemp {
+				d.Instance = ""
+			}
 			if d.UUID != "" {
 				values[name][d] = v
 			}
@@ -109,7 +113,7 @@ func parseSeries(text string, at time.Time) (map[Device]Reading, error) {
 	for d, v := range values[metricEngineActive] {
 		activity[d] = 100 * v
 	}
-	return toReadings(activity, activity, values[metricFBUsed], at), nil
+	return toReadings(activity, activity, values[metricFBUsed], values[metricPower], values[metricTemp], at), nil
 }
 
 // value is the sample of a gauge, counter or untyped series.

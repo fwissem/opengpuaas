@@ -71,6 +71,10 @@ func GrantedRules() []rbacv1.PolicyRule {
 		// (get, list), opengpuaas-admin (get, list, watch). The operator also
 		// lists them to refuse an uninstall while any exists.
 		rule(opengpuaasGroup, strs("gpuusagerecords"), strs("get", "list", "watch", "create", "update", "delete")),
+		// The usage histories (decision 38): the controller (get, create,
+		// patch, delete; no list or watch), opengpuaas-admin and the view
+		// aggregate (get, list, watch).
+		rule(opengpuaasGroup, strs("gpuusagehistories", "gpupoolhistories"), strs("get", "list", "watch", "create", "patch", "delete")),
 		rule("resource.k8s.io", strs("resourceclaims"), strs("get", "list", "watch", "create", "delete")),
 		rule("resource.k8s.io", strs("resourceclaims/status"), strs("get", "patch")),
 		rule("resource.k8s.io", strs("resourceclaims/binding"), strs("patch")),
