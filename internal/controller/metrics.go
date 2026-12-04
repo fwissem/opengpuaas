@@ -116,7 +116,7 @@ var (
 	}, []string{"pool"})
 	expiryPodsStopped = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: metricExpiryPodsStopped,
-		Help: "Pods the controller deleted because they still used the claim of an assignment past its deletion date (expiry plus --expiry-grace).",
+		Help: "Pods the controller deleted because they still used the claim of a deleted reservation past its stop date (its deletion date, expiry plus --expiry-grace, or now for a reservation reclaimed now).",
 	}, []string{"pool"})
 	expiryDeleted = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: metricExpiryDeleted,
@@ -128,7 +128,7 @@ var (
 	}, []string{"pool"})
 	reclaims = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: metricReclaims,
-		Help: "Reservations an administrator reclaimed (Reclaim now) whose pods the controller then stopped at once, counted when it moves the stop date to now. The pods count in " + metricExpiryPodsStopped + ".",
+		Help: "Reservations reclaimed now (Reclaim now) whose pods the controller then stopped at once, counted when it moves the stop date to now. The pods count in " + metricExpiryPodsStopped + ".",
 	}, []string{"pool"})
 	// The readable name is a label of this one gauge only, so that a join
 	// can show it; no other series carries a name, a device name or a card

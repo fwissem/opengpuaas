@@ -162,6 +162,12 @@ const (
 	ConditionExpired = "Expired"
 	// ConditionReleased is false while a deleted assignment still holds its claim.
 	ConditionReleased = "Released"
+	// ConditionReclaimed is True (reason Reclaimed, message "Reclaimed now:
+	// <reason>") once the controller applied a reclaim (AnnotationReclaim) to
+	// the deleted reservation: it moved the stop date to now. Only the
+	// controller writes it; the end reason Reclaimed and the portal's notice
+	// follow it, never the annotation alone.
+	ConditionReclaimed = "Reclaimed"
 	// ConditionTeamAccess tells whether the assignment's namespace still
 	// gives it GPU access through its team: the namespace carries the team
 	// label with the value status.team, and the team is not switched off. It
@@ -458,9 +464,9 @@ const (
 	// and the controller is stopping the pods that still use its claim
 	// (condition Released false), before it releases the claim.
 	ReasonStoppingPods = "StoppingPods"
-	// ReasonReclaimed (Released False) means an administrator reclaimed the
-	// deleted reservation (AnnotationReclaim): its stop date is now, and the
-	// controller stops the pods that use its claim at once.
+	// ReasonReclaimed (Released False, Reclaimed True) means the controller
+	// applied a reclaim of the deleted reservation (AnnotationReclaim): its
+	// stop date is now, and the pods that use its claim are stopped at once.
 	ReasonReclaimed = "Reclaimed"
 )
 
@@ -468,7 +474,9 @@ const (
 // deleted, that the pods using its claim be stopped now rather than at the
 // usual stop date ("Reclaim now", docs/architecture.md, section 5). Its value
 // is JSON {"at": RFC 3339 time, "reason": one line of at most 200
-// characters}. On a reservation that is not deleted it does nothing.
+// characters}. It counts only for the deletion it was written for: when "at"
+// is at most 10 minutes before the deletion, or after it. On a reservation
+// that is not deleted, or with an older "at", it does nothing.
 const AnnotationReclaim = "opengpuaas.io/reclaim"
 
 // PoolDisabledMessage says that a pool is switched off; %s is the pool's

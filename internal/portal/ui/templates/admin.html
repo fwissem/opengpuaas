@@ -74,7 +74,7 @@
 {{if eq .AccessReason "TeamDisabled"}}<p>To give it back, an administrator switches the GPUTeam of team {{.Team}} on.</p>{{else if and $key .Team (or (eq .AccessReason "NoTeamLabel") (eq .AccessReason "TeamChanged"))}}<p>To give it back, a cluster administrator runs:</p>
 <div class="code-block"><pre class="snippet" id="team-{{.Anchor}}"><code>oc label namespace {{.Namespace}} {{$key}}={{.Team}}</code></pre>
 <button type="button" class="btn btn-link" data-copy="team-{{.Anchor}}" hidden>Copy</button></div>{{end}}{{else if .Team}}{{.Team}}{{else}}<span class="muted">-</span>{{end}}
-{{if and .Notice (not .AccessWithdrawn)}}<p>{{.Notice}}</p>{{end}}{{range .Holds}}<p>{{.}}</p>{{end}}</dd>
+{{if and .Notice (or .Reclaimed (not .AccessWithdrawn))}}<p>{{.Notice}}</p>{{end}}{{range .Holds}}<p>{{.}}</p>{{end}}</dd>
 {{if .Chip}}<dt>Lifetime request</dt><dd><span class="label {{.ChipClass}}">{{.Chip}}</span>{{with .ChipNote}} {{.}}{{end}}</dd>{{end}}
 <dt>Raw names</dt><dd>DeviceClass <code>{{.Pool}}</code>{{if .Device}}, device <code>{{.Device}}</code>{{end}}{{if .Card}}, card <code>{{.Card}}</code>{{end}}{{if .ResourcePool}}, node <code>{{.ResourcePool}}</code>{{end}}{{if .ClaimName}}, claim <code>{{.ClaimName}}</code>{{end}}</dd>
 </dl></td></tr>

@@ -17,7 +17,7 @@ import (
 )
 
 func reclaimForm(a *v1alpha1.GPUReservation, reason string) url.Values {
-	return url.Values{fieldUID: {string(a.UID)}, fieldReason: {reason}}
+	return url.Values{fieldUID: {string(a.UID)}, formReason: {reason}}
 }
 
 // TestAdminReclaimConfirm: the confirmation page of Reclaim now lists the
@@ -58,7 +58,9 @@ func TestAdminReclaim(t *testing.T) {
 	busy := s.kube.get("team-b", "busy")
 	path := "/admin/assignments/team-b/busy/reclaim"
 
-	for name, reason := range map[string]string{"no reason": "", "blank": "  ", "two lines": "a\nb", "too long": strings.Repeat("x", 201)} {
+	for name, reason := range map[string]string{"no reason": "", "blank": "  ", "two lines": "a\nb", "too long": strings.Repeat("x", 201),
+		"zero-width": "a" + string(rune(0x200b)) + "b", "bidi override": "a" + string(rune(0x202e)) + "b",
+		"line separator": "a" + string(rune(0x2028)) + "b"} {
 		if rec := s.adminPost(t, path, "root", reclaimForm(busy, reason), true); rec.Code != http.StatusUnprocessableEntity {
 			t.Errorf("%s: %d, want 422", name, rec.Code)
 		}
@@ -79,14 +81,29 @@ func TestAdminReclaim(t *testing.T) {
 	if rec := s.adminPost(t, path, "root", reclaimForm(busy, "urgent job"), true); rec.Code < 500 || s.kube.get("team-b", "busy") == nil {
 		t.Errorf("failed patch: %d, deleted %v", rec.Code, s.kube.get("team-b", "busy") == nil)
 	}
-	// The delete fails: the annotation was written first, and the page says so.
+	// The reservation changes between the read and the patch: 409, nothing
+	// written.
 	s.kube.mu.Lock()
-	s.kube.patchErr, s.kube.deleteErr = nil, errors.New("delete refused")
+	s.kube.patchErr = nil
+	s.kube.afterGet = func(stored *v1alpha1.GPUReservation) { stored.ResourceVersion = "99" }
+	s.kube.mu.Unlock()
+	if rec := s.adminPost(t, path, "root", reclaimForm(busy, "urgent job"), true); rec.Code != http.StatusConflict ||
+		!strings.Contains(rec.Body.String(), "changed since you looked") || len(s.kube.patches) != 0 {
+		t.Errorf("patch conflict: %d, patches %v", rec.Code, s.kube.patches)
+	}
+	// The delete fails: the mark written first is removed again, and the
+	// page says that nothing was stopped.
+	s.kube.mu.Lock()
+	s.kube.deleteErr = errors.New("delete refused")
 	s.kube.mu.Unlock()
 	rec := s.adminPost(t, path, "root", reclaimForm(s.kube.get("team-b", "busy"), "urgent job"), true)
 	stored := s.kube.get("team-b", "busy")
-	if rec.Code < 500 || stored == nil || stored.Annotations[v1alpha1.AnnotationReclaim] == "" {
-		t.Fatalf("failed delete: %d, stored %+v", rec.Code, stored)
+	if rec.Code < 500 || stored == nil || stored.Annotations[v1alpha1.AnnotationReclaim] != "" ||
+		!strings.Contains(rec.Body.String(), "Nothing was stopped; the mark was removed; try again.") {
+		t.Fatalf("failed delete: %d, stored %+v, body %s", rec.Code, stored, rec.Body.String())
+	}
+	if len(s.kube.recorded) != 0 {
+		t.Errorf("a failed reclaim recorded %d events", len(s.kube.recorded))
 	}
 	s.kube.mu.Lock()
 	s.kube.deleteErr = nil
@@ -135,6 +152,13 @@ func TestAdminReclaimDeleted(t *testing.T) {
 	if rc, err := controller.ParseReclaim(stored.Annotations[v1alpha1.AnnotationReclaim]); err != nil || rc.Reason != "urgent job" || !rc.At.Equal(s.clk.Now().Truncate(time.Second)) {
 		t.Errorf("annotation %q: %+v %v", stored.Annotations[v1alpha1.AnnotationReclaim], rc, err)
 	}
+	// The write was a patch only: the audit line says so.
+	if l := auditLines(t, s); len(l) != 1 || l[0]["verb"] != "patch" || l[0]["reason"] != "urgent job" {
+		t.Errorf("audit %v", l)
+	}
+	if len(s.kube.recorded) != 1 || s.kube.recorded[0].Reason != reasonAdminReclaimed {
+		t.Errorf("events %+v", s.kube.recorded)
+	}
 }
 
 // TestAdminReclaimNeedsBothRights: without patch, or without delete, on the
@@ -157,7 +181,8 @@ func TestAdminReclaimNeedsBothRights(t *testing.T) {
 }
 
 // TestReclaimedNotice: My namespaces says why a reclaimed reservation is
-// being released.
+// being released, once the controller applied the reclaim (condition
+// Reclaimed); the annotation alone shows nothing.
 func TestReclaimedNotice(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
@@ -169,18 +194,32 @@ func TestReclaimedNotice(t *testing.T) {
 		t.Fatal(err)
 	}
 	ga.Annotations = map[string]string{v1alpha1.AnnotationReclaim: value}
+	if v := s.srv.assignmentView(ga, true, "", reservation.Timed{}, now, nil); strings.Contains(v.Notice, "Reclaimed") || v.Reclaimed {
+		t.Errorf("annotation alone: notice %q", v.Notice)
+	}
+	ga.Status.Conditions = append(ga.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionReclaimed, Status: metav1.ConditionTrue,
+		Reason: v1alpha1.ReasonReclaimed, Message: "Reclaimed now: urgent job"})
 	v := s.srv.assignmentView(ga, true, "", reservation.Timed{}, now, nil)
-	if v.Status != "Releasing" || v.Notice != "Reclaimed by an administrator: urgent job" {
+	if v.Status != "Releasing" || v.Notice != "Reclaimed now: urgent job" || !v.Reclaimed {
 		t.Errorf("status %q, notice %q", v.Status, v.Notice)
 	}
-	// Not on a live reservation, nor with a malformed value.
-	ga.DeletionTimestamp = nil
-	if v := s.srv.assignmentView(ga, true, "", reservation.Timed{}, now, nil); strings.Contains(v.Notice, "Reclaimed") {
-		t.Errorf("live reservation: notice %q", v.Notice)
-	}
+}
+
+// TestAdminReclaimedNoticeOnWithdrawnAccess: the Admin panel shows the
+// Reclaimed notice also on a row that lost its team access.
+func TestAdminReclaimedNoticeOnWithdrawnAccess(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	now := s.clk.Now()
+	ga := reservedAssignment("team-b", "gone", now.Add(-time.Hour), now.Add(5*time.Hour))
 	ga.DeletionTimestamp = &metav1.Time{Time: now}
-	ga.Annotations[v1alpha1.AnnotationReclaim] = "x"
-	if v := s.srv.assignmentView(ga, true, "", reservation.Timed{}, now, nil); strings.Contains(v.Notice, "Reclaimed") {
-		t.Errorf("malformed: notice %q", v.Notice)
+	ga.Finalizers = []string{"opengpuaas.io/release"}
+	ga.Status.Conditions = append(ga.Status.Conditions,
+		metav1.Condition{Type: v1alpha1.ConditionTeamAccess, Status: metav1.ConditionFalse, Reason: v1alpha1.ReasonNoTeamLabel, Message: "no team label"},
+		metav1.Condition{Type: v1alpha1.ConditionReclaimed, Status: metav1.ConditionTrue, Reason: v1alpha1.ReasonReclaimed, Message: "Reclaimed now: urgent job"})
+	s.kube.put(ga)
+	body := s.do("GET", "/admin", "root").Body.String()
+	if !strings.Contains(body, "Reclaimed now: urgent job") {
+		t.Errorf("the panel lacks the Reclaimed notice: %s", body)
 	}
 }

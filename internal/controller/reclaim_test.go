@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +23,12 @@ import (
 // Reclaim now (reclaim.go): the annotation, the stop date it moves, the
 // event, the metric and the end reason.
 
+// withReason is an annotation value with reason, its invisible characters
+// escaped (strconv.Quote writes \uXXXX, which JSON reads).
+func withReason(reason string) string {
+	return `{"at":"2026-12-04T10:00:00Z","reason":` + strconv.Quote(reason) + `}`
+}
+
 func TestParseReclaim(t *testing.T) {
 	t.Parallel()
 	long := strings.Repeat("é", MaxReclaimReason)
@@ -35,6 +42,9 @@ func TestParseReclaim(t *testing.T) {
 		{"no reason", `{"at":"2026-12-04T10:00:00Z"}`, false},
 		{"blank reason", `{"at":"2026-12-04T10:00:00Z","reason":"   "}`, false},
 		{"newline in the reason", `{"at":"2026-12-04T10:00:00Z","reason":"a\nb"}`, false},
+		{"zero-width character", withReason("a" + string(rune(0x200b)) + "b"), false},
+		{"bidi override", withReason("a" + string(rune(0x202e)) + "b"), false},
+		{"line separator", withReason("a" + string(rune(0x2028)) + "b"), false},
 		{"no time", `{"reason":"r"}`, false},
 		{"bad time", `{"at":"yesterday","reason":"r"}`, false},
 		{"unknown field", `{"at":"2026-12-04T10:00:00Z","reason":"r","by":"someone"}`, false},
@@ -129,8 +139,12 @@ func TestReclaimStopDate(t *testing.T) {
 		}
 		c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReleased)
 		if c == nil || c.Status != metav1.ConditionFalse || c.Reason != v1alpha1.ReasonReclaimed ||
-			!strings.Contains(c.Message, "reclaimed by an administrator: urgent job") || !strings.Contains(c.Message, "web") {
+			!strings.Contains(c.Message, "Reclaimed now: urgent job") || !strings.Contains(c.Message, "web") {
 			t.Errorf("Released condition %+v", c)
+		}
+		if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReclaimed); c == nil || c.Status != metav1.ConditionTrue ||
+			c.Reason != v1alpha1.ReasonReclaimed || c.Message != "Reclaimed now: urgent job" {
+			t.Errorf("Reclaimed condition %+v", c)
 		}
 		rec := r.recorder.(*record.FakeRecorder)
 		if n := reclaimEvents(rec); n != 1 {
@@ -202,6 +216,37 @@ func TestReclaimStopDate(t *testing.T) {
 		}
 	})
 
+	// The mark counts only when written for this deletion: at most
+	// reclaimWindow before it (a mark written later, on a reservation already
+	// deleted, counts too).
+	for _, tc := range []struct {
+		name  string
+		at    time.Duration // from the deletion
+		moved bool
+	}{
+		{"stale at", -reclaimWindow - time.Minute, false},
+		{"at within the window", -reclaimWindow + time.Minute, true},
+		{"at in the future", time.Hour, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newGraceReconciler(DefaultExpiryGrace)
+			now := time.Now()
+			value, err := ReclaimValue(now.Add(tc.at), "urgent job")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ga := reclaimed("reclaim-window", value, now)
+			if _, _, err := r.releaseClaim(context.Background(), ga, claim.DeepCopy(), ""); err != nil {
+				t.Fatal(err)
+			}
+			moved := !ga.Status.DeleteAfter.After(now)
+			applied := meta.IsStatusConditionTrue(ga.Status.Conditions, v1alpha1.ConditionReclaimed)
+			if moved != tc.moved || applied != tc.moved || (reclaimEvents(r.recorder.(*record.FakeRecorder)) == 1) != tc.moved {
+				t.Errorf("stop date %s (now %s), Reclaimed condition %v: want applied %v", ga.Status.DeleteAfter, now, applied, tc.moved)
+			}
+		})
+	}
+
 	t.Run("not deleted", func(t *testing.T) {
 		r := newGraceReconciler(DefaultExpiryGrace)
 		ga := reclaimed("reclaim-live", valid, time.Now())
@@ -212,8 +257,9 @@ func TestReclaimStopDate(t *testing.T) {
 	})
 }
 
-// TestEndReasonReclaimed: a reclaimed reservation ends Reclaimed, also once
-// expired; a malformed annotation leaves the usual end reason.
+// TestEndReasonReclaimed: the end reason is Reclaimed only when the
+// controller applied the reclaim (condition Reclaimed), also once expired;
+// the annotation alone changes nothing.
 func TestEndReasonReclaimed(t *testing.T) {
 	t.Parallel()
 	valid, err := ReclaimValue(time.Now(), "urgent job")
@@ -221,16 +267,16 @@ func TestEndReasonReclaimed(t *testing.T) {
 		t.Fatal(err)
 	}
 	ga := reclaimed("p", valid, time.Now())
-	if got := endReason(ga); got != v1alpha1.UsageEndReclaimed {
-		t.Errorf("endReason = %q, want Reclaimed", got)
+	if got := endReason(ga); got != v1alpha1.UsageEndDeleted {
+		t.Errorf("annotation alone: endReason = %q, want Deleted", got)
 	}
 	setCondition(ga, v1alpha1.ConditionExpired, metav1.ConditionTrue, v1alpha1.ReasonDurationElapsed, "")
-	if got := endReason(ga); got != v1alpha1.UsageEndReclaimed {
-		t.Errorf("expired: endReason = %q, want Reclaimed", got)
-	}
-	ga.Annotations[v1alpha1.AnnotationReclaim] = "not JSON"
 	if got := endReason(ga); got != v1alpha1.UsageEndExpired {
-		t.Errorf("malformed: endReason = %q, want Expired", got)
+		t.Errorf("annotation alone, expired: endReason = %q, want Expired", got)
+	}
+	setCondition(ga, v1alpha1.ConditionReclaimed, metav1.ConditionTrue, v1alpha1.ReasonReclaimed, "Reclaimed now: urgent job")
+	if got := endReason(ga); got != v1alpha1.UsageEndReclaimed {
+		t.Errorf("applied, expired: endReason = %q, want Reclaimed", got)
 	}
 }
 
@@ -297,4 +343,50 @@ func reclaimStopsPodsAtOnce(t *testing.T, store billing.Store) {
 	if rec.EndReason != v1alpha1.UsageEndReclaimed {
 		t.Errorf("end reason %q, want Reclaimed", rec.EndReason)
 	}
+}
+
+// TestReclaimDeletedAndWaiting: a reservation already deleted, waiting with
+// ClaimInUse for a stop date three days out, then marked, has its pod
+// stopped at once (the mark is later than the deletion: within the window).
+func TestReclaimDeletedAndWaiting(t *testing.T) {
+	ctx := testCtx(t)
+	ns := newNamespace(t, true)
+	ga := reserve(t, createAssignment(t, ns, "waiting", time.Hour))
+	user := createPod(t, consumerPod(ns, "user", ClaimName(ga.Name)))
+	updateClaimStatus(t, ga, func(c *resourcev1.ResourceClaim) {
+		c.Status.ReservedFor = append(c.Status.ReservedFor, podEntry(user.Name, user.UID))
+	})
+	if err := k8sClient.Delete(ctx, ga.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	waiting := waitForAssignment(t, ga, "ClaimInUse with a stop date days out", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.DeleteAfter != nil && time.Until(g.Status.DeleteAfter.Time) > time.Hour &&
+			hasCondition(g, v1alpha1.ConditionReleased, metav1.ConditionFalse, v1alpha1.ReasonClaimInUse)
+	})
+	t.Logf("waiting with stop date %s", waiting.Status.DeleteAfter)
+	value, err := ReclaimValue(time.Now(), "urgent job")
+	if err != nil {
+		t.Fatal(err)
+	}
+	patch := client.RawPatch("application/merge-patch+json",
+		[]byte(fmt.Sprintf(`{"metadata":{"annotations":{%q:%q}}}`, v1alpha1.AnnotationReclaim, value)))
+	if err := k8sClient.Patch(ctx, ga.DeepCopy(), patch); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, waitTimeout, "the consumer is terminating", func(ctx context.Context) (bool, string) {
+		var cur corev1.Pod
+		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(user), &cur); err != nil {
+			return false, err.Error()
+		}
+		return !cur.DeletionTimestamp.IsZero(), "not deleted"
+	})
+	waitForAssignment(t, ga, "condition Reclaimed", func(g *v1alpha1.GPUReservation) bool {
+		return meta.IsStatusConditionTrue(g.Status.Conditions, v1alpha1.ConditionReclaimed)
+	})
+	kubelet := clientAs(t, nodeIdentity)
+	if err := kubelet.Delete(ctx, user, client.GracePeriodSeconds(0)); err != nil && !apierrors.IsNotFound(err) {
+		t.Fatal(err)
+	}
+	removeEntry(t, ga, user.UID)
+	waitForAssignmentGone(t, ga)
 }

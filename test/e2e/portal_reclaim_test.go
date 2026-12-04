@@ -87,6 +87,23 @@ func TestPortalAdminReclaimNow(t *testing.T) {
 		}
 	}
 	t.Cleanup(func() { deletePodAndWait(t, bystander) })
+	// Whatever happens below, the reservation and the consumer go at the end
+	// (registered after reservedFor's cleanup, so it runs before it).
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := k8sClient.Delete(ctx, ga); err != nil && !apierrors.IsNotFound(err) {
+			t.Errorf("delete reservation %s: %v", ga.Name, err)
+		}
+		deletePodAndWait(t, consumer)
+	})
+	poll(t, 3*time.Minute, "the consumer Running", func(ctx context.Context) (bool, string) {
+		var cur corev1.Pod
+		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(consumer), &cur); err != nil {
+			return false, err.Error()
+		}
+		return cur.Status.Phase == corev1.PodRunning, string(cur.Status.Phase)
+	})
 	waitForAssignment(t, ga, 3*time.Minute, "the consumer listed", func(g *v1alpha1.GPUReservation) bool {
 		return len(g.Status.Consumers) == 1
 	})
@@ -95,6 +112,9 @@ func TestPortalAdminReclaimNow(t *testing.T) {
 
 	bindPortalAdmin(t)
 	admin := portalLogin(t, host, tr, oauth, adminTestUser, password)
+	// Logged in before the reclaim: the window to read the page is the pod's
+	// shutdown.
+	alice := portalLogin(t, host, tr, oauth, testUser, password)
 	anchor := ns + "/" + ga.Name
 	confirmPath := "/admin/assignments/" + anchor + "/reclaim"
 	poll(t, 2*time.Minute, "/admin offers Reclaim now on "+anchor, func(context.Context) (bool, string) {
@@ -124,13 +144,12 @@ func TestPortalAdminReclaimNow(t *testing.T) {
 	t.Logf("the consumer was stopped %s after the reclaim", time.Since(reclaimed).Round(time.Second))
 
 	// While it shuts down, alice reads why.
-	alice := portalLogin(t, host, tr, oauth, testUser, password)
 	poll(t, 30*time.Second, "My namespaces says the reservation was reclaimed", func(context.Context) (bool, string) {
 		code, _, b, err := portalDo(alice, http.MethodGet, host, "/namespaces", nil)
 		if err != nil {
 			return false, err.Error()
 		}
-		return code == http.StatusOK && strings.Contains(string(b), "Reclaimed by an administrator: e2e: the card is needed now"), fmt.Sprintf("status %d", code)
+		return code == http.StatusOK && strings.Contains(string(b), "Reclaimed now: e2e: the card is needed now"), fmt.Sprintf("status %d", code)
 	})
 
 	poll(t, 2*time.Minute, "claim and reservation gone", func(ctx context.Context) (bool, string) {
