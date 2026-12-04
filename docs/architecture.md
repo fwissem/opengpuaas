@@ -345,6 +345,8 @@ Install and uninstall order matter for the controller's identity: the namespace 
 - *Code: an automated security scan.* A change scan runs on every pull request that gets a security review, beside that review, and one full scan of the repository runs before the release audit. It reads source code only, not images or operating-system packages. Its reports are not committed; its patches go through a normal pull request and the gate. Blocker and High findings are fixed before the release.
 - A finding in a Go dependency or in the Go toolchain is fixed by updating the module or the toolchain, then the vendored tree, in its own pull request.
 
+**Queued messages name only the reader's own namespace.** The status message and event of a reservation waiting for the pool's placement name the reservation ahead only when it is in the same namespace, and say "a reservation of another team" otherwise, because users read their own reservations' status.
+
 **Namespace quotas.** User namespaces carry their own CPU and memory ResourceQuota. Anything the application creates in a user namespace counts against it, and a namespace with a requests quota rejects pods without requests. So the application creates no lasting pod in a user namespace. The two exceptions are the short-lived allocation pod of section 5 (a few MB, deleted within seconds; when the namespace quota rejects it the assignment reports it instead of failing silently) and the optional notebook, which the user starts deliberately and whose requests and limits are a setting that must fit the namespace's quota.
 
 ## 10. Delivery with agents

@@ -218,7 +218,7 @@ In Static MIG nothing is packed: a slice is a fixed device, and the claim asks f
 
 ## One placement at a time per pool
 
-`--serialize-per-pool` (default true): a reservation whose claim exists but is not yet reserved holds its pool; later requests of the same pool wait with reason `Queued` (and event `Queued`, with their position) in creation order, so each placement sees the previous one. Different pools are independent. A reservation stops holding the pool when its allocation pod is unschedulable or refused, or after `--serialize-timeout` (default 5m), so a pool is never blocked for good. With the setting off, requests are placed at once.
+`--serialize-per-pool` (default true): a reservation whose claim exists but is not yet reserved holds its pool; later requests of the same pool wait with reason `Queued` (and event `Queued`, with their position; the message names the reservation ahead only when it is in the same namespace, otherwise it says "a reservation of another team", so one team never reads another team's namespace or reservation names; the controller log still names it) in creation order, so each placement sees the previous one. Different pools are independent. A reservation stops holding the pool when its allocation pod is unschedulable or refused, or after `--serialize-timeout` (default 5m), so a pool is never blocked for good. With the setting off, requests are placed at once.
 
 ## Durations
 
