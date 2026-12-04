@@ -1210,6 +1210,50 @@ func TestNoParamsStopGracePeriod(t *testing.T) {
 	}
 }
 
+// TestRemoveAllocationPodFailedDeleteGoesOn (H2, L5): a pod with the
+// allocation pod's name that is not the labelled allocation pod, whose delete
+// fails, never holds back the reconcile: no UID, no error, a Warning
+// NameConflict event naming it.
+func TestRemoveAllocationPodFailedDeleteGoesOn(t *testing.T) {
+	r := newGraceReconciler(0)
+	ga := &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Name: "r", Namespace: "ns", UID: "ga-uid"}}
+	// A label-less pod with the allocation pod's bounds and claim: chosen for
+	// deletion (selfBoundedPod), and the delete fails.
+	pod := corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: AllocationPodName(ga.Name), Namespace: ga.Namespace, UID: "pod-uid",
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: v1alpha1.GroupVersion.String(), Kind: "GPUReservation",
+				Name: ga.Name, UID: ga.UID, Controller: ptr.To(true)}}},
+		Spec: corev1.PodSpec{ActiveDeadlineSeconds: ptr.To(allocationPodDeadline), TerminationGracePeriodSeconds: ptr.To[int64](1),
+			ResourceClaims: []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimName: ptr.To(ClaimName(ga.Name))}}},
+	}
+	deletes := 0
+	r.client = stubClient{
+		get: func(_ client.ObjectKey, obj client.Object) error {
+			*obj.(*corev1.Pod) = pod
+			return nil
+		},
+		delete: func() error {
+			deletes++
+			return errors.New("delete refused")
+		},
+	}
+	uid, err := r.removeAllocationPod(context.Background(), ga)
+	if uid != "" || err != nil {
+		t.Errorf("removeAllocationPod = %q, %v, want no UID and no error", uid, err)
+	}
+	if deletes != 1 {
+		t.Errorf("%d deletes, want 1 (the pod is chosen for deletion)", deletes)
+	}
+	select {
+	case e := <-r.recorder.(*record.FakeRecorder).Events:
+		if !strings.Contains(e, "Warning "+eventNameConflict) || !strings.Contains(e, pod.Name) || !strings.Contains(e, "delete refused") {
+			t.Errorf("event = %q, want a Warning %s naming the pod and the error", e, eventNameConflict)
+		}
+	default:
+		t.Error("no event for the failed delete")
+	}
+}
+
 // TestReconcileErrorCarriesNoRequeue: the reconcile of an active assignment
 // whose reads fail returns the error alone; the workqueue's backoff paces the
 // retry, and controller-runtime would drop a RequeueAfter and log a warning.
@@ -1475,7 +1519,7 @@ func TestForgedAllocationPodBlocksNothing(t *testing.T) {
 	ns := newNamespace(t, true)
 
 	expiring := reserve(t, createAssignment(t, ns, "expiring", time.Hour))
-	forgedAllocationPod(t, expiring)
+	forged := forgedAllocationPod(t, expiring)
 	user := createPod(t, consumerPod(ns, "user", ClaimName(expiring.Name)))
 	updateClaimStatus(t, expiring, func(c *resourcev1.ResourceClaim) {
 		c.Status.ReservedFor = append(c.Status.ReservedFor, podEntry(user.Name, user.UID))
@@ -1485,6 +1529,8 @@ func TestForgedAllocationPodBlocksNothing(t *testing.T) {
 	}
 	waitForEvent(t, expiring, corev1.EventTypeNormal, eventDeletedAfterExpiry)
 	waitForGrace(t, user, 17)
+	// It uses no claim: the controller never sent a delete for it.
+	assertUntouched(t, "the forged allocation pod after the expiry", forged)
 
 	reclaimed := reserve(t, createAssignment(t, ns, "reclaimed", time.Hour))
 	forgedAllocationPod(t, reclaimed)
