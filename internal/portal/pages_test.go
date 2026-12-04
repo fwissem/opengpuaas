@@ -420,6 +420,41 @@ func TestStatic(t *testing.T) {
 	}
 }
 
+// TestChartsStylesheet (decision 38): the chart rules beside portal.css,
+// in their own file with its own bound, under the same floor: no outside
+// file, every colour and font a token of portal.css; linked by the pages
+// with charts only.
+func TestChartsStylesheet(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	rec := s.do("GET", "/static/charts.css", "")
+	if rec.Code != 200 || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/css") {
+		t.Fatalf("code %d, type %q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+	css := rec.Body.String()
+	if n := len(strings.Split(css, "\n")); n > 120 || !strings.Contains(css, ".sparkline") {
+		t.Errorf("unexpected stylesheet (%d lines)", n)
+	}
+	rules := cssComment.ReplaceAllString(css, "")
+	for _, bad := range []string{"http://", "https://", "@import", "url(", "transition: all", ":root"} {
+		if strings.Contains(rules, bad) {
+			t.Errorf("charts.css contains %q", bad)
+		}
+	}
+	if m := cssColour.FindString(rules); m != "" {
+		t.Errorf("a colour outside the tokens: %q", m)
+	}
+	if strings.Contains(rules, "font-family") {
+		t.Error("charts.css sets a font: the charts take the page's")
+	}
+	link := `<link rel="stylesheet" href="/static/charts.css">`
+	for path, want := range map[string]bool{"/namespaces": true, "/inventory": false, "/help": false} {
+		if got := strings.Contains(s.do("GET", path, "alice").Body.String(), link); got != want {
+			t.Errorf("%s links charts.css: %v, want %v", path, got, want)
+		}
+	}
+}
+
 func TestTemplatesParseOnce(t *testing.T) {
 	t.Parallel()
 	// The embedded templates parse, and a broken one is an error, not a

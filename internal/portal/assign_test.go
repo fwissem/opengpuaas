@@ -87,6 +87,11 @@ type fakeKube struct {
 	fence        *admissionregistrationv1.ValidatingAdmissionPolicy
 	fenceBinding *admissionregistrationv1.ValidatingAdmissionPolicyBinding
 	fenceMissing bool
+	// histories are the usage histories by namespace/name; historyGets the
+	// keys of their Gets, in order; historyErr fails them.
+	histories   map[string]*v1alpha1.GPUUsageHistory
+	historyGets []string
+	historyErr  error
 }
 
 // newUID returns a UID of the form the API server gives.
@@ -198,6 +203,16 @@ func (k *fakeKube) Get(_ context.Context, key client.ObjectKey, obj client.Objec
 			k.afterGet = nil
 			hook(a)
 		}
+	case *v1alpha1.GPUUsageHistory:
+		k.historyGets = append(k.historyGets, key.String())
+		if k.historyErr != nil {
+			return k.historyErr
+		}
+		h, ok := k.histories[key.String()]
+		if !ok {
+			return apierrors.NewNotFound(schema.GroupResource{Group: v1alpha1.GroupVersion.Group, Resource: "gpuusagehistories"}, key.Name)
+		}
+		*o = *h.DeepCopy()
 	default:
 		return fmt.Errorf("unexpected get of %T", obj)
 	}

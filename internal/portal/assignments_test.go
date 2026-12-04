@@ -219,6 +219,9 @@ func TestNamespacesPageReadsOncePerRequest(t *testing.T) {
 	}
 	lists0, gets0 := s.kube.apiCalls()
 	params0 := s.kube.paramReads()
+	s.kube.mu.Lock()
+	histories0 := len(s.kube.historyGets)
+	s.kube.mu.Unlock()
 	rec := s.do("GET", "/namespaces", "alice")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /namespaces: %d %s", rec.Code, rec.Body.String())
@@ -246,11 +249,20 @@ func TestNamespacesPageReadsOncePerRequest(t *testing.T) {
 	}
 	s.kube.mu.Unlock()
 	lists1, gets1 := s.kube.apiCalls()
+	s.kube.mu.Lock()
+	histories := len(s.kube.historyGets) - histories0
+	s.kube.mu.Unlock()
 	// One list of the namespaces, one of the assignments, one of the GPUTeams.
 	if lists := lists1 - lists0; lists > 3 {
 		t.Errorf("GET /namespaces made %d lists for %d namespaces, want at most 3", lists, extra+2)
 	}
-	if gets := gets1 - gets0; gets > 1 {
+	// The usage histories are one Get per reservation shown that holds a
+	// GPU, bounded by historyGetMax (TestNamespacesUsageChartsBounded); the
+	// rest is one Get, whatever the namespaces.
+	if histories > historyGetMax {
+		t.Errorf("GET /namespaces read %d usage histories, want at most %d", histories, historyGetMax)
+	}
+	if gets := gets1 - gets0 - histories; gets > 1 {
 		t.Errorf("GET /namespaces made %d gets for %d namespaces, want at most 1 (the policy parameters)", gets, extra+2)
 	}
 	if n := s.kube.paramReads() - params0; n != 1 {

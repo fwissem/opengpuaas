@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html/template"
 	"net/http"
 	"slices"
 	"strconv"
@@ -189,6 +190,10 @@ type AssignmentView struct {
 	CanLifetime bool `json:"-"`
 	// WaitingText is the place in the waiting list in words.
 	WaitingText string `json:"-"`
+	// Charts are the usage charts of My namespaces and Spark the sparkline
+	// of its row (usage_history.go); nil and empty when not read.
+	Charts *UsageCharts  `json:"-"`
+	Spark  template.HTML `json:"-"`
 }
 
 // NamespaceView is one of the user's namespaces on My namespaces.
@@ -970,12 +975,18 @@ type namespacesPage struct {
 
 func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 	id, _ := auth.FromContext(r.Context())
+	rng, ok := chartRange(r)
+	if !ok {
+		s.refuseRange(w, r)
+		return
+	}
 	list, keys, ok := s.userNamespacesKeys(w, r, id)
 	if !ok {
 		return
 	}
 	// The parameters are parsed once for every namespace of the page.
-	levels := s.levelSettingsOf(s.readParams(r.Context()))
+	params, paramsErr := s.readParams(r.Context())
+	levels := s.levelSettingsOf(params, paramsErr)
 	cat := s.catalog(r.Context())
 	page := &namespacesPage{Namespaces: []NamespaceView{}}
 	listed := make([]listedNamespace, len(list))
@@ -996,6 +1007,7 @@ func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 	if page.AnyWritable {
 		s.addTeams(r.Context(), page.Namespaces, keys)
 	}
+	s.addCharts(r.Context(), page.Namespaces, reads, rng, params, cat)
 	s.addPast(r.Context(), page.Namespaces, cat, keys)
 	data := s.basePage(r, id, "namespaces")
 	if page.AnyWritable {

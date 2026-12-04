@@ -1,0 +1,23 @@
+/* OpenGPUaaS charts (decision 38), linked by the pages that draw one, after
+   portal.css: its section 19 holds the chart's own marks (grid, axis, line,
+   limit, mark, legend keys, figures, table); this file adds the user
+   charts of My namespaces. Every colour and size is a token of portal.css
+   section 1, so the theme switch re-themes the charts; no colour, font,
+   file or import of its own (pages_test.go). */
+
+/* The usage block of a reservation: its title, the window switch, the
+   charts with their figures, the table. */
+.usage-charts { margin-block: var(--gp-s3); padding-block-start: var(--gp-s3); border-block-start: 1px solid var(--gp-line); }
+.usage-charts-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--gp-s2) var(--gp-s4); }
+.usage-charts-head h5 { margin: 0; font-size: var(--gp-fs-body); font-weight: var(--pf-t--global--font--weight--body--bold); color: var(--gp-ink); }
+.range { display: flex; gap: var(--gp-s3); font-size: var(--gp-fs-label); }
+.range a[aria-current="page"] { color: var(--gp-ink); font-weight: var(--pf-t--global--font--weight--body--bold); text-decoration: none; cursor: default; }
+.usage-charts > .muted { margin: var(--gp-s2) 0 0; }
+
+/* A mark that is not the release: the flagged idle time. */
+.chart-legend .key-mark { width: 2px; height: var(--gp-s3); background: var(--gp-chart-mark); }
+
+/* The sparkline in a reservation's title row: the use of the last 24 hours,
+   one accent line, no axis (the row says its figures in words). */
+.sparkline { display: inline-block; vertical-align: middle; flex: none; }
+.sparkline .spark { fill: none; stroke: var(--gp-chart-held); stroke-width: 1.5; stroke-linejoin: round; }

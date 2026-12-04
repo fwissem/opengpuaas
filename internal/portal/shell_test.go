@@ -438,7 +438,7 @@ func TestEveryAssetOfAPageIsServedFromTheBinary(t *testing.T) {
 			}
 		}
 	}
-	for _, want := range []string{"/static/portal.css", "/static/portal.js", "/static/vendor/patternfly/patternfly.min.css"} {
+	for _, want := range []string{"/static/portal.css", "/static/charts.css", "/static/portal.js", "/static/vendor/patternfly/patternfly.min.css"} {
 		if !seen[want] {
 			t.Errorf("no page references %s", want)
 		}

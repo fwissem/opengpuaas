@@ -1,4 +1,5 @@
 {{define "title"}}My namespaces - OpenGPUaaS{{end}}
+{{define "head"}}<link rel="stylesheet" href="/static/charts.css">{{end}}
 {{define "content"}}
 <div class="page-header">
   <h1>My namespaces</h1>
@@ -67,7 +68,7 @@
   {{if .AssignmentsHidden}}
   <p class="muted">You may not list the GPU reservations of this namespace.</p>
   {{else}}
-  {{range .Assignments}}
+  {{range .Assignments}}{{$a := .}}{{$drawn := false}}{{with .Charts}}{{if .Memory}}{{$drawn = true}}{{end}}{{end}}
   <div class="assignment" id="{{.Anchor}}">
     <div class="card-title">
       <h4 class="reservation-name">{{.Name}}</h4>
@@ -78,6 +79,7 @@
       {{if .Chip}}<span class="label{{with .ChipClass}} {{.}}{{end}}">{{.Chip}}</span>{{end}}
       {{/* The end, said once (decision 37): the date, and the time left while it shows; amber when soon. */}}{{if .Lifetime}}<span class="muted">never expires</span>{{else if .ExpiresAt}}<span class="muted">Ends {{template "localtime" .ExpiresAt}}{{if and .EndsIn (not .EndsSoon)}}, in {{.EndsIn}}{{end}}</span>{{if .EndsSoon}} <span class="label label-yellow">in {{.EndsIn}}</span>{{end}}{{end}}
       {{with .Usage}}{{if .Label}}<span class="label{{with .LabelClass}} {{.}}{{end}}">{{withLocalTimes .Label}}</span>{{end}}{{end}}
+      {{.Spark}}
     </div>
     {{with .Usage}}{{if .Banner}}<div class="alert alert-warning" role="status">{{withLocalTimes .Banner}}</div>{{end}}{{end}}
     {{if .StopText}}<div class="alert alert-warning" role="status">This reservation is being released and pods still use its claim. Unless they stop first, the controller stops them on {{template "localtime" .DeleteAfter}}, each within its own termination grace period; the GPU then goes back to the pool.</div>
@@ -89,9 +91,28 @@
     <div class="usage{{if eq .State "Unknown"}} muted{{end}}">
       {{if eq .State "Unknown"}}<p>Last figures, before the usage became unknown. While it is unknown, nothing is flagged or released.</p>{{end}}
       <p>{{gb .Figures}}</p>
-      {{if .Use}}<p>{{.Use}}</p>{{end}}
-      {{if .Activity}}<p>{{.Activity}}</p>{{end}}
+      {{/* With the charts, their figures say the use and the last activity. */}}
+      {{if and .Use (not $drawn)}}<p>{{.Use}}</p>{{end}}
+      {{if and .Activity (not $drawn)}}<p>{{.Activity}}</p>{{end}}
       {{if .Note}}<p class="muted">{{.Note}}</p>{{end}}
+    </div>
+    {{end}}
+    {{with .Charts}}
+    <div class="usage-charts">
+      <div class="usage-charts-head"><h5>Usage</h5>
+        {{if not .Empty}}<nav class="range" aria-label="Usage window of {{$a.Namespace}}/{{$a.Name}}">
+          <a {{if eq .Range "24h"}}aria-current="page" {{end}}href="/namespaces?range=24h#{{$a.Anchor}}">Last 24 hours</a>
+          <a {{if eq .Range "14d"}}aria-current="page" {{end}}href="/namespaces?range=14d#{{$a.Anchor}}">Last 14 days</a>
+        </nav>{{end}}
+      </div>
+      {{if .Empty}}<p class="muted">{{withLocalTimes .Empty}}</p>
+      {{else}}
+      <div class="chart-block">
+        <div class="chart-pair">{{.Memory}}{{.Use}}{{.Power}}</div>
+        <dl class="chart-figures">{{range .Figures}}<div><dt>{{.Label}}</dt><dd>{{if .At}}{{template "localtime" .At}}{{else}}{{.Value}}{{with .Note}} <span class="muted">{{.}}</span>{{end}}{{end}}</dd></div>{{end}}</dl>
+      </div>
+      {{.Table}}
+      {{end}}
     </div>
     {{end}}
     <dl class="facts">
