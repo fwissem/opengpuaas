@@ -347,6 +347,14 @@ Install and uninstall order matter for the controller's identity: the namespace 
 
 **Namespace quotas.** User namespaces carry their own CPU and memory ResourceQuota. Anything the application creates in a user namespace counts against it, and a namespace with a requests quota rejects pods without requests. So the application creates no lasting pod in a user namespace. The two exceptions are the short-lived allocation pod of section 5 (a few MB, deleted within seconds; when the namespace quota rejects it the assignment reports it instead of failing silently) and the optional notebook, which the user starts deliberately and whose requests and limits are a setting that must fit the namespace's quota.
 
+**Bounds on the portal's input (security scan of 4 Dec 2026, decision 36).** None of these is a setting; each refuses new work and stops nothing running.
+
+- *Size (F1).* A requested size reaches the quantity parser only in the form digits, a fraction of at most six digits and a suffix (at most 15 digits), and is then matched against the sizes the pool offers; any other string, an exponent above all, is refused unparsed. Every value of a query or of a write's form longer than 1 KiB is refused with 400.
+- *Writes (F7).* One token may send at most 60 state-changing requests a minute, counted by the token's hash before its fresh review; past it the write is answered 429 with no call to the API server. The per-identity limit of 10 writes a minute still applies after the review.
+- *Billing (F11).* A month's figures and rows are computed once while its records are cached (a minute for the current month, ten for a past one) and shared by every caller's filtered view; one identity may send at most 60 billing requests a minute (429 past it).
+- *Paths (F12).* A request path longer than 2 KiB, or with another number of segments than a route pattern, never matches that pattern and is never split for it: such a request is 404 at the cost of a count.
+- *Sign-out (F13).* A signed-out token's entry in the deny set stays until the token expires: expired entries make room, and when one user holds 256 live entries, or the set holds 100,000, a further sign-out is refused (logged as an error) instead of dropping an entry and accepting its token again.
+
 ## 10. Delivery with agents
 
 The work is split into small pull requests. Each one is written against this document, checked by automated review and the project's review checklists, and merged only when the gate passes:

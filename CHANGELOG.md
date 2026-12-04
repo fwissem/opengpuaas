@@ -60,6 +60,11 @@ Static MIG is the default; Dynamic MIG is a Technology Preview. Everything below
 - Preflight check 16, who can change namespaces: fails when a subject other than a cluster administrator can create, update or patch namespaces (platform ServiceAccounts ignored by rule, trusted identities acknowledged in `PREFLIGHT_ACKNOWLEDGED_NAMESPACE_WRITERS`) and when the project request template sets the team or organisation label from a parameter. `scripts/preflight.sh --check namespace-writers` runs it alone.
 - `gpupool-write-protection`: only the controller and cluster administrators write the status of a `GPUPool`, and the controller creates one only for a listed pool with the defaults.
 - Security, step 12c: the base images moved to the digests of 4 December 2026 (the UBI 10 and UBI 9 Go toolsets, Go 1.27.4; the hardened static image was already the newest).
+- F1 (High): the Assign form's size reaches the quantity parser only as digits, a short fraction and a suffix; an exponent such as `1e-2000000000`, which made the parser allocate gigabytes and the portal run out of memory, is refused unparsed. `20480Mi` still names an offered `20Gi`. Any query or form value longer than 1 KiB is refused with 400.
+- F7: a token may send at most 60 writes a minute, counted before its fresh token review, so a loop of POSTs no longer becomes a stream of TokenReview and OAuthAccessToken calls; 429 past it. Sign-out and the admin writes without a limit of their own are now bounded too.
+- F11: the billing report and exports compute a month's figures once while its records are cached, instead of every team's on each request; one identity may send at most 60 billing requests a minute (429 past it).
+- F12: a request path longer than 2 KiB, or with another segment count than a route, is no longer split once per route pattern (a 100 kB path cost about 50 MB of allocation before its 404).
+- F13: a signed-out token stays refused until it expires, whatever the number of sign-outs: expired entries make room, and the per-user bound (now 256) or a full list (100,000) refuses the new sign-out, logged as an error, instead of dropping an older entry and accepting its token again.
 
 ### Changed
 
