@@ -2,6 +2,7 @@ package portal
 
 import (
 	"cmp"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -27,15 +28,39 @@ const (
 // adminPastPage is the data of the Past reservations page.
 type adminPastPage struct {
 	// Month and the filters applied ("" for all), Sort "" or (-)sortFrom.
+	// The team filter matches the team shown, the one billed at the end.
 	Month, Namespace, Team, Pool, Sort string
 	// Months are those within the retention, newest first; Namespaces, Teams
-	// and Pools those of the month's ended records, for the filters.
-	Months, Namespaces, Teams, Pools []string
+	// and Pools (by title, the name as value) those of the month's rows, and
+	// a filter value the month does not offer.
+	Months, Namespaces, Teams []string
+	Pools                     []billingOption
 	// Rows are the first TableCap of the Matching rows.
 	Rows               []pastRow
 	Matching, TableCap int
 	// RetentionMonths is how far back the records reach.
 	RetentionMonths int
+}
+
+// pastPage reads the month (within the retention), the filters and the sort
+// of the request; false for a month that is not one.
+func (s *Server) pastPage(r *http.Request) (*adminPastPage, billing.Month, bool) {
+	q := r.URL.Query()
+	cur, oldest := s.billingMonths(r.Context())
+	m, err := billing.ParseMonth(cmp.Or(q.Get(queryMonth), cur.String()))
+	if err != nil || m.Start().After(cur.Start()) || m.Start().Before(oldest.Start()) {
+		return nil, m, false
+	}
+	p := &adminPastPage{Month: m.String(), Namespace: q.Get(queryNamespace), Team: q.Get(queryTeam), Pool: q.Get(queryPool),
+		TableCap: adminTableCap}
+	if sort := q.Get(querySort); sort == sortFrom || sort == "-"+sortFrom {
+		p.Sort = sort
+	}
+	for x := cur; !x.Start().Before(oldest.Start()); x = x.Prev() {
+		p.Months = append(p.Months, x.String())
+	}
+	p.RetentionMonths = len(p.Months) - 1
+	return p, m, true
 }
 
 // handleAdminPastPage serves the reservations that ended in a month, to
@@ -46,9 +71,7 @@ func (s *Server) handleAdminPastPage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	q := r.URL.Query()
-	cur, oldest := s.billingMonths(r.Context())
-	m, ok := s.billingMonth(r.Context(), cmp.Or(q.Get(queryMonth), cur.String()))
+	page, m, ok := s.pastPage(r)
 	if !ok || !c.admin {
 		s.refuseNotFound(w, r)
 		return
@@ -57,36 +80,21 @@ func (s *Server) handleAdminPastPage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	page := &adminPastPage{Month: m.String(), Namespace: q.Get(queryNamespace), Team: q.Get(queryTeam), Pool: q.Get(queryPool),
-		TableCap: adminTableCap}
-	if sort := q.Get(querySort); sort == sortFrom || sort == "-"+sortFrom {
-		page.Sort = sort
-	}
-	for x := cur; !x.Start().Before(oldest.Start()); x = x.Prev() {
-		page.Months = append(page.Months, x.String())
-	}
-	page.RetentionMonths = len(page.Months) - 1
-	var matching []billing.Record
-	for _, rec := range rs {
-		if !rec.Ended() {
-			continue
-		}
-		teams := []string{rec.QuotaTeam}
-		for _, iv := range rec.Intervals {
-			teams = append(teams, iv.Team)
-		}
-		page.Namespaces, page.Pools = append(page.Namespaces, rec.Namespace), append(page.Pools, rec.Pool)
-		page.Teams = append(page.Teams, teams...)
-		if (page.Namespace == "" || rec.Namespace == page.Namespace) && (page.Pool == "" || rec.Pool == page.Pool) &&
-			(page.Team == "" || slices.Contains(teams, page.Team)) {
-			matching = append(matching, rec)
+	cat := s.catalog(r.Context())
+	var rows []pastRow
+	titles := map[string]string{}
+	for _, row := range pastRows(cat, rs) {
+		page.Namespaces, page.Teams = append(page.Namespaces, row.Namespace), append(page.Teams, row.Team)
+		titles[row.Pool] = poolTitle(cat, row.Pool)
+		if (page.Namespace == "" || row.Namespace == page.Namespace) && (page.Team == "" || row.Team == page.Team) &&
+			(page.Pool == "" || row.Pool == page.Pool) {
+			rows = append(rows, row)
 		}
 	}
-	for _, l := range []*[]string{&page.Namespaces, &page.Teams, &page.Pools} {
-		slices.Sort(*l)
-		*l = slices.DeleteFunc(slices.Compact(*l), func(v string) bool { return v == "" })
+	page.Namespaces, page.Teams = filterOptions(page.Namespaces, page.Namespace), filterOptions(page.Teams, page.Team)
+	for _, p := range filterOptions(slices.Collect(maps.Keys(titles)), page.Pool) {
+		page.Pools = append(page.Pools, billingOption{Value: p, Text: cmp.Or(titles[p], p)})
 	}
-	rows := pastRows(s.catalog(r.Context()), matching)
 	if page.Sort != "" {
 		dir := 1
 		if page.Sort[0] == '-' {
@@ -104,6 +112,17 @@ func (s *Server) handleAdminPastPage(w http.ResponseWriter, r *http.Request) {
 	}
 	data.AdminPast = page
 	s.render(w, r, "admin_past", data)
+}
+
+// filterOptions are the values of a filter, sorted, once each, with the
+// value chosen even when the month has none of it, so that the form shows
+// it rather than "All".
+func filterOptions(values []string, chosen string) []string {
+	if chosen != "" {
+		values = append(values, chosen)
+	}
+	slices.Sort(values)
+	return slices.DeleteFunc(slices.Compact(values), func(v string) bool { return v == "" })
 }
 
 // SortURL is the link of the From header: the month and the filters kept,
@@ -124,7 +143,4 @@ func (p *adminPastPage) SortURL(column string) string {
 }
 
 // SortState is the aria-sort of a column header: "" when not sorted by it.
-func (p *adminPastPage) SortState(column string) string {
-	// The same answer as the Reservations page's headers.
-	return (&adminAssignmentsPage{Sort: p.Sort}).SortState(column)
-}
+func (p *adminPastPage) SortState(column string) string { return ariaSort(p.Sort, column) }

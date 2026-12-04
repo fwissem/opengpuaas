@@ -72,13 +72,40 @@ func TestPastRows(t *testing.T) {
 	if strings.Join(names, ",") != "res-u2,res-u4,res-u1" {
 		t.Fatalf("rows %v, want the ended records newest end first, once each", names)
 	}
-	want := pastRow{Namespace: "team-b", Name: "res-u2", Team: "team-b", PoolSize: "pool-a, 20 GB slice",
-		From: day(5), To: day(5).Add(3 * time.Hour), Ended: "Reclaimed", Duration: "3h"}
+	want := pastRow{Namespace: "team-b", Name: "res-u2", Team: "team-b", Pool: "pool-a", PoolSize: "pool-a, 20 GB slice",
+		From: day(5), To: day(5).Add(3 * time.Hour), Ended: "Reclaimed", Duration: "3 h"}
 	if rows[0] != want {
 		t.Errorf("row\n got %+v\nwant %+v", rows[0], want)
 	}
 	if rows[1].PoolSize != "pool-a, 2 cards" || rows[1].Ended != "Released" {
 		t.Errorf("whole cards row %+v", rows[1])
+	}
+	// The duration as the "Ends in" chip writes it.
+	short := pastRecord("u5", "team-b", day(7), 0, v1alpha1.UsageEndDeleted)
+	short.Intervals[0].End = day(7).Add(20 * time.Second)
+	long := pastRecord("u6", "team-b", day(8), 50, v1alpha1.UsageEndExpired)
+	for _, r := range pastRows(nil, []billing.Record{short, long}) {
+		if want := map[string]string{"res-u5": "less than 1 min", "res-u6": "2 d 2 h"}[r.Name]; r.Duration != want {
+			t.Errorf("%s: duration %q, want %q", r.Name, r.Duration, want)
+		}
+	}
+}
+
+// TestPastByNamespace (billing's rule): a namespace's rows are its records
+// whose team is the namespace's team now; a namespace without a team shows
+// nothing, and a namespace that changed team (or was recreated for another)
+// does not show the other team's reservations.
+func TestPastByNamespace(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC)
+	mine := pastRecord("u1", "team-b", at, 1, v1alpha1.UsageEndDeleted)
+	before := pastRecord("u2", "team-b", at, 2, v1alpha1.UsageEndDeleted)
+	before.Intervals[0].Team = "old-team"
+	teamless := pastRecord("u3", "loose", at, 1, v1alpha1.UsageEndDeleted)
+	unlisted := pastRecord("u4", "team-a", at, 1, v1alpha1.UsageEndDeleted)
+	got := pastByNamespace(nil, map[string]string{"team-b": "team-b", "loose": ""}, []billing.Record{mine, before, teamless, unlisted})
+	if len(got) != 1 || len(got["team-b"]) != 1 || got["team-b"][0].Name != "res-u1" {
+		t.Errorf("rows %+v, want team-b's own record only", got)
 	}
 }
 
@@ -98,6 +125,11 @@ func TestNamespacesPastReservations(t *testing.T) {
 		pastRecord("o1", "other", dec, 1, v1alpha1.UsageEndDeleted),
 		pastRecord("live", "team-b", billingNow.Add(-time.Hour), 0, ""),
 	)
+	// A reservation of team-b's namespace from when it belonged to another
+	// team: not shown, as billing does not export it to team-b.
+	moved := pastRecord("moved", "team-b", dec, 1, v1alpha1.UsageEndDeleted)
+	moved.Intervals[0].Team = "old-team"
+	putRecords(t, mem, moved)
 	rec := s.do("GET", "/namespaces", "alice")
 	body := rec.Body.String()
 	if rec.Code != 200 {
@@ -107,7 +139,8 @@ func TestNamespacesPastReservations(t *testing.T) {
 	containsAll(t, "team-b", teamB, "<details", "<summary>Past reservations</summary>", "res-b1", "<td>Released</td>",
 		`<time datetime="2026-01-10T00:00:00Z"`, `<time datetime="2026-01-10T01:00:00Z"`, `<a href="/billing">`)
 	containsAll(t, "team-c", teamC, "<summary>Past reservations</summary>", "res-c1", "<td>Expired</td>")
-	for _, gone := range []string{"res-a1", "res-b2", "res-o1", "res-c0", "res-live"} {
+	containsAll(t, "team-b", teamB, `<th scope="row"><span class="nowrap">res-b1</span></th>`)
+	for _, gone := range []string{"res-a1", "res-b2", "res-o1", "res-c0", "res-live", "res-moved"} {
 		if strings.Contains(body, gone) {
 			t.Errorf("My namespaces shows %s", gone)
 		}

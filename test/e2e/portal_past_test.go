@@ -34,7 +34,7 @@ func TestPortalPastReservations(t *testing.T) {
 	tr := ingressTransport(t, host, oauth)
 	password := userPassword(t)
 	alice := portalLogin(t, host, tr, oauth, testUser, password)
-	row := regexp.MustCompile(`<th scope="row">` + regexp.QuoteMeta(ga.Name) + `</th>.*?<td>Released</td>`)
+	row := regexp.MustCompile(`<th scope="row"><span class="nowrap">` + regexp.QuoteMeta(ga.Name) + `</span></th>.*?<td>Released</td>`)
 	// Once the access reviews and namespace lists cached before the role
 	// binding have expired, and the month's records are read again.
 	poll(t, 3*time.Minute, "My namespaces lists "+ga.Name+" under Past reservations", func(context.Context) (bool, string) {
@@ -50,7 +50,7 @@ func TestPortalPastReservations(t *testing.T) {
 	bindPortalAdmin(t)
 	admin := portalLogin(t, host, tr, oauth, adminTestUser, password)
 	path := "/admin/past?month=" + billing.MonthOf(rec.Intervals[0].End).String() + "&team=" + url.QueryEscape(team)
-	want := `<th scope="row">` + ns + "/" + ga.Name + `</th>`
+	want := `<th scope="row"><span class="nowrap">` + ns + "/" + ga.Name + `</span></th>`
 	poll(t, 3*time.Minute, "the Admin Past view lists "+ga.Name+" for team "+team, func(context.Context) (bool, string) {
 		code, _, b, err := portalDo(admin, http.MethodGet, host, path, nil)
 		return err == nil && code == http.StatusOK && strings.Contains(string(b), want), fmt.Sprintf("%d (%v)", code, err)

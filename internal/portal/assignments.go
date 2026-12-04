@@ -918,7 +918,7 @@ func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 	if page.AnyWritable {
 		s.addTeams(r.Context(), page.Namespaces, keys)
 	}
-	s.addPast(r.Context(), page.Namespaces, cat)
+	s.addPast(r.Context(), page.Namespaces, cat, keys)
 	data := s.basePage(r, id, "namespaces")
 	if page.AnyWritable {
 		tok, err := s.csrf.Token(w, r, id)
