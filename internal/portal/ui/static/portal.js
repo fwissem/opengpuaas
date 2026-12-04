@@ -111,8 +111,10 @@
   }
 
   // The side menu under 1,200px: without script the Menu link opens it as
-  // the target (#sidebar). With it, the link toggles the menu and says its
-  // state; Escape, a click outside or Close the menu closes it and gives the
+  // the target (#sidebar). With it, the class js-menu turns that CSS off and
+  // the link toggles the menu and says its state; a page opened at #sidebar
+  // starts open. Escape, a click outside or Close the menu closes it, drops
+  // the #sidebar from the URL (so a reload does not reopen it) and gives the
   // focus back to the link.
   function menu() {
     var sidebar = document.getElementById('sidebar');
@@ -121,13 +123,15 @@
     var set = function (open) {
       sidebar.classList.toggle('pf-m-expanded', open);
       toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+      if (!open && location.hash === '#sidebar') history.replaceState(null, '', location.pathname + location.search);
     };
     var close = function () {
       if (!sidebar.classList.contains('pf-m-expanded')) return;
       set(false);
       toggle.focus();
     };
-    set(false);
+    document.documentElement.classList.add('js-menu');
+    set(location.hash === '#sidebar');
     toggle.addEventListener('click', function (e) { e.preventDefault(); set(!sidebar.classList.contains('pf-m-expanded')); });
     sidebar.querySelector('.nav-close').addEventListener('click', function (e) { e.preventDefault(); close(); });
     document.addEventListener('keydown', function (e) { if (e.key === 'Escape') close(); });

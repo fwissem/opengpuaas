@@ -44,8 +44,9 @@ type pageData struct {
 	Assign    *assignPage
 	Message   *messagePage
 	Confirm   *confirmPage
-	// AdminSection is the Admin view's section shown (adminnav); the
-	// Admin* fields are the data of its pages.
+	// AdminSection is the Admin view's section shown, the current entry of
+	// the side menu's Administration group; the Admin* fields are the data
+	// of its pages.
 	AdminSection string
 	AdminA       *adminAssignmentsPage
 	AdminF       *adminFragmentationPage
@@ -102,6 +103,9 @@ type emptyState struct {
 // emptyState heading title body [href action].
 func newEmptyState(heading int, title, body string, action ...string) (emptyState, error) {
 	e := emptyState{Heading: heading, Title: title, Body: body}
+	if heading < 2 || heading > 4 {
+		return e, fmt.Errorf("emptyState: heading level %d, want 2, 3 or 4", heading)
+	}
 	switch len(action) {
 	case 0:
 	case 2:
