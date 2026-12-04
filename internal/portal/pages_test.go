@@ -19,6 +19,13 @@ import (
 func TestInventoryPage(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
+	// Holders with a team, one idle: the admin pages colour them, the
+	// Inventory does not (design O4, decision 34).
+	r := s.srv.inventory.reader.(*invReader)
+	for i := range r.assignments {
+		r.assignments[i].Status.Team = "team-a"
+		r.assignments[i].Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionIdle, Status: metav1.ConditionTrue, Reason: "NoActivity"}}
+	}
 	rec := s.do("GET", "/inventory", "alice")
 	if rec.Code != 200 {
 		t.Fatalf("code = %d, body %q, log %s", rec.Code, rec.Body.String(), s.logs.String())
@@ -49,17 +56,20 @@ func TestInventoryPage(t *testing.T) {
 		`<ul class="slicebar" aria-label="Card #1, 80Gi: 20Gi in use, 60Gi free, largest slice 20Gi, split">`,
 		">alice</span>",
 		"My namespaces",
-		"Assign",
+		"Reserve a GPU",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("page lacks %q", want)
 		}
 	}
 	// Inventory never names who holds a slice (design O4).
-	for _, holder := range []string{"team-a/", "held by"} {
+	for _, holder := range []string{"team-a/", "held by", ", idle"} {
 		if strings.Contains(body, holder) {
 			t.Errorf("the Inventory names a holder: %q", holder)
 		}
+	}
+	if m := regexp.MustCompile(`<li class="seg [^"]*(team-|seg-idle)[^"]*"`).FindString(body); m != "" {
+		t.Errorf("the Inventory colours a slice by its holder: %s", m)
 	}
 	// A user without the admin marker gets no Admin badge.
 	if strings.Contains(body, "pf-m-blue") {
@@ -69,6 +79,63 @@ func TestInventoryPage(t *testing.T) {
 	for _, bad := range []string{"<script", "<style", " style=", " onclick=", "http://", "https://", "javascript:"} {
 		if strings.Contains(noPortalScript(body), bad) {
 			t.Errorf("page contains %q", bad)
+		}
+	}
+}
+
+// TestInventoryPageTiles (decision 34): above the pool cards, four tiles
+// count what the page shows: the fixture's 3 cards in 2 pools, its free
+// 20Gi slices, 80Gi of its 240Gi in use, and its largest free slice.
+func TestInventoryPageTiles(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	body := s.do("GET", "/inventory", "alice").Body.String()
+	wantInOrder(t, "the Inventory page", body,
+		`<dl class="tiles">`,
+		`<div class="tile"><dt>Cards</dt><dd class="tile-figure">3</dd><dd class="tile-note">in 2 pools</dd></div>`,
+		`<div class="tile"><dt>Free slices</dt><dd class="tile-figure">6</dd><dd class="tile-note">20Gi ×6</dd></div>`,
+		`<div class="tile"><dt>Memory in use</dt><dd class="tile-figure">33%</dd><dd class="tile-note">80Gi of 240Gi</dd>`+
+			`<dd class="tile-meter"><progress class="bar" max="100" value="33">33%</progress></dd></div>`,
+		`<div class="tile"><dt>Largest free slice</dt><dd class="tile-figure">20Gi</dd><dd class="tile-note">SIM-A-80GB 80 GB, card #1</dd></div>`,
+		`</dl>`,
+		`<h2>SIM-A-80GB 80 GB</h2>`)
+	if api := s.do("GET", "/api/v1/inventory", "alice").Body.String(); strings.Contains(api, "Free slices") || strings.Contains(api, `"tiles"`) {
+		t.Errorf("the tiles leaked into the API: %s", api)
+	}
+}
+
+// TestInventoryPoolCard (decision 34): a pool card holds two columns, the
+// versions, raw names and slice sizes, then the cards; each card's row and
+// its slice bar share a tbody, classed for an unhealthy card.
+func TestInventoryPoolCard(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	taintDevices(s.invr, driverB, "memoryErrors", "card-0-part-0")
+	body := s.do("GET", "/inventory", "alice").Body.String()
+	wantInOrder(t, "the Inventory page", body,
+		`<h2>SIM-A-80GB 80 GB</h2>`, `<div class="pool-body">`, `<div>`, `<p class="muted">Driver and CUDA versions not published</p>`,
+		`<summary>Raw names</summary>`, `<h3>Slice sizes</h3>`, `</table>`, `</div>`, `<div>`, `<h3>Cards</h3>`,
+		`<tbody class="card-row">`, `<ul class="slicebar"`, `<tbody class="card-row">`,
+		`<h2>&lt;script&gt;alert(1)&lt;/script&gt; 80 GB</h2>`, `<tbody class="card-row card-unhealthy">`, `<li class="seg seg-unhealthy`)
+}
+
+// TestInventoryPageNoPool (decision 34): without a pool the page shows an
+// empty state, its action the help for a user and the Pools page for an
+// administrator, and no tiles.
+func TestInventoryPageNoPool(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	s.srv.inventory.pools = nil
+	for user, action := range map[string]string{
+		"alice": `<a class="btn btn-primary" href="/help">Read the help</a>`,
+		"root":  `<a class="btn btn-primary" href="/admin/pools">Set up pools</a>`,
+	} {
+		body := s.do("GET", "/inventory", user).Body.String()
+		wantInOrder(t, user+"'s Inventory", body,
+			`<section class="pf-v6-c-empty-state">`, `<h2 class="pf-v6-c-empty-state__title-text">No GPU pool yet</h2>`,
+			`<p>An administrator adds the pools; until then there is nothing to reserve.</p>`, action)
+		if strings.Contains(body, `<dl class="tiles">`) || strings.Contains(body, "No pool is configured.") {
+			t.Errorf("%s's Inventory without a pool shows tiles or the old line", user)
 		}
 	}
 }
@@ -117,6 +184,9 @@ func TestCardInMaintenanceOnTheInventoryPages(t *testing.T) {
 	}
 	if body := s.do("GET", "/inventory", "alice").Body.String(); strings.Contains(body, "node-a") {
 		t.Error("the Inventory page names the node")
+	}
+	if body := s.do("GET", "/inventory", "alice").Body.String(); strings.Count(body, `<tbody class="card-row card-maintenance">`) != 1 {
+		t.Error("the card in maintenance has no card-maintenance tbody (decision 34)")
 	}
 	if api := s.do("GET", "/api/v1/inventory", "alice").Body.String(); !strings.Contains(api, `"maintenance":"`+from.Format(time.RFC3339)+`"`) || strings.Contains(api, "node-a") {
 		t.Errorf("the API: %s", api)
@@ -243,7 +313,9 @@ func TestStatic(t *testing.T) {
 		}
 	}
 	css := rec.Body.String()
-	if !strings.Contains(css, "--pf-") || len(strings.Split(css, "\n")) > 400 {
+	// The bound keeps the file hand-written and readable; decision 34's
+	// console (side menu, tiles, empty states, team colours) needs 600.
+	if !strings.Contains(css, "--pf-") || len(strings.Split(css, "\n")) > 600 {
 		t.Error("unexpected stylesheet")
 	}
 	for _, bad := range []string{"http://", "https://", "@import", "url("} {

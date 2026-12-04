@@ -33,6 +33,8 @@ func TestEmptyStateExplainsWhatToDo(t *testing.T) {
 			"A cluster administrator must give the namespace a team (its team label).",
 			`href="/inventory"`,
 			`<a href="/help">How to get GPU access</a>`,
+			`<div class="pf-v6-c-empty-state__icon">`,
+			`<a class="btn btn-primary" href="/inventory">See the inventory</a>`,
 		} {
 			if !strings.Contains(body, want) {
 				t.Errorf("GET %s lacks %q", path, want)
@@ -279,8 +281,8 @@ func TestAdminGuidePage(t *testing.T) {
 	}
 	checkSecurityHeaders(t, rec.Header())
 	body := rec.Body.String()
-	if !strings.Contains(body, `href="/admin/guide" aria-current="page"><span class="pf-v6-c-tabs__item-text">Guide</span>`) {
-		t.Error("Guide is not the current Admin tab")
+	if !strings.Contains(body, `href="/admin/guide" aria-current="page" class="pf-v6-c-nav__link pf-m-current">Guide</a>`) {
+		t.Error("Guide is not the current entry of the Administration menu")
 	}
 	_, card, ok := strings.Cut(body, `<section class="card guide">`)
 	if !ok {
@@ -325,7 +327,7 @@ func TestAdminGuideLinksLand(t *testing.T) {
 	s := newWriteServer(t)
 	guide := s.do(http.MethodGet, routeAdminGuide, "root").Body.String()
 	links := 0
-	for _, tab := range adminTabs {
+	for _, tab := range adminMenu {
 		body := s.do(http.MethodGet, tab.href, "root").Body.String()
 		for _, m := range regexp.MustCompile(`href="/admin/guide#([^"]+)"`).FindAllStringSubmatch(body, -1) {
 			links++

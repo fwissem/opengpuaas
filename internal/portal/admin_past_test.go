@@ -41,7 +41,7 @@ func TestAdminPast(t *testing.T) {
 		t.Errorf("headers %s", got)
 	}
 	containsAll(t, "the page", body, "Showing 4 of 4", "<td>Reclaimed</td>", "<td>5 h</td>", "<td>Released</td>",
-		`<time datetime="2026-01-12T05:00:00Z"`, `<option value="2024-12">`, `<a class="pf-v6-c-tabs__link" href="/admin" aria-current="page">`,
+		`<time datetime="2026-01-12T05:00:00Z"`, `<option value="2024-12">`, `<a href="/admin" aria-current="page" class="pf-v6-c-nav__link pf-m-current">`,
 		"13 months")
 	if got := strings.Join(pastNames(body), ","); got != "res-r1,res-b2,res-a1,res-b1" {
 		t.Errorf("rows %s, want newest end first", got)

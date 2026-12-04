@@ -557,15 +557,16 @@ func migMismatch(o *v1alpha1.GPUPool) string {
 // cardLayouts are the fixed layouts of the cards of pool, in mode: the slice
 // bar of each card (sliceBar, the holder named from the reservations of pool
 // that hold a device) and, on the card its status names, each reservation of
-// the pool whose device is no longer published.
-func cardLayouts(pool string, mode inventory.Mode, cards []CardView, reservations []v1alpha1.GPUReservation) []cardLayout {
+// the pool whose device is no longer published. colours are the page's
+// team colours (teamColoursOf).
+func cardLayouts(pool string, mode inventory.Mode, cards []CardView, reservations []v1alpha1.GPUReservation, colours teamColours) []cardLayout {
 	out := make([]cardLayout, 0, len(cards))
 	for _, c := range cards {
 		if c.card == nil {
 			out = append(out, cardLayout{Number: c.Number})
 			continue
 		}
-		segs := sliceBar(c.card, mode, holderWords(pool, c.Attribute, reservations))
+		segs := sliceBar(c.card, mode, holderWords(pool, c.Attribute, reservations, colours))
 		total := cardTotal(c.card)
 		for i := range reservations {
 			a := &reservations[i]
@@ -574,7 +575,7 @@ func cardLayouts(pool string, mode inventory.Mode, cards []CardView, reservation
 				if a.Spec.Memory != nil {
 					memory = *a.Spec.Memory
 				}
-				segs = append(segs, barSegment{Size: sliceText(a) + ", no longer published", Text: "held by " + a.Namespace + "/" + a.Name,
+				segs = append(segs, barSegment{Size: sliceText(a) + ", no longer published", Text: holderText(a),
 					State: segGone, Units: units(memory, total)})
 			}
 		}
@@ -583,15 +584,15 @@ func cardLayouts(pool string, mode inventory.Mode, cards []CardView, reservation
 	return out
 }
 
-// sliceHolder names the reservation of pool that holds device on the
-// driver's resource pool resourcePool (a node's), on the card whose
-// attribute is card; "" when none can be named. Device names repeat from
-// node to node: a reservation that records its resource pool is named only
-// on that one, and the first such match wins. A reservation that records
-// none is named only when its status names the same card, never on another
-// node's device of the same name.
-func sliceHolder(pool, card, device, resourcePool string, reservations []v1alpha1.GPUReservation) string {
-	legacy := ""
+// sliceHolder is the reservation of pool that holds device on the driver's
+// resource pool resourcePool (a node's), on the card whose attribute is
+// card; nil when none can be named. Device names repeat from node to node:
+// a reservation that records its resource pool is named only on that one,
+// and the first such match wins. A reservation that records none is named
+// only when its status names the same card, never on another node's device
+// of the same name.
+func sliceHolder(pool, card, device, resourcePool string, reservations []v1alpha1.GPUReservation) *v1alpha1.GPUReservation {
+	var legacy *v1alpha1.GPUReservation
 	for i := range reservations {
 		a := &reservations[i]
 		if a.Spec.Pool != pool || !holdsDevice(a) ||
@@ -600,9 +601,9 @@ func sliceHolder(pool, card, device, resourcePool string, reservations []v1alpha
 		}
 		switch {
 		case resourcePool != "" && a.Status.ResourcePool == resourcePool:
-			return a.Namespace + "/" + a.Name
-		case a.Status.ResourcePool == "" && legacy == "" && card != "" && a.Status.Card == card:
-			legacy = a.Namespace + "/" + a.Name
+			return a
+		case a.Status.ResourcePool == "" && legacy == nil && card != "" && a.Status.Card == card:
+			legacy = a
 		}
 	}
 	return legacy
@@ -708,6 +709,7 @@ func serviceText(isDefault bool, level string) string {
 // level select over the configured levels.
 func poolRows(inv *InventoryView, objs []v1alpha1.GPUPool, reservations []v1alpha1.GPUReservation, levels teams.Levels) []poolAdmin {
 	rows := make([]poolAdmin, 0, len(inv.Pools))
+	colours := teamColoursOf(reservations)
 	for _, pv := range inv.Pools {
 		cp, _ := inv.catalog.Pool(pv.Name)
 		row := poolAdmin{
@@ -720,7 +722,7 @@ func poolRows(inv *InventoryView, objs []v1alpha1.GPUPool, reservations []v1alph
 		row.StaticMIG = pv.migMode == inventory.ModeStatic
 		row.FixedLayout = row.StaticMIG || pv.migMode == inventory.ModeNone
 		if row.FixedLayout {
-			row.Layouts = cardLayouts(pv.Name, pv.migMode, pv.Cards, reservations)
+			row.Layouts = cardLayouts(pv.Name, pv.migMode, pv.Cards, reservations, colours)
 		}
 		for i := range reservations {
 			a := &reservations[i]

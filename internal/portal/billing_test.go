@@ -592,11 +592,30 @@ func TestBillingPageChecksBeforeReading(t *testing.T) {
 	if rec := s.do("GET", "/billing?team=team-a", "alice"); rec.Code != http.StatusNotFound {
 		t.Errorf("alice, team-a: %d, want 404 before any read", rec.Code)
 	}
-	if rec := s.do("GET", "/billing", "mallory"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "No team of yours") {
-		t.Errorf("mallory: %d, want the page without a team", rec.Code)
+	if rec := s.do("GET", "/billing", "mallory"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `<h2 class="pf-v6-c-empty-state__title-text">No team of yours</h2>`) ||
+		!strings.Contains(rec.Body.String(), `<a class="btn btn-primary" href="/help">Read how to get GPU access</a>`) {
+		t.Errorf("mallory: %d, want the empty state of the page without a team", rec.Code)
 	}
 	if rec := s.do("GET", "/billing", "alice"); rec.Code != http.StatusServiceUnavailable {
 		t.Errorf("alice, her team, store down: %d, want 503", rec.Code)
+	}
+}
+
+// TestBillingEmptyMonth (decision 34): a month without a line is an empty
+// state titled with the old sentence; a team's report offers to reserve a
+// GPU, the Admin report no action.
+func TestBillingEmptyMonth(t *testing.T) {
+	t.Parallel()
+	s, _ := newBillingServer(t)
+	const title = `<h3 class="pf-v6-c-empty-state__title-text">Nothing was reserved in this month.</h3>`
+	const reserve = `<a class="btn btn-primary" href="/assign">Reserve a GPU</a>`
+	body := s.do("GET", "/billing?month=2025-12", "alice").Body.String()
+	wantInOrder(t, "alice's empty month", body, `<section class="card" id="report">`, title,
+		`<p>Pick another month above, or reserve a GPU.</p>`, reserve, `<section class="card" id="export">`)
+	body = s.do("GET", "/admin/billing?month=2025-12", "root").Body.String()
+	wantInOrder(t, "the Admin report's empty month", body, title, `<p>Pick another month above, or reserve a GPU.</p>`)
+	if strings.Contains(body, reserve) {
+		t.Error("the Admin report's empty month offers to reserve a GPU")
 	}
 }
 
@@ -611,8 +630,8 @@ func TestBillingAdminNeverHasNoTeam(t *testing.T) {
 		t.Errorf("root, an empty month:\n%s", body)
 	}
 	body = s.do("GET", "/admin/billing", "root").Body.String()
-	if !strings.Contains(body, `<a class="pf-v6-c-tabs__link" href="/admin/billing" aria-current="page">`) {
-		t.Error("/admin/billing does not show its Admin tab as current")
+	if !strings.Contains(body, `<a href="/admin/billing" aria-current="page" class="pf-v6-c-nav__link pf-m-current">`) {
+		t.Error("/admin/billing does not show its Administration entry as current")
 	}
 }
 

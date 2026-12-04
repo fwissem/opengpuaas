@@ -255,6 +255,8 @@ type adminAssignmentsPage struct {
 	// administrator's command that gives a namespace its team back; empty
 	// when it cannot be read.
 	TeamLabel string
+	// Tiles are the figures over the table (adminTiles).
+	Tiles []tile
 }
 
 func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
@@ -325,7 +327,15 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 	}
 	page.TeamLabel = keys.Team
 	infos := s.adminNamespaceInfos(ctx, matching, keys, s.levelSettingsOf(params, perr))
-	cat := s.catalog(ctx)
+	// The cached inventory: the pools' names for the rows, the cards for a tile.
+	var cat *pools.Catalog
+	inv, err := s.inventory.View(ctx, false)
+	if err != nil {
+		s.log.Warn("inventory unavailable; pools and devices are shown by their raw names", "error", err)
+		inv = nil
+	} else {
+		cat = inv.catalog
+	}
 	now := s.now()
 	for _, a := range matching {
 		info := infos[a.Namespace]
@@ -364,8 +374,54 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 			data.ApprovalsWaiting++
 		}
 	}
+	page.Tiles = adminTiles(list.Items, data.ApprovalsWaiting, inv)
 	data.AdminA = page
 	s.render(w, r, "admin", data)
+}
+
+// adminTiles are the tiles of the Admin landing page (decision 34): counts
+// over every reservation listed, before the filters, the requests waiting
+// for a decision, and the cards of inv; nil inv (the inventory cannot be
+// read) leaves the Cards tile out rather than show a figure it cannot know.
+func adminTiles(items []v1alpha1.GPUReservation, waiting int, inv *InventoryView) []tile {
+	named := []v1alpha1.GPUReservationPhase{v1alpha1.PhaseReserved, v1alpha1.PhasePending, v1alpha1.PhaseExpired,
+		v1alpha1.PhaseReleasing, v1alpha1.PhaseFailed}
+	phases := map[v1alpha1.GPUReservationPhase]int{}
+	idle, other := 0, 0
+	for i := range items {
+		a := &items[i]
+		if !slices.Contains(named, a.Status.Phase) {
+			other++ // not reconciled yet, or a phase this page does not name
+		}
+		phases[a.Status.Phase]++
+		// Idle means a running reservation: not one in its expiry grace,
+		// being released, or deleted.
+		if a.Status.Phase == v1alpha1.PhaseReserved && a.DeletionTimestamp == nil &&
+			meta.IsStatusConditionTrue(a.Status.Conditions, v1alpha1.ConditionIdle) {
+			idle++
+		}
+	}
+	var counts []string
+	for _, ph := range named {
+		if n := phases[ph]; n > 0 {
+			counts = append(counts, strconv.Itoa(n)+" "+strings.ToLower(string(ph)))
+		}
+	}
+	if other > 0 {
+		counts = append(counts, strconv.Itoa(other)+" other")
+	}
+	if len(counts) == 0 {
+		counts = []string{"none yet"}
+	}
+	tiles := []tile{
+		{Label: "Reservations", Figure: strconv.Itoa(len(items)), Note: strings.Join(counts, ", ")},
+		{Label: "Waiting for approval", Figure: strconv.Itoa(waiting), Note: "Lifetime requests; see Approvals"},
+		{Label: "Idle", Figure: strconv.Itoa(idle), Note: "reserved, no GPU activity"},
+	}
+	if inv != nil {
+		tiles = append(tiles, cardsTile(inv))
+	}
+	return tiles
 }
 
 // adminNamespaceInfo is what the table needs of an assignment's namespace.
