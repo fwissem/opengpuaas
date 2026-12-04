@@ -89,7 +89,7 @@ func (r *GPUReservationReconciler) poolNotOpen(ga *v1alpha1.GPUReservation, a po
 		case v1alpha1.UsageAccessBelowLevel:
 			reason = v1alpha1.ReasonBelowLevel
 		}
-		r.count(func() { countRejection(reason) })
+		r.count(func() { countRejection(ga.Spec.Pool, reason) })
 	}
 	r.setPending(ga, v1alpha1.ReasonPoolNotOpen, msg)
 }
@@ -114,7 +114,7 @@ func (r *GPUReservationReconciler) namespaceResourceQuota(ga *v1alpha1.GPUReserv
 		ga.Namespace, apiMsg)
 	if reservedReason(ga) != v1alpha1.ReasonNamespaceResourceQuota {
 		r.recorder.Event(ga, corev1.EventTypeWarning, v1alpha1.ReasonNamespaceResourceQuota, msg)
-		r.count(func() { countRejection(v1alpha1.ReasonNamespaceResourceQuota) })
+		r.count(func() { countRejection(ga.Spec.Pool, v1alpha1.ReasonNamespaceResourceQuota) })
 	}
 	r.setPending(ga, v1alpha1.ReasonNamespaceResourceQuota, msg)
 }

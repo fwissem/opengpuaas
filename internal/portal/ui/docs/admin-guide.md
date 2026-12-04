@@ -109,6 +109,15 @@ This guide is for the administrators of OpenGPUaaS: the people who decide who ge
 3. Press **Export CSV** or **Export JSON** for every billable interval of the month, for a billing system. A month still running shows "As of" and its figures grow; a closed month no longer changes.
 4. Hours without a price weight are shown as unpriced, never as zero: set a price weight on the **Pools** tab so that later hours are priced.
 
+### Demand figures
+
+They answer "do we need more cards, and in which pool".
+
+1. Open the Admin view, tab **Pools**. Each pool's card has a line **Demand, last 24 h**: the requests refused, by reason (for example `OverQuota`, `PoolNotOpen`); the requests waiting for a free device now; the most devices held at one time; how long the pool had no free device of any size it offers. Devices of every size count one each, and "full" means no size at all is free: requests for a large size can wait while small slices are free, which the waiting count shows.
+2. Read them together. A pool often full with requests waiting needs more cards or shorter reservations. Many `OverQuota` refusals with free devices mean the team quotas are too low, not the cards too few. `PoolNotOpen`, `NoLevel` and `BelowLevel` are access questions.
+3. For longer periods and alerts use the metrics (see [Metrics](#metrics)): `opengpuaas_requests_rejected_by_pool_total`, `opengpuaas_requests_waited_total`, `opengpuaas_requests_waiting`, `opengpuaas_pool_devices_in_use_peak` (windows 1h, 24h, 7d), `opengpuaas_pool_full_seconds_total` and the waiting time `opengpuaas_time_to_reserved_seconds`. For example, the hours pool A was full over the last day: `increase(opengpuaas_pool_full_seconds_total{pool="A"}[1d]) / 3600`.
+4. The controller keeps these figures in memory: after a restart or a change of leader they start again from nothing (the Pools line and the peaks and full time; the counters restart at zero, which Prometheus handles). For the first day after that, the line reads **Demand, since** and the time they start. The page follows a change of the requests or the devices within about a minute (at most one refresh a minute); the time full is counted in whole minutes, up to the controller's last look at the pool, which comes with every change of the pool and at least every 10 minutes, so on a pool that stays full it grows in steps of up to 10 minutes.
+
 ### Read the trail
 
 1. Open the Admin view, tab **Teams**, and choose a team. Its **Trail** card lists the administrators' changes to its settings: when, who and what.
@@ -271,7 +280,12 @@ The controller serves `/metrics` over HTTPS on `--metrics-bind-address` (`:8443`
 | `opengpuaas_waiting_list_oldest_seconds` | Age of the first reservation of each waiting list, per pool and size; alert on it to see a list that does not move. |
 | `opengpuaas_expiry_pods_stopped_total` | Pods stopped because they still used the claim of a reservation past its deletion date. |
 | `opengpuaas_expiry_assignments_deleted_total` | Reservations deleted at their deletion date. |
-| `opengpuaas_time_to_reserved_seconds` | Time from a reservation's creation to `Reserved`. |
+| `opengpuaas_time_to_reserved_seconds` | Time from a reservation's creation to `Reserved`, per pool: the waiting time. |
+| `opengpuaas_requests_rejected_by_pool_total` | Requests refused or held back for another reason than capacity, by pool and reason. |
+| `opengpuaas_requests_waited_total` | Requests that started to wait for capacity (`NoCapacity`), per pool. |
+| `opengpuaas_requests_waiting` | Requests waiting for capacity now (`NoCapacity` or `Queued`), per pool. |
+| `opengpuaas_pool_devices_in_use_peak` | The most devices held at one time, per pool, over the window `1h`, `24h` or `7d`. |
+| `opengpuaas_pool_full_seconds_total` | Seconds a pool had no free device of any size it offers. |
 | `opengpuaas_billing_reserved_gb_hours` | Billed GB-hours of the month; the other billing metrics give card-hours, cost units and the state of the billing store. |
 
 The gauges are computed when `/metrics` is read, from the controller's cache, so they cannot drift, and they name no user or reservation. The platform Prometheus stores the metric's `namespace` label as `exported_namespace`: for example `sum by (exported_namespace) (opengpuaas_assignments_expiring) > 0` lists the namespaces to remind. These series are served by the leading replica only.

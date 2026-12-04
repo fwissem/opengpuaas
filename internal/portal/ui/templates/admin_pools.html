@@ -46,6 +46,7 @@
   {{if .MIGMismatch}}<div class="alert alert-danger" role="status">{{.MIGMismatch}}</div>{{end}}
   {{range .Gone}}<div class="alert alert-warning" role="status">Reservation <code>{{.Holder}}</code>: {{.Message}}</div>
   {{end}}
+  <p id="demand-{{.Name}}"><strong>Demand, {{with .DemandSince}}since {{localTime .}}{{else}}last 24 h{{end}}:</strong> {{.Demand}} <a href="/admin/guide#demand-figures">How this works</a></p>
   {{if .Problem}}<div class="alert alert-danger" role="status">{{.Problem}}</div>{{else}}
   <table class="table table-compact">
     <thead><tr><th scope="col">Card</th><th scope="col">Memory in use</th><th scope="col" class="num">Devices busy</th><th scope="col">Notes</th></tr></thead>

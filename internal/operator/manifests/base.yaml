@@ -392,6 +392,70 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              demand:
+                description: |-
+                  Demand are the pool's demand figures over the last 24 hours, for
+                  capacity planning, refreshed at most once a minute.
+                properties:
+                  fullSeconds24h:
+                    description: |-
+                      FullSeconds24h is how long, in seconds, the pool had no free device of
+                      any size it offers in the last 24 hours, in whole minutes, up to the
+                      controller's last look at the pool.
+                    format: int64
+                    minimum: 0
+                    type: integer
+                  peakInUse24h:
+                    description: |-
+                      PeakInUse24h is the most devices of the pool held by reservations at
+                      one time in the last 24 hours.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  refused24h:
+                    description: |-
+                      Refused24h are the requests of the pool refused or held back in the
+                      last 24 hours for another reason than capacity, by reason of their
+                      Reserved condition, counted by the hour. Only reasons with a count.
+                    items:
+                      description: DemandReasonCount is a number of requests refused
+                        for one reason.
+                      properties:
+                        count:
+                          format: int32
+                          minimum: 0
+                          type: integer
+                        reason:
+                          maxLength: 64
+                          type: string
+                      required:
+                      - count
+                      - reason
+                      type: object
+                    maxItems: 32
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - reason
+                    x-kubernetes-list-type: map
+                  since:
+                    description: |-
+                      Since is when the controller started keeping the figures; until a day
+                      after it they cover less than 24 hours.
+                    format: date-time
+                    type: string
+                  waiting:
+                    description: |-
+                      Waiting is the number of the pool's requests waiting for capacity now
+                      (Reserved False with NoCapacity or Queued).
+                    format: int32
+                    minimum: 0
+                    type: integer
+                required:
+                - fullSeconds24h
+                - peakInUse24h
+                - since
+                - waiting
+                type: object
               migMode:
                 description: |-
                   MIGMode is how the pool's driver publishes capacity, detected from all
