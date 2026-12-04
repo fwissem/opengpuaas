@@ -33,6 +33,9 @@ type pageData struct {
 	// CacheSeconds is the longest age of the inventory shown.
 	CacheSeconds int
 	Inv          *InventoryView
+	// InvTiles are the Inventory page's tiles (inventoryTiles), on the page
+	// data so that the API's InventoryView stays as it is.
+	InvTiles []tile
 	// CSRF is the token the page's forms send back.
 	CSRF string
 	// CSRFField is the name of the form field that carries CSRF.
@@ -41,8 +44,9 @@ type pageData struct {
 	Assign    *assignPage
 	Message   *messagePage
 	Confirm   *confirmPage
-	// AdminSection is the Admin view's section shown (adminnav); the
-	// Admin* fields are the data of its pages.
+	// AdminSection is the Admin view's section shown, the current entry of
+	// the side menu's Administration group; the Admin* fields are the data
+	// of its pages.
 	AdminSection string
 	AdminA       *adminAssignmentsPage
 	AdminF       *adminFragmentationPage
@@ -76,7 +80,41 @@ type pageData struct {
 }
 
 // pageFuncs are the functions the page templates call.
-var pageFuncs = template.FuncMap{"localTime": localTime, "withLocalTimes": withLocalTimes}
+var pageFuncs = template.FuncMap{"localTime": localTime, "withLocalTimes": withLocalTimes, "emptyState": newEmptyState}
+
+// tile is one tile of the base layout's "tiles" partial (decision 34): its
+// label, its figure, one line under it and, for a share, a meter of Percent.
+type tile struct {
+	Label, Figure, Note string
+	Meter               bool
+	Percent             int
+}
+
+// emptyState is the data of the base layout's "emptystate" partial: the
+// title at heading level Heading (2 on its own, 3 or 4 inside a card), one
+// sentence, and one action when Href is set.
+type emptyState struct {
+	Heading      int
+	Title, Body  string
+	Href, Action string
+}
+
+// newEmptyState is the "emptyState" template function:
+// emptyState heading title body [href action].
+func newEmptyState(heading int, title, body string, action ...string) (emptyState, error) {
+	e := emptyState{Heading: heading, Title: title, Body: body}
+	if heading < 2 || heading > 4 {
+		return e, fmt.Errorf("emptyState: heading level %d, want 2, 3 or 4", heading)
+	}
+	switch len(action) {
+	case 0:
+	case 2:
+		e.Href, e.Action = action[0], action[1]
+	default:
+		return e, fmt.Errorf("emptyState: an action is a link and its words, got %q", action)
+	}
+	return e, nil
+}
 
 // localTime is t as a <time> in UTC, which portal.js localTimes() writes in
 // the reader's zone; without script the UTC text stays (decision 33). The
@@ -222,7 +260,14 @@ func (s *Server) handleInventoryPage(w http.ResponseWriter, r *http.Request) {
 		// Treated as not an administrator.
 		s.log.Warn("admin check failed", "user", id.User, "error", err)
 	}
-	s.render(w, r, "inventory", pageData{User: id.User, Admin: admin, Active: "inventory", CacheSeconds: int(InventoryCacheTTL.Seconds()), Inv: v})
+	s.render(w, r, "inventory", pageData{
+		User:         id.User,
+		Admin:        admin,
+		Active:       "inventory",
+		CacheSeconds: int(InventoryCacheTTL.Seconds()),
+		Inv:          v,
+		InvTiles:     inventoryTiles(v),
+	})
 }
 
 func (s *Server) handleInventoryAPI(w http.ResponseWriter, r *http.Request) {

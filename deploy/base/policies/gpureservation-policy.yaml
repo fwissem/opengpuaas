@@ -15,8 +15,10 @@
 # concerned). An UPDATE that touches only metadata, such as the controller
 # adding or removing its finalizer, is not re-validated against them: an
 # assignment admitted before its namespace lost its team label, or before the
-# maximum was lowered, can still be released. The one metadata rule is the
-# release finalizer, which only the controller may remove (rule e).
+# maximum was lowered, can still be released. The metadata rules are the
+# release finalizer, which only the controller may remove (rule e) or add
+# (rule e2), and the Reclaim-now annotation, which only an administrator sets
+# (rule g).
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -165,6 +167,16 @@ spec:
         (has(object.spec.approval) && object.spec.approval != oldObject.spec.approval)
     - name: isClusterAdmin
       expression: authorizer.group("rbac.authorization.k8s.io").resource("clusterroles").check("escalate").allowed()
+    # The Reclaim-now annotation added or changed (rule g); a removal is not.
+    # Annotations may be absent on either side.
+    - name: reclaimKey
+      expression: '"opengpuaas.io/reclaim"'
+    - name: reclaimSet
+      expression: >-
+        has(object.metadata.annotations) && variables.reclaimKey in object.metadata.annotations &&
+        (variables.isCreate || !has(oldObject.metadata.annotations) ||
+        !(variables.reclaimKey in oldObject.metadata.annotations) ||
+        oldObject.metadata.annotations[variables.reclaimKey] != object.metadata.annotations[variables.reclaimKey])
   validations:
     # (a) Only namespaces with a team: the team label set, not empty.
     - expression: "!variables.specChanged || variables.team != \"\""
@@ -272,6 +284,18 @@ spec:
           .namespace(request.namespace).name(request.name).check("update").allowed()
       message: "the finalizer opengpuaas.io/release is managed by the GPU portal controller and cannot be removed"
       reason: Forbidden
+    # (e2) Only the controller adds its release finalizer, on CREATE or
+    # UPDATE: the controller reads it as the record that it admitted the
+    # reservation, so a user who preset it, or patched it onto a refused
+    # reservation, would skip that admission (the churn limit). The
+    # controller judges the status too (step 8f); this is the second line.
+    # Break-glass as in (e).
+    - expression: >-
+        variables.hadReleaseFinalizer || !variables.keepsReleaseFinalizer || variables.isController ||
+        authorizer.group("opengpuaas.io").resource("gpureservations").subresource("finalizers")
+          .namespace(request.namespace).name(request.name).check("update").allowed()
+      message: "the finalizer opengpuaas.io/release is added by the GPU portal controller only"
+      reason: Forbidden
     # (f) Only an administrator decides a Lifetime request: the portal's
     # ServiceAccount (acting for a holder of the administrator marker, on an
     # UPDATE only: the portal never creates a decided reservation) and cluster
@@ -290,6 +314,17 @@ spec:
       message: "spec.approval.by must be your own user name"
       messageExpression: >-
         "spec.approval.by must be your own user name (" + request.userInfo.username + ")"
+      reason: Forbidden
+    # (g) Only an administrator asks for Reclaim now: the portal's
+    # ServiceAccount (acting for a holder of the administrator marker, on an
+    # UPDATE only: the portal never creates a marked reservation) and cluster
+    # administrators (on CREATE and UPDATE) add or change the annotation
+    # opengpuaas.io/reclaim, which the controller honours on deletion by
+    # stopping the pods at once and recording "Reclaimed". Removing it, which
+    # withdraws the reclaim (the portal does after a failed delete), stays
+    # open to any writer. The controller never writes it and is not exempt.
+    - expression: "!variables.reclaimSet || (!variables.isCreate && variables.isPortal) || variables.isClusterAdmin"
+      message: "the annotation opengpuaas.io/reclaim is set by an administrator through the portal"
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1

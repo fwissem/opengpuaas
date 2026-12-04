@@ -1,6 +1,7 @@
 {{define "title"}}{{.Confirm.Verb}} {{.Confirm.Name}} - OpenGPUaaS{{end}}
 {{define "content"}}
 {{with .Confirm}}
+<div class="narrow">
 <div class="page-header">
   <h1>{{.Verb}} {{.Namespace}}/{{.Name}}?</h1>
 </div>
@@ -18,5 +19,6 @@
     <a href="{{.Back}}">Keep it</a>
   </form>
 </section>
+</div>
 {{end}}
 {{end}}

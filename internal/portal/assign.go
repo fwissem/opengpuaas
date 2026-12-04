@@ -881,8 +881,12 @@ func (s *Server) renderAssignForm(w http.ResponseWriter, r *http.Request, id aut
 		s.refuseInternal(w, r)
 		return
 	}
-	// No cached admin check from a write handler: the marker is left out.
-	data := pageData{User: id.User, Active: "assign", CSRF: tok, Assign: page}
+	// The same shell as the GET page: an administrator keeps the Admin label
+	// and the Administration group. The cached admin check is enough on this
+	// write path: it draws navigation only, and every Admin route checks
+	// afresh; a withdrawn role shows the group until the cache expires.
+	data := s.basePage(r, id, "assign")
+	data.CSRF, data.Assign = tok, page
 	s.renderStatus(w, r, code, "assign", data)
 }
 

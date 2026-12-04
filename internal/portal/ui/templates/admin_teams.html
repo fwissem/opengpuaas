@@ -1,16 +1,16 @@
 {{define "title"}}Admin: teams - OpenGPUaaS{{end}}
 {{define "content"}}
 <div class="page-header">
-  <h1>Admin view</h1>
+  <h1>Teams</h1>
   <p class="muted">Which teams may use which GPU pools, and how much of each. A team is every namespace with the same value of the team label; labels are set by cluster administrators, never by this product. A namespace without a team label has no GPU access.</p>
 </div>
-{{template "adminnav" .}}
 {{with .AdminT}}
 {{range .Alerts}}<div class="alert alert-warning" role="status">{{.}}</div>
 {{end}}
 <section class="card">
-  <div class="card-title"><h2>Teams</h2><span class="muted">{{.Rows.Total}} · quota figures as of {{withLocalTimes .AsOf}}; the controller decides, this page can trail it by a moment</span></div>
+  <div class="card-title"><h2>Teams</h2><span class="muted">{{.Rows.Total}}; quota figures as of {{withLocalTimes .AsOf}}; the controller decides, this page can trail it by a moment</span></div>
   {{if .Rows.Capped}}<p class="muted">Showing the first {{.Rows.Cap}} of {{.Rows.Total}}.</p>{{end}}
+  {{if .Rows.Rows}}
   <table class="table" id="teams">
     <thead><tr><th scope="col">Team</th>{{if .OrgOn}}<th scope="col">Organisation</th>{{end}}<th scope="col">Namespaces</th><th scope="col">Pools for the team</th><th scope="col">Quota used of limit</th><th scope="col">Status</th></tr></thead>
     <tbody>
@@ -28,11 +28,12 @@
           {{if and (not .Off) (not .Over) (not .NoObject)}}<span class="muted">Within quota</span>{{end}}
         </td>
       </tr>
-    {{else}}
-      <tr><td colspan="6" class="muted">No team: no namespace carries the team label, and no GPUTeam exists.</td></tr>
     {{end}}
     </tbody>
   </table>
+  {{else}}
+  {{template "emptystate" (emptyState 3 "No team yet" "No team: no namespace carries the team label, and no GPUTeam exists." "/admin/guide" "Open the guide")}}
+  {{end}}
 </section>
 {{end}}
 {{end}}

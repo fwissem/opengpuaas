@@ -1,10 +1,9 @@
 {{define "title"}}Admin: fragmentation - OpenGPUaaS{{end}}
 {{define "content"}}
 <div class="page-header">
-  <h1>Admin view</h1>
+  <h1>Fragmentation</h1>
   <p class="muted">Per pool and card: the devices in use, the shapes left, and the reservations that keep a partly used card from being whole. Inventory built {{template "localtime" .AdminF.GeneratedAt}}, at most {{.CacheSeconds}} seconds old; reservations read now.</p>
 </div>
-{{template "adminnav" .}}
 {{range .AdminF.Pools}}
 <section class="card">
   <div class="card-title">
@@ -21,7 +20,7 @@
   <table class="table table-compact">
     <thead><tr><th scope="col">Card</th><th scope="col" class="num">Devices in use</th><th scope="col">Memory in use</th><th scope="col">Shapes left (free devices)</th><th scope="col">Held by</th></tr></thead>
     {{range .Cards}}
-    <tbody>
+    <tbody class="card-row{{if .Card.Health}} card-unhealthy{{else if .Card.Maintenance}} card-maintenance{{end}}">
       <tr>
         <th scope="row">Card #{{.Card.Number}}
           <details><summary>Identity</summary><code>{{with .Card}}{{if .Attribute}}{{.Attribute}}{{else}}{{.ID}}{{end}}{{end}}</code></details>
@@ -45,6 +44,6 @@
   {{end}}
 </section>
 {{else}}
-<p class="muted">No pool is configured.</p>
+{{template "emptystate" (emptyState 2 "No GPU pool yet" "A cluster administrator adds the pools with their DeviceClasses; each shows here with its cards." "/admin/guide" "Open the guide")}}
 {{end}}
 {{end}}

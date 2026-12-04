@@ -1,0 +1,115 @@
+package portal
+
+import (
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/portal/ui"
+)
+
+// TestRenderPagesToDir writes the pages the unit tests render, a normal
+// user's and an administrator's, as complete HTML files into the folder
+// RENDER_DIR names, with the static files beside them, so that a browser can
+// open them from the disk and screenshots show the look. Without RENDER_DIR
+// it is skipped:
+//
+//	RENDER_DIR=/tmp/pages go test -run TestRenderPagesToDir ./internal/portal/
+func TestRenderPagesToDir(t *testing.T) {
+	t.Parallel()
+	dir := os.Getenv("RENDER_DIR")
+	if dir == "" {
+		t.Skip("RENDER_DIR is not set")
+	}
+	s := newWriteServer(t)
+	setLifetimeLimit(s, "40Gi")
+	waitingLifetimeRequest(s, "team-b", "wanted")
+
+	pages := renderedPages(t, s)
+	for _, p := range []struct{ name, path, user string }{
+		{"root /admin/guide", "/admin/guide", "root"},
+		{"mallory /namespaces", "/namespaces", "mallory"},
+		{"mallory /billing", "/billing", "mallory"},
+	} {
+		pages[p.name] = s.do(http.MethodGet, p.path, p.user).Body.String()
+	}
+	// The Admin pages with rows (decision 34): reservations of three teams,
+	// one idle, on the Reservations and Fragmentation pages; a pool in
+	// Static MIG whose fixed layouts name the holders on Pools; and the
+	// pages with nothing to show.
+	rich := newWriteServer(t)
+	waitingLifetimeRequest(rich, "team-b", "wanted")
+	richNow := rich.clk.Now()
+	idle := metav1.Condition{Type: v1alpha1.ConditionIdle, Status: metav1.ConditionTrue, Reason: "NoActivity"}
+	teamOf := map[string]string{"one": "team-a", "two": "team-b", "three": "team-c", "other-pool": "team-b"}
+	for _, a := range rich.invr.assignments {
+		a.Status.Team = teamOf[a.Name]
+		if a.Name == "two" {
+			a.Status.Conditions = append(a.Status.Conditions, idle)
+		}
+		a.Spec.Requester = "alice"
+		rich.kube.put(&a)
+	}
+	active := reservedAssignment("team-b", "active", richNow.Add(-time.Hour), richNow.Add(70*time.Hour))
+	active.Status.Team = "team-b"
+	rich.kube.put(active)
+	pages["root admin rows"] = rich.do(http.MethodGet, "/admin", "root").Body.String()
+	pages["root admin fragmentation teams"] = rich.do(http.MethodGet, "/admin/fragmentation", "root").Body.String()
+	static := newWriteServer(t)
+	static.invr.slices = append(staticSlices(false), partitionedCards(driverB, "node-b", modelB, 1)...)
+	static.invr.assignments = nil
+	for _, h := range []struct{ name, device, team string }{{"one", "s-0-0", "team-a"}, {"two", "s-0-1", "team-b"}, {"three", "s-1-0", "team-c"}} {
+		a := assignment(h.name, "pool-a", "node-a", h.device, v1alpha1.PhaseReserved)
+		a.Status.Team = h.team
+		if h.name == "two" {
+			a.Status.Conditions = []metav1.Condition{idle}
+		}
+		static.invr.assignments = append(static.invr.assignments, a)
+		static.kube.put(&a)
+	}
+	pages["root admin pools static"] = static.do(http.MethodGet, "/admin/pools", "root").Body.String()
+	empty := newAdminServer(t)
+	for _, p := range []string{"/admin", "/admin/approvals", "/admin/past"} {
+		pages["root empty "+p] = empty.do(http.MethodGet, p, "root").Body.String()
+	}
+	// The empty states: no pool, no reservation, a month without a line; and
+	// a month with lines.
+	e := newAdminServer(t)
+	e.srv.inventory.pools = nil
+	pages["alice no pool /inventory"] = e.do(http.MethodGet, "/inventory", "alice").Body.String()
+	pages["root no pool /inventory"] = e.do(http.MethodGet, "/inventory", "root").Body.String()
+	b, _ := newBillingServer(t)
+	pages["alice lines /billing"] = b.do(http.MethodGet, "/billing?month=2026-01&group=namespace", "alice").Body.String()
+	pages["alice empty /billing"] = b.do(http.MethodGet, "/billing?month=2025-12", "alice").Body.String()
+	// The release confirmation, as TestConfirmPageLook asks for it.
+	c := newTestServer(t)
+	pages["alice empty /namespaces"] = c.do(http.MethodGet, "/namespaces", "alice").Body.String()
+	pages["alice steps /assign"] = c.do(http.MethodGet, "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
+	now := c.clk.Now()
+	c.kube.put(reservedAssignment("team-b", "busy", now.Add(-time.Hour), now.Add(5*time.Hour)))
+	pages["confirm"] = c.do(http.MethodGet, "/namespaces/team-b/assignments/busy/release?uid="+string(c.kube.get("team-b", "busy").UID), "alice").Body.String()
+
+	if err := os.RemoveAll(filepath.Join(dir, "static")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.CopyFS(filepath.Join(dir, "static"), ui.Static()); err != nil {
+		t.Fatal(err)
+	}
+	file := strings.NewReplacer(" /", "-", " ", "-", "/", "-", "?", "-", "=", "-", "&", "-")
+	// The static files from beside the page; the Signed out page stays (its
+	// refresh would leave for the login proxy, which a file does not have).
+	local := strings.NewReplacer(`"/static/`, `"static/`, `<meta http-equiv="refresh"`, `<meta name="refresh-off"`)
+	for name, body := range pages {
+		path := filepath.Join(dir, file.Replace(name)+".html")
+		if err := os.WriteFile(path, []byte(local.Replace(body)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Logf("%d pages written to %s", len(pages), dir)
+}

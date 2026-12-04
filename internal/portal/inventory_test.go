@@ -559,3 +559,93 @@ func TestQuotaHeldByFlagsActiveLifetime(t *testing.T) {
 		t.Errorf("holdings %+v, want only the active Lifetime flagged", got)
 	}
 }
+
+// TestInventoryTiles: the Inventory's four tiles are counts over the view
+// (decision 34): cards, free slices by published size, the share of memory
+// in use, the largest free slice. A pool with a problem counts nowhere; the
+// memory tile is left out when no card has a memory figure.
+func TestInventoryTiles(t *testing.T) {
+	t.Parallel()
+	pools := func(memory bool) []PoolView {
+		mem := func(used string) (string, string) {
+			if !memory {
+				return "", ""
+			}
+			return used, "80Gi"
+		}
+		a1Used, a1Total := mem("60Gi")
+		a2Used, a2Total := mem("0")
+		b1Used, b1Total := mem("0")
+		return []PoolView{
+			{ReadableName: "SIM-A 80 GB", CardCount: 2,
+				Sizes: []SizeView{{Memory: "20Gi", Total: 8, Free: 1}, {Memory: "40Gi", Total: 4}},
+				Cards: []CardView{
+					{Number: 1, UsedMemory: a1Used, TotalMemory: a1Total, LargestFree: "20Gi"},
+					{Number: 2, Health: "XID error", UsedMemory: a2Used, TotalMemory: a2Total},
+				}},
+			{ReadableName: "SIM-B 80 GB", CardCount: 1,
+				Sizes: []SizeView{{Memory: "80Gi", Total: 1, Free: 1}, {Memory: "20Gi", Total: 4, Free: 2}},
+				Cards: []CardView{{Number: 1, Maintenance: "2026-12-05T10:00:00Z", UsedMemory: b1Used, TotalMemory: b1Total, LargestFree: "80Gi"}}},
+			{ReadableName: "gone", Problem: "The device class does not exist."},
+		}
+	}
+	cards := tile{Label: "Cards", Figure: "3", Note: "in 2 pools; 1 unhealthy, 1 in maintenance"}
+	free := tile{Label: "Free slices", Figure: "4", Note: "20Gi ×3, 80Gi ×1"}
+	largest := tile{Label: "Largest free slice", Figure: "80Gi", Note: "SIM-B 80 GB, card #1"}
+	tests := []struct {
+		name  string
+		pools []PoolView
+		want  []tile
+	}{
+		{name: "no pool", pools: []PoolView{}, want: nil},
+		{name: "every figure", pools: pools(true), want: []tile{
+			cards, free,
+			{Label: "Memory in use", Figure: "25%", Note: "60Gi of 240Gi", Meter: true, Percent: 25},
+			largest,
+		}},
+		{name: "no memory figure", pools: pools(false), want: []tile{cards, free, largest}},
+		{name: "nothing free", pools: []PoolView{{ReadableName: "SIM-A 80 GB", CardCount: 1,
+			Sizes: []SizeView{{Memory: "20Gi", Total: 4}}, Cards: []CardView{{Number: 1}}}}, want: []tile{
+			{Label: "Cards", Figure: "1", Note: "in 1 pool"},
+			{Label: "Free slices", Figure: "0"},
+			{Label: "Largest free slice", Figure: "none"},
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := inventoryTiles(&InventoryView{Pools: tt.pools}); !slices.Equal(got, tt.want) {
+				t.Errorf("tiles\n got %+v\nwant %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestCardsTile: the Cards tile of the Inventory and the Admin Reservations
+// page, one rule for both: a pool with a problem counts nowhere, not its
+// cards nor their states.
+func TestCardsTile(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		pools []PoolView
+		want  tile
+	}{
+		{name: "one pool", pools: []PoolView{{CardCount: 1, Cards: []CardView{{}}}},
+			want: tile{Label: "Cards", Figure: "1", Note: "in 1 pool"}},
+		{name: "unhealthy and maintenance; a pool with a problem is skipped whole", pools: []PoolView{
+			{CardCount: 3, Cards: []CardView{{Health: "memory errors"}, {Maintenance: "2026-12-05T10:43:00Z"}, {}}},
+			{CardCount: 2, Cards: []CardView{{}, {Health: "off the bus"}}},
+			{Problem: "the DeviceClass is missing", CardCount: 4, Cards: []CardView{{Health: "off the bus"}, {Maintenance: "2026-12-05T10:43:00Z"}}},
+		}, want: tile{Label: "Cards", Figure: "5", Note: "in 2 pools; 2 unhealthy, 1 in maintenance"}},
+		{name: "maintenance only", pools: []PoolView{{CardCount: 1, Cards: []CardView{{Maintenance: "2026-12-05T10:43:00Z"}}}},
+			want: tile{Label: "Cards", Figure: "1", Note: "in 1 pool; 1 in maintenance"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := cardsTile(&InventoryView{Pools: tc.pools}); got != tc.want {
+				t.Errorf("cardsTile = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}

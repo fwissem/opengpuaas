@@ -1,10 +1,9 @@
 {{define "title"}}Admin: pools - OpenGPUaaS{{end}}
 {{define "content"}}
 <div class="page-header">
-  <h1>Admin view</h1>
+  <h1>Pools</h1>
   <p class="muted">The GPU pools of the cluster: who may use them, and how much. A pool is a DeviceClass that selects one product name; its sizes always come from the driver. The controller creates a pool's object, the portal changes its settings and never creates or deletes one.</p>
 </div>
-{{template "adminnav" .}}
 {{with .AdminP}}
 {{$csrf := $.CSRF}}{{$field := $.CSRFField}}
 <div class="alert alert-info" role="status">{{if .NewPoolsKnown}}New pools are {{if .NewPoolsDefault}}default{{else}}not default{{end}}. {{if .NewPoolsDefault}}A pool the controller detects on the cluster starts open to every team.{{else}}A pool the controller detects on the cluster starts closed: no team can use it until it is granted on the Teams page.{{end}}{{else}}Whether new pools are default cannot be read now.{{end}} This is a setting of the installation: see the <a href="/admin/settings">Settings</a> page.</div>
@@ -15,6 +14,7 @@
 {{end}}{{end}}
 <section class="card" id="pools">
   <div class="card-title"><h2>Pools</h2></div>
+  {{if .Rows}}
   <table class="table" id="pool-list">
     <thead><tr><th scope="col">Pool</th><th scope="col">Service level</th><th scope="col">Enabled</th><th scope="col">Quota per team</th><th scope="col">Sizes</th><th scope="col">Cards</th></tr></thead>
     <tbody>
@@ -28,11 +28,12 @@
         <td>{{range $i, $s := .Sizes}}{{if $i}}, {{end}}<span class="nowrap">{{$s.Memory}}</span>{{else}}<span class="muted">none published</span>{{end}} <span class="muted">from the driver</span></td>
         <td class="num">{{len .Cards}}</td>
       </tr>
-    {{else}}
-      <tr><td colspan="6" class="muted">No pool is configured.</td></tr>
     {{end}}
     </tbody>
   </table>
+  {{else}}
+  {{template "emptystate" (emptyState 3 "No GPU pool yet" "A cluster administrator adds the pools with their DeviceClasses; each shows here with its cards." "/admin/guide" "Open the guide")}}
+  {{end}}
 </section>
 {{range .Rows}}
 <section class="card" id="pool-{{.Name}}">
