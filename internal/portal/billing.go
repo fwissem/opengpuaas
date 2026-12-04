@@ -44,22 +44,84 @@ const (
 	// runs its own access check.
 	billingCacheCurrent = time.Minute
 	billingCachePast    = 10 * time.Minute
+	// BillingReadRateLimit is how many billing requests (pages and files)
+	// one identity may send in a minute (F11): each one asks the API server
+	// afresh whether the caller is an administrator.
+	BillingReadRateLimit = 60
 )
 
 // billingCache holds each month's records, read in pages from the API
-// server (never an informer).
+// server (never an informer), and what is computed from them.
 type billingCache struct {
 	mu     sync.Mutex
 	months map[billing.Month]cachedRecords
-	// flight merges the concurrent reads of one month.
+	// flight merges the concurrent reads of one month, and the concurrent
+	// computations of one derived value.
 	flight singleflight.Group
 }
 
 // cachedRecords are a month's records, read at at and reused until expires,
-// set when they are stored: the TTL of the month as it was then.
+// set when they are stored: the TTL of the month as it was then. derived
+// holds the figures and rows computed from them (derived), dropped with
+// them.
 type cachedRecords struct {
 	records     []billing.Record
 	at, expires time.Time
+	derived     map[string]any
+}
+
+// derived returns compute(), computed once for the records rs of m while
+// they are the ones cached: the figures of a month are the same for every
+// caller until its records are read again (F11), so a request no longer
+// recomputes every team's. Concurrent misses share one computation. The
+// result is shared: callers only read it.
+func (c *billingCache) derived(m billing.Month, rs []billing.Record, key string, compute func() any) any {
+	// cached tells whether rs are the records cached for m (the same slice).
+	// The caller holds c.mu.
+	cached := func() (cachedRecords, bool) {
+		cur, ok := c.months[m]
+		return cur, ok && len(rs) > 0 && len(cur.records) == len(rs) && &cur.records[0] == &rs[0]
+	}
+	c.mu.Lock()
+	cur, ok := cached()
+	v, hit := cur.derived[key]
+	c.mu.Unlock()
+	switch {
+	case !ok:
+		return compute() // not the cached records: nothing to share
+	case hit:
+		return v
+	}
+	v, _, _ = c.flight.Do(fmt.Sprintf("derived\x00%s\x00%s\x00%p", m, key, &rs[0]), func() (any, error) {
+		v := compute()
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if cur, ok := cached(); ok {
+			if cur.derived == nil {
+				cur.derived = map[string]any{}
+				c.months[m] = cur
+			}
+			cur.derived[key] = v
+		}
+		return v, nil
+	})
+	return v
+}
+
+// billingFigures is billing.Figures(rs, m, now, group), computed once per
+// key, which names the grouping, while rs are the month's cached records.
+// Open intervals run to the time of that computation, at most the records'
+// own TTL ago.
+func (s *Server) billingFigures(m billing.Month, rs []billing.Record, now time.Time, key string, group func(billing.Key) billing.Key) []billing.Line {
+	lines, _ := s.billingRecords.derived(m, rs, "figures\x00"+key, func() any { return billing.Figures(rs, m, now, group) }).([]billing.Line)
+	return lines
+}
+
+// billingRows is billing.Rows(rs, m, now), computed once while rs are the
+// month's cached records.
+func (s *Server) billingRows(m billing.Month, rs []billing.Record, now time.Time) []billing.Row {
+	rows, _ := s.billingRecords.derived(m, rs, "rows", func() any { return billing.Rows(rs, m, now) }).([]billing.Row)
+	return rows
 }
 
 // fresh returns the stored records of m while they have not expired at now.
@@ -147,6 +209,13 @@ func (c billingCaller) sees(team string) bool { return c.admin || slices.Contain
 // billingCaller resolves the caller, or writes the error response.
 func (s *Server) billingCaller(w http.ResponseWriter, r *http.Request) (billingCaller, bool) {
 	id, _ := auth.FromContext(r.Context())
+	if !s.billingLimiter.allow(id.Key()) {
+		s.log.Info("billing rate limit exceeded", "path", r.URL.Path, "user", id.User)
+		w.Header().Set("Retry-After", "1")
+		s.refuse(w, r, refusal{code: http.StatusTooManyRequests, plain: "too many requests", title: "Too many requests",
+			text: "Too many billing reports in a short time. Wait a minute and try again."})
+		return billingCaller{}, false
+	}
 	if s.billing == nil {
 		s.log.Error("billing report asked for, but the portal has no application namespace to read the records from")
 		s.refuseUnavailable(w, r)
@@ -348,7 +417,7 @@ func (s *Server) handleBillingTeam(f billingFile) http.HandlerFunc {
 				}
 			}
 			var rows []billing.Row
-			for _, row := range billing.Rows(rs, m, now) {
+			for _, row := range s.billingRows(m, rs, now) {
 				if row.Team == team && (c.admin || allowed[row.Namespace]) {
 					rows = append(rows, row)
 				}
@@ -363,7 +432,7 @@ func (s *Server) handleBillingTeam(f billingFile) http.HandlerFunc {
 			return
 		}
 		var lines []billing.Line
-		for _, l := range billing.Figures(rs, m, now, keepOrganisation(e.WithOrganisation)) {
+		for _, l := range s.billingFigures(m, rs, now, "all\x00"+strconv.FormatBool(e.WithOrganisation), keepOrganisation(e.WithOrganisation)) {
 			if l.Team == team {
 				lines = append(lines, l)
 			}
@@ -380,6 +449,9 @@ func (s *Server) handleBillingTeam(f billingFile) http.HandlerFunc {
 		})
 	}
 }
+
+// teamOnly groups by team.
+func teamOnly(k billing.Key) billing.Key { return billing.Key{Team: k.Team} }
 
 // keepOrganisation is the grouping of the report lines: every key, the
 // organisation only when shown.
@@ -404,7 +476,7 @@ func (s *Server) handleBillingOrganisations(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	now := s.now()
-	lines := billing.Figures(rs, m, now, func(k billing.Key) billing.Key { return billing.Key{Organisation: k.Organisation} })
+	lines := s.billingFigures(m, rs, now, groupOrganisation, func(k billing.Key) billing.Key { return billing.Key{Organisation: k.Organisation} })
 	e := billing.Export{Month: m, GeneratedAt: now, WithOrganisation: true}
 	s.sendBilling(w, r, len(lines), "", func(out io.Writer) error { return e.WriteLinesJSON(out, lines) })
 }
@@ -418,7 +490,7 @@ func (s *Server) handleBillingIntervals(ext string) http.HandlerFunc {
 			return
 		}
 		now := s.now()
-		rows := billing.Rows(rs, m, now)
+		rows := s.billingRows(m, rs, now)
 		e := billing.Export{Month: m, GeneratedAt: now, WithOrganisation: c.org}
 		s.sendBilling(w, r, len(rows), "opengpuaas-billing-"+m.String()+"-intervals."+ext, func(out io.Writer) error {
 			if ext == "csv" {
@@ -543,7 +615,7 @@ func (s *Server) billingPage(w http.ResponseWriter, r *http.Request, adminView b
 		page.Teams = c.teams
 		if c.admin {
 			page.Teams = nil
-			for _, l := range billing.Figures(rs, m, now, func(k billing.Key) billing.Key { return billing.Key{Team: k.Team} }) {
+			for _, l := range s.billingFigures(m, rs, now, groupTeam, teamOnly) {
 				page.Teams = append(page.Teams, l.Team)
 			}
 		}
@@ -585,7 +657,8 @@ func (s *Server) billingPage(w http.ResponseWriter, r *http.Request, adminView b
 			return
 		}
 	}
-	for _, l := range billing.Figures(rs, m, now, groupKey(page.Group, !adminView, page.OrgColumn)) {
+	key := fmt.Sprint(page.Group, "\x00", !adminView, "\x00", page.OrgColumn)
+	for _, l := range s.billingFigures(m, rs, now, key, groupKey(page.Group, !adminView, page.OrgColumn)) {
 		if !adminView && l.Team != team {
 			continue
 		}
@@ -598,12 +671,10 @@ func (s *Server) billingPage(w http.ResponseWriter, r *http.Request, adminView b
 		page.Lines = append(page.Lines, v)
 	}
 	page.More = page.Count - len(page.Lines)
-	total := billing.Figures(rs, m, now, func(k billing.Key) billing.Key {
-		if adminView {
-			return billing.Key{}
-		}
-		return billing.Key{Team: k.Team}
-	})
+	total := s.billingFigures(m, rs, now, groupTeam, teamOnly)
+	if adminView {
+		total = s.billingFigures(m, rs, now, "", func(billing.Key) billing.Key { return billing.Key{} })
+	}
 	if i := slices.IndexFunc(total, func(l billing.Line) bool { return l.Team == team }); i >= 0 {
 		v := lineView(total[i], "")
 		page.Total = &v
