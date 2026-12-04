@@ -1468,8 +1468,7 @@ func unknownSizeMessage(pool *inventory.Pool, size resource.Quantity) string {
 // publish recovers it.
 func (r *GPUReservationReconciler) unknownSize(ga *v1alpha1.GPUReservation, pool *inventory.Pool) {
 	r.reject(ga, v1alpha1.ReasonUnknownSize, unknownSizeMessage(pool, ga.Spec.SliceSize()))
-	ga.Status.Device, ga.Status.ResourcePool, ga.Status.Model, ga.Status.Card, ga.Status.ReadableDevice = "", "", "", "", ""
-	ga.Status.Consumers = nil
+	clearDevice(&ga.Status)
 }
 
 // noCapacityMessage says that no device of the size is free in the pool,
@@ -1629,15 +1628,13 @@ func (r *GPUReservationReconciler) conflict(ga *v1alpha1.GPUReservation, msg str
 		r.recorder.Event(ga, corev1.EventTypeWarning, eventNameConflict, msg)
 	}
 	ga.Status.Phase = v1alpha1.PhaseFailed
-	ga.Status.Device, ga.Status.ResourcePool, ga.Status.Model, ga.Status.Card, ga.Status.ReadableDevice = "", "", "", "", ""
-	ga.Status.Consumers = nil
+	clearDevice(&ga.Status)
 	setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonNameConflict, msg)
 }
 
 func (r *GPUReservationReconciler) setPending(ga *v1alpha1.GPUReservation, reason, msg string) {
 	ga.Status.Phase = v1alpha1.PhasePending
-	ga.Status.Device, ga.Status.ResourcePool, ga.Status.Model, ga.Status.Card, ga.Status.ReadableDevice = "", "", "", "", ""
-	ga.Status.Consumers = nil
+	clearDevice(&ga.Status)
 	setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionFalse, reason, msg)
 }
 
@@ -1767,6 +1764,9 @@ func (r *GPUReservationReconciler) reserve(ctx context.Context, ga *v1alpha1.GPU
 		if found || st.Device != prevDevice {
 			st.Model, st.Card = info.model, info.card
 		}
+		if node := nodeOf(sliceList.Items, results[0], claim.Status.Allocation); node != "" || st.Device != prevDevice {
+			st.Node = node
+		}
 		prevName := st.ReadableDevice
 		if otherDevice {
 			prevName = "" // the name of another device
@@ -1775,7 +1775,7 @@ func (r *GPUReservationReconciler) reserve(ctx context.Context, ga *v1alpha1.GPU
 		r.applyDevicePublished(ga, claim, sliceList.Items)
 		r.applyCardHealth(ga, claim, sliceList.Items)
 	} else {
-		st.Model, st.Card, st.ReadableDevice = "", "", ""
+		st.Model, st.Card, st.ReadableDevice, st.Node = "", "", "", ""
 	}
 	st.Consumers = Consumers(claim.Status.ReservedFor, allocUID)
 	st.Phase = v1alpha1.PhaseReserved

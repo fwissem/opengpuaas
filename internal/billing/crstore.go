@@ -222,7 +222,7 @@ func (s *CRStore) toObject(r Record) *v1alpha1.GPUUsageRecord {
 		ObjectMeta: metav1.ObjectMeta{Namespace: s.Namespace, Name: string(r.UID), ResourceVersion: r.Version},
 		Spec: v1alpha1.GPUUsageRecordSpec{
 			Reservation: v1alpha1.UsageReservationRef{Namespace: r.Namespace, Name: r.Name, UID: r.UID},
-			Pool:        r.Pool, Model: r.Model, Cards: r.Cards, QuotaTeam: r.QuotaTeam, EndReason: r.EndReason,
+			Pool:        r.Pool, Model: r.Model, Node: r.Node, Cards: r.Cards, QuotaTeam: r.QuotaTeam, EndReason: r.EndReason,
 			Memory:    *resource.NewQuantity(r.Memory, resource.BinarySI),
 			Intervals: make([]v1alpha1.UsageInterval, 0, len(r.Intervals)),
 		},
@@ -268,7 +268,7 @@ func toRecord(obj *v1alpha1.GPUUsageRecord) (Record, error) {
 	sp := obj.Spec
 	r := Record{
 		UID: sp.Reservation.UID, Namespace: sp.Reservation.Namespace, Name: sp.Reservation.Name,
-		Pool: sp.Pool, Model: sp.Model, Memory: sp.Memory.Value(), Cards: sp.Cards, QuotaTeam: sp.QuotaTeam,
+		Pool: sp.Pool, Model: sp.Model, Node: sp.Node, Memory: sp.Memory.Value(), Cards: sp.Cards, QuotaTeam: sp.QuotaTeam,
 		EndReason: sp.EndReason, Version: obj.ResourceVersion,
 	}
 	for _, in := range sp.Intervals {

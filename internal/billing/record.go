@@ -63,7 +63,8 @@ type Record struct {
 	UID             types.UID
 	Namespace, Name string
 	Pool, Model     string
-	Memory          int64 // bytes held
+	Node            string // the device's node at the first interval; "": not known
+	Memory          int64  // bytes held
 	Cards           int32 // 0: sliced
 	QuotaTeam       string
 	Intervals       []Interval

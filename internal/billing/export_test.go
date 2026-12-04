@@ -43,7 +43,8 @@ func exportRows(t *testing.T) []Row {
 	priced.Weights = Weights{PerGBHour: weight(t, "0.5"), From: t0.Add(-time.Hour)}
 	closed := closedRecord("uid-1", "ns-a", 20*gi, 0, priced, t0, t0.Add(time.Hour))
 	closed.EndReason = v1alpha1.UsageEndDeleted
-	odd := Attrs{Team: "+team", Organisation: "@org", Level: "-1", Kind: v1alpha1.KindLifetime}
+	closed.Node = "worker-gpu-1"
+	odd :=Attrs{Team: "+team", Organisation: "@org", Level: "-1", Kind: v1alpha1.KindLifetime}
 	open := closedRecord("uid-2", "ns-b", gi, 0, odd, t0, time.Time{})
 	open.Model = "=HYPERLINK(\"x\")"
 	open.Intervals[0].CloseReason = ""
@@ -53,7 +54,7 @@ func exportRows(t *testing.T) []Row {
 
 const intervalsHeader = "month,namespace,reservation,reservation_uid,pool,model,kind,level,team,organisation,start,end,hours," +
 	"memory_bytes,cards,gb_hours,card_hours,cost_per_gb_hour,cost_per_card_hour,price_from,cost_units,used_gpu_hours," +
-	"close_reason,end_reason,estimated"
+	"close_reason,end_reason,estimated,node"
 
 func TestWriteCSV(t *testing.T) {
 	var buf bytes.Buffer
@@ -77,7 +78,7 @@ func TestWriteCSV(t *testing.T) {
 	}
 	want := []string{"2026-12", "ns-a", "r-uid-1", "uid-1", "gpu-a", "SIM-A", "Timed", "default", "red", "north",
 		"2026-12-03T10:00:00Z", "2026-12-03T11:00:00Z", "1.000000", "21474836480", "0", "20.000000", "0.000000",
-		"0.500000", "", "2026-12-03T09:00:00Z", "10.000000", "", "Released", "Deleted", "false"}
+		"0.500000", "", "2026-12-03T09:00:00Z", "10.000000", "", "Released", "Deleted", "false", "worker-gpu-1"}
 	if got := strings.Join(recs[1], "|"); got != strings.Join(want, "|") {
 		t.Errorf("closed row\n%s\nwant\n%s", got, strings.Join(want, "|"))
 	}
