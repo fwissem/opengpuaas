@@ -11,6 +11,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/inventory"
+	"github.com/fwissem/opengpuaas/internal/pools"
 )
 
 // barSegment is one segment of a card's slice bar (decision 9, design
@@ -29,6 +30,8 @@ const (
 	segFree = "free"
 	segHeld = "held"
 	segGone = "gone"
+	// segUnhealthy: every segment of a card the driver reports unhealthy.
+	segUnhealthy = "unhealthy"
 )
 
 // cardBar is a card's slice bar as the slicebar partial draws it.
@@ -63,6 +66,9 @@ func sliceBar(c *inventory.Card, mode inventory.Mode, held func(pool, device str
 		held = func(string, string) string { return "" }
 	}
 	total := cardTotal(c)
+	if c.Health != inventory.HealthOK {
+		return unhealthyBar(c, mode, held, total)
+	}
 	switch mode {
 	case inventory.ModeStatic, inventory.ModeNone:
 		segs := make([]barSegment, 0, len(c.Members))
@@ -97,6 +103,40 @@ func sliceBar(c *inventory.Card, mode inventory.Mode, held func(pool, device str
 		return segs
 	}
 	return nil
+}
+
+// unhealthyBar is sliceBar for a card the driver reports unhealthy: every
+// segment is unhealthy, with the reason in its words; a device a reservation
+// holds says so first. Static MIG and whole GPUs: one segment per device.
+// Dynamic MIG: the held devices and one segment of what remains of the card.
+func unhealthyBar(c *inventory.Card, mode inventory.Mode, held func(pool, device string) string, total resource.Quantity) []barSegment {
+	why := pools.HealthText(c.Health)
+	seg := func(size resource.Quantity, words string) barSegment {
+		text := "unhealthy: " + why
+		if words != "" {
+			text = words + "; card unhealthy: " + why
+		}
+		return barSegment{Size: size.String(), Text: text, State: segUnhealthy, Units: units(size, total)}
+	}
+	segs := []barSegment{}
+	switch mode {
+	case inventory.ModeStatic, inventory.ModeNone:
+		for _, d := range c.Members {
+			segs = append(segs, seg(d.Memory, held(d.Pool, d.Name)))
+		}
+	case inventory.ModeDynamic:
+		for _, d := range c.Members {
+			if words := held(d.Pool, d.Name); words != "" {
+				segs = append(segs, seg(d.Memory, words))
+			}
+		}
+		if m, ok := c.Memory(); ok && m.Free.Sign() > 0 {
+			segs = append(segs, seg(m.Free, ""))
+		}
+	default:
+		return nil
+	}
+	return segs
 }
 
 // newCardBar is the bar of card number n made of segs (sliceBar's, plus any

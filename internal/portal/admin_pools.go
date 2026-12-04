@@ -615,6 +615,17 @@ func deviceGoneText(a *v1alpha1.GPUReservation) string {
 	return strings.TrimSuffix(cmp.Or(c.Message, "its slice is no longer published by the driver"), ".") + "."
 }
 
+// cardUnhealthyText is the condition's words when the driver reports the
+// reservation's card unhealthy (CardHealthy False), ending with a period;
+// empty otherwise, and for Gone, which deviceGoneText says already.
+func cardUnhealthyText(a *v1alpha1.GPUReservation) string {
+	c := meta.FindStatusCondition(a.Status.Conditions, v1alpha1.ConditionCardHealthy)
+	if c == nil || c.Status != metav1.ConditionFalse || (c.Reason == v1alpha1.ReasonCardGone && deviceGoneText(a) != "") {
+		return ""
+	}
+	return strings.TrimSuffix(cmp.Or(c.Message, "the driver reports its card unhealthy"), ".") + "."
+}
+
 // sharingAlert is the text of the alert of a pool whose SharingSafe is False.
 func sharingAlert(o *v1alpha1.GPUPool) string {
 	if c := meta.FindStatusCondition(o.Status.Conditions, v1alpha1.PoolConditionSharingSafe); c != nil && c.Status == metav1.ConditionFalse {
