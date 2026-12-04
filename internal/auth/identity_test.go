@@ -321,7 +321,9 @@ func TestLateWaiterHonoursRefusalAndRevocation(t *testing.T) {
 	b.beforeFlight = func() {
 		onceB.Do(func() {
 			b.cache.Set(TokenKey(aliceToken), Identity{User: "alice"})
-			b.revoked.add(TokenKey(aliceToken), "alice", time.Now().Add(time.Hour))
+			if err := b.revoked.add(TokenKey(aliceToken), "alice", time.Now().Add(time.Hour)); err != nil {
+				t.Error(err)
+			}
 		})
 	}
 	if _, err := b.Authenticate(tokenRequest(DefaultTokenHeader, aliceToken)); !errors.Is(err, ErrUnauthenticated) {
