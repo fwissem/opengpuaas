@@ -488,6 +488,9 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 		// renewableByTeam hides Renew; say why.
 		v.Notice = "The team access cannot be checked now; renewal held"
 	}
+	if notice := reclaimedNotice(a); notice != "" {
+		v.Notice = notice
+	}
 	v.Holds = renewalHolds(a, v.ExpiresText)
 	v.CardUnhealthy = meta.IsStatusConditionFalse(a.Status.Conditions, v1alpha1.ConditionCardHealthy)
 	var current time.Duration

@@ -281,6 +281,7 @@ var flashTexts = map[string]string{
 	"extended":        "Reservation extended.",
 	"lifetime":        "Lifetime requested: an administrator decides.",
 	"released":        "Reservation released.",
+	"reclaimed":       "Reservation reclaimed: its pods are being stopped.",
 	"namespace-saved": "Namespace updated.",
 	"pool-saved":      "Pool saved.",
 	"price-added":     "Price entry added.",

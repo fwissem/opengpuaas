@@ -181,6 +181,7 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		// The Admin view: route checks IsAdminFresh first (404 otherwise).
 		routeAdmin:                s.handleAdminPage,
 		routeAdminDelete:          s.handleAdminDeleteConfirm,
+		routeAdminReclaim:         s.handleAdminReclaimConfirm,
 		routeAdminFragmentation:   s.handleAdminFragmentationPage,
 		routeAdminPools:           s.handleAdminPoolsPage,
 		routeAdminTeams:           s.handleAdminTeamsPage,
@@ -220,6 +221,8 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		http.MethodPost + " " + routeSignOut:     s.mutating(s.handleSignOut),
 		http.MethodPost + " " + routeAdminRenew:  s.mutatingAdmin(s.handleAdminRenew),
 		http.MethodPost + " " + routeAdminDelete: s.mutatingAdmin(s.handleAdminDelete),
+		// Reclaim now: the annotation, then the delete.
+		http.MethodPost + " " + routeAdminReclaim: s.mutatingAdmin(s.handleAdminReclaim),
 		// The Pools and Teams pages: the spec of a GPUPool or a GPUTeam.
 		http.MethodPost + " " + routeAdminPool:          s.mutatingAdmin(s.handleAdminPoolSave),
 		http.MethodPost + " " + routeAdminTeamEnabled:   s.mutatingAdmin(s.handleAdminTeamEnabled),
