@@ -24,7 +24,9 @@ func TestSliceBarStylesheet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, sel := range []string{".slicebar", ".seg", ".seg-" + segUsed, ".seg-" + segFree, ".seg-" + segHeld, ".seg-" + segGone, ".seg-" + segUnhealthy} {
+	// The tbody classes of the Inventory (decision 34) draw a tray round the bar.
+	for _, sel := range []string{".slicebar", ".seg", ".seg-" + segUsed, ".seg-" + segFree, ".seg-" + segHeld, ".seg-" + segGone, ".seg-" + segUnhealthy,
+		".card-maintenance .slicebar", ".card-unhealthy .slicebar"} {
 		if !regexp.MustCompile(regexp.QuoteMeta(sel) + `[ ,{]`).Match(css) {
 			t.Errorf("portal.css does not style %s", sel)
 		}

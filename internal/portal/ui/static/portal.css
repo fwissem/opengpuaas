@@ -310,7 +310,8 @@ code, .snippet { font-family: var(--pf-t--global--font--family--mono); font-size
    written inside. in use: solid brand blue; a team's block (admin pages,
    team-1 to team-8): the team's colour; idle: amber; free: dashed outline;
    held for whole card: grey hatch; no longer published: red dashed; card
-   unhealthy: red hatch; a card in maintenance: an amber tray round the bar. */
+   unhealthy: red hatch and a red tray round the bar; a card in maintenance:
+   an amber tray round the bar. */
 .slicebar { display: flex; flex-wrap: wrap; gap: var(--pf-t--global--spacer--xs); width: 100%; margin: 0; padding: 0; list-style: none; }
 .seg {
   display: flex; flex-direction: column; justify-content: center;
@@ -360,6 +361,12 @@ code, .snippet { font-family: var(--pf-t--global--font--family--mono); font-size
   padding: var(--pf-t--global--spacer--xs);
   background: var(--pf-t--color--yellow--10);
   border: 1px solid var(--pf-t--color--yellow--60);
+  border-radius: calc(var(--gp-radius) + 4px);
+}
+.card-unhealthy .slicebar {
+  padding: var(--pf-t--global--spacer--xs);
+  background: var(--pf-t--color--red--05);
+  border: 1px solid var(--pf-t--color--red--60);   /* 8.0:1 on the white card */
   border-radius: calc(var(--gp-radius) + 4px);
 }
 .bar-note { margin: var(--pf-t--global--spacer--xs) 0 0; }
@@ -569,3 +576,18 @@ input[type="number"] { width: 6em; }
   .table { display: block; overflow-x: auto; }
   .kebab-menu { position: static; min-width: 0; box-shadow: none; }
 }
+
+/* 17. Admin pages: a filter's label stays with its field when the toolbar
+   wraps; a row's form (Namespaces, Change) is one line of fields, no frame. */
+.filters .filter { display: inline-flex; align-items: center; gap: var(--pf-t--global--spacer--sm); }
+.inline-form fieldset { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--pf-t--global--spacer--sm); min-width: 0; margin: 0; padding: 0; border: 0; }
+/* A note over a table or the filters, a sub-title in a card: a step apart. */
+.card > p + :is(.table, .filters), .card > .table + h4 { margin-block-start: var(--pf-t--global--spacer--md); }
+
+/* 18. User pages (decision 34, pull request b). Reserve a GPU before a pool
+   is chosen: step 1 alone takes the whole row, never half of it. */
+.steps-row > :only-child { grid-column: 1 / -1; }
+/* My namespaces: "Past reservations" stands clear of the block above it. */
+:is(.assignment, .pf-v6-c-empty-state) + details { margin-block-start: var(--pf-t--global--spacer--md); }
+/* Billing: the export's running text stops at the reading width. */
+#export > p { max-width: var(--gp-measure); }
