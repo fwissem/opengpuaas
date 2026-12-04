@@ -1,0 +1,630 @@
+package controller
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"math"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	resourcev1 "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/history"
+	"github.com/fwissem/opengpuaas/internal/inventory"
+	"github.com/fwissem/opengpuaas/internal/quota"
+	"github.com/fwissem/opengpuaas/internal/usage"
+)
+
+// The usage histories of decision 38 (docs/architecture.md, section 5,
+// "Usage history store"): the poller and the sizes publisher fold what they
+// already read into in-memory slots (internal/history), and one leader-only
+// writer stores the closed slots, at most one write per object per slot,
+// none when nothing changed. Histories are read by name with the API reader
+// and never cached (ClientOptions, F3, F8).
+
+// The values of the kind label of the history metrics.
+const (
+	historyReservation = "reservation"
+	historyCard        = "card"
+	historyPool        = "pool"
+)
+
+// The values of the result label of opengpuaas_usage_history_writes_total.
+const (
+	historyWritten  = "written"
+	historySkipped  = "skipped"
+	historyConflict = "conflict"
+	historyFailed   = "failed"
+	historyDropped  = "dropped"
+	historyCapped   = "capped"
+)
+
+const (
+	// historyWake is how long after a slot's end the writer wakes: the
+	// polls of the slot's last minute are in by then.
+	historyWake = 30 * time.Second
+	// historyWriteTimeout bounds the reads and writes of one history.
+	historyWriteTimeout = 10 * time.Second
+	// cardHistoryAbsence is how long a card may be absent from the slices
+	// before its history is deleted.
+	cardHistoryAbsence = 24 * time.Hour
+	// maxCardHistories bounds the cards the writer keeps a history of.
+	maxCardHistories = 512
+	// poolHistorySlots is the pool history's step in fine steps: an hour
+	// at the default step.
+	poolHistorySlots = 12
+	// LabelPoolHash selects the card histories of one pool: a hash, as a
+	// pool name may be longer than a label value.
+	LabelPoolHash = "opengpuaas.io/pool-hash"
+)
+
+// historyDays are the pools' refusals and waits by day, counted by the
+// reconciler and added to the pool histories by the writer. Building the
+// reconciler starts them empty for its pools.
+var historyDays atomic.Pointer[history.Days]
+
+func init() {
+	historyDays.Store(history.NewDays(nil, nil))
+}
+
+// reservationKey is a reservation's history: its object and what the object
+// must say.
+type reservationKey struct {
+	Namespace, Name, Pool string
+	UID                   types.UID
+}
+
+// cardKey is a card's history.
+type cardKey struct {
+	Name, Pool, ID, Node string
+}
+
+// cardRef is a card as the sizes publisher last saw it, with one of its
+// devices to find its monitoring UUID.
+type cardRef struct {
+	driver, resourcePool, device string
+	state                        int32
+}
+
+// historyWriter is the one writer of the usage histories.
+type historyWriter struct {
+	client       client.Client // writes, and reads of the cached GPUPools
+	reader       client.Reader // uncached reads of the histories
+	appNamespace string        // the cards' histories; "": none
+	pools        []string
+	step         time.Duration
+	now          func() time.Time
+
+	reservations *history.Accumulator[reservationKey]
+	cards        *history.Accumulator[cardKey]
+	poolSamples  *history.PoolSampler
+
+	// mu guards what follows; it is never held across I/O.
+	mu sync.Mutex
+	// known are the cards of the last publish; seen when each card was last
+	// published (at most maxCardHistories).
+	known map[cardKey]cardRef
+	seen  map[cardKey]time.Time
+	// live are the reservations measured at the last poll; sizes the size of
+	// each history as this leader last wrote it, by kind.
+	live         map[reservationKey]bool
+	sizes        map[string]map[any]int
+	cappedLogged bool
+}
+
+func newHistoryWriter(c client.Client, reader client.Reader, cfg Config) *historyWriter {
+	return &historyWriter{
+		client: c, reader: reader, appNamespace: cfg.PolicyParams.Namespace, pools: cfg.Pools, step: cfg.HistoryStep, now: time.Now,
+		reservations: history.NewAccumulator[reservationKey](cfg.HistoryStep, MaxActivityInterval),
+		cards:        history.NewAccumulator[cardKey](cfg.HistoryStep, MaxActivityInterval),
+		poolSamples:  history.NewPoolSampler(poolHistorySlots * cfg.HistoryStep),
+		known:        map[cardKey]cardRef{}, seen: map[cardKey]time.Time{}, live: map[reservationKey]bool{},
+		sizes: map[string]map[any]int{historyReservation: {}, historyCard: {}, historyPool: {}},
+	}
+}
+
+// NeedLeaderElection: the leader alone writes, as it alone polls.
+func (w *historyWriter) NeedLeaderElection() bool { return true }
+
+// Start wakes historyWake after each slot's end and writes the closed slots
+// until the next slot's end. A new leader starts from the stored objects:
+// nothing is kept between processes.
+func (w *historyWriter) Start(ctx context.Context) error {
+	for _, k := range []string{historyReservation, historyCard, historyPool} {
+		historyBytes.WithLabelValues(k).Set(0)
+	}
+	for {
+		next := w.now().Truncate(w.step).Add(w.step).Add(historyWake)
+		t := time.NewTimer(time.Until(next))
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return nil
+		case <-t.C:
+		}
+		w.flush(ctx, next.Add(w.step-historyWake))
+	}
+}
+
+// flush writes every closed slot, one history at a time, until deadline;
+// what is left waits for the next wake (under the pending bound).
+func (w *historyWriter) flush(ctx context.Context, deadline time.Time) {
+	now := w.now()
+	w.count(historyReservation, historyDropped, w.reservations.Close(now, nil))
+	w.count(historyCard, historyDropped, w.cards.Close(now, nil))
+	w.poolSamples.Close(now)
+	w.forgetAbsentCards(ctx, now)
+	failed := 0
+	late := func() bool { return w.now().After(deadline) || ctx.Err() != nil }
+
+	for k, pts := range w.reservations.Take() {
+		if late() {
+			w.count(historyReservation, historyDropped, w.reservations.Requeue(k, pts))
+			continue
+		}
+		if !w.writeReservation(ctx, k, pts) {
+			failed++
+		}
+	}
+	for k, pts := range w.cards.Take() {
+		if late() {
+			w.count(historyCard, historyDropped, w.cards.Requeue(k, pts))
+			continue
+		}
+		if !w.writeCard(ctx, k, pts) {
+			failed++
+		}
+	}
+	hours := w.poolSamples.Take()
+	days := historyDays.Load()
+	for _, pool := range w.pools {
+		pts, deltas := hours[pool], days.Take(pool)
+		if len(pts) == 0 && len(deltas) == 0 {
+			continue
+		}
+		if late() || !w.writePool(ctx, pool, pts, deltas) {
+			w.poolSamples.Requeue(pool, pts)
+			days.Requeue(pool, deltas)
+			if !late() {
+				failed++
+			}
+		}
+	}
+	w.publishSizes()
+	if failed > 0 {
+		logf.FromContext(ctx).Info("some usage histories could not be written; their slots are retried at the next wake",
+			"failed", failed, "metric", metricUsageHistoryWrites)
+	}
+}
+
+func (w *historyWriter) count(kind, result string, n int) {
+	if n > 0 {
+		historyWrites.WithLabelValues(kind, result).Add(float64(n))
+	}
+}
+
+// record counts a write's result and keeps the size written.
+func (w *historyWriter) record(kind string, key any, result string, size int) {
+	historyWrites.WithLabelValues(kind, result).Inc()
+	if result == historyWritten {
+		w.mu.Lock()
+		w.sizes[kind][key] = size
+		w.mu.Unlock()
+	}
+}
+
+// publishSizes sets the bytes gauge, forgetting the reservations no longer
+// measured.
+func (w *historyWriter) publishSizes() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for k := range w.sizes[historyReservation] {
+		if rk, ok := k.(reservationKey); ok && !w.live[rk] {
+			delete(w.sizes[historyReservation], k)
+		}
+	}
+	for kind, sizes := range w.sizes {
+		total := 0
+		for _, n := range sizes {
+			total += n
+		}
+		historyBytes.WithLabelValues(kind).Set(float64(total))
+	}
+}
+
+// writeReservation stores the slots of a reservation's history. It reports
+// false on a failure, after giving the slots back.
+func (w *historyWriter) writeReservation(ctx context.Context, k reservationKey, pts []history.Closed) bool {
+	ctx, cancel := context.WithTimeout(ctx, historyWriteTimeout)
+	defer cancel()
+	result, size, err := storeHistory(ctx, w, client.ObjectKey{Namespace: k.Namespace, Name: k.Name},
+		func(h *v1alpha1.GPUUsageHistory) bool {
+			return h.Spec.Reservation != nil && h.Spec.Reservation.UID == k.UID && h.Spec.Pool == k.Pool
+		},
+		func(h *v1alpha1.GPUUsageHistory) {
+			h.Namespace, h.Name = k.Namespace, k.Name
+			h.Labels = map[string]string{LabelPartOf: PartOfValue}
+			h.OwnerReferences = []metav1.OwnerReference{{APIVersion: v1alpha1.GroupVersion.String(), Kind: "GPUReservation",
+				Name: k.Name, UID: k.UID, Controller: ptr.To(true)}}
+			h.Spec = v1alpha1.GPUUsageHistorySpec{Reservation: &v1alpha1.HistoryReservationRef{Name: k.Name, UID: k.UID}, Pool: k.Pool}
+		},
+		func(h *v1alpha1.GPUUsageHistory) bool { return w.put(&h.Spec, pts) })
+	return w.done(ctx, historyReservation, k, result, size, err, func() int { return w.reservations.Requeue(k, pts) })
+}
+
+// writeCard stores the slots of a card's history, in the application
+// namespace.
+func (w *historyWriter) writeCard(ctx context.Context, k cardKey, pts []history.Closed) bool {
+	ctx, cancel := context.WithTimeout(ctx, historyWriteTimeout)
+	defer cancel()
+	result, size, err := storeHistory(ctx, w, client.ObjectKey{Namespace: w.appNamespace, Name: k.Name},
+		func(h *v1alpha1.GPUUsageHistory) bool {
+			return h.Spec.Card != nil && h.Spec.Card.ID == k.ID && h.Spec.Card.Node == k.Node && h.Spec.Pool == k.Pool
+		},
+		func(h *v1alpha1.GPUUsageHistory) {
+			h.Namespace, h.Name = w.appNamespace, k.Name
+			h.Labels = map[string]string{LabelPartOf: PartOfValue, LabelPoolHash: shortHash(k.Pool)}
+			h.Spec = v1alpha1.GPUUsageHistorySpec{Card: &v1alpha1.HistoryCardRef{ID: k.ID, Node: k.Node}, Pool: k.Pool}
+		},
+		func(h *v1alpha1.GPUUsageHistory) bool { return w.put(&h.Spec, pts) })
+	return w.done(ctx, historyCard, k, result, size, err, func() int { return w.cards.Requeue(k, pts) })
+}
+
+func (w *historyWriter) put(spec *v1alpha1.GPUUsageHistorySpec, pts []history.Closed) bool {
+	changed := false
+	for _, p := range pts {
+		changed = history.Put(spec, w.step, p.Slot, p.Point) || changed
+	}
+	return changed
+}
+
+// writePool stores a pool's hours and days in its GPUPoolHistory, owned by
+// the pool's GPUPool. The caller gives everything back on false.
+func (w *historyWriter) writePool(ctx context.Context, pool string, pts []history.PoolPoint, deltas []*history.DayDelta) bool {
+	ctx, cancel := context.WithTimeout(ctx, historyWriteTimeout)
+	defer cancel()
+	var gp v1alpha1.GPUPool
+	if err := w.client.Get(ctx, client.ObjectKey{Name: pool}, &gp); err != nil {
+		return w.done(ctx, historyPool, pool, historyFailed, 0, fmt.Errorf("get GPUPool %s: %w", pool, err), nil)
+	}
+	step := poolHistorySlots * w.step
+	result, size, err := storeHistory(ctx, w, client.ObjectKey{Name: pool},
+		func(h *v1alpha1.GPUPoolHistory) bool {
+			return len(h.OwnerReferences) == 1 && h.OwnerReferences[0].UID == gp.UID
+		},
+		func(h *v1alpha1.GPUPoolHistory) {
+			h.Name = pool
+			h.Labels = map[string]string{LabelPartOf: PartOfValue}
+			h.OwnerReferences = []metav1.OwnerReference{{APIVersion: v1alpha1.GroupVersion.String(), Kind: "GPUPool",
+				Name: pool, UID: gp.UID, Controller: ptr.To(true)}}
+		},
+		func(h *v1alpha1.GPUPoolHistory) bool {
+			changed := false
+			for _, p := range pts {
+				changed = history.PutHourly(&h.Spec.Hourly, step, p.Slot, p.Values) || changed
+			}
+			for _, d := range deltas {
+				changed = history.AddDay(&h.Spec.Daily, d) || changed
+			}
+			return changed
+		})
+	return w.done(ctx, historyPool, pool, result, size, err, nil)
+}
+
+// done counts a store's result; a failed or conflicting one gives the slots
+// back (requeue, nil when the caller does) and reports false.
+func (w *historyWriter) done(ctx context.Context, kind string, key any, result string, size int, err error, requeue func() int) bool {
+	w.record(kind, key, result, size)
+	if result != historyFailed && result != historyConflict {
+		return true
+	}
+	if requeue != nil {
+		w.count(kind, historyDropped, requeue())
+	}
+	if err != nil {
+		logf.FromContext(ctx).V(1).Info("write a usage history", "kind", kind, "history", fmt.Sprint(key), "error", err.Error())
+	}
+	return false
+}
+
+// storeHistory reads the stored object (uncached), replaces it when it is
+// another subject's (a reservation or pool re-created under the name: the
+// history is derived data), merges the slots and writes only when they
+// changed: create, or a merge patch under optimistic locking. A conflict
+// reads and merges again, once; the merge rules make that safe.
+func storeHistory[T any, PT interface {
+	*T
+	client.Object
+}](ctx context.Context, w *historyWriter, key client.ObjectKey, current func(PT) bool, fresh func(PT), merge func(PT) bool) (string, int, error) {
+	for range 2 {
+		obj := PT(new(T))
+		exists := true
+		if err := w.reader.Get(ctx, key, obj); apierrors.IsNotFound(err) {
+			exists = false
+		} else if err != nil {
+			return historyFailed, 0, fmt.Errorf("get: %w", err)
+		}
+		if exists && !current(obj) {
+			uid := obj.GetUID()
+			if err := w.client.Delete(ctx, obj, client.Preconditions{UID: &uid}); err != nil && !apierrors.IsNotFound(err) {
+				if apierrors.IsConflict(err) {
+					continue
+				}
+				return historyFailed, 0, fmt.Errorf("delete the history of another subject: %w", err)
+			}
+			obj, exists = PT(new(T)), false
+		}
+		if !exists {
+			fresh(obj)
+		}
+		before := obj.DeepCopyObject().(client.Object)
+		if !merge(obj) && exists {
+			return historySkipped, 0, nil
+		}
+		var err error
+		if exists {
+			err = w.client.Patch(ctx, obj, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+		} else {
+			err = w.client.Create(ctx, obj)
+		}
+		switch {
+		case err == nil:
+			b, _ := json.Marshal(obj)
+			return historyWritten, len(b), nil
+		case apierrors.IsConflict(err), apierrors.IsAlreadyExists(err):
+			continue
+		}
+		return historyFailed, 0, err
+	}
+	return historyConflict, 0, nil
+}
+
+// observe is the poller's hand-off: the samples of the measured
+// reservations, and the readings for the cards. It closes the slots that
+// ended and drops the open slot of a reservation no longer measured. It
+// takes no I/O.
+func (w *historyWriter) observe(now time.Time, window time.Duration, measured map[reservationKey]bool,
+	samples map[reservationKey]history.Sample, readings map[usage.Device]usage.Reading, devices usage.DeviceIndex, attrs usage.Attributes) {
+	for k, s := range samples {
+		w.count(historyReservation, historyDropped, w.reservations.Add(k, now, window, s))
+	}
+	w.count(historyReservation, historyDropped, w.reservations.Close(now, func(k reservationKey) bool { return measured[k] }))
+
+	w.mu.Lock()
+	w.live = measured
+	known := make(map[cardKey]cardRef, len(w.known))
+	for k, c := range w.known {
+		known[k] = c
+	}
+	w.mu.Unlock()
+	for k, s := range cardSamples(known, readings, devices, attrs) {
+		w.count(historyCard, historyDropped, w.cards.Add(k, now, window, s))
+	}
+	w.count(historyCard, historyDropped, w.cards.Close(now, func(k cardKey) bool { _, ok := known[k]; return ok }))
+}
+
+// sample is the sizes publisher's hand-off: the cards of every pool and the
+// pool figures of the hour. reservations is false when they could not be
+// listed: the pools are then not sampled.
+func (w *historyWriter) sample(now time.Time, pools map[string]*inventory.Pool, items []v1alpha1.GPUReservation, reservations bool) {
+	if reservations {
+		for _, name := range w.pools {
+			if p := pools[name]; p != nil {
+				w.poolSamples.Sample(name, now, poolValues(p, items))
+			}
+		}
+	}
+	if w.appNamespace == "" {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	known := map[cardKey]cardRef{}
+	capped := 0
+	for _, name := range w.pools {
+		p := pools[name]
+		if p == nil {
+			continue
+		}
+		for i := range p.Cards {
+			c := &p.Cards[i]
+			if len(c.Members) == 0 {
+				continue
+			}
+			k := cardKey{Name: cardHistoryName(name, c.ID), Pool: name, ID: truncate(c.ID, 128), Node: truncate(c.Node, maxNodeLength)}
+			if _, ok := w.seen[k]; !ok && len(w.seen) >= maxCardHistories {
+				capped++
+				continue
+			}
+			w.seen[k] = now
+			known[k] = cardRef{driver: p.Driver, resourcePool: c.Members[0].Pool, device: c.Members[0].Name, state: cardState(c)}
+		}
+	}
+	w.known = known
+	if capped > 0 {
+		historyWrites.WithLabelValues(historyCard, historyCapped).Add(float64(capped))
+		if !w.cappedLogged {
+			w.cappedLogged = true
+			logf.Log.WithName("history").Info("more cards than the card histories kept; the others have none",
+				"max", maxCardHistories, "metric", metricUsageHistoryWrites)
+		}
+	}
+}
+
+// forgetAbsentCards deletes the history of a card absent from the slices
+// for cardHistoryAbsence.
+func (w *historyWriter) forgetAbsentCards(ctx context.Context, now time.Time) {
+	w.mu.Lock()
+	var gone []cardKey
+	for k, t := range w.seen {
+		if now.Sub(t) > cardHistoryAbsence {
+			gone = append(gone, k)
+		}
+	}
+	w.mu.Unlock()
+	for _, k := range gone {
+		dctx, cancel := context.WithTimeout(ctx, historyWriteTimeout)
+		h := &v1alpha1.GPUUsageHistory{ObjectMeta: metav1.ObjectMeta{Namespace: w.appNamespace, Name: k.Name}}
+		err := w.client.Delete(dctx, h)
+		cancel()
+		if err != nil && !apierrors.IsNotFound(err) {
+			continue // tried again at the next wake
+		}
+		w.mu.Lock()
+		delete(w.seen, k)
+		delete(w.sizes[historyCard], k)
+		w.mu.Unlock()
+	}
+}
+
+// cardState is a card's state bits: unhealthy, withdrawn for maintenance.
+func cardState(c *inventory.Card) int32 {
+	s := v1alpha1.CardStateOK
+	if c.Health != inventory.HealthOK {
+		s |= v1alpha1.CardStateUnhealthy
+	}
+	if c.Withdrawn {
+		s |= v1alpha1.CardStateMaintenance
+	}
+	return s
+}
+
+// cardHistoryName is the name of a card's history: DNS-safe and bounded,
+// whatever the pool and card identities.
+func cardHistoryName(pool, id string) string { return "card-" + shortHash(pool+"/"+id) }
+
+func shortHash(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:8])
+}
+
+const mib = 1 << 20
+
+// reservationSample is a reservation's sample from the readings of its
+// devices (Lookup order): the memory summed, the utilisation the highest
+// (as Fold), and power (summed) and temperature (the highest) only when
+// every device is a whole card with the value: never for a slice.
+func reservationSample(rs []usage.Reading, devs []usage.Device) history.Sample {
+	s := history.Sample{Power: math.NaN(), Temperature: math.NaN(), State: v1alpha1.NoReading}
+	whole := len(rs) > 0 && len(devs) == len(rs)
+	for _, d := range devs {
+		whole = whole && d.Instance == ""
+	}
+	var mem int64
+	power, temp := 0.0, math.NaN()
+	for _, r := range rs {
+		mem += max(r.PeakMemory, 0)
+		s.Utilization = max(s.Utilization, r.AvgPercent)
+		power += r.PowerWatts // NaN when one card has none
+		if !math.IsNaN(r.TemperatureC) && (math.IsNaN(temp) || r.TemperatureC > temp) {
+			temp = r.TemperatureC
+		}
+	}
+	s.MemoryMiB = float64(mem) / mib
+	if whole {
+		s.Power, s.Temperature = power, temp
+	}
+	return s
+}
+
+// cardSamples are the cards' samples: a card's whole-GPU reading where there
+// is one, else the sum of its slices' memory and the busiest slice's
+// activity; its power and temperature; its state. A card without any
+// reading has a sample only when it is not in service, for its state.
+func cardSamples(cards map[cardKey]cardRef, readings map[usage.Device]usage.Reading, devices usage.DeviceIndex, attrs usage.Attributes) map[cardKey]history.Sample {
+	byUUID := map[string][]usage.Reading{}
+	whole := map[string]usage.Reading{}
+	for d, r := range readings {
+		switch {
+		case d.UUID == "":
+		case d.Instance == "":
+			whole[d.UUID] = r
+		default:
+			byUUID[d.UUID] = append(byUUID[d.UUID], r)
+		}
+	}
+	out := map[cardKey]history.Sample{}
+	for k, c := range cards {
+		s := history.Sample{MemoryMiB: math.NaN(), Utilization: math.NaN(), Power: math.NaN(), Temperature: math.NaN(), State: c.state}
+		devs, ok := usage.DevicesOf([]resourcev1.DeviceRequestAllocationResult{{Driver: c.driver, Pool: c.resourcePool, Device: c.device}}, devices, attrs)
+		var rs []usage.Reading
+		if ok {
+			uuid := devs[0].UUID
+			if r, isWhole := whole[uuid]; isWhole {
+				rs = []usage.Reading{r}
+			} else {
+				rs = byUUID[uuid]
+			}
+		}
+		if len(rs) == 0 {
+			if r, all := readings[usage.Device{}]; all && ok {
+				rs = []usage.Reading{r}
+			}
+		}
+		if len(rs) > 0 {
+			var mem int64
+			util := 0.0
+			for _, r := range rs {
+				mem += max(r.PeakMemory, 0)
+				util = max(util, r.AvgPercent)
+			}
+			s.MemoryMiB, s.Utilization = float64(mem)/mib, util
+			s.Power, s.Temperature = rs[0].PowerWatts, rs[0].TemperatureC
+		} else if c.state == v1alpha1.CardStateOK {
+			continue
+		}
+		out[k] = s
+	}
+	return out
+}
+
+// poolValues are a pool's capacity (its cards' memory), the memory its
+// reservations hold, the part of it idle, and the free memory of its
+// unhealthy and withdrawn cards, in MiB (Rule 2: from the inventory).
+func poolValues(p *inventory.Pool, items []v1alpha1.GPUReservation) history.PoolValues {
+	var v history.PoolValues
+	for i := range p.Cards {
+		c := &p.Cards[i]
+		m, ok := c.Memory()
+		if !ok {
+			continue
+		}
+		v[0] += float64(m.Total.Value()) / mib
+		if c.Health != inventory.HealthOK || c.Withdrawn {
+			v[3] += float64(m.Free.Value()) / mib
+		}
+	}
+	var cardMemory *resource.Quantity
+	if q, ok := p.WholeCardMemory(); ok {
+		cardMemory = &q
+	}
+	for i := range items {
+		ga := &items[i]
+		if ga.Spec.Pool != p.Name || !holdsDevices(ga) {
+			continue
+		}
+		m, ok := quota.MemoryOf(ga, cardMemory)
+		if !ok {
+			continue
+		}
+		held := float64(m.Value()) / mib
+		v[1] += held
+		if meta.IsStatusConditionTrue(ga.Status.Conditions, v1alpha1.ConditionIdle) {
+			v[2] += held
+		}
+	}
+	return v
+}

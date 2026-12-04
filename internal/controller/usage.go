@@ -21,6 +21,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/history"
 	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/usage"
 )
@@ -51,6 +52,9 @@ type usagePoller struct {
 	settings func() usage.Settings // the live idle settings
 	changed  chan<- event.GenericEvent
 	now      func() time.Time
+	// history receives each poll's samples (the usage histories, decision
+	// 38); nil: none.
+	history *historyWriter
 
 	// mu guards figures and lastPoll; it is never held across I/O.
 	mu sync.Mutex
@@ -199,6 +203,10 @@ func (p *usagePoller) poll(ctx context.Context) (err error) {
 
 	var due []*v1alpha1.GPUReservation
 	unmatched := 0
+	// The history's hand-off: one key and at most one sample per measured
+	// reservation, numbers only.
+	measuredKeys := map[reservationKey]bool{}
+	samples := map[reservationKey]history.Sample{}
 	p.mu.Lock()
 	seen := map[types.UID]bool{}
 	for i := range gas.Items {
@@ -207,6 +215,8 @@ func (p *usagePoller) poll(ctx context.Context) (err error) {
 			continue
 		}
 		seen[ga.UID] = true
+		key := reservationKey{Namespace: ga.Namespace, Name: ga.Name, Pool: ga.Spec.Pool, UID: ga.UID}
+		measuredKeys[key] = true
 		f, had := p.figures[ga.UID]
 		if !had {
 			f = figuresOf(ga.Status.Usage)
@@ -222,6 +232,8 @@ func (p *usagePoller) poll(ctx context.Context) (err error) {
 			}
 			if !ok {
 				unmatched += len(allocated)
+			} else {
+				samples[key] = reservationSample(rs, devs)
 			}
 		}
 		f = f.Fold(rs, ok, window, now, reservedAt(ga))
@@ -240,6 +252,9 @@ func (p *usagePoller) poll(ctx context.Context) (err error) {
 	p.mu.Unlock()
 	if readErr == nil {
 		activityDevicesUnmatched.WithLabelValues().Set(float64(unmatched))
+	}
+	if p.history != nil {
+		p.history.observe(now, window, measuredKeys, samples, readings, devices, p.attrs)
 	}
 
 	var srcErr error

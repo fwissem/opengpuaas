@@ -62,6 +62,11 @@ const (
 	metricActivityPollDuration     = "opengpuaas_activity_poll_duration_seconds"
 	metricActivityDevicesUnmatched = "opengpuaas_activity_devices_unmatched"
 
+	// The usage histories (decision 38): their writes by kind and result,
+	// and their size as this leader last wrote them.
+	metricUsageHistoryWrites = "opengpuaas_usage_history_writes_total"
+	metricUsageHistoryBytes  = "opengpuaas_usage_history_bytes"
+
 	// The billing record (decision 16): holds that are not in it, and the
 	// health of its store and of the leader's ledger.
 	metricBillingHoldNotRecorded = "opengpuaas_billing_hold_not_recorded_total"
@@ -202,6 +207,22 @@ var (
 		Help: "Allocated devices of the reservations whose usage was unknown in the last successful poll: a device the attributes cannot name, or one the source does not report.",
 	}, nil)
 
+	// historyWrites counts the history writes by kind (reservation, card,
+	// pool) and result (written, skipped, conflict, failed; dropped: slots
+	// past the pending bound; capped: cards past the card bound). Alert:
+	//   sum by (kind) (rate(opengpuaas_usage_history_writes_total{result="failed"}[15m])) > 0
+	historyWrites = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: metricUsageHistoryWrites,
+		Help: "Writes of the usage histories (GPUUsageHistory, GPUPoolHistory) by kind and result; dropped counts slots lost past the pending bound, capped cards past the card bound.",
+	}, []string{"kind", "result"})
+	// historyBytes is the serialised size of every history as this leader
+	// last wrote it, by kind; reset at election. At most (measured
+	// reservations + cards) x 18 KiB, plus pools x 44 KiB.
+	historyBytes = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: metricUsageHistoryBytes,
+		Help: "Serialised size in bytes of the usage histories as this leader last wrote them, by kind (reservation, card, pool).",
+	}, []string{"kind"})
+
 	billingHoldNotRecorded = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: metricBillingHoldNotRecorded,
 		Help: "Holds of a GPU released without being in their billing record (a BillingHoldNotRecorded Warning each), by reason: no_team, namespace_gone, card_memory_unknown, record_full, store_unwritable, attributes_unknown, record_deleted, no_record, unknown.",
@@ -259,10 +280,17 @@ func init() {
 		expiryPodsStopped, expiryDeleted, idleReleased, reclaims, refusedDeleted, poolInfo, cardsUnhealthy, cardHealthTransitions, cardsInMaintenance,
 		activitySourceUp, activitySourceInfo, activityPolls, activityPollDuration, activityDevicesUnmatched,
 		billingHoldNotRecorded, billingStoreUnwritable, billingLedgerReady, billingUpdateErrors,
-		billingRecordWrites, billingWriteFailures, billingRecordsRetired, billingOrphansClosed, billingSplitsExhausted)
+		billingRecordWrites, billingWriteFailures, billingRecordsRetired, billingOrphansClosed, billingSplitsExhausted,
+		historyWrites, historyBytes)
 	// Every reason starts at zero, so a rate is defined before the first refusal.
 	for _, r := range rejectionReasons {
 		requestsRejected.WithLabelValues(r)
+	}
+	for _, k := range []string{historyReservation, historyCard, historyPool} {
+		historyBytes.WithLabelValues(k)
+		for _, r := range []string{historyWritten, historySkipped, historyConflict, historyFailed, historyDropped, historyCapped} {
+			historyWrites.WithLabelValues(k, r)
+		}
 	}
 	for _, r := range holdReasons {
 		billingHoldNotRecorded.WithLabelValues(r)
@@ -415,6 +443,7 @@ func MetricNames() []string {
 		metricBillingSplitsExhausted,
 		metricRequestsRejectedByPool, metricRequestsWaited, metricRequestsWaiting, metricPoolInUsePeak, metricPoolFullSeconds,
 		metricWaitingListLength, metricWaitingListOldest,
+		metricUsageHistoryWrites, metricUsageHistoryBytes,
 	}
 }
 
