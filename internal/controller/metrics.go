@@ -299,9 +299,11 @@ func recordFullCardOnly(pool string, n int) {
 	fullCardOnlyCards.WithLabelValues(pool).Set(float64(n))
 }
 
-// countRejection counts a refusal or hold-back of the given reason.
-func countRejection(reason string) {
+// countRejection counts a refusal or hold-back of the given reason, and by
+// pool in the demand figures.
+func countRejection(pool, reason string) {
 	requestsRejected.WithLabelValues(reason).Inc()
+	countDemand(demandFigures.Load(), pool, reason)
 }
 
 // recordQueueLength sets the number of assignments queued on the pool.
@@ -358,6 +360,7 @@ func MetricNames() []string {
 		metricBillingRecords,
 		metricBillingRecordWrites, metricBillingWriteFailures, metricBillingRecordsRetired, metricBillingOrphansClosed,
 		metricBillingSplitsExhausted,
+		metricRequestsRejectedByPool, metricRequestsWaited, metricRequestsWaiting, metricPoolInUsePeak, metricPoolFullSeconds,
 	}
 }
 

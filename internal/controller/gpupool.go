@@ -283,6 +283,10 @@ func (p *SizesPublisher) syncGPUPools(ctx context.Context, list []v1alpha1.GPUPo
 			setting = p.migMode()
 		}
 		setMIGStatus(&st, obj, invs[name], setting, protected[name])
+		st.Demand = obj.Status.Demand // kept as stored inside the grace, as the figures are
+		if !protected[name] {
+			st.Demand = demandFigures.Load().Status(name)
+		}
 		recordPoolInfo(name, st.ReadableName, st.Model)
 		errs = append(errs, p.writePoolStatus(ctx, obj, st))
 	}

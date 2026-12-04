@@ -251,6 +251,11 @@ type GPUPoolStatus struct {
 	// +kubebuilder:validation:Enum=None;Static;Dynamic;Mixed
 	MIGMode string `json:"migMode,omitempty"`
 
+	// Demand are the pool's demand figures over the last 24 hours, for
+	// capacity planning, refreshed at most once a minute.
+	// +optional
+	Demand *GPUPoolDemand `json:"demand,omitempty"`
+
 	// AppliedPricing are the weights of spec.pricing as the controller
 	// applied them; an entry is frozen once effective.
 	// +optional
@@ -264,6 +269,48 @@ type GPUPoolStatus struct {
 	// +listType=map
 	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// GPUPoolDemand are the demand figures of a pool, kept in the leader
+// controller's memory: a restart of the controller starts them empty, from
+// Since.
+type GPUPoolDemand struct {
+	// Since is when the controller started keeping the figures; until a day
+	// after it they cover less than 24 hours.
+	Since metav1.Time `json:"since"`
+
+	// Refused24h are the requests of the pool refused or held back in the
+	// last 24 hours for another reason than capacity, by reason of their
+	// Reserved condition, counted by the hour. Only reasons with a count.
+	// +optional
+	// +listType=map
+	// +listMapKey=reason
+	// +kubebuilder:validation:MaxItems=32
+	Refused24h []DemandReasonCount `json:"refused24h,omitempty"`
+
+	// Waiting is the number of the pool's requests waiting for capacity now
+	// (Reserved False with NoCapacity or Queued).
+	// +kubebuilder:validation:Minimum=0
+	Waiting int32 `json:"waiting"`
+
+	// PeakInUse24h is the most devices of the pool held by reservations at
+	// one time in the last 24 hours.
+	// +kubebuilder:validation:Minimum=0
+	PeakInUse24h int32 `json:"peakInUse24h"`
+
+	// FullSeconds24h is how long, in seconds, the pool had no free device of
+	// any size it offers in the last 24 hours, in whole minutes, up to the
+	// controller's last look at the pool.
+	// +kubebuilder:validation:Minimum=0
+	FullSeconds24h int64 `json:"fullSeconds24h"`
+}
+
+// DemandReasonCount is a number of requests refused for one reason.
+type DemandReasonCount struct {
+	// +kubebuilder:validation:MaxLength=64
+	Reason string `json:"reason"`
+	// +kubebuilder:validation:Minimum=0
+	Count int32 `json:"count"`
 }
 
 // GPUPool is the administrator's view of one pool of GPUs. Its name equals
