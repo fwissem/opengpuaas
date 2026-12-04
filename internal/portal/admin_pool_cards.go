@@ -1,16 +1,27 @@
 package portal
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"html/template"
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/controller"
+	"github.com/fwissem/opengpuaas/internal/pools"
+	"github.com/fwissem/opengpuaas/internal/portal/charts"
 )
 
 // The "Cards reserved for whole-card use" checkboxes of the Pools page: they
@@ -133,6 +144,158 @@ func cardsChange(old, next []string) string {
 
 // maxCardsChangeChars bounds the values a trail entry names.
 const maxCardsChangeChars = 120
+
+// The usage charts of each card on the Pools page (decision 38 (6)). The
+// portal reads, with its own ServiceAccount, the card's GPUUsageHistory in
+// the application namespace by the name the controller gives it: one Get per
+// card of the listed pools, at most cardHistoryGetMax per page, never a list.
+
+// cardHistoryGetMax bounds the card histories one Pools page reads.
+const cardHistoryGetMax = 64
+
+// cardCharts are a card's charts over 24 hours and their table, or the
+// sentence said instead.
+type cardCharts struct {
+	Empty  string
+	Charts []template.HTML
+	Table  template.HTML
+}
+
+// cardHistoryName is the name of a card's history, as the controller's
+// cardHistoryName (internal/controller/history.go) gives it.
+func cardHistoryName(pool, id string) string {
+	sum := sha256.Sum256([]byte(pool + "/" + id))
+	return "card-" + hex.EncodeToString(sum[:8])
+}
+
+// addCardCharts sets the card charts of rows, the cards in page order.
+func (s *Server) addCardCharts(ctx context.Context, rows []poolAdmin) {
+	ns, now := s.cfg.PolicyParams.Namespace, s.now()
+	gets, skipped := 0, 0
+	for i := range rows {
+		row := &rows[i]
+		row.CardCharts = make([]*cardCharts, len(row.Cards))
+		if ns == "" || row.Problem != "" {
+			continue
+		}
+		for j, c := range row.Cards {
+			if c.card == nil {
+				continue
+			}
+			if gets == cardHistoryGetMax {
+				skipped++
+				continue
+			}
+			gets++
+			var h v1alpha1.GPUUsageHistory
+			err := s.kube.Get(ctx, client.ObjectKey{Namespace: ns, Name: cardHistoryName(row.Name, c.card.ID)}, &h)
+			switch {
+			case apierrors.IsNotFound(err):
+			case err != nil:
+				s.log.Warn("reading a card's usage history failed; its charts are not shown", "pool", row.Name, "error", err)
+				row.CardCharts[j] = &cardCharts{Empty: "The usage history of this card cannot be read now."}
+				continue
+			case h.Spec.Card == nil || h.Spec.Pool != row.Name:
+				h = v1alpha1.GPUUsageHistory{}
+			}
+			row.CardCharts[j] = drawCard(row.Name+"-"+strconv.Itoa(c.Number), "card "+strconv.Itoa(c.Number)+" of "+row.Title, c, h.Spec.Fine, now)
+		}
+	}
+	if skipped > 0 {
+		s.log.Info("the Pools page reads at most this many card histories; the other cards show no chart",
+			"bound", cardHistoryGetMax, "skipped", skipped)
+	}
+}
+
+// drawCard is the charts of card c's fine series over the last 24 hours:
+// memory against the card's, GPU use (on a MIG card its busiest slice's),
+// power and temperature where the source gives them, the unhealthy and
+// maintenance slots shaded and the maintenance date marked.
+func drawCard(id, who string, c CardView, series *v1alpha1.UsageSeries, now time.Time) *cardCharts {
+	from := now.Add(-24 * time.Hour)
+	if series == nil || series.StepSeconds <= 0 || !hasReading(series, from, now) {
+		step := v1alpha1.HistoryFineStep
+		if series != nil && series.StepSeconds > 0 {
+			step = time.Duration(series.StepSeconds) * time.Second
+		}
+		next := now.Truncate(step)
+		if next.Before(now) {
+			next = next.Add(step)
+		}
+		return &cardCharts{Empty: "No measurements yet. The first is expected at " + next.Add(activityInterval).UTC().Format(timeFormat) + "."}
+	}
+	step := time.Duration(series.StepSeconds) * time.Second
+	start := series.End.Add(-time.Duration(len(series.MemoryMiB)-1) * step)
+	data := func(v []int32) charts.Series { return charts.Series{Start: start, Step: step, Values: v} }
+	spans := stateSpans(series.State, start, step)
+	var marks []charts.Mark
+	if at, err := time.Parse(time.RFC3339, c.Maintenance); err == nil {
+		marks = []charts.Mark{{At: at, Label: "Maintenance from " + at.UTC().Format("15:04 UTC")}}
+	}
+	total := cardTotal(c.card)
+	totalGB := float64(total.Value()) / (1 << 30)
+	mem := charts.Line{ID: id + "-mem", Caption: "GPU memory used, GB, last 24 hours (UTC)", Title: "GPU memory used on " + who,
+		Name: "GPU memory used", Unit: "GB", Scale: 1024, Top: totalGB, From: from, To: now, Now: now,
+		Data: data(series.MemoryMiB), Marks: marks, Spans: spans}
+	if totalGB > 0 {
+		mem.Rules = []charts.Rule{{Value: totalGB, Label: "Card " + pools.MemoryLabel(total)}}
+	}
+	useName := "GPU use"
+	if !c.card.Whole() {
+		useName = "GPU use, busiest slice"
+	}
+	use := charts.Line{ID: id + "-use", Caption: useName + ", %, last 24 hours (UTC)", Title: useName + " of " + who,
+		Name: useName, Unit: "%", Top: 100, From: from, To: now, Now: now, Data: data(series.UtilizationPercent), Marks: marks, Spans: spans}
+	out := &cardCharts{Charts: []template.HTML{mem.HTML(), use.HTML()}}
+	cols := []charts.Column{
+		{Name: "GPU memory used", Unit: "GB", Scale: 1024, Values: series.MemoryMiB},
+		{Name: useName, Unit: "%", Values: series.UtilizationPercent},
+	}
+	// Watts and degrees only where the source gives them, never estimated.
+	for _, m := range []struct {
+		key, name, unit string
+		values          []int32
+	}{{"power", "GPU power draw", "W", series.PowerWatts}, {"temp", "GPU temperature", "°C", series.TemperatureCelsius}} {
+		if !hasAny(m.values) {
+			continue
+		}
+		out.Charts = append(out.Charts, charts.Line{ID: id + "-" + m.key, Caption: m.name + ", " + m.unit + ", last 24 hours (UTC)",
+			Title: m.name + " of " + who, Name: m.name, Unit: m.unit, From: from, To: now, Now: now,
+			Data: data(m.values), Marks: marks, Spans: spans}.HTML())
+		cols = append(cols, charts.Column{Name: m.name, Unit: m.unit, Values: m.values})
+	}
+	note := "One row per span of equal readings, a reading every " + stepText(step) + "; – is no reading."
+	for _, sp := range spans {
+		note += " " + sp.Label + " from " + sp.From.UTC().Format(timeFormat) + " to " + sp.To.UTC().Format(timeFormat) + "."
+	}
+	out.Table = charts.Table{Start: start, Step: step, From: from, To: now, Columns: cols, Time: localTime, Note: withLocalTimes(note)}.HTML()
+	return out
+}
+
+// stateSpans are the runs of slots of a card's states: unhealthy (bit 1)
+// and in maintenance (bit 2), each its own span.
+func stateSpans(state []int32, start time.Time, step time.Duration) []charts.Span {
+	var out []charts.Span
+	for _, k := range []struct {
+		bit         int32
+		label       string
+		maintenance bool
+	}{{v1alpha1.CardStateUnhealthy, "Unhealthy", false}, {v1alpha1.CardStateMaintenance, "In maintenance", true}} {
+		for i := 0; i < len(state); i++ {
+			if state[i] == v1alpha1.NoReading || state[i]&k.bit == 0 {
+				continue
+			}
+			j := i
+			for j+1 < len(state) && state[j+1] != v1alpha1.NoReading && state[j+1]&k.bit != 0 {
+				j++
+			}
+			out = append(out, charts.Span{From: start.Add(time.Duration(i) * step), To: start.Add(time.Duration(j+1) * step),
+				Label: k.label, Maintenance: k.maintenance})
+			i = j
+		}
+	}
+	return out
+}
 
 // applyReservedCards sets the cards of next from the ticked boxes, when the
 // form has them. A list that holds the ticked values already is left as it

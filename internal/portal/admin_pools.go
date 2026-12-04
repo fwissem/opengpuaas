@@ -411,6 +411,7 @@ func (s *Server) handleAdminPoolsPage(w http.ResponseWriter, r *http.Request) {
 	if keys, err := s.keysOf(data, perr); err == nil {
 		s.countBelowLevel(r.Context(), inv, page.Rows, keys, levels)
 	}
+	s.addCardCharts(r.Context(), page.Rows)
 	pd, ok := s.adminPage(w, r, id, "pools")
 	if !ok {
 		return
@@ -509,6 +510,9 @@ type poolAdmin struct {
 	Gone                   []goneReservation
 	// Layouts are the cards with their slices, in the order of Cards.
 	Layouts []cardLayout
+	// CardCharts are the cards' usage charts, in the order of Cards; nil
+	// for a card without them (addCardCharts).
+	CardCharts []*cardCharts
 	// Pricing is the price block of a pool that has an object.
 	Pricing poolPricing
 	// Maintenance is the maintenance block of a pool that has an object.
