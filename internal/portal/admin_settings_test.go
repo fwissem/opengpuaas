@@ -489,7 +489,8 @@ func TestSettingsShowsTheServiceLevels(t *testing.T) {
 	body := s.do("GET", "/admin/settings", "root").Body.String()
 	levels := section(t, body, "levels")
 	rows := regexp.MustCompile(`(?s)<tr><th scope="row">(.*?)</tr>`).FindAllStringSubmatch(levels, -1)
-	want := []string{"default 72h 720h 1", "gold 24h 360h 2", "premium not configured not configured 0"}
+	// Durations a person reads in days when they are whole days (decision 37).
+	want := []string{"default 3 days 30 days 1", "gold 1 day 15 days 2", "premium not configured not configured 0"}
 	if len(rows) != len(want) {
 		t.Fatalf("level rows %d, want %d: %s", len(rows), len(want), levels)
 	}
