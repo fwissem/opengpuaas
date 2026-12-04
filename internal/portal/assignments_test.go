@@ -711,3 +711,29 @@ func (k *fakeKube) paramReads() int {
 	defer k.mu.Unlock()
 	return k.paramGets
 }
+
+// TestNamespacesNoReservationEmptyState (decision 34): a namespace without
+// a reservation shows an empty state with the old line as its title; its
+// action reserves a GPU there only where the user can deploy.
+func TestNamespacesNoReservationEmptyState(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	body := s.do("GET", "/namespaces", "alice").Body.String()
+	teamB, teamC, ok := strings.Cut(body, `<section class="card" id="team-c">`)
+	if !ok {
+		t.Fatalf("no card for team-c:\n%s", body)
+	}
+	title := `<h4 class="pf-v6-c-empty-state__title-text">No reservation in this namespace.</h4>`
+	wantInOrder(t, "team-b, writable", teamB, `<section class="card" id="team-b">`, title,
+		`<p>A GPU slice you reserve for team-b shows here, with its status and the claim to use in a pod.</p>`,
+		`<a class="btn btn-primary" href="/assign?namespace=team-b">Reserve a GPU</a>`)
+	wantInOrder(t, "team-c, read only", teamC, title,
+		`<p>A GPU slice you reserve for team-c shows here, with its status and the claim to use in a pod.</p>`)
+	if strings.Contains(teamC, "btn-primary") || strings.Contains(body, `<p class="muted">No reservation in this namespace.</p>`) {
+		t.Error("the read-only namespace offers an action, or the old line stays")
+	}
+	// The tests (unit and e2e) cut a namespace's card at its first </section>.
+	if strings.Contains(body, `<section class="pf-v6-c-empty-state">`) {
+		t.Error("a section inside a namespace's card ends the card for the tests that cut it")
+	}
+}

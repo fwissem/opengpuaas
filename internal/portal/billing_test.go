@@ -601,6 +601,24 @@ func TestBillingPageChecksBeforeReading(t *testing.T) {
 	}
 }
 
+// TestBillingEmptyMonth (decision 34): a month without a line is an empty
+// state titled with the old sentence; a team's report offers to reserve a
+// GPU, the Admin report no action.
+func TestBillingEmptyMonth(t *testing.T) {
+	t.Parallel()
+	s, _ := newBillingServer(t)
+	const title = `<h3 class="pf-v6-c-empty-state__title-text">Nothing was reserved in this month.</h3>`
+	const reserve = `<a class="btn btn-primary" href="/assign">Reserve a GPU</a>`
+	body := s.do("GET", "/billing?month=2025-12", "alice").Body.String()
+	wantInOrder(t, "alice's empty month", body, `<section class="card" id="report">`, title,
+		`<p>Pick another month above, or reserve a GPU.</p>`, reserve, `<section class="card" id="export">`)
+	body = s.do("GET", "/admin/billing?month=2025-12", "root").Body.String()
+	wantInOrder(t, "the Admin report's empty month", body, title, `<p>Pick another month above, or reserve a GPU.</p>`)
+	if strings.Contains(body, reserve) {
+		t.Error("the Admin report's empty month offers to reserve a GPU")
+	}
+}
+
 // TestBillingAdminNeverHasNoTeam: an administrator on /billing in a month
 // without records gets the empty report, not "No team of yours"; the Admin
 // view's page carries the Admin tabs, its Billing tab current.

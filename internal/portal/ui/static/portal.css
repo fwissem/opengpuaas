@@ -568,3 +568,11 @@ input[type="number"] { width: 6em; }
   .table { display: block; overflow-x: auto; }
   .kebab-menu { position: static; min-width: 0; box-shadow: none; }
 }
+
+/* 17. User pages (decision 34, pull request b). Reserve a GPU before a pool
+   is chosen: step 1 alone takes the whole row, never half of it. */
+.steps-row > :only-child { grid-column: 1 / -1; }
+/* My namespaces: "Past reservations" stands clear of the block above it. */
+:is(.assignment, .pf-v6-c-empty-state) + details { margin-block-start: var(--pf-t--global--spacer--md); }
+/* Billing: the export's running text stops at the reading width. */
+#export > p { max-width: var(--gp-measure); }
