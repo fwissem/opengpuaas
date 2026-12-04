@@ -1,10 +1,9 @@
 {{define "title"}}Admin: guide - OpenGPUaaS{{end}}
 {{define "content"}}
 <div class="page-header">
-  <h1>Admin view</h1>
+  <h1>Guide</h1>
   <p class="muted">{{.Guide.Title}}: how the platform works and how to work with it. The same text is docs/admin-guide.md of the release.</p>
 </div>
-{{template "adminnav" .}}
 <section class="card guide">
   {{with .Guide.Contents}}<nav class="toc" aria-label="Contents of the guide">
     <h2 class="toc-title">Contents</h2>

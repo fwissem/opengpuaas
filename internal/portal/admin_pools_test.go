@@ -1145,7 +1145,11 @@ func TestSliceHolder(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := sliceHolder("pool-a", tc.card, "s-0-0", tc.resourcePool, tc.reservations); got != tc.want {
+			got := ""
+			if a := sliceHolder("pool-a", tc.card, "s-0-0", tc.resourcePool, tc.reservations); a != nil {
+				got = a.Namespace + "/" + a.Name
+			}
+			if got != tc.want {
 				t.Errorf("holder %q, want %q", got, tc.want)
 			}
 		})

@@ -1077,6 +1077,22 @@ func TestAssignCardsInSequence(t *testing.T) {
 		`<h2>2. Request</h2>`, `method="post" action="/assign"`)
 }
 
+// TestAssignStepsInOneRow (decision 34): the two steps are one row, side by
+// side from 1,200 px; with no pool chosen step 1 is alone in it.
+func TestAssignStepsInOneRow(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	body := s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
+	wantInOrder(t, "the Assign page with a pool", body,
+		`<div class="steps-row">`, `<h2>1. Namespace and pool</h2>`, `<h2>2. Request</h2>`, "</section>\n</div>", "</main>")
+	body = s.do("GET", "/assign", "alice").Body.String()
+	wantInOrder(t, "the Assign page without a pool", body,
+		`<div class="steps-row">`, `<h2>1. Namespace and pool</h2>`, "</section>\n</div>", "</main>")
+	if strings.Contains(body, `<h2>2. Request</h2>`) {
+		t.Error("step 2 shows before a pool is chosen")
+	}
+}
+
 // TestAssignWholeCardsNote (10e; Part B decision 1): the one line under the
 // card count says that more cards than are free together join the waiting
 // list.

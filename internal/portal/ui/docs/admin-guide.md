@@ -1,6 +1,6 @@
 # Administrator guide
 
-This guide is for the administrators of OpenGPUaaS: the people who decide who gets which GPUs. It is written for someone who has never seen the product. The first part explains how the platform works; the second gives each task as steps, with the page of the portal to open. The reference sections after them hold the details. The portal shows this same text on the Guide tab of its Admin view. For installation see [install.md](install.md); for the design see [architecture.md](architecture.md); what users read is [the user guide](user-guide.md).
+This guide is for the administrators of OpenGPUaaS: the people who decide who gets which GPUs. It is written for someone who has never seen the product. The first part explains how the platform works; the second gives each task as steps, with the page of the portal to open. The reference sections after them hold the details. The portal shows this same text under **Guide** in the Administration group of its side menu. For installation see [install.md](install.md); for the design see [architecture.md](architecture.md); what users read is [the user guide](user-guide.md).
 
 ## How the platform works
 
@@ -61,44 +61,46 @@ This guide is for the administrators of OpenGPUaaS: the people who decide who ge
 
 ## How to work with it
 
+The portal's pages are in the side menu on its left. Administrators also see the menu's **Administration** group, with the pages named below: Reservations, Namespaces, Teams, Pools, Settings, Approvals, Fragmentation, Billing and Guide. On a screen narrower than 1,200 pixels the menu folds away; the menu button at the top left opens it.
+
 ### Give a namespace GPU access
 
-1. Open the Admin view, tab **Namespaces**.
+1. Open **Namespaces** in the Administration menu.
 2. Find the namespace and set its **Team** and its **Level**, then press **Save**. The save changes the namespace's labels with your own cluster rights: it needs the right to patch namespaces, which a cluster administrator has. Without it, the page shows the labels read-only.
-3. Without the portal, a cluster administrator runs `oc label namespace <namespace> opengpuaas.io/team=<team> opengpuaas.io/level=<level>` (with the label keys in force, shown on the **Settings** tab).
-4. Open the **Teams** tab: the team appears with its namespaces and the pools it may use.
+3. Without the portal, a cluster administrator runs `oc label namespace <namespace> opengpuaas.io/team=<team> opengpuaas.io/level=<level>` (with the label keys in force, shown on the **Settings** page).
+4. Open **Teams**: the team appears with its namespaces and the pools it may use.
 
 ### Raise a namespace's level
 
-1. Open the Admin view, tab **Namespaces**.
+1. Open **Namespaces** in the Administration menu.
 2. Choose the new **Level** of the namespace and press **Save** (or run `oc label namespace <namespace> opengpuaas.io/level=<level> --overwrite`).
 3. The namespace may now use the pools of the new level. Its running reservations keep their end dates; its users may extend them up to the new maximum.
 
 ### Mark pools default, open a pool to a team, set quotas
 
-1. Open the Admin view, tab **Pools**. Every pool of the installation is listed. A card model that no pool selects is listed under **Card models without a pool**; a cluster administrator adds the pool (see "Pools and sizes" below).
+1. Open **Pools** in the Administration menu. Every pool of the installation is listed. A card model that no pool selects is listed under **Card models without a pool**; a cluster administrator adds the pool (see "Pools and sizes" below).
 2. For a pool, set its **Display name**, its **Service level** (**Default pool (every level)**, which every team may use; **Level X and above**; or **Grant only**, for the teams it is granted to), its **Quota per team** and its **Lifetime limit per team**, then press **Save**.
-3. To change one team only, open the **Teams** tab and choose the team.
+3. To change one team only, open **Teams** and choose the team.
 4. Under **Pools for this team**, switch a pool on or off for the team, or give it a non-default pool, and set a **Quota override** or a **Lifetime limit override**; press **Save**. **Use the pool defaults** removes the overrides.
 5. **GPU for team** switches the whole team on or off. A team switched off keeps its running reservations to their end; new requests and extensions are refused.
 
 ### Approve, refuse or switch a Lifetime request
 
-1. Open the Admin view, tab **Approvals**. The tab shows the number of requests waiting.
+1. Open **Approvals** in the Administration menu. While requests wait, the menu entry shows their number.
 2. For each request, read the team, the pool and size, and the team's lifetime limit.
 3. Press **Approve**, or write a reason (the requester reads it) and press **Refuse**. A decision is final: to undo it, delete the reservation. The portal refuses a decision by the person named as the request's requester; that rule is the portal's only, and an administrator who may create reservations in the namespace with `oc` can name someone else.
-4. To make a Timed reservation Lifetime without a request, use **Make Lifetime** on the **Reservations** tab.
+4. To make a Timed reservation Lifetime without a request, use **Make Lifetime** on the **Reservations** page.
 
 ### Delete or renew any reservation
 
-1. Open the Admin view, tab **Reservations**. Filter by namespace or phase if needed.
+1. Open **Reservations** in the Administration menu. Filter by namespace or phase if needed.
 2. Open a row's detail panel for its device, pods, usage and dates.
 3. Open the row's **Actions** menu. To renew, enter the **Duration from creation** and press **Renew**. To give the GPU back, choose **Delete**; when pods use the reservation, a page lists them and asks for confirmation.
 4. A deleted reservation whose pods still run waits until the date shown as "pods stopped on"; then its pods are stopped and the GPU goes back to the pool.
 
 ### Put a card in maintenance and warn its teams
 
-1. Open the Admin view, tab **Pools**, and go to the pool's **Maintenance** block.
+1. Open **Pools** in the Administration menu, and go to the pool's **Maintenance** block.
 2. Choose the card, or **Every card of node N in this pool**, and the date and time (UTC, to the minute, in the future) from which it is out of service. Press **Put in maintenance**. Choose the date one expiry grace (`--expiry-grace`, 72 hours by default) before the work: a reservation that ends at the date may hold the card through its grace.
 3. From then on no reservation that would still run at the date lands on the card; reservations that end before it still may. Renewals of reservations on the card end at the date at the latest, and a Lifetime on it is not activated. Nothing running is stopped.
 4. The block lists the reservations on the card, their team and end date, marked "ends after maintenance starts" when they run past it. Press **Copy** under **Teams to warn** and send that text to the teams: the platform sends no mail. The teams also see the chip "Maintenance <date>" (then "In maintenance") on My namespaces.
@@ -107,53 +109,53 @@ This guide is for the administrators of OpenGPUaaS: the people who decide who ge
 
 Use it when a GPU must come back at once, for example from a namespace that lost its GPU access. It is the only way an administrator stops running pods.
 
-1. Open the Admin view, tab **Reservations**, and the row's **Actions** menu. **Reclaim now...** is offered on every reservation that pods use, also one already deleted and waiting for its "pods stopped on" date.
+1. Open **Reservations** in the Administration menu, and the row's **Actions** menu. **Reclaim now...** is offered on every reservation that pods use, also one already deleted and waiting for its "pods stopped on" date.
 2. The page lists the pods and warns that they are stopped now. Write a reason (one line, at most 200 characters): the namespace's users read it. Press **Reclaim now**.
 3. The portal checks that you may patch and delete that reservation, marks it with the annotation `opengpuaas.io/reclaim`, deletes it, and records the event `AdminReclaimed` with your name and the reason. If the delete fails, the portal removes the mark again and the page says "Nothing was stopped; the mark was removed; try again."
 4. The controller stops the pods that use the reservation's claim at once, each within its own termination grace period (condition `Reclaimed`, event `Reclaimed`, then `PodStopped` for each pod), deletes the claim, and gives the GPU back. Pods that do not use the claim are not touched. Until it is gone the users see the reservation as **Releasing** with "Reclaimed now: <reason>". Its billing record ends with the reason `Reclaimed`, at the time the pods are gone. A reservation whose pods are already gone when the controller acts ends `Deleted`, as any delete.
-5. Without the portal: `oc annotate gpureservation <name> -n <namespace> opengpuaas.io/reclaim='{"at":"<now, RFC 3339>","reason":"<reason>"}'`, then `oc delete gpureservation <name> -n <namespace>` within 10 minutes. The mark counts only when its `at` is at most 10 minutes before the deletion (or after it, for a reservation already deleted): a mark left on a reservation does not stop the pods of a later deletion. A value that does not parse, or a stale one, is ignored (the controller logs it) and the usual stop date applies. No admission rule limits this annotation yet: whoever may change the reservation may set it.
+5. Without the portal: `oc annotate gpureservation <name> -n <namespace> opengpuaas.io/reclaim='{"at":"<now, RFC 3339>","reason":"<reason>"}'`, then `oc delete gpureservation <name> -n <namespace>` within 10 minutes. The mark counts only when its `at` is at most 10 minutes before the deletion (or after it, for a reservation already deleted): a mark left on a reservation does not stop the pods of a later deletion. A value that does not parse, or a stale one, is ignored (the controller logs it) and the usual stop date applies. Only a cluster administrator may set this annotation with `oc` (`gpureservation-policy` refuses it from anyone else but the portal); anyone who may change the reservation may remove it. Re-applying a reservation manifest exported with `oc get -o yaml` that carries `metadata.finalizers` is refused for anyone without `update` on `gpureservations/finalizers`: strip `metadata.finalizers` first.
 
 ### Turn idle release on or off and set its delay
 
-1. Open the Admin view, tab **Settings**, card **Idle reservations**. It shows the idle threshold, whether idle release is on, and its delay.
+1. Open **Settings** in the Administration menu, card **Idle reservations**. It shows the idle threshold, whether idle release is on, and its delay.
 2. The portal never changes these settings. Copy the command shown under the value to change and have a cluster administrator run it.
 3. The controller reads the new value at once. Turning idle release off withdraws every release already scheduled.
 
 ### Read the usage and the billing report, and export it
 
-1. Open the Admin view, tab **Reservations**. The usage of each reservation (active, idle since, release at) and its peak over the reserved size are in its row and its detail panel. The page queries no monitoring system: the figures are those the platform publishes on each reservation, at most every 5 minutes.
-2. Open the **Billing** tab. Choose the month and how to group (team, organisation, namespace, pool, card model or kind), then press **Show report**.
+1. Open **Reservations** in the Administration menu. The usage of each reservation (active, idle since, release at) and its peak over the reserved size are in its row and its detail panel. The page queries no monitoring system: the figures are those the platform publishes on each reservation, at most every 5 minutes.
+2. Open **Billing** in the Administration menu (the **Billing** above it is a user's own report). Choose the month and how to group (team, organisation, namespace, pool, card model or kind), then press **Show report**.
 3. Press **Export CSV** or **Export JSON** for every billable interval of the month, for a billing system. A month still running shows "As of" and its figures grow; a closed month no longer changes.
-4. Hours without a price weight are shown as unpriced, never as zero: set a price weight on the **Pools** tab so that later hours are priced.
+4. Hours without a price weight are shown as unpriced, never as zero: set a price weight on the **Pools** page so that later hours are priced.
 
 ### Demand figures
 
 They answer "do we need more cards, and in which pool".
 
-1. Open the Admin view, tab **Pools**. Each pool's card has a line **Demand, last 24 h**: the requests refused, by reason (for example `OverQuota`, `PoolNotOpen`); the requests waiting for a free device now; the most devices held at one time; how long the pool had no free device of any size it offers. Devices of every size count one each, and "full" means no size at all is free: requests for a large size can wait while small slices are free, which the waiting count shows.
+1. Open **Pools** in the Administration menu. Each pool's card has a line **Demand, last 24 h**: the requests refused, by reason (for example `OverQuota`, `PoolNotOpen`); the requests waiting for a free device now; the most devices held at one time; how long the pool had no free device of any size it offers. Devices of every size count one each, and "full" means no size at all is free: requests for a large size can wait while small slices are free, which the waiting count shows.
 2. Read them together. A pool often full with requests waiting needs more cards or shorter reservations. Many `OverQuota` refusals with free devices mean the team quotas are too low, not the cards too few. `PoolNotOpen`, `NoLevel` and `BelowLevel` are access questions.
 3. For longer periods and alerts use the metrics (see [Metrics](#metrics)): `opengpuaas_requests_rejected_by_pool_total`, `opengpuaas_requests_waited_total`, `opengpuaas_requests_waiting`, `opengpuaas_pool_devices_in_use_peak` (windows 1h, 24h, 7d), `opengpuaas_pool_full_seconds_total` and the waiting time `opengpuaas_time_to_reserved_seconds`. For example, the hours pool A was full over the last day: `increase(opengpuaas_pool_full_seconds_total{pool="A"}[1d]) / 3600`.
 4. The controller keeps these figures in memory: after a restart or a change of leader they start again from nothing (the Pools line and the peaks and full time; the counters restart at zero, which Prometheus handles). For the first day after that, the line reads **Demand, since** and the time they start. The page follows a change of the requests or the devices within about a minute (at most one refresh a minute); the time full is counted in whole minutes, up to the controller's last look at the pool, which comes with every change of the pool and at least every 10 minutes, so on a pool that stays full it grows in steps of up to 10 minutes.
 
 ### Read the trail
 
-1. Open the Admin view, tab **Teams**, and choose a team. Its **Trail** card lists the administrators' changes to its settings: when, who and what.
-2. The **Pools** tab shows the same for each pool.
-3. The **Reservations** tab ends with the **History** of renewals, deletions and other events. Events expire, so the history is best effort; the cluster's audit log is the complete record.
+1. Open **Teams** in the Administration menu, and choose a team. Its **Trail** card lists the administrators' changes to its settings: when, who and what.
+2. The **Pools** page shows the same for each pool.
+3. The **Reservations** page ends with the **History** of renewals, deletions and other events. Events expire, so the history is best effort; the cluster's audit log is the complete record.
 
 ### See the reservations that ended
 
-1. Open the Admin view, tab **Reservations**, and follow **Past reservations** under the table (`/admin/past`).
+1. Open **Reservations** in the Administration menu, and follow **Past reservations** under the table (`/admin/past`).
 2. Choose the month and, if needed, a namespace, a team or a pool, then press **Filter**. The rows are the reservations with a billing record in that month that have ended, newest end first, at most 200 ("Showing 200 of N": filter to see the others). **From** sorts by start. The team shown, and matched by the team filter, is the one billed when the reservation ended.
 3. Each row says how the reservation ended: **Released** (deleted by a user or an administrator), **Expired**, **Idle** (released for inactivity), **Reclaimed** ("Reclaim now") or **Deleted** (gone without the controller's release; the end time is an estimate).
 
-The view reads the billing records, so it reaches back exactly as far as the billing retention (13 months unless changed on the `OpenGPUaaS`) and lists only reservations that held a GPU; a reservation refused or never placed leaves no record. The record does not name who requested or deleted a reservation: the History and the portal's log do. For every interval of a month, use the **Billing** tab's exports. Users see the rows of their own namespaces under **Past reservations** on My namespaces (this month and the last, at most 20 per namespace), under the rule of the billing exports: only a namespace whose reservations they may list and that has a team, and only the reservations billed to that team.
+The view reads the billing records, so it reaches back exactly as far as the billing retention (13 months unless changed on the `OpenGPUaaS`) and lists only reservations that held a GPU; a reservation refused or never placed leaves no record. The record does not name who requested or deleted a reservation: the History and the portal's log do. For every interval of a month, use the exports of the Administration menu's **Billing**. Users see the rows of their own namespaces under **Past reservations** on My namespaces (this month and the last, at most 20 per namespace), under the rule of the billing exports: only a namespace whose reservations they may list and that has a team, and only the reservations billed to that team.
 
 ### What each alert means and what to do
 
 - **Mode mismatch** (Pools): the cards of the pool publish another MIG mode than the one set. New reservations in the pool wait. Align the setting with the cards, or the cards with the setting.
 - **Waiting** (Reservations, the user's My namespaces; the chip "Waiting" and the place, for example "position 3 of 5", best effort): a reservation found no free device of its size and is on the waiting list of its pool and size. The oldest reservation of the list that fits is placed first; its time runs while it waits; nothing is evicted and nothing has a priority. The metrics `opengpuaas_waiting_list_length` and `opengpuaas_waiting_list_oldest_seconds` show the lists. A list that does not move needs capacity (see Pool full).
-- **Pool full** (users read "Pool X is full, contact the administrator."): no slice of a size is free. See the **Fragmentation** tab for what holds the cards; free or add capacity, or ask users to release what they do not use.
+- **Pool full** (users read "Pool X is full, contact the administrator."): no slice of a size is free. See the **Fragmentation** page for what holds the cards; free or add capacity, or ask users to release what they do not use.
 - **Over quota** (Teams): the team holds more than its quota in a pool, usually after the quota was lowered. Nothing running is stopped; new requests and extensions of the team are refused until its use is under the limit. Raise the quota or let reservations end.
 - **No level** (Namespaces, and the user's My namespaces): the namespace has a team but no configured level, so it gets no GPU. Set its level.
 - **Card unhealthy** (Reservations, the user's My namespaces; "Unhealthy: <reason>" on the card in Inventory, Pools and Fragmentation): the driver reports the card faulty (memory errors, off the bus, another fault), or publishes no device of the card at all any more. The card takes no new reservation; the reservations on it keep running (unless the driver's taint has effect `NoExecute`: Kubernetes then evicts their pods), are counted and billed until deleted, and cannot be renewed. Ask the team to reserve again for a healthy card and delete the old reservation; have the card repaired. When the driver reports it healthy again the alert clears by itself (see "Card health" below). A slice that disappears while its card stays published (a re-cut) is not this alert: its reservation says only that the slice is no longer published.
@@ -162,9 +164,9 @@ The view reads the billing records, so it reaches back exactly as far as the bil
 
 ### Where the settings live and who applies them
 
-- **Pools and teams** (quotas, levels of pools, access, price weights) live in the `GPUPool` and `GPUTeam` objects. Administrators change them from the **Pools** and **Teams** tabs; each change is recorded in the trail.
-- **Namespace labels** (team, level, organisation) live on the namespaces. Cluster administrators set them, from the **Namespaces** tab with their own rights or with `oc`.
-- **Cluster settings** (label keys, service levels and their durations, idle threshold and release, MIG mode) live in the `OpenGPUaaS` object named `cluster`. The **Settings** tab shows them and previews a change of label keys; a cluster administrator applies the command it shows. The portal never writes its own configuration.
+- **Pools and teams** (quotas, levels of pools, access, price weights) live in the `GPUPool` and `GPUTeam` objects. Administrators change them from the **Pools** and **Teams** pages; each change is recorded in the trail.
+- **Namespace labels** (team, level, organisation) live on the namespaces. Cluster administrators set them, from the **Namespaces** page with their own rights or with `oc`.
+- **Cluster settings** (label keys, service levels and their durations, idle threshold and release, MIG mode) live in the `OpenGPUaaS` object named `cluster`. The **Settings** page shows them and previews a change of label keys; a cluster administrator applies the command it shows. The portal never writes its own configuration.
 
 ## Reference
 
@@ -174,8 +176,8 @@ The sections below give the details behind the tasks above.
 A pool groups every card of one model in the cluster, whatever node it is on. A pool is a `DeviceClass` that selects one product name. Cards with the same model but different memory are different pools.
 
 - The pools are listed in `--pools` of the controller and of the portal (the same comma-separated DeviceClass names) and in the allowlists of the write-protection policies. A `GPUReservation` naming another pool is refused with "pool X is not offered" and the list of pools.
-- The controller creates the `GPUPool` object of each pool. The portal changes its settings on the Pools tab and never creates or deletes one.
-- **Adding a pool.** The Pools tab lists, under "Card models without a pool", the card models the driver publishes that no pool selects. The portal creates no DeviceClass: a cluster administrator applies the DeviceClass, the `--pools` of the controller and the portal and the allowlists of the write-protection policies together, so that the new pool is protected from its first second (see the install guide).
+- The controller creates the `GPUPool` object of each pool. The portal changes its settings on the Pools page and never creates or deletes one.
+- **Adding a pool.** The Pools page lists, under "Card models without a pool", the card models the driver publishes that no pool selects. The portal creates no DeviceClass: a cluster administrator applies the DeviceClass, the `--pools` of the controller and the portal and the allowlists of the write-protection policies together, so that the new pool is protected from its first second (see the install guide).
 - **Removing a pool.** First release its reservations, or let them end: once the write-protection policies no longer list the pool, a namespace editor could change its remaining claims. Then remove the pool from the DeviceClasses and from the lists above together, and run the preflight.
 - Every DeviceClass of the GPU driver must be a pool, or be disabled in the driver's installation: the write protection covers only the pools in the list. The controller logs a warning at start for a class that selects a pool driver's devices without being a pool.
 - Device attributes: `--product-attribute` (default `productName`, recorded in `status.model`), `--card-attribute` (default `parentUUID`, recorded in `status.card`), and for static MIG `--type-attribute` (default `type`: `gpu` for a whole card, `mig` for a slice) and `--parent-attribute` (default `parentUUID`, the card of a slice). The controller and the portal take the same values.
@@ -222,7 +224,7 @@ In Static MIG nothing is packed: a slice is a fixed device, and the claim asks f
 
 ## Durations
 
-- Each service level has a **Timed default**, which the Assign page proposes, and a **Timed maximum**, counted from the creation of the reservation: by default 72h and 720h for every level. They live in the `OpenGPUaaS` object; the Settings tab shows them with the command a cluster administrator runs to change them.
+- Each service level has a **Timed default**, which the Assign page proposes, and a **Timed maximum**, counted from the creation of the reservation: by default 72h and 720h for every level. They live in the `OpenGPUaaS` object; the Settings page shows them with the command a cluster administrator runs to change them.
 - Admission refuses a request or an extension beyond the maximum of the namespace's level. A namespace without a configured level gets no GPU.
 - Lowering a maximum keeps the end date of every running reservation; it applies to new requests and extensions. A reservation whose end date is now beyond the maximum keeps it and cannot be extended.
 - A Lifetime reservation, once active, has no end date.
@@ -244,7 +246,7 @@ The DRA driver reports a faulty card with a taint of effect `NoSchedule` or `NoE
 
 `--expiry-grace` on the controller (default `72h`, from `0` to `720h`) is the time between a reservation's end date and its deletion date. The controller refuses to start with a value outside these bounds.
 
-- **At the end date** the reservation turns `Expired`; `status.deleteAfter` holds the deletion date, and the `Expired` condition and event say when it will be deleted. My namespaces shows "Will be deleted on"; the Admin view shows the date in the reservation's detail panel. Renewing before the deletion date clears both.
+- **At the end date** the reservation turns `Expired`; `status.deleteAfter` holds the deletion date, and the `Expired` condition and event say when it will be deleted. My namespaces shows "Will be deleted on"; the Administration menu's Reservations page shows the date in the reservation's detail panel. Renewing before the deletion date clears both.
 - **The published date only moves later.** It is the latest of the date already published, the end date plus the grace, and the first publication plus the grace. The controller acts on a date only after reading it back from the API server, never in the reconcile that set or moved it. Raising `--expiry-grace` moves the dates of expired reservations later; lowering it moves none earlier. A grace of 0 (tests and development clusters) deletes at the end date. The one exception is **Reclaim now**: it moves the stop date of the deleted reservation to now (condition `Released=False`, reason `Reclaimed`).
 - **At the deletion date** the controller deletes the `GPUReservation` (event `DeletedAfterExpiry`) and stops the pods that use its claim, as listed in the claim's `status.reservedFor`. Each such pod is deleted once with its own `terminationGracePeriodSeconds`, never forced, and gets the event `PodStopped`, also recorded on the reservation. When the claim carries the scheduler's delete-protection finalizer, the claim is deleted first, so the scheduler gives it to no new pod. The reservation is `Releasing` with reason `StoppingPods` until no pod uses the claim; then the claim goes and the GPU goes back to the pool. The pods are deleted, not evicted: PodDisruptionBudgets are not consulted.
 - **Pods made by a controller** (Deployments, StatefulSets, Jobs and the like) are stopped the same way; their owner is left alone and its replacement pod stays `Pending`. The `PodStopped` event names the owner. Tell the namespace's users to scale such workloads down or move them to a new reservation before the deletion date.
@@ -254,7 +256,7 @@ The DRA driver reports a faulty card with a taint of effect `NoSchedule` or `NoE
 
 ## How deleting and expiry work
 
-This is what the Reservations page of the Admin view refers to under its table.
+This is what the Reservations page of the Administration menu refers to under its table.
 
 - **Deleting a reservation** gives its GPU back to the pool. While no pod uses it, it goes at once. While pods still use it, the reservation waits until a stop date, shown in its detail panel as "pods stopped on": the reservation's own deletion date if it had one, otherwise the later of its end date plus the grace period and the moment of the delete plus that grace period. The grace period is three days unless it was set to another length at install time (from none to 30 days). On that date the platform stops those pods, each within its own termination grace period, and then gives the GPU back.
 - **An expired reservation** is deleted on the date shown in its detail panel under "Deleted on". The date is set when it expires and is never moved earlier. On that date the platform first stops the pods that still use the reservation, then gives the GPU back.
@@ -262,11 +264,11 @@ This is what the Reservations page of the Admin view refers to under its table.
 - **A reservation that lost its team access** (its namespace has no team label any more, moved to another team, or its team is switched off) cannot be renewed and runs until its end date. Nothing is stopped. Its detail panel says what gives access back.
 - **The usage figures** are what the platform publishes on each reservation, at most every 5 minutes; the portal queries no monitoring system. The Usage header sorts the table by the peak over the reserved size (again to reverse); reservations without the figure come last. The table can also be sorted by GPU use, last activity, usage state (Active, Idle with the longest first, Release at with the soonest first, Unknown) or suggested size with the `sort` parameter of the page's address (`use`, `activity`, `state`, `suggested`; a leading `-` reverses).
 
-## The Admin view
+## The Administration pages
 
 Only holders of the `opengpuaas-admin` role see these pages. A fresh install has none unless `scripts/install.sh` was given `--admin-user` or `--admin-group`. Add or remove administrators with `scripts/grant-admin.sh --user <name>` (or `--group <name>`, `--remove` to withdraw), which keeps them in one ClusterRoleBinding, `opengpuaas-admins`, and refuses `system:` names such as `system:authenticated`. The portal asks the API server, fresh on every request, whether the user holds the marker permission (verb `administer` on `gpureservations/admin`). Anyone else gets "not found" on every `/admin` route, so the surface is not advertised; a failed review answers 503. Every write goes through the portal's write path (fresh identity, CSRF token bound to the identity, Origin check, body limit, 10 writes per minute per identity) and produces one structured log line.
 
-The tabs:
+The pages, in the Administration group of the side menu (the Approvals entry shows the number of requests waiting):
 
 - **Reservations**: every reservation of every namespace, at most the first 200 matching the filters, with a detail panel per row and an Actions menu (Renew, Make Lifetime, Approve or Refuse a waiting request, Delete, Reclaim now). Each write carries the identity of the reservation the page showed; if it changed meanwhile, the portal answers "Changed since you looked" and writes nothing. The **History** below the table shows the 50 most recent events about reservations, newest first; it is best effort (events expire, and whoever may create events in a namespace may write one), and a row whose source is neither the controller nor the portal is marked. A link under the table opens **Past reservations** (`/admin/past`), the reservations that ended, from the billing records.
 - **Namespaces**: every namespace with its team, organisation and level; a save changes the labels with the administrator's own token, so it needs the right to patch namespaces.
@@ -365,7 +367,7 @@ The portal serves `/metrics` over HTTPS on `--metrics-bind-address` (`:8444` in 
 | `portal_sar_total` | SubjectAccessReviews sent, by result; cached answers are not counted. |
 | `opengpuaas_namespace_label_fence_present` | 1 when `namespace-label-fence` and its binding were found at the portal's last read of them, 0 when either was missing: alert on 0 for 5 minutes. |
 
-The 95th percentile of the Admin view's latency:
+The 95th percentile of the Administration pages' latency:
 
 ```
 histogram_quantile(0.95, sum by (le) (rate(portal_http_request_duration_seconds_bucket{route="/admin"}[5m])))
@@ -424,7 +426,7 @@ When the portal refuses a state-changing request (a cross-origin POST, a public-
 - **Administrators.** The portal acts with its own ServiceAccount for a user whose fresh review says `administer` on `gpureservations/admin`: renew or delete any reservation, decide Lifetime requests, change the settings of pools and teams, and read every reservation, event, pool, team and card. The portal never writes its own configuration (the `OpenGPUaaS` object) and creates no DeviceClass.
 - **Admission policies** (ValidatingAdmissionPolicy, installed with the application) reject GPU `ResourceClaim` and `ResourceClaimTemplate` writes for the pools and allocation pod writes from anyone but the controller, reject pods that request a pool as an extended resource, guard the policy parameters, and validate `GPUReservation` objects: team and level of the namespace, offered pool and size, duration within the level's maximum, requester, approval and finalizer.
 - **Controller restrictions.** The policies `controller-restrictions-assignments`, `controller-restrictions-claims` and `controller-restrictions-pods` limit the controller's own writes: reservations deleted only when expired with a stored date, claims only in the allowed shapes, allocation pods only in namespaces with a team, and pod deletes only of pods that use a reservation's claim, never with a shorter grace period than their own.
-- **What users can never do:** create or edit GPU claims, templates or allocation pods; request a GPU as an extended resource; write `GPUReservation` status or remove the controller's finalizer; set their namespace's team or level; use a pool not open to their team; go over their team's quota or their level's maximum; see the Admin view.
+- **What users can never do:** create or edit GPU claims, templates or allocation pods; request a GPU as an extended resource; write `GPUReservation` status or remove the controller's finalizer; set their namespace's team or level; use a pool not open to their team; go over their team's quota or their level's maximum; see the Administration pages.
 - **Metrics.** `/metrics` of both components over TLS, readable only with a token allowed to get `/metrics`, and reachable only from the platform Prometheus pods; see [Scraping and access](#scraping-and-access).
 - **Pod security.** Restricted SCC for every pod, read-only root filesystem, no added capabilities, TLS inside the cluster, default-deny ingress, no secret in the repository.
 - Full details, including the threat decisions behind them: [architecture.md](architecture.md), section 9.

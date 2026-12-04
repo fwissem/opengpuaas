@@ -15,7 +15,8 @@
     {{if .Writable}}<span class="label label-green">Can deploy</span>{{else}}<span class="label">Read only</span>{{end}}
     {{with .Level}}<span class="label label-purple">Level: {{.}}</span>{{end}}
     {{with .MaxDuration}}<span class="muted">Longest duration: {{.}}</span>{{end}}
-    {{if and .Writable (not .NoLevel)}}<a href="/assign?namespace={{.Name}}">Assign a GPU here</a>{{end}}
+    {{/* Without a reservation the empty state's button is the one action. */}}
+    {{if and .Writable (not .NoLevel) (or .Assignments .AssignmentsHidden)}}<a href="/assign?namespace={{.Name}}">Assign a GPU here</a>{{end}}
   </div>
   {{with .NoLevel}}<div class="alert alert-info" role="status">{{.}}</div>{{end}}
   {{with .LevelsProblem}}<div class="alert alert-warning" role="status">{{.}}</div>{{end}}
@@ -157,7 +158,13 @@
     {{end}}
   </div>
   {{else}}
-  <p class="muted">No reservation in this namespace.</p>
+  {{/* The emptystate partial's markup in a div, not a section: the tests (unit and e2e) cut a namespace's card at its first </section>. */}}
+  <div class="pf-v6-c-empty-state"><div class="pf-v6-c-empty-state__content">
+    {{template "emptyicon"}}
+    <h4 class="pf-v6-c-empty-state__title-text">No reservation in this namespace.</h4>
+    <div class="pf-v6-c-empty-state__body"><p>A GPU slice you reserve for {{.Name}} shows here, with its status and the claim to use in a pod.</p></div>
+    {{if and .Writable (not .NoLevel)}}<div class="pf-v6-c-empty-state__footer"><div class="pf-v6-c-empty-state__actions"><a class="btn btn-primary" href="/assign?namespace={{.Name}}">Reserve a GPU</a></div></div>{{end}}
+  </div></div>
   {{end}}
   {{end}}
   {{with .Past}}
