@@ -203,7 +203,7 @@ func TestAdminOverviewDemand(t *testing.T) {
 	median, _ := history.MedianWait(buckets)
 	want := strconv.FormatFloat(float64(median.Round(time.Second)/time.Second)/60, 'f', 1, 64)
 	want = strings.TrimSuffix(want, ".0")
-	if wait := tableRows(t, body, "Median wait, min");!strings.Contains(strings.Join(wait[1], "|"), "|"+want+"|4") {
+	if wait := tableRows(t, body, "Median wait, min"); !strings.Contains(strings.Join(wait[1], "|"), "|"+want+"|4") {
 		t.Errorf("median wait row %q, want %s min over 4 reserved", wait[1], want)
 	}
 }
