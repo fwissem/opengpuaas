@@ -60,7 +60,7 @@ func (r *GPUReservationReconciler) creationsReady() bool {
 // labels only).
 var admissionRefusals = []string{
 	v1alpha1.ReasonNoTeamLabel, v1alpha1.ReasonNoLevel, v1alpha1.ReasonRejected,
-	v1alpha1.ReasonUnknownPool, v1alpha1.ReasonOverCreationLimit,
+	v1alpha1.ReasonUnknownPool, v1alpha1.ReasonOverCreationLimit, v1alpha1.ReasonOverStock,
 }
 
 // notAdmitted tells, from the status only the controller writes, that the
