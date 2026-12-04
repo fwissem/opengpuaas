@@ -13,7 +13,7 @@ This guide is for the administrators of OpenGPUaaS: the people who decide who ge
 
 ### Static MIG and Dynamic MIG
 
-- **Static MIG** is the default. Each card is cut into a fixed layout of slices outside the product (MIG Manager or `nvidia-smi`, then a restart of the driver's GPU plugin). A pool offers exactly the sizes that are cut. A slice is free when no reservation holds it. When no slice of the size asked for is free, the user reads "Pool X is full, contact the administrator."
+- **Static MIG** is the default. Each card is cut into a fixed layout of slices outside the product (MIG Manager or `nvidia-smi`, then a restart of the driver's GPU plugin). A pool offers exactly the sizes that are cut. A slice is free when no reservation holds it. When no slice of the size asked for is free, the user reads "Pool X is full, contact the administrator." with the place on the waiting list
 - **Dynamic MIG**, where the driver cuts slices on demand, is a Technology Preview, not for production.
 - The Pools page shows each pool's detected mode and each card's fixed layout, slice by slice. When the cards publish another mode than the one set, the pool shows a mode mismatch and new reservations there wait; nothing running is touched.
 
@@ -33,7 +33,7 @@ This guide is for the administrators of OpenGPUaaS: the people who decide who ge
 ### Team quota per pool
 
 - Each team has a **quota** per pool, in GB of GPU memory, shared by all its namespaces. A whole card counts for its full memory.
-- The quota is the pool's quota per team unless the team has its own. A team may also have a lifetime limit: the part of the quota its Lifetime reservations may hold.
+- The quota is the pool's quota per team unless the team has its own. A team may also have a lifetime limit: the part of the quota its Lifetime reservations may hold. The limit is the team's own, else the pool's, else 0: until one is set, no Lifetime reservation becomes active.
 - A request that would take the team over its quota is refused at once with the figures, per namespace. Nothing is queued for quota.
 
 ### Timed and Lifetime reservations
@@ -86,7 +86,7 @@ This guide is for the administrators of OpenGPUaaS: the people who decide who ge
 
 1. Open the Admin view, tab **Approvals**. The tab shows the number of requests waiting.
 2. For each request, read the team, the pool and size, and the team's lifetime limit.
-3. Press **Approve**, or write a reason (the requester reads it) and press **Refuse**. A decision is final: to undo it, delete the reservation.
+3. Press **Approve**, or write a reason (the requester reads it) and press **Refuse**. A decision is final: to undo it, delete the reservation. The portal refuses a decision by the person named as the request's requester; that rule is the portal's only, and an administrator who may create reservations in the namespace with `oc` can name someone else.
 4. To make a Timed reservation Lifetime without a request, use **Make Lifetime** on the **Reservations** tab.
 
 ### Delete or renew any reservation
@@ -152,6 +152,7 @@ The view reads the billing records, so it reaches back exactly as far as the bil
 ### What each alert means and what to do
 
 - **Mode mismatch** (Pools): the cards of the pool publish another MIG mode than the one set. New reservations in the pool wait. Align the setting with the cards, or the cards with the setting.
+- **Waiting** (Reservations, the user's My namespaces; the chip "Waiting" and the place, for example "position 3 of 5", best effort): a reservation found no free device of its size and is on the waiting list of its pool and size. The oldest reservation of the list that fits is placed first; its time runs while it waits; nothing is evicted and nothing has a priority. The metrics `opengpuaas_waiting_list_length` and `opengpuaas_waiting_list_oldest_seconds` show the lists. A list that does not move needs capacity (see Pool full).
 - **Pool full** (users read "Pool X is full, contact the administrator."): no slice of a size is free. See the **Fragmentation** tab for what holds the cards; free or add capacity, or ask users to release what they do not use.
 - **Over quota** (Teams): the team holds more than its quota in a pool, usually after the quota was lowered. Nothing running is stopped; new requests and extensions of the team are refused until its use is under the limit. Raise the quota or let reservations end.
 - **No level** (Namespaces, and the user's My namespaces): the namespace has a team but no configured level, so it gets no GPU. Set its level.
@@ -281,7 +282,7 @@ The tabs:
 
 The platform Prometheus (`prometheus-k8s` in `openshift-monitoring`) scrapes both components every 30 seconds; the metrics are in the console under Observe, Metrics. How it is wired is in [Scraping and access](#scraping-and-access) below. Every metric carries its meaning in its `# HELP` line on `/metrics`.
 
-The controller serves `/metrics` over HTTPS on `--metrics-bind-address` (`:8443`; the Service `opengpuaas-controller-metrics`). Besides the standard controller-runtime and Go metrics, the main ones:
+The controller serves `/metrics` over HTTPS on `--metrics-bind-address` (`:8443`; the Service `opengpuaas-controller-metrics`). Besides the standard controller-runtime and Go metrics, all of the controller's own:
 
 | Metric | Meaning |
 |---|---|
@@ -314,7 +315,44 @@ The controller serves `/metrics` over HTTPS on `--metrics-bind-address` (`:8443`
 | `opengpuaas_requests_waiting` | Requests waiting for capacity now (`NoCapacity` or `Queued`), per pool. |
 | `opengpuaas_pool_devices_in_use_peak` | The most devices held at one time, per pool, over the window `1h`, `24h` or `7d`. |
 | `opengpuaas_pool_full_seconds_total` | Seconds a pool had no free device of any size it offers. |
-| `opengpuaas_billing_reserved_gb_hours` | Billed GB-hours of the month; the other billing metrics give card-hours, cost units and the state of the billing store. |
+| `opengpuaas_placements_total` | Placements of claims by result: `position`, `preferred`, `fallback` or `none` (see Packing and position preference). |
+| `opengpuaas_pool_info` | One series per pool, always 1, with its readable name and model, for joins with the metrics labelled by pool. |
+| `opengpuaas_pool_mig_mode` | How the driver of a pool publishes capacity: 1 for its mode, 0 for the others. |
+| `opengpuaas_full_card_only_cards` | Cards of a pool reserved for whole-card use. |
+| `opengpuaas_cards_in_maintenance` | Cards in maintenance (`spec.maintenance` of the pool) by state: `scheduled` before the date, `started` from it. |
+| `opengpuaas_reservations_on_maintenance_cards` | Reservations still on a card in maintenance past its date, by pool and state; `started` above 0 means a reservation still runs on such a card. |
+| `opengpuaas_reservations_device_not_published` | Reservations whose device the driver no longer publishes. |
+| `opengpuaas_reservations_idle_released_total` | Reservations released for inactivity and deleted. |
+| `opengpuaas_reservations_usage_unknown` | Reservations whose usage cannot be measured now. |
+| `opengpuaas_reservations_oversized` | Reservations for which a smaller size would hold the peak memory used, by pool and size. |
+| `opengpuaas_team_pool_open` | 1 when a pool is open to a team, else 0 (the team and pool switches are not folded in). |
+| `opengpuaas_team_lifetime_limit_bytes` | What a team's active Lifetime reservations may hold per pool. |
+| `opengpuaas_team_lifetime_used_bytes` | What a team's active Lifetime reservations hold per pool. |
+| `opengpuaas_namespace_quota_used_bytes` | What a namespace with a team holds per pool. |
+| `opengpuaas_namespace_cap_bytes` | The cap a team's `GPUTeam` sets on one of its namespaces in a pool; only caps that are set. |
+| `opengpuaas_activity_source_up` | 1 after a successful read of the activity source, 0 after a failed one. No series without a source. |
+| `opengpuaas_activity_source_info` | Always 1, labelled with the activity source in force. |
+| `opengpuaas_activity_polls_total` | Polls of the activity source, by result: `ok`, `error` or `signal_error`. |
+| `opengpuaas_activity_poll_duration_seconds` | Duration of one poll of the activity source. |
+| `opengpuaas_activity_devices_unmatched` | Allocated devices whose usage was unknown in the last poll: a device the attributes cannot name, or one the source does not report. |
+| `opengpuaas_billing_reserved_gb_hours` | GiB-hours reserved in the month, by team, pool, model, kind and month (the series carry `organisation` when the organisation key is set). Month-to-date: read by value, never with `rate()`. |
+| `opengpuaas_billing_reserved_card_hours` | Card-hours of whole-card reservations in the month. |
+| `opengpuaas_billing_cost_units` | Cost units of the month (never money), over the intervals that had a price weight. |
+| `opengpuaas_billing_unpriced_gb_hours` | GiB-hours of the month that had no price weight. |
+| `opengpuaas_billing_used_gpu_hours` | GPU-hours of activity of the month's closed intervals, best effort; only with an activity source. |
+| `opengpuaas_billing_namespace_reserved_gb_hours` | GiB-hours of the month by namespace (a namespace that has a team now). |
+| `opengpuaas_billing_namespace_cost_units` | Cost units of the month by namespace. |
+| `opengpuaas_billing_open_intervals` | Billing records with an open interval, per pool. |
+| `opengpuaas_billing_records` | `GPUUsageRecord` objects by state (`open`, `ended`); counted at most every 30 s. |
+| `opengpuaas_billing_record_writes_total` | Writes of a billing record by result: `ok`, `conflict`, `error`. |
+| `opengpuaas_billing_store_write_failures_total` | Failed writes of a billing record by operation (`create`, `update`, `delete`). |
+| `opengpuaas_billing_store_unwritable` | 1 after a failed write or read of a billing record: the records are not being kept up to date. |
+| `opengpuaas_billing_update_errors_total` | Reconciles whose billing record could not be brought up to date. |
+| `opengpuaas_billing_ledger_ready` | 1 once the leader's billing ledger is rebuilt from the store. |
+| `opengpuaas_billing_hold_not_recorded_total` | Holds released without being in their billing record, by reason. |
+| `opengpuaas_billing_records_retired_total` | Ended billing records deleted past the retention. |
+| `opengpuaas_billing_orphans_closed_total` | Billing records closed as Orphaned, with an estimated end. |
+| `opengpuaas_billing_splits_exhausted_total` | Billing records that ran out of intervals. |
 
 The gauges are computed when `/metrics` is read, from the controller's cache, so they cannot drift, and they name no user or reservation. The platform Prometheus stores the metric's `namespace` label as `exported_namespace`: for example `sum by (exported_namespace) (opengpuaas_assignments_expiring) > 0` lists the namespaces to remind. These series are served by the leading replica only.
 
@@ -325,6 +363,7 @@ The portal serves `/metrics` over HTTPS on `--metrics-bind-address` (`:8444` in 
 | `portal_http_requests_total` | Requests on the user listener, by route and status code. |
 | `portal_http_request_duration_seconds` | Request duration on the user listener, by route. |
 | `portal_sar_total` | SubjectAccessReviews sent, by result; cached answers are not counted. |
+| `opengpuaas_namespace_label_fence_present` | 1 when `namespace-label-fence` and its binding were found at the portal's last read of them, 0 when either was missing: alert on 0 for 5 minutes. |
 
 The 95th percentile of the Admin view's latency:
 
@@ -372,7 +411,7 @@ Both binaries log JSON to stderr. Collect it with the cluster's log pipeline for
 
 Portal events (Normal; source component `opengpuaas-portal`), each naming the person: on a `GPUReservation`, `PortalRenewed`, `PortalExtended`, `PortalReleased` and `PortalLifetimeRequested` for a user's action, and `AdminRenewed`, `AdminDeleted`, `AdminReclaimed` (with the reason), `AdminLifetimeApproved`, `AdminLifetimeRefused` and `AdminLifetimeSet` for an administrator's; `AdminPoolSaved` on a `GPUPool`, `AdminTeamSaved` on a `GPUTeam` and `AdminNamespaceLabelled` on a namespace. A failed event is logged and the write stands.
 
-Controller events on the `GPUReservation`: Normal `Reserved`, `Released`, `Expired`, `DeletedAfterExpiry`, `PodStopped` (also on the stopped pod), `Queued`, `ClaimRecreated`, `PlacementFallback`, `PositionFallback`, `IdleReleased`, `IdleReleaseCancelled`, `LifetimeApproved`, `CardRecovered`; Warning `Rejected`, `NoCapacity`, `Unschedulable`, `PodRejected`, `NameConflict`, `ClaimInUse`, `AllocationLost`, `ClaimDeleted`, `MarkingTooLarge`, `IdleReleaseScheduled`, `PodStopFailed`, `BillingHoldNotRecorded`, `CardUnhealthy`, `Reclaimed`. About pools: `PoolEnabled`, `PoolDisabled` and `OldWholeCardKey`.
+Controller events on the `GPUReservation`: Normal `Reserved`, `Released`, `Expired`, `DeletedAfterExpiry`, `PodStopped` (also on the stopped pod), `Queued`, `ClaimRecreated`, `PlacementFallback`, `PositionFallback`, `IdleReleased`, `IdleReleaseCancelled`, `LifetimeApproved`, `CardRecovered`, `MaintenanceCleared`; Warning `MaintenanceScheduled`, `MaintenanceStarted`, `BillingSplitsExhausted`, `Rejected`, `NoCapacity`, `Unschedulable`, `PodRejected`, `NameConflict`, `ClaimInUse`, `AllocationLost`, `ClaimDeleted`, `MarkingTooLarge`, `IdleReleaseScheduled`, `PodStopFailed`, `BillingHoldNotRecorded`, `CardUnhealthy`, `Reclaimed`. About pools: `PoolEnabled`, `PoolDisabled` and `OldWholeCardKey`. On a billing record (`GPUUsageRecord`): the Warning `BillingRecordOrphaned`, when the keeper closes a record whose reservation went without its release.
 
 When the portal refuses a state-changing request (a cross-origin POST, a public-URL refusal or a failed authentication), the log line names who sent it: `user` on administrator routes; on user routes `claimedUser`, the proxy's user header, which is never trusted, only logged (cut to 64 bytes, control and invisible characters replaced by `?`), and `tokenHash`, the first 8 hex characters of the SHA-256 of the access token. The token itself is never logged.
 
@@ -392,7 +431,7 @@ When the portal refuses a state-changing request (a cross-origin POST, a public-
 
 ## Operations
 
-Break-glass: a cluster administrator holding `update` on `gpureservations/finalizers` can remove the release finalizer of a stuck reservation. Doing so leaves a claim reserved by nothing; delete the claim and clear its allocation by hand afterwards.
+Break-glass: a cluster administrator holding `update` on `gpureservations/finalizers` can remove the release finalizer of a stuck reservation. Doing so leaves a claim reserved by nothing; delete the claim and clear its allocation by hand afterwards. The policy `gpureservation-policy` denies every update of a `GPUReservation` while its parameter ConfigMap (`opengpuaas-policy-params`) is missing (`parameterNotFoundAction: Deny`), the finalizer removal included. So never delete the application namespace by hand: `scripts/uninstall.sh` removes the bindings first. If it was deleted, re-create the namespace and the ConfigMap first (or delete the `gpureservation-policy` binding), then remove the finalizer.
 
 Each binary prints its flags and their meanings with `--help`.
 

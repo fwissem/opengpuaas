@@ -1,51 +1,48 @@
 # OpenGPUaaS
 
-OpenGPUaaS lets users of an OpenShift cluster claim GPU slices through Kubernetes Dynamic Resource Allocation (DRA). A namespaced `GPUReservation` custom resource states the request (pool, slice size, duration). A controller turns it into a reserved `ResourceClaim`, and a web portal behind the OpenShift login offers the same actions in a browser. This page describes the project, its status and where to read next.
+OpenGPUaaS is a self-service GPU platform for OpenShift, built on Kubernetes Dynamic Resource Allocation (DRA). Teams reserve a slice of a GPU card, or whole cards, for one of their namespaces, in a web portal behind the OpenShift login or with a `GPUReservation` manifest. A controller turns the reservation into a reserved `ResourceClaim`. This page describes release 0.2 (a release candidate), its status and where to read next.
 
-## What it does
+## What 0.2 does
 
-- A user asks for a slice of a given size from a pool (one pool per card model) for a limited time, either in the portal or with a `GPUReservation` manifest.
-- The controller creates a named `ResourceClaim` in the user's namespace and keeps it reserved for the whole assignment, so the slice stays allocated while pods come and go. User pods reference the claim by name.
-- OpenShift decides who may do what: the portal resolves the user's identity from the OpenShift access token (a TokenReview) and asks the API server what the user may do. Administrators hold the `opengpuaas-admin` cluster role.
-- Admission policies keep GPU claims under the control of the controller, so users cannot hold GPUs outside the rules (quota per pool, duration limits, namespaces with a team).
-- Cards are filled so that whole cards stay free for large requests (packing), and cards can be reserved for whole-card use.
-- Users renew and release their assignments in the portal; the portal checks the same rights `oc` would and asks for a confirmation before it releases a slice that pods use. Every page has Sign out, a refused request gets a page that says why and what to do, and a Help page explains how GPU access works.
-- An expired assignment is deleted three days after its expiry by default (`--expiry-grace`); the controller first stops, gracefully, the pods that still use its claim.
-- Administrators (role `opengpuaas-admin`, granted at install with `--admin-user` or `--admin-group`, or later with `scripts/grant-admin.sh`) get an Admin view: all assignments with renew and delete and an event history, the GPU quota of each namespace and pool (the portal does not enable namespaces: the page shows the `oc label` command for a cluster administrator), the fragmentation of each card, and the card models that no pool selects, with the manifest and overlay patches to apply for a new pool.
-- The controller and the portal serve metrics over TLS with a token check, scraped by the platform Prometheus through ServiceMonitors. An example Grafana dashboard is in `deploy/monitoring/grafana`.
+- **Pools, cards and slices.** A pool is every card of one model. Slice sizes come only from what the driver publishes in its `ResourceSlice` objects; the application never computes a size or a fit. **Static MIG** (cards cut into a fixed layout outside the product) is the default. **Dynamic MIG** is a Technology Preview, not for production. A pool of cards without MIG is reserved by whole cards on one node.
+- **Teams, levels and quota.** A team is every namespace with the same team label, set by cluster administrators, never by users. A second label gives each namespace a service level that opens pools and sets the longest duration. Each team has a quota per pool in GB of GPU memory.
+- **Timed and Lifetime reservations.** A Timed reservation runs to its end date and can be extended up to its level's maximum. A Lifetime reservation never expires and needs an administrator's approval; until then it runs as Timed. Expired reservations keep running until their deletion date, three days later by default, when the controller stops their pods gracefully and releases the GPU.
+- **Idle release.** With an activity source, a reservation whose GPU shows no activity is flagged Idle, and an idle Timed reservation is released after a warning (on by default; no activity source by default).
+- **Billing.** What is reserved is recorded per reservation (GB-hours, card-hours, cost units that are never money), reported per team and organisation in the portal, with CSV and JSON exports and an example Grafana dashboard.
+- **Card health and maintenance.** A card the driver reports unhealthy takes no new reservation. An administrator can put a card in maintenance from a date: nothing that would run past it is placed there, renewals are bounded, the teams to warn are listed. Nothing running is stopped by either.
+- **Capacity planning.** Demand figures per pool (refusals, waiting, peak use, time full), the driver and CUDA version per pool, and a waiting list when a pool is full (oldest request first, the place shown on the pages and in the API).
+- **Administrator actions.** The Admin view has the tabs Reservations (with the Past view), Namespaces, Teams, Pools, Settings, Approvals, Fragmentation, Billing and Guide. An administrator can renew or delete any reservation, and **Reclaim now** stops a reservation's pods at once after a confirmation. Users see their own namespaces' past reservations.
+- **Guides in the portal.** The Help page is the user manual and the Admin Guide tab is the administrator manual.
+- **Security.** OpenShift authenticates users and decides what they may do. Admission policies keep GPU claims under the controller, so users cannot hold GPUs outside the rules. Metrics are served over TLS with a token check.
 
-The application reads devices and sizes from `ResourceSlice` objects and hardcodes no vendor profile. The design is in [docs/architecture.md](docs/architecture.md).
+The design is in [docs/architecture.md](docs/architecture.md).
 
 ## Status
 
-Milestone 2 (see [CHANGELOG.md](CHANGELOG.md)). It runs on OpenShift only. It is verified end to end on a development cluster with the simulated DRA driver in `hack/sim-driver` only. It has not run on real GPUs. Before relying on it with real hardware, re-check the list in [docs/real-gpu-test.md](docs/real-gpu-test.md), which is also the step-by-step install and test guide for real cards.
+Release candidate 0.2.0. It runs on OpenShift only. It is verified end to end on a development cluster with the simulated DRA driver in `hack/sim-driver` only: it has not run on real GPUs, and the list to check there is in [docs/real-gpu-test.md](docs/real-gpu-test.md), which is also the step-by-step install and test guide for real cards. Dynamic MIG is a Technology Preview. **The OLM operator, bundle and catalog are experimental**: tested with unit tests, envtest and dry runs, never installed through OLM on a cluster, and no bundle or catalog image is built or pushed ([docs/olm-packaging.md](docs/olm-packaging.md)). The Kustomize install is the verified path. The known limits and the decisions still open are in [CHANGELOG.md](CHANGELOG.md) and [docs/follow-ups.md](docs/follow-ups.md).
 
-Built: the controller, the portal with the Admin view, deletion after expiry, enabling namespaces and setting their duration limit from the portal, the metrics and their secure scraping, the preflight image pull check, and the OLM operator, bundle and catalog. **The OLM packaging is experimental**: the operator is tested with unit tests, envtest and dry runs, but it has never been installed through OLM on a cluster, and no bundle or catalog image has been built or pushed (the operator binary is part of the application image; [olm-packaging.md](docs/olm-packaging.md)). The Kustomize install is the verified path.
-
-Not built: "Reclaim now" and the list of disabled namespaces that still hold GPUs, the notebook example, a move-candidate hint on the fragmentation page, creating a DeviceClass from the portal (the page hands you the manifest instead), and support for OKD and plain Kubernetes (planned in [architecture.md](docs/architecture.md), section 12).
+Not built: the "Run notebook" button (the user guide has ready-to-use notebook, vLLM and Triton manifests instead), creating a DeviceClass from the portal (the page hands you the manifest), mail for maintenance warnings, and support for OKD and plain Kubernetes (planned in [docs/architecture.md](docs/architecture.md), section 12).
 
 ## Quick start
 
-You need an OpenShift cluster (4.21 or later, or 5.x) that serves `resource.k8s.io/v1`, a DRA GPU driver with one DeviceClass per card model, and `oc` logged in as a cluster administrator.
+You need OpenShift 4.21 or later (or 5.x) serving `resource.k8s.io/v1`, a DRA GPU driver with one DeviceClass per card model, and `oc` logged in as a cluster administrator.
 
-1. Copy `deploy/overlays/example` to a private location and fill in the image digests, pools and attributes.
-2. Run `scripts/preflight.sh <overlay>`, then `scripts/install.sh --admin-user <name> <overlay>` to make that user a portal administrator.
-3. Open the portal URL the installer prints. As the cluster administrator, give a namespace a team (`oc label namespace <namespace> opengpuaas.io/team=<team>`), then give it a GPU quota for a pool on the Admin page "Namespaces and quotas" (or create the quota with `oc`).
-
-The full steps are in [docs/install.md](docs/install.md).
+1. Copy `deploy/overlays/example` to a private location, fill in the image digests, pools and attributes, and run `scripts/preflight.sh <overlay>`.
+2. Run `scripts/install.sh --admin-user <name> <overlay>`, open the URL it prints, and follow [docs/install.md](docs/install.md) to give namespaces a team and a level and the teams a quota.
 
 ## Documentation
 
 | Document | For |
 |---|---|
 | [docs/install.md](docs/install.md) | Cluster administrators: prerequisites, install, upgrade, uninstall |
-| [docs/user-guide.md](docs/user-guide.md) | Namespace users: requesting, using, renewing and releasing a GPU slice |
-| [docs/admin-guide.md](docs/admin-guide.md) | Administrators: pools, sizes, quotas, the Admin view, packing, metrics, flags, security |
-| [docs/olm-packaging.md](docs/olm-packaging.md) | Delivery through OLM: the operator, its rights, the bundle and catalog (experimental: never installed through OLM on a cluster) |
+| [docs/real-gpu-test.md](docs/real-gpu-test.md) | The install and test guide for real cards, and the list to re-check on them |
+| [docs/user-guide.md](docs/user-guide.md) | Namespace users: reserving, using, extending and releasing a GPU |
+| [docs/admin-guide.md](docs/admin-guide.md) | Administrators: how the platform works, the Admin view, metrics, flags, security |
+| [docs/olm-packaging.md](docs/olm-packaging.md) | Delivery through OLM: the operator, its rights, the bundle and catalog (experimental) |
 | [docs/architecture.md](docs/architecture.md) | Design source of truth and decisions log |
-| [deploy/monitoring/grafana/README.md](deploy/monitoring/grafana/README.md) | The example Grafana dashboard and how to import it |
-| [CHANGELOG.md](CHANGELOG.md) | What each release changed |
-| [docs/follow-ups.md](docs/follow-ups.md) | Known gaps recorded for after 0.1.0, and the decisions still open |
+| [deploy/monitoring/grafana/README.md](deploy/monitoring/grafana/README.md) | The example Grafana dashboards and how to import them |
+| [CHANGELOG.md](CHANGELOG.md) | What each release changed, and the known limits |
+| [docs/follow-ups.md](docs/follow-ups.md) | Known gaps recorded for after the release, and the decisions still open |
 | `hack/sim-driver/README.md` | The simulated driver for clusters without GPUs |
 
 ## Development
@@ -56,6 +53,7 @@ Prerequisites: Go 1.27, GNU make, and for end-to-end tests a cluster that serves
 make tools     # install pinned developer tools into ./bin
 make generate  # regenerate deepcopy code from the API types
 make manifests # regenerate the CRD in deploy/base/crd
+make guides    # copy the user and administrator guides into the portal
 make verify    # gofmt, vet, staticcheck, govulncheck, unit tests, envtest
 make build     # build bin/controller and bin/portal
 make build-operator # build bin/operator

@@ -1,6 +1,6 @@
 # Follow-ups
 
-Known gaps and improvements recorded for after release 0.1.0. An item fixed before 0.1.0 is removed from this list when its change merges. Each entry says where the gap is and what the smallest fix would be. Items that need an owner decision say so. The OLM-specific follow-ups stay in [olm-packaging.md](olm-packaging.md).
+Known gaps and improvements recorded for after release 0.1.0, and, in the last section, those still open from the reviews of steps 8 to 11 of release 0.2.0. An item fixed before 0.1.0 is removed from this list when its change merges. Some entries below name the 0.1 model (assignments, namespace quotas) and were recorded before 0.2 replaced it. Each entry says where the gap is and what the smallest fix would be. Items that need an owner decision say so. The OLM-specific follow-ups stay in [olm-packaging.md](olm-packaging.md).
 
 Source: the independent release audit of 29 Nov 2026 (Medium and Low findings) and the release checks of the same day. The unit tests of `internal/auth`, `internal/portal`, `internal/inventory`, `internal/placement` and `internal/metricsauth` now run in parallel; tests that share a server or a package counter stay serial, each with a `// serial:` comment, and the envtest suites stay serial on their one API server.
 
@@ -159,6 +159,30 @@ No Blocker or High finding remained open. What follows is the Low findings, one 
 - **`setOptIn` panics on a namespace with nil labels** (`internal/controller/policies_test.go`). Not reachable today. Confirm when a new caller is added.
 - **The OLM e2e test's app namespace is not in its cleanups** (`test/e2e/olm_test.go`). The operator's render includes the Namespace, so deleting the OpenGPUaaS should remove it. Confirm by running the test twice.
 - **`portalLogin`'s cleanup deletes every OAuth access token and grant of the real users** (`test/e2e/portal_test.go`). That also ends a person's browser session on the development cluster. Confirm whether that is wanted.
+
+## Open after the reviews of steps 8 to 11 (4 December 2026)
+
+One line each, deduplicated, Medium and Low only; each review's own log holds the full list, and the items fixed in the steps' fix rounds are left out. Items that need an owner decision say so.
+
+The five Medium findings of the independent audit of release 0.2.0 come first, with the report's numbering.
+
+- **Audit M1. The reclaim annotation is honoured from any writer of a reservation** (step 11f, security L1 to L3; parked policy rule). Whoever may change a reservation may set `opengpuaas.io/reclaim`, and a mark dated far in the future always counts (the controller refuses only a mark older than 10 minutes before the deletion), so the controller writes `Reclaimed`, a Warning event and the billing end reason `Reclaimed` on a user's word. Smallest fix: a rule in `gpureservation-policy` that admits the annotation only from the portal's ServiceAccount or a cluster administrator, and a refusal of a mark later than the deletion plus a small skew. Owner decision.
+- **Audit M2. Decision 28's closing of a pending Lifetime request is not built.** A Lifetime request released or expired while pending is not closed with the reason in the trail: no code writes it, and `Lifetime=False/AwaitingApproval` stays. The portal hides ended requests and refuses a decision on an ended reservation (409), so nothing that no longer runs is approved. The two also disagree on the Expired grace: the controller still activates an approved request while the reservation is Expired, the portal refuses any decision on an Expired reservation (the conservative side wins). Smallest fix: set `Lifetime=False` with reason `RequestClosed` and one event, and align the portal with the controller. Owner: confirm the decision still stands.
+- **Audit M3. A billing interval can swallow a gap.** With an interval open, `Next` (`internal/billing/record.go`) only splits on a change of attributes and never compares `HeldSince` with the interval's start: when a close is missed (a billing store outage after the allocation was lost) and the reservation is placed again before the retry, the gap is billed as held and the `AllocationLost` close is lost. Smallest fix: close the open interval when `HeldSince` is after its start, and add the test.
+- **Audit M4. A missing policy-parameter ConfigMap blocks the break-glass.** `gpureservation-policy` denies every reservation update while its ConfigMap is missing, so deleting the application namespace by hand also blocks the finalizer removal. Documented in the administrator guide ("Operations": keep or re-create the ConfigMap first, or delete the binding). Optional fix: a match condition that lets an update which only removes the release finalizer through.
+- **Audit M5. The OLM release files still carry 0.1.0 and placeholder digests** (`hack/bundlegen/release.yaml`, the bundle, the catalog). Filled at the release step by the owner, who tags: version, `replaces` and the real digests, with the bundle referenced by digest.
+- **The waiting list has no controller-side cap per team** (step 11e, security M1). The portal's join is bound by the team quota; `oc` only by the churn limit. Owner decision.
+- **Whole-card pools keep no strict order** (step 11e). The oldest request that fits goes first, so a smaller request can pass a larger one. Owner decision.
+- **The waiting list's requeue fans out** (step 11e, security L1). A change of one reservation of a pool wakes every waiter (`queuedForClaim`, `queuedForAssignment`), so draining a long list costs O(n squared) reconciles. Fix: wake the oldest member that fits only.
+- **The finalizer-add rule** (step 8f). `gpureservation-policy` rule (e) forbids only removing the controller's release finalizer, not adding it; a user who adds it at creation can make the controller treat the reservation as already admitted. A rule against adding it is parked. Owner decision.
+- **Billing while a card is unhealthy, and from `Reserved` or from creation** (steps 11a and 8d). Today billing continues, and a duration counts from creation. Owner decisions.
+- **Maintenance warnings are not mailed** (step 11b). The Pools page shows the teams and a text to copy. Owner decision.
+- **A claim built while a card was unhealthy keeps excluding it after the card recovers** (step 11a, Low L3), until the claim is rebuilt; with the per-pool placement gate it can hold its pool's turn until `--serialize-timeout`.
+- **The activity CA is read once at start** (step 8c, Low L4): restart the controller after the CA rotates. Decide whether it must reload; see [real-gpu-test.md](real-gpu-test.md).
+- **`make generate-check` hides a failed `make generate`** (`Makefile`): the generation's output goes to `/dev/null` and its exit status is not checked, so a missing `controller-gen` passes as "nothing changed". Fix: stop on a failed generation.
+- **A cancelled context during a billing record write counts as a store write failure** (step 8d-3, Low): `result=error` and `opengpuaas_billing_store_write_failures_total`. Accepted until it misleads an alert.
+- **`opengpuaas_activity_source_info` documents only `none` and `simulated`** in its help text (`internal/controller/metrics.go`); `prometheus` is also a value of `--activity-source`.
+- **The Past reservations view shows a reservation that spans two months in both months** (step 11g, Low), and its Admin rows are built for the whole cluster before the filters apply (CPU per request grows with the records kept). Fix: filter by the visible namespaces first.
 
 ## Review of step 8d-2, the billing record (3 December 2026, pull request 106)
 

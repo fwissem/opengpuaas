@@ -59,7 +59,7 @@ For the `OpenGPUaaS` named `cluster`, after validating its spec (pools are DNS s
 it applies, in this order:
 
 1. The namespace, with the restricted Pod Security labels and `openshift.io/cluster-monitoring=true`, and the three ServiceAccounts.
-2. All twelve ValidatingAdmissionPolicies and their bindings, before any role, binding or Deployment, so that no identity of the application holds a right unfenced. The bindings, and everything after them, wait until the API server has type-checked the current generation of every policy (`status.typeChecking`): a warning sets `PoliciesTypeChecked` false with reason `ExpressionError`, the policy and its first warning, and the operator checks again on every reconcile (`TypeCheckPending` while the result has not arrived).
+2. All the ValidatingAdmissionPolicies (sixteen in the Kustomize base; the operator adds its own) and their bindings, before any role, binding or Deployment, so that no identity of the application holds a right unfenced. The bindings, and everything after them, wait until the API server has type-checked the current generation of every policy (`status.typeChecking`): a warning sets `PoliciesTypeChecked` false with reason `ExpressionError`, the policy and its first warning, and the operator checks again on every reconcile (`TypeCheckPending` while the result has not arrived).
 3. Roles, ClusterRoles (the controller's, the portal's, `opengpuaas-admin`, the aggregated edit and view roles, the metrics reader) and their bindings.
 4. The ConfigMap `opengpuaas-policy-params`.
 5. Services (with the service-CA annotations), NetworkPolicies, ServiceMonitors.

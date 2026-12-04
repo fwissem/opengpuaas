@@ -202,6 +202,7 @@ This is the one list. Each item was proven only on the simulated driver, or only
 
 - [ ] **Taints.** `--allocation-pod-tolerations` names the GPU nodes' taint keys, or the allocation pod is never scheduled. Check: preflight check 15, and a reservation reaches `Reserved`.
 - [ ] **MIG shapes and counters.** The real shapes and counters, including whether a device lists each counter set once (the position ranking assumes it). Check: read `sharedCounters` and `consumesCounters` in the ResourceSlices.
+- [ ] **Two pods on one static-slice reservation.** Two pods that name the same claim share the one slice. Check: start two pods with the claim of one reservation (step 5.3 twice), run `nvidia-smi -L` in each and compare the MIG device; record what the driver does (both start, the second waits, or it is refused).
 
 ### 7.3 Packing and position
 
@@ -232,6 +233,14 @@ This is the one list. Each item was proven only on the simulated driver, or only
 ### 7.6a Card health
 
 - [ ] **How the NVIDIA DRA driver reports an unhealthy GPU.** A taint on its devices in the ResourceSlice (which keys, values and effect), a removal from the slice, or nothing. The product reads `Device.Taints` (`memoryErrors` / `offBus` in the value or key give a reason, anything else "a fault the driver reports"). Check: `oc get resourceslices -o yaml` after a fault, and whether `oc get featuregate cluster` lists `DRADeviceTaints` among the enabled gates (without it the API server drops the taints).
+- [ ] **A card that is unhealthy is excluded whole.** None of its slices, nor the whole GPU of a whole-card pool, takes a new reservation, and a claim not yet allocated is made again without it. Check: after a fault the driver reports, the Inventory shows "Unhealthy: <reason>" on the card, a new request lands on the other card or waits `NoCapacity` with "on unhealthy cards", and `oc get resourceclaim -o yaml` of the new claim excludes the card by its attribute.
+- [ ] **`NoExecute`.** With that taint effect Kubernetes evicts the pods that use the card; the product only says so in the reservation's message. Check: the message on the reservation, and what the pod does.
+
+### 7.6b Maintenance, Reclaim now and the waiting list
+
+- [ ] **Maintenance withdraws a card for the reservations that would run past the date.** A card put in maintenance from a future date takes no reservation ending after it (whole-card claims rule it out too), takes one ending before it, and nothing running is stopped. Check: on the Admin Pools page put a card in maintenance two hours ahead; reserve for one hour (placed on that card is allowed) and for one day (not placed on it); the claim's selector excludes the card; `status.maintenance` of the `GPUPool` names the teams.
+- [ ] **Pod stop timing of Reclaim now.** The controller stops the pods that use the claim at once, each within its own termination grace period, then deletes the claim; the DRA driver must free the device after it. Check: Reclaim now on a reservation with a pod running (step 5.3), time from the click to the pod gone, to the claim gone and to the slice free in `nvidia-smi mig -lgi` and in the ResourceSlices; the billing record ends `Reclaimed` at the time the pods are gone.
+- [ ] **The waiting list on real sizes.** With every slice of one size reserved, two more reservations of that size wait `NoCapacity` at positions 1 and 2; when a slice is released the oldest is placed first and the place of the other moves. In a whole-card pool all waiting requests share one list and the oldest one that fits is placed, so a smaller request may go before an older larger one (the owner has not decided on strict order). Check: the chip "Waiting" and its place on My namespaces, `opengpuaas_waiting_list_length` and `opengpuaas_waiting_list_oldest_seconds`.
 
 ### 7.7 Questions that version 0.3 depends on
 
