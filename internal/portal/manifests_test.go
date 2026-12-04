@@ -982,8 +982,12 @@ func TestPortalRole(t *testing.T) {
 		"authorization.k8s.io/subjectaccessreviews": {"create"},
 		"opengpuaas.io/gpureservations":             {"get", "list", "watch", "create", "update", "patch", "delete"},
 		// My namespaces reads the usage history of each reservation it shows,
-		// by name (decision 38): get only, never list, watch or a write.
+		// by name (decision 38): get only, never list, watch or a write. The
+		// Pools page reads each card's the same way, in the application
+		// namespace.
 		"opengpuaas.io/gpuusagehistories": {"get"},
+		// The Overview reads each listed pool's history by name (decision 38).
+		"opengpuaas.io/gpupoolhistories": {"get"},
 		// The Teams page creates a team's object on a first save and updates
 		// its spec (step 6d): never delete or status.
 		"opengpuaas.io/gputeams":               {"get", "list", "watch", "create", "update"},
