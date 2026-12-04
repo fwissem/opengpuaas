@@ -36,8 +36,19 @@ func TestRenderPagesToDir(t *testing.T) {
 	} {
 		pages[p.name] = s.do(http.MethodGet, p.path, p.user).Body.String()
 	}
+	// The empty states: no pool, no reservation, a month without a line; and
+	// a month with lines.
+	e := newAdminServer(t)
+	e.srv.inventory.pools = nil
+	pages["alice no pool /inventory"] = e.do(http.MethodGet, "/inventory", "alice").Body.String()
+	pages["root no pool /inventory"] = e.do(http.MethodGet, "/inventory", "root").Body.String()
+	b, _ := newBillingServer(t)
+	pages["alice lines /billing"] = b.do(http.MethodGet, "/billing?month=2026-01&group=namespace", "alice").Body.String()
+	pages["alice empty /billing"] = b.do(http.MethodGet, "/billing?month=2025-12", "alice").Body.String()
 	// The release confirmation, as TestConfirmPageLook asks for it.
 	c := newTestServer(t)
+	pages["alice empty /namespaces"] = c.do(http.MethodGet, "/namespaces", "alice").Body.String()
+	pages["alice steps /assign"] = c.do(http.MethodGet, "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
 	now := c.clk.Now()
 	c.kube.put(reservedAssignment("team-b", "busy", now.Add(-time.Hour), now.Add(5*time.Hour)))
 	pages["confirm"] = c.do(http.MethodGet, "/namespaces/team-b/assignments/busy/release?uid="+string(c.kube.get("team-b", "busy").UID), "alice").Body.String()
