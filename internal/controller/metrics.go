@@ -29,6 +29,7 @@ const (
 	metricExpiryPodsStopped  = "opengpuaas_expiry_pods_stopped_total"
 	metricExpiryDeleted      = "opengpuaas_expiry_assignments_deleted_total"
 	metricIdleReleased       = "opengpuaas_reservations_idle_released_total"
+	metricReclaims           = "opengpuaas_reclaims_total"
 	metricPoolInfo           = "opengpuaas_pool_info"
 
 	// Card health (Part B): the unhealthy cards by bounded reason, and the
@@ -124,6 +125,10 @@ var (
 	idleReleased = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: metricIdleReleased,
 		Help: "Reservations the controller released for inactivity (no GPU activity for idleReleaseDelay, after the warning) and deleted. Not counted in " + metricExpiryDeleted + ".",
+	}, []string{"pool"})
+	reclaims = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: metricReclaims,
+		Help: "Reservations an administrator reclaimed (Reclaim now) whose pods the controller then stopped at once, counted when it moves the stop date to now. The pods count in " + metricExpiryPodsStopped + ".",
 	}, []string{"pool"})
 	// The readable name is a label of this one gauge only, so that a join
 	// can show it; no other series carries a name, a device name or a card
@@ -223,7 +228,7 @@ var rejectionReasons = []string{
 
 func init() {
 	metrics.Registry.MustRegister(poolDevices, cardRemainingRatio, placements, requestsRejected, queueLength, fullCardOnlyCards,
-		expiryPodsStopped, expiryDeleted, idleReleased, poolInfo, cardsUnhealthy, cardHealthTransitions,
+		expiryPodsStopped, expiryDeleted, idleReleased, reclaims, poolInfo, cardsUnhealthy, cardHealthTransitions,
 		activitySourceUp, activitySourceInfo, activityPolls, activityPollDuration, activityDevicesUnmatched,
 		billingHoldNotRecorded, billingStoreUnwritable, billingLedgerReady, billingUpdateErrors,
 		billingRecordWrites, billingWriteFailures, billingRecordsRetired, billingOrphansClosed, billingSplitsExhausted)
@@ -316,6 +321,7 @@ func initExpiryMetrics(pools []string) {
 		expiryPodsStopped.WithLabelValues(p)
 		expiryDeleted.WithLabelValues(p)
 		idleReleased.WithLabelValues(p)
+		reclaims.WithLabelValues(p)
 	}
 }
 
@@ -341,7 +347,7 @@ func (r *GPUReservationReconciler) count(f func()) {
 func MetricNames() []string {
 	return []string{
 		metricPoolDevices, metricCardRemainingRatio, metricPlacements, metricRequestsRejected, metricQueueLength,
-		metricFullCardOnlyCards, metricExpiryPodsStopped, metricExpiryDeleted, metricIdleReleased, metricPoolInfo,
+		metricFullCardOnlyCards, metricExpiryPodsStopped, metricExpiryDeleted, metricIdleReleased, metricReclaims, metricPoolInfo,
 		metricAssignments, metricAssignmentsExpiring, metricAssignmentsExpired,
 		metricTeamQuotaLimit, metricTeamQuotaUsed, metricTeamPoolOpen, metricNamespaceQuotaUsed, metricNamespaceCap,
 		metricNamespacesByLevel,

@@ -458,7 +458,18 @@ const (
 	// and the controller is stopping the pods that still use its claim
 	// (condition Released false), before it releases the claim.
 	ReasonStoppingPods = "StoppingPods"
+	// ReasonReclaimed (Released False) means an administrator reclaimed the
+	// deleted reservation (AnnotationReclaim): its stop date is now, and the
+	// controller stops the pods that use its claim at once.
+	ReasonReclaimed = "Reclaimed"
 )
+
+// AnnotationReclaim on a GPUReservation asks, once the reservation is
+// deleted, that the pods using its claim be stopped now rather than at the
+// usual stop date ("Reclaim now", docs/architecture.md, section 5). Its value
+// is JSON {"at": RFC 3339 time, "reason": one line of at most 200
+// characters}. On a reservation that is not deleted it does nothing.
+const AnnotationReclaim = "opengpuaas.io/reclaim"
 
 // PoolDisabledMessage says that a pool is switched off; %s is the pool's
 // name. The controller and the portal give this reason in the same words

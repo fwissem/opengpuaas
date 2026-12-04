@@ -2167,6 +2167,9 @@ func (r *GPUReservationReconciler) releaseClaim(ctx context.Context, ga *v1alpha
 		// release waits for them. The release reads no spec, so later spec
 		// changes do not move it.
 		now := time.Now()
+		if r.reclaimNow(ctx, ga, claim.Name, consumers, now) {
+			return ctrl.Result{RequeueAfter: publishedRequeue}, false, nil
+		}
 		stored := ga.Status.DeleteAfter
 		if stored != nil && !now.Before(stored.Time) {
 			return r.stopConsumers(ctx, ga, claim, allocUID, consumers, stored.Time)
