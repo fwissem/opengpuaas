@@ -6,15 +6,7 @@
 </div>
 {{with .Billing}}
 {{if .NoTeam}}
-<section class="pf-v6-c-empty-state">
-  <div class="pf-v6-c-empty-state__content">
-    <h2 class="pf-v6-c-empty-state__title-text">No team of yours</h2>
-    <div class="pf-v6-c-empty-state__body">
-      <p>None of the namespaces you can use has a team, so there is no billing report for you.</p>
-      <p>A cluster administrator gives a namespace its team (its team label).</p>
-    </div>
-  </div>
-</section>
+{{template "emptystate" (emptyState 2 "No team of yours" "None of the namespaces you can use has a team, so there is no billing report for you. A cluster administrator gives a namespace its team (its team label)." "/help" "Read how to get GPU access")}}
 {{else}}
 {{template "billingreport" .}}
 {{end}}

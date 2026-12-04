@@ -41,8 +41,11 @@ func TestShellMarkup(t *testing.T) {
 		`href="/static/portal.css"`,
 		`<script src="/static/portal.js" defer></script>`,
 		`class="pf-v6-c-masthead pf-v6-theme-dark`,
-		`class="pf-v6-c-nav pf-m-horizontal"`,
-		`>OpenGPUaaS</span>`,
+		`<nav class="pf-v6-c-nav" aria-label="Main">`,
+		`<img class="brand-mark" src="/static/favicon.svg" alt="" width="24" height="24"><span class="brand">OpenGPUaaS</span>`,
+		`<a class="nav-toggle" href="#sidebar" aria-controls="sidebar" aria-label="Menu">`,
+		`<div class="pf-v6-c-page__sidebar sidebar" id="sidebar">`,
+		`<a class="nav-close" href="#main">`,
 		`href="/help" aria-current="page"`,
 		`<span class="user-name">alice</span>`,
 		`class="pf-v6-c-page__main-section"`,
@@ -300,8 +303,18 @@ func TestOnlyPortalScriptIsShippedAndItIsPlain(t *testing.T) {
 	}
 }
 
-// adminTabs is the Admin sub-navigation in the order it is drawn.
-var adminTabs = []struct{ name, href string }{
+// userMenu is the side menu's first list, every signed-in user's pages, in
+// the order it is drawn, with the page data's Active of each.
+var userMenu = []struct{ name, href, active string }{
+	{"Inventory", "/inventory", "inventory"},
+	{"My namespaces", "/namespaces", "namespaces"},
+	{"Reserve a GPU", "/assign", "assign"},
+	{"Billing", "/billing", "billing"},
+	{"Help", "/help", "help"},
+}
+
+// adminMenu is the side menu's Administration group in the order it is drawn.
+var adminMenu = []struct{ name, href string }{
 	{"Reservations", "/admin"},
 	{"Namespaces", "/admin/namespaces"},
 	{"Teams", "/admin/teams"},
@@ -314,14 +327,72 @@ var adminTabs = []struct{ name, href string }{
 }
 
 var (
-	adminTabsNav = regexp.MustCompile(`(?s)<nav class="pf-v6-c-tabs" aria-label="Admin view">\s*<ul class="pf-v6-c-tabs__list" role="list">(.*?)</ul>\s*</nav>`)
-	adminTabItem = regexp.MustCompile(`<li class="pf-v6-c-tabs__item( pf-m-current)?"><a class="pf-v6-c-tabs__link" href="([^"]+)"( aria-current="page")?><span class="pf-v6-c-tabs__item-text">([A-Za-z]+)</span>(.*?)</a></li>`)
+	mainMenu   = regexp.MustCompile(`(?s)<nav class="pf-v6-c-nav" aria-label="Main">\s*<ul class="pf-v6-c-nav__list" role="list">(.*?)</ul>`)
+	adminGroup = regexp.MustCompile(`(?s)<section class="pf-v6-c-nav__section" aria-labelledby="nav-admin">\s*` +
+		`<h2 class="pf-v6-c-nav__section-title" id="nav-admin">Administration</h2>\s*<ul class="pf-v6-c-nav__list" role="list">(.*?)</ul>\s*</section>`)
+	// menuItem: 1 the href, 2 aria-current, 3 pf-m-current, 4 the words, 5 what follows them (the badge).
+	menuItem = regexp.MustCompile(`<li class="pf-v6-c-nav__item"><a href="([^"]+)"( aria-current="page")? class="pf-v6-c-nav__link( pf-m-current)?">` +
+		`([A-Za-z ]+?)((?: <span .*?)?)</a></li>`)
 )
 
-// The Admin sub-navigation is PatternFly tabs: every tab in order, the page's
-// own tab current (pf-m-current and aria-current), and the count of waiting
-// Lifetime requests as a badge on Approvals where the page counts them.
-func TestAdminNavIsPatternFlyTabs(t *testing.T) {
+// menuItems returns the entries of list, the inside of one menu list, failing
+// when an <li> is not an entry.
+func menuItems(t *testing.T, list string) [][]string {
+	t.Helper()
+	items := menuItem.FindAllStringSubmatch(list, -1)
+	if strings.Count(list, "<li") != len(items) {
+		t.Fatalf("%d entries of %d items:\n%s", len(items), strings.Count(list, "<li"), list)
+	}
+	return items
+}
+
+// Every signed-in page has the side menu (decision 34): the five user pages
+// in order, the page's own entry current (aria-current and pf-m-current) and
+// nothing else current; the Administration group only for an administrator.
+func TestSideMenu(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	for _, user := range []string{"alice", "root"} {
+		for _, page := range userMenu {
+			t.Run(user+page.href, func(t *testing.T) {
+				body := s.do(http.MethodGet, page.href, user).Body.String()
+				nav := mainMenu.FindStringSubmatch(body)
+				if nav == nil {
+					t.Fatalf("no main menu:\n%s", body)
+				}
+				items := menuItems(t, nav[1])
+				if len(items) != len(userMenu) {
+					t.Fatalf("%d entries, want %d", len(items), len(userMenu))
+				}
+				for j, it := range items {
+					isCurrent := userMenu[j].active == page.active
+					if it[4] != userMenu[j].name || it[1] != userMenu[j].href || (it[2] != "") != isCurrent || (it[3] != "") != isCurrent {
+						t.Errorf("entry %d is %q, want %s to %s, current %v", j, it[0], userMenu[j].name, userMenu[j].href, isCurrent)
+					}
+				}
+				if n := strings.Count(body, `aria-current="page"`); n != 1 {
+					t.Errorf("%d entries are current, want 1", n)
+				}
+				group := adminGroup.FindStringSubmatch(body)
+				if user == "alice" {
+					if group != nil || strings.Contains(body, "Administration") {
+						t.Error("a normal user has the Administration group")
+					}
+					return
+				}
+				if group == nil || len(menuItems(t, group[1])) != len(adminMenu) {
+					t.Errorf("an administrator lacks the Administration group of %d entries", len(adminMenu))
+				}
+			})
+		}
+	}
+}
+
+// The Administration group of the side menu replaces the Admin tabs (decision
+// 34): every entry in order, the page's own entry current (pf-m-current and
+// aria-current), and the count of waiting Lifetime requests as a badge on
+// Approvals where the page counts them.
+func TestAdminMenuGroup(t *testing.T) {
 	t.Parallel()
 	s := newWriteServer(t)
 	setLifetimeLimit(s, "40Gi")
@@ -329,7 +400,7 @@ func TestAdminNavIsPatternFlyTabs(t *testing.T) {
 	const badge = ` <span class="pf-v6-c-badge pf-m-unread">1<span class="pf-v6-screen-reader"> waiting</span></span>`
 	pages := []struct {
 		path    string
-		current int // index in adminTabs
+		current int // index in adminMenu
 		counted bool
 	}{
 		{"/admin", 0, true},
@@ -349,22 +420,29 @@ func TestAdminNavIsPatternFlyTabs(t *testing.T) {
 			if rec.Code != http.StatusOK {
 				t.Fatalf("GET %s: %d", page.path, rec.Code)
 			}
-			nav := adminTabsNav.FindStringSubmatch(rec.Body.String())
-			if nav == nil {
-				t.Fatal("no PatternFly tabs labelled Admin view")
+			body := rec.Body.String()
+			group := adminGroup.FindStringSubmatch(body)
+			if group == nil {
+				t.Fatal("no Administration group in the side menu")
 			}
-			items := adminTabItem.FindAllStringSubmatch(nav[1], -1)
-			if len(items) != len(adminTabs) || strings.Count(nav[1], "<li") != len(adminTabs) {
-				t.Fatalf("%d tabs, want %d:\n%s", len(items), len(adminTabs), nav[1])
+			items := menuItems(t, group[1])
+			if len(items) != len(adminMenu) {
+				t.Fatalf("%d entries, want %d:\n%s", len(items), len(adminMenu), group[1])
 			}
 			for j, it := range items {
 				isCurrent := j == page.current
-				if it[4] != adminTabs[j].name || it[2] != adminTabs[j].href || (it[1] != "") != isCurrent || (it[3] != "") != isCurrent {
-					t.Errorf("tab %d is %q, want %s to %s, current %v", j, it[0], adminTabs[j].name, adminTabs[j].href, isCurrent)
+				if it[4] != adminMenu[j].name || it[1] != adminMenu[j].href || (it[2] != "") != isCurrent || (it[3] != "") != isCurrent {
+					t.Errorf("entry %d is %q, want %s to %s, current %v", j, it[0], adminMenu[j].name, adminMenu[j].href, isCurrent)
 				}
 			}
 			if got := items[5][5]; (page.counted && got != badge) || (!page.counted && got != "") {
-				t.Errorf("the Approvals tab carries %q", got)
+				t.Errorf("the Approvals entry carries %q", got)
+			}
+			if n := strings.Count(body, `aria-current="page"`); n != 1 {
+				t.Errorf("%d entries are current, want 1", n)
+			}
+			if strings.Contains(body, "pf-v6-c-tabs") {
+				t.Error("the page still has the Admin tabs")
 			}
 		})
 	}
@@ -389,6 +467,112 @@ func TestPortalScriptWiresTheCopyButtons(t *testing.T) {
 		if !strings.Contains(string(src), want) {
 			t.Errorf("portal.js lacks %q", want)
 		}
+	}
+}
+
+// Under 1,200px the side menu opens without script (#sidebar:target); the
+// script makes the Menu link a toggle that says its state and closes the menu
+// on Escape, on a click outside and on Close the menu.
+func TestPortalScriptWiresTheMenu(t *testing.T) {
+	t.Parallel()
+	src, err := fs.ReadFile(ui.Static(), "portal.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"document.getElementById('sidebar')",
+		"querySelector('.nav-toggle')",
+		"querySelector('.nav-close')",
+		"classList.toggle('pf-m-expanded', open)",
+		"setAttribute('aria-expanded'",
+		"e.key === 'Escape'",
+		"toggle.focus()",
+		"document.addEventListener('DOMContentLoaded', menu)",
+	} {
+		if !strings.Contains(string(src), want) {
+			t.Errorf("portal.js lacks %q", want)
+		}
+	}
+	css, err := fs.ReadFile(ui.Static(), "portal.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(css), ".shell .sidebar:target, .shell .sidebar.pf-m-expanded {") {
+		t.Error("portal.css does not open the side menu as the target or with pf-m-expanded")
+	}
+}
+
+// partial renders the base layout's partial name with data.
+func partial(t *testing.T, name string, data any) string {
+	t.Helper()
+	pages, err := parsePages(ui.Templates())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	if err := pages["inventory"].ExecuteTemplate(&b, name, data); err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
+}
+
+// The tiles partial draws a row of equal tiles, the label first, then the
+// figure, the line under it and, for a share, a meter.
+func TestTilesPartial(t *testing.T) {
+	t.Parallel()
+	got := partial(t, "tiles", []tile{
+		{Label: "Cards", Figure: "6", Note: "in 3 pools"},
+		{Label: "Memory in use", Figure: "38%", Note: "180Gi of 480Gi", Meter: true, Percent: 38},
+	})
+	want := `<dl class="tiles">` +
+		`<div class="tile"><dt>Cards</dt><dd class="tile-figure">6</dd><dd class="tile-note">in 3 pools</dd></div>` +
+		`<div class="tile"><dt>Memory in use</dt><dd class="tile-figure">38%</dd><dd class="tile-note">180Gi of 480Gi</dd>` +
+		`<dd class="tile-meter"><progress class="bar" max="100" value="38">38%</progress></dd></div>` +
+		`</dl>`
+	if got != want {
+		t.Errorf("tiles:\n got %s\nwant %s", got, want)
+	}
+}
+
+// The emptystate partial is PatternFly's empty state: the drawing, the title
+// at the heading level asked, one sentence and at most one primary action.
+func TestEmptyStatePartial(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name  string
+		state emptyState
+		want  []string
+		not   []string
+	}{
+		{
+			name:  "on its own, with an action",
+			state: emptyState{Heading: 2, Title: "No GPU pool yet", Body: "An administrator adds the pools.", Href: "/help", Action: "Read the help"},
+			want: []string{`<section class="pf-v6-c-empty-state">`, `<div class="pf-v6-c-empty-state__icon"><svg viewBox="0 0 64 40"`,
+				`<h2 class="pf-v6-c-empty-state__title-text">No GPU pool yet</h2>`,
+				`<div class="pf-v6-c-empty-state__body"><p>An administrator adds the pools.</p></div>`,
+				`<div class="pf-v6-c-empty-state__actions"><a class="btn btn-primary" href="/help">Read the help</a></div>`},
+		},
+		{
+			name:  "in a card, no action",
+			state: emptyState{Heading: 4, Title: "No reservation in this namespace.", Body: "A slice <b>you</b> reserve shows here."},
+			want:  []string{`<h4 class="pf-v6-c-empty-state__title-text">No reservation in this namespace.</h4>`, "A slice &lt;b&gt;you&lt;/b&gt; reserve"},
+			not:   []string{"pf-v6-c-empty-state__footer", "<h2"},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := partial(t, "emptystate", tt.state)
+			for _, w := range tt.want {
+				if !strings.Contains(got, w) {
+					t.Errorf("lacks %q:\n%s", w, got)
+				}
+			}
+			for _, n := range tt.not {
+				if strings.Contains(got, n) {
+					t.Errorf("holds %q:\n%s", n, got)
+				}
+			}
+		})
 	}
 }
 

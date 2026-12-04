@@ -592,8 +592,9 @@ func TestBillingPageChecksBeforeReading(t *testing.T) {
 	if rec := s.do("GET", "/billing?team=team-a", "alice"); rec.Code != http.StatusNotFound {
 		t.Errorf("alice, team-a: %d, want 404 before any read", rec.Code)
 	}
-	if rec := s.do("GET", "/billing", "mallory"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "No team of yours") {
-		t.Errorf("mallory: %d, want the page without a team", rec.Code)
+	if rec := s.do("GET", "/billing", "mallory"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `<h2 class="pf-v6-c-empty-state__title-text">No team of yours</h2>`) ||
+		!strings.Contains(rec.Body.String(), `<a class="btn btn-primary" href="/help">Read how to get GPU access</a>`) {
+		t.Errorf("mallory: %d, want the empty state of the page without a team", rec.Code)
 	}
 	if rec := s.do("GET", "/billing", "alice"); rec.Code != http.StatusServiceUnavailable {
 		t.Errorf("alice, her team, store down: %d, want 503", rec.Code)
@@ -611,8 +612,8 @@ func TestBillingAdminNeverHasNoTeam(t *testing.T) {
 		t.Errorf("root, an empty month:\n%s", body)
 	}
 	body = s.do("GET", "/admin/billing", "root").Body.String()
-	if !strings.Contains(body, `<a class="pf-v6-c-tabs__link" href="/admin/billing" aria-current="page">`) {
-		t.Error("/admin/billing does not show its Admin tab as current")
+	if !strings.Contains(body, `<a href="/admin/billing" aria-current="page" class="pf-v6-c-nav__link pf-m-current">`) {
+		t.Error("/admin/billing does not show its Administration entry as current")
 	}
 }
 

@@ -228,7 +228,7 @@ func TestAdminAssignmentsPage(t *testing.T) {
 		`action="/admin/assignments/team-a/first/renew"`, `href="/admin/assignments/team-a/first/delete?uid=`,
 		`action="/admin/assignments/team-b/second/delete"`, `name="csrf_token" value="`,
 		"Reason59", "message &lt;i&gt;59&lt;/i&gt;", "Showing 4 of 4", `href="/admin" aria-current="page" class="pf-v6-c-nav__link pf-m-current"`,
-		`<li class="pf-v6-c-tabs__item pf-m-current"><a class="pf-v6-c-tabs__link" href="/admin" aria-current="page"><span class="pf-v6-c-tabs__item-text">Reservations</span>`,
+		`<li class="pf-v6-c-nav__item"><a href="/admin" aria-current="page" class="pf-v6-c-nav__link pf-m-current">Reservations</a></li>`,
 		// In the row's detail panel (decision 33), each time a <time>.
 		`<dt>Deleted on / pods stopped on</dt><dd><time datetime="` + deleteAfter.UTC().Format(time.RFC3339) + `"`,
 		`<dd>pods stopped on <time datetime="` + stopAt.UTC().Format(time.RFC3339) + `"`,
@@ -628,7 +628,7 @@ func TestAdminFragmentationPage(t *testing.T) {
 	for _, want := range []string{
 		"2 partly used cards", `<code class="nowrap">team-a/frag-one</code>`, "20Gi on SIM-A-80GB #1, 20 GB slice, 1 pod", "<code>card-0-part-0</code>",
 		`<code class="nowrap">team-a/frag-two</code>`, `<code class="nowrap">team-a/frag-three</code>`, "no pod uses it", "Partly used", "20Gi &times;",
-		"&lt;script&gt;", `<li class="pf-v6-c-tabs__item pf-m-current"><a class="pf-v6-c-tabs__link" href="/admin/fragmentation" aria-current="page"><span class="pf-v6-c-tabs__item-text">Fragmentation</span></a></li>`,
+		"&lt;script&gt;", `<li class="pf-v6-c-nav__item"><a href="/admin/fragmentation" aria-current="page" class="pf-v6-c-nav__link pf-m-current">Fragmentation</a></li>`,
 		// Each card's slice bar names the holders (decision 9).
 		`<ul class="slicebar" aria-label="Card #2, 80Gi: 20Gi held by team-a/frag-two, 20Gi held by team-a/frag-three, 40Gi free, largest slice 20Gi, split">`,
 		`<li class="seg seg-used seg-2"><strong>20Gi</strong> held by team-a/frag-one</li>`,

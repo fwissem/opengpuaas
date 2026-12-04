@@ -1,10 +1,9 @@
 {{define "title"}}Admin: namespaces - OpenGPUaaS{{end}}
 {{define "content"}}
 <div class="page-header">
-  <h1>Admin view</h1>
+  <h1>Namespaces</h1>
   <p class="muted">Every namespace with its team, organisation and GPU service level. A save changes the namespace's labels with your own cluster rights: it needs patch on namespaces, which a cluster administrator has. The portal itself cannot change a namespace.</p>
 </div>
-{{template "adminnav" .}}
 {{$csrf := $.CSRF}}{{$field := $.CSRFField}}
 {{with .AdminN}}
 {{if .Move}}{{with .Move}}

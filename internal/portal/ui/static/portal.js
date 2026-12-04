@@ -110,7 +110,32 @@
     });
   }
 
+  // The side menu under 1,200px: without script the Menu link opens it as
+  // the target (#sidebar). With it, the link toggles the menu and says its
+  // state; Escape, a click outside or Close the menu closes it and gives the
+  // focus back to the link.
+  function menu() {
+    var sidebar = document.getElementById('sidebar');
+    var toggle = document.querySelector('.nav-toggle');
+    if (!sidebar || !toggle) return;
+    var set = function (open) {
+      sidebar.classList.toggle('pf-m-expanded', open);
+      toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    };
+    var close = function () {
+      if (!sidebar.classList.contains('pf-m-expanded')) return;
+      set(false);
+      toggle.focus();
+    };
+    set(false);
+    toggle.addEventListener('click', function (e) { e.preventDefault(); set(!sidebar.classList.contains('pf-m-expanded')); });
+    sidebar.querySelector('.nav-close').addEventListener('click', function (e) { e.preventDefault(); close(); });
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape') close(); });
+    document.addEventListener('click', function (e) { if (!sidebar.contains(e.target) && !toggle.contains(e.target)) close(); });
+  }
+
   document.addEventListener('DOMContentLoaded', toasts);
+  document.addEventListener('DOMContentLoaded', menu);
   document.addEventListener('DOMContentLoaded', copyButtons);
   document.addEventListener('DOMContentLoaded', localTimes);
   document.addEventListener('DOMContentLoaded', panels);

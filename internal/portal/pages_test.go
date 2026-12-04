@@ -49,7 +49,7 @@ func TestInventoryPage(t *testing.T) {
 		`<ul class="slicebar" aria-label="Card #1, 80Gi: 20Gi in use, 60Gi free, largest slice 20Gi, split">`,
 		">alice</span>",
 		"My namespaces",
-		"Assign",
+		"Reserve a GPU",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("page lacks %q", want)
@@ -243,7 +243,9 @@ func TestStatic(t *testing.T) {
 		}
 	}
 	css := rec.Body.String()
-	if !strings.Contains(css, "--pf-") || len(strings.Split(css, "\n")) > 400 {
+	// The bound keeps the file hand-written and readable; decision 34's
+	// console (side menu, tiles, empty states, team colours) needs 600.
+	if !strings.Contains(css, "--pf-") || len(strings.Split(css, "\n")) > 600 {
 		t.Error("unexpected stylesheet")
 	}
 	for _, bad := range []string{"http://", "https://", "@import", "url("} {
