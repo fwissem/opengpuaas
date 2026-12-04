@@ -28,6 +28,7 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
 	"github.com/fwissem/opengpuaas/internal/inventory"
+	"github.com/fwissem/opengpuaas/internal/portal/ui"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
@@ -1217,6 +1218,234 @@ func TestReservationsWording(t *testing.T) {
 				}
 			}
 			return true
+		})
+	}
+}
+
+// The Admin Reservations page opens on four tiles (decision 34): counts
+// over every reservation the page lists, before the filters, and the cards
+// of the inventory it reads anyway.
+func TestAdminReservationsTiles(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	now := s.clk.Now()
+	at := func(ns, name string, phase v1alpha1.GPUReservationPhase) *v1alpha1.GPUReservation {
+		a := reservedAssignment(ns, name, now.Add(-time.Hour), now.Add(5*time.Hour))
+		a.Status.Phase = phase
+		return a
+	}
+	idleCond := metav1.Condition{Type: v1alpha1.ConditionIdle, Status: metav1.ConditionTrue, Reason: "NoActivity"}
+	idleAt := func(ns, name string, phase v1alpha1.GPUReservationPhase) *v1alpha1.GPUReservation {
+		a := at(ns, name, phase)
+		a.Status.Conditions = append(a.Status.Conditions, idleCond)
+		return a
+	}
+	s.kube.put(at("team-a", "first", v1alpha1.PhaseReserved))
+	s.kube.put(idleAt("team-b", "idle", v1alpha1.PhaseReserved))
+	waitingLifetimeRequest(s, "team-b", "wanted")
+	s.kube.put(at("team-c", "pending", v1alpha1.PhasePending))
+	// Idle but not a running reservation: in its expiry grace, being
+	// released, or Reserved and already deleted. None counts as idle.
+	s.kube.put(idleAt("team-c", "old", v1alpha1.PhaseExpired))
+	s.kube.put(idleAt("team-c", "leaving", v1alpha1.PhaseReleasing))
+	deleting := idleAt("team-c", "deleting", v1alpha1.PhaseReserved)
+	deleting.DeletionTimestamp = &metav1.Time{Time: now}
+	s.kube.put(deleting)
+	// Not reconciled yet: no phase, counted as other so the note adds up.
+	s.kube.put(at("team-c", "fresh", ""))
+	want := `<dl class="tiles">` +
+		`<div class="tile"><dt>Reservations</dt><dd class="tile-figure">8</dd><dd class="tile-note">4 reserved, 1 pending, 1 expired, 1 releasing, 1 other</dd></div>` +
+		`<div class="tile"><dt>Waiting for approval</dt><dd class="tile-figure">1</dd><dd class="tile-note">Lifetime requests; see Approvals</dd></div>` +
+		`<div class="tile"><dt>Idle</dt><dd class="tile-figure">1</dd><dd class="tile-note">reserved, no GPU activity</dd></div>` +
+		`<div class="tile"><dt>Cards</dt><dd class="tile-figure">3</dd><dd class="tile-note">in 2 pools</dd></div>` +
+		`</dl>`
+	// The filters narrow the table, not the tiles.
+	for _, path := range []string{"/admin", "/admin?namespace=team-a"} {
+		body := mainContent(s.do(http.MethodGet, path, "root").Body.String())
+		if !strings.Contains(body, want) {
+			t.Errorf("%s lacks the tiles %s:\n%s", path, want, body)
+		}
+		wantInOrder(t, path, body, "<h1>Reservations</h1>", `<dl class="tiles">`, "<h2>Reservations</h2>", "<h2>History</h2>")
+	}
+}
+
+// Each Admin page's h1 is its section's name (the Administration group of
+// the side menu says where the page is); the <title> keeps "Admin: ...".
+func TestAdminPageHeadings(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	for _, tc := range []struct{ path, h1, title string }{
+		{"/admin", "Reservations", "Admin: reservations"},
+		{"/admin/namespaces", "Namespaces", "Admin: namespaces"},
+		{"/admin/teams", "Teams", "Admin: teams"},
+		{"/admin/teams/team-a", "Team team-a", ""},
+		{"/admin/pools", "Pools", "Admin: pools"},
+		{"/admin/settings", "Settings", "Admin: settings"},
+		{"/admin/approvals", "Approvals", "Admin: approvals"},
+		{"/admin/fragmentation", "Fragmentation", "Admin: fragmentation"},
+		{"/admin/billing", "Billing", "Admin: billing"},
+		{"/admin/past", "Past reservations", "Admin: past reservations"},
+		{"/admin/guide", "Guide", "Admin: guide"},
+	} {
+		body := s.do(http.MethodGet, tc.path, "root").Body.String()
+		if !strings.Contains(body, "<h1>"+tc.h1+"</h1>") || strings.Count(body, "<h1") != 1 {
+			t.Errorf("%s: want one h1 %q:\n%s", tc.path, tc.h1, mainContent(body))
+		}
+		if tc.title != "" && !strings.Contains(body, "<title>"+tc.title+" - OpenGPUaaS</title>") {
+			t.Errorf("%s: the title is not %q", tc.path, tc.title)
+		}
+		if strings.Contains(body, "pf-v6-c-tabs") || strings.Contains(body, `class="tiles"`) != (tc.path == "/admin") {
+			t.Errorf("%s: tabs, or tiles off the landing page", tc.path)
+		}
+	}
+}
+
+// The Admin bars of Fragmentation (and Pools, through the same builder) give
+// each held slice its team's colour and mark an idle holder, in words too;
+// two reservations of one team share the colour. Each card's row and its
+// bar are one tbody.
+func TestAdminFragmentationTeamColours(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	r := s.srv.inventory.reader.(*invReader)
+	for _, a := range r.assignments {
+		switch a.Name {
+		case "one", "three":
+			a.Status.Team = "team-b"
+		case "two":
+			a.Status.Team = "team-a"
+		}
+		if a.Name == "three" {
+			a.Status.Conditions = append(a.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionIdle, Status: metav1.ConditionTrue, Reason: "NoActivity"})
+		}
+		a.Name = "frag-" + a.Name
+		s.kube.put(&a)
+	}
+	body := s.do(http.MethodGet, "/admin/fragmentation", "root").Body.String()
+	for _, want := range []string{
+		`<li class="seg seg-used seg-2 team-2"><strong>20Gi</strong> held by team-a/frag-one</li>`,
+		`<li class="seg seg-used seg-2 team-1"><strong>20Gi</strong> held by team-a/frag-two</li>`,
+		`<li class="seg seg-used seg-2 team-2 seg-idle"><strong>20Gi</strong> held by team-a/frag-three, idle</li>`,
+		`aria-label="Card #2, 80Gi: 20Gi held by team-a/frag-two, 20Gi held by team-a/frag-three, idle, 40Gi free`,
+		`<tbody class="card-row">`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the fragmentation page lacks %q", want)
+		}
+	}
+}
+
+// pageContent renders the content of page with data, as the server would
+// inside the shell.
+func pageContent(t *testing.T, page string, data pageData) string {
+	t.Helper()
+	pages, err := parsePages(ui.Templates())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	if err := pages[page].ExecuteTemplate(&b, "content", data); err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
+}
+
+// Every Admin page that can be empty says so with PatternFly's empty state:
+// its title, one sentence and, where there is one, the next step.
+func TestAdminEmptyStates(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	emptyBody := func(path string) string { return mainContent(s.do(http.MethodGet, path, "root").Body.String()) }
+	for _, tc := range []struct {
+		name string
+		body string
+		want []string
+		not  []string
+	}{
+		{
+			name: "reservations: the empty state alone, titled with the words the load test reads",
+			body: emptyBody("/admin"),
+			want: []string{`<h3 class="pf-v6-c-empty-state__title-text">No reservation.</h3>`,
+				"<p>Reservations appear here when a team reserves a GPU.</p>", `<a class="btn btn-primary" href="/inventory">See the inventory</a>`,
+				"No event (events are kept for a limited time by the cluster).",
+				`<dt>Reservations</dt><dd class="tile-figure">0</dd><dd class="tile-note">none yet</dd>`},
+			not: []string{"admin-table", "No reservation.</td>"},
+		},
+		{
+			name: "reservations filtered: the row alone",
+			body: func() string {
+				o := newAdminServer(t)
+				o.kube.put(reservedAssignment("team-b", "other", o.clk.Now().Add(-time.Hour), o.clk.Now().Add(time.Hour)))
+				return mainContent(o.do(http.MethodGet, "/admin?namespace=team-a", "root").Body.String())
+			}(),
+			want: []string{"No reservation matches the filters."},
+			not:  []string{"pf-v6-c-empty-state"},
+		},
+		{
+			name: "approvals",
+			body: emptyBody("/admin/approvals"),
+			want: []string{`<h3 class="pf-v6-c-empty-state__title-text">No Lifetime request is waiting</h3>`,
+				"<p>Requests from the teams wait here for a decision; a Timed reservation can also be made Lifetime directly from the Reservations page.</p>",
+				`<a class="btn btn-primary" href="/admin">See the reservations</a>`},
+			not: []string{"<table"},
+		},
+		{
+			name: "past reservations",
+			body: emptyBody("/admin/past"),
+			want: []string{`<h3 class="pf-v6-c-empty-state__title-text">No reservation ended in this period</h3>`,
+				"<p>None ended in 2026-01 (UTC); pick another month above.</p>"},
+			not: []string{"<table", "pf-v6-c-empty-state__actions"},
+		},
+		{
+			name: "past reservations filtered: the table and its row",
+			body: emptyBody("/admin/past?team=team-b"),
+			want: []string{"No reservation matches the filters."},
+			not:  []string{"pf-v6-c-empty-state"},
+		},
+		{
+			name: "namespaces: the empty state alone, titled with the row's old words",
+			body: pageContent(t, "admin_namespaces", pageData{AdminN: &adminNamespacesPage{}}),
+			want: []string{`<h3 class="pf-v6-c-empty-state__title-text">No namespace.</h3>`,
+				"<p>Every namespace of the cluster but the system ones shows here, to be given its team and service level.</p>",
+				`<a class="btn btn-primary" href="/admin/guide">Open the guide</a>`},
+			not: []string{"<table", "No namespace.</td>"},
+		},
+		{
+			name: "teams",
+			body: pageContent(t, "admin_teams", pageData{AdminT: &adminTeamsPage{}}),
+			want: []string{`<h3 class="pf-v6-c-empty-state__title-text">No team yet</h3>`,
+				"<p>No team: no namespace carries the team label, and no GPUTeam exists.</p>",
+				`<a class="btn btn-primary" href="/admin/guide">Open the guide</a>`},
+			not: []string{"<table"},
+		},
+		{
+			name: "pools",
+			body: pageContent(t, "admin_pools", pageData{AdminP: &adminPoolsPage{}}),
+			want: []string{`<h3 class="pf-v6-c-empty-state__title-text">No GPU pool yet</h3>`,
+				"<p>A cluster administrator adds the pools with their DeviceClasses; each shows here with its cards.</p>",
+				`<a class="btn btn-primary" href="/admin/guide">Open the guide</a>`},
+			not: []string{`id="pool-list"`},
+		},
+		{
+			name: "fragmentation",
+			body: pageContent(t, "admin_fragmentation", pageData{AdminF: &adminFragmentationPage{}}),
+			want: []string{`<h2 class="pf-v6-c-empty-state__title-text">No GPU pool yet</h2>`,
+				"<p>A cluster administrator adds the pools with their DeviceClasses; each shows here with its cards.</p>",
+				`<a class="btn btn-primary" href="/admin/guide">Open the guide</a>`},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			for _, want := range tc.want {
+				if !strings.Contains(tc.body, want) {
+					t.Errorf("lacks %q:\n%s", want, tc.body)
+				}
+			}
+			for _, bad := range tc.not {
+				if strings.Contains(tc.body, bad) {
+					t.Errorf("holds %q:\n%s", bad, tc.body)
+				}
+			}
 		})
 	}
 }

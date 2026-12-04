@@ -65,8 +65,7 @@
   </table>
   </div>
   {{else}}
-  <p><strong>No Lifetime request is waiting.</strong></p>
-  <p class="muted">A request appears here when a user asks for Lifetime, until an administrator approves or refuses it. A Timed reservation can also be made Lifetime directly from the <a href="/admin">Reservations</a> table.</p>
+  {{template "emptystate" (emptyState 3 "No Lifetime request is waiting" "Requests from the teams wait here for a decision; a Timed reservation can also be made Lifetime directly from the Reservations page." "/admin" "See the reservations")}}
   {{end}}
 </section>
 {{end}}

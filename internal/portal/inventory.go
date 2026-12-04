@@ -343,7 +343,7 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 	invs := make(map[string]*inventory.Pool, len(i.pools))
 	// inUse is, by pool, the slice bar's held func: the devices the
 	// reservations hold, as claimsOf names them.
-	inUse := make(map[string]func(pool, device string) string, len(i.pools))
+	inUse := make(map[string]heldFunc, len(i.pools))
 	problems := map[string]string{}
 	for _, name := range i.pools {
 		var class resourcev1.DeviceClass
@@ -530,7 +530,7 @@ func inventoryTiles(v *InventoryView) []tile {
 		size resource.Quantity
 		free int
 	}
-	var pools, cards, unhealthy, maintenance, free int
+	var free int
 	var sizes []sizeCount
 	var used, total, largest resource.Quantity
 	hasMemory := false
@@ -539,8 +539,6 @@ func inventoryTiles(v *InventoryView) []tile {
 		if p.Problem != "" {
 			continue
 		}
-		pools++
-		cards += p.CardCount
 		for _, s := range p.Sizes {
 			free += s.Free
 			q, err := resource.ParseQuantity(s.Memory)
@@ -554,12 +552,6 @@ func inventoryTiles(v *InventoryView) []tile {
 			sizes[i].free += s.Free
 		}
 		for _, c := range p.Cards {
-			if c.Health != "" {
-				unhealthy++
-			}
-			if c.Maintenance != "" {
-				maintenance++
-			}
 			u, errU := resource.ParseQuantity(c.UsedMemory)
 			t, errT := resource.ParseQuantity(c.TotalMemory)
 			if errU == nil && errT == nil {
@@ -575,27 +567,13 @@ func inventoryTiles(v *InventoryView) []tile {
 		}
 	}
 
-	cardsNote := fmt.Sprintf("in %d pool", pools)
-	if pools != 1 {
-		cardsNote += "s"
-	}
-	var states []string
-	if unhealthy > 0 {
-		states = append(states, fmt.Sprintf("%d unhealthy", unhealthy))
-	}
-	if maintenance > 0 {
-		states = append(states, fmt.Sprintf("%d in maintenance", maintenance))
-	}
-	if len(states) > 0 {
-		cardsNote += "; " + strings.Join(states, ", ")
-	}
 	slices.SortFunc(sizes, func(a, b sizeCount) int { return a.size.Cmp(b.size) })
 	freeNote := make([]string, 0, len(sizes))
 	for _, s := range sizes {
 		freeNote = append(freeNote, fmt.Sprintf("%s ×%d", s.text, s.free))
 	}
 	tiles := []tile{
-		{Label: "Cards", Figure: strconv.Itoa(cards), Note: cardsNote},
+		cardsTile(v),
 		{Label: "Free slices", Figure: strconv.Itoa(free), Note: strings.Join(freeNote, ", ")},
 	}
 	if hasMemory && total.Value() > 0 {
@@ -609,6 +587,44 @@ func inventoryTiles(v *InventoryView) []tile {
 		})
 	}
 	return append(tiles, largestTile)
+}
+
+// cardsTile is the Cards tile of the Inventory and of the Admin Reservations
+// page: the cards of the pools that can be shown, those pools, and the
+// unhealthy cards and those in maintenance when there are any. A pool with
+// a problem counts nowhere.
+func cardsTile(v *InventoryView) tile {
+	var pools, cards, unhealthy, maintenance int
+	for _, p := range v.Pools {
+		if p.Problem != "" {
+			continue
+		}
+		pools++
+		cards += p.CardCount
+		for _, c := range p.Cards {
+			if c.Health != "" {
+				unhealthy++
+			}
+			if c.Maintenance != "" {
+				maintenance++
+			}
+		}
+	}
+	note := fmt.Sprintf("in %d pool", pools)
+	if pools != 1 {
+		note += "s"
+	}
+	var states []string
+	if unhealthy > 0 {
+		states = append(states, fmt.Sprintf("%d unhealthy", unhealthy))
+	}
+	if maintenance > 0 {
+		states = append(states, fmt.Sprintf("%d in maintenance", maintenance))
+	}
+	if len(states) > 0 {
+		note += "; " + strings.Join(states, ", ")
+	}
+	return tile{Label: "Cards", Figure: strconv.Itoa(cards), Note: note}
 }
 
 // percentOf is used as a whole percentage of total, rounded down; 0 when

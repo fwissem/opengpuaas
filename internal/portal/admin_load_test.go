@@ -19,6 +19,8 @@ const (
 	// the gate's other packages, where a tight wall-clock bound flakes. The
 	// call and size bounds below carry the property.
 	adminPageTimeBound = 30 * time.Second
+	// adminPageSizeBound bounds what the rows and the events add to the page
+	// with none: the shell, the tiles and the cards are a fixed cost.
 	adminPageSizeBound = 512 << 10
 )
 
@@ -86,8 +88,11 @@ func TestAdminPageLoadBounded(t *testing.T) {
 			if took > adminPageTimeBound {
 				t.Errorf("GET /admin took %v, above %v", took, adminPageTimeBound)
 			}
-			if len(body) > adminPageSizeBound {
-				t.Errorf("GET /admin is %d bytes, above %d", len(body), adminPageSizeBound)
+			// The empty page from a server of its own: this one's history is
+			// cached once read.
+			empty := len(newAdminServer(t).do("GET", "/admin", "root").Body.String())
+			if grown := len(body) - empty; grown > adminPageSizeBound {
+				t.Errorf("GET /admin is %d bytes, %d above the empty page's %d: above %d", len(body), grown, empty, adminPageSizeBound)
 			}
 			if !strings.HasSuffix(strings.TrimSpace(body), "</html>") {
 				t.Error("the page is not complete")
