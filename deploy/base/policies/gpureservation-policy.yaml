@@ -160,12 +160,14 @@ spec:
       expression: authorizer.group("rbac.authorization.k8s.io").resource("clusterroles").check("escalate").allowed()
     # The Reclaim-now annotation added or changed (rule g); a removal is not.
     # Annotations may be absent on either side.
+    - name: reclaimKey
+      expression: '"opengpuaas.io/reclaim"'
     - name: reclaimSet
       expression: >-
-        has(object.metadata.annotations) && "opengpuaas.io/reclaim" in object.metadata.annotations &&
-        !(!variables.isCreate && has(oldObject.metadata.annotations) &&
-        "opengpuaas.io/reclaim" in oldObject.metadata.annotations &&
-        oldObject.metadata.annotations["opengpuaas.io/reclaim"] == object.metadata.annotations["opengpuaas.io/reclaim"])
+        has(object.metadata.annotations) && variables.reclaimKey in object.metadata.annotations &&
+        (variables.isCreate || !has(oldObject.metadata.annotations) ||
+        !(variables.reclaimKey in oldObject.metadata.annotations) ||
+        oldObject.metadata.annotations[variables.reclaimKey] != object.metadata.annotations[variables.reclaimKey])
   validations:
     # (a) Only namespaces with a team: the team label set, not empty.
     - expression: "!variables.specChanged || variables.team != \"\""
@@ -298,13 +300,14 @@ spec:
         "spec.approval.by must be your own user name (" + request.userInfo.username + ")"
       reason: Forbidden
     # (g) Only an administrator asks for Reclaim now: the portal's
-    # ServiceAccount (for a holder of the administrator marker) and cluster
-    # administrators add or change the annotation opengpuaas.io/reclaim,
-    # which the controller honours on deletion by stopping the pods at once
-    # and recording "Reclaimed". Removing it, which withdraws the reclaim (the
-    # portal does after a failed delete), stays open to any writer. The
-    # controller never writes it and is not exempt.
-    - expression: "!variables.reclaimSet || variables.isPortal || variables.isClusterAdmin"
+    # ServiceAccount (acting for a holder of the administrator marker, on an
+    # UPDATE only: the portal never creates a marked reservation) and cluster
+    # administrators (on CREATE and UPDATE) add or change the annotation
+    # opengpuaas.io/reclaim, which the controller honours on deletion by
+    # stopping the pods at once and recording "Reclaimed". Removing it, which
+    # withdraws the reclaim (the portal does after a failed delete), stays
+    # open to any writer. The controller never writes it and is not exempt.
+    - expression: "!variables.reclaimSet || (!variables.isCreate && variables.isPortal) || variables.isClusterAdmin"
       message: "the annotation opengpuaas.io/reclaim is set by an administrator through the portal"
       reason: Forbidden
 ---

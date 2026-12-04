@@ -3889,7 +3889,8 @@ spec:
     messageExpression: '"spec.approval.by must be your own user name (" + request.userInfo.username
       + ")"'
     reason: Forbidden
-  - expression: '!variables.reclaimSet || variables.isPortal || variables.isClusterAdmin'
+  - expression: '!variables.reclaimSet || (!variables.isCreate && variables.isPortal)
+      || variables.isClusterAdmin'
     message: the annotation opengpuaas.io/reclaim is set by an administrator through
       the portal
     reason: Forbidden
@@ -3972,10 +3973,12 @@ spec:
     name: approvalChanged
   - expression: authorizer.group("rbac.authorization.k8s.io").resource("clusterroles").check("escalate").allowed()
     name: isClusterAdmin
-  - expression: has(object.metadata.annotations) && "opengpuaas.io/reclaim" in object.metadata.annotations
-      && !(!variables.isCreate && has(oldObject.metadata.annotations) && "opengpuaas.io/reclaim"
-      in oldObject.metadata.annotations && oldObject.metadata.annotations["opengpuaas.io/reclaim"]
-      == object.metadata.annotations["opengpuaas.io/reclaim"])
+  - expression: '"opengpuaas.io/reclaim"'
+    name: reclaimKey
+  - expression: has(object.metadata.annotations) && variables.reclaimKey in object.metadata.annotations
+      && (variables.isCreate || !has(oldObject.metadata.annotations) || !(variables.reclaimKey
+      in oldObject.metadata.annotations) || oldObject.metadata.annotations[variables.reclaimKey]
+      != object.metadata.annotations[variables.reclaimKey])
     name: reclaimSet
 ---
 apiVersion: admissionregistration.k8s.io/v1
