@@ -50,7 +50,9 @@ func TestPortalWaitingList(t *testing.T) {
 	path := "/assign?namespace=" + url.QueryEscape(s.mine) + "&pool=" + url.QueryEscape(secondPool)
 	var waiters []*v1alpha1.GPUReservation
 	for i, name := range []string{"e2e-wl-1", "e2e-wl-2"} {
-		want := fmt.Sprintf("40Gi is full: %d waiting; you can join the waiting list", i)
+		// The page says sizes in GB (decision 37); textOfHTML reads its
+		// no-break space as a space.
+		want := fmt.Sprintf("40 GB is full: %d waiting; you can join the waiting list", i)
 		body := s.page(t, path, "Assign offers to join the 40Gi waiting list", func(b string) bool {
 			return strings.Contains(textOfHTML(b), want)
 		})
