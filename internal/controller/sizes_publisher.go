@@ -154,7 +154,8 @@ func NewSizesPublisher(c cache.Cache, writer client.Client, cfg Config) *SizesPu
 		writer: writer,
 		pools:  slices.Clone(cfg.Pools),
 		opts: inventory.Options{ProductAttribute: cfg.ProductAttribute, CardAttribute: cfg.CardAttribute,
-			TypeAttribute: cfg.TypeAttribute, ParentAttribute: cfg.ParentAttribute},
+			TypeAttribute: cfg.TypeAttribute, ParentAttribute: cfg.ParentAttribute,
+			DriverVersionAttribute: cfg.DriverVersionAttribute, CUDAVersionAttribute: cfg.CUDAVersionAttribute},
 		debounce:        sizesDebounce,
 		resync:          sizesResync,
 		retryMax:        sizesRetryMax,
@@ -226,10 +227,11 @@ func (p *SizesPublisher) Watch(ctx context.Context, c cache.Cache) {
 	p.watchInformer(ctx, c, &resourcev1.ResourceClaim{}, claims)
 	// The queue length metric: an assignment that enters or leaves the
 	// queue refreshes it from the cache, which the gate alone cannot keep
-	// exact (it does not run when a queued assignment goes away).
+	// exact (it does not run when a queued assignment goes away). One that
+	// starts or stops waiting for capacity refreshes the demand figures.
 	queued := func(o any) bool {
 		ga, ok := o.(*v1alpha1.GPUReservation)
-		return ok && waitsForPool(ga, v1alpha1.ReasonQueued)
+		return ok && waitsForPool(ga, v1alpha1.ReasonQueued, v1alpha1.ReasonNoCapacity)
 	}
 	assignments := toolscache.ResourceEventHandlerFuncs{
 		AddFunc: func(o any) {
@@ -394,6 +396,7 @@ func (p *SizesPublisher) publish(ctx context.Context) error {
 		for pool, n := range queueLengths(p.pools, assignments.Items) {
 			recordQueueLength(pool, n)
 		}
+		sampleDemand(demandFigures.Load(), p.pools, pools, assignments.Items)
 	}
 	if listErr != nil {
 		return fmt.Errorf("list GPUPools: %w", listErr)

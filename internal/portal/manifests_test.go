@@ -273,6 +273,8 @@ func TestPortalDeployment(t *testing.T) {
 		"card-attribute":            "uuid",
 		"type-attribute":            "type",
 		"parent-attribute":          "parentUUID",
+		"driver-version-attribute":  "driverVersion",
+		"cuda-version-attribute":    "cudaDriverVersion",
 		// The defaults written out, in the slots of --max-duration and
 		// --default-duration (the Timed durations are per level since 7k2),
 		// so the entries the example overlay patches by position stay.
@@ -315,6 +317,10 @@ func TestPortalDeployment(t *testing.T) {
 			cfg.TypeAttribute = v
 		case "parent-attribute":
 			cfg.ParentAttribute = v
+		case "driver-version-attribute":
+			cfg.DriverVersionAttribute = v
+		case "cuda-version-attribute":
+			cfg.CUDAVersionAttribute = v
 		case "policy-params":
 			cfg.PolicyParams, _ = controller.ParsePolicyParams(v)
 		case "listen":

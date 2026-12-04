@@ -117,6 +117,15 @@ This guide is for the administrators of OpenGPUaaS: the people who decide who ge
 3. Press **Export CSV** or **Export JSON** for every billable interval of the month, for a billing system. A month still running shows "As of" and its figures grow; a closed month no longer changes.
 4. Hours without a price weight are shown as unpriced, never as zero: set a price weight on the **Pools** tab so that later hours are priced.
 
+### Demand figures
+
+They answer "do we need more cards, and in which pool".
+
+1. Open the Admin view, tab **Pools**. Each pool's card has a line **Demand, last 24 h**: the requests refused, by reason (for example `OverQuota`, `PoolNotOpen`); the requests waiting for a free device now; the most devices held at one time; how long the pool had no free device of any size it offers. Devices of every size count one each, and "full" means no size at all is free: requests for a large size can wait while small slices are free, which the waiting count shows.
+2. Read them together. A pool often full with requests waiting needs more cards or shorter reservations. Many `OverQuota` refusals with free devices mean the team quotas are too low, not the cards too few. `PoolNotOpen`, `NoLevel` and `BelowLevel` are access questions.
+3. For longer periods and alerts use the metrics (see [Metrics](#metrics)): `opengpuaas_requests_rejected_by_pool_total`, `opengpuaas_requests_waited_total`, `opengpuaas_requests_waiting`, `opengpuaas_pool_devices_in_use_peak` (windows 1h, 24h, 7d), `opengpuaas_pool_full_seconds_total` and the waiting time `opengpuaas_time_to_reserved_seconds`. For example, the hours pool A was full over the last day: `increase(opengpuaas_pool_full_seconds_total{pool="A"}[1d]) / 3600`.
+4. The controller keeps these figures in memory: after a restart or a change of leader they start again from nothing (the Pools line and the peaks and full time; the counters restart at zero, which Prometheus handles). For the first day after that, the line reads **Demand, since** and the time they start. The page follows a change of the requests or the devices within about a minute (at most one refresh a minute); the time full is counted in whole minutes, up to the controller's last look at the pool, which comes with every change of the pool and at least every 10 minutes, so on a pool that stays full it grows in steps of up to 10 minutes.
+
 ### Read the trail
 
 1. Open the Admin view, tab **Teams**, and choose a team. Its **Trail** card lists the administrators' changes to its settings: when, who and what.
@@ -152,6 +161,7 @@ A pool groups every card of one model in the cluster, whatever node it is on. A 
 - **Removing a pool.** First release its reservations, or let them end: once the write-protection policies no longer list the pool, a namespace editor could change its remaining claims. Then remove the pool from the DeviceClasses and from the lists above together, and run the preflight.
 - Every DeviceClass of the GPU driver must be a pool, or be disabled in the driver's installation: the write protection covers only the pools in the list. The controller logs a warning at start for a class that selects a pool driver's devices without being a pool.
 - Device attributes: `--product-attribute` (default `productName`, recorded in `status.model`), `--card-attribute` (default `parentUUID`, recorded in `status.card`), and for static MIG `--type-attribute` (default `type`: `gpu` for a whole card, `mig` for a slice) and `--parent-attribute` (default `parentUUID`, the card of a slice). The controller and the portal take the same values.
+- **Driver and CUDA versions come from the driver.** Each device's `--driver-version-attribute` (default `driverVersion`) and `--cuda-version-attribute` (default `cudaDriverVersion`), the NVIDIA DRA driver's names, give one value per pool, or "mixed" with the list, in `status.driverVersion` and `status.cudaVersion` of its `GPUPool` and on Inventory and Pools; never typed by hand, never used for placement. The controller and the portal take the same values; on an operator install set them in `OpenGPUaaS.spec.attributes.driverVersion` and `.cudaVersion`.
 - **Sizes are never configured.** The controller reads each pool's devices from the driver's `ResourceSlice` objects and writes the sizes the pool offers, smallest first, into the status of its `GPUPool`. It refreshes them when the slices change (at most every 2 seconds) and at least every 10 minutes. Admission refuses a size the pool does not offer, naming the sizes and the nearest larger one.
 
 ## Whole-card marking
@@ -278,7 +288,12 @@ The controller serves `/metrics` over HTTPS on `--metrics-bind-address` (`:8443`
 | `opengpuaas_queue_length` | Reservations queued for their pool. |
 | `opengpuaas_expiry_pods_stopped_total` | Pods stopped because they still used the claim of a reservation past its deletion date. |
 | `opengpuaas_expiry_assignments_deleted_total` | Reservations deleted at their deletion date. |
-| `opengpuaas_time_to_reserved_seconds` | Time from a reservation's creation to `Reserved`. |
+| `opengpuaas_time_to_reserved_seconds` | Time from a reservation's creation to `Reserved`, per pool: the waiting time. |
+| `opengpuaas_requests_rejected_by_pool_total` | Requests refused or held back for another reason than capacity, by pool and reason. |
+| `opengpuaas_requests_waited_total` | Requests that started to wait for capacity (`NoCapacity`), per pool. |
+| `opengpuaas_requests_waiting` | Requests waiting for capacity now (`NoCapacity` or `Queued`), per pool. |
+| `opengpuaas_pool_devices_in_use_peak` | The most devices held at one time, per pool, over the window `1h`, `24h` or `7d`. |
+| `opengpuaas_pool_full_seconds_total` | Seconds a pool had no free device of any size it offers. |
 | `opengpuaas_billing_reserved_gb_hours` | Billed GB-hours of the month; the other billing metrics give card-hours, cost units and the state of the billing store. |
 
 The gauges are computed when `/metrics` is read, from the controller's cache, so they cannot drift, and they name no user or reservation. The platform Prometheus stores the metric's `namespace` label as `exported_namespace`: for example `sum by (exported_namespace) (opengpuaas_assignments_expiring) > 0` lists the namespaces to remind. These series are served by the leading replica only.
@@ -376,6 +391,7 @@ Each binary prints its flags and their meanings with `--help`.
 | `--card-attribute` | `parentUUID` | Parent-card device attribute. |
 | `--type-attribute` | `type` | Device type attribute: `gpu` (whole card) or `mig` (slice). |
 | `--parent-attribute` | `parentUUID` | Attribute naming the card of a MIG device. |
+| `--driver-version-attribute`, `--cuda-version-attribute` | `driverVersion`, `cudaDriverVersion` | Attributes holding the driver and CUDA versions, shown per pool (informational). |
 | `--allocation-pod-image` | none, required | Image of the short-lived allocation pod; the manifests pass the controller's own image. |
 | `--allocation-pod-tolerations` | empty | Taint keys the allocation pod tolerates, for tainted GPU nodes; `controller-restrictions-pods` lists the same keys. |
 | `--policy-params` | `opengpuaas/opengpuaas-policy-params` | Parameter ConfigMap (`namespace/name`): label keys, levels and their durations, idle settings, MIG mode. |
@@ -414,7 +430,7 @@ Each binary prints its flags and their meanings with `--help`.
 | `--namespace-concurrency` | `8` | Access reviews run at once. |
 | `--request-timeout` | `15s` | Limit of the API calls of one request. |
 | `--pools` | none, required | Same as the controller. |
-| `--product-attribute`, `--card-attribute`, `--type-attribute`, `--parent-attribute` | as the controller | Same as the controller. |
+| `--product-attribute`, `--card-attribute`, `--type-attribute`, `--parent-attribute`, `--driver-version-attribute`, `--cuda-version-attribute` | as the controller | Same as the controller. |
 | `--policy-params` | `opengpuaas/opengpuaas-policy-params` | Read (never written) for the new-pools default and each level's Timed default and maximum. |
 | `--public-url` | empty (base: from the ConfigMap `opengpuaas-portal-config`) | The portal's external URL, `https://host[:port]`. Writes are accepted only from this origin; without it writes are refused and reads keep working. |
 | `--docs-url` | empty | https URL where the same user guide is published, linked from the Help page. Empty: no link; Help shows the guide embedded in the portal. |

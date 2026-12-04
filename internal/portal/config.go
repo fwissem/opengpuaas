@@ -111,6 +111,10 @@ type Config struct {
 	// TypeAttribute and ParentAttribute are the controller's (static MIG,
 	// decision 26). Empty means the inventory's defaults.
 	TypeAttribute, ParentAttribute string
+	// DriverVersionAttribute and CUDAVersionAttribute are the controller's
+	// (the pools' driver and CUDA versions, informational). Empty means the
+	// inventory's defaults.
+	DriverVersionAttribute, CUDAVersionAttribute string
 	// PolicyParams is the parameter ConfigMap of gpureservation-policy, read
 	// for the cards reserved for whole-card use (the portal never writes
 	// it). The zero name turns the reading off.
@@ -290,7 +294,8 @@ func (c *Config) Validate() error {
 			errs = append(errs, fmt.Errorf("%s %q: %w", flagName, name, err))
 		}
 	}
-	for flagName, name := range map[string]string{"type attribute": c.TypeAttribute, "parent attribute": c.ParentAttribute} {
+	for flagName, name := range map[string]string{"type attribute": c.TypeAttribute, "parent attribute": c.ParentAttribute,
+		"driver version attribute": c.DriverVersionAttribute, "cuda version attribute": c.CUDAVersionAttribute} {
 		if err := validateAttributeName(name); name != "" && err != nil {
 			errs = append(errs, fmt.Errorf("%s %q: %w", flagName, name, err))
 		}

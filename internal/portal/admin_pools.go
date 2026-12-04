@@ -405,6 +405,7 @@ func (s *Server) handleAdminPoolsPage(w http.ResponseWriter, r *http.Request) {
 			page.Rows[i].Pricing = pricingOf(&objs.Items[j], s.now())
 			page.Rows[i].Maintenance = poolMaintenanceOf(&objs.Items[j], page.Rows[i].Title, page.Rows[i].Cards, reservations.Items, s.now())
 			page.Rows[i].Cards = withMaintenance(page.Rows[i].Cards, objs.Items[j].Spec.Maintenance)
+			page.Rows[i].DemandSince = demandSince(objs.Items[j].Status.Demand, s.now())
 		}
 	}
 	if keys, err := s.keysOf(data, perr); err == nil {
@@ -455,6 +456,8 @@ func (s *Server) countBelowLevel(ctx context.Context, inv *InventoryView, rows [
 // it, and the settings of its GPUPool.
 type poolAdmin struct {
 	Name, Title, Model, Problem string
+	// Versions is the pool's driver and CUDA versions in words (versionsText).
+	Versions string
 	// Exists tells that the pool has a GPUPool object: the form is shown
 	// only then (the controller creates the objects, the portal never does).
 	Exists      bool
@@ -510,6 +513,10 @@ type poolAdmin struct {
 	Pricing poolPricing
 	// Maintenance is the maintenance block of a pool that has an object.
 	Maintenance poolMaintenance
+	// Demand is the pool's demand line (demandText); DemandSince the start
+	// of figures that cover less than a day (demandSince).
+	Demand      string
+	DemandSince *time.Time
 }
 
 // cardLayout is a card of the Pools page with its fixed layout drawn as a
@@ -709,6 +716,7 @@ func poolRows(inv *InventoryView, objs []v1alpha1.GPUPool, reservations []v1alph
 			WholeCard: cp.Mode == v1alpha1.PoolModeWholeCard, Trail: []trailRow{},
 		}
 		row.MIGBadge, row.MIGClass = migBadge(pv.migMode)
+		row.Versions = pv.VersionsText()
 		row.StaticMIG = pv.migMode == inventory.ModeStatic
 		row.FixedLayout = row.StaticMIG || pv.migMode == inventory.ModeNone
 		if row.FixedLayout {
@@ -737,6 +745,9 @@ func poolRows(inv *InventoryView, objs []v1alpha1.GPUPool, reservations []v1alph
 			row.ChangedSince, row.Changed = changedOutside(o)
 			row.SharingAlert = sharingAlert(o)
 			row.MIGMismatch = migMismatch(o)
+			row.Demand = demandText(o.Status.Demand)
+		} else {
+			row.Demand = demandText(nil)
 		}
 		row.NoLifetime = row.LifetimeField == "" || row.LifetimeField == "0"
 		row.ServiceLevels = serviceLevels(row.Default, row.Level, levels)

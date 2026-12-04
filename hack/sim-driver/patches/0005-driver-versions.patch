@@ -1,0 +1,214 @@
+Driver and CUDA versions (development-only simulated DRA driver, Part B driver
+and CUDA version per pool).
+
+Applies on top of 0003-static-mig-layout.patch with `patch -p1`, with or
+without 0004-device-health.patch (its hunks stay clear of 0004's).
+
+Adds --driver-version (env DRIVER_VERSION, default 580.65.06) and
+--cuda-version (env CUDA_VERSION, default 13.0). Every GPU device publishes
+driverVersion and cudaDriverVersion as version attributes, normalised to
+semantic versions as the NVIDIA DRA driver publishes them (580.65.06 becomes
+580.65.6, 13.0 becomes 13.0.0). An empty driver version keeps upstream's
+1.0.0; an empty CUDA version publishes no cudaDriverVersion. A value that is
+not one to three dot-separated numbers panics at startup. Read once at start,
+like MIG_LAYOUT.
+
+diff --git a/cmd/dra-example-kubeletplugin/main.go b/cmd/dra-example-kubeletplugin/main.go
+index 327de81..052a163 100644
+--- a/cmd/dra-example-kubeletplugin/main.go
++++ b/cmd/dra-example-kubeletplugin/main.go
+@@ -73,6 +73,8 @@ type Flags struct {
+ 	gpuPublishPCIeRoot            bool
+ 	netPublishPCIeRoot            bool
+ 	pcieRoots                     string
++	driverVersion                 string
++	cudaVersion                   string
+ 	cpuNUMANodes                  int
+ 	cpusPerNUMANode               int
+ }
+@@ -221,6 +223,20 @@ func newApp() *cli.App {
+ 			Destination: &flags.gpuPartitions,
+ 			EnvVars:     []string{"GPU_PARTITIONS"},
+ 		},
++		&cli.StringFlag{
++			Name:        "driver-version",
++			Usage:       "Driver version published as the \"driverVersion\" version attribute of every GPU device (e.g. 580.65.06, normalised to 580.65.6). Empty: upstream's 1.0.0.",
++			Value:       "580.65.06",
++			Destination: &flags.driverVersion,
++			EnvVars:     []string{"DRIVER_VERSION"},
++		},
++		&cli.StringFlag{
++			Name:        "cuda-version",
++			Usage:       "CUDA version published as the \"cudaDriverVersion\" version attribute of every GPU device (e.g. 13.0, normalised to 13.0.0). Empty: not published.",
++			Value:       "13.0",
++			Destination: &flags.cudaVersion,
++			EnvVars:     []string{"CUDA_VERSION"},
++		},
+ 		&cli.StringFlag{
+ 			Name:        "gpu-model",
+ 			Usage:       "Product name published as the \"model\" attribute of every GPU device. Lets several driver instances publish distinct card models.",
+@@ -329,6 +345,9 @@ func newApp() *cli.App {
+ 				coreclient: clientSets.Core,
+ 				profile:    newProfile(*flags),
+ 			}
++			if p, ok := config.profile.(gpu.Profile); ok {
++				config.profile = p.WithVersions(flags.driverVersion, flags.cudaVersion)
++			}
+ 
+ 			return RunPlugin(ctx, config)
+ 		},
+diff --git a/internal/profiles/gpu/gpu.go b/internal/profiles/gpu/gpu.go
+index 4c0526e..e8273d0 100644
+--- a/internal/profiles/gpu/gpu.go
++++ b/internal/profiles/gpu/gpu.go
+@@ -58,6 +58,8 @@ type Profile struct {
+ 	allowMultipleAllocations bool
+ 	publishPCIeRoot          bool
+ 	pcieRoots                []string
++	driverVersion            string
++	cudaVersion              string
+ 	model                    string
+ 	memory                   string
+ 	migLayout                [][]resource.Quantity
+@@ -206,9 +208,12 @@ func (p Profile) EnumerateDevices() (resourceslice.DriverResources, error) {
+ 				StringValue: ptr.To(p.model),
+ 			},
+ 			"driverVersion": {
+-				VersionValue: ptr.To("1.0.0"),
++				VersionValue: ptr.To(p.publishedDriverVersion()),
+ 			},
+ 		}
++		if p.cudaVersion != "" {
++			attrs["cudaDriverVersion"] = resourceapi.DeviceAttribute{VersionValue: ptr.To(p.cudaVersion)}
++		}
+ 		for k, v := range helpers.TopologyAttributesForDeviceIndex(i, pcieRoots) {
+ 			attrs[k] = v
+ 		}
+diff --git a/internal/profiles/gpu/versions.go b/internal/profiles/gpu/versions.go
+new file mode 100644
+index 0000000..375e094
+--- /dev/null
++++ b/internal/profiles/gpu/versions.go
+@@ -0,0 +1,50 @@
++package gpu
++
++import (
++	"fmt"
++	"strconv"
++	"strings"
++)
++
++// WithVersions returns a copy of the profile that publishes driverVersion
++// and cudaDriverVersion on every device as version attributes, normalised
++// to semantic versions as the NVIDIA DRA driver publishes them (580.65.06
++// becomes 580.65.6, 13.0 becomes 13.0.0). An empty driver version keeps
++// upstream's 1.0.0; an empty CUDA version publishes no cudaDriverVersion. A
++// value that is not one to three dot-separated numbers panics at startup.
++func (p Profile) WithVersions(driverVersion, cudaVersion string) Profile {
++	if driverVersion != "" {
++		p.driverVersion = normalizeVersion("DRIVER_VERSION", driverVersion)
++	}
++	if cudaVersion != "" {
++		p.cudaVersion = normalizeVersion("CUDA_VERSION", cudaVersion)
++	}
++	return p
++}
++
++// publishedDriverVersion is the driverVersion attribute: the configured
++// version, else upstream's 1.0.0.
++func (p Profile) publishedDriverVersion() string {
++	if p.driverVersion == "" {
++		return "1.0.0"
++	}
++	return p.driverVersion
++}
++
++// normalizeVersion turns one to three dot-separated numbers into a semantic
++// version of three, without leading zeros.
++func normalizeVersion(setting, v string) string {
++	parts := strings.Split(strings.TrimSpace(v), ".")
++	if len(parts) > 3 {
++		panic(fmt.Sprintf("%s %q: not one to three dot-separated numbers", setting, v))
++	}
++	out := []string{"0", "0", "0"}
++	for i, s := range parts {
++		n, err := strconv.ParseUint(s, 10, 64)
++		if err != nil {
++			panic(fmt.Sprintf("%s %q: not one to three dot-separated numbers", setting, v))
++		}
++		out[i] = strconv.FormatUint(n, 10)
++	}
++	return strings.Join(out, ".")
++}
+diff --git a/internal/profiles/gpu/versions_test.go b/internal/profiles/gpu/versions_test.go
+new file mode 100644
+index 0000000..b21e8b8
+--- /dev/null
++++ b/internal/profiles/gpu/versions_test.go
+@@ -0,0 +1,66 @@
++package gpu
++
++import (
++	"testing"
++)
++
++// TestWithVersions: every device of every layout carries driverVersion and
++// cudaDriverVersion as version attributes, normalised to semantic versions
++// as the NVIDIA driver publishes them.
++func TestWithVersions(t *testing.T) {
++	for _, layout := range []string{"", "40Gi,40Gi;80Gi", "none"} {
++		p := NewProfile("node", 2, 2, false, false, false, false, nil).WithMemory("80Gi").WithMIGLayout(layout).
++			WithVersions("580.65.06", "13.0")
++		res, err := p.EnumerateDevices()
++		if err != nil {
++			t.Fatal(err)
++		}
++		n := 0
++		for _, s := range res.Pools["node"].Slices {
++			for _, d := range s.Devices {
++				n++
++				dv, cv := d.Attributes["driverVersion"].VersionValue, d.Attributes["cudaDriverVersion"].VersionValue
++				if dv == nil || *dv != "580.65.6" || cv == nil || *cv != "13.0.0" {
++					t.Errorf("layout %q, device %s: driverVersion %v, cudaDriverVersion %v", layout, d.Name, dv, cv)
++				}
++			}
++		}
++		if n == 0 {
++			t.Errorf("layout %q: no device", layout)
++		}
++	}
++}
++
++// TestWithVersionsEmptyKeepsUpstream: no setting publishes what upstream
++// publishes (driverVersion 1.0.0, no cudaDriverVersion).
++func TestWithVersionsEmptyKeepsUpstream(t *testing.T) {
++	res, err := NewProfile("node", 1, 0, false, false, false, false, nil).WithVersions("", "").EnumerateDevices()
++	if err != nil {
++		t.Fatal(err)
++	}
++	d := res.Pools["node"].Slices[0].Devices[0]
++	if v := d.Attributes["driverVersion"].VersionValue; v == nil || *v != "1.0.0" {
++		t.Errorf("driverVersion %v, want 1.0.0", v)
++	}
++	if _, ok := d.Attributes["cudaDriverVersion"]; ok {
++		t.Errorf("cudaDriverVersion published without a setting")
++	}
++}
++
++func TestNormalizeVersion(t *testing.T) {
++	for in, want := range map[string]string{"580.65.06": "580.65.6", "13.0": "13.0.0", "12": "12.0.0", " 1.2.3 ": "1.2.3"} {
++		if got := normalizeVersion("X", in); got != want {
++			t.Errorf("normalizeVersion(%q) = %q, want %q", in, got, want)
++		}
++	}
++	for _, bad := range []string{"1.2.3.4", "a.b", "1..2", "-1.0", "1.0-rc1"} {
++		func() {
++			defer func() {
++				if recover() == nil {
++					t.Errorf("%q: no panic", bad)
++				}
++			}()
++			normalizeVersion("X", bad)
++		}()
++	}
++}
