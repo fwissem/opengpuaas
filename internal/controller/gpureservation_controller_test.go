@@ -1104,7 +1104,7 @@ func TestAssignmentForeignClaim(t *testing.T) {
 		t.Fatalf("create claim: %v", err)
 	}
 	joinTeam()
-	waitForConflict(t, ga, "not controlled by this assignment")
+	waitForConflict(t, ga, "not controlled by this reservation")
 }
 
 // TestAssignmentForeignAllocationPod: a pod with the allocation pod's name
@@ -1119,7 +1119,7 @@ func TestAssignmentForeignAllocationPod(t *testing.T) {
 		t.Fatalf("create pod: %v", err)
 	}
 	joinTeam()
-	waitForConflict(t, ga, "not controlled by this assignment")
+	waitForConflict(t, ga, "not controlled by this reservation")
 	if err := k8sClient.Get(testCtx(t), client.ObjectKeyFromObject(pod), &corev1.Pod{}); err != nil {
 		t.Errorf("foreign pod: %v, want it untouched", err)
 	}
@@ -1506,8 +1506,8 @@ func TestPoolSwitchedOff(t *testing.T) {
 	}
 
 	setPoolEnabled(t, testDeviceClass, false)
-	disabledMsg := fmt.Sprintf("pool %s is switched off by an administrator: this assignment keeps running until it expires at %s; "+
-		"it cannot be renewed and new assignments wait", testDeviceClass, reserved.Status.ExpiresAt.UTC().Format(time.RFC3339))
+	disabledMsg := fmt.Sprintf("pool %s is switched off by an administrator: this reservation keeps running until it expires at %s; "+
+		"it cannot be renewed and new reservations wait", testDeviceClass, reserved.Status.ExpiresAt.UTC().Format(time.RFC3339))
 	got = waitForAssignment(t, held, "PoolEnabled=False", func(g *v1alpha1.GPUReservation) bool {
 		return hasCondition(g, v1alpha1.ConditionPoolEnabled, metav1.ConditionFalse, v1alpha1.ReasonPoolDisabled)
 	})

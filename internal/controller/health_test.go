@@ -349,7 +349,7 @@ func TestMarkingTooLargeNamesUnhealthyCards(t *testing.T) {
 func TestNoCapacityMessageUnhealthy(t *testing.T) {
 	pool := &inventory.Pool{Name: "p", Sizes: []inventory.Size{{Memory: resource.MustParse("40Gi"), Total: 4, Unhealthy: 2}}}
 	want := "Pool p is full, contact the administrator. No free 40Gi device in pool p (2 of 4 in use, 2 on unhealthy cards); " +
-		"the assignment waits for a release or a repair"
+		"the reservation waits for a release or a repair"
 	if got := noCapacityMessage(pool, resource.MustParse("40Gi")); got != want {
 		t.Errorf("noCapacityMessage = %q, want %q", got, want)
 	}

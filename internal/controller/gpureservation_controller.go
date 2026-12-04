@@ -1013,7 +1013,7 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 	case apierrors.IsNotFound(err):
 		if expired {
 			// Do not take a device for an assignment that has already ended.
-			r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, "the assignment expired before a claim was created")
+			r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, "the reservation expired before a claim was created")
 			return nil, false, 0, nil
 		}
 		// No queue for quota (O1): a refusal stays until the reservation is
@@ -1223,7 +1223,7 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 	}
 
 	if !metav1.IsControlledBy(claim, ga) {
-		r.conflict(ga, fmt.Sprintf("claim %s exists and is not controlled by this assignment", claim.Name))
+		r.conflict(ga, fmt.Sprintf("claim %s exists and is not controlled by this reservation", claim.Name))
 		return nil, false, 0, nil
 	}
 	return claim, created, 0, nil
@@ -1458,7 +1458,7 @@ func noCapacityMessage(pool *inventory.Pool, size resource.Quantity) string {
 		reserved += fmt.Sprintf(", %d on unhealthy cards", s.Unhealthy)
 		waits = "a release or a repair"
 	}
-	msg := fmt.Sprintf(pools.FullMessage+" No free %s device in pool %s (%d of %d in use%s); the assignment waits for %s",
+	msg := fmt.Sprintf(pools.FullMessage+" No free %s device in pool %s (%d of %d in use%s); the reservation waits for %s",
 		pool.Name, size.String(), pool.Name, s.Total-s.Free-s.Held-s.Unhealthy, s.Total, reserved, waits)
 	if s.Maintenance == 0 {
 		return msg
@@ -1520,7 +1520,7 @@ func (r *GPUReservationReconciler) verifyClaim(ctx context.Context, ga *v1alpha1
 		return false, retry, err
 	}
 	if diff := claimMismatch(claim, want, DriverName(class), r.cfg.CardAttribute); diff != "" {
-		r.conflict(ga, fmt.Sprintf("claim %s does not match the assignment: %s", claim.Name, diff))
+		r.conflict(ga, fmt.Sprintf("claim %s does not match the reservation: %s", claim.Name, diff))
 		return false, 0, nil
 	}
 	if claim.Status.Allocation != nil {
@@ -1614,7 +1614,7 @@ func (r *GPUReservationReconciler) allocate(ctx context.Context, ga *v1alpha1.GP
 	switch {
 	case apierrors.IsNotFound(err):
 		if expired {
-			r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, "the assignment expired before a device was allocated")
+			r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, "the reservation expired before a device was allocated")
 			return 0, nil
 		}
 		newPod := buildAllocationPod(ga, claim.Name, r.cfg.AllocationPodImage, r.cfg.AllocationPodTolerationKeys)
@@ -1650,7 +1650,7 @@ func (r *GPUReservationReconciler) allocate(ctx context.Context, ga *v1alpha1.GP
 	}
 
 	if !metav1.IsControlledBy(&pod, ga) {
-		r.conflict(ga, fmt.Sprintf("pod %s exists and is not controlled by this assignment", pod.Name))
+		r.conflict(ga, fmt.Sprintf("pod %s exists and is not controlled by this reservation", pod.Name))
 		return 0, nil
 	}
 
@@ -1832,7 +1832,7 @@ func (r *GPUReservationReconciler) applyDuration(ga *v1alpha1.GPUReservation, ma
 	if change == reservation.Renewed {
 		reason, verb = v1alpha1.ReasonRenewed, "renewed"
 	}
-	r.recorder.Eventf(ga, corev1.EventTypeNormal, reason, "the assignment was %s: duration %s, it now expires at %s instead of %s",
+	r.recorder.Eventf(ga, corev1.EventTypeNormal, reason, "the reservation was %s: duration %s, it now expires at %s instead of %s",
 		verb, ga.Spec.Duration.Duration, next.UTC().Format(time.RFC3339), old.UTC().Format(time.RFC3339))
 	return nil
 }
@@ -1936,7 +1936,7 @@ func (r *GPUReservationReconciler) applyExpiry(ga *v1alpha1.GPUReservation, expi
 		ga.Status.DeleteAfter = nil
 		if meta.IsStatusConditionTrue(ga.Status.Conditions, v1alpha1.ConditionExpired) {
 			setCondition(ga, v1alpha1.ConditionExpired, metav1.ConditionFalse, v1alpha1.ReasonRenewed,
-				fmt.Sprintf("the assignment was renewed, it now expires at %s", ga.Status.ExpiresAt.UTC().Format(time.RFC3339)))
+				fmt.Sprintf("the reservation was renewed, it now expires at %s", ga.Status.ExpiresAt.UTC().Format(time.RFC3339)))
 		}
 		return
 	}
@@ -1946,7 +1946,7 @@ func (r *GPUReservationReconciler) applyExpiry(ga *v1alpha1.GPUReservation, expi
 	if isIdleReleased(ga) {
 		return // released for inactivity: its condition and date stand (releaseForInactivity)
 	}
-	msg := fmt.Sprintf("the assignment expired at %s; unless renewed, it will be deleted at %s, and the pods still using claim %s are stopped then",
+	msg := fmt.Sprintf("the reservation expired at %s; unless renewed, it will be deleted at %s, and the pods still using claim %s are stopped then",
 		ga.Status.ExpiresAt.UTC().Format(time.RFC3339), at.UTC().Format(time.RFC3339), ClaimName(ga.Name))
 	if setCondition(ga, v1alpha1.ConditionExpired, metav1.ConditionTrue, v1alpha1.ReasonDurationElapsed, msg) {
 		r.recorder.Event(ga, corev1.EventTypeNormal, eventExpired, msg)
@@ -2029,7 +2029,7 @@ func poolOffMessage(pool string) string {
 func (r *GPUReservationReconciler) applyPoolState(ga *v1alpha1.GPUReservation, on bool, readErr error, pending *time.Time) {
 	held := ""
 	if pending != nil {
-		held = fmt.Sprintf(" (spec.duration asks for an expiry at %s, applied once the pool is enabled again)", pending.Format(time.RFC3339))
+		held = fmt.Sprintf(" (spec.duration asks for an expiry at %s, applied once the pool is enabled again)", pending.UTC().Format(time.RFC3339))
 	}
 	if readErr != nil {
 		msg := fmt.Sprintf("whether pool %s is switched on is not known: %v", ga.Spec.Pool, readErr)
@@ -2039,8 +2039,8 @@ func (r *GPUReservationReconciler) applyPoolState(ga *v1alpha1.GPUReservation, o
 		setCondition(ga, v1alpha1.ConditionPoolEnabled, metav1.ConditionUnknown, v1alpha1.ReasonPoolUnreadable, msg)
 		return
 	}
-	off := fmt.Sprintf(v1alpha1.PoolDisabledMessage+": this assignment keeps running until it expires at %s; "+
-		"it cannot be renewed and new assignments wait", ga.Spec.Pool, expiryText(ga))
+	off := fmt.Sprintf(v1alpha1.PoolDisabledMessage+": this reservation keeps running until it expires at %s; "+
+		"it cannot be renewed and new reservations wait", ga.Spec.Pool, expiryText(ga))
 	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved); c != nil && c.Reason == v1alpha1.ReasonPoolDisabled {
 		off = poolOffMessage(ga.Spec.Pool)
 	}

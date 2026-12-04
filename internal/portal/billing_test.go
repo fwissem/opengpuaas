@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -436,6 +437,22 @@ func TestAdminPoolsPricingEditor(t *testing.T) {
 	}
 	if tr := trailOf(got); len(tr) != 1 || tr[0].What != "Pool pool-a: pricing: from 2026-01-21, 0.5 per GB-hour" {
 		t.Errorf("trail %+v", tr)
+	}
+
+	// The Remove button is named by its own text, the row's time and the pool's heading: every id it names exists.
+	page := s.do("GET", "/admin/pools", "root").Body.String()
+	labelled := regexp.MustCompile(`aria-labelledby="([^"]+)">Remove<`).FindStringSubmatch(page)
+	if labelled == nil {
+		t.Fatal("no Remove button with aria-labelledby on the pools page")
+	}
+	if ids := strings.Fields(labelled[1]); len(ids) != 3 {
+		t.Errorf("aria-labelledby %q, want the button, the row time and the pool heading", labelled[1])
+	} else {
+		for _, id := range ids {
+			if !strings.Contains(page, `id="`+id+`"`) {
+				t.Errorf("aria-labelledby names %q, which no element has", id)
+			}
+		}
 	}
 
 	if code := post("action", "remove-price", "removePriceFrom", "2026-01-21T00:00:00Z"); code != http.StatusSeeOther {

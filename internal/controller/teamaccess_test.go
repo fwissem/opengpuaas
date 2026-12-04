@@ -277,8 +277,8 @@ func TestTeamLabelRemovedKeepsAssignment(t *testing.T) {
 	}
 
 	removeTeam(t, ns)
-	lostMsg := fmt.Sprintf("namespace %s has no team (label %s): this assignment keeps running until it expires at %s; "+
-		"it cannot be renewed and new assignments are refused", ns, testTeamLabel, reserved.Status.ExpiresAt.UTC().Format(time.RFC3339))
+	lostMsg := fmt.Sprintf("namespace %s has no team (label %s): this reservation keeps running until it expires at %s; "+
+		"it cannot be renewed and new reservations are refused", ns, testTeamLabel, reserved.Status.ExpiresAt.UTC().Format(time.RFC3339))
 	got = waitForAssignment(t, ga, "TeamAccess=False after the label went", func(g *v1alpha1.GPUReservation) bool {
 		return hasCondition(g, v1alpha1.ConditionTeamAccess, metav1.ConditionFalse, v1alpha1.ReasonNoTeamLabel)
 	})
@@ -369,7 +369,7 @@ func TestNamespaceMovedToAnotherTeam(t *testing.T) {
 	got := waitForAssignment(t, ga, "TeamAccess=False/TeamChanged", func(g *v1alpha1.GPUReservation) bool {
 		return hasCondition(g, v1alpha1.ConditionTeamAccess, metav1.ConditionFalse, v1alpha1.ReasonTeamChanged)
 	})
-	want := fmt.Sprintf("namespace %s moved from team %s to team %s: this assignment keeps running until it expires at %s; "+
+	want := fmt.Sprintf("namespace %s moved from team %s to team %s: this reservation keeps running until it expires at %s; "+
 		"it cannot be renewed: request a new one", ns, ns, other, reserved.Status.ExpiresAt.UTC().Format(time.RFC3339))
 	if msg := teamAccess(got).Message; msg != want {
 		t.Errorf("TeamChanged message = %q, want %q", msg, want)
@@ -436,8 +436,8 @@ func TestTeamDisabled(t *testing.T) {
 	got := waitForAssignment(t, held, "TeamAccess=False/TeamDisabled", func(g *v1alpha1.GPUReservation) bool {
 		return hasCondition(g, v1alpha1.ConditionTeamAccess, metav1.ConditionFalse, v1alpha1.ReasonTeamDisabled)
 	})
-	want := fmt.Sprintf(v1alpha1.TeamDisabledMessage+": this assignment keeps running until it expires at %s; "+
-		"it cannot be renewed and new assignments wait", ns, reserved.Status.ExpiresAt.UTC().Format(time.RFC3339))
+	want := fmt.Sprintf(v1alpha1.TeamDisabledMessage+": this reservation keeps running until it expires at %s; "+
+		"it cannot be renewed and new reservations wait", ns, reserved.Status.ExpiresAt.UTC().Format(time.RFC3339))
 	if msg := teamAccess(got).Message; msg != want {
 		t.Errorf("TeamDisabled message = %q, want %q", msg, want)
 	}
