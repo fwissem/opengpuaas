@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -134,6 +135,35 @@ func TestRoutes(t *testing.T) {
 				t.Errorf("Allow = %q", rec.Header().Get("Allow"))
 			}
 		})
+	}
+}
+
+// TestLongPathIsCheap (F12): a 100 kB path, with or without /api/, is 404
+// without being split once per route pattern (tens of megabytes before the
+// guard). Not parallel: it reads the process's allocation counter.
+func TestLongPathIsCheap(t *testing.T) {
+	s := newTestServer(t)
+	for _, path := range []string{"/" + strings.Repeat("a/", 50_000), "/api/v1/" + strings.Repeat("a/", 50_000)} {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		rec := s.do("GET", path, "alice")
+		runtime.ReadMemStats(&after)
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("%.12s... (%d bytes): %d, want 404", path, len(path), rec.Code)
+		}
+		if got := after.TotalAlloc - before.TotalAlloc; got > 4<<20 {
+			t.Errorf("%.12s... (%d bytes): %d bytes allocated, want at most 4 MiB", path, len(path), got)
+		}
+	}
+}
+
+// TestLongQueryOnUnknownPathIsNotFound: the field cap applies to a route's
+// query; an unknown path is 404 whatever its query.
+func TestLongQueryOnUnknownPathIsNotFound(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	if rec := s.do("GET", "/no-such-page?x="+strings.Repeat("a", maxFieldBytes+1), "alice"); rec.Code != http.StatusNotFound {
+		t.Errorf("unknown path with a long query: %d, want 404", rec.Code)
 	}
 }
 

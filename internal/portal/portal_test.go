@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -254,6 +255,10 @@ func (f *fakeTokens) Create(_ context.Context, tr *authenticationv1.TokenReview,
 		tokenAlice:   {Username: alice.User, Groups: alice.Groups},
 		tokenRoot:    {Username: "root", Groups: []string{"portal-admins", "system:authenticated"}},
 		tokenMallory: {Username: "mallory", Groups: []string{"system:authenticated"}},
+	}
+	// tokenAlice-<n> are further tokens of alice (other logins).
+	if strings.HasPrefix(tr.Spec.Token, tokenAlice+"-") {
+		users[tr.Spec.Token] = users[tokenAlice]
 	}
 	out := tr.DeepCopy()
 	if u, ok := users[tr.Spec.Token]; ok && !f.revoked[tr.Spec.Token] {
