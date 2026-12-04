@@ -130,7 +130,8 @@
     {{with .Total}}<tfoot><tr><th scope="row"{{if gt $.KeyColumns 1}} colspan="{{$.KeyColumns}}"{{end}}>{{if $.Admin}}Total, all teams{{else}}Total, team {{$.Team}}{{end}}</th>{{template "billingfigures" .}}</tr></tfoot>{{end}}
   </table>
   </div>
-  {{else}}<p class="muted">Nothing was reserved in this month.</p>{{end}}
+  {{else if .Admin}}{{template "emptystate" (emptyState 3 "Nothing was reserved in this month." "Pick another month above, or reserve a GPU.")}}
+  {{else}}{{template "emptystate" (emptyState 3 "Nothing was reserved in this month." "Pick another month above, or reserve a GPU." "/assign" "Reserve a GPU")}}{{end}}
   {{if .More}}<div class="alert alert-info" role="status">Showing {{len .Lines}} of {{.Count}} rows. {{.More}} more: export for all. The total counts every row, shown or not.</div>{{end}}
   {{if .Unpriced}}<div class="alert alert-warning" role="status">{{.Unpriced}} GB-hours have no price weight. They are shown as unpriced, never as 0, and are not part of the cost units.{{if .Admin}} Set a price weight on the pool (<a href="/admin/pools">Pools</a> page) so that later hours are priced.{{end}}</div>{{end}}
 </section>
