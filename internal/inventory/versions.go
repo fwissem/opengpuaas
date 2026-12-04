@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	resourcev1 "k8s.io/api/resource/v1"
@@ -25,7 +26,8 @@ const (
 	maxListedVersions = 4
 	// MaxVersionsLength bounds Pool.DriverVersion and Pool.CUDAVersion:
 	// "mixed: ", four values of maxVersionLength, three separators and
-	// " and N more" stay below it (GPUPool status MaxLength).
+	// " and N more, some not published" stay below it (GPUPool status
+	// MaxLength).
 	MaxVersionsLength = 200
 	// notPublished stands, in a mixed list, for devices without the attribute.
 	notPublished = "not published"
@@ -48,13 +50,18 @@ type versionSet map[string]bool
 // maxVersionLength.
 func (s versionSet) add(attrs map[resourcev1.QualifiedName]resourcev1.DeviceAttribute, driver, name string) {
 	a, ok := lookup(attrs, driver, name)
+	if !ok {
+		s[notPublished] = true
+		return
+	}
 	v := ""
 	switch {
-	case !ok:
 	case a.VersionValue != nil:
 		v = *a.VersionValue
-	default:
-		v, _, _ = typedAttribute(attrs, driver, name)
+	case a.StringValue != nil:
+		v = *a.StringValue
+	case a.IntValue != nil:
+		v = strconv.FormatInt(*a.IntValue, 10)
 	}
 	if v == "" {
 		s[notPublished] = true
@@ -67,22 +74,28 @@ func (s versionSet) add(attrs map[resourcev1.QualifiedName]resourcev1.DeviceAttr
 }
 
 // String is the one value every device agrees on; "mixed: a / b" listing the
-// values, devices without the attribute as "not published", when they
-// differ; empty when no device publishes the attribute.
+// values when they differ, with "not published" last for devices without the
+// attribute (", some not published" once the list is full, so it is never
+// folded into the count); empty when no device publishes the attribute.
 func (s versionSet) String() string {
-	if len(s) == 0 || (len(s) == 1 && s[notPublished]) {
-		return ""
-	}
+	missing := s[notPublished]
 	values := slices.Sorted(maps.Keys(s))
-	if s[notPublished] {
-		values = append(slices.DeleteFunc(values, func(v string) bool { return v == notPublished }), notPublished)
-	}
-	if len(values) == 1 {
+	values = slices.DeleteFunc(values, func(v string) bool { return v == notPublished })
+	switch {
+	case len(values) == 0:
+		return ""
+	case len(values) == 1 && !missing:
 		return values[0]
 	}
 	text := "mixed: " + strings.Join(values[:min(len(values), maxListedVersions)], " / ")
 	if more := len(values) - maxListedVersions; more > 0 {
 		text += fmt.Sprintf(" and %d more", more)
+	}
+	if missing && len(values) < maxListedVersions {
+		return text + " / " + notPublished
+	}
+	if missing {
+		return text + ", some " + notPublished
 	}
 	return text
 }

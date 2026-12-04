@@ -153,6 +153,8 @@ spec:
     product: model                     # default (simulated driver); productName on NVIDIA
     card: uuid                         # default; parentUUID on NVIDIA
     position: partition                # default when unset; "" for no position attribute
+    driverVersion: driverVersion       # default (NVIDIA's name); shown per pool
+    cudaVersion: cudaDriverVersion     # default (NVIDIA's name); shown per pool
   teamLabel: opengpuaas.io/team
   maxDuration: 168h
   defaultDuration: 24h

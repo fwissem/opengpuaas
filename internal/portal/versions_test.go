@@ -50,7 +50,9 @@ func TestInventoryVersions(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
 		t.Fatal(err)
 	}
+	seen := map[any]bool{}
 	for _, p := range raw.Pools {
+		seen[p["name"]] = true
 		switch p["name"] {
 		case "pool-a":
 			if p["driverVersion"] != "580.65.6" || p["cudaVersion"] != "13.0.0" {
@@ -61,6 +63,9 @@ func TestInventoryVersions(t *testing.T) {
 				t.Errorf("pool-b JSON carries a driver version: %v", p)
 			}
 		}
+	}
+	if !seen["pool-a"] || !seen["pool-b"] {
+		t.Errorf("the API lists pools %v, want pool-a and pool-b", seen)
 	}
 
 	for _, page := range []struct{ path, user string }{{"/inventory", "alice"}, {"/admin/pools", "root"}} {
@@ -87,14 +92,17 @@ func TestInventoryVersionsMixed(t *testing.T) {
 
 func TestVersionsText(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct{ driver, cuda, want string }{
-		{"580.65.6", "13.0.0", "Driver 580.65.6, CUDA 13.0.0"},
-		{"", "", "Driver and CUDA versions not published"},
-		{"580.65.6", "", "Driver 580.65.6, CUDA not published"},
-		{"", "13.0.0", "Driver not published, CUDA 13.0.0"},
+	for _, tc := range []struct{ name, driver, cuda, want string }{
+		{name: "both", driver: "580.65.6", cuda: "13.0.0", want: "Driver 580.65.6, CUDA 13.0.0"},
+		{name: "neither", want: "Driver and CUDA versions not published"},
+		{name: "driver only", driver: "580.65.6", want: "Driver 580.65.6, CUDA not published"},
+		{name: "cuda only", cuda: "13.0.0", want: "Driver not published, CUDA 13.0.0"},
 	} {
-		if got := versionsText(tc.driver, tc.cuda); got != tc.want {
-			t.Errorf("versionsText(%q, %q) = %q, want %q", tc.driver, tc.cuda, got, tc.want)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := versionsText(tc.driver, tc.cuda); got != tc.want {
+				t.Errorf("versionsText(%q, %q) = %q, want %q", tc.driver, tc.cuda, got, tc.want)
+			}
+		})
 	}
 }

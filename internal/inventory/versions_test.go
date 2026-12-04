@@ -45,6 +45,12 @@ func TestBuildVersions(t *testing.T) {
 		{name: "mixed list bounded", devices: []resourcev1.Device{versioned("d-0", "1.0.0", ""), versioned("d-1", "2.0.0", ""),
 			versioned("d-2", "3.0.0", ""), versioned("d-3", "4.0.0", ""), versioned("d-4", "5.0.0", ""), versioned("d-5", "6.0.0", "")},
 			driver: "mixed: 1.0.0 / 2.0.0 / 3.0.0 / 4.0.0 and 2 more"},
+		{name: "not published kept beyond the bound", devices: []resourcev1.Device{versioned("d-0", "1.0.0", ""), versioned("d-1", "2.0.0", ""),
+			versioned("d-2", "3.0.0", ""), versioned("d-3", "4.0.0", ""), versioned("d-4", "5.0.0", ""), versioned("d-5", "", "")},
+			driver: "mixed: 1.0.0 / 2.0.0 / 3.0.0 / 4.0.0 and 1 more, some not published"},
+		{name: "four values and not published", devices: []resourcev1.Device{versioned("d-0", "1.0.0", ""), versioned("d-1", "2.0.0", ""),
+			versioned("d-2", "3.0.0", ""), versioned("d-3", "4.0.0", ""), versioned("d-4", "", "")},
+			driver: "mixed: 1.0.0 / 2.0.0 / 3.0.0 / 4.0.0, some not published"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

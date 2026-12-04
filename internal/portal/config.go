@@ -295,7 +295,7 @@ func (c *Config) Validate() error {
 		}
 	}
 	for flagName, name := range map[string]string{"type attribute": c.TypeAttribute, "parent attribute": c.ParentAttribute,
-		"driver version attribute": c.DriverVersionAttribute, "CUDA version attribute": c.CUDAVersionAttribute} {
+		"driver version attribute": c.DriverVersionAttribute, "cuda version attribute": c.CUDAVersionAttribute} {
 		if err := validateAttributeName(name); name != "" && err != nil {
 			errs = append(errs, fmt.Errorf("%s %q: %w", flagName, name, err))
 		}

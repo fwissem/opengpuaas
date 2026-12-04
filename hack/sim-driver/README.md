@@ -70,7 +70,10 @@ the go-toolset image):
 With no env set the image behaves exactly like upstream, but for the versions
 of patch 0005 (see "Driver and CUDA versions"). The patches are
 written against `v0.5.0`; for another version rebase them (the build fails
-rather than guessing).
+rather than guessing). After a patch change, rebuild the image and re-apply the
+DaemonSets before the e2e suite: `make sim-mode` applies only the ConfigMaps and
+DeviceClasses, and the image tag does not change, so a stale image goes
+unnoticed (patch 0005: the pools then show driver 1.0.0 and no CUDA version).
 
 After the patches the build raises `golang.org/x/net`, `go.opentelemetry.io/otel`, `go.opentelemetry.io/otel/trace` and `go.etcd.io/etcd/client/pkg/v3` to the smallest versions that fix the advisories the registry scan reported against upstream's module graph.
 

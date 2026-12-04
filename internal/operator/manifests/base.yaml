@@ -2420,6 +2420,8 @@ spec:
         - --allocation-pod-tolerations=
         - --type-attribute=type
         - --parent-attribute=parentUUID
+        - --driver-version-attribute=driverVersion
+        - --cuda-version-attribute=cudaDriverVersion
         image: example.invalid/opengpuaas:latest
         imagePullPolicy: IfNotPresent
         livenessProbe:
@@ -2518,6 +2520,8 @@ spec:
         - --metrics-tls-key-file=/etc/metrics/tls/tls.key
         - --type-attribute=type
         - --parent-attribute=parentUUID
+        - --driver-version-attribute=driverVersion
+        - --cuda-version-attribute=cudaDriverVersion
         command:
         - /usr/local/bin/portal
         env:

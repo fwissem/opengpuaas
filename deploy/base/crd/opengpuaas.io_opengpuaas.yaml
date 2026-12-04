@@ -154,6 +154,22 @@ spec:
                     maxLength: 128
                     pattern: ^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,31})?$
                     type: string
+                  cudaVersion:
+                    default: cudaDriverVersion
+                    description: |-
+                      CUDAVersion is the attribute holding a device's CUDA version, shown
+                      per pool (informational).
+                    maxLength: 128
+                    pattern: ^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,31})?$
+                    type: string
+                  driverVersion:
+                    default: driverVersion
+                    description: |-
+                      DriverVersion is the attribute holding a device's driver version,
+                      shown per pool (informational).
+                    maxLength: 128
+                    pattern: ^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,31})?$
+                    type: string
                   parent:
                     default: parentUUID
                     description: Parent is the attribute naming the card of a MIG
@@ -874,6 +890,22 @@ spec:
                         default: uuid
                         description: Card is the attribute identifying the parent
                           card.
+                        maxLength: 128
+                        pattern: ^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,31})?$
+                        type: string
+                      cudaVersion:
+                        default: cudaDriverVersion
+                        description: |-
+                          CUDAVersion is the attribute holding a device's CUDA version, shown
+                          per pool (informational).
+                        maxLength: 128
+                        pattern: ^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,31})?$
+                        type: string
+                      driverVersion:
+                        default: driverVersion
+                        description: |-
+                          DriverVersion is the attribute holding a device's driver version,
+                          shown per pool (informational).
                         maxLength: 128
                         pattern: ^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,31})?$
                         type: string

@@ -332,7 +332,7 @@ func (c *Config) Validate() error {
 	// must be a valid attribute name, not an expression.
 	for flag, name := range map[string]string{"product attribute": c.ProductAttribute, "card attribute": c.CardAttribute,
 		"type attribute": c.TypeAttribute, "parent attribute": c.ParentAttribute,
-		"driver version attribute": c.DriverVersionAttribute, "CUDA version attribute": c.CUDAVersionAttribute} {
+		"driver version attribute": c.DriverVersionAttribute, "cuda version attribute": c.CUDAVersionAttribute} {
 		if err := validateAttributeName(name); err != nil {
 			errs = append(errs, fmt.Errorf("%s %q: %w", flag, name, err))
 		}

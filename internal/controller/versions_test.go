@@ -1,11 +1,15 @@
 package controller
 
 import (
+	"context"
+	"strings"
 	"testing"
 
 	resourcev1 "k8s.io/api/resource/v1"
-	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/fwissem/opengpuaas/internal/inventory"
 )
 
 func versionedDevice(name, driverVersion, cudaVersion string) resourcev1.Device {
@@ -15,29 +19,68 @@ func versionedDevice(name, driverVersion, cudaVersion string) resourcev1.Device 
 	return d
 }
 
-// The status carries the pool's versions, keeps them inside the start-up
-// grace, and is unchanged (so not written, writePoolStatus) while they are.
+// patchCounter is a writer that only counts status patches: writePoolStatus
+// calls nothing else (any other call panics on the nil embedded client).
+type patchCounter struct {
+	client.Client
+	patches int
+}
+
+func (c *patchCounter) Status() client.SubResourceWriter { return countingStatus{c: c} }
+
+type countingStatus struct {
+	client.SubResourceWriter
+	c *patchCounter
+}
+
+func (s countingStatus) Patch(context.Context, client.Object, client.Patch, ...client.SubResourcePatchOption) error {
+	s.c.patches++
+	return nil
+}
+
+// TestListedPoolStatusVersions: the status carries the pool's versions, keeps
+// them inside the start-up grace, clears them when no longer published, and is
+// written only when it changes.
 func TestListedPoolStatusVersions(t *testing.T) {
-	obj := gpuPool("pool-x", "", 1)
-	same := fakePool(t, versionedDevice("d-0", "580.65.6", "13.0.0"))
-	obj.Status = listedStatus(obj, same)
-	if obj.Status.DriverVersion != "580.65.6" || obj.Status.CUDAVersion != "13.0.0" {
-		t.Fatalf("versions = %q, %q", obj.Status.DriverVersion, obj.Status.CUDAVersion)
-	}
-	if again := listedStatus(obj, fakePool(t, versionedDevice("d-0", "580.65.6", "13.0.0"))); !equality.Semantic.DeepEqual(again, obj.Status) {
-		t.Errorf("status changed with the same versions:\n%+v\n%+v", again, obj.Status)
-	}
-	if st := listedStatus(obj, fakePool(t, versionedDevice("d-0", "580.65.6", "13.0.0"), versionedDevice("d-1", "570.172.8", "13.0.0"))); st.DriverVersion != "mixed: 570.172.8 / 580.65.6" {
-		t.Errorf("mixed driver version = %q", st.DriverVersion)
-	}
-	if st := protectedStatus(obj, fakePool(t)); st.DriverVersion != "580.65.6" || st.CUDAVersion != "13.0.0" {
-		t.Errorf("inside the grace the versions were not kept: %q, %q", st.DriverVersion, st.CUDAVersion)
-	}
-	if st := listedStatus(obj, fakePool(t, testDevice("d-0", testModelA, "GPU-0", "20Gi"))); st.DriverVersion != "" || st.CUDAVersion != "" {
-		t.Errorf("versions no longer published still written: %q, %q", st.DriverVersion, st.CUDAVersion)
-	}
-	if st := listedStatus(obj, nil); st.DriverVersion != "" || st.CUDAVersion != "" {
-		t.Errorf("versions written without a DeviceClass: %q, %q", st.DriverVersion, st.CUDAVersion)
+	stored := []resourcev1.Device{versionedDevice("d-0", "580.65.6", "13.0.0")}
+	for _, tc := range []struct {
+		name                 string
+		devices              []resourcev1.Device
+		noClass, protected   bool
+		wantDriver, wantCUDA string
+		wantWrites           int
+	}{
+		{name: "unchanged is not written", devices: stored, wantDriver: "580.65.6", wantCUDA: "13.0.0"},
+		{name: "mixed", devices: append(stored[:1:1], versionedDevice("d-1", "570.172.8", "13.0.0")),
+			wantDriver: "mixed: 570.172.8 / 580.65.6", wantCUDA: "13.0.0", wantWrites: 1},
+		{name: "kept inside the grace", protected: true, wantDriver: "580.65.6", wantCUDA: "13.0.0"},
+		{name: "no longer published", devices: []resourcev1.Device{testDevice("d-0", testModelA, "GPU-0", "20Gi")}, wantWrites: 1},
+		{name: "no device class", noClass: true, wantWrites: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			obj := gpuPool("pool-x", "", 1)
+			obj.Status = listedStatus(obj, fakePool(t, stored...))
+			var inv *inventory.Pool
+			if !tc.noClass {
+				inv = fakePool(t, tc.devices...)
+			}
+			want := listedStatus
+			if tc.protected {
+				want = protectedStatus
+			}
+			st := want(obj, inv)
+			if st.DriverVersion != tc.wantDriver || st.CUDAVersion != tc.wantCUDA {
+				t.Errorf("versions = %q, %q, want %q, %q", st.DriverVersion, st.CUDAVersion, tc.wantDriver, tc.wantCUDA)
+			}
+			w := &patchCounter{}
+			p := &SizesPublisher{writer: w}
+			if err := p.writePoolStatus(t.Context(), obj, st); err != nil {
+				t.Fatal(err)
+			}
+			if w.patches != tc.wantWrites {
+				t.Errorf("%d status writes, want %d", w.patches, tc.wantWrites)
+			}
+		})
 	}
 }
 
@@ -47,7 +90,7 @@ func TestConfigVersionAttributeDefaults(t *testing.T) {
 		t.Errorf("defaults = %q, %q, %v", c.DriverVersionAttribute, c.CUDAVersionAttribute, err)
 	}
 	c.DriverVersionAttribute = "not an attribute!"
-	if err := c.Validate(); err == nil {
-		t.Error("an invalid driver version attribute name is accepted")
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "driver version attribute") {
+		t.Errorf("an invalid driver version attribute name: %v, want refused", err)
 	}
 }
