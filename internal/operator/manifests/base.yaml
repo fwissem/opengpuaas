@@ -4315,7 +4315,8 @@ metadata:
 spec:
   failurePolicy: Fail
   matchConditions:
-  - expression: request.name.matches(r'^gpur-.*-alloc$') || request.userInfo.username.startsWith("system:serviceaccount:")
+  - expression: request.name.matches(r'^gpur-.*-alloc$') || (request.kind.kind !=
+      "Pod" && request.userInfo.username.startsWith("system:serviceaccount:"))
     name: allocation-pod-or-service-account
   matchConstraints:
     resourceRules:
@@ -4326,6 +4327,7 @@ spec:
       operations:
       - CREATE
       resources:
+      - pods
       - pods/eviction
     - apiGroups:
       - ""
@@ -4337,11 +4339,16 @@ spec:
       - pods/exec
       - pods/attach
   validations:
-  - expression: request.userInfo.username != variables.controllerServiceAccount
+  - expression: variables.isPodCreate || request.userInfo.username != variables.controllerServiceAccount
     message: the GPU portal controller never evicts, execs into or attaches to pods
     reason: Forbidden
-  - expression: variables.isKubernetesWriter || !request.name.matches(r'^gpur-.*-alloc$')
+  - expression: variables.isPodCreate || variables.isKubernetesWriter || !variables.allocationName
     message: GPU claims and their reservations are managed by the GPU portal controller
+    reason: Forbidden
+  - expression: '!variables.isPodCreate || !variables.allocationName || variables.isKubernetesWriter
+      || request.userInfo.username == variables.controllerServiceAccount || variables.hasAllocationLabel'
+    message: 'pod names gpur-*-alloc are reserved for the GPU portal controller''s
+      allocation pods: choose another name'
     reason: Forbidden
   variables:
   - expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
@@ -4356,6 +4363,13 @@ spec:
         "system:kube-scheduler"
       ] || (request.userInfo.username.startsWith("system:node:") && request.operation == "DELETE")
     name: isKubernetesWriter
+  - expression: request.kind.kind == "Pod"
+    name: isPodCreate
+  - expression: request.name.matches(r'^gpur-.*-alloc$')
+    name: allocationName
+  - expression: has(object.metadata.labels) && "opengpuaas.io/role" in object.metadata.labels
+      && object.metadata.labels["opengpuaas.io/role"] == "allocation"
+    name: hasAllocationLabel
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy

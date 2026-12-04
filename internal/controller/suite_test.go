@@ -768,9 +768,14 @@ func waitForEnforcement(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
-	// A pod with the allocation pod's name shape, to evict.
+	// A pod with the allocation pod's name shape, to evict. The name is
+	// reserved (pod-access-protection): the control-plane stand-in creates it.
+	controlPlane, err := impersonatingClient(kubernetesIdentity)
+	if err != nil {
+		return err
+	}
 	allocNamed := plainPod(on.Name, AllocationPodName("probe"))
-	if err := adminClient.Create(ctx, allocNamed); err != nil {
+	if err := controlPlane.Create(ctx, allocNamed); err != nil {
 		return fmt.Errorf("create probe pod: %w", err)
 	}
 	// An assignment that has not expired, which the controller may not

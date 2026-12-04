@@ -605,6 +605,30 @@ func TestPolicyUserCannotTouchAllocationPod(t *testing.T) {
 	wantAllowed(t, "delete of an ordinary pod", alice.Delete(ctx, plainPod(on, "own")))
 }
 
+// allocationNameReserved is pod-access-protection's refusal of a pod named
+// like an allocation pod.
+const allocationNameReserved = "pod names gpur-*-alloc are reserved for the GPU portal controller's allocation pods"
+
+// TestPolicyAllocationPodNameReserved (F5): pod-access-protection knows the
+// allocation pod by its name only (an eviction or exec request carries no
+// pod). A user who names a pod like it must not get a pod that nobody, a
+// cluster administrator's drain included, can evict or exec into: the name
+// is the controller's.
+func TestPolicyAllocationPodNameReserved(t *testing.T) {
+	ctx := testCtx(t)
+	alice := clientAs(t, aliceIdentity)
+	on := policyNamespace(t, true, nil)
+
+	lookalike := plainPod(on, AllocationPodName("lookalike"))
+	err := alice.Create(ctx, lookalike)
+	if err == nil {
+		// The flaw: the user's pod inherits the allocation pod's protection.
+		wantAllowed(t, "a cluster administrator evicting the user's pod", evict(ctx, adminClient, lookalike))
+		wantNotDeniedByPolicy(t, "exec into the user's pod", connect(ctx, t, aliceIdentity, on, lookalike.Name, "exec"))
+	}
+	wantDenied(t, "a user's pod with the allocation pod's name", err, allocationNameReserved)
+}
+
 func TestPolicyParamsProtection(t *testing.T) {
 	ctx := testCtx(t)
 	key := client.ObjectKey{Namespace: "opengpuaas", Name: policyParamsName}
