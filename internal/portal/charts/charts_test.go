@@ -49,6 +49,13 @@ var knownClasses = map[string]bool{
 	"grid": true, "axis": true, "axis-end": true, "axis-mid": true, "line": true, "limit": true, "mark": true, "mark-release": true,
 	"ahead": true, "sparkline": true, "spark": true,
 	"chart-table": true, "table": true, "table-compact": true, "num": true, "muted": true,
+	// The administrator charts (decision 38, pull request (c)).
+	"area-held": true, "area-idle": true, "area-free": true, "area-unavailable": true,
+	"key-held": true, "key-idle": true, "key-free": true, "key-unavailable": true,
+	"series-1": true, "series-2": true, "series-3": true, "key-series-1": true, "key-series-2": true, "key-series-3": true,
+	"line-2": true, "line-3": true, "key-line-2": true, "key-line-3": true,
+	"span-unhealthy": true, "span-maintenance": true, "key-unhealthy": true, "key-maintenance": true,
+	"hbar": true, "key-hbar": true, "ref": true, "key-ref": true,
 }
 
 func checkMarkup(t *testing.T, s string) {
@@ -229,5 +236,156 @@ func TestSparkline(t *testing.T) {
 	}
 	if got := Sparkline([]int32{NoReading, NoReading}, 100); got != "" {
 		t.Errorf("no reading draws %q", got)
+	}
+}
+
+// A second series is drawn dashed and named in the legend; shaded spans
+// mark a card's states on the time axis, each named once.
+func TestLineExtraAndSpans(t *testing.T) {
+	t.Parallel()
+	c := memoryChart()
+	c.Extra = []Named{{Name: "Second", Data: Series{Start: day0, Step: 6 * time.Hour, Values: []int32{5120, 5120, 5120, 5120}}}}
+	c.Spans = []Span{
+		{From: day0.Add(6 * time.Hour), To: day0.Add(12 * time.Hour), Label: "Unhealthy"},
+		{From: day0.Add(12 * time.Hour), To: day0.Add(18 * time.Hour), Label: "In maintenance", Maintenance: true},
+		{From: day0.Add(18 * time.Hour), To: day0.Add(30 * time.Hour), Label: "Unhealthy"}, // clipped to the window
+	}
+	got := string(c.HTML())
+	checkMarkup(t, got)
+	for _, want := range []string{
+		`<path class="line-2" d="M36 122H440"/>`,
+		`<rect class="span-unhealthy" x="137" y="20" width="101" height="136"/>`,
+		`<rect class="span-maintenance" x="238" y="20" width="101" height="136"/>`,
+		`<rect class="span-unhealthy" x="339" y="20" width="101" height="136"/>`,
+		`<li><span class="key key-line"></span>GPU memory used</li><li><span class="key key-line-2"></span>Second</li>`,
+		`<li><span class="key key-unhealthy"></span>Unhealthy</li><li><span class="key key-maintenance"></span>In maintenance</li>`,
+		"Second: peak 5 at 4 Dec, 00:00 UTC, average 5 over 4 readings.",
+		"Unhealthy 4 Dec, 06:00 UTC to 4 Dec, 12:00 UTC.",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("lacks %s\n%s", want, got)
+		}
+	}
+	if n := strings.Count(got, `key-unhealthy`); n != 1 {
+		t.Errorf("Unhealthy named %d times in the legend", n)
+	}
+}
+
+// capacityChart is a day of four 6-hour slots of 20 GB: half held, then a
+// quarter of it idle, an hour without a sample, then all free.
+func capacityChart() Area {
+	return Area{ID: "cap-a", Caption: "Capacity, GB, last 24 hours (UTC)", Title: "Capacity of pool A", Unit: "GB", Scale: 1024,
+		From: day0, To: day0.Add(24 * time.Hour), Start: day0, Step: 6 * time.Hour,
+		Bands: []Band{
+			{Name: "Held and active", Class: "area-held", Values: []int32{10240, 10240, NoReading, 0}},
+			{Name: "Held and idle", Class: "area-idle", Values: []int32{0, 5120, NoReading, 0}},
+			{Name: "Free", Class: "area-free", Values: []int32{10240, 5120, NoReading, 20480}},
+		}}
+}
+
+func TestAreaHTML(t *testing.T) {
+	t.Parallel()
+	got := string(capacityChart().HTML())
+	checkMarkup(t, got)
+	for _, want := range []string{
+		`<figure class="chart"><figcaption>Capacity, GB, last 24 hours (UTC)</figcaption>`,
+		`<title id="cap-a-t">Capacity of pool A</title>`,
+		`<desc id="cap-a-d">GB, 4 Dec, 00:00 UTC to 5 Dec, 00:00 UTC: at 4 Dec, 18:00 UTC, Held and active 0; Held and idle 0; Free 20; total 20. No reading in 1 of 4 slots.</desc>`,
+		`<text class="axis axis-end" x="30" y="24">20</text>`,
+		// Each band stacked on the ones below it, as steps; a gap without a sample.
+		`<path class="area-held" d="M36 88H238V156H36ZM339 156H440V156H339Z"/>`,
+		`<path class="area-idle" d="M36 88H137V54H238V88H36ZM339 156H440V156H339Z"/>`,
+		`<path class="area-free" d="M36 20H238V54H137V88H36ZM339 20H440V156H339Z"/>`,
+		`<text class="axis axis-mid" x="137" y="174">06:00</text>`,
+		// The legend top band first, as the stack reads.
+		`<ul class="chart-legend"><li><span class="key key-free"></span>Free</li><li><span class="key key-idle"></span>Held and idle</li><li><span class="key key-held"></span>Held and active</li></ul></figure>`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("lacks %s\n%s", want, got)
+		}
+	}
+}
+
+// The top band's upper edge is the total: the bands sum to it in every slot.
+func TestAreaBandsSumToTotal(t *testing.T) {
+	t.Parallel()
+	c := capacityChart()
+	c.Bands = c.Bands[:2]
+	// Without the free band the top is 15 GB: the axis follows the total.
+	if got := string(c.HTML()); !strings.Contains(got, `<text class="axis axis-end" x="30" y="24">15</text>`) ||
+		!strings.Contains(got, `<path class="area-idle" d="M36 65.3H137V20H238V65.3H36Z`) {
+		t.Errorf("the top is not the total:\n%s", got)
+	}
+}
+
+func TestBarsHTML(t *testing.T) {
+	t.Parallel()
+	c := Bars{ID: "ref", Caption: "Requests refused per day, by reason (UTC days)", Title: "Requests refused", Unit: "requests",
+		Start: day0, Step: 24 * time.Hour, Bands: []Band{
+			{Name: "QuotaExceeded", Class: "series-1", Values: []int32{2, 0, 1}},
+			{Name: "Other reasons", Class: "series-2", Values: []int32{1, 0, 0}},
+		}}
+	got := string(c.HTML())
+	checkMarkup(t, got)
+	for _, want := range []string{
+		`<desc id="ref-d">requests per day, 4 Dec to 6 Dec (UTC): total 4; QuotaExceeded 3; Other reasons 1; highest 3 on 4 Dec.</desc>`,
+		// An even top, so the middle line is a whole count.
+		`<text class="axis axis-end" x="30" y="24">4</text>`, `<text class="axis axis-end" x="30" y="92">2</text>`,
+		`<rect class="series-1" x="91.3" y="88" width="24" height="68"/>`,
+		`<rect class="series-2" x="91.3" y="54" width="24" height="34"/>`,
+		`<rect class="series-1" x="360.7" y="122" width="24" height="34"/>`,
+		`<text class="axis axis-mid" x="103.3" y="174">4 Dec</text>`,
+		`<ul class="chart-legend"><li><span class="key key-series-2"></span>Other reasons</li><li><span class="key key-series-1"></span>QuotaExceeded</li></ul>`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("lacks %s\n%s", want, got)
+		}
+	}
+	// A day of zero draws nothing.
+	if n := strings.Count(got, "<rect "); n != 3 {
+		t.Errorf("%d bars, want 3", n)
+	}
+}
+
+func TestHBarsHTML(t *testing.T) {
+	t.Parallel()
+	c := HBars{ID: "gbh", Caption: "GB-hours this month, pool A", Title: "GB-hours per team in pool A", Name: "GB-hours",
+		RefLabel: "Quota × hours so far", Bars: []Bar{{Label: "team-a", Value: 12.5, Ref: 40, HasRef: true}, {Label: "<b>", Value: 30}}}
+	got := string(c.HTML())
+	checkMarkup(t, got)
+	for _, want := range []string{
+		`<svg width="440" height="90" viewBox="0 0 440 90" role="img" aria-labelledby="gbh-t gbh-d">`,
+		`<desc id="gbh-d">GB-hours: team-a 12.5, Quota × hours so far 40; &lt;b&gt; 30.</desc>`,
+		`<text class="axis axis-end" x="114" y="36">team-a</text>`,
+		`<rect class="hbar" x="120" y="25" width="87.5" height="14"/>`,
+		`<text class="axis" x="213.5" y="36">12.5</text>`,
+		`<line class="ref" x1="400" y1="22" x2="400" y2="41"/>`,
+		`<rect class="hbar" x="120" y="49" width="210" height="14"/>`,
+		`<line class="grid" x1="260" y1="20" x2="260" y2="68"/><text class="axis axis-mid" x="260" y="84">20</text>`,
+		`<ul class="chart-legend"><li><span class="key key-hbar"></span>GB-hours</li><li><span class="key key-ref"></span>Quota × hours so far</li></ul>`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("lacks %s\n%s", want, got)
+		}
+	}
+	if n := strings.Count(got, `class="ref"`); n != 1 {
+		t.Errorf("%d reference marks, want the one bar's", n)
+	}
+}
+
+func TestGridHTML(t *testing.T) {
+	t.Parallel()
+	g := Grid{Columns: []string{"Team", "GB-hours", "Quota × hours so far"},
+		Rows: []GridRow{{Head: "team-a", Cells: []string{"12.500000", "40"}}, {Head: "<i>x</i>", Cells: []string{"<b>", ""}}},
+		Note: "Hours so far this month."}
+	got := string(g.HTML())
+	checkMarkup(t, got)
+	want := `<details class="chart-table"><summary>Show as table</summary><table class="table table-compact"><thead><tr>` +
+		`<th scope="col">Team</th><th scope="col" class="num">GB-hours</th><th scope="col" class="num">Quota × hours so far</th></tr></thead><tbody>` +
+		`<tr><th scope="row">team-a</th><td class="num">12.500000</td><td class="num">40</td></tr>` +
+		`<tr><th scope="row"><i>x</i></th><td class="num">&lt;b&gt;</td><td class="num">–</td></tr>` +
+		`</tbody></table><p class="muted">Hours so far this month.</p></details>`
+	if got != want {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
 }
