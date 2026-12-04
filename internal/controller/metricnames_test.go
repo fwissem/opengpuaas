@@ -20,7 +20,8 @@ func TestMetricNames(t *testing.T) {
 		fullCardOnlyCards, expiryPodsStopped, expiryDeleted, idleReleased, reclaims, poolInfo, cardsUnhealthy, cardHealthTransitions, stateMetrics,
 		activitySourceUp, activitySourceInfo, activityPolls, activityDevicesUnmatched,
 		billingHoldNotRecorded, billingStoreUnwritable, billingLedgerReady, billingUpdateErrors,
-		billingMetrics, billingRecordWrites, billingWriteFailures, billingRecordsRetired, billingOrphansClosed, billingSplitsExhausted}
+		billingMetrics, billingRecordWrites, billingWriteFailures, billingRecordsRetired, billingOrphansClosed, billingSplitsExhausted,
+		requestsRejectedByPool, requestsWaited, demandMetrics}
 	var want []string
 	for _, c := range collectors {
 		ch := make(chan *prometheus.Desc, 64) // Describe blocks on a full channel

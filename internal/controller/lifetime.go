@@ -109,7 +109,7 @@ func (r *GPUReservationReconciler) applyLifetime(ctx context.Context, ga *v1alph
 		r.count(func() {
 			// Once per request, however often it waits for room again.
 			if _, seen := warned.LoadOrStore(key, struct{}{}); !seen {
-				countRejection(v1alpha1.ReasonOverLifetimeLimit)
+				countRejection(ga.Spec.Pool, v1alpha1.ReasonOverLifetimeLimit)
 			}
 		})
 		r.lifetimeWaits(ga, v1alpha1.ReasonOverLifetimeLimit, d.Message(req))
