@@ -2499,7 +2499,7 @@ func TestViewAndAdminRoles(t *testing.T) {
 // gpupool-write-protection.
 const (
 	gpupoolStatusDenial = "the status of a GPUPool is written only by the GPU portal controller and cluster administrators"
-	gpupoolCreateDenial = "the GPU portal controller may create a GPUPool only for a pool it offers, switched on, without a display name, team quota, level, lifetime limit, whole-card-only cards, pricing, owner or finalizer"
+	gpupoolCreateDenial = "the GPU portal controller may create a GPUPool only for a pool it offers, switched on, without a display name, team quota, level, lifetime limit, whole-card-only cards, maintenance, pricing, owner or finalizer"
 )
 
 // TestPolicyGPUPoolWrites: admission reads GPUPool.status (sizes) and
@@ -2541,6 +2541,9 @@ func TestPolicyGPUPoolWrites(t *testing.T) {
 	cards := newPool(testPoolB, true, "")
 	cards.Spec.WholeCardOnlyCards = []string{testCardB1}
 	wantDeniedWith(t, "controller creates a GPUPool with cards reserved for whole-card use", controller.Create(ctx, cards, dry), gpupoolCreateDenial)
+	maintained := newPool(testPoolB, true, "")
+	maintained.Spec.Maintenance = []v1alpha1.CardMaintenance{{Card: testCardB1, From: metav1.NewTime(time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC))}}
+	wantDeniedWith(t, "controller creates a GPUPool with a card in maintenance", controller.Create(ctx, maintained, dry), gpupoolCreateDenial)
 	// The controller never prices a pool (decision 16).
 	priced := newPool(testPoolB, true, "")
 	priced.Spec.Pricing = []v1alpha1.PriceWeight{{From: metav1.NewTime(time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC)), CostPerGBHour: "1"}}

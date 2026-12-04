@@ -544,6 +544,56 @@ func TestRenderMIGAttributes(t *testing.T) {
 	}
 }
 
+// TestRenderVersionAttributes: attributes.driverVersion and
+// attributes.cudaVersion (step 11d) reach the controller and the portal, with
+// the NVIDIA driver's names by default; an invalid name is refused.
+func TestRenderVersionAttributes(t *testing.T) {
+	for _, tt := range []struct {
+		name                 string
+		driver, cuda         string
+		wantDriver, wantCUDA string
+	}{
+		{name: "defaults", wantDriver: "driverVersion", wantCUDA: "cudaDriverVersion"},
+		{name: "set", driver: "drv", cuda: "gpu.example.com/cuda", wantDriver: "drv", wantCUDA: "gpu.example.com/cuda"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			spec := customSpec()
+			spec.Attributes.DriverVersion, spec.Attributes.CUDAVersion = tt.driver, tt.cuda
+			s := FromSpec(spec, Images{})
+			if err := s.Validate("opengpuaas-operator", "apps.example.com"); err != nil {
+				t.Fatal(err)
+			}
+			r, err := Render(s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, d := range []string{ControllerDeployment, PortalDeployment} {
+				a := argsOf(t, r, d)
+				if a["--driver-version-attribute"] != tt.wantDriver || a["--cuda-version-attribute"] != tt.wantCUDA {
+					t.Errorf("%s: --driver-version-attribute=%q --cuda-version-attribute=%q, want %q, %q",
+						d, a["--driver-version-attribute"], a["--cuda-version-attribute"], tt.wantDriver, tt.wantCUDA)
+				}
+			}
+		})
+	}
+	for _, tt := range []struct {
+		name  string
+		set   func(*v1alpha1.OpenGPUaaSAttributes)
+		field string
+	}{
+		{name: "driver version", set: func(a *v1alpha1.OpenGPUaaSAttributes) { a.DriverVersion = "a b" }, field: "attributes.driverVersion"},
+		{name: "cuda version", set: func(a *v1alpha1.OpenGPUaaSAttributes) { a.CUDAVersion = "a b" }, field: "attributes.cudaVersion"},
+	} {
+		t.Run("invalid "+tt.name, func(t *testing.T) {
+			bad := customSpec()
+			tt.set(&bad.Attributes)
+			if err := FromSpec(bad, Images{}).Validate("opengpuaas-operator", "apps.example.com"); err == nil || !strings.Contains(err.Error(), tt.field) {
+				t.Errorf("%s \"a b\": %v, want refused", tt.field, err)
+			}
+		})
+	}
+}
+
 // TestRenderMIGMode: spec.mig reaches the controller through the policy
 // parameters, next to the levels: migMode (default Static) and
 // migTechnologyPreviewAcknowledged ("true" only when acknowledged).

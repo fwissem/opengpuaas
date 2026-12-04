@@ -151,6 +151,42 @@ spec:
                 x-kubernetes-validations:
                 - message: lifetimeLimit must be a non-negative quantity
                   rule: type(self) != int || self >= 0
+              maintenance:
+                description: |-
+                  Maintenance are the cards an administrator takes out of service from
+                  a date, by the value of the card attribute (--card-attribute), one
+                  date per card. No reservation ending after the date is placed on the
+                  card, renewals on it end at the date at the latest, and running
+                  reservations are warned, never stopped. A date already past means in
+                  maintenance now. A value that names no card of the pool is ignored.
+                  Portal administrators write it (the Pools page) and remove the entry
+                  when the work is done.
+                items:
+                  description: CardMaintenance puts one card in maintenance from a
+                    date.
+                  properties:
+                    card:
+                      description: Card is the value of the card attribute of the
+                        card.
+                      maxLength: 64
+                      minLength: 1
+                      pattern: ^[^\x00-\x1f\x7f,]+$
+                      type: string
+                    from:
+                      description: |-
+                        From is when the maintenance starts, RFC 3339; the portal offers a
+                        UTC date and time to the minute, in the future.
+                      format: date-time
+                      type: string
+                  required:
+                  - card
+                  - from
+                  type: object
+                maxItems: 64
+                type: array
+                x-kubernetes-list-map-keys:
+                - card
+                x-kubernetes-list-type: map
               mode:
                 default: Sliced
                 description: |-
@@ -378,6 +414,10 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              cudaVersion:
+                description: 'CUDAVersion: see DriverVersion.'
+                maxLength: 200
+                type: string
               demand:
                 description: |-
                   Demand are the pool's demand figures over the last 24 hours, for
@@ -442,6 +482,73 @@ spec:
                 - since
                 - waiting
                 type: object
+              driverVersion:
+                description: |-
+                  DriverVersion and CUDAVersion are the driver and CUDA versions the
+                  pool's devices publish (the controller's --driver-version-attribute
+                  and --cuda-version-attribute): the one value they agree on, "mixed:
+                  a / b" when they differ. Empty: not published. Informational: they
+                  never decide fit.
+                maxLength: 200
+                type: string
+              maintenance:
+                description: |-
+                  Maintenance are the cards of spec.maintenance the pool has, by card,
+                  with the teams to warn.
+                items:
+                  description: |-
+                    CardMaintenanceStatus is a card of spec.maintenance that the pool has,
+                    with the reservations still running on it then: the teams to warn.
+                  properties:
+                    card:
+                      description: Card is the value of the card attribute of the
+                        card.
+                      maxLength: 64
+                      type: string
+                    from:
+                      description: From is spec's date.
+                      format: date-time
+                      type: string
+                    namespaces:
+                      description: Namespaces are their namespaces, sorted, at most
+                        16.
+                      items:
+                        maxLength: 63
+                        type: string
+                      maxItems: 16
+                      type: array
+                      x-kubernetes-list-type: atomic
+                    node:
+                      description: Node is the node of the card, when the driver publishes
+                        it per node.
+                      maxLength: 253
+                      type: string
+                    reservations:
+                      description: |-
+                        Reservations is the number of reservations holding a device of the
+                        card that end after From (or never: an active Lifetime).
+                      format: int32
+                      minimum: 0
+                      type: integer
+                    started:
+                      description: Started tells that the date has passed.
+                      type: boolean
+                    teams:
+                      description: Teams are the teams of those reservations, sorted,
+                        at most 16.
+                      items:
+                        maxLength: 63
+                        type: string
+                      maxItems: 16
+                      type: array
+                      x-kubernetes-list-type: atomic
+                  required:
+                  - card
+                  - from
+                  type: object
+                maxItems: 64
+                type: array
+                x-kubernetes-list-type: atomic
               migMode:
                 description: |-
                   MIGMode is how the pool's driver publishes capacity, detected from all

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -115,6 +116,34 @@ type SizesPublisher struct {
 	// transitions counter; a pool's map exists once its first publish
 	// seeded it. Only the publish loop uses it.
 	health map[string]map[string]inventory.Health
+	// reservations are the GPUReservations of this pass, for
+	// status.maintenance; reservationsKnown is false when they could not be
+	// listed, which keeps the stored list.
+	reservations      []v1alpha1.GPUReservation
+	reservationsKnown bool
+	// stopWake stops the one-shot refresh armed at the earliest future
+	// maintenance date (wakeAtMaintenance).
+	stopWake func()
+}
+
+// wakeAtMaintenance arms one refresh just after the earliest future date of
+// spec.maintenance, so that the free counts and status.maintenance follow
+// it then, not at the next resync.
+func (p *SizesPublisher) wakeAtMaintenance(gps []v1alpha1.GPUPool) {
+	if p.stopWake != nil {
+		p.stopWake()
+		p.stopWake = nil
+	}
+	now := p.now()
+	if next := earliestFutureMaintenance(gps, now); !next.IsZero() && p.armGrace != nil {
+		// At most one resync away: each publish arms it again, and a date
+		// centuries ahead (Sub saturates) must not wrap to a negative wait.
+		wait := next.Sub(now)
+		if p.resync > 0 {
+			wait = min(wait, p.resync)
+		}
+		p.stopWake = p.armGrace(wait+time.Second, p.Notify)
+	}
 }
 
 // NewSizesPublisher builds the publisher for the reconciler's pools.
@@ -125,7 +154,8 @@ func NewSizesPublisher(c cache.Cache, writer client.Client, cfg Config) *SizesPu
 		writer: writer,
 		pools:  slices.Clone(cfg.Pools),
 		opts: inventory.Options{ProductAttribute: cfg.ProductAttribute, CardAttribute: cfg.CardAttribute,
-			TypeAttribute: cfg.TypeAttribute, ParentAttribute: cfg.ParentAttribute},
+			TypeAttribute: cfg.TypeAttribute, ParentAttribute: cfg.ParentAttribute,
+			DriverVersionAttribute: cfg.DriverVersionAttribute, CUDAVersionAttribute: cfg.CUDAVersionAttribute},
 		debounce:        sizesDebounce,
 		resync:          sizesResync,
 		retryMax:        sizesRetryMax,
@@ -210,7 +240,8 @@ func (p *SizesPublisher) Watch(ctx context.Context, c cache.Cache) {
 			}
 		},
 		UpdateFunc: func(o, n any) {
-			if queued(o) != queued(n) {
+			// The Maintenance condition moves status.maintenance's teams.
+			if queued(o) != queued(n) || maintenanceKey(o) != maintenanceKey(n) {
 				p.Notify()
 			}
 		},
@@ -248,6 +279,9 @@ func (p *SizesPublisher) Start(ctx context.Context) error {
 	defer func() {
 		if p.stopGrace != nil {
 			p.stopGrace()
+		}
+		if p.stopWake != nil {
+			p.stopWake()
 		}
 	}()
 	runDebounced(ctx, "pool sizes", p.trigger, resync.C, p.debounce, p.retryMax, p.publish)
@@ -315,10 +349,12 @@ func (p *SizesPublisher) publish(ctx context.Context) error {
 		p.poolsUnreadable = false
 	}
 	reserved := poolcatalog.ReservedCards(gpuPools.Items, p.pools)
-	pools, err := p.inventories(ctx, reserved)
+	maint := poolcatalog.MaintenanceCards(gpuPools.Items, p.pools)
+	pools, err := p.inventories(ctx, reserved, maint)
 	if err != nil {
 		return err
 	}
+	p.wakeAtMaintenance(gpuPools.Items)
 	if p.started.IsZero() {
 		p.started = p.now()
 		p.stopGrace = p.armGrace(p.startupGrace, p.Notify)
@@ -346,14 +382,17 @@ func (p *SizesPublisher) publish(ctx context.Context) error {
 			p.countHealthTransitions(pool)
 			recordFullCardOnly(name, reservedCards(pool))
 			p.logIgnoredCards(ctx, pool, reserved[name])
+			p.logUnknownMaintenance(ctx, pool, slices.Sorted(maps.Keys(maint[name])))
 		}
 	}
 	// The queue gauge follows the gate; this refresh corrects it after a
 	// queued assignment went away without passing the gate again.
 	var assignments v1alpha1.GPUReservationList
+	p.reservations, p.reservationsKnown = nil, false
 	if err := p.reader.List(ctx, &assignments); err != nil {
-		logf.FromContext(ctx).Error(err, "list assignments for the queue length metric")
+		logf.FromContext(ctx).Error(err, "list assignments for the queue length metric and status.maintenance")
 	} else {
+		p.reservations, p.reservationsKnown = assignments.Items, true
 		for pool, n := range queueLengths(p.pools, assignments.Items) {
 			recordQueueLength(pool, n)
 		}
@@ -382,6 +421,17 @@ func (p *SizesPublisher) logIgnoredCards(ctx context.Context, pool *inventory.Po
 	}
 }
 
+// logUnknownMaintenance logs at info level the cards in maintenance
+// (spec.maintenance) that name no card of the pool, which are ignored: once
+// when the list changes.
+func (p *SizesPublisher) logUnknownMaintenance(ctx context.Context, pool *inventory.Pool, listed []string) {
+	// A pool name has no slash, so "maintenance/<pool>" is a key of its own.
+	if ids := unknownCards(pool, listed); p.changedSinceLogged("maintenance/"+pool.Name, ids) && len(ids) > 0 {
+		logf.FromContext(ctx).Info("cards in maintenance that the pool does not have are ignored",
+			"pool", pool.Name, "field", "spec.maintenance", "unknownCards", truncatedList(ids, maxLoggedIDs), "unknownCount", len(ids))
+	}
+}
+
 // changedSinceLogged records ids under key and reports whether they differ
 // from what was recorded there last.
 func (p *SizesPublisher) changedSinceLogged(key string, ids []string) bool {
@@ -407,8 +457,10 @@ func truncatedList(ids []string, max int) string {
 // inventories builds the inventory of each pool; a pool whose DeviceClass is
 // missing maps to nil. Sizes do not depend on allocations; the claims are
 // read for the free devices of the pool metrics. reserved are the cards
-// reserved for whole-card use, by pool.
-func (p *SizesPublisher) inventories(ctx context.Context, reserved map[string][]string) (map[string]*inventory.Pool, error) {
+// reserved for whole-card use, maint the cards in maintenance, by pool: a
+// card whose date has passed is withdrawn.
+func (p *SizesPublisher) inventories(ctx context.Context, reserved map[string][]string,
+	maint map[string]map[string]time.Time) (map[string]*inventory.Pool, error) {
 	var sl resourcev1.ResourceSliceList
 	if err := p.reader.List(ctx, &sl); err != nil {
 		return nil, fmt.Errorf("list resource slices: %w", err)
@@ -431,6 +483,7 @@ func (p *SizesPublisher) inventories(ctx context.Context, reserved map[string][]
 		}
 		opts := p.opts
 		opts.FullCardOnly = poolcatalog.CardSet(reserved[name])
+		opts.Maintenance, opts.MaintenanceEnd = maint[name], p.now()
 		pool, err := inventory.Build(ctx, &class, DriverName(&class), sl.Items, claims.Items, opts)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("inventory of pool %s: %w", name, err))

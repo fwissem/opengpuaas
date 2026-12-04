@@ -98,6 +98,8 @@ func parseFlags(fs *flag.FlagSet, args []string) (portal.Config, error) {
 	fs.StringVar(&cfg.CardAttribute, "card-attribute", cfg.CardAttribute, "Device attribute identifying the parent card, as the controller's --card-attribute.")
 	fs.StringVar(&cfg.TypeAttribute, "type-attribute", cfg.TypeAttribute, "Device attribute holding a device's type (gpu or mig), as the controller's --type-attribute. Empty: type.")
 	fs.StringVar(&cfg.ParentAttribute, "parent-attribute", cfg.ParentAttribute, "Device attribute naming the card of a MIG device, as the controller's --parent-attribute. Empty: parentUUID.")
+	fs.StringVar(&cfg.DriverVersionAttribute, "driver-version-attribute", cfg.DriverVersionAttribute, "Device attribute holding the driver version shown per pool, as the controller's --driver-version-attribute. Empty: driverVersion.")
+	fs.StringVar(&cfg.CUDAVersionAttribute, "cuda-version-attribute", cfg.CUDAVersionAttribute, "Device attribute holding the CUDA version shown per pool, as the controller's --cuda-version-attribute. Empty: cudaDriverVersion.")
 	policyParams := fs.String("policy-params", controller.DefaultPolicyParams, "Namespace/name of the policy parameter ConfigMap, read (never written) for the new-pools default and the Timed default and maximum of each service level. "+
 		"Empty: not read. "+
 		"If the portal may not read it, the page says so.")
@@ -233,6 +235,7 @@ func run(cfg portal.Config, logger *slog.Logger) error {
 		"namespaceConcurrency", cfg.NamespaceConcurrency, "requestTimeout", cfg.RequestTimeout.String(),
 		"pools", cfg.Pools, "productAttribute", cfg.ProductAttribute, "cardAttribute", cfg.CardAttribute,
 		"typeAttribute", cfg.TypeAttribute, "parentAttribute", cfg.ParentAttribute, "policyParams", cfg.PolicyParams.String(),
+		"driverVersionAttribute", cfg.DriverVersionAttribute, "cudaVersionAttribute", cfg.CUDAVersionAttribute,
 		"publicURL", cfg.PublicURL)
 
 	errCh := make(chan error, len(servers))

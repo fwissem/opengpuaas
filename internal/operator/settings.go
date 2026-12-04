@@ -47,6 +47,12 @@ const (
 	defaultPositionPreference = false
 )
 
+// The default version attributes (step 11d), the NVIDIA DRA driver's names.
+const (
+	DefaultDriverVersionAttribute = "driverVersion"
+	DefaultCUDAVersionAttribute   = "cudaDriverVersion"
+)
+
 // DefaultPools are the pools deploy/base lists (the simulated driver's three);
 // TestDefaultPoolsEqualBaseParams keeps them equal to params.yaml. The base
 // spec and the bundle's sample CR read this list.
@@ -78,6 +84,9 @@ type Settings struct {
 	PositionAttribute     string
 	TeamLabel             string
 	OrganisationLabel     string
+	// DriverVersionAttribute and CUDAVersionAttribute name the driver and
+	// CUDA version attributes, shown per pool (informational).
+	DriverVersionAttribute, CUDAVersionAttribute string
 	// NewPoolsDefault is the default of a GPUPool the controller creates.
 	NewPoolsDefault bool
 	// LevelLabel is the level label key; Levels the service levels, lowest
@@ -176,6 +185,8 @@ func FromSpec(spec v1alpha1.OpenGPUaaSSpec, images Images) Settings {
 	if spec.Attributes.Position != nil {
 		s.PositionAttribute = *spec.Attributes.Position
 	}
+	s.DriverVersionAttribute = or(spec.Attributes.DriverVersion, DefaultDriverVersionAttribute)
+	s.CUDAVersionAttribute = or(spec.Attributes.CUDAVersion, DefaultCUDAVersionAttribute)
 	s.LevelLabel = or(spec.LevelLabel, DefaultLevelLabel)
 	levels := spec.Levels
 	if len(levels) == 0 { // the CRD's default
@@ -309,7 +320,8 @@ func (s Settings) Validate(operatorNamespace, ingressDomain string) error {
 		add("allocationPod.tolerationKeys: %v", err)
 	}
 	for name, v := range map[string]string{"attributes.product": s.ProductAttribute, "attributes.card": s.CardAttribute,
-		"attributes.type": s.TypeAttribute, "attributes.parent": s.ParentAttribute} {
+		"attributes.type": s.TypeAttribute, "attributes.parent": s.ParentAttribute,
+		"attributes.driverVersion": s.DriverVersionAttribute, "attributes.cudaVersion": s.CUDAVersionAttribute} {
 		if !attributeName.MatchString(v) {
 			add("%s %q is not a device attribute name", name, v)
 		}

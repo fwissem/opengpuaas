@@ -82,12 +82,15 @@ func buildListedStatus(obj *v1alpha1.GPUPool, inv *inventory.Pool, keepFigures b
 		old := obj.Status
 		st.Model, st.Cards, st.CardMemory, st.Sizes = old.Model, old.Cards, old.CardMemory, old.Sizes
 		st.CardsPerNode = old.CardsPerNode
+		st.DriverVersion, st.CUDAVersion = old.DriverVersion, old.CUDAVersion
 		st.ReadableName = pools.Title(obj.Spec.DisplayName, obj.Name, st.Model, st.CardMemory)
 	} else {
 		p, _ := catalogOf(obj, inv).Pool(obj.Name)
 		st.ReadableName = p.Title
 		if inv != nil {
 			st.Model = p.Model
+			// At most inventory.MaxVersionsLength, what the CRD allows.
+			st.DriverVersion, st.CUDAVersion = inv.DriverVersion, inv.CUDAVersion
 			st.Cards = int32(p.Cards) //nolint:gosec // G115: the cards of one pool, far below MaxInt32
 			for _, s := range p.Sizes {
 				st.Sizes = append(st.Sizes, s.DeepCopy())
@@ -275,6 +278,12 @@ func (p *SizesPublisher) syncGPUPools(ctx context.Context, list []v1alpha1.GPUPo
 		}
 		st := want(obj, invs[name])
 		applyPricing(obj, &st, p.now())
+		// The teams to warn (Part B, maintenance); kept as stored while the
+		// driver has shown nothing yet or the reservations are not known.
+		st.Maintenance = obj.Status.Maintenance
+		if !protected[name] && p.reservationsKnown {
+			st.Maintenance = maintenanceStatus(obj, invs[name], p.reservations, p.now())
+		}
 		setting := inventory.ModeUnknown // no source: the condition is left as stored
 		if p.migMode != nil {
 			setting = p.migMode()

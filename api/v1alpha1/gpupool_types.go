@@ -128,6 +128,20 @@ type GPUPoolSpec struct {
 	// +kubebuilder:validation:items:Pattern=`^[^\x00-\x1f\x7f,]+$`
 	WholeCardOnlyCards []string `json:"wholeCardOnlyCards,omitempty"`
 
+	// Maintenance are the cards an administrator takes out of service from
+	// a date, by the value of the card attribute (--card-attribute), one
+	// date per card. No reservation ending after the date is placed on the
+	// card, renewals on it end at the date at the latest, and running
+	// reservations are warned, never stopped. A date already past means in
+	// maintenance now. A value that names no card of the pool is ignored.
+	// Portal administrators write it (the Pools page) and remove the entry
+	// when the work is done.
+	// +optional
+	// +listType=map
+	// +listMapKey=card
+	// +kubebuilder:validation:MaxItems=64
+	Maintenance []CardMaintenance `json:"maintenance,omitempty"`
+
 	// Pricing are the pool's weights, each from its date. An hour is priced
 	// at the weight in force at that hour; see status.appliedPricing.
 	// +optional
@@ -155,6 +169,52 @@ type PriceWeight struct {
 	// +kubebuilder:validation:MaxLength=16
 	// +kubebuilder:validation:Pattern=`^(0|[1-9][0-9]{0,8})(\.[0-9]{1,6})?$`
 	CostPerCardHour string `json:"costPerCardHour,omitempty"`
+}
+
+// CardMaintenance puts one card in maintenance from a date.
+type CardMaintenance struct {
+	// Card is the value of the card attribute of the card.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=64
+	// +kubebuilder:validation:Pattern=`^[^\x00-\x1f\x7f,]+$`
+	Card string `json:"card"`
+	// From is when the maintenance starts, RFC 3339; the portal offers a
+	// UTC date and time to the minute, in the future.
+	From metav1.Time `json:"from"`
+}
+
+// CardMaintenanceStatus is a card of spec.maintenance that the pool has,
+// with the reservations still running on it then: the teams to warn.
+type CardMaintenanceStatus struct {
+	// Card is the value of the card attribute of the card.
+	// +kubebuilder:validation:MaxLength=64
+	Card string `json:"card"`
+	// Node is the node of the card, when the driver publishes it per node.
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	Node string `json:"node,omitempty"`
+	// From is spec's date.
+	From metav1.Time `json:"from"`
+	// Started tells that the date has passed.
+	// +optional
+	Started bool `json:"started,omitempty"`
+	// Reservations is the number of reservations holding a device of the
+	// card that end after From (or never: an active Lifetime).
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	Reservations int32 `json:"reservations,omitempty"`
+	// Teams are the teams of those reservations, sorted, at most 16.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=16
+	// +kubebuilder:validation:items:MaxLength=63
+	Teams []string `json:"teams,omitempty"`
+	// Namespaces are their namespaces, sorted, at most 16.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=16
+	// +kubebuilder:validation:items:MaxLength=63
+	Namespaces []string `json:"namespaces,omitempty"`
 }
 
 // AppliedPriceWeight is a weight as the controller applied it.
@@ -194,6 +254,19 @@ type GPUPoolStatus struct {
 	// +optional
 	// +kubebuilder:validation:MaxLength=64
 	Model string `json:"model,omitempty"`
+
+	// DriverVersion and CUDAVersion are the driver and CUDA versions the
+	// pool's devices publish (the controller's --driver-version-attribute
+	// and --cuda-version-attribute): the one value they agree on, "mixed:
+	// a / b" when they differ. Empty: not published. Informational: they
+	// never decide fit.
+	// +optional
+	// +kubebuilder:validation:MaxLength=200
+	DriverVersion string `json:"driverVersion,omitempty"`
+	// CUDAVersion: see DriverVersion.
+	// +optional
+	// +kubebuilder:validation:MaxLength=200
+	CUDAVersion string `json:"cudaVersion,omitempty"`
 
 	// CardMemory is the whole-card size shared by every card; absent when
 	// the cards differ.
@@ -249,6 +322,13 @@ type GPUPoolStatus struct {
 	// +listType=atomic
 	// +kubebuilder:validation:MaxItems=64
 	AppliedPricing []AppliedPriceWeight `json:"appliedPricing,omitempty"`
+
+	// Maintenance are the cards of spec.maintenance the pool has, by card,
+	// with the teams to warn.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=64
+	Maintenance []CardMaintenanceStatus `json:"maintenance,omitempty"`
 
 	// Conditions: DeviceClassFound, SlicesSeen, Listed, SharingSafe,
 	// MIGModeMismatch, PricingApplied, CardsHealthy.

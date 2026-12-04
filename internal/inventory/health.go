@@ -56,26 +56,33 @@ func deviceHealth(d *resourcev1.Device) (h Health, noExecute bool) {
 	return h, noExecute
 }
 
-// markUnhealthy takes an unhealthy card out of the pool: its devices that
-// would be free stop being free and are counted unhealthy, on the card and in
-// the pool's sizes; every member carries the card's health. Its memory
-// figures stay those of the card (layout.finish ran first), but none of its
-// free memory is said to be split. Run before holdBack, which looks at free
-// devices only.
+// markUnhealthy takes an unhealthy card out of the pool (withdraw), its
+// devices counted unhealthy; every member carries the card's health.
 func (c *Card) markUnhealthy(sizes map[string]*Size) {
+	for i := range c.Members {
+		c.Members[i].Health = c.Health
+	}
+	c.withdraw(sizes, func(s *Size) *int { return &s.Unhealthy })
+}
+
+// withdraw takes the card out of the pool: its devices that would be free
+// stop being free and are counted in the field counter returns, on the card
+// and in the pool's sizes. Its memory figures stay those of the card
+// (layout.finish ran first), but none of its free memory is said to be
+// split. Run before holdBack, which looks at free devices only.
+func (c *Card) withdraw(sizes map[string]*Size, counter func(*Size) *int) {
 	c.memory.Fragmented = false
 	for i := range c.Members {
 		m := &c.Members[i]
-		m.Health = c.Health
 		if !m.Free {
 			continue
 		}
 		m.Free = false
 		cs, ps := c.size(m.Memory), sizes[sizeKey(m.Memory)]
 		cs.Free--
-		cs.Unhealthy++
+		*counter(cs)++
 		ps.Free--
-		ps.Unhealthy++
+		*counter(ps)++
 	}
 }
 
@@ -161,4 +168,44 @@ func onCard(sd sliceDevice, driver, card string, opts Options) bool {
 		}
 	}
 	return false
+}
+
+// CardAttribute returns the card attribute's value of the card that holds a
+// device of the driver, as Build gives it (Card.Attribute), from the newest
+// generation of its resource pool: "" when the device is no longer published
+// or its card's devices disagree. known is false while the resource pool has
+// no slice or is still being published.
+func CardAttribute(all []resourcev1.ResourceSlice, driver, resourcePool, device string, opts Options) (attribute string, known bool) {
+	var own []resourcev1.ResourceSlice
+	for i := range all {
+		if all[i].Spec.Driver == driver && all[i].Spec.Pool.Name == resourcePool {
+			own = append(own, all[i])
+		}
+	}
+	current, err := newestSlices(own, driver)
+	if err != nil || len(current) == 0 {
+		return "", false
+	}
+	var lay layout = dynamicLayout{driver: driver, opts: opts}
+	if detect(current, driver, opts) == ModeStatic {
+		lay = staticLayout{driver: driver, opts: opts}
+	}
+	var devices []sliceDevice
+	id := ""
+	for _, s := range current {
+		for j := range s.Spec.Devices {
+			sd := sliceDevice{pool: resourcePool, dev: &s.Spec.Devices[j]}
+			devices = append(devices, sd)
+			if sd.dev.Name == device {
+				id = lay.card(sd).ID
+			}
+		}
+	}
+	var c Card
+	for _, sd := range devices {
+		if id != "" && lay.card(sd).ID == id {
+			c.noteAttribute(sd.dev.Attributes, driver, opts.CardAttribute)
+		}
+	}
+	return c.Attribute, true
 }

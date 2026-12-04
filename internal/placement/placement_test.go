@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -359,6 +360,25 @@ func TestExcludedUnhealthy(t *testing.T) {
 	small := inventory.Card{ID: "p/gpu-3", Attribute: "GPU-3", Health: inventory.HealthOther,
 		Sizes: []inventory.Size{{Memory: q("10Gi"), Total: 1}}}
 	p := &inventory.Pool{Cards: []inventory.Card{healthy, small, unnamed, sick}}
+	for _, size := range []string{"20Gi", "80Gi"} {
+		ex := Excluded(p, q(size))
+		if len(ex) != 1 || ex[0].Attribute != "GPU-0" {
+			t.Errorf("%s excluded = %v, want GPU-0 only", size, ex)
+		}
+	}
+}
+
+// TestExcludedMaintenance: a card withdrawn for maintenance is ruled out for
+// every size it offers, whole-card size included (whole-card claims carry the
+// exclusion too); a card in maintenance only after the request ends stays.
+func TestExcludedMaintenance(t *testing.T) {
+	t.Parallel()
+	from := time.Date(2026, time.December, 12, 10, 0, 0, 0, time.UTC)
+	away := plainCard("p/gpu-0", 0, 0)
+	away.Attribute, away.Maintenance, away.Withdrawn = "GPU-0", &from, true
+	later := plainCard("p/gpu-1", 4, 1)
+	later.Attribute, later.Maintenance = "GPU-1", &from
+	p := &inventory.Pool{Cards: []inventory.Card{later, away}}
 	for _, size := range []string{"20Gi", "80Gi"} {
 		ex := Excluded(p, q(size))
 		if len(ex) != 1 || ex[0].Attribute != "GPU-0" {

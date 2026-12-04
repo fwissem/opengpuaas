@@ -44,11 +44,13 @@ func (c servingClient) Get(_ context.Context, key client.ObjectKey, obj client.O
 // TestFullCardOnlyReadsTheGPUPool: the cards reserved for whole-card use are
 // the GPUPool's spec.wholeCardOnlyCards, read from the cache. A missing
 // GPUPool, or a kind the API server does not serve, reserves none; any other
-// read error is returned.
+// read error is returned. The cards in maintenance come from the same read.
 func TestFullCardOnlyReadsTheGPUPool(t *testing.T) {
 	gvr := v1alpha1.GroupVersion.WithResource("gpupools").GroupResource()
 	noKind := &meta.NoKindMatchError{GroupKind: v1alpha1.GroupVersion.WithKind("GPUPool").GroupKind()}
-	pool := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: "p"}, Spec: v1alpha1.GPUPoolSpec{WholeCardOnlyCards: []string{"GPU-1", "GPU-2"}}}
+	from := time.Date(2026, time.December, 12, 10, 0, 0, 0, time.UTC)
+	pool := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: "p"}, Spec: v1alpha1.GPUPoolSpec{WholeCardOnlyCards: []string{"GPU-1", "GPU-2"},
+		Maintenance: []v1alpha1.CardMaintenance{{Card: "GPU-3", From: metav1.NewTime(from)}}}}
 	for _, tt := range []struct {
 		name string
 		c    servingClient
@@ -63,9 +65,12 @@ func TestFullCardOnlyReadsTheGPUPool(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			r := &GPUReservationReconciler{client: tt.c}
-			got, err := r.fullCardOnly(context.Background(), "p")
+			got, maint, err := r.cardSettings(context.Background(), "p")
 			if (err != nil) != tt.bad || !maps.Equal(got, tt.want) {
-				t.Errorf("fullCardOnly = %v, %v; want %v, error %v", got, err, tt.want, tt.bad)
+				t.Errorf("cardSettings = %v, %v; want %v, error %v", got, err, tt.want, tt.bad)
+			}
+			if wantMaint := tt.want != nil; (len(maint) == 1 && maint["GPU-3"].Equal(from)) != wantMaint {
+				t.Errorf("cardSettings maintenance = %v, want GPU-3 from %v: %v", maint, from, wantMaint)
 			}
 		})
 	}
@@ -521,8 +526,8 @@ func TestMarkingTooLarge(t *testing.T) {
 	rec := record.NewFakeRecorder(4)
 	r := &GPUReservationReconciler{recorder: rec}
 	ga := &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"}}
-	r.markingTooLarge(ga, testPoolB, 200, 0)
-	r.markingTooLarge(ga, testPoolB, 200, 0)
+	r.markingTooLarge(ga, testPoolB, 200, 0, 0)
+	r.markingTooLarge(ga, testPoolB, 200, 0, 0)
 	c := reservedCondition(ga)
 	want := "the whole-card marking of pool " + testPoolB + " names too many cards (200) for one claim selector; reduce the list"
 	if ga.Status.Phase != v1alpha1.PhasePending || c == nil || c.Reason != v1alpha1.ReasonMarkingTooLarge || c.Message != want {

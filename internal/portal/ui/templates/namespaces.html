@@ -73,6 +73,7 @@
       <span class="status status-{{.StatusIcon}}"><span class="label{{with .StatusClass}} {{.}}{{end}}">{{.Status}}</span></span>
       {{if .EndsIn}}<span class="label{{if .EndsSoon}} label-yellow{{end}}">Ends in {{.EndsIn}}</span>{{end}}
       {{if .CardUnhealthy}}<span class="label label-red">Card unhealthy</span>{{end}}
+      {{if and .Maintenance (not .CardUnhealthy)}}<span class="label {{.MaintenanceClass}}">{{withLocalTimes .Maintenance}}</span>{{end}}
       <span class="label">{{.Kind}}</span>
       {{if .Chip}}<span class="label {{.ChipClass}}">{{.Chip}}</span>{{end}}
       {{if .Lifetime}}<span class="muted">never expires</span>{{else if .ExpiresAt}}<span class="muted">ends {{template "localtime" .ExpiresAt}}</span>{{end}}
@@ -104,6 +105,7 @@
       <dt>Requested by</dt><dd>{{if .Requester}}{{.Requester}}{{else}}<span class="muted">-</span>{{end}}</dd>
       <dt>Created</dt><dd>{{template "localtime" .CreatedAt}}, duration {{.Duration}}</dd>
       <dt>Expires</dt><dd>{{if .ExpiresAt}}{{template "localtime" .ExpiresAt}}{{else}}<span class="muted">not set yet</span>{{end}}</dd>
+      {{if .MaintenanceFrom}}<dt>Card in maintenance from</dt><dd>{{withLocalTimes .MaintenanceFrom}}</dd>{{end}}
       {{if .DeleteText}}<dt>Will be deleted on</dt><dd>{{template "localtime" .DeleteAfter}}</dd>{{end}}
       {{if .StopText}}<dt>Pods stopped on</dt><dd>{{template "localtime" .DeleteAfter}}</dd>{{end}}
       <dt>Claim</dt><dd>{{if .ClaimName}}<code>{{.ClaimName}}</code>{{else}}<span class="muted">not created yet</span>{{end}}</dd>
@@ -116,6 +118,7 @@
       <pre class="snippet" id="pod-{{.Anchor}}">{{.Manifest}}</pre>
       <button type="button" class="btn btn-link" data-copy="pod-{{.Anchor}}" hidden>Copy</button>
       </div>
+      <p class="muted"><a href="/help#examples-that-use-your-reservation">More examples</a>: a notebook, vLLM and Triton.</p>
     </details>
     {{end}}
     {{if or .CanExtend .CanLifetime .CanRelease}}

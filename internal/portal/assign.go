@@ -130,7 +130,10 @@ type assignPage struct {
 	Pools      []PoolOption
 	Pool       string
 	PoolTitle  string
-	Sizes      []SizeOption
+	// MaintenanceNote says how many cards of the pool are in maintenance and
+	// from when (Part B): the card is not known before placement.
+	MaintenanceNote string
+	Sizes           []SizeOption
 	// SizesPublished is false when the controller has not published the
 	// pool's sizes: the inventory's sizes are offered and the controller
 	// decides.
@@ -355,6 +358,7 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 	if p.standing.Access.LifetimeLimit.IsZero() {
 		p.LifetimeNote += ", an administrator must choose one"
 	}
+	p.MaintenanceNote = maintenanceNote(poolViews[p.Pool].Cards)
 	if pv := poolViews[p.Pool]; pv.wholeCard {
 		p.wholeCards(in, pv)
 		return p, nil

@@ -70,6 +70,11 @@ type PoolView struct {
 	Name         string `json:"name"`
 	ReadableName string `json:"readableName"`
 	Model        string `json:"model,omitempty"`
+	// DriverVersion and CUDAVersion are what the pool's devices publish
+	// (inventory.Pool): one value, "mixed: a / b", or empty when not
+	// published. Informational.
+	DriverVersion string `json:"driverVersion,omitempty"`
+	CUDAVersion   string `json:"cudaVersion,omitempty"`
 	// Problem is set instead of the rest when the pool cannot be shown: its
 	// DeviceClass does not exist, or its selectors do not compile.
 	Problem   string     `json:"problem,omitempty"`
@@ -124,9 +129,12 @@ type CardView struct {
 	// Health is why the driver reports the card unhealthy, in words
 	// (pools.HealthText); empty for a healthy card. An unhealthy card takes
 	// no new reservation.
-	Health   string     `json:"health,omitempty"`
-	FullSize string     `json:"fullSize,omitempty"`
-	Sizes    []SizeView `json:"sizes"`
+	Health string `json:"health,omitempty"`
+	// Maintenance is the date (RFC 3339) from which an administrator takes
+	// the card out of service (GPUPool spec.maintenance); empty when none.
+	Maintenance string     `json:"maintenance,omitempty"`
+	FullSize    string     `json:"fullSize,omitempty"`
+	Sizes       []SizeView `json:"sizes"`
 	// TotalDevices is the number of devices of the card.
 	TotalDevices int `json:"totalDevices"`
 	// BusyDevices is the number of devices that cannot be allocated now:
@@ -155,6 +163,9 @@ type CardView struct {
 	members []cardMember
 	// card is the inventory card, for naming holders on that page only.
 	card *inventory.Card
+	// node is the card's node, for the Admin pages only (never serialised:
+	// the node is shown to administrators only).
+	node string
 	// Bar is the card's slice bar on the Inventory page: sizes and states,
 	// never who holds a slice; nil for a mixed pool. Not part of the API.
 	Bar *cardBar `json:"-"`
@@ -205,7 +216,8 @@ func NewInventory(reader client.Reader, cfg Config, log *slog.Logger, now func()
 		reader: reader,
 		pools:  slices.Clone(cfg.Pools),
 		opts: inventory.Options{ProductAttribute: cfg.ProductAttribute, CardAttribute: cfg.CardAttribute,
-			TypeAttribute: cfg.TypeAttribute, ParentAttribute: cfg.ParentAttribute},
+			TypeAttribute: cfg.TypeAttribute, ParentAttribute: cfg.ParentAttribute,
+			DriverVersionAttribute: cfg.DriverVersionAttribute, CUDAVersionAttribute: cfg.CUDAVersionAttribute},
 		params: cfg.PolicyParams,
 		log:    log,
 		now:    now,
@@ -316,6 +328,7 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 	}
 	newDefault, levels := i.catalogSettings(ctx)
 	reserved := pools.ReservedCards(gpuPools.Items, i.pools)
+	maint, now := pools.MaintenanceCards(gpuPools.Items, i.pools), i.now()
 	cardMemory := pools.ChargedCardMemories(gpuPools.Items)
 	view := &InventoryView{GeneratedAt: i.now(), MarkingKnown: poolsKnown, Pools: []PoolView{}, held: heldBy(assignments.Items, cardMemory),
 		quotaHeld: quotaHeldBy(assignments.Items, cardMemory), poolsKnown: poolsKnown}
@@ -336,6 +349,8 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 		driver := controller.DriverName(&class)
 		opts := i.opts
 		opts.FullCardOnly = pools.CardSet(reserved[name])
+		// A card whose maintenance has started leaves the free counts.
+		opts.Maintenance, opts.MaintenanceEnd = maint[name], now
 		claims := i.claimsOf(name, driver, slicesList.Items, assignments.Items)
 		pool, err := inventory.Build(ctx, &class, driver, slicesList.Items, claims, opts)
 		if err != nil {
@@ -470,6 +485,7 @@ func devicePools(driver string, all []resourcev1.ResourceSlice) map[string][]str
 func poolView(cp pools.Pool) PoolView {
 	p := cp.Inventory
 	v := PoolView{Name: p.Name, ReadableName: cp.Title, Model: p.Model, CardCount: len(p.Cards), Sizes: sizeViews(p.Sizes), Cards: []CardView{}}
+	v.DriverVersion, v.CUDAVersion = p.DriverVersion, p.CUDAVersion
 	v.wholeCard, v.migMode = cp.Mode == v1alpha1.PoolModeWholeCard, p.Mode
 	v.freeTogether, v.perNode = p.WholeCards()
 	if m, ok := p.WholeCardMemory(); ok {
@@ -509,6 +525,10 @@ func cardView(c *inventory.Card) CardView {
 		Sizes:        sizeViews(c.Sizes),
 		TotalDevices: c.TotalDevices(),
 		FreeDevices:  c.FreeDevices(),
+		node:         c.Node,
+	}
+	if c.Maintenance != nil {
+		v.Maintenance = c.Maintenance.UTC().Format(time.RFC3339)
 	}
 	if !c.FullSize.IsZero() {
 		v.FullSize = c.FullSize.String()

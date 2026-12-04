@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -38,6 +39,15 @@ type Options struct {
 	// match no card are ignored, and so are MIG cards of static MIG, which
 	// cannot be taken whole.
 	FullCardOnly map[string]bool
+	// Maintenance are the cards in maintenance (GPUPool spec.maintenance),
+	// by the value of the card attribute, each with the date it starts
+	// (Card.Maintenance). A card whose date is before MaintenanceEnd is
+	// withdrawn: none of its devices is free (Size.Maintenance). Values that
+	// match no card are ignored.
+	Maintenance map[string]time.Time
+	// MaintenanceEnd is the end of the reservation being placed, or now for
+	// a view of the pool. Zero: no card is withdrawn.
+	MaintenanceEnd time.Time
 	// PositionAttribute is the device attribute that gives a device's
 	// position on its card (Device.Position), such as the simulated
 	// driver's partition index. Empty, or missing on a device: the device
@@ -50,6 +60,10 @@ type Options struct {
 	// ParentAttribute names the card of a device of type "mig". Empty:
 	// DefaultParentAttribute.
 	ParentAttribute string
+	// DriverVersionAttribute and CUDAVersionAttribute hold a device's
+	// driver and CUDA versions (Pool.DriverVersion, Pool.CUDAVersion).
+	// Empty: DefaultDriverVersionAttribute, DefaultCUDAVersionAttribute.
+	DriverVersionAttribute, CUDAVersionAttribute string
 }
 
 // Device is one device of the pool on its card, with what the choice of a
@@ -105,6 +119,9 @@ type Size struct {
 	// is unhealthy (Card.Health). The size stays offered (Total), so a
 	// request waits for capacity instead of being refused.
 	Unhealthy int
+	// Maintenance is the number of devices that would be free but whose
+	// healthy card is withdrawn for maintenance (Card.Withdrawn).
+	Maintenance int
 }
 
 // Card is a physical card: a counter set of the driver, the parent of a MIG
@@ -149,6 +166,12 @@ type Card struct {
 	// first of its devices (by name) the driver taints. An unhealthy card
 	// leaves the pool: none of its devices is free.
 	Health Health
+	// Maintenance is the date the card goes into maintenance
+	// (Options.Maintenance); nil when it has none. Withdrawn tells that the
+	// date is before Options.MaintenanceEnd: the card leaves the pool, none
+	// of its devices is free.
+	Maintenance *time.Time
+	Withdrawn   bool
 	// Attribute is the value of the card attribute (Options.CardAttribute)
 	// that every device of the card carries; empty when one lacks it or
 	// they disagree. AttributeInt tells that it is an integer attribute,
@@ -366,6 +389,12 @@ type Pool struct {
 	// Model is the product name shared by every device of the pool; empty
 	// when the devices disagree or do not all carry the product attribute.
 	Model string
+	// DriverVersion and CUDAVersion are the versions the pool's devices
+	// publish (Options.DriverVersionAttribute, CUDAVersionAttribute): the
+	// one value they agree on, "mixed: a / b" when they differ, empty when
+	// none publishes it. At most MaxVersionsLength. Informational: they
+	// never decide fit (Rule 2).
+	DriverVersion, CUDAVersion string
 	// Sizes are the distinct memory capacities of the pool's devices,
 	// smallest first. A device without a memory capacity has no size.
 	Sizes []Size
@@ -599,6 +628,7 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 	cards := map[string]*Card{}
 	models := map[string]bool{}
 	missingModel := false
+	driverVersions, cudaVersions := versionSet{}, versionSet{}
 	for _, sd := range devices {
 		if !matches(ctx, compiled, driver, sd.dev) {
 			continue
@@ -608,6 +638,8 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 		} else {
 			missingModel = true
 		}
+		driverVersions.add(sd.dev.Attributes, driver, opts.driverVersionAttribute())
+		cudaVersions.add(sd.dev.Attributes, driver, opts.cudaVersionAttribute())
 
 		card := lay.card(sd)
 		c, ok := cards[card.ID]
@@ -658,6 +690,7 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 			p.Model = m
 		}
 	}
+	p.DriverVersion, p.CUDAVersion = driverVersions.String(), cudaVersions.String()
 	for _, c := range cards {
 		slices.Sort(c.Devices)
 		c.Devices = slices.Compact(c.Devices)
@@ -667,6 +700,13 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 		if c.Health != HealthOK {
 			// After finish: the memory figures describe the card as it is.
 			c.markUnhealthy(sizes)
+		}
+		if from, ok := opts.Maintenance[c.Attribute]; ok && c.Attribute != "" {
+			c.Maintenance = &from
+			if from.Before(opts.MaintenanceEnd) {
+				c.Withdrawn = true
+				c.withdraw(sizes, func(s *Size) *int { return &s.Maintenance })
+			}
 		}
 		if c.Attribute != "" && opts.FullCardOnly[c.Attribute] && lay.marks(c) {
 			c.holdBack(sizes)

@@ -84,15 +84,16 @@ func reservedFor(c inventory.Card, size resource.Quantity) bool {
 // cards reserved for whole-card use that have devices of the size although
 // it is not their full size, and the unhealthy cards that have devices of the
 // size (the driver may taint one slice and leave its siblings untainted),
-// sorted by card attribute. Only cards whose devices all carry the card
-// attribute are listed, since a claim can name a card by that attribute only;
-// the inventory reserves no other card, and the scheduler keeps claims off
-// the tainted devices of the others.
+// and the cards withdrawn for maintenance (inventory.Card.Withdrawn), sorted
+// by card attribute. Only cards whose devices all carry the card attribute
+// are listed, since a claim can name a card by that attribute only; the
+// inventory reserves or withdraws no other card, and the scheduler keeps
+// claims off the tainted devices of the others.
 func Excluded(pool *inventory.Pool, size resource.Quantity) []inventory.Card {
 	var out []inventory.Card
 	for _, c := range pool.Cards {
 		reserved := c.FullCardOnly && !c.IsFullSize(size)
-		if (reserved || c.Health != inventory.HealthOK) && c.Attribute != "" && c.Offers(size) {
+		if (reserved || c.Health != inventory.HealthOK || c.Withdrawn) && c.Attribute != "" && c.Offers(size) {
 			out = append(out, c)
 		}
 	}
