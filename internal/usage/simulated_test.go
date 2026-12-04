@@ -66,6 +66,33 @@ DCGM_FI_DEV_POWER_USAGE{UUID="GPU-B-0"} 300
 	}
 }
 
+// TestSimulatedPowerAndTemperature: the simulated series give power and
+// temperature per card, on every reading of the card; a card without them
+// has none (NaN), never 0.
+func TestSimulatedPowerAndTemperature(t *testing.T) {
+	s := NewSimulated(cmReader{map[string]string{"series": `
+DCGM_FI_DEV_GPU_UTIL{UUID="GPU-W"} 35
+DCGM_FI_DEV_POWER_USAGE{UUID="GPU-W"} 300
+DCGM_FI_DEV_GPU_TEMP{UUID="GPU-W"} 55
+DCGM_FI_PROF_GR_ENGINE_ACTIVE{UUID="GPU-M",GPU_I_ID="1"} 0.2
+DCGM_FI_DEV_POWER_USAGE{UUID="GPU-M"} 120
+DCGM_FI_DEV_GPU_UTIL{UUID="GPU-N"} 10
+`}}, simKey)
+	got, err := s.Read(context.Background(), time.Minute)
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	if w := got[Device{UUID: "GPU-W"}]; w.PowerWatts != 300 || w.TemperatureC != 55 {
+		t.Errorf("GPU-W = %+v; want 300 W and 55 °C", w)
+	}
+	if m := got[Device{UUID: "GPU-M", Instance: "1"}]; m.PowerWatts != 120 || !math.IsNaN(m.TemperatureC) {
+		t.Errorf("GPU-M/1 = %+v; want its card's 120 W and no temperature", m)
+	}
+	if n := got[Device{UUID: "GPU-N"}]; !math.IsNaN(n.PowerWatts) || !math.IsNaN(n.TemperatureC) {
+		t.Errorf("GPU-N = %+v; want no power and no temperature", n)
+	}
+}
+
 // TestSimulatedNoFinalNewline: a value written without a final newline (as
 // --from-literal writes it) reads like one with it.
 func TestSimulatedNoFinalNewline(t *testing.T) {
