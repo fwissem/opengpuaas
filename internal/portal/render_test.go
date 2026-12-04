@@ -94,6 +94,17 @@ func TestRenderPagesToDir(t *testing.T) {
 	now := c.clk.Now()
 	c.kube.put(reservedAssignment("team-b", "busy", now.Add(-time.Hour), now.Add(5*time.Hour)))
 	pages["confirm"] = c.do(http.MethodGet, "/namespaces/team-b/assignments/busy/release?uid="+string(c.kube.get("team-b", "busy").UID), "alice").Body.String()
+	// The dark console (decision 37): the Inventory of a user with two teams
+	// beside a team that is not hers (named only for the administrator),
+	// slices idle for hours and days, a team quota; the refused size of the
+	// Reserve form; the sign-in pages and the guides carry the logo.
+	red := redactionServer(t)
+	pages["alice two teams /inventory"] = red.do(http.MethodGet, "/inventory", "alice").Body.String()
+	pages["root teams /inventory"] = red.do(http.MethodGet, "/inventory", "root").Body.String()
+	pages["root teams /admin/pools"] = red.do(http.MethodGet, "/admin/pools", "root").Body.String()
+	q := quotaFixture(t)
+	pages["alice refused size /assign"] = q.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "80Gi", "1h", ""), true).Body.String()
+	pages["alice quota /namespaces"] = q.do(http.MethodGet, "/namespaces", "alice").Body.String()
 
 	if err := os.RemoveAll(filepath.Join(dir, "static")); err != nil {
 		t.Fatal(err)
@@ -105,10 +116,15 @@ func TestRenderPagesToDir(t *testing.T) {
 	// The static files from beside the page; the Signed out page stays (its
 	// refresh would leave for the login proxy, which a file does not have).
 	local := strings.NewReplacer(`"/static/`, `"static/`, `<meta http-equiv="refresh"`, `<meta name="refresh-off"`)
+	// Each page twice: dark, as served, and light, as the switch leaves it
+	// (the root without pf-v6-theme-dark; portal.js keeps what it finds).
+	light := strings.NewReplacer(`<html lang="en" class="pf-v6-theme-dark">`, `<html lang="en">`)
 	for name, body := range pages {
-		path := filepath.Join(dir, file.Replace(name)+".html")
-		if err := os.WriteFile(path, []byte(local.Replace(body)), 0o600); err != nil {
-			t.Fatal(err)
+		for suffix, html := range map[string]string{"-dark": local.Replace(body), "-light": light.Replace(local.Replace(body))} {
+			path := filepath.Join(dir, file.Replace(name)+suffix+".html")
+			if err := os.WriteFile(path, []byte(html), 0o600); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	t.Logf("%d pages written to %s", len(pages), dir)
