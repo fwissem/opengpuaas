@@ -129,7 +129,7 @@ func usageRing(s *v1alpha1.UsageSeries) ring {
 // step differs (a changed --usage-history-step starts the series again: the
 // positions of the old one mean other times).
 func series(s **v1alpha1.UsageSeries, step time.Duration) *v1alpha1.UsageSeries {
-	secs := int32(step / time.Second)
+	secs := int32(step / time.Second) //nolint:gosec // G115: a series step is at most an hour
 	if *s == nil || (*s).StepSeconds != secs {
 		*s = &v1alpha1.UsageSeries{StepSeconds: secs, MemoryMiB: []int32{}, UtilizationPercent: []int32{}}
 	}

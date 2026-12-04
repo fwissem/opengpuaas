@@ -47,9 +47,9 @@ func ownedHistory(ns, name string) *v1alpha1.GPUUsageHistory {
 }
 
 // cardHistory is a card's history in ns, named as the controller names it
-// after key (cardHistoryName).
+// after key (CardHistoryName).
 func cardHistory(ns, key string) *v1alpha1.GPUUsageHistory {
-	h := newUsageHistory(cardHistoryName(testDeviceClass, key))
+	h := newUsageHistory(CardHistoryName(testDeviceClass, key))
 	h.Namespace = ns
 	h.Spec.Reservation, h.Spec.Card = nil, &v1alpha1.HistoryCardRef{ID: "node-a/gpu-0", Node: "node-a"}
 	return h

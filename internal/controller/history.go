@@ -124,6 +124,9 @@ type historyWriter struct {
 	live         map[reservationKey]bool
 	sizes        map[string]map[any]int
 	cappedLogged bool
+	// polled is set by the first poll since the election: live means
+	// something only then.
+	polled bool
 }
 
 func newHistoryWriter(c client.Client, reader client.Reader, cfg Config) *historyWriter {
@@ -231,6 +234,7 @@ func (w *historyWriter) flush(ctx context.Context, deadline time.Time) {
 			}
 		}
 	}
+	w.count(historyPool, historyDropped, days.TakeDropped())
 	w.publishSizes()
 	if failed > 0 {
 		logf.FromContext(ctx).Info("some usage histories could not be written; their slots are retried at the next wake",
@@ -259,8 +263,9 @@ func (w *historyWriter) record(kind string, key any, result string, size int) {
 func (w *historyWriter) publishSizes() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	// Until a poll has run since the election, live says nothing: keep.
 	for k := range w.sizes[historyReservation] {
-		if rk, ok := k.(reservationKey); ok && !w.live[rk] {
+		if rk, ok := k.(reservationKey); ok && w.polled && !w.live[rk] {
 			delete(w.sizes[historyReservation], k)
 		}
 	}
@@ -275,12 +280,31 @@ func (w *historyWriter) publishSizes() {
 
 // writeReservation stores the slots of a reservation's history. It reports
 // false on a failure, after giving the slots back.
+// liveReservation tells whether a reservation of uid was measured at the
+// last poll.
+func (w *historyWriter) liveReservation(uid types.UID) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for k := range w.live {
+		if k.UID == uid {
+			return true
+		}
+	}
+	return false
+}
+
 func (w *historyWriter) writeReservation(ctx context.Context, k reservationKey, pts []history.Closed) bool {
 	ctx, cancel := context.WithTimeout(ctx, historyWriteTimeout)
 	defer cancel()
 	result, size, err := storeHistory(ctx, w, client.ObjectKey{Namespace: k.Namespace, Name: k.Name},
 		func(h *v1alpha1.GPUUsageHistory) bool {
 			return h.Spec.Reservation != nil && h.Spec.Reservation.UID == k.UID && h.Spec.Pool == k.Pool
+		},
+		// Another subject's history is replaced only by a live key, and
+		// never when it is a live reservation's (one re-created under the
+		// name): a dead key's slots are dropped instead.
+		func(h *v1alpha1.GPUUsageHistory) bool {
+			return w.liveReservation(k.UID) && (h.Spec.Reservation == nil || !w.liveReservation(h.Spec.Reservation.UID))
 		},
 		func(h *v1alpha1.GPUUsageHistory) {
 			h.Namespace, h.Name = k.Namespace, k.Name
@@ -302,6 +326,7 @@ func (w *historyWriter) writeCard(ctx context.Context, k cardKey, pts []history.
 		func(h *v1alpha1.GPUUsageHistory) bool {
 			return h.Spec.Card != nil && h.Spec.Card.ID == k.ID && h.Spec.Card.Node == k.Node && h.Spec.Pool == k.Pool
 		},
+		nil, // the card moved: its history follows it
 		func(h *v1alpha1.GPUUsageHistory) {
 			h.Namespace, h.Name = w.appNamespace, k.Name
 			h.Labels = map[string]string{LabelPartOf: PartOfValue, LabelPoolHash: shortHash(k.Pool)}
@@ -333,6 +358,7 @@ func (w *historyWriter) writePool(ctx context.Context, pool string, pts []histor
 		func(h *v1alpha1.GPUPoolHistory) bool {
 			return len(h.OwnerReferences) == 1 && h.OwnerReferences[0].UID == gp.UID
 		},
+		nil, // the GPUPool re-created: its history starts again
 		func(h *v1alpha1.GPUPoolHistory) {
 			h.Name = pool
 			h.Labels = map[string]string{LabelPartOf: PartOfValue}
@@ -370,13 +396,14 @@ func (w *historyWriter) done(ctx context.Context, kind string, key any, result s
 
 // storeHistory reads the stored object (uncached), replaces it when it is
 // another subject's (a reservation or pool re-created under the name: the
-// history is derived data), merges the slots and writes only when they
-// changed: create, or a merge patch under optimistic locking. A conflict
-// reads and merges again, once; the merge rules make that safe.
+// history is derived data) and replaceable allows it (nil: always; else the
+// slots are dropped), merges the slots and writes only when they changed:
+// create, or a merge patch under optimistic locking. A conflict reads and
+// merges again, once; the merge rules make that safe.
 func storeHistory[T any, PT interface {
 	*T
 	client.Object
-}](ctx context.Context, w *historyWriter, key client.ObjectKey, current func(PT) bool, fresh func(PT), merge func(PT) bool) (string, int, error) {
+}](ctx context.Context, w *historyWriter, key client.ObjectKey, current, replaceable func(PT) bool, fresh func(PT), merge func(PT) bool) (string, int, error) {
 	for range 2 {
 		obj := PT(new(T))
 		exists := true
@@ -386,6 +413,9 @@ func storeHistory[T any, PT interface {
 			return historyFailed, 0, fmt.Errorf("get: %w", err)
 		}
 		if exists && !current(obj) {
+			if replaceable != nil && !replaceable(obj) {
+				return historyDropped, 0, nil
+			}
 			uid := obj.GetUID()
 			if err := w.client.Delete(ctx, obj, client.Preconditions{UID: &uid}); err != nil && !apierrors.IsNotFound(err) {
 				if apierrors.IsConflict(err) {
@@ -432,7 +462,7 @@ func (w *historyWriter) observe(now time.Time, window time.Duration, measured ma
 	w.count(historyReservation, historyDropped, w.reservations.Close(now, func(k reservationKey) bool { return measured[k] }))
 
 	w.mu.Lock()
-	w.live = measured
+	w.live, w.polled = measured, true
 	known := make(map[cardKey]cardRef, len(w.known))
 	for k, c := range w.known {
 		known[k] = c
@@ -472,7 +502,7 @@ func (w *historyWriter) sample(now time.Time, pools map[string]*inventory.Pool, 
 			if len(c.Members) == 0 {
 				continue
 			}
-			k := cardKey{Name: cardHistoryName(name, c.ID), Pool: name, ID: truncate(c.ID, 128), Node: truncate(c.Node, maxNodeLength)}
+			k := cardKey{Name: CardHistoryName(name, c.ID), Pool: name, ID: truncate(c.ID, 128), Node: truncate(c.Node, maxNodeLength)}
 			// The bound counts this publish's cards, not the absent ones
 			// remembered for their deletion.
 			if len(known) >= maxCardHistories {
@@ -546,9 +576,10 @@ func cardState(c *inventory.Card) int32 {
 	return s
 }
 
-// cardHistoryName is the name of a card's history: DNS-safe and bounded,
-// whatever the pool and card identities.
-func cardHistoryName(pool, id string) string { return "card-" + shortHash(pool+"/"+id) }
+// CardHistoryName is the name of a card's history, in the application
+// namespace: DNS-safe and bounded, whatever the pool and card identities.
+// The portal finds a card's history by it.
+func CardHistoryName(pool, id string) string { return "card-" + shortHash(pool+"/"+id) }
 
 func shortHash(s string) string {
 	sum := sha256.Sum256([]byte(s))

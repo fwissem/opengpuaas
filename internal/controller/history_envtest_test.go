@@ -101,6 +101,58 @@ func TestHistoryDropsReservationsNoLongerMeasured(t *testing.T) {
 	}
 }
 
+// TestHistoryKeepsReCreatedReservation: a reservation deleted and
+// re-created under its name within one flush window: the closed slots of
+// the deleted one (a dead key) never replace the history of the new one,
+// whether the flush drops them or a write of them meets the new history.
+func TestHistoryKeepsReCreatedReservation(t *testing.T) {
+	ctx := testCtx(t)
+	ns := newNamespace(t, true)
+	slot := time.Now().UTC().Truncate(v1alpha1.HistoryFineStep).Add(-time.Hour)
+	old := reservationKey{Namespace: ns, Name: "again", Pool: testDeviceClass, UID: "uid-again-old"}
+	renewed := old
+	renewed.UID = "uid-again-new"
+	now := slot.Add(time.Minute)
+	w := testWriter(t, testPools, &now)
+	w.observe(now, time.Minute, map[reservationKey]bool{old: true}, map[reservationKey]history.Sample{old: memSample(1)}, nil, nil, usage.Attributes{})
+	// Deleted and re-created before the slot ends: both close in this flush.
+	now = slot.Add(2 * time.Minute)
+	w.observe(now, time.Minute, map[reservationKey]bool{renewed: true}, map[reservationKey]history.Sample{renewed: memSample(2)}, nil, nil, usage.Attributes{})
+	now = slot.Add(v1alpha1.HistoryFineStep + historySlack)
+	w.flush(ctx, now.Add(time.Minute))
+	key := client.ObjectKey{Namespace: ns, Name: old.Name}
+	h := getHistory(t, key)
+	t.Cleanup(func() { _ = adminClient.Delete(testCtx(t), h) })
+	if h.Spec.Reservation.UID != renewed.UID || !slices.Equal(h.Spec.Fine.MemoryMiB, []int32{2}) {
+		t.Fatalf("history of %s %v, want the new reservation's [2]", h.Spec.Reservation.UID, h.Spec.Fine.MemoryMiB)
+	}
+	// A write of the dead key's slots meets the live history: it is kept.
+	pts := []history.Closed{{Slot: slot.Add(v1alpha1.HistoryFineStep), Point: history.Point{MemoryMiB: 1, Utilization: 1, Power: -1, Temperature: -1, State: -1}}}
+	w.writeReservation(ctx, old, pts)
+	if h = getHistory(t, key); h.Spec.Reservation.UID != renewed.UID {
+		t.Errorf("a dead key's write replaced the live history: uid %s, want %s", h.Spec.Reservation.UID, renewed.UID)
+	}
+}
+
+// TestHistorySizesKeptUntilAPoll: the sizes written before the first poll
+// after an election are kept; a poll that no longer measures a reservation
+// forgets its size.
+func TestHistorySizesKeptUntilAPoll(t *testing.T) {
+	now := time.Now()
+	w := newHistoryWriter(nil, nil, Config{Pools: testPools, HistoryStep: v1alpha1.HistoryFineStep})
+	k := reservationKey{Namespace: "ns", Name: "r", UID: "u"}
+	w.record(historyReservation, k, historyWritten, 1234)
+	w.publishSizes()
+	if w.sizes[historyReservation][k] != 1234 {
+		t.Fatalf("sizes %v before any poll, want the written size kept", w.sizes[historyReservation])
+	}
+	w.observe(now, time.Minute, map[reservationKey]bool{}, nil, nil, nil, usage.Attributes{})
+	w.publishSizes()
+	if _, ok := w.sizes[historyReservation][k]; ok {
+		t.Error("the size of a reservation no longer measured is kept")
+	}
+}
+
 // TestForgetAbsentCardKeepsMovedCard: the history of a card gone from one
 // node is not deleted when the card's history now describes it on another
 // node (the same name); a card absent everywhere loses its history.
@@ -108,7 +160,7 @@ func TestForgetAbsentCardKeepsMovedCard(t *testing.T) {
 	ctx := testCtx(t)
 	now := time.Now().UTC().Truncate(v1alpha1.HistoryFineStep).Add(-time.Hour)
 	w := testWriter(t, testPools, &now)
-	name := cardHistoryName(testDeviceClass, "moved-"+randomSuffix(t))
+	name := CardHistoryName(testDeviceClass, "moved-"+randomSuffix(t))
 	onOld := cardKey{Name: name, Pool: testDeviceClass, ID: "moved", Node: "old-node"}
 	onNew := cardKey{Name: name, Pool: testDeviceClass, ID: "moved", Node: "new-node"}
 	// The card's history as written on its new node.
