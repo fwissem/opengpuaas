@@ -9,12 +9,15 @@
 <div class="alert alert-warning" role="status">Cards reserved for whole-card use cannot be read, so none is shown as reserved.</div>
 {{end}}
 {{with .InvTiles}}{{template "tiles" .}}{{end}}
+{{with .InvLegend}}<ul class="team-legend" aria-label="Colours of the slice blocks">{{range .}}<li><span class="swatch {{.Class}}"></span>{{.Text}}</li>{{end}}</ul>{{end}}
+{{if .Inv.Pools}}<div class="pool-grid">{{end}}
 {{range .Inv.Pools}}
 <section class="card">
   <div class="card-title">
     <h2>{{.ReadableName}}</h2>
-    {{if not .Problem}}<span class="muted">{{.CardCount}} card{{if ne .CardCount 1}}s{{end}}</span>{{end}}
+    {{if not .Problem}}<span class="muted">{{.Meta}}</span>
     {{if .FragmentedCards}}<span class="label label-orange">{{.FragmentedCards}} with split free memory</span>{{end}}
+    <span class="label{{with .FreeClass}} {{.}}{{end}} pool-free">{{.Free}}</span>{{end}}
   </div>
   {{if .Problem}}
   <details>
@@ -23,59 +26,29 @@
   </details>
   <div class="alert alert-danger" role="status">{{.Problem}}</div>
   {{else}}
-  <div class="pool-body">
-  <div>
-  <p class="muted">{{.VersionsText}}</p>
-  <details>
-    <summary>Raw names</summary>
-    <dl class="facts"><dt>DeviceClass</dt><dd><code>{{.Name}}</code></dd>{{if .Model}}<dt>Model</dt><dd><code>{{.Model}}</code></dd>{{end}}</dl>
-  </details>
-  <h3>Slice sizes</h3>
-  <table class="table">
-    <thead><tr><th scope="col">Size</th><th scope="col" class="num">Total</th><th scope="col" class="num">Free</th><th scope="col" class="num">Held</th></tr></thead>
-    <tbody>
-    {{range .Sizes}}
-      <tr><th scope="row">{{.Memory}}</th><td class="num">{{.Total}}</td><td class="num">{{.Free}}</td><td class="num">{{if .Held}}{{.Held}}{{else}}-{{end}}</td></tr>
-    {{else}}
-      <tr><td colspan="4" class="muted">The pool offers no size.</td></tr>
-    {{end}}
-    </tbody>
-  </table>
-  </div>
-  <div>
-  <h3>Cards</h3>
-  <table class="table">
-    <thead><tr><th scope="col">Card</th><th scope="col">Memory in use</th><th scope="col" class="num">Devices busy</th><th scope="col" class="num">Devices free</th><th scope="col">Largest free</th><th scope="col">Notes</th></tr></thead>
+  <p class="pool-sizes">{{with .SizesText}}{{.}}{{else}}The pool offers no size.{{end}}</p>
+  <ol class="pool-cards">
     {{range .Cards}}
-    <tbody class="card-row{{if .Health}} card-unhealthy{{else if .Maintenance}} card-maintenance{{end}}">
-      <tr>
-        <th scope="row">Card #{{.Number}}
-          <details><summary>Identity</summary><code>{{if .Attribute}}{{.Attribute}}{{else}}{{.ID}}{{end}}</code></details></th>
-        <td class="nowrap">{{if .TotalMemory}}{{.UsedMemory}} of {{.TotalMemory}}{{else}}<span class="muted">-</span>{{end}}</td>
-        <td class="num">{{.BusyDevices}} of {{.TotalDevices}}</td>
-        <td class="num">{{.FreeDevices}}</td>
-        <td class="nowrap">{{if .LargestFree}}{{.LargestFree}}{{else}}<span class="muted">none</span>{{end}}{{if .FreeMemory}} <span class="muted">of {{.FreeMemory}} free</span>{{end}}</td>
-        <td>
-          {{if .Health}}<span class="label label-red">Unhealthy: {{.Health}}</span>{{else if .Maintenance}}<span class="label label-yellow">Maintenance from {{withLocalTimes .Maintenance}}</span>{{end}}
-          {{if .FullCardOnly}}<span class="label label-purple">Whole card only</span>{{end}}
-          {{if .Fragmented}}<span class="label label-orange">Split free memory</span>{{end}}
-          {{if and (not .Health) (not .FullCardOnly) (not .Fragmented) (not .BusyDevices)}}<span class="label label-green">Idle</span>{{end}}
-        </td>
-      </tr>
-      {{with .Bar}}<tr class="bar-row"><td colspan="6">{{template "slicebar" .}}</td></tr>{{end}}
-    </tbody>
+    <li class="pool-card{{if .Health}} card-unhealthy{{else if .Maintenance}} card-maintenance{{end}}"><p class="pool-card-name"><strong>Card {{.Number}}</strong>{{if $.Admin}}{{with .NodeName}} on node {{.}}{{end}}{{end}}: {{.Line}}
+      {{if .Health}}<span class="label label-red">Unhealthy</span>{{else if .Maintenance}}<span class="label label-yellow">Maintenance from {{withLocalTimes .Maintenance}}</span>{{end}}
+      {{if .FullCardOnly}}<span class="label">Whole card only</span>{{end}}
+      {{if .Fragmented}}<span class="label label-orange">Split free memory</span>{{end}}</p>
+      {{with .Bar}}{{template "slicebar" .}}{{end}}</li>
     {{else}}
-    <tbody>
-      <tr><td colspan="6" class="muted">No card found.</td></tr>
-    </tbody>
+    <li class="pool-card"><p class="muted">No card found.</p></li>
     {{end}}
-  </table>
-  </div>
-  </div>
+  </ol>
+  <details class="pool-figures">
+    <summary>Driver and raw names</summary>
+    <p class="muted">{{.VersionsText}}</p>
+    <dl class="facts"><dt>DeviceClass</dt><dd><code>{{.Name}}</code></dd>{{if .Model}}<dt>Model</dt><dd><code>{{.Model}}</code></dd>{{end}}
+      {{range .Cards}}<dt>Card {{.Number}}</dt><dd><code>{{if .Attribute}}{{.Attribute}}{{else}}{{.ID}}{{end}}</code></dd>{{end}}</dl>
+  </details>
   {{end}}
 </section>
 {{else}}
 {{if .Admin}}{{template "emptystate" (emptyState 2 "No GPU pool yet" "An administrator adds the pools; until then there is nothing to reserve." "/admin/pools" "Set up pools")}}
 {{else}}{{template "emptystate" (emptyState 2 "No GPU pool yet" "An administrator adds the pools; until then there is nothing to reserve." "/help" "Read the help")}}{{end}}
 {{end}}
+{{if .Inv.Pools}}</div>{{end}}
 {{end}}

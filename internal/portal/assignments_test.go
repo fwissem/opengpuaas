@@ -132,10 +132,11 @@ func TestNamespacesLifetimeColumn(t *testing.T) {
 	if !strings.Contains(cardOf(t, body, "team-b"), `<th scope="col" class="num">Lifetime: used of limit</th>`) {
 		t.Error("the quota table has no lifetime column")
 	}
-	if row := textOf(quotaRow(t, body, "team-b", "pool-a")); !strings.Contains(row, "20Gi of 40Gi") {
+	if row := textOf(quotaRow(t, body, "team-b", "pool-a")); !strings.Contains(row, "20 GB of 40 GB") {
 		t.Errorf("pool-a: %s", row)
 	}
-	if row := textOf(quotaRow(t, body, "team-b", "pool-b")); !strings.Contains(row, "0 of 0") {
+	// A lifetime limit of 0 reads "none allowed" (decision 37), not "0 of 0".
+	if row := textOf(quotaRow(t, body, "team-b", "pool-b")); !strings.Contains(row, "none allowed") {
 		t.Errorf("pool-b: %s", row)
 	}
 }
@@ -723,7 +724,7 @@ func TestNamespacesNoReservationEmptyState(t *testing.T) {
 	if !ok {
 		t.Fatalf("no card for team-c:\n%s", body)
 	}
-	title := `<h4 class="pf-v6-c-empty-state__title-text">No reservation in this namespace.</h4>`
+	title := `<h4 class="pf-v6-c-empty-state__title-text">No reservations yet</h4>`
 	wantInOrder(t, "team-b, writable", teamB, `<section class="card" id="team-b">`, title,
 		`<p>A GPU slice you reserve for team-b shows here, with its status and the claim to use in a pod.</p>`,
 		`<a class="btn btn-primary" href="/assign?namespace=team-b">Reserve a GPU</a>`)

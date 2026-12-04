@@ -78,22 +78,32 @@ func TestReadableNamesShownRawReachable(t *testing.T) {
 	// The inventory: the readable pool name and card numbers, the raw pool
 	// name and card uuid in the page, the API keeping name and the card
 	// attribute and adding readableName and number.
-	inv := waitPage("/inventory", "the inventory page names pool "+poolA, "SIM-A-80GB 80 GB", "Card #1")
+	// The page says the size once (decision 37): "SIM-A 80 GB", a no-break
+	// space before GB; the API keeps the computed name.
+	inv := waitPage("/inventory", "the inventory page names pool "+poolA, "SIM-A 80\u00a0GB", "<strong>Card 1</strong>")
 	for _, raw := range []string{poolA, card} {
 		if !strings.Contains(inv, raw) {
 			t.Errorf("the inventory page lost the raw name %s", raw)
 		}
 	}
-	// The reserved slice is in its own card's slice bar as "20Gi in use"
-	// (the card's rows: from its identity to the end of its tbody), never
-	// with who holds it.
-	inUse := regexp.MustCompile(`<ul class="slicebar" aria-label="[^"]*">.*<li class="seg seg-used seg-\d"><strong>20Gi</strong> in use</li>`)
+	// The reserved slice is in its own card's slice bar as a 20 GB block in
+	// use (named by the reader's team, or "in use"), never with the
+	// reservation's name. The card's number is the one its raw name carries
+	// under "Driver and raw names", in the pool's section.
+	inUse := regexp.MustCompile(`<li class="seg seg-used seg-\d[^"]*" title="[^"]*"><strong>20\x{00a0}GB</strong>, [^<]+</li>`)
+	cardNumber := regexp.MustCompile(`<dt>Card (\d+)</dt><dd><code>$`)
 	poll(t, 2*time.Minute, "the bar of card "+card+" shows the slice in use", func(context.Context) (bool, string) {
 		code, b := get("/inventory")
 		inv = b
-		_, rows, _ := strings.Cut(b, "<code>"+card+"</code>")
-		rows, _, _ = strings.Cut(rows, "</tbody>")
-		return code == http.StatusOK && inUse.MatchString(rows), fmt.Sprintf("status %d, rows of the card:\n%s", code, rows)
+		before, _, _ := strings.Cut(b, "<code>"+card+"</code>")
+		section := before[max(0, strings.LastIndex(before, `<section class="card">`)):]
+		n := cardNumber.FindStringSubmatch(before + "<code>")
+		if n == nil {
+			return false, fmt.Sprintf("status %d, no number for card %s", code, card)
+		}
+		_, bar, _ := strings.Cut(section, `<ul class="slicebar" aria-label="Card `+n[1]+`,`)
+		bar, _, _ = strings.Cut(bar, "</ul>")
+		return code == http.StatusOK && inUse.MatchString(bar), fmt.Sprintf("status %d, bar of card %s:\n%s", code, n[1], bar)
 	})
 	if strings.Contains(inv, mine+"/"+ga.Name) {
 		t.Errorf("the inventory page names the holder %s/%s", mine, ga.Name)
@@ -127,8 +137,8 @@ func TestReadableNamesShownRawReachable(t *testing.T) {
 		if p.ReadableName != "SIM-A-80GB 80 GB" || !cardSeen {
 			t.Errorf("pool %s in the API: readableName %q, card %s seen %v", poolA, p.ReadableName, card, cardSeen)
 		}
-		if len(p.Cards) > 1 && !strings.Contains(inv, "Card #2") {
-			t.Errorf("the pool has %d cards and the page shows no Card #2", len(p.Cards))
+		if len(p.Cards) > 1 && !strings.Contains(inv, "<strong>Card 2</strong>") {
+			t.Errorf("the pool has %d cards and the page shows no Card 2", len(p.Cards))
 		}
 	}
 	if !found {

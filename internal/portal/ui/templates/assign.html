@@ -5,7 +5,7 @@
   <p class="muted">Request a GPU slice for one of your namespaces.</p>
 </div>
 {{with .Assign}}
-{{if .Error}}<div class="alert alert-danger" role="alert">{{.Error}}</div>{{end}}
+{{if .Error}}<div class="alert alert-danger" role="alert">{{gb .Error}}</div>{{end}}
 {{if not .Namespaces}}
 {{template "nonamespace"}}
 {{else}}
@@ -28,7 +28,7 @@
         <input type="radio" id="pool-{{.Name}}" name="pool" value="{{.Name}}"{{if .Selected}} checked{{end}}{{if not .Access}} disabled{{end}}>
         <label for="pool-{{.Name}}">{{.Title}}</label>
         <details><summary>Raw name</summary><code>{{.Name}}</code></details>
-        {{if .Access}}<span class="muted">{{.Remaining}}</span>
+        {{if .Access}}<span class="muted">{{gb .Remaining}}</span>
         {{else}}<span class="label">{{.Reason}}</span> <span class="muted">{{.Message}}</span>{{end}}
       </div>
       {{end}}
@@ -50,18 +50,19 @@
     <div class="field">
       <label for="cards">Cards</label>
       <select id="cards" name="cards">
-        {{range .Cards}}<option value="{{.Count}}"{{if .Selected}} selected{{end}}{{if .Over}} disabled{{end}}>{{.Count}} card{{if ne .Count 1}}s{{end}}{{if .Over}} - {{.Over}}{{end}}</option>{{end}}
+        {{range .Cards}}<option value="{{.Count}}"{{if .Selected}} selected{{end}}{{if .Over}} disabled{{end}}>{{.Count}} card{{if ne .Count 1}}s{{end}}{{if .Over}} ({{.Over}}){{end}}</option>{{end}}
       </select>
       <p class="muted">{{.FreeTogether}} free together on one node now; more join the waiting list ({{.CardsWaiting}} waiting, best effort); your reservation's time runs while you wait.</p>
     </div>
     {{else}}
     <div class="field">
       <label for="size">Size</label>
-      <select id="size" name="size">
-        {{range .Sizes}}<option value="{{.Memory}}"{{if .Selected}} selected{{end}}{{if .Over}} disabled{{end}}>{{.Memory}}{{if .Over}} - {{.Over}}{{else if .Known}} ({{.Free}} of {{.Total}} free){{end}}</option>{{end}}
+      <select id="size" name="size"{{if .SizeError}} aria-invalid="true" aria-describedby="size-error"{{end}}>
+        {{range .Sizes}}<option value="{{.Memory}}"{{if .Selected}} selected{{end}}{{if .Over}} disabled{{end}}>{{gb .Memory}}{{if .Over}} ({{.Over}}){{else if .Known}} ({{.Free}} of {{.Total}} free){{end}}</option>{{end}}
       </select>
+      {{with .SizeError}}<span class="field-error" id="size-error">{{gb .}}</span>{{end}}
       {{if not .SizesPublished}}<p class="muted">Sizes not published yet: the size is checked when the reservation is created.</p>{{end}}
-      {{range .Joins}}<p class="muted">{{.}}</p>{{end}}
+      {{range .Joins}}<p class="muted">{{gb .}}</p>{{end}}
     </div>
     {{end}}
     {{if .ByDays}}
@@ -74,13 +75,13 @@
     <div class="field">
       <label for="duration">Duration</label>
       <input type="text" id="duration" name="duration" value="{{.Duration}}" size="10" maxlength="32" required>
-      <span class="muted">for example 24h or 90m{{with .MaxDuration}}; at most {{.}}{{end}}</span>
+      <span class="muted">for example 24h or 90m{{with .MaxDuration}}; at most {{days .}}{{end}}</span>
     </div>
     {{end}}
     <div class="field">
       <input type="checkbox" id="lifetime" name="lifetime" value="yes"{{if .Lifetime}} checked{{end}} aria-describedby="lifetime-note">
       <label for="lifetime">Request Lifetime</label>
-      <p class="muted" id="lifetime-note">{{.LifetimeNote}}</p>
+      <p class="muted" id="lifetime-note">{{gb .LifetimeNote}}</p>
     </div>
     <div class="field">
       <label for="name">Name (optional)</label>

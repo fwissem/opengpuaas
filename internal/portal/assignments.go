@@ -242,7 +242,7 @@ func (s *Server) catalog(ctx context.Context) *pools.Catalog {
 // poolTitle is the readable name of a pool, its own name when unknown.
 func poolTitle(cat *pools.Catalog, pool string) string {
 	if p, ok := cat.Pool(pool); ok {
-		return p.Title
+		return readableName(p.Title)
 	}
 	return pool
 }
@@ -378,6 +378,17 @@ func limitText(d time.Duration) string {
 		return ""
 	}
 	return formatDuration(d)
+}
+
+// inDays is a duration kept as text ("168h") as a person reads it, in days
+// when it is whole days ("7 days", decision 37); the text itself otherwise.
+// The pages' "days" function: the forms and the API keep "168h".
+func inDays(s string) string {
+	d, err := time.ParseDuration(s)
+	if err != nil || d <= 0 {
+		return s
+	}
+	return daysText(d)
 }
 
 // formatDuration writes a duration as a user types it: 24h, 45m, 1h30m.

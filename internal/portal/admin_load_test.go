@@ -117,7 +117,7 @@ func TestAdminPageLoadBounded(t *testing.T) {
 				t.Errorf("table cap notice shown=%v, want %v", capped, tc.wantTotal > adminTableCap)
 			}
 			if tc.events == 0 {
-				if !strings.Contains(body, "No event (events are kept") || !strings.Contains(body, "No reservation.") {
+				if !strings.Contains(body, "No event (events are kept") || !strings.Contains(body, "No reservations yet") {
 					t.Error("the empty page lacks its empty rows")
 				}
 			} else {
@@ -216,8 +216,9 @@ func TestFavicon(t *testing.T) {
 	if rec := s.do("POST", "/favicon.ico", ""); rec.Code != http.StatusMethodNotAllowed {
 		t.Errorf("POST /favicon.ico: %d", rec.Code)
 	}
+	// The brand's icon (decision 39): the full name as shapes, about 15 KB.
 	rec := s.do("GET", "/static/favicon.svg", "")
-	if rec.Code != http.StatusOK || !strings.HasPrefix(rec.Header().Get("Content-Type"), "image/svg+xml") || rec.Body.Len() > 1024 {
+	if rec.Code != http.StatusOK || !strings.HasPrefix(rec.Header().Get("Content-Type"), "image/svg+xml") || rec.Body.Len() > 16<<10 {
 		t.Errorf("GET /static/favicon.svg: %d %q %d bytes", rec.Code, rec.Header().Get("Content-Type"), rec.Body.Len())
 	}
 	if body := s.do("GET", "/inventory", "alice").Body.String(); !strings.Contains(body, `<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">`) {

@@ -72,7 +72,8 @@ func TestPortalShowsTeamQuota(t *testing.T) {
 		}
 		page = string(b)
 		r := row(page, open)
-		return code == http.StatusOK && strings.Contains(r, "open, default pool") && strings.Contains(r, "40Gi") && strings.Contains(r, "20Gi"),
+		// Sizes in GB on the page (decision 37), a no-break space before GB.
+		return code == http.StatusOK && strings.Contains(r, "open, default pool") && strings.Contains(textOfHTML(r), "40 GB") && strings.Contains(textOfHTML(r), "20 GB"),
 			fmt.Sprintf("status %d, row %q", code, r)
 	})
 	if r := row(page, off); !strings.Contains(r, "switched off for your team") {
@@ -97,7 +98,7 @@ func TestPortalShowsTeamQuota(t *testing.T) {
 	if r := radio(off); r == "" || !strings.Contains(r, "disabled") {
 		t.Errorf("the switched-off pool %s is selectable: %q", off, r)
 	}
-	if !strings.Contains(textOfHTML(form), "remaining 20Gi of 40Gi for team "+team) {
+	if !strings.Contains(textOfHTML(form), "remaining 20 GB of 40 GB for team "+team) {
 		t.Errorf("the Assign form does not show the remaining quota; text %.600s", textOfHTML(form))
 	}
 }

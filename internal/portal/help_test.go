@@ -281,7 +281,7 @@ func TestAdminGuidePage(t *testing.T) {
 	}
 	checkSecurityHeaders(t, rec.Header())
 	body := rec.Body.String()
-	if !strings.Contains(body, `href="/admin/guide" aria-current="page" class="pf-v6-c-nav__link pf-m-current">Guide</a>`) {
+	if !strings.Contains(body, currentEntry("/admin/guide", "guide", "Guide")) {
 		t.Error("Guide is not the current entry of the Administration menu")
 	}
 	_, card, ok := strings.Cut(body, `<section class="card guide">`)

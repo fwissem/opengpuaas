@@ -321,6 +321,13 @@ func TestThemeSwitch(t *testing.T) {
 	}
 }
 
+// currentEntry is the side menu's entry of the page shown: its link, icon
+// and label.
+func currentEntry(href, icon, label string) string {
+	return `<li class="pf-v6-c-nav__item"><a href="` + href + `" aria-current="page" class="pf-v6-c-nav__link pf-m-current">` +
+		`<span class="nav-icon nav-icon-` + icon + `" aria-hidden="true"></span><span class="nav-label">` + label + `</span></a></li>`
+}
+
 // navIcon is one entry of the side menu: its icon (decorative) and its label.
 var navIcon = regexp.MustCompile(`class="pf-v6-c-nav__link(?: pf-m-current)?"><span class="nav-icon (nav-icon-[a-z]+)" aria-hidden="true"></span><span class="nav-label">`)
 
@@ -825,6 +832,25 @@ func TestStylesheetKeepsHiddenElementsHidden(t *testing.T) {
 	}
 	if !strings.Contains(string(css), "[hidden] { display: none !important; }") {
 		t.Error("portal.css lacks the global [hidden] rule")
+	}
+}
+
+var (
+	codeOrTag = regexp.MustCompile(`(?s)<code>.*?</code>|<pre\b.*?</pre>|<[^>]*>`)
+	apiSize   = regexp.MustCompile(`[0-9](?:Ki|Mi|Gi|Ti)\b`)
+)
+
+// Every size a person reads is in GB (decision 37): no quantity such as
+// "20Gi" in the text of a page, outside code; option values and the API keep
+// the quantities.
+func TestPagesWriteSizesInGB(t *testing.T) {
+	t.Parallel()
+	for name, body := range renderedPages(t, newAdminServer(t)) {
+		text := codeOrTag.ReplaceAllString(mainContent(body), " ")
+		if m := apiSize.FindAllStringIndex(text, -1); m != nil {
+			at := m[0][0]
+			t.Errorf("%s: a quantity in the page text: %q", name, text[max(0, at-40):min(len(text), at+20)])
+		}
 	}
 }
 

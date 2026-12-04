@@ -122,7 +122,8 @@ func TestNamespacesUsage(t *testing.T) {
 		{name: "idle", want: []string{`<span class="label label-yellow">Idle for 6 h</span>`, "last activity 6 h ago"},
 			lack: []string{"will be released", never}},
 		{name: "scheduled", want: []string{`<span class="label label-yellow">Idle for 25 h</span>`,
-			`<div class="alert alert-danger" role="alert">` + banner(-25*time.Hour, scheduled, "23 h") + `</div>`}, lack: []string{never}},
+			// An amber warning, not a red alert (decision 37): the slice goes back unless used.
+			`<div class="alert alert-warning" role="status">` + banner(-25*time.Hour, scheduled, "23 h") + `</div>`}, lack: []string{never}},
 		{name: "unknown", want: []string{`<span class="label">Usage unknown since ` + when(-95*time.Minute) + `</span>`, "GPU use: peak 35 %, average 6 %"},
 			lack: []string{"Idle for"}},
 		{name: "pending", want: []string{"Lifetime requested", `<span class="label label-yellow">Idle for 25 h</span>`, banner(-25*time.Hour, awaiting, "22 h")},

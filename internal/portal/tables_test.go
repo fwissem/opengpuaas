@@ -64,16 +64,14 @@ func pageFixture(t *testing.T) testServer {
 func TestTableHeaders(t *testing.T) {
 	t.Parallel()
 	var (
-		sizes   = []string{"Size", "Total", "Free", "Held"}
-		cards   = []string{"Card", "Memory in use", "Devices busy", "Devices free", "Largest free", "Notes"}
 		frag    = []string{"Card", "Devices in use", "Memory in use", "Shapes left (free devices)", "Held by"}
-		poolCrd = []string{"Card", "Memory in use", "Devices busy", "Notes"}
 		trail   = []string{"When", "Who", "What"}
 		levels  = []string{"Level, lowest first", "Timed default", "Timed maximum", "Namespaces"}
 		figures = []string{"Reserved GB-hours", "Reserved card-hours", "Used GPU-hours", "Cost units"}
 	)
 	want := map[string][][]string{
-		"alice /inventory": {sizes, cards, sizes, cards},
+		// The Inventory has no table (decision 37): a line and a bar per card.
+		"alice /inventory": nil,
 		"alice /namespaces": {{"Pool", "Access", "Team used", "Limit", "Remaining", "Lifetime: used of limit"},
 			{"Name", "Pool and size", "From", "To", "Ended"}},
 		"alice /billing": {append([]string{"Namespace"}, figures...)},
@@ -86,7 +84,7 @@ func TestTableHeaders(t *testing.T) {
 		"root /admin/teams/team-b": {trail},
 		"root /admin/pools": {
 			{"Pool", "Service level", "Enabled", "Quota per team", "Sizes", "Cards"},
-			poolCrd, {"From", "Cost per GB-hour", "State", "Action"}, trail, poolCrd, trail,
+			{"From", "Cost per GB-hour", "State", "Action"}, trail, trail,
 		},
 		"root /admin/settings": {levels},
 		"root preview": {levels, {"Namespace", "Now", "Under these keys"}, {"GPUTeam", "Team", "Namespaces now"},
@@ -193,9 +191,8 @@ func TestNamesDoNotWrap(t *testing.T) {
 			`<td class="nowrap">team-b</td>`},
 		"root /admin/namespaces":    {`<td class="nowrap">team-b</td>`},
 		"root /admin/teams":         {`<div class="nowrap">team-b</div>`},
-		"root /admin/pools":         {`<span class="nowrap">20Gi</span>, <span class="nowrap">80Gi</span>`},
+		"root /admin/pools":         {`<span class="nowrap">20` + nb + `GB</span>, <span class="nowrap">80` + nb + `GB</span>`},
 		"root /admin/fragmentation": {`<code class="nowrap">team-b/active</code>`},
-		"alice /inventory":          {`<td class="nowrap">`},
 	} {
 		containsAll(t, name, pages[name], cells...)
 	}

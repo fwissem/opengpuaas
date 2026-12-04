@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -66,6 +68,10 @@ type InventoryView struct {
 	// then guesses every pool's switches and limit, so the team figures are
 	// not shown.
 	poolsKnown bool
+	// reservations are the build's reservations, from which a page names
+	// the holders of the slices its reader may see (inventoryPage); never
+	// serialised, and never changed.
+	reservations []v1alpha1.GPUReservation
 }
 
 // PoolView is one GPU pool.
@@ -110,6 +116,11 @@ type PoolView struct {
 	// waiters are the reservations on the pool's waiting lists. For the
 	// Assign form only.
 	waiters []waiter
+	// The Inventory page's words (decision 37), not part of the API: Meta
+	// is "2 cards, static MIG, default level", Free and FreeClass the chip
+	// of its free slices ("4 slices free", "1 slice free", "Full"), SizesText
+	// one line of its sizes ("20 GB slices: 4 of 8 free").
+	Meta, Free, FreeClass, SizesText string `json:"-"`
 }
 
 // SizeView is one size and its counts.
@@ -174,10 +185,16 @@ type CardView struct {
 	// node is the card's node, for the Admin pages only (never serialised:
 	// the node is shown to administrators only).
 	node string
-	// Bar is the card's slice bar on the Inventory page: sizes and states,
-	// never who holds a slice; nil for a mixed pool. Not part of the API.
-	Bar *cardBar `json:"-"`
+	// Bar is the card's slice bar on the Inventory page, its holders named
+	// for the reader (inventoryPage); nil for a mixed pool. Line is the
+	// card's figures in words ("60 of 80 GB in use, 1 slice free"). Not part
+	// of the API.
+	Bar  *cardBar `json:"-"`
+	Line string   `json:"-"`
 }
+
+// NodeName is the card's node, for an administrator's page only.
+func (c CardView) NodeName() string { return c.node }
 
 // cardMember is a device of a card: its driver's resource pool and name.
 type cardMember struct {
@@ -339,11 +356,9 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 	maint, now := pools.MaintenanceCards(gpuPools.Items, i.pools), i.now()
 	cardMemory := pools.ChargedCardMemories(gpuPools.Items)
 	view := &InventoryView{GeneratedAt: i.now(), MarkingKnown: poolsKnown, Pools: []PoolView{}, held: heldBy(assignments.Items, cardMemory),
-		quotaHeld: quotaHeldBy(assignments.Items, cardMemory), waiters: waitersBy(assignments.Items, cardMemory), poolsKnown: poolsKnown}
+		quotaHeld: quotaHeldBy(assignments.Items, cardMemory), waiters: waitersBy(assignments.Items, cardMemory), poolsKnown: poolsKnown,
+		reservations: assignments.Items}
 	invs := make(map[string]*inventory.Pool, len(i.pools))
-	// inUse is, by pool, the slice bar's held func: the devices the
-	// reservations hold, as claimsOf names them.
-	inUse := make(map[string]heldFunc, len(i.pools))
 	problems := map[string]string{}
 	for _, name := range i.pools {
 		var class resourcev1.DeviceClass
@@ -367,7 +382,6 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 			continue
 		}
 		invs[name] = pool
-		inUse[name] = inUseWords(claims)
 	}
 	view.catalog = pools.NewCatalog(i.pools, gpuPools.Items, invs, pools.CatalogOptions{NewPoolsDefault: newDefault, Levels: levels})
 	for _, name := range i.pools {
@@ -376,12 +390,7 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 			view.Pools = append(view.Pools, problemPool(p, problems[name]))
 			continue
 		}
-		pv := poolView(p)
-		for k := range pv.Cards {
-			c := &pv.Cards[k]
-			c.Bar = newCardBar(c.Number, c.card, pv.migMode, sliceBar(c.card, pv.migMode, inUse[name]))
-		}
-		view.Pools = append(view.Pools, pv)
+		view.Pools = append(view.Pools, poolView(p))
 	}
 	for j := range view.Pools {
 		view.Pools[j].waiters = view.waiters[view.Pools[j].Name]
@@ -512,10 +521,106 @@ func poolView(cp pools.Pool) PoolView {
 		if c.Fragmented {
 			v.FragmentedCards++
 		}
+		c.Line = cardLine(c, v.migMode)
 		v.Cards = append(v.Cards, c)
 	}
+	v.Meta, v.Free, v.FreeClass, v.SizesText = poolWords(cp, v)
 	return v
 }
+
+// poolWords are the words of a pool's card on the Inventory page (decision
+// 37): its meta line ("2 cards, static MIG, default level"), the chip of
+// its free slices ("4 slices free" green, "1 slice free" amber, "Full"
+// grey) and one line of its sizes, all from what the driver publishes.
+func poolWords(cp pools.Pool, v PoolView) (meta, free, freeClass, sizes string) {
+	parts := []string{plural(v.CardCount, "card")}
+	if mode := migWords[v.migMode]; mode != "" {
+		parts = append(parts, mode)
+	}
+	switch {
+	case cp.Level != "":
+		parts = append(parts, "level "+cp.Level)
+	case cp.Default:
+		parts = append(parts, "default level")
+	default:
+		parts = append(parts, "grant only")
+	}
+	n := 0
+	lines := make([]string, 0, len(v.Sizes))
+	for _, s := range v.Sizes {
+		n += s.Free
+		what := gbOf(s.Memory) + " slices"
+		if v.wholeCard {
+			what = "Whole cards of " + gbOf(s.Memory)
+		}
+		lines = append(lines, fmt.Sprintf("%s: %d of %d free", what, s.Free, s.Total))
+	}
+	switch n {
+	case 0:
+		free, freeClass = "Full", ""
+	case 1:
+		free, freeClass = "1 slice free", "label-yellow"
+	default:
+		free, freeClass = plural(n, "slice")+" free", "label-green"
+	}
+	return strings.Join(parts, ", "), free, freeClass, strings.Join(lines, ". ")
+}
+
+// migWords is how a pool's driver publishes, in the words of a pool's card.
+var migWords = map[inventory.Mode]string{
+	inventory.ModeStatic:  "static MIG",
+	inventory.ModeDynamic: "dynamic MIG",
+	inventory.ModeNone:    "no MIG",
+	inventory.ModeMixed:   "static and dynamic MIG",
+}
+
+// cardLine is a card's figures in words, after its name (decision 37): "60
+// of 80 GB in use, 1 slice free", "full", "takes no reservation" for an
+// unhealthy card. The memory part needs the card's memory figure; the free
+// part counts the free devices (Static MIG, whole cards) or says the free
+// memory (Dynamic MIG, whose devices overlap).
+func cardLine(c CardView, mode inventory.Mode) string {
+	if c.Health != "" {
+		return "takes no reservation"
+	}
+	var parts []string
+	if c.TotalMemory != "" {
+		parts = append(parts, strings.TrimSuffix(gbOf(c.UsedMemory), nbsp+"GB")+" of "+gbOf(c.TotalMemory)+" in use")
+	}
+	switch {
+	case mode == inventory.ModeDynamic && c.FreeMemory != "" && c.FreeMemory != "0":
+		parts = append(parts, gbOf(c.FreeMemory)+" free")
+	case mode == inventory.ModeDynamic || c.FreeDevices == 0:
+		parts = append(parts, "full")
+	default:
+		parts = append(parts, plural(c.FreeDevices, "slice")+" free")
+	}
+	return strings.Join(parts, ", ")
+}
+
+// plural is n and the noun, with an s unless n is 1: "1 card", "2 cards".
+func plural(n int, noun string) string {
+	if n == 1 {
+		return "1 " + noun
+	}
+	return strconv.Itoa(n) + " " + noun + "s"
+}
+
+// readableName is a pool's title with its size said once (decision 37): the
+// model's own size token before the card memory is left out, "SIM-A-80GB 80
+// GB" reads "SIM-A 80 GB", with a no-break space before GB. Any other title
+// is kept as it is.
+func readableName(title string) string {
+	m := sizeTwice.FindStringSubmatch(title)
+	if m == nil || m[2] != m[3] {
+		return strings.Replace(title, " GB", nbsp+"GB", 1)
+	}
+	return m[1] + " " + m[3] + nbsp + "GB"
+}
+
+// sizeTwice is a title made of a model ending in its size and the card
+// memory: 1 the model without the token, 2 the token's number, 3 the memory.
+var sizeTwice = regexp.MustCompile(`(?i)^(.+?)[-_ ](\d+) ?G(?:B|i)? (\d+) GB$`)
 
 // inventoryTiles are the Inventory page's tiles (decision 34): counts over
 // the pools the view already holds, a pool with a problem left out; nil
@@ -526,7 +631,6 @@ func inventoryTiles(v *InventoryView) []tile {
 		return nil
 	}
 	type sizeCount struct {
-		text string
 		size resource.Quantity
 		free int
 	}
@@ -547,7 +651,7 @@ func inventoryTiles(v *InventoryView) []tile {
 			}
 			i := slices.IndexFunc(sizes, func(c sizeCount) bool { return c.size.Cmp(q) == 0 })
 			if i < 0 {
-				sizes, i = append(sizes, sizeCount{text: s.Memory, size: q}), len(sizes)
+				sizes, i = append(sizes, sizeCount{size: q}), len(sizes)
 			}
 			sizes[i].free += s.Free
 		}
@@ -561,8 +665,8 @@ func inventoryTiles(v *InventoryView) []tile {
 				hasMemory = true
 			}
 			if q, err := resource.ParseQuantity(c.LargestFree); err == nil && q.Cmp(largest) > 0 {
-				largest, largestTile.Figure = q, c.LargestFree
-				largestTile.Note = fmt.Sprintf("%s, card #%d", p.ReadableName, c.Number)
+				largest, largestTile.Figure = q, gb(q)
+				largestTile.Note = fmt.Sprintf("%s, card %d", p.ReadableName, c.Number)
 			}
 		}
 	}
@@ -570,7 +674,7 @@ func inventoryTiles(v *InventoryView) []tile {
 	slices.SortFunc(sizes, func(a, b sizeCount) int { return a.size.Cmp(b.size) })
 	freeNote := make([]string, 0, len(sizes))
 	for _, s := range sizes {
-		freeNote = append(freeNote, fmt.Sprintf("%s ×%d", s.text, s.free))
+		freeNote = append(freeNote, fmt.Sprintf("%s ×%d", gb(s.size), s.free))
 	}
 	tiles := []tile{
 		cardsTile(v),
@@ -579,9 +683,9 @@ func inventoryTiles(v *InventoryView) []tile {
 	if hasMemory && total.Value() > 0 {
 		percent := percentOf(used, total)
 		tiles = append(tiles, tile{
-			Label:   "Memory in use",
+			Label:   "In use",
 			Figure:  strconv.Itoa(percent) + "%",
-			Note:    used.String() + " of " + total.String(),
+			Note:    gb(used) + " of " + gb(total),
 			Meter:   true,
 			Percent: percent,
 		})
@@ -733,4 +837,66 @@ func quotaHeldBy(items []v1alpha1.GPUReservation, cardMemory map[string]*resourc
 		}
 	}
 	return out
+}
+
+// legendItem is one entry of the Inventory's legend: a swatch's class and
+// its words.
+type legendItem struct{ Class, Text string }
+
+// inventoryPage is v as its reader sees it (decision 37): a copy whose cards
+// carry their slice bars, the holders named by team for an administrator
+// and, for a user, for his own teams only (mine; another team's slice is a
+// grey "in use", finding F6); and the legend of what the bars show. v is
+// shared and stays as it is.
+func inventoryPage(v *InventoryView, now time.Time, admin bool, mine *readerTeamSet) (*InventoryView, []legendItem) {
+	visible := mine.has
+	if admin {
+		visible = nil
+	}
+	page := *v
+	page.Pools = slices.Clone(v.Pools)
+	shown := map[string]bool{}
+	var idle, other, free bool
+	for j := range page.Pools {
+		p := &page.Pools[j]
+		p.ReadableName = readableName(p.ReadableName)
+		p.Cards = slices.Clone(p.Cards)
+		for k := range p.Cards {
+			c := &p.Cards[k]
+			c.Bar = newCardBar(c.Number, c.card, p.migMode, sliceBar(c.card, p.migMode, holderWords(p.Name, c.Attribute, v.reservations, now, visible)))
+			if c.Bar == nil {
+				continue
+			}
+			for _, s := range c.Bar.Segments {
+				switch {
+				case strings.Contains(s.Class, "seg-idle"):
+					idle = true
+				case s.Class == segOtherClass:
+					other = true
+				case s.State == segFree:
+					free = true
+				}
+				if team, ok := strings.CutPrefix(s.Text, ", "); ok && strings.HasPrefix(s.Class, "team-") {
+					team, _, _ = strings.Cut(team, ",")
+					shown[strings.Fields(s.Class)[0]+" "+team] = true
+				}
+			}
+		}
+	}
+	legend := make([]legendItem, 0, len(shown)+3)
+	for _, k := range slices.Sorted(maps.Keys(shown)) {
+		class, team, _ := strings.Cut(k, " ")
+		legend = append(legend, legendItem{Class: class, Text: team})
+	}
+	slices.SortFunc(legend, func(a, b legendItem) int { return strings.Compare(a.Text, b.Text) })
+	if other {
+		legend = append(legend, legendItem{Class: segOtherClass, Text: "Another team"})
+	}
+	if idle {
+		legend = append(legend, legendItem{Class: "seg-idle", Text: "Idle"})
+	}
+	if free {
+		legend = append(legend, legendItem{Class: "seg-free", Text: "Free"})
+	}
+	return &page, legend
 }

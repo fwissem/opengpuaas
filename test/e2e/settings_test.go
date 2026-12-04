@@ -291,7 +291,7 @@ func TestTeammatesSeeNameAndAmount(t *testing.T) {
 	})
 
 	session := portalLogin(t, host, tr, oauth, testUser, password)
-	row := regexp.MustCompile(`<th scope="row">` + two + `</th><td class="num">1 device, 20Gi</td>`)
+	row := regexp.MustCompile(`<th scope="row">` + two + `</th><td class="num">1 device, 20\x{00a0}GB</td>`)
 	var body string
 	poll(t, 2*time.Minute, "My namespaces shows "+two+" with its amount", func(context.Context) (bool, string) {
 		code, _, b, err := portalDo(session, http.MethodGet, host, "/namespaces", nil)

@@ -111,7 +111,7 @@ func TestAssignJoinsWaitingList(t *testing.T) {
 	fillPoolB(s, 2)
 	body := textOf(mainContent(s.do("GET", "/assign?namespace=team-b&pool=pool-b", "alice").Body.String()))
 	for _, want := range []string{"full: 2 waiting; you can join the waiting list",
-		"20Gi is full: 2 waiting; you can join the waiting list (position 3 of 3, best effort); your reservation's time runs while you wait."} {
+		"20 GB is full: 2 waiting; you can join the waiting list (position 3 of 3, best effort); your reservation's time runs while you wait."} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the form lacks %q:\n%s", want, body)
 		}
