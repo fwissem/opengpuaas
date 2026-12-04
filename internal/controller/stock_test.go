@@ -275,11 +275,8 @@ func TestPolicyControllerRefusedDeleteDenials(t *testing.T) {
 		t.Fatalf("stop the manager: %v", err)
 	}
 	t.Cleanup(func() {
-		stop, err := startManager(impersonating(testCfg, controllerIdentity), testScheme)
-		if err != nil {
-			t.Fatalf("start the manager again: %v", err)
-		}
-		stopManager = stop
+		stopManager = func() error { return nil } // already stopped
+		restartManager(t)
 	})
 	for _, tc := range cases {
 		cur, err := getAssignment(ctx, tc.ga)

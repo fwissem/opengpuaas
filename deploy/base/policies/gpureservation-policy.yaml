@@ -109,11 +109,11 @@ spec:
       expression: >-
         has(object.metadata.finalizers) && "opengpuaas.io/release" in object.metadata.finalizers
     # The finalizers this request adds other than the release finalizer
-    # (rules e, e2) and the deletion ones Kubernetes itself sets (rule e3).
+    # (rules e, e2; rule e3).
     - name: addedForeignFinalizers
       expression: >-
         has(object.metadata.finalizers) ? object.metadata.finalizers.filter(f,
-        !(f in ["opengpuaas.io/release", "foregroundDeletion", "orphan"]) &&
+        f != "opengpuaas.io/release" &&
         (variables.isCreate || !has(oldObject.metadata.finalizers) || !(f in oldObject.metadata.finalizers))) : []
     # Service levels and Lifetime approvals (step 7). The level rule (a3)
     # reads level, levels and levelKnown; the approval fence (f, f2) reads
@@ -291,14 +291,31 @@ spec:
     # (e3) Any other finalizer is added only by the controller or a cluster
     # administrator (F3, audit L5): a reservation the controller deletes
     # (refused for good, expired) must go, not stay Terminating and cached
-    # for ever on a finalizer its creator set. Removing one stays open, and
-    # foregroundDeletion and orphan, which Kubernetes sets on a delete, pass.
+    # for ever on a finalizer its creator set. foregroundDeletion and orphan
+    # are not exempt: a user presetting one is refused, while a DELETE with
+    # a propagation policy is not judged here (the rules match CREATE and
+    # UPDATE) and the garbage collector's later update only removes them.
+    # Removing a finalizer, and an update that keeps the ones already there
+    # (a reservation from before this rule), stay open. A foreground
+    # deletion held by a dependent that blocks it relies on OpenShift's
+    # OwnerReferencesPermissionEnforcement admission plugin: without it a
+    # user could create a blocking dependent of a reservation they can read.
     - expression: >-
         size(variables.addedForeignFinalizers) == 0 || variables.isController || variables.isClusterAdmin
       message: "only the GPU portal controller or a cluster administrator adds a finalizer to a GPUReservation"
       messageExpression: >-
         "only the GPU portal controller or a cluster administrator adds a finalizer to a GPUReservation: remove " +
         variables.addedForeignFinalizers.join(", ")
+      reason: Forbidden
+    # (e4) At most 8 owner references (F3 review M2): the controller reads
+    # none, and a list of thousands would make each stored reservation weigh
+    # up to the object size limit. An update that does not grow a longer
+    # list (one from before this rule) passes.
+    - expression: >-
+        !has(object.metadata.ownerReferences) || size(object.metadata.ownerReferences) <= 8 ||
+        (!variables.isCreate && has(oldObject.metadata.ownerReferences) &&
+        size(object.metadata.ownerReferences) <= size(oldObject.metadata.ownerReferences))
+      message: "a GPUReservation has at most 8 owner references"
       reason: Forbidden
     # (f) Only an administrator decides a Lifetime request: the portal's
     # ServiceAccount (acting for a holder of the administrator marker, on an

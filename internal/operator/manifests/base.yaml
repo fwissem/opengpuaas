@@ -3893,6 +3893,11 @@ spec:
       adds a finalizer to a GPUReservation: remove " + variables.addedForeignFinalizers.join(",
       ")'
     reason: Forbidden
+  - expression: '!has(object.metadata.ownerReferences) || size(object.metadata.ownerReferences)
+      <= 8 || (!variables.isCreate && has(oldObject.metadata.ownerReferences) && size(object.metadata.ownerReferences)
+      <= size(oldObject.metadata.ownerReferences))'
+    message: a GPUReservation has at most 8 owner references
+    reason: Forbidden
   - expression: '!variables.approvalChanged || variables.isClusterAdmin || (!variables.isCreate
       && variables.isPortal)'
     message: only an administrator approves or refuses a Lifetime request, through
@@ -3954,9 +3959,8 @@ spec:
   - expression: has(object.metadata.finalizers) && "opengpuaas.io/release" in object.metadata.finalizers
     name: keepsReleaseFinalizer
   - expression: 'has(object.metadata.finalizers) ? object.metadata.finalizers.filter(f,
-      !(f in ["opengpuaas.io/release", "foregroundDeletion", "orphan"]) && (variables.isCreate
-      || !has(oldObject.metadata.finalizers) || !(f in oldObject.metadata.finalizers)))
-      : []'
+      f != "opengpuaas.io/release" && (variables.isCreate || !has(oldObject.metadata.finalizers)
+      || !(f in oldObject.metadata.finalizers))) : []'
     name: addedForeignFinalizers
   - expression: 'has(namespaceObject.metadata.labels) && "levelLabel" in params.data
       && params.data.levelLabel in namespaceObject.metadata.labels ? namespaceObject.metadata.labels[params.data.levelLabel]

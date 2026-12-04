@@ -10,6 +10,7 @@ import (
 
 	resourcev1 "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	toolscache "k8s.io/client-go/tools/cache"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -55,6 +56,12 @@ func TestCacheTransformReservation(t *testing.T) {
 	junk(&ga.ObjectMeta)
 	ga.Annotations[v1alpha1.AnnotationReclaim] = `{"at":"2026-12-04T10:00:00Z","reason":"maintenance"}`
 	ga.Annotations["opengpuaas.io/other"] = strings.Repeat("y", 250<<10)
+	// Owner references are user metadata too (review M2): thousands fit in
+	// an object.
+	for i := range 1000 {
+		ga.OwnerReferences = append(ga.OwnerReferences, metav1.OwnerReference{APIVersion: "v1", Kind: "ConfigMap",
+			Name: fmt.Sprint("junk-", i), UID: types.UID(fmt.Sprint("u-", i))})
+	}
 	out, err := transformOf(t, CacheOptions(policyParamsKey, testPools), ga)(ga)
 	if err != nil {
 		t.Fatal(err)
@@ -63,8 +70,8 @@ func TestCacheTransformReservation(t *testing.T) {
 	if !ok {
 		t.Fatalf("transform returned %T", out)
 	}
-	if got.ManagedFields != nil || got.Labels != nil {
-		t.Errorf("managedFields %v, labels %v: want none", got.ManagedFields, got.Labels)
+	if got.ManagedFields != nil || got.Labels != nil || got.OwnerReferences != nil {
+		t.Errorf("managedFields %v, labels %v, %d owner references: want none", got.ManagedFields, got.Labels, len(got.OwnerReferences))
 	}
 	if want := map[string]string{v1alpha1.AnnotationReclaim: ga.Annotations[v1alpha1.AnnotationReclaim]}; !reflect.DeepEqual(got.Annotations, want) {
 		t.Errorf("annotations %d kept, want only the reclaim mark", len(got.Annotations))

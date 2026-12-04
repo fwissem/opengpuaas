@@ -2397,21 +2397,66 @@ const (
 
 // TestPolicyForeignFinalizer (F3, rule e3): a user cannot create a
 // reservation with a finalizer of their own, which would keep it Terminating
-// and cached for ever once the controller deletes it; a cluster
-// administrator can, and the deletion finalizers Kubernetes sets pass.
+// and cached for ever once the controller deletes it, not even the deletion
+// finalizers Kubernetes sets on a DELETE; a cluster administrator can. A
+// reservation that already carries one (from before the rule) is still
+// updated, its foreign finalizer removed, and released by the controller.
 func TestPolicyForeignFinalizer(t *testing.T) {
 	ctx := testCtx(t)
 	alice := clientAs(t, aliceIdentity)
 	admin := clientAs(t, rest.ImpersonationConfig{UserName: "envtest-cluster-admin", Groups: []string{"system:masters"}})
+	dry := client.DryRunAll
 	ns := policyNamespace(t, true, nil)
 	kept := plainAssignment(ns, "kept", time.Hour)
 	kept.Finalizers = []string{"example.com/keep"}
-	wantDenied(t, "alice creates a reservation with a foreign finalizer", alice.Create(ctx, kept, client.DryRunAll),
+	wantDenied(t, "alice creates a reservation with a foreign finalizer", alice.Create(ctx, kept, dry),
 		foreignFinalizerDenial+": remove example.com/keep")
-	wantAllowed(t, "a cluster administrator creates a reservation with a foreign finalizer", admin.Create(ctx, kept, client.DryRunAll))
-	orphan := plainAssignment(ns, "orphan", time.Hour)
-	orphan.Finalizers = []string{metav1.FinalizerOrphanDependents}
-	wantAllowed(t, "alice creates a reservation with the orphan finalizer", alice.Create(ctx, orphan, client.DryRunAll))
+	wantAllowed(t, "a cluster administrator creates a reservation with a foreign finalizer", admin.Create(ctx, kept, dry))
+	for _, f := range []string{metav1.FinalizerOrphanDependents, metav1.FinalizerDeleteDependents} {
+		preset := plainAssignment(ns, "preset", time.Hour)
+		preset.Finalizers = []string{f}
+		wantDenied(t, "alice presets "+f, alice.Create(ctx, preset, dry), foreignFinalizerDenial+": remove "+f)
+	}
+
+	// The upgrade case: a reservation that already carries a foreign
+	// finalizer and the release one.
+	ga := plainAssignment(ns, "carries", time.Hour)
+	createWithFinalizer(t, alice, ga)
+	hold := func(g *v1alpha1.GPUReservation) { controllerutil.AddFinalizer(g, "example.com/keep") }
+	if err := updateAs(ctx, admin, ga, hold); err != nil {
+		t.Fatalf("a cluster administrator adds a foreign finalizer: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = updateAs(context.Background(), admin, ga, func(g *v1alpha1.GPUReservation) { controllerutil.RemoveFinalizer(g, "example.com/keep") })
+	})
+	wantAllowed(t, "alice updates a reservation that carries a foreign finalizer", updateAs(ctx, alice, ga, func(g *v1alpha1.GPUReservation) {
+		metav1.SetMetaDataLabel(&g.ObjectMeta, "example.com/touched", "yes")
+	}, dry))
+	wantAllowed(t, "alice removes the foreign finalizer", updateAs(ctx, alice, ga, func(g *v1alpha1.GPUReservation) {
+		controllerutil.RemoveFinalizer(g, "example.com/keep")
+	}, dry))
+	wantAllowed(t, "the controller removes the release finalizer beside a foreign one",
+		updateAs(ctx, clientAs(t, controllerIdentity), ga, func(g *v1alpha1.GPUReservation) {
+			controllerutil.RemoveFinalizer(g, Finalizer)
+		}, dry))
+}
+
+// TestPolicyOwnerReferenceCap (F3 review M2, rule e4): at most 8 owner
+// references on a GPUReservation.
+func TestPolicyOwnerReferenceCap(t *testing.T) {
+	ctx := testCtx(t)
+	alice := clientAs(t, aliceIdentity)
+	ns := policyNamespace(t, true, nil)
+	owned := func(n int) *v1alpha1.GPUReservation {
+		ga := plainAssignment(ns, "owned", time.Hour)
+		for i := range n {
+			ga.OwnerReferences = append(ga.OwnerReferences, metav1.OwnerReference{APIVersion: "v1", Kind: "ConfigMap",
+				Name: fmt.Sprint("owner-", i), UID: types.UID(fmt.Sprint("00000000-0000-4000-8000-00000000000", i))})
+		}
+		return ga
+	}
+	wantAllowed(t, "8 owner references", alice.Create(ctx, owned(8), client.DryRunAll))
+	wantDenied(t, "9 owner references", alice.Create(ctx, owned(9), client.DryRunAll), "a GPUReservation has at most 8 owner references")
 }
 
 // TestPolicyFinalizerAdd: only the controller, or the break-glass holder of

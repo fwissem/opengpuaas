@@ -440,13 +440,13 @@ func kept(in map[string]string, keys ...string) map[string]string {
 }
 
 // trimReservation drops from a cached GPUReservation what a namespace user
-// may fill and the controller never reads: the managedFields, the labels
-// and every annotation but the reclaim mark (F3). The controller writes a
-// reservation by merge patches of its own changes only, never by update, so
-// what is dropped here is never written back.
+// may fill and the controller never reads: the managedFields, the labels,
+// the owner references and every annotation but the reclaim mark (F3). The
+// controller writes a reservation by merge patches of its own changes only,
+// never by update, so what is dropped here is never written back.
 func trimReservation(obj any) (any, error) {
 	if ga, ok := obj.(*v1alpha1.GPUReservation); ok {
-		ga.ManagedFields, ga.Labels = nil, nil
+		ga.ManagedFields, ga.Labels, ga.OwnerReferences = nil, nil, nil
 		ga.Annotations = kept(ga.Annotations, v1alpha1.AnnotationReclaim)
 	}
 	return obj, nil

@@ -138,8 +138,9 @@ func (r *GPUReservationReconciler) deleteRefused(ctx context.Context, orig, ga *
 	}
 	reason := reservedReason(ga)
 	if len(ga.Finalizers) > 0 {
-		// Not gone: a finalizer holds it (one only an administrator can add,
-		// gpureservation-policy rule e3). It still counts in the stock.
+		// Not gone: a finalizer holds it (one that only the controller or a
+		// cluster administrator adds, gpureservation-policy rule e3, or one
+		// set before that rule). It still counts in the stock.
 		logf.FromContext(ctx).Info("a reservation refused for good is held by finalizers after its deletion",
 			"assignment", ga.Name, "namespace", ga.Namespace, "finalizers", ga.Finalizers)
 		return ctrl.Result{}, nil
