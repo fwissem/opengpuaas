@@ -11,13 +11,16 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
+	toolscache "k8s.io/client-go/tools/cache"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/usage"
@@ -421,11 +424,15 @@ func ParseStopGracePeriod(v string) (time.Duration, error) {
 // CacheOptions limits the manager's caches to the objects the controller
 // creates: allocation pods and claims labelled as part of the portal. The
 // controller falls back to an uncached read where an object it owns may have
-// lost its label.
-func CacheOptions(params types.NamespacedName) cache.Options {
+// lost its label. The GPUReservations and the claims, which namespace users
+// write, are cached without what the controller does not read
+// (trimReservation, trimClaim; F3, F8).
+func CacheOptions(params types.NamespacedName, poolNames []string) cache.Options {
 	byObject := map[client.Object]cache.ByObject{
-		&corev1.Pod{}:               {Label: labels.SelectorFromSet(labels.Set{LabelRole: RoleAllocation})},
-		&resourcev1.ResourceClaim{}: {Label: labels.SelectorFromSet(labels.Set{LabelPartOf: PartOfValue})},
+		&corev1.Pod{}: {Label: labels.SelectorFromSet(labels.Set{LabelRole: RoleAllocation})},
+		&resourcev1.ResourceClaim{}: {Label: labels.SelectorFromSet(labels.Set{LabelPartOf: PartOfValue}),
+			Transform: trimClaim(poolNames)},
+		&v1alpha1.GPUReservation{}: {Transform: trimReservation},
 	}
 	if params.Name != "" {
 		// The one parameter ConfigMap, for the team publisher: the controller's
@@ -435,4 +442,67 @@ func CacheOptions(params types.NamespacedName) cache.Options {
 		}}
 	}
 	return cache.Options{ByObject: byObject}
+}
+
+// maxKeptAnnotation bounds the value of an annotation the cache keeps: a
+// longer one is no value the controller writes or accepts.
+const maxKeptAnnotation = 4096
+
+// kept returns the entries of keys whose value has at most
+// maxKeptAnnotation bytes, nil when none is left.
+func kept(in map[string]string, keys ...string) map[string]string {
+	var out map[string]string
+	for _, k := range keys {
+		if v, ok := in[k]; ok && len(v) <= maxKeptAnnotation {
+			if out == nil {
+				out = map[string]string{}
+			}
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// trimReservation drops from a cached GPUReservation what a namespace user
+// may fill and the controller never reads: the managedFields, the labels,
+// the owner references and every annotation but the reclaim mark (F3). The
+// controller writes a reservation by merge patches of its own changes only,
+// never by update, so what is dropped here is never written back.
+func trimReservation(obj any) (any, error) {
+	if ga, ok := obj.(*v1alpha1.GPUReservation); ok {
+		ga.ManagedFields, ga.Labels, ga.OwnerReferences = nil, nil, nil
+		ga.Annotations = kept(ga.Annotations, v1alpha1.AnnotationReclaim)
+	}
+	return obj, nil
+}
+
+// trimClaim drops from a cached claim what the controller does not read
+// (F8). A claim of a listed pool, which only the controller can write
+// (gpu-claim-write-protection), keeps its spec, status and labels, and its
+// own annotations. Any other claim carrying the label (a namespace user may
+// set it, and an owner reference to a reservation they can read) is cut down
+// to its identity, its controller reference and the controller's labels: it
+// names no pool, so no mapper requeues anything for it, and it costs a few
+// hundred bytes whatever its creator put in it. The controller only creates
+// and deletes claims and patches the status of its own, so nothing dropped
+// is written back.
+func trimClaim(poolNames []string) toolscache.TransformFunc {
+	return func(obj any) (any, error) {
+		c, ok := obj.(*resourcev1.ResourceClaim)
+		if !ok {
+			return obj, nil
+		}
+		c.ManagedFields = nil
+		c.Annotations = kept(c.Annotations, AnnotationPreferredCard, AnnotationPreferredPosition, AnnotationCardMemory)
+		if slices.Contains(poolNames, claimClass(c)) {
+			return c, nil
+		}
+		ref := metav1.GetControllerOfNoCopy(c)
+		c.Spec, c.Status, c.Finalizers, c.OwnerReferences = resourcev1.ResourceClaimSpec{}, resourcev1.ResourceClaimStatus{}, nil, nil
+		if ref != nil {
+			c.OwnerReferences = []metav1.OwnerReference{*ref}
+		}
+		c.Labels = kept(c.Labels, LabelPartOf, LabelAssignment, LabelRole)
+		return c, nil
+	}
 }

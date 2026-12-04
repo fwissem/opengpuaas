@@ -29,6 +29,7 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
 	"github.com/fwissem/opengpuaas/internal/pools"
+	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
@@ -600,6 +601,75 @@ func TestAssignCreates(t *testing.T) {
 	// The form body is never logged.
 	if strings.Contains(s.logs.String(), "csrf_token") || strings.Contains(s.logs.String(), "20480Mi") {
 		t.Error("the log holds the form")
+	}
+}
+
+// TestAssignSizeIsScreenedBeforeParsing (F1): a size in exponent form never
+// reaches the quantity parser, on the GET form or the POST. The exponent form
+// of 80Gi (85.89934592e9) proves the path cheaply: unscreened, the parser
+// accepts it and it matches the offered size. Only then are the scan's inputs
+// sent, which an unscreened parser turns into gigabytes.
+func TestAssignSizeIsScreenedBeforeParsing(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	body := s.do("GET", "/assign?namespace=team-b&pool=pool-a&size=85.89934592e9", "alice").Body.String()
+	if strings.Contains(body, `<option value="80Gi" selected>`) {
+		t.Fatal("GET: a size in exponent form was parsed and chose 80Gi")
+	}
+	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "21.47483648e9", "1h", ""), true)
+	if rec.Code != http.StatusUnprocessableEntity || len(s.kube.created) != 0 {
+		t.Fatalf("POST: a size in exponent form (20Gi) was parsed: %d, %d created", rec.Code, len(s.kube.created))
+	}
+	for _, size := range []string{"1e-2000000000", "1e2000000000", "1E-2000000000", strings.Repeat("9", 1000) + "Gi"} {
+		if rec := s.do("GET", "/assign?namespace=team-b&pool=pool-a&size="+url.QueryEscape(size), "alice"); rec.Code != http.StatusOK ||
+			!strings.Contains(rec.Body.String(), `<option value="20Gi" selected>`) {
+			t.Errorf("GET size %.20s: %d, want the form with the default size", size, rec.Code)
+		}
+		if rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", size, "1h", ""), true); rec.Code/100 != 4 || len(s.kube.created) != 0 {
+			t.Errorf("POST size %.20s: %d, %d created, want a refusal", size, rec.Code, len(s.kube.created))
+		}
+	}
+	// A field longer than any page sends is refused whole, read or write.
+	long := strings.Repeat("9", maxFieldBytes+1)
+	if rec := s.do("GET", "/assign?namespace=team-b&pool=pool-a&size="+long, "alice"); rec.Code != http.StatusBadRequest {
+		t.Errorf("GET with a %d-byte field: %d, want 400", len(long), rec.Code)
+	}
+	if rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", long), true); rec.Code != http.StatusBadRequest || len(s.kube.created) != 0 {
+		t.Errorf("POST with a %d-byte field: %d, want 400", len(long), rec.Code)
+	}
+}
+
+// TestAssignOfferedSizeInExponentForm: a size the pool offers is taken as the
+// form sends it, unparsed, even in a form the screen refuses (a driver
+// publishing 4e10, offered as its canonical 40e9).
+func TestAssignOfferedSizeInExponentForm(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	s.invr.gpuPools = []v1alpha1.GPUPool{gpuPool("pool-a", true, "4e10")}
+	body := s.do("GET", "/assign?namespace=team-b&pool=pool-a&size=40e9", "alice").Body.String()
+	if !strings.Contains(body, `<option value="40e9" selected>`) || !strings.Contains(mainContent(body), `method="post"`) {
+		t.Errorf("the offered 40e9 is not chosen:\n%s", body)
+	}
+	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "40e9", "1h", ""), true)
+	if rec.Code != http.StatusSeeOther || len(s.kube.created) != 1 || s.kube.created[0].Spec.Memory.Cmp(qty("4e10")) != 0 {
+		t.Errorf("POST the offered 40e9: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestSizeInput(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]bool{
+		"20Gi": true, "20480Mi": true, "0.5Gi": true, "1500M": true, "21474836480": true, " 20Gi": false,
+		"1e-2000000000": false, "1e2000000000": false, "1E-2000000000": false, "2e1Gi": false, "21.47483648e9": false,
+		"": false, "-20Gi": false, "+20Gi": false, ".5Gi": false, "20Gib": false, "20 Gi": false, "0x14": false,
+		strings.Repeat("9", 16): false,
+	} {
+		if _, ok := sizeInput(in); ok != want {
+			t.Errorf("sizeInput(%.40q) ok = %v, want %v", in, ok, want)
+		}
+	}
+	if q, ok := sizeInput("20480Mi"); !ok || q.Cmp(qty("20Gi")) != 0 {
+		t.Errorf("sizeInput(20480Mi) = %v %v, want 20Gi", q.String(), ok)
 	}
 }
 
@@ -1294,6 +1364,32 @@ func TestReleaseOfAnAssignmentThatGotAPod(t *testing.T) {
 	}
 }
 
+// TestRefusedForGoodDeletionDate (F3): a reservation refused for good
+// carries the date the controller deletes it: the view shows it as its
+// deletion date, and the confirmation never presents it as the date pods
+// are stopped.
+func TestRefusedForGoodDeletionDate(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	now := s.clk.Now()
+	refused := reservedAssignment("team-b", "refused", now.Add(-time.Minute), now.Add(time.Hour))
+	at := metav1.NewTime(now.Add(14 * time.Minute))
+	refused.Status = v1alpha1.GPUReservationStatus{Phase: v1alpha1.PhaseFailed, DeleteAfter: &at,
+		Consumers: []string{"pod-1"}, // as a confirmation is asked only while pods use it
+		Conditions: []metav1.Condition{{Type: v1alpha1.ConditionReserved, Status: "False", Reason: v1alpha1.ReasonOverStock,
+			Message: "namespace team-b holds 100 GPU reservations"}}}
+	v := s.srv.assignmentView(refused, true, "", reservation.Timed{}, now, nil)
+	if v.DeleteAfter == nil || !v.DeleteAfter.Equal(at.UTC()) || v.DeleteText == "" || v.StopText != "" {
+		t.Errorf("view: deleteAfter %v, deleteText %q, stopText %q; want the deletion date", v.DeleteAfter, v.DeleteText, v.StopText)
+	}
+	s.kube.put(refused)
+	refused = s.kube.get("team-b", "refused")
+	rec := s.do("GET", "/namespaces/team-b/assignments/refused/release?uid="+string(refused.UID), "alice")
+	if body := rec.Body.String(); rec.Code != 200 || strings.Contains(body, "the reservation's deletion date") {
+		t.Errorf("confirmation of a refused reservation: %d, shows its deletion date as a stop date", rec.Code)
+	}
+}
+
 func TestReleaseConfirmation(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
@@ -1960,9 +2056,9 @@ func TestAssignmentListNeedsListRight(t *testing.T) {
 func TestRateLimiterEvictsOldest(t *testing.T) {
 	t.Parallel()
 	clk := newFakeClock()
-	l := newRateLimiter(1, time.Hour, clk.Now)
+	l := newRateLimiter(1, time.Hour, maxRateBuckets, clk.Now)
 	for i := range maxRateBuckets {
-		l.allow(fmt.Sprint(i)) // each bucket emptied: none can be pruned
+		l.allow(fmt.Sprint(i)) // each bucket emptied
 		clk.Advance(time.Millisecond)
 	}
 	if !l.allow("new") || len(l.buckets) != maxRateBuckets {

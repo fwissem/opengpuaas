@@ -65,19 +65,22 @@ type TeamPublisher struct {
 
 	// settings is nil until valid keys have been read (never with no ConfigMap).
 	settings atomic.Pointer[Settings]
+	// refusedTTLOverride, in nanoseconds, replaces RefusedTTL in Settings
+	// when not zero: tests only, below the setting's minimum of one minute.
+	refusedTTLOverride atomic.Int64
 	// limit and orgLimit are how many namespaces and organisations the status
 	// lists; variables so that a test need not create 1024 namespaces.
 	limit, orgLimit atomic.Int32
 	// readMu serialises readSettings, which the team publisher and, through
 	// NewPoolsDefault, the sizes publisher both call; it guards badKeys,
 	// badDefault, badLevelKey, badLevels, badIdle, badRelease,
-	// badReleaseDelay, badRetention, badMIG, badCreations and badStopGrace
-	// (the last invalid values logged, so each is logged once) and the
-	// keys-changed notification.
+	// badReleaseDelay, badRetention, badMIG, badCreations, badStock,
+	// badRefusedTTL and badStopGrace (the last invalid values logged, so
+	// each is logged once) and the keys-changed notification.
 	readMu                                               sync.Mutex
 	badKeys, badDefault, badLevelKey, badLevels, badIdle string
 	badRelease, badReleaseDelay, badRetention, badMIG    string
-	badCreations, badStopGrace                           string
+	badCreations, badStock, badRefusedTTL, badStopGrace  string
 	// migModeChanged, when set, is called after a change of the MIG setting
 	// is stored (the sizes publisher rewrites the GPUPool conditions).
 	migModeChanged func()
@@ -123,6 +126,12 @@ type Settings struct {
 	// CreationsPerHour is how many reservations a namespace may create per
 	// rolling hour, 0 no limit (the key reservationCreationsPerHour).
 	CreationsPerHour int
+	// ReservationsPerNamespace is how many reservations a namespace may
+	// hold, 0 no limit (the key reservationsPerNamespace), and RefusedTTL
+	// how long after its refusal a reservation refused for good is deleted
+	// (refusedReservationTTL): the stock of reservations (F3).
+	ReservationsPerNamespace int
+	RefusedTTL               time.Duration
 	// MIGMode is the cluster's MIG setting, Static or Dynamic (the keys
 	// migMode and migTechnologyPreviewAcknowledged): it only holds new
 	// placements on pools whose driver disagrees (migGate).
@@ -161,7 +170,10 @@ func NewTeamPublisher(c cache.Cache, writer client.Client, params types.Namespac
 			Keys:            teams.Keys{Team: teams.DefaultTeamKey, Level: teams.DefaultLevelKey},
 			NewPoolsDefault: true, Levels: teams.DefaultLevels(),
 			Idle: usage.DefaultSettings(), RetentionMonths: billing.DefaultRetentionMonths, MIGMode: inventory.ModeStatic,
-			CreationsPerHour: reservation.DefaultCreationsPerHour, StopGracePeriod: DefaultStopGracePeriod,
+			CreationsPerHour:         reservation.DefaultCreationsPerHour,
+			ReservationsPerNamespace: reservation.DefaultReservationsPerNamespace,
+			RefusedTTL:               reservation.DefaultRefusedReservationTTL,
+			StopGracePeriod:          DefaultStopGracePeriod,
 		})
 	}
 	return p
@@ -191,13 +203,20 @@ func (p *TeamPublisher) inForce() (Settings, bool) {
 // any was read, with the idle release off: nothing is released until a
 // valid idleRelease (or none, which means On) has been read.
 func (p *TeamPublisher) Settings() Settings {
-	if p != nil {
-		if s := p.settings.Load(); s != nil {
-			return *s
-		}
+	s := Settings{NewPoolsDefault: true, Idle: idleBeforeRead(), RetentionMonths: billing.DefaultRetentionMonths,
+		MIGMode: inventory.ModeStatic, CreationsPerHour: reservation.DefaultCreationsPerHour,
+		ReservationsPerNamespace: reservation.DefaultReservationsPerNamespace, RefusedTTL: reservation.DefaultRefusedReservationTTL,
+		StopGracePeriod: DefaultStopGracePeriod}
+	if p == nil {
+		return s
 	}
-	return Settings{NewPoolsDefault: true, Idle: idleBeforeRead(), RetentionMonths: billing.DefaultRetentionMonths,
-		MIGMode: inventory.ModeStatic, CreationsPerHour: reservation.DefaultCreationsPerHour, StopGracePeriod: DefaultStopGracePeriod}
+	if stored := p.settings.Load(); stored != nil {
+		s = *stored
+	}
+	if d := p.refusedTTLOverride.Load(); d > 0 {
+		s.RefusedTTL = time.Duration(d)
+	}
+	return s
 }
 
 // idleBeforeRead are the idle settings before the parameters have been read:
@@ -336,9 +355,16 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 	p.warnOldWholeCardKeys(ctx, cm.Data)
 	newDefault := p.parseNewPoolsDefault(ctx, cm.Data[teams.ParamNewPoolsDefault])
 	idle := p.parseIdle(ctx, cm.Data)
-	retention := p.parseRetention(ctx, cm.Data[billing.ParamRetentionMonths])
-	creations := p.parseCreationLimit(ctx, cm.Data[reservation.ParamCreationsPerHour])
-	stopGrace := p.parseStopGrace(ctx, cm.Data[ParamStopGracePeriod])
+	retention := parseKept(ctx, cm.Data[billing.ParamRetentionMonths], parseRetentionMonths,
+		p.Settings().RetentionMonths, &p.badRetention, "billing retention")
+	creations := parseKept(ctx, cm.Data[reservation.ParamCreationsPerHour], reservation.ParseCreationsPerHour,
+		p.Settings().CreationsPerHour, &p.badCreations, "limit on new reservations")
+	stock := parseKept(ctx, cm.Data[reservation.ParamReservationsPerNamespace], reservation.ParseReservationsPerNamespace,
+		p.Settings().ReservationsPerNamespace, &p.badStock, "limit on the reservations a namespace holds")
+	refusedTTL := parseKept(ctx, cm.Data[reservation.ParamRefusedReservationTTL], reservation.ParseRefusedReservationTTL,
+		p.Settings().RefusedTTL, &p.badRefusedTTL, "delay before a reservation refused for good is deleted")
+	stopGrace := parseKept(ctx, cm.Data[ParamStopGracePeriod], ParseStopGracePeriod,
+		p.Settings().StopGracePeriod, &p.badStopGrace, "stop grace period")
 	team, org := cm.Data[teams.ParamTeamLabel], cm.Data[teams.ParamOrgLabel]
 	k, err := teams.ParseKeys(team, org, "")
 	if err != nil {
@@ -364,7 +390,8 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 	mig := p.parseMIGMode(ctx, cm.Data)
 	// Store first: the reconcile the event triggers must read the new keys.
 	p.settings.Store(&Settings{Keys: k, NewPoolsDefault: newDefault, Levels: levels, Reservation: timed, Idle: idle,
-		RetentionMonths: retention, CreationsPerHour: creations, MIGMode: mig, StopGracePeriod: stopGrace})
+		RetentionMonths: retention, CreationsPerHour: creations, MIGMode: mig,
+		ReservationsPerNamespace: stock, RefusedTTL: refusedTTL, StopGracePeriod: stopGrace})
 	if (old == nil || old.MIGMode != mig) && p.migModeChanged != nil {
 		// The GPUPools' MIGModeMismatch condition follows the setting (the
 		// sizes publisher may have run before this first read).
@@ -549,58 +576,33 @@ func idleValue[T any](ctx context.Context, p *TeamPublisher, key, v string, pars
 	return keep
 }
 
-// parseRetention reads billingRetentionMonths: absent or empty is the
-// default; out of range or not a number keeps the last valid value, logged
-// once. The caller holds readMu.
-func (p *TeamPublisher) parseRetention(ctx context.Context, v string) int {
+// parseRetentionMonths reads billingRetentionMonths: absent or empty is the
+// default; else a number of months from billing.MinRetentionMonths to
+// billing.MaxRetentionMonths.
+func parseRetentionMonths(v string) (int, error) {
 	if v == "" {
-		p.badRetention = ""
-		return billing.DefaultRetentionMonths
+		return billing.DefaultRetentionMonths, nil
 	}
 	n, err := strconv.Atoi(v)
-	if err == nil && n >= billing.MinRetentionMonths && n <= billing.MaxRetentionMonths {
-		p.badRetention = ""
-		return n
+	if err != nil || n < billing.MinRetentionMonths || n > billing.MaxRetentionMonths {
+		return 0, fmt.Errorf("%s is %q, want a number of months from %d to %d", billing.ParamRetentionMonths, v,
+			billing.MinRetentionMonths, billing.MaxRetentionMonths)
 	}
-	keep := p.Settings().RetentionMonths
-	if p.badRetention != v {
-		p.badRetention = v
-		logf.FromContext(ctx).Error(fmt.Errorf("%s is %q, want a number of months from %d to %d", billing.ParamRetentionMonths, v,
-			billing.MinRetentionMonths, billing.MaxRetentionMonths), "keeping the last valid billing retention", "months", keep)
-	}
-	return keep
+	return n, nil
 }
 
-// parseCreationLimit reads reservationCreationsPerHour: absent or empty is
-// the default; out of range or not a number keeps the last valid value,
-// logged once. The caller holds readMu.
-func (p *TeamPublisher) parseCreationLimit(ctx context.Context, v string) int {
-	n, err := reservation.ParseCreationsPerHour(v)
+// parseKept reads one setting with parse, which gives the default for an
+// absent or empty value; an invalid value keeps keep, the last valid one,
+// logged once per value in bad. The caller holds readMu.
+func parseKept[T any](ctx context.Context, v string, parse func(string) (T, error), keep T, bad *string, what string) T {
+	n, err := parse(v)
 	if err == nil {
-		p.badCreations = ""
+		*bad = ""
 		return n
 	}
-	keep := p.Settings().CreationsPerHour
-	if p.badCreations != v {
-		p.badCreations = v
-		logf.FromContext(ctx).Error(err, "keeping the last valid limit on new reservations", "creationsPerHour", keep)
-	}
-	return keep
-}
-
-// parseStopGrace reads stopGracePeriod: absent or empty is the default; a
-// value ParseStopGracePeriod refuses keeps the last valid one, logged once.
-// The caller holds readMu.
-func (p *TeamPublisher) parseStopGrace(ctx context.Context, v string) time.Duration {
-	d, err := ParseStopGracePeriod(v)
-	if err == nil {
-		p.badStopGrace = ""
-		return d
-	}
-	keep := p.Settings().StopGracePeriod
-	if p.badStopGrace != v {
-		p.badStopGrace = v
-		logf.FromContext(ctx).Error(err, "keeping the last valid stop grace period", "stopGracePeriod", keep.String())
+	if *bad != v {
+		*bad = v
+		logf.FromContext(ctx).Error(err, "keeping the last valid "+what, "kept", keep)
 	}
 	return keep
 }

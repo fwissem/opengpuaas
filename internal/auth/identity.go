@@ -314,10 +314,25 @@ func (a *Authenticator) authenticate(r *http.Request, fresh bool) (Identity, err
 }
 
 // Token returns the request's access token as the authenticator reads and
-// checks it. The portal calls it only after AuthenticateFresh accepted the
-// request, to write a namespace's labels with the administrator's own token
-// (decision 24). The caller must not store or log it.
+// checks it, without reviewing it: a token returned is not yet accepted.
+// The portal uses it to write a namespace's labels with the administrator's
+// own token once AuthenticateFresh accepted the request (decision 24), and
+// to key the rate limit of writes on a token not reviewed yet (F7). The
+// caller must not store or log it.
 func (a *Authenticator) Token(r *http.Request) (string, error) { return a.token(r) }
+
+// CachedByKey returns the identity an earlier review cached for the token
+// whose TokenKey is key, with no review and no API call; ok is false when
+// the token is signed out, refused recently, or not cached. It is not an
+// authentication: the portal uses it only to choose whose rate limit a write
+// counts against before the write's fresh review (F7).
+func (a *Authenticator) CachedByKey(key string) (id Identity, ok bool) {
+	if a.revoked.has(key) {
+		return Identity{}, false
+	}
+	id, ok, err := a.lookup(key)
+	return id, ok && err == nil
+}
 
 // token reads the access token from the token header or, when allowed and
 // the header is absent, from a bearer Authorization header.

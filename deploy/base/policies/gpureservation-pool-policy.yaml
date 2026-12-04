@@ -16,6 +16,9 @@
 # The switch refuses a CREATE and a renewal only (a longer spec.duration,
 # which moves the expiry later, as the controller's applyDuration reads
 # it); a shortening passes. The size rule runs only when the size is set.
+# A size that is not a quantity is skipped here, only so that quantity()
+# raises no evaluation error: the CRD and gpureservation-policy refuse it
+# (F15).
 # The mode rules run on CREATE only (memory and cards are immutable): a
 # sliced pool takes spec.memory and no spec.cards, a whole-card pool
 # spec.cards (absent: one card) and no spec.memory, at most as many cards as
