@@ -129,6 +129,9 @@ type Server struct {
 	history historyCache
 	// listings are the cluster-wide lists of My namespaces (assignments.go).
 	listings listingCache
+	// teamSets are the readers' teams of the Inventory (readerTeams), kept
+	// per identity for the access cache's TTL.
+	teamSets *auth.Cache[*readerTeamSet]
 	// listingKeys are the keys of the namespace listings (listingTeamKeys).
 	listingKeys keysCache
 	// patchNamespace writes a namespace's labels with an administrator's
@@ -166,6 +169,7 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 	}
 	s.publicOrigin, _ = ParsePublicURL(cfg.PublicURL)
 	s.limiter = newRateLimiter(WriteRateLimit, WriteRateWindow, func() time.Time { return s.now() })
+	s.teamSets = auth.NewCache[*readerTeamSet](cfg.SARCacheTTL, auth.DefaultCacheSize, func() time.Time { return s.now() })
 	s.api = map[string]http.HandlerFunc{
 		routeMe:             s.handleMe,
 		routeNamespaces:     s.handleNamespaces,

@@ -44,7 +44,10 @@ func TestShellMarkup(t *testing.T) {
 		`href="/static/vendor/patternfly/patternfly.min.css"`,
 		`href="/static/portal.css"`,
 		portalScript,
-		`class="pf-v6-c-masthead pf-v6-theme-dark`,
+		// The masthead follows the root's theme: no theme class of its own,
+		// or its PatternFly parts (the Admin label, the badge) stay dark on
+		// the light bar.
+		`<header class="pf-v6-c-masthead masthead">`,
 		`<nav class="pf-v6-c-nav" aria-label="Main">`,
 		`<div class="pf-v6-c-masthead__brand"><span class="pf-v6-c-masthead__logo">` + logoImages + `</span></div>`,
 		themeSwitch,
@@ -683,6 +686,10 @@ func TestPortalScriptWiresTheMenu(t *testing.T) {
 		// A page opened at #sidebar (a tap before the script ran, a reload,
 		// a bookmark) starts open and says so, and closing clears the target.
 		"set(location.hash === '#sidebar')",
+		// From 1,200px the toggle folds the menu to the rail and its state
+		// is the full menu's; the mode is read on each use and followed.
+		"wide.matches ? !root.classList.contains('menu-collapsed') : sidebar.classList.contains('pf-m-expanded')",
+		"wide.addEventListener('change'",
 		"history.replaceState(null, '', location.pathname + location.search)",
 	} {
 		if !strings.Contains(string(src), want) {

@@ -291,8 +291,15 @@ func (s *Server) handleInventoryPage(w http.ResponseWriter, r *http.Request) {
 // readerTeams are the teams of the namespaces whose reservations the reader
 // may list, as My namespaces reads them (the cached listing, access reviews
 // and team labels), sorted, each with one of its namespaces; nil when they
-// cannot be read, and the page then names no team to a user.
+// cannot be read, and the page then names no team to a user. The answer is
+// kept per identity for the access cache's TTL (SARCacheTTL, at most
+// auth.DefaultCacheSize identities): a miss costs the cached namespace
+// listing, the cached team labels and one cached access review per
+// namespace of the reader; a hit costs nothing. A failure is not kept.
 func (s *Server) readerTeams(r *http.Request, id auth.Identity) *readerTeamSet {
+	if set, ok := s.teamSets.Get(id.Key()); ok {
+		return set
+	}
 	list, keys, err := s.namespaces.UserNamespacesKeys(r.Context(), id)
 	if err != nil {
 		s.log.Warn("the reader's namespaces cannot be read; the Inventory names no team", "user", id.User, "error", err)
@@ -311,6 +318,7 @@ func (s *Server) readerTeams(r *http.Request, id auth.Identity) *readerTeamSet {
 		}
 	}
 	slices.Sort(set.names)
+	s.teamSets.Set(id.Key(), set)
 	return set
 }
 

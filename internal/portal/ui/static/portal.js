@@ -150,9 +150,19 @@
     var sidebar = document.getElementById('sidebar');
     var toggle = document.querySelector('.nav-toggle');
     if (!sidebar || !toggle) return;
+    // Two modes, read on each use: from 1,200px the toggle folds the menu to
+    // a rail of icons (remembered in this browser), and aria-expanded says
+    // whether the menu is shown in full; under 1,200px the menu is the rail,
+    // the toggle opens it over the page, and aria-expanded says whether it
+    // is open.
+    var wide = window.matchMedia('(min-width: 1200px)');
+    var state = function () {
+      var open = wide.matches ? !root.classList.contains('menu-collapsed') : sidebar.classList.contains('pf-m-expanded');
+      toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    };
     var set = function (open) {
       sidebar.classList.toggle('pf-m-expanded', open);
-      toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+      state();
       if (!open && location.hash === '#sidebar') history.replaceState(null, '', location.pathname + location.search);
     };
     var close = function () {
@@ -160,18 +170,15 @@
       set(false);
       toggle.focus();
     };
-    // From 1,200px the menu is shown in full and the toggle folds it to a
-    // rail of icons, remembered in this browser; under it the menu is the
-    // rail and the toggle opens it over the page.
-    var wide = window.matchMedia('(min-width: 1200px)');
     var fold = function (collapsed) {
       root.classList.toggle('menu-collapsed', collapsed);
-      toggle.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+      state();
       try { localStorage.setItem(FOLD, collapsed ? 'collapsed' : 'open'); } catch (e) { /* not remembered */ }
     };
     document.documentElement.classList.add('js-menu');
     set(location.hash === '#sidebar');
-    if (wide.matches) toggle.setAttribute('aria-expanded', root.classList.contains('menu-collapsed') ? 'false' : 'true');
+    // Crossing 1,200px closes the overlay and says the new mode's state.
+    wide.addEventListener('change', function () { sidebar.classList.remove('pf-m-expanded'); state(); });
     toggle.addEventListener('click', function (e) {
       e.preventDefault();
       if (wide.matches) fold(!root.classList.contains('menu-collapsed'));

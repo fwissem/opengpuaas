@@ -399,7 +399,7 @@ func (s *Server) handleAdminPoolsPage(w http.ResponseWriter, r *http.Request) {
 	if params == nil || lerr != nil {
 		page.LevelsProblem = "The service levels cannot be read now: the service level offers the default pool, grant only and each pool's current level."
 	}
-	page.Rows = poolRows(inv, objs.Items, reservations.Items, levels)
+	page.Rows = poolRows(inv, objs.Items, reservations.Items, levels, s.now())
 	for i := range page.Rows {
 		if j := slices.IndexFunc(objs.Items, func(o v1alpha1.GPUPool) bool { return o.Name == page.Rows[i].Name }); j >= 0 {
 			page.Rows[i].Pricing = pricingOf(&objs.Items[j], s.now())
@@ -570,7 +570,8 @@ func cardLayouts(pool string, mode inventory.Mode, cards []CardView, reservation
 		for i := range reservations {
 			a := &reservations[i]
 			if a.Spec.Pool == pool && c.Attribute != "" && a.Status.Card == c.Attribute && devicePublishedFalse(a) {
-				var memory resource.Quantity
+				// A reservation of whole cards holds this card whole.
+				memory := total
 				if a.Spec.Memory != nil {
 					memory = *a.Spec.Memory
 				}
@@ -706,8 +707,9 @@ func serviceText(isDefault bool, level string) string {
 
 // poolRows are the listed pools of inv, in list order, with their GPUPool in
 // objs, the count of their reservations that hold devices, and the service
-// level select over the configured levels.
-func poolRows(inv *InventoryView, objs []v1alpha1.GPUPool, reservations []v1alpha1.GPUReservation, levels teams.Levels) []poolAdmin {
+// level select over the configured levels; now dates the idle slices, as on
+// Inventory and Fragmentation.
+func poolRows(inv *InventoryView, objs []v1alpha1.GPUPool, reservations []v1alpha1.GPUReservation, levels teams.Levels, now time.Time) []poolAdmin {
 	rows := make([]poolAdmin, 0, len(inv.Pools))
 	for _, pv := range inv.Pools {
 		cp, _ := inv.catalog.Pool(pv.Name)
@@ -722,7 +724,7 @@ func poolRows(inv *InventoryView, objs []v1alpha1.GPUPool, reservations []v1alph
 		row.FixedLayout = row.StaticMIG || pv.migMode == inventory.ModeNone
 		// Every card's slice bar, as on Inventory (decision 37); a mixed
 		// pool draws none.
-		row.Layouts = cardLayouts(pv.Name, pv.migMode, pv.Cards, reservations, inv.GeneratedAt)
+		row.Layouts = cardLayouts(pv.Name, pv.migMode, pv.Cards, reservations, now)
 		for i := range reservations {
 			a := &reservations[i]
 			if a.Spec.Pool == pv.Name && devicePublishedFalse(a) {

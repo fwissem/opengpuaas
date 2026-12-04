@@ -72,6 +72,10 @@ type InventoryView struct {
 	// the holders of the slices its reader may see (inventoryPage); never
 	// serialised, and never changed.
 	reservations []v1alpha1.GPUReservation
+	// allocated are, by pool, the devices the reservations' claims hold
+	// (claimsOf: by resource pool and name, or by name alone for one
+	// reserved before status.resourcePool existed); never serialised.
+	allocated map[string]map[[2]string]bool
 }
 
 // PoolView is one GPU pool.
@@ -357,7 +361,7 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 	cardMemory := pools.ChargedCardMemories(gpuPools.Items)
 	view := &InventoryView{GeneratedAt: i.now(), MarkingKnown: poolsKnown, Pools: []PoolView{}, held: heldBy(assignments.Items, cardMemory),
 		quotaHeld: quotaHeldBy(assignments.Items, cardMemory), waiters: waitersBy(assignments.Items, cardMemory), poolsKnown: poolsKnown,
-		reservations: assignments.Items}
+		reservations: assignments.Items, allocated: map[string]map[[2]string]bool{}}
 	invs := make(map[string]*inventory.Pool, len(i.pools))
 	problems := map[string]string{}
 	for _, name := range i.pools {
@@ -382,6 +386,7 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 			continue
 		}
 		invs[name] = pool
+		view.allocated[name] = allocatedBy(claims)
 	}
 	view.catalog = pools.NewCatalog(i.pools, gpuPools.Items, invs, pools.CatalogOptions{NewPoolsDefault: newDefault, Levels: levels})
 	for _, name := range i.pools {
@@ -521,7 +526,7 @@ func poolView(cp pools.Pool) PoolView {
 		if c.Fragmented {
 			v.FragmentedCards++
 		}
-		c.Line = cardLine(c, v.migMode)
+		c.Line = cardLine(c, v.migMode, v.wholeCard)
 		v.Cards = append(v.Cards, c)
 	}
 	v.Meta, v.Free, v.FreeClass, v.SizesText = poolWords(cp, v)
@@ -537,13 +542,18 @@ func poolWords(cp pools.Pool, v PoolView) (meta, free, freeClass, sizes string) 
 	if mode := migWords[v.migMode]; mode != "" {
 		parts = append(parts, mode)
 	}
+	// A default pool opens to every level, whatever level it also names.
 	switch {
-	case cp.Level != "":
-		parts = append(parts, "level "+cp.Level)
 	case cp.Default:
 		parts = append(parts, "default level")
+	case cp.Level != "":
+		parts = append(parts, "level "+cp.Level)
 	default:
 		parts = append(parts, "grant only")
+	}
+	unit := "slice"
+	if v.wholeCard {
+		unit = "card"
 	}
 	n := 0
 	lines := make([]string, 0, len(v.Sizes))
@@ -559,9 +569,9 @@ func poolWords(cp pools.Pool, v PoolView) (meta, free, freeClass, sizes string) 
 	case 0:
 		free, freeClass = "Full", ""
 	case 1:
-		free, freeClass = "1 slice free", "label-yellow"
+		free, freeClass = "1 "+unit+" free", "label-yellow"
 	default:
-		free, freeClass = plural(n, "slice")+" free", "label-green"
+		free, freeClass = plural(n, unit)+" free", "label-green"
 	}
 	return strings.Join(parts, ", "), free, freeClass, strings.Join(lines, ". ")
 }
@@ -577,9 +587,10 @@ var migWords = map[inventory.Mode]string{
 // cardLine is a card's figures in words, after its name (decision 37): "60
 // of 80 GB in use, 1 slice free", "full", "takes no reservation" for an
 // unhealthy card. The memory part needs the card's memory figure; the free
-// part counts the free devices (Static MIG, whole cards) or says the free
-// memory (Dynamic MIG, whose devices overlap).
-func cardLine(c CardView, mode inventory.Mode) string {
+// part counts the free devices, never those held back for whole-card use
+// (Static MIG; a whole-card pool counts cards), or says the free memory
+// (Dynamic MIG, whose devices overlap).
+func cardLine(c CardView, mode inventory.Mode, wholeCard bool) string {
 	if c.Health != "" {
 		return "takes no reservation"
 	}
@@ -587,13 +598,21 @@ func cardLine(c CardView, mode inventory.Mode) string {
 	if c.TotalMemory != "" {
 		parts = append(parts, strings.TrimSuffix(gbOf(c.UsedMemory), nbsp+"GB")+" of "+gbOf(c.TotalMemory)+" in use")
 	}
+	free := 0
+	for _, s := range c.Sizes {
+		free += s.Free
+	}
+	unit := "slice"
+	if wholeCard {
+		unit = "card"
+	}
 	switch {
 	case mode == inventory.ModeDynamic && c.FreeMemory != "" && c.FreeMemory != "0":
 		parts = append(parts, gbOf(c.FreeMemory)+" free")
-	case mode == inventory.ModeDynamic || c.FreeDevices == 0:
+	case mode == inventory.ModeDynamic || free == 0:
 		parts = append(parts, "full")
 	default:
-		parts = append(parts, plural(c.FreeDevices, "slice")+" free")
+		parts = append(parts, plural(free, unit)+" free")
 	}
 	return strings.Join(parts, ", ")
 }
@@ -861,9 +880,28 @@ func inventoryPage(v *InventoryView, now time.Time, admin bool, mine *readerTeam
 		p := &page.Pools[j]
 		p.ReadableName = readableName(p.ReadableName)
 		p.Cards = slices.Clone(p.Cards)
+		allocated := v.allocated[p.Name]
 		for k := range p.Cards {
 			c := &p.Cards[k]
-			c.Bar = newCardBar(c.Number, c.card, p.migMode, sliceBar(c.card, p.migMode, holderWords(p.Name, c.Attribute, v.reservations, now, visible)))
+			// The holder named for the reader; the legend takes its team
+			// where it is chosen (an unhealthy card's block keeps the
+			// words, not the colour). A device a claim holds but no
+			// reservation names (one reserved before status.resourcePool
+			// existed, on another card) is "in use", as the card line says.
+			held := func(rp, device string) (string, string) {
+				if a := sliceHolder(p.Name, c.Attribute, device, rp, v.reservations); a != nil {
+					words, class := holderOf(a, now, visible)
+					if class != segOtherClass && a.Status.Team != "" {
+						shown[a.Status.Team] = teamClass(a.Status.Team)
+					}
+					return words, class
+				}
+				if allocated[[2]string{rp, device}] {
+					return "in use", segOtherClass
+				}
+				return "", ""
+			}
+			c.Bar = newCardBar(c.Number, c.card, p.migMode, sliceBar(c.card, p.migMode, held))
 			if c.Bar == nil {
 				continue
 			}
@@ -875,10 +913,6 @@ func inventoryPage(v *InventoryView, now time.Time, admin bool, mine *readerTeam
 					other = true
 				case s.State == segFree:
 					free = true
-				}
-				if team, ok := strings.CutPrefix(s.Text, ", "); ok && strings.HasPrefix(s.Class, "team-") {
-					team, _, _ = strings.Cut(team, ",")
-					shown[team] = strings.Fields(s.Class)[0]
 				}
 			}
 		}
@@ -897,4 +931,18 @@ func inventoryPage(v *InventoryView, now time.Time, admin bool, mine *readerTeam
 		legend = append(legend, legendItem{Class: "seg-free", Text: "Free"})
 	}
 	return &page, legend
+}
+
+// allocatedBy are the devices claims hold, by resource pool and name.
+func allocatedBy(claims []resourcev1.ResourceClaim) map[[2]string]bool {
+	out := map[[2]string]bool{}
+	for _, c := range claims {
+		if c.Status.Allocation == nil {
+			continue
+		}
+		for _, r := range c.Status.Allocation.Devices.Results {
+			out[[2]string{r.Pool, r.Device}] = true
+		}
+	}
+	return out
 }

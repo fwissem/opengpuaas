@@ -1034,6 +1034,22 @@ func TestPoolsPageShowsFixedLayout(t *testing.T) {
 					`<li class="seg seg-gone seg-4" title="40` + nb + `GB, no longer published, team-a">`},
 			},
 		},
+		{
+			// A reservation of whole cards has no spec.memory: the card's
+			// memory, never "0 GB".
+			name:   "a whole card no longer published: the card's memory",
+			slices: staticSlices(false),
+			setup: func(s testServer) {
+				ga := assignment("gone", "pool-a", "node-a", "s-0-9", v1alpha1.PhaseReserved)
+				ga.Spec.Memory, ga.Spec.Cards, ga.Status.Card = nil, ptr.To(int32(1)), "GPU-0"
+				ga.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionDevicePublished,
+					Status: metav1.ConditionFalse, Reason: v1alpha1.ReasonDeviceNotPublished, Message: gone}}
+				s.kube.put(&ga)
+			},
+			strips: map[string][]string{
+				"1": {`<li class="seg seg-gone seg-8" title="80` + nb + `GB, no longer published, team-a">`},
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

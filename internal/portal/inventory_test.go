@@ -23,6 +23,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/inventory"
+	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
@@ -759,5 +761,72 @@ func TestInventoryTeamQuotaTile(t *testing.T) {
 	}
 	if root := s.do(http.MethodGet, "/inventory", "root").Body.String(); !strings.Contains(root, "<dt>Largest free slice</dt>") {
 		t.Error("an administrator without a team has no Largest free slice tile")
+	}
+}
+
+// TestPoolWordsAndCardLine (decision 37, review): a card counts only its
+// free devices, never those held back for whole-card use; a default pool
+// says "default level" whatever level it also names; a whole-card pool
+// counts cards, never slices.
+func TestPoolWordsAndCardLine(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		card CardView
+		mode inventory.Mode
+		hole bool
+		want string
+	}{
+		{"whole-card only: held-back devices are not free", CardView{FullCardOnly: true, FreeDevices: 3,
+			Sizes: []SizeView{{Memory: "20Gi", Total: 4, Held: 3}, {Memory: "80Gi", Total: 1}}}, inventory.ModeStatic, false, "full"},
+		{"static: the free slices", CardView{FreeDevices: 2, Sizes: []SizeView{{Memory: "20Gi", Total: 4, Free: 1, Held: 1}}}, inventory.ModeStatic, false, "1 slice free"},
+		{"whole-card pool: a card", CardView{FreeDevices: 1, Sizes: []SizeView{{Memory: "80Gi", Total: 1, Free: 1}}}, inventory.ModeNone, true, "1 card free"},
+	} {
+		if got := cardLine(tc.card, tc.mode, tc.hole); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	meta, free, _, sizes := poolWords(pools.Pool{Default: true, Level: "gold"},
+		PoolView{CardCount: 2, wholeCard: true, Sizes: []SizeView{{Memory: "80Gi", Total: 2, Free: 1}}})
+	if !strings.HasSuffix(meta, "default level") || free != "1 card free" || sizes != "Whole cards of 80"+nb+"GB: 1 of 2 free" {
+		t.Errorf("a default whole-card pool: %q, %q, %q", meta, free, sizes)
+	}
+	if _, free, _, _ := poolWords(pools.Pool{}, PoolView{wholeCard: true, Sizes: []SizeView{{Memory: "80Gi", Total: 3, Free: 2}}}); free != "2 cards free" {
+		t.Errorf("two free whole cards: %q", free)
+	}
+}
+
+// TestInventoryBarAgreesWithTheClaims (review): a reservation made before
+// status.resourcePool existed, whose status.card names no card of the pool,
+// is matched by its device name as the inventory counts it: its slice is in
+// the bar as "in use", never missing beside a card line that counts it.
+func TestInventoryBarAgreesWithTheClaims(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	s.invr.mu.Lock()
+	for i := range s.invr.assignments {
+		if a := &s.invr.assignments[i]; a.Name == "one" {
+			a.Status.ResourcePool, a.Status.Card = "", "GPU-9"
+		}
+	}
+	s.invr.mu.Unlock()
+	body := s.do(http.MethodGet, "/inventory", "alice").Body.String()
+	_, bar, _ := strings.Cut(body, `<ul class="slicebar" aria-label="Card 1, 80`+nb+`GB:`)
+	bar, _, _ = strings.Cut(bar, "</ul>")
+	if !strings.Contains(bar, "<strong>20"+nb+"GB</strong>, in use</li>") {
+		t.Errorf("card 1's bar lacks the legacy reservation's slice:\n%s", bar)
+	}
+}
+
+// TestInventoryLegendNamesOwnTeamOnUnhealthyCard (review): the legend lists a
+// team the reader may see even when its only slice is on an unhealthy card,
+// whose block keeps the words but not the colour.
+func TestInventoryLegendNamesOwnTeamOnUnhealthyCard(t *testing.T) {
+	t.Parallel()
+	s := redactionServer(t)
+	taintDevices(s.invr, driverA, "memoryErrors", "card-1-part-3")
+	body := s.do(http.MethodGet, "/inventory", "alice").Body.String()
+	if !strings.Contains(body, `<li><span class="swatch team-4"></span>team-b</li>`) {
+		t.Errorf("the legend lacks team-b:\n%s", mainContent(body))
 	}
 }
