@@ -603,6 +603,58 @@ func TestAssignCreates(t *testing.T) {
 	}
 }
 
+// TestAssignSizeIsScreenedBeforeParsing (F1): a size in exponent form never
+// reaches the quantity parser, on the GET form or the POST. The exponent form
+// of 80Gi (85.89934592e9) proves the path cheaply: unscreened, the parser
+// accepts it and it matches the offered size. Only then are the scan's inputs
+// sent, which an unscreened parser turns into gigabytes.
+func TestAssignSizeIsScreenedBeforeParsing(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	body := s.do("GET", "/assign?namespace=team-b&pool=pool-a&size=85.89934592e9", "alice").Body.String()
+	if strings.Contains(body, `<option value="80Gi" selected>`) {
+		t.Fatal("GET: a size in exponent form was parsed and chose 80Gi")
+	}
+	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "21.47483648e9", "1h", ""), true)
+	if rec.Code != http.StatusUnprocessableEntity || len(s.kube.created) != 0 {
+		t.Fatalf("POST: a size in exponent form (20Gi) was parsed: %d, %d created", rec.Code, len(s.kube.created))
+	}
+	for _, size := range []string{"1e-2000000000", "1e2000000000", "1E-2000000000", strings.Repeat("9", 1000) + "Gi"} {
+		if rec := s.do("GET", "/assign?namespace=team-b&pool=pool-a&size="+url.QueryEscape(size), "alice"); rec.Code != http.StatusOK ||
+			!strings.Contains(rec.Body.String(), `<option value="20Gi" selected>`) {
+			t.Errorf("GET size %.20s: %d, want the form with the default size", size, rec.Code)
+		}
+		if rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", size, "1h", ""), true); rec.Code/100 != 4 || len(s.kube.created) != 0 {
+			t.Errorf("POST size %.20s: %d, %d created, want a refusal", size, rec.Code, len(s.kube.created))
+		}
+	}
+	// A field longer than any page sends is refused whole, read or write.
+	long := strings.Repeat("9", maxFieldBytes+1)
+	if rec := s.do("GET", "/assign?namespace=team-b&pool=pool-a&size="+long, "alice"); rec.Code != http.StatusBadRequest {
+		t.Errorf("GET with a %d-byte field: %d, want 400", len(long), rec.Code)
+	}
+	if rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", long), true); rec.Code != http.StatusBadRequest || len(s.kube.created) != 0 {
+		t.Errorf("POST with a %d-byte field: %d, want 400", len(long), rec.Code)
+	}
+}
+
+func TestSizeInput(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]bool{
+		"20Gi": true, "20480Mi": true, "0.5Gi": true, "1500M": true, "21474836480": true, " 20Gi": false,
+		"1e-2000000000": false, "1e2000000000": false, "1E-2000000000": false, "2e1Gi": false, "21.47483648e9": false,
+		"": false, "-20Gi": false, "+20Gi": false, ".5Gi": false, "20Gib": false, "20 Gi": false, "0x14": false,
+		strings.Repeat("9", 16): false,
+	} {
+		if _, ok := sizeInput(in); ok != want {
+			t.Errorf("sizeInput(%.40q) ok = %v, want %v", in, ok, want)
+		}
+	}
+	if q, ok := sizeInput("20480Mi"); !ok || q.Cmp(qty("20Gi")) != 0 {
+		t.Errorf("sizeInput(20480Mi) = %v %v, want 20Gi", q.String(), ok)
+	}
+}
+
 func TestAssignRefusals(t *testing.T) {
 	t.Parallel()
 	for name, tt := range map[string]struct {

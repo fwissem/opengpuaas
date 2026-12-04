@@ -20,6 +20,30 @@ import (
 // MaxWriteBodyBytes bounds the body of a state-changing request.
 const MaxWriteBodyBytes = 1 << 20
 
+// maxFieldBytes bounds each value of a form or a query the portal reads; the
+// longest field its pages send is 317 bytes (F1).
+const maxFieldBytes = 1024
+
+// fieldTooLong reports whether a value of v is longer than maxFieldBytes.
+func fieldTooLong(v url.Values) bool {
+	for _, vs := range v {
+		for _, x := range vs {
+			if len(x) > maxFieldBytes {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// refuseFieldTooLong answers 400 to a request with a field longer than
+// maxFieldBytes.
+func (s *Server) refuseFieldTooLong(w http.ResponseWriter, r *http.Request) {
+	s.log.Info("request refused: a field is too long", "path", r.URL.Path, "limit", maxFieldBytes)
+	s.refuse(w, r, refusal{code: http.StatusBadRequest, plain: "a field is too long", title: "Not possible here",
+		text: "A field of this request is longer than any the portal's pages send. Go back and use the page's own form."})
+}
+
 // FreshChecker is all a state-changing handler may use to check rights: the
 // checks that read no cache. The cached methods are deliberately absent, so
 // a write cannot rest on an answer given before a right was revoked.
@@ -157,6 +181,11 @@ func (m *mutatingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err := s.csrf.Verify(r, id); err != nil {
 		s.log.Info("csrf check failed", "path", r.URL.Path, "user", id.User, "reason", err.Error())
 		s.refuseStale(w, r.WithContext(auth.WithIdentity(r.Context(), id)))
+		return
+	}
+	// A form that cannot be parsed stays the handler's to refuse, as before.
+	if err := r.ParseForm(); err == nil && fieldTooLong(r.Form) {
+		s.refuseFieldTooLong(w, r.WithContext(auth.WithIdentity(r.Context(), id)))
 		return
 	}
 	// A write, even one that failed half way, may change what the pages list.

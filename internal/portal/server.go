@@ -356,6 +356,10 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 		s.handleFavicon(w, r)
 		return
 	}
+	if fieldTooLong(r.URL.Query()) {
+		s.refuseFieldTooLong(w, r)
+		return
+	}
 	// A path that is neither an API path nor a route is 404 before any
 	// identity is asked for.
 	if !strings.HasPrefix(r.URL.Path, "/api/") && s.allowed(r.URL.Path) == "" {

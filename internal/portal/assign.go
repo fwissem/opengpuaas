@@ -67,6 +67,10 @@ var (
 	// uidPattern is the form of an object UID (a UUID as the API server
 	// generates them).
 	uidPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	// sizePattern is the only form a requested size may take before it is
+	// parsed: digits, a short fraction, a suffix. An exponent (1e-2000000000)
+	// makes the quantity parser allocate gigabytes (F1).
+	sizePattern = regexp.MustCompile(`^[0-9]{1,15}(\.[0-9]{1,6})?(Ki|Mi|Gi|Ti|Pi|Ei|k|M|G|T|P|E)?$`)
 	// generationPattern is the form of metadata.generation: digits.
 	generationPattern = regexp.MustCompile(`^[0-9]{1,19}$`)
 )
@@ -402,7 +406,7 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 		return p, nil
 	}
 	selected := false
-	if q, err := resource.ParseQuantity(strings.TrimSpace(in.size)); err == nil {
+	if q, ok := sizeInput(strings.TrimSpace(in.size)); ok {
 		for i := range p.Sizes {
 			if p.Sizes[i].quantity.Cmp(q) == 0 && p.Sizes[i].Over == "" {
 				p.Sizes[i].Selected, selected = true, true
@@ -496,6 +500,17 @@ func poolSizes(pv PoolView) ([]SizeOption, bool) {
 		}
 	}
 	return out, published
+}
+
+// sizeInput parses a requested size that has the form of sizePattern; any
+// other string is refused unparsed. A size is then matched against the sizes
+// the pool offers, never taken as it is (Rule 2).
+func sizeInput(s string) (resource.Quantity, bool) {
+	if !sizePattern.MatchString(s) {
+		return resource.Quantity{}, false
+	}
+	q, err := resource.ParseQuantity(s)
+	return q, err == nil
 }
 
 // writableNamespaces returns the names of the writable namespaces of list.
@@ -753,7 +768,7 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 		}
 	} else {
 		var size *SizeOption
-		if q, err := resource.ParseQuantity(in.size); err == nil {
+		if q, ok := sizeInput(in.size); ok {
 			for i := range page.Sizes {
 				if page.Sizes[i].quantity.Cmp(q) == 0 {
 					size = &page.Sizes[i]
