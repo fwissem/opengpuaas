@@ -266,7 +266,7 @@ func startManager(cfg *rest.Config, scheme *runtime.Scheme) (func() error, error
 	log.SetLogger(testLogger())
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		Scheme:                 scheme,
-		Cache:                  CacheOptions(policyParamsKey),
+		Cache:                  CacheOptions(policyParamsKey, testPools),
 		Metrics:                metricsserver.Options{BindAddress: "0"},
 		HealthProbeBindAddress: "0",
 		Controller:             config.Controller{SkipNameValidation: ptr.To(true)},

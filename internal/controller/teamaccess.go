@@ -186,12 +186,13 @@ func (r *GPUReservationReconciler) assignmentsOfTeam(ctx context.Context, obj cl
 }
 
 // allAssignments maps a change of the team label keys to every assignment:
-// each one's team is read again under the new keys.
+// each one's team is read again under the new keys. Every one is concerned,
+// so no index applies; the names are read without copying the objects (F19).
 func (r *GPUReservationReconciler) allAssignments(ctx context.Context, _ client.Object) []reconcile.Request {
 	ctx, cancel := context.WithTimeout(ctx, mapTimeout)
 	defer cancel()
 	var list v1alpha1.GPUReservationList
-	if err := r.client.List(ctx, &list); err != nil {
+	if err := r.client.List(ctx, &list, client.UnsafeDisableDeepCopy); err != nil {
 		logf.FromContext(ctx).Error(err, "list assignments after a change of the team label keys")
 		return nil
 	}

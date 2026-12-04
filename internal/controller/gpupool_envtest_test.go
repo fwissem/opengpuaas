@@ -610,3 +610,21 @@ func TestGPUPoolWholeCardOnlyCardsCRD(t *testing.T) {
 	gp.Spec.Mode = v1alpha1.PoolModeWholeCard
 	deny("switching a pool that holds cards to WholeCard", adminClient.Update(ctx, gp), slicedOnly)
 }
+
+// TestPublishKeepsNoReservations (F3): a publication reads every
+// GPUReservation for the queue gauge and status.maintenance, and lets the
+// set go once the GPUPool statuses are written: the publisher does not hold
+// a second copy of the whole stock between two publications.
+func TestPublishKeepsNoReservations(t *testing.T) {
+	createAssignment(t, newNamespace(t, true), "published", time.Hour)
+	p := NewSizesPublisher(nil, adminClient, Config{
+		Pools: testPools, ProductAttribute: testProductAttribute, CardAttribute: testCardAttribute,
+	})
+	p.reader = adminClient
+	if err := p.publish(testCtx(t)); err != nil {
+		t.Fatal(err)
+	}
+	if p.reservations != nil || p.reservationsKnown {
+		t.Errorf("after a publication the publisher keeps %d reservations (known %v), want none", len(p.reservations), p.reservationsKnown)
+	}
+}
