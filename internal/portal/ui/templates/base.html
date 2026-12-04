@@ -45,6 +45,7 @@
 {{if .Admin}}{{$s := .AdminSection}}{{/* An Admin page outside the sections (a confirmation) belongs to Reservations. */}}{{if and (eq .Active "admin") (not $s)}}{{$s = "assignments"}}{{end}}<section class="pf-v6-c-nav__section" aria-labelledby="nav-admin">
 <h2 class="pf-v6-c-nav__section-title" id="nav-admin">Administration</h2>
 <ul class="pf-v6-c-nav__list" role="list">
+<li class="pf-v6-c-nav__item"><a href="/admin/overview"{{if eq $s "overview"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-overview" aria-hidden="true"></span><span class="nav-label">Overview</span></a></li>
 <li class="pf-v6-c-nav__item"><a href="/admin"{{if eq $s "assignments"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-reservations" aria-hidden="true"></span><span class="nav-label">Reservations</span></a></li>
 <li class="pf-v6-c-nav__item"><a href="/admin/namespaces"{{if eq $s "namespaces"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-tags" aria-hidden="true"></span><span class="nav-label">Namespaces</span></a></li>
 <li class="pf-v6-c-nav__item"><a href="/admin/teams"{{if eq $s "teams"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-teams" aria-hidden="true"></span><span class="nav-label">Teams</span></a></li>

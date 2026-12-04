@@ -92,6 +92,10 @@ type fakeKube struct {
 	histories   map[string]*v1alpha1.GPUUsageHistory
 	historyGets []string
 	historyErr  error
+	// poolHistories are the pool histories by name; poolHistoryGets the
+	// names of their Gets, in order.
+	poolHistories   map[string]*v1alpha1.GPUPoolHistory
+	poolHistoryGets []string
 }
 
 // newUID returns a UID of the form the API server gives.
@@ -211,6 +215,13 @@ func (k *fakeKube) Get(_ context.Context, key client.ObjectKey, obj client.Objec
 		h, ok := k.histories[key.String()]
 		if !ok {
 			return apierrors.NewNotFound(schema.GroupResource{Group: v1alpha1.GroupVersion.Group, Resource: "gpuusagehistories"}, key.Name)
+		}
+		*o = *h.DeepCopy()
+	case *v1alpha1.GPUPoolHistory:
+		k.poolHistoryGets = append(k.poolHistoryGets, key.Name)
+		h, ok := k.poolHistories[key.Name]
+		if !ok || key.Namespace != "" {
+			return apierrors.NewNotFound(schema.GroupResource{Group: v1alpha1.GroupVersion.Group, Resource: "gpupoolhistories"}, key.Name)
 		}
 		*o = *h.DeepCopy()
 	default:
