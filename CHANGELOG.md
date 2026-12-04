@@ -59,6 +59,7 @@ Static MIG is the default; Dynamic MIG is a Technology Preview. Everything below
 
 - Preflight check 16, who can change namespaces: fails when a subject other than a cluster administrator can create, update or patch namespaces (platform ServiceAccounts ignored by rule, trusted identities acknowledged in `PREFLIGHT_ACKNOWLEDGED_NAMESPACE_WRITERS`) and when the project request template sets the team or organisation label from a parameter. `scripts/preflight.sh --check namespace-writers` runs it alone.
 - `gpupool-write-protection`: only the controller and cluster administrators write the status of a `GPUPool`, and the controller creates one only for a listed pool with the defaults.
+- Security, step 12c: the base images moved to the digests of 4 December 2026 (the UBI 10 and UBI 9 Go toolsets, Go 1.27.4; the hardened static image was already the newest).
 
 ### Changed
 

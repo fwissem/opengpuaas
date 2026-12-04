@@ -8,9 +8,9 @@
 # The build arguments are APP_VERSION and APP_COMMIT: the go-toolset image sets
 # an environment variable named VERSION (the Go version) that would shadow a
 # build argument of the same name.
-# Base: Red Hat UBI 10 Go toolset 1.27.4-1796058447, Go 1.27.4, resolved 1 Dec 2026.
+# Base: Red Hat UBI 10 Go toolset 1.27.4-1796321832, Go 1.27.4, resolved 4 Dec 2026.
 # The toolset runs as uid 1001 with a writable /opt/app-root/src.
-FROM registry.access.redhat.com/ubi10/go-toolset@sha256:80fa11f02344ce2a0b46785cd8e78bdc92bf22311004874f36d5c5cd7b0fa0a4 AS build
+FROM registry.access.redhat.com/ubi10/go-toolset@sha256:e43ad9d72e7d2cd8738173e251d4d57fa6bf5cc8834ec9f46ad4a320307a18fa AS build
 
 ARG APP_VERSION=dev
 ARG APP_COMMIT=unknown
@@ -39,7 +39,7 @@ RUN set -eu; \
       -o /opt/app-root/src/out/hold ./cmd/hold
 
 # Stage 2: runtime image with no shell, no package manager and no C library.
-# Base: Red Hat Hardened Images static (CA certificates, timezone data, a non-root user), tag 1794255913, resolved 1 Dec 2026.
+# Base: Red Hat Hardened Images static (CA certificates, timezone data, a non-root user), tag 1794255913, still the newest on 4 Dec 2026.
 FROM registry.access.redhat.com/hi/static@sha256:cac22d5a26d90c14801f8e48cc99dcb8a08f270cdc9ebaa205ac5b29f8a3d2fa
 
 ARG APP_VERSION=dev
