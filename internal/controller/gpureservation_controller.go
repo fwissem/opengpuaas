@@ -449,14 +449,17 @@ func (r *GPUReservationReconciler) assignmentsForSlice(ctx context.Context, obj 
 // assignment's pool, can affect the assignment: one held back for a reason
 // the slices decide, or a reserved one on the slice's resource pool (its
 // device lives there, DevicePublished), or a reserved one whose model or
-// resource pool is not known yet (any slice may describe its device).
+// resource pool is not known yet (any slice may describe its device), or one
+// whose claim waits for the scheduler (a card that turned unhealthy makes
+// the claim again, verifyClaim).
 func sliceAffects(ga *v1alpha1.GPUReservation, slice *resourcev1.ResourceSlice) bool {
 	if ga.Status.Phase == v1alpha1.PhaseReserved {
 		st := ga.Status
 		return st.Model == "" || st.ResourcePool == "" || st.ResourcePool == slice.Spec.Pool.Name
 	}
 	return waitsForPool(ga, v1alpha1.ReasonUnknownSize, v1alpha1.ReasonNoCapacity,
-		v1alpha1.ReasonCardMemoryUnknown, v1alpha1.ReasonTooManyCards, v1alpha1.ReasonMIGModeMismatch)
+		v1alpha1.ReasonCardMemoryUnknown, v1alpha1.ReasonTooManyCards, v1alpha1.ReasonMIGModeMismatch,
+		v1alpha1.ReasonWaitingForAllocation, v1alpha1.ReasonUnschedulable)
 }
 
 // assignmentsOfPool maps a GPUPool to the assignments of its pool.
@@ -553,9 +556,10 @@ func appliedPricingChangedPredicate() predicate.Predicate {
 // sliceDevicesChangedPredicate passes the creation and deletion of a
 // ResourceSlice, and an update only when what the status or the pool's
 // inventory is read from changed: the driver, the pool and its generation,
-// the shared counters, or the names, attributes, capacities and counter
-// consumption of the devices. A republish that changes nothing else, such as
-// a health or taint update, requeues nothing.
+// the shared counters, or the names, attributes, capacities, counter
+// consumption and taints of the devices (taints are the card health signal,
+// often changed in place without a new generation). A republish that changes
+// nothing else requeues nothing.
 func sliceDevicesChangedPredicate() predicate.Predicate {
 	return predicate.Funcs{
 		UpdateFunc: func(e event.UpdateEvent) bool {
@@ -579,7 +583,8 @@ func sliceDevicesChanged(o, n *resourcev1.ResourceSliceSpec) bool {
 		if od.Name != nd.Name ||
 			!equality.Semantic.DeepEqual(od.Attributes, nd.Attributes) ||
 			!equality.Semantic.DeepEqual(od.Capacity, nd.Capacity) ||
-			!equality.Semantic.DeepEqual(od.ConsumesCounters, nd.ConsumesCounters) {
+			!equality.Semantic.DeepEqual(od.ConsumesCounters, nd.ConsumesCounters) ||
+			!equality.Semantic.DeepEqual(od.Taints, nd.Taints) {
 			return true
 		}
 	}
@@ -733,12 +738,12 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	// namespace cannot be read.
 	settings := r.teamPublisher.Settings()
 	_, maximum := levelMaximum(settings, ns)
-	// A reservation whose device the driver no longer publishes is not
-	// renewed (O4), judged first when an extension is pending; a MIG mode
-	// mismatch holds new placements only.
+	// A reservation whose device the driver no longer publishes, or whose
+	// card is unhealthy, is not renewed (O4, card health), judged first when
+	// an extension is pending; a MIG mode mismatch holds new placements only.
 	r.refreshDevicePublished(ctx, &ga)
 	renewable := poolErr == nil && poolOn && team.renewable() && rules.renewable() && maximum > 0
-	pending := r.applyDuration(&ga, maximum, renewable && !devicePublishedFalse(&ga))
+	pending := r.applyDuration(&ga, maximum, renewable && !devicePublishedFalse(&ga) && !cardUnhealthy(&ga))
 	// A Lifetime request: its condition, and the activation of an approved
 	// one. A failed read leaves both as they are; the reconcile returns it.
 	var life lifetimeOutcome
@@ -1155,20 +1160,21 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 				return nil, false, 0, nil
 			}
 		}
+		ruledOut := ga.Spec.SliceSize()
 		if whole {
 			if best, _ := pool.WholeCards(); int(cards) > best {
 				r.waitNoCapacity(ga, wholeCardsNoCapacityMessage(className, cards, best))
 				return nil, false, noCapacityRequeue, nil
 			}
-		} else {
-			if pool.FreeFor(ga.Spec.SliceSize()) == 0 {
-				r.noCapacity(ga, pool)
-				return nil, false, noCapacityRequeue, nil
-			}
-			if n, tooLarge := exclusionTooLarge(pool, ga.Spec.SliceSize(), DriverName(class), r.cfg.CardAttribute); tooLarge {
-				r.markingTooLarge(ga, className, n)
-				return nil, false, markingTooLargeRequeue, nil
-			}
+			ruledOut = *cardMemory
+		} else if pool.FreeFor(ga.Spec.SliceSize()) == 0 {
+			r.noCapacity(ga, pool)
+			return nil, false, noCapacityRequeue, nil
+		}
+		if _, tooLarge := exclusionTooLarge(pool, ruledOut, DriverName(class), r.cfg.CardAttribute); tooLarge {
+			reserved, unhealthy := excludedCounts(pool, ruledOut)
+			r.markingTooLarge(ga, className, reserved, unhealthy)
+			return nil, false, markingTooLargeRequeue, nil
 		}
 		want, preferred := r.place(ctx, ga, class, pool, want)
 		err = r.client.Create(ctx, want)
@@ -1251,15 +1257,23 @@ func (r *GPUReservationReconciler) desiredClaim(ctx context.Context, ga *v1alpha
 // shapes available (placement.ChoosePosition), when one of its free devices
 // of the size carries the position attribute.
 //
-// Cards reserved for whole-card use for which the size is not the full size
-// are ruled out of the exact request and of "any" (buildClaimExcluding), in
-// every mode. With none to rule out, the exact claim is want itself.
+// Cards reserved for whole-card use for which the size is not the full size,
+// and unhealthy cards, are ruled out of the exact request and of "any"
+// (buildClaimExcluding), in every mode; a whole-card claim rules out the
+// unhealthy cards (the driver may taint a partition and leave the whole
+// device untainted). With none to rule out, the exact claim is want itself.
 func (r *GPUReservationReconciler) place(ctx context.Context, ga *v1alpha1.GPUReservation, class *resourcev1.DeviceClass, pool *inventory.Pool, want *resourcev1.ResourceClaim) (*resourcev1.ResourceClaim, string) {
 	if _, whole := ga.Spec.WholeCards(); whole {
 		// A device selector cannot see the node, so the fullest node cannot
 		// be preferred: whole cards are never packed (O11).
-		logf.FromContext(ctx).Info("placement decision", "assignment", ga.Name, "namespace", ga.Namespace, "pool", pool.Name,
-			"size", requestText(ga), "card", "",
+		log := logf.FromContext(ctx).WithValues("assignment", ga.Name, "namespace", ga.Namespace, "pool", pool.Name, "size", requestText(ga))
+		if excl := exclusionFor(pool, recordedCardMemory(want), r.cfg.CardAttribute); excl != nil {
+			want = want.DeepCopy()
+			sel := want.Spec.Devices.Requests[0].Exactly.Selectors[0].CEL
+			sel.Expression += ExclusionSelector(DriverName(class), excl.Attribute, excl.Cards)
+			log = log.WithValues("excludedCards", exclusionValues(excl))
+		}
+		log.Info("placement decision", "card", "",
 			"reason", "whole cards on one node; --packing and --position-preference do not apply to whole-card pools")
 		return want, ""
 	}
@@ -1413,19 +1427,25 @@ func (r *GPUReservationReconciler) unknownSize(ga *v1alpha1.GPUReservation, pool
 
 // noCapacityMessage says that no device of the size is free in the pool,
 // and how many cards that could have taken it are reserved for whole-card
-// use (their held-back devices are not counted as in use). It begins with the
-// portal's answer to the same request (pools.FullMessage, O14).
+// use (their held-back devices are not counted as in use), and how many
+// devices would be free but are on unhealthy cards (not in use either). It
+// begins with the portal's answer to the same request (pools.FullMessage,
+// O14).
 func noCapacityMessage(pool *inventory.Pool, size resource.Quantity) string {
 	s, _ := pool.Size(size)
-	reserved := ""
+	reserved, waits := "", "a release"
 	switch {
 	case s.HeldCards == 1:
 		reserved = ", 1 card reserved for whole-card use"
 	case s.HeldCards > 1:
 		reserved = fmt.Sprintf(", %d cards reserved for whole-card use", s.HeldCards)
 	}
-	return fmt.Sprintf(pools.FullMessage+" No free %s device in pool %s (%d of %d in use%s); the assignment waits for a release",
-		pool.Name, size.String(), pool.Name, s.Total-s.Free-s.Held, s.Total, reserved)
+	if s.Unhealthy > 0 {
+		reserved += fmt.Sprintf(", %d on unhealthy cards", s.Unhealthy)
+		waits = "a release or a repair"
+	}
+	return fmt.Sprintf(pools.FullMessage+" No free %s device in pool %s (%d of %d in use%s); the assignment waits for %s",
+		pool.Name, size.String(), pool.Name, s.Total-s.Free-s.Held-s.Unhealthy, s.Total, reserved, waits)
 }
 
 // noCapacity holds back an assignment whose size the pool offers but has no
@@ -1447,9 +1467,14 @@ func (r *GPUReservationReconciler) waitNoCapacity(ga *v1alpha1.GPUReservation, m
 }
 
 // markingTooLarge holds back an assignment whose claim selector would have to
-// rule out more reserved cards than fit (exclusionTooLarge).
-func (r *GPUReservationReconciler) markingTooLarge(ga *v1alpha1.GPUReservation, pool string, n int) {
-	msg := fmt.Sprintf("the whole-card marking of pool %s names too many cards (%d) for one claim selector; reduce the list", pool, n)
+// rule out more cards than fit (exclusionTooLarge): reserved cards reserved
+// for whole-card use and unhealthy unhealthy ones (excludedCounts).
+func (r *GPUReservationReconciler) markingTooLarge(ga *v1alpha1.GPUReservation, pool string, reserved, unhealthy int) {
+	msg := fmt.Sprintf("the whole-card marking of pool %s names too many cards (%d) for one claim selector; reduce the list", pool, reserved)
+	if unhealthy > 0 {
+		msg = fmt.Sprintf("pool %s has too many cards to rule out in one claim selector: %d reserved for whole-card use and %d unhealthy; "+
+			"shorten the whole-card list or have the unhealthy cards repaired", pool, reserved, unhealthy)
+	}
 	prev := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved)
 	if prev == nil || prev.Reason != v1alpha1.ReasonMarkingTooLarge {
 		r.recorder.Event(ga, corev1.EventTypeWarning, eventMarkingTooLarge, msg)
@@ -1471,25 +1496,36 @@ func (r *GPUReservationReconciler) verifyClaim(ctx context.Context, ga *v1alpha1
 		r.conflict(ga, fmt.Sprintf("claim %s does not match the assignment: %s", claim.Name, diff))
 		return false, 0, nil
 	}
-	if _, whole := ga.Spec.WholeCards(); whole || claim.Status.Allocation != nil {
-		// Allocated: whatever the marking says now, the device is taken.
-		// Whole cards take whole cards only: the marking does not apply.
+	if claim.Status.Allocation != nil {
+		// Allocated: whatever the marking or health says now, the device is
+		// taken.
 		return true, 0, nil
 	}
 	// Not allocated yet: if the whole-card marking changed since the claim
-	// was made so that it could now land on a reserved card, make it again.
+	// was made so that it could now land on a reserved card, or a card it may
+	// land on turned unhealthy, make it again. Whole cards are ruled out by
+	// health only (the marking does not apply to them).
+	size := ga.Spec.SliceSize()
+	if _, whole := ga.Spec.WholeCards(); whole {
+		size = recordedCardMemory(claim)
+	}
 	reserved, err := r.fullCardOnly(ctx, class.Name)
-	if err != nil || len(reserved) == 0 {
-		return err == nil, 0, err
+	if err != nil {
+		return false, 0, err
 	}
 	opts := r.inventoryOptions()
 	opts.FullCardOnly = reserved
 	pool, err := inventory.Read(ctx, r.client, class, DriverName(class), opts)
-	if err != nil {
+	switch {
+	case err != nil && len(reserved) == 0:
+		// Without a marking only health could rule a card out, and nothing
+		// is known while the driver republishes: keep the claim, as before.
+		return true, 0, nil
+	case err != nil:
 		return false, 0, fmt.Errorf("read the inventory of pool %s: %w", class.Name, err)
 	}
-	excl := exclusionFor(pool, ga.Spec.SliceSize(), r.cfg.CardAttribute)
-	why := unsafeUnderMarking(claim, excl, CELSelector(DriverName(class), ga.Spec.SliceSize()), DriverName(class), r.cfg.CardAttribute)
+	excl := exclusionFor(pool, size, r.cfg.CardAttribute)
+	why := unsafeUnderMarking(claim, excl, CELSelector(DriverName(class), size), DriverName(class), r.cfg.CardAttribute)
 	if why == "" {
 		return true, 0, nil
 	}
@@ -1513,7 +1549,7 @@ func (r *GPUReservationReconciler) recreateClaim(ctx context.Context, ga *v1alph
 		return err
 	}
 	msg := fmt.Sprintf("claim %s is made again: %s", claim.Name, why)
-	logf.FromContext(ctx).Info("claim deleted to be made again under the whole-card marking", "claim", claim.Name,
+	logf.FromContext(ctx).Info("claim deleted to be made again under the whole-card marking and card health", "claim", claim.Name,
 		"namespace", claim.Namespace, "reason", why)
 	r.recorder.Event(ga, corev1.EventTypeNormal, eventClaimRecreated, msg)
 	r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, msg)
@@ -1670,6 +1706,7 @@ func (r *GPUReservationReconciler) reserve(ctx context.Context, ga *v1alpha1.GPU
 		}
 		st.ReadableDevice = r.readableDevice(ctx, sliceList.Items, ga.Spec.Pool, st.Model, results[0], st.Devices, prevName)
 		r.applyDevicePublished(ga, claim, sliceList.Items)
+		r.applyCardHealth(ga, claim, sliceList.Items)
 	} else {
 		st.Model, st.Card, st.ReadableDevice = "", "", ""
 	}

@@ -344,8 +344,12 @@ func renewalHolds(ga *v1alpha1.GPUReservation, expires string) []string {
 		}
 		out = append(out, lead+", cannot be renewed: "+why+".")
 	}
-	// The slice is gone after a layout change (decision 26, O4).
+	// The slice is gone after a re-cut or a card fault (decision 26, O4).
 	if why := deviceGoneText(ga); why != "" {
+		out = append(out, lead+", cannot be renewed: "+why)
+	}
+	// The driver reports the card unhealthy (Part B, card health).
+	if why := cardUnhealthyText(ga); why != "" {
 		out = append(out, lead+", cannot be renewed: "+why)
 	}
 	return out

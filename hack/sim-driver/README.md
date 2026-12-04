@@ -66,6 +66,8 @@ the go-toolset image):
   `80Gi` (a resource quantity; partitions get an equal share).
 - `0003-static-mig-layout.patch`: `--mig-layout` / `MIG_LAYOUT`, default empty
   (see "Static MIG").
+- `0004-device-health.patch`: `--unhealthy-cards` / `UNHEALTHY_CARDS`, default
+  empty (see "Device health").
 
 With no env set the image behaves exactly like upstream. The patches are
 written against `v0.5.0`; for another version rebase them (the build fails
@@ -96,6 +98,23 @@ the GPUPools). The layout syntax:
 `GPU_PARTITIONS` is then ignored. The layout is read once at start: change the
 ConfigMap, then `oc -n dra-sim-driver rollout restart ds/dra-sim-driver-<x>`,
 like a re-cut on real hardware followed by a restart of the driver's plugin.
+
+## Device health
+
+`UNHEALTHY_CARDS` (patch 0004, in each pool's ConfigMap, empty by default)
+reports cards unhealthy, for the card health tests: a comma list of
+`<card index>=<reason>`.
+
+- `memoryErrors` or `offBus`: every device of the card carries the taint
+  `<driver>/unhealthy=<reason>:NoSchedule` (`Device.Taints` in the
+  ResourceSlice), as a driver reports a faulty GPU. The API server keeps the
+  taint only with the `DRADeviceTaints` feature gate on; without it the taint
+  is dropped and the card looks healthy.
+- `gone`: none of the card's devices is published, as a card that dropped off
+  the bus.
+
+An unknown reason or index panics at start. Like `MIG_LAYOUT`, it is read once
+at start: change the ConfigMap, then restart the DaemonSet.
 
 The base (and `deploy/overlays/static`, which adds nothing) sets the
 development layouts:

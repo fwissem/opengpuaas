@@ -99,6 +99,20 @@ func exclusionTooLarge(pool *inventory.Pool, size resource.Quantity, driver, att
 	return len(excl.Cards), len(sel) > maxSelectorBytes
 }
 
+// excludedCounts counts the cards a claim of the size rules out
+// (placement.Excluded): those reserved for whole-card use and the unhealthy
+// ones (a card that is both counts as unhealthy).
+func excludedCounts(pool *inventory.Pool, size resource.Quantity) (reserved, unhealthy int) {
+	for _, c := range placement.Excluded(pool, size) {
+		if c.Health != inventory.HealthOK {
+			unhealthy++
+		} else {
+			reserved++
+		}
+	}
+	return reserved, unhealthy
+}
+
 // exclusionValues are the excluded cards' values, for a log line.
 func exclusionValues(excl *cardExclusion) []string {
 	if excl == nil {
@@ -152,7 +166,7 @@ func unsafeUnderMarking(claim *resourcev1.ResourceClaim, excl *cardExclusion, si
 		preferred := claim.Annotations[AnnotationPreferredCard]
 		for _, c := range excl.Cards {
 			if c.Value == preferred {
-				return fmt.Sprintf("it prefers card %s, now reserved for whole-card use", preferred)
+				return fmt.Sprintf("it prefers card %s, now reserved for whole-card use or unhealthy", preferred)
 			}
 		}
 	}
@@ -167,7 +181,7 @@ func unsafeUnderMarking(claim *resourcev1.ResourceClaim, excl *cardExclusion, si
 		}
 	}
 	if len(missing) > 0 {
-		return fmt.Sprintf("it does not rule out %s, now reserved for whole-card use", truncatedList(missing, maxNamedCards))
+		return fmt.Sprintf("it does not rule out %s, now reserved for whole-card use or unhealthy", truncatedList(missing, maxNamedCards))
 	}
 	return ""
 }

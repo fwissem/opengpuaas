@@ -217,12 +217,35 @@ const (
 	// Lifetime reservation is never released for inactivity.
 	ConditionIdleReleaseScheduled = "IdleReleaseScheduled"
 	// ConditionDevicePublished is False (DeviceNotPublished) on a Reserved
-	// reservation whose device the driver no longer publishes (an
-	// administrator changed the card's layout and restarted the driver), and
+	// reservation whose device the driver no longer publishes (a re-cut of
+	// the card and a restart of the driver, or a card fault), and
 	// True (DevicePublished) once it is published again. Absent while the
 	// device was always published. Nothing is deleted or placed again; the
 	// reservation counts until deleted and cannot be renewed while False.
 	ConditionDevicePublished = "DevicePublished"
+	// ConditionCardHealthy is False on a Reserved reservation whose card the
+	// driver reports unhealthy (a NoSchedule or NoExecute taint on a device
+	// of the card: MemoryErrors, OffBus, Other) or of which no device is
+	// published any more (Gone: off the bus; a re-cut is DevicePublished
+	// alone), and True (Recovered) once it is healthy again and its device is
+	// published. Absent
+	// while the card was always healthy. Nothing is deleted or placed again;
+	// the reservation counts until deleted and cannot be renewed while False.
+	ConditionCardHealthy = "CardHealthy"
+)
+
+// Reasons of condition CardHealthy (False: the card's health, as
+// inventory.Health names it; True: Recovered), and its events.
+const (
+	ReasonCardMemoryErrors = "MemoryErrors"
+	ReasonCardOffBus       = "OffBus"
+	ReasonCardOther        = "Other"
+	ReasonCardGone         = "Gone"
+	ReasonCardRecovered    = "Recovered"
+	// EventCardUnhealthy (Warning) and EventCardRecovered (Normal) are the
+	// reasons of the events on the transitions.
+	EventCardUnhealthy = "CardUnhealthy"
+	EventCardRecovered = "CardRecovered"
 )
 
 // Reasons of condition DevicePublished.

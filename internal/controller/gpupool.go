@@ -119,6 +119,19 @@ func buildListedStatus(obj *v1alpha1.GPUPool, inv *inventory.Pool, keepFigures b
 	case inv != nil:
 		conds = append(conds, sharingCondition(obj.Name, inv, gen))
 	}
+	// Card health as the driver reports it now; kept as stored, like
+	// SharingSafe, while the driver has shown nothing yet.
+	switch stored := meta.FindStatusCondition(obj.Status.Conditions, v1alpha1.PoolConditionCardsHealthy); {
+	case keepFigures:
+		st.UnhealthyCards = obj.Status.UnhealthyCards
+		if stored != nil {
+			conds = append(conds, *stored)
+		}
+	case inv != nil:
+		var healthy metav1.Condition
+		healthy, st.UnhealthyCards = cardsHealthyCondition(inv, gen)
+		conds = append(conds, healthy)
+	}
 	st.Conditions = withConditions(obj.Status.Conditions, conds...)
 	return st
 }

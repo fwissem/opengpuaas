@@ -204,12 +204,19 @@ const simNamespace = "dra-sim-driver"
 // driver's plugin.
 func setSimLayout(t *testing.T, layout string) {
 	t.Helper()
+	setSimSetting(t, "MIG_LAYOUT", layout)
+}
+
+// setSimSetting sets one key of the simulated driver's pool b settings and
+// restarts its DaemonSet, which reads them at start.
+func setSimSetting(t *testing.T, key, value string) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: simNamespace, Name: "sim-driver-b-config"}}
-	body := fmt.Sprintf(`{"data":{"MIG_LAYOUT":%q}}`, layout)
+	body := fmt.Sprintf(`{"data":{%q:%q}}`, key, value)
 	if err := k8sClient.Patch(ctx, cm, client.RawPatch(types.MergePatchType, []byte(body))); err != nil {
-		t.Fatalf("set the layout of pool b: %v", err)
+		t.Fatalf("set %s of pool b: %v", key, err)
 	}
 	ds := &appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{Namespace: simNamespace, Name: "dra-sim-driver-b"}}
 	restart := fmt.Sprintf(`{"spec":{"template":{"metadata":{"annotations":{"kubectl.kubernetes.io/restartedAt":%q}}}}}`,
@@ -272,7 +279,7 @@ func TestStaticLayoutChangeFlagsReservation(t *testing.T) {
 		return c != nil && c.Status == metav1.ConditionFalse && c.Reason == v1alpha1.ReasonDeviceNotPublished
 	})
 	c := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionDevicePublished)
-	if !strings.Contains(c.Message, "is no longer published by the driver (an administrator changed the card's layout); the reservation is kept and counted until you delete it") {
+	if !strings.Contains(c.Message, "is no longer published by the driver (a re-cut or a card fault); the reservation is kept and counted until you delete it") {
 		t.Errorf("message %q", c.Message)
 	}
 	if got.Status.Phase != v1alpha1.PhaseReserved || got.Status.Device != held.Status.Device {

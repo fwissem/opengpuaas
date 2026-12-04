@@ -111,6 +111,10 @@ type SizesPublisher struct {
 	// poolsUnreadable is set while the GPUPools cannot be listed, so that
 	// the failure is logged once, not on every retry.
 	poolsUnreadable bool
+	// health is, by pool and card ID, the health last published, for the
+	// transitions counter; a pool's map exists once its first publish
+	// seeded it. Only the publish loop uses it.
+	health map[string]map[string]inventory.Health
 }
 
 // NewSizesPublisher builds the publisher for the reconciler's pools.
@@ -336,8 +340,10 @@ func (p *SizesPublisher) publish(ctx context.Context) error {
 		}
 		if pool == nil {
 			forgetPool(name)
+			delete(p.health, name) // a pool that comes back seeds again
 		} else {
 			recordPool(pool)
+			p.countHealthTransitions(pool)
 			recordFullCardOnly(name, reservedCards(pool))
 			p.logIgnoredCards(ctx, pool, reserved[name])
 		}

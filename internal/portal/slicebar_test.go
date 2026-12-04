@@ -24,7 +24,7 @@ func TestSliceBarStylesheet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, sel := range []string{".slicebar", ".seg", ".seg-" + segUsed, ".seg-" + segFree, ".seg-" + segHeld, ".seg-" + segGone} {
+	for _, sel := range []string{".slicebar", ".seg", ".seg-" + segUsed, ".seg-" + segFree, ".seg-" + segHeld, ".seg-" + segGone, ".seg-" + segUnhealthy} {
 		if !regexp.MustCompile(regexp.QuoteMeta(sel) + `[ ,{]`).Match(css) {
 			t.Errorf("portal.css does not style %s", sel)
 		}
@@ -193,6 +193,32 @@ func TestSliceBar(t *testing.T) {
 			want: []barSegment{
 				{Size: "40Gi", Text: "in use", State: segUsed, Units: 4},
 				{Size: "40Gi", Text: "free", State: segFree, Units: 4},
+			},
+		},
+		{
+			name: "static, unhealthy card: every segment unhealthy, the reason in the words",
+			card: &inventory.Card{FullSize: qty("80Gi"), Health: inventory.HealthMemoryErrors, Members: []inventory.Device{
+				member("s-0", "40Gi", false), member("s-1", "40Gi", false)}},
+			mode: inventory.ModeStatic,
+			held: heldWords(map[string]string{"s-0": "in use"}),
+			want: []barSegment{
+				{Size: "40Gi", Text: "in use; card unhealthy: memory errors", State: segUnhealthy, Units: 4},
+				{Size: "40Gi", Text: "unhealthy: memory errors", State: segUnhealthy, Units: 4},
+			},
+		},
+		{
+			name: "dynamic, unhealthy card: the allocated devices and what remains, unhealthy",
+			card: func() *inventory.Card {
+				c := dynamicCard("60Gi", []inventory.Device{member("part-0", "20Gi", false), member("part-1", "20Gi", false)},
+					inventory.Size{Memory: qty("20Gi"), Total: 4})
+				c.Health = inventory.HealthOffBus
+				return c
+			}(),
+			mode: inventory.ModeDynamic,
+			held: heldWords(map[string]string{"part-0": "held by team-a/two"}),
+			want: []barSegment{
+				{Size: "20Gi", Text: "held by team-a/two; card unhealthy: off the bus", State: segUnhealthy, Units: 2},
+				{Size: "60Gi", Text: "unhealthy: off the bus", State: segUnhealthy, Units: 6},
 			},
 		},
 		{

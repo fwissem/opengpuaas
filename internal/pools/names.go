@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/api/resource"
+
+	"github.com/fwissem/opengpuaas/internal/inventory"
 )
 
 // MemoryLabel writes a memory quantity as people say it: binary GiB written
@@ -34,4 +36,20 @@ func Title(displayName, name, model string, cardMemory *resource.Quantity) strin
 		return model + " " + MemoryLabel(*cardMemory)
 	}
 	return model
+}
+
+// HealthText says why a card is unhealthy, in words, for the pages and the
+// messages ("unhealthy: memory errors"); "" for a healthy card.
+func HealthText(h inventory.Health) string {
+	switch h {
+	case inventory.HealthOK:
+		return ""
+	case inventory.HealthMemoryErrors:
+		return "memory errors"
+	case inventory.HealthOffBus:
+		return "off the bus"
+	case inventory.HealthGone:
+		return "no longer published"
+	}
+	return "a fault the driver reports"
 }
