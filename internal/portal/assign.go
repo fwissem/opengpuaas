@@ -406,11 +406,9 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 		return p, nil
 	}
 	selected := false
-	if q, ok := sizeInput(strings.TrimSpace(in.size)); ok {
-		for i := range p.Sizes {
-			if p.Sizes[i].quantity.Cmp(q) == 0 && p.Sizes[i].Over == "" {
-				p.Sizes[i].Selected, selected = true, true
-			}
+	for i := range p.Sizes {
+		if p.Sizes[i].offers(strings.TrimSpace(in.size)) && p.Sizes[i].Over == "" {
+			p.Sizes[i].Selected, selected = true, true
 		}
 	}
 	if !selected {
@@ -502,9 +500,20 @@ func poolSizes(pv PoolView) ([]SizeOption, bool) {
 	return out, published
 }
 
+// offers tells whether s, a requested size, names o: o's own text as the form
+// sends it, or a size of the same value in the form of sizePattern (20480Mi
+// for 20Gi). Nothing else is parsed (F1), and a size is never taken as it is
+// (Rule 2).
+func (o SizeOption) offers(s string) bool {
+	if s == o.Memory {
+		return true
+	}
+	q, ok := sizeInput(s)
+	return ok && o.quantity.Cmp(q) == 0
+}
+
 // sizeInput parses a requested size that has the form of sizePattern; any
-// other string is refused unparsed. A size is then matched against the sizes
-// the pool offers, never taken as it is (Rule 2).
+// other string is refused unparsed.
 func sizeInput(s string) (resource.Quantity, bool) {
 	if !sizePattern.MatchString(s) {
 		return resource.Quantity{}, false
@@ -768,11 +777,9 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 		}
 	} else {
 		var size *SizeOption
-		if q, ok := sizeInput(in.size); ok {
-			for i := range page.Sizes {
-				if page.Sizes[i].quantity.Cmp(q) == 0 {
-					size = &page.Sizes[i]
-				}
+		for i := range page.Sizes {
+			if page.Sizes[i].offers(in.size) {
+				size = &page.Sizes[i]
 			}
 		}
 		if size == nil {

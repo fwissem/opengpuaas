@@ -638,6 +638,23 @@ func TestAssignSizeIsScreenedBeforeParsing(t *testing.T) {
 	}
 }
 
+// TestAssignOfferedSizeInExponentForm: a size the pool offers is taken as the
+// form sends it, unparsed, even in a form the screen refuses (a driver
+// publishing 4e10, offered as its canonical 40e9).
+func TestAssignOfferedSizeInExponentForm(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	s.invr.gpuPools = []v1alpha1.GPUPool{gpuPool("pool-a", true, "4e10")}
+	body := s.do("GET", "/assign?namespace=team-b&pool=pool-a&size=40e9", "alice").Body.String()
+	if !strings.Contains(body, `<option value="40e9" selected>`) || !strings.Contains(mainContent(body), `method="post"`) {
+		t.Errorf("the offered 40e9 is not chosen:\n%s", body)
+	}
+	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "40e9", "1h", ""), true)
+	if rec.Code != http.StatusSeeOther || len(s.kube.created) != 1 || s.kube.created[0].Spec.Memory.Cmp(qty("4e10")) != 0 {
+		t.Errorf("POST the offered 40e9: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestSizeInput(t *testing.T) {
 	t.Parallel()
 	for in, want := range map[string]bool{
