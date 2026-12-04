@@ -454,6 +454,8 @@ func (s *Server) countBelowLevel(ctx context.Context, inv *InventoryView, rows [
 // it, and the settings of its GPUPool.
 type poolAdmin struct {
 	Name, Title, Model, Problem string
+	// Versions is the pool's driver and CUDA versions in words (versionsText).
+	Versions string
 	// Exists tells that the pool has a GPUPool object: the form is shown
 	// only then (the controller creates the objects, the portal never does).
 	Exists      bool
@@ -710,6 +712,7 @@ func poolRows(inv *InventoryView, objs []v1alpha1.GPUPool, reservations []v1alph
 			WholeCard: cp.Mode == v1alpha1.PoolModeWholeCard, Trail: []trailRow{},
 		}
 		row.MIGBadge, row.MIGClass = migBadge(pv.migMode)
+		row.Versions = pv.VersionsText()
 		row.StaticMIG = pv.migMode == inventory.ModeStatic
 		row.FixedLayout = row.StaticMIG || pv.migMode == inventory.ModeNone
 		if row.FixedLayout {

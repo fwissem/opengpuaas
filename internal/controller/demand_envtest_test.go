@@ -28,7 +28,7 @@ func TestDemandFigures(t *testing.T) {
 
 	ga := createAssignment(t, ns, "waits", time.Hour, onPool(testPoolB, "40Gi"))
 	waitNoCapacity(t, ga, "Pool "+testPoolB+" is full, contact the administrator. No free 40Gi device in pool "+testPoolB+
-		" (4 of 4 in use); the assignment waits for a release")
+		" (4 of 4 in use); the reservation waits for a release")
 	eventually(t, 10*time.Second, "one wait counted", func(context.Context) (bool, string) {
 		v, _ := seriesValue(t, metricRequestsWaited, "pool="+testPoolB)
 		return v-waited == 1, fmt.Sprintf("%s{pool=%s} grew by %v, want 1", metricRequestsWaited, testPoolB, v-waited)
