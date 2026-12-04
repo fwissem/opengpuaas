@@ -2,8 +2,6 @@ package portal
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"html/template"
@@ -12,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -150,8 +149,12 @@ const maxCardsChangeChars = 120
 // the application namespace by the name the controller gives it: one Get per
 // card of the listed pools, at most cardHistoryGetMax per page, never a list.
 
-// cardHistoryGetMax bounds the card histories one Pools page reads.
-const cardHistoryGetMax = 64
+// cardHistoryGetMax bounds the card histories one Pools page reads;
+// cardHistoryFetchers bounds those read at once.
+const (
+	cardHistoryGetMax   = 64
+	cardHistoryFetchers = 4
+)
 
 // cardCharts are a card's charts over 24 hours and their table, or the
 // sentence said instead.
@@ -161,17 +164,15 @@ type cardCharts struct {
 	Table  template.HTML
 }
 
-// cardHistoryName is the name of a card's history, as the controller's
-// cardHistoryName (internal/controller/history.go) gives it.
-func cardHistoryName(pool, id string) string {
-	sum := sha256.Sum256([]byte(pool + "/" + id))
-	return "card-" + hex.EncodeToString(sum[:8])
-}
-
-// addCardCharts sets the card charts of rows, the cards in page order.
+// addCardCharts sets the card charts of rows: the cards chosen in page
+// order up to the bound, their histories read cardHistoryFetchers at a time,
+// each result in its own card's slot.
 func (s *Server) addCardCharts(ctx context.Context, rows []poolAdmin) {
 	ns, now := s.cfg.PolicyParams.Namespace, s.now()
 	gets, skipped := 0, 0
+	sem := make(chan struct{}, cardHistoryFetchers)
+	var wg sync.WaitGroup
+	defer wg.Wait()
 	for i := range rows {
 		row := &rows[i]
 		row.CardCharts = make([]*cardCharts, len(row.Cards))
@@ -187,24 +188,33 @@ func (s *Server) addCardCharts(ctx context.Context, rows []poolAdmin) {
 				continue
 			}
 			gets++
-			var h v1alpha1.GPUUsageHistory
-			err := s.kube.Get(ctx, client.ObjectKey{Namespace: ns, Name: cardHistoryName(row.Name, c.card.ID)}, &h)
-			switch {
-			case apierrors.IsNotFound(err):
-			case err != nil:
-				s.log.Warn("reading a card's usage history failed; its charts are not shown", "pool", row.Name, "error", err)
-				row.CardCharts[j] = &cardCharts{Empty: "The usage history of this card cannot be read now."}
-				continue
-			case h.Spec.Card == nil || h.Spec.Pool != row.Name:
-				h = v1alpha1.GPUUsageHistory{}
-			}
-			row.CardCharts[j] = drawCard(row.Name+"-"+strconv.Itoa(c.Number), "card "+strconv.Itoa(c.Number)+" of "+row.Title, c, h.Spec.Fine, now)
+			sem <- struct{}{}
+			wg.Go(func() {
+				defer func() { <-sem }()
+				row.CardCharts[j] = s.cardChartsOf(ctx, ns, row, c, now)
+			})
 		}
 	}
 	if skipped > 0 {
 		s.log.Info("the Pools page reads at most this many card histories; the other cards show no chart",
 			"bound", cardHistoryGetMax, "skipped", skipped)
 	}
+}
+
+// cardChartsOf reads card c's history in ns, by the controller's name, and
+// draws it; a history of another pool is not the card's.
+func (s *Server) cardChartsOf(ctx context.Context, ns string, row *poolAdmin, c CardView, now time.Time) *cardCharts {
+	var h v1alpha1.GPUUsageHistory
+	err := s.kube.Get(ctx, client.ObjectKey{Namespace: ns, Name: controller.CardHistoryName(row.Name, c.card.ID)}, &h)
+	switch {
+	case apierrors.IsNotFound(err):
+	case err != nil:
+		s.log.Warn("reading a card's usage history failed; its charts are not shown", "pool", row.Name, "error", err)
+		return &cardCharts{Empty: "The usage history of this card cannot be read now."}
+	case h.Spec.Card == nil || h.Spec.Pool != row.Name:
+		h = v1alpha1.GPUUsageHistory{}
+	}
+	return drawCard(row.Name+"-"+strconv.Itoa(c.Number), "card "+strconv.Itoa(c.Number)+" of "+row.Title, c, h.Spec.Fine, now)
 }
 
 // drawCard is the charts of card c's fine series over the last 24 hours:

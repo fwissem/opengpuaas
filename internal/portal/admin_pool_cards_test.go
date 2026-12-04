@@ -4,21 +4,49 @@ import (
 	"html"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/controller"
 )
 
-// TestCardHistoryName: the name the controller gives a card's history
-// (internal/controller/history.go, cardHistoryName): "card-" and the first
-// 16 hex digits of the SHA-256 of pool/card.
-func TestCardHistoryName(t *testing.T) {
+// TestPoolCardHistoriesFanOut: the card histories are read side by side, at
+// most cardHistoryFetchers at once: the cards' Gets wait at a barrier that
+// opens only when as many overlap; the results stay in page order.
+func TestPoolCardHistoriesFanOut(t *testing.T) {
 	t.Parallel()
-	if got := cardHistoryName("pool-a", "node-a/gpu-0"); got != "card-8621a927a0d7b457" {
-		t.Errorf("cardHistoryName = %q", got)
+	s := newAdminServer(t)
+	cards := len(poolCards(t, s, "pool-a")) + len(poolCards(t, s, "pool-b"))
+	want := min(cards, cardHistoryFetchers)
+	var mu sync.Mutex
+	inFlight, most := 0, 0
+	all := make(chan struct{})
+	s.kube.beforeHistoryGet = func() {
+		mu.Lock()
+		inFlight++
+		most = max(most, inFlight)
+		if inFlight == want {
+			close(all)
+		}
+		mu.Unlock()
+		select {
+		case <-all:
+		case <-time.After(5 * time.Second):
+		}
+		mu.Lock()
+		inFlight--
+		mu.Unlock()
+	}
+	body := s.do(http.MethodGet, routeAdminPools, "root").Body.String()
+	if most != want {
+		t.Errorf("%d card history Gets at once, want %d", most, want)
+	}
+	if n := strings.Count(body, "No measurements yet"); n != cards {
+		t.Errorf("%d cards say no measurements, want %d", n, cards)
 	}
 }
 
@@ -47,7 +75,7 @@ func putCardHistory(t *testing.T, s testServer, pool string, c CardView, fine *v
 	if s.kube.histories == nil {
 		s.kube.histories = map[string]*v1alpha1.GPUUsageHistory{}
 	}
-	name := cardHistoryName(pool, c.card.ID)
+	name := controller.CardHistoryName(pool, c.card.ID)
 	s.kube.histories["opengpuaas/"+name] = &v1alpha1.GPUUsageHistory{ObjectMeta: metav1.ObjectMeta{Namespace: "opengpuaas", Name: name},
 		Spec: v1alpha1.GPUUsageHistorySpec{Card: &v1alpha1.HistoryCardRef{ID: c.card.ID, Node: c.node}, Pool: pool, Fine: fine}}
 }
@@ -140,7 +168,7 @@ func TestPoolCardChartsWithoutPower(t *testing.T) {
 	cards := poolCards(t, s, "pool-a")
 	putCardHistory(t, s, "pool-a", cards[0], usageSeries(now.Add(-5*time.Minute), 5*time.Minute, repeat(288, 1024), repeat(288, 3)))
 	putCardHistory(t, s, "pool-a", cards[1], usageSeries(now.Add(-5*time.Minute), 5*time.Minute, repeat(288, 1024), repeat(288, 3)))
-	s.kube.histories["opengpuaas/"+cardHistoryName("pool-a", cards[1].card.ID)].Spec.Pool = "pool-b"
+	s.kube.histories["opengpuaas/"+controller.CardHistoryName("pool-a", cards[1].card.ID)].Spec.Pool = "pool-b"
 	blocks := cardBlocks(s.do(http.MethodGet, routeAdminPools, "root").Body.String())
 	if n := strings.Count(blocks[0], `<figure class="chart">`); n != 2 || strings.Contains(blocks[0], "GPU power draw") ||
 		strings.Contains(blocks[0], "temperature") {

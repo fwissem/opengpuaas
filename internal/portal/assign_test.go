@@ -96,6 +96,9 @@ type fakeKube struct {
 	// names of their Gets, in order.
 	poolHistories   map[string]*v1alpha1.GPUPoolHistory
 	poolHistoryGets []string
+	// beforeHistoryGet, set before any request, runs at the start of each
+	// usage history Get, outside the lock.
+	beforeHistoryGet func()
 }
 
 // newUID returns a UID of the form the API server gives.
@@ -163,6 +166,9 @@ func (k *fakeKube) put(a *v1alpha1.GPUReservation) {
 }
 
 func (k *fakeKube) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+	if _, ok := obj.(*v1alpha1.GPUUsageHistory); ok && k.beforeHistoryGet != nil {
+		k.beforeHistoryGet() // outside the lock: concurrent Gets overlap here
+	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	k.gets++

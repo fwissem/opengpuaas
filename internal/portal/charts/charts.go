@@ -126,10 +126,12 @@ func (c Line) HTML() template.HTML {
 	slots := c.Data.window(c.From, c.To)
 	main := figuresOf(slots, sc)
 	extra := make([][]slot, len(c.Extra))
+	extraFigures := make([]figures, len(c.Extra))
 	peak := main.peak
 	for i, e := range c.Extra {
 		extra[i] = e.Data.window(c.From, c.To)
-		peak = math.Max(peak, figuresOf(extra[i], sc).peak)
+		extraFigures[i] = figuresOf(extra[i], sc)
+		peak = math.Max(peak, extraFigures[i].peak)
 	}
 	top := axisTop(peak, c.Top)
 	y := yScale(top)
@@ -146,7 +148,7 @@ func (c Line) HTML() template.HTML {
 		desc += "."
 	}
 	for i, e := range c.Extra {
-		if f := figuresOf(extra[i], sc); f.readings > 0 {
+		if f := extraFigures[i]; f.readings > 0 {
 			desc += " " + e.Name + ": " + f.words() + "."
 		}
 	}

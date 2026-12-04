@@ -447,7 +447,7 @@ func (w *historyWriter) sample(now time.Time, pools map[string]*inventory.Pool, 
 			if len(c.Members) == 0 {
 				continue
 			}
-			k := cardKey{Name: cardHistoryName(name, c.ID), Pool: name, ID: truncate(c.ID, 128), Node: truncate(c.Node, maxNodeLength)}
+			k := cardKey{Name: CardHistoryName(name, c.ID), Pool: name, ID: truncate(c.ID, 128), Node: truncate(c.Node, maxNodeLength)}
 			if _, ok := w.seen[k]; !ok && len(w.seen) >= maxCardHistories {
 				capped++
 				continue
@@ -505,9 +505,9 @@ func cardState(c *inventory.Card) int32 {
 	return s
 }
 
-// cardHistoryName is the name of a card's history: DNS-safe and bounded,
+// CardHistoryName is the name of a card's history: DNS-safe and bounded,
 // whatever the pool and card identities.
-func cardHistoryName(pool, id string) string { return "card-" + shortHash(pool+"/"+id) }
+func CardHistoryName(pool, id string) string { return "card-" + shortHash(pool+"/"+id) }
 
 func shortHash(s string) string {
 	sum := sha256.Sum256([]byte(s))
