@@ -110,7 +110,7 @@ func TestHelpPageSteps(t *testing.T) {
 }
 
 // helpFallback is the line Help shows under the guide without --docs-url.
-const helpFallback = "This page is docs/user-guide.md of the release."
+const helpFallback = "This page is <code>docs/user-guide.md</code> of the release."
 
 // helpDocsLink is the text of Help's link to --docs-url: the page is the
 // user guide, so the link is the same guide published elsewhere.

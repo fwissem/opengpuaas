@@ -1,6 +1,9 @@
 package portal
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -36,13 +39,15 @@ func TestShellMarkup(t *testing.T) {
 	s := newTestServer(t)
 	body := s.do("GET", "/help", "alice").Body.String()
 	for _, want := range []string{
+		`<html lang="en" class="pf-v6-theme-dark">`,
 		`<title>Help - OpenGPUaaS</title>`,
 		`href="/static/vendor/patternfly/patternfly.min.css"`,
 		`href="/static/portal.css"`,
-		`<script src="/static/portal.js" defer></script>`,
+		portalScript,
 		`class="pf-v6-c-masthead pf-v6-theme-dark`,
 		`<nav class="pf-v6-c-nav" aria-label="Main">`,
-		`<img class="brand-mark" src="/static/favicon.svg" alt="" width="24" height="24"><span class="brand">OpenGPUaaS</span>`,
+		`<div class="pf-v6-c-masthead__brand"><span class="pf-v6-c-masthead__logo">` + logoImages + `</span></div>`,
+		themeSwitch,
 		`<a class="nav-toggle" href="#sidebar" aria-controls="sidebar" aria-label="Menu">`,
 		`<div class="pf-v6-c-page__sidebar sidebar" id="sidebar">`,
 		`<a class="nav-close" href="#main">`,
@@ -73,10 +78,10 @@ func TestSignedOutShellsHaveNoMenu(t *testing.T) {
 	r.AddCookie(&http.Cookie{Name: reloginCookie, Value: "1"})
 	for name, rec := range map[string]*httptest.ResponseRecorder{"signed out": signedOut, "sign in again": serve(strict, r)} {
 		body := rec.Body.String()
-		if !strings.Contains(body, "pf-v6-c-masthead") || !strings.Contains(body, ">OpenGPUaaS</span>") {
-			t.Errorf("%s: no masthead with the brand in %d", name, rec.Code)
+		if !strings.Contains(body, `<p class="signin-brand">`+logoImages+`</p>`) {
+			t.Errorf("%s: no logo at the top of the card in %d", name, rec.Code)
 		}
-		for _, bad := range []string{"pf-v6-c-nav", `href="/inventory"`, `href="/namespaces"`, `href="/assign"`, `href="/help"`, `href="/admin"`, "user-name"} {
+		for _, bad := range []string{"pf-v6-c-nav", `href="/inventory"`, `href="/namespaces"`, `href="/assign"`, `href="/help"`, `href="/admin"`, "user-name", "theme-switch"} {
 			if strings.Contains(body, bad) {
 				t.Errorf("%s: the page holds %q", name, bad)
 			}
@@ -109,8 +114,9 @@ func TestSignedOutPagesAreANarrowCard(t *testing.T) {
 				t.Fatalf("no narrow card:\n%s", body)
 			}
 			card, _, _ = strings.Cut(card, "</section>")
-			if !strings.HasPrefix(strings.TrimSpace(card), `<div class="page-header">`) {
-				t.Errorf("the card does not start with the page header:\n%s", card)
+			if !strings.HasPrefix(strings.TrimSpace(card), `<p class="signin-brand">`+logoImages+`</p>
+  <div class="page-header">`) {
+				t.Errorf("the card does not start with the logo and the page header:\n%s", card)
 			}
 			if !strings.Contains(card, tt.last) {
 				t.Errorf("the card lacks %q:\n%s", tt.last, card)
@@ -167,8 +173,187 @@ func TestResultOfAnActionIsShownOnceAsAnAlert(t *testing.T) {
 }
 
 // portalScript is the one script tag of the base layout: an external file of
-// the portal's own, never an inline script.
-const portalScript = `<script src="/static/portal.js" defer></script>`
+// the portal's own, never an inline script. Not deferred: its first
+// statements apply the reader's stored theme before the first paint.
+const portalScript = `<script src="/static/portal.js"></script>`
+
+// logoImages are the logo (decision 39): the brand files as they are, one
+// per theme, which the stylesheet switches.
+const logoImages = `<img class="logo logo-on-dark" src="/static/brand/opengpuaas-logo-on-dark.svg" alt="OpenGPUaaS" width="632" height="120">` +
+	`<img class="logo logo-on-light" src="/static/brand/opengpuaas-logo.svg" alt="OpenGPUaaS" width="635" height="120">`
+
+// themeSwitch is the masthead's light/dark switch (decision 37), hidden
+// until portal.js shows it: without script it could do nothing.
+const themeSwitch = `<button type="button" class="theme-switch" id="theme-switch" aria-pressed="false" hidden>Light theme</button>`
+
+// brandFiles are the SHA-256 of the logo files (decision 39), copied byte
+// for byte from the owner's brand folder: a changed logo needs a deliberate
+// change here.
+var brandFiles = map[string]string{
+	"opengpuaas-icon.svg":         "5a612b2cd034f10d0e662f994fad6a4b09edb2410c2ead3ac8fdd1d96d9ffffa",
+	"opengpuaas-icon-light.svg":   "bad54305e9081b2bd87654b4fb463858928dbdef96f79e657dad2271e2c18756",
+	"opengpuaas-logo.svg":         "d0d1ba6835f684afeafc36837ad8b95259f4892fa65f4026bde34a0263c63cb7",
+	"opengpuaas-logo-black.svg":   "380ca9cfa5363532ac538f992d0a921da890a79f7460de746074cc733435ee9d",
+	"opengpuaas-logo-on-dark.svg": "0f8317edaa8b21bdb7321b929c0cef3cd199e7d2c5b90ef9a9927a1adf303101",
+	"opengpuaas-logo-white.svg":   "831053adf73cded10be4e167ecb6538a2e68f892208855c5030572c28d2ade69",
+}
+
+func TestBrandFilesAreTheOwnersFiles(t *testing.T) {
+	t.Parallel()
+	entries, err := fs.ReadDir(ui.Static(), "brand")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != len(brandFiles) {
+		t.Errorf("%d files in static/brand, want %d", len(entries), len(brandFiles))
+	}
+	for name, want := range brandFiles {
+		b, err := fs.ReadFile(ui.Static(), "brand/"+name)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if got := fmt.Sprintf("%x", sha256.Sum256(b)); got != want {
+			t.Errorf("%s: SHA-256 %s, want %s", name, got, want)
+		}
+		// Served as an <img>, an SVG runs no script; it must not fetch either.
+		if s := string(b); strings.Contains(s, "<script") || strings.Contains(s, "href=") || strings.Contains(s, "url(") {
+			t.Errorf("%s holds a script or a reference", name)
+		}
+	}
+}
+
+// Every page's tab icon is the brand's icon: the pages keep naming
+// /static/favicon.svg, whose bytes are opengpuaas-icon.svg.
+func TestTabIconIsTheBrandIcon(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	for name, body := range renderedPages(t, s) {
+		if !strings.Contains(body, `<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">`) {
+			t.Errorf("%s: no tab icon", name)
+		}
+	}
+	icon, err := fs.ReadFile(ui.Static(), "brand/opengpuaas-icon.svg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec := s.do(http.MethodGet, "/static/favicon.svg", ""); rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), icon) {
+		t.Errorf("/static/favicon.svg: %d, not the brand icon", rec.Code)
+	}
+}
+
+// mastheadOf is the masthead of a page.
+func mastheadOf(body string) string {
+	_, h, _ := strings.Cut(body, `<header class="pf-v6-c-masthead`)
+	h, _, _ = strings.Cut(h, "</header>")
+	return h
+}
+
+// The masthead carries the logo, never the name as text (decision 39); the
+// pages without a session carry it at the top of their card, the guides
+// above their title.
+func TestLogoNotTheNameAsText(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	for name, body := range renderedPages(t, s) {
+		m := mastheadOf(body)
+		if !strings.Contains(m, `<div class="pf-v6-c-masthead__brand"><span class="pf-v6-c-masthead__logo">`+logoImages+`</span></div>`) {
+			t.Errorf("%s: the masthead lacks the logo:\n%s", name, m)
+		}
+		if strings.Contains(m, `class="brand"`) || strings.Contains(m, ">OpenGPUaaS<") {
+			t.Errorf("%s: the masthead writes the name as text", name)
+		}
+		if strings.Contains(name, "sign in again") || strings.Contains(name, "signed out") {
+			if !strings.Contains(body, `<p class="signin-brand">`+logoImages+`</p>`) {
+				t.Errorf("%s: no logo in the card", name)
+			}
+		}
+	}
+	// A fresh server: the pages above used up alice's request budget.
+	g := newAdminServer(t)
+	for _, p := range []struct{ path, user string }{{"/help", "alice"}, {"/admin/guide", "root"}} {
+		body := mainContent(g.do(http.MethodGet, p.path, p.user).Body.String())
+		if !strings.Contains(body, `<div class="page-header">
+  <p class="guide-brand">`+logoImages+`</p>
+  <h1>`) {
+			t.Errorf("%s: no logo above the guide's title:\n%s", p.path, body)
+		}
+	}
+}
+
+// The light/dark switch (decision 37): every page is dark from the server,
+// the switch is a button that says its state and is shown by the script
+// only; the choice stays in the browser (localStorage), never a cookie.
+func TestThemeSwitch(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	for name, body := range renderedPages(t, s) {
+		if !strings.HasPrefix(body, "<!DOCTYPE html>\n<html lang=\"en\" class=\"pf-v6-theme-dark\">\n") {
+			t.Errorf("%s: the root is not dark by default", name)
+		}
+		signedIn := strings.Contains(body, `class="user-name"`)
+		if signedIn != strings.Contains(mastheadOf(body), themeSwitch) {
+			t.Errorf("%s: signed in %v, theme switch %v", name, signedIn, !signedIn)
+		}
+		head, _, _ := strings.Cut(body, "</head>")
+		script, css := strings.Index(head, portalScript), strings.Index(head, `<link rel="stylesheet"`)
+		if script < 0 || css < 0 || script > css {
+			t.Errorf("%s: portal.js is not in <head> before the stylesheets", name)
+		}
+	}
+	src, err := fs.ReadFile(ui.Static(), "portal.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := string(src)
+	for _, want := range []string{"'opengpuaas-theme'", "'opengpuaas-menu'", "getElementById('theme-switch')", "setAttribute('aria-pressed'", "classList.toggle('pf-v6-theme-dark'"} {
+		if !strings.Contains(js, want) {
+			t.Errorf("portal.js lacks %q", want)
+		}
+	}
+	// The stored theme applies before the first paint: at the top of the
+	// script, not in a DOMContentLoaded handler.
+	if i := strings.Index(js, "getItem(THEME)"); i < 0 || i > strings.Index(js, "addEventListener('DOMContentLoaded'") {
+		t.Error("portal.js does not apply the stored theme before the page is parsed")
+	}
+	if strings.Contains(strings.ToLower(js), "cookie") {
+		t.Error("portal.js touches a cookie")
+	}
+}
+
+// navIcon is one entry of the side menu: its icon (decorative) and its label.
+var navIcon = regexp.MustCompile(`class="pf-v6-c-nav__link(?: pf-m-current)?"><span class="nav-icon (nav-icon-[a-z]+)" aria-hidden="true"></span><span class="nav-label">`)
+
+// Every entry of the side menu has its icon before its label (decision 37):
+// one per destination, the two Billing entries sharing theirs.
+func TestEveryMenuEntryHasAnIcon(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	for _, tt := range []struct {
+		user    string
+		entries int
+	}{{"alice", len(userMenu)}, {"root", len(userMenu) + len(adminMenu)}} {
+		body := s.do(http.MethodGet, "/help", tt.user).Body.String()
+		icons := navIcon.FindAllStringSubmatch(body, -1)
+		if n := strings.Count(body, `class="pf-v6-c-nav__link`); len(icons) != tt.entries || n != tt.entries {
+			t.Errorf("%s: %d entries with an icon of %d, want %d", tt.user, len(icons), n, tt.entries)
+		}
+		seen := map[string]int{}
+		for _, m := range icons {
+			seen[m[1]]++
+		}
+		for class, n := range seen {
+			if n > 1 && class != "nav-icon-billing" {
+				t.Errorf("%s: %s used %d times", tt.user, class, n)
+			}
+		}
+	}
+	// The icons' font is served from the binary.
+	rec := s.do(http.MethodGet, "/static/vendor/patternfly/assets/fonts/webfonts/fa-solid-900.woff2", "")
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "font/woff2" {
+		t.Errorf("fa-solid-900.woff2: %d %q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+}
 
 // noPortalScript is body without portalScript, so that a check for any other
 // script still catches it.
@@ -332,7 +517,7 @@ var (
 		`<h2 class="pf-v6-c-nav__section-title" id="nav-admin">Administration</h2>\s*<ul class="pf-v6-c-nav__list" role="list">(.*?)</ul>\s*</section>`)
 	// menuItem: 1 the href, 2 aria-current, 3 pf-m-current, 4 the words, 5 what follows them (the badge).
 	menuItem = regexp.MustCompile(`<li class="pf-v6-c-nav__item"><a href="([^"]+)"( aria-current="page")? class="pf-v6-c-nav__link( pf-m-current)?">` +
-		`([A-Za-z ]+?)((?: <span .*?)?)</a></li>`)
+		`<span class="nav-icon nav-icon-[a-z]+" aria-hidden="true"></span><span class="nav-label">([A-Za-z ]+?)</span>((?: <span .*?)?)</a></li>`)
 )
 
 // menuItems returns the entries of list, the inside of one menu list, failing
@@ -640,5 +825,48 @@ func TestStylesheetKeepsHiddenElementsHidden(t *testing.T) {
 	}
 	if !strings.Contains(string(css), "[hidden] { display: none !important; }") {
 		t.Error("portal.css lacks the global [hidden] rule")
+	}
+}
+
+var (
+	cssComment = regexp.MustCompile(`(?s)/\*.*?\*/`)
+	// cssColour is a colour written as a value: a hex code, a colour
+	// function or a named colour other than transparent and currentColor.
+	cssColour = regexp.MustCompile(`(?i)#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\(|:\s*(?:white|black|red|green|blue|gray|grey)\b`)
+)
+
+// The stylesheet keeps the Floor of the design (decision 37, hallmark): every
+// colour and font through a token declared once, in the block at its top (the
+// light values, then the dark ones); never transition: all; a visible focus;
+// no transition when the reader asks for reduced motion.
+func TestStylesheetFloor(t *testing.T) {
+	t.Parallel()
+	b, err := fs.ReadFile(ui.Static(), "portal.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	css := cssComment.ReplaceAllString(string(b), "")
+	const darkTokens = ":root.pf-v6-theme-dark {"
+	_, after, ok := strings.Cut(css, darkTokens)
+	if !ok || strings.Count(css, ":root {") != 1 {
+		t.Fatal("portal.css has no single token block (:root, then :root.pf-v6-theme-dark)")
+	}
+	_, rules, _ := strings.Cut(after, "}")
+	if m := cssColour.FindString(rules); m != "" {
+		t.Errorf("a colour past the token block: %q", m)
+	}
+	for _, m := range regexp.MustCompile(`font-family:\s*([^;}]+)`).FindAllStringSubmatch(rules, -1) {
+		if !strings.HasPrefix(strings.TrimSpace(m[1]), "var(--gp-font-") {
+			t.Errorf("a font past the token block: %q", m[0])
+		}
+	}
+	if strings.Contains(css, "transition: all") {
+		t.Error("portal.css has transition: all")
+	}
+	if !strings.Contains(css, ":focus-visible {") {
+		t.Error("portal.css has no :focus-visible rule")
+	}
+	if !strings.Contains(css, "@media (prefers-reduced-motion: reduce) {") {
+		t.Error("portal.css has no reduced-motion block")
 	}
 }
