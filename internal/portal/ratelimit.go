@@ -16,20 +16,21 @@ const (
 	WriteRateWindow = time.Minute
 	// TokenWriteRateLimit is how many state-changing requests may be sent in
 	// WriteRateWindow before their fresh token review, which costs two API
-	// calls (F7). The review is what tells who sends a request, so this
-	// limit cannot wait for it: a token whose identity is cached from an
-	// earlier review counts against that identity, any other token against
-	// its own hash, apart (mutating.go). It is well above WriteRateLimit: a
-	// person using the pages never reaches it.
+	// calls (F7), per identity. The review is what tells who sends a
+	// request, so this limit cannot wait for it: it counts against the
+	// identity an earlier review of the same token cached (mutating.go). It
+	// is well above WriteRateLimit: a person using the pages never reaches
+	// it.
 	TokenWriteRateLimit = 60
+	// UnknownTokenReviewRateLimit is how many writes whose token has no
+	// cached identity may reach their fresh review in WriteRateWindow, all
+	// such tokens together, for the whole portal (F7): a flood of made-up
+	// tokens costs at most that many reviews.
+	UnknownTokenReviewRateLimit = 300
 
 	// maxRateBuckets bounds the memory of a limiter of identities: past
 	// it, the bucket used the longest time ago is dropped.
 	maxRateBuckets = 10000
-	// maxUnknownTokenBuckets bounds the limiter of tokens without a cached
-	// identity, apart from the identities' so that a flood of made-up
-	// tokens drops only other made-up tokens' buckets.
-	maxUnknownTokenBuckets = 1000
 )
 
 // rateLimiter is an in-memory token bucket per key (an identity's Key, or a

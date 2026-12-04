@@ -321,21 +321,16 @@ func (a *Authenticator) authenticate(r *http.Request, fresh bool) (Identity, err
 // caller must not store or log it.
 func (a *Authenticator) Token(r *http.Request) (string, error) { return a.token(r) }
 
-// Cached returns the identity cached for the request's token by an earlier
-// review, with no review and no API call; ok is false when the token is
-// missing or malformed, signed out, refused recently, or not cached. It is
-// not an authentication: the portal uses it only to choose whose rate limit
-// a write counts against before the write's fresh review (F7).
-func (a *Authenticator) Cached(r *http.Request) (id Identity, ok bool) {
-	token, err := a.token(r)
-	if err != nil {
-		return Identity{}, false
-	}
-	key := TokenKey(token)
+// CachedByKey returns the identity an earlier review cached for the token
+// whose TokenKey is key, with no review and no API call; ok is false when
+// the token is signed out, refused recently, or not cached. It is not an
+// authentication: the portal uses it only to choose whose rate limit a write
+// counts against before the write's fresh review (F7).
+func (a *Authenticator) CachedByKey(key string) (id Identity, ok bool) {
 	if a.revoked.has(key) {
 		return Identity{}, false
 	}
-	id, ok, err = a.lookup(key)
+	id, ok, err := a.lookup(key)
 	return id, ok && err == nil
 }
 

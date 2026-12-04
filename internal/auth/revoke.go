@@ -51,6 +51,10 @@ type revokedSet struct {
 	order   *list.List // of *revokedEntry; front is the oldest
 	items   map[string]*list.Element
 	users   map[string][]*list.Element // per user, oldest first
+	// earliest is a time no entry expires before, zero when not known: a
+	// full set looks for expired entries only once one can have expired, not
+	// on every refused sign-out.
+	earliest time.Time
 }
 
 type revokedEntry struct {
@@ -113,17 +117,23 @@ func (s *revokedSet) add(key, user string, until time.Time) error {
 	if len(s.users[user]) >= s.perUser {
 		return ErrRevokedUserFull
 	}
-	if s.order.Len() >= s.max {
+	if s.order.Len() >= s.max && !now.Before(s.earliest) {
+		s.earliest = time.Time{}
 		for el := s.order.Front(); el != nil; {
 			next := el.Next()
 			if expired(el) {
 				s.remove(el)
+			} else if e := el.Value.(*revokedEntry); s.earliest.IsZero() || e.until.Before(s.earliest) {
+				s.earliest = e.until
 			}
 			el = next
 		}
 	}
 	if s.order.Len() >= s.max {
 		return ErrRevokedListFull
+	}
+	if !s.earliest.IsZero() && until.Before(s.earliest) {
+		s.earliest = until
 	}
 	el := s.order.PushBack(&revokedEntry{key: key, user: user, until: until})
 	s.items[key] = el

@@ -596,6 +596,13 @@ func TestBillingGeneratedAtIsTheComputationTime(t *testing.T) {
 	if got := decodeBilling(t, s.do("GET", path, "alice").Body.String()).GeneratedAt; got == first {
 		t.Errorf("generatedAt after the records expired is still %s", got)
 	}
+	// A month without records is computed once too.
+	empty := "/api/v1/billing/2025-12/teams/team-b/report.json"
+	first = decodeBilling(t, s.do("GET", empty, "alice").Body.String()).GeneratedAt
+	s.clk.Advance(30 * time.Second)
+	if got := decodeBilling(t, s.do("GET", empty, "alice").Body.String()).GeneratedAt; got != first {
+		t.Errorf("generatedAt of an empty month's cached figures %s, want the computation's %s", got, first)
+	}
 }
 
 // TestBillingReadsAreRateLimited (F11): past BillingReadRateLimit billing

@@ -83,11 +83,11 @@ type computed struct {
 // (F11), so a request no longer recomputes every team's. Concurrent misses
 // share one computation. The value is shared: callers only read it.
 func (c *billingCache) derived(m billing.Month, rs []billing.Record, key string, now time.Time, compute func(time.Time) any) computed {
-	// cached tells whether rs are the records cached for m (the same slice).
-	// The caller holds c.mu.
+	// cached tells whether rs are the records cached for m: the same slice,
+	// or both empty, which give the same figures. The caller holds c.mu.
 	cached := func() (cachedRecords, bool) {
 		cur, ok := c.months[m]
-		return cur, ok && len(rs) > 0 && len(cur.records) == len(rs) && &cur.records[0] == &rs[0]
+		return cur, ok && len(cur.records) == len(rs) && (len(rs) == 0 || &cur.records[0] == &rs[0])
 	}
 	c.mu.Lock()
 	cur, ok := cached()
@@ -99,11 +99,13 @@ func (c *billingCache) derived(m billing.Month, rs []billing.Record, key string,
 	case hit:
 		return v
 	}
-	got, _, _ := c.flight.Do(fmt.Sprintf("derived\x00%s\x00%s\x00%p", m, key, &rs[0]), func() (any, error) {
+	// One flight per cached entry, told apart by the time it was read.
+	read := cur.at
+	got, _, _ := c.flight.Do(fmt.Sprintf("derived\x00%s\x00%s\x00%d", m, key, read.UnixNano()), func() (any, error) {
 		v := computed{compute(now), now}
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		if cur, ok := cached(); ok {
+		if cur, ok := cached(); ok && cur.at.Equal(read) {
 			if cur.derived == nil {
 				cur.derived = map[string]computed{}
 				c.months[m] = cur

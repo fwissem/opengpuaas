@@ -126,8 +126,8 @@ type Server struct {
 	kube       Kube
 	limiter    *rateLimiter
 	// reviewLimiter and unknownLimiter bound the writes sent before their
-	// fresh token review: per cached identity, and per token without one
-	// (mutating.go).
+	// fresh token review: per cached identity, and all tokens without one
+	// together (mutating.go).
 	reviewLimiter, unknownLimiter *rateLimiter
 	// signOutFullLogged is when a full sign-out list was last logged
 	// (signout.go), in Unix nanoseconds.
@@ -182,7 +182,7 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 	clock := func() time.Time { return s.now() }
 	s.limiter = newRateLimiter(WriteRateLimit, WriteRateWindow, maxRateBuckets, clock)
 	s.reviewLimiter = newRateLimiter(TokenWriteRateLimit, WriteRateWindow, maxRateBuckets, clock)
-	s.unknownLimiter = newRateLimiter(TokenWriteRateLimit, WriteRateWindow, maxUnknownTokenBuckets, clock)
+	s.unknownLimiter = newRateLimiter(UnknownTokenReviewRateLimit, WriteRateWindow, 1, clock)
 	s.billingLimiter = newRateLimiter(BillingReadRateLimit, time.Minute, maxRateBuckets, clock)
 	s.api = map[string]http.HandlerFunc{
 		routeMe:             s.handleMe,
@@ -419,7 +419,7 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 	case !known || (r.Method != http.MethodGet && r.Method != http.MethodHead):
 		w.Header().Set("Allow", allow)
 		s.refuseMethod(w, r)
-	case queryFieldTooLong(r.URL.RawQuery):
+	case fieldTooLong(r.URL.Query()):
 		// A write's query is in the form the write guard caps.
 		s.refuseFieldTooLong(w, r)
 	default:

@@ -164,6 +164,29 @@ func TestRevokedSetFullDropsExpiredFirst(t *testing.T) {
 	}
 }
 
+// TestRevokedSetFullScansOnlyWhenOneCanHaveExpired: a full set remembers the
+// earliest expiry of its entries and refuses at once until then; at that time
+// the expired entry makes room.
+func TestRevokedSetFullScansOnlyWhenOneCanHaveExpired(t *testing.T) {
+	t.Parallel()
+	clk := newFakeClock()
+	s := newRevokedSet(3, 16, clk.Now)
+	for i, d := range []time.Duration{3 * time.Hour, time.Hour, 2 * time.Hour} {
+		mustAdd(t, s, fmt.Sprint(i), fmt.Sprint("user-", i), clk.Now().Add(d))
+	}
+	if err := s.add("x", "user-x", clk.Now().Add(time.Hour)); !errors.Is(err, ErrRevokedListFull) {
+		t.Fatalf("add to a full set: %v", err)
+	}
+	if want := clk.Now().Add(time.Hour); !s.earliest.Equal(want) {
+		t.Errorf("earliest %v, want %v", s.earliest, want)
+	}
+	clk.Advance(time.Hour)
+	mustAdd(t, s, "y", "user-y", clk.Now().Add(time.Hour))
+	if s.has("1") || !s.has("0") || !s.has("y") {
+		t.Error("the entry expired first did not make room for the new one")
+	}
+}
+
 // TestRevokedSetPerUserCap (F13): past perUser live entries, the user's
 // further sign-out is refused and none of their entries goes; another user is
 // not affected; the user's expired entries make room.

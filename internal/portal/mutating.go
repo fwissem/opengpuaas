@@ -25,26 +25,15 @@ const MaxWriteBodyBytes = 1 << 20
 // longest field its pages send is 317 bytes (F1).
 const maxFieldBytes = 1024
 
-// fieldTooLong reports whether a value of v is longer than maxFieldBytes.
+// fieldTooLong reports whether a name or a value of v is longer than
+// maxFieldBytes.
 func fieldTooLong(v url.Values) bool {
-	for _, vs := range v {
+	for k, vs := range v {
+		if len(k) > maxFieldBytes {
+			return true
+		}
 		for _, x := range vs {
 			if len(x) > maxFieldBytes {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// queryFieldTooLong is fieldTooLong for a raw query, without parsing it
-// whole: a value is decoded only when its escaped form is over the bound.
-func queryFieldTooLong(raw string) bool {
-	for raw != "" {
-		var pair string
-		pair, raw, _ = strings.Cut(raw, "&")
-		if _, v, _ := strings.Cut(pair, "="); len(v) > maxFieldBytes {
-			if u, err := url.QueryUnescape(v); err != nil || len(u) > maxFieldBytes {
 				return true
 			}
 		}
@@ -153,8 +142,9 @@ func (m *mutatingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			text: "This address takes only the portal's own forms. Go back and use the page's own form."})
 		return
 	}
+	sameOrigin := fromPublicOrigin(r, s.publicOrigin)
 	authenticate := func() (auth.Identity, bool) {
-		if !s.allowFreshReview(r) {
+		if !s.allowFreshReview(r, sameOrigin) {
 			s.log.Info("write rate limit of a token exceeded", append([]any{"path", r.URL.Path}, s.claimedAttrs(r)...)...)
 			w.Header().Set("Retry-After", "1")
 			s.refuseTooMany(w, r)
@@ -191,7 +181,7 @@ func (m *mutatingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.renderWritesDisabled(w, r, id, m.admin)
 		return
 	}
-	if !fromPublicOrigin(r, s.publicOrigin) {
+	if !sameOrigin {
 		attrs := []any{"path", r.URL.Path,
 			"origin", len(r.Header.Values("Origin")) > 0, "referer", len(r.Header.Values("Referer")) > 0}
 		if m.admin {
@@ -215,8 +205,14 @@ func (m *mutatingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.refuseStale(w, r.WithContext(auth.WithIdentity(r.Context(), id)))
 		return
 	}
-	// A form that cannot be parsed stays the handler's to refuse, as before.
-	if err := r.ParseForm(); err == nil && fieldTooLong(r.Form) {
+	// Parsed here once: ParseForm keeps its first result, so a handler that
+	// parses again would not see the error.
+	if err := r.ParseForm(); err != nil {
+		s.log.Info("write refused: the form cannot be parsed", "path", r.URL.Path, "user", id.User, "error", err)
+		s.refuseBadForm(w, r.WithContext(auth.WithIdentity(r.Context(), id)))
+		return
+	}
+	if fieldTooLong(r.Form) {
 		s.refuseFieldTooLong(w, r.WithContext(auth.WithIdentity(r.Context(), id)))
 		return
 	}
@@ -230,26 +226,28 @@ func (m *mutatingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // before its fresh token review, which costs two API calls (F7). The review
 // is what tells who sends a request, so the limit cannot be keyed on the
 // identity it returns. It is keyed instead on the identity an earlier review
-// of the same token cached: a user's tokens share one bucket, which a flood
-// of made-up tokens cannot evict, since a token without a cached identity
-// counts by its hash in a limiter of its own. A request from another origin
-// counts apart, so forged cross-site writes carrying a victim's token (an
-// admin route reviews the token before the origin check) cannot drain the
-// victim's bucket. A request without a well-formed token is refused by the
-// review, which makes no API call for it.
-func (s *Server) allowFreshReview(r *http.Request) bool {
+// of the same token cached: a user's tokens share one bucket, which made-up
+// tokens cannot evict. Every token without a cached identity shares one
+// bucket for the whole portal (UnknownTokenReviewRateLimit), so a flood of
+// made-up tokens costs at most that many reviews. A request from another
+// origin (sameOrigin false) counts apart, so forged cross-site writes
+// carrying a victim's token (an admin route reviews the token before the
+// origin check) cannot drain the victim's bucket. A request without a
+// well-formed token is refused by the review, which makes no API call for it.
+func (s *Server) allowFreshReview(r *http.Request, sameOrigin bool) bool {
 	tok, err := s.authn.Token(r)
 	if err != nil {
 		return true
 	}
-	l, key := s.unknownLimiter, auth.TokenKey(tok)
-	if id, ok := s.authn.Cached(r); ok {
-		l, key = s.reviewLimiter, id.Key()
+	id, ok := s.authn.CachedByKey(auth.TokenKey(tok))
+	if !ok {
+		return s.unknownLimiter.allow("")
 	}
-	if !fromPublicOrigin(r, s.publicOrigin) {
+	key := id.Key()
+	if !sameOrigin {
 		key = "cross-origin\x00" + key
 	}
-	return l.allow(key)
+	return s.reviewLimiter.allow(key)
 }
 
 // maxClaimedUserLog bounds the claimed user name written to a log line.

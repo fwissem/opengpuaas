@@ -312,6 +312,54 @@ func TestUnknownTokensDoNotEvictKnownBuckets(t *testing.T) {
 	}
 }
 
+// TestUnknownTokenReviewsAreBoundedTogether: tokens without a cached
+// identity share one bucket of UnknownTokenReviewRateLimit reviews a minute
+// for the whole portal, so 1,000 made-up tokens cost at most that many
+// reviews; alice, whose identity is cached, still writes.
+func TestUnknownTokenReviewsAreBoundedTogether(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	cookie, tok := csrfFor(t, s, tokenAlice)
+	s.srv.writes["POST "+testWritePath] = s.srv.mutating(func(w http.ResponseWriter, _ *http.Request, _ auth.Identity, _ FreshChecker) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	before := s.tokens.calls
+	for i := range 1000 {
+		writeAs(s, fmt.Sprint("sha256~junk-", i), nil, "", testPublicURL)
+	}
+	if got := s.tokens.calls - before; got > 300 {
+		t.Errorf("%d token reviews for 1,000 made-up tokens in a minute, want at most 300", got)
+	}
+	if code := writeAs(s, tokenAlice, cookie, tok, testPublicURL); code != http.StatusNoContent {
+		t.Errorf("alice after the flood: %d, want 204", code)
+	}
+}
+
+// TestUnparsableWriteFormIs400: a form the write guard cannot parse (a body
+// over MaxWriteBodyBytes) is refused there with 400: Go's ParseForm keeps
+// its first result, so a handler parsing again would not see the error.
+func TestUnparsableWriteFormIs400(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	cookie, tok := csrfFor(t, s, tokenRoot)
+	s.srv.writes["POST "+testWritePath] = s.srv.mutatingAdmin(func(w http.ResponseWriter, r *http.Request, _ auth.Identity, _ FreshChecker) {
+		if err := r.ParseForm(); err != nil { // as the admin handlers do
+			s.srv.refuseBadForm(w, r)
+			return
+		}
+		s.srv.refuseNotFound(w, r)
+	})
+	r := httptest.NewRequest("POST", testWritePath, strings.NewReader("a="+strings.Repeat("b", MaxWriteBodyBytes)))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Header.Set(auth.DefaultTokenHeader, tokenRoot)
+	r.Header.Set(auth.CSRFHeaderName, tok)
+	r.Header.Set("Origin", testPublicURL)
+	r.AddCookie(cookie)
+	if rec := serve(s, r); rec.Code != http.StatusBadRequest {
+		t.Errorf("a body over the limit: %d, want 400", rec.Code)
+	}
+}
+
 func TestMethodsOnWritePath(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
