@@ -36,7 +36,7 @@
     </tbody>
   </table>
   {{else}}
-  {{template "emptystate" (emptyState 3 "No reservation ended in this period" (printf "No reservation with a billing record ended in %s (UTC); pick another month above." .Month))}}
+  {{template "emptystate" (emptyState 3 "No reservation ended in this period" (printf "None ended in %s (UTC); pick another month above." .Month))}}
   {{end}}
 </section>
 {{end}}

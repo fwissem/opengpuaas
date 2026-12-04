@@ -399,6 +399,9 @@ func adminTiles(items []v1alpha1.GPUReservation, waiting int, inv *InventoryView
 			counts = append(counts, strconv.Itoa(n)+" "+strings.ToLower(string(ph)))
 		}
 	}
+	if len(counts) == 0 {
+		counts = []string{"none yet"}
+	}
 	tiles := []tile{
 		{Label: "Reservations", Figure: strconv.Itoa(len(items)), Note: strings.Join(counts, ", ")},
 		{Label: "Waiting for approval", Figure: strconv.Itoa(waiting), Note: "Lifetime requests; see Approvals"},

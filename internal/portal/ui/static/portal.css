@@ -573,3 +573,5 @@ input[type="number"] { width: 6em; }
    wraps; a row's form (Namespaces, Change) is one line of fields, no frame. */
 .filters .filter { display: inline-flex; align-items: center; gap: var(--pf-t--global--spacer--sm); }
 .inline-form fieldset { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--pf-t--global--spacer--sm); min-width: 0; margin: 0; padding: 0; border: 0; }
+/* A note over a table or the filters, a sub-title in a card: a step apart. */
+.card > p + :is(.table, .filters), .card > .table + h4 { margin-block-start: var(--pf-t--global--spacer--md); }

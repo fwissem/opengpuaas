@@ -1383,7 +1383,8 @@ func TestAdminEmptyStates(t *testing.T) {
 			body: emptyBody("/admin"),
 			want: []string{"No reservation.</td>", `<h3 class="pf-v6-c-empty-state__title-text">No reservation yet</h3>`,
 				"<p>Reservations appear here when a team reserves a GPU.</p>", `<a class="btn btn-primary" href="/inventory">See the inventory</a>`,
-				"No event (events are kept for a limited time by the cluster)."},
+				"No event (events are kept for a limited time by the cluster).",
+				`<dt>Reservations</dt><dd class="tile-figure">0</dd><dd class="tile-note">none yet</dd>`},
 		},
 		{
 			name: "reservations filtered: the row alone",
@@ -1406,7 +1407,7 @@ func TestAdminEmptyStates(t *testing.T) {
 			name: "past reservations",
 			body: emptyBody("/admin/past"),
 			want: []string{`<h3 class="pf-v6-c-empty-state__title-text">No reservation ended in this period</h3>`,
-				"<p>No reservation with a billing record ended in 2026-01 (UTC); pick another month above.</p>"},
+				"<p>None ended in 2026-01 (UTC); pick another month above.</p>"},
 			not: []string{"<table", "pf-v6-c-empty-state__actions"},
 		},
 		{
