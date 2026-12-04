@@ -73,9 +73,10 @@ func TestTableHeaders(t *testing.T) {
 		figures = []string{"Reserved GB-hours", "Reserved card-hours", "Used GPU-hours", "Cost units"}
 	)
 	want := map[string][][]string{
-		"alice /inventory":  {sizes, cards, sizes, cards},
-		"alice /namespaces": {{"Pool", "Access", "Team used", "Limit", "Remaining", "Lifetime: used of limit"}},
-		"alice /billing":    {append([]string{"Namespace"}, figures...)},
+		"alice /inventory": {sizes, cards, sizes, cards},
+		"alice /namespaces": {{"Pool", "Access", "Team used", "Limit", "Remaining", "Lifetime: used of limit"},
+			{"Name", "Pool and size", "From", "To", "Ended"}},
+		"alice /billing": {append([]string{"Namespace"}, figures...)},
 		"root /admin": {
 			{"Namespace / name", "Requester", "Pool and slice", "Status", "Usage", "Ends", "Actions"},
 			{"When", "Object", "Reason", "Message", "Source"},
@@ -94,6 +95,7 @@ func TestTableHeaders(t *testing.T) {
 			"Lifetime limit", "Decision"}},
 		"root /admin/fragmentation": {frag, frag},
 		"root /admin/billing":       {append([]string{"Team"}, figures...)},
+		"root /admin/past":          {{"Namespace / name", "Team", "Pool and size", "From", "To", "Ended", "Duration"}},
 	}
 	pages := renderedPages(t, pageFixture(t))
 	for name, page := range pages {
@@ -133,7 +135,7 @@ func TestPageTimes(t *testing.T) {
 		}
 	}
 	for _, name := range []string{"alice /inventory", "alice /namespaces", "alice /billing", "root /admin/teams", "root /admin/teams/team-b",
-		"root /admin/pools", "root /admin/approvals", "root /admin/fragmentation", "root /admin/namespaces"} {
+		"root /admin/pools", "root /admin/approvals", "root /admin/fragmentation", "root /admin/namespaces", "root /admin/past"} {
 		if !strings.Contains(pages[name], "<time datetime=") {
 			t.Errorf("%s: no <time>", name)
 		}
@@ -144,13 +146,14 @@ func TestPageTimes(t *testing.T) {
 }
 
 // TestSortControls (decision 33): PatternFly's sort control is on the
-// sortable header alone (Usage on Admin > Reservations, which sorts by GET
-// parameter); every other header of every page is plain.
+// sortable header alone (Usage on Admin > Reservations and From on its Past
+// reservations, which sort by GET parameter); every other header of every
+// page is plain.
 func TestSortControls(t *testing.T) {
 	t.Parallel()
 	for name, page := range renderedPages(t, pageFixture(t)) {
 		want := 0
-		if name == "root /admin" {
+		if name == "root /admin" || name == "root /admin/past" {
 			want = 1
 		}
 		if n := strings.Count(page, "pf-v6-c-table__sort"); n != 2*want {

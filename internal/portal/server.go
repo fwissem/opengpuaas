@@ -192,6 +192,8 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		routeAdminLifetime:        s.handleAdminLifetimeConfirm,
 		routeAdminNamespaces:      s.handleAdminNamespacesPage,
 		routeAdminGuide:           s.handleAdminGuidePage,
+		// Past reservations, from the billing records (admin_past.go).
+		routeAdminPast: s.handleAdminPastPage,
 		// The billing report and its files (decision 16), read only; each
 		// handler checks who may read whose figures (billing.go).
 		routeBilling:                  s.handleBillingPage,

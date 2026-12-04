@@ -197,6 +197,9 @@ type NamespaceView struct {
 	// lvl is how levelSettings judged it.
 	Level, NoLevel, LevelsProblem string `json:"-"`
 	lvl                           nsLevel
+	// Past is the reservations that ended (history.go), for My namespaces
+	// only; nil when not shown.
+	Past *namespacePast `json:"-"`
 }
 
 // TeammateView is a namespace of the user's team that they do not see
@@ -913,6 +916,7 @@ func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 	if page.AnyWritable {
 		s.addTeams(r.Context(), page.Namespaces, keys)
 	}
+	s.addPast(r.Context(), page.Namespaces, cat)
 	data := s.basePage(r, id, "namespaces")
 	if page.AnyWritable {
 		tok, err := s.csrf.Token(w, r, id)

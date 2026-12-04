@@ -1,0 +1,40 @@
+{{define "title"}}Admin: past reservations - OpenGPUaaS{{end}}
+{{define "content"}}
+<div class="page-header">
+  <h1>Admin view</h1>
+  <p class="muted">The GPU reservations that ended, from the billing records.</p>
+</div>
+{{template "adminnav" .}}
+{{with .AdminPast}}{{$p := .}}
+<section class="card">
+  <div class="card-title">
+    <h2>Past reservations</h2>
+    <span class="muted">Showing {{len .Rows}} of {{.Matching}}</span>
+  </div>
+  <p class="muted">The reservations with a billing record in {{.Month}} (UTC) that have ended, newest end first. The records are kept {{.RetentionMonths}} months (the billing retention), and only a reservation that held a GPU has one. <a href="/admin">Back to the reservations</a>; every interval of the month: <a href="/admin/billing?month={{.Month}}">Billing</a>.</p>
+  {{if gt .Matching (len .Rows)}}<div class="alert alert-warning" role="status">The table shows the first {{.TableCap}} reservations: filter to see the others.</div>{{end}}
+  <form method="get" action="/admin/past" class="filters">
+    <label for="past-month">Month</label>
+    <select id="past-month" name="month">{{range .Months}}<option value="{{.}}"{{if eq . $p.Month}} selected{{end}}>{{.}}</option>{{end}}</select>
+    <label for="past-namespace">Namespace</label>
+    <select id="past-namespace" name="namespace"><option value="">All</option>{{range .Namespaces}}<option value="{{.}}"{{if eq . $p.Namespace}} selected{{end}}>{{.}}</option>{{end}}</select>
+    <label for="past-team">Team</label>
+    <select id="past-team" name="team"><option value="">All</option>{{range .Teams}}<option value="{{.}}"{{if eq . $p.Team}} selected{{end}}>{{.}}</option>{{end}}</select>
+    <label for="past-pool">Pool</label>
+    <select id="past-pool" name="pool"><option value="">All</option>{{range .Pools}}<option value="{{.}}"{{if eq . $p.Pool}} selected{{end}}>{{.}}</option>{{end}}</select>
+    {{with .Sort}}<input type="hidden" name="sort" value="{{.}}">{{end}}
+    <button type="submit" class="btn btn-secondary">Filter</button>
+  </form>
+  <table class="table table-compact">
+    <thead><tr><th scope="col">Namespace / name</th><th scope="col">Team</th><th scope="col">Pool and size</th><th scope="col" class="pf-v6-c-table__sort{{if $p.SortState "from"}} pf-m-selected{{end}}"{{with $p.SortState "from"}} aria-sort="{{.}}"{{end}}><a class="pf-v6-c-table__button" href="{{$p.SortURL "from"}}"><span class="pf-v6-c-table__text">From</span><span class="pf-v6-c-table__sort-indicator" aria-hidden="true"></span></a></th><th scope="col">To</th><th scope="col">Ended</th><th scope="col">Duration</th></tr></thead>
+    <tbody>
+    {{range .Rows}}
+<tr><th scope="row">{{.Namespace}}/{{.Name}}</th><td class="nowrap">{{.Team}}</td><td class="nowrap">{{.PoolSize}}</td><td>{{template "localtime" .From}}</td><td>{{template "localtime" .To}}</td><td>{{.Ended}}</td><td>{{.Duration}}</td></tr>
+    {{else}}
+      <tr><td colspan="7" class="muted">No reservation {{if or .Namespace .Team .Pool}}matches the filters{{else}}ended in this month{{end}}.</td></tr>
+    {{end}}
+    </tbody>
+  </table>
+</section>
+{{end}}
+{{end}}
