@@ -472,6 +472,8 @@ func setDeployment(u *unstructured.Unstructured, s Settings) error {
 			"--card-attribute":             s.CardAttribute,
 			"--type-attribute":             s.TypeAttribute,
 			"--parent-attribute":           s.ParentAttribute,
+			"--driver-version-attribute":   s.DriverVersionAttribute,
+			"--cuda-version-attribute":     s.CUDAVersionAttribute,
 			"--policy-params":              s.Namespace + "/" + PolicyParamsConfigMap,
 			"--packing":                    s.Packing,
 			"--serialize-per-pool":         boolArg(s.SerializePerPool),
@@ -483,11 +485,13 @@ func setDeployment(u *unstructured.Unstructured, s Settings) error {
 	case PortalDeployment:
 		image, resources = s.ApplicationImage, s.PortalResources
 		args = map[string]string{
-			"--pools":             strings.Join(s.Pools, ","),
-			"--product-attribute": s.ProductAttribute,
-			"--card-attribute":    s.CardAttribute,
-			"--type-attribute":    s.TypeAttribute,
-			"--parent-attribute":  s.ParentAttribute,
+			"--pools":                    strings.Join(s.Pools, ","),
+			"--product-attribute":        s.ProductAttribute,
+			"--card-attribute":           s.CardAttribute,
+			"--type-attribute":           s.TypeAttribute,
+			"--parent-attribute":         s.ParentAttribute,
+			"--driver-version-attribute": s.DriverVersionAttribute,
+			"--cuda-version-attribute":   s.CUDAVersionAttribute,
 		}
 		if s.PublicURL != "" {
 			// The portal reads its public URL at start: a change rolls it.

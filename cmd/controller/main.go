@@ -49,6 +49,8 @@ func main() {
 	flag.StringVar(&cfg.CardAttribute, "card-attribute", controller.DefaultCardAttribute, "Device attribute identifying the parent card, recorded in status.card.")
 	flag.StringVar(&cfg.TypeAttribute, "type-attribute", inventory.DefaultTypeAttribute, "Device attribute holding a device's type: gpu for a whole card, mig for a pre-cut MIG slice (static MIG).")
 	flag.StringVar(&cfg.ParentAttribute, "parent-attribute", inventory.DefaultParentAttribute, "Device attribute naming the card of a MIG device (static MIG).")
+	flag.StringVar(&cfg.DriverVersionAttribute, "driver-version-attribute", inventory.DefaultDriverVersionAttribute, "Device attribute holding the driver version, recorded per pool in the GPUPool's status.driverVersion (informational).")
+	flag.StringVar(&cfg.CUDAVersionAttribute, "cuda-version-attribute", inventory.DefaultCUDAVersionAttribute, "Device attribute holding the CUDA version, recorded per pool in the GPUPool's status.cudaVersion (informational).")
 	flag.StringVar(&cfg.AllocationPodImage, "allocation-pod-image", "", "Image of the short-lived pod that makes the scheduler allocate a claim, which runs /usr/local/bin/hold: the project image, the controller's own (required; the manifests pass the controller's image).")
 	flag.StringVar(&tolerations, "allocation-pod-tolerations", "",
 		"Comma-separated taint keys the allocation pod tolerates (operator Exists, every effect), for GPU nodes that are tainted, such as nvidia.com/gpu. The policy controller-restrictions-pods must list the same keys (variable allocationPodTolerationKeys). Empty: no toleration.")
@@ -103,6 +105,7 @@ func main() {
 	logger.Info("starting controller", "version", version.String(),
 		"pools", cfg.Pools, "policyParams", cfg.PolicyParams.String(), "productAttribute", cfg.ProductAttribute, "cardAttribute", cfg.CardAttribute,
 		"typeAttribute", cfg.TypeAttribute, "parentAttribute", cfg.ParentAttribute,
+		"driverVersionAttribute", cfg.DriverVersionAttribute, "cudaVersionAttribute", cfg.CUDAVersionAttribute,
 		"allocationPodImage", cfg.AllocationPodImage, "allocationPodTolerationKeys", cfg.AllocationPodTolerationKeys, "packing", cfg.Packing, "serializePerPool", cfg.SerializePerPool, "serializeTimeout", cfg.SerializeTimeout.String(),
 		"positionAttribute", cfg.PositionAttribute, "positionPreference", cfg.PositionPreferenceOn(),
 		"expiryGrace", expiryGrace.String(),

@@ -195,6 +195,19 @@ type GPUPoolStatus struct {
 	// +kubebuilder:validation:MaxLength=64
 	Model string `json:"model,omitempty"`
 
+	// DriverVersion and CUDAVersion are the driver and CUDA versions the
+	// pool's devices publish (the controller's --driver-version-attribute
+	// and --cuda-version-attribute): the one value they agree on, "mixed:
+	// a / b" when they differ. Empty: not published. Informational: they
+	// never decide fit.
+	// +optional
+	// +kubebuilder:validation:MaxLength=200
+	DriverVersion string `json:"driverVersion,omitempty"`
+	// CUDAVersion: see DriverVersion.
+	// +optional
+	// +kubebuilder:validation:MaxLength=200
+	CUDAVersion string `json:"cudaVersion,omitempty"`
+
 	// CardMemory is the whole-card size shared by every card; absent when
 	// the cards differ.
 	// +optional

@@ -96,6 +96,20 @@ spec:
                 configMapKeyRef:
                   name: sim-driver-b-config # pool
                   key: GPU_MODEL
+            # Driver and CUDA versions of every device (patch 0005); absent:
+            # the image's defaults 580.65.06 and 13.0.
+            - name: DRIVER_VERSION
+              valueFrom:
+                configMapKeyRef:
+                  name: sim-driver-b-config # pool
+                  key: DRIVER_VERSION
+                  optional: true
+            - name: CUDA_VERSION
+              valueFrom:
+                configMapKeyRef:
+                  name: sim-driver-b-config # pool
+                  key: CUDA_VERSION
+                  optional: true
             - name: GPU_MEMORY
               valueFrom:
                 configMapKeyRef:

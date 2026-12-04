@@ -91,6 +91,10 @@ spec:
             # keep their places.
             - --type-attribute=type
             - --parent-attribute=parentUUID
+            # The controller's --driver-version-attribute and
+            # --cuda-version-attribute.
+            - --driver-version-attribute=driverVersion
+            - --cuda-version-attribute=cudaDriverVersion
           env:
             # The portal's public URL, https://<route host>: writes are
             # accepted only from this origin (it is never taken from the
