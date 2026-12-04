@@ -130,7 +130,20 @@ func TestPolicyGPUUsageHistoryWrites(t *testing.T) {
 	wantDeniedWith(t, "the controller creates a pool's history without owner", controller.Create(ctx, poolHistory(testDeviceClass, nil), dry), historyPoolDenial)
 	wantDeniedWith(t, "the controller creates a pool's history of another name",
 		controller.Create(ctx, poolHistory(testPoolB, poolOwner), dry), historyPoolDenial)
-	wantDeniedWith(t, "an editor creates a pool's history", hugo.Create(ctx, poolHistory(testDeviceClass, poolOwner), dry), historyWriterDenial)
+	// A pool's history is cluster-scoped: a namespace's edit role never
+	// reaches it; one bound cluster-wide (a widened role) meets the policy.
+	if err := hugo.Create(ctx, poolHistory(testDeviceClass, poolOwner), dry); !apierrors.IsForbidden(err) {
+		t.Errorf("a namespace editor creates a pool's history: %v, want forbidden", err)
+	}
+	crb := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: historiesEditRole + "-hugo"},
+		RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: historiesEditRole},
+		Subjects: []rbacv1.Subject{userSubject(editor.UserName)}}
+	if err := adminClient.Create(ctx, crb); err != nil {
+		t.Fatalf("bind the role cluster-wide: %v", err)
+	}
+	t.Cleanup(func() { _ = adminClient.Delete(testCtx(t), crb) })
+	waitForAccess(t, editor.UserName, "", "create", v1alpha1.GroupVersion.Group, "gpupoolhistories")
+	wantDeniedWith(t, "a user with a cluster-wide create creates a pool's history", hugo.Create(ctx, poolHistory(testDeviceClass, poolOwner), dry), historyWriterDenial)
 
 	// The garbage collector deletes a history with its owner.
 	gc := "system:serviceaccount:kube-system:generic-garbage-collector"
