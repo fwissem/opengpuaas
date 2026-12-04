@@ -43,12 +43,17 @@ type signOutPage struct {
 
 // handleSignOut is POST /sign-out (see the comment at the top of this file).
 func (s *Server) handleSignOut(w http.ResponseWriter, r *http.Request, id auth.Identity, _ FreshChecker) {
+	// A sign-out the deny list refuses (the user's share of it, or the whole
+	// list, holds only tokens still valid: F13) is not done: the user is told
+	// they are still signed in, and the cookies stay.
+	if err := s.authn.Revoke(r, id); err != nil {
+		s.log.Error("signing out: the token could not be revoked", "user", id.User, "error", err)
+		s.refuse(w, r, refusal{code: http.StatusServiceUnavailable, plain: "the sign-out could not be recorded: you are still signed in",
+			title: "Not signed out", text: "The sign-out could not be recorded, so you are still signed in. Try again later, or close the browser."})
+		return
+	}
 	auth.ClearCSRFCookie(w)
 	setReloginCookie(w, -1)
-	if err := s.authn.Revoke(r, id); err != nil {
-		// The token was just reviewed, so this does not happen.
-		s.log.Error("signing out: the token could not be revoked", "user", id.User, "error", err)
-	}
 	s.log.Info("signed out", "user", id.User)
 	// No user: the page shows nobody signed in and offers no form.
 	s.render(w, r, "signout", pageData{SignOut: &signOutPage{Done: true}})

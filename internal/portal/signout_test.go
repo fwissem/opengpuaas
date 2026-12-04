@@ -1,6 +1,7 @@
 package portal
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -367,6 +368,46 @@ func TestSignOutOnRefusedWritePage(t *testing.T) {
 	header, _, _ := strings.Cut(page.Body.String(), "</header>")
 	if !strings.Contains(header, `<a href="/sign-out" class="pf-v6-c-button pf-m-secondary pf-m-small">`) || strings.Contains(header, `<form`) {
 		t.Errorf("a page without a token:\n%s", header)
+	}
+}
+
+// TestSignOutNotRecorded (F13): a sign-out the deny list refuses (the user
+// holds auth.MaxRevokedPerUser live entries) answers 503 saying the user is
+// still signed in, keeps the cookies, logs the error, and the token stays
+// accepted; it does not show "Signed out".
+func TestSignOutNotRecorded(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	post := func(token string) *httptest.ResponseRecorder {
+		cookie, tok := csrfFor(t, s, token)
+		r := httptest.NewRequest(http.MethodPost, routeSignOut, strings.NewReader(url.Values{auth.CSRFFieldName: {tok}}.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.Header.Set(auth.DefaultTokenHeader, token)
+		r.Header.Set("Origin", testPublicURL)
+		r.AddCookie(cookie)
+		return serve(s, r)
+	}
+	for i := range auth.MaxRevokedPerUser {
+		if rec := post(fmt.Sprint(tokenAlice, "-", i)); rec.Code != http.StatusOK {
+			t.Fatalf("sign-out %d: %d", i, rec.Code)
+		}
+	}
+	last := fmt.Sprint(tokenAlice, "-", auth.MaxRevokedPerUser)
+	rec := post(last)
+	body := rec.Body.String()
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(body, "still signed in") || strings.Contains(body, "<h1>Signed out</h1>") {
+		t.Errorf("a sign-out the list refuses: %d\n%s", rec.Code, body)
+	}
+	if len(rec.Result().Cookies()) != 0 {
+		t.Errorf("a sign-out not recorded clears cookies: %v", rec.Result().Cookies())
+	}
+	if !strings.Contains(s.logs.String(), `"msg":"signing out: the token could not be revoked"`) {
+		t.Errorf("the refusal is not logged:\n%s", s.logs.String())
+	}
+	r := httptest.NewRequest(http.MethodGet, "/api/v1/me", nil)
+	r.Header.Set(auth.DefaultTokenHeader, last)
+	if rec := serve(s, r); rec.Code != http.StatusOK {
+		t.Errorf("the token whose sign-out was refused: %d, want still accepted", rec.Code)
 	}
 }
 
