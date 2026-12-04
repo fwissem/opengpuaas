@@ -2088,7 +2088,9 @@ func (r *GPUReservationReconciler) applyPoolState(ga *v1alpha1.GPUReservation, o
 // removeAllocationPod deletes the allocation pod if it exists and is
 // controlled by the assignment, and returns its UID ("" when there is none or
 // it is not ours). It falls back to an uncached read, so a pod that lost its
-// label is still found.
+// label is still found and deleted; only a labelled one (isAllocationPod) has
+// its UID returned, which leaves its claim entry out of the consumers: a
+// tenant may name a pod so and write its owner reference (F9).
 func (r *GPUReservationReconciler) removeAllocationPod(ctx context.Context, ga *v1alpha1.GPUReservation) (types.UID, error) {
 	key := client.ObjectKey{Namespace: ga.Namespace, Name: AllocationPodName(ga.Name)}
 	var pod corev1.Pod
@@ -2102,7 +2104,7 @@ func (r *GPUReservationReconciler) removeAllocationPod(ctx context.Context, ga *
 	if err != nil {
 		return "", fmt.Errorf("get allocation pod: %w", err)
 	}
-	if !metav1.IsControlledBy(&pod, ga) {
+	if !isAllocationPod(&pod, ga) {
 		return "", r.deleteAllocationPod(ctx, ga, &pod)
 	}
 	return pod.UID, r.deleteAllocationPod(ctx, ga, &pod)

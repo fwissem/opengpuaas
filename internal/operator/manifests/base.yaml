@@ -3474,9 +3474,11 @@ spec:
       + ")"'
     reason: Forbidden
   - expression: '!variables.checkDelete || variables.isAllocationPod || variables.immediateAnyway
-      || variables.deleteGrace < 0 || variables.deleteGrace >= variables.podGrace'
+      || variables.deleteGrace < 0 || variables.deleteGrace >= variables.podGrace
+      || variables.deleteGrace >= variables.minStopGracePeriodSeconds'
     message: 'the GPU portal controller must stop a pod gracefully: the grace period
-      may not be shorter than the pod''s terminationGracePeriodSeconds'
+      may not be shorter than the pod''s terminationGracePeriodSeconds, nor than 60
+      seconds (the minimum stopGracePeriod)'
     reason: Forbidden
   variables:
   - expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
@@ -3529,6 +3531,8 @@ spec:
   - expression: 'has(variables.pod.spec.terminationGracePeriodSeconds) ? variables.pod.spec.terminationGracePeriodSeconds
       : 30'
     name: podGrace
+  - expression: "60"
+    name: minStopGracePeriodSeconds
   - expression: |-
       !has(variables.pod.spec.nodeName) || variables.pod.spec.nodeName == "" || (has(variables.pod.status) && has(variables.pod.status.phase) &&
 

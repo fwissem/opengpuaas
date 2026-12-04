@@ -74,6 +74,34 @@ func TestExpiryGraceBounds(t *testing.T) {
 	}
 }
 
+func TestParseStopGracePeriod(t *testing.T) {
+	for _, tc := range []struct {
+		name, value string
+		want        time.Duration
+		bad         bool
+	}{
+		{name: "absent is the default", value: "", want: DefaultStopGracePeriod},
+		{name: "the minimum", value: "1m", want: time.Minute},
+		{name: "a few minutes", value: "2m30s", want: 150 * time.Second},
+		{name: "the maximum", value: "720h", want: MaxStopGracePeriod},
+		{name: "below the minimum", value: "59s", bad: true},
+		{name: "zero", value: "0s", bad: true},
+		{name: "negative", value: "-5m", bad: true},
+		{name: "above the maximum", value: "721h", bad: true},
+		{name: "not a duration", value: "600", bad: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ParseStopGracePeriod(tc.value)
+			switch {
+			case tc.bad && (err == nil || !strings.Contains(err.Error(), "want a duration from 1m0s to 720h0m0s")):
+				t.Errorf("ParseStopGracePeriod(%q) = %s, %v, want the bounds", tc.value, got, err)
+			case !tc.bad && (err != nil || got != tc.want):
+				t.Errorf("ParseStopGracePeriod(%q) = %s, %v, want %s", tc.value, got, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestPodConsumers(t *testing.T) {
 	alloc := types.UID("alloc")
 	reservedFor := []resourcev1.ResourceClaimConsumerReference{
@@ -1270,4 +1298,43 @@ func TestStopForgedOwnerReference(t *testing.T) {
 	waitForAssignment(t, ga, "both pods counted as consumers", func(g *v1alpha1.GPUReservation) bool {
 		return slices.Contains(g.Status.Consumers, forged.Name) && slices.Contains(g.Status.Consumers, named.Name)
 	})
+}
+
+// TestStopGracePeriodReadLive: stopGracePeriod is read live from the
+// parameter ConfigMap; an invalid value keeps the last valid one.
+func TestStopGracePeriodReadLive(t *testing.T) {
+	testReconciler.setExpiryGrace(0)
+	t.Cleanup(func() { testReconciler.setExpiryGrace(DefaultExpiryGrace) })
+	readStopGrace := func(want time.Duration) {
+		t.Helper()
+		eventually(t, waitTimeout, "the controller reads stopGracePeriod "+want.String(), func(context.Context) (bool, string) {
+			testReconciler.teamPublisher.Notify()
+			got := testReconciler.teamPublisher.Settings().StopGracePeriod
+			return got == want, got.String()
+		})
+	}
+	// Registered first, so it runs after setParamKey's restore.
+	t.Cleanup(func() { readStopGrace(DefaultStopGracePeriod) })
+	setParamKey(t, ParamStopGracePeriod, "2m")
+	readStopGrace(2 * time.Minute)
+	setParamKey(t, ParamStopGracePeriod, "5s")
+	consistently(t, time.Second, "after an invalid stopGracePeriod", func(context.Context) string {
+		if got := testReconciler.teamPublisher.Settings().StopGracePeriod; got != 2*time.Minute {
+			return "stopGracePeriod in force " + got.String() + ", want the last valid 2m0s"
+		}
+		return ""
+	})
+
+	ns, alice := tenantNamespace(t)
+	ga := reserve(t, createAssignment(t, ns, "live-cap", time.Hour))
+	long := consumerPod(ns, "long", ClaimName(ga.Name))
+	long.Spec.TerminationGracePeriodSeconds = ptr.To(yearGrace)
+	if err := alice.Create(testCtx(t), long); err != nil {
+		t.Fatal(err)
+	}
+	updateClaimStatus(t, ga, func(c *resourcev1.ResourceClaim) {
+		c.Status.ReservedFor = append(c.Status.ReservedFor, podEntry(long.Name, long.UID))
+	})
+	stopNow(t, ga)
+	waitForGrace(t, long, 120)
 }
