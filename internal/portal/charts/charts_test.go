@@ -47,7 +47,7 @@ func wellFormed(t *testing.T, s string) {
 var knownClasses = map[string]bool{
 	"chart": true, "chart-legend": true, "key": true, "key-line": true, "key-limit": true, "key-mark": true, "key-release": true,
 	"grid": true, "axis": true, "axis-end": true, "axis-mid": true, "line": true, "limit": true, "mark": true, "mark-release": true,
-	"ahead": true, "note": true, "note-subtle": true, "sparkline": true, "spark": true,
+	"ahead": true, "sparkline": true, "spark": true,
 	"chart-table": true, "table": true, "table-compact": true, "num": true, "muted": true,
 }
 
@@ -80,12 +80,12 @@ func TestLineHTML(t *testing.T) {
 		`<line class="grid" x1="36" y1="156" x2="440" y2="156"/><text class="axis axis-end" x="30" y="160">0</text>`,
 		`<line class="grid" x1="36" y1="88" x2="440" y2="88"/><text class="axis axis-end" x="30" y="92">10</text>`,
 		`<line class="grid" x1="36" y1="20" x2="440" y2="20"/><text class="axis axis-end" x="30" y="24">20</text>`,
-		// The reserved size, dashed, labelled where it is drawn.
-		`<line class="limit" x1="36" y1="20" x2="440" y2="20"/><text class="note-subtle axis-end" x="440" y="16">Reserved 20 GB</text>`,
+		// The reserved size, dashed (named in the legend).
+		`<line class="limit" x1="36" y1="20" x2="440" y2="20"/>`,
 		// Steps, a gap where there is no reading.
 		`<path class="line" d="M36 88H238M339 20H440"/>`,
-		// The mark inside the window, labelled; the one after it is not drawn.
-		`<line class="mark" x1="187.5" y1="20" x2="187.5" y2="156"/><text class="note" x="191.5" y="32">Flagged idle 09:00 UTC</text>`,
+		// The mark inside the window; the one after it is not drawn.
+		`<line class="mark" x1="187.5" y1="20" x2="187.5" y2="156"/>`,
 		// Times on the axis, UTC.
 		`<text class="axis axis-mid" x="137" y="174">06:00</text>`,
 		`<text class="axis axis-mid" x="238" y="174">12:00</text>`,
@@ -97,7 +97,8 @@ func TestLineHTML(t *testing.T) {
 			t.Errorf("lacks %s\n%s", want, got)
 		}
 	}
-	for _, lack := range []string{"mark-release", "Ends 06:00", `class="ahead"`} {
+	// No label in the plot: they collide with the series and each other.
+	for _, lack := range []string{"mark-release", "Ends 06:00", `class="ahead"`, `<text class="note`} {
 		if strings.Contains(got, lack) {
 			t.Errorf("has %s", lack)
 		}
@@ -114,7 +115,7 @@ func TestLineAhead(t *testing.T) {
 	checkMarkup(t, got)
 	for _, want := range []string{
 		`<rect class="ahead" x="339" y="20" width="101" height="136"/>`,
-		`<line class="mark-release" x1="389.5" y1="20" x2="389.5" y2="156"/><text class="note axis-end" x="385.5" y="32">Release 21:00 UTC</text>`,
+		`<line class="mark-release" x1="389.5" y1="20" x2="389.5" y2="156"/>`,
 		`<li><span class="key key-release"></span>Release 21:00 UTC</li>`,
 	} {
 		if !strings.Contains(got, want) {
@@ -131,6 +132,12 @@ func TestLineTop(t *testing.T) {
 	if got := string(c.HTML()); !strings.Contains(got, `<text class="axis axis-end" x="30" y="24">20</text>`) {
 		t.Errorf("the top is not the highest reading:\n%s", got)
 	}
+	// Above the least top, the axis ends on a round figure.
+	w := Line{ID: "w", Name: "power", Unit: "W", From: day0, To: day0.Add(24 * time.Hour), Now: day0.Add(24 * time.Hour),
+		Data: Series{Start: day0, Step: time.Hour, Values: []int32{664}}}
+	if got := string(w.HTML()); !strings.Contains(got, `y="24">700</text>`) || !strings.Contains(got, `y="92">350</text>`) {
+		t.Errorf("the top is not round:\n%s", got)
+	}
 	u := Line{ID: "u", Name: "GPU use", Unit: "%", Top: 100, From: day0, To: day0.Add(24 * time.Hour), Now: day0.Add(24 * time.Hour),
 		Data:  Series{Start: day0, Step: 12 * time.Hour, Values: []int32{35, 0}},
 		Rules: []Rule{{Value: 1, Label: "Below 1 % counts as no activity"}}}
@@ -138,7 +145,8 @@ func TestLineTop(t *testing.T) {
 	checkMarkup(t, got)
 	for _, want := range []string{
 		`<text class="axis axis-end" x="30" y="24">100</text>`,
-		`<line class="limit" x1="36" y1="154.6" x2="440" y2="154.6"/><text class="note-subtle axis-end" x="440" y="150.6">Below 1 % counts as no activity</text>`,
+		`<line class="limit" x1="36" y1="154.6" x2="440" y2="154.6"/>`,
+		`<li><span class="key key-limit"></span>Below 1 % counts as no activity</li>`,
 		`<path class="line" d="M36 108.4H238V156H440"/>`,
 		"peak 35 at 4 Dec, 00:00 UTC, average 17.5 over 2 readings.",
 	} {

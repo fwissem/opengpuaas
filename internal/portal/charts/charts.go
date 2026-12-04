@@ -122,7 +122,12 @@ func (c Line) HTML() template.HTML {
 			peak, peakAt = f, t0
 		}
 	}
-	top := math.Max(c.Top, math.Ceil(peak))
+	top := c.Top
+	if peak > top {
+		// Up to the next half of its power of ten: 664 is 700, 13 is 15.
+		step := math.Max(1, math.Pow(10, math.Floor(math.Log10(peak)))/2)
+		top = math.Ceil(peak/step) * step
+	}
 	if top <= 0 {
 		top = 1
 	}
@@ -182,27 +187,21 @@ func (c Line) HTML() template.HTML {
 		}
 		b.WriteString(`<text class="axis axis-mid" x="` + num(tx) + `" y="` + strconv.Itoa(labelY) + `">` + label + `</text>`)
 	}
+	// The rules and marks are named in the legend, each beside its own line
+	// style: labels in the plot collide with the series and each other.
 	for _, r := range c.Rules {
-		ry := y(r.Value)
-		b.WriteString(hline("limit", ry))
-		b.WriteString(`<text class="note-subtle axis-end" x="` + strconv.Itoa(plotRight) + `" y="` + num(ry-4) + `">` + esc(r.Label) + `</text>`)
+		b.WriteString(hline("limit", y(r.Value)))
 	}
 	if d := path(slots, x, func(v int32) float64 { return y(float64(v) / sc) }); d != "" {
 		b.WriteString(`<path class="line" d="` + d + `"/>`)
 	}
-	for i, m := range drawn {
+	for _, m := range drawn {
 		mx, class := x(m.At), "mark"
 		if m.Release {
 			class = "mark-release"
 		}
 		b.WriteString(`<line class="` + class + `" x1="` + num(mx) + `" y1="` + strconv.Itoa(plotTop) + `" x2="` + num(mx) +
 			`" y2="` + strconv.Itoa(plotBottom) + `"/>`)
-		// The label beside the line, on the side with room.
-		tx, anchor := mx+4, "note"
-		if mx > 300 {
-			tx, anchor = mx-4, "note axis-end"
-		}
-		b.WriteString(`<text class="` + anchor + `" x="` + num(tx) + `" y="` + strconv.Itoa(plotTop+12+14*i) + `">` + esc(m.Label) + `</text>`)
 	}
 	b.WriteString(`</svg><ul class="chart-legend">`)
 	b.WriteString(`<li><span class="key key-line"></span>` + esc(c.Name) + `</li>`)

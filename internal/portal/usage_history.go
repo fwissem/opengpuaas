@@ -340,7 +340,8 @@ func usageFigures(st *v1alpha1.GPUReservationUsage, reserved string) []usageFigu
 	if st.PeakMemory != nil {
 		note := since
 		if reserved != "" {
-			note = "of " + reserved + ", " + since
+			// Short beside the large figure; the use figures say since when.
+			note = "of " + reserved
 		}
 		f = append(f, usageFigure{Label: "Peak memory", Value: pools.MemoryLabel(*st.PeakMemory), Note: note})
 	}

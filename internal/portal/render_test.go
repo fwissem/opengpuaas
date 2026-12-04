@@ -9,6 +9,7 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/portal/ui"
@@ -105,6 +106,36 @@ func TestRenderPagesToDir(t *testing.T) {
 	q := quotaFixture(t)
 	pages["alice refused size /assign"] = q.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "80Gi", "1h", ""), true).Body.String()
 	pages["alice quota /namespaces"] = q.do(http.MethodGet, "/namespaces", "alice").Body.String()
+	// The usage charts (decision 38): a slice gone idle with its release
+	// scheduled, whole cards at work with their power and a gap in the
+	// readings, and a reservation without a reading yet; 24 hours and 14
+	// days.
+	u := newTestServer(t)
+	busyFixture(u)
+	uNow := u.clk.Now()
+	train := reservedAssignment("team-b", "train", uNow.Add(-20*24*time.Hour), uNow.Add(30*time.Hour))
+	train.Spec.Memory, train.Spec.Cards = nil, ptr.To[int32](2)
+	u.kube.put(withUsage(train, v1alpha1.GPUReservationUsage{PeakGPUPercent: ptr.To[int32](97), AverageGPUPercent: ptr.To[int32](71),
+		PeakMemory: sliceOf("150Gi"), LastActivity: at(u, -5*time.Minute)}, metav1.ConditionFalse))
+	wave := func(n int, base, swing, period int32, gap int) []int32 {
+		out := make([]int32, n)
+		for i := range out {
+			out[i] = base + swing*int32((i/int(period))%3) + int32(i%5)
+			if gap > 0 && i/gap == 2 {
+				out[i] = v1alpha1.NoReading
+			}
+		}
+		return out
+	}
+	fine := usageSeries(uNow.Add(-5*time.Minute), 5*time.Minute, wave(288, 120000, 15000, 40, 30), wave(288, 55, 18, 30, 30))
+	fine.PowerWatts = wave(288, 420, 120, 30, 30)
+	coarse := usageSeries(uNow.Add(-time.Hour), time.Hour, wave(336, 110000, 20000, 24, 0), wave(336, 50, 20, 24, 0))
+	coarse.PowerWatts = wave(336, 400, 150, 24, 0)
+	putHistory(u, "team-b", "train", fine, coarse)
+	fresh := reservedAssignment("team-b", "fresh", uNow.Add(-time.Minute), uNow.Add(5*time.Hour))
+	u.kube.put(withUsage(fresh, v1alpha1.GPUReservationUsage{PeakGPUPercent: ptr.To[int32](0), AverageGPUPercent: ptr.To[int32](0)}, metav1.ConditionFalse))
+	pages["alice charts 24h /namespaces"] = u.do(http.MethodGet, "/namespaces", "alice").Body.String()
+	pages["alice charts 14d /namespaces"] = u.do(http.MethodGet, "/namespaces?range=14d", "alice").Body.String()
 
 	if err := os.RemoveAll(filepath.Join(dir, "static")); err != nil {
 		t.Fatal(err)

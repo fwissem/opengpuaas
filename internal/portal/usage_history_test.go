@@ -82,14 +82,15 @@ func TestNamespacesUsageCharts(t *testing.T) {
 		// The window runs to the release; the figures in words.
 		"GPU use, %, 31 Dec, 00:00 UTC to 1 Jan, 04:00 UTC: peak 35 at 31 Dec, 00:00 UTC, average 26.3 over 288 readings.",
 		"GPU memory used, GB, 31 Dec, 00:00 UTC to 1 Jan, 04:00 UTC: peak 9 at",
-		`<text class="note-subtle axis-end" x="440" y="16">Reserved 20 GB</text>`,
-		">Below 1 % counts as no activity</text>",
+		`<li><span class="key key-limit"></span>Reserved 20 GB</li>`,
+		`<li><span class="key key-limit"></span>Below 1 % counts as no activity</li>`,
 		// Idle since 18:00 plus the 4 h threshold.
-		`<text class="note axis-end" x="349.4" y="32">Flagged idle 22:00 UTC</text>`,
-		`<line class="mark-release"`, ">Release 03:00 UTC</text>",
+		`<line class="mark" x1="353.4" y1="20" x2="353.4" y2="156"/>`,
+		`<li><span class="key key-mark"></span>Flagged idle 22:00 UTC</li>`,
+		`<line class="mark-release"`, `<li><span class="key key-release"></span>Release 03:00 UTC</li>`,
 		`<rect class="ahead"`,
 		// The figures beside the charts, since reserved.
-		"<dt>Peak memory</dt><dd>9 GB <span class=\"muted\">of 20 GB, since reserved</span></dd>",
+		"<dt>Peak memory</dt><dd>9 GB <span class=\"muted\">of 20 GB</span></dd>",
 		"<dt>Peak GPU use</dt><dd>35 % <span class=\"muted\">since reserved</span></dd>",
 		"<dt>Average GPU use</dt><dd>26 % <span class=\"muted\">since reserved</span></dd>",
 		"<dt>Last activity</dt><dd>"+string(localTime(now.Add(-6*time.Hour)))+"</dd>",
@@ -285,6 +286,6 @@ func TestNamespacesUsageChartsPower(t *testing.T) {
 		"<figcaption>GPU power draw, W, last 24 hours (UTC)</figcaption>",
 		"GPU power draw, W, 31 Dec, 00:00 UTC to 1 Jan, 00:00 UTC: peak 600 at",
 		`<th scope="col" class="num">GPU power draw, W</th>`,
-		">Reserved 2 whole cards, 160 GB</text>",
+		"</span>Reserved 2 whole cards, 160 GB</li>",
 	)
 }
