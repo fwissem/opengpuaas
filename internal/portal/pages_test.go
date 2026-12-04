@@ -430,3 +430,23 @@ func TestEmbeddedFilesOnly(t *testing.T) {
 }
 
 var errTest = errors.New("api down")
+
+// statusOnLevel is a status colour on a chip that says a level, an access or
+// a kind (decision 37: colour chips are states only).
+var statusOnLevel = regexp.MustCompile(`class="label label-(?:green|purple|blue)">(?:Default|Not a default|open|granted|Level|Lifetime<|Timed<)`)
+
+// TestLevelAndAccessChipsAreNeutral: on Pools, My namespaces and Reserve a
+// GPU, a level, an access or a kind is a plain grey chip.
+func TestLevelAndAccessChipsAreNeutral(t *testing.T) {
+	t.Parallel()
+	pages := renderedPages(t, newAdminServer(t))
+	for _, name := range []string{"root /admin/pools", "alice /namespaces", "root /namespaces", "alice /assign?namespace=team-b", "root /admin/teams/team-b"} {
+		body, ok := pages[name]
+		if !ok {
+			t.Fatalf("no page %s", name)
+		}
+		if m := statusOnLevel.FindString(body); m != "" {
+			t.Errorf("%s: a status colour on %q", name, m)
+		}
+	}
+}

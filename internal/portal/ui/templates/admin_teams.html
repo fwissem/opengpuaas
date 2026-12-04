@@ -19,7 +19,7 @@
         <th scope="row"><a href="/admin/teams/{{.Name}}">{{.Name}}</a></th>
         {{if $org}}<td>{{.Org}}</td>{{end}}
         <td>{{range .Namespaces}}<div class="nowrap">{{.}}</div>{{else}}<span class="label label-orange">No namespace</span>{{end}}</td>
-        <td>{{range .Pools}}<div>{{.Title}}: {{if .Open}}<span class="label label-green">{{.Access}}</span>{{else}}<span class="label">{{.Access}}</span>{{end}}</div>{{end}}</td>
+        <td>{{range .Pools}}<div>{{.Title}}: <span class="label">{{.Access}}</span></div>{{end}}</td>
         <td>{{range .Pools}}<div>{{if .Open}}{{.Title}}: {{.Used}} of {{.Limit}}{{if .Bar}} <progress class="bar{{if .Over}} bar-over{{end}}" max="100" value="{{.Percent}}">{{.Percent}}%</progress>{{end}}{{else}}<span class="muted">{{.Title}}: no access</span>{{end}}</div>{{end}}</td>
         <td>
           {{if .Off}}<span class="label">Switched off</span>{{end}}

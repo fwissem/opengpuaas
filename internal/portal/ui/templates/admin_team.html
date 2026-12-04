@@ -54,9 +54,9 @@
   <div class="assignment" id="pool-{{.Pool}}">
     <div class="card-title">
       <h3>{{.Title}}</h3>
-      {{if .Default}}<span class="label">Default pool</span>{{else}}<span class="label label-purple">Not a default pool</span>{{end}}
+      {{if .Default}}<span class="label">Default pool</span>{{else}}<span class="label">Not a default pool</span>{{end}}
       {{if not .PoolEnabled}}<span class="label label-orange">Pool disabled</span>{{end}}
-      {{if .Standing.Open}}<span class="label label-green">{{.Standing.Access}}</span>{{else}}<span class="label">{{.Standing.Access}}</span>{{end}}
+      <span class="label">{{.Standing.Access}}</span>
     </div>
     <details><summary>Raw name</summary><code>{{.Pool}}</code></details>
     <p>Used {{.Standing.Used}} of {{.Standing.Limit}}{{if .Standing.Bar}} <progress class="bar{{if .Standing.Over}} bar-over{{end}}" max="100" value="{{.Standing.Percent}}">{{.Standing.Percent}}%</progress>{{end}}{{if .Standing.Over}} <span class="label label-red">Over quota</span>{{end}}</p>

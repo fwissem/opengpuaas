@@ -71,7 +71,7 @@ func TestNamespacesLifetimeChips(t *testing.T) {
 	for name, want := range map[string][]string{
 		"timed":     {`<span class="label">Timed</span>`, "ends " + until},
 		"requested": {`label-blue">Lifetime requested, waiting for an administrator</span>`, "Runs as Timed until " + until},
-		"active":    {`label-purple">Lifetime</span>`, "never expires"},
+		"active":    {`<span class="label">Lifetime</span>`, "never expires"},
 		"refused":   {`role="alert"`, `label-red">Lifetime refused</span>`, "no budget &lt;b&gt;now&lt;/b&gt;", "Keeps running as Timed until " + until},
 		"waiting":   {`label-orange">Approved, waiting for room in the team&#39;s lifetime limit</span>`, "Runs as Timed until " + until},
 	} {
@@ -545,7 +545,8 @@ func TestEndsInChip(t *testing.T) {
 
 // TestStatusChip (step 10d): the title row of each reservation on My
 // namespaces carries one status chip, its word and colour from the phase, the
-// queue and the deletion; an expired one keeps the red "expired" of 10a. A
+// queue and the deletion; an expired one is the red "Expired" of 10a,
+// capitalised like the others (decision 37). A
 // Lifetime request awaiting approval shows its phase like any Timed one
 // (decision 28). The API is unchanged.
 func TestStatusChip(t *testing.T) {
@@ -569,8 +570,8 @@ func TestStatusChip(t *testing.T) {
 		{name: "reserved", phase: v1alpha1.PhaseReserved, expected: chip("ok", "label label-green", "Reserved")},
 		{name: "releasing", phase: v1alpha1.PhaseReleasing, expected: chip("in-progress", "label", "Releasing")},
 		{name: "reserved and being released", phase: v1alpha1.PhaseReserved, deleting: true, expected: chip("in-progress", "label", "Releasing")},
-		{name: "expired", phase: v1alpha1.PhaseExpired, expires: -2 * time.Hour, expected: chip("error-circle-o", "label label-red", "expired")},
-		{name: "reserved past its expiry", phase: v1alpha1.PhaseReserved, expires: -time.Minute, expected: chip("error-circle-o", "label label-red", "expired")},
+		{name: "expired", phase: v1alpha1.PhaseExpired, expires: -2 * time.Hour, expected: chip("error-circle-o", "label label-red", "Expired")},
+		{name: "reserved past its expiry", phase: v1alpha1.PhaseReserved, expires: -time.Minute, expected: chip("error-circle-o", "label label-red", "Expired")},
 		{name: "failed", phase: v1alpha1.PhaseFailed, expected: chip("warning-triangle", "label label-red", "Failed")},
 		{name: "lifetime request awaiting approval", phase: v1alpha1.PhaseReserved, request: true, expected: chip("ok", "label label-green", "Reserved")},
 		{name: "lifetime request awaiting approval pending", phase: v1alpha1.PhasePending, request: true, expected: chip("in-progress", "label label-blue", "Pending")},

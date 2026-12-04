@@ -76,7 +76,7 @@
       {{if .CardUnhealthy}}<span class="label label-red">Card unhealthy</span>{{end}}
       {{if and .Maintenance (not .CardUnhealthy)}}<span class="label {{.MaintenanceClass}}">{{withLocalTimes .Maintenance}}</span>{{end}}
       <span class="label">{{.Kind}}</span>
-      {{if .Chip}}<span class="label {{.ChipClass}}">{{.Chip}}</span>{{end}}
+      {{if .Chip}}<span class="label{{with .ChipClass}} {{.}}{{end}}">{{.Chip}}</span>{{end}}
       {{if .Lifetime}}<span class="muted">never expires</span>{{else if .ExpiresAt}}<span class="muted">ends {{template "localtime" .ExpiresAt}}</span>{{end}}
       {{with .Usage}}{{if .Label}}<span class="label{{with .LabelClass}} {{.}}{{end}}">{{withLocalTimes .Label}}</span>{{end}}{{end}}
     </div>
