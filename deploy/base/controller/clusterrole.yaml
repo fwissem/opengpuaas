@@ -27,6 +27,13 @@ rules:
   - apiGroups: ["opengpuaas.io"]
     resources: ["gpupools/status"]
     verbs: ["update", "patch"]
+  # Write the usage histories (decision 38): a reservation's in its
+  # namespace, the cards' in the application namespace, the pools'. Read by
+  # name only and never cached: no list and no watch, so no informer can hold
+  # them (F3, F8). gpuusagehistory-write-protection fences what it writes.
+  - apiGroups: ["opengpuaas.io"]
+    resources: ["gpuusagehistories", "gpupoolhistories"]
+    verbs: ["get", "create", "patch", "delete"]
   # Read the GPUTeams and write only their status (namespaces, count,
   # organisations, conditions). The controller creates none.
   - apiGroups: ["opengpuaas.io"]
