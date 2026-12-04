@@ -16,6 +16,8 @@
 # The switch refuses a CREATE and a renewal only (a longer spec.duration,
 # which moves the expiry later, as the controller's applyDuration reads
 # it); a shortening passes. The size rule runs only when the size is set.
+# A size that is not a quantity is refused (F15): the CRD's own rule refuses
+# it first, this one holds when the CRD is older than the policy.
 # The mode rules run on CREATE only (memory and cards are immutable): a
 # sliced pool takes spec.memory and no spec.cards, a whole-card pool
 # spec.cards (absent: one card) and no spec.memory, at most as many cards as
@@ -119,6 +121,13 @@ spec:
       messageExpression: >-
         "the GPUPool " + object.spec.pool + " lists " + string(variables.sizes.size()) + " sizes, more than " +
         string(variables.maxSizes) + ": ask an administrator to check its status"
+      reason: Forbidden
+    # A spec.memory the typed clients cannot decode would stop every list of
+    # GPUReservations. The size rule below skips such a value only so that
+    # quantity() raises no evaluation error.
+    - expression: >-
+        !variables.thisPool || !variables.memoryChanged || !has(object.spec.memory) || variables.memoryValid
+      message: "spec.memory is not a quantity, for example 40Gi"
       reason: Forbidden
     - expression: >-
         !variables.thisPool || !variables.memoryChanged || variables.sizes.size() == 0 ||
