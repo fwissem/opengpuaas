@@ -215,8 +215,8 @@ func (r *GPUReservationReconciler) waitForOlder(ctx context.Context, ga *v1alpha
 	return olderTurnRecheck
 }
 
-// waitingAssignmentsOfPool lists the members of the pool's waiting lists ("" for
-// every pool), except the one with UID except.
+// waitingAssignmentsOfPool lists the members of the pool's waiting lists,
+// except the one with UID except.
 func (r *GPUReservationReconciler) waitingAssignmentsOfPool(ctx context.Context, pool string, except types.UID) []reconcile.Request {
 	return r.assignmentsOfPoolWhere(ctx, pool, except, OnWaitingList)
 }

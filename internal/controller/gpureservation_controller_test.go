@@ -1439,7 +1439,8 @@ func TestApplyDurationAllowed(t *testing.T) {
 		"the namespace has no GPU service level with a known maximum duration: renewals are held", 2)
 }
 
-// namespaceGetter serves one namespace; any other call panics (nil client).
+// namespaceGetter serves one namespace and lists nothing; any other call
+// panics (nil client).
 type namespaceGetter struct {
 	client.Client
 	ns corev1.Namespace
@@ -1447,6 +1448,11 @@ type namespaceGetter struct {
 
 func (g namespaceGetter) Get(_ context.Context, _ client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
 	*obj.(*corev1.Namespace) = *g.ns.DeepCopy()
+	return nil
+}
+
+// List finds no other reservation in the namespace (the stock, F3).
+func (g namespaceGetter) List(context.Context, client.ObjectList, ...client.ListOption) error {
 	return nil
 }
 
