@@ -69,7 +69,7 @@ func (c *demandCollector) Collect(ch chan<- prometheus.Metric) {
 			continue
 		}
 		ch <- prometheus.MustNewConstMetric(requestsWaitingDesc, prometheus.GaugeValue, float64(g.Waiting), p)
-		for i, w := range demand.Windows {
+		for i, w := range demand.Windows() {
 			ch <- prometheus.MustNewConstMetric(poolInUsePeakDesc, prometheus.GaugeValue, float64(g.Peak[i]), p, w.Name)
 		}
 		ch <- prometheus.MustNewConstMetric(poolFullSecondsDesc, prometheus.CounterValue, g.FullSecondsTotal, p)

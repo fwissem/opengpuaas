@@ -105,8 +105,9 @@ func TestDemandFiguresOnMetrics(t *testing.T) {
 }
 
 // TestPoolsPageShowsTheDemandRow: the Admin Pools page has, in the card of
-// every deployed pool, the line "Demand, last 24 h" from its GPUPool's
-// status.demand, with the link to the guide.
+// every deployed pool, the Demand line ("last 24 h", or "since" a time after
+// a controller restart) from its GPUPool's status.demand, with the link to
+// the guide.
 func TestPoolsPageShowsTheDemandRow(t *testing.T) {
 	requireAssignmentAPI(t)
 	password := userPassword(t)
@@ -127,7 +128,7 @@ func TestPoolsPageShowsTheDemandRow(t *testing.T) {
 			switch {
 			case !ok:
 				return false, "no card for pool " + p
-			case !strings.Contains(card, "Demand, last 24 h:") || !strings.Contains(card, `href="/admin/guide#demand-figures"`):
+			case !strings.Contains(card, `<p id="demand-`+p+`"><strong>Demand, `) || !strings.Contains(card, `href="/admin/guide#demand-figures"`):
 				return false, "the card of " + p + " has no Demand line with its link"
 			case strings.Contains(card, "no figures from the controller yet"):
 				return false, "pool " + p + " has no status.demand yet"

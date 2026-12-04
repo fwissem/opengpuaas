@@ -403,6 +403,7 @@ func (s *Server) handleAdminPoolsPage(w http.ResponseWriter, r *http.Request) {
 	for i := range page.Rows {
 		if j := slices.IndexFunc(objs.Items, func(o v1alpha1.GPUPool) bool { return o.Name == page.Rows[i].Name }); j >= 0 {
 			page.Rows[i].Pricing = pricingOf(&objs.Items[j], s.now())
+			page.Rows[i].DemandSince = demandSince(objs.Items[j].Status.Demand, s.now())
 		}
 	}
 	if keys, err := s.keysOf(data, perr); err == nil {
@@ -506,8 +507,10 @@ type poolAdmin struct {
 	Layouts []cardLayout
 	// Pricing is the price block of a pool that has an object.
 	Pricing poolPricing
-	// Demand is the pool's demand line (demandText).
-	Demand string
+	// Demand is the pool's demand line (demandText); DemandSince the start
+	// of figures that cover less than a day (demandSince).
+	Demand      string
+	DemandSince *time.Time
 }
 
 // cardLayout is a card of the Pools page with its fixed layout drawn as a

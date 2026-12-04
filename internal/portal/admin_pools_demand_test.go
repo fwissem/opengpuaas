@@ -3,6 +3,9 @@ package portal
 import (
 	"strings"
 	"testing"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
@@ -56,6 +59,14 @@ func TestAdminPoolsPageShowsTheDemandRow(t *testing.T) {
 	}
 	if b := poolSection(body, s.kube.gpuPools[1].Name); !strings.Contains(b, "no figures from the controller yet.") {
 		t.Errorf("the card of a pool without status.demand does not say so:\n%s", b)
+	}
+
+	// Figures kept for less than a day say since when, as a local time.
+	since := s.clk.Now().Add(-2 * time.Hour).UTC().Truncate(time.Second)
+	s.kube.gpuPools[1].Status.Demand = &v1alpha1.GPUPoolDemand{Since: metav1.NewTime(since)}
+	b := poolSection(s.do("GET", "/admin/pools", "root").Body.String(), s.kube.gpuPools[1].Name)
+	if !strings.Contains(b, `Demand, since <time datetime="`+since.Format(time.RFC3339)+`"`) || strings.Contains(b, "last 24 h") {
+		t.Errorf("the card of a pool whose figures start 2 h ago does not say since when:\n%s", b)
 	}
 	_, table, _ := strings.Cut(body, `id="pool-list"`)
 	table, _, _ = strings.Cut(table, "</table>")

@@ -1,16 +1,18 @@
 package controller
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
-	dto "github.com/prometheus/client_model/go"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/demand"
@@ -21,13 +23,17 @@ import (
 // labels a series with it.
 const demandTestPool = "demand-test.example.com"
 
-func byPoolValue(t *testing.T, pool, reason string) float64 {
+// seriesValue is the value of the served series of a family with exactly
+// labels ("k=v,k=v", names sorted), a counter or a gauge, and whether it is
+// served. Reading it creates no series.
+func seriesValue(t *testing.T, name, labels string) (float64, bool) {
 	t.Helper()
-	m := &dto.Metric{}
-	if err := requestsRejectedByPool.WithLabelValues(pool, reason).Write(m); err != nil {
-		t.Fatal(err)
+	for _, m := range gather(t)[name].GetMetric() {
+		if labelString(m) == labels {
+			return m.GetCounter().GetValue() + m.GetGauge().GetValue(), true
+		}
 	}
-	return m.GetCounter().GetValue()
+	return 0, false
 }
 
 // TestCountDemand: a refusal counts by pool and reason and in the pool's
@@ -50,14 +56,23 @@ func TestCountDemand(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			refused := byPoolValue(t, tt.pool, tt.reason)
-			waited := counterValue(t, requestsWaited, tt.pool)
+			byPool := "pool=" + tt.pool + ",reason=" + tt.reason
+			refused, _ := seriesValue(t, metricRequestsRejectedByPool, byPool)
+			waited, _ := seriesValue(t, metricRequestsWaited, "pool="+tt.pool)
 			countDemand(tr, tt.pool, tt.reason)
-			if got := byPoolValue(t, tt.pool, tt.reason) - refused; got != tt.refused {
-				t.Errorf("%s{pool=%s,reason=%s} grew by %v, want %v", metricRequestsRejectedByPool, tt.pool, tt.reason, got, tt.refused)
+			got, served := seriesValue(t, metricRequestsRejectedByPool, byPool)
+			if got-refused != tt.refused {
+				t.Errorf("%s{%s} grew by %v, want %v", metricRequestsRejectedByPool, byPool, got-refused, tt.refused)
 			}
-			if got := counterValue(t, requestsWaited, tt.pool) - waited; got != tt.waited {
-				t.Errorf("%s{pool=%s} grew by %v, want %v", metricRequestsWaited, tt.pool, got, tt.waited)
+			if tt.refused == 0 && tt.waited == 0 && served {
+				t.Errorf("%s{%s} is served: an out-of-bounds label made a series", metricRequestsRejectedByPool, byPool)
+			}
+			got, served = seriesValue(t, metricRequestsWaited, "pool="+tt.pool)
+			if got-waited != tt.waited {
+				t.Errorf("%s{pool=%s} grew by %v, want %v", metricRequestsWaited, tt.pool, got-waited, tt.waited)
+			}
+			if tt.pool != demandTestPool && served {
+				t.Errorf("%s{pool=%s} is served for a pool that is not configured", metricRequestsWaited, tt.pool)
 			}
 		})
 	}
@@ -158,9 +173,55 @@ func TestPoolFull(t *testing.T) {
 		{"one size free", &inventory.Pool{Sizes: []inventory.Size{sz(0), sz(1)}}, false},
 		{"nothing free", &inventory.Pool{Sizes: []inventory.Size{sz(0), sz(0)}}, true},
 	} {
-		if got := poolFull(tt.pool); got != tt.want {
-			t.Errorf("%s: poolFull = %v, want %v", tt.name, got, tt.want)
-		}
+		t.Run(tt.name, func(t *testing.T) {
+			if got := poolFull(tt.pool); got != tt.want {
+				t.Errorf("poolFull = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// patchCounter is a writer whose status Patch only counts.
+type patchCounter struct {
+	client.Client
+	patches int
+}
+
+func (w *patchCounter) Status() client.SubResourceWriter { return patchCounterStatus{w: w} }
+
+type patchCounterStatus struct {
+	client.SubResourceWriter
+	w *patchCounter
+}
+
+func (s patchCounterStatus) Patch(context.Context, client.Object, client.Patch, ...client.SubResourcePatchOption) error {
+	s.w.patches++
+	return nil
+}
+
+// TestDemandBlockAsStoredWritesNothing: a pool whose stored block is the
+// computed one, as read back from the API server (JSON: whole seconds), gets
+// no status Patch.
+func TestDemandBlockAsStoredWritesNothing(t *testing.T) {
+	tr := demand.New([]string{"a"}, time.Now) // a real clock: sub-second
+	tr.Sample("a", 1, false, 0)
+	want := v1alpha1.GPUPoolStatus{Demand: tr.Status("a")}
+	b, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored v1alpha1.GPUPoolStatus
+	if err := json.Unmarshal(b, &stored); err != nil {
+		t.Fatal(err)
+	}
+	w := &patchCounter{}
+	p := &SizesPublisher{writer: w}
+	obj := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: "a"}, Status: stored}
+	if err := p.writePoolStatus(testCtx(t), obj, want); err != nil {
+		t.Fatal(err)
+	}
+	if w.patches != 0 {
+		t.Errorf("%d status Patch for a block as stored, want 0", w.patches)
 	}
 }
 

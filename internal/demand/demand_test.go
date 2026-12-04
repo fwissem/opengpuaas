@@ -19,14 +19,16 @@ func peaks(tr *Tracker, pool string) Gauges { g, _ := tr.Gauges(pool); return g 
 
 func TestTrackerStartsEmpty(t *testing.T) {
 	c := start()
+	c.advance(123456789 * time.Nanosecond)
 	tr := newTracker(c)
+	c.advance(-123456789 * time.Nanosecond)
 	if _, ok := tr.Gauges("a"); ok {
 		t.Error("a new tracker has gauges for pool a before any sample")
 	}
 	st := tr.Status("a")
 	if st == nil || !st.Since.Time.Equal(c.t) || st.Waiting != 0 || st.PeakInUse24h != 0 ||
 		st.FullSeconds24h != 0 || len(st.Refused24h) != 0 {
-		t.Errorf("Status of a new tracker = %+v, want empty figures since %v", st, c.t)
+		t.Errorf("Status of a new tracker = %+v, want empty figures since %v (whole seconds, as the API stores it)", st, c.t)
 	}
 	if tr.Status("x") != nil {
 		t.Error("Status of a pool that is not configured is not nil")
@@ -212,5 +214,49 @@ func TestTrackerClockBack(t *testing.T) {
 	c.advance(-time.Hour)
 	if added := tr.Sample("a", 1, true, 0); added != 0 {
 		t.Errorf("a sample before the last one added %v seconds full, want 0", added)
+	}
+}
+
+// TestTrackerRefuseClockBack: a refusal after the clock went back a day
+// lands in the slot of the newer hour without emptying it.
+func TestTrackerRefuseClockBack(t *testing.T) {
+	c := start()
+	tr := newTracker(c)
+	tr.SetStatusEvery(0)
+	tr.Refuse("a", v1alpha1.ReasonOverQuota)
+	c.advance(-24 * time.Hour)
+	tr.Refuse("a", v1alpha1.ReasonOverQuota)
+	c.advance(24 * time.Hour)
+	if got := tr.Status("a").Refused24h; len(got) != 1 || got[0].Count != 2 {
+		t.Errorf("refused24h = %v, want OverQuota 2", got)
+	}
+	c2 := &clock{t: time.Unix(-7200, 0)} // before 1970: a negative hour
+	tr2 := newTracker(c2)
+	tr2.SetStatusEvery(0)
+	tr2.Refuse("a", v1alpha1.ReasonOverQuota)
+	if got := tr2.Status("a").Refused24h; len(got) != 1 {
+		t.Errorf("refused24h before 1970 = %v, want one", got)
+	}
+}
+
+// TestTrackerIdenticalSampleArmsNoTimer: a sample that changes nothing
+// (only full time accruing) asks for no refresh; a changed one does.
+func TestTrackerIdenticalSampleArmsNoTimer(t *testing.T) {
+	c := start()
+	tr := newTracker(c)
+	var timers int
+	tr.after = func(time.Duration, func()) { timers++ }
+	tr.Sample("a", 1, true, 0)
+	tr.Status("a")
+	c.advance(10 * time.Second)
+	tr.Sample("a", 1, true, 0)
+	tr.Status("a")
+	if timers != 0 {
+		t.Fatalf("an identical sample armed %d timers, want 0", timers)
+	}
+	tr.Sample("a", 2, true, 0)
+	tr.Status("a")
+	if timers != 1 {
+		t.Errorf("a changed sample armed %d timers, want 1", timers)
 	}
 }

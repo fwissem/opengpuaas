@@ -10,18 +10,6 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
-// labelledGauge is the value of the series of a family with exactly labels
-// ("k=v,k=v"), and whether there is one.
-func labelledGauge(t *testing.T, name, labels string) (float64, bool) {
-	t.Helper()
-	for _, m := range gather(t)[name].GetMetric() {
-		if labelString(m) == labels {
-			return m.GetGauge().GetValue(), true
-		}
-	}
-	return 0, false
-}
-
 // TestDemandFigures: against the API server, a request that waits for
 // capacity counts as waited, raises the waiting gauge and the pool's status
 // block; one refused counts by pool and reason and shows in the block; the
@@ -33,19 +21,20 @@ func TestDemandFigures(t *testing.T) {
 	blockerClaim(t, ns, "blocker-1", "gpu-0-partition-1")
 	blockerClaim(t, ns, "blocker-card-1", "gpu-1-full")
 
-	waited := counterValue(t, requestsWaited, testPoolB)
-	refused := byPoolValue(t, testPoolB, v1alpha1.ReasonUnknownSize)
+	const byPool = "pool=" + testPoolB + ",reason=" + v1alpha1.ReasonUnknownSize
+	waited, _ := seriesValue(t, metricRequestsWaited, "pool="+testPoolB)
+	refused, _ := seriesValue(t, metricRequestsRejectedByPool, byPool)
 	observed := reservedCount(t, testPoolB)
 
 	ga := createAssignment(t, ns, "waits", time.Hour, onPool(testPoolB, "40Gi"))
 	waitNoCapacity(t, ga, "Pool "+testPoolB+" is full, contact the administrator. No free 40Gi device in pool "+testPoolB+
 		" (4 of 4 in use); the assignment waits for a release")
 	eventually(t, 10*time.Second, "one wait counted", func(context.Context) (bool, string) {
-		got := counterValue(t, requestsWaited, testPoolB) - waited
-		return got == 1, fmt.Sprintf("%s{pool=%s} grew by %v, want 1", metricRequestsWaited, testPoolB, got)
+		v, _ := seriesValue(t, metricRequestsWaited, "pool="+testPoolB)
+		return v-waited == 1, fmt.Sprintf("%s{pool=%s} grew by %v, want 1", metricRequestsWaited, testPoolB, v-waited)
 	})
 	eventually(t, 10*time.Second, "the waiting gauge", func(context.Context) (bool, string) {
-		v, ok := labelledGauge(t, metricRequestsWaiting, "pool="+testPoolB)
+		v, ok := seriesValue(t, metricRequestsWaiting, "pool="+testPoolB)
 		return ok && v == 1, fmt.Sprintf("%s{pool=%s} = %v (served %v), want 1", metricRequestsWaiting, testPoolB, v, ok)
 	})
 
@@ -54,8 +43,8 @@ func TestDemandFigures(t *testing.T) {
 		return g.Status.Phase == v1alpha1.PhaseFailed
 	})
 	eventually(t, 10*time.Second, "one refusal by pool", func(context.Context) (bool, string) {
-		got := byPoolValue(t, testPoolB, v1alpha1.ReasonUnknownSize) - refused
-		return got == 1, fmt.Sprintf("%s{pool=%s,reason=UnknownSize} grew by %v, want 1", metricRequestsRejectedByPool, testPoolB, got)
+		v, _ := seriesValue(t, metricRequestsRejectedByPool, byPool)
+		return v-refused == 1, fmt.Sprintf("%s{%s} grew by %v, want 1", metricRequestsRejectedByPool, byPool, v-refused)
 	})
 
 	waitGPUPool(t, testPoolB, "status.demand: one waiting, UnknownSize refused", func(gp *v1alpha1.GPUPool) bool {
@@ -75,7 +64,7 @@ func TestDemandFigures(t *testing.T) {
 		return n == observed+1, fmt.Sprintf("%s{pool=%s} count %d, want %d", metricTimeToReserved, testPoolB, n, observed+1)
 	})
 	eventually(t, 10*time.Second, "nothing waiting", func(context.Context) (bool, string) {
-		v, _ := labelledGauge(t, metricRequestsWaiting, "pool="+testPoolB)
+		v, _ := seriesValue(t, metricRequestsWaiting, "pool="+testPoolB)
 		return v == 0, fmt.Sprintf("%s{pool=%s} = %v, want 0", metricRequestsWaiting, testPoolB, v)
 	})
 	releaseAssignment(t, ga)

@@ -8,6 +8,17 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
+// demandSince is the start of a block that covers less than a day (the
+// controller restarted within it), for "since" instead of "last 24 h"; nil
+// otherwise.
+func demandSince(d *v1alpha1.GPUPoolDemand, now time.Time) *time.Time {
+	if d == nil || now.Sub(d.Since.Time) >= 24*time.Hour {
+		return nil
+	}
+	since := d.Since.Time
+	return &since
+}
+
 // demandText writes a pool's demand figures of the last 24 hours as the
 // controller published them in status.demand; the portal computes nothing.
 func demandText(d *v1alpha1.GPUPoolDemand) string {

@@ -15,12 +15,18 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
-// Windows are the windows of the peak of devices in use, the values of the
-// window label: Gauges.Peak holds them in this order.
-var Windows = [3]struct {
+// Window is a window of the peak of devices in use: its window label value
+// and its span.
+type Window struct {
 	Name string
 	Span time.Duration
-}{{"1h", time.Hour}, {"24h", 24 * time.Hour}, {"7d", 7 * 24 * time.Hour}}
+}
+
+var windows = [3]Window{{"1h", time.Hour}, {"24h", 24 * time.Hour}, {"7d", 7 * 24 * time.Hour}}
+
+// Windows returns the windows of the peak, the values of the window label:
+// Gauges.Peak holds them in this order.
+func Windows() [3]Window { return windows }
 
 const (
 	// minutes is the length of the minute ring: the longest window and the
@@ -81,7 +87,9 @@ type Tracker struct {
 // New starts an empty tracker for pools; figures of any other pool are
 // ignored, so that pool labels stay bounded.
 func New(pools []string, now func() time.Time) *Tracker {
-	t := &Tracker{now: now, since: now(), pools: make(map[string]*pool, len(pools)), every: statusEvery,
+	// since in whole seconds, as the API server stores it, so that a stored
+	// block compares equal to a computed one.
+	t := &Tracker{now: now, since: now().UTC().Truncate(time.Second), pools: make(map[string]*pool, len(pools)), every: statusEvery,
 		after: func(d time.Duration, f func()) { time.AfterFunc(d, f) }}
 	for _, p := range pools {
 		t.pools[p] = &pool{}
@@ -113,8 +121,10 @@ func (t *Tracker) Refuse(name, reason string) {
 		return
 	}
 	h := t.now().Unix() / 3600
-	c := &p.hours[h%dayHours]
-	if c.hour != h || c.counts == nil {
+	c := &p.hours[((h%dayHours)+dayHours)%dayHours]
+	// A slot of an older hour is emptied; one of a newer hour (the clock
+	// went back) keeps its counts and takes this one.
+	if c.hour < h || c.counts == nil {
 		c.hour, c.counts = h, map[string]int32{}
 	}
 	c.counts[reason]++
@@ -157,8 +167,12 @@ func (t *Tracker) Sample(name string, inUse int, full bool, waiting int) float64
 	}
 	s := p.slot(minuteOf(at))
 	s.peak = max(s.peak, int32(inUse)) //nolint:gosec // G115: devices of one pool
+	// Only a change of level asks for a refresh: full time accruing alone
+	// waits for the next run that is due anyway (a change, or the resync).
+	if !p.sampled || p.inUse != inUse || p.full != full || p.waiting != waiting {
+		t.dirty = true
+	}
 	p.sampled, p.last, p.inUse, p.full, p.waiting = true, at, inUse, full, waiting
-	t.dirty = true
 	return added
 }
 
@@ -167,7 +181,7 @@ type Gauges struct {
 	// Waiting are the requests waiting for capacity at the last sample.
 	Waiting int
 	// Peak is the most devices in use over each of Windows.
-	Peak [len(Windows)]int
+	Peak [len(windows)]int
 	// FullSecondsTotal is the seconds the pool was full, up to the last
 	// sample, since the tracker started.
 	FullSecondsTotal float64
@@ -183,7 +197,7 @@ func (t *Tracker) Gauges(name string) (Gauges, bool) {
 	}
 	now := t.now()
 	g := Gauges{Waiting: p.waiting, FullSecondsTotal: p.fullTotal}
-	for i, w := range Windows {
+	for i, w := range windows {
 		g.Peak[i] = p.peak(now, w.Span)
 	}
 	return g, true
