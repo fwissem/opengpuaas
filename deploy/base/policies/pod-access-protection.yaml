@@ -40,13 +40,19 @@ spec:
         apiVersions: ["v1"]
         operations: ["CONNECT"]
         resources: ["pods/exec", "pods/attach"]
+  # Blast radius: with failurePolicy Fail this policy sees every pod
+  # creation, eviction, exec and attach in the cluster. The match conditions
+  # read only request fields that are always present (name, kind, user), and
+  # a pod creation goes further only with an allocation pod's name, so no
+  # other pod creation can be refused by it, by a rule or by an error.
   matchConditions:
+    - name: pod-creation-with-an-allocation-pod-name
+      expression: request.kind.kind != "Pod" || request.name.matches(r'^gpur-.*-alloc$')
     # Cheap: only allocation pod names, or eviction, exec and attach requests
     # from a ServiceAccount (which the controller is), go further.
     - name: allocation-pod-or-service-account
       expression: >-
-        request.name.matches(r'^gpur-.*-alloc$') ||
-        (request.kind.kind != "Pod" && request.userInfo.username.startsWith("system:serviceaccount:"))
+        request.name.matches(r'^gpur-.*-alloc$') || request.userInfo.username.startsWith("system:serviceaccount:")
   variables:
     # Settings: overlays patch these variables.
     - name: controllerServiceAccount
@@ -66,10 +72,12 @@ spec:
       expression: request.kind.kind == "Pod"
     - name: allocationName
       expression: request.name.matches(r'^gpur-.*-alloc$')
-    # Read only for a pod being created, where object is the pod.
+    # Read only for a pod being created, where object is the pod. The type
+    # check keeps a null labels field from raising an evaluation error.
     - name: hasAllocationLabel
       expression: >-
-        has(object.metadata.labels) && "opengpuaas.io/role" in object.metadata.labels &&
+        has(object.metadata.labels) && type(object.metadata.labels) == map &&
+        "opengpuaas.io/role" in object.metadata.labels &&
         object.metadata.labels["opengpuaas.io/role"] == "allocation"
   validations:
     - expression: variables.isPodCreate || request.userInfo.username != variables.controllerServiceAccount

@@ -81,6 +81,15 @@ spec:
       expression: params.data.pools.split(",").map(p, p.trim()).filter(p, p != "")
     # spec.pool is required and immutable (CRD); checked when it is set or
     # changes. An assignment stored before spec.deviceClassName became
+    # spec.memory is an int-or-string: string() gives the string as written,
+    # or the integer's digits. Compared as strings, so that a value that is
+    # not a quantity cannot raise an evaluation error.
+    - name: memory
+      expression: 'has(object.spec.memory) ? string(object.spec.memory) : ""'
+    - name: memoryChanged
+      expression: >-
+        variables.isCreate ||
+        variables.memory != (has(oldObject.spec.memory) ? string(oldObject.spec.memory) : "")
     # spec.pool has no pool: the guards keep every UPDATE of it, the
     # controller's finalizer removal included, from failing to evaluate.
     - name: pool
@@ -199,6 +208,13 @@ spec:
       message: "spec.duration must be a positive duration such as 72h"
       messageExpression: >-
         "spec.duration " + object.spec.duration + " is not a positive duration such as 72h"
+      reason: Forbidden
+    # (b2) spec.memory must be a quantity (F15). The CRD's own rule is the
+    # first line; this one is the backstop for a CRD older than the policy,
+    # for every pool, with or without a GPUPool: one stored value the typed
+    # clients cannot decode stops every list and watch of GPUReservations.
+    - expression: "!variables.memoryChanged || !has(object.spec.memory) || isQuantity(variables.memory)"
+      message: "spec.memory is not a quantity, for example 40Gi"
       reason: Forbidden
     # (b) spec.duration within the Timed maximum of the namespace's level, on
     # a new request or an extension only: a shortening passes even above a

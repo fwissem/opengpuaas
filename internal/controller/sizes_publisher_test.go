@@ -376,22 +376,37 @@ func TestPolicyGPUReservationSizes(t *testing.T) {
 	wantDeniedWith(t, "pool not offered", err, "spec.pool other.example.com is not offered; pools: "+testPoolList)
 }
 
-// TestPoolPolicyRefusesUnparseableMemory (F15): behind the CRD's rule (as on
-// a cluster whose CRD is older than its policies), gpureservation-pool-policy
-// refuses a spec.memory that is not a quantity instead of skipping its size
-// rule.
-func TestPoolPolicyRefusesUnparseableMemory(t *testing.T) {
+// TestGPUReservationPolicyRefusesUnparseableMemory (F15): behind the CRD's
+// rule (as on a cluster whose CRD is older than its policies),
+// gpureservation-policy refuses a spec.memory that is not a quantity, on a
+// pool with a GPUPool and on a listed pool without one, which
+// gpureservation-pool-policy never sees.
+func TestGPUReservationPolicyRefusesUnparseableMemory(t *testing.T) {
+	const extra = "gpu-extra.example.com"
 	waitPoolSizes(t)
 	alice := clientAs(t, aliceIdentity)
 	ns := policyNamespace(t, true, nil)
-	withoutQuantityRule(t, ns)
-	eventually(t, waitTimeout, "1e1.5 refused by "+poolPolicy, func(ctx context.Context) (bool, string) {
-		err := alice.Create(ctx, unstructuredAssignment(ns, "unparseable", testPoolB, "1e1.5"), client.DryRunAll)
-		return err != nil && strings.Contains(err.Error(), "ValidatingAdmissionPolicy '"+poolPolicy+"'"), fmt.Sprint(err)
+	ctx := testCtx(t)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if err := patchParams(ctx, k8sClient, map[string]any{"pools": initialParams["pools"]}); err != nil {
+			t.Errorf("restore pools: %v", err)
+		}
 	})
-	wantPoolPolicyDenial(t, "1e1.5",
-		alice.Create(testCtx(t), unstructuredAssignment(ns, "unparseable", testPoolB, "1e1.5"), client.DryRunAll),
-		"spec.memory is not a quantity, for example 40Gi")
+	if err := patchParams(ctx, k8sClient, map[string]any{"pools": initialParams["pools"] + "," + extra}); err != nil {
+		t.Fatal(err)
+	}
+	withoutQuantityRule(t, ns)
+	const policy = "ValidatingAdmissionPolicy 'gpureservation-policy'"
+	for _, pool := range []string{testPoolB, extra} {
+		eventually(t, waitTimeout, "1e1.5 on "+pool+" refused by gpureservation-policy", func(ctx context.Context) (bool, string) {
+			err := alice.Create(ctx, unstructuredAssignment(ns, "unparseable", pool, "1e1.5"), client.DryRunAll)
+			return err != nil && strings.Contains(err.Error(), policy), fmt.Sprint(err)
+		})
+		err := alice.Create(ctx, unstructuredAssignment(ns, "unparseable", pool, "1e1.5"), client.DryRunAll)
+		wantDeniedWith(t, "1e1.5 on "+pool, err, "spec.memory is not a quantity, for example 40Gi")
+	}
 }
 
 // memoryRulesPath is where a version of the GPUReservation CRD keeps the
@@ -424,7 +439,11 @@ func withoutQuantityRule(t *testing.T, ns string) {
 		}
 		for {
 			err := adminClient.Create(ctx, unstructuredAssignment(ns, "unparseable", testPoolB, "1e1.5"), client.DryRunAll)
-			if apierrors.IsInvalid(err) || ctx.Err() != nil {
+			if apierrors.IsInvalid(err) {
+				return
+			}
+			if ctx.Err() != nil {
+				t.Errorf("the restored rules of spec.memory are not enforced: last result %v", err)
 				return
 			}
 			time.Sleep(pollEvery)

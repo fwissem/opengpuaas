@@ -645,6 +645,28 @@ func TestPolicyAllocationPodNameReserved(t *testing.T) {
 		wantNotDeniedByPolicy(t, "exec into the user's pod", connect(ctx, t, aliceIdentity, on, lookalike.Name, "exec"))
 	}
 	wantDenied(t, "a user's pod with the allocation pod's name", err, allocationNameReserved)
+
+	// pod-access-protection matches every pod creation cluster-wide, with
+	// failurePolicy Fail: any other name never reaches its validations.
+	wantAllowed(t, "a plain pod", alice.Create(ctx, plainPod(on, "plain"), client.DryRunAll))
+	generated := plainPod(on, "")
+	generated.GenerateName = AllocationPodName("generated")
+	wantAllowed(t, "a pod whose generateName is an allocation pod's name", alice.Create(ctx, generated, client.DryRunAll))
+	nearMiss := plainPod(on, "gpur-x-allocator")
+	wantAllowed(t, "a pod named gpur-x-allocator", alice.Create(ctx, nearMiss, client.DryRunAll))
+}
+
+// TestPolicyControllerClaimWithoutRequests (F16): a claim without requests,
+// null in the object the policy sees, is refused by
+// controller-restrictions-claims's rule, not by an evaluation error.
+func TestPolicyControllerClaimWithoutRequests(t *testing.T) {
+	ctx := testCtx(t)
+	controller := clientAs(t, controllerIdentity)
+	on := policyNamespace(t, true, nil)
+	claim := conformingClaim(t, on)
+	claim.Spec.Devices.Requests = nil
+	wantDenied(t, "a claim without requests", controller.Create(ctx, claim, client.DryRunAll),
+		"must have exactly one request, named gpu")
 }
 
 func TestPolicyParamsProtection(t *testing.T) {

@@ -165,6 +165,8 @@ spec:
                 x-kubernetes-validations:
                 - message: lifetimeLimit must be a non-negative quantity
                   rule: type(self) != int || self >= 0
+                - message: lifetimeLimit must be a quantity, for example 80Gi
+                  rule: isQuantity(self)
               maintenance:
                 description: |-
                   Maintenance are the cards an administrator takes out of service from
@@ -270,6 +272,8 @@ spec:
                 x-kubernetes-validations:
                 - message: teamQuota must be a non-negative quantity
                   rule: type(self) != int || self >= 0
+                - message: teamQuota must be a quantity, for example 80Gi
+                  rule: isQuantity(self)
               wholeCardOnlyCards:
                 description: |-
                   WholeCardOnlyCards are the cards of a Sliced pool reserved for
@@ -353,6 +357,9 @@ spec:
                   the cards differ.
                 pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                 x-kubernetes-int-or-string: true
+                x-kubernetes-validations:
+                - message: cardMemory must be a quantity, for example 80Gi
+                  rule: size(string(self)) <= 64 && isQuantity(string(self))
               cards:
                 description: Cards is the number of cards that hold the pool's devices.
                 format: int32
@@ -1209,6 +1216,8 @@ spec:
                       x-kubernetes-validations:
                       - message: lifetimeLimit must be a non-negative quantity
                         rule: type(self) != int || self >= 0
+                      - message: lifetimeLimit must be a quantity, for example 80Gi
+                        rule: isQuantity(self)
                     namespaceCaps:
                       description: |-
                         NamespaceCaps limit single namespaces of the team inside its quota; a
@@ -1231,6 +1240,8 @@ spec:
                             x-kubernetes-validations:
                             - message: memory must be a non-negative quantity
                               rule: type(self) != int || self >= 0
+                            - message: memory must be a quantity, for example 80Gi
+                              rule: isQuantity(self)
                           namespace:
                             maxLength: 63
                             pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
@@ -1264,6 +1275,8 @@ spec:
                       x-kubernetes-validations:
                       - message: quota must be a non-negative quantity
                         rule: type(self) != int || self >= 0
+                      - message: quota must be a quantity, for example 80Gi
+                        rule: isQuantity(self)
                   required:
                   - pool
                   type: object
@@ -3229,8 +3242,9 @@ spec:
     name: assignmentControllerRefs
   - expression: variables.assignmentControllerRefs.map(o, o.uid)
     name: claimControllerUIDs
-  - expression: 'has(object.spec.devices) && has(object.spec.devices.requests) ? object.spec.devices.requests
-      : []'
+  - expression: 'has(object.spec.devices) && has(object.spec.devices.requests) &&
+      type(object.spec.devices.requests) == list ? object.spec.devices.requests :
+      []'
     name: requests
   - expression: size(variables.requests) == 1 && has(variables.requests[0].exactly)
       && !has(variables.requests[0].firstAvailable)
@@ -3842,6 +3856,9 @@ spec:
     messageExpression: '"spec.duration " + object.spec.duration + " is not a positive
       duration such as 72h"'
     reason: Forbidden
+  - expression: '!variables.memoryChanged || !has(object.spec.memory) || isQuantity(variables.memory)'
+    message: spec.memory is not a quantity, for example 40Gi
+    reason: Forbidden
   - expression: '!(variables.isCreate || variables.renewal) || (variables.maximumValid
       && variables.durationValid && duration(object.spec.duration) <= duration(variables.maximum))'
     message: 'spec.duration exceeds the maximum of this namespace''s service level,
@@ -3913,6 +3930,11 @@ spec:
     name: oldTeam
   - expression: params.data.pools.split(",").map(p, p.trim()).filter(p, p != "")
     name: pools
+  - expression: 'has(object.spec.memory) ? string(object.spec.memory) : ""'
+    name: memory
+  - expression: 'variables.isCreate || variables.memory != (has(oldObject.spec.memory)
+      ? string(oldObject.spec.memory) : "")'
+    name: memoryChanged
   - expression: 'has(object.spec.pool) ? object.spec.pool : ""'
     name: pool
   - expression: 'variables.isCreate || variables.pool != (has(oldObject.spec.pool)
@@ -4006,10 +4028,6 @@ spec:
     messageExpression: '"the GPUPool " + object.spec.pool + " lists " + string(variables.sizes.size())
       + " sizes, more than " + string(variables.maxSizes) + ": ask an administrator
       to check its status"'
-    reason: Forbidden
-  - expression: '!variables.thisPool || !variables.memoryChanged || !has(object.spec.memory)
-      || variables.memoryValid'
-    message: spec.memory is not a quantity, for example 40Gi
     reason: Forbidden
   - expression: '!variables.thisPool || !variables.memoryChanged || variables.sizes.size()
       == 0 || variables.sizes.size() > variables.maxSizes || !variables.memoryValid
@@ -4317,8 +4335,9 @@ metadata:
 spec:
   failurePolicy: Fail
   matchConditions:
-  - expression: request.name.matches(r'^gpur-.*-alloc$') || (request.kind.kind !=
-      "Pod" && request.userInfo.username.startsWith("system:serviceaccount:"))
+  - expression: request.kind.kind != "Pod" || request.name.matches(r'^gpur-.*-alloc$')
+    name: pod-creation-with-an-allocation-pod-name
+  - expression: request.name.matches(r'^gpur-.*-alloc$') || request.userInfo.username.startsWith("system:serviceaccount:")
     name: allocation-pod-or-service-account
   matchConstraints:
     resourceRules:
@@ -4369,8 +4388,9 @@ spec:
     name: isPodCreate
   - expression: request.name.matches(r'^gpur-.*-alloc$')
     name: allocationName
-  - expression: has(object.metadata.labels) && "opengpuaas.io/role" in object.metadata.labels
-      && object.metadata.labels["opengpuaas.io/role"] == "allocation"
+  - expression: has(object.metadata.labels) && type(object.metadata.labels) == map
+      && "opengpuaas.io/role" in object.metadata.labels && object.metadata.labels["opengpuaas.io/role"]
+      == "allocation"
     name: hasAllocationLabel
 ---
 apiVersion: admissionregistration.k8s.io/v1
