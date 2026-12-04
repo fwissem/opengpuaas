@@ -4,7 +4,6 @@ import (
 	"html"
 	"net/http"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -15,34 +14,15 @@ import (
 )
 
 // TestPoolCardHistoriesFanOut: the card histories are read side by side, at
-// most cardHistoryFetchers at once: the cards' Gets wait at a barrier that
-// opens only when as many overlap; the results stay in page order.
+// most cardHistoryFetchers at once (each Get pauses so that they overlap);
+// the results stay in page order.
 func TestPoolCardHistoriesFanOut(t *testing.T) {
 	t.Parallel()
 	s := newAdminServer(t)
 	cards := len(poolCards(t, s, "pool-a")) + len(poolCards(t, s, "pool-b"))
-	want := min(cards, cardHistoryFetchers)
-	var mu sync.Mutex
-	inFlight, most := 0, 0
-	all := make(chan struct{})
-	s.kube.beforeHistoryGet = func() {
-		mu.Lock()
-		inFlight++
-		most = max(most, inFlight)
-		if inFlight == want {
-			close(all)
-		}
-		mu.Unlock()
-		select {
-		case <-all:
-		case <-time.After(5 * time.Second):
-		}
-		mu.Lock()
-		inFlight--
-		mu.Unlock()
-	}
+	s.kube.historyPause = 50 * time.Millisecond
 	body := s.do(http.MethodGet, routeAdminPools, "root").Body.String()
-	if most != want {
+	if most, want := s.kube.historyMaxInFlight, min(cards, cardHistoryFetchers); most != want {
 		t.Errorf("%d card history Gets at once, want %d", most, want)
 	}
 	if n := strings.Count(body, "No measurements yet"); n != cards {
@@ -139,7 +119,7 @@ func TestPoolCardCharts(t *testing.T) {
 	if n := strings.Count(blocks[0], `<figure class="chart">`); n != 4 {
 		t.Errorf("card 1 has %d charts, want memory, use, power and temperature", n)
 	}
-	containsAll(t, "card 2", blocks[1], "No measurements yet. The first is expected at")
+	containsAll(t, "card 2", blocks[1], "No measurements yet. The first is expected within 6 min.")
 	if strings.Contains(blocks[1], `<figure class="chart">`) {
 		t.Error("card 2 has a chart without a history")
 	}
@@ -176,5 +156,24 @@ func TestPoolCardChartsWithoutPower(t *testing.T) {
 	}
 	if !strings.Contains(blocks[1], "No measurements yet") {
 		t.Error("another pool's history is drawn on card 2")
+	}
+}
+
+// TestLastDayCardFields: a card's temperature (the highest) and state (the
+// bits of the slot's readings combined) roll up into the chart's 5-minute
+// slots, like memory and use, from a 30-second fine ring.
+func TestLastDayCardFields(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	fine := usageSeries(now.Add(-30*time.Second), 30*time.Second, repeat(288, 1024), repeat(288, 10))
+	fine.TemperatureCelsius, fine.State = repeat(288, 50), repeat(288, v1alpha1.CardStateOK)
+	fine.TemperatureCelsius[287], fine.State[286], fine.State[287] = 70, v1alpha1.CardStateUnhealthy, v1alpha1.CardStateMaintenance
+	got, _ := lastDay(&v1alpha1.GPUUsageHistorySpec{Fine: fine}, now)
+	n := len(got.MemoryMiB)
+	if got.TemperatureCelsius[n-1] != 70 || got.TemperatureCelsius[n-2] != 50 {
+		t.Errorf("temperature %v, want the highest of each slot", got.TemperatureCelsius[n-2:])
+	}
+	if got.State[n-1] != v1alpha1.CardStateUnhealthy|v1alpha1.CardStateMaintenance || got.State[n-2] != v1alpha1.CardStateOK {
+		t.Errorf("state %v, want the bits combined", got.State[n-2:])
 	}
 }

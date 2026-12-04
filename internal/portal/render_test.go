@@ -166,6 +166,17 @@ func TestRenderPagesToDir(t *testing.T) {
 	putCardHistory(t, pc, "pool-a", cards[0], first)
 	putCardHistory(t, pc, "pool-a", cards[1], usageSeries(pcNow.Add(-5*time.Minute), 5*time.Minute, wave(288, 20480, 4096, 60, 30), wave(288, 12, 10, 60, 30)))
 	pages["root card charts /admin/pools"] = pc.do(http.MethodGet, routeAdminPools, "root").Body.String()
+	// At the development step of 30 s, the fine ring holds 2.4 hours: the
+	// 24 hours take the hourly ring before it.
+	q30 := newTestServer(t)
+	q30Now := q30.clk.Now()
+	q30.kube.put(withUsage(reservedAssignment("team-b", "quick", q30Now.Add(-30*time.Hour), q30Now.Add(40*time.Hour)),
+		v1alpha1.GPUReservationUsage{PeakGPUPercent: ptr.To[int32](80), AverageGPUPercent: ptr.To[int32](42), PeakMemory: sliceOf("14Gi"),
+			LastActivity: at(q30, -time.Minute)}, metav1.ConditionFalse))
+	putHistory(q30, "team-b", "quick",
+		usageSeries(q30Now.Add(-30*time.Second), 30*time.Second, wave(288, 12000, 2000, 40, 0), wave(288, 55, 20, 40, 0)),
+		usageSeries(q30Now.Add(-time.Hour), time.Hour, wave(336, 9000, 3000, 5, 0), wave(336, 30, 15, 5, 0)))
+	pages["alice charts 30s /namespaces"] = q30.do(http.MethodGet, "/namespaces", "alice").Body.String()
 
 	if err := os.RemoveAll(filepath.Join(dir, "static")); err != nil {
 		t.Fatal(err)

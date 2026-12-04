@@ -129,15 +129,6 @@ func noHistory(next string, now time.Time) string {
 	return "No history yet. " + next + " " + now.UTC().Truncate(time.Hour).Add(time.Hour).Format(timeFormat) + "."
 }
 
-// noReadings is n slots without a reading.
-func noReadings(n int) []int32 {
-	out := make([]int32, n)
-	for i := range out {
-		out[i] = charts.NoReading
-	}
-	return out
-}
-
 // overviewWindow is the first UTC day of the window and the end of today.
 func overviewWindow(now time.Time) (first, end time.Time) {
 	today := now.UTC().Truncate(day)

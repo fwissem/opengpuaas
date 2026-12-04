@@ -88,17 +88,45 @@ type fakeKube struct {
 	fenceBinding *admissionregistrationv1.ValidatingAdmissionPolicyBinding
 	fenceMissing bool
 	// histories are the usage histories by namespace/name; historyGets the
-	// keys of their Gets, in order; historyErr fails them.
-	histories   map[string]*v1alpha1.GPUUsageHistory
-	historyGets []string
-	historyErr  error
+	// keys of their Gets, in the order they reached the fake; historyErr
+	// fails them. A history Get waits historyPause outside the lock, so that
+	// concurrent Gets overlap; historyInFlight and historyMaxInFlight count
+	// them.
+	histories          map[string]*v1alpha1.GPUUsageHistory
+	historyGets        []string
+	historyErr         error
+	historyPause       time.Duration
+	historyInFlight    int
+	historyMaxInFlight int
 	// poolHistories are the pool histories by name; poolHistoryGets the
 	// names of their Gets, in order.
 	poolHistories   map[string]*v1alpha1.GPUPoolHistory
 	poolHistoryGets []string
-	// beforeHistoryGet, set before any request, runs at the start of each
-	// usage history Get, outside the lock.
-	beforeHistoryGet func()
+}
+
+// getHistory is Get for a usage history: the pause outside the lock (the
+// overlap of concurrent Gets), then the stored object.
+func (k *fakeKube) getHistory(key client.ObjectKey, o *v1alpha1.GPUUsageHistory) error {
+	k.mu.Lock()
+	k.gets++
+	k.historyGets = append(k.historyGets, key.String())
+	k.historyInFlight++
+	k.historyMaxInFlight = max(k.historyMaxInFlight, k.historyInFlight)
+	pause := k.historyPause
+	k.mu.Unlock()
+	time.Sleep(pause)
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.historyInFlight--
+	if k.historyErr != nil {
+		return k.historyErr
+	}
+	h, ok := k.histories[key.String()]
+	if !ok {
+		return apierrors.NewNotFound(schema.GroupResource{Group: v1alpha1.GroupVersion.Group, Resource: "gpuusagehistories"}, key.Name)
+	}
+	*o = *h.DeepCopy()
+	return nil
 }
 
 // newUID returns a UID of the form the API server gives.
@@ -166,8 +194,8 @@ func (k *fakeKube) put(a *v1alpha1.GPUReservation) {
 }
 
 func (k *fakeKube) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
-	if _, ok := obj.(*v1alpha1.GPUUsageHistory); ok && k.beforeHistoryGet != nil {
-		k.beforeHistoryGet() // outside the lock: concurrent Gets overlap here
+	if h, ok := obj.(*v1alpha1.GPUUsageHistory); ok {
+		return k.getHistory(key, h)
 	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -213,16 +241,6 @@ func (k *fakeKube) Get(_ context.Context, key client.ObjectKey, obj client.Objec
 			k.afterGet = nil
 			hook(a)
 		}
-	case *v1alpha1.GPUUsageHistory:
-		k.historyGets = append(k.historyGets, key.String())
-		if k.historyErr != nil {
-			return k.historyErr
-		}
-		h, ok := k.histories[key.String()]
-		if !ok {
-			return apierrors.NewNotFound(schema.GroupResource{Group: v1alpha1.GroupVersion.Group, Resource: "gpuusagehistories"}, key.Name)
-		}
-		*o = *h.DeepCopy()
 	case *v1alpha1.GPUPoolHistory:
 		k.poolHistoryGets = append(k.poolHistoryGets, key.Name)
 		h, ok := k.poolHistories[key.Name]

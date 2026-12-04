@@ -206,36 +206,41 @@ func (s *Server) addCardCharts(ctx context.Context, rows []poolAdmin) {
 func (s *Server) cardChartsOf(ctx context.Context, ns string, row *poolAdmin, c CardView, now time.Time) *cardCharts {
 	var h v1alpha1.GPUUsageHistory
 	err := s.kube.Get(ctx, client.ObjectKey{Namespace: ns, Name: controller.CardHistoryName(row.Name, c.card.ID)}, &h)
+	spec := &h.Spec
 	switch {
 	case apierrors.IsNotFound(err):
+		spec = nil
 	case err != nil:
 		s.log.Warn("reading a card's usage history failed; its charts are not shown", "pool", row.Name, "error", err)
 		return &cardCharts{Empty: "The usage history of this card cannot be read now."}
 	case h.Spec.Card == nil || h.Spec.Pool != row.Name:
-		h = v1alpha1.GPUUsageHistory{}
+		spec = nil // another pool's
 	}
-	return drawCard(row.Name+"-"+strconv.Itoa(c.Number), "card "+strconv.Itoa(c.Number)+" of "+row.Title, c, h.Spec.Fine, now)
+	return drawCard(row.Name+"-"+strconv.Itoa(c.Number), "card "+strconv.Itoa(c.Number)+" of "+row.Title, c, spec, now)
 }
 
-// drawCard is the charts of card c's fine series over the last 24 hours:
-// memory against the card's, GPU use (on a MIG card its busiest slice's),
-// power and temperature where the source gives them, the unhealthy and
-// maintenance slots shaded and the maintenance date marked.
-func drawCard(id, who string, c CardView, series *v1alpha1.UsageSeries, now time.Time) *cardCharts {
+// drawCard is the charts of card c's history (nil: none yet) over the last
+// 24 hours, by the user charts' window rules (lastDay): memory against the
+// card's, GPU use (on a MIG card its busiest slice's), power and
+// temperature where the source gives them, the unhealthy and maintenance
+// slots shaded and the maintenance date marked.
+func drawCard(id, who string, c CardView, spec *v1alpha1.GPUUsageHistorySpec, now time.Time) *cardCharts {
 	from := now.Add(-24 * time.Hour)
-	if series == nil || series.StepSeconds <= 0 || !hasReading(series, from, now) {
-		step := v1alpha1.HistoryFineStep
-		if series != nil && series.StepSeconds > 0 {
-			step = time.Duration(series.StepSeconds) * time.Second
-		}
-		next := now.Truncate(step)
-		if next.Before(now) {
-			next = next.Add(step)
-		}
-		return &cardCharts{Empty: "No measurements yet. The first is expected at " + next.Add(activityInterval).UTC().Format(timeFormat) + "."}
+	if spec == nil {
+		return &cardCharts{Empty: noHistoryYet()}
 	}
-	step := time.Duration(series.StepSeconds) * time.Second
-	start := series.End.Add(-time.Duration(len(series.MemoryMiB)-1) * step)
+	series, hourlyBefore := lastDay(spec, now)
+	if series == nil || !hasReading(series, from, now) {
+		if hasAnyReading(spec) {
+			return &cardCharts{Empty: "No measurement in the last 24 hours."}
+		}
+		step := v1alpha1.HistoryFineStep
+		if spec.Fine != nil && spec.Fine.StepSeconds > 0 {
+			step = time.Duration(spec.Fine.StepSeconds) * time.Second
+		}
+		return &cardCharts{Empty: firstExpected(now, step)}
+	}
+	start, step := seriesStart(series)
 	data := func(v []int32) charts.Series { return charts.Series{Start: start, Step: step, Values: v} }
 	spans := stateSpans(series.State, start, step)
 	var marks []charts.Mark
@@ -266,7 +271,7 @@ func drawCard(id, who string, c CardView, series *v1alpha1.UsageSeries, now time
 		key, name, unit string
 		values          []int32
 	}{{"power", "GPU power draw", "W", series.PowerWatts}, {"temp", "GPU temperature", "°C", series.TemperatureCelsius}} {
-		if !hasAny(m.values) {
+		if !readingIn(m.values, start, step, from, now) {
 			continue
 		}
 		out.Charts = append(out.Charts, charts.Line{ID: id + "-" + m.key, Caption: m.name + ", " + m.unit + ", last 24 hours (UTC)",
@@ -274,7 +279,11 @@ func drawCard(id, who string, c CardView, series *v1alpha1.UsageSeries, now time
 			Data: data(m.values), Marks: marks, Spans: spans}.HTML())
 		cols = append(cols, charts.Column{Name: m.name, Unit: m.unit, Values: m.values})
 	}
-	note := "One row per span of equal readings, a reading every " + stepText(step) + "; – is no reading."
+	note := "One row per span of equal readings, in slots of " + spanText(step)
+	if !hourlyBefore.IsZero() {
+		note += " (hourly figures before " + hourlyBefore.UTC().Format(timeFormat) + ")"
+	}
+	note += "; – is no reading."
 	for _, sp := range spans {
 		note += " " + sp.Label + " from " + sp.From.UTC().Format(timeFormat) + " to " + sp.To.UTC().Format(timeFormat) + "."
 	}

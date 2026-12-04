@@ -482,3 +482,16 @@ func TestSettingsIdleLines(t *testing.T) {
 		})
 	}
 }
+
+// TestSpanText: the spans the usage lines and the charts say, seconds under
+// a minute (a history's step can be 30 s).
+func TestSpanText(t *testing.T) {
+	t.Parallel()
+	for d, want := range map[time.Duration]string{
+		30 * time.Second: "30 s", 5 * time.Minute: "5 min", time.Hour: "1 h", 6 * time.Minute: "6 min", 3 * day: "3 d",
+	} {
+		if got := spanText(d); got != want {
+			t.Errorf("spanText(%s) = %q, want %q", d, got, want)
+		}
+	}
+}
