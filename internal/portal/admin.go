@@ -255,6 +255,8 @@ type adminAssignmentsPage struct {
 	// administrator's command that gives a namespace its team back; empty
 	// when it cannot be read.
 	TeamLabel string
+	// Tiles are the figures over the table (adminTiles).
+	Tiles []tile
 }
 
 func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
@@ -325,7 +327,15 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 	}
 	page.TeamLabel = keys.Team
 	infos := s.adminNamespaceInfos(ctx, matching, keys, s.levelSettingsOf(params, perr))
-	cat := s.catalog(ctx)
+	// The cached inventory: the pools' names for the rows, the cards for a tile.
+	var cat *pools.Catalog
+	inv, err := s.inventory.View(ctx, false)
+	if err != nil {
+		s.log.Warn("inventory unavailable; pools and devices are shown by their raw names", "error", err)
+		inv = nil
+	} else {
+		cat = inv.catalog
+	}
 	now := s.now()
 	for _, a := range matching {
 		info := infos[a.Namespace]
@@ -364,8 +374,76 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 			data.ApprovalsWaiting++
 		}
 	}
+	page.Tiles = adminTiles(list.Items, data.ApprovalsWaiting, inv)
 	data.AdminA = page
 	s.render(w, r, "admin", data)
+}
+
+// adminTiles are the tiles of the Admin landing page (decision 34): counts
+// over every reservation listed, before the filters, the requests waiting
+// for a decision, and the cards of inv; nil inv (the inventory cannot be
+// read) leaves the Cards tile out rather than show a figure it cannot know.
+func adminTiles(items []v1alpha1.GPUReservation, waiting int, inv *InventoryView) []tile {
+	phases := map[v1alpha1.GPUReservationPhase]int{}
+	idle := 0
+	for i := range items {
+		phases[items[i].Status.Phase]++
+		if meta.IsStatusConditionTrue(items[i].Status.Conditions, v1alpha1.ConditionIdle) {
+			idle++
+		}
+	}
+	var counts []string
+	for _, ph := range []v1alpha1.GPUReservationPhase{v1alpha1.PhaseReserved, v1alpha1.PhasePending, v1alpha1.PhaseExpired,
+		v1alpha1.PhaseReleasing, v1alpha1.PhaseFailed} {
+		if n := phases[ph]; n > 0 {
+			counts = append(counts, strconv.Itoa(n)+" "+strings.ToLower(string(ph)))
+		}
+	}
+	tiles := []tile{
+		{Label: "Reservations", Figure: strconv.Itoa(len(items)), Note: strings.Join(counts, ", ")},
+		{Label: "Waiting for approval", Figure: strconv.Itoa(waiting), Note: "Lifetime requests; see Approvals"},
+		{Label: "Idle", Figure: strconv.Itoa(idle), Note: "reserved, no GPU activity"},
+	}
+	if inv != nil {
+		tiles = append(tiles, cardsTile(inv))
+	}
+	return tiles
+}
+
+// cardsTile is the Cards tile: the cards of every pool, the pools shown (a
+// pool with a Problem is not), and the unhealthy cards and those in
+// maintenance when there are any.
+func cardsTile(inv *InventoryView) tile {
+	cards, shown, unhealthy, maintenance := 0, 0, 0, 0
+	for _, p := range inv.Pools {
+		cards += p.CardCount
+		if p.Problem == "" {
+			shown++
+		}
+		for _, c := range p.Cards {
+			if c.Health != "" {
+				unhealthy++
+			}
+			if c.Maintenance != "" {
+				maintenance++
+			}
+		}
+	}
+	note := "in " + strconv.Itoa(shown) + " pool"
+	if shown != 1 {
+		note += "s"
+	}
+	var states []string
+	if unhealthy > 0 {
+		states = append(states, strconv.Itoa(unhealthy)+" unhealthy")
+	}
+	if maintenance > 0 {
+		states = append(states, strconv.Itoa(maintenance)+" in maintenance")
+	}
+	if len(states) > 0 {
+		note += "; " + strings.Join(states, ", ")
+	}
+	return tile{Label: "Cards", Figure: strconv.Itoa(cards), Note: note}
 }
 
 // adminNamespaceInfo is what the table needs of an assignment's namespace.

@@ -568,3 +568,8 @@ input[type="number"] { width: 6em; }
   .table { display: block; overflow-x: auto; }
   .kebab-menu { position: static; min-width: 0; box-shadow: none; }
 }
+
+/* 17. Admin pages: a filter's label stays with its field when the toolbar
+   wraps; a row's form (Namespaces, Change) is one line of fields, no frame. */
+.filters .filter { display: inline-flex; align-items: center; gap: var(--pf-t--global--spacer--sm); }
+.inline-form fieldset { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--pf-t--global--spacer--sm); min-width: 0; margin: 0; padding: 0; border: 0; }
