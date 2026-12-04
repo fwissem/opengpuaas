@@ -482,6 +482,7 @@ Each binary prints its flags and their meanings with `--help`.
 | `--activity-interval` | `1m` | Time between two reads of the activity source, 10s to 10m. |
 | `--activity-uuid-attributes` | `parentUUID,uuid` | Device attributes giving a card's UUID as the monitoring names it. |
 | `--activity-instance-attribute` | empty | Device attribute giving a slice's GPU instance id. |
+| `--usage-history-step` | `5m` | Fine step of the usage histories (24 hours of 288 slots), 30s to 5m dividing an hour; shorter only on development clusters. |
 
 ### Portal flags (`cmd/portal`)
 
