@@ -2364,16 +2364,7 @@ func TestPolicyReleaseFinalizer(t *testing.T) {
 	wantAllowed(t, "break-glass identity removes the release finalizer", update(clientAs(t, breakGlassIdentity), func(g *v1alpha1.GPUReservation) {
 		controllerutil.RemoveFinalizer(g, Finalizer)
 	}))
-	crb := &rbacv1.ClusterRoleBinding{
-		ObjectMeta: metav1.ObjectMeta{GenerateName: "opengpuaas-admin-"},
-		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "opengpuaas-admin"},
-		Subjects:   []rbacv1.Subject{userSubject("gina")},
-	}
-	if err := adminClient.Create(testCtx(t), crb); err != nil {
-		t.Fatal(err)
-	}
-	waitForAccess(t, "gina", ns, "update", v1alpha1.GroupVersion.Group, "gpureservations")
-	gina := clientAs(t, rest.ImpersonationConfig{UserName: "gina", Groups: []string{"system:authenticated"}})
+	gina := opengpuaasAdmin(t, ns)
 	wantDenied(t, "opengpuaas-admin removes the release finalizer", update(gina, func(g *v1alpha1.GPUReservation) {
 		controllerutil.RemoveFinalizer(g, Finalizer)
 	}), denial)
@@ -2386,6 +2377,108 @@ func TestPolicyReleaseFinalizer(t *testing.T) {
 		_, err := getAssignment(ctx, ga)
 		return apierrors.IsNotFound(err), fmt.Sprint(err)
 	})
+}
+
+// opengpuaasAdmin binds the opengpuaas-admin ClusterRole to gina, who uses
+// oc and is no cluster administrator, and returns her client once she may
+// update reservations in ns.
+func opengpuaasAdmin(t *testing.T, ns string) client.Client {
+	t.Helper()
+	crb := &rbacv1.ClusterRoleBinding{
+		ObjectMeta: metav1.ObjectMeta{GenerateName: "opengpuaas-admin-"},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "opengpuaas-admin"},
+		Subjects:   []rbacv1.Subject{userSubject("gina")},
+	}
+	if err := adminClient.Create(testCtx(t), crb); err != nil {
+		t.Fatal(err)
+	}
+	waitForAccess(t, "gina", ns, "update", v1alpha1.GroupVersion.Group, "gpureservations")
+	return clientAs(t, rest.ImpersonationConfig{UserName: "gina", Groups: []string{"system:authenticated"}})
+}
+
+// The refusals of gpureservation-policy rules (e2) and (g).
+const (
+	finalizerAddDenial = "the finalizer opengpuaas.io/release is added by the GPU portal controller only"
+	reclaimDenial      = "the annotation opengpuaas.io/reclaim is set by an administrator through the portal"
+)
+
+// TestPolicyFinalizerAdd: only the controller, or the break-glass holder of
+// update on gpureservations/finalizers, adds the release finalizer, so a user
+// cannot make a reservation look admitted (rule e2). The controller's own add
+// under the policy is the normal reconcile that createWithFinalizer waits for
+// (also TestPolicyReleaseFinalizer).
+func TestPolicyFinalizerAdd(t *testing.T) {
+	ctx := testCtx(t)
+	alice := clientAs(t, aliceIdentity)
+	ns := policyNamespace(t, true, nil)
+	preset := plainAssignment(ns, "preset", time.Hour)
+	preset.Finalizers = []string{Finalizer}
+	wantDenied(t, "alice creates a reservation with the release finalizer", alice.Create(ctx, preset, client.DryRunAll), finalizerAddDenial)
+	wantDenied(t, "the portal creates a reservation with the release finalizer",
+		clientAs(t, portalIdentity).Create(ctx, preset, client.DryRunAll), finalizerAddDenial)
+	gina := opengpuaasAdmin(t, ns)
+
+	// A reservation the churn limit refuses keeps no finalizer: the one a
+	// user would patch it onto to skip the controller's admission.
+	setCreationLimit(t, "1", 1)
+	createWithFinalizer(t, alice, plainAssignment(ns, "first", time.Hour))
+	refused := plainAssignment(ns, "refused", time.Hour)
+	if err := alice.Create(ctx, refused); err != nil {
+		t.Fatalf("create assignment: %v", err)
+	}
+	waitReason(t, refused, v1alpha1.ReasonOverCreationLimit)
+	addFinalizer := func(g *v1alpha1.GPUReservation) { controllerutil.AddFinalizer(g, Finalizer) }
+	wantDenied(t, "alice adds the release finalizer to a refused reservation",
+		updateAs(ctx, alice, refused, addFinalizer, client.DryRunAll), finalizerAddDenial)
+	wantDenied(t, "opengpuaas-admin adds the release finalizer to a refused reservation",
+		updateAs(ctx, gina, refused, addFinalizer, client.DryRunAll), finalizerAddDenial)
+	waitForAccess(t, breakGlassIdentity.UserName, ns, "update", v1alpha1.GroupVersion.Group, "gpureservations")
+	wantAllowed(t, "break-glass identity adds the release finalizer",
+		updateAs(ctx, clientAs(t, breakGlassIdentity), refused, addFinalizer, client.DryRunAll))
+}
+
+// TestPolicyReclaimAnnotation: only the portal's ServiceAccount (on update)
+// and cluster administrators add or change the Reclaim-now annotation (rule
+// g), not the controller nor an opengpuaas-admin with oc; anyone who may
+// write the reservation may remove it, or change something else on a
+// reservation that carries it.
+func TestPolicyReclaimAnnotation(t *testing.T) {
+	ctx := testCtx(t)
+	alice := clientAs(t, aliceIdentity)
+	portal := clientAs(t, portalIdentity)
+	admin := clientAs(t, rest.ImpersonationConfig{UserName: "envtest-cluster-admin", Groups: []string{"system:masters"}})
+	ns := policyNamespace(t, true, nil)
+	gina := opengpuaasAdmin(t, ns)
+	mark := func(reason string) func(*v1alpha1.GPUReservation) {
+		return func(g *v1alpha1.GPUReservation) {
+			value, err := ReclaimValue(time.Now(), reason)
+			if err != nil {
+				t.Fatal(err)
+			}
+			metav1.SetMetaDataAnnotation(&g.ObjectMeta, v1alpha1.AnnotationReclaim, value)
+		}
+	}
+	dry := client.DryRunAll
+
+	marked := plainAssignment(ns, "marked", time.Hour)
+	mark("mine")(marked)
+	wantDenied(t, "alice creates a reservation with the annotation", alice.Create(ctx, marked, dry), reclaimDenial)
+	wantDenied(t, "the portal creates a reservation with the annotation", portal.Create(ctx, marked, dry), reclaimDenial)
+
+	ga := plainAssignment(ns, "ga", time.Hour)
+	createWithFinalizer(t, alice, ga)
+	wantDenied(t, "alice annotates her reservation", updateAs(ctx, alice, ga, mark("mine"), dry), reclaimDenial)
+	wantDenied(t, "the controller annotates", updateAs(ctx, clientAs(t, controllerIdentity), ga, mark("mine"), dry), reclaimDenial)
+	wantDenied(t, "opengpuaas-admin annotates with oc", updateAs(ctx, gina, ga, mark("maintenance"), dry), reclaimDenial)
+	wantAllowed(t, "the portal annotates for an administrator", updateAs(ctx, portal, ga, mark("maintenance"), dry))
+	wantAllowed(t, "a cluster administrator annotates", updateAs(ctx, admin, ga, mark("maintenance")))
+	wantDenied(t, "alice changes the annotation", updateAs(ctx, alice, ga, mark("mine"), dry), reclaimDenial)
+	wantAllowed(t, "alice changes another annotation", updateAs(ctx, alice, ga, func(g *v1alpha1.GPUReservation) {
+		metav1.SetMetaDataAnnotation(&g.ObjectMeta, "example.com/note", "x")
+	}, dry))
+	wantAllowed(t, "alice removes the annotation an administrator set", updateAs(ctx, alice, ga, func(g *v1alpha1.GPUReservation) {
+		delete(g.Annotations, v1alpha1.AnnotationReclaim)
+	}))
 }
 
 // aggregateRole does what the clusterrole-aggregation controller of

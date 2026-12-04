@@ -8,6 +8,7 @@
 {{if not .Inv.MarkingKnown}}
 <div class="alert alert-warning" role="status">Cards reserved for whole-card use cannot be read, so none is shown as reserved.</div>
 {{end}}
+{{with .InvTiles}}{{template "tiles" .}}{{end}}
 {{range .Inv.Pools}}
 <section class="card">
   <div class="card-title">
@@ -15,14 +16,20 @@
     {{if not .Problem}}<span class="muted">{{.CardCount}} card{{if ne .CardCount 1}}s{{end}}</span>{{end}}
     {{if .FragmentedCards}}<span class="label label-orange">{{.FragmentedCards}} with split free memory</span>{{end}}
   </div>
-  {{if not .Problem}}<p class="muted">{{.VersionsText}}</p>{{end}}
+  {{if .Problem}}
   <details>
     <summary>Raw names</summary>
     <dl class="facts"><dt>DeviceClass</dt><dd><code>{{.Name}}</code></dd>{{if .Model}}<dt>Model</dt><dd><code>{{.Model}}</code></dd>{{end}}</dl>
   </details>
-  {{if .Problem}}
   <div class="alert alert-danger" role="status">{{.Problem}}</div>
   {{else}}
+  <div class="pool-body">
+  <div>
+  <p class="muted">{{.VersionsText}}</p>
+  <details>
+    <summary>Raw names</summary>
+    <dl class="facts"><dt>DeviceClass</dt><dd><code>{{.Name}}</code></dd>{{if .Model}}<dt>Model</dt><dd><code>{{.Model}}</code></dd>{{end}}</dl>
+  </details>
   <h3>Slice sizes</h3>
   <table class="table">
     <thead><tr><th scope="col">Size</th><th scope="col" class="num">Total</th><th scope="col" class="num">Free</th><th scope="col" class="num">Held</th></tr></thead>
@@ -34,11 +41,13 @@
     {{end}}
     </tbody>
   </table>
+  </div>
+  <div>
   <h3>Cards</h3>
   <table class="table">
     <thead><tr><th scope="col">Card</th><th scope="col">Memory in use</th><th scope="col" class="num">Devices busy</th><th scope="col" class="num">Devices free</th><th scope="col">Largest free</th><th scope="col">Notes</th></tr></thead>
     {{range .Cards}}
-    <tbody>
+    <tbody class="card-row{{if .Health}} card-unhealthy{{else if .Maintenance}} card-maintenance{{end}}">
       <tr>
         <th scope="row">Card #{{.Number}}
           <details><summary>Identity</summary><code>{{if .Attribute}}{{.Attribute}}{{else}}{{.ID}}{{end}}</code></details></th>
@@ -61,9 +70,12 @@
     </tbody>
     {{end}}
   </table>
+  </div>
+  </div>
   {{end}}
 </section>
 {{else}}
-<p class="muted">No pool is configured.</p>
+{{if .Admin}}{{template "emptystate" (emptyState 2 "No GPU pool yet" "An administrator adds the pools; until then there is nothing to reserve." "/admin/pools" "Set up pools")}}
+{{else}}{{template "emptystate" (emptyState 2 "No GPU pool yet" "An administrator adds the pools; until then there is nothing to reserve." "/help" "Read the help")}}{{end}}
 {{end}}
 {{end}}

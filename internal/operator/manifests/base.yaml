@@ -3875,6 +3875,13 @@ spec:
     message: the finalizer opengpuaas.io/release is managed by the GPU portal controller
       and cannot be removed
     reason: Forbidden
+  - expression: |-
+      variables.hadReleaseFinalizer || !variables.keepsReleaseFinalizer || variables.isController || authorizer.group("opengpuaas.io").resource("gpureservations").subresource("finalizers")
+
+        .namespace(request.namespace).name(request.name).check("update").allowed()
+    message: the finalizer opengpuaas.io/release is added by the GPU portal controller
+      only
+    reason: Forbidden
   - expression: '!variables.approvalChanged || variables.isClusterAdmin || (!variables.isCreate
       && variables.isPortal)'
     message: only an administrator approves or refuses a Lifetime request, through
@@ -3885,6 +3892,11 @@ spec:
     message: spec.approval.by must be your own user name
     messageExpression: '"spec.approval.by must be your own user name (" + request.userInfo.username
       + ")"'
+    reason: Forbidden
+  - expression: '!variables.reclaimSet || (!variables.isCreate && variables.isPortal)
+      || variables.isClusterAdmin'
+    message: the annotation opengpuaas.io/reclaim is set by an administrator through
+      the portal
     reason: Forbidden
   variables:
   - expression: request.operation == "CREATE"
@@ -3965,6 +3977,13 @@ spec:
     name: approvalChanged
   - expression: authorizer.group("rbac.authorization.k8s.io").resource("clusterroles").check("escalate").allowed()
     name: isClusterAdmin
+  - expression: '"opengpuaas.io/reclaim"'
+    name: reclaimKey
+  - expression: has(object.metadata.annotations) && variables.reclaimKey in object.metadata.annotations
+      && (variables.isCreate || !has(oldObject.metadata.annotations) || !(variables.reclaimKey
+      in oldObject.metadata.annotations) || oldObject.metadata.annotations[variables.reclaimKey]
+      != object.metadata.annotations[variables.reclaimKey])
+    name: reclaimSet
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
