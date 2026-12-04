@@ -210,25 +210,10 @@ oc label namespace <namespace> opengpuaas.io/team=<team>
 
 Anyone who can create pods in a namespace with a team can request a GPU for it: the shipped aggregated roles add `GPUReservation` rights to `edit` and `admin`, and read rights to `view`.
 
-Give the namespace a GPU quota for each pool it may use. Pool access is the quota: no quota for a pool means the namespace cannot use it (reason `NoPoolAccess`). The quota resource name is `<pool>.deviceclass.resource.k8s.io/devices`, and it counts devices of that pool whatever their size:
-
-```yaml
-apiVersion: v1
-kind: ResourceQuota
-metadata:
-  name: gpu-gpu-a-example-com
-  namespace: my-namespace
-spec:
-  hard:
-    gpu-a.example.com.deviceclass.resource.k8s.io/devices: "2"
-```
-
-The quota must have no scopes. The object name is free. You can also manage quotas on the Admin page `/admin/quotas`: it creates, edits and deletes quotas named `gpu-<pool as a DNS label>` that carry the label `app.kubernetes.io/managed-by: opengpuaas`, only in opted-in namespaces for creation, and shows any other quota read-only. The quota is charged when a claim is created, so a namespace whose quota is used up waits with reason `QuotaExceeded`.
-
-Optionally set a per-namespace duration limit with an annotation (a portal administrator can also set it, and enable the namespace, on the Admin view's namespaces and quotas page):
+Give the namespace a service level with the level label (by default `opengpuaas.io/level`), then give the team a quota for each pool it may use. In 0.2 the quota belongs to the team, not to a namespace: a `GPUTeam` object holds, per pool, whether the team may use it (`access` On or Off), its quota in GB of GPU memory and, optionally, a cap per namespace. A pool that is not open to the team makes a request wait with reason `PoolNotOpen`; a request over the team's quota is refused with `OverQuota`. An administrator sets the team and level labels of a namespace on the Admin view's **Namespaces** tab (that tab sets only those two labels and enables nothing else) and edits the team's pools, quota and levels on the **Teams** and **Pools** tabs; see the administrator guide. The application creates no ResourceQuota of its own.
 
 ```sh
-oc annotate namespace my-namespace opengpuaas.io/max-duration=48h
+oc label namespace my-namespace opengpuaas.io/level=<level>
 ```
 
 ## Verify
