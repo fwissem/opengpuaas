@@ -4,6 +4,7 @@ import (
 	"container/list"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -17,12 +18,18 @@ const (
 	// accessTokenMaxAgeSeconds, so the expiry is normally known.
 	RevokedUnknownExpiry = 24 * time.Hour
 	// MaxRevokedTokens bounds the deny set. When it is full, expired
-	// entries go first, then the token signed out first.
+	// entries go; an entry whose token is still valid never goes (F13), so
+	// a full set refuses a further sign-out.
 	MaxRevokedTokens = 100000
-	// MaxRevokedPerUser bounds the entries of one user; beyond it, that
-	// user's oldest entry goes, so one user cannot push others' out.
-	MaxRevokedPerUser = 16
+	// MaxRevokedPerUser bounds the live entries of one user, so one user
+	// cannot fill the set for the others: past it, that user's further
+	// sign-out is refused, never an older entry dropped (F13).
+	MaxRevokedPerUser = 256
 )
+
+// errRevokedFull is the refusal of a sign-out when the deny set, or the
+// user's share of it, holds only tokens that are still valid.
+var errRevokedFull = errors.New("the sign-out list holds only tokens that are still valid")
 
 // revokedSet holds the SHA-256 of tokens signed out through the portal,
 // each until the token's expiry, in insertion order. It lives in memory
@@ -73,34 +80,46 @@ func (s *revokedSet) remove(el *list.Element) {
 	}
 }
 
-// add refuses key, a token of user, until until. When user already has
-// perUser entries, their oldest goes; when the set is full, the expired
-// entries go, then the oldest.
-func (s *revokedSet) add(key, user string, until time.Time) {
+// add refuses key, a token of user, until until (or later, when key is
+// refused already). Expired entries make room; an entry whose token is still
+// valid is never dropped, since that would accept a signed-out token again
+// (F13). When user holds perUser live entries, or the set max, add fails
+// with errRevokedFull and changes nothing.
+func (s *revokedSet) add(key, user string, until time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if el, ok := s.items[key]; ok {
-		s.remove(el)
+		if e := el.Value.(*revokedEntry); until.After(e.until) {
+			e.until = until
+		}
+		return nil
 	}
-	for len(s.users[user]) >= s.perUser {
-		s.remove(s.users[user][0])
+	now := s.now()
+	expired := func(el *list.Element) bool { return !now.Before(el.Value.(*revokedEntry).until) }
+	for _, el := range slices.Clone(s.users[user]) {
+		if expired(el) {
+			s.remove(el)
+		}
+	}
+	if len(s.users[user]) >= s.perUser {
+		return errRevokedFull
 	}
 	if s.order.Len() >= s.max {
-		now := s.now()
 		for el := s.order.Front(); el != nil; {
 			next := el.Next()
-			if !now.Before(el.Value.(*revokedEntry).until) {
+			if expired(el) {
 				s.remove(el)
 			}
 			el = next
 		}
 	}
-	for s.order.Len() >= s.max {
-		s.remove(s.order.Front())
+	if s.order.Len() >= s.max {
+		return errRevokedFull
 	}
 	el := s.order.PushBack(&revokedEntry{key: key, user: user, until: until})
 	s.items[key] = el
 	s.users[user] = append(s.users[user], el)
+	return nil
 }
 
 // has reports whether key is refused now; an expired entry is dropped.
@@ -147,7 +166,9 @@ func (a *Authenticator) Revoke(r *http.Request, id Identity) error {
 	if exp, ok := a.expiry.Get(key); ok && exp.After(now) {
 		until = exp
 	}
-	a.revoked.add(key, id.User, until)
+	if err := a.revoked.add(key, id.User, until); err != nil {
+		return fmt.Errorf("signing out user %s: %w", id.User, err)
+	}
 	a.cache.Delete(key)
 	a.expiry.Delete(key)
 	return nil
