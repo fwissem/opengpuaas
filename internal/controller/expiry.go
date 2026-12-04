@@ -232,7 +232,7 @@ func (r *GPUReservationReconciler) deleteExpired(ctx context.Context, ga *v1alph
 		return ctrl.Result{}, nil
 	}
 	r.actionEvent(ga, corev1.EventTypeNormal, eventDeletedAfterExpiry,
-		"the assignment expired at %s and was deleted at its deletion date %s; the pods that still use claim %s are stopped, then the claim is released",
+		"the reservation expired at %s and was deleted at its deletion date %s; the pods that still use claim %s are stopped, then the claim is released",
 		expiryText(ga), at, ga.Status.ClaimName)
 	expiryDeleted.WithLabelValues(ga.Spec.Pool).Inc()
 	logf.FromContext(ctx).Info("deleted expired assignment", "assignment", ga.Name, "namespace", ga.Namespace,
@@ -376,7 +376,7 @@ func (r *GPUReservationReconciler) stopConsumers(ctx context.Context, ga *v1alph
 		r.actionEvent(ga, corev1.EventTypeNormal, eventPodStopped,
 			"stopped pod %s, which still used claim %s after the stop date %s%s", pod.Name, claim.Name, date, note)
 		r.actionEvent(&pod, corev1.EventTypeNormal, eventPodStopped,
-			"stopped by the GPU portal: GPU assignment %s %s and its stop date %s has passed; this pod used its claim %s%s",
+			"stopped by the GPU portal: GPU reservation %s %s and its stop date %s has passed; this pod used its claim %s%s",
 			ga.Name, endedNote(ga), date, claim.Name, note)
 		expiryPodsStopped.WithLabelValues(ga.Spec.Pool).Inc()
 	}

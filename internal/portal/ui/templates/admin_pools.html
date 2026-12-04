@@ -154,14 +154,14 @@
   <table class="table table-compact">
     <thead><tr><th scope="col">From</th><th scope="col" class="num">Cost per GB-hour</th>{{if $p.WholeCard}}<th scope="col" class="num">Cost per card-hour</th>{{end}}<th scope="col">State</th><th scope="col">Action</th></tr></thead>
     <tbody>
-    {{range .Rows}}<tr><th scope="row">{{withLocalTimes .Value}}</th><td class="num">{{if .PerGB}}{{.PerGB}}{{else}}<span class="muted">not set</span>{{end}}{{if and (not $p.WholeCard) .PerCard}}<br><span class="label">{{.PerCard}} per card-hour: does not apply to sliced hours</span>{{end}}</td>{{if $p.WholeCard}}<td class="num">{{if .PerCard}}{{.PerCard}}{{else}}<span class="muted">not set</span>{{end}}</td>{{end}}
+    {{range .Rows}}<tr><th scope="row" id="price-{{$p.Name}}-{{.Value}}">{{withLocalTimes .Value}}</th><td class="num">{{if .PerGB}}{{.PerGB}}{{else}}<span class="muted">not set</span>{{end}}{{if and (not $p.WholeCard) .PerCard}}<br><span class="label">{{.PerCard}} per card-hour: does not apply to sliced hours</span>{{end}}</td>{{if $p.WholeCard}}<td class="num">{{if .PerCard}}{{.PerCard}}{{else}}<span class="muted">not set</span>{{end}}</td>{{end}}
       <td>{{if .Applied}}<span class="label label-green">{{.State}}</span>{{else}}<span class="label label-blue">{{.State}}</span>{{end}}</td>
       <td>{{if .Removable}}<form method="post" action="/admin/pools/{{$p.Name}}" class="inline-form">
         <input type="hidden" name="{{$field}}" value="{{$csrf}}">
         <input type="hidden" name="resourceVersion" value="{{$p.Version}}">
         <input type="hidden" name="action" value="remove-price">
         <input type="hidden" name="removePriceFrom" value="{{.Value}}">
-        <button type="submit" class="btn btn-link" aria-label="Remove the entry from {{.From}} of {{$p.Title}}">Remove</button>
+        <button type="submit" class="btn btn-link" id="remove-{{$p.Name}}-{{.Value}}" aria-labelledby="remove-{{$p.Name}}-{{.Value}} price-{{$p.Name}}-{{.Value}} pricing-{{$p.Name}}">Remove</button>
       </form>{{else if .Applied}}<span class="muted">kept: a change never rewrites the past</span>{{else}}<span class="muted">its day has begun: the controller applies it</span>{{end}}</td></tr>
     {{end}}
     </tbody>
