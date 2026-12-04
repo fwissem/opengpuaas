@@ -269,7 +269,7 @@ func (r *GPUReservationReconciler) applyPoolRules(ga *v1alpha1.GPUReservation, s
 	held := ""
 	if pending != nil {
 		held = fmt.Sprintf("; renewal pending: spec.duration asks for an expiry at %s, applied once the rule allows it",
-			pending.Format(time.RFC3339))
+			pending.UTC().Format(time.RFC3339))
 	}
 	pool := ga.Spec.Pool
 	if s.accessErr != nil {
@@ -277,7 +277,7 @@ func (r *GPUReservationReconciler) applyPoolRules(ga *v1alpha1.GPUReservation, s
 			fmt.Sprintf("whether pool %s is open to team %s is not known: %v%s", pool, s.team, s.accessErr, held))
 		return
 	}
-	runs := fmt.Sprintf("this assignment keeps running until it expires at %s; it cannot be renewed", expiryText(ga))
+	runs := fmt.Sprintf("this reservation keeps running until it expires at %s; it cannot be renewed", expiryText(ga))
 	if reservation.LifetimeActive(ga) {
 		runs = "this Lifetime reservation keeps running and never expires"
 	}

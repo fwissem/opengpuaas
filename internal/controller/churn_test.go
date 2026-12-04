@@ -39,7 +39,7 @@ func windowOf(d time.Duration) *atomic.Int64 {
 // final whatever the limit says later.
 func TestAdmitCreationLimit(t *testing.T) {
 	created := time.Date(2026, 12, 3, 14, 7, 30, 0, time.UTC)
-	const refusal = "namespace ns created 3 reservations in the last hour; the limit set by the administrator is 3 per hour; try again after 15:08 UTC"
+	const refusal = "namespace ns created 3 reservations in the last hour; the limit set by the administrator is 3 per hour; try again after 2026-12-03 15:08 UTC"
 	for _, tc := range []struct {
 		name    string
 		limit   string
@@ -274,7 +274,7 @@ func TestCreationLimitKeepsAnAdmittedReservation(t *testing.T) {
 
 func refusalPattern(ns string, count, limit int) *regexp.Regexp {
 	return regexp.MustCompile(fmt.Sprintf(`^namespace %s created %d reservations in the last hour; `+
-		`the limit set by the administrator is %d per hour; try again after \d\d:\d\d UTC$`, regexp.QuoteMeta(ns), count, limit))
+		`the limit set by the administrator is %d per hour; try again after \d{4}-\d\d-\d\d \d\d:\d\d UTC$`, regexp.QuoteMeta(ns), count, limit))
 }
 
 // TestCreationLimitRefusesThe31st: with the default limit of 30, the 31st
