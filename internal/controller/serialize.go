@@ -576,8 +576,8 @@ func (r *GPUReservationReconciler) warnStuck(ctx context.Context, ga *v1alpha1.G
 		"pool", pool, "stuckAssignment", ga.Name, "stuckNamespace", ga.Namespace, "reason", reason)
 }
 
-// queuedAssignmentsOfPool lists the queued assignments of the pool ("" for
-// every pool), except the one with UID except.
+// queuedAssignmentsOfPool lists the queued assignments of the pool, except
+// the one with UID except.
 func (r *GPUReservationReconciler) queuedAssignmentsOfPool(ctx context.Context, pool string, except types.UID) []reconcile.Request {
 	if !r.queues.enabled() {
 		return nil
@@ -587,20 +587,24 @@ func (r *GPUReservationReconciler) queuedAssignmentsOfPool(ctx context.Context, 
 	})
 }
 
-// assignmentsOfPoolWhere lists the assignments of the pool ("" for every
-// pool) that keep says, except the one with UID except.
+// assignmentsOfPoolWhere lists the assignments of the pool that keep says,
+// except the one with UID except: through the pool index, without copying
+// them (keep only reads), and none for no pool (F19).
 func (r *GPUReservationReconciler) assignmentsOfPoolWhere(ctx context.Context, pool string, except types.UID,
 	keep func(*v1alpha1.GPUReservation) bool) []reconcile.Request {
+	if pool == "" {
+		return nil
+	}
 	ctx, cancel := context.WithTimeout(ctx, mapTimeout)
 	defer cancel()
 	var list v1alpha1.GPUReservationList
-	if err := r.client.List(ctx, &list); err != nil {
-		logf.FromContext(ctx).Error(err, "list assignments")
+	if err := r.client.List(ctx, &list, client.MatchingFields{gpuReservationPoolField: pool}, client.UnsafeDisableDeepCopy); err != nil {
+		logf.FromContext(ctx).Error(err, "list assignments", "pool", pool)
 		return nil
 	}
 	var reqs []reconcile.Request
 	for _, ga := range list.Items {
-		if (pool == "" || ga.Spec.Pool == pool) && ga.UID != except && keep(&ga) {
+		if ga.Spec.Pool == pool && ga.UID != except && keep(&ga) {
 			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&ga)})
 		}
 	}
@@ -619,7 +623,8 @@ func (r *GPUReservationReconciler) queuedForAssignment(ctx context.Context, obj 
 
 // queuedForClaim maps a change of a claim's reservations, or its deletion,
 // to the queued assignments of the claim's pool and the members of its
-// waiting list, whose place may have moved (gate on or off).
+// waiting list, whose place may have moved (gate on or off). A claim with
+// no class requeues nothing (F10, noCapacityAssignmentsForClaim).
 func (r *GPUReservationReconciler) queuedForClaim(ctx context.Context, obj client.Object) []reconcile.Request {
 	claim, ok := obj.(*resourcev1.ResourceClaim)
 	if !ok {

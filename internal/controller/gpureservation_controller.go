@@ -415,7 +415,9 @@ func (r *GPUReservationReconciler) assignmentsInNamespace(ctx context.Context, o
 // whole cards because no node holds as many (TooManyCards) or the cards
 // differ in memory (CardMemoryUnknown), or because the driver's MIG mode
 // disagrees with the setting (MIGModeMismatch). An assignment whose pool's
-// DeviceClass cannot be read is requeued anyway.
+// DeviceClass cannot be read is requeued anyway. Only the listed pools are
+// read, each through the pool index and without copying (F19): an
+// assignment of another pool is refused and no slice changes that.
 func (r *GPUReservationReconciler) assignmentsForSlice(ctx context.Context, obj client.Object) []reconcile.Request {
 	slice, ok := obj.(*resourcev1.ResourceSlice)
 	if !ok {
@@ -423,27 +425,23 @@ func (r *GPUReservationReconciler) assignmentsForSlice(ctx context.Context, obj 
 	}
 	ctx, cancel := context.WithTimeout(ctx, mapTimeout)
 	defer cancel()
-	var list v1alpha1.GPUReservationList
-	if err := r.client.List(ctx, &list); err != nil {
-		logf.FromContext(ctx).Error(err, "list assignments")
-		return nil
-	}
-	drivers := map[string]string{}
 	var reqs []reconcile.Request
-	for _, ga := range list.Items {
-		if !sliceAffects(&ga, slice) {
+	for _, pool := range r.cfg.Pools {
+		var class resourcev1.DeviceClass
+		if err := r.client.Get(ctx, client.ObjectKey{Name: pool}, &class); err == nil {
+			if driver := DriverName(&class); driver != "" && driver != slice.Spec.Driver {
+				continue
+			}
+		}
+		var list v1alpha1.GPUReservationList
+		if err := r.client.List(ctx, &list, client.MatchingFields{gpuReservationPoolField: pool}, client.UnsafeDisableDeepCopy); err != nil {
+			logf.FromContext(ctx).Error(err, "list assignments", "pool", pool)
 			continue
 		}
-		driver, known := drivers[ga.Spec.Pool]
-		if !known {
-			var class resourcev1.DeviceClass
-			if err := r.client.Get(ctx, client.ObjectKey{Name: ga.Spec.Pool}, &class); err == nil {
-				driver = DriverName(&class)
+		for _, ga := range list.Items {
+			if ga.Spec.Pool == pool && sliceAffects(&ga, slice) {
+				reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ga.Namespace, Name: ga.Name}})
 			}
-			drivers[ga.Spec.Pool] = driver
-		}
-		if driver == "" || driver == slice.Spec.Driver {
-			reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ga.Namespace, Name: ga.Name}})
 		}
 	}
 	return reqs
@@ -493,27 +491,19 @@ func waitsForPool(ga *v1alpha1.GPUReservation, reasons ...string) bool {
 
 // noCapacityAssignmentsForClaim maps the release of one of the controller's
 // claims to the assignments waiting with NoCapacity on the claim's pool (its
-// device class).
+// device class). A claim with no class requeues nothing (F10): a namespace
+// user may label a claim as the portal's, and point it at a reservation
+// they can read, but cannot write a claim of a listed pool
+// (gpu-claim-write-protection), and the cache keeps the class of those only
+// (trimClaim).
 func (r *GPUReservationReconciler) noCapacityAssignmentsForClaim(ctx context.Context, obj client.Object) []reconcile.Request {
 	claim, ok := obj.(*resourcev1.ResourceClaim)
 	if !ok {
 		return nil
 	}
-	pool := claimClass(claim)
-	ctx, cancel := context.WithTimeout(ctx, mapTimeout)
-	defer cancel()
-	var list v1alpha1.GPUReservationList
-	if err := r.client.List(ctx, &list); err != nil {
-		logf.FromContext(ctx).Error(err, "list assignments")
-		return nil
-	}
-	var reqs []reconcile.Request
-	for _, ga := range list.Items {
-		if (pool == "" || ga.Spec.Pool == pool) && waitsForPool(&ga, v1alpha1.ReasonNoCapacity) {
-			reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ga.Namespace, Name: ga.Name}})
-		}
-	}
-	return reqs
+	return r.assignmentsOfPoolWhere(ctx, claimClass(claim), "", func(ga *v1alpha1.GPUReservation) bool {
+		return waitsForPool(ga, v1alpha1.ReasonNoCapacity)
+	})
 }
 
 // claimClass returns the device class of a claim's first request that has
