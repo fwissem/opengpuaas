@@ -188,6 +188,15 @@ The GPU goes back to the pool as soon as no pod uses it. While pods still use it
 
 Each namespace on [My namespaces](/namespaces) whose reservations you may see ends with **Past reservations**, collapsed: the reservations of that namespace that ended this month or last month while it belonged to its team now, newest first, at most 20 (as in Billing, a namespace's reservations from another team are not shown). Each row gives the name, the pool and size, when it started and ended, and how it ended: **Released** (by you, a teammate or an administrator), **Expired**, **Idle** (released for inactivity), **Reclaimed** (by an administrator, "Reclaim now") or **Deleted** (removed without the platform's release). Only a reservation that held a GPU is listed. Older reservations are in the exports of [Billing](/billing), as far back as your administrator keeps the billing records (13 months unless changed).
 
+## What your team is billed
+
+Open [Billing](/billing). Choose the month: the page shows what your team reserved, by namespace, pool, card model or kind, in GB-hours (card-hours for whole cards) and in cost units, which are not money. What is reserved is billed, whether the GPU is used or not; the GPU activity is shown beside it, never billed. Hours without a price weight are shown as unpriced, not as zero. The exports (CSV or JSON) list every billable interval of the month; they hold only the namespaces whose reservations you may list. A month still running grows until it closes.
+
+## Card chips on your reservations
+
+- **Card unhealthy**: the driver reports the card of your reservation faulty, or no longer publishes it. The reservation keeps running, is billed as before and cannot be extended or renewed. Reserve again for a healthy card and release the old reservation.
+- **Maintenance <date>**: an administrator put the card of your reservation in maintenance from that date. The reservation keeps running, but its end date cannot go past the date. Release it before then or reserve again on another card. **In maintenance** means the date has passed and the reservation still runs.
+
 ## Idle release
 
 A Timed reservation whose GPU shows no activity for a while (4 hours unless your administrator changed it) is marked **Idle**, for you and for the administrators.
