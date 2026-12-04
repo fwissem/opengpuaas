@@ -928,6 +928,10 @@ func TestPolicyControllerStopsGPUPods(t *testing.T) {
 	scheduled := gpuPod(on, "scheduled", "gpur-team-job")
 	scheduled.Spec.NodeName = "envtest-node"
 	scheduled.Spec.TerminationGracePeriodSeconds = ptr.To[int64](20)
+	// A tenant's grace period of a year (F4).
+	yearLong := gpuPod(on, "year-long", "gpur-team-job")
+	yearLong.Spec.NodeName = "envtest-node"
+	yearLong.Spec.TerminationGracePeriodSeconds = ptr.To(yearGrace)
 	template := plainPod(on, "template")
 	template.Spec.ResourceClaims = []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimTemplateName: ptr.To("gpur-team-job")}}
 	pods := map[string]*corev1.Pod{
@@ -941,6 +945,7 @@ func TestPolicyControllerStopsGPUPods(t *testing.T) {
 		"another claim":          gpuPod(on, "other-claim", "team-claim"),
 		"claim by template":      template,
 		"scheduled":              scheduled,
+		"year-long":              yearLong,
 		"long gpur- name":        gpuPod(on, "long", "gpur-"+strings.Repeat("x", 60)),
 		"second claim of the pod": func() *corev1.Pod {
 			p := gpuPod(on, "second", "team-claim")
@@ -981,6 +986,12 @@ func TestPolicyControllerStopsGPUPods(t *testing.T) {
 	wantAllowed(t, "a scheduled pod with a longer grace period", controller.Delete(ctx, scheduled, client.DryRunAll, client.GracePeriodSeconds(60)))
 	wantDenied(t, "a scheduled pod forced", controller.Delete(ctx, scheduled, client.DryRunAll, client.GracePeriodSeconds(0)), graceful)
 	wantDenied(t, "a scheduled pod with a shorter grace period", controller.Delete(ctx, scheduled, client.DryRunAll, client.GracePeriodSeconds(5)), graceful)
+	// Shorter than the pod's own, but down to minStopGracePeriodSeconds only
+	// (stopGracePeriod, F4): a tenant's year does not hold the GPU.
+	wantAllowed(t, "a pod with a year's grace period, stopped with the minimum stop grace period",
+		controller.Delete(ctx, yearLong, client.DryRunAll, client.GracePeriodSeconds(60)))
+	wantDenied(t, "a pod with a year's grace period, stopped below the minimum stop grace period",
+		controller.Delete(ctx, yearLong, client.DryRunAll, client.GracePeriodSeconds(59)), graceful)
 	// A negative grace period: the API server turns it into 1 second before
 	// admission (the pod strategy's CheckGracefulDelete), so the policy sees
 	// 1, not "none given". This pins that ordering: were the policy to see
