@@ -555,12 +555,10 @@ func inventoryTiles(v *InventoryView) []tile {
 			u, errU := resource.ParseQuantity(c.UsedMemory)
 			t, errT := resource.ParseQuantity(c.TotalMemory)
 			if errU == nil && errT == nil {
-				if !hasMemory {
-					// The sums are written in the cards' own format (Gi).
-					used.Format, total.Format, hasMemory = t.Format, t.Format, true
-				}
+				// Add takes the format (Gi) of the first non-zero quantity.
 				used.Add(u)
 				total.Add(t)
+				hasMemory = true
 			}
 			if q, err := resource.ParseQuantity(c.LargestFree); err == nil && q.Cmp(largest) > 0 {
 				largest, largestTile.Figure = q, c.LargestFree
@@ -579,7 +577,7 @@ func inventoryTiles(v *InventoryView) []tile {
 		{Label: "Free slices", Figure: strconv.Itoa(free), Note: strings.Join(freeNote, ", ")},
 	}
 	if hasMemory && total.Value() > 0 {
-		percent := int(used.Value() * 100 / total.Value())
+		percent := percentOf(used, total)
 		tiles = append(tiles, tile{
 			Label:   "Memory in use",
 			Figure:  strconv.Itoa(percent) + "%",
@@ -629,6 +627,15 @@ func cardsTile(v *InventoryView) tile {
 	return tile{Label: "Cards", Figure: strconv.Itoa(cards), Note: note}
 }
 
+// percentOf is used as a whole percentage of total, rounded down; 0 when
+// total is not positive.
+func percentOf(used, total resource.Quantity) int {
+	if total.Value() <= 0 {
+		return 0
+	}
+	return int(used.Value() * 100 / total.Value())
+}
+
 func sizeViews(in []inventory.Size) []SizeView {
 	out := make([]SizeView, 0, len(in))
 	for _, s := range in {
@@ -668,9 +675,7 @@ func cardView(c *inventory.Card) CardView {
 		used := m.Total.DeepCopy()
 		used.Sub(m.Free)
 		v.TotalMemory, v.FreeMemory, v.UsedMemory = m.Total.String(), m.Free.String(), used.String()
-		if m.Total.Value() > 0 {
-			v.UsedPercent = int(used.Value() * 100 / m.Total.Value())
-		}
+		v.UsedPercent = percentOf(used, m.Total)
 		v.Fragmented = m.Fragmented
 	}
 	return v

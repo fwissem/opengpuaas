@@ -25,7 +25,10 @@ func TestSliceBarStylesheet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The tbody classes of the Inventory (decision 34) draw a tray round the
+	// bar; the admin pages' team colours and idle state are classes too.
 	for _, sel := range []string{".slicebar", ".seg", ".seg-" + segUsed, ".seg-" + segFree, ".seg-" + segHeld, ".seg-" + segGone, ".seg-" + segUnhealthy,
+		".card-maintenance .slicebar", ".card-unhealthy .slicebar",
 		".seg-idle", ".seg.team-1", ".seg.team-2", ".seg.team-3", ".seg.team-4", ".seg.team-5", ".seg.team-6", ".seg.team-7", ".seg.team-8"} {
 		if !regexp.MustCompile(regexp.QuoteMeta(sel) + `[ ,{]`).Match(css) {
 			t.Errorf("portal.css does not style %s", sel)
