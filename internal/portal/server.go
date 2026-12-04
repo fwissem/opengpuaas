@@ -134,6 +134,11 @@ type Server struct {
 	// patchNamespace writes a namespace's labels with an administrator's
 	// own token (the Namespaces page); nil writes none.
 	patchNamespace NamespacePatcher
+	// installObject reads and writes the OpenGPUaaS with an administrator's
+	// own token (the MIG switch of the Settings page); nil writes nothing.
+	installObject InstallObjectClient
+	// clusterVersion reads the cluster's Kubernetes version (the MIG switch).
+	clusterVersion ClusterVersion
 	now            func() time.Time
 	// billing reads the billing records (billing.go); nil without an
 	// application namespace.
@@ -188,6 +193,7 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		routeAdminTeam:            s.handleAdminTeamPage,
 		routeAdminSettings:        s.handleAdminSettingsPage,
 		routeAdminSettingsPreview: s.handleAdminSettingsPreview,
+		routeAdminSettingsMIG:     s.handleAdminSettingsMIGConfirm,
 		routeAdminApprovals:       s.handleAdminApprovalsPage,
 		routeAdminLifetime:        s.handleAdminLifetimeConfirm,
 		routeAdminNamespaces:      s.handleAdminNamespacesPage,
@@ -240,6 +246,9 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		// The Namespaces page: a namespace's labels, written with the
 		// administrator's own token (decision 24).
 		http.MethodPost + " " + routeAdminNamespace: s.mutatingAdmin(s.handleAdminNamespaceSave),
+		// The Settings page's MIG switch: the OpenGPUaaS's spec.mig, written
+		// with the administrator's own token (decision 35).
+		http.MethodPost + " " + routeAdminSettingsMIG: s.mutatingAdmin(s.handleAdminSettingsMIG),
 	}
 	return s, nil
 }

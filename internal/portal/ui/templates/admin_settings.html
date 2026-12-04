@@ -2,7 +2,7 @@
 {{define "content"}}
 <div class="page-header">
   <h1>Settings</h1>
-  <p class="muted">The team label key and the organisation label key in force, and what other keys would change. The portal never writes its own configuration: a cluster administrator applies a change.</p>
+  <p class="muted">The team label key and the organisation label key in force, and what other keys would change. A cluster administrator applies a change; the one setting changed here is the MIG mode, with your own rights.</p>
 </div>
 {{with .AdminS}}
 <section class="card" id="keys">
@@ -86,18 +86,22 @@
 {{end}}
 {{with .MIG}}
 <section class="card" id="mig">
-  <div class="card-title"><h2>MIG mode</h2><span class="muted">Read-only</span></div>
+  <div class="card-title"><h2>MIG mode</h2>{{if .CanSwitch}}<a class="btn btn-secondary" href="/admin/settings/mig?mode={{.Target}}">Switch to {{.Target}}…</a>{{else}}<span class="muted">Read-only</span>{{end}}</div>
   {{if .Known}}
   <p><strong>MIG mode: {{.Mode}} (detected: {{.Detected}})</strong></p>
+  {{with .Requested}}<p>Set on the install object: {{.}}; the operator has not applied it yet</p>{{end}}
   {{with .Problem}}<div class="alert alert-warning" role="status">{{.}}</div>{{end}}
   {{with .Note}}<div class="alert alert-warning" role="status">{{.}}</div>{{end}}
+  {{with .Waiting}}<div class="alert alert-warning" role="status">Set and detected differ: the pools {{range $i, $p := .}}{{if $i}}, {{end}}{{$p}}{{end}} take no new reservation. What remains: change the driver's DynamicMIG gate and restart its GPU plugin (outside OpenGPUaaS), see <a href="/admin/guide#change-the-mig-mode">Change the MIG mode</a> in the guide.</div>{{end}}
   {{else}}
   <p class="muted">The policy parameters cannot be read now, so the MIG mode in force is not shown (detected: {{.Detected}}).</p>
   {{end}}
   {{range .Mismatch}}<div class="alert alert-danger" role="status">{{.}}</div>{{end}}
+  {{with .Last}}<p class="muted">Last change: {{withLocalTimes .}}</p>{{end}}
+  {{with .Why}}<p class="muted">{{.}}</p>{{end}}
   <p class="muted">The controller detects from each pool driver's ResourceSlices how it publishes capacity; a pool whose driver disagrees with the mode in force takes no new reservation (MIGModeMismatch) and nothing running stops. Static is the supported mode: the slice layout is fixed and an administrator changes it outside the portal (MIG Manager or nvidia-smi, then a restart of the driver's GPU plugin).</p>
-  {{if .Known}}
-  <p class="muted">The portal never writes this setting: an administrator changes it on the OpenGPUaaS object. The lines below set the mode in force, the starting point of a change.</p>
+  {{if and .Known (not .CanSwitch)}}
+  <p class="muted">A cluster administrator changes this setting on the OpenGPUaaS object. The lines below set the mode in force, the starting point of a change.</p>
   <h3>Operator install</h3>
   <pre class="snippet">{{.Patch}}</pre>
   <h3>Kustomize install</h3>

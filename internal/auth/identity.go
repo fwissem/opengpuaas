@@ -314,9 +314,12 @@ func (a *Authenticator) authenticate(r *http.Request, fresh bool) (Identity, err
 }
 
 // Token returns the request's access token as the authenticator reads and
-// checks it. The portal calls it only after AuthenticateFresh accepted the
-// request, to write a namespace's labels with the administrator's own token
-// (decision 24). The caller must not store or log it.
+// checks it. The portal calls it only for an authenticated administrator: to
+// write a namespace's labels (decision 24) or switch the MIG mode (decision
+// 35) after AuthenticateFresh accepted the write, and to read the install
+// object for the Settings page's MIG card and the switch's confirmation after
+// the fresh access reviews of decision 35. The caller must not store or log
+// it.
 func (a *Authenticator) Token(r *http.Request) (string, error) { return a.token(r) }
 
 // token reads the access token from the token header or, when allowed and

@@ -72,7 +72,7 @@ func TestAdminRoutesAreNotFoundForOthers(t *testing.T) {
 	ga := idleAssignment(s, "team-b", "gpu-x")
 	s.kube.put(&v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Namespace: "team-b", Name: "busy"}})
 	reads, writes := adminRoutePaths(s)
-	if len(reads) != 15 || len(writes) != 13 {
+	if len(reads) != 16 || len(writes) != 14 {
 		t.Fatalf("admin routes: reads %v writes %v", reads, writes)
 	}
 	form := url.Values{fieldUID: {string(ga.UID)}, fieldGeneration: {"1"}, fieldDuration: {"2h"}, fieldConfirm: {confirmYes},
@@ -112,13 +112,23 @@ func TestAdminRoutesAreNotFoundForOthers(t *testing.T) {
 		t.Fatal("a refused admin request wrote")
 	}
 	// The administrator reaches them: 200 on the read routes, 405 on a
-	// method they do not take.
+	// method they do not take. The MIG switch's confirmation also needs a
+	// cluster administrator and the install object (admin_settings_mig_test.go).
+	s.sar.grantNamed(rule{"group:portal-admins", "patch", "opengpuaas.io", "opengpuaas", "", ""}, v1alpha1.OpenGPUaaSName)
+	s.sar.mu.Lock()
+	s.sar.rules = append(s.sar.rules, rule{"group:portal-admins", "escalate", "rbac.authorization.k8s.io", "clusterroles", "", ""})
+	s.sar.mu.Unlock()
+	s.srv.SetInstallObjectClient(&fakeInstall{obj: installObject(v1alpha1.MIGModeStatic, 3, 0)})
+	s.srv.SetClusterVersion((&fakeVersion{version: "v1.36.5"}).get)
 	for _, p := range reads {
 		if strings.Contains(p, "/assignments/") {
 			p += "?uid=" + string(ga.UID)
 		}
 		if p == routeAdminSettingsPreview {
 			p = previewURL(squadKey, "")
+		}
+		if p == routeAdminSettingsMIG {
+			p += "?mode=Dynamic"
 		}
 		if rec := s.do("GET", p, "root"); rec.Code != http.StatusOK {
 			t.Errorf("GET %s as root: %d %s", p, rec.Code, rec.Body.String())
