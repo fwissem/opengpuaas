@@ -411,6 +411,35 @@ func TestGPUReservationPolicy(t *testing.T) {
 	t.Logf("assignment of %s reserved claim %s, device %s", testUser, got.Status.ClaimName, got.Status.Device)
 }
 
+// TestGPUReservationMetadataPolicy: a user neither presets the controller's
+// release finalizer nor sets the Reclaim-now annotation; a cluster
+// administrator may set it (the portal's ServiceAccount does in
+// TestPortalAdminReclaimNow).
+func TestGPUReservationMetadataPolicy(t *testing.T) {
+	requireAssignmentAPI(t)
+	ns := newTestNamespace(t, "policy-meta")
+	joinTeam(t, ns)
+	grantEdit(t, ns)
+	alice := userClient(t)
+	// Created as the kubeconfig user, which waits out the namespace labels'
+	// admission cache, so the denials below are the metadata rules'.
+	ga := newAssignment(ns, "marked")
+	createAssignment(t, ga)
+
+	preset := newAssignment(ns, "preset")
+	preset.Finalizers = []string{"opengpuaas.io/release"}
+	wantPolicyDenial(t, "a create with the release finalizer", alice.Create(opContext(t), preset, client.DryRunAll),
+		"the finalizer opengpuaas.io/release is added by the GPU portal controller only")
+
+	annotate := client.RawPatch(types.MergePatchType,
+		[]byte(`{"metadata":{"annotations":{"`+v1alpha1.AnnotationReclaim+`":"{\"at\":\"2026-12-04T00:00:00Z\",\"reason\":\"e2e\"}"}}}`))
+	wantPolicyDenial(t, "an annotate with "+v1alpha1.AnnotationReclaim, alice.Patch(opContext(t), ga.DeepCopy(), annotate, client.DryRunAll),
+		"the annotation opengpuaas.io/reclaim is set by an administrator through the portal")
+	if err := k8sClient.Patch(opContext(t), ga.DeepCopy(), annotate, client.DryRunAll); err != nil {
+		t.Errorf("a cluster administrator's annotate with %s: %v, want allowed", v1alpha1.AnnotationReclaim, err)
+	}
+}
+
 // paramPools returns the pools of the policy parameters (key pools,
 // comma-separated, as --pools).
 func paramPools(t *testing.T, params map[string]string) []string {
