@@ -82,7 +82,7 @@ func TestProbeMIGScope(t *testing.T) {
 	tr := ingressTransport(t, host, oauth)
 
 	// (c) first: it needs none of the probe's objects.
-	probeImplicitFlow(ctx, t, tr, oauth, password)
+	probeImplicitFlow(t, tr, oauth, password)
 
 	admin := probeDynamic(t, func(*rest.Config) {})
 	impersonated := probeDynamic(t, func(cfg *rest.Config) {
@@ -328,8 +328,9 @@ func probeDynamic(t *testing.T, set func(*rest.Config)) dynamic.Interface {
 // gpu-admin through the login form as a browser would, and stops at the
 // redirect to the client's own redirect URI, which it never follows. A token
 // in that redirect is deleted at once, with the grant if the probe made it.
-func probeImplicitFlow(ctx context.Context, t *testing.T, tr *http.Transport, oauth oauthServer, password string) {
+func probeImplicitFlow(t *testing.T, tr *http.Transport, oauth oauthServer, password string) {
 	t.Helper()
+	ctx := t.Context()
 	portal := &unstructured.Unstructured{}
 	portal.SetGroupVersionKind(schema.GroupVersionKind{Group: "oauth.openshift.io", Version: "v1", Kind: "OAuthClient"})
 	if err := k8sClient.Get(ctx, client.ObjectKey{Name: portalOAuthClient}, portal); err != nil {
@@ -378,12 +379,12 @@ func implicitFlowToken(ctx context.Context, t *testing.T, tr *http.Transport, oa
 	}
 	loginSent := false
 	for range 8 {
-		resp, err := c.Do(next)
+		resp, err := c.Do(next) //nolint:bodyclose // readBody closes it on the next line; the linter loses it in the loop.
 		if err != nil {
 			return "", fmt.Sprintf("request to %s failed: %v", next.URL.Host+next.URL.Path, err)
 		}
-		page := resp.Request.URL
 		body := readBody(resp)
+		page := resp.Request.URL
 		if loc, err := resp.Location(); err == nil {
 			if !oauth.onIssuer(loc) {
 				// Off the OAuth server: its answer, for the client's redirect URI.
