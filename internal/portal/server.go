@@ -145,6 +145,9 @@ type Server struct {
 	listings listingCache
 	// listingKeys are the keys of the namespace listings (listingTeamKeys).
 	listingKeys keysCache
+	// openPools are the pools whose card nodes each reader sees in the
+	// inventory (withNodes), kept per identity for the access cache's TTL.
+	openPoolSets *auth.Cache[map[string]bool]
 	// patchNamespace writes a namespace's labels with an administrator's
 	// own token (the Namespaces page); nil writes none.
 	patchNamespace NamespacePatcher
@@ -180,6 +183,7 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 	}
 	s.publicOrigin, _ = ParsePublicURL(cfg.PublicURL)
 	clock := func() time.Time { return s.now() }
+	s.openPoolSets = auth.NewCache[map[string]bool](cfg.SARCacheTTL, auth.DefaultCacheSize, clock)
 	s.limiter = newRateLimiter(WriteRateLimit, WriteRateWindow, maxRateBuckets, clock)
 	s.reviewLimiter = newRateLimiter(TokenWriteRateLimit, WriteRateWindow, maxRateBuckets, clock)
 	s.unknownLimiter = newRateLimiter(UnknownTokenReviewRateLimit, WriteRateWindow, 1, clock)

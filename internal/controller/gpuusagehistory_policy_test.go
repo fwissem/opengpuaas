@@ -25,8 +25,9 @@ const (
 	historyWriterDenial      = "GPU usage histories are written only by the GPU portal controller and cluster administrators"
 	historyFinalizerDenial   = "the GPU portal controller sets no finalizer on a usage history"
 	historyReservationDenial = "the GPU portal controller writes a reservation's usage history only owned by that reservation"
-	historyCardDenial        = "the GPU portal controller writes a card's usage history only in its own namespace, without owner"
+	historyCardDenial        = "the GPU portal controller writes a card's usage history only in its own namespace, without owner, named card- and 16 hexadecimal digits"
 	historyPoolDenial        = "the GPU portal controller writes a pool's history only owned by that GPUPool"
+	historyMetadataDenial    = "the GPU portal controller sets no annotation and only its own labels on a usage history"
 )
 
 // historiesEditRole grants on both kinds what OLM aggregates into edit.
@@ -45,8 +46,10 @@ func ownedHistory(ns, name string) *v1alpha1.GPUUsageHistory {
 	return h
 }
 
-func cardHistory(ns, name string) *v1alpha1.GPUUsageHistory {
-	h := newUsageHistory(name)
+// cardHistory is a card's history in ns, named as the controller names it
+// after key (cardHistoryName).
+func cardHistory(ns, key string) *v1alpha1.GPUUsageHistory {
+	h := newUsageHistory(cardHistoryName(testDeviceClass, key))
 	h.Namespace = ns
 	h.Spec.Reservation, h.Spec.Card = nil, &v1alpha1.HistoryCardRef{ID: "node-a/gpu-0", Node: "node-a"}
 	return h
@@ -110,6 +113,8 @@ func TestPolicyGPUUsageHistoryWrites(t *testing.T) {
 			h.OwnerReferences = append(h.OwnerReferences, metav1.OwnerReference{APIVersion: "v1", Kind: "ConfigMap", Name: "x", UID: "y"})
 		}, historyReservationDenial},
 		{"with a finalizer", func(h *v1alpha1.GPUUsageHistory) { h.Finalizers = []string{"example.com/hold"} }, historyFinalizerDenial},
+		{"with an annotation", func(h *v1alpha1.GPUUsageHistory) { h.Annotations = map[string]string{"x": "y"} }, historyMetadataDenial},
+		{"with a label of its own", func(h *v1alpha1.GPUUsageHistory) { h.Labels = map[string]string{"example.com/x": "y"} }, historyMetadataDenial},
 	} {
 		h := ownedHistory(user, "bad")
 		tc.mutate(h)
@@ -118,7 +123,12 @@ func TestPolicyGPUUsageHistoryWrites(t *testing.T) {
 	wantAllowed(t, "the controller deletes a history", controller.Delete(ctx, stored.DeepCopy(), dry))
 
 	// A card's history: the application namespace, without owner.
-	wantAllowed(t, "the controller creates a card's history", controller.Create(ctx, cardHistory("opengpuaas", "card-ok"), dry))
+	labelled := cardHistory("opengpuaas", "card-ok")
+	labelled.Labels = map[string]string{LabelPartOf: PartOfValue, LabelPoolHash: shortHash(testDeviceClass)}
+	wantAllowed(t, "the controller creates a card's history with its labels", controller.Create(ctx, labelled, dry))
+	misnamed := cardHistory("opengpuaas", "card-misnamed")
+	misnamed.Name = "card-not-a-hash"
+	wantDeniedWith(t, "the controller creates a card's history of another name", controller.Create(ctx, misnamed, dry), historyCardDenial)
 	wantDeniedWith(t, "the controller creates a card's history elsewhere", controller.Create(ctx, cardHistory(user, "card-elsewhere"), dry), historyCardDenial)
 	ownedCard := cardHistory("opengpuaas", "card-owned")
 	ownedCard.OwnerReferences = ownedHistory("opengpuaas", "card-owned").OwnerReferences

@@ -285,6 +285,16 @@ func TestUserInventoryNodesOpenPoolsOnly(t *testing.T) {
 	if got := nodes("mallory"); len(got) != 0 {
 		t.Errorf("a user without a team sees the nodes %v, want none", got)
 	}
+	// The reader's open pools are kept for the access cache's TTL: pool-b
+	// opened to team-b shows after it, not before.
+	s.kube.gpuTeams = nil
+	if got := nodes("alice"); len(got["pool-b"]) != 0 {
+		t.Errorf("alice sees pool-b's nodes %v within the TTL, want the kept answer", got["pool-b"])
+	}
+	s.clk.Advance(s.srv.cfg.SARCacheTTL + time.Second)
+	if got := nodes("alice"); len(got["pool-b"]) != 1 {
+		t.Errorf("alice sees pool-b's nodes %v after the TTL, want node-b", got["pool-b"])
+	}
 	v, err := s.srv.inventory.View(t.Context(), false)
 	if err != nil {
 		t.Fatal(err)

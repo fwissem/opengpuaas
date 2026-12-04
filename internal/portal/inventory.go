@@ -529,7 +529,7 @@ func poolView(cp pools.Pool) PoolView {
 // view is not changed; the copy is shallow but for the cards it fills. When
 // the teams cannot be read, no card carries a node.
 func (s *Server) withNodes(ctx context.Context, id auth.Identity, v *InventoryView) *InventoryView {
-	open := s.openPools(ctx, id, v)
+	open := s.openPools(ctx, id)
 	if len(open) == 0 {
 		return v
 	}
@@ -550,44 +550,49 @@ func (s *Server) withNodes(ctx context.Context, id auth.Identity, v *InventoryVi
 
 // openPools are the pools open to the teams of the namespaces the reader
 // may write, each at its namespace's level; nil when they cannot be read.
-func (s *Server) openPools(ctx context.Context, id auth.Identity, v *InventoryView) map[string]bool {
-	if v.catalog == nil {
-		return nil
+//
+// The access to a pool is the team's standing as My namespaces shows it
+// (teamReads, one snapshot of the GPUTeams and the inventory). The answer
+// is kept per identity for the access cache's TTL (SARCacheTTL, at most
+// auth.DefaultCacheSize identities), so a reader's requests within it cost
+// nothing; a failure is not kept.
+func (s *Server) openPools(ctx context.Context, id auth.Identity) map[string]bool {
+	if open, ok := s.openPoolSets.Get(id.Key()); ok {
+		return open
 	}
 	nss, keys, err := s.namespaces.UserNamespacesKeys(ctx, id)
 	if err != nil {
 		s.log.Warn("the user's namespaces cannot be read; the inventory shows no node", "error", err)
 		return nil
 	}
-	if !slices.ContainsFunc(nss, func(n Namespace) bool { return n.Writable }) {
-		return nil
-	}
-	metas, err := s.namespaces.TeamNamespaces(ctx, keys)
-	if err != nil {
-		s.log.Warn("the namespaces cannot be listed; the inventory shows no node", "error", err)
-		return nil
-	}
-	gpuTeams, err := s.gpuTeams(ctx)
-	if err != nil {
-		s.log.Warn("the GPUTeams cannot be read; the inventory shows no node", "error", err)
-		return nil
-	}
-	levels := s.levelSettingsOf(s.readParams(ctx))
-	snap := teams.Resolve(keys, metas)
 	open := map[string]bool{}
-	for _, n := range nss {
-		m, ok := snap.Of(n.Name)
-		i := slices.IndexFunc(metas, func(o metav1.ObjectMeta) bool { return o.Name == n.Name })
-		if !n.Writable || !ok || i < 0 {
-			continue
+	if slices.ContainsFunc(nss, func(n Namespace) bool { return n.Writable }) {
+		metas, err := s.namespaces.TeamNamespaces(ctx, keys)
+		if err != nil {
+			s.log.Warn("the namespaces cannot be listed; the inventory shows no node", "error", err)
+			return nil
 		}
-		lvl := levels.of(&corev1.Namespace{ObjectMeta: metas[i]})
-		for _, a := range v.catalog.TeamPools(teams.Lookup(gpuTeams, m.Team), lvl.rank) {
-			if a.Open {
-				open[a.Pool] = true
+		levels := s.levelSettingsOf(s.readParams(ctx))
+		snap := teams.Resolve(keys, metas)
+		reads := teamReads{ctx: ctx, s: s}
+		for _, n := range nss {
+			m, ok := snap.Of(n.Name)
+			i := slices.IndexFunc(metas, func(o metav1.ObjectMeta) bool { return o.Name == n.Name })
+			if !n.Writable || !ok || i < 0 {
+				continue
+			}
+			st, _, err := reads.standings(m.Team, snap, levels.of(&corev1.Namespace{ObjectMeta: metas[i]}).rank)
+			if err != nil {
+				return nil // logged once by teamReads
+			}
+			for _, p := range st {
+				if p.Access.Open {
+					open[p.Access.Pool] = true
+				}
 			}
 		}
 	}
+	s.openPoolSets.Set(id.Key(), open)
 	return open
 }
 

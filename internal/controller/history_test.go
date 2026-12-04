@@ -1,8 +1,10 @@
 package controller
 
 import (
+	"fmt"
 	"math"
 	"testing"
+	"time"
 
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -17,6 +19,31 @@ import (
 
 // Tests of what the poller and the sizes publisher hand to the history
 // writer (decision 38); the rings themselves are internal/history's.
+
+// TestHistorySchedule: the writer wakes after the slot's end once the poll
+// covering its last seconds is in (one activity interval), and writes until
+// the next slot's end; at every step the deadline is after the wake (at the
+// development step of 30 s, a deadline before the wake dropped everything).
+func TestHistorySchedule(t *testing.T) {
+	boundary := time.Date(2026, 12, 4, 10, 5, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name           string
+		step, interval time.Duration
+		wake           time.Duration // after the boundary
+	}{
+		{"development: 30 s step, 10 s polls", 30 * time.Second, 10 * time.Second, 15 * time.Second},
+		{"default: 5 min step, 1 min polls", 5 * time.Minute, time.Minute, time.Minute + historySlack},
+		{"polls longer than half a step", 5 * time.Minute, 10 * time.Minute, 150 * time.Second},
+		{"no activity source", 5 * time.Minute, 0, historySlack},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wake, deadline := historySchedule(boundary.Add(-time.Second), tc.step, tc.interval)
+			if !wake.Equal(boundary.Add(tc.wake)) || !deadline.Equal(boundary.Add(tc.step)) || !deadline.After(wake) {
+				t.Errorf("wake %v, deadline %v; want %v and %v", wake, deadline, boundary.Add(tc.wake), boundary.Add(tc.step))
+			}
+		})
+	}
+}
 
 // uuidDevice is a device carrying the simulated driver's monitoring
 // attributes: its card's uuid and, for a slice, its partition.
@@ -133,5 +160,30 @@ func TestPoolValues(t *testing.T) {
 	v := poolValues(p, []v1alpha1.GPUReservation{held("a", "20Gi", false), held("b", "20Gi", true), other, pending})
 	if want := (history.PoolValues{240 * 1024, 40 * 1024, 20 * 1024, 140 * 1024}); v != want {
 		t.Errorf("pool values %v, want %v (capacity, held, idle, unavailable in MiB)", v, want)
+	}
+}
+
+// TestCardCapCountsPublishedCards: the card bound counts the cards of the
+// last publish, not those absent but still remembered for their deletion.
+func TestCardCapCountsPublishedCards(t *testing.T) {
+	w := newHistoryWriter(nil, nil, Config{Pools: []string{testDeviceClass}, PolicyParams: policyParamsKey, HistoryStep: v1alpha1.HistoryFineStep})
+	now := time.Now()
+	for i := range maxCardHistories {
+		w.seen[cardKey{Name: fmt.Sprintf("gone-%d", i)}] = now.Add(-time.Hour)
+	}
+	pool := func(n int) map[string]*inventory.Pool {
+		p := &inventory.Pool{Name: testDeviceClass, Driver: testDriver}
+		for i := range n {
+			p.Cards = append(p.Cards, inventory.Card{ID: fmt.Sprintf("card-%d", i), Members: []inventory.Device{{Name: fmt.Sprintf("d-%d", i), Pool: "rp"}}})
+		}
+		return map[string]*inventory.Pool{testDeviceClass: p}
+	}
+	w.sample(now, pool(10), nil, false)
+	if len(w.known) != 10 {
+		t.Errorf("%d cards known after a publish of 10 with %d absent ones remembered, want 10", len(w.known), maxCardHistories)
+	}
+	w.sample(now, pool(maxCardHistories+88), nil, false)
+	if len(w.known) != maxCardHistories {
+		t.Errorf("%d cards known after a publish of %d, want the bound %d", len(w.known), maxCardHistories+88, maxCardHistories)
 	}
 }

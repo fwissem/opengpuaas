@@ -53,9 +53,9 @@ const (
 )
 
 const (
-	// historyWake is how long after a slot's end the writer wakes: the
-	// polls of the slot's last minute are in by then.
-	historyWake = 30 * time.Second
+	// historySlack is added to the activity interval for the wake after a
+	// slot's end (historySchedule): the time a poll takes.
+	historySlack = 5 * time.Second
 	// historyWriteTimeout bounds the reads and writes of one history.
 	historyWriteTimeout = 10 * time.Second
 	// cardHistoryAbsence is how long a card may be absent from the slices
@@ -106,6 +106,7 @@ type historyWriter struct {
 	appNamespace string        // the cards' histories; "": none
 	pools        []string
 	step         time.Duration
+	interval     time.Duration // the activity interval: the wake waits for its poll
 	now          func() time.Time
 
 	reservations *history.Accumulator[reservationKey]
@@ -127,7 +128,8 @@ type historyWriter struct {
 
 func newHistoryWriter(c client.Client, reader client.Reader, cfg Config) *historyWriter {
 	return &historyWriter{
-		client: c, reader: reader, appNamespace: cfg.PolicyParams.Namespace, pools: cfg.Pools, step: cfg.HistoryStep, now: time.Now,
+		client: c, reader: reader, appNamespace: cfg.PolicyParams.Namespace, pools: cfg.Pools, step: cfg.HistoryStep,
+		interval: cfg.Activity.Interval, now: time.Now,
 		reservations: history.NewAccumulator[reservationKey](cfg.HistoryStep, MaxActivityInterval),
 		cards:        history.NewAccumulator[cardKey](cfg.HistoryStep, MaxActivityInterval),
 		poolSamples:  history.NewPoolSampler(poolHistorySlots * cfg.HistoryStep),
@@ -139,24 +141,34 @@ func newHistoryWriter(c client.Client, reader client.Reader, cfg Config) *histor
 // NeedLeaderElection: the leader alone writes, as it alone polls.
 func (w *historyWriter) NeedLeaderElection() bool { return true }
 
-// Start wakes historyWake after each slot's end and writes the closed slots
-// until the next slot's end. A new leader starts from the stored objects:
-// nothing is kept between processes.
+// Start wakes after each slot's end (historySchedule) and writes the closed
+// slots until the next slot's end. A new leader starts from the stored
+// objects: nothing is kept between processes.
 func (w *historyWriter) Start(ctx context.Context) error {
 	for _, k := range []string{historyReservation, historyCard, historyPool} {
 		historyBytes.WithLabelValues(k).Set(0)
 	}
 	for {
-		next := w.now().Truncate(w.step).Add(w.step).Add(historyWake)
-		t := time.NewTimer(time.Until(next))
+		wake, deadline := historySchedule(w.now(), w.step, w.interval)
+		t := time.NewTimer(time.Until(wake))
 		select {
 		case <-ctx.Done():
 			t.Stop()
 			return nil
 		case <-t.C:
 		}
-		w.flush(ctx, next.Add(w.step-historyWake))
+		w.flush(ctx, deadline)
 	}
+}
+
+// historySchedule is the next wake of the writer after now and the deadline
+// of its writes. The wake is one activity interval (and historySlack) after
+// the next slot's end, so the poll covering the slot's last seconds is in
+// before the slot is written, but at most half a step after it; the
+// deadline is the slot after's end, always after the wake.
+func historySchedule(now time.Time, step, interval time.Duration) (wake, deadline time.Time) {
+	boundary := now.Truncate(step).Add(step)
+	return boundary.Add(min(interval+historySlack, step/2)), boundary.Add(step)
 }
 
 // flush writes every closed slot, one history at a time, until deadline;
@@ -170,21 +182,34 @@ func (w *historyWriter) flush(ctx context.Context, deadline time.Time) {
 	failed := 0
 	late := func() bool { return w.now().After(deadline) || ctx.Err() != nil }
 
+	// A reservation no longer measured (released, deleted, its namespace
+	// gone) or a card no longer published gets no write, and its slots are
+	// not kept: they could never be written, or only for the garbage
+	// collector to delete again.
+	w.mu.Lock()
+	live := w.live
+	known := make(map[cardKey]bool, len(w.known))
+	for k := range w.known {
+		known[k] = true
+	}
+	w.mu.Unlock()
 	for k, pts := range w.reservations.Take() {
-		if late() {
+		switch {
+		case !live[k]:
+			w.count(historyReservation, historyDropped, len(pts))
+		case late():
 			w.count(historyReservation, historyDropped, w.reservations.Requeue(k, pts))
-			continue
-		}
-		if !w.writeReservation(ctx, k, pts) {
+		case !w.writeReservation(ctx, k, pts):
 			failed++
 		}
 	}
 	for k, pts := range w.cards.Take() {
-		if late() {
+		switch {
+		case !known[k]:
+			w.count(historyCard, historyDropped, len(pts))
+		case late():
 			w.count(historyCard, historyDropped, w.cards.Requeue(k, pts))
-			continue
-		}
-		if !w.writeCard(ctx, k, pts) {
+		case !w.writeCard(ctx, k, pts):
 			failed++
 		}
 	}
@@ -448,7 +473,9 @@ func (w *historyWriter) sample(now time.Time, pools map[string]*inventory.Pool, 
 				continue
 			}
 			k := cardKey{Name: cardHistoryName(name, c.ID), Pool: name, ID: truncate(c.ID, 128), Node: truncate(c.Node, maxNodeLength)}
-			if _, ok := w.seen[k]; !ok && len(w.seen) >= maxCardHistories {
+			// The bound counts this publish's cards, not the absent ones
+			// remembered for their deletion.
+			if len(known) >= maxCardHistories {
 				capped++
 				continue
 			}
@@ -479,11 +506,7 @@ func (w *historyWriter) forgetAbsentCards(ctx context.Context, now time.Time) {
 	}
 	w.mu.Unlock()
 	for _, k := range gone {
-		dctx, cancel := context.WithTimeout(ctx, historyWriteTimeout)
-		h := &v1alpha1.GPUUsageHistory{ObjectMeta: metav1.ObjectMeta{Namespace: w.appNamespace, Name: k.Name}}
-		err := w.client.Delete(dctx, h)
-		cancel()
-		if err != nil && !apierrors.IsNotFound(err) {
+		if err := w.deleteCardHistory(ctx, k); err != nil {
 			continue // tried again at the next wake
 		}
 		w.mu.Lock()
@@ -491,6 +514,24 @@ func (w *historyWriter) forgetAbsentCards(ctx context.Context, now time.Time) {
 		delete(w.sizes[historyCard], k)
 		w.mu.Unlock()
 	}
+}
+
+// deleteCardHistory deletes the history of the absent card k, only when the
+// stored object still describes k: the same card on another node has the
+// same name, and its live history is kept. The delete is conditioned on the
+// UID read, so a history written again in between is kept too.
+func (w *historyWriter) deleteCardHistory(ctx context.Context, k cardKey) error {
+	ctx, cancel := context.WithTimeout(ctx, historyWriteTimeout)
+	defer cancel()
+	var h v1alpha1.GPUUsageHistory
+	if err := w.reader.Get(ctx, client.ObjectKey{Namespace: w.appNamespace, Name: k.Name}, &h); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if c := h.Spec.Card; c == nil || c.ID != k.ID || c.Node != k.Node || h.Spec.Pool != k.Pool {
+		return nil
+	}
+	uid := h.UID
+	return client.IgnoreNotFound(w.client.Delete(ctx, &h, client.Preconditions{UID: &uid}))
 }
 
 // cardState is a card's state bits: unhealthy, withdrawn for maintenance.

@@ -4796,6 +4796,12 @@ spec:
       size(object.metadata.finalizers) == 0'
     message: the GPU portal controller sets no finalizer on a usage history
     reason: Forbidden
+  - expression: '!variables.controllerWrite || ((!has(object.metadata.annotations)
+      || size(object.metadata.annotations) == 0) && (!has(object.metadata.labels)
+      || object.metadata.labels.all(k, k in ["app.kubernetes.io/part-of", "opengpuaas.io/pool-hash"])))'
+    message: the GPU portal controller sets no annotation and only its own labels
+      on a usage history
+    reason: Forbidden
   - expression: '!variables.controllerWrite || request.resource.resource != "gpuusagehistories"
       || !has(dyn(object.spec).reservation) || (has(object.metadata.ownerReferences)
       && size(object.metadata.ownerReferences) == 1 && object.metadata.ownerReferences[0].kind
@@ -4809,10 +4815,10 @@ spec:
     reason: Forbidden
   - expression: '!variables.controllerWrite || request.resource.resource != "gpuusagehistories"
       || !has(dyn(object.spec).card) || (request.namespace == variables.applicationNamespace
-      && (!has(object.metadata.ownerReferences) || size(object.metadata.ownerReferences)
-      == 0))'
+      && object.metadata.name.matches(''^card-[0-9a-f]{16}$'') && (!has(object.metadata.ownerReferences)
+      || size(object.metadata.ownerReferences) == 0))'
     message: the GPU portal controller writes a card's usage history only in its own
-      namespace, without owner
+      namespace, without owner, named card- and 16 hexadecimal digits
     reason: Forbidden
   - expression: '!variables.controllerWrite || request.resource.resource != "gpupoolhistories"
       || (has(object.metadata.ownerReferences) && size(object.metadata.ownerReferences)
