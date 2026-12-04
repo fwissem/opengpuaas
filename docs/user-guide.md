@@ -50,6 +50,8 @@ The sections below explain each step in full.
 
 If the request is refused, the page says why; see "What the messages mean".
 
+**When the pool is full.** If no slice of the size you choose is free (or not that many whole cards on one node), the form says how many reservations already wait for it, and you can still press **Assign GPU**: your reservation joins the waiting list of that pool and size. On My namespaces it shows **Waiting** and its place, for example "position 2 of 3, best effort". Among the reservations waiting for the same size, they are placed in the order they were made: yours gets the next free slice of its size once those ahead of it have theirs. In a pool of whole cards, a smaller request can go first when the cards free are too few for an older, larger one. The place is best effort: it can move when a reservation made earlier comes back to the list. Your reservation's time runs while you wait (its end date counts from when you made it), so a long wait uses part of its duration. The waiting list is never for quota: a request over your team's quota is refused, not queued, and the form refuses to join a list once your team's reservations and its requests already waiting for that size use its quota.
+
 ## Use it in a pod
 
 The reservation holds a claim, a Kubernetes `ResourceClaim` named `gpur-` and the reservation's name. Your pod gets the GPU by naming that claim.
@@ -202,7 +204,7 @@ Each message names the namespace, the team or the pool it is about.
 
 - **"has no team"**: the namespace has no team label, so it gets no GPU. Ask your cluster administrator to set it; you cannot set it yourself.
 - **"has no GPU service level"**: the namespace has a team but no level, or a level the cluster does not know. Ask your cluster administrator to set the level label.
-- **"Pool X is full, contact the administrator."**: no slice of that size, or not that many whole cards on one node, is free now. Choose another size or pool, release one of your own reservations, or ask your portal administrator.
+- **"Pool X is full, contact the administrator."**: no slice of that size, or not that many whole cards on one node, is free now. The reservation waits on the waiting list, and the message ends with its place (see "When the pool is full"). Wait, choose another size or pool, release one of your own reservations, or ask your portal administrator.
 - **"is over its GPU quota"**: your team already holds its quota in that pool. The message gives what the team holds, its limit, the breakdown per namespace and what your request would bring it to. Nothing is queued for quota: release a reservation of the team, or ask your portal administrator to raise the quota, then request again.
 - **"does not offer"**: the size is not one the pool offers. The message lists the sizes and the nearest larger one; choose one of them.
 - **"opens at level"**: the pool needs a higher level than your namespace has. See "Who to ask for a higher level".
@@ -254,6 +256,7 @@ The reservation's status conditions and the namespace's events carry the same me
 ## What the statuses mean
 
 - **Pending** or **Queued**: the request is waiting for a GPU.
+- **Waiting**: the pool has no free slice of the size; the reservation is on the waiting list, at the place shown.
 - **Reserved**: a GPU is held for the reservation; your pods can use it.
 - **expired**: the end date has passed. The reservation keeps running until its deletion date, shown on the page; extend it before then to keep it.
 - **Releasing**: the reservation was released or deleted, and the GPU goes back to the pool once no pod uses it.

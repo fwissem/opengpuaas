@@ -150,9 +150,10 @@ func TestPortalPoolsOfMyLevel(t *testing.T) {
 }
 
 // TestPortalPoolFullMessage: with both 40Gi devices of the second pool taken
-// by the test, a request of 40Gi there through the portal is answered at
-// once, 409, with exactly "Pool X is full, contact the administrator.", and
-// creates nothing.
+// by the test, a request of 40Gi there through the portal is no longer
+// refused (409, O14) but created (Part B decision 1): it joins the waiting
+// list, and its NoCapacity message begins with exactly "Pool X is full,
+// contact the administrator.".
 func TestPortalPoolFullMessage(t *testing.T) {
 	s := newLevelsSession(t, "e2e-portal-poolfull")
 	waitPoolBFree(t)
@@ -171,12 +172,17 @@ func TestPortalPoolFullMessage(t *testing.T) {
 	form.fields.Set("name", "e2e-full")
 	want := "Pool " + secondPool + " is full, contact the administrator."
 	code, _, resp, err := portalPost(s.c, s.host, "/assign", form.fields)
-	if err != nil || code != http.StatusConflict || !strings.Contains(resp, `<div class="alert alert-danger" role="alert">`+want+`</div>`) {
-		t.Errorf("POST /assign on a full pool: %d (%v), want 409 with %q; body %.500s", code, err, want, textOfHTML(resp))
+	if err != nil || code != http.StatusSeeOther {
+		t.Fatalf("POST /assign on a full pool: %d (%v), want 303; body %.500s", code, err, textOfHTML(resp))
 	}
-	if err := k8sClient.Get(opCtx(t), client.ObjectKey{Namespace: s.mine, Name: "e2e-full"}, &v1alpha1.GPUReservation{}); !apierrors.IsNotFound(err) {
-		t.Errorf("the refused request created e2e-full: %v", err)
+	full := poolBAssignment(s.mine, "e2e-full", "40Gi")
+	// It waits on the list: deleted first at the end, so it never takes a
+	// device the next test needs.
+	t.Cleanup(func() { deleteAssignment(t, full) })
+	if msg := waitNoCapacity(t, full); !strings.HasPrefix(msg, want) {
+		t.Errorf("NoCapacity message %q does not begin with %q", msg, want)
 	}
+	assertNoClaim(t, full)
 }
 
 // TestPortalExtendStopsAtMaximum: My namespaces offers Extend in whole days

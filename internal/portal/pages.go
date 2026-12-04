@@ -277,7 +277,9 @@ const flashCookie = "opengpuaas_flash"
 // flashTexts are the results the pages announce (a message and, with script,
 // a toast) after a successful write.
 var flashTexts = map[string]string{
-	"assigned":        "Reservation requested.",
+	"assigned": "Reservation requested.",
+	"waiting": "Reservation requested: the pool is full, so it joined the waiting list. Its position shows below once " +
+		"the controller has placed it in the list (best effort); its time runs while it waits.",
 	"renewed":         "Reservation renewed.",
 	"extended":        "Reservation extended.",
 	"lifetime":        "Lifetime requested: an administrator decides.",

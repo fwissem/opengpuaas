@@ -438,6 +438,25 @@ spec:
                     format: date-time
                     type: string
                 type: object
+              waiting:
+                description: |-
+                  Waiting is the reservation's place in the waiting list of its pool and
+                  size (or the pool's whole cards) while it waits for capacity (Reserved
+                  False, NoCapacity); absent otherwise. The list is in creation order.
+                  Informational and best effort: it is output only, never read back.
+                properties:
+                  length:
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  position:
+                    format: int32
+                    minimum: 1
+                    type: integer
+                required:
+                - length
+                - position
+                type: object
             type: object
         required:
         - spec

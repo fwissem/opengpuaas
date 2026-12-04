@@ -95,7 +95,7 @@ func TestWholeCardNoCapacityWaits(t *testing.T) {
 	}
 
 	second := createAssignment(t, ns, "two-cards", time.Hour, cardsOnPoolB(2))
-	waitNoCapacity(t, second, wholeCardsNoCapacityMessage(testPoolB, 2, 1))
+	waitNoCapacity(t, second, strings.TrimSuffix(wholeCardsNoCapacityMessage(testPoolB, 2, 1), ".")+aloneOnPoolB("whole cards"))
 
 	releaseAssignment(t, first)
 	waitHeld(t, second)

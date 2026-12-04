@@ -41,6 +41,9 @@ type poolStanding struct {
 	Used resource.Quantity
 	Over bool
 	By   []quota.NamespaceUse
+	// waiting are the team's reservations on the pool's waiting lists, which
+	// hold nothing yet (Assign bounds a join with them).
+	waiting []waiter
 }
 
 // open tells that the team may take a new reservation in the pool.
@@ -79,6 +82,11 @@ func (v *InventoryView) standings(team string, pol teams.Policy, nss []string, r
 		for _, h := range v.quotaHeld[a.Pool] {
 			if member[h.Namespace] {
 				p.Held = append(p.Held, h)
+			}
+		}
+		for _, w := range v.waiters[a.Pool] {
+			if member[w.holding.Namespace] {
+				p.waiting = append(p.waiting, w)
 			}
 		}
 		p.Used, p.Over, p.By = quota.Usage(p.limits(), p.Held)

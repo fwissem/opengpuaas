@@ -303,6 +303,8 @@ The controller serves `/metrics` over HTTPS on `--metrics-bind-address` (`:8443`
 | `opengpuaas_reservations_idle_release_scheduled` | Reservations with an idle release scheduled. |
 | `opengpuaas_requests_rejected_total` | Requests refused or held back, by reason. |
 | `opengpuaas_queue_length` | Reservations queued for their pool. |
+| `opengpuaas_waiting_list_length` | Reservations on the waiting list of a full pool, per pool and size (`cards` for whole cards); 0 when none wait. |
+| `opengpuaas_waiting_list_oldest_seconds` | Age of the first reservation of each waiting list, per pool and size; alert on it to see a list that does not move. |
 | `opengpuaas_expiry_pods_stopped_total` | Pods stopped because they still used the claim of a reservation past its deletion date. |
 | `opengpuaas_expiry_assignments_deleted_total` | Reservations deleted at their deletion date. |
 | `opengpuaas_reclaims_total` | Reservations reclaimed now (Reclaim now), by pool; their pods count in `opengpuaas_expiry_pods_stopped_total`. |

@@ -1,0 +1,202 @@
+package portal
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/reservation"
+)
+
+// The waiting list when a pool is full (Part B): the pages show a
+// reservation's place, and Assign lets a user join the list of a full size.
+
+// waitingAssignment is a reservation of team-b that waits for capacity in
+// pool-b at the place position of length.
+func waitingAssignment(s testServer, name string, position, length int32) *v1alpha1.GPUReservation {
+	now := s.clk.Now()
+	a := reservedAssignment("team-b", name, now.Add(-time.Hour), now.Add(23*time.Hour))
+	a.Spec.Pool = "pool-b"
+	a.Status = v1alpha1.GPUReservationStatus{
+		Phase:     v1alpha1.PhasePending,
+		ExpiresAt: a.Status.ExpiresAt,
+		Waiting:   &v1alpha1.GPUReservationWaiting{Position: position, Length: length},
+		Conditions: []metav1.Condition{{Type: v1alpha1.ConditionReserved, Status: "False", Reason: v1alpha1.ReasonNoCapacity,
+			Message: "Pool pool-b is full, contact the administrator. No free 20Gi device in pool pool-b (4 of 4 in use); " +
+				"the reservation waits for a release: position 2 of 3 in the waiting list for 20Gi in pool pool-b (best effort)"}},
+	}
+	return a
+}
+
+// fillPoolB takes every 20Gi device of pool-b's one card (part 2 by the
+// fixture) and puts waiting reservations of other teams on its list.
+func fillPoolB(s testServer, waiting int) {
+	s.invr.mu.Lock()
+	defer s.invr.mu.Unlock()
+	for _, j := range []int{0, 1, 3} {
+		s.invr.assignments = append(s.invr.assignments, assignment(fmt.Sprintf("b-%d", j), "pool-b", "node-b", fmt.Sprintf("card-0-part-%d", j), v1alpha1.PhaseReserved))
+	}
+	for i := range waiting {
+		w := assignment(fmt.Sprintf("w-%d", i), "pool-b", "", "", v1alpha1.PhasePending)
+		w.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionReserved, Status: "False", Reason: v1alpha1.ReasonNoCapacity}}
+		s.invr.assignments = append(s.invr.assignments, w)
+	}
+}
+
+// TestNamespacesShowsWaitingPlace: My namespaces shows a reservation on a
+// waiting list with the chip Waiting and one facts line with its place,
+// best effort, and that its time runs; the API carries status.waiting.
+func TestNamespacesShowsWaitingPlace(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	s.kube.put(waitingAssignment(s, "queued-up", 2, 3))
+	card := cardOf(t, namespacesBody(t, s), "team-b")
+	if !strings.Contains(card, `<span class="status status-in-progress"><span class="label label-blue">Waiting</span>`) {
+		t.Errorf("no Waiting chip:\n%s", textOf(card))
+	}
+	if want := "Waiting list position 2 of 3, best effort; your reservation's time runs while you wait"; !strings.Contains(textOf(card), want) {
+		t.Errorf("the facts lack %q:\n%s", want, textOf(card))
+	}
+
+	rec := s.do("GET", "/api/v1/namespaces/team-b/assignments", "alice")
+	var got NamespaceView
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || len(got.Assignments) != 1 {
+		t.Fatalf("API: %v %s", err, rec.Body.String())
+	}
+	if w := got.Assignments[0].Waiting; w == nil || w.Position != 2 || w.Length != 3 {
+		t.Errorf("API waiting = %+v, want 2 of 3", w)
+	}
+
+	// A reservation not waiting for capacity has no place, whatever a stale
+	// status says.
+	reserved := reservedAssignment("team-b", "placed", s.clk.Now().Add(-time.Hour), s.clk.Now().Add(time.Hour))
+	reserved.Status.Waiting = &v1alpha1.GPUReservationWaiting{Position: 1, Length: 1}
+	v := s.srv.assignmentView(reserved, true, "default", reservation.Timed{}, s.clk.Now(), nil)
+	if v.Waiting != nil || v.WaitingText != "" {
+		t.Errorf("a reserved reservation shows a place: %+v %q", v.Waiting, v.WaitingText)
+	}
+}
+
+// TestAdminShowsWaiting: Admin > Reservations shows a reservation on a
+// waiting list with the problem chip Waiting, last in the order, and its
+// place in the panel.
+func TestAdminShowsWaiting(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	ga := waitingAssignment(s, "queued-up", 2, 3)
+	v := s.srv.assignmentView(ga, true, "default", reservation.Timed{}, s.clk.Now(), nil)
+	word, why := adminProblem(ga, &v)
+	if want := "Position 2 of 3 in the waiting list of its pool and size (best effort)."; word != "Waiting" || why != want {
+		t.Errorf("adminProblem = %q, %q; want Waiting, %q", word, why, want)
+	}
+	v.Usage = &UsageView{State: usageIdle, Label: "Idle for 6 h"}
+	if word, _ := adminProblem(ga, &v); word != "Idle" {
+		t.Errorf("idle and waiting: %q, want Idle first", word)
+	}
+}
+
+// TestAssignJoinsWaitingList (decision 1 of 11e): a full size stays
+// selectable, the page says how many wait and that the request joins the
+// waiting list; the POST creates the reservation through the usual checks
+// and the result page says it waits.
+func TestAssignJoinsWaitingList(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	fillPoolB(s, 2)
+	body := textOf(mainContent(s.do("GET", "/assign?namespace=team-b&pool=pool-b", "alice").Body.String()))
+	for _, want := range []string{"full: 2 waiting; you can join the waiting list",
+		"20Gi is full: 2 waiting; you can join the waiting list (position 3 of 3, best effort); your reservation's time runs while you wait."} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the form lacks %q:\n%s", want, body)
+		}
+	}
+	rec := s.postForm(t, routeAssign, "alice", daysForm("team-b", "pool-b", "20Gi", "1"), true)
+	if rec.Code != http.StatusSeeOther || len(s.kube.created) != 1 {
+		t.Fatalf("POST on a full size: %d (created %d) %s", rec.Code, len(s.kube.created), textOf(mainContent(rec.Body.String())))
+	}
+	if c := rec.Result().Cookies(); len(c) == 0 || c[0].Value != "waiting" {
+		t.Errorf("flash = %v, want waiting", c)
+	}
+	if !strings.Contains(flashTexts["waiting"], "waiting list") || !strings.Contains(flashTexts["waiting"], "time runs while it waits") {
+		t.Errorf("the waiting flash says %q", flashTexts["waiting"])
+	}
+	// A size with a free device is requested as before.
+	rec = s.postForm(t, routeAssign, "alice", daysForm("team-b", "pool-a", "20Gi", "1"), true)
+	if c := rec.Result().Cookies(); rec.Code != http.StatusSeeOther || len(c) == 0 || c[0].Value != "assigned" {
+		t.Errorf("a free size: %d %v", rec.Code, c)
+	}
+}
+
+// TestAssignWholeCardsJoinWaitingList: more whole cards than are free
+// together on one node join the pool's waiting list.
+func TestAssignWholeCardsJoinWaitingList(t *testing.T) {
+	t.Parallel()
+	s := wholeCardServer(t)
+	s.invr.mu.Lock()
+	s.invr.assignments = append(s.invr.assignments, assignment("held", "pool-a", "node-a", "card-0-full", v1alpha1.PhaseReserved))
+	s.invr.mu.Unlock()
+	body := textOf(mainContent(s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()))
+	if want := "1 free together on one node now; more join the waiting list (0 waiting, best effort); your reservation's time runs while you wait."; !strings.Contains(body, want) {
+		t.Errorf("the cards note lacks %q:\n%s", want, body)
+	}
+	rec := s.postForm(t, routeAssign, "alice", cardsForm("team-b", "pool-a", "2", "1h"), true)
+	if c := rec.Result().Cookies(); rec.Code != http.StatusSeeOther || len(s.kube.created) != 1 || len(c) == 0 || c[0].Value != "waiting" {
+		t.Errorf("two cards with one free: %d (created %d) %v", rec.Code, len(s.kube.created), c)
+	}
+}
+
+// waitingOfTeamB is a 20Gi reservation of namespace team-b waiting in
+// pool-b's 20Gi list.
+func waitingOfTeamB(name string) v1alpha1.GPUReservation {
+	w := assignment(name, "pool-b", "", "", v1alpha1.PhasePending)
+	w.Namespace = "team-b"
+	w.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionReserved, Status: "False", Reason: v1alpha1.ReasonNoCapacity}}
+	return w
+}
+
+// TestAssignJoinBoundedByQuota (decision of 11e): a waiting request holds
+// nothing in the controller, so Assign refuses a join (422) once the team's
+// holdings in the pool and its requests waiting for the size reach the
+// quota; nothing is created. Below that, the join goes through.
+func TestAssignJoinBoundedByQuota(t *testing.T) {
+	t.Parallel()
+	withWaiting := func(names ...string) testServer {
+		s := newTestServer(t)
+		fillPoolB(s, 0)
+		setPoolSpec(s, "pool-b", func(sp *v1alpha1.GPUPoolSpec) { q := qty("40Gi"); sp.TeamQuota = &q })
+		s.invr.mu.Lock()
+		for _, n := range names {
+			s.invr.assignments = append(s.invr.assignments, waitingOfTeamB(n))
+		}
+		s.invr.mu.Unlock()
+		return s
+	}
+	s := withWaiting("tb-w1")
+	if rec := s.postForm(t, routeAssign, "alice", daysForm("team-b", "pool-b", "20Gi", "1"), true); rec.Code != http.StatusSeeOther || len(s.kube.created) != 1 {
+		t.Errorf("second join within the quota: %d (created %d) %s", rec.Code, len(s.kube.created), textOf(mainContent(rec.Body.String())))
+	}
+	s = withWaiting("tb-w1", "tb-w2")
+	rec := s.postForm(t, routeAssign, "alice", daysForm("team-b", "pool-b", "20Gi", "1"), true)
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(textOf(mainContent(rec.Body.String())), waitingQuotaMessage) || len(s.kube.created) != 0 {
+		t.Errorf("third join over the quota: %d (created %d) %s", rec.Code, len(s.kube.created), textOf(mainContent(rec.Body.String())))
+	}
+}
+
+// TestAssignFullAndOffPoolRefused: a pool both full and switched off is
+// refused in its own words; nothing is created, nothing joins a list.
+func TestAssignFullAndOffPoolRefused(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	fillPoolB(s, 1)
+	s.invr.gpuPools = []v1alpha1.GPUPool{gpuPool("pool-a", true, "20Gi", "80Gi"), gpuPool("pool-b", false, "20Gi")}
+	rec := s.postForm(t, routeAssign, "alice", daysForm("team-b", "pool-b", "20Gi", "1"), true)
+	if rec.Code == http.StatusSeeOther || len(s.kube.created) != 0 || strings.Contains(textOf(mainContent(rec.Body.String())), "waiting list") {
+		t.Errorf("a full pool switched off: %d (created %d) %s", rec.Code, len(s.kube.created), textOf(mainContent(rec.Body.String())))
+	}
+}

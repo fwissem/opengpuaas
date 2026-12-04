@@ -124,6 +124,9 @@ type AssignmentView struct {
 	Generation int64  `json:"generation"`
 	// Usage is the GPU use the controller published; nil without figures.
 	Usage *UsageView `json:"usage,omitempty"`
+	// Waiting is the reservation's place in the waiting list of its pool
+	// and size while it waits for capacity (status.waiting), best effort.
+	Waiting *WaitingView `json:"waiting,omitempty"`
 
 	// For the page only. ResourcePool names the node for a node-local
 	// driver: the Admin page shows it, My namespaces does not.
@@ -171,6 +174,8 @@ type AssignmentView struct {
 	// CanLifetime offers Request Lifetime on a Timed reservation, for the
 	// spec the page shows (Generation).
 	CanLifetime bool `json:"-"`
+	// WaitingText is the place in the waiting list in words.
+	WaitingText string `json:"-"`
 }
 
 // NamespaceView is one of the user's namespaces on My namespaces.
@@ -578,6 +583,9 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 		v.AccessWithdrawn == "" && a.Spec.Kind != v1alpha1.KindLifetime && a.Spec.Approval == nil && timed.Maximum > 0 &&
 		deviceGoneText(a) == ""
 	v.Usage = usageOf(a, &v, now)
+	if v.Waiting = waitingOf(a); v.Waiting != nil {
+		v.WaitingText = fmt.Sprintf("position %d of %d, best effort", v.Waiting.Position, v.Waiting.Length)
+	}
 	return v
 }
 
@@ -887,7 +895,14 @@ func (s *Server) namespaceView(n listedNamespace, levels levelSettings, cat *poo
 	now := s.now()
 	list := reads.reservations[n.Name]
 	for i := range list {
-		v.Assignments = append(v.Assignments, s.assignmentView(&list[i], n.Writable, level, timed, now, cat))
+		a := s.assignmentView(&list[i], n.Writable, level, timed, now, cat)
+		if a.Waiting != nil && !a.Expired {
+			// My namespaces names the wait, in the neutral colour of a
+			// request in progress; Admin keeps the phase and adds the
+			// Waiting problem chip (adminProblem), not the same word twice.
+			a.Status, a.StatusClass, a.StatusIcon = "Waiting", "label-blue", "in-progress"
+		}
+		v.Assignments = append(v.Assignments, a)
 	}
 	slices.SortFunc(v.Assignments, func(a, b AssignmentView) int { return strings.Compare(a.Name, b.Name) })
 	return v
