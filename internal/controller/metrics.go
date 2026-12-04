@@ -358,6 +358,7 @@ func MetricNames() []string {
 		metricBillingRecords,
 		metricBillingRecordWrites, metricBillingWriteFailures, metricBillingRecordsRetired, metricBillingOrphansClosed,
 		metricBillingSplitsExhausted,
+		metricWaitingListLength, metricWaitingListOldest,
 	}
 }
 

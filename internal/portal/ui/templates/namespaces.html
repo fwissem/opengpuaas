@@ -96,6 +96,7 @@
     <dl class="facts">
       <dt>Pool and size</dt><dd>{{.PoolTitle}}, {{if .Cards}}{{.Cards}} whole card{{if ne .Cards 1}}s{{end}}{{else}}{{.Memory}}{{end}}</dd>
       <dt>Status</dt><dd>{{if .Reason}}{{.Reason}}{{else}}-{{end}}{{if .Message}} <span class="muted">{{withLocalTimes .Message}}</span>{{end}}</dd>
+      {{with .WaitingText}}<dt>Waiting list</dt><dd>{{.}}; your reservation's time runs while you wait</dd>{{end}}
       <dt>Device</dt><dd>{{if .ReadableDevice}}{{.ReadableDevice}}{{else if .Device}}{{.Device}}{{if .Model}} <span class="muted">{{.Model}}</span>{{end}}{{else}}<span class="muted">none yet</span>{{end}}
         <details><summary>Raw names</summary>
           <dl class="facts"><dt>DeviceClass</dt><dd><code>{{.Pool}}</code></dd>{{if .Device}}<dt>Device</dt><dd><code>{{.Device}}</code></dd>{{end}}{{if .Model}}<dt>Model</dt><dd><code>{{.Model}}</code></dd>{{end}}{{if .Card}}<dt>Card</dt><dd><code>{{.Card}}</code></dd>{{end}}</dl>

@@ -1,0 +1,158 @@
+package controller
+
+import (
+	"context"
+	"fmt"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+)
+
+// The waiting list on pool b (Part B): with its 40Gi devices taken, the
+// waiters get their places in creation order, the oldest places first when a
+// device frees, the status is written only when the place changes, the gate
+// holds a waiter without a NoCapacity, Queued, NoCapacity flap, and a
+// request over quota never joins the list.
+
+// aloneOnPoolB is the end of the NoCapacity message of the only member of
+// its list on pool b.
+func aloneOnPoolB(what string) string {
+	return ": position 1 of 1 in the waiting list for " + what + " in pool " + testPoolB + " (best effort)"
+}
+
+// waitPlace waits until the reservation waits for capacity at position of
+// length, its message saying so, and returns it.
+func waitPlace(t *testing.T, ga *v1alpha1.GPUReservation, position, length int32) *v1alpha1.GPUReservation {
+	t.Helper()
+	text := fmt.Sprintf("position %d of %d in the waiting list for 40Gi in pool %s (best effort)", position, length, testPoolB)
+	return waitForAssignment(t, ga, text, func(g *v1alpha1.GPUReservation) bool {
+		w, c := g.Status.Waiting, reservedCondition(g)
+		return OnWaitingList(g) && w != nil && w.Position == position && w.Length == length &&
+			c != nil && len(c.Message) > len(text) && c.Message[len(c.Message)-len(text):] == text
+	})
+}
+
+// fillPoolB40 takes pool b's card 1 whole and both 40Gi partitions of card
+// 0, and returns the claim of partition 0, whose deletion frees one 40Gi
+// device.
+func fillPoolB40(t *testing.T, ns string) func() {
+	t.Helper()
+	requirePoolBFree(t)
+	first := blockerClaim(t, ns, "wl-block-0", "gpu-0-partition-0")
+	blockerClaim(t, ns, "wl-block-1", "gpu-0-partition-1")
+	blockerClaim(t, ns, "wl-block-card-1", "gpu-1-full")
+	return func() {
+		if err := k8sClient.Delete(testCtx(t), first); err != nil {
+			t.Fatalf("delete claim: %v", err)
+		}
+	}
+}
+
+// TestWaitingListOldestFirst: two waiters get positions 1 and 2; a release
+// places the first, not the second, and the second moves to position 1 with
+// one status write, no Queued flap and one NoCapacity event in all.
+func TestWaitingListOldestFirst(t *testing.T) {
+	ns := newNamespace(t, true)
+	release := fillPoolB40(t, ns)
+	w1 := createAssignment(t, ns, "wl-1", time.Hour, onPool(testPoolB, "40Gi"))
+	t.Cleanup(func() { releaseAssignment(t, w1) })
+	waitPlace(t, w1, 1, 1)
+	w2 := createAssignment(t, ns, "wl-2", time.Hour, onPool(testPoolB, "40Gi"))
+	t.Cleanup(func() { releaseAssignment(t, w2) })
+	waitPlace(t, w2, 2, 2)
+	// A join does not requeue the others: the first's length follows at its
+	// next periodic look.
+	waitForAssignmentWithin(t, noCapacityRequeue+waitTimeout, w1, "the first at 1 of 2", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.Waiting != nil && g.Status.Waiting.Length == 2
+	})
+
+	// Nothing changes: no status write for a whole periodic look.
+	before, err := getAssignment(testCtx(t), w2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(noCapacityRequeue + 2*time.Second)
+	after, err := getAssignment(testCtx(t), w2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.ResourceVersion != before.ResourceVersion {
+		t.Errorf("the second was written without a change: %s, then %s", describe(before), describe(after))
+	}
+	queuedBefore := countEvents(t, w2, corev1.EventTypeNormal, eventQueued)
+
+	release()
+	waitClaimed(t, w1)
+	if g, err := getAssignment(testCtx(t), w2); err != nil {
+		t.Fatal(err)
+	} else if !OnWaitingList(g) {
+		t.Fatalf("the second left the list while the first places: %s", describe(g))
+	}
+	reserveOn(t, w1, "gpu-0-partition-0")
+	waitPlace(t, w2, 1, 1)
+	assertNoClaim(t, w2)
+	if n := countEvents(t, w2, corev1.EventTypeNormal, eventQueued); n != queuedBefore {
+		t.Errorf("Queued events of the second went from %d to %d: the gate flapped its reason", queuedBefore, n)
+	}
+	if n := countEvents(t, w2, corev1.EventTypeWarning, eventNoCapacity); n != 1 {
+		t.Errorf("NoCapacity events of the second = %d, want 1", n)
+	}
+}
+
+// TestWaitingListYoungerWaits: when a device frees, a request created after
+// the waiter does not take it.
+func TestWaitingListYoungerWaits(t *testing.T) {
+	ns := newNamespace(t, true)
+	release := fillPoolB40(t, ns)
+	w1 := createAssignment(t, ns, "wly-1", time.Hour, onPool(testPoolB, "40Gi"))
+	t.Cleanup(func() { releaseAssignment(t, w1) })
+	waitPlace(t, w1, 1, 1)
+
+	release()
+	young := createAssignment(t, ns, "wly-2", time.Hour, onPool(testPoolB, "40Gi"))
+	t.Cleanup(func() { releaseAssignment(t, young) })
+	waitClaimed(t, w1)
+	reserveOn(t, w1, "gpu-0-partition-0")
+	waitForAssignment(t, young, "the younger waits", func(g *v1alpha1.GPUReservation) bool { return OnWaitingList(g) })
+	assertNoClaim(t, young)
+}
+
+// TestWaitingListNotForQuota: a request over its team's quota while the pool
+// is full is refused (Failed, OverQuota) and never gets a place; the list
+// is unchanged.
+func TestWaitingListNotForQuota(t *testing.T) {
+	ns := newNamespace(t, true)
+	fillPoolB40(t, ns)
+	w1 := createAssignment(t, ns, "wlq-1", time.Hour, onPool(testPoolB, "40Gi"))
+	t.Cleanup(func() { releaseAssignment(t, w1) })
+	waitPlace(t, w1, 1, 1)
+
+	team := newTeamName(t)
+	setTeamPools(t, team, teamPool(testPoolB, "20Gi"))
+	over := createAssignment(t, namespaceOfTeam(t, team), "wlq-over", time.Hour, onPool(testPoolB, "40Gi"))
+	t.Cleanup(func() { releaseAssignment(t, over) })
+	if got := waitOverQuota(t, over); got.Status.Waiting != nil {
+		t.Errorf("a request over quota has a place: %+v", got.Status.Waiting)
+	}
+	if g, err := getAssignment(testCtx(t), w1); err != nil {
+		t.Fatal(err)
+	} else if g.Status.Waiting == nil || *g.Status.Waiting != (v1alpha1.GPUReservationWaiting{Position: 1, Length: 1}) {
+		t.Errorf("the list moved for a request over quota: %s", describe(g))
+	}
+}
+
+// waitForAssignmentWithin is waitForAssignment with its own timeout.
+func waitForAssignmentWithin(t *testing.T, timeout time.Duration, ga *v1alpha1.GPUReservation, what string,
+	check func(*v1alpha1.GPUReservation) bool) {
+	t.Helper()
+	eventually(t, timeout, ga.Name+": "+what, func(ctx context.Context) (bool, string) {
+		g, err := getAssignment(ctx, ga)
+		if err != nil {
+			return false, err.Error()
+		}
+		return check(g), describe(g)
+	})
+}

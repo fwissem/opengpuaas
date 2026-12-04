@@ -97,6 +97,9 @@ type PoolView struct {
 	// MIGModeMismatch while True: no new reservation on the pool.
 	migMode     inventory.Mode
 	migMismatch string
+	// waiting counts the reservations on each waiting list of the pool, by
+	// waitingKey. For the Assign form only.
+	waiting map[string]int
 }
 
 // SizeView is one size and its counts.
@@ -361,6 +364,7 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 		view.Pools = append(view.Pools, pv)
 	}
 	for j := range view.Pools {
+		view.Pools[j].waiting = waitingCounts(assignments.Items, view.Pools[j].Name)
 		for k := range gpuPools.Items {
 			if gp := &gpuPools.Items[k]; gp.Name == view.Pools[j].Name {
 				view.Pools[j].published = gp.Status.Sizes

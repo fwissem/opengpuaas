@@ -794,6 +794,9 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 // finish writes the status if it changed and logs phase changes.
 func (r *GPUReservationReconciler) finish(ctx context.Context, orig, ga *v1alpha1.GPUReservation, res ctrl.Result, err error) (ctrl.Result, error) {
 	ga.Status.ObservedGeneration = ga.Generation
+	if !OnWaitingList(ga) {
+		ga.Status.Waiting = nil // only a member of a waiting list has a place
+	}
 	if equality.Semantic.DeepEqual(orig.Status, ga.Status) {
 		r.events.committed = true
 		return res, err
@@ -1161,13 +1164,18 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		ruledOut := ga.Spec.SliceSize()
 		if whole {
 			if best, _ := pool.WholeCards(); int(cards) > best {
-				r.waitNoCapacity(ga, wholeCardsNoCapacityMessage(className, cards, best))
+				r.waitInList(ga, className, wholeCardsNoCapacityMessage(className, cards, best), v)
 				return nil, false, noCapacityRequeue, nil
 			}
 			ruledOut = *cardMemory
 		} else if pool.FreeFor(ga.Spec.SliceSize()) == 0 {
-			r.noCapacity(ga, pool)
+			r.waitInList(ga, className, noCapacityMessage(pool, ga.Spec.SliceSize()), v)
 			return nil, false, noCapacityRequeue, nil
+		}
+		// 5. The waiting list: an older reservation waiting for capacity
+		// that fits now goes first.
+		if wait := r.waitForOlder(ctx, ga, pool, turn, v); wait > 0 {
+			return nil, false, wait, nil
 		}
 		if _, tooLarge := exclusionTooLarge(pool, ruledOut, DriverName(class), r.cfg.CardAttribute); tooLarge {
 			reserved, unhealthy := excludedCounts(pool, ruledOut)
@@ -1444,13 +1452,6 @@ func noCapacityMessage(pool *inventory.Pool, size resource.Quantity) string {
 	}
 	return fmt.Sprintf(pools.FullMessage+" No free %s device in pool %s (%d of %d in use%s); the reservation waits for %s",
 		pool.Name, size.String(), pool.Name, s.Total-s.Free-s.Held-s.Unhealthy, s.Total, reserved, waits)
-}
-
-// noCapacity holds back an assignment whose size the pool offers but has no
-// device of free. The release of a claim of the pool, a change of its slices
-// or noCapacityRequeue re-evaluates it.
-func (r *GPUReservationReconciler) noCapacity(ga *v1alpha1.GPUReservation, pool *inventory.Pool) {
-	r.waitNoCapacity(ga, noCapacityMessage(pool, ga.Spec.SliceSize()))
 }
 
 // waitNoCapacity holds back an assignment with NoCapacity and msg: one

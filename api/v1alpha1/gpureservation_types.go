@@ -555,6 +555,13 @@ type GPUReservationStatus struct {
 	// +optional
 	Usage *GPUReservationUsage `json:"usage,omitempty"`
 
+	// Waiting is the reservation's place in the waiting list of its pool and
+	// size (or the pool's whole cards) while it waits for capacity (Reserved
+	// False, NoCapacity); absent otherwise. The list is in creation order.
+	// Informational and best effort: it is output only, never read back.
+	// +optional
+	Waiting *GPUReservationWaiting `json:"waiting,omitempty"`
+
 	// ObservedGeneration is the generation the status was computed from.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
@@ -564,6 +571,15 @@ type GPUReservationStatus struct {
 	// +listType=map
 	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// GPUReservationWaiting is a place in a waiting list: Position 1 is the next
+// in line, Length counts the reservations of the list, this one included.
+type GPUReservationWaiting struct {
+	// +kubebuilder:validation:Minimum=1
+	Position int32 `json:"position"`
+	// +kubebuilder:validation:Minimum=1
+	Length int32 `json:"length"`
 }
 
 // GPUReservationUsage is the GPU use of a reservation over its life. The

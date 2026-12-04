@@ -23,7 +23,6 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
-	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/quota"
 	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
@@ -137,9 +136,14 @@ type assignPage struct {
 	SizesPublished bool
 	// WholeCard tells that the pool hands out whole cards: Cards replaces
 	// Sizes, and FreeTogether is the most free whole cards on one node.
-	WholeCard       bool
-	Cards           []CardsOption
-	FreeTogether    int
+	WholeCard    bool
+	Cards        []CardsOption
+	FreeTogether int
+	// Joins say, for each full size the team may take, that a request
+	// joins its waiting list; CardsWaiting is the length of the list of a
+	// whole-card pool.
+	Joins           []string
+	CardsWaiting    int
 	Size            string
 	Duration        string
 	MaxDuration     string
@@ -325,6 +329,9 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 			o := PoolOption{Name: st.Access.Pool, Title: st.Title, Access: st.open(), Reason: st.Reason, Message: st.Message}
 			if st.open() {
 				o.Remaining = st.remainingText(p.team)
+				if pv, ok := poolViews[o.Name]; ok && poolFull(pv) {
+					o.Remaining = strings.TrimPrefix(o.Remaining+"; "+joinText(waitingIn(pv)), "; ")
+				}
 			}
 			p.Pools = append(p.Pools, o)
 			if st.Access.Pool == in.pool {
@@ -357,6 +364,7 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 	}
 	if pv := poolViews[p.Pool]; pv.wholeCard {
 		p.wholeCards(in, pv)
+		p.CardsWaiting = pv.waiting[waitingCards]
 		return p, nil
 	}
 	p.Sizes, p.SizesPublished = poolSizes(poolViews[p.Pool])
@@ -364,6 +372,11 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 		req := p.request(in.namespace, p.Sizes[i].quantity)
 		if d := quota.Check(req, p.standing.limits(), p.standing.Held); !d.Allowed {
 			p.Sizes[i].Over, p.Sizes[i].refusal = overText(d.Reason), d.Message(req)
+		}
+		if o := p.Sizes[i]; o.Over == "" && o.Known && o.Free == 0 {
+			n := poolViews[p.Pool].waiting[o.quantity.String()]
+			p.Joins = append(p.Joins, fmt.Sprintf("%s is %s (position %d of %d, best effort); your reservation's time runs while you wait.",
+				o.Memory, joinText(n), n+1, n+1))
 		}
 	}
 	// No size the team may take: no request form, and the page says why in the
@@ -699,6 +712,7 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 	// (spec.memory), each one the form offered and the quota allows.
 	var shape v1alpha1.GPUReservationSpec
 	what := ""
+	joins := false
 	if page.WholeCard {
 		n, _ := strconv.Atoi(in.cards)
 		i := slices.IndexFunc(page.Cards, func(o CardsOption) bool { return o.Count == n })
@@ -710,11 +724,9 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 			fail(http.StatusConflict, page.Cards[i].refusal)
 			return
 		}
-		// Pool full (O14): not that many whole cards free on one node now.
-		if n > page.FreeTogether {
-			fail(http.StatusConflict, fmt.Sprintf(pools.FullMessage, page.Pool))
-			return
-		}
+		// Not that many whole cards free on one node now: the request joins
+		// the pool's waiting list (Part B; O14 answered 409 before).
+		joins = n > page.FreeTogether
 		shape.Cards, what = ptr.To(int32(n)), fmt.Sprintf("%d whole cards", n) //nolint:gosec // G115: n is at most MaxWholeCards
 		if n == 1 {
 			what = "1 whole card"
@@ -740,13 +752,10 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 			fail(http.StatusConflict, size.refusal)
 			return
 		}
-		// Pool full (O14): no free device of the size in the inventory's
-		// snapshot, so nothing is created; the controller's NoCapacity
-		// message begins with the same sentence.
-		if size.Known && size.Free == 0 {
-			fail(http.StatusConflict, fmt.Sprintf(pools.FullMessage, page.Pool))
-			return
-		}
+		// No free device of the size in the inventory's snapshot: the
+		// request joins the size's waiting list (Part B; O14 answered 409
+		// before).
+		joins = size.Known && size.Free == 0
 		shape.Memory, what = ptr.To(size.quantity.DeepCopy()), size.Memory
 	}
 	d, err := requestedDuration(in)
@@ -799,8 +808,13 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 		s.refuseWriteFailed(w, r, "the reservation could not be created", err)
 		return
 	}
-	s.log.Info("assignment created", "user", id.User, "namespace", in.namespace, "name", name, "pool", page.Pool, "request", what, "duration", d.String())
-	redirectDone(w, r, routeNamespacesPage+"#"+in.namespace+"/"+name, "assigned")
+	s.log.Info("assignment created", "user", id.User, "namespace", in.namespace, "name", name, "pool", page.Pool, "request", what,
+		"duration", d.String(), "waitingList", joins)
+	flash := "assigned"
+	if joins {
+		flash = "waiting"
+	}
+	redirectDone(w, r, routeNamespacesPage+"#"+in.namespace+"/"+name, flash)
 }
 
 // requestedDuration is the duration a request names: its duration typed (the

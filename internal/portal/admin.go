@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -637,7 +638,8 @@ func poolSlice(ga *v1alpha1.GPUReservation, title string) string {
 
 // adminProblem is the warning chip of the worst problem of ga, in this order
 // (decision 33): no team label (or another loss of team access), no level,
-// card unhealthy (Part B), mode mismatch, team over quota, release scheduled, idle; why explains it
+// card unhealthy (Part B), mode mismatch, team over quota, release scheduled, idle, waiting for
+// capacity (Part B); why explains it
 // for the panel. "" when there is none.
 func adminProblem(ga *v1alpha1.GPUReservation, v *AssignmentView) (word, why string) {
 	conds := ga.Status.Conditions
@@ -680,6 +682,9 @@ func adminProblem(ga *v1alpha1.GPUReservation, v *AssignmentView) (word, why str
 		return "Release scheduled", "No GPU activity: it is released at the date under Usage state unless its GPU is used."
 	case u.State == usageIdle:
 		return "Idle", u.Label + "."
+	}
+	if w := v.Waiting; w != nil {
+		return "Waiting", fmt.Sprintf("Position %d of %d in the waiting list of its pool and size (best effort).", w.Position, w.Length)
 	}
 	return "", ""
 }

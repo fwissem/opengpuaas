@@ -589,7 +589,7 @@ func TestAssignCreates(t *testing.T) {
 	}
 
 	// An empty name is generated. (7k5: 20Gi, not 80Gi: the fixture has no
-	// free 80Gi device, and a full size is now refused at once.)
+	// free 80Gi device, and a full size joins the waiting list.)
 	rec = s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "24h", ""), true)
 	if rec.Code != http.StatusSeeOther || len(s.kube.created) != 2 {
 		t.Fatalf("POST /assign without a name: %d %s", rec.Code, rec.Body.String())
@@ -715,9 +715,10 @@ func TestAssignWholeCardsQuota(t *testing.T) {
 	}
 }
 
-// TestAssignWholeCardsPoolFull (7k5, O14): on a whole-card pool, more cards
-// than are free together on one node are answered at once, 409, with the
-// pool-full sentence, and nothing is created; as many as are free go through.
+// TestAssignWholeCardsPoolFull (7k5; Part B decision 1): on a whole-card
+// pool, more cards than are free together on one node join the pool's
+// waiting list (the 409 of O14 is gone); as many as are free go through as
+// a plain request.
 func TestAssignWholeCardsPoolFull(t *testing.T) {
 	t.Parallel()
 	s := wholeCardServer(t)
@@ -727,12 +728,12 @@ func TestAssignWholeCardsPoolFull(t *testing.T) {
 	if body := mainContent(s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()); !strings.Contains(body, "1 free together on one node now") {
 		t.Fatalf("one card held, the form does not say 1 free:\n%s", body)
 	}
-	want := fmt.Sprintf(pools.FullMessage, "pool-a")
 	rec := s.postForm(t, routeAssign, "alice", cardsForm("team-b", "pool-a", "2", "1h"), true)
-	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `<div class="alert alert-danger" role="alert">`+want+`</div>`) || len(s.kube.created) != 0 {
+	if c := rec.Result().Cookies(); rec.Code != http.StatusSeeOther || len(s.kube.created) != 1 || len(c) == 0 || c[0].Value != "waiting" {
 		t.Errorf("two cards with one free: %d (created %d) %s", rec.Code, len(s.kube.created), textOf(mainContent(rec.Body.String())))
 	}
-	if rec := s.postForm(t, routeAssign, "alice", cardsForm("team-b", "pool-a", "1", "1h"), true); rec.Code != http.StatusSeeOther || len(s.kube.created) != 1 {
+	rec = s.postForm(t, routeAssign, "alice", cardsForm("team-b", "pool-a", "1", "1h"), true)
+	if c := rec.Result().Cookies(); rec.Code != http.StatusSeeOther || len(s.kube.created) != 2 || len(c) == 0 || c[0].Value != "assigned" {
 		t.Errorf("one card with one free: %d %s", rec.Code, textOf(mainContent(rec.Body.String())))
 	}
 }
@@ -852,25 +853,21 @@ func TestAssignLifetimeBox(t *testing.T) {
 	}
 }
 
-// TestPortalPoolFullMessage (7k5, O14): a request of a size the inventory
-// shows no free device of is answered at once, 409, with exactly the
-// sentence the controller's NoCapacity message begins with; nothing is
-// created.
+// TestPortalPoolFullMessage (7k5; Part B decision 1): the controller's
+// NoCapacity message still begins with the pool-full sentence; a request of
+// a size the inventory shows no free device of is no longer refused (409,
+// O14) but created, and joins the size's waiting list.
 func TestPortalPoolFullMessage(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
 	// Every 20Gi device of pool-b's one card is taken (part 2 by the fixture).
-	s.invr.mu.Lock()
-	for _, j := range []int{0, 1, 3} {
-		s.invr.assignments = append(s.invr.assignments, assignment(fmt.Sprintf("b-%d", j), "pool-b", "node-b", fmt.Sprintf("card-0-part-%d", j), v1alpha1.PhaseReserved))
-	}
-	s.invr.mu.Unlock()
+	fillPoolB(s, 0)
 	rec := s.postForm(t, routeAssign, "alice", daysForm("team-b", "pool-b", "20Gi", "1"), true)
 	want := "Pool pool-b is full, contact the administrator."
 	if got := fmt.Sprintf(pools.FullMessage, "pool-b"); got != want {
 		t.Errorf("pools.FullMessage gives %q, want %q", got, want)
 	}
-	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `<div class="alert alert-danger" role="alert">`+want+`</div>`) || len(s.kube.created) != 0 {
+	if c := rec.Result().Cookies(); rec.Code != http.StatusSeeOther || len(s.kube.created) != 1 || len(c) == 0 || c[0].Value != "waiting" {
 		t.Errorf("POST: %d (created %d) %s", rec.Code, len(s.kube.created), textOf(mainContent(rec.Body.String())))
 	}
 	// A size with a free device still goes through.
@@ -1011,13 +1008,14 @@ func TestAssignCardsInSequence(t *testing.T) {
 		`<h2>2. Request</h2>`, `method="post" action="/assign"`)
 }
 
-// TestAssignWholeCardsNote (10e): the one line under the card count says
-// that more cards than are free together cannot be requested now.
+// TestAssignWholeCardsNote (10e; Part B decision 1): the one line under the
+// card count says that more cards than are free together join the waiting
+// list.
 func TestAssignWholeCardsNote(t *testing.T) {
 	t.Parallel()
 	s := wholeCardServer(t)
 	body := mainContent(s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String())
-	if want := "2 free together on one node now; more cannot be requested now."; !strings.Contains(body, want) {
+	if want := "2 free together on one node now; more join the waiting list (0 waiting)."; !strings.Contains(body, want) {
 		t.Errorf("the cards note lacks %q:\n%s", want, textOf(body))
 	}
 }
