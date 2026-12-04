@@ -125,6 +125,14 @@ Use it when a GPU must come back at once, for example from a namespace that lost
 2. The **Pools** tab shows the same for each pool.
 3. The **Reservations** tab ends with the **History** of renewals, deletions and other events. Events expire, so the history is best effort; the cluster's audit log is the complete record.
 
+### See the reservations that ended
+
+1. Open the Admin view, tab **Reservations**, and follow **Past reservations** under the table (`/admin/past`).
+2. Choose the month and, if needed, a namespace, a team or a pool, then press **Filter**. The rows are the reservations with a billing record in that month that have ended, newest end first, at most 200 ("Showing 200 of N": filter to see the others). **From** sorts by start.
+3. Each row says how the reservation ended: **Released** (deleted by a user or an administrator), **Expired**, **Idle** (released for inactivity), **Reclaimed** ("Reclaim now") or **Deleted** (gone without the controller's release; the end time is an estimate).
+
+The view reads the billing records, so it reaches back exactly as far as the billing retention (13 months unless changed on the `OpenGPUaaS`) and lists only reservations that held a GPU; a reservation refused or never placed leaves no record. The record does not name who requested or deleted a reservation: the History and the portal's log do. For every interval of a month, use the **Billing** tab's exports. Users see the same rows for their own namespaces under **Past reservations** on My namespaces (this month and the last, at most 20 per namespace).
+
 ### What each alert means and what to do
 
 - **Mode mismatch** (Pools): the cards of the pool publish another MIG mode than the one set. New reservations in the pool wait. Align the setting with the cards, or the cards with the setting.
@@ -241,7 +249,7 @@ Only holders of the `opengpuaas-admin` role see these pages. A fresh install has
 
 The tabs:
 
-- **Reservations**: every reservation of every namespace, at most the first 200 matching the filters, with a detail panel per row and an Actions menu (Renew, Make Lifetime, Approve or Refuse a waiting request, Delete, Reclaim now). Each write carries the identity of the reservation the page showed; if it changed meanwhile, the portal answers "Changed since you looked" and writes nothing. The **History** below the table shows the 50 most recent events about reservations, newest first; it is best effort (events expire, and whoever may create events in a namespace may write one), and a row whose source is neither the controller nor the portal is marked.
+- **Reservations**: every reservation of every namespace, at most the first 200 matching the filters, with a detail panel per row and an Actions menu (Renew, Make Lifetime, Approve or Refuse a waiting request, Delete, Reclaim now). Each write carries the identity of the reservation the page showed; if it changed meanwhile, the portal answers "Changed since you looked" and writes nothing. The **History** below the table shows the 50 most recent events about reservations, newest first; it is best effort (events expire, and whoever may create events in a namespace may write one), and a row whose source is neither the controller nor the portal is marked. A link under the table opens **Past reservations** (`/admin/past`), the reservations that ended, from the billing records.
 - **Namespaces**: every namespace with its team, organisation and level; a save changes the labels with the administrator's own token, so it needs the right to patch namespaces.
 - **Teams**: the teams, their namespaces, their use per pool and their warnings; a team's page sets its access, quota and lifetime overrides per pool, switches the team on or off, and shows its trail.
 - **Pools**: each pool's mode, cards, service level, quota and lifetime limit per team, price weights, whole-card marking and trail, and the card models without a pool.
