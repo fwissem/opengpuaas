@@ -36,15 +36,17 @@ const (
 )
 
 // UsageEndReason is how a record's reservation ended (spec.endReason).
-// +kubebuilder:validation:Enum=Expired;IdleReleased;Deleted;Orphaned
+// +kubebuilder:validation:Enum=Expired;IdleReleased;Deleted;Orphaned;Reclaimed
 type UsageEndReason string
 
-// The end reasons.
+// The end reasons. UsageEndReclaimed: deleted with "Reclaim now"
+// (AnnotationReclaim).
 const (
 	UsageEndExpired      UsageEndReason = "Expired"
 	UsageEndIdleReleased UsageEndReason = "IdleReleased"
 	UsageEndDeleted      UsageEndReason = "Deleted"
 	UsageEndOrphaned     UsageEndReason = "Orphaned"
+	UsageEndReclaimed    UsageEndReason = "Reclaimed"
 )
 
 // GPUUsageRecordSpec is the whole record: it has no status.

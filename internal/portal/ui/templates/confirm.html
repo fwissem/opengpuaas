@@ -4,7 +4,8 @@
 <div class="page-header">
   <h1>{{.Verb}} {{.Namespace}}/{{.Name}}?</h1>
 </div>
-<div class="alert alert-warning" role="alert">Pods use this GPU{{if .Device}} (device {{.Device}}){{end}}: once it is deleted, nobody can renew it, and the GPU goes back to the pool when these pods stop. Pods still running on a stop date are stopped then, each with its own time to shut down: {{if .StopAt}}on {{template "localtime" .StopAt}}, the reservation's deletion date{{else}}the later of the reservation's end date plus the grace period (three days unless the administrator set another) and this deletion plus that grace period. The date is shown on the page once the release starts{{end}}.</div>
+{{if .Reclaim}}<div class="alert alert-danger" role="alert">The pods listed are stopped now, each with its own time to shut down, and the GPU{{if .Device}} (device {{.Device}}){{end}} goes back to the pool. The reservation and its claim are deleted. Pods that do not use this reservation are not touched. The reason is shown to the namespace's users.</div>
+{{else}}<div class="alert alert-warning" role="alert">Pods use this GPU{{if .Device}} (device {{.Device}}){{end}}: once it is deleted, nobody can renew it, and the GPU goes back to the pool when these pods stop. Pods still running on a stop date are stopped then, each with its own time to shut down: {{if .StopAt}}on {{template "localtime" .StopAt}}, the reservation's deletion date{{else}}the later of the reservation's end date plus the grace period (three days unless the administrator set another) and this deletion plus that grace period. The date is shown on the page once the release starts{{end}}.</div>{{end}}
 <section class="card">
   <h2>Pods using it</h2>
   <ul class="pod-list">{{range .Consumers}}<li><code>{{.}}</code></li>{{end}}</ul>
@@ -12,7 +13,8 @@
     <input type="hidden" name="{{$.CSRFField}}" value="{{$.CSRF}}">
     <input type="hidden" name="uid" value="{{.UID}}">
     <input type="hidden" name="confirm" value="yes">
-    <button type="submit" class="btn btn-danger">{{.Verb}} it</button>
+    {{if .Reclaim}}<label>Reason <input type="text" name="reason" maxlength="200" size="60" required></label>
+    <button type="submit" class="btn btn-danger">{{.Verb}}</button>{{else}}<button type="submit" class="btn btn-danger">{{.Verb}} it</button>{{end}}
     <a href="{{.Back}}">Keep it</a>
   </form>
 </section>

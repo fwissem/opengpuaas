@@ -116,6 +116,8 @@ type AssignmentView struct {
 	// AccessReason is the reason of TeamAccess False, for the Admin view's
 	// hint.
 	AccessReason string `json:"-"`
+	// Reclaimed tells that Notice is the controller's Reclaimed message.
+	Reclaimed bool `json:"-"`
 	// UID and Generation are the object and the spec shown: Release
 	// applies to that object only, Renew to that object and spec only.
 	UID        string `json:"uid"`
@@ -495,6 +497,9 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 	} else if c := meta.FindStatusCondition(a.Status.Conditions, v1alpha1.ConditionTeamAccess); c != nil && c.Status == "Unknown" {
 		// renewableByTeam hides Renew; say why.
 		v.Notice = "The team access cannot be checked now; renewal held"
+	}
+	if notice := reclaimedNotice(a); notice != "" {
+		v.Notice, v.Reclaimed = notice, true
 	}
 	v.Holds = renewalHolds(a, v.ExpiresText)
 	v.CardUnhealthy = meta.IsStatusConditionFalse(a.Status.Conditions, v1alpha1.ConditionCardHealthy)

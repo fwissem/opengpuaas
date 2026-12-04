@@ -71,7 +71,7 @@ func TestAdminRoutesAreNotFoundForOthers(t *testing.T) {
 	ga := idleAssignment(s, "team-b", "gpu-x")
 	s.kube.put(&v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Namespace: "team-b", Name: "busy"}})
 	reads, writes := adminRoutePaths(s)
-	if len(reads) != 13 || len(writes) != 12 {
+	if len(reads) != 14 || len(writes) != 13 {
 		t.Fatalf("admin routes: reads %v writes %v", reads, writes)
 	}
 	form := url.Values{fieldUID: {string(ga.UID)}, fieldGeneration: {"1"}, fieldDuration: {"2h"}, fieldConfirm: {confirmYes},
@@ -1059,6 +1059,7 @@ func TestAdminActionsMenu(t *testing.T) {
 			"Approve or refuse":    `href="/admin/approvals#req-` + strings.Replace(anchor, "/", "-", 1) + `"`,
 			"Delete":               `action="/admin/assignments/` + anchor + `/delete"`,
 			"Delete, confirmation": `href="/admin/assignments/` + anchor + `/delete?uid=`,
+			"Reclaim now":          `href="/admin/assignments/` + anchor + `/reclaim?uid=`,
 		} {
 			if strings.Contains(menu, mark) {
 				out = append(out, name)
@@ -1068,11 +1069,11 @@ func TestAdminActionsMenu(t *testing.T) {
 		return out
 	}
 	for anchor, want := range map[string][]string{
-		"team-b/used":     {"Delete, confirmation", "Make Lifetime", "Renew"},
+		"team-b/used":     {"Delete, confirmation", "Make Lifetime", "Reclaim now", "Renew"},
 		"team-b/free":     {"Delete", "Make Lifetime", "Renew"},
 		"team-b/failed":   {"Delete"},
-		"team-b/released": nil,
-		"team-b/waiting":  {"Approve or refuse", "Delete, confirmation", "Renew"},
+		"team-b/released": {"Reclaim now"},
+		"team-b/waiting":  {"Approve or refuse", "Delete, confirmation", "Reclaim now", "Renew"},
 	} {
 		row := adminMainRow(t, body, anchor)
 		menus := regexp.MustCompile(`(?s)<details class="kebab">.*?</details>`).FindAllString(row, -1)

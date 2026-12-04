@@ -947,6 +947,9 @@ type confirmPage struct {
 	// Action is the route the confirmed form posts to, Back the page to
 	// return to, Verb the button's verb.
 	Action, Back, Verb string
+	// Reclaim is set for the Admin view's Reclaim now: the pods are stopped
+	// now, and the form asks a reason.
+	Reclaim bool
 }
 
 // renderConfirm shows the confirmation of a release: a form with the same
@@ -967,7 +970,7 @@ func (s *Server) renderConfirmIn(w http.ResponseWriter, r *http.Request, id auth
 	}
 	data := pageData{User: id.User, Admin: f.admin, Active: f.active, CSRF: tok, Confirm: &confirmPage{
 		Namespace: ga.Namespace, Name: ga.Name, UID: string(ga.UID), Consumers: ga.Status.Consumers, Device: ga.Status.Device,
-		Action: f.action, Back: f.back, Verb: f.verb,
+		Action: f.action, Back: f.back, Verb: f.verb, Reclaim: f.verb == verbReclaim,
 	}}
 	if ga.Status.DeleteAfter != nil {
 		stop := ga.Status.DeleteAfter.UTC()
