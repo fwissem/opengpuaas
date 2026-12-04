@@ -855,7 +855,7 @@ func inventoryPage(v *InventoryView, now time.Time, admin bool, mine *readerTeam
 	}
 	page := *v
 	page.Pools = slices.Clone(v.Pools)
-	shown := map[string]bool{}
+	shown := map[string]string{} // team name: its colour class
 	var idle, other, free bool
 	for j := range page.Pools {
 		p := &page.Pools[j]
@@ -878,17 +878,15 @@ func inventoryPage(v *InventoryView, now time.Time, admin bool, mine *readerTeam
 				}
 				if team, ok := strings.CutPrefix(s.Text, ", "); ok && strings.HasPrefix(s.Class, "team-") {
 					team, _, _ = strings.Cut(team, ",")
-					shown[strings.Fields(s.Class)[0]+" "+team] = true
+					shown[team] = strings.Fields(s.Class)[0]
 				}
 			}
 		}
 	}
 	legend := make([]legendItem, 0, len(shown)+3)
-	for _, k := range slices.Sorted(maps.Keys(shown)) {
-		class, team, _ := strings.Cut(k, " ")
-		legend = append(legend, legendItem{Class: class, Text: team})
+	for _, team := range slices.Sorted(maps.Keys(shown)) {
+		legend = append(legend, legendItem{Class: shown[team], Text: team})
 	}
-	slices.SortFunc(legend, func(a, b legendItem) int { return strings.Compare(a.Text, b.Text) })
 	if other {
 		legend = append(legend, legendItem{Class: segOtherClass, Text: "Another team"})
 	}
