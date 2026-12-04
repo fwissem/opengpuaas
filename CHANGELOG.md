@@ -60,6 +60,8 @@ Static MIG is the default; Dynamic MIG is a Technology Preview. Everything below
 - Preflight check 16, who can change namespaces: fails when a subject other than a cluster administrator can create, update or patch namespaces (platform ServiceAccounts ignored by rule, trusted identities acknowledged in `PREFLIGHT_ACKNOWLEDGED_NAMESPACE_WRITERS`) and when the project request template sets the team or organisation label from a parameter. `scripts/preflight.sh --check namespace-writers` runs it alone.
 - `gpupool-write-protection`: only the controller and cluster administrators write the status of a `GPUPool`, and the controller creates one only for a listed pool with the defaults.
 - Security, step 12c: the base images moved to the digests of 4 December 2026 (the UBI 10 and UBI 9 Go toolsets, Go 1.27.4; the hardened static image was already the newest).
+- F4: a pod stopped at a stop date (expiry, release, Reclaim now) keeps the GPU at most the new setting `stopGracePeriod` (key of the policy parameter ConfigMap, read live, `1m` to `720h`, default `10m`), whatever its own `terminationGracePeriodSeconds`; a pod already terminating with a longer period is deleted again with the cap. Each such stop is announced by the Warning event `ForcedStop` on the reservation and the pod and counted in `opengpuaas_expiry_pods_force_stopped_total`. `controller-restrictions-pods` lets the controller shorten a pod's grace period down to 60 seconds and no further.
+- F9: a tenant pod that names its reservation as controller in its owner references is stopped like any consumer: only the controller's own allocation pod, labelled `opengpuaas.io/role=allocation`, is left to the release.
 
 ### Changed
 
