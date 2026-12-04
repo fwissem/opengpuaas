@@ -65,6 +65,9 @@ type TeamPublisher struct {
 
 	// settings is nil until valid keys have been read (never with no ConfigMap).
 	settings atomic.Pointer[Settings]
+	// refusedTTLOverride, in nanoseconds, replaces RefusedTTL in Settings
+	// when not zero: tests only, below the setting's minimum of one minute.
+	refusedTTLOverride atomic.Int64
 	// limit and orgLimit are how many namespaces and organisations the status
 	// lists; variables so that a test need not create 1024 namespaces.
 	limit, orgLimit atomic.Int32
@@ -196,14 +199,19 @@ func (p *TeamPublisher) inForce() (Settings, bool) {
 // any was read, with the idle release off: nothing is released until a
 // valid idleRelease (or none, which means On) has been read.
 func (p *TeamPublisher) Settings() Settings {
-	if p != nil {
-		if s := p.settings.Load(); s != nil {
-			return *s
-		}
-	}
-	return Settings{NewPoolsDefault: true, Idle: idleBeforeRead(), RetentionMonths: billing.DefaultRetentionMonths,
+	s := Settings{NewPoolsDefault: true, Idle: idleBeforeRead(), RetentionMonths: billing.DefaultRetentionMonths,
 		MIGMode: inventory.ModeStatic, CreationsPerHour: reservation.DefaultCreationsPerHour,
 		ReservationsPerNamespace: reservation.DefaultReservationsPerNamespace, RefusedTTL: reservation.DefaultRefusedReservationTTL}
+	if p == nil {
+		return s
+	}
+	if stored := p.settings.Load(); stored != nil {
+		s = *stored
+	}
+	if d := p.refusedTTLOverride.Load(); d > 0 {
+		s.RefusedTTL = time.Duration(d)
+	}
+	return s
 }
 
 // idleBeforeRead are the idle settings before the parameters have been read:
@@ -342,8 +350,10 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 	p.warnOldWholeCardKeys(ctx, cm.Data)
 	newDefault := p.parseNewPoolsDefault(ctx, cm.Data[teams.ParamNewPoolsDefault])
 	idle := p.parseIdle(ctx, cm.Data)
-	retention := p.parseRetention(ctx, cm.Data[billing.ParamRetentionMonths])
-	creations := p.parseCreationLimit(ctx, cm.Data[reservation.ParamCreationsPerHour])
+	retention := parseKept(ctx, cm.Data[billing.ParamRetentionMonths], parseRetentionMonths,
+		p.Settings().RetentionMonths, &p.badRetention, "billing retention")
+	creations := parseKept(ctx, cm.Data[reservation.ParamCreationsPerHour], reservation.ParseCreationsPerHour,
+		p.Settings().CreationsPerHour, &p.badCreations, "limit on new reservations")
 	stock := parseKept(ctx, cm.Data[reservation.ParamReservationsPerNamespace], reservation.ParseReservationsPerNamespace,
 		p.Settings().ReservationsPerNamespace, &p.badStock, "limit on the reservations a namespace holds")
 	refusedTTL := parseKept(ctx, cm.Data[reservation.ParamRefusedReservationTTL], reservation.ParseRefusedReservationTTL,
@@ -559,43 +569,19 @@ func idleValue[T any](ctx context.Context, p *TeamPublisher, key, v string, pars
 	return keep
 }
 
-// parseRetention reads billingRetentionMonths: absent or empty is the
-// default; out of range or not a number keeps the last valid value, logged
-// once. The caller holds readMu.
-func (p *TeamPublisher) parseRetention(ctx context.Context, v string) int {
+// parseRetentionMonths reads billingRetentionMonths: absent or empty is the
+// default; else a number of months from billing.MinRetentionMonths to
+// billing.MaxRetentionMonths.
+func parseRetentionMonths(v string) (int, error) {
 	if v == "" {
-		p.badRetention = ""
-		return billing.DefaultRetentionMonths
+		return billing.DefaultRetentionMonths, nil
 	}
 	n, err := strconv.Atoi(v)
-	if err == nil && n >= billing.MinRetentionMonths && n <= billing.MaxRetentionMonths {
-		p.badRetention = ""
-		return n
+	if err != nil || n < billing.MinRetentionMonths || n > billing.MaxRetentionMonths {
+		return 0, fmt.Errorf("%s is %q, want a number of months from %d to %d", billing.ParamRetentionMonths, v,
+			billing.MinRetentionMonths, billing.MaxRetentionMonths)
 	}
-	keep := p.Settings().RetentionMonths
-	if p.badRetention != v {
-		p.badRetention = v
-		logf.FromContext(ctx).Error(fmt.Errorf("%s is %q, want a number of months from %d to %d", billing.ParamRetentionMonths, v,
-			billing.MinRetentionMonths, billing.MaxRetentionMonths), "keeping the last valid billing retention", "months", keep)
-	}
-	return keep
-}
-
-// parseCreationLimit reads reservationCreationsPerHour: absent or empty is
-// the default; out of range or not a number keeps the last valid value,
-// logged once. The caller holds readMu.
-func (p *TeamPublisher) parseCreationLimit(ctx context.Context, v string) int {
-	n, err := reservation.ParseCreationsPerHour(v)
-	if err == nil {
-		p.badCreations = ""
-		return n
-	}
-	keep := p.Settings().CreationsPerHour
-	if p.badCreations != v {
-		p.badCreations = v
-		logf.FromContext(ctx).Error(err, "keeping the last valid limit on new reservations", "creationsPerHour", keep)
-	}
-	return keep
+	return n, nil
 }
 
 // parseKept reads one setting with parse, which gives the default for an

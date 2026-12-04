@@ -149,10 +149,6 @@ type GPUReservationReconciler struct {
 	creations       *churn.Log
 	creationsSynced func() bool
 	creationWindow  *atomic.Int64
-	// refusedTTL, in nanoseconds, replaces the setting refusedReservationTTL
-	// when not zero: tests only, below the setting's minute. A pointer, so
-	// the per-reconcile copies share it.
-	refusedTTL *atomic.Int64
 }
 
 // NewGPUReservationReconciler builds the reconciler from the manager.
@@ -189,7 +185,6 @@ func NewGPUReservationReconciler(mgr ctrl.Manager, cfg Config) (*GPUReservationR
 
 		creations:      churn.New(time.Now),
 		creationWindow: window,
-		refusedTTL:     &atomic.Int64{},
 	}, nil
 }
 
@@ -432,22 +427,27 @@ func (r *GPUReservationReconciler) assignmentsForSlice(ctx context.Context, obj 
 	defer cancel()
 	var reqs []reconcile.Request
 	for _, pool := range r.cfg.Pools {
+		var list v1alpha1.GPUReservationList
+		if err := r.client.List(ctx, &list, client.MatchingFields{gpuReservationPoolField: pool}, client.UnsafeDisableDeepCopy); err != nil {
+			logf.FromContext(ctx).Error(err, "list assignments", "pool", pool)
+			continue
+		}
+		var affected []reconcile.Request
+		for _, ga := range list.Items {
+			if sliceAffects(&ga, slice) {
+				affected = append(affected, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ga.Namespace, Name: ga.Name}})
+			}
+		}
+		if len(affected) == 0 {
+			continue
+		}
 		var class resourcev1.DeviceClass
 		if err := r.client.Get(ctx, client.ObjectKey{Name: pool}, &class); err == nil {
 			if driver := DriverName(&class); driver != "" && driver != slice.Spec.Driver {
 				continue
 			}
 		}
-		var list v1alpha1.GPUReservationList
-		if err := r.client.List(ctx, &list, client.MatchingFields{gpuReservationPoolField: pool}, client.UnsafeDisableDeepCopy); err != nil {
-			logf.FromContext(ctx).Error(err, "list assignments", "pool", pool)
-			continue
-		}
-		for _, ga := range list.Items {
-			if ga.Spec.Pool == pool && sliceAffects(&ga, slice) {
-				reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ga.Namespace, Name: ga.Name}})
-			}
-		}
+		reqs = append(reqs, affected...)
 	}
 	return reqs
 }
@@ -1039,9 +1039,10 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		// No queue for quota (O1): a refusal stays until the reservation is
 		// deleted and requested again.
 		reason := reservedReason(ga)
-		// Nor for the churn limit (decision 32), whose refusal is final.
+		// Nor for the refusals for good of admission (finalRefusals: the churn
+		// limit, decision 32, and the stock, F3).
 		refused := reason == v1alpha1.ReasonOverQuota || reason == v1alpha1.ReasonOverNamespaceCap ||
-			reason == v1alpha1.ReasonOverCreationLimit
+			slices.Contains(finalRefusals, reason)
 		if ga.Status.Phase == v1alpha1.PhaseFailed && refused {
 			return nil, false, 0, nil
 		}

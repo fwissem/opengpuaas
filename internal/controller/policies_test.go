@@ -2341,9 +2341,11 @@ func TestPolicyReleaseFinalizer(t *testing.T) {
 	wantDenied(t, "user clears all finalizers", update(alice, func(g *v1alpha1.GPUReservation) {
 		g.Finalizers = nil
 	}), denial)
-	wantAllowed(t, "user adds another finalizer", update(alice, func(g *v1alpha1.GPUReservation) {
+	// Rule e3 (F3): another finalizer is the controller's or a cluster
+	// administrator's to add (TestPolicyForeignFinalizer).
+	wantDenied(t, "user adds another finalizer", update(alice, func(g *v1alpha1.GPUReservation) {
 		controllerutil.AddFinalizer(g, "example.com/other")
-	}))
+	}), foreignFinalizerDenial)
 	wantAllowed(t, "controller removes the release finalizer", update(controller, func(g *v1alpha1.GPUReservation) {
 		controllerutil.RemoveFinalizer(g, Finalizer)
 	}))
@@ -2389,7 +2391,28 @@ func opengpuaasAdmin(t *testing.T, ns string) client.Client {
 const (
 	finalizerAddDenial = "the finalizer opengpuaas.io/release is added by the GPU portal controller only"
 	reclaimDenial      = "the annotation opengpuaas.io/reclaim is set by an administrator through the portal"
+	// The refusal of rule (e3).
+	foreignFinalizerDenial = "only the GPU portal controller or a cluster administrator adds a finalizer to a GPUReservation"
 )
+
+// TestPolicyForeignFinalizer (F3, rule e3): a user cannot create a
+// reservation with a finalizer of their own, which would keep it Terminating
+// and cached for ever once the controller deletes it; a cluster
+// administrator can, and the deletion finalizers Kubernetes sets pass.
+func TestPolicyForeignFinalizer(t *testing.T) {
+	ctx := testCtx(t)
+	alice := clientAs(t, aliceIdentity)
+	admin := clientAs(t, rest.ImpersonationConfig{UserName: "envtest-cluster-admin", Groups: []string{"system:masters"}})
+	ns := policyNamespace(t, true, nil)
+	kept := plainAssignment(ns, "kept", time.Hour)
+	kept.Finalizers = []string{"example.com/keep"}
+	wantDenied(t, "alice creates a reservation with a foreign finalizer", alice.Create(ctx, kept, client.DryRunAll),
+		foreignFinalizerDenial+": remove example.com/keep")
+	wantAllowed(t, "a cluster administrator creates a reservation with a foreign finalizer", admin.Create(ctx, kept, client.DryRunAll))
+	orphan := plainAssignment(ns, "orphan", time.Hour)
+	orphan.Finalizers = []string{metav1.FinalizerOrphanDependents}
+	wantAllowed(t, "alice creates a reservation with the orphan finalizer", alice.Create(ctx, orphan, client.DryRunAll))
+}
 
 // TestPolicyFinalizerAdd: only the controller, or the break-glass holder of
 // update on gpureservations/finalizers, adds the release finalizer, so a user

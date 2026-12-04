@@ -604,7 +604,7 @@ func (r *GPUReservationReconciler) assignmentsOfPoolWhere(ctx context.Context, p
 	}
 	var reqs []reconcile.Request
 	for _, ga := range list.Items {
-		if ga.Spec.Pool == pool && ga.UID != except && keep(&ga) {
+		if ga.UID != except && keep(&ga) {
 			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&ga)})
 		}
 	}

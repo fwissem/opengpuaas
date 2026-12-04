@@ -542,13 +542,23 @@ func (g gateReader) Get(_ context.Context, key client.ObjectKey, obj client.Obje
 	return apierrors.NewNotFound(schema.GroupResource{}, key.Name)
 }
 
-func (g gateReader) List(_ context.Context, list client.ObjectList, _ ...client.ListOption) error {
+// List serves the assignments, only those of one pool for the spec.pool
+// index, as the cache does.
+func (g gateReader) List(_ context.Context, list client.ObjectList, opts ...client.ListOption) error {
 	l, ok := list.(*v1alpha1.GPUReservationList)
 	if !ok {
 		return fmt.Errorf("list %T is not supported", list)
 	}
+	o := &client.ListOptions{}
+	o.ApplyOptions(opts)
+	pool, byPool := "", false
+	if o.FieldSelector != nil {
+		pool, byPool = o.FieldSelector.RequiresExactMatch(gpuReservationPoolField)
+	}
 	for i := range g.assignments {
-		l.Items = append(l.Items, *g.assignments[i].DeepCopy())
+		if !byPool || g.assignments[i].Spec.Pool == pool {
+			l.Items = append(l.Items, *g.assignments[i].DeepCopy())
+		}
 	}
 	return nil
 }

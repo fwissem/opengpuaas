@@ -67,15 +67,16 @@ func (r *GPUReservationReconciler) overStock(ctx context.Context, ga *v1alpha1.G
 }
 
 // stockBefore counts the reservations of items, other than ga, created
-// before it (by name within one second, so that a burst is judged in one
-// order): those being deleted, and those refused for good, which go by
-// themselves, do not count. A reservation refused for a reason that can
-// still be mended, or after admission, does.
+// before it (by name within one second): every one still stored counts, one
+// being deleted included (a finalizer may hold it), except one refused for
+// good and not deleted yet, which goes by itself at its date. Reservations
+// created in the same second may still pass the cap by up to the churn
+// limit.
 func stockBefore(ga *v1alpha1.GPUReservation, items []v1alpha1.GPUReservation) int {
 	n := 0
 	for i := range items {
 		o := &items[i]
-		if o.UID == ga.UID || !o.DeletionTimestamp.IsZero() || refusedForGood(o) {
+		if o.UID == ga.UID || o.DeletionTimestamp.IsZero() && refusedForGood(o) {
 			continue
 		}
 		if o.CreationTimestamp.Before(&ga.CreationTimestamp) ||
@@ -87,13 +88,8 @@ func stockBefore(ga *v1alpha1.GPUReservation, items []v1alpha1.GPUReservation) i
 }
 
 // refusedReservationTTL is how long after its refusal a reservation refused
-// for good is deleted: the setting, or the tests' shorter one.
+// for good is deleted.
 func (r *GPUReservationReconciler) refusedReservationTTL() time.Duration {
-	if r.refusedTTL != nil {
-		if d := time.Duration(r.refusedTTL.Load()); d > 0 {
-			return d
-		}
-	}
 	return cmp.Or(r.teamPublisher.Settings().RefusedTTL, reservation.DefaultRefusedReservationTTL)
 }
 
@@ -131,12 +127,25 @@ func (r *GPUReservationReconciler) deleteRefused(ctx context.Context, orig, ga *
 		return ctrl.Result{}, nil
 	case apierrors.IsConflict(err):
 		return ctrl.Result{RequeueAfter: conflictRequeue}, nil
+	case apierrors.IsForbidden(err):
+		// An older controller-restrictions-assignments, without the rule for
+		// refusals: park it rather than retry for ever.
+		r.warnOnce(ctx, "refused-delete-forbidden", "the admission policies refuse the deletion of reservations refused for good; "+
+			"they stay until controller-restrictions-assignments is updated", "error", err.Error())
+		return ctrl.Result{RequeueAfter: r.refusedReservationTTL()}, nil
 	case err != nil:
 		return ctrl.Result{}, fmt.Errorf("delete a reservation refused for good: %w", err)
 	}
 	reason := reservedReason(ga)
+	if len(ga.Finalizers) > 0 {
+		// Not gone: a finalizer holds it (one only an administrator can add,
+		// gpureservation-policy rule e3). It still counts in the stock.
+		logf.FromContext(ctx).Info("a reservation refused for good is held by finalizers after its deletion",
+			"assignment", ga.Name, "namespace", ga.Namespace, "finalizers", ga.Finalizers)
+		return ctrl.Result{}, nil
+	}
 	r.actionEvent(ga, corev1.EventTypeNormal, eventDeletedAfterRefusal,
-		"the reservation was refused (%s) and is deleted at its deletion date %s; it held no GPU", reason,
+		"the reservation was refused (%s) and was deleted at its deletion date %s; it held no GPU", reason,
 		ga.Status.DeleteAfter.UTC().Format(time.RFC3339))
 	refusedDeleted.WithLabelValues(reason).Inc()
 	logf.FromContext(ctx).Info("deleted a reservation refused for good", "assignment", ga.Name, "namespace", ga.Namespace,

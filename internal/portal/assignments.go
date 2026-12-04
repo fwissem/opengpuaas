@@ -84,7 +84,8 @@ type AssignmentView struct {
 	// DeleteAfter is status.deleteAfter: for an expired assignment its
 	// deletion date, when the controller stops the pods that still use the
 	// claim and deletes the assignment; for one being released while pods
-	// use its claim, when the controller stops those pods.
+	// use its claim, when the controller stops those pods; for one refused
+	// for good (Failed), when the controller deletes it.
 	DeleteAfter *time.Time `json:"deleteAfter,omitempty"`
 	Expiring    bool       `json:"expiring"`
 	Expired     bool       `json:"expired"`
@@ -485,7 +486,9 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 		v.Expired, v.Expiring = true, false
 	}
 	v.Status, v.StatusClass, v.StatusIcon = statusChip(st.Phase, v.Reason, v.Expired, v.Deleting)
-	if st.DeleteAfter != nil && (v.Expired || v.Deleting) {
+	// A Failed reservation with a date was refused for good: the controller
+	// deletes it then (F3).
+	if st.DeleteAfter != nil && (v.Expired || v.Deleting || st.Phase == v1alpha1.PhaseFailed) {
 		t := st.DeleteAfter.UTC()
 		v.DeleteAfter = &t
 		if v.Deleting {

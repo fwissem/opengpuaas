@@ -3885,6 +3885,14 @@ spec:
     message: the finalizer opengpuaas.io/release is added by the GPU portal controller
       only
     reason: Forbidden
+  - expression: size(variables.addedForeignFinalizers) == 0 || variables.isController
+      || variables.isClusterAdmin
+    message: only the GPU portal controller or a cluster administrator adds a finalizer
+      to a GPUReservation
+    messageExpression: '"only the GPU portal controller or a cluster administrator
+      adds a finalizer to a GPUReservation: remove " + variables.addedForeignFinalizers.join(",
+      ")'
+    reason: Forbidden
   - expression: '!variables.approvalChanged || variables.isClusterAdmin || (!variables.isCreate
       && variables.isPortal)'
     message: only an administrator approves or refuses a Lifetime request, through
@@ -3945,6 +3953,11 @@ spec:
     name: hadReleaseFinalizer
   - expression: has(object.metadata.finalizers) && "opengpuaas.io/release" in object.metadata.finalizers
     name: keepsReleaseFinalizer
+  - expression: 'has(object.metadata.finalizers) ? object.metadata.finalizers.filter(f,
+      !(f in ["opengpuaas.io/release", "foregroundDeletion", "orphan"]) && (variables.isCreate
+      || !has(oldObject.metadata.finalizers) || !(f in oldObject.metadata.finalizers)))
+      : []'
+    name: addedForeignFinalizers
   - expression: 'has(namespaceObject.metadata.labels) && "levelLabel" in params.data
       && params.data.levelLabel in namespaceObject.metadata.labels ? namespaceObject.metadata.labels[params.data.levelLabel]
       : ""'
