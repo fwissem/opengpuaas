@@ -119,9 +119,9 @@ func TestAdminApprovalsPageListsTheWaitingRequests(t *testing.T) {
 	if !strings.Contains(refuse.HTML, `name="reason"`) || !strings.Contains(refuse.HTML, "required") || !strings.Contains(refuse.HTML, `maxlength="200"`) {
 		t.Errorf("the refuse form has no required reason of at most 200 characters: %s", refuse.HTML)
 	}
-	// The tab carries the count of the waiting requests.
-	if !regexp.MustCompile(`href="/admin/approvals"[^>]*><span class="pf-v6-c-tabs__item-text">Approvals</span> <span class="pf-v6-c-badge pf-m-unread">1<span class="pf-v6-screen-reader"> waiting</span></span>`).MatchString(body) {
-		t.Errorf("no Approvals tab with a count of 1:\n%s", body)
+	// The menu entry carries the count of the waiting requests.
+	if !regexp.MustCompile(`href="/admin/approvals"[^>]*>Approvals <span class="pf-v6-c-badge pf-m-unread">1<span class="pf-v6-screen-reader"> waiting</span></span>`).MatchString(body) {
+		t.Errorf("no Approvals entry with a count of 1:\n%s", body)
 	}
 }
 

@@ -1,10 +1,9 @@
 {{define "title"}}Admin: fragmentation - OpenGPUaaS{{end}}
 {{define "content"}}
 <div class="page-header">
-  <h1>Admin view</h1>
+  <h1>Fragmentation</h1>
   <p class="muted">Per pool and card: the devices in use, the shapes left, and the reservations that keep a partly used card from being whole. Inventory built {{template "localtime" .AdminF.GeneratedAt}}, at most {{.CacheSeconds}} seconds old; reservations read now.</p>
 </div>
-{{template "adminnav" .}}
 {{range .AdminF.Pools}}
 <section class="card">
   <div class="card-title">

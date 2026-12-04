@@ -1,10 +1,9 @@
 {{define "title"}}Admin: approvals - OpenGPUaaS{{end}}
 {{define "content"}}
 <div class="page-header">
-  <h1>Admin view</h1>
+  <h1>Approvals</h1>
   <p class="muted">Lifetime requests wait here for an administrator. Until a request is approved and fits the team's lifetime limit, the reservation runs as Timed to its end date: nothing is lost by waiting.</p>
 </div>
-{{template "adminnav" .}}
 {{$csrf := .CSRF}}{{$field := .CSRFField}}
 {{with .AdminL}}
 {{with .Switch}}
