@@ -19,8 +19,10 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	toolscache "k8s.io/client-go/tools/cache"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -372,6 +374,112 @@ func TestPolicyGPUReservationSizes(t *testing.T) {
 	// A pool not offered is refused by rule (c) alone.
 	err := create("other.example.com", "30Gi")
 	wantDeniedWith(t, "pool not offered", err, "spec.pool other.example.com is not offered; pools: "+testPoolList)
+}
+
+// TestGPUReservationPolicyRefusesUnparseableMemory (F15): behind the CRD's
+// rule (as on a cluster whose CRD is older than its policies),
+// gpureservation-policy refuses a spec.memory that is not a quantity, on a
+// pool with a GPUPool and on a listed pool without one, which
+// gpureservation-pool-policy never sees.
+func TestGPUReservationPolicyRefusesUnparseableMemory(t *testing.T) {
+	const extra = "gpu-extra.example.com"
+	waitPoolSizes(t)
+	alice := clientAs(t, aliceIdentity)
+	ns := policyNamespace(t, true, nil)
+	ctx := testCtx(t)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if err := patchParams(ctx, k8sClient, map[string]any{"pools": initialParams["pools"]}); err != nil {
+			t.Errorf("restore pools: %v", err)
+		}
+	})
+	if err := patchParams(ctx, k8sClient, map[string]any{"pools": initialParams["pools"] + "," + extra}); err != nil {
+		t.Fatal(err)
+	}
+	withoutQuantityRule(t, ns)
+	const policy = "ValidatingAdmissionPolicy 'gpureservation-policy'"
+	for _, pool := range []string{testPoolB, extra} {
+		eventually(t, waitTimeout, "1e1.5 on "+pool+" refused by gpureservation-policy", func(ctx context.Context) (bool, string) {
+			err := alice.Create(ctx, unstructuredAssignment(ns, "unparseable", pool, "1e1.5"), client.DryRunAll)
+			return err != nil && strings.Contains(err.Error(), policy), fmt.Sprint(err)
+		})
+		err := alice.Create(ctx, unstructuredAssignment(ns, "unparseable", pool, "1e1.5"), client.DryRunAll)
+		wantDeniedWith(t, "1e1.5 on "+pool, err, "spec.memory is not a quantity, for example 40Gi")
+	}
+}
+
+// memoryRulesPath is where a version of the GPUReservation CRD keeps the
+// rules of spec.memory.
+var memoryRulesPath = []string{"schema", "openAPIV3Schema", "properties", "spec", "properties", "memory", "x-kubernetes-validations"}
+
+// withoutQuantityRule removes the isQuantity rule of spec.memory from the
+// GPUReservation CRD until the test ends, then restores the rules and waits
+// until the API server refuses an unparseable spec.memory in ns again.
+func withoutQuantityRule(t *testing.T, ns string) {
+	t.Helper()
+	ctx := testCtx(t)
+	var rules []any
+	if err := updateMemoryRules(ctx, func(old []any) []any {
+		rules = old
+		return slices.DeleteFunc(slices.Clone(old), func(r any) bool {
+			m, _ := r.(map[string]any)
+			rule, _ := m["rule"].(string)
+			return strings.Contains(rule, "isQuantity(")
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if err := updateMemoryRules(ctx, func([]any) []any { return rules }); err != nil {
+			t.Errorf("restore the rules of spec.memory: %v", err)
+			return
+		}
+		for {
+			err := adminClient.Create(ctx, unstructuredAssignment(ns, "unparseable", testPoolB, "1e1.5"), client.DryRunAll)
+			if apierrors.IsInvalid(err) {
+				return
+			}
+			if ctx.Err() != nil {
+				t.Errorf("the restored rules of spec.memory are not enforced: last result %v", err)
+				return
+			}
+			time.Sleep(pollEvery)
+		}
+	})
+}
+
+// updateMemoryRules replaces the rules of spec.memory in the GPUReservation
+// CRD with change(the current rules).
+func updateMemoryRules(ctx context.Context, change func([]any) []any) error {
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		crd := &unstructured.Unstructured{}
+		crd.SetGroupVersionKind(schema.GroupVersionKind{Group: "apiextensions.k8s.io", Version: "v1", Kind: "CustomResourceDefinition"})
+		if err := adminClient.Get(ctx, client.ObjectKey{Name: assignmentCRD}, crd); err != nil {
+			return err
+		}
+		versions, _, err := unstructured.NestedSlice(crd.Object, "spec", "versions")
+		if err != nil || len(versions) != 1 {
+			return fmt.Errorf("CRD versions: %v (%d)", err, len(versions))
+		}
+		v, ok := versions[0].(map[string]any)
+		if !ok {
+			return fmt.Errorf("CRD version is a %T", versions[0])
+		}
+		rules, _, err := unstructured.NestedSlice(v, memoryRulesPath...)
+		if err != nil {
+			return err
+		}
+		if err := unstructured.SetNestedSlice(v, change(rules), memoryRulesPath...); err != nil {
+			return err
+		}
+		if err := unstructured.SetNestedSlice(crd.Object, versions, "spec", "versions"); err != nil {
+			return err
+		}
+		return adminClient.Update(ctx, crd)
+	})
 }
 
 // TestPoolPolicyUnpublishedSizes: a pool the parameters list whose GPUPool

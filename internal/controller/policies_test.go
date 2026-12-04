@@ -336,6 +336,24 @@ func templateOf(c *resourcev1.ResourceClaim) *resourcev1.ResourceClaimTemplate {
 	}
 }
 
+// TestPolicyClaimWithoutRequests (F16): a claim or template that requests no
+// device names no GPU pool. The write-protection policies must let it
+// through, not fail closed on it with an evaluation error (its requests are
+// null in the object the policies see).
+func TestPolicyClaimWithoutRequests(t *testing.T) {
+	ctx := testCtx(t)
+	alice := clientAs(t, aliceIdentity)
+	on := policyNamespace(t, true, nil)
+
+	claim := &resourcev1.ResourceClaim{ObjectMeta: metav1.ObjectMeta{Name: "no-requests", Namespace: on}}
+	wantAllowed(t, "create of a claim without requests", alice.Create(ctx, claim))
+	claim.Labels = map[string]string{"edited": "true"}
+	wantAllowed(t, "update of a claim without requests", alice.Update(ctx, claim))
+	wantAllowed(t, "delete of a claim without requests", alice.Delete(ctx, claim))
+	template := &resourcev1.ResourceClaimTemplate{ObjectMeta: metav1.ObjectMeta{Name: "no-requests", Namespace: on}}
+	wantAllowed(t, "create of a template without requests", alice.Create(ctx, template, client.DryRunAll))
+}
+
 func TestPolicyUserCannotWriteGPUClaims(t *testing.T) {
 	ctx := testCtx(t)
 	alice := clientAs(t, aliceIdentity)
@@ -603,6 +621,52 @@ func TestPolicyUserCannotTouchAllocationPod(t *testing.T) {
 	own.Labels = map[string]string{LabelRole: RoleAllocation}
 	wantDenied(t, "adding the allocation label", alice.Update(ctx, own), denyMessage)
 	wantAllowed(t, "delete of an ordinary pod", alice.Delete(ctx, plainPod(on, "own")))
+}
+
+// allocationNameReserved is pod-access-protection's refusal of a pod named
+// like an allocation pod.
+const allocationNameReserved = "pod names gpur-*-alloc are reserved for the GPU portal controller's allocation pods"
+
+// TestPolicyAllocationPodNameReserved (F5): pod-access-protection knows the
+// allocation pod by its name only (an eviction or exec request carries no
+// pod). A user who names a pod like it must not get a pod that nobody, a
+// cluster administrator's drain included, can evict or exec into: the name
+// is the controller's.
+func TestPolicyAllocationPodNameReserved(t *testing.T) {
+	ctx := testCtx(t)
+	alice := clientAs(t, aliceIdentity)
+	on := policyNamespace(t, true, nil)
+
+	lookalike := plainPod(on, AllocationPodName("lookalike"))
+	err := alice.Create(ctx, lookalike)
+	if err == nil {
+		// The flaw: the user's pod inherits the allocation pod's protection.
+		wantAllowed(t, "a cluster administrator evicting the user's pod", evict(ctx, adminClient, lookalike))
+		wantNotDeniedByPolicy(t, "exec into the user's pod", connect(ctx, t, aliceIdentity, on, lookalike.Name, "exec"))
+	}
+	wantDenied(t, "a user's pod with the allocation pod's name", err, allocationNameReserved)
+
+	// pod-access-protection matches every pod creation cluster-wide, with
+	// failurePolicy Fail: any other name never reaches its validations.
+	wantAllowed(t, "a plain pod", alice.Create(ctx, plainPod(on, "plain"), client.DryRunAll))
+	generated := plainPod(on, "")
+	generated.GenerateName = AllocationPodName("generated")
+	wantAllowed(t, "a pod whose generateName is an allocation pod's name", alice.Create(ctx, generated, client.DryRunAll))
+	nearMiss := plainPod(on, "gpur-x-allocator")
+	wantAllowed(t, "a pod named gpur-x-allocator", alice.Create(ctx, nearMiss, client.DryRunAll))
+}
+
+// TestPolicyControllerClaimWithoutRequests (F16): a claim without requests,
+// null in the object the policy sees, is refused by
+// controller-restrictions-claims's rule, not by an evaluation error.
+func TestPolicyControllerClaimWithoutRequests(t *testing.T) {
+	ctx := testCtx(t)
+	controller := clientAs(t, controllerIdentity)
+	on := policyNamespace(t, true, nil)
+	claim := conformingClaim(t, on)
+	claim.Spec.Devices.Requests = nil
+	wantDenied(t, "a claim without requests", controller.Create(ctx, claim, client.DryRunAll),
+		"must have exactly one request, named gpu")
 }
 
 func TestPolicyParamsProtection(t *testing.T) {

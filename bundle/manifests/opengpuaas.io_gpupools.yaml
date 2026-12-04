@@ -151,6 +151,8 @@ spec:
                 x-kubernetes-validations:
                 - message: lifetimeLimit must be a non-negative quantity
                   rule: type(self) != int || self >= 0
+                - message: lifetimeLimit must be a quantity, for example 80Gi
+                  rule: isQuantity(self)
               maintenance:
                 description: |-
                   Maintenance are the cards an administrator takes out of service from
@@ -256,6 +258,8 @@ spec:
                 x-kubernetes-validations:
                 - message: teamQuota must be a non-negative quantity
                   rule: type(self) != int || self >= 0
+                - message: teamQuota must be a quantity, for example 80Gi
+                  rule: isQuantity(self)
               wholeCardOnlyCards:
                 description: |-
                   WholeCardOnlyCards are the cards of a Sliced pool reserved for
@@ -339,6 +343,9 @@ spec:
                   the cards differ.
                 pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                 x-kubernetes-int-or-string: true
+                x-kubernetes-validations:
+                - message: cardMemory must be a quantity, for example 80Gi
+                  rule: size(string(self)) <= 64 && isQuantity(string(self))
               cards:
                 description: Cards is the number of cards that hold the pool's devices.
                 format: int32
