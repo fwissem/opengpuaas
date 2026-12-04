@@ -365,6 +365,8 @@ The controller serves `/metrics` over HTTPS on `--metrics-bind-address` (`:8443`
 | `opengpuaas_billing_hold_not_recorded_total` | Holds released without being in their billing record, by reason. |
 | `opengpuaas_billing_records_retired_total` | Ended billing records deleted past the retention. |
 | `opengpuaas_billing_orphans_closed_total` | Billing records closed as Orphaned, with an estimated end. |
+| `opengpuaas_usage_history_writes_total` | Writes of the usage histories by `kind` (`reservation`, `card`, `pool`) and `result` (`written`, `skipped`, `conflict`, `failed`; `dropped`: slots lost past the two kept per history; `capped`: cards past the 512 kept). Alert on `sum by (kind) (rate(opengpuaas_usage_history_writes_total{result="failed"}[15m])) > 0`. |
+| `opengpuaas_usage_history_bytes` | Size in bytes of the usage histories as the leader last wrote them, by `kind`; at most about 18 KiB per reservation or card and 44 KiB per pool. |
 | `opengpuaas_billing_splits_exhausted_total` | Billing records that ran out of intervals. |
 
 The gauges are computed when `/metrics` is read, from the controller's cache, so they cannot drift, and they name no user or reservation. The platform Prometheus stores the metric's `namespace` label as `exported_namespace`: for example `sum by (exported_namespace) (opengpuaas_assignments_expiring) > 0` lists the namespaces to remind. These series are served by the leading replica only.
