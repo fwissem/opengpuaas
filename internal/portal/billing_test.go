@@ -581,6 +581,23 @@ func TestBillingFiguresComputedOncePerRecords(t *testing.T) {
 	}
 }
 
+// TestBillingGeneratedAtIsTheComputationTime: figures reused from the cache
+// say when they were computed, not when the request came.
+func TestBillingGeneratedAtIsTheComputationTime(t *testing.T) {
+	t.Parallel()
+	s, _ := newBillingServer(t)
+	path := "/api/v1/billing/2026-01/teams/team-b/report.json"
+	first := decodeBilling(t, s.do("GET", path, "alice").Body.String()).GeneratedAt
+	s.clk.Advance(30 * time.Second)
+	if got := decodeBilling(t, s.do("GET", path, "alice").Body.String()).GeneratedAt; got != first {
+		t.Errorf("generatedAt of cached figures %s, want the computation's %s", got, first)
+	}
+	s.clk.Advance(31 * time.Second) // the records expire: computed again
+	if got := decodeBilling(t, s.do("GET", path, "alice").Body.String()).GeneratedAt; got == first {
+		t.Errorf("generatedAt after the records expired is still %s", got)
+	}
+}
+
 // TestBillingReadsAreRateLimited (F11): past BillingReadRateLimit billing
 // requests in a minute, an identity gets 429, another identity does not, and
 // the limit refills.

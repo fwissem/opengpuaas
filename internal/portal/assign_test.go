@@ -2029,9 +2029,9 @@ func TestAssignmentListNeedsListRight(t *testing.T) {
 func TestRateLimiterEvictsOldest(t *testing.T) {
 	t.Parallel()
 	clk := newFakeClock()
-	l := newRateLimiter(1, time.Hour, clk.Now)
+	l := newRateLimiter(1, time.Hour, maxRateBuckets, clk.Now)
 	for i := range maxRateBuckets {
-		l.allow(fmt.Sprint(i)) // each bucket emptied: none can be pruned
+		l.allow(fmt.Sprint(i)) // each bucket emptied
 		clk.Advance(time.Millisecond)
 	}
 	if !l.allow("new") || len(l.buckets) != maxRateBuckets {

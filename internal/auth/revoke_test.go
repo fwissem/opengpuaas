@@ -56,9 +56,14 @@ func TestRevoke(t *testing.T) {
 	if !a.revoked.has(TokenKey(aliceToken)) {
 		t.Error("the deny entry ended before the token's expiry")
 	}
+	// A margin past the expiry, for the API server's clock running behind.
 	clk.Advance(2 * time.Second)
+	if !a.revoked.has(TokenKey(aliceToken)) {
+		t.Error("the deny entry ended at the token's expiry, with no margin for clock skew")
+	}
+	clk.Advance(5 * time.Minute)
 	if a.revoked.has(TokenKey(aliceToken)) {
-		t.Error("the deny entry outlives the token")
+		t.Error("the deny entry outlives the token and its margin")
 	}
 
 	// Without a known expiry (bob's object has none): RevokedUnknownExpiry.
@@ -125,8 +130,8 @@ func TestRevokedSetFullRefusesRatherThanEvicts(t *testing.T) {
 		mustAdd(t, s, fmt.Sprint(i), fmt.Sprint("user-", i), until)
 	}
 	for i := 3; i < 5; i++ {
-		if err := s.add(fmt.Sprint(i), fmt.Sprint("user-", i), until); !errors.Is(err, errRevokedFull) {
-			t.Errorf("add %d to a full set: %v, want errRevokedFull", i, err)
+		if err := s.add(fmt.Sprint(i), fmt.Sprint("user-", i), until); !errors.Is(err, ErrRevokedListFull) {
+			t.Errorf("add %d to a full set: %v, want ErrRevokedListFull", i, err)
 		}
 	}
 	for i, want := range []bool{true, true, true, false, false} {
@@ -170,7 +175,7 @@ func TestRevokedSetPerUserCap(t *testing.T) {
 	mustAdd(t, s, "bob-1", "bob", until)
 	for i := range 5 {
 		err := s.add(fmt.Sprint("alice-", i), "alice", until)
-		if want := i >= 3; errors.Is(err, errRevokedFull) != want {
+		if want := i >= 3; errors.Is(err, ErrRevokedUserFull) != want {
 			t.Errorf("alice's sign-out %d: %v, want refused %v", i, err, want)
 		}
 	}

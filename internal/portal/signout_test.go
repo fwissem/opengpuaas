@@ -379,6 +379,7 @@ func TestSignOutNotRecorded(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
 	post := func(token string) *httptest.ResponseRecorder {
+		s.clk.Advance(time.Second) // within alice's 60 writes a minute
 		cookie, tok := csrfFor(t, s, token)
 		r := httptest.NewRequest(http.MethodPost, routeSignOut, strings.NewReader(url.Values{auth.CSRFFieldName: {tok}}.Encode()))
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -401,13 +402,47 @@ func TestSignOutNotRecorded(t *testing.T) {
 	if len(rec.Result().Cookies()) != 0 {
 		t.Errorf("a sign-out not recorded clears cookies: %v", rec.Result().Cookies())
 	}
-	if !strings.Contains(s.logs.String(), `"msg":"signing out: the token could not be revoked"`) {
-		t.Errorf("the refusal is not logged:\n%s", s.logs.String())
+	if !strings.Contains(body, "Sign out again in a minute") || strings.Contains(body, "close the browser") {
+		t.Errorf("the refusal's advice:\n%s", body)
+	}
+	logs := s.logs.String()
+	if strings.Count(logs, `"msg":"signing out: the token could not be revoked"`) != 1 || strings.Contains(logs, "sign-out failed with 503") {
+		t.Errorf("the refusal is not logged exactly once:\n%s", logs)
 	}
 	r := httptest.NewRequest(http.MethodGet, "/api/v1/me", nil)
 	r.Header.Set(auth.DefaultTokenHeader, last)
 	if rec := serve(s, r); rec.Code != http.StatusOK {
 		t.Errorf("the token whose sign-out was refused: %d, want still accepted", rec.Code)
+	}
+}
+
+// TestSignOutRefusedCountedAndLogged: every refused sign-out counts in
+// opengpuaas_portal_signouts_refused_total by reason; a full list, which
+// refuses every sign-out, is logged at most once a minute, a user's full
+// share every time. Not parallel: it reads the package's counters.
+func TestSignOutRefusedCountedAndLogged(t *testing.T) {
+	s := newTestServer(t)
+	list, user := signOutsRefused.WithLabelValues("list"), signOutsRefused.WithLabelValues("user")
+	listBefore, userBefore := counter(t, list), counter(t, user)
+	full := fmt.Errorf("signing out user alice: %w", auth.ErrRevokedListFull)
+	for range 3 {
+		s.srv.signOutRefused("alice", full)
+	}
+	s.clk.Advance(61 * time.Second)
+	s.srv.signOutRefused("alice", full)
+	s.srv.signOutRefused("bob", fmt.Errorf("signing out user bob: %w", auth.ErrRevokedUserFull))
+	if got := counter(t, list) - listBefore; got != 4 {
+		t.Errorf("list refusals counted %v, want 4", got)
+	}
+	if got := counter(t, user) - userBefore; got != 1 {
+		t.Errorf("user refusals counted %v, want 1", got)
+	}
+	logs := s.logs.String()
+	if n := strings.Count(logs, `"reason":"list"`); n != 2 {
+		t.Errorf("a full list logged %d times over 61 s, want 2 (at most once a minute):\n%s", n, logs)
+	}
+	if n := strings.Count(logs, `"reason":"user"`); n != 1 {
+		t.Errorf("a user's full share logged %d times, want 1", n)
 	}
 }
 

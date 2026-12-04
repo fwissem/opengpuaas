@@ -157,6 +157,16 @@ func TestLongPathIsCheap(t *testing.T) {
 	}
 }
 
+// TestLongQueryOnUnknownPathIsNotFound: the field cap applies to a route's
+// query; an unknown path is 404 whatever its query.
+func TestLongQueryOnUnknownPathIsNotFound(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	if rec := s.do("GET", "/no-such-page?x="+strings.Repeat("a", maxFieldBytes+1), "alice"); rec.Code != http.StatusNotFound {
+		t.Errorf("unknown path with a long query: %d, want 404", rec.Code)
+	}
+}
+
 func TestMe(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)

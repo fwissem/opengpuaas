@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -29,6 +30,21 @@ func fieldTooLong(v url.Values) bool {
 	for _, vs := range v {
 		for _, x := range vs {
 			if len(x) > maxFieldBytes {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// queryFieldTooLong is fieldTooLong for a raw query, without parsing it
+// whole: a value is decoded only when its escaped form is over the bound.
+func queryFieldTooLong(raw string) bool {
+	for raw != "" {
+		var pair string
+		pair, raw, _ = strings.Cut(raw, "&")
+		if _, v, _ := strings.Cut(pair, "="); len(v) > maxFieldBytes {
+			if u, err := url.QueryUnescape(v); err != nil || len(u) > maxFieldBytes {
 				return true
 			}
 		}
@@ -116,22 +132,29 @@ func (s *Server) mutatingAdmin(h MutatingFunc) http.Handler {
 func (m *mutatingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s := m.s
 	var id auth.Identity
+	// handled: the handler ran, and logs its own refusals.
+	handled := false
 	if r.URL.Path == routeSignOut {
 		// A sign-out that cannot be done leaves the user signed in: say so.
 		rec := &statusRecorder{ResponseWriter: w}
 		w = rec
 		defer func() {
-			if rec.code == http.StatusServiceUnavailable {
+			if rec.code == http.StatusServiceUnavailable && !handled {
 				s.log.Warn("sign-out failed with 503: the user stays signed in", "user", id.User)
 			}
 		}()
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, MaxWriteBodyBytes)
+	// No page posts multipart, and ParseForm, which the field cap reads,
+	// does not parse it: a multipart body is refused before any parse.
+	if mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); strings.HasPrefix(mt, "multipart/") {
+		s.log.Info("write refused: a multipart body", "path", r.URL.Path)
+		s.refuse(w, r, refusal{code: http.StatusUnsupportedMediaType, plain: "multipart bodies are not accepted", title: "Not possible here",
+			text: "This address takes only the portal's own forms. Go back and use the page's own form."})
+		return
+	}
 	authenticate := func() (auth.Identity, bool) {
-		// The fresh review costs two API calls: a token past its rate is
-		// refused before them (F7). A request without a valid token is
-		// refused by the review itself, which makes no call for it.
-		if tok, err := s.authn.Token(r); err == nil && !s.tokenLimiter.allow(auth.TokenKey(tok)) {
+		if !s.allowFreshReview(r) {
 			s.log.Info("write rate limit of a token exceeded", append([]any{"path", r.URL.Path}, s.claimedAttrs(r)...)...)
 			w.Header().Set("Retry-After", "1")
 			s.refuseTooMany(w, r)
@@ -199,7 +222,34 @@ func (m *mutatingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// A write, even one that failed half way, may change what the pages list.
 	defer s.dropListings()
+	handled = true
 	m.h(w, r.WithContext(auth.WithIdentity(r.Context(), id)), id, freshView{checker: s.checker, namespaces: s.namespaces})
+}
+
+// allowFreshReview takes a token from the bucket a write counts against
+// before its fresh token review, which costs two API calls (F7). The review
+// is what tells who sends a request, so the limit cannot be keyed on the
+// identity it returns. It is keyed instead on the identity an earlier review
+// of the same token cached: a user's tokens share one bucket, which a flood
+// of made-up tokens cannot evict, since a token without a cached identity
+// counts by its hash in a limiter of its own. A request from another origin
+// counts apart, so forged cross-site writes carrying a victim's token (an
+// admin route reviews the token before the origin check) cannot drain the
+// victim's bucket. A request without a well-formed token is refused by the
+// review, which makes no API call for it.
+func (s *Server) allowFreshReview(r *http.Request) bool {
+	tok, err := s.authn.Token(r)
+	if err != nil {
+		return true
+	}
+	l, key := s.unknownLimiter, auth.TokenKey(tok)
+	if id, ok := s.authn.Cached(r); ok {
+		l, key = s.reviewLimiter, id.Key()
+	}
+	if !fromPublicOrigin(r, s.publicOrigin) {
+		key = "cross-origin\x00" + key
+	}
+	return l.allow(key)
 }
 
 // maxClaimedUserLog bounds the claimed user name written to a log line.

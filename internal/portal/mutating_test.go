@@ -1,16 +1,20 @@
 package portal
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/fwissem/opengpuaas/internal/auth"
 )
@@ -218,6 +222,93 @@ func TestWriteBurstIsLimitedBeforeTheTokenReview(t *testing.T) {
 	}
 	if codes[http.StatusTooManyRequests] == 0 || codes[http.StatusNoContent] == 0 {
 		t.Errorf("answers %v, want writes then 429", codes)
+	}
+}
+
+// TestMultipartWriteIsRefused: no page posts multipart, so a multipart body,
+// which the field cap's ParseForm does not read, is refused with 415 before
+// any handler parses it.
+func TestMultipartWriteIsRefused(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	cookie, tok := csrfFor(t, s, tokenAlice)
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	for k, v := range map[string]string{auth.CSRFFieldName: tok, fieldNamespace: "team-b", fieldPool: "pool-a", fieldSize: "20Gi",
+		fieldDuration: "1h", fieldName: strings.Repeat("a", 900<<10)} {
+		if err := mw.WriteField(k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := mw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest("POST", routeAssign, &body)
+	r.Header.Set("Content-Type", mw.FormDataContentType())
+	r.Header.Set(auth.DefaultTokenHeader, tokenAlice)
+	r.Header.Set("Origin", testPublicURL)
+	r.AddCookie(cookie)
+	if rec := serve(s, r); rec.Code != http.StatusUnsupportedMediaType || len(s.kube.created) != 0 {
+		t.Errorf("a multipart write with a 900 KB field: %d, want 415", rec.Code)
+	}
+}
+
+// writeAs posts to testWritePath with token, its CSRF cookie and token, from
+// origin.
+func writeAs(s testServer, token string, cookie *http.Cookie, csrf, origin string) int {
+	r := httptest.NewRequest("POST", testWritePath, nil)
+	r.Header.Set(auth.DefaultTokenHeader, token)
+	if cookie != nil {
+		r.Header.Set(auth.CSRFHeaderName, csrf)
+		r.AddCookie(cookie)
+	}
+	r.Header.Set("Origin", origin)
+	return serve(s, r).Code
+}
+
+// TestCrossOriginWritesDoNotDrainTheLimit: forged cross-origin admin writes
+// carrying the victim's token (the proxy forwards it) are counted apart, so
+// the victim's own writes are not refused.
+func TestCrossOriginWritesDoNotDrainTheLimit(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	cookie, tok := csrfFor(t, s, tokenRoot)
+	s.srv.writes["POST "+testWritePath] = s.srv.mutatingAdmin(func(w http.ResponseWriter, _ *http.Request, _ auth.Identity, _ FreshChecker) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	// Refused (403), and past 60 a minute limited in their own count (429).
+	for range 100 {
+		if code := writeAs(s, tokenRoot, cookie, tok, "https://evil.example.com"); code != http.StatusForbidden && code != http.StatusTooManyRequests {
+			t.Fatalf("a cross-origin write: %d, want 403 or 429", code)
+		}
+	}
+	if code := writeAs(s, tokenRoot, cookie, tok, testPublicURL); code != http.StatusNoContent {
+		t.Errorf("root's own write after 100 forged ones: %d, want 204", code)
+	}
+}
+
+// TestUnknownTokensDoNotEvictKnownBuckets: 10,001 requests with tokens never
+// reviewed do not evict the bucket of a user whose identity is known, so
+// they neither reset nor lose it.
+func TestUnknownTokensDoNotEvictKnownBuckets(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	cookie, tok := csrfFor(t, s, tokenAlice)
+	s.srv.writes["POST "+testWritePath] = s.srv.mutating(func(w http.ResponseWriter, _ *http.Request, _ auth.Identity, _ FreshChecker) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	for range TokenWriteRateLimit {
+		writeAs(s, tokenAlice, cookie, tok, testPublicURL)
+	}
+	if code := writeAs(s, tokenAlice, cookie, tok, testPublicURL); code != http.StatusTooManyRequests {
+		t.Fatalf("alice past her limit: %d, want 429", code)
+	}
+	for i := range 10_001 {
+		s.clk.Advance(time.Microsecond) // alice's bucket is the oldest; 10 ms refill nothing
+		writeAs(s, fmt.Sprint("sha256~junk-", i), nil, "", testPublicURL)
+	}
+	if code := writeAs(s, tokenAlice, cookie, tok, testPublicURL); code != http.StatusTooManyRequests {
+		t.Errorf("alice after 10,001 unknown tokens: %d, want still 429 (her bucket kept)", code)
 	}
 }
 

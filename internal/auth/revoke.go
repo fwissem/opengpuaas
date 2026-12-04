@@ -17,9 +17,14 @@ const (
 	// its expiry is not known. The portal's OAuthClient sets
 	// accessTokenMaxAgeSeconds, so the expiry is normally known.
 	RevokedUnknownExpiry = 24 * time.Hour
+	// RevokedExpiryMargin is how long a signed-out token stays refused past
+	// its expiry as this process computes it, for an API server whose clock
+	// runs behind the portal's.
+	RevokedExpiryMargin = 5 * time.Minute
 	// MaxRevokedTokens bounds the deny set. When it is full, expired
 	// entries go; an entry whose token is still valid never goes (F13), so
-	// a full set refuses a further sign-out.
+	// a set full of valid tokens refuses every sign-out until entries
+	// expire.
 	MaxRevokedTokens = 100000
 	// MaxRevokedPerUser bounds the live entries of one user, so one user
 	// cannot fill the set for the others: past it, that user's further
@@ -27,9 +32,12 @@ const (
 	MaxRevokedPerUser = 256
 )
 
-// errRevokedFull is the refusal of a sign-out when the deny set, or the
-// user's share of it, holds only tokens that are still valid.
-var errRevokedFull = errors.New("the sign-out list holds only tokens that are still valid")
+// The refusals of a sign-out (F13): the user's share of the deny set, or the
+// whole set, holds only tokens that are still valid.
+var (
+	ErrRevokedUserFull = errors.New("the user's sign-outs fill their share of the sign-out list")
+	ErrRevokedListFull = errors.New("the sign-out list holds only tokens that are still valid")
+)
 
 // revokedSet holds the SHA-256 of tokens signed out through the portal,
 // each until the token's expiry, in insertion order. It lives in memory
@@ -83,8 +91,9 @@ func (s *revokedSet) remove(el *list.Element) {
 // add refuses key, a token of user, until until (or later, when key is
 // refused already). Expired entries make room; an entry whose token is still
 // valid is never dropped, since that would accept a signed-out token again
-// (F13). When user holds perUser live entries, or the set max, add fails
-// with errRevokedFull and changes nothing.
+// (F13). When user holds perUser live entries, add fails with
+// ErrRevokedUserFull; when the set holds max, with ErrRevokedListFull; either
+// way it changes nothing.
 func (s *revokedSet) add(key, user string, until time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -102,7 +111,7 @@ func (s *revokedSet) add(key, user string, until time.Time) error {
 		}
 	}
 	if len(s.users[user]) >= s.perUser {
-		return errRevokedFull
+		return ErrRevokedUserFull
 	}
 	if s.order.Len() >= s.max {
 		for el := s.order.Front(); el != nil; {
@@ -114,7 +123,7 @@ func (s *revokedSet) add(key, user string, until time.Time) error {
 		}
 	}
 	if s.order.Len() >= s.max {
-		return errRevokedFull
+		return ErrRevokedListFull
 	}
 	el := s.order.PushBack(&revokedEntry{key: key, user: user, until: until})
 	s.items[key] = el
@@ -151,8 +160,10 @@ func TokenKey(token string) string {
 }
 
 // Revoke refuses, from now on, the token r carries, a token of id (sign-out):
-// until the token's expiry when its OAuthAccessToken object gave one, else
-// for RevokedUnknownExpiry. Its cached identity is dropped. A later request
+// until the token's expiry when its OAuthAccessToken object gave one, plus
+// RevokedExpiryMargin, else for RevokedUnknownExpiry. It fails, revoking
+// nothing, with ErrRevokedUserFull or ErrRevokedListFull when the deny set
+// has no room (F13). Its cached identity is dropped. A later request
 // with the token fails with ErrUnauthenticated, so a page goes through the
 // relogin flow. Only the token's SHA-256 is kept, in this process only.
 func (a *Authenticator) Revoke(r *http.Request, id Identity) error {
@@ -164,7 +175,7 @@ func (a *Authenticator) Revoke(r *http.Request, id Identity) error {
 	now := a.now()
 	until := now.Add(RevokedUnknownExpiry)
 	if exp, ok := a.expiry.Get(key); ok && exp.After(now) {
-		until = exp
+		until = exp.Add(RevokedExpiryMargin)
 	}
 	if err := a.revoked.add(key, id.User, until); err != nil {
 		return fmt.Errorf("signing out user %s: %w", id.User, err)

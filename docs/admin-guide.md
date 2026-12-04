@@ -366,6 +366,7 @@ The portal serves `/metrics` over HTTPS on `--metrics-bind-address` (`:8444` in 
 | `portal_http_request_duration_seconds` | Request duration on the user listener, by route. |
 | `portal_sar_total` | SubjectAccessReviews sent, by result; cached answers are not counted. |
 | `opengpuaas_namespace_label_fence_present` | 1 when `namespace-label-fence` and its binding were found at the portal's last read of them, 0 when either was missing: alert on 0 for 5 minutes. |
+| `opengpuaas_portal_signouts_refused_total` | Sign-outs the portal could not record (the user stays signed in and is told so), by reason: `user`, one user holds 256 sign-outs whose tokens are still valid; `list`, the replica's sign-out list holds 100,000, and then every sign-out is refused until entries expire (logged at most once a minute): alert on any increase with `reason="list"`. |
 
 The 95th percentile of the Administration pages' latency:
 
