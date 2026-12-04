@@ -95,16 +95,30 @@ func exclusionTooLarge(pool *inventory.Pool, size resource.Quantity, driver, att
 
 // excludedCounts counts the cards a claim of the size rules out
 // (placement.Excluded): those reserved for whole-card use and the unhealthy
-// ones (a card that is both counts as unhealthy).
+// ones (a card that is both counts as unhealthy). Healthy cards withdrawn
+// for maintenance are maintenanceExcluded's.
 func excludedCounts(pool *inventory.Pool, size resource.Quantity) (reserved, unhealthy int) {
 	for _, c := range placement.Excluded(pool, size) {
-		if c.Health != inventory.HealthOK {
+		switch {
+		case c.Health != inventory.HealthOK:
 			unhealthy++
-		} else {
+		case !c.Withdrawn:
 			reserved++
 		}
 	}
 	return reserved, unhealthy
+}
+
+// maintenanceExcluded counts the healthy cards a claim of the size rules out
+// because they are withdrawn for maintenance.
+func maintenanceExcluded(pool *inventory.Pool, size resource.Quantity) int {
+	n := 0
+	for _, c := range placement.Excluded(pool, size) {
+		if c.Health == inventory.HealthOK && c.Withdrawn {
+			n++
+		}
+	}
+	return n
 }
 
 // exclusionValues are the excluded cards' values, for a log line.

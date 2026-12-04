@@ -104,9 +104,11 @@ type AssignmentView struct {
 	// Maintenance is the chip of a reservation still running on a card in
 	// maintenance past its date (condition Maintenance True): "Maintenance
 	// <date>" before the date, "In maintenance" from it; MaintenanceClass
-	// its colour.
+	// its colour; "Card unhealthy" wins on the page. MaintenanceFrom is the
+	// date the reservation's card goes into maintenance, for the facts.
 	Maintenance      string `json:"-"`
 	MaintenanceClass string `json:"-"`
+	MaintenanceFrom  string `json:"-"`
 	// AccessWithdrawn is why the assignment lost its team access, in a few
 	// words, and Team the team it was admitted in (status.team).
 	AccessWithdrawn string `json:"accessWithdrawn,omitempty"`
@@ -511,11 +513,14 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 	}
 	// A card in maintenance (Part B) bounds Extend at its date, never holds
 	// the renewal: its words come after CanRenew.
-	maintenanceFrom := cardMaintenance(cat, a)
+	maintenanceFrom, inMaintenance := cardMaintenance(cat, a)
+	if inMaintenance {
+		v.MaintenanceFrom = maintenanceFrom.UTC().Format(maintenanceText)
+	}
 	if c := meta.FindStatusCondition(st.Conditions, v1alpha1.ConditionMaintenance); c != nil && c.Status == metav1.ConditionTrue {
 		v.Maintenance, v.MaintenanceClass = "Maintenance scheduled", "label-yellow"
-		if maintenanceFrom != nil {
-			v.Maintenance = "Maintenance " + maintenanceFrom.UTC().Format(maintenanceText)
+		if inMaintenance {
+			v.Maintenance = "Maintenance " + v.MaintenanceFrom
 		}
 		if c.Reason == v1alpha1.ReasonMaintenanceInProgress {
 			v.Maintenance, v.MaintenanceClass = "In maintenance", "label-red"
@@ -546,10 +551,10 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 			" (" + daysText(timed.Maximum) + " in total at level " + level + ")"
 		// The card's maintenance date, when it comes first: the controller
 		// ends any renewal there.
-		if maintenanceFrom != nil {
+		if inMaintenance {
 			if d := maintenanceFrom.Sub(a.CreationTimestamp.Add(current)); d < time.Duration(v.ExtendMax)*day {
 				v.ExtendMax = int(d / day)
-				v.ExtendBound = "at most " + maintenanceFrom.UTC().Format(maintenanceText) + " (card in maintenance from then)"
+				v.ExtendBound = "at most " + v.MaintenanceFrom + " (card in maintenance from then)"
 			}
 		}
 		need := daysToReach(a.CreationTimestamp.Add(current), now)

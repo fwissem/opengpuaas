@@ -888,7 +888,7 @@ func (s *Server) handleAdminPoolSave(w http.ResponseWriter, r *http.Request, id 
 	// editor's spec.maintenance only.
 	switch action := r.PostForm.Get(formPriceAction); action {
 	case "":
-	case maintenanceSet, maintenanceClear:
+	case actionSetMaintenance, actionClearMaintenance:
 		s.saveMaintenance(w, r, id, &gp, action)
 		return
 	default:

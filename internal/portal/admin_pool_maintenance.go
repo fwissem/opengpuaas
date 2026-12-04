@@ -29,11 +29,11 @@ import (
 // The maintenance editor's forms post to the pool's save route with the
 // hidden field action (formPriceAction).
 const (
-	maintenanceSet        = "set-maintenance"
-	maintenanceClear      = "clear-maintenance"
-	formMaintenanceTarget = "maintenanceTarget"
-	formMaintenanceFrom   = "maintenanceFrom"
-	formMaintenanceCard   = "maintenanceCard"
+	actionSetMaintenance   = "set-maintenance"
+	actionClearMaintenance = "clear-maintenance"
+	formMaintenanceTarget  = "maintenanceTarget"
+	formMaintenanceFrom    = "maintenanceFrom"
+	formMaintenanceCard    = "maintenanceCard"
 	// maxMaintenanceEntries is spec.maintenance's MaxItems.
 	maxMaintenanceEntries = 64
 	// maintenanceInput is the form of a date: a UTC date and time to the
@@ -43,6 +43,9 @@ const (
 	maintenanceText = "2006-01-02 15:04 UTC"
 	cardTarget      = "card:"
 	nodeTarget      = "node:"
+	// maxMaintenanceYears bounds how far ahead a date may be: a work is
+	// planned within years, and a date centuries ahead is a typing error.
+	maxMaintenanceYears = 5
 )
 
 // maintenanceTarget is an option of the editor's select: a card, or every
@@ -109,6 +112,9 @@ func setMaintenance(spec *v1alpha1.GPUPoolSpec, cards []string, field string, no
 		return "", fmt.Errorf("the maintenance starts after now (%s): a past date would stop no running reservation and only confuse its owners",
 			now.UTC().Format(maintenanceText))
 	}
+	if limit := now.UTC().AddDate(maxMaintenanceYears, 0, 0); from.After(limit) {
+		return "", fmt.Errorf("the maintenance starts at most %d years ahead (%s)", maxMaintenanceYears, limit.Format(maintenanceText))
+	}
 	index := func(card string) int {
 		return slices.IndexFunc(spec.Maintenance, func(e v1alpha1.CardMaintenance) bool { return e.Card == card })
 	}
@@ -151,7 +157,7 @@ func (s *Server) saveMaintenance(w http.ResponseWriter, r *http.Request, id auth
 	var what string
 	var err error
 	switch action {
-	case maintenanceSet:
+	case actionSetMaintenance:
 		inv, ok := s.inventoryView(w, r)
 		if !ok {
 			return
@@ -164,7 +170,7 @@ func (s *Server) saveMaintenance(w http.ResponseWriter, r *http.Request, id auth
 		if names, err = maintenanceCards(r.PostForm.Get(formMaintenanceTarget), cards); err == nil {
 			what, err = setMaintenance(&next.Spec, names, r.PostForm.Get(formMaintenanceFrom), s.now().UTC())
 		}
-	case maintenanceClear:
+	case actionClearMaintenance:
 		what, err = clearMaintenance(&next.Spec, r.PostForm.Get(formMaintenanceCard))
 	}
 	if err != nil {
@@ -187,19 +193,22 @@ type maintenanceRow struct {
 	// the pool has the value, which can still be cleared.
 	Number     int
 	Card, Node string
-	From       string
-	Started    bool
-	Missing    bool
-	Holders    []maintenanceHolder
-	from       time.Time
+	// From is the date as RFC 3339, for the page; start the same date.
+	From    string
+	Started bool
+	Missing bool
+	Holders []maintenanceHolder
+	start   time.Time
 }
 
 // maintenanceHolder is a reservation holding a device of a card in
-// maintenance: namespace/name, team, its end in words, and whether it runs
-// past the date (the ones to warn).
+// maintenance: namespace/name, team, its end in words ("ends <date>",
+// "never ends (Lifetime)"), and whether it runs past the date (the ones to
+// warn).
 type maintenanceHolder struct {
 	Name, Team, Ends string
 	AfterStart       bool
+	lifetime         bool
 }
 
 // maintenanceRows are the entries of gp's spec.maintenance, in the spec's
@@ -208,7 +217,7 @@ type maintenanceHolder struct {
 func maintenanceRows(gp *v1alpha1.GPUPool, cards []CardView, gas []v1alpha1.GPUReservation, now time.Time) []maintenanceRow {
 	var out []maintenanceRow
 	for _, e := range gp.Spec.Maintenance {
-		row := maintenanceRow{Card: e.Card, From: e.From.UTC().Format(time.RFC3339), Started: !now.Before(e.From.Time), from: e.From.UTC()}
+		row := maintenanceRow{Card: e.Card, From: e.From.UTC().Format(time.RFC3339), Started: !now.Before(e.From.Time), start: e.From.UTC()}
 		i := slices.IndexFunc(cards, func(c CardView) bool { return c.Attribute == e.Card })
 		if i < 0 {
 			row.Missing = true
@@ -221,11 +230,11 @@ func maintenanceRows(gp *v1alpha1.GPUPool, cards []CardView, gas []v1alpha1.GPUR
 				h := maintenanceHolder{Name: ga.Namespace + "/" + ga.Name, Team: ga.Status.Team, AfterStart: reservation.HoldsPast(&ga, e.From.Time)}
 				switch end, endless := reservation.End(&ga); {
 				case endless && reservation.LifetimeActive(&ga):
-					h.Ends = "never: Lifetime"
+					h.Ends, h.lifetime = "never ends (Lifetime)", true
 				case endless:
-					h.Ends = "never"
+					h.Ends = "never ends"
 				default:
-					h.Ends = end.UTC().Format(maintenanceText)
+					h.Ends = "ends " + end.UTC().Format(maintenanceText)
 				}
 				row.Holders = append(row.Holders, h)
 			}
@@ -248,15 +257,15 @@ func maintenanceCopy(title string, rows []maintenanceRow) string {
 		if row.Node != "" {
 			fmt.Fprintf(&b, " (node %s)", row.Node)
 		}
-		fmt.Fprintf(&b, " goes into maintenance on %s.", row.from.Format(maintenanceText))
+		fmt.Fprintf(&b, " goes into maintenance on %s.", row.start.Format(maintenanceText))
 		byTeam := map[string][]string{}
 		for _, h := range row.Holders {
 			if !h.AfterStart {
 				continue
 			}
-			ends := "ends " + h.Ends
-			if strings.HasPrefix(h.Ends, "never") {
-				ends = h.Ends
+			ends := h.Ends
+			if h.lifetime {
+				ends = "never ends, Lifetime"
 			}
 			team := cmp.Or(h.Team, "no team")
 			byTeam[team] = append(byTeam[team], h.Name+" ("+ends+")")
@@ -292,21 +301,45 @@ func poolMaintenanceOf(gp *v1alpha1.GPUPool, title string, cards []CardView, gas
 
 // cardMaintenance is the earliest date from which a card holding a device
 // of the reservation is in maintenance, read from the inventory's cards
-// (GPUPool spec.maintenance); nil when none is or the pool is not known.
-func cardMaintenance(cat *pools.Catalog, a *v1alpha1.GPUReservation) *time.Time {
-	p, ok := cat.Pool(a.Spec.Pool)
-	if !ok || p.Inventory == nil {
-		return nil
+// (GPUPool spec.maintenance); ok is false when none is or the pool is not
+// known. The date is a copy: the inventory is shared.
+func cardMaintenance(cat *pools.Catalog, a *v1alpha1.GPUReservation) (from time.Time, ok bool) {
+	p, known := cat.Pool(a.Spec.Pool)
+	if !known || p.Inventory == nil {
+		return time.Time{}, false
 	}
-	var out *time.Time
 	for i := range p.Inventory.Cards {
 		c := &p.Inventory.Cards[i]
-		if c.Maintenance != nil && (out == nil || c.Maintenance.Before(*out)) &&
+		if c.Maintenance != nil && (!ok || c.Maintenance.Before(from)) &&
 			len(pools.CardHolders(c, a.Spec.Pool, []v1alpha1.GPUReservation{*a})) > 0 {
-			out = c.Maintenance
+			from, ok = *c.Maintenance, true
 		}
 	}
-	return out
+	return from, ok
+}
+
+// maintenanceNote is the Assign page's line on a pool whose cards are in
+// maintenance: the card a request lands on is not known before placement,
+// so it says how many cards and from when; "" when none is.
+func maintenanceNote(cards []CardView) string {
+	n, first := 0, ""
+	for _, c := range cards {
+		if c.Maintenance == "" {
+			continue
+		}
+		n++
+		if first == "" || c.Maintenance < first { // RFC 3339 in UTC sorts as text
+			first = c.Maintenance
+		}
+	}
+	switch {
+	case n == 0:
+		return ""
+	case n == 1:
+		return "1 card of this pool is in maintenance from " + first + ": a reservation that would still run then is placed on another card or waits."
+	}
+	return fmt.Sprintf("%d cards of this pool are in maintenance, the first from %s: a reservation that would still run then is placed on another card or waits.",
+		n, first)
 }
 
 // withMaintenance returns a copy of cards whose Maintenance chip follows

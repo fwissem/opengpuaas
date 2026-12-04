@@ -219,17 +219,18 @@ func (f *lifetimeFacts) row(ga *v1alpha1.GPUReservation) approvalRow {
 		allowed = quota.LifetimeCheck(quota.Request{Team: m.Team, Pool: ga.Spec.Pool, Namespace: ga.Namespace, Memory: memory},
 			limit, st.Held).Allowed
 	}
+	maintenanceFrom, inMaintenance := cardMaintenance(f.inv.catalog, ga)
 	switch {
 	case row.Own:
 		row.block, row.Blocked = blockOwn, ownText(ga)
 	case deviceGoneText(ga) != "":
 		// A gone slice made Lifetime would count for ever (O8).
 		row.block, row.Blocked = blockDeviceGone, "No Lifetime can be activated: "+deviceGoneText(ga)
-	case cardMaintenance(f.inv.catalog, ga) != nil:
+	case inMaintenance:
 		// An endless reservation runs past any maintenance date (Part B):
 		// the controller holds its activation until the entry is cleared.
 		row.block, row.Blocked = blockMaintenance, "No Lifetime can be activated while its card is in maintenance from "+
-			cardMaintenance(f.inv.catalog, ga).UTC().Format(maintenanceText)+": clear the maintenance on the Pools page first."
+			maintenanceFrom.UTC().Format(maintenanceText)+": clear the maintenance on the Pools page first."
 	case m.Team == "":
 		row.block, row.Blocked = blockNoTeam, "Namespace "+ga.Namespace+" has no team now: no Lifetime can be activated in it."
 	case !listed:

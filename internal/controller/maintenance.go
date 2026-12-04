@@ -80,56 +80,84 @@ func maintenanceBlocker(m *cardMaintenance) string {
 	return fmt.Sprintf("card %s is in maintenance from %s", m.card, maintenanceDate(m.from))
 }
 
-// maintenanceMessage is the message of Maintenance True.
+// maintenanceMessage is the message of Maintenance True. It names the card,
+// the date and the reservation's end only, so that it changes (and the
+// event is recorded again) when one of them moves, never for a renamed
+// device.
 func maintenanceMessage(ga *v1alpha1.GPUReservation, m *cardMaintenance, started bool) string {
-	device := cmp.Or(ga.Status.ReadableDevice, ga.Status.Device)
 	if started {
-		return fmt.Sprintf("the card of %s (%s) has been in maintenance since %s and this reservation is still running; "+
-			"the administrator has been told", device, m.card, maintenanceDate(m.from))
+		return fmt.Sprintf("its card %s has been in maintenance since %s and the reservation is still running; "+
+			"the administrator has been told", m.card, maintenanceDate(m.from))
 	}
 	until := "it is deleted (it never expires)"
 	if end, endless := reservation.End(ga); !endless {
 		until = maintenanceDate(end)
 	}
-	return fmt.Sprintf("the card of %s (%s) is in maintenance from %s; your reservation keeps running until %s; "+
-		"release it before then or reserve again on another card", device, m.card, maintenanceDate(m.from), until)
+	return fmt.Sprintf("its card %s is in maintenance from %s; the reservation keeps running until %s; "+
+		"release it before then or reserve again on another card", m.card, maintenanceDate(m.from), until)
 }
 
 // maintenanceOf returns the earliest maintenance among the cards of the
 // devices a reservation holds (Reserved, or Expired in its grace), read from
-// the cache: nil when none is in maintenance, when the reservation holds
-// nothing, or while the driver's slices say nothing of a device (being
-// republished).
-func (r *GPUReservationReconciler) maintenanceOf(ctx context.Context, ga *v1alpha1.GPUReservation) (*cardMaintenance, error) {
+// the cache: nil when none is in maintenance or the reservation holds
+// nothing. known is false while the pool has entries but the reservation's
+// cards cannot be told: its claim is not in the cache or not allocated, or
+// the driver is republishing the resource pool. The caller then holds what
+// maintenance bounds (the renewal, a Lifetime activation) and leaves the
+// condition as it is, as on an error: nothing past the date is decided on
+// a guess.
+func (r *GPUReservationReconciler) maintenanceOf(ctx context.Context, ga *v1alpha1.GPUReservation) (m *cardMaintenance, known bool, err error) {
 	if !isReserved(ga) || ga.Status.ClaimName == "" {
-		return nil, nil
+		return nil, true, nil
 	}
 	_, entries, err := r.cardSettings(ctx, ga.Spec.Pool)
-	if err != nil || len(entries) == 0 {
-		return nil, err
+	if err != nil {
+		return nil, false, err
+	}
+	if len(entries) == 0 {
+		return nil, true, nil
 	}
 	var claim resourcev1.ResourceClaim
 	if err := r.client.Get(ctx, client.ObjectKey{Namespace: ga.Namespace, Name: ga.Status.ClaimName}, &claim); err != nil {
-		return nil, client.IgnoreNotFound(err)
+		if apierrors.IsNotFound(err) {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("get claim %s: %w", ga.Status.ClaimName, err)
 	}
 	if claim.Status.Allocation == nil {
-		return nil, nil
+		return nil, false, nil
 	}
 	var sl resourcev1.ResourceSliceList
 	if err := r.client.List(ctx, &sl); err != nil {
-		return nil, fmt.Errorf("list resource slices: %w", err)
+		return nil, false, fmt.Errorf("list resource slices: %w", err)
 	}
-	var found *cardMaintenance
 	for _, res := range claim.Status.Allocation.Devices.Results {
-		card, known := inventory.CardAttribute(sl.Items, res.Driver, res.Pool, res.Device, r.inventoryOptions())
-		if !known {
-			return nil, nil
+		card, cardKnown := inventory.CardAttribute(sl.Items, res.Driver, res.Pool, res.Device, r.inventoryOptions())
+		if !cardKnown {
+			return nil, false, nil
 		}
-		if from, ok := entries[card]; ok && card != "" && (found == nil || from.Before(found.from)) {
-			found = &cardMaintenance{card: card, from: from}
+		if from, ok := entries[card]; ok && card != "" && (m == nil || from.Before(m.from)) {
+			m = &cardMaintenance{card: card, from: from}
 		}
 	}
-	return found, nil
+	return m, true, nil
+}
+
+// maintenanceUnknown is why a Lifetime activation is held while the
+// reservation's cards cannot be told (maintenanceOf known false).
+const maintenanceUnknown = "the card of the reservation cannot be read now (its driver is republishing its devices), " +
+	"so whether it is in maintenance is not known"
+
+// maintenanceHold is why maintenance holds a Lifetime activation: the card
+// is in maintenance, or that cannot be told now; "" when neither.
+func maintenanceHold(m *cardMaintenance, known bool) string {
+	switch {
+	case !known:
+		return maintenanceUnknown
+	case m != nil:
+		return maintenanceBlocker(m)
+	}
+	return ""
 }
 
 // applyMaintenance sets the Maintenance condition of a reservation whose card
@@ -224,9 +252,10 @@ func earliestFutureMaintenance(gps []v1alpha1.GPUPool, now time.Time) time.Time 
 	return next
 }
 
-// maintenanceCondition is the reason and message of the Maintenance
-// condition of a GPUReservation event object, "" when it has none.
-func maintenanceCondition(o any) string {
+// maintenanceKey is the reason and message of the Maintenance condition of a
+// GPUReservation event object, "" when it has none: a change of it moves
+// status.maintenance.
+func maintenanceKey(o any) string {
 	ga, ok := o.(*v1alpha1.GPUReservation)
 	if !ok {
 		return ""

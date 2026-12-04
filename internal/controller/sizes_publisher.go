@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -135,7 +136,13 @@ func (p *SizesPublisher) wakeAtMaintenance(gps []v1alpha1.GPUPool) {
 	}
 	now := p.now()
 	if next := earliestFutureMaintenance(gps, now); !next.IsZero() && p.armGrace != nil {
-		p.stopWake = p.armGrace(next.Sub(now)+time.Second, p.Notify)
+		// At most one resync away: each publish arms it again, and a date
+		// centuries ahead (Sub saturates) must not wrap to a negative wait.
+		wait := next.Sub(now)
+		if p.resync > 0 {
+			wait = min(wait, p.resync)
+		}
+		p.stopWake = p.armGrace(wait+time.Second, p.Notify)
 	}
 }
 
@@ -232,7 +239,7 @@ func (p *SizesPublisher) Watch(ctx context.Context, c cache.Cache) {
 		},
 		UpdateFunc: func(o, n any) {
 			// The Maintenance condition moves status.maintenance's teams.
-			if queued(o) != queued(n) || maintenanceCondition(o) != maintenanceCondition(n) {
+			if queued(o) != queued(n) || maintenanceKey(o) != maintenanceKey(n) {
 				p.Notify()
 			}
 		},
@@ -340,7 +347,8 @@ func (p *SizesPublisher) publish(ctx context.Context) error {
 		p.poolsUnreadable = false
 	}
 	reserved := poolcatalog.ReservedCards(gpuPools.Items, p.pools)
-	pools, err := p.inventories(ctx, reserved, poolcatalog.MaintenanceCards(gpuPools.Items, p.pools))
+	maint := poolcatalog.MaintenanceCards(gpuPools.Items, p.pools)
+	pools, err := p.inventories(ctx, reserved, maint)
 	if err != nil {
 		return err
 	}
@@ -372,6 +380,7 @@ func (p *SizesPublisher) publish(ctx context.Context) error {
 			p.countHealthTransitions(pool)
 			recordFullCardOnly(name, reservedCards(pool))
 			p.logIgnoredCards(ctx, pool, reserved[name])
+			p.logUnknownMaintenance(ctx, pool, slices.Sorted(maps.Keys(maint[name])))
 		}
 	}
 	// The queue gauge follows the gate; this refresh corrects it after a
@@ -406,6 +415,17 @@ func (p *SizesPublisher) logIgnoredCards(ctx context.Context, pool *inventory.Po
 	if p.changedSinceLogged("mig/"+pool.Name, migCards) && len(migCards) > 0 {
 		logf.FromContext(ctx).Info("cards reserved for whole-card use that are MIG cards of static MIG are ignored: a MIG card cannot be taken whole",
 			"pool", pool.Name, "field", "spec.wholeCardOnlyCards", "migCards", truncatedList(migCards, maxLoggedIDs), "migCount", len(migCards))
+	}
+}
+
+// logUnknownMaintenance logs at info level the cards in maintenance
+// (spec.maintenance) that name no card of the pool, which are ignored: once
+// when the list changes.
+func (p *SizesPublisher) logUnknownMaintenance(ctx context.Context, pool *inventory.Pool, listed []string) {
+	// A pool name has no slash, so "maintenance/<pool>" is a key of its own.
+	if ids := unknownCards(pool, listed); p.changedSinceLogged("maintenance/"+pool.Name, ids) && len(ids) > 0 {
+		logf.FromContext(ctx).Info("cards in maintenance that the pool does not have are ignored",
+			"pool", pool.Name, "field", "spec.maintenance", "unknownCards", truncatedList(ids, maxLoggedIDs), "unknownCount", len(ids))
 	}
 }
 

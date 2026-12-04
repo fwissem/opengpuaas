@@ -462,8 +462,9 @@ func collectState(ctx context.Context, src *stateSource, now time.Time, ch chan<
 		if offered[ga.Spec.Pool] && meta.IsStatusConditionFalse(ga.Status.Conditions, v1alpha1.ConditionCardHealthy) {
 			cardUnhealthy[ga.Spec.Pool]++
 		}
+		// One being deleted is going: it is not "still running".
 		if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionMaintenance); offered[ga.Spec.Pool] && c != nil &&
-			c.Status == metav1.ConditionTrue {
+			c.Status == metav1.ConditionTrue && ga.DeletionTimestamp.IsZero() {
 			state := maintenanceScheduled
 			if c.Reason == v1alpha1.ReasonMaintenanceInProgress {
 				state = maintenanceStarted

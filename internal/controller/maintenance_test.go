@@ -1,16 +1,23 @@
 package controller
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	resourcev1 "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/inventory"
@@ -183,16 +190,122 @@ func TestApplyMaintenance(t *testing.T) {
 func TestMaintenanceMessage(t *testing.T) {
 	m := &cardMaintenance{card: "GPU-1", from: maintFrom}
 	ga := maintReservation(maintFrom.Add(72 * time.Hour))
-	if got, want := maintenanceMessage(ga, m, false), "the card of SIM 40 GB slice (GPU-1) is in maintenance from 2026-12-12T10:00:00Z; "+
-		"your reservation keeps running until 2026-12-15T10:00:00Z; release it before then or reserve again on another card"; got != want {
+	if got, want := maintenanceMessage(ga, m, false), "its card GPU-1 is in maintenance from 2026-12-12T10:00:00Z; "+
+		"the reservation keeps running until 2026-12-15T10:00:00Z; release it before then or reserve again on another card"; got != want {
 		t.Errorf("scheduled\n got %q\nwant %q", got, want)
 	}
-	if got, want := maintenanceMessage(ga, m, true), "the card of SIM 40 GB slice (GPU-1) has been in maintenance since 2026-12-12T10:00:00Z "+
-		"and this reservation is still running; the administrator has been told"; got != want {
+	if got, want := maintenanceMessage(ga, m, true), "its card GPU-1 has been in maintenance since 2026-12-12T10:00:00Z "+
+		"and the reservation is still running; the administrator has been told"; got != want {
 		t.Errorf("in progress\n got %q\nwant %q", got, want)
+	}
+	// A renamed device is no new message, so no new event.
+	renamed := maintReservation(maintFrom.Add(72 * time.Hour))
+	renamed.Status.ReadableDevice = "another name"
+	if maintenanceMessage(renamed, m, false) != maintenanceMessage(ga, m, false) {
+		t.Error("the message depends on the device's readable name")
 	}
 	if got, want := maintenanceBlocker(m), "card GPU-1 is in maintenance from 2026-12-12T10:00:00Z"; got != want {
 		t.Errorf("blocker %q, want %q", got, want)
+	}
+	for _, tt := range []struct {
+		name  string
+		m     *cardMaintenance
+		known bool
+		want  string
+	}{
+		{"none", nil, true, ""},
+		{"in maintenance", m, true, maintenanceBlocker(m)},
+		{"not known", nil, false, maintenanceUnknown},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := maintenanceHold(tt.m, tt.known); got != tt.want {
+				t.Errorf("maintenanceHold = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// maintClient serves maintenanceOf's reads: the GPUPool, the claim (or
+// claimErr) and the slices (or listErr).
+type maintClient struct {
+	client.Client
+	pool     *v1alpha1.GPUPool
+	claim    *resourcev1.ResourceClaim
+	claimErr error
+	slices   []resourcev1.ResourceSlice
+	listErr  error
+}
+
+func (c maintClient) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+	switch o := obj.(type) {
+	case *v1alpha1.GPUPool:
+		*o = *c.pool
+		return nil
+	case *resourcev1.ResourceClaim:
+		if c.claimErr != nil {
+			return c.claimErr
+		}
+		*o = *c.claim
+		return nil
+	}
+	return fmt.Errorf("unexpected get of %T %s", obj, key)
+}
+
+func (c maintClient) List(_ context.Context, list client.ObjectList, _ ...client.ListOption) error {
+	if c.listErr != nil {
+		return c.listErr
+	}
+	if l, ok := list.(*resourcev1.ResourceSliceList); ok {
+		l.Items = c.slices
+		return nil
+	}
+	return fmt.Errorf("unexpected list of %T", list)
+}
+
+// TestMaintenanceOf: the card of a reserved device is matched against the
+// pool's entries. While it cannot be told (claim gone or not allocated, the
+// resource pool being republished) known is false; a failed read is an
+// error, wrapped; with no entry nothing is read past the GPUPool.
+func TestMaintenanceOf(t *testing.T) {
+	entry := []v1alpha1.CardMaintenance{{Card: "GPU-0", From: metav1.NewTime(maintFrom)}}
+	pool := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: "p"}, Spec: v1alpha1.GPUPoolSpec{Maintenance: entry}}
+	dev := resourcev1.Device{Name: "gpu-0-p0", Attributes: map[resourcev1.QualifiedName]resourcev1.DeviceAttribute{"uuid": {StringValue: ptr.To("GPU-0")}},
+		Capacity: map[resourcev1.QualifiedName]resourcev1.DeviceCapacity{"memory": {Value: resource.MustParse("40Gi")}}}
+	slice := func(count int64) []resourcev1.ResourceSlice {
+		return []resourcev1.ResourceSlice{{Spec: resourcev1.ResourceSliceSpec{Driver: "a",
+			Pool: resourcev1.ResourcePool{Name: "n1", Generation: 1, ResourceSliceCount: count}, Devices: []resourcev1.Device{dev}}}}
+	}
+	allocated := &resourcev1.ResourceClaim{Status: resourcev1.ResourceClaimStatus{Allocation: &resourcev1.AllocationResult{
+		Devices: resourcev1.DeviceAllocationResult{Results: []resourcev1.DeviceRequestAllocationResult{{Driver: "a", Pool: "n1", Device: "gpu-0-p0"}}},
+	}}}
+	gvr := resourcev1.Resource("resourceclaims")
+	tests := []struct {
+		name      string
+		c         maintClient
+		wantM     bool
+		wantKnown bool
+		wantErr   string
+	}{
+		{"in maintenance", maintClient{pool: pool, claim: allocated, slices: slice(1)}, true, true, ""},
+		{"no entry", maintClient{pool: &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: "p"}}}, false, true, ""},
+		{"claim not in the cache", maintClient{pool: pool, claimErr: apierrors.NewNotFound(gvr, "r-gpu")}, false, false, ""},
+		{"claim not allocated", maintClient{pool: pool, claim: &resourcev1.ResourceClaim{}}, false, false, ""},
+		{"resource pool being republished", maintClient{pool: pool, claim: allocated, slices: slice(2)}, false, false, ""},
+		{"claim unreadable", maintClient{pool: pool, claimErr: errors.New("connection refused")}, false, false, "get claim r-gpu: connection refused"},
+		{"slices unreadable", maintClient{pool: pool, claim: allocated, listErr: errors.New("connection refused")}, false, false, "list resource slices"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := &GPUReservationReconciler{client: tt.c, cfg: Config{CardAttribute: "uuid"}}
+			ga := maintReservation(maintFrom.Add(time.Hour))
+			ga.Spec.Pool, ga.Status.ClaimName = "p", "r-gpu"
+			ga.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionReserved, Status: metav1.ConditionTrue}}
+			m, known, err := r.maintenanceOf(context.Background(), ga)
+			if (m != nil) != tt.wantM || known != tt.wantKnown || (err == nil) != (tt.wantErr == "") ||
+				(err != nil && !strings.Contains(err.Error(), tt.wantErr)) {
+				t.Errorf("maintenanceOf = %v, %v, %v; want maintenance %v, known %v, error %q", m, known, err, tt.wantM, tt.wantKnown, tt.wantErr)
+			}
+		})
 	}
 }
 
@@ -273,18 +386,84 @@ func TestWholeCardClaimExcluding(t *testing.T) {
 // TestNoCapacityMessageMaintenance: a request that cannot fit only because
 // of maintenance is told when a shorter one could use the card.
 func TestNoCapacityMessageMaintenance(t *testing.T) {
+	offers := func(size string) []inventory.Size {
+		return []inventory.Size{{Memory: resource.MustParse(size), Total: 2}}
+	}
+	earlier := maintFrom.Add(-time.Hour)
 	pool := &inventory.Pool{Name: "p", Sizes: []inventory.Size{{Memory: resource.MustParse("40Gi"), Total: 4, Maintenance: 2}},
 		Cards: []inventory.Card{
-			{ID: "a", Maintenance: &maintFrom, Withdrawn: true},
-			{ID: "b", Maintenance: ptrTime(maintFrom.Add(time.Hour)), Withdrawn: true},
+			{ID: "a", Maintenance: &maintFrom, Withdrawn: true, Sizes: offers("40Gi")},
+			{ID: "b", Maintenance: ptrTime(maintFrom.Add(time.Hour)), Withdrawn: true, Sizes: offers("40Gi")},
+			// Earlier, but it offers no 40Gi device: not its date.
+			{ID: "c", Maintenance: &earlier, Withdrawn: true, Sizes: offers("80Gi")},
 		}}
 	got := noCapacityMessage(pool, resource.MustParse("40Gi"))
-	if want := "; 2 free 40Gi devices are on cards in maintenance from 2026-12-12T10:00:00Z: a reservation ending before then can use them"; !strings.HasSuffix(got, want) {
+	want := "Pool p is full, contact the administrator. No free 40Gi device in pool p (2 of 4 in use, 2 in maintenance); " +
+		"the reservation waits for a release; 2 free 40Gi devices are on cards in maintenance from 2026-12-12T10:00:00Z: " +
+		"a reservation ending before then can use them"
+	if got != want {
+		t.Errorf("message\n got %q\nwant %q", got, want)
+	}
+	pool.Sizes[0].Maintenance, pool.Sizes[0].Total = 1, 3
+	if got, want := noCapacityMessage(pool, resource.MustParse("40Gi")),
+		"; 1 free 40Gi device is on a card in maintenance from 2026-12-12T10:00:00Z: a reservation ending before then can use it"; !strings.HasSuffix(got, want) {
 		t.Errorf("message %q, want it to end with %q", got, want)
 	}
 }
 
 func ptrTime(t time.Time) *time.Time { return &t }
+
+// TestWakeAtMaintenance: the publisher wakes just after the next date, at
+// most one resync away (each publish arms it again): a date centuries ahead
+// must not overflow the wait into a negative one that fires at once.
+func TestWakeAtMaintenance(t *testing.T) {
+	entry := func(at time.Time) []v1alpha1.GPUPool {
+		return []v1alpha1.GPUPool{{Spec: v1alpha1.GPUPoolSpec{Maintenance: []v1alpha1.CardMaintenance{{Card: "c", From: metav1.NewTime(at)}}}}}
+	}
+	for _, tt := range []struct {
+		name string
+		at   time.Time
+		want time.Duration
+	}{
+		{"in five minutes", maintFrom.Add(5 * time.Minute), 5*time.Minute + time.Second},
+		{"in a day", maintFrom.Add(24 * time.Hour), 10*time.Minute + time.Second},
+		{"in year 2400", time.Date(2400, time.January, 1, 0, 0, 0, 0, time.UTC), 10*time.Minute + time.Second},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var got time.Duration
+			p := &SizesPublisher{now: func() time.Time { return maintFrom }, resync: 10 * time.Minute,
+				armGrace: func(d time.Duration, _ func()) func() { got = d; return func() {} }}
+			p.wakeAtMaintenance(entry(tt.at))
+			if got != tt.want {
+				t.Errorf("wake in %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestMarkingTooLargeNamesMaintenanceCards: cards in maintenance are counted
+// apart from those reserved for whole-card use, and the message names them.
+func TestMarkingTooLargeNamesMaintenanceCards(t *testing.T) {
+	size := []inventory.Size{{Memory: resource.MustParse("20Gi"), Total: 1}}
+	pool := &inventory.Pool{Cards: []inventory.Card{
+		{Attribute: "A", FullCardOnly: true, FullSize: resource.MustParse("80Gi"), Sizes: size},
+		{Attribute: "B", Health: inventory.HealthOffBus, Withdrawn: true, Sizes: size},
+		{Attribute: "C", Withdrawn: true, Sizes: size},
+		{Attribute: "D", Withdrawn: true, Sizes: size},
+	}}
+	reserved, unhealthy := excludedCounts(pool, resource.MustParse("20Gi"))
+	if away := maintenanceExcluded(pool, resource.MustParse("20Gi")); reserved != 1 || unhealthy != 1 || away != 2 {
+		t.Errorf("counts reserved %d, unhealthy %d, maintenance %d; want 1, 1, 2", reserved, unhealthy, away)
+	}
+	r := &GPUReservationReconciler{recorder: record.NewFakeRecorder(4)}
+	ga := &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"}}
+	r.markingTooLarge(ga, "p", 1, 1, 2)
+	want := "pool p has too many cards to rule out in one claim selector: 1 reserved for whole-card use, 1 unhealthy and 2 in maintenance; " +
+		"shorten the whole-card list, have the unhealthy cards repaired or clear maintenance entries"
+	if c := reservedCondition(ga); c == nil || c.Message != want {
+		t.Errorf("condition %+v, want %q", c, want)
+	}
+}
 
 // TestRecordPoolMaintenance: the cards in maintenance by state, from the
 // cards' dates and the clock: scheduled before the date, started from it.

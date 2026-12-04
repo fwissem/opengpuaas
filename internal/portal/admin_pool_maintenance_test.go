@@ -49,10 +49,13 @@ func TestMaintenanceCards(t *testing.T) {
 		{"", nil, true},
 	}
 	for _, tt := range tests {
-		got, err := maintenanceCards(tt.target, maintCards())
-		if (err != nil) != tt.bad || !slices.Equal(got, tt.want) {
-			t.Errorf("maintenanceCards(%q) = %v, %v; want %v, error %v", tt.target, got, err, tt.want, tt.bad)
-		}
+		t.Run("target "+tt.target, func(t *testing.T) {
+			t.Parallel()
+			got, err := maintenanceCards(tt.target, maintCards())
+			if (err != nil) != tt.bad || !slices.Equal(got, tt.want) {
+				t.Errorf("maintenanceCards(%q) = %v, %v; want %v, error %v", tt.target, got, err, tt.want, tt.bad)
+			}
+		})
 	}
 	if got := maintenanceTargets(maintCards()); len(got) != 6 || got[0].Value != "card:GPU-0" || got[4].Value != "node:node-a" ||
 		got[5].Value != "node:node-b" || !strings.Contains(got[0].Text, "Card #1") || !strings.Contains(got[4].Text, "node-a") {
@@ -60,17 +63,27 @@ func TestMaintenanceCards(t *testing.T) {
 	}
 }
 
-// TestSetMaintenance: a date to the minute, in UTC, after now; an entry of a
-// card already there moves; at most 64 entries; the words of the trail.
+// TestSetMaintenance: a date to the minute, in UTC, after now and at most
+// five years ahead; an entry of a card already there moves; at most 64
+// entries; the words of the trail.
 func TestSetMaintenance(t *testing.T) {
 	t.Parallel()
 	past := metav1.NewTime(maintNow.Add(-time.Hour))
 	spec := v1alpha1.GPUPoolSpec{Maintenance: []v1alpha1.CardMaintenance{{Card: "GPU-0", From: past}, {Card: "GPU-404", From: past}}}
-	for _, from := range []string{"2026-12-10T09:30", "2026-12-09T10:00", "2026-12-12", "12/12/2026 10:00", "2026-12-12T10:00:30", ""} {
-		s := *spec.DeepCopy()
-		if _, err := setMaintenance(&s, []string{"GPU-1"}, from, maintNow); err == nil {
-			t.Errorf("from %q accepted", from)
-		}
+	for _, tt := range []struct{ name, from string }{
+		{"now", "2026-12-10T09:30"}, {"past", "2026-12-09T10:00"}, {"day only", "2026-12-12"}, {"another form", "12/12/2026 10:00"},
+		{"seconds", "2026-12-12T10:00:30"}, {"empty", ""}, {"more than five years ahead", "2031-12-10T09:31"}, {"year 2400", "2400-01-01T00:00"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			s := *spec.DeepCopy()
+			if _, err := setMaintenance(&s, []string{"GPU-1"}, tt.from, maintNow); err == nil {
+				t.Errorf("from %q accepted", tt.from)
+			}
+		})
+	}
+	if _, err := setMaintenance(spec.DeepCopy(), []string{"GPU-1"}, "2031-12-10T09:30", maintNow); err != nil {
+		t.Errorf("five years ahead: %v", err)
 	}
 	got, err := setMaintenance(&spec, []string{"GPU-1", "GPU-0"}, "2026-12-12T10:00", maintNow)
 	if err != nil {
@@ -145,12 +158,12 @@ func TestMaintenanceRows(t *testing.T) {
 	for _, h := range got[0].Holders {
 		names = append(names, fmt.Sprintf("%s:%v:%s", h.Name, h.AfterStart, h.Ends))
 	}
-	if want := []string{"ns-x/r1:true:2026-12-15 10:00 UTC", "ns-y/early:false:2026-12-12 09:00 UTC", "ns-c/forever:true:never: Lifetime"}; !slices.Equal(names, want) {
+	if want := []string{"ns-x/r1:true:ends 2026-12-15 10:00 UTC", "ns-y/early:false:ends 2026-12-12 09:00 UTC", "ns-c/forever:true:never ends (Lifetime)"}; !slices.Equal(names, want) {
 		t.Errorf("holders %v, want %v", names, want)
 	}
 	text := maintenanceCopy("SIM 80 GB", got)
 	want := "Card #2 of SIM 80 GB (node node-a) goes into maintenance on 2026-12-12 10:00 UTC. Reservations still running then:\n" +
-		"team-a: ns-c/forever (never: Lifetime)\n" +
+		"team-a: ns-c/forever (never ends, Lifetime)\n" +
 		"team-b: ns-x/r1 (ends 2026-12-15 10:00 UTC)\n"
 	if text != want {
 		t.Errorf("copy text\n got %q\nwant %q", text, want)

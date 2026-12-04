@@ -526,8 +526,8 @@ func TestMarkingTooLarge(t *testing.T) {
 	rec := record.NewFakeRecorder(4)
 	r := &GPUReservationReconciler{recorder: rec}
 	ga := &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"}}
-	r.markingTooLarge(ga, testPoolB, 200, 0)
-	r.markingTooLarge(ga, testPoolB, 200, 0)
+	r.markingTooLarge(ga, testPoolB, 200, 0, 0)
+	r.markingTooLarge(ga, testPoolB, 200, 0, 0)
 	c := reservedCondition(ga)
 	want := "the whole-card marking of pool " + testPoolB + " names too many cards (200) for one claim selector; reduce the list"
 	if ga.Status.Phase != v1alpha1.PhasePending || c == nil || c.Reason != v1alpha1.ReasonMarkingTooLarge || c.Message != want {

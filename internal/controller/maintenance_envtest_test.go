@@ -8,11 +8,118 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/reservation"
 )
+
+// setPoolASliceCount sets the ResourceSliceCount of pool a's slice: above 1
+// the resource pool reads as being republished (its generation incomplete).
+func setPoolASliceCount(t *testing.T, n int64) {
+	t.Helper()
+	var s resourcev1.ResourceSlice
+	if err := k8sClient.Get(testCtx(t), client.ObjectKey{Name: testDriver + "-" + testSlicePool}, &s); err != nil {
+		t.Fatal(err)
+	}
+	s.Spec.Pool.ResourceSliceCount = n
+	if err := k8sClient.Update(testCtx(t), &s); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// nudge touches an annotation of the reservation, so that it is reconciled.
+func nudge(t *testing.T, ga *v1alpha1.GPUReservation, v string) {
+	t.Helper()
+	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUReservation) {
+		if g.Annotations == nil {
+			g.Annotations = map[string]string{}
+		}
+		g.Annotations["example.com/nudge"] = v
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestMaintenanceUnknownHolds (Part B, review H1): while the card of a
+// reservation cannot be told (its resource pool is being republished), what
+// maintenance bounds is held, never lifted: an extension past the date is
+// not stored, an approved Lifetime on the card is not activated, and the
+// Maintenance condition stays as it was, with no new event. Once the card is
+// known again the extension is cut at the date and the Lifetime stays held.
+func TestMaintenanceUnknownHolds(t *testing.T) {
+	held := staticDevice("gpu-0-mig-u0", testCardA, "20Gi")
+	sibling := staticDevice("gpu-0-mig-u1", testCardA, "20Gi")
+	other := staticDevice("gpu-1-mig-u0", "GPU-A-1", "20Gi")
+	republishPoolA(t, held, sibling, other)
+	waitGPUPool(t, testDeviceClass, "pool a published as static MIG", func(gp *v1alpha1.GPUPool) bool {
+		return sizesAre(gp, "20Gi")
+	})
+	t.Cleanup(func() { clearMaintenance(t, testDeviceClass) })
+	ns := newNamespace(t, true)
+	setLifetimeLimit(t, ns, "", "40Gi")
+	short := createAssignment(t, ns, "maint-unknown-short", 10*time.Minute, onPool(testDeviceClass, "20Gi"))
+	t.Cleanup(func() { releaseAssignment(t, short) })
+	before := reserveDevice(t, short, testDriver, held.Name)
+	life := createAssignment(t, ns, "maint-unknown-life", time.Hour, onPool(testDeviceClass, "20Gi"), lifetimeKind)
+	t.Cleanup(func() { releaseAssignment(t, life) })
+	reserveDevice(t, life, testDriver, sibling.Name)
+
+	from := time.Now().Add(30 * time.Minute).Truncate(time.Second)
+	setMaintenance(t, testDeviceClass, testCardA, from)
+	waitForAssignment(t, life, "Maintenance True (Scheduled)", func(g *v1alpha1.GPUReservation) bool {
+		return hasCondition(g, v1alpha1.ConditionMaintenance, metav1.ConditionTrue, v1alpha1.ReasonMaintenanceScheduled)
+	})
+	decide(t, life, approvalOf(v1alpha1.DecisionApproved, ""))
+	waitForAssignment(t, life, "the activation held by the maintenance", func(g *v1alpha1.GPUReservation) bool {
+		c := meta.FindStatusCondition(g.Status.Conditions, v1alpha1.ConditionLifetime)
+		return c != nil && c.Reason == v1alpha1.ReasonNotRenewable && strings.Contains(c.Message, "is in maintenance from")
+	})
+
+	// The republish window.
+	t.Cleanup(func() { setPoolASliceCount(t, 1) })
+	setPoolASliceCount(t, 2)
+	if err := updateAssignment(testCtx(t), short, func(g *v1alpha1.GPUReservation) {
+		g.Spec.Duration = &metav1.Duration{Duration: 2 * time.Hour}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got := waitForAssignment(t, short, "the extension reconciled", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.ObservedGeneration == g.Generation
+	})
+	if !got.Status.ExpiresAt.Equal(before.Status.ExpiresAt) {
+		t.Errorf("an extension stored while the card is not known: expires %s, want %s held", got.Status.ExpiresAt, before.Status.ExpiresAt)
+	}
+	nudge(t, life, "window")
+	got = waitForAssignment(t, life, "the activation held while the card is not known", func(g *v1alpha1.GPUReservation) bool {
+		c := meta.FindStatusCondition(g.Status.Conditions, v1alpha1.ConditionLifetime)
+		return c != nil && strings.Contains(c.Message, maintenanceUnknown)
+	})
+	if reservation.LifetimeActive(got) || !hasCondition(got, v1alpha1.ConditionMaintenance, metav1.ConditionTrue, v1alpha1.ReasonMaintenanceScheduled) {
+		t.Errorf("in the window: %s, want not active and Maintenance kept Scheduled", describe(got))
+	}
+
+	// Known again: the extension is cut at the date, the Lifetime stays held.
+	setPoolASliceCount(t, 1)
+	nudge(t, short, "known")
+	waitForAssignment(t, short, "the extension cut at the date", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.ExpiresAt != nil && g.Status.ExpiresAt.Time.Equal(from)
+	})
+	nudge(t, life, "known")
+	got = waitForAssignment(t, life, "held by the maintenance again", func(g *v1alpha1.GPUReservation) bool {
+		c := meta.FindStatusCondition(g.Status.Conditions, v1alpha1.ConditionLifetime)
+		return c != nil && strings.Contains(c.Message, "is in maintenance from")
+	})
+	if reservation.LifetimeActive(got) {
+		t.Errorf("activated on a card in maintenance: %s", describe(got))
+	}
+	if n := countEvents(t, life, corev1.EventTypeWarning, v1alpha1.EventMaintenanceScheduled); n != 1 {
+		t.Errorf("MaintenanceScheduled events = %d, want 1", n)
+	}
+}
 
 // setMaintenance writes spec.maintenance of the pool: card from date, or
 // nothing when card is empty.
@@ -125,7 +232,7 @@ func TestMaintenanceLifecycle(t *testing.T) {
 	w := waitForAssignment(t, waiting, "NoCapacity", func(g *v1alpha1.GPUReservation) bool {
 		return hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonNoCapacity)
 	})
-	if c := reservedCondition(w); !strings.Contains(c.Message, "on cards in maintenance from "+maintenanceDate(from)) {
+	if c := reservedCondition(w); !strings.Contains(c.Message, "1 free 20Gi device is on a card in maintenance from "+maintenanceDate(from)) {
 		t.Errorf("NoCapacity message %q, want the maintenance hint", c.Message)
 	}
 
