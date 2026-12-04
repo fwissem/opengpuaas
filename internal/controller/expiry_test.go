@@ -1140,18 +1140,22 @@ func TestStopConsumersGracePeriod(t *testing.T) {
 	unread := &TeamPublisher{}
 	unread.settings.Store(&Settings{})
 	for _, tc := range []struct {
-		name      string
-		publisher *TeamPublisher
-		node      string
-		phase     corev1.PodPhase
-		own       int64
-		want      *int64
+		name        string
+		publisher   *TeamPublisher
+		node        string
+		phase       corev1.PodPhase
+		own         int64
+		terminating bool
+		want        *int64
 	}{
 		{name: "a year on a node is capped", node: "n", own: yearGrace, want: ptr.To[int64](600)},
 		{name: "no stop grace period read: the default", publisher: unread, node: "n", own: yearGrace, want: ptr.To[int64](600)},
 		{name: "its own grace period when shorter", node: "n", own: 17},
 		{name: "on no node: deleted at once, not capped", own: yearGrace},
 		{name: "finished: deleted at once, not capped", node: "n", phase: corev1.PodSucceeded, own: yearGrace},
+		// The immediate rule holds for a first deletion only (L3).
+		{name: "terminating and finished: capped once", node: "n", phase: corev1.PodSucceeded, own: yearGrace, terminating: true,
+			want: ptr.To[int64](600)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newGraceReconciler(0)
@@ -1162,12 +1166,17 @@ func TestStopConsumersGracePeriod(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{Name: "gpur-a", DeletionTimestamp: ptr.To(metav1.Now())},
 				Status:     resourcev1.ResourceClaimStatus{ReservedFor: []resourcev1.ResourceClaimConsumerReference{podEntry("web", "w")}},
 			}
-			r.apiReader = stubReader{pod: corev1.Pod{
+			pod := corev1.Pod{
 				ObjectMeta: metav1.ObjectMeta{Name: "web", UID: "w"},
 				Spec: corev1.PodSpec{NodeName: tc.node, TerminationGracePeriodSeconds: ptr.To(tc.own),
 					ResourceClaims: []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimName: ptr.To("gpur-a")}}},
 				Status: corev1.PodStatus{Phase: tc.phase},
-			}}
+			}
+			if tc.terminating {
+				pod.DeletionTimestamp = ptr.To(metav1.Now())
+				pod.DeletionGracePeriodSeconds = ptr.To(tc.own)
+			}
+			r.apiReader = stubReader{pod: pod}
 			ga := expiredAssignment(time.Now().Add(-1000 * time.Hour))
 			ga.DeletionTimestamp = ptr.To(metav1.NewTime(time.Now().Add(-time.Hour)))
 			past := metav1.NewTime(time.Now().Add(-time.Hour))
@@ -1439,4 +1448,61 @@ func TestStopGracePeriodReadLive(t *testing.T) {
 	})
 	stopNow(t, ga)
 	waitForGrace(t, long, 120)
+}
+
+// forgedAllocationPod is a pod with the allocation pod's name, a forged
+// controller reference to ga and the allocation pod's bounds, but no claim:
+// created by a Kubernetes identity, which pod-access-protection lets do so.
+func forgedAllocationPod(t *testing.T, ga *v1alpha1.GPUReservation) *corev1.Pod {
+	t.Helper()
+	pod := plainPod(ga.Namespace, AllocationPodName(ga.Name))
+	pod.OwnerReferences = []metav1.OwnerReference{{APIVersion: v1alpha1.GroupVersion.String(), Kind: "GPUReservation",
+		Name: ga.Name, UID: ga.UID, Controller: ptr.To(true)}}
+	pod.Spec.ActiveDeadlineSeconds = ptr.To(allocationPodDeadline)
+	pod.Spec.TerminationGracePeriodSeconds = ptr.To[int64](1)
+	return createPod(t, pod)
+}
+
+// TestForgedAllocationPodBlocksNothing (H2): a pod with the allocation pod's
+// name, a forged controller reference and its bounds, which the controller
+// may not delete, never holds back the reservation: it still expires, is
+// deleted at its date and released, its consumer stopped; and Reclaim now
+// still stops the consumer of another such reservation at once.
+func TestForgedAllocationPodBlocksNothing(t *testing.T) {
+	testReconciler.setExpiryGrace(0)
+	t.Cleanup(func() { testReconciler.setExpiryGrace(DefaultExpiryGrace) })
+	ctx := testCtx(t)
+	ns := newNamespace(t, true)
+
+	expiring := reserve(t, createAssignment(t, ns, "expiring", time.Hour))
+	forgedAllocationPod(t, expiring)
+	user := createPod(t, consumerPod(ns, "user", ClaimName(expiring.Name)))
+	updateClaimStatus(t, expiring, func(c *resourcev1.ResourceClaim) {
+		c.Status.ReservedFor = append(c.Status.ReservedFor, podEntry(user.Name, user.UID))
+	})
+	if err := updateAssignment(ctx, expiring, func(g *v1alpha1.GPUReservation) { g.Spec.Duration = &metav1.Duration{Duration: time.Second} }); err != nil {
+		t.Fatal(err)
+	}
+	waitForEvent(t, expiring, corev1.EventTypeNormal, eventDeletedAfterExpiry)
+	waitForGrace(t, user, 17)
+
+	reclaimed := reserve(t, createAssignment(t, ns, "reclaimed", time.Hour))
+	forgedAllocationPod(t, reclaimed)
+	other := createPod(t, consumerPod(ns, "other", ClaimName(reclaimed.Name)))
+	updateClaimStatus(t, reclaimed, func(c *resourcev1.ResourceClaim) {
+		c.Status.ReservedFor = append(c.Status.ReservedFor, podEntry(other.Name, other.UID))
+	})
+	value, err := ReclaimValue(time.Now(), "forged allocation pod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	patch := client.RawPatch("application/merge-patch+json",
+		[]byte(fmt.Sprintf(`{"metadata":{"annotations":{%q:%q}}}`, v1alpha1.AnnotationReclaim, value)))
+	if err := k8sClient.Patch(ctx, reclaimed.DeepCopy(), patch); err != nil {
+		t.Fatal(err)
+	}
+	if err := k8sClient.Delete(ctx, reclaimed.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	waitForGrace(t, other, 17)
 }

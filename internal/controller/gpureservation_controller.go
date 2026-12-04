@@ -2105,22 +2105,37 @@ func (r *GPUReservationReconciler) removeAllocationPod(ctx context.Context, ga *
 		return "", fmt.Errorf("get allocation pod: %w", err)
 	}
 	if !isAllocationPod(&pod, ga) {
-		return "", r.deleteAllocationPod(ctx, ga, &pod)
+		// Not the allocation pod: whatever becomes of its delete, it never
+		// holds back the reconcile or the release (a tenant may make such a
+		// pod; if it uses the claim, stopConsumers stops it).
+		if err := r.deleteAllocationPod(ctx, ga, &pod); err != nil {
+			logf.FromContext(ctx).Error(err, "could not delete a pod named as the allocation pod that is not labelled as one; going on",
+				"pod", pod.Name, "namespace", pod.Namespace, "assignment", ga.Name)
+			r.recorder.Eventf(ga, corev1.EventTypeWarning, eventNameConflict,
+				"pod %s has the allocation pod's name but not its label, and could not be deleted: %s", pod.Name, apiMessage(err))
+		}
+		return "", nil
 	}
 	return pod.UID, r.deleteAllocationPod(ctx, ga, &pod)
 }
 
 // selfBoundedPod reports whether pod, controlled by the assignment, has the
 // bounds buildAllocationPod gives the allocation pod: a deadline of at most
-// allocationPodDeadline and a grace period of at most one second, both
-// immutable once the pod exists. That is how an allocation pod whose label
-// was removed (only a fixed Kubernetes identity can) is still recognised for
-// deletion. A tenant may copy the shape, but such a pod ends by itself within
-// minutes, so deleting it holds nothing; a pod without those bounds is never
-// deleted here with its own grace period (it is a consumer, stopped with the
-// stop grace period).
+// allocationPodDeadline and a grace period of at most one second (the
+// grace period is immutable once the pod exists, the deadline can only be
+// shortened), and uses the assignment's claim, as the allocation pod does and
+// as controller-restrictions-pods requires of a pod without the label. That
+// is how an allocation pod whose label was removed (only a fixed Kubernetes
+// identity can) is still recognised for deletion. A tenant may copy the
+// shape, but such a pod ends by itself within minutes, so deleting it holds
+// nothing; a pod without those bounds is never deleted here with its own
+// grace period (it is a consumer, stopped with the stop grace period).
 func selfBoundedPod(pod *corev1.Pod, ga *v1alpha1.GPUReservation) bool {
-	return metav1.IsControlledBy(pod, ga) &&
+	claim := ga.Status.ClaimName
+	if claim == "" {
+		claim = ClaimName(ga.Name)
+	}
+	return metav1.IsControlledBy(pod, ga) && podUsesClaim(pod, claim) &&
 		ptr.Deref(pod.Spec.ActiveDeadlineSeconds, allocationPodDeadline+1) <= allocationPodDeadline &&
 		ptr.Deref(pod.Spec.TerminationGracePeriodSeconds, corev1.DefaultTerminationGracePeriodSeconds) <= 1
 }

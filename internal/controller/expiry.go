@@ -386,13 +386,15 @@ func (r *GPUReservationReconciler) stopConsumers(ctx context.Context, ga *v1alph
 		// period is deleted again with the cap, which the API server counts
 		// from the start of its termination. A pod on no node or finished is
 		// deleted at once whatever is asked (the policy's immediateAnyway):
-		// no cap, no forced stop.
+		// no cap, no forced stop. That rule holds only for a first deletion:
+		// a terminating pod is shortened only by a grace period given.
 		terminating := !pod.DeletionTimestamp.IsZero()
 		own := ptr.Deref(pod.Spec.TerminationGracePeriodSeconds, corev1.DefaultTerminationGracePeriodSeconds)
 		if terminating {
 			own = ptr.Deref(pod.DeletionGracePeriodSeconds, 0)
 		}
-		immediate := pod.Spec.NodeName == "" || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed
+		immediate := !terminating &&
+			(pod.Spec.NodeName == "" || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed)
 		uid := pod.UID
 		opts := []client.DeleteOption{client.Preconditions{UID: &uid}}
 		forced := !immediate && own > maxGrace
