@@ -105,7 +105,7 @@ func TestPoolCardCharts(t *testing.T) {
 		`<rect class="span-unhealthy"`, `<rect class="span-maintenance"`,
 		`<li><span class="key key-unhealthy"></span>Unhealthy</li>`,
 		`<li><span class="key key-maintenance"></span>In maintenance</li>`,
-		`<details class="chart-table"><summary>Show as table</summary>`,
+		`<details class="chart-table"><summary>Show card 1 usage as table</summary>`,
 		`<th scope="col" class="num">GPU power draw, W</th><th scope="col" class="num">GPU temperature, °C</th>`,
 	)
 	if n := strings.Count(blocks[0], `<figure class="chart">`); n != 4 {

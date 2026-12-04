@@ -658,6 +658,8 @@ type Grid struct {
 	Rows    []GridRow
 	// Note follows the table.
 	Note template.HTML
+	// Label names the chart in the summary, as Table's.
+	Label string
 }
 
 // GridRow is a row of a Grid: its head (the caller's HTML: a <time>) and
@@ -671,7 +673,7 @@ type GridRow struct {
 func (g Grid) HTML() template.HTML {
 	esc := template.HTMLEscapeString
 	var b strings.Builder
-	b.WriteString(`<details class="chart-table"><summary>Show as table</summary><table class="table table-compact"><thead><tr>`)
+	b.WriteString(summary(g.Label))
 	for i, c := range g.Columns {
 		if i == 0 {
 			b.WriteString(`<th scope="col">` + esc(c) + `</th>`)
@@ -788,6 +790,18 @@ type Table struct {
 	Time func(time.Time) template.HTML
 	// Note follows the table: the sample period, the marks.
 	Note template.HTML
+	// Label names the chart in the summary ("Show capacity as table") where
+	// a page has several; empty is "Show as table".
+	Label string
+}
+
+// summary opens a table's disclosure, its table and its header row.
+func summary(label string) string {
+	s := "Show as table"
+	if label != "" {
+		s = "Show " + template.HTMLEscapeString(label) + " as table"
+	}
+	return `<details class="chart-table"><summary>` + s + `</summary><table class="table table-compact"><thead><tr>`
 }
 
 // Column is a series of a Table, in Unit (stored value / Scale).
@@ -801,8 +815,7 @@ type Column struct {
 func (t Table) HTML() template.HTML {
 	esc := template.HTMLEscapeString
 	var b strings.Builder
-	b.WriteString(`<details class="chart-table"><summary>Show as table</summary><table class="table table-compact"><thead><tr>` +
-		`<th scope="col">From</th><th scope="col">To</th>`)
+	b.WriteString(summary(t.Label) + `<th scope="col">From</th><th scope="col">To</th>`)
 	n := 0
 	for _, c := range t.Columns {
 		b.WriteString(`<th scope="col" class="num">` + esc(c.Name) + ", " + esc(c.Unit) + `</th>`)

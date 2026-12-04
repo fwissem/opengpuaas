@@ -268,7 +268,7 @@ func drawCard(id, who string, c CardView, series *v1alpha1.UsageSeries, now time
 	for _, sp := range spans {
 		note += " " + sp.Label + " from " + sp.From.UTC().Format(timeFormat) + " to " + sp.To.UTC().Format(timeFormat) + "."
 	}
-	out.Table = charts.Table{Start: start, Step: step, From: from, To: now, Columns: cols, Time: localTime, Note: withLocalTimes(note)}.HTML()
+	out.Table = charts.Table{Label: "card " + strconv.Itoa(c.Number) + " usage", Start: start, Step: step, From: from, To: now, Columns: cols, Time: localTime, Note: withLocalTimes(note)}.HTML()
 	return out
 }
 

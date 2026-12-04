@@ -54,9 +54,14 @@
 .chart-legend .key-unhealthy { background: var(--gp-red-bg); border: 1px solid var(--gp-red-edge); }
 .chart-legend .key-maintenance { background: var(--gp-amber-bg); border: 1px solid var(--gp-amber-edge); }
 
-/* The Overview: a block per pool, and the sentence of a chart without data. */
+/* The Overview: a section's line, a block per pool, the sentence of a chart
+   without data. Its charts and a card's go two abreast from 1,280px (the
+   pair of My namespaces waits for 1,600px: its figures sit beside it). */
+.overview > p.muted { margin: 0 0 var(--gp-s4); }
 .overview-pool + .overview-pool { margin-block-start: var(--gp-s4); padding-block-start: var(--gp-s4); border-block-start: 1px solid var(--gp-line); }
 .overview-pool h3 { margin: 0 0 var(--gp-s2); }
+.overview-figure { margin: 0 0 var(--gp-s3); }
 .chart-empty { margin: var(--gp-s2) 0; }
+@media (min-width: 1280px) { .overview-charts, .card-usage .chart-pair { grid-template-columns: repeat(2, minmax(0, 440px)); } }
 /* The usage of a card on the Pools page, under its slice bar. */
 .card-usage { margin-block-start: var(--gp-s3); }

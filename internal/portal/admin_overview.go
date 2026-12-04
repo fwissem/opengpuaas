@@ -206,7 +206,7 @@ func capacityCharts(id, title string, h *v1alpha1.PoolHourly, now time.Time) (ca
 	for _, b := range bands {
 		cols = append(cols, charts.Column{Name: b.Name, Unit: "GB", Scale: 1024, Values: b.Values})
 	}
-	capacity.Table = charts.Table{Start: start, Step: step, From: from, To: now, Columns: cols, Time: localTime,
+	capacity.Table = charts.Table{Label: "capacity", Start: start, Step: step, From: from, To: now, Columns: cols, Time: localTime,
 		Note: "One row per span of equal hours, each the mean of its hour; – is an hour without a sample. Unavailable is the free memory of unhealthy cards and cards in maintenance; free is the capacity less the held and the unavailable memory."}.HTML()
 
 	shares := noReadings(overviewDays)
@@ -222,7 +222,7 @@ func capacityCharts(id, title string, h *v1alpha1.PoolHourly, now time.Time) (ca
 		idle.Chart = charts.Line{ID: "idle-" + id, Caption: "Idle share of held memory, %, last 30 days (UTC days)",
 			Title: "Idle share of the memory held in " + title + ", per day", Name: "Idle share", Unit: "%", Top: 100,
 			From: first, To: end, Now: now, Data: charts.Series{Start: first, Step: day, Values: shares}}.HTML()
-		idle.Table = charts.Table{Start: first, Step: day, From: first, To: end, Time: localTime,
+		idle.Table = charts.Table{Label: "idle share", Start: first, Step: day, From: first, To: end, Time: localTime,
 			Columns: []charts.Column{{Name: "Idle share", Unit: "%", Values: shares}},
 			Note:    "The idle memory over the held memory of each UTC day, hour by hour; – is a day with nothing held or no sample."}.HTML()
 	}
@@ -237,8 +237,8 @@ func capacityCharts(id, title string, h *v1alpha1.PoolHourly, now time.Time) (ca
 // day over the window, summed over the pools' daily counts.
 func demandCharts(daily []*v1alpha1.PoolDaily, now time.Time) (refused, wait chartBlock) {
 	if len(daily) == 0 {
-		next := noHistory("The counts of a day are stored with the next hourly point, expected at", now)
-		return chartBlock{Empty: next}, chartBlock{Empty: next}
+		// Said once for the two charts.
+		return chartBlock{Empty: noHistory("The counts of a day are stored with the next hourly point, expected at", now)}, chartBlock{}
 	}
 	first, end := overviewWindow(now)
 	// index is the window's day of slot i of n counts ending at d.End.
@@ -309,7 +309,7 @@ func refusalChart(byReason map[string][]int32, first time.Time) chartBlock {
 		}
 		bands = append(bands, charts.Band{Name: r, Class: "series-" + strconv.Itoa(i+1), Values: byReason[r]})
 	}
-	grid := charts.Grid{Columns: []string{"Day"}, Note: "Requests refused per UTC day, from the pools' histories."}
+	grid := charts.Grid{Label: "refusals", Columns: []string{"Day"}, Note: "Requests refused per UTC day, from the pools' histories."}
 	for _, b := range bands {
 		grid.Columns = append(grid.Columns, b.Name)
 	}
@@ -351,7 +351,7 @@ func waitChart(waits [][]int32, first, end, now time.Time) chartBlock {
 		Chart: charts.Line{ID: "wait", Caption: "Median wait before reserved, min, last 30 days (UTC days)",
 			Title: "Median wait from request to reserved per day, every pool", Name: "Median wait (to the bucket)", Unit: "min", Scale: 60,
 			From: first, To: end, Now: now, Data: charts.Series{Start: first, Step: day, Values: medians}}.HTML(),
-		Table: charts.Table{Start: first, Step: day, From: first, To: end, Time: localTime, Columns: []charts.Column{
+		Table: charts.Table{Label: "waits", Start: first, Step: day, From: first, To: end, Time: localTime, Columns: []charts.Column{
 			{Name: "Median wait", Unit: "min", Scale: 60, Values: medians},
 			{Name: "Reserved", Unit: "requests", Values: reserved},
 		}, Note: "The median is interpolated inside its bucket of the waiting-time histogram; – is a day without a request reserved."}.HTML(),
@@ -424,7 +424,7 @@ func (s *Server) gbHoursCharts(rs []billing.Record, m billing.Month, reads *team
 		title := cmp.Or(titles[pool], pool)
 		c := charts.HBars{ID: "gbhours-" + strconv.Itoa(i), Caption: "GB-hours this month per team, " + title,
 			Title: "GB-hours per team in " + title + ", " + m.String(), Name: "GB-hours", RefLabel: quotaLabel}
-		grid := charts.Grid{Columns: []string{"Team", "GB-hours", quotaLabel},
+		grid := charts.Grid{Label: "GB-hours in " + title, Columns: []string{"Team", "GB-hours", quotaLabel},
 			Note: template.HTML(template.HTMLEscapeString("The figures of the Billing page for " + m.String() + //nolint:gosec // escaped
 				"; the quota mark is the team's quota in the pool times the hours since the month began."))}
 		rest, restTeams := new(big.Rat), 0
@@ -504,7 +504,7 @@ func startedChart(records []billing.Record, first, end, now time.Time) chartBloc
 			Title: "Reservations started and ended per day, every pool", Name: "Started", Unit: "reservations",
 			From: first, To: end, Now: now, Data: charts.Series{Start: first, Step: day, Values: started},
 			Extra: []charts.Named{{Name: "Ended", Data: charts.Series{Start: first, Step: day, Values: ended}}}}.HTML(),
-		Table: charts.Table{Start: first, Step: day, From: first, To: end, Time: localTime, Columns: []charts.Column{
+		Table: charts.Table{Label: "reservations", Start: first, Step: day, From: first, To: end, Time: localTime, Columns: []charts.Column{
 			{Name: "Started", Unit: "reservations", Values: started}, {Name: "Ended", Unit: "reservations", Values: ended},
 		}, Note: "From the billing records: a reservation starts when it first holds a GPU and ends when its record is closed."}.HTML(),
 	}
