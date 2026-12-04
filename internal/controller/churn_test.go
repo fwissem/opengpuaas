@@ -207,14 +207,18 @@ func keepsRefusal(t *testing.T, ga *v1alpha1.GPUReservation, msg string) {
 	})
 }
 
-// withReleaseFinalizer sets the controller's finalizer at creation, as a
-// user with edit rights may.
+// withReleaseFinalizer sets the controller's finalizer at creation. Since
+// gpureservation-policy rule (e2) only the controller and the break-glass
+// (update on gpureservations/finalizers, a cluster administrator) may; a user
+// is refused at admission (TestPolicyFinalizerAdd).
 func withReleaseFinalizer(g *v1alpha1.GPUReservation) { g.Finalizers = []string{Finalizer} }
 
 // TestCreationLimitFinalizerSetByUser: the controller's finalizer set by the
 // creator does not skip the churn limit: a creation with it is still counted
 // and refused, and a finalizer added to a refused reservation does not get
-// it placed.
+// it placed. The suite creates and patches as the envtest administrator, so
+// this models the cluster-administrator (break-glass) path; the controller's
+// check is the second line behind rule (e2), which refuses a user.
 func TestCreationLimitFinalizerSetByUser(t *testing.T) {
 	setCreationLimit(t, "1", 1)
 	ns := newNamespace(t, true)

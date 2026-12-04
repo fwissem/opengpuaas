@@ -20,13 +20,18 @@ import (
 // section 5): its size, the words of its state, the state (used, free, held
 // or gone: the class seg-<state>) and its width in eighths of the card (the
 // class seg-<units>, 1 to 8). The state is always written, never shown by
-// colour alone. Class is what an admin page adds after them (colour): the
-// holder's team colour and seg-idle for an idle holder.
+// colour alone. Class is what an admin page adds after them on a held
+// segment: the holder's team colour and seg-idle for an idle holder.
 type barSegment struct {
 	Size, Text, State string
 	Units             int
 	Class             string
 }
+
+// heldFunc names the holder of a device of a resource pool for a slice bar:
+// the words of its segment and the classes the segment adds; "" for a device
+// it does not name.
+type heldFunc func(pool, device string) (words, class string)
 
 // The states of a segment, each the class seg-<state> in portal.css.
 const (
@@ -53,8 +58,8 @@ type cardBar struct {
 // in mode, drawn only from what the driver publishes and what is allocated:
 // it decides no fit (Rule 2). held returns the words of a device allocated
 // to a reservation the page read, "" for any other: the user Inventory says
-// "in use" and never who, the admin pages name the holder. A nil held names
-// no device.
+// "in use" and never who, the admin pages name the holder and give the
+// classes of its segment (barSegment.Class). A nil held names no device.
 //
 // Static MIG and whole GPUs: one segment per device of the card, in use
 // when allocated; on a card reserved for whole-card use a free device short
@@ -62,12 +67,12 @@ type cardBar struct {
 // is not necessarily allocated; the segments are the allocated devices and
 // one free segment of the card's free memory, none without a memory figure.
 // Mixed or unknown: no bar (nil).
-func sliceBar(c *inventory.Card, mode inventory.Mode, held func(pool, device string) string) []barSegment {
+func sliceBar(c *inventory.Card, mode inventory.Mode, held heldFunc) []barSegment {
 	if c == nil {
 		return nil
 	}
 	if held == nil {
-		held = func(string, string) string { return "" }
+		held = func(string, string) (string, string) { return "", "" }
 	}
 	total := cardTotal(c)
 	if c.Health != inventory.HealthOK {
@@ -78,9 +83,9 @@ func sliceBar(c *inventory.Card, mode inventory.Mode, held func(pool, device str
 		segs := make([]barSegment, 0, len(c.Members))
 		for _, d := range c.Members {
 			s := barSegment{Size: d.Memory.String(), Text: "free", State: segFree, Units: units(d.Memory, total)}
-			switch words := held(d.Pool, d.Name); {
+			switch words, class := held(d.Pool, d.Name); {
 			case words != "" || !d.Free:
-				s.Text, s.State = cmp.Or(words, "in use"), segUsed
+				s.Text, s.State, s.Class = cmp.Or(words, "in use"), segUsed, class
 			case c.FullCardOnly && !c.IsFullSize(d.Memory):
 				s.Text, s.State = "held for whole card", segHeld
 			}
@@ -90,8 +95,8 @@ func sliceBar(c *inventory.Card, mode inventory.Mode, held func(pool, device str
 	case inventory.ModeDynamic:
 		segs := []barSegment{}
 		for _, d := range c.Members {
-			if words := held(d.Pool, d.Name); words != "" {
-				segs = append(segs, barSegment{Size: d.Memory.String(), Text: words, State: segUsed, Units: units(d.Memory, total)})
+			if words, class := held(d.Pool, d.Name); words != "" {
+				segs = append(segs, barSegment{Size: d.Memory.String(), Text: words, State: segUsed, Units: units(d.Memory, total), Class: class})
 			}
 		}
 		if m, ok := c.Memory(); ok && m.Free.Sign() > 0 {
@@ -113,7 +118,8 @@ func sliceBar(c *inventory.Card, mode inventory.Mode, held func(pool, device str
 // segment is unhealthy, with the reason in its words; a device a reservation
 // holds says so first. Static MIG and whole GPUs: one segment per device.
 // Dynamic MIG: the held devices and one segment of what remains of the card.
-func unhealthyBar(c *inventory.Card, mode inventory.Mode, held func(pool, device string) string, total resource.Quantity) []barSegment {
+// The unhealthy look wins over a holder's classes.
+func unhealthyBar(c *inventory.Card, mode inventory.Mode, held heldFunc, total resource.Quantity) []barSegment {
 	why := pools.HealthText(c.Health)
 	seg := func(size resource.Quantity, words string) barSegment {
 		text := "unhealthy: " + why
@@ -126,11 +132,12 @@ func unhealthyBar(c *inventory.Card, mode inventory.Mode, held func(pool, device
 	switch mode {
 	case inventory.ModeStatic, inventory.ModeNone:
 		for _, d := range c.Members {
-			segs = append(segs, seg(d.Memory, held(d.Pool, d.Name)))
+			words, _ := held(d.Pool, d.Name)
+			segs = append(segs, seg(d.Memory, words))
 		}
 	case inventory.ModeDynamic:
 		for _, d := range c.Members {
-			if words := held(d.Pool, d.Name); words != "" {
+			if words, _ := held(d.Pool, d.Name); words != "" {
 				segs = append(segs, seg(d.Memory, words))
 			}
 		}
@@ -201,8 +208,8 @@ func largestFree(c *inventory.Card) resource.Quantity {
 
 // inUseWords is the held func of the user Inventory: "in use" for a device
 // that one of claims (claimsOf's, from the reservations) names, never who
-// holds it.
-func inUseWords(claims []resourcev1.ResourceClaim) func(pool, device string) string {
+// holds it, and no class.
+func inUseWords(claims []resourcev1.ResourceClaim) heldFunc {
 	allocated := map[[2]string]bool{}
 	for _, c := range claims {
 		if c.Status.Allocation == nil {
@@ -212,23 +219,23 @@ func inUseWords(claims []resourcev1.ResourceClaim) func(pool, device string) str
 			allocated[[2]string{r.Pool, r.Device}] = true
 		}
 	}
-	return func(pool, device string) string {
+	return func(pool, device string) (string, string) {
 		if allocated[[2]string{pool, device}] {
-			return "in use"
+			return "in use", ""
 		}
-		return ""
+		return "", ""
 	}
 }
 
 // holderWords is the held func of the admin pages for a card of pool whose
 // attribute is card: the holderText of the reservation that holds the
-// device (sliceHolder).
-func holderWords(pool, card string, reservations []v1alpha1.GPUReservation) func(rp, device string) string {
-	return func(rp, device string) string {
+// device (sliceHolder) and its classes from the page's team colours.
+func holderWords(pool, card string, reservations []v1alpha1.GPUReservation, colours teamColours) heldFunc {
+	return func(rp, device string) (string, string) {
 		if a := sliceHolder(pool, card, device, rp, reservations); a != nil {
-			return holderText(a)
+			return holderText(a), colours.of(a)
 		}
-		return ""
+		return "", ""
 	}
 }
 
@@ -242,11 +249,13 @@ func holderText(a *v1alpha1.GPUReservation) string {
 	return text
 }
 
-// segClasses are the classes of the admin pages' held segments, keyed by
-// their words (holderText): team-N for the holder's team, N its place in the
-// sorted teams of reservations modulo 8 (one colour per team within a page,
-// distinct for up to eight teams), and seg-idle for an idle holder.
-func segClasses(reservations []v1alpha1.GPUReservation) map[string]string {
+// teamColours are the sorted distinct teams of the reservations a page read
+// (teamColoursOf), from which a holder's team colour is its place.
+type teamColours []string
+
+// teamColoursOf are the team colours of a page's reservations, computed once
+// per page so that one team has one colour on the whole page.
+func teamColoursOf(reservations []v1alpha1.GPUReservation) teamColours {
 	var teams []string
 	for i := range reservations {
 		if t := reservations[i].Status.Team; t != "" {
@@ -254,31 +263,19 @@ func segClasses(reservations []v1alpha1.GPUReservation) map[string]string {
 		}
 	}
 	slices.Sort(teams)
-	teams = slices.Compact(teams)
-	classes := map[string]string{}
-	for i := range reservations {
-		a := &reservations[i]
-		var class []string
-		if n, ok := slices.BinarySearch(teams, a.Status.Team); ok {
-			class = append(class, "team-"+strconv.Itoa(n%8+1))
-		}
-		if meta.IsStatusConditionTrue(a.Status.Conditions, v1alpha1.ConditionIdle) {
-			class = append(class, "seg-idle")
-		}
-		if len(class) > 0 {
-			classes[holderText(a)] = strings.Join(class, " ")
-		}
-	}
-	return classes
+	return slices.Compact(teams)
 }
 
-// colour gives each held segment of segs its class from classes, by its
-// words; the other states keep their own look.
-func colour(segs []barSegment, classes map[string]string) []barSegment {
-	for i := range segs {
-		if segs[i].State == segUsed {
-			segs[i].Class = classes[segs[i].Text]
-		}
+// of is the classes of a's held segment: team-N for its team, N its place in
+// the sorted teams modulo 8 (distinct for up to eight teams), and seg-idle
+// for an idle holder; "" for neither.
+func (t teamColours) of(a *v1alpha1.GPUReservation) string {
+	var class []string
+	if n, ok := slices.BinarySearch(t, a.Status.Team); ok {
+		class = append(class, "team-"+strconv.Itoa(n%8+1))
 	}
-	return segs
+	if meta.IsStatusConditionTrue(a.Status.Conditions, v1alpha1.ConditionIdle) {
+		class = append(class, "seg-idle")
+	}
+	return strings.Join(class, " ")
 }

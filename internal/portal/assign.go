@@ -882,7 +882,9 @@ func (s *Server) renderAssignForm(w http.ResponseWriter, r *http.Request, id aut
 		return
 	}
 	// The same shell as the GET page: an administrator keeps the Admin label
-	// and the Administration group.
+	// and the Administration group. The cached admin check is enough on this
+	// write path: it draws navigation only, and every Admin route checks
+	// afresh; a withdrawn role shows the group until the cache expires.
 	data := s.basePage(r, id, "assign")
 	data.CSRF, data.Assign = tok, page
 	s.renderStatus(w, r, code, "assign", data)

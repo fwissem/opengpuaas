@@ -28,6 +28,7 @@
     {{with .Sort}}<input type="hidden" name="sort" value="{{.}}">{{end}}
     <button type="submit" class="btn btn-secondary">Filter</button>
   </form>
+  {{if .Total}}
   <table class="table table-compact admin-table">
     <thead><tr><th scope="col">Namespace / name</th><th scope="col">Requester</th><th scope="col">Pool and slice</th><th scope="col">Status</th><th scope="col" class="pf-v6-c-table__sort{{if $p.SortState "peak"}} pf-m-selected{{end}}"{{with $p.SortState "peak"}} aria-sort="{{.}}"{{end}}><a class="pf-v6-c-table__button" href="{{$p.SortURL "peak"}}"><span class="pf-v6-c-table__text">Usage</span><span class="pf-v6-c-table__sort-indicator" aria-hidden="true"></span></a></th><th scope="col">Ends</th><th scope="col">Actions</th></tr></thead>
     <tbody>
@@ -79,11 +80,11 @@
 <dt>Raw names</dt><dd>DeviceClass <code>{{.Pool}}</code>{{if .Device}}, device <code>{{.Device}}</code>{{end}}{{if .Card}}, card <code>{{.Card}}</code>{{end}}{{if .ResourcePool}}, node <code>{{.ResourcePool}}</code>{{end}}{{if .ClaimName}}, claim <code>{{.ClaimName}}</code>{{end}}</dd>
 </dl></td></tr>
     {{else}}
-      <tr><td colspan="7" class="muted">No reservation{{if or .Namespace .Phase}} matches the filters{{end}}.</td></tr>
+      <tr><td colspan="7" class="muted">No reservation matches the filters.</td></tr>
     {{end}}
     </tbody>
   </table>
-  {{if not .Total}}{{template "emptystate" (emptyState 3 "No reservation yet" "Reservations appear here when a team reserves a GPU." "/inventory" "See the inventory")}}{{end}}
+  {{else}}{{template "emptystate" (emptyState 3 "No reservation." "Reservations appear here when a team reserves a GPU." "/inventory" "See the inventory")}}{{end}}
   <p class="muted table-note">Deleting and expiry: see the administrator guide, <a href="/admin/guide#how-deleting-and-expiry-work">How deleting and expiry work</a>.</p>
   <p class="muted table-note">The reservations that ended: <a href="/admin/past">Past reservations</a>.</p>
 </section>

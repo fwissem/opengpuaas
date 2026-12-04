@@ -736,4 +736,13 @@ func TestNamespacesNoReservationEmptyState(t *testing.T) {
 	if strings.Contains(body, `<section class="pf-v6-c-empty-state">`) {
 		t.Error("a section inside a namespace's card ends the card for the tests that cut it")
 	}
+	// One action per view: the empty state's button replaces the title's link.
+	if strings.Contains(teamB, "Assign a GPU here") {
+		t.Error("team-b without a reservation shows both the title link and the empty state's button")
+	}
+	now := s.clk.Now()
+	s.kube.put(reservedAssignment("team-b", "busy", now.Add(-time.Hour), now.Add(5*time.Hour)))
+	if body := s.do("GET", "/namespaces", "alice").Body.String(); !strings.Contains(body, `<a href="/assign?namespace=team-b">Assign a GPU here</a>`) {
+		t.Error("team-b with a reservation lost the title link Assign a GPU here")
+	}
 }
