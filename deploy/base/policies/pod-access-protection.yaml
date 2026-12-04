@@ -4,7 +4,7 @@
 # objectSelector cannot find the allocation pod. Its name can: the controller
 # names it "gpur-" + the assignment name + "-alloc" (internal/controller/names.go;
 # a long name is truncated and hashed in the middle, the prefix and suffix
-# stay). A user pod given such a name is protected too; that is harmless.
+# stay).
 #
 #  - The controller never evicts, execs into or attaches to a pod. Its
 #    ClusterRole grants none of it; this is the second line.
@@ -13,6 +13,15 @@
 #    only for DELETE, which these requests never are). A node drain run by an
 #    administrator is refused for it; the pod lives seconds, and at most
 #    activeDeadlineSeconds (300) if the controller fails to delete it.
+#  - The name is therefore reserved (F5): a pod created with such a name must
+#    carry the label opengpuaas.io/role=allocation, which
+#    allocation-pod-write-protection lets only the controller set (the same
+#    fixed Kubernetes identities are exempt, and the controller, whose pod
+#    creation controller-restrictions-pods pins to the allocation pod with
+#    that label, gets that policy's message). Otherwise a user could name a
+#    pod of their own so and make it un-evictable, a node drain included. A
+#    pod name is immutable, and a name generated from generateName ends in
+#    five characters without a vowel, never in "-alloc".
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -26,18 +35,24 @@ spec:
       - apiGroups: [""]
         apiVersions: ["v1"]
         operations: ["CREATE"]
-        resources: ["pods/eviction"]
+        resources: ["pods", "pods/eviction"]
       - apiGroups: [""]
         apiVersions: ["v1"]
         operations: ["CONNECT"]
         resources: ["pods/exec", "pods/attach"]
+  # Blast radius: with failurePolicy Fail this policy sees every pod
+  # creation, eviction, exec and attach in the cluster. The match conditions
+  # read only request fields that are always present (name, kind, user), and
+  # a pod creation goes further only with an allocation pod's name, so no
+  # other pod creation can be refused by it, by a rule or by an error.
   matchConditions:
-    # Cheap: only allocation pods, or requests from a ServiceAccount (which
-    # the controller is), go further.
+    - name: pod-creation-with-an-allocation-pod-name
+      expression: request.kind.kind != "Pod" || request.name.matches(r'^gpur-.*-alloc$')
+    # Cheap: only allocation pod names, or eviction, exec and attach requests
+    # from a ServiceAccount (which the controller is), go further.
     - name: allocation-pod-or-service-account
       expression: >-
-        request.name.matches(r'^gpur-.*-alloc$') ||
-        request.userInfo.username.startsWith("system:serviceaccount:")
+        request.name.matches(r'^gpur-.*-alloc$') || request.userInfo.username.startsWith("system:serviceaccount:")
   variables:
     # Settings: overlays patch these variables.
     - name: controllerServiceAccount
@@ -52,12 +67,29 @@ spec:
           "system:kube-scheduler"
         ] ||
         (request.userInfo.username.startsWith("system:node:") && request.operation == "DELETE")
+    # A pod being created; otherwise an eviction, exec or attach request.
+    - name: isPodCreate
+      expression: request.kind.kind == "Pod"
+    - name: allocationName
+      expression: request.name.matches(r'^gpur-.*-alloc$')
+    # Read only for a pod being created, where object is the pod. The type
+    # check keeps a null labels field from raising an evaluation error.
+    - name: hasAllocationLabel
+      expression: >-
+        has(object.metadata.labels) && type(object.metadata.labels) == map &&
+        "opengpuaas.io/role" in object.metadata.labels &&
+        object.metadata.labels["opengpuaas.io/role"] == "allocation"
   validations:
-    - expression: request.userInfo.username != variables.controllerServiceAccount
+    - expression: variables.isPodCreate || request.userInfo.username != variables.controllerServiceAccount
       message: "the GPU portal controller never evicts, execs into or attaches to pods"
       reason: Forbidden
-    - expression: variables.isKubernetesWriter || !request.name.matches(r'^gpur-.*-alloc$')
+    - expression: variables.isPodCreate || variables.isKubernetesWriter || !variables.allocationName
       message: "GPU claims and their reservations are managed by the GPU portal controller"
+      reason: Forbidden
+    - expression: >-
+        !variables.isPodCreate || !variables.allocationName || variables.isKubernetesWriter ||
+        request.userInfo.username == variables.controllerServiceAccount || variables.hasAllocationLabel
+      message: "pod names gpur-*-alloc are reserved for the GPU portal controller's allocation pods: choose another name"
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1

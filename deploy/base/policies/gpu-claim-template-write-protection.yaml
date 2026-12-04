@@ -55,10 +55,14 @@ spec:
       expression: >-
         request.operation == "CREATE" ? [object] :
         request.operation == "DELETE" ? [oldObject] : [object, oldObject]
+    # requests is null, not absent, in a template that requests nothing:
+    # has() is true then, and only the type check keeps exists() from
+    # failing closed on it (F16).
     - name: requestsGPU
       expression: >-
         variables.targets.exists(t,
           has(t.spec.spec.devices) && has(t.spec.spec.devices.requests) &&
+          type(t.spec.spec.devices.requests) == list &&
           t.spec.spec.devices.requests.exists(r,
             (has(r.exactly) && r.exactly.deviceClassName in variables.pools) ||
             (has(r.firstAvailable) && r.firstAvailable.exists(s, s.deviceClassName in variables.pools))))
