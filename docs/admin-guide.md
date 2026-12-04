@@ -102,9 +102,9 @@ Use it when a GPU must come back at once, for example from a namespace that lost
 
 1. Open the Admin view, tab **Reservations**, and the row's **Actions** menu. **Reclaim now...** is offered on every reservation that pods use, also one already deleted and waiting for its "pods stopped on" date.
 2. The page lists the pods and warns that they are stopped now. Write a reason (one line, at most 200 characters): the namespace's users read it. Press **Reclaim now**.
-3. The portal checks that you may patch and delete that reservation, marks it with the annotation `opengpuaas.io/reclaim`, deletes it, and records the event `AdminReclaimed` with your name and the reason. If the page says the reservation was marked but not deleted, press **Reclaim now** again.
-4. The controller stops the pods that use the reservation's claim at once, each within its own termination grace period (event `Reclaimed`, then `PodStopped` for each pod), deletes the claim, and gives the GPU back. Pods that do not use the claim are not touched. Until it is gone the users see the reservation as **Releasing** with "Reclaimed by an administrator: <reason>". Its billing record ends with the reason `Reclaimed`, at the time the pods are gone.
-5. Without the portal: `oc annotate gpureservation <name> -n <namespace> opengpuaas.io/reclaim='{"at":"<now, RFC 3339>","reason":"<reason>"}'`, then `oc delete gpureservation <name> -n <namespace>`. A value that does not parse is ignored (the controller logs it) and the usual stop date applies. No admission rule limits this annotation yet: whoever may change the reservation may set it.
+3. The portal checks that you may patch and delete that reservation, marks it with the annotation `opengpuaas.io/reclaim`, deletes it, and records the event `AdminReclaimed` with your name and the reason. If the delete fails, the portal removes the mark again and the page says "Nothing was stopped; the mark was removed; try again."
+4. The controller stops the pods that use the reservation's claim at once, each within its own termination grace period (condition `Reclaimed`, event `Reclaimed`, then `PodStopped` for each pod), deletes the claim, and gives the GPU back. Pods that do not use the claim are not touched. Until it is gone the users see the reservation as **Releasing** with "Reclaimed now: <reason>". Its billing record ends with the reason `Reclaimed`, at the time the pods are gone. A reservation whose pods are already gone when the controller acts ends `Deleted`, as any delete.
+5. Without the portal: `oc annotate gpureservation <name> -n <namespace> opengpuaas.io/reclaim='{"at":"<now, RFC 3339>","reason":"<reason>"}'`, then `oc delete gpureservation <name> -n <namespace>` within 10 minutes. The mark counts only when its `at` is at most 10 minutes before the deletion (or after it, for a reservation already deleted): a mark left on a reservation does not stop the pods of a later deletion. A value that does not parse, or a stale one, is ignored (the controller logs it) and the usual stop date applies. No admission rule limits this annotation yet: whoever may change the reservation may set it.
 
 ### Turn idle release on or off and set its delay
 
@@ -296,7 +296,7 @@ The controller serves `/metrics` over HTTPS on `--metrics-bind-address` (`:8443`
 | `opengpuaas_queue_length` | Reservations queued for their pool. |
 | `opengpuaas_expiry_pods_stopped_total` | Pods stopped because they still used the claim of a reservation past its deletion date. |
 | `opengpuaas_expiry_assignments_deleted_total` | Reservations deleted at their deletion date. |
-| `opengpuaas_reclaims_total` | Reservations reclaimed by an administrator (Reclaim now), by pool; their pods count in `opengpuaas_expiry_pods_stopped_total`. |
+| `opengpuaas_reclaims_total` | Reservations reclaimed now (Reclaim now), by pool; their pods count in `opengpuaas_expiry_pods_stopped_total`. |
 | `opengpuaas_time_to_reserved_seconds` | Time from a reservation's creation to `Reserved`, per pool: the waiting time. |
 | `opengpuaas_requests_rejected_by_pool_total` | Requests refused or held back for another reason than capacity, by pool and reason. |
 | `opengpuaas_requests_waited_total` | Requests that started to wait for capacity (`NoCapacity`), per pool. |

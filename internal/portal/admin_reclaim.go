@@ -1,10 +1,13 @@
 package portal
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -23,8 +26,6 @@ import (
 // read from the annotation.
 const (
 	routeAdminReclaim = "/admin/assignments/{namespace}/{name}/reclaim"
-	// fieldReason is the confirmation form's reason, required.
-	fieldReason = "reason"
 	// reasonAdminReclaimed records the administrator's reclaim on the
 	// reservation.
 	reasonAdminReclaimed = "AdminReclaimed"
@@ -84,11 +85,11 @@ func (s *Server) handleAdminReclaim(w http.ResponseWriter, r *http.Request, id a
 		s.writeRefusedIn(w, r, id, f, http.StatusConflict, changedTitle, changedMessage)
 		return
 	}
-	reason := strings.TrimSpace(r.PostFormValue(fieldReason))
+	reason := strings.TrimSpace(r.PostFormValue(formReason))
 	value, err := controller.ReclaimValue(s.now(), reason)
-	if err != nil {
-		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, verbReclaim+" refused",
-			"Give the reason in one line of at most 200 characters ("+err.Error()+"). Nothing was done.")
+	if err != nil || !plainText(reason, maxReasonChars) {
+		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, verbReclaim+" refused", fmt.Sprintf(
+			"Give the reason in one line of at most %d characters, without control or invisible formatting characters: the namespace's users read it. Nothing was done.", maxReasonChars))
 		return
 	}
 	before := ga.DeepCopy()
@@ -97,31 +98,43 @@ func (s *Server) handleAdminReclaim(w http.ResponseWriter, r *http.Request, id a
 		s.reclaimRefused(w, r, id, f, ga, "", err)
 		return
 	}
+	verb := verbPatch // a reservation already deleted is only marked
 	if ga.DeletionTimestamp.IsZero() {
+		verb = verbDelete
 		uid := ga.UID
 		if err := s.kube.Delete(ctx, ga, client.Preconditions{UID: &uid}); err != nil && !apierrors.IsNotFound(err) {
-			// The annotation alone does nothing: a retry finishes the reclaim.
-			s.adminAudit(ctx, id, verbPatch, resourceAssignments, ga.Namespace, ga.Name, nil, "", "", "reason", reason)
-			s.reclaimRefused(w, r, id, f, ga, "The reservation is marked for reclaim but was not deleted, so nothing is stopped yet; try again. ", err)
+			s.adminAudit(ctx, id, verbPatch, resourceAssignments, ga.Namespace, ga.Name, nil, "", "", "reason", reason, "deleteFailed", true)
+			s.reclaimRefused(w, r, id, f, ga, s.unmarkReclaim(ctx, ga), err)
 			return
 		}
 	}
-	s.adminAudit(ctx, id, verbDelete, resourceAssignments, ga.Namespace, ga.Name, assignmentRef(ga),
+	s.adminAudit(ctx, id, verb, resourceAssignments, ga.Namespace, ga.Name, assignmentRef(ga),
 		reasonAdminReclaimed, "Reclaimed by administrator "+id.User+" through the portal: "+reason, "reason", reason)
 	redirectDone(w, r, f.back, "reclaimed")
 }
 
-// reclaimedNotice says, while a reclaimed reservation is being released, why
-// its pods are stopped; "" otherwise.
+// unmarkReclaim removes the mark of a reclaim whose delete failed, best
+// effort, so that it does not stop the pods of a later deletion, and says
+// what the page tells.
+func (s *Server) unmarkReclaim(ctx context.Context, ga *v1alpha1.GPUReservation) string {
+	before := ga.DeepCopy()
+	delete(ga.Annotations, v1alpha1.AnnotationReclaim)
+	if err := s.kube.Patch(ctx, ga, client.MergeFrom(before)); err != nil {
+		s.log.Error("removing the reclaim mark after a failed delete failed", "namespace", ga.Namespace, "name", ga.Name, "error", err)
+		return "Nothing was stopped, but the mark could not be removed (it counts only for a deletion within 10 minutes); try again now. "
+	}
+	return "Nothing was stopped; the mark was removed; try again. "
+}
+
+// reclaimedNotice says, while a reservation the controller reclaimed is
+// being released, why its pods are stopped: the message of its condition
+// Reclaimed, which only the controller writes; "" otherwise.
 func reclaimedNotice(ga *v1alpha1.GPUReservation) string {
-	if ga.DeletionTimestamp.IsZero() {
+	c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReclaimed)
+	if ga.DeletionTimestamp.IsZero() || c == nil || c.Status != metav1.ConditionTrue {
 		return ""
 	}
-	rc, err := controller.ParseReclaim(ga.Annotations[v1alpha1.AnnotationReclaim])
-	if err != nil {
-		return ""
-	}
-	return "Reclaimed by an administrator: " + rc.Reason
+	return truncateMessage(c.Message)
 }
 
 // reclaimRefused answers a failed write of Reclaim now; done says what was

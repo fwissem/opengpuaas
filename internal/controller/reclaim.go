@@ -29,7 +29,10 @@ import (
 // published-date rules of expiry.go: the date moves earlier, and closer than
 // the grace. It is still acted on only by the reconcile after the one that
 // stored it. The controller never writes the annotation; who reclaimed is
-// named by the portal's AdminReclaimed event, never read from it.
+// named by the portal's AdminReclaimed event, never read from it. What the
+// controller applied is recorded in the condition Reclaimed, which the end
+// reason and the portal's notice follow: the annotation alone changes
+// neither.
 
 // eventReclaimed: the controller moved the stop date of a reclaimed
 // reservation to now (Warning, on the reservation).
@@ -38,14 +41,28 @@ const eventReclaimed = "Reclaimed"
 // MaxReclaimReason bounds the reason of a reclaim, in characters.
 const MaxReclaimReason = 200
 
+// reclaimWindow is how long before the deletion a mark may have been
+// written and still count: a mark left on a live reservation (a delete that
+// failed, oc annotate alone, a manifest applied again) does not stop the
+// pods of a later deletion. A mark written after the deletion counts.
+const reclaimWindow = 10 * time.Minute
+
 // Reclaim is the value of the annotation: when and why.
 type Reclaim struct {
 	At     time.Time `json:"at"`
 	Reason string    `json:"reason"`
 }
 
+// InvisibleRune is a control or formatting character: the C0 and C1
+// controls, zero width and direction marks, and the line and paragraph
+// separators. Text a person reads elsewhere refuses them (the portal's forms,
+// the reclaim reason).
+func InvisibleRune(r rune) bool {
+	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == 0x2028 || r == 0x2029
+}
+
 // CheckReclaimReason accepts one line of 1 to MaxReclaimReason characters
-// that is not blank and has no control character.
+// that is not blank and has no invisible character (InvisibleRune).
 func CheckReclaimReason(reason string) error {
 	switch n := utf8.RuneCountInString(reason); {
 	case strings.TrimSpace(reason) == "":
@@ -54,14 +71,15 @@ func CheckReclaimReason(reason string) error {
 		return errors.New("the reason is not valid text")
 	case n > MaxReclaimReason:
 		return fmt.Errorf("the reason is longer than %d characters", MaxReclaimReason)
-	case strings.IndexFunc(reason, unicode.IsControl) >= 0:
-		return errors.New("the reason is not one line")
+	case strings.ContainsFunc(reason, InvisibleRune):
+		return errors.New("the reason has a control or invisible formatting character")
 	}
 	return nil
 }
 
 // ParseReclaim reads an annotation value strictly: one JSON object with a
-// time and a valid reason, and nothing else.
+// time and a valid reason, and nothing else. (encoding/json matches the keys
+// without regard to case: "AT" reads as "at"; harmless.)
 func ParseReclaim(value string) (Reclaim, error) {
 	dec := json.NewDecoder(strings.NewReader(value))
 	dec.DisallowUnknownFields()
@@ -91,23 +109,36 @@ func ReclaimValue(at time.Time, reason string) (string, error) {
 	return string(b), err
 }
 
-// reclaimOf returns the reclaim of ga; ok is false without one, or with a
-// value that does not parse (err).
+// reclaimOf returns the reclaim of the deleted reservation ga; ok is false
+// without one, or with one that does not count (err): a value that does not
+// parse, or one written more than reclaimWindow before the deletion.
 func reclaimOf(ga *v1alpha1.GPUReservation) (rc Reclaim, ok bool, err error) {
 	value, found := ga.Annotations[v1alpha1.AnnotationReclaim]
 	if !found {
 		return Reclaim{}, false, nil
 	}
-	rc, err = ParseReclaim(value)
-	return rc, err == nil, err
+	if rc, err = ParseReclaim(value); err != nil {
+		return Reclaim{}, false, err
+	}
+	if rc.At.Before(ga.DeletionTimestamp.Add(-reclaimWindow)) {
+		return Reclaim{}, false, fmt.Errorf("reclaim annotation: written at %s, more than %s before the deletion at %s",
+			rc.At.UTC().Format(time.RFC3339), reclaimWindow, ga.DeletionTimestamp.UTC().Format(time.RFC3339))
+	}
+	return rc, true, nil
+}
+
+// reclaimApplied tells whether the controller applied a reclaim to ga.
+func reclaimApplied(ga *v1alpha1.GPUReservation) bool {
+	return meta.IsStatusConditionTrue(ga.Status.Conditions, v1alpha1.ConditionReclaimed)
 }
 
 // reclaimNow moves the stop date of a deleted, reclaimed reservation whose
 // claim pods use to now, when it is later, and reports whether it did: the
-// date is stored by this reconcile and acted on by the next. A date already
-// passed is left (the release acts on it), so the condition, the event and
-// the metric come once. A malformed annotation is ignored: the usual stop
-// date applies.
+// date is stored by this reconcile and acted on by the next, with the
+// condition Reclaimed. A date already passed is left (the release acts on
+// it), so the conditions, the event and the metric come once. A mark that
+// does not count (malformed, or stale) is ignored: the usual stop date
+// applies.
 func (r *GPUReservationReconciler) reclaimNow(ctx context.Context, ga *v1alpha1.GPUReservation, claimName string, consumers []string, now time.Time) bool {
 	if ga.DeletionTimestamp.IsZero() {
 		return false
@@ -117,7 +148,7 @@ func (r *GPUReservationReconciler) reclaimNow(ctx context.Context, ga *v1alpha1.
 		// Logged once per release, not at every poll of the wait.
 		if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReleased); c == nil ||
 			(c.Reason != v1alpha1.ReasonClaimInUse && c.Reason != v1alpha1.ReasonStoppingPods) {
-			logf.FromContext(ctx).Info("ignoring an unreadable reclaim annotation: the pods are stopped at the usual stop date",
+			logf.FromContext(ctx).Info("ignoring a reclaim annotation that does not count: the pods are stopped at the usual stop date",
 				"reservation", ga.Name, "namespace", ga.Namespace, "error", err.Error())
 		}
 		return false
@@ -127,9 +158,10 @@ func (r *GPUReservationReconciler) reclaimNow(ctx context.Context, ga *v1alpha1.
 		return false
 	}
 	ga.Status.DeleteAfter = &metav1.Time{Time: at}
-	msg := fmt.Sprintf("reclaimed by an administrator: %s; the controller stops pods %s, which use claim %s, now",
-		rc.Reason, strings.Join(consumers, ", "), claimName)
+	note := "Reclaimed now: " + rc.Reason
+	msg := fmt.Sprintf("%s; the controller stops pods %s, which use claim %s, now", note, strings.Join(consumers, ", "), claimName)
 	setCondition(ga, v1alpha1.ConditionReleased, metav1.ConditionFalse, v1alpha1.ReasonReclaimed, msg)
+	setCondition(ga, v1alpha1.ConditionReclaimed, metav1.ConditionTrue, v1alpha1.ReasonReclaimed, note)
 	r.recorder.Event(ga, corev1.EventTypeWarning, eventReclaimed, msg)
 	pool := ga.Spec.Pool
 	r.count(func() { reclaims.WithLabelValues(pool).Inc() })
