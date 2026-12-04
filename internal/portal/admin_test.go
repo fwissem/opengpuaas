@@ -1000,8 +1000,8 @@ func TestAdminProblem(t *testing.T) {
 	}
 }
 
-// TestAdminStatusCell (decision 33): one phase chip, the "Ends in" chip by
-// direction A's rule and at most one warning chip, the worst.
+// TestAdminStatusCell (decisions 33 and 37): one phase chip and at most one
+// warning chip, the worst; the end is said in the Ends column only.
 func TestAdminStatusCell(t *testing.T) {
 	t.Parallel()
 	s := newAdminServer(t)
@@ -1016,10 +1016,10 @@ func TestAdminStatusCell(t *testing.T) {
 		anchor, text string
 		warning      bool
 	}{
-		{anchor: "team-b/short", text: "Reserved Ends in 1 h Over quota", warning: true},
-		{anchor: "team-b/scheduled", text: "Reserved Ends in 2 d 23 h Release scheduled", warning: true},
-		{anchor: "team-b/idle", text: "Reserved Ends in 2 d 23 h Idle", warning: true},
-		{anchor: "team-b/active", text: "Reserved Ends in 2 d 23 h"},
+		{anchor: "team-b/short", text: "Reserved Over quota", warning: true},
+		{anchor: "team-b/scheduled", text: "Reserved Release scheduled", warning: true},
+		{anchor: "team-b/idle", text: "Reserved Idle", warning: true},
+		{anchor: "team-b/active", text: "Reserved"},
 	}
 	for _, tt := range tests {
 		c := regexp.MustCompile(`(?s)<td class="status-cell">.*?</td>`).FindString(adminMainRow(t, body, tt.anchor))

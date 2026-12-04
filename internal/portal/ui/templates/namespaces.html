@@ -72,12 +72,11 @@
     <div class="card-title">
       <h4 class="reservation-name">{{.Name}}</h4>
       <span class="status status-{{.StatusIcon}}"><span class="label{{with .StatusClass}} {{.}}{{end}}">{{.Status}}</span></span>
-      {{if .EndsIn}}<span class="label{{if .EndsSoon}} label-yellow{{end}}">Ends in {{.EndsIn}}</span>{{end}}
       {{if .CardUnhealthy}}<span class="label label-red">Card unhealthy</span>{{end}}
       {{if and .Maintenance (not .CardUnhealthy)}}<span class="label {{.MaintenanceClass}}">{{withLocalTimes .Maintenance}}</span>{{end}}
       <span class="label">{{.Kind}}</span>
       {{if .Chip}}<span class="label{{with .ChipClass}} {{.}}{{end}}">{{.Chip}}</span>{{end}}
-      {{if .Lifetime}}<span class="muted">never expires</span>{{else if .ExpiresAt}}<span class="muted">ends {{template "localtime" .ExpiresAt}}</span>{{end}}
+      {{/* The end, said once (decision 37): the date, and the time left while it shows; amber when soon. */}}{{if .Lifetime}}<span class="muted">never expires</span>{{else if .ExpiresAt}}<span class="muted">Ends {{template "localtime" .ExpiresAt}}{{if and .EndsIn (not .EndsSoon)}}, in {{.EndsIn}}{{end}}</span>{{if .EndsSoon}} <span class="label label-yellow">in {{.EndsIn}}</span>{{end}}{{end}}
       {{with .Usage}}{{if .Label}}<span class="label{{with .LabelClass}} {{.}}{{end}}">{{withLocalTimes .Label}}</span>{{end}}{{end}}
     </div>
     {{with .Usage}}{{if .Banner}}<div class="alert alert-warning" role="status">{{withLocalTimes .Banner}}</div>{{end}}{{end}}
@@ -106,7 +105,7 @@
       <dt>Pods using it</dt><dd>{{.Consumers}}</dd>
       <dt>Requested by</dt><dd>{{if .Requester}}{{.Requester}}{{else}}<span class="muted">-</span>{{end}}</dd>
       <dt>Created</dt><dd>{{template "localtime" .CreatedAt}}, for {{days .Duration}}</dd>
-      <dt>Expires</dt><dd>{{if .ExpiresAt}}{{template "localtime" .ExpiresAt}}{{else}}<span class="muted">not set yet</span>{{end}}</dd>
+      {{if not .ExpiresAt}}<dt>Expires</dt><dd><span class="muted">not set yet</span></dd>{{end}}
       {{if .MaintenanceFrom}}<dt>Card in maintenance from</dt><dd>{{withLocalTimes .MaintenanceFrom}}</dd>{{end}}
       {{if .DeleteText}}<dt>Will be deleted on</dt><dd>{{template "localtime" .DeleteAfter}}</dd>{{end}}
       {{if .StopText}}<dt>Pods stopped on</dt><dd>{{template "localtime" .DeleteAfter}}</dd>{{end}}

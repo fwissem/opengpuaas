@@ -69,7 +69,7 @@ func TestNamespacesLifetimeChips(t *testing.T) {
 		t.Error("the user view names the administrator")
 	}
 	for name, want := range map[string][]string{
-		"timed":     {`<span class="label">Timed</span>`, "ends " + until},
+		"timed":     {`<span class="label">Timed</span>`, "Ends " + until},
 		"requested": {`label-blue">Lifetime requested, waiting for an administrator</span>`, "Runs as Timed until " + until},
 		"active":    {`<span class="label">Lifetime</span>`, "never expires"},
 		"refused":   {`role="alert"`, `label-red">Lifetime refused</span>`, "no budget &lt;b&gt;now&lt;/b&gt;", "Keeps running as Timed until " + until},
@@ -452,9 +452,11 @@ func TestAssignReadsPolicyParametersOnce(t *testing.T) {
 	}
 }
 
-// TestEndsInChip (step 10a): the "Ends in" chip of My namespaces and of the
-// Admin table appears only while Reserved with less than 3 days left, and is
-// gold only when less than 25 % of the reservation's own span is left; a New
+// TestEndsInChip (step 10a, decision 37): the time left is said with the end
+// date only while Reserved with less than 3 days left ("Ends <date>, in
+// 2 d 4 h" on My namespaces, nothing more in the Admin table), and becomes an
+// amber chip "in 6 min" on both when less than 25 % of the reservation's own
+// span is left; no "Ends in" chip any more (each fact once); a New
 // or Pending reservation is never "expiring". The API's expiring keeps its
 // one-hour window but is false unless Reserved.
 func TestEndsInChip(t *testing.T) {
@@ -464,7 +466,8 @@ func TestEndsInChip(t *testing.T) {
 		name             string
 		phase            v1alpha1.GPUReservationPhase
 		created, expires time.Duration // from now
-		chip             string        // "" for no "Ends in" chip
+		chip             string        // the time left, "" for none
+		soon             bool          // said as an amber chip
 		apiExpiring      bool
 		releasing        bool // released by its user: DeletionTimestamp set
 		lifetime         bool // an active Lifetime, with no expiresAt
@@ -472,15 +475,15 @@ func TestEndsInChip(t *testing.T) {
 		{name: "new 30 min reservation pending", phase: v1alpha1.PhasePending, expires: 30 * time.Minute},
 		{name: "new 30 min reservation without a phase", phase: "", expires: 30 * time.Minute},
 		{name: "reserved with 2 days left", phase: v1alpha1.PhaseReserved, created: -24 * time.Hour, expires: 52 * time.Hour,
-			chip: `<span class="label">Ends in 2 d 4 h</span>`},
+			chip: "2 d 4 h"},
 		{name: "reserved new 2 hour reservation", phase: v1alpha1.PhaseReserved, created: -time.Minute, expires: 119 * time.Minute,
-			chip: `<span class="label">Ends in 1 h 59 min</span>`},
+			chip: "1 h 59 min"},
 		{name: "reserved with 10 percent of a 1 hour span left", phase: v1alpha1.PhaseReserved, created: -54 * time.Minute, expires: 6 * time.Minute,
-			chip: `<span class="label label-yellow">Ends in 6 min</span>`, apiExpiring: true},
+			chip: "6 min", soon: true, apiExpiring: true},
 		{name: "reserved with 30 min of a 10 hour span left", phase: v1alpha1.PhaseReserved, created: -570 * time.Minute, expires: 30 * time.Minute,
-			chip: `<span class="label label-yellow">Ends in 30 min</span>`, apiExpiring: true},
+			chip: "30 min", soon: true, apiExpiring: true},
 		{name: "reserved with a third of its span left", phase: v1alpha1.PhaseReserved, created: -time.Hour, expires: 30 * time.Minute,
-			chip: `<span class="label">Ends in 30 min</span>`, apiExpiring: true},
+			chip: "30 min", apiExpiring: true},
 		{name: "reserved with 5 days left", phase: v1alpha1.PhaseReserved, created: -time.Hour, expires: 5 * 24 * time.Hour},
 		// The API's expiring follows the phase only (O3).
 		{name: "reserved and being released", phase: v1alpha1.PhaseReserved, created: -time.Hour, expires: 30 * time.Minute,
@@ -519,16 +522,17 @@ func TestEndsInChip(t *testing.T) {
 				t.Fatal("the Admin row has no end")
 			}
 			row = row[:end]
+			amber := `<span class="label label-yellow">in ` + tt.chip + `</span>`
 			for where, html := range map[string]string{"My namespaces": page, "Admin": row} {
-				if strings.Contains(html, "expiring") {
-					t.Errorf("%s shows \"expiring\"", where)
+				if strings.Contains(html, "expiring") || strings.Contains(html, "Ends in") {
+					t.Errorf("%s shows \"expiring\" or an \"Ends in\" chip", where)
 				}
-				if tt.chip == "" && strings.Contains(html, "Ends in") {
-					t.Errorf("%s shows an \"Ends in\" chip", where)
+				if tt.soon != strings.Contains(html, amber) {
+					t.Errorf("%s: the amber chip %s shown %v, want %v", where, amber, !tt.soon, tt.soon)
 				}
-				if tt.chip != "" && !strings.Contains(html, tt.chip) {
-					t.Errorf("%s lacks %s", where, tt.chip)
-				}
+			}
+			if said := strings.Contains(page, ", in "+tt.chip+"</span>"); said != (tt.chip != "" && !tt.soon) {
+				t.Errorf("My namespaces says the time left %q: %v", tt.chip, said)
 			}
 
 			rec := s.do("GET", "/api/v1/namespaces/team-b/assignments", "alice")
@@ -634,7 +638,8 @@ func TestStatusChip(t *testing.T) {
 }
 
 // TestAssignmentTitleRow (step 10d): the title row reads name (monospace),
-// status chip, "Ends in", kind, Lifetime chip, the muted end date, usage.
+// status chip, kind, Lifetime chip, the end date with the time left (decision
+// 37: said once), usage.
 func TestAssignmentTitleRow(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
@@ -648,10 +653,9 @@ func TestAssignmentTitleRow(t *testing.T) {
 	for _, part := range []string{
 		`<h4 class="reservation-name">pending</h4>`,
 		`<span class="status status-ok"><span class="label label-green">Reserved</span></span>`,
-		`<span class="label">Ends in 23 h</span>`,
 		`<span class="label">Lifetime</span>`,
 		`<span class="label label-blue">Lifetime requested, waiting for an administrator</span>`,
-		`<span class="muted">ends `,
+		`<span class="muted">Ends `, `</time>, in 23 h</span>`,
 		`<span class="label label-yellow">Idle for 25 h</span>`,
 	} {
 		i := strings.Index(row, part)

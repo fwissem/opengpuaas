@@ -37,9 +37,9 @@
 <th scope="row"><a class="toggle" href="#detail-{{.Anchor}}">{{.Anchor}}</a></th>
 <td class="nowrap">{{if .Requester}}{{.Requester}}{{else}}<span class="muted">-</span>{{end}}</td>
 <td class="nowrap">{{gb .PoolSlice}}</td>
-<td class="status-cell"><span class="status status-{{.StatusIcon}}"><span class="label{{with .StatusClass}} {{.}}{{end}}">{{.Status}}</span></span>{{if .EndsIn}} <span class="label{{if .EndsSoon}} label-yellow{{end}}">Ends in {{.EndsIn}}</span>{{end}}{{with .Problem}} <span class="label label-orange">{{.}}</span>{{end}}</td>
+<td class="status-cell"><span class="status status-{{.StatusIcon}}"><span class="label{{with .StatusClass}} {{.}}{{end}}">{{.Status}}</span></span>{{with .Problem}} <span class="label label-orange">{{.}}</span>{{end}}</td>
 <td class="usage-cell">{{with .Usage}}<span class="label{{with .StateClass}} {{.}}{{end}}">{{.StateWord}}{{with .StateAt}} {{template "localtime" .}}{{end}}</span>{{with .PeakOfReserved}} <span class="nowrap">{{gb .}}</span>{{end}}{{else}}<span class="muted">Not measured</span>{{end}}</td>
-<td class="nowrap">{{if .Lifetime}}never{{else if .ExpiresAt}}{{template "localtime" .ExpiresAt}}{{else}}<span class="muted">not set yet</span>{{end}}</td>
+<td class="nowrap">{{if .Lifetime}}never{{else if .ExpiresAt}}{{template "localtime" .ExpiresAt}}{{if .EndsSoon}} <span class="label label-yellow">in {{.EndsIn}}</span>{{end}}{{else}}<span class="muted">not set yet</span>{{end}}</td>
 <td>{{if or .CanRenew .CanRelease .CanMakeLifetime .Decide .Consumers}}<details class="kebab"><summary class="pf-v6-c-menu-toggle" aria-label="Actions"><span aria-hidden="true">&#8942;</span></summary>
 <div class="kebab-menu"><ul>
 {{if .CanRenew}}<li><form method="post" action="/admin/assignments/{{.Namespace}}/{{.Name}}/renew" class="inline-form">
