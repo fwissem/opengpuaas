@@ -3462,7 +3462,7 @@ spec:
     reason: Forbidden
   - expression: '!variables.checkDelete || variables.isAllocationPod || variables.usesProjectClaim'
     message: the GPU portal controller may delete only allocation pods (label opengpuaas.io/role=allocation
-      or controlled by a GPUReservation) and pods that use a GPU claim (spec.resourceClaims
+      and controlled by a GPUReservation) and pods that use a GPU claim (spec.resourceClaims
       names a claim gpur-*)
     reason: Forbidden
   - expression: '!variables.checkDelete || variables.isAllocationPod || variables.teamed
@@ -3512,7 +3512,7 @@ spec:
         has(o.controller) && o.controller &&
         o.kind == "GPUReservation" && o.apiVersion.startsWith("opengpuaas.io/"))
     name: assignmentControllerRefs
-  - expression: variables.hasAllocationLabel || size(variables.assignmentControllerRefs)
+  - expression: variables.hasAllocationLabel && size(variables.assignmentControllerRefs)
       == 1
     name: isAllocationPod
   - expression: |-

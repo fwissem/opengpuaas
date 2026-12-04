@@ -2088,7 +2088,7 @@ func (r *GPUReservationReconciler) applyPoolState(ga *v1alpha1.GPUReservation, o
 // removeAllocationPod deletes the allocation pod if it exists and is
 // controlled by the assignment, and returns its UID ("" when there is none or
 // it is not ours). It falls back to an uncached read, so a pod that lost its
-// label is still found and deleted; only a labelled one (isAllocationPod) has
+// label is still found and deleted (deleteAllocationPod says which); only a labelled one (isAllocationPod) has
 // its UID returned, which leaves its claim entry out of the consumers: a
 // tenant may name a pod so and write its owner reference (F9).
 func (r *GPUReservationReconciler) removeAllocationPod(ctx context.Context, ga *v1alpha1.GPUReservation) (types.UID, error) {
@@ -2110,10 +2110,26 @@ func (r *GPUReservationReconciler) removeAllocationPod(ctx context.Context, ga *
 	return pod.UID, r.deleteAllocationPod(ctx, ga, &pod)
 }
 
-// deleteAllocationPod deletes pod only when the assignment controls it.
+// selfBoundedPod reports whether pod, controlled by the assignment, has the
+// bounds buildAllocationPod gives the allocation pod: a deadline of at most
+// allocationPodDeadline and a grace period of at most one second, both
+// immutable once the pod exists. That is how an allocation pod whose label
+// was removed (only a fixed Kubernetes identity can) is still recognised for
+// deletion. A tenant may copy the shape, but such a pod ends by itself within
+// minutes, so deleting it holds nothing; a pod without those bounds is never
+// deleted here with its own grace period (it is a consumer, stopped with the
+// stop grace period).
+func selfBoundedPod(pod *corev1.Pod, ga *v1alpha1.GPUReservation) bool {
+	return metav1.IsControlledBy(pod, ga) &&
+		ptr.Deref(pod.Spec.ActiveDeadlineSeconds, allocationPodDeadline+1) <= allocationPodDeadline &&
+		ptr.Deref(pod.Spec.TerminationGracePeriodSeconds, corev1.DefaultTerminationGracePeriodSeconds) <= 1
+}
+
+// deleteAllocationPod deletes pod only when it is the assignment's
+// allocation pod (isAllocationPod), or one that lost its label (selfBoundedPod).
 func (r *GPUReservationReconciler) deleteAllocationPod(ctx context.Context, ga *v1alpha1.GPUReservation, pod *corev1.Pod) error {
-	if !metav1.IsControlledBy(pod, ga) {
-		logf.FromContext(ctx).Info("not deleting a pod this assignment does not control", "pod", pod.Name, "namespace", pod.Namespace)
+	if !isAllocationPod(pod, ga) && !selfBoundedPod(pod, ga) {
+		logf.FromContext(ctx).Info("not deleting a pod that is not this assignment's allocation pod", "pod", pod.Name, "namespace", pod.Namespace)
 		return nil
 	}
 	if !pod.DeletionTimestamp.IsZero() {

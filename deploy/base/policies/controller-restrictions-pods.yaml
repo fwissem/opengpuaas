@@ -101,9 +101,14 @@ spec:
         variables.ownerReferences.filter(o,
           has(o.controller) && o.controller &&
           o.kind == "GPUReservation" && o.apiVersion.startsWith("opengpuaas.io/"))
-    # Deletion of a pod that uses a GPU claim (deletion after expiry).
+    # The allocation pod: the label, which allocation-pod-write-protection
+    # lets only the controller set, and the controller reference to its
+    # GPUReservation, as the controller recognises it (isAllocationPod in
+    # internal/controller/expiry.go). A controller reference alone is not
+    # enough: whoever creates a pod writes its owner references (F9).
     - name: isAllocationPod
-      expression: variables.hasAllocationLabel || size(variables.assignmentControllerRefs) == 1
+      expression: variables.hasAllocationLabel && size(variables.assignmentControllerRefs) == 1
+    # Deletion of a pod that uses a GPU claim (deletion after expiry).
     - name: usesProjectClaim
       expression: >-
         has(variables.pod.spec.resourceClaims) &&
@@ -314,14 +319,13 @@ spec:
             (!has(t.effect) || t.effect == ""))))
       message: "a pod created by the GPU portal controller must not set tolerations (only the platform's node.kubernetes.io/ Exists tolerations, and Exists tolerations without value or effect of the taint keys in allocationPodTolerationKeys, are accepted)"
       reason: Forbidden
-    # Deletion: allocation pods, in any namespace. A pod controlled by a
-    # GPUReservation counts too, so the controller can still remove an
-    # allocation pod whose label an allowed writer removed. Any other pod
-    # only if it uses a GPU claim, outside system namespaces unless they have
-    # a team, and gracefully.
+    # Deletion: allocation pods, in any namespace. Any other pod only if it
+    # uses a GPU claim, outside system namespaces unless they have a team,
+    # and gracefully; an allocation pod whose label an allowed writer removed
+    # still uses its gpur-* claim, so the controller can still remove it.
     - expression: >-
         !variables.checkDelete || variables.isAllocationPod || variables.usesProjectClaim
-      message: "the GPU portal controller may delete only allocation pods (label opengpuaas.io/role=allocation or controlled by a GPUReservation) and pods that use a GPU claim (spec.resourceClaims names a claim gpur-*)"
+      message: "the GPU portal controller may delete only allocation pods (label opengpuaas.io/role=allocation and controlled by a GPUReservation) and pods that use a GPU claim (spec.resourceClaims names a claim gpur-*)"
       reason: Forbidden
     - expression: >-
         !variables.checkDelete || variables.isAllocationPod || variables.teamed || !variables.systemNamespace

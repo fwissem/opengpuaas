@@ -348,8 +348,14 @@ func (r *GPUReservationReconciler) stopConsumers(ctx context.Context, ga *v1alph
 			"claim", claim.Name, "namespace", claim.Namespace, "finalizer", resourcev1.Finalizer, "assignment", ga.Name)
 	}
 	date := at.UTC().Format(time.RFC3339)
-	// The longest grace period a stopped pod gets (F4), whatever its own.
-	maxGrace := int64(r.teamPublisher.Settings().StopGracePeriod / time.Second)
+	// The longest grace period a stopped pod gets (F4), whatever its own. A
+	// value below the minimum (none read) would be refused by
+	// controller-restrictions-pods and stop nothing: the default applies.
+	stopGrace := r.teamPublisher.Settings().StopGracePeriod
+	if stopGrace < MinStopGracePeriod {
+		stopGrace = DefaultStopGracePeriod
+	}
+	maxGrace := int64(stopGrace / time.Second)
 	var errs []error
 	var failed []string
 	for _, ref := range podConsumers(claim.Status.ReservedFor, allocUID) {
@@ -377,15 +383,19 @@ func (r *GPUReservationReconciler) stopConsumers(ctx context.Context, ga *v1alph
 			continue
 		}
 		// A pod stopping already (its tenant deleted it) with a longer grace
-		// period is deleted again with the cap, which the API server applies.
+		// period is deleted again with the cap, which the API server counts
+		// from the start of its termination. A pod on no node or finished is
+		// deleted at once whatever is asked (the policy's immediateAnyway):
+		// no cap, no forced stop.
 		terminating := !pod.DeletionTimestamp.IsZero()
 		own := ptr.Deref(pod.Spec.TerminationGracePeriodSeconds, corev1.DefaultTerminationGracePeriodSeconds)
 		if terminating {
-			own = *pod.DeletionGracePeriodSeconds
+			own = ptr.Deref(pod.DeletionGracePeriodSeconds, 0)
 		}
+		immediate := pod.Spec.NodeName == "" || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed
 		uid := pod.UID
 		opts := []client.DeleteOption{client.Preconditions{UID: &uid}}
-		forced := own > maxGrace
+		forced := !immediate && own > maxGrace
 		if forced {
 			opts = append(opts, client.GracePeriodSeconds(maxGrace))
 		}
@@ -407,16 +417,20 @@ func (r *GPUReservationReconciler) stopConsumers(ctx context.Context, ga *v1alph
 			r.actionEvent(&pod, corev1.EventTypeNormal, eventPodStopped,
 				"stopped by the GPU portal: GPU reservation %s %s and its stop date %s has passed; this pod used its claim %s%s",
 				ga.Name, endedNote(ga), date, claim.Name, note)
-			expiryPodsStopped.WithLabelValues(ga.Spec.Pool).Inc()
 		}
+		// Every deletion counts once, a capped re-deletion too; the forced
+		// counter counts the capped ones among them.
+		expiryPodsStopped.WithLabelValues(ga.Spec.Pool).Inc()
 		if forced {
 			log.Info("stopped pod with the stop grace period, shorter than its own", "pod", pod.Name, "namespace", pod.Namespace,
 				"assignment", ga.Name, "gracePeriodSeconds", maxGrace, "ownGracePeriodSeconds", own)
 			r.actionEvent(ga, corev1.EventTypeWarning, eventForcedStop,
-				"stopped pod %s with a grace period of %ds instead of its own %ds: stopGracePeriod bounds how long a pod keeps claim %s after the stop date %s",
+				"stopped pod %s with at most %ds of grace, counted from when its termination began, instead of its own %ds: "+
+					"stopGracePeriod bounds how long a pod keeps claim %s after the stop date %s",
 				pod.Name, maxGrace, own, claim.Name, date)
 			r.actionEvent(&pod, corev1.EventTypeWarning, eventForcedStop,
-				"stopped by the GPU portal with a grace period of %ds instead of this pod's %ds: GPU reservation %s %s and its stop date %s has passed",
+				"stopped by the GPU portal with at most %ds of grace, counted from when this pod's termination began, instead of its own %ds: "+
+					"GPU reservation %s %s and its stop date %s has passed",
 				maxGrace, own, ga.Name, endedNote(ga), date)
 			expiryPodsForceStopped.WithLabelValues(ga.Spec.Pool).Inc()
 		}

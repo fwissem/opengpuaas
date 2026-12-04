@@ -130,11 +130,11 @@ var (
 	}, []string{"pool"})
 	expiryPodsStopped = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: metricExpiryPodsStopped,
-		Help: "Pods the controller deleted because they still used the claim of a deleted reservation past its stop date (its deletion date, expiry plus --expiry-grace, or now for a reservation reclaimed now).",
+		Help: "Deletions the controller made of pods that still used the claim of a deleted reservation past its stop date (its deletion date, expiry plus --expiry-grace, or now for a reservation reclaimed now): one per deletion, a re-deletion with the stop grace period of a pod already terminating included; " + metricExpiryPodsForced + " counts those made with the stop grace period.",
 	}, []string{"pool"})
 	expiryPodsForceStopped = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: metricExpiryPodsForced,
-		Help: "Deletions of pods the controller stopped at a stop date with the stop grace period (stopGracePeriod), shorter than the pod's own (event ForcedStop).",
+		Help: "The deletions counted in " + metricExpiryPodsStopped + " that were made with the stop grace period (stopGracePeriod), shorter than the pod's own (event ForcedStop); a subset, never added to it.",
 	}, []string{"pool"})
 	expiryDeleted = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: metricExpiryDeleted,

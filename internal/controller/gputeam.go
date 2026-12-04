@@ -161,7 +161,7 @@ func NewTeamPublisher(c cache.Cache, writer client.Client, params types.Namespac
 			Keys:            teams.Keys{Team: teams.DefaultTeamKey, Level: teams.DefaultLevelKey},
 			NewPoolsDefault: true, Levels: teams.DefaultLevels(),
 			Idle: usage.DefaultSettings(), RetentionMonths: billing.DefaultRetentionMonths, MIGMode: inventory.ModeStatic,
-			CreationsPerHour: reservation.DefaultCreationsPerHour,
+			CreationsPerHour: reservation.DefaultCreationsPerHour, StopGracePeriod: DefaultStopGracePeriod,
 		})
 	}
 	return p
