@@ -188,7 +188,10 @@ func TestCardInMaintenanceOnTheInventoryPages(t *testing.T) {
 	if body := s.do("GET", "/inventory", "alice").Body.String(); strings.Count(body, `<tbody class="card-row card-maintenance">`) != 1 {
 		t.Error("the card in maintenance has no card-maintenance tbody (decision 34)")
 	}
-	if api := s.do("GET", "/api/v1/inventory", "alice").Body.String(); !strings.Contains(api, `"maintenance":"`+from.Format(time.RFC3339)+`"`) || strings.Contains(api, "node-a") {
+	// The API names the node of a card of a pool open to her team (decision
+	// 38, TestUserInventoryNodesOpenPoolsOnly); the page does not yet.
+	if api := s.do("GET", "/api/v1/inventory", "alice").Body.String(); !strings.Contains(api, `"maintenance":"`+from.Format(time.RFC3339)+`"`) ||
+		!strings.Contains(api, `"node":"node-a"`) {
 		t.Errorf("the API: %s", api)
 	}
 }
@@ -244,6 +247,54 @@ func TestInventoryAPI(t *testing.T) {
 	// angle brackets, so it is also safe for a page that embeds it.
 	if strings.Contains(rec.Body.String(), "<script>") {
 		t.Error("the API response holds a raw <script>")
+	}
+}
+
+// TestUserInventoryNodesOpenPoolsOnly: a user sees the node of the cards of
+// the pools open to his teams, and of no other pool; a user without a team
+// sees none, and the shared cached view keeps none (decision 38, F6).
+func TestUserInventoryNodesOpenPoolsOnly(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	// pool-b switched off for team-b, the team alice writes for.
+	s.kube.gpuTeams = []v1alpha1.GPUTeam{{ObjectMeta: metav1.ObjectMeta{Name: "team-b"},
+		Spec: v1alpha1.GPUTeamSpec{Team: "team-b", Enabled: true, Pools: []v1alpha1.TeamPool{{Pool: "pool-b", Access: v1alpha1.PoolAccessOff}}}}}
+	nodes := func(user string) map[string][]string {
+		rec := s.do("GET", "/api/v1/inventory", user)
+		if rec.Code != 200 {
+			t.Fatalf("%s: code %d", user, rec.Code)
+		}
+		var v InventoryView
+		if err := json.Unmarshal(rec.Body.Bytes(), &v); err != nil {
+			t.Fatal(err)
+		}
+		out := map[string][]string{}
+		for _, p := range v.Pools {
+			for _, c := range p.Cards {
+				if c.Node != "" {
+					out[p.Name] = append(out[p.Name], c.Node)
+				}
+			}
+		}
+		return out
+	}
+	got := nodes("alice")
+	if len(got["pool-a"]) != 2 || got["pool-a"][0] != "node-a" || len(got["pool-b"]) != 0 {
+		t.Errorf("alice sees the nodes %v; want node-a on pool-a's two cards, none on pool-b (closed to team-b)", got)
+	}
+	if got := nodes("mallory"); len(got) != 0 {
+		t.Errorf("a user without a team sees the nodes %v, want none", got)
+	}
+	v, err := s.srv.inventory.View(t.Context(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range v.Pools {
+		for _, c := range p.Cards {
+			if c.Node != "" {
+				t.Errorf("the shared cached view holds the node %s of a card of %s", c.Node, p.Name)
+			}
+		}
 	}
 }
 
