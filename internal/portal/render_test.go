@@ -8,6 +8,9 @@ import (
 	"testing"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/portal/ui"
 )
 
@@ -35,6 +38,45 @@ func TestRenderPagesToDir(t *testing.T) {
 		{"mallory /billing", "/billing", "mallory"},
 	} {
 		pages[p.name] = s.do(http.MethodGet, p.path, p.user).Body.String()
+	}
+	// The Admin pages with rows (decision 34): reservations of three teams,
+	// one idle, on the Reservations and Fragmentation pages; a pool in
+	// Static MIG whose fixed layouts name the holders on Pools; and the
+	// pages with nothing to show.
+	rich := newWriteServer(t)
+	waitingLifetimeRequest(rich, "team-b", "wanted")
+	richNow := rich.clk.Now()
+	idle := metav1.Condition{Type: v1alpha1.ConditionIdle, Status: metav1.ConditionTrue, Reason: "NoActivity"}
+	teamOf := map[string]string{"one": "team-a", "two": "team-b", "three": "team-c", "other-pool": "team-b"}
+	for _, a := range rich.invr.assignments {
+		a.Status.Team = teamOf[a.Name]
+		if a.Name == "two" {
+			a.Status.Conditions = append(a.Status.Conditions, idle)
+		}
+		a.Spec.Requester = "alice"
+		rich.kube.put(&a)
+	}
+	active := reservedAssignment("team-b", "active", richNow.Add(-time.Hour), richNow.Add(70*time.Hour))
+	active.Status.Team = "team-b"
+	rich.kube.put(active)
+	pages["root admin rows"] = rich.do(http.MethodGet, "/admin", "root").Body.String()
+	pages["root admin fragmentation teams"] = rich.do(http.MethodGet, "/admin/fragmentation", "root").Body.String()
+	static := newWriteServer(t)
+	static.invr.slices = append(staticSlices(false), partitionedCards(driverB, "node-b", modelB, 1)...)
+	static.invr.assignments = nil
+	for _, h := range []struct{ name, device, team string }{{"one", "s-0-0", "team-a"}, {"two", "s-0-1", "team-b"}, {"three", "s-1-0", "team-c"}} {
+		a := assignment(h.name, "pool-a", "node-a", h.device, v1alpha1.PhaseReserved)
+		a.Status.Team = h.team
+		if h.name == "two" {
+			a.Status.Conditions = []metav1.Condition{idle}
+		}
+		static.invr.assignments = append(static.invr.assignments, a)
+		static.kube.put(&a)
+	}
+	pages["root admin pools static"] = static.do(http.MethodGet, "/admin/pools", "root").Body.String()
+	empty := newAdminServer(t)
+	for _, p := range []string{"/admin", "/admin/approvals", "/admin/past"} {
+		pages["root empty "+p] = empty.do(http.MethodGet, p, "root").Body.String()
 	}
 	// The release confirmation, as TestConfirmPageLook asks for it.
 	c := newTestServer(t)
