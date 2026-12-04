@@ -190,6 +190,37 @@ func TestMutatingBodyLimit(t *testing.T) {
 	}
 }
 
+// TestWriteBurstIsLimitedBeforeTheTokenReview (F7): a burst of writes with
+// one token costs at most tokenWriteRateLimit fresh token reviews, on a
+// route whose handler applies no limit of its own (as sign-out); the rest
+// are 429 before any review.
+func TestWriteBurstIsLimitedBeforeTheTokenReview(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	cookie, tok := csrfFor(t, s, tokenAlice)
+	s.srv.writes["POST "+testWritePath] = s.srv.mutating(func(w http.ResponseWriter, _ *http.Request, _ auth.Identity, _ FreshChecker) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	before := s.tokens.calls
+	codes := map[int]int{}
+	for range 100 {
+		r := httptest.NewRequest("POST", testWritePath, nil)
+		r.Header.Set(auth.DefaultTokenHeader, tokenAlice)
+		r.Header.Set(auth.CSRFHeaderName, tok)
+		r.Header.Set("Origin", testPublicURL)
+		r.AddCookie(cookie)
+		rec := httptest.NewRecorder()
+		s.handler.ServeHTTP(rec, r)
+		codes[rec.Code]++
+	}
+	if got := s.tokens.calls - before; got > 60 {
+		t.Errorf("%d token reviews for 100 writes with one token, want at most 60", got)
+	}
+	if codes[http.StatusTooManyRequests] == 0 || codes[http.StatusNoContent] == 0 {
+		t.Errorf("answers %v, want writes then 429", codes)
+	}
+}
+
 func TestMethodsOnWritePath(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)

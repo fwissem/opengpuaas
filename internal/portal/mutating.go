@@ -128,6 +128,15 @@ func (m *mutatingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, MaxWriteBodyBytes)
 	authenticate := func() (auth.Identity, bool) {
+		// The fresh review costs two API calls: a token past its rate is
+		// refused before them (F7). A request without a valid token is
+		// refused by the review itself, which makes no call for it.
+		if tok, err := s.authn.Token(r); err == nil && !s.tokenLimiter.allow(auth.TokenKey(tok)) {
+			s.log.Info("write rate limit of a token exceeded", append([]any{"path", r.URL.Path}, s.claimedAttrs(r)...)...)
+			w.Header().Set("Retry-After", "1")
+			s.refuseTooMany(w, r)
+			return auth.Identity{}, false
+		}
 		id, err := s.authn.AuthenticateFresh(r)
 		if err != nil {
 			s.log.Info("authentication refused", append([]any{"path", r.URL.Path, "reason", err.Error()}, s.claimedAttrs(r)...)...)

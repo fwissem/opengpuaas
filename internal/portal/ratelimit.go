@@ -13,6 +13,12 @@ const (
 	WriteRateLimit = 10
 	// WriteRateWindow is the window of WriteRateLimit.
 	WriteRateWindow = time.Minute
+	// TokenWriteRateLimit is how many state-changing requests one token may
+	// send in WriteRateWindow before its fresh review, which costs two API
+	// calls (F7). It is keyed by the token's hash, since the identity is
+	// not known yet, and well above WriteRateLimit: a person using the
+	// pages never reaches it.
+	TokenWriteRateLimit = 60
 
 	// maxRateBuckets bounds the memory of the limiter: past it, the buckets
 	// that are full again (identities idle for a window) are dropped.
