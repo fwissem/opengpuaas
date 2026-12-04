@@ -399,8 +399,10 @@ func TestNamespacesPageManyReadsAreShared(t *testing.T) {
 		lists1, _ := s.kube.apiCalls()
 		return lists1 - lists0
 	}
-	if n := load(); n != 3 {
-		t.Fatalf("the first load made %d lists, want 3", n)
+	// 3, and the billing records of this month and the last for Past
+	// reservations (step 11g), kept by the billing month cache.
+	if n := load(); n != 5 {
+		t.Fatalf("the first load made %d lists, want 5", n)
 	}
 	// The list of the GPUTeams is the one read of each page.
 	if n := load(); n != 1 {

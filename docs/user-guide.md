@@ -182,6 +182,10 @@ A **Lifetime** reservation never expires. An administrator must approve it.
 
 The GPU goes back to the pool as soon as no pod uses it. While pods still use it, the reservation waits until the date shown as "Pods stopped on"; on that date the platform stops them, each within its own termination grace period. Stop your pods first to release at once.
 
+## Past reservations
+
+Each namespace on [My namespaces](/namespaces) whose reservations you may see ends with **Past reservations**, collapsed: the reservations of that namespace that ended this month or last month while it belonged to its team now, newest first, at most 20 (as in Billing, a namespace's reservations from another team are not shown). Each row gives the name, the pool and size, when it started and ended, and how it ended: **Released** (by you, a teammate or an administrator), **Expired**, **Idle** (released for inactivity), **Reclaimed** (by an administrator, "Reclaim now") or **Deleted** (removed without the platform's release). Only a reservation that held a GPU is listed. Older reservations are in the exports of [Billing](/billing), as far back as your administrator keeps the billing records (13 months unless changed).
+
 ## Idle release
 
 A Timed reservation whose GPU shows no activity for a while (4 hours unless your administrator changed it) is marked **Idle**, for you and for the administrators.

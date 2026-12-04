@@ -345,8 +345,11 @@ func (p *adminAssignmentsPage) SortURL(column string) string {
 }
 
 // SortState is the aria-sort of a column header: "" when not sorted by it.
-func (p *adminAssignmentsPage) SortState(column string) string {
-	switch p.Sort {
+func (p *adminAssignmentsPage) SortState(column string) string { return ariaSort(p.Sort, column) }
+
+// ariaSort is the aria-sort of column for the sort parameter sort.
+func ariaSort(sort, column string) string {
+	switch sort {
 	case column:
 		return "ascending"
 	case "-" + column:

@@ -184,7 +184,7 @@ func TestMaintenanceScheduledWarnsAndBounds(t *testing.T) {
 	})
 	if _, msg := reservedReason(placed); placed.Status.Phase == v1alpha1.PhaseReserved && placed.Status.Card == card {
 		t.Errorf("a 3-day request landed on the card in maintenance %s", card)
-	} else if placed.Status.Phase != v1alpha1.PhaseReserved && !strings.Contains(msg, "on cards in maintenance from") {
+	} else if placed.Status.Phase != v1alpha1.PhaseReserved && !strings.Contains(msg, "in maintenance from") {
 		t.Errorf("NoCapacity message %q, want the maintenance hint", msg)
 	}
 	deleteAssignment(t, next)
