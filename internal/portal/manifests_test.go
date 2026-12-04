@@ -1371,9 +1371,11 @@ func TestPortalHasNoInstallObjectRight(t *testing.T) {
 		}
 		rules = append(rules, r.Rules...)
 	}
+	installObject := func(res string) bool {
+		return res == "*" || res == "opengpuaas" || strings.HasPrefix(res, "opengpuaas/")
+	}
 	for _, r := range rules {
-		if slices.ContainsFunc(r.Resources, func(res string) bool { return res == "*" || res == "opengpuaas" || strings.HasPrefix(res, "opengpuaas/") }) &&
-			(slices.Contains(r.APIGroups, "opengpuaas.io") || slices.Contains(r.APIGroups, "*")) {
+		if slices.ContainsFunc(r.Resources, installObject) && (slices.Contains(r.APIGroups, "opengpuaas.io") || slices.Contains(r.APIGroups, "*")) {
 			t.Errorf("the portal's ServiceAccount holds %+v on the install object", r)
 		}
 	}
