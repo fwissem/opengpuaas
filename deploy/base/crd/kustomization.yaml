@@ -5,3 +5,5 @@ resources:
   - opengpuaas.io_gpupools.yaml
   - opengpuaas.io_gputeams.yaml
   - opengpuaas.io_gpuusagerecords.yaml
+  - opengpuaas.io_gpuusagehistories.yaml
+  - opengpuaas.io_gpupoolhistories.yaml
