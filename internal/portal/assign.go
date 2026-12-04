@@ -881,8 +881,10 @@ func (s *Server) renderAssignForm(w http.ResponseWriter, r *http.Request, id aut
 		s.refuseInternal(w, r)
 		return
 	}
-	// No cached admin check from a write handler: the marker is left out.
-	data := pageData{User: id.User, Active: "assign", CSRF: tok, Assign: page}
+	// The same shell as the GET page: an administrator keeps the Admin label
+	// and the Administration group.
+	data := s.basePage(r, id, "assign")
+	data.CSRF, data.Assign = tok, page
 	s.renderStatus(w, r, code, "assign", data)
 }
 

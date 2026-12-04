@@ -67,6 +67,7 @@ code, .snippet { font-family: var(--pf-t--global--font--family--mono); font-size
    without script (:target); portal.js may turn that link into a button. */
 .pf-v6-c-page.shell {
   display: grid;
+  height: auto;  /* PatternFly's page is one viewport tall: the sticky masthead and menu would scroll away */
   min-height: 100vh;
   grid-template-columns: var(--gp-sidebar-w) minmax(0, 1fr);
   grid-template-rows: var(--gp-masthead-h) minmax(0, 1fr);
@@ -175,7 +176,7 @@ code, .snippet { font-family: var(--pf-t--global--font--family--mono); font-size
     transform: translateX(-100%); visibility: hidden;
     transition: transform var(--pf-t--global--motion--duration--fade--short), visibility 0s linear var(--pf-t--global--motion--duration--fade--short);
   }
-  .shell .sidebar:target, .shell .sidebar.pf-m-expanded {
+  :root:not(.js-menu) .shell .sidebar:target, .shell .sidebar.pf-m-expanded {  /* with script the class alone decides */
     transform: none; visibility: visible; transition-delay: 0s;
     box-shadow: var(--pf-t--global--box-shadow--lg);
   }

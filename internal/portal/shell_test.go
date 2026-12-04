@@ -488,6 +488,10 @@ func TestPortalScriptWiresTheMenu(t *testing.T) {
 		"e.key === 'Escape'",
 		"toggle.focus()",
 		"document.addEventListener('DOMContentLoaded', menu)",
+		// A page opened at #sidebar (a tap before the script ran, a reload,
+		// a bookmark) starts open and says so, and closing clears the target.
+		"set(location.hash === '#sidebar')",
+		"history.replaceState(null, '', location.pathname + location.search)",
 	} {
 		if !strings.Contains(string(src), want) {
 			t.Errorf("portal.js lacks %q", want)
@@ -497,8 +501,57 @@ func TestPortalScriptWiresTheMenu(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(css), ".shell .sidebar:target, .shell .sidebar.pf-m-expanded {") {
-		t.Error("portal.css does not open the side menu as the target or with pf-m-expanded")
+	// Without script the target opens the menu; with it (js-menu) only the
+	// class does, so Escape and Close also close a menu opened at #sidebar.
+	if !strings.Contains(string(css), ":root:not(.js-menu) .shell .sidebar:target, .shell .sidebar.pf-m-expanded {") ||
+		!strings.Contains(string(src), "document.documentElement.classList.add('js-menu')") {
+		t.Error("the side menu does not open as the target without script and by pf-m-expanded with it")
+	}
+}
+
+// PatternFly gives .pf-v6-c-page one viewport's height: the shell resets it,
+// or the sticky masthead and side menu scroll away on a page taller than the
+// screen.
+func TestStylesheetLetsTheShellGrowWithThePage(t *testing.T) {
+	t.Parallel()
+	css, err := fs.ReadFile(ui.Static(), "portal.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`\.pf-v6-c-page\.shell \{[^}]*\bheight: auto;`).Match(css) {
+		t.Error("portal.css does not reset the height of .pf-v6-c-page.shell")
+	}
+}
+
+// An administrator whose Reserve a GPU submission is refused keeps the
+// Administration group and the Admin label: the shell does not shift.
+func TestRefusedAssignKeepsTheAdministratorShell(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	s.sar.mu.Lock()
+	s.sar.rules = append(s.sar.rules, rule{"root", "create", "", "pods", "", "team-b"}, rule{"root", "create", auth.APIGroup, "gpureservations", "", "team-b"})
+	s.sar.mu.Unlock()
+	body := s.postForm(t, routeAssign, "root", assignForm("team-b", "pool-a", "20480Mi", "2h", "x y"), true).Body.String()
+	if !strings.Contains(body, "The name must be") {
+		t.Fatalf("not the refused form:\n%s", mainContent(body))
+	}
+	if adminGroup.FindStringSubmatch(body) == nil || !strings.Contains(body, `<span class="pf-v6-c-label__text">Admin</span>`) {
+		t.Error("the refused form drops the Administration group or the Admin label")
+	}
+}
+
+// emptyState refuses a heading level the partial does not draw.
+func TestEmptyStateHeadingLevel(t *testing.T) {
+	t.Parallel()
+	for _, level := range []int{2, 3, 4} {
+		if _, err := newEmptyState(level, "t", "b"); err != nil {
+			t.Errorf("level %d: %v", level, err)
+		}
+	}
+	for _, level := range []int{0, 1, 5} {
+		if _, err := newEmptyState(level, "t", "b"); err == nil {
+			t.Errorf("level %d accepted", level)
+		}
 	}
 }
 
