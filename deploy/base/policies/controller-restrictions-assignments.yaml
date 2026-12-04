@@ -8,6 +8,14 @@
 # object (oldObject) is in phase Expired, its Expired condition is True and
 # it carries a published deletion date (status.deleteAfter), and never an
 # active Lifetime reservation, which never expires (step 7k3).
+# It may also delete a reservation refused for good at admission (F3,
+# internal/controller/stock.go, deleteRefused): the stored object is in
+# phase Failed, its Reserved condition is False with reason
+# OverCreationLimit or OverStock, it never had a claim (no
+# status.claimName) and it carries a published deletion date, its refusal
+# plus refusedReservationTTL. Such a reservation was never admitted and
+# never held a GPU, so deleting it stops nothing and leaves no billing
+# record.
 #
 # Admission CEL has no clock, so the policy cannot check that the date has
 # passed; the controller acts on a date only once it has read it back from
@@ -73,6 +81,13 @@ spec:
         oldObject.status.conditions.exists(c, c.type == "Expired" && c.status == "True")
     - name: hasDeleteAfter
       expression: has(oldObject.status) && has(oldObject.status.deleteAfter)
+    # The stored reservation refused for good at admission, with no claim.
+    - name: refusedForGood
+      expression: >-
+        has(oldObject.status) && has(oldObject.status.phase) && oldObject.status.phase == "Failed" &&
+        !has(oldObject.status.claimName) && has(oldObject.status.conditions) &&
+        oldObject.status.conditions.exists(c, c.type == "Reserved" && c.status == "False" &&
+        c.reason in ["OverCreationLimit", "OverStock"])
     # An active Lifetime (reservation.LifetimeActive): kind Lifetime,
     # approved, and the controller's Lifetime condition True. The condition is
     # read too, so an approved request that was never activated (over its
@@ -86,8 +101,8 @@ spec:
   validations:
     - expression: >-
         !variables.checkDelete ||
-        (variables.expiredPhase && variables.expiredCondition && variables.hasDeleteAfter)
-      message: "the GPU portal controller may delete only an expired GPUReservation (phase Expired, condition Expired True) with a published deletion date (status.deleteAfter)"
+        (variables.hasDeleteAfter && ((variables.expiredPhase && variables.expiredCondition) || variables.refusedForGood))
+      message: "the GPU portal controller may delete only an expired GPUReservation (phase Expired, condition Expired True) or one refused for good at admission without a claim (phase Failed, reason OverCreationLimit or OverStock), with a published deletion date (status.deleteAfter)"
       reason: Forbidden
     - expression: "!variables.checkDelete || !variables.lifetimeActive"
       message: "the GPU portal controller never deletes an active Lifetime reservation; an administrator deletes it"

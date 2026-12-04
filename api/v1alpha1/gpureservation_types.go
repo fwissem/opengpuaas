@@ -410,6 +410,11 @@ const (
 	// reservations in the hour before this one (decision 32). Final: the
 	// controller never admits it later.
 	ReasonOverCreationLimit = "OverCreationLimit"
+	// ReasonOverStock is a terminal (Failed) reason of condition Reserved:
+	// the namespace already holds the administrator's limit of
+	// reservations (reservationsPerNamespace, F3). Final: the controller
+	// never admits it later, and deletes it after refusedReservationTTL.
+	ReasonOverStock = "OverStock"
 	// ReasonPoolNotOpen is a pending reason of condition Reserved: the pool is
 	// not open to the team; it waits until an administrator opens it.
 	ReasonPoolNotOpen = "PoolNotOpen"

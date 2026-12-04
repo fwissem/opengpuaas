@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -87,6 +88,9 @@ func RegisterMetrics(reg prometheus.Registerer) error {
 	if err := reg.Register(fenceGauge); err != nil {
 		return err
 	}
+	if err := reg.Register(signOutsRefused); err != nil {
+		return err
+	}
 	return auth.RegisterMetrics(reg)
 }
 
@@ -121,6 +125,16 @@ type Server struct {
 	inventory  *Inventory
 	kube       Kube
 	limiter    *rateLimiter
+	// reviewLimiter and unknownLimiter bound the writes sent before their
+	// fresh token review: per cached identity, and all tokens without one
+	// together (mutating.go).
+	reviewLimiter, unknownLimiter *rateLimiter
+	// signOutFullLogged is when a full sign-out list was last logged
+	// (signout.go), in Unix nanoseconds.
+	signOutFullLogged atomic.Int64
+	// billingLimiter bounds the billing requests of one identity
+	// (billing.go).
+	billingLimiter *rateLimiter
 	// publicOrigin is the canonical origin of cfg.PublicURL, the only one
 	// writes are accepted from; empty when the URL is missing or invalid,
 	// and writes then answer 503 (mutating.go).
@@ -170,7 +184,11 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		namespaces.keys = s.listingTeamKeys
 	}
 	s.publicOrigin, _ = ParsePublicURL(cfg.PublicURL)
-	s.limiter = newRateLimiter(WriteRateLimit, WriteRateWindow, func() time.Time { return s.now() })
+	clock := func() time.Time { return s.now() }
+	s.limiter = newRateLimiter(WriteRateLimit, WriteRateWindow, maxRateBuckets, clock)
+	s.reviewLimiter = newRateLimiter(TokenWriteRateLimit, WriteRateWindow, maxRateBuckets, clock)
+	s.unknownLimiter = newRateLimiter(UnknownTokenReviewRateLimit, WriteRateWindow, 1, clock)
+	s.billingLimiter = newRateLimiter(BillingReadRateLimit, time.Minute, maxRateBuckets, clock)
 	s.api = map[string]http.HandlerFunc{
 		routeMe:             s.handleMe,
 		routeNamespaces:     s.handleNamespaces,
@@ -253,6 +271,10 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 	return s, nil
 }
 
+// maxRoutePath bounds the path matched against a route pattern; the longest
+// route path, with a namespace and a 253-byte name, is under 400 bytes.
+const maxRoutePath = 2048
+
 // matchRoute matches path against a route pattern, whose segments are
 // literal or {name} (exactly one non-empty segment). It returns the values
 // of the named segments, in order, as name, value pairs.
@@ -260,10 +282,11 @@ func matchRoute(pattern, path string) ([]string, bool) {
 	if !strings.Contains(pattern, "{") {
 		return nil, pattern == path
 	}
-	ps, xs := strings.Split(pattern, "/"), strings.Split(path, "/")
-	if len(ps) != len(xs) {
+	// Counted, not split: a long path is never split once per pattern (F12).
+	if len(path) > maxRoutePath || strings.Count(path, "/") != strings.Count(pattern, "/") {
 		return nil, false
 	}
+	ps, xs := strings.Split(pattern, "/"), strings.Split(path, "/")
 	var vals []string
 	for i, p := range ps {
 		if name, ok := strings.CutPrefix(p, "{"); ok && strings.HasSuffix(name, "}") {
@@ -405,6 +428,9 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 	case !known || (r.Method != http.MethodGet && r.Method != http.MethodHead):
 		w.Header().Set("Allow", allow)
 		s.refuseMethod(w, r)
+	case fieldTooLong(r.URL.Query()):
+		// A write's query is in the form the write guard caps.
+		s.refuseFieldTooLong(w, r)
 	default:
 		h(w, r)
 	}
