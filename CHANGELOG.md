@@ -60,6 +60,7 @@ Static MIG is the default; Dynamic MIG is a Technology Preview. Everything below
 - Preflight check 16, who can change namespaces: fails when a subject other than a cluster administrator can create, update or patch namespaces (platform ServiceAccounts ignored by rule, trusted identities acknowledged in `PREFLIGHT_ACKNOWLEDGED_NAMESPACE_WRITERS`) and when the project request template sets the team or organisation label from a parameter. `scripts/preflight.sh --check namespace-writers` runs it alone.
 - `gpupool-write-protection`: only the controller and cluster administrators write the status of a `GPUPool`, and the controller creates one only for a listed pool with the defaults.
 - Security, step 12c: the base images moved to the digests of 4 December 2026 (the UBI 10 and UBI 9 Go toolsets, Go 1.27.4; the hardened static image was already the newest).
+- `gpureservation-policy`: only the portal's ServiceAccount and cluster administrators may add or change the Reclaim-now annotation `opengpuaas.io/reclaim` (anyone who may write the reservation may still remove it; audit M1), and only the controller, or whoever may update `gpureservations/finalizers`, may add the release finalizer `opengpuaas.io/release` (step 8f).
 
 ### Changed
 
@@ -109,8 +110,8 @@ Static MIG is the default; Dynamic MIG is a Technology Preview. Everything below
 
 - Dynamic MIG is a Technology Preview, not for production; Static MIG is the default.
 - Everything is proven only on the simulated driver in `hack/sim-driver`. Nothing has run on real GPUs; the list to check there is in [docs/real-gpu-test.md](docs/real-gpu-test.md), "Re-check on real GPUs". The OLM operator, bundle and catalog are experimental: never installed through OLM on a cluster.
-- Decisions parked for the owner that affect users, each with a safe default in the code: a policy rule against adding the release finalizer by a user (a user who adds it at creation skips admission and the churn limit); an admission rule that limits the reclaim annotation to administrators (today whoever may change a reservation may set it); a controller-side cap on the waiting list per team (the portal's join is bound by the quota, `oc` only by the churn limit); strict first-in-first-out in whole-card pools (today the oldest request that fits goes first); billing continues while a card is unhealthy; maintenance warnings are shown with a text to copy and are not mailed.
-- Audit M1: "Reclaim now" is honoured from any writer of a reservation (the annotation is not limited to administrators, and a mark dated in the future counts), so a user can make the controller record `Reclaimed` on their own reservation.
+- Decisions parked for the owner that affect users, each with a safe default in the code: a controller-side cap on the waiting list per team (the portal's join is bound by the quota, `oc` only by the churn limit); strict first-in-first-out in whole-card pools (today the oldest request that fits goes first); billing continues while a card is unhealthy; maintenance warnings are shown with a text to copy and are not mailed.
+- Audit M1, the rest: a "Reclaim now" mark dated in the future counts (only an administrator can write the mark).
 - Audit M2: a Lifetime request that is released or expires while pending is not closed with the reason in the trail, and the controller and the portal disagree on approving during the Expired grace (the portal refuses).
 - Audit M3: after a missed close during a billing store outage, a reservation placed again can have the gap billed as held.
 - Idle release is on by default but does nothing until an activity source is set (`--activity-source` is `none` by default).
