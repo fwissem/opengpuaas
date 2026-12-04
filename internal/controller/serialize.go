@@ -316,9 +316,18 @@ func decideQueue(self *v1alpha1.GPUReservation, v queueView, enabled bool, lim q
 }
 
 // queuedMessage is the Reserved condition's message of a queued assignment.
-func queuedMessage(pool string, d queueDecision) string {
-	return fmt.Sprintf("waiting for the placement of %s/%s in pool %s to finish (position %d)",
-		d.Ahead.Namespace, d.Ahead.Name, pool, d.Position)
+// The reader may see its own namespace's reservations and the names of its
+// team's other namespaces, never another team's: the reservation ahead is named
+// only in the same namespace, a team's other namespace only by its name.
+func queuedMessage(self *v1alpha1.GPUReservation, pool string, d queueDecision) string {
+	ahead := "a reservation of another team"
+	switch {
+	case d.Ahead.Namespace == self.Namespace:
+		ahead = client.ObjectKeyFromObject(d.Ahead).String()
+	case self.Status.Team != "" && d.Ahead.Status.Team == self.Status.Team:
+		ahead = "a reservation of namespace " + d.Ahead.Namespace + " of your team"
+	}
+	return fmt.Sprintf("waiting for the placement of %s in pool %s to finish (position %d)", ahead, pool, d.Position)
 }
 
 // queueRequeue is when a queued assignment looks again: after
@@ -395,7 +404,7 @@ func (r *GPUReservationReconciler) takeTurn(ctx context.Context, ga *v1alpha1.GP
 	if waiting {
 		return queueRequeue(d)
 	}
-	msg := queuedMessage(pool, d)
+	msg := queuedMessage(ga, pool, d)
 	prev := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved)
 	if prev == nil || prev.Reason != v1alpha1.ReasonQueued {
 		r.recorder.Event(ga, corev1.EventTypeNormal, eventQueued, msg)
