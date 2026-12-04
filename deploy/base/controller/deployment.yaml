@@ -100,6 +100,10 @@ spec:
             # entries the overlays patch by position keep their places.
             - --type-attribute=type
             - --parent-attribute=parentUUID
+            # The driver and CUDA version attributes, shown per pool
+            # (informational). The NVIDIA driver's names.
+            - --driver-version-attribute=driverVersion
+            - --cuda-version-attribute=cudaDriverVersion
           ports:
             - name: metrics
               containerPort: 8443

@@ -15,6 +15,7 @@
     {{if not .Problem}}<span class="muted">{{.CardCount}} card{{if ne .CardCount 1}}s{{end}}</span>{{end}}
     {{if .FragmentedCards}}<span class="label label-orange">{{.FragmentedCards}} with split free memory</span>{{end}}
   </div>
+  {{if not .Problem}}<p class="muted">{{.VersionsText}}</p>{{end}}
   <details>
     <summary>Raw names</summary>
     <dl class="facts"><dt>DeviceClass</dt><dd><code>{{.Name}}</code></dd>{{if .Model}}<dt>Model</dt><dd><code>{{.Model}}</code></dd>{{end}}</dl>

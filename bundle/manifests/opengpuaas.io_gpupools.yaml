@@ -378,6 +378,10 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              cudaVersion:
+                description: 'CUDAVersion: see DriverVersion.'
+                maxLength: 200
+                type: string
               demand:
                 description: |-
                   Demand are the pool's demand figures over the last 24 hours, for
@@ -442,6 +446,15 @@ spec:
                 - since
                 - waiting
                 type: object
+              driverVersion:
+                description: |-
+                  DriverVersion and CUDAVersion are the driver and CUDA versions the
+                  pool's devices publish (the controller's --driver-version-attribute
+                  and --cuda-version-attribute): the one value they agree on, "mixed:
+                  a / b" when they differ. Empty: not published. Informational: they
+                  never decide fit.
+                maxLength: 200
+                type: string
               migMode:
                 description: |-
                   MIGMode is how the pool's driver publishes capacity, detected from all

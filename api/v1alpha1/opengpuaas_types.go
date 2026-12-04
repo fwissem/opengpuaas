@@ -471,6 +471,20 @@ type OpenGPUaaSAttributes struct {
 	// +kubebuilder:validation:MaxLength=128
 	// +kubebuilder:validation:Pattern=`^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,31})?$`
 	Position *string `json:"position,omitempty"`
+	// DriverVersion is the attribute holding a device's driver version,
+	// shown per pool (informational).
+	// +optional
+	// +kubebuilder:default=driverVersion
+	// +kubebuilder:validation:MaxLength=128
+	// +kubebuilder:validation:Pattern=`^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,31})?$`
+	DriverVersion string `json:"driverVersion,omitempty"`
+	// CUDAVersion is the attribute holding a device's CUDA version, shown
+	// per pool (informational).
+	// +optional
+	// +kubebuilder:default=cudaDriverVersion
+	// +kubebuilder:validation:MaxLength=128
+	// +kubebuilder:validation:Pattern=`^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z_][A-Za-z0-9_]{0,31})?$`
+	CUDAVersion string `json:"cudaVersion,omitempty"`
 }
 
 // OpenGPUaaSPlacement mirrors the controller's placement arguments.

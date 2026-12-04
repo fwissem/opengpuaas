@@ -50,6 +50,10 @@ type Options struct {
 	// ParentAttribute names the card of a device of type "mig". Empty:
 	// DefaultParentAttribute.
 	ParentAttribute string
+	// DriverVersionAttribute and CUDAVersionAttribute hold a device's
+	// driver and CUDA versions (Pool.DriverVersion, Pool.CUDAVersion).
+	// Empty: DefaultDriverVersionAttribute, DefaultCUDAVersionAttribute.
+	DriverVersionAttribute, CUDAVersionAttribute string
 }
 
 // Device is one device of the pool on its card, with what the choice of a
@@ -366,6 +370,12 @@ type Pool struct {
 	// Model is the product name shared by every device of the pool; empty
 	// when the devices disagree or do not all carry the product attribute.
 	Model string
+	// DriverVersion and CUDAVersion are the versions the pool's devices
+	// publish (Options.DriverVersionAttribute, CUDAVersionAttribute): the
+	// one value they agree on, "mixed: a / b" when they differ, empty when
+	// none publishes it. At most MaxVersionsLength. Informational: they
+	// never decide fit (Rule 2).
+	DriverVersion, CUDAVersion string
 	// Sizes are the distinct memory capacities of the pool's devices,
 	// smallest first. A device without a memory capacity has no size.
 	Sizes []Size
@@ -599,6 +609,7 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 	cards := map[string]*Card{}
 	models := map[string]bool{}
 	missingModel := false
+	driverVersions, cudaVersions := versionSet{}, versionSet{}
 	for _, sd := range devices {
 		if !matches(ctx, compiled, driver, sd.dev) {
 			continue
@@ -608,6 +619,8 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 		} else {
 			missingModel = true
 		}
+		driverVersions.add(sd.dev.Attributes, driver, opts.driverVersionAttribute())
+		cudaVersions.add(sd.dev.Attributes, driver, opts.cudaVersionAttribute())
 
 		card := lay.card(sd)
 		c, ok := cards[card.ID]
@@ -658,6 +671,7 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 			p.Model = m
 		}
 	}
+	p.DriverVersion, p.CUDAVersion = driverVersions.String(), cudaVersions.String()
 	for _, c := range cards {
 		slices.Sort(c.Devices)
 		c.Devices = slices.Compact(c.Devices)
