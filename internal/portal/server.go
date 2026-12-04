@@ -244,12 +244,20 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 	return s, nil
 }
 
+// maxRoutePath bounds the path matched against a route pattern; the longest
+// route path, with a namespace and a 253-byte name, is under 400 bytes.
+const maxRoutePath = 2048
+
 // matchRoute matches path against a route pattern, whose segments are
 // literal or {name} (exactly one non-empty segment). It returns the values
 // of the named segments, in order, as name, value pairs.
 func matchRoute(pattern, path string) ([]string, bool) {
 	if !strings.Contains(pattern, "{") {
 		return nil, pattern == path
+	}
+	// Counted, not split: a long path is never split once per pattern (F12).
+	if len(path) > maxRoutePath || strings.Count(path, "/") != strings.Count(pattern, "/") {
+		return nil, false
 	}
 	ps, xs := strings.Split(pattern, "/"), strings.Split(path, "/")
 	if len(ps) != len(xs) {
