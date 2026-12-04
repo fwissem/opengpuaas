@@ -336,6 +336,24 @@ func templateOf(c *resourcev1.ResourceClaim) *resourcev1.ResourceClaimTemplate {
 	}
 }
 
+// TestPolicyClaimWithoutRequests (F16): a claim or template that requests no
+// device names no GPU pool. The write-protection policies must let it
+// through, not fail closed on it with an evaluation error (its requests are
+// null in the object the policies see).
+func TestPolicyClaimWithoutRequests(t *testing.T) {
+	ctx := testCtx(t)
+	alice := clientAs(t, aliceIdentity)
+	on := policyNamespace(t, true, nil)
+
+	claim := &resourcev1.ResourceClaim{ObjectMeta: metav1.ObjectMeta{Name: "no-requests", Namespace: on}}
+	wantAllowed(t, "create of a claim without requests", alice.Create(ctx, claim))
+	claim.Labels = map[string]string{"edited": "true"}
+	wantAllowed(t, "update of a claim without requests", alice.Update(ctx, claim))
+	wantAllowed(t, "delete of a claim without requests", alice.Delete(ctx, claim))
+	template := &resourcev1.ResourceClaimTemplate{ObjectMeta: metav1.ObjectMeta{Name: "no-requests", Namespace: on}}
+	wantAllowed(t, "create of a template without requests", alice.Create(ctx, template, client.DryRunAll))
+}
+
 func TestPolicyUserCannotWriteGPUClaims(t *testing.T) {
 	ctx := testCtx(t)
 	alice := clientAs(t, aliceIdentity)

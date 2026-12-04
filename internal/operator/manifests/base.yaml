@@ -3600,6 +3600,7 @@ spec:
       variables.targets.exists(t,
 
         has(t.spec.spec.devices) && has(t.spec.spec.devices.requests) &&
+        type(t.spec.spec.devices.requests) == list &&
         t.spec.spec.devices.requests.exists(r,
           (has(r.exactly) && r.exactly.deviceClassName in variables.pools) ||
           (has(r.firstAvailable) && r.firstAvailable.exists(s, s.deviceClassName in variables.pools))))
@@ -3659,6 +3660,7 @@ spec:
       variables.targets.exists(t,
 
         has(t.spec.devices) && has(t.spec.devices.requests) &&
+        type(t.spec.devices.requests) == list &&
         t.spec.devices.requests.exists(r,
           (has(r.exactly) && r.exactly.deviceClassName in variables.pools) ||
           (has(r.firstAvailable) && r.firstAvailable.exists(s, s.deviceClassName in variables.pools))))
