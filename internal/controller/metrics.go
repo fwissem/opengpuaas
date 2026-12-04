@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -40,6 +41,15 @@ const (
 	transitionUnhealthy = "unhealthy"
 	transitionHealthy   = "healthy"
 
+	// Maintenance mode (Part B): the cards in maintenance, and (state
+	// metrics) the reservations still running on them, by state.
+	metricCardsInMaintenance             = "opengpuaas_cards_in_maintenance"
+	metricReservationsOnMaintenanceCards = "opengpuaas_reservations_on_maintenance_cards"
+
+	// Values of the state label of the maintenance metrics.
+	maintenanceScheduled = "scheduled"
+	maintenanceStarted   = "started"
+
 	// The activity source (--activity-source): its health, its polls and the
 	// join of allocated devices to its readings.
 	metricActivitySourceUp         = "opengpuaas_activity_source_up"
@@ -66,6 +76,9 @@ const (
 	stateHeld  = "held"
 	// stateUnhealthy: devices that would be free on an unhealthy card.
 	stateUnhealthy = "unhealthy"
+	// stateMaintenance: devices that would be free on a healthy card in
+	// maintenance now.
+	stateMaintenance = "maintenance"
 
 	// Values of the result label of metricPlacements.
 	placementPosition  = "position"
@@ -95,7 +108,7 @@ const (
 var (
 	poolDevices = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: metricPoolDevices,
-		Help: "Devices of a GPU pool per size: all of them (state=total), those that could be allocated now (state=free, each counted on its own), those that would be free but are held back on cards reserved for whole-card use (state=held), and those that would be free but whose card the driver reports unhealthy (state=unhealthy). total - free - held - unhealthy are in use or blocked by a device in use.",
+		Help: "Devices of a GPU pool per size: all of them (state=total), those that could be allocated now (state=free, each counted on its own), those that would be free but are held back on cards reserved for whole-card use (state=held), those that would be free but whose card the driver reports unhealthy (state=unhealthy), and those that would be free on a card in maintenance now (state=maintenance). total - free - held - unhealthy - maintenance are in use or blocked by a device in use.",
 	}, []string{"pool", "size", "state"})
 	cardRemainingRatio = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: metricCardRemainingRatio,
@@ -144,6 +157,10 @@ var (
 		Name: metricCardHealthTransitions,
 		Help: "Cards of a GPU pool that turned unhealthy (to=unhealthy) or healthy again (to=healthy), counted by the leader from one refresh of the pool's inventory to the next; the first refresh after a start counts nothing.",
 	}, []string{"pool", "to"})
+	cardsInMaintenance = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: metricCardsInMaintenance,
+		Help: "Cards of a GPU pool in maintenance (spec.maintenance of its GPUPool), by state: scheduled before the date, started from it. Only entries that name a card of the pool count.",
+	}, []string{"pool", "state"})
 
 	// The source gauges have no label: a vector without labels serves no
 	// series until it is set, so a controller with no source serves none and
@@ -223,7 +240,7 @@ var rejectionReasons = []string{
 
 func init() {
 	metrics.Registry.MustRegister(poolDevices, cardRemainingRatio, placements, requestsRejected, queueLength, fullCardOnlyCards,
-		expiryPodsStopped, expiryDeleted, idleReleased, poolInfo, cardsUnhealthy, cardHealthTransitions,
+		expiryPodsStopped, expiryDeleted, idleReleased, poolInfo, cardsUnhealthy, cardHealthTransitions, cardsInMaintenance,
 		activitySourceUp, activitySourceInfo, activityPolls, activityPollDuration, activityDevicesUnmatched,
 		billingHoldNotRecorded, billingStoreUnwritable, billingLedgerReady, billingUpdateErrors,
 		billingRecordWrites, billingWriteFailures, billingRecordsRetired, billingOrphansClosed, billingSplitsExhausted)
@@ -257,16 +274,29 @@ func recordPool(p *inventory.Pool) {
 		poolDevices.WithLabelValues(p.Name, s.Memory.String(), stateFree).Set(float64(s.Free))
 		poolDevices.WithLabelValues(p.Name, s.Memory.String(), stateHeld).Set(float64(s.Held))
 		poolDevices.WithLabelValues(p.Name, s.Memory.String(), stateUnhealthy).Set(float64(s.Unhealthy))
+		poolDevices.WithLabelValues(p.Name, s.Memory.String(), stateMaintenance).Set(float64(s.Maintenance))
 	}
 	sick := map[string]int{"memory_errors": 0, "off_bus": 0, "other": 0}
+	away := map[string]int{maintenanceScheduled: 0, maintenanceStarted: 0}
+	now := time.Now()
 	for _, c := range p.Cards {
 		cardRemainingRatio.WithLabelValues(p.Name, c.ID).Set(placement.RemainingRatio(c))
 		if c.Health != inventory.HealthOK {
 			sick[healthLabel(c.Health)]++
 		}
+		switch {
+		case c.Maintenance == nil:
+		case c.Maintenance.After(now):
+			away[maintenanceScheduled]++
+		default:
+			away[maintenanceStarted]++
+		}
 	}
 	for reason, n := range sick {
 		cardsUnhealthy.WithLabelValues(p.Name, reason).Set(float64(n))
+	}
+	for state, n := range away {
+		cardsInMaintenance.WithLabelValues(p.Name, state).Set(float64(n))
 	}
 	setPublishedSizes(p.Name, sizes)
 }
@@ -279,6 +309,7 @@ func forgetPool(name string) {
 	cardRemainingRatio.DeletePartialMatch(prometheus.Labels{"pool": name})
 	cardsUnhealthy.DeletePartialMatch(prometheus.Labels{"pool": name})
 	cardHealthTransitions.DeletePartialMatch(prometheus.Labels{"pool": name})
+	cardsInMaintenance.DeletePartialMatch(prometheus.Labels{"pool": name})
 	fullCardOnlyCards.DeleteLabelValues(name)
 	setPublishedSizes(name, nil)
 }
@@ -352,6 +383,7 @@ func MetricNames() []string {
 		metricReservationsIdle, metricReservationsUnknown, metricReservationsOversized, metricReservationsIdleReleaseScheduled,
 		metricPoolMIGMode, metricPoolMIGModeMismatch, metricReservationsNotPublished,
 		metricCardsUnhealthy, metricCardHealthTransitions, metricReservationsCardUnhealthy,
+		metricCardsInMaintenance, metricReservationsOnMaintenanceCards,
 		metricActivitySourceUp, metricActivitySourceInfo, metricActivityPolls, metricActivityDevicesUnmatched,
 		metricActivityPollDuration + "_bucket", metricActivityPollDuration + "_sum", metricActivityPollDuration + "_count",
 		metricBillingHoldNotRecorded, metricBillingStoreUnwritable, metricBillingLedgerReady, metricBillingUpdateErrors,

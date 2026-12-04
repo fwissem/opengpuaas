@@ -1,20 +1,14 @@
 package controller
 
 import (
-	"context"
 	"fmt"
 	"slices"
 
 	resourcev1 "k8s.io/api/resource/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/placement"
-	"github.com/fwissem/opengpuaas/internal/pools"
 )
 
 // Cards reserved for whole-card use (docs/architecture.md, section 5,
@@ -101,16 +95,30 @@ func exclusionTooLarge(pool *inventory.Pool, size resource.Quantity, driver, att
 
 // excludedCounts counts the cards a claim of the size rules out
 // (placement.Excluded): those reserved for whole-card use and the unhealthy
-// ones (a card that is both counts as unhealthy).
+// ones (a card that is both counts as unhealthy). Healthy cards withdrawn
+// for maintenance are maintenanceExcluded's.
 func excludedCounts(pool *inventory.Pool, size resource.Quantity) (reserved, unhealthy int) {
 	for _, c := range placement.Excluded(pool, size) {
-		if c.Health != inventory.HealthOK {
+		switch {
+		case c.Health != inventory.HealthOK:
 			unhealthy++
-		} else {
+		case !c.Withdrawn:
 			reserved++
 		}
 	}
 	return reserved, unhealthy
+}
+
+// maintenanceExcluded counts the healthy cards a claim of the size rules out
+// because they are withdrawn for maintenance.
+func maintenanceExcluded(pool *inventory.Pool, size resource.Quantity) int {
+	n := 0
+	for _, c := range placement.Excluded(pool, size) {
+		if c.Health == inventory.HealthOK && c.Withdrawn {
+			n++
+		}
+	}
+	return n
 }
 
 // exclusionValues are the excluded cards' values, for a log line.
@@ -123,21 +131,6 @@ func exclusionValues(excl *cardExclusion) []string {
 		out[i] = c.Value
 	}
 	return out
-}
-
-// fullCardOnly reads the cards of the pool reserved for whole-card use from
-// its GPUPool, in the cache: the GPUPool watch requeues the pool's
-// assignments when the list changes. While the GPUPool does not exist, or
-// the API server does not serve the kind, no card is reserved.
-func (r *GPUReservationReconciler) fullCardOnly(ctx context.Context, pool string) (map[string]bool, error) {
-	var gp v1alpha1.GPUPool
-	if err := r.client.Get(ctx, client.ObjectKey{Name: pool}, &gp); err != nil {
-		if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("read the cards reserved for whole-card use from GPUPool %s: %w", pool, err)
-	}
-	return pools.CardSet(gp.Spec.WholeCardOnlyCards), nil
 }
 
 // maxNamedCards bounds the cards the reason of a claim made again names: the
@@ -166,7 +159,7 @@ func unsafeUnderMarking(claim *resourcev1.ResourceClaim, excl *cardExclusion, si
 		preferred := claim.Annotations[AnnotationPreferredCard]
 		for _, c := range excl.Cards {
 			if c.Value == preferred {
-				return fmt.Sprintf("it prefers card %s, now reserved for whole-card use or unhealthy", preferred)
+				return fmt.Sprintf("it prefers card %s, now reserved for whole-card use, unhealthy or in maintenance", preferred)
 			}
 		}
 	}
@@ -181,7 +174,7 @@ func unsafeUnderMarking(claim *resourcev1.ResourceClaim, excl *cardExclusion, si
 		}
 	}
 	if len(missing) > 0 {
-		return fmt.Sprintf("it does not rule out %s, now reserved for whole-card use or unhealthy", truncatedList(missing, maxNamedCards))
+		return fmt.Sprintf("it does not rule out %s, now reserved for whole-card use, unhealthy or in maintenance", truncatedList(missing, maxNamedCards))
 	}
 	return ""
 }

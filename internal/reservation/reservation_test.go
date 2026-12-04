@@ -155,6 +155,51 @@ func TestFormat(t *testing.T) {
 	}
 }
 
+// TestEnd: when a reservation stops holding its device, as maintenance
+// judges it (Part B): never for an active Lifetime; at its deletion date in
+// the Expired grace; at its expiry; before the first expiry, at creation +
+// spec.duration.
+func TestEnd(t *testing.T) {
+	created := time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC)
+	expires := created.Add(72 * time.Hour)
+	deleteAfter := expires.Add(time.Hour)
+	approved := &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved}
+	lifetimeOn := []metav1.Condition{{Type: v1alpha1.ConditionLifetime, Status: metav1.ConditionTrue}}
+	tests := []struct {
+		name        string
+		ga          v1alpha1.GPUReservation
+		want        time.Time
+		wantEndless bool
+	}{
+		{"before the first expiry", v1alpha1.GPUReservation{Spec: v1alpha1.GPUReservationSpec{Duration: &metav1.Duration{Duration: 24 * time.Hour}}},
+			created.Add(24 * time.Hour), false},
+		{"at its expiry", v1alpha1.GPUReservation{Spec: v1alpha1.GPUReservationSpec{Duration: &metav1.Duration{Duration: time.Hour}},
+			Status: v1alpha1.GPUReservationStatus{Phase: v1alpha1.PhaseReserved, ExpiresAt: &metav1.Time{Time: expires}}}, expires, false},
+		{"in the Expired grace", v1alpha1.GPUReservation{Status: v1alpha1.GPUReservationStatus{Phase: v1alpha1.PhaseExpired,
+			ExpiresAt: &metav1.Time{Time: expires}, DeleteAfter: &metav1.Time{Time: deleteAfter}}}, deleteAfter, false},
+		{"an active Lifetime", v1alpha1.GPUReservation{Spec: v1alpha1.GPUReservationSpec{Kind: v1alpha1.KindLifetime, Approval: approved},
+			Status: v1alpha1.GPUReservationStatus{Conditions: lifetimeOn}}, time.Time{}, true},
+		{"no duration", v1alpha1.GPUReservation{}, time.Time{}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.ga.CreationTimestamp = metav1.NewTime(created)
+			end, endless := End(&tt.ga)
+			if !end.Equal(tt.want) || endless != tt.wantEndless {
+				t.Errorf("End = %v, %v; want %v, %v", end, endless, tt.want, tt.wantEndless)
+			}
+			if got, want := HoldsPast(&tt.ga, expires), endless || end.After(expires); got != want {
+				t.Errorf("HoldsPast(expiry) = %v, want %v", got, want)
+			}
+		})
+	}
+	ga := tests[1].ga
+	ga.CreationTimestamp = metav1.NewTime(created)
+	if HoldsPast(&ga, expires) || !HoldsPast(&ga, expires.Add(-time.Second)) {
+		t.Error("a reservation ending at the date does not hold past it; one ending a second later does")
+	}
+}
+
 // TestLifetimeActive: only kind Lifetime, approved, with the condition
 // Lifetime True is an active Lifetime; every other combination is Timed.
 func TestLifetimeActive(t *testing.T) {

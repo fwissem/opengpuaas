@@ -490,6 +490,39 @@ func TestAdminLifetimeRefusedWhenDeviceNotPublished(t *testing.T) {
 	})
 }
 
+// TestAdminLifetimeHeldOnACardInMaintenance (Part B): an endless
+// reservation would run past any maintenance date, so a request on a card in
+// maintenance is shown held like a gone slice: Approve disabled with the
+// reason, a POST refused (409) and nothing written; Refuse stays.
+func TestAdminLifetimeHeldOnACardInMaintenance(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	setLifetimeLimit(s, "40Gi")
+	from := s.clk.Now().Add(72 * time.Hour)
+	s.invr.mu.Lock()
+	s.invr.gpuPools[0].Spec.Maintenance = []v1alpha1.CardMaintenance{{Card: "GPU-0", From: metav1.NewTime(from)}}
+	s.invr.mu.Unlock()
+	ga := waitingLifetimeRequest(s, "team-b", "wanted")
+	ga.Status.ResourcePool = "node-a"
+	s.kube.put(ga)
+	ga = s.kube.get(ga.Namespace, ga.Name)
+	const why = "its card is in maintenance from"
+	body := s.do("GET", "/admin/approvals", "root").Body.String()
+	if f := formTo(t, body, "/admin/approvals/team-b/wanted/approve"); !strings.Contains(f.HTML, "disabled") {
+		t.Errorf("Approve is not disabled: %s", f.HTML)
+	}
+	if !strings.Contains(body, why) {
+		t.Error("the queue does not say why")
+	}
+	if strings.Contains(formTo(t, body, "/admin/approvals/team-b/wanted/refuse").HTML, "disabled") {
+		t.Error("Refuse is disabled")
+	}
+	rec := s.adminPost(t, "/admin/approvals/team-b/wanted/approve", "root", decisionForm(ga), true)
+	if got := textOf(rec.Body.String()); rec.Code != http.StatusConflict || !strings.Contains(got, why) || len(s.kube.writes) != 0 {
+		t.Errorf("approve: %d %s, writes %v", rec.Code, got, s.kube.writes)
+	}
+}
+
 func TestApprovalsLinkOnlyForAdministrators(t *testing.T) {
 	t.Parallel()
 	s := newAdminServer(t)
