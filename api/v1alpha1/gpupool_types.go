@@ -23,6 +23,10 @@ const (
 	// entry that is already effective: the edit is ignored, the past keeps
 	// its price.
 	PoolConditionPricingApplied = "PricingApplied"
+	// PoolConditionCardsHealthy is false while the driver reports one of the
+	// pool's cards unhealthy (status.unhealthyCards); the message names at
+	// most five cards and their reasons.
+	PoolConditionCardsHealthy = "CardsHealthy"
 )
 
 // Condition reasons of a GPUPool.
@@ -38,6 +42,8 @@ const (
 	PoolReasonSharedDevices        = "SharedDevices"
 	PoolReasonPricingApplied       = "PricingApplied"
 	PoolReasonAppliedWeightChanged = "AppliedWeightChanged"
+	PoolReasonCardsHealthy         = "Healthy"
+	PoolReasonCardsUnhealthy       = "Unhealthy"
 )
 
 // GPUPoolSpec is written by administrators.
@@ -219,6 +225,13 @@ type GPUPoolStatus struct {
 	// +kubebuilder:validation:Minimum=0
 	CardsPerNode int32 `json:"cardsPerNode"`
 
+	// UnhealthyCards is the number of the pool's cards the driver reports
+	// unhealthy (a NoSchedule or NoExecute taint on one of their devices):
+	// they take no new reservation.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	UnhealthyCards int32 `json:"unhealthyCards,omitempty"`
+
 	// Sizes are the sizes the pool offers, smallest first, as canonical
 	// quantities. Empty: not published.
 	// +optional
@@ -246,7 +259,7 @@ type GPUPoolStatus struct {
 	AppliedPricing []AppliedPriceWeight `json:"appliedPricing,omitempty"`
 
 	// Conditions: DeviceClassFound, SlicesSeen, Listed, SharingSafe,
-	// MIGModeMismatch, PricingApplied.
+	// MIGModeMismatch, PricingApplied, CardsHealthy.
 	// +optional
 	// +listType=map
 	// +listMapKey=type

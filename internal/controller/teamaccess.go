@@ -126,7 +126,7 @@ const settingsUnreadableMessage = "the team label key cannot be read from the po
 func (r *GPUReservationReconciler) applyTeamState(ga *v1alpha1.GPUReservation, st teamAccessState, pending *time.Time) {
 	held := ""
 	if pending != nil {
-		held = fmt.Sprintf("; renewal pending: spec.duration asks for an expiry at %s, applied once team access is back", pending.Format(time.RFC3339))
+		held = fmt.Sprintf("; renewal pending: spec.duration asks for an expiry at %s, applied once team access is back", pending.UTC().Format(time.RFC3339))
 	}
 	if st.status == metav1.ConditionUnknown {
 		msg := settingsUnreadableMessage
@@ -140,15 +140,15 @@ func (r *GPUReservationReconciler) applyTeamState(ga *v1alpha1.GPUReservation, s
 		setCondition(ga, v1alpha1.ConditionTeamAccess, status, reason, msg+held)
 		return
 	}
-	runs := fmt.Sprintf("this assignment keeps running until it expires at %s; it cannot be renewed", expiryText(ga))
+	runs := fmt.Sprintf("this reservation keeps running until it expires at %s; it cannot be renewed", expiryText(ga))
 	var off string
 	switch st.reason {
 	case v1alpha1.ReasonNoTeamLabel:
-		off = fmt.Sprintf("namespace %s has no team (label %s): %s and new assignments are refused", ga.Namespace, st.key, runs)
+		off = fmt.Sprintf("namespace %s has no team (label %s): %s and new reservations are refused", ga.Namespace, st.key, runs)
 	case v1alpha1.ReasonTeamChanged:
 		off = fmt.Sprintf("namespace %s moved from team %s to team %s: %s: request a new one", ga.Namespace, ga.Status.Team, st.current, runs)
 	case v1alpha1.ReasonTeamDisabled:
-		off = fmt.Sprintf(v1alpha1.TeamDisabledMessage+": %s and new assignments wait", ga.Status.Team, runs)
+		off = fmt.Sprintf(v1alpha1.TeamDisabledMessage+": %s and new reservations wait", ga.Status.Team, runs)
 		if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved); c != nil && c.Reason == v1alpha1.ReasonTeamDisabled {
 			off = teamPendingMessage(ga, st)
 		}

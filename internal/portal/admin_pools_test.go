@@ -951,7 +951,7 @@ func TestPoolsPageShowsFixedLayout(t *testing.T) {
 		"(MIG Manager or nvidia-smi, then a restart of the driver's GPU plugin)."
 	const mismatch = "pool pool-a: the cluster is set to Static MIG but the driver publishes dynamic MIG devices; " +
 		"no new reservation on this pool until an administrator aligns the setting or the driver. Reservations already running are not affected."
-	const gone = "the slice SIM-A-80GB #1, 40 GB slice is no longer published by the driver (an administrator changed the card's layout); " +
+	const gone = "the slice SIM-A-80GB #1, 40 GB slice is no longer published by the driver (a re-cut or a card fault); " +
 		"the reservation is kept and counted until you delete it; reserve again for a new slice"
 	holder := assignment("one", "pool-a", "node-a", "s-0-0", v1alpha1.PhaseReserved)
 	for _, tc := range []struct {
@@ -1149,5 +1149,20 @@ func TestSliceHolder(t *testing.T) {
 				t.Errorf("holder %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestAdminPagesShowUnhealthyCards: the Pools and Fragmentation pages name
+// the reason of a card the driver reports unhealthy, on the card's row.
+func TestAdminPagesShowUnhealthyCards(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	taintDevices(s.srv.inventory.reader.(*invReader), driverA, "offBus", "card-1-part-3")
+	const chip = `<span class="label label-red">Unhealthy: off the bus</span>`
+	for _, page := range []string{"/admin/pools", "/admin/fragmentation"} {
+		body := s.do("GET", page, "root").Body.String()
+		if n := strings.Count(body, chip); n != 1 {
+			t.Errorf("%s shows the unhealthy chip %d times, want once: %s", page, n, body)
+		}
 	}
 }

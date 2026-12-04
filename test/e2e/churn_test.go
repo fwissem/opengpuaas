@@ -93,7 +93,7 @@ func overCreationLimit(t *testing.T, ga *v1alpha1.GPUReservation, count, limit i
 	})
 	msg := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionReserved).Message
 	want := regexp.MustCompile(fmt.Sprintf(`^namespace %s created %d reservations in the last hour; `+
-		`the limit set by the administrator is %d per hour; try again after \d\d:\d\d UTC$`, regexp.QuoteMeta(ga.Namespace), count, limit))
+		`the limit set by the administrator is %d per hour; try again after \d{4}-\d\d-\d\d \d\d:\d\d UTC$`, regexp.QuoteMeta(ga.Namespace), count, limit))
 	if !want.MatchString(msg) {
 		t.Errorf("refusal message %q", msg)
 	}
@@ -131,13 +131,21 @@ func TestChurnLimitOcCreate(t *testing.T) {
 	refused := ocCreate(t, newAssignment(ns, "oc-2"))
 	msg := overCreationLimit(t, refused, 2, 2)
 
+	// The page writes the retry time as a <time> element (decision 33), so the
+	// raw message text ends at "try again after " and the element follows.
+	sentence, retry, _ := strings.Cut(msg, "try again after ")
+	retryAt, parseErr := time.Parse("2006-01-02 15:04 UTC", retry)
+	if parseErr != nil {
+		t.Fatalf("the retry time of %q: %v", msg, parseErr)
+	}
+	wantHTML := sentence + `try again after <time datetime="` + retryAt.UTC().Format(time.RFC3339) + `" title="` + retry + `">`
 	session := portalLogin(t, host, tr, oauth, testUser, password)
 	poll(t, 3*time.Minute, "My namespaces shows the refusal", func(context.Context) (bool, string) {
 		code, _, b, err := portalDo(session, http.MethodGet, host, "/namespaces", nil)
 		if err != nil {
 			return false, err.Error()
 		}
-		return code == http.StatusOK && strings.Contains(textOfHTML(string(b)), msg), fmt.Sprintf("status %d", code)
+		return code == http.StatusOK && strings.Contains(string(b), wantHTML), fmt.Sprintf("status %d", code)
 	})
 	var view struct {
 		Assignments []struct{ Name, Phase, Reason, Message string } `json:"assignments"`

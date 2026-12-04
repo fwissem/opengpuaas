@@ -333,7 +333,7 @@ spec:
               conditions:
                 description: |-
                   Conditions: DeviceClassFound, SlicesSeen, Listed, SharingSafe,
-                  MIGModeMismatch, PricingApplied.
+                  MIGModeMismatch, PricingApplied, CardsHealthy.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -446,6 +446,14 @@ spec:
                 maxItems: 64
                 type: array
                 x-kubernetes-list-type: atomic
+              unhealthyCards:
+                description: |-
+                  UnhealthyCards is the number of the pool's cards the driver reports
+                  unhealthy (a NoSchedule or NoExecute taint on one of their devices):
+                  they take no new reservation.
+                format: int32
+                minimum: 0
+                type: integer
             type: object
         required:
         - spec

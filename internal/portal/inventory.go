@@ -125,9 +125,13 @@ type CardView struct {
 	// a card for whole-card use. Empty when the devices disagree.
 	Attribute string `json:"attribute,omitempty"`
 	// FullCardOnly tells that the card is reserved for whole-card use.
-	FullCardOnly bool       `json:"fullCardOnly"`
-	FullSize     string     `json:"fullSize,omitempty"`
-	Sizes        []SizeView `json:"sizes"`
+	FullCardOnly bool `json:"fullCardOnly"`
+	// Health is why the driver reports the card unhealthy, in words
+	// (pools.HealthText); empty for a healthy card. An unhealthy card takes
+	// no new reservation.
+	Health   string     `json:"health,omitempty"`
+	FullSize string     `json:"fullSize,omitempty"`
+	Sizes    []SizeView `json:"sizes"`
 	// TotalDevices is the number of devices of the card.
 	TotalDevices int `json:"totalDevices"`
 	// BusyDevices is the number of devices that cannot be allocated now:
@@ -508,6 +512,7 @@ func cardView(c *inventory.Card) CardView {
 		ID:           c.ID,
 		Attribute:    c.Attribute,
 		FullCardOnly: c.FullCardOnly,
+		Health:       pools.HealthText(c.Health),
 		Sizes:        sizeViews(c.Sizes),
 		TotalDevices: c.TotalDevices(),
 		FreeDevices:  c.FreeDevices(),

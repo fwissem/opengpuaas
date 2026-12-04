@@ -314,8 +314,8 @@ func TestNoCapacityMessageReserved(t *testing.T) {
 		{Memory: resource.MustParse("20Gi"), Total: 8, Free: 0, Held: 4, HeldCards: 2},
 	}}
 	for size, want := range map[string]string{
-		"40Gi": "Pool p is full, contact the administrator. No free 40Gi device in pool p (2 of 4 in use, 1 card reserved for whole-card use); the assignment waits for a release",
-		"20Gi": "Pool p is full, contact the administrator. No free 20Gi device in pool p (4 of 8 in use, 2 cards reserved for whole-card use); the assignment waits for a release",
+		"40Gi": "Pool p is full, contact the administrator. No free 40Gi device in pool p (2 of 4 in use, 1 card reserved for whole-card use); the reservation waits for a release",
+		"20Gi": "Pool p is full, contact the administrator. No free 20Gi device in pool p (4 of 8 in use, 2 cards reserved for whole-card use); the reservation waits for a release",
 	} {
 		if got := noCapacityMessage(pool, resource.MustParse(size)); got != want {
 			t.Errorf("noCapacityMessage(%s) = %q, want %q", size, got, want)
@@ -521,8 +521,8 @@ func TestMarkingTooLarge(t *testing.T) {
 	rec := record.NewFakeRecorder(4)
 	r := &GPUReservationReconciler{recorder: rec}
 	ga := &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"}}
-	r.markingTooLarge(ga, testPoolB, 200)
-	r.markingTooLarge(ga, testPoolB, 200)
+	r.markingTooLarge(ga, testPoolB, 200, 0)
+	r.markingTooLarge(ga, testPoolB, 200, 0)
 	c := reservedCondition(ga)
 	want := "the whole-card marking of pool " + testPoolB + " names too many cards (200) for one claim selector; reduce the list"
 	if ga.Status.Phase != v1alpha1.PhasePending || c == nil || c.Reason != v1alpha1.ReasonMarkingTooLarge || c.Message != want {

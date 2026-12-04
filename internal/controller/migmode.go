@@ -112,7 +112,7 @@ func devicePublished(
 // devicePublishedMessage is the message of DevicePublished False.
 func devicePublishedMessage(name string) string {
 	return fmt.Sprintf("the slice %s is no longer published by the driver "+
-		"(an administrator changed the card's layout); the reservation is kept and counted "+
+		"(a re-cut or a card fault); the reservation is kept and counted "+
 		"until you delete it; reserve again for a new slice", name)
 }
 
@@ -155,7 +155,7 @@ func (r *GPUReservationReconciler) applyDevicePublished(
 	}
 }
 
-// refreshDevicePublished judges DevicePublished before an extension that is
+// refreshDevicePublished judges DevicePublished and CardHealthy before an extension that is
 // not settled yet is applied, so that one arriving in the same reconcile as
 // the slice change that removed the device is refused too. Only then: in the
 // other reconciles reserve() judges it. A failed read leaves the condition
@@ -174,6 +174,7 @@ func (r *GPUReservationReconciler) refreshDevicePublished(ctx context.Context, g
 		return
 	}
 	r.applyDevicePublished(ga, &claim, sl.Items)
+	r.applyCardHealth(ga, &claim, sl.Items)
 }
 
 // devicePublishedFalse reports whether the reservation's device is flagged

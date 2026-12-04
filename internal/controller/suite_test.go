@@ -162,6 +162,9 @@ func run(m *testing.M) int {
 		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "deploy", "base", "crd")},
 		ErrorIfCRDPathMissing: true,
 	}
+	// Device.Taints in a ResourceSlice (card health) is kept only with the
+	// gate on; nothing else of the suite depends on it.
+	env.ControlPlane.GetAPIServer().Configure().Append("feature-gates", "DRADeviceTaints=true")
 
 	cfg, err := env.Start()
 	if err != nil {

@@ -71,6 +71,9 @@ type Device struct {
 	// consumes fits in what remains of its counter set, as Size.Free counts
 	// it, before any device is held back for whole-card use.
 	Free bool
+	// Health is the health of the device's card (Card.Health): a device of
+	// an unhealthy card is never Free.
+	Health Health
 	// Position is the value of the position attribute
 	// (Options.PositionAttribute), HasPosition whether the device carries
 	// it, and PositionInt whether it is an integer attribute, which a CEL
@@ -102,6 +105,10 @@ type Size struct {
 	// whole-card use that hold back at least one device of the size. Zero
 	// in a card's own sizes.
 	HeldCards int
+	// Unhealthy is the number of devices that would be free but whose card
+	// is unhealthy (Card.Health). The size stays offered (Total), so a
+	// request waits for capacity instead of being refused.
+	Unhealthy int
 }
 
 // Card is a physical card: a counter set of the driver, the parent of a MIG
@@ -142,6 +149,10 @@ type Card struct {
 	// FullCardOnly tells that the card is reserved for whole-card use
 	// (Options.FullCardOnly): it offers only FullSize for placement.
 	FullCardOnly bool
+	// Health is HealthOK, or why the card is unhealthy: the reason of the
+	// first of its devices (by name) the driver taints. An unhealthy card
+	// leaves the pool: none of its devices is free.
+	Health Health
 	// Attribute is the value of the card attribute (Options.CardAttribute)
 	// that every device of the card carries; empty when one lacks it or
 	// they disagree. AttributeInt tells that it is an integer attribute,
@@ -150,6 +161,8 @@ type Card struct {
 	AttributeInt bool
 	// attributeSeen records that Attribute was read from a first device.
 	attributeSeen bool
+	// unhealthyBy is the device that gave Health.
+	unhealthyBy string
 	// WholeDevice tells that a device of the card consumes its whole counter
 	// set: FullSize is then that device's size (the largest such).
 	WholeDevice bool
@@ -617,6 +630,9 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 		}
 		c.Devices = append(c.Devices, sd.dev.Name)
 		c.noteAttribute(sd.dev.Attributes, driver, opts.CardAttribute)
+		if h, _ := deviceHealth(sd.dev); h != HealthOK && (c.Health == HealthOK || sd.dev.Name < c.unhealthyBy) {
+			c.Health, c.unhealthyBy = h, sd.dev.Name
+		}
 
 		mem, ok := capacity(sd.dev.Capacity, driver, MemoryCapacity)
 		if !ok {
@@ -662,6 +678,10 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 		slices.SortFunc(c.Members, func(a, b Device) int { return cmp.Compare(a.Name, b.Name) })
 		slices.SortFunc(c.Sizes, func(a, b Size) int { return a.Memory.Cmp(b.Memory) })
 		lay.finish(c)
+		if c.Health != HealthOK {
+			// After finish: the memory figures describe the card as it is.
+			c.markUnhealthy(sizes)
+		}
 		if c.Attribute != "" && opts.FullCardOnly[c.Attribute] && lay.marks(c) {
 			c.holdBack(sizes)
 		}

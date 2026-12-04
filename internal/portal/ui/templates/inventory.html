@@ -47,9 +47,10 @@
         <td class="num">{{.FreeDevices}}</td>
         <td class="nowrap">{{if .LargestFree}}{{.LargestFree}}{{else}}<span class="muted">none</span>{{end}}{{if .FreeMemory}} <span class="muted">of {{.FreeMemory}} free</span>{{end}}</td>
         <td>
+          {{if .Health}}<span class="label label-red">Unhealthy: {{.Health}}</span>{{end}}
           {{if .FullCardOnly}}<span class="label label-purple">Whole card only</span>{{end}}
           {{if .Fragmented}}<span class="label label-orange">Split free memory</span>{{end}}
-          {{if and (not .FullCardOnly) (not .Fragmented) (not .BusyDevices)}}<span class="label label-green">Idle</span>{{end}}
+          {{if and (not .Health) (not .FullCardOnly) (not .Fragmented) (not .BusyDevices)}}<span class="label label-green">Idle</span>{{end}}
         </td>
       </tr>
       {{with .Bar}}<tr class="bar-row"><td colspan="6">{{template "slicebar" .}}</td></tr>{{end}}
