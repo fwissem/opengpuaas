@@ -32,6 +32,9 @@ const (
 	metricIdleReleased       = "opengpuaas_reservations_idle_released_total"
 	metricReclaims           = "opengpuaas_reclaims_total"
 	metricPoolInfo           = "opengpuaas_pool_info"
+	// metricRefusedDeleted counts the reservations refused for good at
+	// admission that the controller deleted after refusedReservationTTL (F3).
+	metricRefusedDeleted = "opengpuaas_refused_reservations_deleted_total"
 
 	// Card health (Part B): the unhealthy cards by bounded reason, and the
 	// transitions of cards between healthy and unhealthy.
@@ -139,6 +142,13 @@ var (
 		Name: metricIdleReleased,
 		Help: "Reservations the controller released for inactivity (no GPU activity for idleReleaseDelay, after the warning) and deleted. Not counted in " + metricExpiryDeleted + ".",
 	}, []string{"pool"})
+	// PromQL: increase(opengpuaas_refused_reservations_deleted_total[1h]) by
+	// reason; the stock per namespace is sum by (namespace)
+	// (opengpuaas_assignments).
+	refusedDeleted = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: metricRefusedDeleted,
+		Help: "Reservations refused for good at admission (OverCreationLimit, OverStock) that the controller deleted refusedReservationTTL after the refusal, by reason. They held no GPU and leave no billing record.",
+	}, []string{"reason"})
 	reclaims = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: metricReclaims,
 		Help: "Reservations reclaimed now (Reclaim now) whose pods the controller then stopped at once, counted when it moves the stop date to now. The pods count in " + metricExpiryPodsStopped + ".",
@@ -241,11 +251,12 @@ var rejectionReasons = []string{
 	v1alpha1.ReasonNoLevel, v1alpha1.ReasonBelowLevel,
 	v1alpha1.ReasonTooManyCards, v1alpha1.ReasonPoolModeMismatch, v1alpha1.ReasonCardMemoryUnknown,
 	v1alpha1.ReasonOverLifetimeLimit, v1alpha1.ReasonMIGModeMismatch, v1alpha1.ReasonOverCreationLimit,
+	v1alpha1.ReasonOverStock,
 }
 
 func init() {
 	metrics.Registry.MustRegister(poolDevices, cardRemainingRatio, placements, requestsRejected, queueLength, fullCardOnlyCards,
-		expiryPodsStopped, expiryDeleted, idleReleased, reclaims, poolInfo, cardsUnhealthy, cardHealthTransitions, cardsInMaintenance,
+		expiryPodsStopped, expiryDeleted, idleReleased, reclaims, refusedDeleted, poolInfo, cardsUnhealthy, cardHealthTransitions, cardsInMaintenance,
 		activitySourceUp, activitySourceInfo, activityPolls, activityPollDuration, activityDevicesUnmatched,
 		billingHoldNotRecorded, billingStoreUnwritable, billingLedgerReady, billingUpdateErrors,
 		billingRecordWrites, billingWriteFailures, billingRecordsRetired, billingOrphansClosed, billingSplitsExhausted)
@@ -255,6 +266,9 @@ func init() {
 	}
 	for _, r := range holdReasons {
 		billingHoldNotRecorded.WithLabelValues(r)
+	}
+	for _, r := range finalRefusals {
+		refusedDeleted.WithLabelValues(r)
 	}
 }
 
@@ -381,6 +395,7 @@ func MetricNames() []string {
 	return []string{
 		metricPoolDevices, metricCardRemainingRatio, metricPlacements, metricRequestsRejected, metricQueueLength,
 		metricFullCardOnlyCards, metricExpiryPodsStopped, metricExpiryDeleted, metricIdleReleased, metricReclaims, metricPoolInfo,
+		metricRefusedDeleted,
 		metricAssignments, metricAssignmentsExpiring, metricAssignmentsExpired,
 		metricTeamQuotaLimit, metricTeamQuotaUsed, metricTeamPoolOpen, metricNamespaceQuotaUsed, metricNamespaceCap,
 		metricNamespacesByLevel,

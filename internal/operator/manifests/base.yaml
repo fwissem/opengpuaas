@@ -2988,10 +2988,12 @@ spec:
       resources:
       - gpureservations
   validations:
-  - expression: '!variables.checkDelete || (variables.expiredPhase && variables.expiredCondition
-      && variables.hasDeleteAfter)'
+  - expression: '!variables.checkDelete || (variables.hasDeleteAfter && ((variables.expiredPhase
+      && variables.expiredCondition) || variables.refusedForGood))'
     message: the GPU portal controller may delete only an expired GPUReservation (phase
-      Expired, condition Expired True) with a published deletion date (status.deleteAfter)
+      Expired, condition Expired True) or one refused for good at admission without
+      a claim (phase Failed, reason OverCreationLimit or OverStock), with a published
+      deletion date (status.deleteAfter)
     reason: Forbidden
   - expression: '!variables.checkDelete || !variables.lifetimeActive'
     message: the GPU portal controller never deletes an active Lifetime reservation;
@@ -3024,6 +3026,11 @@ spec:
     name: expiredCondition
   - expression: has(oldObject.status) && has(oldObject.status.deleteAfter)
     name: hasDeleteAfter
+  - expression: has(oldObject.status) && has(oldObject.status.phase) && oldObject.status.phase
+      == "Failed" && !has(oldObject.status.claimName) && has(oldObject.status.conditions)
+      && oldObject.status.conditions.exists(c, c.type == "Reserved" && c.status ==
+      "False" && c.reason in ["OverCreationLimit", "OverStock"])
+    name: refusedForGood
   - expression: has(oldObject.spec.kind) && oldObject.spec.kind == "Lifetime" && has(oldObject.spec.approval)
       && oldObject.spec.approval.decision == "Approved" && has(oldObject.status) &&
       has(oldObject.status.conditions) && oldObject.status.conditions.exists(c, c.type

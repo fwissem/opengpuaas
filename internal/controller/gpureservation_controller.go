@@ -149,6 +149,10 @@ type GPUReservationReconciler struct {
 	creations       *churn.Log
 	creationsSynced func() bool
 	creationWindow  *atomic.Int64
+	// refusedTTL, in nanoseconds, replaces the setting refusedReservationTTL
+	// when not zero: tests only, below the setting's minute. A pointer, so
+	// the per-reconcile copies share it.
+	refusedTTL *atomic.Int64
 }
 
 // NewGPUReservationReconciler builds the reconciler from the manager.
@@ -185,6 +189,7 @@ func NewGPUReservationReconciler(mgr ctrl.Manager, cfg Config) (*GPUReservationR
 
 		creations:      churn.New(time.Now),
 		creationWindow: window,
+		refusedTTL:     &atomic.Int64{},
 	}, nil
 }
 
@@ -691,8 +696,14 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 				r.setPending(&ga, reason, rejection)
 			} else {
 				r.reject(&ga, reason, rejection)
+				// Refused for good: deleted after refusedReservationTTL (F3).
+				r.scheduleRefusedDeletion(&ga, time.Now())
 			}
-			return r.finish(ctx, orig, &ga, ctrl.Result{}, nil)
+			res, err := r.finish(ctx, orig, &ga, ctrl.Result{}, nil)
+			if err != nil || r.events.dropped {
+				return res, err
+			}
+			return r.deleteRefused(ctx, orig, &ga, res)
 		}
 		if !hasFinalizer {
 			before := ga.DeepCopy()
@@ -851,6 +862,13 @@ func (r *GPUReservationReconciler) admit(ctx context.Context, ga *v1alpha1.GPURe
 	// counts whatever else refuses it.
 	if msg := r.overCreationLimit(ga); msg != "" {
 		return v1alpha1.ReasonOverCreationLimit, msg, nil
+	}
+	// Then the stock of the namespace (F3), from the cache.
+	switch msg, err := r.overStock(ctx, ga); {
+	case err != nil:
+		return "", "", err
+	case msg != "":
+		return v1alpha1.ReasonOverStock, msg, nil
 	}
 	var ns corev1.Namespace
 	if err := r.client.Get(ctx, client.ObjectKey{Name: ga.Namespace}, &ns); err != nil {

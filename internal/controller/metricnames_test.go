@@ -17,7 +17,7 @@ var descName = regexp.MustCompile(`fqName: "([^"]+)"`)
 // (internal/portal) sees every name and no other.
 func TestMetricNames(t *testing.T) {
 	collectors := []prometheus.Collector{poolDevices, cardRemainingRatio, placements, requestsRejected, queueLength,
-		fullCardOnlyCards, expiryPodsStopped, expiryDeleted, idleReleased, reclaims, poolInfo, cardsUnhealthy, cardHealthTransitions, cardsInMaintenance, stateMetrics,
+		fullCardOnlyCards, expiryPodsStopped, expiryDeleted, idleReleased, reclaims, refusedDeleted, poolInfo, cardsUnhealthy, cardHealthTransitions, cardsInMaintenance, stateMetrics,
 		activitySourceUp, activitySourceInfo, activityPolls, activityDevicesUnmatched,
 		billingHoldNotRecorded, billingStoreUnwritable, billingLedgerReady, billingUpdateErrors,
 		billingMetrics, billingRecordWrites, billingWriteFailures, billingRecordsRetired, billingOrphansClosed, billingSplitsExhausted,
