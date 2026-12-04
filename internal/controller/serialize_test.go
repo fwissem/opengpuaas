@@ -806,6 +806,9 @@ func TestPoolMappersListOnePool(t *testing.T) {
 	}
 	if len(selectors) == 0 {
 		t.Error("no list recorded")
+	}
+}
+
 // TestTakeTurnQueuedMessageVisibility (F6): through takeTurn, the production
 // caller, the Reserved condition and the recorded Queued event name the
 // in-flight reservation ahead only as the reader may see it: its namespace and
