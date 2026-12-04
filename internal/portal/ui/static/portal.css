@@ -309,7 +309,8 @@ code, .snippet { font-family: var(--pf-t--global--font--family--mono); font-size
    written inside. in use: solid brand blue; a team's block (admin pages,
    team-1 to team-8): the team's colour; idle: amber; free: dashed outline;
    held for whole card: grey hatch; no longer published: red dashed; card
-   unhealthy: red hatch; a card in maintenance: an amber tray round the bar. */
+   unhealthy: red hatch and a red tray round the bar; a card in maintenance:
+   an amber tray round the bar. */
 .slicebar { display: flex; flex-wrap: wrap; gap: var(--pf-t--global--spacer--xs); width: 100%; margin: 0; padding: 0; list-style: none; }
 .seg {
   display: flex; flex-direction: column; justify-content: center;
@@ -359,6 +360,12 @@ code, .snippet { font-family: var(--pf-t--global--font--family--mono); font-size
   padding: var(--pf-t--global--spacer--xs);
   background: var(--pf-t--color--yellow--10);
   border: 1px solid var(--pf-t--color--yellow--60);
+  border-radius: calc(var(--gp-radius) + 4px);
+}
+.card-unhealthy .slicebar {
+  padding: var(--pf-t--global--spacer--xs);
+  background: var(--pf-t--color--red--05);
+  border: 1px solid var(--pf-t--color--red--60);   /* 8.0:1 on the white card */
   border-radius: calc(var(--gp-radius) + 4px);
 }
 .bar-note { margin: var(--pf-t--global--spacer--xs) 0 0; }
