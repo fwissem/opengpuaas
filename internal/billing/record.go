@@ -65,7 +65,7 @@ type Record struct {
 	Pool, Model     string
 	Node            string // the device's node at the first interval; "": not known
 	Memory          int64  // bytes held
-	Cards           int32 // 0: sliced
+	Cards           int32  // 0: sliced
 	QuotaTeam       string
 	Intervals       []Interval
 	EndReason       v1alpha1.UsageEndReason

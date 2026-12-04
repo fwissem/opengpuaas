@@ -44,7 +44,7 @@ func exportRows(t *testing.T) []Row {
 	closed := closedRecord("uid-1", "ns-a", 20*gi, 0, priced, t0, t0.Add(time.Hour))
 	closed.EndReason = v1alpha1.UsageEndDeleted
 	closed.Node = "worker-gpu-1"
-	odd :=Attrs{Team: "+team", Organisation: "@org", Level: "-1", Kind: v1alpha1.KindLifetime}
+	odd := Attrs{Team: "+team", Organisation: "@org", Level: "-1", Kind: v1alpha1.KindLifetime}
 	open := closedRecord("uid-2", "ns-b", gi, 0, odd, t0, time.Time{})
 	open.Model = "=HYPERLINK(\"x\")"
 	open.Intervals[0].CloseReason = ""
