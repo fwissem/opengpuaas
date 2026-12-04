@@ -53,7 +53,7 @@
   {{/* One line of figures per card over its slice bar (decision 37); the bar where the layout is fixed. */}}{{$row := .}}
   <ol class="pool-cards">
     {{range $i, $c := .Cards}}
-    <li class="pool-card{{if .Health}} card-unhealthy{{else if .Maintenance}} card-maintenance{{end}}"><p class="pool-card-name"><strong>Card {{.Number}}</strong>{{with .NodeName}} on node {{.}}{{end}}: {{.Line}}
+    <li class="pool-card{{if .Health}} card-unhealthy{{else if .Maintenance}} card-maintenance{{end}}"><p class="pool-card-name"><span><strong>Card {{.Number}}</strong>{{with .NodeName}} on node {{.}}{{end}}: {{.Line}}</span>
       {{if .Health}}<span class="label label-red">Unhealthy: {{.Health}}</span>{{else if .Maintenance}}<span class="label label-yellow">Maintenance from {{withLocalTimes .Maintenance}}</span>{{end}}{{if .FullCardOnly}} <span class="label">Whole card only</span>{{end}}</p>
       {{if $row.FixedLayout}}{{with index $row.Layouts $i}}{{with .Bar}}{{template "slicebar" .}}{{end}}{{end}}{{end}}</li>
     {{else}}

@@ -124,11 +124,11 @@ func TestInventoryPoolCard(t *testing.T) {
 		`<div class="pool-grid">`, `<section class="card">`,
 		`<h2>SIM-A 80`+nb+`GB</h2>`, `<span class="muted">2 cards, dynamic MIG, default level</span>`, `<span class="label label-green pool-free">3 slices free</span>`,
 		`<p class="pool-sizes">20`+nb+`GB slices: 3 of 8 free. 80`+nb+`GB slices: 0 of 2 free</p>`,
-		`<ol class="pool-cards">`, `<li class="pool-card"><p class="pool-card-name"><strong>Card 1</strong>: `, `<ul class="slicebar"`,
-		`<li class="pool-card"><p class="pool-card-name"><strong>Card 2</strong>: `, `<ul class="slicebar"`, `</ol>`,
+		`<ol class="pool-cards">`, `<li class="pool-card"><p class="pool-card-name"><span><strong>Card 1</strong>: `, `<ul class="slicebar"`,
+		`<li class="pool-card"><p class="pool-card-name"><span><strong>Card 2</strong>: `, `<ul class="slicebar"`, `</ol>`,
 		`<details class="pool-figures">`, `<summary>Driver and raw names</summary>`, `<p class="muted">Driver and CUDA versions not published</p>`,
 		`<h2>&lt;script&gt;alert(1)&lt;/script&gt; 80`+nb+`GB</h2>`,
-		`<li class="pool-card card-unhealthy"><p class="pool-card-name"><strong>Card 1</strong>: takes no reservation`,
+		`<li class="pool-card card-unhealthy"><p class="pool-card-name"><span><strong>Card 1</strong>: takes no reservation`,
 		`<span class="label label-red">Unhealthy</span>`, `<li class="seg seg-unhealthy`)
 	for _, gone := range []string{"<h3>Slice sizes</h3>", "<h3>Cards</h3>", "Devices busy", "Largest free"} {
 		if strings.Contains(mainContent(body), gone) {
