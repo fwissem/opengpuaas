@@ -171,3 +171,29 @@ func LifetimeActive(ga *v1alpha1.GPUReservation) bool {
 		ga.Spec.Approval != nil && ga.Spec.Approval.Decision == v1alpha1.DecisionApproved &&
 		meta.IsStatusConditionTrue(ga.Status.Conditions, v1alpha1.ConditionLifetime)
 }
+
+// End is when a reservation stops holding its device, as card maintenance
+// judges it (Part B): never (endless) for an active Lifetime or a
+// reservation without a duration; its deletion date in the Expired grace;
+// its expiry; before the first expiry is set, creation + spec.duration.
+func End(ga *v1alpha1.GPUReservation) (end time.Time, endless bool) {
+	st := &ga.Status
+	switch {
+	case LifetimeActive(ga):
+		return time.Time{}, true
+	case st.Phase == v1alpha1.PhaseExpired && st.DeleteAfter != nil:
+		return st.DeleteAfter.Time, false
+	case st.ExpiresAt != nil:
+		return st.ExpiresAt.Time, false
+	case ga.Spec.Duration != nil:
+		return ga.CreationTimestamp.Add(ga.Spec.Duration.Duration), false
+	}
+	return time.Time{}, true
+}
+
+// HoldsPast reports whether the reservation still holds its device after t
+// (End): one that ends at t does not.
+func HoldsPast(ga *v1alpha1.GPUReservation, t time.Time) bool {
+	end, endless := End(ga)
+	return endless || end.After(t)
+}

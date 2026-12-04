@@ -44,6 +44,7 @@
     <input type="hidden" name="namespace" value="{{.Namespace}}">
     <input type="hidden" name="pool" value="{{.Pool}}">
     <p class="muted">Namespace {{.Namespace}}, pool {{.PoolTitle}}.</p>
+    {{if .MaintenanceNote}}<div class="alert alert-info" role="status">{{withLocalTimes .MaintenanceNote}}</div>{{end}}
     {{if .WholeCard}}
     <div class="field">
       <label for="cards">Cards</label>

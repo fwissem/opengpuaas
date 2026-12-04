@@ -73,6 +73,7 @@
       <span class="status status-{{.StatusIcon}}"><span class="label{{with .StatusClass}} {{.}}{{end}}">{{.Status}}</span></span>
       {{if .EndsIn}}<span class="label{{if .EndsSoon}} label-yellow{{end}}">Ends in {{.EndsIn}}</span>{{end}}
       {{if .CardUnhealthy}}<span class="label label-red">Card unhealthy</span>{{end}}
+      {{if and .Maintenance (not .CardUnhealthy)}}<span class="label {{.MaintenanceClass}}">{{withLocalTimes .Maintenance}}</span>{{end}}
       <span class="label">{{.Kind}}</span>
       {{if .Chip}}<span class="label {{.ChipClass}}">{{.Chip}}</span>{{end}}
       {{if .Lifetime}}<span class="muted">never expires</span>{{else if .ExpiresAt}}<span class="muted">ends {{template "localtime" .ExpiresAt}}</span>{{end}}
@@ -105,6 +106,7 @@
       <dt>Requested by</dt><dd>{{if .Requester}}{{.Requester}}{{else}}<span class="muted">-</span>{{end}}</dd>
       <dt>Created</dt><dd>{{template "localtime" .CreatedAt}}, duration {{.Duration}}</dd>
       <dt>Expires</dt><dd>{{if .ExpiresAt}}{{template "localtime" .ExpiresAt}}{{else}}<span class="muted">not set yet</span>{{end}}</dd>
+      {{if .MaintenanceFrom}}<dt>Card in maintenance from</dt><dd>{{withLocalTimes .MaintenanceFrom}}</dd>{{end}}
       {{if .DeleteText}}<dt>Will be deleted on</dt><dd>{{template "localtime" .DeleteAfter}}</dd>{{end}}
       {{if .StopText}}<dt>Pods stopped on</dt><dd>{{template "localtime" .DeleteAfter}}</dd>{{end}}
       <dt>Claim</dt><dd>{{if .ClaimName}}<code>{{.ClaimName}}</code>{{else}}<span class="muted">not created yet</span>{{end}}</dd>
@@ -157,6 +159,22 @@
   {{else}}
   <p class="muted">No reservation in this namespace.</p>
   {{end}}
+  {{end}}
+  {{with .Past}}
+  <details>
+    <summary>Past reservations</summary>
+    {{if .Problem}}<p class="muted">{{.Problem}}</p>
+    {{else if .Rows}}
+    <table class="table table-compact">
+      <thead><tr><th scope="col">Name</th><th scope="col">Pool and size</th><th scope="col">From</th><th scope="col">To</th><th scope="col">Ended</th></tr></thead>
+      <tbody>
+      {{range .Rows}}<tr><th scope="row"><span class="nowrap">{{.Name}}</span></th><td class="nowrap">{{.PoolSize}}</td><td>{{template "localtime" .From}}</td><td>{{template "localtime" .To}}</td><td>{{.Ended}}</td></tr>
+      {{end}}
+      </tbody>
+    </table>
+    {{else}}<p class="muted">No reservation of this namespace ended this month or last month.</p>{{end}}
+    <p class="muted">The reservations of this namespace that ended this month or last month while it belonged to its team now, newest first, at most 20. Older records: see <a href="/billing">Billing</a>.</p>
+  </details>
   {{end}}
 </section>
 {{else}}

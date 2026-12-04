@@ -7,10 +7,10 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/controller"
 )
 
 // The "Cards reserved for whole-card use" checkboxes of the Pools page: they
@@ -29,10 +29,9 @@ const (
 
 // invisibleRune is a control or formatting character: the C0 and C1 controls,
 // zero width and direction marks, and the line and paragraph separators, which
-// a display name refuses too.
-func invisibleRune(r rune) bool {
-	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == 0x2028 || r == 0x2029
-}
+// a display name refuses too. One rule with the controller's check of a
+// reclaim reason.
+var invisibleRune = controller.InvisibleRune
 
 // cardValuePattern is the CRD's pattern of one value.
 var cardValuePattern = regexp.MustCompile(`^[^\x00-\x1f\x7f,]+$`)

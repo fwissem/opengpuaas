@@ -101,6 +101,14 @@ type AssignmentView struct {
 	// CardUnhealthy tells that the driver reports the reservation's card
 	// unhealthy or no longer publishes its device (CardHealthy False).
 	CardUnhealthy bool `json:"cardUnhealthy,omitempty"`
+	// Maintenance is the chip of a reservation still running on a card in
+	// maintenance past its date (condition Maintenance True): "Maintenance
+	// <date>" before the date, "In maintenance" from it; MaintenanceClass
+	// its colour; "Card unhealthy" wins on the page. MaintenanceFrom is the
+	// date the reservation's card goes into maintenance, for the facts.
+	Maintenance      string `json:"-"`
+	MaintenanceClass string `json:"-"`
+	MaintenanceFrom  string `json:"-"`
 	// AccessWithdrawn is why the assignment lost its team access, in a few
 	// words, and Team the team it was admitted in (status.team).
 	AccessWithdrawn string `json:"accessWithdrawn,omitempty"`
@@ -108,6 +116,8 @@ type AssignmentView struct {
 	// AccessReason is the reason of TeamAccess False, for the Admin view's
 	// hint.
 	AccessReason string `json:"-"`
+	// Reclaimed tells that Notice is the controller's Reclaimed message.
+	Reclaimed bool `json:"-"`
 	// UID and Generation are the object and the spec shown: Release
 	// applies to that object only, Renew to that object and spec only.
 	UID        string `json:"uid"`
@@ -202,6 +212,9 @@ type NamespaceView struct {
 	// lvl is how levelSettings judged it.
 	Level, NoLevel, LevelsProblem string `json:"-"`
 	lvl                           nsLevel
+	// Past is the reservations that ended (history.go), for My namespaces
+	// only; nil when not shown.
+	Past *namespacePast `json:"-"`
 }
 
 // TeammateView is a namespace of the user's team that they do not see
@@ -493,6 +506,9 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 		// renewableByTeam hides Renew; say why.
 		v.Notice = "The team access cannot be checked now; renewal held"
 	}
+	if notice := reclaimedNotice(a); notice != "" {
+		v.Notice, v.Reclaimed = notice, true
+	}
 	v.Holds = renewalHolds(a, v.ExpiresText)
 	v.CardUnhealthy = meta.IsStatusConditionFalse(a.Status.Conditions, v1alpha1.ConditionCardHealthy)
 	var current time.Duration
@@ -507,6 +523,22 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 	durationHeld := durationNotAllowedText(a, level, timed)
 	if durationHeld != "" {
 		v.Holds = append(v.Holds, durationHeld)
+	}
+	// A card in maintenance (Part B) bounds Extend at its date, never holds
+	// the renewal: its words come after CanRenew.
+	maintenanceFrom, inMaintenance := cardMaintenance(cat, a)
+	if inMaintenance {
+		v.MaintenanceFrom = maintenanceFrom.UTC().Format(maintenanceText)
+	}
+	if c := meta.FindStatusCondition(st.Conditions, v1alpha1.ConditionMaintenance); c != nil && c.Status == metav1.ConditionTrue {
+		v.Maintenance, v.MaintenanceClass = "Maintenance scheduled", "label-yellow"
+		if inMaintenance {
+			v.Maintenance = "Maintenance " + v.MaintenanceFrom
+		}
+		if c.Reason == v1alpha1.ReasonMaintenanceInProgress {
+			v.Maintenance, v.MaintenanceClass = "In maintenance", "label-red"
+		}
+		v.Holds = append(v.Holds, strings.TrimSuffix(truncateMessage(c.Message), ".")+".")
 	}
 	// The proposal: the level's default duration from now, as a duration
 	// counted from creation, rounded up to the hour, never below the current
@@ -530,6 +562,14 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 		v.ExtendMax = int((timed.Maximum - current) / day)
 		v.ExtendBound = "at most " + a.CreationTimestamp.Add(timed.Maximum).UTC().Format("2006-01-02 15:04 UTC") +
 			" (" + daysText(timed.Maximum) + " in total at level " + level + ")"
+		// The card's maintenance date, when it comes first: the controller
+		// ends any renewal there.
+		if inMaintenance {
+			if d := maintenanceFrom.Sub(a.CreationTimestamp.Add(current)); d < time.Duration(v.ExtendMax)*day {
+				v.ExtendMax = int(d / day)
+				v.ExtendBound = "at most " + v.MaintenanceFrom + " (card in maintenance from then)"
+			}
+		}
 		need := daysToReach(a.CreationTimestamp.Add(current), now)
 		v.ExtendMin, v.ExtendDefault = max(need, 1), 1
 		if need > 0 {
@@ -925,6 +965,7 @@ func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 	if page.AnyWritable {
 		s.addTeams(r.Context(), page.Namespaces, keys)
 	}
+	s.addPast(r.Context(), page.Namespaces, cat, keys)
 	data := s.basePage(r, id, "namespaces")
 	if page.AnyWritable {
 		tok, err := s.csrf.Token(w, r, id)

@@ -638,7 +638,8 @@ func poolSlice(ga *v1alpha1.GPUReservation, title string) string {
 
 // adminProblem is the warning chip of the worst problem of ga, in this order
 // (decision 33): no team label (or another loss of team access), no level,
-// card unhealthy (Part B), mode mismatch, team over quota, release scheduled, idle, waiting for
+// card unhealthy (Part B), in maintenance, maintenance scheduled (Part B),
+// mode mismatch, team over quota, release scheduled, idle, waiting for
 // capacity (Part B); why explains it
 // for the panel. "" when there is none.
 func adminProblem(ga *v1alpha1.GPUReservation, v *AssignmentView) (word, why string) {
@@ -665,6 +666,12 @@ func adminProblem(ga *v1alpha1.GPUReservation, v *AssignmentView) (word, why str
 	}
 	if c := failing(v1alpha1.ConditionCardHealthy); c != nil {
 		return "Card unhealthy", words(c, "The driver reports the reservation's card unhealthy")
+	}
+	if c := meta.FindStatusCondition(conds, v1alpha1.ConditionMaintenance); c != nil && c.Status == metav1.ConditionTrue {
+		if c.Reason == v1alpha1.ReasonMaintenanceInProgress {
+			return "In maintenance", words(c, "Its card is in maintenance and it still runs")
+		}
+		return "Maintenance scheduled", words(c, "Its card goes into maintenance before it ends")
 	}
 	if c := failing(v1alpha1.ConditionReserved, v1alpha1.ReasonMIGModeMismatch, v1alpha1.ReasonPoolModeMismatch); c != nil {
 		return "Mode mismatch", words(c, "The pool's mode and the request disagree")

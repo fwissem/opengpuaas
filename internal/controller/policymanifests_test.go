@@ -4,6 +4,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -482,6 +483,41 @@ func TestPolicyMaxWholeCardsPinned(t *testing.T) {
 		}
 		if devices.MaxItems == nil || strconv.FormatInt(*devices.MaxItems, 10) != want {
 			t.Errorf("CRD %s: status.devices maxItems %v, want %s (v1alpha1.MaxWholeCards)", v.Name, devices.MaxItems, want)
+		}
+	}
+}
+
+// TestPolicyGPUPoolCreateNamesEverySpecField: the controller creates a
+// GPUPool only with an empty spec, so the create rule of
+// gpupool-write-protection names every field of GPUPoolSpec but
+// deviceClassName and default (either value is allowed); a new
+// administrator field (spec.maintenance, Part B) must be added there.
+func TestPolicyGPUPoolCreateNamesEverySpecField(t *testing.T) {
+	objs, err := decodeManifests(filepath.Join("..", "..", "deploy", "base", "policies", "gpupool-write-protection.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule := ""
+	for _, o := range objs {
+		if p, ok := o.(*admissionregistrationv1.ValidatingAdmissionPolicy); ok {
+			for _, v := range p.Spec.Validations {
+				if strings.Contains(v.Expression, `request.operation != "CREATE"`) {
+					rule = v.Expression
+				}
+			}
+		}
+	}
+	if rule == "" {
+		t.Fatal("gpupool-write-protection: no create rule")
+	}
+	fields := reflect.TypeFor[v1alpha1.GPUPoolSpec]()
+	for i := range fields.NumField() {
+		name, _, _ := strings.Cut(fields.Field(i).Tag.Get("json"), ",")
+		if name == "deviceClassName" || name == "default" {
+			continue
+		}
+		if !strings.Contains(rule, "object.spec."+name) {
+			t.Errorf("the create rule of gpupool-write-protection does not name spec.%s", name)
 		}
 	}
 }

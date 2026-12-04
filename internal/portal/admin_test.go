@@ -71,7 +71,7 @@ func TestAdminRoutesAreNotFoundForOthers(t *testing.T) {
 	ga := idleAssignment(s, "team-b", "gpu-x")
 	s.kube.put(&v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Namespace: "team-b", Name: "busy"}})
 	reads, writes := adminRoutePaths(s)
-	if len(reads) != 13 || len(writes) != 12 {
+	if len(reads) != 15 || len(writes) != 13 {
 		t.Fatalf("admin routes: reads %v writes %v", reads, writes)
 	}
 	form := url.Values{fieldUID: {string(ga.UID)}, fieldGeneration: {"1"}, fieldDuration: {"2h"}, fieldConfirm: {confirmYes},
@@ -948,6 +948,9 @@ func TestAdminProblem(t *testing.T) {
 		overCap  = cond(v1alpha1.ConditionWithinQuota, "False", v1alpha1.ReasonOverQuota)
 		sick     = cond(v1alpha1.ConditionCardHealthy, "False", v1alpha1.ReasonCardMemoryErrors)
 		healed   = cond(v1alpha1.ConditionCardHealthy, "True", v1alpha1.ReasonCardRecovered)
+		away     = cond(v1alpha1.ConditionMaintenance, "True", v1alpha1.ReasonMaintenanceInProgress)
+		soon     = cond(v1alpha1.ConditionMaintenance, "True", v1alpha1.ReasonMaintenanceScheduled)
+		back     = cond(v1alpha1.ConditionMaintenance, "False", v1alpha1.ReasonMaintenanceCleared)
 	)
 	idle := &UsageView{State: usageIdle, Label: "Idle for 6 h"}
 	release := &UsageView{State: usageIdle, Label: "Idle for 25 h", ReleaseIn: "23 h"}
@@ -972,6 +975,12 @@ func TestAdminProblem(t *testing.T) {
 		{name: "card unhealthy over mismatch", conds: []metav1.Condition{sick, mismatch, overCap}, usage: release, want: "Card unhealthy"},
 		{name: "no level over card unhealthy", conds: []metav1.Condition{sick, noLevel}, want: "No level"},
 		{name: "a recovered card is no problem", conds: []metav1.Condition{healed}, want: ""},
+		// Maintenance comes after card health, in progress before scheduled.
+		{name: "card unhealthy over maintenance", conds: []metav1.Condition{away, sick}, want: "Card unhealthy"},
+		{name: "in maintenance over mismatch", conds: []metav1.Condition{away, mismatch, overCap}, usage: release, want: "In maintenance"},
+		{name: "maintenance scheduled over mismatch", conds: []metav1.Condition{soon, mismatch}, want: "Maintenance scheduled"},
+		{name: "no level over maintenance", conds: []metav1.Condition{away, noLevel}, want: "No level"},
+		{name: "a cleared maintenance is no problem", conds: []metav1.Condition{back}, want: ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1050,6 +1059,7 @@ func TestAdminActionsMenu(t *testing.T) {
 			"Approve or refuse":    `href="/admin/approvals#req-` + strings.Replace(anchor, "/", "-", 1) + `"`,
 			"Delete":               `action="/admin/assignments/` + anchor + `/delete"`,
 			"Delete, confirmation": `href="/admin/assignments/` + anchor + `/delete?uid=`,
+			"Reclaim now":          `href="/admin/assignments/` + anchor + `/reclaim?uid=`,
 		} {
 			if strings.Contains(menu, mark) {
 				out = append(out, name)
@@ -1059,11 +1069,11 @@ func TestAdminActionsMenu(t *testing.T) {
 		return out
 	}
 	for anchor, want := range map[string][]string{
-		"team-b/used":     {"Delete, confirmation", "Make Lifetime", "Renew"},
+		"team-b/used":     {"Delete, confirmation", "Make Lifetime", "Reclaim now", "Renew"},
 		"team-b/free":     {"Delete", "Make Lifetime", "Renew"},
 		"team-b/failed":   {"Delete"},
-		"team-b/released": nil,
-		"team-b/waiting":  {"Approve or refuse", "Delete, confirmation", "Renew"},
+		"team-b/released": {"Reclaim now"},
+		"team-b/waiting":  {"Approve or refuse", "Delete, confirmation", "Reclaim now", "Renew"},
 	} {
 		row := adminMainRow(t, body, anchor)
 		menus := regexp.MustCompile(`(?s)<details class="kebab">.*?</details>`).FindAllString(row, -1)

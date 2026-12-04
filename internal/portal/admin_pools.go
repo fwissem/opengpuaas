@@ -403,6 +403,8 @@ func (s *Server) handleAdminPoolsPage(w http.ResponseWriter, r *http.Request) {
 	for i := range page.Rows {
 		if j := slices.IndexFunc(objs.Items, func(o v1alpha1.GPUPool) bool { return o.Name == page.Rows[i].Name }); j >= 0 {
 			page.Rows[i].Pricing = pricingOf(&objs.Items[j], s.now())
+			page.Rows[i].Maintenance = poolMaintenanceOf(&objs.Items[j], page.Rows[i].Title, page.Rows[i].Cards, reservations.Items, s.now())
+			page.Rows[i].Cards = withMaintenance(page.Rows[i].Cards, objs.Items[j].Spec.Maintenance)
 			page.Rows[i].DemandSince = demandSince(objs.Items[j].Status.Demand, s.now())
 		}
 	}
@@ -509,6 +511,8 @@ type poolAdmin struct {
 	Layouts []cardLayout
 	// Pricing is the price block of a pool that has an object.
 	Pricing poolPricing
+	// Maintenance is the maintenance block of a pool that has an object.
+	Maintenance poolMaintenance
 	// Demand is the pool's demand line (demandText); DemandSince the start
 	// of figures that cover less than a day (demandSince).
 	Demand      string
@@ -891,8 +895,14 @@ func (s *Server) handleAdminPoolSave(w http.ResponseWriter, r *http.Request, id 
 			http.StatusConflict, changedTitle, changedAdminText)
 		return
 	}
-	// The price editor's forms change spec.pricing only.
-	if action := r.PostForm.Get(formPriceAction); action != "" {
+	// The price editor's forms change spec.pricing only, the maintenance
+	// editor's spec.maintenance only.
+	switch action := r.PostForm.Get(formPriceAction); action {
+	case "":
+	case actionSetMaintenance, actionClearMaintenance:
+		s.saveMaintenance(w, r, id, &gp, action)
+		return
+	default:
 		s.savePricing(w, r, id, &gp, action)
 		return
 	}

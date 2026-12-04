@@ -8,7 +8,11 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/portal/ui"
 )
 
@@ -91,6 +95,31 @@ func TestInventoryPageUnhealthyCard(t *testing.T) {
 	api := s.do("GET", "/api/v1/inventory", "alice").Body.String()
 	if !strings.Contains(api, `"health":"memory errors"`) {
 		t.Errorf("the API does not carry the card's health: %s", api)
+	}
+}
+
+// TestCardInMaintenanceOnTheInventoryPages (Part B): a card in maintenance
+// from a date shows "Maintenance from <date>" on the Inventory and
+// Fragmentation pages (unhealthy wins), and the API carries the date; the
+// node is never on the user's pages.
+func TestCardInMaintenanceOnTheInventoryPages(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	from := s.clk.Now().Add(72 * time.Hour).UTC()
+	s.invr.mu.Lock()
+	s.invr.gpuPools[0].Spec.Maintenance = []v1alpha1.CardMaintenance{{Card: "GPU-0", From: metav1.NewTime(from)}}
+	s.invr.mu.Unlock()
+	chip := `<span class="label label-yellow">Maintenance from ` + timesMarked(from.Format(time.RFC3339)) + `</span>`
+	for _, page := range []string{"/inventory", "/admin/fragmentation"} {
+		if body := s.do("GET", page, "root").Body.String(); strings.Count(body, chip) != 1 {
+			t.Errorf("%s shows the maintenance chip %d times, want once", page, strings.Count(body, chip))
+		}
+	}
+	if body := s.do("GET", "/inventory", "alice").Body.String(); strings.Contains(body, "node-a") {
+		t.Error("the Inventory page names the node")
+	}
+	if api := s.do("GET", "/api/v1/inventory", "alice").Body.String(); !strings.Contains(api, `"maintenance":"`+from.Format(time.RFC3339)+`"`) || strings.Contains(api, "node-a") {
+		t.Errorf("the API: %s", api)
 	}
 }
 
