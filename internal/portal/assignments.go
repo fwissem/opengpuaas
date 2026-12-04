@@ -116,6 +116,8 @@ type AssignmentView struct {
 	// AccessReason is the reason of TeamAccess False, for the Admin view's
 	// hint.
 	AccessReason string `json:"-"`
+	// Reclaimed tells that Notice is the controller's Reclaimed message.
+	Reclaimed bool `json:"-"`
 	// UID and Generation are the object and the spec shown: Release
 	// applies to that object only, Renew to that object and spec only.
 	UID        string `json:"uid"`
@@ -205,6 +207,9 @@ type NamespaceView struct {
 	// lvl is how levelSettings judged it.
 	Level, NoLevel, LevelsProblem string `json:"-"`
 	lvl                           nsLevel
+	// Past is the reservations that ended (history.go), for My namespaces
+	// only; nil when not shown.
+	Past *namespacePast `json:"-"`
 }
 
 // TeammateView is a namespace of the user's team that they do not see
@@ -495,6 +500,9 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 	} else if c := meta.FindStatusCondition(a.Status.Conditions, v1alpha1.ConditionTeamAccess); c != nil && c.Status == "Unknown" {
 		// renewableByTeam hides Renew; say why.
 		v.Notice = "The team access cannot be checked now; renewal held"
+	}
+	if notice := reclaimedNotice(a); notice != "" {
+		v.Notice, v.Reclaimed = notice, true
 	}
 	v.Holds = renewalHolds(a, v.ExpiresText)
 	v.CardUnhealthy = meta.IsStatusConditionFalse(a.Status.Conditions, v1alpha1.ConditionCardHealthy)
@@ -942,6 +950,7 @@ func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 	if page.AnyWritable {
 		s.addTeams(r.Context(), page.Namespaces, keys)
 	}
+	s.addPast(r.Context(), page.Namespaces, cat, keys)
 	data := s.basePage(r, id, "namespaces")
 	if page.AnyWritable {
 		tok, err := s.csrf.Token(w, r, id)

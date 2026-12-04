@@ -1561,6 +1561,7 @@ spec:
                 - IdleReleased
                 - Deleted
                 - Orphaned
+                - Reclaimed
                 type: string
               intervals:
                 description: |-

@@ -56,7 +56,7 @@ This guide is for the administrators of OpenGPUaaS: the people who decide who ge
 ### What the platform never does
 
 - It never writes to nodes and, in this release, never cuts a card: the slice layout is changed outside the product.
-- It never stops a running reservation because a rule changed. A lowered quota, level or maximum, a team switched off or a namespace that lost its team applies to new requests and extensions; what runs keeps running to its end date.
+- It never stops a running reservation because a rule changed. A lowered quota, level or maximum, a team switched off or a namespace that lost its team applies to new requests and extensions; what runs keeps running to its end date. The one exception is your own confirmed **Reclaim now** (below), never a rule.
 - It never deploys the users' workloads, and never sets the team or level labels by itself.
 
 ## How to work with it
@@ -103,6 +103,15 @@ This guide is for the administrators of OpenGPUaaS: the people who decide who ge
 3. From then on no reservation that would still run at the date lands on the card; reservations that end before it still may. Renewals of reservations on the card end at the date at the latest, and a Lifetime on it is not activated. Nothing running is stopped.
 4. The block lists the reservations on the card, their team and end date, marked "ends after maintenance starts" when they run past it. Press **Copy** under **Teams to warn** and send that text to the teams: the platform sends no mail. The teams also see the chip "Maintenance <date>" (then "In maintenance") on My namespaces.
 5. When the work is done, press **Clear** on the card's row. Waiting requests are placed again; renewals are no longer bounded by the date.
+### Reclaim a reservation now
+
+Use it when a GPU must come back at once, for example from a namespace that lost its GPU access. It is the only way an administrator stops running pods.
+
+1. Open the Admin view, tab **Reservations**, and the row's **Actions** menu. **Reclaim now...** is offered on every reservation that pods use, also one already deleted and waiting for its "pods stopped on" date.
+2. The page lists the pods and warns that they are stopped now. Write a reason (one line, at most 200 characters): the namespace's users read it. Press **Reclaim now**.
+3. The portal checks that you may patch and delete that reservation, marks it with the annotation `opengpuaas.io/reclaim`, deletes it, and records the event `AdminReclaimed` with your name and the reason. If the delete fails, the portal removes the mark again and the page says "Nothing was stopped; the mark was removed; try again."
+4. The controller stops the pods that use the reservation's claim at once, each within its own termination grace period (condition `Reclaimed`, event `Reclaimed`, then `PodStopped` for each pod), deletes the claim, and gives the GPU back. Pods that do not use the claim are not touched. Until it is gone the users see the reservation as **Releasing** with "Reclaimed now: <reason>". Its billing record ends with the reason `Reclaimed`, at the time the pods are gone. A reservation whose pods are already gone when the controller acts ends `Deleted`, as any delete.
+5. Without the portal: `oc annotate gpureservation <name> -n <namespace> opengpuaas.io/reclaim='{"at":"<now, RFC 3339>","reason":"<reason>"}'`, then `oc delete gpureservation <name> -n <namespace>` within 10 minutes. The mark counts only when its `at` is at most 10 minutes before the deletion (or after it, for a reservation already deleted): a mark left on a reservation does not stop the pods of a later deletion. A value that does not parse, or a stale one, is ignored (the controller logs it) and the usual stop date applies. No admission rule limits this annotation yet: whoever may change the reservation may set it.
 
 ### Turn idle release on or off and set its delay
 
@@ -131,6 +140,14 @@ They answer "do we need more cards, and in which pool".
 1. Open the Admin view, tab **Teams**, and choose a team. Its **Trail** card lists the administrators' changes to its settings: when, who and what.
 2. The **Pools** tab shows the same for each pool.
 3. The **Reservations** tab ends with the **History** of renewals, deletions and other events. Events expire, so the history is best effort; the cluster's audit log is the complete record.
+
+### See the reservations that ended
+
+1. Open the Admin view, tab **Reservations**, and follow **Past reservations** under the table (`/admin/past`).
+2. Choose the month and, if needed, a namespace, a team or a pool, then press **Filter**. The rows are the reservations with a billing record in that month that have ended, newest end first, at most 200 ("Showing 200 of N": filter to see the others). **From** sorts by start. The team shown, and matched by the team filter, is the one billed when the reservation ended.
+3. Each row says how the reservation ended: **Released** (deleted by a user or an administrator), **Expired**, **Idle** (released for inactivity), **Reclaimed** ("Reclaim now") or **Deleted** (gone without the controller's release; the end time is an estimate).
+
+The view reads the billing records, so it reaches back exactly as far as the billing retention (13 months unless changed on the `OpenGPUaaS`) and lists only reservations that held a GPU; a reservation refused or never placed leaves no record. The record does not name who requested or deleted a reservation: the History and the portal's log do. For every interval of a month, use the **Billing** tab's exports. Users see the rows of their own namespaces under **Past reservations** on My namespaces (this month and the last, at most 20 per namespace), under the rule of the billing exports: only a namespace whose reservations they may list and that has a team, and only the reservations billed to that team.
 
 ### What each alert means and what to do
 
@@ -227,7 +244,7 @@ The DRA driver reports a faulty card with a taint of effect `NoSchedule` or `NoE
 `--expiry-grace` on the controller (default `72h`, from `0` to `720h`) is the time between a reservation's end date and its deletion date. The controller refuses to start with a value outside these bounds.
 
 - **At the end date** the reservation turns `Expired`; `status.deleteAfter` holds the deletion date, and the `Expired` condition and event say when it will be deleted. My namespaces shows "Will be deleted on"; the Admin view shows the date in the reservation's detail panel. Renewing before the deletion date clears both.
-- **The published date only moves later.** It is the latest of the date already published, the end date plus the grace, and the first publication plus the grace. The controller acts on a date only after reading it back from the API server, never in the reconcile that set or moved it. Raising `--expiry-grace` moves the dates of expired reservations later; lowering it moves none earlier. A grace of 0 (tests and development clusters) deletes at the end date.
+- **The published date only moves later.** It is the latest of the date already published, the end date plus the grace, and the first publication plus the grace. The controller acts on a date only after reading it back from the API server, never in the reconcile that set or moved it. Raising `--expiry-grace` moves the dates of expired reservations later; lowering it moves none earlier. A grace of 0 (tests and development clusters) deletes at the end date. The one exception is **Reclaim now**: it moves the stop date of the deleted reservation to now (condition `Released=False`, reason `Reclaimed`).
 - **At the deletion date** the controller deletes the `GPUReservation` (event `DeletedAfterExpiry`) and stops the pods that use its claim, as listed in the claim's `status.reservedFor`. Each such pod is deleted once with its own `terminationGracePeriodSeconds`, never forced, and gets the event `PodStopped`, also recorded on the reservation. When the claim carries the scheduler's delete-protection finalizer, the claim is deleted first, so the scheduler gives it to no new pod. The reservation is `Releasing` with reason `StoppingPods` until no pod uses the claim; then the claim goes and the GPU goes back to the pool. The pods are deleted, not evicted: PodDisruptionBudgets are not consulted.
 - **Pods made by a controller** (Deployments, StatefulSets, Jobs and the like) are stopped the same way; their owner is left alone and its replacement pod stays `Pending`. The `PodStopped` event names the owner. Tell the namespace's users to scale such workloads down or move them to a new reservation before the deletion date.
 - **A released reservation whose pods still use the claim** waits with `ClaimInUse` until a stop date stored in `status.deleteAfter` (an expired reservation keeps its deletion date; any other gets the later of its end date plus the grace and the release plus the grace), then its pods are stopped the same way. The date does not change afterwards.
@@ -250,7 +267,7 @@ Only holders of the `opengpuaas-admin` role see these pages. A fresh install has
 
 The tabs:
 
-- **Reservations**: every reservation of every namespace, at most the first 200 matching the filters, with a detail panel per row and an Actions menu (Renew, Make Lifetime, Approve or Refuse a waiting request, Delete). Each write carries the identity of the reservation the page showed; if it changed meanwhile, the portal answers "Changed since you looked" and writes nothing. The **History** below the table shows the 50 most recent events about reservations, newest first; it is best effort (events expire, and whoever may create events in a namespace may write one), and a row whose source is neither the controller nor the portal is marked.
+- **Reservations**: every reservation of every namespace, at most the first 200 matching the filters, with a detail panel per row and an Actions menu (Renew, Make Lifetime, Approve or Refuse a waiting request, Delete, Reclaim now). Each write carries the identity of the reservation the page showed; if it changed meanwhile, the portal answers "Changed since you looked" and writes nothing. The **History** below the table shows the 50 most recent events about reservations, newest first; it is best effort (events expire, and whoever may create events in a namespace may write one), and a row whose source is neither the controller nor the portal is marked. A link under the table opens **Past reservations** (`/admin/past`), the reservations that ended, from the billing records.
 - **Namespaces**: every namespace with its team, organisation and level; a save changes the labels with the administrator's own token, so it needs the right to patch namespaces.
 - **Teams**: the teams, their namespaces, their use per pool and their warnings; a team's page sets its access, quota and lifetime overrides per pool, switches the team on or off, and shows its trail.
 - **Pools**: each pool's mode, cards, service level, quota and lifetime limit per team, price weights, whole-card marking and trail, and the card models without a pool.
@@ -288,6 +305,7 @@ The controller serves `/metrics` over HTTPS on `--metrics-bind-address` (`:8443`
 | `opengpuaas_queue_length` | Reservations queued for their pool. |
 | `opengpuaas_expiry_pods_stopped_total` | Pods stopped because they still used the claim of a reservation past its deletion date. |
 | `opengpuaas_expiry_assignments_deleted_total` | Reservations deleted at their deletion date. |
+| `opengpuaas_reclaims_total` | Reservations reclaimed now (Reclaim now), by pool; their pods count in `opengpuaas_expiry_pods_stopped_total`. |
 | `opengpuaas_time_to_reserved_seconds` | Time from a reservation's creation to `Reserved`, per pool: the waiting time. |
 | `opengpuaas_requests_rejected_by_pool_total` | Requests refused or held back for another reason than capacity, by pool and reason. |
 | `opengpuaas_requests_waited_total` | Requests that started to wait for capacity (`NoCapacity`), per pool. |
@@ -350,9 +368,9 @@ oc whoami -t | sed 's/^/Authorization: Bearer /' |
 
 Both binaries log JSON to stderr. Collect it with the cluster's log pipeline for a lasting history; the application keeps no database of its own besides the billing records.
 
-Portal events (Normal; source component `opengpuaas-portal`), each naming the person: on a `GPUReservation`, `PortalRenewed`, `PortalExtended`, `PortalReleased` and `PortalLifetimeRequested` for a user's action, and `AdminRenewed`, `AdminDeleted`, `AdminLifetimeApproved`, `AdminLifetimeRefused` and `AdminLifetimeSet` for an administrator's; `AdminPoolSaved` on a `GPUPool`, `AdminTeamSaved` on a `GPUTeam` and `AdminNamespaceLabelled` on a namespace. A failed event is logged and the write stands.
+Portal events (Normal; source component `opengpuaas-portal`), each naming the person: on a `GPUReservation`, `PortalRenewed`, `PortalExtended`, `PortalReleased` and `PortalLifetimeRequested` for a user's action, and `AdminRenewed`, `AdminDeleted`, `AdminReclaimed` (with the reason), `AdminLifetimeApproved`, `AdminLifetimeRefused` and `AdminLifetimeSet` for an administrator's; `AdminPoolSaved` on a `GPUPool`, `AdminTeamSaved` on a `GPUTeam` and `AdminNamespaceLabelled` on a namespace. A failed event is logged and the write stands.
 
-Controller events on the `GPUReservation`: Normal `Reserved`, `Released`, `Expired`, `DeletedAfterExpiry`, `PodStopped` (also on the stopped pod), `Queued`, `ClaimRecreated`, `PlacementFallback`, `PositionFallback`, `IdleReleased`, `IdleReleaseCancelled`, `LifetimeApproved`, `CardRecovered`; Warning `Rejected`, `NoCapacity`, `Unschedulable`, `PodRejected`, `NameConflict`, `ClaimInUse`, `AllocationLost`, `ClaimDeleted`, `MarkingTooLarge`, `IdleReleaseScheduled`, `PodStopFailed`, `BillingHoldNotRecorded`, `CardUnhealthy`. About pools: `PoolEnabled`, `PoolDisabled` and `OldWholeCardKey`.
+Controller events on the `GPUReservation`: Normal `Reserved`, `Released`, `Expired`, `DeletedAfterExpiry`, `PodStopped` (also on the stopped pod), `Queued`, `ClaimRecreated`, `PlacementFallback`, `PositionFallback`, `IdleReleased`, `IdleReleaseCancelled`, `LifetimeApproved`, `CardRecovered`; Warning `Rejected`, `NoCapacity`, `Unschedulable`, `PodRejected`, `NameConflict`, `ClaimInUse`, `AllocationLost`, `ClaimDeleted`, `MarkingTooLarge`, `IdleReleaseScheduled`, `PodStopFailed`, `BillingHoldNotRecorded`, `CardUnhealthy`, `Reclaimed`. About pools: `PoolEnabled`, `PoolDisabled` and `OldWholeCardKey`.
 
 When the portal refuses a state-changing request (a cross-origin POST, a public-URL refusal or a failed authentication), the log line names who sent it: `user` on administrator routes; on user routes `claimedUser`, the proxy's user header, which is never trusted, only logged (cut to 64 bytes, control and invisible characters replaced by `?`), and `tokenHash`, the first 8 hex characters of the SHA-256 of the access token. The token itself is never logged.
 
