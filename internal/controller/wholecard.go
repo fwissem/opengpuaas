@@ -191,7 +191,7 @@ func heldCardsUnknownMessage(pool string) string {
 func (r *GPUReservationReconciler) cardMemoryUnknown(ga *v1alpha1.GPUReservation, msg string) {
 	if reservedReason(ga) != v1alpha1.ReasonCardMemoryUnknown {
 		r.recorder.Event(ga, corev1.EventTypeWarning, v1alpha1.ReasonCardMemoryUnknown, msg)
-		r.count(func() { countRejection(v1alpha1.ReasonCardMemoryUnknown) })
+		r.count(func() { countRejection(ga.Spec.Pool, v1alpha1.ReasonCardMemoryUnknown) })
 	}
 	r.setPending(ga, v1alpha1.ReasonCardMemoryUnknown, msg)
 }
