@@ -316,12 +316,16 @@ func decideQueue(self *v1alpha1.GPUReservation, v queueView, enabled bool, lim q
 }
 
 // queuedMessage is the Reserved condition's message of a queued assignment.
-// The reader may see only its own namespace, so the reservation ahead is named
-// only when it is in it; of another team's it says nothing but the position.
+// The reader may see its own namespace's reservations and the names of its
+// team's other namespaces, never another team's: the reservation ahead is named
+// only in the same namespace, a team's other namespace only by its name.
 func queuedMessage(self *v1alpha1.GPUReservation, pool string, d queueDecision) string {
 	ahead := "a reservation of another team"
-	if d.Ahead.Namespace == self.Namespace {
-		ahead = d.Ahead.Namespace + "/" + d.Ahead.Name
+	switch {
+	case d.Ahead.Namespace == self.Namespace:
+		ahead = client.ObjectKeyFromObject(d.Ahead).String()
+	case self.Status.Team != "" && d.Ahead.Status.Team == self.Status.Team:
+		ahead = "a reservation of namespace " + d.Ahead.Namespace + " of your team"
 	}
 	return fmt.Sprintf("waiting for the placement of %s in pool %s to finish (position %d)", ahead, pool, d.Position)
 }

@@ -13,10 +13,12 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/record"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
@@ -698,28 +700,49 @@ func TestHeldOfTeamForClaimRequeuesOverQuota(t *testing.T) {
 	}
 }
 
-// TestQueuedMessageNamesOnlyOwnTeam (F6): the message and the event of a queued
-// reservation name the reservation ahead only when it is in the reader's own
-// namespace; another team's namespace and name never appear.
-func TestQueuedMessageNamesOnlyOwnTeam(t *testing.T) {
+// TestTakeTurnQueuedMessageVisibility (F6): through takeTurn, the production
+// caller, the Reserved condition and the recorded Queued event name the
+// in-flight reservation ahead only as the reader may see it: its namespace and
+// name in the reader's own namespace, only the namespace of a team's other
+// namespace, and nothing of another team's (or of an unknown team's).
+func TestTakeTurnQueuedMessageVisibility(t *testing.T) {
 	const pool = "pool.example.com"
-	ahead := queueAssignment("alice-llama-finetune", pool, 1, v1alpha1.PhasePending, v1alpha1.ReasonQueued)
-	ahead.Namespace = "team-b-secret"
-	self := queueAssignment("mine", pool, 10, v1alpha1.PhasePending, v1alpha1.ReasonQueued)
-	d := queueDecision{Ahead: &ahead, Position: 2}
-
-	got := queuedMessage(&self, pool, d)
-	for _, leak := range []string{ahead.Namespace, ahead.Name} {
-		if strings.Contains(got, leak) {
-			t.Errorf("message %q of another team's reader names %q", got, leak)
-		}
+	tests := []struct {
+		name                     string
+		aheadNS, aheadTeam, team string
+		want                     string
+	}{
+		{"same namespace", "ns", "team-a", "team-a", "ns/alice-llama-finetune"},
+		{"same team, other namespace", "team-a-two", "team-a", "team-a", "a reservation of namespace team-a-two of your team"},
+		{"other team", "team-b-secret", "team-b", "team-a", "a reservation of another team"},
+		{"reader's team unknown", "team-b-secret", "", "", "a reservation of another team"},
 	}
-	if want := "waiting for the placement of a reservation of another team in pool pool.example.com to finish (position 2)"; got != want {
-		t.Errorf("message = %q, want %q", got, want)
-	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ahead := queueAssignment("alice-llama-finetune", pool, 1, v1alpha1.PhasePending, "")
+			ahead.Namespace, ahead.Status.Team = tt.aheadNS, tt.aheadTeam
+			self := queueAssignment("mine", pool, 10, v1alpha1.PhasePending, "")
+			self.Status.Team = tt.team
+			rec := record.NewFakeRecorder(4)
+			r := &GPUReservationReconciler{recorder: rec, queues: newPoolQueues(true, 0)}
+			v := queueView{InFlight: []*v1alpha1.GPUReservation{&ahead}, Since: map[types.UID]time.Time{}}
 
-	ahead.Namespace = self.Namespace
-	if got, want := queuedMessage(&self, pool, d), "waiting for the placement of ns/alice-llama-finetune in pool pool.example.com to finish (position 2)"; got != want {
-		t.Errorf("same namespace: message = %q, want %q", got, want)
+			if r.takeTurn(t.Context(), &self, pool, v) == 0 {
+				t.Fatal("takeTurn did not queue the reservation")
+			}
+			wantMsg := "waiting for the placement of " + tt.want + " in pool pool.example.com to finish (position 1)"
+			c := meta.FindStatusCondition(self.Status.Conditions, v1alpha1.ConditionReserved)
+			if c == nil || c.Reason != v1alpha1.ReasonQueued || c.Message != wantMsg {
+				t.Errorf("condition = %+v, want Queued %q", c, wantMsg)
+			}
+			if e := <-rec.Events; e != "Normal "+eventQueued+" "+wantMsg {
+				t.Errorf("event = %q, want %q", e, "Normal "+eventQueued+" "+wantMsg)
+			}
+			if tt.aheadTeam != tt.team || tt.aheadNS != self.Namespace {
+				if c != nil && strings.Contains(c.Message, ahead.Name) {
+					t.Errorf("message %q names the reservation %q of another namespace", c.Message, ahead.Name)
+				}
+			}
+		})
 	}
 }

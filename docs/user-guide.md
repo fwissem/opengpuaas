@@ -254,7 +254,7 @@ The reservation's status conditions and the namespace's events carry the same me
 
 | Reason | Meaning and what to do |
 |---|---|
-| `Queued` | Another request for the same pool is being placed. Requests of a pool are placed one at a time, in creation order; yours waits its turn. The message and the event give your position and name the request ahead only when it is in your own namespace; a request of another team is called "a reservation of another team". |
+| `Queued` | Another request for the same pool is being placed. Requests of a pool are placed one at a time, in creation order; yours waits its turn. The message and the event give your position and name the request ahead only when it is in your own namespace; one in another namespace of your team is called "a reservation of namespace <name> of your team", and one of another team "a reservation of another team". |
 | `WaitingForAllocation` | The claim exists and the scheduler has not given it a GPU yet. Normally brief. |
 | `Unschedulable` | No GPU matches, or the short-lived pod that makes the scheduler place the claim could not be scheduled. Tell an administrator if it lasts. |
 | `PodRejected` | The cluster refused that short-lived pod, often because the namespace's CPU or memory quota leaves no room for a pod of a few MB. Leave room for it, or ask an administrator. |
