@@ -535,7 +535,7 @@ type goneReservation struct{ Holder, Message string }
 func migBadge(m inventory.Mode) (text, class string) {
 	switch m {
 	case inventory.ModeStatic:
-		return "Static MIG", "label-blue"
+		return "Static MIG", "" // a mode, not a state: a plain chip (decision 37)
 	case inventory.ModeDynamic:
 		return "Dynamic MIG: Technology Preview", "label-orange"
 	case inventory.ModeNone:
@@ -720,9 +720,9 @@ func poolRows(inv *InventoryView, objs []v1alpha1.GPUPool, reservations []v1alph
 		row.Versions = pv.VersionsText()
 		row.StaticMIG = pv.migMode == inventory.ModeStatic
 		row.FixedLayout = row.StaticMIG || pv.migMode == inventory.ModeNone
-		if row.FixedLayout {
-			row.Layouts = cardLayouts(pv.Name, pv.migMode, pv.Cards, reservations, inv.GeneratedAt)
-		}
+		// Every card's slice bar, as on Inventory (decision 37); a mixed
+		// pool draws none.
+		row.Layouts = cardLayouts(pv.Name, pv.migMode, pv.Cards, reservations, inv.GeneratedAt)
 		for i := range reservations {
 			a := &reservations[i]
 			if a.Spec.Pool == pv.Name && devicePublishedFalse(a) {

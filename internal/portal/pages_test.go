@@ -43,7 +43,8 @@ func TestInventoryPage(t *testing.T) {
 		"<code>GPU-0</code>",
 		"<code>GPU-1</code>",
 		"Whole card only",
-		"Split free memory",
+		// Split said by the pool's chip and the free block, not per card.
+		"2 with split free memory",
 		// One line of figures per card (decision 37).
 		"<strong>Card 1</strong>: 20 of 80" + nb + "GB in use, 60" + nb + "GB free",
 		"<strong>Card 2</strong>: 40 of 80" + nb + "GB in use, 40" + nb + "GB free",

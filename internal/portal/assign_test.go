@@ -823,7 +823,7 @@ func TestAssignLifetimeBox(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
 	body := textOf(mainContent(s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()))
-	want := "never expires once an administrator approves it; runs as Timed until then; the team's lifetime limit in this pool: 0 of 0, an administrator must choose one"
+	want := "never expires once an administrator approves it; runs as Timed until then; the team's lifetime limit in this pool: none allowed, an administrator must choose one"
 	if !strings.Contains(body, "Request Lifetime") || !strings.Contains(body, want) {
 		t.Errorf("the form lacks the Lifetime box %q:\n%s", want, body)
 	}

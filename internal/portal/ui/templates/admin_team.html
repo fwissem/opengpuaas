@@ -12,7 +12,7 @@
   <div class="card-title">
     <h2>Team {{.Team}}</h2>
     {{if .Enabled}}<span class="label label-green">GPU on</span>{{else}}<span class="label">GPU off</span>{{end}}
-    {{if not .Object}}<span class="label label-blue">No GPUTeam object: defaults</span>{{end}}
+    {{if not .Object}}<span class="label">No GPUTeam object: defaults</span>{{end}}
   </div>
   <dl class="facts">
     <dt>Team label</dt><dd><code>{{.Team}}</code></dd>

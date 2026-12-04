@@ -55,7 +55,7 @@
     {{range $i, $c := .Cards}}
     <li class="pool-card{{if .Health}} card-unhealthy{{else if .Maintenance}} card-maintenance{{end}}"><p class="pool-card-name"><span><strong>Card {{.Number}}</strong>{{with .NodeName}} on node {{.}}{{end}}: {{.Line}}</span>
       {{if .Health}}<span class="label label-red">Unhealthy: {{.Health}}</span>{{else if .Maintenance}}<span class="label label-yellow">Maintenance from {{withLocalTimes .Maintenance}}</span>{{end}}{{if .FullCardOnly}} <span class="label">Whole card only</span>{{end}}</p>
-      {{if $row.FixedLayout}}{{with index $row.Layouts $i}}{{with .Bar}}{{template "slicebar" .}}{{end}}{{end}}{{end}}</li>
+      {{with index $row.Layouts $i}}{{with .Bar}}{{template "slicebar" .}}{{end}}{{end}}</li>
     {{else}}
     <li class="pool-card"><p class="muted">No card found.</p></li>
     {{end}}
@@ -175,7 +175,7 @@
       <input type="text" inputmode="decimal" id="costPerCardHour-{{$p.Name}}" name="costPerCardHour" size="12" maxlength="16" placeholder="for example 6.50">
       <p class="muted">On a whole-card pool this weight is used when set. Set at least one of the two costs.</p>
     </div>{{end}}
-    <button type="submit" class="btn btn-primary">Add price entry</button>
+    <button type="submit" class="btn btn-secondary">Add price entry</button>
   </form>
   {{end}}
   <h4 id="maintenance-{{$p.Name}}">Maintenance</h4>
@@ -223,7 +223,7 @@
       <input type="datetime-local" id="maintenanceFrom-{{$p.Name}}" name="maintenanceFrom" min="{{.Min}}" value="{{.Min}}" step="60" required>
       <p class="muted">A date and time in UTC, to the minute, in the future. A card already in maintenance moves to the new date.</p>
     </div>
-    <button type="submit" class="btn btn-primary">Put in maintenance</button>
+    <button type="submit" class="btn btn-secondary">Put in maintenance</button>
   </form>
   {{else}}<p class="muted">No card of this pool carries the card attribute, so none can be put in maintenance from the page.</p>{{end}}
   {{end}}

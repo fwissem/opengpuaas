@@ -226,6 +226,12 @@ code, .snippet { font-family: var(--gp-font-mono); font-size: var(--gp-fs-label)
 :root.pf-v6-theme-dark .logo-on-light, :root:not(.pf-v6-theme-dark) .logo-on-dark { display: none; }
 .card > .signin-brand, .page-header > .guide-brand { margin: 0 0 var(--gp-s4); }
 .signin-brand .logo { width: 16rem; }
+/* The files' left side bearing (about 2.7% of their width) pulled back, so
+   the word starts on the text edge; the title follows at one step. */
+.card > .signin-brand { margin-inline-start: calc(-0.027 * 16rem); }
+.page-header > .guide-brand { margin-inline-start: calc(-0.027 * var(--gp-logo-w)); }
+.signin-brand + .page-header { padding-block-start: 0; }
+.card > p + .alert { margin-block-start: var(--gp-s3); }
 .user { display: flex; align-items: center; gap: var(--gp-s3); white-space: nowrap; }
 .user-name { color: var(--gp-subtle); }
 .sign-out { margin: 0; }
