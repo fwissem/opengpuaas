@@ -214,11 +214,14 @@ func utcTime(t *metav1.Time) *time.Time {
 	return &u
 }
 
-// spanText writes a span as the usage lines do: "35 min", "6 h", "3 d".
+// spanText writes a span as the usage lines and the charts do: "30 s",
+// "35 min", "6 h", "3 d".
 func spanText(d time.Duration) string {
 	switch {
+	case d < time.Second:
+		return "less than 1 s"
 	case d < time.Minute:
-		return "less than 1 min"
+		return strconv.Itoa(int(d/time.Second)) + " s"
 	case d < time.Hour:
 		return strconv.Itoa(int(d/time.Minute)) + " min"
 	case d < 2*day:

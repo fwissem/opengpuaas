@@ -3,8 +3,11 @@ package portal
 import (
 	"context"
 	"html/template"
+	"math"
 	"net/http"
+	"slices"
 	"strconv"
+	"sync"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -21,22 +24,31 @@ import (
 // The usage charts of My namespaces (decision 38). The portal reads, with
 // its own ServiceAccount, the GPUUsageHistory of each reservation the page
 // already shows, so only where the user may list reservations
-// (canListAssignments): one Get each, in page order, at most historyGetMax
-// per page; never a list of histories, no cache. It draws them on the
-// server (package charts): nothing needs a script.
+// (canListAssignments): one Get each, the first historyGetMax in page order,
+// historyGetConcurrency at a time; never a list of histories, no cache. It
+// draws them on the server (package charts): nothing needs a script.
 
 const (
 	// historyGetMax bounds the usage histories one page reads: 32 Gets of
 	// about 18 KiB at most each, held for the request only.
 	historyGetMax = 32
+	// historyGetConcurrency is how many of them are read at once.
+	historyGetConcurrency = 4
 	// queryRange is My namespaces' chart window, one of range24h (the
 	// default) and range14d, page-wide.
 	queryRange = "range"
 	range24h   = "24h"
 	range14d   = "14d"
-	// activityInterval is the controller's default activity interval: a
-	// slot's reading is written at most this long after the slot closes.
-	activityInterval = time.Minute
+	// chartStep is the slot of the 24-hour window: the fine step at its
+	// longest, so a shorter configured step is rolled up to it.
+	chartStep = v1alpha1.HistoryFineStep
+	// historyWriteLag is how long after a slot closes the controller's
+	// writer stores it (its historyWake).
+	historyWriteLag = 30 * time.Second
+	// maxActivityInterval is the controller's longest activity interval
+	// (--activity-interval): a reservation that has held its GPU longer
+	// without usage figures is measured by nobody.
+	maxActivityInterval = 10 * time.Minute
 )
 
 // UsageCharts is what My namespaces draws of a reservation's usage history.
@@ -78,87 +90,143 @@ func (s *Server) refuseRange(w http.ResponseWriter, r *http.Request) {
 		text: "The usage charts show the last 24 hours (range=24h) or the last 14 days (range=14d)."})
 }
 
-// historyReads reads and draws the usage histories of one page.
+// historyReads draws the usage histories of one page.
 type historyReads struct {
 	s         *Server
-	ctx       context.Context
 	rng       string
 	now       time.Time
 	threshold time.Duration
 	cat       *pools.Catalog
-	// gets counts the Gets made, skipped the rows past historyGetMax.
-	gets, skipped int
+	// notMeasured tells that the cluster measures no usage (notMeasured).
+	notMeasured bool
+}
+
+// historyRead is one reservation shown that holds a GPU, and the Get of its
+// history.
+type historyRead struct {
+	a    *AssignmentView
+	ga   *v1alpha1.GPUReservation
+	hist v1alpha1.GPUUsageHistory
+	err  error
 }
 
 // addCharts sets the charts and the sparkline of the reservations of views
-// that hold a GPU, in page order, from the reservations reads holds. params
-// are the policy parameters (the idle threshold), nil when unread.
+// that hold a GPU (Reserved or Expired), the first historyGetMax in page
+// order, from the reservations reads holds. params are the policy
+// parameters (the idle threshold), nil when unread.
 func (s *Server) addCharts(ctx context.Context, views []NamespaceView, reads *namespaceReads, rng string, params map[string]string, cat *pools.Catalog) {
 	threshold, err := usage.ParseThreshold(params[usage.ParamIdleThreshold])
 	if err != nil {
 		threshold = usage.DefaultThreshold
 	}
-	h := historyReads{s: s, ctx: ctx, rng: rng, now: s.now(), threshold: threshold, cat: cat}
+	h := historyReads{s: s, rng: rng, now: s.now(), threshold: threshold, cat: cat, notMeasured: notMeasured(reads, s.now())}
+	var list []*historyRead
+	skipped := 0
 	for i := range views {
-		list := reads.reservations[views[i].Name]
-		byName := make(map[string]*v1alpha1.GPUReservation, len(list))
-		for j := range list {
-			byName[list[j].Name] = &list[j]
+		held := reads.reservations[views[i].Name]
+		byName := make(map[string]*v1alpha1.GPUReservation, len(held))
+		for j := range held {
+			byName[held[j].Name] = &held[j]
 		}
 		for j := range views[i].Assignments {
-			a := &views[i].Assignments[j]
-			if ga := byName[a.Name]; ga != nil {
-				h.add(a, ga)
+			ga := byName[views[i].Assignments[j].Name]
+			switch {
+			case ga == nil || (ga.Status.Phase != v1alpha1.PhaseReserved && ga.Status.Phase != v1alpha1.PhaseExpired):
+			case len(list) == historyGetMax:
+				skipped++
+			default:
+				list = append(list, &historyRead{a: &views[i].Assignments[j], ga: ga})
 			}
 		}
 	}
-	if h.skipped > 0 {
+	s.readHistories(ctx, list)
+	for i, r := range list {
+		h.add(i, r)
+	}
+	if skipped > 0 {
 		s.log.Info("the page reads at most this many usage histories; the other reservations show no chart",
-			"bound", historyGetMax, "skipped", h.skipped)
+			"bound", historyGetMax, "skipped", skipped)
 	}
 }
 
-// add reads the history of ga, a reservation that holds a GPU (Reserved or
-// Expired), and draws it on a.
-func (h *historyReads) add(a *AssignmentView, ga *v1alpha1.GPUReservation) {
-	if ga.Status.Phase != v1alpha1.PhaseReserved && ga.Status.Phase != v1alpha1.PhaseExpired {
-		return
+// readHistories gets the history of each of list, historyGetConcurrency at
+// a time; each Get ends with ctx, so every goroutine returns.
+func (s *Server) readHistories(ctx context.Context, list []*historyRead) {
+	sem := make(chan struct{}, historyGetConcurrency)
+	var wg sync.WaitGroup
+	for _, r := range list {
+		wg.Go(func() {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			r.err = s.kube.Get(ctx, client.ObjectKey{Namespace: r.ga.Namespace, Name: r.ga.Name}, &r.hist)
+		})
 	}
-	if h.gets == historyGetMax {
-		h.skipped++
-		return
+	wg.Wait()
+}
+
+// notMeasured tells that the cluster measures no usage: no reservation the
+// page read carries usage figures or an Idle condition although one has
+// held its GPU longer than the longest activity interval. A younger one is
+// no evidence: the controller may not have polled it yet.
+func notMeasured(reads *namespaceReads, now time.Time) bool {
+	old := false
+	for _, list := range reads.reservations {
+		for i := range list {
+			ga := &list[i]
+			if ga.Status.Usage != nil || meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionIdle) != nil {
+				return false
+			}
+			c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved)
+			if ga.Status.Phase == v1alpha1.PhaseReserved && c != nil && c.Status == metav1.ConditionTrue &&
+				now.Sub(c.LastTransitionTime.Time) > maxActivityInterval {
+				old = true
+			}
+		}
 	}
-	h.gets++
-	var hist v1alpha1.GPUUsageHistory
-	err := h.s.kube.Get(h.ctx, client.ObjectKey{Namespace: ga.Namespace, Name: ga.Name}, &hist)
+	return old
+}
+
+// add draws the history r read, the i-th of the page.
+func (h *historyReads) add(i int, r *historyRead) {
+	spec := &r.hist.Spec
 	switch {
-	case apierrors.IsNotFound(err):
-	case err != nil:
-		h.s.log.Warn("reading a usage history failed; its charts are not shown", "namespace", ga.Namespace, "error", err)
-		a.Charts = &UsageCharts{Range: h.rng, Empty: "The usage history cannot be read now."}
+	case apierrors.IsNotFound(r.err):
+		spec = nil
+	case r.err != nil:
+		h.s.log.Warn("reading a usage history failed; its charts are not shown", "namespace", r.ga.Namespace, "error", r.err)
+		r.a.Charts = &UsageCharts{Range: h.rng, Empty: "The usage history cannot be read now."}
 		return
-	case hist.Spec.Reservation == nil || hist.Spec.Reservation.UID != ga.UID:
+	case spec.Reservation == nil || spec.Reservation.UID != r.ga.UID:
 		// An earlier reservation's of the same name, not yet collected.
-		hist = v1alpha1.GPUUsageHistory{}
+		spec = nil
 	}
-	a.Charts, a.Spark = h.draw(a, ga, &hist.Spec)
+	r.a.Charts, r.a.Spark = h.draw(i, r.a, r.ga, spec)
 }
 
-// draw is the charts of the history spec of ga for the page's window, and
-// the sparkline of the fine series' use.
-func (h *historyReads) draw(a *AssignmentView, ga *v1alpha1.GPUReservation, spec *v1alpha1.GPUUsageHistorySpec) (*UsageCharts, template.HTML) {
+// draw is the charts of the history spec of ga (nil: none yet) for the
+// page's window, the i-th of the page, and the sparkline of the use of the
+// last 24 hours (none without a reading in them).
+func (h *historyReads) draw(i int, a *AssignmentView, ga *v1alpha1.GPUReservation, spec *v1alpha1.GPUUsageHistorySpec) (*UsageCharts, template.HTML) {
 	c := &UsageCharts{Range: h.rng}
-	var spark template.HTML
-	if spec.Fine != nil {
-		spark = charts.Sparkline(spec.Fine.UtilizationPercent, 100)
+	if spec == nil {
+		c.Empty = h.empty(ga, nil)
+		return c, ""
 	}
-	window, series, words := 24*time.Hour, spec.Fine, "last 24 hours"
+	last, hourlyBefore := lastDay(spec, h.now)
+	var spark template.HTML
+	if last != nil {
+		spark = charts.Sparkline(last.UtilizationPercent, 100)
+	}
+	window, series, words := 24*time.Hour, last, "last 24 hours"
 	if h.rng == range14d {
 		window, series, words = 14*day, spec.Coarse, "last 14 days"
 	}
 	from := h.now.Add(-window)
 	if series == nil || !hasReading(series, from, h.now) {
-		c.Empty = h.empty(a, ga, spec, window)
+		c.Empty = h.empty(ga, spec)
+		if hasAnyReading(spec) {
+			c.Empty = "No measurement in the " + words + "."
+		}
 		return c, spark
 	}
 	step := time.Duration(series.StepSeconds) * time.Second
@@ -166,12 +234,12 @@ func (h *historyReads) draw(a *AssignmentView, ga *v1alpha1.GPUReservation, spec
 	data := func(v []int32) charts.Series { return charts.Series{Start: start, Step: step, Values: v} }
 	cms, to := h.marks(a, window)
 	marks := make([]charts.Mark, len(cms))
-	for i, m := range cms {
-		marks[i] = m.Mark
+	for j, m := range cms {
+		marks[j] = m.Mark
 	}
 	reservedGB, reserved := h.reserved(ga)
 	who := ga.Namespace + "/" + ga.Name
-	id := "usage-" + strconv.Itoa(h.gets)
+	id := "usage-" + strconv.Itoa(i+1)
 
 	mem := charts.Line{ID: id + "-mem", Caption: "GPU memory used, GB, " + words + " (UTC)", Title: "GPU memory used by " + who,
 		Name: "GPU memory used", Unit: "GB", Scale: 1024, Top: reservedGB, From: from, To: to, Now: h.now,
@@ -189,13 +257,17 @@ func (h *historyReads) draw(a *AssignmentView, ga *v1alpha1.GPUReservation, spec
 		{Name: "GPU use", Unit: "%", Values: series.UtilizationPercent},
 	}
 	// Watts only where the source gives them (whole cards), never estimated.
-	if hasAny(series.PowerWatts) {
+	if readingIn(series.PowerWatts, start, step, from, h.now) {
 		power := charts.Line{ID: id + "-power", Caption: "GPU power draw, W, " + words + " (UTC)", Title: "GPU power draw of " + who,
 			Name: "GPU power draw", Unit: "W", From: from, To: to, Now: h.now, Data: data(series.PowerWatts), Marks: marks}
 		c.Power = power.HTML()
 		cols = append(cols, charts.Column{Name: "GPU power draw", Unit: "W", Values: series.PowerWatts})
 	}
-	note := "One row per span of equal readings, a reading every " + stepText(step) + "; – is no reading."
+	note := "One row per span of equal readings, in slots of " + spanText(step)
+	if h.rng == range24h && !hourlyBefore.IsZero() {
+		note += " (hourly figures before " + hourlyBefore.UTC().Format(timeFormat) + ")"
+	}
+	note += "; – is no reading."
 	for _, m := range cms {
 		note += " " + m.word + " at " + m.At.UTC().Format(timeFormat) + "."
 	}
@@ -204,57 +276,167 @@ func (h *historyReads) draw(a *AssignmentView, ga *v1alpha1.GPUReservation, spec
 	return c, spark
 }
 
-// hasReading tells whether series has a reading in a slot that starts in
-// [from, to).
+// seriesStart is the start of a series' first slot, and its step.
+func seriesStart(s *v1alpha1.UsageSeries) (time.Time, time.Duration) {
+	step := time.Duration(s.StepSeconds) * time.Second
+	return s.End.Add(-time.Duration(len(s.MemoryMiB)-1) * step), step
+}
+
+// readingIn tells whether values (slot i at start + i*step) hold a reading
+// in a slot that overlaps [from, to): the chart's own rule.
+func readingIn(values []int32, start time.Time, step time.Duration, from, to time.Time) bool {
+	for i, v := range values {
+		at := start.Add(time.Duration(i) * step)
+		if v != v1alpha1.NoReading && at.Add(step).After(from) && at.Before(to) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasReading tells whether series has a memory or use reading in a slot
+// that overlaps [from, to).
 func hasReading(series *v1alpha1.UsageSeries, from, to time.Time) bool {
-	step := time.Duration(series.StepSeconds) * time.Second
-	n := len(series.MemoryMiB)
-	for i := range n {
-		at := series.End.Add(-time.Duration(n-1-i) * step)
-		if at.Before(from) || !at.Before(to) {
+	start, step := seriesStart(series)
+	return readingIn(series.MemoryMiB, start, step, from, to) || readingIn(series.UtilizationPercent, start, step, from, to)
+}
+
+// hasAnyReading tells whether a history holds any reading at all.
+func hasAnyReading(spec *v1alpha1.GPUUsageHistorySpec) bool {
+	for _, s := range []*v1alpha1.UsageSeries{spec.Fine, spec.Coarse} {
+		if s == nil {
 			continue
 		}
-		if series.MemoryMiB[i] != v1alpha1.NoReading || (i < len(series.UtilizationPercent) && series.UtilizationPercent[i] != v1alpha1.NoReading) {
-			return true
+		for _, v := range slices.Concat(s.MemoryMiB, s.UtilizationPercent) {
+			if v != v1alpha1.NoReading {
+				return true
+			}
 		}
 	}
 	return false
 }
 
-// hasAny tells whether values hold a reading.
-func hasAny(values []int32) bool {
-	for _, v := range values {
-		if v != v1alpha1.NoReading {
-			return true
+// lastDay is the last 24 hours of a history as slots of chartStep, those
+// that start in [now-24h, now): from the fine ring where it reaches, rolled
+// up to chartStep when its step is shorter (memory the highest, use and
+// power the mean of the readings), and from the hourly ring before the fine
+// ring's first slot (each hour over its slots). hourlyBefore is that first
+// slot when an hourly figure is used, else zero. Nil without either ring.
+func lastDay(spec *v1alpha1.GPUUsageHistorySpec, now time.Time) (*v1alpha1.UsageSeries, time.Time) {
+	if spec.Fine == nil && spec.Coarse == nil {
+		return nil, time.Time{}
+	}
+	first := now.Add(-24 * time.Hour)
+	if t := first.Truncate(chartStep); t.Before(first) {
+		first = t.Add(chartStep)
+	}
+	n := int((now.Sub(first) + chartStep - 1) / chartStep)
+	out := &v1alpha1.UsageSeries{StepSeconds: int32(chartStep / time.Second), End: metav1.NewTime(first.Add(time.Duration(n-1) * chartStep)),
+		MemoryMiB: noReadings(n), UtilizationPercent: noReadings(n)}
+	power := (spec.Fine != nil && spec.Fine.PowerWatts != nil) || (spec.Coarse != nil && spec.Coarse.PowerWatts != nil)
+	if power {
+		out.PowerWatts = noReadings(n)
+	}
+	type sums struct{ util, power, nUtil, nPower int64 }
+	acc := make([]sums, n)
+	fineFirst := now
+	if f := spec.Fine; f != nil && len(f.MemoryMiB) > 0 {
+		start, step := seriesStart(f)
+		fineFirst = start
+		for j := range f.MemoryMiB {
+			at := start.Add(time.Duration(j) * step)
+			if at.Before(first) || !at.Before(now) {
+				continue
+			}
+			k := int(at.Sub(first) / chartStep)
+			out.MemoryMiB[k] = max(out.MemoryMiB[k], f.MemoryMiB[j])
+			if j < len(f.UtilizationPercent) && f.UtilizationPercent[j] != v1alpha1.NoReading {
+				acc[k].util += int64(f.UtilizationPercent[j])
+				acc[k].nUtil++
+			}
+			if j < len(f.PowerWatts) && f.PowerWatts[j] != v1alpha1.NoReading {
+				acc[k].power += int64(f.PowerWatts[j])
+				acc[k].nPower++
+			}
 		}
 	}
-	return false
+	mean := func(sum, n int64) int32 { return int32(math.Round(float64(sum) / float64(n))) }
+	var hourlyBefore time.Time
+	for k := range n {
+		if acc[k].nUtil > 0 {
+			out.UtilizationPercent[k] = mean(acc[k].util, acc[k].nUtil)
+		}
+		if acc[k].nPower > 0 {
+			out.PowerWatts[k] = mean(acc[k].power, acc[k].nPower)
+		}
+		at := first.Add(time.Duration(k) * chartStep)
+		c := spec.Coarse
+		if c == nil || !at.Before(fineFirst) || out.MemoryMiB[k] != v1alpha1.NoReading || out.UtilizationPercent[k] != v1alpha1.NoReading {
+			continue
+		}
+		start, step := seriesStart(c)
+		h := int(at.Truncate(time.Hour).Sub(start) / step)
+		if h < 0 || h >= len(c.MemoryMiB) {
+			continue
+		}
+		out.MemoryMiB[k] = c.MemoryMiB[h]
+		if h < len(c.UtilizationPercent) {
+			out.UtilizationPercent[k] = c.UtilizationPercent[h]
+		}
+		if power && h < len(c.PowerWatts) {
+			out.PowerWatts[k] = c.PowerWatts[h]
+		}
+		if out.MemoryMiB[k] != v1alpha1.NoReading || out.UtilizationPercent[k] != v1alpha1.NoReading {
+			hourlyBefore = fineFirst
+		}
+	}
+	return out, hourlyBefore
 }
 
-// empty is the sentence of a reservation without a reading in the window:
-// not measured without an activity source (no usage published); else the
-// time of the first expected reading, the close of the slot after the later
-// of its Reserved time and now, plus the activity interval.
-func (h *historyReads) empty(a *AssignmentView, ga *v1alpha1.GPUReservation, spec *v1alpha1.GPUUsageHistorySpec, window time.Duration) string {
-	if a.Usage == nil {
-		return "Usage is not measured on this cluster."
+// noReadings is n slots without a reading.
+func noReadings(n int) []int32 {
+	out := make([]int32, n)
+	for i := range out {
+		out[i] = v1alpha1.NoReading
 	}
-	step := v1alpha1.HistoryFineStep
+	return out
+}
+
+// empty is the sentence of a reservation without any reading: "not
+// measured" when the cluster measures no usage (notMeasured) and there is
+// no history; else when the first reading is expected. Without a history
+// object yet, within the longest fine step plus the writer's lag (the
+// object is written at the first slot that closes with a reading); with
+// one, at the close of the object's slot that holds the later of the
+// Reserved time and now (hourly for the 14 days), plus the writer's lag, to
+// the minute.
+func (h *historyReads) empty(ga *v1alpha1.GPUReservation, spec *v1alpha1.GPUUsageHistorySpec) string {
 	switch {
-	case window > 24*time.Hour:
-		step = v1alpha1.HistoryCoarseStep
-	case spec.Fine != nil && spec.Fine.StepSeconds > 0:
-		step = time.Duration(spec.Fine.StepSeconds) * time.Second
+	case spec == nil && h.notMeasured:
+		return "Usage is not measured on this cluster."
+	case spec == nil:
+		within := v1alpha1.HistoryFineStep + time.Minute // the lag, to the minute
+		if h.rng == range14d {
+			within = 2 * v1alpha1.HistoryCoarseStep // the first hour to close, then its write
+		}
+		return "No measurements yet. The first is expected within " + spanText(within) + "."
+	}
+	step := v1alpha1.HistoryCoarseStep
+	if h.rng == range24h {
+		step = v1alpha1.HistoryFineStep
+		if spec.Fine != nil && spec.Fine.StepSeconds > 0 {
+			step = time.Duration(spec.Fine.StepSeconds) * time.Second
+		}
 	}
 	from := h.now
 	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved); c != nil && c.Status == metav1.ConditionTrue && c.LastTransitionTime.After(from) {
 		from = c.LastTransitionTime.Time
 	}
-	next := from.Truncate(step)
-	if next.Before(from) {
-		next = next.Add(step)
+	at := from.Truncate(step).Add(step).Add(historyWriteLag)
+	if t := at.Truncate(time.Minute); t.Before(at) {
+		at = t.Add(time.Minute)
 	}
-	return "No measurements yet. The first is expected at " + next.Add(activityInterval).UTC().Format(timeFormat) + "."
+	return "No measurements yet. The first is expected at " + at.UTC().Format(timeFormat) + "."
 }
 
 // chartMark is a mark of the charts and its word in the table's note.
@@ -352,15 +534,4 @@ func usageFigures(st *v1alpha1.GPUReservationUsage, reserved string) []usageFigu
 		f = append(f, usageFigure{Label: "Average GPU use", Value: strconv.Itoa(int(*st.AverageGPUPercent)) + " %", Note: since})
 	}
 	return append(f, usageFigure{Label: "Last activity", Value: "none yet", At: utcTime(st.LastActivity)})
-}
-
-// stepText is a sample period in words: "5 min", "1 h", "30 s".
-func stepText(d time.Duration) string {
-	switch {
-	case d%time.Hour == 0:
-		return strconv.Itoa(int(d/time.Hour)) + " h"
-	case d%time.Minute == 0:
-		return strconv.Itoa(int(d/time.Minute)) + " min"
-	}
-	return strconv.Itoa(int(d/time.Second)) + " s"
 }

@@ -96,7 +96,11 @@ func num(v float64) string {
 func when(t time.Time) string { return t.UTC().Format("2 Jan, 15:04 UTC") }
 
 // HTML is the chart: a figure with its caption, the SVG and the legend.
+// Empty when To is not after From: a window without a span has no axis.
 func (c Line) HTML() template.HTML {
+	if !c.To.After(c.From) {
+		return ""
+	}
 	esc := template.HTMLEscapeString
 	sc := scale(c.Scale)
 	span := float64(c.To.Sub(c.From))
@@ -277,7 +281,8 @@ func path(slots []slot, x func(time.Time) float64, y func(int32) float64) string
 
 // Sparkline is a small line of values (equal slots, 0 to top), drawn
 // without axes for a row that says its figures in words: hidden from a
-// screen reader. Empty when there is no reading.
+// screen reader. Empty when there is no reading; flat on its baseline when
+// top is not above zero (no scale to draw against).
 func Sparkline(values []int32, top float64) template.HTML {
 	const w, h = 96, 24
 	slots := make([]slot, len(values))
@@ -286,8 +291,13 @@ func Sparkline(values []int32, top float64) template.HTML {
 		slots[i] = slot{time.Unix(int64(i), 0), time.Unix(int64(i+1), 0), v}
 	}
 	n := float64(len(values))
-	d := path(slots, func(t time.Time) float64 { return float64(t.Unix()) / n * w },
-		func(v int32) float64 { return h - 1 - math.Min(float64(v), top)/top*(h-2) })
+	y := func(v int32) float64 {
+		if top <= 0 {
+			return h - 1
+		}
+		return h - 1 - math.Min(float64(v), top)/top*(h-2)
+	}
+	d := path(slots, func(t time.Time) float64 { return float64(t.Unix()) / n * w }, y)
 	if d == "" {
 		return ""
 	}

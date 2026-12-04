@@ -231,3 +231,19 @@ func TestSparkline(t *testing.T) {
 		t.Errorf("no reading draws %q", got)
 	}
 }
+
+// A window without a span draws nothing; a sparkline without a top lies flat
+// on its baseline.
+func TestZeroSpanAndTop(t *testing.T) {
+	t.Parallel()
+	c := memoryChart()
+	c.To = c.From
+	if got := c.HTML(); got != "" {
+		t.Errorf("a zero span draws %q", got)
+	}
+	got := string(Sparkline([]int32{0, 5}, 0))
+	checkMarkup(t, got)
+	if !strings.Contains(got, `d="M0 23H48V23H96"`) {
+		t.Errorf("a zero top is not flat: %s", got)
+	}
+}
