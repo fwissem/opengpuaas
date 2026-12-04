@@ -1,8 +1,10 @@
-# OpenGPUaaS
+<h1><picture><source media="(prefers-color-scheme: dark)" srcset="internal/portal/ui/static/brand/opengpuaas-logo-on-dark.svg"><img src="internal/portal/ui/static/brand/opengpuaas-logo.svg" alt="OpenGPUaaS" height="48"></picture></h1>
 
 OpenGPUaaS is a self-service GPU platform for OpenShift, built on Kubernetes Dynamic Resource Allocation (DRA). Teams reserve a slice of a GPU card, or whole cards, for one of their namespaces, in a web portal behind the OpenShift login or with a `GPUReservation` manifest. A controller turns the reservation into a reserved `ResourceClaim`. This page describes release 0.2 (a release candidate), its status and where to read next.
 
 ## What 0.2 does
+
+Version 0.2 brings a dark web console, in the look of the OpenShift console, with a light theme a click away and team colours on the slice bars. Users see charts of their own GPU memory and GPU use over 24 hours or 14 days; administrators get an Overview of capacity, idle memory, GB-hours and demand over 30 days, and charts per card. The charts read bounded usage histories that the controller keeps, with no monitoring system behind the portal. A cluster administrator can switch the MIG mode from the Settings page. Every finding of the security scan of 4 December 2026 is fixed ([docs/architecture.md](docs/architecture.md), section 9). How to use it: the [user guide](docs/user-guide.md) and the [administrator guide](docs/admin-guide.md).
 
 - **Pools, cards and slices.** A pool is every card of one model. Slice sizes come only from what the driver publishes in its `ResourceSlice` objects; the application never computes a size or a fit. **Static MIG** (cards cut into a fixed layout outside the product) is the default. **Dynamic MIG** is a Technology Preview, not for production. A pool of cards without MIG is reserved by whole cards on one node.
 - **Teams, levels and quota.** A team is every namespace with the same team label, set by cluster administrators, never by users. A second label gives each namespace a service level that opens pools and sets the longest duration. Each team has a quota per pool in GB of GPU memory.
@@ -11,8 +13,8 @@ OpenGPUaaS is a self-service GPU platform for OpenShift, built on Kubernetes Dyn
 - **Billing.** What is reserved is recorded per reservation (GB-hours, card-hours, cost units that are never money), reported per team and organisation in the portal, with CSV and JSON exports and an example Grafana dashboard.
 - **Card health and maintenance.** A card the driver reports unhealthy takes no new reservation. An administrator can put a card in maintenance from a date: nothing that would run past it is placed there, renewals are bounded, the teams to warn are listed. Nothing running is stopped by either.
 - **Capacity planning.** Demand figures per pool (refusals, waiting, peak use, time full), the driver and CUDA version per pool, and a waiting list when a pool is full (oldest request first, the place shown on the pages and in the API).
-- **Administrator actions.** The Admin view has the tabs Reservations (with the Past view), Namespaces, Teams, Pools, Settings, Approvals, Fragmentation, Billing and Guide. An administrator can renew or delete any reservation, and **Reclaim now** stops a reservation's pods at once after a confirmation. Users see their own namespaces' past reservations.
-- **Guides in the portal.** The Help page is the user manual and the Admin Guide tab is the administrator manual.
+- **Administrator actions.** The Administration menu has Overview, Reservations (with the Past view), Namespaces, Teams, Pools, Settings, Approvals, Fragmentation, Billing and Guide. An administrator can renew or delete any reservation, and **Reclaim now** stops a reservation's pods at once after a confirmation. Users see their own namespaces' past reservations.
+- **Guides in the portal.** The Help page is the user manual and the Guide page of the Administration menu is the administrator manual.
 - **Security.** OpenShift authenticates users and decides what they may do. Admission policies keep GPU claims under the controller, so users cannot hold GPUs outside the rules. Metrics are served over TLS with a token check.
 
 The design is in [docs/architecture.md](docs/architecture.md).
@@ -39,7 +41,7 @@ You need OpenShift 4.21 or later (or 5.x) serving `resource.k8s.io/v1`, a DRA GP
 | [docs/user-guide.md](docs/user-guide.md) | Namespace users: reserving, using, extending and releasing a GPU |
 | [docs/admin-guide.md](docs/admin-guide.md) | Administrators: how the platform works, the Admin view, metrics, flags, security |
 | [docs/olm-packaging.md](docs/olm-packaging.md) | Delivery through OLM: the operator, its rights, the bundle and catalog (experimental) |
-| [docs/architecture.md](docs/architecture.md) | Design source of truth and decisions log |
+| [docs/architecture.md](docs/architecture.md) | Design source of truth and decisions log; section 9 is the security model and the security scan of 0.2 |
 | [deploy/monitoring/grafana/README.md](deploy/monitoring/grafana/README.md) | The example Grafana dashboards and how to import them |
 | [CHANGELOG.md](CHANGELOG.md) | What each release changed, and the known limits |
 | [docs/follow-ups.md](docs/follow-ups.md) | Known gaps recorded for after the release, and the decisions still open |
