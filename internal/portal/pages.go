@@ -33,6 +33,9 @@ type pageData struct {
 	// CacheSeconds is the longest age of the inventory shown.
 	CacheSeconds int
 	Inv          *InventoryView
+	// InvTiles are the Inventory page's tiles (inventoryTiles), on the page
+	// data so that the API's InventoryView stays as it is.
+	InvTiles []tile
 	// CSRF is the token the page's forms send back.
 	CSRF string
 	// CSRFField is the name of the form field that carries CSRF.
@@ -253,7 +256,14 @@ func (s *Server) handleInventoryPage(w http.ResponseWriter, r *http.Request) {
 		// Treated as not an administrator.
 		s.log.Warn("admin check failed", "user", id.User, "error", err)
 	}
-	s.render(w, r, "inventory", pageData{User: id.User, Admin: admin, Active: "inventory", CacheSeconds: int(InventoryCacheTTL.Seconds()), Inv: v})
+	s.render(w, r, "inventory", pageData{
+		User:         id.User,
+		Admin:        admin,
+		Active:       "inventory",
+		CacheSeconds: int(InventoryCacheTTL.Seconds()),
+		Inv:          v,
+		InvTiles:     inventoryTiles(v),
+	})
 }
 
 func (s *Server) handleInventoryAPI(w http.ResponseWriter, r *http.Request) {

@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -513,6 +515,102 @@ func poolView(cp pools.Pool) PoolView {
 		v.Cards = append(v.Cards, c)
 	}
 	return v
+}
+
+// inventoryTiles are the Inventory page's tiles (decision 34): counts over
+// the pools the view already holds, a pool with a problem left out; nil
+// without a pool. The sizes are the published ones (Rule 2); the memory tile
+// is left out when no card has a memory figure.
+func inventoryTiles(v *InventoryView) []tile {
+	if len(v.Pools) == 0 {
+		return nil
+	}
+	type sizeCount struct {
+		text string
+		size resource.Quantity
+		free int
+	}
+	var pools, cards, unhealthy, maintenance, free int
+	var sizes []sizeCount
+	var used, total, largest resource.Quantity
+	hasMemory := false
+	largestTile := tile{Label: "Largest free slice", Figure: "none"}
+	for _, p := range v.Pools {
+		if p.Problem != "" {
+			continue
+		}
+		pools++
+		cards += p.CardCount
+		for _, s := range p.Sizes {
+			free += s.Free
+			q, err := resource.ParseQuantity(s.Memory)
+			if s.Free == 0 || err != nil {
+				continue
+			}
+			i := slices.IndexFunc(sizes, func(c sizeCount) bool { return c.size.Cmp(q) == 0 })
+			if i < 0 {
+				sizes, i = append(sizes, sizeCount{text: s.Memory, size: q}), len(sizes)
+			}
+			sizes[i].free += s.Free
+		}
+		for _, c := range p.Cards {
+			if c.Health != "" {
+				unhealthy++
+			}
+			if c.Maintenance != "" {
+				maintenance++
+			}
+			u, errU := resource.ParseQuantity(c.UsedMemory)
+			t, errT := resource.ParseQuantity(c.TotalMemory)
+			if errU == nil && errT == nil {
+				if !hasMemory {
+					// The sums are written in the cards' own format (Gi).
+					used.Format, total.Format, hasMemory = t.Format, t.Format, true
+				}
+				used.Add(u)
+				total.Add(t)
+			}
+			if q, err := resource.ParseQuantity(c.LargestFree); err == nil && q.Cmp(largest) > 0 {
+				largest, largestTile.Figure = q, c.LargestFree
+				largestTile.Note = fmt.Sprintf("%s, card #%d", p.ReadableName, c.Number)
+			}
+		}
+	}
+
+	cardsNote := fmt.Sprintf("in %d pool", pools)
+	if pools != 1 {
+		cardsNote += "s"
+	}
+	var states []string
+	if unhealthy > 0 {
+		states = append(states, fmt.Sprintf("%d unhealthy", unhealthy))
+	}
+	if maintenance > 0 {
+		states = append(states, fmt.Sprintf("%d in maintenance", maintenance))
+	}
+	if len(states) > 0 {
+		cardsNote += "; " + strings.Join(states, ", ")
+	}
+	slices.SortFunc(sizes, func(a, b sizeCount) int { return a.size.Cmp(b.size) })
+	freeNote := make([]string, 0, len(sizes))
+	for _, s := range sizes {
+		freeNote = append(freeNote, fmt.Sprintf("%s ×%d", s.text, s.free))
+	}
+	tiles := []tile{
+		{Label: "Cards", Figure: strconv.Itoa(cards), Note: cardsNote},
+		{Label: "Free slices", Figure: strconv.Itoa(free), Note: strings.Join(freeNote, ", ")},
+	}
+	if hasMemory && total.Value() > 0 {
+		percent := int(used.Value() * 100 / total.Value())
+		tiles = append(tiles, tile{
+			Label:   "Memory in use",
+			Figure:  strconv.Itoa(percent) + "%",
+			Note:    used.String() + " of " + total.String(),
+			Meter:   true,
+			Percent: percent,
+		})
+	}
+	return append(tiles, largestTile)
 }
 
 func sizeViews(in []inventory.Size) []SizeView {
