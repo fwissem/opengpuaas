@@ -19,18 +19,18 @@ func versionedDevice(name, driverVersion, cudaVersion string) resourcev1.Device 
 	return d
 }
 
-// patchCounter is a writer that only counts status patches: writePoolStatus
+// versionPatchCounter is a writer that only counts status patches: writePoolStatus
 // calls nothing else (any other call panics on the nil embedded client).
-type patchCounter struct {
+type versionPatchCounter struct {
 	client.Client
 	patches int
 }
 
-func (c *patchCounter) Status() client.SubResourceWriter { return countingStatus{c: c} }
+func (c *versionPatchCounter) Status() client.SubResourceWriter { return countingStatus{c: c} }
 
 type countingStatus struct {
 	client.SubResourceWriter
-	c *patchCounter
+	c *versionPatchCounter
 }
 
 func (s countingStatus) Patch(context.Context, client.Object, client.Patch, ...client.SubResourcePatchOption) error {
@@ -72,7 +72,7 @@ func TestListedPoolStatusVersions(t *testing.T) {
 			if st.DriverVersion != tc.wantDriver || st.CUDAVersion != tc.wantCUDA {
 				t.Errorf("versions = %q, %q, want %q, %q", st.DriverVersion, st.CUDAVersion, tc.wantDriver, tc.wantCUDA)
 			}
-			w := &patchCounter{}
+			w := &versionPatchCounter{}
 			p := &SizesPublisher{writer: w}
 			if err := p.writePoolStatus(t.Context(), obj, st); err != nil {
 				t.Fatal(err)
