@@ -1015,7 +1015,7 @@ func TestAssignWholeCardsNote(t *testing.T) {
 	t.Parallel()
 	s := wholeCardServer(t)
 	body := mainContent(s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String())
-	if want := "2 free together on one node now; more join the waiting list (0 waiting)."; !strings.Contains(body, want) {
+	if want := "2 free together on one node now; more join the waiting list (0 waiting, best effort); your reservation's time runs while you wait."; !strings.Contains(body, want) {
 		t.Errorf("the cards note lacks %q:\n%s", want, textOf(body))
 	}
 }

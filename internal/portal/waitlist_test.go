@@ -57,7 +57,7 @@ func TestNamespacesShowsWaitingPlace(t *testing.T) {
 	s := newTestServer(t)
 	s.kube.put(waitingAssignment(s, "queued-up", 2, 3))
 	card := cardOf(t, namespacesBody(t, s), "team-b")
-	if !strings.Contains(card, `<span class="label label-blue">Waiting</span>`) {
+	if !strings.Contains(card, `<span class="status status-in-progress"><span class="label label-blue">Waiting</span>`) {
 		t.Errorf("no Waiting chip:\n%s", textOf(card))
 	}
 	if want := "Waiting list position 2 of 3, best effort; your reservation's time runs while you wait"; !strings.Contains(textOf(card), want) {
@@ -142,11 +142,61 @@ func TestAssignWholeCardsJoinWaitingList(t *testing.T) {
 	s.invr.assignments = append(s.invr.assignments, assignment("held", "pool-a", "node-a", "card-0-full", v1alpha1.PhaseReserved))
 	s.invr.mu.Unlock()
 	body := textOf(mainContent(s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()))
-	if want := "1 free together on one node now; more join the waiting list (0 waiting)."; !strings.Contains(body, want) {
+	if want := "1 free together on one node now; more join the waiting list (0 waiting, best effort); your reservation's time runs while you wait."; !strings.Contains(body, want) {
 		t.Errorf("the cards note lacks %q:\n%s", want, body)
 	}
 	rec := s.postForm(t, routeAssign, "alice", cardsForm("team-b", "pool-a", "2", "1h"), true)
 	if c := rec.Result().Cookies(); rec.Code != http.StatusSeeOther || len(s.kube.created) != 1 || len(c) == 0 || c[0].Value != "waiting" {
 		t.Errorf("two cards with one free: %d (created %d) %v", rec.Code, len(s.kube.created), c)
+	}
+}
+
+// waitingOfTeamB is a 20Gi reservation of namespace team-b waiting in
+// pool-b's 20Gi list.
+func waitingOfTeamB(name string) v1alpha1.GPUReservation {
+	w := assignment(name, "pool-b", "", "", v1alpha1.PhasePending)
+	w.Namespace = "team-b"
+	w.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionReserved, Status: "False", Reason: v1alpha1.ReasonNoCapacity}}
+	return w
+}
+
+// TestAssignJoinBoundedByQuota (decision of 11e): a waiting request holds
+// nothing in the controller, so Assign refuses a join (422) once the team's
+// holdings in the pool and its requests waiting for the size reach the
+// quota; nothing is created. Below that, the join goes through.
+func TestAssignJoinBoundedByQuota(t *testing.T) {
+	t.Parallel()
+	withWaiting := func(names ...string) testServer {
+		s := newTestServer(t)
+		fillPoolB(s, 0)
+		setPoolSpec(s, "pool-b", func(sp *v1alpha1.GPUPoolSpec) { q := qty("40Gi"); sp.TeamQuota = &q })
+		s.invr.mu.Lock()
+		for _, n := range names {
+			s.invr.assignments = append(s.invr.assignments, waitingOfTeamB(n))
+		}
+		s.invr.mu.Unlock()
+		return s
+	}
+	s := withWaiting("tb-w1")
+	if rec := s.postForm(t, routeAssign, "alice", daysForm("team-b", "pool-b", "20Gi", "1"), true); rec.Code != http.StatusSeeOther || len(s.kube.created) != 1 {
+		t.Errorf("second join within the quota: %d (created %d) %s", rec.Code, len(s.kube.created), textOf(mainContent(rec.Body.String())))
+	}
+	s = withWaiting("tb-w1", "tb-w2")
+	rec := s.postForm(t, routeAssign, "alice", daysForm("team-b", "pool-b", "20Gi", "1"), true)
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(textOf(mainContent(rec.Body.String())), waitingQuotaMessage) || len(s.kube.created) != 0 {
+		t.Errorf("third join over the quota: %d (created %d) %s", rec.Code, len(s.kube.created), textOf(mainContent(rec.Body.String())))
+	}
+}
+
+// TestAssignFullAndOffPoolRefused: a pool both full and switched off is
+// refused in its own words; nothing is created, nothing joins a list.
+func TestAssignFullAndOffPoolRefused(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	fillPoolB(s, 1)
+	s.invr.gpuPools = []v1alpha1.GPUPool{gpuPool("pool-a", true, "20Gi", "80Gi"), gpuPool("pool-b", false, "20Gi")}
+	rec := s.postForm(t, routeAssign, "alice", daysForm("team-b", "pool-b", "20Gi", "1"), true)
+	if rec.Code == http.StatusSeeOther || len(s.kube.created) != 0 || strings.Contains(textOf(mainContent(rec.Body.String())), "waiting list") {
+		t.Errorf("a full pool switched off: %d (created %d) %s", rec.Code, len(s.kube.created), textOf(mainContent(rec.Body.String())))
 	}
 }

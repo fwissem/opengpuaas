@@ -50,7 +50,7 @@
       <select id="cards" name="cards">
         {{range .Cards}}<option value="{{.Count}}"{{if .Selected}} selected{{end}}{{if .Over}} disabled{{end}}>{{.Count}} card{{if ne .Count 1}}s{{end}}{{if .Over}} - {{.Over}}{{end}}</option>{{end}}
       </select>
-      <p class="muted">{{.FreeTogether}} free together on one node now; more join the waiting list ({{.CardsWaiting}} waiting).</p>
+      <p class="muted">{{.FreeTogether}} free together on one node now; more join the waiting list ({{.CardsWaiting}} waiting, best effort); your reservation's time runs while you wait.</p>
     </div>
     {{else}}
     <div class="field">

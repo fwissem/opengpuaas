@@ -119,6 +119,8 @@ type CardsOption struct {
 	// being over the team's quota.
 	Over    string
 	refusal string
+	// memory is what the count takes of the team's quota.
+	memory resource.Quantity
 }
 
 // assignPage is the data of the Assign form.
@@ -183,6 +185,16 @@ type assignPage struct {
 // quota check takes it.
 func (p *assignPage) request(ns string, memory resource.Quantity) quota.Request {
 	return quota.Request{Team: p.team, Pool: p.Pool, Namespace: ns, Memory: memory}
+}
+
+// joinFits tells whether a request of memory in ns may join the waiting list
+// of whole cards (cards) or of size: what the team holds in the pool, plus
+// its requests already waiting in that list, plus this one, stays within its
+// quota. A waiting request holds nothing in the controller, so without this
+// bound the list would grow up to the churn limit (decision of 11e).
+func (p *assignPage) joinFits(ns string, memory resource.Quantity, cards bool, size resource.Quantity) bool {
+	held := append(slices.Clone(p.standing.Held), waitingHoldings(p.standing.waiting, cards, size)...)
+	return quota.Check(p.request(ns, memory), p.standing.limits(), held).Allowed
 }
 
 // overText says why a size is over the team's quota.
@@ -330,7 +342,7 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 			if st.open() {
 				o.Remaining = st.remainingText(p.team)
 				if pv, ok := poolViews[o.Name]; ok && poolFull(pv) {
-					o.Remaining = strings.TrimPrefix(o.Remaining+"; "+joinText(waitingIn(pv)), "; ")
+					o.Remaining = strings.TrimPrefix(o.Remaining+"; "+joinText(len(pv.waiters)), "; ")
 				}
 			}
 			p.Pools = append(p.Pools, o)
@@ -364,7 +376,7 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 	}
 	if pv := poolViews[p.Pool]; pv.wholeCard {
 		p.wholeCards(in, pv)
-		p.CardsWaiting = pv.waiting[waitingCards]
+		p.CardsWaiting = countWaiting(pv.waiters, true, resource.Quantity{})
 		return p, nil
 	}
 	p.Sizes, p.SizesPublished = poolSizes(poolViews[p.Pool])
@@ -374,7 +386,7 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 			p.Sizes[i].Over, p.Sizes[i].refusal = overText(d.Reason), d.Message(req)
 		}
 		if o := p.Sizes[i]; o.Over == "" && o.Known && o.Free == 0 {
-			n := poolViews[p.Pool].waiting[o.quantity.String()]
+			n := countWaiting(poolViews[p.Pool].waiters, false, o.quantity)
 			p.Joins = append(p.Joins, fmt.Sprintf("%s is %s (position %d of %d, best effort); your reservation's time runs while you wait.",
 				o.Memory, joinText(n), n+1, n+1))
 		}
@@ -427,9 +439,9 @@ func (p *assignPage) wholeCards(in assignInput, pv PoolView) {
 		return
 	}
 	for n := 1; n <= min(v1alpha1.MaxWholeCards, pv.perNode); n++ {
-		o := CardsOption{Count: n}
 		memory := pv.cardMemory.DeepCopy()
 		memory.Mul(int64(n))
+		o := CardsOption{Count: n, memory: memory}
 		req := p.request(in.namespace, memory)
 		if d := quota.Check(req, p.standing.limits(), p.standing.Held); !d.Allowed {
 			o.Over, o.refusal = overText(d.Reason), d.Message(req)
@@ -727,6 +739,10 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 		// Not that many whole cards free on one node now: the request joins
 		// the pool's waiting list (Part B; O14 answered 409 before).
 		joins = n > page.FreeTogether
+		if joins && !page.joinFits(in.namespace, page.Cards[i].memory, true, resource.Quantity{}) {
+			fail(http.StatusUnprocessableEntity, waitingQuotaMessage)
+			return
+		}
 		shape.Cards, what = ptr.To(int32(n)), fmt.Sprintf("%d whole cards", n) //nolint:gosec // G115: n is at most MaxWholeCards
 		if n == 1 {
 			what = "1 whole card"
@@ -756,6 +772,10 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 		// request joins the size's waiting list (Part B; O14 answered 409
 		// before).
 		joins = size.Known && size.Free == 0
+		if joins && !page.joinFits(in.namespace, size.quantity, false, size.quantity) {
+			fail(http.StatusUnprocessableEntity, waitingQuotaMessage)
+			return
+		}
 		shape.Memory, what = ptr.To(size.quantity.DeepCopy()), size.Memory
 	}
 	d, err := requestedDuration(in)

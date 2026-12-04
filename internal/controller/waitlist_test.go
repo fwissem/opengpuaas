@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -13,8 +14,11 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/inventory"
 )
 
 // The waiting list when a pool is full (Part B): the reservations of a pool
@@ -205,35 +209,141 @@ func TestOlderFitting(t *testing.T) {
 	}
 }
 
-// TestOlderFittingSkipsAStuckHead: a member that has had its turn for more
-// than headTurnTTL without taking it no longer holds the pool, and is named
-// once as skipped; its turn starts again once it no longer fits.
-func TestOlderFittingSkipsAStuckHead(t *testing.T) {
+// TestOlderFittingNeverSkipsWithoutOwnTurn: a head whose own reconcile never
+// had the turn (it did not run, the gate held the pool, or the device went
+// elsewhere first) is never skipped, however old the younger request's first
+// look: no clock is started by a younger member.
+func TestOlderFittingNeverSkipsWithoutOwnTurn(t *testing.T) {
 	start := time.Unix(1_800_001_000, 0)
-	head := waiter("stuck", 1, "40Gi")
-	self := waiter("next", 5, "40Gi")
+	head, self := waiter("head", 1, "40Gi"), waiter("next", 5, "40Gi")
 	members := ptrs([]v1alpha1.GPUReservation{head})
 	fits := func(*v1alpha1.GPUReservation) bool { return true }
 	q := &poolQueue{}
-	if older, _ := q.olderFitting(&self, members, fits, start); older == nil {
-		t.Fatal("the head that fits does not hold the next request")
+	for _, at := range []time.Duration{0, headTurnTTL + time.Second, 2 * time.Hour} {
+		if older, skipped := q.olderFitting(&self, members, fits, start.Add(at)); older == nil || len(skipped) != 0 {
+			t.Errorf("at +%s: older %v, skipped %v; want the head, none skipped", at, older, names(skipped))
+		}
 	}
+	if len(q.turns) != 0 {
+		t.Errorf("a younger member recorded a turn: %v", q.turns)
+	}
+}
+
+// TestOlderFittingSkipsAStuckHead: a head whose own reconcile had the turn
+// and did not place holds the pool for headTurnTTL, then is skipped; it
+// stays skipped across releases while the pool is full in between, until it
+// places (claimCreated) or leaves the list.
+func TestOlderFittingSkipsAStuckHead(t *testing.T) {
+	start := time.Unix(1_800_001_000, 0)
+	head, self := waiter("stuck", 1, "40Gi"), waiter("next", 5, "40Gi")
+	members := ptrs([]v1alpha1.GPUReservation{head})
+	fits := func(*v1alpha1.GPUReservation) bool { return true }
+	full := func(*v1alpha1.GPUReservation) bool { return false }
+	q := newPoolQueues(true, 0).pool(waitPool)
+	q.missedOwnTurn(head.UID, start)
 	if older, _ := q.olderFitting(&self, members, fits, start.Add(headTurnTTL)); older == nil {
 		t.Fatal("the head is skipped at exactly the TTL")
 	}
+	q.missedOwnTurn(head.UID, start.Add(30*time.Second)) // a second miss keeps the first time
 	older, skipped := q.olderFitting(&self, members, fits, start.Add(headTurnTTL+time.Second))
 	if older != nil || !slices.Equal(names(skipped), []string{"stuck"}) {
 		t.Fatalf("past the TTL: older %v, skipped %v; want none and [stuck]", older, names(skipped))
 	}
-	// No longer fitting forgets the turn: a later fit starts a new minute.
-	q.olderFitting(&self, members, func(*v1alpha1.GPUReservation) bool { return false }, start.Add(2*headTurnTTL))
-	if older, _ := q.olderFitting(&self, members, fits, start.Add(10*headTurnTTL)); older == nil {
-		t.Error("a new fit after the head stopped fitting is skipped at once")
+	// The pool is full again, then two releases: still skipped at once.
+	q.olderFitting(&self, members, full, start.Add(5*time.Minute))
+	for _, at := range []time.Duration{10 * time.Minute, 20 * time.Minute} {
+		if older, skipped := q.olderFitting(&self, members, fits, start.Add(at)); older != nil || len(skipped) != 1 {
+			t.Errorf("release at +%s: older %v, skipped %v; want the stuck head skipped", at, older, names(skipped))
+		}
 	}
-	// A member gone from the list is forgotten.
-	q.olderFitting(&self, nil, fits, start.Add(11*headTurnTTL))
-	if len(q.turns) != 0 {
-		t.Errorf("turns of members gone: %v", q.turns)
+	if got := q.turns[head.UID].misses; got != 2 {
+		t.Errorf("misses = %d, want 2", got)
+	}
+	// Placing forgets the record.
+	queueTurn{q: q}.claimCreated(&head)
+	if _, ok := q.turns[head.UID]; ok {
+		t.Error("the record stays after the head placed")
+	}
+	// A member gone from the list is forgotten; self's own record is kept.
+	q.missedOwnTurn(head.UID, start)
+	q.missedOwnTurn(self.UID, start)
+	q.olderFitting(&self, nil, fits, start.Add(time.Hour))
+	if _, ok := q.turns[head.UID]; ok {
+		t.Error("the record of a member gone stays")
+	}
+	if _, ok := q.turns[self.UID]; !ok {
+		t.Error("the caller's own record is dropped")
+	}
+}
+
+// TestWaitForOlder: the placement rule on an inventory under the pool's
+// lock. A younger request that fits waits (NoCapacity, "for an older
+// reservation", its place, the 5 s recheck) while an older member fits too;
+// it goes on when the older does not fit, or was skipped; a member that has
+// the turn records it; a member whose place is unchanged keeps its message.
+func TestWaitForOlder(t *testing.T) {
+	now := time.Unix(1_800_001_000, 0)
+	slices40 := &inventory.Pool{Name: "p", Sizes: []inventory.Size{
+		{Memory: resource.MustParse("40Gi"), Total: 2, Free: 1}, {Memory: resource.MustParse("80Gi"), Total: 1},
+	}}
+	oneCard := &inventory.Pool{Name: "p", Cards: []inventory.Card{
+		{Node: "n", WholeDevice: true, Members: []inventory.Device{{Name: "c0", Free: true}}},
+		{Node: "n", WholeDevice: true, Members: []inventory.Device{{Name: "c1"}}},
+	}}
+	run := func(pool *inventory.Pool, self *v1alpha1.GPUReservation, q *poolQueue, members ...v1alpha1.GPUReservation) time.Duration {
+		r := &GPUReservationReconciler{recorder: record.NewFakeRecorder(4), warned: &sync.Map{}}
+		v := queueView{Capacity: ptrs(members), lim: queueLimit{Now: now}}
+		return r.waitForOlder(context.Background(), self, pool, queueTurn{q: q}, v)
+	}
+
+	young := queueAssignment("young", waitPool, 9, "", "")
+	young.Spec.Memory = ptr.To(resource.MustParse("40Gi"))
+	if wait := run(slices40, &young, &poolQueue{}, waiter("old", 1, "40Gi")); wait != olderTurnRecheck {
+		t.Fatalf("an older 40Gi fits: wait %s, want %s", wait, olderTurnRecheck)
+	}
+	want := "Pool p has a free 40Gi device for an older reservation; the reservation waits for a release: " +
+		"position 2 of 2 in the waiting list for 40Gi in pool p (best effort)"
+	if c := reservedCondition(&young); !OnWaitingList(&young) || c.Message != want || *young.Status.Waiting != (v1alpha1.GPUReservationWaiting{Position: 2, Length: 2}) {
+		t.Errorf("held: %+v %+v, want %q at 2 of 2", c, young.Status.Waiting, want)
+	}
+	// Held again with the same place: the message stays as it was.
+	young.Status.Conditions[0].Message = "unchanged"
+	if wait := run(slices40, &young, &poolQueue{}, waiter("old", 1, "40Gi")); wait != olderTurnRecheck || reservedCondition(&young).Message != "unchanged" {
+		t.Errorf("held again: wait %s, message %q; want the message kept", wait, reservedCondition(&young).Message)
+	}
+
+	fresh := queueAssignment("fresh", waitPool, 9, "", "")
+	fresh.Spec.Memory = ptr.To(resource.MustParse("40Gi"))
+	if wait := run(slices40, &fresh, &poolQueue{}, waiter("big", 1, "80Gi")); wait != 0 || reservedReason(&fresh) != "" {
+		t.Errorf("an older 80Gi does not fit: wait %s, reason %q; want it to go on", wait, reservedReason(&fresh))
+	}
+	stuck := waiter("stuck", 1, "40Gi")
+	q := &poolQueue{}
+	q.missedOwnTurn(stuck.UID, now.Add(-2*headTurnTTL))
+	if wait := run(slices40, &fresh, q, stuck); wait != 0 || reservedReason(&fresh) != "" {
+		t.Errorf("the older one was skipped: wait %s, reason %q; want it to go on", wait, reservedReason(&fresh))
+	}
+
+	// A member with the turn records it; nothing is recorded for a new request.
+	head := waiter("head", 1, "40Gi")
+	q = &poolQueue{}
+	if wait := run(slices40, &head, q, waiter("later", 5, "40Gi")); wait != 0 || q.turns[head.UID].misses != 1 {
+		t.Errorf("the head with the turn: wait %s, record %+v; want 0 and one miss", wait, q.turns[head.UID])
+	}
+	if _, ok := q.turns[fresh.UID]; ok {
+		t.Error("a new request recorded a turn")
+	}
+
+	// Whole cards: a 1-card request goes past an older 2-card one that does
+	// not fit, and waits for an older 1-card one that does.
+	one := queueAssignment("one", waitPool, 9, "", "")
+	one.Spec.Cards = ptr.To(int32(1))
+	if wait := run(oneCard, &one, &poolQueue{}, waiter("two", 1, "cards:2")); wait != 0 {
+		t.Errorf("an older 2-card request with one card free: wait %s, want 0", wait)
+	}
+	if wait := run(oneCard, &one, &poolQueue{}, waiter("first", 1, "cards:1")); wait != olderTurnRecheck ||
+		!strings.HasPrefix(reservedCondition(&one).Message, "Pool p has free whole cards for an older reservation") {
+		t.Errorf("an older 1-card request: wait %s, %+v", wait, reservedCondition(&one))
 	}
 }
 
@@ -272,9 +382,11 @@ func equalStatus(a, b *v1alpha1.GPUReservation) bool {
 		a.Status.Conditions[0].Message == b.Status.Conditions[0].Message && *a.Status.Waiting == *b.Status.Waiting
 }
 
-// TestWaitersRequeuedOnLeave: a reservation that leaves the waiting list
-// (placed, failed, deleted) requeues the members of its pool, with the gate
-// on or off; one that joins it requeues none of them, only the queued ones.
+// TestWaitersRequeuedOnLeave: only a reservation going from member to
+// non-member (placed, refused, deletion started) passes the predicate, and
+// it requeues the other members of its pool, gate on or off; a join or a
+// change of a non-member passes nothing. The gate's own watch still wakes
+// only the queued ones; a claim's change wakes both.
 func TestWaitersRequeuedOnLeave(t *testing.T) {
 	m1, m2 := waiter("m1", 1, "40Gi"), waiter("m2", 2, "40Gi")
 	queued := queueAssignment("queued", waitPool, 3, v1alpha1.PhasePending, v1alpha1.ReasonQueued)
@@ -282,44 +394,56 @@ func TestWaitersRequeuedOnLeave(t *testing.T) {
 	elsewhere.Spec.Pool = "other.example.com"
 	all := []v1alpha1.GPUReservation{m1, m2, queued, elsewhere}
 
-	placed := queueAssignment("placed", waitPool, 0, v1alpha1.PhasePending, v1alpha1.ReasonWaitingForAllocation)
-	joined := waiter("joined", 4, "40Gi")
-	deleted := waiter("deleted", 0, "40Gi")
-	deleted.DeletionTimestamp = ptr.To(metav1.Now())
+	member := waiter("leaving", 0, "40Gi")
+	placed := queueAssignment("leaving", waitPool, 0, v1alpha1.PhasePending, v1alpha1.ReasonWaitingForAllocation)
+	deleting := member.DeepCopy()
+	deleting.DeletionTimestamp = ptr.To(metav1.Now())
+	fresh := queueAssignment("leaving", waitPool, 0, "", "")
+	reserved := queueAssignment("leaving", waitPool, 0, v1alpha1.PhaseReserved, v1alpha1.ReasonReserved)
+	p := leftWaitingListPredicate()
 	for _, tt := range []struct {
-		name    string
-		gate    bool
-		changed v1alpha1.GPUReservation
-		want    []string
+		name     string
+		old, new *v1alpha1.GPUReservation
+		want     bool
 	}{
-		{"placed, gate on", true, placed, []string{"m1", "m2", "queued"}},
-		{"placed, gate off", false, placed, []string{"m1", "m2"}},
-		{"deleted while waiting", true, deleted, []string{"m1", "m2", "queued"}},
-		{"joined, gate on", true, joined, []string{"queued"}},
-		{"joined, gate off", false, joined, nil},
+		{"placed", &member, &placed, true},
+		{"deletion started", &member, deleting, true},
+		{"joined", &fresh, &member, false},
+		{"a non-member changes", &placed, &reserved, false},
+		{"a member stays", &member, member.DeepCopy(), false},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			r := &GPUReservationReconciler{client: gateReader{assignments: all}, queues: newPoolQueues(tt.gate, 0)}
-			var got []string
-			for _, req := range r.queuedForAssignment(context.Background(), &tt.changed) {
-				got = append(got, req.Name)
-			}
-			slices.Sort(got)
-			if !slices.Equal(got, tt.want) {
-				t.Errorf("requeued %v, want %v", got, tt.want)
-			}
-		})
+		if got := p.Update(event.UpdateEvent{ObjectOld: tt.old, ObjectNew: tt.new}); got != tt.want {
+			t.Errorf("%s: predicate %v, want %v", tt.name, got, tt.want)
+		}
 	}
-	// A claim's reservation or deletion moves the members too.
-	r := &GPUReservationReconciler{client: gateReader{assignments: all}, queues: newPoolQueues(false, 0)}
-	claim := buildClaim(&placed, waitPool, waitPool, nil)
-	var got []string
-	for _, req := range r.queuedForClaim(context.Background(), claim) {
-		got = append(got, req.Name)
+	if p.Create(event.CreateEvent{Object: &member}) || p.Delete(event.DeleteEvent{Object: &member}) {
+		t.Error("create and delete must not pass")
 	}
-	slices.Sort(got)
-	if want := []string{"m1", "m2"}; !slices.Equal(got, want) {
-		t.Errorf("claim change requeued %v, want %v", got, want)
+
+	requeued := func(reqs []reconcile.Request) []string {
+		var got []string
+		for _, req := range reqs {
+			got = append(got, req.Name)
+		}
+		slices.Sort(got)
+		return got
+	}
+	for _, gate := range []bool{true, false} {
+		r := &GPUReservationReconciler{client: gateReader{assignments: all}, queues: newPoolQueues(gate, 0)}
+		if got, want := requeued(r.waitersForAssignment(context.Background(), &placed)), []string{"m1", "m2"}; !slices.Equal(got, want) {
+			t.Errorf("gate %v: a leave requeued %v, want %v", gate, got, want)
+		}
+		var want []string
+		if gate {
+			want = []string{"queued"}
+		}
+		if got := requeued(r.queuedForAssignment(context.Background(), &placed)); !slices.Equal(got, want) {
+			t.Errorf("gate %v: the gate's watch requeued %v, want %v", gate, got, want)
+		}
+		claim := buildClaim(&placed, waitPool, waitPool, nil)
+		if want = append([]string{"m1", "m2"}, want...); !slices.Equal(requeued(r.queuedForClaim(context.Background(), claim)), want) {
+			t.Errorf("gate %v: a claim change requeued %v, want %v", gate, requeued(r.queuedForClaim(context.Background(), claim)), want)
+		}
 	}
 }
 

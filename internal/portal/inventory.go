@@ -57,6 +57,9 @@ type InventoryView struct {
 	// (quota.HeldByStatus); never serialised, and never changed: copy a
 	// Quantity before using it.
 	quotaHeld map[string][]quota.Holding
+	// waiters are the reservations on a waiting list, by pool (waitersBy);
+	// never serialised, and never changed.
+	waiters map[string][]waiter
 	// poolsKnown is false when the GPUPools could not be read: the catalog
 	// then guesses every pool's switches and limit, so the team figures are
 	// not shown.
@@ -102,9 +105,9 @@ type PoolView struct {
 	// MIGModeMismatch while True: no new reservation on the pool.
 	migMode     inventory.Mode
 	migMismatch string
-	// waiting counts the reservations on each waiting list of the pool, by
-	// waitingKey. For the Assign form only.
-	waiting map[string]int
+	// waiters are the reservations on the pool's waiting lists. For the
+	// Assign form only.
+	waiters []waiter
 }
 
 // SizeView is one size and its counts.
@@ -327,7 +330,7 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 	reserved := pools.ReservedCards(gpuPools.Items, i.pools)
 	cardMemory := pools.ChargedCardMemories(gpuPools.Items)
 	view := &InventoryView{GeneratedAt: i.now(), MarkingKnown: poolsKnown, Pools: []PoolView{}, held: heldBy(assignments.Items, cardMemory),
-		quotaHeld: quotaHeldBy(assignments.Items, cardMemory), poolsKnown: poolsKnown}
+		quotaHeld: quotaHeldBy(assignments.Items, cardMemory), waiters: waitersBy(assignments.Items, cardMemory), poolsKnown: poolsKnown}
 	invs := make(map[string]*inventory.Pool, len(i.pools))
 	// inUse is, by pool, the slice bar's held func: the devices the
 	// reservations hold, as claimsOf names them.
@@ -370,7 +373,7 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 		view.Pools = append(view.Pools, pv)
 	}
 	for j := range view.Pools {
-		view.Pools[j].waiting = waitingCounts(assignments.Items, view.Pools[j].Name)
+		view.Pools[j].waiters = view.waiters[view.Pools[j].Name]
 		for k := range gpuPools.Items {
 			if gp := &gpuPools.Items[k]; gp.Name == view.Pools[j].Name {
 				view.Pools[j].published = gp.Status.Sizes

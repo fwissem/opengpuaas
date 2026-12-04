@@ -856,10 +856,11 @@ func (s *Server) namespaceView(n listedNamespace, levels levelSettings, cat *poo
 	list := reads.reservations[n.Name]
 	for i := range list {
 		a := s.assignmentView(&list[i], n.Writable, level, timed, now, cat)
-		if a.Waiting != nil {
-			// My namespaces names the wait; Admin keeps the phase and adds
-			// the Waiting problem chip (adminProblem).
-			a.Status = "Waiting"
+		if a.Waiting != nil && !a.Expired {
+			// My namespaces names the wait, in the neutral colour of a
+			// request in progress; Admin keeps the phase and adds the
+			// Waiting problem chip (adminProblem), not the same word twice.
+			a.Status, a.StatusClass, a.StatusIcon = "Waiting", "label-blue", "in-progress"
 		}
 		v.Assignments = append(v.Assignments, a)
 	}

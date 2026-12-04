@@ -176,6 +176,9 @@ func TestPortalPoolFullMessage(t *testing.T) {
 		t.Fatalf("POST /assign on a full pool: %d (%v), want 303; body %.500s", code, err, textOfHTML(resp))
 	}
 	full := poolBAssignment(s.mine, "e2e-full", "40Gi")
+	// It waits on the list: deleted first at the end, so it never takes a
+	// device the next test needs.
+	t.Cleanup(func() { deleteAssignment(t, full) })
 	if msg := waitNoCapacity(t, full); !strings.HasPrefix(msg, want) {
 		t.Errorf("NoCapacity message %q does not begin with %q", msg, want)
 	}

@@ -269,6 +269,10 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&v1alpha1.GPUReservation{},
 			handler.EnqueueRequestsFromMapFunc(r.queuedForAssignment),
 			builder.WithPredicates(queueReleasePredicate())).
+		// A reservation leaving its pool's waiting list moves the others up.
+		Watches(&v1alpha1.GPUReservation{},
+			handler.EnqueueRequestsFromMapFunc(r.waitersForAssignment),
+			builder.WithPredicates(leftWaitingListPredicate())).
 		Watches(&resourcev1.ResourceClaim{},
 			handler.EnqueueRequestsFromMapFunc(r.queuedForClaim),
 			builder.WithPredicates(claimReservationChangedPredicate())).

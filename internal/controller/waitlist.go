@@ -8,8 +8,12 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/inventory"
@@ -20,15 +24,19 @@ import (
 // that wait for capacity (OnWaitingList), one list per size, or one for the
 // whole cards of a whole-card pool, in creation order (queueCompare). Under
 // the pool's lock the oldest member that fits now places next; a request
-// that fits waits while an older member fits too. The place is shown in
-// status.waiting and in the NoCapacity message; it is informational and best
-// effort, never read back. Quota is never a wait (O1): a refusal is final.
+// that fits waits while an older member fits too, unless that member had its
+// own turn headTurnTTL or more ago and did not take it (missedOwnTurn). The
+// place is shown in status.waiting and in the NoCapacity message; it is
+// informational and best effort, never read back. Members are requeued when
+// one leaves the list (leftWaitingListPredicate), not on a join. Quota is
+// never a wait (O1): a refusal is final.
 
 const (
 	// waitlistCards is the list, and the size label, of whole cards.
 	waitlistCards = "cards"
-	// headTurnTTL bounds how long an older member that fits may hold back
-	// younger requests without taking its turn; then it is skipped.
+	// headTurnTTL is how long after its first turn not taken (its own
+	// reconcile fitted, had the turn, made no claim) a member stops holding
+	// back younger requests.
 	headTurnTTL = time.Minute
 	// olderTurnRecheck is when a request held back for an older member looks
 	// again: the member's placement normally requeues it first.
@@ -112,16 +120,42 @@ func (r *GPUReservationReconciler) waitInList(ga *v1alpha1.GPUReservation, pool,
 	ga.Status.Waiting = &place
 }
 
+// missedTurn is a member's own record of turns it had and did not take: when
+// its own reconcile first fitted under the pool's lock, had the turn, and did
+// not create its claim, and how many times since.
+type missedTurn struct {
+	first  time.Time
+	misses int
+}
+
+// missedOwnTurn records that member uid, on its own reconcile under the pool's
+// lock, fits and has the turn; claimCreated forgets it when the claim is
+// made, so a record that stays is a turn not taken. Nothing is recorded while
+// the gate holds the pool (takeTurn returns first) or while an older member
+// fits (waitForOlder holds it). q.mu is held.
+func (q *poolQueue) missedOwnTurn(uid types.UID, now time.Time) {
+	if q.turns == nil {
+		q.turns = map[types.UID]missedTurn{}
+	}
+	m := q.turns[uid]
+	if m.misses == 0 {
+		m.first = now
+	}
+	m.misses++
+	q.turns[uid] = m
+}
+
 // olderFitting returns the oldest member of the pool's waiting list (members,
-// in queue order) created before self that fits now, which goes first. A member that has held back
-// younger requests for more than headTurnTTL is skipped (returned in
-// skipped); its turn starts again once it no longer fits. q.mu is held.
+// in queue order) created before self that fits now, which goes first. A
+// member is skipped (returned in skipped) only when it has had a real turn:
+// its own reconcile fitted, had the turn and did not place, headTurnTTL or
+// more ago (missedOwnTurn). The record stays while the pool is full again, so
+// a stuck member stays skipped across releases; it goes when the member
+// places or leaves the list. q.mu is held.
 func (q *poolQueue) olderFitting(self *v1alpha1.GPUReservation, members []*v1alpha1.GPUReservation,
 	fits func(*v1alpha1.GPUReservation) bool, now time.Time) (older *v1alpha1.GPUReservation, skipped []*v1alpha1.GPUReservation) {
-	if q.turns == nil {
-		q.turns = map[types.UID]time.Time{}
-	}
-	listed := make(map[types.UID]bool, len(members))
+	listed := make(map[types.UID]bool, len(members)+1)
+	listed[self.UID] = true
 	for _, m := range members {
 		listed[m.UID] = true
 	}
@@ -131,25 +165,16 @@ func (q *poolQueue) olderFitting(self *v1alpha1.GPUReservation, members []*v1alp
 		}
 	}
 	for _, m := range members {
-		if !fits(m) {
-			delete(q.turns, m.UID)
+		if !queueBefore(m, self) || !fits(m) {
 			continue
 		}
-		if older != nil || !queueBefore(m, self) {
-			continue
-		}
-		since, ok := q.turns[m.UID]
-		if !ok {
-			since = now
-			q.turns[m.UID] = now
-		}
-		if now.Sub(since) > headTurnTTL {
+		if t := q.turns[m.UID]; t.misses > 0 && now.Sub(t.first) > headTurnTTL {
 			skipped = append(skipped, m)
 			continue
 		}
-		older = m
+		return m, skipped
 	}
-	return older, skipped
+	return nil, skipped
 }
 
 // waitForOlder applies the waiting list to ga, which fits now in pool:
@@ -171,14 +196,58 @@ func (r *GPUReservationReconciler) waitForOlder(ctx context.Context, ga *v1alpha
 	older, skipped := turn.q.olderFitting(ga, v.Capacity, fits, v.lim.Now)
 	for _, s := range skipped {
 		r.warnOnce(ctx, "waitlist-head/"+string(s.UID), fmt.Sprintf(
-			"reservation %s/%s has had its turn in the waiting list of pool %s for more than %s without taking it; letting others proceed",
-			s.Namespace, s.Name, pool.Name, headTurnTTL), "pool", pool.Name)
+			"reservation %s/%s had its turn in the waiting list of pool %s more than %s ago without taking it; letting others proceed",
+			s.Namespace, s.Name, pool.Name, headTurnTTL), "pool", pool.Name, "misses", turn.q.turns[s.UID].misses)
 	}
 	if older == nil {
+		if OnWaitingList(ga) {
+			turn.q.missedOwnTurn(ga.UID, v.lim.Now) // forgotten by claimCreated when it places
+		}
 		return 0
+	}
+	// The hold is internal: a member keeps its message while its place is
+	// unchanged, so a release writes its status once, not twice.
+	place := waitingPlace(ga, v.Capacity)
+	if OnWaitingList(ga) && ga.Status.Waiting != nil && *ga.Status.Waiting == place {
+		return olderTurnRecheck
 	}
 	r.waitInList(ga, pool.Name, olderTurnMessage(ga, pool.Name), v)
 	return olderTurnRecheck
+}
+
+// waitingAssignmentsOfPool lists the members of the pool's waiting lists ("" for
+// every pool), except the one with UID except.
+func (r *GPUReservationReconciler) waitingAssignmentsOfPool(ctx context.Context, pool string, except types.UID) []reconcile.Request {
+	return r.assignmentsOfPoolWhere(ctx, pool, except, OnWaitingList)
+}
+
+// waitersForAssignment maps a reservation that left its pool's waiting list
+// (leftWaitingListPredicate) to the members still on it, whose place moves
+// up. Draining a list of n members costs O(n²) reconciles, by design; each
+// writes only when its place changed.
+func (r *GPUReservationReconciler) waitersForAssignment(ctx context.Context, obj client.Object) []reconcile.Request {
+	ga, ok := obj.(*v1alpha1.GPUReservation)
+	if !ok {
+		return nil
+	}
+	return r.waitingAssignmentsOfPool(ctx, ga.Spec.Pool, ga.UID)
+}
+
+// leftWaitingListPredicate passes the update of a reservation from a member
+// of its pool's waiting list to a non-member: placed, refused, switched off,
+// expired, or its deletion started. A join passes nothing: the members'
+// length refreshes at their next periodic look.
+func leftWaitingListPredicate() predicate.Predicate {
+	return predicate.Funcs{
+		CreateFunc:  func(event.CreateEvent) bool { return false },
+		GenericFunc: func(event.GenericEvent) bool { return false },
+		DeleteFunc:  func(event.DeleteEvent) bool { return false }, // the deletion started earlier, an update
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			o, ook := e.ObjectOld.(*v1alpha1.GPUReservation)
+			n, nok := e.ObjectNew.(*v1alpha1.GPUReservation)
+			return ook && nok && OnWaitingList(o) && !OnWaitingList(n)
+		},
+	}
 }
 
 // The waiting list gauges, computed at scrape time from the cache with the

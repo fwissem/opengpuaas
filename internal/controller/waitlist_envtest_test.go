@@ -53,7 +53,8 @@ func fillPoolB40(t *testing.T, ns string) func() {
 
 // TestWaitingListOldestFirst: two waiters get positions 1 and 2; a release
 // places the first, not the second, and the second moves to position 1 with
-// one status write, no Queued flap and one NoCapacity event in all.
+// no Queued flap and one NoCapacity event in all. A periodic look that
+// changes nothing writes no status (its resourceVersion is unchanged).
 func TestWaitingListOldestFirst(t *testing.T) {
 	ns := newNamespace(t, true)
 	release := fillPoolB40(t, ns)
@@ -102,21 +103,26 @@ func TestWaitingListOldestFirst(t *testing.T) {
 	}
 }
 
-// TestWaitingListYoungerWaits: when a device frees, a request created after
-// the waiter does not take it.
+// TestWaitingListYoungerWaits: when a device frees, a younger member, woken
+// by the same release, does not take it, whichever of the two runs first:
+// it is held for the older one (step 5, waitForOlder) or by the gate. The
+// "for an older reservation" wording is asserted deterministically in
+// TestWaitForOlder; here a member keeps its own message while its place is
+// unchanged.
 func TestWaitingListYoungerWaits(t *testing.T) {
 	ns := newNamespace(t, true)
 	release := fillPoolB40(t, ns)
 	w1 := createAssignment(t, ns, "wly-1", time.Hour, onPool(testPoolB, "40Gi"))
 	t.Cleanup(func() { releaseAssignment(t, w1) })
 	waitPlace(t, w1, 1, 1)
-
-	release()
 	young := createAssignment(t, ns, "wly-2", time.Hour, onPool(testPoolB, "40Gi"))
 	t.Cleanup(func() { releaseAssignment(t, young) })
+	waitPlace(t, young, 2, 2)
+
+	release()
 	waitClaimed(t, w1)
 	reserveOn(t, w1, "gpu-0-partition-0")
-	waitForAssignment(t, young, "the younger waits", func(g *v1alpha1.GPUReservation) bool { return OnWaitingList(g) })
+	waitPlace(t, young, 1, 1)
 	assertNoClaim(t, young)
 }
 
