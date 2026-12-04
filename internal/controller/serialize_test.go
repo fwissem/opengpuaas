@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -188,7 +189,7 @@ func TestDecideQueue(t *testing.T) {
 	}
 
 	d := decideQueue(self, queueView{InFlight: []*v1alpha1.GPUReservation{flight}, Waiting: []*v1alpha1.GPUReservation{early}}, true, queueLimit{})
-	if got, want := queuedMessage(pool, d), "waiting for the placement of ns/flight in pool pool.example.com to finish (position 2)"; got != want {
+	if got, want := queuedMessage(self, pool, d), "waiting for the placement of ns/flight in pool pool.example.com to finish (position 2)"; got != want {
 		t.Errorf("message = %q, want %q", got, want)
 	}
 }
@@ -694,5 +695,31 @@ func TestHeldOfTeamForClaimRequeuesOverQuota(t *testing.T) {
 	slices.Sort(got)
 	if want := []string{"over", "reserved"}; !slices.Equal(got, want) {
 		t.Errorf("requeued %v, want %v", got, want)
+	}
+}
+
+// TestQueuedMessageNamesOnlyOwnTeam (F6): the message and the event of a queued
+// reservation name the reservation ahead only when it is in the reader's own
+// namespace; another team's namespace and name never appear.
+func TestQueuedMessageNamesOnlyOwnTeam(t *testing.T) {
+	const pool = "pool.example.com"
+	ahead := queueAssignment("alice-llama-finetune", pool, 1, v1alpha1.PhasePending, v1alpha1.ReasonQueued)
+	ahead.Namespace = "team-b-secret"
+	self := queueAssignment("mine", pool, 10, v1alpha1.PhasePending, v1alpha1.ReasonQueued)
+	d := queueDecision{Ahead: &ahead, Position: 2}
+
+	got := queuedMessage(&self, pool, d)
+	for _, leak := range []string{ahead.Namespace, ahead.Name} {
+		if strings.Contains(got, leak) {
+			t.Errorf("message %q of another team's reader names %q", got, leak)
+		}
+	}
+	if want := "waiting for the placement of a reservation of another team in pool pool.example.com to finish (position 2)"; got != want {
+		t.Errorf("message = %q, want %q", got, want)
+	}
+
+	ahead.Namespace = self.Namespace
+	if got, want := queuedMessage(&self, pool, d), "waiting for the placement of ns/alice-llama-finetune in pool pool.example.com to finish (position 2)"; got != want {
+		t.Errorf("same namespace: message = %q, want %q", got, want)
 	}
 }
