@@ -116,6 +116,7 @@ type TeamPool struct {
 	// +kubebuilder:validation:MaxLength=32
 	// +kubebuilder:validation:Pattern=`^\+?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$`
 	// +kubebuilder:validation:XValidation:rule="type(self) != int || self >= 0",message="quota must be a non-negative quantity"
+	// +kubebuilder:validation:XValidation:rule="isQuantity(self)",message="quota must be a quantity, for example 80Gi"
 	Quota *resource.Quantity `json:"quota,omitempty"`
 
 	// LifetimeLimit overrides the lifetimeLimit of the pool for this team.
@@ -124,6 +125,7 @@ type TeamPool struct {
 	// +kubebuilder:validation:MaxLength=32
 	// +kubebuilder:validation:Pattern=`^\+?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$`
 	// +kubebuilder:validation:XValidation:rule="type(self) != int || self >= 0",message="lifetimeLimit must be a non-negative quantity"
+	// +kubebuilder:validation:XValidation:rule="isQuantity(self)",message="lifetimeLimit must be a quantity, for example 80Gi"
 	LifetimeLimit *resource.Quantity `json:"lifetimeLimit,omitempty"`
 
 	// NamespaceCaps limit single namespaces of the team inside its quota; a
@@ -146,6 +148,7 @@ type NamespaceCap struct {
 	// +kubebuilder:validation:MaxLength=32
 	// +kubebuilder:validation:Pattern=`^\+?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$`
 	// +kubebuilder:validation:XValidation:rule="type(self) != int || self >= 0",message="memory must be a non-negative quantity"
+	// +kubebuilder:validation:XValidation:rule="isQuantity(self)",message="memory must be a quantity, for example 80Gi"
 	Memory resource.Quantity `json:"memory"`
 }
 

@@ -107,6 +107,8 @@ spec:
                       x-kubernetes-validations:
                       - message: lifetimeLimit must be a non-negative quantity
                         rule: type(self) != int || self >= 0
+                      - message: lifetimeLimit must be a quantity, for example 80Gi
+                        rule: isQuantity(self)
                     namespaceCaps:
                       description: |-
                         NamespaceCaps limit single namespaces of the team inside its quota; a
@@ -129,6 +131,8 @@ spec:
                             x-kubernetes-validations:
                             - message: memory must be a non-negative quantity
                               rule: type(self) != int || self >= 0
+                            - message: memory must be a quantity, for example 80Gi
+                              rule: isQuantity(self)
                           namespace:
                             maxLength: 63
                             pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
@@ -162,6 +166,8 @@ spec:
                       x-kubernetes-validations:
                       - message: quota must be a non-negative quantity
                         rule: type(self) != int || self >= 0
+                      - message: quota must be a quantity, for example 80Gi
+                        rule: isQuantity(self)
                   required:
                   - pool
                   type: object

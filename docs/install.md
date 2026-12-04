@@ -231,6 +231,22 @@ oc label namespace my-namespace opengpuaas.io/level=<level>
 
 Build or obtain the new image, put its digest in your private overlay, then run `scripts/preflight.sh` and `scripts/install.sh` again with the same overlay. The Secrets and the OAuthClient settings are kept. If the arguments of the Deployments or the policy variables changed between versions, re-base your index-addressed patches onto the new base first. The CRD is applied first, before the policies are type-checked and applied (install step 1), so during an upgrade a new CRD field is live for up to two minutes before the new policies; a field a policy guards must therefore also be checked by the controller. If the script stops after the CRD, its message says so: the CRD is new, no policy or binding was touched. Assignments are untouched. During an upgrade the policy `controller-restrictions-pods` admits allocation pods on the new image only once the policy is applied, and the running controller passes the old image until its rollout completes, so new reservations wait (`Pending`, requeued) for the minutes of the rollout; nothing running is affected. A rollout that cannot complete (an image that cannot be pulled) leaves new reservations waiting until it is fixed or rolled back. Upgrading from 0.1: the policy `portal-namespace-protection` was removed on purpose (the portal no longer writes namespaces), so a private overlay that patched it must drop that patch, or `oc kustomize` fails with "no matches for Id"; the script deletes the live policy and its binding.
 
+**Before upgrading to 0.2.0** (security fixes F2 and F5), look for two kinds of objects that the new rules refuse but do not remove. First, a reservation stored with a `spec.memory` that is not a plain quantity: one such object stops the controller's list of reservations. The command prints every reservation whose size is not digits with an optional suffix; check each one by hand and delete the bad ones:
+
+```sh
+oc get gpureservations -A -o jsonpath='{range .items[*]}{.metadata.namespace}{" "}{.metadata.name}{" "}{.spec.memory}{"\n"}{end}' \
+  | awk 'NF == 3 && $3 !~ /^[0-9]+(\.[0-9]+)?([KMGTPE]i|[kMGTPE])?$/'
+oc -n <namespace> delete gpureservation <name>
+```
+
+If the deletion hangs on the release finalizer (the controller cannot read the list while the object exists), a cluster administrator removes it: `oc -n <namespace> patch gpureservation <name> --type=json -p '[{"op":"remove","path":"/metadata/finalizers"}]'`. Second, a pod named like an allocation pod (`gpur-*-alloc`) without the label `opengpuaas.io/role=allocation`: nobody can evict or exec into it. The command lists them; delete each one, or ask its owner to rename it:
+
+```sh
+oc get pods -A -l 'opengpuaas.io/role!=allocation' -o jsonpath='{range .items[*]}{.metadata.namespace}{" "}{.metadata.name}{"\n"}{end}' \
+  | grep -E ' gpur-.*-alloc$'
+oc -n <namespace> delete pod <name>
+```
+
 Serving certificate pitfalls (from the install script): the service CA writes each certificate Secret from an annotation on its Service. If a Secret of that name already exists and belongs to another Service, the service CA records `service.beta.openshift.io/serving-cert-generation-error` on the Service and gives up after a few attempts. The script never deletes a certificate Secret. When a Secret is missing after 30 seconds it clears the error annotations so that the service CA tries again, and you can do the same by hand:
 
 ```sh
