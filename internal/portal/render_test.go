@@ -138,6 +138,14 @@ func renderPagesToDir(t *testing.T, dir string) {
 	pages["confirm nopod"] = c.do(http.MethodGet, "/namespaces/team-b/assignments/free/release?uid="+string(c.kube.get("team-b", "free").UID), "alice").Body.String()
 	teamOff := teamAServer(t)
 	pages["root confirm team off"] = teamOff.adminPost(t, "/admin/teams/team-a/enabled", "root", unconfirmed(teamSave("3")), true).Body.String()
+	// Decision 45: the quota bar at 80 % and at 100 %, on My namespaces and
+	// the team's page (the team holds 80Gi of pool-a).
+	for _, limit := range []string{"100Gi", "80Gi"} {
+		q := quotaFixture(t)
+		setPoolSpec(q, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { l := qty(limit); sp.TeamQuota = &l })
+		pages["alice quota "+limit+" /namespaces"] = q.do(http.MethodGet, "/namespaces", "alice").Body.String()
+		pages["root quota "+limit+" /admin/teams/team-b"] = q.do(http.MethodGet, "/admin/teams/team-b", "root").Body.String()
+	}
 	// The dark console (decision 37): the Inventory of a user with two teams
 	// beside a team that is not hers (named only for the administrator),
 	// slices idle for hours and days, a team quota; the refused size of the
