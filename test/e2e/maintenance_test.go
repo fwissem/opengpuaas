@@ -321,3 +321,14 @@ func TestMaintenanceNodeShortcut(t *testing.T) {
 		t.Errorf("node %s was cordoned or uncordoned", node)
 	}
 }
+
+// waitEventsWithReason polls, up to a minute, until the namespace lists
+// exactly want events with the reason: a condition written by the
+// controller can be read before its event is listable.
+func waitEventsWithReason(t *testing.T, ns, reason string, want int) {
+	t.Helper()
+	poll(t, time.Minute, fmt.Sprintf("%d %s event(s)", want, reason), func(ctx context.Context) (bool, string) {
+		got := listEventsWithReason(ctx, t, ns, reason)
+		return len(got) == want, fmt.Sprintf("%s events %v", reason, got)
+	})
+}
