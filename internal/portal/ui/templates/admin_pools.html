@@ -66,7 +66,7 @@
   {{end}}
   {{if .Exists}}
   {{if .Changed}}<div class="alert alert-warning" role="status">This pool was changed with oc after the last change made here ({{withLocalTimes .ChangedSince}}): the form shows what is set now.</div>{{end}}
-  {{if .NoLifetime}}<div class="alert alert-warning" role="status" id="nolifetime-{{.Name}}">{{with .LifetimeNote}}{{.}} {{end}}No Lifetime is activated on this pool until you choose a limit{{if .LifetimeOverrides}} for the other teams{{end}}: the lifetime limit per team is 0. Lifetime requests keep running as Timed meanwhile.</div>{{end}}
+  {{if .NoLifetime}}<div class="alert alert-warning" role="status" id="nolifetime-{{.Name}}">{{.LifetimeNote}}</div>{{end}}
   {{if .BelowLevel}}<div class="alert alert-warning" role="status">{{.BelowLevel}} reservation{{if eq .BelowLevel 1}} on this pool is below the level {{.Level}}: it keeps{{else}}s on this pool are below the level {{.Level}}: they keep{{end}} running and cannot be extended.</div>{{end}}
   <h4>Settings of {{.Title}}</h4>
   <form method="post" action="/admin/pools/{{.Name}}" class="form">
@@ -170,7 +170,7 @@
     </div>
     <div class="field">
       <label for="costPerGBHour-{{$p.Name}}">Cost per GB-hour (cost units)</label>
-      <input type="text" inputmode="decimal" id="costPerGBHour-{{$p.Name}}" name="costPerGBHour" size="12" maxlength="16" placeholder="for example 0.55">
+      <input type="text" inputmode="decimal" id="costPerGBHour-{{$p.Name}}" name="costPerGBHour" size="12" maxlength="16" placeholder="0.55">
       <p class="muted">{{if $p.WholeCard}}Used on a whole-card pool only when no card weight is set.{{else}}Up to 9 digits and 6 decimals. Cost units are not money.{{end}}</p>
     </div>
     {{if $p.WholeCard}}<div class="field">
@@ -238,7 +238,7 @@
   <table class="table table-compact">
     <thead><tr><th scope="col">When</th><th scope="col">Who</th><th scope="col">What</th></tr></thead>
     <tbody>
-    {{range .Trail}}<tr><td class="nowrap">{{withLocalTimes .When}}</td><td>{{.By}}</td><td>{{.What}}</td></tr>
+    {{range .Trail}}<tr><td class="nowrap">{{withLocalTimes .When}}</td><td>{{.By}}</td><td>{{withLocalTimes .What}}</td></tr>
     {{else}}<tr><td colspan="3" class="muted">No change made through the portal.</td></tr>
     {{end}}
     </tbody>

@@ -773,8 +773,9 @@ func TestAdminPoolsPageShowsTheServiceLevelAndTheLifetimeLimit(t *testing.T) {
 			t.Errorf("the form lacks %s", want)
 		}
 	}
-	if !strings.Contains(body, "No Lifetime is activated on this pool until you choose a limit") {
-		t.Error("a pool without a lifetime limit does not say so")
+	// One sentence per case (round 5), never the same thing twice.
+	if !strings.Contains(body, "No Lifetime can become active on this pool until you choose a lifetime limit per team") || strings.Contains(body, "No Lifetime is activated") {
+		t.Error("a pool without a lifetime limit does not say so, once")
 	}
 	q := resource.MustParse("40Gi")
 	s.kube.gpuPools[0].Spec.LifetimeLimit = &q
@@ -782,7 +783,7 @@ func TestAdminPoolsPageShowsTheServiceLevelAndTheLifetimeLimit(t *testing.T) {
 	if f := formTo(t, body, "/admin/pools/pool-a"); f.Fields.Get("lifetimeLimit") != "40" {
 		t.Errorf("lifetimeLimit field %q, want 40", f.Fields.Get("lifetimeLimit"))
 	}
-	if strings.Count(body, "No Lifetime is activated on this pool until you choose a limit") != 1 {
+	if strings.Count(body, "No Lifetime can become active on this pool until you choose a lifetime limit per team") != 1 {
 		t.Error("the warning must show for pool-b only")
 	}
 }
@@ -794,7 +795,7 @@ func TestAdminPoolsPageShowsTheServiceLevelAndTheLifetimeLimit(t *testing.T) {
 func TestAdminPoolsSayNoLifetimeCanBecomeActive(t *testing.T) {
 	t.Parallel()
 	s := newWriteServer(t)
-	const line = "Lifetime requests can be made but none can become active: limit 0"
+	const line = "No Lifetime can become active on this pool until you choose a lifetime limit per team (it is 0): requests keep running as Timed meanwhile."
 	body := s.do("GET", "/admin/pools", "root").Body.String()
 	if n := strings.Count(body, line); n != 2 {
 		t.Errorf("%d pools say %q, want pool-a and pool-b:\n%s", n, line, mainContent(body))
@@ -804,7 +805,8 @@ func TestAdminPoolsSayNoLifetimeCanBecomeActive(t *testing.T) {
 		sp.Pools = []v1alpha1.TeamPool{{Pool: "pool-a", LifetimeLimit: &q}}
 	})}
 	body = s.do("GET", "/admin/pools", "root").Body.String()
-	if strings.Count(body, line) != 1 || !strings.Contains(body, "only the teams with an override of their own (team-a) can activate a Lifetime") {
+	if strings.Count(body, line) != 1 || !strings.Contains(body, "only the teams with an override of their own (team-a) can activate a Lifetime here; choose a limit for the other teams.") ||
+		strings.Contains(body, "the lifetime limit per team is 0.") {
 		t.Errorf("with team-a's override on pool-a, the lines are:\n%s", mainContent(body))
 	}
 	q := resource.MustParse("40Gi")

@@ -618,23 +618,37 @@ func poolWords(cp pools.Pool, v PoolView) (meta, free, freeClass, sizes string) 
 	default:
 		parts = append(parts, "grant only")
 	}
-	unit := "slice"
-	if v.wholeCard {
-		unit = "card"
+	// A sized device that is a whole card by the catalog's rule (round 5)
+	// reads "whole cards"; the chip counts cards when every size is one.
+	wholeSize := func(memory string) bool {
+		return slices.ContainsFunc(v.Cards, func(c CardView) bool { return c.card != nil && c.card.Whole() && c.FullSize == memory })
 	}
-	n := 0
+	unit, n, allWhole := "slice", 0, len(v.Sizes) > 0
 	lines := make([]string, 0, len(v.Sizes))
 	for _, s := range v.Sizes {
 		n += s.Free
 		what := gbOf(s.Memory) + " slices"
-		if v.wholeCard {
+		switch {
+		case v.wholeCard:
 			what = "Whole cards of " + gbOf(s.Memory)
+		case wholeSize(s.Memory):
+			what = "whole cards"
+		default:
+			allWhole = false
 		}
-		lines = append(lines, fmt.Sprintf("%s: %d of %d free", what, s.Free, s.Total))
+		// The free devices of a card in maintenance are counted apart
+		// (decision 42): free until the card's date.
+		held, until := maintenanceFree(v.Cards, s.Memory)
+		line := fmt.Sprintf("%s: %d of %d free", what, s.Free-held, s.Total)
+		if held > 0 {
+			line += ", " + strings.Join(until, ", ")
+		}
+		lines = append(lines, line)
 	}
-	// The free devices of a card in maintenance are counted apart (decision
-	// 42): free until the card's date, so "2 slices free, 1 until <date>".
-	held, until := maintenanceFree(v.Cards)
+	if v.wholeCard || allWhole {
+		unit = "card"
+	}
+	held, until := maintenanceFree(v.Cards, "")
 	n -= held
 	switch {
 	case n == 0 && held == 0:
@@ -652,15 +666,19 @@ func poolWords(cp pools.Pool, v PoolView) (meta, free, freeClass, sizes string) 
 	return strings.Join(parts, ", "), free, freeClass, strings.Join(lines, ". ")
 }
 
-// maintenanceFree counts the free devices of the cards in maintenance and
-// words them by date, earliest first: "1 until 2026-12-09 09:00 UTC".
-func maintenanceFree(cards []CardView) (n int, words []string) {
+// maintenanceFree counts the free devices of the cards in maintenance, of
+// one size or of every size (""), and words them by date, earliest first:
+// "1 free until 2026-12-09 09:00 UTC".
+func maintenanceFree(cards []CardView, size string) (n int, words []string) {
 	by := map[string]int{}
 	for _, c := range cards {
 		if c.Maintenance == "" {
 			continue
 		}
 		for _, s := range c.Sizes {
+			if size != "" && s.Memory != size {
+				continue
+			}
 			n += s.Free
 			by[c.Maintenance] += s.Free
 		}
@@ -673,7 +691,7 @@ func maintenanceFree(cards []CardView) (n int, words []string) {
 		if t, err := time.Parse(time.RFC3339, at); err == nil {
 			when = t.UTC().Format(timeFormat)
 		}
-		words = append(words, fmt.Sprintf("%d until %s", by[at], when))
+		words = append(words, fmt.Sprintf("%d free until %s", by[at], when))
 	}
 	return n, words
 }
@@ -783,7 +801,7 @@ func inventoryTiles(v *InventoryView) []tile {
 		}
 		// The devices of a card in maintenance are free only until its
 		// date (decision 42): counted apart, never the largest.
-		n, until := maintenanceFree(p.Cards)
+		n, until := maintenanceFree(p.Cards, "")
 		held += n
 		untilWords = append(untilWords, until...)
 		for _, c := range p.Cards {

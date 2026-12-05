@@ -439,7 +439,7 @@ const flashCookie = "opengpuaas_flash"
 var flashTexts = map[string]string{
 	"assigned": "Reservation requested.",
 	"waiting": "Reservation requested: the pool is full, so it joined the waiting list. Its position shows below once " +
-		"the controller has placed it in the list (best effort); its time runs while it waits.",
+		"it is placed in the list (best effort); its time runs while it waits.",
 	"renewed":         "Reservation renewed.",
 	"extended":        "Reservation extended.",
 	"lifetime":        "Lifetime requested: an administrator decides.",

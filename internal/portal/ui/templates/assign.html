@@ -58,7 +58,7 @@
     <div class="field">
       <label for="size">Size</label>
       <select id="size" name="size"{{if .SizeError}} aria-invalid="true" aria-describedby="size-error"{{end}}>
-        {{range .Sizes}}<option value="{{.Memory}}"{{if .Selected}} selected{{end}}{{if .Over}} disabled{{end}}>{{if .WholeCard}}1 card ({{gb .Memory}}){{else}}{{gb .Memory}}{{end}}{{if .Over}} ({{.Over}}){{else if .Known}} ({{.Free}} of {{.Total}} free){{end}}</option>{{end}}
+        {{range .Sizes}}<option value="{{.Memory}}"{{if .Selected}} selected{{end}}{{if .Over}} disabled{{end}}>{{if .WholeCard}}1 card ({{gb .Memory}}){{else}}{{gb .Memory}}{{end}}{{if .Over}} ({{.Over}}){{else if .Known}} ({{.FreeNow}} of {{.Total}} free{{with .Until}}, {{.}}{{end}}){{end}}</option>{{end}}
       </select>
       {{with .SizeError}}<span class="field-error" id="size-error">{{gb .}}</span>{{end}}
       {{if not .SizesPublished}}<p class="muted">Sizes not published yet: the size is checked when the reservation is created.</p>{{end}}
@@ -85,7 +85,7 @@
     </div>
     <div class="field">
       <label for="name">Name (optional)</label>
-      <input type="text" id="name" name="name" value="{{.Name}}" size="30" maxlength="63" pattern="[a-z0-9]([-a-z0-9]*[a-z0-9])?">
+      <input type="text" id="name" name="name" value="{{.Name}}" size="30" maxlength="63" pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?">
       <span class="muted">lower-case letters, digits and '-'; generated when empty</span>
     </div>
     <button type="submit" class="btn btn-primary">Assign GPU</button>

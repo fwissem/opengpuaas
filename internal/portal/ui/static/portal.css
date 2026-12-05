@@ -525,6 +525,11 @@ code, .snippet { font-family: var(--gp-font-mono); font-size: var(--gp-fs-label)
 .label-yellow { background: var(--gp-amber-bg); color: var(--gp-amber-fg); border-color: var(--gp-amber-edge); }
 .label-red { background: var(--gp-red-bg); color: var(--gp-red-fg); border-color: var(--gp-red-edge); }
 .status .label { font-weight: var(--pf-t--global--font--weight--body--bold); }
+/* A chip in a facts list carries a sentence (a refusal's reason): it wraps
+   instead of running over the next column (round 5). */
+.facts .label { white-space: normal; max-width: 100%; }
+/* The lifetime-limit and team inputs hold their placeholders. */
+input[type="text"][inputmode], .table input[type="text"] { min-width: 9rem; }
 .status .label::before { margin-inline-end: var(--gp-s1); font-family: var(--gp-font-status); font-style: normal; font-weight: 400; }
 .status-in-progress .label::before { content: "\e933"; content: "\e933" / ""; }
 .status-ok .label::before { content: "\e602"; content: "\e602" / ""; }

@@ -205,6 +205,7 @@ func (f *lifetimeFacts) row(ga *v1alpha1.GPUReservation) approvalRow {
 	}
 	st, listed := f.standing(m.Team, ga.Spec.Pool)
 	var allowed bool
+	var need resource.Quantity // the limit that would fit the request (round 5)
 	if listed && !row.Unknown {
 		limit := st.Access.LifetimeLimit.DeepCopy()
 		var used resource.Quantity
@@ -219,6 +220,9 @@ func (f *lifetimeFacts) row(ga *v1alpha1.GPUReservation) approvalRow {
 			left = resource.Quantity{}
 		}
 		row.Limit, row.Left, row.LimitZero = gbText(&limit), gbText(&left), limit.IsZero()
+		need = limit.DeepCopy()
+		need.Add(memory)
+		need.Sub(left)
 		if !limit.IsZero() {
 			// In float: Value()*100 overflows int64 above 92 PB.
 			row.Percent = min(100, int(float64(left.Value())/float64(limit.Value())*100))
@@ -252,6 +256,7 @@ func (f *lifetimeFacts) row(ga *v1alpha1.GPUReservation) approvalRow {
 		row.block = blockNoRoom
 		row.Blocked = "Not enough lifetime limit: team " + m.Team + " has " + row.Left + " left of " + row.Limit + " on " + row.PoolTitle +
 			", " + row.Memory + " needed. Raise it on the Pools or Teams page."
+		row.FixLink = limitPrefillLink(f.td, m.Team, ga.Spec.Pool, &need)
 	}
 	return row
 }

@@ -971,12 +971,12 @@ func TestAssignLifetimeBox(t *testing.T) {
 	s := newTestServer(t)
 	body := textOf(mainContent(s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()))
 	// Decision 42: with a limit of 0 the hint says what happens to the request.
-	want := "The team's lifetime limit in this pool is 0: the request waits until an administrator sets a limit (the Approvals page offers it in one step)."
+	want := "The team's lifetime limit in this pool is 0: the request waits until a limit is set; an administrator can set it in one step."
 	if !strings.Contains(body, "Request Lifetime") || !strings.Contains(body, want) || strings.Contains(body, "none allowed") {
 		t.Errorf("the form lacks the Lifetime box %q:\n%s", want, body)
 	}
 	s.kube.put(reservedAssignment("team-b", "timed", s.clk.Now().Add(-time.Hour), s.clk.Now().Add(23*time.Hour)))
-	if block := assignmentOf(t, namespacesBody(t, s), "team-b", "timed"); !strings.Contains(block, "/assignments/timed/lifetime") || !strings.Contains(block, want) {
+	if block := html.UnescapeString(assignmentOf(t, namespacesBody(t, s), "team-b", "timed")); !strings.Contains(block, "/assignments/timed/lifetime") || !strings.Contains(block, want) {
 		t.Errorf("My namespaces lacks Request Lifetime with the hint %q:\n%s", want, block)
 	}
 	// A fresh server: the inventory's snapshot is cached.
@@ -1101,7 +1101,7 @@ func TestAssignFormMarkupUnchanged(t *testing.T) {
 		days     = `<input type="number" id="days" name="days" value="1" min="1" max="7" step="1" required>`
 		lifetime = `<input type="checkbox" id="lifetime" name="lifetime" value="yes" aria-describedby="lifetime-note">`
 		name     = `<input type="text" id="name" name="name" value="" size="30" maxlength="63" ` +
-			`pattern="[a-z0-9]([-a-z0-9]*[a-z0-9])?">`
+			`pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?">`
 		assign = `<button type="submit" class="btn btn-primary">Assign GPU</button>`
 	)
 	for _, tt := range []struct {
@@ -2602,5 +2602,48 @@ func TestQuotaRefusalListsAtMostTenNamespaces(t *testing.T) {
 	got := quotaRefusal(d, quota.Request{Team: "team-a", Pool: "pool-a", Namespace: "ns-00", Memory: resource.MustParse("20Gi")}, "SIM-A", false)
 	if !strings.Contains(got, "ns-09 20Gi, and 2 more)") || strings.Contains(got, "ns-10") {
 		t.Errorf("the refusal does not stop at ten namespaces:\n%s", got)
+	}
+}
+
+// Round 5 of decision 42: a lifetime limit that exists but is full says so
+// on the Reserve form and on My namespaces; neither names the Approvals
+// page, which a user never sees.
+func TestLifetimeLimitFullIsSaid(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	setLifetimeLimit(s, "20Gi")
+	activeLifetime(s, "team-b", "running", "20Gi")
+	now := s.clk.Now()
+	s.kube.put(reservedAssignment("team-b", "timed", now.Add(-time.Hour), now.Add(23*time.Hour)))
+	const full = "The team's lifetime limit in this pool is full: approved, the reservation keeps running as Timed until the limit is raised; an administrator can set it in one step."
+	form := html.UnescapeString(s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String())
+	if !strings.Contains(form, full) || strings.Contains(form, "Approvals page") {
+		t.Errorf("the form does not say the limit is full:\n%s", textOf(mainContent(form)))
+	}
+	if block := html.UnescapeString(assignmentOf(t, namespacesBody(t, s), "team-b", "timed")); !strings.Contains(block, full) || strings.Contains(block, "Approvals page") {
+		t.Errorf("My namespaces does not say the limit is full:\n%s", block)
+	}
+}
+
+// Round 5 of decision 42: the name field's pattern compiles under the
+// browser's v flag: a hyphen inside a class is escaped.
+func TestAssignNamePatternIsValid(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	body := s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
+	m := regexp.MustCompile(`name="name"[^>]*pattern="([^"]*)"`).FindStringSubmatch(body)
+	if m == nil || m[1] != `[a-z0-9]([a-z0-9\-]*[a-z0-9])?` {
+		t.Errorf("pattern %v, want the hyphen escaped", m)
+	}
+	if _, err := regexp.Compile("^(?:" + m[1] + ")$"); err != nil {
+		t.Error(err)
+	}
+}
+
+// Round 5 of decision 42: the waiting-list toast names no controller.
+func TestWaitingToastNamesNoController(t *testing.T) {
+	t.Parallel()
+	if got := flashTexts["waiting"]; strings.Contains(got, "controller") || !strings.Contains(got, "once it is placed in the list") {
+		t.Errorf("the toast reads %q", got)
 	}
 }

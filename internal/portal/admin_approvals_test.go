@@ -226,7 +226,8 @@ func TestAdminApprovalsApproveDisabledWhenItDoesNotFit(t *testing.T) {
 		// The instruction once, with its action (decision 42): no second pair of links in the Lifetime limit cell.
 		{"no limit set", "", "", []string{"The lifetime limit of team team-b on", "is 0", "Set a lifetime limit", "back=approvals#lifetimeLimit-pool-a"}},
 		{"limit 0", "0", "", []string{"is 0"}},
-		{"short", "30Gi", "20Gi", []string{"10 GB left of 30 GB", "20 GB needed"}},
+		// Round 5: the action proposes the total needed, 30 + 20 - 10 GB.
+		{"short", "30Gi", "20Gi", []string{"10 GB left of 30 GB", "20 GB needed", "Set a lifetime limit", "lifetime=40&amp;back=approvals"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

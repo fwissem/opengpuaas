@@ -37,7 +37,7 @@
 <th scope="row"><a class="toggle" href="#detail-{{.Anchor}}">{{.Anchor}}</a></th>
 <td class="nowrap">{{if .Requester}}{{.Requester}}{{else}}<span class="muted">-</span>{{end}}</td>
 <td class="nowrap">{{gb .PoolSlice}}</td>
-<td class="status-cell"><span class="status status-{{.StatusIcon}}"><span class="label{{with .StatusClass}} {{.}}{{end}}">{{.Status}}</span></span>{{with .Problem}} <span class="label label-orange">{{.}}</span>{{end}}</td>
+<td class="status-cell"><span class="status status-{{.StatusIcon}}"><span class="label{{with .StatusClass}} {{.}}{{end}}">{{.Status}}</span></span>{{if .Lifetime}} <span class="label">Lifetime</span>{{end}}{{with .Problem}} <span class="label label-orange">{{.}}</span>{{end}}</td>
 <td class="usage-cell">{{with .Usage}}<span class="label{{with .StateClass}} {{.}}{{end}}">{{.StateWord}}{{with .StateAt}} {{template "localtime" .}}{{end}}</span>{{with .PeakOfReserved}} <span class="nowrap">{{gb .}}</span>{{end}}{{else}}<span class="muted">Not measured</span>{{end}}</td>
 <td class="nowrap">{{if .Lifetime}}never{{else if .ExpiresAt}}{{template "localtime" .ExpiresAt}}{{if .EndsSoon}} <span class="label label-yellow">in {{.EndsIn}}</span>{{end}}{{else}}<span class="muted">not set yet</span>{{end}}</td>
 <td>{{if or .CanRenew .CanRelease .CanMakeLifetime .Decide .Consumers}}<details class="kebab"><summary class="pf-v6-c-menu-toggle" aria-label="Actions"><span aria-hidden="true">&#8942;</span></summary>
@@ -46,7 +46,7 @@
 <input type="hidden" name="{{$field}}" value="{{$csrf}}">
 <input type="hidden" name="uid" value="{{.UID}}">
 <input type="hidden" name="generation" value="{{.Generation}}">
-<label>Duration from creation: <input type="text" name="duration" value="{{.RenewDefault}}" size="8" maxlength="32" required></label>
+<label>New duration from creation: <input type="text" name="duration" value="{{.RenewDefault}}" size="8" maxlength="32" required></label>
 <button type="submit" class="btn btn-secondary">Renew</button>
 </form></li>{{end}}
 {{if .CanMakeLifetime}}<li><a href="/admin/assignments/{{.Namespace}}/{{.Name}}/lifetime?uid={{.UID}}">Make Lifetime…</a></li>{{end}}
@@ -76,8 +76,9 @@
 <div class="code-block"><pre class="snippet" id="team-{{.Anchor}}" tabindex="0"><code>oc label namespace {{.Namespace}} {{$key}}={{.Team}}</code></pre>
 <button type="button" class="btn btn-link" data-copy="team-{{.Anchor}}" hidden>Copy</button></div>{{end}}{{else if .Team}}{{.Team}}{{else}}<span class="muted">-</span>{{end}}
 {{if and .Notice (or .Reclaimed (not .AccessWithdrawn))}}<p>{{gb .Notice}}</p>{{end}}{{range .Holds}}<p>{{gb .}}</p>{{end}}</dd>
+{{if .Lifetime}}<dt>Lifetime</dt><dd>{{withLocalTimes .LifetimeText}}</dd>{{end}}
 {{if .Chip}}<dt>Lifetime request</dt><dd><span class="label{{with .ChipClass}} {{.}}{{end}}">{{.Chip}}</span>{{with .ChipNote}} {{.}}{{end}}</dd>{{end}}
-{{if not .Consumers}}<dt>Reclaim now</dt><dd>Reclaim now appears once the reservation is flagged idle; Delete gives a GPU that no pod uses back at once.</dd>{{end}}
+{{if not .Consumers}}<dt>Reclaim now</dt><dd>Reclaim now is offered on every reservation that pods use; none uses this one: Delete gives its GPU back at once.</dd>{{end}}
 <dt>Raw names</dt><dd>DeviceClass <code>{{.Pool}}</code>{{if .Device}}, device <code>{{.Device}}</code>{{end}}{{if .Card}}, card <code>{{.Card}}</code>{{end}}{{if .ResourcePool}}, node <code>{{.ResourcePool}}</code>{{end}}{{if .ClaimName}}, claim <code>{{.ClaimName}}</code>{{end}}</dd>
 </dl></td></tr>
     {{else}}
@@ -86,7 +87,7 @@
     </tbody>
   </table>
   {{else}}{{template "emptystate" (emptyState 3 "No reservations yet" "Reservations appear here when a team reserves a GPU." "/inventory" "See the inventory")}}{{end}}
-  {{if .SourceDown}}<p class="muted table-note">The activity source is unavailable since {{withLocalTimes .SourceDown}}: usage cannot be measured now; see <a href="/admin/settings">Settings</a>.</p>{{end}}
+  {{if .SourceDown}}<p class="muted table-note">No usage reading for any device since {{withLocalTimes .SourceDown}}: usage cannot be measured now; see <a href="/admin/settings">Settings</a>.</p>{{end}}
   <p class="muted table-note">Deleting and expiry: see the administrator guide, <a href="/admin/guide#how-deleting-and-expiry-work">How deleting and expiry work</a>.</p>
   <p class="muted table-note">The reservations that ended: <a href="/admin/past">Past reservations</a>.</p>
 </section>

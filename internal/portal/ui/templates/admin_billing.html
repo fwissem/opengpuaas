@@ -2,7 +2,7 @@
 {{define "content"}}
 <div class="page-header">
   <h1>Billing</h1>
-  <p class="muted">What each team{{if .Billing.OrgOn}} and organisation{{end}} reserved and what it cost, month by month, from the durable record of billable intervals.{{if not .Billing.OrgOn}} Organisations are off (no organisation label key is set).{{end}}</p>
+  <p class="muted">What each team{{if .Billing.OrgOn}} and organisation{{end}} reserved and what it cost, month by month, from the durable record of billable intervals.</p>
 </div>
 {{with .Billing}}{{template "billingreport" .}}{{end}}
 {{end}}

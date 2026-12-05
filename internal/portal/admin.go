@@ -363,7 +363,7 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 		// The maintenance sentence once, as the Problem (decision 42).
 		v.MaintenanceHold = withoutDate(v.MaintenanceHold, v.ExpiresText)
 		v.Holds = slices.DeleteFunc(v.Holds, func(h string) bool { return h != "" && h == v.MaintenanceHold })
-		row := reservationRow{AssignmentView: v, PoolSlice: poolSlice(a, v.PoolTitle), Decide: waitingDecision(a)}
+		row := reservationRow{AssignmentView: v, PoolSlice: poolSlice(a, v.PoolTitle, v.WholeCard), Decide: waitingDecision(a)}
 		row.Problem, row.ProblemText = adminProblem(a, &v)
 		page.Assignments = append(page.Assignments, row)
 	}
@@ -430,7 +430,7 @@ func adminTiles(items []v1alpha1.GPUReservation, waiting int, inv *InventoryView
 	}
 	idleTile := tile{Label: "Idle", Figure: strconv.Itoa(idle), Note: "reserved, no GPU activity"}
 	if sourceDown {
-		idleTile = tile{Label: "Idle", Figure: "not measured", Note: "the activity source is unavailable"}
+		idleTile = tile{Label: "Idle", Figure: "not measured", Note: "no usage reading for any device"}
 	}
 	tiles := []tile{
 		{Label: "Reservations", Figure: strconv.Itoa(len(items)), Note: strings.Join(counts, ", ")},
@@ -697,13 +697,17 @@ type reservationRow struct {
 	Decide bool
 }
 
-// poolSlice writes the pool and the size of ga in readable words.
-func poolSlice(ga *v1alpha1.GPUReservation, title string) string {
+// poolSlice writes the pool and the size of ga in readable words; wholeCard
+// tells that its sized device is a whole card (round 5: "1 card").
+func poolSlice(ga *v1alpha1.GPUReservation, title string, wholeCard bool) string {
 	if n, whole := ga.Spec.WholeCards(); whole {
 		if n == 1 {
 			return title + ", 1 card"
 		}
 		return title + ", " + strconv.Itoa(int(n)) + " cards"
+	}
+	if wholeCard {
+		return title + ", 1 card"
 	}
 	if ga.Spec.Memory != nil {
 		return title + ", " + pools.MemoryLabel(*ga.Spec.Memory) + " slice"

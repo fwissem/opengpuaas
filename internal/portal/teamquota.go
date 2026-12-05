@@ -223,9 +223,22 @@ type TeamPoolView struct {
 	Cap string
 	// Lifetime is the memory of the team's active Lifetime reservations in
 	// the pool and its lifetime limit: "20Gi of 40Gi"; LifetimeZero tells
-	// that the limit is 0.
+	// that the limit is 0, LifetimeFull that it has no room left.
 	Lifetime     string
 	LifetimeZero bool
+	LifetimeFull bool
+}
+
+// lifetimeNote is what a Lifetime request meets: the limit is 0 or full
+// (round 5 of decision 42); "" when it has room.
+func (v TeamPoolView) lifetimeNote() string {
+	switch {
+	case v.LifetimeZero:
+		return lifetimeZeroText
+	case v.LifetimeFull:
+		return lifetimeFullText
+	}
+	return ""
 }
 
 // accessText is the access of the team to the pool in the words of the page.
@@ -260,7 +273,7 @@ func (p poolStanding) view(ns string) TeamPoolView {
 	v := TeamPoolView{
 		Pool: p.Access.Pool, Title: p.Title, Open: p.open(), Access: p.accessText(),
 		Limit: "no limit", Used: p.Used.String(), Remaining: "no limit", Over: p.Over,
-		LifetimeZero: p.Access.LifetimeLimit.IsZero(),
+		LifetimeZero: p.Access.LifetimeLimit.IsZero(), LifetimeFull: p.lifetimeFull(),
 	}
 	if p.Used.IsZero() {
 		v.Used = "0Gi" // with its unit on the page (decision 42)
@@ -268,6 +281,9 @@ func (p poolStanding) view(ns string) TeamPoolView {
 	if left, ok := p.remaining(); ok {
 		v.Limit, v.Bar = p.Access.Limit.String(), true
 		v.Remaining = left.String()
+		if left.IsZero() {
+			v.Remaining = "0Gi" // with its unit, as Used (round 5)
+		}
 		if p.Over {
 			over := p.Used.DeepCopy()
 			over.Sub(*p.Access.Limit)
@@ -372,13 +388,27 @@ func renewalHolds(ga *v1alpha1.GPUReservation, expires string) []string {
 // lifetimeText is the memory of the team's active Lifetime reservations in
 // the pool and its lifetime limit: "20Gi of 40Gi".
 func (p poolStanding) lifetimeText() string {
+	used := p.lifetimeUsed()
+	return used.String() + " of " + p.Access.LifetimeLimit.String()
+}
+
+// lifetimeUsed is the memory of the team's active Lifetime reservations in
+// the pool.
+func (p poolStanding) lifetimeUsed() resource.Quantity {
 	var used resource.Quantity
 	for _, h := range p.Held {
 		if h.Lifetime {
 			used.Add(h.Memory)
 		}
 	}
-	return used.String() + " of " + p.Access.LifetimeLimit.String()
+	return used
+}
+
+// lifetimeFull tells that the team's lifetime limit in the pool exists and
+// has no room left.
+func (p poolStanding) lifetimeFull() bool {
+	limit, used := p.Access.LifetimeLimit, p.lifetimeUsed()
+	return !limit.IsZero() && used.Cmp(limit) >= 0
 }
 
 // remainingText says what is left of the team's quota in the pool.

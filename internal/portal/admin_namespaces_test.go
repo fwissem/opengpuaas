@@ -103,6 +103,10 @@ func TestAdminNamespacesPageListsEveryNamespace(t *testing.T) {
 	if strings.Contains(body, "<th scope=\"col\">Organisation</th>") || !strings.Contains(body, "Organisations are off (no organisation label key is set).") || strings.Contains(body, "its team, organisation and") {
 		t.Error("the organisation column shows, or the page promises organisations, while the organisation key is off")
 	}
+	// Round 5: the intro no longer repeats what the banner and the rows say.
+	if strings.Contains(body, "The portal itself cannot change a namespace") {
+		t.Error("the intro repeats that labels cannot be changed")
+	}
 	for _, level := range []string{"default", "gold"} { // the fixture's levels
 		if !strings.Contains(body, `<option value="`+level+`"`) {
 			t.Errorf("the level select lacks %s", level)

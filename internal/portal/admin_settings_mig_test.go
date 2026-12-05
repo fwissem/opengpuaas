@@ -734,3 +734,23 @@ func TestUserInstallObjectClient(t *testing.T) {
 			got[len(got)-1].URL.Query().Get("fieldManager"), bodies[len(bodies)-1])
 	}
 }
+
+// Round 5 of decision 42: the read-only MIG card says who sees the switch
+// and why this administrator does not; the intro and the Guide promise it
+// "when your rights allow it".
+func TestMIGReadOnlyCardSaysWhoSeesTheSwitch(t *testing.T) {
+	t.Parallel()
+	const who = "The switch is shown to a portal administrator who may also patch the OpenGPUaaS object (checked with your own identity); you may not, so the command below is for a cluster administrator."
+	s := newAdminServer(t)
+	body := s.do("GET", routeAdminSettings, "root").Body.String()
+	if mig := section(t, body, "mig"); !strings.Contains(mig, who) {
+		t.Errorf("the read-only card does not say who sees the switch:\n%s", mig)
+	}
+	if !strings.Contains(body, "the one setting changed here is the MIG mode, with your own rights, when they allow it.") {
+		t.Errorf("the intro promises the switch to everyone:\n%s", textOf(mainContent(body)))
+	}
+	shown, _, _ := newMIGServer(t)
+	if mig := section(t, shown.do("GET", routeAdminSettings, "root").Body.String(), "mig"); strings.Contains(mig, who) {
+		t.Errorf("the card with the switch says it is not shown:\n%s", mig)
+	}
+}

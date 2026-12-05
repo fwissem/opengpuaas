@@ -99,11 +99,14 @@ type PoolOption struct {
 // SizeOption is a size on the Assign form: one the pool's published sizes
 // list, with the free count of the inventory when it has the size.
 type SizeOption struct {
-	Memory   string
-	Free     int
-	Total    int
-	Known    bool
-	Selected bool
+	Memory string
+	// Free counts every free device, FreeNow those not on a card in
+	// maintenance; Until words the others ("1 free until <date>").
+	Free, FreeNow int
+	Until         string
+	Total         int
+	Known         bool
+	Selected      bool
 	// Over, when set, says why the team may not take the size: it is
 	// disabled.
 	Over string
@@ -425,9 +428,12 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 		return p, nil
 	}
 	p.LifetimeNote = "never expires once an administrator approves it; runs as Timed until then; the team's lifetime limit in this pool: " + p.standing.lifetimeText()
-	if p.standing.Access.LifetimeLimit.IsZero() {
+	switch {
+	case p.standing.Access.LifetimeLimit.IsZero():
 		// A limit of 0: what happens to the request (decision 42), never "0 of 0".
 		p.LifetimeNote = lifetimeZeroText
+	case p.standing.lifetimeFull():
+		p.LifetimeNote = lifetimeFullText
 	}
 	p.MaintenanceNote = maintenanceNote(poolViews[p.Pool].Cards)
 	if pv := poolViews[p.Pool]; pv.wholeCard {
@@ -556,6 +562,10 @@ func poolSizes(pv PoolView) ([]SizeOption, bool) {
 		for _, sv := range pv.Sizes {
 			if q, err := resource.ParseQuantity(sv.Memory); err == nil && q.Cmp(out[i].quantity) == 0 {
 				out[i].Free, out[i].Total, out[i].Known = sv.Free, sv.Total, true
+				// A device on a card in maintenance is free until its date
+				// (round 5): counted apart in the option, free all the same.
+				held, until := maintenanceFree(pv.Cards, sv.Memory)
+				out[i].FreeNow, out[i].Until = sv.Free-held, strings.Join(until, ", ")
 			}
 		}
 		// A device of a card's full size on a card that can be taken whole
@@ -1525,5 +1535,10 @@ type messagePage struct {
 }
 
 // lifetimeZeroText is the Lifetime hint of a pool where the team's lifetime
-// limit is 0 (decision 42): the request stays allowed and waits.
-const lifetimeZeroText = "The team's lifetime limit in this pool is 0: the request waits until an administrator sets a limit (the Approvals page offers it in one step)."
+// limit is 0 (decision 42): the request stays allowed and waits;
+// lifetimeFullText the hint of a limit without room (round 5). Neither
+// names the Approvals page, which a user never sees.
+const (
+	lifetimeZeroText = "The team's lifetime limit in this pool is 0: the request waits until a limit is set; an administrator can set it in one step."
+	lifetimeFullText = "The team's lifetime limit in this pool is full: approved, the reservation keeps running as Timed until the limit is raised; an administrator can set it in one step."
+)

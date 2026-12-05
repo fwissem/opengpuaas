@@ -638,7 +638,7 @@ func TestAdminFragmentationPage(t *testing.T) {
 	body := rec.Body.String()
 	for _, want := range []string{
 		"2 partly used cards", `<code class="nowrap">team-a/frag-one</code>`, "20" + nb + "GB on SIM-A-80GB #1, 20 GB slice, 1 pod", "<code>card-0-part-0</code>",
-		`<code class="nowrap">team-a/frag-two</code>`, `<code class="nowrap">team-a/frag-three</code>`, "no pod uses it", "Partly used", "20" + nb + "GB &times;",
+		`<code class="nowrap">team-a/frag-two</code>`, `<code class="nowrap">team-a/frag-three</code>`, "20 GB slice, no pod</span>", "Partly used", "20" + nb + "GB &times;",
 		"&lt;script&gt;", currentEntry("/admin/fragmentation", "fragmentation", "Fragmentation"),
 		// Each card's slice bar names the holders (decision 9), by team; a
 		// reservation without a team by its namespace.
@@ -657,7 +657,7 @@ func TestAdminFragmentationPage(t *testing.T) {
 			t.Errorf("the fragmentation page holds %q", bad)
 		}
 	}
-	if !regexp.MustCompile(`(?s)frag-other-pool</code> <span class="muted">20` + nb + `GB on &lt;script&gt;alert\(1\)&lt;/script&gt; #1, 20 GB slice, 0 pods</span>.*?<details><summary>Raw names</summary><code>card-0-part-2`).MatchString(body) {
+	if !regexp.MustCompile(`(?s)frag-other-pool</code> <span class="muted">20` + nb + `GB on &lt;script&gt;alert\(1\)&lt;/script&gt; #1, 20 GB slice, no pod</span>.*?<details><summary>Raw names</summary><code>card-0-part-2`).MatchString(body) {
 		t.Error("pool-b's assignment is not on its card")
 	}
 	// Decision 42: the words of the page: an empty card, free slices, raw
@@ -889,7 +889,7 @@ func TestAdminReservationsColumns(t *testing.T) {
 	sorted := adminTable(t, s.do("GET", "/admin?namespace=team-b&sort=peak", "root").Body.String())
 	containsAll(t, "the table sorted by peak", sorted,
 		`<th scope="col" class="pf-v6-c-table__sort pf-m-selected" aria-sort="ascending">`, `href="/admin?namespace=team-b&amp;sort=-peak"`)
-	containsAll(t, "the row", adminMainRow(t, body, "team-b/active"), "team-b/active", "alice", "SIM-A 80"+nb+"GB, 80 GB slice")
+	containsAll(t, "the row", adminMainRow(t, body, "team-b/active"), "team-b/active", "alice", "SIM-A 80"+nb+"GB, 1 card") // an 80 GB device of an 80 GB card (round 5)
 	if whole := textOf(adminMainRow(t, body, "team-b/whole")); !strings.Contains(whole, "SIM-A 80 GB, 2 cards") {
 		t.Errorf("a whole-card row: %s", whole)
 	}
@@ -1478,11 +1478,38 @@ func TestAdminRenewInDays(t *testing.T) {
 	ga := reservedAssignment("team-b", "used", now.Add(-time.Hour), now.Add(5*time.Hour))
 	s.kube.put(ga)
 	row := adminMainRow(t, s.do("GET", "/admin", "root").Body.String(), "team-b/used")
-	if !regexp.MustCompile(`Duration from creation: <input type="text" name="duration" value="\d+ days?"`).MatchString(row) {
+	if !regexp.MustCompile(`New duration from creation: <input type="text" name="duration" value="\d+ days?"`).MatchString(row) {
 		t.Errorf("the Renew form is not in days:\n%s", row)
 	}
 	rec := s.adminPost(t, "/admin/assignments/team-b/used/renew", "root", renewForm(s.kube.get("team-b", "used"), "5 days"), true)
 	if rec.Code != http.StatusSeeOther || s.kube.get("team-b", "used").Spec.Duration.Duration != 5*day {
 		t.Errorf("renew with 5 days: %d, duration %v", rec.Code, s.kube.get("team-b", "used").Spec.Duration)
+	}
+}
+
+// Round 5 of decision 42: an active Lifetime is named on Reservations, in
+// the row (the Kind chip) and in the detail ("approved by <user>"); a
+// refused and a pending request keep their chips.
+func TestAdminNamesLifetimeInThreeStates(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	s.kube.put(lifetimeRequest(s, "forever", &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: "boss-admin"}, v1alpha1.ReasonLifetimeActive))
+	s.kube.put(lifetimeRequest(s, "refused", &v1alpha1.Approval{Decision: v1alpha1.DecisionRefused, By: "boss-admin", Reason: "no room"}, v1alpha1.ReasonApprovalRefused))
+	s.kube.put(lifetimeRequest(s, "wanted", nil, v1alpha1.ReasonAwaitingApproval))
+	body := s.do(http.MethodGet, "/admin", "root").Body.String()
+	if row := adminMainRow(t, body, "team-b/forever"); !strings.Contains(row, `<span class="label">Lifetime</span>`) {
+		t.Errorf("the row of an active Lifetime has no Lifetime chip:\n%s", row)
+	}
+	for anchor, want := range map[string]string{
+		"team-b/forever": "<dt>Lifetime</dt><dd>approved by boss-admin</dd>",
+		"team-b/refused": `<dt>Lifetime request</dt><dd><span class="label label-red">Lifetime refused: no room</span>`,
+		"team-b/wanted":  `<dt>Lifetime request</dt><dd><span class="label label-blue">Lifetime requested, waiting for an administrator</span>`,
+	} {
+		if panel := adminPanel(t, body, anchor); !strings.Contains(panel, want) {
+			t.Errorf("%s: the panel lacks %q:\n%s", anchor, want, panel)
+		}
+	}
+	if row := adminMainRow(t, body, "team-b/refused"); strings.Contains(row, `<span class="label">Lifetime</span>`) {
+		t.Error("a refused request carries the Lifetime chip")
 	}
 }

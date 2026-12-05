@@ -397,3 +397,14 @@ func TestGuidesSayWhatShips(t *testing.T) {
 		}
 	}
 }
+
+// Round 5 of decision 42: the Help names the pool mode an administrator
+// sets, not every pool of whole cards.
+func TestHelpNamesTheWholeCardMode(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	body := s.do("GET", "/help", "alice").Body.String()
+	if !strings.Contains(body, "When the administrator set the pool to whole-card mode, choose the number of cards instead") || strings.Contains(body, "In a pool of whole cards, choose") {
+		t.Errorf("the Help's whole-card sentence:\n%s", textOf(mainContent(body)))
+	}
+}

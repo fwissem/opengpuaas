@@ -124,7 +124,7 @@ func TestInventoryPoolCard(t *testing.T) {
 	wantInOrder(t, "the Inventory page", body,
 		`<div class="pool-grid">`, `<section class="card">`,
 		`<h2>SIM-A 80`+nb+`GB</h2>`, `<span class="muted">2 cards, dynamic MIG, default level</span>`, `<span class="label label-green pool-free">3 slices free</span>`,
-		`<p class="pool-sizes">20`+nb+`GB slices: 3 of 8 free. 80`+nb+`GB slices: 0 of 2 free</p>`,
+		`<p class="pool-sizes">20`+nb+`GB slices: 3 of 8 free. whole cards: 0 of 2 free</p>`, // an 80 GB device of an 80 GB card (round 5)
 		`<ol class="pool-cards">`, `<li class="pool-card"><p class="pool-card-name"><span><strong>Card 1</strong>: `, `<ul class="slicebar"`,
 		`<li class="pool-card"><p class="pool-card-name"><span><strong>Card 2</strong>: `, `<ul class="slicebar"`, `</ol>`,
 		`<details class="pool-figures">`, `<summary>Driver and raw names</summary>`, `<p class="muted">Driver and CUDA versions not published</p>`,

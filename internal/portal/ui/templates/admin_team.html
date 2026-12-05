@@ -103,7 +103,7 @@
   <table class="table table-compact">
     <thead><tr><th scope="col">When</th><th scope="col">Who</th><th scope="col">What</th></tr></thead>
     <tbody>
-    {{range .Trail}}<tr><td class="nowrap">{{withLocalTimes .When}}</td><td>{{.By}}</td><td>{{.What}}</td></tr>
+    {{range .Trail}}<tr><td class="nowrap">{{withLocalTimes .When}}</td><td>{{.By}}</td><td>{{withLocalTimes .What}}</td></tr>
     {{else}}<tr><td colspan="3" class="muted">No change made through the portal.</td></tr>
     {{end}}
     </tbody>

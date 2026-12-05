@@ -1,5 +1,5 @@
 {{define "title"}}My namespaces - OpenGPUaaS{{end}}
-{{define "head"}}<link rel="stylesheet" href="/static/charts.css">{{/* While a reservation is in flight the page refreshes itself (decision 42): no script, allowed by the CSP. */}}{{if .NS.Placing}}<meta http-equiv="refresh" content="5">{{else if .NS.Waiting}}<meta http-equiv="refresh" content="30">{{end}}{{end}}
+{{define "head"}}<link rel="stylesheet" href="/static/charts.css">{{/* While a reservation is in flight the page refreshes itself (decision 42): no script, allowed by the CSP. */}}{{if .NS.Placing}}<meta http-equiv="refresh" content="5; url=/namespaces?live={{.NS.Live}}#{{.NS.LiveAnchor}}">{{else if .NS.Waiting}}<meta http-equiv="refresh" content="30; url=/namespaces?live={{.NS.Live}}#{{.NS.LiveAnchor}}">{{end}}{{end}}
 {{define "content"}}
 <div class="page-header">
   <h1>My namespaces</h1>
@@ -79,7 +79,7 @@
       {{if and .Maintenance (not .CardUnhealthy)}}<span class="label {{.MaintenanceClass}}">{{withLocalTimes .Maintenance}}</span>{{end}}
       {{/* One chip about Lifetime (decision 42): the kind when it is settled (Timed, or an active Lifetime), else the state of the request. */}}{{if or (not .Chip) (eq .Kind "Timed")}}<span class="label">{{.Kind}}</span>{{end}}
       {{if .Chip}}<span class="label{{with .ChipClass}} {{.}}{{end}}">{{.Chip}}</span>{{end}}
-      {{/* The end, said once (decision 37): the date, and the time left while it shows; amber when soon. A Lifetime says "Expires: never" in the facts, a request's note says the date, a releasing one has no end (decision 42). */}}{{if and .ExpiresAt (not .Lifetime) (not .ChipNote) (ne .Status "Releasing")}}<span class="muted">Ends {{template "localtime" .ExpiresAt}}{{if and .EndsIn (not .EndsSoon)}}, in {{.EndsIn}}{{end}}</span>{{if .EndsSoon}} <span class="label label-yellow">in {{.EndsIn}}</span>{{end}}{{end}}
+      {{/* The end, said once (decision 37): the date, and the time left while it shows; amber when soon. A Lifetime says "Expires: never" in the facts, a request's note says the date, a releasing one has no end (decision 42). */}}{{if and .ExpiresAt (not .Lifetime) (not .EndsSaid) (ne .Status "Releasing")}}<span class="muted">Ends {{template "localtime" .ExpiresAt}}{{if and .EndsIn (not .EndsSoon)}}, in {{.EndsIn}}{{end}}</span>{{if .EndsSoon}} <span class="label label-yellow">in {{.EndsIn}}</span>{{end}}{{end}}
       {{with .Usage}}{{if .Label}}<span class="label{{with .LabelClass}} {{.}}{{end}}">{{withLocalTimes .Label}}</span>{{end}}{{end}}
       {{.Spark}}
     </div>
@@ -89,10 +89,11 @@
     {{if .Notice}}<div class="alert alert-warning" role="status">{{withLocalTimes (gb .Notice)}}</div>{{end}}
     {{range .Holds}}<div class="alert alert-warning" role="status">{{withLocalTimes (gb .)}}</div>{{end}}
     {{with .ChipNote}}<div class="alert alert-info" role="status">{{withLocalTimes (gb .)}}</div>{{end}}
+    {{$placed := .Placed}}{{if and .Placed (not .Usage)}}<div class="usage"><p>{{gb .ReservedLine}}</p></div>{{end}}
     {{with .Usage}}
     <div class="usage{{if eq .State "Unknown"}} muted{{end}}">
       {{if and (eq .State "Unknown") .Label}}<p>Last figures, before the usage became unknown. While it is unknown, nothing is flagged or released.</p>{{end}}
-      <p>{{gb .Figures}}</p>
+      {{/* The reserved size on a placed row only (round 5): a releasing one gives it back. */}}{{if $placed}}<p>{{gb .Figures}}</p>{{end}}
       {{/* With the charts, their figures say the use and the last activity. */}}
       {{if and .Use (not $drawn)}}<p>{{.Use}}</p>{{end}}
       {{if and .Activity (not $drawn)}}<p>{{.Activity}}</p>{{end}}
@@ -118,7 +119,7 @@
     </div>
     {{end}}
     <dl class="facts">
-      <dt>Pool and slice</dt><dd>{{.PoolTitle}}, {{if .Cards}}{{.Cards}} whole card{{if ne .Cards 1}}s{{end}}{{else}}{{gb .Memory}}{{end}}</dd>
+      <dt>Pool and slice</dt><dd>{{.PoolTitle}}, {{if .Cards}}{{.Cards}} whole card{{if ne .Cards 1}}s{{end}}{{else if .WholeCard}}1 card{{else}}{{gb .Memory}}{{end}}</dd>
       {{/* The status in the portal's words (decision 42): nothing for a Reserved one; the raw names stay under Raw names. */}}{{if .StatusText}}<dt>Status</dt><dd>{{withLocalTimes (gb .StatusText)}}</dd>{{end}}
       {{if or .ReadableDevice .Device}}<dt>Device</dt><dd>{{if .ReadableDevice}}{{.ReadableDevice}}{{else}}{{.Device}}{{if .Model}} <span class="muted">{{.Model}}</span>{{end}}{{end}}
         <details><summary>Raw names</summary>
@@ -164,7 +165,7 @@
         <input type="hidden" name="uid" value="{{.UID}}">
         <input type="hidden" name="generation" value="{{.Generation}}">
         <button type="submit" class="btn btn-secondary">Request Lifetime</button>
-        <span class="muted">{{if .LifetimeZero}}The team's lifetime limit in this pool is 0: the request waits until an administrator sets a limit (the Approvals page offers it in one step).{{else}}never expires once an administrator approves it; runs as Timed until then{{end}}</span>
+        <span class="muted">{{with .LifetimeNote}}{{.}}{{else}}never expires once an administrator approves it; runs as Timed until then{{end}}</span>
       </form>
       {{end}}
       {{if .CanRelease}}{{if .Consumers}}

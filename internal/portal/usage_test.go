@@ -78,7 +78,7 @@ func TestUsageSaysOneThing(t *testing.T) {
 	}
 	admin := s.do(http.MethodGet, "/admin", "root").Body.String()
 	// The panel of a pod-less reservation says why there is no Reclaim now.
-	const reclaim = "Reclaim now appears once the reservation is flagged idle; Delete gives a GPU that no pod uses back at once."
+	const reclaim = "Reclaim now is offered on every reservation that pods use; none uses this one: Delete gives its GPU back at once."
 	for name, tt := range map[string]struct{ want, lack string }{
 		"nopod": {"No pod yet", "Unknown since"}, "fresh": {"No figures yet", "Unknown since"}, "ran": {"Unknown since", "No pod yet"},
 		"active": {"Reclaim now…", reclaim},
@@ -94,8 +94,8 @@ func TestUsageSaysOneThing(t *testing.T) {
 	if rows := adminRows(t, admin, "team-b/nopod"); !strings.Contains(rows, "<dt>Last activity</dt><dd>unknown</dd>") || !strings.Contains(rows, "<dt>Suggested size</dt><dd>unknown</dd>") {
 		t.Errorf("the Admin panel of an unmeasured reservation claims a measurement:\n%s", rows)
 	}
-	if strings.Contains(admin, "activity source is unavailable") {
-		t.Error("the Admin view says the activity source is unavailable while a reservation is measured")
+	if strings.Contains(admin, "No usage reading for any device") {
+		t.Error("the Admin view says no device has a reading while a reservation is measured")
 	}
 }
 
@@ -120,17 +120,19 @@ func TestUsageSaysWhenTheActivitySourceIsDown(t *testing.T) {
 		}
 	}
 	s.invr.mu.Unlock()
-	sentence := "Usage cannot be measured now: the activity source is unavailable since " + since.Format(timeFormat) + "; nothing is flagged or released."
+	// Round 5: the portal cannot tell a failing source from one without a
+	// reading, so it says what it knows.
+	sentence := "No usage reading for any device since " + since.Format(timeFormat) + "; while usage cannot be measured, nothing is flagged or released."
 	block := assignmentOf(t, namespacesBody(t, s), "team-b", "ran")
-	if strings.Count(block, timesMarked(sentence)) != 1 || strings.Contains(block, "Usage unknown since") {
+	if strings.Count(block, timesMarked(sentence)) != 1 || strings.Contains(block, "Usage unknown since") || strings.Contains(block, "activity source") {
 		t.Errorf("the reservation does not say once why usage is unknown:\n%s", block)
 	}
 	admin := s.do(http.MethodGet, "/admin", "root").Body.String()
-	note := regexp.MustCompile(`<p class="muted table-note">The activity source is unavailable since <time[^<]*</time>: usage cannot be measured now; see <a href="/admin/settings">Settings</a>\.</p>`)
+	note := regexp.MustCompile(`<p class="muted table-note">No usage reading for any device since <time[^<]*</time>: usage cannot be measured now; see <a href="/admin/settings">Settings</a>\.</p>`)
 	if !note.MatchString(admin) {
-		t.Errorf("Admin > Reservations has no line about the activity source:\n%s", mainContent(admin))
+		t.Errorf("Admin > Reservations has no line about the readings:\n%s", mainContent(admin))
 	}
-	if !strings.Contains(admin, `<div class="tile"><dt>Idle</dt><dd class="tile-figure">not measured</dd><dd class="tile-note">the activity source is unavailable</dd></div>`) {
+	if !strings.Contains(admin, `<div class="tile"><dt>Idle</dt><dd class="tile-figure">not measured</dd><dd class="tile-note">no usage reading for any device</dd></div>`) {
 		t.Errorf("the Idle tile claims a count while nothing is measured:\n%s", mainContent(admin))
 	}
 }
@@ -235,7 +237,8 @@ func TestNamespacesUsage(t *testing.T) {
 		{name: "lifetime", want: []string{`<span class="label label-yellow">Idle for 8 h</span>`, never}, lack: []string{"will be released"}},
 		{name: "whole", want: []string{"Reserved 2 whole cards, peak 133 GB across the cards", "GPU use: peak 35 %, average 6 %"},
 			lack: []string{"would fit"}},
-		{name: "unmeasured", lack: []string{"GPU use", "Reserved 20 GB", "Idle for", "Usage unknown", "last activity"}},
+		// Round 5: the reserved size is said on a placed row even before any figures.
+		{name: "unmeasured", want: []string{"Reserved 20 GB, no GPU activity yet"}, lack: []string{"GPU use", "Idle for", "Usage unknown", "last activity"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -552,7 +555,7 @@ func TestSettingsIdleLines(t *testing.T) {
 				since := map[string]time.Duration{"a": -time.Hour, "b": -2 * time.Hour}[name]
 				s.kube.put(withUsage(ga, v1alpha1.GPUReservationUsage{UnknownSince: at(s, since)}, metav1.ConditionUnknown))
 			}
-		}, want: []string{"Activity source: Configured on the controller: unavailable since " + newFakeClock().Now().Add(-2*time.Hour).Format(timeFormat)}},
+		}, want: []string{"Activity source: Configured on the controller; no device has had a reading since " + newFakeClock().Now().Add(-2*time.Hour).Format(timeFormat) + " (the oldest reservation without one)"}},
 		{name: "invalid value", params: map[string]string{usage.ParamIdleReleaseDelay: "1s"},
 			want: []string{"idleReleaseDelay is \"1s\"", "the controller keeps its last valid value"}},
 	}

@@ -170,8 +170,8 @@ func (s *Server) saveMaintenance(w http.ResponseWriter, r *http.Request, id auth
 		field := r.PostForm.Get(formMaintenanceFrom)
 		if names, err = maintenanceCards(r.PostForm.Get(formMaintenanceTarget), cards); err == nil {
 			if err = setMaintenance(&next.Spec, names, field, s.now().UTC()); err == nil {
-				from, _ := time.Parse(maintenanceInput, field) // parsed by setMaintenance
-				what, flash = "maintenance on "+cardWords(names, cards)+" from "+from.Format(maintenanceText), "maintenance-set"
+				from, _ := time.Parse(maintenanceInput, field) // parsed by setMaintenance; the ISO form: the page shows it in the reader's zone (round 5)
+				what, flash = "maintenance on "+cardWords(names, cards)+" from "+from.UTC().Format(time.RFC3339), "maintenance-set"
 			}
 		}
 	case actionClearMaintenance:

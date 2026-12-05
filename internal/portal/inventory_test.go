@@ -623,7 +623,7 @@ func TestInventoryTiles(t *testing.T) {
 				{Number: 2, Maintenance: "2026-12-09T09:00:00Z", LargestFree: "20Gi", Sizes: []SizeView{{Memory: "20Gi", Total: 4, Free: 2}}},
 			}}}, want: []tile{
 			{Label: "Cards", Figure: "2", Note: "in 1 pool; 1 in maintenance"},
-			{Label: "Free slices", Figure: "1", Note: "20" + nb + "GB ×1; 2 until 2026-12-09 09:00 UTC (maintenance)"},
+			{Label: "Free slices", Figure: "1", Note: "20" + nb + "GB ×1; 2 free until 2026-12-09 09:00 UTC (maintenance)"},
 			{Label: "Largest free slice", Figure: "20" + nb + "GB", Note: "SIM-A 80 GB, card 1"},
 		}},
 	}
@@ -853,8 +853,16 @@ func TestInventoryBadgeSaysFreeUntilMaintenance(t *testing.T) {
 	s.invr.gpuPools[0].Spec.Maintenance = []v1alpha1.CardMaintenance{{Card: "GPU-0", From: metav1.NewTime(from)}}
 	s.invr.mu.Unlock()
 	body := s.do(http.MethodGet, "/inventory", "alice").Body.String()
-	badge := regexp.MustCompile(`pool-free">(\d+) slices? free, (\d+) until <time[^<]*</time></span>`).FindStringSubmatch(body)
+	badge := regexp.MustCompile(`pool-free">(\d+) slices? free, (\d+) free until <time[^<]*</time></span>`).FindStringSubmatch(body)
 	if badge == nil || badge[2] == "0" {
 		t.Errorf("no badge counting the free slices of the card in maintenance apart:\n%s", textOf(mainContent(body)))
+	}
+	// One count everywhere (round 5): the per-size line and the form's option.
+	if !regexp.MustCompile(`pool-sizes">[^<]*of \d+ free, \d+ free until 20\d\d-\d\d-\d\d \d\d:\d\d UTC`).MatchString(body) {
+		t.Errorf("the per-size line does not count the slices free until the maintenance apart:\n%s", textOf(mainContent(body)))
+	}
+	form := s.do(http.MethodGet, "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
+	if !regexp.MustCompile(`<option value="[^"]+"[^>]*>[^<]*\(\d+ of \d+ free, \d+ free until 20\d\d-\d\d-\d\d \d\d:\d\d UTC\)</option>`).MatchString(form) {
+		t.Errorf("the form's option does not say free until the maintenance:\n%s", textOf(mainContent(form)))
 	}
 }

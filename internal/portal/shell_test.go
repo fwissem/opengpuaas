@@ -1032,3 +1032,19 @@ func TestPortalScriptClosesTheRowMenus(t *testing.T) {
 		}
 	}
 }
+
+// Round 5 of decision 42: a chip in a facts list wraps instead of running
+// over the next column; the lifetime and team inputs are wide enough for
+// their placeholders.
+func TestStylesheetWrapsFactChipsAndWidensInputs(t *testing.T) {
+	t.Parallel()
+	css, err := fs.ReadFile(ui.Static(), "portal.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{".facts .label { white-space: normal; max-width: 100%; }", `input[type="text"][inputmode], .table input[type="text"] { min-width: 9rem; }`} {
+		if !strings.Contains(string(css), want) {
+			t.Errorf("portal.css lacks %q", want)
+		}
+	}
+}

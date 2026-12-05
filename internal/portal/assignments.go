@@ -172,13 +172,18 @@ type AssignmentView struct {
 
 	// Kind is Timed or Lifetime (spec.kind); Lifetime tells an active one,
 	// which never expires. Chip is the state of a Lifetime request in a few
-	// words, ChipClass its colour, ChipNote what it means for the end date.
-	// The administrator is never named.
-	Kind      string `json:"-"`
-	Lifetime  bool   `json:"-"`
-	Chip      string `json:"-"`
-	ChipClass string `json:"-"`
-	ChipNote  string `json:"-"`
+	// words, ChipClass its colour, ChipNote what it means; EndsSaid tells
+	// that the note says the end date, so the Ends chip stays away.
+	// LifetimeText is how an active Lifetime came to be ("approved by
+	// <user> on <date>"), for the administrator's panel; a user's page
+	// never names the administrator.
+	Kind         string `json:"-"`
+	Lifetime     bool   `json:"-"`
+	Chip         string `json:"-"`
+	ChipClass    string `json:"-"`
+	ChipNote     string `json:"-"`
+	EndsSaid     bool   `json:"-"`
+	LifetimeText string `json:"-"`
 	// CanExtend offers Extend: ExtendMin to ExtendMax whole days, proposing
 	// ExtendDefault, up to ExtendBound ("at most <date> (30 days in total at
 	// level default)").
@@ -202,9 +207,16 @@ type AssignmentView struct {
 	ExtendAtMax string `json:"-"`
 	// MaintenanceHold is the sentence of a card in maintenance, one of Holds.
 	MaintenanceHold string `json:"-"`
-	// LifetimeZero tells that the team's lifetime limit in the pool is 0: a
-	// request waits until an administrator sets one.
-	LifetimeZero bool `json:"-"`
+	// LifetimeNote says what a Lifetime request meets when the team's
+	// lifetime limit in the pool is 0 or full (lifetimeZeroText,
+	// lifetimeFullText); "" when the limit has room.
+	LifetimeNote string `json:"-"`
+	// WholeCard tells that the device is a whole card by the catalog's rule
+	// (wholeCardOf): "1 card", not "80 GB slice".
+	WholeCard bool `json:"-"`
+	// ReservedLine is "Reserved <size>, no GPU activity yet" for a placed
+	// reservation whose usage the controller has not published yet.
+	ReservedLine string `json:"-"`
 	// Charts are the usage charts of My namespaces and Spark the sparkline
 	// of its row (usage_history.go); nil and empty when not read.
 	Charts *UsageCharts  `json:"-"`
@@ -666,6 +678,9 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 		v.AccessWithdrawn == "" && a.Spec.Kind != v1alpha1.KindLifetime && a.Spec.Approval == nil && timed.Maximum > 0 &&
 		deviceGoneText(a) == ""
 	v.Usage = usageOf(a, &v, now)
+	if a.Spec.Memory != nil {
+		v.WholeCard = wholeCardOf(cat, a.Spec.Pool, *a.Spec.Memory)
+	}
 	if v.Waiting = waitingOf(a); v.Waiting != nil && !v.Expired {
 		// One word for the wait on every page (decision 42), in the
 		// neutral colour of a request in progress.
@@ -682,6 +697,13 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 	v.Placing = releasing || (v.Waiting == nil && placing)
 	v.InFlight = v.Placing || v.Waiting != nil
 	v.StatusText = statusText(&v, releasing)
+	if v.Placed && v.Usage == nil {
+		// The reserved size is known before any usage is published (round
+		// 5): the same line the figures open with.
+		u := &UsageView{}
+		u.figures(a, &v1alpha1.GPUReservationUsage{})
+		v.ReservedLine = u.Figures
+	}
 	if releasing || v.Waiting != nil {
 		v.CanExtend, v.CanLifetime = false, false
 	}
@@ -832,19 +854,27 @@ func (v *AssignmentView) lifetimeChip(a *v1alpha1.GPUReservation) {
 	switch {
 	case reservation.LifetimeActive(a):
 		// A kind, not a state: the Kind chip says it, and no second chip
-		// (decision 42).
-		v.Lifetime = true
+		// (decision 42). The administrator's panel says who approved it.
+		v.Lifetime, v.LifetimeText = true, "approved"
+		if ap.By != "" {
+			v.LifetimeText += " by " + ap.By
+		}
+		if c := meta.FindStatusCondition(a.Status.Conditions, v1alpha1.ConditionLifetime); c != nil && !c.LastTransitionTime.IsZero() {
+			v.LifetimeText += " on " + c.LastTransitionTime.UTC().Format(timeFormat)
+		}
 	case ap == nil:
 		v.Chip, v.ChipClass = "Lifetime requested, waiting for an administrator", "label-blue"
-		v.ChipNote = "Runs as Timed until " + until + " unless an administrator approves it."
+		v.ChipNote, v.EndsSaid = "Runs as Timed until "+until+" unless an administrator approves it.", true
 	case ap.Decision == v1alpha1.DecisionRefused:
 		// Refused, it is a Timed reservation: the chip carries the reason
-		// and the Ends chip the date (decision 42).
+		// and the Ends chip the date (decision 42); a decision is final
+		// (decision 25), so the note says how to ask again.
 		v.Kind = string(v1alpha1.KindTimed)
 		v.Chip, v.ChipClass = "Lifetime refused: "+strings.TrimSuffix(ap.Reason, "."), "label-red"
+		v.ChipNote = "A refusal is final for this reservation: to ask again, make a new reservation."
 	default:
 		v.Chip, v.ChipClass = "Approved, waiting for room in the team's lifetime limit", "label-orange"
-		v.ChipNote = "Runs as Timed until " + until + "; it becomes Lifetime when the team's lifetime limit in the pool has room."
+		v.ChipNote, v.EndsSaid = "Runs as Timed until "+until+"; it becomes Lifetime when the team's lifetime limit in the pool has room.", true
 		if c := meta.FindStatusCondition(a.Status.Conditions, v1alpha1.ConditionLifetime); c != nil && c.Reason != v1alpha1.ReasonOverLifetimeLimit {
 			// Approved but held by another rule: the controller's words.
 			v.Chip = "Approved, not active yet"
@@ -1077,8 +1107,13 @@ type namespacesPage struct {
 	TeamKey string
 	// Placing tells that a reservation is being placed or released: the page
 	// refreshes itself every 5 s and says so. Waiting tells that one is on
-	// a waiting list, for hours or days: every 30 s then.
+	// a waiting list, for hours or days: every 30 s then. The refresh names
+	// a URL that differs each time (Live, the seconds now) with the first
+	// such row's anchor (LiveAnchor): a refresh on the page's own URL with
+	// a fragment only jumps to the anchor and never asks the server.
 	Placing, Waiting bool
+	Live             int64
+	LiveAnchor       string
 	// FiguresAsOf is when the quota figures were read, said once per page.
 	FiguresAsOf string
 }
@@ -1117,6 +1152,9 @@ func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 		page.Namespaces = append(page.Namespaces, v)
 		page.AnyWritable = page.AnyWritable || n.Writable
 		for _, a := range v.Assignments {
+			if a.InFlight && page.LiveAnchor == "" {
+				page.Live, page.LiveAnchor = s.now().Unix(), a.Anchor
+			}
 			page.Placing = page.Placing || a.Placing
 			page.Waiting = page.Waiting || (a.InFlight && !a.Placing)
 			if a.Usage != nil && a.Usage.Banner != "" {
@@ -1190,7 +1228,7 @@ func (s *Server) addTeams(ctx context.Context, views []NamespaceView, keys teams
 		for i := range v.Assignments {
 			a := &v.Assignments[i]
 			if j := slices.IndexFunc(v.Pools, func(p TeamPoolView) bool { return p.Pool == a.Pool }); j >= 0 {
-				a.LifetimeZero = v.Pools[j].LifetimeZero
+				a.LifetimeNote = v.Pools[j].lifetimeNote()
 			}
 		}
 		v.OthersHere = slices.ContainsFunc(snap.Namespaces(m.Team), func(ns string) bool { return ns != v.Name })

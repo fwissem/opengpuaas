@@ -452,13 +452,14 @@ func lifetimeNote(teamObjs []v1alpha1.GPUTeam, pool string) (note, overrides str
 			}
 		}
 	}
+	// One sentence per case (round 5): the page says nothing else about it.
 	if len(names) == 0 {
-		return "Lifetime requests can be made but none can become active: limit 0.", ""
+		return "No Lifetime can become active on this pool until you choose a lifetime limit per team (it is 0): requests keep running as Timed meanwhile.", ""
 	}
 	slices.Sort(names)
 	names = slices.Compact(names)
 	overrides = strings.Join(names, ", ")
-	return "The lifetime limit per team is 0: only the teams with an override of their own (" + overrides + ") can activate a Lifetime here.", overrides
+	return "The lifetime limit per team is 0: only the teams with an override of their own (" + overrides + ") can activate a Lifetime here; choose a limit for the other teams.", overrides
 }
 
 // countBelowLevel counts, for each pool opened by a level, the reservations

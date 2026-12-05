@@ -305,7 +305,7 @@ func TestBillingNoOrganisationColumnWithoutTheKey(t *testing.T) {
 	s.kube.mu.Lock()
 	delete(s.kube.params.Data, teams.ParamOrgLabel)
 	s.kube.mu.Unlock()
-	if body := s.do("GET", "/admin/billing", "root").Body.String(); !strings.Contains(body, "Organisations are off (no organisation label key is set).") || strings.Contains(body, "team and organisation") {
+	if body := s.do("GET", "/admin/billing", "root").Body.String(); strings.Count(body, "Organisations are off (no organisation label key is set).") != 1 || strings.Contains(body, "team and organisation") {
 		t.Errorf("the Admin page with the key off promises organisations:\n%s", textOf(mainContent(body)))
 	}
 }

@@ -63,6 +63,13 @@ func renderPagesToDir(t *testing.T, dir string) {
 	nopod.Status.Consumers = nil
 	l0.kube.put(withUsage(nopod, v1alpha1.GPUReservationUsage{UnknownSince: at(l0, -50*time.Minute)}, metav1.ConditionUnknown))
 	pages["alice lifetime /namespaces"] = l0.do(http.MethodGet, "/namespaces", "alice").Body.String()
+	// Rows in flight (round 5): the page refreshes itself; the Playwright
+	// proof of the refresh loads this file.
+	l0.kube.put(waitingAssignment(l0, "queued", 1, 2))
+	placing := reservedAssignment("team-b", "placing", l0Now, l0Now.Add(23*time.Hour))
+	placing.Status = v1alpha1.GPUReservationStatus{}
+	l0.kube.put(placing)
+	pages["alice inflight /namespaces"] = l0.do(http.MethodGet, "/namespaces", "alice").Body.String()
 	// The Admin pages with rows (decision 34): reservations of three teams,
 	// one idle, on the Reservations and Fragmentation pages; a pool in
 	// Static MIG whose fixed layouts name the holders on Pools; and the

@@ -117,9 +117,11 @@ func usageOf(a *v1alpha1.GPUReservation, v *AssignmentView, now time.Time) *Usag
 }
 
 // sourceDownText is the sentence of a reservation whose usage is unknown
-// while the activity source itself is unavailable since t (decision 42).
+// while no device of the cluster has a reading since t (decision 42). The
+// portal cannot tell a failing source from one that returns no reading, so
+// it says what it knows (round 5).
 func sourceDownText(t time.Time) string {
-	return "Usage cannot be measured now: the activity source is unavailable since " + t.Format(timeFormat) + "; nothing is flagged or released."
+	return "No usage reading for any device since " + t.Format(timeFormat) + "; while usage cannot be measured, nothing is flagged or released."
 }
 
 // sayActivitySourceDown replaces, on every reservation of views whose usage
@@ -486,11 +488,13 @@ func activitySource(list []v1alpha1.GPUReservation) (text, class string) {
 	case measured == 0:
 		return "None: nothing is measured, so nothing is flagged or released", ""
 	case unknown == measured:
+		// Every reading stopped: a failing source or one without a series
+		// for any device look the same from here (round 5).
 		at := ""
 		if !since.IsZero() {
-			at = " since " + since.Format(timeFormat)
+			at = " since " + since.Format(timeFormat) + " (the oldest reservation without one)"
 		}
-		return "Configured on the controller: unavailable" + at, "label-red"
+		return "Configured on the controller; no device has had a reading" + at, "label-red"
 	}
 	return "Configured on the controller: available", "label-green"
 }
