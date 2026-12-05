@@ -1252,7 +1252,7 @@ func TestNamespacesPage(t *testing.T) {
 		"<dt>Pods stopped on</dt><dd>" + stopAt.UTC().Format("2006-01-02 15:04 UTC") + "</dd>",
 		`href="/namespaces/team-b/assignments/long/release?uid=` + string(s.kube.get("team-b", "long").UID) + `"`,
 		`action="/namespaces/team-b/assignments/long/extend"`, `name="generation" value="1"`,
-		`action="/namespaces/team-b/assignments/idle/release"`, `name="uid" value="` + string(s.kube.get("team-b", "idle").UID) + `"`,
+		`href="/namespaces/team-b/assignments/idle/release?uid=` + string(s.kube.get("team-b", "idle").UID) + `"`,
 		`action="/namespaces/team-b/assignments/old/extend"`,
 		"GPU access withdrawn: no team label; runs until " + idle.Status.ExpiresAt.UTC().Format("2006-01-02 15:04 UTC") + ", cannot be renewed",
 		"pool-a", "open, default pool",
@@ -1355,8 +1355,10 @@ func idleAssignment(s testServer, ns, name string) *v1alpha1.GPUReservation {
 	return s.kube.get(ns, name)
 }
 
+// releaseForm is the form of the confirmation page of a release (decision
+// 45: every release is confirmed): the uid and confirm=yes.
 func releaseForm(a *v1alpha1.GPUReservation) url.Values {
-	return url.Values{fieldUID: {string(a.UID)}}
+	return url.Values{fieldUID: {string(a.UID)}, fieldConfirm: {confirmYes}}
 }
 
 func renewForm(a *v1alpha1.GPUReservation, d string) url.Values {
@@ -1452,8 +1454,9 @@ func TestReleaseOfAnotherVersion(t *testing.T) {
 }
 
 // TestReleaseOfAnAssignmentThatGotAPod: no pod used it when the user
-// pressed Release, one started before the delete: the resourceVersion
-// precondition stops the delete and the confirmation is shown.
+// confirmed the release, one started before the delete: the resourceVersion
+// precondition stops the delete and the confirmation is shown again, with
+// the pod.
 func TestReleaseOfAnAssignmentThatGotAPod(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
@@ -1545,7 +1548,7 @@ func TestReleaseConfirmation(t *testing.T) {
 		t.Error("no access review of get gpureservations named busy")
 	}
 	// A POST without the confirmation answers with the confirmation.
-	rec = s.postForm(t, "/namespaces/team-b/assignments/busy/release", "alice", releaseForm(busy), true)
+	rec = s.postForm(t, "/namespaces/team-b/assignments/busy/release", "alice", url.Values{fieldUID: {string(busy.UID)}}, true)
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `name="confirm" value="yes"`) || len(s.kube.deleted) != 0 {
 		t.Fatalf("unconfirmed release: %d deleted %d", rec.Code, len(s.kube.deleted))
 	}
@@ -2553,9 +2556,10 @@ func TestTeamViewUsesTheListingsKey(t *testing.T) {
 	}
 }
 
-// TestConfirmPageLook: the confirmation keeps its warning, lists the pods
-// in a compact list, and ends with the danger button and "Keep it" drawn as
-// a link button.
+// TestConfirmPageLook (decision 45): the confirmation names the reservation,
+// its namespace, pool and size, warns about the pods it lists in a compact
+// list, and ends with the danger button "Release" and "Cancel" drawn as a
+// link button back to the row.
 func TestConfirmPageLook(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
@@ -2568,13 +2572,45 @@ func TestConfirmPageLook(t *testing.T) {
 	}
 	wantInOrder(t, "confirm", mainContent(rec.Body.String()),
 		`<h1>Release team-b/busy?</h1>`,
+		`<dt>Namespace</dt><dd>team-b</dd>`, `<dt>Pool and slice</dt><dd>`, `GB slice</dd>`,
 		`<div class="alert alert-warning" role="alert">Pods use this GPU`,
+		"this cannot be undone",
 		`<h2>Pods using it</h2>`,
 		`<ul class="pod-list"><li><code>pod-1</code></li>`,
 		`<form method="post" action="/namespaces/team-b/assignments/busy/release" class="inline-form confirm-actions">`,
-		`<button type="submit" class="btn btn-danger">Release it</button>`,
-		`>Keep it</a>`,
+		`<button type="submit" class="btn btn-danger">Release</button>`,
+		`<a href="/namespaces#team-b/busy">Cancel</a>`,
 	)
+}
+
+// Decision 45: every Release goes through the confirmation page, pods or
+// not. My namespaces offers a link to it and no release form; a POST
+// without the confirmation answers with the page, which says what happens,
+// and deletes nothing; the confirmed POST releases.
+func TestReleaseAlwaysConfirms(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	idle := idleAssignment(s, "team-b", "long")
+	idle.Status.Consumers = nil
+	s.kube.put(idle)
+	card := cardOf(t, namespacesBody(t, s), "team-b")
+	if !strings.Contains(card, `href="/namespaces/team-b/assignments/long/release?uid=`+string(idle.UID)+`">Release…</a>`) || strings.Contains(card, `action="/namespaces/team-b/assignments/long/release"`) {
+		t.Errorf("the row does not lead to the confirmation:\n%s", card)
+	}
+	rec := s.postForm(t, "/namespaces/team-b/assignments/long/release", "alice", url.Values{fieldUID: {string(idle.UID)}}, true)
+	if rec.Code != 200 || len(s.kube.deleted) != 0 {
+		t.Fatalf("unconfirmed release: %d, deleted %d", rec.Code, len(s.kube.deleted))
+	}
+	wantInOrder(t, "confirm", mainContent(rec.Body.String()),
+		`<h1>Release team-b/long?</h1>`,
+		"The GPU is freed at once; the pods using the claim lose it; this cannot be undone.",
+		`name="confirm" value="yes"`,
+		`<button type="submit" class="btn btn-danger">Release</button>`,
+		`<a href="/namespaces#team-b/long">Cancel</a>`,
+	)
+	if rec := s.postForm(t, "/namespaces/team-b/assignments/long/release", "alice", releaseForm(idle), true); rec.Code != http.StatusSeeOther || len(s.kube.deleted) != 1 {
+		t.Fatalf("confirmed release: %d, deleted %d", rec.Code, len(s.kube.deleted))
+	}
 }
 
 // TestAssignWholeCardDevices (decision 42): in a pool whose devices are whole

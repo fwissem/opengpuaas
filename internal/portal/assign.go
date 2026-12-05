@@ -1099,6 +1099,9 @@ type confirmPage struct {
 	// Reclaim is set for the Admin view's Reclaim now: the pods are stopped
 	// now, and the form asks a reason.
 	Reclaim bool
+	// PoolSlice is the pool and the size in readable words (decision 45:
+	// the page names what is released).
+	PoolSlice string
 }
 
 // renderConfirm shows the confirmation of a release: a form with the same
@@ -1117,9 +1120,15 @@ func (s *Server) renderConfirmIn(w http.ResponseWriter, r *http.Request, id auth
 		s.refuseInternal(w, r)
 		return
 	}
+	cat := s.catalog(r.Context())
+	whole := false
+	if ga.Spec.Memory != nil {
+		whole = wholeCardOf(cat, ga.Spec.Pool, *ga.Spec.Memory)
+	}
 	data := pageData{User: id.User, Admin: f.admin, Active: f.active, AdminSection: f.section, CSRF: tok, Confirm: &confirmPage{
 		Namespace: ga.Namespace, Name: ga.Name, UID: string(ga.UID), Consumers: ga.Status.Consumers, Device: ga.Status.Device,
 		Action: f.action, Back: f.back, Verb: f.verb, Reclaim: f.verb == verbReclaim,
+		PoolSlice: poolSlice(ga, poolTitle(cat, ga.Spec.Pool), whole),
 	}}
 	// A refused reservation's date is when it is deleted, not when pods stop
 	// (F3): it never had pods.
@@ -1193,29 +1202,24 @@ func (s *Server) releaseAssignment(w http.ResponseWriter, r *http.Request, id au
 		http.Redirect(w, r, f.back, http.StatusSeeOther)
 		return
 	}
-	// Pods use it: the release stops their GPU, so it is confirmed first.
-	if len(ga.Status.Consumers) > 0 && r.PostFormValue(fieldConfirm) != confirmYes {
+	// Every release is confirmed first (decision 45): the page says what
+	// happens, and names the pods that use the GPU.
+	if r.PostFormValue(fieldConfirm) != confirmYes {
 		s.renderConfirmIn(w, r, id, f, ga)
 		return
 	}
 	// The UID of the form is the precondition: the API refuses the delete
-	// if the object under that name is another one by then. Without a
-	// confirmation, the version just read is one too: a pod that started to
-	// use the GPU since changed the status, and the release is then
-	// confirmed first.
+	// if the object under that name is another one by then. The version
+	// just read is one too: a pod that started to use the GPU since changed
+	// the status, and the release is then confirmed again on what is there.
 	formUID := types.UID(uid)
-	pre := client.Preconditions{UID: &formUID}
-	confirmed := r.PostFormValue(fieldConfirm) == confirmYes
-	if !confirmed {
-		rv := ga.ResourceVersion
-		pre.ResourceVersion = &rv
-	}
-	err := s.kube.Delete(r.Context(), ga, pre)
+	rv := ga.ResourceVersion
+	err := s.kube.Delete(r.Context(), ga, client.Preconditions{UID: &formUID, ResourceVersion: &rv})
 	switch {
 	case err == nil || apierrors.IsNotFound(err):
 	case apierrors.IsConflict(err):
 		var cur v1alpha1.GPUReservation
-		if !confirmed && s.kube.Get(r.Context(), client.ObjectKeyFromObject(ga), &cur) == nil && cur.UID == formUID {
+		if s.kube.Get(r.Context(), client.ObjectKeyFromObject(ga), &cur) == nil && cur.UID == formUID {
 			s.renderConfirmIn(w, r, id, f, &cur)
 			return
 		}

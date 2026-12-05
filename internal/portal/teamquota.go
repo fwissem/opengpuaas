@@ -215,10 +215,13 @@ type TeamPoolView struct {
 	// "-" without a limit.
 	Remaining string
 	// Bar tells that a bar is drawn (a limit is set); Percent is the share of
-	// the limit used, at most 100; Over turns it red.
-	Bar     bool
-	Percent int
-	Over    bool
+	// the limit used, at most 100; Over turns it red. Warn colours it from
+	// 80 %, Full at 100 % with the words that no new reservation fits
+	// (decision 45).
+	Bar        bool
+	Percent    int
+	Over       bool
+	Warn, Full bool
 	// Cap says what the namespace holds of its own cap, when it has one.
 	Cap string
 	// Lifetime is the memory of the team's active Lifetime reservations in
@@ -295,6 +298,8 @@ func (p poolStanding) view(ns string) TeamPoolView {
 		case p.Used.Sign() > 0:
 			v.Percent = 100
 		}
+		v.Full = v.Percent >= 100
+		v.Warn = v.Percent >= 80 && !v.Full
 	}
 	v.Lifetime = p.lifetimeText()
 	for _, n := range p.By {

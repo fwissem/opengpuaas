@@ -202,23 +202,39 @@ func TestNamespacesShowsNamespaceCap(t *testing.T) {
 	}
 }
 
-// TestNamespacesBarIsRedWhenOver: the usage bar carries the over class only
-// while the team holds more than its limit; no limit, no bar.
-func TestNamespacesBarIsRedWhenOver(t *testing.T) {
+// TestQuotaBarStates (decision 45): the bar beside "Team used" is drawn
+// against the limit: neutral below 80 %, the warning colour from 80 %, the
+// danger colour at 100 % with the words "Quota reached", and over the limit
+// with "over by"; no limit draws no bar. The administrator's team page shows
+// the same. The team holds 80Gi.
+func TestQuotaBarStates(t *testing.T) {
 	t.Parallel()
 	s := quotaFixture(t)
-	body := namespacesBody(t, s)
-	if row := quotaRow(t, body, "team-b", "pool-a"); !strings.Contains(row, `<progress class="bar" max="100" value="80">`) {
-		t.Errorf("within the limit: %s", row)
-	}
-	if row := quotaRow(t, body, "team-b", "pool-b"); strings.Contains(row, "<progress") {
+	const reached = "Quota reached: no new reservation in this pool until the team frees some"
+	if row := quotaRow(t, namespacesBody(t, s), "team-b", "pool-b"); strings.Contains(row, "<progress") {
 		t.Errorf("a bar without a limit: %s", row)
 	}
-	setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { q := qty("50Gi"); sp.TeamQuota = &q })
-	s.clk.Advance(InventoryCacheTTL)
-	row := quotaRow(t, namespacesBody(t, s), "team-b", "pool-a")
-	if !strings.Contains(row, `<progress class="bar bar-over" max="100" value="100">`) || !strings.Contains(textOf(row), "over by 30 GB") {
-		t.Errorf("over the limit: %s", row)
+	for _, tt := range []struct{ limit, bar, words string }{
+		{"200Gi", `<progress class="bar" max="100" value="40">`, ""},
+		{"100Gi", `<progress class="bar bar-warn" max="100" value="80">`, ""},
+		{"80Gi", `<progress class="bar bar-over" max="100" value="100">`, reached},
+		{"50Gi", `<progress class="bar bar-over" max="100" value="100">`, "over by 30 GB"},
+	} {
+		setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { q := qty(tt.limit); sp.TeamQuota = &q })
+		s.clk.Advance(InventoryCacheTTL)
+		row := quotaRow(t, namespacesBody(t, s), "team-b", "pool-a")
+		if !strings.Contains(row, tt.bar) || !strings.Contains(textOf(row), tt.words) {
+			t.Errorf("limit %s: want %s and %q in %s", tt.limit, tt.bar, tt.words, row)
+		}
+		if tt.words == "" && strings.Contains(row, "Quota reached") {
+			t.Errorf("limit %s: the words of a full quota: %s", tt.limit, textOf(row))
+		}
+		// The team page says the same, "Quota reached" at the limit and over it.
+		full := tt.limit == "80Gi" || tt.limit == "50Gi"
+		admin := s.do("GET", "/admin/teams/team-b", "root")
+		if admin.Code != 200 || !strings.Contains(admin.Body.String(), tt.bar) || full != strings.Contains(admin.Body.String(), reached) {
+			t.Errorf("limit %s: the team page: %d, want %s (%q): %s", tt.limit, admin.Code, tt.bar, tt.words, textOf(mainContent(admin.Body.String())))
+		}
 	}
 }
 
@@ -315,7 +331,7 @@ func TestNamespacesBannersForPoolAccessAndQuota(t *testing.T) {
 			if strings.Contains(body, `action="/namespaces/team-b/assignments/held/extend"`) {
 				t.Error("Extend offered while the renewal is held")
 			}
-			if !strings.Contains(body, `action="/namespaces/team-b/assignments/held/release"`) {
+			if !strings.Contains(body, `href="/namespaces/team-b/assignments/held/release?uid=`) {
 				t.Error("Release withdrawn")
 			}
 		})
@@ -699,7 +715,7 @@ func TestNamespacesShowsDeviceNotPublished(t *testing.T) {
 			t.Errorf("%s offered on a slice no longer published", action)
 		}
 	}
-	if !strings.Contains(block, `action="/namespaces/team-b/assignments/gone/release"`) {
+	if !strings.Contains(block, `href="/namespaces/team-b/assignments/gone/release?uid=`) {
 		t.Error("Release withdrawn")
 	}
 	ga = s.kube.get("team-b", "gone")
@@ -748,7 +764,7 @@ func TestNamespacesShowsCardUnhealthy(t *testing.T) {
 			t.Errorf("%s offered on an unhealthy card", action)
 		}
 	}
-	if !strings.Contains(block, `action="/namespaces/team-b/assignments/sick/release"`) {
+	if !strings.Contains(block, `href="/namespaces/team-b/assignments/sick/release?uid=`) {
 		t.Error("Release withdrawn")
 	}
 	ga = s.kube.get("team-b", "sick")

@@ -59,7 +59,8 @@
       <span class="label">{{.Standing.Access}}</span>
     </div>
     <details><summary>Raw name</summary><code>{{.Pool}}</code></details>
-    <p>Used {{.Standing.Used}} of {{.Standing.Limit}}{{if .Standing.Bar}} <progress class="bar{{if .Standing.Over}} bar-over{{end}}" max="100" value="{{.Standing.Percent}}">{{.Standing.Percent}}%</progress>{{end}}{{if .Standing.Over}} <span class="label label-red">Over quota</span>{{end}}</p>
+    <p>Used {{.Standing.Used}} of {{.Standing.Limit}}{{if .Standing.Bar}} <progress class="bar{{if or .Standing.Over .Standing.Full}} bar-over{{else if .Standing.Warn}} bar-warn{{end}}" max="100" value="{{.Standing.Percent}}">{{.Standing.Percent}}%</progress>{{end}}{{if .Standing.Over}} <span class="label label-red">Over quota</span>{{end}}</p>
+    {{if .Standing.Full}}<p class="quota-reached">Quota reached: no new reservation in this pool until the team frees some</p>{{end}}
     <form method="post" action="/admin/teams/{{$team}}/pools/{{.Pool}}" class="form">
       <input type="hidden" name="{{$field}}" value="{{$csrf}}">
       <input type="hidden" name="resourceVersion" value="{{$version}}">

@@ -36,6 +36,7 @@ This guide is for the administrators of OpenGPUaaS: the people who decide who ge
 - Each team has a **quota** per pool, in GB of GPU memory, shared by all its namespaces. A whole card counts for its full memory.
 - The quota is the pool's quota per team unless the team has its own. A team may also have a lifetime limit: the part of the quota its Lifetime reservations may hold. The limit is the team's own, else the pool's, else 0: until one is set, no Lifetime reservation becomes active.
 - A request that would take the team over its quota is refused at once with the figures, per namespace. Nothing is queued for quota.
+- The Teams pages draw each team's use of a pool as a bar against the limit: plain below 80 %, amber from 80 %, red at 100 % with the words "Quota reached: no new reservation in this pool until the team frees some", and the chip **Over quota** when the team holds more than its limit; a pool without a limit has no bar.
 
 ### Timed and Lifetime reservations
 
@@ -97,7 +98,7 @@ The portal's pages are in the side menu on its left. Administrators also see the
 
 1. Open **Reservations** in the Administration menu. Filter by namespace or phase if needed.
 2. Open a row's detail panel for its device, pods, usage and dates.
-3. Open the row's **Actions** menu. To renew, enter the **Duration from creation** and press **Renew**. To give the GPU back, choose **Delete**; when pods use the reservation, a page lists them and asks for confirmation.
+3. Open the row's **Actions** menu. To renew, enter the **Duration from creation** and press **Renew**. To give the GPU back, choose **Delete...**: a page names the reservation, its namespace, pool and size, lists the pods that use it and says what happens (the GPU is freed, the pods using the claim lose it, this cannot be undone); press **Delete** there, or **Cancel**.
 4. A deleted reservation whose pods still run waits until the date shown as "pods stopped on"; then its pods are stopped and the GPU goes back to the pool.
 
 ### Put a card in maintenance and warn its teams

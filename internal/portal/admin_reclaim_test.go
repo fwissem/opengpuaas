@@ -33,7 +33,7 @@ func TestAdminReclaimConfirm(t *testing.T) {
 	rec := s.do("GET", path+"?uid="+string(busy.UID), "root")
 	body := rec.Body.String()
 	for _, want := range []string{`action="` + path + `"`, `name="uid" value="` + string(busy.UID) + `"`, `name="csrf_token"`,
-		`name="reason"`, `maxlength="200"`, "required", "pod-1", "pod-2", "stopped now", `<a href="/admin#team-b/busy">Keep it</a>`} {
+		`name="reason"`, `maxlength="200"`, "required", "pod-1", "pod-2", "stopped now", `<a href="/admin#team-b/busy">Cancel</a>`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("confirmation page lacks %q: %d %s", want, rec.Code, body)
 		}

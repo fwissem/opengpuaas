@@ -222,9 +222,22 @@ func portalAssignScenario(t *testing.T, prefix string, grant func(*testing.T, st
 		return g.Status.ExpiresAt != nil && g.Status.ExpiresAt.Time.Equal(want) && g.Status.Phase == v1alpha1.PhaseReserved
 	})
 
-	// Release through the page: a forged token first, then the page's.
+	// Release through the page (decision 45: every release is confirmed):
+	// the row links to the confirmation, which holds the form; a forged
+	// token first, then the page's.
 	releasePath := "/namespaces/" + mine + "/assignments/" + name + "/release"
-	release := pageForm(t, string(page), releasePath)
+	confirmPath := releasePath + "?uid=" + string(reserved.UID)
+	if !strings.Contains(string(page), `href="`+confirmPath+`"`) {
+		t.Fatalf("My namespaces does not link to the release confirmation %s", confirmPath)
+	}
+	code, _, confirm, err := portalDo(session, http.MethodGet, host, confirmPath, nil)
+	if err != nil || code != http.StatusOK || !strings.Contains(string(confirm), "this cannot be undone") {
+		t.Fatalf("GET %s: %d (%v)", confirmPath, code, err)
+	}
+	release := pageForm(t, string(confirm), releasePath)
+	if release.fields.Get("confirm") != "yes" {
+		t.Fatal("the confirmation form carries no confirm=yes")
+	}
 	if code, _, _, err := portalPost(session, host, releasePath, url.Values{csrfField: {"forged"}}); err != nil || code != http.StatusForbidden {
 		t.Fatalf("POST release with a forged CSRF token: %d (%v), want 403", code, err)
 	}

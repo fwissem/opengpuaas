@@ -43,7 +43,7 @@ The sections below explain each step in full.
 2. Each pool card starts with the pool's name, then a grey line such as "2 cards, static MIG, default level" (the cards, the MIG mode and the level that opens the pool), and a chip: "4 slices free" in green, "1 slice free" in amber, or "Full". One line lists the sizes, for example "20 GB slices: 2 of 4 free".
 3. Under it, each card has one line, for example "Card 1: 60 of 80 GB in use, 1 slice free", over a bar of blocks, one per slice, as wide as its size. A free slice is a dashed block, "20 GB free". A slice of your own team is in your team's colour with its name, "20 GB, team-a", and amber with "idle 2 d" while its GPU shows no activity. A slice of any other team is a grey block, "20 GB, in use": you never see another team's name or idleness. An unhealthy card or one in maintenance says so in words. The legend above the pools names the colours.
 4. Open [My namespaces](/namespaces). Each namespace shows its team, its level and its longest duration.
-5. Under "GPU quota of team", read for each pool what the team uses, its limit and what remains. "Lifetime: used of limit" is the part of the quota that reservations with no end date may hold.
+5. Under "GPU quota of team", read for each pool what the team uses, its limit and what remains. The bar beside "Team used" is drawn against the limit: plain below 80 %, amber from 80 %, red at 100 % with the words "Quota reached: no new reservation in this pool until the team frees some"; a pool without a limit has no bar. "Lifetime: used of limit" is the part of the quota that reservations with no end date may hold.
 6. Under the team, read the team's other namespaces and the GPU they hold, to see who uses the quota.
 
 ## Reserve a GPU
@@ -188,7 +188,7 @@ A **Lifetime** reservation never expires. An administrator must approve it.
 ## Release a reservation
 
 1. Open [My namespaces](/namespaces) and find the reservation.
-2. Press **Release**. It is released at once. When pods use the reservation, the button is **Release...** instead: it opens a page that lists the pods and asks you to confirm.
+2. Press **Release...**. It opens a page that names the reservation, its namespace, its pool and size, lists the pods that use it, and says what happens: the GPU is freed, the pods using the claim lose it, and this cannot be undone. Press **Release** there, or **Cancel** to go back to the row.
 
 The GPU goes back to the pool as soon as no pod uses it. While pods still use it, the reservation waits until the date shown as "Pods stopped on"; on that date the platform stops them, each within its own termination grace period but never longer than the limit your administrator sets (10 minutes unless changed), counted from when the pod began to stop. Stop your pods first to release at once.
 

@@ -638,6 +638,10 @@ input[type="text"][inputmode], .table input[type="text"] { min-width: 11rem; }
 .bar::-moz-progress-bar { background: var(--gp-accent); }
 .bar-over::-webkit-progress-value { background: var(--gp-red-edge); }
 .bar-over::-moz-progress-bar { background: var(--gp-red-edge); }
+/* Decision 45: the warning colour from 80 % of the quota, the words at 100 %. */
+.bar-warn::-webkit-progress-value { background: var(--gp-amber-edge); }
+.bar-warn::-moz-progress-bar { background: var(--gp-amber-edge); }
+.quota-reached { margin: var(--gp-s1) 0 0; color: var(--gp-red-fg); font-size: var(--gp-fs-label); text-align: start; }
 
 /* 10. Empty states: the drawing, a title, one sentence, one action. */
 .pf-v6-c-empty-state { padding: var(--gp-s5) var(--gp-gutter); text-align: center; }

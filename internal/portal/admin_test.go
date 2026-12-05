@@ -237,7 +237,7 @@ func TestAdminAssignmentsPage(t *testing.T) {
 		`>team-a/first</a></th>`, `>team-b/second</a></th>`, `>other/opted-out</a></th>`,
 		`&lt;b&gt;bob&lt;/b&gt;`, "card-0-part-1", "GPU-0", "Reserved: claim is reserved &lt;b&gt;x&lt;/b&gt;",
 		`action="/admin/assignments/team-a/first/renew"`, `href="/admin/assignments/team-a/first/delete?uid=`,
-		`action="/admin/assignments/team-b/second/delete"`, `name="csrf_token" value="`,
+		`href="/admin/assignments/team-b/second/delete?uid=`, `name="csrf_token" value="`,
 		"Reason59", "message &lt;i&gt;59&lt;/i&gt;", "Showing 4 of 4", `href="/admin" aria-current="page" class="pf-v6-c-nav__link pf-m-current"`,
 		currentEntry("/admin", "reservations", "Reservations"),
 		// In the row's detail panel (decision 33), each time a <time>.
@@ -447,10 +447,10 @@ func TestAdminDelete(t *testing.T) {
 	s.kube.put(reservedAssignment("team-b", "busy", now.Add(-time.Hour), now.Add(5*time.Hour)))
 	busy := s.kube.get("team-b", "busy")
 	busyPath := "/admin/assignments/team-b/busy/delete"
-	rec = s.adminPost(t, busyPath, "root", releaseForm(busy), true)
+	rec = s.adminPost(t, busyPath, "root", url.Values{fieldUID: {string(busy.UID)}}, true)
 	body := rec.Body.String()
 	if rec.Code != 200 || !strings.Contains(body, `action="/admin/assignments/team-b/busy/delete"`) || !strings.Contains(body, `name="confirm" value="yes"`) ||
-		!strings.Contains(body, "pod-1") || !strings.Contains(body, `<a href="/admin#team-b/busy">Keep it</a>`) || !strings.Contains(body, "Delete it") || s.kube.get("team-b", "busy") == nil {
+		!strings.Contains(body, "pod-1") || !strings.Contains(body, `<a href="/admin#team-b/busy">Cancel</a>`) || !strings.Contains(body, `>Delete</button>`) || s.kube.get("team-b", "busy") == nil {
 		t.Fatalf("delete of a used assignment: %d %s", rec.Code, body)
 	}
 	// The GET confirmation page is the same, for the version shown only.
@@ -1075,7 +1075,7 @@ func TestAdminActionsMenu(t *testing.T) {
 			"Renew":                `action="/admin/assignments/` + anchor + `/renew"`,
 			"Make Lifetime":        `href="/admin/assignments/` + anchor + `/lifetime?uid=`,
 			"Approve or refuse":    `href="/admin/approvals#req-` + strings.Replace(anchor, "/", "-", 1) + `"`,
-			"Delete":               `action="/admin/assignments/` + anchor + `/delete"`,
+			"Delete, one step":     `action="/admin/assignments/` + anchor + `/delete"`, // none since decision 45
 			"Delete, confirmation": `href="/admin/assignments/` + anchor + `/delete?uid=`,
 			"Reclaim now":          `href="/admin/assignments/` + anchor + `/reclaim?uid=`,
 		} {
@@ -1088,8 +1088,8 @@ func TestAdminActionsMenu(t *testing.T) {
 	}
 	for anchor, want := range map[string][]string{
 		"team-b/used":     {"Delete, confirmation", "Make Lifetime", "Reclaim now", "Renew"},
-		"team-b/free":     {"Delete", "Make Lifetime", "Renew"},
-		"team-b/failed":   {"Delete"},
+		"team-b/free":     {"Delete, confirmation", "Make Lifetime", "Renew"},
+		"team-b/failed":   {"Delete, confirmation"},
 		"team-b/released": {"Reclaim now"},
 		"team-b/waiting":  {"Approve or refuse", "Delete, confirmation", "Reclaim now", "Renew"},
 	} {

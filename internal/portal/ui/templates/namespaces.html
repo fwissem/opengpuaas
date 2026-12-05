@@ -65,7 +65,7 @@
           <details><summary>Raw name</summary><code>{{.Pool}}</code></details>
           {{if .Cap}}<p class="muted">{{gb .Cap}}</p>{{end}}</th>
         <td><span class="label">{{.Access}}</span></td>
-        <td class="num">{{if .Bar}}<progress class="bar{{if .Over}} bar-over{{end}}" max="100" value="{{.Percent}}">{{.Percent}}%</progress> {{end}}{{gb .Used}}</td>
+        <td class="num">{{if .Bar}}<progress class="bar{{if or .Over .Full}} bar-over{{else if .Warn}} bar-warn{{end}}" max="100" value="{{.Percent}}">{{.Percent}}%</progress> {{end}}{{gb .Used}}{{if .Full}}<p class="quota-reached">Quota reached: no new reservation in this pool until the team frees some</p>{{end}}</td>
         <td class="num">{{gb .Limit}}</td>
         <td class="num">{{gb .Remaining}}</td>
         <td class="num">{{if eq .Lifetime "0 of 0"}}none allowed{{else}}{{gb .Lifetime}}{{end}}</td>
@@ -178,15 +178,9 @@
         <span class="muted">{{with .LifetimeNote}}{{.}}{{else}}never expires once an administrator approves it; runs as Timed until then{{end}}</span>
       </form>
       {{end}}
-      {{if .CanRelease}}{{if .Consumers}}
+      {{/* Every release is confirmed first (decision 45). */}}{{if .CanRelease}}
       <a class="btn btn-danger" href="/namespaces/{{$ns.Name}}/assignments/{{.Name}}/release?uid={{.UID}}">Release…</a>
-      {{else}}
-      <form method="post" action="/namespaces/{{$ns.Name}}/assignments/{{.Name}}/release" class="inline-form">
-        <input type="hidden" name="{{$field}}" value="{{$csrf}}">
-        <input type="hidden" name="uid" value="{{.UID}}">
-        <button type="submit" class="btn btn-danger">Release</button>
-      </form>
-      {{end}}{{end}}
+      {{end}}
     </div>
     {{end}}
   </div>

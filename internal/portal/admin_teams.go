@@ -114,17 +114,19 @@ type teamPoolCell struct {
 	Access string
 	Open   bool
 	// Bar tells that a bar is drawn (a limit is set); Percent is the share
-	// of the limit used, at most 100; Over turns it red.
+	// of the limit used, at most 100; Over turns it red; Warn and Full are
+	// the 80 % and 100 % states (TeamPoolView).
 	Bar         bool
 	Percent     int
 	Over        bool
+	Warn, Full  bool
 	Used, Limit string
 }
 
 func (p poolStanding) cell() teamPoolCell {
 	v := p.view("")
 	c := teamPoolCell{Pool: p.Access.Pool, Title: p.Title, Access: p.accessText(), Open: p.open(),
-		Bar: v.Bar, Percent: v.Percent, Over: p.Over, Used: gbText(&p.Used), Limit: gbText(p.Access.Limit)}
+		Bar: v.Bar, Percent: v.Percent, Over: p.Over, Warn: v.Warn, Full: v.Full, Used: gbText(&p.Used), Limit: gbText(p.Access.Limit)}
 	return c
 }
 

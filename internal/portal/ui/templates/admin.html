@@ -51,11 +51,7 @@
 </form></li>{{end}}
 {{if .CanMakeLifetime}}<li><a href="/admin/assignments/{{.Namespace}}/{{.Name}}/lifetime?uid={{.UID}}">Make Lifetime…</a></li>{{end}}
 {{if .Decide}}<li><a href="/admin/approvals#req-{{.Namespace}}-{{.Name}}">Approve or refuse…</a></li>{{end}}
-{{if .CanRelease}}<li>{{if .Consumers}}<a class="danger" href="/admin/assignments/{{.Namespace}}/{{.Name}}/delete?uid={{.UID}}">Delete…</a>{{else}}<form method="post" action="/admin/assignments/{{.Namespace}}/{{.Name}}/delete" class="inline-form">
-<input type="hidden" name="{{$field}}" value="{{$csrf}}">
-<input type="hidden" name="uid" value="{{.UID}}">
-<button type="submit" class="btn btn-danger">Delete</button>
-</form>{{end}}</li>{{end}}
+{{/* Every delete is confirmed first (decision 45). */}}{{if .CanRelease}}<li><a class="danger" href="/admin/assignments/{{.Namespace}}/{{.Name}}/delete?uid={{.UID}}">Delete…</a></li>{{end}}
 {{if .Consumers}}<li><a class="danger" href="/admin/assignments/{{.Namespace}}/{{.Name}}/reclaim?uid={{.UID}}">Reclaim now…</a></li>{{end}}
 </ul></div></details>{{else}}<span class="muted">-</span>{{end}}</td>
 </tr>
