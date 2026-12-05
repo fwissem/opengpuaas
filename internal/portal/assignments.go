@@ -162,6 +162,7 @@ type AssignmentView struct {
 	StatusIcon   string `json:"-"`
 	DeleteText   string `json:"-"`
 	StopText     string `json:"-"`
+	StopNow      bool   `json:"-"` // the pods' stop date has come: they are being stopped now (round 6)
 	Manifest     string `json:"-"`
 	CanRenew     bool   `json:"-"`
 	CanRelease   bool   `json:"-"`
@@ -582,7 +583,7 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 		if v.Deleting {
 			// Released: the date is when the pods still using the claim
 			// are stopped.
-			v.StopText = t.Format("2006-01-02 15:04 UTC")
+			v.StopText, v.StopNow = t.Format("2006-01-02 15:04 UTC"), !now.Before(t)
 		} else {
 			v.DeleteText = t.Format("2006-01-02 15:04 UTC")
 		}

@@ -131,7 +131,7 @@ endif
 # (A11Y_BROWSER) and skips where one is missing; CI has none of them.
 .PHONY: a11y
 a11y: ## Check every portal page for critical and serious accessibility violations (local only).
-	go test -count=1 -tags a11y -run TestAccessibility ./internal/portal/
+	go test -count=1 -v -tags a11y -run TestAccessibility ./internal/portal/ | grep -E '^(--- |ok|FAIL|PASS|\s+a11y_test\.go)'
 
 .PHONY: test-envtest
 test-envtest: ## Run the envtest suite against a local kube-apiserver and etcd.

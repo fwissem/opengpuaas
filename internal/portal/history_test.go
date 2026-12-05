@@ -247,3 +247,15 @@ func TestPastRowsNameWholeCards(t *testing.T) {
 		}
 	}
 }
+
+// Round 6 of decision 42: the user's past table says where a reclaim's
+// reason was shown, since the record carries none.
+func TestNamespacesPastReclaimedSaysWhereTheReasonWas(t *testing.T) {
+	t.Parallel()
+	s, _ := newBillingServer(t)
+	mem, _ := s.srv.billing.(*billing.Memory)
+	putRecords(t, mem, pastRecord("r9", "team-b", s.clk.Now().Add(-48*time.Hour), 3, v1alpha1.UsageEndReclaimed))
+	if body := namespacesBody(t, s); !strings.Contains(body, `<td>Reclaimed <span class="muted">by an administrator; the reason was shown while it was released</span></td>`) {
+		t.Errorf("the past table does not say where the reason was:\n%s", textOf(mainContent(body)))
+	}
+}

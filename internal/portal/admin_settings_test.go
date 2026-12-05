@@ -594,8 +594,9 @@ func TestSettingsShowsMIGModeAndTPWording(t *testing.T) {
 				"MIG mode: Static (detected: Static)",
 				`oc patch opengpuaas cluster --type merge -p '{"spec":{"mig":{"mode":"Static"}}}'`,
 				"migMode: Static\nmigTechnologyPreviewAcknowledged: \"false\"",
+				tp, // the card says what Dynamic means whatever the mode (round 6)
 			},
-			absent: []string{tp, "Technology Preview", held},
+			absent: []string{held},
 		},
 		{
 			name:     "dynamic: the Technology Preview wording",
@@ -609,20 +610,18 @@ func TestSettingsShowsMIGModeAndTPWording(t *testing.T) {
 		},
 		{
 			name: "detected differs: the pools held back", detected: v1alpha1.MIGModeDynamic, mismatch: held,
-			want:   []string{"MIG mode: Static (detected: Dynamic)", held},
-			absent: []string{tp},
+			want: []string{"MIG mode: Static (detected: Dynamic)", held, tp},
 		},
 		{
 			name:     "dynamic without the acknowledgment is static",
 			params:   map[string]string{"migMode": "Dynamic"},
 			detected: v1alpha1.MIGModeStatic,
-			want:     []string{"MIG mode: Static (detected: Static)", "Static applies"},
-			absent:   []string{tp},
+			want:     []string{"MIG mode: Static (detected: Static)", "Static applies", tp},
 		},
 		{
 			name:   "no pool has reported yet",
-			want:   []string{"MIG mode: Static (detected: nothing yet)"},
-			absent: []string{tp, held},
+			want:   []string{"MIG mode: Static (detected: nothing yet)", tp},
+			absent: []string{held},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

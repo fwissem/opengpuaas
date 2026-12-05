@@ -368,7 +368,7 @@ func readLabelEdit(keys teams.Keys, levels teams.Levels, labels map[string]strin
 	if team := strings.TrimSpace(form.Get(formTeam)); teamSent && team != keys.TeamOf(labels) {
 		switch {
 		case team == "":
-			return e, "Removing a namespace's team is done with oc by a cluster administrator; the portal only changes it."
+			return e, "Removing a namespace's team is done with oc by a cluster administrator (oc label namespace NAME KEY-); the portal sets or changes it."
 		case len(validation.IsValidLabelValue(team)) > 0:
 			return e, fmt.Sprintf("The team %q is not a label value: %s.", shorten(team, 63), strings.Join(validation.IsValidLabelValue(team), "; "))
 		}
@@ -384,7 +384,7 @@ func readLabelEdit(keys teams.Keys, levels teams.Levels, labels map[string]strin
 	if level := form.Get(formLevel); levelSent && level != keys.LevelOf(labels) {
 		switch {
 		case level == "":
-			return e, "Removing a namespace's level is done with oc by a cluster administrator; the portal only changes it."
+			return e, "Removing a namespace's level is done with oc by a cluster administrator (oc label namespace NAME KEY-); the portal sets or changes it."
 		case levels.Rank(level) == teams.NoRank:
 			return e, fmt.Sprintf("The level %q is not one of the configured levels (%s).", shorten(level, 63), strings.Join(levels, ", "))
 		}

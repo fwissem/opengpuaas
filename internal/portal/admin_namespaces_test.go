@@ -553,3 +553,32 @@ func regexp1(t *testing.T, s, expr string) string {
 	}
 	return m
 }
+
+// Round 6 of decision 42: removing a team or a level is done with oc by
+// design; the page says so before the save (the sentence under the form,
+// the Team input that refuses an empty value, the Level label), the banner
+// says the right in plain words, and a refused save keeps Namespaces as
+// the current section.
+func TestAdminNamespacesSayRemovalIsWithOC(t *testing.T) {
+	t.Parallel()
+	s, _ := newLabelServer(t)
+	body := s.do(http.MethodGet, routeAdminNamespaces, "root").Body.String()
+	for _, want := range []string{
+		"To remove a team or a level, a cluster administrator uses oc (<code>oc label namespace NAME KEY-</code>).",
+		`name="team" value="team-a" list="known-teams" maxlength="63" size="12" placeholder="no team" required>`,
+		`<label for="level-team-a">Level of team-a (removal with oc)</label>`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the page lacks %q:\n%s", want, textOf(mainContent(body)))
+		}
+	}
+	if strings.Contains(body, "needs patch on namespaces") {
+		t.Error("the page names the API verb alone")
+	}
+	version := s.kube.namespaces["team-a"].ResourceVersion
+	rec := s.adminPost(t, routeAdminNamespaces+"/team-a", "root", url.Values{formVersion: {version}, formTeam: {""}, formLevel: {"default"}}, true)
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), `<a href="/admin/namespaces" aria-current="page"`) ||
+		!strings.Contains(rec.Body.String(), "is done with oc by a cluster administrator") {
+		t.Errorf("a save with an empty team: %d, current section or sentence missing:\n%s", rec.Code, textOf(mainContent(rec.Body.String())))
+	}
+}

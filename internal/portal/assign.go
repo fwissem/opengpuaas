@@ -1045,8 +1045,10 @@ type assignmentFlow struct {
 	// action is the route the confirmation page's form posts to, verb its
 	// button's verb (Release or Delete).
 	action, verb string
-	// active is the navigation entry of the pages shown.
-	active string
+	// active is the navigation entry of the pages shown; section the Admin
+	// view's section when active is "admin" (round 6: a refused write keeps
+	// its page's section current).
+	active, section string
 	// admin is set for the Admin view: each write is audited (adminAudit)
 	// and the pages show the administrator.
 	admin bool
@@ -1068,7 +1070,7 @@ func (s *Server) writeRefused(w http.ResponseWriter, r *http.Request, id auth.Id
 
 // writeRefusedIn shows the message of a refused write of flow f.
 func (s *Server) writeRefusedIn(w http.ResponseWriter, r *http.Request, id auth.Identity, f assignmentFlow, code int, title, msg string) {
-	data := pageData{User: id.User, Admin: f.admin, Active: f.active, Message: &messagePage{
+	data := pageData{User: id.User, Admin: f.admin, Active: f.active, AdminSection: f.section, Message: &messagePage{
 		Title: title, Text: msg, Back: f.back, BackText: f.backText,
 	}}
 	s.renderStatus(w, r, code, "message", data)
@@ -1108,7 +1110,7 @@ func (s *Server) renderConfirmIn(w http.ResponseWriter, r *http.Request, id auth
 		s.refuseInternal(w, r)
 		return
 	}
-	data := pageData{User: id.User, Admin: f.admin, Active: f.active, CSRF: tok, Confirm: &confirmPage{
+	data := pageData{User: id.User, Admin: f.admin, Active: f.active, AdminSection: f.section, CSRF: tok, Confirm: &confirmPage{
 		Namespace: ga.Namespace, Name: ga.Name, UID: string(ga.UID), Consumers: ga.Status.Consumers, Device: ga.Status.Device,
 		Action: f.action, Back: f.back, Verb: f.verb, Reclaim: f.verb == verbReclaim,
 	}}

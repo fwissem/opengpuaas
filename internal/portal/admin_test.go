@@ -1513,3 +1513,36 @@ func TestAdminNamesLifetimeInThreeStates(t *testing.T) {
 		t.Error("a refused request carries the Lifetime chip")
 	}
 }
+
+// Round 6 of decision 42: a Releasing row shows neither the Idle chips nor
+// an end date; the detail says the idle fact once (Usage state) beside the
+// row's chip; a reservation without a requester says it was created with oc.
+func TestAdminReleasingRowAndOnceSaidIdle(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	now := s.clk.Now()
+	usageFixture(s)
+	going := reservedAssignment("team-b", "going", now.Add(-time.Hour), now.Add(71*time.Hour))
+	going.DeletionTimestamp = &metav1.Time{Time: now}
+	going.Finalizers = []string{"opengpuaas.io/release"}
+	going.Status.DeleteAfter = &metav1.Time{Time: now.Add(-time.Minute)}
+	going.Spec.Requester = ""
+	s.kube.put(withUsage(going, v1alpha1.GPUReservationUsage{IdleSince: at(s, -25*time.Hour), ReleaseAt: at(s, 23*time.Hour)}, metav1.ConditionTrue))
+	body := s.do(http.MethodGet, "/admin", "root").Body.String()
+	row := adminMainRow(t, body, "team-b/going")
+	if c := textOf(regexp.MustCompile(`(?s)<td class="status-cell">.*?</td>`).FindString(row)); c != "Releasing" {
+		t.Errorf("the status cell of a releasing row reads %q, want Releasing alone", c)
+	}
+	if strings.Contains(row, "Idle") || !strings.Contains(row, `<td class="nowrap"><span class="muted">-</span></td>`) ||
+		!strings.Contains(row, `<td class="nowrap"><span class="muted">(created with oc)</span></td>`) {
+		t.Errorf("a releasing row keeps an Idle chip or an end, or hides who created it:\n%s", row)
+	}
+	if panel := adminPanel(t, body, "team-b/idle"); strings.Contains(panel, "<dt>Problem</dt>") || !strings.Contains(panel, "<dt>Usage state</dt>") {
+		t.Errorf("the idle fact is said twice in the panel:\n%s", panel)
+	}
+	block := assignmentOf(t, namespacesBody(t, s), "team-b", "going")
+	if !strings.Contains(block, "its pods are being stopped now") || strings.Contains(block, "stops them on") || !strings.Contains(block, "<dt>Pods</dt><dd>being stopped now</dd>") ||
+		!strings.Contains(block, `<dt>Requested by</dt><dd><span class="muted">(created with oc)</span></dd>`) {
+		t.Errorf("the releasing row does not say the pods are being stopped now:\n%s", block)
+	}
+}

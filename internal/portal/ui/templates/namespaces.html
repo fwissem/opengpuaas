@@ -84,7 +84,8 @@
       {{.Spark}}
     </div>
     {{with .Usage}}{{if .Banner}}<div class="alert alert-warning" role="status">{{withLocalTimes .Banner}}</div>{{end}}{{end}}
-    {{if .StopText}}<div class="alert alert-warning" role="status">This reservation is being released and pods still use its claim. Unless they stop first, the controller stops them on {{template "localtime" .DeleteAfter}}, each within its own termination grace period; the GPU then goes back to the pool.</div>
+    {{if .StopNow}}<div class="alert alert-warning" role="status">This reservation is being released and its pods are being stopped now, each within its own termination grace period; the GPU then goes back to the pool.</div>
+    {{else if .StopText}}<div class="alert alert-warning" role="status">This reservation is being released and pods still use its claim. Unless they stop first, the controller stops them on {{template "localtime" .DeleteAfter}}, each within its own termination grace period; the GPU then goes back to the pool.</div>
     {{else if .Expired}}<div class="alert alert-warning" role="status">This reservation has expired. {{if .DeleteText}}Unless it is renewed, it will be deleted on {{template "localtime" .DeleteAfter}}{{else}}Unless it is renewed, it will be deleted when its grace period ends{{end}}: the controller then stops the pods that still use its claim and releases the GPU. Until then the workload keeps running.</div>{{end}}
     {{if .Notice}}<div class="alert alert-warning" role="status">{{withLocalTimes (gb .Notice)}}</div>{{end}}
     {{range .Holds}}<div class="alert alert-warning" role="status">{{withLocalTimes (gb .)}}</div>{{end}}
@@ -126,11 +127,11 @@
           <dl class="facts"><dt>DeviceClass</dt><dd><code>{{.Pool}}</code></dd>{{if .Device}}<dt>Device</dt><dd><code>{{.Device}}</code></dd>{{end}}{{if .Model}}<dt>Model</dt><dd><code>{{.Model}}</code></dd>{{end}}{{if .Card}}<dt>Card</dt><dd><code>{{.Card}}</code></dd>{{end}}</dl>
         </details></dd>{{end}}
       <dt>Pods using it</dt><dd>{{.Consumers}}</dd>
-      <dt>Requested by</dt><dd>{{if .Requester}}{{.Requester}}{{else}}<span class="muted">-</span>{{end}}</dd>
+      <dt>Requested by</dt><dd>{{if .Requester}}{{.Requester}}{{else}}<span class="muted">(created with oc)</span>{{end}}</dd>
       <dt>Created</dt><dd>{{template "localtime" .CreatedAt}}{{if not .Lifetime}}, for {{days .Duration}}{{end}}</dd>
       {{if .Lifetime}}<dt>Expires</dt><dd>never</dd>{{else if and (not .ExpiresAt) .InFlight}}<dt>Ends</dt><dd>set once it is placed</dd>{{end}}
       {{if .DeleteText}}<dt>Will be deleted on</dt><dd>{{template "localtime" .DeleteAfter}}</dd>{{end}}
-      {{if .StopText}}<dt>Pods stopped on</dt><dd>{{template "localtime" .DeleteAfter}}</dd>{{end}}
+      {{if .StopNow}}<dt>Pods</dt><dd>being stopped now</dd>{{else if .StopText}}<dt>Pods stopped on</dt><dd>{{template "localtime" .DeleteAfter}}</dd>{{end}}
       {{if .ClaimName}}<dt>Claim</dt><dd><code>{{.ClaimName}}</code></dd>{{end}}
     </dl>
     {{if and .InFlight (ne .Status "Releasing")}}<p class="muted">Use it in a pod: shown once the reservation is Reserved.</p>{{end}}
@@ -198,7 +199,7 @@
     <table class="table table-compact">
       <thead><tr><th scope="col">Name</th><th scope="col">Pool and slice</th><th scope="col">From</th><th scope="col">To</th><th scope="col">Ended</th></tr></thead>
       <tbody>
-      {{range .Rows}}<tr><th scope="row"><span class="nowrap">{{.Name}}</span></th><td class="nowrap">{{.PoolSize}}</td><td>{{template "localtime" .From}}</td><td>{{template "localtime" .To}}</td><td>{{.Ended}}</td></tr>
+      {{range .Rows}}<tr><th scope="row"><span class="nowrap">{{.Name}}</span></th><td class="nowrap">{{.PoolSize}}</td><td>{{template "localtime" .From}}</td><td>{{template "localtime" .To}}</td><td>{{template "endedcell" .Ended}}</td></tr>
       {{end}}
       </tbody>
     </table>

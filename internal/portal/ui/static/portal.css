@@ -529,7 +529,7 @@ code, .snippet { font-family: var(--gp-font-mono); font-size: var(--gp-fs-label)
    instead of running over the next column (round 5). */
 .facts .label { white-space: normal; max-width: 100%; }
 /* The lifetime-limit and team inputs hold their placeholders. */
-input[type="text"][inputmode], .table input[type="text"] { min-width: 9rem; }
+input[type="text"][inputmode], .table input[type="text"] { min-width: 11rem; }
 .status .label::before { margin-inline-end: var(--gp-s1); font-family: var(--gp-font-status); font-style: normal; font-weight: 400; }
 .status-in-progress .label::before { content: "\e933"; content: "\e933" / ""; }
 .status-ok .label::before { content: "\e602"; content: "\e602" / ""; }
@@ -795,16 +795,16 @@ input[type="radio"], input[type="checkbox"] { accent-color: var(--gp-accent); }
 .admin-table .detail > td { padding: var(--gp-s3) var(--gp-s4); background: var(--gp-sunken); border-inline-start: 2px solid var(--gp-accent); }
 .admin-table .detail .facts { margin: 0; grid-template-columns: max-content minmax(0, 1fr) max-content minmax(0, 1fr); }
 .admin-table .detail p { margin: var(--gp-s1) 0 0; }
-/* Under 1,440px the seven columns fit by letting the pool, the end date and the chips wrap. */
-/* Under 1,440px: the end date and a long status chip wrap, and every Usage
-   cell puts its figure under its chip (the same two lines in every row). */
+/* Under 1,440px: the end date and a long status chip wrap. */
 @media (max-width: 1439.98px) {
   .admin-table td.nowrap:nth-child(6), .admin-table .status-cell, .admin-table .status-cell .label { white-space: normal; }
   .admin-table .status-cell .label { border-radius: var(--gp-radius); }  /* a chip on two lines is a rounded box, not a pill */
-  .admin-table .usage-cell > .nowrap { display: block; margin-block-start: var(--gp-s1); }
 }
 @media (max-width: 1199.98px) { .admin-table td.nowrap { white-space: normal; } }
-.admin-table .usage-cell { white-space: nowrap; }  /* chip and figure on one line in every row */
+/* Every Usage cell puts its figure under its chip (the same two lines in
+   every row), so a long figure never runs into the Ends column (round 6). */
+.admin-table .usage-cell > .nowrap { display: block; margin-block-start: var(--gp-s1); }
+.admin-table .usage-cell { white-space: nowrap; }
 .kebab { position: relative; display: inline-block; }
 .kebab > summary.pf-v6-c-menu-toggle { padding: 0; border: 0; background: transparent; }
 .kebab > summary.pf-v6-c-menu-toggle::after { display: none; }

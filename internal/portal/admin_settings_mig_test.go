@@ -746,8 +746,23 @@ func TestMIGReadOnlyCardSaysWhoSeesTheSwitch(t *testing.T) {
 	if mig := section(t, body, "mig"); !strings.Contains(mig, who) {
 		t.Errorf("the read-only card does not say who sees the switch:\n%s", mig)
 	}
-	if !strings.Contains(body, "the one setting changed here is the MIG mode, with your own rights, when they allow it.") {
-		t.Errorf("the intro promises the switch to everyone:\n%s", textOf(mainContent(body)))
+	// Round 6: the intro says when the switch exists; the card says what
+	// Dynamic means in words and in plain language.
+	if !strings.Contains(body, "the MIG mode can be switched here on an operator install, by an administrator who may patch the install object; on a Kustomize install the mode is set in the overlay.") ||
+		!strings.Contains(body, `<dt>New pools</dt>`) {
+		t.Errorf("the intro promises the switch to everyone, or New pools is said twice:\n%s", textOf(mainContent(body)))
+	}
+	mig := section(t, body, "mig")
+	for _, want := range []string{"Dynamic MIG: Technology Preview, not for production; needs OpenShift 5.0 or Kubernetes 1.36 or later and the driver's alpha DynamicMIG gate",
+		"what the driver publishes", "the mode mismatch condition", "the administrator's MIG tooling", "the driver's plugin"} {
+		if !strings.Contains(html.UnescapeString(mig), want) {
+			t.Errorf("the card lacks %q:\n%s", want, mig)
+		}
+	}
+	for _, jargon := range []string{"ResourceSlices", "(MIGModeMismatch)", "MIG Manager or nvidia-smi", "GPU plugin"} {
+		if strings.Contains(mig, jargon) {
+			t.Errorf("the card says %q", jargon)
+		}
 	}
 	shown, _, _ := newMIGServer(t)
 	if mig := section(t, shown.do("GET", routeAdminSettings, "root").Body.String(), "mig"); strings.Contains(mig, who) {

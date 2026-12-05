@@ -537,10 +537,11 @@ func TestSettingsIdleLines(t *testing.T) {
 		lack   []string
 	}{
 		{name: "defaults, no reservation", want: []string{"Idle after 4h without GPU activity", patch(`{"threshold":"4h"}`),
-			"Automatic release of idle Timed reservations: On, after 48h, warning 24h before", patch(`{"release":"Off","releaseDelay":"48h"}`),
+			// The command shows the values in force (round 6), as the threshold's does.
+			"Automatic release of idle Timed reservations: On, after 48h, warning 24h before", patch(`{"release":"On","releaseDelay":"48h"}`),
 			"Activity source: Not known yet: no reservation holds a GPU"}},
 		{name: "release off", params: map[string]string{usage.ParamIdleThreshold: "1m", usage.ParamIdleRelease: "Off", usage.ParamIdleReleaseDelay: "4m"},
-			want: []string{"Idle after 1m without GPU activity", "Automatic release of idle Timed reservations: Off", patch(`{"release":"On","releaseDelay":"4m"}`)},
+			want: []string{"Idle after 1m without GPU activity", "Automatic release of idle Timed reservations: Off", patch(`{"release":"Off","releaseDelay":"4m"}`)},
 			lack: []string{"warning"}},
 		{name: "delay below the threshold", params: map[string]string{usage.ParamIdleThreshold: "6h", usage.ParamIdleReleaseDelay: "2h"},
 			want: []string{"On, after 6h, warning 3h before"}},

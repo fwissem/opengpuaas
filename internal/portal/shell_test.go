@@ -1042,7 +1042,9 @@ func TestStylesheetWrapsFactChipsAndWidensInputs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{".facts .label { white-space: normal; max-width: 100%; }", `input[type="text"][inputmode], .table input[type="text"] { min-width: 9rem; }`} {
+	for _, want := range []string{".facts .label { white-space: normal; max-width: 100%; }", `input[type="text"][inputmode], .table input[type="text"] { min-width: 11rem; }`,
+		// The Usage figure sits under its chip at every width (round 6), so it never runs into the Ends column.
+		".admin-table .usage-cell > .nowrap { display: block; margin-block-start: var(--gp-s1); }\n.admin-table .usage-cell { white-space: nowrap; }"} {
 		if !strings.Contains(string(css), want) {
 			t.Errorf("portal.css lacks %q", want)
 		}

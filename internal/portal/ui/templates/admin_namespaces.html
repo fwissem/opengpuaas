@@ -28,7 +28,7 @@
 </section>
 {{end}}{{else}}
 {{if .FenceMissing}}<div class="alert alert-danger" role="alert" id="ns-fence-missing">The admission policy {{.Fence}} or its binding cannot be read, so the portal changes no label: without it, a token with the portal's scope would not be limited to the team, organisation and level labels. A cluster administrator restores it (it ships with the application; preflight check 16 reports it missing).</div>
-{{else if not .CanWrite}}<div class="alert alert-info" role="status" id="ns-read-only">You can see the labels but not change them: changing a namespace's labels needs patch on namespaces, which a cluster administrator has. A cluster administrator runs, for example: <code>oc label namespace NAME {{.TeamKey}}=TEAM {{.LevelKey}}=LEVEL --overwrite</code></div>{{end}}
+{{else if not .CanWrite}}<div class="alert alert-info" role="status" id="ns-read-only">You can see the labels but not change them: changing a namespace's labels needs the right to change namespaces (patch), which a cluster administrator has. A cluster administrator runs, for example: <code>oc label namespace NAME {{.TeamKey}}=TEAM {{.LevelKey}}=LEVEL --overwrite</code></div>{{end}}
 <section class="card">
   <div class="card-title"><h2>Namespaces</h2><span class="muted">{{.Rows.Total}}; system namespaces are not listed</span></div>
   {{if .Rows.Capped}}<p class="muted">Showing the first {{.Rows.Cap}} of {{.Rows.Total}}.</p>{{end}}
@@ -52,10 +52,10 @@
             <input type="hidden" name="resourceVersion" value="{{.Version}}">
             <fieldset{{if not .Writable}} disabled{{end}}>
               <label for="team-{{.Name}}">Team of {{.Name}}</label>
-              <input type="text" id="team-{{.Name}}" name="team" value="{{.Team}}" list="known-teams" maxlength="63" size="12" placeholder="no team">
+              <input type="text" id="team-{{.Name}}" name="team" value="{{.Team}}" list="known-teams" maxlength="63" size="12" placeholder="no team"{{if .Team}} required{{end}}>
               {{if $page.OrgKey}}<label for="org-{{.Name}}">Organisation of {{.Name}}</label>
               <input type="text" id="org-{{.Name}}" name="organisation" value="{{.Org}}" maxlength="63" size="10" placeholder="none">{{end}}
-              <label for="level-{{.Name}}">Level of {{.Name}}</label>
+              <label for="level-{{.Name}}">Level of {{.Name}}{{if .Level}} (removal with oc){{end}}</label>
               <select id="level-{{.Name}}" name="level">{{$level := .Level}}
                 {{if not .Level}}<option value="" selected>No level</option>{{end}}
                 {{if .LevelUnknown}}<option value="{{.Level}}" selected>{{.Level}} (not configured)</option>{{end}}
@@ -69,6 +69,7 @@
     {{end}}
     </tbody>
   </table>
+  <p class="muted table-note">The portal sets or changes a team and a level. To remove a team or a level, a cluster administrator uses oc (<code>oc label namespace NAME KEY-</code>).</p>
   {{else}}{{template "emptystate" (emptyState 3 "No namespace." "Every namespace of the cluster but the system ones shows here, to be given its team and service level." "/admin/guide" "Open the guide")}}{{end}}
 </section>
 {{end}}

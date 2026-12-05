@@ -983,7 +983,7 @@ func poolSection(body, pool string) string {
 func TestPoolsPageShowsFixedLayout(t *testing.T) {
 	t.Parallel()
 	const fixedLine = "In Static MIG the slice layout is fixed. An administrator changes it outside the portal " +
-		"(MIG Manager or nvidia-smi, then a restart of the driver’s GPU plugin)."
+		"(the administrator's MIG tooling, then a restart of the driver's plugin)."
 	const mismatch = "pool pool-a: the cluster is set to Static MIG but the driver publishes dynamic MIG devices; " +
 		"no new reservation on this pool until an administrator aligns the setting or the driver. Reservations already running are not affected."
 	const gone = "the slice SIM-A-80GB #1, 40 GB slice is no longer published by the driver (a re-cut or a card fault); " +

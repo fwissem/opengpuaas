@@ -16,7 +16,8 @@
     <span class="filter"><label for="past-month">Month</label>
     <select id="past-month" name="month">{{range .Months}}<option value="{{.}}"{{if eq . $p.Month}} selected{{end}}>{{.}}</option>{{end}}</select></span>
     <span class="filter"><label for="past-namespace">Namespace</label>
-    <select id="past-namespace" name="namespace"><option value="">All</option>{{range .Namespaces}}<option value="{{.}}"{{if eq . $p.Namespace}} selected{{end}}>{{.}}</option>{{end}}</select></span>
+    <input type="text" id="past-namespace" name="namespace" list="past-namespaces" value="{{$p.Namespace}}" maxlength="63" placeholder="all">
+    <datalist id="past-namespaces">{{range .Namespaces}}<option value="{{.}}">{{end}}</datalist></span>
     <span class="filter"><label for="past-team">Team</label>
     <select id="past-team" name="team"><option value="">All</option>{{range .Teams}}<option value="{{.}}"{{if eq . $p.Team}} selected{{end}}>{{.}}</option>{{end}}</select></span>
     <span class="filter"><label for="past-pool">Pool</label>
@@ -29,7 +30,7 @@
     <thead><tr><th scope="col">Namespace / name</th><th scope="col">Team</th><th scope="col">Pool and slice</th><th scope="col" class="pf-v6-c-table__sort{{if $p.SortState "from"}} pf-m-selected{{end}}"{{with $p.SortState "from"}} aria-sort="{{.}}"{{end}}><a class="pf-v6-c-table__button" href="{{$p.SortURL "from"}}"><span class="pf-v6-c-table__text">From</span><span class="pf-v6-c-table__sort-indicator" aria-hidden="true"></span></a></th><th scope="col">To</th><th scope="col">Ended</th><th scope="col">Duration</th></tr></thead>
     <tbody>
     {{range .Rows}}
-<tr><th scope="row"><span class="nowrap">{{.Namespace}}/{{.Name}}</span></th><td class="nowrap">{{.Team}}</td><td class="nowrap">{{.PoolSize}}</td><td>{{template "localtime" .From}}</td><td>{{template "localtime" .To}}</td><td>{{.Ended}}</td><td>{{.Duration}}</td></tr>
+<tr><th scope="row"><span class="nowrap">{{.Namespace}}/{{.Name}}</span></th><td class="nowrap">{{.Team}}</td><td class="nowrap">{{.PoolSize}}</td><td>{{template "localtime" .From}}</td><td>{{template "localtime" .To}}</td><td>{{template "endedcell" .Ended}}</td><td>{{.Duration}}</td></tr>
     {{else}}
       <tr><td colspan="7" class="muted">No reservation matches the filters.</td></tr>
     {{end}}

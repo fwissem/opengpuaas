@@ -13,7 +13,7 @@ This guide is for the administrators of OpenGPUaaS: the people who decide who ge
 
 ### Static MIG and Dynamic MIG
 
-- **Static MIG** is the default. Each card is cut into a fixed layout of slices outside the product (MIG Manager or `nvidia-smi`, then a restart of the driver's GPU plugin). A pool offers exactly the sizes that are cut. A slice is free when no reservation holds it. When no slice of the size asked for is free, the user reads "Pool X is full, contact the administrator." with the place on the waiting list
+- **Static MIG** is the default. Each card is cut into a fixed layout of slices outside the product (the administrator's MIG tooling, then a restart of the driver's plugin). A pool offers exactly the sizes that are cut. A slice is free when no reservation holds it. When no slice of the size asked for is free, the user reads "Pool X is full, contact the administrator." with the place on the waiting list
 - **Dynamic MIG**, where the driver cuts slices on demand, is a Technology Preview, not for production.
 - One mode applies to the whole cluster. A cluster administrator switches it from the **Settings** page and changes the driver to match; see [Change the MIG mode](#change-the-mig-mode).
 - The Pools page shows each pool's detected mode and each card's fixed layout, slice by slice. When the cards publish another mode than the one set, the pool shows a mode mismatch and new reservations there wait; nothing running is touched.

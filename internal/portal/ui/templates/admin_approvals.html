@@ -79,7 +79,7 @@
   <dt>Team</dt><dd>{{if .Team}}{{.Team}}{{else}}no team{{end}}</dd>
   <dt>Level</dt><dd>{{if .Level}}{{.Level}}{{else}}no level{{end}}</dd>
   <dt>Pool and slice</dt><dd>{{.PoolTitle}}, {{.Memory}}</dd>
-  <dt>Requested by</dt><dd>{{if .Requester}}{{.Requester}}{{else}}-{{end}}</dd>
+  <dt>Requested by</dt><dd>{{if .Requester}}{{.Requester}}{{else}}<span class="muted">(created with oc)</span>{{end}}</dd>
   <dt>Runs as Timed until</dt><dd>{{if .Ends}}{{template "localtime" .Ends}}{{else}}not set yet{{end}}</dd>
   <dt>Lifetime limit of the team</dt><dd>{{template "lifetimelimit" .}}</dd>
 </dl>

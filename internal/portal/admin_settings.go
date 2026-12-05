@@ -268,8 +268,9 @@ type migSettingView struct {
 	// OpenGPUaaS.
 	Detected string
 	// Note is, for Dynamic, the Technology Preview wording: the portal's own
-	// copy of the constant the operator writes to status.mig.note.
-	Note string
+	// copy of the constant the operator writes to status.mig.note;
+	// TechnologyPreview the same words, said whatever the mode (round 6).
+	Note, TechnologyPreview string
 	// Mismatch are the MIGModeMismatch messages of the listed pools.
 	Mismatch []string
 	// Patch and Overlay set the mode in force, the starting point of a change.
@@ -307,7 +308,7 @@ func (s *Server) migSetting(params map[string]string, list *v1alpha1.GPUPoolList
 		if err != nil {
 			v.Problem = err.Error() + "."
 		}
-		v.Mode = string(mode)
+		v.Mode, v.TechnologyPreview = string(mode), v1alpha1.MIGTechnologyPreviewNote
 		ack := mode == inventory.ModeDynamic
 		mig := map[string]any{"mode": v.Mode}
 		if ack {

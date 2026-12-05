@@ -52,7 +52,7 @@ func TestPortalPoolsShowsLayout(t *testing.T) {
 	for _, want := range []string{
 		"Static MIG", "Whole cards (no MIG)", "free",
 		"In Static MIG the slice layout is fixed. An administrator changes it outside the portal " +
-			"(MIG Manager or nvidia-smi, then a restart of the driver’s GPU plugin).",
+			"(the administrator's MIG tooling, then a restart of the driver's plugin).",
 		"a MIG card is never taken whole",
 	} {
 		if !strings.Contains(page, want) {

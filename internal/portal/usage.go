@@ -471,7 +471,9 @@ func idleSettings(params map[string]string, reservations []v1alpha1.GPUReservati
 		v.Release = "Automatic release of idle Timed reservations: On, after " + formatDuration(s.Delay()) +
 			", warning " + formatDuration(s.Lead()) + " before"
 	}
-	v.ReleasePatch = idlePatch(`"release":"` + usage.FormatRelease(!s.Release) + `","releaseDelay":"` + formatDuration(s.ReleaseDelay) + `"`)
+	// The values in force, as the threshold's command (round 6): a reader
+	// edits them, the portal proposes no toggle.
+	v.ReleasePatch = idlePatch(`"release":"` + usage.FormatRelease(s.Release) + `","releaseDelay":"` + formatDuration(s.ReleaseDelay) + `"`)
 	return v
 }
 

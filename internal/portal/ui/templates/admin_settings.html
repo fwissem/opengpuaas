@@ -2,7 +2,7 @@
 {{define "content"}}
 <div class="page-header">
   <h1>Settings</h1>
-  <p class="muted">The team label key and the organisation label key in force, and what other keys would change. A cluster administrator applies a change; the one setting changed here is the MIG mode, with your own rights, when they allow it.</p>
+  <p class="muted">The team label key and the organisation label key in force, and what other keys would change. A cluster administrator applies a change; the MIG mode can be switched here on an operator install, by an administrator who may patch the install object; on a Kustomize install the mode is set in the overlay.</p>
 </div>
 {{with .AdminS}}
 <section class="card" id="keys">
@@ -42,7 +42,7 @@
   <div class="card-title"><h2>New pools</h2></div>
   {{if .NewPoolsKnown}}
   <dl class="facts">
-    <dt>New pools are default</dt><dd>{{if .NewPoolsDefault}}<span class="label label-green">New pools are default</span> a pool the controller detects starts open to every team{{else}}<span class="label">New pools are not default</span> a pool the controller detects starts closed until it is granted to a team{{end}}</dd>
+    <dt>New pools</dt><dd>{{if .NewPoolsDefault}}<span class="label label-green">New pools are default</span> a pool the controller detects starts open to every team{{else}}<span class="label">New pools are not default</span> a pool the controller detects starts closed until it is granted to a team{{end}}</dd>
   </dl>
   {{else}}<p class="muted">The policy parameters cannot be read now, so the setting is not shown; a missing value means that new pools are default.</p>{{end}}
   <p class="muted">The portal never writes its own configuration: a cluster administrator changes this setting. It applies to pools the controller creates from now on; the Pools page changes a pool that exists.</p>
@@ -92,14 +92,15 @@
   {{with .Requested}}<p>Set on the install object: {{.}}; the operator has not applied it yet</p>{{end}}
   {{with .Problem}}<div class="alert alert-warning" role="status">{{.}}</div>{{end}}
   {{with .Note}}<div class="alert alert-warning" role="status">{{.}}</div>{{end}}
-  {{with .Waiting}}<div class="alert alert-warning" role="status">Set and detected differ: the pools {{range $i, $p := .}}{{if $i}}, {{end}}{{$p}}{{end}} take no new reservation. What remains: change the driver's DynamicMIG gate and restart its GPU plugin (outside OpenGPUaaS), see <a href="/admin/guide#change-the-mig-mode">Change the MIG mode</a> in the guide.</div>{{end}}
+  {{with .Waiting}}<div class="alert alert-warning" role="status">Set and detected differ: the pools {{range $i, $p := .}}{{if $i}}, {{end}}{{$p}}{{end}} take no new reservation. What remains: change the driver's DynamicMIG gate and restart its plugin (outside OpenGPUaaS), see <a href="/admin/guide#change-the-mig-mode">Change the MIG mode</a> in the guide.</div>{{end}}
   {{else}}
   <p class="muted">The policy parameters cannot be read now, so the MIG mode in force is not shown (detected: {{.Detected}}).</p>
   {{end}}
   {{range .Mismatch}}<div class="alert alert-danger" role="status">{{.}}</div>{{end}}
   {{with .Last}}<p class="muted">Last change: {{withLocalTimes .}}</p>{{end}}
   {{with .Why}}<p class="muted">{{.}}</p>{{end}}
-  <p class="muted">The controller detects from each pool driver's ResourceSlices how it publishes capacity; a pool whose driver disagrees with the mode in force takes no new reservation (MIGModeMismatch) and nothing running stops. Static is the supported mode: the slice layout is fixed and an administrator changes it outside the portal (MIG Manager or nvidia-smi, then a restart of the driver's GPU plugin).</p>
+  <p class="muted">The controller detects from what the driver publishes how each pool cuts its capacity; a pool whose driver disagrees with the mode in force takes no new reservation (the mode mismatch condition) and nothing running stops. Static is the supported mode: the slice layout is fixed and an administrator changes it outside the portal (the administrator's MIG tooling, then a restart of the driver's plugin).</p>
+  {{if not .Note}}<p class="muted">{{.TechnologyPreview}}.</p>{{end}}
   {{if and .Known (not .CanSwitch)}}
   <p class="muted">The switch is shown to a portal administrator who may also patch the OpenGPUaaS object (checked with your own identity); you may not, so the command below is for a cluster administrator.</p>
   <p class="muted">A cluster administrator changes this setting on the OpenGPUaaS object. The lines below set the mode in force, the starting point of a change.</p>

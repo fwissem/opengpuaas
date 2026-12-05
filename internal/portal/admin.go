@@ -365,6 +365,9 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 		v.Holds = slices.DeleteFunc(v.Holds, func(h string) bool { return h != "" && h == v.MaintenanceHold })
 		row := reservationRow{AssignmentView: v, PoolSlice: poolSlice(a, v.PoolTitle, v.WholeCard), Decide: waitingDecision(a)}
 		row.Problem, row.ProblemText = adminProblem(a, &v)
+		if row.Problem == "Idle" || row.Problem == "Release scheduled" {
+			row.ProblemText = "" // the panel's Usage state says it (round 6)
+		}
 		page.Assignments = append(page.Assignments, row)
 	}
 	events, capped, err := s.historyEvents(ctx)
@@ -763,7 +766,8 @@ func adminProblem(ga *v1alpha1.GPUReservation, v *AssignmentView) (word, why str
 		return "Over quota", why
 	}
 	switch u := v.Usage; {
-	case u == nil:
+	case u == nil, v.Deleting, ga.Status.Phase == v1alpha1.PhaseReleasing:
+		// A releasing reservation is idle no more (round 6).
 	case u.ReleaseIn != "":
 		return "Release scheduled", "No GPU activity: it is released at the date under Usage state unless its GPU is used."
 	case u.State == usageIdle:

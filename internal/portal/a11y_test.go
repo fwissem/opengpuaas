@@ -27,9 +27,12 @@ func TestAccessibilityNoCriticalOrSeriousViolations(t *testing.T) {
 	if err != nil {
 		t.Skip("node is not on PATH")
 	}
-	for what, path := range map[string]string{"browser": browser, "playwright": filepath.Join(modules, "playwright")} {
-		if _, err := os.Stat(path); err != nil {
-			t.Skipf("no %s: %v", what, err)
+	for _, need := range []struct{ what, path, env string }{
+		{"browser", browser, "A11Y_BROWSER"},
+		{"playwright", filepath.Join(modules, "playwright"), "A11Y_NODE_MODULES"},
+	} {
+		if _, err := os.Stat(need.path); err != nil {
+			t.Skipf("SKIPPED, nothing was checked: no %s at %s; set %s (see test/a11y/README.md)", need.what, need.path, need.env)
 		}
 	}
 	dir, err := os.MkdirTemp("", "a11y-")
