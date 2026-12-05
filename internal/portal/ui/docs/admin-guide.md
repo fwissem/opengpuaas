@@ -62,7 +62,7 @@ This guide is for the administrators of OpenGPUaaS: the people who decide who ge
 
 ## How to work with it
 
-The portal's pages are in the side menu on its left. Administrators also see the menu's **Administration** group, with the pages named below: Reservations, Namespaces, Teams, Pools, Settings, Approvals, Fragmentation, Billing and Guide. On a screen narrower than 1,200 pixels the menu folds away; the menu button at the top left opens it.
+The portal's pages are in the side menu on its left. Administrators also see the menu's **Administration** group, with the pages named below: Overview, Reservations, Namespaces, Teams, Pools, Settings, Approvals, Fragmentation, Billing and Guide. The portal is dark by default; **Light theme** in the top bar switches it, for this browser only. On a screen narrower than 1,200 pixels the menu folds away; the menu button at the top left opens it.
 
 ### Give a namespace GPU access
 
@@ -147,8 +147,21 @@ One MIG mode applies to the whole cluster: **Static** (the default) or **Dynamic
 
 1. Open **Reservations** in the Administration menu. The usage of each reservation (active, idle since, release at) and its peak over the reserved size are in its row and its detail panel. The page queries no monitoring system: the figures are those the platform publishes on each reservation, at most every 5 minutes.
 2. Open **Billing** in the Administration menu (the **Billing** above it is a user's own report). Choose the month and how to group (team, organisation, namespace, pool, card model or kind), then press **Show report**.
-3. Press **Export CSV** or **Export JSON** for every billable interval of the month, for a billing system. A month still running shows "As of" and its figures grow; a closed month no longer changes.
+3. Press **Export CSV** or **Export JSON** for every billable interval of the month, for a billing system. Each interval names the node of its GPU (column `node`, last). The node of a reservation is also in `oc get gpureservation -A` (column Node), and on the Inventory and Pools pages each card reads "Card 1 on node" and the node, for administrators only. A month still running shows "As of" and its figures grow; a closed month no longer changes.
 4. Hours without a price weight are shown as unpriced, never as zero: set a price weight on the **Pools** page so that later hours are priced.
+
+### Read the Overview
+
+The **Overview**, first in the Administration menu, shows the last 30 days of every pool on one page. The portal draws each chart itself: no JavaScript, no monitoring system. Days and hours are UTC. Each chart has a **Show … as table** with the same figures.
+
+1. **Capacity and idle memory**, per pool. A stacked area of the memory held and active, held and idle, unavailable (the free memory of unhealthy cards and cards in maintenance) and free, hour by hour. Beside it, the idle share of the held memory per day, and a sentence for the last 24 hours. Source: the pool's history. The cards are on the **Pools** page.
+2. **GB-hours this month**, per pool. A bar per team, with a mark at the team's quota times the hours since the month began. The figures are those of the **Billing** page, from the billing records; at most 12 teams by name, the others together. The full report is on **Billing**.
+3. **Demand**. The requests refused per day, by reason (the two most frequent by name, the others together), and the median wait from request to reserved per day. Source: the pools' daily counts. Each pool's last 24 hours are on **Pools**.
+4. **Reservations started and ended** per day, from the billing records: a reservation starts when it first holds a GPU and ends when its record is closed. The reservations themselves are on **Reservations**.
+
+A chart with nothing to show says why, for example "No history yet. The first hourly point is expected at" and a time, "No request was refused in the last 30 days.", "Billing is off on this cluster: there is no record to chart." or "The history of this pool cannot be read now."
+
+On the **Pools** page each card also has its own charts over the last 24 hours: GPU memory used against the card's memory, GPU use (on a MIG card, its busiest slice), and power draw and temperature where the cluster's monitoring gives them. Hours when the card was unhealthy or in maintenance are shaded, and a maintenance date is marked. A page draws at most 64 cards; the others show no chart. A card with no history yet says when the first reading is expected.
 
 ### Demand figures
 
@@ -175,7 +188,7 @@ The view reads the billing records, so it reaches back exactly as far as the bil
 
 ### What each alert means and what to do
 
-- **Mode mismatch** (Pools): the cards of the pool publish another MIG mode than the one set. New reservations in the pool wait. Align the setting with the cards, or the cards with the setting.
+- **Mode mismatch** (Pools): the cards of the pool publish another MIG mode than the one set. New reservations in the pool wait. Align the setting with the cards, or the cards with the setting: see [Change the MIG mode](#change-the-mig-mode).
 - **Waiting** (Reservations, the user's My namespaces; the chip "Waiting" and the place, for example "position 3 of 5", best effort): a reservation found no free device of its size and is on the waiting list of its pool and size. The oldest reservation of the list that fits is placed first; its time runs while it waits; nothing is evicted and nothing has a priority. The metrics `opengpuaas_waiting_list_length` and `opengpuaas_waiting_list_oldest_seconds` show the lists. A list that does not move needs capacity (see Pool full).
 - **Pool full** (users read "Pool X is full, contact the administrator."): no slice of a size is free. See the **Fragmentation** page for what holds the cards; free or add capacity, or ask users to release what they do not use.
 - **Over quota** (Teams): the team holds more than its quota in a pool, usually after the quota was lowered. Nothing running is stopped; new requests and extensions of the team are refused until its use is under the limit. Raise the quota or let reservations end.
@@ -266,6 +279,20 @@ Both values are read live from the policy parameter ConfigMap; absent means the 
 
 These settings bound what a namespace keeps, not what the controller holds in memory: reservations refused for good stay until their date, so in those minutes a namespace can store as many as it can create, limited only by the API server's request limits. The bound on that is a ResourceQuota, which you should apply in each namespace you give GPU access: `deploy/overlays/example/tenant-resourcequota.yaml` is an example (`count/gpureservations.opengpuaas.io` and `count/resourceclaims.resource.k8s.io`), with how to choose the numbers.
 
+## Limits that protect the platform
+
+Version 0.2.0 fixes the findings of a security scan (see [architecture.md](architecture.md), section 9, "Security scan of 4 December 2026"). This is what an administrator sees of those fixes.
+
+- **Reservations a namespace may hold.** `reservationsPerNamespace` and `refusedReservationTTL`, above.
+- **How long a stopped pod keeps the GPU.** At most the stop grace period, `stopGracePeriod` (default `10m`): see "Deletion after expiry". Only the controller's own allocation pod, which carries the label `opengpuaas.io/role=allocation`, is left out of the stop; a pod that only names the reservation as its owner is stopped like any other.
+- **Sizes are quantities.** `spec.memory` of a reservation must be a Kubernetes quantity of at most 64 characters, such as `40Gi`: the CRD and `gpureservation-policy` refuse anything else ("spec.memory is not a quantity, for example 40Gi"). The quotas, lifetime limits and caps of `GPUPool` and `GPUTeam` take the same rule. A reservation stored with a bad value before the upgrade stops every list of reservations: find and delete it as the install guide says, under "Upgrade".
+- **The allocation pod's name is reserved.** A pod named `gpur-*-alloc` must carry the label `opengpuaas.io/role=allocation`, which only the controller may set; nobody else can create a pod with that name, so nobody can make a pod that cannot be evicted. A pod so named from before the upgrade keeps the old protection until deleted; the install guide's "Upgrade" lists them.
+- **Claims that ask for no device.** The claim policies let a ResourceClaim or ResourceClaimTemplate that requests no device through: it names no GPU pool. Before, they refused it with an evaluation error, in every namespace.
+- **The portal's rate limits**, counted by each replica on its own: 10 writes a minute per person; before the fresh token check of a write, 60 a minute per person and 300 a minute in all for tokens the portal has not seen yet; 60 billing pages and files a minute per person. Past a limit the portal answers 429.
+- **The portal's input bounds.** A form or query value longer than 1 KiB is refused with 400, a multipart write with 415, and a path longer than 2 KiB matches no page. The size of the Reserve a GPU form is matched against the sizes the pool offers before it is parsed.
+- **Sign-out.** A signed-out token stays refused until five minutes past its expiry. A person may hold 256 such sign-outs at once, and a replica 100,000 in all. Past either, the sign-out is refused with 503 and the page says the person is still signed in; at the second, every sign-out is refused until entries expire. The portal logs and counts each refusal.
+- **The billing report** computes a month's figures once while its records are cached, and says when it computed them.
+
 ## Card health
 
 The DRA driver reports a faulty card with a taint of effect `NoSchedule` or `NoExecute` on a device in its ResourceSlice; the platform only reads it and never taints, drains or deletes anything. One tainted device makes the whole card unhealthy, with the reason from the taint (`memoryErrors`: "memory errors", `offBus`: "off the bus", anything else: "a fault the driver reports"). The taint is kept by the API server only with the `DRADeviceTaints` feature gate on; without it a faulty card is seen only when the driver stops publishing it.
@@ -298,16 +325,33 @@ This is what the Reservations page of the Administration menu refers to under it
 - **A reservation that lost its team access** (its namespace has no team label any more, moved to another team, or its team is switched off) cannot be renewed and runs until its end date. Nothing is stopped. Its detail panel says what gives access back.
 - **The usage figures** are what the platform publishes on each reservation, at most every 5 minutes; the portal queries no monitoring system. The Usage header sorts the table by the peak over the reserved size (again to reverse); reservations without the figure come last. The table can also be sorted by GPU use, last activity, usage state (Active, Idle with the longest first, Release at with the soonest first, Unknown) or suggested size with the `sort` parameter of the page's address (`use`, `activity`, `state`, `suggested`; a leading `-` reverses).
 
+## Usage histories
+
+The charts read histories that the controller keeps. The portal queries no monitoring system. Two kinds, both written only by the controller:
+
+- **`GPUUsageHistory`** (short name `gpuuh`). One per reservation, in its namespace and with its name, deleted with the reservation. One per card, in the application namespace, named `card-` and a hash: at most 512, each deleted after 24 hours without its card. It holds GPU memory used and GPU use, and for whole cards power draw and temperature where the source gives them, in two windows: 24 hours in 288 slots of 5 minutes, and 14 days in 336 hourly slots. A card's history also marks when the card was unhealthy or in maintenance.
+- **`GPUPoolHistory`** (short name `gpuph`, cluster-scoped). One per pool, with its name, deleted with its `GPUPool`. It holds the capacity, held, idle and unavailable memory by the hour over 30 days, and the refusals by reason and the waits before reserved by UTC day over 30 days.
+
+How they behave:
+
+- **Bounded.** The CRDs bound every array and every value: at worst about 17 KiB per usage history and 42 KiB per pool history.
+- **One write per step.** Only the leader controller writes, at most once per step and history, and not at all when nothing changed. A restart loses the step in progress and the time the controller was down, shown as gaps; nothing is counted twice. The controller never caches these objects.
+- **Who may read them.** Whoever may read a reservation may read its history (the `view` role). `opengpuaas-admin` reads every history. The portal reads by name only the histories of the reservations it already shows a user (at most 32 a page), of the cards on the Pools page (at most 64) and of each pool on the Overview; it never lists them. Under OLM, cluster-wide `view` holders also read the card and pool histories, which name no team, namespace or reservation.
+- **Who may write them.** The policy `gpuusagehistory-write-protection` admits a create, update or delete of either kind only from the controller and cluster administrators.
+- **The step.** `--usage-history-step` of the controller sets the step of the 24-hour window: default `5m`, from `30s` to `5m`, dividing an hour; a pool history steps by 12 of them. Keep `5m` in production. Only the development component `sim-activity` sets `30s`, so that the end-to-end suites see points quickly.
+- **Metrics.** `opengpuaas_usage_history_writes_total{kind,result}` counts the writes by kind (`reservation`, `card`, `pool`) and result: `written`, `skipped` (nothing changed), `conflict`, `failed`, `dropped` (slots lost because a history had more than two waiting, for example while the API server did not answer) and `capped` (cards past the 512). Alert on `failed`. `opengpuaas_usage_history_bytes{kind}` is their size as the leader last wrote them.
+
 ## The Administration pages
 
 Only holders of the `opengpuaas-admin` role see these pages. A fresh install has none unless `scripts/install.sh` was given `--admin-user` or `--admin-group`. Add or remove administrators with `scripts/grant-admin.sh --user <name>` (or `--group <name>`, `--remove` to withdraw), which keeps them in one ClusterRoleBinding, `opengpuaas-admins`, and refuses `system:` names such as `system:authenticated`. The portal asks the API server, fresh on every request, whether the user holds the marker permission (verb `administer` on `gpureservations/admin`). Anyone else gets "not found" on every `/admin` route, so the surface is not advertised; a failed review answers 503. Every write goes through the portal's write path (fresh identity, CSRF token bound to the identity, Origin check, body limit, 10 writes per minute per identity) and produces one structured log line.
 
 The pages, in the Administration group of the side menu (the Approvals entry shows the number of requests waiting):
 
+- **Overview**: the charts of the last 30 days: capacity and idle memory per pool, GB-hours per team this month, demand, and reservations started and ended (see "Read the Overview").
 - **Reservations**: every reservation of every namespace, at most the first 200 matching the filters, with a detail panel per row and an Actions menu (Renew, Make Lifetime, Approve or Refuse a waiting request, Delete, Reclaim now). Each write carries the identity of the reservation the page showed; if it changed meanwhile, the portal answers "Changed since you looked" and writes nothing. The **History** below the table shows the 50 most recent events about reservations, newest first; it is best effort (events expire, and whoever may create events in a namespace may write one), and a row whose source is neither the controller nor the portal is marked. A link under the table opens **Past reservations** (`/admin/past`), the reservations that ended, from the billing records.
 - **Namespaces**: every namespace with its team, organisation and level; a save changes the labels with the administrator's own token, so it needs the right to patch namespaces.
 - **Teams**: the teams, their namespaces, their use per pool and their warnings; a team's page sets its access, quota and lifetime overrides per pool, switches the team on or off, and shows its trail.
-- **Pools**: each pool's mode, cards, service level, quota and lifetime limit per team, price weights, whole-card marking and trail, and the card models without a pool.
+- **Pools**: each pool's mode, cards (each with its node and its charts of the last 24 hours), service level, quota and lifetime limit per team, price weights, whole-card marking and trail, and the card models without a pool.
 - **Settings**: the label keys, service levels, idle settings, MIG mode and billing retention in force, read only, with a preview of other label keys and the commands a cluster administrator runs; a cluster administrator may switch the MIG mode there with his own token.
 - **Approvals**: the Lifetime requests waiting for a decision.
 - **Fragmentation**: per pool and card, what is in use, the shapes left and the reservations that hold each card.
