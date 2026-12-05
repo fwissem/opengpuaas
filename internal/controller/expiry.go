@@ -14,6 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -51,6 +52,9 @@ const (
 	// eventPodStopFailed: reading or deleting a pod failed; the release
 	// retries at its paced interval.
 	eventPodStopFailed = "PodStopFailed"
+	// eventForcedStop: a pod was stopped with the stop grace period, shorter
+	// than its own (F4). Warning, on the assignment and on the pod.
+	eventForcedStop = "ForcedStop"
 )
 
 const (
@@ -269,6 +273,15 @@ func podConsumers(reservedFor []resourcev1.ResourceClaimConsumerReference, alloc
 	return refs
 }
 
+// isAllocationPod reports whether pod is the assignment's own allocation
+// pod: controlled by it and labelled opengpuaas.io/role=allocation, a label
+// allocation-pod-write-protection lets no one but the controller set or
+// remove. An owner reference alone is not enough: whoever creates a pod
+// writes its owner references (F9).
+func isAllocationPod(pod *corev1.Pod, ga *v1alpha1.GPUReservation) bool {
+	return pod.Labels[LabelRole] == RoleAllocation && metav1.IsControlledBy(pod, ga)
+}
+
 // podUsesClaim reports whether the pod references the claim by name in
 // spec.resourceClaims, as every consumer of an assignment's claim must.
 func podUsesClaim(pod *corev1.Pod, claimName string) bool {
@@ -292,9 +305,10 @@ func ownerNote(pod *corev1.Pod) string {
 
 // stopConsumers runs on the release of a deleted assignment whose stored
 // stop date (status.deleteAfter) has passed while pods still use its claim.
-// It keeps new pods off the claim where it can, deletes each consumer once
-// (gracefully: no grace period is given, so the pod's
-// terminationGracePeriodSeconds applies), and requeues until the
+// It keeps new pods off the claim where it can, deletes each consumer
+// gracefully (the pod's terminationGracePeriodSeconds, capped by
+// stopGracePeriod: a pod already stopping with a longer grace period is
+// deleted again with the cap, announced by a ForcedStop event), and requeues until the
 // resourceclaim controller has dropped their entries; releaseClaim then
 // goes on as for any release. It does nothing for an assignment that is not
 // being deleted: only a release stops pods.
@@ -334,6 +348,14 @@ func (r *GPUReservationReconciler) stopConsumers(ctx context.Context, ga *v1alph
 			"claim", claim.Name, "namespace", claim.Namespace, "finalizer", resourcev1.Finalizer, "assignment", ga.Name)
 	}
 	date := at.UTC().Format(time.RFC3339)
+	// The longest grace period a stopped pod gets (F4), whatever its own. A
+	// value below the minimum (none read) would be refused by
+	// controller-restrictions-pods and stop nothing: the default applies.
+	stopGrace := r.teamPublisher.Settings().StopGracePeriod
+	if stopGrace < MinStopGracePeriod {
+		stopGrace = DefaultStopGracePeriod
+	}
+	maxGrace := int64(stopGrace / time.Second)
 	var errs []error
 	var failed []string
 	for _, ref := range podConsumers(claim.Status.ReservedFor, allocUID) {
@@ -350,18 +372,36 @@ func (r *GPUReservationReconciler) stopConsumers(ctx context.Context, ga *v1alph
 		case pod.UID != ref.UID:
 			// Another pod under the name of a consumer that is gone.
 			continue
-		case metav1.IsControlledBy(&pod, ga):
+		case isAllocationPod(&pod, ga):
 			// The allocation pod: removeAllocationPod deletes it.
 			continue
 		case !podUsesClaim(&pod, claim.Name):
 			log.Info("not stopping a pod listed in the claim's reservedFor that does not reference the claim", "pod", pod.Name, "namespace", pod.Namespace, "claim", claim.Name)
 			continue
-		case !pod.DeletionTimestamp.IsZero():
-			// Stopping already, within its own grace period.
+		case !pod.DeletionTimestamp.IsZero() && ptr.Deref(pod.DeletionGracePeriodSeconds, 0) <= maxGrace:
+			// Stopping already, within the stop grace period.
 			continue
 		}
+		// A pod stopping already (its tenant deleted it) with a longer grace
+		// period is deleted again with the cap, which the API server counts
+		// from the start of its termination. A pod on no node or finished is
+		// deleted at once whatever is asked (the policy's immediateAnyway):
+		// no cap, no forced stop. That rule holds only for a first deletion:
+		// a terminating pod is shortened only by a grace period given.
+		terminating := !pod.DeletionTimestamp.IsZero()
+		own := ptr.Deref(pod.Spec.TerminationGracePeriodSeconds, corev1.DefaultTerminationGracePeriodSeconds)
+		if terminating {
+			own = ptr.Deref(pod.DeletionGracePeriodSeconds, 0)
+		}
+		immediate := !terminating &&
+			(pod.Spec.NodeName == "" || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed)
 		uid := pod.UID
-		err := r.client.Delete(ctx, &pod, client.Preconditions{UID: &uid})
+		opts := []client.DeleteOption{client.Preconditions{UID: &uid}}
+		forced := !immediate && own > maxGrace
+		if forced {
+			opts = append(opts, client.GracePeriodSeconds(maxGrace))
+		}
+		err := r.client.Delete(ctx, &pod, opts...)
 		switch {
 		case apierrors.IsNotFound(err), apierrors.IsConflict(err):
 			continue
@@ -371,18 +411,35 @@ func (r *GPUReservationReconciler) stopConsumers(ctx context.Context, ga *v1alph
 			continue
 		}
 		note := ownerNote(&pod)
-		log.Info("stopped pod using the claim of a deleted assignment past its stop date", "pod", pod.Name, "namespace", pod.Namespace, "claim", claim.Name,
-			"assignment", ga.Name, "deleteAfter", date, "owner", strings.TrimPrefix(note, "; "))
-		r.actionEvent(ga, corev1.EventTypeNormal, eventPodStopped,
-			"stopped pod %s, which still used claim %s after the stop date %s%s", pod.Name, claim.Name, date, note)
-		r.actionEvent(&pod, corev1.EventTypeNormal, eventPodStopped,
-			"stopped by the GPU portal: GPU reservation %s %s and its stop date %s has passed; this pod used its claim %s%s",
-			ga.Name, endedNote(ga), date, claim.Name, note)
+		if !terminating {
+			log.Info("stopped pod using the claim of a deleted assignment past its stop date", "pod", pod.Name, "namespace", pod.Namespace, "claim", claim.Name,
+				"assignment", ga.Name, "deleteAfter", date, "owner", strings.TrimPrefix(note, "; "))
+			r.actionEvent(ga, corev1.EventTypeNormal, eventPodStopped,
+				"stopped pod %s, which still used claim %s after the stop date %s%s", pod.Name, claim.Name, date, note)
+			r.actionEvent(&pod, corev1.EventTypeNormal, eventPodStopped,
+				"stopped by the GPU portal: GPU reservation %s %s and its stop date %s has passed; this pod used its claim %s%s",
+				ga.Name, endedNote(ga), date, claim.Name, note)
+		}
+		// Every deletion counts once, a capped re-deletion too; the forced
+		// counter counts the capped ones among them.
 		expiryPodsStopped.WithLabelValues(ga.Spec.Pool).Inc()
+		if forced {
+			log.Info("stopped pod with the stop grace period, shorter than its own", "pod", pod.Name, "namespace", pod.Namespace,
+				"assignment", ga.Name, "gracePeriodSeconds", maxGrace, "ownGracePeriodSeconds", own)
+			r.actionEvent(ga, corev1.EventTypeWarning, eventForcedStop,
+				"stopped pod %s with at most %ds of grace, counted from when its termination began, instead of its own %ds: "+
+					"stopGracePeriod bounds how long a pod keeps claim %s after the stop date %s",
+				pod.Name, maxGrace, own, claim.Name, date)
+			r.actionEvent(&pod, corev1.EventTypeWarning, eventForcedStop,
+				"stopped by the GPU portal with at most %ds of grace, counted from when this pod's termination began, instead of its own %ds: "+
+					"GPU reservation %s %s and its stop date %s has passed",
+				maxGrace, own, ga.Name, endedNote(ga), date)
+			expiryPodsForceStopped.WithLabelValues(ga.Spec.Pool).Inc()
+		}
 	}
 	setCondition(ga, v1alpha1.ConditionReleased, metav1.ConditionFalse, v1alpha1.ReasonStoppingPods,
-		fmt.Sprintf("the stop date %s has passed: stopping the pods that use claim %s (%s), each within its termination grace period",
-			date, claim.Name, strings.Join(consumers, ", ")))
+		fmt.Sprintf("the stop date %s has passed: stopping the pods that use claim %s (%s), each within its termination grace period, at most %ds",
+			date, claim.Name, strings.Join(consumers, ", "), maxGrace))
 	// An error returned with the requeue would make controller-runtime drop
 	// the requeue and back off to 1000 s: log the failures, keep the pacing.
 	wait := stopRequeue(ga, at, now)

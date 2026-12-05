@@ -28,6 +28,7 @@ const (
 	metricQueueLength        = "opengpuaas_queue_length"
 	metricFullCardOnlyCards  = "opengpuaas_full_card_only_cards"
 	metricExpiryPodsStopped  = "opengpuaas_expiry_pods_stopped_total"
+	metricExpiryPodsForced   = "opengpuaas_expiry_pods_force_stopped_total"
 	metricExpiryDeleted      = "opengpuaas_expiry_assignments_deleted_total"
 	metricIdleReleased       = "opengpuaas_reservations_idle_released_total"
 	metricReclaims           = "opengpuaas_reclaims_total"
@@ -132,7 +133,11 @@ var (
 	}, []string{"pool"})
 	expiryPodsStopped = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: metricExpiryPodsStopped,
-		Help: "Pods the controller deleted because they still used the claim of a deleted reservation past its stop date (its deletion date, expiry plus --expiry-grace, or now for a reservation reclaimed now).",
+		Help: "Deletions the controller made of pods that still used the claim of a deleted reservation past its stop date (its deletion date, expiry plus --expiry-grace, or now for a reservation reclaimed now): one per deletion, a re-deletion with the stop grace period of a pod already terminating included; " + metricExpiryPodsForced + " counts those made with the stop grace period.",
+	}, []string{"pool"})
+	expiryPodsForceStopped = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: metricExpiryPodsForced,
+		Help: "The deletions counted in " + metricExpiryPodsStopped + " that were made with the stop grace period (stopGracePeriod), shorter than the pod's own (event ForcedStop); a subset, never added to it.",
 	}, []string{"pool"})
 	expiryDeleted = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: metricExpiryDeleted,
@@ -256,7 +261,8 @@ var rejectionReasons = []string{
 
 func init() {
 	metrics.Registry.MustRegister(poolDevices, cardRemainingRatio, placements, requestsRejected, queueLength, fullCardOnlyCards,
-		expiryPodsStopped, expiryDeleted, idleReleased, reclaims, refusedDeleted, poolInfo, cardsUnhealthy, cardHealthTransitions, cardsInMaintenance,
+		expiryPodsStopped, expiryPodsForceStopped, expiryDeleted, idleReleased, reclaims, refusedDeleted, poolInfo,
+		cardsUnhealthy, cardHealthTransitions, cardsInMaintenance,
 		activitySourceUp, activitySourceInfo, activityPolls, activityPollDuration, activityDevicesUnmatched,
 		billingHoldNotRecorded, billingStoreUnwritable, billingLedgerReady, billingUpdateErrors,
 		billingRecordWrites, billingWriteFailures, billingRecordsRetired, billingOrphansClosed, billingSplitsExhausted)
@@ -366,6 +372,7 @@ func recordQueueLength(pool string, n int) {
 func initExpiryMetrics(pools []string) {
 	for _, p := range pools {
 		expiryPodsStopped.WithLabelValues(p)
+		expiryPodsForceStopped.WithLabelValues(p)
 		expiryDeleted.WithLabelValues(p)
 		idleReleased.WithLabelValues(p)
 		reclaims.WithLabelValues(p)
@@ -394,8 +401,8 @@ func (r *GPUReservationReconciler) count(f func()) {
 func MetricNames() []string {
 	return []string{
 		metricPoolDevices, metricCardRemainingRatio, metricPlacements, metricRequestsRejected, metricQueueLength,
-		metricFullCardOnlyCards, metricExpiryPodsStopped, metricExpiryDeleted, metricIdleReleased, metricReclaims, metricPoolInfo,
-		metricRefusedDeleted,
+		metricFullCardOnlyCards, metricExpiryPodsStopped, metricExpiryPodsForced, metricExpiryDeleted, metricIdleReleased, metricReclaims,
+		metricRefusedDeleted, metricPoolInfo,
 		metricAssignments, metricAssignmentsExpiring, metricAssignmentsExpired,
 		metricTeamQuotaLimit, metricTeamQuotaUsed, metricTeamPoolOpen, metricNamespaceQuotaUsed, metricNamespaceCap,
 		metricNamespacesByLevel,

@@ -397,6 +397,30 @@ func ValidateExpiryGrace(d time.Duration) error {
 	return nil
 }
 
+// The stop grace period (F4): the longest grace period the controller gives
+// a pod it stops at a stop date, whatever the pod's own
+// terminationGracePeriodSeconds. Read live from the parameter ConfigMap.
+// MinStopGracePeriod is the variable minStopGracePeriodSeconds of the policy
+// controller-restrictions-pods, which admits no shorter forced stop.
+const (
+	ParamStopGracePeriod   = "stopGracePeriod"
+	DefaultStopGracePeriod = 10 * time.Minute
+	MinStopGracePeriod     = time.Minute
+	MaxStopGracePeriod     = 720 * time.Hour
+)
+
+// ParseStopGracePeriod reads stopGracePeriod: absent or empty is the default.
+func ParseStopGracePeriod(v string) (time.Duration, error) {
+	if v == "" {
+		return DefaultStopGracePeriod, nil
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d < MinStopGracePeriod || d > MaxStopGracePeriod {
+		return 0, fmt.Errorf("%s is %q, want a duration from %s to %s", ParamStopGracePeriod, v, MinStopGracePeriod, MaxStopGracePeriod)
+	}
+	return d, nil
+}
+
 // CacheOptions limits the manager's caches to the objects the controller
 // creates: allocation pods and claims labelled as part of the portal. The
 // controller falls back to an uncached read where an object it owns may have
