@@ -759,7 +759,8 @@ func TestStylesheetLetsTheShellGrowWithThePage(t *testing.T) {
 	}
 	// Decision 42: a page landing on a reservation or a namespace card keeps
 	// its title row under the sticky masthead, not behind it.
-	if !strings.Contains(string(css), ".assignment, .shell .card[id] { scroll-margin-top: calc(var(--gp-masthead-h) + var(--gp-s3)); }") {
+	// Round 8: every anchor target (a prefilled field, a pool's form) too.
+	if !strings.Contains(string(css), ".assignment, .shell [id] { scroll-margin-top: calc(var(--gp-masthead-h) + var(--gp-s3)); }") {
 		t.Error("portal.css gives the anchored cards and reservations no scroll margin for the masthead")
 	}
 }

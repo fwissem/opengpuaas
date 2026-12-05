@@ -864,7 +864,7 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 			for _, o := range page.Sizes {
 				names = append(names, gbOf(o.Memory))
 			}
-			fail(http.StatusUnprocessableEntity, fmt.Sprintf("Choose a size pool %s offers: %s.", page.Pool, strings.Join(names, ", ")))
+			fail(http.StatusUnprocessableEntity, fmt.Sprintf("Choose a size pool %s offers: %s.", page.PoolTitle, strings.Join(names, ", ")))
 			return
 		}
 		if size.Over != "" {

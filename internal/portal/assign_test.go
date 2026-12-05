@@ -572,7 +572,7 @@ func TestAssignSizesFromGPUPool(t *testing.T) {
 		t.Error("a GPUPool whose pool is not listed is offered")
 	}
 	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", ""), true)
-	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "Choose a size pool pool-a offers: 80"+nb+"GB.") {
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "offers: 80"+nb+"GB.") || strings.Contains(rec.Body.String(), "pool pool-a offers") {
 		t.Errorf("20Gi on pool-a: %d\n%s", rec.Code, rec.Body.String())
 	}
 	if n := len(s.kube.created); n != 0 {
@@ -767,7 +767,7 @@ func TestAssignRefusals(t *testing.T) {
 		"foreign Origin":                               {assignForm("team-b", "pool-a", "20Gi", "1h", ""), true, []string{"Origin", "https://evil.example.com"}, 403, textStale},
 		"cross-site fetch":                             {assignForm("team-b", "pool-a", "20Gi", "1h", ""), true, []string{"Sec-Fetch-Site", "cross-site"}, 403, textStale},
 		"pool not offered":                             {assignForm("team-b", "pool-z", "20Gi", "1h", ""), true, nil, 422, "Choose one of the pools listed."},
-		"size not published":                           {assignForm("team-b", "pool-a", "40Gi", "1h", ""), true, nil, 422, "Choose a size pool pool-a offers: 20" + nb + "GB, 80" + nb + "GB."},
+		"size not published":                           {assignForm("team-b", "pool-a", "40Gi", "1h", ""), true, nil, 422, "Choose a size pool SIM-A 80" + nb + "GB offers: 20" + nb + "GB, 80" + nb + "GB."},
 		"duration above the maximum":                   {assignForm("team-b", "pool-a", "20Gi", "200h", ""), true, nil, 422, "exceeds the maximum of level default (168h"},
 		"bad duration":                                 {assignForm("team-b", "pool-a", "20Gi", "soon", ""), true, nil, 422, "enter a positive duration"},
 		"bad name":                                     {assignForm("team-b", "pool-a", "20Gi", "1h", "My_GPU"), true, nil, 422, "must be a DNS label"},
@@ -2645,5 +2645,22 @@ func TestWaitingToastNamesNoController(t *testing.T) {
 	t.Parallel()
 	if got := flashTexts["waiting"]; strings.Contains(got, "controller") || !strings.Contains(got, "once it is placed in the list") {
 		t.Errorf("the toast reads %q", got)
+	}
+}
+
+// Round 8 of decision 42: a forged size is refused on the form, with the
+// namespace and the pool kept and the pool named by its display name.
+func TestAssignRefusesAForgedSizeOnTheForm(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "7Gi", "2h", "my-gpu"), true)
+	body := rec.Body.String()
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(body, "Choose a size pool SIM-A 80"+nb+"GB offers: 20"+nb+"GB, 80"+nb+"GB.") || strings.Contains(body, "pool pool-a offers") {
+		t.Errorf("a forged size: %d, the refusal does not name the pool by its display name:\n%s", rec.Code, textOf(mainContent(body)))
+	}
+	for _, want := range []string{`<input type="hidden" name="namespace" value="team-b">`, `<input type="hidden" name="pool" value="pool-a">`, `name="csrf_token"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the refused form lost %q", want)
+		}
 	}
 }

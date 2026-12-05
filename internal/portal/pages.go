@@ -257,9 +257,15 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, routeInventory, http.StatusSeeOther)
 }
 
-// inventoryView returns the view, or writes the error response.
+// inventoryView returns the view, or writes the error response. The page
+// after a save that changed a pool or a team (its flash, round 8) reads
+// fresh: the Approvals row shows the limit just saved, not the cache's.
 func (s *Server) inventoryView(w http.ResponseWriter, r *http.Request) (*InventoryView, bool) {
-	v, err := s.inventory.View(r.Context(), r.URL.Query().Get("refresh") != "")
+	refresh := r.URL.Query().Get("refresh") != ""
+	if c, err := r.Cookie(flashCookie); err == nil && (c.Value == "pool-saved" || c.Value == "team-saved") {
+		refresh = true
+	}
+	v, err := s.inventory.View(r.Context(), refresh)
 	if err != nil {
 		s.log.Error("inventory failed", "error", err)
 		if r.Context().Err() != nil {

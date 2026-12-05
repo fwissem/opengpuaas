@@ -433,16 +433,11 @@ func idlePatch(fields string) string {
 	return `oc patch opengpuaas cluster --type merge -p '{"spec":{"idle":{` + fields + `}}}'`
 }
 
-// idleSettings reads the idle settings from the policy parameters as the
-// controller does; an invalid value is reported (the controller keeps its
-// last valid one, which the portal cannot see) and its line shows the
-// default.
-func idleSettings(params map[string]string, reservations []v1alpha1.GPUReservation) idleSettingsView {
-	v := idleSettingsView{Known: params != nil}
-	v.Source, v.SourceClass = activitySource(reservations)
-	if !v.Known {
-		return v
-	}
+// idleSettingsOf parses the idle settings of the policy parameters as the
+// controller does: the defaults, each valid value, and the errors of the
+// invalid ones (the controller keeps its last valid value, which the portal
+// cannot see).
+func idleSettingsOf(params map[string]string) (usage.Settings, []string) {
 	s := usage.DefaultSettings()
 	var errs []string
 	if d, err := usage.ParseThreshold(params[usage.ParamIdleThreshold]); err != nil {
@@ -460,6 +455,32 @@ func idleSettings(params map[string]string, reservations []v1alpha1.GPUReservati
 	} else {
 		s.ReleaseDelay = d
 	}
+	return s, errs
+}
+
+// expectedRelease says on an idle Timed row when its release is expected
+// while the controller has not published the date (it does so a lead
+// before, usage.Figures.Decide): idle since plus the delay (round 8).
+func expectedRelease(a *AssignmentView, idle usage.Settings, known bool) {
+	u := a.Usage
+	if !known || !idle.Release || a.Lifetime || u == nil || u.State != usageIdle || u.ReleaseAt != nil || u.IdleSince == nil || u.Note != "" {
+		return
+	}
+	u.Note = "Release expected at " + u.IdleSince.Add(idle.Delay()).Format(timeFormat) + " unless its GPU is used; the date is confirmed " +
+		formatDuration(idle.Lead()) + " before."
+}
+
+// idleSettings reads the idle settings from the policy parameters as the
+// controller does; an invalid value is reported (the controller keeps its
+// last valid one, which the portal cannot see) and its line shows the
+// default.
+func idleSettings(params map[string]string, reservations []v1alpha1.GPUReservation) idleSettingsView {
+	v := idleSettingsView{Known: params != nil}
+	v.Source, v.SourceClass = activitySource(reservations)
+	if !v.Known {
+		return v
+	}
+	s, errs := idleSettingsOf(params)
 	if len(errs) > 0 {
 		v.Problem = strings.Join(errs, "; ") + ": the controller keeps its last valid value; the lines below show the default for it."
 	}

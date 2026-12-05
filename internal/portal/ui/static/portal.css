@@ -438,7 +438,7 @@ code, .snippet { font-family: var(--gp-font-mono); font-size: var(--gp-fs-label)
 .card > p { margin: var(--gp-s2) 0 0; }
 /* A page landing on a card or a reservation (after an action) keeps the
    title row under the sticky masthead (decision 42). */
-.assignment, .shell .card[id] { scroll-margin-top: calc(var(--gp-masthead-h) + var(--gp-s3)); }
+.assignment, .shell [id] { scroll-margin-top: calc(var(--gp-masthead-h) + var(--gp-s3)); }
 .card-title { display: flex; align-items: center; flex-wrap: wrap; gap: var(--gp-s2) var(--gp-s3); margin-block-end: var(--gp-s3); }
 .card-title > a:last-child, .card-title > .pool-free { margin-inline-start: auto; }
 .card-title > h3 { margin: 0; }

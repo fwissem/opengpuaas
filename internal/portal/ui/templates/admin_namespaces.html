@@ -41,7 +41,7 @@
     {{range .Rows.Rows}}
       <tr id="ns-{{.Name}}">
         <th scope="row">{{.Name}}{{if .Last}}<div class="muted">{{withLocalTimes .Last}}</div>{{end}}</th>
-        <td class="nowrap">{{if .Team}}{{.Team}}{{else}}<span class="label label-orange">No team</span>{{end}}</td>
+        <td class="nowrap">{{if .Team}}{{.Team}}{{else}}<span class="label label-orange">No team</span>{{end}}{{if .Outside}}<div class="muted">changed outside the portal since {{withLocalTimes .Outside}}</div>{{end}}</td>
         {{if $page.OrgKey}}<td class="nowrap">{{.Org}}</td>{{end}}
         <td class="nowrap">{{if .Level}}{{.Level}}{{else}}<span class="label label-red">No level</span>{{end}}</td>
         <td class="num">{{.Held}}</td>
@@ -52,7 +52,7 @@
             <input type="hidden" name="resourceVersion" value="{{.Version}}">
             <fieldset{{if not .Writable}} disabled{{end}}>
               <label for="team-{{.Name}}">Team of {{.Name}}</label>
-              <input type="text" id="team-{{.Name}}" name="team" value="{{.Team}}" list="known-teams" maxlength="63" size="12" placeholder="no team"{{if .Team}} required{{end}}>
+              <input type="text" id="team-{{.Name}}" name="team" value="{{.Team}}" list="known-teams" maxlength="63" size="12"{{if .Team}} placeholder="team name" required title="To remove the team, a cluster administrator uses oc (oc label namespace NAME KEY-); the portal sets or changes it."{{else}} placeholder="no team"{{end}}>
               {{if $page.OrgKey}}<label for="org-{{.Name}}">Organisation of {{.Name}}</label>
               <input type="text" id="org-{{.Name}}" name="organisation" value="{{.Org}}" maxlength="63" size="10" placeholder="none">{{end}}
               <label for="level-{{.Name}}">Level of {{.Name}}{{if .Level}} (removal with oc){{end}}</label>

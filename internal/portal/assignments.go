@@ -26,6 +26,7 @@ import (
 	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
+	"github.com/fwissem/opengpuaas/internal/usage"
 )
 
 // Routes of My namespaces, Assign and their writes.
@@ -911,6 +912,10 @@ type namespaceReads struct {
 	namespaces      map[string]*corev1.Namespace
 	reservations    map[string][]v1alpha1.GPUReservation
 	reservationsErr map[string]error
+	// idle are the idle settings of the policy parameters, idleKnown
+	// whether they could be read (round 8: the expected release).
+	idle      usage.Settings
+	idleKnown bool
 }
 
 // listedNamespace is a namespace of the user with whether the user may list
@@ -1070,7 +1075,9 @@ func (s *Server) namespaceView(n listedNamespace, levels levelSettings, cat *poo
 	now := s.now()
 	list := reads.reservations[n.Name]
 	for i := range list {
-		v.Assignments = append(v.Assignments, s.assignmentView(&list[i], n.Writable, level, timed, now, cat))
+		a := s.assignmentView(&list[i], n.Writable, level, timed, now, cat)
+		expectedRelease(&a, reads.idle, reads.idleKnown)
+		v.Assignments = append(v.Assignments, a)
 	}
 	slices.SortFunc(v.Assignments, func(a, b AssignmentView) int { return strings.Compare(a.Name, b.Name) })
 	return v
@@ -1148,6 +1155,10 @@ func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 		listed[i] = listedNamespace{n, s.canListAssignments(r, id, n.Name)}
 	}
 	reads := s.readNamespaces(r.Context(), listed)
+	if params != nil {
+		reads.idle, _ = idleSettingsOf(params)
+		reads.idleKnown = true
+	}
 	for _, n := range listed {
 		v := s.namespaceView(n, levels, cat, reads)
 		page.Namespaces = append(page.Namespaces, v)

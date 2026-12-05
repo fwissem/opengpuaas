@@ -19,6 +19,7 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/teams"
+	"github.com/fwissem/opengpuaas/internal/usage"
 )
 
 // assignmentOf returns the block of assignment ns/name on My namespaces.
@@ -1001,5 +1002,27 @@ func TestQuotaRemainingZeroHasAUnit(t *testing.T) {
 	p := poolStanding{Access: pools.Access{Pool: "pool-a", Limit: &limit}, Used: resource.MustParse("40Gi")}
 	if v := p.view("team-b"); v.Remaining != "0Gi" {
 		t.Errorf("Remaining %q, want 0Gi", v.Remaining)
+	}
+}
+
+// Round 8 of decision 42: an idle Timed row says when its release is
+// expected while the controller has not published the date yet (it does so
+// a lead before): idle since plus the release delay of the Settings.
+func TestIdleRowSaysTheExpectedRelease(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	now := s.clk.Now()
+	idle := reservedAssignment("team-b", "dozing", now.Add(-2*time.Hour), now.Add(70*time.Hour))
+	s.kube.put(withUsage(idle, v1alpha1.GPUReservationUsage{IdleSince: at(s, -time.Hour)}, metav1.ConditionTrue))
+	block := assignmentOf(t, namespacesBody(t, s), "team-b", "dozing")
+	want := timesMarked("Release expected at " + now.Add(47*time.Hour).UTC().Format(timeFormat) + " unless its GPU is used; the date is confirmed 24h before.")
+	if !strings.Contains(block, want) {
+		t.Errorf("the idle row lacks %q:\n%s", want, block)
+	}
+	s.kube.mu.Lock()
+	s.kube.params.Data[usage.ParamIdleRelease] = "Off"
+	s.kube.mu.Unlock()
+	if block := assignmentOf(t, namespacesBody(t, s), "team-b", "dozing"); strings.Contains(block, "Release expected") {
+		t.Errorf("the idle row expects a release while the release is off:\n%s", block)
 	}
 }

@@ -864,3 +864,27 @@ func TestApprovalsWaitingCachesTheOutage(t *testing.T) {
 		t.Errorf("%d lists for three counts during an outage, want 1", lists-lists0)
 	}
 }
+
+// Round 8 of decision 42: a lifetime-limit save that returns to Approvals
+// reads the limit fresh there, so the row is enabled at once instead of
+// "limit 0" for the inventory cache's lifetime.
+func TestApprovalsReadsTheLimitFreshAfterASave(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	setLifetimeLimit(s, "")
+	waitingLifetimeRequest(s, "team-b", "wanted")
+	body := s.do(http.MethodGet, "/admin/approvals", "root").Body.String()
+	if f := formTo(t, body, "/admin/approvals/team-b/wanted/approve"); !strings.Contains(f.HTML, "disabled") {
+		t.Fatalf("Approve is enabled with a limit of 0:\n%s", f.HTML)
+	}
+	rec := s.adminPost(t, "/admin/pools/pool-a", "root", poolSave(s.kube.pool("pool-a").ResourceVersion, "enabled", "on", formLifetimeLimit, "40", "back", "approvals"), true)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != routeAdminApprovals {
+		t.Fatalf("the save from Approvals: %d to %q", rec.Code, rec.Header().Get("Location"))
+	}
+	setLifetimeLimit(s, "40Gi")        // the cluster has the saved limit; the cached view (5 s) still says 0
+	s.clk.Advance(inventoryMinRefresh) // the save's round trip: a refresh is honoured, the cache alone is not over
+	body = s.do(http.MethodGet, "/admin/approvals", "root", "Cookie", flashCookie+"=pool-saved").Body.String()
+	if f := formTo(t, body, "/admin/approvals/team-b/wanted/approve"); strings.Contains(f.HTML, "disabled") || strings.Contains(body, "limit 0") {
+		t.Errorf("Approvals still shows the old limit right after the save:\n%s", textOf(mainContent(body)))
+	}
+}

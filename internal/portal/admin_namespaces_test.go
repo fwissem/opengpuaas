@@ -565,7 +565,7 @@ func TestAdminNamespacesSayRemovalIsWithOC(t *testing.T) {
 	body := s.do(http.MethodGet, routeAdminNamespaces, "root").Body.String()
 	for _, want := range []string{
 		"To remove a team or a level, a cluster administrator uses oc (<code>oc label namespace NAME KEY-</code>).",
-		`name="team" value="team-a" list="known-teams" maxlength="63" size="12" placeholder="no team" required>`,
+		`name="team" value="team-a" list="known-teams" maxlength="63" size="12" placeholder="team name" required title="To remove the team, a cluster administrator uses oc (oc label namespace NAME KEY-); the portal sets or changes it.">`,
 		`<label for="level-team-a">Level of team-a (removal with oc)</label>`,
 	} {
 		if !strings.Contains(body, want) {
@@ -580,5 +580,27 @@ func TestAdminNamespacesSayRemovalIsWithOC(t *testing.T) {
 	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), `<a href="/admin/namespaces" aria-current="page"`) ||
 		!strings.Contains(rec.Body.String(), "is done with oc by a cluster administrator") {
 		t.Errorf("a save with an empty team: %d, current section or sentence missing:\n%s", rec.Code, textOf(mainContent(rec.Body.String())))
+	}
+}
+
+// Round 8 of decision 42: when a label was removed or changed with oc after a
+// portal change, the row says so instead of contradicting its trail line.
+func TestAdminNamespacesSayChangedOutsideThePortal(t *testing.T) {
+	t.Parallel()
+	s, _ := newLabelServer(t)
+	s.kube.mu.Lock()
+	ns := s.kube.namespaces["team-a"]
+	ns.Annotations = map[string]string{annotationTrail: `[{"at":"2026-01-01T00:00:00Z","by":"carol","what":"team none → team-a; level none → gold","generation":0}]`}
+	s.kube.mu.Unlock()
+	body := s.do(http.MethodGet, routeAdminNamespaces, "root").Body.String()
+	row := regexp1(t, body, `(?s)<tr id="ns-team-a">.*?</tr>`)
+	if !strings.Contains(row, `changed outside the portal since <time datetime="2026-01-01T00:00:00Z"`) {
+		t.Errorf("the row whose level differs from its trail does not say so:\n%s", row)
+	}
+	s.kube.mu.Lock()
+	ns.Annotations[annotationTrail] = `[{"at":"2026-01-01T00:00:00Z","by":"carol","what":"team none → team-a; level none → default","generation":0}]`
+	s.kube.mu.Unlock()
+	if row := regexp1(t, s.do(http.MethodGet, routeAdminNamespaces, "root").Body.String(), `(?s)<tr id="ns-team-a">.*?</tr>`); strings.Contains(row, "changed outside the portal") {
+		t.Errorf("a row whose labels match its trail says it changed outside:\n%s", row)
 	}
 }
