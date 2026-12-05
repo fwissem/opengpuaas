@@ -2,7 +2,9 @@ package portal
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -79,6 +81,19 @@ type InventoryView struct {
 	// (claimsOf: by resource pool and name, or by name alone for one
 	// reserved before status.resourcePool existed); never serialised.
 	allocated map[string]map[[2]string]bool
+	// version is a hash of what the view shows (Pools and MarkingKnown,
+	// not GeneratedAt), set once per build for GET /api/v1/version: two
+	// builds of the same cluster give the same version.
+	version string
+}
+
+// inventoryVersion hashes the serialised pools of v.
+func inventoryVersion(v *InventoryView) string {
+	h := fnv.New64a()
+	enc := json.NewEncoder(h)
+	_ = enc.Encode(v.MarkingKnown)
+	_ = enc.Encode(v.Pools)
+	return strconv.FormatUint(h.Sum64(), 16)
 }
 
 // PoolView is one GPU pool.
@@ -413,6 +428,7 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 			}
 		}
 	}
+	view.version = inventoryVersion(view)
 	return view, nil
 }
 

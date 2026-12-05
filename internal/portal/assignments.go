@@ -1231,7 +1231,7 @@ func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 		}
 		data.CSRF = tok
 	}
-	data.NS = page
+	data.NS, data.Live = page, true
 	s.render(w, r, "namespaces", data)
 }
 

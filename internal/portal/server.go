@@ -201,6 +201,7 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		routeMe:             s.handleMe,
 		routeNamespaces:     s.handleNamespaces,
 		routeAPIInventory:   s.handleInventoryAPI,
+		routeVersion:        s.handleVersionAPI,
 		routeInventory:      s.handleInventoryPage,
 		routeRoot:           s.handleRoot,
 		routeNamespacesPage: s.handleNamespacesPage,

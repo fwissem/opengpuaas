@@ -10,7 +10,7 @@
 <link rel="stylesheet" href="/static/portal.css">
 {{block "head" .}}{{end}}
 </head>
-<body>
+<body{{if .Live}} data-live{{end}}>
 <div class="pf-v6-c-page shell{{if not .User}} shell-bare{{end}}">
 <a class="pf-v6-c-skip-to-content pf-v6-c-button pf-m-primary" href="#main">Skip to content</a>
 <header class="pf-v6-c-masthead masthead">

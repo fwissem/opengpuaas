@@ -371,7 +371,7 @@ func (s *Server) handleAdminApprovalsPage(w http.ResponseWriter, r *http.Request
 		return
 	}
 	s.setApprovalsWaiting(page.Total)
-	data.AdminL = page
+	data.AdminL, data.Live = page, true
 	s.render(w, r, "admin_approvals", data)
 }
 

@@ -105,7 +105,7 @@ func (s *Server) handleAdminOverviewPage(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	pd.AdminO = page
+	pd.AdminO, pd.Live = page, true
 	s.render(w, r, "admin_overview", pd)
 }
 
