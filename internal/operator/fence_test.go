@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -121,6 +122,100 @@ func TestWriteProtectionPolicy(t *testing.T) {
 	}
 	if len(policy.GetAnnotations()) != 0 {
 		t.Errorf("annotations without a record: %v", policy.GetAnnotations())
+	}
+}
+
+// policyVariables are the write protection's variables by name, and its one
+// validation.
+func policyVariables(t *testing.T) (map[string]string, string) {
+	t.Helper()
+	policy := WriteProtection(testID, nil)[0]
+	vars, _, _ := unstructured.NestedSlice(policy.Object, "spec", "variables")
+	out := map[string]string{}
+	for _, v := range vars {
+		m := v.(map[string]any)
+		out[m["name"].(string)] = m["expression"].(string)
+	}
+	validations, _, _ := unstructured.NestedSlice(policy.Object, "spec", "validations")
+	if len(validations) != 1 {
+		t.Fatalf("validations %v, want one", validations)
+	}
+	return out, validations[0].(map[string]any)["expression"].(string)
+}
+
+// TestWriteProtectionPortalTokenBranch: decision 35. A request whose token
+// carries the portal's role scope meets only the scoped branch: an update of
+// the main resource of a trusted spec, changing spec.mig and the trail alone,
+// that the token itself may patch. Every other request meets the branch of
+// decision 19 unchanged, so a cluster administrator's scoped token can do no
+// more than the scoped branch allows.
+func TestWriteProtectionPortalTokenBranch(t *testing.T) {
+	vars, validation := policyVariables(t)
+	const decision19 = `variables.isClusterAdmin || (variables.isOperator && (variables.subResource == "status" || (variables.subResource == "" && request.operation == "UPDATE" && object.spec == oldObject.spec)))`
+	want := `variables.isPortalToken ? (variables.subResource == "" && request.operation == "UPDATE" && variables.trusted && variables.migOnly && ` +
+		`authorizer.group("opengpuaas.io").resource("opengpuaas").name("cluster").check("patch").allowed()) : (` + decision19 + `)`
+	if validation != want {
+		t.Errorf("validation\n%s\nwant\n%s", validation, want)
+	}
+	scope := vars["isPortalToken"]
+	if !strings.HasPrefix(scope, "has(request.userInfo.extra) && ") ||
+		!strings.Contains(scope, `request.userInfo.extra["scopes.authorization.openshift.io"].exists(s, s.startsWith("role:opengpuaas-namespace-labeler:"))`) {
+		t.Errorf("isPortalToken %q: want has() first and the labeler role scope prefix", scope)
+	}
+	if got := vars["trusted"]; got != `!has(oldObject.status) || !has(oldObject.status.untrustedGeneration) || oldObject.status.untrustedGeneration < oldObject.metadata.generation` {
+		t.Errorf("trusted %q", got)
+	}
+	migOnly := vars["migOnly"]
+	for _, want := range []string{
+		`(has(object.metadata.labels) ? object.metadata.labels : {}) == (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {})`,
+		`(has(object.metadata.finalizers) ? object.metadata.finalizers : []) == (has(oldObject.metadata.finalizers) ? oldObject.metadata.finalizers : [])`,
+		`(has(object.metadata.ownerReferences) ? object.metadata.ownerReferences : []) == (has(oldObject.metadata.ownerReferences) ? oldObject.metadata.ownerReferences : [])`,
+		`variables.newAnnotations.all(k, k == "opengpuaas.io/trail" || (k in variables.oldAnnotations && variables.oldAnnotations[k] == variables.newAnnotations[k]))`,
+		`variables.oldAnnotations.all(k, k == "opengpuaas.io/trail" || k in variables.newAnnotations)`,
+	} {
+		if !strings.Contains(migOnly, want) {
+			t.Errorf("migOnly lacks %s", want)
+		}
+	}
+	if strings.Contains(migOnly, "spec.mig") {
+		t.Errorf("migOnly compares spec.mig: %s", migOnly)
+	}
+}
+
+// TestWriteProtectionMIGOnlyCoversEverySpecField: every field of
+// OpenGPUaaSSpec but mig is compared in migOnly, so a field added later
+// cannot be written with a portal token unnoticed; and spec.mig holds only
+// the two fields the portal writes.
+func TestWriteProtectionMIGOnlyCoversEverySpecField(t *testing.T) {
+	vars, _ := policyVariables(t)
+	tags := func(v any) []string {
+		var out []string
+		ty := reflect.TypeOf(v)
+		for i := range ty.NumField() {
+			name, _, _ := strings.Cut(ty.Field(i).Tag.Get("json"), ",")
+			out = append(out, name)
+		}
+		return out
+	}
+	spec := tags(v1alpha1.OpenGPUaaSSpec{})
+	if len(spec) < 20 {
+		t.Fatalf("OpenGPUaaSSpec fields %v", spec)
+	}
+	for _, f := range spec {
+		if f == "mig" {
+			continue
+		}
+		// CEL escapes a property named like a reserved word.
+		if f == "namespace" {
+			f = "__namespace__"
+		}
+		want := fmt.Sprintf("has(object.spec.%[1]s) == has(oldObject.spec.%[1]s) && (!has(object.spec.%[1]s) || object.spec.%[1]s == oldObject.spec.%[1]s)", f)
+		if !strings.Contains(vars["migOnly"], want) {
+			t.Errorf("migOnly does not compare spec.%s", f)
+		}
+	}
+	if mig := tags(v1alpha1.OpenGPUaaSMIG{}); !slices.Equal(mig, []string{"mode", "technologyPreviewAcknowledged"}) {
+		t.Errorf("OpenGPUaaSMIG fields %v: the portal's switch writes mode and technologyPreviewAcknowledged only; review the scoped branch", mig)
 	}
 }
 

@@ -1,17 +1,23 @@
-# The role scope of the portal's tokens (decision 24, docs/architecture.md
-# section 4). The proxy asks for role:opengpuaas-namespace-labeler:* beside
-# user:info and user:check-access, and the OAuth client opengpuaas allows
-# exactly that, so a forwarded token can at most get and patch namespaces,
-# and only where its user's own RBAC already allows it (OpenShift authorizes
-# such a token as the user's rights intersected with this role). The policy
-# namespace-label-fence limits such a patch to the team, organisation and
-# level labels and the trail annotation.
+# The role scope of the portal's tokens (decisions 24 and 35,
+# docs/architecture.md section 4). The proxy asks for
+# role:opengpuaas-namespace-labeler:* beside user:info and user:check-access,
+# and the OAuth client opengpuaas allows exactly that, so a forwarded token
+# can at most get and patch namespaces and the install object OpenGPUaaS
+# named cluster, and only where its user's own RBAC already allows it
+# (OpenShift authorizes such a token as the user's rights intersected with
+# this role). The name dates from decision 24 and is kept, so that no session
+# has to sign in again.
+#  - Namespaces (the Namespaces page): the policy namespace-label-fence
+#    limits such a patch to the team, organisation and level labels and the
+#    trail annotation.
+#  - The install object (the MIG switch of the Settings page): the operator's
+#    policy opengpuaas-write-protection limits such a patch to spec.mig and
+#    the trail annotation of a trusted spec.
 #
 # Bound to nobody, on purpose: it is a scope reference, not a grant. A
 # binding would give its subjects a namespace write right (preflight check
-# 16 would report them). The portal's ServiceAccount has no namespace write
-# right either; the portal writes the labels with the administrator's own
-# token.
+# 16 would report them). The portal's ServiceAccount has neither right; the
+# portal writes with the administrator's own token.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -21,4 +27,8 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: ["namespaces"]
+    verbs: ["get", "patch"]
+  - apiGroups: ["opengpuaas.io"]
+    resources: ["opengpuaas"]
+    resourceNames: ["cluster"]
     verbs: ["get", "patch"]

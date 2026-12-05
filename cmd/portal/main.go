@@ -175,6 +175,11 @@ func run(cfg portal.Config, logger *slog.Logger) error {
 	// The Namespaces page writes with the administrator's own token, through
 	// a client that carries none of the ServiceAccount's credentials.
 	srv.SetNamespacePatcher(portal.UserNamespacePatcher(restCfg))
+	// So does the MIG switch of the Settings page (decision 35); the
+	// cluster's version is read from /version with the portal's identity,
+	// which needs no right.
+	srv.SetInstallObjectClient(portal.UserInstallObjectClient(restCfg))
+	srv.SetClusterVersion(portal.DiscoveryClusterVersion(restCfg))
 
 	var certs, metricsCerts *certwatcher.CertWatcher
 	if cfg.TLSCertFile != "" {

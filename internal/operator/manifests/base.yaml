@@ -2756,6 +2756,15 @@ rules:
   verbs:
   - get
   - patch
+- apiGroups:
+  - opengpuaas.io
+  resourceNames:
+  - cluster
+  resources:
+  - opengpuaas
+  verbs:
+  - get
+  - patch
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -2843,6 +2852,7 @@ rules:
   - admissionregistration.k8s.io
   resourceNames:
   - namespace-label-fence
+  - opengpuaas-write-protection
   resources:
   - validatingadmissionpolicies
   - validatingadmissionpolicybindings

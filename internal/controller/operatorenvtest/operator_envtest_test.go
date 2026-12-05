@@ -75,9 +75,11 @@ var (
 	sameName  client.Client
 	editor    client.Client
 	clientset *kubernetes.Clientset
-	rec       *operator.Reconciler
-	ctx       = context.Background()
-	crKey     = types.NamespacedName{Name: v1alpha1.OpenGPUaaSName}
+	// restCfg is envtest's administrator configuration, for impersonation.
+	restCfg *rest.Config
+	rec     *operator.Reconciler
+	ctx     = context.Background()
+	crKey   = types.NamespacedName{Name: v1alpha1.OpenGPUaaSName}
 )
 
 func TestMain(m *testing.M) { os.Exit(run(m)) }
@@ -96,6 +98,7 @@ func run(m *testing.M) int {
 		fmt.Fprintf(os.Stderr, "start envtest (is KUBEBUILDER_ASSETS set?): %v\n", err)
 		return 1
 	}
+	restCfg = cfg
 	defer func() {
 		if err := env.Stop(); err != nil {
 			fmt.Fprintf(os.Stderr, "stop envtest: %v\n", err)
@@ -671,6 +674,7 @@ func TestOperatorLifecycle(t *testing.T) {
 		{"the GPUPool rights are rendered and the operator may read every GPUPool", testGPUPoolRights},
 		{"the operator's own ReplicaSets and Pods do not stop it once the namespace is marked", testOwnWorkloads},
 		{"write protection admits only cluster administrators and the operator", testWriteProtection},
+		{"a portal token may change only spec.mig and the trail", testWriteProtectionPortalToken},
 		{"no reconcile while the write protection differs", testWriteProtectionDiffers},
 		{"a spec written while the write protection was missing is not trusted", testUntrustedSpec},
 		{"an invalid spec keeps the last valid one in force", testInvalidSpecRepairs},
@@ -1494,6 +1498,126 @@ func testWriteProtection(t *testing.T) {
 	// A cluster administrator may.
 	if err := admin.Update(ctx, cr.DeepCopy(), client.DryRunAll); err != nil {
 		t.Errorf("update by a cluster administrator: %v", err)
+	}
+}
+
+// testWriteProtectionPortalToken (decision 35): with the portal's role scope,
+// a user whose RBAC allows every write of the OpenGPUaaS may change spec.mig
+// and the trail annotation of a trusted spec, and nothing else; without the
+// scope, decision 19's rule decides. Envtest has no OpenShift scope
+// authorizer: the scope is the impersonated extra, and only the policy
+// stands between it and the change. Every write is a dry run, but the
+// untrusted generation, which is restored.
+func testWriteProtectionPortalToken(t *testing.T) {
+	const user = "envtest-mig-switcher"
+	for _, obj := range []client.Object{
+		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: user}, Rules: []rbacv1.PolicyRule{{
+			APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"opengpuaas", "opengpuaas/status"},
+			Verbs: []string{"get", "patch", "update", "delete"},
+		}}},
+		&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: user},
+			RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: user},
+			Subjects: []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: user}}},
+	} {
+		if err := admin.Create(ctx, obj); err != nil {
+			t.Fatalf("create %T %s: %v", obj, obj.GetName(), err)
+		}
+		t.Cleanup(func() {
+			if err := admin.Delete(ctx, obj); err != nil {
+				t.Errorf("delete %T %s: %v", obj, obj.GetName(), err)
+			}
+		})
+	}
+	as := func(id rest.ImpersonationConfig) client.Client {
+		c := rest.CopyConfig(restCfg)
+		c.Impersonate = id
+		cl, err := client.New(c, client.Options{Scheme: admin.Scheme()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cl
+	}
+	scoped := as(rest.ImpersonationConfig{UserName: user, Groups: []string{"system:authenticated"}, Extra: map[string][]string{
+		"scopes.authorization.openshift.io": {"user:info", "user:check-access", "role:opengpuaas-namespace-labeler:*"},
+	}})
+	unscoped := as(rest.ImpersonationConfig{UserName: "envtest-unscoped-admin", Groups: []string{"system:masters", "system:authenticated"}})
+	patch := func(c client.Client, body string) error {
+		obj := unstr(v1alpha1.GroupVersion.String(), "OpenGPUaaS")
+		obj.SetName(v1alpha1.OpenGPUaaSName)
+		return c.Patch(ctx, obj, client.RawPatch(types.MergePatchType, []byte(body)), client.DryRunAll)
+	}
+	const trail = `"metadata":{"annotations":{"opengpuaas.io/trail":"[]"}}`
+	toDynamic := `{` + trail + `,"spec":{"mig":{"mode":"Dynamic","technologyPreviewAcknowledged":true}}}`
+	toStatic := `{` + trail + `,"spec":{"mig":{"mode":"Static","technologyPreviewAcknowledged":null}}}`
+	eventually(t, "the switch to Dynamic with the portal's scope", func() error { return patch(scoped, toDynamic) })
+	if err := patch(scoped, toStatic); err != nil {
+		t.Errorf("the switch to Static with the portal's scope: %v", err)
+	}
+	if err := patch(scoped, `{`+trail+`}`); err != nil {
+		t.Errorf("the trail alone with the portal's scope: %v", err)
+	}
+	// An annotation that is there (a real write), so that its removal can be
+	// tried; removed again when the step ends.
+	annotate := func(value string) error {
+		obj := unstr(v1alpha1.GroupVersion.String(), "OpenGPUaaS")
+		obj.SetName(v1alpha1.OpenGPUaaSName)
+		return admin.Patch(ctx, obj, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"example.com/kept":`+value+`}}}`)))
+	}
+	if err := annotate(`"x"`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := annotate("null"); err != nil {
+			t.Errorf("remove the test's annotation: %v", err)
+		}
+	})
+	for what, body := range map[string]string{
+		"spec.teamLabel":            `{"spec":{"teamLabel":"example.com/squad"}}`,
+		"spec.mig with spec.images": `{"spec":{"mig":{"mode":"Dynamic","technologyPreviewAcknowledged":true},"images":{"application":"` + digestOther + `"}}}`,
+		"a label":                   `{"metadata":{"labels":{"example.com/probe":"x"}}}`,
+		"a finalizer":               `{"metadata":{"finalizers":["example.com/probe"]}}`,
+		"another annotation":        `{"metadata":{"annotations":{"example.com/probe":"x"}}}`,
+		"an annotation removed":     `{"metadata":{"annotations":{"example.com/kept":null}}}`,
+		"an owner reference": `{"metadata":{"ownerReferences":[{"apiVersion":"v1","kind":"Namespace","name":"default",` +
+			`"uid":"00000000-0000-0000-0000-000000000001"}]}}`,
+	} {
+		if err := deniedBy(patch(scoped, body)); err != nil {
+			t.Errorf("%s with the portal's scope: %v", what, err)
+		}
+		if err := patch(unscoped, body); err != nil {
+			t.Errorf("%s as a cluster administrator without the scope: %v", what, err)
+		}
+	}
+	st := getCR(t)
+	st.Status.Namespace = "elsewhere"
+	if err := deniedBy(scoped.Status().Update(ctx, st, client.DryRunAll)); err != nil {
+		t.Errorf("a status update with the portal's scope: %v", err)
+	}
+	if err := deniedBy(scoped.Delete(ctx, getCR(t), client.DryRunAll)); err != nil {
+		t.Errorf("a delete with the portal's scope: %v", err)
+	}
+	// An untrusted spec: a switch would raise the generation and re-trust it.
+	cr := getCR(t)
+	saved := cr.Status.UntrustedGeneration
+	cr.Status.UntrustedGeneration = cr.Generation
+	if err := admin.Status().Update(ctx, cr); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cr := getCR(t)
+		cr.Status.UntrustedGeneration = saved
+		if err := admin.Status().Update(ctx, cr); err != nil {
+			t.Errorf("restore status.untrustedGeneration: %v", err)
+		}
+	})
+	if err := deniedBy(patch(scoped, toDynamic)); err != nil {
+		t.Errorf("the switch of an untrusted spec with the portal's scope: %v", err)
+	}
+	if err := deniedBy(patch(scoped, `{`+trail+`}`)); err != nil {
+		t.Errorf("the trail alone on an untrusted spec with the portal's scope: %v", err)
+	}
+	if err := patch(unscoped, toDynamic); err != nil {
+		t.Errorf("the same as a cluster administrator without the scope: %v", err)
 	}
 }
 

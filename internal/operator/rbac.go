@@ -86,6 +86,10 @@ func GrantedRules() []rbacv1.PolicyRule {
 		rule("discovery.k8s.io", strs("endpointslices"), strs("get", "list", "watch")),
 		// The operator also reads namespaces.
 		rule("", strs("namespaces"), strs("get", "list", "watch")),
+		// The portal's token scope (opengpuaas-namespace-labeler, decision
+		// 35): the install object by its only name. The write protection
+		// admits the operator's own patches only for what it writes itself.
+		rule(opengpuaasGroup, strs("opengpuaas"), strs("get", "patch"), v1alpha1.OpenGPUaaSName),
 		// The operator's leader election also records events.
 		rule("", strs("events"), strs("list", "create", "patch")),
 		rule("authentication.k8s.io", strs("tokenreviews"), strs("create")),
