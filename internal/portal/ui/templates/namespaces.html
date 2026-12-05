@@ -77,7 +77,7 @@
       {{if and .Maintenance (not .CardUnhealthy)}}<span class="label {{.MaintenanceClass}}">{{withLocalTimes .Maintenance}}</span>{{end}}
       <span class="label">{{.Kind}}</span>
       {{if .Chip}}<span class="label{{with .ChipClass}} {{.}}{{end}}">{{.Chip}}</span>{{end}}
-      {{/* The end, said once (decision 37): the date, and the time left while it shows; amber when soon. */}}{{if .Lifetime}}<span class="muted">never expires</span>{{else if .ExpiresAt}}<span class="muted">Ends {{template "localtime" .ExpiresAt}}{{if and .EndsIn (not .EndsSoon)}}, in {{.EndsIn}}{{end}}</span>{{if .EndsSoon}} <span class="label label-yellow">in {{.EndsIn}}</span>{{end}}{{end}}
+      {{/* The end, said once (decision 37): the date, and the time left while it shows; amber when soon. A Lifetime says "Expires: never" in the facts and nothing here (decision 42). */}}{{if and .ExpiresAt (not .Lifetime)}}<span class="muted">Ends {{template "localtime" .ExpiresAt}}{{if and .EndsIn (not .EndsSoon)}}, in {{.EndsIn}}{{end}}</span>{{if .EndsSoon}} <span class="label label-yellow">in {{.EndsIn}}</span>{{end}}{{end}}
       {{with .Usage}}{{if .Label}}<span class="label{{with .LabelClass}} {{.}}{{end}}">{{withLocalTimes .Label}}</span>{{end}}{{end}}
       {{.Spark}}
     </div>
@@ -89,7 +89,7 @@
     {{if .ChipAlert}}<div class="alert alert-danger" role="alert">{{withLocalTimes (gb .ChipNote)}}</div>{{else if .ChipNote}}<div class="alert alert-info" role="status">{{withLocalTimes (gb .ChipNote)}}</div>{{end}}
     {{with .Usage}}
     <div class="usage{{if eq .State "Unknown"}} muted{{end}}">
-      {{if eq .State "Unknown"}}<p>Last figures, before the usage became unknown. While it is unknown, nothing is flagged or released.</p>{{end}}
+      {{if and (eq .State "Unknown") .Label}}<p>Last figures, before the usage became unknown. While it is unknown, nothing is flagged or released.</p>{{end}}
       <p>{{gb .Figures}}</p>
       {{/* With the charts, their figures say the use and the last activity. */}}
       {{if and .Use (not $drawn)}}<p>{{.Use}}</p>{{end}}
@@ -125,8 +125,8 @@
         </details></dd>
       <dt>Pods using it</dt><dd>{{.Consumers}}</dd>
       <dt>Requested by</dt><dd>{{if .Requester}}{{.Requester}}{{else}}<span class="muted">-</span>{{end}}</dd>
-      <dt>Created</dt><dd>{{template "localtime" .CreatedAt}}, for {{days .Duration}}</dd>
-      {{if not .ExpiresAt}}<dt>Expires</dt><dd><span class="muted">not set yet</span></dd>{{end}}
+      <dt>Created</dt><dd>{{template "localtime" .CreatedAt}}{{if not .Lifetime}}, for {{days .Duration}}{{end}}</dd>
+      {{if .Lifetime}}<dt>Expires</dt><dd>never</dd>{{else if not .ExpiresAt}}<dt>Expires</dt><dd><span class="muted">not set yet</span></dd>{{end}}
       {{if .MaintenanceFrom}}<dt>Card in maintenance from</dt><dd>{{withLocalTimes .MaintenanceFrom}}</dd>{{end}}
       {{if .DeleteText}}<dt>Will be deleted on</dt><dd>{{template "localtime" .DeleteAfter}}</dd>{{end}}
       {{if .StopText}}<dt>Pods stopped on</dt><dd>{{template "localtime" .DeleteAfter}}</dd>{{end}}

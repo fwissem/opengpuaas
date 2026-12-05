@@ -726,8 +726,9 @@ func (v *AssignmentView) lifetimeChip(a *v1alpha1.GPUReservation) {
 	ap := a.Spec.Approval
 	switch {
 	case reservation.LifetimeActive(a):
-		// A kind, not a state: a plain chip (decision 37).
-		v.Lifetime, v.Chip, v.ChipClass = true, "Lifetime", ""
+		// A kind, not a state: the Kind chip says it, and no second chip
+		// (decision 42).
+		v.Lifetime = true
 	case ap == nil:
 		v.Chip, v.ChipClass = "Lifetime requested, waiting for an administrator", "label-blue"
 		v.ChipNote = "Runs as Timed until " + until + " unless an administrator approves it."

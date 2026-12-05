@@ -210,6 +210,12 @@ func (s *Server) renderStatus(w http.ResponseWriter, r *http.Request, code int, 
 	if s.publicOrigin == "" && name != "relogin" && (data.Message == nil || data.Message.Text != writesDisabledText) {
 		data.WritesDisabled = writesDisabledText
 	}
+	// The count of the Lifetime requests waiting, on every page of an
+	// administrator (decision 41): the badge of the Approvals entry and the
+	// bell. A normal user's page never carries it (F6).
+	if data.Admin && data.User != "" {
+		data.ApprovalsWaiting = s.approvalsWaiting(r.Context())
+	}
 	// The header's Sign out form, on every page that shows a user: it needs
 	// the user's CSRF token, which only some pages ask for themselves.
 	if data.User != "" {

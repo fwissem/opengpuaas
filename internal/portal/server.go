@@ -141,6 +141,9 @@ type Server struct {
 	publicOrigin string
 	// history is the cache of the Admin view's history (admin.go).
 	history historyCache
+	// waiting is the count of the Lifetime requests waiting for a decision,
+	// shown on every administrator page (admin_approvals.go).
+	waiting waitingCount
 	// listings are the cluster-wide lists of My namespaces (assignments.go).
 	listings listingCache
 	// teamSets are the readers' teams of the Inventory and the pools whose

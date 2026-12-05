@@ -192,7 +192,11 @@ code, .snippet { font-family: var(--gp-font-mono); font-size: var(--gp-fs-label)
    toggle opens it full over the page (without script: the #sidebar target). */
 .pf-v6-c-page.shell {
   display: grid;
+  /* PatternFly caps the page at one screen (height and max-height); both are
+     reset, or the grid stays one screen tall, the main area overflows it, and
+     the sticky masthead and side menu have no room to stick (decision 41). */
   height: auto;
+  max-height: none;
   min-height: 100vh;
   min-height: 100dvh;
   grid-template-columns: var(--gp-sidebar-w) minmax(0, 1fr);
@@ -263,6 +267,16 @@ code, .snippet { font-family: var(--gp-font-mono); font-size: var(--gp-fs-label)
 .theme-switch:focus-visible { outline: 2px solid var(--gp-focus); outline-offset: 2px; }
 /* Sign out: PatternFly's secondary small button, drawn in the accent. */
 .masthead .pf-v6-c-button.pf-m-secondary { --pf-v6-c-button--m-secondary--Color: var(--gp-link); --pf-v6-c-button--m-secondary--BorderColor: var(--gp-accent); }
+/* The bell (decision 41): an administrator's count of the Lifetime requests
+   waiting, on every page, leading to Approvals; not rendered at zero. */
+.masthead .bell {
+  display: inline-flex; align-items: center; gap: var(--gp-s1);
+  min-height: 2.25rem; padding: 0 var(--gp-s2);
+  border-radius: var(--gp-radius-pill); color: var(--gp-ink);
+}
+.masthead .bell:hover { background: var(--gp-raised); color: var(--gp-ink); }
+.masthead .bell:active { background: var(--gp-line-strong); }
+.masthead .bell .nav-icon { color: var(--gp-ink); }
 
 /* The side menu. */
 .shell .sidebar {
@@ -326,6 +340,7 @@ code, .snippet { font-family: var(--gp-font-mono); font-size: var(--gp-fs-label)
 .nav-icon-approvals { --gp-icon: "\f00c"; }      /* check */
 .nav-icon-fragmentation { --gp-icon: "\f12e"; }  /* puzzle-piece */
 .nav-icon-guide { --gp-icon: "\f02d"; }          /* book */
+.nav-icon-bell { --gp-icon: "\f0f3"; }           /* bell: the masthead's count of requests waiting */
 .nav-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .sidebar .pf-v6-c-badge { margin-inline-start: auto; }
 .sidebar .pf-v6-c-nav__section { margin-block-start: var(--gp-s3); padding-block-start: var(--gp-s3); border-block-start: 1px solid var(--gp-line); }

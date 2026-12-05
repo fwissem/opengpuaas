@@ -63,6 +63,16 @@ type UsageView struct {
 	Suggested                        string     `json:"-"`
 }
 
+// noPodText is the one sentence of a reservation no pod uses yet.
+const noPodText = "No pod uses this reservation yet, so there is nothing to measure."
+
+// nothingToMeasure tells that no pod uses ga and nothing was ever measured
+// on it (no activity, no peak): there is nothing to measure yet.
+func nothingToMeasure(ga *v1alpha1.GPUReservation) bool {
+	st := ga.Status.Usage
+	return len(ga.Status.Consumers) == 0 && (st == nil || (st.LastActivity == nil && st.PeakMemory == nil))
+}
+
 // usageOf is the usage view of a, nil when the controller published neither
 // figures nor an Idle condition (no activity source). v is the row built so
 // far: an expired row, or one being released, gets no release warning.
@@ -93,6 +103,12 @@ func usageOf(a *v1alpha1.GPUReservation, v *AssignmentView, now time.Time) *Usag
 	}
 	u.figures(a, st)
 	u.state(reservation.LifetimeActive(a), v.Expired || v.Deleting, now)
+	// Unknown with no pod and nothing ever measured is not an unknown usage:
+	// there is nothing to measure yet (decision 42); the charts' empty
+	// sentence says so once.
+	if u.State == usageUnknown && nothingToMeasure(a) {
+		u.Label, u.StateWord, u.StateAt, u.StateNote = "", "No pod yet", nil, "nothing to measure"
+	}
 	return u
 }
 

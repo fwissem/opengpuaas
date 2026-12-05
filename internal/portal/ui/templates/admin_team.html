@@ -75,8 +75,9 @@
       </div>
       <div class="field">
         <label for="lifetimeLimit-{{.Pool}}">Lifetime limit override (GB of GPU memory)</label>
-        <input type="text" inputmode="numeric" id="lifetimeLimit-{{.Pool}}" name="lifetimeLimit" value="{{.Lifetime}}" size="8" maxlength="12" placeholder="{{.PoolLifetime}}">
+        <input type="text" inputmode="numeric" id="lifetimeLimit-{{.Pool}}" name="lifetimeLimit" value="{{.Lifetime}}" size="8" maxlength="12" placeholder="{{.PoolLifetime}}"{{if .Prefill}} autofocus{{end}}>
         <p class="muted">What the team's active Lifetime reservations may hold in the pool, inside its quota. Empty follows the pool's lifetime limit per team: {{.PoolLifetime}}. Whole GB, at most 1048576.</p>
+        {{if .Prefill}}<input type="hidden" name="back" value="approvals"><p class="muted">Proposed from Approvals: the size of the request waiting. The save leads back to Approvals.</p>{{end}}
       </div>
       {{if .Caps}}
       <fieldset class="field">

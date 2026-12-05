@@ -182,7 +182,7 @@ A **Lifetime** reservation never expires. An administrator must approve it.
 
 1. Ask for it when you reserve (tick **Request Lifetime** on Reserve a GPU), or later on My namespaces (press **Request Lifetime** on a Timed reservation).
 2. The reservation shows **Lifetime requested, waiting for an administrator**: the request is awaiting approval. Until an administrator decides, it runs as a Timed reservation to its end date: nothing is lost by waiting.
-3. Once approved, it stops expiring as soon as it fits your team's lifetime limit in the pool. While the limit is full, it keeps running as Timed.
+3. Once approved, it stops expiring as soon as it fits your team's lifetime limit in the pool. While the limit is full, it keeps running as Timed. Active, it shows the **Lifetime** chip, no duration, and "Expires: never".
 4. If it is refused, it keeps running as Timed to its end date, and the page shows the administrator's reason.
 
 ## Release a reservation
@@ -227,7 +227,7 @@ Each reservation that holds a GPU has a **Usage** block on [My namespaces](/name
 6. **Last 24 hours** and **Last 14 days** switch every chart of the page. The 24 hours are in 5-minute steps by default, the 14 days by the hour. Each reservation's row also has a small line of its GPU use over the last 24 hours.
 7. **Show as table** opens the same figures as a table, for a screen reader or to copy them.
 
-A new reservation reads "No measurements yet. The first is expected at" and a time. "Usage is not measured on this cluster." means the cluster has no activity source: nothing is flagged idle there. A gap in a line is a time without a reading. The charts show your own namespaces' reservations only.
+A new reservation reads "No measurements yet. The first is expected at" and a time. A reservation that no pod uses yet reads "No pod uses this reservation yet, so there is nothing to measure." "Usage is not measured on this cluster." means the cluster has no activity source: nothing is flagged idle there. A gap in a line is a time without a reading. The charts show your own namespaces' reservations only.
 
 ## What the messages mean
 

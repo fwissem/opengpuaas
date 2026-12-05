@@ -368,13 +368,9 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// The Approvals badge, from the list this page reads anyway.
-	for i := range list.Items {
-		if waitingDecision(&list.Items[i]) {
-			data.ApprovalsWaiting++
-		}
-	}
-	page.Tiles = adminTiles(list.Items, data.ApprovalsWaiting, inv)
+	// The requests waiting, from the list this page reads anyway; the badge
+	// and the bell take the count from the cache render fills.
+	page.Tiles = adminTiles(list.Items, s.setApprovalsWaiting(countUndecided(list.Items)), inv)
 	data.AdminA = page
 	s.render(w, r, "admin", data)
 }

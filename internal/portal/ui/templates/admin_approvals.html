@@ -16,6 +16,7 @@
     <input type="hidden" name="uid" value="{{.UID}}">
     <input type="hidden" name="resourceVersion" value="{{.Version}}">
     <button type="submit" class="btn btn-primary"{{if .Blocked}} disabled aria-describedby="why-switch"{{end}}>Make Lifetime</button>
+    {{if .FixLink}}<a class="btn btn-secondary" href="{{.FixLink}}">Set a lifetime limit</a>{{end}}
     <a href="/admin#{{.Namespace}}/{{.Name}}">Keep it Timed</a>
   </form>
   {{if .Blocked}}<p class="muted" id="why-switch">{{.Blocked}}</p>{{end}}
@@ -48,6 +49,7 @@
             <input type="hidden" name="uid" value="{{$r.UID}}">
             <input type="hidden" name="resourceVersion" value="{{$r.Version}}">
             <button type="submit" class="btn btn-primary"{{if $r.Blocked}} disabled aria-describedby="why-{{$i}}"{{end}}>Approve</button>
+            {{if $r.FixLink}}<a class="btn btn-secondary" href="{{$r.FixLink}}">Set a lifetime limit</a>{{end}}
           </form>
           {{if $r.Blocked}}<p class="muted" id="why-{{$i}}">{{$r.Blocked}}</p>{{end}}
           <form method="post" action="/admin/approvals/{{$r.Namespace}}/{{$r.Name}}/refuse" class="inline-form">

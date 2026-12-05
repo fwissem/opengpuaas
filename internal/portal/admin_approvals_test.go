@@ -125,6 +125,92 @@ func TestAdminApprovalsPageListsTheWaitingRequests(t *testing.T) {
 	}
 }
 
+// Decision 41: a request blocked by a lifetime limit of 0 offers the fix in
+// one step. "Set a lifetime limit" opens the team's form on the pool with the
+// request's size proposed and the save coming back to Approvals; a team with
+// no GPUTeam gets the pool's form, whose limit applies to every team. A
+// request that fits offers nothing.
+func TestAdminApprovalsOffersToSetALifetimeLimit(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	setLifetimeLimit(s, "")
+	waitingLifetimeRequest(s, "team-b", "wanted")
+	s.kube.gpuTeams = []v1alpha1.GPUTeam{teamObject("team-b", "team-b")}
+	body := s.do(http.MethodGet, "/admin/approvals", "root").Body.String()
+	f := formTo(t, body, "/admin/approvals/team-b/wanted/approve")
+	const teamLink = `<a class="btn btn-secondary" href="/admin/teams/team-b?pool=pool-a&amp;lifetime=20&amp;back=approvals#lifetimeLimit-pool-a">Set a lifetime limit</a>`
+	if !strings.Contains(f.HTML, "disabled") || !strings.Contains(f.HTML, teamLink) {
+		t.Errorf("the approve form of a request blocked by limit 0 lacks the disabled button or the action:\n%s", f.HTML)
+	}
+	s.kube.gpuTeams = nil
+	body = s.do(http.MethodGet, "/admin/approvals", "root").Body.String()
+	const poolLink = `<a class="btn btn-secondary" href="/admin/pools?pool=pool-a&amp;lifetime=20&amp;back=approvals#lifetimeLimit-pool-a">Set a lifetime limit</a>`
+	if f := formTo(t, body, "/admin/approvals/team-b/wanted/approve"); !strings.Contains(f.HTML, poolLink) {
+		t.Errorf("without a GPUTeam the action does not open the pool's form:\n%s", f.HTML)
+	}
+	setLifetimeLimit(s, "40Gi")
+	s.clk.Advance(InventoryCacheTTL) // the limits come from the cached inventory
+	if body := s.do(http.MethodGet, "/admin/approvals", "root").Body.String(); strings.Contains(body, "Set a lifetime limit") {
+		t.Error("a request that fits offers the action")
+	}
+}
+
+// The forms the action opens (decision 41): the lifetime-limit field of the
+// named pool proposes the size and a hidden field brings the save back to
+// Approvals; the prefill is taken whole or not at all, only for a listed pool,
+// a size the pool offers and the fixed return target; the save with it
+// answers with Approvals, any other return value with the page as always.
+func TestLifetimeLimitFormPrefilledFromApprovals(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	s.kube.gpuTeams = []v1alpha1.GPUTeam{teamObject("team-b", "team-b")}
+	const query = "pool=pool-a&lifetime=20&back=approvals"
+	body := s.do(http.MethodGet, "/admin/teams/team-b?"+query, "root").Body.String()
+	f := formTo(t, body, "/admin/teams/team-b/pools/pool-a")
+	if f.Fields.Get(formLifetimeLimit) != "20" || f.Fields.Get("back") != "approvals" || !strings.Contains(f.HTML, " autofocus") || !strings.Contains(f.HTML, "back to Approvals") {
+		t.Errorf("the team form is not prefilled for Approvals: %v\n%s", f.Fields, f.HTML)
+	}
+	if other := formTo(t, body, "/admin/teams/team-b/pools/pool-b"); other.Fields.Get(formLifetimeLimit) != "" || other.Fields.Get("back") != "" {
+		t.Errorf("another pool's form is prefilled: %v", other.Fields)
+	}
+	for _, bad := range []string{"pool=pool-a&lifetime=7&back=approvals", "pool=pool-a&lifetime=20Gi&back=approvals",
+		"pool=nope&lifetime=20&back=approvals", "pool=pool-a&lifetime=20&back=https://evil.example/", "pool=pool-a&lifetime=20"} {
+		body := s.do(http.MethodGet, "/admin/teams/team-b?"+bad, "root").Body.String()
+		if f := formTo(t, body, "/admin/teams/team-b/pools/pool-a"); f.Fields.Get(formLifetimeLimit) != "" || f.Fields.Get("back") != "" {
+			t.Errorf("%s prefilled the form: %v", bad, f.Fields)
+		}
+	}
+	rec := s.adminPost(t, "/admin/teams/team-b/pools/pool-a", "root", teamSave("3", "access", "on", formLifetimeLimit, "20", "back", "approvals"), true)
+	got := s.kube.team("team-b")
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != routeAdminApprovals || got == nil || len(got.Spec.Pools) != 1 || gbField(got.Spec.Pools[0].LifetimeLimit) != "20" {
+		t.Fatalf("the save from Approvals: %d to %q, team %+v", rec.Code, rec.Header().Get("Location"), got)
+	}
+	rec = s.adminPost(t, "/admin/teams/team-b/pools/pool-a", "root", teamSave(got.ResourceVersion, "access", "on", formLifetimeLimit, "30", "back", "/admin"), true)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/admin/teams/team-b" {
+		t.Errorf("a save with another return value: %d to %q, want the team's page", rec.Code, rec.Header().Get("Location"))
+	}
+	// The pool's form, for a team without a GPUTeam.
+	body = s.do(http.MethodGet, "/admin/pools?"+query, "root").Body.String()
+	pf := formTo(t, body, "/admin/pools/pool-a")
+	if pf.Fields.Get(formLifetimeLimit) != "20" || pf.Fields.Get("back") != "approvals" || !strings.Contains(pf.HTML, " autofocus") ||
+		!strings.Contains(pf.HTML, "every team") || !strings.Contains(pf.HTML, "back to Approvals") {
+		t.Errorf("the pool form is not prefilled for Approvals: %v\n%s", pf.Fields, pf.HTML)
+	}
+	if other := formTo(t, body, "/admin/pools/pool-b"); other.Fields.Get(formLifetimeLimit) != "" || other.Fields.Get("back") != "" {
+		t.Errorf("another pool's form is prefilled: %v", other.Fields)
+	}
+	rec = s.adminPost(t, "/admin/pools/pool-a", "root", poolSave("7", "enabled", "on", formLifetimeLimit, "20", "back", "approvals"), true)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != routeAdminApprovals || gbField(s.kube.pool("pool-a").Spec.LifetimeLimit) != "20" {
+		t.Errorf("the pool save from Approvals: %d to %q, limit %v", rec.Code, rec.Header().Get("Location"), s.kube.pool("pool-a").Spec.LifetimeLimit)
+	}
+	// A normal user: not found, as on every Admin route.
+	for _, path := range []string{"/admin/teams/team-b?" + query, "/admin/pools?" + query} {
+		if rec := s.do(http.MethodGet, path, "alice"); rec.Code != http.StatusNotFound {
+			t.Errorf("GET %s by a user: %d, want 404", path, rec.Code)
+		}
+	}
+}
+
 func TestAdminApprovalsApproveDisabledWhenItDoesNotFit(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

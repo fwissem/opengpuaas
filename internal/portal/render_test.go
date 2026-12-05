@@ -40,6 +40,20 @@ func TestRenderPagesToDir(t *testing.T) {
 	} {
 		pages[p.name] = s.do(http.MethodGet, p.path, p.user).Body.String()
 	}
+	// Decisions 41 and 42: Approvals with a request the limit of 0 blocks and
+	// its one-step action, the team form it opens, and My namespaces with an
+	// approved Lifetime beside a reservation no pod uses yet.
+	l0 := newWriteServer(t)
+	waitingLifetimeRequest(l0, "team-b", "wanted")
+	l0.kube.gpuTeams = []v1alpha1.GPUTeam{teamObject("team-b", "team-b")}
+	pages["root limit0 /admin/approvals"] = l0.do(http.MethodGet, "/admin/approvals", "root").Body.String()
+	pages["root limit0 /admin/teams/team-b"] = l0.do(http.MethodGet, "/admin/teams/team-b?pool=pool-a&lifetime=20&back=approvals", "root").Body.String()
+	l0Now := l0.clk.Now()
+	l0.kube.put(lifetimeRequest(l0, "forever", &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: "root"}, v1alpha1.ReasonLifetimeActive))
+	nopod := reservedAssignment("team-b", "nopod", l0Now.Add(-time.Hour), l0Now.Add(23*time.Hour))
+	nopod.Status.Consumers = nil
+	l0.kube.put(withUsage(nopod, v1alpha1.GPUReservationUsage{UnknownSince: at(l0, -50*time.Minute)}, metav1.ConditionUnknown))
+	pages["alice lifetime /namespaces"] = l0.do(http.MethodGet, "/namespaces", "alice").Body.String()
 	// The Admin pages with rows (decision 34): reservations of three teams,
 	// one idle, on the Reservations and Fragmentation pages; a pool in
 	// Static MIG whose fixed layouts name the holders on Pools; and the

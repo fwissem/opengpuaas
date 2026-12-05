@@ -22,6 +22,7 @@
     <div class="user">
       <button type="button" class="theme-switch" id="theme-switch" aria-pressed="false" hidden>Light theme</button>
       <span class="user-name">{{.User}}</span>
+      {{/* The bell (decision 41): the count of the Lifetime requests waiting, for an administrator only, never at zero; its name is the count and the words. */}}{{if and .Admin .ApprovalsWaiting}}<a class="bell" id="approvals-bell" href="/admin/approvals"><span class="nav-icon nav-icon-bell" aria-hidden="true"></span><span class="pf-v6-c-badge pf-m-unread">{{.ApprovalsWaiting}}</span><span class="pf-v6-screen-reader"> Lifetime request{{if ne .ApprovalsWaiting 1}}s{{end}} waiting</span></a>{{end}}
       {{if .Admin}}<span class="pf-v6-c-label pf-m-blue"><span class="pf-v6-c-label__content"><span class="pf-v6-c-label__text">Admin</span></span></span>{{end}}
       {{if .SignOutLink}}<a href="/sign-out" class="pf-v6-c-button pf-m-secondary pf-m-small"><span class="pf-v6-c-button__text">Sign out</span></a>{{else}}<form method="post" action="/sign-out" class="inline-form sign-out">
         <input type="hidden" name="{{.CSRFField}}" value="{{.CSRF}}">

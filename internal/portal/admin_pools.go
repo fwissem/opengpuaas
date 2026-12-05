@@ -399,6 +399,8 @@ func (s *Server) handleAdminPoolsPage(w http.ResponseWriter, r *http.Request) {
 	if params == nil || lerr != nil {
 		page.LevelsProblem = "The service levels cannot be read now: the service level offers the default pool, grant only and each pool's current level."
 	}
+	// The requests waiting, from the list this page reads anyway (decision 41).
+	s.setApprovalsWaiting(countUndecided(reservations.Items))
 	page.Rows = poolRows(inv, objs.Items, reservations.Items, levels, s.now())
 	for i := range page.Rows {
 		if j := slices.IndexFunc(objs.Items, func(o v1alpha1.GPUPool) bool { return o.Name == page.Rows[i].Name }); j >= 0 {
@@ -411,6 +413,23 @@ func (s *Server) handleAdminPoolsPage(w http.ResponseWriter, r *http.Request) {
 	if keys, err := s.keysOf(data, perr); err == nil {
 		s.countBelowLevel(r.Context(), inv, page.Rows, keys, levels)
 	}
+	// What a limit of 0 means (decision 41): the teams that override it.
+	if teamObjs, err := s.gpuTeams(r.Context()); err != nil {
+		s.log.Warn("listing the GPUTeams failed; the pools do not say which teams override the lifetime limit", "error", err)
+	} else {
+		for i := range page.Rows {
+			if page.Rows[i].NoLifetime {
+				page.Rows[i].LifetimeNote, page.Rows[i].LifetimeOverrides = lifetimeNote(teamObjs, page.Rows[i].Name)
+			}
+		}
+	}
+	if pool, size, ok := limitPrefill(r, inv.catalog); ok {
+		for i := range page.Rows {
+			if page.Rows[i].Name == pool && page.Rows[i].Exists {
+				page.Rows[i].LifetimeField, page.Rows[i].Prefill = size, true
+			}
+		}
+	}
 	s.addCardCharts(r.Context(), page.Rows)
 	pd, ok := s.adminPage(w, r, id, "pools")
 	if !ok {
@@ -419,6 +438,27 @@ func (s *Server) handleAdminPoolsPage(w http.ResponseWriter, r *http.Request) {
 	page.Models = append([]unpooledModel{}, models...)
 	pd.AdminP = page
 	s.render(w, r, "admin_pools", pd)
+}
+
+// lifetimeNote is what a pool's lifetime limit of 0 means, given the GPUTeams:
+// no Lifetime can become active, or only the teams with an override of their
+// own for pool (named, sorted) can activate one.
+func lifetimeNote(teamObjs []v1alpha1.GPUTeam, pool string) (note, overrides string) {
+	var names []string
+	for i := range teamObjs {
+		for _, p := range teamObjs[i].Spec.Pools {
+			if p.Pool == pool && p.LifetimeLimit != nil && !p.LifetimeLimit.IsZero() {
+				names = append(names, teamObjs[i].Spec.Team)
+			}
+		}
+	}
+	if len(names) == 0 {
+		return "Lifetime requests can be made but none can become active: limit 0.", ""
+	}
+	slices.Sort(names)
+	names = slices.Compact(names)
+	overrides = strings.Join(names, ", ")
+	return "The lifetime limit per team is 0: only the teams with an override of their own (" + overrides + ") can activate a Lifetime here.", overrides
 }
 
 // countBelowLevel counts, for each pool opened by a level, the reservations
@@ -483,6 +523,14 @@ type poolAdmin struct {
 	LifetimeField string
 	NoLifetime    bool
 	BelowLevel    int
+	// LifetimeNote says what a limit of 0 means (decision 41): no Lifetime
+	// can become active, or only the teams with an override of their own
+	// (LifetimeOverrides, their names) can activate one; empty when the
+	// GPUTeams cannot be read. Prefill tells that the form was opened from
+	// Approvals: LifetimeField proposes the request's size, the field has the
+	// focus and the save comes back to Approvals.
+	LifetimeNote, LifetimeOverrides string
+	Prefill                         bool
 	// Reserve are the boxes of the cards reserved for whole-card use.
 	Reserve []reserveBox
 	Sizes   []SizeView
@@ -961,8 +1009,10 @@ func (s *Server) handleAdminPoolSave(w http.ResponseWriter, r *http.Request, id 
 			http.StatusUnprocessableEntity, invalidTitle, err.Error()+".")
 		return
 	}
+	// A save made from Approvals returns there (decision 41).
+	done := doneTarget(r, routeAdminPools+"#pool-"+name)
 	if equality.Semantic.DeepEqual(gp.Spec, next.Spec) {
-		redirectDone(w, r, routeAdminPools+"#pool-"+name, "no-change")
+		redirectDone(w, r, done, "no-change")
 		return
 	}
 	what := poolChange(name, gp.Spec, next.Spec)
@@ -972,7 +1022,7 @@ func (s *Server) handleAdminPoolSave(w http.ResponseWriter, r *http.Request, id 
 	}
 	s.adminAudit(r.Context(), id, verbUpdate, resourceGPUPools, "", name, clusterRef(kindGPUPool, next),
 		reasonAdminPoolSaved, what+" (by "+id.User+")", "what", what)
-	redirectDone(w, r, routeAdminPools+"#pool-"+name, "pool-saved")
+	redirectDone(w, r, done, "pool-saved")
 }
 
 // clusterRef is the event reference of a cluster-scoped object of this API.

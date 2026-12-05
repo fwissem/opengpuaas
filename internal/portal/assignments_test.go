@@ -71,7 +71,7 @@ func TestNamespacesLifetimeChips(t *testing.T) {
 	for name, want := range map[string][]string{
 		"timed":     {`<span class="label">Timed</span>`, "Ends " + until},
 		"requested": {`label-blue">Lifetime requested, waiting for an administrator</span>`, "Runs as Timed until " + until},
-		"active":    {`<span class="label">Lifetime</span>`, "never expires"},
+		"active":    {`<span class="label">Lifetime</span>`, `<dt>Expires</dt><dd>never</dd>`},
 		"refused":   {`role="alert"`, `label-red">Lifetime refused</span>`, "no budget &lt;b&gt;now&lt;/b&gt;", "Keeps running as Timed until " + until},
 		"waiting":   {`label-orange">Approved, waiting for room in the team&#39;s lifetime limit</span>`, "Runs as Timed until " + until},
 	} {
@@ -84,6 +84,47 @@ func TestNamespacesLifetimeChips(t *testing.T) {
 	}
 	if block := assignmentOf(t, body, "team-b", "timed"); strings.Contains(block, `">Lifetime`) || strings.Contains(block, "Runs as Timed") {
 		t.Errorf("a Timed reservation shows a Lifetime chip:\n%s", block)
+	}
+}
+
+// adminRows returns the row of reservation anchor on the Admin view and its
+// detail panel.
+func adminRows(t *testing.T, body, anchor string) string {
+	t.Helper()
+	start := strings.Index(body, `<tr id="`+anchor+`">`)
+	if start < 0 {
+		t.Fatalf("no row %s", anchor)
+	}
+	end := strings.Index(body[start:], "</dl></td></tr>")
+	if end < 0 {
+		t.Fatalf("no detail panel after %s", anchor)
+	}
+	return body[start : start+end]
+}
+
+// Decision 42: an approved Lifetime says its kind once (the chip), no
+// duration, and "Expires: never"; nothing else about its end. The Admin view's
+// row says never and its panel neither a duration nor a request state.
+func TestApprovedLifetimeSaysItsEndOnce(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	s.kube.put(lifetimeRequest(s, "active", &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: "boss-admin"}, v1alpha1.ReasonLifetimeActive))
+	block := assignmentOf(t, namespacesBody(t, s), "team-b", "active")
+	if n := strings.Count(block, `">Lifetime</span>`); n != 1 {
+		t.Errorf("the Lifetime chip shows %d times, want once:\n%s", n, block)
+	}
+	containsAll(t, "the approved Lifetime", block, `<dt>Expires</dt><dd>never</dd>`)
+	for _, not := range []string{"not set yet", "</time>, for ", "never expires"} {
+		if strings.Contains(block, not) {
+			t.Errorf("the approved Lifetime says %q:\n%s", not, block)
+		}
+	}
+	rows := adminRows(t, s.do(http.MethodGet, "/admin", "root").Body.String(), "team-b/active")
+	containsAll(t, "the Admin row", rows, `<td class="nowrap">never</td>`)
+	for _, not := range []string{"<dt>Duration</dt>", "<dt>Lifetime request</dt>", "not set yet"} {
+		if strings.Contains(rows, not) {
+			t.Errorf("the Admin view says %q of an approved Lifetime:\n%s", not, rows)
+		}
 	}
 }
 

@@ -66,7 +66,7 @@
   {{end}}
   {{if .Exists}}
   {{if .Changed}}<div class="alert alert-warning" role="status">The settings were changed outside the portal since {{withLocalTimes .ChangedSince}} (the object's generation is past the last entry of the trail): the form shows what is set now.</div>{{end}}
-  {{if .NoLifetime}}<div class="alert alert-warning" role="status" id="nolifetime-{{.Name}}">No Lifetime is activated on this pool until you choose a limit: the lifetime limit per team is 0. Lifetime requests keep running as Timed meanwhile.</div>{{end}}
+  {{if .NoLifetime}}<div class="alert alert-warning" role="status" id="nolifetime-{{.Name}}">{{with .LifetimeNote}}{{.}} {{end}}No Lifetime is activated on this pool until you choose a limit{{if .LifetimeOverrides}} for the other teams{{end}}: the lifetime limit per team is 0. Lifetime requests keep running as Timed meanwhile.</div>{{end}}
   {{if .BelowLevel}}<div class="alert alert-warning" role="status">{{.BelowLevel}} reservation{{if eq .BelowLevel 1}} on this pool is below the level {{.Level}}: it keeps{{else}}s on this pool are below the level {{.Level}}: they keep{{end}} running and cannot be extended.</div>{{end}}
   <h4>Settings of {{.Title}}</h4>
   <form method="post" action="/admin/pools/{{.Name}}" class="form">
@@ -92,8 +92,9 @@
     </div>
     <div class="field">
       <label for="lifetimeLimit-{{.Name}}">Lifetime limit per team (GB of GPU memory)</label>
-      <input type="text" inputmode="numeric" id="lifetimeLimit-{{.Name}}" name="lifetimeLimit" value="{{.LifetimeField}}" size="8" maxlength="12" placeholder="0"{{if .NoLifetime}} aria-describedby="nolifetime-{{.Name}}"{{end}}>
+      <input type="text" inputmode="numeric" id="lifetimeLimit-{{.Name}}" name="lifetimeLimit" value="{{.LifetimeField}}" size="8" maxlength="12" placeholder="0"{{if .NoLifetime}} aria-describedby="nolifetime-{{.Name}}"{{end}}{{if .Prefill}} autofocus{{end}}>
       <p class="muted">What each team's active Lifetime reservations may hold in the pool, inside its quota, unless its own settings differ. Empty means 0. Whole GB, at most 1048576.</p>
+      {{if .Prefill}}<input type="hidden" name="back" value="approvals"><p class="muted">Proposed from Approvals: the size of the request waiting. This limit applies to every team in the pool without an override of its own. The save leads back to Approvals.</p>{{end}}
     </div>
     <div class="field">
       <label for="mode-{{.Name}}">Mode</label>

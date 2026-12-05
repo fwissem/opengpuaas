@@ -69,7 +69,7 @@
 <dt>Last activity</dt><dd>{{with .LastActivity}}{{template "localtime" .}}, {{end}}{{.Ago}}</dd>
 <dt>Usage state</dt><dd>{{.StateWord}}{{with .StateAt}} {{template "localtime" .}}{{end}}{{with .StateNote}}; {{.}}{{end}}</dd>
 <dt>Suggested size</dt><dd>{{gb .Suggested}}</dd>{{end}}
-{{with .Duration}}<dt>Duration</dt><dd>{{days .}}</dd>{{end}}
+{{if and .Duration (not .Lifetime)}}<dt>Duration</dt><dd>{{days .Duration}}</dd>{{end}}
 {{if .StopText}}<dt>Deleted on / pods stopped on</dt><dd>pods stopped on {{template "localtime" .DeleteAfter}}</dd>{{else if .DeleteText}}<dt>Deleted on / pods stopped on</dt><dd>{{template "localtime" .DeleteAfter}}</dd>{{end}}
 <dt>Team access</dt><dd>{{if .AccessWithdrawn}}<span class="label label-orange">{{.AccessWithdrawn}}, until {{if .ExpiresAt}}{{template "localtime" .ExpiresAt}}{{else}}its expiry{{end}}</span>
 {{if eq .AccessReason "TeamDisabled"}}<p>To give it back, an administrator switches the GPUTeam of team {{.Team}} on.</p>{{else if and $key .Team (or (eq .AccessReason "NoTeamLabel") (eq .AccessReason "TeamChanged"))}}<p>To give it back, a cluster administrator runs:</p>

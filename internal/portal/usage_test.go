@@ -31,6 +31,44 @@ func withUsage(ga *v1alpha1.GPUReservation, u v1alpha1.GPUReservationUsage, idle
 	return ga
 }
 
+// Decision 42: a reservation no pod uses yet has nothing to measure: one
+// sentence says so, in place of "usage unknown" and the measurement forecast;
+// the Admin view's usage cell the same. A reservation whose pod ran and whose
+// figures stopped keeps "unknown since".
+func TestNoPodNothingToMeasure(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	now := s.clk.Now()
+	idle := reservedAssignment("team-b", "idle", now.Add(-time.Hour), now.Add(23*time.Hour))
+	idle.Status.Consumers = nil
+	s.kube.put(withUsage(idle, v1alpha1.GPUReservationUsage{UnknownSince: at(s, -50*time.Minute)}, metav1.ConditionUnknown))
+	ran := reservedAssignment("team-b", "ran", now.Add(-3*time.Hour), now.Add(23*time.Hour))
+	ran.Status.Consumers = nil
+	s.kube.put(withUsage(ran, v1alpha1.GPUReservationUsage{LastActivity: at(s, -2*time.Hour), UnknownSince: at(s, -50*time.Minute)}, metav1.ConditionUnknown))
+	body := namespacesBody(t, s)
+	const nothing = "No pod uses this reservation yet, so there is nothing to measure."
+	block := assignmentOf(t, body, "team-b", "idle")
+	if strings.Count(block, nothing) != 1 {
+		t.Errorf("a reservation without a pod does not say once %q:\n%s", nothing, block)
+	}
+	for _, not := range []string{"Usage unknown", "nknown since", "No measurements yet", "Last figures"} {
+		if strings.Contains(block, not) {
+			t.Errorf("a reservation without a pod says %q:\n%s", not, block)
+		}
+	}
+	block = assignmentOf(t, body, "team-b", "ran")
+	if !strings.Contains(block, "Usage unknown since") || strings.Contains(block, nothing) {
+		t.Errorf("a reservation whose pod ran lost its unknown state:\n%s", block)
+	}
+	admin := s.do(http.MethodGet, "/admin", "root").Body.String()
+	if rows := adminRows(t, admin, "team-b/idle"); !strings.Contains(rows, "No pod yet") || strings.Contains(rows, "Unknown since") {
+		t.Errorf("the Admin view of a reservation without a pod:\n%s", rows)
+	}
+	if rows := adminRows(t, admin, "team-b/ran"); !strings.Contains(rows, "Unknown since") || strings.Contains(rows, "No pod yet") {
+		t.Errorf("the Admin view of a reservation whose pod ran:\n%s", rows)
+	}
+}
+
 // at is a status time d from now.
 func at(s testServer, d time.Duration) *metav1.Time {
 	return ptr.To(metav1.NewTime(s.clk.Now().Add(d)))

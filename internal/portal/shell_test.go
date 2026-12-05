@@ -587,7 +587,7 @@ func TestSideMenu(t *testing.T) {
 // The Administration group of the side menu replaces the Admin tabs (decision
 // 34): every entry in order, the page's own entry current (pf-m-current and
 // aria-current), and the count of waiting Lifetime requests as a badge on
-// Approvals where the page counts them.
+// Approvals on every page (decision 41).
 func TestAdminMenuGroup(t *testing.T) {
 	t.Parallel()
 	s := newWriteServer(t)
@@ -597,19 +597,18 @@ func TestAdminMenuGroup(t *testing.T) {
 	pages := []struct {
 		path    string
 		current int // index in adminMenu
-		counted bool
 	}{
-		{"/admin/overview", 0, false},
-		{"/admin", 1, true},
-		{"/admin/namespaces", 2, false},
-		{"/admin/teams", 3, false},
-		{"/admin/teams/team-a", 3, false},
-		{"/admin/pools", 4, false},
-		{"/admin/settings", 5, false},
-		{"/admin/approvals", 6, true},
-		{"/admin/fragmentation", 7, false},
-		{"/admin/billing", 8, false},
-		{"/admin/guide", 9, false},
+		{"/admin/overview", 0},
+		{"/admin", 1},
+		{"/admin/namespaces", 2},
+		{"/admin/teams", 3},
+		{"/admin/teams/team-a", 3},
+		{"/admin/pools", 4},
+		{"/admin/settings", 5},
+		{"/admin/approvals", 6},
+		{"/admin/fragmentation", 7},
+		{"/admin/billing", 8},
+		{"/admin/guide", 9},
 	}
 	for _, page := range pages {
 		t.Run(page.path, func(t *testing.T) {
@@ -632,8 +631,8 @@ func TestAdminMenuGroup(t *testing.T) {
 					t.Errorf("entry %d is %q, want %s to %s, current %v", j, it[0], adminMenu[j].name, adminMenu[j].href, isCurrent)
 				}
 			}
-			if got := items[6][5]; (page.counted && got != badge) || (!page.counted && got != "") {
-				t.Errorf("the Approvals entry carries %q", got)
+			if got := items[6][5]; got != badge {
+				t.Errorf("the Approvals entry carries %q, want the count", got)
 			}
 			if n := strings.Count(body, `aria-current="page"`); n != 1 {
 				t.Errorf("%d entries are current, want 1", n)
@@ -710,9 +709,11 @@ func TestPortalScriptWiresTheMenu(t *testing.T) {
 	}
 }
 
-// PatternFly gives .pf-v6-c-page one viewport's height: the shell resets it,
-// or the sticky masthead and side menu scroll away on a page taller than the
-// screen.
+// PatternFly gives .pf-v6-c-page one viewport's height and caps it there
+// (height: 100dvh; max-height: 100%): the shell resets both, or the grid
+// stays one screen tall, the main area overflows it, and the sticky masthead
+// and side menu have no room to stick, so they scroll away with a page taller
+// than the screen (decision 41, measured in Edge).
 func TestStylesheetLetsTheShellGrowWithThePage(t *testing.T) {
 	t.Parallel()
 	css, err := fs.ReadFile(ui.Static(), "portal.css")
@@ -721,6 +722,74 @@ func TestStylesheetLetsTheShellGrowWithThePage(t *testing.T) {
 	}
 	if !regexp.MustCompile(`\.pf-v6-c-page\.shell \{[^}]*\bheight: auto;`).Match(css) {
 		t.Error("portal.css does not reset the height of .pf-v6-c-page.shell")
+	}
+	if !regexp.MustCompile(`\.pf-v6-c-page\.shell \{[^}]*\bmax-height: none;`).Match(css) {
+		t.Error("portal.css does not reset the max-height of .pf-v6-c-page.shell")
+	}
+	if !regexp.MustCompile(`\.shell \.sidebar \{[^}]*position: sticky; inset-block-start: var\(--gp-masthead-h\);`).Match(css) {
+		t.Error("portal.css does not make .shell .sidebar sticky under the masthead")
+	}
+}
+
+// Decision 41: an administrator sees the Lifetime requests waiting from every
+// page: the badge of the Approvals entry and a bell in the top bar that leads
+// to Approvals, both absent at zero and never rendered for a normal user (F6).
+// The count is read once per approvalsWaitingTTL, whichever page asks first.
+func TestApprovalsBellOnEveryAdministratorPage(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	setLifetimeLimit(s, "40Gi")
+	waitingLifetimeRequest(s, "team-b", "wanted")
+	const badge = ` <span class="pf-v6-c-badge pf-m-unread">1<span class="pf-v6-screen-reader"> waiting</span></span>`
+	const bell = `<a class="bell" id="approvals-bell" href="/admin/approvals"><span class="nav-icon nav-icon-bell" aria-hidden="true"></span>` +
+		`<span class="pf-v6-c-badge pf-m-unread">1</span><span class="pf-v6-screen-reader"> Lifetime request waiting</span></a>`
+	userPages := []string{"/inventory", "/namespaces", "/help"}
+	for _, path := range append(userPages, "/admin/overview", "/admin/teams", "/admin/pools") {
+		body := s.do(http.MethodGet, path, "root").Body.String()
+		if !strings.Contains(body, badge) || !strings.Contains(body, bell) {
+			t.Errorf("the administrator's %s lacks the badge or the bell:\n%s", path, body[:min(len(body), 6000)])
+		}
+	}
+	for _, path := range userPages {
+		body := s.do(http.MethodGet, path, "alice").Body.String()
+		for _, not := range []string{"approvals-bell", "pf-m-unread", "Lifetime request waiting", "/admin/approvals"} {
+			if strings.Contains(body, not) {
+				t.Errorf("a normal user's %s has %q", path, not)
+			}
+		}
+	}
+	// Two requests: the plural.
+	waitingLifetimeRequest(s, "team-a", "second")
+	s.clk.Advance(approvalsWaitingTTL)
+	if body := s.do(http.MethodGet, "/help", "root").Body.String(); !strings.Contains(body, `>2</span><span class="pf-v6-screen-reader"> Lifetime requests waiting</span></a>`) {
+		t.Errorf("two requests are not counted in the plural:\n%s", body[:min(len(body), 6000)])
+	}
+	// At zero, neither.
+	z := newWriteServer(t)
+	for _, path := range []string{"/inventory", "/admin/teams"} {
+		body := z.do(http.MethodGet, path, "root").Body.String()
+		if strings.Contains(body, "approvals-bell") || strings.Contains(body, "pf-m-unread") {
+			t.Errorf("%s shows a count at zero", path)
+		}
+	}
+	// One list of the reservations per window, whatever the number of pages.
+	c := newWriteServer(t)
+	waitingLifetimeRequest(c, "team-b", "wanted")
+	lists := func() int {
+		c.kube.mu.Lock()
+		defer c.kube.mu.Unlock()
+		return c.kube.listKinds["*v1alpha1.GPUReservationList/"]
+	}
+	n0 := lists()
+	c.do(http.MethodGet, "/help", "root")
+	c.do(http.MethodGet, "/inventory", "root")
+	if n := lists() - n0; n != 1 {
+		t.Errorf("two pages within the window listed the reservations %d times, want 1", n)
+	}
+	c.clk.Advance(approvalsWaitingTTL)
+	c.do(http.MethodGet, "/help", "root")
+	if n := lists() - n0; n != 2 {
+		t.Errorf("after the window the reservations were listed %d times in all, want 2", n)
 	}
 }
 

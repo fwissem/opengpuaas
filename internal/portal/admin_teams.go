@@ -243,6 +243,10 @@ type teamPoolForm struct {
 	HasEntry bool
 	// Standing is the team's standing in the pool now.
 	Standing teamPoolCell
+	// Prefill tells that the form was opened from Approvals (decision 41):
+	// Lifetime proposes the request's size, the field has the focus and the
+	// save comes back to Approvals.
+	Prefill bool
 }
 
 // adminTeamPage is the data of a team's page.
@@ -299,6 +303,7 @@ func (s *Server) handleAdminTeamPage(w http.ResponseWriter, r *http.Request) {
 		page.Problem = "More than one GPUTeam names this team (" + page.Object + "): the controller applies " +
 			"the most restrictive reading of them. Remove the duplicates with oc; the portal changes none of them."
 	}
+	prefillPool, prefillSize, prefilled := limitPrefill(r, inv.catalog)
 	for _, st := range inv.standings(team, pol, page.Namespaces, pools.AnyLevel) {
 		cp, _ := inv.catalog.Pool(st.Access.Pool)
 		pp, has := pol.Pools[st.Access.Pool]
@@ -307,6 +312,9 @@ func (s *Server) handleAdminTeamPage(w http.ResponseWriter, r *http.Request) {
 			PoolQuota: gbText(cp.TeamQuota), Open: openSwitch(cp.Default, pp.Access), Quota: gbField(pp.Quota),
 			Lifetime: gbField(pp.LifetimeLimit), PoolLifetime: lifetimeText(cp.LifetimeLimit),
 			HasEntry: has, Standing: st.cell(),
+		}
+		if prefilled && prefillPool == f.Pool {
+			f.Lifetime, f.Prefill = prefillSize, true
 		}
 		for _, ns := range page.Namespaces {
 			c := capField{Namespace: ns}
@@ -450,8 +458,11 @@ func (tw *teamWrite) setEntry(e v1alpha1.TeamPool) {
 func (tw *teamWrite) commit(ctx context.Context, what string) {
 	s, w, r, id := tw.s, tw.w, tw.r, tw.id
 	back, backText := tw.back()
+	// A refusal leads back to the team's page; a save made from Approvals
+	// returns there (decision 41).
+	done := doneTarget(r, back)
 	if equality.Semantic.DeepEqual(canonicalTeamSpec(tw.old), canonicalTeamSpec(tw.spec)) {
-		redirectDone(w, r, back, "no-change")
+		redirectDone(w, r, done, "no-change")
 		return
 	}
 	obj, verb := tw.obj.DeepCopy(), verbUpdate
@@ -474,7 +485,7 @@ func (tw *teamWrite) commit(ctx context.Context, what string) {
 	}
 	s.adminAudit(ctx, id, verb, resourceGPUTeams, "", obj.Name, clusterRef(kindGPUTeam, obj),
 		reasonAdminTeamSaved, what+" (by "+id.User+")", "what", what, "team", tw.team)
-	redirectDone(w, r, back, "team-saved")
+	redirectDone(w, r, done, "team-saved")
 }
 
 func (s *Server) handleAdminTeamEnabled(w http.ResponseWriter, r *http.Request, id auth.Identity, _ FreshChecker) {

@@ -786,6 +786,34 @@ func TestAdminPoolsPageShowsTheServiceLevelAndTheLifetimeLimit(t *testing.T) {
 	}
 }
 
+// Decision 41: a pool whose lifetime limit is 0 says that Lifetime requests
+// can be made but none can become active; when a team overrides the limit
+// for itself, the line names the teams that can instead; a pool with a limit
+// says neither.
+func TestAdminPoolsSayNoLifetimeCanBecomeActive(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	const line = "Lifetime requests can be made but none can become active: limit 0"
+	body := s.do("GET", "/admin/pools", "root").Body.String()
+	if n := strings.Count(body, line); n != 2 {
+		t.Errorf("%d pools say %q, want pool-a and pool-b:\n%s", n, line, mainContent(body))
+	}
+	s.kube.gpuTeams = []v1alpha1.GPUTeam{teamObject("team-a", "team-a", func(sp *v1alpha1.GPUTeamSpec) {
+		q := resource.MustParse("20Gi")
+		sp.Pools = []v1alpha1.TeamPool{{Pool: "pool-a", LifetimeLimit: &q}}
+	})}
+	body = s.do("GET", "/admin/pools", "root").Body.String()
+	if strings.Count(body, line) != 1 || !strings.Contains(body, "only the teams with an override of their own (team-a) can activate a Lifetime") {
+		t.Errorf("with team-a's override on pool-a, the lines are:\n%s", mainContent(body))
+	}
+	q := resource.MustParse("40Gi")
+	s.kube.gpuPools[0].Spec.LifetimeLimit = &q
+	body = s.do("GET", "/admin/pools", "root").Body.String()
+	if strings.Count(body, line) != 1 || strings.Contains(body, `id="nolifetime-pool-a"`) {
+		t.Errorf("with a limit on pool-a, the lines are:\n%s", mainContent(body))
+	}
+}
+
 func TestAdminPoolsLifetimeLimitField(t *testing.T) {
 	t.Parallel()
 	for _, v := range []string{"-1", "lots", "1.5", "40Gi", "1e3", "+5"} {
@@ -881,8 +909,9 @@ func TestAdminPoolsLevelsUnreadable(t *testing.T) {
 
 // TestAdminPoolsPageLoadBounded: the Pools page's API calls do not grow with
 // the namespaces: the parameters, the GPUPools, the reservations (the mode's
-// holding count, step 7e) and one list of namespaces; and the usage history
-// of each card (decision 38), at most cardHistoryGetMax.
+// holding count, step 7e), one list of namespaces and the GPUTeams (the
+// teams that override a lifetime limit of 0, decision 41); and the usage
+// history of each card (decision 38), at most cardHistoryGetMax.
 func TestAdminPoolsPageLoadBounded(t *testing.T) {
 	t.Parallel()
 	s := newWriteServer(t)
@@ -900,7 +929,7 @@ func TestAdminPoolsPageLoadBounded(t *testing.T) {
 		t.Errorf("the count of 200 is missing:\n%s", mainContent(body))
 	}
 	cards := len(s.kube.historyGets) - cards0
-	if lists, gets := s.kube.apiCalls(); lists-lists0 > 3 || gets-gets0-cards > 1 || cards > cardHistoryGetMax {
+	if lists, gets := s.kube.apiCalls(); lists-lists0 > 4 || gets-gets0-cards > 1 || cards > cardHistoryGetMax {
 		t.Errorf("the Pools page made %d lists and %d gets, %d of them card histories", lists-lists0, gets-gets0, cards)
 	}
 }

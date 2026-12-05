@@ -445,6 +445,8 @@ func (h *historyReads) empty(ga *v1alpha1.GPUReservation, spec *v1alpha1.GPUUsag
 	switch {
 	case spec == nil && h.notMeasured:
 		return "Usage is not measured on this cluster."
+	case spec == nil && nothingToMeasure(ga):
+		return noPodText
 	case spec == nil:
 		if h.rng == range14d {
 			// The first hour to close, then its write.

@@ -62,7 +62,7 @@ This guide is for the administrators of OpenGPUaaS: the people who decide who ge
 
 ## How to work with it
 
-The portal's pages are in the side menu on its left. Administrators also see the menu's **Administration** group, with the pages named below: Overview, Reservations, Namespaces, Teams, Pools, Settings, Approvals, Fragmentation, Billing and Guide. The portal is dark by default; **Light theme** in the top bar switches it, for this browser only. On a screen narrower than 1,200 pixels the menu folds away; the menu button at the top left opens it.
+The portal's pages are in the side menu on its left. Administrators also see the menu's **Administration** group, with the pages named below: Overview, Reservations, Namespaces, Teams, Pools, Settings, Approvals, Fragmentation, Billing and Guide. While Lifetime requests wait for a decision, every page shows their number twice: on the **Approvals** entry of the menu and on a bell in the top bar, which leads to Approvals; at zero, neither shows. The portal is dark by default; **Light theme** in the top bar switches it, for this browser only. The menu stays in place while a long page scrolls. On a screen narrower than 1,200 pixels the menu folds away; the menu button at the top left opens it.
 
 ### Give a namespace GPU access
 
@@ -80,17 +80,18 @@ The portal's pages are in the side menu on its left. Administrators also see the
 ### Mark pools default, open a pool to a team, set quotas
 
 1. Open **Pools** in the Administration menu. Every pool of the installation is listed. A card model that no pool selects is listed under **Card models without a pool**; a cluster administrator adds the pool (see "Pools and sizes" below).
-2. For a pool, set its **Display name**, its **Service level** (**Default pool (every level)**, which every team may use; **Level X and above**; or **Grant only**, for the teams it is granted to), its **Quota per team** and its **Lifetime limit per team**, then press **Save**.
+2. For a pool, set its **Display name**, its **Service level** (**Default pool (every level)**, which every team may use; **Level X and above**; or **Grant only**, for the teams it is granted to), its **Quota per team** and its **Lifetime limit per team**, then press **Save**. While that limit is 0, the pool says "Lifetime requests can be made but none can become active: limit 0", or names the teams whose own override lets them activate one.
 3. To change one team only, open **Teams** and choose the team.
 4. Under **Pools for this team**, switch a pool on or off for the team, or give it a non-default pool, and set a **Quota override** or a **Lifetime limit override**; press **Save**. **Use the pool defaults** removes the overrides.
 5. **GPU for team** switches the whole team on or off. A team switched off keeps its running reservations to their end; new requests and extensions are refused.
 
 ### Approve, refuse or switch a Lifetime request
 
-1. Open **Approvals** in the Administration menu. While requests wait, the menu entry shows their number.
+1. Open **Approvals** in the Administration menu, or press the bell in the top bar. While requests wait, the menu entry and the bell show their number on every page.
 2. For each request, read the team, the pool and size, and the team's lifetime limit.
 3. Press **Approve**, or write a reason (the requester reads it) and press **Refuse**. A decision is final: to undo it, delete the reservation. The portal refuses a decision by the person named as the request's requester; that rule is the portal's only, and an administrator who may create reservations in the namespace with `oc` can name someone else.
-4. To make a Timed reservation Lifetime without a request, use **Make Lifetime** on the **Reservations** page.
+4. When **Approve** is disabled because the team's lifetime limit in the pool is 0, press **Set a lifetime limit** beside it: it opens the team's form on that pool (the pool's own form when the team has no GPUTeam, since the pool's limit then applies to every team) with the request's size proposed; **Save** brings you back to Approvals.
+5. To make a Timed reservation Lifetime without a request, use **Make Lifetime** on the **Reservations** page.
 
 ### Delete or renew any reservation
 
@@ -345,7 +346,7 @@ How they behave:
 
 Only holders of the `opengpuaas-admin` role see these pages. A fresh install has none unless `scripts/install.sh` was given `--admin-user` or `--admin-group`. Add or remove administrators with `scripts/grant-admin.sh --user <name>` (or `--group <name>`, `--remove` to withdraw), which keeps them in one ClusterRoleBinding, `opengpuaas-admins`, and refuses `system:` names such as `system:authenticated`. The portal asks the API server, fresh on every request, whether the user holds the marker permission (verb `administer` on `gpureservations/admin`). Anyone else gets "not found" on every `/admin` route, so the surface is not advertised; a failed review answers 503. Every write goes through the portal's write path (fresh identity, CSRF token bound to the identity, Origin check, body limit, 10 writes per minute per identity) and produces one structured log line.
 
-The pages, in the Administration group of the side menu (the Approvals entry shows the number of requests waiting):
+The pages, in the Administration group of the side menu (the Approvals entry, and the bell in the top bar, show the number of requests waiting on every page):
 
 - **Overview**: the charts of the last 30 days: capacity and idle memory per pool, GB-hours per team this month, demand, and reservations started and ended (see "Read the Overview").
 - **Reservations**: every reservation of every namespace, at most the first 200 matching the filters, with a detail panel per row and an Actions menu (Renew, Make Lifetime, Approve or Refuse a waiting request, Delete, Reclaim now). Each write carries the identity of the reservation the page showed; if it changed meanwhile, the portal answers "Changed since you looked" and writes nothing. The **History** below the table shows the 50 most recent events about reservations, newest first; it is best effort (events expire, and whoever may create events in a namespace may write one), and a row whose source is neither the controller nor the portal is marked. A link under the table opens **Past reservations** (`/admin/past`), the reservations that ended, from the billing records.
@@ -353,7 +354,7 @@ The pages, in the Administration group of the side menu (the Approvals entry sho
 - **Teams**: the teams, their namespaces, their use per pool and their warnings; a team's page sets its access, quota and lifetime overrides per pool, switches the team on or off, and shows its trail.
 - **Pools**: each pool's mode, cards (each with its node and its charts of the last 24 hours), service level, quota and lifetime limit per team, price weights, whole-card marking and trail, and the card models without a pool.
 - **Settings**: the label keys, service levels, idle settings, MIG mode and billing retention in force, read only, with a preview of other label keys and the commands a cluster administrator runs; a cluster administrator may switch the MIG mode there with his own token.
-- **Approvals**: the Lifetime requests waiting for a decision.
+- **Approvals**: the Lifetime requests waiting for a decision; a request the team's lifetime limit of 0 blocks offers **Set a lifetime limit**, the form of the team or of the pool with the request's size proposed.
 - **Fragmentation**: per pool and card, what is in use, the shapes left and the reservations that hold each card.
 - **Billing**: each team's and organisation's monthly consumption and cost units, and the exports.
 - **Guide**: this guide.
