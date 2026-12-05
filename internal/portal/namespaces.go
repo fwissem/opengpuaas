@@ -131,6 +131,22 @@ func (n *Namespaces) UserListing(ctx context.Context, id auth.Identity) (Listing
 	return n.get(ctx, id, false)
 }
 
+// Cached is the listing kept for id under the keys last read, without
+// starting one: ok is false when none is kept. For a reader that must never
+// fill the cache (the portal's version poll).
+func (n *Namespaces) Cached(id auth.Identity) (Listing, bool) {
+	keys := n.lastKeys.Load()
+	if keys == nil {
+		return Listing{}, false
+	}
+	l, ok := n.cache.Get(keys.Team + "\x00" + id.Key())
+	if !ok {
+		return Listing{}, false
+	}
+	l = l.clone()
+	return Listing{Namespaces: l.namespaces, Capped: l.capped, Keys: *keys}, true
+}
+
 // UserNamespacesFresh is UserNamespaces without reading any cache, its own
 // or the checker's; the answer is still stored.
 func (n *Namespaces) UserNamespacesFresh(ctx context.Context, id auth.Identity) ([]Namespace, error) {

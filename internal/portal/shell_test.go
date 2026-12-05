@@ -1089,7 +1089,8 @@ func TestPortalScriptPollsTheVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"document.body.hasAttribute('data-live')",
+		// The baseline is the page's own version, rendered on the body.
+		"var version = document.body.dataset.live",
 		`document.querySelector('meta[http-equiv="refresh"]')`,
 		"POLL_MS = 10000",
 		"IDLE_MS = 30 * 60 * 1000",
@@ -1139,7 +1140,7 @@ func TestLivePagesCarryTheMarker(t *testing.T) {
 			t.Errorf("%s: %d", path, rec.Code)
 			continue
 		}
-		if got := strings.Contains(rec.Body.String(), "<body data-live>"); got != want {
+		if got := regexp.MustCompile(`<body data-live="[0-9a-f.]+">`).MatchString(rec.Body.String()); got != want {
 			t.Errorf("%s: data-live %v, want %v", path, got, want)
 		}
 	}

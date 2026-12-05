@@ -331,6 +331,27 @@ func (i *Inventory) View(ctx context.Context, refresh bool) (*InventoryView, err
 	}
 }
 
+// Current is the last view built, whatever its age, or nil before the first
+// build: the snapshot the page that just read it was drawn from, for the
+// version it carries (pageVersion), with no build.
+func (i *Inventory) Current() *InventoryView {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.view
+}
+
+// Expire makes the next View build, whatever the view's age: a write through
+// the portal changed the reservations the view lists (decision 45: the
+// version poll follows them). Nothing on a nil inventory.
+func (i *Inventory) Expire() {
+	if i == nil {
+		return
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.built = time.Time{}
+}
+
 // cached applies the gate before a build: a view still young enough is
 // returned, and so is the error of a recent failed build; ok is false when
 // a build is due.

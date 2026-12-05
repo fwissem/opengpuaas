@@ -436,7 +436,7 @@ func (s *Server) handleAdminPoolsPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	page.Models = append([]unpooledModel{}, models...)
-	pd.AdminP, pd.Live = page, true
+	pd.AdminP, pd.Live = page, s.pageVersion(r, id)
 	s.render(w, r, "admin_pools", pd)
 }
 

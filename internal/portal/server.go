@@ -150,6 +150,9 @@ type Server struct {
 	// card nodes they see (readerTeams), kept per identity for the access
 	// cache's TTL.
 	teamSets *auth.Cache[*readerTeamSet]
+	// liveSets are the users' last warm answers of the version poll
+	// (live.go), kept per identity for liveSetTTL.
+	liveSets *auth.Cache[*liveSet]
 	// listingKeys are the keys of the namespace listings (listingTeamKeys).
 	listingKeys keysCache
 	// patchNamespace writes a namespace's labels with an administrator's
@@ -197,6 +200,7 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 	s.unknownLimiter = newRateLimiter(UnknownTokenReviewRateLimit, WriteRateWindow, 1, clock)
 	s.billingLimiter = newRateLimiter(BillingReadRateLimit, time.Minute, maxRateBuckets, clock)
 	s.teamSets = auth.NewCache[*readerTeamSet](cfg.SARCacheTTL, auth.DefaultCacheSize, clock)
+	s.liveSets = auth.NewCache[*liveSet](liveSetTTL, auth.DefaultCacheSize, clock)
 	s.api = map[string]http.HandlerFunc{
 		routeMe:             s.handleMe,
 		routeNamespaces:     s.handleNamespaces,

@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -13,7 +15,39 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/auth"
 )
+
+// segment is the part of a version: 0 the inventory's, 1 the reservations',
+// 2 an administrator's approvals count.
+func (v versionAnswer) segment(i int) string { return strings.Split(v.V, ".")[i] }
+
+// putInv stores ga in the cluster behind the inventory, whose build lists
+// every reservation (the version reads that list): a replacement by
+// namespace and name, else an addition.
+func putInv(s testServer, ga *v1alpha1.GPUReservation) {
+	s.invr.mu.Lock()
+	defer s.invr.mu.Unlock()
+	for i := range s.invr.assignments {
+		if a := &s.invr.assignments[i]; a.Namespace == ga.Namespace && a.Name == ga.Name {
+			*a = *ga.DeepCopy()
+			return
+		}
+	}
+	s.invr.assignments = append(s.invr.assignments, *ga.DeepCopy())
+}
+
+// getInv is a copy of the reservation ns/name behind the inventory.
+func getInv(s testServer, ns, name string) *v1alpha1.GPUReservation {
+	s.invr.mu.Lock()
+	defer s.invr.mu.Unlock()
+	for i := range s.invr.assignments {
+		if a := &s.invr.assignments[i]; a.Namespace == ns && a.Name == name {
+			return a.DeepCopy()
+		}
+	}
+	return nil
+}
 
 // versionAnswer is a decoded answer of GET /api/v1/version and its body.
 type versionAnswer struct {
@@ -71,9 +105,14 @@ func TestVersionFollowsWhatTheUserSees(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
 	cfg := testConfig()
+	// A page fills the caches the poll reads (TestVersionPollFillsNoUserCache).
+	s.do(http.MethodGet, routeNamespacesPage, "alice")
+	s.do(http.MethodGet, routeInventory, "root")
+	putInv(s, reservedAssignment("team-a", "first", s.clk.Now().Add(-time.Hour), s.clk.Now().Add(time.Hour)))
+	s.srv.inventory.Expire()
 	alice0, root0 := pollVersion(t, s, "alice"), pollVersion(t, s, "root")
-	if alice0.V == root0.V {
-		t.Errorf("alice and root share a version %q; the administrator's covers more", alice0.V)
+	if alice0.segment(1) == root0.segment(1) {
+		t.Errorf("alice and root share the reservations part of %q; the administrator's covers more", alice0.V)
 	}
 	// Asked again, unchanged.
 	if again := pollVersion(t, s, "alice"); again.V != alice0.V {
@@ -81,17 +120,17 @@ func TestVersionFollowsWhatTheUserSees(t *testing.T) {
 	}
 	// Another team's reservation (team-a is nobody's but the administrator's),
 	// seen once the listing cache has expired.
-	s.kube.put(reservedAssignment("team-a", "theirs", s.clk.Now().Add(-time.Hour), s.clk.Now().Add(time.Hour)))
+	putInv(s, reservedAssignment("team-a", "theirs", s.clk.Now().Add(-time.Hour), s.clk.Now().Add(time.Hour)))
 	s.clk.Advance(cfg.SARCacheTTL)
 	alice1, root1 := pollVersion(t, s, "alice"), pollVersion(t, s, "root")
-	if alice1.V != alice0.V {
-		t.Errorf("another team's reservation changed alice's version: %q then %q", alice0.V, alice1.V)
+	if alice1.segment(1) != alice0.segment(1) {
+		t.Errorf("another team's reservation changed alice's reservations part: %q then %q", alice0.V, alice1.V)
 	}
 	if root1.V == root0.V {
 		t.Errorf("a new reservation left the administrator's version at %q", root0.V)
 	}
 	// Alice's own namespace: a new reservation, then a change of it.
-	s.kube.put(reservedAssignment("team-b", "mine", s.clk.Now().Add(-time.Hour), s.clk.Now().Add(time.Hour)))
+	putInv(s, reservedAssignment("team-b", "mine", s.clk.Now().Add(-time.Hour), s.clk.Now().Add(time.Hour)))
 	s.clk.Advance(cfg.SARCacheTTL)
 	alice2 := pollVersion(t, s, "alice")
 	if alice2.V == alice1.V {
@@ -99,22 +138,22 @@ func TestVersionFollowsWhatTheUserSees(t *testing.T) {
 	}
 	// A write that changes nothing the pages show (a new resourceVersion
 	// alone) moves nothing; a phase change does.
-	mine := s.kube.get("team-b", "mine")
+	mine := getInv(s, "team-b", "mine")
 	mine.ResourceVersion = "7"
-	s.kube.put(mine)
+	putInv(s, mine)
 	s.clk.Advance(cfg.SARCacheTTL)
 	if v := pollVersion(t, s, "alice"); v.V != alice2.V {
 		t.Errorf("a resourceVersion alone moved alice's version: %q then %q", alice2.V, v.V)
 	}
 	mine.Status.Phase = v1alpha1.PhaseExpired
-	s.kube.put(mine)
+	putInv(s, mine)
 	s.clk.Advance(cfg.SARCacheTTL)
 	alice3 := pollVersion(t, s, "alice")
 	if alice3.V == alice2.V {
 		t.Errorf("a phase change of alice's reservation left her version at %q", alice2.V)
 	}
 	// A namespace alice may only read (team-c) counts too.
-	s.kube.put(reservedAssignment("team-c", "read", s.clk.Now().Add(-time.Hour), s.clk.Now().Add(time.Hour)))
+	putInv(s, reservedAssignment("team-c", "read", s.clk.Now().Add(-time.Hour), s.clk.Now().Add(time.Hour)))
 	s.clk.Advance(cfg.SARCacheTTL)
 	alice4 := pollVersion(t, s, "alice")
 	if alice4.V == alice3.V {
@@ -147,16 +186,17 @@ func TestVersionIgnoresTheUsageFigures(t *testing.T) {
 	now := s.clk.Now()
 	ga := reservedAssignment("team-b", "measured", now.Add(-time.Hour), now.Add(time.Hour))
 	ga.Status.Usage = &v1alpha1.GPUReservationUsage{}
-	s.kube.put(ga)
+	putInv(s, ga)
+	s.do(http.MethodGet, routeNamespacesPage, "alice")
 	last := pollVersion(t, s, "alice").V
 	// put stores a change of the reservation as the controller's status
 	// write would and moves the caches past their window.
 	put := func(change func(ga *v1alpha1.GPUReservation)) {
-		ga = s.kube.get("team-b", "measured")
+		ga = getInv(s, "team-b", "measured")
 		change(ga)
 		rv, _ := strconv.Atoi(ga.ResourceVersion)
 		ga.ResourceVersion = strconv.Itoa(rv + 1)
-		s.kube.put(ga)
+		putInv(s, ga)
 		s.clk.Advance(cfg.SARCacheTTL)
 	}
 	same := func(what string, change func(ga *v1alpha1.GPUReservation)) {
@@ -214,6 +254,8 @@ func TestVersionIgnoresTheUsageFigures(t *testing.T) {
 		ga.Spec.Approval = &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: "root"}
 	})
 	moves("the spec (generation)", func(ga *v1alpha1.GPUReservation) { ga.Generation++ })
+	// The pods using it are events, not a periodic write: their count counts.
+	moves("the consumers", func(ga *v1alpha1.GPUReservation) { ga.Status.Consumers = append(ga.Status.Consumers, "pod-3") })
 }
 
 // An administrator's version covers the count of the Lifetime requests
@@ -222,6 +264,7 @@ func TestVersionIgnoresTheUsageFigures(t *testing.T) {
 func TestVersionCoversTheApprovalsCount(t *testing.T) {
 	t.Parallel()
 	s := newWriteServer(t)
+	s.do(http.MethodGet, routeInventory, "root")
 	root0 := pollVersion(t, s, "root")
 	if root0.Approvals == nil || *root0.Approvals != 0 {
 		t.Fatalf("the administrator's answer lacks the count at zero: %s", root0.raw)
@@ -251,9 +294,18 @@ func TestVersionListsNothingWhileTheCachesAreFresh(t *testing.T) {
 		}
 		return n
 	}
+	reader := s.srv.namespaces.reader.(*fakeReader)
+	nsLists := func() int {
+		reader.mu.Lock()
+		defer reader.mu.Unlock()
+		return reader.lists
+	}
+	// The pages fill the caches; the polls read them.
+	s.do(http.MethodGet, routeNamespacesPage, "alice")
+	s.do(http.MethodGet, routeInventory, "root")
 	pollVersion(t, s, "alice")
 	pollVersion(t, s, "root")
-	before, invBefore := lists(), s.invr.listCount()
+	before, invBefore, nsBefore, sarBefore := lists(), s.invr.listCount(), nsLists(), s.sar.count()
 	for range 5 {
 		pollVersion(t, s, "alice")
 		pollVersion(t, s, "root")
@@ -261,20 +313,135 @@ func TestVersionListsNothingWhileTheCachesAreFresh(t *testing.T) {
 	if n := lists() - before; n != 0 {
 		t.Errorf("ten polls within the window listed %d times on the API", n)
 	}
+	if n, m := nsLists()-nsBefore, s.sar.count()-sarBefore; n != 0 || m != 0 {
+		t.Errorf("ten polls within the window listed the namespaces %d times and made %d access reviews", n, m)
+	}
 	if n := s.invr.listCount() - invBefore; n != 0 {
 		t.Errorf("ten polls within the window read the inventory %d times", n)
 	}
 }
 
-// An answer the caches cannot give is 503, plain: the script then stops.
+// An answer the shared caches cannot give (the inventory, whose build lists
+// the reservations) is 503, plain: the script then stops.
 func TestVersionUnavailableWhenTheListFails(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
-	s.kube.mu.Lock()
-	s.kube.reservationsListErr = errors.New("api down")
-	s.kube.mu.Unlock()
+	s.invr.mu.Lock()
+	s.invr.listErr = errors.New("api down")
+	s.invr.mu.Unlock()
 	rec := s.do(http.MethodGet, routeVersion, "alice", "Accept", "application/json")
 	if rec.Code != http.StatusServiceUnavailable || strings.Contains(rec.Body.String(), "<html") {
 		t.Errorf("reservations unlistable: %d %q, want 503 plain", rec.Code, rec.Body.String())
+	}
+}
+
+// The poll reads the per-user caches and never fills them (security review
+// M1: a listing is up to 100 namespaces and 200 access reviews wide): a poll
+// with a cold cache lists no namespace and makes no review, a page fills
+// them, and past their window the poll still follows the namespaces the
+// last warm answer knew, again without a list or a review.
+func TestVersionPollFillsNoUserCache(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	cfg := testConfig()
+	reader := s.srv.namespaces.reader.(*fakeReader)
+	nsLists := func() int {
+		reader.mu.Lock()
+		defer reader.mu.Unlock()
+		return reader.lists
+	}
+	putInv(s, reservedAssignment("team-b", "mine", s.clk.Now().Add(-time.Hour), s.clk.Now().Add(time.Hour)))
+	l0, r0 := nsLists(), s.sar.count()
+	cold := pollVersion(t, s, "alice")
+	if n, m := nsLists()-l0, s.sar.count()-r0; n != 0 || m != 0 {
+		t.Errorf("a cold poll listed the namespaces %d times and made %d access reviews", n, m)
+	}
+	s.do(http.MethodGet, routeNamespacesPage, "alice")
+	warm := pollVersion(t, s, "alice")
+	if warm.V == cold.V {
+		t.Errorf("a warm poll answers the cold answer %q: alice's reservation is not covered", cold.V)
+	}
+	s.clk.Advance(cfg.SARCacheTTL)
+	l1, r1 := nsLists(), s.sar.count()
+	if v := pollVersion(t, s, "alice"); v.V != warm.V {
+		t.Errorf("past the window the version moved with nothing changed: %q then %q", warm.V, v.V)
+	}
+	mine := getInv(s, "team-b", "mine")
+	mine.Status.Phase = v1alpha1.PhaseExpired
+	putInv(s, mine)
+	s.clk.Advance(cfg.SARCacheTTL)
+	if v := pollVersion(t, s, "alice"); v.V == warm.V {
+		t.Errorf("past the window the poll no longer follows alice's namespace: %q", v.V)
+	}
+	if n, m := nsLists()-l1, s.sar.count()-r1; n != 0 || m != 0 {
+		t.Errorf("past the window the polls listed the namespaces %d times and made %d access reviews", n, m)
+	}
+	// The administrator too: his warm answer is remembered past the window.
+	s.do(http.MethodGet, routeInventory, "root")
+	root := pollVersion(t, s, "root")
+	s.clk.Advance(cfg.SARCacheTTL)
+	r2 := s.sar.count()
+	if v := pollVersion(t, s, "root"); v.Approvals == nil || v.V != root.V || s.sar.count() != r2 {
+		t.Errorf("past the window the administrator's poll answered %s (was %s) with %d reviews", v.raw, root.raw, s.sar.count()-r2)
+	}
+}
+
+// A namespace without a team is listed but shows no reservation (decision
+// 44): its reservations move no version (N1).
+func TestVersionIgnoresNoTeamNamespaces(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	cfg := testConfig()
+	s.sar.mu.Lock()
+	s.sar.rules = append(s.sar.rules, rule{"alice", "list", auth.APIGroup, "gpureservations", "", "other"})
+	s.sar.mu.Unlock()
+	s.do(http.MethodGet, routeNamespacesPage, "alice")
+	list, err := s.srv.namespaces.UserNamespaces(t.Context(), alice)
+	if err != nil || !slices.ContainsFunc(list, func(n Namespace) bool { return n.Name == "other" && n.NoTeam }) {
+		t.Fatalf("other is not listed without a team: %+v, %v", list, err)
+	}
+	v0 := pollVersion(t, s, "alice")
+	// Pending, holding no device: the inventory's slices do not move.
+	stray := reservedAssignment("other", "stray", s.clk.Now().Add(-time.Hour), s.clk.Now().Add(time.Hour))
+	stray.Status = v1alpha1.GPUReservationStatus{Phase: v1alpha1.PhasePending}
+	putInv(s, stray)
+	s.clk.Advance(cfg.SARCacheTTL)
+	if v := pollVersion(t, s, "alice"); v.V != v0.V {
+		t.Errorf("a reservation of a namespace without a team moved the version: %q then %q", v0.V, v.V)
+	}
+}
+
+// The page carries its own version as the body's data-live (code review 4):
+// the script's baseline is the page's, so a change between the render and
+// the first poll reloads the page; with nothing changed the first poll
+// answers the page's version and reloads nothing.
+func TestPageCarriesItsVersion(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	cfg := testConfig()
+	putInv(s, reservedAssignment("team-b", "mine", s.clk.Now().Add(-time.Hour), s.clk.Now().Add(time.Hour)))
+	body := s.do(http.MethodGet, routeNamespacesPage, "alice").Body.String()
+	m := regexp.MustCompile(`<body data-live="([0-9a-f.]+)">`).FindStringSubmatch(body)
+	if m == nil {
+		t.Fatalf("My namespaces carries no version:\n%s", body[:min(len(body), 1500)])
+	}
+	if v := pollVersion(t, s, "alice"); v.V != m[1] {
+		t.Errorf("the first poll answers %q, the page carried %q: a reload for nothing", v.V, m[1])
+	}
+	mine := getInv(s, "team-b", "mine")
+	mine.Status.Phase = v1alpha1.PhaseExpired
+	putInv(s, mine)
+	s.clk.Advance(cfg.SARCacheTTL)
+	if v := pollVersion(t, s, "alice"); v.V == m[1] {
+		t.Errorf("a change after the render leaves the poll at the page's version %q", m[1])
+	}
+	// An administrator's page carries his, approvals count included.
+	root := s.do(http.MethodGet, routeAdmin, "root").Body.String()
+	m = regexp.MustCompile(`<body data-live="([0-9a-f.]+)">`).FindStringSubmatch(root)
+	if m == nil || strings.Count(m[1], ".") != 2 {
+		t.Fatalf("Reservations carries no administrator's version: %v", m)
+	}
+	if v := pollVersion(t, s, "root"); v.V != m[1] {
+		t.Errorf("the administrator's first poll answers %q, the page carried %q", v.V, m[1])
 	}
 }
