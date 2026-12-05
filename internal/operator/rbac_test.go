@@ -94,7 +94,11 @@ func TestGrantedRulesAreGranted(t *testing.T) {
 		{all, atom{group: "oauth.openshift.io", resource: "oauthaccesstokens", verb: "get"}, true},  // the portal's
 		{all, atom{group: opengpuaasGroup, resource: "gpureservations/status", verb: "list"}, true}, // opengpuaas-admin's
 		{all, atom{group: "coordination.k8s.io", resource: "leases", verb: "update"}, true},         // leader election
-		{all, atom{group: opengpuaasGroup, resource: "opengpuaas", name: "cluster", verb: "patch"}, false},
+		// Decision 35: the labeler role (a scope target) grants it, so the
+		// operator holds it to render that role; the write protection still
+		// admits the operator only for its status and finalizer.
+		{all, atom{group: opengpuaasGroup, resource: "opengpuaas", name: "cluster", verb: "patch"}, true},
+		{all, atom{group: opengpuaasGroup, resource: "opengpuaas", name: "other", verb: "patch"}, false},
 		{all, atom{group: opengpuaasGroup, resource: "opengpuaas/status", name: "cluster", verb: "patch"}, false},
 		{all, atom{group: opengpuaasGroup, resource: "opengpuaas/finalizers", name: "cluster", verb: "update"}, false},
 		{all, atom{group: "admissionregistration.k8s.io", resource: "validatingadmissionpolicies", verb: "update"}, false},

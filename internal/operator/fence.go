@@ -86,9 +86,51 @@ const WriteProtectionPolicy = "opengpuaas-write-protection"
 // other), and from the operator's ServiceAccount for what the operator
 // itself writes: the status, and updates of the main resource that leave the
 // spec unchanged (its finalizer).
-const writeProtectionValidation = `variables.isClusterAdmin || (variables.isOperator && (variables.subResource == "status" || (variables.subResource == "" && request.operation == "UPDATE" && object.spec == oldObject.spec)))`
+//
+// A request whose token carries the portal's role scope (decision 35: the
+// MIG switch of the Settings page, sent with the administrator's own token)
+// meets only the scoped branch, whoever its user is: an update of the main
+// resource of a trusted spec that changes spec.mig and the trail annotation
+// and nothing else, which the token itself may patch. So a portal token, the
+// portal's or one a user obtains of the portal's OAuth client himself, can
+// never change more than that, and never re-trust an untrusted spec (a spec
+// change raises the generation).
+const writeProtectionValidation = `variables.isPortalToken ? (variables.subResource == "" && request.operation == "UPDATE" && variables.trusted && variables.migOnly && ` +
+	`authorizer.group("opengpuaas.io").resource("opengpuaas").name("cluster").check("patch").allowed()) : (` +
+	`variables.isClusterAdmin || (variables.isOperator && (variables.subResource == "status" || (variables.subResource == "" && request.operation == "UPDATE" && object.spec == oldObject.spec))))`
 
-const writeProtectionMessage = "the OpenGPUaaS may be written only by cluster administrators (who may escalate ClusterRoles) and by the OpenGPUaaS operator"
+const writeProtectionMessage = "the OpenGPUaaS may be written only by cluster administrators (who may escalate ClusterRoles) and by the OpenGPUaaS operator; " +
+	"a portal token may change only spec.mig and the trail of a trusted spec"
+
+// isPortalTokenExpression is the scope test of namespace-label-fence's match
+// condition: has() first, as an identity without extra makes reading it an
+// error.
+const isPortalTokenExpression = `has(request.userInfo.extra) && "scopes.authorization.openshift.io" in request.userInfo.extra && ` +
+	`request.userInfo.extra["scopes.authorization.openshift.io"].exists(s, s.startsWith("role:opengpuaas-namespace-labeler:"))`
+
+// trustedExpression: the operator reports no untrusted generation at or past
+// the current one (status.untrustedGeneration, which only the operator
+// writes).
+const trustedExpression = `!has(oldObject.status) || !has(oldObject.status.untrustedGeneration) || oldObject.status.untrustedGeneration < oldObject.metadata.generation`
+
+// migOnlyExpression: an update that changes nothing of the object but
+// spec.mig and the trail annotation. Each field of the spec but mig is
+// compared (TestWriteProtectionMIGOnlyCoversEverySpecField keeps the list
+// whole); a property named like a CEL reserved word is escaped.
+func migOnlyExpression() string {
+	var parts []string
+	for _, f := range []string{"__namespace__", "images", "route", "pools", "acknowledgedDeviceClasses", "extendedResourceNames",
+		"attributes", "teamLabel", "organisationLabel", "newPoolsDefault", "levelLabel", "levels", "expiryGrace", "idle", "activity",
+		"billing", "reservations", "placement", "secrets", "resources", "nodePlacement", "allocationPod", "reviewed"} {
+		parts = append(parts, fmt.Sprintf("has(object.spec.%[1]s) == has(oldObject.spec.%[1]s) && (!has(object.spec.%[1]s) || object.spec.%[1]s == oldObject.spec.%[1]s)", f))
+	}
+	for _, m := range []struct{ field, empty string }{{"labels", "{}"}, {"finalizers", "[]"}, {"ownerReferences", "[]"}} {
+		parts = append(parts, fmt.Sprintf("(has(object.metadata.%[1]s) ? object.metadata.%[1]s : %[2]s) == (has(oldObject.metadata.%[1]s) ? oldObject.metadata.%[1]s : %[2]s)", m.field, m.empty))
+	}
+	return strings.Join(append(parts,
+		`variables.newAnnotations.all(k, k == "opengpuaas.io/trail" || (k in variables.oldAnnotations && variables.oldAnnotations[k] == variables.newAnnotations[k]))`,
+		`variables.oldAnnotations.all(k, k == "opengpuaas.io/trail" || k in variables.newAnnotations)`), " && ")
+}
 
 // isOperatorExpression admits the operator's ServiceAccount by user name
 // and UID.
@@ -278,6 +320,12 @@ func WriteProtection(id Identity, record *FenceRecord) []*unstructured.Unstructu
 				map[string]any{"name": "isClusterAdmin", "expression": `authorizer.group("rbac.authorization.k8s.io").resource("clusterroles").check("escalate").allowed()`},
 				// The request of the main resource carries no subResource.
 				map[string]any{"name": "subResource", "expression": `has(request.subResource) ? request.subResource : ""`},
+				// Decision 35: the scoped branch of a portal token.
+				map[string]any{"name": "isPortalToken", "expression": isPortalTokenExpression},
+				map[string]any{"name": "trusted", "expression": trustedExpression},
+				map[string]any{"name": "newAnnotations", "expression": "has(object.metadata.annotations) ? object.metadata.annotations : {}"},
+				map[string]any{"name": "oldAnnotations", "expression": "has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}"},
+				map[string]any{"name": "migOnly", "expression": migOnlyExpression()},
 			},
 			"validations": []any{map[string]any{
 				"expression": writeProtectionValidation,

@@ -315,10 +315,12 @@ func (a *Authenticator) authenticate(r *http.Request, fresh bool) (Identity, err
 
 // Token returns the request's access token as the authenticator reads and
 // checks it, without reviewing it: a token returned is not yet accepted.
-// The portal uses it to write a namespace's labels with the administrator's
-// own token once AuthenticateFresh accepted the request (decision 24), and
-// to key the rate limit of writes on a token not reviewed yet (F7). The
-// caller must not store or log it.
+// The portal uses it to write a namespace's labels (decision 24) or switch
+// the MIG mode (decision 35) with the administrator's own token once
+// AuthenticateFresh accepted the request, to read the install object for the
+// Settings page's MIG card and the switch's confirmation after the fresh
+// access reviews of decision 35, and to key the rate limit of writes on a
+// token not reviewed yet (F7). The caller must not store or log it.
 func (a *Authenticator) Token(r *http.Request) (string, error) { return a.token(r) }
 
 // CachedByKey returns the identity an earlier review cached for the token
