@@ -292,8 +292,13 @@ func TestLinksInTextAndSnippetsAreAccessible(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(css), "main p a:not(.btn), main li a:not(.btn), main td a:not(.btn), main dd a:not(.btn), main .muted a, main .alert a { text-decoration: underline; text-underline-offset: 0.15em; }") {
-		t.Error("portal.css does not underline the links in running text")
+	for _, rule := range []string{
+		"main p a:not(.btn), main li a:not(.btn), main td a:not(.btn), main dd a:not(.btn), main .muted a, main .alert a { text-decoration: underline; text-underline-offset: 0.15em; }",
+		".pf-v6-c-alert__title a { text-decoration: underline; text-underline-offset: 0.15em; }", // a toast's link, once the script moved the toast out of main (round 7)
+	} {
+		if !strings.Contains(string(css), rule) {
+			t.Errorf("portal.css lacks %q", rule)
+		}
 	}
 	snippet := regexp.MustCompile(`<pre class="snippet"[^>]*>`)
 	for name, body := range renderedPages(t, newWriteServer(t)) {
@@ -1048,5 +1053,18 @@ func TestStylesheetWrapsFactChipsAndWidensInputs(t *testing.T) {
 		if !strings.Contains(string(css), want) {
 			t.Errorf("portal.css lacks %q", want)
 		}
+	}
+}
+
+// Round 7 of decision 42: the toasts sit at the bottom right, so the one
+// of a switch never covers the Switch button at the #mig landing.
+func TestStylesheetPutsToastsAtTheBottom(t *testing.T) {
+	t.Parallel()
+	css, err := fs.ReadFile(ui.Static(), "portal.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(css), ".pf-v6-c-alert-group.pf-m-toast { inset-block-start: auto; inset-block-end: var(--gp-s4); }") {
+		t.Error("portal.css does not put the toasts at the bottom")
 	}
 }

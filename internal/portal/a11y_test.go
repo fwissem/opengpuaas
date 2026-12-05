@@ -21,6 +21,8 @@ import (
 //
 //	make a11y
 func TestAccessibilityNoCriticalOrSeriousViolations(t *testing.T) {
+	// The browser default is a convenience for a Windows developer machine
+	// with Edge; any Chromium-based browser does, named by A11Y_BROWSER.
 	browser := cmp.Or(os.Getenv("A11Y_BROWSER"), `C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe`)
 	modules := cmp.Or(os.Getenv("A11Y_NODE_MODULES"), filepath.Join("..", "..", "test", "a11y", "node_modules"))
 	node, err := exec.LookPath("node")

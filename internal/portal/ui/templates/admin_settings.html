@@ -88,16 +88,16 @@
 <section class="card" id="mig">
   <div class="card-title"><h2>MIG mode</h2>{{if .CanSwitch}}<a class="btn btn-secondary" href="/admin/settings/mig?mode={{.Target}}">Switch to {{.Target}}…</a>{{else}}<span class="muted">Read-only</span>{{end}}</div>
   {{if .Known}}
-  <p><strong>MIG mode: {{.Mode}} (detected: {{.Detected}})</strong></p>
-  {{with .Requested}}<p>Set on the install object: {{.}}; the operator has not applied it yet</p>{{end}}
+  {{/* While the install object is ahead of the mode in force, the headline says both (round 7); the button follows the install object. */}}{{if .Requested}}<p><strong>MIG mode: {{.Mode}} in force (detected: {{.Detected}}); set on the install object (what the operator reads): {{.Requested}}, not applied yet</strong></p>
+  {{else}}<p><strong>MIG mode: {{.Mode}} (detected: {{.Detected}})</strong></p>{{end}}
   {{with .Problem}}<div class="alert alert-warning" role="status">{{.}}</div>{{end}}
   {{with .Note}}<div class="alert alert-warning" role="status">{{.}}</div>{{end}}
-  {{with .Waiting}}<div class="alert alert-warning" role="status">Set and detected differ: the pools {{range $i, $p := .}}{{if $i}}, {{end}}{{$p}}{{end}} take no new reservation. What remains: change the driver's DynamicMIG gate and restart its plugin (outside OpenGPUaaS), see <a href="/admin/guide#change-the-mig-mode">Change the MIG mode</a> in the guide.</div>{{end}}
+  {{with .Waiting}}<div class="alert alert-warning" role="status">Set and detected differ: the pools {{range $i, $p := .}}{{if $i}}, {{end}}{{$p}}{{end}} take no new reservation. What remains: change the driver's Dynamic MIG setting (an alpha feature gate) and restart the driver's plugin (outside OpenGPUaaS), see <a href="/admin/guide#change-the-mig-mode">Change the MIG mode</a> in the guide.</div>{{end}}
   {{else}}
   <p class="muted">The policy parameters cannot be read now, so the MIG mode in force is not shown (detected: {{.Detected}}).</p>
   {{end}}
   {{range .Mismatch}}<div class="alert alert-danger" role="status">{{.}}</div>{{end}}
-  {{with .Last}}<p class="muted">Last change: {{withLocalTimes .}}</p>{{end}}
+  {{if .Trail}}<p class="muted">Switches, newest first:</p><ul class="muted trail-list">{{range .Trail}}<li>{{withLocalTimes .}}</li>{{end}}</ul>{{end}}
   {{with .Why}}<p class="muted">{{.}}</p>{{end}}
   <p class="muted">The controller detects from what the driver publishes how each pool cuts its capacity; a pool whose driver disagrees with the mode in force takes no new reservation (the mode mismatch condition) and nothing running stops. Static is the supported mode: the slice layout is fixed and an administrator changes it outside the portal (the administrator's MIG tooling, then a restart of the driver's plugin).</p>
   {{if not .Note}}<p class="muted">{{.TechnologyPreview}}.</p>{{end}}

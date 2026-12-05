@@ -227,7 +227,7 @@ func TestAdminPoolsMaintenanceEditor(t *testing.T) {
 		// Decision 42: the zone and the time now on the input's label, the
 		// copy text's dates as <time> too, "ends" once per holder.
 		"In maintenance from (UTC; it is now " + s.clk.Now().UTC().Format("15:04") + " UTC)", // each write moved the clock
-		`maintenance on Card #2 (GPU-1) from <time datetime="2026-12-12T10:00:00Z"`, // the trail's time in the reader's zone (round 5)
+		`maintenance on Card #2 (GPU-1) from <time datetime="2026-12-12T10:00:00Z"`,          // the trail's time in the reader's zone (round 5)
 		// Decision 42: the native date controls are the browser's; a hint says so.
 		"The browser shows the date in its own order (month/day/year in most).",
 		`<pre class="snippet" id="maintenance-copy-pool-a" tabindex="0">Card #1 of SIM-A 80` + nb + `GB (node node-a) goes into maintenance on <time datetime="2026-12-13T08:15:00Z"`,

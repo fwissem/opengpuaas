@@ -229,7 +229,9 @@ func renderPagesToDir(t *testing.T, dir string) {
 	done := installObject(v1alpha1.MIGModeDynamic, 4, 0)
 	done.SetAnnotations(map[string]string{annotationTrail: `[{"at":"2026-01-01T00:00:00Z","by":"root","what":"MIG mode Static → Dynamic (Technology Preview acknowledged)","generation":4}]`})
 	install.set(done, nil)
-	pages["root settings mig after"] = applied.do(http.MethodGet, "/admin/settings", "root").Body.String()
+	// With the toast of the switch (round 7): the Playwright check of the
+	// toast's place loads this file.
+	pages["root settings mig after"] = applied.do(http.MethodGet, "/admin/settings", "root", "Cookie", flashCookie+"=mig-dynamic").Body.String()
 
 	// The rest of the pages, for the accessibility check (decision 43): the
 	// approvals queue with a request to approve and one held, the Lifetime

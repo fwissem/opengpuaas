@@ -290,27 +290,23 @@ func limitPrefillLink(td *teamData, team, pool string, size *resource.Quantity) 
 }
 
 // limitPrefill reads the prefill of a form opened from Approvals: the pool,
-// the size and the return target are taken together or not at all, and only
-// when the pool is listed, offers the size (one of its slice sizes, or
-// whole cards) and the target is backApprovals. ok is false otherwise and the
-// form shows what is set.
+// the limit and the return target are taken together or not at all, and only
+// when the pool is listed, the limit is a positive whole number of GB (a
+// lifetime limit is a quota, not a request size: any value the form reads)
+// and the target is backApprovals. ok is false otherwise and the form shows
+// what is set.
 func limitPrefill(r *http.Request, cat *pools.Catalog) (pool, size string, ok bool) {
 	q := r.URL.Query()
 	pool, size = strings.TrimSpace(q.Get(queryPool)), strings.TrimSpace(q.Get(queryLifetime))
 	if q.Get(queryBack) != backApprovals {
 		return "", "", false
 	}
-	cp, found := cat.Pool(pool)
+	_, found := cat.Pool(pool)
 	want, err := parseGB(size)
-	if !found || err != nil || want == nil {
+	if !found || err != nil || want == nil || want.Sign() <= 0 {
 		return "", "", false
 	}
-	offered := slices.ContainsFunc(cp.Sizes, func(s resource.Quantity) bool { return s.Cmp(*want) == 0 })
-	if card := cp.CardMemory; !offered && !card.IsZero() && want.Cmp(card) >= 0 {
-		// A whole-card request: a whole number of cards.
-		offered = want.Value()%card.Value() == 0
-	}
-	return pool, size, offered
+	return pool, size, true
 }
 
 // doneTarget is where a save leads after it succeeded: Approvals when the

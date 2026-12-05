@@ -553,10 +553,10 @@ type poolAdmin struct {
 	// StaticMIG adds the line that the layout changes outside the portal.
 	// MIGMismatch is the message of the condition MIGModeMismatch while True.
 	// Gone are the reservations whose device the driver no longer publishes.
-	MIGBadge, MIGClass     string
-	FixedLayout, StaticMIG bool
-	MIGMismatch            string
-	Gone                   []goneReservation
+	MIGBadge, MIGClass                 string
+	FixedLayout, StaticMIG, DynamicMIG bool
+	MIGMismatch                        string
+	Gone                               []goneReservation
 	// Layouts are the cards with their slices, in the order of Cards.
 	Layouts []cardLayout
 	// CardCharts are the cards' usage charts, in the order of Cards; nil
@@ -773,7 +773,7 @@ func poolRows(inv *InventoryView, objs []v1alpha1.GPUPool, reservations []v1alph
 		}
 		row.MIGBadge, row.MIGClass = migBadge(pv.migMode)
 		row.Versions = pv.VersionsText()
-		row.StaticMIG = pv.migMode == inventory.ModeStatic
+		row.StaticMIG, row.DynamicMIG = pv.migMode == inventory.ModeStatic, pv.migMode == inventory.ModeDynamic
 		row.FixedLayout = row.StaticMIG || pv.migMode == inventory.ModeNone
 		// Every card's slice bar, as on Inventory (decision 37); a mixed
 		// pool draws none.

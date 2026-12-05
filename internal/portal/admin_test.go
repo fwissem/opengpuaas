@@ -1546,3 +1546,23 @@ func TestAdminReleasingRowAndOnceSaidIdle(t *testing.T) {
 		t.Errorf("the releasing row does not say the pods are being stopped now:\n%s", block)
 	}
 }
+
+// Round 7 of decision 42: the History lists the install object's events
+// too (the MIG switches), labelled Install.
+func TestAdminHistoryShowsTheMIGSwitches(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	now := s.clk.Now()
+	ev := corev1.Event{
+		ObjectMeta:     metav1.ObjectMeta{Name: "cluster.1", Namespace: metav1.NamespaceDefault},
+		InvolvedObject: corev1.ObjectReference{Kind: "OpenGPUaaS", APIVersion: v1alpha1.GroupVersion.String(), Name: "cluster", Namespace: metav1.NamespaceDefault},
+		Reason:         reasonAdminMIGModeChanged, Message: "MIG mode Static → Dynamic (Technology Preview acknowledged) (by root)",
+		Type: corev1.EventTypeNormal, LastTimestamp: metav1.NewTime(now.Add(-time.Minute)), Count: 1,
+	}
+	ev.Source.Component = eventComponent
+	s.kube.events = append(s.kube.events, ev)
+	body := s.do("GET", "/admin", "root").Body.String()
+	if !strings.Contains(body, "<td>Install</td>") || !strings.Contains(body, "MIG mode Static → Dynamic (Technology Preview acknowledged) (by root)") {
+		t.Errorf("the history lacks the switch:\n%s", regexp.MustCompile(`(?s)<h2>History</h2>.*?</table>`).FindString(body))
+	}
+}

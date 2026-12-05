@@ -179,6 +179,8 @@ a:hover { color: var(--gp-link-hover); text-decoration: underline; }
    link-in-text-block, decision 43); the menus, buttons and chips keep none. */
 main p a:not(.btn), main li a:not(.btn), main td a:not(.btn), main dd a:not(.btn), main .muted a, main .alert a { text-decoration: underline; text-underline-offset: 0.15em; }
 main .kebab-menu li > a, main td a.label, main .pagination a { text-decoration: none; }
+/* A toast's link too: the script moves the toast out of main (round 7). */
+.pf-v6-c-alert__title a { text-decoration: underline; text-underline-offset: 0.15em; }
 a:active { color: var(--gp-accent-hover); }
 :focus-visible { outline: 2px solid var(--gp-focus); outline-offset: 2px; }
 
@@ -378,6 +380,9 @@ code, .snippet { font-family: var(--gp-font-mono); font-size: var(--gp-fs-label)
 .pf-v6-c-skip-to-content { position: absolute; z-index: 1000; inset-block-start: var(--gp-s2); inset-inline-start: var(--gp-s2); transform: translateY(-300%); }
 .pf-v6-c-skip-to-content:focus { transform: none; }
 .pf-v6-c-alert-group.pf-m-toast:empty { display: none; }
+/* The toasts sit at the bottom right (round 7): a page that lands on a
+   card's anchor keeps the card's actions, at its top right, uncovered. */
+.pf-v6-c-alert-group.pf-m-toast { inset-block-start: auto; inset-block-end: var(--gp-s4); }
 .pf-v6-c-alert-group__item + .pf-v6-c-alert-group__item { margin-block-start: var(--gp-s2); }
 .pf-v6-c-alert svg { vertical-align: -0.125em; }
 

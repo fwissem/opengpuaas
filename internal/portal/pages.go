@@ -72,9 +72,11 @@ type pageData struct {
 	// public URL is not configured.
 	WritesDisabled string
 	// Flash is the result of the write that led here (flashTexts);
-	// FlashInfo tells a neutral result (flashNeutral), not a success.
+	// FlashInfo tells a neutral result (flashNeutral), not a success;
+	// FlashLink is the link the toast ends with (flashLinks), if any.
 	Flash     string
 	FlashInfo bool
+	FlashLink flashLink
 	// SignOutLink, set by renderStatus while writes are disabled (POST
 	// /sign-out, a write, would be refused) or when the page has no CSRF
 	// token, makes the header's Sign out a link to GET /sign-out.
@@ -205,7 +207,7 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, name string, dat
 func (s *Server) renderStatus(w http.ResponseWriter, r *http.Request, code int, name string, data pageData) {
 	data.CSRFField = auth.CSRFFieldName
 	if code == http.StatusOK {
-		data.Flash, data.FlashInfo = takeFlash(w, r)
+		data.Flash, data.FlashInfo, data.FlashLink = takeFlash(w, r)
 	}
 	// The banner, except on the page that already says it and on the page
 	// of a refused identity, which offers nothing to write.
@@ -461,8 +463,18 @@ var flashTexts = map[string]string{
 	"lifetime-set":      "Made Lifetime.",
 
 	// The MIG switch of the Settings page.
-	"mig-dynamic": "MIG mode set to Dynamic. The operator applies it within seconds; the driver's own DynamicMIG gate is still yours to change.",
-	"mig-static":  "MIG mode set to Static. The operator applies it within seconds; the driver's own DynamicMIG gate is still yours to change.",
+	"mig-dynamic": "MIG mode set to Dynamic. The operator applies it within seconds; the driver's Dynamic MIG setting (an alpha feature gate) is still yours to change.",
+	"mig-static":  "MIG mode set to Static. The operator applies it within seconds; the driver's Dynamic MIG setting (an alpha feature gate) is still yours to change.",
+}
+
+// flashLink is the link a toast ends with: where to do what it names.
+type flashLink struct{ Href, Text string }
+
+// flashLinks are the toasts that lead somewhere (round 7): the switch's
+// other half is in the guide.
+var flashLinks = map[string]flashLink{
+	"mig-dynamic": {"/admin/guide#change-the-mig-mode", "How to change it"},
+	"mig-static":  {"/admin/guide#change-the-mig-mode", "How to change it"},
 }
 
 // redirectDone redirects to the page to after a successful write and has that
@@ -477,12 +489,12 @@ func redirectDone(w http.ResponseWriter, r *http.Request, to, key string) {
 var flashNeutral = map[string]bool{"lifetime-refused": true, "no-change": true}
 
 // takeFlash returns the result announced by the previous write, whether it
-// is a neutral one, and clears it.
-func takeFlash(w http.ResponseWriter, r *http.Request) (text string, neutral bool) {
+// is a neutral one, its link if any, and clears it.
+func takeFlash(w http.ResponseWriter, r *http.Request) (text string, neutral bool, link flashLink) {
 	c, err := r.Cookie(flashCookie)
 	if err != nil {
-		return "", false
+		return "", false, flashLink{}
 	}
 	http.SetCookie(w, &http.Cookie{Name: flashCookie, Value: "", Path: "/", MaxAge: -1, Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
-	return flashTexts[c.Value], flashNeutral[c.Value]
+	return flashTexts[c.Value], flashNeutral[c.Value], flashLinks[c.Value]
 }

@@ -1024,8 +1024,9 @@ func TestPoolsPageShowsFixedLayout(t *testing.T) {
 		{
 			// Every card has its slice bar, as on Inventory (decision 37);
 			// the layout is not fixed.
-			name:   "dynamic: the badge and the bars, no fixed layout",
-			want:   []string{"Dynamic MIG: Technology Preview", `name="wholeCardOnly" value="GPU-0">`, `class="slicebar"`},
+			name: "dynamic: the badge and the bars, no fixed layout",
+			want: []string{"Dynamic MIG: Technology Preview", `name="wholeCardOnly" value="GPU-0">`, `class="slicebar"`,
+				"In Dynamic MIG the driver cuts slices on demand: a card shows the sizes it can still cut and a whole card appears as a slice of its full size; the figures return to the fixed layout in Static."},
 			absent: []string{"Static MIG", fixedLine, "held by", "a MIG card is never taken whole", `class="strip"`},
 		},
 		{

@@ -62,7 +62,8 @@
     <li class="pool-card"><p class="muted">No card found.</p></li>
     {{end}}
   </ol>
-  {{if .StaticMIG}}<p class="muted">In Static MIG the slice layout is fixed. An administrator changes it outside the portal (the administrator's MIG tooling, then a restart of the driver's plugin).</p>{{end}}
+  {{if .StaticMIG}}<p class="muted">In Static MIG the slice layout is fixed. An administrator changes it outside the portal (the administrator's MIG tooling, then a restart of the driver's plugin).</p>
+  {{else if .DynamicMIG}}<p class="muted">In Dynamic MIG the driver cuts slices on demand: a card shows the sizes it can still cut and a whole card appears as a slice of its full size; the figures return to the fixed layout in Static.</p>{{end}}
   {{end}}
   {{if .Exists}}
   {{if .Changed}}<div class="alert alert-warning" role="status">This pool was changed with oc after the last change made here ({{withLocalTimes .ChangedSince}}): the form shows what is set now.</div>{{end}}

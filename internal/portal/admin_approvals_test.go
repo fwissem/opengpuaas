@@ -178,7 +178,14 @@ func TestLifetimeLimitFormPrefilledFromApprovals(t *testing.T) {
 	if other := formTo(t, body, "/admin/teams/team-b/pools/pool-b"); other.Fields.Get(formLifetimeLimit) != "" || other.Fields.Get("back") != "" {
 		t.Errorf("another pool's form is prefilled: %v", other.Fields)
 	}
-	for _, bad := range []string{"pool=pool-a&lifetime=7&back=approvals", "pool=pool-a&lifetime=20Gi&back=approvals",
+	// A lifetime limit is a quota, not a request size (security delta review
+	// of round 7): any whole-GB value is proposed, so the "short" link's
+	// total (limit + needed - left) prefills the form too.
+	short := formTo(t, s.do(http.MethodGet, "/admin/pools?pool=pool-a&lifetime=40&back=approvals", "root").Body.String(), "/admin/pools/pool-a")
+	if short.Fields.Get(formLifetimeLimit) != "40" || short.Fields.Get("back") != "approvals" || !strings.Contains(short.HTML, `name="back"`) {
+		t.Errorf("the short link does not prefill the pool form: %v", short.Fields)
+	}
+	for _, bad := range []string{"pool=pool-a&lifetime=0&back=approvals", "pool=pool-a&lifetime=20Gi&back=approvals",
 		"pool=nope&lifetime=20&back=approvals", "pool=pool-a&lifetime=20&back=https://evil.example/", "pool=pool-a&lifetime=20"} {
 		body := s.do(http.MethodGet, "/admin/teams/team-b?"+bad, "root").Body.String()
 		if f := formTo(t, body, "/admin/teams/team-b/pools/pool-a"); f.Fields.Get(formLifetimeLimit) != "" || f.Fields.Get("back") != "" {

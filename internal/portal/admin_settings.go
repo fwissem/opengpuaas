@@ -282,9 +282,11 @@ type migSettingView struct {
 	// confirmation of Target; otherwise Why says why the card is read-only
 	// ("" for an administrator the portal cannot offer it to at all).
 	// Requested is spec.mig.mode while the operator has not applied it, and
-	// Last the install object's last trail entry, in words.
-	CanSwitch                    bool
-	Target, Why, Requested, Last string
+	// Trail the install object's last switches in words, newest first
+	// (round 7: at most migTrailShown).
+	CanSwitch              bool
+	Target, Why, Requested string
+	Trail                  []string
 }
 
 // migPools lists the GPUPools for migSetting; a failed list is logged and

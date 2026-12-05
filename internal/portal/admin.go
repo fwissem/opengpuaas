@@ -55,10 +55,12 @@ const (
 	reasonAdminPoolSaved = "AdminPoolSaved"
 	reasonAdminTeamSaved = "AdminTeamSaved"
 	// kindGPUReservation is the involvedObject.kind of an assignment's events;
-	// kindGPUPool and kindGPUTeam those of the Pools and Teams writes.
+	// kindGPUPool and kindGPUTeam those of the Pools and Teams writes,
+	// kindOpenGPUaaS that of the MIG switches (labelled Install, round 7).
 	kindGPUReservation = "GPUReservation"
 	kindGPUPool        = "GPUPool"
 	kindGPUTeam        = "GPUTeam"
+	kindOpenGPUaaS     = "OpenGPUaaS"
 	// eventTimeout bounds the creation of an event once the write is made.
 	eventTimeout = 10 * time.Second
 	// historySize is the number of events the history shows.
@@ -544,6 +546,7 @@ func (s *Server) historyEvents(ctx context.Context) ([]eventView, bool, error) {
 		{kindGPUReservation, ""},
 		{kindGPUPool, metav1.NamespaceDefault},
 		{kindGPUTeam, metav1.NamespaceDefault},
+		{kindOpenGPUaaS, metav1.NamespaceDefault},
 	}
 	// The lists run together: the page waits for the slowest, not for their sum.
 	type result struct {
@@ -674,7 +677,10 @@ func eventViewOf(e *corev1.Event, kind string) (eventView, bool) {
 		source = e.Source.Component
 	}
 	label := e.InvolvedObject.Namespace + "/" + e.InvolvedObject.Name
-	if kind != kindGPUReservation {
+	switch kind {
+	case kindOpenGPUaaS:
+		label = "Install"
+	case kindGPUPool, kindGPUTeam:
 		label = kind + " " + e.InvolvedObject.Name
 	}
 	return eventView{

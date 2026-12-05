@@ -44,7 +44,9 @@ const (
 	// reasonAdminMIGModeChanged records a switch, on the OpenGPUaaS
 	// (cluster-scoped: the event lives in the default namespace).
 	reasonAdminMIGModeChanged = "AdminMIGModeChanged"
-	resourceOpenGPUaaS        = "opengpuaas"
+	// migTrailShown bounds the switches the card lists (round 7).
+	migTrailShown      = 10
+	resourceOpenGPUaaS = "opengpuaas"
 	// writeProtectionPolicy is the operator's policy (and binding) that
 	// limits a portal token to spec.mig and the trail; the portal switches
 	// nothing while it is missing.
@@ -265,8 +267,11 @@ func (s *Server) migSwitch(r *http.Request, id auth.Identity, v *migSettingView)
 	// The trail is an annotation whoever passes the write protection may
 	// write: bounded on read as on write. The event and the API audit log are
 	// the record.
-	if rows := trailRows(obj); len(rows) > 0 {
-		v.Last = shorten(rows[0].What, trailWhatMax) + ", by " + shorten(rows[0].By, trailByMax) + ", " + shorten(rows[0].When, 40)
+	for _, row := range trailRows(obj) {
+		if len(v.Trail) == migTrailShown {
+			break
+		}
+		v.Trail = append(v.Trail, shorten(row.What, trailWhatMax)+", by "+shorten(row.By, trailByMax)+", "+shorten(row.When, 40))
 	}
 	v.CanSwitch, v.Target = true, otherMIGMode(set)
 }
