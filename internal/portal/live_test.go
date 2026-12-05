@@ -4,9 +4,15 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 // versionAnswer is a decoded answer of GET /api/v1/version and its body.
@@ -91,13 +97,21 @@ func TestVersionFollowsWhatTheUserSees(t *testing.T) {
 	if alice2.V == alice1.V {
 		t.Errorf("alice's own reservation left her version at %q", alice1.V)
 	}
+	// A write that changes nothing the pages show (a new resourceVersion
+	// alone) moves nothing; a phase change does.
 	mine := s.kube.get("team-b", "mine")
 	mine.ResourceVersion = "7"
 	s.kube.put(mine)
 	s.clk.Advance(cfg.SARCacheTTL)
+	if v := pollVersion(t, s, "alice"); v.V != alice2.V {
+		t.Errorf("a resourceVersion alone moved alice's version: %q then %q", alice2.V, v.V)
+	}
+	mine.Status.Phase = v1alpha1.PhaseExpired
+	s.kube.put(mine)
+	s.clk.Advance(cfg.SARCacheTTL)
 	alice3 := pollVersion(t, s, "alice")
 	if alice3.V == alice2.V {
-		t.Errorf("a change of alice's reservation left her version at %q", alice2.V)
+		t.Errorf("a phase change of alice's reservation left her version at %q", alice2.V)
 	}
 	// A namespace alice may only read (team-c) counts too.
 	s.kube.put(reservedAssignment("team-c", "read", s.clk.Now().Add(-time.Hour), s.clk.Now().Add(time.Hour)))
@@ -118,6 +132,88 @@ func TestVersionFollowsWhatTheUserSees(t *testing.T) {
 	if v := pollVersion(t, s, "mallory"); v.V == mallory0.V {
 		t.Errorf("a new card left mallory's version at %q", mallory0.V)
 	}
+}
+
+// The controller writes status.usage every activity interval for every
+// measured reservation: the figures (peak, average, GPU seconds, sampledAt)
+// move no version, or every page of figures would reload each interval.
+// What the pages show as a state does: the phase, the device, the usage
+// state (unknown, idle since, release scheduled), a deletion, the waiting
+// place, the Lifetime approval and its condition, and the spec (generation).
+func TestVersionIgnoresTheUsageFigures(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	cfg := testConfig()
+	now := s.clk.Now()
+	ga := reservedAssignment("team-b", "measured", now.Add(-time.Hour), now.Add(time.Hour))
+	ga.Status.Usage = &v1alpha1.GPUReservationUsage{}
+	s.kube.put(ga)
+	last := pollVersion(t, s, "alice").V
+	// put stores a change of the reservation as the controller's status
+	// write would and moves the caches past their window.
+	put := func(change func(ga *v1alpha1.GPUReservation)) {
+		ga = s.kube.get("team-b", "measured")
+		change(ga)
+		rv, _ := strconv.Atoi(ga.ResourceVersion)
+		ga.ResourceVersion = strconv.Itoa(rv + 1)
+		s.kube.put(ga)
+		s.clk.Advance(cfg.SARCacheTTL)
+	}
+	same := func(what string, change func(ga *v1alpha1.GPUReservation)) {
+		put(change)
+		if v := pollVersion(t, s, "alice").V; v != last {
+			t.Errorf("%s moved the version: %q then %q", what, last, v)
+		}
+		last = pollVersion(t, s, "alice").V
+	}
+	moves := func(what string, change func(ga *v1alpha1.GPUReservation)) {
+		put(change)
+		v := pollVersion(t, s, "alice").V
+		if v == last {
+			t.Errorf("%s left the version at %q", what, last)
+		}
+		last = v
+	}
+	peak, avg := int32(80), int32(40)
+	same("the usage figures", func(ga *v1alpha1.GPUReservation) {
+		at := metav1.NewTime(s.clk.Now())
+		ga.Status.Usage.PeakGPUPercent, ga.Status.Usage.AverageGPUPercent = &peak, &avg
+		ga.Status.Usage.GPUSeconds, ga.Status.Usage.ObservedSeconds = 600, 1200
+		ga.Status.Usage.SampledAt, ga.Status.Usage.LastActivity = &at, &at
+		q := resource.MustParse("10Gi")
+		ga.Status.Usage.PeakMemory, ga.Status.Usage.SuggestedSize = &q, &q
+	})
+	same("another sample", func(ga *v1alpha1.GPUReservation) {
+		at := metav1.NewTime(s.clk.Now())
+		ga.Status.Usage.SampledAt = &at
+		ga.Status.Usage.GPUSeconds = 610
+	})
+	moves("idle since", func(ga *v1alpha1.GPUReservation) {
+		at := metav1.NewTime(s.clk.Now())
+		ga.Status.Usage.IdleSince = &at
+	})
+	moves("a release scheduled", func(ga *v1alpha1.GPUReservation) {
+		at := metav1.NewTime(s.clk.Now().Add(time.Hour))
+		ga.Status.Usage.ReleaseAt = &at
+	})
+	moves("the device", func(ga *v1alpha1.GPUReservation) { ga.Status.Device = "card-1-part-2" })
+	moves("the phase", func(ga *v1alpha1.GPUReservation) { ga.Status.Phase = v1alpha1.PhaseExpired })
+	moves("a deletion", func(ga *v1alpha1.GPUReservation) {
+		at := metav1.NewTime(s.clk.Now())
+		ga.DeletionTimestamp = &at
+	})
+	moves("the waiting place", func(ga *v1alpha1.GPUReservation) {
+		ga.Status.Waiting = &v1alpha1.GPUReservationWaiting{Position: 2, Length: 3}
+	})
+	moves("the Lifetime condition", func(ga *v1alpha1.GPUReservation) {
+		ga.Spec.Kind = v1alpha1.KindLifetime
+		ga.Status.Conditions = append(ga.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionLifetime,
+			Status: metav1.ConditionFalse, Reason: v1alpha1.ReasonAwaitingApproval})
+	})
+	moves("the approval", func(ga *v1alpha1.GPUReservation) {
+		ga.Spec.Approval = &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: "root"}
+	})
+	moves("the spec (generation)", func(ga *v1alpha1.GPUReservation) { ga.Generation++ })
 }
 
 // An administrator's version covers the count of the Lifetime requests
