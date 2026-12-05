@@ -369,9 +369,7 @@ func TestUnhealthyReservedCardKeepsRunning(t *testing.T) {
 	if ok, phase := podRunning(opContext(t)); !ok {
 		t.Errorf("the pod on the unhealthy card is %s, want Running", phase)
 	}
-	if events := eventsWithReason(t, ns, v1alpha1.EventCardUnhealthy); len(events) != 1 {
-		t.Errorf("CardUnhealthy events %v, want one", events)
-	}
+	waitEventsWithReason(t, ns, v1alpha1.EventCardUnhealthy, 1)
 	waitMetric(t, scrape, "opengpuaas_reservations_card_unhealthy", map[string]string{"pool": secondPool}, 1)
 	renewRefused(t, ga)
 
