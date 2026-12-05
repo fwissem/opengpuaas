@@ -2,14 +2,16 @@ package portal
 
 import (
 	"cmp"
+	"hash/fnv"
 	"math"
-	"slices"
+	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
-	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/inventory"
@@ -17,20 +19,25 @@ import (
 )
 
 // barSegment is one segment of a card's slice bar (decision 9, design
-// section 5): its size, the words of its state, the state (used, free, held
-// or gone: the class seg-<state>) and its width in eighths of the card (the
-// class seg-<units>, 1 to 8). The state is always written, never shown by
-// colour alone. Class is what an admin page adds after them on a held
-// segment: the holder's team colour and seg-idle for an idle holder.
+// section 5, decision 37): its size in GB, the words of its state after it
+// (" free", ", team-a", ", in use"), the state (used, free, held, gone or
+// unhealthy: the class seg-<state>) and its width in eighths of the card
+// (the class seg-<units>, 1 to 8). The state is always written, never shown
+// by colour alone. Class is what the holder adds after them: its team's
+// colour, seg-idle for an idle holder, or seg-other for another team's slice.
 type barSegment struct {
 	Size, Text, State string
 	Units             int
 	Class             string
 }
 
+// Words are the segment's words whole: the block's title, so that a block
+// cut to its width can still be read.
+func (s barSegment) Words() string { return s.Size + s.Text }
+
 // heldFunc names the holder of a device of a resource pool for a slice bar:
-// the words of its segment and the classes the segment adds; "" for a device
-// it does not name.
+// the words of its segment ("team-a, idle 2 d", "in use") and the classes the
+// segment adds; "" for a device it does not name.
 type heldFunc func(pool, device string) (words, class string)
 
 // The states of a segment, each the class seg-<state> in portal.css.
@@ -41,12 +48,15 @@ const (
 	segGone = "gone"
 	// segUnhealthy: every segment of a card the driver reports unhealthy.
 	segUnhealthy = "unhealthy"
+	// segOtherClass marks another team's slice on a user's page: grey, "in
+	// use", never who (finding F6).
+	segOtherClass = "seg-other"
 )
 
 // cardBar is a card's slice bar as the slicebar partial draws it.
 type cardBar struct {
-	// Label sums the bar up for screen readers, with the same facts as the
-	// segments: "Card #1, 80Gi: 20Gi in use, 60Gi free".
+	// Label sums the bar up for screen readers, with the same words as the
+	// segments: "Card 1, 80 GB: 20 GB, in use; 60 GB free".
 	Label    string
 	Segments []barSegment
 	// FreeUnknown tells that a Dynamic MIG card has no memory figure, so
@@ -54,12 +64,38 @@ type cardBar struct {
 	FreeUnknown bool
 }
 
+// gb is a size as people read it (decision 37): "20 GB", a GB being 2^30
+// bytes as Billing says, with a no-break space so that the number and its
+// unit never part. The API, the forms' values and the exports keep the
+// quantity.
+func gb(q resource.Quantity) string { return strings.Replace(pools.MemoryLabel(q), " ", nbsp, 1) }
+
+// nbsp is the no-break space, U+00A0, written as its UTF-8 bytes so that it
+// shows in the source.
+const nbsp = "\xc2\xa0"
+
+// gbOf is gb of a quantity kept as text; the text itself when it is not one.
+func gbOf(s string) string {
+	q, err := resource.ParseQuantity(s)
+	if err != nil {
+		return s
+	}
+	return gb(q)
+}
+
+// quantityText is a binary quantity inside a sentence: "20Gi", "1.5Ti".
+var quantityText = regexp.MustCompile(`\b\d+(?:\.\d+)?(?:Ki|Mi|Gi|Ti)\b`)
+
+// inGB is s with every quantity in it written in GB, the page's "gb"
+// function: a quantity alone ("20Gi"), a sentence built in Go or by another
+// package ("remaining 20Gi of 40Gi"), or words with none ("no limit").
+func inGB(s string) string { return quantityText.ReplaceAllStringFunc(s, gbOf) }
+
 // sliceBar returns the segments of card c in a pool whose driver publishes
 // in mode, drawn only from what the driver publishes and what is allocated:
 // it decides no fit (Rule 2). held returns the words of a device allocated
-// to a reservation the page read, "" for any other: the user Inventory says
-// "in use" and never who, the admin pages name the holder and give the
-// classes of its segment (barSegment.Class). A nil held names no device.
+// to a reservation the page read, "" for any other, which is then "in use"
+// without a name. A nil held names no device.
 //
 // Static MIG and whole GPUs: one segment per device of the card, in use
 // when allocated; on a card reserved for whole-card use a free device short
@@ -82,12 +118,12 @@ func sliceBar(c *inventory.Card, mode inventory.Mode, held heldFunc) []barSegmen
 	case inventory.ModeStatic, inventory.ModeNone:
 		segs := make([]barSegment, 0, len(c.Members))
 		for _, d := range c.Members {
-			s := barSegment{Size: d.Memory.String(), Text: "free", State: segFree, Units: units(d.Memory, total)}
+			s := barSegment{Size: gb(d.Memory), Text: " free", State: segFree, Units: units(d.Memory, total)}
 			switch words, class := held(d.Pool, d.Name); {
 			case words != "" || !d.Free:
-				s.Text, s.State, s.Class = cmp.Or(words, "in use"), segUsed, class
+				s.Text, s.State, s.Class = ", "+cmp.Or(words, "in use"), segUsed, class
 			case c.FullCardOnly && !c.IsFullSize(d.Memory):
-				s.Text, s.State = "held for whole card", segHeld
+				s.Text, s.State = ", held for a whole card", segHeld
 			}
 			segs = append(segs, s)
 		}
@@ -96,18 +132,18 @@ func sliceBar(c *inventory.Card, mode inventory.Mode, held heldFunc) []barSegmen
 		segs := []barSegment{}
 		for _, d := range c.Members {
 			if words, class := held(d.Pool, d.Name); words != "" {
-				segs = append(segs, barSegment{Size: d.Memory.String(), Text: words, State: segUsed, Units: units(d.Memory, total), Class: class})
+				segs = append(segs, barSegment{Size: gb(d.Memory), Text: ", " + words, State: segUsed, Units: units(d.Memory, total), Class: class})
 			}
 		}
 		if m, ok := c.Memory(); ok && m.Free.Sign() > 0 {
-			text := "free"
+			text := " free"
 			if largest := largestFree(c); !largest.IsZero() {
-				text += ", largest slice " + largest.String()
+				text += ", largest slice " + gb(largest)
 			}
 			if m.Fragmented {
 				text += ", split"
 			}
-			segs = append(segs, barSegment{Size: m.Free.String(), Text: text, State: segFree, Units: units(m.Free, total)})
+			segs = append(segs, barSegment{Size: gb(m.Free), Text: text, State: segFree, Units: units(m.Free, total)})
 		}
 		return segs
 	}
@@ -122,11 +158,11 @@ func sliceBar(c *inventory.Card, mode inventory.Mode, held heldFunc) []barSegmen
 func unhealthyBar(c *inventory.Card, mode inventory.Mode, held heldFunc, total resource.Quantity) []barSegment {
 	why := pools.HealthText(c.Health)
 	seg := func(size resource.Quantity, words string) barSegment {
-		text := "unhealthy: " + why
+		text := ", unhealthy: " + why
 		if words != "" {
-			text = words + "; card unhealthy: " + why
+			text = ", " + words + "; card unhealthy: " + why
 		}
-		return barSegment{Size: size.String(), Text: text, State: segUnhealthy, Units: units(size, total)}
+		return barSegment{Size: gb(size), Text: text, State: segUnhealthy, Units: units(size, total)}
 	}
 	segs := []barSegment{}
 	switch mode {
@@ -163,13 +199,13 @@ func newCardBar(n int, c *inventory.Card, mode inventory.Mode, segs []barSegment
 	}
 	words := make([]string, 0, len(segs))
 	for _, s := range segs {
-		words = append(words, s.Size+" "+s.Text)
+		words = append(words, s.Words())
 	}
-	b.Label = "Card #" + strconv.Itoa(n)
+	b.Label = "Card " + strconv.Itoa(n)
 	if total := cardTotal(c); total.Sign() > 0 {
-		b.Label += ", " + total.String()
+		b.Label += ", " + gb(total)
 	}
-	b.Label += ": " + strings.Join(words, ", ")
+	b.Label += ": " + strings.Join(words, "; ")
 	return b
 }
 
@@ -206,76 +242,53 @@ func largestFree(c *inventory.Card) resource.Quantity {
 	return largest
 }
 
-// inUseWords is the held func of the user Inventory: "in use" for a device
-// that one of claims (claimsOf's, from the reservations) names, never who
-// holds it, and no class.
-func inUseWords(claims []resourcev1.ResourceClaim) heldFunc {
-	allocated := map[[2]string]bool{}
-	for _, c := range claims {
-		if c.Status.Allocation == nil {
-			continue
-		}
-		for _, r := range c.Status.Allocation.Devices.Results {
-			allocated[[2]string{r.Pool, r.Device}] = true
-		}
-	}
-	return func(pool, device string) (string, string) {
-		if allocated[[2]string{pool, device}] {
-			return "in use", ""
-		}
-		return "", ""
-	}
-}
-
-// holderWords is the held func of the admin pages for a card of pool whose
-// attribute is card: the holderText of the reservation that holds the
-// device (sliceHolder) and its classes from the page's team colours.
-func holderWords(pool, card string, reservations []v1alpha1.GPUReservation, colours teamColours) heldFunc {
+// holderWords is the held func of the pages that draw a card of pool whose
+// attribute is card: the reservation that holds the device (sliceHolder)
+// named by holderOf. mine says which teams the reader may see by name; nil
+// for an administrator, who sees every team.
+func holderWords(pool, card string, reservations []v1alpha1.GPUReservation, now time.Time, mine func(team string) bool) heldFunc {
 	return func(rp, device string) (string, string) {
 		if a := sliceHolder(pool, card, device, rp, reservations); a != nil {
-			return holderText(a), colours.of(a)
+			return holderOf(a, now, mine)
 		}
 		return "", ""
 	}
 }
 
-// holderText is how the admin pages' bars name a holder: "held by
-// namespace/name", and ", idle" while its GPU shows no activity.
-func holderText(a *v1alpha1.GPUReservation) string {
-	text := "held by " + a.Namespace + "/" + a.Name
-	if meta.IsStatusConditionTrue(a.Status.Conditions, v1alpha1.ConditionIdle) {
-		text += ", idle"
+// holderOf is how a slice block names its holder (decision 37): its team
+// (the namespace when it has none) in the team's colour, and ", idle 2 d"
+// with seg-idle while its GPU shows no activity. For a reader who may not
+// see the team (mine false; a reservation without a team counts as
+// another's), only "in use" and seg-other: no name, no reservation, no
+// idleness (finding F6).
+func holderOf(a *v1alpha1.GPUReservation, now time.Time, mine func(team string) bool) (words, class string) {
+	team := a.Status.Team
+	if mine != nil && (team == "" || !mine(team)) {
+		return "in use", segOtherClass
 	}
-	return text
-}
-
-// teamColours are the sorted distinct teams of the reservations a page read
-// (teamColoursOf), from which a holder's team colour is its place.
-type teamColours []string
-
-// teamColoursOf are the team colours of a page's reservations, computed once
-// per page so that one team has one colour on the whole page.
-func teamColoursOf(reservations []v1alpha1.GPUReservation) teamColours {
-	var teams []string
-	for i := range reservations {
-		if t := reservations[i].Status.Team; t != "" {
-			teams = append(teams, t)
+	words, class = cmp.Or(team, a.Namespace), teamClass(team)
+	if c := meta.FindStatusCondition(a.Status.Conditions, v1alpha1.ConditionIdle); c != nil && c.Status == metav1.ConditionTrue {
+		words += ", idle"
+		since := c.LastTransitionTime.Time
+		if u := a.Status.Usage; u != nil && u.IdleSince != nil {
+			since = u.IdleSince.Time
 		}
+		if !since.IsZero() && now.After(since) {
+			words += " " + spanText(now.Sub(since))
+		}
+		class = strings.TrimSpace(class + " seg-idle")
 	}
-	slices.Sort(teams)
-	return slices.Compact(teams)
+	return words, class
 }
 
-// of is the classes of a's held segment: team-N for its team, N its place in
-// the sorted teams modulo 8 (distinct for up to eight teams), and seg-idle
-// for an idle holder; "" for neither.
-func (t teamColours) of(a *v1alpha1.GPUReservation) string {
-	var class []string
-	if n, ok := slices.BinarySearch(t, a.Status.Team); ok {
-		class = append(class, "team-"+strconv.Itoa(n%8+1))
+// teamClass is a team's colour, team-1 to team-8: FNV-1a of its name, mod 8,
+// plus 1. The same on every page and after a restart; two teams may share a
+// colour, and their names are always written. "" without a team.
+func teamClass(team string) string {
+	if team == "" {
+		return ""
 	}
-	if meta.IsStatusConditionTrue(a.Status.Conditions, v1alpha1.ConditionIdle) {
-		class = append(class, "seg-idle")
-	}
-	return strings.Join(class, " ")
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(team))
+	return "team-" + strconv.Itoa(int(h.Sum32()%8)+1)
 }

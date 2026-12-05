@@ -255,7 +255,7 @@ func (s *Server) catalog(ctx context.Context) *pools.Catalog {
 // poolTitle is the readable name of a pool, its own name when unknown.
 func poolTitle(cat *pools.Catalog, pool string) string {
 	if p, ok := cat.Pool(pool); ok {
-		return p.Title
+		return readableName(p.Title)
 	}
 	return pool
 }
@@ -391,6 +391,17 @@ func limitText(d time.Duration) string {
 		return ""
 	}
 	return formatDuration(d)
+}
+
+// inDays is a duration kept as text ("168h") as a person reads it, in days
+// when it is whole days ("7 days", decision 37); the text itself otherwise.
+// The pages' "days" function: the forms and the API keep "168h".
+func inDays(s string) string {
+	d, err := time.ParseDuration(s)
+	if err != nil || d <= 0 {
+		return s
+	}
+	return daysText(d)
 }
 
 // formatDuration writes a duration as a user types it: 24h, 45m, 1h30m.
@@ -648,9 +659,9 @@ func statusChip(phase v1alpha1.GPUReservationPhase, reason string, expired, dele
 	case phase == v1alpha1.PhaseFailed:
 		return "Failed", "label-red", "warning-triangle"
 	case expired:
-		// The red "expired" label of 10a, kept word for word; portal.css
-		// capitalises it like the other words.
-		return "expired", "label-red", "error-circle-o"
+		// The red label of 10a, capitalised here like every status word
+		// (decision 37: the stylesheet no longer does it).
+		return "Expired", "label-red", "error-circle-o"
 	case reason == v1alpha1.ReasonQueued && (phase == "" || phase == v1alpha1.PhasePending):
 		return "Queued", "label-blue", "in-progress"
 	case phase == "":
@@ -710,7 +721,8 @@ func (v *AssignmentView) lifetimeChip(a *v1alpha1.GPUReservation) {
 	ap := a.Spec.Approval
 	switch {
 	case reservation.LifetimeActive(a):
-		v.Lifetime, v.Chip, v.ChipClass = true, "Lifetime", "label-purple"
+		// A kind, not a state: a plain chip (decision 37).
+		v.Lifetime, v.Chip, v.ChipClass = true, "Lifetime", ""
 	case ap == nil:
 		v.Chip, v.ChipClass = "Lifetime requested, waiting for an administrator", "label-blue"
 		v.ChipNote = "Runs as Timed until " + until + " unless an administrator approves it."

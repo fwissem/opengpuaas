@@ -2,16 +2,20 @@ package portal
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"html/template"
 	"io/fs"
 	"net/http"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/pools"
+	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
 // Routes of the pages and of the static files.
@@ -36,6 +40,8 @@ type pageData struct {
 	// InvTiles are the Inventory page's tiles (inventoryTiles), on the page
 	// data so that the API's InventoryView stays as it is.
 	InvTiles []tile
+	// InvLegend is the legend of the Inventory's slice bars (inventoryPage).
+	InvLegend []legendItem
 	// CSRF is the token the page's forms send back.
 	CSRF string
 	// CSRFField is the name of the form field that carries CSRF.
@@ -81,15 +87,20 @@ type pageData struct {
 }
 
 // pageFuncs are the functions the page templates call.
-var pageFuncs = template.FuncMap{"localTime": localTime, "withLocalTimes": withLocalTimes, "emptyState": newEmptyState}
+var pageFuncs = template.FuncMap{"localTime": localTime, "withLocalTimes": withLocalTimes, "emptyState": newEmptyState, "gb": inGB, "days": inDays}
 
 // tile is one tile of the base layout's "tiles" partial (decision 34): its
 // label, its figure, one line under it and, for a share, a meter of Percent.
+// Link follows the line when it has an address (the reader's other teams).
 type tile struct {
 	Label, Figure, Note string
 	Meter               bool
 	Percent             int
+	Link                tileLink
 }
+
+// tileLink is a link of a tile's line.
+type tileLink struct{ Href, Text string }
 
 // emptyState is the data of the base layout's "emptystate" partial: the
 // title at heading level Heading (2 on its own, 3 or 4 inside a card), one
@@ -261,20 +272,112 @@ func (s *Server) handleInventoryPage(w http.ResponseWriter, r *http.Request) {
 		// Treated as not an administrator.
 		s.log.Warn("admin check failed", "user", id.User, "error", err)
 	}
+	mine := s.readerTeams(r, id)
+	page, legend := inventoryPage(v, s.now(), admin, mine)
+	tiles := inventoryTiles(page)
+	if t, ok := s.teamQuotaTile(r.Context(), mine); ok && len(tiles) > 0 {
+		tiles[len(tiles)-1] = t
+	}
 	s.render(w, r, "inventory", pageData{
 		User:         id.User,
 		Admin:        admin,
 		Active:       "inventory",
 		CacheSeconds: int(InventoryCacheTTL.Seconds()),
-		Inv:          v,
-		InvTiles:     inventoryTiles(v),
+		Inv:          page,
+		InvTiles:     tiles,
+		InvLegend:    legend,
 	})
+}
+
+// readerTeams are the teams of the namespaces whose reservations the reader
+// may list, as My namespaces reads them (the cached listing, access reviews
+// and team labels), sorted, each with one of its namespaces; nil when they
+// cannot be read, and the page then names no team to a user. The answer is
+// kept per identity for the access cache's TTL (SARCacheTTL, at most
+// auth.DefaultCacheSize identities): a miss costs the cached namespace
+// listing, the cached team labels and one cached access review per
+// namespace of the reader; a hit costs nothing. A failure is not kept.
+func (s *Server) readerTeams(r *http.Request, id auth.Identity) *readerTeamSet {
+	if set, ok := s.teamSets.Get(id.Key()); ok {
+		return set
+	}
+	list, keys, err := s.namespaces.UserNamespacesKeys(r.Context(), id)
+	if err != nil {
+		s.log.Warn("the reader's namespaces cannot be read; the Inventory names no team", "user", id.User, "error", err)
+		return nil
+	}
+	metas, err := s.namespaces.TeamNamespaces(r.Context(), keys)
+	if err != nil {
+		s.log.Warn("the team labels cannot be read; the Inventory names no team", "user", id.User, "error", err)
+		return nil
+	}
+	set := &readerTeamSet{snap: teams.Resolve(keys, metas), ns: map[string]string{}}
+	for _, n := range list {
+		if m, ok := set.snap.Of(n.Name); ok && set.ns[m.Team] == "" && s.canListAssignments(r, id, n.Name) {
+			set.ns[m.Team] = n.Name
+			set.names = append(set.names, m.Team)
+		}
+	}
+	slices.Sort(set.names)
+	// The pools whose card nodes the reader sees (decision 38, withNodes).
+	// When their access cannot be read the set is answered without them
+	// and not kept, like any failure.
+	if set.open = s.openPools(r.Context(), list, metas, set.snap); set.open == nil {
+		return set
+	}
+	s.teamSets.Set(id.Key(), set)
+	return set
+}
+
+// readerTeamSet is readerTeams' answer.
+type readerTeamSet struct {
+	names []string
+	// ns is a namespace of each team, the anchor of its card on My namespaces.
+	ns   map[string]string
+	snap *teams.Teams
+	// open are the pools open to the teams of the namespaces the reader may
+	// write (openPools); nil when they could not be read.
+	open map[string]bool
+}
+
+// has tells whether team is one of the reader's (none on a nil set).
+func (t *readerTeamSet) has(team string) bool { return t != nil && slices.Contains(t.names, team) }
+
+// teamQuotaTile is the Inventory's fourth tile for a reader with a team
+// (decision 37): what the first of his teams holds of its quota in the
+// first pool that limits it, and a link to his other teams; ok is false
+// without a team, and the tile stays the largest free slice.
+func (s *Server) teamQuotaTile(ctx context.Context, mine *readerTeamSet) (tile, bool) {
+	if mine == nil || len(mine.names) == 0 {
+		return tile{}, false
+	}
+	team := mine.names[0]
+	t := tile{Label: "My team quota", Figure: "-", Note: "The quota of " + team + " cannot be read now."}
+	reads := teamReads{ctx: ctx, s: s}
+	if st, _, err := reads.standings(team, mine.snap, pools.AnyLevel); err == nil {
+		t.Figure, t.Note = "No limit", team+": no limit in any pool."
+		for _, p := range st {
+			if p.Access.Limit != nil {
+				t.Figure = strings.TrimSuffix(gb(p.Used), nbsp+"GB") + " / " + gb(*p.Access.Limit)
+				t.Note = team + " in " + p.Title + "."
+				break
+			}
+		}
+	}
+	if others := mine.names[1:]; len(others) > 0 {
+		t.Note += " Your other team:"
+		if len(others) > 1 {
+			t.Note = strings.TrimSuffix(t.Note, ":") + "s:"
+		}
+		t.Link = tileLink{Href: "/namespaces#" + mine.ns[others[0]], Text: strings.Join(others, ", ")}
+	}
+	return t, true
 }
 
 func (s *Server) handleInventoryAPI(w http.ResponseWriter, r *http.Request) {
 	if v, ok := s.inventoryView(w, r); ok {
 		id, _ := auth.FromContext(r.Context())
-		writeJSON(w, s.withNodes(r.Context(), id, v))
+		writeJSON(w, s.withNodes(r, id, v))
 	}
 }
 

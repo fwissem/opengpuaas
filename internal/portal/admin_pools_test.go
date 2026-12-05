@@ -948,7 +948,7 @@ func poolSection(body, pool string) string {
 func TestPoolsPageShowsFixedLayout(t *testing.T) {
 	t.Parallel()
 	const fixedLine = "In Static MIG the slice layout is fixed. An administrator changes it outside the portal " +
-		"(MIG Manager or nvidia-smi, then a restart of the driver's GPU plugin)."
+		"(MIG Manager or nvidia-smi, then a restart of the driver’s GPU plugin)."
 	const mismatch = "pool pool-a: the cluster is set to Static MIG but the driver publishes dynamic MIG devices; " +
 		"no new reservation on this pool until an administrator aligns the setting or the driver. Reservations already running are not affected."
 	const gone = "the slice SIM-A-80GB #1, 40 GB slice is no longer published by the driver (a re-cut or a card fault); " +
@@ -972,9 +972,9 @@ func TestPoolsPageShowsFixedLayout(t *testing.T) {
 			},
 			absent: []string{"Dynamic MIG", "Whole cards (no MIG)", "MIGModeMismatch", "no longer published"},
 			strips: map[string][]string{
-				"1": {"<strong>20Gi</strong> held by team-a/one", "<strong>20Gi</strong> free", "<strong>40Gi</strong> free",
-					`<li class="seg seg-used seg-2"><strong>20Gi</strong> held by team-a/one</li>`, `<li class="seg seg-free seg-4"><strong>40Gi</strong> free</li>`},
-				"2": {"<strong>80Gi</strong> free", `<li class="seg seg-free seg-8"><strong>80Gi</strong> free</li>`},
+				"1": {"<strong>20" + nb + "GB</strong>, team-a</li>", "<strong>20" + nb + "GB</strong> free", "<strong>40" + nb + "GB</strong> free",
+					`<li class="seg seg-used seg-2" title="20` + nb + `GB, team-a">`, `<li class="seg seg-free seg-4" title="40` + nb + `GB free">`},
+				"2": {"<strong>80" + nb + "GB</strong> free", `<li class="seg seg-free seg-8" title="80` + nb + `GB free"><strong>80` + nb + `GB</strong> free</li>`},
 			},
 		},
 		{
@@ -987,9 +987,11 @@ func TestPoolsPageShowsFixedLayout(t *testing.T) {
 			absent: []string{`value="GPU-0" checked disabled`},
 		},
 		{
-			name:   "dynamic: the badge, no fixed layout",
-			want:   []string{"Dynamic MIG: Technology Preview", `name="wholeCardOnly" value="GPU-0">`},
-			absent: []string{"Static MIG", fixedLine, "held by", "a MIG card is never taken whole", `class="strip"`, `class="slicebar"`},
+			// Every card has its slice bar, as on Inventory (decision 37);
+			// the layout is not fixed.
+			name:   "dynamic: the badge and the bars, no fixed layout",
+			want:   []string{"Dynamic MIG: Technology Preview", `name="wholeCardOnly" value="GPU-0">`, `class="slicebar"`},
+			absent: []string{"Static MIG", fixedLine, "held by", "a MIG card is never taken whole", `class="strip"`},
 		},
 		{
 			name:   "mixed: the badge, no fixed layout",
@@ -1002,7 +1004,7 @@ func TestPoolsPageShowsFixedLayout(t *testing.T) {
 			slices: staticSlices(true),
 			want:   []string{"Whole cards (no MIG)", `name="wholeCardOnly" value="GPU-0">`},
 			absent: []string{"Static MIG", "Dynamic MIG", fixedLine, "a MIG card is never taken whole"},
-			strips: map[string][]string{"1": {"<strong>80Gi</strong> free"}, "2": {"<strong>80Gi</strong> free"}},
+			strips: map[string][]string{"1": {"<strong>80" + nb + "GB</strong> free"}, "2": {"<strong>80" + nb + "GB</strong> free"}},
 		},
 		{
 			name:   "mismatch: the condition's alert",
@@ -1028,8 +1030,24 @@ func TestPoolsPageShowsFixedLayout(t *testing.T) {
 			},
 			want: []string{gone},
 			strips: map[string][]string{
-				"1": {"<strong>40Gi, no longer published</strong> held by team-a/gone",
-					`<li class="seg seg-gone seg-4"><strong>40Gi, no longer published</strong> held by team-a/gone</li>`},
+				"1": {"<strong>40" + nb + "GB</strong>, no longer published, team-a</li>",
+					`<li class="seg seg-gone seg-4" title="40` + nb + `GB, no longer published, team-a">`},
+			},
+		},
+		{
+			// A reservation of whole cards has no spec.memory: the card's
+			// memory, never "0 GB".
+			name:   "a whole card no longer published: the card's memory",
+			slices: staticSlices(false),
+			setup: func(s testServer) {
+				ga := assignment("gone", "pool-a", "node-a", "s-0-9", v1alpha1.PhaseReserved)
+				ga.Spec.Memory, ga.Spec.Cards, ga.Status.Card = nil, ptr.To(int32(1)), "GPU-0"
+				ga.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionDevicePublished,
+					Status: metav1.ConditionFalse, Reason: v1alpha1.ReasonDeviceNotPublished, Message: gone}}
+				s.kube.put(&ga)
+			},
+			strips: map[string][]string{
+				"1": {`<li class="seg seg-gone seg-8" title="80` + nb + `GB, no longer published, team-a">`},
 			},
 		},
 	} {
@@ -1075,11 +1093,12 @@ func TestPoolsPageShowsFixedLayout(t *testing.T) {
 	}
 }
 
-// stripOf is the slice bar of card #card in a pool's section, "" when none.
+// stripOf is the slice bar of card number card in a pool's section, "" when
+// none.
 func stripOf(section, card string) string {
-	_, after, ok := strings.Cut(section, `<ul class="slicebar" aria-label="Card #`+card+`,`)
+	_, after, ok := strings.Cut(section, `<ul class="slicebar" aria-label="Card `+card+`,`)
 	if !ok {
-		_, after, ok = strings.Cut(section, `<ul class="slicebar" aria-label="Card #`+card+`:`)
+		_, after, ok = strings.Cut(section, `<ul class="slicebar" aria-label="Card `+card+`:`)
 	}
 	if !ok {
 		return ""
@@ -1100,11 +1119,11 @@ func TestStaticMIGOnTheUserPages(t *testing.T) {
 		t.Error("a static layout is flagged as split")
 	}
 	// The static layout's slice bar: each slice, its state in words, and
-	// never who holds it.
-	if want := `<ul class="slicebar" aria-label="Card #1, 80Gi: 20Gi in use, 20Gi free, 40Gi free">` +
-		`<li class="seg seg-used seg-2"><strong>20Gi</strong> in use</li>` +
-		`<li class="seg seg-free seg-2"><strong>20Gi</strong> free</li>` +
-		`<li class="seg seg-free seg-4"><strong>40Gi</strong> free</li></ul>`; !strings.Contains(body, want) {
+	// never who holds it when it is not one of the reader's teams.
+	if want := `<ul class="slicebar" aria-label="Card 1, 80` + nb + `GB: 20` + nb + `GB, in use; 20` + nb + `GB free; 40` + nb + `GB free">` +
+		`<li class="seg seg-used seg-2 seg-other" title="20` + nb + `GB, in use"><strong>20` + nb + `GB</strong>, in use</li>` +
+		`<li class="seg seg-free seg-2" title="20` + nb + `GB free"><strong>20` + nb + `GB</strong> free</li>` +
+		`<li class="seg seg-free seg-4" title="40` + nb + `GB free"><strong>40` + nb + `GB</strong> free</li></ul>`; !strings.Contains(body, want) {
 		t.Errorf("the Inventory lacks the slice bar %q:\n%s", want, mainContent(body))
 	}
 	if strings.Contains(body, "team-a/one") {

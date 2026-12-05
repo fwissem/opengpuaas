@@ -143,11 +143,12 @@ type Server struct {
 	history historyCache
 	// listings are the cluster-wide lists of My namespaces (assignments.go).
 	listings listingCache
+	// teamSets are the readers' teams of the Inventory and the pools whose
+	// card nodes they see (readerTeams), kept per identity for the access
+	// cache's TTL.
+	teamSets *auth.Cache[*readerTeamSet]
 	// listingKeys are the keys of the namespace listings (listingTeamKeys).
 	listingKeys keysCache
-	// openPools are the pools whose card nodes each reader sees in the
-	// inventory (withNodes), kept per identity for the access cache's TTL.
-	openPoolSets *auth.Cache[map[string]bool]
 	// patchNamespace writes a namespace's labels with an administrator's
 	// own token (the Namespaces page); nil writes none.
 	patchNamespace NamespacePatcher
@@ -188,11 +189,11 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 	}
 	s.publicOrigin, _ = ParsePublicURL(cfg.PublicURL)
 	clock := func() time.Time { return s.now() }
-	s.openPoolSets = auth.NewCache[map[string]bool](cfg.SARCacheTTL, auth.DefaultCacheSize, clock)
 	s.limiter = newRateLimiter(WriteRateLimit, WriteRateWindow, maxRateBuckets, clock)
 	s.reviewLimiter = newRateLimiter(TokenWriteRateLimit, WriteRateWindow, maxRateBuckets, clock)
 	s.unknownLimiter = newRateLimiter(UnknownTokenReviewRateLimit, WriteRateWindow, 1, clock)
 	s.billingLimiter = newRateLimiter(BillingReadRateLimit, time.Minute, maxRateBuckets, clock)
+	s.teamSets = auth.NewCache[*readerTeamSet](cfg.SARCacheTTL, auth.DefaultCacheSize, clock)
 	s.api = map[string]http.HandlerFunc{
 		routeMe:             s.handleMe,
 		routeNamespaces:     s.handleNamespaces,

@@ -10,3 +10,9 @@ Red Hat Display, Red Hat Text, Red Hat Mono (patternfly/assets/fonts)
   Licence text: patternfly/assets/fonts/LICENSE (copyright 2021 Red Hat, Inc.,
   Reserved Font Name Red Hat). Shipped as the variable woff2 files
   PatternFly 6.7.0 refers to.
+
+Font Awesome 5 Free, solid (patternfly/assets/fonts/webfonts/fa-solid-900.woff2,
+79,100 bytes, from the same PatternFly 6.7.0 package; the menu icons)
+  Licence: Font Awesome Free License: icons CC BY 4.0, fonts SIL Open Font
+  License 1.1, code MIT. Source: https://fontawesome.com/license/free
+  (copyright Fonticons, Inc.).

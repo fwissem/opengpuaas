@@ -94,11 +94,12 @@ func TestInventoryPageReadableNames(t *testing.T) {
 	s := newTestServer(t)
 	body := s.do("GET", "/inventory", "alice").Body.String()
 	containsAll(t, "the inventory page", body,
-		"<h2>SIM-A-80GB 80 GB</h2>",
-		"<h2>&lt;script&gt;alert(1)&lt;/script&gt; 80 GB</h2>",
-		"Card #1", "Card #2",
+		// The size said once (decision 37); the API keeps the computed name.
+		"<h2>SIM-A 80"+nb+"GB</h2>",
+		"<h2>&lt;script&gt;alert(1)&lt;/script&gt; 80"+nb+"GB</h2>",
+		"<strong>Card 1</strong>", "<strong>Card 2</strong>",
 		// The raw names stay in the page, inside a details element.
-		"<details>", "<code>pool-a</code>", "<code>pool-b</code>", "<code>GPU-0</code>", "<code>GPU-1</code>",
+		"<summary>Driver and raw names</summary>", "<code>SIM-A-80GB</code>", "<code>pool-a</code>", "<code>pool-b</code>", "<code>GPU-0</code>", "<code>GPU-1</code>",
 	)
 	if strings.Contains(body, "<h2>pool-a</h2>") {
 		t.Error("the raw pool name is still the title")
@@ -118,7 +119,7 @@ func TestNamespacesPageReadableNames(t *testing.T) {
 	s.kube.put(a)
 	body := s.do("GET", "/namespaces", "alice").Body.String()
 	containsAll(t, "My namespaces", body,
-		"SIM-A-80GB #1, 20 GB slice", "SIM-A-80GB 80 GB",
+		"SIM-A-80GB #1, 20 GB slice", "SIM-A 80"+nb+"GB",
 		"<details>", "<code>card-0-part-1</code>", "<code>GPU-0</code>", "<code>pool-a</code>",
 		"<dt>Model</dt><dd><code>SIM-A-80GB</code></dd>",
 	)
@@ -172,7 +173,7 @@ func TestAdminPagesReadableNames(t *testing.T) {
 	whole.Spec.Memory, whole.Status.Device, whole.Status.ResourcePool = sliceOf("80Gi"), "card-1-full", "node-a"
 	s.kube.put(whole)
 	body = s.do("GET", "/admin/fragmentation", "root").Body.String()
-	containsAll(t, "the fragmentation page", body, "SIM-A-80GB 80 GB", "Card #1", "Card #2", "SIM-A-80GB #1, 20 GB slice", "SIM-A-80GB #2, whole card", "<code>card-0-part-0</code>", "<code>pool-a</code>", "<code>GPU-0</code>")
+	containsAll(t, "the fragmentation page", body, "SIM-A 80"+nb+"GB", "Card #1", "Card #2", "SIM-A-80GB #1, 20 GB slice", "SIM-A-80GB #2, whole card", "<code>card-0-part-0</code>", "<code>pool-a</code>", "<code>GPU-0</code>")
 }
 
 func TestAssignPageReadableNames(t *testing.T) {
@@ -180,8 +181,8 @@ func TestAssignPageReadableNames(t *testing.T) {
 	s := newTestServer(t)
 	body := s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
 	containsAll(t, "the Assign form", body,
-		`id="pool-pool-a" name="pool" value="pool-a" checked>`, `<label for="pool-pool-a">SIM-A-80GB 80 GB</label>`,
-		"<code>pool-a</code>", "Namespace team-b, pool SIM-A-80GB 80 GB.")
+		`id="pool-pool-a" name="pool" value="pool-a" checked>`, `<label for="pool-pool-a">SIM-A 80`+nb+`GB</label>`,
+		"<code>pool-a</code>", "Namespace team-b, pool SIM-A 80"+nb+"GB.")
 }
 
 // One request builds the catalog once: a failing inventory is warned about

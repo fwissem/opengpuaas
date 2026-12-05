@@ -19,8 +19,8 @@ import (
 func TestInventoryPage(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
-	// Holders with a team, one idle: the admin pages colour them, the
-	// Inventory does not (design O4, decision 34).
+	// Holders of a team that is not alice's, idle: the admin pages colour
+	// and name them, alice's Inventory does not (decision 37, F6).
 	r := s.srv.inventory.reader.(*invReader)
 	for i := range r.assignments {
 		r.assignments[i].Status.Team = "team-a"
@@ -35,25 +35,27 @@ func TestInventoryPage(t *testing.T) {
 	for _, want := range []string{
 		"<title>Inventory - OpenGPUaaS</title>",
 		`href="/static/portal.css"`,
-		"<h2>SIM-A-80GB 80 GB</h2>",
+		"<h2>SIM-A 80" + nb + "GB</h2>",
 		"<code>pool-a</code>", // the raw name moved into the details element
 		"<code>pool-b</code>",
 		"SIM-A-80GB",
-		"2 cards",
+		"2 cards, dynamic MIG, default level",
 		"<code>GPU-0</code>",
 		"<code>GPU-1</code>",
 		"Whole card only",
-		"Split free memory",
-		"20Gi of 80Gi",
-		"40Gi of 80Gi",
-		// The slice bar of card GPU-1, half in use (it replaced the usage
-		// bar's value="50"): its two allocated 20Gi slices and its free
-		// memory, sizes and states in words, widths in eighths.
-		`<ul class="slicebar" aria-label="Card #2, 80Gi: 20Gi in use, 20Gi in use, 40Gi free, largest slice 20Gi, split">` +
-			`<li class="seg seg-used seg-2"><strong>20Gi</strong> in use</li>` +
-			`<li class="seg seg-used seg-2"><strong>20Gi</strong> in use</li>` +
-			`<li class="seg seg-free seg-4"><strong>40Gi</strong> free, largest slice 20Gi, split</li></ul>`,
-		`<ul class="slicebar" aria-label="Card #1, 80Gi: 20Gi in use, 60Gi free, largest slice 20Gi, split">`,
+		// Split said by the pool's chip and the free block, not per card.
+		"2 with split free memory",
+		// One line of figures per card (decision 37).
+		"<strong>Card 1</strong>: 20 of 80" + nb + "GB in use, 60" + nb + "GB free",
+		"<strong>Card 2</strong>: 40 of 80" + nb + "GB in use, 40" + nb + "GB free",
+		// The slice bar of card GPU-1, half in use: its two allocated 20 GB
+		// slices, another team's, and its free memory, sizes and states in
+		// words, widths in eighths.
+		`<ul class="slicebar" aria-label="Card 2, 80` + nb + `GB: 20` + nb + `GB, in use; 20` + nb + `GB, in use; 40` + nb + `GB free, largest slice 20` + nb + `GB, split">` +
+			`<li class="seg seg-used seg-2 seg-other" title="20` + nb + `GB, in use"><strong>20` + nb + `GB</strong>, in use</li>` +
+			`<li class="seg seg-used seg-2 seg-other" title="20` + nb + `GB, in use"><strong>20` + nb + `GB</strong>, in use</li>` +
+			`<li class="seg seg-free seg-4" title="40` + nb + `GB free, largest slice 20` + nb + `GB, split"><strong>40` + nb + `GB</strong> free, largest slice 20` + nb + `GB, split</li></ul>`,
+		`<ul class="slicebar" aria-label="Card 1, 80` + nb + `GB: 20` + nb + `GB, in use; 60` + nb + `GB free, largest slice 20` + nb + `GB, split">`,
 		">alice</span>",
 		"My namespaces",
 		"Reserve a GPU",
@@ -62,8 +64,8 @@ func TestInventoryPage(t *testing.T) {
 			t.Errorf("page lacks %q", want)
 		}
 	}
-	// Inventory never names who holds a slice (design O4).
-	for _, holder := range []string{"team-a/", "held by", ", idle"} {
+	// The Inventory never names a holder of another team (finding F6).
+	for _, holder := range []string{"team-a", "held by", ", idle"} {
 		if strings.Contains(body, holder) {
 			t.Errorf("the Inventory names a holder: %q", holder)
 		}
@@ -83,9 +85,11 @@ func TestInventoryPage(t *testing.T) {
 	}
 }
 
-// TestInventoryPageTiles (decision 34): above the pool cards, four tiles
-// count what the page shows: the fixture's 3 cards in 2 pools, its free
-// 20Gi slices, 80Gi of its 240Gi in use, and its largest free slice.
+// TestInventoryPageTiles (decisions 34 and 37): above the pool cards, four
+// tiles count what the page shows: the fixture's 3 cards in 2 pools, its
+// free 20 GB slices, 80 GB of its 240 GB in use, and the reader's team
+// quota (alice: team-b, no limit, her other team team-c), the largest free
+// slice for a reader without a team.
 func TestInventoryPageTiles(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
@@ -93,30 +97,45 @@ func TestInventoryPageTiles(t *testing.T) {
 	wantInOrder(t, "the Inventory page", body,
 		`<dl class="tiles">`,
 		`<div class="tile"><dt>Cards</dt><dd class="tile-figure">3</dd><dd class="tile-note">in 2 pools</dd></div>`,
-		`<div class="tile"><dt>Free slices</dt><dd class="tile-figure">6</dd><dd class="tile-note">20Gi ×6</dd></div>`,
-		`<div class="tile"><dt>Memory in use</dt><dd class="tile-figure">33%</dd><dd class="tile-note">80Gi of 240Gi</dd>`+
+		`<div class="tile"><dt>Free slices</dt><dd class="tile-figure">6</dd><dd class="tile-note">20`+nb+`GB ×6</dd></div>`,
+		`<div class="tile"><dt>In use</dt><dd class="tile-figure">33%</dd><dd class="tile-note">80`+nb+`GB of 240`+nb+`GB</dd>`+
 			`<dd class="tile-meter"><progress class="bar" max="100" value="33">33%</progress></dd></div>`,
-		`<div class="tile"><dt>Largest free slice</dt><dd class="tile-figure">20Gi</dd><dd class="tile-note">SIM-A-80GB 80 GB, card #1</dd></div>`,
+		`<div class="tile"><dt>My team quota</dt><dd class="tile-figure">No limit</dd><dd class="tile-note">team-b: no limit in any pool. Your other team: <a href="/namespaces#team-c">team-c</a></dd></div>`,
 		`</dl>`,
-		`<h2>SIM-A-80GB 80 GB</h2>`)
+		`<h2>SIM-A 80`+nb+`GB</h2>`)
+	root := s.do("GET", "/inventory", "root").Body.String()
+	if !strings.Contains(root, `<div class="tile"><dt>Largest free slice</dt><dd class="tile-figure">20`+nb+`GB</dd><dd class="tile-note">SIM-A 80`+nb+`GB, card 1</dd></div>`) {
+		t.Error("an administrator without a team has no Largest free slice tile")
+	}
 	if api := s.do("GET", "/api/v1/inventory", "alice").Body.String(); strings.Contains(api, "Free slices") || strings.Contains(api, `"tiles"`) {
 		t.Errorf("the tiles leaked into the API: %s", api)
 	}
 }
 
-// TestInventoryPoolCard (decision 34): a pool card holds two columns, the
-// versions, raw names and slice sizes, then the cards; each card's row and
-// its slice bar share a tbody, classed for an unhealthy card.
+// TestInventoryPoolCard (decision 37): the pool cards side by side in a
+// grid; a pool card's title line (name, meta, free chip), one line of its
+// sizes, then per card one line of figures over its slice bar, and the
+// versions and raw names in a disclosure. No slice-size or card table.
 func TestInventoryPoolCard(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
 	taintDevices(s.invr, driverB, "memoryErrors", "card-0-part-0")
 	body := s.do("GET", "/inventory", "alice").Body.String()
 	wantInOrder(t, "the Inventory page", body,
-		`<h2>SIM-A-80GB 80 GB</h2>`, `<div class="pool-body">`, `<div>`, `<p class="muted">Driver and CUDA versions not published</p>`,
-		`<summary>Raw names</summary>`, `<h3>Slice sizes</h3>`, `</table>`, `</div>`, `<div>`, `<h3>Cards</h3>`,
-		`<tbody class="card-row">`, `<ul class="slicebar"`, `<tbody class="card-row">`,
-		`<h2>&lt;script&gt;alert(1)&lt;/script&gt; 80 GB</h2>`, `<tbody class="card-row card-unhealthy">`, `<li class="seg seg-unhealthy`)
+		`<div class="pool-grid">`, `<section class="card">`,
+		`<h2>SIM-A 80`+nb+`GB</h2>`, `<span class="muted">2 cards, dynamic MIG, default level</span>`, `<span class="label label-green pool-free">3 slices free</span>`,
+		`<p class="pool-sizes">20`+nb+`GB slices: 3 of 8 free. 80`+nb+`GB slices: 0 of 2 free</p>`,
+		`<ol class="pool-cards">`, `<li class="pool-card"><p class="pool-card-name"><span><strong>Card 1</strong>: `, `<ul class="slicebar"`,
+		`<li class="pool-card"><p class="pool-card-name"><span><strong>Card 2</strong>: `, `<ul class="slicebar"`, `</ol>`,
+		`<details class="pool-figures">`, `<summary>Driver and raw names</summary>`, `<p class="muted">Driver and CUDA versions not published</p>`,
+		`<h2>&lt;script&gt;alert(1)&lt;/script&gt; 80`+nb+`GB</h2>`,
+		`<li class="pool-card card-unhealthy"><p class="pool-card-name"><span><strong>Card 1</strong>: takes no reservation`,
+		`<span class="label label-red">Unhealthy</span>`, `<li class="seg seg-unhealthy`)
+	for _, gone := range []string{"<h3>Slice sizes</h3>", "<h3>Cards</h3>", "Devices busy", "Largest free"} {
+		if strings.Contains(mainContent(body), gone) {
+			t.Errorf("the Inventory still has %q", gone)
+		}
+	}
 }
 
 // TestInventoryPageNoPool (decision 34): without a pool the page shows an
@@ -150,10 +169,10 @@ func TestInventoryPageUnhealthyCard(t *testing.T) {
 	taintDevices(s.invr, driverB, "memoryErrors", "card-0-part-0")
 	body := s.do("GET", "/inventory", "alice").Body.String()
 	for _, want := range []string{
-		`<span class="label label-red">Unhealthy: memory errors</span>`,
-		`<ul class="slicebar" aria-label="Card #1, 80Gi: 20Gi in use; card unhealthy: memory errors, 60Gi unhealthy: memory errors">` +
-			`<li class="seg seg-unhealthy seg-2"><strong>20Gi</strong> in use; card unhealthy: memory errors</li>` +
-			`<li class="seg seg-unhealthy seg-6"><strong>60Gi</strong> unhealthy: memory errors</li></ul>`,
+		`<span class="label label-red">Unhealthy</span>`,
+		`<ul class="slicebar" aria-label="Card 1, 80` + nb + `GB: 20` + nb + `GB, in use; card unhealthy: memory errors; 60` + nb + `GB, unhealthy: memory errors">` +
+			`<li class="seg seg-unhealthy seg-2" title="20` + nb + `GB, in use; card unhealthy: memory errors"><strong>20` + nb + `GB</strong>, in use; card unhealthy: memory errors</li>` +
+			`<li class="seg seg-unhealthy seg-6" title="60` + nb + `GB, unhealthy: memory errors"><strong>60` + nb + `GB</strong>, unhealthy: memory errors</li></ul>`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("page lacks %q", want)
@@ -185,8 +204,8 @@ func TestCardInMaintenanceOnTheInventoryPages(t *testing.T) {
 	if body := s.do("GET", "/inventory", "alice").Body.String(); strings.Contains(body, "node-a") {
 		t.Error("the Inventory page names the node")
 	}
-	if body := s.do("GET", "/inventory", "alice").Body.String(); strings.Count(body, `<tbody class="card-row card-maintenance">`) != 1 {
-		t.Error("the card in maintenance has no card-maintenance tbody (decision 34)")
+	if body := s.do("GET", "/inventory", "alice").Body.String(); strings.Count(body, `<li class="pool-card card-maintenance">`) != 1 {
+		t.Error("the card in maintenance has no card-maintenance tray (decision 37)")
 	}
 	// The API names the node of a card of a pool open to her team (decision
 	// 38, TestUserInventoryNodesOpenPoolsOnly); the page does not yet.
@@ -374,9 +393,10 @@ func TestStatic(t *testing.T) {
 		}
 	}
 	css := rec.Body.String()
-	// The bound keeps the file hand-written and readable; decision 34's
-	// console (side menu, tiles, empty states, team colours) needs 600.
-	if !strings.Contains(css, "--pf-") || len(strings.Split(css, "\n")) > 600 {
+	// The bound keeps the file hand-written and readable; decision 37's
+	// console (two themes from one token block, menu icons and rail, slice
+	// blocks, charts) needs 900.
+	if !strings.Contains(css, "--pf-") || len(strings.Split(css, "\n")) > 950 {
 		t.Error("unexpected stylesheet")
 	}
 	for _, bad := range []string{"http://", "https://", "@import", "url("} {
@@ -472,3 +492,23 @@ func TestEmbeddedFilesOnly(t *testing.T) {
 }
 
 var errTest = errors.New("api down")
+
+// statusOnLevel is a status colour on a chip that says a level, an access or
+// a kind (decision 37: colour chips are states only).
+var statusOnLevel = regexp.MustCompile(`class="label label-(?:green|purple|blue)">(?:Default|Not a default|open|granted|Level|Lifetime<|Timed<)`)
+
+// TestLevelAndAccessChipsAreNeutral: on Pools, My namespaces and Reserve a
+// GPU, a level, an access or a kind is a plain grey chip.
+func TestLevelAndAccessChipsAreNeutral(t *testing.T) {
+	t.Parallel()
+	pages := renderedPages(t, newAdminServer(t))
+	for _, name := range []string{"root /admin/pools", "alice /namespaces", "root /namespaces", "alice /assign?namespace=team-b", "root /admin/teams/team-b"} {
+		body, ok := pages[name]
+		if !ok {
+			t.Fatalf("no page %s", name)
+		}
+		if m := statusOnLevel.FindString(body); m != "" {
+			t.Errorf("%s: a status colour on %q", name, m)
+		}
+	}
+}

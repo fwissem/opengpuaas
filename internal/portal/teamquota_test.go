@@ -115,7 +115,7 @@ func TestNamespacesShowsTeamQuota(t *testing.T) {
 		t.Errorf("the page does not say when the figures are from:\n%s", textOf(card))
 	}
 	a := textOf(quotaRow(t, body, "team-b", "pool-a"))
-	for _, want := range []string{"open, default pool", "80Gi", "100Gi", "20Gi"} {
+	for _, want := range []string{"open, default pool", "80 GB", "100 GB", "20 GB"} {
 		if !strings.Contains(a, want) {
 			t.Errorf("pool-a row lacks %q: %s", want, a)
 		}
@@ -177,7 +177,7 @@ func TestNamespacesTeamOverridesPoolLimit(t *testing.T) {
 	s := quotaFixture(t)
 	setTeamPool(s, func(_ *v1alpha1.GPUTeamSpec, p *v1alpha1.TeamPool) { q := qty("200Gi"); p.Quota = &q })
 	row := textOf(quotaRow(t, namespacesBody(t, s), "team-b", "pool-a"))
-	if !strings.Contains(row, "200Gi") || !strings.Contains(row, "120Gi") || strings.Contains(row, "100Gi") {
+	if !strings.Contains(row, "200 GB") || !strings.Contains(row, "120 GB") || strings.Contains(row, "100 GB") {
 		t.Errorf("the team's own limit is not shown: %s", row)
 	}
 }
@@ -191,7 +191,7 @@ func TestNamespacesShowsNamespaceCap(t *testing.T) {
 		p.NamespaceCaps = []v1alpha1.NamespaceCap{{Namespace: "team-b", Memory: qty("30Gi")}}
 	})
 	body := namespacesBody(t, s)
-	if row := textOf(quotaRow(t, body, "team-b", "pool-a")); !strings.Contains(row, "holds 20Gi of its cap of 30Gi") {
+	if row := textOf(quotaRow(t, body, "team-b", "pool-a")); !strings.Contains(row, "holds 20 GB of its cap of 30 GB") {
 		t.Errorf("the namespace cap is not shown: %s", row)
 	}
 	if other := textOf(quotaRow(t, body, "team-b", "pool-b")); strings.Contains(other, "cap") {
@@ -214,7 +214,7 @@ func TestNamespacesBarIsRedWhenOver(t *testing.T) {
 	setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { q := qty("50Gi"); sp.TeamQuota = &q })
 	s.clk.Advance(InventoryCacheTTL)
 	row := quotaRow(t, namespacesBody(t, s), "team-b", "pool-a")
-	if !strings.Contains(row, `<progress class="bar bar-over" max="100" value="100">`) || !strings.Contains(textOf(row), "over by 30Gi") {
+	if !strings.Contains(row, `<progress class="bar bar-over" max="100" value="100">`) || !strings.Contains(textOf(row), "over by 30 GB") {
 		t.Errorf("over the limit: %s", row)
 	}
 }
@@ -377,7 +377,7 @@ func TestAssignListsOpenPoolsFirstWithRemaining(t *testing.T) {
 	if a, b := strings.Index(body, `id="pool-pool-a"`), strings.Index(body, `id="pool-pool-b"`); b < 0 || a < b {
 		t.Fatalf("the open pool-b does not come before the closed pool-a (%d, %d)", b, a)
 	}
-	if got := poolChoice(t, body, "pool-b"); !strings.Contains(got, "remaining 40Gi of 40Gi for team team-b") {
+	if got := poolChoice(t, body, "pool-b"); !strings.Contains(got, "remaining 40 GB of 40 GB for team team-b") {
 		t.Errorf("pool-b: %s", got)
 	}
 	if strings.Contains(poolRadio(t, body, "pool-b"), "disabled") {
@@ -482,7 +482,7 @@ func TestAssignCourtesyRefusalUsesTheControllersWords(t *testing.T) {
 	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "80Gi", "1h", ""), true)
 	got := textOf(rec.Body.String())
 	for _, want := range []string{
-		"team team-b is over its GPU quota in pool pool-a: it holds 80Gi of 100Gi (team-b2 60Gi, team-b 20Gi); this request of 80Gi would bring it to 160Gi.",
+		"team team-b is over its GPU quota in pool pool-a: it holds 80 GB of 100 GB (team-b2 60 GB, team-b 20 GB); this request of 80 GB would bring it to 160 GB.",
 		"No reservation is queued for quota",
 	} {
 		if !strings.Contains(got, want) {
@@ -503,11 +503,11 @@ func TestAssignCourtesyRefusalForANamespaceCap(t *testing.T) {
 		p.NamespaceCaps = []v1alpha1.NamespaceCap{{Namespace: "team-b", Memory: qty("30Gi")}}
 	})
 	body := s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
-	if !strings.Contains(textOf(body), "namespace team-b is capped at 30Gi in pool pool-a") {
+	if !strings.Contains(textOf(body), "namespace team-b is capped at 30 GB in pool pool-a") {
 		t.Errorf("the page does not say the cap: %s", textOf(body))
 	}
 	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", ""), true)
-	want := "namespace team-b is capped at 30Gi in pool pool-a by team team-b: it holds 20Gi; this request of 20Gi would bring it to 40Gi."
+	want := "namespace team-b is capped at 30 GB in pool pool-a by team team-b: it holds 20 GB; this request of 20 GB would bring it to 40 GB."
 	if rec.Code != http.StatusConflict || !strings.Contains(textOf(rec.Body.String()), want) || len(s.kube.created) != 0 {
 		t.Errorf("POST: %d %s", rec.Code, textOf(rec.Body.String()))
 	}

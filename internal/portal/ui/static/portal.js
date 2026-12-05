@@ -1,10 +1,40 @@
 // Improves the pages; nothing depends on it. Every action is a form the
 // server checks, and a result is already on the page as an alert.
-// No inline script, no framework, no network request.
+// No inline script, no framework, no network request; the reader's choices
+// stay in the browser's local storage.
+// Loaded in <head>, not deferred: the two statements below run before the
+// first paint; everything else waits for DOMContentLoaded.
 (function () {
   'use strict';
 
+  var THEME = 'opengpuaas-theme', FOLD = 'opengpuaas-menu', root = document.documentElement;
+  // The reader's stored theme and menu fold (decision 37), before the first
+  // paint; dark and the full menu are the server's default.
+  try {
+    if (localStorage.getItem(THEME) === 'light') root.classList.remove('pf-v6-theme-dark');
+    if (localStorage.getItem(FOLD) === 'collapsed') root.classList.add('menu-collapsed');
+  } catch (e) { /* storage off: the defaults stay */ }
+
   var SHOW_MS = 8000;
+
+  // The light/dark switch: a button whose aria-pressed says light is on,
+  // hidden in the markup (without script it could do nothing). The choice
+  // stays in this browser only.
+  function theme() {
+    var button = document.getElementById('theme-switch');
+    if (!button) return;
+    var set = function (light) {
+      root.classList.toggle('pf-v6-theme-dark', !light);
+      button.setAttribute('aria-pressed', String(light));
+    };
+    set(!root.classList.contains('pf-v6-theme-dark'));
+    button.hidden = false;
+    button.addEventListener('click', function () {
+      var light = root.classList.contains('pf-v6-theme-dark');
+      set(light);
+      try { localStorage.setItem(THEME, light ? 'light' : 'dark'); } catch (e) { /* not remembered */ }
+    });
+  }
 
   // Moves the result alert of a finished action into the toast group.
   function toasts() {
@@ -120,9 +150,19 @@
     var sidebar = document.getElementById('sidebar');
     var toggle = document.querySelector('.nav-toggle');
     if (!sidebar || !toggle) return;
+    // Two modes, read on each use: from 1,200px the toggle folds the menu to
+    // a rail of icons (remembered in this browser), and aria-expanded says
+    // whether the menu is shown in full; under 1,200px the menu is the rail,
+    // the toggle opens it over the page, and aria-expanded says whether it
+    // is open.
+    var wide = window.matchMedia('(min-width: 1200px)');
+    var state = function () {
+      var open = wide.matches ? !root.classList.contains('menu-collapsed') : sidebar.classList.contains('pf-m-expanded');
+      toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    };
     var set = function (open) {
       sidebar.classList.toggle('pf-m-expanded', open);
-      toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+      state();
       if (!open && location.hash === '#sidebar') history.replaceState(null, '', location.pathname + location.search);
     };
     var close = function () {
@@ -130,14 +170,26 @@
       set(false);
       toggle.focus();
     };
+    var fold = function (collapsed) {
+      root.classList.toggle('menu-collapsed', collapsed);
+      state();
+      try { localStorage.setItem(FOLD, collapsed ? 'collapsed' : 'open'); } catch (e) { /* not remembered */ }
+    };
     document.documentElement.classList.add('js-menu');
     set(location.hash === '#sidebar');
-    toggle.addEventListener('click', function (e) { e.preventDefault(); set(!sidebar.classList.contains('pf-m-expanded')); });
+    // Crossing 1,200px closes the overlay and says the new mode's state.
+    wide.addEventListener('change', function () { sidebar.classList.remove('pf-m-expanded'); state(); });
+    toggle.addEventListener('click', function (e) {
+      e.preventDefault();
+      if (wide.matches) fold(!root.classList.contains('menu-collapsed'));
+      else set(!sidebar.classList.contains('pf-m-expanded'));
+    });
     sidebar.querySelector('.nav-close').addEventListener('click', function (e) { e.preventDefault(); close(); });
     document.addEventListener('keydown', function (e) { if (e.key === 'Escape') close(); });
     document.addEventListener('click', function (e) { if (!sidebar.contains(e.target) && !toggle.contains(e.target)) close(); });
   }
 
+  document.addEventListener('DOMContentLoaded', theme);
   document.addEventListener('DOMContentLoaded', toasts);
   document.addEventListener('DOMContentLoaded', menu);
   document.addEventListener('DOMContentLoaded', copyButtons);

@@ -1,25 +1,26 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" class="pf-v6-theme-dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{block "title" .}}OpenGPUaaS{{end}}</title>
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<script src="/static/portal.js"></script>
 <link rel="stylesheet" href="/static/vendor/patternfly/patternfly.min.css">
 <link rel="stylesheet" href="/static/portal.css">
-<script src="/static/portal.js" defer></script>
 {{block "head" .}}{{end}}
 </head>
 <body>
 <div class="pf-v6-c-page shell{{if not .User}} shell-bare{{end}}">
 <a class="pf-v6-c-skip-to-content pf-v6-c-button pf-m-primary" href="#main">Skip to content</a>
-<header class="pf-v6-c-masthead pf-v6-theme-dark masthead">
+<header class="pf-v6-c-masthead masthead">
   <div class="pf-v6-c-masthead__main">
     {{if .User}}<span class="pf-v6-c-masthead__toggle"><a class="nav-toggle" href="#sidebar" aria-controls="sidebar" aria-label="Menu"><svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" focusable="false"><path d="M2 4h16v2H2zm0 5h16v2H2zm0 5h16v2H2z"/></svg></a></span>{{end}}
-    <div class="pf-v6-c-masthead__brand"><img class="brand-mark" src="/static/favicon.svg" alt="" width="24" height="24"><span class="brand">OpenGPUaaS</span></div>
+    <div class="pf-v6-c-masthead__brand"><span class="pf-v6-c-masthead__logo">{{template "logo"}}</span></div>
   </div>
   {{if .User}}<div class="pf-v6-c-masthead__content">
     <div class="user">
+      <button type="button" class="theme-switch" id="theme-switch" aria-pressed="false" hidden>Light theme</button>
       <span class="user-name">{{.User}}</span>
       {{if .Admin}}<span class="pf-v6-c-label pf-m-blue"><span class="pf-v6-c-label__content"><span class="pf-v6-c-label__text">Admin</span></span></span>{{end}}
       {{if .SignOutLink}}<a href="/sign-out" class="pf-v6-c-button pf-m-secondary pf-m-small"><span class="pf-v6-c-button__text">Sign out</span></a>{{else}}<form method="post" action="/sign-out" class="inline-form sign-out">
@@ -29,30 +30,30 @@
     </div>
   </div>{{end}}
 </header>
-{{/* The side menu (decision 34), written without indentation or a link-text span: the Admin page of 2,000 rows stays under its size bound (admin_load_test.go). */}}
+{{/* The side menu (decisions 34 and 37), written without indentation: the Admin page of 2,000 rows stays under its size bound (admin_load_test.go). Each entry: its icon (decorative, the glyph from portal.css) and its label. */}}
 {{if .User}}<div class="pf-v6-c-page__sidebar sidebar" id="sidebar">
 <div class="pf-v6-c-page__sidebar-body">
 <a class="nav-close" href="#main"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false"><path d="M5 5l10 10M15 5L5 15"/></svg><span>Close the menu</span></a>
 <nav class="pf-v6-c-nav" aria-label="Main">
 <ul class="pf-v6-c-nav__list" role="list">
-<li class="pf-v6-c-nav__item"><a href="/inventory"{{if eq .Active "inventory"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}>Inventory</a></li>
-<li class="pf-v6-c-nav__item"><a href="/namespaces"{{if eq .Active "namespaces"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}>My namespaces</a></li>
-<li class="pf-v6-c-nav__item"><a href="/assign"{{if eq .Active "assign"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}>Reserve a GPU</a></li>
-<li class="pf-v6-c-nav__item"><a href="/billing"{{if eq .Active "billing"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}>Billing</a></li>
-<li class="pf-v6-c-nav__item"><a href="/help"{{if eq .Active "help"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}>Help</a></li>
+<li class="pf-v6-c-nav__item"><a href="/inventory"{{if eq .Active "inventory"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-inventory" aria-hidden="true"></span><span class="nav-label">Inventory</span></a></li>
+<li class="pf-v6-c-nav__item"><a href="/namespaces"{{if eq .Active "namespaces"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-namespaces" aria-hidden="true"></span><span class="nav-label">My namespaces</span></a></li>
+<li class="pf-v6-c-nav__item"><a href="/assign"{{if eq .Active "assign"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-assign" aria-hidden="true"></span><span class="nav-label">Reserve a GPU</span></a></li>
+<li class="pf-v6-c-nav__item"><a href="/billing"{{if eq .Active "billing"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-billing" aria-hidden="true"></span><span class="nav-label">Billing</span></a></li>
+<li class="pf-v6-c-nav__item"><a href="/help"{{if eq .Active "help"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-help" aria-hidden="true"></span><span class="nav-label">Help</span></a></li>
 </ul>
 {{if .Admin}}{{$s := .AdminSection}}{{/* An Admin page outside the sections (a confirmation) belongs to Reservations. */}}{{if and (eq .Active "admin") (not $s)}}{{$s = "assignments"}}{{end}}<section class="pf-v6-c-nav__section" aria-labelledby="nav-admin">
 <h2 class="pf-v6-c-nav__section-title" id="nav-admin">Administration</h2>
 <ul class="pf-v6-c-nav__list" role="list">
-<li class="pf-v6-c-nav__item"><a href="/admin"{{if eq $s "assignments"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}>Reservations</a></li>
-<li class="pf-v6-c-nav__item"><a href="/admin/namespaces"{{if eq $s "namespaces"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}>Namespaces</a></li>
-<li class="pf-v6-c-nav__item"><a href="/admin/teams"{{if eq $s "teams"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}>Teams</a></li>
-<li class="pf-v6-c-nav__item"><a href="/admin/pools"{{if eq $s "pools"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}>Pools</a></li>
-<li class="pf-v6-c-nav__item"><a href="/admin/settings"{{if eq $s "settings"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}>Settings</a></li>
-<li class="pf-v6-c-nav__item"><a href="/admin/approvals"{{if eq $s "approvals"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}>Approvals{{if .ApprovalsWaiting}} <span class="pf-v6-c-badge pf-m-unread">{{.ApprovalsWaiting}}<span class="pf-v6-screen-reader"> waiting</span></span>{{end}}</a></li>
-<li class="pf-v6-c-nav__item"><a href="/admin/fragmentation"{{if eq $s "fragmentation"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}>Fragmentation</a></li>
-<li class="pf-v6-c-nav__item"><a href="/admin/billing"{{if eq $s "billing"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}>Billing</a></li>
-<li class="pf-v6-c-nav__item"><a href="/admin/guide"{{if eq $s "guide"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}>Guide</a></li>
+<li class="pf-v6-c-nav__item"><a href="/admin"{{if eq $s "assignments"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-reservations" aria-hidden="true"></span><span class="nav-label">Reservations</span></a></li>
+<li class="pf-v6-c-nav__item"><a href="/admin/namespaces"{{if eq $s "namespaces"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-tags" aria-hidden="true"></span><span class="nav-label">Namespaces</span></a></li>
+<li class="pf-v6-c-nav__item"><a href="/admin/teams"{{if eq $s "teams"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-teams" aria-hidden="true"></span><span class="nav-label">Teams</span></a></li>
+<li class="pf-v6-c-nav__item"><a href="/admin/pools"{{if eq $s "pools"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-pools" aria-hidden="true"></span><span class="nav-label">Pools</span></a></li>
+<li class="pf-v6-c-nav__item"><a href="/admin/settings"{{if eq $s "settings"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-settings" aria-hidden="true"></span><span class="nav-label">Settings</span></a></li>
+<li class="pf-v6-c-nav__item"><a href="/admin/approvals"{{if eq $s "approvals"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-approvals" aria-hidden="true"></span><span class="nav-label">Approvals</span>{{if .ApprovalsWaiting}} <span class="pf-v6-c-badge pf-m-unread">{{.ApprovalsWaiting}}<span class="pf-v6-screen-reader"> waiting</span></span>{{end}}</a></li>
+<li class="pf-v6-c-nav__item"><a href="/admin/fragmentation"{{if eq $s "fragmentation"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-fragmentation" aria-hidden="true"></span><span class="nav-label">Fragmentation</span></a></li>
+<li class="pf-v6-c-nav__item"><a href="/admin/billing"{{if eq $s "billing"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-billing" aria-hidden="true"></span><span class="nav-label">Billing</span></a></li>
+<li class="pf-v6-c-nav__item"><a href="/admin/guide"{{if eq $s "guide"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-guide" aria-hidden="true"></span><span class="nav-label">Guide</span></a></li>
 </ul>
 </section>{{end}}
 </nav>
@@ -74,7 +75,8 @@
 </div>
 </body>
 </html>
-{{define "tiles"}}{{/* A row of equal tiles (a []tile): the label first, the figure, one line under it, a meter for a share. */}}<dl class="tiles">{{range .}}<div class="tile"><dt>{{.Label}}</dt><dd class="tile-figure">{{.Figure}}</dd>{{with .Note}}<dd class="tile-note">{{.}}</dd>{{end}}{{if .Meter}}<dd class="tile-meter"><progress class="bar" max="100" value="{{.Percent}}">{{.Percent}}%</progress></dd>{{end}}</div>{{end}}</dl>{{end}}
+{{define "tiles"}}{{/* A row of equal tiles (a []tile): the label first, the figure, one line under it, a meter for a share. */}}<dl class="tiles">{{range .}}<div class="tile"><dt>{{.Label}}</dt><dd class="tile-figure">{{.Figure}}</dd>{{if or .Note .Link.Href}}<dd class="tile-note">{{.Note}}{{with .Link}}{{if .Href}} <a href="{{.Href}}">{{.Text}}</a>{{end}}{{end}}</dd>{{end}}{{if .Meter}}<dd class="tile-meter"><progress class="bar" max="100" value="{{.Percent}}">{{.Percent}}%</progress></dd>{{end}}</div>{{end}}</dl>{{end}}
+{{define "logo"}}{{/* The logo (decision 39): the brand files as they are, one per theme; portal.css shows the one of the theme. Never the name as text. */}}<img class="logo logo-on-dark" src="/static/brand/opengpuaas-logo-on-dark.svg" alt="OpenGPUaaS" width="632" height="120"><img class="logo logo-on-light" src="/static/brand/opengpuaas-logo.svg" alt="OpenGPUaaS" width="635" height="120">{{end}}
 {{define "emptyicon"}}<div class="pf-v6-c-empty-state__icon"><svg viewBox="0 0 64 40" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false"><rect x="1" y="1" width="62" height="38" rx="5"/><rect x="8" y="9" width="10" height="22" rx="2" stroke-dasharray="3 3"/><rect x="21" y="9" width="10" height="22" rx="2" stroke-dasharray="3 3"/><rect x="34" y="9" width="10" height="22" rx="2" stroke-dasharray="3 3"/><rect x="47" y="9" width="10" height="22" rx="2" stroke-dasharray="3 3"/></svg></div>{{end}}
 {{define "emptystate"}}{{/* PatternFly's empty state (an emptyState, from the emptyState function): the drawing of a card with empty slots, the title, one sentence, at most one action. */}}
 <section class="pf-v6-c-empty-state">
@@ -149,5 +151,5 @@
 {{end}}
 {{end}}
 {{define "billingfigures"}}<td class="num">{{.GBHours}}</td><td class="num">{{.CardHours}}</td><td class="num">{{if .Used}}{{.Used}}{{else}}<span class="muted">not measured</span>{{end}}</td><td class="num">{{if .Cost}}{{.Cost}}{{if .Unpriced}}<br><span class="label label-yellow">partly unpriced</span> <span class="muted">{{.Unpriced}} GB-hours unpriced</span>{{end}}{{else}}<span class="label label-yellow" title="No price weight in force for these hours: they are not zero, they are not priced">unpriced</span>{{end}}</td>{{end}}
-{{define "slicebar"}}{{/* A card's slice bar (a *cardBar): the size and state in words in every segment, its width a class; on the admin pages a held segment's team colour and idle state as classes after them. */}}{{if .Segments}}<ul class="slicebar" aria-label="{{.Label}}">{{range .Segments}}<li class="seg seg-{{.State}} seg-{{.Units}}{{with .Class}} {{.}}{{end}}"><strong>{{.Size}}</strong> {{.Text}}</li>{{end}}</ul>{{end}}{{if .FreeUnknown}}<p class="muted bar-note">free memory unknown</p>{{end}}{{end}}
+{{define "slicebar"}}{{/* A card's slice bar (a *cardBar): the size and state in words in every segment, one line, the whole words in its title; its width a class; the holder's team colour, seg-idle or seg-other as classes after them. */}}{{if .Segments}}<ul class="slicebar" aria-label="{{.Label}}">{{range .Segments}}<li class="seg seg-{{.State}} seg-{{.Units}}{{with .Class}} {{.}}{{end}}" title="{{.Words}}"><strong>{{.Size}}</strong>{{.Text}}</li>{{end}}</ul>{{end}}{{if .FreeUnknown}}<p class="muted bar-note">free memory unknown</p>{{end}}{{end}}
 {{define "localtime"}}{{/* An absolute time (a time.Time or *time.Time, not nil) in UTC; portal.js localTimes() writes it in the reader's zone (decision 33). */}}{{localTime .}}{{end}}

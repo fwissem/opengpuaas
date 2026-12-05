@@ -78,7 +78,7 @@ func (v *InventoryView) standings(team string, pol teams.Policy, nss []string, r
 	var out []poolStanding
 	for _, a := range v.catalog.TeamPools(pol, rank) {
 		pool, _ := v.catalog.Pool(a.Pool)
-		p := poolStanding{Access: a, Title: pool.Title, PoolLevel: pool.Level}
+		p := poolStanding{Access: a, Title: readableName(pool.Title), PoolLevel: pool.Level}
 		for _, h := range v.quotaHeld[a.Pool] {
 			if member[h.Namespace] {
 				p.Held = append(p.Held, h)

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -21,6 +23,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/inventory"
+	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
@@ -590,8 +594,8 @@ func TestInventoryTiles(t *testing.T) {
 		}
 	}
 	cards := tile{Label: "Cards", Figure: "3", Note: "in 2 pools; 1 unhealthy, 1 in maintenance"}
-	free := tile{Label: "Free slices", Figure: "4", Note: "20Gi ×3, 80Gi ×1"}
-	largest := tile{Label: "Largest free slice", Figure: "80Gi", Note: "SIM-B 80 GB, card #1"}
+	free := tile{Label: "Free slices", Figure: "4", Note: "20" + nb + "GB ×3, 80" + nb + "GB ×1"}
+	largest := tile{Label: "Largest free slice", Figure: "80" + nb + "GB", Note: "SIM-B 80 GB, card 1"}
 	tests := []struct {
 		name  string
 		pools []PoolView
@@ -600,7 +604,7 @@ func TestInventoryTiles(t *testing.T) {
 		{name: "no pool", pools: []PoolView{}, want: nil},
 		{name: "every figure", pools: pools(true), want: []tile{
 			cards, free,
-			{Label: "Memory in use", Figure: "25%", Note: "60Gi of 240Gi", Meter: true, Percent: 25},
+			{Label: "In use", Figure: "25%", Note: "60" + nb + "GB of 240" + nb + "GB", Meter: true, Percent: 25},
 			largest,
 		}},
 		{name: "no memory figure", pools: pools(false), want: []tile{cards, free, largest}},
@@ -647,5 +651,182 @@ func TestCardsTile(t *testing.T) {
 				t.Errorf("cardsTile = %+v, want %+v", got, tc.want)
 			}
 		})
+	}
+}
+
+// redactionServer is an administrator's server whose reservations belong to
+// two teams: one and three of team-a (one idle for two days), two of
+// team-b, alice's team (idle for two hours); pool-a has a team quota of 40Gi.
+func redactionServer(t *testing.T) testServer {
+	t.Helper()
+	s := newAdminServer(t)
+	now := s.clk.Now()
+	idle := func(d time.Duration) []metav1.Condition {
+		return []metav1.Condition{{Type: v1alpha1.ConditionIdle, Status: metav1.ConditionTrue, Reason: "NoActivity", LastTransitionTime: metav1.NewTime(now.Add(-d))}}
+	}
+	s.invr.mu.Lock()
+	defer s.invr.mu.Unlock()
+	for i := range s.invr.assignments {
+		a := &s.invr.assignments[i]
+		switch a.Name {
+		case "one":
+			a.Status.Team, a.Status.Conditions = "team-a", idle(50*time.Hour)
+		case "two":
+			a.Namespace, a.Status.Team, a.Status.Conditions = "team-b", "team-b", idle(2*time.Hour)
+		case "three", "other-pool":
+			a.Status.Team = "team-a"
+		}
+	}
+	q := qty("40Gi")
+	s.invr.gpuPools[0].Spec.TeamQuota = &q
+	return s
+}
+
+// segIdle is a slice block drawn idle.
+var segIdle = regexp.MustCompile(`<li class="seg [^"]*\bseg-idle\b`)
+
+// TestInventoryNamesOnlyTheReadersTeams (decision 37, finding F6): an
+// administrator sees every team's slices by name, colour and idleness; a
+// user sees those of his own teams only (the teams of the namespaces whose
+// reservations he may list), every other held slice a grey "in use" with no
+// name, reservation or idleness. The JSON routes that describe the cards
+// carry no holder at all; the list names every such route, so that a new
+// one is reviewed here.
+func TestInventoryNamesOnlyTheReadersTeams(t *testing.T) {
+	t.Parallel()
+	s := redactionServer(t)
+	admin := mainContent(s.do(http.MethodGet, "/inventory", "root").Body.String())
+	for _, want := range []string{"<strong>20" + nb + "GB</strong>, team-a, idle 2 d</li>", "<strong>20" + nb + "GB</strong>, team-b, idle 2 h</li>", "team-7 seg-idle", "team-4 seg-idle"} {
+		if !strings.Contains(admin, want) {
+			t.Errorf("the administrator's Inventory lacks %q", want)
+		}
+	}
+	user := s.do(http.MethodGet, "/inventory", "alice").Body.String()
+	for _, bad := range []string{"team-a", "team-7", "/one", "/three"} {
+		if strings.Contains(user, bad) {
+			t.Errorf("alice's Inventory holds %q", bad)
+		}
+	}
+	for _, want := range []string{"<strong>20" + nb + "GB</strong>, team-b, idle 2 h</li>", "<strong>20" + nb + "GB</strong>, in use</li>", segOtherClass} {
+		if !strings.Contains(user, want) {
+			t.Errorf("alice's Inventory lacks %q", want)
+		}
+	}
+	if n := len(segIdle.FindAllString(user, -1)); n != 1 {
+		t.Errorf("alice's Inventory draws %d idle slices, want her team's one", n)
+	}
+	for _, route := range []string{routeAPIInventory} {
+		body := s.do(http.MethodGet, route, "alice").Body.String()
+		for _, bad := range []string{"team-a", "team-b", "idle", "/one"} {
+			if strings.Contains(body, bad) {
+				t.Errorf("%s holds %q for alice", route, bad)
+			}
+		}
+	}
+}
+
+// TestInventoryFreeCardIsNeverIdle: idle is a held slice without GPU
+// activity; a card with nothing reserved reads free, never "Idle", and
+// without an idle slice the page says idle nowhere.
+func TestInventoryFreeCardIsNeverIdle(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	for _, user := range []string{"alice", "root"} {
+		body := mainContent(s.do(http.MethodGet, "/inventory", user).Body.String())
+		if strings.Contains(strings.ToLower(body), "idle") {
+			t.Errorf("%s: the Inventory says idle with no idle slice", user)
+		}
+		if !strings.Contains(body, "slices free</span>") {
+			t.Errorf("%s: no pool says its free slices", user)
+		}
+	}
+	s = redactionServer(t)
+	body := mainContent(s.do(http.MethodGet, "/inventory", "root").Body.String())
+	rest := segIdle.ReplaceAllString(body, "")
+	rest = regexp.MustCompile(`(?s)<ul class="slicebar".*?</ul>|<ul class="team-legend".*?</ul>`).ReplaceAllString(rest, "")
+	if strings.Contains(strings.ToLower(rest), "idle") {
+		t.Error("idle is said outside the idle slices and the legend")
+	}
+}
+
+// TestInventoryTeamQuotaTile: the fourth tile is the reader's team quota
+// (the first pool that limits it), the largest free slice for a reader
+// without a team.
+func TestInventoryTeamQuotaTile(t *testing.T) {
+	t.Parallel()
+	s := redactionServer(t)
+	user := s.do(http.MethodGet, "/inventory", "alice").Body.String()
+	if !strings.Contains(user, `<dt>My team quota</dt><dd class="tile-figure">20 / 40`+nb+`GB</dd><dd class="tile-note">team-b in SIM-A 80`+nb+`GB.`) {
+		t.Errorf("alice has no team quota tile:\n%s", mainContent(user))
+	}
+	if root := s.do(http.MethodGet, "/inventory", "root").Body.String(); !strings.Contains(root, "<dt>Largest free slice</dt>") {
+		t.Error("an administrator without a team has no Largest free slice tile")
+	}
+}
+
+// TestPoolWordsAndCardLine (decision 37, review): a card counts only its
+// free devices, never those held back for whole-card use; a default pool
+// says "default level" whatever level it also names; a whole-card pool
+// counts cards, never slices.
+func TestPoolWordsAndCardLine(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		card CardView
+		mode inventory.Mode
+		hole bool
+		want string
+	}{
+		{"whole-card only: held-back devices are not free", CardView{FullCardOnly: true, FreeDevices: 3,
+			Sizes: []SizeView{{Memory: "20Gi", Total: 4, Held: 3}, {Memory: "80Gi", Total: 1}}}, inventory.ModeStatic, false, "full"},
+		{"static: the free slices", CardView{FreeDevices: 2, Sizes: []SizeView{{Memory: "20Gi", Total: 4, Free: 1, Held: 1}}}, inventory.ModeStatic, false, "1 slice free"},
+		{"whole-card pool: a card", CardView{FreeDevices: 1, Sizes: []SizeView{{Memory: "80Gi", Total: 1, Free: 1}}}, inventory.ModeNone, true, "1 card free"},
+	} {
+		if got := cardLine(tc.card, tc.mode, tc.hole); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	meta, free, _, sizes := poolWords(pools.Pool{Default: true, Level: "gold"},
+		PoolView{CardCount: 2, wholeCard: true, Sizes: []SizeView{{Memory: "80Gi", Total: 2, Free: 1}}})
+	if !strings.HasSuffix(meta, "default level") || free != "1 card free" || sizes != "Whole cards of 80"+nb+"GB: 1 of 2 free" {
+		t.Errorf("a default whole-card pool: %q, %q, %q", meta, free, sizes)
+	}
+	if _, free, _, _ := poolWords(pools.Pool{}, PoolView{wholeCard: true, Sizes: []SizeView{{Memory: "80Gi", Total: 3, Free: 2}}}); free != "2 cards free" {
+		t.Errorf("two free whole cards: %q", free)
+	}
+}
+
+// TestInventoryBarAgreesWithTheClaims (review): a reservation made before
+// status.resourcePool existed, whose status.card names no card of the pool,
+// is matched by its device name as the inventory counts it: its slice is in
+// the bar as "in use", never missing beside a card line that counts it.
+func TestInventoryBarAgreesWithTheClaims(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	s.invr.mu.Lock()
+	for i := range s.invr.assignments {
+		if a := &s.invr.assignments[i]; a.Name == "one" {
+			a.Status.ResourcePool, a.Status.Card = "", "GPU-9"
+		}
+	}
+	s.invr.mu.Unlock()
+	body := s.do(http.MethodGet, "/inventory", "alice").Body.String()
+	_, bar, _ := strings.Cut(body, `<ul class="slicebar" aria-label="Card 1, 80`+nb+`GB:`)
+	bar, _, _ = strings.Cut(bar, "</ul>")
+	if !strings.Contains(bar, "<strong>20"+nb+"GB</strong>, in use</li>") {
+		t.Errorf("card 1's bar lacks the legacy reservation's slice:\n%s", bar)
+	}
+}
+
+// TestInventoryLegendNamesOwnTeamOnUnhealthyCard (review): the legend lists a
+// team the reader may see even when its only slice is on an unhealthy card,
+// whose block keeps the words but not the colour.
+func TestInventoryLegendNamesOwnTeamOnUnhealthyCard(t *testing.T) {
+	t.Parallel()
+	s := redactionServer(t)
+	taintDevices(s.invr, driverA, "memoryErrors", "card-1-part-3")
+	body := s.do(http.MethodGet, "/inventory", "alice").Body.String()
+	if !strings.Contains(body, `<li><span class="swatch team-4"></span>team-b</li>`) {
+		t.Errorf("the legend lacks team-b:\n%s", mainContent(body))
 	}
 }

@@ -1,8 +1,9 @@
 {{define "title"}}Admin: guide - OpenGPUaaS{{end}}
 {{define "content"}}
 <div class="page-header">
+  <p class="guide-brand">{{template "logo"}}</p>
   <h1>Guide</h1>
-  <p class="muted">{{.Guide.Title}}: how the platform works and how to work with it. The same text is docs/admin-guide.md of the release.</p>
+  <p class="muted">{{.Guide.Title}}: how the platform works and how to work with it. The same text is <code>docs/admin-guide.md</code> of the release.</p>
 </div>
 <section class="card guide">
   {{with .Guide.Contents}}<nav class="toc" aria-label="Contents of the guide">
