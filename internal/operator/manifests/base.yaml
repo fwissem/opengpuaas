@@ -4046,7 +4046,7 @@ spec:
     reason: Forbidden
   - expression: '!variables.checkDelete || variables.isAllocationPod || variables.usesProjectClaim'
     message: the GPU portal controller may delete only allocation pods (label opengpuaas.io/role=allocation
-      or controlled by a GPUReservation) and pods that use a GPU claim (spec.resourceClaims
+      and controlled by a GPUReservation) and pods that use a GPU claim (spec.resourceClaims
       names a claim gpur-*)
     reason: Forbidden
   - expression: '!variables.checkDelete || variables.isAllocationPod || variables.teamed
@@ -4058,9 +4058,11 @@ spec:
       + ")"'
     reason: Forbidden
   - expression: '!variables.checkDelete || variables.isAllocationPod || variables.immediateAnyway
-      || variables.deleteGrace < 0 || variables.deleteGrace >= variables.podGrace'
+      || variables.deleteGrace < 0 || variables.deleteGrace >= variables.podGrace
+      || variables.deleteGrace >= variables.minStopGracePeriodSeconds'
     message: 'the GPU portal controller must stop a pod gracefully: the grace period
-      may not be shorter than the pod''s terminationGracePeriodSeconds'
+      may not be shorter than the pod''s terminationGracePeriodSeconds, nor than 60
+      seconds (the minimum stopGracePeriod)'
     reason: Forbidden
   variables:
   - expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
@@ -4094,7 +4096,7 @@ spec:
         has(o.controller) && o.controller &&
         o.kind == "GPUReservation" && o.apiVersion.startsWith("opengpuaas.io/"))
     name: assignmentControllerRefs
-  - expression: variables.hasAllocationLabel || size(variables.assignmentControllerRefs)
+  - expression: variables.hasAllocationLabel && size(variables.assignmentControllerRefs)
       == 1
     name: isAllocationPod
   - expression: |-
@@ -4113,6 +4115,8 @@ spec:
   - expression: 'has(variables.pod.spec.terminationGracePeriodSeconds) ? variables.pod.spec.terminationGracePeriodSeconds
       : 30'
     name: podGrace
+  - expression: "60"
+    name: minStopGracePeriodSeconds
   - expression: |-
       !has(variables.pod.spec.nodeName) || variables.pod.spec.nodeName == "" || (has(variables.pod.status) && has(variables.pod.status.phase) &&
 
