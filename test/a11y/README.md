@@ -33,10 +33,12 @@ absent (CI has none of them). Locally:
 make a11y
 # or, with another browser or module folder:
 A11Y_BROWSER="C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe" \
-A11Y_NODE_MODULES=E:/GAAS/devenv/explore/node_modules \
+A11Y_NODE_MODULES=/path/to/node_modules \
 go test -tags a11y -run TestAccessibility ./internal/portal/
 ```
 
-The defaults are the values above. The test prints the path of the report;
+The defaults are that browser path and `test/a11y/node_modules` (not
+committed: run `npm install playwright` there, or point `A11Y_NODE_MODULES` at
+a folder that has the module). The test prints the path of the report;
 the rendered pages stay beside it. `go test ./...` without the tag does not
 run the check.

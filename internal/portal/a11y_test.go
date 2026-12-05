@@ -22,7 +22,7 @@ import (
 //	make a11y
 func TestAccessibilityNoCriticalOrSeriousViolations(t *testing.T) {
 	browser := cmp.Or(os.Getenv("A11Y_BROWSER"), `C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe`)
-	modules := cmp.Or(os.Getenv("A11Y_NODE_MODULES"), "E:/GAAS/devenv/explore/node_modules")
+	modules := cmp.Or(os.Getenv("A11Y_NODE_MODULES"), filepath.Join("..", "..", "test", "a11y", "node_modules"))
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node is not on PATH")
