@@ -1,10 +1,11 @@
 {{define "title"}}Sign in again - OpenGPUaaS{{end}}
 {{define "content"}}
 <section class="card card-narrow">
+  <p class="signin-brand">{{template "logo"}}</p>
   <div class="page-header">
     <h1>Sign in again</h1>
   </div>
   <div class="alert alert-danger" role="alert">Your OpenShift session could not be used for this portal (it may belong to an earlier installation or have expired).</div>
-  <p><a href="/oauth/sign_out">Sign in again</a></p>
+  <p class="signin-action"><a href="/oauth/sign_out">Sign in again</a></p>
 </section>
 {{end}}

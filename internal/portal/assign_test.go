@@ -481,7 +481,7 @@ func TestAssignFormOffersTheTeamsPools(t *testing.T) {
 	body = s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
 	// The published sizes, with the inventory's free counts.
 	// 7k5: the duration in days, the level's default (24h) and maximum (168h).
-	for _, want := range []string{`<option value="20Gi" selected>20Gi (`, `<option value="80Gi">80Gi (`, `name="csrf_token" value="`, `action="/assign"`, `name="days" value="1"`, "at most 7 days"} {
+	for _, want := range []string{`<option value="20Gi" selected>20` + nb + `GB (`, `<option value="80Gi">80` + nb + `GB (`, `name="csrf_token" value="`, `action="/assign"`, `name="days" value="1"`, "at most 7 days"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("form lacks %q", want)
 		}
@@ -509,7 +509,7 @@ func TestAssignSizesFromGPUPool(t *testing.T) {
 	s := newTestServer(t)
 	s.invr.gpuPools = []v1alpha1.GPUPool{gpuPool("pool-a", true, "80Gi"), gpuPool("pool-z", true, "10Gi")}
 	body := s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
-	if !strings.Contains(body, `<option value="80Gi" selected>80Gi (`) || strings.Contains(body, `<option value="20Gi"`) {
+	if !strings.Contains(body, `<option value="80Gi" selected>80`+nb+`GB (`) || strings.Contains(body, `<option value="20Gi"`) {
 		t.Errorf("want 80Gi only, from the GPUPool status:\n%s", body)
 	}
 	if strings.Contains(body, "not published yet") {
@@ -519,7 +519,7 @@ func TestAssignSizesFromGPUPool(t *testing.T) {
 		t.Error("a GPUPool whose pool is not listed is offered")
 	}
 	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", ""), true)
-	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "Choose a size pool pool-a offers: 80Gi.") {
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "Choose a size pool pool-a offers: 80"+nb+"GB.") {
 		t.Errorf("20Gi on pool-a: %d\n%s", rec.Code, rec.Body.String())
 	}
 	if n := len(s.kube.created); n != 0 {
@@ -714,7 +714,7 @@ func TestAssignRefusals(t *testing.T) {
 		"foreign Origin":                               {assignForm("team-b", "pool-a", "20Gi", "1h", ""), true, []string{"Origin", "https://evil.example.com"}, 403, textStale},
 		"cross-site fetch":                             {assignForm("team-b", "pool-a", "20Gi", "1h", ""), true, []string{"Sec-Fetch-Site", "cross-site"}, 403, textStale},
 		"pool not offered":                             {assignForm("team-b", "pool-z", "20Gi", "1h", ""), true, nil, 422, "Choose one of the pools listed."},
-		"size not published":                           {assignForm("team-b", "pool-a", "40Gi", "1h", ""), true, nil, 422, "Choose a size pool pool-a offers: 20Gi, 80Gi."},
+		"size not published":                           {assignForm("team-b", "pool-a", "40Gi", "1h", ""), true, nil, 422, "Choose a size pool pool-a offers: 20" + nb + "GB, 80" + nb + "GB."},
 		"duration above the maximum":                   {assignForm("team-b", "pool-a", "20Gi", "200h", ""), true, nil, 422, "exceeds the maximum of level default (168h"},
 		"bad duration":                                 {assignForm("team-b", "pool-a", "20Gi", "soon", ""), true, nil, 422, "enter a positive duration"},
 		"bad name":                                     {assignForm("team-b", "pool-a", "20Gi", "1h", "My_GPU"), true, nil, 422, "must be a DNS label"},
@@ -800,11 +800,11 @@ func TestAssignWholeCardsQuota(t *testing.T) {
 	s := wholeCardServer(t)
 	setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { q := qty("80Gi"); sp.TeamQuota = &q })
 	body := mainContent(s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String())
-	if !strings.Contains(body, `<option value="2" disabled>2 cards - over your team`) {
+	if !strings.Contains(body, `<option value="2" disabled>2 cards (over your team`) {
 		t.Errorf("two cards over an 80Gi quota not disabled:\n%s", body)
 	}
 	rec := s.postForm(t, routeAssign, "alice", cardsForm("team-b", "pool-a", "2", "1h"), true)
-	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "160Gi") {
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "160"+nb+"GB") {
 		t.Errorf("POST two cards over quota: %d %s", rec.Code, rec.Body.String())
 	}
 }
@@ -917,14 +917,14 @@ func TestAssignLifetimeBox(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
 	body := textOf(mainContent(s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()))
-	want := "never expires once an administrator approves it; runs as Timed until then; the team's lifetime limit in this pool: 0 of 0, an administrator must choose one"
+	want := "never expires once an administrator approves it; runs as Timed until then; the team's lifetime limit in this pool: none allowed, an administrator must choose one"
 	if !strings.Contains(body, "Request Lifetime") || !strings.Contains(body, want) {
 		t.Errorf("the form lacks the Lifetime box %q:\n%s", want, body)
 	}
 	// A fresh server: the inventory's snapshot is cached.
 	limited := newTestServer(t)
 	setPoolSpec(limited, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { q := qty("40Gi"); sp.LifetimeLimit = &q })
-	if body := textOf(mainContent(limited.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String())); !strings.Contains(body, "lifetime limit in this pool: 0 of 40Gi") ||
+	if body := textOf(mainContent(limited.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String())); !strings.Contains(body, "lifetime limit in this pool: 0 of 40 GB") ||
 		strings.Contains(body, "must choose one") {
 		t.Errorf("with a limit of 40Gi:\n%s", body)
 	}
@@ -993,7 +993,7 @@ func TestAssignAPIRefusalShown(t *testing.T) {
 			if strings.Contains(body, "<script>alert") {
 				t.Error("the API message is not escaped")
 			}
-			if tt.code != 409 && !strings.Contains(body, "does not offer 20Gi &lt;script&gt;") {
+			if tt.code != 409 && !strings.Contains(body, "does not offer 20"+nb+"GB &lt;script&gt;") {
 				t.Errorf("the policy message is not shown:\n%s", body)
 			}
 			if tt.code == 403 && strings.Contains(body, "binding") {
@@ -1037,11 +1037,12 @@ func TestAssignFormMarkupUnchanged(t *testing.T) {
 		hiddenNS  = `<input type="hidden" name="namespace" value="team-b">`
 		hiddenA   = `<input type="hidden" name="pool" value="pool-a">`
 		size      = `<select id="size" name="size">`
-		size20    = `<option value="20Gi" selected>20Gi (3 of 8 free)</option>`
-		size80    = `<option value="80Gi">80Gi (0 of 2 free)</option>`
-		days      = `<input type="number" id="days" name="days" value="1" min="1" max="7" step="1" required>`
-		lifetime  = `<input type="checkbox" id="lifetime" name="lifetime" value="yes" aria-describedby="lifetime-note">`
-		name      = `<input type="text" id="name" name="name" value="" size="30" maxlength="63" ` +
+		// The option's words in GB (decision 37); its value stays the quantity.
+		size20   = `<option value="20Gi" selected>20` + nb + `GB (3 of 8 free)</option>`
+		size80   = `<option value="80Gi">80` + nb + `GB (0 of 2 free)</option>`
+		days     = `<input type="number" id="days" name="days" value="1" min="1" max="7" step="1" required>`
+		lifetime = `<input type="checkbox" id="lifetime" name="lifetime" value="yes" aria-describedby="lifetime-note">`
+		name     = `<input type="text" id="name" name="name" value="" size="30" maxlength="63" ` +
 			`pattern="[a-z0-9]([-a-z0-9]*[a-z0-9])?">`
 		assign = `<button type="submit" class="btn btn-primary">Assign GPU</button>`
 	)
@@ -1060,7 +1061,7 @@ func TestAssignFormMarkupUnchanged(t *testing.T) {
 			`<input type="radio" id="pool-pool-b" name="pool" value="pool-b" checked>`,
 			`<input type="radio" id="pool-pool-a" name="pool" value="pool-a" disabled>`,
 			show, post, csrf, hiddenNS, `<input type="hidden" name="pool" value="pool-b">`, size,
-			`<option value="20Gi" selected>20Gi (3 of 4 free)</option>`, days, lifetime, name, assign}},
+			`<option value="20Gi" selected>20` + nb + `GB (3 of 4 free)</option>`, days, lifetime, name, assign}},
 		{name: "whole cards", path: "/assign?namespace=team-b&pool=pool-a", setup: func(s testServer) {
 			s.invr.assignments = nil
 			setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { sp.Mode = v1alpha1.PoolModeWholeCard })
@@ -1183,8 +1184,9 @@ func TestNamespacesPage(t *testing.T) {
 		`<section class="card" id="team-b">`, `<section class="card" id="team-c">`,
 		`id="team-b/long"`, "card-0-part-1", "GPU-0", "Reserved", "<dt>Pods using it</dt><dd>2</dd>",
 		"long-gpu", "resourceClaimName: long-gpu", `<pre class="snippet" id="pod-team-b/long">`,
-		// soon has a third of its span left: the normal tone; long too.
-		`<span class="label">Ends in 30 min</span>`, `<span class="label">Ends in 23 h</span>`, `<span class="status status-error-circle-o"><span class="label label-red">expired</span></span>`,
+		// soon has a third of its span left: the normal tone; long too. The
+		// time left follows the end date (decision 37).
+		`</time>, in 30 min</span>`, `</time>, in 23 h</span>`, `<span class="status status-error-circle-o"><span class="label label-red">Expired</span></span>`,
 		"Unless it is renewed, it will be deleted on " + deleteAfter.UTC().Format("2006-01-02 15:04 UTC") +
 			": the controller then stops the pods that still use its claim",
 		"<dt>Will be deleted on</dt><dd>" + deleteAfter.UTC().Format("2006-01-02 15:04 UTC") + "</dd>",
@@ -2236,7 +2238,7 @@ func TestTeammatesSeeNameAndAmount(t *testing.T) {
 	}
 	body := rec.Body.String()
 	mates := teammatesOf(t, body, "team-b")
-	for _, want := range []string{"team-b2", "2 devices", "60Gi", "team-b3", "0 devices"} {
+	for _, want := range []string{"team-b2", "2 devices", "60" + nb + "GB", "team-b3", "0 devices"} {
 		if !strings.Contains(mates, want) {
 			t.Errorf("the team view lacks %q: %s", want, mates)
 		}

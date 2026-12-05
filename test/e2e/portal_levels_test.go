@@ -164,7 +164,8 @@ func TestPortalPoolFullMessage(t *testing.T) {
 	}
 	path := "/assign?namespace=" + url.QueryEscape(s.mine) + "&pool=" + url.QueryEscape(secondPool)
 	body := s.page(t, path, "the inventory shows no free 40Gi device of "+secondPool, func(b string) bool {
-		return strings.Contains(textOfHTML(b), "40Gi (0 of 2 free)")
+		// The option's words in GB (decision 37); its value stays 40Gi.
+		return strings.Contains(textOfHTML(b), "40 GB (0 of 2 free)")
 	})
 	form := pageForm(t, body, "/assign")
 	form.fields.Set("size", "40Gi")

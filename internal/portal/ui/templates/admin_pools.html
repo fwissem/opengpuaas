@@ -22,10 +22,10 @@
       <tr>
         <th scope="row"><a href="#pool-{{.Name}}">{{.Title}}</a>
           <details><summary>Raw names</summary><dl class="facts"><dt>DeviceClass</dt><dd><code>{{.Name}}</code></dd>{{if .Model}}<dt>Model</dt><dd><code>{{.Model}}</code></dd>{{end}}</dl></details></th>
-        <td>{{if .Default}}<span class="label label-green">Default</span> <span class="muted">open to every team</span>{{else if .Level}}<span class="label label-purple">Level {{.Level}}</span> <span class="muted">that level and above</span>{{else}}<span class="label">Not default</span> <span class="muted">granted team by team</span>{{end}}</td>
+        <td>{{if .Default}}<span class="label">Default</span> <span class="muted">open to every team</span>{{else if .Level}}<span class="label">Level {{.Level}}</span> <span class="muted">that level and above</span>{{else}}<span class="label">Not default</span> <span class="muted">granted team by team</span>{{end}}</td>
         <td>{{if .Enabled}}<span class="label label-green">Enabled</span>{{else}}<span class="label">Disabled</span>{{end}}</td>
         <td class="nowrap">{{.QuotaText}}</td>
-        <td>{{range $i, $s := .Sizes}}{{if $i}}, {{end}}<span class="nowrap">{{$s.Memory}}</span>{{else}}<span class="muted">none published</span>{{end}} <span class="muted">from the driver</span></td>
+        <td>{{range $i, $s := .Sizes}}{{if $i}}, {{end}}<span class="nowrap">{{gb $s.Memory}}</span>{{else}}<span class="muted">none published</span>{{end}}</td>
         <td class="num">{{len .Cards}}</td>
       </tr>
     {{end}}
@@ -41,7 +41,7 @@
     <h3>{{.Title}}</h3>
     {{if .MIGBadge}}<span class="label {{.MIGClass}}">{{.MIGBadge}}</span>{{end}}
     {{if .MIGMismatch}}<span class="label label-red">Closed to new reservations</span>{{end}}
-    {{if .Default}}<span class="label">Default pool</span>{{else}}<span class="label label-purple">Not a default pool</span>{{end}}
+    {{if .Default}}<span class="label">Default pool</span>{{else}}<span class="label">Not a default pool</span>{{end}}
     {{if not .Enabled}}<span class="label label-orange">Disabled</span>{{end}}
   </div>
   {{if not .Problem}}<p class="muted">{{.Versions}}</p>{{end}}
@@ -50,31 +50,17 @@
   {{end}}
   <p id="demand-{{.Name}}"><strong>Demand, {{with .DemandSince}}since {{localTime .}}{{else}}last 24 h{{end}}:</strong> {{.Demand}} <a href="/admin/guide#demand-figures">How this works</a></p>
   {{if .Problem}}<div class="alert alert-danger" role="status">{{.Problem}}</div>{{else}}
-  <table class="table table-compact">
-    <thead><tr><th scope="col">Card</th><th scope="col">Memory in use</th><th scope="col" class="num">Devices busy</th><th scope="col">Notes</th></tr></thead>
-    <tbody>
-    {{range .Cards}}
-      <tr>
-        <th scope="row">Card #{{.Number}}</th>
-        <td>{{if .TotalMemory}}<progress class="bar" max="100" value="{{.UsedPercent}}">{{.UsedPercent}}%</progress> <span class="muted nowrap">{{.UsedMemory}} of {{.TotalMemory}}</span>{{else}}<span class="muted">-</span>{{end}}</td>
-        <td class="num">{{.BusyDevices}} of {{.TotalDevices}}</td>
-        <td>{{if .Health}}<span class="label label-red">Unhealthy: {{.Health}}</span>{{else if .Maintenance}}<span class="label label-yellow">Maintenance from {{withLocalTimes .Maintenance}}</span>{{end}}{{if .FullCardOnly}}<span class="label label-purple">Whole card only</span>{{end}}</td>
-      </tr>
+  {{/* One line of figures per card over its slice bar (decision 37); the bar where the layout is fixed. */}}{{$row := .}}
+  <ol class="pool-cards">
+    {{range $i, $c := .Cards}}
+    <li class="pool-card{{if .Health}} card-unhealthy{{else if .Maintenance}} card-maintenance{{end}}"><p class="pool-card-name"><span><strong>Card {{.Number}}</strong>{{with .NodeName}} on node {{.}}{{end}}: {{.Line}}</span>
+      {{if .Health}}<span class="label label-red">Unhealthy: {{.Health}}</span>{{else if .Maintenance}}<span class="label label-yellow">Maintenance from {{withLocalTimes .Maintenance}}</span>{{end}}{{if .FullCardOnly}} <span class="label">Whole card only</span>{{end}}</p>
+      {{with index $row.Layouts $i}}{{with .Bar}}{{template "slicebar" .}}{{end}}{{end}}</li>
     {{else}}
-      <tr><td colspan="4" class="muted">No card found.</td></tr>
+    <li class="pool-card"><p class="muted">No card found.</p></li>
     {{end}}
-    </tbody>
-  </table>
-  {{if .FixedLayout}}
-  <h4>Layout of each card</h4>
-  {{range .Layouts}}
-  <div class="layout">
-    <span class="layout-card">Card #{{.Number}}</span>
-    {{with .Bar}}{{template "slicebar" .}}{{end}}
-  </div>
-  {{end}}
-  {{if .StaticMIG}}<p class="muted">In Static MIG the slice layout is fixed. An administrator changes it outside the portal (MIG Manager or nvidia-smi, then a restart of the driver's GPU plugin).</p>{{end}}
-  {{end}}
+  </ol>
+  {{if .StaticMIG}}<p class="muted">In Static MIG the slice layout is fixed. An administrator changes it outside the portal (MIG Manager or nvidia-smi, then a restart of the driver’s GPU plugin).</p>{{end}}
   {{end}}
   {{if .Exists}}
   {{if .Changed}}<div class="alert alert-warning" role="status">The settings were changed outside the portal since {{withLocalTimes .ChangedSince}} (the object's generation is past the last entry of the trail): the form shows what is set now.</div>{{end}}
@@ -189,7 +175,7 @@
       <input type="text" inputmode="decimal" id="costPerCardHour-{{$p.Name}}" name="costPerCardHour" size="12" maxlength="16" placeholder="for example 6.50">
       <p class="muted">On a whole-card pool this weight is used when set. Set at least one of the two costs.</p>
     </div>{{end}}
-    <button type="submit" class="btn btn-primary">Add price entry</button>
+    <button type="submit" class="btn btn-secondary">Add price entry</button>
   </form>
   {{end}}
   <h4 id="maintenance-{{$p.Name}}">Maintenance</h4>
@@ -237,7 +223,7 @@
       <input type="datetime-local" id="maintenanceFrom-{{$p.Name}}" name="maintenanceFrom" min="{{.Min}}" value="{{.Min}}" step="60" required>
       <p class="muted">A date and time in UTC, to the minute, in the future. A card already in maintenance moves to the new date.</p>
     </div>
-    <button type="submit" class="btn btn-primary">Put in maintenance</button>
+    <button type="submit" class="btn btn-secondary">Put in maintenance</button>
   </form>
   {{else}}<p class="muted">No card of this pool carries the card attribute, so none can be put in maintenance from the page.</p>{{end}}
   {{end}}

@@ -40,7 +40,9 @@ func TestPortalPoolsShowsLayout(t *testing.T) {
 
 	bindPortalAdmin(t)
 	admin := portalLogin(t, host, tr, oauth, adminTestUser, password)
-	holder := "held by " + ns + "/" + ga.Name
+	// The block names its holder's team (decision 37): labelTeam gives the
+	// namespace its own name as team, so the block is that reservation's.
+	holder := "<strong>40\xc2\xa0GB</strong>, " + ns + "</li>"
 	var page string
 	poll(t, 2*time.Minute, "/admin/pools shows the slice "+holder, func(context.Context) (bool, string) {
 		code, _, body, err := portalDo(admin, http.MethodGet, host, "/admin/pools", nil)
@@ -50,7 +52,7 @@ func TestPortalPoolsShowsLayout(t *testing.T) {
 	for _, want := range []string{
 		"Static MIG", "Whole cards (no MIG)", "free",
 		"In Static MIG the slice layout is fixed. An administrator changes it outside the portal " +
-			"(MIG Manager or nvidia-smi, then a restart of the driver's GPU plugin).",
+			"(MIG Manager or nvidia-smi, then a restart of the driver’s GPU plugin).",
 		"a MIG card is never taken whole",
 	} {
 		if !strings.Contains(page, want) {

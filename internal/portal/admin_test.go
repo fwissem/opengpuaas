@@ -239,7 +239,7 @@ func TestAdminAssignmentsPage(t *testing.T) {
 		`action="/admin/assignments/team-a/first/renew"`, `href="/admin/assignments/team-a/first/delete?uid=`,
 		`action="/admin/assignments/team-b/second/delete"`, `name="csrf_token" value="`,
 		"Reason59", "message &lt;i&gt;59&lt;/i&gt;", "Showing 4 of 4", `href="/admin" aria-current="page" class="pf-v6-c-nav__link pf-m-current"`,
-		`<li class="pf-v6-c-nav__item"><a href="/admin" aria-current="page" class="pf-v6-c-nav__link pf-m-current">Reservations</a></li>`,
+		currentEntry("/admin", "reservations", "Reservations"),
 		// In the row's detail panel (decision 33), each time a <time>.
 		`<dt>Deleted on / pods stopped on</dt><dd><time datetime="` + deleteAfter.UTC().Format(time.RFC3339) + `"`,
 		`<dd>pods stopped on <time datetime="` + stopAt.UTC().Format(time.RFC3339) + `"`,
@@ -637,13 +637,14 @@ func TestAdminFragmentationPage(t *testing.T) {
 	}
 	body := rec.Body.String()
 	for _, want := range []string{
-		"2 partly used cards", `<code class="nowrap">team-a/frag-one</code>`, "20Gi on SIM-A-80GB #1, 20 GB slice, 1 pod", "<code>card-0-part-0</code>",
-		`<code class="nowrap">team-a/frag-two</code>`, `<code class="nowrap">team-a/frag-three</code>`, "no pod uses it", "Partly used", "20Gi &times;",
-		"&lt;script&gt;", `<li class="pf-v6-c-nav__item"><a href="/admin/fragmentation" aria-current="page" class="pf-v6-c-nav__link pf-m-current">Fragmentation</a></li>`,
-		// Each card's slice bar names the holders (decision 9).
-		`<ul class="slicebar" aria-label="Card #2, 80Gi: 20Gi held by team-a/frag-two, 20Gi held by team-a/frag-three, 40Gi free, largest slice 20Gi, split">`,
-		`<li class="seg seg-used seg-2"><strong>20Gi</strong> held by team-a/frag-one</li>`,
-		`<li class="seg seg-free seg-6"><strong>60Gi</strong> free, largest slice 20Gi, split</li>`,
+		"2 partly used cards", `<code class="nowrap">team-a/frag-one</code>`, "20" + nb + "GB on SIM-A-80GB #1, 20 GB slice, 1 pod", "<code>card-0-part-0</code>",
+		`<code class="nowrap">team-a/frag-two</code>`, `<code class="nowrap">team-a/frag-three</code>`, "no pod uses it", "Partly used", "20" + nb + "GB &times;",
+		"&lt;script&gt;", currentEntry("/admin/fragmentation", "fragmentation", "Fragmentation"),
+		// Each card's slice bar names the holders (decision 9), by team; a
+		// reservation without a team by its namespace.
+		`<ul class="slicebar" aria-label="Card 2, 80` + nb + `GB: 20` + nb + `GB, team-a; 20` + nb + `GB, team-a; 40` + nb + `GB free, largest slice 20` + nb + `GB, split">`,
+		`<li class="seg seg-used seg-2" title="20` + nb + `GB, team-a"><strong>20` + nb + `GB</strong>, team-a</li>`,
+		`<li class="seg seg-free seg-6" title="60` + nb + `GB free, largest slice 20` + nb + `GB, split"><strong>60` + nb + `GB</strong> free, largest slice 20` + nb + `GB, split</li>`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the fragmentation page lacks %q", want)
@@ -656,7 +657,7 @@ func TestAdminFragmentationPage(t *testing.T) {
 			t.Errorf("the fragmentation page holds %q", bad)
 		}
 	}
-	if !regexp.MustCompile(`(?s)frag-other-pool</code> <span class="muted">20Gi on &lt;script&gt;alert\(1\)&lt;/script&gt; #1, 20 GB slice, 0 pods</span>.*?<details><summary>Raw device</summary><code>card-0-part-2`).MatchString(body) {
+	if !regexp.MustCompile(`(?s)frag-other-pool</code> <span class="muted">20` + nb + `GB on &lt;script&gt;alert\(1\)&lt;/script&gt; #1, 20 GB slice, 0 pods</span>.*?<details><summary>Raw device</summary><code>card-0-part-2`).MatchString(body) {
 		t.Error("pool-b's assignment is not on its card")
 	}
 }
@@ -882,8 +883,8 @@ func TestAdminReservationsColumns(t *testing.T) {
 	sorted := adminTable(t, s.do("GET", "/admin?namespace=team-b&sort=peak", "root").Body.String())
 	containsAll(t, "the table sorted by peak", sorted,
 		`<th scope="col" class="pf-v6-c-table__sort pf-m-selected" aria-sort="ascending">`, `href="/admin?namespace=team-b&amp;sort=-peak"`)
-	containsAll(t, "the row", adminMainRow(t, body, "team-b/active"), "team-b/active", "alice", "SIM-A-80GB 80 GB, 80 GB slice")
-	if whole := textOf(adminMainRow(t, body, "team-b/whole")); !strings.Contains(whole, "SIM-A-80GB 80 GB, 2 cards") {
+	containsAll(t, "the row", adminMainRow(t, body, "team-b/active"), "team-b/active", "alice", "SIM-A 80"+nb+"GB, 80 GB slice")
+	if whole := textOf(adminMainRow(t, body, "team-b/whole")); !strings.Contains(whole, "SIM-A 80 GB, 2 cards") {
 		t.Errorf("a whole-card row: %s", whole)
 	}
 }
@@ -917,7 +918,7 @@ func TestAdminDetailPanel(t *testing.T) {
 		"<dt>Device and card</dt>", "<dt>Pods</dt><dd>2</dd>", "<dt>Peak / reserved</dt><dd>9.6 GB / 80 GB</dd>",
 		"<dt>GPU use (avg / peak)</dt><dd>6 % / 35 %</dd>", "2 h ago", stamp(now.Add(-2*time.Hour)),
 		"<dt>Suggested size</dt><dd>A 20 GB slice</dd>", "Reserved: claim is reserved &lt;b&gt;x&lt;/b&gt;",
-		"<dt>Duration</dt><dd>72h</dd>", "<code>card-0-part-1</code>", "<code>GPU-0</code>", "<code>pool-a</code>",
+		"<dt>Duration</dt><dd>3 days</dd>", "<code>card-0-part-1</code>", "<code>GPU-0</code>", "<code>pool-a</code>",
 		"<code>active-gpu</code>")
 	// The end date stays in the row's Ends column, once.
 	if !strings.Contains(row, stamp(now.Add(71*time.Hour))) || strings.Contains(panel, stamp(now.Add(71*time.Hour))) {
@@ -1009,8 +1010,8 @@ func TestAdminProblem(t *testing.T) {
 	}
 }
 
-// TestAdminStatusCell (decision 33): one phase chip, the "Ends in" chip by
-// direction A's rule and at most one warning chip, the worst.
+// TestAdminStatusCell (decisions 33 and 37): one phase chip and at most one
+// warning chip, the worst; the end is said in the Ends column only.
 func TestAdminStatusCell(t *testing.T) {
 	t.Parallel()
 	s := newAdminServer(t)
@@ -1025,10 +1026,10 @@ func TestAdminStatusCell(t *testing.T) {
 		anchor, text string
 		warning      bool
 	}{
-		{anchor: "team-b/short", text: "Reserved Ends in 1 h Over quota", warning: true},
-		{anchor: "team-b/scheduled", text: "Reserved Ends in 2 d 23 h Release scheduled", warning: true},
-		{anchor: "team-b/idle", text: "Reserved Ends in 2 d 23 h Idle", warning: true},
-		{anchor: "team-b/active", text: "Reserved Ends in 2 d 23 h"},
+		{anchor: "team-b/short", text: "Reserved Over quota", warning: true},
+		{anchor: "team-b/scheduled", text: "Reserved Release scheduled", warning: true},
+		{anchor: "team-b/idle", text: "Reserved Idle", warning: true},
+		{anchor: "team-b/active", text: "Reserved"},
 	}
 	for _, tt := range tests {
 		c := regexp.MustCompile(`(?s)<td class="status-cell">.*?</td>`).FindString(adminMainRow(t, body, tt.anchor))
@@ -1311,9 +1312,9 @@ func TestAdminPageHeadings(t *testing.T) {
 }
 
 // The Admin bars of Fragmentation (and Pools, through the same builder) give
-// each held slice its team's colour and mark an idle holder, in words too;
-// two reservations of one team share the colour. Each card's row and its
-// bar are one tbody.
+// each held slice its team's colour (FNV-1a of the name, decision 37) and
+// name, and mark an idle holder, in words too; two reservations of one team
+// share the colour. Each card's row and its bar are one tbody.
 func TestAdminFragmentationTeamColours(t *testing.T) {
 	t.Parallel()
 	s := newAdminServer(t)
@@ -1333,10 +1334,10 @@ func TestAdminFragmentationTeamColours(t *testing.T) {
 	}
 	body := s.do(http.MethodGet, "/admin/fragmentation", "root").Body.String()
 	for _, want := range []string{
-		`<li class="seg seg-used seg-2 team-2"><strong>20Gi</strong> held by team-a/frag-one</li>`,
-		`<li class="seg seg-used seg-2 team-1"><strong>20Gi</strong> held by team-a/frag-two</li>`,
-		`<li class="seg seg-used seg-2 team-2 seg-idle"><strong>20Gi</strong> held by team-a/frag-three, idle</li>`,
-		`aria-label="Card #2, 80Gi: 20Gi held by team-a/frag-two, 20Gi held by team-a/frag-three, idle, 40Gi free`,
+		`<li class="seg seg-used seg-2 team-4" title="20` + nb + `GB, team-b"><strong>20` + nb + `GB</strong>, team-b</li>`,
+		`<li class="seg seg-used seg-2 team-7" title="20` + nb + `GB, team-a"><strong>20` + nb + `GB</strong>, team-a</li>`,
+		`<li class="seg seg-used seg-2 team-4 seg-idle" title="20` + nb + `GB, team-b, idle"><strong>20` + nb + `GB</strong>, team-b, idle</li>`,
+		`aria-label="Card 2, 80` + nb + `GB: 20` + nb + `GB, team-a; 20` + nb + `GB, team-b, idle; 40` + nb + `GB free`,
 		`<tbody class="card-row">`,
 	} {
 		if !strings.Contains(body, want) {
@@ -1375,7 +1376,7 @@ func TestAdminEmptyStates(t *testing.T) {
 		{
 			name: "reservations: the empty state alone, titled with the words the load test reads",
 			body: emptyBody("/admin"),
-			want: []string{`<h3 class="pf-v6-c-empty-state__title-text">No reservation.</h3>`,
+			want: []string{`<h3 class="pf-v6-c-empty-state__title-text">No reservations yet</h3>`,
 				"<p>Reservations appear here when a team reserves a GPU.</p>", `<a class="btn btn-primary" href="/inventory">See the inventory</a>`,
 				"No event (events are kept for a limited time by the cluster).",
 				`<dt>Reservations</dt><dd class="tile-figure">0</dd><dd class="tile-note">none yet</dd>`},

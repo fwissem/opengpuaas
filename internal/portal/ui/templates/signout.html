@@ -3,12 +3,13 @@
 {{define "content"}}
 {{if .SignOut.Done}}
 <section class="card card-narrow">
+  <p class="signin-brand">{{template "logo"}}</p>
   <div class="page-header">
     <h1>Signed out</h1>
   </div>
-  <p>You are signed out of the portal. The login proxy's sign-out opens next, then the OpenShift login page.</p>
+  <p>You are signed out of the portal. The login proxy’s sign-out opens next, then the OpenShift login page.</p>
   <p>On a shared computer, close the browser when you are done.</p>
-  <p><a href="/oauth/sign_out">Continue</a></p>
+  <p class="signin-action"><a href="/oauth/sign_out">Continue</a></p>
 </section>
 {{else}}
 <div class="page-header">

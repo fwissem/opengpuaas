@@ -179,6 +179,9 @@ type assignPage struct {
 	Ready bool
 	// Error is shown above the form, escaped.
 	Error string
+	// SizeError is the refusal of the size chosen, shown under the size
+	// field as well (aria-invalid, .field-error).
+	SizeError string
 	// team is the namespace's team and standing the team's standing in the
 	// chosen pool, for the courtesy check of a write.
 	team     string
@@ -376,10 +379,12 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 	if !p.Ready {
 		return p, nil
 	}
-	p.LifetimeNote = "never expires once an administrator approves it; runs as Timed until then; the team's lifetime limit in this pool: " +
-		p.standing.lifetimeText()
+	p.LifetimeNote = "never expires once an administrator approves it; runs as Timed until then; the team's lifetime limit in this pool: "
 	if p.standing.Access.LifetimeLimit.IsZero() {
-		p.LifetimeNote += ", an administrator must choose one"
+		// "none allowed", never "0 of 0" (decision 37).
+		p.LifetimeNote += "none allowed, an administrator must choose one"
+	} else {
+		p.LifetimeNote += p.standing.lifetimeText()
 	}
 	p.MaintenanceNote = maintenanceNote(poolViews[p.Pool].Cards)
 	if pv := poolViews[p.Pool]; pv.wholeCard {
@@ -785,12 +790,15 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 		if size == nil {
 			var names []string
 			for _, o := range page.Sizes {
-				names = append(names, o.Memory)
+				names = append(names, gbOf(o.Memory))
 			}
 			fail(http.StatusUnprocessableEntity, fmt.Sprintf("Choose a size pool %s offers: %s.", page.Pool, strings.Join(names, ", ")))
 			return
 		}
 		if size.Over != "" {
+			// The refused size is marked on its field too, in one line
+			// (decision 37); the alert above gives the figures.
+			page.SizeError = gbOf(size.Memory) + " is " + size.Over + "."
 			fail(http.StatusConflict, size.refusal)
 			return
 		}

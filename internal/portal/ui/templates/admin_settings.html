@@ -27,7 +27,7 @@
   {{if .LevelsProblem}}<div class="alert alert-warning" role="status">{{.LevelsProblem}}</div>{{else}}
   <table class="table">
     <thead><tr><th scope="col">Level, lowest first</th><th scope="col">Timed default</th><th scope="col">Timed maximum</th><th scope="col" class="num">Namespaces</th></tr></thead>
-    <tbody>{{range .Levels}}<tr><th scope="row">{{.Name}}</th><td>{{.Default}}</td><td>{{.Maximum}}</td><td class="num">{{.Namespaces}}</td></tr>{{end}}</tbody>
+    <tbody>{{range .Levels}}<tr><th scope="row">{{.Name}}</th><td>{{days .Default}}</td><td>{{days .Maximum}}</td><td class="num">{{.Namespaces}}</td></tr>{{end}}</tbody>
   </table>
   <p class="muted table-note">A lower maximum applies to new requests and extensions only.</p>
   <h3>Operator install: the levels</h3>
