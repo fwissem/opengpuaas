@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 
@@ -28,6 +29,14 @@ func TestRenderPagesToDir(t *testing.T) {
 	if dir == "" {
 		t.Skip("RENDER_DIR is not set")
 	}
+	renderPagesToDir(t, dir)
+}
+
+// renderPagesToDir writes every page the tests know into dir, each in both
+// themes, with the static files beside them; the accessibility check
+// (a11y_test.go) runs over the same files.
+func renderPagesToDir(t *testing.T, dir string) {
+	t.Helper()
 	s := newWriteServer(t)
 	setLifetimeLimit(s, "40Gi")
 	waitingLifetimeRequest(s, "team-b", "wanted")
@@ -200,6 +209,58 @@ func TestRenderPagesToDir(t *testing.T) {
 	done.SetAnnotations(map[string]string{annotationTrail: `[{"at":"2026-01-01T00:00:00Z","by":"root","what":"MIG mode Static → Dynamic (Technology Preview acknowledged)","generation":4}]`})
 	install.set(done, nil)
 	pages["root settings mig after"] = applied.do(http.MethodGet, "/admin/settings", "root").Body.String()
+
+	// The rest of the pages, for the accessibility check (decision 43): the
+	// approvals queue with a request to approve and one held, the Lifetime
+	// rows of a user, a pool with cards in maintenance, the administrator's
+	// Billing and Past reservations with rows, Teams and Namespaces, the help,
+	// the sign-out pages, the refusal pages and a portal without a public URL.
+	pages["root waiting /admin/approvals"] = s.do(http.MethodGet, routeAdminApprovals, "root").Body.String()
+	held := newAdminServer(t)
+	setLifetimeLimit(held, "30Gi")
+	activeLifetime(held, "team-b", "running", "20Gi")
+	waitingLifetimeRequest(held, "team-b", "wanted")
+	pages["root held /admin/approvals"] = held.do(http.MethodGet, routeAdminApprovals, "root").Body.String()
+	l := newTestServer(t)
+	l.kube.put(lifetimeRequest(l, "requested", nil, v1alpha1.ReasonAwaitingApproval))
+	l.kube.put(lifetimeRequest(l, "active", &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: "boss-admin"}, v1alpha1.ReasonLifetimeActive))
+	l.kube.put(lifetimeRequest(l, "refused", &v1alpha1.Approval{Decision: v1alpha1.DecisionRefused, By: "boss-admin", Reason: "no budget now"}, v1alpha1.ReasonApprovalRefused))
+	l.kube.put(lifetimeRequest(l, "waiting", &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: "boss-admin"}, v1alpha1.ReasonOverLifetimeLimit))
+	pages["alice lifetime rows /namespaces"] = l.do(http.MethodGet, routeNamespacesPage, "alice").Body.String()
+	m := newWriteServer(t)
+	m.clk.Advance(maintNow.Sub(m.clk.Now()))
+	maintenance := poolSave(m.kube.pool("pool-a").ResourceVersion, "action", "set-maintenance", "maintenanceTarget", "node:node-a", "maintenanceFrom", "2026-12-13T08:15")
+	if rec := m.adminPost(t, "/admin/pools/pool-a", "root", maintenance, true); rec.Code != http.StatusSeeOther {
+		t.Fatalf("set the maintenance: %d %s", rec.Code, rec.Body.String())
+	}
+	pages["root maintenance /admin/pools"] = m.do(http.MethodGet, routeAdminPools, "root").Body.String()
+	pages["root rows /admin/billing"] = b.do(http.MethodGet, "/admin/billing?month=2026-01", "root").Body.String()
+	past, records := newBillingServer(t)
+	putRecords(t, records, pastRecord("r1", "team-a", time.Date(2026, 1, 12, 0, 0, 0, 0, time.UTC), 5, v1alpha1.UsageEndReclaimed))
+	pages["root rows /admin/past"] = past.do(http.MethodGet, routeAdminPast, "root").Body.String()
+	teams := newWriteServer(t)
+	quota := resource.MustParse("40Gi")
+	teams.kube.gpuTeams = []v1alpha1.GPUTeam{
+		teamObject("team-a", "team-a", func(sp *v1alpha1.GPUTeamSpec) { sp.Pools = []v1alpha1.TeamPool{{Pool: "pool-a", Quota: &quota}} }),
+		teamObject("team-b", "team-b", func(sp *v1alpha1.GPUTeamSpec) { sp.Enabled = false }),
+	}
+	pages["root /admin/teams"] = teams.do(http.MethodGet, routeAdminTeams, "root").Body.String()
+	pages["root /admin/teams/team-a"] = teams.do(http.MethodGet, "/admin/teams/team-a", "root").Body.String()
+	ns, _ := newLabelServer(t)
+	ns.kube.put(reservedAssignment("team-b", "held", ns.clk.Now().Add(-time.Hour), ns.clk.Now().Add(time.Hour)))
+	pages["root /admin/namespaces"] = ns.do(http.MethodGet, routeAdminNamespaces, "root").Body.String()
+	pages["alice /help"] = c.do(http.MethodGet, routeHelp, "alice").Body.String()
+	pages["alice not found"] = c.do(http.MethodGet, "/no-such-page", "alice").Body.String()
+	so := newTestServer(t)
+	pages["alice /sign-out"] = so.do(http.MethodGet, routeSignOut, "alice").Body.String()
+	inventory := so.do(http.MethodGet, routeInventory, "alice")
+	pages["alice signed out"] = signOut(so, "alice", csrfCookie(inventory), signOutToken(t, "inventory", inventory.Body.String()), "").Body.String()
+	refused := refusedRequests()["no token"]()
+	refused.AddCookie(&http.Cookie{Name: reloginCookie, Value: "1"})
+	pages["relogin"] = serve(newStrictServer(t), refused).Body.String()
+	off := newTestServerPublicURL(t, "")
+	pages["alice writes off /inventory"] = off.do(http.MethodGet, routeInventory, "alice").Body.String()
+	pages["alice writes off refused"] = off.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", ""), true).Body.String()
 
 	if err := os.RemoveAll(filepath.Join(dir, "static")); err != nil {
 		t.Fatal(err)
