@@ -79,8 +79,8 @@ func TestNamespacesShowsWaitingPlace(t *testing.T) {
 	reserved := reservedAssignment("team-b", "placed", s.clk.Now().Add(-time.Hour), s.clk.Now().Add(time.Hour))
 	reserved.Status.Waiting = &v1alpha1.GPUReservationWaiting{Position: 1, Length: 1}
 	v := s.srv.assignmentView(reserved, true, "default", reservation.Timed{}, s.clk.Now(), nil)
-	if v.Waiting != nil || v.WaitingText != "" {
-		t.Errorf("a reserved reservation shows a place: %+v %q", v.Waiting, v.WaitingText)
+	if v.Waiting != nil || v.Status == "Waiting" {
+		t.Errorf("a reserved reservation shows a place: %+v %q", v.Waiting, v.Status)
 	}
 }
 

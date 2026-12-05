@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -275,8 +276,11 @@ func limitPrefillLink(td *teamData, team, pool string, size *resource.Quantity) 
 		page = routeAdminTeams + "/" + url.PathEscape(team)
 	}
 	// The pool, the size, the target: in reading order, and the pool is a
-	// listed pool (a plain name).
-	return page + "?" + queryPool + "=" + url.QueryEscape(pool) + "&" + queryLifetime + "=" + url.QueryEscape(gbField(size)) +
+	// listed pool (a plain name). A size that is not whole GB (set with oc)
+	// proposes the next whole GB: the form reads whole GB, and a prefill
+	// it cannot read would lose the return to Approvals with it.
+	gb := strconv.FormatInt((size.Value()+(1<<30)-1)>>30, 10)
+	return page + "?" + queryPool + "=" + url.QueryEscape(pool) + "&" + queryLifetime + "=" + gb +
 		"&" + queryBack + "=" + backApprovals + "#" + formLifetimeLimit + "-" + url.QueryEscape(pool)
 }
 
@@ -403,8 +407,10 @@ func (s *Server) approvalsWaiting(ctx context.Context) int {
 	}
 	var list v1alpha1.GPUReservationList
 	if err := s.kube.List(ctx, &list); err != nil {
-		s.log.Warn("the Lifetime requests waiting cannot be counted; no badge on this page", "error", err)
-		return 0
+		// Kept for the cache's lifetime too: an outage costs one list and
+		// one line per lifetime, not one per page.
+		s.log.Debug("the Lifetime requests waiting cannot be counted; no badge for a while", "error", err)
+		return s.setApprovalsWaiting(0)
 	}
 	return s.setApprovalsWaiting(countUndecided(list.Items))
 }

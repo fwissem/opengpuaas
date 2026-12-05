@@ -1485,8 +1485,8 @@ func (s *Server) extendAssignment(w http.ResponseWriter, r *http.Request, id aut
 	if lv.judged && lv.timed.Maximum > 0 && d > lv.timed.Maximum {
 		left := int((lv.timed.Maximum - ga.Spec.Duration.Duration) / day)
 		msg := fmt.Sprintf("You can add up to %d more %s; the maximum at level %s is %s in total.", left, dayWord(left), lv.name, daysText(lv.timed.Maximum))
-		if left <= 0 {
-			msg = "At the maximum of level " + lv.name + " (" + daysText(lv.timed.Maximum) + " in total)."
+		if atMax := extendAtMax(ga.Spec.Duration.Duration, lv.timed.Maximum, lv.name); atMax != "" {
+			msg = atMax
 		}
 		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, extendWords.title, msg)
 		return

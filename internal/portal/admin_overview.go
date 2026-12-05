@@ -158,6 +158,7 @@ func capacityCharts(id, title string, h *v1alpha1.PoolHourly, now time.Time) (ca
 	active, idleMiB, unavailable, free, capMiB := noReadings(n), noReadings(n), noReadings(n), noReadings(n), noReadings(n)
 	readings := false
 	var firstReading time.Time
+	before := false // a reading older than the window: a gap is not a young history
 	first, end := overviewWindow(now)
 	var heldDay, idleDay [overviewDays]int64
 	var held24, idle24 int64
@@ -170,6 +171,9 @@ func capacityCharts(id, title string, h *v1alpha1.PoolHourly, now time.Time) (ca
 		// cards (cards gone mid-hour); the bands then pass the capacity.
 		capMiB[i], active[i], idleMiB[i], unavailable[i], free[i] = c, hd-idl, idl, u, max(c-hd-u, 0)
 		t := start.Add(time.Duration(i) * step)
+		if t.Before(from) {
+			before = true
+		}
 		if !t.Before(from) && t.Before(now) {
 			if !readings {
 				firstReading = t
@@ -190,8 +194,9 @@ func capacityCharts(id, title string, h *v1alpha1.PoolHourly, now time.Time) (ca
 		return capacity, idle, ""
 	}
 	// A history younger than the window says since when it exists
-	// (decision 42), instead of leaving empty days unexplained.
-	if firstReading.After(from.Add(step)) {
+	// (decision 42), instead of leaving empty days unexplained; a gap after
+	// older readings is not a young history.
+	if !before && firstReading.After(from.Add(step)) {
 		capacity.Note = "History since " + firstReading.UTC().Format(timeFormat) + ": the earlier days of the chart are empty."
 	}
 	bands := []charts.Band{

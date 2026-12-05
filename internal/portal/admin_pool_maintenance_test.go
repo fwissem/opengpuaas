@@ -77,20 +77,16 @@ func TestSetMaintenance(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			s := *spec.DeepCopy()
-			if _, err := setMaintenance(&s, []string{"GPU-1"}, tt.from, maintNow); err == nil {
+			if err := setMaintenance(&s, []string{"GPU-1"}, tt.from, maintNow); err == nil {
 				t.Errorf("from %q accepted", tt.from)
 			}
 		})
 	}
-	if _, err := setMaintenance(spec.DeepCopy(), []string{"GPU-1"}, "2031-12-10T09:30", maintNow); err != nil {
+	if err := setMaintenance(spec.DeepCopy(), []string{"GPU-1"}, "2031-12-10T09:30", maintNow); err != nil {
 		t.Errorf("five years ahead: %v", err)
 	}
-	got, err := setMaintenance(&spec, []string{"GPU-1", "GPU-0"}, "2026-12-12T10:00", maintNow)
-	if err != nil {
+	if err := setMaintenance(&spec, []string{"GPU-1", "GPU-0"}, "2026-12-12T10:00", maintNow); err != nil {
 		t.Fatal(err)
-	}
-	if want := "maintenance: GPU-0, GPU-1 from 2026-12-12 10:00 UTC"; got != want {
-		t.Errorf("words %q, want %q", got, want)
 	}
 	at := time.Date(2026, time.December, 12, 10, 0, 0, 0, time.UTC)
 	if len(spec.Maintenance) != 3 || spec.Maintenance[0].Card != "GPU-0" || !spec.Maintenance[0].From.Time.Equal(at) ||
@@ -101,10 +97,10 @@ func TestSetMaintenance(t *testing.T) {
 	for i := range maxMaintenanceEntries {
 		full.Maintenance = append(full.Maintenance, v1alpha1.CardMaintenance{Card: fmt.Sprintf("GPU-%d", 100+i), From: past})
 	}
-	if _, err := setMaintenance(&full, []string{"GPU-1"}, "2026-12-12T10:00", maintNow); err == nil {
+	if err := setMaintenance(&full, []string{"GPU-1"}, "2026-12-12T10:00", maintNow); err == nil {
 		t.Error("a 65th entry accepted")
 	}
-	if _, err := setMaintenance(&full, []string{"GPU-100"}, "2026-12-12T10:00", maintNow); err != nil {
+	if err := setMaintenance(&full, []string{"GPU-100"}, "2026-12-12T10:00", maintNow); err != nil {
 		t.Errorf("moving an entry of a full list: %v", err)
 	}
 }
@@ -116,10 +112,10 @@ func TestClearMaintenance(t *testing.T) {
 	spec := v1alpha1.GPUPoolSpec{Maintenance: []v1alpha1.CardMaintenance{
 		{Card: "GPU-0", From: metav1.NewTime(maintNow.Add(-time.Hour))}, {Card: "GPU-404", From: metav1.NewTime(maintNow)},
 	}}
-	if got, err := clearMaintenance(&spec, "GPU-404"); err != nil || got != "maintenance: −GPU-404" || len(spec.Maintenance) != 1 {
-		t.Errorf("clear: %q, %v, %+v", got, err, spec.Maintenance)
+	if err := clearMaintenance(&spec, "GPU-404"); err != nil || len(spec.Maintenance) != 1 {
+		t.Errorf("clear: %v, %+v", err, spec.Maintenance)
 	}
-	if _, err := clearMaintenance(&spec, "GPU-9"); err == nil {
+	if err := clearMaintenance(&spec, "GPU-9"); err == nil {
 		t.Error("clearing an entry that is not there accepted")
 	}
 }

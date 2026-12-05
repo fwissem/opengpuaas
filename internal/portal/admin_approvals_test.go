@@ -1,6 +1,7 @@
 package portal
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -823,5 +824,35 @@ func TestLimitPrefillTrimsTheQuery(t *testing.T) {
 	pool, size, ok := limitPrefill(r, s.srv.catalog(t.Context()))
 	if !ok || pool != "pool-a" || size != "20" {
 		t.Errorf("limitPrefill = %q, %q, %v; want pool-a, 20, true", pool, size, ok)
+	}
+}
+
+// Code review of decision 41: a request of a size that is not a whole number
+// of GB (set with oc) proposes the next whole GB, so the prefill, and the
+// return to Approvals with it, are never lost.
+func TestLimitPrefillLinkProposesWholeGB(t *testing.T) {
+	t.Parallel()
+	size := resource.MustParse("2560Mi")
+	link := limitPrefillLink(&teamData{}, "team-b", "pool-a", &size)
+	if want := "/admin/pools?pool=pool-a&lifetime=3&back=approvals#lifetimeLimit-pool-a"; link != want {
+		t.Errorf("link %q, want %q", link, want)
+	}
+}
+
+// Code review of decision 41: while the reservations cannot be listed, the
+// count of 0 is kept for the cache's lifetime, so an outage costs one list
+// per lifetime, not one per page.
+func TestApprovalsWaitingCachesTheOutage(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	s.failList(&v1alpha1.GPUReservationList{}, errors.New("the API is down"))
+	lists0, _ := s.kube.apiCalls()
+	for range 3 {
+		if n := s.srv.approvalsWaiting(t.Context()); n != 0 {
+			t.Errorf("waiting = %d while the list fails", n)
+		}
+	}
+	if lists, _ := s.kube.apiCalls(); lists-lists0 != 1 {
+		t.Errorf("%d lists for three counts during an outage, want 1", lists-lists0)
 	}
 }

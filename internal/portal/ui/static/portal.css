@@ -810,10 +810,10 @@ input[type="radio"], input[type="checkbox"] { accent-color: var(--gp-accent); }
 .kebab > summary::-webkit-details-marker { display: none; }
 .kebab > summary:hover, .kebab[open] > summary { background: var(--gp-raised); color: var(--gp-ink); }
 .kebab > summary:active { background: var(--gp-line-strong); }
-/* The toggles paint above an open menu of the row before, so the kebab of
-   the next row stays clickable (decision 42); both stay under the masthead. */
-.kebab > summary { position: relative; z-index: 3; }
-.kebab-menu { position: absolute; z-index: 2; inset-block-start: 100%; inset-inline-end: 0; min-width: 18rem; padding: var(--gp-s2); background: var(--gp-card); border: 1px solid var(--gp-edge); border-radius: var(--gp-radius); }
+/* The menu paints above the toggles of the rows below (its right end sits
+   over them); one menu open at a time is the script's job (portal.js). */
+.kebab > summary { position: relative; }
+.kebab-menu { position: absolute; z-index: var(--pf-t--global--z-index--md); inset-block-start: 100%; inset-inline-end: 0; min-width: 18rem; padding: var(--gp-s2); background: var(--gp-card); border: 1px solid var(--gp-edge); border-radius: var(--gp-radius); }
 .kebab-menu ul { margin: 0; padding: 0; list-style: none; }
 .kebab-menu li + li { margin-block-start: var(--gp-s2); padding-block-start: var(--gp-s2); border-block-start: 1px solid var(--gp-line); }
 .kebab-menu li > a { display: block; padding: var(--gp-s1) var(--gp-s2); border-radius: var(--gp-radius); }

@@ -172,14 +172,13 @@ type AssignmentView struct {
 
 	// Kind is Timed or Lifetime (spec.kind); Lifetime tells an active one,
 	// which never expires. Chip is the state of a Lifetime request in a few
-	// words, ChipClass its colour, ChipNote what it means for the end date,
-	// ChipAlert that it is a refusal. The administrator is never named.
+	// words, ChipClass its colour, ChipNote what it means for the end date.
+	// The administrator is never named.
 	Kind      string `json:"-"`
 	Lifetime  bool   `json:"-"`
 	Chip      string `json:"-"`
 	ChipClass string `json:"-"`
 	ChipNote  string `json:"-"`
-	ChipAlert bool   `json:"-"`
 	// CanExtend offers Extend: ExtendMin to ExtendMax whole days, proposing
 	// ExtendDefault, up to ExtendBound ("at most <date> (30 days in total at
 	// level default)").
@@ -189,8 +188,6 @@ type AssignmentView struct {
 	// CanLifetime offers Request Lifetime on a Timed reservation, for the
 	// spec the page shows (Generation).
 	CanLifetime bool `json:"-"`
-	// WaitingText is the place in the waiting list in words.
-	WaitingText string `json:"-"`
 	// StatusText is the status line of My namespaces (decision 42): the
 	// portal's sentence for a known state, never a reason code; empty for a
 	// Reserved one. Placed tells that it holds its GPU; Placing that it is
@@ -436,6 +433,19 @@ func inDays(s string) string {
 // formatDuration writes a duration as a user types it: 24h, 45m, 1h30m.
 func formatDuration(d time.Duration) string { return reservation.Format(d) }
 
+// extendAtMax says why no day can be added to a duration of current under
+// the level's maximum: at the maximum, or less than a whole day under it
+// (the rounding of the days still addable); "" when a day can be added.
+func extendAtMax(current, maximum time.Duration, level string) string {
+	switch {
+	case current >= maximum:
+		return "At the maximum of level " + level + " (" + daysText(maximum) + " in total)."
+	case (maximum-current)/day < 1:
+		return "Less than a day can be added: the maximum at level " + level + " is " + daysText(maximum) + " in total."
+	}
+	return ""
+}
+
 // daysTyped matches a duration typed in days, as the forms propose it.
 var daysTyped = regexp.MustCompile(`^(\d{1,4}) days?$`)
 
@@ -634,9 +644,7 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 		// The days still addable, in days (decision 42).
 		v.ExtendBound = fmt.Sprintf("You can add up to %d more %s; the maximum at level %s is %s in total.",
 			v.ExtendMax, dayWord(v.ExtendMax), level, daysText(timed.Maximum))
-		if current >= timed.Maximum {
-			v.ExtendAtMax = "At the maximum of level " + level + " (" + daysText(timed.Maximum) + " in total)."
-		}
+		v.ExtendAtMax = extendAtMax(current, timed.Maximum, level)
 		// The card's maintenance date, when it comes first: the controller
 		// ends any renewal there.
 		if inMaintenance {
@@ -658,19 +666,20 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 		v.AccessWithdrawn == "" && a.Spec.Kind != v1alpha1.KindLifetime && a.Spec.Approval == nil && timed.Maximum > 0 &&
 		deviceGoneText(a) == ""
 	v.Usage = usageOf(a, &v, now)
-	if v.Waiting = waitingOf(a); v.Waiting != nil {
-		v.WaitingText = fmt.Sprintf("position %d of %d, best effort", v.Waiting.Position, v.Waiting.Length)
-		if !v.Expired {
-			// One word for the wait on every page (decision 42), in the
-			// neutral colour of a request in progress.
-			v.Status, v.StatusClass, v.StatusIcon = "Waiting", "label-blue", "in-progress"
-		}
+	if v.Waiting = waitingOf(a); v.Waiting != nil && !v.Expired {
+		// One word for the wait on every page (decision 42), in the
+		// neutral colour of a request in progress.
+		v.Status, v.StatusClass, v.StatusIcon = "Waiting", "label-blue", "in-progress"
 	}
 	// The state in the portal's words (decision 42): a reservation in flight
-	// offers neither the pod snippet nor Extend nor Request Lifetime.
+	// offers neither the pod snippet nor Extend nor Request Lifetime. A
+	// Pending request held for an administrator (an unknown size, a mode
+	// mismatch, a pool nobody opened) is not being placed: no refresh.
 	v.Placed = st.Phase == v1alpha1.PhaseReserved && !v.Deleting
 	releasing := v.Deleting || st.Phase == v1alpha1.PhaseReleasing || v.Reason == v1alpha1.ReasonWaitingForClaimDeletion
-	v.Placing = releasing || (v.Waiting == nil && (st.Phase == "" || st.Phase == v1alpha1.PhasePending))
+	placing := st.Phase == "" || (st.Phase == v1alpha1.PhasePending &&
+		(v.Reason == "" || v.Reason == v1alpha1.ReasonWaitingForAllocation || v.Reason == v1alpha1.ReasonQueued || v.Reason == v1alpha1.ReasonNoCapacity))
+	v.Placing = releasing || (v.Waiting == nil && placing)
 	v.InFlight = v.Placing || v.Waiting != nil
 	v.StatusText = statusText(&v, releasing)
 	if releasing || v.Waiting != nil {

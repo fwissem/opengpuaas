@@ -169,7 +169,9 @@ func TestMaintenanceScheduledWarnsAndBounds(t *testing.T) {
 	poll(t, 2*time.Minute, "My namespaces shows the maintenance", func(context.Context) (bool, string) {
 		code, _, b, err := portalDo(session, http.MethodGet, host, "/namespaces", nil)
 		text := textOfHTML(string(b))
-		return err == nil && code == http.StatusOK && strings.Contains(text, "Maintenance ") && strings.Contains(text, "is in maintenance from") &&
+		// The portal's own sentence (decision 42), the controller's message
+		// staying under Raw names.
+		return err == nil && code == http.StatusOK && strings.Contains(text, "Maintenance ") && strings.Contains(text, "goes into maintenance on") &&
 			!strings.Contains(string(b), "/assignments/long/extend"), fmt.Sprintf("GET /namespaces: %d (%v)", code, err)
 	})
 

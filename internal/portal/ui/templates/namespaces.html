@@ -88,7 +88,7 @@
     {{else if .Expired}}<div class="alert alert-warning" role="status">This reservation has expired. {{if .DeleteText}}Unless it is renewed, it will be deleted on {{template "localtime" .DeleteAfter}}{{else}}Unless it is renewed, it will be deleted when its grace period ends{{end}}: the controller then stops the pods that still use its claim and releases the GPU. Until then the workload keeps running.</div>{{end}}
     {{if .Notice}}<div class="alert alert-warning" role="status">{{withLocalTimes (gb .Notice)}}</div>{{end}}
     {{range .Holds}}<div class="alert alert-warning" role="status">{{withLocalTimes (gb .)}}</div>{{end}}
-    {{if .ChipAlert}}<div class="alert alert-danger" role="alert">{{withLocalTimes (gb .ChipNote)}}</div>{{else if .ChipNote}}<div class="alert alert-info" role="status">{{withLocalTimes (gb .ChipNote)}}</div>{{end}}
+    {{with .ChipNote}}<div class="alert alert-info" role="status">{{withLocalTimes (gb .)}}</div>{{end}}
     {{with .Usage}}
     <div class="usage{{if eq .State "Unknown"}} muted{{end}}">
       {{if and (eq .State "Unknown") .Label}}<p>Last figures, before the usage became unknown. While it is unknown, nothing is flagged or released.</p>{{end}}

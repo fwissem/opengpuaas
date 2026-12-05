@@ -1026,7 +1026,7 @@ func TestPortalScriptClosesTheRowMenus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{".kebab > summary { position: relative; z-index: 3; }", ".kebab-menu { position: absolute; z-index: 2;"} {
+	for _, want := range []string{".kebab > summary { position: relative; }", ".kebab-menu { position: absolute; z-index: var(--pf-t--global--z-index--md);"} {
 		if !strings.Contains(string(css), want) {
 			t.Errorf("portal.css lacks %q", want)
 		}

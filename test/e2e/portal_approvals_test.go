@@ -134,7 +134,9 @@ func TestPortalApprovesLifetime(t *testing.T) {
 		if err != nil {
 			return false, err.Error()
 		}
-		return code == http.StatusOK && strings.Contains(string(b), "Lifetime refused") && strings.Contains(string(b), "Timed until"),
+		// The chip carries the reason; the end date is the Ends chip of a
+		// Timed reservation (decision 42), not a second sentence.
+		return code == http.StatusOK && strings.Contains(string(b), "Lifetime refused: no room this quarter") && strings.Contains(string(b), "Ends <time"),
 			fmt.Sprintf("status %d", code)
 	})
 	// The direct switch: gpu-admin makes a Timed reservation of alice's

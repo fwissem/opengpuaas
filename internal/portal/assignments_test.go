@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"net/http"
 	"regexp"
 	"strings"
@@ -892,5 +893,47 @@ func TestNamespacesRefreshSlowlyWhileWaiting(t *testing.T) {
 	}
 	if strings.Contains(body, `content="5"`) || strings.Contains(body, "every 5 s") {
 		t.Error("a waiting reservation refreshes the page every 5 s")
+	}
+}
+
+// Code review of decision 42: a Pending request that waits for an
+// administrator (an unknown size, a mode mismatch, a pool nobody opened) is
+// not in flight: the page does not refresh itself for ever, and the row
+// does not promise an end "once it is placed".
+func TestNamespacesDoNotRefreshForARequestHeldForAnAdministrator(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	now := s.clk.Now()
+	held := reservedAssignment("team-b", "held-up", now.Add(-time.Hour), now.Add(23*time.Hour))
+	held.Status.Phase, held.Status.Consumers, held.Status.Device = v1alpha1.PhasePending, nil, ""
+	held.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionReserved, Status: metav1.ConditionFalse,
+		Reason: v1alpha1.ReasonUnknownSize, Message: "no device of the pool has 20Gi"}}
+	s.kube.put(held)
+	body := namespacesBody(t, s)
+	if strings.Contains(body, `http-equiv="refresh"`) || strings.Contains(body, "refreshes every") {
+		t.Error("a request held for an administrator refreshes the page")
+	}
+	if block := assignmentOf(t, body, "team-b", "held-up"); strings.Contains(block, "set once it is placed") {
+		t.Errorf("the row promises a placement:\n%s", block)
+	}
+}
+
+// Code review of decision 42: with less than a whole day left to the level's
+// maximum, Extend is not offered and the row says why; the extension
+// endpoint answers the same sentence.
+func TestExtendSaysWhenLessThanADayIsLeft(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	now := s.clk.Now()
+	nearly := reservedAssignment("team-b", "nearly", now.Add(-time.Hour), now.Add(149*time.Hour)) // 150 h of the 7-day maximum
+	s.kube.put(nearly)
+	const why = "Less than a day can be added: the maximum at level default is 7 days in total."
+	block := assignmentOf(t, namespacesBody(t, s), "team-b", "nearly")
+	if strings.Contains(block, "/extend") || !strings.Contains(block, why) || strings.Contains(block, "At the maximum") {
+		t.Errorf("the row offers Extend, or does not say that less than a day is left:\n%s", block)
+	}
+	rec := s.postForm(t, "/namespaces/team-b/assignments/nearly/extend", "alice", extendForm(s.kube.get("team-b", "nearly"), "1"), true)
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(html.UnescapeString(rec.Body.String()), why) {
+		t.Errorf("extend by a day: %d %s", rec.Code, textOf(rec.Body.String()))
 	}
 }

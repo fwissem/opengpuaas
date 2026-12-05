@@ -787,7 +787,9 @@ func TestBillingPoolTitlesAndTotalFromOneRead(t *testing.T) {
 		sum.Add(sum, v)
 	}
 	got, _ := new(big.Rat).SetString(total[1])
-	if diff := new(big.Rat).Sub(sum, got); diff.Abs(diff).Cmp(big.NewRat(1, 100_000)) > 0 {
+	// Each row is rounded to 6 decimals: the sum can differ from the rounded
+	// total by half a unit per row.
+	if diff := new(big.Rat).Sub(sum, got); diff.Abs(diff).Cmp(big.NewRat(int64(len(rows)), 2_000_000)) > 0 {
 		t.Errorf("the total %s is not the sum of the rows %s", total[1], sum.FloatString(6))
 	}
 	if asOf := "As of " + string(localTime(s.clk.Now())); !strings.Contains(body, asOf) {

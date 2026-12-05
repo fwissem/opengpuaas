@@ -101,19 +101,18 @@ func maintenanceCards(target string, cards []CardView) ([]string, error) {
 
 // setMaintenance puts the cards in maintenance from the form's date, which
 // must be after now; an entry of a card already listed moves to the date.
-// The list stays sorted by card, at most maxMaintenanceEntries. It returns
-// the change in words.
-func setMaintenance(spec *v1alpha1.GPUPoolSpec, cards []string, field string, now time.Time) (string, error) {
+// The list stays sorted by card, at most maxMaintenanceEntries.
+func setMaintenance(spec *v1alpha1.GPUPoolSpec, cards []string, field string, now time.Time) error {
 	from, err := time.Parse(maintenanceInput, field)
 	if err != nil {
-		return "", errors.New("the start of the maintenance is a date and time in UTC, to the minute")
+		return errors.New("the start of the maintenance is a date and time in UTC, to the minute")
 	}
 	if !from.After(now) {
-		return "", fmt.Errorf("the maintenance starts after now (%s): a past date would stop no running reservation and only confuse its owners",
+		return fmt.Errorf("the maintenance starts after now (%s): a past date would stop no running reservation and only confuse its owners",
 			now.UTC().Format(maintenanceText))
 	}
 	if limit := now.UTC().AddDate(maxMaintenanceYears, 0, 0); from.After(limit) {
-		return "", fmt.Errorf("the maintenance starts at most %d years ahead (%s)", maxMaintenanceYears, limit.Format(maintenanceText))
+		return fmt.Errorf("the maintenance starts at most %d years ahead (%s)", maxMaintenanceYears, limit.Format(maintenanceText))
 	}
 	index := func(card string) int {
 		return slices.IndexFunc(spec.Maintenance, func(e v1alpha1.CardMaintenance) bool { return e.Card == card })
@@ -125,7 +124,7 @@ func setMaintenance(spec *v1alpha1.GPUPoolSpec, cards []string, field string, no
 		}
 	}
 	if len(spec.Maintenance)+added > maxMaintenanceEntries {
-		return "", fmt.Errorf("a pool holds at most %d cards in maintenance: clear some first", maxMaintenanceEntries)
+		return fmt.Errorf("a pool holds at most %d cards in maintenance: clear some first", maxMaintenanceEntries)
 	}
 	for _, card := range cards {
 		if i := index(card); i >= 0 {
@@ -135,18 +134,17 @@ func setMaintenance(spec *v1alpha1.GPUPoolSpec, cards []string, field string, no
 		spec.Maintenance = append(spec.Maintenance, v1alpha1.CardMaintenance{Card: card, From: metav1.NewTime(from)})
 	}
 	slices.SortStableFunc(spec.Maintenance, func(a, b v1alpha1.CardMaintenance) int { return cmp.Compare(a.Card, b.Card) })
-	sorted := slices.Sorted(slices.Values(cards))
-	return "maintenance: " + strings.Join(sorted, ", ") + " from " + from.Format(maintenanceText), nil
+	return nil
 }
 
 // clearMaintenance removes the entry of the card, whatever its date.
-func clearMaintenance(spec *v1alpha1.GPUPoolSpec, card string) (string, error) {
+func clearMaintenance(spec *v1alpha1.GPUPoolSpec, card string) error {
 	i := slices.IndexFunc(spec.Maintenance, func(e v1alpha1.CardMaintenance) bool { return e.Card == card })
 	if i < 0 {
-		return "", errors.New("the pool has no card in maintenance by that name: reload the page")
+		return errors.New("the pool has no card in maintenance by that name: reload the page")
 	}
 	spec.Maintenance = slices.Delete(spec.Maintenance, i, i+1)
-	return "maintenance: −" + card, nil
+	return nil
 }
 
 // saveMaintenance sets or clears entries of the pool's spec.maintenance,
@@ -171,14 +169,14 @@ func (s *Server) saveMaintenance(w http.ResponseWriter, r *http.Request, id auth
 		var names []string
 		field := r.PostForm.Get(formMaintenanceFrom)
 		if names, err = maintenanceCards(r.PostForm.Get(formMaintenanceTarget), cards); err == nil {
-			if _, err = setMaintenance(&next.Spec, names, field, s.now().UTC()); err == nil {
+			if err = setMaintenance(&next.Spec, names, field, s.now().UTC()); err == nil {
 				from, _ := time.Parse(maintenanceInput, field) // parsed by setMaintenance
 				what, flash = "maintenance on "+cardWords(names, cards)+" from "+from.Format(maintenanceText), "maintenance-set"
 			}
 		}
 	case actionClearMaintenance:
 		card := r.PostForm.Get(formMaintenanceCard)
-		if _, err = clearMaintenance(&next.Spec, card); err == nil {
+		if err = clearMaintenance(&next.Spec, card); err == nil {
 			what, flash = "maintenance cleared on "+cardWords([]string{card}, cards), "maintenance-cleared"
 		}
 	}
