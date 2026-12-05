@@ -4,7 +4,6 @@ package e2e
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -80,6 +79,12 @@ func eventsWithReason(t *testing.T, ns, reason string) []string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	return listEventsWithReason(ctx, t, ns, reason)
+}
+
+// listEventsWithReason is eventsWithReason under the caller's context.
+func listEventsWithReason(ctx context.Context, t *testing.T, ns, reason string) []string {
+	t.Helper()
 	var list corev1.EventList
 	if err := k8sClient.List(ctx, &list, client.InNamespace(ns)); err != nil {
 		t.Fatalf("list events of %s: %v", ns, err)
@@ -91,17 +96,6 @@ func eventsWithReason(t *testing.T, ns, reason string) []string {
 		}
 	}
 	return out
-}
-
-// waitEventsWithReason polls, up to a minute, until the namespace lists
-// exactly want events with the reason: a condition written by the
-// controller can be read before its event is listable.
-func waitEventsWithReason(t *testing.T, ns, reason string, want int) {
-	t.Helper()
-	poll(t, time.Minute, fmt.Sprintf("%d %s event(s)", want, reason), func(context.Context) (bool, string) {
-		got := eventsWithReason(t, ns, reason)
-		return len(got) == want, fmt.Sprintf("%s events %v", reason, got)
-	})
 }
 
 // queuedThenReserved creates two 20Gi assignments together on the empty
