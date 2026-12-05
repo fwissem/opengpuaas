@@ -54,6 +54,7 @@ type pageData struct {
 	AdminT       *adminTeamsPage
 	AdminD       *adminTeamPage
 	AdminS       *adminSettingsPage
+	AdminM       *migSwitchPage
 	AdminL       *adminApprovalsPage
 	AdminN       *adminNamespacesPage
 	AdminPast    *adminPastPage
@@ -168,7 +169,7 @@ func parsePages(files fs.FS) (map[string]*template.Template, error) {
 	names := []string{
 		"inventory", "namespaces", "assign", "message", "confirm", "admin", "admin_fragmentation", "admin_pools",
 		"admin_teams", "admin_team", "admin_settings", "admin_approvals", "admin_namespaces", "relogin", "signout",
-		"help", "billing", "admin_billing", "admin_guide", "admin_past",
+		"help", "billing", "admin_billing", "admin_guide", "admin_past", "admin_settings_mig",
 	}
 	for _, name := range names {
 		t, err := template.New(name).Funcs(pageFuncs).ParseFS(files, "base.html", name+".html")
@@ -341,6 +342,10 @@ var flashTexts = map[string]string{
 	"lifetime-approved": "Lifetime approved.",
 	"lifetime-refused":  "Lifetime refused.",
 	"lifetime-set":      "Made Lifetime.",
+
+	// The MIG switch of the Settings page.
+	"mig-dynamic": "MIG mode set to Dynamic. The operator applies it within seconds; the driver's own DynamicMIG gate is still yours to change.",
+	"mig-static":  "MIG mode set to Static. The operator applies it within seconds; the driver's own DynamicMIG gate is still yours to change.",
 }
 
 // redirectDone redirects to the page to after a successful write and has that

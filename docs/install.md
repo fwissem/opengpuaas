@@ -67,6 +67,8 @@ Static MIG is the default and supported MIG mode (`OpenGPUaaS.spec.mig.mode: Sta
 
 Dynamic MIG, where the driver cuts slices on demand, is a Technology Preview: "Dynamic MIG: Technology Preview, not for production; needs OpenShift 5.0 or Kubernetes 1.36 or later and the driver's alpha DynamicMIG gate". It is set with `spec.mig.mode: Dynamic` and `spec.mig.technologyPreviewAcknowledged: true`; the preflight refuses it below OpenShift 5.0 or Kubernetes 1.36. The two modes cannot be mixed on one cluster: with the driver's `DynamicMIG` gate on, the driver deletes the partitions it did not create.
 
+To switch later, see the administrator guide, [Change the MIG mode](admin-guide.md#change-the-mig-mode).
+
 **Points to know on an A100** (to re-check on each card model):
 
 - *MIG mode is on before the driver starts.* Switching a GPU into MIG mode resets it, so no process may use the GPU, and on some systems it takes a node reboot. A card not in MIG mode is published as one whole GPU (type `gpu`) and belongs in a whole-card pool; a card in MIG mode offers only its slices, never the card whole, even when it is cut as one slice.
@@ -389,7 +391,7 @@ spec:
     host: gpu-portal.apps.example.com    # optional; under the cluster ingress domain
 ```
 
-Every value of the private overlay table above has its field; see [olm-packaging.md](olm-packaging.md), "Configuration". Images default to the bundle's `relatedImages`; `spec.images` overrides them, by digest. `route.host`, which becomes the OAuth redirect URI, must be under the cluster ingress domain (`oc get ingresses.config.openshift.io cluster -o jsonpath='{.spec.domain}'`); leave it empty to let the router choose. The operator validates the spec before applying anything and reports problems in the condition `SpecValid`. A spec that is refused later, after an install, is not applied: the operator keeps the application in step with the last valid spec (`status.appliedSpec`) on every resync and reports `Ready` false with reason `InvalidSpec`. Then:
+Every value of the private overlay table above has its field; see [olm-packaging.md](olm-packaging.md), "Configuration". `spec.mig` is the one field a cluster administrator may also change from the portal (Admin > Settings, MIG mode): see the administrator guide, [Change the MIG mode](admin-guide.md#change-the-mig-mode). Images default to the bundle's `relatedImages`; `spec.images` overrides them, by digest. `route.host`, which becomes the OAuth redirect URI, must be under the cluster ingress domain (`oc get ingresses.config.openshift.io cluster -o jsonpath='{.spec.domain}'`); leave it empty to let the router choose. The operator validates the spec before applying anything and reports problems in the condition `SpecValid`. A spec that is refused later, after an install, is not applied: the operator keeps the application in step with the last valid spec (`status.appliedSpec`) on every resync and reports `Ready` false with reason `InvalidSpec`. Then:
 
 ```sh
 oc get opengpuaas cluster -w     # READY True
