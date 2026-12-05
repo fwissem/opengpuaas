@@ -160,9 +160,11 @@ func TestForgetAbsentCardKeepsMovedCard(t *testing.T) {
 	ctx := testCtx(t)
 	now := time.Now().UTC().Truncate(v1alpha1.HistoryFineStep).Add(-time.Hour)
 	w := testWriter(t, testPools, &now)
-	name := CardHistoryName(testDeviceClass, "moved-"+randomSuffix(t))
-	onOld := cardKey{Name: name, Pool: testDeviceClass, ID: "moved", Node: "old-node"}
-	onNew := cardKey{Name: name, Pool: testDeviceClass, ID: "moved", Node: "new-node"}
+	// A pool the suite's controller does not list: its writer never touches
+	// this history.
+	name := CardHistoryName(historyTestPool, "moved-"+randomSuffix(t))
+	onOld := cardKey{Name: name, Pool: historyTestPool, ID: "moved", Node: "old-node"}
+	onNew := cardKey{Name: name, Pool: historyTestPool, ID: "moved", Node: "new-node"}
 	// The card's history as written on its new node.
 	if !w.writeCard(ctx, onNew, []history.Closed{{Slot: now, Point: history.Point{MemoryMiB: 1, Utilization: 1, Power: -1, Temperature: -1, State: 0}}}) {
 		t.Fatal("write the card's history")
