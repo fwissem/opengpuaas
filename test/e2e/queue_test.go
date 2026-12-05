@@ -80,6 +80,12 @@ func eventsWithReason(t *testing.T, ns, reason string) []string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	return listEventsWithReason(ctx, t, ns, reason)
+}
+
+// listEventsWithReason is eventsWithReason under the caller's context.
+func listEventsWithReason(ctx context.Context, t *testing.T, ns, reason string) []string {
+	t.Helper()
 	var list corev1.EventList
 	if err := k8sClient.List(ctx, &list, client.InNamespace(ns)); err != nil {
 		t.Fatalf("list events of %s: %v", ns, err)
@@ -98,8 +104,8 @@ func eventsWithReason(t *testing.T, ns, reason string) []string {
 // controller can be read before its event is listable.
 func waitEventsWithReason(t *testing.T, ns, reason string, want int) {
 	t.Helper()
-	poll(t, time.Minute, fmt.Sprintf("%d %s event(s)", want, reason), func(context.Context) (bool, string) {
-		got := eventsWithReason(t, ns, reason)
+	poll(t, time.Minute, fmt.Sprintf("%d %s event(s)", want, reason), func(ctx context.Context) (bool, string) {
+		got := listEventsWithReason(ctx, t, ns, reason)
 		return len(got) == want, fmt.Sprintf("%s events %v", reason, got)
 	})
 }
