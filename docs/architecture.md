@@ -295,7 +295,7 @@ deploy/monitoring/     example Grafana dashboard (not installed)
 docs/                  this file, install, user and admin guides, OLM packaging
 ```
 
-Practices applied: `controller-runtime` for the controller, with leader election; informers for reads; context and timeouts on every API call; structured JSON logs (`log/slog`); `/healthz`, `/readyz`, `/metrics`; CSRF token on every form; unit tests against the fake client and controller tests with envtest; `go vet`, `staticcheck`, `govulncheck` in the build.
+Practices applied: `controller-runtime` for the controller, with leader election; informers for reads; context and timeouts on every API call; structured JSON logs (`log/slog`); `/healthz`, `/readyz`, `/metrics`; CSRF token on every form; unit tests against the fake client and controller tests with envtest; `go vet`, `staticcheck`, `govulncheck` in the build. Accessibility (decision 43): `make a11y` renders every page in both themes and runs axe-core (vendored for the tests only, `test/a11y/`) in a local headless browser; no critical or serious violation may remain.
 
 **Packages 0.2 adds or changes (decided 1 Dec 2026; built).** Each is meant to be deep: a small interface over the rules it owns, tested through that interface. The signatures below are the intent, not the final Go.
 
