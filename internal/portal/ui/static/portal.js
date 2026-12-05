@@ -99,19 +99,20 @@
   // Without script the name links to the panel, which CSS shows while it is
   // the target; the script adds aria-expanded and aria-controls.
   function panels() {
+    // The panels open before a live reload (decision 45) open again; the
+    // key is read and cleared on every page, so it never outlives its reload.
+    var target = '', reopen = [];
+    try {
+      reopen = (sessionStorage.getItem(PANELS) || '').split('\n');
+      sessionStorage.removeItem(PANELS);
+    } catch (e) { /* storage off: the panels start closed */ }
     var toggles = document.querySelectorAll('a.toggle');
     if (!toggles.length) return;
-    var target = '', reopen = [];
     try {
       target = decodeURIComponent(location.hash.slice(1));
     } catch (e) {
       // A malformed hash opens no panel; the toggles still work.
     }
-    // The panels open before a live reload (decision 45) open again.
-    try {
-      reopen = (sessionStorage.getItem(PANELS) || '').split('\n');
-      sessionStorage.removeItem(PANELS);
-    } catch (e) { /* storage off: the panels start closed */ }
     document.documentElement.classList.add('js-panels');
     toggles.forEach(function (link) {
       var panel = link.closest('tr').nextElementSibling;
@@ -233,8 +234,10 @@
   }
 
   function live() {
-    if (!document.body.hasAttribute('data-live') || document.querySelector('meta[http-equiv="refresh"]')) return;
-    var version = null, bar = null, last = Date.now(), timer;
+    // The baseline is the page's own version, rendered on the body: a
+    // change between the render and the first poll reloads the page.
+    var version = document.body.dataset.live, bar = null, last = Date.now(), timer;
+    if (!version || document.querySelector('meta[http-equiv="refresh"]')) return;
     var touch = function () { last = Date.now(); };
     ['pointerdown', 'keydown', 'scroll'].forEach(function (t) { document.addEventListener(t, touch, { passive: true }); });
     // A field with the focus, an open row menu, or a form whose values are
@@ -284,7 +287,6 @@
       }).then(function (data) {
         if (!data) return;
         if (typeof data.approvals === 'number') bell(data.approvals);
-        if (version === null) { version = data.v; return; }
         if (data.v === version) return;
         if (busy()) showBar(); else reload();
       }).catch(function () { /* a network blip: the next tick asks again */ });
