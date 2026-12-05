@@ -37,7 +37,7 @@ func TestAdminPast(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /admin/past: %d %s", rec.Code, body)
 	}
-	if got := fmt.Sprint(tableHeaders(body)); got != fmt.Sprint([][]string{{"Namespace / name", "Team", "Pool and size", "From", "To", "Ended", "Duration"}}) {
+	if got := fmt.Sprint(tableHeaders(body)); got != fmt.Sprint([][]string{{"Namespace / name", "Team", "Pool and slice", "From", "To", "Ended", "Duration"}}) {
 		t.Errorf("headers %s", got)
 	}
 	containsAll(t, "the page", body, "Showing 4 of 4", "<td>Reclaimed</td>", "<td>5 h</td>", "<td>Released</td>",

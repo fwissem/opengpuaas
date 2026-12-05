@@ -194,7 +194,7 @@ The GPU goes back to the pool as soon as no pod uses it. While pods still use it
 
 ## Past reservations
 
-Each namespace on [My namespaces](/namespaces) whose reservations you may see ends with **Past reservations**, collapsed: the reservations of that namespace that ended this month or last month while it belonged to its team now, newest first, at most 20 (as in Billing, a namespace's reservations from another team are not shown). Each row gives the name, the pool and size, when it started and ended, and how it ended: **Released** (by you, a teammate or an administrator), **Expired**, **Idle** (released for inactivity), **Reclaimed** (by an administrator, "Reclaim now") or **Deleted** (removed without the platform's release). Only a reservation that held a GPU is listed. Older reservations are in the exports of [Billing](/billing), as far back as your administrator keeps the billing records (13 months unless changed).
+Each namespace on [My namespaces](/namespaces) whose reservations you may see ends with **Past reservations**, collapsed: the reservations of that namespace that ended this month or last month while it belonged to its team now, newest first, at most 20 (as in Billing, a namespace's reservations from another team are not shown). Each row gives the name, the pool and slice, when it started and ended, and how it ended: **Released** (by you, a teammate or an administrator), **Expired**, **Idle** (released for inactivity), **Reclaimed** (by an administrator, "Reclaim now") or **Deleted** (removed without the platform's release). Only a reservation that held a GPU is listed. Older reservations are in the exports of [Billing](/billing), as far back as your administrator keeps the billing records (13 months unless changed).
 
 ## What your team is billed
 
@@ -287,9 +287,9 @@ The reservation's status conditions and the namespace's events carry the same me
 ## What the statuses mean
 
 - **Pending** or **Queued**: the request is waiting for a GPU.
-- **Waiting**: the pool has no free slice of the size; the reservation is on the waiting list, at the place shown.
+- **Waiting** (on the waiting list): the pool has no free slice of the size; the reservation is on the waiting list, at the place shown.
 - **Reserved**: a GPU is held for the reservation; your pods can use it.
-- **expired**: the end date has passed. The reservation keeps running until its deletion date, shown on the page; extend it before then to keep it.
+- **Expired**: the end date has passed. The reservation keeps running until its deletion date, shown on the page; extend it before then to keep it.
 - **Releasing**: the reservation was released or deleted, and the GPU goes back to the pool once no pod uses it.
 - **Failed**: the request was refused; the status line says why. Release it and make a new request.
 

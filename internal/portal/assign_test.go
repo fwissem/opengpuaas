@@ -20,6 +20,7 @@ import (
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -29,6 +30,7 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
 	"github.com/fwissem/opengpuaas/internal/pools"
+	"github.com/fwissem/opengpuaas/internal/quota"
 	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
@@ -1239,7 +1241,7 @@ func TestNamespacesPage(t *testing.T) {
 		"<title>My namespaces - OpenGPUaaS</title>",
 		`<section class="card" id="team-b">`, `<section class="card" id="team-c">`,
 		`id="team-b/long"`, "card-0-part-1", "GPU-0", "Reserved", "<dt>Pods using it</dt><dd>2</dd>",
-		"long-gpu", "resourceClaimName: long-gpu", `<pre class="snippet" id="pod-team-b/long">`,
+		"long-gpu", "resourceClaimName: long-gpu", `<pre class="snippet" id="pod-team-b/long" tabindex="0">`,
 		// soon has a third of its span left: the normal tone; long too. The
 		// time left follows the end date (decision 37).
 		`</time>, in 30 min</span>`, `</time>, in 23 h</span>`, `<span class="status status-error-circle-o"><span class="label label-red">Expired</span></span>`,
@@ -2586,5 +2588,19 @@ func TestAssignWholeCardDevices(t *testing.T) {
 	}
 	if !strings.Contains(body, "Request a GPU slice, or a whole card, for one of your namespaces.") {
 		t.Error("the page does not say a slice or a whole card")
+	}
+}
+
+// Security review of decision 42: a quota refusal names at most ten
+// namespaces, as the controller's message, then "and N more".
+func TestQuotaRefusalListsAtMostTenNamespaces(t *testing.T) {
+	t.Parallel()
+	d := quota.Decision{Reason: v1alpha1.ReasonOverQuota, Used: resource.MustParse("240Gi"), Limit: resource.MustParse("200Gi")}
+	for i := range 12 {
+		d.ByNamespace = append(d.ByNamespace, quota.NamespaceUse{Namespace: fmt.Sprintf("ns-%02d", i), Used: resource.MustParse("20Gi")})
+	}
+	got := quotaRefusal(d, quota.Request{Team: "team-a", Pool: "pool-a", Namespace: "ns-00", Memory: resource.MustParse("20Gi")}, "SIM-A", false)
+	if !strings.Contains(got, "ns-09 20Gi, and 2 more)") || strings.Contains(got, "ns-10") {
+		t.Errorf("the refusal does not stop at ten namespaces:\n%s", got)
 	}
 }

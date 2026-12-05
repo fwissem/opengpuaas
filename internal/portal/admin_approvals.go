@@ -287,7 +287,7 @@ func limitPrefillLink(td *teamData, team, pool string, size *resource.Quantity) 
 // form shows what is set.
 func limitPrefill(r *http.Request, cat *pools.Catalog) (pool, size string, ok bool) {
 	q := r.URL.Query()
-	pool, size = q.Get(queryPool), q.Get(queryLifetime)
+	pool, size = strings.TrimSpace(q.Get(queryPool)), strings.TrimSpace(q.Get(queryLifetime))
 	if q.Get(queryBack) != backApprovals {
 		return "", "", false
 	}

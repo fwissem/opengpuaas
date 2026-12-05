@@ -272,14 +272,35 @@ func TestLogoNotTheNameAsText(t *testing.T) {
 			}
 		}
 	}
-	// A fresh server: the pages above used up alice's request budget.
+	// A fresh server: the pages above used up alice's request budget. The
+	// guides carry no second logo under the masthead (decision 42).
 	g := newAdminServer(t)
 	for _, p := range []struct{ path, user string }{{"/help", "alice"}, {"/admin/guide", "root"}} {
 		body := mainContent(g.do(http.MethodGet, p.path, p.user).Body.String())
-		if !strings.Contains(body, `<div class="page-header">
-  <p class="guide-brand">`+logoImages+`</p>
-  <h1>`) {
-			t.Errorf("%s: no logo above the guide's title:\n%s", p.path, body)
+		if strings.Contains(body, "guide-brand") || strings.Contains(body, logoImages) {
+			t.Errorf("%s: a second logo above the guide's title:\n%s", p.path, body)
+		}
+	}
+}
+
+// Decision 43 (axe-core): a link in running text is told apart without
+// colour, by an underline, while the menu, the buttons and the chips keep
+// none; every snippet that may scroll is reachable by keyboard.
+func TestLinksInTextAndSnippetsAreAccessible(t *testing.T) {
+	t.Parallel()
+	css, err := fs.ReadFile(ui.Static(), "portal.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(css), "main p a:not(.btn), main li a:not(.btn), main td a:not(.btn), main dd a:not(.btn), main .muted a, main .alert a { text-decoration: underline; text-underline-offset: 0.15em; }") {
+		t.Error("portal.css does not underline the links in running text")
+	}
+	snippet := regexp.MustCompile(`<pre class="snippet"[^>]*>`)
+	for name, body := range renderedPages(t, newWriteServer(t)) {
+		for _, pre := range snippet.FindAllString(body, -1) {
+			if !strings.Contains(pre, ` tabindex="0"`) {
+				t.Errorf("%s: a snippet the keyboard cannot reach: %s", name, pre)
+			}
 		}
 	}
 }
@@ -520,7 +541,7 @@ var adminMenu = []struct{ name, href string }{
 	{"Settings", "/admin/settings"},
 	{"Approvals", "/admin/approvals"},
 	{"Fragmentation", "/admin/fragmentation"},
-	{"Billing", "/admin/billing"},
+	{"Billing (all teams)", "/admin/billing"},
 	{"Guide", "/admin/guide"},
 }
 
@@ -530,7 +551,7 @@ var (
 		`<h2 class="pf-v6-c-nav__section-title" id="nav-admin">Administration</h2>\s*<ul class="pf-v6-c-nav__list" role="list">(.*?)</ul>\s*</section>`)
 	// menuItem: 1 the href, 2 aria-current, 3 pf-m-current, 4 the words, 5 what follows them (the badge).
 	menuItem = regexp.MustCompile(`<li class="pf-v6-c-nav__item"><a href="([^"]+)"( aria-current="page")? class="pf-v6-c-nav__link( pf-m-current)?">` +
-		`<span class="nav-icon nav-icon-[a-z]+" aria-hidden="true"></span><span class="nav-label">([A-Za-z ]+?)</span>((?: <span .*?)?)</a></li>`)
+		`<span class="nav-icon nav-icon-[a-z]+" aria-hidden="true"></span><span class="nav-label">([A-Za-z ()]+?)</span>((?: <span .*?)?)</a></li>`)
 )
 
 // menuItems returns the entries of list, the inside of one menu list, failing
@@ -816,7 +837,7 @@ func TestRefusedAssignKeepsTheAdministratorShell(t *testing.T) {
 	if !strings.Contains(body, "The name must be") {
 		t.Fatalf("not the refused form:\n%s", mainContent(body))
 	}
-	if adminGroup.FindStringSubmatch(body) == nil || !strings.Contains(body, `<span class="pf-v6-c-label__text">Admin</span>`) {
+	if adminGroup.FindStringSubmatch(body) == nil || !strings.Contains(body, `<span class="label">Admin</span>`) {
 		t.Error("the refused form drops the Administration group or the Admin label")
 	}
 }

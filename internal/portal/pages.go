@@ -71,8 +71,10 @@ type pageData struct {
 	// WritesDisabled, set by renderStatus, is the banner shown while the
 	// public URL is not configured.
 	WritesDisabled string
-	// Flash is the result of the write that led here (flashTexts).
-	Flash string
+	// Flash is the result of the write that led here (flashTexts);
+	// FlashInfo tells a neutral result (flashNeutral), not a success.
+	Flash     string
+	FlashInfo bool
 	// SignOutLink, set by renderStatus while writes are disabled (POST
 	// /sign-out, a write, would be refused) or when the page has no CSRF
 	// token, makes the header's Sign out a link to GET /sign-out.
@@ -203,7 +205,7 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, name string, dat
 func (s *Server) renderStatus(w http.ResponseWriter, r *http.Request, code int, name string, data pageData) {
 	data.CSRFField = auth.CSRFFieldName
 	if code == http.StatusOK {
-		data.Flash = takeFlash(w, r)
+		data.Flash, data.FlashInfo = takeFlash(w, r)
 	}
 	// The banner, except on the page that already says it and on the page
 	// of a refused identity, which offers nothing to write.
@@ -470,12 +472,17 @@ func redirectDone(w http.ResponseWriter, r *http.Request, to, key string) {
 	http.Redirect(w, r, to, http.StatusSeeOther)
 }
 
-// takeFlash returns the result announced by the previous write and clears it.
-func takeFlash(w http.ResponseWriter, r *http.Request) string {
+// flashNeutral are the results that are no success to celebrate (decision
+// 42): the toast is a plain information, not a green check.
+var flashNeutral = map[string]bool{"lifetime-refused": true, "no-change": true}
+
+// takeFlash returns the result announced by the previous write, whether it
+// is a neutral one, and clears it.
+func takeFlash(w http.ResponseWriter, r *http.Request) (text string, neutral bool) {
 	c, err := r.Cookie(flashCookie)
 	if err != nil {
-		return ""
+		return "", false
 	}
 	http.SetCookie(w, &http.Cookie{Name: flashCookie, Value: "", Path: "/", MaxAge: -1, Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
-	return flashTexts[c.Value]
+	return flashTexts[c.Value], flashNeutral[c.Value]
 }

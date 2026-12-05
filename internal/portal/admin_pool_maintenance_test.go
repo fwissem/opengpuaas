@@ -207,7 +207,7 @@ func TestAdminPoolsMaintenanceEditor(t *testing.T) {
 	if len(got.Spec.Maintenance) != 1 || got.Spec.Maintenance[0].Card != "GPU-1" || !got.Spec.Enabled {
 		t.Fatalf("after the set: %+v", got.Spec)
 	}
-	if tr := trailOf(got); len(tr) != 1 || tr[0].What != "Pool SIM-A 80 GB: Card #2 (GPU-1) in maintenance from 2026-12-12 10:00 UTC" {
+	if tr := trailOf(got); len(tr) != 1 || tr[0].What != "Pool SIM-A 80 GB: maintenance on Card #2 (GPU-1) from 2026-12-12 10:00 UTC" {
 		t.Errorf("trail %+v", tr)
 	}
 	if code := post("action", "set-maintenance", "maintenanceTarget", "node:node-a", "maintenanceFrom", "2026-12-13T08:15"); code != http.StatusSeeOther {
@@ -230,7 +230,9 @@ func TestAdminPoolsMaintenanceEditor(t *testing.T) {
 		// Decision 42: the zone and the time now on the input's label, the
 		// copy text's dates as <time> too, "ends" once per holder.
 		"In maintenance from (UTC; it is now " + s.clk.Now().UTC().Format("15:04") + " UTC)", // each write moved the clock
-		`<pre class="snippet" id="maintenance-copy-pool-a">Card #1 of SIM-A 80` + nb + `GB (node node-a) goes into maintenance on <time datetime="2026-12-13T08:15:00Z"`,
+		// Decision 42: the native date controls are the browser's; a hint says so.
+		"The browser shows the date in its own order (month/day/year in most).",
+		`<pre class="snippet" id="maintenance-copy-pool-a" tabindex="0">Card #1 of SIM-A 80` + nb + `GB (node node-a) goes into maintenance on <time datetime="2026-12-13T08:15:00Z"`,
 		"team-a/holder</code>, team team-a, ends <time",
 	} {
 		if !strings.Contains(section, want) {
@@ -249,7 +251,7 @@ func TestAdminPoolsMaintenanceEditor(t *testing.T) {
 	if len(got.Spec.Maintenance) != 1 || got.Spec.Maintenance[0].Card != "GPU-1" {
 		t.Errorf("after the clear: %+v", got.Spec.Maintenance)
 	}
-	if tr := trailOf(got); tr[len(tr)-1].What != "Pool SIM-A 80 GB: Card #1 (GPU-0) out of maintenance" {
+	if tr := trailOf(got); tr[len(tr)-1].What != "Pool SIM-A 80 GB: maintenance cleared on Card #1 (GPU-0)" {
 		t.Errorf("trail %+v", tr)
 	}
 }

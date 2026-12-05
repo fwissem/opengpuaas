@@ -1,4 +1,4 @@
-{{define "title"}}Admin: past reservations - OpenGPUaaS{{end}}
+{{define "title"}}Past reservations - OpenGPUaaS{{end}}
 {{define "content"}}
 <div class="page-header">
   <h1>Past reservations</h1>
@@ -26,7 +26,7 @@
   </form>
   {{if or .Rows .Namespace .Team .Pool}}
   <table class="table table-compact">
-    <thead><tr><th scope="col">Namespace / name</th><th scope="col">Team</th><th scope="col">Pool and size</th><th scope="col" class="pf-v6-c-table__sort{{if $p.SortState "from"}} pf-m-selected{{end}}"{{with $p.SortState "from"}} aria-sort="{{.}}"{{end}}><a class="pf-v6-c-table__button" href="{{$p.SortURL "from"}}"><span class="pf-v6-c-table__text">From</span><span class="pf-v6-c-table__sort-indicator" aria-hidden="true"></span></a></th><th scope="col">To</th><th scope="col">Ended</th><th scope="col">Duration</th></tr></thead>
+    <thead><tr><th scope="col">Namespace / name</th><th scope="col">Team</th><th scope="col">Pool and slice</th><th scope="col" class="pf-v6-c-table__sort{{if $p.SortState "from"}} pf-m-selected{{end}}"{{with $p.SortState "from"}} aria-sort="{{.}}"{{end}}><a class="pf-v6-c-table__button" href="{{$p.SortURL "from"}}"><span class="pf-v6-c-table__text">From</span><span class="pf-v6-c-table__sort-indicator" aria-hidden="true"></span></a></th><th scope="col">To</th><th scope="col">Ended</th><th scope="col">Duration</th></tr></thead>
     <tbody>
     {{range .Rows}}
 <tr><th scope="row"><span class="nowrap">{{.Namespace}}/{{.Name}}</span></th><td class="nowrap">{{.Team}}</td><td class="nowrap">{{.PoolSize}}</td><td>{{template "localtime" .From}}</td><td>{{template "localtime" .To}}</td><td>{{.Ended}}</td><td>{{.Duration}}</td></tr>

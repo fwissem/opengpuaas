@@ -219,7 +219,7 @@ func TestInventoryPageAdminBadge(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
 	body := s.do("GET", "/inventory", "root").Body.String()
-	if !strings.Contains(body, `<span class="pf-v6-c-label__text">Admin</span>`) {
+	if !strings.Contains(body, `<span class="label">Admin</span>`) { // a plain label, not a filled pill (decision 42)
 		t.Error("an administrator does not see the Admin badge")
 	}
 }

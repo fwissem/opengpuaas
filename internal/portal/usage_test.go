@@ -90,6 +90,10 @@ func TestUsageSaysOneThing(t *testing.T) {
 	if rows := adminRows(t, admin, "team-b/nopod"); !strings.Contains(rows, reclaim) || strings.Contains(rows, "Reclaim now…") {
 		t.Errorf("the Admin view of a pod-less reservation does not explain Reclaim now:\n%s", rows)
 	}
+	// Nothing measured: "unknown", never "never" or a hint (decision 42).
+	if rows := adminRows(t, admin, "team-b/nopod"); !strings.Contains(rows, "<dt>Last activity</dt><dd>unknown</dd>") || !strings.Contains(rows, "<dt>Suggested size</dt><dd>unknown</dd>") {
+		t.Errorf("the Admin panel of an unmeasured reservation claims a measurement:\n%s", rows)
+	}
 	if strings.Contains(admin, "activity source is unavailable") {
 		t.Error("the Admin view says the activity source is unavailable while a reservation is measured")
 	}
@@ -125,6 +129,9 @@ func TestUsageSaysWhenTheActivitySourceIsDown(t *testing.T) {
 	note := regexp.MustCompile(`<p class="muted table-note">The activity source is unavailable since <time[^<]*</time>: usage cannot be measured now; see <a href="/admin/settings">Settings</a>\.</p>`)
 	if !note.MatchString(admin) {
 		t.Errorf("Admin > Reservations has no line about the activity source:\n%s", mainContent(admin))
+	}
+	if !strings.Contains(admin, `<div class="tile"><dt>Idle</dt><dd class="tile-figure">not measured</dd><dd class="tile-note">the activity source is unavailable</dd></div>`) {
+		t.Errorf("the Idle tile claims a count while nothing is measured:\n%s", mainContent(admin))
 	}
 }
 

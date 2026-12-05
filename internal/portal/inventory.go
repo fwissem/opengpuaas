@@ -632,15 +632,50 @@ func poolWords(cp pools.Pool, v PoolView) (meta, free, freeClass, sizes string) 
 		}
 		lines = append(lines, fmt.Sprintf("%s: %d of %d free", what, s.Free, s.Total))
 	}
-	switch n {
-	case 0:
+	// The free devices of a card in maintenance are counted apart (decision
+	// 42): free until the card's date, so "2 slices free, 1 until <date>".
+	held, until := maintenanceFree(v.Cards)
+	n -= held
+	switch {
+	case n == 0 && held == 0:
 		free, freeClass = "Full", ""
-	case 1:
+	case n == 1:
 		free, freeClass = "1 "+unit+" free", "label-yellow"
+	case n == 0:
+		free, freeClass = "0 "+unit+"s free", "label-yellow"
 	default:
 		free, freeClass = plural(n, unit)+" free", "label-green"
 	}
+	if len(until) > 0 {
+		free += ", " + strings.Join(until, ", ")
+	}
 	return strings.Join(parts, ", "), free, freeClass, strings.Join(lines, ". ")
+}
+
+// maintenanceFree counts the free devices of the cards in maintenance and
+// words them by date, earliest first: "1 until 2026-12-09 09:00 UTC".
+func maintenanceFree(cards []CardView) (n int, words []string) {
+	by := map[string]int{}
+	for _, c := range cards {
+		if c.Maintenance == "" {
+			continue
+		}
+		for _, s := range c.Sizes {
+			n += s.Free
+			by[c.Maintenance] += s.Free
+		}
+	}
+	for _, at := range slices.Sorted(maps.Keys(by)) {
+		if by[at] == 0 {
+			continue
+		}
+		when := at
+		if t, err := time.Parse(time.RFC3339, at); err == nil {
+			when = t.UTC().Format(timeFormat)
+		}
+		words = append(words, fmt.Sprintf("%d until %s", by[at], when))
+	}
+	return n, words
 }
 
 // migWords is how a pool's driver publishes, in the words of a pool's card.
@@ -720,27 +755,37 @@ func inventoryTiles(v *InventoryView) []tile {
 		size resource.Quantity
 		free int
 	}
-	var free int
+	var free, held int
 	var sizes []sizeCount
 	var used, total, largest resource.Quantity
 	hasMemory := false
 	largestTile := tile{Label: "Largest free slice", Figure: "none"}
+	// count adds (or, with sign -1, takes away) free devices of a size.
+	count := func(s SizeView, sign int) {
+		free += sign * s.Free
+		q, err := resource.ParseQuantity(s.Memory)
+		if s.Free == 0 || err != nil {
+			return
+		}
+		i := slices.IndexFunc(sizes, func(c sizeCount) bool { return c.size.Cmp(q) == 0 })
+		if i < 0 {
+			sizes, i = append(sizes, sizeCount{size: q}), len(sizes)
+		}
+		sizes[i].free += sign * s.Free
+	}
+	var untilWords []string
 	for _, p := range v.Pools {
 		if p.Problem != "" {
 			continue
 		}
 		for _, s := range p.Sizes {
-			free += s.Free
-			q, err := resource.ParseQuantity(s.Memory)
-			if s.Free == 0 || err != nil {
-				continue
-			}
-			i := slices.IndexFunc(sizes, func(c sizeCount) bool { return c.size.Cmp(q) == 0 })
-			if i < 0 {
-				sizes, i = append(sizes, sizeCount{size: q}), len(sizes)
-			}
-			sizes[i].free += s.Free
+			count(s, 1)
 		}
+		// The devices of a card in maintenance are free only until its
+		// date (decision 42): counted apart, never the largest.
+		n, until := maintenanceFree(p.Cards)
+		held += n
+		untilWords = append(untilWords, until...)
 		for _, c := range p.Cards {
 			u, errU := resource.ParseQuantity(c.UsedMemory)
 			t, errT := resource.ParseQuantity(c.TotalMemory)
@@ -749,6 +794,12 @@ func inventoryTiles(v *InventoryView) []tile {
 				used.Add(u)
 				total.Add(t)
 				hasMemory = true
+			}
+			if c.Maintenance != "" {
+				for _, s := range c.Sizes {
+					count(s, -1)
+				}
+				continue
 			}
 			if q, err := resource.ParseQuantity(c.LargestFree); err == nil && q.Cmp(largest) > 0 {
 				largest, largestTile.Figure = q, gb(q)
@@ -760,11 +811,17 @@ func inventoryTiles(v *InventoryView) []tile {
 	slices.SortFunc(sizes, func(a, b sizeCount) int { return a.size.Cmp(b.size) })
 	freeNote := make([]string, 0, len(sizes))
 	for _, s := range sizes {
-		freeNote = append(freeNote, fmt.Sprintf("%s ×%d", gb(s.size), s.free))
+		if s.free > 0 {
+			freeNote = append(freeNote, fmt.Sprintf("%s ×%d", gb(s.size), s.free))
+		}
+	}
+	note := strings.Join(freeNote, ", ")
+	if held > 0 {
+		note += "; " + strings.Join(untilWords, ", ") + " (maintenance)"
 	}
 	tiles := []tile{
 		cardsTile(v),
-		{Label: "Free slices", Figure: strconv.Itoa(free), Note: strings.Join(freeNote, ", ")},
+		{Label: "Free slices", Figure: strconv.Itoa(free), Note: note},
 	}
 	if hasMemory && total.Value() > 0 {
 		percent := percentOf(used, total)

@@ -216,6 +216,10 @@ func (p *assignPage) joinFits(ns string, memory resource.Quantity, cards bool, s
 // controller's decision, "your portal administrator", and the size only
 // when one is implied (withSize). Another reason keeps the controller's
 // message.
+// quotaListed bounds the namespaces a quota refusal names, as the quota
+// package's own messages do (its maxListed).
+const quotaListed = 10
+
 func quotaRefusal(d quota.Decision, req quota.Request, poolTitle string, withSize bool) string {
 	further := ""
 	if withSize {
@@ -230,6 +234,10 @@ func quotaRefusal(d quota.Decision, req quota.Request, poolTitle string, withSiz
 			if !n.Used.IsZero() {
 				parts = append(parts, n.Namespace+" "+n.Used.String())
 			}
+		}
+		// At most quotaListed namespaces, as the controller's message.
+		if more := len(parts) - quotaListed; more > 0 {
+			parts = append(parts[:quotaListed], fmt.Sprintf("and %d more", more))
 		}
 		by := ""
 		if len(parts) > 0 {

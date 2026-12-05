@@ -62,7 +62,7 @@ This guide is for the administrators of OpenGPUaaS: the people who decide who ge
 
 ## How to work with it
 
-The portal's pages are in the side menu on its left. Administrators also see the menu's **Administration** group, with the pages named below: Overview, Reservations, Namespaces, Teams, Pools, Settings, Approvals, Fragmentation, Billing and Guide. While Lifetime requests wait for a decision, every page shows their number twice: on the **Approvals** entry of the menu and on a bell in the top bar, which leads to Approvals; at zero, neither shows. The portal is dark by default; **Switch to light theme** in the top bar switches it, for this browser only. The menu stays in place while a long page scrolls. On a screen narrower than 1,200 pixels the menu folds away; the menu button at the top left opens it.
+The portal's pages are in the side menu on its left. Administrators also see the menu's **Administration** group, with the pages named below: Overview, Reservations, Namespaces, Teams, Pools, Settings, Approvals, Fragmentation, Billing (all teams) and Guide. While Lifetime requests wait for a decision, every page shows their number twice: on the **Approvals** entry of the menu and on a bell in the top bar, which leads to Approvals; at zero, neither shows. The portal is dark by default; **Switch to light theme** in the top bar switches it, for this browser only. The menu stays in place while a long page scrolls. On a screen narrower than 1,200 pixels the menu folds away; the menu button at the top left opens it.
 
 ### Give a namespace GPU access
 
@@ -147,7 +147,7 @@ One MIG mode applies to the whole cluster: **Static** (the default) or **Dynamic
 ### Read the usage and the billing report, and export it
 
 1. Open **Reservations** in the Administration menu. The usage of each reservation (active, idle since, release at) and its peak over the reserved size are in its row and its detail panel. The page queries no monitoring system: the figures are those the platform publishes on each reservation, at most every 5 minutes.
-2. Open **Billing** in the Administration menu (the **Billing** above it is a user's own report). Choose the month and how to group (team, namespace, pool, card model or kind; organisation too when an organisation key is set), then press **Show report**.
+2. Open **Billing (all teams)** in the Administration menu (the **Billing** above it is your own teams' report). Choose the month and how to group (team, namespace, pool, card model or kind; organisation too when an organisation key is set), then press **Show report**.
 3. Press **Export CSV** or **Export JSON** for every billable interval of the month, for a billing system. Each interval names the node of its GPU (column `node`, last). The node of a reservation is also in `oc get gpureservation -A` (column Node), and on the Inventory and Pools pages each card reads "Card 1 on node" and the node, for administrators only. A month still running shows "As of" and its figures grow; a closed month no longer changes.
 4. Hours without a price weight are shown as unpriced, never as zero: set a price weight on the **Pools** page so that later hours are priced.
 
@@ -156,7 +156,7 @@ One MIG mode applies to the whole cluster: **Static** (the default) or **Dynamic
 The **Overview**, first in the Administration menu, shows the last 30 days of every pool on one page. The portal draws each chart itself: no JavaScript, no monitoring system. Days and hours are UTC. Each chart has a **Show … as table** with the same figures.
 
 1. **Capacity and idle memory**, per pool. A stacked area of the memory held and active, held and idle, unavailable (the free memory of unhealthy cards and cards in maintenance) and free, hour by hour. Beside it, the idle share of the held memory per day, and a sentence for the last 24 hours. Source: the pool's history. The cards are on the **Pools** page.
-2. **GB-hours this month**, per pool. A bar per team, with a mark at the team's quota times the hours since the month began. The figures are those of the **Billing** page, from the billing records; at most 12 teams by name, the others together. The full report is on **Billing**.
+2. **GB-hours this month**, per pool. A bar per team, with a mark at the team's quota times the hours since the month began. The figures are those of the **Billing (all teams)** page, from the billing records; at most 12 teams by name, the others together. The full report is on **Billing (all teams)**.
 3. **Demand**. The requests refused per day, by reason (the two most frequent by name, the others together), and the median wait from request to reserved per day. Source: the pools' daily counts. Each pool's last 24 hours are on **Pools**.
 4. **Reservations started and ended** per day, from the billing records: a reservation starts when it first holds a GPU and ends when its record is closed. The reservations themselves are on **Reservations**.
 
@@ -185,7 +185,7 @@ They answer "do we need more cards, and in which pool".
 2. Choose the month and, if needed, a namespace, a team or a pool, then press **Filter**. The rows are the reservations with a billing record in that month that have ended, newest end first, at most 200 ("Showing 200 of N": filter to see the others). **From** sorts by start. The team shown, and matched by the team filter, is the one billed when the reservation ended.
 3. Each row says how the reservation ended: **Released** (deleted by a user or an administrator), **Expired**, **Idle** (released for inactivity), **Reclaimed** ("Reclaim now") or **Deleted** (gone without the controller's release; the end time is an estimate).
 
-The view reads the billing records, so it reaches back exactly as far as the billing retention (13 months unless changed on the `OpenGPUaaS`) and lists only reservations that held a GPU; a reservation refused or never placed leaves no record. The record does not name who requested or deleted a reservation: the History and the portal's log do. For every interval of a month, use the exports of the Administration menu's **Billing**. Users see the rows of their own namespaces under **Past reservations** on My namespaces (this month and the last, at most 20 per namespace), under the rule of the billing exports: only a namespace whose reservations they may list and that has a team, and only the reservations billed to that team.
+The view reads the billing records, so it reaches back exactly as far as the billing retention (13 months unless changed on the `OpenGPUaaS`) and lists only reservations that held a GPU; a reservation refused or never placed leaves no record. The record does not name who requested or deleted a reservation: the History and the portal's log do. For every interval of a month, use the exports of the Administration menu's **Billing (all teams)**. Users see the rows of their own namespaces under **Past reservations** on My namespaces (this month and the last, at most 20 per namespace), under the rule of the billing exports: only a namespace whose reservations they may list and that has a team, and only the reservations billed to that team.
 
 ### What each alert means and what to do
 
@@ -355,8 +355,8 @@ The pages, in the Administration group of the side menu (the Approvals entry, an
 - **Pools**: each pool's mode, cards (each with its node and its charts of the last 24 hours), service level, quota and lifetime limit per team, price weights, whole-card marking and trail, and the card models without a pool.
 - **Settings**: the label keys, service levels, idle settings, MIG mode and billing retention in force, read only, with a preview of other label keys and the commands a cluster administrator runs; a cluster administrator may switch the MIG mode there with his own token.
 - **Approvals**: the Lifetime requests waiting for a decision; a request the team's lifetime limit of 0 blocks offers **Set a lifetime limit**, the form of the team or of the pool with the request's size proposed.
-- **Fragmentation**: per pool and card, what is in use, the shapes left and the reservations that hold each card.
-- **Billing**: each team's and organisation's monthly consumption and cost units, and the exports.
+- **Fragmentation**: per pool and card, what is in use, the free slices and the reservations that hold each card.
+- **Billing (all teams)**: each team's and organisation's monthly consumption and cost units, and the exports.
 - **Guide**: this guide.
 
 ## Metrics

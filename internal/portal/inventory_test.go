@@ -595,7 +595,8 @@ func TestInventoryTiles(t *testing.T) {
 	}
 	cards := tile{Label: "Cards", Figure: "3", Note: "in 2 pools; 1 unhealthy, 1 in maintenance"}
 	free := tile{Label: "Free slices", Figure: "4", Note: "20" + nb + "GB ×3, 80" + nb + "GB ×1"}
-	largest := tile{Label: "Largest free slice", Figure: "80" + nb + "GB", Note: "SIM-B 80 GB, card 1"}
+	// SIM-B's only card is in maintenance: the largest free slice skips it (decision 42).
+	largest := tile{Label: "Largest free slice", Figure: "20" + nb + "GB", Note: "SIM-A 80 GB, card 1"}
 	tests := []struct {
 		name  string
 		pools []PoolView
@@ -613,6 +614,17 @@ func TestInventoryTiles(t *testing.T) {
 			{Label: "Cards", Figure: "1", Note: "in 1 pool"},
 			{Label: "Free slices", Figure: "0"},
 			{Label: "Largest free slice", Figure: "none"},
+		}},
+		// Decision 42: the free slices of a card in maintenance are counted
+		// apart, "until" its date, and never the largest.
+		{name: "free until maintenance", pools: []PoolView{{ReadableName: "SIM-A 80 GB", CardCount: 2,
+			Sizes: []SizeView{{Memory: "20Gi", Total: 8, Free: 3}}, Cards: []CardView{
+				{Number: 1, LargestFree: "20Gi", Sizes: []SizeView{{Memory: "20Gi", Total: 4, Free: 1}}},
+				{Number: 2, Maintenance: "2026-12-09T09:00:00Z", LargestFree: "20Gi", Sizes: []SizeView{{Memory: "20Gi", Total: 4, Free: 2}}},
+			}}}, want: []tile{
+			{Label: "Cards", Figure: "2", Note: "in 1 pool; 1 in maintenance"},
+			{Label: "Free slices", Figure: "1", Note: "20" + nb + "GB ×1; 2 until 2026-12-09 09:00 UTC (maintenance)"},
+			{Label: "Largest free slice", Figure: "20" + nb + "GB", Note: "SIM-A 80 GB, card 1"},
 		}},
 	}
 	for _, tt := range tests {
@@ -828,5 +840,21 @@ func TestInventoryLegendNamesOwnTeamOnUnhealthyCard(t *testing.T) {
 	body := s.do(http.MethodGet, "/inventory", "alice").Body.String()
 	if !strings.Contains(body, `<li><span class="swatch team-4"></span>team-b</li>`) {
 		t.Errorf("the legend lacks team-b:\n%s", mainContent(body))
+	}
+}
+
+// Decision 42: a pool's free badge counts the slices of a card in
+// maintenance apart, "until" its date.
+func TestInventoryBadgeSaysFreeUntilMaintenance(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	from := s.clk.Now().Add(72 * time.Hour)
+	s.invr.mu.Lock()
+	s.invr.gpuPools[0].Spec.Maintenance = []v1alpha1.CardMaintenance{{Card: "GPU-0", From: metav1.NewTime(from)}}
+	s.invr.mu.Unlock()
+	body := s.do(http.MethodGet, "/inventory", "alice").Body.String()
+	badge := regexp.MustCompile(`pool-free">(\d+) slices? free, (\d+) until <time[^<]*</time></span>`).FindStringSubmatch(body)
+	if badge == nil || badge[2] == "0" {
+		t.Errorf("no badge counting the free slices of the card in maintenance apart:\n%s", textOf(mainContent(body)))
 	}
 }

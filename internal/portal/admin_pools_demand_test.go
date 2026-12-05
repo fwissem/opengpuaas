@@ -25,7 +25,7 @@ func TestDemandText(t *testing.T) {
 			Waiting: 1, PeakInUse24h: 4, FullSeconds24h: 6*3600 + 5*60 + 7,
 		}, "3 refused (OverQuota 2, PoolNotOpen 1), 1 waiting now, peak 4 devices in use, full 6 h 5 min."},
 		{"one device, under a minute full", &v1alpha1.GPUPoolDemand{PeakInUse24h: 1, FullSeconds24h: 20},
-			"none refused, none waiting now, peak 1 device in use, full less than 1 min."},
+			"none refused, none waiting now, peak 1 device in use, full < 1 min."},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

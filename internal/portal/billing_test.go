@@ -335,6 +335,10 @@ func TestBillingPageCapsTheTable(t *testing.T) {
 	if !strings.Contains(body, "Showing 200 of 207 rows.") || !strings.Contains(body, "7 more: export for all.") {
 		t.Errorf("no cap line:\n%s", body)
 	}
+	// Above the table, not under 200 rows (decision 42).
+	if strings.Index(body, "Showing 200 of 207 rows.") > strings.Index(body, `<table class="table table-compact">`) {
+		t.Error("the cap line sits under the table")
+	}
 	// The total: 20 + 80 + 205 GB-hours, every row.
 	if !strings.Contains(body, "305.000000") {
 		t.Error("the total does not count every row")
@@ -373,6 +377,9 @@ func TestBillingPages(t *testing.T) {
 	body := rec.Body.String()
 	for _, want := range []string{
 		`href="/billing" aria-current="page"`, "team-b-ml", "Figures only", ">unpriced<", "not measured",
+		// Decision 42: alice has two teams to choose from; the exports are told apart.
+		"This page shows the figures of your teams.",
+		"Intervals: every reservation's billable periods of your own namespaces. Report of the team: the month's totals per namespace, pool and kind.",
 		"/api/v1/billing/2026-01/teams/team-b/intervals.csv", "/api/v1/billing/2026-01/teams/team-b/report.json",
 		`<option value="team-c"`, timesMarked("As of 2026-01-20 00:00 UTC"), "80.000000 GB-hours have no price weight",
 	} {

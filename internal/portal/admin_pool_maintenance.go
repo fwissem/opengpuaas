@@ -173,13 +173,13 @@ func (s *Server) saveMaintenance(w http.ResponseWriter, r *http.Request, id auth
 		if names, err = maintenanceCards(r.PostForm.Get(formMaintenanceTarget), cards); err == nil {
 			if _, err = setMaintenance(&next.Spec, names, field, s.now().UTC()); err == nil {
 				from, _ := time.Parse(maintenanceInput, field) // parsed by setMaintenance
-				what, flash = cardWords(names, cards)+" in maintenance from "+from.Format(maintenanceText), "maintenance-set"
+				what, flash = "maintenance on "+cardWords(names, cards)+" from "+from.Format(maintenanceText), "maintenance-set"
 			}
 		}
 	case actionClearMaintenance:
 		card := r.PostForm.Get(formMaintenanceCard)
 		if _, err = clearMaintenance(&next.Spec, card); err == nil {
-			what, flash = cardWords([]string{card}, cards)+" out of maintenance", "maintenance-cleared"
+			what, flash = "maintenance cleared on "+cardWords([]string{card}, cards), "maintenance-cleared"
 		}
 	}
 	if err != nil {

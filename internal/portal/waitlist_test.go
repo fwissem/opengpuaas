@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -84,16 +85,25 @@ func TestNamespacesShowsWaitingPlace(t *testing.T) {
 }
 
 // TestAdminShowsWaiting: Admin > Reservations shows a reservation on a
-// waiting list with the problem chip Waiting, last in the order, and its
-// place in the panel.
+// waiting list with the one status chip Waiting (decision 42: never Pending
+// and Waiting together) and its place in the panel.
 func TestAdminShowsWaiting(t *testing.T) {
 	t.Parallel()
-	s := newTestServer(t)
+	s := newAdminServer(t)
 	ga := waitingAssignment(s, "queued-up", 2, 3)
 	v := s.srv.assignmentView(ga, true, "default", reservation.Timed{}, s.clk.Now(), nil)
 	word, why := adminProblem(ga, &v)
-	if want := "Position 2 of 3 in the waiting list of its pool and size (best effort)."; word != "Waiting" || why != want {
-		t.Errorf("adminProblem = %q, %q; want Waiting, %q", word, why, want)
+	if want := "Position 2 of 3 in the waiting list of its pool and size (best effort)."; word != "" || why != want {
+		t.Errorf("adminProblem = %q, %q; want no chip word, %q", word, why, want)
+	}
+	s.kube.put(ga)
+	body := s.do("GET", "/admin", "root").Body.String()
+	cell := regexp.MustCompile(`(?s)<td class="status-cell">.*?</td>`).FindString(adminMainRow(t, body, "team-b/queued-up"))
+	if got := textOf(cell); got != "Waiting" {
+		t.Errorf("the status cell reads %q, want Waiting alone", got)
+	}
+	if !strings.Contains(adminPanel(t, body, "team-b/queued-up"), why) {
+		t.Error("the panel does not say the place in the waiting list")
 	}
 	v.Usage = &UsageView{State: usageIdle, Label: "Idle for 6 h"}
 	if word, _ := adminProblem(ga, &v); word != "Idle" {

@@ -17,7 +17,7 @@
     <h2>{{.ReadableName}}</h2>
     {{if not .Problem}}<span class="muted">{{.Meta}}</span>
     {{if .FragmentedCards}}<span class="label label-orange">{{.FragmentedCards}} with split free memory</span>{{end}}
-    <span class="label{{with .FreeClass}} {{.}}{{end}} pool-free">{{.Free}}</span>{{end}}
+    <span class="label{{with .FreeClass}} {{.}}{{end}} pool-free">{{withLocalTimes .Free}}</span>{{end}}
   </div>
   {{if .Problem}}
   <details>

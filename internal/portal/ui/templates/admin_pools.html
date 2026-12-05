@@ -1,4 +1,4 @@
-{{define "title"}}Admin: pools - OpenGPUaaS{{end}}
+{{define "title"}}Pools - OpenGPUaaS{{end}}
 {{define "head"}}<link rel="stylesheet" href="/static/charts.css">{{end}}
 {{define "content"}}
 <div class="page-header">
@@ -166,7 +166,7 @@
     <div class="field">
       <label for="priceFrom-{{$p.Name}}">Starts at 00:00 UTC on</label>
       <input type="date" id="priceFrom-{{$p.Name}}" name="priceFrom" value="{{.Tomorrow}}" min="{{.Tomorrow}}" required>
-      <p class="muted">A later day than today ({{.Today}} UTC) only. The entry takes effect exactly at midnight UTC.</p>
+      <p class="muted">A later day than today ({{.Today}} UTC) only. The entry takes effect exactly at midnight UTC. The browser shows the date in its own order (month/day/year in most).</p>
     </div>
     <div class="field">
       <label for="costPerGBHour-{{$p.Name}}">Cost per GB-hour (cost units)</label>
@@ -204,7 +204,7 @@
   <h5>Teams to warn</h5>
   <p class="muted">The product sends no mail: copy this text to the teams.</p>
   <div class="code-block">
-  <pre class="snippet" id="maintenance-copy-{{$p.Name}}">{{withLocalTimes .CopyText}}</pre>
+  <pre class="snippet" id="maintenance-copy-{{$p.Name}}" tabindex="0">{{withLocalTimes .CopyText}}</pre>
   <button type="button" class="btn btn-link" data-copy="maintenance-copy-{{$p.Name}}" hidden>Copy</button>
   </div>
   {{end}}
@@ -224,7 +224,7 @@
     <div class="field">
       <label for="maintenanceFrom-{{$p.Name}}">In maintenance from (UTC; it is now {{.Now}} UTC)</label>
       <input type="datetime-local" id="maintenanceFrom-{{$p.Name}}" name="maintenanceFrom" min="{{.Min}}" value="{{.Min}}" step="60" required>
-      <p class="muted">A date and time in UTC, to the minute, in the future. A card already in maintenance moves to the new date.</p>
+      <p class="muted">A date and time in UTC, to the minute, in the future. A card already in maintenance moves to the new date. The browser shows the date in its own order (month/day/year in most).</p>
     </div>
     <button type="submit" class="btn btn-secondary">Put in maintenance</button>
   </form>
@@ -262,12 +262,12 @@
   <p class="muted">{{.Reason}}{{range .Classes}} <code>{{.}}</code>{{end}}</p>
   {{else}}
   <h3>1. The DeviceClass</h3>
-  <pre class="snippet">{{.Manifest}}</pre>
+  <pre class="snippet" tabindex="0">{{.Manifest}}</pre>
   {{if .PoolsArg}}
   <h3>2. The pools of the controller and the portal</h3>
-  <pre class="snippet">{{.PoolsArg}}</pre>
+  <pre class="snippet" tabindex="0">{{.PoolsArg}}</pre>
   <h3>3. The overlay patches, every allowlist at once</h3>
-  <pre class="snippet">{{.Overlay}}</pre>
+  <pre class="snippet" tabindex="0">{{.Overlay}}</pre>
   <p class="muted">Each patch replaces the whole list: the existing pools are those the portal and the controller run with now. The Deployment arg indices are the positions in deploy/base; check them against your overlay.</p>
   {{else}}<p class="muted">No allowlist is shown: see above.</p>{{end}}
   {{end}}

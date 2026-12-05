@@ -92,6 +92,7 @@ func section(t *testing.T, body, id string) string {
 func TestSettingsPageShowsKeysAndCounts(t *testing.T) {
 	t.Parallel()
 	s := newAdminServer(t)
+	labelNamespace(s, "kube-system") // a system namespace: counted apart, never listed (decision 42)
 	rec := s.do("GET", "/admin/settings", "root")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /admin/settings: %d %s", rec.Code, rec.Body.String())
@@ -103,9 +104,9 @@ func TestSettingsPageShowsKeysAndCounts(t *testing.T) {
 		}
 	}
 	// team-a, team-b, team-c are one team each; other has an empty value.
-	for label, n := range map[string]int{"Teams with a namespace": 3, "Namespaces with a team": 3, "Namespaces without a team": 1} {
-		if !regexp.MustCompile(`<dt>` + label + `</dt>\s*<dd>` + fmt.Sprint(n) + `</dd>`).MatchString(body) {
-			t.Errorf("no %q = %d in %s", label, n, body)
+	for label, n := range map[string]string{"Teams with a namespace": "3", "Namespaces with a team": "3", "Namespaces without a team": "1 (plus 1 system namespace, never listed)"} {
+		if !regexp.MustCompile(`<dt>` + label + `</dt>\s*<dd>` + regexp.QuoteMeta(n) + `</dd>`).MatchString(body) {
+			t.Errorf("no %q = %s in %s", label, n, body)
 		}
 	}
 	for _, want := range []string{`href="/admin/settings"`, `action="/admin/settings/preview"`, `name="team"`, `name="org"`} {

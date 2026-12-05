@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"html/template"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -192,10 +193,12 @@ type AssignmentView struct {
 	WaitingText string `json:"-"`
 	// StatusText is the status line of My namespaces (decision 42): the
 	// portal's sentence for a known state, never a reason code; empty for a
-	// Reserved one. Placed tells that it holds its GPU; InFlight that it is
-	// being placed, waiting or released (the page then refreshes itself).
+	// Reserved one. Placed tells that it holds its GPU; Placing that it is
+	// being placed or released, a change of seconds; InFlight that it is
+	// placing or on a waiting list (the page then refreshes itself).
 	StatusText string `json:"-"`
 	Placed     bool   `json:"-"`
+	Placing    bool   `json:"-"`
 	InFlight   bool   `json:"-"`
 	// ExtendAtMax says why Extend is not offered: the duration is at the
 	// level's maximum.
@@ -433,15 +436,25 @@ func inDays(s string) string {
 // formatDuration writes a duration as a user types it: 24h, 45m, 1h30m.
 func formatDuration(d time.Duration) string { return reservation.Format(d) }
 
-// parseDuration reads a duration typed in a form: positive, whole seconds.
+// daysTyped matches a duration typed in days, as the forms propose it.
+var daysTyped = regexp.MustCompile(`^(\d{1,4}) days?$`)
+
+// parseDuration reads a duration typed in a form: days ("5 days") or a Go
+// duration ("24h", "90m"), positive, whole seconds.
 func parseDuration(s string) (time.Duration, error) {
 	s = strings.TrimSpace(s)
 	if s == "" || len(s) > 32 {
-		return 0, fmt.Errorf("enter a duration such as 24h or 90m")
+		return 0, fmt.Errorf("enter a duration such as 5 days or 24h")
+	}
+	if m := daysTyped.FindStringSubmatch(s); m != nil {
+		s = m[1] + "h"
+		if n, err := strconv.Atoi(m[1]); err == nil {
+			s = strconv.Itoa(n*24) + "h"
+		}
 	}
 	d, err := time.ParseDuration(s)
 	if err != nil || d <= 0 {
-		return 0, fmt.Errorf("enter a positive duration such as 24h or 90m")
+		return 0, fmt.Errorf("enter a positive duration such as 5 days or 24h")
 	}
 	if d%time.Second != 0 {
 		return 0, fmt.Errorf("enter a duration in whole seconds")
@@ -596,18 +609,18 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 		v.Holds = append(v.Holds, v.MaintenanceHold)
 	}
 	// The proposal: the level's default duration from now, as a duration
-	// counted from creation, rounded up to the hour, never below the current
-	// duration (submitted as it is, the form never shortens), within the
-	// maximum when it is known.
+	// counted from creation, rounded up to the day (the form reads in days,
+	// decision 42), never below the current duration (submitted as it is,
+	// the form never shortens), within the maximum when it is known.
 	proposal := now.Sub(a.CreationTimestamp.Time) + timed.Default
-	if r := proposal % time.Hour; r != 0 {
-		proposal += time.Hour - r
+	if r := proposal % day; r != 0 {
+		proposal += day - r
 	}
 	proposal = max(proposal, time.Hour, current)
 	if timed.Maximum > 0 {
 		proposal = min(proposal, max(timed.Maximum, current))
 	}
-	v.RenewDefault = formatDuration(proposal)
+	v.RenewDefault = daysText(proposal)
 	v.lifetimeChip(a)
 	if v.Lifetime {
 		v.CanRenew = false // it never ends (decision 42)
@@ -647,12 +660,18 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 	v.Usage = usageOf(a, &v, now)
 	if v.Waiting = waitingOf(a); v.Waiting != nil {
 		v.WaitingText = fmt.Sprintf("position %d of %d, best effort", v.Waiting.Position, v.Waiting.Length)
+		if !v.Expired {
+			// One word for the wait on every page (decision 42), in the
+			// neutral colour of a request in progress.
+			v.Status, v.StatusClass, v.StatusIcon = "Waiting", "label-blue", "in-progress"
+		}
 	}
 	// The state in the portal's words (decision 42): a reservation in flight
 	// offers neither the pod snippet nor Extend nor Request Lifetime.
 	v.Placed = st.Phase == v1alpha1.PhaseReserved && !v.Deleting
 	releasing := v.Deleting || st.Phase == v1alpha1.PhaseReleasing || v.Reason == v1alpha1.ReasonWaitingForClaimDeletion
-	v.InFlight = releasing || v.Waiting != nil || st.Phase == "" || st.Phase == v1alpha1.PhasePending
+	v.Placing = releasing || (v.Waiting == nil && (st.Phase == "" || st.Phase == v1alpha1.PhasePending))
+	v.InFlight = v.Placing || v.Waiting != nil
 	v.StatusText = statusText(&v, releasing)
 	if releasing || v.Waiting != nil {
 		v.CanExtend, v.CanLifetime = false, false
@@ -774,7 +793,7 @@ func leftText(d time.Duration) string {
 	case d >= time.Minute:
 		return strconv.Itoa(int(d/time.Minute)) + " min"
 	}
-	return "less than 1 min"
+	return "< 1 min"
 }
 
 // daysText writes a duration in days when it is whole days ("30 days",
@@ -1011,14 +1030,7 @@ func (s *Server) namespaceView(n listedNamespace, levels levelSettings, cat *poo
 	now := s.now()
 	list := reads.reservations[n.Name]
 	for i := range list {
-		a := s.assignmentView(&list[i], n.Writable, level, timed, now, cat)
-		if a.Waiting != nil && !a.Expired {
-			// My namespaces names the wait, in the neutral colour of a
-			// request in progress; Admin keeps the phase and adds the
-			// Waiting problem chip (adminProblem), not the same word twice.
-			a.Status, a.StatusClass, a.StatusIcon = "Waiting", "label-blue", "in-progress"
-		}
-		v.Assignments = append(v.Assignments, a)
+		v.Assignments = append(v.Assignments, s.assignmentView(&list[i], n.Writable, level, timed, now, cat))
 	}
 	slices.SortFunc(v.Assignments, func(a, b AssignmentView) int { return strings.Compare(a.Name, b.Name) })
 	return v
@@ -1054,9 +1066,10 @@ type namespacesPage struct {
 	// TeamKey is the team label key in force: the page says that only the
 	// namespaces that carry it are listed (decision 42).
 	TeamKey string
-	// InFlight tells that a reservation is being placed, waiting or
-	// released: the page refreshes itself every 5 s and says so.
-	InFlight bool
+	// Placing tells that a reservation is being placed or released: the page
+	// refreshes itself every 5 s and says so. Waiting tells that one is on
+	// a waiting list, for hours or days: every 30 s then.
+	Placing, Waiting bool
 	// FiguresAsOf is when the quota figures were read, said once per page.
 	FiguresAsOf string
 }
@@ -1095,7 +1108,8 @@ func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 		page.Namespaces = append(page.Namespaces, v)
 		page.AnyWritable = page.AnyWritable || n.Writable
 		for _, a := range v.Assignments {
-			page.InFlight = page.InFlight || a.InFlight
+			page.Placing = page.Placing || a.Placing
+			page.Waiting = page.Waiting || (a.InFlight && !a.Placing)
 			if a.Usage != nil && a.Usage.Banner != "" {
 				page.Releases = append(page.Releases, a)
 			}

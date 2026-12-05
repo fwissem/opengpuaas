@@ -460,7 +460,7 @@ func TestMessagePageLook(t *testing.T) {
 				`<div class="page-header">`,
 				`<h1>Done or not</h1>`,
 				tt.alert,
-				`<pre class="snippet">kubectl get pods</pre>`,
+				`<pre class="snippet" tabindex="0">kubectl get pods</pre>`,
 				`<p><a href="/inventory">Back to the inventory</a></p>`,
 			)
 		})

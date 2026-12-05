@@ -175,6 +175,10 @@ body {
 }
 a { color: var(--gp-link); text-decoration: none; }
 a:hover { color: var(--gp-link-hover); text-decoration: underline; }
+/* A link in running text is told apart without colour (axe
+   link-in-text-block, decision 43); the menus, buttons and chips keep none. */
+main p a:not(.btn), main li a:not(.btn), main td a:not(.btn), main dd a:not(.btn), main .muted a, main .alert a { text-decoration: underline; text-underline-offset: 0.15em; }
+main .kebab-menu li > a, main td a.label, main .pagination a { text-decoration: none; }
 a:active { color: var(--gp-accent-hover); }
 :focus-visible { outline: 2px solid var(--gp-focus); outline-offset: 2px; }
 
@@ -228,12 +232,11 @@ code, .snippet { font-family: var(--gp-font-mono); font-size: var(--gp-fs-label)
 .masthead .pf-v6-c-masthead__logo { display: flex; align-items: center; }
 .logo { display: block; width: var(--gp-logo-w); max-width: none; height: auto; }
 :root.pf-v6-theme-dark .logo-on-light, :root:not(.pf-v6-theme-dark) .logo-on-dark { display: none; }
-.card > .signin-brand, .page-header > .guide-brand { margin: 0 0 var(--gp-s4); }
+.card > .signin-brand { margin: 0 0 var(--gp-s4); }
 .signin-brand .logo { width: 16rem; }
 /* The files' left side bearing (about 2.7% of their width) pulled back, so
    the word starts on the text edge; the title follows at one step. */
 .card > .signin-brand { margin-inline-start: calc(-0.027 * 16rem); }
-.page-header > .guide-brand { margin-inline-start: calc(-0.027 * var(--gp-logo-w)); }
 .signin-brand + .page-header { padding-block-start: 0; }
 .card > p + .alert { margin-block-start: var(--gp-s3); }
 .user { display: flex; align-items: center; gap: var(--gp-s3); white-space: nowrap; }

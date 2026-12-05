@@ -642,10 +642,10 @@ func TestAdminNavListsTheTenTabs(t *testing.T) {
 	body := s.do("GET", "/admin/teams", "root").Body.String()
 	nav := regexp.MustCompile(`(?s)<section class="pf-v6-c-nav__section" aria-labelledby="nav-admin">.*?</section>`).FindString(body)
 	var got []string
-	for _, m := range regexp.MustCompile(`class="pf-v6-c-nav__link[^"]*"><span class="nav-icon [^"]*" aria-hidden="true"></span><span class="nav-label">([A-Za-z ]+?)</span> ?(?:<span class="pf-v6-c-badge[^"]*">.*?</span></span>)?</a>`).FindAllStringSubmatch(nav, -1) {
+	for _, m := range regexp.MustCompile(`class="pf-v6-c-nav__link[^"]*"><span class="nav-icon [^"]*" aria-hidden="true"></span><span class="nav-label">([A-Za-z ()]+?)</span> ?(?:<span class="pf-v6-c-badge[^"]*">.*?</span></span>)?</a>`).FindAllStringSubmatch(nav, -1) {
 		got = append(got, m[1])
 	}
-	want := []string{"Overview", "Reservations", "Namespaces", "Teams", "Pools", "Settings", "Approvals", "Fragmentation", "Billing", "Guide"}
+	want := []string{"Overview", "Reservations", "Namespaces", "Teams", "Pools", "Settings", "Approvals", "Fragmentation", "Billing (all teams)", "Guide"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("admin tabs %v, want %v", got, want)
 	}

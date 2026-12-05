@@ -100,7 +100,7 @@ func TestHelpPageSteps(t *testing.T) {
 		t.Errorf("steps led by %q, want %q", leads, wantLeads)
 	}
 	for _, want := range []string{
-		`<pre class="snippet" id="help-snippet">spec:`,
+		`<pre class="snippet" id="help-snippet" tabindex="0">spec:`,
 		`<button type="button" class="btn btn-link" data-copy="help-snippet" hidden>Copy</button>`,
 	} {
 		if !strings.Contains(list, want) {

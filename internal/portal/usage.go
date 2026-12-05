@@ -180,6 +180,8 @@ func (u *UsageView) figures(a *v1alpha1.GPUReservation, st *v1alpha1.GPUReservat
 	switch {
 	case a.Spec.Memory == nil:
 		u.Suggested = "Whole cards: not resized"
+	case !active && u.State == usageUnknown:
+		u.Suggested = "unknown" // nothing measured: no claim of a hint (decision 42)
 	case !active:
 		u.Suggested = "No hint before any activity"
 	case hint:
@@ -198,6 +200,8 @@ func (u *UsageView) state(lifetime, ended bool, now time.Time) {
 	if u.LastActivity != nil {
 		u.Ago = spanText(now.Sub(*u.LastActivity)) + " ago"
 		u.Activity = "last activity " + u.Ago
+	} else if u.State == usageUnknown {
+		u.Ago = "unknown" // not "never": nothing is measured (decision 42)
 	} else {
 		u.Ago = "never"
 	}

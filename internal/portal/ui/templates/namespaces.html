@@ -1,5 +1,5 @@
 {{define "title"}}My namespaces - OpenGPUaaS{{end}}
-{{define "head"}}<link rel="stylesheet" href="/static/charts.css">{{/* While a reservation is in flight the page refreshes itself (decision 42): no script, allowed by the CSP. */}}{{if .NS.InFlight}}<meta http-equiv="refresh" content="5">{{end}}{{end}}
+{{define "head"}}<link rel="stylesheet" href="/static/charts.css">{{/* While a reservation is in flight the page refreshes itself (decision 42): no script, allowed by the CSP. */}}{{if .NS.Placing}}<meta http-equiv="refresh" content="5">{{else if .NS.Waiting}}<meta http-equiv="refresh" content="30">{{end}}{{end}}
 {{define "content"}}
 <div class="page-header">
   <h1>My namespaces</h1>
@@ -7,7 +7,7 @@
     {{if .NS.AnyWritable}}<a href="/assign">Assign a GPU to a namespace</a>{{end}}</p>
   <p class="muted">Only namespaces with a team label are listed. A namespace of yours that is missing was not labelled: ask your cluster administrator (label key <code>{{.NS.TeamKey}}</code>).</p>
   {{with .NS.FiguresAsOf}}<p class="muted">Figures as of {{withLocalTimes .}}; they can trail the cluster by a moment.</p>{{end}}
-  {{if .NS.InFlight}}<p class="muted">This page refreshes every 5 s while a reservation is being placed or released.</p>{{end}}
+  {{if .NS.Placing}}<p class="muted">This page refreshes every 5 s while a reservation is being placed or released.</p>{{else if .NS.Waiting}}<p class="muted">This page refreshes every 30 s while a reservation waits for a free slice.</p>{{end}}
 </div>
 {{range .NS.Releases}}<div class="alert alert-warning" role="status"><a href="#{{.Anchor}}">{{.Namespace}}/{{.Name}}</a>: {{withLocalTimes .Usage.Banner}}</div>
 {{end}}
@@ -118,7 +118,7 @@
     </div>
     {{end}}
     <dl class="facts">
-      <dt>Pool and size</dt><dd>{{.PoolTitle}}, {{if .Cards}}{{.Cards}} whole card{{if ne .Cards 1}}s{{end}}{{else}}{{gb .Memory}}{{end}}</dd>
+      <dt>Pool and slice</dt><dd>{{.PoolTitle}}, {{if .Cards}}{{.Cards}} whole card{{if ne .Cards 1}}s{{end}}{{else}}{{gb .Memory}}{{end}}</dd>
       {{/* The status in the portal's words (decision 42): nothing for a Reserved one; the raw names stay under Raw names. */}}{{if .StatusText}}<dt>Status</dt><dd>{{withLocalTimes (gb .StatusText)}}</dd>{{end}}
       {{if or .ReadableDevice .Device}}<dt>Device</dt><dd>{{if .ReadableDevice}}{{.ReadableDevice}}{{else}}{{.Device}}{{if .Model}} <span class="muted">{{.Model}}</span>{{end}}{{end}}
         <details><summary>Raw names</summary>
@@ -138,7 +138,7 @@
       <summary>Use it in a pod</summary>
       <p class="muted">Reference the claim by name in the pod's resourceClaims:</p>
       <div class="code-block">
-      <pre class="snippet" id="pod-{{.Anchor}}">{{.Manifest}}</pre>
+      <pre class="snippet" id="pod-{{.Anchor}}" tabindex="0">{{.Manifest}}</pre>
       <button type="button" class="btn btn-link" data-copy="pod-{{.Anchor}}" hidden>Copy</button>
       </div>
       <p class="muted"><a href="/help#examples-that-use-your-reservation">More examples</a>: a notebook, vLLM and Triton.</p>
@@ -195,7 +195,7 @@
     {{if .Problem}}<p class="muted">{{.Problem}}</p>
     {{else if .Rows}}
     <table class="table table-compact">
-      <thead><tr><th scope="col">Name</th><th scope="col">Pool and size</th><th scope="col">From</th><th scope="col">To</th><th scope="col">Ended</th></tr></thead>
+      <thead><tr><th scope="col">Name</th><th scope="col">Pool and slice</th><th scope="col">From</th><th scope="col">To</th><th scope="col">Ended</th></tr></thead>
       <tbody>
       {{range .Rows}}<tr><th scope="row"><span class="nowrap">{{.Name}}</span></th><td class="nowrap">{{.PoolSize}}</td><td>{{template "localtime" .From}}</td><td>{{template "localtime" .To}}</td><td>{{.Ended}}</td></tr>
       {{end}}

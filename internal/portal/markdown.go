@@ -181,7 +181,7 @@ func (r *guideRenderer) code(lines []string, i, indent int) int {
 	if r.snippets > 1 {
 		id = fmt.Sprintf("%s-%d", id, r.snippets)
 	}
-	fmt.Fprintf(&r.b, "<div class=\"code-block\">\n<pre class=\"snippet\" id=\"%s\">%s</pre>\n"+
+	fmt.Fprintf(&r.b, "<div class=\"code-block\">\n<pre class=\"snippet\" id=\"%s\" tabindex=\"0\">%s</pre>\n"+
 		"<button type=\"button\" class=\"btn btn-link\" data-copy=\"%s\" hidden>Copy</button>\n</div>",
 		id, template.HTMLEscapeString(strings.Join(body, "\n")), id)
 	return min(i+1, len(lines))

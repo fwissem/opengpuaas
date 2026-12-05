@@ -2,6 +2,7 @@ package portal
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -85,7 +86,7 @@ func TestPastRows(t *testing.T) {
 	short.Intervals[0].End = day(7).Add(20 * time.Second)
 	long := pastRecord("u6", "team-b", day(8), 50, v1alpha1.UsageEndExpired)
 	for _, r := range pastRows(nil, []billing.Record{short, long}) {
-		if want := map[string]string{"res-u5": "less than 1 min", "res-u6": "2 d 2 h"}[r.Name]; r.Duration != want {
+		if want := map[string]string{"res-u5": "< 1 min", "res-u6": "2 d 2 h"}[r.Name]; r.Duration != want {
 			t.Errorf("%s: duration %q, want %q", r.Name, r.Duration, want)
 		}
 	}
@@ -145,7 +146,7 @@ func TestNamespacesPastReservations(t *testing.T) {
 			t.Errorf("My namespaces shows %s", gone)
 		}
 	}
-	if heads := tableHeaders(teamB); len(heads) != 2 || strings.Join(heads[1], ",") != "Name,Pool and size,From,To,Ended" {
+	if heads := tableHeaders(teamB); len(heads) != 2 || strings.Join(heads[1], ",") != "Name,Pool and slice,From,To,Ended" {
 		t.Errorf("team-b tables %q", heads)
 	}
 	// The API is unchanged.
@@ -224,5 +225,25 @@ func TestNamespacesEmptyStateAfterReservationsEnded(t *testing.T) {
 	}
 	if teamC := namespaceSection(body, "team-c"); !strings.Contains(teamC, "No reservations yet") {
 		t.Errorf("team-c, without any:\n%s", textOf(teamC))
+	}
+}
+
+// Decision 42: a past reservation whose device was a whole card (the
+// catalog's rule) reads "1 card", never "80 GB slice", even when its record
+// carries no card count (a sliced pool).
+func TestPastRowsNameWholeCards(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	cat := s.srv.catalog(t.Context())
+	whole := billed("w1", "team-b", "team-b", 80, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), 1, nil)
+	whole.EndReason = v1alpha1.UsageEndDeleted
+	slice := billed("s1", "team-b", "team-b", 20, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), 1, nil)
+	slice.EndReason = v1alpha1.UsageEndDeleted
+	for name, want := range map[string]string{"res-w1": "SIM-A 80" + nb + "GB, 1 card", "res-s1": "SIM-A 80" + nb + "GB, 20 GB slice"} {
+		rows := pastRows(cat, []billing.Record{whole, slice})
+		i := slices.IndexFunc(rows, func(r pastRow) bool { return r.Name == name })
+		if i < 0 || rows[i].PoolSize != want {
+			t.Errorf("%s: %+v, want %q", name, rows, want)
+		}
 	}
 }

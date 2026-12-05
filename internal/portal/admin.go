@@ -380,7 +380,7 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 	}
 	// The requests waiting, from the list this page reads anyway; the badge
 	// and the bell take the count from the cache render fills.
-	page.Tiles = adminTiles(list.Items, s.setApprovalsWaiting(countUndecided(list.Items)), inv)
+	page.Tiles = adminTiles(list.Items, s.setApprovalsWaiting(countUndecided(list.Items)), inv, page.SourceDown != "")
 	data.AdminA = page
 	s.render(w, r, "admin", data)
 }
@@ -389,13 +389,19 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 // over every reservation listed, before the filters, the requests waiting
 // for a decision, and the cards of inv; nil inv (the inventory cannot be
 // read) leaves the Cards tile out rather than show a figure it cannot know.
-func adminTiles(items []v1alpha1.GPUReservation, waiting int, inv *InventoryView) []tile {
+// sourceDown (the activity source is unavailable) makes the Idle tile say
+// that nothing is measured instead of a count (decision 42).
+func adminTiles(items []v1alpha1.GPUReservation, waiting int, inv *InventoryView, sourceDown bool) []tile {
 	named := []v1alpha1.GPUReservationPhase{v1alpha1.PhaseReserved, v1alpha1.PhasePending, v1alpha1.PhaseExpired,
 		v1alpha1.PhaseReleasing, v1alpha1.PhaseFailed}
 	phases := map[v1alpha1.GPUReservationPhase]int{}
-	idle, other := 0, 0
+	idle, other, onList := 0, 0, 0
 	for i := range items {
 		a := &items[i]
+		if waitingOf(a) != nil {
+			onList++ // on a waiting list: "waiting", the chip's word, not its phase
+			continue
+		}
 		if !slices.Contains(named, a.Status.Phase) {
 			other++ // not reconciled yet, or a phase this page does not name
 		}
@@ -412,6 +418,9 @@ func adminTiles(items []v1alpha1.GPUReservation, waiting int, inv *InventoryView
 		if n := phases[ph]; n > 0 {
 			counts = append(counts, strconv.Itoa(n)+" "+strings.ToLower(string(ph)))
 		}
+		if ph == v1alpha1.PhasePending && onList > 0 {
+			counts = append(counts, strconv.Itoa(onList)+" waiting")
+		}
 	}
 	if other > 0 {
 		counts = append(counts, strconv.Itoa(other)+" other")
@@ -419,10 +428,14 @@ func adminTiles(items []v1alpha1.GPUReservation, waiting int, inv *InventoryView
 	if len(counts) == 0 {
 		counts = []string{"none yet"}
 	}
+	idleTile := tile{Label: "Idle", Figure: strconv.Itoa(idle), Note: "reserved, no GPU activity"}
+	if sourceDown {
+		idleTile = tile{Label: "Idle", Figure: "not measured", Note: "the activity source is unavailable"}
+	}
 	tiles := []tile{
 		{Label: "Reservations", Figure: strconv.Itoa(len(items)), Note: strings.Join(counts, ", ")},
 		{Label: "Waiting for approval", Figure: strconv.Itoa(waiting), Note: "Lifetime requests; see Approvals"},
-		{Label: "Idle", Figure: strconv.Itoa(idle), Note: "reserved, no GPU activity"},
+		idleTile,
 	}
 	if inv != nil {
 		tiles = append(tiles, cardsTile(inv))
@@ -753,7 +766,9 @@ func adminProblem(ga *v1alpha1.GPUReservation, v *AssignmentView) (word, why str
 		return "Idle", u.Label + "."
 	}
 	if w := v.Waiting; w != nil {
-		return "Waiting", fmt.Sprintf("Position %d of %d in the waiting list of its pool and size (best effort).", w.Position, w.Length)
+		// The status chip already reads Waiting (decision 42): the panel
+		// says the place, the cell adds no second word.
+		return "", fmt.Sprintf("Position %d of %d in the waiting list of its pool and size (best effort).", w.Position, w.Length)
 	}
 	return "", ""
 }

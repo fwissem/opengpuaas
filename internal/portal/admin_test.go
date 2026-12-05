@@ -657,8 +657,14 @@ func TestAdminFragmentationPage(t *testing.T) {
 			t.Errorf("the fragmentation page holds %q", bad)
 		}
 	}
-	if !regexp.MustCompile(`(?s)frag-other-pool</code> <span class="muted">20` + nb + `GB on &lt;script&gt;alert\(1\)&lt;/script&gt; #1, 20 GB slice, 0 pods</span>.*?<details><summary>Raw device</summary><code>card-0-part-2`).MatchString(body) {
+	if !regexp.MustCompile(`(?s)frag-other-pool</code> <span class="muted">20` + nb + `GB on &lt;script&gt;alert\(1\)&lt;/script&gt; #1, 20 GB slice, 0 pods</span>.*?<details><summary>Raw names</summary><code>card-0-part-2`).MatchString(body) {
 		t.Error("pool-b's assignment is not on its card")
+	}
+	// Decision 42: the words of the page: an empty card, free slices, raw
+	// names folded as elsewhere.
+	if !strings.Contains(body, "the free slices") || strings.Contains(body, ">Whole</span>") ||
+		strings.Contains(body, "<summary>Identity</summary>") || strings.Contains(body, "Shapes left") {
+		t.Errorf("the page keeps the old words:\n%s", textOf(mainContent(body)))
 	}
 }
 
@@ -935,7 +941,7 @@ func TestAdminDetailPanel(t *testing.T) {
 	panel = adminPanel(t, body, "other/opted-out")
 	containsAll(t, "the panel of a reservation without team access", panel,
 		"<dt>Deleted on / pods stopped on</dt><dd>"+stamp(deleteAfter.Time), "no team label, until "+stamp(gone.Status.ExpiresAt.Time),
-		`<div class="code-block"><pre class="snippet" id="team-other/opted-out"><code>oc label namespace other `+teams.DefaultTeamKey+`=old-team</code></pre>`,
+		`<div class="code-block"><pre class="snippet" id="team-other/opted-out" tabindex="0"><code>oc label namespace other `+teams.DefaultTeamKey+`=old-team</code></pre>`,
 		`<button type="button" class="btn btn-link" data-copy="team-other/opted-out" hidden>Copy</button>`, "<code>node-a</code>")
 	if strings.Contains(adminMainRow(t, body, "other/opted-out"), "oc label") {
 		t.Error("the team access command is still in the row")
@@ -1255,6 +1261,7 @@ func TestAdminReservationsTiles(t *testing.T) {
 	s.kube.put(idleAt("team-b", "idle", v1alpha1.PhaseReserved))
 	waitingLifetimeRequest(s, "team-b", "wanted")
 	s.kube.put(at("team-c", "pending", v1alpha1.PhasePending))
+	s.kube.put(waitingAssignment(s, "queued", 1, 1)) // on the waiting list: "waiting", not "pending" (decision 42)
 	// Idle but not a running reservation: in its expiry grace, being
 	// released, or Reserved and already deleted. None counts as idle.
 	s.kube.put(idleAt("team-c", "old", v1alpha1.PhaseExpired))
@@ -1265,7 +1272,7 @@ func TestAdminReservationsTiles(t *testing.T) {
 	// Not reconciled yet: no phase, counted as other so the note adds up.
 	s.kube.put(at("team-c", "fresh", ""))
 	want := `<dl class="tiles">` +
-		`<div class="tile"><dt>Reservations</dt><dd class="tile-figure">8</dd><dd class="tile-note">4 reserved, 1 pending, 1 expired, 1 releasing, 1 other</dd></div>` +
+		`<div class="tile"><dt>Reservations</dt><dd class="tile-figure">9</dd><dd class="tile-note">4 reserved, 1 pending, 1 waiting, 1 expired, 1 releasing, 1 other</dd></div>` +
 		`<div class="tile"><dt>Waiting for approval</dt><dd class="tile-figure">1</dd><dd class="tile-note">Lifetime requests; see Approvals</dd></div>` +
 		`<div class="tile"><dt>Idle</dt><dd class="tile-figure">1</dd><dd class="tile-note">reserved, no GPU activity</dd></div>` +
 		`<div class="tile"><dt>Cards</dt><dd class="tile-figure">3</dd><dd class="tile-note">in 2 pools</dd></div>` +
@@ -1281,22 +1288,23 @@ func TestAdminReservationsTiles(t *testing.T) {
 }
 
 // Each Admin page's h1 is its section's name (the Administration group of
-// the side menu says where the page is); the <title> keeps "Admin: ...".
+// the side menu says where the page is); the <title> is the page's own
+// name, cased as the user pages' (decision 42).
 func TestAdminPageHeadings(t *testing.T) {
 	t.Parallel()
 	s := newWriteServer(t)
 	for _, tc := range []struct{ path, h1, title string }{
-		{"/admin", "Reservations", "Admin: reservations"},
-		{"/admin/namespaces", "Namespaces", "Admin: namespaces"},
-		{"/admin/teams", "Teams", "Admin: teams"},
-		{"/admin/teams/team-a", "Team team-a", ""},
-		{"/admin/pools", "Pools", "Admin: pools"},
-		{"/admin/settings", "Settings", "Admin: settings"},
-		{"/admin/approvals", "Approvals", "Admin: approvals"},
-		{"/admin/fragmentation", "Fragmentation", "Admin: fragmentation"},
-		{"/admin/billing", "Billing", "Admin: billing"},
-		{"/admin/past", "Past reservations", "Admin: past reservations"},
-		{"/admin/guide", "Guide", "Admin: guide"},
+		{"/admin", "Reservations", "Reservations"},
+		{"/admin/namespaces", "Namespaces", "Namespaces"},
+		{"/admin/teams", "Teams", "Teams"},
+		{"/admin/teams/team-a", "Team team-a", "Team team-a"},
+		{"/admin/pools", "Pools", "Pools"},
+		{"/admin/settings", "Settings", "Settings"},
+		{"/admin/approvals", "Approvals", "Approvals"},
+		{"/admin/fragmentation", "Fragmentation", "Fragmentation"},
+		{"/admin/billing", "Billing", "Billing (all teams)"},
+		{"/admin/past", "Past reservations", "Past reservations"},
+		{"/admin/guide", "Guide", "Guide"},
 	} {
 		body := s.do(http.MethodGet, tc.path, "root").Body.String()
 		if !strings.Contains(body, "<h1>"+tc.h1+"</h1>") || strings.Count(body, "<h1") != 1 {
@@ -1458,5 +1466,23 @@ func TestAdminEmptyStates(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Decision 42: the Renew form proposes the duration in days and accepts
+// days, as every other duration a reader meets.
+func TestAdminRenewInDays(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	now := s.clk.Now()
+	ga := reservedAssignment("team-b", "used", now.Add(-time.Hour), now.Add(5*time.Hour))
+	s.kube.put(ga)
+	row := adminMainRow(t, s.do("GET", "/admin", "root").Body.String(), "team-b/used")
+	if !regexp.MustCompile(`Duration from creation: <input type="text" name="duration" value="\d+ days?"`).MatchString(row) {
+		t.Errorf("the Renew form is not in days:\n%s", row)
+	}
+	rec := s.adminPost(t, "/admin/assignments/team-b/used/renew", "root", renewForm(s.kube.get("team-b", "used"), "5 days"), true)
+	if rec.Code != http.StatusSeeOther || s.kube.get("team-b", "used").Spec.Duration.Duration != 5*day {
+		t.Errorf("renew with 5 days: %d, duration %v", rec.Code, s.kube.get("team-b", "used").Spec.Duration)
 	}
 }

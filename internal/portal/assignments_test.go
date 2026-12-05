@@ -271,8 +271,8 @@ func TestRenewProposalKeepsCurrentDuration(t *testing.T) {
 		s.kube.mu.Unlock()
 		s.kube.put(reservedAssignment("team-b", "long", now.Add(-time.Hour), now.Add(47*time.Hour))) // 48h
 		body := s.do("GET", "/admin", "root").Body.String()
-		if !strings.Contains(body, `action="/admin/assignments/team-b/long/renew"`) || !strings.Contains(body, `name="duration" value="48h"`) {
-			t.Errorf("the Renew form does not propose the current 48h:\n%s", body)
+		if !strings.Contains(body, `action="/admin/assignments/team-b/long/renew"`) || !strings.Contains(body, `name="duration" value="2 days"`) {
+			t.Errorf("the Renew form does not propose the current 48h as 2 days:\n%s", body)
 		}
 	})
 	t.Run("maximum lowered", func(t *testing.T) {
@@ -394,7 +394,7 @@ func TestNamespacesShowWholeCards(t *testing.T) {
 	ga.Spec.Memory, ga.Spec.Cards = nil, &two
 	s.kube.put(ga)
 	body := s.do("GET", "/namespaces", "alice").Body.String()
-	if !regexp.MustCompile(`<dt>Pool and size</dt><dd>[^<]+, 2 whole cards</dd>`).MatchString(body) {
+	if !regexp.MustCompile(`<dt>Pool and slice</dt><dd>[^<]+, 2 whole cards</dd>`).MatchString(body) {
 		t.Errorf("the page does not show the cards:\n%s", mainContent(body))
 	}
 	api := s.do("GET", "/api/v1/namespaces/team-b/assignments", "alice").Body.String()
@@ -799,7 +799,7 @@ func TestPodSnippetCopy(t *testing.T) {
 	s.kube.put(reservedAssignment("team-b", "long", now.Add(-time.Hour), now.Add(23*time.Hour)))
 	block := assignmentOf(t, s.do("GET", "/namespaces", "alice").Body.String(), "team-b", "long")
 	for _, want := range []string{
-		`<pre class="snippet" id="pod-team-b/long">`,
+		`<pre class="snippet" id="pod-team-b/long" tabindex="0">`,
 		`<button type="button" class="btn btn-link" data-copy="pod-team-b/long" hidden>Copy</button>`,
 	} {
 		if !strings.Contains(block, want) {
@@ -815,7 +815,7 @@ func TestLeftText(t *testing.T) {
 		left     time.Duration
 		expected string
 	}{
-		{name: "under a minute", left: 59 * time.Second, expected: "less than 1 min"},
+		{name: "under a minute", left: 59 * time.Second, expected: "< 1 min"},
 		{name: "minutes", left: 6*time.Minute + 30*time.Second, expected: "6 min"},
 		{name: "just under an hour", left: time.Hour - time.Second, expected: "59 min"},
 		{name: "one hour", left: time.Hour, expected: "1 h"},
@@ -874,5 +874,23 @@ func TestNamespacesNoReservationEmptyState(t *testing.T) {
 	s.kube.put(reservedAssignment("team-b", "busy", now.Add(-time.Hour), now.Add(5*time.Hour)))
 	if body := s.do("GET", "/namespaces", "alice").Body.String(); !strings.Contains(body, `<a href="/assign?namespace=team-b">Assign a GPU here</a>`) {
 		t.Error("team-b with a reservation lost the title link Assign a GPU here")
+	}
+}
+
+// Security review of decision 42: a reservation on a waiting list can wait
+// for days, so a page with only waiting reservations refreshes every 30 s
+// and says so; the 5 s refresh is for a placement or a release alone.
+func TestNamespacesRefreshSlowlyWhileWaiting(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	s.kube.put(waitingAssignment(s, "queued", 2, 3))
+	body := namespacesBody(t, s)
+	for _, want := range []string{`<meta http-equiv="refresh" content="30">`, "This page refreshes every 30 s while a reservation waits for a free slice."} {
+		if strings.Count(body, want) != 1 {
+			t.Errorf("the page with a waiting reservation lacks %q once", want)
+		}
+	}
+	if strings.Contains(body, `content="5"`) || strings.Contains(body, "every 5 s") {
+		t.Error("a waiting reservation refreshes the page every 5 s")
 	}
 }

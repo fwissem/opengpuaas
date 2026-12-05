@@ -142,6 +142,10 @@ func TestAdminApprovalsOffersToSetALifetimeLimit(t *testing.T) {
 	if !strings.Contains(f.HTML, "disabled") || !strings.Contains(f.HTML, teamLink) {
 		t.Errorf("the approve form of a request blocked by limit 0 lacks the disabled button or the action:\n%s", f.HTML)
 	}
+	// The instruction once (decision 42): the Lifetime limit cell keeps the chip alone.
+	if !strings.Contains(body, `<td><span class="label label-orange">limit 0</span></td>`) {
+		t.Errorf("the Lifetime limit cell repeats the instruction:\n%s", textOf(mainContent(body)))
+	}
 	s.kube.gpuTeams = nil
 	body = s.do(http.MethodGet, "/admin/approvals", "root").Body.String()
 	const poolLink = `<a class="btn btn-secondary" href="/admin/pools?pool=pool-a&amp;lifetime=20&amp;back=approvals#lifetimeLimit-pool-a">Set a lifetime limit</a>`
@@ -218,7 +222,8 @@ func TestAdminApprovalsApproveDisabledWhenItDoesNotFit(t *testing.T) {
 		active      string
 		want        []string
 	}{
-		{"no limit set", "", "", []string{"The lifetime limit of team team-b on", "is 0", `href="/admin/pools#pool-pool-a"`, `href="/admin/teams/team-b"`}},
+		// The instruction once, with its action (decision 42): no second pair of links in the Lifetime limit cell.
+		{"no limit set", "", "", []string{"The lifetime limit of team team-b on", "is 0", "Set a lifetime limit", "back=approvals#lifetimeLimit-pool-a"}},
 		{"limit 0", "0", "", []string{"is 0"}},
 		{"short", "30Gi", "20Gi", []string{"10 GB left of 30 GB", "20 GB needed"}},
 	} {
@@ -316,6 +321,11 @@ func TestAdminRefuseWritesTheReason(t *testing.T) {
 	// The trail carries the typed reason (decision 42), not a field name.
 	if tr := trailOf(s.kube.get("team-b", "wanted")); len(tr) != 1 || len(s.kube.writes) != 1 || tr[0].What != "Refused Lifetime for team-b/wanted: no room this quarter" {
 		t.Errorf("writes %v, trail %+v", s.kube.writes, tr)
+	}
+	// The toast of a refusal is neutral, not a green success (decision 42).
+	page := s.do(http.MethodGet, "/admin/approvals", "root", "Cookie", flashCookie+"=lifetime-refused").Body.String()
+	if !strings.Contains(page, `<div class="pf-v6-c-alert pf-m-inline pf-m-info" role="status" data-toast>`) || !strings.Contains(page, `<span class="pf-v6-screen-reader">Info alert: </span>Lifetime refused.`) || strings.Contains(page, "pf-m-success") {
+		t.Errorf("the refusal toast is not a neutral info alert:\n%s", mainContent(page))
 	}
 }
 
@@ -802,4 +812,16 @@ func formAction(body, action string) bool {
 		}
 	}
 	return false
+}
+
+// Security review of decision 41: the prefill trims the query values before
+// they reach the form.
+func TestLimitPrefillTrimsTheQuery(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	r := httptest.NewRequest(http.MethodGet, "/admin/teams/team-b?pool=+pool-a+&lifetime=+20+&back=approvals", nil)
+	pool, size, ok := limitPrefill(r, s.srv.catalog(t.Context()))
+	if !ok || pool != "pool-a" || size != "20" {
+		t.Errorf("limitPrefill = %q, %q, %v; want pool-a, 20, true", pool, size, ok)
+	}
 }

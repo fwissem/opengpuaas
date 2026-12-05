@@ -1,4 +1,4 @@
-{{define "title"}}Admin: reservations - OpenGPUaaS{{end}}
+{{define "title"}}Reservations - OpenGPUaaS{{end}}
 {{define "content"}}
 <div class="page-header">
   <h1>Reservations</h1>
@@ -46,7 +46,7 @@
 <input type="hidden" name="{{$field}}" value="{{$csrf}}">
 <input type="hidden" name="uid" value="{{.UID}}">
 <input type="hidden" name="generation" value="{{.Generation}}">
-<label>Duration from creation <input type="text" name="duration" value="{{.RenewDefault}}" size="6" maxlength="32" required></label>
+<label>Duration from creation: <input type="text" name="duration" value="{{.RenewDefault}}" size="8" maxlength="32" required></label>
 <button type="submit" class="btn btn-secondary">Renew</button>
 </form></li>{{end}}
 {{if .CanMakeLifetime}}<li><a href="/admin/assignments/{{.Namespace}}/{{.Name}}/lifetime?uid={{.UID}}">Make Lifetime…</a></li>{{end}}
@@ -73,7 +73,7 @@
 {{if .StopText}}<dt>Deleted on / pods stopped on</dt><dd>pods stopped on {{template "localtime" .DeleteAfter}}</dd>{{else if .DeleteText}}<dt>Deleted on / pods stopped on</dt><dd>{{template "localtime" .DeleteAfter}}</dd>{{end}}
 <dt>Team access</dt><dd>{{if .AccessWithdrawn}}<span class="label label-orange">{{.AccessWithdrawn}}, until {{if .ExpiresAt}}{{template "localtime" .ExpiresAt}}{{else}}its expiry{{end}}</span>
 {{if eq .AccessReason "TeamDisabled"}}<p>To give it back, an administrator switches the GPUTeam of team {{.Team}} on.</p>{{else if and $key .Team (or (eq .AccessReason "NoTeamLabel") (eq .AccessReason "TeamChanged"))}}<p>To give it back, a cluster administrator runs:</p>
-<div class="code-block"><pre class="snippet" id="team-{{.Anchor}}"><code>oc label namespace {{.Namespace}} {{$key}}={{.Team}}</code></pre>
+<div class="code-block"><pre class="snippet" id="team-{{.Anchor}}" tabindex="0"><code>oc label namespace {{.Namespace}} {{$key}}={{.Team}}</code></pre>
 <button type="button" class="btn btn-link" data-copy="team-{{.Anchor}}" hidden>Copy</button></div>{{end}}{{else if .Team}}{{.Team}}{{else}}<span class="muted">-</span>{{end}}
 {{if and .Notice (or .Reclaimed (not .AccessWithdrawn))}}<p>{{gb .Notice}}</p>{{end}}{{range .Holds}}<p>{{gb .}}</p>{{end}}</dd>
 {{if .Chip}}<dt>Lifetime request</dt><dd><span class="label{{with .ChipClass}} {{.}}{{end}}">{{.Chip}}</span>{{with .ChipNote}} {{.}}{{end}}</dd>{{end}}
