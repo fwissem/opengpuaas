@@ -304,6 +304,23 @@ func TestGPUReservationPoolIsImmutable(t *testing.T) {
 	}
 }
 
+// memoryNotQuantity is the CRD's refusal of a spec.memory that is not a
+// quantity.
+const memoryNotQuantity = "memory must be a quantity, for example 40Gi"
+
+// TestGPUReservationRefusesUnparseableMemory (F2): a spec.memory that the
+// quantity pattern admits but resource.ParseQuantity refuses would make every
+// typed list of GPUReservations undecodable; the CRD refuses it, whoever
+// writes it.
+func TestGPUReservationRefusesUnparseableMemory(t *testing.T) {
+	alice := clientAs(t, aliceIdentity)
+	ns := policyNamespace(t, true, nil)
+	for _, memory := range []string{"1e1.5", "1e99999999999999999999", strings.Repeat("1", 65)} {
+		err := alice.Create(testCtx(t), unstructuredAssignment(ns, "unparseable", testPoolB, memory), client.DryRunAll)
+		wantInvalid(t, "spec.memory "+memory, err, memoryNotQuantity)
+	}
+}
+
 // sliceOf is a spec.memory of the given size.
 func sliceOf(size string) *resource.Quantity { return ptr.To(resource.MustParse(size)) }
 

@@ -79,6 +79,30 @@ func TestDaysNotDoubleCounted(t *testing.T) {
 	}
 }
 
+// At most three days are kept per pool; a day older than all three is not
+// kept and an evicted day is never the one just counted: every loss is
+// counted as dropped, none is silent.
+func TestDaysBoundNeverOrphans(t *testing.T) {
+	d := NewDays([]string{"a"}, []string{"OverQuota"})
+	for i := 1; i <= 3; i++ {
+		d.Refuse("a", "OverQuota", t0.Add(time.Duration(i)*24*time.Hour))
+	}
+	// A failed write gives back an older day.
+	d.Requeue("a", []*DayDelta{{Day: t0.Truncate(24 * time.Hour), Refused: map[string]int32{"OverQuota": 5}}})
+	if n := d.TakeDropped(); n != 1 {
+		t.Errorf("dropped %d, want the older day counted once", n)
+	}
+	// A newer day evicts the oldest kept, not itself.
+	d.Refuse("a", "OverQuota", t0.Add(4*24*time.Hour))
+	got := d.Take("a")
+	if len(got) != 3 || !got[2].Day.Equal(t0.Add(4*24*time.Hour).Truncate(24*time.Hour)) || got[2].Refused["OverQuota"] != 1 {
+		t.Fatalf("days %+v, want the three newest with the new day counted", got)
+	}
+	if n := d.TakeDropped(); n != 1 {
+		t.Errorf("dropped %d, want the evicted day counted", n)
+	}
+}
+
 func TestAddDayWindow(t *testing.T) {
 	var daily *v1alpha1.PoolDaily
 	day := t0.Truncate(24 * time.Hour)

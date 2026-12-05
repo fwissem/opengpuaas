@@ -130,3 +130,32 @@ func TestAccumulatorClamps(t *testing.T) {
 		t.Fatalf("point %+v, want the bounds", p)
 	}
 }
+
+// A value that is not a number (an overflow of the sums) is no reading,
+// never an out-of-range integer.
+func TestClampNotFinite(t *testing.T) {
+	for _, v := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+		if got := clamp(v, 100); got != none {
+			t.Errorf("clamp(%v) = %d, want %d", v, got, none)
+		}
+	}
+}
+
+// A slot closed again after its point was taken (a late poll) never wins
+// over the requeued point closed first.
+func TestAccumulatorRequeueKeepsFirstClosed(t *testing.T) {
+	a := NewAccumulator[string](step, maxSpan)
+	for i := 1; i <= 4; i++ {
+		a.Add("r", t0.Add(time.Duration(i)*time.Minute), time.Minute, sample(9216, 35))
+	}
+	a.Close(t0.Add(step), nil)
+	full := a.Take()["r"]
+	// A late poll covering the slot's last minute, after the take.
+	a.Add("r", t0.Add(step), time.Minute, sample(1, 1))
+	a.Close(t0.Add(step+time.Second), nil)
+	a.Requeue("r", full)
+	got := a.Take()["r"]
+	if len(got) != 1 || got[0].Point != pt(9216, 35) {
+		t.Fatalf("pending %+v, want the full point of the slot", got)
+	}
+}

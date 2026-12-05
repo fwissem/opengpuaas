@@ -111,10 +111,13 @@ spec:
           o.kind == "GPUReservation" && o.apiVersion.startsWith("opengpuaas.io/"))
     - name: claimControllerUIDs
       expression: variables.assignmentControllerRefs.map(o, o.uid)
-    # Creation: the requests of the new claim.
+    # Creation: the requests of the new claim. A claim without requests has
+    # them null, not absent (has() is true): the type check gives the rules
+    # below an empty list instead of an evaluation error (F16).
     - name: requests
       expression: >-
-        has(object.spec.devices) && has(object.spec.devices.requests) ? object.spec.devices.requests : []
+        has(object.spec.devices) && has(object.spec.devices.requests) &&
+        type(object.spec.devices.requests) == list ? object.spec.devices.requests : []
     # The two shapes of the single request: exact, or alternatives.
     - name: isExact
       expression: >-

@@ -363,6 +363,8 @@ spec:
                 x-kubernetes-validations:
                 - message: lifetimeLimit must be a non-negative quantity
                   rule: type(self) != int || self >= 0
+                - message: lifetimeLimit must be a quantity, for example 80Gi
+                  rule: isQuantity(self)
               maintenance:
                 description: |-
                   Maintenance are the cards an administrator takes out of service from
@@ -468,6 +470,8 @@ spec:
                 x-kubernetes-validations:
                 - message: teamQuota must be a non-negative quantity
                   rule: type(self) != int || self >= 0
+                - message: teamQuota must be a quantity, for example 80Gi
+                  rule: isQuantity(self)
               wholeCardOnlyCards:
                 description: |-
                   WholeCardOnlyCards are the cards of a Sliced pool reserved for
@@ -551,6 +555,9 @@ spec:
                   the cards differ.
                 pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                 x-kubernetes-int-or-string: true
+                x-kubernetes-validations:
+                - message: cardMemory must be a quantity, for example 80Gi
+                  rule: size(string(self)) <= 64 && isQuantity(string(self))
               cards:
                 description: Cards is the number of cards that hold the pool's devices.
                 format: int32
@@ -990,10 +997,14 @@ spec:
                   the pool offers, for example 20Gi. It is matched against the memory
                   capacity the DRA driver advertises for the pool's devices. Required
                   on a sliced pool (admission and the controller), absent on a
-                  whole-card pool. Immutable.
+                  whole-card pool. Immutable. A quantity of at most 64 characters (the
+                  rule refuses strings such as 1e1.5, which the pattern admits but no
+                  client can decode).
                 pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                 x-kubernetes-int-or-string: true
                 x-kubernetes-validations:
+                - message: memory must be a quantity, for example 40Gi
+                  rule: size(string(self)) <= 64 && isQuantity(string(self))
                 - message: memory is immutable
                   rule: self == oldSelf
               pool:
@@ -1413,6 +1424,8 @@ spec:
                       x-kubernetes-validations:
                       - message: lifetimeLimit must be a non-negative quantity
                         rule: type(self) != int || self >= 0
+                      - message: lifetimeLimit must be a quantity, for example 80Gi
+                        rule: isQuantity(self)
                     namespaceCaps:
                       description: |-
                         NamespaceCaps limit single namespaces of the team inside its quota; a
@@ -1435,6 +1448,8 @@ spec:
                             x-kubernetes-validations:
                             - message: memory must be a non-negative quantity
                               rule: type(self) != int || self >= 0
+                            - message: memory must be a quantity, for example 80Gi
+                              rule: isQuantity(self)
                           namespace:
                             maxLength: 63
                             pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
@@ -1468,6 +1483,8 @@ spec:
                       x-kubernetes-validations:
                       - message: quota must be a non-negative quantity
                         rule: type(self) != int || self >= 0
+                      - message: quota must be a quantity, for example 80Gi
+                        rule: isQuantity(self)
                   required:
                   - pool
                   type: object
@@ -2739,6 +2756,15 @@ rules:
   verbs:
   - get
   - patch
+- apiGroups:
+  - opengpuaas.io
+  resourceNames:
+  - cluster
+  resources:
+  - opengpuaas
+  verbs:
+  - get
+  - patch
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -2832,6 +2858,7 @@ rules:
   - admissionregistration.k8s.io
   resourceNames:
   - namespace-label-fence
+  - opengpuaas-write-protection
   resources:
   - validatingadmissionpolicies
   - validatingadmissionpolicybindings
@@ -3787,8 +3814,9 @@ spec:
     name: assignmentControllerRefs
   - expression: variables.assignmentControllerRefs.map(o, o.uid)
     name: claimControllerUIDs
-  - expression: 'has(object.spec.devices) && has(object.spec.devices.requests) ? object.spec.devices.requests
-      : []'
+  - expression: 'has(object.spec.devices) && has(object.spec.devices.requests) &&
+      type(object.spec.devices.requests) == list ? object.spec.devices.requests :
+      []'
     name: requests
   - expression: size(variables.requests) == 1 && has(variables.requests[0].exactly)
       && !has(variables.requests[0].firstAvailable)
@@ -4024,7 +4052,7 @@ spec:
     reason: Forbidden
   - expression: '!variables.checkDelete || variables.isAllocationPod || variables.usesProjectClaim'
     message: the GPU portal controller may delete only allocation pods (label opengpuaas.io/role=allocation
-      or controlled by a GPUReservation) and pods that use a GPU claim (spec.resourceClaims
+      and controlled by a GPUReservation) and pods that use a GPU claim (spec.resourceClaims
       names a claim gpur-*)
     reason: Forbidden
   - expression: '!variables.checkDelete || variables.isAllocationPod || variables.teamed
@@ -4036,9 +4064,11 @@ spec:
       + ")"'
     reason: Forbidden
   - expression: '!variables.checkDelete || variables.isAllocationPod || variables.immediateAnyway
-      || variables.deleteGrace < 0 || variables.deleteGrace >= variables.podGrace'
+      || variables.deleteGrace < 0 || variables.deleteGrace >= variables.podGrace
+      || variables.deleteGrace >= variables.minStopGracePeriodSeconds'
     message: 'the GPU portal controller must stop a pod gracefully: the grace period
-      may not be shorter than the pod''s terminationGracePeriodSeconds'
+      may not be shorter than the pod''s terminationGracePeriodSeconds, nor than 60
+      seconds (the minimum stopGracePeriod)'
     reason: Forbidden
   variables:
   - expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
@@ -4072,7 +4102,7 @@ spec:
         has(o.controller) && o.controller &&
         o.kind == "GPUReservation" && o.apiVersion.startsWith("opengpuaas.io/"))
     name: assignmentControllerRefs
-  - expression: variables.hasAllocationLabel || size(variables.assignmentControllerRefs)
+  - expression: variables.hasAllocationLabel && size(variables.assignmentControllerRefs)
       == 1
     name: isAllocationPod
   - expression: |-
@@ -4091,6 +4121,8 @@ spec:
   - expression: 'has(variables.pod.spec.terminationGracePeriodSeconds) ? variables.pod.spec.terminationGracePeriodSeconds
       : 30'
     name: podGrace
+  - expression: "60"
+    name: minStopGracePeriodSeconds
   - expression: |-
       !has(variables.pod.spec.nodeName) || variables.pod.spec.nodeName == "" || (has(variables.pod.status) && has(variables.pod.status.phase) &&
 
@@ -4158,6 +4190,7 @@ spec:
       variables.targets.exists(t,
 
         has(t.spec.spec.devices) && has(t.spec.spec.devices.requests) &&
+        type(t.spec.spec.devices.requests) == list &&
         t.spec.spec.devices.requests.exists(r,
           (has(r.exactly) && r.exactly.deviceClassName in variables.pools) ||
           (has(r.firstAvailable) && r.firstAvailable.exists(s, s.deviceClassName in variables.pools))))
@@ -4217,6 +4250,7 @@ spec:
       variables.targets.exists(t,
 
         has(t.spec.devices) && has(t.spec.devices.requests) &&
+        type(t.spec.devices.requests) == list &&
         t.spec.devices.requests.exists(r,
           (has(r.exactly) && r.exactly.deviceClassName in variables.pools) ||
           (has(r.firstAvailable) && r.firstAvailable.exists(s, s.deviceClassName in variables.pools))))
@@ -4398,6 +4432,9 @@ spec:
     messageExpression: '"spec.duration " + object.spec.duration + " is not a positive
       duration such as 72h"'
     reason: Forbidden
+  - expression: '!variables.memoryChanged || !has(object.spec.memory) || isQuantity(variables.memory)'
+    message: spec.memory is not a quantity, for example 40Gi
+    reason: Forbidden
   - expression: '!(variables.isCreate || variables.renewal) || (variables.maximumValid
       && variables.durationValid && duration(object.spec.duration) <= duration(variables.maximum))'
     message: 'spec.duration exceeds the maximum of this namespace''s service level,
@@ -4494,6 +4531,11 @@ spec:
     name: oldTeam
   - expression: params.data.pools.split(",").map(p, p.trim()).filter(p, p != "")
     name: pools
+  - expression: 'has(object.spec.memory) ? string(object.spec.memory) : ""'
+    name: memory
+  - expression: 'variables.isCreate || variables.memory != (has(oldObject.spec.memory)
+      ? string(oldObject.spec.memory) : "")'
+    name: memoryChanged
   - expression: 'has(object.spec.pool) ? object.spec.pool : ""'
     name: pool
   - expression: 'variables.isCreate || variables.pool != (has(oldObject.spec.pool)
@@ -4802,6 +4844,12 @@ spec:
       size(object.metadata.finalizers) == 0'
     message: the GPU portal controller sets no finalizer on a usage history
     reason: Forbidden
+  - expression: '!variables.controllerWrite || ((!has(object.metadata.annotations)
+      || size(object.metadata.annotations) == 0) && (!has(object.metadata.labels)
+      || object.metadata.labels.all(k, k in ["app.kubernetes.io/part-of", "opengpuaas.io/pool-hash"])))'
+    message: the GPU portal controller sets no annotation and only its own labels
+      on a usage history
+    reason: Forbidden
   - expression: '!variables.controllerWrite || request.resource.resource != "gpuusagehistories"
       || !has(dyn(object.spec).reservation) || (has(object.metadata.ownerReferences)
       && size(object.metadata.ownerReferences) == 1 && object.metadata.ownerReferences[0].kind
@@ -4815,10 +4863,10 @@ spec:
     reason: Forbidden
   - expression: '!variables.controllerWrite || request.resource.resource != "gpuusagehistories"
       || !has(dyn(object.spec).card) || (request.namespace == variables.applicationNamespace
-      && (!has(object.metadata.ownerReferences) || size(object.metadata.ownerReferences)
-      == 0))'
+      && object.metadata.name.matches(''^card-[0-9a-f]{16}$'') && (!has(object.metadata.ownerReferences)
+      || size(object.metadata.ownerReferences) == 0))'
     message: the GPU portal controller writes a card's usage history only in its own
-      namespace, without owner
+      namespace, without owner, named card- and 16 hexadecimal digits
     reason: Forbidden
   - expression: '!variables.controllerWrite || request.resource.resource != "gpupoolhistories"
       || (has(object.metadata.ownerReferences) && size(object.metadata.ownerReferences)
@@ -4981,6 +5029,8 @@ metadata:
 spec:
   failurePolicy: Fail
   matchConditions:
+  - expression: request.kind.kind != "Pod" || request.name.matches(r'^gpur-.*-alloc$')
+    name: pod-creation-with-an-allocation-pod-name
   - expression: request.name.matches(r'^gpur-.*-alloc$') || request.userInfo.username.startsWith("system:serviceaccount:")
     name: allocation-pod-or-service-account
   matchConstraints:
@@ -4992,6 +5042,7 @@ spec:
       operations:
       - CREATE
       resources:
+      - pods
       - pods/eviction
     - apiGroups:
       - ""
@@ -5003,11 +5054,16 @@ spec:
       - pods/exec
       - pods/attach
   validations:
-  - expression: request.userInfo.username != variables.controllerServiceAccount
+  - expression: variables.isPodCreate || request.userInfo.username != variables.controllerServiceAccount
     message: the GPU portal controller never evicts, execs into or attaches to pods
     reason: Forbidden
-  - expression: variables.isKubernetesWriter || !request.name.matches(r'^gpur-.*-alloc$')
+  - expression: variables.isPodCreate || variables.isKubernetesWriter || !variables.allocationName
     message: GPU claims and their reservations are managed by the GPU portal controller
+    reason: Forbidden
+  - expression: '!variables.isPodCreate || !variables.allocationName || variables.isKubernetesWriter
+      || request.userInfo.username == variables.controllerServiceAccount || variables.hasAllocationLabel'
+    message: 'pod names gpur-*-alloc are reserved for the GPU portal controller''s
+      allocation pods: choose another name'
     reason: Forbidden
   variables:
   - expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
@@ -5022,6 +5078,14 @@ spec:
         "system:kube-scheduler"
       ] || (request.userInfo.username.startsWith("system:node:") && request.operation == "DELETE")
     name: isKubernetesWriter
+  - expression: request.kind.kind == "Pod"
+    name: isPodCreate
+  - expression: request.name.matches(r'^gpur-.*-alloc$')
+    name: allocationName
+  - expression: has(object.metadata.labels) && type(object.metadata.labels) == map
+      && "opengpuaas.io/role" in object.metadata.labels && object.metadata.labels["opengpuaas.io/role"]
+      == "allocation"
+    name: hasAllocationLabel
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy

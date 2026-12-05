@@ -74,13 +74,13 @@ type TeamPublisher struct {
 	// readMu serialises readSettings, which the team publisher and, through
 	// NewPoolsDefault, the sizes publisher both call; it guards badKeys,
 	// badDefault, badLevelKey, badLevels, badIdle, badRelease,
-	// badReleaseDelay, badRetention, badMIG, badCreations, badStock and
-	// badRefusedTTL (the last invalid values logged, so each is logged once)
-	// and the keys-changed notification.
+	// badReleaseDelay, badRetention, badMIG, badCreations, badStock,
+	// badRefusedTTL and badStopGrace (the last invalid values logged, so
+	// each is logged once) and the keys-changed notification.
 	readMu                                               sync.Mutex
 	badKeys, badDefault, badLevelKey, badLevels, badIdle string
 	badRelease, badReleaseDelay, badRetention, badMIG    string
-	badCreations, badStock, badRefusedTTL                string
+	badCreations, badStock, badRefusedTTL, badStopGrace  string
 	// migModeChanged, when set, is called after a change of the MIG setting
 	// is stored (the sizes publisher rewrites the GPUPool conditions).
 	migModeChanged func()
@@ -136,6 +136,9 @@ type Settings struct {
 	// migMode and migTechnologyPreviewAcknowledged): it only holds new
 	// placements on pools whose driver disagrees (migGate).
 	MIGMode inventory.Mode
+	// StopGracePeriod caps the grace period of a pod stopped at a stop date
+	// (the key stopGracePeriod, F4).
+	StopGracePeriod time.Duration
 }
 
 // levelOf is the service level of a namespace with these labels under the
@@ -170,6 +173,7 @@ func NewTeamPublisher(c cache.Cache, writer client.Client, params types.Namespac
 			CreationsPerHour:         reservation.DefaultCreationsPerHour,
 			ReservationsPerNamespace: reservation.DefaultReservationsPerNamespace,
 			RefusedTTL:               reservation.DefaultRefusedReservationTTL,
+			StopGracePeriod:          DefaultStopGracePeriod,
 		})
 	}
 	return p
@@ -201,7 +205,8 @@ func (p *TeamPublisher) inForce() (Settings, bool) {
 func (p *TeamPublisher) Settings() Settings {
 	s := Settings{NewPoolsDefault: true, Idle: idleBeforeRead(), RetentionMonths: billing.DefaultRetentionMonths,
 		MIGMode: inventory.ModeStatic, CreationsPerHour: reservation.DefaultCreationsPerHour,
-		ReservationsPerNamespace: reservation.DefaultReservationsPerNamespace, RefusedTTL: reservation.DefaultRefusedReservationTTL}
+		ReservationsPerNamespace: reservation.DefaultReservationsPerNamespace, RefusedTTL: reservation.DefaultRefusedReservationTTL,
+		StopGracePeriod: DefaultStopGracePeriod}
 	if p == nil {
 		return s
 	}
@@ -358,6 +363,8 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 		p.Settings().ReservationsPerNamespace, &p.badStock, "limit on the reservations a namespace holds")
 	refusedTTL := parseKept(ctx, cm.Data[reservation.ParamRefusedReservationTTL], reservation.ParseRefusedReservationTTL,
 		p.Settings().RefusedTTL, &p.badRefusedTTL, "delay before a reservation refused for good is deleted")
+	stopGrace := parseKept(ctx, cm.Data[ParamStopGracePeriod], ParseStopGracePeriod,
+		p.Settings().StopGracePeriod, &p.badStopGrace, "stop grace period")
 	team, org := cm.Data[teams.ParamTeamLabel], cm.Data[teams.ParamOrgLabel]
 	k, err := teams.ParseKeys(team, org, "")
 	if err != nil {
@@ -384,7 +391,7 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 	// Store first: the reconcile the event triggers must read the new keys.
 	p.settings.Store(&Settings{Keys: k, NewPoolsDefault: newDefault, Levels: levels, Reservation: timed, Idle: idle,
 		RetentionMonths: retention, CreationsPerHour: creations, MIGMode: mig,
-		ReservationsPerNamespace: stock, RefusedTTL: refusedTTL})
+		ReservationsPerNamespace: stock, RefusedTTL: refusedTTL, StopGracePeriod: stopGrace})
 	if (old == nil || old.MIGMode != mig) && p.migModeChanged != nil {
 		// The GPUPools' MIGModeMismatch condition follows the setting (the
 		// sizes publisher may have run before this first read).

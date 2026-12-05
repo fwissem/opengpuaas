@@ -553,6 +553,81 @@ func TestBillingCacheExpiry(t *testing.T) {
 	}
 }
 
+// TestBillingFiguresComputedOncePerRecords (F11): while a month's records
+// are cached, the report and the exports compute that month's figures and
+// rows once, not on every request: the allocations of a request do not grow
+// with the records of the month (20,000 here, of another team). Not
+// parallel: it reads the process's allocation counter.
+func TestBillingFiguresComputedOncePerRecords(t *testing.T) {
+	s, mem := newBillingServer(t)
+	start := time.Date(2026, 1, 12, 0, 0, 0, 0, time.UTC)
+	half := billing.Weight(500_000)
+	const n = 20_000
+	for i := range n {
+		if _, err := mem.Put(t.Context(), billed(fmt.Sprint("x", i), "team-a", "team-a", 20, start, 1, &half)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, path := range []string{"/billing?month=2026-01", "/billing?month=2026-01&group=pool",
+		"/api/v1/billing/2026-01/teams/team-b/report.json", "/api/v1/billing/2026-01/teams/team-b/intervals.csv"} {
+		code := 0
+		allocs := testing.AllocsPerRun(3, func() { code = s.do("GET", path, "alice").Code })
+		if code != http.StatusOK {
+			t.Fatalf("%s: %d", path, code)
+		}
+		if allocs > n/2 {
+			t.Errorf("%s: %.0f allocations a request with %d records cached, want under %d", path, allocs, n, n/2)
+		}
+	}
+}
+
+// TestBillingGeneratedAtIsTheComputationTime: figures reused from the cache
+// say when they were computed, not when the request came.
+func TestBillingGeneratedAtIsTheComputationTime(t *testing.T) {
+	t.Parallel()
+	s, _ := newBillingServer(t)
+	path := "/api/v1/billing/2026-01/teams/team-b/report.json"
+	first := decodeBilling(t, s.do("GET", path, "alice").Body.String()).GeneratedAt
+	s.clk.Advance(30 * time.Second)
+	if got := decodeBilling(t, s.do("GET", path, "alice").Body.String()).GeneratedAt; got != first {
+		t.Errorf("generatedAt of cached figures %s, want the computation's %s", got, first)
+	}
+	s.clk.Advance(31 * time.Second) // the records expire: computed again
+	if got := decodeBilling(t, s.do("GET", path, "alice").Body.String()).GeneratedAt; got == first {
+		t.Errorf("generatedAt after the records expired is still %s", got)
+	}
+	// A month without records is computed once too.
+	empty := "/api/v1/billing/2025-12/teams/team-b/report.json"
+	first = decodeBilling(t, s.do("GET", empty, "alice").Body.String()).GeneratedAt
+	s.clk.Advance(30 * time.Second)
+	if got := decodeBilling(t, s.do("GET", empty, "alice").Body.String()).GeneratedAt; got != first {
+		t.Errorf("generatedAt of an empty month's cached figures %s, want the computation's %s", got, first)
+	}
+}
+
+// TestBillingReadsAreRateLimited (F11): past BillingReadRateLimit billing
+// requests in a minute, an identity gets 429, another identity does not, and
+// the limit refills.
+func TestBillingReadsAreRateLimited(t *testing.T) {
+	t.Parallel()
+	s, _ := newBillingServer(t)
+	for i := range BillingReadRateLimit {
+		if rec := s.do("GET", "/api/v1/billing/2026-01/teams/team-b/report.json", "alice"); rec.Code != http.StatusOK {
+			t.Fatalf("request %d: %d", i, rec.Code)
+		}
+	}
+	if rec := s.do("GET", "/billing", "alice"); rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") == "" {
+		t.Errorf("request %d: %d, want 429 with Retry-After", BillingReadRateLimit+1, rec.Code)
+	}
+	if rec := s.do("GET", "/billing", "root"); rec.Code != http.StatusOK {
+		t.Errorf("another identity: %d", rec.Code)
+	}
+	s.clk.Advance(time.Minute)
+	if rec := s.do("GET", "/billing", "alice"); rec.Code != http.StatusOK {
+		t.Errorf("a minute later: %d", rec.Code)
+	}
+}
+
 // TestBillingCacheIsolation: records an administrator's request cached serve
 // a user only through the user's own checks: their team's listable rows, no
 // organisation column, 404 for another team.

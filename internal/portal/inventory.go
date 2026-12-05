@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/http"
 	"regexp"
 	"slices"
 	"strconv"
@@ -539,6 +540,66 @@ func poolView(cp pools.Pool) PoolView {
 	return v
 }
 
+// withNodes is the reader's copy of v: the cards of the pools open to the
+// teams of the namespaces he may write (membership as addTeams judges it)
+// carry their node; no other card does (decision 38, F6). The shared cached
+// view is not changed; the copy is shallow but for the cards it fills. When
+// the teams cannot be read, no card carries a node. The open pools come
+// with the reader's teams (readerTeams), from the same per-identity cache.
+func (s *Server) withNodes(r *http.Request, id auth.Identity, v *InventoryView) *InventoryView {
+	var open map[string]bool
+	if mine := s.readerTeams(r, id); mine != nil {
+		open = mine.open
+	}
+	if len(open) == 0 {
+		return v
+	}
+	out := *v
+	out.Pools = slices.Clone(v.Pools)
+	for i := range out.Pools {
+		p := &out.Pools[i]
+		if !open[p.Name] {
+			continue
+		}
+		p.Cards = slices.Clone(p.Cards)
+		for j := range p.Cards {
+			p.Cards[j].Node = p.Cards[j].node
+		}
+	}
+	return &out
+}
+
+// openPools are the pools open to the teams of the namespaces in list the
+// reader may write, each at its namespace's level (metas, snap: the team
+// labels readerTeams read); nil when they cannot be read. The access to a
+// pool is the team's standing as My namespaces shows it (teamReads, one
+// snapshot of the GPUTeams and the inventory).
+func (s *Server) openPools(ctx context.Context, list []Namespace, metas []metav1.ObjectMeta, snap *teams.Teams) map[string]bool {
+	open := map[string]bool{}
+	if !slices.ContainsFunc(list, func(n Namespace) bool { return n.Writable }) {
+		return open
+	}
+	levels := s.levelSettingsOf(s.readParams(ctx))
+	reads := teamReads{ctx: ctx, s: s}
+	for _, n := range list {
+		m, ok := snap.Of(n.Name)
+		i := slices.IndexFunc(metas, func(o metav1.ObjectMeta) bool { return o.Name == n.Name })
+		if !n.Writable || !ok || i < 0 {
+			continue
+		}
+		st, _, err := reads.standings(m.Team, snap, levels.of(&corev1.Namespace{ObjectMeta: metas[i]}).rank)
+		if err != nil {
+			return nil // logged once by teamReads
+		}
+		for _, p := range st {
+			if p.Access.Open {
+				open[p.Access.Pool] = true
+			}
+		}
+	}
+	return open
+}
+
 // poolWords are the words of a pool's card on the Inventory page (decision
 // 37): its meta line ("2 cards, static MIG, default level"), the chip of
 // its free slices ("4 slices free" green, "1 slice free" amber, "Full"
@@ -646,74 +707,6 @@ func readableName(title string) string {
 // sizeTwice is a title made of a model ending in its size and the card
 // memory: 1 the model without the token, 2 the token's number, 3 the memory.
 var sizeTwice = regexp.MustCompile(`(?i)^(.+?)[-_ ](\d+) ?G(?:B|i)? (\d+) GB$`)
-
-// withNodes is the reader's copy of v: the cards of the pools open to the
-// teams of the namespaces he may write (membership as addTeams judges it)
-// carry their node; no other card does (decision 38, F6). The shared cached
-// view is not changed; the copy is shallow but for the cards it fills. When
-// the teams cannot be read, no card carries a node.
-func (s *Server) withNodes(ctx context.Context, id auth.Identity, v *InventoryView) *InventoryView {
-	open := s.openPools(ctx, id, v)
-	if len(open) == 0 {
-		return v
-	}
-	out := *v
-	out.Pools = slices.Clone(v.Pools)
-	for i := range out.Pools {
-		p := &out.Pools[i]
-		if !open[p.Name] {
-			continue
-		}
-		p.Cards = slices.Clone(p.Cards)
-		for j := range p.Cards {
-			p.Cards[j].Node = p.Cards[j].node
-		}
-	}
-	return &out
-}
-
-// openPools are the pools open to the teams of the namespaces the reader
-// may write, each at its namespace's level; nil when they cannot be read.
-func (s *Server) openPools(ctx context.Context, id auth.Identity, v *InventoryView) map[string]bool {
-	if v.catalog == nil {
-		return nil
-	}
-	nss, keys, err := s.namespaces.UserNamespacesKeys(ctx, id)
-	if err != nil {
-		s.log.Warn("the user's namespaces cannot be read; the inventory shows no node", "error", err)
-		return nil
-	}
-	if !slices.ContainsFunc(nss, func(n Namespace) bool { return n.Writable }) {
-		return nil
-	}
-	metas, err := s.namespaces.TeamNamespaces(ctx, keys)
-	if err != nil {
-		s.log.Warn("the namespaces cannot be listed; the inventory shows no node", "error", err)
-		return nil
-	}
-	gpuTeams, err := s.gpuTeams(ctx)
-	if err != nil {
-		s.log.Warn("the GPUTeams cannot be read; the inventory shows no node", "error", err)
-		return nil
-	}
-	levels := s.levelSettingsOf(s.readParams(ctx))
-	snap := teams.Resolve(keys, metas)
-	open := map[string]bool{}
-	for _, n := range nss {
-		m, ok := snap.Of(n.Name)
-		i := slices.IndexFunc(metas, func(o metav1.ObjectMeta) bool { return o.Name == n.Name })
-		if !n.Writable || !ok || i < 0 {
-			continue
-		}
-		lvl := levels.of(&corev1.Namespace{ObjectMeta: metas[i]})
-		for _, a := range v.catalog.TeamPools(teams.Lookup(gpuTeams, m.Team), lvl.rank) {
-			if a.Open {
-				open[a.Pool] = true
-			}
-		}
-	}
-	return open
-}
 
 // inventoryTiles are the Inventory page's tiles (decision 34): counts over
 // the pools the view already holds, a pool with a problem left out; nil

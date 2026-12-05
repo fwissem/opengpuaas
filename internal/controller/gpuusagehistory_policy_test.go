@@ -25,8 +25,9 @@ const (
 	historyWriterDenial      = "GPU usage histories are written only by the GPU portal controller and cluster administrators"
 	historyFinalizerDenial   = "the GPU portal controller sets no finalizer on a usage history"
 	historyReservationDenial = "the GPU portal controller writes a reservation's usage history only owned by that reservation"
-	historyCardDenial        = "the GPU portal controller writes a card's usage history only in its own namespace, without owner"
+	historyCardDenial        = "the GPU portal controller writes a card's usage history only in its own namespace, without owner, named card- and 16 hexadecimal digits"
 	historyPoolDenial        = "the GPU portal controller writes a pool's history only owned by that GPUPool"
+	historyMetadataDenial    = "the GPU portal controller sets no annotation and only its own labels on a usage history"
 )
 
 // historiesEditRole grants on both kinds what OLM aggregates into edit.
@@ -45,8 +46,15 @@ func ownedHistory(ns, name string) *v1alpha1.GPUUsageHistory {
 	return h
 }
 
-func cardHistory(ns, name string) *v1alpha1.GPUUsageHistory {
-	h := newUsageHistory(name)
+// historyTestPool names the card histories the policy tests create: a pool
+// the suite's controller does not list, so its live history writer never
+// writes or deletes an object of that name.
+const historyTestPool = "history-test.example.com"
+
+// cardHistory is a card's history in ns, named as the controller names it
+// after key (CardHistoryName) for historyTestPool.
+func cardHistory(ns, key string) *v1alpha1.GPUUsageHistory {
+	h := newUsageHistory(CardHistoryName(historyTestPool, key))
 	h.Namespace = ns
 	h.Spec.Reservation, h.Spec.Card = nil, &v1alpha1.HistoryCardRef{ID: "node-a/gpu-0", Node: "node-a"}
 	return h
@@ -110,6 +118,8 @@ func TestPolicyGPUUsageHistoryWrites(t *testing.T) {
 			h.OwnerReferences = append(h.OwnerReferences, metav1.OwnerReference{APIVersion: "v1", Kind: "ConfigMap", Name: "x", UID: "y"})
 		}, historyReservationDenial},
 		{"with a finalizer", func(h *v1alpha1.GPUUsageHistory) { h.Finalizers = []string{"example.com/hold"} }, historyFinalizerDenial},
+		{"with an annotation", func(h *v1alpha1.GPUUsageHistory) { h.Annotations = map[string]string{"x": "y"} }, historyMetadataDenial},
+		{"with a label of its own", func(h *v1alpha1.GPUUsageHistory) { h.Labels = map[string]string{"example.com/x": "y"} }, historyMetadataDenial},
 	} {
 		h := ownedHistory(user, "bad")
 		tc.mutate(h)
@@ -118,21 +128,28 @@ func TestPolicyGPUUsageHistoryWrites(t *testing.T) {
 	wantAllowed(t, "the controller deletes a history", controller.Delete(ctx, stored.DeepCopy(), dry))
 
 	// A card's history: the application namespace, without owner.
-	wantAllowed(t, "the controller creates a card's history", controller.Create(ctx, cardHistory("opengpuaas", "card-ok"), dry))
+	labelled := cardHistory("opengpuaas", "card-ok")
+	labelled.Labels = map[string]string{LabelPartOf: PartOfValue, LabelPoolHash: shortHash(historyTestPool)}
+	wantAllowed(t, "the controller creates a card's history with its labels", controller.Create(ctx, labelled, dry))
+	misnamed := cardHistory("opengpuaas", "card-misnamed")
+	misnamed.Name = "card-not-a-hash"
+	wantDeniedWith(t, "the controller creates a card's history of another name", controller.Create(ctx, misnamed, dry), historyCardDenial)
 	wantDeniedWith(t, "the controller creates a card's history elsewhere", controller.Create(ctx, cardHistory(user, "card-elsewhere"), dry), historyCardDenial)
 	ownedCard := cardHistory("opengpuaas", "card-owned")
 	ownedCard.OwnerReferences = ownedHistory("opengpuaas", "card-owned").OwnerReferences
 	wantDeniedWith(t, "the controller creates an owned card's history", controller.Create(ctx, ownedCard, dry), historyCardDenial)
 
-	// A pool's history: owned by the GPUPool of its name.
-	poolOwner := &metav1.OwnerReference{APIVersion: v1alpha1.GroupVersion.String(), Kind: "GPUPool", Name: testDeviceClass, UID: "1234"}
-	wantAllowed(t, "the controller creates a pool's history", controller.Create(ctx, poolHistory(testDeviceClass, poolOwner), dry))
-	wantDeniedWith(t, "the controller creates a pool's history without owner", controller.Create(ctx, poolHistory(testDeviceClass, nil), dry), historyPoolDenial)
+	// A pool's history: owned by the GPUPool of its name. Pools of this test
+	// only: the suite's history writer owns the listed pools' histories.
+	pool, otherPool := "history-"+randomSuffix(t)+".example.com", "history-"+randomSuffix(t)+".example.com"
+	poolOwner := &metav1.OwnerReference{APIVersion: v1alpha1.GroupVersion.String(), Kind: "GPUPool", Name: pool, UID: "1234"}
+	wantAllowed(t, "the controller creates a pool's history", controller.Create(ctx, poolHistory(pool, poolOwner), dry))
+	wantDeniedWith(t, "the controller creates a pool's history without owner", controller.Create(ctx, poolHistory(pool, nil), dry), historyPoolDenial)
 	wantDeniedWith(t, "the controller creates a pool's history of another name",
-		controller.Create(ctx, poolHistory(testPoolB, poolOwner), dry), historyPoolDenial)
+		controller.Create(ctx, poolHistory(otherPool, poolOwner), dry), historyPoolDenial)
 	// A pool's history is cluster-scoped: a namespace's edit role never
 	// reaches it; one bound cluster-wide (a widened role) meets the policy.
-	if err := hugo.Create(ctx, poolHistory(testDeviceClass, poolOwner), dry); !apierrors.IsForbidden(err) {
+	if err := hugo.Create(ctx, poolHistory(pool, poolOwner), dry); !apierrors.IsForbidden(err) {
 		t.Errorf("a namespace editor creates a pool's history: %v, want forbidden", err)
 	}
 	crb := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: historiesEditRole + "-hugo"},
@@ -143,7 +160,7 @@ func TestPolicyGPUUsageHistoryWrites(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = adminClient.Delete(testCtx(t), crb) })
 	waitForAccess(t, editor.UserName, "", "create", v1alpha1.GroupVersion.Group, "gpupoolhistories")
-	wantDeniedWith(t, "a user with a cluster-wide create creates a pool's history", hugo.Create(ctx, poolHistory(testDeviceClass, poolOwner), dry), historyWriterDenial)
+	wantDeniedWith(t, "a user with a cluster-wide create creates a pool's history", hugo.Create(ctx, poolHistory(pool, poolOwner), dry), historyWriterDenial)
 
 	// The garbage collector deletes a history with its owner.
 	gc := "system:serviceaccount:kube-system:generic-garbage-collector"

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -87,6 +88,9 @@ func RegisterMetrics(reg prometheus.Registerer) error {
 	if err := reg.Register(fenceGauge); err != nil {
 		return err
 	}
+	if err := reg.Register(signOutsRefused); err != nil {
+		return err
+	}
 	return auth.RegisterMetrics(reg)
 }
 
@@ -121,6 +125,16 @@ type Server struct {
 	inventory  *Inventory
 	kube       Kube
 	limiter    *rateLimiter
+	// reviewLimiter and unknownLimiter bound the writes sent before their
+	// fresh token review: per cached identity, and all tokens without one
+	// together (mutating.go).
+	reviewLimiter, unknownLimiter *rateLimiter
+	// signOutFullLogged is when a full sign-out list was last logged
+	// (signout.go), in Unix nanoseconds.
+	signOutFullLogged atomic.Int64
+	// billingLimiter bounds the billing requests of one identity
+	// (billing.go).
+	billingLimiter *rateLimiter
 	// publicOrigin is the canonical origin of cfg.PublicURL, the only one
 	// writes are accepted from; empty when the URL is missing or invalid,
 	// and writes then answer 503 (mutating.go).
@@ -129,14 +143,20 @@ type Server struct {
 	history historyCache
 	// listings are the cluster-wide lists of My namespaces (assignments.go).
 	listings listingCache
-	// teamSets are the readers' teams of the Inventory (readerTeams), kept
-	// per identity for the access cache's TTL.
+	// teamSets are the readers' teams of the Inventory and the pools whose
+	// card nodes they see (readerTeams), kept per identity for the access
+	// cache's TTL.
 	teamSets *auth.Cache[*readerTeamSet]
 	// listingKeys are the keys of the namespace listings (listingTeamKeys).
 	listingKeys keysCache
 	// patchNamespace writes a namespace's labels with an administrator's
 	// own token (the Namespaces page); nil writes none.
 	patchNamespace NamespacePatcher
+	// installObject reads and writes the OpenGPUaaS with an administrator's
+	// own token (the MIG switch of the Settings page); nil writes nothing.
+	installObject InstallObjectClient
+	// clusterVersion reads the cluster's Kubernetes version (the MIG switch).
+	clusterVersion ClusterVersion
 	now            func() time.Time
 	// billing reads the billing records (billing.go); nil without an
 	// application namespace.
@@ -168,8 +188,12 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		namespaces.keys = s.listingTeamKeys
 	}
 	s.publicOrigin, _ = ParsePublicURL(cfg.PublicURL)
-	s.limiter = newRateLimiter(WriteRateLimit, WriteRateWindow, func() time.Time { return s.now() })
-	s.teamSets = auth.NewCache[*readerTeamSet](cfg.SARCacheTTL, auth.DefaultCacheSize, func() time.Time { return s.now() })
+	clock := func() time.Time { return s.now() }
+	s.limiter = newRateLimiter(WriteRateLimit, WriteRateWindow, maxRateBuckets, clock)
+	s.reviewLimiter = newRateLimiter(TokenWriteRateLimit, WriteRateWindow, maxRateBuckets, clock)
+	s.unknownLimiter = newRateLimiter(UnknownTokenReviewRateLimit, WriteRateWindow, 1, clock)
+	s.billingLimiter = newRateLimiter(BillingReadRateLimit, time.Minute, maxRateBuckets, clock)
+	s.teamSets = auth.NewCache[*readerTeamSet](cfg.SARCacheTTL, auth.DefaultCacheSize, clock)
 	s.api = map[string]http.HandlerFunc{
 		routeMe:             s.handleMe,
 		routeNamespaces:     s.handleNamespaces,
@@ -192,6 +216,7 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		routeAdminTeam:            s.handleAdminTeamPage,
 		routeAdminSettings:        s.handleAdminSettingsPage,
 		routeAdminSettingsPreview: s.handleAdminSettingsPreview,
+		routeAdminSettingsMIG:     s.handleAdminSettingsMIGConfirm,
 		routeAdminApprovals:       s.handleAdminApprovalsPage,
 		routeAdminLifetime:        s.handleAdminLifetimeConfirm,
 		routeAdminNamespaces:      s.handleAdminNamespacesPage,
@@ -244,9 +269,16 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		// The Namespaces page: a namespace's labels, written with the
 		// administrator's own token (decision 24).
 		http.MethodPost + " " + routeAdminNamespace: s.mutatingAdmin(s.handleAdminNamespaceSave),
+		// The Settings page's MIG switch: the OpenGPUaaS's spec.mig, written
+		// with the administrator's own token (decision 35).
+		http.MethodPost + " " + routeAdminSettingsMIG: s.mutatingAdmin(s.handleAdminSettingsMIG),
 	}
 	return s, nil
 }
+
+// maxRoutePath bounds the path matched against a route pattern; the longest
+// route path, with a namespace and a 253-byte name, is under 400 bytes.
+const maxRoutePath = 2048
 
 // matchRoute matches path against a route pattern, whose segments are
 // literal or {name} (exactly one non-empty segment). It returns the values
@@ -255,10 +287,11 @@ func matchRoute(pattern, path string) ([]string, bool) {
 	if !strings.Contains(pattern, "{") {
 		return nil, pattern == path
 	}
-	ps, xs := strings.Split(pattern, "/"), strings.Split(path, "/")
-	if len(ps) != len(xs) {
+	// Counted, not split: a long path is never split once per pattern (F12).
+	if len(path) > maxRoutePath || strings.Count(path, "/") != strings.Count(pattern, "/") {
 		return nil, false
 	}
+	ps, xs := strings.Split(pattern, "/"), strings.Split(path, "/")
 	var vals []string
 	for i, p := range ps {
 		if name, ok := strings.CutPrefix(p, "{"); ok && strings.HasSuffix(name, "}") {
@@ -400,6 +433,9 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 	case !known || (r.Method != http.MethodGet && r.Method != http.MethodHead):
 		w.Header().Set("Allow", allow)
 		s.refuseMethod(w, r)
+	case fieldTooLong(r.URL.Query()):
+		// A write's query is in the form the write guard caps.
+		s.refuseFieldTooLong(w, r)
 	default:
 		h(w, r)
 	}

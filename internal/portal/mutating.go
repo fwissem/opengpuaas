@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -19,6 +20,34 @@ import (
 
 // MaxWriteBodyBytes bounds the body of a state-changing request.
 const MaxWriteBodyBytes = 1 << 20
+
+// maxFieldBytes bounds each value of a form or a query the portal reads; the
+// longest field its pages send is 317 bytes (F1).
+const maxFieldBytes = 1024
+
+// fieldTooLong reports whether a name or a value of v is longer than
+// maxFieldBytes.
+func fieldTooLong(v url.Values) bool {
+	for k, vs := range v {
+		if len(k) > maxFieldBytes {
+			return true
+		}
+		for _, x := range vs {
+			if len(x) > maxFieldBytes {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// refuseFieldTooLong answers 400 to a request with a field longer than
+// maxFieldBytes.
+func (s *Server) refuseFieldTooLong(w http.ResponseWriter, r *http.Request) {
+	s.log.Info("request refused: a field is too long", "path", r.URL.Path, "limit", maxFieldBytes)
+	s.refuse(w, r, refusal{code: http.StatusBadRequest, plain: "a field is too long", title: "Not possible here",
+		text: "A field of this request is longer than any the portal's pages send. Go back and use the page's own form."})
+}
 
 // FreshChecker is all a state-changing handler may use to check rights: the
 // checks that read no cache. The cached methods are deliberately absent, so
@@ -92,18 +121,35 @@ func (s *Server) mutatingAdmin(h MutatingFunc) http.Handler {
 func (m *mutatingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s := m.s
 	var id auth.Identity
+	// handled: the handler ran, and logs its own refusals.
+	handled := false
 	if r.URL.Path == routeSignOut {
 		// A sign-out that cannot be done leaves the user signed in: say so.
 		rec := &statusRecorder{ResponseWriter: w}
 		w = rec
 		defer func() {
-			if rec.code == http.StatusServiceUnavailable {
+			if rec.code == http.StatusServiceUnavailable && !handled {
 				s.log.Warn("sign-out failed with 503: the user stays signed in", "user", id.User)
 			}
 		}()
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, MaxWriteBodyBytes)
+	// No page posts multipart, and ParseForm, which the field cap reads,
+	// does not parse it: a multipart body is refused before any parse.
+	if mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); strings.HasPrefix(mt, "multipart/") {
+		s.log.Info("write refused: a multipart body", "path", r.URL.Path)
+		s.refuse(w, r, refusal{code: http.StatusUnsupportedMediaType, plain: "multipart bodies are not accepted", title: "Not possible here",
+			text: "This address takes only the portal's own forms. Go back and use the page's own form."})
+		return
+	}
+	sameOrigin := fromPublicOrigin(r, s.publicOrigin)
 	authenticate := func() (auth.Identity, bool) {
+		if !s.allowFreshReview(r, sameOrigin) {
+			s.log.Info("write rate limit of a token exceeded", append([]any{"path", r.URL.Path}, s.claimedAttrs(r)...)...)
+			w.Header().Set("Retry-After", "1")
+			s.refuseTooMany(w, r)
+			return auth.Identity{}, false
+		}
 		id, err := s.authn.AuthenticateFresh(r)
 		if err != nil {
 			s.log.Info("authentication refused", append([]any{"path", r.URL.Path, "reason", err.Error()}, s.claimedAttrs(r)...)...)
@@ -135,7 +181,7 @@ func (m *mutatingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.renderWritesDisabled(w, r, id, m.admin)
 		return
 	}
-	if !fromPublicOrigin(r, s.publicOrigin) {
+	if !sameOrigin {
 		attrs := []any{"path", r.URL.Path,
 			"origin", len(r.Header.Values("Origin")) > 0, "referer", len(r.Header.Values("Referer")) > 0}
 		if m.admin {
@@ -159,9 +205,49 @@ func (m *mutatingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.refuseStale(w, r.WithContext(auth.WithIdentity(r.Context(), id)))
 		return
 	}
+	// Parsed here once: ParseForm keeps its first result, so a handler that
+	// parses again would not see the error.
+	if err := r.ParseForm(); err != nil {
+		s.log.Info("write refused: the form cannot be parsed", "path", r.URL.Path, "user", id.User, "error", err)
+		s.refuseBadForm(w, r.WithContext(auth.WithIdentity(r.Context(), id)))
+		return
+	}
+	if fieldTooLong(r.Form) {
+		s.refuseFieldTooLong(w, r.WithContext(auth.WithIdentity(r.Context(), id)))
+		return
+	}
 	// A write, even one that failed half way, may change what the pages list.
 	defer s.dropListings()
+	handled = true
 	m.h(w, r.WithContext(auth.WithIdentity(r.Context(), id)), id, freshView{checker: s.checker, namespaces: s.namespaces})
+}
+
+// allowFreshReview takes a token from the bucket a write counts against
+// before its fresh token review, which costs two API calls (F7). The review
+// is what tells who sends a request, so the limit cannot be keyed on the
+// identity it returns. It is keyed instead on the identity an earlier review
+// of the same token cached: a user's tokens share one bucket, which made-up
+// tokens cannot evict. Every token without a cached identity shares one
+// bucket for the whole portal (UnknownTokenReviewRateLimit), so a flood of
+// made-up tokens costs at most that many reviews. A request from another
+// origin (sameOrigin false) counts apart, so forged cross-site writes
+// carrying a victim's token (an admin route reviews the token before the
+// origin check) cannot drain the victim's bucket. A request without a
+// well-formed token is refused by the review, which makes no API call for it.
+func (s *Server) allowFreshReview(r *http.Request, sameOrigin bool) bool {
+	tok, err := s.authn.Token(r)
+	if err != nil {
+		return true
+	}
+	id, ok := s.authn.CachedByKey(auth.TokenKey(tok))
+	if !ok {
+		return s.unknownLimiter.allow("")
+	}
+	key := id.Key()
+	if !sameOrigin {
+		key = "cross-origin\x00" + key
+	}
+	return s.reviewLimiter.allow(key)
 }
 
 // maxClaimedUserLog bounds the claimed user name written to a log line.

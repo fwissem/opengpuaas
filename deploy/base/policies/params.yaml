@@ -12,8 +12,16 @@
 # spec.wholeCardOnlyCards of the pool's GPUPool.
 # The controller only reads this ConfigMap (the keys teamLabel,
 # organisationLabel, newPoolsDefault, idleThreshold, idleRelease,
-# idleReleaseDelay, levels and the levels' durations, migMode and
-# migTechnologyPreviewAcknowledged).
+# idleReleaseDelay, levels and the levels' durations, migMode,
+# migTechnologyPreviewAcknowledged and stopGracePeriod).
+#
+# One optional key is not set here, so that the operator, which owns the keys
+# below, leaves it to the administrator: stopGracePeriod, the longest grace
+# period the controller gives a pod it stops at a stop date (expiry, release,
+# Reclaim now), whatever the pod's own terminationGracePeriodSeconds; a
+# duration from 1m to 720h, 10m when absent, read live by the controller. A
+# shorter forced stop gets the Warning event ForcedStop. controller-restrictions-pods
+# admits a grace period down to 60 seconds, the lowest valid value.
 apiVersion: v1
 kind: ConfigMap
 metadata:
