@@ -279,38 +279,46 @@ var fenceGauge = prometheus.NewGauge(prometheus.GaugeOpts{
 	Help: "1 when namespace-label-fence and its binding were found at the portal's last read of them, 0 when either was missing.",
 })
 
-// errFenceUnfit is a fence that exists but does not fence: its binding
-// names another policy or does not deny, or the policy no longer matches
-// namespace updates.
-var errFenceUnfit = errors.New("namespace-label-fence does not fence namespace updates")
+// errPolicyUnfit is a policy that exists but does not guard: its binding
+// names another policy or does not deny, or the policy no longer matches the
+// updates it guards.
+var errPolicyUnfit = errors.New("does not guard the updates it should")
 
 // fencePresent reads namespace-label-fence and its binding by name and
-// checks that they still fence: the binding names the policy and denies, and
-// the policy matches namespace updates. Without that a labeler token is not
-// fenced, so the portal sends none. It sets fenceGauge: 0 when one is
+// checks that they still fence (policyGuards). Without that a labeler token
+// is not fenced, so the portal sends none. It sets fenceGauge: 0 when one is
 // missing or unfit, 1 when both fence; a failed read leaves it as it was.
 func (s *Server) fencePresent(ctx context.Context) error {
+	err := s.policyGuards(ctx, fencePolicy, "", "v1", resourceNamespaces)
+	switch {
+	case err == nil:
+		fenceGauge.Set(1)
+	case apierrors.IsNotFound(err) || errors.Is(err, errPolicyUnfit):
+		fenceGauge.Set(0)
+	}
+	return err
+}
+
+// policyGuards reads the ValidatingAdmissionPolicy name and its binding of
+// the same name and checks that they still guard: the binding names the
+// policy and denies, and the policy matches UPDATE of group/version/resource.
+func (s *Server) policyGuards(ctx context.Context, name, group, version, resource string) error {
 	var p admissionregistrationv1.ValidatingAdmissionPolicy
 	var b admissionregistrationv1.ValidatingAdmissionPolicyBinding
 	for _, obj := range []client.Object{&p, &b} {
-		if err := s.kube.Get(ctx, client.ObjectKey{Name: fencePolicy}, obj); err != nil {
-			if apierrors.IsNotFound(err) {
-				fenceGauge.Set(0)
-			}
-			return fmt.Errorf("read %T %s: %w", obj, fencePolicy, err)
+		if err := s.kube.Get(ctx, client.ObjectKey{Name: name}, obj); err != nil {
+			return fmt.Errorf("read %T %s: %w", obj, name, err)
 		}
 	}
-	if b.Spec.PolicyName != fencePolicy || !slices.Contains(b.Spec.ValidationActions, admissionregistrationv1.Deny) ||
-		!matchesNamespaceUpdates(p.Spec.MatchConstraints) {
-		fenceGauge.Set(0)
-		return errFenceUnfit
+	if b.Spec.PolicyName != name || !slices.Contains(b.Spec.ValidationActions, admissionregistrationv1.Deny) ||
+		!matchesUpdates(p.Spec.MatchConstraints, group, version, resource) {
+		return fmt.Errorf("%s %w", name, errPolicyUnfit)
 	}
-	fenceGauge.Set(1)
 	return nil
 }
 
-// matchesNamespaceUpdates tells whether m matches UPDATE of core namespaces.
-func matchesNamespaceUpdates(m *admissionregistrationv1.MatchResources) bool {
+// matchesUpdates tells whether m matches UPDATE of group/version/resource.
+func matchesUpdates(m *admissionregistrationv1.MatchResources, group, version, resource string) bool {
 	if m == nil {
 		return false
 	}
@@ -319,7 +327,7 @@ func matchesNamespaceUpdates(m *admissionregistrationv1.MatchResources) bool {
 		ops := slices.ContainsFunc(r.Operations, func(o admissionregistrationv1.OperationType) bool {
 			return o == admissionregistrationv1.Update || o == admissionregistrationv1.OperationAll
 		})
-		if ops && has(r.APIGroups, "") && has(r.APIVersions, "v1") && has(r.Resources, "namespaces") {
+		if ops && has(r.APIGroups, group) && has(r.APIVersions, version) && has(r.Resources, resource) {
 			return true
 		}
 	}

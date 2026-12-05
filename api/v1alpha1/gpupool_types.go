@@ -84,6 +84,7 @@ type GPUPoolSpec struct {
 	// +kubebuilder:validation:MaxLength=32
 	// +kubebuilder:validation:Pattern=`^\+?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$`
 	// +kubebuilder:validation:XValidation:rule="type(self) != int || self >= 0",message="teamQuota must be a non-negative quantity"
+	// +kubebuilder:validation:XValidation:rule="isQuantity(self)",message="teamQuota must be a quantity, for example 80Gi"
 	TeamQuota *resource.Quantity `json:"teamQuota,omitempty"`
 
 	// Mode is Sliced (reservations ask for a slice size, spec.memory) or
@@ -113,6 +114,7 @@ type GPUPoolSpec struct {
 	// +kubebuilder:validation:MaxLength=32
 	// +kubebuilder:validation:Pattern=`^\+?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$`
 	// +kubebuilder:validation:XValidation:rule="type(self) != int || self >= 0",message="lifetimeLimit must be a non-negative quantity"
+	// +kubebuilder:validation:XValidation:rule="isQuantity(self)",message="lifetimeLimit must be a quantity, for example 80Gi"
 	LifetimeLimit *resource.Quantity `json:"lifetimeLimit,omitempty"`
 
 	// WholeCardOnlyCards are the cards of a Sliced pool reserved for
@@ -271,6 +273,7 @@ type GPUPoolStatus struct {
 	// CardMemory is the whole-card size shared by every card; absent when
 	// the cards differ.
 	// +optional
+	// +kubebuilder:validation:XValidation:rule="size(string(self)) <= 64 && isQuantity(string(self))",message="cardMemory must be a quantity, for example 80Gi"
 	CardMemory *resource.Quantity `json:"cardMemory,omitempty"`
 
 	// Cards is the number of cards that hold the pool's devices.

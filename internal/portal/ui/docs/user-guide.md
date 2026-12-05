@@ -190,7 +190,7 @@ A **Lifetime** reservation never expires. An administrator must approve it.
 1. Open [My namespaces](/namespaces) and find the reservation.
 2. Press **Release**. It is released at once. When pods use the reservation, the button is **Release...** instead: it opens a page that lists the pods and asks you to confirm.
 
-The GPU goes back to the pool as soon as no pod uses it. While pods still use it, the reservation waits until the date shown as "Pods stopped on"; on that date the platform stops them, each within its own termination grace period. Stop your pods first to release at once.
+The GPU goes back to the pool as soon as no pod uses it. While pods still use it, the reservation waits until the date shown as "Pods stopped on"; on that date the platform stops them, each within its own termination grace period but never longer than the limit your administrator sets (10 minutes unless changed), counted from when the pod began to stop. Stop your pods first to release at once.
 
 ## Past reservations
 
@@ -282,7 +282,7 @@ The reservation's status conditions and the namespace's events carry the same me
 | `PodRejected` | The cluster refused that short-lived pod, often because the namespace's CPU or memory quota leaves no room for a pod of a few MB. Leave room for it, or ask an administrator. |
 | `NameConflict` | An object with the claim's name exists and does not belong to the reservation. Rename the reservation or remove the other object. |
 | `ClaimInUse` | The reservation is being released but pods still use its claim. Stop them; the message gives the date when they are stopped for you. |
-| `StoppingPods` | The reservation's deletion date has passed and its pods are being stopped, each within its own termination grace period. Nothing to do. |
+| `StoppingPods` | The reservation's deletion date has passed and its pods are being stopped, each within its own termination grace period, at most the administrator's limit (10 minutes unless changed). Nothing to do. |
 
 ## What the statuses mean
 

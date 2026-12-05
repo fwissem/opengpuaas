@@ -11,8 +11,10 @@
 #    and of spec.reservation.uid (the garbage collector deletes it with the
 #    reservation, after the billing record is closed by the release
 #    finalizer), no finalizer; a card's history only in the application
-#    namespace, without owner or finalizer; a GPUPoolHistory only with
-#    exactly one owner reference to the GPUPool of the same name;
+#    namespace, named card-<16 hexadecimal digits>, without owner or
+#    finalizer; a GPUPoolHistory only with exactly one owner reference to the
+#    GPUPool of the same name; never an annotation, and no label but
+#    app.kubernetes.io/part-of and opengpuaas.io/pool-hash;
 #  - the controller may delete any history (derived data, no billing value).
 # The CRDs' own rules bind every writer, cluster administrators included:
 # subject, pool and uid are immutable, every array is bounded, the arrays of
@@ -69,6 +71,15 @@ spec:
         !variables.controllerWrite || !has(object.metadata.finalizers) || size(object.metadata.finalizers) == 0
       message: "the GPU portal controller sets no finalizer on a usage history"
       reason: Forbidden
+    # Nothing a stolen controller token could pad an object with: no
+    # annotation, only the two labels the controller sets.
+    - expression: >-
+        !variables.controllerWrite ||
+        ((!has(object.metadata.annotations) || size(object.metadata.annotations) == 0) &&
+        (!has(object.metadata.labels) ||
+        object.metadata.labels.all(k, k in ["app.kubernetes.io/part-of", "opengpuaas.io/pool-hash"])))
+      message: "the GPU portal controller sets no annotation and only its own labels on a usage history"
+      reason: Forbidden
     # A reservation's history: one controller owner, the reservation of the
     # same name and uid.
     - expression: >-
@@ -83,13 +94,15 @@ spec:
         has(object.metadata.ownerReferences[0].controller) && object.metadata.ownerReferences[0].controller)
       message: "the GPU portal controller writes a reservation's usage history only owned by that reservation"
       reason: Forbidden
-    # A card's history: in the application namespace, without owner.
+    # A card's history: in the application namespace, without owner, named
+    # as the controller names it (a hash of its pool and card).
     - expression: >-
         !variables.controllerWrite || request.resource.resource != "gpuusagehistories" ||
         !has(dyn(object.spec).card) ||
         (request.namespace == variables.applicationNamespace &&
+        object.metadata.name.matches('^card-[0-9a-f]{16}$') &&
         (!has(object.metadata.ownerReferences) || size(object.metadata.ownerReferences) == 0))
-      message: "the GPU portal controller writes a card's usage history only in its own namespace, without owner"
+      message: "the GPU portal controller writes a card's usage history only in its own namespace, without owner, named card- and 16 hexadecimal digits"
       reason: Forbidden
     # A pool's history: owned by the GPUPool of the same name.
     - expression: >-

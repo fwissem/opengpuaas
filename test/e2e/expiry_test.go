@@ -174,3 +174,69 @@ func TestExpiryDeletion(t *testing.T) {
 		}
 	}
 }
+
+// TestForcedStopCapsGracePeriod (F4) checks on the cluster that a consumer
+// pod asking for a year's grace period, whose container ignores SIGTERM, does
+// not keep the GPU past a Reclaim now: the controller deletes it with
+// stopGracePeriod (set to 1m here), announces it with ForcedStop events, and
+// the kubelet ends it, so the claim and the reservation go.
+func TestForcedStopCapsGracePeriod(t *testing.T) {
+	setParam(t, "stopGracePeriod", "1m")
+	ns, ga := reservedAssignment(t, "forced-stop")
+	pod := consumerPod(ns, "stubborn", ga.Status.ClaimName)
+	pod.Spec.TerminationGracePeriodSeconds = ptr.To[int64](365 * 24 * 3600)
+	pod.Spec.Containers[0].Command = []string{"sh", "-c", "trap '' TERM; while true; do sleep 1; done"}
+	if err := k8sClient.Create(opContext(t), pod); err != nil {
+		t.Fatalf("create consumer pod: %v", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_ = k8sClient.Delete(ctx, pod, client.GracePeriodSeconds(0))
+	})
+	waitForAssignment(t, ga, 3*time.Minute, "the pod listed as a consumer", func(g *v1alpha1.GPUReservation) bool {
+		return slices.Contains(g.Status.Consumers, pod.Name)
+	})
+
+	// Reclaim now, as the portal does: the mark, then the delete.
+	var cur v1alpha1.GPUReservation
+	if err := k8sClient.Get(opContext(t), client.ObjectKeyFromObject(ga), &cur); err != nil {
+		t.Fatal(err)
+	}
+	before := cur.DeepCopy()
+	metav1.SetMetaDataAnnotation(&cur.ObjectMeta, v1alpha1.AnnotationReclaim,
+		fmt.Sprintf(`{"at":%q,"reason":"e2e forced stop"}`, time.Now().UTC().Format(time.RFC3339)))
+	if err := k8sClient.Patch(opContext(t), &cur, client.MergeFrom(before)); err != nil {
+		t.Fatalf("mark the reservation for Reclaim now: %v", err)
+	}
+	if err := k8sClient.Delete(opContext(t), &cur); err != nil {
+		t.Fatalf("delete the reservation: %v", err)
+	}
+	poll(t, 2*time.Minute, "the pod deleted with the 60 s stop grace period", func(ctx context.Context) (bool, string) {
+		var p corev1.Pod
+		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), &p); err != nil {
+			return false, err.Error()
+		}
+		return p.DeletionGracePeriodSeconds != nil && *p.DeletionGracePeriodSeconds == 60, fmt.Sprint(p.DeletionGracePeriodSeconds)
+	})
+	poll(t, 3*time.Minute, "pod, claim and reservation gone", func(ctx context.Context) (bool, string) {
+		perr := k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), &corev1.Pod{})
+		cerr := k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: ga.Status.ClaimName}, &resourcev1.ResourceClaim{})
+		gerr := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &v1alpha1.GPUReservation{})
+		return apierrors.IsNotFound(perr) && apierrors.IsNotFound(cerr) && apierrors.IsNotFound(gerr),
+			fmt.Sprintf("pod: %v, claim: %v, reservation: %v", perr, cerr, gerr)
+	})
+	var events corev1.EventList
+	if err := k8sClient.List(opContext(t), &events, client.InNamespace(ns)); err != nil {
+		t.Fatal(err)
+	}
+	forced := map[string]bool{}
+	for _, e := range events.Items {
+		if e.Reason == "ForcedStop" && e.Type == corev1.EventTypeWarning {
+			forced[e.InvolvedObject.Kind] = true
+		}
+	}
+	if !forced["Pod"] || !forced["GPUReservation"] {
+		t.Errorf("ForcedStop events on %v, want on the pod and on the reservation", forced)
+	}
+}

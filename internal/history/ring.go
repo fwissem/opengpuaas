@@ -129,7 +129,7 @@ func usageRing(s *v1alpha1.UsageSeries) ring {
 // step differs (a changed --usage-history-step starts the series again: the
 // positions of the old one mean other times).
 func series(s **v1alpha1.UsageSeries, step time.Duration) *v1alpha1.UsageSeries {
-	secs := int32(step / time.Second)
+	secs := int32(step / time.Second) //nolint:gosec // G115: a series step is at most an hour
 	if *s == nil || (*s).StepSeconds != secs {
 		*s = &v1alpha1.UsageSeries{StepSeconds: secs, MemoryMiB: []int32{}, UtilizationPercent: []int32{}}
 	}
@@ -167,6 +167,8 @@ func rollUp(h *v1alpha1.GPUUsageHistorySpec, step time.Duration) bool {
 	if h.Coarse != nil && h.Coarse.StepSeconds == int32(hour/time.Second) && len(h.Coarse.MemoryMiB) > 0 && h.Coarse.End.After(first) {
 		first = h.Coarse.End.Time
 	}
+	// Never more hours than the coarse ring holds, whatever the stored ends.
+	first = later(first, h.Fine.End.Add(-time.Duration(v1alpha1.HistoryCoarsePoints+1)*hour).Truncate(hour))
 	changed := false
 	for start := first; !start.Add(hour - step).After(h.Fine.End.Time); start = start.Add(hour) {
 		var agg aggregate

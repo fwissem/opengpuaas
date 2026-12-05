@@ -633,17 +633,19 @@ func reservedCount(t *testing.T, pool string) uint64 {
 // TestTimeToReservedObservedOnce checks against the API server that the time
 // to reserved is observed once per assignment: on its reservation, not on a
 // later reconcile, and not by a restarted controller that finds it reserved.
-// The assignment gauge of the manager's registry shows it as reserved.
+// The assignment gauge of the manager's registry shows it as reserved. The
+// count is the pool's, so the test reserves on pool c, which no other test
+// reserves on.
 func TestTimeToReservedObservedOnce(t *testing.T) {
 	ns := newNamespace(t, true)
-	before := reservedCount(t, testDeviceClass)
-	ga := createAssignment(t, ns, "time-to-reserved", time.Hour)
-	reserved := reserve(t, ga)
+	before := reservedCount(t, testPoolC)
+	ga := createAssignment(t, ns, "time-to-reserved", time.Hour, onPool(testPoolC, "80Gi"))
+	reserved := reserveDevice(t, ga, testDriverC, "gpu-0-full")
 	eventually(t, 10*time.Second, "one observation", func(context.Context) (bool, string) {
-		n := reservedCount(t, testDeviceClass)
+		n := reservedCount(t, testPoolC)
 		return n == before+1, fmt.Sprintf("count %d, want %d", n, before+1)
 	})
-	want := "namespace=" + ns + ",phase=Reserved,pool=" + testDeviceClass + ",size=20Gi"
+	want := "namespace=" + ns + ",phase=Reserved,pool=" + testPoolC + ",size=80Gi"
 	eventually(t, 10*time.Second, "the assignment gauge", func(context.Context) (bool, string) {
 		got := labelSets(gather(t)[metricAssignments])
 		return slices.Contains(got, want), fmt.Sprintf("series %v, want %s", got, want)
@@ -680,7 +682,7 @@ func TestTimeToReservedObservedOnce(t *testing.T) {
 	// manager's own reconciles of the renewal still to come. That nothing
 	// happens has no observable but the time: a bounded window of polls.
 	consistentlyEvery(t, time.Second, 100*time.Millisecond, "count after a renewal and a restart", func(context.Context) string {
-		if n := reservedCount(t, testDeviceClass); n != before+1 {
+		if n := reservedCount(t, testPoolC); n != before+1 {
 			return fmt.Sprintf("count = %d, want %d", n, before+1)
 		}
 		return ""

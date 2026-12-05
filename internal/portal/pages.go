@@ -60,6 +60,7 @@ type pageData struct {
 	AdminT       *adminTeamsPage
 	AdminD       *adminTeamPage
 	AdminS       *adminSettingsPage
+	AdminM       *migSwitchPage
 	AdminL       *adminApprovalsPage
 	AdminN       *adminNamespacesPage
 	AdminPast    *adminPastPage
@@ -180,7 +181,7 @@ func parsePages(files fs.FS) (map[string]*template.Template, error) {
 	names := []string{
 		"inventory", "namespaces", "assign", "message", "confirm", "admin", "admin_fragmentation", "admin_pools",
 		"admin_teams", "admin_team", "admin_settings", "admin_approvals", "admin_namespaces", "relogin", "signout",
-		"help", "billing", "admin_billing", "admin_guide", "admin_past", "admin_overview",
+		"help", "billing", "admin_billing", "admin_guide", "admin_past", "admin_settings_mig", "admin_overview",
 	}
 	for _, name := range names {
 		t, err := template.New(name).Funcs(pageFuncs).ParseFS(files, "base.html", name+".html")
@@ -319,6 +320,12 @@ func (s *Server) readerTeams(r *http.Request, id auth.Identity) *readerTeamSet {
 		}
 	}
 	slices.Sort(set.names)
+	// The pools whose card nodes the reader sees (decision 38, withNodes).
+	// When their access cannot be read the set is answered without them
+	// and not kept, like any failure.
+	if set.open = s.openPools(r.Context(), list, metas, set.snap); set.open == nil {
+		return set
+	}
 	s.teamSets.Set(id.Key(), set)
 	return set
 }
@@ -329,6 +336,9 @@ type readerTeamSet struct {
 	// ns is a namespace of each team, the anchor of its card on My namespaces.
 	ns   map[string]string
 	snap *teams.Teams
+	// open are the pools open to the teams of the namespaces the reader may
+	// write (openPools); nil when they could not be read.
+	open map[string]bool
 }
 
 // has tells whether team is one of the reader's (none on a nil set).
@@ -368,7 +378,7 @@ func (s *Server) teamQuotaTile(ctx context.Context, mine *readerTeamSet) (tile, 
 func (s *Server) handleInventoryAPI(w http.ResponseWriter, r *http.Request) {
 	if v, ok := s.inventoryView(w, r); ok {
 		id, _ := auth.FromContext(r.Context())
-		writeJSON(w, s.withNodes(r.Context(), id, v))
+		writeJSON(w, s.withNodes(r, id, v))
 	}
 }
 
@@ -437,6 +447,10 @@ var flashTexts = map[string]string{
 	"lifetime-approved": "Lifetime approved.",
 	"lifetime-refused":  "Lifetime refused.",
 	"lifetime-set":      "Made Lifetime.",
+
+	// The MIG switch of the Settings page.
+	"mig-dynamic": "MIG mode set to Dynamic. The operator applies it within seconds; the driver's own DynamicMIG gate is still yours to change.",
+	"mig-static":  "MIG mode set to Static. The operator applies it within seconds; the driver's own DynamicMIG gate is still yours to change.",
 }
 
 // redirectDone redirects to the page to after a successful write and has that

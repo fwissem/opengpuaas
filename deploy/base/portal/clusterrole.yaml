@@ -86,11 +86,13 @@ rules:
   - apiGroups: [""]
     resources: ["events"]
     verbs: ["list", "create"]
-  # Admin view, /admin/namespaces (decision 24): before it sends a label
-  # patch with the administrator's own token, the portal checks that the
-  # policy that fences such a token, and its binding, exist. Get by name
-  # only. The portal itself writes no namespace.
+  # Admin view, /admin/namespaces (decision 24) and the MIG switch of
+  # /admin/settings (decision 35): before it sends a patch with the
+  # administrator's own token, the portal checks that the policy that fences
+  # such a token, and its binding, exist (namespace-label-fence for a
+  # namespace, the operator's opengpuaas-write-protection for the
+  # OpenGPUaaS). Get by name only. The portal itself writes neither object.
   - apiGroups: ["admissionregistration.k8s.io"]
     resources: ["validatingadmissionpolicies", "validatingadmissionpolicybindings"]
-    resourceNames: ["namespace-label-fence"]
+    resourceNames: ["namespace-label-fence", "opengpuaas-write-protection"]
     verbs: ["get"]

@@ -22,9 +22,10 @@ import (
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
-// Routes of the Settings page. Both are GET and change nothing: the portal
-// never writes its own configuration, a cluster administrator applies the
-// change the preview ends with.
+// Routes of the Settings page. Both are GET and change nothing: a cluster
+// administrator applies the change the preview ends with. The one setting the
+// portal writes is the MIG mode, and only with the administrator's own token
+// (admin_settings_mig.go, decision 35).
 const (
 	routeAdminSettings        = "/admin/settings"
 	routeAdminSettingsPreview = "/admin/settings/preview"
@@ -272,11 +273,32 @@ type migSettingView struct {
 	Mismatch []string
 	// Patch and Overlay set the mode in force, the starting point of a change.
 	Patch, Overlay string
+	// Waiting are the listed pools whose driver publishes another mode than
+	// the one in force (None aside): they take no new reservation.
+	Waiting []string
+	// The switch (decision 35, migSwitch): CanSwitch offers the
+	// confirmation of Target; otherwise Why says why the card is read-only
+	// ("" for an administrator the portal cannot offer it to at all).
+	// Requested is spec.mig.mode while the operator has not applied it, and
+	// Last the install object's last trail entry, in words.
+	CanSwitch                    bool
+	Target, Why, Requested, Last string
 }
 
-// migSetting fills the MIG block from the parameters and the GPUPools. The
-// portal writes neither (decision 19).
-func (s *Server) migSetting(ctx context.Context, params map[string]string, page *adminSettingsPage) {
+// migPools lists the GPUPools for migSetting; a failed list is logged and
+// leaves the detected mode unknown.
+func (s *Server) migPools(ctx context.Context) *v1alpha1.GPUPoolList {
+	var list v1alpha1.GPUPoolList
+	if err := s.kube.List(ctx, &list); err != nil {
+		s.log.Warn("listing the GPUPools failed; the detected MIG mode is not shown", "error", err)
+		return nil
+	}
+	return &list
+}
+
+// migSetting fills the MIG block from the parameters and the GPUPools (nil:
+// not known now). The portal writes neither here.
+func (s *Server) migSetting(params map[string]string, list *v1alpha1.GPUPoolList, page *adminSettingsPage) {
 	v := &page.MIG
 	if params != nil {
 		v.Known = true
@@ -294,9 +316,7 @@ func (s *Server) migSetting(ctx context.Context, params map[string]string, page 
 		v.Patch = ocPatch(map[string]any{"spec": map[string]any{"mig": mig}})
 		v.Overlay = inventory.ParamMIGMode + ": " + v.Mode + "\n" + inventory.ParamMIGTechnologyPreviewAcknowledged + ": " + strconv.Quote(strconv.FormatBool(ack))
 	}
-	var list v1alpha1.GPUPoolList
-	if err := s.kube.List(ctx, &list); err != nil {
-		s.log.Warn("listing the GPUPools failed; the detected MIG mode is not shown", "error", err)
+	if list == nil {
 		v.Detected = "not known now"
 		return
 	}
@@ -309,10 +329,13 @@ func (s *Server) migSetting(ctx context.Context, params map[string]string, page 
 		if p.Status.MIGMode != "" {
 			seen[p.Status.MIGMode] = true
 		}
+		// One source for both: the pool's MIGModeMismatch condition.
 		if m := migMismatch(p); m != "" {
 			v.Mismatch = append(v.Mismatch, m)
+			v.Waiting = append(v.Waiting, p.Name)
 		}
 	}
+	slices.Sort(v.Waiting)
 	// The rule of operator.MIGStatus, kept in step by hand: the portal does
 	// not import the operator, which embeds the install manifests.
 	switch {
@@ -402,7 +425,8 @@ func (s *Server) handleAdminSettingsPage(w http.ResponseWriter, r *http.Request)
 	s.newPoolsSetting(params, page)
 	fillLevelsSetting(keys, params, metas, page)
 	s.idleSetting(r.Context(), params, page)
-	s.migSetting(r.Context(), params, page)
+	s.migSetting(params, s.migPools(r.Context()), page)
+	s.migSwitch(r, id, &page.MIG)
 	page.Creations = creationLimit(params)
 	retentionSetting(params, page)
 	s.renderSettings(w, r, id, http.StatusOK, page)
@@ -444,7 +468,8 @@ func (s *Server) handleAdminSettingsPreview(w http.ResponseWriter, r *http.Reque
 	s.newPoolsSetting(params, page)
 	fillLevelsSetting(keys, params, metas, page)
 	s.idleSetting(r.Context(), params, page)
-	s.migSetting(r.Context(), params, page)
+	s.migSetting(params, s.migPools(r.Context()), page)
+	s.migSwitch(r, id, &page.MIG)
 	page.Creations = creationLimit(params)
 	retentionSetting(params, page)
 	page.CandTeam, page.CandOrg, page.CandLevel = team, org, level

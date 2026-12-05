@@ -336,6 +336,24 @@ func templateOf(c *resourcev1.ResourceClaim) *resourcev1.ResourceClaimTemplate {
 	}
 }
 
+// TestPolicyClaimWithoutRequests (F16): a claim or template that requests no
+// device names no GPU pool. The write-protection policies must let it
+// through, not fail closed on it with an evaluation error (its requests are
+// null in the object the policies see).
+func TestPolicyClaimWithoutRequests(t *testing.T) {
+	ctx := testCtx(t)
+	alice := clientAs(t, aliceIdentity)
+	on := policyNamespace(t, true, nil)
+
+	claim := &resourcev1.ResourceClaim{ObjectMeta: metav1.ObjectMeta{Name: "no-requests", Namespace: on}}
+	wantAllowed(t, "create of a claim without requests", alice.Create(ctx, claim))
+	claim.Labels = map[string]string{"edited": "true"}
+	wantAllowed(t, "update of a claim without requests", alice.Update(ctx, claim))
+	wantAllowed(t, "delete of a claim without requests", alice.Delete(ctx, claim))
+	template := &resourcev1.ResourceClaimTemplate{ObjectMeta: metav1.ObjectMeta{Name: "no-requests", Namespace: on}}
+	wantAllowed(t, "create of a template without requests", alice.Create(ctx, template, client.DryRunAll))
+}
+
 func TestPolicyUserCannotWriteGPUClaims(t *testing.T) {
 	ctx := testCtx(t)
 	alice := clientAs(t, aliceIdentity)
@@ -605,6 +623,52 @@ func TestPolicyUserCannotTouchAllocationPod(t *testing.T) {
 	wantAllowed(t, "delete of an ordinary pod", alice.Delete(ctx, plainPod(on, "own")))
 }
 
+// allocationNameReserved is pod-access-protection's refusal of a pod named
+// like an allocation pod.
+const allocationNameReserved = "pod names gpur-*-alloc are reserved for the GPU portal controller's allocation pods"
+
+// TestPolicyAllocationPodNameReserved (F5): pod-access-protection knows the
+// allocation pod by its name only (an eviction or exec request carries no
+// pod). A user who names a pod like it must not get a pod that nobody, a
+// cluster administrator's drain included, can evict or exec into: the name
+// is the controller's.
+func TestPolicyAllocationPodNameReserved(t *testing.T) {
+	ctx := testCtx(t)
+	alice := clientAs(t, aliceIdentity)
+	on := policyNamespace(t, true, nil)
+
+	lookalike := plainPod(on, AllocationPodName("lookalike"))
+	err := alice.Create(ctx, lookalike)
+	if err == nil {
+		// The flaw: the user's pod inherits the allocation pod's protection.
+		wantAllowed(t, "a cluster administrator evicting the user's pod", evict(ctx, adminClient, lookalike))
+		wantNotDeniedByPolicy(t, "exec into the user's pod", connect(ctx, t, aliceIdentity, on, lookalike.Name, "exec"))
+	}
+	wantDenied(t, "a user's pod with the allocation pod's name", err, allocationNameReserved)
+
+	// pod-access-protection matches every pod creation cluster-wide, with
+	// failurePolicy Fail: any other name never reaches its validations.
+	wantAllowed(t, "a plain pod", alice.Create(ctx, plainPod(on, "plain"), client.DryRunAll))
+	generated := plainPod(on, "")
+	generated.GenerateName = AllocationPodName("generated")
+	wantAllowed(t, "a pod whose generateName is an allocation pod's name", alice.Create(ctx, generated, client.DryRunAll))
+	nearMiss := plainPod(on, "gpur-x-allocator")
+	wantAllowed(t, "a pod named gpur-x-allocator", alice.Create(ctx, nearMiss, client.DryRunAll))
+}
+
+// TestPolicyControllerClaimWithoutRequests (F16): a claim without requests,
+// null in the object the policy sees, is refused by
+// controller-restrictions-claims's rule, not by an evaluation error.
+func TestPolicyControllerClaimWithoutRequests(t *testing.T) {
+	ctx := testCtx(t)
+	controller := clientAs(t, controllerIdentity)
+	on := policyNamespace(t, true, nil)
+	claim := conformingClaim(t, on)
+	claim.Spec.Devices.Requests = nil
+	wantDenied(t, "a claim without requests", controller.Create(ctx, claim, client.DryRunAll),
+		"must have exactly one request, named gpu")
+}
+
 func TestPolicyParamsProtection(t *testing.T) {
 	ctx := testCtx(t)
 	key := client.ObjectKey{Namespace: "opengpuaas", Name: policyParamsName}
@@ -863,36 +927,65 @@ func TestPolicyControllerPodDelete(t *testing.T) {
 	on := policyNamespace(t, true, nil)
 	off := policyNamespace(t, false, nil)
 
-	labelled := plainPod(on, "labelled")
-	labelled.Labels = map[string]string{LabelRole: RoleAllocation}
+	// The allocation pod: the label and the controller reference (F9).
+	allocation := func(ns, name string) *corev1.Pod {
+		p := plainPod(ns, name)
+		p.Labels = map[string]string{LabelRole: RoleAllocation}
+		if err := controllerutil.SetControllerReference(fakeAssignment(t, ns), p, testScheme); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	labelled := allocation(on, "labelled")
+	// The label alone, or the reference alone (which any pod's creator
+	// writes), is not an allocation pod.
+	labelOnly := plainPod(on, "label-only")
+	labelOnly.Labels = map[string]string{LabelRole: RoleAllocation}
 	owned := plainPod(on, "owned")
-	ga := fakeAssignment(t, on)
-	if err := controllerutil.SetControllerReference(ga, owned, testScheme); err != nil {
+	if err := controllerutil.SetControllerReference(fakeAssignment(t, on), owned, testScheme); err != nil {
 		t.Fatal(err)
 	}
+	// An allocation pod whose label was removed still uses its gpur-* claim.
+	labelLost := plainPod(off, "label-lost")
+	labelLost.Spec.ResourceClaims = []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimName: ptr.To("gpur-lost")}}
+	if err := controllerutil.SetControllerReference(fakeAssignment(t, off), labelLost, testScheme); err != nil {
+		t.Fatal(err)
+	}
+	// A tenant pod with a forged reference and a GPU claim keeps the grace
+	// rule: no stop below the floor.
+	forged := plainPod(on, "forged")
+	forged.Spec.NodeName = "envtest-node"
+	forged.Spec.TerminationGracePeriodSeconds = ptr.To(yearGrace)
+	forged.Spec.ResourceClaims = []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimName: ptr.To("gpur-team-job")}}
+	forged.OwnerReferences = []metav1.OwnerReference{{APIVersion: v1alpha1.GroupVersion.String(), Kind: "GPUReservation",
+		Name: "forged", UID: types.UID(randomSuffix(t)), Controller: ptr.To(true)}}
 	other := plainPod(on, "other")
-	// The same three in a namespace that has no team (or no longer has one).
-	labelledOff := labelled.DeepCopy()
-	labelledOff.Namespace = off
+	// The same in a namespace that has no team (or no longer has one).
+	labelledOff := allocation(off, "labelled")
 	ownedOff := plainPod(off, "owned")
 	if err := controllerutil.SetControllerReference(fakeAssignment(t, off), ownedOff, testScheme); err != nil {
 		t.Fatal(err)
 	}
 	otherOff := plainPod(off, "other")
-	for _, p := range []*corev1.Pod{labelled, owned, other, labelledOff, ownedOff, otherOff} {
+	for _, p := range []*corev1.Pod{labelled, labelOnly, owned, labelLost, forged, other, labelledOff, ownedOff, otherOff} {
 		if err := k8sClient.Create(ctx, p); err != nil {
 			t.Fatalf("create pod %s/%s: %v", p.Namespace, p.Name, err)
 		}
 	}
 
-	wantAllowed(t, "delete of a labelled allocation pod", controller.Delete(ctx, labelled, client.DryRunAll))
-	wantAllowed(t, "delete of an unlabelled pod controlled by a GPUReservation", controller.Delete(ctx, owned, client.DryRunAll))
-	wantDenied(t, "delete of another pod", controller.Delete(ctx, other, client.DryRunAll), "may delete only allocation pods")
+	const notAllocation = "may delete only allocation pods"
+	wantAllowed(t, "delete of an allocation pod", controller.Delete(ctx, labelled, client.DryRunAll))
+	wantDenied(t, "delete of a labelled pod without the reference", controller.Delete(ctx, labelOnly, client.DryRunAll), notAllocation)
+	wantDenied(t, "delete of an unlabelled pod controlled by a GPUReservation", controller.Delete(ctx, owned, client.DryRunAll), notAllocation)
+	wantAllowed(t, "delete of an allocation pod that lost its label, by its claim", controller.Delete(ctx, labelLost, client.DryRunAll))
+	wantDenied(t, "a forced delete of a pod with a forged controller reference",
+		controller.Delete(ctx, forged, client.DryRunAll, client.GracePeriodSeconds(0)), "must stop a pod gracefully")
+	wantDenied(t, "delete of another pod", controller.Delete(ctx, other, client.DryRunAll), notAllocation)
 	// Deletion does not depend on the team label, so a release still works after
 	// the namespace lost its team; the label check still applies.
-	wantAllowed(t, "delete of a labelled allocation pod, without a team", controller.Delete(ctx, labelledOff, client.DryRunAll))
-	wantAllowed(t, "delete of a pod controlled by a GPUReservation, without a team", controller.Delete(ctx, ownedOff, client.DryRunAll))
-	wantDenied(t, "delete of another pod, without a team", controller.Delete(ctx, otherOff, client.DryRunAll), "may delete only allocation pods")
+	wantAllowed(t, "delete of an allocation pod, without a team", controller.Delete(ctx, labelledOff, client.DryRunAll))
+	wantDenied(t, "delete of a pod controlled by a GPUReservation, without a team", controller.Delete(ctx, ownedOff, client.DryRunAll), notAllocation)
+	wantDenied(t, "delete of another pod, without a team", controller.Delete(ctx, otherOff, client.DryRunAll), notAllocation)
 }
 
 // TestPolicyControllerStopsGPUPods: besides allocation pods, the controller
@@ -928,6 +1021,10 @@ func TestPolicyControllerStopsGPUPods(t *testing.T) {
 	scheduled := gpuPod(on, "scheduled", "gpur-team-job")
 	scheduled.Spec.NodeName = "envtest-node"
 	scheduled.Spec.TerminationGracePeriodSeconds = ptr.To[int64](20)
+	// A tenant's grace period of a year (F4).
+	yearLong := gpuPod(on, "year-long", "gpur-team-job")
+	yearLong.Spec.NodeName = "envtest-node"
+	yearLong.Spec.TerminationGracePeriodSeconds = ptr.To(yearGrace)
 	template := plainPod(on, "template")
 	template.Spec.ResourceClaims = []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimTemplateName: ptr.To("gpur-team-job")}}
 	pods := map[string]*corev1.Pod{
@@ -941,6 +1038,7 @@ func TestPolicyControllerStopsGPUPods(t *testing.T) {
 		"another claim":          gpuPod(on, "other-claim", "team-claim"),
 		"claim by template":      template,
 		"scheduled":              scheduled,
+		"year-long":              yearLong,
 		"long gpur- name":        gpuPod(on, "long", "gpur-"+strings.Repeat("x", 60)),
 		"second claim of the pod": func() *corev1.Pod {
 			p := gpuPod(on, "second", "team-claim")
@@ -981,6 +1079,12 @@ func TestPolicyControllerStopsGPUPods(t *testing.T) {
 	wantAllowed(t, "a scheduled pod with a longer grace period", controller.Delete(ctx, scheduled, client.DryRunAll, client.GracePeriodSeconds(60)))
 	wantDenied(t, "a scheduled pod forced", controller.Delete(ctx, scheduled, client.DryRunAll, client.GracePeriodSeconds(0)), graceful)
 	wantDenied(t, "a scheduled pod with a shorter grace period", controller.Delete(ctx, scheduled, client.DryRunAll, client.GracePeriodSeconds(5)), graceful)
+	// Shorter than the pod's own, but down to minStopGracePeriodSeconds only
+	// (stopGracePeriod, F4): a tenant's year does not hold the GPU.
+	wantAllowed(t, "a pod with a year's grace period, stopped with the minimum stop grace period",
+		controller.Delete(ctx, yearLong, client.DryRunAll, client.GracePeriodSeconds(60)))
+	wantDenied(t, "a pod with a year's grace period, stopped below the minimum stop grace period",
+		controller.Delete(ctx, yearLong, client.DryRunAll, client.GracePeriodSeconds(59)), graceful)
 	// A negative grace period: the API server turns it into 1 second before
 	// admission (the pod strategy's CheckGracefulDelete), so the policy sees
 	// 1, not "none given". This pins that ordering: were the policy to see
@@ -993,6 +1097,9 @@ func TestPolicyControllerStopsGPUPods(t *testing.T) {
 	labelled := plainPod(off, "alloc")
 	labelled.Labels = map[string]string{LabelRole: RoleAllocation}
 	labelled.Spec.NodeName = "envtest-node"
+	if err := controllerutil.SetControllerReference(fakeAssignment(t, off), labelled, testScheme); err != nil {
+		t.Fatal(err)
+	}
 	if err := k8sClient.Create(ctx, labelled); err != nil {
 		t.Fatal(err)
 	}
