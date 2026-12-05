@@ -548,6 +548,13 @@ type GPUReservationStatus struct {
 	// +optional
 	ResourcePool string `json:"resourcePool,omitempty"`
 
+	// Node is the node of the allocated devices (all on one node), read
+	// from the driver's ResourceSlices at placement; informational, display
+	// data. Absent when the driver names no single node.
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	Node string `json:"node,omitempty"`
+
 	// Model is the product name of the allocated device, read from the
 	// device's attributes in the driver's ResourceSlices. It is display data
 	// supplied by the driver, cut to 64 characters.
@@ -696,6 +703,7 @@ type GPUReservationUsage struct {
 // +kubebuilder:printcolumn:name="Cards",type=integer,JSONPath=`.spec.cards`
 // +kubebuilder:printcolumn:name="Model",type=string,JSONPath=`.status.model`,priority=1
 // +kubebuilder:printcolumn:name="GPU",type=string,JSONPath=`.status.readableDevice`
+// +kubebuilder:printcolumn:name="Node",type=string,JSONPath=`.status.node`
 // +kubebuilder:printcolumn:name="Device",type=string,JSONPath=`.status.device`,priority=1
 // +kubebuilder:printcolumn:name="Expires",type=string,JSONPath=`.status.expiresAt`
 // +kubebuilder:printcolumn:name="Idle",type=string,JSONPath=`.status.conditions[?(@.type=="Idle")].status`,priority=1

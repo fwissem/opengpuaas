@@ -185,3 +185,41 @@ func TestTenantClaimReachesNoHandler(t *testing.T) {
 		}
 	}
 }
+
+// TestClientOptionsKeepHistoriesUncached: the manager's client never caches
+// the usage histories, so no Get through it starts an informer for them
+// (decision 38, F3, F8); the controller's RBAC grants no list or watch
+// either (TestControllerClusterRoleHasNoDeleteCollection).
+func TestClientOptionsKeepHistoriesUncached(t *testing.T) {
+	opts := ClientOptions()
+	if opts.Cache == nil {
+		t.Fatal("ClientOptions sets no cache options")
+	}
+	for _, want := range []client.Object{&v1alpha1.GPUUsageHistory{}, &v1alpha1.GPUPoolHistory{}} {
+		found := false
+		for _, o := range opts.Cache.DisableFor {
+			found = found || reflect.TypeOf(o) == reflect.TypeOf(want)
+		}
+		if !found {
+			t.Errorf("ClientOptions caches %T; want it in DisableFor", want)
+		}
+	}
+}
+
+// TestHistoryStepSetting: --usage-history-step defaults to 5 minutes and
+// takes 30 seconds to 5 minutes that divide an hour.
+func TestHistoryStepSetting(t *testing.T) {
+	base := Config{Pools: []string{"p.example.com"}, AllocationPodImage: "img"}
+	c := base
+	if err := c.Validate(); err != nil || c.HistoryStep != v1alpha1.HistoryFineStep {
+		t.Errorf("default step: %s, %v; want %s", c.HistoryStep, err, v1alpha1.HistoryFineStep)
+	}
+	for step, ok := range map[time.Duration]bool{30 * time.Second: true, time.Minute: true, 10 * time.Second: false,
+		10 * time.Minute: false, 70 * time.Second: false} {
+		c = base
+		c.HistoryStep = step
+		if err := c.Validate(); (err == nil) != ok {
+			t.Errorf("step %s: %v, want accepted %v", step, err, ok)
+		}
+	}
+}

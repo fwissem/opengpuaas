@@ -50,7 +50,7 @@ func (l Line) CardHours() *big.Rat { return new(big.Rat).SetFrac(l.CardSeconds, 
 type Row struct {
 	Namespace, Reservation string
 	UID                    types.UID
-	Pool, Model            string
+	Pool, Model, Node      string
 	Attrs
 	Start, End     time.Time // End zero: open, counted up to now
 	Seconds        int64     // in the month
@@ -74,7 +74,7 @@ func Rows(rs []Record, m Month, now time.Time) []Row {
 				continue
 			}
 			row := Row{
-				Namespace: r.Namespace, Reservation: r.Name, UID: r.UID, Pool: r.Pool, Model: r.Model, Attrs: iv.Attrs,
+				Namespace: r.Namespace, Reservation: r.Name, UID: r.UID, Pool: r.Pool, Model: r.Model, Node: r.Node, Attrs: iv.Attrs,
 				Start: start, Seconds: secs, Memory: r.Memory, Cards: r.Cards, Cost: cost(r, iv, secs),
 				UsedGPUSeconds: used(iv, secs), CloseReason: iv.CloseReason, EndReason: r.EndReason,
 				Estimated: iv.CloseReason == v1alpha1.UsageCloseOrphaned,

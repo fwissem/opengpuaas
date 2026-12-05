@@ -35,6 +35,13 @@ type Reading struct {
 	AvgPercent float64
 	// PeakMemory is the highest framebuffer use in the window, in bytes.
 	PeakMemory int64
+	// PowerWatts is the card's mean power draw over the window and
+	// TemperatureC its highest temperature; NaN when the source has none (0
+	// is a real reading, so a Reading built by hand must set NaN). They are
+	// the card's, carried by every reading of the card, a slice's included:
+	// the consumer decides (decision 38: never shown for a slice). Fold
+	// ignores both.
+	PowerWatts, TemperatureC float64
 }
 
 // Source reads the monitoring once for every device it knows. It takes no
@@ -56,7 +63,11 @@ const (
 	// metricGPUUtil is the GPU utilisation in percent, per whole GPU.
 	metricGPUUtil = "DCGM_FI_DEV_GPU_UTIL"
 	// metricFBUsed is the framebuffer used, in MiB.
-	metricFBUsed  = "DCGM_FI_DEV_FB_USED"
+	metricFBUsed = "DCGM_FI_DEV_FB_USED"
+	// metricPower is the card's power draw in watts, metricTemp its
+	// temperature in degrees Celsius; both per GPU, absent on some cards.
+	metricPower   = "DCGM_FI_DEV_POWER_USAGE"
+	metricTemp    = "DCGM_FI_DEV_GPU_TEMP"
 	labelUUID     = "UUID"
 	labelInstance = "GPU_I_ID"
 )
@@ -278,17 +289,29 @@ func addSaturating(a, b int64) int64 {
 // device: the peak and the mean activity in percent and the peak
 // framebuffer used in MiB. A device has a reading when it has a UUID and
 // both activity values, each a non-negative number (capped at 100); else it
-// is unknown. Its memory is 0 when absent, as bytes, saturating.
-func toReadings(peak, avg, fbMiB map[Device]float64, at time.Time) map[Device]Reading {
+// is unknown. Its memory is 0 when absent, as bytes, saturating. Power and
+// temperature are by card (the UUID, no instance): NaN when the card has
+// none or the value is not a non-negative number.
+func toReadings(peak, avg, fbMiB, power, temp map[Device]float64, at time.Time) map[Device]Reading {
 	out := make(map[Device]Reading, len(peak))
 	for d, p := range peak {
 		a, ok := avg[d]
 		if !ok || d.UUID == "" || !finite(p) || !finite(a) || p < 0 || a < 0 {
 			continue
 		}
-		out[d] = Reading{At: at, PeakPercent: min(p, 100), AvgPercent: min(a, 100), PeakMemory: BytesOfMiB(fbMiB[d])}
+		card := Device{UUID: d.UUID}
+		out[d] = Reading{At: at, PeakPercent: min(p, 100), AvgPercent: min(a, 100), PeakMemory: BytesOfMiB(fbMiB[d]),
+			PowerWatts: cardValue(power, card), TemperatureC: cardValue(temp, card)}
 	}
 	return out
+}
+
+// cardValue is a card's non-negative value, else NaN.
+func cardValue(m map[Device]float64, card Device) float64 {
+	if v, ok := m[card]; ok && finite(v) && v >= 0 {
+		return v
+	}
+	return math.NaN()
 }
 
 // BytesOfMiB converts a MiB figure to bytes: 0 for a negative or non-finite

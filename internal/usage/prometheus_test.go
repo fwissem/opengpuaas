@@ -9,11 +9,13 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"fmt"
+	"math"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,7 +23,7 @@ import (
 	"time"
 )
 
-// The three queries for the default namespace and a 90 s window, written out:
+// The five queries for the default namespace and a 90 s window, written out:
 // the namespace is a constant label filter and the range is the window in
 // seconds widened by one scrape interval (30 s), so 120 s.
 const (
@@ -30,6 +32,9 @@ const (
 	wantAvgQuery = `max by (UUID, GPU_I_ID) (avg_over_time(DCGM_FI_PROF_GR_ENGINE_ACTIVE{namespace="nvidia-gpu-operator"}[120s]) * 100)` +
 		` or max by (UUID, GPU_I_ID) (avg_over_time(DCGM_FI_DEV_GPU_UTIL{namespace="nvidia-gpu-operator"}[120s]))`
 	wantMemQuery = `max by (UUID, GPU_I_ID) (max_over_time(DCGM_FI_DEV_FB_USED{namespace="nvidia-gpu-operator"}[120s]))`
+	// Power and temperature are per card (decision 38): by UUID only.
+	wantPowerQuery = `max by (UUID) (avg_over_time(DCGM_FI_DEV_POWER_USAGE{namespace="nvidia-gpu-operator"}[120s]))`
+	wantTempQuery  = `max by (UUID) (max_over_time(DCGM_FI_DEV_GPU_TEMP{namespace="nvidia-gpu-operator"}[120s]))`
 )
 
 // querier is a fake Thanos querier: it answers each query text with a
@@ -95,9 +100,38 @@ func newTestPrometheus(t *testing.T, q *querier) (*Prometheus, string) {
 	return p, token
 }
 
-// allQueries answers the three queries with the given bodies.
+// allQueries answers the three activity and memory queries with the given
+// bodies, and power and temperature with no series.
 func allQueries(peak, avg, mem string) *querier {
-	return &querier{bodies: map[string]string{wantPeakQuery: peak, wantAvgQuery: avg, wantMemQuery: mem}}
+	return &querier{bodies: map[string]string{wantPeakQuery: peak, wantAvgQuery: avg, wantMemQuery: mem,
+		wantPowerQuery: vectorBody(), wantTempQuery: vectorBody()}}
+}
+
+// TestPrometheusPowerAndTemperature: power (the mean) and temperature (the
+// highest) are read per card and carried by every reading of the card, a
+// slice's included; a card without the series has none (NaN), never 0.
+func TestPrometheusPowerAndTemperature(t *testing.T) {
+	q := allQueries(
+		vectorBody(sample(`{"UUID":"GPU-A","GPU_I_ID":"2"}`, "35"), sample(`{"UUID":"GPU-B"}`, "50")),
+		vectorBody(sample(`{"UUID":"GPU-A","GPU_I_ID":"2"}`, "6.5"), sample(`{"UUID":"GPU-B"}`, "20")),
+		vectorBody(),
+	)
+	q.bodies[wantPowerQuery] = vectorBody(sample(`{"UUID":"GPU-A"}`, "250.5"))
+	q.bodies[wantTempQuery] = vectorBody(sample(`{"UUID":"GPU-A"}`, "61"))
+	p, _ := newTestPrometheus(t, q)
+	got, err := p.Read(t.Context(), 89500*time.Millisecond)
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	if len(q.queries) != 5 || q.queries[3] != wantPowerQuery || q.queries[4] != wantTempQuery {
+		t.Errorf("queries = %q, want the three of activity and memory, then power and temperature", q.queries)
+	}
+	if a := got[Device{UUID: "GPU-A", Instance: "2"}]; a.PowerWatts != 250.5 || a.TemperatureC != 61 {
+		t.Errorf("GPU-A/2 = %+v; want its card's 250.5 W and 61 °C", a)
+	}
+	if b := got[Device{UUID: "GPU-B"}]; !math.IsNaN(b.PowerWatts) || !math.IsNaN(b.TemperatureC) {
+		t.Errorf("GPU-B = %+v; want no power and no temperature (NaN)", b)
+	}
 }
 
 // TestPrometheusRead: the exact queries (the namespace constant, the window
@@ -105,7 +139,7 @@ func allQueries(peak, avg, mem string) *querier {
 // parse, the GPU_UTIL arm of the or (a whole GPU without GPU_I_ID), memory in
 // MiB as bytes, the percent that PromQL computed from the ratio, the
 // namespace parameter that the tenancy port checks, partial_response=false,
-// and one evaluation time, the read's, for the three queries.
+// and one evaluation time, the read's, for the five queries.
 func TestPrometheusRead(t *testing.T) {
 	q := allQueries(
 		vectorBody(sample(`{"UUID":"GPU-A","GPU_I_ID":"2"}`, "35"), sample(`{"UUID":"GPU-B"}`, "50")),
@@ -117,7 +151,7 @@ func TestPrometheusRead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Read: %v", err)
 	}
-	if want := []string{wantPeakQuery, wantAvgQuery, wantMemQuery}; strings.Join(q.queries, "\n") != strings.Join(want, "\n") {
+	if want := []string{wantPeakQuery, wantAvgQuery, wantMemQuery, wantPowerQuery, wantTempQuery}; strings.Join(q.queries, "\n") != strings.Join(want, "\n") {
 		t.Errorf("queries =\n%s\nwant\n%s", strings.Join(q.queries, "\n"), strings.Join(want, "\n"))
 	}
 	for i, ns := range q.nsParams {
@@ -130,7 +164,7 @@ func TestPrometheusRead(t *testing.T) {
 	}
 	a := got[Device{UUID: "GPU-A", Instance: "2"}]
 	want := strconv.FormatFloat(float64(a.At.UnixMilli())/1000, 'f', 3, 64)
-	if len(q.times) != 3 || q.times[0] != want || q.times[1] != want || q.times[2] != want {
+	if len(q.times) != 5 || slices.ContainsFunc(q.times, func(s string) bool { return s != want }) {
 		t.Errorf("time parameters = %q, want %s (the read's time) on each query", q.times, want)
 	}
 	if a.PeakPercent != 35 || a.AvgPercent != 6.5 || a.PeakMemory != 9*gi || a.At.IsZero() {
@@ -225,7 +259,7 @@ func TestPrometheusToken(t *testing.T) {
 	if _, err := p.Read(t.Context(), 90*time.Second); err != nil {
 		t.Fatalf("second Read: %v", err)
 	}
-	want := []string{"Bearer token-1", "Bearer token-1", "Bearer token-1", "Bearer token-2", "Bearer token-2", "Bearer token-2"}
+	want := append(slices.Repeat([]string{"Bearer token-1"}, 5), slices.Repeat([]string{"Bearer token-2"}, 5)...)
 	if strings.Join(q.auth, ",") != strings.Join(want, ",") {
 		t.Errorf("Authorization headers = %q, want %q", q.auth, want)
 	}
@@ -289,8 +323,8 @@ func TestPrometheusTLS(t *testing.T) {
 	if _, err := other.Read(t.Context(), time.Minute); err == nil {
 		t.Error("Read from a server of an unknown CA: no error")
 	}
-	if len(q.auth) != 3 {
-		t.Errorf("the server got %d requests, want only the three of the trusted read (no token sent to an unknown server)", len(q.auth))
+	if len(q.auth) != 5 {
+		t.Errorf("the server got %d requests, want only the five of the trusted read (no token sent to an unknown server)", len(q.auth))
 	}
 
 	for name, content := range map[string]string{"no certificate": "not a certificate", "missing file": ""} {

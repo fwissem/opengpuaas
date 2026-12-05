@@ -45,6 +45,7 @@ var policySettings = map[string][]string{
 	"gpupool-write-protection":            {"controllerServiceAccount", "pools", "portalServiceAccount"},
 	"gputeam-write-protection":            {"portalServiceAccount"},
 	"gpuusagerecord-write-protection":     {"controllerServiceAccount", "applicationNamespace"},
+	"gpuusagehistory-write-protection":    {"controllerServiceAccount", "applicationNamespace"},
 	"controller-restrictions-pods":        {"controllerServiceAccount", "teamLabel", "allocationPodImage", "allocationPodTolerationKeys"},
 	"controller-restrictions-claims":      {"controllerServiceAccount", "teamLabel", "pools"},
 	"controller-restrictions-assignments": {"controllerServiceAccount"},
@@ -428,6 +429,15 @@ func TestControllerClusterRoleHasNoDeleteCollection(t *testing.T) {
 	}
 	if !deletesAssignments {
 		t.Errorf("ClusterRole %s does not grant delete on gpureservations (deletion after expiry)", role.Name)
+	}
+	// The usage histories are read by name and never cached (F3, F8): no
+	// list or watch, so no informer could even sync (decision 38).
+	for _, r := range role.Rules {
+		for _, res := range []string{"gpuusagehistories", "gpupoolhistories"} {
+			if slices.Contains(r.Resources, res) && (slices.Contains(r.Verbs, "list") || slices.Contains(r.Verbs, "watch")) {
+				t.Errorf("ClusterRole %s grants %v on %s: get, create, patch and delete only", role.Name, r.Verbs, res)
+			}
+		}
 	}
 }
 

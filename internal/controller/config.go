@@ -148,6 +148,11 @@ type Config struct {
 	ExpiryGrace *time.Duration
 	// Activity is how the controller measures GPU usage (--activity-*).
 	Activity ActivityConfig
+	// HistoryStep is the fine step of the usage histories
+	// (--usage-history-step): zero means v1alpha1.HistoryFineStep; from
+	// MinHistoryFineStep, dividing an hour. Shorter than 5 minutes only in
+	// the development overlays, for the e2e suites.
+	HistoryStep time.Duration
 }
 
 // ActivityConfig is the activity source of the usage figures and the Idle
@@ -378,6 +383,13 @@ func (c *Config) Validate() error {
 	}
 	c.PositionPreference = &on
 	errs = append(errs, c.Activity.validate(c.PolicyParams)...)
+	if c.HistoryStep == 0 {
+		c.HistoryStep = v1alpha1.HistoryFineStep
+	}
+	if c.HistoryStep < v1alpha1.MinHistoryFineStep || c.HistoryStep > v1alpha1.HistoryFineStep || time.Hour%c.HistoryStep != 0 {
+		errs = append(errs, fmt.Errorf("usage history step must be from %s to %s and divide an hour, got %s",
+			v1alpha1.MinHistoryFineStep, v1alpha1.HistoryFineStep, c.HistoryStep))
+	}
 	switch c.Packing {
 	case "":
 		c.Packing = PackingLeastRemaining
@@ -442,6 +454,17 @@ func CacheOptions(params types.NamespacedName, poolNames []string) cache.Options
 		}}
 	}
 	return cache.Options{ByObject: byObject}
+}
+
+// ClientOptions keeps the usage histories out of the manager's cache: a Get
+// through the manager's client would otherwise start a cluster-wide informer
+// for the kind, which the controller's RBAC (no list, no watch) could not
+// even sync. The controller reads them by name with the API reader and
+// writes them directly (decision 38, F3, F8).
+func ClientOptions() client.Options {
+	return client.Options{Cache: &client.CacheOptions{
+		DisableFor: []client.Object{&v1alpha1.GPUUsageHistory{}, &v1alpha1.GPUPoolHistory{}},
+	}}
 }
 
 // maxKeptAnnotation bounds the value of an annotation the cache keeps: a

@@ -1,0 +1,189 @@
+package controller
+
+import (
+	"fmt"
+	"math"
+	"testing"
+	"time"
+
+	resourcev1 "k8s.io/api/resource/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/history"
+	"github.com/fwissem/opengpuaas/internal/inventory"
+	"github.com/fwissem/opengpuaas/internal/usage"
+)
+
+// Tests of what the poller and the sizes publisher hand to the history
+// writer (decision 38); the rings themselves are internal/history's.
+
+// TestHistorySchedule: the writer wakes after the slot's end once the poll
+// covering its last seconds is in (one activity interval), and writes until
+// the next slot's end; at every step the deadline is after the wake (at the
+// development step of 30 s, a deadline before the wake dropped everything).
+func TestHistorySchedule(t *testing.T) {
+	boundary := time.Date(2026, 12, 4, 10, 5, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name           string
+		step, interval time.Duration
+		wake           time.Duration // after the boundary
+	}{
+		{"development: 30 s step, 10 s polls", 30 * time.Second, 10 * time.Second, 15 * time.Second},
+		{"default: 5 min step, 1 min polls", 5 * time.Minute, time.Minute, time.Minute + historySlack},
+		{"polls longer than half a step", 5 * time.Minute, 10 * time.Minute, 150 * time.Second},
+		{"no activity source", 5 * time.Minute, 0, historySlack},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wake, deadline := historySchedule(boundary.Add(-time.Second), tc.step, tc.interval)
+			if !wake.Equal(boundary.Add(tc.wake)) || !deadline.Equal(boundary.Add(tc.step)) || !deadline.After(wake) {
+				t.Errorf("wake %v, deadline %v; want %v and %v", wake, deadline, boundary.Add(tc.wake), boundary.Add(tc.step))
+			}
+		})
+	}
+}
+
+// uuidDevice is a device carrying the simulated driver's monitoring
+// attributes: its card's uuid and, for a slice, its partition.
+func uuidDevice(name, uuid, partition string) resourcev1.Device {
+	attrs := map[resourcev1.QualifiedName]resourcev1.DeviceAttribute{"uuid": {StringValue: ptr.To(uuid)}}
+	if partition != "" {
+		attrs["partition"] = resourcev1.DeviceAttribute{StringValue: ptr.To(partition)}
+	}
+	return resourcev1.Device{Name: name, Attributes: attrs}
+}
+
+func reading(util float64, memGiB int64, watts, celsius float64) usage.Reading {
+	return usage.Reading{PeakPercent: util, AvgPercent: util, PeakMemory: memGiB << 30, PowerWatts: watts, TemperatureC: celsius}
+}
+
+// TestReservationSample: the simulated source's 35 % and 9 GiB give 35 and
+// 9216 MiB; power and temperature only on whole cards, every card with a
+// value; never on a slice.
+func TestReservationSample(t *testing.T) {
+	nan := math.NaN()
+	for _, tc := range []struct {
+		name        string
+		rs          []usage.Reading
+		devs        []usage.Device
+		mem, util   float64
+		power, temp float64 // NaN: none
+	}{
+		{"a slice", []usage.Reading{reading(35, 9, 300, 60)}, []usage.Device{{UUID: "A", Instance: "1"}}, 9216, 35, nan, nan},
+		{"a whole card", []usage.Reading{reading(35, 9, 300, 60)}, []usage.Device{{UUID: "A"}}, 9216, 35, 300, 60},
+		{"two whole cards", []usage.Reading{reading(10, 1, 100, 50), reading(40, 2, 200, 70)}, []usage.Device{{UUID: "A"}, {UUID: "B"}},
+			3072, 40, 300, 70},
+		{"a card without power", []usage.Reading{reading(10, 1, nan, 50), reading(40, 2, 200, nan)}, []usage.Device{{UUID: "A"}, {UUID: "B"}},
+			3072, 40, nan, 50},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := reservationSample(tc.rs, tc.devs)
+			same := func(a, b float64) bool { return a == b || (math.IsNaN(a) && math.IsNaN(b)) }
+			if s.MemoryMiB != tc.mem || s.Utilization != tc.util || !same(s.Power, tc.power) || !same(s.Temperature, tc.temp) ||
+				s.State != v1alpha1.NoReading {
+				t.Errorf("sample %+v, want memory %v, utilisation %v, power %v, temperature %v, no state", s, tc.mem, tc.util, tc.power, tc.temp)
+			}
+		})
+	}
+}
+
+// TestCardSamples: a card's whole-GPU reading, else its slices' memory
+// summed and the busiest slice; its power and temperature; a card without a
+// reading only when it is out of service, for its state.
+func TestCardSamples(t *testing.T) {
+	slices := testSlice(testDriver, testSlicePool,
+		uuidDevice("gpu-0", "GPU-W", ""), uuidDevice("gpu-1-mig-1", "GPU-M", "1"), uuidDevice("gpu-1-mig-2", "GPU-M", "2"),
+		uuidDevice("gpu-2", "GPU-Q", ""), uuidDevice("gpu-3", "GPU-X", ""))
+	idx := usage.IndexDevices([]resourcev1.ResourceSlice{*slices})
+	attrs := usage.Attributes{UUID: []string{"uuid"}, Instance: "partition"}
+	card := func(name, device string, state int32) (cardKey, cardRef) {
+		return cardKey{Name: name, Pool: testDeviceClass, ID: name}, cardRef{driver: testDriver, resourcePool: testSlicePool, device: device, state: state}
+	}
+	cards := map[cardKey]cardRef{}
+	for _, c := range []struct {
+		name, device string
+		state        int32
+	}{{"whole", "gpu-0", 0}, {"mig", "gpu-1-mig-1", 0}, {"quiet", "gpu-2", 0}, {"broken", "gpu-3", v1alpha1.CardStateUnhealthy}} {
+		k, r := card(c.name, c.device, c.state)
+		cards[k] = r
+	}
+	readings := map[usage.Device]usage.Reading{
+		{UUID: "GPU-W"}:                reading(50, 4, 250, 55),
+		{UUID: "GPU-M", Instance: "1"}: reading(20, 1, 120, math.NaN()),
+		{UUID: "GPU-M", Instance: "2"}: reading(60, 2, 120, math.NaN()),
+	}
+	got := cardSamples(cards, readings, idx, attrs)
+	byName := map[string]history.Sample{}
+	for k, s := range got {
+		byName[k.Name] = s
+	}
+	if s := byName["whole"]; s.MemoryMiB != 4096 || s.Utilization != 50 || s.Power != 250 || s.Temperature != 55 {
+		t.Errorf("whole card %+v", s)
+	}
+	if s := byName["mig"]; s.MemoryMiB != 3072 || s.Utilization != 60 || s.Power != 120 {
+		t.Errorf("MIG card %+v, want its slices summed, the busiest, the card's power", s)
+	}
+	if _, ok := byName["quiet"]; ok {
+		t.Error("a card in service without a reading has a sample")
+	}
+	if s, ok := byName["broken"]; !ok || s.State != v1alpha1.CardStateUnhealthy || !math.IsNaN(s.MemoryMiB) {
+		t.Errorf("an unhealthy card without a reading: %+v, %v; want its state alone", s, ok)
+	}
+}
+
+// TestPoolValues: the hourly sample of a pool: its cards' memory, what its
+// reservations hold and the idle part, the free memory of its cards out of
+// service (Rule 2: the inventory's figures).
+func TestPoolValues(t *testing.T) {
+	gi := func(n int64) resource.Quantity { return *resource.NewQuantity(n<<30, resource.BinarySI) }
+	card := func(total, free int64, health inventory.Health, withdrawn bool) inventory.Card {
+		return inventory.Card{Capacity: map[string]resource.Quantity{inventory.MemoryCapacity: gi(total)},
+			Remaining: map[string]resource.Quantity{inventory.MemoryCapacity: gi(free)}, Health: health, Withdrawn: withdrawn}
+	}
+	p := &inventory.Pool{Name: testDeviceClass, Cards: []inventory.Card{
+		card(80, 40, inventory.HealthOK, false), card(80, 80, "Unhealthy", false), card(80, 60, inventory.HealthOK, true)}}
+	held := func(name, size string, idle bool) v1alpha1.GPUReservation {
+		ga := v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Name: name},
+			Spec:   v1alpha1.GPUReservationSpec{Pool: testDeviceClass, Memory: ptr.To(resource.MustParse(size))},
+			Status: v1alpha1.GPUReservationStatus{Phase: v1alpha1.PhaseReserved, Device: "d"}}
+		if idle {
+			ga.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionIdle, Status: metav1.ConditionTrue}}
+		}
+		return ga
+	}
+	other := held("other-pool", "40Gi", false)
+	other.Spec.Pool = testPoolB
+	pending := held("pending", "40Gi", false)
+	pending.Status.Phase, pending.Status.Device = v1alpha1.PhasePending, ""
+	v := poolValues(p, []v1alpha1.GPUReservation{held("a", "20Gi", false), held("b", "20Gi", true), other, pending})
+	if want := (history.PoolValues{240 * 1024, 40 * 1024, 20 * 1024, 140 * 1024}); v != want {
+		t.Errorf("pool values %v, want %v (capacity, held, idle, unavailable in MiB)", v, want)
+	}
+}
+
+// TestCardCapCountsPublishedCards: the card bound counts the cards of the
+// last publish, not those absent but still remembered for their deletion.
+func TestCardCapCountsPublishedCards(t *testing.T) {
+	w := newHistoryWriter(nil, nil, Config{Pools: []string{testDeviceClass}, PolicyParams: policyParamsKey, HistoryStep: v1alpha1.HistoryFineStep})
+	now := time.Now()
+	for i := range maxCardHistories {
+		w.seen[cardKey{Name: fmt.Sprintf("gone-%d", i)}] = now.Add(-time.Hour)
+	}
+	pool := func(n int) map[string]*inventory.Pool {
+		p := &inventory.Pool{Name: testDeviceClass, Driver: testDriver}
+		for i := range n {
+			p.Cards = append(p.Cards, inventory.Card{ID: fmt.Sprintf("card-%d", i), Members: []inventory.Device{{Name: fmt.Sprintf("d-%d", i), Pool: "rp"}}})
+		}
+		return map[string]*inventory.Pool{testDeviceClass: p}
+	}
+	w.sample(now, pool(10), nil, false)
+	if len(w.known) != 10 {
+		t.Errorf("%d cards known after a publish of 10 with %d absent ones remembered, want 10", len(w.known), maxCardHistories)
+	}
+	w.sample(now, pool(maxCardHistories+88), nil, false)
+	if len(w.known) != maxCardHistories {
+		t.Errorf("%d cards known after a publish of %d, want the bound %d", len(w.known), maxCardHistories+88, maxCardHistories)
+	}
+}

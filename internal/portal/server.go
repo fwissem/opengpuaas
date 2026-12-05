@@ -143,8 +143,9 @@ type Server struct {
 	history historyCache
 	// listings are the cluster-wide lists of My namespaces (assignments.go).
 	listings listingCache
-	// teamSets are the readers' teams of the Inventory (readerTeams), kept
-	// per identity for the access cache's TTL.
+	// teamSets are the readers' teams of the Inventory and the pools whose
+	// card nodes they see (readerTeams), kept per identity for the access
+	// cache's TTL.
 	teamSets *auth.Cache[*readerTeamSet]
 	// listingKeys are the keys of the namespace listings (listingTeamKeys).
 	listingKeys keysCache

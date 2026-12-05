@@ -53,6 +53,8 @@ func countDemand(t *demand.Tracker, pool, reason string) {
 	case slices.Contains(refusalReasons(), reason):
 		requestsRejectedByPool.WithLabelValues(pool, reason).Inc()
 		t.Refuse(pool, reason)
+		// The pool history's day (decision 38), stored by the history writer.
+		historyDays.Load().Refuse(pool, reason, time.Now())
 	}
 }
 

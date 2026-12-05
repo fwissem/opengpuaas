@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/http"
 	"regexp"
 	"slices"
 	"strconv"
@@ -18,10 +19,12 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/auth"
 	"github.com/fwissem/opengpuaas/internal/controller"
 	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/pools"
@@ -186,9 +189,13 @@ type CardView struct {
 	members []cardMember
 	// card is the inventory card, for naming holders on that page only.
 	card *inventory.Card
-	// node is the card's node, for the Admin pages only (never serialised:
-	// the node is shown to administrators only).
+	// node is the card's node, kept out of the shared cached view (never
+	// serialised): the Admin pages read it, and Node carries it only in a
+	// reader's own copy, for the pools open to his teams (withNodes).
 	node string
+	// Node is the card's node in a reader's copy of the view, for the pools
+	// open to his teams (decision 38); empty in the shared view.
+	Node string `json:"node,omitempty"`
 	// Bar is the card's slice bar on the Inventory page, its holders named
 	// for the reader (inventoryPage); nil for a mixed pool. Line is the
 	// card's figures in words ("60 of 80 GB in use, 1 slice free"). Not part
@@ -531,6 +538,66 @@ func poolView(cp pools.Pool) PoolView {
 	}
 	v.Meta, v.Free, v.FreeClass, v.SizesText = poolWords(cp, v)
 	return v
+}
+
+// withNodes is the reader's copy of v: the cards of the pools open to the
+// teams of the namespaces he may write (membership as addTeams judges it)
+// carry their node; no other card does (decision 38, F6). The shared cached
+// view is not changed; the copy is shallow but for the cards it fills. When
+// the teams cannot be read, no card carries a node. The open pools come
+// with the reader's teams (readerTeams), from the same per-identity cache.
+func (s *Server) withNodes(r *http.Request, id auth.Identity, v *InventoryView) *InventoryView {
+	var open map[string]bool
+	if mine := s.readerTeams(r, id); mine != nil {
+		open = mine.open
+	}
+	if len(open) == 0 {
+		return v
+	}
+	out := *v
+	out.Pools = slices.Clone(v.Pools)
+	for i := range out.Pools {
+		p := &out.Pools[i]
+		if !open[p.Name] {
+			continue
+		}
+		p.Cards = slices.Clone(p.Cards)
+		for j := range p.Cards {
+			p.Cards[j].Node = p.Cards[j].node
+		}
+	}
+	return &out
+}
+
+// openPools are the pools open to the teams of the namespaces in list the
+// reader may write, each at its namespace's level (metas, snap: the team
+// labels readerTeams read); nil when they cannot be read. The access to a
+// pool is the team's standing as My namespaces shows it (teamReads, one
+// snapshot of the GPUTeams and the inventory).
+func (s *Server) openPools(ctx context.Context, list []Namespace, metas []metav1.ObjectMeta, snap *teams.Teams) map[string]bool {
+	open := map[string]bool{}
+	if !slices.ContainsFunc(list, func(n Namespace) bool { return n.Writable }) {
+		return open
+	}
+	levels := s.levelSettingsOf(s.readParams(ctx))
+	reads := teamReads{ctx: ctx, s: s}
+	for _, n := range list {
+		m, ok := snap.Of(n.Name)
+		i := slices.IndexFunc(metas, func(o metav1.ObjectMeta) bool { return o.Name == n.Name })
+		if !n.Writable || !ok || i < 0 {
+			continue
+		}
+		st, _, err := reads.standings(m.Team, snap, levels.of(&corev1.Namespace{ObjectMeta: metas[i]}).rank)
+		if err != nil {
+			return nil // logged once by teamReads
+		}
+		for _, p := range st {
+			if p.Access.Open {
+				open[p.Access.Pool] = true
+			}
+		}
+	}
+	return open
 }
 
 // poolWords are the words of a pool's card on the Inventory page (decision

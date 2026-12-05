@@ -56,6 +56,18 @@ spec:
       kind: GPUUsageRecord
       name: gpuusagerecords.opengpuaas.io
       version: v1alpha1
+    - description: 'The usage of one reservation or card over 24 hours and 14 days:
+        memory, utilisation, and power and temperature where the source gives them.'
+      displayName: GPU Usage History
+      kind: GPUUsageHistory
+      name: gpuusagehistories.opengpuaas.io
+      version: v1alpha1
+    - description: One pool's capacity, held and idle memory by the hour over 30 days,
+        and its refusals and waits by day.
+      displayName: GPU Pool History
+      kind: GPUPoolHistory
+      name: gpupoolhistories.opengpuaas.io
+      version: v1alpha1
   description: |-
     OpenGPUaaS assigns slices of GPUs to namespaces through Kubernetes
     Dynamic Resource Allocation: users request a GPUReservation, from the portal or
@@ -150,6 +162,18 @@ spec:
           - watch
           - create
           - update
+          - delete
+        - apiGroups:
+          - opengpuaas.io
+          resources:
+          - gpuusagehistories
+          - gpupoolhistories
+          verbs:
+          - get
+          - list
+          - watch
+          - create
+          - patch
           - delete
         - apiGroups:
           - resource.k8s.io
@@ -579,6 +603,7 @@ spec:
           - gpureservation-pool-policy
           - gpureservation-team-policy
           - gputeam-write-protection
+          - gpuusagehistory-write-protection
           - gpuusagerecord-write-protection
           - namespace-label-fence
           - pod-access-protection
@@ -604,6 +629,7 @@ spec:
           - gpureservation-pool-policy
           - gpureservation-team-policy
           - gputeam-write-protection
+          - gpuusagehistory-write-protection
           - gpuusagerecord-write-protection
           - namespace-label-fence
           - pod-access-protection

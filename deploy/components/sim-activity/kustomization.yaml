@@ -14,6 +14,10 @@
 # card) and partition (the slice; the full device has none: a whole card).
 # Without the ConfigMap, or without the Role, every reservation's usage is
 # unknown: never idle.
+#
+# The usage histories step by 30s instead of 5m (--usage-history-step), so
+# the e2e suites see a written slot within a minute and a pool's hour within
+# 6 minutes (decision 38). Development clusters only.
 apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component
 resources:
@@ -37,3 +41,6 @@ patches:
       - op: add
         path: /spec/template/spec/containers/0/args/-
         value: --activity-instance-attribute=partition
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --usage-history-step=30s

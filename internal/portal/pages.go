@@ -319,6 +319,12 @@ func (s *Server) readerTeams(r *http.Request, id auth.Identity) *readerTeamSet {
 		}
 	}
 	slices.Sort(set.names)
+	// The pools whose card nodes the reader sees (decision 38, withNodes).
+	// When their access cannot be read the set is answered without them
+	// and not kept, like any failure.
+	if set.open = s.openPools(r.Context(), list, metas, set.snap); set.open == nil {
+		return set
+	}
 	s.teamSets.Set(id.Key(), set)
 	return set
 }
@@ -329,6 +335,9 @@ type readerTeamSet struct {
 	// ns is a namespace of each team, the anchor of its card on My namespaces.
 	ns   map[string]string
 	snap *teams.Teams
+	// open are the pools open to the teams of the namespaces the reader may
+	// write (openPools); nil when they could not be read.
+	open map[string]bool
 }
 
 // has tells whether team is one of the reader's (none on a nil set).
@@ -367,7 +376,8 @@ func (s *Server) teamQuotaTile(ctx context.Context, mine *readerTeamSet) (tile, 
 
 func (s *Server) handleInventoryAPI(w http.ResponseWriter, r *http.Request) {
 	if v, ok := s.inventoryView(w, r); ok {
-		writeJSON(w, v)
+		id, _ := auth.FromContext(r.Context())
+		writeJSON(w, s.withNodes(r, id, v))
 	}
 }
 

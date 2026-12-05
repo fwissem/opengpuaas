@@ -267,6 +267,7 @@ func startManager(cfg *rest.Config, scheme *runtime.Scheme) (func() error, error
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		Scheme:                 scheme,
 		Cache:                  CacheOptions(policyParamsKey, testPools),
+		Client:                 ClientOptions(),
 		Metrics:                metricsserver.Options{BindAddress: "0"},
 		HealthProbeBindAddress: "0",
 		Controller:             config.Controller{SkipNameValidation: ptr.To(true)},
@@ -542,6 +543,7 @@ var policyNames = []string{
 	"gpupool-write-protection",
 	"gputeam-write-protection",
 	"gpuusagerecord-write-protection",
+	"gpuusagehistory-write-protection",
 	"controller-restrictions-pods",
 	"controller-restrictions-claims",
 	"controller-restrictions-assignments",
@@ -859,6 +861,7 @@ func waitForEnforcement(ctx context.Context) (err error) {
 			held.Namespace, held.Finalizers = "opengpuaas", []string{"example.com/hold"}
 			return controller.Create(ctx, held, client.DryRunAll)
 		}, usageRecordMetadataDenial},
+		{"gpuusagehistory-write-protection", create(controller, cardHistory(off.Name, "probe")), historyCardDenial},
 		{"controller-restrictions-pods", create(controller, plainPod(off.Name, "probe")), "may create pods only"},
 		{"controller-restrictions-claims", create(controller, plainClaim(on.Name, "probe")), "only claims labelled"},
 		{"controller-restrictions-assignments", func(ctx context.Context) error {

@@ -73,6 +73,9 @@ type SizesPublisher struct {
 	writer client.Client
 	cache  cache.Cache
 	pools  []string
+	// history receives the cards and the pool figures of each publish (the
+	// usage histories, decision 38); nil: none.
+	history *historyWriter
 	// newPoolsDefault gives the default of a GPUPool created now (the setting
 	// newPoolsDefault, read from the TeamPublisher); ok false: the settings
 	// are not known yet and no pool is created. Nil: true.
@@ -391,14 +394,18 @@ func (p *SizesPublisher) publish(ctx context.Context) error {
 	// The set is this pass's only: kept until the next one it would be a
 	// second copy of every reservation for nothing (F3).
 	defer func() { p.reservations, p.reservationsKnown = nil, false }()
-	if err := p.reader.List(ctx, &assignments); err != nil {
-		logf.FromContext(ctx).Error(err, "list assignments for the queue length metric and status.maintenance")
+	listed := p.reader.List(ctx, &assignments)
+	if listed != nil {
+		logf.FromContext(ctx).Error(listed, "list assignments for the queue length metric and status.maintenance")
 	} else {
 		p.reservations, p.reservationsKnown = assignments.Items, true
 		for pool, n := range queueLengths(p.pools, assignments.Items) {
 			recordQueueLength(pool, n)
 		}
 		sampleDemand(demandFigures.Load(), p.pools, pools, assignments.Items)
+	}
+	if p.history != nil {
+		p.history.sample(p.now(), pools, assignments.Items, listed == nil)
 	}
 	if listErr != nil {
 		return fmt.Errorf("list GPUPools: %w", listErr)

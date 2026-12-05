@@ -187,8 +187,9 @@ var (
 		Name: metricTimeToReserved,
 		Help: "Time from the creation of a GPUReservation to its Reserved condition becoming true, by pool, observed when the controller writes that transition.",
 		// Seconds through a day: reserved at once, after waiting for
-		// capacity or a quota, or after hours in the queue.
-		Buckets: []float64{1, 2, 5, 10, 30, 60, 120, 300, 600, 1800, 3600, 7200, 14400, 28800, 86400},
+		// capacity or a quota, or after hours in the queue. The pool
+		// histories count their waits in the same buckets.
+		Buckets: v1alpha1.WaitBucketSeconds,
 	}, []string{"pool"})
 
 	stateMetrics = &stateCollector{now: time.Now}

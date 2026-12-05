@@ -41,6 +41,8 @@ var CRDFiles = []string{
 	"opengpuaas.io_gpupools.yaml",
 	"opengpuaas.io_gputeams.yaml",
 	"opengpuaas.io_gpuusagerecords.yaml",
+	"opengpuaas.io_gpuusagehistories.yaml",
+	"opengpuaas.io_gpupoolhistories.yaml",
 }
 
 // Release is the input of a bundle (hack/bundlegen/release.yaml).
@@ -284,6 +286,16 @@ func clusterServiceVersion(r Release) ([]byte, error) {
 					"name": "gpuusagerecords.opengpuaas.io", "version": "v1alpha1", "kind": "GPUUsageRecord",
 					"displayName": "GPU Usage Record",
 					"description": "The billing record of one reservation: the intervals it held GPUs and what each was billed as.",
+				},
+				map[string]any{
+					"name": "gpuusagehistories.opengpuaas.io", "version": "v1alpha1", "kind": "GPUUsageHistory",
+					"displayName": "GPU Usage History",
+					"description": "The usage of one reservation or card over 24 hours and 14 days: memory, utilisation, and power and temperature where the source gives them.",
+				},
+				map[string]any{
+					"name": "gpupoolhistories.opengpuaas.io", "version": "v1alpha1", "kind": "GPUPoolHistory",
+					"displayName": "GPU Pool History",
+					"description": "One pool's capacity, held and idle memory by the hour over 30 days, and its refusals and waits by day.",
 				},
 			},
 		},

@@ -79,6 +79,12 @@ func eventsWithReason(t *testing.T, ns, reason string) []string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	return listEventsWithReason(ctx, t, ns, reason)
+}
+
+// listEventsWithReason is eventsWithReason under the caller's context.
+func listEventsWithReason(ctx context.Context, t *testing.T, ns, reason string) []string {
+	t.Helper()
 	var list corev1.EventList
 	if err := k8sClient.List(ctx, &list, client.InNamespace(ns)); err != nil {
 		t.Fatalf("list events of %s: %v", ns, err)

@@ -54,6 +54,7 @@ const (
 // +kubebuilder:validation:XValidation:rule="!has(self.endReason) || self.intervals.all(i, has(i.end))",message="an ended record has no open interval"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.endReason) || self == oldSelf",message="an ended record is final"
 // +kubebuilder:validation:XValidation:rule="has(self.model) == has(oldSelf.model) && (!has(self.model) || self.model == oldSelf.model) && has(self.cards) == has(oldSelf.cards) && (!has(self.cards) || self.cards == oldSelf.cards) && has(self.quotaTeam) == has(oldSelf.quotaTeam) && (!has(self.quotaTeam) || self.quotaTeam == oldSelf.quotaTeam)",message="model, cards and quotaTeam are immutable"
+// +kubebuilder:validation:XValidation:rule="has(self.node) == has(oldSelf.node) && (!has(self.node) || self.node == oldSelf.node)",message="node is immutable"
 type GPUUsageRecordSpec struct {
 	// Reservation is the reservation the record bills.
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="reservation is immutable"
@@ -69,6 +70,12 @@ type GPUUsageRecordSpec struct {
 	// +optional
 	// +kubebuilder:validation:MaxLength=64
 	Model string `json:"model,omitempty"`
+
+	// Node is the node of the device (status.node) at the first interval;
+	// absent on records written before the field existed.
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	Node string `json:"node,omitempty"`
 
 	// Memory is the GPU memory held: spec.memory on a sliced pool, the cards
 	// times the card memory the claim was made for on a whole-card pool.

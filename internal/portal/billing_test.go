@@ -231,7 +231,7 @@ func TestBillingCSVHeaderAndFormulaGuard(t *testing.T) {
 	}
 	body := rec.Body.String()
 	const header = "month,namespace,reservation,reservation_uid,pool,model,kind,level,team,start,end,hours,memory_bytes,cards," +
-		"gb_hours,card_hours,cost_per_gb_hour,cost_per_card_hour,price_from,cost_units,used_gpu_hours,close_reason,end_reason,estimated\r\n"
+		"gb_hours,card_hours,cost_per_gb_hour,cost_per_card_hour,price_from,cost_units,used_gpu_hours,close_reason,end_reason,estimated,node\r\n"
 	if !strings.HasPrefix(body, header) {
 		t.Errorf("the export starts %q, want the header %q (no BOM)", body[:min(len(body), 200)], header)
 	}

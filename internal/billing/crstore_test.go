@@ -135,13 +135,15 @@ func TestCRStoreRoundTrip(t *testing.T) {
 	r := opened(t)
 	w := Weight(500_000)
 	r.Intervals[0].Weights = Weights{PerGBHour: &w, From: t0.Add(-time.Hour)}
+	r.Node = "worker-gpu-1"
 	stored, err := s.Put(ctx, r)
 	if err != nil || stored.Version == "" {
 		t.Fatalf("create: %v, version %q", err, stored.Version)
 	}
 	got, found, err := s.Get(ctx, r.UID)
 	if err != nil || !found || got.Version != stored.Version || !got.Intervals[0].Start.Equal(t0) ||
-		got.Intervals[0].Weights.PerGBHour == nil || *got.Intervals[0].Weights.PerGBHour != w || got.Memory != r.Memory {
+		got.Intervals[0].Weights.PerGBHour == nil || *got.Intervals[0].Weights.PerGBHour != w || got.Memory != r.Memory ||
+		got.Node != r.Node {
 		t.Fatalf("read back %+v, found %v, err %v", got, found, err)
 	}
 	var obj v1alpha1.GPUUsageRecord
