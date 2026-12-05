@@ -74,6 +74,34 @@ func TestExpiryGraceBounds(t *testing.T) {
 	}
 }
 
+func TestParseStopGracePeriod(t *testing.T) {
+	for _, tc := range []struct {
+		name, value string
+		want        time.Duration
+		bad         bool
+	}{
+		{name: "absent is the default", value: "", want: DefaultStopGracePeriod},
+		{name: "the minimum", value: "1m", want: time.Minute},
+		{name: "a few minutes", value: "2m30s", want: 150 * time.Second},
+		{name: "the maximum", value: "720h", want: MaxStopGracePeriod},
+		{name: "below the minimum", value: "59s", bad: true},
+		{name: "zero", value: "0s", bad: true},
+		{name: "negative", value: "-5m", bad: true},
+		{name: "above the maximum", value: "721h", bad: true},
+		{name: "not a duration", value: "600", bad: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ParseStopGracePeriod(tc.value)
+			switch {
+			case tc.bad && (err == nil || !strings.Contains(err.Error(), "want a duration from 1m0s to 720h0m0s")):
+				t.Errorf("ParseStopGracePeriod(%q) = %s, %v, want the bounds", tc.value, got, err)
+			case !tc.bad && (err != nil || got != tc.want):
+				t.Errorf("ParseStopGracePeriod(%q) = %s, %v, want %s", tc.value, got, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestPodConsumers(t *testing.T) {
 	alloc := types.UID("alloc")
 	reservedFor := []resourcev1.ResourceClaimConsumerReference{
@@ -1033,13 +1061,19 @@ type stubClient struct {
 	client.Client
 	get    func(client.ObjectKey, client.Object) error
 	delete func() error
+	// deleted, when set, receives the options of each delete.
+	deleted *client.DeleteOptions
 }
 
 func (c stubClient) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
 	return c.get(key, obj)
 }
 
-func (c stubClient) Delete(context.Context, client.Object, ...client.DeleteOption) error {
+func (c stubClient) Delete(_ context.Context, _ client.Object, opts ...client.DeleteOption) error {
+	if c.deleted != nil {
+		*c.deleted = client.DeleteOptions{}
+		c.deleted.ApplyOptions(opts)
+	}
 	return c.delete()
 }
 
@@ -1097,6 +1131,129 @@ func TestStopConsumersFailingDeleteKeepsPacing(t *testing.T) {
 	}
 }
 
+// TestStopConsumersGracePeriod: the grace period stopConsumers asks for, and
+// whether it announces a forced stop. A pod the API server deletes at once
+// (on no node, or finished) is neither capped nor announced; with no stop
+// grace period read (--policy-params "" before the fix left it 0, which the
+// policy refuses), the default applies.
+func TestStopConsumersGracePeriod(t *testing.T) {
+	unread := &TeamPublisher{}
+	unread.settings.Store(&Settings{})
+	for _, tc := range []struct {
+		name        string
+		publisher   *TeamPublisher
+		node        string
+		phase       corev1.PodPhase
+		own         int64
+		terminating bool
+		want        *int64
+	}{
+		{name: "a year on a node is capped", node: "n", own: yearGrace, want: ptr.To[int64](600)},
+		{name: "no stop grace period read: the default", publisher: unread, node: "n", own: yearGrace, want: ptr.To[int64](600)},
+		{name: "its own grace period when shorter", node: "n", own: 17},
+		{name: "on no node: deleted at once, not capped", own: yearGrace},
+		{name: "finished: deleted at once, not capped", node: "n", phase: corev1.PodSucceeded, own: yearGrace},
+		// The immediate rule holds for a first deletion only (L3).
+		{name: "terminating and finished: capped once", node: "n", phase: corev1.PodSucceeded, own: yearGrace, terminating: true,
+			want: ptr.To[int64](600)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newGraceReconciler(0)
+			r.teamPublisher = tc.publisher
+			var opts client.DeleteOptions
+			r.client = stubClient{delete: func() error { return nil }, deleted: &opts}
+			claim := &resourcev1.ResourceClaim{
+				ObjectMeta: metav1.ObjectMeta{Name: "gpur-a", DeletionTimestamp: ptr.To(metav1.Now())},
+				Status:     resourcev1.ResourceClaimStatus{ReservedFor: []resourcev1.ResourceClaimConsumerReference{podEntry("web", "w")}},
+			}
+			pod := corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: "web", UID: "w"},
+				Spec: corev1.PodSpec{NodeName: tc.node, TerminationGracePeriodSeconds: ptr.To(tc.own),
+					ResourceClaims: []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimName: ptr.To("gpur-a")}}},
+				Status: corev1.PodStatus{Phase: tc.phase},
+			}
+			if tc.terminating {
+				pod.DeletionTimestamp = ptr.To(metav1.Now())
+				pod.DeletionGracePeriodSeconds = ptr.To(tc.own)
+			}
+			r.apiReader = stubReader{pod: pod}
+			ga := expiredAssignment(time.Now().Add(-1000 * time.Hour))
+			ga.DeletionTimestamp = ptr.To(metav1.NewTime(time.Now().Add(-time.Hour)))
+			past := metav1.NewTime(time.Now().Add(-time.Hour))
+			if _, _, err := r.stopConsumers(context.Background(), ga, claim, "", []string{"web"}, past.Time); err != nil {
+				t.Fatal(err)
+			}
+			if got := opts.GracePeriodSeconds; !ptr.Equal(got, tc.want) {
+				t.Errorf("delete grace period = %v, want %v", ptr.Deref(got, -1), ptr.Deref(tc.want, -1))
+			}
+			forced := false
+			for done := false; !done; {
+				select {
+				case e := <-r.recorder.(*record.FakeRecorder).Events:
+					forced = forced || strings.Contains(e, "Warning "+eventForcedStop)
+				default:
+					done = true
+				}
+			}
+			if forced != (tc.want != nil) {
+				t.Errorf("ForcedStop event: %v, want %v", forced, tc.want != nil)
+			}
+		})
+	}
+}
+
+// TestNoParamsStopGracePeriod (H1): without a parameter ConfigMap
+// (--policy-params ""), the stop grace period in force is the default.
+func TestNoParamsStopGracePeriod(t *testing.T) {
+	if got := NewTeamPublisher(nil, nil, types.NamespacedName{}).Settings().StopGracePeriod; got != DefaultStopGracePeriod {
+		t.Errorf("stop grace period without parameters = %s, want %s", got, DefaultStopGracePeriod)
+	}
+}
+
+// TestRemoveAllocationPodFailedDeleteGoesOn (H2, L5): a pod with the
+// allocation pod's name that is not the labelled allocation pod, whose delete
+// fails, never holds back the reconcile: no UID, no error, a Warning
+// NameConflict event naming it.
+func TestRemoveAllocationPodFailedDeleteGoesOn(t *testing.T) {
+	r := newGraceReconciler(0)
+	ga := &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Name: "r", Namespace: "ns", UID: "ga-uid"}}
+	// A label-less pod with the allocation pod's bounds and claim: chosen for
+	// deletion (selfBoundedPod), and the delete fails.
+	pod := corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: AllocationPodName(ga.Name), Namespace: ga.Namespace, UID: "pod-uid",
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: v1alpha1.GroupVersion.String(), Kind: "GPUReservation",
+				Name: ga.Name, UID: ga.UID, Controller: ptr.To(true)}}},
+		Spec: corev1.PodSpec{ActiveDeadlineSeconds: ptr.To(allocationPodDeadline), TerminationGracePeriodSeconds: ptr.To[int64](1),
+			ResourceClaims: []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimName: ptr.To(ClaimName(ga.Name))}}},
+	}
+	deletes := 0
+	r.client = stubClient{
+		get: func(_ client.ObjectKey, obj client.Object) error {
+			*obj.(*corev1.Pod) = pod
+			return nil
+		},
+		delete: func() error {
+			deletes++
+			return errors.New("delete refused")
+		},
+	}
+	uid, err := r.removeAllocationPod(context.Background(), ga)
+	if uid != "" || err != nil {
+		t.Errorf("removeAllocationPod = %q, %v, want no UID and no error", uid, err)
+	}
+	if deletes != 1 {
+		t.Errorf("%d deletes, want 1 (the pod is chosen for deletion)", deletes)
+	}
+	select {
+	case e := <-r.recorder.(*record.FakeRecorder).Events:
+		if !strings.Contains(e, "Warning "+eventNameConflict) || !strings.Contains(e, pod.Name) || !strings.Contains(e, "delete refused") {
+			t.Errorf("event = %q, want a Warning %s naming the pod and the error", e, eventNameConflict)
+		}
+	default:
+		t.Error("no event for the failed delete")
+	}
+}
+
 // TestReconcileErrorCarriesNoRequeue: the reconcile of an active assignment
 // whose reads fail returns the error alone; the workqueue's backoff paces the
 // retry, and controller-runtime would drop a RequeueAfter and log a warning.
@@ -1148,4 +1305,250 @@ func TestReconcileRateLimiterCapsBackoff(t *testing.T) {
 	if burst < 5*time.Second {
 		t.Errorf("delay of the 200th item of a burst = %s, want it paced by the 10/s bucket (about 10 s)", burst)
 	}
+}
+
+// yearGrace is a tenant's terminationGracePeriodSeconds of one year.
+const yearGrace = int64(365 * 24 * 3600)
+
+// tenantNamespace is a namespace with a team where alice may create pods, as
+// a tenant of the portal may.
+func tenantNamespace(t *testing.T) (string, client.Client) {
+	t.Helper()
+	ns := newNamespace(t, true)
+	bindClusterRole(t, ns, testWorkloadsRole, userSubject(aliceIdentity.UserName))
+	waitForAccess(t, aliceIdentity.UserName, ns, "create", "", "pods")
+	return ns, clientAs(t, aliceIdentity)
+}
+
+// stopNow deletes the assignment and moves its stored stop date to the past,
+// as an expiry or a Reclaim now does: its consumers are stopped at once.
+func stopNow(t *testing.T, ga *v1alpha1.GPUReservation) {
+	t.Helper()
+	if err := k8sClient.Delete(testCtx(t), ga.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	waitForAssignment(t, ga, "a stop date", func(g *v1alpha1.GPUReservation) bool { return g.Status.DeleteAfter != nil })
+	setDeleteAfter(t, ga, time.Now().Add(-time.Second))
+	poke(t, ga)
+}
+
+// waitForGrace waits until pod is terminating with the grace period want.
+func waitForGrace(t *testing.T, pod *corev1.Pod, want int64) {
+	t.Helper()
+	eventually(t, waitTimeout, fmt.Sprintf("pod %s terminating with grace %d", pod.Name, want), func(ctx context.Context) (bool, string) {
+		var cur corev1.Pod
+		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), &cur); err != nil {
+			return false, err.Error()
+		}
+		return !cur.DeletionTimestamp.IsZero() && cur.DeletionGracePeriodSeconds != nil && *cur.DeletionGracePeriodSeconds == want,
+			fmt.Sprintf("deletion=%v grace=%d", cur.DeletionTimestamp, ptr.Deref(cur.DeletionGracePeriodSeconds, -1))
+	})
+}
+
+// TestStopCapsGracePeriod (F4): a consumer whose own grace period is longer
+// than stopGracePeriod (10m by default) is stopped with the cap, not with its
+// own year, and so is one its tenant deleted first with that year; the
+// forced stop is announced by a ForcedStop event on the reservation and on
+// the pod. The policy controller-restrictions-pods admits the capped delete.
+func TestStopCapsGracePeriod(t *testing.T) {
+	testReconciler.setExpiryGrace(0)
+	t.Cleanup(func() { testReconciler.setExpiryGrace(DefaultExpiryGrace) })
+	ns, alice := tenantNamespace(t)
+	ga := createAssignment(t, ns, "capped", time.Hour)
+	reserve(t, ga)
+	claimName := ClaimName(ga.Name)
+	updateClaim(t, ga, func(c *resourcev1.ResourceClaim) { controllerutil.AddFinalizer(c, resourcev1.Finalizer) })
+
+	long := consumerPod(ns, "long", claimName)
+	long.Spec.TerminationGracePeriodSeconds = ptr.To(yearGrace)
+	self := consumerPod(ns, "self-stopped", claimName)
+	self.Spec.TerminationGracePeriodSeconds = ptr.To(yearGrace)
+	for _, p := range []*corev1.Pod{long, self} {
+		if err := alice.Create(testCtx(t), p); err != nil {
+			t.Fatalf("create pod %s as a tenant: %v", p.Name, err)
+		}
+	}
+	// The tenant stops one first, within its own year.
+	if err := alice.Delete(testCtx(t), self); err != nil {
+		t.Fatal(err)
+	}
+	waitForGrace(t, self, yearGrace)
+	updateClaimStatus(t, ga, func(c *resourcev1.ResourceClaim) {
+		c.Status.ReservedFor = append(c.Status.ReservedFor, podEntry(long.Name, long.UID), podEntry(self.Name, self.UID))
+	})
+
+	stoppedBefore := counterValue(t, expiryPodsStopped, testDeviceClass)
+	forcedBefore := counterValue(t, expiryPodsForceStopped, testDeviceClass)
+	stopNow(t, ga)
+	// 600: stopGracePeriod's default, 10m.
+	waitForGrace(t, long, 600)
+	waitForGrace(t, self, 600)
+	waitForEvent(t, ga, corev1.EventTypeWarning, "ForcedStop")
+	for _, p := range []*corev1.Pod{long, self} {
+		eventually(t, waitTimeout, "a ForcedStop event on pod "+p.Name, func(ctx context.Context) (bool, string) {
+			n, err := podEvents(ctx, p, "ForcedStop")
+			return err == nil && n >= 1, fmt.Sprintf("%d events, %v", n, err)
+		})
+	}
+	// Each deletion counts once in the pods stopped, the capped re-deletion
+	// of the pod its tenant stopped too; both were capped.
+	if got := counterValue(t, expiryPodsStopped, testDeviceClass) - stoppedBefore; got != 2 {
+		t.Errorf("%s grew by %v, want 2", metricExpiryPodsStopped, got)
+	}
+	if got := counterValue(t, expiryPodsForceStopped, testDeviceClass) - forcedBefore; got != 2 {
+		t.Errorf("%s grew by %v, want 2", metricExpiryPodsForced, got)
+	}
+}
+
+// TestStopForgedOwnerReference (F9): a tenant's pod that names the
+// reservation as its controller in its ownerReferences is still a consumer
+// and is stopped at the stop date; so is one that also takes the allocation
+// pod's name. Only the controller's own allocation pod, labelled
+// opengpuaas.io/role=allocation (a label no tenant may set), is left to the
+// release.
+func TestStopForgedOwnerReference(t *testing.T) {
+	testReconciler.setExpiryGrace(0)
+	t.Cleanup(func() { testReconciler.setExpiryGrace(DefaultExpiryGrace) })
+	ns, alice := tenantNamespace(t)
+	ga := reserve(t, createAssignment(t, ns, "forged", time.Hour))
+	claimName := ClaimName(ga.Name)
+	updateClaim(t, ga, func(c *resourcev1.ResourceClaim) { controllerutil.AddFinalizer(c, resourcev1.Finalizer) })
+
+	// A controller reference anyone may write (no blockOwnerDeletion).
+	owner := metav1.OwnerReference{APIVersion: v1alpha1.GroupVersion.String(), Kind: "GPUReservation",
+		Name: ga.Name, UID: ga.UID, Controller: ptr.To(true)}
+	forged := consumerPod(ns, "forged", claimName)
+	forged.OwnerReferences = []metav1.OwnerReference{owner}
+	if err := alice.Create(testCtx(t), forged); err != nil {
+		t.Fatalf("create pod %s with a forged owner reference as a tenant: %v", forged.Name, err)
+	}
+	// The allocation pod's name, without its label: created by a Kubernetes
+	// identity, which pod-access-protection lets do so (F5), with a year's
+	// grace period.
+	named := consumerPod(ns, AllocationPodName(ga.Name), claimName)
+	named.Spec.TerminationGracePeriodSeconds = ptr.To(yearGrace)
+	named.OwnerReferences = []metav1.OwnerReference{owner}
+	createPod(t, named)
+	updateClaimStatus(t, ga, func(c *resourcev1.ResourceClaim) {
+		c.Status.ReservedFor = append(c.Status.ReservedFor, podEntry(forged.Name, forged.UID), podEntry(named.Name, named.UID))
+	})
+	// Not the allocation pod: the release does not delete it with its own
+	// year before the stop date.
+	waitForAssignment(t, ga, "both pods counted as consumers", func(g *v1alpha1.GPUReservation) bool {
+		return slices.Contains(g.Status.Consumers, forged.Name) && slices.Contains(g.Status.Consumers, named.Name)
+	})
+	poke(t, ga)
+	consistently(t, 2*time.Second, "before the stop date", func(ctx context.Context) string {
+		return podsUntouched(ctx, forged, named)
+	})
+
+	stopNow(t, ga)
+	waitForGrace(t, forged, 17)
+	// 600: stopGracePeriod's default, 10m.
+	waitForGrace(t, named, 600)
+	waitForAssignment(t, ga, "both pods counted as consumers", func(g *v1alpha1.GPUReservation) bool {
+		return slices.Contains(g.Status.Consumers, forged.Name) && slices.Contains(g.Status.Consumers, named.Name)
+	})
+}
+
+// TestStopGracePeriodReadLive: stopGracePeriod is read live from the
+// parameter ConfigMap; an invalid value keeps the last valid one.
+func TestStopGracePeriodReadLive(t *testing.T) {
+	testReconciler.setExpiryGrace(0)
+	t.Cleanup(func() { testReconciler.setExpiryGrace(DefaultExpiryGrace) })
+	readStopGrace := func(want time.Duration) {
+		t.Helper()
+		eventually(t, waitTimeout, "the controller reads stopGracePeriod "+want.String(), func(context.Context) (bool, string) {
+			testReconciler.teamPublisher.Notify()
+			got := testReconciler.teamPublisher.Settings().StopGracePeriod
+			return got == want, got.String()
+		})
+	}
+	// Registered first, so it runs after setParamKey's restore.
+	t.Cleanup(func() { readStopGrace(DefaultStopGracePeriod) })
+	setParamKey(t, ParamStopGracePeriod, "2m")
+	readStopGrace(2 * time.Minute)
+	setParamKey(t, ParamStopGracePeriod, "5s")
+	// The invalid value was read (and logged), and the last valid one stays.
+	eventually(t, waitTimeout, "the controller reads the invalid stopGracePeriod", func(context.Context) (bool, string) {
+		p := testReconciler.teamPublisher
+		p.Notify()
+		p.readMu.Lock()
+		bad := p.badStopGrace
+		p.readMu.Unlock()
+		got := p.Settings().StopGracePeriod
+		return bad == "5s" && got == 2*time.Minute, fmt.Sprintf("last invalid value %q, in force %s", bad, got)
+	})
+
+	ns, alice := tenantNamespace(t)
+	ga := reserve(t, createAssignment(t, ns, "live-cap", time.Hour))
+	long := consumerPod(ns, "long", ClaimName(ga.Name))
+	long.Spec.TerminationGracePeriodSeconds = ptr.To(yearGrace)
+	if err := alice.Create(testCtx(t), long); err != nil {
+		t.Fatal(err)
+	}
+	updateClaimStatus(t, ga, func(c *resourcev1.ResourceClaim) {
+		c.Status.ReservedFor = append(c.Status.ReservedFor, podEntry(long.Name, long.UID))
+	})
+	stopNow(t, ga)
+	waitForGrace(t, long, 120)
+}
+
+// forgedAllocationPod is a pod with the allocation pod's name, a forged
+// controller reference to ga and the allocation pod's bounds, but no claim:
+// created by a Kubernetes identity, which pod-access-protection lets do so.
+func forgedAllocationPod(t *testing.T, ga *v1alpha1.GPUReservation) *corev1.Pod {
+	t.Helper()
+	pod := plainPod(ga.Namespace, AllocationPodName(ga.Name))
+	pod.OwnerReferences = []metav1.OwnerReference{{APIVersion: v1alpha1.GroupVersion.String(), Kind: "GPUReservation",
+		Name: ga.Name, UID: ga.UID, Controller: ptr.To(true)}}
+	pod.Spec.ActiveDeadlineSeconds = ptr.To(allocationPodDeadline)
+	pod.Spec.TerminationGracePeriodSeconds = ptr.To[int64](1)
+	return createPod(t, pod)
+}
+
+// TestForgedAllocationPodBlocksNothing (H2): a pod with the allocation pod's
+// name, a forged controller reference and its bounds, which the controller
+// may not delete, never holds back the reservation: it still expires, is
+// deleted at its date and released, its consumer stopped; and Reclaim now
+// still stops the consumer of another such reservation at once.
+func TestForgedAllocationPodBlocksNothing(t *testing.T) {
+	testReconciler.setExpiryGrace(0)
+	t.Cleanup(func() { testReconciler.setExpiryGrace(DefaultExpiryGrace) })
+	ctx := testCtx(t)
+	ns := newNamespace(t, true)
+
+	expiring := reserve(t, createAssignment(t, ns, "expiring", time.Hour))
+	forged := forgedAllocationPod(t, expiring)
+	user := createPod(t, consumerPod(ns, "user", ClaimName(expiring.Name)))
+	updateClaimStatus(t, expiring, func(c *resourcev1.ResourceClaim) {
+		c.Status.ReservedFor = append(c.Status.ReservedFor, podEntry(user.Name, user.UID))
+	})
+	if err := updateAssignment(ctx, expiring, func(g *v1alpha1.GPUReservation) { g.Spec.Duration = &metav1.Duration{Duration: time.Second} }); err != nil {
+		t.Fatal(err)
+	}
+	waitForEvent(t, expiring, corev1.EventTypeNormal, eventDeletedAfterExpiry)
+	waitForGrace(t, user, 17)
+	// It uses no claim: the controller never sent a delete for it.
+	assertUntouched(t, "the forged allocation pod after the expiry", forged)
+
+	reclaimed := reserve(t, createAssignment(t, ns, "reclaimed", time.Hour))
+	forgedAllocationPod(t, reclaimed)
+	other := createPod(t, consumerPod(ns, "other", ClaimName(reclaimed.Name)))
+	updateClaimStatus(t, reclaimed, func(c *resourcev1.ResourceClaim) {
+		c.Status.ReservedFor = append(c.Status.ReservedFor, podEntry(other.Name, other.UID))
+	})
+	value, err := ReclaimValue(time.Now(), "forged allocation pod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	patch := client.RawPatch("application/merge-patch+json",
+		[]byte(fmt.Sprintf(`{"metadata":{"annotations":{%q:%q}}}`, v1alpha1.AnnotationReclaim, value)))
+	if err := k8sClient.Patch(ctx, reclaimed.DeepCopy(), patch); err != nil {
+		t.Fatal(err)
+	}
+	if err := k8sClient.Delete(ctx, reclaimed.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	waitForGrace(t, other, 17)
 }

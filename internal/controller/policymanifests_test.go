@@ -497,6 +497,40 @@ func TestPolicyMaxWholeCardsPinned(t *testing.T) {
 	}
 }
 
+// TestPolicyMinStopGracePinned: the shortest forced stop the policy admits
+// is the lowest stopGracePeriod the controller accepts, so a valid setting is
+// never refused by admission (F4).
+func TestPolicyMinStopGracePinned(t *testing.T) {
+	want := strconv.Itoa(int(MinStopGracePeriod / time.Second))
+	objs, err := decodeManifests(filepath.Join("..", "..", "deploy", "base", "policies", "controller-restrictions-pods.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, message := "", ""
+	for _, o := range objs {
+		p, ok := o.(*admissionregistrationv1.ValidatingAdmissionPolicy)
+		if !ok {
+			continue
+		}
+		for _, v := range p.Spec.Variables {
+			if v.Name == "minStopGracePeriodSeconds" {
+				got = v.Expression
+			}
+		}
+		for _, v := range p.Spec.Validations {
+			if strings.Contains(v.Expression, "minStopGracePeriodSeconds") {
+				message = v.Message
+			}
+		}
+	}
+	if got != want {
+		t.Errorf("controller-restrictions-pods minStopGracePeriodSeconds = %q, want %s (MinStopGracePeriod)", got, want)
+	}
+	if !strings.Contains(message, want+" seconds") {
+		t.Errorf("the grace rule's message %q does not name %s seconds", message, want)
+	}
+}
+
 // TestPolicyGPUPoolCreateNamesEverySpecField: the controller creates a
 // GPUPool only with an empty spec, so the create rule of
 // gpupool-write-protection names every field of GPUPoolSpec but

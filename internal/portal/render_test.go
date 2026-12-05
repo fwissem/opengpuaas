@@ -178,6 +178,29 @@ func TestRenderPagesToDir(t *testing.T) {
 		usageSeries(q30Now.Add(-time.Hour), time.Hour, wave(336, 9000, 3000, 5, 0), wave(336, 30, 15, 5, 0)))
 	pages["alice charts 30s /namespaces"] = q30.do(http.MethodGet, "/namespaces", "alice").Body.String()
 
+	// The MIG switch (decision 35): the card read-only (no escalate), with
+	// the switch, and after a switch the operator applied while the drivers
+	// still publish static MIG; the confirmation to Dynamic, its box ticked,
+	// and refused by the version.
+	ro, _, _ := newMIGServer(t)
+	ro.sar.revoke(rule{"group:portal-admins", "escalate", "rbac.authorization.k8s.io", "clusterroles", "", ""})
+	pages["root settings mig read-only"] = ro.do(http.MethodGet, "/admin/settings", "root").Body.String()
+	sw, _, version := newMIGServer(t)
+	pages["root settings mig switch"] = sw.do(http.MethodGet, "/admin/settings", "root").Body.String()
+	swNow := sw.clk.Now()
+	sw.kube.put(reservedAssignment("team-a", "one", swNow, swNow.Add(time.Hour)))
+	sw.kube.put(reservedAssignment("team-b", "two", swNow, swNow.Add(time.Hour)))
+	confirm := sw.do(http.MethodGet, routeAdminSettingsMIG+"?mode=Dynamic", "root").Body.String()
+	pages["root settings mig confirm dynamic"] = strings.Replace(confirm, `value="yes" required>`, `value="yes" required checked>`, 1)
+	version.version = "v1.35.3"
+	pages["root settings mig confirm refused"] = sw.do(http.MethodGet, routeAdminSettingsMIG+"?mode=Dynamic", "root").Body.String()
+	applied, install, _ := newMIGServer(t)
+	applied.kube.params.Data["migMode"], applied.kube.params.Data["migTechnologyPreviewAcknowledged"] = "Dynamic", "true"
+	done := installObject(v1alpha1.MIGModeDynamic, 4, 0)
+	done.SetAnnotations(map[string]string{annotationTrail: `[{"at":"2026-01-01T00:00:00Z","by":"root","what":"MIG mode Static → Dynamic (Technology Preview acknowledged)","generation":4}]`})
+	install.set(done, nil)
+	pages["root settings mig after"] = applied.do(http.MethodGet, "/admin/settings", "root").Body.String()
+
 	if err := os.RemoveAll(filepath.Join(dir, "static")); err != nil {
 		t.Fatal(err)
 	}

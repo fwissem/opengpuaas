@@ -102,14 +102,16 @@ func (a *Accumulator[K]) Close(now time.Time, keep func(K) bool) int {
 
 func (a *Accumulator[K]) closeLocked(k K, cur *slotSum) int {
 	delete(a.open, k)
-	return a.pendLocked(k, []Closed{{Slot: cur.slot, Point: cur.point()}})
+	return a.pendLocked(k, a.closed[k], []Closed{{Slot: cur.slot, Point: cur.point()}})
 }
 
-// pendLocked merges points into k's pending ones, by slot, keeping the
-// newest MaxPending.
-func (a *Accumulator[K]) pendLocked(k K, pts []Closed) int {
-	all := append(slices.Clone(a.closed[k]), pts...)
-	slices.SortFunc(all, func(x, y Closed) int { return x.Slot.Compare(y.Slot) })
+// pendLocked merges k's pending points from first and then, by slot,
+// keeping the newest MaxPending. Of two points of one slot the one in first
+// wins: first holds the points closed earlier, which a late poll's partial
+// re-close of the same slot must not replace.
+func (a *Accumulator[K]) pendLocked(k K, first, then []Closed) int {
+	all := append(slices.Clone(first), then...)
+	slices.SortStableFunc(all, func(x, y Closed) int { return x.Slot.Compare(y.Slot) })
 	all = slices.CompactFunc(all, func(x, y Closed) bool { return x.Slot.Equal(y.Slot) })
 	dropped := max(len(all)-MaxPending, 0)
 	a.closed[k] = all[dropped:]
@@ -131,7 +133,8 @@ func (a *Accumulator[K]) Take() map[K][]Closed {
 func (a *Accumulator[K]) Requeue(k K, pts []Closed) int {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.pendLocked(k, pts)
+	// The requeued points were closed before those pending now.
+	return a.pendLocked(k, pts, a.closed[k])
 }
 
 // slotSum is one open slot: the highest memory and temperature, the
@@ -182,8 +185,11 @@ func (s *slotSum) point() Point {
 	return p
 }
 
-// clamp rounds v into 0..hi.
+// clamp rounds v into 0..hi; a value that is not a number is no reading.
 func clamp(v float64, hi int32) int32 {
+	if !finite(v) {
+		return none
+	}
 	return int32(min(max(math.Round(v), 0), float64(hi)))
 }
 

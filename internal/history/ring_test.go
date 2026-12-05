@@ -150,6 +150,15 @@ func TestCoarseFromFine(t *testing.T) {
 	if !slices.Equal(h.Coarse.MemoryMiB, []int32{120, -1, 1}) {
 		t.Fatalf("coarse %v, want 120, -1 for the empty hour, 1", h.Coarse.MemoryMiB)
 	}
+	// After a year without a write the hours walked are those the rings
+	// can hold: the coarse ring is -1 but for the new hour.
+	far := t0.Add(24*365*time.Hour + 11*step)
+	Put(&h, step, far, pt(7, 7))
+	n := len(h.Coarse.MemoryMiB)
+	if n != v1alpha1.HistoryCoarsePoints || h.Coarse.MemoryMiB[n-1] != 7 || h.Coarse.MemoryMiB[0] != -1 ||
+		!h.Coarse.End.Time.Equal(far.Truncate(time.Hour)) {
+		t.Fatalf("coarse after a year: %d slots ending %v, last %d", n, h.Coarse.End, h.Coarse.MemoryMiB[n-1])
+	}
 }
 
 func FuzzRingAppend(f *testing.F) {

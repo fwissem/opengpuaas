@@ -129,7 +129,7 @@ func (s *PoolSampler) Requeue(pool string, pts []PoolPoint) {
 
 // PutHourly stores an hour in the pool's hourly ring, as Put does a slot.
 func PutHourly(h **v1alpha1.PoolHourly, step time.Duration, slot time.Time, v [4]int32) bool {
-	secs := int32(step / time.Second)
+	secs := int32(step / time.Second) //nolint:gosec // G115: a pool step is at most an hour
 	if *h == nil || (*h).StepSeconds != secs {
 		*h = &v1alpha1.PoolHourly{StepSeconds: secs, CapacityMiB: []int32{}, HeldMiB: []int32{}, IdleMiB: []int32{}, UnavailableMiB: []int32{}}
 	}
@@ -156,11 +156,25 @@ type Days struct {
 
 	mu     sync.Mutex
 	deltas map[string]map[time.Time]*DayDelta
+	// dropped counts the days not kept by the bound, until TakeDropped.
+	dropped int
 }
+
+// maxDays is the most days kept per pool.
+const maxDays = 3
 
 // NewDays counts for pools and reasons only.
 func NewDays(pools, reasons []string) *Days {
 	return &Days{pools: pools, reasons: reasons, deltas: map[string]map[time.Time]*DayDelta{}}
+}
+
+// TakeDropped returns how many days the bound dropped since the last call.
+func (d *Days) TakeDropped() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	n := d.dropped
+	d.dropped = 0
+	return n
 }
 
 func (d *Days) deltaLocked(pool string, at time.Time) *DayDelta {
@@ -173,14 +187,22 @@ func (d *Days) deltaLocked(pool string, at time.Time) *DayDelta {
 		byDay = map[time.Time]*DayDelta{}
 		d.deltas[pool] = byDay
 	}
-	dd := byDay[k]
-	if dd == nil {
-		dd = &DayDelta{Day: k, Refused: map[string]int32{}}
-		byDay[k] = dd
-		for len(byDay) > 3 {
-			delete(byDay, slices.MinFunc(slices.Collect(maps.Keys(byDay)), time.Time.Compare))
-		}
+	if dd := byDay[k]; dd != nil {
+		return dd
 	}
+	// The bound keeps the newest days: a day older than all kept is not
+	// kept, else the oldest other goes. Either way it is counted, and the
+	// day returned is always kept.
+	if len(byDay) >= maxDays {
+		oldest := slices.MinFunc(slices.Collect(maps.Keys(byDay)), time.Time.Compare)
+		d.dropped++
+		if k.Before(oldest) {
+			return nil
+		}
+		delete(byDay, oldest)
+	}
+	dd := &DayDelta{Day: k, Refused: map[string]int32{}}
+	byDay[k] = dd
 	return dd
 }
 
@@ -246,7 +268,7 @@ func waitBucket(w time.Duration) int {
 }
 
 func saturate(a, b int32) int32 {
-	return int32(min(int64(a)+int64(b), int64(v1alpha1.MaxPoolDayCount)))
+	return int32(min(int64(a)+int64(b), int64(v1alpha1.MaxPoolDayCount))) //nolint:gosec // G115: at most MaxPoolDayCount
 }
 
 // AddDay adds a day's counts to the pool's daily history: a newer day

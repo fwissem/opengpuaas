@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -26,11 +27,165 @@ import (
 // memory, the clock at now.
 func testWriter(t *testing.T, pools []string, now *time.Time) *historyWriter {
 	t.Helper()
+	return testWriterStep(t, pools, now, v1alpha1.HistoryFineStep, 0)
+}
+
+// testWriterStep is testWriter at a fine step and an activity interval.
+func testWriterStep(t *testing.T, pools []string, now *time.Time, step, interval time.Duration) *historyWriter {
+	t.Helper()
 	c := clientAs(t, controllerIdentity)
-	cfg := Config{Pools: pools, PolicyParams: policyParamsKey, HistoryStep: v1alpha1.HistoryFineStep}
+	cfg := Config{Pools: pools, PolicyParams: policyParamsKey, HistoryStep: step, Activity: ActivityConfig{Interval: interval}}
 	w := newHistoryWriter(c, c, cfg)
 	w.now = func() time.Time { return *now }
 	return w
+}
+
+// TestHistoryFlushAtDevelopmentStep: at the 30 s step of the development
+// component, the slot closed at a boundary is written at the wake the
+// schedule gives, before its deadline.
+func TestHistoryFlushAtDevelopmentStep(t *testing.T) {
+	ctx := testCtx(t)
+	ns := newNamespace(t, true)
+	step := 30 * time.Second
+	slot := time.Now().UTC().Truncate(step).Add(-time.Hour)
+	key := reservationKey{Namespace: ns, Name: "dev-step", Pool: testDeviceClass, UID: types.UID("uid-dev-step")}
+	now := slot.Add(10 * time.Second)
+	w := testWriterStep(t, testPools, &now, step, 10*time.Second)
+	w.observe(now, 10*time.Second, map[reservationKey]bool{key: true}, map[reservationKey]history.Sample{key: memSample(9216)}, nil, nil, usage.Attributes{})
+	wake, deadline := historySchedule(slot.Add(29*time.Second), step, 10*time.Second)
+	now = wake
+	w.flush(ctx, deadline)
+	h := getHistory(t, client.ObjectKey{Namespace: ns, Name: key.Name})
+	t.Cleanup(func() { _ = adminClient.Delete(testCtx(t), h) })
+	if !slices.Equal(h.Spec.Fine.MemoryMiB, []int32{9216}) || h.Spec.Fine.StepSeconds != 30 {
+		t.Errorf("history %v at %d s, want [9216] at 30 s", h.Spec.Fine.MemoryMiB, h.Spec.Fine.StepSeconds)
+	}
+}
+
+// TestHistoryDropsReservationsNoLongerMeasured: the closed slots of a
+// reservation that is no longer measured (released, deleted, its namespace
+// gone) are dropped, never written nor kept pending; a measured
+// reservation's failed write keeps them for the next wake.
+func TestHistoryDropsReservationsNoLongerMeasured(t *testing.T) {
+	ctx := testCtx(t)
+	ns := newNamespace(t, true)
+	slot := time.Now().UTC().Truncate(v1alpha1.HistoryFineStep).Add(-time.Hour)
+	gone := reservationKey{Namespace: ns, Name: "gone", Pool: testDeviceClass, UID: "uid-gone"}
+	noNamespace := reservationKey{Namespace: "no-such-namespace-" + randomSuffix(t), Name: "kept", Pool: testDeviceClass, UID: "uid-kept"}
+	now := slot.Add(time.Minute)
+	w := testWriter(t, testPools, &now)
+	both := map[reservationKey]history.Sample{gone: memSample(1), noNamespace: memSample(2)}
+	w.observe(now, time.Minute, map[reservationKey]bool{gone: true, noNamespace: true}, both, nil, nil, usage.Attributes{})
+	// Both slots close; then gone is released, its closed slot pending.
+	now = slot.Add(v1alpha1.HistoryFineStep + time.Second)
+	w.observe(now, time.Second, map[reservationKey]bool{gone: true, noNamespace: true}, nil, nil, nil, usage.Attributes{})
+	now = now.Add(time.Second)
+	w.observe(now, time.Second, map[reservationKey]bool{noNamespace: true}, nil, nil, nil, usage.Attributes{})
+	w.flush(ctx, now.Add(time.Minute))
+	if err := adminClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: gone.Name}, &v1alpha1.GPUUsageHistory{}); !apierrors.IsNotFound(err) {
+		t.Errorf("the history of a reservation no longer measured: %v, want not written", err)
+	}
+	pending := w.reservations.Take()
+	if _, ok := pending[gone]; ok {
+		t.Error("the slots of a reservation no longer measured are kept pending")
+	}
+	if len(pending[noNamespace]) != 1 {
+		t.Errorf("pending of a measured reservation whose write failed: %+v, want its slot kept", pending[noNamespace])
+	}
+	// Once no longer measured, a failed key is dropped too.
+	w.reservations.Requeue(noNamespace, pending[noNamespace])
+	w.observe(now, time.Second, map[reservationKey]bool{}, nil, nil, nil, usage.Attributes{})
+	w.flush(ctx, now.Add(time.Minute))
+	if left := w.reservations.Take(); len(left) != 0 {
+		t.Errorf("pending after the reservation left: %+v, want none", left)
+	}
+}
+
+// TestHistoryKeepsReCreatedReservation: a reservation deleted and
+// re-created under its name within one flush window: the closed slots of
+// the deleted one (a dead key) never replace the history of the new one,
+// whether the flush drops them or a write of them meets the new history.
+func TestHistoryKeepsReCreatedReservation(t *testing.T) {
+	ctx := testCtx(t)
+	ns := newNamespace(t, true)
+	slot := time.Now().UTC().Truncate(v1alpha1.HistoryFineStep).Add(-time.Hour)
+	old := reservationKey{Namespace: ns, Name: "again", Pool: testDeviceClass, UID: "uid-again-old"}
+	renewed := old
+	renewed.UID = "uid-again-new"
+	now := slot.Add(time.Minute)
+	w := testWriter(t, testPools, &now)
+	w.observe(now, time.Minute, map[reservationKey]bool{old: true}, map[reservationKey]history.Sample{old: memSample(1)}, nil, nil, usage.Attributes{})
+	// Deleted and re-created before the slot ends: both close in this flush.
+	now = slot.Add(2 * time.Minute)
+	w.observe(now, time.Minute, map[reservationKey]bool{renewed: true}, map[reservationKey]history.Sample{renewed: memSample(2)}, nil, nil, usage.Attributes{})
+	now = slot.Add(v1alpha1.HistoryFineStep + historySlack)
+	w.flush(ctx, now.Add(time.Minute))
+	key := client.ObjectKey{Namespace: ns, Name: old.Name}
+	h := getHistory(t, key)
+	t.Cleanup(func() { _ = adminClient.Delete(testCtx(t), h) })
+	if h.Spec.Reservation.UID != renewed.UID || !slices.Equal(h.Spec.Fine.MemoryMiB, []int32{2}) {
+		t.Fatalf("history of %s %v, want the new reservation's [2]", h.Spec.Reservation.UID, h.Spec.Fine.MemoryMiB)
+	}
+	// A write of the dead key's slots meets the live history: it is kept.
+	pts := []history.Closed{{Slot: slot.Add(v1alpha1.HistoryFineStep), Point: history.Point{MemoryMiB: 1, Utilization: 1, Power: -1, Temperature: -1, State: -1}}}
+	w.writeReservation(ctx, old, pts)
+	if h = getHistory(t, key); h.Spec.Reservation.UID != renewed.UID {
+		t.Errorf("a dead key's write replaced the live history: uid %s, want %s", h.Spec.Reservation.UID, renewed.UID)
+	}
+}
+
+// TestHistorySizesKeptUntilAPoll: the sizes written before the first poll
+// after an election are kept; a poll that no longer measures a reservation
+// forgets its size.
+func TestHistorySizesKeptUntilAPoll(t *testing.T) {
+	now := time.Now()
+	w := newHistoryWriter(nil, nil, Config{Pools: testPools, HistoryStep: v1alpha1.HistoryFineStep})
+	k := reservationKey{Namespace: "ns", Name: "r", UID: "u"}
+	w.record(historyReservation, k, historyWritten, 1234)
+	w.publishSizes()
+	if w.sizes[historyReservation][k] != 1234 {
+		t.Fatalf("sizes %v before any poll, want the written size kept", w.sizes[historyReservation])
+	}
+	w.observe(now, time.Minute, map[reservationKey]bool{}, nil, nil, nil, usage.Attributes{})
+	w.publishSizes()
+	if _, ok := w.sizes[historyReservation][k]; ok {
+		t.Error("the size of a reservation no longer measured is kept")
+	}
+}
+
+// TestForgetAbsentCardKeepsMovedCard: the history of a card gone from one
+// node is not deleted when the card's history now describes it on another
+// node (the same name); a card absent everywhere loses its history.
+func TestForgetAbsentCardKeepsMovedCard(t *testing.T) {
+	ctx := testCtx(t)
+	now := time.Now().UTC().Truncate(v1alpha1.HistoryFineStep).Add(-time.Hour)
+	w := testWriter(t, testPools, &now)
+	// A pool the suite's controller does not list: its writer never touches
+	// this history.
+	name := CardHistoryName(historyTestPool, "moved-"+randomSuffix(t))
+	onOld := cardKey{Name: name, Pool: historyTestPool, ID: "moved", Node: "old-node"}
+	onNew := cardKey{Name: name, Pool: historyTestPool, ID: "moved", Node: "new-node"}
+	// The card's history as written on its new node.
+	if !w.writeCard(ctx, onNew, []history.Closed{{Slot: now, Point: history.Point{MemoryMiB: 1, Utilization: 1, Power: -1, Temperature: -1, State: 0}}}) {
+		t.Fatal("write the card's history")
+	}
+	key := client.ObjectKey{Namespace: policyParamsKey.Namespace, Name: name}
+	t.Cleanup(func() {
+		_ = adminClient.Delete(testCtx(t), &v1alpha1.GPUUsageHistory{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name}})
+	})
+	w.seen[onOld] = now.Add(-2 * cardHistoryAbsence)
+	w.forgetAbsentCards(ctx, now)
+	if _, ok := w.seen[onOld]; ok {
+		t.Error("the absent card is still remembered")
+	}
+	if h := getHistory(t, key); h.Spec.Card == nil || h.Spec.Card.Node != "new-node" {
+		t.Errorf("the moved card's history %+v, want kept on new-node", h.Spec.Card)
+	}
+	w.seen[onNew] = now.Add(-2 * cardHistoryAbsence)
+	w.forgetAbsentCards(ctx, now)
+	if err := adminClient.Get(ctx, key, &v1alpha1.GPUUsageHistory{}); !apierrors.IsNotFound(err) {
+		t.Errorf("the history of a card absent everywhere: %v, want deleted", err)
+	}
 }
 
 func memSample(mib float64) history.Sample {
@@ -59,7 +214,7 @@ func TestHistoryRestartLosesAndDoublesNothing(t *testing.T) {
 	now := slot.Add(time.Minute)
 	a := testWriter(t, testPools, &now)
 	a.observe(now, time.Minute, measuredOnly, map[reservationKey]history.Sample{key: memSample(9216)}, nil, nil, usage.Attributes{})
-	now = slot.Add(v1alpha1.HistoryFineStep + historyWake)
+	now = slot.Add(v1alpha1.HistoryFineStep + historySlack)
 	a.flush(ctx, now.Add(time.Minute))
 	objKey := client.ObjectKey{Namespace: ns, Name: key.Name}
 	h := getHistory(t, objKey)
@@ -77,7 +232,7 @@ func TestHistoryRestartLosesAndDoublesNothing(t *testing.T) {
 	b.observe(now, 6*time.Hour, measuredOnly, map[reservationKey]history.Sample{key: memSample(1)}, nil, nil, usage.Attributes{})
 	now = slot.Add(v1alpha1.HistoryFineStep + time.Minute)
 	b.observe(now, time.Minute, measuredOnly, map[reservationKey]history.Sample{key: memSample(2048)}, nil, nil, usage.Attributes{})
-	now = slot.Add(2*v1alpha1.HistoryFineStep + historyWake)
+	now = slot.Add(2*v1alpha1.HistoryFineStep + historySlack)
 	b.flush(ctx, now.Add(time.Minute))
 	h = getHistory(t, objKey)
 	if !slices.Equal(h.Spec.Fine.MemoryMiB, []int32{9216, 2048}) || !h.Spec.Fine.End.Time.Equal(slot.Add(v1alpha1.HistoryFineStep)) {
@@ -86,7 +241,7 @@ func TestHistoryRestartLosesAndDoublesNothing(t *testing.T) {
 	version := h.ResourceVersion
 
 	// Nothing new: no write.
-	now = slot.Add(3*v1alpha1.HistoryFineStep + historyWake)
+	now = slot.Add(3*v1alpha1.HistoryFineStep + historySlack)
 	b.flush(ctx, now.Add(time.Minute))
 	if h = getHistory(t, objKey); h.ResourceVersion != version {
 		t.Errorf("a flush without a closed slot wrote the history (version %s, was %s)", h.ResourceVersion, version)
@@ -97,7 +252,7 @@ func TestHistoryRestartLosesAndDoublesNothing(t *testing.T) {
 	reused.UID = "uid-restart-2"
 	now = slot.Add(4*v1alpha1.HistoryFineStep + time.Minute)
 	b.observe(now, time.Minute, map[reservationKey]bool{reused: true}, map[reservationKey]history.Sample{reused: memSample(7)}, nil, nil, usage.Attributes{})
-	now = slot.Add(5*v1alpha1.HistoryFineStep + historyWake)
+	now = slot.Add(5*v1alpha1.HistoryFineStep + historySlack)
 	b.flush(ctx, now.Add(time.Minute))
 	h = getHistory(t, objKey)
 	if ref := metav1.GetControllerOf(h); h.Spec.Reservation.UID != reused.UID || !slices.Equal(h.Spec.Fine.MemoryMiB, []int32{7}) ||
@@ -130,7 +285,7 @@ func TestPoolHistoryOwnedByGPUPool(t *testing.T) {
 		err := w.client.Get(ctx, client.ObjectKey{Name: name}, &v1alpha1.GPUPool{})
 		return err == nil, fmt.Sprint(err)
 	})
-	now = hour.Add(time.Hour + historyWake)
+	now = hour.Add(time.Hour + historySlack)
 	w.flush(ctx, now.Add(time.Minute))
 	var ph v1alpha1.GPUPoolHistory
 	if err := adminClient.Get(ctx, client.ObjectKey{Name: name}, &ph); err != nil {

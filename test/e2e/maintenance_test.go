@@ -142,9 +142,7 @@ func TestMaintenanceScheduledWarnsAndBounds(t *testing.T) {
 	if got.Status.Phase != v1alpha1.PhaseReserved || got.Status.Device != held.Status.Device {
 		t.Errorf("reservation on the card in maintenance: %s on %s, want kept Reserved", got.Status.Phase, got.Status.Device)
 	}
-	if events := eventsWithReason(t, ns, v1alpha1.EventMaintenanceScheduled); len(events) != 1 {
-		t.Errorf("MaintenanceScheduled events %v, want one", events)
-	}
+	waitEventsWithReason(t, ns, v1alpha1.EventMaintenanceScheduled, 1)
 	poll(t, 2*time.Minute, "status.maintenance carries the team", func(ctx context.Context) (bool, string) {
 		var gp v1alpha1.GPUPool
 		if err := k8sClient.Get(ctx, client.ObjectKey{Name: secondPool}, &gp); err != nil {
@@ -262,9 +260,7 @@ func TestMaintenanceStartsAndClears(t *testing.T) {
 	if got.Status.Phase != v1alpha1.PhaseReserved || !got.DeletionTimestamp.IsZero() {
 		t.Errorf("reservation after the date: %s, want kept Reserved", got.Status.Phase)
 	}
-	if events := eventsWithReason(t, ns, v1alpha1.EventMaintenanceStarted); len(events) != 1 {
-		t.Errorf("MaintenanceStarted events %v, want one", events)
-	}
+	waitEventsWithReason(t, ns, v1alpha1.EventMaintenanceStarted, 1)
 	started := map[string]string{"pool": secondPool, "state": "started"}
 	waitMetric(t, scrape, "opengpuaas_reservations_on_maintenance_cards", started, 1)
 	poll(t, 2*time.Minute, "the Admin view shows In maintenance", func(context.Context) (bool, string) {
@@ -279,9 +275,7 @@ func TestMaintenanceStartsAndClears(t *testing.T) {
 		c := maintenanceCondition(g)
 		return c != nil && c.Status == metav1.ConditionFalse && c.Reason == v1alpha1.ReasonMaintenanceCleared
 	})
-	if events := eventsWithReason(t, ns, v1alpha1.EventMaintenanceCleared); len(events) != 1 {
-		t.Errorf("MaintenanceCleared events %v, want one", events)
-	}
+	waitEventsWithReason(t, ns, v1alpha1.EventMaintenanceCleared, 1)
 	waitMetric(t, scrape, "opengpuaas_reservations_on_maintenance_cards", started, 0)
 	waitReserved(t, waiting)
 	deleteAssignment(t, waiting)
