@@ -322,6 +322,12 @@ func refusalChart(byReason map[string][]int32, first time.Time) chartBlock {
 	}
 }
 
+// seconds32 is d in whole seconds, held to the int32 range of a chart
+// value: a median wait is at most the last bucket bound (a day), far below.
+func seconds32(d time.Duration) int32 {
+	return int32(min(max(d.Round(time.Second)/time.Second, 0), math.MaxInt32))
+}
+
 // waitChart is the median wait from request to reserved per day, from the
 // day's wait buckets, interpolated inside its bucket.
 func waitChart(waits [][]int32, first, end, now time.Time) chartBlock {
@@ -332,7 +338,7 @@ func waitChart(waits [][]int32, first, end, now time.Time) chartBlock {
 			reserved[k] += n
 		}
 		if m, ok := history.MedianWait(b); ok {
-			medians[k], waited = int32(m.Round(time.Second)/time.Second), true
+			medians[k], waited = seconds32(m), true
 		}
 	}
 	if !waited {
@@ -392,16 +398,15 @@ func (s *Server) gbHoursCharts(rs []billing.Record, m billing.Month, reads *team
 	if len(byPool) == 0 {
 		return nil, "No GB-hours this month yet: they appear once a reservation holds a GPU."
 	}
-	order := slices.Clone(s.cfg.Pools)
-	for _, p := range slices.Sorted(func(yield func(string) bool) {
-		for p := range byPool {
-			if !slices.Contains(order, p) && !yield(p) {
-				return
-			}
+	// The listed pools first, then those of the records only, by name.
+	var others []string
+	for p := range byPool {
+		if !slices.Contains(s.cfg.Pools, p) {
+			others = append(others, p)
 		}
-	}) {
-		order = append(order, p)
 	}
+	slices.Sort(others)
+	order := append(slices.Clone(s.cfg.Pools), others...)
 	hours := now.Sub(m.Start()).Hours()
 	var out []chartBlock
 	for i, pool := range order {
