@@ -318,8 +318,9 @@ func hasAnyReading(spec *v1alpha1.GPUUsageHistorySpec) bool {
 
 // lastDay is the last 24 hours of a history as slots of chartStep, those
 // that start in [now-24h, now): from the fine ring where it reaches, rolled
-// up to chartStep when its step is shorter (memory the highest, use and
-// power the mean of the readings), and from the hourly ring before the fine
+// up to chartStep when its step is shorter (memory and a card's temperature
+// the highest, use and power the mean of the readings, a card's state bits
+// combined), and from the hourly ring before the fine
 // ring's first slot (each hour over its slots). hourlyBefore is that first
 // slot when an hourly figure is used, else zero. Nil without either ring.
 func lastDay(spec *v1alpha1.GPUUsageHistorySpec, now time.Time) (*v1alpha1.UsageSeries, time.Time) {
@@ -336,6 +337,24 @@ func lastDay(spec *v1alpha1.GPUUsageHistorySpec, now time.Time) (*v1alpha1.Usage
 	power := (spec.Fine != nil && spec.Fine.PowerWatts != nil) || (spec.Coarse != nil && spec.Coarse.PowerWatts != nil)
 	if power {
 		out.PowerWatts = noReadings(n)
+	}
+	has := func(f func(*v1alpha1.UsageSeries) []int32) bool {
+		return (spec.Fine != nil && f(spec.Fine) != nil) || (spec.Coarse != nil && f(spec.Coarse) != nil)
+	}
+	temp := has(func(s *v1alpha1.UsageSeries) []int32 { return s.TemperatureCelsius })
+	state := has(func(s *v1alpha1.UsageSeries) []int32 { return s.State })
+	if temp {
+		out.TemperatureCelsius = noReadings(n)
+	}
+	if state {
+		out.State = noReadings(n)
+	}
+	// highest keeps the highest reading; bits combines the state bits.
+	highest := func(v []int32, k int, x int32) { v[k] = max(v[k], x) }
+	bits := func(v []int32, k int, x int32) {
+		if x != v1alpha1.NoReading {
+			v[k] = max(v[k], 0) | x
+		}
 	}
 	type sums struct{ util, power, nUtil, nPower int64 }
 	acc := make([]sums, n)
@@ -357,6 +376,12 @@ func lastDay(spec *v1alpha1.GPUUsageHistorySpec, now time.Time) (*v1alpha1.Usage
 			if j < len(f.PowerWatts) && f.PowerWatts[j] != v1alpha1.NoReading {
 				acc[k].power += int64(f.PowerWatts[j])
 				acc[k].nPower++
+			}
+			if temp && j < len(f.TemperatureCelsius) {
+				highest(out.TemperatureCelsius, k, f.TemperatureCelsius[j])
+			}
+			if state && j < len(f.State) {
+				bits(out.State, k, f.State[j])
 			}
 		}
 	}
@@ -385,6 +410,12 @@ func lastDay(spec *v1alpha1.GPUUsageHistorySpec, now time.Time) (*v1alpha1.Usage
 		}
 		if power && h < len(c.PowerWatts) {
 			out.PowerWatts[k] = c.PowerWatts[h]
+		}
+		if temp && h < len(c.TemperatureCelsius) {
+			out.TemperatureCelsius[k] = c.TemperatureCelsius[h]
+		}
+		if state && h < len(c.State) {
+			out.State[k] = c.State[h]
 		}
 		if out.MemoryMiB[k] != v1alpha1.NoReading || out.UtilizationPercent[k] != v1alpha1.NoReading {
 			hourlyBefore = fineFirst
@@ -415,11 +446,11 @@ func (h *historyReads) empty(ga *v1alpha1.GPUReservation, spec *v1alpha1.GPUUsag
 	case spec == nil && h.notMeasured:
 		return "Usage is not measured on this cluster."
 	case spec == nil:
-		within := v1alpha1.HistoryFineStep + time.Minute // the lag, to the minute
 		if h.rng == range14d {
-			within = 2 * v1alpha1.HistoryCoarseStep // the first hour to close, then its write
+			// The first hour to close, then its write.
+			return "No measurements yet. The first is expected within " + spanText(2*v1alpha1.HistoryCoarseStep) + "."
 		}
-		return "No measurements yet. The first is expected within " + spanText(within) + "."
+		return noHistoryYet()
 	}
 	step := v1alpha1.HistoryCoarseStep
 	if h.rng == range24h {
@@ -432,11 +463,23 @@ func (h *historyReads) empty(ga *v1alpha1.GPUReservation, spec *v1alpha1.GPUUsag
 	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved); c != nil && c.Status == metav1.ConditionTrue && c.LastTransitionTime.After(from) {
 		from = c.LastTransitionTime.Time
 	}
+	return firstExpected(from, step)
+}
+
+// firstExpected says when the first reading is expected: at the close of
+// the slot of step that holds from, plus the writer's lag, to the minute.
+func firstExpected(from time.Time, step time.Duration) string {
 	at := from.Truncate(step).Add(step).Add(historyWriteLag)
 	if t := at.Truncate(time.Minute); t.Before(at) {
 		at = t.Add(time.Minute)
 	}
 	return "No measurements yet. The first is expected at " + at.UTC().Format(timeFormat) + "."
+}
+
+// noHistoryYet says when the first reading of a history not yet written
+// is expected: within the longest fine step plus the writer's lag.
+func noHistoryYet() string {
+	return "No measurements yet. The first is expected within " + spanText(v1alpha1.HistoryFineStep+time.Minute) + "."
 }
 
 // chartMark is a mark of the charts and its word in the table's note.

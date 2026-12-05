@@ -136,6 +136,36 @@ func TestRenderPagesToDir(t *testing.T) {
 	u.kube.put(withUsage(fresh, v1alpha1.GPUReservationUsage{PeakGPUPercent: ptr.To[int32](0), AverageGPUPercent: ptr.To[int32](0)}, metav1.ConditionFalse))
 	pages["alice charts 24h /namespaces"] = u.do(http.MethodGet, "/namespaces", "alice").Body.String()
 	pages["alice charts 14d /namespaces"] = u.do(http.MethodGet, "/namespaces?range=14d", "alice").Body.String()
+	// The administrator charts (decision 38): an Overview with 30 days of
+	// pool-a's history that moves day by day and the month's records, the
+	// Overview with nothing yet, and the Pools page with each card's usage,
+	// the first card unhealthy then in maintenance for an hour each.
+	o := overviewServer(t)
+	oNow := o.clk.Now()
+	hourly := poolHourly(oNow)
+	hourly.HeldMiB = wave(v1alpha1.PoolHistoryHours, 20480, 10240, 24, 0)
+	hourly.IdleMiB = wave(v1alpha1.PoolHistoryHours, 2048, 4096, 36, 0)
+	for i := 100; i < 124; i++ {
+		hourly.HeldMiB[i], hourly.IdleMiB[i] = -1, -1
+	}
+	o.kube.poolHistories["pool-a"].Spec.Hourly = hourly
+	pages["root charts /admin/overview"] = o.do(http.MethodGet, routeAdminOverview, "root").Body.String()
+	pages["root empty /admin/overview"] = newAdminServer(t).do(http.MethodGet, routeAdminOverview, "root").Body.String()
+	pc := newAdminServer(t)
+	pcNow := pc.clk.Now()
+	cards := poolCards(t, pc, "pool-a")
+	first := usageSeries(pcNow.Add(-5*time.Minute), 5*time.Minute, wave(288, 40000, 12000, 40, 0), wave(288, 45, 20, 30, 0))
+	first.PowerWatts, first.TemperatureCelsius = wave(288, 250, 80, 30, 0), wave(288, 55, 8, 30, 0)
+	first.State = repeat(288, v1alpha1.CardStateOK)
+	for i := 200; i < 224; i++ {
+		first.State[i] = v1alpha1.CardStateUnhealthy
+		if i >= 212 {
+			first.State[i] = v1alpha1.CardStateMaintenance
+		}
+	}
+	putCardHistory(t, pc, "pool-a", cards[0], first)
+	putCardHistory(t, pc, "pool-a", cards[1], usageSeries(pcNow.Add(-5*time.Minute), 5*time.Minute, wave(288, 20480, 4096, 60, 30), wave(288, 12, 10, 60, 30)))
+	pages["root card charts /admin/pools"] = pc.do(http.MethodGet, routeAdminPools, "root").Body.String()
 	// At the development step of 30 s, the fine ring holds 2.4 hours: the
 	// 24 hours take the hourly ring before it.
 	q30 := newTestServer(t)

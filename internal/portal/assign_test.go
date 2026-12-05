@@ -104,6 +104,10 @@ type fakeKube struct {
 	historyPause       time.Duration
 	historyInFlight    int
 	historyMaxInFlight int
+	// poolHistories are the pool histories by name; poolHistoryGets the
+	// names of their Gets, in order.
+	poolHistories   map[string]*v1alpha1.GPUPoolHistory
+	poolHistoryGets []string
 }
 
 // getHistory is Get for a usage history: the pause outside the lock (the
@@ -261,6 +265,13 @@ func (k *fakeKube) Get(_ context.Context, key client.ObjectKey, obj client.Objec
 			k.afterGet = nil
 			hook(a)
 		}
+	case *v1alpha1.GPUPoolHistory:
+		k.poolHistoryGets = append(k.poolHistoryGets, key.Name)
+		h, ok := k.poolHistories[key.Name]
+		if !ok || key.Namespace != "" {
+			return apierrors.NewNotFound(schema.GroupResource{Group: v1alpha1.GroupVersion.Group, Resource: "gpupoolhistories"}, key.Name)
+		}
+		*o = *h.DeepCopy()
 	default:
 		return fmt.Errorf("unexpected get of %T", obj)
 	}

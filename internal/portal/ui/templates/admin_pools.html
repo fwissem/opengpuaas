@@ -1,4 +1,5 @@
 {{define "title"}}Admin: pools - OpenGPUaaS{{end}}
+{{define "head"}}<link rel="stylesheet" href="/static/charts.css">{{end}}
 {{define "content"}}
 <div class="page-header">
   <h1>Pools</h1>
@@ -55,7 +56,8 @@
     {{range $i, $c := .Cards}}
     <li class="pool-card{{if .Health}} card-unhealthy{{else if .Maintenance}} card-maintenance{{end}}"><p class="pool-card-name"><span><strong>Card {{.Number}}</strong>{{with .NodeName}} on node {{.}}{{end}}: {{.Line}}</span>
       {{if .Health}}<span class="label label-red">Unhealthy: {{.Health}}</span>{{else if .Maintenance}}<span class="label label-yellow">Maintenance from {{withLocalTimes .Maintenance}}</span>{{end}}{{if .FullCardOnly}} <span class="label">Whole card only</span>{{end}}</p>
-      {{with index $row.Layouts $i}}{{with .Bar}}{{template "slicebar" .}}{{end}}{{end}}</li>
+      {{with index $row.Layouts $i}}{{with .Bar}}{{template "slicebar" .}}{{end}}{{end}}
+      {{with index $row.CardCharts $i}}<div class="card-usage">{{if .Empty}}<p class="muted chart-empty">{{withLocalTimes .Empty}}</p>{{else}}<div class="chart-pair">{{range .Charts}}{{.}}{{end}}</div>{{.Table}}{{end}}</div>{{end}}</li>
     {{else}}
     <li class="pool-card"><p class="muted">No card found.</p></li>
     {{end}}

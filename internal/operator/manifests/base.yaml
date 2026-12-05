@@ -2848,6 +2848,12 @@ rules:
   verbs:
   - get
 - apiGroups:
+  - opengpuaas.io
+  resources:
+  - gpupoolhistories
+  verbs:
+  - get
+- apiGroups:
   - ""
   resources:
   - events

@@ -63,10 +63,19 @@ rules:
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   # My namespaces' usage charts (decision 38): read, by name, the usage
   # history of a reservation the page already shows the user (where an
-  # access review lets him list the reservations), at most 32 per page.
-  # Get only: no list or watch, no write (the controller alone writes).
+  # access review lets him list the reservations), at most 32 per page; and
+  # (Admin view, Pools page, after the fresh administrator check) the
+  # history of each card of the listed pools, in the application namespace,
+  # at most 64 per page. Get only: no list or watch, no write (the controller
+  # alone writes).
   - apiGroups: ["opengpuaas.io"]
     resources: ["gpuusagehistories"]
+    verbs: ["get"]
+  # Admin view, Overview (decision 38): read, by name, the history of each
+  # pool of the portal's list (capacity and demand; no team or namespace in
+  # it). Get only.
+  - apiGroups: ["opengpuaas.io"]
+    resources: ["gpupoolhistories"]
     verbs: ["get"]
   # Admin view, /admin (assignments, pools, teams and history): list the
   # events of GPUReservations in every namespace, and those of GPUPools and

@@ -1,7 +1,8 @@
 /* OpenGPUaaS charts (decision 38), linked by the pages that draw one, after
    portal.css: its section 19 holds the chart's own marks (grid, axis, line,
    limit, mark, legend keys, figures, table); this file adds the user
-   charts of My namespaces. Every colour and size is a token of portal.css
+   charts of My namespaces and the administrator's (Overview, the cards of
+   Pools). Every colour and size is a token of portal.css
    section 1, so the theme switch re-themes the charts; no colour, font,
    file or import of its own (pages_test.go). */
 
@@ -21,3 +22,46 @@
    one accent line, no axis (the row says its figures in words). */
 .sparkline { display: inline-block; vertical-align: middle; flex: none; }
 .sparkline .spark { fill: none; stroke: var(--gp-chart-held); stroke-width: 1.5; stroke-linejoin: round; }
+
+/* The administrator's charts. One meaning, one look: the capacity bands
+   reuse the slice blocks' held (accent), idle (amber) and free colours, the
+   card states their trays (red unhealthy, amber maintenance). */
+.chart .area-unavailable { fill: var(--gp-gray-edge); }
+.chart-legend .key-unavailable { background: var(--gp-gray-edge); }
+/* A second and third series of one unit: dashed, then dotted. */
+.chart .line-2, .chart .line-3 { fill: none; stroke: var(--gp-chart-held); stroke-width: 2; stroke-linejoin: round; }
+.chart .line-2 { stroke-dasharray: 6 4; }
+.chart .line-3 { stroke-dasharray: 2 3; }
+.chart-legend .key-line-2, .chart-legend .key-line-3 { height: 0; border-radius: 0; border-block-start: 2px dashed var(--gp-chart-held); }
+.chart-legend .key-line-3 { border-block-start-style: dotted; }
+/* Refusal reasons: the two most frequent, then the others in grey; a cut of
+   the card's colour between stacked segments. */
+.chart [class^="series-"] { stroke: var(--gp-card); stroke-width: 1; }
+.chart .series-1 { fill: var(--gp-chart-held); }
+.chart .series-2 { fill: var(--gp-orange-edge); }
+.chart .series-3 { fill: var(--gp-gray-edge); }
+.chart-legend .key-series-1 { background: var(--gp-chart-held); }
+.chart-legend .key-series-2 { background: var(--gp-orange-edge); }
+.chart-legend .key-series-3 { background: var(--gp-gray-edge); }
+/* GB-hours per team: one accent bar each, the quota a dark tick across it. */
+.chart .hbar { fill: var(--gp-chart-held); }
+.chart .ref { stroke: var(--gp-ink); stroke-width: 2; }
+.chart-legend .key-hbar { background: var(--gp-chart-held); }
+.chart-legend .key-ref { width: 2px; height: var(--gp-s3); border-radius: 0; background: var(--gp-ink); }
+/* A card's states on the time axis, under the grid and the lines. */
+.chart .span-unhealthy { fill: var(--gp-red-bg); }
+.chart .span-maintenance { fill: var(--gp-amber-bg); }
+.chart-legend .key-unhealthy { background: var(--gp-red-bg); border: 1px solid var(--gp-red-edge); }
+.chart-legend .key-maintenance { background: var(--gp-amber-bg); border: 1px solid var(--gp-amber-edge); }
+
+/* The Overview: a section's line, a block per pool, the sentence of a chart
+   without data. Its charts and a card's go two abreast from 1,280px (the
+   pair of My namespaces waits for 1,600px: its figures sit beside it). */
+.overview > p.muted { margin: 0 0 var(--gp-s4); }
+.overview-pool + .overview-pool { margin-block-start: var(--gp-s4); padding-block-start: var(--gp-s4); border-block-start: 1px solid var(--gp-line); }
+.overview-pool h3 { margin: 0 0 var(--gp-s2); }
+.overview-figure { margin: 0 0 var(--gp-s3); }
+.chart-empty { margin: var(--gp-s2) 0; }
+@media (min-width: 1280px) { .overview-charts, .card-usage .chart-pair { grid-template-columns: repeat(2, minmax(0, 440px)); } }
+/* The usage of a card on the Pools page, under its slice bar. */
+.card-usage { margin-block-start: var(--gp-s3); }

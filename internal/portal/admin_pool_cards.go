@@ -1,16 +1,26 @@
 package portal
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"html/template"
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
+	"time"
 	"unicode/utf8"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/controller"
+	"github.com/fwissem/opengpuaas/internal/pools"
+	"github.com/fwissem/opengpuaas/internal/portal/charts"
 )
 
 // The "Cards reserved for whole-card use" checkboxes of the Pools page: they
@@ -133,6 +143,178 @@ func cardsChange(old, next []string) string {
 
 // maxCardsChangeChars bounds the values a trail entry names.
 const maxCardsChangeChars = 120
+
+// The usage charts of each card on the Pools page (decision 38 (6)). The
+// portal reads, with its own ServiceAccount, the card's GPUUsageHistory in
+// the application namespace by the name the controller gives it: one Get per
+// card of the listed pools, at most cardHistoryGetMax per page, never a list.
+
+// cardHistoryGetMax bounds the card histories one Pools page reads;
+// cardHistoryFetchers bounds those read at once.
+const (
+	cardHistoryGetMax   = 64
+	cardHistoryFetchers = 4
+)
+
+// cardCharts are a card's charts over 24 hours and their table, or the
+// sentence said instead.
+type cardCharts struct {
+	Empty  string
+	Charts []template.HTML
+	Table  template.HTML
+}
+
+// addCardCharts sets the card charts of rows: the cards chosen in page
+// order up to the bound, their histories read cardHistoryFetchers at a time,
+// each result in its own card's slot.
+func (s *Server) addCardCharts(ctx context.Context, rows []poolAdmin) {
+	ns, now := s.cfg.PolicyParams.Namespace, s.now()
+	gets, skipped := 0, 0
+	sem := make(chan struct{}, cardHistoryFetchers)
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	for i := range rows {
+		row := &rows[i]
+		row.CardCharts = make([]*cardCharts, len(row.Cards))
+		if ns == "" || row.Problem != "" {
+			continue
+		}
+		for j, c := range row.Cards {
+			if c.card == nil {
+				continue
+			}
+			if gets == cardHistoryGetMax {
+				skipped++
+				continue
+			}
+			gets++
+			sem <- struct{}{}
+			wg.Go(func() {
+				defer func() { <-sem }()
+				row.CardCharts[j] = s.cardChartsOf(ctx, ns, row, c, now)
+			})
+		}
+	}
+	if skipped > 0 {
+		s.log.Info("the Pools page reads at most this many card histories; the other cards show no chart",
+			"bound", cardHistoryGetMax, "skipped", skipped)
+	}
+}
+
+// cardChartsOf reads card c's history in ns, by the controller's name, and
+// draws it; a history of another pool is not the card's.
+func (s *Server) cardChartsOf(ctx context.Context, ns string, row *poolAdmin, c CardView, now time.Time) *cardCharts {
+	var h v1alpha1.GPUUsageHistory
+	err := s.kube.Get(ctx, client.ObjectKey{Namespace: ns, Name: controller.CardHistoryName(row.Name, c.card.ID)}, &h)
+	spec := &h.Spec
+	switch {
+	case apierrors.IsNotFound(err):
+		spec = nil
+	case err != nil:
+		s.log.Warn("reading a card's usage history failed; its charts are not shown", "pool", row.Name, "error", err)
+		return &cardCharts{Empty: "The usage history of this card cannot be read now."}
+	case h.Spec.Card == nil || h.Spec.Pool != row.Name:
+		spec = nil // another pool's
+	}
+	return drawCard(row.Name+"-"+strconv.Itoa(c.Number), "card "+strconv.Itoa(c.Number)+" of "+row.Title, c, spec, now)
+}
+
+// drawCard is the charts of card c's history (nil: none yet) over the last
+// 24 hours, by the user charts' window rules (lastDay): memory against the
+// card's, GPU use (on a MIG card its busiest slice's), power and
+// temperature where the source gives them, the unhealthy and maintenance
+// slots shaded and the maintenance date marked.
+func drawCard(id, who string, c CardView, spec *v1alpha1.GPUUsageHistorySpec, now time.Time) *cardCharts {
+	from := now.Add(-24 * time.Hour)
+	if spec == nil {
+		return &cardCharts{Empty: noHistoryYet()}
+	}
+	series, hourlyBefore := lastDay(spec, now)
+	if series == nil || !hasReading(series, from, now) {
+		if hasAnyReading(spec) {
+			return &cardCharts{Empty: "No measurement in the last 24 hours."}
+		}
+		step := v1alpha1.HistoryFineStep
+		if spec.Fine != nil && spec.Fine.StepSeconds > 0 {
+			step = time.Duration(spec.Fine.StepSeconds) * time.Second
+		}
+		return &cardCharts{Empty: firstExpected(now, step)}
+	}
+	start, step := seriesStart(series)
+	data := func(v []int32) charts.Series { return charts.Series{Start: start, Step: step, Values: v} }
+	spans := stateSpans(series.State, start, step)
+	var marks []charts.Mark
+	if at, err := time.Parse(time.RFC3339, c.Maintenance); err == nil {
+		marks = []charts.Mark{{At: at, Label: "Maintenance from " + at.UTC().Format("15:04 UTC")}}
+	}
+	total := cardTotal(c.card)
+	totalGB := float64(total.Value()) / (1 << 30)
+	mem := charts.Line{ID: id + "-mem", Caption: "GPU memory used, GB, last 24 hours (UTC)", Title: "GPU memory used on " + who,
+		Name: "GPU memory used", Unit: "GB", Scale: 1024, Top: totalGB, From: from, To: now, Now: now,
+		Data: data(series.MemoryMiB), Marks: marks, Spans: spans}
+	if totalGB > 0 {
+		mem.Rules = []charts.Rule{{Value: totalGB, Label: "Card " + pools.MemoryLabel(total)}}
+	}
+	useName := "GPU use"
+	if !c.card.Whole() {
+		useName = "GPU use, busiest slice"
+	}
+	use := charts.Line{ID: id + "-use", Caption: useName + ", %, last 24 hours (UTC)", Title: useName + " of " + who,
+		Name: useName, Unit: "%", Top: 100, From: from, To: now, Now: now, Data: data(series.UtilizationPercent), Marks: marks, Spans: spans}
+	out := &cardCharts{Charts: []template.HTML{mem.HTML(), use.HTML()}}
+	cols := []charts.Column{
+		{Name: "GPU memory used", Unit: "GB", Scale: 1024, Values: series.MemoryMiB},
+		{Name: useName, Unit: "%", Values: series.UtilizationPercent},
+	}
+	// Watts and degrees only where the source gives them, never estimated.
+	for _, m := range []struct {
+		key, name, unit string
+		values          []int32
+	}{{"power", "GPU power draw", "W", series.PowerWatts}, {"temp", "GPU temperature", "°C", series.TemperatureCelsius}} {
+		if !readingIn(m.values, start, step, from, now) {
+			continue
+		}
+		out.Charts = append(out.Charts, charts.Line{ID: id + "-" + m.key, Caption: m.name + ", " + m.unit + ", last 24 hours (UTC)",
+			Title: m.name + " of " + who, Name: m.name, Unit: m.unit, From: from, To: now, Now: now,
+			Data: data(m.values), Marks: marks, Spans: spans}.HTML())
+		cols = append(cols, charts.Column{Name: m.name, Unit: m.unit, Values: m.values})
+	}
+	note := "One row per span of equal readings, in slots of " + spanText(step)
+	if !hourlyBefore.IsZero() {
+		note += " (hourly figures before " + hourlyBefore.UTC().Format(timeFormat) + ")"
+	}
+	note += "; – is no reading."
+	for _, sp := range spans {
+		note += " " + sp.Label + " from " + sp.From.UTC().Format(timeFormat) + " to " + sp.To.UTC().Format(timeFormat) + "."
+	}
+	out.Table = charts.Table{Label: "card " + strconv.Itoa(c.Number) + " usage", Start: start, Step: step, From: from, To: now, Columns: cols, Time: localTime, Note: withLocalTimes(note)}.HTML()
+	return out
+}
+
+// stateSpans are the runs of slots of a card's states: unhealthy (bit 1)
+// and in maintenance (bit 2), each its own span.
+func stateSpans(state []int32, start time.Time, step time.Duration) []charts.Span {
+	var out []charts.Span
+	for _, k := range []struct {
+		bit         int32
+		label       string
+		maintenance bool
+	}{{v1alpha1.CardStateUnhealthy, "Unhealthy", false}, {v1alpha1.CardStateMaintenance, "In maintenance", true}} {
+		for i := 0; i < len(state); i++ {
+			if state[i] == v1alpha1.NoReading || state[i]&k.bit == 0 {
+				continue
+			}
+			j := i
+			for j+1 < len(state) && state[j+1] != v1alpha1.NoReading && state[j+1]&k.bit != 0 {
+				j++
+			}
+			out = append(out, charts.Span{From: start.Add(time.Duration(i) * step), To: start.Add(time.Duration(j+1) * step),
+				Label: k.label, Maintenance: k.maintenance})
+			i = j
+		}
+	}
+	return out
+}
 
 // applyReservedCards sets the cards of next from the ticked boxes, when the
 // form has them. A list that holds the ticked values already is left as it

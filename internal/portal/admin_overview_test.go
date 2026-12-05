@@ -1,0 +1,326 @@
+package portal
+
+import (
+	"html"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/history"
+)
+
+// poolHourly is 30 days by the hour of pool-a ending in the hour before
+// now: 80 GB of cards; 20 GB held for the first 15 days, then 40 GB, 10 GB
+// of it idle; 8 GB unavailable over the last day (so 32 GB free); no sample
+// for a day.
+func poolHourly(now time.Time) *v1alpha1.PoolHourly {
+	n := v1alpha1.PoolHistoryHours
+	h := &v1alpha1.PoolHourly{StepSeconds: 3600, End: metav1.NewTime(now.Add(-time.Hour)),
+		CapacityMiB: repeat(n, 81920), HeldMiB: append(repeat(n/2, 20480), repeat(n/2, 40960)...),
+		IdleMiB: repeat(n, 10240), UnavailableMiB: append(repeat(n-24, 0), repeat(24, 8192)...)}
+	for i := 100; i < 124; i++ {
+		h.CapacityMiB[i], h.HeldMiB[i], h.IdleMiB[i], h.UnavailableMiB[i] = -1, -1, -1, -1
+	}
+	return h
+}
+
+// poolDaily is 30 UTC days of pool-a's demand ending yesterday: refusals of
+// four reasons, and waits from 30 seconds to a quarter of an hour.
+func poolDaily(now time.Time) *v1alpha1.PoolDaily {
+	days := v1alpha1.PoolHistoryDays
+	count := func(every int, n int32) []int32 {
+		out := make([]int32, days)
+		for i := 1; i < days; i += every {
+			out[i] = n
+		}
+		return out
+	}
+	waits := make([]v1alpha1.PoolDayCounts, len(v1alpha1.WaitBucketSeconds)+1)
+	for b := range waits {
+		waits[b].Counts = make([]int32, days)
+	}
+	for i := 1; i < days; i += 2 {
+		waits[5].Counts[i] = 3 // 30 s to 1 min
+		waits[8].Counts[i] = 1 // 5 to 10 min
+	}
+	return &v1alpha1.PoolDaily{End: metav1.NewTime(now.UTC().Truncate(day).Add(-day)), Waits: waits, Refused: []v1alpha1.PoolReasonDays{
+		{Reason: v1alpha1.ReasonOverQuota, Counts: count(1, 4)},
+		{Reason: v1alpha1.ReasonPoolNotOpen, Counts: count(3, 2)},
+		{Reason: v1alpha1.ReasonBelowLevel, Counts: count(10, 1)},
+		{Reason: v1alpha1.ReasonTooManyCards, Counts: count(15, 1)},
+	}}
+}
+
+// overviewServer is an administrator's server at billingNow with the
+// billing records of newBillingServer (20 GB-hours for team-a, 100 for
+// team-b in pool-a, all on 10 Jan), a team quota of 40 GB in pool-a and
+// pool-a's history; pool-b has none.
+func overviewServer(t *testing.T) testServer {
+	t.Helper()
+	s, _ := newBillingServer(t)
+	q := resource.MustParse("40Gi")
+	s.invr.gpuPools[0].Spec.TeamQuota = &q
+	now := s.clk.Now()
+	s.kube.poolHistories = map[string]*v1alpha1.GPUPoolHistory{"pool-a": {ObjectMeta: metav1.ObjectMeta{Name: "pool-a"},
+		Spec: v1alpha1.GPUPoolHistorySpec{Hourly: poolHourly(now), Daily: poolDaily(now)}}}
+	return s
+}
+
+// tableRows are the cells of the rows of the first "Show as table" of body
+// that holds marker, the row head (or From and To) first.
+func tableRows(t *testing.T, body, marker string) [][]string {
+	t.Helper()
+	var table string
+	for _, d := range regexp.MustCompile(`(?s)<details class="chart-table">.*?</details>`).FindAllString(body, -1) {
+		if strings.Contains(d, marker) {
+			table = d
+			break
+		}
+	}
+	if table == "" {
+		t.Fatalf("no table holds %q", marker)
+	}
+	var rows [][]string
+	for _, tr := range regexp.MustCompile(`(?s)<tr>(.*?)</tr>`).FindAllStringSubmatch(table, -1) {
+		var cells []string
+		for _, c := range regexp.MustCompile(`(?s)<t[hd][^>]*>(.*?)</t[hd]>`).FindAllStringSubmatch(tr[1], -1) {
+			cells = append(cells, html.UnescapeString(regexp.MustCompile(`<[^>]*>`).ReplaceAllString(c[1], "")))
+		}
+		rows = append(rows, cells)
+	}
+	return rows
+}
+
+// TestAdminOverviewCapacity (decision 38 (1), (4)): each pool's capacity over
+// 30 days as a stacked area of held and active, held and idle, unavailable
+// and free memory that sums to the capacity in every row of its table; the
+// idle share by day and over the last 24 hours, computed from the hours.
+func TestAdminOverviewCapacity(t *testing.T) {
+	t.Parallel()
+	s := overviewServer(t)
+	rec := s.do(http.MethodGet, routeAdminOverview, "root")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /admin/overview: %d", rec.Code)
+	}
+	body := rec.Body.String()
+	containsAll(t, "the page", html.UnescapeString(body),
+		`<link rel="stylesheet" href="/static/charts.css">`,
+		`<figcaption>Capacity, GB, last 30 days (UTC)</figcaption>`,
+		`<path class="area-held"`, `<path class="area-idle"`, `<path class="area-unavailable"`, `<path class="area-free"`,
+		// The latest hour in words: 30 held of which 10 idle, 8 unavailable, 42 free of 80.
+		"Held and active 30; Held and idle 10; Unavailable 8; Free 32; total 80.",
+		"No reading in 24 of 720 slots.",
+		`<figcaption>Idle share of held memory, %, last 30 days (UTC days)</figcaption>`,
+		"25 % of the memory held in the last 24 hours was idle.",
+		`href="/admin/pools"`,
+	)
+	rows := tableRows(t, body, "Held and active, GB")
+	if len(rows) < 4 || strings.Join(rows[0], "|") != "From|To|Capacity, GB|Held and active, GB|Held and idle, GB|Unavailable, GB|Free, GB" {
+		t.Fatalf("capacity table %q", rows)
+	}
+	for _, r := range rows[1:] {
+		if r[2] == "–" {
+			continue
+		}
+		total := 0.0
+		for _, c := range r[3:] {
+			v, err := strconv.ParseFloat(c, 64)
+			if err != nil {
+				t.Fatalf("cell %q: %v", c, err)
+			}
+			total += v
+		}
+		if strconv.FormatFloat(total, 'f', -1, 64) != r[2] {
+			t.Errorf("row %q: the bands sum to %v, not the capacity", r, total)
+		}
+	}
+	// The idle share, day by day: 10 of 20 GB, then 10 of 40.
+	idle := tableRows(t, body, "Idle share, %")
+	var shares []string
+	for _, r := range idle[1:] {
+		shares = append(shares, r[2])
+	}
+	if got := strings.Join(shares, " "); got != "50 25 –" {
+		t.Errorf("idle shares %q, want 50 %% until 6 Jan, then 25 %%, nothing today", got)
+	}
+	// pool-b has no history yet: the next hourly point is said.
+	containsAll(t, "the page", body, "No history yet. The first hourly point is expected at "+string(localTime(s.clk.Now().Add(time.Hour)))+".")
+}
+
+// TestAdminOverviewDemand (decision 38 (3)): the refusals per day by reason
+// are the pool histories' counts, the two most frequent reasons named and
+// the others together; the median wait per day is the buckets' median.
+func TestAdminOverviewDemand(t *testing.T) {
+	t.Parallel()
+	s := overviewServer(t)
+	body := s.do(http.MethodGet, routeAdminOverview, "root").Body.String()
+	now := s.clk.Now()
+	d := poolDaily(now)
+	first := now.UTC().Truncate(day).Add(-(overviewDays - 1) * day)
+	total, byReason := 0, map[string]int{}
+	for _, r := range d.Refused {
+		for i, n := range r.Counts {
+			if !d.End.Add(-time.Duration(len(r.Counts)-1-i) * day).Before(first) {
+				total += int(n)
+				byReason[r.Reason] += int(n)
+			}
+		}
+	}
+	other := byReason[v1alpha1.ReasonBelowLevel] + byReason[v1alpha1.ReasonTooManyCards]
+	containsAll(t, "the page", html.UnescapeString(body),
+		`<figcaption>Requests refused per day, by reason (UTC days)</figcaption>`,
+		"requests per day, 22 Dec to 20 Jan (UTC): total "+strconv.Itoa(total)+"; "+
+			v1alpha1.ReasonOverQuota+" "+strconv.Itoa(byReason[v1alpha1.ReasonOverQuota])+"; "+
+			v1alpha1.ReasonPoolNotOpen+" "+strconv.Itoa(byReason[v1alpha1.ReasonPoolNotOpen])+"; Other reasons "+strconv.Itoa(other),
+		`<li><span class="key key-series-3"></span>Other reasons</li>`,
+		`<figcaption>Median wait before reserved, min, last 30 days (UTC days)</figcaption>`,
+	)
+	// The table of the refusals: a row per day, the same counts.
+	rows := tableRows(t, body, "Requests refused per UTC day")
+	if strings.Join(rows[0], "|") != "Day|"+v1alpha1.ReasonOverQuota+"|"+v1alpha1.ReasonPoolNotOpen+"|Other reasons|Total" || len(rows) != overviewDays+1 {
+		t.Fatalf("refusals table %q", rows)
+	}
+	sum := 0
+	for _, r := range rows[1:] {
+		n, _ := strconv.Atoi(r[len(r)-1])
+		sum += n
+	}
+	if sum != total {
+		t.Errorf("the table's refusals sum to %d, the history's to %d", sum, total)
+	}
+	// The median of a day with waits: 3 between 30 s and 1 min, 1 between 5 and 10.
+	buckets := make([]int32, len(d.Waits))
+	for b := range d.Waits {
+		buckets[b] = d.Waits[b].Counts[1]
+	}
+	median, _ := history.MedianWait(buckets)
+	want := strconv.FormatFloat(float64(median.Round(time.Second)/time.Second)/60, 'f', 1, 64)
+	want = strings.TrimSuffix(want, ".0")
+	if wait := tableRows(t, body, "Median wait, min"); !strings.Contains(strings.Join(wait[1], "|"), "|"+want+"|4") {
+		t.Errorf("median wait row %q, want %s min over 4 reserved", wait[1], want)
+	}
+}
+
+// TestAdminOverviewBilling (decision 38 (2), (5)): the GB-hours per team of
+// the month are the Billing page's, by pool, with the team's quota times the
+// hours so far; the reservations started and ended per day are the billing
+// records'.
+func TestAdminOverviewBilling(t *testing.T) {
+	t.Parallel()
+	s := overviewServer(t)
+	body := s.do(http.MethodGet, routeAdminOverview, "root").Body.String()
+	billingPage := s.do(http.MethodGet, "/admin/billing?month=2026-01", "root").Body.String()
+	for _, gbh := range []string{"20.000000", "100.000000"} {
+		if !strings.Contains(billingPage, gbh) {
+			t.Fatalf("the Billing page lacks %s", gbh)
+		}
+	}
+	// 40 GB times the 456 hours from 1 Jan to 20 Jan.
+	containsAll(t, "the page", html.UnescapeString(body),
+		`<figcaption>GB-hours this month per team, `,
+		"GB-hours: team-b 100, Quota × hours so far 18240; team-a 20, Quota × hours so far 18240.",
+		`<li><span class="key key-ref"></span>Quota × hours so far</li>`,
+		`href="/admin/billing"`,
+		`<figcaption>Reservations started and ended per day (UTC days)</figcaption>`,
+		`<li><span class="key key-line-2"></span>Ended</li>`,
+		`href="/admin"`,
+	)
+	rows := tableRows(t, body, "times the hours since the month began")
+	if got := strings.Join([]string{strings.Join(rows[1], "|"), strings.Join(rows[2], "|")}, ","); got != "team-b|100.000000|18240,team-a|20.000000|18240" {
+		t.Errorf("GB-hours table %q", rows)
+	}
+	started := tableRows(t, body, "Started, reservations")
+	found := false
+	for _, r := range started {
+		found = found || strings.Join(r, "|") == "10 Jan 00:00 UTC|11 Jan 00:00 UTC|3|3"
+	}
+	if !found {
+		t.Errorf("started and ended %q, want 3 and 3 on 10 Jan", started)
+	}
+}
+
+// TestAdminOverviewEveryChartHasItsTable: every chart is an SVG drawn by the
+// server with its table, and the page works without a script.
+func TestAdminOverviewEveryChartHasItsTable(t *testing.T) {
+	t.Parallel()
+	s := overviewServer(t)
+	body := s.do(http.MethodGet, routeAdminOverview, "root").Body.String()
+	charts, tables := strings.Count(body, `<figure class="chart">`), strings.Count(body, `<details class="chart-table">`)
+	// pool-a's capacity and idle share, its GB-hours, the refusals, the
+	// waits, the reservations started and ended.
+	if charts != 6 || tables != charts {
+		t.Errorf("%d charts and %d tables, want 6 each", charts, tables)
+	}
+	if strings.Contains(mainContent(body), "<script") {
+		t.Error("the Overview has a script")
+	}
+}
+
+// TestAdminOverviewEmpty: without history or records each chart says so,
+// with the time of the first expected point.
+func TestAdminOverviewEmpty(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	body := s.do(http.MethodGet, routeAdminOverview, "root").Body.String()
+	next := string(localTime(s.clk.Now().Truncate(time.Hour).Add(time.Hour)))
+	containsAll(t, "the page", body,
+		"No history yet. The first hourly point is expected at "+next+".",
+		"No history yet. The counts of a day are stored with the next hourly point, expected at "+next+".",
+		"No GB-hours this month yet: they appear once a reservation holds a GPU.",
+		"No reservation started or ended in the last 30 days.",
+	)
+	if n := strings.Count(body, `<figure class="chart">`); n != 0 {
+		t.Errorf("%d charts without data", n)
+	}
+}
+
+// TestAdminOverviewIsAdministratorsOnly: a user gets 404 and no Overview
+// entry; the administrator's menu has it first in Administration, current
+// on its page.
+func TestAdminOverviewIsAdministratorsOnly(t *testing.T) {
+	t.Parallel()
+	s := overviewServer(t)
+	if rec := s.do(http.MethodGet, routeAdminOverview, "alice"); rec.Code != http.StatusNotFound {
+		t.Errorf("alice: %d, want 404", rec.Code)
+	}
+	if body := s.do(http.MethodGet, "/help", "alice").Body.String(); strings.Contains(body, routeAdminOverview) || strings.Contains(body, "nav-icon-overview") {
+		t.Error("a user's menu has the Overview")
+	}
+	if len(s.kube.poolHistoryGets) != 0 {
+		t.Errorf("a user's request read %d pool histories", len(s.kube.poolHistoryGets))
+	}
+	body := s.do(http.MethodGet, routeAdminOverview, "root").Body.String()
+	if !strings.Contains(body, currentEntry(routeAdminOverview, "overview", "Overview")) {
+		t.Error("Overview is not the current entry")
+	}
+}
+
+// TestAdminOverviewReadBounds: one Get of each listed pool's history, no
+// usage history, no list of histories, and the billing months of the window.
+func TestAdminOverviewReadBounds(t *testing.T) {
+	t.Parallel()
+	s := overviewServer(t)
+	lists0 := len(s.kube.listOpts)
+	s.do(http.MethodGet, routeAdminOverview, "root")
+	if got := strings.Join(s.kube.poolHistoryGets, ","); got != "pool-a,pool-b" {
+		t.Errorf("pool history gets %q, want one per listed pool", got)
+	}
+	if len(s.kube.historyGets) != 0 {
+		t.Errorf("usage history gets %q", s.kube.historyGets)
+	}
+	for k := range s.kube.listKinds {
+		if strings.Contains(k, "History") {
+			t.Errorf("a list of histories: %s", k)
+		}
+	}
+	if lists := len(s.kube.listOpts) - lists0; lists > 3 {
+		t.Errorf("%d lists", lists)
+	}
+}

@@ -1,0 +1,45 @@
+{{define "title"}}Admin: overview - OpenGPUaaS{{end}}
+{{define "head"}}<link rel="stylesheet" href="/static/charts.css">{{end}}
+{{define "overviewchart"}}{{if .Empty}}<p class="muted chart-empty">{{withLocalTimes .Empty}}</p>{{else}}{{.Chart}}{{end}}{{end}}
+{{define "content"}}
+<div class="page-header">
+  <h1>Overview</h1>
+  <p class="muted">Capacity, use and demand of the GPU pools over the last 30 days, from the pools' histories and the billing records. Days and hours are UTC.</p>
+</div>
+{{with .AdminO}}
+<section class="card overview" id="capacity">
+  <div class="card-title"><h2>Capacity and idle memory</h2></div>
+  <p class="muted">Memory held, idle, unavailable and free in each pool, hour by hour. The cards and their slices are on the <a href="/admin/pools">Pools</a> page.</p>
+  {{range .Pools}}
+  <div class="overview-pool">
+    <h3>{{.Title}}</h3>
+    {{if .Capacity.Empty}}<p class="muted chart-empty">{{withLocalTimes .Capacity.Empty}}</p>{{else}}
+    {{with .IdleToday}}<p class="overview-figure">{{.}}</p>{{end}}
+    <div class="chart-pair overview-charts">{{.Capacity.Chart}}{{template "overviewchart" .Idle}}</div>
+    {{.Capacity.Table}}{{.Idle.Table}}
+    {{end}}
+  </div>
+  {{end}}
+</section>
+<section class="card overview" id="gb-hours">
+  <div class="card-title"><h2>GB-hours this month</h2></div>
+  <p class="muted">The memory each team reserved this month, against its quota for the hours so far. The full report is on the <a href="/admin/billing">Billing</a> page.</p>
+  {{if .GBHoursEmpty}}<p class="muted chart-empty">{{.GBHoursEmpty}}</p>{{else}}
+  <div class="chart-pair overview-charts">{{range .GBHours}}{{.Chart}}{{end}}</div>
+  {{range .GBHours}}{{.Table}}{{end}}
+  {{end}}
+</section>
+<section class="card overview" id="demand">
+  <div class="card-title"><h2>Demand</h2></div>
+  <p class="muted">Requests refused, and how long the reserved ones waited, per day in every pool. Each pool's figures of the last 24 hours are on the <a href="/admin/pools">Pools</a> page.</p>
+  <div class="chart-pair overview-charts">{{template "overviewchart" .Refused}}{{template "overviewchart" .Wait}}</div>
+  {{.Refused.Table}}{{.Wait.Table}}
+</section>
+<section class="card overview" id="started">
+  <div class="card-title"><h2>Reservations started and ended</h2></div>
+  <p class="muted">Per day in every pool, from the billing records. The reservations themselves are on the <a href="/admin">Reservations</a> page.</p>
+  <div class="chart-pair overview-charts">{{template "overviewchart" .Started}}</div>
+  {{.Started.Table}}
+</section>
+{{end}}
+{{end}}

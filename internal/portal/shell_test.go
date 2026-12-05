@@ -385,7 +385,7 @@ func renderedPages(t *testing.T, s testServer) map[string]string {
 	for _, user := range []string{"alice", "root"} {
 		for _, p := range []string{"/inventory", "/namespaces", "/assign?namespace=team-b", "/help", "/billing", "/admin", "/admin/fragmentation",
 			"/admin/pools", "/admin/settings", "/admin/namespaces", "/admin/teams", "/admin/teams/team-b", "/admin/approvals", "/admin/billing",
-			"/admin/past", "/sign-out", "/nope"} {
+			"/admin/past", "/admin/overview", "/sign-out", "/nope"} {
 			pages[user+" "+p] = s.do("GET", p, user).Body.String()
 		}
 	}
@@ -510,6 +510,7 @@ var userMenu = []struct{ name, href, active string }{
 
 // adminMenu is the side menu's Administration group in the order it is drawn.
 var adminMenu = []struct{ name, href string }{
+	{"Overview", "/admin/overview"},
 	{"Reservations", "/admin"},
 	{"Namespaces", "/admin/namespaces"},
 	{"Teams", "/admin/teams"},
@@ -598,16 +599,17 @@ func TestAdminMenuGroup(t *testing.T) {
 		current int // index in adminMenu
 		counted bool
 	}{
-		{"/admin", 0, true},
-		{"/admin/namespaces", 1, false},
-		{"/admin/teams", 2, false},
-		{"/admin/teams/team-a", 2, false},
-		{"/admin/pools", 3, false},
-		{"/admin/settings", 4, false},
-		{"/admin/approvals", 5, true},
-		{"/admin/fragmentation", 6, false},
-		{"/admin/billing", 7, false},
-		{"/admin/guide", 8, false},
+		{"/admin/overview", 0, false},
+		{"/admin", 1, true},
+		{"/admin/namespaces", 2, false},
+		{"/admin/teams", 3, false},
+		{"/admin/teams/team-a", 3, false},
+		{"/admin/pools", 4, false},
+		{"/admin/settings", 5, false},
+		{"/admin/approvals", 6, true},
+		{"/admin/fragmentation", 7, false},
+		{"/admin/billing", 8, false},
+		{"/admin/guide", 9, false},
 	}
 	for _, page := range pages {
 		t.Run(page.path, func(t *testing.T) {
@@ -630,7 +632,7 @@ func TestAdminMenuGroup(t *testing.T) {
 					t.Errorf("entry %d is %q, want %s to %s, current %v", j, it[0], adminMenu[j].name, adminMenu[j].href, isCurrent)
 				}
 			}
-			if got := items[5][5]; (page.counted && got != badge) || (!page.counted && got != "") {
+			if got := items[6][5]; (page.counted && got != badge) || (!page.counted && got != "") {
 				t.Errorf("the Approvals entry carries %q", got)
 			}
 			if n := strings.Count(body, `aria-current="page"`); n != 1 {

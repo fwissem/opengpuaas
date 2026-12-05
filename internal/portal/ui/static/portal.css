@@ -317,6 +317,7 @@ code, .snippet { font-family: var(--gp-font-mono); font-size: var(--gp-fs-label)
 .nav-icon-assign { --gp-icon: "\f067"; }         /* plus */
 .nav-icon-billing { --gp-icon: "\f543"; }        /* receipt */
 .nav-icon-help { --gp-icon: "\f059"; }           /* question-circle */
+.nav-icon-overview { --gp-icon: "\f201"; }       /* chart-line */
 .nav-icon-reservations { --gp-icon: "\f03a"; }   /* list */
 .nav-icon-tags { --gp-icon: "\f02c"; }           /* tags: Namespaces */
 .nav-icon-teams { --gp-icon: "\f0c0"; }          /* users */

@@ -881,7 +881,8 @@ func TestAdminPoolsLevelsUnreadable(t *testing.T) {
 
 // TestAdminPoolsPageLoadBounded: the Pools page's API calls do not grow with
 // the namespaces: the parameters, the GPUPools, the reservations (the mode's
-// holding count, step 7e) and one list of namespaces.
+// holding count, step 7e) and one list of namespaces; and the usage history
+// of each card (decision 38), at most cardHistoryGetMax.
 func TestAdminPoolsPageLoadBounded(t *testing.T) {
 	t.Parallel()
 	s := newWriteServer(t)
@@ -893,12 +894,14 @@ func TestAdminPoolsPageLoadBounded(t *testing.T) {
 		s.teamHolds(ns, "r", "pool-a", "20Gi")
 	}
 	lists0, gets0 := s.kube.apiCalls()
+	cards0 := len(s.kube.historyGets)
 	body := s.do("GET", "/admin/pools", "root").Body.String()
 	if !strings.Contains(body, "200 reservations on this pool are below the level gold") {
 		t.Errorf("the count of 200 is missing:\n%s", mainContent(body))
 	}
-	if lists, gets := s.kube.apiCalls(); lists-lists0 > 3 || gets-gets0 > 1 {
-		t.Errorf("the Pools page made %d lists and %d gets", lists-lists0, gets-gets0)
+	cards := len(s.kube.historyGets) - cards0
+	if lists, gets := s.kube.apiCalls(); lists-lists0 > 3 || gets-gets0-cards > 1 || cards > cardHistoryGetMax {
+		t.Errorf("the Pools page made %d lists and %d gets, %d of them card histories", lists-lists0, gets-gets0, cards)
 	}
 }
 
