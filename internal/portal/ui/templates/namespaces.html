@@ -5,7 +5,7 @@
   <h1>My namespaces</h1>
   <p class="muted">The GPU reservations, and your team's GPU quota, of the namespaces you can deploy to (or only view).
     {{if .NS.AnyWritable}}<a href="/assign">Assign a GPU to a namespace</a>{{end}}</p>
-  <p class="muted">Only namespaces with a team label are listed. A namespace of yours that is missing was not labelled: ask your cluster administrator (label key <code>{{.NS.TeamKey}}</code>).</p>
+  {{with .NS.ReviewCap}}<p class="muted">Only the first {{.}} namespaces were checked for a team: a namespace of yours without a team can be missing below.</p>{{end}}
   {{with .NS.FiguresAsOf}}<p class="muted">Figures as of {{withLocalTimes .}}; they can trail the cluster by a moment.</p>{{end}}
   {{if .NS.Placing}}<p class="muted">This page refreshes every 5 s while a reservation is being placed or released.</p>{{else if .NS.Waiting}}<p class="muted">This page refreshes every 30 s while a reservation waits for a free slice.</p>{{end}}
 </div>
@@ -13,6 +13,15 @@
 {{end}}
 {{$csrf := .CSRF}}{{$field := .CSRFField}}
 {{range .NS.Namespaces}}{{$ns := .}}
+{{if .NoTeamYet}}{{/* A namespace without a team (decision 44): one quiet row, no quota, no action, no reservation. */}}
+<section class="card card-quiet" id="{{.Name}}">
+  <div class="card-title">
+    <h2>{{.Name}}</h2>
+    <span class="label">No team yet</span>
+  </div>
+  <p class="muted">This namespace cannot get GPUs yet: ask a cluster administrator to give it a team. <a href="/help#how-to-get-gpu-access">How to get GPU access</a></p>
+</section>
+{{else}}
 <section class="card" id="{{.Name}}">
   <div class="card-title">
     <h2>{{.Name}}</h2>
@@ -208,7 +217,8 @@
   </details>
   {{end}}
 </section>
+{{end}}
 {{else}}
-{{template "nonamespace"}}
+{{template "nonamespace" .NS.NoTeamFound}}
 {{end}}
 {{end}}

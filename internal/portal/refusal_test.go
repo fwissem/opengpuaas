@@ -92,7 +92,7 @@ func TestRefusalPages(t *testing.T) {
 			req: func(t *testing.T, s testServer) *httptest.ResponseRecorder {
 				return s.postForm(t, routeAssign, "alice", assignForm("", "pool-a", "20Gi", "1h", ""), true)
 			}},
-		{name: "assign: namespace without a team", code: 403, text: textNoTeam("other", teams.DefaultTeamKey), back: "/assign?namespace=other",
+		{name: "assign: namespace without a team", code: 422, text: textNoTeamYet, back: "/assign?namespace=other",
 			req: func(t *testing.T, s testServer) *httptest.ResponseRecorder {
 				return s.postForm(t, routeAssign, "alice", assignForm("other", "pool-a", "20Gi", "1h", ""), true)
 			}},

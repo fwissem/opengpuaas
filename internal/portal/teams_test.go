@@ -65,9 +65,13 @@ func TestNamespacesListByTeamKey(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// The key decides which namespaces have a team; the others are
+		// listed without one (decision 44).
 		var out []string
 		for _, ns := range list {
-			out = append(out, ns.Name)
+			if !ns.NoTeam {
+				out = append(out, ns.Name)
+			}
 		}
 		return out
 	}
@@ -276,8 +280,8 @@ func TestServerGivesNamespacesItsKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	list, err := n.UserNamespaces(context.Background(), alice)
-	if err != nil || len(list) != 1 || list[0].Name != "c" {
-		t.Errorf("listed %v %v, want [c]", list, err)
+	if err != nil || len(list) != 2 || !list[0].NoTeam || list[1].Name != "c" || list[1].NoTeam {
+		t.Errorf("listed %v %v, want a without a team and c", list, err)
 	}
 }
 

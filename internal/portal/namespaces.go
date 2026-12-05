@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/sysns"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
@@ -22,18 +24,48 @@ import (
 // check every namespace: an access review failed or the time ran out.
 var ErrIncomplete = errors.New("namespace listing incomplete")
 
-// Namespace is a namespace with a team that the user has access to.
+// Namespace is a namespace that the user has access to.
 type Namespace struct {
 	Name string `json:"name"`
 	// Writable tells whether the user may create pods there, and so request
 	// a GPU for it.
 	Writable bool `json:"writable"`
+	// NoTeam tells that the namespace has no team (the team label key absent
+	// or empty): it is listed but cannot get GPUs (decision 44).
+	NoTeam bool `json:"noTeam,omitempty"`
 }
 
-// Namespaces finds the namespaces of a user: the namespaces with a team (the
-// team label key in force set, not empty) in which the user may create pods
-// (writable) or, failing that, list pods (read only). Namespaces the user has
-// no access to are left out, so their names are not disclosed.
+// MaxReviewedNamespaces caps the access reviews of one listing: every
+// namespace with a team is reviewed, then the namespaces without one, by
+// name, until the cap (decision 44); the listing says when it cut them.
+const MaxReviewedNamespaces = 100
+
+// Listing is a user's namespaces, whether the cap cut the ones without a
+// team, and the team label keys the listing was made under, which the team
+// view must resolve its teams with: they can differ from the keys read now
+// when the listing is served from the cache while the keys cannot be read.
+type Listing struct {
+	Namespaces []Namespace
+	Capped     bool
+	Keys       teams.Keys
+}
+
+// listing is what the cache keeps of one listing.
+type listing struct {
+	namespaces []Namespace
+	capped     bool
+}
+
+func (l listing) clone() listing {
+	return listing{namespaces: slices.Clone(l.namespaces), capped: l.capped}
+}
+
+// Namespaces finds the namespaces of a user: the namespaces in which the
+// user may create pods (writable) or, failing that, list pods (read only),
+// those with a team (the team label key in force set, not empty) and, up to
+// MaxReviewedNamespaces reviews in all, those without one outside the system
+// namespaces (decision 44). Namespaces the user has no access to are left
+// out, so their names are not disclosed.
 //
 // Every state-changing route must use UserNamespacesFresh, which reads no
 // cache, so that a right revoked a moment ago no longer counts.
@@ -46,7 +78,7 @@ type Namespaces struct {
 	lastKeys    atomic.Pointer[teams.Keys]
 	concurrency int
 	timeout     time.Duration
-	cache       *auth.Cache[[]Namespace]
+	cache       *auth.Cache[listing]
 	flight      singleflight.Group
 	// beforeFlight, nil in production, runs between the cache miss and the
 	// start of the shared listing; tests set it before the first call only.
@@ -79,7 +111,7 @@ func NewNamespaces(reader client.Reader, checker *auth.Checker, keys KeysFunc, c
 		keys:        keys,
 		concurrency: concurrency,
 		timeout:     timeout,
-		cache:       auth.NewCache[[]Namespace](ttl, auth.DefaultCacheSize, now),
+		cache:       auth.NewCache[listing](ttl, auth.DefaultCacheSize, now),
 		ttl:         ttl,
 		now:         now,
 	}
@@ -89,32 +121,34 @@ func NewNamespaces(reader client.Reader, checker *auth.Checker, keys KeysFunc, c
 // cache when it has them. When an access review fails or ctx ends, it
 // returns an error wrapping ErrIncomplete and caches nothing.
 func (n *Namespaces) UserNamespaces(ctx context.Context, id auth.Identity) ([]Namespace, error) {
-	list, _, err := n.get(ctx, id, false)
-	return list, err
+	l, err := n.get(ctx, id, false)
+	return l.Namespaces, err
 }
 
-// UserNamespacesKeys is UserNamespaces with the team label keys the listing
-// was made under, which the team view must resolve its teams with: they can
-// differ from the keys read now when the listing is served from the cache
-// while the keys cannot be read.
-func (n *Namespaces) UserNamespacesKeys(ctx context.Context, id auth.Identity) ([]Namespace, teams.Keys, error) {
+// UserListing is UserNamespaces with whether the cap cut the namespaces
+// without a team and the team label keys the listing was made under.
+func (n *Namespaces) UserListing(ctx context.Context, id auth.Identity) (Listing, error) {
 	return n.get(ctx, id, false)
 }
 
 // UserNamespacesFresh is UserNamespaces without reading any cache, its own
 // or the checker's; the answer is still stored.
 func (n *Namespaces) UserNamespacesFresh(ctx context.Context, id auth.Identity) ([]Namespace, error) {
-	list, _, err := n.get(ctx, id, true)
-	return list, err
+	l, err := n.get(ctx, id, true)
+	return l.Namespaces, err
 }
 
 // get returns the listing and the keys it was made under.
-func (n *Namespaces) get(ctx context.Context, id auth.Identity, fresh bool) ([]Namespace, teams.Keys, error) {
+func (n *Namespaces) get(ctx context.Context, id auth.Identity, fresh bool) (Listing, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, teams.Keys{}, fmt.Errorf("%w: %w", ErrIncomplete, err)
+		return Listing{}, fmt.Errorf("%w: %w", ErrIncomplete, err)
 	}
 	if n.keys == nil {
-		return nil, teams.Keys{}, fmt.Errorf("%w: no team label keys (a finder made without keys and not given the server's)", ErrIncomplete)
+		return Listing{}, fmt.Errorf("%w: no team label keys (a finder made without keys and not given the server's)", ErrIncomplete)
+	}
+	found := func(l listing, keys teams.Keys) Listing {
+		l = l.clone()
+		return Listing{Namespaces: l.namespaces, Capped: l.capped, Keys: keys}
 	}
 	// The cache and the shared listing are per team key: a key change is a
 	// new listing.
@@ -123,19 +157,19 @@ func (n *Namespaces) get(ctx context.Context, id auth.Identity, fresh bool) ([]N
 		// A key read that fails does not hide the listing cached under the
 		// keys last read; that listing expires with the cache.
 		if last := n.lastKeys.Load(); last != nil && !fresh {
-			if list, ok := n.cache.Get(last.Team + "\x00" + id.Key()); ok {
-				return slices.Clone(list), *last, nil
+			if l, ok := n.cache.Get(last.Team + "\x00" + id.Key()); ok {
+				return found(l, *last), nil
 			}
 		}
-		return nil, teams.Keys{}, fmt.Errorf("%w: %w", ErrIncomplete, err)
+		return Listing{}, fmt.Errorf("%w: %w", ErrIncomplete, err)
 	}
 	n.lastKeys.Store(&keys)
 	key := keys.Team + "\x00" + id.Key()
 	flightKey := "cached\x00" + key
 	if fresh {
 		flightKey = "fresh\x00" + key
-	} else if list, ok := n.cache.Get(key); ok {
-		return slices.Clone(list), keys, nil
+	} else if l, ok := n.cache.Get(key); ok {
+		return found(l, keys), nil
 	}
 	// The shared listing runs detached from the first caller's
 	// cancellation, under its own timeout; each caller waits on its own ctx.
@@ -145,8 +179,8 @@ func (n *Namespaces) get(ctx context.Context, id auth.Identity, fresh bool) ([]N
 	ch := n.flight.DoChan(flightKey, func() (any, error) {
 		// Look again: see Authenticator.authenticate in internal/auth/identity.go.
 		if !fresh {
-			if list, ok := n.cache.Get(key); ok {
-				return list, nil
+			if l, ok := n.cache.Get(key); ok {
+				return l, nil
 			}
 		}
 		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), n.timeout)
@@ -156,28 +190,47 @@ func (n *Namespaces) get(ctx context.Context, id auth.Identity, fresh bool) ([]N
 	select {
 	case r := <-ch:
 		if r.Err != nil {
-			return nil, teams.Keys{}, r.Err
+			return Listing{}, r.Err
 		}
-		return slices.Clone(r.Val.([]Namespace)), keys, nil
+		return found(r.Val.(listing), keys), nil
 	case <-ctx.Done():
-		return nil, teams.Keys{}, fmt.Errorf("%w: %w", ErrIncomplete, ctx.Err())
+		return Listing{}, fmt.Errorf("%w: %w", ErrIncomplete, ctx.Err())
 	}
 }
 
-func (n *Namespaces) find(ctx context.Context, id auth.Identity, keys teams.Keys, key string, fresh bool) ([]Namespace, error) {
+func (n *Namespaces) find(ctx context.Context, id auth.Identity, keys teams.Keys, key string, fresh bool) (listing, error) {
+	// Every namespace, read once: the ones with the key are kept for
+	// TeamNamespaces; the ones with a team are all reviewed, then the ones
+	// without (the key absent or empty) outside the system namespaces, by
+	// name, up to the cap (decision 44).
 	list := namespaceMetadata()
-	if err := n.reader.List(ctx, list, client.HasLabels{keys.Team}); err != nil {
-		return nil, fmt.Errorf("list namespaces: %w", err)
+	if err := n.reader.List(ctx, list); err != nil {
+		return listing{}, fmt.Errorf("list namespaces: %w", err)
 	}
-	n.storeLabelled(keys, list.Items)
-	names := make([]string, 0, len(list.Items))
+	var labelled []metav1.PartialObjectMetadata
+	var teamed, unteamed []string
 	for i := range list.Items {
-		// The selector keeps the key; an empty value is no team.
-		if keys.TeamOf(list.Items[i].Labels) != "" {
-			names = append(names, list.Items[i].Name)
+		item := &list.Items[i]
+		if _, ok := item.Labels[keys.Team]; ok {
+			labelled = append(labelled, *item)
+		}
+		switch {
+		case keys.TeamOf(item.Labels) != "":
+			teamed = append(teamed, item.Name)
+		case !sysns.IsSystem(item.Name):
+			unteamed = append(unteamed, item.Name)
 		}
 	}
-	slices.Sort(names)
+	n.storeLabelled(keys, labelled)
+	slices.Sort(teamed)
+	slices.Sort(unteamed)
+	budget := max(MaxReviewedNamespaces-len(teamed), 0)
+	capped := len(unteamed) > budget
+	if capped {
+		unteamed = unteamed[:budget]
+	}
+	names := slices.Concat(teamed, unteamed)
+	firstUnteamed := len(teamed)
 
 	can := n.checker.Can
 	if fresh {
@@ -221,18 +274,19 @@ launch:
 	}
 	wg.Wait()
 	if stopped != nil {
-		return nil, fmt.Errorf("%w: %w", ErrIncomplete, stopped)
+		return listing{}, fmt.Errorf("%w: %w", ErrIncomplete, stopped)
 	}
 
-	result := []Namespace{}
+	result := listing{namespaces: []Namespace{}, capped: capped}
 	for i, a := range answers {
 		if a.err != nil {
-			return nil, fmt.Errorf("%w: namespace %s: %w", ErrIncomplete, names[i], a.err)
+			return listing{}, fmt.Errorf("%w: namespace %s: %w", ErrIncomplete, names[i], a.err)
 		}
 		if a.visible {
-			result = append(result, Namespace{Name: names[i], Writable: a.writable})
+			result.namespaces = append(result.namespaces, Namespace{Name: names[i], Writable: a.writable, NoTeam: i >= firstUnteamed})
 		}
 	}
+	slices.SortFunc(result.namespaces, func(a, b Namespace) int { return strings.Compare(a.Name, b.Name) })
 	n.cache.Set(key, result)
 	return result, nil
 }

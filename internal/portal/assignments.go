@@ -229,6 +229,9 @@ type AssignmentView struct {
 type NamespaceView struct {
 	Name     string `json:"name"`
 	Writable bool   `json:"writable"`
+	// NoTeamYet tells that the namespace has no team: My namespaces shows
+	// it as one quiet row, nothing read about it (decision 44).
+	NoTeamYet bool `json:"noTeam,omitempty"`
 	// Problem is set when the namespace's assignments could not be read.
 	Problem string `json:"problem,omitempty"`
 	// AssignmentsHidden tells that the user may not list the namespace's
@@ -1086,20 +1089,20 @@ func (s *Server) namespaceView(n listedNamespace, levels levelSettings, cat *poo
 // userNamespaces returns the user's namespaces for a read page, or writes
 // the error response.
 func (s *Server) userNamespaces(w http.ResponseWriter, r *http.Request, id auth.Identity) ([]Namespace, bool) {
-	list, _, ok := s.userNamespacesKeys(w, r, id)
-	return list, ok
+	l, ok := s.userListing(w, r, id)
+	return l.Namespaces, ok
 }
 
-// userNamespacesKeys is userNamespaces with the team label keys of the
+// userListing is userNamespaces with the cap and the team label keys of the
 // listing.
-func (s *Server) userNamespacesKeys(w http.ResponseWriter, r *http.Request, id auth.Identity) ([]Namespace, teams.Keys, bool) {
-	list, keys, err := s.namespaces.UserNamespacesKeys(r.Context(), id)
+func (s *Server) userListing(w http.ResponseWriter, r *http.Request, id auth.Identity) (Listing, bool) {
+	l, err := s.namespaces.UserListing(r.Context(), id)
 	if err != nil {
 		s.log.Error("namespace listing failed", "user", id.User, "error", err)
 		s.refuseUnavailable(w, r)
-		return nil, teams.Keys{}, false
+		return Listing{}, false
 	}
-	return list, keys, true
+	return l, true
 }
 
 // namespacesPage is the data of My namespaces.
@@ -1110,9 +1113,12 @@ type namespacesPage struct {
 	// Releases are the reservations with a release for inactivity
 	// scheduled, warned again at the top of the page.
 	Releases []AssignmentView
-	// TeamKey is the team label key in force: the page says that only the
-	// namespaces that carry it are listed (decision 42).
-	TeamKey string
+	// NoTeamFound names, in the empty state, the namespaces found without
+	// a team ("explore-x, explore-y have none yet"); "" when none.
+	NoTeamFound string
+	// ReviewCap is the cap of the listing when it was hit, else 0: the page
+	// says that only that many namespaces were checked (decision 44).
+	ReviewCap int
 	// Placing tells that a reservation is being placed or released: the page
 	// refreshes itself every 5 s and says so. Waiting tells that one is on
 	// a waiting list, for hours or days: every 30 s then. The refresh names
@@ -1133,9 +1139,21 @@ func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 		s.refuseRange(w, r)
 		return
 	}
-	list, keys, ok := s.userNamespacesKeys(w, r, id)
+	l, ok := s.userListing(w, r, id)
 	if !ok {
 		return
+	}
+	keys := l.Keys
+	// A namespace without a team is one quiet row after the others: nothing
+	// of it is read (decision 44).
+	var list []Namespace
+	var noTeam []NamespaceView
+	for _, n := range l.Namespaces {
+		if n.NoTeam {
+			noTeam = append(noTeam, NamespaceView{Name: n.Name, Writable: n.Writable, NoTeamYet: true})
+		} else {
+			list = append(list, n)
+		}
 	}
 	// The parameters are parsed once for every namespace of the page.
 	params, paramsErr := s.readParams(r.Context())
@@ -1149,7 +1167,10 @@ func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 	} else {
 		cat, everyReservation = inv.catalog, inv.reservations
 	}
-	page := &namespacesPage{Namespaces: []NamespaceView{}, TeamKey: keys.Team}
+	page := &namespacesPage{Namespaces: []NamespaceView{}}
+	if l.Capped {
+		page.ReviewCap = MaxReviewedNamespaces
+	}
 	listed := make([]listedNamespace, len(list))
 	for i, n := range list {
 		listed[i] = listedNamespace{n, s.canListAssignments(r, id, n.Name)}
@@ -1185,6 +1206,21 @@ func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 	sayActivitySourceDown(page.Namespaces, everyReservation)
 	s.addCharts(r.Context(), page.Namespaces, reads, rng, params, cat)
 	s.addPast(r.Context(), page.Namespaces, cat, keys)
+	// Without a namespace with a team, the empty state names the others.
+	switch {
+	case len(list) > 0:
+		page.Namespaces = append(page.Namespaces, noTeam...)
+	case len(noTeam) > 0:
+		names := make([]string, len(noTeam))
+		for i, v := range noTeam {
+			names[i] = v.Name
+		}
+		verb := " have none yet"
+		if len(names) == 1 {
+			verb = " has none yet"
+		}
+		page.NoTeamFound = strings.Join(names, ", ") + verb
+	}
 	data := s.basePage(r, id, "namespaces")
 	if page.AnyWritable {
 		tok, err := s.csrf.Token(w, r, id)
@@ -1281,6 +1317,7 @@ func (s *Server) handleAssignmentsAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	one := []listedNamespace{{list[i], s.canListAssignments(r, id, ns)}}
 	v := s.namespaceView(one[0], s.levelSettingsOf(s.readParams(r.Context())), s.catalog(r.Context()), s.readNamespaces(r.Context(), one))
+	v.NoTeamYet = list[i].NoTeam
 	writeJSON(w, assignmentsResponse(v))
 }
 

@@ -27,7 +27,7 @@ func TestUserNamespaces(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []Namespace{{Name: "team-b", Writable: true}, {Name: "team-c", Writable: false}}
+	want := []Namespace{{Name: "other", Writable: true, NoTeam: true}, {Name: "team-b", Writable: true}, {Name: "team-c", Writable: false}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("namespaces = %+v, want %+v", got, want)
 	}
@@ -47,12 +47,12 @@ func TestUserNamespacesCache(t *testing.T) {
 	ctx := context.Background()
 
 	first, _ := n.UserNamespaces(ctx, alice)
-	first[0].Name = "mutated"
+	first[1].Name = "mutated"
 	second, _ := n.UserNamespaces(ctx, alice)
 	if reader.lists != 1 {
 		t.Fatalf("lists = %d, want 1 (cached)", reader.lists)
 	}
-	if second[0].Name != "team-b" {
+	if second[1].Name != "team-b" {
 		t.Fatal("caller mutated the cached list")
 	}
 
@@ -60,7 +60,7 @@ func TestUserNamespacesCache(t *testing.T) {
 	sar.rules = append(sar.rules, rule{"alice", "create", "", "pods", "", "team-d"})
 	clk.Advance(time.Minute)
 	third, _ := n.UserNamespaces(ctx, alice)
-	if reader.lists != 2 || len(third) != 3 || third[2].Name != "team-d" {
+	if reader.lists != 2 || len(third) != 4 || third[3].Name != "team-d" {
 		t.Fatalf("after TTL: lists %d, namespaces %+v", reader.lists, third)
 	}
 }
@@ -77,7 +77,7 @@ func TestUserNamespacesReviewErrors(t *testing.T) {
 	}
 	sar.failNamespaces = nil
 	got, err := n.UserNamespaces(context.Background(), alice)
-	if err != nil || len(got) != 2 {
+	if err != nil || len(got) != 3 {
 		t.Fatalf("after recovery: %+v, %v", got, err)
 	}
 }
@@ -88,20 +88,20 @@ func TestUserNamespacesFresh(t *testing.T) {
 	clk := newFakeClock()
 	n := NewNamespaces(reader, auth.NewChecker(sar, time.Minute, time.Second, clk.Now), defaultKeys, 8, time.Minute, time.Second, clk.Now)
 	ctx := context.Background()
-	if got, _ := n.UserNamespaces(ctx, alice); len(got) != 2 || !got[0].Writable {
+	if got, _ := n.UserNamespaces(ctx, alice); len(got) != 3 || !got[1].Writable {
 		t.Fatalf("namespaces = %+v", got)
 	}
 	// Revoke alice's write right on team-b.
 	sar.rules = slices.DeleteFunc(sar.rules, func(r rule) bool { return r.namespace == "team-b" })
-	if got, _ := n.UserNamespaces(ctx, alice); len(got) != 2 {
+	if got, _ := n.UserNamespaces(ctx, alice); len(got) != 3 {
 		t.Fatal("cached listing not used")
 	}
 	got, err := n.UserNamespacesFresh(ctx, alice)
-	if err != nil || !slices.Equal(got, []Namespace{{Name: "team-c"}}) {
+	if err != nil || !slices.Equal(got, []Namespace{{Name: "other", Writable: true, NoTeam: true}, {Name: "team-c"}}) {
 		t.Fatalf("fresh listing = %+v, %v", got, err)
 	}
 	// The fresh answer replaces the cached one.
-	if got, _ := n.UserNamespaces(ctx, alice); len(got) != 1 {
+	if got, _ := n.UserNamespaces(ctx, alice); len(got) != 2 {
 		t.Fatalf("fresh answer not stored: %+v", got)
 	}
 }
@@ -238,7 +238,9 @@ func TestLateNamespacesWaiterDoesNotListAgain(t *testing.T) {
 	n := NewNamespaces(reader, auth.NewChecker(sar, time.Minute, time.Second, clk.Now), defaultKeys, 2, time.Minute, time.Second, clk.Now)
 	var once sync.Once
 	n.beforeFlight = func() {
-		once.Do(func() { n.cache.Set(teams.DefaultTeamKey+"\x00"+alice.Key(), []Namespace{{Name: "team-z"}}) })
+		once.Do(func() {
+			n.cache.Set(teams.DefaultTeamKey+"\x00"+alice.Key(), listing{namespaces: []Namespace{{Name: "team-z"}}})
+		})
 	}
 	got, err := n.UserNamespaces(context.Background(), alice)
 	if err != nil || len(got) != 1 || got[0].Name != "team-z" || reader.lists != 0 {
@@ -322,5 +324,66 @@ func TestTeamNamespacesSharesTheListing(t *testing.T) {
 		if !slices.Equal(got, want) {
 			t.Errorf("caller %d (key %d) got %v, want %v", i, i%2, got, want)
 		}
+	}
+}
+
+// Decision 44: a namespace without a team (the key absent or empty) that the
+// user may deploy to, or only view, is listed and marked, after the same
+// access reviews as a namespace with a team; a system namespace, and a
+// namespace the user has no right in, are not. One list reads them all.
+func TestUserNamespacesListsTheOnesWithoutATeam(t *testing.T) {
+	t.Parallel()
+	reader, sar := fixture()
+	reader.namespaces = append(reader.namespaces, namespace("kube-system", nil), namespace("sandbox", nil))
+	sar.rules = append(sar.rules, rule{"alice", "create", "", "pods", "", "kube-system"}, rule{"alice", "list", "", "pods", "", "sandbox"})
+	clk := newFakeClock()
+	n := NewNamespaces(reader, auth.NewChecker(sar, time.Minute, time.Second, clk.Now), defaultKeys, 2, time.Minute, time.Second, clk.Now)
+
+	got, err := n.UserListing(context.Background(), alice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Namespace{{Name: "other", Writable: true, NoTeam: true}, {Name: "sandbox", NoTeam: true}, {Name: "team-b", Writable: true}, {Name: "team-c"}}
+	if !slices.Equal(got.Namespaces, want) || got.Capped {
+		t.Fatalf("listing = %+v, want %+v, not capped", got, want)
+	}
+	if reader.lists != 1 {
+		t.Errorf("lists = %d, want 1", reader.lists)
+	}
+	if none, err := n.UserNamespaces(context.Background(), auth.Identity{User: "mallory", Groups: []string{"system:authenticated"}}); err != nil || len(none) != 0 {
+		t.Fatalf("namespaces of a user without rights = %+v, %v", none, err)
+	}
+}
+
+// Decision 44: the access reviews of one listing are capped; the namespaces
+// with a team are all reviewed, the ones without fill what is left of the
+// cap, by name, and the listing says it was cut.
+func TestUserNamespacesCapsTheOnesWithoutATeam(t *testing.T) {
+	t.Parallel()
+	reader, sar := fixture()
+	for i := range MaxReviewedNamespaces {
+		name := fmt.Sprintf("sandbox-%03d", i)
+		reader.namespaces = append(reader.namespaces, namespace(name, nil))
+		sar.rules = append(sar.rules, rule{"alice", "create", "", "pods", "", name})
+	}
+	clk := newFakeClock()
+	n := NewNamespaces(reader, auth.NewChecker(sar, time.Minute, time.Second, clk.Now), defaultKeys, 8, time.Minute, time.Second, clk.Now)
+
+	got, err := n.UserListing(context.Background(), alice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Three namespaces with a team are reviewed (alice has rights in two),
+	// then "other", "plain" (not hers) and the sandboxes up to the cap.
+	if want := MaxReviewedNamespaces - 2; !got.Capped || len(got.Namespaces) != want {
+		t.Fatalf("capped %v, %d namespaces, want capped and %d", got.Capped, len(got.Namespaces), want)
+	}
+	for _, name := range []string{"team-b", "team-c", "other", "sandbox-000"} {
+		if !slices.ContainsFunc(got.Namespaces, func(ns Namespace) bool { return ns.Name == name }) {
+			t.Errorf("%s is not listed", name)
+		}
+	}
+	if slices.ContainsFunc(got.Namespaces, func(ns Namespace) bool { return ns.Name == fmt.Sprintf("sandbox-%03d", MaxReviewedNamespaces-1) }) {
+		t.Error("the last sandbox was reviewed over the cap")
 	}
 }

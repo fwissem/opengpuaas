@@ -42,6 +42,11 @@ func renderPagesToDir(t *testing.T, dir string) {
 	waitingLifetimeRequest(s, "team-b", "wanted")
 
 	pages := renderedPages(t, s)
+	// Decision 44: mallory may deploy to a namespace without a team, so her
+	// My namespaces is the empty state that names it.
+	s.sar.mu.Lock()
+	s.sar.rules = append(s.sar.rules, rule{"mallory", "create", "", "pods", "", "other"})
+	s.sar.mu.Unlock()
 	for _, p := range []struct{ name, path, user string }{
 		{"root /admin/guide", "/admin/guide", "root"},
 		{"mallory /namespaces", "/namespaces", "mallory"},

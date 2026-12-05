@@ -599,11 +599,12 @@ func sizeInput(s string) (resource.Quantity, bool) {
 	return q, err == nil
 }
 
-// writableNamespaces returns the names of the writable namespaces of list.
+// writableNamespaces returns the names of the writable namespaces of list
+// that have a team: the form offers no namespace that cannot get a GPU.
 func writableNamespaces(list []Namespace) []string {
 	var out []string
 	for _, n := range list {
-		if n.Writable {
+		if n.Writable && !n.NoTeam {
 			out = append(out, n.Name)
 		}
 	}
@@ -688,7 +689,7 @@ func (s *Server) checkNamespaceFacts(w http.ResponseWriter, r *http.Request, id 
 	if !requireTeam {
 		return nil, true
 	}
-	f, ok := s.checkTeamFacts(w, r, id, ns)
+	f, ok := s.checkTeamFacts(w, r, id, ns, verb == verbCreate)
 	if !ok {
 		return nil, false
 	}
@@ -713,12 +714,14 @@ func (s *Server) checkNamespaceFacts(w http.ResponseWriter, r *http.Request, id 
 // off 403, the key, the namespace or the GPUTeams unreadable 503. A user's
 // write (checkNamespace) and the Admin view's Renew refuse alike.
 func (s *Server) checkTeam(w http.ResponseWriter, r *http.Request, id auth.Identity, ns string) bool {
-	_, ok := s.checkTeamFacts(w, r, id, ns)
+	_, ok := s.checkTeamFacts(w, r, id, ns, false)
 	return ok
 }
 
-// checkTeamFacts is checkTeam that also returns what it read.
-func (s *Server) checkTeamFacts(w http.ResponseWriter, r *http.Request, id auth.Identity, ns string) (*teamFacts, bool) {
+// checkTeamFacts is checkTeam that also returns what it read. A request for
+// a new reservation (requesting) in a namespace without a team is refused
+// with the sentence of its row on My namespaces, 422 (decision 44).
+func (s *Server) checkTeamFacts(w http.ResponseWriter, r *http.Request, id auth.Identity, ns string, requesting bool) (*teamFacts, bool) {
 	f := &teamFacts{}
 	f.data, f.dataErr = s.readParams(r.Context())
 	var err error
@@ -739,7 +742,11 @@ func (s *Server) checkTeamFacts(w http.ResponseWriter, r *http.Request, id auth.
 	team := f.keys.TeamOf(f.ns.Labels)
 	if team == "" {
 		s.log.Info("write refused: the namespace has no team", "path", r.URL.Path, "user", id.User, "namespace", ns, "key", f.keys.Team)
-		s.refuseNoTeam(w, r, ns, f.keys.Team)
+		if requesting {
+			s.refuseNoTeamYet(w, r)
+		} else {
+			s.refuseNoTeam(w, r, ns, f.keys.Team)
+		}
 		return nil, false
 	}
 	if f.gpuTeams, err = s.gpuTeams(r.Context()); err != nil {

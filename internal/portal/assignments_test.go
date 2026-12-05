@@ -155,14 +155,77 @@ func TestNamespacesStatusSentences(t *testing.T) {
 	}
 }
 
-// Decision 42: the page says that only namespaces with a team label are
-// listed, and whom to ask, with the label key in force.
-func TestNamespacesSaysOnlyLabelledNamespacesAreListed(t *testing.T) {
+// quietRow is the row of namespace ns without a team on My namespaces.
+func quietRow(t *testing.T, body, ns string) string {
+	t.Helper()
+	row := regexp.MustCompile(`(?s)<section class="card card-quiet" id="` + ns + `">.*?</section>`).FindString(body)
+	if row == "" {
+		t.Fatalf("no quiet row for %s:\n%s", ns, mainContent(body))
+	}
+	return row
+}
+
+// Decision 44: a namespace without a team is listed after the ones with a
+// team, as one quiet row: its name, the chip, the sentence with its link to
+// the Help; no quota table, no Reserve action, no reservation section; the
+// round 2 line about unlisted namespaces is gone. The Reserve form does not
+// offer it and refuses a request for it with the same sentence.
+func TestNamespacesListsANamespaceWithoutATeam(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
-	want := `Only namespaces with a team label are listed. A namespace of yours that is missing was not labelled: ask your cluster administrator (label key <code>` + teams.DefaultTeamKey + `</code>).`
-	if body := namespacesBody(t, s); strings.Count(body, want) != 1 {
-		t.Errorf("the page lacks the line %q:\n%s", want, mainContent(body))
+	body := namespacesBody(t, s)
+	wantInOrder(t, "namespaces", mainContent(body),
+		`<section class="card" id="team-b">`, `<section class="card" id="team-c">`,
+		`<section class="card card-quiet" id="other">`, `<h2>other</h2>`, `<span class="label">No team yet</span>`,
+		textNoTeamYet, `href="/help#how-to-get-gpu-access"`)
+	row := quietRow(t, body, "other")
+	for _, no := range []string{`id="quota-other"`, "/assign?namespace=other", "Reservations", "Release", "<table"} {
+		if strings.Contains(row, no) {
+			t.Errorf("the quiet row has %q:\n%s", no, row)
+		}
+	}
+	if strings.Contains(body, "Only namespaces with a team label are listed") {
+		t.Error("the page still says that only labelled namespaces are listed")
+	}
+	if assign := s.do("GET", "/assign", "alice").Body.String(); strings.Contains(assign, `value="other"`) {
+		t.Error("the Reserve form offers the namespace without a team")
+	}
+	rec := s.postForm(t, routeAssign, "alice", assignForm("other", "pool-a", "20Gi", "1h", ""), true)
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), textNoTeamYet) {
+		t.Errorf("a request for the namespace without a team: %d\n%s", rec.Code, textOf(mainContent(rec.Body.String())))
+	}
+}
+
+// Decision 44: a user with no namespace with a team still gets the empty
+// state, which now names the namespaces found without one.
+func TestNamespacesEmptyStateNamesTheOnesWithoutATeam(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	s.sar.mu.Lock()
+	s.sar.rules = append(s.sar.rules, rule{"mallory", "create", "", "pods", "", "other"}, rule{"mallory", "list", "", "pods", "", "plain"})
+	s.sar.mu.Unlock()
+	body := s.do("GET", "/namespaces", "mallory").Body.String()
+	if !strings.Contains(body, "No namespace with a team for you: other, plain have none yet") || strings.Contains(body, `<section class="card`) {
+		t.Errorf("the empty state does not name the namespaces without a team:\n%s", textOf(mainContent(body)))
+	}
+}
+
+// Decision 44: the page says when the cap of the listing cut the namespaces
+// without a team.
+func TestNamespacesSaysWhenTheCapWasHit(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	reader := s.srv.namespaces.reader.(*fakeReader)
+	s.sar.mu.Lock()
+	for i := range MaxReviewedNamespaces {
+		name := fmt.Sprintf("sandbox-%03d", i)
+		reader.namespaces = append(reader.namespaces, namespace(name, nil))
+		s.sar.rules = append(s.sar.rules, rule{"alice", "create", "", "pods", "", name})
+	}
+	s.sar.mu.Unlock()
+	want := fmt.Sprintf("Only the first %d namespaces were checked for a team", MaxReviewedNamespaces)
+	if body := namespacesBody(t, s); !strings.Contains(body, want) {
+		t.Errorf("the page lacks %q:\n%s", want, textOf(mainContent(body)))
 	}
 }
 

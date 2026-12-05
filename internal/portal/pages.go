@@ -318,11 +318,12 @@ func (s *Server) readerTeams(r *http.Request, id auth.Identity) *readerTeamSet {
 	if set, ok := s.teamSets.Get(id.Key()); ok {
 		return set
 	}
-	list, keys, err := s.namespaces.UserNamespacesKeys(r.Context(), id)
+	l, err := s.namespaces.UserListing(r.Context(), id)
 	if err != nil {
 		s.log.Warn("the reader's namespaces cannot be read; the Inventory names no team", "user", id.User, "error", err)
 		return nil
 	}
+	list, keys := l.Namespaces, l.Keys
 	metas, err := s.namespaces.TeamNamespaces(r.Context(), keys)
 	if err != nil {
 		s.log.Warn("the team labels cannot be read; the Inventory names no team", "user", id.User, "error", err)

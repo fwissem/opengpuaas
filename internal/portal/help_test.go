@@ -32,7 +32,7 @@ func TestEmptyStateExplainsWhatToDo(t *testing.T) {
 			"No namespace you can deploy to has a team yet, so none can get GPUs.",
 			"A cluster administrator must give the namespace a team (its team label).",
 			`href="/inventory"`,
-			`<a href="/help">How to get GPU access</a>`,
+			`<a href="/help#how-to-get-gpu-access">How to get GPU access</a>`,
 			`<div class="pf-v6-c-empty-state__icon">`,
 			`<a class="btn btn-primary" href="/inventory">See the inventory</a>`,
 		} {

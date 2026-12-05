@@ -761,7 +761,7 @@ func TestAssignRefusals(t *testing.T) {
 	}{
 		"read-only namespace (SAR denies create pods)": {assignForm("team-c", "pool-b", "20Gi", "1h", ""), true, nil, 403, "You are not allowed to do this in namespace team-c."},
 		"namespace without access":                     {assignForm("team-a", "pool-a", "20Gi", "1h", ""), true, nil, 403, "You are not allowed to do this in namespace team-a."},
-		"namespace without a team":                     {assignForm("other", "pool-a", "20Gi", "1h", ""), true, nil, 403, textNoTeam("other", teams.DefaultTeamKey)},
+		"namespace without a team":                     {assignForm("other", "pool-a", "20Gi", "1h", ""), true, nil, 422, textNoTeamYet},
 		"bad namespace":                                {assignForm("Team_B", "pool-a", "20Gi", "1h", ""), true, nil, 403, "That is not a valid namespace name."},
 		"no CSRF token":                                {assignForm("team-b", "pool-a", "20Gi", "1h", ""), false, nil, 403, textStale},
 		"foreign Origin":                               {assignForm("team-b", "pool-a", "20Gi", "1h", ""), true, []string{"Origin", "https://evil.example.com"}, 403, textStale},
@@ -1307,10 +1307,14 @@ func TestAssignmentsAPI(t *testing.T) {
 	if strings.Contains(rec.Body.String(), "resourceClaims") {
 		t.Error("the API carries the page's snippet")
 	}
-	for _, ns := range []string{"team-a", "other", "nope", "Bad_Name"} {
+	for _, ns := range []string{"team-a", "nope", "Bad_Name"} {
 		if rec := s.do("GET", "/api/v1/namespaces/"+ns+"/assignments", "alice"); rec.Code != 404 {
 			t.Errorf("GET %s: %d, want 404", ns, rec.Code)
 		}
+	}
+	// A namespace without a team is the user's too (decision 44).
+	if rec := s.do("GET", "/api/v1/namespaces/other/assignments", "alice"); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"noTeam":true`) {
+		t.Errorf("GET other: %d %s", rec.Code, rec.Body.String())
 	}
 	if rec := s.do("GET", "/api/v1/namespaces/team-b/assignments", ""); rec.Code != 401 {
 		t.Errorf("without identity: %d", rec.Code)

@@ -251,10 +251,11 @@ func (s *Server) billingCaller(w http.ResponseWriter, r *http.Request) (billingC
 		c.org = keys.Org != ""
 		return c, true
 	}
-	list, keys, ok := s.userNamespacesKeys(w, r, id)
+	l, ok := s.userListing(w, r, id)
 	if !ok {
 		return billingCaller{}, false
 	}
+	list, keys := l.Namespaces, l.Keys
 	metas, err := s.namespaces.TeamNamespaces(r.Context(), keys)
 	if err != nil {
 		s.log.Error("listing the namespaces failed", "error", err)

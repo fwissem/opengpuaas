@@ -7,7 +7,7 @@
 {{with .Assign}}
 {{if .Error}}<div class="alert alert-danger" role="alert">{{gb .Error}}</div>{{end}}
 {{if not .Namespaces}}
-{{template "nonamespace"}}
+{{template "nonamespace" ""}}
 {{else}}
 <div class="steps-row">
 <section class="card">

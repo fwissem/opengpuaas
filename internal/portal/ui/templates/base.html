@@ -94,11 +94,11 @@
 <section class="pf-v6-c-empty-state">
   <div class="pf-v6-c-empty-state__content">
     {{template "emptyicon"}}
-    <h2 class="pf-v6-c-empty-state__title-text">No namespace with a team for you</h2>
+    <h2 class="pf-v6-c-empty-state__title-text">No namespace with a team for you{{with .}}: {{.}}{{end}}</h2>
     <div class="pf-v6-c-empty-state__body">
       <p>No namespace you can deploy to has a team yet, so none can get GPUs.</p>
       <p>A cluster administrator must give the namespace a team (its team label).</p>
-      <p>Meanwhile, see which pools and slice sizes the cluster offers in the <a href="/inventory">Inventory</a>. <a href="/help">How to get GPU access</a></p>
+      <p>Meanwhile, see which pools and slice sizes the cluster offers in the <a href="/inventory">Inventory</a>. <a href="/help#how-to-get-gpu-access">How to get GPU access</a></p>
     </div>
     <div class="pf-v6-c-empty-state__footer"><div class="pf-v6-c-empty-state__actions"><a class="btn btn-primary" href="/inventory">See the inventory</a></div></div>
   </div>

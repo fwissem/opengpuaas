@@ -49,6 +49,10 @@ func textNoTeam(ns, key string) string {
 	return "Namespace " + ns + " has no team (label " + key + "), so it cannot get GPUs. Ask your cluster administrator to set the label."
 }
 
+// textNoTeamYet is the row of a namespace without a team on My namespaces
+// and the refusal of a request for it (decision 44).
+const textNoTeamYet = "This namespace cannot get GPUs yet: ask a cluster administrator to give it a team."
+
 // textNoLevel is what a namespace of team with no GPU service level (no level
 // label, or one the levels do not name) shows on My namespaces and Assign, and
 // the refusal of a write there. It does not name the administrator.
@@ -143,6 +147,12 @@ func (s *Server) refuseNotAllowed(w http.ResponseWriter, r *http.Request, ns str
 // refuseNoTeam answers 403 for a write in a namespace without a team.
 func (s *Server) refuseNoTeam(w http.ResponseWriter, r *http.Request, ns, key string) {
 	s.refuse(w, r, refusal{code: http.StatusForbidden, plain: "forbidden", title: "Namespace without a team", text: textNoTeam(ns, key)})
+}
+
+// refuseNoTeamYet answers 422 to a request for a GPU in a namespace without
+// a team, with the sentence of its row on My namespaces (decision 44).
+func (s *Server) refuseNoTeamYet(w http.ResponseWriter, r *http.Request) {
+	s.refuse(w, r, refusal{code: http.StatusUnprocessableEntity, plain: "the namespace has no team", title: "Namespace without a team", text: textNoTeamYet})
 }
 
 // refuseNoLevel answers 403 for a user's write in a namespace of team

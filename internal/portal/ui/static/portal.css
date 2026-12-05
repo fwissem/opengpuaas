@@ -436,6 +436,10 @@ code, .snippet { font-family: var(--gp-font-mono); font-size: var(--gp-fs-label)
 }
 .card > :last-child { margin-block-end: 0; }
 .card > p { margin: var(--gp-s2) 0 0; }
+/* A namespace without a team (decision 44): one quiet row, tighter than a card. */
+.card-quiet { padding-block: var(--gp-s3); }
+.card-quiet .card-title { margin-block-end: 0; }
+.card-quiet .card-title h2 { font-size: var(--gp-fs-body); }
 /* A page landing on a card or a reservation (after an action) keeps the
    title row under the sticky masthead (decision 42). */
 .assignment, .shell [id] { scroll-margin-top: calc(var(--gp-masthead-h) + var(--gp-s3)); }
