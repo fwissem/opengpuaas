@@ -1144,17 +1144,7 @@ func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	keys := l.Keys
-	// A namespace without a team is one quiet row after the others: nothing
-	// of it is read (decision 44).
-	var list []Namespace
-	var noTeam []NamespaceView
-	for _, n := range l.Namespaces {
-		if n.NoTeam {
-			noTeam = append(noTeam, NamespaceView{Name: n.Name, Writable: n.Writable, NoTeamYet: true})
-		} else {
-			list = append(list, n)
-		}
-	}
+	list := l.Namespaces
 	// The parameters are parsed once for every namespace of the page.
 	params, paramsErr := s.readParams(r.Context())
 	levels := s.levelSettingsOf(params, paramsErr)
@@ -1180,8 +1170,19 @@ func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 		reads.idle, _ = idleSettingsOf(params)
 		reads.idleKnown = true
 	}
+	// A namespace without a team is one quiet row after the others, with
+	// the reservations it still holds (its label was removed) and their
+	// Release only (decision 44).
+	var noTeam []NamespaceView
+	teamed := 0
 	for _, n := range listed {
 		v := s.namespaceView(n, levels, cat, reads)
+		if n.NoTeam {
+			v.NoTeamYet = true
+			noTeam = append(noTeam, v)
+			continue
+		}
+		teamed++
 		page.Namespaces = append(page.Namespaces, v)
 		page.AnyWritable = page.AnyWritable || n.Writable
 		for _, a := range v.Assignments {
@@ -1208,7 +1209,7 @@ func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 	s.addPast(r.Context(), page.Namespaces, cat, keys)
 	// Without a namespace with a team, the empty state names the others.
 	switch {
-	case len(list) > 0:
+	case teamed > 0:
 		page.Namespaces = append(page.Namespaces, noTeam...)
 	case len(noTeam) > 0:
 		names := make([]string, len(noTeam))

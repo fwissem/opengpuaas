@@ -1,6 +1,7 @@
 package portal
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -1102,7 +1103,16 @@ type confirmPage struct {
 	// PoolSlice is the pool and the size in readable words (decision 45:
 	// the page names what is released).
 	PoolSlice string
+	// Version is the resourceVersion the page shows, the delete's
+	// precondition; Pods the number of pods it lists, so that a status
+	// write that changed no pod does not bring the page back.
+	Version string
+	Pods    int
 }
+
+// fieldPods is the form field that carries the number of pods the
+// confirmation page listed.
+const fieldPods = "pods"
 
 // renderConfirm shows the confirmation of a release: a form with the same
 // hidden fields and confirm=yes.
@@ -1129,6 +1139,7 @@ func (s *Server) renderConfirmIn(w http.ResponseWriter, r *http.Request, id auth
 		Namespace: ga.Namespace, Name: ga.Name, UID: string(ga.UID), Consumers: ga.Status.Consumers, Device: ga.Status.Device,
 		Action: f.action, Back: f.back, Verb: f.verb, Reclaim: f.verb == verbReclaim,
 		PoolSlice: poolSlice(ga, poolTitle(cat, ga.Spec.Pool), whole),
+		Version:   ga.ResourceVersion, Pods: len(ga.Status.Consumers),
 	}}
 	// A refused reservation's date is when it is deleted, not when pods stop
 	// (F3): it never had pods.
@@ -1209,20 +1220,31 @@ func (s *Server) releaseAssignment(w http.ResponseWriter, r *http.Request, id au
 		return
 	}
 	// The UID of the form is the precondition: the API refuses the delete
-	// if the object under that name is another one by then. The version
-	// just read is one too: a pod that started to use the GPU since changed
-	// the status, and the release is then confirmed again on what is there.
+	// if the object under that name is another one by then. The version the
+	// page showed (the one just read, for a form without it) is one too: a
+	// pod that started to use the GPU since changed the status, and the
+	// release is then confirmed again on what is there. A status write that
+	// changed no pod (the usage figures) is not worth asking again: the
+	// delete is retried once on the current version.
 	formUID := types.UID(uid)
-	rv := ga.ResourceVersion
+	rv := cmp.Or(r.PostFormValue(formVersion), ga.ResourceVersion)
 	err := s.kube.Delete(r.Context(), ga, client.Preconditions{UID: &formUID, ResourceVersion: &rv})
-	switch {
-	case err == nil || apierrors.IsNotFound(err):
-	case apierrors.IsConflict(err):
+	if apierrors.IsConflict(err) {
 		var cur v1alpha1.GPUReservation
-		if s.kube.Get(r.Context(), client.ObjectKeyFromObject(ga), &cur) == nil && cur.UID == formUID {
+		if s.kube.Get(r.Context(), client.ObjectKeyFromObject(ga), &cur) != nil || cur.UID != formUID {
+			s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Changed since you looked", changedMessage)
+			return
+		}
+		if r.PostFormValue(fieldPods) != strconv.Itoa(len(cur.Status.Consumers)) {
 			s.renderConfirmIn(w, r, id, f, &cur)
 			return
 		}
+		rv = cur.ResourceVersion
+		err = s.kube.Delete(r.Context(), &cur, client.Preconditions{UID: &formUID, ResourceVersion: &rv})
+	}
+	switch {
+	case err == nil || apierrors.IsNotFound(err):
+	case apierrors.IsConflict(err):
 		s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Changed since you looked", changedMessage)
 		return
 	default:

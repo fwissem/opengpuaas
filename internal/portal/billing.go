@@ -280,6 +280,10 @@ func (s *Server) billingCaller(w http.ResponseWriter, r *http.Request) (billingC
 func (s *Server) exportable(r *http.Request, c billingCaller) (map[string]bool, error) {
 	out := map[string]bool{}
 	for _, n := range c.listed {
+		if n.NoTeam {
+			// No team, no team report to export (decision 44).
+			continue
+		}
 		ok, err := s.checker.Can(r.Context(), c.id, verbList, auth.APIGroup, resourceAssignments, n.Name, "")
 		if err != nil {
 			return nil, fmt.Errorf("access review in namespace %s: %w", n.Name, err)

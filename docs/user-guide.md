@@ -4,7 +4,7 @@ This guide is for people who run workloads in an OpenShift namespace, want a GPU
 
 ## How to get GPU access
 
-1. **Namespace.** A cluster administrator gives your namespace a team (its team label) and a GPU service level (its level label); a namespace without both gets no GPU. You also need the right to create pods in it. A namespace of yours that has no team yet is listed on [My namespaces](/namespaces) with the chip **No team yet** and nothing else: ask a cluster administrator to give it a team, and it gets its quota table and its **Reserve a GPU** button.
+1. **Namespace.** A cluster administrator gives your namespace a team (its team label) and a GPU service level (its level label); a namespace without both gets no GPU. You also need the right to create pods in it. A namespace of yours that has no team yet is listed on [My namespaces](/namespaces) with the chip **No team yet** and nothing else (a namespace that lost its team keeps its reservations listed there, with **Release...** only): ask a cluster administrator to give it a team, and it gets its quota table and its **Reserve a GPU** button.
 2. **Pools and quota.** Your team may use the default pools, the pools its level opens and those granted to it, up to the quota set for the team; [My namespaces](/namespaces) shows what is left. A pool switched off for your team is listed but cannot be chosen.
 3. **Request.** On [Reserve a GPU](/assign), choose the namespace, the pool, a slice size (or a number of whole cards) and a duration. See what is free in the [Inventory](/inventory).
 4. **Use.** When the reservation is Reserved, name its claim in your pod (the page shows a snippet with your values):

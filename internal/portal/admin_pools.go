@@ -1039,6 +1039,9 @@ func (s *Server) poolReductions(ctx context.Context, pool, title string, old, ne
 	if old.Enabled && !next.Enabled {
 		out = append(out, "Pool "+title+" is disabled: no new reservation in it for any team; running reservations keep running.")
 	}
+	if old.Default && !next.Default {
+		out = append(out, "Pool "+title+" is no longer open to every team: a team without a grant on it (or below its level) takes no new reservation and no renewal in it; running reservations are flagged and keep running.")
+	}
 	// The most a team holds in the pool, and the most by active Lifetime
 	// reservations; unknown when the inventory or the teams cannot be read.
 	var held, heldLifetime *resource.Quantity

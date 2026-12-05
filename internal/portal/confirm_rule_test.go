@@ -3,6 +3,7 @@ package portal
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/auth"
 )
 
 // The rule of 5 Dec 2026 (docs/architecture.md, "Confirmation before a
@@ -31,9 +33,17 @@ var nonDestructiveWrites = map[string]string{
 	routeAdminTeamPoolsOn: "switches the pools back on for a team",
 }
 
-// fieldProbe proves that a destructive route without a GET confirmation page
-// asks for a form field first: post sends a valid, reducing form without the
-// field; the answer must carry mark with status code, and nothing is written.
+// confirmedByPage are the destructive POST routes whose only form is on the
+// GET page of the same path, so the POST itself is the confirmed step, each
+// with its reason.
+var confirmedByPage = map[string]string{
+	routeSignOut:          "GET /sign-out is the page that asks; its form is the only one that posts here",
+	routeAdminSettingsMIG: "GET /admin/settings/mig is the confirmation of the switch, with the acknowledgment Dynamic needs; its form is the only one that posts here",
+}
+
+// fieldProbe proves that a destructive route asks for a form field first:
+// post sends a valid, reducing form without the field; the answer must carry
+// mark with status code, and nothing is written.
 type fieldProbe struct {
 	field string
 	code  int
@@ -51,6 +61,26 @@ func teamAServer(t *testing.T, mutate ...func(*v1alpha1.GPUTeamSpec)) testServer
 }
 
 var confirmedByField = map[string]fieldProbe{
+	routeRelease: {field: fieldConfirm, code: http.StatusOK, mark: `name="confirm" value="yes"`, post: func(t *testing.T) (*httptest.ResponseRecorder, bool) {
+		s := newTestServer(t)
+		idle := idleAssignment(s, "team-b", "long")
+		rec := s.postForm(t, "/namespaces/team-b/assignments/long/release", "alice", unconfirmed(releaseForm(idle)), true)
+		return rec, len(s.kube.deleted) != 0
+	}},
+	routeAdminDelete: {field: fieldConfirm, code: http.StatusOK, mark: `name="confirm" value="yes"`, post: func(t *testing.T) (*httptest.ResponseRecorder, bool) {
+		s := newAdminServer(t)
+		idle := idleAssignment(s, "team-a", "idle")
+		rec := s.adminPost(t, "/admin/assignments/team-a/idle/delete", "root", unconfirmed(releaseForm(idle)), true)
+		return rec, len(s.kube.deleted) != 0
+	}},
+	routeAdminReclaim: {field: formReason, code: http.StatusUnprocessableEntity, mark: "Give the reason", post: func(t *testing.T) (*httptest.ResponseRecorder, bool) {
+		s := newAdminServer(t)
+		now := s.clk.Now()
+		s.kube.put(reservedAssignment("team-b", "busy", now.Add(-time.Hour), now.Add(5*time.Hour)))
+		busy := s.kube.get("team-b", "busy")
+		rec := s.adminPost(t, "/admin/assignments/team-b/busy/reclaim", "root", url.Values{fieldUID: {string(busy.UID)}, fieldConfirm: {confirmYes}}, true)
+		return rec, len(s.kube.deleted) != 0 || s.kube.get("team-b", "busy").Annotations[v1alpha1.AnnotationReclaim] != ""
+	}},
 	routeAdminRefuse: {field: formReason, code: http.StatusUnprocessableEntity, mark: "reason", post: func(t *testing.T) (*httptest.ResponseRecorder, bool) {
 		s := newWriteServer(t)
 		ga := waitingLifetimeRequest(s, "team-b", "wanted")
@@ -115,14 +145,15 @@ func TestEveryDestructiveWriteConfirms(t *testing.T) {
 			}
 			continue
 		}
-		if _, ok := s.srv.api[route]; ok {
-			// GET on the path: the confirmation page (release, delete,
-			// reclaim, the MIG switch, sign out).
+		if reason, ok := confirmedByPage[route]; ok {
+			if _, get := s.srv.api[route]; !get || reason == "" {
+				t.Errorf("%s is listed as confirmed by its page but has no GET route, or no reason", route)
+			}
 			continue
 		}
 		probe, ok := confirmedByField[route]
 		if !ok {
-			t.Errorf("POST %s frees, deletes, stops, refuses, revokes or switches something off and has no confirmation step: no GET page on its path, no field the handler requires", route)
+			t.Errorf("POST %s frees, deletes, stops, refuses, revokes or switches something off and has no confirmation step: no field the handler requires (probe), and not a page whose only form posts here", route)
 			continue
 		}
 		t.Run(route, func(t *testing.T) {
@@ -142,6 +173,11 @@ func TestEveryDestructiveWriteConfirms(t *testing.T) {
 	for route := range confirmedByField {
 		if !seen[route] {
 			t.Errorf("%s has a probe but is no POST route", route)
+		}
+	}
+	for route := range confirmedByPage {
+		if !seen[route] {
+			t.Errorf("%s is listed as confirmed by its page but is no POST route", route)
 		}
 	}
 }
@@ -225,5 +261,90 @@ func TestClearingMaintenanceIsConfirmed(t *testing.T) {
 	}
 	if rec := s.adminPost(t, "/admin/pools/pool-a", "root", poolSave(rv, "action", "clear-maintenance", "maintenanceCard", "GPU-0"), true); rec.Code != http.StatusSeeOther || len(s.kube.pool("pool-a").Spec.Maintenance) != 0 {
 		t.Errorf("confirmed clear: %d, maintenance %+v", rec.Code, s.kube.pool("pool-a").Spec.Maintenance)
+	}
+}
+
+// TestPoolNoLongerOpenToEveryTeamIsConfirmed (code review 2): a pool
+// switched from "default" (open to every team) to a level or grant only
+// loses the teams without a grant: the save confirms first.
+func TestPoolNoLongerOpenToEveryTeamIsConfirmed(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	rec := s.adminPost(t, "/admin/pools/pool-a", "root", unconfirmed(poolSave("7", "enabled", "on", "serviceLevel", serviceGrant)), true)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "no longer open to every team") || len(s.kube.writes) != 0 {
+		t.Fatalf("unconfirmed: %d, writes %v:\n%s", rec.Code, s.kube.writes, textOf(mainContent(rec.Body.String())))
+	}
+	if rec := s.adminPost(t, "/admin/pools/pool-a", "root", poolSave("7", "enabled", "on", "serviceLevel", serviceGrant), true); rec.Code != http.StatusSeeOther || s.kube.pool("pool-a").Spec.Default {
+		t.Errorf("confirmed: %d, default %v", rec.Code, s.kube.pool("pool-a").Spec.Default)
+	}
+}
+
+// TestNamespaceCapBelowWhatItHoldsIsConfirmed (code review 3): a cap lowered
+// below what that namespace holds in the pool is a lowered quota; a cap
+// above it is not.
+func TestNamespaceCapBelowWhatItHoldsIsConfirmed(t *testing.T) {
+	t.Parallel()
+	s := teamAServer(t)
+	// Namespace team-a holds 60Gi of pool-a.
+	rec := s.adminPost(t, "/admin/teams/team-a/pools/pool-a", "root", unconfirmed(teamSave("3", "access", "on", "cap.team-a", "10")), true)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "cap of team-a") || len(s.kube.writes) != 0 {
+		t.Fatalf("a cap below what is held, unconfirmed: %d, writes %v:\n%s", rec.Code, s.kube.writes, textOf(mainContent(rec.Body.String())))
+	}
+	if rec := s.adminPost(t, "/admin/teams/team-a/pools/pool-a", "root", unconfirmed(teamSave("3", "access", "on", "cap.team-a", "100")), true); rec.Code != http.StatusSeeOther {
+		t.Errorf("a cap above what is held: %d, want 303:\n%s", rec.Code, textOf(mainContent(rec.Body.String())))
+	}
+}
+
+// TestReleaseRetriesWhenOnlyTheStatusMoved (code review 6): a status write
+// between the confirmation page and the click (the usage figures) does not
+// bring the page back when the pods are the same: the delete is retried on
+// the current version.
+func TestReleaseRetriesWhenOnlyTheStatusMoved(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	now := s.clk.Now()
+	s.kube.put(reservedAssignment("team-b", "busy", now.Add(-time.Hour), now.Add(5*time.Hour)))
+	busy := s.kube.get("team-b", "busy")
+	path := "/namespaces/team-b/assignments/busy/release"
+	page := formTo(t, s.do("GET", path+"?uid="+string(busy.UID), "alice").Body.String(), path)
+	moved := s.kube.get("team-b", "busy")
+	moved.ResourceVersion = "9"
+	s.kube.put(moved)
+	if rec := s.postForm(t, path, "alice", page.Fields, true); rec.Code != http.StatusSeeOther || len(s.kube.deleted) != 1 {
+		t.Fatalf("release after a status write: %d, deleted %d:\n%s", rec.Code, len(s.kube.deleted), textOf(mainContent(rec.Body.String())))
+	}
+}
+
+// TestConfirmPageWordsFollowWhatIsHeld (code review 8): without a pod the
+// page does not speak of pods; a reservation that holds no device is
+// deleted, not freed.
+func TestConfirmPageWordsFollowWhatIsHeld(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	now := s.clk.Now()
+	failed := reservedAssignment("team-b", "failed", now.Add(-time.Hour), now.Add(5*time.Hour))
+	failed.Status.Phase, failed.Status.Device, failed.Status.Consumers = v1alpha1.PhaseFailed, "", nil
+	s.kube.put(failed)
+	body := s.do("GET", "/admin/assignments/team-b/failed/delete?uid="+string(s.kube.get("team-b", "failed").UID), "root").Body.String()
+	if !strings.Contains(body, "The reservation is deleted; this cannot be undone.") || strings.Contains(body, "pods using the claim") || strings.Contains(body, "freed at once") {
+		t.Errorf("the words of a reservation without a device:\n%s", textOf(mainContent(body)))
+	}
+}
+
+// TestExportableSkipsNamespacesWithoutATeam (code review 12): a namespace
+// without a team has no team report, so the billing export reviews none.
+func TestExportableSkipsNamespacesWithoutATeam(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	s.sar.mu.Lock()
+	s.sar.rules = append(s.sar.rules, rule{"alice", "list", auth.APIGroup, "gpureservations", "", "other"})
+	s.sar.mu.Unlock()
+	c := billingCaller{id: alice, listed: []Namespace{{Name: "team-b", Writable: true}, {Name: "other", Writable: true, NoTeam: true}}}
+	got, err := s.srv.exportable(httptest.NewRequest(http.MethodGet, "/billing", nil), c)
+	if err != nil || !got["team-b"] || got["other"] {
+		t.Errorf("exportable = %v, %v; want team-b only", got, err)
+	}
+	if s.sar.asked("list", "other", "") {
+		t.Error("an access review was made for the namespace without a team")
 	}
 }

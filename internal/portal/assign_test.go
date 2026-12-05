@@ -1356,9 +1356,10 @@ func idleAssignment(s testServer, ns, name string) *v1alpha1.GPUReservation {
 }
 
 // releaseForm is the form of the confirmation page of a release (decision
-// 45: every release is confirmed): the uid and confirm=yes.
+// 45: every release is confirmed): the uid, the version the page showed and
+// confirm=yes.
 func releaseForm(a *v1alpha1.GPUReservation) url.Values {
-	return url.Values{fieldUID: {string(a.UID)}, fieldConfirm: {confirmYes}}
+	return url.Values{fieldUID: {string(a.UID)}, formVersion: {a.ResourceVersion}, fieldConfirm: {confirmYes}}
 }
 
 func renewForm(a *v1alpha1.GPUReservation, d string) url.Values {
@@ -1453,26 +1454,34 @@ func TestReleaseOfAnotherVersion(t *testing.T) {
 	}
 }
 
-// TestReleaseOfAnAssignmentThatGotAPod: no pod used it when the user
-// confirmed the release, one started before the delete: the resourceVersion
-// precondition stops the delete and the confirmation is shown again, with
-// the pod.
+// TestReleaseOfAnAssignmentThatGotAPod: no pod used it when the confirmation
+// page was drawn, one started before the user pressed Release: the page's
+// resourceVersion is the delete's precondition (security review of decision
+// 45, L1), so the delete is refused and the confirmation is shown again with
+// the pod; the page drawn then releases.
 func TestReleaseOfAnAssignmentThatGotAPod(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
 	idle := idleAssignment(s, "team-b", "long")
-	s.kube.mu.Lock()
-	s.kube.afterGet = func(stored *v1alpha1.GPUReservation) {
-		stored.ResourceVersion = "2"
-		stored.Status.Consumers = []string{"late-pod"}
+	idle.Status.Consumers = nil
+	s.kube.put(idle)
+	path := "/namespaces/team-b/assignments/long/release"
+	page := formTo(t, s.do("GET", path+"?uid="+string(idle.UID), "alice").Body.String(), path)
+	if page.Fields.Get(formVersion) != idle.ResourceVersion || page.Fields.Get(fieldConfirm) != confirmYes {
+		t.Fatalf("the confirmation form carries %v, want the version %s and confirm=yes", page.Fields, idle.ResourceVersion)
 	}
-	s.kube.mu.Unlock()
-	rec := s.postForm(t, "/namespaces/team-b/assignments/long/release", "alice", releaseForm(idle), true)
+	// A pod starts between the page and the click.
+	late := s.kube.get("team-b", "long")
+	late.ResourceVersion, late.Status.Consumers = "2", []string{"late-pod"}
+	s.kube.put(late)
+	rec := s.postForm(t, path, "alice", page.Fields, true)
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "late-pod") || !strings.Contains(rec.Body.String(), `name="confirm" value="yes"`) {
 		t.Fatalf("release when a pod appeared: %d %s", rec.Code, rec.Body.String())
 	}
-	if len(s.kube.deleted) != 0 {
-		t.Fatal("deleted without the confirmation")
+	if again := formTo(t, rec.Body.String(), path); again.Fields.Get(formVersion) != "2" {
+		t.Errorf("the page shown again carries version %q, want 2", again.Fields.Get(formVersion))
+	} else if rec := s.postForm(t, path, "alice", again.Fields, true); rec.Code != http.StatusSeeOther || len(s.kube.deleted) != 1 {
+		t.Errorf("the release confirmed on the page shown again: %d, deleted %d", rec.Code, len(s.kube.deleted))
 	}
 }
 
@@ -2603,7 +2612,7 @@ func TestReleaseAlwaysConfirms(t *testing.T) {
 	}
 	wantInOrder(t, "confirm", mainContent(rec.Body.String()),
 		`<h1>Release team-b/long?</h1>`,
-		"The GPU is freed at once; the pods using the claim lose it; this cannot be undone.",
+		"The GPU is freed at once; this cannot be undone.",
 		`name="confirm" value="yes"`,
 		`<button type="submit" class="btn btn-danger">Release</button>`,
 		`<a href="/namespaces#team-b/long">Cancel</a>`,

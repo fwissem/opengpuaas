@@ -17,6 +17,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/auth"
 	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/teams"
 	"github.com/fwissem/opengpuaas/internal/usage"
@@ -492,9 +493,10 @@ func TestNamespacesPageFewNamespaces(t *testing.T) {
 		lists, gets int
 	}{
 		// alice has team-b and team-c, and may list the assignments of both:
-		// the namespaces and the policy parameters, an assignment list each
-		// and the list of the GPUTeams.
-		{"/namespaces", 3, 3},
+		// the namespaces (and "other", without a team: its quiet row lists
+		// what it still holds, decision 44) and the policy parameters, an
+		// assignment list each and the list of the GPUTeams.
+		{"/namespaces", 3, 4},
 		// The namespace, the policy parameters; its assignments.
 		{"/api/v1/namespaces/team-b/assignments", 1, 2},
 	} {
@@ -1087,5 +1089,32 @@ func TestIdleRowSaysTheExpectedRelease(t *testing.T) {
 	s.kube.mu.Unlock()
 	if block := assignmentOf(t, namespacesBody(t, s), "team-b", "dozing"); strings.Contains(block, "Release expected") {
 		t.Errorf("the idle row expects a release while the release is off:\n%s", block)
+	}
+}
+
+// Decision 44, code review 13: a namespace that lost its team while holding
+// reservations lists them in its quiet row, each with its status and
+// Release only: no extend, no Lifetime, no quota.
+func TestNamespaceWithoutATeamListsItsReservationsWithReleaseOnly(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	s.sar.mu.Lock()
+	for _, verb := range []string{"list", "get", "delete"} {
+		s.sar.rules = append(s.sar.rules, rule{"alice", verb, auth.APIGroup, "gpureservations", "", "other"})
+	}
+	s.sar.mu.Unlock()
+	now := s.clk.Now()
+	s.kube.put(reservedAssignment("other", "left", now.Add(-time.Hour), now.Add(5*time.Hour)))
+	left := s.kube.get("other", "left")
+	row := quietRow(t, namespacesBody(t, s), "other")
+	wantInOrder(t, "quiet row", row, `<span class="label">No team yet</span>`, "left", "Reserved",
+		`href="/namespaces/other/assignments/left/release?uid=`+string(left.UID)+`"`)
+	for _, no := range []string{`id="quota-other"`, "/extend", "/lifetime", "/assign?namespace=other", "<table"} {
+		if strings.Contains(row, no) {
+			t.Errorf("the quiet row has %q:\n%s", no, row)
+		}
+	}
+	if rec := s.postForm(t, "/namespaces/other/assignments/left/release", "alice", releaseForm(left), true); rec.Code != http.StatusSeeOther || len(s.kube.deleted) != 1 {
+		t.Errorf("release in the namespace without a team: %d, deleted %d", rec.Code, len(s.kube.deleted))
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/auth"
 	"github.com/fwissem/opengpuaas/internal/portal/ui"
 )
 
@@ -136,6 +137,16 @@ func renderPagesToDir(t *testing.T, dir string) {
 	free.Status.Consumers = nil
 	c.kube.put(free)
 	pages["confirm nopod"] = c.do(http.MethodGet, "/namespaces/team-b/assignments/free/release?uid="+string(c.kube.get("team-b", "free").UID), "alice").Body.String()
+	// A namespace that lost its team while holding a reservation (decision
+	// 44, code review 13): the quiet row lists it with Release only.
+	lost := newTestServer(t)
+	lost.sar.mu.Lock()
+	for _, verb := range []string{"list", "get", "delete"} {
+		lost.sar.rules = append(lost.sar.rules, rule{"alice", verb, auth.APIGroup, "gpureservations", "", "other"})
+	}
+	lost.sar.mu.Unlock()
+	lost.kube.put(reservedAssignment("other", "left", now.Add(-time.Hour), now.Add(5*time.Hour)))
+	pages["alice lost-team /namespaces"] = lost.do(http.MethodGet, "/namespaces", "alice").Body.String()
 	teamOff := teamAServer(t)
 	pages["root confirm team off"] = teamOff.adminPost(t, "/admin/teams/team-a/enabled", "root", unconfirmed(teamSave("3")), true).Body.String()
 	// Decision 45: the quota bar at 80 % and at 100 %, on My namespaces and

@@ -20,6 +20,10 @@
     <span class="label">No team yet</span>
   </div>
   <p class="muted">This namespace cannot get GPUs yet: ask a cluster administrator to give it a team. <a href="/help#how-to-get-gpu-access">How to get GPU access</a></p>
+  {{if .Assignments}}{{/* Reservations made while it had a team: they cannot be renewed; the release stays possible. */}}
+  <p class="muted">It still holds reservations made while it had a team: they cannot be renewed and end at their date; release them when done.</p>
+  <ul class="pod-list">{{range .Assignments}}<li><span class="reservation-name">{{.Name}}</span> <span class="label{{with .StatusClass}} {{.}}{{end}}">{{.Status}}</span>{{if .CanRelease}} <a class="btn btn-danger" href="/namespaces/{{$ns.Name}}/assignments/{{.Name}}/release?uid={{.UID}}">Release…</a>{{end}}</li>{{end}}</ul>
+  {{end}}
 </section>
 {{else}}
 <section class="card" id="{{.Name}}">

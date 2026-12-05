@@ -529,14 +529,26 @@ func (tw *teamWrite) reductions(ctx context.Context, pool string, poolDefault bo
 	if openSwitch(poolDefault, old.Access) && !openSwitch(poolDefault, next.Access) {
 		out = append(out, "Pool "+title+" is switched off for team "+tw.team+": no new reservation and no renewal in it; running reservations are flagged and keep running.")
 	}
-	// What the team holds in the pool now, unknown when the inventory
+	// What the team, and each of its namespaces, holds in the pool now:
+	// zero when the inventory knows no holding, unknown (nil) when it
 	// cannot be read.
 	var held, heldLifetime *resource.Quantity
+	heldBy := map[string]*resource.Quantity{}
 	if inv, err := s.inventory.View(ctx, false); err == nil {
+		var zero, zeroLifetime resource.Quantity
+		held, heldLifetime = &zero, &zeroLifetime
 		for _, st := range inv.standings(tw.team, teams.Lookup(tw.td.objs, tw.team), tw.td.snap.Namespaces(tw.team), pools.AnyLevel) {
 			if st.Access.Pool == pool {
 				used, lifetime := st.Used, st.lifetimeUsed()
 				held, heldLifetime = &used, &lifetime
+				for _, n := range st.By {
+					heldBy[n.Namespace] = &n.Used
+				}
+			}
+		}
+		for _, ns := range tw.td.snap.Namespaces(tw.team) {
+			if heldBy[ns] == nil {
+				heldBy[ns] = &resource.Quantity{}
 			}
 		}
 	}
@@ -545,6 +557,18 @@ func (tw *teamWrite) reductions(ctx context.Context, pool string, poolDefault bo
 	}
 	if to := cmp.Or(next.LifetimeLimit, cp.LifetimeLimit); lowered(cmp.Or(old.LifetimeLimit, cp.LifetimeLimit), to, heldLifetime) {
 		out = append(out, "The lifetime limit of team "+tw.team+" in pool "+title+" becomes "+gbText(to)+" while "+heldText(heldLifetime)+" by active Lifetime reservations: no Lifetime request is activated until the team frees some.")
+	}
+	// A cap is a quota of one namespace: lowered (or set) below what that
+	// namespace holds, it is a reduction too.
+	for _, c := range next.NamespaceCaps {
+		var before *resource.Quantity
+		if i := slices.IndexFunc(old.NamespaceCaps, func(o v1alpha1.NamespaceCap) bool { return o.Namespace == c.Namespace }); i >= 0 {
+			before = &old.NamespaceCaps[i].Memory
+		}
+		to := c.Memory
+		if lowered(before, &to, heldBy[c.Namespace]) {
+			out = append(out, "The cap of "+c.Namespace+" in pool "+title+" becomes "+gbText(&to)+" while "+heldText(heldBy[c.Namespace])+" by that namespace: no new reservation for it until it frees some; running reservations keep running.")
+		}
 	}
 	return out
 }
