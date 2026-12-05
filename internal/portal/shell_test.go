@@ -514,10 +514,15 @@ func TestOnlyPortalScriptIsShippedAndItIsPlain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, bad := range []string{"fetch(", "XMLHttpRequest", "eval(", "Function("} {
+	for _, bad := range []string{"XMLHttpRequest", "eval(", "Function("} {
 		if strings.Contains(string(src), bad) {
 			t.Errorf("portal.js contains %q", bad)
 		}
+	}
+	// The one request the script makes (decision 45): the same-origin
+	// version poll, and nothing else.
+	if n := strings.Count(string(src), "fetch("); n != 1 || !strings.Contains(string(src), "fetch('/api/v1/version'") {
+		t.Errorf("portal.js has %d fetch calls; want the version poll alone", n)
 	}
 	for _, m := range regexp.MustCompile(`innerHTML\s*=\s*([^;]*);`).FindAllStringSubmatch(string(src), -1) {
 		if rhs := strings.TrimSpace(m[1]); !strings.HasPrefix(rhs, "'") || !strings.HasSuffix(rhs, "'") || strings.Contains(rhs, "' +") || strings.Contains(rhs, "+ '") {
@@ -1067,5 +1072,79 @@ func TestStylesheetPutsToastsAtTheBottom(t *testing.T) {
 	}
 	if !strings.Contains(string(css), ".pf-v6-c-alert-group.pf-m-toast { inset-block-start: auto; inset-block-end: var(--gp-s4); }") {
 		t.Error("portal.css does not put the toasts at the bottom")
+	}
+}
+
+// Decision 45: on the pages that show figures the script polls the version
+// endpoint every 10 s and reloads the page, keeping the scroll position and
+// the open panels, when the version changes; never while a form field has the
+// focus or a form has unsaved input (then the "New figures" bar), never on a
+// hidden tab, never after a refusal or 30 minutes without interaction; a page
+// that refreshes itself (the in-flight meta) is left to its meta. The bell's
+// count is written in place from the same answer.
+func TestPortalScriptPollsTheVersion(t *testing.T) {
+	t.Parallel()
+	src, err := fs.ReadFile(ui.Static(), "portal.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"document.body.hasAttribute('data-live')",
+		`document.querySelector('meta[http-equiv="refresh"]')`,
+		"POLL_MS = 10000",
+		"IDLE_MS = 30 * 60 * 1000",
+		"fetch('/api/v1/version'",
+		"if (!res.ok) { stop(); return null; }",
+		"document.visibilityState !== 'visible'",
+		"document.activeElement",
+		"a.matches('input, textarea, select')",
+		"el.value !== el.defaultValue",
+		"el.checked !== el.defaultChecked",
+		"'New figures: '",
+		"link.textContent = 'reload'",
+		"sessionStorage.setItem(SCROLL, String(window.scrollY))",
+		"location.reload()",
+		"document.getElementById('approvals-bell')",
+		"' Lifetime request' + (n === 1 ? '' : 's') + ' waiting'",
+		"document.addEventListener('DOMContentLoaded', live)",
+	} {
+		if !strings.Contains(string(src), want) {
+			t.Errorf("portal.js lacks %q", want)
+		}
+	}
+	css, err := fs.ReadFile(ui.Static(), "portal.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(css), ".live-bar {") || !strings.Contains(string(css), ".live-bar a {") {
+		t.Error("portal.css does not draw the New figures bar and its link")
+	}
+}
+
+// The six pages of figures carry the marker the script polls on; the forms,
+// the confirmations and the other pages do not, so nothing reloads under a
+// reader's hands there.
+func TestLivePagesCarryTheMarker(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	ga := waitingLifetimeRequest(s, "team-b", "wanted")
+	live := map[string]bool{
+		"/inventory": true, "/namespaces": true, "/admin/overview": true, "/admin": true, "/admin/pools": true, "/admin/approvals": true,
+		"/assign": false, "/help": false, "/billing": false, "/admin/teams": false, "/admin/settings": false, "/admin/namespaces": false,
+		"/admin/fragmentation": false, "/admin/assignments/team-b/wanted/lifetime?uid=" + string(ga.UID): false,
+	}
+	for path, want := range live {
+		rec := s.do(http.MethodGet, path, "root")
+		if rec.Code != http.StatusOK {
+			t.Errorf("%s: %d", path, rec.Code)
+			continue
+		}
+		if got := strings.Contains(rec.Body.String(), "<body data-live>"); got != want {
+			t.Errorf("%s: data-live %v, want %v", path, got, want)
+		}
+	}
+	// A refused page never polls.
+	if body := s.do(http.MethodGet, "/admin/assignments/team-b/nope/delete", "root").Body.String(); strings.Contains(body, "data-live") {
+		t.Error("a refusal page carries data-live")
 	}
 }

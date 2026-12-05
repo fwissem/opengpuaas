@@ -89,6 +89,11 @@ type pageData struct {
 	Billing *billingPage
 	// Guide is the guide a Help or Admin Guide page shows.
 	Guide *guide
+	// Live marks a page of figures (decision 45): portal.js polls
+	// /api/v1/version on it and reloads it when they change. Never on a
+	// form, a confirmation or a refusal, which nothing reloads under the
+	// reader's hands.
+	Live bool
 }
 
 // pageFuncs are the functions the page templates call.
@@ -303,6 +308,7 @@ func (s *Server) handleInventoryPage(w http.ResponseWriter, r *http.Request) {
 		Inv:          page,
 		InvTiles:     tiles,
 		InvLegend:    legend,
+		Live:         true,
 	})
 }
 

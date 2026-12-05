@@ -936,3 +936,13 @@ input[type="radio"], input[type="checkbox"] { accent-color: var(--gp-accent); }
   *, *::before, *::after { transition: none !important; }
   .btn:active, .signin-action > a:active { transform: none; }
 }
+
+/* 21. The "New figures" bar (decision 45): portal.js puts it at the top of
+   the main area when the page has new figures but a form is in use; a quiet
+   strip in the info colours that stays in view under the masthead. */
+.live-bar {
+  position: sticky; inset-block-start: calc(var(--gp-masthead-h) + var(--gp-s2)); z-index: var(--pf-t--global--z-index--sm);
+  margin-block-end: var(--gp-s3); padding: var(--gp-s2) var(--gp-s3);
+  border: 1px solid var(--gp-blue-edge); border-radius: var(--gp-radius); background: var(--gp-blue-bg); color: var(--gp-blue-fg);
+}
+.live-bar a { color: inherit; text-decoration: underline; }
