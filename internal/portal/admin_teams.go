@@ -500,7 +500,53 @@ func (s *Server) handleAdminTeamEnabled(w http.ResponseWriter, r *http.Request, 
 	if tw.spec.Enabled {
 		what = "Switched team " + tw.team + " on"
 	}
+	if tw.old.Enabled && !tw.spec.Enabled && !tw.confirm("Switch team "+tw.team+" off?", "Switch off",
+		"No new reservation and no renewal for team "+tw.team+" in any pool.",
+		"Its running reservations are flagged and keep running to their end; none is stopped.") {
+		return
+	}
 	tw.commit(r.Context(), what)
+}
+
+// confirm asks the administrator to confirm a change that reduces something
+// (the rule of 5 Dec 2026) unless the form already carries the
+// confirmation; it returns true when the write may go on.
+func (tw *teamWrite) confirm(title, verb string, effects ...string) bool {
+	back, _ := tw.back()
+	return tw.s.confirmChange(tw.w, tw.r, tw.id, change{title: title, verb: verb, effects: effects, undo: undoBySettingBack, back: back})
+}
+
+// reductions says what a change of the team's settings in pool, from old to
+// next, takes away: the access, or a quota or a lifetime limit lowered below
+// what the team holds. The pool's own values fill what an entry leaves
+// unset; poolDefault is the pool's default flag now.
+func (tw *teamWrite) reductions(ctx context.Context, pool string, poolDefault bool, old, next v1alpha1.TeamPool) []string {
+	s := tw.s
+	cat := s.catalog(ctx)
+	cp, _ := cat.Pool(pool)
+	title := plainPoolTitle(cat, pool)
+	var out []string
+	if openSwitch(poolDefault, old.Access) && !openSwitch(poolDefault, next.Access) {
+		out = append(out, "Pool "+title+" is switched off for team "+tw.team+": no new reservation and no renewal in it; running reservations are flagged and keep running.")
+	}
+	// What the team holds in the pool now, unknown when the inventory
+	// cannot be read.
+	var held, heldLifetime *resource.Quantity
+	if inv, err := s.inventory.View(ctx, false); err == nil {
+		for _, st := range inv.standings(tw.team, teams.Lookup(tw.td.objs, tw.team), tw.td.snap.Namespaces(tw.team), pools.AnyLevel) {
+			if st.Access.Pool == pool {
+				used, lifetime := st.Used, st.lifetimeUsed()
+				held, heldLifetime = &used, &lifetime
+			}
+		}
+	}
+	if to := cmp.Or(next.Quota, cp.TeamQuota); lowered(cmp.Or(old.Quota, cp.TeamQuota), to, held) {
+		out = append(out, "The quota of team "+tw.team+" in pool "+title+" becomes "+gbText(to)+" while "+heldText(held)+": no new reservation until the team frees some; running reservations keep running.")
+	}
+	if to := cmp.Or(next.LifetimeLimit, cp.LifetimeLimit); lowered(cmp.Or(old.LifetimeLimit, cp.LifetimeLimit), to, heldLifetime) {
+		out = append(out, "The lifetime limit of team "+tw.team+" in pool "+title+" becomes "+gbText(to)+" while "+heldText(heldLifetime)+" by active Lifetime reservations: no Lifetime request is activated until the team frees some.")
+	}
+	return out
 }
 
 func (s *Server) handleAdminTeamPoolSave(w http.ResponseWriter, r *http.Request, id auth.Identity, _ FreshChecker) {
@@ -559,8 +605,12 @@ func (s *Server) handleAdminTeamPoolSave(w http.ResponseWriter, r *http.Request,
 		tw.commit(r.Context(), "")
 		return
 	}
+	title := plainPoolTitle(s.catalog(r.Context()), pool)
+	if !tw.confirm("Change pool "+title+" for team "+tw.team+"?", "Save", tw.reductions(r.Context(), pool, poolDefault, old, next)...) {
+		return
+	}
 	tw.setEntry(next)
-	tw.commit(r.Context(), teamPoolChange(tw.team, plainPoolTitle(s.catalog(r.Context()), pool), old, next))
+	tw.commit(r.Context(), teamPoolChange(tw.team, title, old, next))
 }
 
 // canonicalTeamSpec is spec with the caps of every pool in order, so that two
@@ -693,7 +743,17 @@ func (s *Server) handleAdminTeamPoolReset(w http.ResponseWriter, r *http.Request
 		return
 	}
 	pool := r.PathValue("pool")
-	tw.setEntry(v1alpha1.TeamPool{Pool: pool})
+	poolDefault, ok := s.poolDefault(r.Context(), pool)
+	if !ok {
+		s.refuseUnavailable(w, r)
+		return
+	}
+	next := v1alpha1.TeamPool{Pool: pool}
+	if !tw.confirm("Use the pool defaults of "+plainPoolTitle(s.catalog(r.Context()), pool)+" for team "+tw.team+"?", "Use the pool defaults",
+		tw.reductions(r.Context(), pool, poolDefault, tw.entry(pool), next)...) {
+		return
+	}
+	tw.setEntry(next)
 	tw.commit(r.Context(), "Pool "+pool+" for team "+tw.team+": back to the pool defaults")
 }
 
@@ -702,10 +762,25 @@ func (s *Server) handleAdminTeamPoolsOff(w http.ResponseWriter, r *http.Request,
 	if tw == nil {
 		return
 	}
+	cat := s.catalog(r.Context())
+	var switched []string
 	for _, pool := range s.cfg.Pools {
 		e := tw.entry(pool)
+		if e.Access != v1alpha1.PoolAccessOff {
+			switched = append(switched, plainPoolTitle(cat, pool))
+		}
 		e.Access = v1alpha1.PoolAccessOff
 		tw.setEntry(e)
+	}
+	var effects []string
+	if len(switched) > 0 {
+		effects = []string{
+			"Every listed pool is switched off for team " + tw.team + " (" + strings.Join(switched, ", ") + "): no new reservation and no renewal in any of them.",
+			"Running reservations are flagged and keep running to their end; none is stopped.",
+		}
+	}
+	if !tw.confirm("Switch every pool off for team "+tw.team+"?", "Switch every pool off", effects...) {
+		return
 	}
 	tw.commit(r.Context(), "Switched every pool off for team "+tw.team)
 }

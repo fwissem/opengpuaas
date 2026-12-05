@@ -184,6 +184,14 @@ func (s *Server) saveMaintenance(w http.ResponseWriter, r *http.Request, id auth
 		s.adminRefuse(w, r, id, routeAdminPools, "Back to the pools", http.StatusUnprocessableEntity, invalidTitle, err.Error()+".")
 		return
 	}
+	// Clearing frees the card (the rule of 5 Dec 2026): confirmed first.
+	if action == actionClearMaintenance && !s.confirmChange(w, r, id, change{
+		title: "Clear the maintenance of " + cardWords([]string{r.PostForm.Get(formMaintenanceCard)}, cards) + "?", verb: "Clear",
+		effects: []string{"The card takes reservations again: waiting requests are placed on it, and renewals are no longer bounded by the maintenance date."},
+		undo:    "It can be undone: put the card in maintenance again.", back: routeAdminPools + "#maintenance-" + gp.Name,
+	}) {
+		return
+	}
 	what = "Pool " + plainPoolTitle(inv.catalog, gp.Name) + ": " + what
 	addTrail(next, s.newTrailEntry(id, what, gp.Generation+1))
 	if !s.commitAdmin(w, r, id, next, false, routeAdminPools, "Back to the pools") {

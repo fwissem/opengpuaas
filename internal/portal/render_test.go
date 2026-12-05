@@ -130,6 +130,14 @@ func renderPagesToDir(t *testing.T, dir string) {
 	now := c.clk.Now()
 	c.kube.put(reservedAssignment("team-b", "busy", now.Add(-time.Hour), now.Add(5*time.Hour)))
 	pages["confirm"] = c.do(http.MethodGet, "/namespaces/team-b/assignments/busy/release?uid="+string(c.kube.get("team-b", "busy").UID), "alice").Body.String()
+	// Decision 45: the confirmation of a release no pod uses; the rule of 5
+	// Dec 2026: the confirmation of a team switched off.
+	free := reservedAssignment("team-b", "free", now.Add(-time.Hour), now.Add(5*time.Hour))
+	free.Status.Consumers = nil
+	c.kube.put(free)
+	pages["confirm nopod"] = c.do(http.MethodGet, "/namespaces/team-b/assignments/free/release?uid="+string(c.kube.get("team-b", "free").UID), "alice").Body.String()
+	teamOff := teamAServer(t)
+	pages["root confirm team off"] = teamOff.adminPost(t, "/admin/teams/team-a/enabled", "root", unconfirmed(teamSave("3")), true).Body.String()
 	// The dark console (decision 37): the Inventory of a user with two teams
 	// beside a team that is not hers (named only for the administrator),
 	// slices idle for hours and days, a team quota; the refused size of the

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -96,6 +97,16 @@ func portalSave(t *testing.T, admin *http.Client, host, path, action string, set
 		form.fields.Set(name, "on")
 	}
 	code, loc, resp, err := portalPost(admin, host, action, form.fields)
+	if err == nil && code == http.StatusOK {
+		// A change that reduces something is confirmed first (the rule of 5
+		// Dec 2026): the page holds the same form with confirm=yes.
+		confirm := pageForm(t, resp, action)
+		if confirm.fields.Get("confirm") != "yes" || !strings.Contains(resp, "Cancel") {
+			t.Fatalf("POST %s answered a page without the confirmation form; body %.500s", action, resp)
+		}
+		t.Logf("POST %s asked for confirmation: %s", action, strings.TrimSpace(textOfHTML(regexp.MustCompile(`(?s)<div class="alert[^"]*"[^>]*>.*?</div>`).FindString(resp))))
+		code, loc, resp, err = portalPost(admin, host, action, confirm.fields)
+	}
 	if err != nil || code != http.StatusSeeOther || !strings.HasPrefix(loc, wantLocation) {
 		t.Fatalf("POST %s: %d Location %q (%v); body %.500s", action, code, loc, err, resp)
 	}

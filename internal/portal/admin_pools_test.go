@@ -27,13 +27,22 @@ import (
 )
 
 // poolSave is the form of the Pools page for pool-a at resourceVersion rv,
-// the way a browser sends it: a checkbox that is off is absent.
+// the way a browser sends it: a checkbox that is off is absent. It carries
+// the confirmation a reducing change asks for (the rule of 5 Dec 2026), as
+// the confirmation page's form does; a test of the unconfirmed step removes
+// it (confirm_rule_test.go).
 func poolSave(rv string, kv ...string) url.Values {
-	v := url.Values{"resourceVersion": {rv}}
+	v := url.Values{"resourceVersion": {rv}, fieldConfirm: {confirmYes}}
 	for i := 0; i+1 < len(kv); i += 2 {
 		v.Set(kv[i], kv[i+1])
 	}
 	return v
+}
+
+// unconfirmed is form without the confirmation.
+func unconfirmed(form url.Values) url.Values {
+	form.Del(fieldConfirm)
+	return form
 }
 
 func TestAdminPoolsPageShowsTheEditForms(t *testing.T) {

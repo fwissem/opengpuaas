@@ -683,8 +683,10 @@ func TestAdminTeamAccessRefusesAPoolWhoseDefaultFlipped(t *testing.T) {
 	if rec := s.adminPost(t, "/admin/teams/team-a/pools/pool-a", "root", form, true); rec.Code != http.StatusConflict {
 		t.Errorf("a form without poolDefault: %d, want 409", rec.Code)
 	}
-	// A page drawn after the flip says false, and saves.
+	// A page drawn after the flip says false, and saves (confirmed: the
+	// quota goes below what the team holds).
 	form.Set("poolDefault", "false")
+	form.Set(fieldConfirm, confirmYes)
 	if rec := s.adminPost(t, "/admin/teams/team-a/pools/pool-a", "root", form, true); rec.Code != http.StatusSeeOther {
 		t.Errorf("a save for the default the form was drawn for: %d %s", rec.Code, rec.Body.String())
 	}
@@ -818,6 +820,7 @@ func TestAdminQuotaNotInWholeGBIsShownExactlyAndKept(t *testing.T) {
 		off[k] = v
 	}
 	off.Del("access")
+	off.Set(fieldConfirm, confirmYes) // switching off is confirmed (the rule of 5 Dec 2026)
 	if rec := s.adminPost(t, "/admin/teams/team-a/pools/pool-a", "root", off, true); rec.Code != http.StatusSeeOther {
 		t.Fatalf("switching the pool off with the quota untouched: %d %s", rec.Code, mainContent(rec.Body.String()))
 	}

@@ -1016,7 +1016,12 @@ func (s *Server) handleAdminPoolSave(w http.ResponseWriter, r *http.Request, id 
 		redirectDone(w, r, done, "no-change")
 		return
 	}
-	what := poolChange(plainPoolTitle(s.catalog(r.Context()), name), gp.Spec, next.Spec)
+	title := plainPoolTitle(s.catalog(r.Context()), name)
+	if !s.confirmChange(w, r, id, change{title: "Change pool " + title + "?", verb: "Save", undo: undoBySettingBack,
+		back: routeAdminPools + "#pool-" + name, effects: s.poolReductions(r.Context(), name, title, gp.Spec, next.Spec)}) {
+		return
+	}
+	what := poolChange(title, gp.Spec, next.Spec)
 	addTrail(next, s.newTrailEntry(id, what, gp.Generation+1))
 	if !s.commitAdmin(w, r, id, next, false, routeAdminPools, "Back to the pools") {
 		return
@@ -1024,6 +1029,57 @@ func (s *Server) handleAdminPoolSave(w http.ResponseWriter, r *http.Request, id 
 	s.adminAudit(r.Context(), id, verbUpdate, resourceGPUPools, "", name, clusterRef(kindGPUPool, next),
 		reasonAdminPoolSaved, what+" (by "+id.User+")", "what", what)
 	redirectDone(w, r, done, "pool-saved")
+}
+
+// poolReductions says what a save of pool takes away (the rule of 5 Dec
+// 2026): the pool disabled, or its quota or lifetime limit per team lowered
+// below what a team holds in it.
+func (s *Server) poolReductions(ctx context.Context, pool, title string, old, next v1alpha1.GPUPoolSpec) []string {
+	var out []string
+	if old.Enabled && !next.Enabled {
+		out = append(out, "Pool "+title+" is disabled: no new reservation in it for any team; running reservations keep running.")
+	}
+	// The most a team holds in the pool, and the most by active Lifetime
+	// reservations; unknown when the inventory or the teams cannot be read.
+	var held, heldLifetime *resource.Quantity
+	inv, err := s.inventory.View(ctx, false)
+	td, terr := s.readTeams(ctx)
+	if err == nil && terr == nil {
+		byTeam, lifetimeByTeam := map[string]resource.Quantity{}, map[string]resource.Quantity{}
+		for _, h := range inv.quotaHeld[pool] {
+			m, ok := td.snap.Of(h.Namespace)
+			if !ok {
+				continue
+			}
+			q := byTeam[m.Team]
+			q.Add(h.Memory)
+			byTeam[m.Team] = q
+			if h.Lifetime {
+				q := lifetimeByTeam[m.Team]
+				q.Add(h.Memory)
+				lifetimeByTeam[m.Team] = q
+			}
+		}
+		held, heldLifetime = mostHeld(byTeam), mostHeld(lifetimeByTeam)
+	}
+	if lowered(old.TeamQuota, next.TeamQuota, held) {
+		out = append(out, "The quota per team in pool "+title+" becomes "+gbText(next.TeamQuota)+" while "+heldText(held)+" by one team: no new reservation for a team over it until it frees some; running reservations keep running.")
+	}
+	if lowered(old.LifetimeLimit, next.LifetimeLimit, heldLifetime) {
+		out = append(out, "The lifetime limit per team in pool "+title+" becomes "+gbText(next.LifetimeLimit)+" while "+heldText(heldLifetime)+" by one team's active Lifetime reservations: no Lifetime request is activated for a team over it until it frees some.")
+	}
+	return out
+}
+
+// mostHeld is the largest of the figures by team, zero when there is none.
+func mostHeld(byTeam map[string]resource.Quantity) *resource.Quantity {
+	var most resource.Quantity
+	for _, q := range byTeam {
+		if q.Cmp(most) > 0 {
+			most = q
+		}
+	}
+	return &most
 }
 
 // clusterRef is the event reference of a cluster-scoped object of this API.

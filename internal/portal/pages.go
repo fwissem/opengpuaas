@@ -50,6 +50,7 @@ type pageData struct {
 	Assign    *assignPage
 	Message   *messagePage
 	Confirm   *confirmPage
+	Change    *changePage
 	// AdminSection is the Admin view's section shown, the current entry of
 	// the side menu's Administration group; the Admin* fields are the data
 	// of its pages.
@@ -183,7 +184,7 @@ func parseTextTime(s string) (time.Time, error) {
 func parsePages(files fs.FS) (map[string]*template.Template, error) {
 	pages := map[string]*template.Template{}
 	names := []string{
-		"inventory", "namespaces", "assign", "message", "confirm", "admin", "admin_fragmentation", "admin_pools",
+		"inventory", "namespaces", "assign", "message", "confirm", "confirm_change", "admin", "admin_fragmentation", "admin_pools",
 		"admin_teams", "admin_team", "admin_settings", "admin_approvals", "admin_namespaces", "relogin", "signout",
 		"help", "billing", "admin_billing", "admin_guide", "admin_past", "admin_settings_mig", "admin_overview",
 	}
