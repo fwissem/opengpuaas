@@ -994,13 +994,15 @@ func TestPortalRole(t *testing.T) {
 	banned := []string{"pods", "secrets", "configmaps", "resourceclaims", "resourceclaimtemplates", "resourcequotas"}
 	got := map[string][]string{}
 	for _, rule := range role.Rules {
+		// The two policies that fence the administrator's token (decisions
+		// 24 and 35), get by name only.
 		fence := slices.Equal(rule.APIGroups, []string{"admissionregistration.k8s.io"}) &&
-			slices.Equal(rule.ResourceNames, []string{fencePolicy})
+			slices.Equal(rule.ResourceNames, []string{fencePolicy, writeProtectionPolicy}) && slices.Equal(rule.Verbs, []string{"get"})
 		if len(rule.NonResourceURLs) > 0 || (len(rule.ResourceNames) > 0 && !fence) {
 			t.Errorf("rule %+v: no non-resource URLs or resource names expected", rule)
 		}
 		if slices.Contains(rule.APIGroups, "admissionregistration.k8s.io") && !fence {
-			t.Errorf("rule %+v: the portal may read namespace-label-fence only, by name", rule)
+			t.Errorf("rule %+v: the portal may get namespace-label-fence and opengpuaas-write-protection only, by name", rule)
 		}
 		for _, v := range rule.Verbs {
 			if strings.Contains(v, "*") {
@@ -1354,17 +1356,48 @@ func TestControllerRestrictionsSystemNamespaceMatchesRule(t *testing.T) {
 	}
 }
 
-// TestLabelerRole checks the role scope target of decision 24: the
+// TestPortalHasNoInstallObjectRight: decision 35 gives the portal's
+// ServiceAccount no right on the install object; the MIG switch writes it
+// with the administrator's own token. Neither the portal's ClusterRole nor
+// its Role on the parameters holds a rule on opengpuaas (TestPortalRole pins
+// the ClusterRole's exact rules).
+func TestPortalHasNoInstallObjectRight(t *testing.T) {
+	t.Parallel()
+	var role rbacv1.ClusterRole
+	decodeOne(t, "portal/clusterrole.yaml", &role)
+	rules := role.Rules
+	for _, doc := range manifestDocs(t, "portal/params-role.yaml") {
+		var r rbacv1.Role
+		if err := yaml.Unmarshal(doc, &r); err != nil {
+			t.Fatal(err)
+		}
+		rules = append(rules, r.Rules...)
+	}
+	installObject := func(res string) bool {
+		return res == "*" || res == "opengpuaas" || strings.HasPrefix(res, "opengpuaas/")
+	}
+	for _, r := range rules {
+		if slices.ContainsFunc(r.Resources, installObject) && (slices.Contains(r.APIGroups, "opengpuaas.io") || slices.Contains(r.APIGroups, "*")) {
+			t.Errorf("the portal's ServiceAccount holds %+v on the install object", r)
+		}
+	}
+}
+
+// TestLabelerRole checks the role scope target of decisions 24 and 35: the
 // ClusterRole opengpuaas-namespace-labeler grants exactly get and patch on
-// namespaces, and no binding anywhere in deploy/base names it. It is the
-// reference of the scope role:opengpuaas-namespace-labeler:*, which narrows
-// an administrator's own token to what that user may already do; bound to a
-// subject it would be a grant.
+// namespaces and on the install object OpenGPUaaS named cluster, and no
+// binding anywhere in deploy/base names it. It is the reference of the scope
+// role:opengpuaas-namespace-labeler:*, which narrows an administrator's own
+// token to what that user may already do; bound to a subject it would be a
+// grant.
 func TestLabelerRole(t *testing.T) {
 	t.Parallel()
 	var role rbacv1.ClusterRole
 	decodeOne(t, "portal/labeler-clusterrole.yaml", &role)
-	want := []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"namespaces"}, Verbs: []string{"get", "patch"}}}
+	want := []rbacv1.PolicyRule{
+		{APIGroups: []string{""}, Resources: []string{"namespaces"}, Verbs: []string{"get", "patch"}},
+		{APIGroups: []string{"opengpuaas.io"}, Resources: []string{"opengpuaas"}, ResourceNames: []string{"cluster"}, Verbs: []string{"get", "patch"}},
+	}
 	if role.Kind != "ClusterRole" || role.Name != auth.LabelerRole || role.AggregationRule != nil || !reflect.DeepEqual(role.Rules, want) {
 		t.Errorf("%s %s (aggregation %v) rules %+v, want ClusterRole %s with exactly %+v", role.Kind, role.Name, role.AggregationRule, role.Rules, auth.LabelerRole, want)
 	}
