@@ -62,7 +62,7 @@ This guide is for the administrators of OpenGPUaaS: the people who decide who ge
 
 ## How to work with it
 
-The portal's pages are in the side menu on its left. Administrators also see the menu's **Administration** group, with the pages named below: Overview, Reservations, Namespaces, Teams, Pools, Settings, Approvals, Fragmentation, Billing and Guide. While Lifetime requests wait for a decision, every page shows their number twice: on the **Approvals** entry of the menu and on a bell in the top bar, which leads to Approvals; at zero, neither shows. The portal is dark by default; **Light theme** in the top bar switches it, for this browser only. The menu stays in place while a long page scrolls. On a screen narrower than 1,200 pixels the menu folds away; the menu button at the top left opens it.
+The portal's pages are in the side menu on its left. Administrators also see the menu's **Administration** group, with the pages named below: Overview, Reservations, Namespaces, Teams, Pools, Settings, Approvals, Fragmentation, Billing and Guide. While Lifetime requests wait for a decision, every page shows their number twice: on the **Approvals** entry of the menu and on a bell in the top bar, which leads to Approvals; at zero, neither shows. The portal is dark by default; **Switch to light theme** in the top bar switches it, for this browser only. The menu stays in place while a long page scrolls. On a screen narrower than 1,200 pixels the menu folds away; the menu button at the top left opens it.
 
 ### Give a namespace GPU access
 
@@ -147,7 +147,7 @@ One MIG mode applies to the whole cluster: **Static** (the default) or **Dynamic
 ### Read the usage and the billing report, and export it
 
 1. Open **Reservations** in the Administration menu. The usage of each reservation (active, idle since, release at) and its peak over the reserved size are in its row and its detail panel. The page queries no monitoring system: the figures are those the platform publishes on each reservation, at most every 5 minutes.
-2. Open **Billing** in the Administration menu (the **Billing** above it is a user's own report). Choose the month and how to group (team, organisation, namespace, pool, card model or kind), then press **Show report**.
+2. Open **Billing** in the Administration menu (the **Billing** above it is a user's own report). Choose the month and how to group (team, namespace, pool, card model or kind; organisation too when an organisation key is set), then press **Show report**.
 3. Press **Export CSV** or **Export JSON** for every billable interval of the month, for a billing system. Each interval names the node of its GPU (column `node`, last). The node of a reservation is also in `oc get gpureservation -A` (column Node), and on the Inventory and Pools pages each card reads "Card 1 on node" and the node, for administrators only. A month still running shows "As of" and its figures grow; a closed month no longer changes.
 4. Hours without a price weight are shown as unpriced, never as zero: set a price weight on the **Pools** page so that later hours are priced.
 

@@ -26,7 +26,7 @@ The sections below explain each step in full.
 
 ## Find your way in the console
 
-- **Dark by default.** The portal opens in a dark theme. Press **Light theme** in the top bar to switch to light, and again to go back. The choice is kept in this browser only, never on the server. Without JavaScript the pages stay dark.
+- **Dark by default.** The portal opens in a dark theme. Press **Switch to light theme** in the top bar to switch to light, and **Switch to dark theme** to go back. The choice is kept in this browser only, never on the server. Without JavaScript the pages stay dark.
 - **The menu.** The side menu holds Inventory, My namespaces, Reserve a GPU, Billing and Help, each with its icon. On a wide screen, the menu button at the top left folds the menu to its icons, and this browser remembers it. On a screen narrower than 1,200 pixels, the menu button opens the menu over the page.
 - **Sizes and times.** Sizes read in GB (a GB is 2^30 bytes); `oc` and the API keep their own form, such as `20Gi`. Dates and times are in your browser's time zone, except on the charts, which say UTC.
 
@@ -227,7 +227,7 @@ Each reservation that holds a GPU has a **Usage** block on [My namespaces](/name
 6. **Last 24 hours** and **Last 14 days** switch every chart of the page. The 24 hours are in 5-minute steps by default, the 14 days by the hour. Each reservation's row also has a small line of its GPU use over the last 24 hours.
 7. **Show as table** opens the same figures as a table, for a screen reader or to copy them.
 
-A new reservation reads "No measurements yet. The first is expected at" and a time. A reservation that no pod uses yet reads "No pod uses this reservation yet, so there is nothing to measure." "Usage is not measured on this cluster." means the cluster has no activity source: nothing is flagged idle there. A gap in a line is a time without a reading. The charts show your own namespaces' reservations only.
+A new reservation reads "No measurements yet. The first is expected at" and a time; once that time has passed without a reading, "Nothing has been measured yet; while usage cannot be measured, nothing is flagged or released." A reservation that no pod uses yet reads "No pod uses this reservation yet, so there is nothing to measure." "Usage is not measured on this cluster." means the cluster has no activity source: nothing is flagged idle there. A gap in a line is a time without a reading. The charts show your own namespaces' reservations only.
 
 ## What the messages mean
 

@@ -162,7 +162,14 @@ type cardCharts struct {
 	Empty  string
 	Charts []template.HTML
 	Table  template.HTML
+	// Note says why a card has fewer charts than another of its pool: no
+	// power or temperature reading (decision 42).
+	Note string
 }
+
+// cardChartKinds is the number of charts of a card whose source gives
+// every reading: memory, use, power and temperature.
+const cardChartKinds = 4
 
 // addCardCharts sets the card charts of rows: the cards chosen in page
 // order up to the bound, their histories read cardHistoryFetchers at a time,
@@ -172,7 +179,22 @@ func (s *Server) addCardCharts(ctx context.Context, rows []poolAdmin) {
 	gets, skipped := 0, 0
 	sem := make(chan struct{}, cardHistoryFetchers)
 	var wg sync.WaitGroup
-	defer wg.Wait()
+	defer func() {
+		wg.Wait()
+		for i := range rows {
+			fullest := 0
+			for _, c := range rows[i].CardCharts {
+				if c != nil {
+					fullest = max(fullest, len(c.Charts))
+				}
+			}
+			for _, c := range rows[i].CardCharts {
+				if c != nil && len(c.Charts) > 0 && len(c.Charts) < fullest && fullest == cardChartKinds {
+					c.Note = "No power or temperature reading for this card."
+				}
+			}
+		}
+	}()
 	for i := range rows {
 		row := &rows[i]
 		row.CardCharts = make([]*cardCharts, len(row.Cards))

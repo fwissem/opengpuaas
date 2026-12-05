@@ -210,3 +210,19 @@ func removeRule(rules []rule, gone rule) []rule {
 	}
 	return out
 }
+
+// Decision 42: once reservations of a namespace ended, its empty state says
+// "No reservation is held now."; "No reservations yet" stays for a namespace
+// that never had one.
+func TestNamespacesEmptyStateAfterReservationsEnded(t *testing.T) {
+	t.Parallel()
+	s, mem := newBillingServer(t) // team-b has records this month, team-c none
+	putRecords(t, mem, pastRecord("n1", "team-b", time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), 1, v1alpha1.UsageEndDeleted))
+	body := s.do("GET", "/namespaces", "alice").Body.String()
+	if teamB := namespaceSection(body, "team-b"); !strings.Contains(teamB, "No reservation is held now.") || strings.Contains(teamB, "No reservations yet") {
+		t.Errorf("team-b, with a past reservation:\n%s", textOf(teamB))
+	}
+	if teamC := namespaceSection(body, "team-c"); !strings.Contains(teamC, "No reservations yet") {
+		t.Errorf("team-c, without any:\n%s", textOf(teamC))
+	}
+}

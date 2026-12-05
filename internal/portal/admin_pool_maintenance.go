@@ -154,37 +154,46 @@ func clearMaintenance(spec *v1alpha1.GPUPoolSpec, card string) (string, error) {
 // the inventory now.
 func (s *Server) saveMaintenance(w http.ResponseWriter, r *http.Request, id auth.Identity, gp *v1alpha1.GPUPool, action string) {
 	next := gp.DeepCopy()
-	var what string
+	inv, ok := s.inventoryView(w, r)
+	if !ok {
+		return
+	}
+	var cards []CardView
+	if i := slices.IndexFunc(inv.Pools, func(p PoolView) bool { return p.Name == gp.Name }); i >= 0 {
+		cards = inv.Pools[i].Cards
+	}
+	// The trail names the pool and the cards as the page does (decision 42),
+	// and each action has its own confirmation.
+	var what, flash string
 	var err error
 	switch action {
 	case actionSetMaintenance:
-		inv, ok := s.inventoryView(w, r)
-		if !ok {
-			return
-		}
-		var cards []CardView
-		if i := slices.IndexFunc(inv.Pools, func(p PoolView) bool { return p.Name == gp.Name }); i >= 0 {
-			cards = inv.Pools[i].Cards
-		}
 		var names []string
+		field := r.PostForm.Get(formMaintenanceFrom)
 		if names, err = maintenanceCards(r.PostForm.Get(formMaintenanceTarget), cards); err == nil {
-			what, err = setMaintenance(&next.Spec, names, r.PostForm.Get(formMaintenanceFrom), s.now().UTC())
+			if _, err = setMaintenance(&next.Spec, names, field, s.now().UTC()); err == nil {
+				from, _ := time.Parse(maintenanceInput, field) // parsed by setMaintenance
+				what, flash = cardWords(names, cards)+" in maintenance from "+from.Format(maintenanceText), "maintenance-set"
+			}
 		}
 	case actionClearMaintenance:
-		what, err = clearMaintenance(&next.Spec, r.PostForm.Get(formMaintenanceCard))
+		card := r.PostForm.Get(formMaintenanceCard)
+		if _, err = clearMaintenance(&next.Spec, card); err == nil {
+			what, flash = cardWords([]string{card}, cards)+" out of maintenance", "maintenance-cleared"
+		}
 	}
 	if err != nil {
 		s.adminRefuse(w, r, id, routeAdminPools, "Back to the pools", http.StatusUnprocessableEntity, invalidTitle, err.Error()+".")
 		return
 	}
-	what = "Pool " + gp.Name + ": " + what
+	what = "Pool " + plainPoolTitle(inv.catalog, gp.Name) + ": " + what
 	addTrail(next, s.newTrailEntry(id, what, gp.Generation+1))
 	if !s.commitAdmin(w, r, id, next, false, routeAdminPools, "Back to the pools") {
 		return
 	}
 	s.adminAudit(r.Context(), id, verbUpdate, resourceGPUPools, "", gp.Name, clusterRef(kindGPUPool, next),
 		reasonAdminPoolSaved, what+" (by "+id.User+")", "what", what)
-	redirectDone(w, r, routeAdminPools+"#maintenance-"+gp.Name, "pool-saved")
+	redirectDone(w, r, routeAdminPools+"#maintenance-"+gp.Name, flash)
 }
 
 // maintenanceRow is a card of spec.maintenance on the Pools page.
@@ -287,8 +296,9 @@ type poolMaintenance struct {
 	Targets  []maintenanceTarget
 	Rows     []maintenanceRow
 	CopyText string
-	// Min is the earliest date the form proposes, the next minute in UTC.
-	Min string
+	// Min is the earliest date the form proposes, the next minute in UTC;
+	// Now the time now in UTC (HH:MM), beside the input's zone.
+	Min, Now string
 }
 
 // poolMaintenanceOf is the Maintenance block of the pool with object gp.
@@ -296,7 +306,22 @@ func poolMaintenanceOf(gp *v1alpha1.GPUPool, title string, cards []CardView, gas
 	m := poolMaintenance{Targets: maintenanceTargets(cards), Rows: maintenanceRows(gp, cards, gas, now)}
 	m.CopyText = maintenanceCopy(title, m.Rows)
 	m.Min = now.UTC().Truncate(time.Minute).Add(time.Minute).Format(maintenanceInput)
+	m.Now = now.UTC().Format("15:04")
 	return m
+}
+
+// cardWords names cards as the page does, "Card #2 (GPU-1)"; a value no
+// card of the pool has is named alone.
+func cardWords(ids []string, cards []CardView) string {
+	out := make([]string, 0, len(ids))
+	for _, id := range slices.Sorted(slices.Values(ids)) {
+		word := id
+		if i := slices.IndexFunc(cards, func(c CardView) bool { return c.Attribute == id }); i >= 0 {
+			word = fmt.Sprintf("Card #%d (%s)", cards[i].Number, id)
+		}
+		out = append(out, word)
+	}
+	return strings.Join(out, ", ")
 }
 
 // cardMaintenance is the earliest date from which a card holding a device

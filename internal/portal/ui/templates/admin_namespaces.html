@@ -2,7 +2,7 @@
 {{define "content"}}
 <div class="page-header">
   <h1>Namespaces</h1>
-  <p class="muted">Every namespace with its team, organisation and GPU service level. A save changes the namespace's labels with your own cluster rights: it needs patch on namespaces, which a cluster administrator has. The portal itself cannot change a namespace.</p>
+  <p class="muted">{{if .AdminN.OrgKey}}Every namespace with its team, organisation and GPU service level.{{else}}Every namespace with its team and GPU service level. Organisations are off (no organisation label key is set).{{end}} A save changes the namespace's labels with your own cluster rights: it needs patch on namespaces, which a cluster administrator has. The portal itself cannot change a namespace.</p>
 </div>
 {{$csrf := $.CSRF}}{{$field := $.CSRFField}}
 {{with .AdminN}}
@@ -46,6 +46,7 @@
         <td class="nowrap">{{if .Level}}{{.Level}}{{else}}<span class="label label-red">No level</span>{{end}}</td>
         <td class="num">{{.Held}}</td>
         <td>
+          {{if not .Writable}}<p class="muted">ask a cluster administrator</p>{{end}}
           <form method="post" action="/admin/namespaces/{{.Name}}" class="inline-form">
             <input type="hidden" name="{{$field}}" value="{{$csrf}}">
             <input type="hidden" name="resourceVersion" value="{{.Version}}">

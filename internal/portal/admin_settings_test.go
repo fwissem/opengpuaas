@@ -103,7 +103,7 @@ func TestSettingsPageShowsKeysAndCounts(t *testing.T) {
 		}
 	}
 	// team-a, team-b, team-c are one team each; other has an empty value.
-	for label, n := range map[string]int{"Teams": 3, "Namespaces with a team": 3, "Namespaces without a team": 1} {
+	for label, n := range map[string]int{"Teams with a namespace": 3, "Namespaces with a team": 3, "Namespaces without a team": 1} {
 		if !regexp.MustCompile(`<dt>` + label + `</dt>\s*<dd>` + fmt.Sprint(n) + `</dd>`).MatchString(body) {
 			t.Errorf("no %q = %d in %s", label, n, body)
 		}

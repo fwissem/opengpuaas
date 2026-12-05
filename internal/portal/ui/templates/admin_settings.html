@@ -10,7 +10,7 @@
   <dl class="facts">
     <dt>Team label key</dt><dd><code>{{.TeamKey}}</code></dd>
     <dt>Organisation label key</dt><dd>{{if .OrgKey}}<code>{{.OrgKey}}</code>{{else}}organisations: off{{end}}</dd>
-    <dt>Teams</dt><dd>{{.Teams}}</dd>
+    <dt>Teams with a namespace</dt><dd>{{.Teams}}</dd>
     <dt>Namespaces with a team</dt><dd>{{.WithTeam}}</dd>
     <dt>Namespaces without a team</dt><dd>{{.WithoutTeam}}</dd>
   </dl>
@@ -150,7 +150,7 @@
 <section class="card" id="effect">
   <div class="card-title"><h2>Under these keys</h2></div>
   <dl class="facts">
-    <dt>Teams</dt><dd>{{.Teams}}</dd>
+    <dt>Teams with a namespace</dt><dd>{{.Teams}}</dd>
     <dt>Namespaces with a team</dt><dd>{{.WithTeam}}</dd>
     <dt>Namespaces without a team</dt><dd>{{.WithoutTeam}}</dd>
   </dl>

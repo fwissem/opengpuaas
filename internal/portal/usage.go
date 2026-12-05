@@ -103,13 +103,41 @@ func usageOf(a *v1alpha1.GPUReservation, v *AssignmentView, now time.Time) *Usag
 	}
 	u.figures(a, st)
 	u.state(reservation.LifetimeActive(a), v.Expired || v.Deleting, now)
-	// Unknown with no pod and nothing ever measured is not an unknown usage:
-	// there is nothing to measure yet (decision 42); the charts' empty
-	// sentence says so once.
-	if u.State == usageUnknown && nothingToMeasure(a) {
-		u.Label, u.StateWord, u.StateAt, u.StateNote = "", "No pod yet", nil, "nothing to measure"
+	// Unknown with nothing ever measured is not an unknown usage (decision
+	// 42): no chip; the charts' empty sentence says what is known. The Admin
+	// cell says whether a pod runs.
+	if u.State == usageUnknown && u.LastActivity == nil && u.PeakMemory == "" {
+		u.Label, u.StateAt = "", nil
+		u.StateWord, u.StateNote = "No figures yet", "nothing measured yet"
+		if len(a.Status.Consumers) == 0 {
+			u.StateWord, u.StateNote = "No pod yet", "nothing to measure"
+		}
 	}
 	return u
+}
+
+// sourceDownText is the sentence of a reservation whose usage is unknown
+// while the activity source itself is unavailable since t (decision 42).
+func sourceDownText(t time.Time) string {
+	return "Usage cannot be measured now: the activity source is unavailable since " + t.Format(timeFormat) + "; nothing is flagged or released."
+}
+
+// sayActivitySourceDown replaces, on every reservation of views whose usage
+// became unknown, the "unknown since" chip with the reason when the
+// activity source itself is unavailable, as every reservation of the
+// cluster (the cached inventory's) shows it: activitySource's rule.
+func sayActivitySourceDown(views []NamespaceView, every []v1alpha1.GPUReservation) {
+	since, down := sourceDownSince(every)
+	if !down {
+		return
+	}
+	for i := range views {
+		for j := range views[i].Assignments {
+			if u := views[i].Assignments[j].Usage; u != nil && u.State == usageUnknown && u.Label != "" {
+				u.Label, u.Note = "", sourceDownText(since)
+			}
+		}
+	}
 }
 
 // figures writes the lines and columns of the figures: the reserved size
@@ -447,8 +475,26 @@ func idleSettings(params map[string]string, reservations []v1alpha1.GPUReservati
 // None when they carry no Idle condition; unavailable when every one that
 // does is Unknown, since the earliest of their unknownSince.
 func activitySource(list []v1alpha1.GPUReservation) (text, class string) {
-	holding, measured, unknown := 0, 0, 0
-	since := time.Time{}
+	holding, measured, unknown, since := sourceCounts(list)
+	switch {
+	case holding == 0:
+		return "Not known yet: no reservation holds a GPU, so the controller has published no usage", ""
+	case measured == 0:
+		return "None: nothing is measured, so nothing is flagged or released", ""
+	case unknown == measured:
+		at := ""
+		if !since.IsZero() {
+			at = " since " + since.Format(timeFormat)
+		}
+		return "Configured on the controller: unavailable" + at, "label-red"
+	}
+	return "Configured on the controller: available", "label-green"
+}
+
+// sourceCounts are activitySource's counts over list: the reservations
+// holding a GPU, those with an Idle condition, those Unknown, and the
+// earliest unknownSince of the Unknown ones.
+func sourceCounts(list []v1alpha1.GPUReservation) (holding, measured, unknown int, since time.Time) {
 	for i := range list {
 		ga := &list[i]
 		if ga.Status.Phase != v1alpha1.PhaseReserved {
@@ -468,17 +514,13 @@ func activitySource(list []v1alpha1.GPUReservation) (text, class string) {
 			since = u.UnknownSince.UTC()
 		}
 	}
-	switch {
-	case holding == 0:
-		return "Not known yet: no reservation holds a GPU, so the controller has published no usage", ""
-	case measured == 0:
-		return "None: nothing is measured, so nothing is flagged or released", ""
-	case unknown == measured:
-		at := ""
-		if !since.IsZero() {
-			at = " since " + since.Format(timeFormat)
-		}
-		return "Configured on the controller: unavailable" + at, "label-red"
-	}
-	return "Configured on the controller: available", "label-green"
+	return holding, measured, unknown, since
+}
+
+// sourceDownSince tells that the activity source is unavailable, as
+// activitySource judges it (every measured reservation Unknown), and since
+// when.
+func sourceDownSince(list []v1alpha1.GPUReservation) (time.Time, bool) {
+	_, measured, unknown, since := sourceCounts(list)
+	return since, measured > 0 && unknown == measured
 }

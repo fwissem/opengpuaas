@@ -187,7 +187,7 @@ const logoImages = `<img class="logo logo-on-dark" src="/static/brand/opengpuaas
 
 // themeSwitch is the masthead's light/dark switch (decision 37), hidden
 // until portal.js shows it: without script it could do nothing.
-const themeSwitch = `<button type="button" class="theme-switch" id="theme-switch" aria-pressed="false" hidden>Light theme</button>`
+const themeSwitch = `<button type="button" class="theme-switch" id="theme-switch" aria-pressed="false" hidden>Switch to light theme</button>`
 
 // brandFiles are the SHA-256 of the logo files (decision 39), copied byte
 // for byte from the owner's brand folder: a changed logo needs a deliberate
@@ -309,7 +309,9 @@ func TestThemeSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 	js := string(src)
-	for _, want := range []string{"'opengpuaas-theme'", "'opengpuaas-menu'", "getElementById('theme-switch')", "setAttribute('aria-pressed'", "classList.toggle('pf-v6-theme-dark'"} {
+	// Decision 42: the label names what pressing does, in both looks.
+	for _, want := range []string{"'opengpuaas-theme'", "'opengpuaas-menu'", "getElementById('theme-switch')", "setAttribute('aria-pressed'", "classList.toggle('pf-v6-theme-dark'",
+		"button.textContent = light ? 'Switch to dark theme' : 'Switch to light theme'"} {
 		if !strings.Contains(js, want) {
 			t.Errorf("portal.js lacks %q", want)
 		}
@@ -729,6 +731,11 @@ func TestStylesheetLetsTheShellGrowWithThePage(t *testing.T) {
 	if !regexp.MustCompile(`\.shell \.sidebar \{[^}]*position: sticky; inset-block-start: var\(--gp-masthead-h\);`).Match(css) {
 		t.Error("portal.css does not make .shell .sidebar sticky under the masthead")
 	}
+	// Decision 42: a page landing on a reservation or a namespace card keeps
+	// its title row under the sticky masthead, not behind it.
+	if !strings.Contains(string(css), ".assignment, .shell .card[id] { scroll-margin-top: calc(var(--gp-masthead-h) + var(--gp-s3)); }") {
+		t.Error("portal.css gives the anchored cards and reservations no scroll margin for the masthead")
+	}
 }
 
 // Decision 41: an administrator sees the Lifetime requests waiting from every
@@ -748,6 +755,10 @@ func TestApprovalsBellOnEveryAdministratorPage(t *testing.T) {
 		body := s.do(http.MethodGet, path, "root").Body.String()
 		if !strings.Contains(body, badge) || !strings.Contains(body, bell) {
 			t.Errorf("the administrator's %s lacks the badge or the bell:\n%s", path, body[:min(len(body), 6000)])
+		}
+		// The Overview says it in a line too (decision 42).
+		if line := `<a href="/admin/approvals">1 Lifetime request waiting</a>`; (path == "/admin/overview") != strings.Contains(body, line) {
+			t.Errorf("%s: the Overview's line %q is %v", path, line, strings.Contains(body, line))
 		}
 	}
 	for _, path := range userPages {
@@ -972,5 +983,31 @@ func TestStylesheetFloor(t *testing.T) {
 	}
 	if !strings.Contains(css, "@media (prefers-reduced-motion: reduce) {") {
 		t.Error("portal.css has no reduced-motion block")
+	}
+}
+
+// Decision 42: a row menu (details.kebab) closes when another one opens, on
+// Escape and on a click elsewhere, so an open menu never blocks the kebab
+// of the row below.
+func TestPortalScriptClosesTheRowMenus(t *testing.T) {
+	t.Parallel()
+	src, err := fs.ReadFile(ui.Static(), "portal.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"querySelectorAll('details.kebab')", "addEventListener('toggle'", "e.key !== 'Escape'", "d.open = false"} {
+		if !strings.Contains(string(src), want) {
+			t.Errorf("portal.js lacks %q", want)
+		}
+	}
+	// The next row's toggle paints above an open menu, under the masthead.
+	css, err := fs.ReadFile(ui.Static(), "portal.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{".kebab > summary { position: relative; z-index: 3; }", ".kebab-menu { position: absolute; z-index: 2;"} {
+		if !strings.Contains(string(css), want) {
+			t.Errorf("portal.css lacks %q", want)
+		}
 	}
 }

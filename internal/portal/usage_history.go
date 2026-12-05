@@ -447,12 +447,21 @@ func (h *historyReads) empty(ga *v1alpha1.GPUReservation, spec *v1alpha1.GPUUsag
 		return "Usage is not measured on this cluster."
 	case spec == nil && nothingToMeasure(ga):
 		return noPodText
+	case spec == nil && ga.Status.Usage != nil && ga.Status.Usage.LastActivity != nil:
+		// Figures exist (the status) but no history object yet.
+		return "No usage history yet."
 	case spec == nil:
+		// The first fine slot to close, then its write (the first hour for
+		// the 14 days); once that time has passed, the promise is not
+		// repeated (decision 42).
+		wait := v1alpha1.HistoryFineStep + time.Minute
 		if h.rng == range14d {
-			// The first hour to close, then its write.
-			return "No measurements yet. The first is expected within " + spanText(2*v1alpha1.HistoryCoarseStep) + "."
+			wait = 2 * v1alpha1.HistoryCoarseStep
 		}
-		return noHistoryYet()
+		if h.now.Sub(reservedSince(ga)) > wait {
+			return "Nothing has been measured yet; while usage cannot be measured, nothing is flagged or released."
+		}
+		return "No measurements yet. The first is expected within " + spanText(wait) + "."
 	}
 	step := v1alpha1.HistoryCoarseStep
 	if h.rng == range24h {
@@ -476,6 +485,15 @@ func firstExpected(from time.Time, step time.Duration) string {
 		at = t.Add(time.Minute)
 	}
 	return "No measurements yet. The first is expected at " + at.UTC().Format(timeFormat) + "."
+}
+
+// reservedSince is when ga came to hold its GPU: the Reserved condition's
+// last transition, else its creation.
+func reservedSince(ga *v1alpha1.GPUReservation) time.Time {
+	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved); c != nil && c.Status == metav1.ConditionTrue && !c.LastTransitionTime.IsZero() {
+		return c.LastTransitionTime.Time
+	}
+	return ga.CreationTimestamp.Time
 }
 
 // noHistoryYet says when the first reading of a history not yet written

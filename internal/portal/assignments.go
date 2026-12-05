@@ -190,6 +190,21 @@ type AssignmentView struct {
 	CanLifetime bool `json:"-"`
 	// WaitingText is the place in the waiting list in words.
 	WaitingText string `json:"-"`
+	// StatusText is the status line of My namespaces (decision 42): the
+	// portal's sentence for a known state, never a reason code; empty for a
+	// Reserved one. Placed tells that it holds its GPU; InFlight that it is
+	// being placed, waiting or released (the page then refreshes itself).
+	StatusText string `json:"-"`
+	Placed     bool   `json:"-"`
+	InFlight   bool   `json:"-"`
+	// ExtendAtMax says why Extend is not offered: the duration is at the
+	// level's maximum.
+	ExtendAtMax string `json:"-"`
+	// MaintenanceHold is the sentence of a card in maintenance, one of Holds.
+	MaintenanceHold string `json:"-"`
+	// LifetimeZero tells that the team's lifetime limit in the pool is 0: a
+	// request waits until an administrator sets one.
+	LifetimeZero bool `json:"-"`
 	// Charts are the usage charts of My namespaces and Spark the sparkline
 	// of its row (usage_history.go); nil and empty when not read.
 	Charts *UsageCharts  `json:"-"`
@@ -263,6 +278,12 @@ func poolTitle(cat *pools.Catalog, pool string) string {
 		return readableName(p.Title)
 	}
 	return pool
+}
+
+// plainPoolTitle is poolTitle with plain spaces, for the trail and the
+// events.
+func plainPoolTitle(cat *pools.Catalog, pool string) string {
+	return strings.ReplaceAll(poolTitle(cat, pool), nbsp, " ")
 }
 
 // readParams reads the data of the policy parameters: nil, and no error,
@@ -566,14 +587,13 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 		v.MaintenanceFrom = maintenanceFrom.UTC().Format(maintenanceText)
 	}
 	if c := meta.FindStatusCondition(st.Conditions, v1alpha1.ConditionMaintenance); c != nil && c.Status == metav1.ConditionTrue {
+		// The chip carries no date: the sentence says it once (decision 42).
 		v.Maintenance, v.MaintenanceClass = "Maintenance scheduled", "label-yellow"
-		if inMaintenance {
-			v.Maintenance = "Maintenance " + v.MaintenanceFrom
-		}
 		if c.Reason == v1alpha1.ReasonMaintenanceInProgress {
 			v.Maintenance, v.MaintenanceClass = "In maintenance", "label-red"
 		}
-		v.Holds = append(v.Holds, strings.TrimSuffix(truncateMessage(c.Message), ".")+".")
+		v.MaintenanceHold = maintenanceHold(a, &v, c, maintenanceFrom, inMaintenance)
+		v.Holds = append(v.Holds, v.MaintenanceHold)
 	}
 	// The proposal: the level's default duration from now, as a duration
 	// counted from creation, rounded up to the hour, never below the current
@@ -589,20 +609,27 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 	}
 	v.RenewDefault = formatDuration(proposal)
 	v.lifetimeChip(a)
+	if v.Lifetime {
+		v.CanRenew = false // it never ends (decision 42)
+	}
 	// Extend (My namespaces): whole days, up to the creation plus the level's
 	// maximum; none for an active Lifetime, which never expires. An expired
 	// one needs the days that bring its end past now (ExtendMin) and proposes
 	// those plus the level's default; none when the maximum cannot.
 	if v.CanRenew && durationHeld == "" && !v.Lifetime && timed.Maximum > 0 && current > 0 {
 		v.ExtendMax = int((timed.Maximum - current) / day)
-		v.ExtendBound = "at most " + a.CreationTimestamp.Add(timed.Maximum).UTC().Format("2006-01-02 15:04 UTC") +
-			" (" + daysText(timed.Maximum) + " in total at level " + level + ")"
+		// The days still addable, in days (decision 42).
+		v.ExtendBound = fmt.Sprintf("You can add up to %d more %s; the maximum at level %s is %s in total.",
+			v.ExtendMax, dayWord(v.ExtendMax), level, daysText(timed.Maximum))
+		if current >= timed.Maximum {
+			v.ExtendAtMax = "At the maximum of level " + level + " (" + daysText(timed.Maximum) + " in total)."
+		}
 		// The card's maintenance date, when it comes first: the controller
 		// ends any renewal there.
 		if inMaintenance {
 			if d := maintenanceFrom.Sub(a.CreationTimestamp.Add(current)); d < time.Duration(v.ExtendMax)*day {
 				v.ExtendMax = int(d / day)
-				v.ExtendBound = "at most " + v.MaintenanceFrom + " (card in maintenance from then)"
+				v.ExtendBound = fmt.Sprintf("You can add up to %d more %s: the card goes into maintenance on %s.", v.ExtendMax, dayWord(v.ExtendMax), v.MaintenanceFrom)
 			}
 		}
 		need := daysToReach(a.CreationTimestamp.Add(current), now)
@@ -621,7 +648,56 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 	if v.Waiting = waitingOf(a); v.Waiting != nil {
 		v.WaitingText = fmt.Sprintf("position %d of %d, best effort", v.Waiting.Position, v.Waiting.Length)
 	}
+	// The state in the portal's words (decision 42): a reservation in flight
+	// offers neither the pod snippet nor Extend nor Request Lifetime.
+	v.Placed = st.Phase == v1alpha1.PhaseReserved && !v.Deleting
+	releasing := v.Deleting || st.Phase == v1alpha1.PhaseReleasing || v.Reason == v1alpha1.ReasonWaitingForClaimDeletion
+	v.InFlight = releasing || v.Waiting != nil || st.Phase == "" || st.Phase == v1alpha1.PhasePending
+	v.StatusText = statusText(&v, releasing)
+	if releasing || v.Waiting != nil {
+		v.CanExtend, v.CanLifetime = false, false
+	}
 	return v
+}
+
+// statusText is the status line of My namespaces: nothing for a Reserved
+// one (the chips and the device say it), one sentence for a waiting one with
+// the pool's display name, "Being released" for a releasing one, "Pending"
+// for one not placed yet, else the controller's message without its reason
+// code. The raw names stay under "Raw names".
+func statusText(v *AssignmentView, releasing bool) string {
+	switch {
+	case releasing:
+		return "Being released: the GPU goes back to the pool."
+	case v.Reason == v1alpha1.ReasonNoCapacity:
+		s := "Pool " + v.PoolTitle + " is full. Your reservation waits for a release"
+		if w := v.Waiting; w != nil {
+			s += fmt.Sprintf(": position %d of %d in the waiting list (best effort)", w.Position, w.Length)
+		}
+		return s + "; its time runs while it waits."
+	case v.Reason == "" || v.Reason == v1alpha1.ReasonReserved || v.Reason == v1alpha1.ReasonWaitingForAllocation:
+		// The chip says Reserved or Pending.
+		return ""
+	}
+	return v.Message
+}
+
+// maintenanceHold is the sentence of a reservation whose card goes into
+// maintenance (decision 42): the card by its display name and the date,
+// said once; the controller's words when the card is not known.
+func maintenanceHold(a *v1alpha1.GPUReservation, v *AssignmentView, c *metav1.Condition, from time.Time, known bool) string {
+	if !known || v.ReadableDevice == "" {
+		return strings.TrimSuffix(truncateMessage(c.Message), ".") + "."
+	}
+	card := "Card " + strings.SplitN(v.ReadableDevice, ",", 2)[0]
+	end := cmp.Or(v.ExpiresText, "its end")
+	switch {
+	case c.Reason == v1alpha1.ReasonMaintenanceInProgress:
+		return card + " is in maintenance since " + v.MaintenanceFrom + ", and the reservation runs until " + end + ": release it or reserve again on another card."
+	case reservation.HoldsPast(a, from):
+		return card + " goes into maintenance on " + v.MaintenanceFrom + ", and the reservation runs until " + end + ": release it before then or reserve again on another card."
+	}
+	return card + " goes into maintenance on " + v.MaintenanceFrom + ", after this reservation ends; it cannot be extended past that date."
 }
 
 // day is the unit of Extend and of the Assign form's duration.
@@ -670,7 +746,8 @@ func statusChip(phase v1alpha1.GPUReservationPhase, reason string, expired, dele
 	case reason == v1alpha1.ReasonQueued && (phase == "" || phase == v1alpha1.PhasePending):
 		return "Queued", "label-blue", "in-progress"
 	case phase == "":
-		return "New", "label-blue", "in-progress"
+		// Not placed yet: the Help's word (decision 42).
+		return "Pending", "label-blue", "in-progress"
 	case phase == v1alpha1.PhaseReserved:
 		return "Reserved", "label-green", "ok"
 	case phase == v1alpha1.PhasePending:
@@ -733,8 +810,10 @@ func (v *AssignmentView) lifetimeChip(a *v1alpha1.GPUReservation) {
 		v.Chip, v.ChipClass = "Lifetime requested, waiting for an administrator", "label-blue"
 		v.ChipNote = "Runs as Timed until " + until + " unless an administrator approves it."
 	case ap.Decision == v1alpha1.DecisionRefused:
-		v.Chip, v.ChipClass, v.ChipAlert = "Lifetime refused", "label-red", true
-		v.ChipNote = "Lifetime refused: " + strings.TrimSuffix(ap.Reason, ".") + ". Keeps running as Timed until " + until + "."
+		// Refused, it is a Timed reservation: the chip carries the reason
+		// and the Ends chip the date (decision 42).
+		v.Kind = string(v1alpha1.KindTimed)
+		v.Chip, v.ChipClass = "Lifetime refused: "+strings.TrimSuffix(ap.Reason, "."), "label-red"
 	default:
 		v.Chip, v.ChipClass = "Approved, waiting for room in the team's lifetime limit", "label-orange"
 		v.ChipNote = "Runs as Timed until " + until + "; it becomes Lifetime when the team's lifetime limit in the pool has room."
@@ -972,6 +1051,14 @@ type namespacesPage struct {
 	// Releases are the reservations with a release for inactivity
 	// scheduled, warned again at the top of the page.
 	Releases []AssignmentView
+	// TeamKey is the team label key in force: the page says that only the
+	// namespaces that carry it are listed (decision 42).
+	TeamKey string
+	// InFlight tells that a reservation is being placed, waiting or
+	// released: the page refreshes itself every 5 s and says so.
+	InFlight bool
+	// FiguresAsOf is when the quota figures were read, said once per page.
+	FiguresAsOf string
 }
 
 func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
@@ -988,8 +1075,16 @@ func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 	// The parameters are parsed once for every namespace of the page.
 	params, paramsErr := s.readParams(r.Context())
 	levels := s.levelSettingsOf(params, paramsErr)
-	cat := s.catalog(r.Context())
-	page := &namespacesPage{Namespaces: []NamespaceView{}}
+	// One cached inventory view: the names, and every reservation for the
+	// activity source's state.
+	var cat *pools.Catalog
+	var everyReservation []v1alpha1.GPUReservation
+	if inv, err := s.inventory.View(r.Context(), false); err != nil {
+		s.log.Warn("inventory unavailable; pools and devices are shown by their raw names", "error", err)
+	} else {
+		cat, everyReservation = inv.catalog, inv.reservations
+	}
+	page := &namespacesPage{Namespaces: []NamespaceView{}, TeamKey: keys.Team}
 	listed := make([]listedNamespace, len(list))
 	for i, n := range list {
 		listed[i] = listedNamespace{n, s.canListAssignments(r, id, n.Name)}
@@ -1000,6 +1095,7 @@ func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 		page.Namespaces = append(page.Namespaces, v)
 		page.AnyWritable = page.AnyWritable || n.Writable
 		for _, a := range v.Assignments {
+			page.InFlight = page.InFlight || a.InFlight
 			if a.Usage != nil && a.Usage.Banner != "" {
 				page.Releases = append(page.Releases, a)
 			}
@@ -1007,7 +1103,13 @@ func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 	}
 	if page.AnyWritable {
 		s.addTeams(r.Context(), page.Namespaces, keys)
+		for _, v := range page.Namespaces {
+			if page.FiguresAsOf = v.PoolsAsOf; page.FiguresAsOf != "" {
+				break
+			}
+		}
 	}
+	sayActivitySourceDown(page.Namespaces, everyReservation)
 	s.addCharts(r.Context(), page.Namespaces, reads, rng, params, cat)
 	s.addPast(r.Context(), page.Namespaces, cat, keys)
 	data := s.basePage(r, id, "namespaces")
@@ -1062,6 +1164,12 @@ func (s *Server) addTeams(ctx context.Context, views []NamespaceView, keys teams
 			v.NoLevel = textNoLevel(m.Team)
 		}
 		v.Pools, v.PoolsAsOf, v.PoolsProblem = reads.pools(v.Name, m.Team, snap, v.lvl.rank)
+		for i := range v.Assignments {
+			a := &v.Assignments[i]
+			if j := slices.IndexFunc(v.Pools, func(p TeamPoolView) bool { return p.Pool == a.Pool }); j >= 0 {
+				a.LifetimeZero = v.Pools[j].LifetimeZero
+			}
+		}
 		v.OthersHere = slices.ContainsFunc(snap.Namespaces(m.Team), func(ns string) bool { return ns != v.Name })
 		for _, ns := range snap.Namespaces(m.Team) {
 			if seen[ns] {

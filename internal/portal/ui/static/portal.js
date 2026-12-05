@@ -26,6 +26,8 @@
     var set = function (light) {
       root.classList.toggle('pf-v6-theme-dark', !light);
       button.setAttribute('aria-pressed', String(light));
+      // The label names what pressing does (decision 42).
+      button.textContent = light ? 'Switch to dark theme' : 'Switch to light theme';
     };
     set(!root.classList.contains('pf-v6-theme-dark'));
     button.hidden = false;
@@ -122,11 +124,18 @@
     });
   }
 
-  // The row menus (details.kebab): one open at a time, closed by a click
-  // elsewhere or by Escape, which gives the focus back to its toggle.
+  // The row menus (details.kebab): one open at a time (opening one closes
+  // the others, decision 42), closed by a click elsewhere or by Escape,
+  // which gives the focus back to its toggle.
   function menus() {
     var all = document.querySelectorAll('details.kebab');
     if (!all.length) return;
+    all.forEach(function (d) {
+      d.addEventListener('toggle', function () {
+        if (!d.open) return;
+        all.forEach(function (o) { if (o !== d && o.open) o.open = false; });
+      });
+    });
     document.addEventListener('click', function (e) {
       all.forEach(function (d) { if (d.open && !d.contains(e.target)) d.open = false; });
     });

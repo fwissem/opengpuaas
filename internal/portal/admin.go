@@ -255,6 +255,10 @@ type adminAssignmentsPage struct {
 	// administrator's command that gives a namespace its team back; empty
 	// when it cannot be read.
 	TeamLabel string
+	// SourceDown is since when the activity source is unavailable (every
+	// measured reservation Unknown), for the line under the table; empty
+	// while it is not.
+	SourceDown string
 	// Tiles are the figures over the table (adminTiles).
 	Tiles []tile
 }
@@ -307,6 +311,9 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 		matching = append(matching, a)
 	}
 	page.Total, page.Matching = len(list.Items), len(matching)
+	if since, down := sourceDownSince(list.Items); down {
+		page.SourceDown = since.Format(timeFormat)
+	}
 	slices.Sort(page.Namespaces)
 	slices.SortFunc(matching, func(a, b *v1alpha1.GPUReservation) int {
 		if page.Sort != "" {
@@ -353,6 +360,9 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 		for i := range v.Holds {
 			v.Holds[i] = withoutDate(v.Holds[i], v.ExpiresText)
 		}
+		// The maintenance sentence once, as the Problem (decision 42).
+		v.MaintenanceHold = withoutDate(v.MaintenanceHold, v.ExpiresText)
+		v.Holds = slices.DeleteFunc(v.Holds, func(h string) bool { return h != "" && h == v.MaintenanceHold })
 		row := reservationRow{AssignmentView: v, PoolSlice: poolSlice(a, v.PoolTitle), Decide: waitingDecision(a)}
 		row.Problem, row.ProblemText = adminProblem(a, &v)
 		page.Assignments = append(page.Assignments, row)
@@ -721,9 +731,9 @@ func adminProblem(ga *v1alpha1.GPUReservation, v *AssignmentView) (word, why str
 	}
 	if c := meta.FindStatusCondition(conds, v1alpha1.ConditionMaintenance); c != nil && c.Status == metav1.ConditionTrue {
 		if c.Reason == v1alpha1.ReasonMaintenanceInProgress {
-			return "In maintenance", words(c, "Its card is in maintenance and it still runs")
+			return "In maintenance", cmp.Or(v.MaintenanceHold, words(c, "Its card is in maintenance and it still runs"))
 		}
-		return "Maintenance scheduled", words(c, "Its card goes into maintenance before it ends")
+		return "Maintenance scheduled", cmp.Or(v.MaintenanceHold, words(c, "Its card goes into maintenance before it ends"))
 	}
 	if c := failing(v1alpha1.ConditionReserved, v1alpha1.ReasonMIGModeMismatch, v1alpha1.ReasonPoolModeMismatch); c != nil {
 		return "Mode mismatch", words(c, "The pool's mode and the request disagree")

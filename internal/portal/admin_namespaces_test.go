@@ -100,8 +100,8 @@ func TestAdminNamespacesPageListsEveryNamespace(t *testing.T) {
 	if strings.Contains(body, "kube-system") {
 		t.Error("a system namespace is listed")
 	}
-	if strings.Contains(body, "<th scope=\"col\">Organisation</th>") {
-		t.Error("the organisation column shows while the organisation key is off")
+	if strings.Contains(body, "<th scope=\"col\">Organisation</th>") || !strings.Contains(body, "Organisations are off (no organisation label key is set).") || strings.Contains(body, "its team, organisation and") {
+		t.Error("the organisation column shows, or the page promises organisations, while the organisation key is off")
 	}
 	for _, level := range []string{"default", "gold"} { // the fixture's levels
 		if !strings.Contains(body, `<option value="`+level+`"`) {
@@ -245,8 +245,8 @@ func TestAdminNamespacesReadOnlyWithoutPatch(t *testing.T) {
 	s.sar.mu.Unlock()
 	body := s.do("GET", "/admin/namespaces", "root").Body.String()
 	row := regexp1(t, body, `(?s)<tr id="ns-team-a">.*?</tr>`)
-	if !strings.Contains(row, "disabled") {
-		t.Errorf("team-a's form is not disabled for an administrator who cannot patch namespaces: %s", row)
+	if !strings.Contains(row, "disabled") || !strings.Contains(row, "ask a cluster administrator") {
+		t.Errorf("team-a's form is not disabled, or the row does not say whom to ask, for an administrator who cannot patch namespaces: %s", row)
 	}
 	if !strings.Contains(body, "oc label namespace") {
 		t.Error("the read-only page does not show the oc command")

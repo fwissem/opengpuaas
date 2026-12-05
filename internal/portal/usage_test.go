@@ -31,41 +31,100 @@ func withUsage(ga *v1alpha1.GPUReservation, u v1alpha1.GPUReservationUsage, idle
 	return ga
 }
 
-// Decision 42: a reservation no pod uses yet has nothing to measure: one
-// sentence says so, in place of "usage unknown" and the measurement forecast;
-// the Admin view's usage cell the same. A reservation whose pod ran and whose
-// figures stopped keeps "unknown since".
-func TestNoPodNothingToMeasure(t *testing.T) {
+// Decision 42: one statement about usage. No pod ever ran: "No pod uses this
+// reservation yet, so there is nothing to measure." and no chip; a pod runs
+// and no figure yet: the forecast of the first reading, and once that time
+// has passed "Nothing has been measured yet; while usage cannot be measured,
+// nothing is flagged or released."; figures stopped after figures existed:
+// the "unknown since" chip and the last figures, as before. The Admin
+// view's usage cell follows the same rules.
+func TestUsageSaysOneThing(t *testing.T) {
 	t.Parallel()
 	s := newAdminServer(t)
 	now := s.clk.Now()
-	idle := reservedAssignment("team-b", "idle", now.Add(-time.Hour), now.Add(23*time.Hour))
-	idle.Status.Consumers = nil
-	s.kube.put(withUsage(idle, v1alpha1.GPUReservationUsage{UnknownSince: at(s, -50*time.Minute)}, metav1.ConditionUnknown))
-	ran := reservedAssignment("team-b", "ran", now.Add(-3*time.Hour), now.Add(23*time.Hour))
-	ran.Status.Consumers = nil
-	s.kube.put(withUsage(ran, v1alpha1.GPUReservationUsage{LastActivity: at(s, -2*time.Hour), UnknownSince: at(s, -50*time.Minute)}, metav1.ConditionUnknown))
+	pods := []string{"pod-1"}
+	put := func(name string, age time.Duration, consumers []string, u v1alpha1.GPUReservationUsage, idle metav1.ConditionStatus) {
+		a := reservedAssignment("team-b", name, now.Add(-age), now.Add(23*time.Hour))
+		a.Status.Consumers = consumers
+		a.Status.Conditions[0].LastTransitionTime = metav1.NewTime(now.Add(-age))
+		s.kube.put(withUsage(a, u, idle))
+	}
+	put("nopod", time.Hour, nil, v1alpha1.GPUReservationUsage{UnknownSince: at(s, -50*time.Minute)}, metav1.ConditionUnknown)
+	put("fresh", time.Minute, pods, v1alpha1.GPUReservationUsage{UnknownSince: at(s, -time.Minute)}, metav1.ConditionUnknown)
+	put("stale", 20*time.Minute, pods, v1alpha1.GPUReservationUsage{UnknownSince: at(s, -20*time.Minute)}, metav1.ConditionUnknown)
+	put("ran", 3*time.Hour, nil, v1alpha1.GPUReservationUsage{LastActivity: at(s, -2*time.Hour), UnknownSince: at(s, -50*time.Minute)}, metav1.ConditionUnknown)
+	put("active", 3*time.Hour, pods, v1alpha1.GPUReservationUsage{LastActivity: at(s, -5*time.Minute), PeakMemory: sliceOf("9Gi")}, metav1.ConditionFalse)
 	body := namespacesBody(t, s)
 	const nothing = "No pod uses this reservation yet, so there is nothing to measure."
-	block := assignmentOf(t, body, "team-b", "idle")
-	if strings.Count(block, nothing) != 1 {
-		t.Errorf("a reservation without a pod does not say once %q:\n%s", nothing, block)
-	}
-	for _, not := range []string{"Usage unknown", "nknown since", "No measurements yet", "Last figures"} {
-		if strings.Contains(block, not) {
-			t.Errorf("a reservation without a pod says %q:\n%s", not, block)
+	const stale = "Nothing has been measured yet; while usage cannot be measured, nothing is flagged or released."
+	for name, tt := range map[string]struct{ want, lack []string }{
+		"nopod":  {[]string{nothing}, []string{"Usage unknown", "nknown since", "No measurements yet", "Last figures", stale}},
+		"fresh":  {[]string{"No measurements yet. The first is expected within 6 min."}, []string{"Usage unknown", "Last figures", nothing, stale}},
+		"stale":  {[]string{stale}, []string{"expected", "Usage unknown", "Last figures", nothing}},
+		"ran":    {[]string{"Usage unknown since", "Last figures"}, []string{nothing, stale}},
+		"active": {nil, []string{"Usage unknown", nothing, stale, "No measurements yet"}},
+	} {
+		block := assignmentOf(t, body, "team-b", name)
+		for _, w := range tt.want {
+			if strings.Count(block, w) != 1 {
+				t.Errorf("%s does not say once %q:\n%s", name, w, block)
+			}
+		}
+		for _, not := range tt.lack {
+			if strings.Contains(block, not) {
+				t.Errorf("%s says %q:\n%s", name, not, block)
+			}
 		}
 	}
-	block = assignmentOf(t, body, "team-b", "ran")
-	if !strings.Contains(block, "Usage unknown since") || strings.Contains(block, nothing) {
-		t.Errorf("a reservation whose pod ran lost its unknown state:\n%s", block)
+	admin := s.do(http.MethodGet, "/admin", "root").Body.String()
+	// The panel of a pod-less reservation says why there is no Reclaim now.
+	const reclaim = "Reclaim now appears once the reservation is flagged idle; Delete gives a GPU that no pod uses back at once."
+	for name, tt := range map[string]struct{ want, lack string }{
+		"nopod": {"No pod yet", "Unknown since"}, "fresh": {"No figures yet", "Unknown since"}, "ran": {"Unknown since", "No pod yet"},
+		"active": {"Reclaim now…", reclaim},
+	} {
+		if rows := adminRows(t, admin, "team-b/"+name); !strings.Contains(rows, tt.want) || strings.Contains(rows, tt.lack) {
+			t.Errorf("the Admin view of %s lacks %q or says %q:\n%s", name, tt.want, tt.lack, rows)
+		}
+	}
+	if rows := adminRows(t, admin, "team-b/nopod"); !strings.Contains(rows, reclaim) || strings.Contains(rows, "Reclaim now…") {
+		t.Errorf("the Admin view of a pod-less reservation does not explain Reclaim now:\n%s", rows)
+	}
+	if strings.Contains(admin, "activity source is unavailable") {
+		t.Error("the Admin view says the activity source is unavailable while a reservation is measured")
+	}
+}
+
+// Decision 42: while the activity source itself is unavailable (every
+// reservation holding a GPU is Unknown, as Settings judges it), a
+// reservation whose figures stopped says why instead of "unknown since", and
+// Admin > Reservations links to Settings under its table.
+func TestUsageSaysWhenTheActivitySourceIsDown(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	now := s.clk.Now()
+	since := now.Add(-50 * time.Minute).UTC()
+	ran := reservedAssignment("team-b", "ran", now.Add(-3*time.Hour), now.Add(23*time.Hour))
+	ran.Status.Consumers = nil
+	s.kube.put(withUsage(ran, v1alpha1.GPUReservationUsage{LastActivity: at(s, -2*time.Hour), UnknownSince: ptr.To(metav1.NewTime(since))}, metav1.ConditionUnknown))
+	s.invr.mu.Lock()
+	for i := range s.invr.assignments {
+		a := &s.invr.assignments[i]
+		if a.Status.Phase == v1alpha1.PhaseReserved {
+			a.Status.Usage = &v1alpha1.GPUReservationUsage{UnknownSince: ptr.To(metav1.NewTime(since))}
+			a.Status.Conditions = append(a.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionIdle, Status: metav1.ConditionUnknown, Reason: v1alpha1.ReasonSourceUnavailable})
+		}
+	}
+	s.invr.mu.Unlock()
+	sentence := "Usage cannot be measured now: the activity source is unavailable since " + since.Format(timeFormat) + "; nothing is flagged or released."
+	block := assignmentOf(t, namespacesBody(t, s), "team-b", "ran")
+	if strings.Count(block, timesMarked(sentence)) != 1 || strings.Contains(block, "Usage unknown since") {
+		t.Errorf("the reservation does not say once why usage is unknown:\n%s", block)
 	}
 	admin := s.do(http.MethodGet, "/admin", "root").Body.String()
-	if rows := adminRows(t, admin, "team-b/idle"); !strings.Contains(rows, "No pod yet") || strings.Contains(rows, "Unknown since") {
-		t.Errorf("the Admin view of a reservation without a pod:\n%s", rows)
-	}
-	if rows := adminRows(t, admin, "team-b/ran"); !strings.Contains(rows, "Unknown since") || strings.Contains(rows, "No pod yet") {
-		t.Errorf("the Admin view of a reservation whose pod ran:\n%s", rows)
+	note := regexp.MustCompile(`<p class="muted table-note">The activity source is unavailable since <time[^<]*</time>: usage cannot be measured now; see <a href="/admin/settings">Settings</a>\.</p>`)
+	if !note.MatchString(admin) {
+		t.Errorf("Admin > Reservations has no line about the activity source:\n%s", mainContent(admin))
 	}
 }
 
@@ -432,8 +491,9 @@ func TestNamespacesUsageEdges(t *testing.T) {
 	deleting := reservedAssignment("team-b", "deleting", now.Add(-2*time.Hour), now.Add(time.Hour))
 	deleting.DeletionTimestamp = &metav1.Time{Time: now}
 	s.kube.put(withUsage(deleting, scheduled, metav1.ConditionTrue))
+	// Figures stopped (decision 42: the chip shows once figures existed).
 	s.kube.put(withUsage(reservedAssignment("team-b", "nodate", now.Add(-time.Hour), now.Add(time.Hour)),
-		v1alpha1.GPUReservationUsage{}, metav1.ConditionUnknown))
+		v1alpha1.GPUReservationUsage{LastActivity: at(s, -30*time.Minute)}, metav1.ConditionUnknown))
 	zero := &metav1.Time{}
 	s.kube.put(withUsage(reservedAssignment("team-b", "zero", now.Add(-time.Hour), now.Add(time.Hour)),
 		v1alpha1.GPUReservationUsage{IdleSince: zero, ReleaseAt: zero, LastActivity: zero, UnknownSince: zero}, metav1.ConditionTrue))

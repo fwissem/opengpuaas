@@ -603,8 +603,9 @@ func (s *Server) decideRequest(w http.ResponseWriter, r *http.Request, id auth.I
 		return
 	}
 	next.Spec.Approval = &v1alpha1.Approval{Decision: decision, By: id.User, Reason: reason}
-	// The reason stays in spec.approval, whole: the trail entry is bounded.
-	lw.commit(next, "Refused Lifetime for "+name+" (the reason is in spec.approval.reason)", reasonAdminLifetimeRefused, "lifetime-refused")
+	// The typed reason in the trail (decision 42); it stays whole in
+	// spec.approval, the trail entry being bounded (addTrail).
+	lw.commit(next, "Refused Lifetime for "+name+": "+reason, reasonAdminLifetimeRefused, "lifetime-refused")
 }
 
 // handleAdminMakeLifetime is the direct switch: a Timed reservation becomes

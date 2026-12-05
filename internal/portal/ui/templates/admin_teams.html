@@ -24,7 +24,7 @@
         <td>
           {{if .Off}}<span class="label">Switched off</span>{{end}}
           {{if .Over}}<span class="label label-red">Over quota</span>{{end}}
-          {{if .NoObject}}<span class="label">No GPUTeam object: defaults</span>{{end}}
+          {{if .NoObject}}<span class="label">Pool defaults (no own settings)</span>{{end}}
           {{if and (not .Off) (not .Over) (not .NoObject)}}<span class="muted">Within quota</span>{{end}}
         </td>
       </tr>

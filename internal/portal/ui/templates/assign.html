@@ -2,7 +2,7 @@
 {{define "content"}}
 <div class="page-header">
   <h1>Reserve a GPU</h1>
-  <p class="muted">Request a GPU slice for one of your namespaces.</p>
+  <p class="muted">Request a GPU slice, or a whole card, for one of your namespaces.</p>
 </div>
 {{with .Assign}}
 {{if .Error}}<div class="alert alert-danger" role="alert">{{gb .Error}}</div>{{end}}
@@ -58,7 +58,7 @@
     <div class="field">
       <label for="size">Size</label>
       <select id="size" name="size"{{if .SizeError}} aria-invalid="true" aria-describedby="size-error"{{end}}>
-        {{range .Sizes}}<option value="{{.Memory}}"{{if .Selected}} selected{{end}}{{if .Over}} disabled{{end}}>{{gb .Memory}}{{if .Over}} ({{.Over}}){{else if .Known}} ({{.Free}} of {{.Total}} free){{end}}</option>{{end}}
+        {{range .Sizes}}<option value="{{.Memory}}"{{if .Selected}} selected{{end}}{{if .Over}} disabled{{end}}>{{if .WholeCard}}1 card ({{gb .Memory}}){{else}}{{gb .Memory}}{{end}}{{if .Over}} ({{.Over}}){{else if .Known}} ({{.Free}} of {{.Total}} free){{end}}</option>{{end}}
       </select>
       {{with .SizeError}}<span class="field-error" id="size-error">{{gb .}}</span>{{end}}
       {{if not .SizesPublished}}<p class="muted">Sizes not published yet: the size is checked when the reservation is created.</p>{{end}}

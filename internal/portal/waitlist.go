@@ -101,8 +101,11 @@ func poolFull(pv PoolView) bool {
 	return len(pv.Sizes) > 0 && !slices.ContainsFunc(pv.Sizes, func(s SizeView) bool { return s.Free > 0 })
 }
 
-// joinText says how many wait on a full pool or size and that a request
-// joins them.
+// joinText says how many wait on a full pool and that a request joins
+// them; never "0 waiting" (decision 42).
 func joinText(waiting int) string {
-	return fmt.Sprintf("full: %d waiting; you can join the waiting list", waiting)
+	if waiting == 0 {
+		return "full; nobody is waiting: a request would be first in the waiting list"
+	}
+	return fmt.Sprintf("full; %d waiting ahead of you: a request joins the waiting list", waiting)
 }

@@ -222,8 +222,10 @@ type TeamPoolView struct {
 	// Cap says what the namespace holds of its own cap, when it has one.
 	Cap string
 	// Lifetime is the memory of the team's active Lifetime reservations in
-	// the pool and its lifetime limit: "20Gi of 40Gi".
-	Lifetime string
+	// the pool and its lifetime limit: "20Gi of 40Gi"; LifetimeZero tells
+	// that the limit is 0.
+	Lifetime     string
+	LifetimeZero bool
 }
 
 // accessText is the access of the team to the pool in the words of the page.
@@ -257,7 +259,11 @@ func (p poolStanding) accessText() string {
 func (p poolStanding) view(ns string) TeamPoolView {
 	v := TeamPoolView{
 		Pool: p.Access.Pool, Title: p.Title, Open: p.open(), Access: p.accessText(),
-		Limit: "no limit", Used: p.Used.String(), Remaining: "-", Over: p.Over,
+		Limit: "no limit", Used: p.Used.String(), Remaining: "no limit", Over: p.Over,
+		LifetimeZero: p.Access.LifetimeLimit.IsZero(),
+	}
+	if p.Used.IsZero() {
+		v.Used = "0Gi" // with its unit on the page (decision 42)
 	}
 	if left, ok := p.remaining(); ok {
 		v.Limit, v.Bar = p.Access.Limit.String(), true

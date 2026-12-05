@@ -558,7 +558,7 @@ func (s *Server) handleAdminTeamPoolSave(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	tw.setEntry(next)
-	tw.commit(r.Context(), teamPoolChange(tw.team, pool, old, next))
+	tw.commit(r.Context(), teamPoolChange(tw.team, plainPoolTitle(s.catalog(r.Context()), pool), old, next))
 }
 
 // canonicalTeamSpec is spec with the caps of every pool in order, so that two
@@ -663,6 +663,7 @@ func teamPoolChange(team, pool string, old, next v1alpha1.TeamPool) string {
 			parts = append(parts, "no cap for "+o.Namespace)
 		}
 	}
+	// pool is the display name (decision 42: the trail reads as the page).
 	return "Pool " + pool + " for team " + team + ": " + strings.Join(parts, ", ")
 }
 

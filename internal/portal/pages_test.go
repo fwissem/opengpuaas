@@ -100,7 +100,7 @@ func TestInventoryPageTiles(t *testing.T) {
 		`<div class="tile"><dt>Free slices</dt><dd class="tile-figure">6</dd><dd class="tile-note">20`+nb+`GB ×6</dd></div>`,
 		`<div class="tile"><dt>In use</dt><dd class="tile-figure">33%</dd><dd class="tile-note">80`+nb+`GB of 240`+nb+`GB</dd>`+
 			`<dd class="tile-meter"><progress class="bar" max="100" value="33">33%</progress></dd></div>`,
-		`<div class="tile"><dt>My team quota</dt><dd class="tile-figure">No limit</dd><dd class="tile-note">team-b: no limit in any pool. Your other team: <a href="/namespaces#team-c">team-c</a></dd></div>`,
+		`<div class="tile"><dt>My team quota</dt><dd class="tile-figure">No limit</dd><dd class="tile-note">team-b: no limit in any pool. Your other team: <a href="/namespaces#team-team-c">team-c</a></dd></div>`,
 		`</dl>`,
 		`<h2>SIM-A 80`+nb+`GB</h2>`)
 	root := s.do("GET", "/inventory", "root").Body.String()

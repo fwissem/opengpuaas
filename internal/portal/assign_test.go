@@ -531,7 +531,8 @@ func TestAssignFormOffersTheTeamsPools(t *testing.T) {
 	body = s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
 	// The published sizes, with the inventory's free counts.
 	// 7k5: the duration in days, the level's default (24h) and maximum (168h).
-	for _, want := range []string{`<option value="20Gi" selected>20` + nb + `GB (`, `<option value="80Gi">80` + nb + `GB (`, `name="csrf_token" value="`, `action="/assign"`, `name="days" value="1"`, "at most 7 days"} {
+	// An 80 GB device on an 80 GB card is the whole card (decision 42).
+	for _, want := range []string{`<option value="20Gi" selected>20` + nb + `GB (`, `<option value="80Gi">1 card (80` + nb + `GB) (`, `name="csrf_token" value="`, `action="/assign"`, `name="days" value="1"`, "at most 7 days"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("form lacks %q", want)
 		}
@@ -559,7 +560,7 @@ func TestAssignSizesFromGPUPool(t *testing.T) {
 	s := newTestServer(t)
 	s.invr.gpuPools = []v1alpha1.GPUPool{gpuPool("pool-a", true, "80Gi"), gpuPool("pool-z", true, "10Gi")}
 	body := s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
-	if !strings.Contains(body, `<option value="80Gi" selected>80`+nb+`GB (`) || strings.Contains(body, `<option value="20Gi"`) {
+	if !strings.Contains(body, `<option value="80Gi" selected>1 card (80`+nb+`GB) (`) || strings.Contains(body, `<option value="20Gi"`) {
 		t.Errorf("want 80Gi only, from the GPUPool status:\n%s", body)
 	}
 	if strings.Contains(body, "not published yet") {
@@ -967,9 +968,14 @@ func TestAssignLifetimeBox(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
 	body := textOf(mainContent(s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()))
-	want := "never expires once an administrator approves it; runs as Timed until then; the team's lifetime limit in this pool: none allowed, an administrator must choose one"
-	if !strings.Contains(body, "Request Lifetime") || !strings.Contains(body, want) {
+	// Decision 42: with a limit of 0 the hint says what happens to the request.
+	want := "The team's lifetime limit in this pool is 0: the request waits until an administrator sets a limit (the Approvals page offers it in one step)."
+	if !strings.Contains(body, "Request Lifetime") || !strings.Contains(body, want) || strings.Contains(body, "none allowed") {
 		t.Errorf("the form lacks the Lifetime box %q:\n%s", want, body)
+	}
+	s.kube.put(reservedAssignment("team-b", "timed", s.clk.Now().Add(-time.Hour), s.clk.Now().Add(23*time.Hour)))
+	if block := assignmentOf(t, namespacesBody(t, s), "team-b", "timed"); !strings.Contains(block, "/assignments/timed/lifetime") || !strings.Contains(block, want) {
+		t.Errorf("My namespaces lacks Request Lifetime with the hint %q:\n%s", want, block)
 	}
 	// A fresh server: the inventory's snapshot is cached.
 	limited := newTestServer(t)
@@ -1089,7 +1095,7 @@ func TestAssignFormMarkupUnchanged(t *testing.T) {
 		size      = `<select id="size" name="size">`
 		// The option's words in GB (decision 37); its value stays the quantity.
 		size20   = `<option value="20Gi" selected>20` + nb + `GB (3 of 8 free)</option>`
-		size80   = `<option value="80Gi">80` + nb + `GB (0 of 2 free)</option>`
+		size80   = `<option value="80Gi">1 card (80` + nb + `GB) (0 of 2 free)</option>`
 		days     = `<input type="number" id="days" name="days" value="1" min="1" max="7" step="1" required>`
 		lifetime = `<input type="checkbox" id="lifetime" name="lifetime" value="yes" aria-describedby="lifetime-note">`
 		name     = `<input type="text" id="name" name="name" value="" size="30" maxlength="63" ` +
@@ -1247,7 +1253,6 @@ func TestNamespacesPage(t *testing.T) {
 		`action="/namespaces/team-b/assignments/idle/release"`, `name="uid" value="` + string(s.kube.get("team-b", "idle").UID) + `"`,
 		`action="/namespaces/team-b/assignments/old/extend"`,
 		"GPU access withdrawn: no team label; runs until " + idle.Status.ExpiresAt.UTC().Format("2006-01-02 15:04 UTC") + ", cannot be renewed",
-		"claim is reserved &lt;b&gt;x&lt;/b&gt;",
 		"pool-a", "open, default pool",
 		`name="csrf_token" value="`,
 		`href="/namespaces" aria-current="page"`,
@@ -1612,16 +1617,23 @@ func TestExtendStopsAtMaximum(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
 	long := idleAssignment(s, "team-b", "long") // 24h of level default's 168h
-	block := assignmentOf(t, namespacesBody(t, s), "team-b", "long")
-	bound := long.CreationTimestamp.Add(168 * time.Hour).UTC().Format("2006-01-02 15:04 UTC")
-	for _, want := range []string{`action="/namespaces/team-b/assignments/long/extend"`, `name="days"`, `max="6"`,
-		timesMarked("at most " + bound + " (7 days in total at level default)")} {
+	now := s.clk.Now()
+	full := reservedAssignment("team-b", "full", now.Add(-time.Hour), now.Add(167*time.Hour)) // at the maximum
+	s.kube.put(full)
+	body := namespacesBody(t, s)
+	block := assignmentOf(t, body, "team-b", "long")
+	// Decision 42: the days still addable, in days.
+	const left = "You can add up to 6 more days; the maximum at level default is 7 days in total."
+	for _, want := range []string{`action="/namespaces/team-b/assignments/long/extend"`, `name="days"`, `max="6"`, left} {
 		if !strings.Contains(block, want) {
 			t.Errorf("the Extend form lacks %q:\n%s", want, block)
 		}
 	}
-	if strings.Contains(block, "/renew") {
-		t.Error("My namespaces still offers Renew")
+	if strings.Contains(block, "/renew") || strings.Contains(block, "in total at level") {
+		t.Errorf("My namespaces still offers Renew or the old bound:\n%s", block)
+	}
+	if block := assignmentOf(t, body, "team-b", "full"); strings.Contains(block, "/extend") || !strings.Contains(block, "At the maximum of level default (7 days in total).") {
+		t.Errorf("a reservation at the maximum offers Extend or does not say why not:\n%s", block)
 	}
 	path := "/namespaces/team-b/assignments/long/extend"
 	for name, tt := range map[string]struct {
@@ -1631,7 +1643,7 @@ func TestExtendStopsAtMaximum(t *testing.T) {
 	}{
 		"zero days":       {extendForm(long, "0"), 422, "enter a whole number of days, at least 1."},
 		"not a number":    {extendForm(long, "two"), 422, "enter a whole number of days, at least 1."},
-		"past the bound":  {extendForm(long, "7"), 422, "spec.duration 192h exceeds the maximum of level default (168h; the default is 24h): request at most 168h in total."},
+		"past the bound":  {extendForm(long, "7"), 422, left},
 		"no version":      {url.Values{fieldDays: {"1"}}, 422, "open the page again"},
 		"stale version":   {extendForm(&v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{UID: long.UID, Generation: 9}}, "1"), 409, changedMessage},
 		"read-only space": {extendForm(long, "1"), 403, "not allowed"},
@@ -1671,10 +1683,12 @@ func TestExtendStopsAtMaximum(t *testing.T) {
 // TestExtendBoundedByMaintenance (Part B): on a card in maintenance from a
 // date, Extend offers the whole days that keep the end at or before the
 // date, and says so; the reservation shows the chip and the condition's
-// words; none when the date leaves no whole day.
+// words; none when the date leaves no whole day. Decision 42: the sentence
+// is the portal's, with the card's display name and the date once (the chip
+// carries no date, the facts no field); the Admin view's panel says it once.
 func TestExtendBoundedByMaintenance(t *testing.T) {
 	t.Parallel()
-	s := newTestServer(t)
+	s := newAdminServer(t)
 	now := s.clk.Now()
 	from := now.Add(72 * time.Hour)
 	s.invr.mu.Lock()
@@ -1686,12 +1700,35 @@ func TestExtendBoundedByMaintenance(t *testing.T) {
 	a.Status.Conditions = append(a.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionMaintenance, Status: "True",
 		Reason: v1alpha1.ReasonMaintenanceScheduled, Message: msg})
 	s.kube.put(a)
-	block := assignmentOf(t, namespacesBody(t, s), "team-b", "long")
-	for _, want := range []string{`max="2"`, timesMarked("at most " + from.UTC().Format("2006-01-02 15:04 UTC") + " (card in maintenance from then)"),
-		`<span class="label label-yellow">Maintenance ` + timesMarked(from.UTC().Format("2006-01-02 15:04 UTC")) + `</span>`, timesMarked(msg)} {
-		if !strings.Contains(block, want) {
-			t.Errorf("the reservation lacks %q:\n%s", want, block)
+	past := reservedAssignment("team-b", "past", now.Add(-time.Hour), now.Add(100*time.Hour))
+	past.Status.Consumers, past.Status.ResourcePool = nil, "node-a"
+	past.Status.Conditions = append(past.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionMaintenance, Status: "True",
+		Reason: v1alpha1.ReasonMaintenanceScheduled, Message: msg})
+	s.kube.put(past)
+	date := from.UTC().Format("2006-01-02 15:04 UTC")
+	body := namespacesBody(t, s)
+	block := assignmentOf(t, body, "team-b", "long")
+	sentence := timesMarked("Card SIM-A-80GB #1 goes into maintenance on " + date + ", after this reservation ends; it cannot be extended past that date.")
+	for _, want := range []string{`max="2"`, timesMarked("You can add up to 2 more days: the card goes into maintenance on " + date + "."),
+		`<span class="label label-yellow">Maintenance scheduled</span>`, sentence} {
+		if strings.Count(block, want) != 1 {
+			t.Errorf("the reservation does not carry once %q:\n%s", want, block)
 		}
+	}
+	for _, not := range []string{"the card of SIM", "Card in maintenance from", `Maintenance ` + timesMarked(date)} {
+		if strings.Contains(block, not) {
+			t.Errorf("the reservation carries %q:\n%s", not, block)
+		}
+	}
+	runs := timesMarked("Card SIM-A-80GB #1 goes into maintenance on " + date + ", and the reservation runs until " +
+		past.Status.ExpiresAt.UTC().Format("2006-01-02 15:04 UTC") + ": release it before then or reserve again on another card.")
+	if block := assignmentOf(t, body, "team-b", "past"); strings.Count(block, runs) != 1 {
+		t.Errorf("a reservation running past the date lacks %q:\n%s", runs, block)
+	}
+	// The Admin view's panel: once, the portal's words.
+	rows := adminRows(t, s.do(http.MethodGet, "/admin", "root").Body.String(), "team-b/long")
+	if n := strings.Count(rows, "goes into maintenance on"); n != 1 || strings.Contains(rows, "the card of SIM") {
+		t.Errorf("the Admin panel says the maintenance %d times, or in the controller's words:\n%s", n, rows)
 	}
 	s.invr.mu.Lock()
 	s.invr.gpuPools[0].Spec.Maintenance[0].From = metav1.NewTime(now.Add(24 * time.Hour))
@@ -1722,8 +1759,8 @@ func TestMaintenanceOnAnUnhealthyCard(t *testing.T) {
 	if !strings.Contains(block, "Card unhealthy") || strings.Contains(block, `<span class="label label-yellow">Maintenance`) {
 		t.Errorf("chips: want Card unhealthy only:\n%s", block)
 	}
-	if want := "<dt>Card in maintenance from</dt><dd>" + timesMarked(from.UTC().Format("2006-01-02 15:04 UTC")) + "</dd>"; !strings.Contains(block, want) {
-		t.Errorf("the facts lack %q:\n%s", want, block)
+	if want := timesMarked("goes into maintenance on " + from.UTC().Format("2006-01-02 15:04 UTC")); !strings.Contains(block, want) || strings.Contains(block, "Card in maintenance from") {
+		t.Errorf("the reservation lacks the sentence %q, or keeps the field:\n%s", want, block)
 	}
 }
 
@@ -2532,4 +2569,22 @@ func TestConfirmPageLook(t *testing.T) {
 		`<button type="submit" class="btn btn-danger">Release it</button>`,
 		`>Keep it</a>`,
 	)
+}
+
+// TestAssignWholeCardDevices (decision 42): in a pool whose devices are whole
+// cards, the Size select reads "1 card (80 GB)", and the page says a slice
+// or a whole card, as the Help does.
+func TestAssignWholeCardDevices(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	s.invr.mu.Lock()
+	s.invr.slices = staticSlices(true)
+	s.invr.mu.Unlock()
+	body := s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
+	if !strings.Contains(body, `<option value="80Gi" selected>1 card (80`+nb+`GB)`) {
+		t.Errorf("the Size select does not name the whole card:\n%s", textOf(mainContent(body)))
+	}
+	if !strings.Contains(body, "Request a GPU slice, or a whole card, for one of your namespaces.") {
+		t.Error("the page does not say a slice or a whole card")
+	}
 }

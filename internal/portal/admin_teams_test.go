@@ -70,10 +70,10 @@ func TestAdminTeamsListShowsEveryTeam(t *testing.T) {
 	if r := row("team-a"); !strings.Contains(r, "Over quota") || !strings.Contains(r, "60 GB of 40 GB") || !strings.Contains(r, "team-a") {
 		t.Errorf("team-a: %s", r)
 	}
-	if r := row("team-b"); !strings.Contains(r, "Switched off") || strings.Contains(r, "No GPUTeam object") {
+	if r := row("team-b"); !strings.Contains(r, "Switched off") || strings.Contains(r, "Pool defaults") {
 		t.Errorf("team-b: %s", r)
 	}
-	if r := row("team-c"); !strings.Contains(r, "No GPUTeam object: defaults") || strings.Contains(r, "Over quota") {
+	if r := row("team-c"); !strings.Contains(r, "Pool defaults (no own settings)") || strings.Contains(r, "Over quota") || strings.Contains(r, "GPUTeam object") {
 		t.Errorf("team-c: %s", r)
 	}
 	if r := row("ghost"); !strings.Contains(r, "No namespace") {
@@ -203,7 +203,8 @@ func TestAdminTeamFirstSaveCreatesTheGPUTeam(t *testing.T) {
 		p.NamespaceCaps[0].Namespace != "team-a" || p.NamespaceCaps[0].Memory.String() != "10Gi" {
 		t.Errorf("pool entry %+v", p)
 	}
-	if trail := trailOf(got); len(trail) != 1 || trail[0].Generation != 1 || trail[0].By != "root" {
+	// The entry names the pool as the page does (decision 42).
+	if trail := trailOf(got); len(trail) != 1 || trail[0].Generation != 1 || trail[0].By != "root" || !strings.HasPrefix(trail[0].What, "Pool SIM-A 80 GB for team team-a: ") {
 		t.Errorf("trail %+v on an object at generation %d", trail, got.Generation)
 	}
 	if len(s.kube.recorded) != 1 || s.kube.recorded[0].InvolvedObject.Kind != "GPUTeam" || s.kube.recorded[0].Namespace != "default" ||
@@ -568,7 +569,7 @@ func TestAdminTeamEachWriteAppendsOneTrailEntryAndKeepsTwenty(t *testing.T) {
 	if entries[len(entries)-1].Generation != got.Generation {
 		t.Errorf("the last entry is at generation %d of an object at %d", entries[len(entries)-1].Generation, got.Generation)
 	}
-	if !strings.Contains(s.do("GET", "/admin/teams/team-a", "root").Body.String(), "Pool pool-a") {
+	if !strings.Contains(s.do("GET", "/admin/teams/team-a", "root").Body.String(), "Pool SIM-A 80 GB for team team-a") {
 		t.Error("the team page shows no trail")
 	}
 }
@@ -577,13 +578,13 @@ func TestAdminTeamShowsAnEditMadeWithOc(t *testing.T) {
 	t.Parallel()
 	s := newWriteServer(t)
 	s.adminPost(t, "/admin/teams/team-a/pools/pool-a", "root", teamSave("", "access", "on", "quota", "40"), true)
-	if strings.Contains(s.do("GET", "/admin/teams/team-a", "root").Body.String(), "changed outside the portal") {
+	if strings.Contains(s.do("GET", "/admin/teams/team-a", "root").Body.String(), "changed with oc") {
 		t.Fatal("a team the portal wrote last is shown as changed outside it")
 	}
 	s.kube.mu.Lock()
 	s.kube.gpuTeams[0].Generation++
 	s.kube.mu.Unlock()
-	want := timesMarked("changed outside the portal since " + s.clk.Now().UTC().Format(timeFormat))
+	want := timesMarked("This team was changed with oc after the last change made here (" + s.clk.Now().UTC().Format(timeFormat) + "): the forms show what is set now.")
 	if body := s.do("GET", "/admin/teams/team-a", "root").Body.String(); !strings.Contains(body, want) {
 		t.Errorf("the team page lacks %q", want)
 	}

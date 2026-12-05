@@ -313,8 +313,9 @@ func TestAdminRefuseWritesTheReason(t *testing.T) {
 	if got == nil || got.Decision != v1alpha1.DecisionRefused || got.By != "root" || got.Reason != "no room this quarter" {
 		t.Fatalf("approval %+v", got)
 	}
-	if len(trailOf(s.kube.get("team-b", "wanted"))) != 1 || len(s.kube.writes) != 1 {
-		t.Errorf("writes %v", s.kube.writes)
+	// The trail carries the typed reason (decision 42), not a field name.
+	if tr := trailOf(s.kube.get("team-b", "wanted")); len(tr) != 1 || len(s.kube.writes) != 1 || tr[0].What != "Refused Lifetime for team-b/wanted: no room this quarter" {
+		t.Errorf("writes %v, trail %+v", s.kube.writes, tr)
 	}
 }
 

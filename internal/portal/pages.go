@@ -376,7 +376,8 @@ func (s *Server) teamQuotaTile(ctx context.Context, mine *readerTeamSet) (tile, 
 		if len(others) > 1 {
 			t.Note = strings.TrimSuffix(t.Note, ":") + "s:"
 		}
-		t.Link = tileLink{Href: "/namespaces#" + mine.ns[others[0]], Text: strings.Join(others, ", ")}
+		// The team's section of its namespace's card (decision 42).
+		t.Link = tileLink{Href: "/namespaces#team-" + mine.ns[others[0]], Text: strings.Join(others, ", ")}
 	}
 	return t, true
 }
@@ -446,8 +447,11 @@ var flashTexts = map[string]string{
 	"pool-saved":      "Pool saved.",
 	"price-added":     "Price entry added.",
 	"price-removed":   "Entry removed.",
-	"team-saved":      "Team saved.",
-	"no-change":       "Nothing changed: the values are the ones already set.",
+	// The maintenance editor (decision 42: each action its own words).
+	"maintenance-set":     "Card put in maintenance.",
+	"maintenance-cleared": "Maintenance cleared.",
+	"team-saved":          "Team saved.",
+	"no-change":           "Nothing changed: the values are the ones already set.",
 
 	// The Approvals page and the direct switch.
 	"lifetime-approved": "Lifetime approved.",

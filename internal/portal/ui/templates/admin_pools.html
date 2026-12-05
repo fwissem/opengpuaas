@@ -57,7 +57,7 @@
     <li class="pool-card{{if .Health}} card-unhealthy{{else if .Maintenance}} card-maintenance{{end}}"><p class="pool-card-name"><span><strong>Card {{.Number}}</strong>{{with .NodeName}} on node {{.}}{{end}}: {{.Line}}</span>
       {{if .Health}}<span class="label label-red">Unhealthy: {{.Health}}</span>{{else if .Maintenance}}<span class="label label-yellow">Maintenance from {{withLocalTimes .Maintenance}}</span>{{end}}{{if .FullCardOnly}} <span class="label">Whole card only</span>{{end}}</p>
       {{with index $row.Layouts $i}}{{with .Bar}}{{template "slicebar" .}}{{end}}{{end}}
-      {{with index $row.CardCharts $i}}<div class="card-usage">{{if .Empty}}<p class="muted chart-empty">{{withLocalTimes .Empty}}</p>{{else}}<div class="chart-pair">{{range .Charts}}{{.}}{{end}}</div>{{.Table}}{{end}}</div>{{end}}</li>
+      {{with index $row.CardCharts $i}}<div class="card-usage">{{if .Empty}}<p class="muted chart-empty">{{withLocalTimes .Empty}}</p>{{else}}<div class="chart-pair">{{range .Charts}}{{.}}{{end}}</div>{{with .Note}}<p class="muted chart-empty">{{.}}</p>{{end}}{{.Table}}{{end}}</div>{{end}}</li>
     {{else}}
     <li class="pool-card"><p class="muted">No card found.</p></li>
     {{end}}
@@ -65,7 +65,7 @@
   {{if .StaticMIG}}<p class="muted">In Static MIG the slice layout is fixed. An administrator changes it outside the portal (MIG Manager or nvidia-smi, then a restart of the driver’s GPU plugin).</p>{{end}}
   {{end}}
   {{if .Exists}}
-  {{if .Changed}}<div class="alert alert-warning" role="status">The settings were changed outside the portal since {{withLocalTimes .ChangedSince}} (the object's generation is past the last entry of the trail): the form shows what is set now.</div>{{end}}
+  {{if .Changed}}<div class="alert alert-warning" role="status">This pool was changed with oc after the last change made here ({{withLocalTimes .ChangedSince}}): the form shows what is set now.</div>{{end}}
   {{if .NoLifetime}}<div class="alert alert-warning" role="status" id="nolifetime-{{.Name}}">{{with .LifetimeNote}}{{.}} {{end}}No Lifetime is activated on this pool until you choose a limit{{if .LifetimeOverrides}} for the other teams{{end}}: the lifetime limit per team is 0. Lifetime requests keep running as Timed meanwhile.</div>{{end}}
   {{if .BelowLevel}}<div class="alert alert-warning" role="status">{{.BelowLevel}} reservation{{if eq .BelowLevel 1}} on this pool is below the level {{.Level}}: it keeps{{else}}s on this pool are below the level {{.Level}}: they keep{{end}} running and cannot be extended.</div>{{end}}
   <h4>Settings of {{.Title}}</h4>
@@ -190,7 +190,7 @@
     <tbody>
     {{range .Rows}}<tr><th scope="row">{{if .Missing}}<span class="muted">not found in the pool</span>{{else}}Card #{{.Number}}{{end}} <code>{{.Card}}</code>{{if .Node}}<br><span class="muted">node {{.Node}}</span>{{end}}</th>
       <td class="nowrap">{{withLocalTimes .From}}{{if .Started}}<br><span class="label label-red">In maintenance</span>{{end}}</td>
-      <td>{{range .Holders}}<p><code>{{.Name}}</code>, team {{if .Team}}{{.Team}}{{else}}<span class="muted">none</span>{{end}}, ends {{withLocalTimes .Ends}}{{if .AfterStart}} <span class="label label-orange">ends after maintenance starts</span>{{end}}</p>{{else}}<span class="muted">none</span>{{end}}</td>
+      <td>{{range .Holders}}<p><code>{{.Name}}</code>, team {{if .Team}}{{.Team}}{{else}}<span class="muted">none</span>{{end}}, {{withLocalTimes .Ends}}{{if .AfterStart}} <span class="label label-orange">ends after maintenance starts</span>{{end}}</p>{{else}}<span class="muted">none</span>{{end}}</td>
       <td><form method="post" action="/admin/pools/{{$p.Name}}" class="inline-form">
         <input type="hidden" name="{{$field}}" value="{{$csrf}}">
         <input type="hidden" name="resourceVersion" value="{{$p.Version}}">
@@ -204,7 +204,7 @@
   <h5>Teams to warn</h5>
   <p class="muted">The product sends no mail: copy this text to the teams.</p>
   <div class="code-block">
-  <pre class="snippet" id="maintenance-copy-{{$p.Name}}">{{.CopyText}}</pre>
+  <pre class="snippet" id="maintenance-copy-{{$p.Name}}">{{withLocalTimes .CopyText}}</pre>
   <button type="button" class="btn btn-link" data-copy="maintenance-copy-{{$p.Name}}" hidden>Copy</button>
   </div>
   {{end}}
@@ -222,7 +222,7 @@
       <p class="muted">A node puts each card of this pool on it in maintenance, one entry per card; a card added to the node later is not covered.</p>
     </div>
     <div class="field">
-      <label for="maintenanceFrom-{{$p.Name}}">In maintenance from (UTC)</label>
+      <label for="maintenanceFrom-{{$p.Name}}">In maintenance from (UTC; it is now {{.Now}} UTC)</label>
       <input type="datetime-local" id="maintenanceFrom-{{$p.Name}}" name="maintenanceFrom" min="{{.Min}}" value="{{.Min}}" step="60" required>
       <p class="muted">A date and time in UTC, to the minute, in the future. A card already in maintenance moves to the new date.</p>
     </div>

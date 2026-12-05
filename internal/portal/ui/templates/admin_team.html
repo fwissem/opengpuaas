@@ -7,12 +7,12 @@
   <p class="muted"><a href="/admin/teams">All teams</a>. Nothing running is stopped by any switch below: a switched-off team, a lowered quota and a revoked pool flag the existing reservations and refuse only new reservations and renewals.</p>
 </div>
 {{if .Problem}}<div class="alert alert-danger" role="alert">{{.Problem}}</div>{{end}}
-{{if .Changed}}<div class="alert alert-warning" role="status">The settings were changed outside the portal since {{withLocalTimes .ChangedSince}} (the object's generation is past the last entry of the trail): the forms below show what is set now.</div>{{end}}
+{{if .Changed}}<div class="alert alert-warning" role="status">This team was changed with oc after the last change made here ({{withLocalTimes .ChangedSince}}): the forms show what is set now.</div>{{end}}
 <section class="card" id="team">
   <div class="card-title">
     <h2>Team {{.Team}}</h2>
     {{if .Enabled}}<span class="label label-green">GPU on</span>{{else}}<span class="label">GPU off</span>{{end}}
-    {{if not .Object}}<span class="label">No GPUTeam object: defaults</span>{{end}}
+    {{if not .Object}}<span class="label">Pool defaults (no own settings)</span>{{end}}
   </div>
   <dl class="facts">
     <dt>Team label</dt><dd><code>{{.Team}}</code></dd>

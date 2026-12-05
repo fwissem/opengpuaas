@@ -20,7 +20,7 @@
   </div>
   {{if .User}}<div class="pf-v6-c-masthead__content">
     <div class="user">
-      <button type="button" class="theme-switch" id="theme-switch" aria-pressed="false" hidden>Light theme</button>
+      <button type="button" class="theme-switch" id="theme-switch" aria-pressed="false" hidden>Switch to light theme</button>
       <span class="user-name">{{.User}}</span>
       {{/* The bell (decision 41): the count of the Lifetime requests waiting, for an administrator only, never at zero; its name is the count and the words. */}}{{if and .Admin .ApprovalsWaiting}}<a class="bell" id="approvals-bell" href="/admin/approvals"><span class="nav-icon nav-icon-bell" aria-hidden="true"></span><span class="pf-v6-c-badge pf-m-unread">{{.ApprovalsWaiting}}</span><span class="pf-v6-screen-reader"> Lifetime request{{if ne .ApprovalsWaiting 1}}s{{end}} waiting</span></a>{{end}}
       {{if .Admin}}<span class="pf-v6-c-label pf-m-blue"><span class="pf-v6-c-label__content"><span class="pf-v6-c-label__text">Admin</span></span></span>{{end}}
@@ -105,7 +105,7 @@
 </section>
 {{end}}
 {{define "billingreport"}}
-<div class="alert alert-info" role="status">{{if .Admin}}Organisation totals and other teams are for administrators. A team sees its own figures only, with one row per namespace.{{else}}This page shows the figures of {{with .Team}}team {{.}}{{else}}one team{{end}} only. Organisation totals and other teams are for administrators.{{if .AdminLink}} Every team: <a href="/admin/billing?month={{.Month}}">the Admin view's billing report</a>.{{end}}{{end}}</div>
+<div class="alert alert-info" role="status">{{if .Admin}}{{if .OrgOn}}Organisation totals and other teams are for administrators.{{else}}Organisations are off (no organisation label key is set).{{end}} A team sees its own figures only, with one row per namespace.{{else}}This page shows the figures of {{with .Team}}team {{.}}{{else}}one team{{end}} only. Other teams are for administrators.{{if .AdminLink}} Every team: <a href="/admin/billing?month={{.Month}}">the Admin view's billing report</a>.{{end}}{{end}}</div>
 <section class="card" id="report">
   <div class="card-title"><h2>{{if .Admin}}Consumption and cost, all teams{{else}}Consumption and cost{{with .Team}}, team {{.}}{{end}}{{end}}</h2><span class="muted">{{.Month}} (UTC)</span></div>
   <form method="get" action="{{if .Admin}}/admin/billing{{else}}/billing{{end}}" class="filters">

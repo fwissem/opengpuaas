@@ -1015,7 +1015,7 @@ func (s *Server) handleAdminPoolSave(w http.ResponseWriter, r *http.Request, id 
 		redirectDone(w, r, done, "no-change")
 		return
 	}
-	what := poolChange(name, gp.Spec, next.Spec)
+	what := poolChange(plainPoolTitle(s.catalog(r.Context()), name), gp.Spec, next.Spec)
 	addTrail(next, s.newTrailEntry(id, what, gp.Generation+1))
 	if !s.commitAdmin(w, r, id, next, false, routeAdminPools, "Back to the pools") {
 		return
@@ -1056,6 +1056,7 @@ func poolChange(pool string, old, next v1alpha1.GPUPoolSpec) string {
 	if !slices.Equal(old.WholeCardOnlyCards, next.WholeCardOnlyCards) {
 		parts = append(parts, "cards reserved for whole-card use: "+cardsChange(old.WholeCardOnlyCards, next.WholeCardOnlyCards))
 	}
+	// pool is the display name (decision 42: the trail reads as the page).
 	return "Pool " + pool + ": set " + strings.Join(parts, ", ")
 }
 
@@ -1167,7 +1168,7 @@ func (s *Server) savePricing(w http.ResponseWriter, r *http.Request, id auth.Ide
 		s.adminRefuse(w, r, id, routeAdminPools, "Back to the pools", http.StatusUnprocessableEntity, invalidTitle, err.Error()+".")
 		return
 	}
-	what = "Pool " + gp.Name + ": pricing: " + what
+	what = "Pool " + plainPoolTitle(s.catalog(r.Context()), gp.Name) + ": pricing: " + what
 	addTrail(next, s.newTrailEntry(id, what, gp.Generation+1))
 	if !s.commitAdmin(w, r, id, next, false, routeAdminPools, "Back to the pools") {
 		return

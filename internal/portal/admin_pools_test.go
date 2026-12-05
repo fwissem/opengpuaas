@@ -110,7 +110,8 @@ func TestAdminPoolsSaveWritesTheSpecAndTheTrail(t *testing.T) {
 		t.Errorf("the save changed the device class: %+v", got.Spec)
 	}
 	trail := trailOf(got)
-	if len(trail) != 1 || trail[0].By != "root" || trail[0].Generation != got.Generation || !strings.Contains(trail[0].What, "team quota") {
+	// The entry names the pool as the page does (decision 42).
+	if len(trail) != 1 || trail[0].By != "root" || trail[0].Generation != got.Generation || !strings.HasPrefix(trail[0].What, "Pool SIM-A 80 GB: set ") || !strings.Contains(trail[0].What, "team quota") {
 		t.Fatalf("trail %+v, generation %d", trail, got.Generation)
 	}
 	if got.Generation != 2 {
@@ -133,7 +134,7 @@ func TestAdminPoolsSaveWritesTheSpecAndTheTrail(t *testing.T) {
 	}
 	// The page shows the trail entry and no warning about the oc.
 	body := s.do("GET", "/admin/pools", "root").Body.String()
-	if !strings.Contains(body, "team quota") || strings.Contains(body, "changed outside the portal") {
+	if !strings.Contains(body, "team quota") || strings.Contains(body, "changed with oc") {
 		t.Errorf("the page after the save: %s", mainContent(body))
 	}
 }
@@ -585,7 +586,7 @@ func TestAdminPoolsShowAnEditMadeWithOc(t *testing.T) {
 	t.Parallel()
 	s := newWriteServer(t)
 	s.adminPost(t, "/admin/pools/pool-a", "root", poolSave("7", "enabled", "on", "teamQuota", "40"), true)
-	if strings.Contains(s.do("GET", "/admin/pools", "root").Body.String(), "changed outside the portal") {
+	if strings.Contains(s.do("GET", "/admin/pools", "root").Body.String(), "changed with oc") {
 		t.Fatal("a pool the portal wrote last is shown as changed outside it")
 	}
 	// An oc edit moves the generation and leaves the trail where it was.
@@ -593,7 +594,7 @@ func TestAdminPoolsShowAnEditMadeWithOc(t *testing.T) {
 	s.kube.gpuPools[0].Generation++
 	s.kube.mu.Unlock()
 	body := s.do("GET", "/admin/pools", "root").Body.String()
-	want := timesMarked("changed outside the portal since " + s.clk.Now().UTC().Format(timeFormat))
+	want := timesMarked("This pool was changed with oc after the last change made here (" + s.clk.Now().UTC().Format(timeFormat) + "): the form shows what is set now.")
 	if !strings.Contains(body, want) {
 		t.Errorf("the page lacks %q: %s", want, mainContent(body))
 	}

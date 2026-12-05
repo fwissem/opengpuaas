@@ -46,10 +46,11 @@ const (
 	quotaLabel = "Quota × hours so far"
 )
 
-// chartBlock is a chart and its table, or the sentence said instead.
+// chartBlock is a chart and its table, or the sentence said instead; Note
+// is a line said with the chart (a history younger than the window).
 type chartBlock struct {
 	Chart, Table template.HTML
-	Empty        string
+	Empty, Note  string
 }
 
 // overviewPool is a pool's capacity and idle share.
@@ -156,6 +157,7 @@ func capacityCharts(id, title string, h *v1alpha1.PoolHourly, now time.Time) (ca
 	}
 	active, idleMiB, unavailable, free, capMiB := noReadings(n), noReadings(n), noReadings(n), noReadings(n), noReadings(n)
 	readings := false
+	var firstReading time.Time
 	first, end := overviewWindow(now)
 	var heldDay, idleDay [overviewDays]int64
 	var held24, idle24 int64
@@ -169,6 +171,9 @@ func capacityCharts(id, title string, h *v1alpha1.PoolHourly, now time.Time) (ca
 		capMiB[i], active[i], idleMiB[i], unavailable[i], free[i] = c, hd-idl, idl, u, max(c-hd-u, 0)
 		t := start.Add(time.Duration(i) * step)
 		if !t.Before(from) && t.Before(now) {
+			if !readings {
+				firstReading = t
+			}
 			readings = true
 		}
 		if d := int(t.Sub(first) / day); !t.Before(first) && t.Before(end) {
@@ -183,6 +188,11 @@ func capacityCharts(id, title string, h *v1alpha1.PoolHourly, now time.Time) (ca
 	if !readings {
 		capacity.Empty = noHistory("The first hourly point is expected at", now)
 		return capacity, idle, ""
+	}
+	// A history younger than the window says since when it exists
+	// (decision 42), instead of leaving empty days unexplained.
+	if firstReading.After(from.Add(step)) {
+		capacity.Note = "History since " + firstReading.UTC().Format(timeFormat) + ": the earlier days of the chart are empty."
 	}
 	bands := []charts.Band{
 		{Name: "Held and active", Class: "area-held", Values: active},

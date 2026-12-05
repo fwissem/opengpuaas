@@ -1,10 +1,13 @@
 {{define "title"}}My namespaces - OpenGPUaaS{{end}}
-{{define "head"}}<link rel="stylesheet" href="/static/charts.css">{{end}}
+{{define "head"}}<link rel="stylesheet" href="/static/charts.css">{{/* While a reservation is in flight the page refreshes itself (decision 42): no script, allowed by the CSP. */}}{{if .NS.InFlight}}<meta http-equiv="refresh" content="5">{{end}}{{end}}
 {{define "content"}}
 <div class="page-header">
   <h1>My namespaces</h1>
   <p class="muted">The GPU reservations, and your team's GPU quota, of the namespaces you can deploy to (or only view).
     {{if .NS.AnyWritable}}<a href="/assign">Assign a GPU to a namespace</a>{{end}}</p>
+  <p class="muted">Only namespaces with a team label are listed. A namespace of yours that is missing was not labelled: ask your cluster administrator (label key <code>{{.NS.TeamKey}}</code>).</p>
+  {{with .NS.FiguresAsOf}}<p class="muted">Figures as of {{withLocalTimes .}}; they can trail the cluster by a moment.</p>{{end}}
+  {{if .NS.InFlight}}<p class="muted">This page refreshes every 5 s while a reservation is being placed or released.</p>{{end}}
 </div>
 {{range .NS.Releases}}<div class="alert alert-warning" role="status"><a href="#{{.Anchor}}">{{.Namespace}}/{{.Name}}</a>: {{withLocalTimes .Usage.Banner}}</div>
 {{end}}
@@ -44,7 +47,6 @@
   <h3>GPU quota of team {{.Team}}</h3>
   {{if .PoolsProblem}}<p class="muted">{{.PoolsProblem}}</p>
   {{else}}
-  <p class="muted">Figures as of {{withLocalTimes .PoolsAsOf}}. The controller decides; this page can trail it by a moment.</p>
   <table class="table" id="quota-{{.Name}}">
     <thead><tr><th scope="col">Pool</th><th scope="col">Access</th><th scope="col" class="num">Team used</th><th scope="col" class="num">Limit</th><th scope="col" class="num">Remaining</th><th scope="col" class="num">Lifetime: used of limit</th></tr></thead>
     <tbody>
@@ -75,9 +77,9 @@
       <span class="status status-{{.StatusIcon}}"><span class="label{{with .StatusClass}} {{.}}{{end}}">{{.Status}}</span></span>
       {{if .CardUnhealthy}}<span class="label label-red">Card unhealthy</span>{{end}}
       {{if and .Maintenance (not .CardUnhealthy)}}<span class="label {{.MaintenanceClass}}">{{withLocalTimes .Maintenance}}</span>{{end}}
-      <span class="label">{{.Kind}}</span>
+      {{/* One chip about Lifetime (decision 42): the kind when it is settled (Timed, or an active Lifetime), else the state of the request. */}}{{if or (not .Chip) (eq .Kind "Timed")}}<span class="label">{{.Kind}}</span>{{end}}
       {{if .Chip}}<span class="label{{with .ChipClass}} {{.}}{{end}}">{{.Chip}}</span>{{end}}
-      {{/* The end, said once (decision 37): the date, and the time left while it shows; amber when soon. A Lifetime says "Expires: never" in the facts and nothing here (decision 42). */}}{{if and .ExpiresAt (not .Lifetime)}}<span class="muted">Ends {{template "localtime" .ExpiresAt}}{{if and .EndsIn (not .EndsSoon)}}, in {{.EndsIn}}{{end}}</span>{{if .EndsSoon}} <span class="label label-yellow">in {{.EndsIn}}</span>{{end}}{{end}}
+      {{/* The end, said once (decision 37): the date, and the time left while it shows; amber when soon. A Lifetime says "Expires: never" in the facts, a request's note says the date, a releasing one has no end (decision 42). */}}{{if and .ExpiresAt (not .Lifetime) (not .ChipNote) (ne .Status "Releasing")}}<span class="muted">Ends {{template "localtime" .ExpiresAt}}{{if and .EndsIn (not .EndsSoon)}}, in {{.EndsIn}}{{end}}</span>{{if .EndsSoon}} <span class="label label-yellow">in {{.EndsIn}}</span>{{end}}{{end}}
       {{with .Usage}}{{if .Label}}<span class="label{{with .LabelClass}} {{.}}{{end}}">{{withLocalTimes .Label}}</span>{{end}}{{end}}
       {{.Spark}}
     </div>
@@ -94,7 +96,7 @@
       {{/* With the charts, their figures say the use and the last activity. */}}
       {{if and .Use (not $drawn)}}<p>{{.Use}}</p>{{end}}
       {{if and .Activity (not $drawn)}}<p>{{.Activity}}</p>{{end}}
-      {{if .Note}}<p class="muted">{{.Note}}</p>{{end}}
+      {{if .Note}}<p class="muted">{{withLocalTimes .Note}}</p>{{end}}
     </div>
     {{end}}
     {{with .Charts}}
@@ -117,22 +119,21 @@
     {{end}}
     <dl class="facts">
       <dt>Pool and size</dt><dd>{{.PoolTitle}}, {{if .Cards}}{{.Cards}} whole card{{if ne .Cards 1}}s{{end}}{{else}}{{gb .Memory}}{{end}}</dd>
-      <dt>Status</dt><dd>{{if .Reason}}{{.Reason}}{{else}}-{{end}}{{if .Message}} <span class="muted">{{withLocalTimes (gb .Message)}}</span>{{end}}</dd>
-      {{with .WaitingText}}<dt>Waiting list</dt><dd>{{.}}; your reservation's time runs while you wait</dd>{{end}}
-      <dt>Device</dt><dd>{{if .ReadableDevice}}{{.ReadableDevice}}{{else if .Device}}{{.Device}}{{if .Model}} <span class="muted">{{.Model}}</span>{{end}}{{else}}<span class="muted">none yet</span>{{end}}
+      {{/* The status in the portal's words (decision 42): nothing for a Reserved one; the raw names stay under Raw names. */}}{{if .StatusText}}<dt>Status</dt><dd>{{withLocalTimes (gb .StatusText)}}</dd>{{end}}
+      {{if or .ReadableDevice .Device}}<dt>Device</dt><dd>{{if .ReadableDevice}}{{.ReadableDevice}}{{else}}{{.Device}}{{if .Model}} <span class="muted">{{.Model}}</span>{{end}}{{end}}
         <details><summary>Raw names</summary>
           <dl class="facts"><dt>DeviceClass</dt><dd><code>{{.Pool}}</code></dd>{{if .Device}}<dt>Device</dt><dd><code>{{.Device}}</code></dd>{{end}}{{if .Model}}<dt>Model</dt><dd><code>{{.Model}}</code></dd>{{end}}{{if .Card}}<dt>Card</dt><dd><code>{{.Card}}</code></dd>{{end}}</dl>
-        </details></dd>
+        </details></dd>{{end}}
       <dt>Pods using it</dt><dd>{{.Consumers}}</dd>
       <dt>Requested by</dt><dd>{{if .Requester}}{{.Requester}}{{else}}<span class="muted">-</span>{{end}}</dd>
       <dt>Created</dt><dd>{{template "localtime" .CreatedAt}}{{if not .Lifetime}}, for {{days .Duration}}{{end}}</dd>
-      {{if .Lifetime}}<dt>Expires</dt><dd>never</dd>{{else if not .ExpiresAt}}<dt>Expires</dt><dd><span class="muted">not set yet</span></dd>{{end}}
-      {{if .MaintenanceFrom}}<dt>Card in maintenance from</dt><dd>{{withLocalTimes .MaintenanceFrom}}</dd>{{end}}
+      {{if .Lifetime}}<dt>Expires</dt><dd>never</dd>{{else if and (not .ExpiresAt) .InFlight}}<dt>Ends</dt><dd>set once it is placed</dd>{{end}}
       {{if .DeleteText}}<dt>Will be deleted on</dt><dd>{{template "localtime" .DeleteAfter}}</dd>{{end}}
       {{if .StopText}}<dt>Pods stopped on</dt><dd>{{template "localtime" .DeleteAfter}}</dd>{{end}}
-      <dt>Claim</dt><dd>{{if .ClaimName}}<code>{{.ClaimName}}</code>{{else}}<span class="muted">not created yet</span>{{end}}</dd>
+      {{if .ClaimName}}<dt>Claim</dt><dd><code>{{.ClaimName}}</code></dd>{{end}}
     </dl>
-    {{if .Manifest}}
+    {{if and .InFlight (ne .Status "Releasing")}}<p class="muted">Use it in a pod: shown once the reservation is Reserved.</p>{{end}}
+    {{if and .Manifest .Placed}}
     <details>
       <summary>Use it in a pod</summary>
       <p class="muted">Reference the claim by name in the pod's resourceClaims:</p>
@@ -143,7 +144,7 @@
       <p class="muted"><a href="/help#examples-that-use-your-reservation">More examples</a>: a notebook, vLLM and Triton.</p>
     </details>
     {{end}}
-    {{if or .CanExtend .CanLifetime .CanRelease}}
+    {{if or .CanExtend .CanLifetime .CanRelease .ExtendAtMax}}
     <div class="actions">
       {{if .CanExtend}}
       <form method="post" action="/namespaces/{{$ns.Name}}/assignments/{{.Name}}/extend" class="inline-form">
@@ -155,6 +156,7 @@
         <button type="submit" class="btn btn-secondary">Extend</button>
         <span class="muted">{{withLocalTimes .ExtendBound}}</span>
       </form>
+      {{else if .ExtendAtMax}}<span class="muted">{{.ExtendAtMax}}</span>
       {{end}}
       {{if .CanLifetime}}
       <form method="post" action="/namespaces/{{$ns.Name}}/assignments/{{.Name}}/lifetime" class="inline-form">
@@ -162,7 +164,7 @@
         <input type="hidden" name="uid" value="{{.UID}}">
         <input type="hidden" name="generation" value="{{.Generation}}">
         <button type="submit" class="btn btn-secondary">Request Lifetime</button>
-        <span class="muted">never expires once an administrator approves it; runs as Timed until then</span>
+        <span class="muted">{{if .LifetimeZero}}The team's lifetime limit in this pool is 0: the request waits until an administrator sets a limit (the Approvals page offers it in one step).{{else}}never expires once an administrator approves it; runs as Timed until then{{end}}</span>
       </form>
       {{end}}
       {{if .CanRelease}}{{if .Consumers}}
@@ -181,7 +183,7 @@
   {{/* The emptystate partial's markup in a div, not a section: the tests (unit and e2e) cut a namespace's card at its first </section>. */}}
   <div class="pf-v6-c-empty-state"><div class="pf-v6-c-empty-state__content">
     {{template "emptyicon"}}
-    <h4 class="pf-v6-c-empty-state__title-text">No reservations yet</h4>
+    {{$held := false}}{{with .Past}}{{if .Rows}}{{$held = true}}{{end}}{{end}}<h4 class="pf-v6-c-empty-state__title-text">{{if $held}}No reservation is held now.{{else}}No reservations yet{{end}}</h4>
     <div class="pf-v6-c-empty-state__body"><p>A GPU slice you reserve for {{.Name}} shows here, with its status and the claim to use in a pod.</p></div>
     {{if and .Writable (not .NoLevel)}}<div class="pf-v6-c-empty-state__footer"><div class="pf-v6-c-empty-state__actions"><a class="btn btn-primary" href="/assign?namespace={{.Name}}">Reserve a GPU</a></div></div>{{end}}
   </div></div>

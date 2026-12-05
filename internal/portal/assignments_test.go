@@ -68,22 +68,92 @@ func TestNamespacesLifetimeChips(t *testing.T) {
 	if strings.Contains(body, "boss-admin") {
 		t.Error("the user view names the administrator")
 	}
-	for name, want := range map[string][]string{
-		"timed":     {`<span class="label">Timed</span>`, "Ends " + until},
-		"requested": {`label-blue">Lifetime requested, waiting for an administrator</span>`, "Runs as Timed until " + until},
-		"active":    {`<span class="label">Lifetime</span>`, `<dt>Expires</dt><dd>never</dd>`},
-		"refused":   {`role="alert"`, `label-red">Lifetime refused</span>`, "no budget &lt;b&gt;now&lt;/b&gt;", "Keeps running as Timed until " + until},
-		"waiting":   {`label-orange">Approved, waiting for room in the team&#39;s lifetime limit</span>`, "Runs as Timed until " + until},
+	// Decision 42: exactly one chip about Lifetime, and the end date once:
+	// the Kind chip only when the kind is settled (Timed, or an active
+	// Lifetime); the Ends chip stays away while a note says the date.
+	const ends = `<span class="muted">Ends `
+	for name, tt := range map[string]struct{ want, lack []string }{
+		"timed":     {[]string{`<span class="label">Timed</span>`, ends + until}, []string{`">Lifetime`, "Runs as Timed"}},
+		"requested": {[]string{`label-blue">Lifetime requested, waiting for an administrator</span>`, "Runs as Timed until " + until}, []string{`<span class="label">Lifetime</span>`, ends}},
+		"active":    {[]string{`<span class="label">Lifetime</span>`, `<dt>Expires</dt><dd>never</dd>`}, []string{ends}},
+		"refused":   {[]string{`label-red">Lifetime refused: no budget &lt;b&gt;now&lt;/b&gt;</span>`, `<span class="label">Timed</span>`, ends + until}, []string{`>Lifetime</span>`, "Keeps running as Timed", `role="alert"`}},
+		"waiting":   {[]string{`label-orange">Approved, waiting for room in the team&#39;s lifetime limit</span>`, "Runs as Timed until " + until}, []string{`<span class="label">Lifetime</span>`, ends}},
 	} {
 		block := assignmentOf(t, body, "team-b", name)
-		for _, w := range want {
-			if !strings.Contains(block, w) {
-				t.Errorf("%s lacks %q:\n%s", name, w, block)
+		for _, w := range tt.want {
+			if strings.Count(block, w) != 1 {
+				t.Errorf("%s does not carry once %q:\n%s", name, w, block)
+			}
+		}
+		for _, not := range tt.lack {
+			if strings.Contains(block, not) {
+				t.Errorf("%s carries %q:\n%s", name, not, block)
 			}
 		}
 	}
-	if block := assignmentOf(t, body, "team-b", "timed"); strings.Contains(block, `">Lifetime`) || strings.Contains(block, "Runs as Timed") {
-		t.Errorf("a Timed reservation shows a Lifetime chip:\n%s", block)
+}
+
+// Decision 42: the status line is a sentence of the portal, never a reason
+// code or a raw name: none for a Reserved one, one line for a waiting one
+// with the pool's display name, "Being released" for a releasing one, and
+// "Pending" with "Ends: set once it is placed" for one not placed yet. A
+// reservation in flight offers no pod snippet, no Extend and no Request
+// Lifetime, a releasing one no Ends chip; while one is in flight the page
+// refreshes itself every 5 s and says so.
+func TestNamespacesStatusSentences(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	now := s.clk.Now()
+	s.kube.put(reservedAssignment("team-b", "held", now.Add(-time.Hour), now.Add(23*time.Hour)))
+	s.kube.put(waitingAssignment(s, "queued", 2, 3))
+	releasing := reservedAssignment("team-b", "going", now.Add(-time.Hour), now.Add(23*time.Hour))
+	releasing.Status.Phase, releasing.Status.Consumers = v1alpha1.PhaseReleasing, nil
+	releasing.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionReserved, Status: "False", Reason: v1alpha1.ReasonWaitingForClaimDeletion, Message: "claim going-gpu is being released"}}
+	s.kube.put(releasing)
+	pending := reservedAssignment("team-b", "fresh", now, now.Add(23*time.Hour))
+	pending.Status = v1alpha1.GPUReservationStatus{}
+	s.kube.put(pending)
+	body := namespacesBody(t, s)
+	const waits = "Pool &lt;script&gt;alert(1)&lt;/script&gt; 80" + nb + "GB is full. Your reservation waits for a release: position 2 of 3 in the waiting list (best effort); its time runs while it waits."
+	const later = "shown once the reservation is Reserved"
+	for name, tt := range map[string]struct{ want, lack []string }{
+		"held":   {[]string{"<summary>Use it in a pod</summary>", "/extend", "/lifetime"}, []string{"<dt>Status</dt>", "claim is reserved", "none yet", "not created yet", later}},
+		"queued": {[]string{waits, later}, []string{"NoCapacity", "contact the administrator", "Waiting list", "<summary>Use it in a pod</summary>", "/extend", "/lifetime", "pool-b is full"}},
+		"going":  {[]string{"Being released: the GPU goes back to the pool."}, []string{"WaitingForClaimDeletion", "going-gpu is being", `<span class="muted">Ends `, "<summary>Use it in a pod</summary>", "/extend", "/lifetime", later}},
+		"fresh":  {[]string{`<span class="label label-blue">Pending</span>`, "<dt>Ends</dt><dd>set once it is placed</dd>", later}, []string{"not set yet", "none yet", "not created yet", "<dt>Status</dt>", "<dt>Device</dt>", "<dt>Claim</dt>"}},
+	} {
+		block := assignmentOf(t, body, "team-b", name)
+		for _, w := range tt.want {
+			if strings.Count(block, w) != 1 {
+				t.Errorf("%s does not carry once %q:\n%s", name, w, block)
+			}
+		}
+		for _, not := range tt.lack {
+			if strings.Contains(block, not) {
+				t.Errorf("%s carries %q:\n%s", name, not, block)
+			}
+		}
+	}
+	for _, want := range []string{`<meta http-equiv="refresh" content="5">`, "This page refreshes every 5 s while a reservation is being placed or released."} {
+		if strings.Count(body, want) != 1 {
+			t.Errorf("the page with reservations in flight lacks %q once", want)
+		}
+	}
+	settled := newTestServer(t)
+	settled.kube.put(reservedAssignment("team-b", "held", now.Add(-time.Hour), now.Add(23*time.Hour)))
+	if body := namespacesBody(t, settled); strings.Contains(body, `http-equiv="refresh"`) || strings.Contains(body, "refreshes every") {
+		t.Error("a page with every reservation settled refreshes itself")
+	}
+}
+
+// Decision 42: the page says that only namespaces with a team label are
+// listed, and whom to ask, with the label key in force.
+func TestNamespacesSaysOnlyLabelledNamespacesAreListed(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	want := `Only namespaces with a team label are listed. A namespace of yours that is missing was not labelled: ask your cluster administrator (label key <code>` + teams.DefaultTeamKey + `</code>).`
+	if body := namespacesBody(t, s); strings.Count(body, want) != 1 {
+		t.Errorf("the page lacks the line %q:\n%s", want, mainContent(body))
 	}
 }
 
@@ -121,7 +191,8 @@ func TestApprovedLifetimeSaysItsEndOnce(t *testing.T) {
 	}
 	rows := adminRows(t, s.do(http.MethodGet, "/admin", "root").Body.String(), "team-b/active")
 	containsAll(t, "the Admin row", rows, `<td class="nowrap">never</td>`)
-	for _, not := range []string{"<dt>Duration</dt>", "<dt>Lifetime request</dt>", "not set yet"} {
+	// Neither a Duration nor a Renew: it never ends (decision 42).
+	for _, not := range []string{"<dt>Duration</dt>", "<dt>Lifetime request</dt>", "not set yet", "/renew"} {
 		if strings.Contains(rows, not) {
 			t.Errorf("the Admin view says %q of an approved Lifetime:\n%s", not, rows)
 		}
@@ -144,7 +215,8 @@ func TestNamespacesShowOverCreationLimit(t *testing.T) {
 		Reason: v1alpha1.ReasonOverCreationLimit, Message: msg}}
 	s.kube.put(ga)
 	block := assignmentOf(t, namespacesBody(t, s), "team-b", "churned")
-	for _, w := range []string{`<span class="label label-red">Failed</span>`, v1alpha1.ReasonOverCreationLimit, timesMarked(msg)} {
+	// The message, never the reason code (decision 42).
+	for _, w := range []string{`<span class="label label-red">Failed</span>`, timesMarked(msg)} {
 		if !strings.Contains(block, w) {
 			t.Errorf("My namespaces lacks %q:\n%s", w, block)
 		}
@@ -621,7 +693,7 @@ func TestStatusChip(t *testing.T) {
 		request  bool // a Lifetime request awaiting approval
 		expected string
 	}{
-		{name: "no phase yet", expected: chip("in-progress", "label label-blue", "New")},
+		{name: "no phase yet", expected: chip("in-progress", "label label-blue", "Pending")},
 		{name: "pending", phase: v1alpha1.PhasePending, reason: v1alpha1.ReasonWaitingForAllocation, expected: chip("in-progress", "label label-blue", "Pending")},
 		{name: "queued", phase: v1alpha1.PhasePending, reason: v1alpha1.ReasonQueued, expected: chip("in-progress", "label label-blue", "Queued")},
 		{name: "reserved", phase: v1alpha1.PhaseReserved, expected: chip("ok", "label label-green", "Reserved")},
@@ -706,9 +778,8 @@ func TestAssignmentTitleRow(t *testing.T) {
 	for _, part := range []string{
 		`<h4 class="reservation-name">pending</h4>`,
 		`<span class="status status-ok"><span class="label label-green">Reserved</span></span>`,
-		`<span class="label">Lifetime</span>`,
+		// Decision 42: one chip about Lifetime, and the date in the note only.
 		`<span class="label label-blue">Lifetime requested, waiting for an administrator</span>`,
-		`<span class="muted">Ends `, `</time>, in 23 h</span>`,
 		`<span class="label label-yellow">Idle for 25 h</span>`,
 	} {
 		i := strings.Index(row, part)
