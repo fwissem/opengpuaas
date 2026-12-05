@@ -2842,6 +2842,12 @@ rules:
   - patch
   - delete
 - apiGroups:
+  - opengpuaas.io
+  resources:
+  - gpuusagehistories
+  verbs:
+  - get
+- apiGroups:
   - ""
   resources:
   - events

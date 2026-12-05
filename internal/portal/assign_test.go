@@ -93,6 +93,42 @@ type fakeKube struct {
 	writeProtection        *admissionregistrationv1.ValidatingAdmissionPolicy
 	writeProtectionBinding *admissionregistrationv1.ValidatingAdmissionPolicyBinding
 	writeProtectionMissing bool
+	// histories are the usage histories by namespace/name; historyGets the
+	// keys of their Gets, in the order they reached the fake; historyErr
+	// fails them. A history Get waits historyPause outside the lock, so that
+	// concurrent Gets overlap; historyInFlight and historyMaxInFlight count
+	// them.
+	histories          map[string]*v1alpha1.GPUUsageHistory
+	historyGets        []string
+	historyErr         error
+	historyPause       time.Duration
+	historyInFlight    int
+	historyMaxInFlight int
+}
+
+// getHistory is Get for a usage history: the pause outside the lock (the
+// overlap of concurrent Gets), then the stored object.
+func (k *fakeKube) getHistory(key client.ObjectKey, o *v1alpha1.GPUUsageHistory) error {
+	k.mu.Lock()
+	k.gets++
+	k.historyGets = append(k.historyGets, key.String())
+	k.historyInFlight++
+	k.historyMaxInFlight = max(k.historyMaxInFlight, k.historyInFlight)
+	pause := k.historyPause
+	k.mu.Unlock()
+	time.Sleep(pause)
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.historyInFlight--
+	if k.historyErr != nil {
+		return k.historyErr
+	}
+	h, ok := k.histories[key.String()]
+	if !ok {
+		return apierrors.NewNotFound(schema.GroupResource{Group: v1alpha1.GroupVersion.Group, Resource: "gpuusagehistories"}, key.Name)
+	}
+	*o = *h.DeepCopy()
+	return nil
 }
 
 // newUID returns a UID of the form the API server gives.
@@ -170,6 +206,9 @@ func (k *fakeKube) put(a *v1alpha1.GPUReservation) {
 }
 
 func (k *fakeKube) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+	if h, ok := obj.(*v1alpha1.GPUUsageHistory); ok {
+		return k.getHistory(key, h)
+	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	k.gets++

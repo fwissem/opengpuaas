@@ -61,6 +61,13 @@ rules:
   - apiGroups: ["opengpuaas.io"]
     resources: ["gpureservations"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # My namespaces' usage charts (decision 38): read, by name, the usage
+  # history of a reservation the page already shows the user (where an
+  # access review lets him list the reservations), at most 32 per page.
+  # Get only: no list or watch, no write (the controller alone writes).
+  - apiGroups: ["opengpuaas.io"]
+    resources: ["gpuusagehistories"]
+    verbs: ["get"]
   # Admin view, /admin (assignments, pools, teams and history): list the
   # events of GPUReservations in every namespace, and those of GPUPools and
   # GPUTeams (in the default namespace, where events of cluster-scoped objects
