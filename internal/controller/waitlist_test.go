@@ -139,12 +139,12 @@ func TestWaitingPlace(t *testing.T) {
 func TestWaitingMessages(t *testing.T) {
 	slice := waiter("s", 0, "40Gi")
 	if got, want := waitingText(&slice, "B", v1alpha1.GPUReservationWaiting{Position: 3, Length: 5}),
-		"position 3 of 5 in the waiting list for 40Gi in pool B (best effort)"; got != want {
+		"position 3 in the waiting list for 40Gi in pool B (best effort)"; got != want {
 		t.Errorf("slice: %q, want %q", got, want)
 	}
 	cards := waiter("c", 0, "cards:2")
 	if got, want := waitingText(&cards, "C", v1alpha1.GPUReservationWaiting{Position: 1, Length: 2}),
-		"position 1 of 2 in the waiting list for whole cards in pool C (best effort)"; got != want {
+		"position 1 in the waiting list for whole cards in pool C (best effort)"; got != want {
 		t.Errorf("whole cards: %q, want %q", got, want)
 	}
 	if got, want := withPlace("the reservation waits for a release", "position 1 of 1"),
@@ -302,7 +302,7 @@ func TestWaitForOlder(t *testing.T) {
 		t.Fatalf("an older 40Gi fits: wait %s, want %s", wait, olderTurnRecheck)
 	}
 	want := "Pool p has a free 40Gi device for an older reservation; the reservation waits for a release: " +
-		"position 2 of 2 in the waiting list for 40Gi in pool p (best effort)"
+		"position 2 in the waiting list for 40Gi in pool p (best effort)"
 	if c := reservedCondition(&young); !OnWaitingList(&young) || c.Message != want || *young.Status.Waiting != (v1alpha1.GPUReservationWaiting{Position: 2, Length: 2}) {
 		t.Errorf("held: %+v %+v, want %q at 2 of 2", c, young.Status.Waiting, want)
 	}

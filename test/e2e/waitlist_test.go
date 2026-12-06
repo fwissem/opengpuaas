@@ -28,7 +28,7 @@ var waitingChip = regexp.MustCompile(`<td class="status-cell"><span class="statu
 // waiting list.
 func waitPlace(t *testing.T, ga *v1alpha1.GPUReservation, position, length int32) {
 	t.Helper()
-	waitForAssignment(t, ga, 2*time.Minute, fmt.Sprintf("position %d of %d in the waiting list", position, length),
+	waitForAssignment(t, ga, 2*time.Minute, fmt.Sprintf("position %d in the waiting list", position),
 		func(g *v1alpha1.GPUReservation) bool {
 			w := g.Status.Waiting
 			return g.Status.Phase == v1alpha1.PhasePending && w != nil && w.Position == position && w.Length == length
@@ -83,8 +83,8 @@ func TestPortalWaitingList(t *testing.T) {
 	s.page(t, "/namespaces", "My namespaces shows both places", func(b string) bool {
 		text := textOfHTML(s.card(b))
 		// The status sentence of decision 42, once per reservation.
-		return strings.Contains(text, "is full. Your reservation waits for a release: position 1 of 2 in the waiting list (best effort); its time runs while it waits.") &&
-			strings.Contains(text, "position 2 of 2 in the waiting list (best effort); its time runs while it waits.")
+		return strings.Contains(text, "is full. Your reservation waits for a release: position 1 in the waiting list (best effort); its time runs while it waits.") &&
+			strings.Contains(text, "position 2 in the waiting list (best effort); its time runs while it waits.")
 	})
 	code, _, raw, err := portalDo(s.c, http.MethodGet, s.host, "/api/v1/namespaces/"+s.mine+"/assignments", nil)
 	if err != nil || code != http.StatusOK {
@@ -124,7 +124,7 @@ func TestPortalWaitingList(t *testing.T) {
 		// Decision 42: Waiting is the status chip (never a second, orange
 		// one); the panel says the place.
 		return waitingChip.MatchString(string(b)) &&
-			strings.Contains(text, "Position 2 of 2 in the waiting list of its pool and size (best effort)."), text
+			strings.Contains(text, "Position 2 in the waiting list of its pool and size (best effort)."), text
 	})
 
 	scrape := controllerScraper(t, s.mine)
