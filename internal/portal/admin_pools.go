@@ -874,8 +874,14 @@ func gbText(q *resource.Quantity) string {
 		return "no limit"
 	case wholeGB(q):
 		return gbField(q) + " GB"
+	case float64(q.Value())/(1<<30) >= 10:
+		// From 10 GB the Inventory label rounds to a whole number, which would
+		// hide a change of half a GB in a confirmation or the trail: two
+		// decimals, trailing zeros dropped ("10.5 GB").
+		g := strconv.FormatFloat(float64(q.Value())/(1<<30), 'f', 2, 64)
+		return strings.TrimSuffix(strings.TrimRight(g, "0"), ".") + nbsp + "GB"
 	}
-	return q.String()
+	return gb(*q)
 }
 
 // lifetimeText is a lifetime limit in words: absent is 0.

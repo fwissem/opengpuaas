@@ -40,7 +40,7 @@
         <td class="nowrap">{{if $r.Team}}{{$r.Team}}{{else}}<span class="muted">no team</span>{{end}}</td>
         <td>{{if $r.Level}}<span class="label">{{$r.Level}}</span>{{else}}<span class="muted">no level</span>{{end}}</td>
         <td>{{$r.PoolTitle}}, <span class="nowrap">{{$r.Memory}}</span></td>
-        <td>{{if $r.Requester}}{{$r.Requester}}{{else}}<span class="muted">-</span>{{end}}<br><span class="muted nowrap">on {{template "localtime" $r.Since}}</span></td>
+        <td>{{if $r.Requester}}{{$r.Requester}}{{else}}<span class="muted">(created with oc)</span>{{end}}<br><span class="muted nowrap">on {{template "localtime" $r.Since}}</span></td>
         <td class="nowrap">{{if $r.Ends}}ends {{template "localtime" $r.Ends}}{{else}}<span class="muted">not set yet</span>{{end}}</td>
         <td>{{template "lifetimelimit" $r}}</td>
         <td>
