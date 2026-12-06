@@ -109,6 +109,10 @@ if [ -z "$sh_dump" ]; then
   fi
 fi
 
+# Note (decision 48): update on the claim and template admission policies is
+# the break-glass that lets an identity update and delete a stuck GPU claim or
+# template; check 16, like the others, assumes it stays with cluster
+# administrators (who could disable the policies anyway) and does not ask.
 # 16. Who can change namespaces (defined here, run last, or alone with
 # --check namespace-writers). The team label decides GPU access, so whoever
 # can create, update or patch namespaces can move a namespace into another

@@ -4190,7 +4190,7 @@ spec:
       - resourceclaimtemplates
   validations:
   - expression: request.userInfo.username == variables.controllerServiceAccount ||
-      !variables.requestsGPU
+      !variables.requestsGPU || variables.breakGlass
     message: GPU claims and their reservations are managed by the GPU portal controller
     messageExpression: '"GPU claims and their reservations are managed by the GPU
       portal controller (GPU pools: " + variables.pools.join(", ") + "); request a
@@ -4223,6 +4223,11 @@ spec:
             (!has(t.spec.spec.devices.config) || type(t.spec.spec.devices.config) != list || size(t.spec.spec.devices.config) == 0) &&
             (!has(t.spec.spec.devices.constraints) || type(t.spec.spec.devices.constraints) != list || size(t.spec.spec.devices.constraints) == 0)))))
     name: requestsGPU
+  - expression: |-
+      request.operation in ["UPDATE", "DELETE"] && authorizer.group("admissionregistration.k8s.io").resource("validatingadmissionpolicies")
+
+        .name("gpu-claim-template-write-protection").check("update").allowed()
+    name: breakGlass
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
@@ -4260,7 +4265,7 @@ spec:
       - resourceclaims
   validations:
   - expression: request.userInfo.username == variables.controllerServiceAccount ||
-      !variables.requestsGPU
+      !variables.requestsGPU || variables.breakGlass
     message: GPU claims and their reservations are managed by the GPU portal controller
     messageExpression: '"GPU claims and their reservations are managed by the GPU
       portal controller (GPU pools: " + variables.pools.join(", ") + "); request a
@@ -4293,6 +4298,11 @@ spec:
             (!has(t.spec.devices.config) || type(t.spec.devices.config) != list || size(t.spec.devices.config) == 0) &&
             (!has(t.spec.devices.constraints) || type(t.spec.devices.constraints) != list || size(t.spec.devices.constraints) == 0)))))
     name: requestsGPU
+  - expression: |-
+      request.operation in ["UPDATE", "DELETE"] && authorizer.group("admissionregistration.k8s.io").resource("validatingadmissionpolicies")
+
+        .name("gpu-claim-write-protection").check("update").allowed()
+    name: breakGlass
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy

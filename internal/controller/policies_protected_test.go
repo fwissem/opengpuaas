@@ -7,7 +7,9 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -139,4 +141,79 @@ func firstAvailableOn(ns, name, class string) *resourcev1.ResourceClaim {
 		{Name: SubRequestAny, DeviceClassName: class, AllocationMode: resourcev1.DeviceAllocationModeExactCount, Count: 1},
 	}
 	return c
+}
+
+// TestPolicyBreakGlass (decision 48, round 3 of #159): whoever may update
+// the claim policies (and so could disable them) may update and delete a
+// claim or template of a pool or a protected class, so that a cluster
+// administrator is never locked out of a stuck object; nobody else may; and
+// creating one stays refused for both, but for the admin-access shape.
+// Claim and template specs are immutable, so an update cannot widen what
+// an object requests.
+func TestPolicyBreakGlass(t *testing.T) {
+	ctx := testCtx(t)
+	ns := policyNamespace(t, false, nil)
+	bindClusterRole(t, ns, testWorkloadsRole, userSubject(policyAdminIdentity.UserName))
+	waitForAccess(t, policyAdminIdentity.UserName, ns, "delete", "resource.k8s.io", "resourceclaimtemplates")
+	alice := clientAs(t, aliceIdentity)
+	breakGlass := clientAs(t, policyAdminIdentity)
+
+	protected := classRequest{class: testProtectedClass}
+	objects := []client.Object{
+		plainClaim(ns, "bg-pool"), plainTemplate(ns, "bg-pool"),
+		classClaim(ns, "bg-prot", protected), templateOf(classClaim(ns, "bg-prot", protected)),
+	}
+	for _, obj := range objects {
+		if err := k8sClient.Create(ctx, obj); err != nil {
+			t.Fatalf("create %T %s: %v", obj, obj.GetName(), err)
+		}
+		what := fmt.Sprintf("%T %s", obj, obj.GetName())
+		edited := obj.DeepCopyObject().(client.Object)
+		edited.SetLabels(map[string]string{"edited": "true"})
+		wantDenied(t, "a user updates "+what, alice.Update(ctx, edited.DeepCopyObject().(client.Object), client.DryRunAll), denyMessage)
+		wantDenied(t, "a user deletes "+what, alice.Delete(ctx, obj, client.DryRunAll), denyMessage)
+		wantAllowed(t, "the break-glass identity updates "+what, breakGlass.Update(ctx, edited, client.DryRunAll))
+		wantAllowed(t, "the break-glass identity deletes "+what, breakGlass.Delete(ctx, obj))
+	}
+	wantDenied(t, "the break-glass identity creates a pool claim", breakGlass.Create(ctx, plainClaim(ns, "bg-new"), client.DryRunAll), denyMessage)
+	wantDenied(t, "the break-glass identity creates a protected template",
+		breakGlass.Create(ctx, templateOf(classClaim(ns, "bg-new", protected)), client.DryRunAll), denyMessage)
+
+	// The spec of a template cannot change (nor a claim's, see
+	// TestPolicyUserCannotWriteGPUClaims): the API server refuses it before
+	// any policy, so the break-glass update cannot widen a request.
+	tmpl := templateOf(otherClassClaim(ns, "immutable"))
+	if err := adminClient.Create(ctx, tmpl); err != nil {
+		t.Fatal(err)
+	}
+	tmpl.Spec.Spec.Devices.Requests[0].Exactly.DeviceClassName = testProtectedClass
+	if err := adminClient.Update(ctx, tmpl); !apierrors.IsInvalid(err) {
+		t.Errorf("changing a template's spec: %v, want Invalid (immutable)", err)
+	}
+}
+
+// TestPolicyGPUOperatorTemplates (decision 48, the lab finding of 6 Dec): the
+// GPU Operator re-applies two templates on gpu.nvidia.com at every reconcile;
+// with the class protected, both specs, as the operator writes them, are
+// admitted on create and update.
+func TestPolicyGPUOperatorTemplates(t *testing.T) {
+	ctx := testCtx(t)
+	alice := clientAs(t, aliceIdentity)
+	ns := adminAccessNamespace(t)
+	dcgm := &resourcev1.ResourceClaimTemplate{ObjectMeta: metav1.ObjectMeta{Name: "nvidia-dcgm-exporter-admin", Namespace: ns},
+		Spec: resourcev1.ResourceClaimTemplateSpec{Spec: resourcev1.ResourceClaimSpec{Devices: resourcev1.DeviceClaim{Requests: []resourcev1.DeviceRequest{{
+			Name: "admin-gpus", Exactly: &resourcev1.ExactDeviceRequest{DeviceClassName: testProtectedClass, AdminAccess: ptr.To(true),
+				AllocationMode: resourcev1.DeviceAllocationModeAll},
+		}}}}}}
+	validator := &resourcev1.ResourceClaimTemplate{ObjectMeta: metav1.ObjectMeta{Name: "nvidia-dra-validator-gpu", Namespace: ns},
+		Spec: resourcev1.ResourceClaimTemplateSpec{Spec: resourcev1.ResourceClaimSpec{Devices: resourcev1.DeviceClaim{Requests: []resourcev1.DeviceRequest{{
+			Name: "validation-gpu", Exactly: &resourcev1.ExactDeviceRequest{DeviceClassName: testProtectedClass, AdminAccess: ptr.To(true),
+				AllocationMode: resourcev1.DeviceAllocationModeExactCount, Count: 1},
+		}}}}}}
+	for _, tmpl := range []*resourcev1.ResourceClaimTemplate{dcgm, validator} {
+		wantAllowed(t, "create of "+tmpl.Name, alice.Create(ctx, tmpl))
+		tmpl.Labels = map[string]string{"app.kubernetes.io/managed-by": "gpu-operator"}
+		wantAllowed(t, "update of "+tmpl.Name, alice.Update(ctx, tmpl))
+		wantAllowed(t, "delete of "+tmpl.Name, alice.Delete(ctx, tmpl))
+	}
 }
