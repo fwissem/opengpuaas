@@ -27,23 +27,52 @@ import (
 // or another pod took its name. A pod that exists, whatever its state, keeps
 // its entry; a pod still terminating keeps the device until it is gone.
 
-// eventStaleConsumerPruned is the Normal event of each pruned entry
-// (decision 47): a stolen controller token could drop a live pod's entry, so
-// every prune is visible, next to opengpuaas_claim_stale_consumers_pruned_total.
+// eventStaleConsumerPruned is the Normal event of each prune this controller
+// makes (decision 47), next to opengpuaas_claim_stale_consumers_pruned_total:
+// the trail of its own, legitimate prunes (the allocation pod's entry once
+// per reservation, then each finished pod). A stolen token writes the claim
+// directly and produces neither; that is found in the API server's audit
+// log, by a pod-entry removal with no matching event.
 const eventStaleConsumerPruned = "StaleConsumerPruned"
 
+// maxPodReads bounds the reads of one check: a claim with more pod entries
+// is checked with one metadata list of the namespace's pods, and only the
+// entries the list does not show live are read (security review M4: a
+// pod-churning user must not cost one read per entry on every reconcile).
+const maxPodReads = 16
+
 // stalePodUIDs returns the UIDs of the pod entries of reservedFor whose pod
-// no longer exists with the entry's UID: one metadata-only read per pod
-// entry from the API server (pods other than allocation pods are not
-// cached), so the cost follows the entries, not the namespace's pods. An
-// entry is removed only on the API server's word: its pod is not found, or
-// another pod has its name. A pod that cannot be read is kept. A UID is
-// never reused, so a UID found stale stays stale.
+// no longer exists with the entry's UID, from the API server (pods other
+// than allocation pods are not cached): one metadata-only read per pod
+// entry, or, past maxPodReads entries, one metadata list of the namespace
+// and a read of each entry it does not show live. An entry is removed only
+// on its own read's word: its pod is not found, or another pod has its name
+// (a pod made after the list is kept). A pod that cannot be read is kept,
+// and a failed list prunes nothing. A UID is never reused, so a UID found
+// stale stays stale.
 func (r *GPUReservationReconciler) stalePodUIDs(ctx context.Context, namespace string, reservedFor []resourcev1.ResourceClaimConsumerReference) (map[types.UID]string, error) {
+	var refs []resourcev1.ResourceClaimConsumerReference
+	for _, ref := range reservedFor {
+		if ref.APIGroup == "" && ref.Resource == "pods" {
+			refs = append(refs, ref)
+		}
+	}
+	var live map[string]types.UID
+	if len(refs) > maxPodReads {
+		list := &metav1.PartialObjectMetadataList{}
+		list.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("PodList"))
+		if err := r.apiReader.List(ctx, list, client.InNamespace(namespace)); err != nil {
+			return nil, fmt.Errorf("list the pods of namespace %s: %w", namespace, err)
+		}
+		live = make(map[string]types.UID, len(list.Items))
+		for _, p := range list.Items {
+			live[p.Name] = p.UID
+		}
+	}
 	stale := map[types.UID]string{}
 	var errs []error
-	for _, ref := range reservedFor {
-		if ref.APIGroup != "" || ref.Resource != "pods" {
+	for _, ref := range refs {
+		if uid, ok := live[ref.Name]; ok && uid == ref.UID {
 			continue
 		}
 		pod := &metav1.PartialObjectMetadata{}

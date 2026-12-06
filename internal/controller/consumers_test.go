@@ -90,16 +90,36 @@ func TestPrunePatch(t *testing.T) {
 
 // pruneReader serves pods by name (a UID, or an error; absent: NotFound) as
 // metadata, and the claim, as the API server would; it counts the reads.
+// Its list of the namespace's pods shows the pods with a UID, but not the
+// unlisted ones (made after the list), or fails with listErr.
 type pruneReader struct {
 	client.Reader
 	pods  map[string]podRead
 	claim *resourcev1.ResourceClaim
 	gets  *int
+	// lists counts the lists; nil: a list is a test failure (nil deref).
+	lists   *int
+	listErr error
 }
 
 type podRead struct {
-	uid types.UID
-	err error
+	uid      types.UID
+	err      error
+	unlisted bool
+}
+
+func (r pruneReader) List(_ context.Context, obj client.ObjectList, _ ...client.ListOption) error {
+	*r.lists++
+	if r.listErr != nil {
+		return r.listErr
+	}
+	list := obj.(*metav1.PartialObjectMetadataList) //nolint:forcetypeassert // only pods are listed here
+	for name, p := range r.pods {
+		if p.err == nil && !p.unlisted {
+			list.Items = append(list.Items, metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: name, UID: p.uid}})
+		}
+	}
+	return nil
 }
 
 func (r pruneReader) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
@@ -206,6 +226,91 @@ func TestStalePodUIDs(t *testing.T) {
 			t.Errorf("stale = %v, want %v", stale, want)
 		}
 	})
+}
+
+// TestStalePodUIDsManyEntries: past maxPodReads pod entries, one list of the
+// namespace's pods replaces the reads of the entries it shows live, and only
+// the others are read (security review M4: a pod-churning user must not
+// cost a read per entry per reconcile). Still only the API server's word
+// removes an entry: a pod missing from the list but found by its read (made
+// after the list) is kept, and a failed list prunes nothing.
+func TestStalePodUIDsManyEntries(t *testing.T) {
+	t.Parallel()
+	livePods := func() (map[string]podRead, []resourcev1.ResourceClaimConsumerReference) {
+		pods := map[string]podRead{}
+		var refs []resourcev1.ResourceClaimConsumerReference
+		for i := range maxPodReads {
+			name, uid := fmt.Sprintf("p%d", i), types.UID(fmt.Sprintf("u%d", i))
+			pods[name] = podRead{uid: uid}
+			refs = append(refs, podEntry(name, uid))
+		}
+		return pods, refs
+	}
+	listFailed := errors.New("list refused")
+	for _, tc := range []struct {
+		name string
+		// extra is the entry past the bound, how its pod reads, and what the
+		// list does.
+		extra               podRead
+		present             bool
+		listErr             error
+		wantStale           map[types.UID]string
+		wantLists, wantGets int
+		wantErr             error
+	}{
+		{name: "all live: one list, no read", extra: podRead{uid: "ux"}, present: true, wantStale: map[types.UID]string{}, wantLists: 1},
+		{name: "one gone: read to confirm, removed", wantStale: map[types.UID]string{"ux": "px"}, wantLists: 1, wantGets: 1},
+		{name: "made after the list: kept", extra: podRead{uid: "ux", unlisted: true}, present: true, wantStale: map[types.UID]string{}, wantLists: 1, wantGets: 1},
+		{name: "list failed: nothing removed", present: false, listErr: listFailed, wantLists: 1, wantErr: listFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pods, refs := livePods()
+			if tc.present {
+				pods["px"] = tc.extra
+			}
+			refs = append(refs, podEntry("px", "ux"))
+			gets, lists := 0, 0
+			r := &GPUReservationReconciler{apiReader: pruneReader{pods: pods, gets: &gets, lists: &lists, listErr: tc.listErr}}
+			stale, err := r.stalePodUIDs(context.Background(), "ns", refs)
+			if !errors.Is(err, tc.wantErr) || (err != nil) != (tc.wantErr != nil) {
+				t.Errorf("err = %v, want %v", err, tc.wantErr)
+			}
+			if len(stale) != len(tc.wantStale) || !maps.Equal(stale, tc.wantStale) {
+				t.Errorf("stale = %v, want %v", stale, tc.wantStale)
+			}
+			if lists != tc.wantLists || gets != tc.wantGets {
+				t.Errorf("%d lists and %d reads, want %d and %d", lists, gets, tc.wantLists, tc.wantGets)
+			}
+		})
+	}
+}
+
+// TestPruneStaleConsumersCountsEach: two stale entries pruned in one patch
+// count two, on a pool of their own; the live pod's entry stays.
+func TestPruneStaleConsumersCountsEach(t *testing.T) {
+	t.Parallel()
+	ga := &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Name: "r", Namespace: "ns", UID: "ur"},
+		Spec: v1alpha1.GPUReservationSpec{Pool: "prune-counts-each"}}
+	own, live := reservationEntry(ga), podEntry("live", "ul")
+	claim := &resourcev1.ResourceClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: "gpur-r", Namespace: "ns", UID: "c", ResourceVersion: "5"},
+		Status: resourcev1.ResourceClaimStatus{Allocation: &resourcev1.AllocationResult{},
+			ReservedFor: []resourcev1.ResourceClaimConsumerReference{own, podEntry("gone-1", "ug1"), live, podEntry("gone-2", "ug2")}},
+	}
+	gets, patches := 0, 0
+	r := &GPUReservationReconciler{
+		apiReader: pruneReader{pods: map[string]podRead{"live": {uid: "ul"}}, claim: claim.DeepCopy(), gets: &gets},
+		client:    pruneClient{after: []resourcev1.ResourceClaimConsumerReference{own, live}, patches: &patches},
+	}
+	before := counterValue(t, staleConsumersPruned, ga.Spec.Pool)
+	r.pruneStaleConsumers(context.Background(), ga, claim)
+	if got := counterValue(t, staleConsumersPruned, ga.Spec.Pool) - before; got != 2 {
+		t.Errorf("%s grew by %v, want 2", metricStalePruned, got)
+	}
+	if patches != 1 || !slices.Equal(entryNames(claim), []string{"r", "live"}) {
+		t.Errorf("%d patches, claim lists %v; want one patch leaving r and live", patches, entryNames(claim))
+	}
 }
 
 // TestPruneStaleConsumersFailSafe: the prune patches only while the
@@ -315,7 +420,7 @@ func TestStaleConsumersPrunedWhileReserved(t *testing.T) {
 		return slices.Equal(g.Status.Consumers, []string{"live"})
 	})
 	// Other reservations of the pool may prune at the same time (the exact
-	// count is pinned on a pool of its own by TestPruneStaleConsumersFailSafe).
+	// count is pinned on a pool of its own by TestPruneStaleConsumersCountsEach).
 	if got := counterValue(t, staleConsumersPruned, testDeviceClass) - before; got < 2 {
 		t.Errorf("%s grew by %v, want at least 2", metricStalePruned, got)
 	}
