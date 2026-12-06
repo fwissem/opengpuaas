@@ -322,7 +322,7 @@ $(cat "$nw_dir"/o*)"
         [ -n "$nw_ackl" ] && nw_hint=". If they are trusted provisioning identities (a platform operator such as the NVIDIA GPU Operator's serviceaccount nvidia-gpu-operator/gpu-operator), run the preflight again with PREFLIGHT_ACKNOWLEDGED_NAMESPACE_WRITERS='$nw_v' (docs/install.md, \"Preflight\")"
         nw_skip="$(printf '%s\n' "$nw_out" | sed -n 's/^@@ackskip //p')"
         [ -n "$nw_skip" ] && nw_hint="$nw_hint. Not offered for acknowledgment, their names have unusual characters: $nw_skip"
-        fail "namespace labels: subjects other than cluster administrators can change namespaces, so they could move a namespace into another team: $nw_rep. Remove the right, or list a trusted provisioning identity in PREFLIGHT_ACKNOWLEDGED_NAMESPACE_WRITERS$nw_hint"
+        fail "namespace labels: subjects other than cluster administrators can change namespaces, so they could move a namespace into another team, or label it resource.kubernetes.io/admin-access and so give its users admin access to every device of a protected class: $nw_rep. Remove the right, or list a trusted provisioning identity in PREFLIGHT_ACKNOWLEDGED_NAMESPACE_WRITERS (an acknowledged identity is trusted with both)$nw_hint"
       else
         nw_ign_p="${nw_ign%% *}"; nw_ign_r="${nw_ign#* }"
         pass "namespace labels: only cluster administrators and platform components can create, update or patch namespaces (ignored: $nw_ign_p platform ServiceAccounts, ${nw_ign_r% *} component identities, product: ${nw_ign_r#* }; acknowledged: ${nw_acked:-none})"
@@ -371,6 +371,13 @@ $(cat "$nw_dir"/o*)"
         *) warn "namespace labels: the project request template $nw_tpl sets $nw_k to $nw_val on every self-provisioned project: they all join that value" ;;
       esac
     done
+    # Admin access (decision 48): Kubernetes allows a claim with admin
+    # access only in a namespace labelled resource.kubernetes.io/admin-access,
+    # and such a claim on a protected class passes the write protection. A
+    # template that sets the label opens every self-provisioned project.
+    if nw_val="$(printf '%s\n' "$nw_pairs" | awk -F '\t' '$1 == "resource.kubernetes.io/admin-access" {print $2; found = 1; exit} END {if (!found) exit 1}')"; then
+      fail "namespace labels: the project request template $nw_tpl sets resource.kubernetes.io/admin-access to $nw_val: in every self-provisioned project, users could claim admin access to every device of a protected class (use, fill and observe GPUs other teams hold). Remove the label from the template"
+    fi
     if [ "$nw_bad" -eq 0 ]; then pass "namespace labels: the project request template $nw_tpl sets neither $nw_team${nw_org:+ nor $nw_org}$([ -z "$rendered" ] && echo " (no rendered overlay: the default team key)")"; fi
     # The GPU service level: from a parameter a requester would choose it;
     # the first level is where every namespace starts; any other constant
@@ -1457,40 +1464,65 @@ fi
 # such a case, with admin access, in its own namespace. Listed: every
 # template and claim in any namespace whose requests (exact or an
 # alternative) name a pool or a protected class, except the controller's
-# claims (labelled app.kubernetes.io/part-of=opengpuaas and owned by a
-# GPUReservation). ec_awk reads one line per object,
-# "template|claim|<ns>/<name>|<part-of label>|<owner kinds>|<classes>", and
-# prints "<kind> <ns>/<name> (<classes>)"; internal/pools
-# TestPreflightExistingClaims runs it.
+# claims: labelled app.kubernetes.io/part-of=opengpuaas, with a controller
+# owner reference whose kind, name and UID are those of a GPUReservation
+# that exists in the claim's namespace. Whoever could create a claim could
+# also write the label and an owner reference, so neither alone is trusted;
+# a listed claim that carries the label is marked. ec_awk reads first one
+# line "@@gr <ns> <name> <uid>" per GPUReservation, then one line per object,
+# "<template or claim>|<ns>/<name>|<part-of label>|<controller owner
+# kind/name/uid>|<classes>", and prints "<kind> <ns>/<name> (<classes>)";
+# internal/pools TestPreflightExistingClaims runs it.
 IFS= read -r -d '' ec_awk <<'AWK' || true
 BEGIN {
   n = split(classes, cl, ",")
   for (i = 1; i <= n; i++) if (cl[i] != "") guarded[cl[i]] = 1
 }
+/^@@gr / { gr[$2 SUBSEP $3 SUBSEP $4] = 1; next }
 {
   if (split($0, f, "|") < 5) next
-  if (f[1] == "claim" && f[3] == "opengpuaas" && (" " f[4] " ") ~ / GPUReservation /) next
+  split(f[2], nn, "/"); m = split(f[4], o, "/")
+  if (f[1] == "claim" && f[3] == "opengpuaas" && m == 3 && o[1] == "GPUReservation" && ((nn[1] SUBSEP o[2] SUBSEP o[3]) in gr)) next
   m = split(f[5], c, " "); hit = ""; split("", seen)
   for (i = 1; i <= m; i++) if ((c[i] in guarded) && !(c[i] in seen)) { seen[c[i]] = 1; hit = hit (hit == "" ? "" : ", ") c[i] }
-  if (hit != "") print f[1] " " f[2] " (" hit ")"
+  if (hit != "") print f[1] " " f[2] " (" hit ")" (f[3] == "opengpuaas" ? " labelled OpenGPUaaS" : "")
 }
 AWK
 if [ -z "$pc_pools" ]; then
   warn "existing ResourceClaimTemplates and ResourceClaims not checked (the pools were not read: see check 14)"
 else
   ec_tmpl='{range .items[*]}{"template|"}{.metadata.namespace}{"/"}{.metadata.name}{"|"}{.metadata.labels.app\.kubernetes\.io/part-of}{"|"}{.metadata.ownerReferences[*].kind}{"|"}{.spec.spec.devices.requests[*].exactly.deviceClassName}{" "}{.spec.spec.devices.requests[*].firstAvailable[*].deviceClassName}{"\n"}{end}'
-  ec_claim='{range .items[*]}{"claim|"}{.metadata.namespace}{"/"}{.metadata.name}{"|"}{.metadata.labels.app\.kubernetes\.io/part-of}{"|"}{.metadata.ownerReferences[*].kind}{"|"}{.spec.devices.requests[*].exactly.deviceClassName}{" "}{.spec.devices.requests[*].firstAvailable[*].deviceClassName}{"\n"}{end}'
+  ec_claim='{range .items[*]}{"claim|"}{.metadata.namespace}{"/"}{.metadata.name}{"|"}{.metadata.labels.app\.kubernetes\.io/part-of}{"|"}{.metadata.ownerReferences[?(@.controller==true)].kind}{"/"}{.metadata.ownerReferences[?(@.controller==true)].name}{"/"}{.metadata.ownerReferences[?(@.controller==true)].uid}{"|"}{.spec.devices.requests[*].exactly.deviceClassName}{" "}{.spec.devices.requests[*].firstAvailable[*].deviceClassName}{"\n"}{end}'
+  # The reservations; none before the install (no CRD yet), so no claim is
+  # skipped then.
+  ec_gr="$(oc get gpureservations.opengpuaas.io -A -o 'jsonpath={range .items[*]}{"@@gr "}{.metadata.namespace}{" "}{.metadata.name}{" "}{.metadata.uid}{"\n"}{end}' 2>/dev/null || true)"
   if ! ec_t="$(oc get resourceclaimtemplates.resource.k8s.io -A -o "jsonpath=$ec_tmpl" 2>/dev/null)" ||
      ! ec_c="$(oc get resourceclaims.resource.k8s.io -A -o "jsonpath=$ec_claim" 2>/dev/null)"; then
     warn "cannot list the ResourceClaimTemplates and ResourceClaims of every namespace to find those for the pools or the protected classes"
   else
-    ec_out="$(printf '%s\n%s\n' "$ec_t" "$ec_c" | tr -d '\r' | awk -v classes="$pc_pools,$pc_protected" "$ec_awk")"
+    ec_out="$(printf '%s\n%s\n%s\n' "$ec_gr" "$ec_t" "$ec_c" | tr -d '\r' | awk -v classes="$pc_pools,$pc_protected" "$ec_awk")"
     if [ -n "$ec_out" ]; then
       warn "ResourceClaimTemplates and ResourceClaims for the pools or the protected classes that are not OpenGPUaaS's own: $(printf '%s\n' "$ec_out" | tr '\n' ';' | sed 's/;$//; s/;/; /g'). The write protection refuses new ones, but anyone who can create pods in their namespaces gets a claim from an existing template: delete those that no platform component needs, and keep pod creation in the others (the GPU Operator's nvidia-gpu-operator) to cluster administrators (docs/install.md, \"Prerequisites\")"
     else
       pass "no ResourceClaimTemplate or ResourceClaim requests a pool or a protected class, apart from the controller's claims"
     fi
   fi
+fi
+
+# 21. Namespaces labelled for admin access (decision 48), a warning.
+# Kubernetes allows a claim or template with adminAccess: true only in a
+# namespace labelled resource.kubernetes.io/admin-access=true, and such a
+# claim whose every request asks admin access passes the write protection
+# for a protected class. Whoever may create claims, claim templates or pods
+# in such a namespace can then use, fill the memory of and observe every
+# device of a protected class, the pools' GPUs other teams hold included,
+# with no reservation. Listed: the namespaces that carry the label.
+if ! ad_ns="$(oc get namespaces -l resource.kubernetes.io/admin-access=true -o 'jsonpath={.items[*].metadata.name}' 2>/dev/null)"; then
+  warn "admin access: cannot list the namespaces labelled resource.kubernetes.io/admin-access"
+elif [ -n "$(printf '%s' "$ad_ns" | tr -d ' \r\n')" ]; then
+  warn "admin access: the namespaces $(printf '%s' "$ad_ns" | tr -d '\r' | tr -s ' \n' ' ' | sed 's/ $//; s/ /, /g') are labelled resource.kubernetes.io/admin-access. Whoever may create ResourceClaims, ResourceClaimTemplates or pods there can claim admin access to every device of a protected class${pc_protected:+ ($pc_protected)}: use it, fill its memory and see the work of the team that holds it. Keep the label to the GPU operator's own namespace (nvidia-gpu-operator), and pod and claim creation there to cluster administrators"
+else
+  pass "admin access: no namespace is labelled resource.kubernetes.io/admin-access"
 fi
 
 # The rules of internal/teams ParseKeys, on three lines: the team key, the

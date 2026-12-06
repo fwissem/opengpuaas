@@ -1,25 +1,39 @@
 package pools
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
 
 // TestPreflightExistingClaims runs the program of check 20 of
 // scripts/preflight.sh: the ResourceClaimTemplates and ResourceClaims that
-// request a pool or a protected class and are not OpenGPUaaS's own (a claim
-// labelled app.kubernetes.io/part-of=opengpuaas and owned by a
-// GPUReservation) are listed, each class once.
+// request a pool or a protected class are listed, each class once, but the
+// controller's claims: labelled app.kubernetes.io/part-of=opengpuaas, with
+// a controller owner reference whose kind, name and UID are those of a
+// GPUReservation that exists in the claim's namespace (the "@@gr" lines).
+// A label or an owner reference alone can be written by anyone who could
+// create the claim (security review of #159, L2): such a claim is listed,
+// marked when it carries the label.
 func TestPreflightExistingClaims(t *testing.T) {
 	program := awkProgram(t, "IFS= read -r -d '' ec_awk <<'AWK' || true")
 	input := strings.Join([]string{
-		// The controller's claim: label and owner.
-		"claim|team-a/gpu-r1|opengpuaas|GPUReservation|gpu-a.example.com ",
-		// The label alone, or the owner alone, is not enough.
+		"@@gr team-a r1 uid-1",
+		"@@gr team-b r1 uid-2",
+		// The controller's claim: label and the controller owner reference
+		// of an existing reservation.
+		"claim|team-a/gpu-r1|opengpuaas|GPUReservation/r1/uid-1|gpu-a.example.com ",
+		// The label alone, the owner alone, a reservation's UID that is not
+		// its own, a reservation of another namespace, one that is gone.
 		"claim|team-a/forged|opengpuaas||gpu-a.example.com ",
-		"claim|team-a/owned|other|GPUReservation| gpu-a.example.com gpu-a.example.com",
+		"claim|team-a/owned|other|GPUReservation/r1/uid-1| gpu-a.example.com gpu-a.example.com",
+		"claim|team-a/wrong-uid|opengpuaas|GPUReservation/r1/uid-2|gpu-a.example.com",
+		"claim|team-c/elsewhere|opengpuaas|GPUReservation/r1/uid-2|gpu-a.example.com",
+		"claim|team-a/gone|opengpuaas|GPUReservation/r9/uid-9|gpu-a.example.com",
 		// A pod's claim from a template, on a protected class.
-		"claim|nvidia-gpu-operator/dcgm-abc||Pod|gpu.nvidia.com ",
+		"claim|nvidia-gpu-operator/dcgm-abc||Pod/dcgm-0/uid-p|gpu.nvidia.com ",
 		"template|nvidia-gpu-operator/dcgm|||gpu.nvidia.com ",
 		// Another class, or no request.
 		"template|team-b/nic|||nic.example.com ",
@@ -30,8 +44,11 @@ func TestPreflightExistingClaims(t *testing.T) {
 	}, "\n")
 	got := runAwk(t, program, input, "classes=gpu-a.example.com,gpu.nvidia.com,mig.nvidia.com")
 	want := strings.Join([]string{
-		"claim team-a/forged (gpu-a.example.com)",
+		"claim team-a/forged (gpu-a.example.com) labelled OpenGPUaaS",
 		"claim team-a/owned (gpu-a.example.com)",
+		"claim team-a/wrong-uid (gpu-a.example.com) labelled OpenGPUaaS",
+		"claim team-c/elsewhere (gpu-a.example.com) labelled OpenGPUaaS",
+		"claim team-a/gone (gpu-a.example.com) labelled OpenGPUaaS",
 		"claim nvidia-gpu-operator/dcgm-abc (gpu.nvidia.com)",
 		"template nvidia-gpu-operator/dcgm (gpu.nvidia.com)",
 		"template team-c/both (mig.nvidia.com, gpu-a.example.com)",
@@ -99,5 +116,53 @@ spec:
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("records\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// adminAccessStub is fullRunStub with a project request template that labels
+// every self-provisioned project for admin access, and one namespace that
+// carries the label (security review of #159, M1).
+const adminAccessStub = `case "$*" in
+"get projects.config.openshift.io cluster "*) echo project-request; exit 0 ;;
+"-n openshift-config get templates.template.openshift.io project-request "*)
+  printf '{"resource.kubernetes.io/admin-access":"true"}\n'; exit 0 ;;
+"get namespaces -l resource.kubernetes.io/admin-access=true "*) echo "monitoring-a team-x"; exit 0 ;;
+esac
+` + fullRunStub
+
+// TestPreflightAdminAccess: check 16 fails on a project request template
+// that labels projects for admin access, and check 21 lists the namespaces
+// labelled for it, whose users may claim admin access to every device of a
+// protected class.
+func TestPreflightAdminAccess(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatalf("bash is needed to test scripts/preflight.sh: %v", err)
+	}
+	kustomize, err := exec.LookPath("kubectl")
+	if err != nil {
+		t.Fatalf("kubectl is needed to render the overlay: %v", err)
+	}
+	script, _ := filepath.Abs(filepath.Join("..", "..", "scripts", "preflight.sh"))
+	overlay, _ := filepath.Abs(filepath.Join("..", "..", "deploy", "overlays", "example"))
+	dir := t.TempDir()
+	for name, body := range map[string]string{"oc": adminAccessStub, "sleep": "exit 0\n"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/bash\n"+body), 0o700); err != nil { //nolint:gosec // an executable stub of the test
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.CommandContext(t.Context(), bash, filepath.ToSlash(script), "--skip-pull-check", filepath.ToSlash(overlay))
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "LC_ALL=C", "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"STUB_DIR="+filepath.ToSlash(dir), "STUB_KUSTOMIZE="+filepath.ToSlash(kustomize), "STUB_UNKNOWN=0", "PREFLIGHT_MIG_SETTLE_SECONDS=0")
+	b, _ := cmd.CombinedOutput() // other checks fail against the stub by design
+	out := strings.ReplaceAll(string(b), "\r\n", "\n")
+	for _, w := range []string{
+		"FAIL  namespace labels: the project request template project-request sets resource.kubernetes.io/admin-access to true",
+		"WARN  admin access: the namespaces monitoring-a, team-x are labelled resource.kubernetes.io/admin-access",
+	} {
+		if !strings.Contains(out, w) {
+			t.Errorf("no %q in:\n%s", w, out)
+		}
 	}
 }
