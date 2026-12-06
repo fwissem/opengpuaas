@@ -163,10 +163,17 @@ Operator's `gpu.nvidia.com` is over the NVIDIA driver.
 |---|---|---|---|---|
 | `gpu-d.example.com` | 2 | `SIM-D1-80GB;SIM-D2-80GB` | `none` (both modes) | `sim-d1-80gb.gpu-d.example.com` and `sim-d2-80gb.gpu-d.example.com` (one model each), `vendor.gpu-d.example.com` (the whole driver) |
 
+`deploy/components/protected-c`, which the same two overlays include, adds
+`vendor.gpu-c.example.com`, selecting every device of pool C's driver: the
+real NVIDIA shape, a broad class over a pool's driver.
+
 The development install does not make the two per-model classes pools, so
-nothing that counts pools changes; it lists `vendor.gpu-d.example.com` in
-`protectedDeviceClasses` (the parameter ConfigMap and the three user-side
-policies), which `test/e2e/protected_test.go` requires. `make sim-mode`
+nothing that counts pools changes; it lists `vendor.gpu-d.example.com` and
+`vendor.gpu-c.example.com` in `protectedDeviceClasses` (the parameter
+ConfigMap and the three user-side policies), which
+`test/e2e/protected_test.go` requires. Without `vendor.gpu-c.example.com`
+there, preflight check 14 fails and the operator holds the install (the OLM
+scenario takes the list from `E2E_OLM_PROTECTED`). `make sim-mode`
 applies only ConfigMaps and DeviceClasses and restarts pools A to C: apply
 the overlay itself once to create driver D, with an image built with patch
 0006 (without it both cards publish `GPU_MODEL`).

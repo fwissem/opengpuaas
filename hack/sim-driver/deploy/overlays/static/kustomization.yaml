@@ -7,6 +7,8 @@ kind: Kustomization
 resources:
   - ../../base
 # Driver D, two card models under one driver and a broad protected class
-# (decision 48, patch 0006).
+# (decision 48, patch 0006); and a broad protected class over pool C's
+# driver, the NVIDIA shape.
 components:
   - ../../components/models-d
+  - ../../components/protected-c

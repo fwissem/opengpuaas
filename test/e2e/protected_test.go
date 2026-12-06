@@ -25,13 +25,20 @@ import (
 
 // Driver D of the simulated driver (hack/sim-driver/deploy/components/models-d,
 // patch 0006): two card models under one driver, one class per model, and a
-// broad vendor-like class over the whole driver, which the development install
-// lists as protected (decision 48). The per-model classes are not pools of the
-// development install, so no scenario that counts the pools changes.
+// broad vendor-like class over the whole driver. And a broad class over pool
+// C's driver (components/protected-c), the real NVIDIA shape: a class that
+// selects a pool driver's devices. The development install lists both broad
+// classes as protected (decision 48). The per-model classes of D are not
+// pools of the development install, so no scenario that counts the pools
+// changes.
 const (
-	protectedSimClass = "vendor.gpu-d.example.com"
-	simDriverD        = "gpu-d.example.com"
+	protectedSimClass  = "vendor.gpu-d.example.com"
+	protectedPoolClass = "vendor.gpu-c.example.com"
+	simDriverD         = "gpu-d.example.com"
 )
+
+// protectedSimClasses are the broad classes the development install protects.
+var protectedSimClasses = []string{protectedSimClass, protectedPoolClass}
 
 // simDModelClasses are the per-model classes of driver D and their models.
 var simDModelClasses = map[string]string{
@@ -39,15 +46,18 @@ var simDModelClasses = map[string]string{
 	"sim-d2-80gb.gpu-d.example.com": "SIM-D2-80GB",
 }
 
-// requireProtectedSimClass fails unless the installed policies protect the
-// simulated broad class: the development overlay must list it in
+// requireProtectedSimClass fails unless the installed policies protect both
+// simulated broad classes: the development overlay must list them in
 // protectedDeviceClasses (the parameter ConfigMap and the three literals).
 func requireProtectedSimClass(t *testing.T) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if got := controller.ParsePools(policyParameters(t)[controller.ParamProtectedDeviceClasses]); !slices.Contains(got, protectedSimClass) {
-		t.Fatalf("the parameter ConfigMap's protectedDeviceClasses is %v: list %s in the development overlay (decision 48)", got, protectedSimClass)
+	got := controller.ParsePools(policyParameters(t)[controller.ParamProtectedDeviceClasses])
+	for _, class := range protectedSimClasses {
+		if !slices.Contains(got, class) {
+			t.Fatalf("the parameter ConfigMap's protectedDeviceClasses is %v: list %v in the development overlay (decision 48)", got, protectedSimClasses)
+		}
 	}
 	for _, name := range []string{"gpu-claim-write-protection", "gpu-claim-template-write-protection", "gpu-extended-resource-protection"} {
 		var p admissionregistrationv1.ValidatingAdmissionPolicy
@@ -55,8 +65,10 @@ func requireProtectedSimClass(t *testing.T) {
 			t.Fatalf("read policy %s: %v", name, err)
 		}
 		i := slices.IndexFunc(p.Spec.Variables, func(v admissionregistrationv1.Variable) bool { return v.Name == "protectedDeviceClasses" })
-		if i < 0 || !strings.Contains(p.Spec.Variables[i].Expression, `"`+protectedSimClass+`"`) {
-			t.Fatalf("policy %s does not list %s in protectedDeviceClasses", name, protectedSimClass)
+		for _, class := range protectedSimClasses {
+			if i < 0 || !strings.Contains(p.Spec.Variables[i].Expression, `"`+class+`"`) {
+				t.Fatalf("policy %s does not list %s in protectedDeviceClasses", name, class)
+			}
 		}
 	}
 }
@@ -78,10 +90,11 @@ func protectedClaim(ns, name, class string, admin ...bool) *resourcev1.ResourceC
 }
 
 // TestProtectedClassRefused (decision 48): a namespace editor can claim
-// nothing through the protected broad class, by claim, template or extended
-// resource; a claim whose every request asks admin access passes in a
-// namespace labelled for admin access; a mixed one does not. Dry runs:
-// nothing is stored.
+// nothing through either protected broad class, by claim, template or
+// extended resource, the one over pool C's driver included; a claim whose
+// every request asks admin access passes in a namespace labelled for admin
+// access; a mixed one does not. Dry runs: nothing is stored. Pool C, whose
+// driver the broad class also selects, still places a whole card.
 func TestProtectedClassRefused(t *testing.T) {
 	requireAssignmentAPI(t)
 	requireProtectedSimClass(t)
@@ -92,35 +105,39 @@ func TestProtectedClassRefused(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	plain := protectedClaim(ns, "plain", protectedSimClass, false)
-	wantPolicyDenial(t, "claim through the protected class", alice.Create(ctx, plain, client.DryRunAll), claimDenial)
-	tmpl := &resourcev1.ResourceClaimTemplate{ObjectMeta: metav1.ObjectMeta{Name: "plain", Namespace: ns},
-		Spec: resourcev1.ResourceClaimTemplateSpec{Spec: plain.Spec}}
-	wantPolicyDenial(t, "template through the protected class", alice.Create(ctx, tmpl, client.DryRunAll), claimDenial)
-	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "ext", Namespace: ns}, Spec: corev1.PodSpec{Containers: []corev1.Container{{
-		Name: "c", Image: "registry.example.invalid/none:1",
-		Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{
-			corev1.ResourceName("deviceclass.resource.kubernetes.io/" + protectedSimClass): resource.MustParse("1"),
-		}},
-	}}}}
-	wantPolicyDenial(t, "pod asking the protected class as an extended resource", alice.Create(ctx, pod, client.DryRunAll),
-		"GPUs are requested through a GPUReservation, not through pod resources")
+	for _, class := range protectedSimClasses {
+		plain := protectedClaim(ns, "plain", class, false)
+		wantPolicyDenial(t, "claim through "+class, alice.Create(ctx, plain, client.DryRunAll), claimDenial)
+		tmpl := &resourcev1.ResourceClaimTemplate{ObjectMeta: metav1.ObjectMeta{Name: "plain", Namespace: ns},
+			Spec: resourcev1.ResourceClaimTemplateSpec{Spec: plain.Spec}}
+		wantPolicyDenial(t, "template through "+class, alice.Create(ctx, tmpl, client.DryRunAll), claimDenial)
+		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "ext", Namespace: ns}, Spec: corev1.PodSpec{Containers: []corev1.Container{{
+			Name: "c", Image: consumerImage,
+			Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{
+				corev1.ResourceName("deviceclass.resource.kubernetes.io/" + class): resource.MustParse("1"),
+			}},
+		}}}}
+		wantPolicyDenial(t, "pod asking "+class+" as an extended resource", alice.Create(ctx, pod, client.DryRunAll),
+			"GPUs are requested through a GPUReservation, not through pod resources")
+	}
 
-	// Admin access needs the namespace label, which a cluster administrator sets.
-	var obj corev1.Namespace
-	if err := k8sClient.Get(ctx, client.ObjectKey{Name: ns}, &obj); err != nil {
-		t.Fatal(err)
+	// Admin access needs the namespace label, which a cluster administrator
+	// sets (a merge patch: a fresh namespace's controllers race an update).
+	labelNS(t, ns, map[string]string{"resource.kubernetes.io/admin-access": "true"})
+	for _, class := range protectedSimClasses {
+		if err := alice.Create(ctx, protectedClaim(ns, "admin", class, true), client.DryRunAll); err != nil {
+			t.Errorf("admin-access claim on %s: %v, want allowed", class, err)
+		}
+		wantPolicyDenial(t, "mixed claim on "+class, alice.Create(ctx, protectedClaim(ns, "mixed", class, true, false), client.DryRunAll), claimDenial)
 	}
-	obj.Labels["resource.kubernetes.io/admin-access"] = "true"
-	if err := k8sClient.Update(ctx, &obj); err != nil {
-		t.Fatalf("label %s for admin access: %v", ns, err)
-	}
-	if err := alice.Create(ctx, protectedClaim(ns, "admin", protectedSimClass, true), client.DryRunAll); err != nil {
-		t.Errorf("admin-access claim on the protected class: %v, want allowed", err)
-	}
-	wantPolicyDenial(t, "mixed claim on the protected class", alice.Create(ctx, protectedClaim(ns, "mixed", protectedSimClass, true, false), client.DryRunAll), claimDenial)
 	pool := firstPool()
 	wantPolicyDenial(t, "admin-access claim on a pool", alice.Create(ctx, protectedClaim(ns, "pool-admin", pool, true), client.DryRunAll), claimDenial)
+
+	// Pool C works as before next to the broad class over its driver.
+	requireWholeCardPool(t)
+	if got := reserved(t, cardsAssignment(ns, "pool-c", 1)); len(got.Status.Devices) != 1 {
+		t.Errorf("pool C next to %s: devices %v, want one whole card", protectedPoolClass, got.Status.Devices)
+	}
 }
 
 // TestOneDriverTwoModelClasses (decision 48, patch 0006): each per-model
@@ -172,10 +189,28 @@ func TestOneDriverTwoModelClasses(t *testing.T) {
 	if with := pools.Bypassing(classes.Items, dClasses, []string{protectedSimClass}, drivers); slices.Contains(pools.Classes(with), protectedSimClass) {
 		t.Errorf("the protected %s still bypasses: %v", protectedSimClass, with)
 	}
+	// The NVIDIA shape, with the deployed pools: the broad class over pool
+	// C's driver bypasses the pools unless it is protected, as the
+	// installed list has it.
+	deployed := deployedPools(t)
+	drivers, unknown = pools.PoolDrivers(classes.Items, deployed)
+	if len(unknown) > 0 {
+		t.Fatalf("the deployed pools' drivers are unknown: %v", unknown)
+	}
+	if !slices.Contains(pools.Classes(pools.Bypassing(classes.Items, deployed, nil, drivers)), protectedPoolClass) {
+		t.Errorf("unprotected, %s does not bypass the deployed pools %v", protectedPoolClass, deployed)
+	}
+	installed := controller.ParsePools(policyParameters(t)[controller.ParamProtectedDeviceClasses])
+	if left := pools.Bypassing(classes.Items, deployed, installed, drivers); len(left) > 0 {
+		t.Errorf("with the installed protected classes %v, classes still bypass the deployed pools: %v", installed, left)
+	}
 }
 
-// TestProtectedClassOnNoPortalPage (decision 48): the protected broad class
-// is named on no administrator page.
+// TestProtectedClassOnNoPortalPage (decision 48): neither protected broad
+// class is named on any page, the one over pool C's driver included, which
+// selects devices of a pool's driver: Admin > Pools does not propose it as
+// a pool (in dynamic MIG pool C's partitions belong to no pool, so the page
+// would name it among the classes that select them).
 func TestProtectedClassOnNoPortalPage(t *testing.T) {
 	requireAssignmentAPI(t)
 	requireProtectedSimClass(t)
@@ -191,8 +226,10 @@ func TestProtectedClassOnNoPortalPage(t *testing.T) {
 			t.Errorf("GET %s: %d %v", path, code, err)
 			continue
 		}
-		if strings.Contains(string(body), protectedSimClass) {
-			t.Errorf("%s names the protected class %s", path, protectedSimClass)
+		for _, class := range protectedSimClasses {
+			if strings.Contains(string(body), class) {
+				t.Errorf("%s names the protected class %s", path, class)
+			}
 		}
 	}
 }
