@@ -1,0 +1,248 @@
+# Driver instance D: driver gpu-d.example.com, two cards of two models
+# (GPU_MODELS, patch 0006), whole GPUs in both MIG modes. The same image and
+# shape as pools A to C (base/daemonset-c.yaml), with its own ServiceAccount,
+# ClusterRole limited to its driver name, and ConfigMap.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: dra-sim-driver-d
+  namespace: dra-sim-driver
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: dra-sim-driver-d
+rules:
+  - apiGroups: ["resource.k8s.io"]
+    resources: ["resourceclaims"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["resource.k8s.io"]
+    resources: ["resourceclaims/status"]
+    verbs: ["update"]
+  - apiGroups: ["resource.k8s.io"]
+    resources: ["resourceclaims/driver"]
+    verbs: ["associated-node:update", "associated-node:patch"]
+    resourceNames: ["gpu-d.example.com"]
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get"]
+  - apiGroups: ["resource.k8s.io"]
+    resources: ["resourceslices"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: dra-sim-driver-d
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: dra-sim-driver-d
+subjects:
+  - kind: ServiceAccount
+    name: dra-sim-driver-d
+    namespace: dra-sim-driver
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: dra-sim-driver-d-pods
+  namespace: dra-sim-driver
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: dra-sim-driver-pods
+subjects:
+  - kind: ServiceAccount
+    name: dra-sim-driver-d
+    namespace: dra-sim-driver
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: dra-sim-driver-d-scc-privileged
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:openshift:scc:privileged
+subjects:
+  - kind: ServiceAccount
+    name: dra-sim-driver-d
+    namespace: dra-sim-driver
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sim-driver-d-config
+  namespace: dra-sim-driver
+  labels:
+    opengpuaas/pool: d
+data:
+  NUM_DEVICES: "2"
+  GPU_PARTITIONS: "2"
+  # Card 0 is SIM-D1-80GB, card 1 SIM-D2-80GB (patch 0006: one model per
+  # card, the last repeating). GPU_MODEL is what an image without the patch
+  # publishes for every card.
+  GPU_MODELS: SIM-D1-80GB;SIM-D2-80GB
+  GPU_MODEL: SIM-D2-80GB
+  DRIVER_VERSION: "580.65.06"
+  CUDA_VERSION: "13.0"
+  GPU_MEMORY: 80Gi
+  # Whole GPUs in both modes: the classes select by model only.
+  MIG_LAYOUT: none
+  UNHEALTHY_CARDS: ""
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: dra-sim-driver-d
+  namespace: dra-sim-driver
+  labels:
+    app.kubernetes.io/component: kubeletplugin
+    opengpuaas/pool: d
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: kubeletplugin
+      opengpuaas/pool: d
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: kubeletplugin
+        opengpuaas/pool: d
+    spec:
+      serviceAccountName: dra-sim-driver-d
+      terminationGracePeriodSeconds: 15
+      containers:
+        - name: plugin
+          image: quay.io/example/dra-example-driver:v0.5.0
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            privileged: true
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          livenessProbe:
+            grpc:
+              port: 51515
+              service: liveness
+            failureThreshold: 3
+            periodSeconds: 10
+          ports:
+            - name: metrics
+              containerPort: 8080
+              protocol: TCP
+          env:
+            - name: DRIVER_NAME
+              value: gpu-d.example.com
+            - name: DEVICE_PROFILE
+              value: gpu
+            - name: CDI_ROOT
+              value: /var/run/cdi
+            - name: KUBELET_REGISTRAR_DIRECTORY_PATH
+              value: /var/lib/kubelet/plugins_registry
+            - name: KUBELET_PLUGINS_DIRECTORY_PATH
+              value: /var/lib/kubelet/plugins
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
+            - name: DEVICE_HEALTH
+              value: "true"
+            - name: NUM_DEVICES
+              valueFrom:
+                configMapKeyRef:
+                  name: sim-driver-d-config
+                  key: NUM_DEVICES
+            - name: GPU_PARTITIONS
+              valueFrom:
+                configMapKeyRef:
+                  name: sim-driver-d-config
+                  key: GPU_PARTITIONS
+            - name: GPU_MODEL
+              valueFrom:
+                configMapKeyRef:
+                  name: sim-driver-d-config
+                  key: GPU_MODEL
+            # One model per card (patch 0006).
+            - name: GPU_MODELS
+              valueFrom:
+                configMapKeyRef:
+                  name: sim-driver-d-config
+                  key: GPU_MODELS
+            - name: DRIVER_VERSION
+              valueFrom:
+                configMapKeyRef:
+                  name: sim-driver-d-config
+                  key: DRIVER_VERSION
+                  optional: true
+            - name: CUDA_VERSION
+              valueFrom:
+                configMapKeyRef:
+                  name: sim-driver-d-config
+                  key: CUDA_VERSION
+                  optional: true
+            - name: GPU_MEMORY
+              valueFrom:
+                configMapKeyRef:
+                  name: sim-driver-d-config
+                  key: GPU_MEMORY
+            - name: MIG_LAYOUT
+              valueFrom:
+                configMapKeyRef:
+                  name: sim-driver-d-config
+                  key: MIG_LAYOUT
+                  optional: true
+            - name: UNHEALTHY_CARDS
+              valueFrom:
+                configMapKeyRef:
+                  name: sim-driver-d-config
+                  key: UNHEALTHY_CARDS
+                  optional: true
+            - name: GPU_DEVICE_STATUS
+              value: "true"
+            - name: HEALTHCHECK_PORT
+              value: "51515"
+            - name: METRICS_PORT
+              value: "8080"
+          volumeMounts:
+            - name: plugins-registry
+              mountPath: /var/lib/kubelet/plugins_registry
+            - name: plugins
+              mountPath: /var/lib/kubelet/plugins
+            - name: cdi
+              mountPath: /var/run/cdi
+      volumes:
+        - name: plugins-registry
+          hostPath:
+            path: /var/lib/kubelet/plugins_registry
+            type: Directory
+        - name: plugins
+          hostPath:
+            path: /var/lib/kubelet/plugins
+            type: Directory
+        - name: cdi
+          hostPath:
+            path: /var/run/cdi
+            type: DirectoryOrCreate
