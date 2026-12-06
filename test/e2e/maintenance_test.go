@@ -59,6 +59,15 @@ func maintenancePost(t *testing.T, admin *http.Client, host, pool, name, value s
 		form.fields[k] = v
 	}
 	code, loc, resp, err := portalPost(admin, host, action, form.fields)
+	if err == nil && code == http.StatusOK {
+		// Clearing a maintenance is confirmed first (the rule of 5 Dec
+		// 2026): the page holds the same form with confirm=yes.
+		confirm := pageForm(t, resp, action)
+		if confirm.fields.Get("confirm") != "yes" || !strings.Contains(resp, "Cancel") {
+			t.Fatalf("POST %s answered a page without the confirmation form; body %.500s", action, resp)
+		}
+		code, loc, resp, err = portalPost(admin, host, action, confirm.fields)
+	}
 	if err != nil || code != http.StatusSeeOther || !strings.HasPrefix(loc, "/admin/pools") {
 		t.Fatalf("POST %s %s=%s: %d Location %q (%v); body %.500s", action, name, value, code, loc, err, resp)
 	}

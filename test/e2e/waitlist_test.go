@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +20,9 @@ import (
 // static mode (decision 27), where the second pool's two 40Gi devices are
 // independent of its 80Gi one. The metric is read with controllerScraper,
 // which this tag set has.
+
+// waitingChip is the status chip of a waiting reservation on the Admin view.
+var waitingChip = regexp.MustCompile(`<td class="status-cell"><span class="status [^"]*"><span class="label[^"]*">Waiting</span>`)
 
 // waitPlace waits until the reservation is at position of length in its
 // waiting list.
@@ -117,7 +121,9 @@ func TestPortalWaitingList(t *testing.T) {
 			return false, fmt.Sprintf("%d %v", code, err)
 		}
 		text := textOfHTML(string(b))
-		return strings.Contains(string(b), `<span class="label label-orange">Waiting</span>`) &&
+		// Decision 42: Waiting is the status chip (never a second, orange
+		// one); the panel says the place.
+		return waitingChip.MatchString(string(b)) &&
 			strings.Contains(text, "Position 2 of 2 in the waiting list of its pool and size (best effort)."), text
 	})
 
