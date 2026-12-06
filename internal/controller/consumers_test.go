@@ -3,8 +3,11 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +16,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -84,6 +88,191 @@ func TestPrunePatch(t *testing.T) {
 	}
 }
 
+// pruneReader serves pods by name (a UID, or an error; absent: NotFound) as
+// metadata, and the claim, as the API server would; it counts the reads.
+type pruneReader struct {
+	client.Reader
+	pods  map[string]podRead
+	claim *resourcev1.ResourceClaim
+	gets  *int
+}
+
+type podRead struct {
+	uid types.UID
+	err error
+}
+
+func (r pruneReader) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+	*r.gets++
+	switch o := obj.(type) {
+	case *metav1.PartialObjectMetadata:
+		p, ok := r.pods[key.Name]
+		if !ok {
+			return apierrors.NewNotFound(corev1.Resource("pods"), key.Name)
+		}
+		if p.err != nil {
+			return p.err
+		}
+		o.Name, o.Namespace, o.UID = key.Name, key.Namespace, p.uid
+	case *resourcev1.ResourceClaim:
+		r.claim.DeepCopyInto(o)
+	default:
+		return fmt.Errorf("unexpected read of %T", obj)
+	}
+	return nil
+}
+
+// pruneClient's status patch fails with err, or succeeds and leaves the
+// claim with the entries of after, as the API server's answer would.
+type pruneClient struct {
+	client.Client
+	err     error
+	after   []resourcev1.ResourceClaimConsumerReference
+	patches *int
+}
+
+func (c pruneClient) Status() client.SubResourceWriter { return pruneStatus{c: c} }
+
+type pruneStatus struct {
+	client.SubResourceWriter
+	c pruneClient
+}
+
+func (s pruneStatus) Patch(_ context.Context, obj client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
+	*s.c.patches++
+	if s.c.err != nil {
+		return s.c.err
+	}
+	claim := obj.(*resourcev1.ResourceClaim) //nolint:forcetypeassert // only claims are patched here
+	claim.Status.ReservedFor = s.c.after
+	claim.ResourceVersion += "-pruned"
+	return nil
+}
+
+// TestStalePodUIDs: an entry is stale only on the API server's word (the
+// pod is not found, or another pod has its name); a pod that exists with
+// the entry's UID is kept, and so is one that cannot be read, without
+// stopping the check of the others. Non-pod entries are never read.
+func TestStalePodUIDs(t *testing.T) {
+	t.Parallel()
+	unavailable := apierrors.NewServiceUnavailable("etcd timeout")
+	forbidden := apierrors.NewForbidden(corev1.Resource("pods"), "p1", errors.New("no"))
+	for _, tc := range []struct {
+		name      string
+		pods      map[string]podRead
+		wantStale map[types.UID]string
+		wantErr   error
+	}{
+		{"not found: removed", map[string]podRead{}, map[types.UID]string{"u1": "p1"}, nil},
+		{"another UID under the name: removed", map[string]podRead{"p1": {uid: "other"}}, map[types.UID]string{"u1": "p1"}, nil},
+		{"same UID: kept", map[string]podRead{"p1": {uid: "u1"}}, map[types.UID]string{}, nil},
+		{"read error: kept", map[string]podRead{"p1": {err: unavailable}}, map[types.UID]string{}, unavailable},
+		{"forbidden: kept", map[string]podRead{"p1": {err: forbidden}}, map[types.UID]string{}, forbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			gets := 0
+			r := &GPUReservationReconciler{apiReader: pruneReader{pods: tc.pods, gets: &gets}}
+			reservedFor := []resourcev1.ResourceClaimConsumerReference{
+				podEntry("p1", "u1"),
+				{APIGroup: ReservationAPIGroup, Resource: ReservationResource, Name: "r", UID: "ur"},
+			}
+			stale, err := r.stalePodUIDs(context.Background(), "ns", reservedFor)
+			if (err != nil) != (tc.wantErr != nil) || (tc.wantErr != nil && !errors.Is(err, tc.wantErr)) {
+				t.Errorf("err = %v, want %v", err, tc.wantErr)
+			}
+			if len(stale) != len(tc.wantStale) || !maps.Equal(stale, tc.wantStale) {
+				t.Errorf("stale = %v, want %v", stale, tc.wantStale)
+			}
+			if gets != 1 {
+				t.Errorf("%d reads, want 1: one per pod entry, none for the reservation's", gets)
+			}
+		})
+	}
+
+	t.Run("an unreadable pod does not stop the others", func(t *testing.T) {
+		t.Parallel()
+		gets := 0
+		r := &GPUReservationReconciler{apiReader: pruneReader{gets: &gets, pods: map[string]podRead{
+			"broken": {err: unavailable}, "live": {uid: "ul"},
+		}}}
+		stale, err := r.stalePodUIDs(context.Background(), "ns", []resourcev1.ResourceClaimConsumerReference{
+			podEntry("broken", "ub"), podEntry("gone", "ug"), podEntry("live", "ul"),
+		})
+		if !errors.Is(err, unavailable) {
+			t.Errorf("err = %v, want it to wrap the read error", err)
+		}
+		if want := map[types.UID]string{"ug": "gone"}; !maps.Equal(stale, want) {
+			t.Errorf("stale = %v, want %v", stale, want)
+		}
+	})
+}
+
+// TestPruneStaleConsumersFailSafe: the prune patches only while the
+// reservation's own entry is on the claim, as read and as read again from
+// the API server, and only the same claim; a refused patch leaves the
+// claim as read and counts nothing. Each case counts on its own pool.
+func TestPruneStaleConsumersFailSafe(t *testing.T) {
+	t.Parallel()
+	ga := &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Name: "r", Namespace: "ns", UID: "ur"}}
+	own := reservationEntry(ga)
+	claimWith := func(uid types.UID, entries ...resourcev1.ResourceClaimConsumerReference) *resourcev1.ResourceClaim {
+		return &resourcev1.ResourceClaim{
+			ObjectMeta: metav1.ObjectMeta{Name: "gpur-r", Namespace: "ns", UID: uid, ResourceVersion: "5"},
+			Status:     resourcev1.ResourceClaimStatus{Allocation: &resourcev1.AllocationResult{}, ReservedFor: entries},
+		}
+	}
+	gone := podEntry("gone", "ug")
+	refused := apierrors.NewInvalid(schema.GroupKind{Group: resourcev1.GroupName, Kind: "ResourceClaim"}, "gpur-r", nil)
+	for _, tc := range []struct {
+		name     string
+		claim    *resourcev1.ResourceClaim // as the reconcile read it
+		fresh    *resourcev1.ResourceClaim // as the API server serves it
+		patchErr error
+		// wantReads counts the API reads, wantPatches the patches tried,
+		// wantPruned the counter's growth.
+		wantReads, wantPatches int
+		wantPruned             float64
+	}{
+		{name: "own entry absent: nothing read", claim: claimWith("c", gone), fresh: claimWith("c", gone)},
+		{name: "claim replaced since: no patch", claim: claimWith("c", own, gone), fresh: claimWith("c2", own, gone), wantReads: 2},
+		{name: "own entry gone since: no patch", claim: claimWith("c", own, gone), fresh: claimWith("c", gone), wantReads: 2},
+		{name: "patch refused: claim left as read", claim: claimWith("c", own, gone), fresh: claimWith("c", own, gone),
+			patchErr: refused, wantReads: 2, wantPatches: 1},
+		{name: "patch failed: claim left as read", claim: claimWith("c", own, gone), fresh: claimWith("c", own, gone),
+			patchErr: errors.New("connection reset"), wantReads: 2, wantPatches: 1},
+		{name: "pruned", claim: claimWith("c", own, gone), fresh: claimWith("c", own, gone), wantReads: 2, wantPatches: 1, wantPruned: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			gets, patches := 0, 0
+			r := &GPUReservationReconciler{
+				apiReader: pruneReader{pods: map[string]podRead{}, claim: tc.fresh, gets: &gets},
+				client:    pruneClient{err: tc.patchErr, after: []resourcev1.ResourceClaimConsumerReference{own}, patches: &patches},
+			}
+			ga := ga.DeepCopy()
+			ga.Spec.Pool = "prune-" + strings.ReplaceAll(tc.name, " ", "-")
+			before := counterValue(t, staleConsumersPruned, ga.Spec.Pool)
+			claim := tc.claim.DeepCopy()
+			r.pruneStaleConsumers(context.Background(), ga, claim)
+			if gets != tc.wantReads || patches != tc.wantPatches {
+				t.Errorf("%d reads and %d patches, want %d and %d", gets, patches, tc.wantReads, tc.wantPatches)
+			}
+			want := tc.claim
+			if tc.wantPruned > 0 {
+				want = claimWith("c", own)
+				want.ResourceVersion = "5-pruned"
+			}
+			if claim.ResourceVersion != want.ResourceVersion || !slices.Equal(claim.Status.ReservedFor, want.Status.ReservedFor) {
+				t.Errorf("claim at %s with %v, want %s with %v", claim.ResourceVersion, entryNames(claim), want.ResourceVersion, entryNames(want))
+			}
+			if got := counterValue(t, staleConsumersPruned, ga.Spec.Pool) - before; got != tc.wantPruned {
+				t.Errorf("%s grew by %v, want %v", metricStalePruned, got, tc.wantPruned)
+			}
+		})
+	}
+}
+
 // Envtest runs no resourceclaim controller: nothing prunes reservedFor but
 // the controller, as on Kubernetes 1.35 where the resourceclaim controller
 // refuses claims carrying the reservation's entry (decision 46).
@@ -111,9 +300,41 @@ func TestStaleConsumersPrunedWhileReserved(t *testing.T) {
 	waitForAssignment(t, ga, "only the live pod listed", func(g *v1alpha1.GPUReservation) bool {
 		return slices.Equal(g.Status.Consumers, []string{"live"})
 	})
-	if got := counterValue(t, staleConsumersPruned, testDeviceClass) - before; got != 2 {
-		t.Errorf("%s grew by %v, want 2", metricStalePruned, got)
+	// Other reservations of the pool may prune at the same time (the exact
+	// count is pinned on a pool of its own by TestPruneStaleConsumersFailSafe).
+	if got := counterValue(t, staleConsumersPruned, testDeviceClass) - before; got < 2 {
+		t.Errorf("%s grew by %v, want at least 2", metricStalePruned, got)
 	}
+}
+
+// TestDeletedConsumerDroppedWithoutClaimEvent: on Kubernetes 1.35 nothing
+// writes the claim when a user pod goes, and the controller caches only
+// allocation pods, so no event follows the deletion; while the claim lists
+// pods, the reservation is checked again every consumerRecheck, and the
+// pod's entry and its name in status.consumers go within that time.
+func TestDeletedConsumerDroppedWithoutClaimEvent(t *testing.T) {
+	ga := reserve(t, createAssignment(t, newNamespace(t, true), "user-gone", time.Hour))
+	user := livePodEntry(t, ga, "user")
+	updateClaimStatus(t, ga, func(c *resourcev1.ResourceClaim) { c.Status.ReservedFor = append(c.Status.ReservedFor, user) })
+	waitForAssignment(t, ga, "the user listed", func(g *v1alpha1.GPUReservation) bool {
+		return slices.Equal(g.Status.Consumers, []string{"user"})
+	})
+	if err := clientAs(t, nodeIdentity).Delete(testCtx(t), &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: ga.Namespace, Name: user.Name}},
+		client.GracePeriodSeconds(0)); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, consumerRecheck+waitTimeout, "the entry pruned and no consumer listed", func(ctx context.Context) (bool, string) {
+		c, err := getClaim(ctx, ga)
+		if err != nil {
+			return false, err.Error()
+		}
+		g, err := getAssignment(ctx, ga)
+		if err != nil {
+			return false, err.Error()
+		}
+		return len(c.Status.ReservedFor) == 1 && ourEntry(c, ga) != nil && len(g.Status.Consumers) == 0,
+			fmt.Sprintf("reservedFor=%v consumers=%v", entryNames(c), g.Status.Consumers)
+	})
 }
 
 // TestReleaseWithStaleConsumers: a reservation whose claim lists only pods

@@ -58,6 +58,11 @@ const (
 	shortRequeue = 2 * time.Second
 	// inUseRequeue is used while pods still use the claim of a deleted assignment.
 	inUseRequeue = 10 * time.Second
+	// consumerRecheck is used while the claim of a reserved assignment lists
+	// pods: nothing writes the claim when a user pod goes, and only
+	// allocation pods are watched, so the stale entry would wait for an
+	// unrelated event (decision 46).
+	consumerRecheck = 30 * time.Second
 	// missingClassRequeue is used while the requested DeviceClass is missing.
 	missingClassRequeue = 30 * time.Second
 	// podRejectedRequeue is used while the API server refuses the allocation
@@ -1023,6 +1028,9 @@ func (r *GPUReservationReconciler) reconcileActive(ctx context.Context, ga *v1al
 	default:
 		if err := r.reserve(ctx, ga, claim); err != nil {
 			return ctrl.Result{}, err
+		}
+		if len(st.Consumers) > 0 {
+			timer.at(consumerRecheck)
 		}
 	}
 
