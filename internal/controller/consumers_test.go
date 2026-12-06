@@ -249,6 +249,7 @@ func TestPruneStaleConsumersFailSafe(t *testing.T) {
 			r := &GPUReservationReconciler{
 				apiReader: pruneReader{pods: map[string]podRead{}, claim: tc.fresh, gets: &gets},
 				client:    pruneClient{err: tc.patchErr, after: []resourcev1.ResourceClaimConsumerReference{own}, patches: &patches},
+				recorder:  record.NewFakeRecorder(8),
 			}
 			ga := ga.DeepCopy()
 			ga.Spec.Pool = "prune-" + strings.ReplaceAll(tc.name, " ", "-")
@@ -268,6 +269,19 @@ func TestPruneStaleConsumersFailSafe(t *testing.T) {
 			}
 			if got := counterValue(t, staleConsumersPruned, ga.Spec.Pool) - before; got != tc.wantPruned {
 				t.Errorf("%s grew by %v, want %v", metricStalePruned, got, tc.wantPruned)
+			}
+			// Decision 47: one Normal event per pruned entry, naming the pod
+			// and the claim, so a wave of prunes is visible.
+			var events []string
+			for rec := r.recorder.(*record.FakeRecorder); len(rec.Events) > 0; { //nolint:forcetypeassert // set above
+				events = append(events, <-rec.Events)
+			}
+			var wantEvents []string
+			if tc.wantPruned > 0 {
+				wantEvents = []string{"Normal " + eventStaleConsumerPruned + " removed the reservedFor entry of pod gone, which is gone, from claim gpur-r"}
+			}
+			if !slices.Equal(events, wantEvents) {
+				t.Errorf("events %q, want %q", events, wantEvents)
 			}
 		})
 	}

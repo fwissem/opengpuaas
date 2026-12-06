@@ -27,6 +27,11 @@ import (
 // or another pod took its name. A pod that exists, whatever its state, keeps
 // its entry; a pod still terminating keeps the device until it is gone.
 
+// eventStaleConsumerPruned is the Normal event of each pruned entry
+// (decision 47): a stolen controller token could drop a live pod's entry, so
+// every prune is visible, next to opengpuaas_claim_stale_consumers_pruned_total.
+const eventStaleConsumerPruned = "StaleConsumerPruned"
+
 // stalePodUIDs returns the UIDs of the pod entries of reservedFor whose pod
 // no longer exists with the entry's UID: one metadata-only read per pod
 // entry from the API server (pods other than allocation pods are not
@@ -137,6 +142,11 @@ func (r *GPUReservationReconciler) pruneStaleConsumers(ctx context.Context, ga *
 		"pods", names, "assignment", ga.Name)
 	// Counted at once, not with the status write: the prune is done (L1).
 	staleConsumersPruned.WithLabelValues(ga.Spec.Pool).Add(float64(len(names)))
+	for _, name := range names {
+		// An action already taken: emitted even if the status write fails.
+		r.actionEvent(ga, corev1.EventTypeNormal, eventStaleConsumerPruned,
+			"removed the reservedFor entry of pod %s, which is gone, from claim %s", name, claim.Name)
+	}
 	claim.ResourceVersion = fresh.ResourceVersion
 	claim.Status.ReservedFor = fresh.Status.ReservedFor
 }
