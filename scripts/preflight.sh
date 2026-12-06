@@ -154,8 +154,9 @@ IFS= read -r -d '' nw_filter_awk <<'AWK' || true
 # (scope - is cluster-wide). Output for @@ns: "@@other name" for a namespace
 # that is not a platform namespace; else "@@report ..." lines, "@@ignored
 # <platform ServiceAccounts> <component identities> <product>", "@@acknowledged ...",
-# and "@@ackline key,key" with the reported subjects that may be acknowledged,
-# in the form of PREFLIGHT_ACKNOWLEDGED_NAMESPACE_WRITERS.
+# "@@ackline key,key" with the reported subjects that may be acknowledged,
+# in the form of PREFLIGHT_ACKNOWLEDGED_NAMESPACE_WRITERS (names of the safe
+# charset [A-Za-z0-9:._/@-] only), and "@@ackskip ..." the others.
 # The project's system-namespace rule (internal/sysns), with one named
 # exception: third parties install into openshift-operators.
 function isplat(ns) {
@@ -181,8 +182,9 @@ function classify(kind, name,   p, ns) {
 }
 BEGIN { n = split(ack, al, ","); for (i = 1; i <= n; i++) isack[al[i]] = 1 }
 $1 == "@@ns" { if (!isplat($2)) print "@@other " $2; next }
-$1 == "@@admin" { adm[$2 SUBSEP $3] = 1; next }
-$1 == "@@who" { nr++; verb[nr] = $2; scope[nr] = $3; kind[nr] = $4; name[nr] = $5 }
+# A user or group name is free text (spaces included): the name is the rest of the line.
+$1 == "@@admin" { nm = $0; sub(/^@@admin [^ ]+ /, "", nm); adm[$2 SUBSEP nm] = 1; next }
+$1 == "@@who" { nr++; verb[nr] = $2; scope[nr] = $3; kind[nr] = $4; nm = $0; sub(/^@@who [^ ]+ [^ ]+ [^ ]+ /, "", nm); name[nr] = nm }
 END {
   for (i = 1; i <= nr; i++) {
     classify(kind[i], name[i])
@@ -193,7 +195,13 @@ END {
     if (cres == "product") { if (!(ckey in seen)) { seen[ckey] = 1; npr++ }; continue }
     if (cres == "component") { if (!(ckey in seen)) { seen[ckey] = 1; nc++ }; continue }
     if (cres == "report" && (ckey in isack)) { if (!(ckey in acked)) { acked[ckey] = 1; al2 = al2 (al2 == "" ? "" : ", ") cdisp }; continue }
-    if (cres == "report" && !(ckey in inline)) { inline[ckey] = 1; ackl = ackl (ackl == "" ? "" : ",") ckey }
+    # Offered for pasting only in a safe charset: a name is free text, and a
+    # comma would split one key into two acknowledgments.
+    if (cres == "report" && !(ckey in inline)) {
+      inline[ckey] = 1
+      if (ckey ~ /^[A-Za-z0-9:._\/@-]+$/) ackl = ackl (ackl == "" ? "" : ",") ckey
+      else acks = acks (acks == "" ? "" : ", ") cdisp
+    }
     sv = ckey SUBSEP verb[i]
     if (!(sv in disp)) { disp[sv] = cdisp; order[++no] = sv; vb[sv] = verb[i] }
     if (scope[i] == "-") cw[sv] = 1
@@ -209,6 +217,7 @@ END {
   print "@@ignored " np + 0, nc + 0, npr + 0
   if (al2 != "") print "@@acknowledged " al2
   if (ackl != "") print "@@ackline " ackl
+  if (acks != "") print "@@ackskip " acks
 }
 AWK
 IFS= read -r -d '' nw_label_awk <<'AWK' || true
@@ -221,11 +230,14 @@ END {
 }
 AWK
 
-nw_whocan() { # verb scope resource tag [admin]: runs in the background; writes the answer as @@who (or @@admin) lines, or one @@error line, to $nw_dir/o<tag>
+nw_whocan() { # verb scope resource[/subresource] tag [admin]: runs in the background; writes the answer as @@who (or @@admin) lines, or one @@error line, to $nw_dir/o<tag>
+  # A subresource goes in --subresource: "pods/exec" as the resource would name a resource "pods/exec".
+  nw_sub=""
+  case "$3" in */*) nw_sub="--subresource=${3#*/}" ;; esac
   if [ "$2" = - ]; then
-    nw_o="$(oc adm policy who-can "$1" "$3" --all-namespaces -o json 2>"$nw_dir/e$4")"
+    nw_o="$(oc adm policy who-can "$1" "${3%%/*}" ${nw_sub:+"$nw_sub"} --all-namespaces -o json 2>"$nw_dir/e$4")"
   else
-    nw_o="$(oc adm policy who-can "$1" "$3" -n "$2" -o json 2>"$nw_dir/e$4")"
+    nw_o="$(oc adm policy who-can "$1" "${3%%/*}" ${nw_sub:+"$nw_sub"} -n "$2" -o json 2>"$nw_dir/e$4")"
   fi
   nw_rc=$?
   # stdout only is the answer: a warning on stderr must not reach the parser.
@@ -304,8 +316,12 @@ $(cat "$nw_dir"/o*)"
       nw_ackl="$(printf '%s\n' "$nw_out" | sed -n 's/^@@ackline //p')"
       if [ -n "$nw_rep" ]; then
         # The exact setting that acknowledges every subject reported that may be acknowledged, the earlier ones kept.
+        # Single-quoted for pasting (security review M3): the names come from RBAC subjects, free text.
         nw_hint=""
-        [ -n "$nw_ackl" ] && nw_hint=". If they are trusted provisioning identities (a platform operator such as the NVIDIA GPU Operator's serviceaccount nvidia-gpu-operator/gpu-operator), run the preflight again with PREFLIGHT_ACKNOWLEDGED_NAMESPACE_WRITERS=${nw_ack:+$nw_ack,}$nw_ackl (docs/install.md, \"Preflight\")"
+        nw_v="$(printf '%s' "${nw_ack:+$nw_ack,}$nw_ackl" | sed "s/'/'\\\\''/g")"
+        [ -n "$nw_ackl" ] && nw_hint=". If they are trusted provisioning identities (a platform operator such as the NVIDIA GPU Operator's serviceaccount nvidia-gpu-operator/gpu-operator), run the preflight again with PREFLIGHT_ACKNOWLEDGED_NAMESPACE_WRITERS='$nw_v' (docs/install.md, \"Preflight\")"
+        nw_skip="$(printf '%s\n' "$nw_out" | sed -n 's/^@@ackskip //p')"
+        [ -n "$nw_skip" ] && nw_hint="$nw_hint. Not offered for acknowledgment, their names have unusual characters: $nw_skip"
         fail "namespace labels: subjects other than cluster administrators can change namespaces, so they could move a namespace into another team: $nw_rep. Remove the right, or list a trusted provisioning identity in PREFLIGHT_ACKNOWLEDGED_NAMESPACE_WRITERS$nw_hint"
       else
         nw_ign_p="${nw_ign%% *}"; nw_ign_r="${nw_ign#* }"
@@ -603,7 +619,9 @@ EOF
   mm_before="$fails"
   mm_unknown="$(mm_list Unknown)"
   if [ -n "$mm_unknown" ]; then
-    warn "MIG mode: the resource pools of the drivers $mm_unknown are still being published${mm_waited:+ after $mm_waited seconds}, so their mode is not known. This happens for up to a minute after a driver's kubelet plugin restarts (a new MIG layout): wait a minute, then run the preflight again"
+    mm_after=""
+    [ "${mm_waited:-0}" -gt 0 ] && mm_after=" after $mm_waited seconds"
+    warn "MIG mode: the resource pools of the drivers $mm_unknown are still being published$mm_after, so their mode is not known. This happens for up to a minute after a driver's kubelet plugin restarts (a new MIG layout): wait a minute, then run the preflight again"
   fi
   mm_mixed="$(mm_list Mixed)"
   if [ -n "$mm_mixed" ]; then
@@ -1048,26 +1066,49 @@ fi
 #    projected tokens, which expire and rotate.
 # The ServiceAccount names are the base's (a renamed ServiceAccount is not
 # looked for).
-if [ -n "$ns" ] && oc get namespace "$ns" >/dev/null 2>&1; then
+tk_nso=""
+if [ -n "$ns" ] && ! tk_nso="$(oc get namespace "$ns" --ignore-not-found -o name 2>&1)"; then
+  warn "controller token: cannot read namespace $ns to check who can obtain the controller's token: $(printf '%s' "$tk_nso" | head -n 1)"
+  tk_nso=""
+elif [ -n "$ns" ] && [ -z "$tk_nso" ]; then
+  warn "controller token: namespace $ns does not exist yet; run the preflight again after the install to check who can obtain the controller's token"
+fi
+if [ -n "$tk_nso" ]; then
+  # The rights that give the token (security review M2), in the namespace,
+  # then impersonation cluster-wide. Each answer's verb becomes
+  # "verb:resource", so the report says which right a subject holds.
+  tk_q=("create pods/exec" "create pods/attach" "create pods/portforward" "update pods/ephemeralcontainers"
+    "create serviceaccounts/token" "impersonate serviceaccounts" "create pods" "create secrets" "get secrets" "list secrets"
+    "update deployments.apps" "patch deployments.apps")
   nw_dir="$(mktemp -d)"
   nw_n=0
   nw_add escalate - clusterroles.rbac.authorization.k8s.io admin
-  for tk_res in pods/exec pods/attach pods/portforward; do
-    nw_add create "$ns" "$tk_res"
+  for tk_x in "${tk_q[@]}"; do
+    nw_add "${tk_x% *}" "$ns" "${tk_x#* }"
+  done
+  for tk_x in "impersonate users" "impersonate groups"; do
+    tk_q+=("$tk_x")
+    nw_add "${tk_x% *}" - "${tk_x#* }"
   done
   wait
+  tk_i=2
+  for tk_x in "${tk_q[@]}"; do
+    tk_f="$nw_dir/o$(printf '%05d' "$tk_i")"
+    sed "s|^@@who [^ ]* |@@who ${tk_x% *}:${tk_x#* } |" "$tk_f" >"$tk_f.l" && mv "$tk_f.l" "$tk_f"
+    tk_i=$((tk_i + 1))
+  done
   tk_in="@@admin group system:masters
 $(cat "$nw_dir"/o*)"
   rm -rf "$nw_dir"
   tk_err="$(printf '%s\n' "$tk_in" | sed -n 's/^@@error //p' | head -n 1)"
   if [ -n "$tk_err" ]; then
-    warn "controller token: cannot ask who can exec into the pods of namespace $ns (needs a cluster administrator): $tk_err"
+    warn "controller token: cannot ask who can obtain the controller's token in namespace $ns (needs a cluster administrator): $tk_err"
   else
     tk_rep="$(printf '%s\n' "$tk_in" | tr -d '\r' | LC_ALL=C awk -v ack= "$nw_filter_awk" | sed -n 's/^@@report //p' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
     if [ -n "$tk_rep" ]; then
-      warn "controller token: subjects other than cluster administrators can exec into, attach to or port-forward to the pods of namespace $ns, and so read the controller's token: $tk_rep. Keep these rights with cluster administrators (docs/admin-guide.md, \"Protecting the controller's token\")"
+      warn "controller token: subjects other than cluster administrators hold rights that give the controller's token in namespace $ns (exec, attach, port-forward or ephemeral containers into its pods, a token request, impersonation, creating pods, reading or creating Secrets, changing its Deployments): $tk_rep. Keep these rights with cluster administrators (docs/admin-guide.md, \"Protecting the controller's token\")"
     else
-      pass "controller token: only cluster administrators and platform components can exec into, attach to or port-forward to the pods of namespace $ns"
+      pass "controller token: of the rights checked (exec, attach, port-forward and ephemeral containers into the pods of namespace $ns, token requests, impersonation, pods, Secrets, Deployments), only cluster administrators and platform components hold any"
     fi
   fi
   if ! tk_sec="$(oc -n "$ns" get secrets --field-selector type=kubernetes.io/service-account-token \
