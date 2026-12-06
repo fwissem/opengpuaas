@@ -866,3 +866,23 @@ func TestInventoryBadgeSaysFreeUntilMaintenance(t *testing.T) {
 		t.Errorf("the form's option does not say free until the maintenance:\n%s", textOf(mainContent(form)))
 	}
 }
+
+// TestAllocatedByIgnoresAdminAccess (decision 48): a device a claim holds
+// with admin access is not "in use" on the card (Kubernetes does not count
+// it), so the GPU Operator's DCGM exporter, which holds every GPU that way,
+// greys no block.
+func TestAllocatedByIgnoresAdminAccess(t *testing.T) {
+	t.Parallel()
+	claim := func(admin bool, dev string) resourcev1.ResourceClaim {
+		r := resourcev1.DeviceRequestAllocationResult{Request: "r", Driver: driverA, Pool: "node-a", Device: dev}
+		if admin {
+			r.AdminAccess = ptr.To(true)
+		}
+		return resourcev1.ResourceClaim{Status: resourcev1.ResourceClaimStatus{Allocation: &resourcev1.AllocationResult{
+			Devices: resourcev1.DeviceAllocationResult{Results: []resourcev1.DeviceRequestAllocationResult{r}}}}}
+	}
+	got := allocatedBy([]resourcev1.ResourceClaim{claim(true, "gpu-0"), claim(false, "gpu-1")})
+	if got[[2]string{"node-a", "gpu-0"}] || !got[[2]string{"node-a", "gpu-1"}] {
+		t.Errorf("allocatedBy = %v, want gpu-1 only", got)
+	}
+}
