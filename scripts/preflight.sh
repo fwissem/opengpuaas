@@ -161,6 +161,8 @@ IFS= read -r -d '' nw_filter_awk <<'AWK' || true
 # "@@ackline key,key" with the reported subjects that may be acknowledged,
 # in the form of PREFLIGHT_ACKNOWLEDGED_NAMESPACE_WRITERS (names of the safe
 # charset [A-Za-z0-9:._/@-] only), and "@@ackskip ..." the others.
+# expect (comma-separated "key verb", key as in ack) drops that one right of
+# that one subject, uncounted: the expected rights of check 12b (decision 52).
 # The project's system-namespace rule (internal/sysns), with one named
 # exception: third parties install into openshift-operators.
 function isplat(ns) {
@@ -184,7 +186,10 @@ function classify(kind, name,   p, ns) {
   if (name ~ /^system:serviceaccount/) return
   if (name ~ /^system:/) cres = "component"
 }
-BEGIN { n = split(ack, al, ","); for (i = 1; i <= n; i++) isack[al[i]] = 1 }
+BEGIN {
+  n = split(ack, al, ","); for (i = 1; i <= n; i++) isack[al[i]] = 1
+  n = split(expect, el, ","); for (i = 1; i <= n; i++) isexp[el[i]] = 1
+}
 $1 == "@@ns" { if (!isplat($2)) print "@@other " $2; next }
 # A user or group name is free text (spaces included): the name is the rest of the line.
 $1 == "@@admin" { nm = $0; sub(/^@@admin [^ ]+ /, "", nm); adm[$2 SUBSEP nm] = 1; next }
@@ -195,6 +200,7 @@ END {
     # The never-rule comes before the administrators: an administrator entry for
     # these identities must not hide them.
     if (cres != "never" && (kind[i] SUBSEP name[i]) in adm) continue
+    if ((ckey " " verb[i]) in isexp) continue
     if (cres == "platform") { if (!(ckey in seen)) { seen[ckey] = 1; np++ }; continue }
     if (cres == "product") { if (!(ckey in seen)) { seen[ckey] = 1; npr++ }; continue }
     if (cres == "component") { if (!(ckey in seen)) { seen[ckey] = 1; nc++ }; continue }
@@ -1071,7 +1077,9 @@ fi
 # section 9), so the token is guarded where it lives. Warnings only:
 #  - only cluster administrators and platform components may exec into,
 #    attach to or port-forward to the pods of the application namespace
-#    (who-can, filtered by check 16's rule, nothing acknowledged);
+#    (who-can, filtered by check 16's rule, nothing acknowledged; creating
+#    pods by the controller's and by OpenShift's deployer ServiceAccount of
+#    the namespace is expected and not counted, decision 52);
 #  - no long-lived token Secret (type kubernetes.io/service-account-token) of
 #    the controller's or the portal's ServiceAccount: their pods use
 #    projected tokens, which expire and rotate.
@@ -1115,11 +1123,17 @@ $(cat "$nw_dir"/o*)"
   if [ -n "$tk_err" ]; then
     warn "controller token: cannot ask who can obtain the controller's token in namespace $ns (needs a cluster administrator): $tk_err"
   else
-    tk_rep="$(printf '%s\n' "$tk_in" | tr -d '\r' | LC_ALL=C awk -v ack= "$nw_filter_awk" | sed -n 's/^@@report //p' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
+    # Decision 52: the expected rights, and only these, are not counted. The
+    # controller creates the allocation pods (its ClusterRole); OpenShift binds
+    # system:deployer, which creates pods, to the deployer ServiceAccount of
+    # every namespace. Getting either token already needs a right checked here.
+    tk_exp="serviceaccount:$ns/opengpuaas-controller create:pods,serviceaccount:$ns/deployer create:pods"
+    tk_rep="$(printf '%s\n' "$tk_in" | tr -d '\r' | LC_ALL=C awk -v ack= -v expect="$tk_exp" "$nw_filter_awk" | sed -n 's/^@@report //p' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
+    tk_not="not counted: creating pods by the controller's own ServiceAccount $ns/opengpuaas-controller and by OpenShift's deployer ServiceAccount $ns/deployer, which they are expected to hold"
     if [ -n "$tk_rep" ]; then
-      warn "controller token: subjects other than cluster administrators hold rights that give the controller's token in namespace $ns (exec, attach, port-forward or ephemeral containers into its pods, a token request, impersonation, creating pods, reading or creating Secrets, changing its Deployments): $tk_rep. Keep these rights with cluster administrators (docs/admin-guide.md, \"Protecting the controller's token\")"
+      warn "controller token: subjects other than cluster administrators hold rights that give the controller's token in namespace $ns (exec, attach, port-forward or ephemeral containers into its pods, a token request, impersonation, creating pods, reading or creating Secrets, changing its Deployments): $tk_rep. Keep these rights with cluster administrators (docs/admin-guide.md, \"Protecting the controller's token\"; $tk_not)"
     else
-      pass "controller token: of the rights checked (exec, attach, port-forward and ephemeral containers into the pods of namespace $ns, token requests, impersonation, pods, Secrets, Deployments), only cluster administrators and platform components hold any"
+      pass "controller token: of the rights checked (exec, attach, port-forward and ephemeral containers into the pods of namespace $ns, token requests, impersonation, pods, Secrets, Deployments), only cluster administrators and platform components hold any ($tk_not)"
     fi
   fi
   if ! tk_sec="$(oc -n "$ns" get secrets --field-selector type=kubernetes.io/service-account-token \

@@ -318,7 +318,10 @@ func TestPreflightMIGModeFixtures(t *testing.T) {
 // pinned to gpu.example.com, the namespace exists, the ResourceSlices show a
 // pool still being published for the first STUB_UNKNOWN reads of check 18
 // (its go-template; counted in STUB_DIR/slices), one user may mint ServiceAccount tokens in the namespace,
-// and the controller has a long-lived token Secret. Anything else fails.
+// the controller's and OpenShift's deployer ServiceAccounts may create pods
+// there (expected, decision 52) and exec into them (not expected), so may a
+// deployer ServiceAccount of another namespace, and the controller has a
+// long-lived token Secret. Anything else fails.
 const fullRunStub = `args="$*"
 case "$args" in
 whoami*) echo admin ;;
@@ -333,6 +336,10 @@ api-resources*) printf 'resourceslices.resource.k8s.io\ndeviceclasses.resource.k
 "get namespace opengpuaas --ignore-not-found -o name") echo namespace/opengpuaas ;;
 "get namespaces "*) echo team-a ;;
 "adm policy who-can create serviceaccounts --subresource=token -n opengpuaas -o json") echo '{"users": ["alice"], "groups": []}' ;;
+"adm policy who-can create pods -n opengpuaas -o json")
+  echo '{"users": ["system:serviceaccount:opengpuaas:opengpuaas-controller", "system:serviceaccount:opengpuaas:deployer", "system:serviceaccount:team-a:deployer"], "groups": []}' ;;
+"adm policy who-can create pods --subresource=exec -n opengpuaas -o json")
+  echo '{"users": ["system:serviceaccount:opengpuaas:opengpuaas-controller", "system:serviceaccount:opengpuaas:deployer"], "groups": []}' ;;
 "adm policy who-can escalate "*) echo '{"users": [], "groups": ["system:masters"]}' ;;
 "adm policy who-can "*) echo '{"users": [], "groups": []}' ;;
 "-n opengpuaas get secrets "*) echo "opengpuaas-controller opengpuaas-controller-token-abc" ;;
@@ -404,6 +411,9 @@ func TestPreflightLiveRun(t *testing.T) {
 			want := append(c.want,
 				"WARN  controller token: subjects other than cluster administrators hold rights that give the controller's token in namespace opengpuaas",
 				"user alice (create:serviceaccounts/token, namespace opengpuaas)",
+				"serviceaccount opengpuaas/opengpuaas-controller (create:pods/exec, namespace opengpuaas)",
+				"serviceaccount opengpuaas/deployer (create:pods/exec, namespace opengpuaas)",
+				"serviceaccount team-a/deployer (create:pods, namespace opengpuaas)",
 				"WARN  controller token: long-lived token Secrets exist for the product's ServiceAccounts in namespace opengpuaas: opengpuaas-controller-token-abc (opengpuaas-controller)")
 			for _, w := range want {
 				if !strings.Contains(out, w) {
@@ -412,6 +422,12 @@ func TestPreflightLiveRun(t *testing.T) {
 			}
 			if c.notWant != "" && strings.Contains(out, c.notWant) {
 				t.Errorf("%q in:\n%s", c.notWant, out)
+			}
+			// The expected rights of decision 52 are not reported.
+			for _, nw := range []string{"opengpuaas/opengpuaas-controller (create:pods,", "opengpuaas/deployer (create:pods,"} {
+				if strings.Contains(out, nw) {
+					t.Errorf("%q in:\n%s", nw, out)
+				}
 			}
 		})
 	}
