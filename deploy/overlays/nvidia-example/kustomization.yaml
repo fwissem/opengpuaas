@@ -1,14 +1,17 @@
 # NVIDIA example overlay: the device attributes of the NVIDIA DRA driver for
-# GPUs, as confirmed on a real driver (static MIG): product productName, card
-# and MIG parent parentUUID, device type type (gpu or mig), driverVersion and
-# cudaDriverVersion (on MIG devices too); MIG devices also carry profile
+# GPUs, as confirmed on a real driver (static MIG, MIG devices only: no whole
+# GPU was published; whole GPUs are believed to carry uuid rather than
+# parentUUID, to verify before a whole-card pool relies on card exclusions):
+# product productName, card and MIG parent parentUUID, device type type (gpu
+# or mig), driverVersion and cudaDriverVersion; MIG devices also carry profile
 # (for example 1g.10gb), which OpenGPUaaS does not read. The driver publishes
 # no placement attribute, so --position-attribute is empty (no position
 # preference).
 #
 # It builds on the example overlay (images, replacements, the commented
-# patches of every other setting). Copy both directories, side by side, to a
-# private location, set the example copy's base path (Kustomize takes only a
+# patches of every other setting). Copy both directories, side by side and
+# keeping the name example (or change ../example below), to a private
+# location, set the example copy's base path (Kustomize takes only a
 # relative path), fill in its placeholders, then:
 #   oc apply -k <your copy of nvidia-example>
 # (docs/install.md, "The private overlay").
@@ -69,6 +72,9 @@ patches:
 #      kind: Deployment
 #      name: opengpuaas-controller
 #    patch: |-
+#      - op: test
+#        path: /spec/template/spec/containers/0/args/15
+#        value: --allocation-pod-tolerations=
 #      - op: replace
 #        path: /spec/template/spec/containers/0/args/15
 #        value: --allocation-pod-tolerations=nvidia.com/gpu
@@ -76,6 +82,9 @@ patches:
 #      kind: ValidatingAdmissionPolicy
 #      name: controller-restrictions-pods
 #    patch: |-
+#      - op: test
+#        path: /spec/variables/3/expression
+#        value: '[]'
 #      - op: replace
 #        path: /spec/variables/3/expression
 #        value: '["nvidia.com/gpu"]'
