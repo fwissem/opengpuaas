@@ -358,7 +358,7 @@ type typeErrorKube struct {
 const (
 	typeErrorPolicy = "gpu-extended-resource-protection"
 	// typeErrorVariable is the index of its variable containers.
-	typeErrorVariable = 3
+	typeErrorVariable = 4
 )
 
 func (k typeErrorKube) Apply(ctx context.Context, u *unstructured.Unstructured) error {
@@ -631,6 +631,12 @@ func TestSpecMarkersMirrorValidate(t *testing.T) {
 		{"billing retention of 121 months", func(s *v1alpha1.OpenGPUaaSSpec) { s.Billing.RetentionMonths = months(121) }, true},
 		{"billing retention of 2 months", func(s *v1alpha1.OpenGPUaaSSpec) { s.Billing.RetentionMonths = months(2) }, false},
 		{"billing retention of 120 months", func(s *v1alpha1.OpenGPUaaSSpec) { s.Billing.RetentionMonths = months(120) }, false},
+		// Decision 48: protected classes, never a pool.
+		{"protected classes", func(s *v1alpha1.OpenGPUaaSSpec) {
+			s.ProtectedDeviceClasses = []string{"gpu.nvidia.com", "mig.nvidia.com", "vfio.gpu.nvidia.com"}
+		}, false},
+		{"a protected class that is a pool", func(s *v1alpha1.OpenGPUaaSSpec) { s.ProtectedDeviceClasses = []string{"gpu.nvidia.com", poolA} }, true},
+		{"a protected class that is not a name", func(s *v1alpha1.OpenGPUaaSSpec) { s.ProtectedDeviceClasses = []string{"Not_A_Class"} }, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
