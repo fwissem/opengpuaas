@@ -49,6 +49,8 @@ kubeconfig
 # Private environment overlays (real registry names, hosts)
 deploy/overlays/*
 !deploy/overlays/example/
+# The NVIDIA attribute names on top of example: no site data.
+!deploy/overlays/nvidia-example/
 # The dynamic MIG component: no site data, the two parameter keys only.
 !deploy/overlays/dev-dynamic/
 !deploy/overlays/dev/

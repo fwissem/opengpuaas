@@ -740,9 +740,9 @@ if [ -n "$rendered" ]; then
     bad=0
     while IFS= read -r img; do
       case "$img" in
-        example.invalid/*) fail "image still a placeholder: $img"; bad=1 ;;
+        example.invalid/*) fail "image still a placeholder: $img: set newName and digest in the images: entry of the overlay (docs/install.md, \"The private overlay\")"; bad=1 ;;
         *@sha256:????????????????????????????????????????????????????????????????) ;;
-        *) fail "image is not a digest reference: $img"; bad=1 ;;
+        *) fail "image is not a digest reference: $img: set its digest in the overlay's images: entry; for a multi-arch image the manifest list's digest (field listDigest of oc image info --filter-by-os=linux/amd64 -o json <image>:<tag>), which every node architecture can pull"; bad=1 ;;
       esac
     done <<EOT
 $images
@@ -754,7 +754,7 @@ EOT
   fi
   # Digests of only zeros are the example's placeholder.
   if printf '%s\n' "$rendered" | grep -q '@sha256:0\{64\}'; then
-    fail "an image uses the placeholder digest (all zeros)"
+    fail "an image uses the placeholder digest (all zeros): replace it in the overlay's images: entry; for a multi-arch image use the manifest list's digest (docs/install.md, \"The private overlay\")"
   fi
   # The controller's image, its --allocation-pod-image and the policy literal
   # allocationPodImage must be one string, or the policy refuses every
@@ -1032,6 +1032,53 @@ if [ -n "$ns" ] && oc get namespace "$ns" >/dev/null 2>&1; then
       warn "namespace $ns grants admin or edit ($writers): the cluster-monitoring label lets them make the platform Prometheus send its token to a target they choose; keep the namespace dedicated and these roles with cluster administrators"
     else
       pass "no RoleBinding grants admin or edit in namespace $ns"
+    fi
+  fi
+fi
+
+# 12b. The controller's token (decision 47). A stolen controller token can
+# drop a live pod's reservedFor entry and then free the device under it, on
+# the product's claims only (the residual risk M1, docs/architecture.md
+# section 9), so the token is guarded where it lives. Warnings only:
+#  - only cluster administrators and platform components may exec into,
+#    attach to or port-forward to the pods of the application namespace
+#    (who-can, filtered by check 16's rule, nothing acknowledged);
+#  - no long-lived token Secret (type kubernetes.io/service-account-token) of
+#    the controller's or the portal's ServiceAccount: their pods use
+#    projected tokens, which expire and rotate.
+# The ServiceAccount names are the base's (a renamed ServiceAccount is not
+# looked for).
+if [ -n "$ns" ] && oc get namespace "$ns" >/dev/null 2>&1; then
+  nw_dir="$(mktemp -d)"
+  nw_n=0
+  nw_add escalate - clusterroles.rbac.authorization.k8s.io admin
+  for tk_res in pods/exec pods/attach pods/portforward; do
+    nw_add create "$ns" "$tk_res"
+  done
+  wait
+  tk_in="@@admin group system:masters
+$(cat "$nw_dir"/o*)"
+  rm -rf "$nw_dir"
+  tk_err="$(printf '%s\n' "$tk_in" | sed -n 's/^@@error //p' | head -n 1)"
+  if [ -n "$tk_err" ]; then
+    warn "controller token: cannot ask who can exec into the pods of namespace $ns (needs a cluster administrator): $tk_err"
+  else
+    tk_rep="$(printf '%s\n' "$tk_in" | tr -d '\r' | LC_ALL=C awk -v ack= "$nw_filter_awk" | sed -n 's/^@@report //p' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
+    if [ -n "$tk_rep" ]; then
+      warn "controller token: subjects other than cluster administrators can exec into, attach to or port-forward to the pods of namespace $ns, and so read the controller's token: $tk_rep. Keep these rights with cluster administrators (docs/admin-guide.md, \"Protecting the controller's token\")"
+    else
+      pass "controller token: only cluster administrators and platform components can exec into, attach to or port-forward to the pods of namespace $ns"
+    fi
+  fi
+  if ! tk_sec="$(oc -n "$ns" get secrets --field-selector type=kubernetes.io/service-account-token \
+    -o 'jsonpath={range .items[*]}{.metadata.annotations.kubernetes\.io/service-account\.name}{" "}{.metadata.name}{"\n"}{end}' 2>/dev/null)"; then
+    warn "controller token: cannot list the token Secrets of namespace $ns"
+  else
+    tk_long="$(printf '%s\n' "$tk_sec" | tr -d '\r' | awk '$1 == "opengpuaas-controller" || $1 == "opengpuaas-portal" {print $2 " (" $1 ")"}' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
+    if [ -n "$tk_long" ]; then
+      warn "controller token: long-lived token Secrets exist for the product's ServiceAccounts in namespace $ns: $tk_long. They never expire; the pods use projected tokens and need none: delete them"
+    else
+      pass "controller token: no long-lived token Secret for the controller or the portal in namespace $ns"
     fi
   fi
 fi

@@ -1,0 +1,87 @@
+# NVIDIA example overlay: the device attributes of the NVIDIA DRA driver for
+# GPUs, as confirmed on a real driver (static MIG): product productName, card
+# and MIG parent parentUUID, device type type (gpu or mig), driverVersion and
+# cudaDriverVersion (on MIG devices too); MIG devices also carry profile
+# (for example 1g.10gb), which OpenGPUaaS does not read. The driver publishes
+# no placement attribute, so --position-attribute is empty (no position
+# preference).
+#
+# It builds on the example overlay (images, replacements, the commented
+# patches of every other setting). Copy both directories, side by side, to a
+# private location, set the example copy's base path (Kustomize takes only a
+# relative path), fill in its placeholders, then:
+#   oc apply -k <your copy of nvidia-example>
+# (docs/install.md, "The private overlay").
+#
+# deploy/base already sets --type-attribute=type, --parent-attribute=parentUUID,
+# --driver-version-attribute=driverVersion and
+# --cuda-version-attribute=cudaDriverVersion, the NVIDIA names. The patches
+# below set the rest by index; each test op checks that the index still holds
+# the base's argument, so a base whose arguments moved fails to build here
+# instead of patching the wrong one.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../example
+patches:
+  - target:
+      kind: Deployment
+      name: opengpuaas-controller
+    patch: |-
+      - op: test
+        path: /spec/template/spec/containers/0/args/7
+        value: --product-attribute=model
+      - op: replace
+        path: /spec/template/spec/containers/0/args/7
+        value: --product-attribute=productName
+      - op: test
+        path: /spec/template/spec/containers/0/args/8
+        value: --card-attribute=uuid
+      - op: replace
+        path: /spec/template/spec/containers/0/args/8
+        value: --card-attribute=parentUUID
+      - op: test
+        path: /spec/template/spec/containers/0/args/13
+        value: --position-attribute=partition
+      - op: replace
+        path: /spec/template/spec/containers/0/args/13
+        value: --position-attribute=
+  - target:
+      kind: Deployment
+      name: opengpuaas-portal
+    patch: |-
+      - op: test
+        path: /spec/template/spec/containers/0/args/11
+        value: --product-attribute=model
+      - op: replace
+        path: /spec/template/spec/containers/0/args/11
+        value: --product-attribute=productName
+      - op: test
+        path: /spec/template/spec/containers/0/args/12
+        value: --card-attribute=uuid
+      - op: replace
+        path: /spec/template/spec/containers/0/args/12
+        value: --card-attribute=parentUUID
+# The GPU Operator taints its GPU nodes nvidia.com/gpu=present:NoSchedule:
+# then the allocation pod must tolerate the key, in the controller's argument
+# and in the policy literal together (see the example overlay):
+#  - target:
+#      kind: Deployment
+#      name: opengpuaas-controller
+#    patch: |-
+#      - op: replace
+#        path: /spec/template/spec/containers/0/args/15
+#        value: --allocation-pod-tolerations=nvidia.com/gpu
+#  - target:
+#      kind: ValidatingAdmissionPolicy
+#      name: controller-restrictions-pods
+#    patch: |-
+#      - op: replace
+#        path: /spec/variables/3/expression
+#        value: '["nvidia.com/gpu"]'
+# The pools: the GPU Operator owns its DeviceClasses gpu.nvidia.com,
+# mig.nvidia.com and vfio.gpu.nvidia.com and recreates them when deleted, so
+# with it they are the pools (mig.nvidia.com holds the MIG slices); with the
+# driver installed by itself, one class per card model pinned to
+# gpu.nvidia.com, and the driver's broad classes disabled (preflight check
+# 14). Set them everywhere the example overlay lists the pools.
