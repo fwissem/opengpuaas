@@ -688,6 +688,8 @@ func poolWords(cp pools.Pool, v PoolView) (meta, free, freeClass, sizes string) 
 	held, until := maintenanceFree(v.Cards, "")
 	n -= held
 	switch {
+	case len(v.Sizes) == 0 && held == 0:
+		free, freeClass = "No device", "" // nothing published (a card in MIG mode): not "Full"
 	case n == 0 && held == 0:
 		free, freeClass = "Full", ""
 	case n == 1:

@@ -4,6 +4,8 @@ import (
 	"testing"
 
 	"k8s.io/apimachinery/pkg/api/resource"
+
+	"github.com/fwissem/opengpuaas/internal/pools"
 )
 
 // TestGBTextUsesTheInventoryUnit: a quantity that is not a whole number of
@@ -27,3 +29,17 @@ func TestGBTextUsesTheInventoryUnit(t *testing.T) {
 }
 
 func ptrQty(s string) *resource.Quantity { q := resource.MustParse(s); return &q }
+
+// TestPoolChipNoDeviceIsNotFull: a pool that publishes no device (a card in
+// MIG mode) reads "No device"; "Full" stays for devices all in use.
+func TestPoolChipNoDeviceIsNotFull(t *testing.T) {
+	t.Parallel()
+	_, free, class, _ := poolWords(pools.Pool{}, PoolView{})
+	if free != "No device" || class != "" {
+		t.Errorf("no device: chip %q class %q, want %q with no alarm class", free, class, "No device")
+	}
+	_, free, _, _ = poolWords(pools.Pool{}, PoolView{Sizes: []SizeView{{Memory: "20Gi", Total: 2, Free: 0}}})
+	if free != "Full" {
+		t.Errorf("devices all in use: chip %q, want Full", free)
+	}
+}
