@@ -3544,12 +3544,18 @@ spec:
       resources:
       - pods/ephemeralcontainers
   validations:
-  - expression: request.userInfo.username == variables.controllerServiceAccount
+  - expression: request.userInfo.username == variables.controllerServiceAccount ||
+      variables.breakGlass
     message: GPU claims and their reservations are managed by the GPU portal controller
     reason: Forbidden
   variables:
   - expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
     name: controllerServiceAccount
+  - expression: |-
+      request.operation == "DELETE" && authorizer.group("admissionregistration.k8s.io").resource("validatingadmissionpolicies")
+
+        .name("allocation-pod-write-protection").check("update").allowed()
+    name: breakGlass
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy

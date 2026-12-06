@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	rbacv1 "k8s.io/api/rbac/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -204,3 +205,35 @@ func TestHeldPolicySettings(t *testing.T) {
 		t.Errorf("nothing carried: %+v, want the desired settings", first)
 	}
 }
+
+// TestOperatorHasNoBreakGlass (security review of #159 round 3, N1): whoever
+// may update gpu-claim-write-protection, gpu-claim-template-write-protection
+// or allocation-pod-write-protection passes their break-glass (decision 48);
+// the operator patches and deletes them but must never hold update on them,
+// nor any role it renders, or the break-glass would extend to it.
+func TestOperatorHasNoBreakGlass(t *testing.T) {
+	own, err := OwnRules()
+	if err != nil {
+		t.Fatal(err)
+	}
+	holders := map[string][]rbacv1.PolicyRule{"the operator": own}
+	for name, rules := range grantedRules(t) {
+		holders[name] = rules
+	}
+	for who, rules := range holders {
+		for _, policy := range breakGlassPolicies {
+			a := atom{group: "admissionregistration.k8s.io", resource: "validatingadmissionpolicies", name: policy, verb: "update"}
+			if slices.ContainsFunc(rules, func(r rbacv1.PolicyRule) bool { return covers(r, a) }) {
+				t.Errorf("%s may update %s, so it would pass that policy's break-glass", who, policy)
+			}
+		}
+	}
+	// The check above would catch a rule that grants it.
+	if !covers(rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies"), strs("update"), breakGlassPolicies[0]),
+		atom{group: "admissionregistration.k8s.io", resource: "validatingadmissionpolicies", name: breakGlassPolicies[0], verb: "update"}) {
+		t.Fatal("covers does not see a rule granting update")
+	}
+}
+
+// breakGlassPolicies are the policies whose updaters pass their break-glass.
+var breakGlassPolicies = []string{"gpu-claim-write-protection", "gpu-claim-template-write-protection", "allocation-pod-write-protection"}

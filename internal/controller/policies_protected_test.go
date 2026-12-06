@@ -1,16 +1,19 @@
 package controller
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/rest"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -149,14 +152,17 @@ func firstAvailableOn(ns, name, class string) *resourcev1.ResourceClaim {
 // administrator is never locked out of a stuck object; nobody else may; and
 // creating one stays refused for both, but for the admin-access shape.
 // Claim and template specs are immutable, so an update cannot widen what
-// an object requests.
+// an object requests. The break-glass identity may update exactly the two
+// claim policies (resourceNames), and an identity that may update another
+// policy only (gpureservation-policy, the operator's shape) is refused, so
+// a wrong policy name in the authorizer check fails here (security review
+// of #159 round 3, L1).
 func TestPolicyBreakGlass(t *testing.T) {
 	ctx := testCtx(t)
 	ns := policyNamespace(t, false, nil)
-	bindClusterRole(t, ns, testWorkloadsRole, userSubject(policyAdminIdentity.UserName))
-	waitForAccess(t, policyAdminIdentity.UserName, ns, "delete", "resource.k8s.io", "resourceclaimtemplates")
+	breakGlass := scopedPolicyUpdater(t, ns, "bg-claims", "gpu-claim-write-protection", "gpu-claim-template-write-protection")
+	other := scopedPolicyUpdater(t, ns, "bg-other", "gpureservation-policy")
 	alice := clientAs(t, aliceIdentity)
-	breakGlass := clientAs(t, policyAdminIdentity)
 
 	protected := classRequest{class: testProtectedClass}
 	objects := []client.Object{
@@ -172,6 +178,8 @@ func TestPolicyBreakGlass(t *testing.T) {
 		edited.SetLabels(map[string]string{"edited": "true"})
 		wantDenied(t, "a user updates "+what, alice.Update(ctx, edited.DeepCopyObject().(client.Object), client.DryRunAll), denyMessage)
 		wantDenied(t, "a user deletes "+what, alice.Delete(ctx, obj, client.DryRunAll), denyMessage)
+		wantDenied(t, "an updater of another policy updates "+what, other.Update(ctx, edited.DeepCopyObject().(client.Object), client.DryRunAll), denyMessage)
+		wantDenied(t, "an updater of another policy deletes "+what, other.Delete(ctx, obj, client.DryRunAll), denyMessage)
 		wantAllowed(t, "the break-glass identity updates "+what, breakGlass.Update(ctx, edited, client.DryRunAll))
 		wantAllowed(t, "the break-glass identity deletes "+what, breakGlass.Delete(ctx, obj))
 	}
@@ -216,4 +224,56 @@ func TestPolicyGPUOperatorTemplates(t *testing.T) {
 		wantAllowed(t, "update of "+tmpl.Name, alice.Update(ctx, tmpl))
 		wantAllowed(t, "delete of "+tmpl.Name, alice.Delete(ctx, tmpl))
 	}
+}
+
+// scopedPolicyUpdater returns a client for a new user who may update only the
+// named ValidatingAdmissionPolicies (resourceNames) and has the edit role's
+// rights on claims, templates and pods in ns.
+func scopedPolicyUpdater(t *testing.T, ns, user string, policies ...string) client.Client {
+	t.Helper()
+	ctx := testCtx(t)
+	name := "envtest-" + user + "-" + randomSuffix(t)
+	role := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: name}, Rules: []rbacv1.PolicyRule{{
+		APIGroups: []string{"admissionregistration.k8s.io"}, Resources: []string{"validatingadmissionpolicies"},
+		ResourceNames: policies, Verbs: []string{"get", "update"},
+	}}}
+	binding := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: name},
+		RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: name},
+		Subjects: []rbacv1.Subject{userSubject(name)}}
+	for _, obj := range []client.Object{role, binding} {
+		if err := adminClient.Create(ctx, obj); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = adminClient.Delete(context.Background(), obj) })
+	}
+	bindClusterRole(t, ns, testWorkloadsRole, userSubject(name))
+	waitForAccess(t, name, ns, "delete", "resource.k8s.io", "resourceclaimtemplates")
+	waitForAccess(t, name, ns, "delete", "", "pods")
+	return clientAs(t, rest.ImpersonationConfig{UserName: name, Groups: []string{"system:authenticated"}})
+}
+
+// TestPolicyAllocationPodBreakGlass (security review of #159 round 3, L4):
+// whoever may update allocation-pod-write-protection may delete an
+// allocation pod (one stuck on a dead node, say), never create or change
+// one; alice and an updater of another policy may not delete it.
+func TestPolicyAllocationPodBreakGlass(t *testing.T) {
+	ctx := testCtx(t)
+	ns := policyNamespace(t, false, nil)
+	breakGlass := scopedPolicyUpdater(t, ns, "bg-pods", "allocation-pod-write-protection")
+	other := scopedPolicyUpdater(t, ns, "bg-pods-other", "gpu-claim-write-protection")
+	alice := clientAs(t, aliceIdentity)
+	pod := plainPod(ns, "alloc")
+	pod.Labels = map[string]string{LabelRole: RoleAllocation}
+	if err := k8sClient.Create(ctx, pod); err != nil {
+		t.Fatal(err)
+	}
+	wantDenied(t, "a user deletes an allocation pod", alice.Delete(ctx, pod, client.DryRunAll), denyMessage)
+	wantDenied(t, "an updater of another policy deletes an allocation pod", other.Delete(ctx, pod, client.DryRunAll), denyMessage)
+	edited := pod.DeepCopy()
+	edited.Labels["edited"] = "true"
+	wantDenied(t, "the break-glass identity updates an allocation pod", breakGlass.Update(ctx, edited, client.DryRunAll), denyMessage)
+	fresh := plainPod(ns, "alloc-new")
+	fresh.Labels = map[string]string{LabelRole: RoleAllocation}
+	wantDenied(t, "the break-glass identity creates an allocation pod", breakGlass.Create(ctx, fresh, client.DryRunAll), denyMessage)
+	wantAllowed(t, "the break-glass identity deletes an allocation pod", breakGlass.Delete(ctx, pod))
 }
