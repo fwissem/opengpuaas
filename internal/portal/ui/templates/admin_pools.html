@@ -73,6 +73,7 @@
   <form method="post" action="/admin/pools/{{.Name}}" class="form">
     <input type="hidden" name="{{$field}}" value="{{$csrf}}">
     <input type="hidden" name="resourceVersion" value="{{.Version}}">
+    <input type="hidden" name="generation" value="{{.Generation}}">
     <div class="field">
       <label for="displayName-{{.Name}}">Display name</label>
       <input type="text" id="displayName-{{.Name}}" name="displayName" value="{{.DisplayName}}" size="40" maxlength="64" placeholder="{{.Title}}">
@@ -151,7 +152,7 @@
       <td>{{if .Applied}}<span class="label label-green">{{.State}}</span>{{else}}<span class="label label-blue">{{.State}}</span>{{end}}</td>
       <td>{{if .Removable}}<form method="post" action="/admin/pools/{{$p.Name}}" class="inline-form">
         <input type="hidden" name="{{$field}}" value="{{$csrf}}">
-        <input type="hidden" name="resourceVersion" value="{{$p.Version}}">
+        <input type="hidden" name="resourceVersion" value="{{$p.Version}}"><input type="hidden" name="generation" value="{{$p.Generation}}"><input type="hidden" name="generation" value="{{$p.Generation}}">
         <input type="hidden" name="action" value="remove-price">
         <input type="hidden" name="removePriceFrom" value="{{.Value}}">
         <button type="submit" class="btn btn-link" id="remove-{{$p.Name}}-{{.Value}}" aria-labelledby="remove-{{$p.Name}}-{{.Value}} price-{{$p.Name}}-{{.Value}} pricing-{{$p.Name}}">Remove</button>
@@ -162,7 +163,7 @@
   {{else}}<div class="alert alert-warning" role="status">No price entry on this pool. Hours reserved here are reported as unpriced, never as 0, until an entry takes effect.</div>{{end}}
   <form method="post" action="/admin/pools/{{$p.Name}}" class="form">
     <input type="hidden" name="{{$field}}" value="{{$csrf}}">
-    <input type="hidden" name="resourceVersion" value="{{$p.Version}}">
+    <input type="hidden" name="resourceVersion" value="{{$p.Version}}"><input type="hidden" name="generation" value="{{$p.Generation}}">
     <input type="hidden" name="action" value="add-price">
     <div class="field">
       <label for="priceFrom-{{$p.Name}}">Starts at 00:00 UTC on</label>
@@ -194,7 +195,7 @@
       <td>{{range .Holders}}<p><code>{{.Name}}</code>, team {{if .Team}}{{.Team}}{{else}}<span class="muted">none</span>{{end}}, {{withLocalTimes .Ends}}{{if .AfterStart}} <span class="label label-orange">ends after maintenance starts</span>{{end}}</p>{{else}}<span class="muted">none</span>{{end}}</td>
       <td><form method="post" action="/admin/pools/{{$p.Name}}" class="inline-form">
         <input type="hidden" name="{{$field}}" value="{{$csrf}}">
-        <input type="hidden" name="resourceVersion" value="{{$p.Version}}">
+        <input type="hidden" name="resourceVersion" value="{{$p.Version}}"><input type="hidden" name="generation" value="{{$p.Generation}}"><input type="hidden" name="generation" value="{{$p.Generation}}">
         <input type="hidden" name="action" value="clear-maintenance">
         <input type="hidden" name="maintenanceCard" value="{{.Card}}">
         <button type="submit" class="btn btn-link" aria-label="Clear the maintenance of {{.Card}} of {{$p.Title}}">Clear</button>
@@ -212,7 +213,7 @@
   {{if .Targets}}
   <form method="post" action="/admin/pools/{{$p.Name}}" class="form">
     <input type="hidden" name="{{$field}}" value="{{$csrf}}">
-    <input type="hidden" name="resourceVersion" value="{{$p.Version}}">
+    <input type="hidden" name="resourceVersion" value="{{$p.Version}}"><input type="hidden" name="generation" value="{{$p.Generation}}">
     <input type="hidden" name="action" value="set-maintenance">
     <div class="field">
       <label for="maintenanceTarget-{{$p.Name}}">Card or node</label>

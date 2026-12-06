@@ -536,8 +536,9 @@ type poolAdmin struct {
 	Reserve []reserveBox
 	Sizes   []SizeView
 	Cards   []CardView
-	// Version is the resourceVersion the form was made from.
-	Version string
+	// Version is the resourceVersion the form was made from, Generation its
+	// metadata.generation (poolFormCurrent).
+	Version, Generation string
 	// Trail is the object's trail, newest first; Changed tells that the
 	// spec moved since its last entry, ChangedSince when that entry was.
 	Trail        []trailRow
@@ -793,6 +794,7 @@ func poolRows(inv *InventoryView, objs []v1alpha1.GPUPool, reservations []v1alph
 		if i := slices.IndexFunc(objs, func(o v1alpha1.GPUPool) bool { return o.Name == pv.Name }); i >= 0 {
 			o := &objs[i]
 			row.Exists, row.DisplayName, row.Version = true, o.Spec.DisplayName, o.ResourceVersion
+			row.Generation = strconv.FormatInt(o.Generation, 10)
 			row.Enabled, row.Default, row.WholeCard = o.Spec.Enabled, o.Spec.Default, o.Spec.IsWholeCard()
 			row.QuotaField, row.QuotaText = gbField(o.Spec.TeamQuota), gbText(o.Spec.TeamQuota)
 			row.Level, row.LifetimeField = o.Spec.Level, gbField(o.Spec.LifetimeLimit)
@@ -921,6 +923,19 @@ var errMode = errors.New("the mode is " + string(v1alpha1.PoolModeSliced) + " or
 // Route of the pool edit form's write.
 const routeAdminPool = "/admin/pools/{pool}"
 
+// poolFormCurrent tells whether a pool form was made from the pool as it is:
+// the same resourceVersion, or the same generation (only the status moved:
+// the controller writes it while a maintenance runs or the sizes change, and
+// a confirmation page widens the window). The write itself is made on the
+// pool just read, with its resourceVersion.
+func poolFormCurrent(form url.Values, gp *v1alpha1.GPUPool) bool {
+	if form.Get(formVersion) == gp.ResourceVersion {
+		return true
+	}
+	gen := form.Get("generation")
+	return gen != "" && gen == strconv.FormatInt(gp.Generation, 10)
+}
+
 func (s *Server) handleAdminPoolSave(w http.ResponseWriter, r *http.Request, id auth.Identity, _ FreshChecker) {
 	if !s.allowWrite(w, r, id) {
 		return
@@ -946,7 +961,7 @@ func (s *Server) handleAdminPoolSave(w http.ResponseWriter, r *http.Request, id 
 		s.refuseUnavailable(w, r)
 		return
 	}
-	if r.PostForm.Get(formVersion) != gp.ResourceVersion {
+	if !poolFormCurrent(r.PostForm, &gp) {
 		s.adminRefuse(w, r, id, routeAdminPools, "Back to the pools",
 			http.StatusConflict, changedTitle, changedAdminText)
 		return

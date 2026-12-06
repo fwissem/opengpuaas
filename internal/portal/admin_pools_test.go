@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -529,6 +530,30 @@ func TestAdminPoolsSaveRefusesAStaleResourceVersion(t *testing.T) {
 	s.kube.updateErr = apierrors.NewConflict(gpuPoolResource, "pool-a", fmt.Errorf("the object has been modified"))
 	if rec := s.adminPost(t, "/admin/pools/pool-a", "root", poolSave("7", "enabled", "on", "teamQuota", "40"), true); rec.Code != http.StatusConflict {
 		t.Errorf("a conflict of the API: %d, want 409", rec.Code)
+	}
+}
+
+// TestAdminPoolsSaveAcceptsAStatusOnlyChange: the controller writes a pool's
+// status (maintenance, sizes) while the administrator reads the page or its
+// confirmation; a form whose generation is the pool's is still current (only
+// the status moved), one with an older generation is refused.
+func TestAdminPoolsSaveAcceptsAStatusOnlyChange(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	gen := s.kube.pool("pool-a").Generation
+	body := s.do("GET", "/admin/pools", "root").Body.String()
+	if !strings.Contains(body, `name="generation" value="`+strconv.FormatInt(gen, 10)+`"`) {
+		t.Error("the pool forms do not carry the generation")
+	}
+	older := poolSave("6", "enabled", "on", "teamQuota", "60")
+	older.Set("generation", strconv.FormatInt(gen-1, 10))
+	if rec := s.adminPost(t, "/admin/pools/pool-a", "root", older, true); rec.Code != http.StatusConflict {
+		t.Errorf("a spec change since the page: %d, want 409", rec.Code)
+	}
+	current := poolSave("6", "enabled", "on", "teamQuota", "40")
+	current.Set("generation", strconv.FormatInt(gen, 10))
+	if rec := s.adminPost(t, "/admin/pools/pool-a", "root", current, true); rec.Code != http.StatusSeeOther {
+		t.Errorf("a status-only change since the page: %d, want the save", rec.Code)
 	}
 }
 
