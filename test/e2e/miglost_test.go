@@ -1,0 +1,97 @@
+//go:build e2e && !dynamic
+
+// The MIG layout lost after a reboot or a preemption (real-GPU test 7.7),
+// on the simulated driver's static MIG base (make sim-mode MODE=static).
+
+package e2e
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+)
+
+// TestMIGLayoutLostAfterReboot: pool b's card 0 stops publishing every slice
+// (UNHEALTHY_CARDS 0=gone, as a node that went down), then comes back cut
+// differently (MIG_LAYOUT 20Gi,20Gi,40Gi;80Gi, as an administrator re-cuts it
+// after the reboot). The 40Gi reservation held on card 0 is flagged
+// DevicePublished False when the card goes, stays flagged when it returns
+// (the device it holds is not what the card publishes now), is kept with its
+// claim, and its renewal is not applied. It is then deleted: a flagged
+// reservation can be released. The driver's settings are restored when the
+// test ends (after a killed run make sim-mode MODE=static restores them).
+//
+// What it exercises: the controller's reaction to slices that vanish and
+// return with another layout, through the simulated driver's real
+// republication. What it does not: the simulated driver cannot give a device
+// a new name from a test, so the returning card differs by what its devices
+// carry (the memory behind a name) and not by the names alone; the names-only
+// case (new names, same card) runs in the controller's envtest
+// TestMIGLayoutLostAfterRebootStaysFlagged. It restarts a driver twice: it
+// runs serially, with the other scenarios that do.
+func TestMIGLayoutLostAfterReboot(t *testing.T) {
+	requireAssignmentAPI(t)
+	waitPoolBFree(t)
+	waitPoolBSizes(t, "40Gi,80Gi")
+	ns := newTestNamespace(t, "mig-lost")
+	joinTeam(t, ns)
+	ga := newAssignment(ns, "lost")
+	ga.Spec.Pool, ga.Spec.Memory = secondPool, sliceOf("40Gi")
+	createAssignment(t, ga)
+	held := waitReserved(t, ga)
+	t.Logf("40Gi held on %s", held.Status.Device)
+	claim := getClaim(t, ns, held.Status.ClaimName)
+
+	var cm corev1.ConfigMap
+	if err := k8sClient.Get(opContext(t), client.ObjectKey{Namespace: simNamespace, Name: "sim-driver-b-config"}, &cm); err != nil {
+		t.Fatalf("read the settings of pool b: %v", err)
+	}
+	layout := cm.Data["MIG_LAYOUT"]
+
+	// The node goes down: no slice of card 0 is published. (setSimHealth
+	// restores the health setting and waits for the sizes at the end.)
+	setSimHealth(t, "0=gone")
+	waitCardGone(t, 0)
+	waitPoolBSizes(t, "80Gi")
+	// Registered after setSimHealth's cleanup, so it runs first: the layout is
+	// back before the cards are.
+	t.Cleanup(func() {
+		setSimLayout(t, layout)
+		waitSimRestarted(t)
+	})
+	waitForAssignment(t, ga, 3*time.Minute, "DevicePublished False", func(g *v1alpha1.GPUReservation) bool {
+		c := meta.FindStatusCondition(g.Status.Conditions, v1alpha1.ConditionDevicePublished)
+		return c != nil && c.Status == metav1.ConditionFalse && c.Reason == v1alpha1.ReasonDeviceNotPublished
+	})
+
+	// The card is back, cut differently.
+	setSimLayout(t, "20Gi,20Gi,40Gi;80Gi")
+	waitSimRestarted(t)
+	setSimSetting(t, "UNHEALTHY_CARDS", "")
+	waitSimRestarted(t)
+	waitPoolBSizes(t, "20Gi,40Gi,80Gi")
+
+	got := waitForAssignment(t, ga, 3*time.Minute, "still DevicePublished False, card 0 published again", func(g *v1alpha1.GPUReservation) bool {
+		c := meta.FindStatusCondition(g.Status.Conditions, v1alpha1.ConditionDevicePublished)
+		return c != nil && c.Status == metav1.ConditionFalse && c.Reason == v1alpha1.ReasonDeviceNotPublished
+	})
+	c := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionDevicePublished)
+	if !strings.Contains(c.Message, "is no longer published by the driver (a re-cut or a card fault); the reservation is kept and counted until you delete it") {
+		t.Errorf("DevicePublished message %q", c.Message)
+	}
+	if got.Status.Phase != v1alpha1.PhaseReserved || got.Status.Device != held.Status.Device {
+		t.Errorf("flagged reservation: phase %s on %s, want kept Reserved on %s", got.Status.Phase, got.Status.Device, held.Status.Device)
+	}
+	if after := getClaim(t, ns, held.Status.ClaimName); after.UID != claim.UID || after.Status.Allocation == nil {
+		t.Errorf("claim changed: %s, allocation %v; want the same, kept", after.UID, after.Status.Allocation)
+	}
+	renewRefused(t, ga)
+	deleteAssignment(t, ga)
+}
