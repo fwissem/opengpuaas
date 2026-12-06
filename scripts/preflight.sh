@@ -161,8 +161,9 @@ IFS= read -r -d '' nw_filter_awk <<'AWK' || true
 # "@@ackline key,key" with the reported subjects that may be acknowledged,
 # in the form of PREFLIGHT_ACKNOWLEDGED_NAMESPACE_WRITERS (names of the safe
 # charset [A-Za-z0-9:._/@-] only), and "@@ackskip ..." the others.
-# expect (comma-separated "key verb", key as in ack) drops that one right of
-# that one subject, uncounted: the expected rights of check 12b (decision 52).
+# expect (comma-separated "key verb scope", key as in ack) drops that one
+# right of that one subject in that one scope, uncounted: the expected rights
+# of check 12b (decision 52).
 # The project's system-namespace rule (internal/sysns), with one named
 # exception: third parties install into openshift-operators.
 function isplat(ns) {
@@ -200,7 +201,7 @@ END {
     # The never-rule comes before the administrators: an administrator entry for
     # these identities must not hide them.
     if (cres != "never" && (kind[i] SUBSEP name[i]) in adm) continue
-    if ((ckey " " verb[i]) in isexp) continue
+    if ((ckey " " verb[i] " " scope[i]) in isexp) continue
     if (cres == "platform") { if (!(ckey in seen)) { seen[ckey] = 1; np++ }; continue }
     if (cres == "product") { if (!(ckey in seen)) { seen[ckey] = 1; npr++ }; continue }
     if (cres == "component") { if (!(ckey in seen)) { seen[ckey] = 1; nc++ }; continue }
@@ -1127,7 +1128,7 @@ $(cat "$nw_dir"/o*)"
     # controller creates the allocation pods (its ClusterRole); OpenShift binds
     # system:deployer, which creates pods, to the deployer ServiceAccount of
     # every namespace. Getting either token already needs a right checked here.
-    tk_exp="serviceaccount:$ns/opengpuaas-controller create:pods,serviceaccount:$ns/deployer create:pods"
+    tk_exp="serviceaccount:$ns/opengpuaas-controller create:pods $ns,serviceaccount:$ns/deployer create:pods $ns"
     tk_rep="$(printf '%s\n' "$tk_in" | tr -d '\r' | LC_ALL=C awk -v ack= -v expect="$tk_exp" "$nw_filter_awk" | sed -n 's/^@@report //p' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
     tk_not="not counted: creating pods by the controller's own ServiceAccount $ns/opengpuaas-controller and by OpenShift's deployer ServiceAccount $ns/deployer, which they are expected to hold"
     if [ -n "$tk_rep" ]; then
