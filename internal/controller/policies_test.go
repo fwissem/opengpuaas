@@ -1683,6 +1683,11 @@ func TestPolicyControllerClaimStatus(t *testing.T) {
 		// assignment's entry and the allocation, never with them.
 		{"remove the pod entry with its own entry", []jsonPatchOp{{Op: "remove", Path: "/status/reservedFor/1"}, {Op: "remove", Path: "/status/reservedFor/0"}},
 			"may remove pod entries from status.reservedFor only in a write that keeps the GPUReservation's entry and the allocation"},
+		// The API server refuses the allocation change first; the policy's
+		// allocationUnchanged term is the second line.
+		{"remove the pod entry and change status.allocation", []jsonPatchOp{{Op: "remove", Path: "/status/reservedFor/0"},
+			{Op: "replace", Path: "/status/allocation/devices/results/0/device", Value: "gpu-1-partition-0"}},
+			"status.allocation: Invalid value"},
 		// The API server refuses these two itself, before admission, so the
 		// policy's rules for them are a second line that this request cannot
 		// reach: an allocation is immutable once set, and reservedFor needs one.
@@ -1714,6 +1719,34 @@ func TestPolicyControllerClaimStatus(t *testing.T) {
 			t.Fatal(err)
 		}
 		wantAllowed(t, "prune", controller.Status().Patch(testCtx(t), c, client.RawPatch(types.JSONPatchType, data), client.DryRunAll))
+	})
+
+	// Decision 46, the other shapes a pod-entry removal may not take; dry
+	// runs, each claim change undone.
+	dryRun := []client.SubResourcePatchOption{client.DryRunAll}
+	t.Run("remove a pods entry of another group", func(t *testing.T) {
+		odd := resourcev1.ResourceClaimConsumerReference{APIGroup: "evil.example.com", Resource: "pods", Name: "odd",
+			UID: types.UID("44444444-0000-0000-0000-" + randomSuffix(t) + "0000")}
+		updateClaimStatus(t, ga, func(c *resourcev1.ResourceClaim) { c.Status.ReservedFor = append(c.Status.ReservedFor, odd) })
+		defer removeEntry(t, ga, odd.UID)
+		c := fresh(t)
+		wantDenied(t, "removal of a pods entry of another group", statusPatch(testCtx(t), controller, c, dryRun,
+			jsonPatchOp{Op: "remove", Path: fmt.Sprintf("/status/reservedFor/%d", reservationIndex(c.Status.ReservedFor, odd.UID))}),
+			"may remove only GPUReservation and pod entries from status.reservedFor")
+	})
+	t.Run("remove a pod entry while another assignment's entry stands", func(t *testing.T) {
+		stranger := fakeAssignment(t, on)
+		swap := func(from, to *v1alpha1.GPUReservation) {
+			updateClaimStatus(t, ga, func(c *resourcev1.ResourceClaim) {
+				c.Status.ReservedFor[reservationIndex(c.Status.ReservedFor, from.UID)] = reservationEntry(to)
+			})
+		}
+		swap(ga, stranger)
+		defer swap(stranger, ga)
+		c := fresh(t)
+		wantDenied(t, "removal without its own entry", statusPatch(testCtx(t), controller, c, dryRun,
+			jsonPatchOp{Op: "remove", Path: "/status/reservedFor/0"}),
+			"may remove pod entries from status.reservedFor only in a write that keeps the GPUReservation's entry and the allocation")
 	})
 
 	t.Run("change status.devices with the driver's permission", func(t *testing.T) {

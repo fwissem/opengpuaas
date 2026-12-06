@@ -96,12 +96,23 @@ func TestBillingRecordLifecycle(t *testing.T) {
 		t.Errorf("open record %+v, want from %s for team %s", rec, start, ns)
 	}
 	time.Sleep(5 * time.Second)
-	deleted := time.Now().UTC().Truncate(time.Second)
+	// The interval's end is stamped by the cluster's clock, and since
+	// decision 46 the release completes within the second of the delete, so
+	// the bounds come from the cluster where they can: the deletion
+	// timestamp, read right after the delete while the finalizer holds the
+	// reservation. Without it (already gone) and for the upper bound, this
+	// machine's clock with an allowance for its skew from the cluster's.
+	const clockSkew = 2 * time.Second
+	deleted := time.Now().UTC().Truncate(time.Second).Add(-clockSkew)
 	if err := k8sClient.Delete(opContext(t), ga); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
+	var deleting v1alpha1.GPUReservation
+	if err := k8sClient.Get(opContext(t), client.ObjectKeyFromObject(ga), &deleting); err == nil && deleting.DeletionTimestamp != nil {
+		deleted = deleting.DeletionTimestamp.Time
+	}
 	rec = waitForRecord(t, ga, "the record ended", func(r billing.Record) bool { return r.Ended() })
-	gone := time.Now()
+	gone := time.Now().Add(clockSkew)
 	if err := k8sClient.Get(opContext(t), client.ObjectKeyFromObject(ga), &v1alpha1.GPUReservation{}); !apierrors.IsNotFound(err) {
 		t.Errorf("the reservation after its record ended: %v, want gone", err)
 	}

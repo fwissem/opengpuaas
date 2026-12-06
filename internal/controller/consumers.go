@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -26,14 +27,21 @@ import (
 // or another pod took its name. A pod that exists, whatever its state, keeps
 // its entry; a pod still terminating keeps the device until it is gone.
 
+// maxPodReads bounds the reads of one check: a claim with more pod entries
+// is checked with one metadata list of the namespace's pods, and only the
+// entries the list does not show live are read (security review M4: a
+// pod-churning user must not cost one read per entry on every reconcile).
+const maxPodReads = 16
+
 // stalePodUIDs returns the UIDs of the pod entries of reservedFor whose pod
-// no longer exists with the entry's UID, read from the API server (pods
-// other than allocation pods are not cached). One metadata-only list of the
-// namespace's pods finds the candidates; each is then confirmed by its own
-// read, so an entry is removed only on the API server's word that its pod
-// is gone (a pod made between the list and the read is kept). A pod that
-// cannot be read is kept. A UID is never reused, so a confirmed UID stays
-// stale.
+// no longer exists with the entry's UID, from the API server (pods other
+// than allocation pods are not cached): one metadata-only read per pod
+// entry, or, past maxPodReads entries, one metadata list of the namespace
+// and a read of each entry it does not show live. An entry is removed only
+// on its own read's word: its pod is not found, or another pod has its name
+// (a pod made after the list is kept). A pod that cannot be read is kept,
+// and a failed list prunes nothing. A UID is never reused, so a UID found
+// stale stays stale.
 func (r *GPUReservationReconciler) stalePodUIDs(ctx context.Context, namespace string, reservedFor []resourcev1.ResourceClaimConsumerReference) (map[types.UID]string, error) {
 	var refs []resourcev1.ResourceClaimConsumerReference
 	for _, ref := range reservedFor {
@@ -41,17 +49,17 @@ func (r *GPUReservationReconciler) stalePodUIDs(ctx context.Context, namespace s
 			refs = append(refs, ref)
 		}
 	}
-	if len(refs) == 0 {
-		return nil, nil
-	}
-	list := &metav1.PartialObjectMetadataList{}
-	list.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("PodList"))
-	if err := r.apiReader.List(ctx, list, client.InNamespace(namespace)); err != nil {
-		return nil, fmt.Errorf("list the pods of namespace %s: %w", namespace, err)
-	}
-	live := make(map[string]types.UID, len(list.Items))
-	for _, p := range list.Items {
-		live[p.Name] = p.UID
+	var live map[string]types.UID
+	if len(refs) > maxPodReads {
+		list := &metav1.PartialObjectMetadataList{}
+		list.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("PodList"))
+		if err := r.apiReader.List(ctx, list, client.InNamespace(namespace)); err != nil {
+			return nil, fmt.Errorf("list the pods of namespace %s: %w", namespace, err)
+		}
+		live = make(map[string]types.UID, len(list.Items))
+		for _, p := range list.Items {
+			live[p.Name] = p.UID
+		}
 	}
 	stale := map[types.UID]string{}
 	var errs []error
@@ -69,8 +77,8 @@ func (r *GPUReservationReconciler) stalePodUIDs(ctx context.Context, namespace s
 			errs = append(errs, fmt.Errorf("get pod %s: %w", ref.Name, err))
 		}
 	}
-	if len(errs) > 0 {
-		return stale, fmt.Errorf("check the pods of reservedFor: %v", errs)
+	if err := errors.Join(errs...); err != nil {
+		return stale, fmt.Errorf("check the pods of reservedFor: %w", err)
 	}
 	return stale, nil
 }
@@ -94,7 +102,7 @@ func prunePatch(claim *resourcev1.ResourceClaim, indexes []int) ([]byte, error) 
 	return data, nil
 }
 
-// pruneStaleConsumers removes the stale pod entries (stalePodEntries) from
+// pruneStaleConsumers removes the stale pod entries (stalePodUIDs) from
 // the reservedFor of the claim that the assignment ga reserves, and updates
 // claim's reservedFor with what remains. It acts only while the
 // assignment's own entry is there: without it, the resourceclaim controller
@@ -140,6 +148,13 @@ func (r *GPUReservationReconciler) pruneStaleConsumers(ctx context.Context, ga *
 		return
 	}
 	if err := r.client.Status().Patch(ctx, &fresh, client.RawPatch(types.JSONPatchType, data)); err != nil {
+		// A failed test op (the claim changed meanwhile: 422) or a conflict is
+		// a normal race; the change that caused it requeues the reservation.
+		if apierrors.IsInvalid(err) || apierrors.IsConflict(err) {
+			log.Info("the claim changed while pruning its stale pod entries; trying again at the next reconcile",
+				"claim", claim.Name, "namespace", claim.Namespace, "pods", names, "reason", err.Error())
+			return
+		}
 		log.Error(err, "could not prune the stale pod entries of the claim; trying again at the next reconcile",
 			"claim", claim.Name, "namespace", claim.Namespace, "pods", names)
 		return

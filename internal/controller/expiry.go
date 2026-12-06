@@ -59,8 +59,8 @@ const (
 
 const (
 	// minStopRequeue and maxStopRequeue bound the requeue while stopped pods
-	// terminate; the claim's reservedFor changes requeue the assignment
-	// first, as the resourceclaim controller drops each pod's entry.
+	// terminate; each reconcile prunes the entries of the pods that are gone
+	// (decision 46).
 	minStopRequeue = 5 * time.Second
 	maxStopRequeue = time.Minute
 	// publishedRequeue is the requeue after publishing a date that has
@@ -309,7 +309,7 @@ func ownerNote(pod *corev1.Pod) string {
 // gracefully (the pod's terminationGracePeriodSeconds, capped by
 // stopGracePeriod: a pod already stopping with a longer grace period is
 // deleted again with the cap, announced by a ForcedStop event), and requeues until the
-// resourceclaim controller has dropped their entries; releaseClaim then
+// pods are gone and releaseClaim has pruned their entries; releaseClaim then
 // goes on as for any release. It does nothing for an assignment that is not
 // being deleted: only a release stops pods.
 //
@@ -365,7 +365,7 @@ func (r *GPUReservationReconciler) stopConsumers(ctx context.Context, ga *v1alph
 				errs = append(errs, fmt.Errorf("get pod %s: %w", ref.Name, err))
 				failed = append(failed, ref.Name)
 			}
-			// Gone: the resourceclaim controller drops its entry.
+			// Gone: the next reconcile prunes its entry (decision 46).
 			continue
 		}
 		switch {
