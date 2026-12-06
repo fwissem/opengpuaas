@@ -27,6 +27,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/controller"
 	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/portal/ui"
 	"github.com/fwissem/opengpuaas/internal/teams"
@@ -805,6 +806,35 @@ func TestAdminPoolsBrokenClass(t *testing.T) {
 	// The broken class selects nothing; the others are evaluated as before.
 	if !strings.Contains(body, "name: sim-c-40gb.gpu-a.example.com") || !strings.Contains(body, "<code>other-d</code>") || strings.Contains(body, "<h2>SIM-A-80GB") {
 		t.Errorf("a broken class changed the listing:\n%s", body)
+	}
+}
+
+// TestAdminPoolsProtectedClasses (decision 48): a protected class is never
+// proposed as a pool, nor named on the page, even when it selects every
+// model of a pool's driver, as the GPU Operator's classes do; the models it
+// selects get the per-model manifest.
+func TestAdminPoolsProtectedClasses(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	r := withModels(s)
+	r.mu.Lock()
+	vendor := modelClass("vendor.gpu-a.example.com", driverA, "x", "")
+	vendor.Spec.Selectors[0].CEL.Expression = fmt.Sprintf(`device.driver == %q`, driverA)
+	r.classes[vendor.Name] = vendor
+	r.mu.Unlock()
+	s.kube.mu.Lock()
+	s.kube.params.Data[controller.ParamProtectedDeviceClasses] = "vendor.gpu-a.example.com,other-d"
+	s.kube.mu.Unlock()
+	body := mainContent(s.do("GET", "/admin/pools", "root").Body.String())
+	for _, want := range []string{"<h2>SIM-C-40GB</h2>", "name: sim-c-40gb.gpu-a.example.com", "<h2>SIM-D</h2>", "name: sim-d.gpu-a.example.com"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the pools page lacks %q", want)
+		}
+	}
+	for _, bad := range []string{"vendor.gpu-a.example.com", "<code>other-d</code>", "add that class to the pools instead"} {
+		if strings.Contains(body, bad) {
+			t.Errorf("the pools page holds %q", bad)
+		}
 	}
 }
 
