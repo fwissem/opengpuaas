@@ -19,8 +19,11 @@ func TestGBTextUsesTheInventoryUnit(t *testing.T) {
 	}{
 		{nil, "no limit"},
 		{ptrQty("80Gi"), "80 GB"},
-		{ptrQty("9728Mi"), "9.5 GB"},
-		{ptrQty("1536Mi"), "1.5 GB"},
+		{ptrQty("9728Mi"), "9.5" + nbsp + "GB"},
+		{ptrQty("1536Mi"), "1.5" + nbsp + "GB"},
+		{ptrQty("10752Mi"), "10.5" + nbsp + "GB"},
+		{ptrQty("10496Mi"), "10.25" + nbsp + "GB"},
+		{ptrQty("-1536Mi"), "-1.5" + nbsp + "GB"},
 	} {
 		if got := gbText(c.in); got != c.want {
 			t.Errorf("gbText(%v) = %q, want %q", c.in, got, c.want)
