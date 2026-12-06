@@ -102,6 +102,12 @@ patches:
 # class, and keep the protected list equal in the four places below
 # (preflight check 15). With the NVIDIA driver installed by itself, list its
 # own broad classes instead, or disable them in its installation.
+# gpu.nvidia.com must stay protected, never a pool: the GPU Operator
+# re-applies its DCGM exporter and validator templates (admin access on
+# gpu.nvidia.com) at every reconcile, which the policies admit only for a
+# protected class; as a pool its GPUCluster stops reconciling. An interim
+# shape with mig.nvidia.com as the pool keeps gpu.nvidia.com and
+# vfio.gpu.nvidia.com protected.
   - target:
       kind: ConfigMap
       name: opengpuaas-policy-params
