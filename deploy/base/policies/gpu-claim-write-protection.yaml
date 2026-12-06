@@ -72,7 +72,12 @@ spec:
     # Kubernetes allows only in namespaces labelled
     # resource.kubernetes.io/admin-access, and only on an exact request):
     # the GPU Operator's monitoring claims (decision 48, pending the lab
-    # check of docs/real-gpu-test.md). A mixed claim stays refused.
+    # check of docs/real-gpu-test.md). A mixed claim stays refused, and so
+    # does an admin-access claim with a device configuration or a constraint
+    # (a driver may apply a configuration to the whole device, which another
+    # team may hold); the lab check may show that the GPU Operator's claims
+    # need one, and the rule be relaxed then. A null config or constraints
+    # list counts as none.
     - name: requestsGPU
       expression: >-
         variables.targets.exists(t,
@@ -84,7 +89,9 @@ spec:
            (t.spec.devices.requests.exists(r,
              (has(r.exactly) && r.exactly.deviceClassName in variables.protectedDeviceClasses) ||
              (has(r.firstAvailable) && r.firstAvailable.exists(s, s.deviceClassName in variables.protectedDeviceClasses))) &&
-            !t.spec.devices.requests.all(r, has(r.exactly) && has(r.exactly.adminAccess) && r.exactly.adminAccess == true))))
+            !(t.spec.devices.requests.all(r, has(r.exactly) && has(r.exactly.adminAccess) && r.exactly.adminAccess == true) &&
+              (!has(t.spec.devices.config) || type(t.spec.devices.config) != list || size(t.spec.devices.config) == 0) &&
+              (!has(t.spec.devices.constraints) || type(t.spec.devices.constraints) != list || size(t.spec.devices.constraints) == 0)))))
   validations:
     - expression: request.userInfo.username == variables.controllerServiceAccount || !variables.requestsGPU
       message: "GPU claims and their reservations are managed by the GPU portal controller"

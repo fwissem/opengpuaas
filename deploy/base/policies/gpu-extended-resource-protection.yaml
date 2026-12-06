@@ -65,7 +65,9 @@ spec:
       message: "GPUs are requested through a GPUReservation, not through pod resources"
       messageExpression: >-
         "GPUs are requested through a GPUReservation, not through pod resources (GPU pools: " +
-        variables.pools.join(", ") + ")"
+        variables.pools.join(", ") + ")" +
+        (variables.protectedDeviceClasses.size() > 0 ? " (protected DeviceClasses: " +
+        variables.protectedDeviceClasses.join(", ") + ")" : "")
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1

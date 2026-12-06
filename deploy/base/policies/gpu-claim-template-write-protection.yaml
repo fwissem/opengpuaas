@@ -63,7 +63,8 @@ spec:
     # has() is true then, and only the type check keeps exists() from
     # failing closed on it (F16). Pools and protected classes as in
     # gpu-claim-write-protection: a template whose every request asks admin
-    # access passes for a protected class, never for a pool.
+    # access, with no device configuration and no constraint, passes for a
+    # protected class, never for a pool.
     - name: requestsGPU
       expression: >-
         variables.targets.exists(t,
@@ -75,7 +76,9 @@ spec:
            (t.spec.spec.devices.requests.exists(r,
              (has(r.exactly) && r.exactly.deviceClassName in variables.protectedDeviceClasses) ||
              (has(r.firstAvailable) && r.firstAvailable.exists(s, s.deviceClassName in variables.protectedDeviceClasses))) &&
-            !t.spec.spec.devices.requests.all(r, has(r.exactly) && has(r.exactly.adminAccess) && r.exactly.adminAccess == true))))
+            !(t.spec.spec.devices.requests.all(r, has(r.exactly) && has(r.exactly.adminAccess) && r.exactly.adminAccess == true) &&
+              (!has(t.spec.spec.devices.config) || type(t.spec.spec.devices.config) != list || size(t.spec.spec.devices.config) == 0) &&
+              (!has(t.spec.spec.devices.constraints) || type(t.spec.spec.devices.constraints) != list || size(t.spec.spec.devices.constraints) == 0)))))
   validations:
     - expression: request.userInfo.username == variables.controllerServiceAccount || !variables.requestsGPU
       message: "GPU claims and their reservations are managed by the GPU portal controller"

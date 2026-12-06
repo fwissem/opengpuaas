@@ -8,6 +8,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -71,6 +72,19 @@ func TestPolicyProtectedClasses(t *testing.T) {
 		"admin access protected and a plain request on a pool": classClaim(ns, "mixed-pool", protectedAdmin, classRequest{class: testDeviceClass}),
 		"admin access protected and a plain other class":       classClaim(ns, "mixed-other", protectedAdmin, classRequest{class: "other.example.com"}),
 	}
+	// Admin access only, but with a device configuration or a constraint:
+	// refused (security review of #159, M2), since a driver may apply a
+	// configuration to the whole device another team holds.
+	withConfig := classClaim(ns, "admin-config", protectedAdmin)
+	withConfig.Spec.Devices.Config = []resourcev1.DeviceClaimConfiguration{{
+		DeviceConfiguration: resourcev1.DeviceConfiguration{Opaque: &resourcev1.OpaqueDeviceConfiguration{
+			Driver: testDriver, Parameters: runtime.RawExtension{Raw: []byte(`{"sharing":"timeSlicing"}`)},
+		}},
+	}}
+	refused["an admin-access claim with a configuration"] = withConfig
+	withConstraint := classClaim(ns, "admin-constraint", protectedAdmin, protectedAdmin)
+	withConstraint.Spec.Devices.Constraints = []resourcev1.DeviceConstraint{{MatchAttribute: ptr.To(resourcev1.FullyQualifiedName(testDriver + "/model"))}}
+	refused["an admin-access claim with a constraint"] = withConstraint
 	for what, c := range refused {
 		wantDenied(t, what, alice.Create(ctx, c, client.DryRunAll), denyMessage)
 		wantDenied(t, what+" (template)", alice.Create(ctx, templateOf(c), client.DryRunAll), denyMessage)
@@ -84,6 +98,15 @@ func TestPolicyProtectedClasses(t *testing.T) {
 	adminOnly := classClaim(ns, "admin", protectedAdmin, protectedAdmin)
 	wantAllowed(t, "an admin-access claim on the protected class", alice.Create(ctx, adminOnly, client.DryRunAll))
 	wantAllowed(t, "an admin-access template on the protected class", alice.Create(ctx, templateOf(adminOnly), client.DryRunAll))
+	// Admin access to every device of the class (allocationMode All) passes
+	// too: admin access allocates nothing, and this is the shape of a
+	// monitoring agent's claim (pinned on purpose; decision 48).
+	all := classClaim(ns, "admin-all", protectedAdmin)
+	all.Spec.Devices.Requests[0].Exactly.AllocationMode = resourcev1.DeviceAllocationModeAll
+	all.Spec.Devices.Requests[0].Exactly.Count = 0
+	wantAllowed(t, "an admin-access claim on every device of the protected class", alice.Create(ctx, all, client.DryRunAll))
+	// A claim that requests nothing names no class: allowed.
+	wantAllowed(t, "a claim without requests", alice.Create(ctx, classClaim(ns, "nothing"), client.DryRunAll))
 
 	// Another class stays the user's business.
 	wantAllowed(t, "a claim on another class", alice.Create(ctx, otherClassClaim(ns, "other"), client.DryRunAll))
@@ -95,6 +118,8 @@ func TestPolicyProtectedClasses(t *testing.T) {
 	}
 	wantDenied(t, "a pod asking the protected class as an extended resource", alice.Create(ctx, pod, client.DryRunAll),
 		"GPUs are requested through a GPUReservation, not through pod resources")
+	wantDenied(t, "the extended-resource refusal names the protected classes", alice.Create(ctx, pod, client.DryRunAll),
+		"(protected DeviceClasses: "+testProtectedClass+")")
 
 	// The controller passes the user-side policies, but
 	// controller-restrictions-claims keeps it to the pools.
