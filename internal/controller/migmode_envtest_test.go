@@ -261,6 +261,93 @@ func TestDevicePublishedFlagged(t *testing.T) {
 	}
 }
 
+// TestMIGLayoutLostAfterRebootStaysFlagged: after a reboot or a preemption
+// every slice of a card disappears and the card comes back with new device
+// names. The reservation is flagged DevicePublished False when the card goes,
+// stays flagged when it returns under other names (the name it holds is not
+// among them), is kept with its claim, and is not renewed.
+func TestMIGLayoutLostAfterRebootStaysFlagged(t *testing.T) {
+	republishPoolA(t,
+		staticDevice("gpu-0-mig-0", testCardA, "20Gi"),
+		staticDevice("gpu-0-mig-1", testCardA, "20Gi"),
+		staticDevice("gpu-1-mig-0", "GPU-A-1", "40Gi"))
+	waitGPUPool(t, testDeviceClass, "pool a published as static MIG", func(gp *v1alpha1.GPUPool) bool {
+		return sizesAre(gp, "20Gi", "40Gi")
+	})
+	ns := newNamespace(t, true)
+	ga := createAssignment(t, ns, "mig-lost", time.Hour, onPool(testDeviceClass, "20Gi"))
+	t.Cleanup(func() { releaseAssignment(t, ga) })
+	reserved := reserveDevice(t, ga, testDriver, "gpu-0-mig-0")
+	claim, err := getClaim(testCtx(t), ga)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The node goes down: no slice of card 0 is published.
+	other := staticDevice("gpu-1-mig-0", "GPU-A-1", "40Gi")
+	if err := setPoolASlice(testCtx(t), []resourcev1.Device{other}); err != nil {
+		t.Fatal(err)
+	}
+	waitGPUPool(t, testDeviceClass, "sizes recomputed: card 0 gone", func(gp *v1alpha1.GPUPool) bool { return sizesAre(gp, "40Gi") })
+	waitForAssignment(t, ga, "DevicePublished False", func(g *v1alpha1.GPUReservation) bool {
+		return hasCondition(g, v1alpha1.ConditionDevicePublished, metav1.ConditionFalse, v1alpha1.ReasonDeviceNotPublished)
+	})
+
+	// It is back, the layout cut again, with new device names.
+	if err := setPoolASlice(testCtx(t), []resourcev1.Device{
+		staticDevice("gpu-0-mig-7", testCardA, "20Gi"),
+		staticDevice("gpu-0-mig-8", testCardA, "20Gi"),
+		other,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitGPUPool(t, testDeviceClass, "card 0 published again", func(gp *v1alpha1.GPUPool) bool { return sizesAre(gp, "20Gi", "40Gi") })
+	consistently(t, 3*time.Second, "still DevicePublished False, kept Reserved on its old device", func(ctx context.Context) string {
+		g, err := getAssignment(ctx, ga)
+		switch {
+		case err != nil:
+			return err.Error()
+		case !hasCondition(g, v1alpha1.ConditionDevicePublished, metav1.ConditionFalse, v1alpha1.ReasonDeviceNotPublished),
+			g.Status.Phase != v1alpha1.PhaseReserved, g.Status.Device != reserved.Status.Device, !g.DeletionTimestamp.IsZero():
+			return describe(g)
+		}
+		return ""
+	})
+	if after, err := getClaim(testCtx(t), ga); err != nil || after.UID != claim.UID || after.Status.Allocation == nil {
+		t.Errorf("claim after the card returned: %v, want the same, still allocated", err)
+	}
+
+	// Not renewable.
+	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUReservation) {
+		g.Spec.Duration = &metav1.Duration{Duration: 3 * time.Hour}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	after := waitForAssignment(t, ga, "the extension observed", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.ObservedGeneration == g.Generation
+	})
+	if !after.Status.ExpiresAt.Equal(reserved.Status.ExpiresAt) {
+		t.Errorf("expiresAt %v after an extension, want %v kept", after.Status.ExpiresAt, reserved.Status.ExpiresAt)
+	}
+	if n := countEvents(t, ga, corev1.EventTypeNormal, v1alpha1.ReasonRenewed); n != 0 {
+		t.Errorf("Renewed events = %d, want 0", n)
+	}
+
+	// Positive control: the flag was kept because the name is not published,
+	// not because the controller does not react to slice changes. With the
+	// original names back it clears.
+	if err := setPoolASlice(testCtx(t), []resourcev1.Device{
+		staticDevice("gpu-0-mig-0", testCardA, "20Gi"),
+		staticDevice("gpu-0-mig-1", testCardA, "20Gi"),
+		other,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitForAssignment(t, ga, "DevicePublished True with the original names", func(g *v1alpha1.GPUReservation) bool {
+		return hasCondition(g, v1alpha1.ConditionDevicePublished, metav1.ConditionTrue, v1alpha1.ReasonDevicePublished)
+	})
+}
+
 // TestDynamicRestartFlagsNothing: a dynamic driver restarting republishes the
 // same devices in a new generation, its counter slice first (the resource
 // pool incomplete meanwhile): the reservation is never flagged.

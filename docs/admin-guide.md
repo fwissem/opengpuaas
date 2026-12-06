@@ -546,6 +546,24 @@ Break-glass: a cluster administrator holding `update` on `gpureservations/finali
 
 Each binary prints its flags and their meanings with `--help`.
 
+### MIG layout lost after a reboot or preemption
+
+On static MIG the slices are cut by an administrator on the node, and a MIG layout does not survive a node reboot or a preemption of the virtual machine. A GPU reset is not possible inside some cloud virtual machines, so enabling MIG on such a node needs a reboot too, and the layout must be cut again after it.
+
+What the platform does when every slice of a card disappears, and the card returns with other devices or other device names:
+
+- Each reservation on that card is flagged `DevicePublished=False` (message "the slice ... is no longer published by the driver"; Warning event `DeviceNotPublished`) and is shown as such on the Reservations and Pools pages. The reservation is not deleted, its claim is kept, nothing is placed again, and it keeps being counted.
+- While the driver publishes no slice of the pool at all, or only part of its newest generation (a driver restarting), nothing is judged and a flag stays as it was; the flag appears when the driver publishes again without the device.
+- It cannot be renewed: an extension of its duration is not applied, and the expiry it had stays.
+- The pool's sizes and capacity follow what the driver publishes: while the card is gone it offers nothing, and the slices it returns with take new reservations.
+- A reservation stays flagged when the card comes back with names, or memory behind a name, other than the one it holds. It turns `True` again only when the driver publishes its device again with the same memory.
+
+What you do:
+
+1. Cut the MIG layout again on the node (`nvidia-smi mig`), and let the driver republish. Reservations whose device is published again clear by themselves.
+2. For a reservation whose device is not coming back, ask its team to reserve again, or delete it yourself from **Reservations** (Actions, **Delete...**; see "Delete or renew any reservation"). Until then it stays flagged and counted.
+3. Cut the same layout as before when you can: the devices then keep their names and memory, and their reservations are not flagged.
+
 ### Controller flags (`cmd/controller`)
 
 | Flag | Default | Meaning |
