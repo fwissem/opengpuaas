@@ -49,6 +49,15 @@ This guide is for the administrators of OpenGPUaaS: the people who decide who ge
 - With idle release on (the default), an idle Timed reservation is released after the release delay (48 hours by default). Its users are warned before (the shorter of a day and half the delay). Using the GPU withdraws the release.
 - Lifetime reservations are never released for being idle. While the activity cannot be measured, nothing is flagged or released.
 
+**Without DCGM.** The activity comes from the NVIDIA DCGM exporter. Where it is not running (for example a card in static MIG, where the exporter finds no whole GPU to claim), pools, reservations, quotas, teams, placement, expiry, billing of reserved time and the Administration pages work as usual. What depends on the activity source is everything that measures use:
+
+- the usage figures of a reservation (peak and average use, peak memory, last activity) and the size hint;
+- the Idle condition and the Idle chip;
+- idle release;
+- the usage histories of reservations and cards, and the idle part of the Overview chart "Capacity and idle memory" and its idle share.
+
+Without a source none of these is shown, and a release already scheduled is withdrawn with an event. If the source runs but stops answering, the usage is shown as **Unknown** (Idle condition Unknown, reason SourceUnavailable). **An empty idle chart or a zero idle share means "not measured", not "nothing is idle".** In both cases an idle release never fires: nothing is released for inactivity while the usage is unknown, however long that lasts and however long the reservation has been idle before.
+
 ### What is billed, and to whom
 
 - What is **reserved** is billed, not what is used: GB-hours for slices (a GB held for an hour), card-hours for whole cards.

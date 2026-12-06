@@ -727,9 +727,18 @@ func TestIdleReleaseNeverWithoutUsage(t *testing.T) {
 		}
 	}
 
+	t.Run("control: the same reservation idle with known usage is released", func(t *testing.T) {
+		ga := scheduled()
+		f := usage.Figures{SampledAt: now, IdleSince: due.Add(-2 * time.Minute)}
+		_, _, rel := desiredUsage(ga, f, nil, s, now)
+		if !rel.Release {
+			t.Fatalf("decision %+v, want a release: the fixture must be releasable for the rows below to prove anything", rel)
+		}
+	})
+
 	t.Run("the source failed for longer than the delay", func(t *testing.T) {
 		ga := scheduled()
-		f := usage.Figures{SampledAt: due.Add(-time.Hour), IdleSince: due.Add(-2 * time.Hour), UnknownSince: due}
+		f := usage.Figures{SampledAt: now, IdleSince: due.Add(-2 * time.Minute), UnknownSince: due}
 		_, cond, rel := desiredUsage(ga, f, nil, s, now)
 		if rel.Release || !rel.ReleaseAt.IsZero() || rel.Why == "" {
 			t.Errorf("decision %+v, want nothing scheduled and a reason", rel)
