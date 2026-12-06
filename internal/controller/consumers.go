@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
@@ -171,11 +172,21 @@ func (r *GPUReservationReconciler) pruneStaleConsumers(ctx context.Context, ga *
 		"pods", names, "assignment", ga.Name)
 	// Counted at once, not with the status write: the prune is done (L1).
 	staleConsumersPruned.WithLabelValues(ga.Spec.Pool).Add(float64(len(names)))
-	for _, name := range names {
-		// An action already taken: emitted even if the status write fails.
-		r.actionEvent(ga, corev1.EventTypeNormal, eventStaleConsumerPruned,
-			"removed the reservedFor entry of pod %s, which is gone, from claim %s", name, claim.Name)
-	}
+	// One event per prune, an action already taken: emitted even if the status
+	// write fails (security review L1: one per entry would use up the
+	// reservation's event budget).
+	r.actionEvent(ga, corev1.EventTypeNormal, eventStaleConsumerPruned, "%s", pruneMessage(claim.Name, names))
 	claim.ResourceVersion = fresh.ResourceVersion
 	claim.Status.ReservedFor = fresh.Status.ReservedFor
+}
+
+// pruneMessage is the event of a prune: the claim and the pods, at most five
+// named.
+func pruneMessage(claim string, names []string) string {
+	const shown = 5
+	list := strings.Join(names[:min(len(names), shown)], ", ")
+	if len(names) > shown {
+		list += fmt.Sprintf(" and %d more", len(names)-shown)
+	}
+	return fmt.Sprintf("removed from claim %s the reservedFor entries of pods that are gone (%d): %s", claim, len(names), list)
 }
