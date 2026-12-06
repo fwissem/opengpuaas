@@ -1,4 +1,4 @@
-{{define "title"}}Admin: team {{.AdminD.Team}} - OpenGPUaaS{{end}}
+{{define "title"}}Team {{.AdminD.Team}} - OpenGPUaaS{{end}}
 {{define "content"}}
 {{with .AdminD}}
 {{$csrf := $.CSRF}}{{$field := $.CSRFField}}{{$team := .Team}}{{$version := .Version}}
@@ -7,12 +7,12 @@
   <p class="muted"><a href="/admin/teams">All teams</a>. Nothing running is stopped by any switch below: a switched-off team, a lowered quota and a revoked pool flag the existing reservations and refuse only new reservations and renewals.</p>
 </div>
 {{if .Problem}}<div class="alert alert-danger" role="alert">{{.Problem}}</div>{{end}}
-{{if .Changed}}<div class="alert alert-warning" role="status">The settings were changed outside the portal since {{withLocalTimes .ChangedSince}} (the object's generation is past the last entry of the trail): the forms below show what is set now.</div>{{end}}
+{{if .Changed}}<div class="alert alert-warning" role="status">This team was changed with oc after the last change made here ({{withLocalTimes .ChangedSince}}): the forms show what is set now.</div>{{end}}
 <section class="card" id="team">
   <div class="card-title">
     <h2>Team {{.Team}}</h2>
     {{if .Enabled}}<span class="label label-green">GPU on</span>{{else}}<span class="label">GPU off</span>{{end}}
-    {{if not .Object}}<span class="label">No GPUTeam object: defaults</span>{{end}}
+    {{if not .Object}}<span class="label">Pool defaults (no own settings)</span>{{end}}
   </div>
   <dl class="facts">
     <dt>Team label</dt><dd><code>{{.Team}}</code></dd>
@@ -59,7 +59,8 @@
       <span class="label">{{.Standing.Access}}</span>
     </div>
     <details><summary>Raw name</summary><code>{{.Pool}}</code></details>
-    <p>Used {{.Standing.Used}} of {{.Standing.Limit}}{{if .Standing.Bar}} <progress class="bar{{if .Standing.Over}} bar-over{{end}}" max="100" value="{{.Standing.Percent}}">{{.Standing.Percent}}%</progress>{{end}}{{if .Standing.Over}} <span class="label label-red">Over quota</span>{{end}}</p>
+    <p>Used {{.Standing.Used}} of {{.Standing.Limit}}{{if .Standing.Bar}} <progress class="bar{{if or .Standing.Over .Standing.Full}} bar-over{{else if .Standing.Warn}} bar-warn{{end}}" max="100" value="{{.Standing.Percent}}">{{.Standing.Percent}}%</progress>{{end}}{{if .Standing.Over}} <span class="label label-red">Over quota</span>{{end}}</p>
+    {{if .Standing.Full}}<p class="quota-reached">Quota reached: no new reservation in this pool until the team frees some</p>{{end}}
     <form method="post" action="/admin/teams/{{$team}}/pools/{{.Pool}}" class="form">
       <input type="hidden" name="{{$field}}" value="{{$csrf}}">
       <input type="hidden" name="resourceVersion" value="{{$version}}">
@@ -75,8 +76,9 @@
       </div>
       <div class="field">
         <label for="lifetimeLimit-{{.Pool}}">Lifetime limit override (GB of GPU memory)</label>
-        <input type="text" inputmode="numeric" id="lifetimeLimit-{{.Pool}}" name="lifetimeLimit" value="{{.Lifetime}}" size="8" maxlength="12" placeholder="{{.PoolLifetime}}">
+        <input type="text" inputmode="numeric" id="lifetimeLimit-{{.Pool}}" name="lifetimeLimit" value="{{.Lifetime}}" size="8" maxlength="12" placeholder="{{.PoolLifetime}}"{{if .Prefill}} autofocus{{end}}>
         <p class="muted">What the team's active Lifetime reservations may hold in the pool, inside its quota. Empty follows the pool's lifetime limit per team: {{.PoolLifetime}}. Whole GB, at most 1048576.</p>
+        {{if .Prefill}}<input type="hidden" name="back" value="approvals"><p class="muted">Proposed from Approvals: the size of the request waiting. The save leads back to Approvals.</p>{{end}}
       </div>
       {{if .Caps}}
       <fieldset class="field">
@@ -102,7 +104,7 @@
   <table class="table table-compact">
     <thead><tr><th scope="col">When</th><th scope="col">Who</th><th scope="col">What</th></tr></thead>
     <tbody>
-    {{range .Trail}}<tr><td class="nowrap">{{withLocalTimes .When}}</td><td>{{.By}}</td><td>{{.What}}</td></tr>
+    {{range .Trail}}<tr><td class="nowrap">{{withLocalTimes .When}}</td><td>{{.By}}</td><td>{{withLocalTimes .What}}</td></tr>
     {{else}}<tr><td colspan="3" class="muted">No change made through the portal.</td></tr>
     {{end}}
     </tbody>

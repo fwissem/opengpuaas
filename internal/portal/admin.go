@@ -55,10 +55,12 @@ const (
 	reasonAdminPoolSaved = "AdminPoolSaved"
 	reasonAdminTeamSaved = "AdminTeamSaved"
 	// kindGPUReservation is the involvedObject.kind of an assignment's events;
-	// kindGPUPool and kindGPUTeam those of the Pools and Teams writes.
+	// kindGPUPool and kindGPUTeam those of the Pools and Teams writes,
+	// kindOpenGPUaaS that of the MIG switches (labelled Install, round 7).
 	kindGPUReservation = "GPUReservation"
 	kindGPUPool        = "GPUPool"
 	kindGPUTeam        = "GPUTeam"
+	kindOpenGPUaaS     = "OpenGPUaaS"
 	// eventTimeout bounds the creation of an event once the write is made.
 	eventTimeout = 10 * time.Second
 	// historySize is the number of events the history shows.
@@ -255,6 +257,10 @@ type adminAssignmentsPage struct {
 	// administrator's command that gives a namespace its team back; empty
 	// when it cannot be read.
 	TeamLabel string
+	// SourceDown is since when the activity source is unavailable (every
+	// measured reservation Unknown), for the line under the table; empty
+	// while it is not.
+	SourceDown string
 	// Tiles are the figures over the table (adminTiles).
 	Tiles []tile
 }
@@ -307,6 +313,9 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 		matching = append(matching, a)
 	}
 	page.Total, page.Matching = len(list.Items), len(matching)
+	if since, down := sourceDownSince(list.Items); down {
+		page.SourceDown = since.Format(timeFormat)
+	}
 	slices.Sort(page.Namespaces)
 	slices.SortFunc(matching, func(a, b *v1alpha1.GPUReservation) int {
 		if page.Sort != "" {
@@ -353,8 +362,14 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 		for i := range v.Holds {
 			v.Holds[i] = withoutDate(v.Holds[i], v.ExpiresText)
 		}
-		row := reservationRow{AssignmentView: v, PoolSlice: poolSlice(a, v.PoolTitle), Decide: waitingDecision(a)}
+		// The maintenance sentence once, as the Problem (decision 42).
+		v.MaintenanceHold = withoutDate(v.MaintenanceHold, v.ExpiresText)
+		v.Holds = slices.DeleteFunc(v.Holds, func(h string) bool { return h != "" && h == v.MaintenanceHold })
+		row := reservationRow{AssignmentView: v, PoolSlice: poolSlice(a, v.PoolTitle, v.WholeCard), Decide: waitingDecision(a)}
 		row.Problem, row.ProblemText = adminProblem(a, &v)
+		if row.Problem == "Idle" || row.Problem == "Release scheduled" {
+			row.ProblemText = "" // the panel's Usage state says it (round 6)
+		}
 		page.Assignments = append(page.Assignments, row)
 	}
 	events, capped, err := s.historyEvents(ctx)
@@ -368,14 +383,10 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// The Approvals badge, from the list this page reads anyway.
-	for i := range list.Items {
-		if waitingDecision(&list.Items[i]) {
-			data.ApprovalsWaiting++
-		}
-	}
-	page.Tiles = adminTiles(list.Items, data.ApprovalsWaiting, inv)
-	data.AdminA = page
+	// The requests waiting, from the list this page reads anyway; the badge
+	// and the bell take the count from the cache render fills.
+	page.Tiles = adminTiles(list.Items, s.setApprovalsWaiting(countUndecided(list.Items)), inv, page.SourceDown != "")
+	data.AdminA, data.Live = page, s.pageVersion(r, id)
 	s.render(w, r, "admin", data)
 }
 
@@ -383,13 +394,19 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 // over every reservation listed, before the filters, the requests waiting
 // for a decision, and the cards of inv; nil inv (the inventory cannot be
 // read) leaves the Cards tile out rather than show a figure it cannot know.
-func adminTiles(items []v1alpha1.GPUReservation, waiting int, inv *InventoryView) []tile {
+// sourceDown (the activity source is unavailable) makes the Idle tile say
+// that nothing is measured instead of a count (decision 42).
+func adminTiles(items []v1alpha1.GPUReservation, waiting int, inv *InventoryView, sourceDown bool) []tile {
 	named := []v1alpha1.GPUReservationPhase{v1alpha1.PhaseReserved, v1alpha1.PhasePending, v1alpha1.PhaseExpired,
 		v1alpha1.PhaseReleasing, v1alpha1.PhaseFailed}
 	phases := map[v1alpha1.GPUReservationPhase]int{}
-	idle, other := 0, 0
+	idle, other, onList := 0, 0, 0
 	for i := range items {
 		a := &items[i]
+		if waitingOf(a) != nil {
+			onList++ // on a waiting list: "waiting", the chip's word, not its phase
+			continue
+		}
 		if !slices.Contains(named, a.Status.Phase) {
 			other++ // not reconciled yet, or a phase this page does not name
 		}
@@ -406,6 +423,9 @@ func adminTiles(items []v1alpha1.GPUReservation, waiting int, inv *InventoryView
 		if n := phases[ph]; n > 0 {
 			counts = append(counts, strconv.Itoa(n)+" "+strings.ToLower(string(ph)))
 		}
+		if ph == v1alpha1.PhasePending && onList > 0 {
+			counts = append(counts, strconv.Itoa(onList)+" waiting")
+		}
 	}
 	if other > 0 {
 		counts = append(counts, strconv.Itoa(other)+" other")
@@ -413,10 +433,14 @@ func adminTiles(items []v1alpha1.GPUReservation, waiting int, inv *InventoryView
 	if len(counts) == 0 {
 		counts = []string{"none yet"}
 	}
+	idleTile := tile{Label: "Idle", Figure: strconv.Itoa(idle), Note: "reserved, no GPU activity"}
+	if sourceDown {
+		idleTile = tile{Label: "Idle", Figure: "not measured", Note: "no usage reading for any device"}
+	}
 	tiles := []tile{
 		{Label: "Reservations", Figure: strconv.Itoa(len(items)), Note: strings.Join(counts, ", ")},
 		{Label: "Waiting for approval", Figure: strconv.Itoa(waiting), Note: "Lifetime requests; see Approvals"},
-		{Label: "Idle", Figure: strconv.Itoa(idle), Note: "reserved, no GPU activity"},
+		idleTile,
 	}
 	if inv != nil {
 		tiles = append(tiles, cardsTile(inv))
@@ -522,6 +546,7 @@ func (s *Server) historyEvents(ctx context.Context) ([]eventView, bool, error) {
 		{kindGPUReservation, ""},
 		{kindGPUPool, metav1.NamespaceDefault},
 		{kindGPUTeam, metav1.NamespaceDefault},
+		{kindOpenGPUaaS, metav1.NamespaceDefault},
 	}
 	// The lists run together: the page waits for the slowest, not for their sum.
 	type result struct {
@@ -652,7 +677,10 @@ func eventViewOf(e *corev1.Event, kind string) (eventView, bool) {
 		source = e.Source.Component
 	}
 	label := e.InvolvedObject.Namespace + "/" + e.InvolvedObject.Name
-	if kind != kindGPUReservation {
+	switch kind {
+	case kindOpenGPUaaS:
+		label = "Install"
+	case kindGPUPool, kindGPUTeam:
 		label = kind + " " + e.InvolvedObject.Name
 	}
 	return eventView{
@@ -678,13 +706,17 @@ type reservationRow struct {
 	Decide bool
 }
 
-// poolSlice writes the pool and the size of ga in readable words.
-func poolSlice(ga *v1alpha1.GPUReservation, title string) string {
+// poolSlice writes the pool and the size of ga in readable words; wholeCard
+// tells that its sized device is a whole card (round 5: "1 card").
+func poolSlice(ga *v1alpha1.GPUReservation, title string, wholeCard bool) string {
 	if n, whole := ga.Spec.WholeCards(); whole {
 		if n == 1 {
 			return title + ", 1 card"
 		}
 		return title + ", " + strconv.Itoa(int(n)) + " cards"
+	}
+	if wholeCard {
+		return title + ", 1 card"
 	}
 	if ga.Spec.Memory != nil {
 		return title + ", " + pools.MemoryLabel(*ga.Spec.Memory) + " slice"
@@ -725,9 +757,9 @@ func adminProblem(ga *v1alpha1.GPUReservation, v *AssignmentView) (word, why str
 	}
 	if c := meta.FindStatusCondition(conds, v1alpha1.ConditionMaintenance); c != nil && c.Status == metav1.ConditionTrue {
 		if c.Reason == v1alpha1.ReasonMaintenanceInProgress {
-			return "In maintenance", words(c, "Its card is in maintenance and it still runs")
+			return "In maintenance", cmp.Or(v.MaintenanceHold, words(c, "Its card is in maintenance and it still runs"))
 		}
-		return "Maintenance scheduled", words(c, "Its card goes into maintenance before it ends")
+		return "Maintenance scheduled", cmp.Or(v.MaintenanceHold, words(c, "Its card goes into maintenance before it ends"))
 	}
 	if c := failing(v1alpha1.ConditionReserved, v1alpha1.ReasonMIGModeMismatch, v1alpha1.ReasonPoolModeMismatch); c != nil {
 		return "Mode mismatch", words(c, "The pool's mode and the request disagree")
@@ -740,14 +772,17 @@ func adminProblem(ga *v1alpha1.GPUReservation, v *AssignmentView) (word, why str
 		return "Over quota", why
 	}
 	switch u := v.Usage; {
-	case u == nil:
+	case u == nil, v.Deleting, ga.Status.Phase == v1alpha1.PhaseReleasing:
+		// A releasing reservation is idle no more (round 6).
 	case u.ReleaseIn != "":
 		return "Release scheduled", "No GPU activity: it is released at the date under Usage state unless its GPU is used."
 	case u.State == usageIdle:
 		return "Idle", u.Label + "."
 	}
 	if w := v.Waiting; w != nil {
-		return "Waiting", fmt.Sprintf("Position %d of %d in the waiting list of its pool and size (best effort).", w.Position, w.Length)
+		// The status chip already reads Waiting (decision 42): the panel
+		// says the place, the cell adds no second word.
+		return "", fmt.Sprintf("Position %d of %d in the waiting list of its pool and size (best effort).", w.Position, w.Length)
 	}
 	return "", ""
 }

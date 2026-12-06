@@ -2,11 +2,14 @@ package portal
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -124,6 +127,10 @@ type approvalRow struct {
 	LimitZero, Unknown bool
 	// TeamLink is the team's page, where its own lifetime limit is set.
 	TeamLink string
+	// FixLink is the one-step fix of a limit of 0 (decision 41): the team's
+	// form on the pool, the pool's form when the team has no GPUTeam, with
+	// the request's size proposed and the save coming back to Approvals.
+	FixLink string
 	// Blocked says why the decision cannot be taken now; empty when it can.
 	// Own tells that the administrator may have requested it (no decision at all).
 	Blocked string
@@ -198,6 +205,7 @@ func (f *lifetimeFacts) row(ga *v1alpha1.GPUReservation) approvalRow {
 	}
 	st, listed := f.standing(m.Team, ga.Spec.Pool)
 	var allowed bool
+	var need resource.Quantity // the limit that would fit the request (round 5)
 	if listed && !row.Unknown {
 		limit := st.Access.LifetimeLimit.DeepCopy()
 		var used resource.Quantity
@@ -212,6 +220,9 @@ func (f *lifetimeFacts) row(ga *v1alpha1.GPUReservation) approvalRow {
 			left = resource.Quantity{}
 		}
 		row.Limit, row.Left, row.LimitZero = gbText(&limit), gbText(&left), limit.IsZero()
+		need = limit.DeepCopy()
+		need.Add(memory)
+		need.Sub(left)
 		if !limit.IsZero() {
 			// In float: Value()*100 overflows int64 above 92 PB.
 			row.Percent = min(100, int(float64(left.Value())/float64(limit.Value())*100))
@@ -240,12 +251,72 @@ func (f *lifetimeFacts) row(ga *v1alpha1.GPUReservation) approvalRow {
 	case row.LimitZero:
 		row.block = blockNoRoom
 		row.Blocked = "The lifetime limit of team " + m.Team + " on " + row.PoolTitle + " is 0: choose a lifetime limit on the Pools page, or an override for the team on the Teams page."
+		row.FixLink = limitPrefillLink(f.td, m.Team, ga.Spec.Pool, &memory)
 	case !allowed:
 		row.block = blockNoRoom
 		row.Blocked = "Not enough lifetime limit: team " + m.Team + " has " + row.Left + " left of " + row.Limit + " on " + row.PoolTitle +
 			", " + row.Memory + " needed. Raise it on the Pools or Teams page."
+		row.FixLink = limitPrefillLink(f.td, m.Team, ga.Spec.Pool, &need)
 	}
 	return row
+}
+
+// The prefill of a lifetime-limit form opened from Approvals (decision 41),
+// in the query of the form's page: the pool (queryPool), the size in whole GB
+// and the return target, which is the one word backApprovals, never an
+// address. The form sends the target back in formBack, and the save leads to
+// Approvals.
+const (
+	queryLifetime = "lifetime"
+	queryBack     = "back"
+	formBack      = "back"
+	backApprovals = "approvals"
+)
+
+// limitPrefillLink is the link of "Set a lifetime limit": the team's form
+// when team has a GPUTeam, else the pool's (its limit applies to every team).
+func limitPrefillLink(td *teamData, team, pool string, size *resource.Quantity) string {
+	page := routeAdminPools
+	if len(td.objectsOf(team)) > 0 {
+		page = routeAdminTeams + "/" + url.PathEscape(team)
+	}
+	// The pool, the size, the target: in reading order, and the pool is a
+	// listed pool (a plain name). A size that is not whole GB (set with oc)
+	// proposes the next whole GB: the form reads whole GB, and a prefill
+	// it cannot read would lose the return to Approvals with it.
+	gb := strconv.FormatInt((size.Value()+(1<<30)-1)>>30, 10)
+	return page + "?" + queryPool + "=" + url.QueryEscape(pool) + "&" + queryLifetime + "=" + gb +
+		"&" + queryBack + "=" + backApprovals + "#" + formLifetimeLimit + "-" + url.QueryEscape(pool)
+}
+
+// limitPrefill reads the prefill of a form opened from Approvals: the pool,
+// the limit and the return target are taken together or not at all, and only
+// when the pool is listed, the limit is a positive whole number of GB (a
+// lifetime limit is a quota, not a request size: any value the form reads)
+// and the target is backApprovals. ok is false otherwise and the form shows
+// what is set.
+func limitPrefill(r *http.Request, cat *pools.Catalog) (pool, size string, ok bool) {
+	q := r.URL.Query()
+	pool, size = strings.TrimSpace(q.Get(queryPool)), strings.TrimSpace(q.Get(queryLifetime))
+	if q.Get(queryBack) != backApprovals {
+		return "", "", false
+	}
+	_, found := cat.Pool(pool)
+	want, err := parseGB(size)
+	if !found || err != nil || want == nil || want.Sign() <= 0 {
+		return "", "", false
+	}
+	return pool, size, true
+}
+
+// doneTarget is where a save leads after it succeeded: Approvals when the
+// form came from there (formBack is backApprovals), else def. Any other
+// value of the field is def too: the target is never an address of the form.
+func doneTarget(r *http.Request, def string) string {
+	if r.PostForm.Get(formBack) == backApprovals {
+		return routeAdminApprovals
+	}
+	return def
 }
 
 // standing is the standing of team in pool, computed once per team.
@@ -299,9 +370,59 @@ func (s *Server) handleAdminApprovalsPage(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	data.ApprovalsWaiting = page.Total
-	data.AdminL = page
+	s.setApprovalsWaiting(page.Total)
+	data.AdminL, data.Live = page, s.pageVersion(r, id)
 	s.render(w, r, "admin_approvals", data)
+}
+
+// countUndecided counts the Lifetime requests of items that wait for a decision.
+func countUndecided(items []v1alpha1.GPUReservation) int {
+	n := 0
+	for i := range items {
+		if waitingDecision(&items[i]) {
+			n++
+		}
+	}
+	return n
+}
+
+// waitingCount is the count of the Lifetime requests waiting for a decision
+// as every administrator page shows it (decision 41): one value for every
+// administrator, kept for approvalsWaitingTTL.
+type waitingCount struct {
+	mu    sync.Mutex
+	n     int
+	until time.Time
+}
+
+// approvalsWaiting is the count for the badge and the bell of an
+// administrator's page: the one kept while it is fresh, else one list of the
+// reservations, whichever page asks first. A list that fails counts 0 for
+// this page and keeps nothing.
+func (s *Server) approvalsWaiting(ctx context.Context) int {
+	s.waiting.mu.Lock()
+	n, until := s.waiting.n, s.waiting.until
+	s.waiting.mu.Unlock()
+	if s.now().Before(until) {
+		return n
+	}
+	var list v1alpha1.GPUReservationList
+	if err := s.kube.List(ctx, &list); err != nil {
+		// Kept for the cache's lifetime too: an outage costs one list and
+		// one line per lifetime, not one per page.
+		s.log.Debug("the Lifetime requests waiting cannot be counted; no badge for a while", "error", err)
+		return s.setApprovalsWaiting(0)
+	}
+	return s.setApprovalsWaiting(countUndecided(list.Items))
+}
+
+// setApprovalsWaiting keeps n, counted by a page that listed the
+// reservations anyway, for approvalsWaitingTTL, and returns it.
+func (s *Server) setApprovalsWaiting(n int) int {
+	s.waiting.mu.Lock()
+	defer s.waiting.mu.Unlock()
+	s.waiting.n, s.waiting.until = n, s.now().Add(approvalsWaitingTTL)
+	return n
 }
 
 // adminBack is the Admin view's row of the reservation the path names.
@@ -489,8 +610,9 @@ func (s *Server) decideRequest(w http.ResponseWriter, r *http.Request, id auth.I
 		return
 	}
 	next.Spec.Approval = &v1alpha1.Approval{Decision: decision, By: id.User, Reason: reason}
-	// The reason stays in spec.approval, whole: the trail entry is bounded.
-	lw.commit(next, "Refused Lifetime for "+name+" (the reason is in spec.approval.reason)", reasonAdminLifetimeRefused, "lifetime-refused")
+	// The typed reason in the trail (decision 42); it stays whole in
+	// spec.approval, the trail entry being bounded (addTrail).
+	lw.commit(next, "Refused Lifetime for "+name+": "+reason, reasonAdminLifetimeRefused, "lifetime-refused")
 }
 
 // handleAdminMakeLifetime is the direct switch: a Timed reservation becomes
@@ -514,3 +636,8 @@ func (s *Server) handleAdminMakeLifetime(w http.ResponseWriter, r *http.Request,
 	next.Spec.Approval = &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: id.User}
 	lw.commit(next, "Approved Lifetime for "+ga.Namespace+"/"+ga.Name+" (set directly, no request)", reasonAdminLifetimeSet, "lifetime-set")
 }
+
+// approvalsWaitingTTL is how long the count of the Lifetime requests waiting
+// for a decision (the badge and the bell of every administrator page,
+// decision 41) is reused before the reservations are listed again.
+const approvalsWaitingTTL = 10 * time.Second

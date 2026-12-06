@@ -100,8 +100,12 @@ func TestAdminNamespacesPageListsEveryNamespace(t *testing.T) {
 	if strings.Contains(body, "kube-system") {
 		t.Error("a system namespace is listed")
 	}
-	if strings.Contains(body, "<th scope=\"col\">Organisation</th>") {
-		t.Error("the organisation column shows while the organisation key is off")
+	if strings.Contains(body, "<th scope=\"col\">Organisation</th>") || !strings.Contains(body, "Organisations are off (no organisation label key is set).") || strings.Contains(body, "its team, organisation and") {
+		t.Error("the organisation column shows, or the page promises organisations, while the organisation key is off")
+	}
+	// Round 5: the intro no longer repeats what the banner and the rows say.
+	if strings.Contains(body, "The portal itself cannot change a namespace") {
+		t.Error("the intro repeats that labels cannot be changed")
 	}
 	for _, level := range []string{"default", "gold"} { // the fixture's levels
 		if !strings.Contains(body, `<option value="`+level+`"`) {
@@ -245,8 +249,8 @@ func TestAdminNamespacesReadOnlyWithoutPatch(t *testing.T) {
 	s.sar.mu.Unlock()
 	body := s.do("GET", "/admin/namespaces", "root").Body.String()
 	row := regexp1(t, body, `(?s)<tr id="ns-team-a">.*?</tr>`)
-	if !strings.Contains(row, "disabled") {
-		t.Errorf("team-a's form is not disabled for an administrator who cannot patch namespaces: %s", row)
+	if !strings.Contains(row, "disabled") || !strings.Contains(row, "ask a cluster administrator") {
+		t.Errorf("team-a's form is not disabled, or the row does not say whom to ask, for an administrator who cannot patch namespaces: %s", row)
 	}
 	if !strings.Contains(body, "oc label namespace") {
 		t.Error("the read-only page does not show the oc command")
@@ -548,4 +552,55 @@ func regexp1(t *testing.T, s, expr string) string {
 		t.Fatalf("no match for %s", expr)
 	}
 	return m
+}
+
+// Round 6 of decision 42: removing a team or a level is done with oc by
+// design; the page says so before the save (the sentence under the form,
+// the Team input that refuses an empty value, the Level label), the banner
+// says the right in plain words, and a refused save keeps Namespaces as
+// the current section.
+func TestAdminNamespacesSayRemovalIsWithOC(t *testing.T) {
+	t.Parallel()
+	s, _ := newLabelServer(t)
+	body := s.do(http.MethodGet, routeAdminNamespaces, "root").Body.String()
+	for _, want := range []string{
+		"To remove a team or a level, a cluster administrator uses oc (<code>oc label namespace NAME KEY-</code>).",
+		`name="team" value="team-a" list="known-teams" maxlength="63" size="12" placeholder="team name" required title="To remove the team, a cluster administrator uses oc (oc label namespace NAME KEY-); the portal sets or changes it.">`,
+		`<label for="level-team-a">Level of team-a (removal with oc)</label>`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the page lacks %q:\n%s", want, textOf(mainContent(body)))
+		}
+	}
+	if strings.Contains(body, "needs patch on namespaces") {
+		t.Error("the page names the API verb alone")
+	}
+	version := s.kube.namespaces["team-a"].ResourceVersion
+	rec := s.adminPost(t, routeAdminNamespaces+"/team-a", "root", url.Values{formVersion: {version}, formTeam: {""}, formLevel: {"default"}}, true)
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), `<a href="/admin/namespaces" aria-current="page"`) ||
+		!strings.Contains(rec.Body.String(), "is done with oc by a cluster administrator") {
+		t.Errorf("a save with an empty team: %d, current section or sentence missing:\n%s", rec.Code, textOf(mainContent(rec.Body.String())))
+	}
+}
+
+// Round 8 of decision 42: when a label was removed or changed with oc after a
+// portal change, the row says so instead of contradicting its trail line.
+func TestAdminNamespacesSayChangedOutsideThePortal(t *testing.T) {
+	t.Parallel()
+	s, _ := newLabelServer(t)
+	s.kube.mu.Lock()
+	ns := s.kube.namespaces["team-a"]
+	ns.Annotations = map[string]string{annotationTrail: `[{"at":"2026-01-01T00:00:00Z","by":"carol","what":"team none → team-a; level none → gold","generation":0}]`}
+	s.kube.mu.Unlock()
+	body := s.do(http.MethodGet, routeAdminNamespaces, "root").Body.String()
+	row := regexp1(t, body, `(?s)<tr id="ns-team-a">.*?</tr>`)
+	if !strings.Contains(row, `changed outside the portal since <time datetime="2026-01-01T00:00:00Z"`) {
+		t.Errorf("the row whose level differs from its trail does not say so:\n%s", row)
+	}
+	s.kube.mu.Lock()
+	ns.Annotations[annotationTrail] = `[{"at":"2026-01-01T00:00:00Z","by":"carol","what":"team none → team-a; level none → default","generation":0}]`
+	s.kube.mu.Unlock()
+	if row := regexp1(t, s.do(http.MethodGet, routeAdminNamespaces, "root").Body.String(), `(?s)<tr id="ns-team-a">.*?</tr>`); strings.Contains(row, "changed outside the portal") {
+		t.Errorf("a row whose labels match its trail says it changed outside:\n%s", row)
+	}
 }

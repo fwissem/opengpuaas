@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -27,13 +28,22 @@ import (
 )
 
 // poolSave is the form of the Pools page for pool-a at resourceVersion rv,
-// the way a browser sends it: a checkbox that is off is absent.
+// the way a browser sends it: a checkbox that is off is absent. It carries
+// the confirmation a reducing change asks for (the rule of 5 Dec 2026), as
+// the confirmation page's form does; a test of the unconfirmed step removes
+// it (confirm_rule_test.go).
 func poolSave(rv string, kv ...string) url.Values {
-	v := url.Values{"resourceVersion": {rv}}
+	v := url.Values{"resourceVersion": {rv}, fieldConfirm: {confirmYes}}
 	for i := 0; i+1 < len(kv); i += 2 {
 		v.Set(kv[i], kv[i+1])
 	}
 	return v
+}
+
+// unconfirmed is form without the confirmation.
+func unconfirmed(form url.Values) url.Values {
+	form.Del(fieldConfirm)
+	return form
 }
 
 func TestAdminPoolsPageShowsTheEditForms(t *testing.T) {
@@ -110,7 +120,8 @@ func TestAdminPoolsSaveWritesTheSpecAndTheTrail(t *testing.T) {
 		t.Errorf("the save changed the device class: %+v", got.Spec)
 	}
 	trail := trailOf(got)
-	if len(trail) != 1 || trail[0].By != "root" || trail[0].Generation != got.Generation || !strings.Contains(trail[0].What, "team quota") {
+	// The entry names the pool as the page does (decision 42).
+	if len(trail) != 1 || trail[0].By != "root" || trail[0].Generation != got.Generation || !strings.HasPrefix(trail[0].What, "Pool SIM-A 80 GB: set ") || !strings.Contains(trail[0].What, "team quota") {
 		t.Fatalf("trail %+v, generation %d", trail, got.Generation)
 	}
 	if got.Generation != 2 {
@@ -133,7 +144,7 @@ func TestAdminPoolsSaveWritesTheSpecAndTheTrail(t *testing.T) {
 	}
 	// The page shows the trail entry and no warning about the oc.
 	body := s.do("GET", "/admin/pools", "root").Body.String()
-	if !strings.Contains(body, "team quota") || strings.Contains(body, "changed outside the portal") {
+	if !strings.Contains(body, "team quota") || strings.Contains(body, "changed with oc") {
 		t.Errorf("the page after the save: %s", mainContent(body))
 	}
 }
@@ -522,6 +533,30 @@ func TestAdminPoolsSaveRefusesAStaleResourceVersion(t *testing.T) {
 	}
 }
 
+// TestAdminPoolsSaveAcceptsAStatusOnlyChange: the controller writes a pool's
+// status (maintenance, sizes) while the administrator reads the page or its
+// confirmation; a form whose generation is the pool's is still current (only
+// the status moved), one with an older generation is refused.
+func TestAdminPoolsSaveAcceptsAStatusOnlyChange(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	gen := s.kube.pool("pool-a").Generation
+	body := s.do("GET", "/admin/pools", "root").Body.String()
+	if !strings.Contains(body, `name="generation" value="`+strconv.FormatInt(gen, 10)+`"`) {
+		t.Error("the pool forms do not carry the generation")
+	}
+	older := poolSave("6", "enabled", "on", "teamQuota", "60")
+	older.Set("generation", strconv.FormatInt(gen-1, 10))
+	if rec := s.adminPost(t, "/admin/pools/pool-a", "root", older, true); rec.Code != http.StatusConflict {
+		t.Errorf("a spec change since the page: %d, want 409", rec.Code)
+	}
+	current := poolSave("6", "enabled", "on", "teamQuota", "40")
+	current.Set("generation", strconv.FormatInt(gen, 10))
+	if rec := s.adminPost(t, "/admin/pools/pool-a", "root", current, true); rec.Code != http.StatusSeeOther {
+		t.Errorf("a status-only change since the page: %d, want the save", rec.Code)
+	}
+}
+
 func TestAdminPoolsSaveRefusesAPoolThatIsNotListed(t *testing.T) {
 	t.Parallel()
 	s := newWriteServer(t)
@@ -585,7 +620,7 @@ func TestAdminPoolsShowAnEditMadeWithOc(t *testing.T) {
 	t.Parallel()
 	s := newWriteServer(t)
 	s.adminPost(t, "/admin/pools/pool-a", "root", poolSave("7", "enabled", "on", "teamQuota", "40"), true)
-	if strings.Contains(s.do("GET", "/admin/pools", "root").Body.String(), "changed outside the portal") {
+	if strings.Contains(s.do("GET", "/admin/pools", "root").Body.String(), "changed with oc") {
 		t.Fatal("a pool the portal wrote last is shown as changed outside it")
 	}
 	// An oc edit moves the generation and leaves the trail where it was.
@@ -593,7 +628,7 @@ func TestAdminPoolsShowAnEditMadeWithOc(t *testing.T) {
 	s.kube.gpuPools[0].Generation++
 	s.kube.mu.Unlock()
 	body := s.do("GET", "/admin/pools", "root").Body.String()
-	want := timesMarked("changed outside the portal since " + s.clk.Now().UTC().Format(timeFormat))
+	want := timesMarked("This pool was changed with oc after the last change made here (" + s.clk.Now().UTC().Format(timeFormat) + "): the form shows what is set now.")
 	if !strings.Contains(body, want) {
 		t.Errorf("the page lacks %q: %s", want, mainContent(body))
 	}
@@ -772,8 +807,9 @@ func TestAdminPoolsPageShowsTheServiceLevelAndTheLifetimeLimit(t *testing.T) {
 			t.Errorf("the form lacks %s", want)
 		}
 	}
-	if !strings.Contains(body, "No Lifetime is activated on this pool until you choose a limit") {
-		t.Error("a pool without a lifetime limit does not say so")
+	// One sentence per case (round 5), never the same thing twice.
+	if !strings.Contains(body, "No Lifetime can become active on this pool until you choose a lifetime limit per team") || strings.Contains(body, "No Lifetime is activated") {
+		t.Error("a pool without a lifetime limit does not say so, once")
 	}
 	q := resource.MustParse("40Gi")
 	s.kube.gpuPools[0].Spec.LifetimeLimit = &q
@@ -781,8 +817,37 @@ func TestAdminPoolsPageShowsTheServiceLevelAndTheLifetimeLimit(t *testing.T) {
 	if f := formTo(t, body, "/admin/pools/pool-a"); f.Fields.Get("lifetimeLimit") != "40" {
 		t.Errorf("lifetimeLimit field %q, want 40", f.Fields.Get("lifetimeLimit"))
 	}
-	if strings.Count(body, "No Lifetime is activated on this pool until you choose a limit") != 1 {
+	if strings.Count(body, "No Lifetime can become active on this pool until you choose a lifetime limit per team") != 1 {
 		t.Error("the warning must show for pool-b only")
+	}
+}
+
+// Decision 41: a pool whose lifetime limit is 0 says that Lifetime requests
+// can be made but none can become active; when a team overrides the limit
+// for itself, the line names the teams that can instead; a pool with a limit
+// says neither.
+func TestAdminPoolsSayNoLifetimeCanBecomeActive(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	const line = "No Lifetime can become active on this pool until you choose a lifetime limit per team (it is 0): requests keep running as Timed meanwhile."
+	body := s.do("GET", "/admin/pools", "root").Body.String()
+	if n := strings.Count(body, line); n != 2 {
+		t.Errorf("%d pools say %q, want pool-a and pool-b:\n%s", n, line, mainContent(body))
+	}
+	s.kube.gpuTeams = []v1alpha1.GPUTeam{teamObject("team-a", "team-a", func(sp *v1alpha1.GPUTeamSpec) {
+		q := resource.MustParse("20Gi")
+		sp.Pools = []v1alpha1.TeamPool{{Pool: "pool-a", LifetimeLimit: &q}}
+	})}
+	body = s.do("GET", "/admin/pools", "root").Body.String()
+	if strings.Count(body, line) != 1 || !strings.Contains(body, "only the teams with an override of their own (team-a) can activate a Lifetime here; choose a limit for the other teams.") ||
+		strings.Contains(body, "the lifetime limit per team is 0.") {
+		t.Errorf("with team-a's override on pool-a, the lines are:\n%s", mainContent(body))
+	}
+	q := resource.MustParse("40Gi")
+	s.kube.gpuPools[0].Spec.LifetimeLimit = &q
+	body = s.do("GET", "/admin/pools", "root").Body.String()
+	if strings.Count(body, line) != 1 || strings.Contains(body, `id="nolifetime-pool-a"`) {
+		t.Errorf("with a limit on pool-a, the lines are:\n%s", mainContent(body))
 	}
 }
 
@@ -881,8 +946,9 @@ func TestAdminPoolsLevelsUnreadable(t *testing.T) {
 
 // TestAdminPoolsPageLoadBounded: the Pools page's API calls do not grow with
 // the namespaces: the parameters, the GPUPools, the reservations (the mode's
-// holding count, step 7e) and one list of namespaces; and the usage history
-// of each card (decision 38), at most cardHistoryGetMax.
+// holding count, step 7e), one list of namespaces and the GPUTeams (the
+// teams that override a lifetime limit of 0, decision 41); and the usage
+// history of each card (decision 38), at most cardHistoryGetMax.
 func TestAdminPoolsPageLoadBounded(t *testing.T) {
 	t.Parallel()
 	s := newWriteServer(t)
@@ -900,7 +966,7 @@ func TestAdminPoolsPageLoadBounded(t *testing.T) {
 		t.Errorf("the count of 200 is missing:\n%s", mainContent(body))
 	}
 	cards := len(s.kube.historyGets) - cards0
-	if lists, gets := s.kube.apiCalls(); lists-lists0 > 3 || gets-gets0-cards > 1 || cards > cardHistoryGetMax {
+	if lists, gets := s.kube.apiCalls(); lists-lists0 > 4 || gets-gets0-cards > 1 || cards > cardHistoryGetMax {
 		t.Errorf("the Pools page made %d lists and %d gets, %d of them card histories", lists-lists0, gets-gets0, cards)
 	}
 }
@@ -951,7 +1017,7 @@ func poolSection(body, pool string) string {
 func TestPoolsPageShowsFixedLayout(t *testing.T) {
 	t.Parallel()
 	const fixedLine = "In Static MIG the slice layout is fixed. An administrator changes it outside the portal " +
-		"(MIG Manager or nvidia-smi, then a restart of the driver’s GPU plugin)."
+		"(the administrator's MIG tooling, then a restart of the driver's plugin)."
 	const mismatch = "pool pool-a: the cluster is set to Static MIG but the driver publishes dynamic MIG devices; " +
 		"no new reservation on this pool until an administrator aligns the setting or the driver. Reservations already running are not affected."
 	const gone = "the slice SIM-A-80GB #1, 40 GB slice is no longer published by the driver (a re-cut or a card fault); " +
@@ -992,8 +1058,9 @@ func TestPoolsPageShowsFixedLayout(t *testing.T) {
 		{
 			// Every card has its slice bar, as on Inventory (decision 37);
 			// the layout is not fixed.
-			name:   "dynamic: the badge and the bars, no fixed layout",
-			want:   []string{"Dynamic MIG: Technology Preview", `name="wholeCardOnly" value="GPU-0">`, `class="slicebar"`},
+			name: "dynamic: the badge and the bars, no fixed layout",
+			want: []string{"Dynamic MIG: Technology Preview", `name="wholeCardOnly" value="GPU-0">`, `class="slicebar"`,
+				"In Dynamic MIG the driver cuts slices on demand: a card shows the sizes it can still cut and a whole card appears as a slice of its full size; the figures return to the fixed layout in Static."},
 			absent: []string{"Static MIG", fixedLine, "held by", "a MIG card is never taken whole", `class="strip"`},
 		},
 		{

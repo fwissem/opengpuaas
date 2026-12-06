@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -297,6 +298,16 @@ func TestBillingNoOrganisationColumnWithoutTheKey(t *testing.T) {
 	if body := s.do("GET", "/billing", "alice").Body.String(); strings.Contains(body, "div-a") {
 		t.Error("alice's page shows an organisation")
 	}
+	// Decision 42: the Admin page says that organisations are on or off.
+	if body := s.do("GET", "/admin/billing", "root").Body.String(); !strings.Contains(body, "What each team and organisation reserved") || strings.Contains(body, "Organisations are off") {
+		t.Error("the Admin page with the key set does not speak of organisations")
+	}
+	s.kube.mu.Lock()
+	delete(s.kube.params.Data, teams.ParamOrgLabel)
+	s.kube.mu.Unlock()
+	if body := s.do("GET", "/admin/billing", "root").Body.String(); strings.Count(body, "Organisations are off (no organisation label key is set).") != 1 || strings.Contains(body, "team and organisation") {
+		t.Errorf("the Admin page with the key off promises organisations:\n%s", textOf(mainContent(body)))
+	}
 }
 
 // TestBillingPageCapsTheTable: the table shows 200 rows and says how many
@@ -323,6 +334,10 @@ func TestBillingPageCapsTheTable(t *testing.T) {
 	}
 	if !strings.Contains(body, "Showing 200 of 207 rows.") || !strings.Contains(body, "7 more: export for all.") {
 		t.Errorf("no cap line:\n%s", body)
+	}
+	// Above the table, not under 200 rows (decision 42).
+	if strings.Index(body, "Showing 200 of 207 rows.") > strings.Index(body, `<table class="table table-compact">`) {
+		t.Error("the cap line sits under the table")
 	}
 	// The total: 20 + 80 + 205 GB-hours, every row.
 	if !strings.Contains(body, "305.000000") {
@@ -362,6 +377,9 @@ func TestBillingPages(t *testing.T) {
 	body := rec.Body.String()
 	for _, want := range []string{
 		`href="/billing" aria-current="page"`, "team-b-ml", "Figures only", ">unpriced<", "not measured",
+		// Decision 42: alice has two teams to choose from; the exports are told apart.
+		"This page shows the figures of your teams.",
+		"Intervals: every reservation's billable periods of your own namespaces. Report of the team: the month's totals per namespace, pool and kind.",
 		"/api/v1/billing/2026-01/teams/team-b/intervals.csv", "/api/v1/billing/2026-01/teams/team-b/report.json",
 		`<option value="team-c"`, timesMarked("As of 2026-01-20 00:00 UTC"), "80.000000 GB-hours have no price weight",
 	} {
@@ -435,7 +453,7 @@ func TestAdminPoolsPricingEditor(t *testing.T) {
 		got.Spec.Pricing[1].CostPerGBHour != "0.5" || got.Spec.Pricing[1].CostPerCardHour != "" || got.Spec.DisplayName != "Big" || !got.Spec.Enabled {
 		t.Fatalf("after the add: %+v", got.Spec)
 	}
-	if tr := trailOf(got); len(tr) != 1 || tr[0].What != "Pool pool-a: pricing: from 2026-01-21, 0.5 per GB-hour" {
+	if tr := trailOf(got); len(tr) != 1 || tr[0].What != "Pool SIM-A 80 GB: pricing: from 2026-01-21, 0.5 per GB-hour" {
 		t.Errorf("trail %+v", tr)
 	}
 
@@ -462,7 +480,7 @@ func TestAdminPoolsPricingEditor(t *testing.T) {
 	if len(got.Spec.Pricing) != 1 || !got.Spec.Pricing[0].From.Equal(&applied.From) {
 		t.Errorf("after the removal: %+v", got.Spec.Pricing)
 	}
-	if tr := trailOf(got); len(tr) != 2 || tr[1].What != "Pool pool-a: pricing: entry from 2026-01-21 removed" {
+	if tr := trailOf(got); len(tr) != 2 || tr[1].What != "Pool SIM-A 80 GB: pricing: entry from 2026-01-21 removed" {
 		t.Errorf("trail %+v", tr)
 	}
 
@@ -741,5 +759,40 @@ func TestAdminPoolsCardWeightOnSlicedPool(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Errorf("the pools page lacks %q", want)
 		}
+	}
+}
+
+// Decision 42: a Pool row carries the pool's display name, and the total and
+// the "As of" time come from the same computation as the rows, however the
+// derived figures were cached before.
+func TestBillingPoolTitlesAndTotalFromOneRead(t *testing.T) {
+	t.Parallel()
+	s, _ := newBillingServer(t)
+	body := s.do("GET", "/billing?group=pool", "alice").Body.String()
+	if !strings.Contains(body, `<th scope="row">SIM-A 80`+nb+`GB</th>`) || strings.Contains(body, `<th scope="row">pool-a</th>`) {
+		t.Errorf("the pool row is not the display name:\n%s", textOf(mainContent(body)))
+	}
+	s.do("GET", "/billing?group=namespace", "alice") // the rows and the team total, computed now
+	s.clk.Advance(30 * time.Second)                  // within the records' TTL: the open intervals grew
+	body = s.do("GET", "/billing?group=kind", "alice").Body.String()
+	tbody := regexp.MustCompile(`(?s)<tbody>.*?</tbody>`).FindString(body)
+	rows := regexp.MustCompile(`(?s)<tr><th scope="row">.*?</th><td class="num">([0-9.]+)</td>`).FindAllStringSubmatch(tbody, -1)
+	total := regexp.MustCompile(`<tfoot><tr><th scope="row">Total, team team-b</th><td class="num">([0-9.]+)</td>`).FindStringSubmatch(body)
+	if len(rows) == 0 || total == nil {
+		t.Fatalf("no rows or no total:\n%s", textOf(mainContent(body)))
+	}
+	sum := new(big.Rat)
+	for _, r := range rows {
+		v, _ := new(big.Rat).SetString(r[1])
+		sum.Add(sum, v)
+	}
+	got, _ := new(big.Rat).SetString(total[1])
+	// Each row is rounded to 6 decimals: the sum can differ from the rounded
+	// total by half a unit per row.
+	if diff := new(big.Rat).Sub(sum, got); diff.Abs(diff).Cmp(big.NewRat(int64(len(rows)), 2_000_000)) > 0 {
+		t.Errorf("the total %s is not the sum of the rows %s", total[1], sum.FloatString(6))
+	}
+	if asOf := "As of " + string(localTime(s.clk.Now())); !strings.Contains(body, asOf) {
+		t.Errorf("the page is not as of the rows' computation:\n%s", textOf(mainContent(body)))
 	}
 }

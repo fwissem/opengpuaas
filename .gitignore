@@ -67,3 +67,6 @@ coverage.out
 
 # Claude Code local settings and agent worktrees
 .claude/
+
+# Playwright for the accessibility check (test/a11y), installed locally, never committed
+test/a11y/node_modules/

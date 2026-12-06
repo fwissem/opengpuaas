@@ -99,10 +99,10 @@ func TestAdminPageLoadBounded(t *testing.T) {
 			}
 			// The API calls do not grow with the rows: the assignments, the
 			// namespaces (one list), the policy parameters, the history (one
-			// list per kind: assignments, pools, teams); the CSRF and admin
-			// checks are not kube calls.
+			// list per kind: assignments, pools, teams, the install object);
+			// the CSRF and admin checks are not kube calls.
 			lists1, gets1 := s.kube.apiCalls()
-			if lists, gets := lists1-lists0, gets1-gets0; lists > 5 || gets > namespaceGetMax+1 {
+			if lists, gets := lists1-lists0, gets1-gets0; lists > 6 || gets > namespaceGetMax+1 {
 				t.Errorf("GET /admin made %d lists and %d gets", lists, gets)
 			}
 			if rows := strings.Count(body, `<th scope="row">`); rows != tc.wantRows {

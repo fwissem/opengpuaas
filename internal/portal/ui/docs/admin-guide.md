@@ -13,7 +13,7 @@ This guide is for the administrators of OpenGPUaaS: the people who decide who ge
 
 ### Static MIG and Dynamic MIG
 
-- **Static MIG** is the default. Each card is cut into a fixed layout of slices outside the product (MIG Manager or `nvidia-smi`, then a restart of the driver's GPU plugin). A pool offers exactly the sizes that are cut. A slice is free when no reservation holds it. When no slice of the size asked for is free, the user reads "Pool X is full, contact the administrator." with the place on the waiting list
+- **Static MIG** is the default. Each card is cut into a fixed layout of slices outside the product (the administrator's MIG tooling, then a restart of the driver's plugin). A pool offers exactly the sizes that are cut. A slice is free when no reservation holds it. When no slice of the size asked for is free, the user reads "Pool X is full, contact the administrator." with the place on the waiting list
 - **Dynamic MIG**, where the driver cuts slices on demand, is a Technology Preview, not for production.
 - One mode applies to the whole cluster. A cluster administrator switches it from the **Settings** page and changes the driver to match; see [Change the MIG mode](#change-the-mig-mode).
 - The Pools page shows each pool's detected mode and each card's fixed layout, slice by slice. When the cards publish another mode than the one set, the pool shows a mode mismatch and new reservations there wait; nothing running is touched.
@@ -36,6 +36,7 @@ This guide is for the administrators of OpenGPUaaS: the people who decide who ge
 - Each team has a **quota** per pool, in GB of GPU memory, shared by all its namespaces. A whole card counts for its full memory.
 - The quota is the pool's quota per team unless the team has its own. A team may also have a lifetime limit: the part of the quota its Lifetime reservations may hold. The limit is the team's own, else the pool's, else 0: until one is set, no Lifetime reservation becomes active.
 - A request that would take the team over its quota is refused at once with the figures, per namespace. Nothing is queued for quota.
+- The Teams pages draw each team's use of a pool as a bar against the limit: plain below 80 %, amber from 80 %, red at 100 % with the words "Quota reached: no new reservation in this pool until the team frees some", and the chip **Over quota** when the team holds more than its limit; a pool without a limit has no bar.
 
 ### Timed and Lifetime reservations
 
@@ -62,7 +63,9 @@ This guide is for the administrators of OpenGPUaaS: the people who decide who ge
 
 ## How to work with it
 
-The portal's pages are in the side menu on its left. Administrators also see the menu's **Administration** group, with the pages named below: Overview, Reservations, Namespaces, Teams, Pools, Settings, Approvals, Fragmentation, Billing and Guide. The portal is dark by default; **Light theme** in the top bar switches it, for this browser only. On a screen narrower than 1,200 pixels the menu folds away; the menu button at the top left opens it.
+The portal's pages are in the side menu on its left. Administrators also see the menu's **Administration** group, with the pages named below: Overview, Reservations, Namespaces, Teams, Pools, Settings, Approvals, Fragmentation, Billing (all teams) and Guide. While Lifetime requests wait for a decision, every page shows their number twice: on the **Approvals** entry of the menu and on a bell in the top bar, which leads to Approvals; at zero, neither shows. The portal is dark by default; **Switch to light theme** in the top bar switches it, for this browser only. The menu stays in place while a long page scrolls. On a screen narrower than 1,200 pixels the menu folds away; the menu button at the top left opens it.
+
+Overview, Reservations, Pools and Approvals, like Inventory and My namespaces, update by themselves: when a user reserves or releases a slice, a reservation changes or a Lifetime request arrives, the page reloads on its own within about 10 seconds, keeps your scroll position and the row panels you had open, and the bell's count follows. Nothing reloads while a field has the focus, a row menu is open or a form on the page holds unsaved input: a small bar at the top then says **New figures: reload**, and its link reloads when you choose. A tab in the background waits until you come back to it; a page left alone for 30 minutes stops asking until you reload it. Behind this is one small request every 10 seconds per open page, `GET /api/v1/version`, answered from the portal's caches (no call to the API server while they are fresh), so a hundred open pages cost the cluster nothing more than a hundred readers. Without JavaScript the pages stay as they are until reloaded, as before.
 
 ### Give a namespace GPU access
 
@@ -80,23 +83,25 @@ The portal's pages are in the side menu on its left. Administrators also see the
 ### Mark pools default, open a pool to a team, set quotas
 
 1. Open **Pools** in the Administration menu. Every pool of the installation is listed. A card model that no pool selects is listed under **Card models without a pool**; a cluster administrator adds the pool (see "Pools and sizes" below).
-2. For a pool, set its **Display name**, its **Service level** (**Default pool (every level)**, which every team may use; **Level X and above**; or **Grant only**, for the teams it is granted to), its **Quota per team** and its **Lifetime limit per team**, then press **Save**.
+2. For a pool, set its **Display name**, its **Service level** (**Default pool (every level)**, which every team may use; **Level X and above**; or **Grant only**, for the teams it is granted to), its **Quota per team** and its **Lifetime limit per team**, then press **Save**. While that limit is 0, the pool says "Lifetime requests can be made but none can become active: limit 0", or names the teams whose own override lets them activate one.
 3. To change one team only, open **Teams** and choose the team.
 4. Under **Pools for this team**, switch a pool on or off for the team, or give it a non-default pool, and set a **Quota override** or a **Lifetime limit override**; press **Save**. **Use the pool defaults** removes the overrides.
 5. **GPU for team** switches the whole team on or off. A team switched off keeps its running reservations to their end; new requests and extensions are refused.
+6. A change that takes something away asks you to confirm first: switching a team or a pool off (also **Switch every pool off**), removing a grant, disabling a pool, lowering a quota or a lifetime limit below what is held, or **Use the pool defaults** when the pool's values are lower. The page says what will happen and that nothing running is stopped; press the button again there, or **Cancel**. A change that only raises or opens goes through at once.
 
 ### Approve, refuse or switch a Lifetime request
 
-1. Open **Approvals** in the Administration menu. While requests wait, the menu entry shows their number.
+1. Open **Approvals** in the Administration menu, or press the bell in the top bar. While requests wait, the menu entry and the bell show their number on every page.
 2. For each request, read the team, the pool and size, and the team's lifetime limit.
 3. Press **Approve**, or write a reason (the requester reads it) and press **Refuse**. A decision is final: to undo it, delete the reservation. The portal refuses a decision by the person named as the request's requester; that rule is the portal's only, and an administrator who may create reservations in the namespace with `oc` can name someone else.
-4. To make a Timed reservation Lifetime without a request, use **Make Lifetime** on the **Reservations** page.
+4. When **Approve** is disabled because the team's lifetime limit in the pool is 0, press **Set a lifetime limit** beside it: it opens the team's form on that pool (the pool's own form when the team has no GPUTeam, since the pool's limit then applies to every team) with the request's size proposed; **Save** brings you back to Approvals.
+5. To make a Timed reservation Lifetime without a request, use **Make Lifetime** on the **Reservations** page.
 
 ### Delete or renew any reservation
 
 1. Open **Reservations** in the Administration menu. Filter by namespace or phase if needed.
 2. Open a row's detail panel for its device, pods, usage and dates.
-3. Open the row's **Actions** menu. To renew, enter the **Duration from creation** and press **Renew**. To give the GPU back, choose **Delete**; when pods use the reservation, a page lists them and asks for confirmation.
+3. Open the row's **Actions** menu. To renew, enter the **Duration from creation** and press **Renew**. To give the GPU back, choose **Delete...**: a page names the reservation, its namespace, pool and size, lists the pods that use it and says what happens (the GPU is freed, the pods using the claim lose it, this cannot be undone); press **Delete** there, or **Cancel**.
 4. A deleted reservation whose pods still run waits until the date shown as "pods stopped on"; then its pods are stopped and the GPU goes back to the pool.
 
 ### Put a card in maintenance and warn its teams
@@ -105,12 +110,12 @@ The portal's pages are in the side menu on its left. Administrators also see the
 2. Choose the card, or **Every card of node N in this pool**, and the date and time (UTC, to the minute, in the future) from which it is out of service. Press **Put in maintenance**. Choose the date one expiry grace (`--expiry-grace`, 72 hours by default) before the work: a reservation that ends at the date may hold the card through its grace.
 3. From then on no reservation that would still run at the date lands on the card; reservations that end before it still may. Renewals of reservations on the card end at the date at the latest, and a Lifetime on it is not activated. Nothing running is stopped.
 4. The block lists the reservations on the card, their team and end date, marked "ends after maintenance starts" when they run past it. Press **Copy** under **Teams to warn** and send that text to the teams: the platform sends no mail. The teams also see the chip "Maintenance <date>" (then "In maintenance") on My namespaces.
-5. When the work is done, press **Clear** on the card's row. Waiting requests are placed again; renewals are no longer bounded by the date.
+5. When the work is done, press **Clear** on the card's row and confirm on the page that opens. Waiting requests are placed again; renewals are no longer bounded by the date.
 ### Reclaim a reservation now
 
 Use it when a GPU must come back at once, for example from a namespace that lost its GPU access. It is the only way an administrator stops running pods.
 
-1. Open **Reservations** in the Administration menu, and the row's **Actions** menu. **Reclaim now...** is offered on every reservation that pods use, also one already deleted and waiting for its "pods stopped on" date.
+1. Open **Reservations** in the Administration menu, and the row's **Actions** menu. **Reclaim now...** is offered on every reservation that pods use, also one already deleted and waiting for its "pods stopped on" date; with no pod, Delete gives the GPU back at once.
 2. The page lists the pods and warns that they are stopped now. Write a reason (one line, at most 200 characters): the namespace's users read it. Press **Reclaim now**.
 3. The portal checks that you may patch and delete that reservation, marks it with the annotation `opengpuaas.io/reclaim`, deletes it, and records the event `AdminReclaimed` with your name and the reason. If the delete fails, the portal removes the mark again and the page says "Nothing was stopped; the mark was removed; try again."
 4. The controller stops the pods that use the reservation's claim at once, each within its own termination grace period but never longer than the stop grace period (`stopGracePeriod`, 10 minutes by default; see "Deletion after expiry") (condition `Reclaimed`, event `Reclaimed`, then `PodStopped` for each pod, and `ForcedStop` for a pod whose own grace period was longer), deletes the claim, and gives the GPU back. Pods that do not use the claim are not touched. Until it is gone the users see the reservation as **Releasing** with "Reclaimed now: <reason>". Its billing record ends with the reason `Reclaimed`, at the time the pods are gone. A reservation whose pods are already gone when the controller acts ends `Deleted`, as any delete.
@@ -128,9 +133,9 @@ One MIG mode applies to the whole cluster: **Static** (the default) or **Dynamic
 
 1. **Before.** Only a cluster administrator who may patch the `OpenGPUaaS` changes the mode in the portal: the portal checks, fresh, that you may patch the `OpenGPUaaS` named `cluster` and escalate ClusterRoles, and writes with your own token. Other administrators see the **MIG mode** card read-only, with the command a cluster administrator runs. On an install without the operator (Kustomize), set `migMode` (and `migTechnologyPreviewAcknowledged`) in the policy parameters of your overlay and apply it instead of step 3. Choose a quiet time: from step 3 to step 5, new reservations on the pools whose driver publishes the other mode wait; reservations already running keep their slices.
 2. **Check the version (Dynamic only).** "Dynamic MIG: Technology Preview, not for production; needs OpenShift 5.0 or Kubernetes 1.36 or later and the driver's alpha DynamicMIG gate". The portal reads the cluster's Kubernetes version (`/version`) and refuses Dynamic below Kubernetes 1.36, or when the version cannot be read. OpenShift 5.0 ships Kubernetes 1.36 and OpenShift 4.22 ships Kubernetes 1.35, so this gives the preflight's answer (check 18). `oc version` shows both.
-3. **Set the mode in the portal.** Open **Settings** in the Administration menu, card **MIG mode**, and press **Switch to Dynamic…** (or **Switch to Static…**). The confirmation page shows the mode set now, what each pool's driver publishes, the active and waiting reservations of each pool, and how many pools will take no new reservations. For Dynamic, tick **I understand Dynamic MIG is a Technology Preview, not for production**. Going back to Static clears the Technology Preview acknowledgment. Press **Switch to Dynamic** (or **Switch to Static**); **Keep Static** (or **Keep Dynamic**) changes nothing.
+3. **Set the mode in the portal.** Open **Settings** in the Administration menu, card **MIG mode**, and press **Switch to Dynamic…** (or **Switch to Static…**), shown with your own rights, when they allow it (patch on the OpenGPUaaS object; otherwise the card gives the command for a cluster administrator). The confirmation page shows the mode set now, what each pool's driver publishes, the active and waiting reservations of each pool, and how many pools will take no new reservations. For Dynamic, tick **I understand Dynamic MIG is a Technology Preview, not for production**. Going back to Static clears the Technology Preview acknowledgment. Press **Switch to Dynamic** (or **Switch to Static**); **Keep Static** (or **Keep Dynamic**) changes nothing.
    - The portal writes only `spec.mig.mode` and `spec.mig.technologyPreviewAcknowledged` of the `OpenGPUaaS`, and in the same write a trail entry (annotation `opengpuaas.io/trail`: who, when, from, to). It also records the event `AdminMIGModeChanged` and the log line `admin write`.
-   - The operator applies the new mode within seconds. Until it does, the card reads "Set on the install object: Dynamic; the operator has not applied it yet". If that line stays, the operator is stopped or reports the spec untrusted: read its conditions (`oc get opengpuaas cluster`).
+   - The operator applies the new mode within seconds. Until it does, the card's headline reads "MIG mode: Static in force (detected: Static); set on the install object (what the operator reads): Dynamic, not applied yet", and its button already follows the install object. If that line stays, the operator is stopped or reports the spec untrusted: read its conditions (`oc get opengpuaas cluster`).
    - Then each pool whose driver publishes the other mode shows **Mode mismatch** (condition `MIGModeMismatch`), and the card warns "Set and detected differ: …" with the pools that take no new reservation.
    - The portal refuses the switch while the operator reports the spec untrusted (a cluster administrator reviews it with `oc` first, see the install guide, "Check an existing `OpenGPUaaS`"), and answers "Changed since you looked" when the `OpenGPUaaS` changed after the confirmation page was drawn.
 4. **Change the driver, outside OpenGPUaaS.** A cluster administrator sets the NVIDIA DRA driver's `DynamicMIG` feature gate (on for Dynamic, off for Static) in the driver's own installation (its Helm values, or the GPU Operator's ClusterPolicy, as the driver documents), then restarts the driver's GPU kubelet plugin. With the gate on, the driver deletes the static partitions it did not create. Going back to Static, cut the layout again (install guide, "Cut a static MIG layout") and restart the plugin.
@@ -140,13 +145,13 @@ One MIG mode applies to the whole cluster: **Static** (the default) or **Dynamic
    oc get gpupools -o custom-columns='POOL:.metadata.name,MODE:.status.migMode,MISMATCH:.status.conditions[?(@.type=="MIGModeMismatch")].status'
    ```
 
-   The **MIG mode** card shows no warning, and its line "Last change: …" names the change, who made it and when.
+   The **MIG mode** card shows no warning, and its list "Switches, newest first" names the last ten switches, who made each and when; the History on Reservations lists them too, as "Install".
 6. **Undo.** The same steps the other way. Going back to Static clears the Technology Preview acknowledgment.
 
 ### Read the usage and the billing report, and export it
 
 1. Open **Reservations** in the Administration menu. The usage of each reservation (active, idle since, release at) and its peak over the reserved size are in its row and its detail panel. The page queries no monitoring system: the figures are those the platform publishes on each reservation, at most every 5 minutes.
-2. Open **Billing** in the Administration menu (the **Billing** above it is a user's own report). Choose the month and how to group (team, organisation, namespace, pool, card model or kind), then press **Show report**.
+2. Open **Billing (all teams)** in the Administration menu (the **Billing** above it is your own teams' report). Choose the month and how to group (team, namespace, pool, card model or kind; organisation too when an organisation key is set), then press **Show report**.
 3. Press **Export CSV** or **Export JSON** for every billable interval of the month, for a billing system. Each interval names the node of its GPU (column `node`, last). The node of a reservation is also in `oc get gpureservation -A` (column Node), and on the Inventory and Pools pages each card reads "Card 1 on node" and the node, for administrators only. A month still running shows "As of" and its figures grow; a closed month no longer changes.
 4. Hours without a price weight are shown as unpriced, never as zero: set a price weight on the **Pools** page so that later hours are priced.
 
@@ -155,7 +160,7 @@ One MIG mode applies to the whole cluster: **Static** (the default) or **Dynamic
 The **Overview**, first in the Administration menu, shows the last 30 days of every pool on one page. The portal draws each chart itself: no JavaScript, no monitoring system. Days and hours are UTC. Each chart has a **Show … as table** with the same figures.
 
 1. **Capacity and idle memory**, per pool. A stacked area of the memory held and active, held and idle, unavailable (the free memory of unhealthy cards and cards in maintenance) and free, hour by hour. Beside it, the idle share of the held memory per day, and a sentence for the last 24 hours. Source: the pool's history. The cards are on the **Pools** page.
-2. **GB-hours this month**, per pool. A bar per team, with a mark at the team's quota times the hours since the month began. The figures are those of the **Billing** page, from the billing records; at most 12 teams by name, the others together. The full report is on **Billing**.
+2. **GB-hours this month**, per pool. A bar per team, with a mark at the team's quota times the hours since the month began. The figures are those of the **Billing (all teams)** page, from the billing records; at most 12 teams by name, the others together. The full report is on **Billing (all teams)**.
 3. **Demand**. The requests refused per day, by reason (the two most frequent by name, the others together), and the median wait from request to reserved per day. Source: the pools' daily counts. Each pool's last 24 hours are on **Pools**.
 4. **Reservations started and ended** per day, from the billing records: a reservation starts when it first holds a GPU and ends when its record is closed. The reservations themselves are on **Reservations**.
 
@@ -184,7 +189,7 @@ They answer "do we need more cards, and in which pool".
 2. Choose the month and, if needed, a namespace, a team or a pool, then press **Filter**. The rows are the reservations with a billing record in that month that have ended, newest end first, at most 200 ("Showing 200 of N": filter to see the others). **From** sorts by start. The team shown, and matched by the team filter, is the one billed when the reservation ended.
 3. Each row says how the reservation ended: **Released** (deleted by a user or an administrator), **Expired**, **Idle** (released for inactivity), **Reclaimed** ("Reclaim now") or **Deleted** (gone without the controller's release; the end time is an estimate).
 
-The view reads the billing records, so it reaches back exactly as far as the billing retention (13 months unless changed on the `OpenGPUaaS`) and lists only reservations that held a GPU; a reservation refused or never placed leaves no record. The record does not name who requested or deleted a reservation: the History and the portal's log do. For every interval of a month, use the exports of the Administration menu's **Billing**. Users see the rows of their own namespaces under **Past reservations** on My namespaces (this month and the last, at most 20 per namespace), under the rule of the billing exports: only a namespace whose reservations they may list and that has a team, and only the reservations billed to that team.
+The view reads the billing records, so it reaches back exactly as far as the billing retention (13 months unless changed on the `OpenGPUaaS`) and lists only reservations that held a GPU; a reservation refused or never placed leaves no record. The record does not name who requested or deleted a reservation: the History and the portal's log do. For every interval of a month, use the exports of the Administration menu's **Billing (all teams)**. Users see the rows of their own namespaces under **Past reservations** on My namespaces (this month and the last, at most 20 per namespace), under the rule of the billing exports: only a namespace whose reservations they may list and that has a team, and only the reservations billed to that team.
 
 ### What each alert means and what to do
 
@@ -345,7 +350,7 @@ How they behave:
 
 Only holders of the `opengpuaas-admin` role see these pages. A fresh install has none unless `scripts/install.sh` was given `--admin-user` or `--admin-group`. Add or remove administrators with `scripts/grant-admin.sh --user <name>` (or `--group <name>`, `--remove` to withdraw), which keeps them in one ClusterRoleBinding, `opengpuaas-admins`, and refuses `system:` names such as `system:authenticated`. The portal asks the API server, fresh on every request, whether the user holds the marker permission (verb `administer` on `gpureservations/admin`). Anyone else gets "not found" on every `/admin` route, so the surface is not advertised; a failed review answers 503. Every write goes through the portal's write path (fresh identity, CSRF token bound to the identity, Origin check, body limit, 10 writes per minute per identity) and produces one structured log line.
 
-The pages, in the Administration group of the side menu (the Approvals entry shows the number of requests waiting):
+The pages, in the Administration group of the side menu (the Approvals entry, and the bell in the top bar, show the number of requests waiting on every page):
 
 - **Overview**: the charts of the last 30 days: capacity and idle memory per pool, GB-hours per team this month, demand, and reservations started and ended (see "Read the Overview").
 - **Reservations**: every reservation of every namespace, at most the first 200 matching the filters, with a detail panel per row and an Actions menu (Renew, Make Lifetime, Approve or Refuse a waiting request, Delete, Reclaim now). Each write carries the identity of the reservation the page showed; if it changed meanwhile, the portal answers "Changed since you looked" and writes nothing. The **History** below the table shows the 50 most recent events about reservations, newest first; it is best effort (events expire, and whoever may create events in a namespace may write one), and a row whose source is neither the controller nor the portal is marked. A link under the table opens **Past reservations** (`/admin/past`), the reservations that ended, from the billing records.
@@ -353,9 +358,9 @@ The pages, in the Administration group of the side menu (the Approvals entry sho
 - **Teams**: the teams, their namespaces, their use per pool and their warnings; a team's page sets its access, quota and lifetime overrides per pool, switches the team on or off, and shows its trail.
 - **Pools**: each pool's mode, cards (each with its node and its charts of the last 24 hours), service level, quota and lifetime limit per team, price weights, whole-card marking and trail, and the card models without a pool.
 - **Settings**: the label keys, service levels, idle settings, MIG mode and billing retention in force, read only, with a preview of other label keys and the commands a cluster administrator runs; a cluster administrator may switch the MIG mode there with his own token.
-- **Approvals**: the Lifetime requests waiting for a decision.
-- **Fragmentation**: per pool and card, what is in use, the shapes left and the reservations that hold each card.
-- **Billing**: each team's and organisation's monthly consumption and cost units, and the exports.
+- **Approvals**: the Lifetime requests waiting for a decision; a request the team's lifetime limit of 0 blocks offers **Set a lifetime limit**, the form of the team or of the pool with the request's size proposed.
+- **Fragmentation**: per pool and card, what is in use, the free slices and the reservations that hold each card.
+- **Billing (all teams)**: each team's and organisation's monthly consumption and cost units, and the exports.
 - **Guide**: this guide.
 
 ## Metrics

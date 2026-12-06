@@ -188,8 +188,9 @@ func TestPortalPoolFullMessage(t *testing.T) {
 
 // TestPortalExtendStopsAtMaximum: My namespaces offers Extend in whole days
 // up to the creation plus the level's maximum (720h at level default); more
-// days are refused with the policy's words and nothing changes; the days
-// left are accepted, and Extend is then no longer offered.
+// days are refused with the portal's sentence (decision 42: the days still
+// addable, before admission is asked) and nothing changes; the days left
+// are accepted, and Extend is then no longer offered.
 func TestPortalExtendStopsAtMaximum(t *testing.T) {
 	s := newLevelsSession(t, "e2e-portal-extend")
 	ga := newAssignment(s.mine, "e2e-extend") // 1h
@@ -199,13 +200,14 @@ func TestPortalExtendStopsAtMaximum(t *testing.T) {
 	body := s.page(t, "/namespaces", "My namespaces offers Extend for "+ga.Name, func(b string) bool {
 		return strings.Contains(b, `action="`+path+`"`)
 	})
-	if !strings.Contains(textOfHTML(s.card(body)), "(30 days in total at level default)") || !strings.Contains(s.card(body), `max="29"`) {
+	const bound = "You can add up to 29 more days; the maximum at level default is 30 days in total."
+	if !strings.Contains(textOfHTML(s.card(body)), bound) || !strings.Contains(s.card(body), `max="29"`) {
 		t.Errorf("the Extend form does not stop at the maximum: %.800s", textOfHTML(s.card(body)))
 	}
 	form := pageForm(t, body, path)
 	form.fields.Set("days", "30")
 	code, _, resp, err := portalPost(s.c, s.host, path, form.fields)
-	if err != nil || code != http.StatusUnprocessableEntity || !strings.Contains(textOfHTML(resp), "exceeds the maximum of level default (720h") {
+	if err != nil || code != http.StatusUnprocessableEntity || !strings.Contains(textOfHTML(resp), bound) {
 		t.Errorf("30 more days: %d (%v), want 422; body %.500s", code, err, textOfHTML(resp))
 	}
 	form.fields.Set("days", "29")

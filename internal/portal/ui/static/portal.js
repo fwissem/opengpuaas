@@ -1,6 +1,7 @@
 // Improves the pages; nothing depends on it. Every action is a form the
 // server checks, and a result is already on the page as an alert.
-// No inline script, no framework, no network request; the reader's choices
+// No inline script, no framework; one network request, the same-origin
+// version poll of the pages of figures (decision 45); the reader's choices
 // stay in the browser's local storage.
 // Loaded in <head>, not deferred: the two statements below run before the
 // first paint; everything else waits for DOMContentLoaded.
@@ -26,6 +27,8 @@
     var set = function (light) {
       root.classList.toggle('pf-v6-theme-dark', !light);
       button.setAttribute('aria-pressed', String(light));
+      // The label names what pressing does (decision 42).
+      button.textContent = light ? 'Switch to dark theme' : 'Switch to light theme';
     };
     set(!root.classList.contains('pf-v6-theme-dark'));
     button.hidden = false;
@@ -96,9 +99,15 @@
   // Without script the name links to the panel, which CSS shows while it is
   // the target; the script adds aria-expanded and aria-controls.
   function panels() {
+    // The panels open before a live reload (decision 45) open again; the
+    // key is read and cleared on every page, so it never outlives its reload.
+    var target = '', reopen = [];
+    try {
+      reopen = (sessionStorage.getItem(PANELS) || '').split('\n');
+      sessionStorage.removeItem(PANELS);
+    } catch (e) { /* storage off: the panels start closed */ }
     var toggles = document.querySelectorAll('a.toggle');
     if (!toggles.length) return;
-    var target = '';
     try {
       target = decodeURIComponent(location.hash.slice(1));
     } catch (e) {
@@ -114,7 +123,7 @@
         link.setAttribute('aria-expanded', open ? 'true' : 'false');
       };
       var flip = function () { set(!panel.classList.contains('is-open')); };
-      set(target === panel.id);
+      set(target === panel.id || reopen.indexOf(panel.id) >= 0);
       link.addEventListener('click', function (e) { e.preventDefault(); flip(); });
       link.closest('tr').addEventListener('click', function (e) {
         if (!e.target.closest('a, button, input, label, select, details')) flip();
@@ -122,11 +131,18 @@
     });
   }
 
-  // The row menus (details.kebab): one open at a time, closed by a click
-  // elsewhere or by Escape, which gives the focus back to its toggle.
+  // The row menus (details.kebab): one open at a time (opening one closes
+  // the others, decision 42), closed by a click elsewhere or by Escape,
+  // which gives the focus back to its toggle.
   function menus() {
     var all = document.querySelectorAll('details.kebab');
     if (!all.length) return;
+    all.forEach(function (d) {
+      d.addEventListener('toggle', function () {
+        if (!d.open) return;
+        all.forEach(function (o) { if (o !== d && o.open) o.open = false; });
+      });
+    });
     document.addEventListener('click', function (e) {
       all.forEach(function (d) { if (d.open && !d.contains(e.target)) d.open = false; });
     });
@@ -189,6 +205,107 @@
     document.addEventListener('click', function (e) { if (!sidebar.contains(e.target) && !toggle.contains(e.target)) close(); });
   }
 
+  // The pages of figures update by themselves (decision 45). Every 10 s the
+  // script asks /api/v1/version for the version of what this reader may see
+  // (the server computes it from its caches) and, when it moved, reloads
+  // the page, keeping the scroll position and the open panels. Never while
+  // a form field has the focus, a row menu is open or a form holds unsaved
+  // input: then a quiet "New figures: reload" bar, once. Nothing while the
+  // tab is hidden; the poll stops after a refusal or an error of the server
+  // and after 30 minutes without interaction (the page then stays as it is
+  // until the reader comes back and reloads). A page that refreshes itself
+  // (the in-flight meta of My namespaces) is left to its meta, so it is not
+  // reloaded twice. Without script, every page keeps working as before.
+  var POLL_MS = 10000, IDLE_MS = 30 * 60 * 1000, SCROLL = 'opengpuaas-scroll', PANELS = 'opengpuaas-panels';
+
+  // Writes the count of the Lifetime requests waiting on the bell and the
+  // Approvals entry's badge in place; both exist only on a page rendered
+  // with a count above zero (a page rendered at zero reloads instead).
+  function bell(n) {
+    var el = document.getElementById('approvals-bell');
+    if (!el) return;
+    el.hidden = n === 0;
+    el.querySelector('.pf-v6-c-badge').textContent = n;
+    el.querySelector('.pf-v6-screen-reader').textContent = ' Lifetime request' + (n === 1 ? '' : 's') + ' waiting';
+    var badge = document.querySelector('.pf-v6-c-nav a[href="/admin/approvals"] .pf-v6-c-badge');
+    if (!badge) return;
+    badge.hidden = n === 0;
+    if (badge.firstChild && badge.firstChild.nodeType === 3) badge.firstChild.nodeValue = n;
+  }
+
+  function live() {
+    // The baseline is the page's own version, rendered on the body: a
+    // change between the render and the first poll reloads the page.
+    var version = document.body.dataset.live, bar = null, last = Date.now(), timer;
+    if (!version || document.querySelector('meta[http-equiv="refresh"]')) return;
+    var touch = function () { last = Date.now(); };
+    ['pointerdown', 'keydown', 'scroll'].forEach(function (t) { document.addEventListener(t, touch, { passive: true }); });
+    // A field with the focus, an open row menu, or a form whose values are
+    // no longer the ones the page came with.
+    var busy = function () {
+      var a = document.activeElement;
+      if (a && (a.matches('input, textarea, select') || a.closest('details[open]'))) return true;
+      return Array.prototype.some.call(document.forms, function (f) {
+        return Array.prototype.some.call(f.elements, function (el) {
+          if (el.type === 'checkbox' || el.type === 'radio') return el.checked !== el.defaultChecked;
+          if (el.tagName === 'SELECT') {
+            var d = Array.prototype.findIndex.call(el.options, function (o) { return o.defaultSelected; });
+            return el.selectedIndex !== (d < 0 ? 0 : d);
+          }
+          return 'defaultValue' in el && el.value !== el.defaultValue;
+        });
+      });
+    };
+    var reload = function () {
+      try {
+        sessionStorage.setItem(SCROLL, String(window.scrollY));
+        sessionStorage.setItem(PANELS, Array.prototype.map.call(document.querySelectorAll('tr.detail.is-open'), function (p) { return p.id; }).join('\n'));
+      } catch (e) { /* storage off: the page reloads at its top */ }
+      location.reload();
+    };
+    var showBar = function () {
+      if (bar) return;
+      bar = document.createElement('div');
+      bar.className = 'live-bar';
+      bar.setAttribute('role', 'status');
+      bar.appendChild(document.createTextNode('New figures: '));
+      var link = document.createElement('a');
+      link.href = location.href;
+      link.textContent = 'reload';
+      link.addEventListener('click', function (e) { e.preventDefault(); reload(); });
+      bar.appendChild(link);
+      var body = document.querySelector('.pf-v6-c-page__main-body');
+      body.insertBefore(bar, body.firstChild);
+    };
+    var stop = function () { clearInterval(timer); };
+    var tick = function () {
+      if (document.visibilityState !== 'visible') return;
+      if (Date.now() - last > IDLE_MS) { stop(); return; }
+      fetch('/api/v1/version', { headers: { Accept: 'application/json' }, credentials: 'same-origin', cache: 'no-store' }).then(function (res) {
+        if (!res.ok) { stop(); return null; }
+        return res.json();
+      }).then(function (data) {
+        if (!data) return;
+        if (typeof data.approvals === 'number') bell(data.approvals);
+        if (data.v === version) return;
+        if (busy()) showBar(); else reload();
+      }).catch(function () { /* a network blip: the next tick asks again */ });
+    };
+    document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') { touch(); tick(); } });
+    tick();
+    timer = setInterval(tick, POLL_MS);
+  }
+
+  // The scroll position stored before a live reload.
+  function restoreScroll() {
+    try {
+      var y = sessionStorage.getItem(SCROLL);
+      if (y === null) return;
+      sessionStorage.removeItem(SCROLL);
+      window.scrollTo(0, Number(y));
+    } catch (e) { /* storage off: the browser's own position */ }
+  }
+
   document.addEventListener('DOMContentLoaded', theme);
   document.addEventListener('DOMContentLoaded', toasts);
   document.addEventListener('DOMContentLoaded', menu);
@@ -196,4 +313,6 @@
   document.addEventListener('DOMContentLoaded', localTimes);
   document.addEventListener('DOMContentLoaded', panels);
   document.addEventListener('DOMContentLoaded', menus);
+  document.addEventListener('DOMContentLoaded', restoreScroll);
+  document.addEventListener('DOMContentLoaded', live);
 })();

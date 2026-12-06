@@ -399,6 +399,8 @@ func (s *Server) handleAdminPoolsPage(w http.ResponseWriter, r *http.Request) {
 	if params == nil || lerr != nil {
 		page.LevelsProblem = "The service levels cannot be read now: the service level offers the default pool, grant only and each pool's current level."
 	}
+	// The requests waiting, from the list this page reads anyway (decision 41).
+	s.setApprovalsWaiting(countUndecided(reservations.Items))
 	page.Rows = poolRows(inv, objs.Items, reservations.Items, levels, s.now())
 	for i := range page.Rows {
 		if j := slices.IndexFunc(objs.Items, func(o v1alpha1.GPUPool) bool { return o.Name == page.Rows[i].Name }); j >= 0 {
@@ -411,14 +413,53 @@ func (s *Server) handleAdminPoolsPage(w http.ResponseWriter, r *http.Request) {
 	if keys, err := s.keysOf(data, perr); err == nil {
 		s.countBelowLevel(r.Context(), inv, page.Rows, keys, levels)
 	}
+	// What a limit of 0 means (decision 41): the teams that override it.
+	if teamObjs, err := s.gpuTeams(r.Context()); err != nil {
+		s.log.Warn("listing the GPUTeams failed; the pools do not say which teams override the lifetime limit", "error", err)
+	} else {
+		for i := range page.Rows {
+			if page.Rows[i].NoLifetime {
+				page.Rows[i].LifetimeNote, page.Rows[i].LifetimeOverrides = lifetimeNote(teamObjs, page.Rows[i].Name)
+			}
+		}
+	}
+	if pool, size, ok := limitPrefill(r, inv.catalog); ok {
+		for i := range page.Rows {
+			if page.Rows[i].Name == pool && page.Rows[i].Exists {
+				page.Rows[i].LifetimeField, page.Rows[i].Prefill = size, true
+			}
+		}
+	}
 	s.addCardCharts(r.Context(), page.Rows)
 	pd, ok := s.adminPage(w, r, id, "pools")
 	if !ok {
 		return
 	}
 	page.Models = append([]unpooledModel{}, models...)
-	pd.AdminP = page
+	pd.AdminP, pd.Live = page, s.pageVersion(r, id)
 	s.render(w, r, "admin_pools", pd)
+}
+
+// lifetimeNote is what a pool's lifetime limit of 0 means, given the GPUTeams:
+// no Lifetime can become active, or only the teams with an override of their
+// own for pool (named, sorted) can activate one.
+func lifetimeNote(teamObjs []v1alpha1.GPUTeam, pool string) (note, overrides string) {
+	var names []string
+	for i := range teamObjs {
+		for _, p := range teamObjs[i].Spec.Pools {
+			if p.Pool == pool && p.LifetimeLimit != nil && !p.LifetimeLimit.IsZero() {
+				names = append(names, teamObjs[i].Spec.Team)
+			}
+		}
+	}
+	// One sentence per case (round 5): the page says nothing else about it.
+	if len(names) == 0 {
+		return "No Lifetime can become active on this pool until you choose a lifetime limit per team (it is 0): requests keep running as Timed meanwhile.", ""
+	}
+	slices.Sort(names)
+	names = slices.Compact(names)
+	overrides = strings.Join(names, ", ")
+	return "The lifetime limit per team is 0: only the teams with an override of their own (" + overrides + ") can activate a Lifetime here; choose a limit for the other teams.", overrides
 }
 
 // countBelowLevel counts, for each pool opened by a level, the reservations
@@ -483,12 +524,21 @@ type poolAdmin struct {
 	LifetimeField string
 	NoLifetime    bool
 	BelowLevel    int
+	// LifetimeNote says what a limit of 0 means (decision 41): no Lifetime
+	// can become active, or only the teams with an override of their own
+	// (LifetimeOverrides, their names) can activate one; empty when the
+	// GPUTeams cannot be read. Prefill tells that the form was opened from
+	// Approvals: LifetimeField proposes the request's size, the field has the
+	// focus and the save comes back to Approvals.
+	LifetimeNote, LifetimeOverrides string
+	Prefill                         bool
 	// Reserve are the boxes of the cards reserved for whole-card use.
 	Reserve []reserveBox
 	Sizes   []SizeView
 	Cards   []CardView
-	// Version is the resourceVersion the form was made from.
-	Version string
+	// Version is the resourceVersion the form was made from, Generation its
+	// metadata.generation (poolFormCurrent).
+	Version, Generation string
 	// Trail is the object's trail, newest first; Changed tells that the
 	// spec moved since its last entry, ChangedSince when that entry was.
 	Trail        []trailRow
@@ -504,10 +554,10 @@ type poolAdmin struct {
 	// StaticMIG adds the line that the layout changes outside the portal.
 	// MIGMismatch is the message of the condition MIGModeMismatch while True.
 	// Gone are the reservations whose device the driver no longer publishes.
-	MIGBadge, MIGClass     string
-	FixedLayout, StaticMIG bool
-	MIGMismatch            string
-	Gone                   []goneReservation
+	MIGBadge, MIGClass                 string
+	FixedLayout, StaticMIG, DynamicMIG bool
+	MIGMismatch                        string
+	Gone                               []goneReservation
 	// Layouts are the cards with their slices, in the order of Cards.
 	Layouts []cardLayout
 	// CardCharts are the cards' usage charts, in the order of Cards; nil
@@ -724,7 +774,7 @@ func poolRows(inv *InventoryView, objs []v1alpha1.GPUPool, reservations []v1alph
 		}
 		row.MIGBadge, row.MIGClass = migBadge(pv.migMode)
 		row.Versions = pv.VersionsText()
-		row.StaticMIG = pv.migMode == inventory.ModeStatic
+		row.StaticMIG, row.DynamicMIG = pv.migMode == inventory.ModeStatic, pv.migMode == inventory.ModeDynamic
 		row.FixedLayout = row.StaticMIG || pv.migMode == inventory.ModeNone
 		// Every card's slice bar, as on Inventory (decision 37); a mixed
 		// pool draws none.
@@ -744,6 +794,7 @@ func poolRows(inv *InventoryView, objs []v1alpha1.GPUPool, reservations []v1alph
 		if i := slices.IndexFunc(objs, func(o v1alpha1.GPUPool) bool { return o.Name == pv.Name }); i >= 0 {
 			o := &objs[i]
 			row.Exists, row.DisplayName, row.Version = true, o.Spec.DisplayName, o.ResourceVersion
+			row.Generation = strconv.FormatInt(o.Generation, 10)
 			row.Enabled, row.Default, row.WholeCard = o.Spec.Enabled, o.Spec.Default, o.Spec.IsWholeCard()
 			row.QuotaField, row.QuotaText = gbField(o.Spec.TeamQuota), gbText(o.Spec.TeamQuota)
 			row.Level, row.LifetimeField = o.Spec.Level, gbField(o.Spec.LifetimeLimit)
@@ -872,6 +923,19 @@ var errMode = errors.New("the mode is " + string(v1alpha1.PoolModeSliced) + " or
 // Route of the pool edit form's write.
 const routeAdminPool = "/admin/pools/{pool}"
 
+// poolFormCurrent tells whether a pool form was made from the pool as it is:
+// the same resourceVersion, or the same generation (only the status moved:
+// the controller writes it while a maintenance runs or the sizes change, and
+// a confirmation page widens the window). The write itself is made on the
+// pool just read, with its resourceVersion.
+func poolFormCurrent(form url.Values, gp *v1alpha1.GPUPool) bool {
+	if form.Get(formVersion) == gp.ResourceVersion {
+		return true
+	}
+	gen := form.Get("generation")
+	return gen != "" && gen == strconv.FormatInt(gp.Generation, 10)
+}
+
 func (s *Server) handleAdminPoolSave(w http.ResponseWriter, r *http.Request, id auth.Identity, _ FreshChecker) {
 	if !s.allowWrite(w, r, id) {
 		return
@@ -897,7 +961,7 @@ func (s *Server) handleAdminPoolSave(w http.ResponseWriter, r *http.Request, id 
 		s.refuseUnavailable(w, r)
 		return
 	}
-	if r.PostForm.Get(formVersion) != gp.ResourceVersion {
+	if !poolFormCurrent(r.PostForm, &gp) {
 		s.adminRefuse(w, r, id, routeAdminPools, "Back to the pools",
 			http.StatusConflict, changedTitle, changedAdminText)
 		return
@@ -961,18 +1025,79 @@ func (s *Server) handleAdminPoolSave(w http.ResponseWriter, r *http.Request, id 
 			http.StatusUnprocessableEntity, invalidTitle, err.Error()+".")
 		return
 	}
+	// A save made from Approvals returns there (decision 41).
+	done := doneTarget(r, routeAdminPools+"#pool-"+name)
 	if equality.Semantic.DeepEqual(gp.Spec, next.Spec) {
-		redirectDone(w, r, routeAdminPools+"#pool-"+name, "no-change")
+		redirectDone(w, r, done, "no-change")
 		return
 	}
-	what := poolChange(name, gp.Spec, next.Spec)
+	title := plainPoolTitle(s.catalog(r.Context()), name)
+	if !s.confirmChange(w, r, id, change{title: "Change pool " + title + "?", verb: "Save", undo: undoBySettingBack,
+		back: routeAdminPools + "#pool-" + name, effects: s.poolReductions(r.Context(), name, title, gp.Spec, next.Spec)}) {
+		return
+	}
+	what := poolChange(title, gp.Spec, next.Spec)
 	addTrail(next, s.newTrailEntry(id, what, gp.Generation+1))
 	if !s.commitAdmin(w, r, id, next, false, routeAdminPools, "Back to the pools") {
 		return
 	}
 	s.adminAudit(r.Context(), id, verbUpdate, resourceGPUPools, "", name, clusterRef(kindGPUPool, next),
 		reasonAdminPoolSaved, what+" (by "+id.User+")", "what", what)
-	redirectDone(w, r, routeAdminPools+"#pool-"+name, "pool-saved")
+	redirectDone(w, r, done, "pool-saved")
+}
+
+// poolReductions says what a save of pool takes away (the rule of 5 Dec
+// 2026): the pool disabled, or its quota or lifetime limit per team lowered
+// below what a team holds in it.
+func (s *Server) poolReductions(ctx context.Context, pool, title string, old, next v1alpha1.GPUPoolSpec) []string {
+	var out []string
+	if old.Enabled && !next.Enabled {
+		out = append(out, "Pool "+title+" is disabled: no new reservation in it for any team; running reservations keep running.")
+	}
+	if old.Default && !next.Default {
+		out = append(out, "Pool "+title+" is no longer open to every team: a team without a grant on it (or below its level) takes no new reservation and no renewal in it; running reservations are flagged and keep running.")
+	}
+	// The most a team holds in the pool, and the most by active Lifetime
+	// reservations; unknown when the inventory or the teams cannot be read.
+	var held, heldLifetime *resource.Quantity
+	inv, err := s.inventory.View(ctx, false)
+	td, terr := s.readTeams(ctx)
+	if err == nil && terr == nil {
+		byTeam, lifetimeByTeam := map[string]resource.Quantity{}, map[string]resource.Quantity{}
+		for _, h := range inv.quotaHeld[pool] {
+			m, ok := td.snap.Of(h.Namespace)
+			if !ok {
+				continue
+			}
+			q := byTeam[m.Team]
+			q.Add(h.Memory)
+			byTeam[m.Team] = q
+			if h.Lifetime {
+				q := lifetimeByTeam[m.Team]
+				q.Add(h.Memory)
+				lifetimeByTeam[m.Team] = q
+			}
+		}
+		held, heldLifetime = mostHeld(byTeam), mostHeld(lifetimeByTeam)
+	}
+	if lowered(old.TeamQuota, next.TeamQuota, held) {
+		out = append(out, "The quota per team in pool "+title+" becomes "+gbText(next.TeamQuota)+" while "+heldText(held)+" by one team: no new reservation for a team over it until it frees some; running reservations keep running.")
+	}
+	if lowered(old.LifetimeLimit, next.LifetimeLimit, heldLifetime) {
+		out = append(out, "The lifetime limit per team in pool "+title+" becomes "+gbText(next.LifetimeLimit)+" while "+heldText(heldLifetime)+" by one team's active Lifetime reservations: no Lifetime request is activated for a team over it until it frees some.")
+	}
+	return out
+}
+
+// mostHeld is the largest of the figures by team, zero when there is none.
+func mostHeld(byTeam map[string]resource.Quantity) *resource.Quantity {
+	var most resource.Quantity
+	for _, q := range byTeam {
+		if q.Cmp(most) > 0 {
+			most = q
+		}
+	}
+	return &most
 }
 
 // clusterRef is the event reference of a cluster-scoped object of this API.
@@ -1006,6 +1131,7 @@ func poolChange(pool string, old, next v1alpha1.GPUPoolSpec) string {
 	if !slices.Equal(old.WholeCardOnlyCards, next.WholeCardOnlyCards) {
 		parts = append(parts, "cards reserved for whole-card use: "+cardsChange(old.WholeCardOnlyCards, next.WholeCardOnlyCards))
 	}
+	// pool is the display name (decision 42: the trail reads as the page).
 	return "Pool " + pool + ": set " + strings.Join(parts, ", ")
 }
 
@@ -1117,7 +1243,7 @@ func (s *Server) savePricing(w http.ResponseWriter, r *http.Request, id auth.Ide
 		s.adminRefuse(w, r, id, routeAdminPools, "Back to the pools", http.StatusUnprocessableEntity, invalidTitle, err.Error()+".")
 		return
 	}
-	what = "Pool " + gp.Name + ": pricing: " + what
+	what = "Pool " + plainPoolTitle(s.catalog(r.Context()), gp.Name) + ": pricing: " + what
 	addTrail(next, s.newTrailEntry(id, what, gp.Generation+1))
 	if !s.commitAdmin(w, r, id, next, false, routeAdminPools, "Back to the pools") {
 		return

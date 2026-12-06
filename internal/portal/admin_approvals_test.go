@@ -1,6 +1,7 @@
 package portal
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -125,6 +126,103 @@ func TestAdminApprovalsPageListsTheWaitingRequests(t *testing.T) {
 	}
 }
 
+// Decision 41: a request blocked by a lifetime limit of 0 offers the fix in
+// one step. "Set a lifetime limit" opens the team's form on the pool with the
+// request's size proposed and the save coming back to Approvals; a team with
+// no GPUTeam gets the pool's form, whose limit applies to every team. A
+// request that fits offers nothing.
+func TestAdminApprovalsOffersToSetALifetimeLimit(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	setLifetimeLimit(s, "")
+	waitingLifetimeRequest(s, "team-b", "wanted")
+	s.kube.gpuTeams = []v1alpha1.GPUTeam{teamObject("team-b", "team-b")}
+	body := s.do(http.MethodGet, "/admin/approvals", "root").Body.String()
+	f := formTo(t, body, "/admin/approvals/team-b/wanted/approve")
+	const teamLink = `<a class="btn btn-secondary" href="/admin/teams/team-b?pool=pool-a&amp;lifetime=20&amp;back=approvals#lifetimeLimit-pool-a">Set a lifetime limit</a>`
+	if !strings.Contains(f.HTML, "disabled") || !strings.Contains(f.HTML, teamLink) {
+		t.Errorf("the approve form of a request blocked by limit 0 lacks the disabled button or the action:\n%s", f.HTML)
+	}
+	// The instruction once (decision 42): the Lifetime limit cell keeps the chip alone.
+	if !strings.Contains(body, `<td><span class="label label-orange">limit 0</span></td>`) {
+		t.Errorf("the Lifetime limit cell repeats the instruction:\n%s", textOf(mainContent(body)))
+	}
+	s.kube.gpuTeams = nil
+	body = s.do(http.MethodGet, "/admin/approvals", "root").Body.String()
+	const poolLink = `<a class="btn btn-secondary" href="/admin/pools?pool=pool-a&amp;lifetime=20&amp;back=approvals#lifetimeLimit-pool-a">Set a lifetime limit</a>`
+	if f := formTo(t, body, "/admin/approvals/team-b/wanted/approve"); !strings.Contains(f.HTML, poolLink) {
+		t.Errorf("without a GPUTeam the action does not open the pool's form:\n%s", f.HTML)
+	}
+	setLifetimeLimit(s, "40Gi")
+	s.clk.Advance(InventoryCacheTTL) // the limits come from the cached inventory
+	if body := s.do(http.MethodGet, "/admin/approvals", "root").Body.String(); strings.Contains(body, "Set a lifetime limit") {
+		t.Error("a request that fits offers the action")
+	}
+}
+
+// The forms the action opens (decision 41): the lifetime-limit field of the
+// named pool proposes the size and a hidden field brings the save back to
+// Approvals; the prefill is taken whole or not at all, only for a listed pool,
+// a size the pool offers and the fixed return target; the save with it
+// answers with Approvals, any other return value with the page as always.
+func TestLifetimeLimitFormPrefilledFromApprovals(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	s.kube.gpuTeams = []v1alpha1.GPUTeam{teamObject("team-b", "team-b")}
+	const query = "pool=pool-a&lifetime=20&back=approvals"
+	body := s.do(http.MethodGet, "/admin/teams/team-b?"+query, "root").Body.String()
+	f := formTo(t, body, "/admin/teams/team-b/pools/pool-a")
+	if f.Fields.Get(formLifetimeLimit) != "20" || f.Fields.Get("back") != "approvals" || !strings.Contains(f.HTML, " autofocus") || !strings.Contains(f.HTML, "back to Approvals") {
+		t.Errorf("the team form is not prefilled for Approvals: %v\n%s", f.Fields, f.HTML)
+	}
+	if other := formTo(t, body, "/admin/teams/team-b/pools/pool-b"); other.Fields.Get(formLifetimeLimit) != "" || other.Fields.Get("back") != "" {
+		t.Errorf("another pool's form is prefilled: %v", other.Fields)
+	}
+	// A lifetime limit is a quota, not a request size (security delta review
+	// of round 7): any whole-GB value is proposed, so the "short" link's
+	// total (limit + needed - left) prefills the form too.
+	short := formTo(t, s.do(http.MethodGet, "/admin/pools?pool=pool-a&lifetime=40&back=approvals", "root").Body.String(), "/admin/pools/pool-a")
+	if short.Fields.Get(formLifetimeLimit) != "40" || short.Fields.Get("back") != "approvals" || !strings.Contains(short.HTML, `name="back"`) {
+		t.Errorf("the short link does not prefill the pool form: %v", short.Fields)
+	}
+	for _, bad := range []string{"pool=pool-a&lifetime=0&back=approvals", "pool=pool-a&lifetime=20Gi&back=approvals",
+		"pool=nope&lifetime=20&back=approvals", "pool=pool-a&lifetime=20&back=https://evil.example/", "pool=pool-a&lifetime=20"} {
+		body := s.do(http.MethodGet, "/admin/teams/team-b?"+bad, "root").Body.String()
+		if f := formTo(t, body, "/admin/teams/team-b/pools/pool-a"); f.Fields.Get(formLifetimeLimit) != "" || f.Fields.Get("back") != "" {
+			t.Errorf("%s prefilled the form: %v", bad, f.Fields)
+		}
+	}
+	rec := s.adminPost(t, "/admin/teams/team-b/pools/pool-a", "root", teamSave("3", "access", "on", formLifetimeLimit, "20", "back", "approvals"), true)
+	got := s.kube.team("team-b")
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != routeAdminApprovals || got == nil || len(got.Spec.Pools) != 1 || gbField(got.Spec.Pools[0].LifetimeLimit) != "20" {
+		t.Fatalf("the save from Approvals: %d to %q, team %+v", rec.Code, rec.Header().Get("Location"), got)
+	}
+	rec = s.adminPost(t, "/admin/teams/team-b/pools/pool-a", "root", teamSave(got.ResourceVersion, "access", "on", formLifetimeLimit, "30", "back", "/admin"), true)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/admin/teams/team-b" {
+		t.Errorf("a save with another return value: %d to %q, want the team's page", rec.Code, rec.Header().Get("Location"))
+	}
+	// The pool's form, for a team without a GPUTeam.
+	body = s.do(http.MethodGet, "/admin/pools?"+query, "root").Body.String()
+	pf := formTo(t, body, "/admin/pools/pool-a")
+	if pf.Fields.Get(formLifetimeLimit) != "20" || pf.Fields.Get("back") != "approvals" || !strings.Contains(pf.HTML, " autofocus") ||
+		!strings.Contains(pf.HTML, "every team") || !strings.Contains(pf.HTML, "back to Approvals") {
+		t.Errorf("the pool form is not prefilled for Approvals: %v\n%s", pf.Fields, pf.HTML)
+	}
+	if other := formTo(t, body, "/admin/pools/pool-b"); other.Fields.Get(formLifetimeLimit) != "" || other.Fields.Get("back") != "" {
+		t.Errorf("another pool's form is prefilled: %v", other.Fields)
+	}
+	rec = s.adminPost(t, "/admin/pools/pool-a", "root", poolSave("7", "enabled", "on", formLifetimeLimit, "20", "back", "approvals"), true)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != routeAdminApprovals || gbField(s.kube.pool("pool-a").Spec.LifetimeLimit) != "20" {
+		t.Errorf("the pool save from Approvals: %d to %q, limit %v", rec.Code, rec.Header().Get("Location"), s.kube.pool("pool-a").Spec.LifetimeLimit)
+	}
+	// A normal user: not found, as on every Admin route.
+	for _, path := range []string{"/admin/teams/team-b?" + query, "/admin/pools?" + query} {
+		if rec := s.do(http.MethodGet, path, "alice"); rec.Code != http.StatusNotFound {
+			t.Errorf("GET %s by a user: %d, want 404", path, rec.Code)
+		}
+	}
+}
+
 func TestAdminApprovalsApproveDisabledWhenItDoesNotFit(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -132,9 +230,11 @@ func TestAdminApprovalsApproveDisabledWhenItDoesNotFit(t *testing.T) {
 		active      string
 		want        []string
 	}{
-		{"no limit set", "", "", []string{"The lifetime limit of team team-b on", "is 0", `href="/admin/pools#pool-pool-a"`, `href="/admin/teams/team-b"`}},
+		// The instruction once, with its action (decision 42): no second pair of links in the Lifetime limit cell.
+		{"no limit set", "", "", []string{"The lifetime limit of team team-b on", "is 0", "Set a lifetime limit", "back=approvals#lifetimeLimit-pool-a"}},
 		{"limit 0", "0", "", []string{"is 0"}},
-		{"short", "30Gi", "20Gi", []string{"10 GB left of 30 GB", "20 GB needed"}},
+		// Round 5: the action proposes the total needed, 30 + 20 - 10 GB.
+		{"short", "30Gi", "20Gi", []string{"10 GB left of 30 GB", "20 GB needed", "Set a lifetime limit", "lifetime=40&amp;back=approvals"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -227,8 +327,14 @@ func TestAdminRefuseWritesTheReason(t *testing.T) {
 	if got == nil || got.Decision != v1alpha1.DecisionRefused || got.By != "root" || got.Reason != "no room this quarter" {
 		t.Fatalf("approval %+v", got)
 	}
-	if len(trailOf(s.kube.get("team-b", "wanted"))) != 1 || len(s.kube.writes) != 1 {
-		t.Errorf("writes %v", s.kube.writes)
+	// The trail carries the typed reason (decision 42), not a field name.
+	if tr := trailOf(s.kube.get("team-b", "wanted")); len(tr) != 1 || len(s.kube.writes) != 1 || tr[0].What != "Refused Lifetime for team-b/wanted: no room this quarter" {
+		t.Errorf("writes %v, trail %+v", s.kube.writes, tr)
+	}
+	// The toast of a refusal is neutral, not a green success (decision 42).
+	page := s.do(http.MethodGet, "/admin/approvals", "root", "Cookie", flashCookie+"=lifetime-refused").Body.String()
+	if !strings.Contains(page, `<div class="pf-v6-c-alert pf-m-inline pf-m-info" role="status" data-toast>`) || !strings.Contains(page, `<span class="pf-v6-screen-reader">Info alert: </span>Lifetime refused.`) || strings.Contains(page, "pf-m-success") {
+		t.Errorf("the refusal toast is not a neutral info alert:\n%s", mainContent(page))
 	}
 }
 
@@ -715,4 +821,70 @@ func formAction(body, action string) bool {
 		}
 	}
 	return false
+}
+
+// Security review of decision 41: the prefill trims the query values before
+// they reach the form.
+func TestLimitPrefillTrimsTheQuery(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	r := httptest.NewRequest(http.MethodGet, "/admin/teams/team-b?pool=+pool-a+&lifetime=+20+&back=approvals", nil)
+	pool, size, ok := limitPrefill(r, s.srv.catalog(t.Context()))
+	if !ok || pool != "pool-a" || size != "20" {
+		t.Errorf("limitPrefill = %q, %q, %v; want pool-a, 20, true", pool, size, ok)
+	}
+}
+
+// Code review of decision 41: a request of a size that is not a whole number
+// of GB (set with oc) proposes the next whole GB, so the prefill, and the
+// return to Approvals with it, are never lost.
+func TestLimitPrefillLinkProposesWholeGB(t *testing.T) {
+	t.Parallel()
+	size := resource.MustParse("2560Mi")
+	link := limitPrefillLink(&teamData{}, "team-b", "pool-a", &size)
+	if want := "/admin/pools?pool=pool-a&lifetime=3&back=approvals#lifetimeLimit-pool-a"; link != want {
+		t.Errorf("link %q, want %q", link, want)
+	}
+}
+
+// Code review of decision 41: while the reservations cannot be listed, the
+// count of 0 is kept for the cache's lifetime, so an outage costs one list
+// per lifetime, not one per page.
+func TestApprovalsWaitingCachesTheOutage(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	s.failList(&v1alpha1.GPUReservationList{}, errors.New("the API is down"))
+	lists0, _ := s.kube.apiCalls()
+	for range 3 {
+		if n := s.srv.approvalsWaiting(t.Context()); n != 0 {
+			t.Errorf("waiting = %d while the list fails", n)
+		}
+	}
+	if lists, _ := s.kube.apiCalls(); lists-lists0 != 1 {
+		t.Errorf("%d lists for three counts during an outage, want 1", lists-lists0)
+	}
+}
+
+// Round 8 of decision 42: a lifetime-limit save that returns to Approvals
+// reads the limit fresh there, so the row is enabled at once instead of
+// "limit 0" for the inventory cache's lifetime.
+func TestApprovalsReadsTheLimitFreshAfterASave(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	setLifetimeLimit(s, "")
+	waitingLifetimeRequest(s, "team-b", "wanted")
+	body := s.do(http.MethodGet, "/admin/approvals", "root").Body.String()
+	if f := formTo(t, body, "/admin/approvals/team-b/wanted/approve"); !strings.Contains(f.HTML, "disabled") {
+		t.Fatalf("Approve is enabled with a limit of 0:\n%s", f.HTML)
+	}
+	rec := s.adminPost(t, "/admin/pools/pool-a", "root", poolSave(s.kube.pool("pool-a").ResourceVersion, "enabled", "on", formLifetimeLimit, "40", "back", "approvals"), true)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != routeAdminApprovals {
+		t.Fatalf("the save from Approvals: %d to %q", rec.Code, rec.Header().Get("Location"))
+	}
+	setLifetimeLimit(s, "40Gi")        // the cluster has the saved limit; the cached view (5 s) still says 0
+	s.clk.Advance(inventoryMinRefresh) // the save's round trip: a refresh is honoured, the cache alone is not over
+	body = s.do(http.MethodGet, "/admin/approvals", "root", "Cookie", flashCookie+"=pool-saved").Body.String()
+	if f := formTo(t, body, "/admin/approvals/team-b/wanted/approve"); strings.Contains(f.HTML, "disabled") || strings.Contains(body, "limit 0") {
+		t.Errorf("Approvals still shows the old limit right after the save:\n%s", textOf(mainContent(body)))
+	}
 }

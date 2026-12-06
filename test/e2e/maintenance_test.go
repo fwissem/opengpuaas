@@ -59,6 +59,15 @@ func maintenancePost(t *testing.T, admin *http.Client, host, pool, name, value s
 		form.fields[k] = v
 	}
 	code, loc, resp, err := portalPost(admin, host, action, form.fields)
+	if err == nil && code == http.StatusOK {
+		// Clearing a maintenance is confirmed first (the rule of 5 Dec
+		// 2026): the page holds the same form with confirm=yes.
+		confirm := pageForm(t, resp, action)
+		if confirm.fields.Get("confirm") != "yes" || !strings.Contains(resp, "Cancel") {
+			t.Fatalf("POST %s answered a page without the confirmation form; body %.500s", action, resp)
+		}
+		code, loc, resp, err = portalPost(admin, host, action, confirm.fields)
+	}
 	if err != nil || code != http.StatusSeeOther || !strings.HasPrefix(loc, "/admin/pools") {
 		t.Fatalf("POST %s %s=%s: %d Location %q (%v); body %.500s", action, name, value, code, loc, err, resp)
 	}
@@ -169,7 +178,9 @@ func TestMaintenanceScheduledWarnsAndBounds(t *testing.T) {
 	poll(t, 2*time.Minute, "My namespaces shows the maintenance", func(context.Context) (bool, string) {
 		code, _, b, err := portalDo(session, http.MethodGet, host, "/namespaces", nil)
 		text := textOfHTML(string(b))
-		return err == nil && code == http.StatusOK && strings.Contains(text, "Maintenance ") && strings.Contains(text, "is in maintenance from") &&
+		// The portal's own sentence (decision 42), the controller's message
+		// staying under Raw names.
+		return err == nil && code == http.StatusOK && strings.Contains(text, "Maintenance ") && strings.Contains(text, "goes into maintenance on") &&
 			!strings.Contains(string(b), "/assignments/long/extend"), fmt.Sprintf("GET /namespaces: %d (%v)", code, err)
 	})
 

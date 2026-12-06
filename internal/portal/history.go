@@ -58,6 +58,22 @@ func endedWord(r v1alpha1.UsageEndReason) string {
 	return string(r) // Expired, Reclaimed
 }
 
+// wholeCardOf tells that a device of memory in pool is a whole card by the
+// catalog's rule (decision 42): a record of a sliced pool carries no card
+// count, yet its 80 GB device of an 80 GB card is a card, not a slice.
+func wholeCardOf(cat *pools.Catalog, pool string, memory resource.Quantity) bool {
+	cp, ok := cat.Pool(pool)
+	if !ok || cp.Inventory == nil {
+		return false
+	}
+	for i := range cp.Inventory.Cards {
+		if c := &cp.Inventory.Cards[i]; c.Whole() && c.FullSize.Cmp(memory) == 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // pastRows are the ended records of months (one slice per month read), each
 // once, newest end first, then by namespace and name.
 func pastRows(cat *pools.Catalog, months ...[]billing.Record) []pastRow {
@@ -70,9 +86,10 @@ func pastRows(cat *pools.Catalog, months ...[]billing.Record) []pastRow {
 			}
 			seen[string(r.UID)] = true
 			first, last := r.Intervals[0], r.Intervals[len(r.Intervals)-1]
-			size := pools.MemoryLabel(*resource.NewQuantity(r.Memory, resource.BinarySI)) + " slice"
+			memory := *resource.NewQuantity(r.Memory, resource.BinarySI)
+			size := pools.MemoryLabel(memory) + " slice"
 			switch {
-			case r.Cards == 1:
+			case r.Cards == 1, r.Cards == 0 && wholeCardOf(cat, r.Pool, memory):
 				size = "1 card"
 			case r.Cards > 1:
 				size = strconv.Itoa(int(r.Cards)) + " cards"

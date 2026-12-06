@@ -280,11 +280,11 @@ func TestNamespacesRoute(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	want := []Namespace{{Name: "team-b", Writable: true}, {Name: "team-c"}}
+	want := []Namespace{{Name: "other", Writable: true, NoTeam: true}, {Name: "team-b", Writable: true}, {Name: "team-c"}}
 	if !slices.Equal(got.Namespaces, want) {
 		t.Fatalf("namespaces = %+v, want %+v", got.Namespaces, want)
 	}
-	if !strings.Contains(rec.Body.String(), `"writable":true`) {
+	if !strings.Contains(rec.Body.String(), `"writable":true`) || !strings.Contains(rec.Body.String(), `"noTeam":true`) {
 		t.Errorf("body %s", rec.Body.String())
 	}
 

@@ -216,8 +216,10 @@ func (m *mutatingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.refuseFieldTooLong(w, r.WithContext(auth.WithIdentity(r.Context(), id)))
 		return
 	}
-	// A write, even one that failed half way, may change what the pages list.
+	// A write, even one that failed half way, may change what the pages list
+	// and what the version poll follows (the inventory's reservations).
 	defer s.dropListings()
+	defer s.inventory.Expire()
 	handled = true
 	m.h(w, r.WithContext(auth.WithIdentity(r.Context(), id)), id, freshView{checker: s.checker, namespaces: s.namespaces})
 }

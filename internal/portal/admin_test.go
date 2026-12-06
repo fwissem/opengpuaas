@@ -237,7 +237,7 @@ func TestAdminAssignmentsPage(t *testing.T) {
 		`>team-a/first</a></th>`, `>team-b/second</a></th>`, `>other/opted-out</a></th>`,
 		`&lt;b&gt;bob&lt;/b&gt;`, "card-0-part-1", "GPU-0", "Reserved: claim is reserved &lt;b&gt;x&lt;/b&gt;",
 		`action="/admin/assignments/team-a/first/renew"`, `href="/admin/assignments/team-a/first/delete?uid=`,
-		`action="/admin/assignments/team-b/second/delete"`, `name="csrf_token" value="`,
+		`href="/admin/assignments/team-b/second/delete?uid=`, `name="csrf_token" value="`,
 		"Reason59", "message &lt;i&gt;59&lt;/i&gt;", "Showing 4 of 4", `href="/admin" aria-current="page" class="pf-v6-c-nav__link pf-m-current"`,
 		currentEntry("/admin", "reservations", "Reservations"),
 		// In the row's detail panel (decision 33), each time a <time>.
@@ -447,10 +447,10 @@ func TestAdminDelete(t *testing.T) {
 	s.kube.put(reservedAssignment("team-b", "busy", now.Add(-time.Hour), now.Add(5*time.Hour)))
 	busy := s.kube.get("team-b", "busy")
 	busyPath := "/admin/assignments/team-b/busy/delete"
-	rec = s.adminPost(t, busyPath, "root", releaseForm(busy), true)
+	rec = s.adminPost(t, busyPath, "root", url.Values{fieldUID: {string(busy.UID)}}, true)
 	body := rec.Body.String()
 	if rec.Code != 200 || !strings.Contains(body, `action="/admin/assignments/team-b/busy/delete"`) || !strings.Contains(body, `name="confirm" value="yes"`) ||
-		!strings.Contains(body, "pod-1") || !strings.Contains(body, `<a href="/admin#team-b/busy">Keep it</a>`) || !strings.Contains(body, "Delete it") || s.kube.get("team-b", "busy") == nil {
+		!strings.Contains(body, "pod-1") || !strings.Contains(body, `<a href="/admin#team-b/busy">Cancel</a>`) || !strings.Contains(body, `>Delete</button>`) || s.kube.get("team-b", "busy") == nil {
 		t.Fatalf("delete of a used assignment: %d %s", rec.Code, body)
 	}
 	// The GET confirmation page is the same, for the version shown only.
@@ -638,7 +638,7 @@ func TestAdminFragmentationPage(t *testing.T) {
 	body := rec.Body.String()
 	for _, want := range []string{
 		"2 partly used cards", `<code class="nowrap">team-a/frag-one</code>`, "20" + nb + "GB on SIM-A-80GB #1, 20 GB slice, 1 pod", "<code>card-0-part-0</code>",
-		`<code class="nowrap">team-a/frag-two</code>`, `<code class="nowrap">team-a/frag-three</code>`, "no pod uses it", "Partly used", "20" + nb + "GB &times;",
+		`<code class="nowrap">team-a/frag-two</code>`, `<code class="nowrap">team-a/frag-three</code>`, "20 GB slice, no pod</span>", "Partly used", "20" + nb + "GB &times;",
 		"&lt;script&gt;", currentEntry("/admin/fragmentation", "fragmentation", "Fragmentation"),
 		// Each card's slice bar names the holders (decision 9), by team; a
 		// reservation without a team by its namespace.
@@ -657,8 +657,14 @@ func TestAdminFragmentationPage(t *testing.T) {
 			t.Errorf("the fragmentation page holds %q", bad)
 		}
 	}
-	if !regexp.MustCompile(`(?s)frag-other-pool</code> <span class="muted">20` + nb + `GB on &lt;script&gt;alert\(1\)&lt;/script&gt; #1, 20 GB slice, 0 pods</span>.*?<details><summary>Raw device</summary><code>card-0-part-2`).MatchString(body) {
+	if !regexp.MustCompile(`(?s)frag-other-pool</code> <span class="muted">20` + nb + `GB on &lt;script&gt;alert\(1\)&lt;/script&gt; #1, 20 GB slice, no pod</span>.*?<details><summary>Raw names</summary><code>card-0-part-2`).MatchString(body) {
 		t.Error("pool-b's assignment is not on its card")
+	}
+	// Decision 42: the words of the page: an empty card, free slices, raw
+	// names folded as elsewhere.
+	if !strings.Contains(body, "the free slices") || strings.Contains(body, ">Whole</span>") ||
+		strings.Contains(body, "<summary>Identity</summary>") || strings.Contains(body, "Shapes left") {
+		t.Errorf("the page keeps the old words:\n%s", textOf(mainContent(body)))
 	}
 }
 
@@ -883,7 +889,7 @@ func TestAdminReservationsColumns(t *testing.T) {
 	sorted := adminTable(t, s.do("GET", "/admin?namespace=team-b&sort=peak", "root").Body.String())
 	containsAll(t, "the table sorted by peak", sorted,
 		`<th scope="col" class="pf-v6-c-table__sort pf-m-selected" aria-sort="ascending">`, `href="/admin?namespace=team-b&amp;sort=-peak"`)
-	containsAll(t, "the row", adminMainRow(t, body, "team-b/active"), "team-b/active", "alice", "SIM-A 80"+nb+"GB, 80 GB slice")
+	containsAll(t, "the row", adminMainRow(t, body, "team-b/active"), "team-b/active", "alice", "SIM-A 80"+nb+"GB, 1 card") // an 80 GB device of an 80 GB card (round 5)
 	if whole := textOf(adminMainRow(t, body, "team-b/whole")); !strings.Contains(whole, "SIM-A 80 GB, 2 cards") {
 		t.Errorf("a whole-card row: %s", whole)
 	}
@@ -935,7 +941,7 @@ func TestAdminDetailPanel(t *testing.T) {
 	panel = adminPanel(t, body, "other/opted-out")
 	containsAll(t, "the panel of a reservation without team access", panel,
 		"<dt>Deleted on / pods stopped on</dt><dd>"+stamp(deleteAfter.Time), "no team label, until "+stamp(gone.Status.ExpiresAt.Time),
-		`<div class="code-block"><pre class="snippet" id="team-other/opted-out"><code>oc label namespace other `+teams.DefaultTeamKey+`=old-team</code></pre>`,
+		`<div class="code-block"><pre class="snippet" id="team-other/opted-out" tabindex="0"><code>oc label namespace other `+teams.DefaultTeamKey+`=old-team</code></pre>`,
 		`<button type="button" class="btn btn-link" data-copy="team-other/opted-out" hidden>Copy</button>`, "<code>node-a</code>")
 	if strings.Contains(adminMainRow(t, body, "other/opted-out"), "oc label") {
 		t.Error("the team access command is still in the row")
@@ -1069,7 +1075,7 @@ func TestAdminActionsMenu(t *testing.T) {
 			"Renew":                `action="/admin/assignments/` + anchor + `/renew"`,
 			"Make Lifetime":        `href="/admin/assignments/` + anchor + `/lifetime?uid=`,
 			"Approve or refuse":    `href="/admin/approvals#req-` + strings.Replace(anchor, "/", "-", 1) + `"`,
-			"Delete":               `action="/admin/assignments/` + anchor + `/delete"`,
+			"Delete, one step":     `action="/admin/assignments/` + anchor + `/delete"`, // none since decision 45
 			"Delete, confirmation": `href="/admin/assignments/` + anchor + `/delete?uid=`,
 			"Reclaim now":          `href="/admin/assignments/` + anchor + `/reclaim?uid=`,
 		} {
@@ -1082,8 +1088,8 @@ func TestAdminActionsMenu(t *testing.T) {
 	}
 	for anchor, want := range map[string][]string{
 		"team-b/used":     {"Delete, confirmation", "Make Lifetime", "Reclaim now", "Renew"},
-		"team-b/free":     {"Delete", "Make Lifetime", "Renew"},
-		"team-b/failed":   {"Delete"},
+		"team-b/free":     {"Delete, confirmation", "Make Lifetime", "Renew"},
+		"team-b/failed":   {"Delete, confirmation"},
 		"team-b/released": {"Reclaim now"},
 		"team-b/waiting":  {"Approve or refuse", "Delete, confirmation", "Reclaim now", "Renew"},
 	} {
@@ -1255,6 +1261,7 @@ func TestAdminReservationsTiles(t *testing.T) {
 	s.kube.put(idleAt("team-b", "idle", v1alpha1.PhaseReserved))
 	waitingLifetimeRequest(s, "team-b", "wanted")
 	s.kube.put(at("team-c", "pending", v1alpha1.PhasePending))
+	s.kube.put(waitingAssignment(s, "queued", 1, 1)) // on the waiting list: "waiting", not "pending" (decision 42)
 	// Idle but not a running reservation: in its expiry grace, being
 	// released, or Reserved and already deleted. None counts as idle.
 	s.kube.put(idleAt("team-c", "old", v1alpha1.PhaseExpired))
@@ -1265,7 +1272,7 @@ func TestAdminReservationsTiles(t *testing.T) {
 	// Not reconciled yet: no phase, counted as other so the note adds up.
 	s.kube.put(at("team-c", "fresh", ""))
 	want := `<dl class="tiles">` +
-		`<div class="tile"><dt>Reservations</dt><dd class="tile-figure">8</dd><dd class="tile-note">4 reserved, 1 pending, 1 expired, 1 releasing, 1 other</dd></div>` +
+		`<div class="tile"><dt>Reservations</dt><dd class="tile-figure">9</dd><dd class="tile-note">4 reserved, 1 pending, 1 waiting, 1 expired, 1 releasing, 1 other</dd></div>` +
 		`<div class="tile"><dt>Waiting for approval</dt><dd class="tile-figure">1</dd><dd class="tile-note">Lifetime requests; see Approvals</dd></div>` +
 		`<div class="tile"><dt>Idle</dt><dd class="tile-figure">1</dd><dd class="tile-note">reserved, no GPU activity</dd></div>` +
 		`<div class="tile"><dt>Cards</dt><dd class="tile-figure">3</dd><dd class="tile-note">in 2 pools</dd></div>` +
@@ -1281,22 +1288,23 @@ func TestAdminReservationsTiles(t *testing.T) {
 }
 
 // Each Admin page's h1 is its section's name (the Administration group of
-// the side menu says where the page is); the <title> keeps "Admin: ...".
+// the side menu says where the page is); the <title> is the page's own
+// name, cased as the user pages' (decision 42).
 func TestAdminPageHeadings(t *testing.T) {
 	t.Parallel()
 	s := newWriteServer(t)
 	for _, tc := range []struct{ path, h1, title string }{
-		{"/admin", "Reservations", "Admin: reservations"},
-		{"/admin/namespaces", "Namespaces", "Admin: namespaces"},
-		{"/admin/teams", "Teams", "Admin: teams"},
-		{"/admin/teams/team-a", "Team team-a", ""},
-		{"/admin/pools", "Pools", "Admin: pools"},
-		{"/admin/settings", "Settings", "Admin: settings"},
-		{"/admin/approvals", "Approvals", "Admin: approvals"},
-		{"/admin/fragmentation", "Fragmentation", "Admin: fragmentation"},
-		{"/admin/billing", "Billing", "Admin: billing"},
-		{"/admin/past", "Past reservations", "Admin: past reservations"},
-		{"/admin/guide", "Guide", "Admin: guide"},
+		{"/admin", "Reservations", "Reservations"},
+		{"/admin/namespaces", "Namespaces", "Namespaces"},
+		{"/admin/teams", "Teams", "Teams"},
+		{"/admin/teams/team-a", "Team team-a", "Team team-a"},
+		{"/admin/pools", "Pools", "Pools"},
+		{"/admin/settings", "Settings", "Settings"},
+		{"/admin/approvals", "Approvals", "Approvals"},
+		{"/admin/fragmentation", "Fragmentation", "Fragmentation"},
+		{"/admin/billing", "Billing", "Billing (all teams)"},
+		{"/admin/past", "Past reservations", "Past reservations"},
+		{"/admin/guide", "Guide", "Guide"},
 	} {
 		body := s.do(http.MethodGet, tc.path, "root").Body.String()
 		if !strings.Contains(body, "<h1>"+tc.h1+"</h1>") || strings.Count(body, "<h1") != 1 {
@@ -1458,5 +1466,103 @@ func TestAdminEmptyStates(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Decision 42: the Renew form proposes the duration in days and accepts
+// days, as every other duration a reader meets.
+func TestAdminRenewInDays(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	now := s.clk.Now()
+	ga := reservedAssignment("team-b", "used", now.Add(-time.Hour), now.Add(5*time.Hour))
+	s.kube.put(ga)
+	row := adminMainRow(t, s.do("GET", "/admin", "root").Body.String(), "team-b/used")
+	if !regexp.MustCompile(`New duration from creation: <input type="text" name="duration" value="\d+ days?"`).MatchString(row) {
+		t.Errorf("the Renew form is not in days:\n%s", row)
+	}
+	rec := s.adminPost(t, "/admin/assignments/team-b/used/renew", "root", renewForm(s.kube.get("team-b", "used"), "5 days"), true)
+	if rec.Code != http.StatusSeeOther || s.kube.get("team-b", "used").Spec.Duration.Duration != 5*day {
+		t.Errorf("renew with 5 days: %d, duration %v", rec.Code, s.kube.get("team-b", "used").Spec.Duration)
+	}
+}
+
+// Round 5 of decision 42: an active Lifetime is named on Reservations, in
+// the row (the Kind chip) and in the detail ("approved by <user>"); a
+// refused and a pending request keep their chips.
+func TestAdminNamesLifetimeInThreeStates(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	s.kube.put(lifetimeRequest(s, "forever", &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: "boss-admin"}, v1alpha1.ReasonLifetimeActive))
+	s.kube.put(lifetimeRequest(s, "refused", &v1alpha1.Approval{Decision: v1alpha1.DecisionRefused, By: "boss-admin", Reason: "no room"}, v1alpha1.ReasonApprovalRefused))
+	s.kube.put(lifetimeRequest(s, "wanted", nil, v1alpha1.ReasonAwaitingApproval))
+	body := s.do(http.MethodGet, "/admin", "root").Body.String()
+	if row := adminMainRow(t, body, "team-b/forever"); !strings.Contains(row, `<span class="label">Lifetime</span>`) {
+		t.Errorf("the row of an active Lifetime has no Lifetime chip:\n%s", row)
+	}
+	for anchor, want := range map[string]string{
+		"team-b/forever": "<dt>Lifetime</dt><dd>approved by boss-admin</dd>",
+		"team-b/refused": `<dt>Lifetime request</dt><dd><span class="label label-red">Lifetime refused: no room</span>`,
+		"team-b/wanted":  `<dt>Lifetime request</dt><dd><span class="label label-blue">Lifetime requested, waiting for an administrator</span>`,
+	} {
+		if panel := adminPanel(t, body, anchor); !strings.Contains(panel, want) {
+			t.Errorf("%s: the panel lacks %q:\n%s", anchor, want, panel)
+		}
+	}
+	if row := adminMainRow(t, body, "team-b/refused"); strings.Contains(row, `<span class="label">Lifetime</span>`) {
+		t.Error("a refused request carries the Lifetime chip")
+	}
+}
+
+// Round 6 of decision 42: a Releasing row shows neither the Idle chips nor
+// an end date; the detail says the idle fact once (Usage state) beside the
+// row's chip; a reservation without a requester says it was created with oc.
+func TestAdminReleasingRowAndOnceSaidIdle(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	now := s.clk.Now()
+	usageFixture(s)
+	going := reservedAssignment("team-b", "going", now.Add(-time.Hour), now.Add(71*time.Hour))
+	going.DeletionTimestamp = &metav1.Time{Time: now}
+	going.Finalizers = []string{"opengpuaas.io/release"}
+	going.Status.DeleteAfter = &metav1.Time{Time: now.Add(-time.Minute)}
+	going.Spec.Requester = ""
+	s.kube.put(withUsage(going, v1alpha1.GPUReservationUsage{IdleSince: at(s, -25*time.Hour), ReleaseAt: at(s, 23*time.Hour)}, metav1.ConditionTrue))
+	body := s.do(http.MethodGet, "/admin", "root").Body.String()
+	row := adminMainRow(t, body, "team-b/going")
+	if c := textOf(regexp.MustCompile(`(?s)<td class="status-cell">.*?</td>`).FindString(row)); c != "Releasing" {
+		t.Errorf("the status cell of a releasing row reads %q, want Releasing alone", c)
+	}
+	if strings.Contains(row, "Idle") || !strings.Contains(row, `<td class="nowrap"><span class="muted">-</span></td>`) ||
+		!strings.Contains(row, `<td class="nowrap"><span class="muted">(created with oc)</span></td>`) {
+		t.Errorf("a releasing row keeps an Idle chip or an end, or hides who created it:\n%s", row)
+	}
+	if panel := adminPanel(t, body, "team-b/idle"); strings.Contains(panel, "<dt>Problem</dt>") || !strings.Contains(panel, "<dt>Usage state</dt>") {
+		t.Errorf("the idle fact is said twice in the panel:\n%s", panel)
+	}
+	block := assignmentOf(t, namespacesBody(t, s), "team-b", "going")
+	if !strings.Contains(block, "its pods are being stopped now") || strings.Contains(block, "stops them on") || !strings.Contains(block, "<dt>Pods</dt><dd>being stopped now</dd>") ||
+		!strings.Contains(block, `<dt>Requested by</dt><dd><span class="muted">(created with oc)</span></dd>`) {
+		t.Errorf("the releasing row does not say the pods are being stopped now:\n%s", block)
+	}
+}
+
+// Round 7 of decision 42: the History lists the install object's events
+// too (the MIG switches), labelled Install.
+func TestAdminHistoryShowsTheMIGSwitches(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	now := s.clk.Now()
+	ev := corev1.Event{
+		ObjectMeta:     metav1.ObjectMeta{Name: "cluster.1", Namespace: metav1.NamespaceDefault},
+		InvolvedObject: corev1.ObjectReference{Kind: "OpenGPUaaS", APIVersion: v1alpha1.GroupVersion.String(), Name: "cluster", Namespace: metav1.NamespaceDefault},
+		Reason:         reasonAdminMIGModeChanged, Message: "MIG mode Static → Dynamic (Technology Preview acknowledged) (by root)",
+		Type: corev1.EventTypeNormal, LastTimestamp: metav1.NewTime(now.Add(-time.Minute)), Count: 1,
+	}
+	ev.Source.Component = eventComponent
+	s.kube.events = append(s.kube.events, ev)
+	body := s.do("GET", "/admin", "root").Body.String()
+	if !strings.Contains(body, "<td>Install</td>") || !strings.Contains(body, "MIG mode Static → Dynamic (Technology Preview acknowledged) (by root)") {
+		t.Errorf("the history lacks the switch:\n%s", regexp.MustCompile(`(?s)<h2>History</h2>.*?</table>`).FindString(body))
 	}
 }

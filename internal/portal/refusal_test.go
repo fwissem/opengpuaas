@@ -92,7 +92,7 @@ func TestRefusalPages(t *testing.T) {
 			req: func(t *testing.T, s testServer) *httptest.ResponseRecorder {
 				return s.postForm(t, routeAssign, "alice", assignForm("", "pool-a", "20Gi", "1h", ""), true)
 			}},
-		{name: "assign: namespace without a team", code: 403, text: textNoTeam("other", teams.DefaultTeamKey), back: "/assign?namespace=other",
+		{name: "assign: namespace without a team", code: 422, text: textNoTeamYet, back: "/assign?namespace=other",
 			req: func(t *testing.T, s testServer) *httptest.ResponseRecorder {
 				return s.postForm(t, routeAssign, "alice", assignForm("other", "pool-a", "20Gi", "1h", ""), true)
 			}},
@@ -460,7 +460,7 @@ func TestMessagePageLook(t *testing.T) {
 				`<div class="page-header">`,
 				`<h1>Done or not</h1>`,
 				tt.alert,
-				`<pre class="snippet">kubectl get pods</pre>`,
+				`<pre class="snippet" tabindex="0">kubectl get pods</pre>`,
 				`<p><a href="/inventory">Back to the inventory</a></p>`,
 			)
 		})

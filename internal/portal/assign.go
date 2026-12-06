@@ -1,6 +1,7 @@
 package portal
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -99,19 +100,26 @@ type PoolOption struct {
 // SizeOption is a size on the Assign form: one the pool's published sizes
 // list, with the free count of the inventory when it has the size.
 type SizeOption struct {
-	Memory   string
-	Free     int
-	Total    int
-	Known    bool
-	Selected bool
+	Memory string
+	// Free counts every free device, FreeNow those not on a card in
+	// maintenance; Until words the others ("1 free until <date>").
+	Free, FreeNow int
+	Until         string
+	Total         int
+	Known         bool
+	Selected      bool
 	// Over, when set, says why the team may not take the size: it is
 	// disabled.
 	Over string
-	// refusal is the controller's message for the request of this size, set
-	// with Over.
-	refusal   string
-	quantity  resource.Quantity
-	published bool
+	// WholeCard tells that a device of the size is a whole card: the option
+	// reads "1 card" (decision 42).
+	WholeCard bool
+	// refusal is the refusal of the request of this size, set with Over;
+	// refusalNoSize the same without the size, for a page where none was
+	// chosen (quotaRefusal).
+	refusal, refusalNoSize string
+	quantity               resource.Quantity
+	published              bool
 }
 
 // CardsOption is a number of whole cards on the Assign form of a whole-card
@@ -121,8 +129,8 @@ type CardsOption struct {
 	Selected bool
 	// Over and refusal: as for SizeOption, the count times the card memory
 	// being over the team's quota.
-	Over    string
-	refusal string
+	Over                   string
+	refusal, refusalNoSize string
 	// memory is what the count takes of the team's quota.
 	memory resource.Quantity
 }
@@ -205,6 +213,47 @@ func (p *assignPage) request(ns string, memory resource.Quantity) quota.Request 
 func (p *assignPage) joinFits(ns string, memory resource.Quantity, cards bool, size resource.Quantity) bool {
 	held := append(slices.Clone(p.standing.Held), waitingHoldings(p.standing.waiting, cards, size)...)
 	return quota.Check(p.request(ns, memory), p.standing.limits(), held).Allowed
+}
+
+// quotaRefusal says why a request is over the quota, in the portal's words
+// (decision 42): the pool by its display name, the figures of the
+// controller's decision, "your portal administrator", and the size only
+// when one is implied (withSize). Another reason keeps the controller's
+// message.
+// quotaListed bounds the namespaces a quota refusal names, as the quota
+// package's own messages do (its maxListed).
+const quotaListed = 10
+
+func quotaRefusal(d quota.Decision, req quota.Request, poolTitle string, withSize bool) string {
+	further := ""
+	if withSize {
+		after := d.Used.DeepCopy()
+		after.Add(req.Memory)
+		further = "; a further " + req.Memory.String() + " would bring it to " + after.String()
+	}
+	switch d.Reason {
+	case v1alpha1.ReasonOverQuota:
+		var parts []string
+		for _, n := range d.ByNamespace {
+			if !n.Used.IsZero() {
+				parts = append(parts, n.Namespace+" "+n.Used.String())
+			}
+		}
+		// At most quotaListed namespaces, as the controller's message.
+		if more := len(parts) - quotaListed; more > 0 {
+			parts = append(parts[:quotaListed], fmt.Sprintf("and %d more", more))
+		}
+		by := ""
+		if len(parts) > 0 {
+			by = " (" + strings.Join(parts, ", ") + ")"
+		}
+		return "Team " + req.Team + " is over its GPU quota in pool " + poolTitle + ": it holds " + d.Used.String() + " of " + d.Limit.String() + by + further +
+			". No reservation is queued for quota: release one, or ask your portal administrator to raise the quota, then request again."
+	case v1alpha1.ReasonOverNamespaceCap:
+		return "Namespace " + req.Namespace + " is capped at " + d.Limit.String() + " in pool " + poolTitle + " by team " + req.Team + ": it holds " + d.Used.String() + further +
+			". Release one of its reservations, or ask your portal administrator to raise the cap."
+	}
+	return d.Message(req)
 }
 
 // overText says why a size is over the team's quota.
@@ -379,12 +428,13 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 	if !p.Ready {
 		return p, nil
 	}
-	p.LifetimeNote = "never expires once an administrator approves it; runs as Timed until then; the team's lifetime limit in this pool: "
-	if p.standing.Access.LifetimeLimit.IsZero() {
-		// "none allowed", never "0 of 0" (decision 37).
-		p.LifetimeNote += "none allowed, an administrator must choose one"
-	} else {
-		p.LifetimeNote += p.standing.lifetimeText()
+	p.LifetimeNote = "never expires once an administrator approves it; runs as Timed until then; the team's lifetime limit in this pool: " + p.standing.lifetimeText()
+	switch {
+	case p.standing.Access.LifetimeLimit.IsZero():
+		// A limit of 0: what happens to the request (decision 42), never "0 of 0".
+		p.LifetimeNote = lifetimeZeroText
+	case p.standing.lifetimeFull():
+		p.LifetimeNote = lifetimeFullText
 	}
 	p.MaintenanceNote = maintenanceNote(poolViews[p.Pool].Cards)
 	if pv := poolViews[p.Pool]; pv.wholeCard {
@@ -396,18 +446,27 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 	for i := range p.Sizes {
 		req := p.request(in.namespace, p.Sizes[i].quantity)
 		if d := quota.Check(req, p.standing.limits(), p.standing.Held); !d.Allowed {
-			p.Sizes[i].Over, p.Sizes[i].refusal = overText(d.Reason), d.Message(req)
+			p.Sizes[i].Over = overText(d.Reason)
+			p.Sizes[i].refusal, p.Sizes[i].refusalNoSize = quotaRefusal(d, req, p.PoolTitle, true), quotaRefusal(d, req, p.PoolTitle, false)
 		}
 		if o := p.Sizes[i]; o.Over == "" && o.Known && o.Free == 0 {
+			// Who waits ahead (decision 42): never "0 waiting" beside "position 1 of 1".
 			n := countWaiting(poolViews[p.Pool].waiters, false, o.quantity)
-			p.Joins = append(p.Joins, fmt.Sprintf("%s is %s (position %d of %d, best effort); your reservation's time runs while you wait.",
-				o.Memory, joinText(n), n+1, n+1))
+			ahead := "Nobody is waiting: a request would be first in the waiting list (best effort)"
+			if n > 0 {
+				ahead = fmt.Sprintf("%d waiting ahead of you: a request joins the waiting list (best effort)", n)
+			}
+			p.Joins = append(p.Joins, o.Memory+": all in use. "+ahead+"; your reservation's time runs while it waits.")
 		}
 	}
-	// No size the team may take: no request form, and the page says why in the
-	// controller's words (those of the first size).
+	// No size the team may take: no request form, and the page says why:
+	// the chosen size's refusal, else the first size's without a size.
 	if len(p.Sizes) > 0 && !slices.ContainsFunc(p.Sizes, func(o SizeOption) bool { return o.Over == "" }) {
-		p.Ready, p.refused, p.Error = false, true, p.Sizes[0].refusal
+		refusal := p.Sizes[0].refusalNoSize
+		if i := slices.IndexFunc(p.Sizes, func(o SizeOption) bool { return o.offers(strings.TrimSpace(in.size)) }); i >= 0 {
+			refusal = p.Sizes[i].refusal
+		}
+		p.Ready, p.refused, p.Error = false, true, refusal
 		return p, nil
 	}
 	selected := false
@@ -455,15 +514,20 @@ func (p *assignPage) wholeCards(in assignInput, pv PoolView) {
 		o := CardsOption{Count: n, memory: memory}
 		req := p.request(in.namespace, memory)
 		if d := quota.Check(req, p.standing.limits(), p.standing.Held); !d.Allowed {
-			o.Over, o.refusal = overText(d.Reason), d.Message(req)
+			o.Over = overText(d.Reason)
+			o.refusal, o.refusalNoSize = quotaRefusal(d, req, p.PoolTitle, true), quotaRefusal(d, req, p.PoolTitle, false)
 		}
 		p.Cards = append(p.Cards, o)
 	}
+	want, _ := strconv.Atoi(in.cards)
 	if !slices.ContainsFunc(p.Cards, func(o CardsOption) bool { return o.Over == "" }) {
-		p.Ready, p.refused, p.Error = false, true, p.Cards[0].refusal
+		refusal := p.Cards[0].refusalNoSize
+		if i := slices.IndexFunc(p.Cards, func(o CardsOption) bool { return o.Count == want }); i >= 0 {
+			refusal = p.Cards[i].refusal
+		}
+		p.Ready, p.refused, p.Error = false, true, refusal
 		return
 	}
-	want, _ := strconv.Atoi(in.cards)
 	for _, ok := range []func(o CardsOption) bool{
 		func(o CardsOption) bool { return o.Count == want },
 		func(o CardsOption) bool { return o.Count <= pv.freeTogether },
@@ -499,8 +563,17 @@ func poolSizes(pv PoolView) ([]SizeOption, bool) {
 		for _, sv := range pv.Sizes {
 			if q, err := resource.ParseQuantity(sv.Memory); err == nil && q.Cmp(out[i].quantity) == 0 {
 				out[i].Free, out[i].Total, out[i].Known = sv.Free, sv.Total, true
+				// A device on a card in maintenance is free until its date
+				// (round 5): counted apart in the option, free all the same.
+				held, until := maintenanceFree(pv.Cards, sv.Memory)
+				out[i].FreeNow, out[i].Until = sv.Free-held, strings.Join(until, ", ")
 			}
 		}
+		// A device of a card's full size on a card that can be taken whole
+		// is a whole card (decision 42), as the catalog labels it.
+		out[i].WholeCard = slices.ContainsFunc(pv.Cards, func(c CardView) bool {
+			return c.card != nil && c.card.Whole() && out[i].quantity.Cmp(c.card.FullSize) == 0
+		})
 	}
 	return out, published
 }
@@ -527,11 +600,12 @@ func sizeInput(s string) (resource.Quantity, bool) {
 	return q, err == nil
 }
 
-// writableNamespaces returns the names of the writable namespaces of list.
+// writableNamespaces returns the names of the writable namespaces of list
+// that have a team: the form offers no namespace that cannot get a GPU.
 func writableNamespaces(list []Namespace) []string {
 	var out []string
 	for _, n := range list {
-		if n.Writable {
+		if n.Writable && !n.NoTeam {
 			out = append(out, n.Name)
 		}
 	}
@@ -616,7 +690,7 @@ func (s *Server) checkNamespaceFacts(w http.ResponseWriter, r *http.Request, id 
 	if !requireTeam {
 		return nil, true
 	}
-	f, ok := s.checkTeamFacts(w, r, id, ns)
+	f, ok := s.checkTeamFacts(w, r, id, ns, verb == verbCreate)
 	if !ok {
 		return nil, false
 	}
@@ -641,12 +715,14 @@ func (s *Server) checkNamespaceFacts(w http.ResponseWriter, r *http.Request, id 
 // off 403, the key, the namespace or the GPUTeams unreadable 503. A user's
 // write (checkNamespace) and the Admin view's Renew refuse alike.
 func (s *Server) checkTeam(w http.ResponseWriter, r *http.Request, id auth.Identity, ns string) bool {
-	_, ok := s.checkTeamFacts(w, r, id, ns)
+	_, ok := s.checkTeamFacts(w, r, id, ns, false)
 	return ok
 }
 
-// checkTeamFacts is checkTeam that also returns what it read.
-func (s *Server) checkTeamFacts(w http.ResponseWriter, r *http.Request, id auth.Identity, ns string) (*teamFacts, bool) {
+// checkTeamFacts is checkTeam that also returns what it read. A request for
+// a new reservation (requesting) in a namespace without a team is refused
+// with the sentence of its row on My namespaces, 422 (decision 44).
+func (s *Server) checkTeamFacts(w http.ResponseWriter, r *http.Request, id auth.Identity, ns string, requesting bool) (*teamFacts, bool) {
 	f := &teamFacts{}
 	f.data, f.dataErr = s.readParams(r.Context())
 	var err error
@@ -667,7 +743,11 @@ func (s *Server) checkTeamFacts(w http.ResponseWriter, r *http.Request, id auth.
 	team := f.keys.TeamOf(f.ns.Labels)
 	if team == "" {
 		s.log.Info("write refused: the namespace has no team", "path", r.URL.Path, "user", id.User, "namespace", ns, "key", f.keys.Team)
-		s.refuseNoTeam(w, r, ns, f.keys.Team)
+		if requesting {
+			s.refuseNoTeamYet(w, r)
+		} else {
+			s.refuseNoTeam(w, r, ns, f.keys.Team)
+		}
 		return nil, false
 	}
 	if f.gpuTeams, err = s.gpuTeams(r.Context()); err != nil {
@@ -792,7 +872,7 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 			for _, o := range page.Sizes {
 				names = append(names, gbOf(o.Memory))
 			}
-			fail(http.StatusUnprocessableEntity, fmt.Sprintf("Choose a size pool %s offers: %s.", page.Pool, strings.Join(names, ", ")))
+			fail(http.StatusUnprocessableEntity, fmt.Sprintf("Choose a size pool %s offers: %s.", page.PoolTitle, strings.Join(names, ", ")))
 			return
 		}
 		if size.Over != "" {
@@ -973,8 +1053,10 @@ type assignmentFlow struct {
 	// action is the route the confirmation page's form posts to, verb its
 	// button's verb (Release or Delete).
 	action, verb string
-	// active is the navigation entry of the pages shown.
-	active string
+	// active is the navigation entry of the pages shown; section the Admin
+	// view's section when active is "admin" (round 6: a refused write keeps
+	// its page's section current).
+	active, section string
 	// admin is set for the Admin view: each write is audited (adminAudit)
 	// and the pages show the administrator.
 	admin bool
@@ -996,7 +1078,7 @@ func (s *Server) writeRefused(w http.ResponseWriter, r *http.Request, id auth.Id
 
 // writeRefusedIn shows the message of a refused write of flow f.
 func (s *Server) writeRefusedIn(w http.ResponseWriter, r *http.Request, id auth.Identity, f assignmentFlow, code int, title, msg string) {
-	data := pageData{User: id.User, Admin: f.admin, Active: f.active, Message: &messagePage{
+	data := pageData{User: id.User, Admin: f.admin, Active: f.active, AdminSection: f.section, Message: &messagePage{
 		Title: title, Text: msg, Back: f.back, BackText: f.backText,
 	}}
 	s.renderStatus(w, r, code, "message", data)
@@ -1018,7 +1100,19 @@ type confirmPage struct {
 	// Reclaim is set for the Admin view's Reclaim now: the pods are stopped
 	// now, and the form asks a reason.
 	Reclaim bool
+	// PoolSlice is the pool and the size in readable words (decision 45:
+	// the page names what is released).
+	PoolSlice string
+	// Version is the resourceVersion the page shows, the delete's
+	// precondition; Pods the number of pods it lists, so that a status
+	// write that changed no pod does not bring the page back.
+	Version string
+	Pods    int
 }
+
+// fieldPods is the form field that carries the number of pods the
+// confirmation page listed.
+const fieldPods = "pods"
 
 // renderConfirm shows the confirmation of a release: a form with the same
 // hidden fields and confirm=yes.
@@ -1036,9 +1130,16 @@ func (s *Server) renderConfirmIn(w http.ResponseWriter, r *http.Request, id auth
 		s.refuseInternal(w, r)
 		return
 	}
-	data := pageData{User: id.User, Admin: f.admin, Active: f.active, CSRF: tok, Confirm: &confirmPage{
+	cat := s.catalog(r.Context())
+	whole := false
+	if ga.Spec.Memory != nil {
+		whole = wholeCardOf(cat, ga.Spec.Pool, *ga.Spec.Memory)
+	}
+	data := pageData{User: id.User, Admin: f.admin, Active: f.active, AdminSection: f.section, CSRF: tok, Confirm: &confirmPage{
 		Namespace: ga.Namespace, Name: ga.Name, UID: string(ga.UID), Consumers: ga.Status.Consumers, Device: ga.Status.Device,
 		Action: f.action, Back: f.back, Verb: f.verb, Reclaim: f.verb == verbReclaim,
+		PoolSlice: poolSlice(ga, poolTitle(cat, ga.Spec.Pool), whole),
+		Version:   ga.ResourceVersion, Pods: len(ga.Status.Consumers),
 	}}
 	// A refused reservation's date is when it is deleted, not when pods stop
 	// (F3): it never had pods.
@@ -1112,32 +1213,38 @@ func (s *Server) releaseAssignment(w http.ResponseWriter, r *http.Request, id au
 		http.Redirect(w, r, f.back, http.StatusSeeOther)
 		return
 	}
-	// Pods use it: the release stops their GPU, so it is confirmed first.
-	if len(ga.Status.Consumers) > 0 && r.PostFormValue(fieldConfirm) != confirmYes {
+	// Every release is confirmed first (decision 45): the page says what
+	// happens, and names the pods that use the GPU.
+	if r.PostFormValue(fieldConfirm) != confirmYes {
 		s.renderConfirmIn(w, r, id, f, ga)
 		return
 	}
 	// The UID of the form is the precondition: the API refuses the delete
-	// if the object under that name is another one by then. Without a
-	// confirmation, the version just read is one too: a pod that started to
-	// use the GPU since changed the status, and the release is then
-	// confirmed first.
+	// if the object under that name is another one by then. The version the
+	// page showed (the one just read, for a form without it) is one too: a
+	// pod that started to use the GPU since changed the status, and the
+	// release is then confirmed again on what is there. A status write that
+	// changed no pod (the usage figures) is not worth asking again: the
+	// delete is retried once on the current version.
 	formUID := types.UID(uid)
-	pre := client.Preconditions{UID: &formUID}
-	confirmed := r.PostFormValue(fieldConfirm) == confirmYes
-	if !confirmed {
-		rv := ga.ResourceVersion
-		pre.ResourceVersion = &rv
-	}
-	err := s.kube.Delete(r.Context(), ga, pre)
-	switch {
-	case err == nil || apierrors.IsNotFound(err):
-	case apierrors.IsConflict(err):
+	rv := cmp.Or(r.PostFormValue(formVersion), ga.ResourceVersion)
+	err := s.kube.Delete(r.Context(), ga, client.Preconditions{UID: &formUID, ResourceVersion: &rv})
+	if apierrors.IsConflict(err) {
 		var cur v1alpha1.GPUReservation
-		if !confirmed && s.kube.Get(r.Context(), client.ObjectKeyFromObject(ga), &cur) == nil && cur.UID == formUID {
+		if s.kube.Get(r.Context(), client.ObjectKeyFromObject(ga), &cur) != nil || cur.UID != formUID {
+			s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Changed since you looked", changedMessage)
+			return
+		}
+		if r.PostFormValue(fieldPods) != strconv.Itoa(len(cur.Status.Consumers)) {
 			s.renderConfirmIn(w, r, id, f, &cur)
 			return
 		}
+		rv = cur.ResourceVersion
+		err = s.kube.Delete(r.Context(), &cur, client.Preconditions{UID: &formUID, ResourceVersion: &rv})
+	}
+	switch {
+	case err == nil || apierrors.IsNotFound(err):
+	case apierrors.IsConflict(err):
 		s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Changed since you looked", changedMessage)
 		return
 	default:
@@ -1417,8 +1524,18 @@ func (s *Server) extendAssignment(w http.ResponseWriter, r *http.Request, id aut
 		return
 	}
 	d := ga.Spec.Duration.Duration + time.Duration(days)*day
-	// The level's maximum, in the policy's words; not judged (no
-	// parameters read, the namespace not read): admission decides.
+	// The level's maximum, in days (decision 42), then in the policy's
+	// words as the last resort; not judged (no parameters read, the
+	// namespace not read): admission decides.
+	if lv.judged && lv.timed.Maximum > 0 && d > lv.timed.Maximum {
+		left := int((lv.timed.Maximum - ga.Spec.Duration.Duration) / day)
+		msg := fmt.Sprintf("You can add up to %d more %s; the maximum at level %s is %s in total.", left, dayWord(left), lv.name, daysText(lv.timed.Maximum))
+		if atMax := extendAtMax(ga.Spec.Duration.Duration, lv.timed.Maximum, lv.name); atMax != "" {
+			msg = atMax
+		}
+		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, extendWords.title, msg)
+		return
+	}
 	if lv.judged {
 		if err := (reservation.Settings{Timed: map[string]reservation.Timed{lv.name: lv.timed}}).Admit(lv.name, &d); err != nil {
 			s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, extendWords.title, err.Error()+".")
@@ -1451,3 +1568,12 @@ type messagePage struct {
 	// Code, when set, is shown as a block to copy.
 	Code string
 }
+
+// lifetimeZeroText is the Lifetime hint of a pool where the team's lifetime
+// limit is 0 (decision 42): the request stays allowed and waits;
+// lifetimeFullText the hint of a limit without room (round 5). Neither
+// names the Approvals page, which a user never sees.
+const (
+	lifetimeZeroText = "The team's lifetime limit in this pool is 0: the request waits until a limit is set; an administrator can set it in one step."
+	lifetimeFullText = "The team's lifetime limit in this pool is full: approved, the reservation keeps running as Timed until the limit is raised; an administrator can set it in one step."
+)

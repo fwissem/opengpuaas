@@ -187,7 +187,7 @@ const logoImages = `<img class="logo logo-on-dark" src="/static/brand/opengpuaas
 
 // themeSwitch is the masthead's light/dark switch (decision 37), hidden
 // until portal.js shows it: without script it could do nothing.
-const themeSwitch = `<button type="button" class="theme-switch" id="theme-switch" aria-pressed="false" hidden>Light theme</button>`
+const themeSwitch = `<button type="button" class="theme-switch" id="theme-switch" aria-pressed="false" hidden>Switch to light theme</button>`
 
 // brandFiles are the SHA-256 of the logo files (decision 39), copied byte
 // for byte from the owner's brand folder: a changed logo needs a deliberate
@@ -272,14 +272,40 @@ func TestLogoNotTheNameAsText(t *testing.T) {
 			}
 		}
 	}
-	// A fresh server: the pages above used up alice's request budget.
+	// A fresh server: the pages above used up alice's request budget. The
+	// guides carry no second logo under the masthead (decision 42).
 	g := newAdminServer(t)
 	for _, p := range []struct{ path, user string }{{"/help", "alice"}, {"/admin/guide", "root"}} {
 		body := mainContent(g.do(http.MethodGet, p.path, p.user).Body.String())
-		if !strings.Contains(body, `<div class="page-header">
-  <p class="guide-brand">`+logoImages+`</p>
-  <h1>`) {
-			t.Errorf("%s: no logo above the guide's title:\n%s", p.path, body)
+		if strings.Contains(body, "guide-brand") || strings.Contains(body, logoImages) {
+			t.Errorf("%s: a second logo above the guide's title:\n%s", p.path, body)
+		}
+	}
+}
+
+// Decision 43 (axe-core): a link in running text is told apart without
+// colour, by an underline, while the menu, the buttons and the chips keep
+// none; every snippet that may scroll is reachable by keyboard.
+func TestLinksInTextAndSnippetsAreAccessible(t *testing.T) {
+	t.Parallel()
+	css, err := fs.ReadFile(ui.Static(), "portal.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rule := range []string{
+		"main p a:not(.btn), main li a:not(.btn), main td a:not(.btn), main dd a:not(.btn), main .muted a, main .alert a { text-decoration: underline; text-underline-offset: 0.15em; }",
+		".pf-v6-c-alert__title a { text-decoration: underline; text-underline-offset: 0.15em; }", // a toast's link, once the script moved the toast out of main (round 7)
+	} {
+		if !strings.Contains(string(css), rule) {
+			t.Errorf("portal.css lacks %q", rule)
+		}
+	}
+	snippet := regexp.MustCompile(`<pre class="snippet"[^>]*>`)
+	for name, body := range renderedPages(t, newWriteServer(t)) {
+		for _, pre := range snippet.FindAllString(body, -1) {
+			if !strings.Contains(pre, ` tabindex="0"`) {
+				t.Errorf("%s: a snippet the keyboard cannot reach: %s", name, pre)
+			}
 		}
 	}
 }
@@ -309,7 +335,9 @@ func TestThemeSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 	js := string(src)
-	for _, want := range []string{"'opengpuaas-theme'", "'opengpuaas-menu'", "getElementById('theme-switch')", "setAttribute('aria-pressed'", "classList.toggle('pf-v6-theme-dark'"} {
+	// Decision 42: the label names what pressing does, in both looks.
+	for _, want := range []string{"'opengpuaas-theme'", "'opengpuaas-menu'", "getElementById('theme-switch')", "setAttribute('aria-pressed'", "classList.toggle('pf-v6-theme-dark'",
+		"button.textContent = light ? 'Switch to dark theme' : 'Switch to light theme'"} {
 		if !strings.Contains(js, want) {
 			t.Errorf("portal.js lacks %q", want)
 		}
@@ -486,10 +514,15 @@ func TestOnlyPortalScriptIsShippedAndItIsPlain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, bad := range []string{"fetch(", "XMLHttpRequest", "eval(", "Function("} {
+	for _, bad := range []string{"XMLHttpRequest", "eval(", "Function("} {
 		if strings.Contains(string(src), bad) {
 			t.Errorf("portal.js contains %q", bad)
 		}
+	}
+	// The one request the script makes (decision 45): the same-origin
+	// version poll, and nothing else.
+	if n := strings.Count(string(src), "fetch("); n != 1 || !strings.Contains(string(src), "fetch('/api/v1/version'") {
+		t.Errorf("portal.js has %d fetch calls; want the version poll alone", n)
 	}
 	for _, m := range regexp.MustCompile(`innerHTML\s*=\s*([^;]*);`).FindAllStringSubmatch(string(src), -1) {
 		if rhs := strings.TrimSpace(m[1]); !strings.HasPrefix(rhs, "'") || !strings.HasSuffix(rhs, "'") || strings.Contains(rhs, "' +") || strings.Contains(rhs, "+ '") {
@@ -518,7 +551,7 @@ var adminMenu = []struct{ name, href string }{
 	{"Settings", "/admin/settings"},
 	{"Approvals", "/admin/approvals"},
 	{"Fragmentation", "/admin/fragmentation"},
-	{"Billing", "/admin/billing"},
+	{"Billing (all teams)", "/admin/billing"},
 	{"Guide", "/admin/guide"},
 }
 
@@ -528,7 +561,7 @@ var (
 		`<h2 class="pf-v6-c-nav__section-title" id="nav-admin">Administration</h2>\s*<ul class="pf-v6-c-nav__list" role="list">(.*?)</ul>\s*</section>`)
 	// menuItem: 1 the href, 2 aria-current, 3 pf-m-current, 4 the words, 5 what follows them (the badge).
 	menuItem = regexp.MustCompile(`<li class="pf-v6-c-nav__item"><a href="([^"]+)"( aria-current="page")? class="pf-v6-c-nav__link( pf-m-current)?">` +
-		`<span class="nav-icon nav-icon-[a-z]+" aria-hidden="true"></span><span class="nav-label">([A-Za-z ]+?)</span>((?: <span .*?)?)</a></li>`)
+		`<span class="nav-icon nav-icon-[a-z]+" aria-hidden="true"></span><span class="nav-label">([A-Za-z ()]+?)</span>((?: <span .*?)?)</a></li>`)
 )
 
 // menuItems returns the entries of list, the inside of one menu list, failing
@@ -587,7 +620,7 @@ func TestSideMenu(t *testing.T) {
 // The Administration group of the side menu replaces the Admin tabs (decision
 // 34): every entry in order, the page's own entry current (pf-m-current and
 // aria-current), and the count of waiting Lifetime requests as a badge on
-// Approvals where the page counts them.
+// Approvals on every page (decision 41).
 func TestAdminMenuGroup(t *testing.T) {
 	t.Parallel()
 	s := newWriteServer(t)
@@ -597,19 +630,18 @@ func TestAdminMenuGroup(t *testing.T) {
 	pages := []struct {
 		path    string
 		current int // index in adminMenu
-		counted bool
 	}{
-		{"/admin/overview", 0, false},
-		{"/admin", 1, true},
-		{"/admin/namespaces", 2, false},
-		{"/admin/teams", 3, false},
-		{"/admin/teams/team-a", 3, false},
-		{"/admin/pools", 4, false},
-		{"/admin/settings", 5, false},
-		{"/admin/approvals", 6, true},
-		{"/admin/fragmentation", 7, false},
-		{"/admin/billing", 8, false},
-		{"/admin/guide", 9, false},
+		{"/admin/overview", 0},
+		{"/admin", 1},
+		{"/admin/namespaces", 2},
+		{"/admin/teams", 3},
+		{"/admin/teams/team-a", 3},
+		{"/admin/pools", 4},
+		{"/admin/settings", 5},
+		{"/admin/approvals", 6},
+		{"/admin/fragmentation", 7},
+		{"/admin/billing", 8},
+		{"/admin/guide", 9},
 	}
 	for _, page := range pages {
 		t.Run(page.path, func(t *testing.T) {
@@ -632,8 +664,8 @@ func TestAdminMenuGroup(t *testing.T) {
 					t.Errorf("entry %d is %q, want %s to %s, current %v", j, it[0], adminMenu[j].name, adminMenu[j].href, isCurrent)
 				}
 			}
-			if got := items[6][5]; (page.counted && got != badge) || (!page.counted && got != "") {
-				t.Errorf("the Approvals entry carries %q", got)
+			if got := items[6][5]; got != badge {
+				t.Errorf("the Approvals entry carries %q, want the count", got)
 			}
 			if n := strings.Count(body, `aria-current="page"`); n != 1 {
 				t.Errorf("%d entries are current, want 1", n)
@@ -710,9 +742,11 @@ func TestPortalScriptWiresTheMenu(t *testing.T) {
 	}
 }
 
-// PatternFly gives .pf-v6-c-page one viewport's height: the shell resets it,
-// or the sticky masthead and side menu scroll away on a page taller than the
-// screen.
+// PatternFly gives .pf-v6-c-page one viewport's height and caps it there
+// (height: 100dvh; max-height: 100%): the shell resets both, or the grid
+// stays one screen tall, the main area overflows it, and the sticky masthead
+// and side menu have no room to stick, so they scroll away with a page taller
+// than the screen (decision 41, measured in Edge).
 func TestStylesheetLetsTheShellGrowWithThePage(t *testing.T) {
 	t.Parallel()
 	css, err := fs.ReadFile(ui.Static(), "portal.css")
@@ -721,6 +755,84 @@ func TestStylesheetLetsTheShellGrowWithThePage(t *testing.T) {
 	}
 	if !regexp.MustCompile(`\.pf-v6-c-page\.shell \{[^}]*\bheight: auto;`).Match(css) {
 		t.Error("portal.css does not reset the height of .pf-v6-c-page.shell")
+	}
+	if !regexp.MustCompile(`\.pf-v6-c-page\.shell \{[^}]*\bmax-height: none;`).Match(css) {
+		t.Error("portal.css does not reset the max-height of .pf-v6-c-page.shell")
+	}
+	if !regexp.MustCompile(`\.shell \.sidebar \{[^}]*position: sticky; inset-block-start: var\(--gp-masthead-h\);`).Match(css) {
+		t.Error("portal.css does not make .shell .sidebar sticky under the masthead")
+	}
+	// Decision 42: a page landing on a reservation or a namespace card keeps
+	// its title row under the sticky masthead, not behind it.
+	// Round 8: every anchor target (a prefilled field, a pool's form) too.
+	if !strings.Contains(string(css), ".assignment, .shell [id] { scroll-margin-top: calc(var(--gp-masthead-h) + var(--gp-s3)); }") {
+		t.Error("portal.css gives the anchored cards and reservations no scroll margin for the masthead")
+	}
+}
+
+// Decision 41: an administrator sees the Lifetime requests waiting from every
+// page: the badge of the Approvals entry and a bell in the top bar that leads
+// to Approvals, both absent at zero and never rendered for a normal user (F6).
+// The count is read once per approvalsWaitingTTL, whichever page asks first.
+func TestApprovalsBellOnEveryAdministratorPage(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	setLifetimeLimit(s, "40Gi")
+	waitingLifetimeRequest(s, "team-b", "wanted")
+	const badge = ` <span class="pf-v6-c-badge pf-m-unread">1<span class="pf-v6-screen-reader"> waiting</span></span>`
+	const bell = `<a class="bell" id="approvals-bell" href="/admin/approvals"><span class="nav-icon nav-icon-bell" aria-hidden="true"></span>` +
+		`<span class="pf-v6-c-badge pf-m-unread">1</span><span class="pf-v6-screen-reader"> Lifetime request waiting</span></a>`
+	userPages := []string{"/inventory", "/namespaces", "/help"}
+	for _, path := range append(userPages, "/admin/overview", "/admin/teams", "/admin/pools") {
+		body := s.do(http.MethodGet, path, "root").Body.String()
+		if !strings.Contains(body, badge) || !strings.Contains(body, bell) {
+			t.Errorf("the administrator's %s lacks the badge or the bell:\n%s", path, body[:min(len(body), 6000)])
+		}
+		// The Overview says it in a line too (decision 42).
+		if line := `<a href="/admin/approvals">1 Lifetime request waiting</a>`; (path == "/admin/overview") != strings.Contains(body, line) {
+			t.Errorf("%s: the Overview's line %q is %v", path, line, strings.Contains(body, line))
+		}
+	}
+	for _, path := range userPages {
+		body := s.do(http.MethodGet, path, "alice").Body.String()
+		for _, not := range []string{"approvals-bell", "pf-m-unread", "Lifetime request waiting", "/admin/approvals"} {
+			if strings.Contains(body, not) {
+				t.Errorf("a normal user's %s has %q", path, not)
+			}
+		}
+	}
+	// Two requests: the plural.
+	waitingLifetimeRequest(s, "team-a", "second")
+	s.clk.Advance(approvalsWaitingTTL)
+	if body := s.do(http.MethodGet, "/help", "root").Body.String(); !strings.Contains(body, `>2</span><span class="pf-v6-screen-reader"> Lifetime requests waiting</span></a>`) {
+		t.Errorf("two requests are not counted in the plural:\n%s", body[:min(len(body), 6000)])
+	}
+	// At zero, neither.
+	z := newWriteServer(t)
+	for _, path := range []string{"/inventory", "/admin/teams"} {
+		body := z.do(http.MethodGet, path, "root").Body.String()
+		if strings.Contains(body, "approvals-bell") || strings.Contains(body, "pf-m-unread") {
+			t.Errorf("%s shows a count at zero", path)
+		}
+	}
+	// One list of the reservations per window, whatever the number of pages.
+	c := newWriteServer(t)
+	waitingLifetimeRequest(c, "team-b", "wanted")
+	lists := func() int {
+		c.kube.mu.Lock()
+		defer c.kube.mu.Unlock()
+		return c.kube.listKinds["*v1alpha1.GPUReservationList/"]
+	}
+	n0 := lists()
+	c.do(http.MethodGet, "/help", "root")
+	c.do(http.MethodGet, "/inventory", "root")
+	if n := lists() - n0; n != 1 {
+		t.Errorf("two pages within the window listed the reservations %d times, want 1", n)
+	}
+	c.clk.Advance(approvalsWaitingTTL)
+	c.do(http.MethodGet, "/help", "root")
+	if n := lists() - n0; n != 2 {
+		t.Errorf("after the window the reservations were listed %d times in all, want 2", n)
 	}
 }
 
@@ -736,7 +848,7 @@ func TestRefusedAssignKeepsTheAdministratorShell(t *testing.T) {
 	if !strings.Contains(body, "The name must be") {
 		t.Fatalf("not the refused form:\n%s", mainContent(body))
 	}
-	if adminGroup.FindStringSubmatch(body) == nil || !strings.Contains(body, `<span class="pf-v6-c-label__text">Admin</span>`) {
+	if adminGroup.FindStringSubmatch(body) == nil || !strings.Contains(body, `<span class="label">Admin</span>`) {
 		t.Error("the refused form drops the Administration group or the Admin label")
 	}
 }
@@ -903,5 +1015,137 @@ func TestStylesheetFloor(t *testing.T) {
 	}
 	if !strings.Contains(css, "@media (prefers-reduced-motion: reduce) {") {
 		t.Error("portal.css has no reduced-motion block")
+	}
+}
+
+// Decision 42: a row menu (details.kebab) closes when another one opens, on
+// Escape and on a click elsewhere, so an open menu never blocks the kebab
+// of the row below.
+func TestPortalScriptClosesTheRowMenus(t *testing.T) {
+	t.Parallel()
+	src, err := fs.ReadFile(ui.Static(), "portal.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"querySelectorAll('details.kebab')", "addEventListener('toggle'", "e.key !== 'Escape'", "d.open = false"} {
+		if !strings.Contains(string(src), want) {
+			t.Errorf("portal.js lacks %q", want)
+		}
+	}
+	// The next row's toggle paints above an open menu, under the masthead.
+	css, err := fs.ReadFile(ui.Static(), "portal.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{".kebab > summary { position: relative; }", ".kebab-menu { position: absolute; z-index: var(--pf-t--global--z-index--md);"} {
+		if !strings.Contains(string(css), want) {
+			t.Errorf("portal.css lacks %q", want)
+		}
+	}
+}
+
+// Round 5 of decision 42: a chip in a facts list wraps instead of running
+// over the next column; the lifetime and team inputs are wide enough for
+// their placeholders.
+func TestStylesheetWrapsFactChipsAndWidensInputs(t *testing.T) {
+	t.Parallel()
+	css, err := fs.ReadFile(ui.Static(), "portal.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{".facts .label { white-space: normal; max-width: 100%; }", `input[type="text"][inputmode], .table input[type="text"] { min-width: 11rem; }`,
+		// The Usage figure sits under its chip at every width (round 6), so it never runs into the Ends column.
+		".admin-table .usage-cell > .nowrap { display: block; margin-block-start: var(--gp-s1); }\n.admin-table .usage-cell { white-space: nowrap; }"} {
+		if !strings.Contains(string(css), want) {
+			t.Errorf("portal.css lacks %q", want)
+		}
+	}
+}
+
+// Round 7 of decision 42: the toasts sit at the bottom right, so the one
+// of a switch never covers the Switch button at the #mig landing.
+func TestStylesheetPutsToastsAtTheBottom(t *testing.T) {
+	t.Parallel()
+	css, err := fs.ReadFile(ui.Static(), "portal.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(css), ".pf-v6-c-alert-group.pf-m-toast { inset-block-start: auto; inset-block-end: var(--gp-s4); }") {
+		t.Error("portal.css does not put the toasts at the bottom")
+	}
+}
+
+// Decision 45: on the pages that show figures the script polls the version
+// endpoint every 10 s and reloads the page, keeping the scroll position and
+// the open panels, when the version changes; never while a form field has the
+// focus or a form has unsaved input (then the "New figures" bar), never on a
+// hidden tab, never after a refusal or 30 minutes without interaction; a page
+// that refreshes itself (the in-flight meta) is left to its meta. The bell's
+// count is written in place from the same answer.
+func TestPortalScriptPollsTheVersion(t *testing.T) {
+	t.Parallel()
+	src, err := fs.ReadFile(ui.Static(), "portal.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		// The baseline is the page's own version, rendered on the body.
+		"var version = document.body.dataset.live",
+		`document.querySelector('meta[http-equiv="refresh"]')`,
+		"POLL_MS = 10000",
+		"IDLE_MS = 30 * 60 * 1000",
+		"fetch('/api/v1/version'",
+		"if (!res.ok) { stop(); return null; }",
+		"document.visibilityState !== 'visible'",
+		"document.activeElement",
+		"a.matches('input, textarea, select')",
+		"el.value !== el.defaultValue",
+		"el.checked !== el.defaultChecked",
+		"'New figures: '",
+		"link.textContent = 'reload'",
+		"sessionStorage.setItem(SCROLL, String(window.scrollY))",
+		"location.reload()",
+		"document.getElementById('approvals-bell')",
+		"' Lifetime request' + (n === 1 ? '' : 's') + ' waiting'",
+		"document.addEventListener('DOMContentLoaded', live)",
+	} {
+		if !strings.Contains(string(src), want) {
+			t.Errorf("portal.js lacks %q", want)
+		}
+	}
+	css, err := fs.ReadFile(ui.Static(), "portal.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(css), ".live-bar {") || !strings.Contains(string(css), ".live-bar a {") {
+		t.Error("portal.css does not draw the New figures bar and its link")
+	}
+}
+
+// The six pages of figures carry the marker the script polls on; the forms,
+// the confirmations and the other pages do not, so nothing reloads under a
+// reader's hands there.
+func TestLivePagesCarryTheMarker(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	ga := waitingLifetimeRequest(s, "team-b", "wanted")
+	live := map[string]bool{
+		"/inventory": true, "/namespaces": true, "/admin/overview": true, "/admin": true, "/admin/pools": true, "/admin/approvals": true,
+		"/assign": false, "/help": false, "/billing": false, "/admin/teams": false, "/admin/settings": false, "/admin/namespaces": false,
+		"/admin/fragmentation": false, "/admin/assignments/team-b/wanted/lifetime?uid=" + string(ga.UID): false,
+	}
+	for path, want := range live {
+		rec := s.do(http.MethodGet, path, "root")
+		if rec.Code != http.StatusOK {
+			t.Errorf("%s: %d", path, rec.Code)
+			continue
+		}
+		if got := regexp.MustCompile(`<body data-live="[0-9a-f.]+">`).MatchString(rec.Body.String()); got != want {
+			t.Errorf("%s: data-live %v, want %v", path, got, want)
+		}
+	}
+	// A refused page never polls.
+	if body := s.do(http.MethodGet, "/admin/assignments/team-b/nope/delete", "root").Body.String(); strings.Contains(body, "data-live") {
+		t.Error("a refusal page carries data-live")
 	}
 }

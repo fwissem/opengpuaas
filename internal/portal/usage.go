@@ -63,6 +63,16 @@ type UsageView struct {
 	Suggested                        string     `json:"-"`
 }
 
+// noPodText is the one sentence of a reservation no pod uses yet.
+const noPodText = "No pod uses this reservation yet, so there is nothing to measure."
+
+// nothingToMeasure tells that no pod uses ga and nothing was ever measured
+// on it (no activity, no peak): there is nothing to measure yet.
+func nothingToMeasure(ga *v1alpha1.GPUReservation) bool {
+	st := ga.Status.Usage
+	return len(ga.Status.Consumers) == 0 && (st == nil || (st.LastActivity == nil && st.PeakMemory == nil))
+}
+
 // usageOf is the usage view of a, nil when the controller published neither
 // figures nor an Idle condition (no activity source). v is the row built so
 // far: an expired row, or one being released, gets no release warning.
@@ -93,7 +103,43 @@ func usageOf(a *v1alpha1.GPUReservation, v *AssignmentView, now time.Time) *Usag
 	}
 	u.figures(a, st)
 	u.state(reservation.LifetimeActive(a), v.Expired || v.Deleting, now)
+	// Unknown with nothing ever measured is not an unknown usage (decision
+	// 42): no chip; the charts' empty sentence says what is known. The Admin
+	// cell says whether a pod runs.
+	if u.State == usageUnknown && u.LastActivity == nil && u.PeakMemory == "" {
+		u.Label, u.StateAt = "", nil
+		u.StateWord, u.StateNote = "No figures yet", "nothing measured yet"
+		if len(a.Status.Consumers) == 0 {
+			u.StateWord, u.StateNote = "No pod yet", "nothing to measure"
+		}
+	}
 	return u
+}
+
+// sourceDownText is the sentence of a reservation whose usage is unknown
+// while no device of the cluster has a reading since t (decision 42). The
+// portal cannot tell a failing source from one that returns no reading, so
+// it says what it knows (round 5).
+func sourceDownText(t time.Time) string {
+	return "No usage reading for any device since " + t.Format(timeFormat) + "; while usage cannot be measured, nothing is flagged or released."
+}
+
+// sayActivitySourceDown replaces, on every reservation of views whose usage
+// became unknown, the "unknown since" chip with the reason when the
+// activity source itself is unavailable, as every reservation of the
+// cluster (the cached inventory's) shows it: activitySource's rule.
+func sayActivitySourceDown(views []NamespaceView, every []v1alpha1.GPUReservation) {
+	since, down := sourceDownSince(every)
+	if !down {
+		return
+	}
+	for i := range views {
+		for j := range views[i].Assignments {
+			if u := views[i].Assignments[j].Usage; u != nil && u.State == usageUnknown && u.Label != "" {
+				u.Label, u.Note = "", sourceDownText(since)
+			}
+		}
+	}
 }
 
 // figures writes the lines and columns of the figures: the reserved size
@@ -136,6 +182,8 @@ func (u *UsageView) figures(a *v1alpha1.GPUReservation, st *v1alpha1.GPUReservat
 	switch {
 	case a.Spec.Memory == nil:
 		u.Suggested = "Whole cards: not resized"
+	case !active && u.State == usageUnknown:
+		u.Suggested = "unknown" // nothing measured: no claim of a hint (decision 42)
 	case !active:
 		u.Suggested = "No hint before any activity"
 	case hint:
@@ -154,6 +202,8 @@ func (u *UsageView) state(lifetime, ended bool, now time.Time) {
 	if u.LastActivity != nil {
 		u.Ago = spanText(now.Sub(*u.LastActivity)) + " ago"
 		u.Activity = "last activity " + u.Ago
+	} else if u.State == usageUnknown {
+		u.Ago = "unknown" // not "never": nothing is measured (decision 42)
 	} else {
 		u.Ago = "never"
 	}
@@ -383,16 +433,11 @@ func idlePatch(fields string) string {
 	return `oc patch opengpuaas cluster --type merge -p '{"spec":{"idle":{` + fields + `}}}'`
 }
 
-// idleSettings reads the idle settings from the policy parameters as the
-// controller does; an invalid value is reported (the controller keeps its
-// last valid one, which the portal cannot see) and its line shows the
-// default.
-func idleSettings(params map[string]string, reservations []v1alpha1.GPUReservation) idleSettingsView {
-	v := idleSettingsView{Known: params != nil}
-	v.Source, v.SourceClass = activitySource(reservations)
-	if !v.Known {
-		return v
-	}
+// idleSettingsOf parses the idle settings of the policy parameters as the
+// controller does: the defaults, each valid value, and the errors of the
+// invalid ones (the controller keeps its last valid value, which the portal
+// cannot see).
+func idleSettingsOf(params map[string]string) (usage.Settings, []string) {
 	s := usage.DefaultSettings()
 	var errs []string
 	if d, err := usage.ParseThreshold(params[usage.ParamIdleThreshold]); err != nil {
@@ -410,6 +455,32 @@ func idleSettings(params map[string]string, reservations []v1alpha1.GPUReservati
 	} else {
 		s.ReleaseDelay = d
 	}
+	return s, errs
+}
+
+// expectedRelease says on an idle Timed row when its release is expected
+// while the controller has not published the date (it does so a lead
+// before, usage.Figures.Decide): idle since plus the delay (round 8).
+func expectedRelease(a *AssignmentView, idle usage.Settings, known bool) {
+	u := a.Usage
+	if !known || !idle.Release || a.Lifetime || u == nil || u.State != usageIdle || u.ReleaseAt != nil || u.IdleSince == nil || u.Note != "" {
+		return
+	}
+	u.Note = "Release expected at " + u.IdleSince.Add(idle.Delay()).Format(timeFormat) + " unless its GPU is used; the date is confirmed " +
+		formatDuration(idle.Lead()) + " before."
+}
+
+// idleSettings reads the idle settings from the policy parameters as the
+// controller does; an invalid value is reported (the controller keeps its
+// last valid one, which the portal cannot see) and its line shows the
+// default.
+func idleSettings(params map[string]string, reservations []v1alpha1.GPUReservation) idleSettingsView {
+	v := idleSettingsView{Known: params != nil}
+	v.Source, v.SourceClass = activitySource(reservations)
+	if !v.Known {
+		return v
+	}
+	s, errs := idleSettingsOf(params)
 	if len(errs) > 0 {
 		v.Problem = strings.Join(errs, "; ") + ": the controller keeps its last valid value; the lines below show the default for it."
 	}
@@ -421,7 +492,9 @@ func idleSettings(params map[string]string, reservations []v1alpha1.GPUReservati
 		v.Release = "Automatic release of idle Timed reservations: On, after " + formatDuration(s.Delay()) +
 			", warning " + formatDuration(s.Lead()) + " before"
 	}
-	v.ReleasePatch = idlePatch(`"release":"` + usage.FormatRelease(!s.Release) + `","releaseDelay":"` + formatDuration(s.ReleaseDelay) + `"`)
+	// The values in force, as the threshold's command (round 6): a reader
+	// edits them, the portal proposes no toggle.
+	v.ReleasePatch = idlePatch(`"release":"` + usage.FormatRelease(s.Release) + `","releaseDelay":"` + formatDuration(s.ReleaseDelay) + `"`)
 	return v
 }
 
@@ -431,8 +504,28 @@ func idleSettings(params map[string]string, reservations []v1alpha1.GPUReservati
 // None when they carry no Idle condition; unavailable when every one that
 // does is Unknown, since the earliest of their unknownSince.
 func activitySource(list []v1alpha1.GPUReservation) (text, class string) {
-	holding, measured, unknown := 0, 0, 0
-	since := time.Time{}
+	holding, measured, unknown, since := sourceCounts(list)
+	switch {
+	case holding == 0:
+		return "Not known yet: no reservation holds a GPU, so the controller has published no usage", ""
+	case measured == 0:
+		return "None: nothing is measured, so nothing is flagged or released", ""
+	case unknown == measured:
+		// Every reading stopped: a failing source or one without a series
+		// for any device look the same from here (round 5).
+		at := ""
+		if !since.IsZero() {
+			at = " since " + since.Format(timeFormat) + " (the oldest reservation without one)"
+		}
+		return "Configured on the controller; no device has had a reading" + at, "label-red"
+	}
+	return "Configured on the controller: available", "label-green"
+}
+
+// sourceCounts are activitySource's counts over list: the reservations
+// holding a GPU, those with an Idle condition, those Unknown, and the
+// earliest unknownSince of the Unknown ones.
+func sourceCounts(list []v1alpha1.GPUReservation) (holding, measured, unknown int, since time.Time) {
 	for i := range list {
 		ga := &list[i]
 		if ga.Status.Phase != v1alpha1.PhaseReserved {
@@ -452,17 +545,13 @@ func activitySource(list []v1alpha1.GPUReservation) (text, class string) {
 			since = u.UnknownSince.UTC()
 		}
 	}
-	switch {
-	case holding == 0:
-		return "Not known yet: no reservation holds a GPU, so the controller has published no usage", ""
-	case measured == 0:
-		return "None: nothing is measured, so nothing is flagged or released", ""
-	case unknown == measured:
-		at := ""
-		if !since.IsZero() {
-			at = " since " + since.Format(timeFormat)
-		}
-		return "Configured on the controller: unavailable" + at, "label-red"
-	}
-	return "Configured on the controller: available", "label-green"
+	return holding, measured, unknown, since
+}
+
+// sourceDownSince tells that the activity source is unavailable, as
+// activitySource judges it (every measured reservation Unknown), and since
+// when.
+func sourceDownSince(list []v1alpha1.GPUReservation) (time.Time, bool) {
+	_, measured, unknown, since := sourceCounts(list)
+	return since, measured > 0 && unknown == measured
 }

@@ -1,8 +1,8 @@
-{{define "title"}}Admin: settings - OpenGPUaaS{{end}}
+{{define "title"}}Settings - OpenGPUaaS{{end}}
 {{define "content"}}
 <div class="page-header">
   <h1>Settings</h1>
-  <p class="muted">The team label key and the organisation label key in force, and what other keys would change. A cluster administrator applies a change; the one setting changed here is the MIG mode, with your own rights.</p>
+  <p class="muted">The team label key and the organisation label key in force, and what other keys would change. A cluster administrator applies a change; the MIG mode can be switched here on an operator install, by an administrator who may patch the install object; on a Kustomize install the mode is set in the overlay.</p>
 </div>
 {{with .AdminS}}
 <section class="card" id="keys">
@@ -10,9 +10,9 @@
   <dl class="facts">
     <dt>Team label key</dt><dd><code>{{.TeamKey}}</code></dd>
     <dt>Organisation label key</dt><dd>{{if .OrgKey}}<code>{{.OrgKey}}</code>{{else}}organisations: off{{end}}</dd>
-    <dt>Teams</dt><dd>{{.Teams}}</dd>
+    <dt>Teams with a namespace</dt><dd>{{.Teams}}</dd>
     <dt>Namespaces with a team</dt><dd>{{.WithTeam}}</dd>
-    <dt>Namespaces without a team</dt><dd>{{.WithoutTeam}}</dd>
+    <dt>Namespaces without a team</dt><dd>{{.WithoutTeam}}{{if .System}} (plus {{.System}} system namespace{{if ne .System 1}}s{{end}}, never listed){{end}}</dd>
   </dl>
 </section>
 <section class="card" id="levels">
@@ -23,7 +23,7 @@
     {{if .WithoutLevel}}<dt>Namespaces with a team and no configured level</dt><dd>{{.WithoutLevel}}</dd>{{end}}
   </dl>
   {{if .LevelPatch}}<h3>Operator install: the level label key</h3>
-  <pre class="snippet">{{.LevelPatch}}</pre>{{end}}
+  <pre class="snippet" tabindex="0">{{.LevelPatch}}</pre>{{end}}
   {{if .LevelsProblem}}<div class="alert alert-warning" role="status">{{.LevelsProblem}}</div>{{else}}
   <table class="table">
     <thead><tr><th scope="col">Level, lowest first</th><th scope="col">Timed default</th><th scope="col">Timed maximum</th><th scope="col" class="num">Namespaces</th></tr></thead>
@@ -32,26 +32,26 @@
   <p class="muted table-note">A lower maximum applies to new requests and extensions only.</p>
   <h3>Operator install: the levels</h3>
   <p class="muted">The portal never writes these settings: a cluster administrator edits the command below and runs it. The list replaces the whole list.</p>
-  <pre class="snippet">{{.LevelsPatch}}</pre>
+  <pre class="snippet" tabindex="0">{{.LevelsPatch}}</pre>
   <h3>Kustomize install</h3>
   <p class="muted">In the data of the policy parameters ConfigMap in your overlay's patch, then apply the overlay:</p>
-  <pre class="snippet">{{.LevelsOverlay}}</pre>
+  <pre class="snippet" tabindex="0">{{.LevelsOverlay}}</pre>
   {{end}}
 </section>
 <section class="card" id="new-pools">
   <div class="card-title"><h2>New pools</h2></div>
   {{if .NewPoolsKnown}}
   <dl class="facts">
-    <dt>New pools are default</dt><dd>{{if .NewPoolsDefault}}<span class="label label-green">New pools are default</span> a pool the controller detects starts open to every team{{else}}<span class="label">New pools are not default</span> a pool the controller detects starts closed until it is granted to a team{{end}}</dd>
+    <dt>New pools</dt><dd>{{if .NewPoolsDefault}}<span class="label label-green">New pools are default</span> a pool the controller detects starts open to every team{{else}}<span class="label">New pools are not default</span> a pool the controller detects starts closed until it is granted to a team{{end}}</dd>
   </dl>
   {{else}}<p class="muted">The policy parameters cannot be read now, so the setting is not shown; a missing value means that new pools are default.</p>{{end}}
   <p class="muted">The portal never writes its own configuration: a cluster administrator changes this setting. It applies to pools the controller creates from now on; the Pools page changes a pool that exists.</p>
   {{if .NewPoolsKnown}}
   <h3>Operator install</h3>
-  <pre class="snippet">{{.NewPoolsPatch}}</pre>
+  <pre class="snippet" tabindex="0">{{.NewPoolsPatch}}</pre>
   <h3>Kustomize install</h3>
   <p class="muted">In the data of the policy parameters ConfigMap in your overlay's patch, then apply the overlay:</p>
-  <pre class="snippet">{{.NewPoolsOverlay}}</pre>
+  <pre class="snippet" tabindex="0">{{.NewPoolsOverlay}}</pre>
   {{end}}
 </section>
 {{with .Idle}}
@@ -62,11 +62,11 @@
   {{with .Problem}}<div class="alert alert-warning" role="status">{{.}}</div>{{end}}
   <h3>{{.Threshold}}</h3>
   <p class="muted">A reservation with no GPU activity for this long is flagged idle and shown to its team and to administrators. Allowed: 1m to 720h.</p>
-  <pre class="snippet">{{.ThresholdPatch}}</pre>
+  <pre class="snippet" tabindex="0">{{.ThresholdPatch}}</pre>
   <h3>{{.Release}}</h3>
   {{if .ReleaseOn}}<p class="muted">An idle Timed reservation is warned a lead before its release (the shorter of 24h and half the delay; the delay is at least the idle threshold). Using its GPU withdraws the release. Lifetime reservations are never released for inactivity; a Lifetime request awaiting approval is Timed until approved.</p>
   {{else}}<p class="muted">Idle Timed reservations are flagged and shown, never released. Any release already scheduled is withdrawn at once.</p>{{end}}
-  <pre class="snippet">{{.ReleasePatch}}</pre>
+  <pre class="snippet" tabindex="0">{{.ReleasePatch}}</pre>
   {{else}}<p class="muted">The policy parameters cannot be read now, so the idle settings are not shown.</p>{{end}}
   <h3>Activity source: {{withLocalTimes .Source}}</h3>
   <p><span class="label{{with .SourceClass}} {{.}}{{end}}">{{if eq .SourceClass "label-green"}}Available{{else if eq .SourceClass "label-red"}}Unavailable{{else}}Not measured{{end}}</span></p>
@@ -80,7 +80,7 @@
   {{with .Problem}}<div class="alert alert-warning" role="status">{{.}}</div>{{end}}
   <h3>{{.Line}}</h3>
   <p class="muted">The controller refuses a namespace's reservation over this limit, however it is created (the portal or oc); deleting reservations does not lower the count. Allowed: 0 (no limit) to 1000.</p>
-  <pre class="snippet">{{.Patch}}</pre>
+  <pre class="snippet" tabindex="0">{{.Patch}}</pre>
   {{else}}<p class="muted">The policy parameters cannot be read now, so the limit on new reservations is not shown.</p>{{end}}
 </section>
 {{end}}
@@ -88,25 +88,27 @@
 <section class="card" id="mig">
   <div class="card-title"><h2>MIG mode</h2>{{if .CanSwitch}}<a class="btn btn-secondary" href="/admin/settings/mig?mode={{.Target}}">Switch to {{.Target}}…</a>{{else}}<span class="muted">Read-only</span>{{end}}</div>
   {{if .Known}}
-  <p><strong>MIG mode: {{.Mode}} (detected: {{.Detected}})</strong></p>
-  {{with .Requested}}<p>Set on the install object: {{.}}; the operator has not applied it yet</p>{{end}}
+  {{/* While the install object is ahead of the mode in force, the headline says both (round 7); the button follows the install object. */}}{{if .Requested}}<p><strong>MIG mode: {{.Mode}} in force (detected: {{.Detected}}); set on the install object (what the operator reads): {{.Requested}}, not applied yet</strong></p>
+  {{else}}<p><strong>MIG mode: {{.Mode}} (detected: {{.Detected}})</strong></p>{{end}}
   {{with .Problem}}<div class="alert alert-warning" role="status">{{.}}</div>{{end}}
   {{with .Note}}<div class="alert alert-warning" role="status">{{.}}</div>{{end}}
-  {{with .Waiting}}<div class="alert alert-warning" role="status">Set and detected differ: the pools {{range $i, $p := .}}{{if $i}}, {{end}}{{$p}}{{end}} take no new reservation. What remains: change the driver's DynamicMIG gate and restart its GPU plugin (outside OpenGPUaaS), see <a href="/admin/guide#change-the-mig-mode">Change the MIG mode</a> in the guide.</div>{{end}}
+  {{with .Waiting}}<div class="alert alert-warning" role="status">Set and detected differ: the pools {{range $i, $p := .}}{{if $i}}, {{end}}{{$p}}{{end}} take no new reservation. What remains: change the driver's Dynamic MIG setting (an alpha feature gate) and restart the driver's plugin (outside OpenGPUaaS), see <a href="/admin/guide#change-the-mig-mode">Change the MIG mode</a> in the guide.</div>{{end}}
   {{else}}
   <p class="muted">The policy parameters cannot be read now, so the MIG mode in force is not shown (detected: {{.Detected}}).</p>
   {{end}}
   {{range .Mismatch}}<div class="alert alert-danger" role="status">{{.}}</div>{{end}}
-  {{with .Last}}<p class="muted">Last change: {{withLocalTimes .}}</p>{{end}}
+  {{if .Trail}}<p class="muted">Switches, newest first:</p><ul class="muted trail-list">{{range .Trail}}<li>{{withLocalTimes .}}</li>{{end}}</ul>{{end}}
   {{with .Why}}<p class="muted">{{.}}</p>{{end}}
-  <p class="muted">The controller detects from each pool driver's ResourceSlices how it publishes capacity; a pool whose driver disagrees with the mode in force takes no new reservation (MIGModeMismatch) and nothing running stops. Static is the supported mode: the slice layout is fixed and an administrator changes it outside the portal (MIG Manager or nvidia-smi, then a restart of the driver's GPU plugin).</p>
+  <p class="muted">The controller detects from what the driver publishes how each pool cuts its capacity; a pool whose driver disagrees with the mode in force takes no new reservation (the mode mismatch condition) and nothing running stops. Static is the supported mode: the slice layout is fixed and an administrator changes it outside the portal (the administrator's MIG tooling, then a restart of the driver's plugin).</p>
+  {{if not .Note}}<p class="muted">{{.TechnologyPreview}}.</p>{{end}}
   {{if and .Known (not .CanSwitch)}}
+  <p class="muted">The switch is shown to a portal administrator who may also patch the OpenGPUaaS object (checked with your own identity); you may not, so the command below is for a cluster administrator.</p>
   <p class="muted">A cluster administrator changes this setting on the OpenGPUaaS object. The lines below set the mode in force, the starting point of a change.</p>
   <h3>Operator install</h3>
-  <pre class="snippet">{{.Patch}}</pre>
+  <pre class="snippet" tabindex="0">{{.Patch}}</pre>
   <h3>Kustomize install</h3>
   <p class="muted">In the data of the policy parameters ConfigMap in your overlay's patch, then apply the overlay:</p>
-  <pre class="snippet">{{.Overlay}}</pre>
+  <pre class="snippet" tabindex="0">{{.Overlay}}</pre>
   {{end}}
 </section>
 {{end}}
@@ -119,10 +121,10 @@
   <p class="muted">Once a day the controller deletes each record whose last interval ended before that; a record still open is never deleted. Lowering the value deletes the older records at the next daily run, and that cannot be undone: export them first. Allowed: 2 to 120 months; 13 is the default.</p>
   <p class="muted">The portal never writes this setting: an administrator changes it on the OpenGPUaaS object. The lines below set the value in force, the starting point of a change.</p>
   <h3>Operator install</h3>
-  <pre class="snippet">{{.Patch}}</pre>
+  <pre class="snippet" tabindex="0">{{.Patch}}</pre>
   <h3>Kustomize install</h3>
   <p class="muted">In the data of the policy parameters ConfigMap in your overlay's patch, then apply the overlay:</p>
-  <pre class="snippet">{{.Overlay}}</pre>
+  <pre class="snippet" tabindex="0">{{.Overlay}}</pre>
   {{else}}<p class="muted">The policy parameters cannot be read now, so the billing retention is not shown.</p>{{end}}
 </section>
 {{end}}
@@ -150,9 +152,9 @@
 <section class="card" id="effect">
   <div class="card-title"><h2>Under these keys</h2></div>
   <dl class="facts">
-    <dt>Teams</dt><dd>{{.Teams}}</dd>
+    <dt>Teams with a namespace</dt><dd>{{.Teams}}</dd>
     <dt>Namespaces with a team</dt><dd>{{.WithTeam}}</dd>
-    <dt>Namespaces without a team</dt><dd>{{.WithoutTeam}}</dd>
+    <dt>Namespaces without a team</dt><dd>{{.WithoutTeam}}{{if .System}} (plus {{.System}} system namespace{{if ne .System 1}}s{{end}}, never listed){{end}}</dd>
   </dl>
 </section>
 {{range .Moves}}
@@ -192,10 +194,10 @@
   <div class="card-title"><h2>The change to apply</h2></div>
   <div class="alert alert-warning" role="status">The portal applies nothing. A cluster administrator applies this change; the controller then recomputes every team and nothing running is stopped.</div>
   <h3>Operator install</h3>
-  <pre class="snippet">{{.Patch}}</pre>
+  <pre class="snippet" tabindex="0">{{.Patch}}</pre>
   <h3>Kustomize install</h3>
   <p class="muted">In the overlay's patch of the ConfigMap <code>{{.ConfigMapName}}</code> (data), then apply the overlay; its replacements copy the team label key into the policies:</p>
-  <pre class="snippet">{{.Overlay}}</pre>
+  <pre class="snippet" tabindex="0">{{.Overlay}}</pre>
 </section>
 {{end}}
 {{end}}

@@ -126,6 +126,14 @@ ifeq ($(GOOS),windows)
 endif
 	go test $(RACE) -count=1 $$(go list ./... | grep -v -e /test/e2e -e /internal/controller)
 
+# axe-core over every rendered page in both themes (test/a11y/README.md). It
+# needs node, Playwright (A11Y_NODE_MODULES) and a Chromium-based browser
+# (A11Y_BROWSER) and skips where one is missing; CI has none of them.
+.PHONY: a11y
+a11y: ## Check every portal page for critical and serious accessibility violations (local only).
+	@log=$$(mktemp); go test -count=1 -v -tags a11y -run TestAccessibility ./internal/portal/ > "$$log" 2>&1; status=$$?; \
+	grep -E '^(--- |ok|FAIL|PASS|\s+a11y_test\.go)' "$$log"; rm -f "$$log"; exit $$status
+
 .PHONY: test-envtest
 test-envtest: ## Run the envtest suite against a local kube-apiserver and etcd.
 ifeq ($(GOOS),windows)

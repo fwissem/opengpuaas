@@ -32,7 +32,7 @@ func TestEmptyStateExplainsWhatToDo(t *testing.T) {
 			"No namespace you can deploy to has a team yet, so none can get GPUs.",
 			"A cluster administrator must give the namespace a team (its team label).",
 			`href="/inventory"`,
-			`<a href="/help">How to get GPU access</a>`,
+			`<a href="/help#how-to-get-gpu-access">How to get GPU access</a>`,
 			`<div class="pf-v6-c-empty-state__icon">`,
 			`<a class="btn btn-primary" href="/inventory">See the inventory</a>`,
 		} {
@@ -100,7 +100,7 @@ func TestHelpPageSteps(t *testing.T) {
 		t.Errorf("steps led by %q, want %q", leads, wantLeads)
 	}
 	for _, want := range []string{
-		`<pre class="snippet" id="help-snippet">spec:`,
+		`<pre class="snippet" id="help-snippet" tabindex="0">spec:`,
 		`<button type="button" class="btn btn-link" data-copy="help-snippet" hidden>Copy</button>`,
 	} {
 		if !strings.Contains(list, want) {
@@ -395,5 +395,16 @@ func TestGuidesSayWhatShips(t *testing.T) {
 				t.Errorf("%s names the metric %s, which nothing serves", name, m[1])
 			}
 		}
+	}
+}
+
+// Round 5 of decision 42: the Help names the pool mode an administrator
+// sets, not every pool of whole cards.
+func TestHelpNamesTheWholeCardMode(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	body := s.do("GET", "/help", "alice").Body.String()
+	if !strings.Contains(body, "When the administrator set the pool to whole-card mode, choose the number of cards instead") || strings.Contains(body, "In a pool of whole cards, choose") {
+		t.Errorf("the Help's whole-card sentence:\n%s", textOf(mainContent(body)))
 	}
 }

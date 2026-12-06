@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -60,7 +61,7 @@ func TestNamespacesShowsWaitingPlace(t *testing.T) {
 	if !strings.Contains(card, `<span class="status status-in-progress"><span class="label label-blue">Waiting</span>`) {
 		t.Errorf("no Waiting chip:\n%s", textOf(card))
 	}
-	if want := "Waiting list position 2 of 3, best effort; your reservation's time runs while you wait"; !strings.Contains(textOf(card), want) {
+	if want := "is full. Your reservation waits for a release: position 2 of 3 in the waiting list (best effort); its time runs while it waits."; !strings.Contains(textOf(card), want) {
 		t.Errorf("the facts lack %q:\n%s", want, textOf(card))
 	}
 
@@ -78,22 +79,31 @@ func TestNamespacesShowsWaitingPlace(t *testing.T) {
 	reserved := reservedAssignment("team-b", "placed", s.clk.Now().Add(-time.Hour), s.clk.Now().Add(time.Hour))
 	reserved.Status.Waiting = &v1alpha1.GPUReservationWaiting{Position: 1, Length: 1}
 	v := s.srv.assignmentView(reserved, true, "default", reservation.Timed{}, s.clk.Now(), nil)
-	if v.Waiting != nil || v.WaitingText != "" {
-		t.Errorf("a reserved reservation shows a place: %+v %q", v.Waiting, v.WaitingText)
+	if v.Waiting != nil || v.Status == "Waiting" {
+		t.Errorf("a reserved reservation shows a place: %+v %q", v.Waiting, v.Status)
 	}
 }
 
 // TestAdminShowsWaiting: Admin > Reservations shows a reservation on a
-// waiting list with the problem chip Waiting, last in the order, and its
-// place in the panel.
+// waiting list with the one status chip Waiting (decision 42: never Pending
+// and Waiting together) and its place in the panel.
 func TestAdminShowsWaiting(t *testing.T) {
 	t.Parallel()
-	s := newTestServer(t)
+	s := newAdminServer(t)
 	ga := waitingAssignment(s, "queued-up", 2, 3)
 	v := s.srv.assignmentView(ga, true, "default", reservation.Timed{}, s.clk.Now(), nil)
 	word, why := adminProblem(ga, &v)
-	if want := "Position 2 of 3 in the waiting list of its pool and size (best effort)."; word != "Waiting" || why != want {
-		t.Errorf("adminProblem = %q, %q; want Waiting, %q", word, why, want)
+	if want := "Position 2 of 3 in the waiting list of its pool and size (best effort)."; word != "" || why != want {
+		t.Errorf("adminProblem = %q, %q; want no chip word, %q", word, why, want)
+	}
+	s.kube.put(ga)
+	body := s.do("GET", "/admin", "root").Body.String()
+	cell := regexp.MustCompile(`(?s)<td class="status-cell">.*?</td>`).FindString(adminMainRow(t, body, "team-b/queued-up"))
+	if got := textOf(cell); got != "Waiting" {
+		t.Errorf("the status cell reads %q, want Waiting alone", got)
+	}
+	if !strings.Contains(adminPanel(t, body, "team-b/queued-up"), why) {
+		t.Error("the panel does not say the place in the waiting list")
 	}
 	v.Usage = &UsageView{State: usageIdle, Label: "Idle for 6 h"}
 	if word, _ := adminProblem(ga, &v); word != "Idle" {
@@ -110,11 +120,16 @@ func TestAssignJoinsWaitingList(t *testing.T) {
 	s := newTestServer(t)
 	fillPoolB(s, 2)
 	body := textOf(mainContent(s.do("GET", "/assign?namespace=team-b&pool=pool-b", "alice").Body.String()))
-	for _, want := range []string{"full: 2 waiting; you can join the waiting list",
-		"20 GB is full: 2 waiting; you can join the waiting list (position 3 of 3, best effort); your reservation's time runs while you wait."} {
-		if !strings.Contains(body, want) {
-			t.Errorf("the form lacks %q:\n%s", want, body)
-		}
+	// Decision 42: the hint says who waits ahead, never "0 waiting" beside
+	// "position 1 of 1".
+	if want := "20 GB: all in use. 2 waiting ahead of you: a request joins the waiting list (best effort); your reservation's time runs while it waits."; !strings.Contains(body, want) {
+		t.Errorf("the form lacks %q:\n%s", want, body)
+	}
+	alone := newTestServer(t)
+	fillPoolB(alone, 0)
+	if body := textOf(mainContent(alone.do("GET", "/assign?namespace=team-b&pool=pool-b", "alice").Body.String())); !strings.Contains(body,
+		"20 GB: all in use. Nobody is waiting: a request would be first in the waiting list (best effort); your reservation's time runs while it waits.") || strings.Contains(body, "0 waiting") {
+		t.Errorf("the form of a size nobody waits for:\n%s", body)
 	}
 	rec := s.postForm(t, routeAssign, "alice", daysForm("team-b", "pool-b", "20Gi", "1"), true)
 	if rec.Code != http.StatusSeeOther || len(s.kube.created) != 1 {

@@ -31,6 +31,112 @@ func withUsage(ga *v1alpha1.GPUReservation, u v1alpha1.GPUReservationUsage, idle
 	return ga
 }
 
+// Decision 42: one statement about usage. No pod ever ran: "No pod uses this
+// reservation yet, so there is nothing to measure." and no chip; a pod runs
+// and no figure yet: the forecast of the first reading, and once that time
+// has passed "Nothing has been measured yet; while usage cannot be measured,
+// nothing is flagged or released."; figures stopped after figures existed:
+// the "unknown since" chip and the last figures, as before. The Admin
+// view's usage cell follows the same rules.
+func TestUsageSaysOneThing(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	now := s.clk.Now()
+	pods := []string{"pod-1"}
+	put := func(name string, age time.Duration, consumers []string, u v1alpha1.GPUReservationUsage, idle metav1.ConditionStatus) {
+		a := reservedAssignment("team-b", name, now.Add(-age), now.Add(23*time.Hour))
+		a.Status.Consumers = consumers
+		a.Status.Conditions[0].LastTransitionTime = metav1.NewTime(now.Add(-age))
+		s.kube.put(withUsage(a, u, idle))
+	}
+	put("nopod", time.Hour, nil, v1alpha1.GPUReservationUsage{UnknownSince: at(s, -50*time.Minute)}, metav1.ConditionUnknown)
+	put("fresh", time.Minute, pods, v1alpha1.GPUReservationUsage{UnknownSince: at(s, -time.Minute)}, metav1.ConditionUnknown)
+	put("stale", 20*time.Minute, pods, v1alpha1.GPUReservationUsage{UnknownSince: at(s, -20*time.Minute)}, metav1.ConditionUnknown)
+	put("ran", 3*time.Hour, nil, v1alpha1.GPUReservationUsage{LastActivity: at(s, -2*time.Hour), UnknownSince: at(s, -50*time.Minute)}, metav1.ConditionUnknown)
+	put("active", 3*time.Hour, pods, v1alpha1.GPUReservationUsage{LastActivity: at(s, -5*time.Minute), PeakMemory: sliceOf("9Gi")}, metav1.ConditionFalse)
+	body := namespacesBody(t, s)
+	const nothing = "No pod uses this reservation yet, so there is nothing to measure."
+	const stale = "Nothing has been measured yet; while usage cannot be measured, nothing is flagged or released."
+	for name, tt := range map[string]struct{ want, lack []string }{
+		"nopod":  {[]string{nothing}, []string{"Usage unknown", "nknown since", "No measurements yet", "Last figures", stale}},
+		"fresh":  {[]string{"No measurements yet. The first is expected within 6 min."}, []string{"Usage unknown", "Last figures", nothing, stale}},
+		"stale":  {[]string{stale}, []string{"expected", "Usage unknown", "Last figures", nothing}},
+		"ran":    {[]string{"Usage unknown since", "Last figures"}, []string{nothing, stale}},
+		"active": {nil, []string{"Usage unknown", nothing, stale, "No measurements yet"}},
+	} {
+		block := assignmentOf(t, body, "team-b", name)
+		for _, w := range tt.want {
+			if strings.Count(block, w) != 1 {
+				t.Errorf("%s does not say once %q:\n%s", name, w, block)
+			}
+		}
+		for _, not := range tt.lack {
+			if strings.Contains(block, not) {
+				t.Errorf("%s says %q:\n%s", name, not, block)
+			}
+		}
+	}
+	admin := s.do(http.MethodGet, "/admin", "root").Body.String()
+	// The panel of a pod-less reservation says why there is no Reclaim now.
+	const reclaim = "Reclaim now is offered on every reservation that pods use; none uses this one: Delete gives its GPU back at once."
+	for name, tt := range map[string]struct{ want, lack string }{
+		"nopod": {"No pod yet", "Unknown since"}, "fresh": {"No figures yet", "Unknown since"}, "ran": {"Unknown since", "No pod yet"},
+		"active": {"Reclaim now…", reclaim},
+	} {
+		if rows := adminRows(t, admin, "team-b/"+name); !strings.Contains(rows, tt.want) || strings.Contains(rows, tt.lack) {
+			t.Errorf("the Admin view of %s lacks %q or says %q:\n%s", name, tt.want, tt.lack, rows)
+		}
+	}
+	if rows := adminRows(t, admin, "team-b/nopod"); !strings.Contains(rows, reclaim) || strings.Contains(rows, "Reclaim now…") {
+		t.Errorf("the Admin view of a pod-less reservation does not explain Reclaim now:\n%s", rows)
+	}
+	// Nothing measured: "unknown", never "never" or a hint (decision 42).
+	if rows := adminRows(t, admin, "team-b/nopod"); !strings.Contains(rows, "<dt>Last activity</dt><dd>unknown</dd>") || !strings.Contains(rows, "<dt>Suggested size</dt><dd>unknown</dd>") {
+		t.Errorf("the Admin panel of an unmeasured reservation claims a measurement:\n%s", rows)
+	}
+	if strings.Contains(admin, "No usage reading for any device") {
+		t.Error("the Admin view says no device has a reading while a reservation is measured")
+	}
+}
+
+// Decision 42: while the activity source itself is unavailable (every
+// reservation holding a GPU is Unknown, as Settings judges it), a
+// reservation whose figures stopped says why instead of "unknown since", and
+// Admin > Reservations links to Settings under its table.
+func TestUsageSaysWhenTheActivitySourceIsDown(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	now := s.clk.Now()
+	since := now.Add(-50 * time.Minute).UTC()
+	ran := reservedAssignment("team-b", "ran", now.Add(-3*time.Hour), now.Add(23*time.Hour))
+	ran.Status.Consumers = nil
+	s.kube.put(withUsage(ran, v1alpha1.GPUReservationUsage{LastActivity: at(s, -2*time.Hour), UnknownSince: ptr.To(metav1.NewTime(since))}, metav1.ConditionUnknown))
+	s.invr.mu.Lock()
+	for i := range s.invr.assignments {
+		a := &s.invr.assignments[i]
+		if a.Status.Phase == v1alpha1.PhaseReserved {
+			a.Status.Usage = &v1alpha1.GPUReservationUsage{UnknownSince: ptr.To(metav1.NewTime(since))}
+			a.Status.Conditions = append(a.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionIdle, Status: metav1.ConditionUnknown, Reason: v1alpha1.ReasonSourceUnavailable})
+		}
+	}
+	s.invr.mu.Unlock()
+	// Round 5: the portal cannot tell a failing source from one without a
+	// reading, so it says what it knows.
+	sentence := "No usage reading for any device since " + since.Format(timeFormat) + "; while usage cannot be measured, nothing is flagged or released."
+	block := assignmentOf(t, namespacesBody(t, s), "team-b", "ran")
+	if strings.Count(block, timesMarked(sentence)) != 1 || strings.Contains(block, "Usage unknown since") || strings.Contains(block, "activity source") {
+		t.Errorf("the reservation does not say once why usage is unknown:\n%s", block)
+	}
+	admin := s.do(http.MethodGet, "/admin", "root").Body.String()
+	note := regexp.MustCompile(`<p class="muted table-note">No usage reading for any device since <time[^<]*</time>: usage cannot be measured now; see <a href="/admin/settings">Settings</a>\.</p>`)
+	if !note.MatchString(admin) {
+		t.Errorf("Admin > Reservations has no line about the readings:\n%s", mainContent(admin))
+	}
+	if !strings.Contains(admin, `<div class="tile"><dt>Idle</dt><dd class="tile-figure">not measured</dd><dd class="tile-note">no usage reading for any device</dd></div>`) {
+		t.Errorf("the Idle tile claims a count while nothing is measured:\n%s", mainContent(admin))
+	}
+}
+
 // at is a status time d from now.
 func at(s testServer, d time.Duration) *metav1.Time {
 	return ptr.To(metav1.NewTime(s.clk.Now().Add(d)))
@@ -131,7 +237,8 @@ func TestNamespacesUsage(t *testing.T) {
 		{name: "lifetime", want: []string{`<span class="label label-yellow">Idle for 8 h</span>`, never}, lack: []string{"will be released"}},
 		{name: "whole", want: []string{"Reserved 2 whole cards, peak 133 GB across the cards", "GPU use: peak 35 %, average 6 %"},
 			lack: []string{"would fit"}},
-		{name: "unmeasured", lack: []string{"GPU use", "Reserved 20 GB", "Idle for", "Usage unknown", "last activity"}},
+		// Round 5: the reserved size is said on a placed row even before any figures.
+		{name: "unmeasured", want: []string{"Reserved 20 GB, no GPU activity yet"}, lack: []string{"GPU use", "Idle for", "Usage unknown", "last activity"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -394,8 +501,9 @@ func TestNamespacesUsageEdges(t *testing.T) {
 	deleting := reservedAssignment("team-b", "deleting", now.Add(-2*time.Hour), now.Add(time.Hour))
 	deleting.DeletionTimestamp = &metav1.Time{Time: now}
 	s.kube.put(withUsage(deleting, scheduled, metav1.ConditionTrue))
+	// Figures stopped (decision 42: the chip shows once figures existed).
 	s.kube.put(withUsage(reservedAssignment("team-b", "nodate", now.Add(-time.Hour), now.Add(time.Hour)),
-		v1alpha1.GPUReservationUsage{}, metav1.ConditionUnknown))
+		v1alpha1.GPUReservationUsage{LastActivity: at(s, -30*time.Minute)}, metav1.ConditionUnknown))
 	zero := &metav1.Time{}
 	s.kube.put(withUsage(reservedAssignment("team-b", "zero", now.Add(-time.Hour), now.Add(time.Hour)),
 		v1alpha1.GPUReservationUsage{IdleSince: zero, ReleaseAt: zero, LastActivity: zero, UnknownSince: zero}, metav1.ConditionTrue))
@@ -429,10 +537,11 @@ func TestSettingsIdleLines(t *testing.T) {
 		lack   []string
 	}{
 		{name: "defaults, no reservation", want: []string{"Idle after 4h without GPU activity", patch(`{"threshold":"4h"}`),
-			"Automatic release of idle Timed reservations: On, after 48h, warning 24h before", patch(`{"release":"Off","releaseDelay":"48h"}`),
+			// The command shows the values in force (round 6), as the threshold's does.
+			"Automatic release of idle Timed reservations: On, after 48h, warning 24h before", patch(`{"release":"On","releaseDelay":"48h"}`),
 			"Activity source: Not known yet: no reservation holds a GPU"}},
 		{name: "release off", params: map[string]string{usage.ParamIdleThreshold: "1m", usage.ParamIdleRelease: "Off", usage.ParamIdleReleaseDelay: "4m"},
-			want: []string{"Idle after 1m without GPU activity", "Automatic release of idle Timed reservations: Off", patch(`{"release":"On","releaseDelay":"4m"}`)},
+			want: []string{"Idle after 1m without GPU activity", "Automatic release of idle Timed reservations: Off", patch(`{"release":"Off","releaseDelay":"4m"}`)},
 			lack: []string{"warning"}},
 		{name: "delay below the threshold", params: map[string]string{usage.ParamIdleThreshold: "6h", usage.ParamIdleReleaseDelay: "2h"},
 			want: []string{"On, after 6h, warning 3h before"}},
@@ -447,7 +556,7 @@ func TestSettingsIdleLines(t *testing.T) {
 				since := map[string]time.Duration{"a": -time.Hour, "b": -2 * time.Hour}[name]
 				s.kube.put(withUsage(ga, v1alpha1.GPUReservationUsage{UnknownSince: at(s, since)}, metav1.ConditionUnknown))
 			}
-		}, want: []string{"Activity source: Configured on the controller: unavailable since " + newFakeClock().Now().Add(-2*time.Hour).Format(timeFormat)}},
+		}, want: []string{"Activity source: Configured on the controller; no device has had a reading since " + newFakeClock().Now().Add(-2*time.Hour).Format(timeFormat) + " (the oldest reservation without one)"}},
 		{name: "invalid value", params: map[string]string{usage.ParamIdleReleaseDelay: "1s"},
 			want: []string{"idleReleaseDelay is \"1s\"", "the controller keeps its last valid value"}},
 	}

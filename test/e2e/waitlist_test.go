@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +20,9 @@ import (
 // static mode (decision 27), where the second pool's two 40Gi devices are
 // independent of its 80Gi one. The metric is read with controllerScraper,
 // which this tag set has.
+
+// waitingChip is the status chip of a waiting reservation on the Admin view.
+var waitingChip = regexp.MustCompile(`<td class="status-cell"><span class="status [^"]*"><span class="label[^"]*">Waiting</span>`)
 
 // waitPlace waits until the reservation is at position of length in its
 // waiting list.
@@ -51,8 +55,12 @@ func TestPortalWaitingList(t *testing.T) {
 	var waiters []*v1alpha1.GPUReservation
 	for i, name := range []string{"e2e-wl-1", "e2e-wl-2"} {
 		// The page says sizes in GB (decision 37); textOfHTML reads its
-		// no-break space as a space.
-		want := fmt.Sprintf("40 GB is full: %d waiting; you can join the waiting list", i)
+		// no-break space as a space. Who waits ahead, in the words of
+		// decision 42: nobody, then one.
+		want := "40 GB: all in use. Nobody is waiting: a request would be first in the waiting list (best effort); your reservation's time runs while it waits."
+		if i > 0 {
+			want = fmt.Sprintf("40 GB: all in use. %d waiting ahead of you: a request joins the waiting list (best effort); your reservation's time runs while it waits.", i)
+		}
 		body := s.page(t, path, "Assign offers to join the 40Gi waiting list", func(b string) bool {
 			return strings.Contains(textOfHTML(b), want)
 		})
@@ -74,8 +82,9 @@ func TestPortalWaitingList(t *testing.T) {
 
 	s.page(t, "/namespaces", "My namespaces shows both places", func(b string) bool {
 		text := textOfHTML(s.card(b))
-		return strings.Contains(text, "Waiting list position 1 of 2, best effort; your reservation's time runs while you wait") &&
-			strings.Contains(text, "Waiting list position 2 of 2, best effort")
+		// The status sentence of decision 42, once per reservation.
+		return strings.Contains(text, "is full. Your reservation waits for a release: position 1 of 2 in the waiting list (best effort); its time runs while it waits.") &&
+			strings.Contains(text, "position 2 of 2 in the waiting list (best effort); its time runs while it waits.")
 	})
 	code, _, raw, err := portalDo(s.c, http.MethodGet, s.host, "/api/v1/namespaces/"+s.mine+"/assignments", nil)
 	if err != nil || code != http.StatusOK {
@@ -112,7 +121,9 @@ func TestPortalWaitingList(t *testing.T) {
 			return false, fmt.Sprintf("%d %v", code, err)
 		}
 		text := textOfHTML(string(b))
-		return strings.Contains(string(b), `<span class="label label-orange">Waiting</span>`) &&
+		// Decision 42: Waiting is the status chip (never a second, orange
+		// one); the panel says the place.
+		return waitingChip.MatchString(string(b)) &&
 			strings.Contains(text, "Position 2 of 2 in the waiting list of its pool and size (best effort)."), text
 	})
 

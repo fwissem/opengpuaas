@@ -37,17 +37,17 @@ func TestRenderGuide(t *testing.T) {
 		{"list then paragraph", "- a\n\nafter", "<ul>\n<li>a</li>\n</ul>\n<p>after</p>"},
 		{"list kinds do not mix", "- a\n1. b", "<ul>\n<li>a</li>\n</ul>\n<ol class=\"steps\">\n<li>b</li>\n</ol>"},
 		{"fenced code with copy", "```yaml\nx: <1>\n  y: \"&\"\n```",
-			"<div class=\"code-block\">\n<pre class=\"snippet\" id=\"p-snippet\">x: &lt;1&gt;\n  y: &#34;&amp;&#34;</pre>\n" + copyButton + "\n</div>"},
+			"<div class=\"code-block\">\n<pre class=\"snippet\" id=\"p-snippet\" tabindex=\"0\">x: &lt;1&gt;\n  y: &#34;&amp;&#34;</pre>\n" + copyButton + "\n</div>"},
 		{"second code block numbered", "```\na\n```\n\n```sh\nb\n```",
-			"<div class=\"code-block\">\n<pre class=\"snippet\" id=\"p-snippet\">a</pre>\n" + copyButton + "\n</div>\n" +
-				"<div class=\"code-block\">\n<pre class=\"snippet\" id=\"p-snippet-2\">b</pre>\n" +
+			"<div class=\"code-block\">\n<pre class=\"snippet\" id=\"p-snippet\" tabindex=\"0\">a</pre>\n" + copyButton + "\n</div>\n" +
+				"<div class=\"code-block\">\n<pre class=\"snippet\" id=\"p-snippet-2\" tabindex=\"0\">b</pre>\n" +
 				`<button type="button" class="btn btn-link" data-copy="p-snippet-2" hidden>Copy</button>` + "\n</div>"},
-		{"unclosed fence runs to the end", "```\na\n\nb", "<div class=\"code-block\">\n<pre class=\"snippet\" id=\"p-snippet\">a\n\nb</pre>\n" + copyButton + "\n</div>"},
+		{"unclosed fence runs to the end", "```\na\n\nb", "<div class=\"code-block\">\n<pre class=\"snippet\" id=\"p-snippet\" tabindex=\"0\">a\n\nb</pre>\n" + copyButton + "\n</div>"},
 		{"code inside a step", "1. **Use.** Add:\n   ```yaml\n   spec:\n     a: b\n   ```\n2. Next.",
-			"<ol class=\"steps\">\n<li><strong>Use.</strong> Add:\n<div class=\"code-block\">\n<pre class=\"snippet\" id=\"p-snippet\">spec:\n  a: b</pre>\n" +
+			"<ol class=\"steps\">\n<li><strong>Use.</strong> Add:\n<div class=\"code-block\">\n<pre class=\"snippet\" id=\"p-snippet\" tabindex=\"0\">spec:\n  a: b</pre>\n" +
 				copyButton + "\n</div></li>\n<li>Next.</li>\n</ol>"},
 		{"text after code inside a step", "1. Add:\n   ```\n   x\n   ```\n   Then run it.\n2. Next.",
-			"<ol class=\"steps\">\n<li>Add:\n<div class=\"code-block\">\n<pre class=\"snippet\" id=\"p-snippet\">x</pre>\n" +
+			"<ol class=\"steps\">\n<li>Add:\n<div class=\"code-block\">\n<pre class=\"snippet\" id=\"p-snippet\" tabindex=\"0\">x</pre>\n" +
 				copyButton + "\n</div>\nThen run it.</li>\n<li>Next.</li>\n</ol>"},
 		{"table without a separator row is text", "| a | b |\n| c | d |", "<p>| a | b | | c | d |</p>"},
 		{"inline code keeps its text", "run `oc get <x> **y**`", "<p>run <code>oc get &lt;x&gt; **y**</code></p>"},
@@ -104,7 +104,7 @@ var (
 	// of plain segments and an optional anchor, or an anchor alone.
 	guideHrefAllowed = regexp.MustCompile(`^(?:/|(?:/[a-z0-9_-]+)+/?)?(?:#[a-z0-9_-]+)?$`)
 	// guideAttrs are the attributes the renderer may write.
-	guideAttrs = map[string]bool{"id": true, "class": true, "href": true, "type": true, "data-copy": true, "hidden": true, "scope": true}
+	guideAttrs = map[string]bool{"id": true, "class": true, "href": true, "type": true, "data-copy": true, "hidden": true, "scope": true, "tabindex": true}
 	// guideTags are the elements the renderer may write.
 	guideTags = map[string]bool{"h1": true, "h2": true, "h3": true, "h4": true, "p": true, "ul": true, "ol": true, "li": true,
 		"strong": true, "code": true, "pre": true, "div": true, "button": true, "a": true, "table": true, "thead": true,

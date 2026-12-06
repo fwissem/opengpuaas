@@ -141,12 +141,18 @@ type Server struct {
 	publicOrigin string
 	// history is the cache of the Admin view's history (admin.go).
 	history historyCache
+	// waiting is the count of the Lifetime requests waiting for a decision,
+	// shown on every administrator page (admin_approvals.go).
+	waiting waitingCount
 	// listings are the cluster-wide lists of My namespaces (assignments.go).
 	listings listingCache
 	// teamSets are the readers' teams of the Inventory and the pools whose
 	// card nodes they see (readerTeams), kept per identity for the access
 	// cache's TTL.
 	teamSets *auth.Cache[*readerTeamSet]
+	// liveSets are the users' last warm answers of the version poll
+	// (live.go), kept per identity for liveSetTTL.
+	liveSets *auth.Cache[*liveSet]
 	// listingKeys are the keys of the namespace listings (listingTeamKeys).
 	listingKeys keysCache
 	// patchNamespace writes a namespace's labels with an administrator's
@@ -194,10 +200,12 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 	s.unknownLimiter = newRateLimiter(UnknownTokenReviewRateLimit, WriteRateWindow, 1, clock)
 	s.billingLimiter = newRateLimiter(BillingReadRateLimit, time.Minute, maxRateBuckets, clock)
 	s.teamSets = auth.NewCache[*readerTeamSet](cfg.SARCacheTTL, auth.DefaultCacheSize, clock)
+	s.liveSets = auth.NewCache[*liveSet](liveSetTTL, auth.DefaultCacheSize, clock)
 	s.api = map[string]http.HandlerFunc{
 		routeMe:             s.handleMe,
 		routeNamespaces:     s.handleNamespaces,
 		routeAPIInventory:   s.handleInventoryAPI,
+		routeVersion:        s.handleVersionAPI,
 		routeInventory:      s.handleInventoryPage,
 		routeRoot:           s.handleRoot,
 		routeNamespacesPage: s.handleNamespacesPage,

@@ -50,6 +50,7 @@ type pageData struct {
 	Assign    *assignPage
 	Message   *messagePage
 	Confirm   *confirmPage
+	Change    *changePage
 	// AdminSection is the Admin view's section shown, the current entry of
 	// the side menu's Administration group; the Admin* fields are the data
 	// of its pages.
@@ -71,8 +72,12 @@ type pageData struct {
 	// WritesDisabled, set by renderStatus, is the banner shown while the
 	// public URL is not configured.
 	WritesDisabled string
-	// Flash is the result of the write that led here (flashTexts).
-	Flash string
+	// Flash is the result of the write that led here (flashTexts);
+	// FlashInfo tells a neutral result (flashNeutral), not a success;
+	// FlashLink is the link the toast ends with (flashLinks), if any.
+	Flash     string
+	FlashInfo bool
+	FlashLink flashLink
 	// SignOutLink, set by renderStatus while writes are disabled (POST
 	// /sign-out, a write, would be refused) or when the page has no CSRF
 	// token, makes the header's Sign out a link to GET /sign-out.
@@ -85,6 +90,11 @@ type pageData struct {
 	Billing *billingPage
 	// Guide is the guide a Help or Admin Guide page shows.
 	Guide *guide
+	// Live is the version of a page of figures (decision 45, pageVersion),
+	// the body's data-live: portal.js polls /api/v1/version on it and
+	// reloads it when the version moves. Empty on a form, a confirmation or
+	// a refusal, which nothing reloads under the reader's hands.
+	Live string
 }
 
 // pageFuncs are the functions the page templates call.
@@ -179,7 +189,7 @@ func parseTextTime(s string) (time.Time, error) {
 func parsePages(files fs.FS) (map[string]*template.Template, error) {
 	pages := map[string]*template.Template{}
 	names := []string{
-		"inventory", "namespaces", "assign", "message", "confirm", "admin", "admin_fragmentation", "admin_pools",
+		"inventory", "namespaces", "assign", "message", "confirm", "confirm_change", "admin", "admin_fragmentation", "admin_pools",
 		"admin_teams", "admin_team", "admin_settings", "admin_approvals", "admin_namespaces", "relogin", "signout",
 		"help", "billing", "admin_billing", "admin_guide", "admin_past", "admin_settings_mig", "admin_overview",
 	}
@@ -203,12 +213,18 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, name string, dat
 func (s *Server) renderStatus(w http.ResponseWriter, r *http.Request, code int, name string, data pageData) {
 	data.CSRFField = auth.CSRFFieldName
 	if code == http.StatusOK {
-		data.Flash = takeFlash(w, r)
+		data.Flash, data.FlashInfo, data.FlashLink = takeFlash(w, r)
 	}
 	// The banner, except on the page that already says it and on the page
 	// of a refused identity, which offers nothing to write.
 	if s.publicOrigin == "" && name != "relogin" && (data.Message == nil || data.Message.Text != writesDisabledText) {
 		data.WritesDisabled = writesDisabledText
+	}
+	// The count of the Lifetime requests waiting, on every page of an
+	// administrator (decision 41): the badge of the Approvals entry and the
+	// bell. A normal user's page never carries it (F6).
+	if data.Admin && data.User != "" {
+		data.ApprovalsWaiting = s.approvalsWaiting(r.Context())
 	}
 	// The header's Sign out form, on every page that shows a user: it needs
 	// the user's CSRF token, which only some pages ask for themselves.
@@ -247,9 +263,15 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, routeInventory, http.StatusSeeOther)
 }
 
-// inventoryView returns the view, or writes the error response.
+// inventoryView returns the view, or writes the error response. The page
+// after a save that changed a pool or a team (its flash, round 8) reads
+// fresh: the Approvals row shows the limit just saved, not the cache's.
 func (s *Server) inventoryView(w http.ResponseWriter, r *http.Request) (*InventoryView, bool) {
-	v, err := s.inventory.View(r.Context(), r.URL.Query().Get("refresh") != "")
+	refresh := r.URL.Query().Get("refresh") != ""
+	if c, err := r.Cookie(flashCookie); err == nil && (c.Value == "pool-saved" || c.Value == "team-saved") {
+		refresh = true
+	}
+	v, err := s.inventory.View(r.Context(), refresh)
 	if err != nil {
 		s.log.Error("inventory failed", "error", err)
 		if r.Context().Err() != nil {
@@ -287,6 +309,7 @@ func (s *Server) handleInventoryPage(w http.ResponseWriter, r *http.Request) {
 		Inv:          page,
 		InvTiles:     tiles,
 		InvLegend:    legend,
+		Live:         s.pageVersion(r, id),
 	})
 }
 
@@ -302,11 +325,12 @@ func (s *Server) readerTeams(r *http.Request, id auth.Identity) *readerTeamSet {
 	if set, ok := s.teamSets.Get(id.Key()); ok {
 		return set
 	}
-	list, keys, err := s.namespaces.UserNamespacesKeys(r.Context(), id)
+	l, err := s.namespaces.UserListing(r.Context(), id)
 	if err != nil {
 		s.log.Warn("the reader's namespaces cannot be read; the Inventory names no team", "user", id.User, "error", err)
 		return nil
 	}
+	list, keys := l.Namespaces, l.Keys
 	metas, err := s.namespaces.TeamNamespaces(r.Context(), keys)
 	if err != nil {
 		s.log.Warn("the team labels cannot be read; the Inventory names no team", "user", id.User, "error", err)
@@ -370,7 +394,8 @@ func (s *Server) teamQuotaTile(ctx context.Context, mine *readerTeamSet) (tile, 
 		if len(others) > 1 {
 			t.Note = strings.TrimSuffix(t.Note, ":") + "s:"
 		}
-		t.Link = tileLink{Href: "/namespaces#" + mine.ns[others[0]], Text: strings.Join(others, ", ")}
+		// The team's section of its namespace's card (decision 42).
+		t.Link = tileLink{Href: "/namespaces#team-" + mine.ns[others[0]], Text: strings.Join(others, ", ")}
 	}
 	return t, true
 }
@@ -430,7 +455,7 @@ const flashCookie = "opengpuaas_flash"
 var flashTexts = map[string]string{
 	"assigned": "Reservation requested.",
 	"waiting": "Reservation requested: the pool is full, so it joined the waiting list. Its position shows below once " +
-		"the controller has placed it in the list (best effort); its time runs while it waits.",
+		"it is placed in the list (best effort); its time runs while it waits.",
 	"renewed":         "Reservation renewed.",
 	"extended":        "Reservation extended.",
 	"lifetime":        "Lifetime requested: an administrator decides.",
@@ -440,8 +465,11 @@ var flashTexts = map[string]string{
 	"pool-saved":      "Pool saved.",
 	"price-added":     "Price entry added.",
 	"price-removed":   "Entry removed.",
-	"team-saved":      "Team saved.",
-	"no-change":       "Nothing changed: the values are the ones already set.",
+	// The maintenance editor (decision 42: each action its own words).
+	"maintenance-set":     "Card put in maintenance.",
+	"maintenance-cleared": "Maintenance cleared.",
+	"team-saved":          "Team saved.",
+	"no-change":           "Nothing changed: the values are the ones already set.",
 
 	// The Approvals page and the direct switch.
 	"lifetime-approved": "Lifetime approved.",
@@ -449,8 +477,18 @@ var flashTexts = map[string]string{
 	"lifetime-set":      "Made Lifetime.",
 
 	// The MIG switch of the Settings page.
-	"mig-dynamic": "MIG mode set to Dynamic. The operator applies it within seconds; the driver's own DynamicMIG gate is still yours to change.",
-	"mig-static":  "MIG mode set to Static. The operator applies it within seconds; the driver's own DynamicMIG gate is still yours to change.",
+	"mig-dynamic": "MIG mode set to Dynamic. The operator applies it within seconds; the driver's Dynamic MIG setting (an alpha feature gate) is still yours to change.",
+	"mig-static":  "MIG mode set to Static. The operator applies it within seconds; the driver's Dynamic MIG setting (an alpha feature gate) is still yours to change.",
+}
+
+// flashLink is the link a toast ends with: where to do what it names.
+type flashLink struct{ Href, Text string }
+
+// flashLinks are the toasts that lead somewhere (round 7): the switch's
+// other half is in the guide.
+var flashLinks = map[string]flashLink{
+	"mig-dynamic": {"/admin/guide#change-the-mig-mode", "How to change it"},
+	"mig-static":  {"/admin/guide#change-the-mig-mode", "How to change it"},
 }
 
 // redirectDone redirects to the page to after a successful write and has that
@@ -460,12 +498,17 @@ func redirectDone(w http.ResponseWriter, r *http.Request, to, key string) {
 	http.Redirect(w, r, to, http.StatusSeeOther)
 }
 
-// takeFlash returns the result announced by the previous write and clears it.
-func takeFlash(w http.ResponseWriter, r *http.Request) string {
+// flashNeutral are the results that are no success to celebrate (decision
+// 42): the toast is a plain information, not a green check.
+var flashNeutral = map[string]bool{"lifetime-refused": true, "no-change": true}
+
+// takeFlash returns the result announced by the previous write, whether it
+// is a neutral one, its link if any, and clears it.
+func takeFlash(w http.ResponseWriter, r *http.Request) (text string, neutral bool, link flashLink) {
 	c, err := r.Cookie(flashCookie)
 	if err != nil {
-		return ""
+		return "", false, flashLink{}
 	}
 	http.SetCookie(w, &http.Cookie{Name: flashCookie, Value: "", Path: "/", MaxAge: -1, Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
-	return flashTexts[c.Value]
+	return flashTexts[c.Value], flashNeutral[c.Value], flashLinks[c.Value]
 }

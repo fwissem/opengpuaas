@@ -13,6 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/billing"
 	"github.com/fwissem/opengpuaas/internal/history"
 )
 
@@ -322,5 +323,48 @@ func TestAdminOverviewReadBounds(t *testing.T) {
 	}
 	if lists := len(s.kube.listOpts) - lists0; lists > 3 {
 		t.Errorf("%d lists", lists)
+	}
+}
+
+// Decision 42: when the history is younger than the window, the capacity
+// chart says since when it exists; the GB-hours table carries the full team
+// names while the bars' labels are cut.
+func TestAdminOverviewHistorySinceAndFullTeamNames(t *testing.T) {
+	t.Parallel()
+	s := overviewServer(t)
+	h := s.kube.poolHistories["pool-a"].Spec.Hourly
+	n := len(h.CapacityMiB)
+	for i := 0; i < n-48; i++ {
+		h.CapacityMiB[i], h.HeldMiB[i], h.IdleMiB[i], h.UnavailableMiB[i] = -1, -1, -1, -1
+	}
+	since := h.End.UTC().Add(-47 * time.Hour)
+	mem, _ := s.srv.billing.(*billing.Memory)
+	putRecords(t, mem, billed("z1", "ns-z", "history-restart-long-team-name-x", 20, time.Date(2026, 1, 12, 0, 0, 0, 0, time.UTC), 1, nil))
+	body := s.do(http.MethodGet, routeAdminOverview, "root").Body.String()
+	if want := timesMarked("History since " + since.Format(timeFormat) + ": the earlier days of the chart are empty."); !strings.Contains(body, want) {
+		t.Errorf("the capacity chart does not say %q:\n%s", want, textOf(mainContent(body)))
+	}
+	if !strings.Contains(body, `<th scope="row">history-restart-long-team-name-x</th>`) || !strings.Contains(body, "history-restart…") {
+		t.Errorf("the GB-hours table lacks the full team name, or the bar its cut label:\n%s", textOf(mainContent(body)))
+	}
+}
+
+// Code review of decision 42: "History since" is for a history younger than
+// the window, not for a gap: with readings before the first blank days, the
+// note is not said.
+func TestAdminOverviewDoesNotCallAGapAYoungHistory(t *testing.T) {
+	t.Parallel()
+	s := overviewServer(t)
+	h := s.kube.poolHistories["pool-a"].Spec.Hourly
+	n := len(h.CapacityMiB)
+	// The series ends two days ago, so its first 48 slots lie before the
+	// window; they keep their readings, the next days are blank.
+	h.End = metav1.NewTime(h.End.Add(-48 * time.Hour))
+	for i := 48; i < n-48; i++ {
+		h.CapacityMiB[i], h.HeldMiB[i], h.IdleMiB[i], h.UnavailableMiB[i] = -1, -1, -1, -1
+	}
+	body := s.do(http.MethodGet, routeAdminOverview, "root").Body.String()
+	if strings.Contains(body, "History since") {
+		t.Errorf("a gap is called a young history:\n%s", textOf(mainContent(body)))
 	}
 }

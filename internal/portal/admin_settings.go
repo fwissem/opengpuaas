@@ -19,6 +19,7 @@ import (
 	"github.com/fwissem/opengpuaas/internal/billing"
 	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/reservation"
+	"github.com/fwissem/opengpuaas/internal/sysns"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
@@ -72,8 +73,8 @@ type settingsOrphan struct {
 // settingsPreview is the effect of candidate keys on the namespaces, the
 // GPUTeams and the reservations.
 type settingsPreview struct {
-	// Teams, WithTeam and WithoutTeam count under the candidate keys.
-	Teams, WithTeam, WithoutTeam int
+	// Teams, WithTeam, WithoutTeam and System count under the candidate keys.
+	Teams, WithTeam, WithoutTeam, System int
 	// Moves are the tables of namespaces that change team, lose, gain a
 	// team or change organisation.
 	Moves   []moveTable
@@ -90,8 +91,8 @@ type adminSettingsPage struct {
 	// organisations are off.
 	TeamKey, OrgKey string
 	// Teams, WithTeam and WithoutTeam count the teams and the namespaces
-	// under those keys.
-	Teams, WithTeam, WithoutTeam int
+	// under those keys; System the system namespaces, counted apart.
+	Teams, WithTeam, WithoutTeam, System int
 	// CandTeam and CandOrg fill the form: the keys in force, or the
 	// candidate keys asked for.
 	CandTeam, CandOrg string
@@ -267,8 +268,9 @@ type migSettingView struct {
 	// OpenGPUaaS.
 	Detected string
 	// Note is, for Dynamic, the Technology Preview wording: the portal's own
-	// copy of the constant the operator writes to status.mig.note.
-	Note string
+	// copy of the constant the operator writes to status.mig.note;
+	// TechnologyPreview the same words, said whatever the mode (round 6).
+	Note, TechnologyPreview string
 	// Mismatch are the MIGModeMismatch messages of the listed pools.
 	Mismatch []string
 	// Patch and Overlay set the mode in force, the starting point of a change.
@@ -280,9 +282,11 @@ type migSettingView struct {
 	// confirmation of Target; otherwise Why says why the card is read-only
 	// ("" for an administrator the portal cannot offer it to at all).
 	// Requested is spec.mig.mode while the operator has not applied it, and
-	// Last the install object's last trail entry, in words.
-	CanSwitch                    bool
-	Target, Why, Requested, Last string
+	// Trail the install object's last switches in words, newest first
+	// (round 7: at most migTrailShown).
+	CanSwitch              bool
+	Target, Why, Requested string
+	Trail                  []string
 }
 
 // migPools lists the GPUPools for migSetting; a failed list is logged and
@@ -306,7 +310,7 @@ func (s *Server) migSetting(params map[string]string, list *v1alpha1.GPUPoolList
 		if err != nil {
 			v.Problem = err.Error() + "."
 		}
-		v.Mode = string(mode)
+		v.Mode, v.TechnologyPreview = string(mode), v1alpha1.MIGTechnologyPreviewNote
 		ack := mode == inventory.ModeDynamic
 		mig := map[string]any{"mode": v.Mode}
 		if ack {
@@ -407,12 +411,19 @@ func (s *Server) settingsNamespaces(
 }
 
 // countTeams counts the teams and the namespaces with and without a team of
-// a snapshot over total namespaces.
-func countTeams(snap *teams.Teams, total int) (names, with, without int) {
+// a snapshot over metas. The system namespaces (sysns, never listed on the
+// Namespaces page) are counted apart from those without a team (decision
+// 42), so the two pages agree.
+func countTeams(snap *teams.Teams, metas []metav1.ObjectMeta) (names, with, without, system int) {
 	for _, team := range snap.Names() {
 		with += len(snap.Namespaces(team))
 	}
-	return len(snap.Names()), with, total - with
+	for _, m := range metas {
+		if _, inTeam := snap.Of(m.Name); !inTeam && sysns.IsSystem(m.Name) {
+			system++
+		}
+	}
+	return len(snap.Names()), with, max(len(metas)-with-system, 0), system
 }
 
 func (s *Server) handleAdminSettingsPage(w http.ResponseWriter, r *http.Request) {
@@ -435,7 +446,7 @@ func (s *Server) handleAdminSettingsPage(w http.ResponseWriter, r *http.Request)
 // settingsPage is the page of the keys in force, the form filled with them.
 func settingsPage(keys teams.Keys, metas []metav1.ObjectMeta) *adminSettingsPage {
 	page := &adminSettingsPage{TeamKey: keys.Team, OrgKey: keys.Org, CandTeam: keys.Team, CandOrg: keys.Org, CandLevel: keys.Level}
-	page.Teams, page.WithTeam, page.WithoutTeam = countTeams(teams.Resolve(keys, metas), len(metas))
+	page.Teams, page.WithTeam, page.WithoutTeam, page.System = countTeams(teams.Resolve(keys, metas), metas)
 	return page
 }
 
@@ -506,7 +517,7 @@ func memberText(m teams.Member) string {
 func (s *Server) previewKeys(ctx context.Context, current, candidate teams.Keys, metas []metav1.ObjectMeta) (*settingsPreview, error) {
 	now, next := teams.Resolve(current, metas), teams.Resolve(candidate, metas)
 	p := &settingsPreview{}
-	p.Teams, p.WithTeam, p.WithoutTeam = countTeams(next, len(metas))
+	p.Teams, p.WithTeam, p.WithoutTeam, p.System = countTeams(next, metas)
 	var moved, lost, gained, orgChanged, levelChanged []settingsMove
 	for _, m := range teams.Diff(now, next) {
 		row := settingsMove{Namespace: m.Namespace, From: memberText(m.From), To: memberText(m.To)}

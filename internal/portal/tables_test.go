@@ -64,7 +64,7 @@ func pageFixture(t *testing.T) testServer {
 func TestTableHeaders(t *testing.T) {
 	t.Parallel()
 	var (
-		frag    = []string{"Card", "Devices in use", "Memory in use", "Shapes left (free devices)", "Held by"}
+		frag    = []string{"Card", "Devices in use", "Memory in use", "Free slices", "Held by"}
 		trail   = []string{"When", "Who", "What"}
 		levels  = []string{"Level, lowest first", "Timed default", "Timed maximum", "Namespaces"}
 		figures = []string{"Reserved GB-hours", "Reserved card-hours", "Used GPU-hours", "Cost units"}
@@ -73,7 +73,7 @@ func TestTableHeaders(t *testing.T) {
 		// The Inventory has no table (decision 37): a line and a bar per card.
 		"alice /inventory": nil,
 		"alice /namespaces": {{"Pool", "Access", "Team used", "Limit", "Remaining", "Lifetime: used of limit"},
-			{"Name", "Pool and size", "From", "To", "Ended"}},
+			{"Name", "Pool and slice", "From", "To", "Ended"}},
 		"alice /billing": {append([]string{"Namespace"}, figures...)},
 		"root /admin": {
 			{"Namespace / name", "Requester", "Pool and slice", "Status", "Usage", "Ends", "Actions"},
@@ -89,11 +89,11 @@ func TestTableHeaders(t *testing.T) {
 		"root /admin/settings": {levels},
 		"root preview": {levels, {"Namespace", "Now", "Under these keys"}, {"GPUTeam", "Team", "Namespaces now"},
 			{"Namespace", "Reservation", "Team at admission", "Team under these keys", "Reason"}},
-		"root /admin/approvals": {{"Namespace / name", "Team", "Level", "Pool and size", "Requested by", "Runs as Timed until",
+		"root /admin/approvals": {{"Namespace / name", "Team", "Level", "Pool and slice", "Requested by", "Runs as Timed until",
 			"Lifetime limit", "Decision"}},
 		"root /admin/fragmentation": {frag, frag},
 		"root /admin/billing":       {append([]string{"Team"}, figures...)},
-		"root /admin/past":          {{"Namespace / name", "Team", "Pool and size", "From", "To", "Ended", "Duration"}},
+		"root /admin/past":          {{"Namespace / name", "Team", "Pool and slice", "From", "To", "Ended", "Duration"}},
 	}
 	pages := renderedPages(t, pageFixture(t))
 	for name, page := range pages {

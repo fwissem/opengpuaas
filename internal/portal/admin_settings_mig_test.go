@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"html"
 	"io"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -520,7 +522,10 @@ func TestMIGSwitchTrailLine(t *testing.T) {
 	done.SetAnnotations(body.Metadata.Annotations)
 	f.set(done, nil)
 	mig := section(t, s.do("GET", routeAdminSettings, "root").Body.String(), "mig")
-	for _, want := range []string{"Set on the install object: Dynamic; the operator has not applied it yet", "Last change: " + what + ", by root"} {
+	// Round 7: the headline says both modes while they differ, and the
+	// switches are a list, newest first, each with its time.
+	for _, want := range []string{"MIG mode: Static in force (detected: Static); set on the install object (what the operator reads): Dynamic, not applied yet",
+		"Switches, newest first", `<li>` + what + `, by root, <time datetime="`} {
 		if !strings.Contains(mig, want) {
 			t.Errorf("the card lacks %q:\n%s", want, mig)
 		}
@@ -536,7 +541,8 @@ func TestMIGSwitchTrailLine(t *testing.T) {
 	s.kube.mu.Unlock()
 	mig = section(t, s.do("GET", routeAdminSettings, "root").Body.String(), "mig")
 	if !strings.Contains(mig, "Set and detected differ: the pools") || !strings.Contains(mig, "take no new reservation") ||
-		!strings.Contains(mig, "Switch to Static") || strings.Contains(mig, "Set on the install object") {
+		!strings.Contains(mig, "change the driver's Dynamic MIG setting (an alpha feature gate) and restart the driver's plugin") ||
+		!strings.Contains(mig, "MIG mode: Dynamic (detected: Static)") || !strings.Contains(mig, "Switch to Static") || strings.Contains(mig, "not applied yet") {
 		t.Errorf("the card after the operator applied it:\n%s", mig)
 	}
 }
@@ -634,7 +640,7 @@ func TestMIGSwitchCardBoundsTheTrail(t *testing.T) {
 	obj.SetAnnotations(map[string]string{annotationTrail: `[{"at":"2026-01-01T00:00:00Z","by":"` + long + `","what":"` + long + `","generation":3}]`})
 	f.set(obj, nil)
 	mig := section(t, s.do("GET", routeAdminSettings, "root").Body.String(), "mig")
-	if !strings.Contains(mig, "Last change: ") || strings.Contains(mig, strings.Repeat("w", trailWhatMax+1)) {
+	if !strings.Contains(mig, "Switches, newest first") || strings.Contains(mig, strings.Repeat("w", trailWhatMax+1)) {
 		t.Errorf("the last change is not bounded: %d bytes of card", len(mig))
 	}
 }
@@ -732,5 +738,85 @@ func TestUserInstallObjectClient(t *testing.T) {
 		got[1].Header.Get("Content-Type") != "application/merge-patch+json" || got[1].URL.Query().Get("fieldManager") != eventComponent || bodies[1] != `{"spec":{}}` {
 		t.Errorf("requests %d; the patch: %s %q %q %q", len(got), got[len(got)-1].Method, got[len(got)-1].Header.Get("Content-Type"),
 			got[len(got)-1].URL.Query().Get("fieldManager"), bodies[len(bodies)-1])
+	}
+}
+
+// Round 5 of decision 42: the read-only MIG card says who sees the switch
+// and why this administrator does not; the intro and the Guide promise it
+// "when your rights allow it".
+func TestMIGReadOnlyCardSaysWhoSeesTheSwitch(t *testing.T) {
+	t.Parallel()
+	const who = "The switch is shown to a portal administrator who may also patch the OpenGPUaaS object (checked with your own identity); you may not, so the command below is for a cluster administrator."
+	s := newAdminServer(t)
+	body := s.do("GET", routeAdminSettings, "root").Body.String()
+	if mig := section(t, body, "mig"); !strings.Contains(mig, who) {
+		t.Errorf("the read-only card does not say who sees the switch:\n%s", mig)
+	}
+	// Round 6: the intro says when the switch exists; the card says what
+	// Dynamic means in words and in plain language.
+	if !strings.Contains(body, "the MIG mode can be switched here on an operator install, by an administrator who may patch the install object; on a Kustomize install the mode is set in the overlay.") ||
+		!strings.Contains(body, `<dt>New pools</dt>`) {
+		t.Errorf("the intro promises the switch to everyone, or New pools is said twice:\n%s", textOf(mainContent(body)))
+	}
+	mig := section(t, body, "mig")
+	for _, want := range []string{"Dynamic MIG: Technology Preview, not for production; needs OpenShift 5.0 or Kubernetes 1.36 or later and the driver's alpha DynamicMIG gate",
+		"what the driver publishes", "the mode mismatch condition", "the administrator's MIG tooling", "the driver's plugin"} {
+		if !strings.Contains(html.UnescapeString(mig), want) {
+			t.Errorf("the card lacks %q:\n%s", want, mig)
+		}
+	}
+	for _, jargon := range []string{"ResourceSlices", "(MIGModeMismatch)", "MIG Manager or nvidia-smi", "GPU plugin"} {
+		if strings.Contains(mig, jargon) {
+			t.Errorf("the card says %q", jargon)
+		}
+	}
+	shown, _, _ := newMIGServer(t)
+	if mig := section(t, shown.do("GET", routeAdminSettings, "root").Body.String(), "mig"); strings.Contains(mig, who) {
+		t.Errorf("the card with the switch says it is not shown:\n%s", mig)
+	}
+}
+
+// Round 7 of decision 42: the card lists the last ten switches, newest
+// first, from the install object's trail.
+func TestMIGCardListsTheLastTenSwitches(t *testing.T) {
+	t.Parallel()
+	s, f, _ := newMIGServer(t)
+	obj := installObject(v1alpha1.MIGModeStatic, 13, 0)
+	var entries []string
+	for i := range 12 {
+		entries = append(entries, fmt.Sprintf(`{"at":"2026-01-%02dT00:00:00Z","by":"carol","what":"switch %d","generation":%d}`, i+1, i, i+1))
+	}
+	obj.SetAnnotations(map[string]string{annotationTrail: "[" + strings.Join(entries, ",") + "]"})
+	f.set(obj, nil)
+	mig := section(t, s.do("GET", routeAdminSettings, "root").Body.String(), "mig")
+	items := regexp.MustCompile(`<li>switch (\d+), by carol, <time datetime="2026-01-\d\dT00:00:00Z"`).FindAllStringSubmatch(mig, -1)
+	if len(items) != 10 || items[0][1] != "11" || items[9][1] != "2" {
+		t.Errorf("the card lists %d switches, newest first %v:\n%s", len(items), items, mig)
+	}
+}
+
+// Round 7 of decision 42: the confirmation page speaks plain language, and
+// the toast of a switch leads to the Guide's steps.
+func TestMIGConfirmationAndToastWords(t *testing.T) {
+	t.Parallel()
+	s, _, _ := newMIGServer(t)
+	body := s.do("GET", routeAdminSettingsMIG+"?mode=Dynamic", "root").Body.String()
+	for _, want := range []string{
+		"The driver's Dynamic MIG setting (an alpha feature gate) is changed by a cluster administrator outside OpenGPUaaS, and the driver's plugin restarted.",
+		"gets the mode mismatch condition",
+	} {
+		if !strings.Contains(html.UnescapeString(body), want) {
+			t.Errorf("the confirmation lacks %q:\n%s", want, textOf(mainContent(body)))
+		}
+	}
+	// The Technology Preview sentence (the API's words) keeps "DynamicMIG gate"; the page's own words name the setting.
+	for _, jargon := range []string{"own DynamicMIG gate", "GPU plugin", "condition MIGModeMismatch", ">MIGModeMismatch</span>"} {
+		if strings.Contains(body, jargon) {
+			t.Errorf("the confirmation says %q", jargon)
+		}
+	}
+	toast := s.do("GET", routeAdminSettings, "root", "Cookie", flashCookie+"=mig-dynamic").Body.String()
+	if !strings.Contains(html.UnescapeString(toast), `the driver's Dynamic MIG setting (an alpha feature gate) is still yours to change. <a href="/admin/guide#change-the-mig-mode">How to change it</a></p>`) {
+		t.Errorf("the toast does not lead to the guide:\n%s", mainContent(toast))
 	}
 }

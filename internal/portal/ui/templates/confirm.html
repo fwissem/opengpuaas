@@ -5,18 +5,28 @@
 <div class="page-header">
   <h1>{{.Verb}} {{.Namespace}}/{{.Name}}?</h1>
 </div>
-{{if .Reclaim}}<div class="alert alert-danger" role="alert">The pods listed are stopped now, each with its own time to shut down, and the GPU{{if .Device}} (device {{.Device}}){{end}} goes back to the pool. The reservation and its claim are deleted. Pods that do not use this reservation are not touched. The reason is shown to the namespace's users.</div>
-{{else}}<div class="alert alert-warning" role="alert">Pods use this GPU{{if .Device}} (device {{.Device}}){{end}}: once it is deleted, nobody can renew it, and the GPU goes back to the pool when these pods stop. Pods still running on a stop date are stopped then, each with its own time to shut down: {{if .StopAt}}on {{template "localtime" .StopAt}}, the reservation's deletion date{{else}}the later of the reservation's end date plus the grace period (three days unless the administrator set another) and this deletion plus that grace period. The date is shown on the page once the release starts{{end}}.</div>{{end}}
+{{/* Decision 45: every release, delete and reclaim is confirmed here; the page names what goes and says what happens. */}}
+<dl class="facts">
+  <dt>Reservation</dt><dd>{{.Name}}</dd>
+  <dt>Namespace</dt><dd>{{.Namespace}}</dd>
+  <dt>Pool and slice</dt><dd>{{gb .PoolSlice}}</dd>
+  {{if .Device}}<dt>Device</dt><dd><code>{{.Device}}</code></dd>{{end}}
+</dl>
+{{if .Reclaim}}<div class="alert alert-danger" role="alert">The pods listed are stopped now, each with its own time to shut down, and the GPU goes back to the pool. The reservation and its claim are deleted; this cannot be undone. Pods that do not use this reservation are not touched. The reason is shown to the namespace's users.</div>
+{{else if .Consumers}}<div class="alert alert-warning" role="alert">Pods use this GPU: once it is deleted, nobody can renew it, and the GPU goes back to the pool when these pods stop; this cannot be undone. Pods still running on a stop date are stopped then, each with its own time to shut down: {{if .StopAt}}on {{template "localtime" .StopAt}}, the reservation's deletion date{{else}}the later of the reservation's end date plus the grace period (three days unless the administrator set another) and this deletion plus that grace period. The date is shown on the page once the release starts{{end}}.</div>
+{{else}}<div class="alert alert-warning" role="alert">{{if .Device}}The GPU is freed at once{{else}}The reservation is deleted{{end}}; this cannot be undone.</div>{{end}}
 <section class="card">
-  <h2>Pods using it</h2>
-  <ul class="pod-list">{{range .Consumers}}<li><code>{{.}}</code></li>{{end}}</ul>
+  {{if .Consumers}}<h2>Pods using it</h2>
+  <ul class="pod-list">{{range .Consumers}}<li><code>{{.}}</code></li>{{end}}</ul>{{else}}<p class="muted">No pod uses it now.</p>{{end}}
   <form method="post" action="{{.Action}}" class="inline-form confirm-actions">
     <input type="hidden" name="{{$.CSRFField}}" value="{{$.CSRF}}">
     <input type="hidden" name="uid" value="{{.UID}}">
+    <input type="hidden" name="resourceVersion" value="{{.Version}}">
+    <input type="hidden" name="pods" value="{{.Pods}}">
     <input type="hidden" name="confirm" value="yes">
-    {{if .Reclaim}}<label>Reason <input type="text" name="reason" maxlength="200" size="60" required></label>
-    <button type="submit" class="btn btn-danger">{{.Verb}}</button>{{else}}<button type="submit" class="btn btn-danger">{{.Verb}} it</button>{{end}}
-    <a href="{{.Back}}">Keep it</a>
+    {{if .Reclaim}}<label>Reason <input type="text" name="reason" maxlength="200" size="60" required></label>{{end}}
+    <button type="submit" class="btn btn-danger">{{.Verb}}</button>
+    <a href="{{.Back}}">Cancel</a>
   </form>
 </section>
 </div>

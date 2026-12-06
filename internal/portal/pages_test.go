@@ -100,7 +100,7 @@ func TestInventoryPageTiles(t *testing.T) {
 		`<div class="tile"><dt>Free slices</dt><dd class="tile-figure">6</dd><dd class="tile-note">20`+nb+`GB ×6</dd></div>`,
 		`<div class="tile"><dt>In use</dt><dd class="tile-figure">33%</dd><dd class="tile-note">80`+nb+`GB of 240`+nb+`GB</dd>`+
 			`<dd class="tile-meter"><progress class="bar" max="100" value="33">33%</progress></dd></div>`,
-		`<div class="tile"><dt>My team quota</dt><dd class="tile-figure">No limit</dd><dd class="tile-note">team-b: no limit in any pool. Your other team: <a href="/namespaces#team-c">team-c</a></dd></div>`,
+		`<div class="tile"><dt>My team quota</dt><dd class="tile-figure">No limit</dd><dd class="tile-note">team-b: no limit in any pool. Your other team: <a href="/namespaces#team-team-c">team-c</a></dd></div>`,
 		`</dl>`,
 		`<h2>SIM-A 80`+nb+`GB</h2>`)
 	root := s.do("GET", "/inventory", "root").Body.String()
@@ -124,7 +124,7 @@ func TestInventoryPoolCard(t *testing.T) {
 	wantInOrder(t, "the Inventory page", body,
 		`<div class="pool-grid">`, `<section class="card">`,
 		`<h2>SIM-A 80`+nb+`GB</h2>`, `<span class="muted">2 cards, dynamic MIG, default level</span>`, `<span class="label label-green pool-free">3 slices free</span>`,
-		`<p class="pool-sizes">20`+nb+`GB slices: 3 of 8 free. 80`+nb+`GB slices: 0 of 2 free</p>`,
+		`<p class="pool-sizes">20`+nb+`GB slices: 3 of 8 free. whole cards: 0 of 2 free</p>`, // an 80 GB device of an 80 GB card (round 5)
 		`<ol class="pool-cards">`, `<li class="pool-card"><p class="pool-card-name"><span><strong>Card 1</strong>: `, `<ul class="slicebar"`,
 		`<li class="pool-card"><p class="pool-card-name"><span><strong>Card 2</strong>: `, `<ul class="slicebar"`, `</ol>`,
 		`<details class="pool-figures">`, `<summary>Driver and raw names</summary>`, `<p class="muted">Driver and CUDA versions not published</p>`,
@@ -219,7 +219,7 @@ func TestInventoryPageAdminBadge(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
 	body := s.do("GET", "/inventory", "root").Body.String()
-	if !strings.Contains(body, `<span class="pf-v6-c-label__text">Admin</span>`) {
+	if !strings.Contains(body, `<span class="label">Admin</span>`) { // a plain label, not a filled pill (decision 42)
 		t.Error("an administrator does not see the Admin badge")
 	}
 }
@@ -395,8 +395,9 @@ func TestStatic(t *testing.T) {
 	css := rec.Body.String()
 	// The bound keeps the file hand-written and readable; decision 37's
 	// console (two themes from one token block, menu icons and rail, slice
-	// blocks, charts) needs 900.
-	if !strings.Contains(css, "--pf-") || len(strings.Split(css, "\n")) > 950 {
+	// blocks, charts) needs 900; decision 45 (the quota bar's states and the
+	// "New figures" bar) brought it to 956.
+	if !strings.Contains(css, "--pf-") || len(strings.Split(css, "\n")) > 1000 {
 		t.Error("unexpected stylesheet")
 	}
 	for _, bad := range []string{"http://", "https://", "@import", "url("} {

@@ -210,7 +210,8 @@ func TestSignOut(t *testing.T) {
 	if rec.Code != http.StatusOK || rec.Header().Get("Location") != "" {
 		t.Fatalf("POST /sign-out: %d to %q, want 200 with the Signed out page", rec.Code, rec.Header().Values("Location"))
 	}
-	for _, want := range []string{"<h1>Signed out</h1>", `<meta http-equiv="refresh" content="1;url=/oauth/sign_out">`, `<a href="/oauth/sign_out">Continue</a>`, "On a shared computer, close the browser"} {
+	for _, want := range []string{"<h1>Signed out</h1>", `<meta http-equiv="refresh" content="1;url=/oauth/sign_out">`, `<a href="/oauth/sign_out">Continue</a>`, "On a shared computer, close the browser",
+		"You are signed out of the portal and are being signed out of the cluster's login; press Continue if nothing happens."} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the Signed out page lacks %q:\n%s", want, body)
 		}

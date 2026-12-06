@@ -1,4 +1,4 @@
-{{define "title"}}Admin: teams - OpenGPUaaS{{end}}
+{{define "title"}}Teams - OpenGPUaaS{{end}}
 {{define "content"}}
 <div class="page-header">
   <h1>Teams</h1>
@@ -20,11 +20,11 @@
         {{if $org}}<td>{{.Org}}</td>{{end}}
         <td>{{range .Namespaces}}<div class="nowrap">{{.}}</div>{{else}}<span class="label label-orange">No namespace</span>{{end}}</td>
         <td>{{range .Pools}}<div>{{.Title}}: <span class="label">{{.Access}}</span></div>{{end}}</td>
-        <td>{{range .Pools}}<div>{{if .Open}}{{.Title}}: {{.Used}} of {{.Limit}}{{if .Bar}} <progress class="bar{{if .Over}} bar-over{{end}}" max="100" value="{{.Percent}}">{{.Percent}}%</progress>{{end}}{{else}}<span class="muted">{{.Title}}: no access</span>{{end}}</div>{{end}}</td>
+        <td>{{range .Pools}}<div>{{if .Open}}{{.Title}}: {{.Used}} of {{.Limit}}{{if .Bar}} <progress class="bar{{if or .Over .Full}} bar-over{{else if .Warn}} bar-warn{{end}}" max="100" value="{{.Percent}}">{{.Percent}}%</progress>{{end}}{{if .Full}}<p class="quota-reached">Quota reached: no new reservation in this pool until the team frees some</p>{{end}}{{else}}<span class="muted">{{.Title}}: no access</span>{{end}}</div>{{end}}</td>
         <td>
           {{if .Off}}<span class="label">Switched off</span>{{end}}
           {{if .Over}}<span class="label label-red">Over quota</span>{{end}}
-          {{if .NoObject}}<span class="label">No GPUTeam object: defaults</span>{{end}}
+          {{if .NoObject}}<span class="label">Pool defaults (no own settings)</span>{{end}}
           {{if and (not .Off) (not .Over) (not .NoObject)}}<span class="muted">Within quota</span>{{end}}
         </td>
       </tr>

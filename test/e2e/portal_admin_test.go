@@ -118,14 +118,22 @@ func TestPortalAdminPages(t *testing.T) {
 		return g.Status.ExpiresAt != nil && g.Status.ExpiresAt.Time.Equal(g.CreationTimestamp.Add(2*time.Hour)) && g.Status.Phase == v1alpha1.PhaseReserved
 	})
 
-	// Delete alice's first assignment through the page (no pod uses it:
-	// no confirmation).
+	// Delete alice's first assignment through the page (decision 45: no
+	// pod uses it, and the confirmation page is still asked first).
 	deletePath := "/admin/assignments/" + mine + "/" + ga.Name + "/delete"
 	code, _, page, err := portalDo(admin, http.MethodGet, host, "/admin?namespace="+url.QueryEscape(mine), nil)
 	if err != nil || code != http.StatusOK {
 		t.Fatalf("GET /admin: %d (%v)", code, err)
 	}
-	del := adminForm(t, string(page), deletePath, "", "")
+	confirmPath := deletePath + "?uid=" + string(ga.UID)
+	if !strings.Contains(string(page), `href="`+confirmPath+`"`) {
+		t.Fatalf("/admin does not link to the delete confirmation %s", confirmPath)
+	}
+	code, _, confirm, err := portalDo(admin, http.MethodGet, host, confirmPath, nil)
+	if err != nil || code != http.StatusOK || !strings.Contains(string(confirm), "this cannot be undone") {
+		t.Fatalf("GET %s: %d (%v)", confirmPath, code, err)
+	}
+	del := adminForm(t, string(confirm), deletePath, "confirm", "yes")
 	if del.fields.Get("uid") == "" {
 		t.Fatal("the delete form carries no uid")
 	}

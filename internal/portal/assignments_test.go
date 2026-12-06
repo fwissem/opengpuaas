@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"net/http"
 	"regexp"
 	"strings"
@@ -12,10 +13,14 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/teams"
+	"github.com/fwissem/opengpuaas/internal/usage"
 )
 
 // assignmentOf returns the block of assignment ns/name on My namespaces.
@@ -68,22 +73,202 @@ func TestNamespacesLifetimeChips(t *testing.T) {
 	if strings.Contains(body, "boss-admin") {
 		t.Error("the user view names the administrator")
 	}
-	for name, want := range map[string][]string{
-		"timed":     {`<span class="label">Timed</span>`, "Ends " + until},
-		"requested": {`label-blue">Lifetime requested, waiting for an administrator</span>`, "Runs as Timed until " + until},
-		"active":    {`<span class="label">Lifetime</span>`, "never expires"},
-		"refused":   {`role="alert"`, `label-red">Lifetime refused</span>`, "no budget &lt;b&gt;now&lt;/b&gt;", "Keeps running as Timed until " + until},
-		"waiting":   {`label-orange">Approved, waiting for room in the team&#39;s lifetime limit</span>`, "Runs as Timed until " + until},
+	// Decision 42: exactly one chip about Lifetime, and the end date once:
+	// the Kind chip only when the kind is settled (Timed, or an active
+	// Lifetime); the Ends chip stays away while a note says the date.
+	const ends = `<span class="muted">Ends `
+	for name, tt := range map[string]struct{ want, lack []string }{
+		"timed":     {[]string{`<span class="label">Timed</span>`, ends + until}, []string{`">Lifetime`, "Runs as Timed"}},
+		"requested": {[]string{`label-blue">Lifetime requested, waiting for an administrator</span>`, "Runs as Timed until " + until}, []string{`<span class="label">Lifetime</span>`, ends}},
+		"active":    {[]string{`<span class="label">Lifetime</span>`, `<dt>Expires</dt><dd>never</dd>`}, []string{ends}},
+		"refused":   {[]string{`label-red">Lifetime refused: no budget &lt;b&gt;now&lt;/b&gt;</span>`, `<span class="label">Timed</span>`, ends + until}, []string{`>Lifetime</span>`, "Keeps running as Timed", `role="alert"`}},
+		"waiting":   {[]string{`label-orange">Approved, waiting for room in the team&#39;s lifetime limit</span>`, "Runs as Timed until " + until}, []string{`<span class="label">Lifetime</span>`, ends}},
 	} {
 		block := assignmentOf(t, body, "team-b", name)
-		for _, w := range want {
-			if !strings.Contains(block, w) {
-				t.Errorf("%s lacks %q:\n%s", name, w, block)
+		for _, w := range tt.want {
+			if strings.Count(block, w) != 1 {
+				t.Errorf("%s does not carry once %q:\n%s", name, w, block)
+			}
+		}
+		for _, not := range tt.lack {
+			if strings.Contains(block, not) {
+				t.Errorf("%s carries %q:\n%s", name, not, block)
 			}
 		}
 	}
-	if block := assignmentOf(t, body, "team-b", "timed"); strings.Contains(block, `">Lifetime`) || strings.Contains(block, "Runs as Timed") {
-		t.Errorf("a Timed reservation shows a Lifetime chip:\n%s", block)
+}
+
+// Decision 42: the status line is a sentence of the portal, never a reason
+// code or a raw name: none for a Reserved one, one line for a waiting one
+// with the pool's display name, "Being released" for a releasing one, and
+// "Pending" with "Ends: set once it is placed" for one not placed yet. A
+// reservation in flight offers no pod snippet, no Extend and no Request
+// Lifetime, a releasing one no Ends chip; while one is in flight the page
+// refreshes itself every 5 s and says so.
+func TestNamespacesStatusSentences(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	now := s.clk.Now()
+	s.kube.put(reservedAssignment("team-b", "held", now.Add(-time.Hour), now.Add(23*time.Hour)))
+	s.kube.put(waitingAssignment(s, "queued", 2, 3))
+	releasing := reservedAssignment("team-b", "going", now.Add(-time.Hour), now.Add(23*time.Hour))
+	releasing.Status.Phase, releasing.Status.Consumers = v1alpha1.PhaseReleasing, nil
+	releasing.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionReserved, Status: "False", Reason: v1alpha1.ReasonWaitingForClaimDeletion, Message: "claim going-gpu is being released"}}
+	s.kube.put(releasing)
+	pending := reservedAssignment("team-b", "fresh", now, now.Add(23*time.Hour))
+	pending.Status = v1alpha1.GPUReservationStatus{}
+	s.kube.put(pending)
+	body := namespacesBody(t, s)
+	const waits = "Pool &lt;script&gt;alert(1)&lt;/script&gt; 80" + nb + "GB is full. Your reservation waits for a release: position 2 of 3 in the waiting list (best effort); its time runs while it waits."
+	const later = "shown once the reservation is Reserved"
+	for name, tt := range map[string]struct{ want, lack []string }{
+		"held":   {[]string{"<summary>Use it in a pod</summary>", "/extend", "/lifetime"}, []string{"<dt>Status</dt>", "claim is reserved", "none yet", "not created yet", later}},
+		"queued": {[]string{waits, later}, []string{"NoCapacity", "contact the administrator", "Waiting list", "<summary>Use it in a pod</summary>", "/extend", "/lifetime", "pool-b is full"}},
+		"going":  {[]string{"Being released: the GPU goes back to the pool."}, []string{"WaitingForClaimDeletion", "going-gpu is being", `<span class="muted">Ends `, "<summary>Use it in a pod</summary>", "/extend", "/lifetime", later, "no GPU activity yet"}},
+		"fresh":  {[]string{`<span class="label label-blue">Pending</span>`, "<dt>Ends</dt><dd>set once it is placed</dd>", later}, []string{"not set yet", "none yet", "not created yet", "<dt>Status</dt>", "<dt>Device</dt>", "<dt>Claim</dt>"}},
+	} {
+		block := assignmentOf(t, body, "team-b", name)
+		for _, w := range tt.want {
+			if strings.Count(block, w) != 1 {
+				t.Errorf("%s does not carry once %q:\n%s", name, w, block)
+			}
+		}
+		for _, not := range tt.lack {
+			if strings.Contains(block, not) {
+				t.Errorf("%s carries %q:\n%s", name, not, block)
+			}
+		}
+	}
+	// The refresh names a URL that differs each time and keeps the first
+	// in-flight row's anchor (round 5: a refresh on a URL with a fragment
+	// only jumps to the anchor), and it sits in the head.
+	meta := regexp.MustCompile(`<meta http-equiv="refresh" content="5; url=/namespaces\?live=\d+#team-b/[a-z-]+">`)
+	if m := meta.FindAllStringIndex(body, -1); len(m) != 1 || m[0][0] > strings.Index(body, "</head>") {
+		t.Errorf("the page with reservations in flight lacks the 5 s refresh in its head once:\n%.600s", body)
+	}
+	if strings.Count(body, "This page refreshes every 5 s while a reservation is being placed or released.") != 1 {
+		t.Error("the page with reservations in flight does not say it refreshes")
+	}
+	settled := newTestServer(t)
+	settled.kube.put(reservedAssignment("team-b", "held", now.Add(-time.Hour), now.Add(23*time.Hour)))
+	if body := namespacesBody(t, settled); strings.Contains(body, `http-equiv="refresh"`) || strings.Contains(body, "refreshes every") {
+		t.Error("a page with every reservation settled refreshes itself")
+	}
+}
+
+// quietRow is the row of namespace ns without a team on My namespaces.
+func quietRow(t *testing.T, body, ns string) string {
+	t.Helper()
+	row := regexp.MustCompile(`(?s)<section class="card card-quiet" id="` + ns + `">.*?</section>`).FindString(body)
+	if row == "" {
+		t.Fatalf("no quiet row for %s:\n%s", ns, mainContent(body))
+	}
+	return row
+}
+
+// Decision 44: a namespace without a team is listed after the ones with a
+// team, as one quiet row: its name, the chip, the sentence with its link to
+// the Help; no quota table, no Reserve action, no reservation section; the
+// round 2 line about unlisted namespaces is gone. The Reserve form does not
+// offer it and refuses a request for it with the same sentence.
+func TestNamespacesListsANamespaceWithoutATeam(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	body := namespacesBody(t, s)
+	wantInOrder(t, "namespaces", mainContent(body),
+		`<section class="card" id="team-b">`, `<section class="card" id="team-c">`,
+		`<section class="card card-quiet" id="other">`, `<h2>other</h2>`, `<span class="label">No team yet</span>`,
+		textNoTeamYet, `href="/help#how-to-get-gpu-access"`)
+	row := quietRow(t, body, "other")
+	for _, no := range []string{`id="quota-other"`, "/assign?namespace=other", "Reservations", "Release", "<table"} {
+		if strings.Contains(row, no) {
+			t.Errorf("the quiet row has %q:\n%s", no, row)
+		}
+	}
+	if strings.Contains(body, "Only namespaces with a team label are listed") {
+		t.Error("the page still says that only labelled namespaces are listed")
+	}
+	if assign := s.do("GET", "/assign", "alice").Body.String(); strings.Contains(assign, `value="other"`) {
+		t.Error("the Reserve form offers the namespace without a team")
+	}
+	rec := s.postForm(t, routeAssign, "alice", assignForm("other", "pool-a", "20Gi", "1h", ""), true)
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), textNoTeamYet) {
+		t.Errorf("a request for the namespace without a team: %d\n%s", rec.Code, textOf(mainContent(rec.Body.String())))
+	}
+}
+
+// Decision 44: a user with no namespace with a team still gets the empty
+// state, which now names the namespaces found without one.
+func TestNamespacesEmptyStateNamesTheOnesWithoutATeam(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	s.sar.mu.Lock()
+	s.sar.rules = append(s.sar.rules, rule{"mallory", "create", "", "pods", "", "other"}, rule{"mallory", "list", "", "pods", "", "plain"})
+	s.sar.mu.Unlock()
+	body := s.do("GET", "/namespaces", "mallory").Body.String()
+	if !strings.Contains(body, "No namespace with a team for you: other, plain have none yet") || strings.Contains(body, `<section class="card`) {
+		t.Errorf("the empty state does not name the namespaces without a team:\n%s", textOf(mainContent(body)))
+	}
+}
+
+// Decision 44: the page says when the cap of the listing cut the namespaces
+// without a team.
+func TestNamespacesSaysWhenTheCapWasHit(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	reader := s.srv.namespaces.reader.(*fakeReader)
+	s.sar.mu.Lock()
+	for i := range MaxReviewedNamespaces {
+		name := fmt.Sprintf("sandbox-%03d", i)
+		reader.namespaces = append(reader.namespaces, namespace(name, nil))
+		s.sar.rules = append(s.sar.rules, rule{"alice", "create", "", "pods", "", name})
+	}
+	s.sar.mu.Unlock()
+	want := fmt.Sprintf("Only the first %d namespaces were checked for a team", MaxReviewedNamespaces)
+	if body := namespacesBody(t, s); !strings.Contains(body, want) {
+		t.Errorf("the page lacks %q:\n%s", want, textOf(mainContent(body)))
+	}
+}
+
+// adminRows returns the row of reservation anchor on the Admin view and its
+// detail panel.
+func adminRows(t *testing.T, body, anchor string) string {
+	t.Helper()
+	start := strings.Index(body, `<tr id="`+anchor+`">`)
+	if start < 0 {
+		t.Fatalf("no row %s", anchor)
+	}
+	end := strings.Index(body[start:], "</dl></td></tr>")
+	if end < 0 {
+		t.Fatalf("no detail panel after %s", anchor)
+	}
+	return body[start : start+end]
+}
+
+// Decision 42: an approved Lifetime says its kind once (the chip), no
+// duration, and "Expires: never"; nothing else about its end. The Admin view's
+// row says never and its panel neither a duration nor a request state.
+func TestApprovedLifetimeSaysItsEndOnce(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	s.kube.put(lifetimeRequest(s, "active", &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: "boss-admin"}, v1alpha1.ReasonLifetimeActive))
+	block := assignmentOf(t, namespacesBody(t, s), "team-b", "active")
+	if n := strings.Count(block, `">Lifetime</span>`); n != 1 {
+		t.Errorf("the Lifetime chip shows %d times, want once:\n%s", n, block)
+	}
+	containsAll(t, "the approved Lifetime", block, `<dt>Expires</dt><dd>never</dd>`)
+	for _, not := range []string{"not set yet", "</time>, for ", "never expires"} {
+		if strings.Contains(block, not) {
+			t.Errorf("the approved Lifetime says %q:\n%s", not, block)
+		}
+	}
+	rows := adminRows(t, s.do(http.MethodGet, "/admin", "root").Body.String(), "team-b/active")
+	containsAll(t, "the Admin row", rows, `<td class="nowrap">never</td>`)
+	// Neither a Duration nor a Renew: it never ends (decision 42).
+	for _, not := range []string{"<dt>Duration</dt>", "<dt>Lifetime request</dt>", "not set yet", "/renew"} {
+		if strings.Contains(rows, not) {
+			t.Errorf("the Admin view says %q of an approved Lifetime:\n%s", not, rows)
+		}
 	}
 }
 
@@ -103,7 +288,8 @@ func TestNamespacesShowOverCreationLimit(t *testing.T) {
 		Reason: v1alpha1.ReasonOverCreationLimit, Message: msg}}
 	s.kube.put(ga)
 	block := assignmentOf(t, namespacesBody(t, s), "team-b", "churned")
-	for _, w := range []string{`<span class="label label-red">Failed</span>`, v1alpha1.ReasonOverCreationLimit, timesMarked(msg)} {
+	// The message, never the reason code (decision 42).
+	for _, w := range []string{`<span class="label label-red">Failed</span>`, timesMarked(msg)} {
 		if !strings.Contains(block, w) {
 			t.Errorf("My namespaces lacks %q:\n%s", w, block)
 		}
@@ -158,8 +344,8 @@ func TestRenewProposalKeepsCurrentDuration(t *testing.T) {
 		s.kube.mu.Unlock()
 		s.kube.put(reservedAssignment("team-b", "long", now.Add(-time.Hour), now.Add(47*time.Hour))) // 48h
 		body := s.do("GET", "/admin", "root").Body.String()
-		if !strings.Contains(body, `action="/admin/assignments/team-b/long/renew"`) || !strings.Contains(body, `name="duration" value="48h"`) {
-			t.Errorf("the Renew form does not propose the current 48h:\n%s", body)
+		if !strings.Contains(body, `action="/admin/assignments/team-b/long/renew"`) || !strings.Contains(body, `name="duration" value="2 days"`) {
+			t.Errorf("the Renew form does not propose the current 48h as 2 days:\n%s", body)
 		}
 	})
 	t.Run("maximum lowered", func(t *testing.T) {
@@ -281,7 +467,7 @@ func TestNamespacesShowWholeCards(t *testing.T) {
 	ga.Spec.Memory, ga.Spec.Cards = nil, &two
 	s.kube.put(ga)
 	body := s.do("GET", "/namespaces", "alice").Body.String()
-	if !regexp.MustCompile(`<dt>Pool and size</dt><dd>[^<]+, 2 whole cards</dd>`).MatchString(body) {
+	if !regexp.MustCompile(`<dt>Pool and slice</dt><dd>[^<]+, 2 whole cards</dd>`).MatchString(body) {
 		t.Errorf("the page does not show the cards:\n%s", mainContent(body))
 	}
 	api := s.do("GET", "/api/v1/namespaces/team-b/assignments", "alice").Body.String()
@@ -307,9 +493,10 @@ func TestNamespacesPageFewNamespaces(t *testing.T) {
 		lists, gets int
 	}{
 		// alice has team-b and team-c, and may list the assignments of both:
-		// the namespaces and the policy parameters, an assignment list each
-		// and the list of the GPUTeams.
-		{"/namespaces", 3, 3},
+		// the namespaces (and "other", without a team: its quiet row lists
+		// what it still holds, decision 44) and the policy parameters, an
+		// assignment list each and the list of the GPUTeams.
+		{"/namespaces", 3, 4},
 		// The namespace, the policy parameters; its assignments.
 		{"/api/v1/namespaces/team-b/assignments", 1, 2},
 	} {
@@ -580,7 +767,7 @@ func TestStatusChip(t *testing.T) {
 		request  bool // a Lifetime request awaiting approval
 		expected string
 	}{
-		{name: "no phase yet", expected: chip("in-progress", "label label-blue", "New")},
+		{name: "no phase yet", expected: chip("in-progress", "label label-blue", "Pending")},
 		{name: "pending", phase: v1alpha1.PhasePending, reason: v1alpha1.ReasonWaitingForAllocation, expected: chip("in-progress", "label label-blue", "Pending")},
 		{name: "queued", phase: v1alpha1.PhasePending, reason: v1alpha1.ReasonQueued, expected: chip("in-progress", "label label-blue", "Queued")},
 		{name: "reserved", phase: v1alpha1.PhaseReserved, expected: chip("ok", "label label-green", "Reserved")},
@@ -665,9 +852,8 @@ func TestAssignmentTitleRow(t *testing.T) {
 	for _, part := range []string{
 		`<h4 class="reservation-name">pending</h4>`,
 		`<span class="status status-ok"><span class="label label-green">Reserved</span></span>`,
-		`<span class="label">Lifetime</span>`,
+		// Decision 42: one chip about Lifetime, and the date in the note only.
 		`<span class="label label-blue">Lifetime requested, waiting for an administrator</span>`,
-		`<span class="muted">Ends `, `</time>, in 23 h</span>`,
 		`<span class="label label-yellow">Idle for 25 h</span>`,
 	} {
 		i := strings.Index(row, part)
@@ -687,7 +873,7 @@ func TestPodSnippetCopy(t *testing.T) {
 	s.kube.put(reservedAssignment("team-b", "long", now.Add(-time.Hour), now.Add(23*time.Hour)))
 	block := assignmentOf(t, s.do("GET", "/namespaces", "alice").Body.String(), "team-b", "long")
 	for _, want := range []string{
-		`<pre class="snippet" id="pod-team-b/long">`,
+		`<pre class="snippet" id="pod-team-b/long" tabindex="0">`,
 		`<button type="button" class="btn btn-link" data-copy="pod-team-b/long" hidden>Copy</button>`,
 	} {
 		if !strings.Contains(block, want) {
@@ -703,7 +889,7 @@ func TestLeftText(t *testing.T) {
 		left     time.Duration
 		expected string
 	}{
-		{name: "under a minute", left: 59 * time.Second, expected: "less than 1 min"},
+		{name: "under a minute", left: 59 * time.Second, expected: "< 1 min"},
 		{name: "minutes", left: 6*time.Minute + 30*time.Second, expected: "6 min"},
 		{name: "just under an hour", left: time.Hour - time.Second, expected: "59 min"},
 		{name: "one hour", left: time.Hour, expected: "1 h"},
@@ -762,5 +948,173 @@ func TestNamespacesNoReservationEmptyState(t *testing.T) {
 	s.kube.put(reservedAssignment("team-b", "busy", now.Add(-time.Hour), now.Add(5*time.Hour)))
 	if body := s.do("GET", "/namespaces", "alice").Body.String(); !strings.Contains(body, `<a href="/assign?namespace=team-b">Assign a GPU here</a>`) {
 		t.Error("team-b with a reservation lost the title link Assign a GPU here")
+	}
+}
+
+// Security review of decision 42: a reservation on a waiting list can wait
+// for days, so a page with only waiting reservations refreshes every 30 s
+// and says so; the 5 s refresh is for a placement or a release alone.
+func TestNamespacesRefreshSlowlyWhileWaiting(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	s.kube.put(waitingAssignment(s, "queued", 2, 3))
+	body := namespacesBody(t, s)
+	if !regexp.MustCompile(`<meta http-equiv="refresh" content="30; url=/namespaces\?live=\d+#team-b/queued">`).MatchString(body) ||
+		strings.Count(body, "This page refreshes every 30 s while a reservation waits for a free slice.") != 1 {
+		t.Errorf("the page with a waiting reservation lacks the 30 s refresh or its sentence:\n%.600s", body)
+	}
+	if strings.Contains(body, `content="5"`) || strings.Contains(body, "every 5 s") {
+		t.Error("a waiting reservation refreshes the page every 5 s")
+	}
+}
+
+// Code review of decision 42: a Pending request that waits for an
+// administrator (an unknown size, a mode mismatch, a pool nobody opened) is
+// not in flight: the page does not refresh itself for ever, and the row
+// does not promise an end "once it is placed".
+func TestNamespacesDoNotRefreshForARequestHeldForAnAdministrator(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	now := s.clk.Now()
+	held := reservedAssignment("team-b", "held-up", now.Add(-time.Hour), now.Add(23*time.Hour))
+	held.Status.Phase, held.Status.Consumers, held.Status.Device = v1alpha1.PhasePending, nil, ""
+	held.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionReserved, Status: metav1.ConditionFalse,
+		Reason: v1alpha1.ReasonUnknownSize, Message: "no device of the pool has 20Gi"}}
+	s.kube.put(held)
+	body := namespacesBody(t, s)
+	if strings.Contains(body, `http-equiv="refresh"`) || strings.Contains(body, "refreshes every") {
+		t.Error("a request held for an administrator refreshes the page")
+	}
+	if block := assignmentOf(t, body, "team-b", "held-up"); strings.Contains(block, "set once it is placed") {
+		t.Errorf("the row promises a placement:\n%s", block)
+	}
+}
+
+// Code review of decision 42: with less than a whole day left to the level's
+// maximum, Extend is not offered and the row says why; the extension
+// endpoint answers the same sentence.
+func TestExtendSaysWhenLessThanADayIsLeft(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	now := s.clk.Now()
+	nearly := reservedAssignment("team-b", "nearly", now.Add(-time.Hour), now.Add(149*time.Hour)) // 150 h of the 7-day maximum
+	s.kube.put(nearly)
+	const why = "Less than a day can be added: the maximum at level default is 7 days in total."
+	block := assignmentOf(t, namespacesBody(t, s), "team-b", "nearly")
+	if strings.Contains(block, "/extend") || !strings.Contains(block, why) || strings.Contains(block, "At the maximum") {
+		t.Errorf("the row offers Extend, or does not say that less than a day is left:\n%s", block)
+	}
+	rec := s.postForm(t, "/namespaces/team-b/assignments/nearly/extend", "alice", extendForm(s.kube.get("team-b", "nearly"), "1"), true)
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(html.UnescapeString(rec.Body.String()), why) {
+		t.Errorf("extend by a day: %d %s", rec.Code, textOf(rec.Body.String()))
+	}
+}
+
+// Round 5 of decision 42: a refusal is final; the row says so and offers
+// no new request, while the Ends chip stays.
+func TestNamespacesRefusedLifetimeIsFinal(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	s.kube.put(lifetimeRequest(s, "refused", &v1alpha1.Approval{Decision: v1alpha1.DecisionRefused, By: "boss", Reason: "ask again in January"}, v1alpha1.ReasonApprovalRefused))
+	block := assignmentOf(t, namespacesBody(t, s), "team-b", "refused")
+	if !strings.Contains(block, "A refusal is final for this reservation: to ask again, make a new reservation.") ||
+		strings.Contains(block, "/lifetime") || !strings.Contains(block, `<span class="muted">Ends <time`) {
+		t.Errorf("the refused row does not say the refusal is final, offers a request, or lost its end:\n%s", block)
+	}
+}
+
+// Round 5 of decision 42: a device that is a whole card by the catalog's
+// rule reads "1 card" under Pool and slice, on My namespaces and on Admin.
+func TestWholeCardDeviceReadsCard(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	now := s.clk.Now()
+	card := reservedAssignment("team-b", "whole", now.Add(-time.Hour), now.Add(23*time.Hour))
+	card.Spec.Memory = sliceOf("80Gi")
+	s.kube.put(card)
+	if block := assignmentOf(t, namespacesBody(t, s), "team-b", "whole"); !strings.Contains(block, "<dt>Pool and slice</dt><dd>SIM-A 80"+nb+"GB, 1 card</dd>") {
+		t.Errorf("My namespaces does not call the device a card:\n%s", block)
+	}
+	if row := adminMainRow(t, s.do(http.MethodGet, "/admin", "root").Body.String(), "team-b/whole"); !strings.Contains(row, `<td class="nowrap">SIM-A 80`+nb+`GB, 1 card</td>`) {
+		t.Errorf("Admin does not call the device a card:\n%s", row)
+	}
+}
+
+// Round 5 of decision 42: "Reserved <size>, no GPU activity yet" is said on
+// a Reserved row with or without figures, never on a Releasing one.
+func TestReservedLineOnlyWhilePlaced(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	now := s.clk.Now()
+	s.kube.put(reservedAssignment("team-b", "plain", now.Add(-time.Hour), now.Add(23*time.Hour)))
+	going := reservedAssignment("team-b", "going", now.Add(-time.Hour), now.Add(23*time.Hour))
+	going.Status.Phase = v1alpha1.PhaseReleasing
+	s.kube.put(withUsage(going, v1alpha1.GPUReservationUsage{}, metav1.ConditionFalse))
+	body := namespacesBody(t, s)
+	const line = "Reserved 20 GB, no GPU activity yet"
+	if block := assignmentOf(t, body, "team-b", "plain"); !strings.Contains(block, line) {
+		t.Errorf("a Reserved row without figures lacks %q:\n%s", line, block)
+	}
+	if block := assignmentOf(t, body, "team-b", "going"); strings.Contains(block, line) {
+		t.Errorf("a Releasing row says %q:\n%s", line, block)
+	}
+}
+
+// Round 5 of decision 42: the quota table says "0 GB" for a quota used up.
+func TestQuotaRemainingZeroHasAUnit(t *testing.T) {
+	t.Parallel()
+	limit := resource.MustParse("40Gi")
+	p := poolStanding{Access: pools.Access{Pool: "pool-a", Limit: &limit}, Used: resource.MustParse("40Gi")}
+	if v := p.view("team-b"); v.Remaining != "0Gi" {
+		t.Errorf("Remaining %q, want 0Gi", v.Remaining)
+	}
+}
+
+// Round 8 of decision 42: an idle Timed row says when its release is
+// expected while the controller has not published the date yet (it does so
+// a lead before): idle since plus the release delay of the Settings.
+func TestIdleRowSaysTheExpectedRelease(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	now := s.clk.Now()
+	idle := reservedAssignment("team-b", "dozing", now.Add(-2*time.Hour), now.Add(70*time.Hour))
+	s.kube.put(withUsage(idle, v1alpha1.GPUReservationUsage{IdleSince: at(s, -time.Hour)}, metav1.ConditionTrue))
+	block := assignmentOf(t, namespacesBody(t, s), "team-b", "dozing")
+	want := timesMarked("Release expected at " + now.Add(47*time.Hour).UTC().Format(timeFormat) + " unless its GPU is used; the date is confirmed 24h before.")
+	if !strings.Contains(block, want) {
+		t.Errorf("the idle row lacks %q:\n%s", want, block)
+	}
+	s.kube.mu.Lock()
+	s.kube.params.Data[usage.ParamIdleRelease] = "Off"
+	s.kube.mu.Unlock()
+	if block := assignmentOf(t, namespacesBody(t, s), "team-b", "dozing"); strings.Contains(block, "Release expected") {
+		t.Errorf("the idle row expects a release while the release is off:\n%s", block)
+	}
+}
+
+// Decision 44, code review 13: a namespace that lost its team while holding
+// reservations lists them in its quiet row, each with its status and
+// Release only: no extend, no Lifetime, no quota.
+func TestNamespaceWithoutATeamListsItsReservationsWithReleaseOnly(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	s.sar.mu.Lock()
+	for _, verb := range []string{"list", "get", "delete"} {
+		s.sar.rules = append(s.sar.rules, rule{"alice", verb, auth.APIGroup, "gpureservations", "", "other"})
+	}
+	s.sar.mu.Unlock()
+	now := s.clk.Now()
+	s.kube.put(reservedAssignment("other", "left", now.Add(-time.Hour), now.Add(5*time.Hour)))
+	left := s.kube.get("other", "left")
+	row := quietRow(t, namespacesBody(t, s), "other")
+	wantInOrder(t, "quiet row", row, `<span class="label">No team yet</span>`, "left", "Reserved",
+		`href="/namespaces/other/assignments/left/release?uid=`+string(left.UID)+`"`)
+	for _, no := range []string{`id="quota-other"`, "/extend", "/lifetime", "/assign?namespace=other", "<table"} {
+		if strings.Contains(row, no) {
+			t.Errorf("the quiet row has %q:\n%s", no, row)
+		}
+	}
+	if rec := s.postForm(t, "/namespaces/other/assignments/left/release", "alice", releaseForm(left), true); rec.Code != http.StatusSeeOther || len(s.kube.deleted) != 1 {
+		t.Errorf("release in the namespace without a team: %d, deleted %d", rec.Code, len(s.kube.deleted))
 	}
 }

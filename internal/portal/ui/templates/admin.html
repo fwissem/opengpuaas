@@ -1,4 +1,4 @@
-{{define "title"}}Admin: reservations - OpenGPUaaS{{end}}
+{{define "title"}}Reservations - OpenGPUaaS{{end}}
 {{define "content"}}
 <div class="page-header">
   <h1>Reservations</h1>
@@ -35,32 +35,28 @@
     {{range .Assignments}}{{/* 200 rows at most: the row markup is kept unindented so the page stays small. */}}
 <tr id="{{.Anchor}}">
 <th scope="row"><a class="toggle" href="#detail-{{.Anchor}}">{{.Anchor}}</a></th>
-<td class="nowrap">{{if .Requester}}{{.Requester}}{{else}}<span class="muted">-</span>{{end}}</td>
+<td class="nowrap">{{if .Requester}}{{.Requester}}{{else}}<span class="muted">(created with oc)</span>{{end}}</td>
 <td class="nowrap">{{gb .PoolSlice}}</td>
-<td class="status-cell"><span class="status status-{{.StatusIcon}}"><span class="label{{with .StatusClass}} {{.}}{{end}}">{{.Status}}</span></span>{{with .Problem}} <span class="label label-orange">{{.}}</span>{{end}}</td>
-<td class="usage-cell">{{with .Usage}}<span class="label{{with .StateClass}} {{.}}{{end}}">{{.StateWord}}{{with .StateAt}} {{template "localtime" .}}{{end}}</span>{{with .PeakOfReserved}} <span class="nowrap">{{gb .}}</span>{{end}}{{else}}<span class="muted">Not measured</span>{{end}}</td>
-<td class="nowrap">{{if .Lifetime}}never{{else if .ExpiresAt}}{{template "localtime" .ExpiresAt}}{{if .EndsSoon}} <span class="label label-yellow">in {{.EndsIn}}</span>{{end}}{{else}}<span class="muted">not set yet</span>{{end}}</td>
+<td class="status-cell"><span class="status status-{{.StatusIcon}}"><span class="label{{with .StatusClass}} {{.}}{{end}}">{{.Status}}</span></span>{{if .Lifetime}} <span class="label">Lifetime</span>{{end}}{{with .Problem}} <span class="label label-orange">{{.}}</span>{{end}}</td>
+<td class="usage-cell">{{/* A releasing reservation has no usage to show and no end (round 6). */}}{{if eq .Status "Releasing"}}<span class="muted">-</span>{{else}}{{with .Usage}}<span class="label{{with .StateClass}} {{.}}{{end}}">{{.StateWord}}{{with .StateAt}} {{template "localtime" .}}{{end}}</span>{{with .PeakOfReserved}} <span class="nowrap">{{gb .}}</span>{{end}}{{else}}<span class="muted">Not measured</span>{{end}}{{end}}</td>
+<td class="nowrap">{{if .Lifetime}}never{{else if eq .Status "Releasing"}}<span class="muted">-</span>{{else if .ExpiresAt}}{{template "localtime" .ExpiresAt}}{{if .EndsSoon}} <span class="label label-yellow">in {{.EndsIn}}</span>{{end}}{{else}}<span class="muted">not set yet</span>{{end}}</td>
 <td>{{if or .CanRenew .CanRelease .CanMakeLifetime .Decide .Consumers}}<details class="kebab"><summary class="pf-v6-c-menu-toggle" aria-label="Actions"><span aria-hidden="true">&#8942;</span></summary>
 <div class="kebab-menu"><ul>
 {{if .CanRenew}}<li><form method="post" action="/admin/assignments/{{.Namespace}}/{{.Name}}/renew" class="inline-form">
 <input type="hidden" name="{{$field}}" value="{{$csrf}}">
 <input type="hidden" name="uid" value="{{.UID}}">
 <input type="hidden" name="generation" value="{{.Generation}}">
-<label>Duration from creation <input type="text" name="duration" value="{{.RenewDefault}}" size="6" maxlength="32" required></label>
+<label>New duration from creation: <input type="text" name="duration" value="{{.RenewDefault}}" size="8" maxlength="32" required></label>
 <button type="submit" class="btn btn-secondary">Renew</button>
 </form></li>{{end}}
 {{if .CanMakeLifetime}}<li><a href="/admin/assignments/{{.Namespace}}/{{.Name}}/lifetime?uid={{.UID}}">Make Lifetime…</a></li>{{end}}
 {{if .Decide}}<li><a href="/admin/approvals#req-{{.Namespace}}-{{.Name}}">Approve or refuse…</a></li>{{end}}
-{{if .CanRelease}}<li>{{if .Consumers}}<a class="danger" href="/admin/assignments/{{.Namespace}}/{{.Name}}/delete?uid={{.UID}}">Delete…</a>{{else}}<form method="post" action="/admin/assignments/{{.Namespace}}/{{.Name}}/delete" class="inline-form">
-<input type="hidden" name="{{$field}}" value="{{$csrf}}">
-<input type="hidden" name="uid" value="{{.UID}}">
-<button type="submit" class="btn btn-danger">Delete</button>
-</form>{{end}}</li>{{end}}
+{{/* Every delete is confirmed first (decision 45). */}}{{if .CanRelease}}<li><a class="danger" href="/admin/assignments/{{.Namespace}}/{{.Name}}/delete?uid={{.UID}}">Delete…</a></li>{{end}}
 {{if .Consumers}}<li><a class="danger" href="/admin/assignments/{{.Namespace}}/{{.Name}}/reclaim?uid={{.UID}}">Reclaim now…</a></li>{{end}}
 </ul></div></details>{{else}}<span class="muted">-</span>{{end}}</td>
 </tr>
 <tr class="detail" id="detail-{{.Anchor}}"><td colspan="7"><dl class="facts">
-{{with .ProblemText}}<dt>Problem</dt><dd>{{.}}</dd>{{end}}
+{{with .ProblemText}}<dt>Problem</dt><dd>{{withLocalTimes .}}</dd>{{end}}
 {{if .Reason}}<dt>Status</dt><dd>{{.Reason}}{{if .Message}}: {{withLocalTimes (gb .Message)}}{{end}}</dd>{{end}}
 <dt>Device and card</dt><dd>{{if .ReadableDevice}}{{.ReadableDevice}}{{else if .Device}}{{.Device}}{{else}}<span class="muted">none yet</span>{{end}}</dd>
 <dt>Pods</dt><dd>{{.Consumers}}</dd>
@@ -69,14 +65,16 @@
 <dt>Last activity</dt><dd>{{with .LastActivity}}{{template "localtime" .}}, {{end}}{{.Ago}}</dd>
 <dt>Usage state</dt><dd>{{.StateWord}}{{with .StateAt}} {{template "localtime" .}}{{end}}{{with .StateNote}}; {{.}}{{end}}</dd>
 <dt>Suggested size</dt><dd>{{gb .Suggested}}</dd>{{end}}
-{{with .Duration}}<dt>Duration</dt><dd>{{days .}}</dd>{{end}}
+{{if and .Duration (not .Lifetime)}}<dt>Duration</dt><dd>{{days .Duration}}</dd>{{end}}
 {{if .StopText}}<dt>Deleted on / pods stopped on</dt><dd>pods stopped on {{template "localtime" .DeleteAfter}}</dd>{{else if .DeleteText}}<dt>Deleted on / pods stopped on</dt><dd>{{template "localtime" .DeleteAfter}}</dd>{{end}}
 <dt>Team access</dt><dd>{{if .AccessWithdrawn}}<span class="label label-orange">{{.AccessWithdrawn}}, until {{if .ExpiresAt}}{{template "localtime" .ExpiresAt}}{{else}}its expiry{{end}}</span>
 {{if eq .AccessReason "TeamDisabled"}}<p>To give it back, an administrator switches the GPUTeam of team {{.Team}} on.</p>{{else if and $key .Team (or (eq .AccessReason "NoTeamLabel") (eq .AccessReason "TeamChanged"))}}<p>To give it back, a cluster administrator runs:</p>
-<div class="code-block"><pre class="snippet" id="team-{{.Anchor}}"><code>oc label namespace {{.Namespace}} {{$key}}={{.Team}}</code></pre>
+<div class="code-block"><pre class="snippet" id="team-{{.Anchor}}" tabindex="0"><code>oc label namespace {{.Namespace}} {{$key}}={{.Team}}</code></pre>
 <button type="button" class="btn btn-link" data-copy="team-{{.Anchor}}" hidden>Copy</button></div>{{end}}{{else if .Team}}{{.Team}}{{else}}<span class="muted">-</span>{{end}}
 {{if and .Notice (or .Reclaimed (not .AccessWithdrawn))}}<p>{{gb .Notice}}</p>{{end}}{{range .Holds}}<p>{{gb .}}</p>{{end}}</dd>
+{{if .Lifetime}}<dt>Lifetime</dt><dd>{{withLocalTimes .LifetimeText}}</dd>{{end}}
 {{if .Chip}}<dt>Lifetime request</dt><dd><span class="label{{with .ChipClass}} {{.}}{{end}}">{{.Chip}}</span>{{with .ChipNote}} {{.}}{{end}}</dd>{{end}}
+{{if not .Consumers}}<dt>Reclaim now</dt><dd>Reclaim now is offered on every reservation that pods use; none uses this one: Delete gives its GPU back at once.</dd>{{end}}
 <dt>Raw names</dt><dd>DeviceClass <code>{{.Pool}}</code>{{if .Device}}, device <code>{{.Device}}</code>{{end}}{{if .Card}}, card <code>{{.Card}}</code>{{end}}{{if .ResourcePool}}, node <code>{{.ResourcePool}}</code>{{end}}{{if .ClaimName}}, claim <code>{{.ClaimName}}</code>{{end}}</dd>
 </dl></td></tr>
     {{else}}
@@ -85,6 +83,7 @@
     </tbody>
   </table>
   {{else}}{{template "emptystate" (emptyState 3 "No reservations yet" "Reservations appear here when a team reserves a GPU." "/inventory" "See the inventory")}}{{end}}
+  {{if .SourceDown}}<p class="muted table-note">No usage reading for any device since {{withLocalTimes .SourceDown}}: usage cannot be measured now; see <a href="/admin/settings">Settings</a>.</p>{{end}}
   <p class="muted table-note">Deleting and expiry: see the administrator guide, <a href="/admin/guide#how-deleting-and-expiry-work">How deleting and expiry work</a>.</p>
   <p class="muted table-note">The reservations that ended: <a href="/admin/past">Past reservations</a>.</p>
 </section>

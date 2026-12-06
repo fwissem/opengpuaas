@@ -121,7 +121,9 @@ type namespaceRow struct {
 	// Held is the number of its reservations that hold a GPU now.
 	Held int
 	// Last is the last change of its trail, in words; empty for none.
-	Last string
+	// Outside is that change's time when a label no longer reads what the
+	// change set (removed or changed with oc since, round 8); "" otherwise.
+	Last, Outside string
 	// Writable: the administrator may patch this namespace (a cached review)
 	// and the fence is in place; otherwise its form is disabled.
 	Writable bool
@@ -198,6 +200,9 @@ func (s *Server) handleAdminNamespacesPage(w http.ResponseWriter, r *http.Reques
 		if entries := trailOf(&n); len(entries) > 0 {
 			e := entries[len(entries)-1]
 			row.Last = e.What + ", by " + e.By + ", " + trailTime(e.At)
+			if changedOutsidePortal(e.What, map[string]string{"team": row.Team, "organisation": row.Org, "level": row.Level}) {
+				row.Outside = trailTime(e.At)
+			}
 		}
 		if row.Team != "" {
 			page.Teams = append(page.Teams, row.Team)
@@ -368,7 +373,7 @@ func readLabelEdit(keys teams.Keys, levels teams.Levels, labels map[string]strin
 	if team := strings.TrimSpace(form.Get(formTeam)); teamSent && team != keys.TeamOf(labels) {
 		switch {
 		case team == "":
-			return e, "Removing a namespace's team is done with oc by a cluster administrator; the portal only changes it."
+			return e, "Removing a namespace's team is done with oc by a cluster administrator (oc label namespace NAME KEY-); the portal sets or changes it."
 		case len(validation.IsValidLabelValue(team)) > 0:
 			return e, fmt.Sprintf("The team %q is not a label value: %s.", shorten(team, 63), strings.Join(validation.IsValidLabelValue(team), "; "))
 		}
@@ -384,7 +389,7 @@ func readLabelEdit(keys teams.Keys, levels teams.Levels, labels map[string]strin
 	if level := form.Get(formLevel); levelSent && level != keys.LevelOf(labels) {
 		switch {
 		case level == "":
-			return e, "Removing a namespace's level is done with oc by a cluster administrator; the portal only changes it."
+			return e, "Removing a namespace's level is done with oc by a cluster administrator (oc label namespace NAME KEY-); the portal sets or changes it."
 		case levels.Rank(level) == teams.NoRank:
 			return e, fmt.Sprintf("The level %q is not one of the configured levels (%s).", shorten(level, 63), strings.Join(levels, ", "))
 		}
@@ -529,4 +534,25 @@ func (m namespaceMove) HeldText() string {
 		return "1 running reservation"
 	}
 	return strconv.Itoa(m.Held) + " running reservations"
+}
+
+// changedOutsidePortal tells whether a label differs from what the trail's
+// last entry set: what is the entry's text ("team none → team-a; level none
+// → gold", readLabelEdit's words) and now the labels by name, "" for none.
+func changedOutsidePortal(what string, now map[string]string) bool {
+	for _, change := range strings.Split(what, "; ") {
+		name, rest, ok := strings.Cut(change, " ")
+		_, to, arrow := strings.Cut(rest, " → ")
+		current, known := now[name]
+		if !ok || !arrow || !known {
+			continue
+		}
+		if to == "none" {
+			to = ""
+		}
+		if to != current {
+			return true
+		}
+	}
+	return false
 }

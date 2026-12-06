@@ -20,6 +20,7 @@ import (
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -29,6 +30,7 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
 	"github.com/fwissem/opengpuaas/internal/pools"
+	"github.com/fwissem/opengpuaas/internal/quota"
 	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
@@ -531,7 +533,8 @@ func TestAssignFormOffersTheTeamsPools(t *testing.T) {
 	body = s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
 	// The published sizes, with the inventory's free counts.
 	// 7k5: the duration in days, the level's default (24h) and maximum (168h).
-	for _, want := range []string{`<option value="20Gi" selected>20` + nb + `GB (`, `<option value="80Gi">80` + nb + `GB (`, `name="csrf_token" value="`, `action="/assign"`, `name="days" value="1"`, "at most 7 days"} {
+	// An 80 GB device on an 80 GB card is the whole card (decision 42).
+	for _, want := range []string{`<option value="20Gi" selected>20` + nb + `GB (`, `<option value="80Gi">1 card (80` + nb + `GB) (`, `name="csrf_token" value="`, `action="/assign"`, `name="days" value="1"`, "at most 7 days"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("form lacks %q", want)
 		}
@@ -559,7 +562,7 @@ func TestAssignSizesFromGPUPool(t *testing.T) {
 	s := newTestServer(t)
 	s.invr.gpuPools = []v1alpha1.GPUPool{gpuPool("pool-a", true, "80Gi"), gpuPool("pool-z", true, "10Gi")}
 	body := s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
-	if !strings.Contains(body, `<option value="80Gi" selected>80`+nb+`GB (`) || strings.Contains(body, `<option value="20Gi"`) {
+	if !strings.Contains(body, `<option value="80Gi" selected>1 card (80`+nb+`GB) (`) || strings.Contains(body, `<option value="20Gi"`) {
 		t.Errorf("want 80Gi only, from the GPUPool status:\n%s", body)
 	}
 	if strings.Contains(body, "not published yet") {
@@ -569,7 +572,7 @@ func TestAssignSizesFromGPUPool(t *testing.T) {
 		t.Error("a GPUPool whose pool is not listed is offered")
 	}
 	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", ""), true)
-	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "Choose a size pool pool-a offers: 80"+nb+"GB.") {
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "offers: 80"+nb+"GB.") || strings.Contains(rec.Body.String(), "pool pool-a offers") {
 		t.Errorf("20Gi on pool-a: %d\n%s", rec.Code, rec.Body.String())
 	}
 	if n := len(s.kube.created); n != 0 {
@@ -758,13 +761,13 @@ func TestAssignRefusals(t *testing.T) {
 	}{
 		"read-only namespace (SAR denies create pods)": {assignForm("team-c", "pool-b", "20Gi", "1h", ""), true, nil, 403, "You are not allowed to do this in namespace team-c."},
 		"namespace without access":                     {assignForm("team-a", "pool-a", "20Gi", "1h", ""), true, nil, 403, "You are not allowed to do this in namespace team-a."},
-		"namespace without a team":                     {assignForm("other", "pool-a", "20Gi", "1h", ""), true, nil, 403, textNoTeam("other", teams.DefaultTeamKey)},
+		"namespace without a team":                     {assignForm("other", "pool-a", "20Gi", "1h", ""), true, nil, 422, textNoTeamYet},
 		"bad namespace":                                {assignForm("Team_B", "pool-a", "20Gi", "1h", ""), true, nil, 403, "That is not a valid namespace name."},
 		"no CSRF token":                                {assignForm("team-b", "pool-a", "20Gi", "1h", ""), false, nil, 403, textStale},
 		"foreign Origin":                               {assignForm("team-b", "pool-a", "20Gi", "1h", ""), true, []string{"Origin", "https://evil.example.com"}, 403, textStale},
 		"cross-site fetch":                             {assignForm("team-b", "pool-a", "20Gi", "1h", ""), true, []string{"Sec-Fetch-Site", "cross-site"}, 403, textStale},
 		"pool not offered":                             {assignForm("team-b", "pool-z", "20Gi", "1h", ""), true, nil, 422, "Choose one of the pools listed."},
-		"size not published":                           {assignForm("team-b", "pool-a", "40Gi", "1h", ""), true, nil, 422, "Choose a size pool pool-a offers: 20" + nb + "GB, 80" + nb + "GB."},
+		"size not published":                           {assignForm("team-b", "pool-a", "40Gi", "1h", ""), true, nil, 422, "Choose a size pool SIM-A 80" + nb + "GB offers: 20" + nb + "GB, 80" + nb + "GB."},
 		"duration above the maximum":                   {assignForm("team-b", "pool-a", "20Gi", "200h", ""), true, nil, 422, "exceeds the maximum of level default (168h"},
 		"bad duration":                                 {assignForm("team-b", "pool-a", "20Gi", "soon", ""), true, nil, 422, "enter a positive duration"},
 		"bad name":                                     {assignForm("team-b", "pool-a", "20Gi", "1h", "My_GPU"), true, nil, 422, "must be a DNS label"},
@@ -967,9 +970,14 @@ func TestAssignLifetimeBox(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
 	body := textOf(mainContent(s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()))
-	want := "never expires once an administrator approves it; runs as Timed until then; the team's lifetime limit in this pool: none allowed, an administrator must choose one"
-	if !strings.Contains(body, "Request Lifetime") || !strings.Contains(body, want) {
+	// Decision 42: with a limit of 0 the hint says what happens to the request.
+	want := "The team's lifetime limit in this pool is 0: the request waits until a limit is set; an administrator can set it in one step."
+	if !strings.Contains(body, "Request Lifetime") || !strings.Contains(body, want) || strings.Contains(body, "none allowed") {
 		t.Errorf("the form lacks the Lifetime box %q:\n%s", want, body)
+	}
+	s.kube.put(reservedAssignment("team-b", "timed", s.clk.Now().Add(-time.Hour), s.clk.Now().Add(23*time.Hour)))
+	if block := html.UnescapeString(assignmentOf(t, namespacesBody(t, s), "team-b", "timed")); !strings.Contains(block, "/assignments/timed/lifetime") || !strings.Contains(block, want) {
+		t.Errorf("My namespaces lacks Request Lifetime with the hint %q:\n%s", want, block)
 	}
 	// A fresh server: the inventory's snapshot is cached.
 	limited := newTestServer(t)
@@ -1089,11 +1097,11 @@ func TestAssignFormMarkupUnchanged(t *testing.T) {
 		size      = `<select id="size" name="size">`
 		// The option's words in GB (decision 37); its value stays the quantity.
 		size20   = `<option value="20Gi" selected>20` + nb + `GB (3 of 8 free)</option>`
-		size80   = `<option value="80Gi">80` + nb + `GB (0 of 2 free)</option>`
+		size80   = `<option value="80Gi">1 card (80` + nb + `GB) (0 of 2 free)</option>`
 		days     = `<input type="number" id="days" name="days" value="1" min="1" max="7" step="1" required>`
 		lifetime = `<input type="checkbox" id="lifetime" name="lifetime" value="yes" aria-describedby="lifetime-note">`
 		name     = `<input type="text" id="name" name="name" value="" size="30" maxlength="63" ` +
-			`pattern="[a-z0-9]([-a-z0-9]*[a-z0-9])?">`
+			`pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?">`
 		assign = `<button type="submit" class="btn btn-primary">Assign GPU</button>`
 	)
 	for _, tt := range []struct {
@@ -1233,7 +1241,7 @@ func TestNamespacesPage(t *testing.T) {
 		"<title>My namespaces - OpenGPUaaS</title>",
 		`<section class="card" id="team-b">`, `<section class="card" id="team-c">`,
 		`id="team-b/long"`, "card-0-part-1", "GPU-0", "Reserved", "<dt>Pods using it</dt><dd>2</dd>",
-		"long-gpu", "resourceClaimName: long-gpu", `<pre class="snippet" id="pod-team-b/long">`,
+		"long-gpu", "resourceClaimName: long-gpu", `<pre class="snippet" id="pod-team-b/long" tabindex="0">`,
 		// soon has a third of its span left: the normal tone; long too. The
 		// time left follows the end date (decision 37).
 		`</time>, in 30 min</span>`, `</time>, in 23 h</span>`, `<span class="status status-error-circle-o"><span class="label label-red">Expired</span></span>`,
@@ -1244,10 +1252,9 @@ func TestNamespacesPage(t *testing.T) {
 		"<dt>Pods stopped on</dt><dd>" + stopAt.UTC().Format("2006-01-02 15:04 UTC") + "</dd>",
 		`href="/namespaces/team-b/assignments/long/release?uid=` + string(s.kube.get("team-b", "long").UID) + `"`,
 		`action="/namespaces/team-b/assignments/long/extend"`, `name="generation" value="1"`,
-		`action="/namespaces/team-b/assignments/idle/release"`, `name="uid" value="` + string(s.kube.get("team-b", "idle").UID) + `"`,
+		`href="/namespaces/team-b/assignments/idle/release?uid=` + string(s.kube.get("team-b", "idle").UID) + `"`,
 		`action="/namespaces/team-b/assignments/old/extend"`,
 		"GPU access withdrawn: no team label; runs until " + idle.Status.ExpiresAt.UTC().Format("2006-01-02 15:04 UTC") + ", cannot be renewed",
-		"claim is reserved &lt;b&gt;x&lt;/b&gt;",
 		"pool-a", "open, default pool",
 		`name="csrf_token" value="`,
 		`href="/namespaces" aria-current="page"`,
@@ -1300,10 +1307,14 @@ func TestAssignmentsAPI(t *testing.T) {
 	if strings.Contains(rec.Body.String(), "resourceClaims") {
 		t.Error("the API carries the page's snippet")
 	}
-	for _, ns := range []string{"team-a", "other", "nope", "Bad_Name"} {
+	for _, ns := range []string{"team-a", "nope", "Bad_Name"} {
 		if rec := s.do("GET", "/api/v1/namespaces/"+ns+"/assignments", "alice"); rec.Code != 404 {
 			t.Errorf("GET %s: %d, want 404", ns, rec.Code)
 		}
+	}
+	// A namespace without a team is the user's too (decision 44).
+	if rec := s.do("GET", "/api/v1/namespaces/other/assignments", "alice"); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"noTeam":true`) {
+		t.Errorf("GET other: %d %s", rec.Code, rec.Body.String())
 	}
 	if rec := s.do("GET", "/api/v1/namespaces/team-b/assignments", ""); rec.Code != 401 {
 		t.Errorf("without identity: %d", rec.Code)
@@ -1344,8 +1355,11 @@ func idleAssignment(s testServer, ns, name string) *v1alpha1.GPUReservation {
 	return s.kube.get(ns, name)
 }
 
+// releaseForm is the form of the confirmation page of a release (decision
+// 45: every release is confirmed): the uid, the version the page showed and
+// confirm=yes.
 func releaseForm(a *v1alpha1.GPUReservation) url.Values {
-	return url.Values{fieldUID: {string(a.UID)}}
+	return url.Values{fieldUID: {string(a.UID)}, formVersion: {a.ResourceVersion}, fieldConfirm: {confirmYes}}
 }
 
 func renewForm(a *v1alpha1.GPUReservation, d string) url.Values {
@@ -1440,25 +1454,34 @@ func TestReleaseOfAnotherVersion(t *testing.T) {
 	}
 }
 
-// TestReleaseOfAnAssignmentThatGotAPod: no pod used it when the user
-// pressed Release, one started before the delete: the resourceVersion
-// precondition stops the delete and the confirmation is shown.
+// TestReleaseOfAnAssignmentThatGotAPod: no pod used it when the confirmation
+// page was drawn, one started before the user pressed Release: the page's
+// resourceVersion is the delete's precondition (security review of decision
+// 45, L1), so the delete is refused and the confirmation is shown again with
+// the pod; the page drawn then releases.
 func TestReleaseOfAnAssignmentThatGotAPod(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
 	idle := idleAssignment(s, "team-b", "long")
-	s.kube.mu.Lock()
-	s.kube.afterGet = func(stored *v1alpha1.GPUReservation) {
-		stored.ResourceVersion = "2"
-		stored.Status.Consumers = []string{"late-pod"}
+	idle.Status.Consumers = nil
+	s.kube.put(idle)
+	path := "/namespaces/team-b/assignments/long/release"
+	page := formTo(t, s.do("GET", path+"?uid="+string(idle.UID), "alice").Body.String(), path)
+	if page.Fields.Get(formVersion) != idle.ResourceVersion || page.Fields.Get(fieldConfirm) != confirmYes {
+		t.Fatalf("the confirmation form carries %v, want the version %s and confirm=yes", page.Fields, idle.ResourceVersion)
 	}
-	s.kube.mu.Unlock()
-	rec := s.postForm(t, "/namespaces/team-b/assignments/long/release", "alice", releaseForm(idle), true)
+	// A pod starts between the page and the click.
+	late := s.kube.get("team-b", "long")
+	late.ResourceVersion, late.Status.Consumers = "2", []string{"late-pod"}
+	s.kube.put(late)
+	rec := s.postForm(t, path, "alice", page.Fields, true)
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "late-pod") || !strings.Contains(rec.Body.String(), `name="confirm" value="yes"`) {
 		t.Fatalf("release when a pod appeared: %d %s", rec.Code, rec.Body.String())
 	}
-	if len(s.kube.deleted) != 0 {
-		t.Fatal("deleted without the confirmation")
+	if again := formTo(t, rec.Body.String(), path); again.Fields.Get(formVersion) != "2" {
+		t.Errorf("the page shown again carries version %q, want 2", again.Fields.Get(formVersion))
+	} else if rec := s.postForm(t, path, "alice", again.Fields, true); rec.Code != http.StatusSeeOther || len(s.kube.deleted) != 1 {
+		t.Errorf("the release confirmed on the page shown again: %d, deleted %d", rec.Code, len(s.kube.deleted))
 	}
 }
 
@@ -1534,7 +1557,7 @@ func TestReleaseConfirmation(t *testing.T) {
 		t.Error("no access review of get gpureservations named busy")
 	}
 	// A POST without the confirmation answers with the confirmation.
-	rec = s.postForm(t, "/namespaces/team-b/assignments/busy/release", "alice", releaseForm(busy), true)
+	rec = s.postForm(t, "/namespaces/team-b/assignments/busy/release", "alice", url.Values{fieldUID: {string(busy.UID)}}, true)
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `name="confirm" value="yes"`) || len(s.kube.deleted) != 0 {
 		t.Fatalf("unconfirmed release: %d deleted %d", rec.Code, len(s.kube.deleted))
 	}
@@ -1612,16 +1635,23 @@ func TestExtendStopsAtMaximum(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
 	long := idleAssignment(s, "team-b", "long") // 24h of level default's 168h
-	block := assignmentOf(t, namespacesBody(t, s), "team-b", "long")
-	bound := long.CreationTimestamp.Add(168 * time.Hour).UTC().Format("2006-01-02 15:04 UTC")
-	for _, want := range []string{`action="/namespaces/team-b/assignments/long/extend"`, `name="days"`, `max="6"`,
-		timesMarked("at most " + bound + " (7 days in total at level default)")} {
+	now := s.clk.Now()
+	full := reservedAssignment("team-b", "full", now.Add(-time.Hour), now.Add(167*time.Hour)) // at the maximum
+	s.kube.put(full)
+	body := namespacesBody(t, s)
+	block := assignmentOf(t, body, "team-b", "long")
+	// Decision 42: the days still addable, in days.
+	const left = "You can add up to 6 more days; the maximum at level default is 7 days in total."
+	for _, want := range []string{`action="/namespaces/team-b/assignments/long/extend"`, `name="days"`, `max="6"`, left} {
 		if !strings.Contains(block, want) {
 			t.Errorf("the Extend form lacks %q:\n%s", want, block)
 		}
 	}
-	if strings.Contains(block, "/renew") {
-		t.Error("My namespaces still offers Renew")
+	if strings.Contains(block, "/renew") || strings.Contains(block, "in total at level") {
+		t.Errorf("My namespaces still offers Renew or the old bound:\n%s", block)
+	}
+	if block := assignmentOf(t, body, "team-b", "full"); strings.Contains(block, "/extend") || !strings.Contains(block, "At the maximum of level default (7 days in total).") {
+		t.Errorf("a reservation at the maximum offers Extend or does not say why not:\n%s", block)
 	}
 	path := "/namespaces/team-b/assignments/long/extend"
 	for name, tt := range map[string]struct {
@@ -1631,7 +1661,7 @@ func TestExtendStopsAtMaximum(t *testing.T) {
 	}{
 		"zero days":       {extendForm(long, "0"), 422, "enter a whole number of days, at least 1."},
 		"not a number":    {extendForm(long, "two"), 422, "enter a whole number of days, at least 1."},
-		"past the bound":  {extendForm(long, "7"), 422, "spec.duration 192h exceeds the maximum of level default (168h; the default is 24h): request at most 168h in total."},
+		"past the bound":  {extendForm(long, "7"), 422, left},
 		"no version":      {url.Values{fieldDays: {"1"}}, 422, "open the page again"},
 		"stale version":   {extendForm(&v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{UID: long.UID, Generation: 9}}, "1"), 409, changedMessage},
 		"read-only space": {extendForm(long, "1"), 403, "not allowed"},
@@ -1671,10 +1701,12 @@ func TestExtendStopsAtMaximum(t *testing.T) {
 // TestExtendBoundedByMaintenance (Part B): on a card in maintenance from a
 // date, Extend offers the whole days that keep the end at or before the
 // date, and says so; the reservation shows the chip and the condition's
-// words; none when the date leaves no whole day.
+// words; none when the date leaves no whole day. Decision 42: the sentence
+// is the portal's, with the card's display name and the date once (the chip
+// carries no date, the facts no field); the Admin view's panel says it once.
 func TestExtendBoundedByMaintenance(t *testing.T) {
 	t.Parallel()
-	s := newTestServer(t)
+	s := newAdminServer(t)
 	now := s.clk.Now()
 	from := now.Add(72 * time.Hour)
 	s.invr.mu.Lock()
@@ -1686,12 +1718,35 @@ func TestExtendBoundedByMaintenance(t *testing.T) {
 	a.Status.Conditions = append(a.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionMaintenance, Status: "True",
 		Reason: v1alpha1.ReasonMaintenanceScheduled, Message: msg})
 	s.kube.put(a)
-	block := assignmentOf(t, namespacesBody(t, s), "team-b", "long")
-	for _, want := range []string{`max="2"`, timesMarked("at most " + from.UTC().Format("2006-01-02 15:04 UTC") + " (card in maintenance from then)"),
-		`<span class="label label-yellow">Maintenance ` + timesMarked(from.UTC().Format("2006-01-02 15:04 UTC")) + `</span>`, timesMarked(msg)} {
-		if !strings.Contains(block, want) {
-			t.Errorf("the reservation lacks %q:\n%s", want, block)
+	past := reservedAssignment("team-b", "past", now.Add(-time.Hour), now.Add(100*time.Hour))
+	past.Status.Consumers, past.Status.ResourcePool = nil, "node-a"
+	past.Status.Conditions = append(past.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionMaintenance, Status: "True",
+		Reason: v1alpha1.ReasonMaintenanceScheduled, Message: msg})
+	s.kube.put(past)
+	date := from.UTC().Format("2006-01-02 15:04 UTC")
+	body := namespacesBody(t, s)
+	block := assignmentOf(t, body, "team-b", "long")
+	sentence := timesMarked("Card SIM-A-80GB #1 goes into maintenance on " + date + ", after this reservation ends; it cannot be extended past that date.")
+	for _, want := range []string{`max="2"`, timesMarked("You can add up to 2 more days: the card goes into maintenance on " + date + "."),
+		`<span class="label label-yellow">Maintenance scheduled</span>`, sentence} {
+		if strings.Count(block, want) != 1 {
+			t.Errorf("the reservation does not carry once %q:\n%s", want, block)
 		}
+	}
+	for _, not := range []string{"the card of SIM", "Card in maintenance from", `Maintenance ` + timesMarked(date)} {
+		if strings.Contains(block, not) {
+			t.Errorf("the reservation carries %q:\n%s", not, block)
+		}
+	}
+	runs := timesMarked("Card SIM-A-80GB #1 goes into maintenance on " + date + ", and the reservation runs until " +
+		past.Status.ExpiresAt.UTC().Format("2006-01-02 15:04 UTC") + ": release it before then or reserve again on another card.")
+	if block := assignmentOf(t, body, "team-b", "past"); strings.Count(block, runs) != 1 {
+		t.Errorf("a reservation running past the date lacks %q:\n%s", runs, block)
+	}
+	// The Admin view's panel: once, the portal's words.
+	rows := adminRows(t, s.do(http.MethodGet, "/admin", "root").Body.String(), "team-b/long")
+	if n := strings.Count(rows, "goes into maintenance on"); n != 1 || strings.Contains(rows, "the card of SIM") {
+		t.Errorf("the Admin panel says the maintenance %d times, or in the controller's words:\n%s", n, rows)
 	}
 	s.invr.mu.Lock()
 	s.invr.gpuPools[0].Spec.Maintenance[0].From = metav1.NewTime(now.Add(24 * time.Hour))
@@ -1722,8 +1777,8 @@ func TestMaintenanceOnAnUnhealthyCard(t *testing.T) {
 	if !strings.Contains(block, "Card unhealthy") || strings.Contains(block, `<span class="label label-yellow">Maintenance`) {
 		t.Errorf("chips: want Card unhealthy only:\n%s", block)
 	}
-	if want := "<dt>Card in maintenance from</dt><dd>" + timesMarked(from.UTC().Format("2006-01-02 15:04 UTC")) + "</dd>"; !strings.Contains(block, want) {
-		t.Errorf("the facts lack %q:\n%s", want, block)
+	if want := timesMarked("goes into maintenance on " + from.UTC().Format("2006-01-02 15:04 UTC")); !strings.Contains(block, want) || strings.Contains(block, "Card in maintenance from") {
+		t.Errorf("the reservation lacks the sentence %q, or keeps the field:\n%s", want, block)
 	}
 }
 
@@ -2510,9 +2565,10 @@ func TestTeamViewUsesTheListingsKey(t *testing.T) {
 	}
 }
 
-// TestConfirmPageLook: the confirmation keeps its warning, lists the pods
-// in a compact list, and ends with the danger button and "Keep it" drawn as
-// a link button.
+// TestConfirmPageLook (decision 45): the confirmation names the reservation,
+// its namespace, pool and size, warns about the pods it lists in a compact
+// list, and ends with the danger button "Release" and "Cancel" drawn as a
+// link button back to the row.
 func TestConfirmPageLook(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
@@ -2525,11 +2581,135 @@ func TestConfirmPageLook(t *testing.T) {
 	}
 	wantInOrder(t, "confirm", mainContent(rec.Body.String()),
 		`<h1>Release team-b/busy?</h1>`,
+		`<dt>Namespace</dt><dd>team-b</dd>`, `<dt>Pool and slice</dt><dd>`, `GB slice</dd>`,
 		`<div class="alert alert-warning" role="alert">Pods use this GPU`,
+		"this cannot be undone",
 		`<h2>Pods using it</h2>`,
 		`<ul class="pod-list"><li><code>pod-1</code></li>`,
 		`<form method="post" action="/namespaces/team-b/assignments/busy/release" class="inline-form confirm-actions">`,
-		`<button type="submit" class="btn btn-danger">Release it</button>`,
-		`>Keep it</a>`,
+		`<button type="submit" class="btn btn-danger">Release</button>`,
+		`<a href="/namespaces#team-b/busy">Cancel</a>`,
 	)
+}
+
+// Decision 45: every Release goes through the confirmation page, pods or
+// not. My namespaces offers a link to it and no release form; a POST
+// without the confirmation answers with the page, which says what happens,
+// and deletes nothing; the confirmed POST releases.
+func TestReleaseAlwaysConfirms(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	idle := idleAssignment(s, "team-b", "long")
+	idle.Status.Consumers = nil
+	s.kube.put(idle)
+	card := cardOf(t, namespacesBody(t, s), "team-b")
+	if !strings.Contains(card, `href="/namespaces/team-b/assignments/long/release?uid=`+string(idle.UID)+`">Release…</a>`) || strings.Contains(card, `action="/namespaces/team-b/assignments/long/release"`) {
+		t.Errorf("the row does not lead to the confirmation:\n%s", card)
+	}
+	rec := s.postForm(t, "/namespaces/team-b/assignments/long/release", "alice", url.Values{fieldUID: {string(idle.UID)}}, true)
+	if rec.Code != 200 || len(s.kube.deleted) != 0 {
+		t.Fatalf("unconfirmed release: %d, deleted %d", rec.Code, len(s.kube.deleted))
+	}
+	wantInOrder(t, "confirm", mainContent(rec.Body.String()),
+		`<h1>Release team-b/long?</h1>`,
+		"The GPU is freed at once; this cannot be undone.",
+		`name="confirm" value="yes"`,
+		`<button type="submit" class="btn btn-danger">Release</button>`,
+		`<a href="/namespaces#team-b/long">Cancel</a>`,
+	)
+	if rec := s.postForm(t, "/namespaces/team-b/assignments/long/release", "alice", releaseForm(idle), true); rec.Code != http.StatusSeeOther || len(s.kube.deleted) != 1 {
+		t.Fatalf("confirmed release: %d, deleted %d", rec.Code, len(s.kube.deleted))
+	}
+}
+
+// TestAssignWholeCardDevices (decision 42): in a pool whose devices are whole
+// cards, the Size select reads "1 card (80 GB)", and the page says a slice
+// or a whole card, as the Help does.
+func TestAssignWholeCardDevices(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	s.invr.mu.Lock()
+	s.invr.slices = staticSlices(true)
+	s.invr.mu.Unlock()
+	body := s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
+	if !strings.Contains(body, `<option value="80Gi" selected>1 card (80`+nb+`GB)`) {
+		t.Errorf("the Size select does not name the whole card:\n%s", textOf(mainContent(body)))
+	}
+	if !strings.Contains(body, "Request a GPU slice, or a whole card, for one of your namespaces.") {
+		t.Error("the page does not say a slice or a whole card")
+	}
+}
+
+// Security review of decision 42: a quota refusal names at most ten
+// namespaces, as the controller's message, then "and N more".
+func TestQuotaRefusalListsAtMostTenNamespaces(t *testing.T) {
+	t.Parallel()
+	d := quota.Decision{Reason: v1alpha1.ReasonOverQuota, Used: resource.MustParse("240Gi"), Limit: resource.MustParse("200Gi")}
+	for i := range 12 {
+		d.ByNamespace = append(d.ByNamespace, quota.NamespaceUse{Namespace: fmt.Sprintf("ns-%02d", i), Used: resource.MustParse("20Gi")})
+	}
+	got := quotaRefusal(d, quota.Request{Team: "team-a", Pool: "pool-a", Namespace: "ns-00", Memory: resource.MustParse("20Gi")}, "SIM-A", false)
+	if !strings.Contains(got, "ns-09 20Gi, and 2 more)") || strings.Contains(got, "ns-10") {
+		t.Errorf("the refusal does not stop at ten namespaces:\n%s", got)
+	}
+}
+
+// Round 5 of decision 42: a lifetime limit that exists but is full says so
+// on the Reserve form and on My namespaces; neither names the Approvals
+// page, which a user never sees.
+func TestLifetimeLimitFullIsSaid(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	setLifetimeLimit(s, "20Gi")
+	activeLifetime(s, "team-b", "running", "20Gi")
+	now := s.clk.Now()
+	s.kube.put(reservedAssignment("team-b", "timed", now.Add(-time.Hour), now.Add(23*time.Hour)))
+	const full = "The team's lifetime limit in this pool is full: approved, the reservation keeps running as Timed until the limit is raised; an administrator can set it in one step."
+	form := html.UnescapeString(s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String())
+	if !strings.Contains(form, full) || strings.Contains(form, "Approvals page") {
+		t.Errorf("the form does not say the limit is full:\n%s", textOf(mainContent(form)))
+	}
+	if block := html.UnescapeString(assignmentOf(t, namespacesBody(t, s), "team-b", "timed")); !strings.Contains(block, full) || strings.Contains(block, "Approvals page") {
+		t.Errorf("My namespaces does not say the limit is full:\n%s", block)
+	}
+}
+
+// Round 5 of decision 42: the name field's pattern compiles under the
+// browser's v flag: a hyphen inside a class is escaped.
+func TestAssignNamePatternIsValid(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	body := s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
+	m := regexp.MustCompile(`name="name"[^>]*pattern="([^"]*)"`).FindStringSubmatch(body)
+	if m == nil || m[1] != `[a-z0-9]([a-z0-9\-]*[a-z0-9])?` {
+		t.Errorf("pattern %v, want the hyphen escaped", m)
+	}
+	if _, err := regexp.Compile("^(?:" + m[1] + ")$"); err != nil {
+		t.Error(err)
+	}
+}
+
+// Round 5 of decision 42: the waiting-list toast names no controller.
+func TestWaitingToastNamesNoController(t *testing.T) {
+	t.Parallel()
+	if got := flashTexts["waiting"]; strings.Contains(got, "controller") || !strings.Contains(got, "once it is placed in the list") {
+		t.Errorf("the toast reads %q", got)
+	}
+}
+
+// Round 8 of decision 42: a forged size is refused on the form, with the
+// namespace and the pool kept and the pool named by its display name.
+func TestAssignRefusesAForgedSizeOnTheForm(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "7Gi", "2h", "my-gpu"), true)
+	body := rec.Body.String()
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(body, "Choose a size pool SIM-A 80"+nb+"GB offers: 20"+nb+"GB, 80"+nb+"GB.") || strings.Contains(body, "pool pool-a offers") {
+		t.Errorf("a forged size: %d, the refusal does not name the pool by its display name:\n%s", rec.Code, textOf(mainContent(body)))
+	}
+	for _, want := range []string{`<input type="hidden" name="namespace" value="team-b">`, `<input type="hidden" name="pool" value="pool-a">`, `name="csrf_token"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the refused form lost %q", want)
+		}
+	}
 }

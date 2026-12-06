@@ -77,20 +77,16 @@ func TestSetMaintenance(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			s := *spec.DeepCopy()
-			if _, err := setMaintenance(&s, []string{"GPU-1"}, tt.from, maintNow); err == nil {
+			if err := setMaintenance(&s, []string{"GPU-1"}, tt.from, maintNow); err == nil {
 				t.Errorf("from %q accepted", tt.from)
 			}
 		})
 	}
-	if _, err := setMaintenance(spec.DeepCopy(), []string{"GPU-1"}, "2031-12-10T09:30", maintNow); err != nil {
+	if err := setMaintenance(spec.DeepCopy(), []string{"GPU-1"}, "2031-12-10T09:30", maintNow); err != nil {
 		t.Errorf("five years ahead: %v", err)
 	}
-	got, err := setMaintenance(&spec, []string{"GPU-1", "GPU-0"}, "2026-12-12T10:00", maintNow)
-	if err != nil {
+	if err := setMaintenance(&spec, []string{"GPU-1", "GPU-0"}, "2026-12-12T10:00", maintNow); err != nil {
 		t.Fatal(err)
-	}
-	if want := "maintenance: GPU-0, GPU-1 from 2026-12-12 10:00 UTC"; got != want {
-		t.Errorf("words %q, want %q", got, want)
 	}
 	at := time.Date(2026, time.December, 12, 10, 0, 0, 0, time.UTC)
 	if len(spec.Maintenance) != 3 || spec.Maintenance[0].Card != "GPU-0" || !spec.Maintenance[0].From.Time.Equal(at) ||
@@ -101,10 +97,10 @@ func TestSetMaintenance(t *testing.T) {
 	for i := range maxMaintenanceEntries {
 		full.Maintenance = append(full.Maintenance, v1alpha1.CardMaintenance{Card: fmt.Sprintf("GPU-%d", 100+i), From: past})
 	}
-	if _, err := setMaintenance(&full, []string{"GPU-1"}, "2026-12-12T10:00", maintNow); err == nil {
+	if err := setMaintenance(&full, []string{"GPU-1"}, "2026-12-12T10:00", maintNow); err == nil {
 		t.Error("a 65th entry accepted")
 	}
-	if _, err := setMaintenance(&full, []string{"GPU-100"}, "2026-12-12T10:00", maintNow); err != nil {
+	if err := setMaintenance(&full, []string{"GPU-100"}, "2026-12-12T10:00", maintNow); err != nil {
 		t.Errorf("moving an entry of a full list: %v", err)
 	}
 }
@@ -116,10 +112,10 @@ func TestClearMaintenance(t *testing.T) {
 	spec := v1alpha1.GPUPoolSpec{Maintenance: []v1alpha1.CardMaintenance{
 		{Card: "GPU-0", From: metav1.NewTime(maintNow.Add(-time.Hour))}, {Card: "GPU-404", From: metav1.NewTime(maintNow)},
 	}}
-	if got, err := clearMaintenance(&spec, "GPU-404"); err != nil || got != "maintenance: −GPU-404" || len(spec.Maintenance) != 1 {
-		t.Errorf("clear: %q, %v, %+v", got, err, spec.Maintenance)
+	if err := clearMaintenance(&spec, "GPU-404"); err != nil || len(spec.Maintenance) != 1 {
+		t.Errorf("clear: %v, %+v", err, spec.Maintenance)
 	}
-	if _, err := clearMaintenance(&spec, "GPU-9"); err == nil {
+	if err := clearMaintenance(&spec, "GPU-9"); err == nil {
 		t.Error("clearing an entry that is not there accepted")
 	}
 }
@@ -196,14 +192,19 @@ func TestAdminPoolsMaintenanceEditor(t *testing.T) {
 	if got := s.kube.pool("pool-a"); len(got.Spec.Maintenance) != 0 || len(trailOf(got)) != 0 {
 		t.Fatalf("a refusal wrote: %+v", got.Spec.Maintenance)
 	}
-	if code := post("action", "set-maintenance", "maintenanceTarget", "card:GPU-1", "maintenanceFrom", "2026-12-12T10:00"); code != http.StatusSeeOther {
-		t.Fatalf("set: %d", code)
+	// Decision 42: the trail names the pool and the card as the page does,
+	// and the write has its own confirmation.
+	rec := s.adminPost(t, "/admin/pools/pool-a", "root", poolSave(s.kube.pool("pool-a").ResourceVersion,
+		"action", "set-maintenance", "maintenanceTarget", "card:GPU-1", "maintenanceFrom", "2026-12-12T10:00"), true)
+	if c := rec.Result().Cookies(); rec.Code != http.StatusSeeOther || len(c) == 0 || c[0].Value != "maintenance-set" || flashTexts["maintenance-set"] != "Card put in maintenance." {
+		t.Fatalf("set: %d, cookies %v", rec.Code, c)
 	}
 	got := s.kube.pool("pool-a")
 	if len(got.Spec.Maintenance) != 1 || got.Spec.Maintenance[0].Card != "GPU-1" || !got.Spec.Enabled {
 		t.Fatalf("after the set: %+v", got.Spec)
 	}
-	if tr := trailOf(got); len(tr) != 1 || tr[0].What != "Pool pool-a: maintenance: GPU-1 from 2026-12-12 10:00 UTC" {
+	// The date in the ISO form (round 5): the page renders it as <time>.
+	if tr := trailOf(got); len(tr) != 1 || tr[0].What != "Pool SIM-A 80 GB: maintenance on Card #2 (GPU-1) from 2026-12-12T10:00:00Z" {
 		t.Errorf("trail %+v", tr)
 	}
 	if code := post("action", "set-maintenance", "maintenanceTarget", "node:node-a", "maintenanceFrom", "2026-12-13T08:15"); code != http.StatusSeeOther {
@@ -213,26 +214,42 @@ func TestAdminPoolsMaintenanceEditor(t *testing.T) {
 		t.Errorf("the node shortcut: %+v, want GPU-0 and GPU-1", got.Spec.Maintenance)
 	}
 
+	// A reservation on card GPU-0 (the fixture's) is listed as a holder.
+	holder := reservedAssignment("team-a", "holder", s.clk.Now().Add(-time.Hour), s.clk.Now().Add(23*time.Hour))
+	holder.Status.ResourcePool, holder.Status.Team = "node-a", "team-a"
+	s.kube.put(holder)
 	body := s.do("GET", "/admin/pools", "root").Body.String()
 	section := poolSection(body, "pool-a")
 	for _, want := range []string{
 		"Maintenance", `name="maintenanceTarget"`, `value="node:node-a"`, `name="maintenanceFrom"`, `type="datetime-local"`,
 		`data-copy="maintenance-copy-pool-a"`, "goes into maintenance on", `name="maintenanceCard" value="GPU-0"`,
 		"Maintenance from",
+		// Decision 42: the zone and the time now on the input's label, the
+		// copy text's dates as <time> too, "ends" once per holder.
+		"In maintenance from (UTC; it is now " + s.clk.Now().UTC().Format("15:04") + " UTC)", // each write moved the clock
+		`maintenance on Card #2 (GPU-1) from <time datetime="2026-12-12T10:00:00Z"`,          // the trail's time in the reader's zone (round 5)
+		// Decision 42: the native date controls are the browser's; a hint says so.
+		"The browser shows the date in its own order (month/day/year in most).",
+		`<pre class="snippet" id="maintenance-copy-pool-a" tabindex="0">Card #1 of SIM-A 80` + nb + `GB (node node-a) goes into maintenance on <time datetime="2026-12-13T08:15:00Z"`,
+		"team-a/holder</code>, team team-a, ends <time",
 	} {
 		if !strings.Contains(section, want) {
 			t.Errorf("the section of pool-a lacks %q", want)
 		}
 	}
+	if strings.Contains(section, "ends ends") {
+		t.Error("a holder's end reads \"ends ends\"")
+	}
 
-	if code := post("action", "clear-maintenance", "maintenanceCard", "GPU-0"); code != http.StatusSeeOther {
-		t.Fatalf("clear: %d", code)
+	rec = s.adminPost(t, "/admin/pools/pool-a", "root", poolSave(s.kube.pool("pool-a").ResourceVersion, "action", "clear-maintenance", "maintenanceCard", "GPU-0"), true)
+	if c := rec.Result().Cookies(); rec.Code != http.StatusSeeOther || len(c) == 0 || c[0].Value != "maintenance-cleared" || flashTexts["maintenance-cleared"] != "Maintenance cleared." {
+		t.Fatalf("clear: %d, cookies %v", rec.Code, c)
 	}
 	got = s.kube.pool("pool-a")
 	if len(got.Spec.Maintenance) != 1 || got.Spec.Maintenance[0].Card != "GPU-1" {
 		t.Errorf("after the clear: %+v", got.Spec.Maintenance)
 	}
-	if tr := trailOf(got); tr[len(tr)-1].What != "Pool pool-a: maintenance: −GPU-0" {
+	if tr := trailOf(got); tr[len(tr)-1].What != "Pool SIM-A 80 GB: maintenance cleared on Card #1 (GPU-0)" {
 		t.Errorf("trail %+v", tr)
 	}
 }

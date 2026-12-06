@@ -2,7 +2,9 @@ package portal
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -79,6 +81,19 @@ type InventoryView struct {
 	// (claimsOf: by resource pool and name, or by name alone for one
 	// reserved before status.resourcePool existed); never serialised.
 	allocated map[string]map[[2]string]bool
+	// version is a hash of what the view shows (Pools and MarkingKnown,
+	// not GeneratedAt), set once per build for GET /api/v1/version: two
+	// builds of the same cluster give the same version.
+	version string
+}
+
+// inventoryVersion hashes the serialised pools of v.
+func inventoryVersion(v *InventoryView) string {
+	h := fnv.New64a()
+	enc := json.NewEncoder(h)
+	_ = enc.Encode(v.MarkingKnown)
+	_ = enc.Encode(v.Pools)
+	return strconv.FormatUint(h.Sum64(), 16)
 }
 
 // PoolView is one GPU pool.
@@ -316,6 +331,27 @@ func (i *Inventory) View(ctx context.Context, refresh bool) (*InventoryView, err
 	}
 }
 
+// Current is the last view built, whatever its age, or nil before the first
+// build: the snapshot the page that just read it was drawn from, for the
+// version it carries (pageVersion), with no build.
+func (i *Inventory) Current() *InventoryView {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.view
+}
+
+// Expire makes the next View build, whatever the view's age: a write through
+// the portal changed the reservations the view lists (decision 45: the
+// version poll follows them). Nothing on a nil inventory.
+func (i *Inventory) Expire() {
+	if i == nil {
+		return
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.built = time.Time{}
+}
+
 // cached applies the gate before a build: a view still young enough is
 // returned, and so is the error of a recent failed build; ok is false when
 // a build is due.
@@ -413,6 +449,7 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 			}
 		}
 	}
+	view.version = inventoryVersion(view)
 	return view, nil
 }
 
@@ -618,29 +655,82 @@ func poolWords(cp pools.Pool, v PoolView) (meta, free, freeClass, sizes string) 
 	default:
 		parts = append(parts, "grant only")
 	}
-	unit := "slice"
-	if v.wholeCard {
-		unit = "card"
+	// A sized device that is a whole card by the catalog's rule (round 5)
+	// reads "whole cards"; the chip counts cards when every size is one.
+	wholeSize := func(memory string) bool {
+		return slices.ContainsFunc(v.Cards, func(c CardView) bool { return c.card != nil && c.card.Whole() && c.FullSize == memory })
 	}
-	n := 0
+	unit, n, allWhole := "slice", 0, len(v.Sizes) > 0
 	lines := make([]string, 0, len(v.Sizes))
 	for _, s := range v.Sizes {
 		n += s.Free
 		what := gbOf(s.Memory) + " slices"
-		if v.wholeCard {
+		switch {
+		case v.wholeCard:
 			what = "Whole cards of " + gbOf(s.Memory)
+		case wholeSize(s.Memory):
+			what = "whole cards"
+		default:
+			allWhole = false
 		}
-		lines = append(lines, fmt.Sprintf("%s: %d of %d free", what, s.Free, s.Total))
+		// The free devices of a card in maintenance are counted apart
+		// (decision 42): free until the card's date.
+		held, until := maintenanceFree(v.Cards, s.Memory)
+		line := fmt.Sprintf("%s: %d of %d free", what, s.Free-held, s.Total)
+		if held > 0 {
+			line += ", " + strings.Join(until, ", ")
+		}
+		lines = append(lines, line)
 	}
-	switch n {
-	case 0:
+	if v.wholeCard || allWhole {
+		unit = "card"
+	}
+	held, until := maintenanceFree(v.Cards, "")
+	n -= held
+	switch {
+	case n == 0 && held == 0:
 		free, freeClass = "Full", ""
-	case 1:
+	case n == 1:
 		free, freeClass = "1 "+unit+" free", "label-yellow"
+	case n == 0:
+		free, freeClass = "0 "+unit+"s free", "label-yellow"
 	default:
 		free, freeClass = plural(n, unit)+" free", "label-green"
 	}
+	if len(until) > 0 {
+		free += ", " + strings.Join(until, ", ")
+	}
 	return strings.Join(parts, ", "), free, freeClass, strings.Join(lines, ". ")
+}
+
+// maintenanceFree counts the free devices of the cards in maintenance, of
+// one size or of every size (""), and words them by date, earliest first:
+// "1 free until 2026-12-09 09:00 UTC".
+func maintenanceFree(cards []CardView, size string) (n int, words []string) {
+	by := map[string]int{}
+	for _, c := range cards {
+		if c.Maintenance == "" {
+			continue
+		}
+		for _, s := range c.Sizes {
+			if size != "" && s.Memory != size {
+				continue
+			}
+			n += s.Free
+			by[c.Maintenance] += s.Free
+		}
+	}
+	for _, at := range slices.Sorted(maps.Keys(by)) {
+		if by[at] == 0 {
+			continue
+		}
+		when := at
+		if t, err := time.Parse(time.RFC3339, at); err == nil {
+			when = t.UTC().Format(timeFormat)
+		}
+		words = append(words, fmt.Sprintf("%d free until %s", by[at], when))
+	}
+	return n, words
 }
 
 // migWords is how a pool's driver publishes, in the words of a pool's card.
@@ -720,27 +810,37 @@ func inventoryTiles(v *InventoryView) []tile {
 		size resource.Quantity
 		free int
 	}
-	var free int
+	var free, held int
 	var sizes []sizeCount
 	var used, total, largest resource.Quantity
 	hasMemory := false
 	largestTile := tile{Label: "Largest free slice", Figure: "none"}
+	// count adds (or, with sign -1, takes away) free devices of a size.
+	count := func(s SizeView, sign int) {
+		free += sign * s.Free
+		q, err := resource.ParseQuantity(s.Memory)
+		if s.Free == 0 || err != nil {
+			return
+		}
+		i := slices.IndexFunc(sizes, func(c sizeCount) bool { return c.size.Cmp(q) == 0 })
+		if i < 0 {
+			sizes, i = append(sizes, sizeCount{size: q}), len(sizes)
+		}
+		sizes[i].free += sign * s.Free
+	}
+	var untilWords []string
 	for _, p := range v.Pools {
 		if p.Problem != "" {
 			continue
 		}
 		for _, s := range p.Sizes {
-			free += s.Free
-			q, err := resource.ParseQuantity(s.Memory)
-			if s.Free == 0 || err != nil {
-				continue
-			}
-			i := slices.IndexFunc(sizes, func(c sizeCount) bool { return c.size.Cmp(q) == 0 })
-			if i < 0 {
-				sizes, i = append(sizes, sizeCount{size: q}), len(sizes)
-			}
-			sizes[i].free += s.Free
+			count(s, 1)
 		}
+		// The devices of a card in maintenance are free only until its
+		// date (decision 42): counted apart, never the largest.
+		n, until := maintenanceFree(p.Cards, "")
+		held += n
+		untilWords = append(untilWords, until...)
 		for _, c := range p.Cards {
 			u, errU := resource.ParseQuantity(c.UsedMemory)
 			t, errT := resource.ParseQuantity(c.TotalMemory)
@@ -749,6 +849,12 @@ func inventoryTiles(v *InventoryView) []tile {
 				used.Add(u)
 				total.Add(t)
 				hasMemory = true
+			}
+			if c.Maintenance != "" {
+				for _, s := range c.Sizes {
+					count(s, -1)
+				}
+				continue
 			}
 			if q, err := resource.ParseQuantity(c.LargestFree); err == nil && q.Cmp(largest) > 0 {
 				largest, largestTile.Figure = q, gb(q)
@@ -760,11 +866,17 @@ func inventoryTiles(v *InventoryView) []tile {
 	slices.SortFunc(sizes, func(a, b sizeCount) int { return a.size.Cmp(b.size) })
 	freeNote := make([]string, 0, len(sizes))
 	for _, s := range sizes {
-		freeNote = append(freeNote, fmt.Sprintf("%s ×%d", gb(s.size), s.free))
+		if s.free > 0 {
+			freeNote = append(freeNote, fmt.Sprintf("%s ×%d", gb(s.size), s.free))
+		}
+	}
+	note := strings.Join(freeNote, ", ")
+	if held > 0 {
+		note += "; " + strings.Join(untilWords, ", ") + " (maintenance)"
 	}
 	tiles := []tile{
 		cardsTile(v),
-		{Label: "Free slices", Figure: strconv.Itoa(free), Note: strings.Join(freeNote, ", ")},
+		{Label: "Free slices", Figure: strconv.Itoa(free), Note: note},
 	}
 	if hasMemory && total.Value() > 0 {
 		percent := percentOf(used, total)

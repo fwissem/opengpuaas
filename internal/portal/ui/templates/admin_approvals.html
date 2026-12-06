@@ -1,4 +1,4 @@
-{{define "title"}}Admin: approvals - OpenGPUaaS{{end}}
+{{define "title"}}Approvals - OpenGPUaaS{{end}}
 {{define "content"}}
 <div class="page-header">
   <h1>Approvals</h1>
@@ -16,6 +16,7 @@
     <input type="hidden" name="uid" value="{{.UID}}">
     <input type="hidden" name="resourceVersion" value="{{.Version}}">
     <button type="submit" class="btn btn-primary"{{if .Blocked}} disabled aria-describedby="why-switch"{{end}}>Make Lifetime</button>
+    {{if .FixLink}}<a class="btn btn-secondary" href="{{.FixLink}}">Set a lifetime limit</a>{{end}}
     <a href="/admin#{{.Namespace}}/{{.Name}}">Keep it Timed</a>
   </form>
   {{if .Blocked}}<p class="muted" id="why-switch">{{.Blocked}}</p>{{end}}
@@ -31,7 +32,7 @@
   <p class="muted">Approving makes the reservation never expire once it fits the team's lifetime limit in the pool; it counts inside the team quota. Refusing keeps it running as Timed to its end date, and the requester reads your reason. A decision is final: to undo it, delete the reservation.</p>
   <div class="table-scroll">
   <table class="table table-compact">
-    <thead><tr><th scope="col">Namespace / name</th><th scope="col">Team</th><th scope="col">Level</th><th scope="col">Pool and size</th><th scope="col">Requested by</th><th scope="col">Runs as Timed until</th><th scope="col">Lifetime limit</th><th scope="col">Decision</th></tr></thead>
+    <thead><tr><th scope="col">Namespace / name</th><th scope="col">Team</th><th scope="col">Level</th><th scope="col">Pool and slice</th><th scope="col">Requested by</th><th scope="col">Runs as Timed until</th><th scope="col">Lifetime limit</th><th scope="col">Decision</th></tr></thead>
     <tbody>
     {{range $i, $r := .Rows}}
       <tr id="req-{{$r.Namespace}}-{{$r.Name}}">
@@ -48,6 +49,7 @@
             <input type="hidden" name="uid" value="{{$r.UID}}">
             <input type="hidden" name="resourceVersion" value="{{$r.Version}}">
             <button type="submit" class="btn btn-primary"{{if $r.Blocked}} disabled aria-describedby="why-{{$i}}"{{end}}>Approve</button>
+            {{if $r.FixLink}}<a class="btn btn-secondary" href="{{$r.FixLink}}">Set a lifetime limit</a>{{end}}
           </form>
           {{if $r.Blocked}}<p class="muted" id="why-{{$i}}">{{$r.Blocked}}</p>{{end}}
           <form method="post" action="/admin/approvals/{{$r.Namespace}}/{{$r.Name}}/refuse" class="inline-form">
@@ -71,13 +73,13 @@
 {{end}}
 {{end}}
 {{end}}
-{{define "lifetimelimit"}}{{if .Unknown}}<span class="muted">cannot be read now</span>{{else if .LimitZero}}<span class="label label-orange">limit 0</span> choose a lifetime limit on the <a href="/admin/pools#pool-{{.Pool}}">Pools</a> or <a href="{{.TeamLink}}">Teams</a> page{{else if .Limit}}<progress class="bar" max="100" value="{{.Percent}}">{{.Percent}}%</progress> <span class="muted">{{.Left}} left of {{.Limit}}</span>{{else}}<span class="muted">not known</span>{{end}}{{end}}
+{{define "lifetimelimit"}}{{if .Unknown}}<span class="muted">cannot be read now</span>{{else if .LimitZero}}<span class="label label-orange">limit 0</span>{{else if .Limit}}<progress class="bar" max="100" value="{{.Percent}}">{{.Percent}}%</progress> <span class="muted">{{.Left}} left of {{.Limit}}</span>{{else}}<span class="muted">not known</span>{{end}}{{end}}
 {{define "lifetimefacts"}}
 <dl class="facts">
   <dt>Team</dt><dd>{{if .Team}}{{.Team}}{{else}}no team{{end}}</dd>
   <dt>Level</dt><dd>{{if .Level}}{{.Level}}{{else}}no level{{end}}</dd>
-  <dt>Pool and size</dt><dd>{{.PoolTitle}}, {{.Memory}}</dd>
-  <dt>Requested by</dt><dd>{{if .Requester}}{{.Requester}}{{else}}-{{end}}</dd>
+  <dt>Pool and slice</dt><dd>{{.PoolTitle}}, {{.Memory}}</dd>
+  <dt>Requested by</dt><dd>{{if .Requester}}{{.Requester}}{{else}}<span class="muted">(created with oc)</span>{{end}}</dd>
   <dt>Runs as Timed until</dt><dd>{{if .Ends}}{{template "localtime" .Ends}}{{else}}not set yet{{end}}</dd>
   <dt>Lifetime limit of the team</dt><dd>{{template "lifetimelimit" .}}</dd>
 </dl>

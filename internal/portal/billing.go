@@ -19,6 +19,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/internal/auth"
 	"github.com/fwissem/opengpuaas/internal/billing"
+	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
@@ -250,10 +251,11 @@ func (s *Server) billingCaller(w http.ResponseWriter, r *http.Request) (billingC
 		c.org = keys.Org != ""
 		return c, true
 	}
-	list, keys, ok := s.userNamespacesKeys(w, r, id)
+	l, ok := s.userListing(w, r, id)
 	if !ok {
 		return billingCaller{}, false
 	}
+	list, keys := l.Namespaces, l.Keys
 	metas, err := s.namespaces.TeamNamespaces(r.Context(), keys)
 	if err != nil {
 		s.log.Error("listing the namespaces failed", "error", err)
@@ -278,6 +280,10 @@ func (s *Server) billingCaller(w http.ResponseWriter, r *http.Request) (billingC
 func (s *Server) exportable(r *http.Request, c billingCaller) (map[string]bool, error) {
 	out := map[string]bool{}
 	for _, n := range c.listed {
+		if n.NoTeam {
+			// No team, no team report to export (decision 44).
+			continue
+		}
 		ok, err := s.checker.Can(r.Context(), c.id, verbList, auth.APIGroup, resourceAssignments, n.Name, "")
 		if err != nil {
 			return nil, fmt.Errorf("access review in namespace %s: %w", n.Name, err)
@@ -557,6 +563,8 @@ type billingPage struct {
 	Total                 *billingLine
 	Count, More           int
 	Unpriced              string
+	// OrgOn tells the Admin view that the organisation key is set.
+	OrgOn bool
 	// Base is the API path of the files of the page.
 	Base string
 	// NoTeam: none of the user's namespaces has a team.
@@ -657,39 +665,56 @@ func (s *Server) billingPage(w http.ResponseWriter, r *http.Request, adminView b
 			return
 		}
 	}
+	page.OrgOn = c.org
+	cat := s.catalog(r.Context())
 	lines, linesAt := s.billingFigures(m, rs, now, grouping{group: page.Group, withTeam: !adminView, withOrg: page.OrgColumn})
+	var mine []billing.Line
 	for _, l := range lines {
 		if !adminView && l.Team != team {
 			continue
 		}
+		mine = append(mine, l)
 		page.Count++
 		if len(page.Lines) == adminTableCap {
 			continue
 		}
-		v := lineView(l, keyText(page.Group, l.Key))
+		v := lineView(l, keyText(page.Group, l.Key, cat))
 		v.FiguresOnly = exportable != nil && !exportable[l.Namespace]
 		page.Lines = append(page.Lines, v)
 	}
 	page.More = page.Count - len(page.Lines)
-	// One line per team on a user's page, one line in all on the Admin view's.
-	totalBy := grouping{group: groupTeam}
-	if adminView {
-		totalBy = grouping{}
-	}
-	total, totalAt := s.billingFigures(m, rs, now, totalBy)
-	// The page is as of the older of its two computations.
+	// The total is the sum of the page's lines, shown or not, from the same
+	// computation as the rows (decision 42): it never trails them.
 	page.AsOf = linesAt
-	if totalAt.Before(linesAt) {
-		page.AsOf = totalAt
-	}
-	if i := slices.IndexFunc(total, func(l billing.Line) bool { return l.Team == team }); i >= 0 {
-		v := lineView(total[i], "")
+	if len(mine) > 0 {
+		total := sumLines(mine)
+		v := lineView(total, "")
 		page.Total = &v
-		if total[i].UnpricedByteSeconds.Sign() > 0 {
-			page.Unpriced = billing.Decimal(total[i].UnpricedGBHours())
+		if total.UnpricedByteSeconds.Sign() > 0 {
+			page.Unpriced = billing.Decimal(total.UnpricedGBHours())
 		}
 	}
 	s.renderBilling(w, r, c, page)
+}
+
+// sumLines is one line with the figures of lines added up.
+func sumLines(lines []billing.Line) billing.Line {
+	t := billing.Line{ByteSeconds: new(big.Int), CardSeconds: new(big.Int), UnpricedByteSeconds: new(big.Int), UsedMeasured: true}
+	for _, l := range lines {
+		t.ByteSeconds.Add(t.ByteSeconds, l.ByteSeconds)
+		t.CardSeconds.Add(t.CardSeconds, l.CardSeconds)
+		t.UnpricedByteSeconds.Add(t.UnpricedByteSeconds, l.UnpricedByteSeconds)
+		switch {
+		case l.Cost == nil:
+		case t.Cost == nil:
+			t.Cost = new(big.Rat).Set(l.Cost)
+		default:
+			t.Cost.Add(t.Cost, l.Cost)
+		}
+		t.UsedGPUSeconds += l.UsedGPUSeconds
+		t.UsedMeasured = t.UsedMeasured && l.UsedMeasured
+	}
+	return t
 }
 
 // renderBilling renders the report page: /billing under the Billing entry
@@ -749,8 +774,8 @@ func (g grouping) key(k billing.Key) billing.Key {
 	return out
 }
 
-// keyText is the first column of a row.
-func keyText(group string, k billing.Key) string {
+// keyText is the first column of a row; a pool by its display name.
+func keyText(group string, k billing.Key, cat *pools.Catalog) string {
 	switch group {
 	case groupTeam:
 		return k.Team
@@ -759,7 +784,7 @@ func keyText(group string, k billing.Key) string {
 	case groupNamespace:
 		return k.Namespace
 	case groupPool:
-		return k.Pool
+		return poolTitle(cat, k.Pool)
 	case groupModel:
 		return cmp.Or(k.Model, "unknown")
 	}

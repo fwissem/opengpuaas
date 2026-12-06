@@ -221,7 +221,7 @@ func TestTeamLabelKeyChange(t *testing.T) {
 		}
 	}
 	// Under the candidate key exactly the two namespaces have a team.
-	if effect := sectionOf(t, body, "effect"); !regexp.MustCompile(`<dt>Teams</dt>\s*<dd>2</dd>`).MatchString(effect) ||
+	if effect := sectionOf(t, body, "effect"); !regexp.MustCompile(`<dt>Teams with a namespace</dt>\s*<dd>2</dd>`).MatchString(effect) ||
 		!regexp.MustCompile(`<dt>Namespaces with a team</dt>\s*<dd>2</dd>`).MatchString(effect) {
 		t.Errorf("the counts under the candidate key are not 2 teams and 2 namespaces: %s", effect)
 	}

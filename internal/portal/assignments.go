@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"html/template"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,6 +26,7 @@ import (
 	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
+	"github.com/fwissem/opengpuaas/internal/usage"
 )
 
 // Routes of My namespaces, Assign and their writes.
@@ -161,6 +163,7 @@ type AssignmentView struct {
 	StatusIcon   string `json:"-"`
 	DeleteText   string `json:"-"`
 	StopText     string `json:"-"`
+	StopNow      bool   `json:"-"` // the pods' stop date has come: they are being stopped now (round 6)
 	Manifest     string `json:"-"`
 	CanRenew     bool   `json:"-"`
 	CanRelease   bool   `json:"-"`
@@ -171,14 +174,18 @@ type AssignmentView struct {
 
 	// Kind is Timed or Lifetime (spec.kind); Lifetime tells an active one,
 	// which never expires. Chip is the state of a Lifetime request in a few
-	// words, ChipClass its colour, ChipNote what it means for the end date,
-	// ChipAlert that it is a refusal. The administrator is never named.
-	Kind      string `json:"-"`
-	Lifetime  bool   `json:"-"`
-	Chip      string `json:"-"`
-	ChipClass string `json:"-"`
-	ChipNote  string `json:"-"`
-	ChipAlert bool   `json:"-"`
+	// words, ChipClass its colour, ChipNote what it means; EndsSaid tells
+	// that the note says the end date, so the Ends chip stays away.
+	// LifetimeText is how an active Lifetime came to be ("approved by
+	// <user> on <date>"), for the administrator's panel; a user's page
+	// never names the administrator.
+	Kind         string `json:"-"`
+	Lifetime     bool   `json:"-"`
+	Chip         string `json:"-"`
+	ChipClass    string `json:"-"`
+	ChipNote     string `json:"-"`
+	EndsSaid     bool   `json:"-"`
+	LifetimeText string `json:"-"`
 	// CanExtend offers Extend: ExtendMin to ExtendMax whole days, proposing
 	// ExtendDefault, up to ExtendBound ("at most <date> (30 days in total at
 	// level default)").
@@ -188,8 +195,30 @@ type AssignmentView struct {
 	// CanLifetime offers Request Lifetime on a Timed reservation, for the
 	// spec the page shows (Generation).
 	CanLifetime bool `json:"-"`
-	// WaitingText is the place in the waiting list in words.
-	WaitingText string `json:"-"`
+	// StatusText is the status line of My namespaces (decision 42): the
+	// portal's sentence for a known state, never a reason code; empty for a
+	// Reserved one. Placed tells that it holds its GPU; Placing that it is
+	// being placed or released, a change of seconds; InFlight that it is
+	// placing or on a waiting list (the page then refreshes itself).
+	StatusText string `json:"-"`
+	Placed     bool   `json:"-"`
+	Placing    bool   `json:"-"`
+	InFlight   bool   `json:"-"`
+	// ExtendAtMax says why Extend is not offered: the duration is at the
+	// level's maximum.
+	ExtendAtMax string `json:"-"`
+	// MaintenanceHold is the sentence of a card in maintenance, one of Holds.
+	MaintenanceHold string `json:"-"`
+	// LifetimeNote says what a Lifetime request meets when the team's
+	// lifetime limit in the pool is 0 or full (lifetimeZeroText,
+	// lifetimeFullText); "" when the limit has room.
+	LifetimeNote string `json:"-"`
+	// WholeCard tells that the device is a whole card by the catalog's rule
+	// (wholeCardOf): "1 card", not "80 GB slice".
+	WholeCard bool `json:"-"`
+	// ReservedLine is "Reserved <size>, no GPU activity yet" for a placed
+	// reservation whose usage the controller has not published yet.
+	ReservedLine string `json:"-"`
 	// Charts are the usage charts of My namespaces and Spark the sparkline
 	// of its row (usage_history.go); nil and empty when not read.
 	Charts *UsageCharts  `json:"-"`
@@ -200,6 +229,9 @@ type AssignmentView struct {
 type NamespaceView struct {
 	Name     string `json:"name"`
 	Writable bool   `json:"writable"`
+	// NoTeamYet tells that the namespace has no team: My namespaces shows
+	// it as one quiet row, nothing read about it (decision 44).
+	NoTeamYet bool `json:"noTeam,omitempty"`
 	// Problem is set when the namespace's assignments could not be read.
 	Problem string `json:"problem,omitempty"`
 	// AssignmentsHidden tells that the user may not list the namespace's
@@ -263,6 +295,12 @@ func poolTitle(cat *pools.Catalog, pool string) string {
 		return readableName(p.Title)
 	}
 	return pool
+}
+
+// plainPoolTitle is poolTitle with plain spaces, for the trail and the
+// events.
+func plainPoolTitle(cat *pools.Catalog, pool string) string {
+	return strings.ReplaceAll(poolTitle(cat, pool), nbsp, " ")
 }
 
 // readParams reads the data of the policy parameters: nil, and no error,
@@ -412,15 +450,38 @@ func inDays(s string) string {
 // formatDuration writes a duration as a user types it: 24h, 45m, 1h30m.
 func formatDuration(d time.Duration) string { return reservation.Format(d) }
 
-// parseDuration reads a duration typed in a form: positive, whole seconds.
+// extendAtMax says why no day can be added to a duration of current under
+// the level's maximum: at the maximum, or less than a whole day under it
+// (the rounding of the days still addable); "" when a day can be added.
+func extendAtMax(current, maximum time.Duration, level string) string {
+	switch {
+	case current >= maximum:
+		return "At the maximum of level " + level + " (" + daysText(maximum) + " in total)."
+	case (maximum-current)/day < 1:
+		return "Less than a day can be added: the maximum at level " + level + " is " + daysText(maximum) + " in total."
+	}
+	return ""
+}
+
+// daysTyped matches a duration typed in days, as the forms propose it.
+var daysTyped = regexp.MustCompile(`^(\d{1,4}) days?$`)
+
+// parseDuration reads a duration typed in a form: days ("5 days") or a Go
+// duration ("24h", "90m"), positive, whole seconds.
 func parseDuration(s string) (time.Duration, error) {
 	s = strings.TrimSpace(s)
 	if s == "" || len(s) > 32 {
-		return 0, fmt.Errorf("enter a duration such as 24h or 90m")
+		return 0, fmt.Errorf("enter a duration such as 5 days or 24h")
+	}
+	if m := daysTyped.FindStringSubmatch(s); m != nil {
+		s = m[1] + "h"
+		if n, err := strconv.Atoi(m[1]); err == nil {
+			s = strconv.Itoa(n*24) + "h"
+		}
 	}
 	d, err := time.ParseDuration(s)
 	if err != nil || d <= 0 {
-		return 0, fmt.Errorf("enter a positive duration such as 24h or 90m")
+		return 0, fmt.Errorf("enter a positive duration such as 5 days or 24h")
 	}
 	if d%time.Second != 0 {
 		return 0, fmt.Errorf("enter a duration in whole seconds")
@@ -526,7 +587,7 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 		if v.Deleting {
 			// Released: the date is when the pods still using the claim
 			// are stopped.
-			v.StopText = t.Format("2006-01-02 15:04 UTC")
+			v.StopText, v.StopNow = t.Format("2006-01-02 15:04 UTC"), !now.Before(t)
 		} else {
 			v.DeleteText = t.Format("2006-01-02 15:04 UTC")
 		}
@@ -566,43 +627,47 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 		v.MaintenanceFrom = maintenanceFrom.UTC().Format(maintenanceText)
 	}
 	if c := meta.FindStatusCondition(st.Conditions, v1alpha1.ConditionMaintenance); c != nil && c.Status == metav1.ConditionTrue {
+		// The chip carries no date: the sentence says it once (decision 42).
 		v.Maintenance, v.MaintenanceClass = "Maintenance scheduled", "label-yellow"
-		if inMaintenance {
-			v.Maintenance = "Maintenance " + v.MaintenanceFrom
-		}
 		if c.Reason == v1alpha1.ReasonMaintenanceInProgress {
 			v.Maintenance, v.MaintenanceClass = "In maintenance", "label-red"
 		}
-		v.Holds = append(v.Holds, strings.TrimSuffix(truncateMessage(c.Message), ".")+".")
+		v.MaintenanceHold = maintenanceHold(a, &v, c, maintenanceFrom, inMaintenance)
+		v.Holds = append(v.Holds, v.MaintenanceHold)
 	}
 	// The proposal: the level's default duration from now, as a duration
-	// counted from creation, rounded up to the hour, never below the current
-	// duration (submitted as it is, the form never shortens), within the
-	// maximum when it is known.
+	// counted from creation, rounded up to the day (the form reads in days,
+	// decision 42), never below the current duration (submitted as it is,
+	// the form never shortens), within the maximum when it is known.
 	proposal := now.Sub(a.CreationTimestamp.Time) + timed.Default
-	if r := proposal % time.Hour; r != 0 {
-		proposal += time.Hour - r
+	if r := proposal % day; r != 0 {
+		proposal += day - r
 	}
 	proposal = max(proposal, time.Hour, current)
 	if timed.Maximum > 0 {
 		proposal = min(proposal, max(timed.Maximum, current))
 	}
-	v.RenewDefault = formatDuration(proposal)
+	v.RenewDefault = daysText(proposal)
 	v.lifetimeChip(a)
+	if v.Lifetime {
+		v.CanRenew = false // it never ends (decision 42)
+	}
 	// Extend (My namespaces): whole days, up to the creation plus the level's
 	// maximum; none for an active Lifetime, which never expires. An expired
 	// one needs the days that bring its end past now (ExtendMin) and proposes
 	// those plus the level's default; none when the maximum cannot.
 	if v.CanRenew && durationHeld == "" && !v.Lifetime && timed.Maximum > 0 && current > 0 {
 		v.ExtendMax = int((timed.Maximum - current) / day)
-		v.ExtendBound = "at most " + a.CreationTimestamp.Add(timed.Maximum).UTC().Format("2006-01-02 15:04 UTC") +
-			" (" + daysText(timed.Maximum) + " in total at level " + level + ")"
+		// The days still addable, in days (decision 42).
+		v.ExtendBound = fmt.Sprintf("You can add up to %d more %s; the maximum at level %s is %s in total.",
+			v.ExtendMax, dayWord(v.ExtendMax), level, daysText(timed.Maximum))
+		v.ExtendAtMax = extendAtMax(current, timed.Maximum, level)
 		// The card's maintenance date, when it comes first: the controller
 		// ends any renewal there.
 		if inMaintenance {
 			if d := maintenanceFrom.Sub(a.CreationTimestamp.Add(current)); d < time.Duration(v.ExtendMax)*day {
 				v.ExtendMax = int(d / day)
-				v.ExtendBound = "at most " + v.MaintenanceFrom + " (card in maintenance from then)"
+				v.ExtendBound = fmt.Sprintf("You can add up to %d more %s: the card goes into maintenance on %s.", v.ExtendMax, dayWord(v.ExtendMax), v.MaintenanceFrom)
 			}
 		}
 		need := daysToReach(a.CreationTimestamp.Add(current), now)
@@ -618,10 +683,76 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 		v.AccessWithdrawn == "" && a.Spec.Kind != v1alpha1.KindLifetime && a.Spec.Approval == nil && timed.Maximum > 0 &&
 		deviceGoneText(a) == ""
 	v.Usage = usageOf(a, &v, now)
-	if v.Waiting = waitingOf(a); v.Waiting != nil {
-		v.WaitingText = fmt.Sprintf("position %d of %d, best effort", v.Waiting.Position, v.Waiting.Length)
+	if a.Spec.Memory != nil {
+		v.WholeCard = wholeCardOf(cat, a.Spec.Pool, *a.Spec.Memory)
+	}
+	if v.Waiting = waitingOf(a); v.Waiting != nil && !v.Expired {
+		// One word for the wait on every page (decision 42), in the
+		// neutral colour of a request in progress.
+		v.Status, v.StatusClass, v.StatusIcon = "Waiting", "label-blue", "in-progress"
+	}
+	// The state in the portal's words (decision 42): a reservation in flight
+	// offers neither the pod snippet nor Extend nor Request Lifetime. A
+	// Pending request held for an administrator (an unknown size, a mode
+	// mismatch, a pool nobody opened) is not being placed: no refresh.
+	v.Placed = st.Phase == v1alpha1.PhaseReserved && !v.Deleting
+	releasing := v.Deleting || st.Phase == v1alpha1.PhaseReleasing || v.Reason == v1alpha1.ReasonWaitingForClaimDeletion
+	placing := st.Phase == "" || (st.Phase == v1alpha1.PhasePending &&
+		(v.Reason == "" || v.Reason == v1alpha1.ReasonWaitingForAllocation || v.Reason == v1alpha1.ReasonQueued || v.Reason == v1alpha1.ReasonNoCapacity))
+	v.Placing = releasing || (v.Waiting == nil && placing)
+	v.InFlight = v.Placing || v.Waiting != nil
+	v.StatusText = statusText(&v, releasing)
+	if v.Placed && v.Usage == nil {
+		// The reserved size is known before any usage is published (round
+		// 5): the same line the figures open with.
+		u := &UsageView{}
+		u.figures(a, &v1alpha1.GPUReservationUsage{})
+		v.ReservedLine = u.Figures
+	}
+	if releasing || v.Waiting != nil {
+		v.CanExtend, v.CanLifetime = false, false
 	}
 	return v
+}
+
+// statusText is the status line of My namespaces: nothing for a Reserved
+// one (the chips and the device say it), one sentence for a waiting one with
+// the pool's display name, "Being released" for a releasing one, "Pending"
+// for one not placed yet, else the controller's message without its reason
+// code. The raw names stay under "Raw names".
+func statusText(v *AssignmentView, releasing bool) string {
+	switch {
+	case releasing:
+		return "Being released: the GPU goes back to the pool."
+	case v.Reason == v1alpha1.ReasonNoCapacity:
+		s := "Pool " + v.PoolTitle + " is full. Your reservation waits for a release"
+		if w := v.Waiting; w != nil {
+			s += fmt.Sprintf(": position %d of %d in the waiting list (best effort)", w.Position, w.Length)
+		}
+		return s + "; its time runs while it waits."
+	case v.Reason == "" || v.Reason == v1alpha1.ReasonReserved || v.Reason == v1alpha1.ReasonWaitingForAllocation:
+		// The chip says Reserved or Pending.
+		return ""
+	}
+	return v.Message
+}
+
+// maintenanceHold is the sentence of a reservation whose card goes into
+// maintenance (decision 42): the card by its display name and the date,
+// said once; the controller's words when the card is not known.
+func maintenanceHold(a *v1alpha1.GPUReservation, v *AssignmentView, c *metav1.Condition, from time.Time, known bool) string {
+	if !known || v.ReadableDevice == "" {
+		return strings.TrimSuffix(truncateMessage(c.Message), ".") + "."
+	}
+	card := "Card " + strings.SplitN(v.ReadableDevice, ",", 2)[0]
+	end := cmp.Or(v.ExpiresText, "its end")
+	switch {
+	case c.Reason == v1alpha1.ReasonMaintenanceInProgress:
+		return card + " is in maintenance since " + v.MaintenanceFrom + ", and the reservation runs until " + end + ": release it or reserve again on another card."
+	case reservation.HoldsPast(a, from):
+		return card + " goes into maintenance on " + v.MaintenanceFrom + ", and the reservation runs until " + end + ": release it before then or reserve again on another card."
+	}
+	return card + " goes into maintenance on " + v.MaintenanceFrom + ", after this reservation ends; it cannot be extended past that date."
 }
 
 // day is the unit of Extend and of the Assign form's duration.
@@ -670,7 +801,8 @@ func statusChip(phase v1alpha1.GPUReservationPhase, reason string, expired, dele
 	case reason == v1alpha1.ReasonQueued && (phase == "" || phase == v1alpha1.PhasePending):
 		return "Queued", "label-blue", "in-progress"
 	case phase == "":
-		return "New", "label-blue", "in-progress"
+		// Not placed yet: the Help's word (decision 42).
+		return "Pending", "label-blue", "in-progress"
 	case phase == v1alpha1.PhaseReserved:
 		return "Reserved", "label-green", "ok"
 	case phase == v1alpha1.PhasePending:
@@ -697,7 +829,7 @@ func leftText(d time.Duration) string {
 	case d >= time.Minute:
 		return strconv.Itoa(int(d/time.Minute)) + " min"
 	}
-	return "less than 1 min"
+	return "< 1 min"
 }
 
 // daysText writes a duration in days when it is whole days ("30 days",
@@ -726,17 +858,28 @@ func (v *AssignmentView) lifetimeChip(a *v1alpha1.GPUReservation) {
 	ap := a.Spec.Approval
 	switch {
 	case reservation.LifetimeActive(a):
-		// A kind, not a state: a plain chip (decision 37).
-		v.Lifetime, v.Chip, v.ChipClass = true, "Lifetime", ""
+		// A kind, not a state: the Kind chip says it, and no second chip
+		// (decision 42). The administrator's panel says who approved it.
+		v.Lifetime, v.LifetimeText = true, "approved"
+		if ap.By != "" {
+			v.LifetimeText += " by " + ap.By
+		}
+		if c := meta.FindStatusCondition(a.Status.Conditions, v1alpha1.ConditionLifetime); c != nil && !c.LastTransitionTime.IsZero() {
+			v.LifetimeText += " on " + c.LastTransitionTime.UTC().Format(timeFormat)
+		}
 	case ap == nil:
 		v.Chip, v.ChipClass = "Lifetime requested, waiting for an administrator", "label-blue"
-		v.ChipNote = "Runs as Timed until " + until + " unless an administrator approves it."
+		v.ChipNote, v.EndsSaid = "Runs as Timed until "+until+" unless an administrator approves it.", true
 	case ap.Decision == v1alpha1.DecisionRefused:
-		v.Chip, v.ChipClass, v.ChipAlert = "Lifetime refused", "label-red", true
-		v.ChipNote = "Lifetime refused: " + strings.TrimSuffix(ap.Reason, ".") + ". Keeps running as Timed until " + until + "."
+		// Refused, it is a Timed reservation: the chip carries the reason
+		// and the Ends chip the date (decision 42); a decision is final
+		// (decision 25), so the note says how to ask again.
+		v.Kind = string(v1alpha1.KindTimed)
+		v.Chip, v.ChipClass = "Lifetime refused: "+strings.TrimSuffix(ap.Reason, "."), "label-red"
+		v.ChipNote = "A refusal is final for this reservation: to ask again, make a new reservation."
 	default:
 		v.Chip, v.ChipClass = "Approved, waiting for room in the team's lifetime limit", "label-orange"
-		v.ChipNote = "Runs as Timed until " + until + "; it becomes Lifetime when the team's lifetime limit in the pool has room."
+		v.ChipNote, v.EndsSaid = "Runs as Timed until "+until+"; it becomes Lifetime when the team's lifetime limit in the pool has room.", true
 		if c := meta.FindStatusCondition(a.Status.Conditions, v1alpha1.ConditionLifetime); c != nil && c.Reason != v1alpha1.ReasonOverLifetimeLimit {
 			// Approved but held by another rule: the controller's words.
 			v.Chip = "Approved, not active yet"
@@ -772,6 +915,10 @@ type namespaceReads struct {
 	namespaces      map[string]*corev1.Namespace
 	reservations    map[string][]v1alpha1.GPUReservation
 	reservationsErr map[string]error
+	// idle are the idle settings of the policy parameters, idleKnown
+	// whether they could be read (round 8: the expected release).
+	idle      usage.Settings
+	idleKnown bool
 }
 
 // listedNamespace is a namespace of the user with whether the user may list
@@ -932,12 +1079,7 @@ func (s *Server) namespaceView(n listedNamespace, levels levelSettings, cat *poo
 	list := reads.reservations[n.Name]
 	for i := range list {
 		a := s.assignmentView(&list[i], n.Writable, level, timed, now, cat)
-		if a.Waiting != nil && !a.Expired {
-			// My namespaces names the wait, in the neutral colour of a
-			// request in progress; Admin keeps the phase and adds the
-			// Waiting problem chip (adminProblem), not the same word twice.
-			a.Status, a.StatusClass, a.StatusIcon = "Waiting", "label-blue", "in-progress"
-		}
+		expectedRelease(&a, reads.idle, reads.idleKnown)
 		v.Assignments = append(v.Assignments, a)
 	}
 	slices.SortFunc(v.Assignments, func(a, b AssignmentView) int { return strings.Compare(a.Name, b.Name) })
@@ -947,20 +1089,20 @@ func (s *Server) namespaceView(n listedNamespace, levels levelSettings, cat *poo
 // userNamespaces returns the user's namespaces for a read page, or writes
 // the error response.
 func (s *Server) userNamespaces(w http.ResponseWriter, r *http.Request, id auth.Identity) ([]Namespace, bool) {
-	list, _, ok := s.userNamespacesKeys(w, r, id)
-	return list, ok
+	l, ok := s.userListing(w, r, id)
+	return l.Namespaces, ok
 }
 
-// userNamespacesKeys is userNamespaces with the team label keys of the
+// userListing is userNamespaces with the cap and the team label keys of the
 // listing.
-func (s *Server) userNamespacesKeys(w http.ResponseWriter, r *http.Request, id auth.Identity) ([]Namespace, teams.Keys, bool) {
-	list, keys, err := s.namespaces.UserNamespacesKeys(r.Context(), id)
+func (s *Server) userListing(w http.ResponseWriter, r *http.Request, id auth.Identity) (Listing, bool) {
+	l, err := s.namespaces.UserListing(r.Context(), id)
 	if err != nil {
 		s.log.Error("namespace listing failed", "user", id.User, "error", err)
 		s.refuseUnavailable(w, r)
-		return nil, teams.Keys{}, false
+		return Listing{}, false
 	}
-	return list, keys, true
+	return l, true
 }
 
 // namespacesPage is the data of My namespaces.
@@ -971,6 +1113,23 @@ type namespacesPage struct {
 	// Releases are the reservations with a release for inactivity
 	// scheduled, warned again at the top of the page.
 	Releases []AssignmentView
+	// NoTeamFound names, in the empty state, the namespaces found without
+	// a team ("explore-x, explore-y have none yet"); "" when none.
+	NoTeamFound string
+	// ReviewCap is the cap of the listing when it was hit, else 0: the page
+	// says that only that many namespaces were checked (decision 44).
+	ReviewCap int
+	// Placing tells that a reservation is being placed or released: the page
+	// refreshes itself every 5 s and says so. Waiting tells that one is on
+	// a waiting list, for hours or days: every 30 s then. The refresh names
+	// a URL that differs each time (Live, the seconds now) with the first
+	// such row's anchor (LiveAnchor): a refresh on the page's own URL with
+	// a fragment only jumps to the anchor and never asks the server.
+	Placing, Waiting bool
+	Live             int64
+	LiveAnchor       string
+	// FiguresAsOf is when the quota figures were read, said once per page.
+	FiguresAsOf string
 }
 
 func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
@@ -980,25 +1139,58 @@ func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 		s.refuseRange(w, r)
 		return
 	}
-	list, keys, ok := s.userNamespacesKeys(w, r, id)
+	l, ok := s.userListing(w, r, id)
 	if !ok {
 		return
 	}
+	keys := l.Keys
+	list := l.Namespaces
 	// The parameters are parsed once for every namespace of the page.
 	params, paramsErr := s.readParams(r.Context())
 	levels := s.levelSettingsOf(params, paramsErr)
-	cat := s.catalog(r.Context())
+	// One cached inventory view: the names, and every reservation for the
+	// activity source's state.
+	var cat *pools.Catalog
+	var everyReservation []v1alpha1.GPUReservation
+	if inv, err := s.inventory.View(r.Context(), false); err != nil {
+		s.log.Warn("inventory unavailable; pools and devices are shown by their raw names", "error", err)
+	} else {
+		cat, everyReservation = inv.catalog, inv.reservations
+	}
 	page := &namespacesPage{Namespaces: []NamespaceView{}}
+	if l.Capped {
+		page.ReviewCap = MaxReviewedNamespaces
+	}
 	listed := make([]listedNamespace, len(list))
 	for i, n := range list {
 		listed[i] = listedNamespace{n, s.canListAssignments(r, id, n.Name)}
 	}
 	reads := s.readNamespaces(r.Context(), listed)
+	if params != nil {
+		reads.idle, _ = idleSettingsOf(params)
+		reads.idleKnown = true
+	}
+	// A namespace without a team is one quiet row after the others, with
+	// the reservations it still holds (its label was removed) and their
+	// Release only (decision 44).
+	var noTeam []NamespaceView
+	teamed := 0
 	for _, n := range listed {
 		v := s.namespaceView(n, levels, cat, reads)
+		if n.NoTeam {
+			v.NoTeamYet = true
+			noTeam = append(noTeam, v)
+			continue
+		}
+		teamed++
 		page.Namespaces = append(page.Namespaces, v)
 		page.AnyWritable = page.AnyWritable || n.Writable
 		for _, a := range v.Assignments {
+			if a.InFlight && page.LiveAnchor == "" {
+				page.Live, page.LiveAnchor = s.now().Unix(), a.Anchor
+			}
+			page.Placing = page.Placing || a.Placing
+			page.Waiting = page.Waiting || (a.InFlight && !a.Placing)
 			if a.Usage != nil && a.Usage.Banner != "" {
 				page.Releases = append(page.Releases, a)
 			}
@@ -1006,9 +1198,30 @@ func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 	}
 	if page.AnyWritable {
 		s.addTeams(r.Context(), page.Namespaces, keys)
+		for _, v := range page.Namespaces {
+			if page.FiguresAsOf = v.PoolsAsOf; page.FiguresAsOf != "" {
+				break
+			}
+		}
 	}
+	sayActivitySourceDown(page.Namespaces, everyReservation)
 	s.addCharts(r.Context(), page.Namespaces, reads, rng, params, cat)
 	s.addPast(r.Context(), page.Namespaces, cat, keys)
+	// Without a namespace with a team, the empty state names the others.
+	switch {
+	case teamed > 0:
+		page.Namespaces = append(page.Namespaces, noTeam...)
+	case len(noTeam) > 0:
+		names := make([]string, len(noTeam))
+		for i, v := range noTeam {
+			names[i] = v.Name
+		}
+		verb := " have none yet"
+		if len(names) == 1 {
+			verb = " has none yet"
+		}
+		page.NoTeamFound = strings.Join(names, ", ") + verb
+	}
 	data := s.basePage(r, id, "namespaces")
 	if page.AnyWritable {
 		tok, err := s.csrf.Token(w, r, id)
@@ -1019,7 +1232,7 @@ func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 		}
 		data.CSRF = tok
 	}
-	data.NS = page
+	data.NS, data.Live = page, s.pageVersion(r, id)
 	s.render(w, r, "namespaces", data)
 }
 
@@ -1061,6 +1274,12 @@ func (s *Server) addTeams(ctx context.Context, views []NamespaceView, keys teams
 			v.NoLevel = textNoLevel(m.Team)
 		}
 		v.Pools, v.PoolsAsOf, v.PoolsProblem = reads.pools(v.Name, m.Team, snap, v.lvl.rank)
+		for i := range v.Assignments {
+			a := &v.Assignments[i]
+			if j := slices.IndexFunc(v.Pools, func(p TeamPoolView) bool { return p.Pool == a.Pool }); j >= 0 {
+				a.LifetimeNote = v.Pools[j].lifetimeNote()
+			}
+		}
 		v.OthersHere = slices.ContainsFunc(snap.Namespaces(m.Team), func(ns string) bool { return ns != v.Name })
 		for _, ns := range snap.Namespaces(m.Team) {
 			if seen[ns] {
@@ -1099,6 +1318,7 @@ func (s *Server) handleAssignmentsAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	one := []listedNamespace{{list[i], s.canListAssignments(r, id, ns)}}
 	v := s.namespaceView(one[0], s.levelSettingsOf(s.readParams(r.Context())), s.catalog(r.Context()), s.readNamespaces(r.Context(), one))
+	v.NoTeamYet = list[i].NoTeam
 	writeJSON(w, assignmentsResponse(v))
 }
 

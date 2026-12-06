@@ -8,10 +8,12 @@ import (
 	"testing"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/auth"
 	"github.com/fwissem/opengpuaas/internal/portal/ui"
 )
 
@@ -28,11 +30,24 @@ func TestRenderPagesToDir(t *testing.T) {
 	if dir == "" {
 		t.Skip("RENDER_DIR is not set")
 	}
+	renderPagesToDir(t, dir)
+}
+
+// renderPagesToDir writes every page the tests know into dir, each in both
+// themes, with the static files beside them; the accessibility check
+// (a11y_test.go) runs over the same files.
+func renderPagesToDir(t *testing.T, dir string) {
+	t.Helper()
 	s := newWriteServer(t)
 	setLifetimeLimit(s, "40Gi")
 	waitingLifetimeRequest(s, "team-b", "wanted")
 
 	pages := renderedPages(t, s)
+	// Decision 44: mallory may deploy to a namespace without a team, so her
+	// My namespaces is the empty state that names it.
+	s.sar.mu.Lock()
+	s.sar.rules = append(s.sar.rules, rule{"mallory", "create", "", "pods", "", "other"})
+	s.sar.mu.Unlock()
 	for _, p := range []struct{ name, path, user string }{
 		{"root /admin/guide", "/admin/guide", "root"},
 		{"mallory /namespaces", "/namespaces", "mallory"},
@@ -40,6 +55,27 @@ func TestRenderPagesToDir(t *testing.T) {
 	} {
 		pages[p.name] = s.do(http.MethodGet, p.path, p.user).Body.String()
 	}
+	// Decisions 41 and 42: Approvals with a request the limit of 0 blocks and
+	// its one-step action, the team form it opens, and My namespaces with an
+	// approved Lifetime beside a reservation no pod uses yet.
+	l0 := newWriteServer(t)
+	waitingLifetimeRequest(l0, "team-b", "wanted")
+	l0.kube.gpuTeams = []v1alpha1.GPUTeam{teamObject("team-b", "team-b")}
+	pages["root limit0 /admin/approvals"] = l0.do(http.MethodGet, "/admin/approvals", "root").Body.String()
+	pages["root limit0 /admin/teams/team-b"] = l0.do(http.MethodGet, "/admin/teams/team-b?pool=pool-a&lifetime=20&back=approvals", "root").Body.String()
+	l0Now := l0.clk.Now()
+	l0.kube.put(lifetimeRequest(l0, "forever", &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: "root"}, v1alpha1.ReasonLifetimeActive))
+	nopod := reservedAssignment("team-b", "nopod", l0Now.Add(-time.Hour), l0Now.Add(23*time.Hour))
+	nopod.Status.Consumers = nil
+	l0.kube.put(withUsage(nopod, v1alpha1.GPUReservationUsage{UnknownSince: at(l0, -50*time.Minute)}, metav1.ConditionUnknown))
+	pages["alice lifetime /namespaces"] = l0.do(http.MethodGet, "/namespaces", "alice").Body.String()
+	// Rows in flight (round 5): the page refreshes itself; the Playwright
+	// proof of the refresh loads this file.
+	l0.kube.put(waitingAssignment(l0, "queued", 1, 2))
+	placing := reservedAssignment("team-b", "placing", l0Now, l0Now.Add(23*time.Hour))
+	placing.Status = v1alpha1.GPUReservationStatus{}
+	l0.kube.put(placing)
+	pages["alice inflight /namespaces"] = l0.do(http.MethodGet, "/namespaces", "alice").Body.String()
 	// The Admin pages with rows (decision 34): reservations of three teams,
 	// one idle, on the Reservations and Fragmentation pages; a pool in
 	// Static MIG whose fixed layouts name the holders on Pools; and the
@@ -95,6 +131,32 @@ func TestRenderPagesToDir(t *testing.T) {
 	now := c.clk.Now()
 	c.kube.put(reservedAssignment("team-b", "busy", now.Add(-time.Hour), now.Add(5*time.Hour)))
 	pages["confirm"] = c.do(http.MethodGet, "/namespaces/team-b/assignments/busy/release?uid="+string(c.kube.get("team-b", "busy").UID), "alice").Body.String()
+	// Decision 45: the confirmation of a release no pod uses; the rule of 5
+	// Dec 2026: the confirmation of a team switched off.
+	free := reservedAssignment("team-b", "free", now.Add(-time.Hour), now.Add(5*time.Hour))
+	free.Status.Consumers = nil
+	c.kube.put(free)
+	pages["confirm nopod"] = c.do(http.MethodGet, "/namespaces/team-b/assignments/free/release?uid="+string(c.kube.get("team-b", "free").UID), "alice").Body.String()
+	// A namespace that lost its team while holding a reservation (decision
+	// 44, code review 13): the quiet row lists it with Release only.
+	lost := newTestServer(t)
+	lost.sar.mu.Lock()
+	for _, verb := range []string{"list", "get", "delete"} {
+		lost.sar.rules = append(lost.sar.rules, rule{"alice", verb, auth.APIGroup, "gpureservations", "", "other"})
+	}
+	lost.sar.mu.Unlock()
+	lost.kube.put(reservedAssignment("other", "left", now.Add(-time.Hour), now.Add(5*time.Hour)))
+	pages["alice lost-team /namespaces"] = lost.do(http.MethodGet, "/namespaces", "alice").Body.String()
+	teamOff := teamAServer(t)
+	pages["root confirm team off"] = teamOff.adminPost(t, "/admin/teams/team-a/enabled", "root", unconfirmed(teamSave("3")), true).Body.String()
+	// Decision 45: the quota bar at 80 % and at 100 %, on My namespaces and
+	// the team's page (the team holds 80Gi of pool-a).
+	for _, limit := range []string{"100Gi", "80Gi"} {
+		q := quotaFixture(t)
+		setPoolSpec(q, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { l := qty(limit); sp.TeamQuota = &l })
+		pages["alice quota "+limit+" /namespaces"] = q.do(http.MethodGet, "/namespaces", "alice").Body.String()
+		pages["root quota "+limit+" /admin/teams/team-b"] = q.do(http.MethodGet, "/admin/teams/team-b", "root").Body.String()
+	}
 	// The dark console (decision 37): the Inventory of a user with two teams
 	// beside a team that is not hers (named only for the administrator),
 	// slices idle for hours and days, a team quota; the refused size of the
@@ -199,7 +261,61 @@ func TestRenderPagesToDir(t *testing.T) {
 	done := installObject(v1alpha1.MIGModeDynamic, 4, 0)
 	done.SetAnnotations(map[string]string{annotationTrail: `[{"at":"2026-01-01T00:00:00Z","by":"root","what":"MIG mode Static → Dynamic (Technology Preview acknowledged)","generation":4}]`})
 	install.set(done, nil)
-	pages["root settings mig after"] = applied.do(http.MethodGet, "/admin/settings", "root").Body.String()
+	// With the toast of the switch (round 7): the Playwright check of the
+	// toast's place loads this file.
+	pages["root settings mig after"] = applied.do(http.MethodGet, "/admin/settings", "root", "Cookie", flashCookie+"=mig-dynamic").Body.String()
+
+	// The rest of the pages, for the accessibility check (decision 43): the
+	// approvals queue with a request to approve and one held, the Lifetime
+	// rows of a user, a pool with cards in maintenance, the administrator's
+	// Billing and Past reservations with rows, Teams and Namespaces, the help,
+	// the sign-out pages, the refusal pages and a portal without a public URL.
+	pages["root waiting /admin/approvals"] = s.do(http.MethodGet, routeAdminApprovals, "root").Body.String()
+	held := newAdminServer(t)
+	setLifetimeLimit(held, "30Gi")
+	activeLifetime(held, "team-b", "running", "20Gi")
+	waitingLifetimeRequest(held, "team-b", "wanted")
+	pages["root held /admin/approvals"] = held.do(http.MethodGet, routeAdminApprovals, "root").Body.String()
+	l := newTestServer(t)
+	l.kube.put(lifetimeRequest(l, "requested", nil, v1alpha1.ReasonAwaitingApproval))
+	l.kube.put(lifetimeRequest(l, "active", &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: "boss-admin"}, v1alpha1.ReasonLifetimeActive))
+	l.kube.put(lifetimeRequest(l, "refused", &v1alpha1.Approval{Decision: v1alpha1.DecisionRefused, By: "boss-admin", Reason: "no budget now"}, v1alpha1.ReasonApprovalRefused))
+	l.kube.put(lifetimeRequest(l, "waiting", &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: "boss-admin"}, v1alpha1.ReasonOverLifetimeLimit))
+	pages["alice lifetime rows /namespaces"] = l.do(http.MethodGet, routeNamespacesPage, "alice").Body.String()
+	m := newWriteServer(t)
+	m.clk.Advance(maintNow.Sub(m.clk.Now()))
+	maintenance := poolSave(m.kube.pool("pool-a").ResourceVersion, "action", "set-maintenance", "maintenanceTarget", "node:node-a", "maintenanceFrom", "2026-12-13T08:15")
+	if rec := m.adminPost(t, "/admin/pools/pool-a", "root", maintenance, true); rec.Code != http.StatusSeeOther {
+		t.Fatalf("set the maintenance: %d %s", rec.Code, rec.Body.String())
+	}
+	pages["root maintenance /admin/pools"] = m.do(http.MethodGet, routeAdminPools, "root").Body.String()
+	pages["root rows /admin/billing"] = b.do(http.MethodGet, "/admin/billing?month=2026-01", "root").Body.String()
+	past, records := newBillingServer(t)
+	putRecords(t, records, pastRecord("r1", "team-a", time.Date(2026, 1, 12, 0, 0, 0, 0, time.UTC), 5, v1alpha1.UsageEndReclaimed))
+	pages["root rows /admin/past"] = past.do(http.MethodGet, routeAdminPast, "root").Body.String()
+	teams := newWriteServer(t)
+	quota := resource.MustParse("40Gi")
+	teams.kube.gpuTeams = []v1alpha1.GPUTeam{
+		teamObject("team-a", "team-a", func(sp *v1alpha1.GPUTeamSpec) { sp.Pools = []v1alpha1.TeamPool{{Pool: "pool-a", Quota: &quota}} }),
+		teamObject("team-b", "team-b", func(sp *v1alpha1.GPUTeamSpec) { sp.Enabled = false }),
+	}
+	pages["root /admin/teams"] = teams.do(http.MethodGet, routeAdminTeams, "root").Body.String()
+	pages["root /admin/teams/team-a"] = teams.do(http.MethodGet, "/admin/teams/team-a", "root").Body.String()
+	ns, _ := newLabelServer(t)
+	ns.kube.put(reservedAssignment("team-b", "held", ns.clk.Now().Add(-time.Hour), ns.clk.Now().Add(time.Hour)))
+	pages["root /admin/namespaces"] = ns.do(http.MethodGet, routeAdminNamespaces, "root").Body.String()
+	pages["alice /help"] = c.do(http.MethodGet, routeHelp, "alice").Body.String()
+	pages["alice not found"] = c.do(http.MethodGet, "/no-such-page", "alice").Body.String()
+	so := newTestServer(t)
+	pages["alice /sign-out"] = so.do(http.MethodGet, routeSignOut, "alice").Body.String()
+	inventory := so.do(http.MethodGet, routeInventory, "alice")
+	pages["alice signed out"] = signOut(so, "alice", csrfCookie(inventory), signOutToken(t, "inventory", inventory.Body.String()), "").Body.String()
+	refused := refusedRequests()["no token"]()
+	refused.AddCookie(&http.Cookie{Name: reloginCookie, Value: "1"})
+	pages["relogin"] = serve(newStrictServer(t), refused).Body.String()
+	off := newTestServerPublicURL(t, "")
+	pages["alice writes off /inventory"] = off.do(http.MethodGet, routeInventory, "alice").Body.String()
+	pages["alice writes off refused"] = off.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", ""), true).Body.String()
 
 	if err := os.RemoveAll(filepath.Join(dir, "static")); err != nil {
 		t.Fatal(err)

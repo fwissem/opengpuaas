@@ -113,7 +113,7 @@ func TestMutatingRoute(t *testing.T) {
 	if ok, err := p.fresh.CanCreatePodsFresh(context.Background(), p.id, "team-b"); !ok || err != nil {
 		t.Errorf("CanCreatePodsFresh = %v, %v", ok, err)
 	}
-	if list, err := p.fresh.UserNamespacesFresh(context.Background(), p.id); err != nil || len(list) != 2 {
+	if list, err := p.fresh.UserNamespacesFresh(context.Background(), p.id); err != nil || len(list) != 3 {
 		t.Errorf("UserNamespacesFresh = %+v, %v", list, err)
 	}
 	if ok, _ := p.fresh.IsAdminFresh(context.Background(), p.id); ok {

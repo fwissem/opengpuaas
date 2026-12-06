@@ -177,3 +177,24 @@ func TestLastDayCardFields(t *testing.T) {
 		t.Errorf("state %v, want the bits combined", got.State[n-2:])
 	}
 }
+
+// Decision 42: a card whose history carries no power or temperature reading
+// while another card's does says so under its charts.
+func TestCardChartsSayWhenPowerIsMissing(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	now := s.clk.Now()
+	cards := poolCards(t, s, "pool-a")
+	if len(cards) < 2 {
+		t.Fatalf("%d cards in pool-a, want 2", len(cards))
+	}
+	full := usageSeries(now.Add(-5*time.Minute), 5*time.Minute, repeat(288, 30720), repeat(288, 40))
+	full.PowerWatts, full.TemperatureCelsius = repeat(288, 300), repeat(288, 65)
+	putCardHistory(t, s, "pool-a", cards[0], full)
+	putCardHistory(t, s, "pool-a", cards[1], usageSeries(now.Add(-5*time.Minute), 5*time.Minute, repeat(288, 20480), repeat(288, 12)))
+	blocks := cardBlocks(s.do(http.MethodGet, routeAdminPools, "root").Body.String())
+	const note = "No power or temperature reading for this card."
+	if len(blocks) < 2 || !strings.Contains(blocks[1], note) || strings.Contains(blocks[0], note) {
+		t.Errorf("the note is on the wrong card: %d blocks", len(blocks))
+	}
+}

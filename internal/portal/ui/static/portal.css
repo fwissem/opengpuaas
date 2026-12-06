@@ -175,6 +175,12 @@ body {
 }
 a { color: var(--gp-link); text-decoration: none; }
 a:hover { color: var(--gp-link-hover); text-decoration: underline; }
+/* A link in running text is told apart without colour (axe
+   link-in-text-block, decision 43); the menus, buttons and chips keep none. */
+main p a:not(.btn), main li a:not(.btn), main td a:not(.btn), main dd a:not(.btn), main .muted a, main .alert a { text-decoration: underline; text-underline-offset: 0.15em; }
+main .kebab-menu li > a, main td a.label, main .pagination a { text-decoration: none; }
+/* A toast's link too: the script moves the toast out of main (round 7). */
+.pf-v6-c-alert__title a { text-decoration: underline; text-underline-offset: 0.15em; }
 a:active { color: var(--gp-accent-hover); }
 :focus-visible { outline: 2px solid var(--gp-focus); outline-offset: 2px; }
 
@@ -192,7 +198,11 @@ code, .snippet { font-family: var(--gp-font-mono); font-size: var(--gp-fs-label)
    toggle opens it full over the page (without script: the #sidebar target). */
 .pf-v6-c-page.shell {
   display: grid;
+  /* PatternFly caps the page at one screen (height and max-height); both are
+     reset, or the grid stays one screen tall, the main area overflows it, and
+     the sticky masthead and side menu have no room to stick (decision 41). */
   height: auto;
+  max-height: none;
   min-height: 100vh;
   min-height: 100dvh;
   grid-template-columns: var(--gp-sidebar-w) minmax(0, 1fr);
@@ -224,12 +234,11 @@ code, .snippet { font-family: var(--gp-font-mono); font-size: var(--gp-fs-label)
 .masthead .pf-v6-c-masthead__logo { display: flex; align-items: center; }
 .logo { display: block; width: var(--gp-logo-w); max-width: none; height: auto; }
 :root.pf-v6-theme-dark .logo-on-light, :root:not(.pf-v6-theme-dark) .logo-on-dark { display: none; }
-.card > .signin-brand, .page-header > .guide-brand { margin: 0 0 var(--gp-s4); }
+.card > .signin-brand { margin: 0 0 var(--gp-s4); }
 .signin-brand .logo { width: 16rem; }
 /* The files' left side bearing (about 2.7% of their width) pulled back, so
    the word starts on the text edge; the title follows at one step. */
 .card > .signin-brand { margin-inline-start: calc(-0.027 * 16rem); }
-.page-header > .guide-brand { margin-inline-start: calc(-0.027 * var(--gp-logo-w)); }
 .signin-brand + .page-header { padding-block-start: 0; }
 .card > p + .alert { margin-block-start: var(--gp-s3); }
 .user { display: flex; align-items: center; gap: var(--gp-s3); white-space: nowrap; }
@@ -263,6 +272,16 @@ code, .snippet { font-family: var(--gp-font-mono); font-size: var(--gp-fs-label)
 .theme-switch:focus-visible { outline: 2px solid var(--gp-focus); outline-offset: 2px; }
 /* Sign out: PatternFly's secondary small button, drawn in the accent. */
 .masthead .pf-v6-c-button.pf-m-secondary { --pf-v6-c-button--m-secondary--Color: var(--gp-link); --pf-v6-c-button--m-secondary--BorderColor: var(--gp-accent); }
+/* The bell (decision 41): an administrator's count of the Lifetime requests
+   waiting, on every page, leading to Approvals; not rendered at zero. */
+.masthead .bell {
+  display: inline-flex; align-items: center; gap: var(--gp-s1);
+  min-height: 2.25rem; padding: 0 var(--gp-s2);
+  border-radius: var(--gp-radius-pill); color: var(--gp-ink);
+}
+.masthead .bell:hover { background: var(--gp-raised); color: var(--gp-ink); }
+.masthead .bell:active { background: var(--gp-line-strong); }
+.masthead .bell .nav-icon { color: var(--gp-ink); }
 
 /* The side menu. */
 .shell .sidebar {
@@ -326,6 +345,7 @@ code, .snippet { font-family: var(--gp-font-mono); font-size: var(--gp-fs-label)
 .nav-icon-approvals { --gp-icon: "\f00c"; }      /* check */
 .nav-icon-fragmentation { --gp-icon: "\f12e"; }  /* puzzle-piece */
 .nav-icon-guide { --gp-icon: "\f02d"; }          /* book */
+.nav-icon-bell { --gp-icon: "\f0f3"; }           /* bell: the masthead's count of requests waiting */
 .nav-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .sidebar .pf-v6-c-badge { margin-inline-start: auto; }
 .sidebar .pf-v6-c-nav__section { margin-block-start: var(--gp-s3); padding-block-start: var(--gp-s3); border-block-start: 1px solid var(--gp-line); }
@@ -360,6 +380,9 @@ code, .snippet { font-family: var(--gp-font-mono); font-size: var(--gp-fs-label)
 .pf-v6-c-skip-to-content { position: absolute; z-index: 1000; inset-block-start: var(--gp-s2); inset-inline-start: var(--gp-s2); transform: translateY(-300%); }
 .pf-v6-c-skip-to-content:focus { transform: none; }
 .pf-v6-c-alert-group.pf-m-toast:empty { display: none; }
+/* The toasts sit at the bottom right (round 7): a page that lands on a
+   card's anchor keeps the card's actions, at its top right, uncovered. */
+.pf-v6-c-alert-group.pf-m-toast { inset-block-start: auto; inset-block-end: var(--gp-s4); }
 .pf-v6-c-alert-group__item + .pf-v6-c-alert-group__item { margin-block-start: var(--gp-s2); }
 .pf-v6-c-alert svg { vertical-align: -0.125em; }
 
@@ -413,6 +436,13 @@ code, .snippet { font-family: var(--gp-font-mono); font-size: var(--gp-fs-label)
 }
 .card > :last-child { margin-block-end: 0; }
 .card > p { margin: var(--gp-s2) 0 0; }
+/* A namespace without a team (decision 44): one quiet row, tighter than a card. */
+.card-quiet { padding-block: var(--gp-s3); }
+.card-quiet .card-title { margin-block-end: 0; }
+.card-quiet .card-title h2 { font-size: var(--gp-fs-body); }
+/* A page landing on a card or a reservation (after an action) keeps the
+   title row under the sticky masthead (decision 42). */
+.assignment, .shell [id] { scroll-margin-top: calc(var(--gp-masthead-h) + var(--gp-s3)); }
 .card-title { display: flex; align-items: center; flex-wrap: wrap; gap: var(--gp-s2) var(--gp-s3); margin-block-end: var(--gp-s3); }
 .card-title > a:last-child, .card-title > .pool-free { margin-inline-start: auto; }
 .card-title > h3 { margin: 0; }
@@ -504,6 +534,11 @@ code, .snippet { font-family: var(--gp-font-mono); font-size: var(--gp-fs-label)
 .label-yellow { background: var(--gp-amber-bg); color: var(--gp-amber-fg); border-color: var(--gp-amber-edge); }
 .label-red { background: var(--gp-red-bg); color: var(--gp-red-fg); border-color: var(--gp-red-edge); }
 .status .label { font-weight: var(--pf-t--global--font--weight--body--bold); }
+/* A chip in a facts list carries a sentence (a refusal's reason): it wraps
+   instead of running over the next column (round 5). */
+.facts .label { white-space: normal; max-width: 100%; }
+/* The lifetime-limit and team inputs hold their placeholders. */
+input[type="text"][inputmode], .table input[type="text"] { min-width: 11rem; }
 .status .label::before { margin-inline-end: var(--gp-s1); font-family: var(--gp-font-status); font-style: normal; font-weight: 400; }
 .status-in-progress .label::before { content: "\e933"; content: "\e933" / ""; }
 .status-ok .label::before { content: "\e602"; content: "\e602" / ""; }
@@ -603,6 +638,10 @@ code, .snippet { font-family: var(--gp-font-mono); font-size: var(--gp-fs-label)
 .bar::-moz-progress-bar { background: var(--gp-accent); }
 .bar-over::-webkit-progress-value { background: var(--gp-red-edge); }
 .bar-over::-moz-progress-bar { background: var(--gp-red-edge); }
+/* Decision 45: the warning colour from 80 % of the quota, the words at 100 %. */
+.bar-warn::-webkit-progress-value { background: var(--gp-amber-edge); }
+.bar-warn::-moz-progress-bar { background: var(--gp-amber-edge); }
+.quota-reached { margin: var(--gp-s1) 0 0; color: var(--gp-red-fg); font-size: var(--gp-fs-label); text-align: start; }
 
 /* 10. Empty states: the drawing, a title, one sentence, one action. */
 .pf-v6-c-empty-state { padding: var(--gp-s5) var(--gp-gutter); text-align: center; }
@@ -769,16 +808,16 @@ input[type="radio"], input[type="checkbox"] { accent-color: var(--gp-accent); }
 .admin-table .detail > td { padding: var(--gp-s3) var(--gp-s4); background: var(--gp-sunken); border-inline-start: 2px solid var(--gp-accent); }
 .admin-table .detail .facts { margin: 0; grid-template-columns: max-content minmax(0, 1fr) max-content minmax(0, 1fr); }
 .admin-table .detail p { margin: var(--gp-s1) 0 0; }
-/* Under 1,440px the seven columns fit by letting the pool, the end date and the chips wrap. */
-/* Under 1,440px: the end date and a long status chip wrap, and every Usage
-   cell puts its figure under its chip (the same two lines in every row). */
+/* Under 1,440px: the end date and a long status chip wrap. */
 @media (max-width: 1439.98px) {
   .admin-table td.nowrap:nth-child(6), .admin-table .status-cell, .admin-table .status-cell .label { white-space: normal; }
   .admin-table .status-cell .label { border-radius: var(--gp-radius); }  /* a chip on two lines is a rounded box, not a pill */
-  .admin-table .usage-cell > .nowrap { display: block; margin-block-start: var(--gp-s1); }
 }
 @media (max-width: 1199.98px) { .admin-table td.nowrap { white-space: normal; } }
-.admin-table .usage-cell { white-space: nowrap; }  /* chip and figure on one line in every row */
+/* Every Usage cell puts its figure under its chip (the same two lines in
+   every row), so a long figure never runs into the Ends column (round 6). */
+.admin-table .usage-cell > .nowrap { display: block; margin-block-start: var(--gp-s1); }
+.admin-table .usage-cell { white-space: nowrap; }
 .kebab { position: relative; display: inline-block; }
 .kebab > summary.pf-v6-c-menu-toggle { padding: 0; border: 0; background: transparent; }
 .kebab > summary.pf-v6-c-menu-toggle::after { display: none; }
@@ -789,6 +828,8 @@ input[type="radio"], input[type="checkbox"] { accent-color: var(--gp-accent); }
 .kebab > summary::-webkit-details-marker { display: none; }
 .kebab > summary:hover, .kebab[open] > summary { background: var(--gp-raised); color: var(--gp-ink); }
 .kebab > summary:active { background: var(--gp-line-strong); }
+/* The menu paints above the toggles of the rows below (its right end sits
+   over them); one menu open at a time is the script's job (portal.js). */
 .kebab > summary { position: relative; }
 .kebab-menu { position: absolute; z-index: var(--pf-t--global--z-index--md); inset-block-start: 100%; inset-inline-end: 0; min-width: 18rem; padding: var(--gp-s2); background: var(--gp-card); border: 1px solid var(--gp-edge); border-radius: var(--gp-radius); }
 .kebab-menu ul { margin: 0; padding: 0; list-style: none; }
@@ -903,3 +944,13 @@ input[type="radio"], input[type="checkbox"] { accent-color: var(--gp-accent); }
   *, *::before, *::after { transition: none !important; }
   .btn:active, .signin-action > a:active { transform: none; }
 }
+
+/* 21. The "New figures" bar (decision 45): portal.js puts it at the top of
+   the main area when the page has new figures but a form is in use; a quiet
+   strip in the info colours that stays in view under the masthead. */
+.live-bar {
+  position: sticky; inset-block-start: calc(var(--gp-masthead-h) + var(--gp-s2)); z-index: var(--pf-t--global--z-index--sm);
+  margin-block-end: var(--gp-s3); padding: var(--gp-s2) var(--gp-s3);
+  border: 1px solid var(--gp-blue-edge); border-radius: var(--gp-radius); background: var(--gp-blue-bg); color: var(--gp-blue-fg);
+}
+.live-bar a { color: inherit; text-decoration: underline; }

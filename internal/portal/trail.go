@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -156,8 +157,22 @@ func (s *Server) newTrailEntry(id auth.Identity, what string, generation int64) 
 func (s *Server) adminRefuse(
 	w http.ResponseWriter, r *http.Request, id auth.Identity, back, backText string, code int, title, msg string,
 ) {
-	flow := assignmentFlow{back: back, backText: backText, active: "admin", admin: true}
+	flow := assignmentFlow{back: back, backText: backText, active: "admin", section: adminSection(back), admin: true}
 	s.writeRefusedIn(w, r, id, flow, code, title, msg)
+}
+
+// adminSection is the menu entry of the Admin page a refusal leads back to
+// (round 6: the refused page keeps its section current).
+func adminSection(back string) string {
+	for route, section := range map[string]string{
+		routeAdminNamespaces: "namespaces", routeAdminPools: "pools", routeAdminTeams: "teams",
+		routeAdminApprovals: "approvals", routeAdminSettings: "settings",
+	} {
+		if strings.HasPrefix(back, route) {
+			return section
+		}
+	}
+	return "assignments"
 }
 
 // commitAdmin writes obj, a Create when create is set, else an Update, and

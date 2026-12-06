@@ -2,12 +2,12 @@
 {{define "content"}}
 <div class="page-header">
   <h1>Reserve a GPU</h1>
-  <p class="muted">Request a GPU slice for one of your namespaces.</p>
+  <p class="muted">Request a GPU slice, or a whole card, for one of your namespaces.</p>
 </div>
 {{with .Assign}}
 {{if .Error}}<div class="alert alert-danger" role="alert">{{gb .Error}}</div>{{end}}
 {{if not .Namespaces}}
-{{template "nonamespace"}}
+{{template "nonamespace" ""}}
 {{else}}
 <div class="steps-row">
 <section class="card">
@@ -58,7 +58,7 @@
     <div class="field">
       <label for="size">Size</label>
       <select id="size" name="size"{{if .SizeError}} aria-invalid="true" aria-describedby="size-error"{{end}}>
-        {{range .Sizes}}<option value="{{.Memory}}"{{if .Selected}} selected{{end}}{{if .Over}} disabled{{end}}>{{gb .Memory}}{{if .Over}} ({{.Over}}){{else if .Known}} ({{.Free}} of {{.Total}} free){{end}}</option>{{end}}
+        {{range .Sizes}}<option value="{{.Memory}}"{{if .Selected}} selected{{end}}{{if .Over}} disabled{{end}}>{{if .WholeCard}}1 card ({{gb .Memory}}){{else}}{{gb .Memory}}{{end}}{{if .Over}} ({{.Over}}){{else if .Known}} ({{.FreeNow}} of {{.Total}} free{{with .Until}}, {{.}}{{end}}){{end}}</option>{{end}}
       </select>
       {{with .SizeError}}<span class="field-error" id="size-error">{{gb .}}</span>{{end}}
       {{if not .SizesPublished}}<p class="muted">Sizes not published yet: the size is checked when the reservation is created.</p>{{end}}
@@ -75,7 +75,7 @@
     <div class="field">
       <label for="duration">Duration</label>
       <input type="text" id="duration" name="duration" value="{{.Duration}}" size="10" maxlength="32" required>
-      <span class="muted">for example 24h or 90m{{with .MaxDuration}}; at most {{days .}}{{end}}</span>
+      <span class="muted">for example 5 days or 24h{{with .MaxDuration}}; at most {{days .}}{{end}}</span>
     </div>
     {{end}}
     <div class="field">
@@ -85,7 +85,7 @@
     </div>
     <div class="field">
       <label for="name">Name (optional)</label>
-      <input type="text" id="name" name="name" value="{{.Name}}" size="30" maxlength="63" pattern="[a-z0-9]([-a-z0-9]*[a-z0-9])?">
+      <input type="text" id="name" name="name" value="{{.Name}}" size="30" maxlength="63" pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?">
       <span class="muted">lower-case letters, digits and '-'; generated when empty</span>
     </div>
     <button type="submit" class="btn btn-primary">Assign GPU</button>

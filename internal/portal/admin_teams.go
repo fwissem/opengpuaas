@@ -114,17 +114,19 @@ type teamPoolCell struct {
 	Access string
 	Open   bool
 	// Bar tells that a bar is drawn (a limit is set); Percent is the share
-	// of the limit used, at most 100; Over turns it red.
+	// of the limit used, at most 100; Over turns it red; Warn and Full are
+	// the 80 % and 100 % states (TeamPoolView).
 	Bar         bool
 	Percent     int
 	Over        bool
+	Warn, Full  bool
 	Used, Limit string
 }
 
 func (p poolStanding) cell() teamPoolCell {
 	v := p.view("")
 	c := teamPoolCell{Pool: p.Access.Pool, Title: p.Title, Access: p.accessText(), Open: p.open(),
-		Bar: v.Bar, Percent: v.Percent, Over: p.Over, Used: gbText(&p.Used), Limit: gbText(p.Access.Limit)}
+		Bar: v.Bar, Percent: v.Percent, Over: p.Over, Warn: v.Warn, Full: v.Full, Used: gbText(&p.Used), Limit: gbText(p.Access.Limit)}
 	return c
 }
 
@@ -243,6 +245,10 @@ type teamPoolForm struct {
 	HasEntry bool
 	// Standing is the team's standing in the pool now.
 	Standing teamPoolCell
+	// Prefill tells that the form was opened from Approvals (decision 41):
+	// Lifetime proposes the request's size, the field has the focus and the
+	// save comes back to Approvals.
+	Prefill bool
 }
 
 // adminTeamPage is the data of a team's page.
@@ -299,6 +305,7 @@ func (s *Server) handleAdminTeamPage(w http.ResponseWriter, r *http.Request) {
 		page.Problem = "More than one GPUTeam names this team (" + page.Object + "): the controller applies " +
 			"the most restrictive reading of them. Remove the duplicates with oc; the portal changes none of them."
 	}
+	prefillPool, prefillSize, prefilled := limitPrefill(r, inv.catalog)
 	for _, st := range inv.standings(team, pol, page.Namespaces, pools.AnyLevel) {
 		cp, _ := inv.catalog.Pool(st.Access.Pool)
 		pp, has := pol.Pools[st.Access.Pool]
@@ -307,6 +314,9 @@ func (s *Server) handleAdminTeamPage(w http.ResponseWriter, r *http.Request) {
 			PoolQuota: gbText(cp.TeamQuota), Open: openSwitch(cp.Default, pp.Access), Quota: gbField(pp.Quota),
 			Lifetime: gbField(pp.LifetimeLimit), PoolLifetime: lifetimeText(cp.LifetimeLimit),
 			HasEntry: has, Standing: st.cell(),
+		}
+		if prefilled && prefillPool == f.Pool {
+			f.Lifetime, f.Prefill = prefillSize, true
 		}
 		for _, ns := range page.Namespaces {
 			c := capField{Namespace: ns}
@@ -450,8 +460,11 @@ func (tw *teamWrite) setEntry(e v1alpha1.TeamPool) {
 func (tw *teamWrite) commit(ctx context.Context, what string) {
 	s, w, r, id := tw.s, tw.w, tw.r, tw.id
 	back, backText := tw.back()
+	// A refusal leads back to the team's page; a save made from Approvals
+	// returns there (decision 41).
+	done := doneTarget(r, back)
 	if equality.Semantic.DeepEqual(canonicalTeamSpec(tw.old), canonicalTeamSpec(tw.spec)) {
-		redirectDone(w, r, back, "no-change")
+		redirectDone(w, r, done, "no-change")
 		return
 	}
 	obj, verb := tw.obj.DeepCopy(), verbUpdate
@@ -474,7 +487,7 @@ func (tw *teamWrite) commit(ctx context.Context, what string) {
 	}
 	s.adminAudit(ctx, id, verb, resourceGPUTeams, "", obj.Name, clusterRef(kindGPUTeam, obj),
 		reasonAdminTeamSaved, what+" (by "+id.User+")", "what", what, "team", tw.team)
-	redirectDone(w, r, back, "team-saved")
+	redirectDone(w, r, done, "team-saved")
 }
 
 func (s *Server) handleAdminTeamEnabled(w http.ResponseWriter, r *http.Request, id auth.Identity, _ FreshChecker) {
@@ -487,7 +500,77 @@ func (s *Server) handleAdminTeamEnabled(w http.ResponseWriter, r *http.Request, 
 	if tw.spec.Enabled {
 		what = "Switched team " + tw.team + " on"
 	}
+	if tw.old.Enabled && !tw.spec.Enabled && !tw.confirm("Switch team "+tw.team+" off?", "Switch off",
+		"No new reservation and no renewal for team "+tw.team+" in any pool.",
+		"Its running reservations are flagged and keep running to their end; none is stopped.") {
+		return
+	}
 	tw.commit(r.Context(), what)
+}
+
+// confirm asks the administrator to confirm a change that reduces something
+// (the rule of 5 Dec 2026) unless the form already carries the
+// confirmation; it returns true when the write may go on.
+func (tw *teamWrite) confirm(title, verb string, effects ...string) bool {
+	back, _ := tw.back()
+	return tw.s.confirmChange(tw.w, tw.r, tw.id, change{title: title, verb: verb, effects: effects, undo: undoBySettingBack, back: back})
+}
+
+// reductions says what a change of the team's settings in pool, from old to
+// next, takes away: the access, or a quota or a lifetime limit lowered below
+// what the team holds. The pool's own values fill what an entry leaves
+// unset; poolDefault is the pool's default flag now.
+func (tw *teamWrite) reductions(ctx context.Context, pool string, poolDefault bool, old, next v1alpha1.TeamPool) []string {
+	s := tw.s
+	cat := s.catalog(ctx)
+	cp, _ := cat.Pool(pool)
+	title := plainPoolTitle(cat, pool)
+	var out []string
+	if openSwitch(poolDefault, old.Access) && !openSwitch(poolDefault, next.Access) {
+		out = append(out, "Pool "+title+" is switched off for team "+tw.team+": no new reservation and no renewal in it; running reservations are flagged and keep running.")
+	}
+	// What the team, and each of its namespaces, holds in the pool now:
+	// zero when the inventory knows no holding, unknown (nil) when it
+	// cannot be read.
+	var held, heldLifetime *resource.Quantity
+	heldBy := map[string]*resource.Quantity{}
+	if inv, err := s.inventory.View(ctx, false); err == nil {
+		var zero, zeroLifetime resource.Quantity
+		held, heldLifetime = &zero, &zeroLifetime
+		for _, st := range inv.standings(tw.team, teams.Lookup(tw.td.objs, tw.team), tw.td.snap.Namespaces(tw.team), pools.AnyLevel) {
+			if st.Access.Pool == pool {
+				used, lifetime := st.Used, st.lifetimeUsed()
+				held, heldLifetime = &used, &lifetime
+				for _, n := range st.By {
+					heldBy[n.Namespace] = &n.Used
+				}
+			}
+		}
+		for _, ns := range tw.td.snap.Namespaces(tw.team) {
+			if heldBy[ns] == nil {
+				heldBy[ns] = &resource.Quantity{}
+			}
+		}
+	}
+	if to := cmp.Or(next.Quota, cp.TeamQuota); lowered(cmp.Or(old.Quota, cp.TeamQuota), to, held) {
+		out = append(out, "The quota of team "+tw.team+" in pool "+title+" becomes "+gbText(to)+" while "+heldText(held)+": no new reservation until the team frees some; running reservations keep running.")
+	}
+	if to := cmp.Or(next.LifetimeLimit, cp.LifetimeLimit); lowered(cmp.Or(old.LifetimeLimit, cp.LifetimeLimit), to, heldLifetime) {
+		out = append(out, "The lifetime limit of team "+tw.team+" in pool "+title+" becomes "+gbText(to)+" while "+heldText(heldLifetime)+" by active Lifetime reservations: no Lifetime request is activated until the team frees some.")
+	}
+	// A cap is a quota of one namespace: lowered (or set) below what that
+	// namespace holds, it is a reduction too.
+	for _, c := range next.NamespaceCaps {
+		var before *resource.Quantity
+		if i := slices.IndexFunc(old.NamespaceCaps, func(o v1alpha1.NamespaceCap) bool { return o.Namespace == c.Namespace }); i >= 0 {
+			before = &old.NamespaceCaps[i].Memory
+		}
+		to := c.Memory
+		if lowered(before, &to, heldBy[c.Namespace]) {
+			out = append(out, "The cap of "+c.Namespace+" in pool "+title+" becomes "+gbText(&to)+" while "+heldText(heldBy[c.Namespace])+" by that namespace: no new reservation for it until it frees some; running reservations keep running.")
+		}
+	}
+	return out
 }
 
 func (s *Server) handleAdminTeamPoolSave(w http.ResponseWriter, r *http.Request, id auth.Identity, _ FreshChecker) {
@@ -546,8 +629,12 @@ func (s *Server) handleAdminTeamPoolSave(w http.ResponseWriter, r *http.Request,
 		tw.commit(r.Context(), "")
 		return
 	}
+	title := plainPoolTitle(s.catalog(r.Context()), pool)
+	if !tw.confirm("Change pool "+title+" for team "+tw.team+"?", "Save", tw.reductions(r.Context(), pool, poolDefault, old, next)...) {
+		return
+	}
 	tw.setEntry(next)
-	tw.commit(r.Context(), teamPoolChange(tw.team, pool, old, next))
+	tw.commit(r.Context(), teamPoolChange(tw.team, title, old, next))
 }
 
 // canonicalTeamSpec is spec with the caps of every pool in order, so that two
@@ -652,6 +739,7 @@ func teamPoolChange(team, pool string, old, next v1alpha1.TeamPool) string {
 			parts = append(parts, "no cap for "+o.Namespace)
 		}
 	}
+	// pool is the display name (decision 42: the trail reads as the page).
 	return "Pool " + pool + " for team " + team + ": " + strings.Join(parts, ", ")
 }
 
@@ -679,7 +767,17 @@ func (s *Server) handleAdminTeamPoolReset(w http.ResponseWriter, r *http.Request
 		return
 	}
 	pool := r.PathValue("pool")
-	tw.setEntry(v1alpha1.TeamPool{Pool: pool})
+	poolDefault, ok := s.poolDefault(r.Context(), pool)
+	if !ok {
+		s.refuseUnavailable(w, r)
+		return
+	}
+	next := v1alpha1.TeamPool{Pool: pool}
+	if !tw.confirm("Use the pool defaults of "+plainPoolTitle(s.catalog(r.Context()), pool)+" for team "+tw.team+"?", "Use the pool defaults",
+		tw.reductions(r.Context(), pool, poolDefault, tw.entry(pool), next)...) {
+		return
+	}
+	tw.setEntry(next)
 	tw.commit(r.Context(), "Pool "+pool+" for team "+tw.team+": back to the pool defaults")
 }
 
@@ -688,10 +786,25 @@ func (s *Server) handleAdminTeamPoolsOff(w http.ResponseWriter, r *http.Request,
 	if tw == nil {
 		return
 	}
+	cat := s.catalog(r.Context())
+	var switched []string
 	for _, pool := range s.cfg.Pools {
 		e := tw.entry(pool)
+		if e.Access != v1alpha1.PoolAccessOff {
+			switched = append(switched, plainPoolTitle(cat, pool))
+		}
 		e.Access = v1alpha1.PoolAccessOff
 		tw.setEntry(e)
+	}
+	var effects []string
+	if len(switched) > 0 {
+		effects = []string{
+			"Every listed pool is switched off for team " + tw.team + " (" + strings.Join(switched, ", ") + "): no new reservation and no renewal in any of them.",
+			"Running reservations are flagged and keep running to their end; none is stopped.",
+		}
+	}
+	if !tw.confirm("Switch every pool off for team "+tw.team+"?", "Switch every pool off", effects...) {
+		return
 	}
 	tw.commit(r.Context(), "Switched every pool off for team "+tw.team)
 }

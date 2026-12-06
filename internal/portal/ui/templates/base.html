@@ -10,7 +10,7 @@
 <link rel="stylesheet" href="/static/portal.css">
 {{block "head" .}}{{end}}
 </head>
-<body>
+<body{{if .Live}} data-live="{{.Live}}"{{end}}>
 <div class="pf-v6-c-page shell{{if not .User}} shell-bare{{end}}">
 <a class="pf-v6-c-skip-to-content pf-v6-c-button pf-m-primary" href="#main">Skip to content</a>
 <header class="pf-v6-c-masthead masthead">
@@ -20,9 +20,10 @@
   </div>
   {{if .User}}<div class="pf-v6-c-masthead__content">
     <div class="user">
-      <button type="button" class="theme-switch" id="theme-switch" aria-pressed="false" hidden>Light theme</button>
+      <button type="button" class="theme-switch" id="theme-switch" aria-pressed="false" hidden>Switch to light theme</button>
       <span class="user-name">{{.User}}</span>
-      {{if .Admin}}<span class="pf-v6-c-label pf-m-blue"><span class="pf-v6-c-label__content"><span class="pf-v6-c-label__text">Admin</span></span></span>{{end}}
+      {{/* The bell (decision 41): the count of the Lifetime requests waiting, for an administrator only, never at zero; its name is the count and the words. */}}{{if and .Admin .ApprovalsWaiting}}<a class="bell" id="approvals-bell" href="/admin/approvals"><span class="nav-icon nav-icon-bell" aria-hidden="true"></span><span class="pf-v6-c-badge pf-m-unread">{{.ApprovalsWaiting}}</span><span class="pf-v6-screen-reader"> Lifetime request{{if ne .ApprovalsWaiting 1}}s{{end}} waiting</span></a>{{end}}
+      {{if .Admin}}<span class="label">Admin</span>{{end}}
       {{if .SignOutLink}}<a href="/sign-out" class="pf-v6-c-button pf-m-secondary pf-m-small"><span class="pf-v6-c-button__text">Sign out</span></a>{{else}}<form method="post" action="/sign-out" class="inline-form sign-out">
         <input type="hidden" name="{{.CSRFField}}" value="{{.CSRF}}">
         <button type="submit" class="pf-v6-c-button pf-m-secondary pf-m-small"><span class="pf-v6-c-button__text">Sign out</span></button>
@@ -53,7 +54,7 @@
 <li class="pf-v6-c-nav__item"><a href="/admin/settings"{{if eq $s "settings"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-settings" aria-hidden="true"></span><span class="nav-label">Settings</span></a></li>
 <li class="pf-v6-c-nav__item"><a href="/admin/approvals"{{if eq $s "approvals"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-approvals" aria-hidden="true"></span><span class="nav-label">Approvals</span>{{if .ApprovalsWaiting}} <span class="pf-v6-c-badge pf-m-unread">{{.ApprovalsWaiting}}<span class="pf-v6-screen-reader"> waiting</span></span>{{end}}</a></li>
 <li class="pf-v6-c-nav__item"><a href="/admin/fragmentation"{{if eq $s "fragmentation"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-fragmentation" aria-hidden="true"></span><span class="nav-label">Fragmentation</span></a></li>
-<li class="pf-v6-c-nav__item"><a href="/admin/billing"{{if eq $s "billing"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-billing" aria-hidden="true"></span><span class="nav-label">Billing</span></a></li>
+<li class="pf-v6-c-nav__item"><a href="/admin/billing"{{if eq $s "billing"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-billing" aria-hidden="true"></span><span class="nav-label">Billing (all teams)</span></a></li>
 <li class="pf-v6-c-nav__item"><a href="/admin/guide"{{if eq $s "guide"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-guide" aria-hidden="true"></span><span class="nav-label">Guide</span></a></li>
 </ul>
 </section>{{end}}
@@ -64,9 +65,9 @@
 <main class="pf-v6-c-page__main" id="main" tabindex="-1">
 <section class="pf-v6-c-page__main-section"><div class="pf-v6-c-page__main-body">
 {{if .WritesDisabled}}<div class="alert alert-danger" role="alert">{{.WritesDisabled}}</div>{{end}}
-{{if .Flash}}<div class="pf-v6-c-alert pf-m-inline pf-m-success" role="status" data-toast>
-  <div class="pf-v6-c-alert__icon"><svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false"><path d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1Zm3.3 5.3-4 4a.75.75 0 0 1-1.06 0L4.7 8.77a.75.75 0 1 1 1.06-1.06l1 1 3.47-3.47a.75.75 0 1 1 1.06 1.06Z"/></svg></div>
-  <p class="pf-v6-c-alert__title"><span class="pf-v6-screen-reader">Success alert: </span>{{.Flash}}</p>
+{{if .Flash}}<div class="pf-v6-c-alert pf-m-inline {{if .FlashInfo}}pf-m-info{{else}}pf-m-success{{end}}" role="status" data-toast>
+  <div class="pf-v6-c-alert__icon">{{if .FlashInfo}}<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false"><path d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1Zm0 3a1 1 0 1 1 0 2 1 1 0 0 1 0-2Zm1.25 8h-2.5v-1h.5V8.5h-.5v-1h2v3.5h.5v1Z"/></svg>{{else}}<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false"><path d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1Zm3.3 5.3-4 4a.75.75 0 0 1-1.06 0L4.7 8.77a.75.75 0 1 1 1.06-1.06l1 1 3.47-3.47a.75.75 0 1 1 1.06 1.06Z"/></svg>{{end}}</div>
+  <p class="pf-v6-c-alert__title"><span class="pf-v6-screen-reader">{{if .FlashInfo}}Info{{else}}Success{{end}} alert: </span>{{.Flash}}{{with .FlashLink}}{{if .Href}} <a href="{{.Href}}">{{.Text}}</a>{{end}}{{end}}</p>
 </div>{{end}}
 {{block "content" .}}{{end}}
 </div></section>
@@ -76,7 +77,7 @@
 </div>
 </body>
 </html>
-{{define "tiles"}}{{/* A row of equal tiles (a []tile): the label first, the figure, one line under it, a meter for a share. */}}<dl class="tiles">{{range .}}<div class="tile"><dt>{{.Label}}</dt><dd class="tile-figure">{{.Figure}}</dd>{{if or .Note .Link.Href}}<dd class="tile-note">{{.Note}}{{with .Link}}{{if .Href}} <a href="{{.Href}}">{{.Text}}</a>{{end}}{{end}}</dd>{{end}}{{if .Meter}}<dd class="tile-meter"><progress class="bar" max="100" value="{{.Percent}}">{{.Percent}}%</progress></dd>{{end}}</div>{{end}}</dl>{{end}}
+{{define "tiles"}}{{/* A row of equal tiles (a []tile): the label first, the figure, one line under it, a meter for a share. */}}<dl class="tiles">{{range .}}<div class="tile"><dt>{{.Label}}</dt><dd class="tile-figure">{{.Figure}}</dd>{{if or .Note .Link.Href}}<dd class="tile-note">{{withLocalTimes .Note}}{{with .Link}}{{if .Href}} <a href="{{.Href}}">{{.Text}}</a>{{end}}{{end}}</dd>{{end}}{{if .Meter}}<dd class="tile-meter"><progress class="bar" max="100" value="{{.Percent}}">{{.Percent}}%</progress></dd>{{end}}</div>{{end}}</dl>{{end}}
 {{define "logo"}}{{/* The logo (decision 39): the brand files as they are, one per theme; portal.css shows the one of the theme. Never the name as text. */}}<img class="logo logo-on-dark" src="/static/brand/opengpuaas-logo-on-dark.svg" alt="OpenGPUaaS" width="632" height="120"><img class="logo logo-on-light" src="/static/brand/opengpuaas-logo.svg" alt="OpenGPUaaS" width="635" height="120">{{end}}
 {{define "emptyicon"}}<div class="pf-v6-c-empty-state__icon"><svg viewBox="0 0 64 40" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false"><rect x="1" y="1" width="62" height="38" rx="5"/><rect x="8" y="9" width="10" height="22" rx="2" stroke-dasharray="3 3"/><rect x="21" y="9" width="10" height="22" rx="2" stroke-dasharray="3 3"/><rect x="34" y="9" width="10" height="22" rx="2" stroke-dasharray="3 3"/><rect x="47" y="9" width="10" height="22" rx="2" stroke-dasharray="3 3"/></svg></div>{{end}}
 {{define "emptystate"}}{{/* PatternFly's empty state (an emptyState, from the emptyState function): the drawing of a card with empty slots, the title, one sentence, at most one action. */}}
@@ -93,18 +94,18 @@
 <section class="pf-v6-c-empty-state">
   <div class="pf-v6-c-empty-state__content">
     {{template "emptyicon"}}
-    <h2 class="pf-v6-c-empty-state__title-text">No namespace with a team for you</h2>
+    <h2 class="pf-v6-c-empty-state__title-text">No namespace with a team for you{{with .}}: {{.}}{{end}}</h2>
     <div class="pf-v6-c-empty-state__body">
       <p>No namespace you can deploy to has a team yet, so none can get GPUs.</p>
       <p>A cluster administrator must give the namespace a team (its team label).</p>
-      <p>Meanwhile, see which pools and slice sizes the cluster offers in the <a href="/inventory">Inventory</a>. <a href="/help">How to get GPU access</a></p>
+      <p>Meanwhile, see which pools and slice sizes the cluster offers in the <a href="/inventory">Inventory</a>. <a href="/help#how-to-get-gpu-access">How to get GPU access</a></p>
     </div>
     <div class="pf-v6-c-empty-state__footer"><div class="pf-v6-c-empty-state__actions"><a class="btn btn-primary" href="/inventory">See the inventory</a></div></div>
   </div>
 </section>
 {{end}}
 {{define "billingreport"}}
-<div class="alert alert-info" role="status">{{if .Admin}}Organisation totals and other teams are for administrators. A team sees its own figures only, with one row per namespace.{{else}}This page shows the figures of {{with .Team}}team {{.}}{{else}}one team{{end}} only. Organisation totals and other teams are for administrators.{{if .AdminLink}} Every team: <a href="/admin/billing?month={{.Month}}">the Admin view's billing report</a>.{{end}}{{end}}</div>
+<div class="alert alert-info" role="status">{{if .Admin}}{{if .OrgOn}}Organisation totals and other teams are for administrators.{{else}}Organisations are off (no organisation label key is set).{{end}} A team sees its own figures only, with one row per namespace.{{else}}{{if gt (len .Teams) 1}}This page shows the figures of your teams.{{else}}This page shows the figures of {{with .Team}}team {{.}}{{else}}one team{{end}} only.{{end}} Other teams are for administrators.{{if .AdminLink}} Every team: <a href="/admin/billing?month={{.Month}}">the Admin view's billing report</a>.{{end}}{{end}}</div>
 <section class="card" id="report">
   <div class="card-title"><h2>{{if .Admin}}Consumption and cost, all teams{{else}}Consumption and cost{{with .Team}}, team {{.}}{{end}}{{end}}</h2><span class="muted">{{.Month}} (UTC)</span></div>
   <form method="get" action="{{if .Admin}}/admin/billing{{else}}/billing{{end}}" class="filters">
@@ -123,6 +124,7 @@
     <dt>Cost units</dt><dd>Reserved hours times the price weight of the pool at that time. Cost units are not money. Figures to 6 decimals, rounded half to even.</dd>
   </dl>
   {{if .Lines}}
+  {{if .More}}<div class="alert alert-info" role="status">Showing {{len .Lines}} of {{.Count}} rows. {{.More}} more: export for all. The total counts every row, shown or not.</div>{{end}}
   <div class="table-scroll">
   <table class="table table-compact">
     <thead><tr><th scope="col">{{.KeyTitle}}</th>{{if .OrgColumn}}<th scope="col">Organisation</th>{{end}}{{if .TeamColumn}}<th scope="col">Team</th>{{end}}<th scope="col" class="num">Reserved GB-hours</th><th scope="col" class="num">Reserved card-hours</th><th scope="col" class="num">Used GPU-hours</th><th scope="col" class="num">Cost units</th></tr></thead>
@@ -135,12 +137,12 @@
   </div>
   {{else if .Admin}}{{template "emptystate" (emptyState 3 "Nothing was reserved in this month." "Pick another month above, or reserve a GPU.")}}
   {{else}}{{template "emptystate" (emptyState 3 "Nothing was reserved in this month." "Pick another month above, or reserve a GPU." "/assign" "Reserve a GPU")}}{{end}}
-  {{if .More}}<div class="alert alert-info" role="status">Showing {{len .Lines}} of {{.Count}} rows. {{.More}} more: export for all. The total counts every row, shown or not.</div>{{end}}
   {{if .Unpriced}}<div class="alert alert-warning" role="status">{{.Unpriced}} GB-hours have no price weight. They are shown as unpriced, never as 0, and are not part of the cost units.{{if .Admin}} Set a price weight on the pool (<a href="/admin/pools">Pools</a> page) so that later hours are priced.{{end}}</div>{{end}}
 </section>
 {{if or .Admin .Team}}
 <section class="card" id="export">
   <div class="card-title"><h2>Export</h2><span class="muted">{{if .Admin}}every interval of the month, as files for a billing system{{else}}the intervals of your own namespaces{{end}}</span></div>
+  {{if not .Admin}}<p class="muted">Intervals: every reservation's billable periods of your own namespaces. Report of the team: the month's totals per namespace, pool and kind.</p>{{end}}
   <div class="actions">
     <a class="btn btn-secondary" href="{{.Base}}/intervals.csv" download>Export CSV</a>
     <a class="btn btn-secondary" href="{{.Base}}/intervals.json" download>Export JSON</a>
@@ -154,3 +156,4 @@
 {{define "billingfigures"}}<td class="num">{{.GBHours}}</td><td class="num">{{.CardHours}}</td><td class="num">{{if .Used}}{{.Used}}{{else}}<span class="muted">not measured</span>{{end}}</td><td class="num">{{if .Cost}}{{.Cost}}{{if .Unpriced}}<br><span class="label label-yellow">partly unpriced</span> <span class="muted">{{.Unpriced}} GB-hours unpriced</span>{{end}}{{else}}<span class="label label-yellow" title="No price weight in force for these hours: they are not zero, they are not priced">unpriced</span>{{end}}</td>{{end}}
 {{define "slicebar"}}{{/* A card's slice bar (a *cardBar): the size and state in words in every segment, one line, the whole words in its title; its width a class; the holder's team colour, seg-idle or seg-other as classes after them. */}}{{if .Segments}}<ul class="slicebar" aria-label="{{.Label}}">{{range .Segments}}<li class="seg seg-{{.State}} seg-{{.Units}}{{with .Class}} {{.}}{{end}}" title="{{.Words}}"><strong>{{.Size}}</strong>{{.Text}}</li>{{end}}</ul>{{end}}{{if .FreeUnknown}}<p class="muted bar-note">free memory unknown</p>{{end}}{{end}}
 {{define "localtime"}}{{/* An absolute time (a time.Time or *time.Time, not nil) in UTC; portal.js localTimes() writes it in the reader's zone (decision 33). */}}{{localTime .}}{{end}}
+{{define "endedcell"}}{{/* How a past reservation ended; the record carries no reclaim reason (round 6). */}}{{if eq . "Reclaimed"}}Reclaimed <span class="muted">by an administrator; the reason was shown while it was released</span>{{else}}{{.}}{{end}}{{end}}

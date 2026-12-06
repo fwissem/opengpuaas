@@ -101,19 +101,18 @@ func maintenanceCards(target string, cards []CardView) ([]string, error) {
 
 // setMaintenance puts the cards in maintenance from the form's date, which
 // must be after now; an entry of a card already listed moves to the date.
-// The list stays sorted by card, at most maxMaintenanceEntries. It returns
-// the change in words.
-func setMaintenance(spec *v1alpha1.GPUPoolSpec, cards []string, field string, now time.Time) (string, error) {
+// The list stays sorted by card, at most maxMaintenanceEntries.
+func setMaintenance(spec *v1alpha1.GPUPoolSpec, cards []string, field string, now time.Time) error {
 	from, err := time.Parse(maintenanceInput, field)
 	if err != nil {
-		return "", errors.New("the start of the maintenance is a date and time in UTC, to the minute")
+		return errors.New("the start of the maintenance is a date and time in UTC, to the minute")
 	}
 	if !from.After(now) {
-		return "", fmt.Errorf("the maintenance starts after now (%s): a past date would stop no running reservation and only confuse its owners",
+		return fmt.Errorf("the maintenance starts after now (%s): a past date would stop no running reservation and only confuse its owners",
 			now.UTC().Format(maintenanceText))
 	}
 	if limit := now.UTC().AddDate(maxMaintenanceYears, 0, 0); from.After(limit) {
-		return "", fmt.Errorf("the maintenance starts at most %d years ahead (%s)", maxMaintenanceYears, limit.Format(maintenanceText))
+		return fmt.Errorf("the maintenance starts at most %d years ahead (%s)", maxMaintenanceYears, limit.Format(maintenanceText))
 	}
 	index := func(card string) int {
 		return slices.IndexFunc(spec.Maintenance, func(e v1alpha1.CardMaintenance) bool { return e.Card == card })
@@ -125,7 +124,7 @@ func setMaintenance(spec *v1alpha1.GPUPoolSpec, cards []string, field string, no
 		}
 	}
 	if len(spec.Maintenance)+added > maxMaintenanceEntries {
-		return "", fmt.Errorf("a pool holds at most %d cards in maintenance: clear some first", maxMaintenanceEntries)
+		return fmt.Errorf("a pool holds at most %d cards in maintenance: clear some first", maxMaintenanceEntries)
 	}
 	for _, card := range cards {
 		if i := index(card); i >= 0 {
@@ -135,18 +134,17 @@ func setMaintenance(spec *v1alpha1.GPUPoolSpec, cards []string, field string, no
 		spec.Maintenance = append(spec.Maintenance, v1alpha1.CardMaintenance{Card: card, From: metav1.NewTime(from)})
 	}
 	slices.SortStableFunc(spec.Maintenance, func(a, b v1alpha1.CardMaintenance) int { return cmp.Compare(a.Card, b.Card) })
-	sorted := slices.Sorted(slices.Values(cards))
-	return "maintenance: " + strings.Join(sorted, ", ") + " from " + from.Format(maintenanceText), nil
+	return nil
 }
 
 // clearMaintenance removes the entry of the card, whatever its date.
-func clearMaintenance(spec *v1alpha1.GPUPoolSpec, card string) (string, error) {
+func clearMaintenance(spec *v1alpha1.GPUPoolSpec, card string) error {
 	i := slices.IndexFunc(spec.Maintenance, func(e v1alpha1.CardMaintenance) bool { return e.Card == card })
 	if i < 0 {
-		return "", errors.New("the pool has no card in maintenance by that name: reload the page")
+		return errors.New("the pool has no card in maintenance by that name: reload the page")
 	}
 	spec.Maintenance = slices.Delete(spec.Maintenance, i, i+1)
-	return "maintenance: −" + card, nil
+	return nil
 }
 
 // saveMaintenance sets or clears entries of the pool's spec.maintenance,
@@ -154,37 +152,54 @@ func clearMaintenance(spec *v1alpha1.GPUPoolSpec, card string) (string, error) {
 // the inventory now.
 func (s *Server) saveMaintenance(w http.ResponseWriter, r *http.Request, id auth.Identity, gp *v1alpha1.GPUPool, action string) {
 	next := gp.DeepCopy()
-	var what string
+	inv, ok := s.inventoryView(w, r)
+	if !ok {
+		return
+	}
+	var cards []CardView
+	if i := slices.IndexFunc(inv.Pools, func(p PoolView) bool { return p.Name == gp.Name }); i >= 0 {
+		cards = inv.Pools[i].Cards
+	}
+	// The trail names the pool and the cards as the page does (decision 42),
+	// and each action has its own confirmation.
+	var what, flash string
 	var err error
 	switch action {
 	case actionSetMaintenance:
-		inv, ok := s.inventoryView(w, r)
-		if !ok {
-			return
-		}
-		var cards []CardView
-		if i := slices.IndexFunc(inv.Pools, func(p PoolView) bool { return p.Name == gp.Name }); i >= 0 {
-			cards = inv.Pools[i].Cards
-		}
 		var names []string
+		field := r.PostForm.Get(formMaintenanceFrom)
 		if names, err = maintenanceCards(r.PostForm.Get(formMaintenanceTarget), cards); err == nil {
-			what, err = setMaintenance(&next.Spec, names, r.PostForm.Get(formMaintenanceFrom), s.now().UTC())
+			if err = setMaintenance(&next.Spec, names, field, s.now().UTC()); err == nil {
+				from, _ := time.Parse(maintenanceInput, field) // parsed by setMaintenance; the ISO form: the page shows it in the reader's zone (round 5)
+				what, flash = "maintenance on "+cardWords(names, cards)+" from "+from.UTC().Format(time.RFC3339), "maintenance-set"
+			}
 		}
 	case actionClearMaintenance:
-		what, err = clearMaintenance(&next.Spec, r.PostForm.Get(formMaintenanceCard))
+		card := r.PostForm.Get(formMaintenanceCard)
+		if err = clearMaintenance(&next.Spec, card); err == nil {
+			what, flash = "maintenance cleared on "+cardWords([]string{card}, cards), "maintenance-cleared"
+		}
 	}
 	if err != nil {
 		s.adminRefuse(w, r, id, routeAdminPools, "Back to the pools", http.StatusUnprocessableEntity, invalidTitle, err.Error()+".")
 		return
 	}
-	what = "Pool " + gp.Name + ": " + what
+	// Clearing frees the card (the rule of 5 Dec 2026): confirmed first.
+	if action == actionClearMaintenance && !s.confirmChange(w, r, id, change{
+		title: "Clear the maintenance of " + cardWords([]string{r.PostForm.Get(formMaintenanceCard)}, cards) + "?", verb: "Clear",
+		effects: []string{"The card takes reservations again: waiting requests are placed on it, and renewals are no longer bounded by the maintenance date."},
+		undo:    "It can be undone: put the card in maintenance again.", back: routeAdminPools + "#maintenance-" + gp.Name,
+	}) {
+		return
+	}
+	what = "Pool " + plainPoolTitle(inv.catalog, gp.Name) + ": " + what
 	addTrail(next, s.newTrailEntry(id, what, gp.Generation+1))
 	if !s.commitAdmin(w, r, id, next, false, routeAdminPools, "Back to the pools") {
 		return
 	}
 	s.adminAudit(r.Context(), id, verbUpdate, resourceGPUPools, "", gp.Name, clusterRef(kindGPUPool, next),
 		reasonAdminPoolSaved, what+" (by "+id.User+")", "what", what)
-	redirectDone(w, r, routeAdminPools+"#maintenance-"+gp.Name, "pool-saved")
+	redirectDone(w, r, routeAdminPools+"#maintenance-"+gp.Name, flash)
 }
 
 // maintenanceRow is a card of spec.maintenance on the Pools page.
@@ -287,8 +302,9 @@ type poolMaintenance struct {
 	Targets  []maintenanceTarget
 	Rows     []maintenanceRow
 	CopyText string
-	// Min is the earliest date the form proposes, the next minute in UTC.
-	Min string
+	// Min is the earliest date the form proposes, the next minute in UTC;
+	// Now the time now in UTC (HH:MM), beside the input's zone.
+	Min, Now string
 }
 
 // poolMaintenanceOf is the Maintenance block of the pool with object gp.
@@ -296,7 +312,22 @@ func poolMaintenanceOf(gp *v1alpha1.GPUPool, title string, cards []CardView, gas
 	m := poolMaintenance{Targets: maintenanceTargets(cards), Rows: maintenanceRows(gp, cards, gas, now)}
 	m.CopyText = maintenanceCopy(title, m.Rows)
 	m.Min = now.UTC().Truncate(time.Minute).Add(time.Minute).Format(maintenanceInput)
+	m.Now = now.UTC().Format("15:04")
 	return m
+}
+
+// cardWords names cards as the page does, "Card #2 (GPU-1)"; a value no
+// card of the pool has is named alone.
+func cardWords(ids []string, cards []CardView) string {
+	out := make([]string, 0, len(ids))
+	for _, id := range slices.Sorted(slices.Values(ids)) {
+		word := id
+		if i := slices.IndexFunc(cards, func(c CardView) bool { return c.Attribute == id }); i >= 0 {
+			word = fmt.Sprintf("Card #%d (%s)", cards[i].Number, id)
+		}
+		out = append(out, word)
+	}
+	return strings.Join(out, ", ")
 }
 
 // cardMaintenance is the earliest date from which a card holding a device

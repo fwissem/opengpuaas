@@ -1,10 +1,11 @@
-{{define "title"}}Admin: overview - OpenGPUaaS{{end}}
+{{define "title"}}Overview - OpenGPUaaS{{end}}
 {{define "head"}}<link rel="stylesheet" href="/static/charts.css">{{end}}
 {{define "overviewchart"}}{{if .Empty}}<p class="muted chart-empty">{{withLocalTimes .Empty}}</p>{{else}}{{.Chart}}{{end}}{{end}}
 {{define "content"}}
 <div class="page-header">
   <h1>Overview</h1>
   <p class="muted">Capacity, use and demand of the GPU pools over the last 30 days, from the pools' histories and the billing records. Days and hours are UTC.</p>
+  {{/* The requests waiting (decision 42), with the badge and the bell. */}}{{if .ApprovalsWaiting}}<p><a href="/admin/approvals">{{.ApprovalsWaiting}} Lifetime request{{if ne .ApprovalsWaiting 1}}s{{end}} waiting</a></p>{{end}}
 </div>
 {{with .AdminO}}
 <section class="card overview" id="capacity">
@@ -15,6 +16,7 @@
     <h3>{{.Title}}</h3>
     {{if .Capacity.Empty}}<p class="muted chart-empty">{{withLocalTimes .Capacity.Empty}}</p>{{else}}
     {{with .IdleToday}}<p class="overview-figure">{{.}}</p>{{end}}
+    {{with .Capacity.Note}}<p class="muted">{{withLocalTimes .}}</p>{{end}}
     <div class="chart-pair overview-charts">{{.Capacity.Chart}}{{template "overviewchart" .Idle}}</div>
     {{.Capacity.Table}}{{.Idle.Table}}
     {{end}}

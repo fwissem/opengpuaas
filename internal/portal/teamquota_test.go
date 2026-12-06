@@ -110,9 +110,8 @@ func TestNamespacesShowsTeamQuota(t *testing.T) {
 	t.Parallel()
 	s := quotaFixture(t)
 	body := namespacesBody(t, s)
-	card := cardOf(t, body, "team-b")
-	if !strings.Contains(card, "as of "+string(localTime(s.clk.Now()))) {
-		t.Errorf("the page does not say when the figures are from:\n%s", textOf(card))
+	if !strings.Contains(body, "as of "+string(localTime(s.clk.Now()))) {
+		t.Errorf("the page does not say when the figures are from:\n%s", textOf(mainContent(body)))
 	}
 	a := textOf(quotaRow(t, body, "team-b", "pool-a"))
 	for _, want := range []string{"open, default pool", "80 GB", "100 GB", "20 GB"} {
@@ -121,8 +120,12 @@ func TestNamespacesShowsTeamQuota(t *testing.T) {
 		}
 	}
 	b := textOf(quotaRow(t, body, "team-b", "pool-b"))
-	if !strings.Contains(b, "open, default pool") || !strings.Contains(b, "no limit") {
+	// Decision 42: the unit on a use of 0, "no limit" as the remainder.
+	if !strings.Contains(b, "open, default pool") || strings.Count(b, "no limit") != 2 || !strings.Contains(b, "0 GB") {
 		t.Errorf("pool-b row: %s", b)
+	}
+	if strings.Count(body, "Figures as of") != 1 || !strings.Contains(body, "; they can trail the cluster by a moment.") || strings.Contains(body, "The controller decides") {
+		t.Errorf("the figures' time is not said once for the page:\n%s", textOf(mainContent(body)))
 	}
 	for _, gone := range []string{"NoPoolAccess", "ResourceQuota", "Devices allowed"} {
 		if strings.Contains(body, gone) {
@@ -199,23 +202,39 @@ func TestNamespacesShowsNamespaceCap(t *testing.T) {
 	}
 }
 
-// TestNamespacesBarIsRedWhenOver: the usage bar carries the over class only
-// while the team holds more than its limit; no limit, no bar.
-func TestNamespacesBarIsRedWhenOver(t *testing.T) {
+// TestQuotaBarStates (decision 45): the bar beside "Team used" is drawn
+// against the limit: neutral below 80 %, the warning colour from 80 %, the
+// danger colour at 100 % with the words "Quota reached", and over the limit
+// with "over by"; no limit draws no bar. The administrator's team page shows
+// the same. The team holds 80Gi.
+func TestQuotaBarStates(t *testing.T) {
 	t.Parallel()
 	s := quotaFixture(t)
-	body := namespacesBody(t, s)
-	if row := quotaRow(t, body, "team-b", "pool-a"); !strings.Contains(row, `<progress class="bar" max="100" value="80">`) {
-		t.Errorf("within the limit: %s", row)
-	}
-	if row := quotaRow(t, body, "team-b", "pool-b"); strings.Contains(row, "<progress") {
+	const reached = "Quota reached: no new reservation in this pool until the team frees some"
+	if row := quotaRow(t, namespacesBody(t, s), "team-b", "pool-b"); strings.Contains(row, "<progress") {
 		t.Errorf("a bar without a limit: %s", row)
 	}
-	setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { q := qty("50Gi"); sp.TeamQuota = &q })
-	s.clk.Advance(InventoryCacheTTL)
-	row := quotaRow(t, namespacesBody(t, s), "team-b", "pool-a")
-	if !strings.Contains(row, `<progress class="bar bar-over" max="100" value="100">`) || !strings.Contains(textOf(row), "over by 30 GB") {
-		t.Errorf("over the limit: %s", row)
+	for _, tt := range []struct{ limit, bar, words string }{
+		{"200Gi", `<progress class="bar" max="100" value="40">`, ""},
+		{"100Gi", `<progress class="bar bar-warn" max="100" value="80">`, ""},
+		{"80Gi", `<progress class="bar bar-over" max="100" value="100">`, reached},
+		{"50Gi", `<progress class="bar bar-over" max="100" value="100">`, "over by 30 GB"},
+	} {
+		setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { q := qty(tt.limit); sp.TeamQuota = &q })
+		s.clk.Advance(InventoryCacheTTL)
+		row := quotaRow(t, namespacesBody(t, s), "team-b", "pool-a")
+		if !strings.Contains(row, tt.bar) || !strings.Contains(textOf(row), tt.words) {
+			t.Errorf("limit %s: want %s and %q in %s", tt.limit, tt.bar, tt.words, row)
+		}
+		if tt.words == "" && strings.Contains(row, "Quota reached") {
+			t.Errorf("limit %s: the words of a full quota: %s", tt.limit, textOf(row))
+		}
+		// The team page says the same, "Quota reached" at the limit and over it.
+		full := tt.limit == "80Gi" || tt.limit == "50Gi"
+		admin := s.do("GET", "/admin/teams/team-b", "root")
+		if admin.Code != 200 || !strings.Contains(admin.Body.String(), tt.bar) || full != strings.Contains(admin.Body.String(), reached) {
+			t.Errorf("limit %s: the team page: %d, want %s (%q): %s", tt.limit, admin.Code, tt.bar, tt.words, textOf(mainContent(admin.Body.String())))
+		}
 	}
 }
 
@@ -312,7 +331,7 @@ func TestNamespacesBannersForPoolAccessAndQuota(t *testing.T) {
 			if strings.Contains(body, `action="/namespaces/team-b/assignments/held/extend"`) {
 				t.Error("Extend offered while the renewal is held")
 			}
-			if !strings.Contains(body, `action="/namespaces/team-b/assignments/held/release"`) {
+			if !strings.Contains(body, `href="/namespaces/team-b/assignments/held/release?uid=`) {
 				t.Error("Release withdrawn")
 			}
 		})
@@ -468,22 +487,26 @@ func TestAssignSizesOverTheRemainingQuotaAreDisabled(t *testing.T) {
 	s.teamHolds("team-b2", "extra", "pool-a", "20Gi")
 	s.clk.Advance(InventoryCacheTTL)
 	body = s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
-	if strings.Contains(body, `<option value="20Gi"`) || !strings.Contains(textOf(body), "is over its GPU quota in pool pool-a") {
-		t.Errorf("sizes offered with nothing left: %s", textOf(body))
+	// Decision 42: the pool's display name, "your portal administrator", and
+	// no size before one is chosen.
+	noSize := "Team team-b is over its GPU quota in pool SIM-A 80 GB: it holds 100 GB of 100 GB (team-b2 80 GB, team-b 20 GB). No reservation is queued for quota: release one, or ask your portal administrator to raise the quota, then request again."
+	if strings.Contains(body, `<option value="20Gi"`) || !strings.Contains(textOf(body), noSize) || strings.Contains(textOf(body), "this request of") {
+		t.Errorf("sizes offered with nothing left, or the refusal is not the portal's: %s", textOf(body))
 	}
 }
 
 // TestAssignCourtesyRefusalUsesTheControllersWords: a request over the team's
-// remaining quota is refused with 409 and the controller's message, and
-// creates nothing; the controller stays the authority.
+// remaining quota is refused with 409 and the controller's figures in the
+// portal's words (decision 42), and creates nothing; the controller stays
+// the authority.
 func TestAssignCourtesyRefusalUsesTheControllersWords(t *testing.T) {
 	t.Parallel()
 	s := quotaFixture(t)
 	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "80Gi", "1h", ""), true)
 	got := textOf(rec.Body.String())
 	for _, want := range []string{
-		"team team-b is over its GPU quota in pool pool-a: it holds 80 GB of 100 GB (team-b2 60 GB, team-b 20 GB); this request of 80 GB would bring it to 160 GB.",
-		"No reservation is queued for quota",
+		"Team team-b is over its GPU quota in pool SIM-A 80 GB: it holds 80 GB of 100 GB (team-b2 60 GB, team-b 20 GB); a further 80 GB would bring it to 160 GB.",
+		"No reservation is queued for quota: release one, or ask your portal administrator to raise the quota, then request again.",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("the refusal lacks %q: %s", want, got)
@@ -503,11 +526,11 @@ func TestAssignCourtesyRefusalForANamespaceCap(t *testing.T) {
 		p.NamespaceCaps = []v1alpha1.NamespaceCap{{Namespace: "team-b", Memory: qty("30Gi")}}
 	})
 	body := s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
-	if !strings.Contains(textOf(body), "namespace team-b is capped at 30 GB in pool pool-a") {
+	if !strings.Contains(textOf(body), "Namespace team-b is capped at 30 GB in pool SIM-A 80 GB by team team-b: it holds 20 GB. Release one of its reservations, or ask your portal administrator to raise the cap.") {
 		t.Errorf("the page does not say the cap: %s", textOf(body))
 	}
 	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", ""), true)
-	want := "namespace team-b is capped at 30 GB in pool pool-a by team team-b: it holds 20 GB; this request of 20 GB would bring it to 40 GB."
+	want := "Namespace team-b is capped at 30 GB in pool SIM-A 80 GB by team team-b: it holds 20 GB; a further 20 GB would bring it to 40 GB."
 	if rec.Code != http.StatusConflict || !strings.Contains(textOf(rec.Body.String()), want) || len(s.kube.created) != 0 {
 		t.Errorf("POST: %d %s", rec.Code, textOf(rec.Body.String()))
 	}
@@ -622,12 +645,12 @@ func TestAssignWhenEverySizeIsOverTheQuota(t *testing.T) {
 	s.teamHolds("team-b2", "extra", "pool-a", "20Gi") // nothing left of 100Gi
 	s.clk.Advance(InventoryCacheTTL)
 	body := s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
-	if !strings.Contains(textOf(body), "is over its GPU quota in pool pool-a") || strings.Contains(mainContent(body), `method="post" action="/assign"`) {
+	if !strings.Contains(textOf(body), "is over its GPU quota in pool SIM-A 80 GB") || strings.Contains(mainContent(body), `method="post" action="/assign"`) {
 		t.Errorf("GET: %s", textOf(body))
 	}
 	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "", "1h", ""), true)
 	got := textOf(rec.Body.String())
-	if rec.Code != http.StatusConflict || !strings.Contains(got, "is over its GPU quota in pool pool-a") || strings.Contains(got, "Choose a size") || len(s.kube.created) != 0 {
+	if rec.Code != http.StatusConflict || !strings.Contains(got, "is over its GPU quota in pool SIM-A 80 GB") || strings.Contains(got, "Choose a size") || len(s.kube.created) != 0 {
 		t.Errorf("POST: %d %s (created %d)", rec.Code, got, len(s.kube.created))
 	}
 }
@@ -692,7 +715,7 @@ func TestNamespacesShowsDeviceNotPublished(t *testing.T) {
 			t.Errorf("%s offered on a slice no longer published", action)
 		}
 	}
-	if !strings.Contains(block, `action="/namespaces/team-b/assignments/gone/release"`) {
+	if !strings.Contains(block, `href="/namespaces/team-b/assignments/gone/release?uid=`) {
 		t.Error("Release withdrawn")
 	}
 	ga = s.kube.get("team-b", "gone")
@@ -741,7 +764,7 @@ func TestNamespacesShowsCardUnhealthy(t *testing.T) {
 			t.Errorf("%s offered on an unhealthy card", action)
 		}
 	}
-	if !strings.Contains(block, `action="/namespaces/team-b/assignments/sick/release"`) {
+	if !strings.Contains(block, `href="/namespaces/team-b/assignments/sick/release?uid=`) {
 		t.Error("Release withdrawn")
 	}
 	ga = s.kube.get("team-b", "sick")
