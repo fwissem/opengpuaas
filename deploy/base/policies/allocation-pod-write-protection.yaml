@@ -18,6 +18,11 @@
 # an overlay may rename, is a variable checked in the validation. Status
 # writes use pods/status and are not matched. Eviction, exec and attach are
 # covered by pod-access-protection.
+# Break-glass (decision 48): whoever may update this policy, and so could
+# disable it, may DELETE an allocation pod (one stuck on a dead node, say), so
+# that a cluster administrator is never locked out; CREATE and UPDATE stay
+# refused. The authorizer is asked only for a DELETE, by this policy's name,
+# and an authorizer error is a refusal (allowed() is false).
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -56,8 +61,14 @@ spec:
     # Settings: overlays patch these variables.
     - name: controllerServiceAccount
       expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
+    # Break-glass: a DELETE by whoever may update this policy.
+    - name: breakGlass
+      expression: >-
+        request.operation == "DELETE" &&
+        authorizer.group("admissionregistration.k8s.io").resource("validatingadmissionpolicies")
+          .name("allocation-pod-write-protection").check("update").allowed()
   validations:
-    - expression: request.userInfo.username == variables.controllerServiceAccount
+    - expression: request.userInfo.username == variables.controllerServiceAccount || variables.breakGlass
       message: "GPU claims and their reservations are managed by the GPU portal controller"
       reason: Forbidden
 ---

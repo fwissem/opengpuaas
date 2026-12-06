@@ -21,6 +21,11 @@
 # and is checked in the validation, since match conditions cannot read
 # variables. Status writes go through the status subresource, which a rule on
 # "resourceclaimtemplates" does not match.
+# Break-glass (decision 48): whoever may update this policy, and so could
+# disable it, may UPDATE and DELETE a GPU template, so that a cluster
+# administrator is never locked out. A template's spec is immutable, so an
+# update cannot widen what it requests; CREATE stays refused (but for the
+# admin-access shape on a protected class). An authorizer error is a refusal.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -50,6 +55,10 @@ spec:
       expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
     - name: pools
       expression: '["gpu-a.example.com", "gpu-b.example.com", "gpu-c.example.com"]'
+    # The protected DeviceClasses (decision 48), as in
+    # gpu-claim-write-protection. [] leaves the policy as it was before them.
+    - name: protectedDeviceClasses
+      expression: '[]'
     # The objects to look at: the new one, the deleted one, or both on UPDATE.
     - name: targets
       expression: >-
@@ -57,21 +66,38 @@ spec:
         request.operation == "DELETE" ? [oldObject] : [object, oldObject]
     # requests is null, not absent, in a template that requests nothing:
     # has() is true then, and only the type check keeps exists() from
-    # failing closed on it (F16).
+    # failing closed on it (F16). Pools and protected classes as in
+    # gpu-claim-write-protection: a template whose every request asks admin
+    # access, with no device configuration and no constraint, passes for a
+    # protected class, never for a pool.
     - name: requestsGPU
       expression: >-
         variables.targets.exists(t,
           has(t.spec.spec.devices) && has(t.spec.spec.devices.requests) &&
           type(t.spec.spec.devices.requests) == list &&
-          t.spec.spec.devices.requests.exists(r,
+          (t.spec.spec.devices.requests.exists(r,
             (has(r.exactly) && r.exactly.deviceClassName in variables.pools) ||
-            (has(r.firstAvailable) && r.firstAvailable.exists(s, s.deviceClassName in variables.pools))))
+            (has(r.firstAvailable) && r.firstAvailable.exists(s, s.deviceClassName in variables.pools))) ||
+           (t.spec.spec.devices.requests.exists(r,
+             (has(r.exactly) && r.exactly.deviceClassName in variables.protectedDeviceClasses) ||
+             (has(r.firstAvailable) && r.firstAvailable.exists(s, s.deviceClassName in variables.protectedDeviceClasses))) &&
+            !(t.spec.spec.devices.requests.all(r, has(r.exactly) && has(r.exactly.adminAccess) && r.exactly.adminAccess == true) &&
+              (!has(t.spec.spec.devices.config) || type(t.spec.spec.devices.config) != list || size(t.spec.spec.devices.config) == 0) &&
+              (!has(t.spec.spec.devices.constraints) || type(t.spec.spec.devices.constraints) != list || size(t.spec.spec.devices.constraints) == 0)))))
+    # Break-glass: an UPDATE or DELETE by whoever may update this policy.
+    - name: breakGlass
+      expression: >-
+        request.operation in ["UPDATE", "DELETE"] &&
+        authorizer.group("admissionregistration.k8s.io").resource("validatingadmissionpolicies")
+          .name("gpu-claim-template-write-protection").check("update").allowed()
   validations:
-    - expression: request.userInfo.username == variables.controllerServiceAccount || !variables.requestsGPU
+    - expression: request.userInfo.username == variables.controllerServiceAccount || !variables.requestsGPU || variables.breakGlass
       message: "GPU claims and their reservations are managed by the GPU portal controller"
       messageExpression: >-
         "GPU claims and their reservations are managed by the GPU portal controller (GPU pools: " +
-        variables.pools.join(", ") + "); request a GPU with a GPUReservation"
+        variables.pools.join(", ") + "); request a GPU with a GPUReservation" +
+        (variables.protectedDeviceClasses.size() > 0 ? " (protected DeviceClasses: " +
+        variables.protectedDeviceClasses.join(", ") + ")" : "")
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1

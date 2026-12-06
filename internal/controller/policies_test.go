@@ -452,8 +452,22 @@ func TestPolicyExemptWriters(t *testing.T) {
 			t.Fatalf("create %T: %v", obj, err)
 		}
 	}
+	// The identities get the rights of the edit role on claims, templates
+	// and pods through a group, not system:masters: a cluster administrator
+	// passes the claim policies' break-glass (decision 48), which would hide
+	// a near-miss name here.
+	const writersGroup = "envtest-exempt-writers"
+	bindClusterRole(t, ns, testWorkloadsRole, rbacv1.Subject{Kind: rbacv1.GroupKind, APIGroup: rbacv1.GroupName, Name: writersGroup})
+	eventually(t, waitTimeout, "the writers group may delete claims in "+ns, func(ctx context.Context) (bool, string) {
+		sar := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{User: "probe", Groups: []string{writersGroup},
+			ResourceAttributes: &authorizationv1.ResourceAttributes{Namespace: ns, Verb: "delete", Group: "resource.k8s.io", Resource: "resourceclaims"}}}
+		if err := adminClient.Create(ctx, sar); err != nil {
+			return false, err.Error()
+		}
+		return sar.Status.Allowed, sar.Status.Reason
+	})
 	as := func(user string) client.Client {
-		return clientAs(t, rest.ImpersonationConfig{UserName: user, Groups: []string{"system:masters"}})
+		return clientAs(t, rest.ImpersonationConfig{UserName: user, Groups: []string{"system:authenticated", writersGroup}})
 	}
 	kubeSystem := func(name string) string { return "system:serviceaccount:kube-system:" + name }
 	editedClaim := func() *resourcev1.ResourceClaim {

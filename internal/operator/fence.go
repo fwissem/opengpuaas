@@ -119,7 +119,7 @@ const trustedExpression = `!has(oldObject.status) || !has(oldObject.status.untru
 // whole); a property named like a CEL reserved word is escaped.
 func migOnlyExpression() string {
 	var parts []string
-	for _, f := range []string{"__namespace__", "images", "route", "pools", "acknowledgedDeviceClasses", "extendedResourceNames",
+	for _, f := range []string{"__namespace__", "images", "route", "pools", "acknowledgedDeviceClasses", "protectedDeviceClasses", "extendedResourceNames",
 		"attributes", "teamLabel", "organisationLabel", "newPoolsDefault", "levelLabel", "levels", "expiryGrace", "idle", "activity",
 		"billing", "reservations", "placement", "secrets", "resources", "nodePlacement", "allocationPod", "reviewed"} {
 		parts = append(parts, fmt.Sprintf("has(object.spec.%[1]s) == has(oldObject.spec.%[1]s) && (!has(object.spec.%[1]s) || object.spec.%[1]s == oldObject.spec.%[1]s)", f))

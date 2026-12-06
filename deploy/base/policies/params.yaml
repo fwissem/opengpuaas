@@ -74,6 +74,14 @@ data:
   # The pools a GPUReservation may name in spec.pool, comma-separated: the
   # controller's --pools.
   pools: gpu-a.example.com,gpu-b.example.com,gpu-c.example.com
+  # The protected DeviceClasses, comma-separated (decision 48): classes that
+  # are not pools and are never offered, but through which no user claims
+  # either, such as the GPU Operator's gpu.nvidia.com, mig.nvidia.com and
+  # vfio.gpu.nvidia.com. Keep it equal to the protectedDeviceClasses literal
+  # of gpu-claim-write-protection, gpu-claim-template-write-protection and
+  # gpu-extended-resource-protection (preflight check 15); never a pool. The
+  # controller and the portal read it; no policy does. Empty: none.
+  protectedDeviceClasses: ""
   # The service level label key (it differs from teamLabel and
   # organisationLabel) and the levels, lowest first, comma-separated: the
   # first is where every namespace starts and opens the default pools; each

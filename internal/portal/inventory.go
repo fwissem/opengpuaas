@@ -1114,7 +1114,9 @@ func inventoryPage(v *InventoryView, now time.Time, admin bool, mine *readerTeam
 	return &page, legend
 }
 
-// allocatedBy are the devices claims hold, by resource pool and name.
+// allocatedBy are the devices claims hold, by resource pool and name. A
+// result with admin access holds nothing: Kubernetes does not count it as in
+// use (decision 48), as inventory.Build does not.
 func allocatedBy(claims []resourcev1.ResourceClaim) map[[2]string]bool {
 	out := map[[2]string]bool{}
 	for _, c := range claims {
@@ -1122,7 +1124,9 @@ func allocatedBy(claims []resourcev1.ResourceClaim) map[[2]string]bool {
 			continue
 		}
 		for _, r := range c.Status.Allocation.Devices.Results {
-			out[[2]string{r.Pool, r.Device}] = true
+			if r.AdminAccess == nil || !*r.AdminAccess {
+				out[[2]string{r.Pool, r.Device}] = true
+			}
 		}
 	}
 	return out

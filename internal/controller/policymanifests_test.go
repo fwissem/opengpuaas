@@ -34,9 +34,9 @@ import (
 // ConfigMap or needs none.
 var policySettings = map[string][]string{
 	"policy-params-protection":            nil,
-	"gpu-claim-write-protection":          {"controllerServiceAccount", "pools"},
-	"gpu-claim-template-write-protection": {"controllerServiceAccount", "pools"},
-	"gpu-extended-resource-protection":    {"pools"},
+	"gpu-claim-write-protection":          {"controllerServiceAccount", "pools", "protectedDeviceClasses"},
+	"gpu-claim-template-write-protection": {"controllerServiceAccount", "pools", "protectedDeviceClasses"},
+	"gpu-extended-resource-protection":    {"pools", "extendedResourceNames", "protectedDeviceClasses"},
 	"allocation-pod-write-protection":     {"controllerServiceAccount"},
 	"pod-access-protection":               {"controllerServiceAccount"},
 	"gpureservation-policy":               nil,
@@ -162,6 +162,11 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 		"teamLabel":                   strconv.Quote(teams.DefaultTeamKey),
 		// The kustomization's namespace, where the billing records live.
 		"applicationNamespace": strconv.Quote("opengpuaas"),
+		// None in base: a class's spec.extendedResourceName, and the
+		// protected classes (decision 48), whose [] leaves the policies as
+		// they were before them.
+		"extendedResourceNames":  "[]",
+		"protectedDeviceClasses": "[]",
 	}
 	// The values the parameter ConfigMap must have.
 	param := map[string]string{
@@ -261,7 +266,11 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 				}
 				// Exactly these keys: a key left behind (the 0.1 opt-out
 				// label's among them) or one added without a check fails.
-				wantKeys := append(slices.Collect(maps.Keys(param)), teams.ParamOrgLabel)
+				// The protected classes: none in base, as in the literals.
+				if v, ok := o.Data[ParamProtectedDeviceClasses]; !ok || v != "" {
+					t.Errorf("ConfigMap %s: %s = %q (set %v), want \"\"", o.Name, ParamProtectedDeviceClasses, v, ok)
+				}
+				wantKeys := append(slices.Collect(maps.Keys(param)), teams.ParamOrgLabel, ParamProtectedDeviceClasses)
 				if got := slices.Sorted(maps.Keys(o.Data)); !slices.Equal(got, slices.Sorted(slices.Values(wantKeys))) {
 					t.Errorf("ConfigMap %s has the keys %v, want %v", o.Name, got, slices.Sorted(slices.Values(wantKeys)))
 				}

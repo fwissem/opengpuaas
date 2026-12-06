@@ -11,6 +11,12 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - ../../base
+# Driver D, two card models under one driver and a broad protected class
+# (decision 48, patch 0006); whole GPUs in both modes. And a broad protected
+# class over pool C's driver, the NVIDIA shape.
+components:
+  - ../../components/models-d
+  - ../../components/protected-c
 patches:
   - patch: |-
       apiVersion: v1

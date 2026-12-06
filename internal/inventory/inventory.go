@@ -531,7 +531,9 @@ type sliceDevice struct {
 // claims are the claims to account for. Each allocation result naming a
 // device of the driver marks the device allocated and takes what it consumes
 // off its counter set, whatever class it was allocated through. A device
-// named by several claims is counted once.
+// named by several claims is counted once. A result with admin access is
+// not: Kubernetes does not count such an allocation as in use (a monitoring
+// agent's claim on every device, decision 48), so neither does the pool.
 func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, allSlices []resourcev1.ResourceSlice, claims []resourcev1.ResourceClaim, opts Options) (*Pool, error) {
 	var compiled []dracel.CompilationResult
 	for i, sel := range class.Spec.Selectors {
@@ -589,7 +591,7 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 			continue
 		}
 		for _, r := range a.Devices.Results {
-			if r.Driver == driver {
+			if r.Driver == driver && !ptr.Deref(r.AdminAccess, false) {
 				allocated[deviceKey{r.Pool, r.Device}] = true
 			}
 		}

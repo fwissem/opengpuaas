@@ -136,6 +136,11 @@ type Settings struct {
 	// AcknowledgedDeviceClasses are the DeviceClasses outside the pools
 	// that the bypass check skips (spec.acknowledgedDeviceClasses).
 	AcknowledgedDeviceClasses []string
+	// ProtectedDeviceClasses are the DeviceClasses that are not pools but
+	// that the users' write protection covers (spec.protectedDeviceClasses,
+	// decision 48): the policy literal protectedDeviceClasses and the
+	// parameter ConfigMap key of the same name.
+	ProtectedDeviceClasses []string
 	// PublicURL is https://<route host>, known once the Route has a host.
 	PublicURL string
 }
@@ -181,6 +186,7 @@ func FromSpec(spec v1alpha1.OpenGPUaaSSpec, images Images) Settings {
 
 		AllocationPodTolerationKeys: slices.Clone(spec.AllocationPod.TolerationKeys),
 		AcknowledgedDeviceClasses:   slices.Clone(spec.AcknowledgedDeviceClasses),
+		ProtectedDeviceClasses:      slices.Clone(spec.ProtectedDeviceClasses),
 	}
 	if spec.Attributes.Position != nil {
 		s.PositionAttribute = *spec.Attributes.Position
@@ -306,6 +312,12 @@ func (s Settings) Validate(operatorNamespace, ingressDomain string) error {
 	}
 	validateNameList(add, "pools", s.Pools, maxPools)
 	validateNameList(add, "acknowledgedDeviceClasses", s.AcknowledgedDeviceClasses, maxAcknowledgedClasses)
+	validateNameList(add, "protectedDeviceClasses", s.ProtectedDeviceClasses, maxAcknowledgedClasses)
+	for _, c := range s.ProtectedDeviceClasses {
+		if slices.Contains(s.Pools, c) {
+			add("protectedDeviceClasses: %q is a pool: a protected class is never offered, list it in one of the two", c)
+		}
+	}
 	seen := map[string]bool{}
 	for _, n := range s.ExtendedResourceNames {
 		if msgs := validation.IsQualifiedName(n); len(msgs) > 0 || !strings.Contains(n, "/") {
@@ -421,6 +433,7 @@ func (s Settings) PolicySettings() v1alpha1.OpenGPUaaSSettings {
 	return v1alpha1.OpenGPUaaSSettings{
 		Pools: slices.Clone(s.Pools), TeamLabel: s.TeamLabel, AllocationPodImage: s.AllocationPodImage,
 		AllocationPodTolerationKeys: slices.Clone(s.AllocationPodTolerationKeys),
+		ProtectedDeviceClasses:      slices.Clone(s.ProtectedDeviceClasses),
 	}
 }
 
@@ -430,6 +443,7 @@ func (s Settings) WithPolicySettings(p v1alpha1.OpenGPUaaSSettings) Settings {
 	s.TeamLabel = p.TeamLabel
 	s.AllocationPodImage = p.AllocationPodImage
 	s.AllocationPodTolerationKeys = slices.Clone(p.AllocationPodTolerationKeys)
+	s.ProtectedDeviceClasses = slices.Clone(p.ProtectedDeviceClasses)
 	return s
 }
 
@@ -466,6 +480,14 @@ func TransitionalPolicySettings(carried *v1alpha1.OpenGPUaaSSettings, desired v1
 			t.AllocationPodTolerationKeys = append(t.AllocationPodTolerationKeys, k)
 		}
 	}
+	// The protected classes of both lists: a removal loosens only at the
+	// tightening, an addition protects at once.
+	t.ProtectedDeviceClasses = slices.Clone(desired.ProtectedDeviceClasses)
+	for _, c := range carried.ProtectedDeviceClasses {
+		if !slices.Contains(t.ProtectedDeviceClasses, c) {
+			t.ProtectedDeviceClasses = append(t.ProtectedDeviceClasses, c)
+		}
+	}
 	return WithFallbacks(t, desired)
 }
 
@@ -478,6 +500,7 @@ func WithFallbacks(carried, desired v1alpha1.OpenGPUaaSSettings) v1alpha1.OpenGP
 	t := carried
 	t.Pools = slices.Clone(carried.Pools)
 	t.AllocationPodTolerationKeys = slices.Clone(carried.AllocationPodTolerationKeys)
+	t.ProtectedDeviceClasses = slices.Clone(carried.ProtectedDeviceClasses)
 	if len(t.Pools) == 0 {
 		t.Pools = slices.Clone(desired.Pools)
 	}
@@ -523,6 +546,14 @@ func CarriedPolicySettings(live []*unstructured.Unstructured) *v1alpha1.OpenGPUa
 						}
 					}
 				}
+			case "protectedDeviceClasses":
+				if strings.HasPrefix(strings.TrimSpace(expr), "[") {
+					for _, p := range values {
+						if len(validation.IsDNS1123Subdomain(p)) == 0 && !slices.Contains(c.ProtectedDeviceClasses, p) {
+							c.ProtectedDeviceClasses = append(c.ProtectedDeviceClasses, p)
+						}
+					}
+				}
 			case "allocationPodTolerationKeys":
 				if strings.HasPrefix(strings.TrimSpace(expr), "[") {
 					for _, k := range values {
@@ -549,7 +580,8 @@ func CarriedPolicySettings(live []*unstructured.Unstructured) *v1alpha1.OpenGPUa
 // SamePolicySettings tells whether two policy settings are equal.
 func SamePolicySettings(a, b v1alpha1.OpenGPUaaSSettings) bool {
 	return slices.Equal(a.Pools, b.Pools) && a.TeamLabel == b.TeamLabel && a.AllocationPodImage == b.AllocationPodImage &&
-		slices.Equal(a.AllocationPodTolerationKeys, b.AllocationPodTolerationKeys)
+		slices.Equal(a.AllocationPodTolerationKeys, b.AllocationPodTolerationKeys) &&
+		slices.Equal(a.ProtectedDeviceClasses, b.ProtectedDeviceClasses)
 }
 
 // formatDuration writes a duration the way deploy/base does: 168h, 5m,

@@ -199,6 +199,10 @@ func OwnRules() ([]rbacv1.PolicyRule, error) {
 		rule("rbac.authorization.k8s.io", strs("clusterroles"), strs("get", "patch", "delete"), names("ClusterRole")...),
 		rule("rbac.authorization.k8s.io", strs("clusterrolebindings"), strs("get", "patch", "delete"), names("ClusterRoleBinding", AdminsBinding)...),
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("create")),
+		// Never update on these policies: whoever may update
+		// gpu-claim-write-protection, gpu-claim-template-write-protection or
+		// allocation-pod-write-protection passes their break-glass (decision
+		// 48), and the operator must not (TestOperatorHasNoBreakGlass).
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies"), strs("get", "patch", "delete"), names("ValidatingAdmissionPolicy")...),
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicybindings"), strs("get", "patch", "delete"), names("ValidatingAdmissionPolicyBinding")...),
 		// policy-params-protection admits a write of the parameter

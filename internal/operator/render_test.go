@@ -295,7 +295,7 @@ func TestRenderAppliesSettings(t *testing.T) {
 		"idleRelease": "Off", "idleReleaseDelay": "6h", "controllerServiceAccount": ctrlSA, "portalServiceAccount": portalSA,
 		"levelLabel": "example.com/tier", "levels": "bronze,silver", "billingRetentionMonths": "24", "reservationCreationsPerHour": "5",
 		"timedDefault.bronze": "1h", "timedMaximum.bronze": "8h", "timedDefault.silver": "72h", "timedMaximum.silver": "720h",
-		"migMode": "Static", "migTechnologyPreviewAcknowledged": "false"}
+		"migMode": "Static", "migTechnologyPreviewAcknowledged": "false", "protectedDeviceClasses": ""}
 	if !reflect.DeepEqual(cm.Data, wantCM) {
 		t.Errorf("parameters %v, want %v", cm.Data, wantCM)
 	}
@@ -385,7 +385,7 @@ func TestConfigMapsCarryOnlyOperatorKeys(t *testing.T) {
 		slices.Sort(keys)
 		want := []string{"billingRetentionMonths", "controllerServiceAccount", "idleRelease", "idleReleaseDelay", "idleThreshold",
 			"levelLabel", "levels", "migMode", "migTechnologyPreviewAcknowledged", "newPoolsDefault", "organisationLabel", "pools",
-			"portalServiceAccount", "reservationCreationsPerHour", "teamLabel",
+			"portalServiceAccount", "protectedDeviceClasses", "reservationCreationsPerHour", "teamLabel",
 			"timedDefault.bronze", "timedDefault.silver", "timedMaximum.bronze", "timedMaximum.silver"}
 		if !slices.Equal(keys, want) {
 			t.Errorf("ConfigMap %s applies keys %v, want %v", u.GetName(), keys, want)

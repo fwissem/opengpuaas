@@ -30,6 +30,9 @@ import (
 //	E2E_OLM=1                       run it
 //	E2E_OLM_CATALOG_IMAGE=<ref>     catalog image, by digest (required)
 //	E2E_OLM_POOLS=<a,b>             DeviceClasses to offer (required, must exist)
+//	E2E_OLM_PROTECTED=<a,b>         protected DeviceClasses (decision 48); on the
+//	                                simulated driver vendor.gpu-c.example.com and
+//	                                vendor.gpu-d.example.com, or the install is held
 //	E2E_OLM_CHANNEL=<channel>       subscription channel (default stable)
 //
 // Fresh means: no namespace opengpuaas or opengpuaas-operator, no
@@ -195,7 +198,17 @@ func TestOLMInstall(t *testing.T) {
 		StringData: map[string]string{"session_secret": randomSecret(t, 24)}})
 	create(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: olmAppNS, Name: "opengpuaas-portal-oauth-client"},
 		StringData: map[string]string{"client_secret": randomSecret(t, 32)}})
-	cr := &v1alpha1.OpenGPUaaS{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.OpenGPUaaSName}, Spec: v1alpha1.OpenGPUaaSSpec{Pools: pools}}
+	// The protected classes (decision 48), as the development install has
+	// them: the simulated driver ships a broad class over pool C's driver,
+	// which holds the install unless it is protected.
+	var protected []string
+	for _, p := range strings.Split(os.Getenv("E2E_OLM_PROTECTED"), ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			protected = append(protected, p)
+		}
+	}
+	cr := &v1alpha1.OpenGPUaaS{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.OpenGPUaaSName},
+		Spec: v1alpha1.OpenGPUaaSSpec{Pools: pools, ProtectedDeviceClasses: protected}}
 	create(cr)
 	// Removal order on the way out: the OpenGPUaaS (the operator removes the
 	// application), then the operator (registered first, so it runs last).

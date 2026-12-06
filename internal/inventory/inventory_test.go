@@ -120,6 +120,18 @@ func allocatedOn(name, drv, pool, dev string) resourcev1.ResourceClaim {
 	}
 }
 
+// adminOn is a claim whose results hold the devices of the driver's pool
+// node with admin access.
+func adminOn(name string, devs ...string) resourcev1.ResourceClaim {
+	c := resourcev1.ResourceClaim{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "nvidia-gpu-operator"},
+		Status: resourcev1.ResourceClaimStatus{Allocation: &resourcev1.AllocationResult{}}}
+	for _, d := range devs {
+		c.Status.Allocation.Devices.Results = append(c.Status.Allocation.Devices.Results,
+			resourcev1.DeviceRequestAllocationResult{Request: "admin-gpus", Driver: driver, Pool: node, Device: d, AdminAccess: ptr.To(true)})
+	}
+	return c
+}
+
 // sizes renders the sizes as "memory:free/total", smallest first.
 func sizes(p *Pool) string {
 	var parts []string
@@ -174,6 +186,12 @@ func TestBuildSizesAndFree(t *testing.T) {
 				allocatedOn("b", "gpu-b.example.com", node, "gpu-0-full"),
 				allocatedOn("c", driver, "node-z", "gpu-0-full"),
 			}, "40Gi:2/2 80Gi:1/1"},
+		// Kubernetes does not count an admin-access allocation as in use
+		// (the GPU Operator's DCGM exporter holds every GPU that way).
+		{"admin-access allocations are not in use",
+			simCards(1, 2), []resourcev1.ResourceClaim{adminOn("dcgm", "gpu-0-full", "gpu-0-partition-0")}, "40Gi:2/2 80Gi:1/1"},
+		{"an admin-access result next to a plain one: only the plain one counts",
+			simCards(1, 2), []resourcev1.ResourceClaim{adminOn("dcgm", "gpu-0-full"), allocatedOn("mine", driver, node, "gpu-0-partition-0")}, "40Gi:1/2 80Gi:0/1"},
 		{"claim without allocation is ignored",
 			simCards(1, 2), []resourcev1.ResourceClaim{{ObjectMeta: metav1.ObjectMeta{Name: "pending"}}}, "40Gi:2/2 80Gi:1/1"},
 		{"devices without counters",

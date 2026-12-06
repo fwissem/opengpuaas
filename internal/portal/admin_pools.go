@@ -148,8 +148,10 @@ type modelKey struct{ driver, model string }
 // returns, for the drivers of the configured pools, the card models whose
 // devices are not all selected by a configured pool. Every device is
 // evaluated against every DeviceClass, as the inventory evaluates
-// selectors, on the newest generation of each resource pool.
-func (i *Inventory) modelsWithoutPool(ctx context.Context) ([]unpooledModel, error) {
+// selectors, on the newest generation of each resource pool. A protected
+// class (decision 48) is never offered: it is not named among the classes
+// that already select a model, so the model gets its per-model manifest.
+func (i *Inventory) modelsWithoutPool(ctx context.Context, protected []string) ([]unpooledModel, error) {
 	var sl resourcev1.ResourceSliceList
 	if err := i.reader.List(ctx, &sl); err != nil {
 		return nil, fmt.Errorf("list resource slices: %w", err)
@@ -253,7 +255,7 @@ func (i *Inventory) modelsWithoutPool(ctx context.Context) ([]unpooledModel, err
 		}
 		for j := range classes.Items {
 			name := classes.Items[j].Name
-			if slices.Contains(i.pools, name) {
+			if slices.Contains(i.pools, name) || slices.Contains(protected, name) {
 				continue
 			}
 			if slices.ContainsFunc(devices[mk], func(d deviceRef) bool { return selected[name][d] }) {
@@ -349,15 +351,15 @@ type adminPoolsPage struct {
 
 func (s *Server) handleAdminPoolsPage(w http.ResponseWriter, r *http.Request) {
 	id, _ := auth.FromContext(r.Context())
-	models, err := s.inventory.modelsWithoutPool(r.Context())
+	data, perr := s.readParams(r.Context())
+	params := s.paramsOrNil(data, perr)
+	models, err := s.inventory.modelsWithoutPool(r.Context(), controller.ParsePools(params[controller.ParamProtectedDeviceClasses]))
 	if err != nil {
 		s.log.Error("reading the card models failed", "error", err)
 		s.refuseUnavailable(w, r)
 		return
 	}
 	page := &adminPoolsPage{Pools: s.cfg.Pools}
-	data, perr := s.readParams(r.Context())
-	params := s.paramsOrNil(data, perr)
 	if params == nil {
 		page.PoolsProblem = "The pools of the policy parameters cannot be read, so the portal cannot tell that its pools are the controller's: no allowlist is shown."
 	} else if controllerPools := controller.ParsePools(params["pools"]); !slices.Equal(controllerPools, s.cfg.Pools) {

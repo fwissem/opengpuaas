@@ -300,7 +300,15 @@ replacements:
 #       - op: replace
 #         path: /data/migMode
 #         value: Static
-#   # variables[0] controllerServiceAccount, [1] pools
+#       # The protected DeviceClasses (decision 48): a driver's or operator's
+#       # own broad classes, never pools, through which no user claims, such
+#       # as the GPU Operator's (deploy/overlays/nvidia-example sets them).
+#       # Comma-separated, equal to the protectedDeviceClasses literal [2] of
+#       # the three policies below (preflight check 15); empty: none.
+#       - op: replace
+#         path: /data/protectedDeviceClasses
+#         value: gpu.nvidia.com,mig.nvidia.com,vfio.gpu.nvidia.com
+#   # variables[0] controllerServiceAccount, [1] pools, [2] protectedDeviceClasses
 #   - target:
 #       kind: ValidatingAdmissionPolicy
 #       name: gpu-claim-write-protection
@@ -311,7 +319,10 @@ replacements:
 #       - op: replace
 #         path: /spec/variables/1/expression
 #         value: '["gpu-a.example.com", "gpu-b.example.com", "gpu-c.example.com"]'
-#   # variables[0] controllerServiceAccount, [1] pools
+#       - op: replace
+#         path: /spec/variables/2/expression
+#         value: '["gpu.nvidia.com", "mig.nvidia.com", "vfio.gpu.nvidia.com"]'
+#   # variables[0] controllerServiceAccount, [1] pools, [2] protectedDeviceClasses
 #   - target:
 #       kind: ValidatingAdmissionPolicy
 #       name: gpu-claim-template-write-protection
@@ -322,8 +333,11 @@ replacements:
 #       - op: replace
 #         path: /spec/variables/1/expression
 #         value: '["gpu-a.example.com", "gpu-b.example.com", "gpu-c.example.com"]'
+#       - op: replace
+#         path: /spec/variables/2/expression
+#         value: '["gpu.nvidia.com", "mig.nvidia.com", "vfio.gpu.nvidia.com"]'
 #   # variables[0] pools, [1] extendedResourceNames (the class's
-#   # spec.extendedResourceName, if it sets one)
+#   # spec.extendedResourceName, if it sets one), [2] protectedDeviceClasses
 #   - target:
 #       kind: ValidatingAdmissionPolicy
 #       name: gpu-extended-resource-protection
@@ -334,6 +348,9 @@ replacements:
 #       - op: replace
 #         path: /spec/variables/1/expression
 #         value: '["example.com/gpu"]'
+#       - op: replace
+#         path: /spec/variables/2/expression
+#         value: '["gpu.nvidia.com", "mig.nvidia.com", "vfio.gpu.nvidia.com"]'
 #   # variables[0] controllerServiceAccount, [1] pools, [2] portalServiceAccount
 #   - target:
 #       kind: ValidatingAdmissionPolicy
