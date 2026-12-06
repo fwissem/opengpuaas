@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
@@ -26,6 +27,14 @@ import (
 // ever. An entry is stale when no pod has its name and UID: the pod is gone,
 // or another pod took its name. A pod that exists, whatever its state, keeps
 // its entry; a pod still terminating keeps the device until it is gone.
+
+// eventStaleConsumerPruned is the Normal event of each prune this controller
+// makes (decision 47), next to opengpuaas_claim_stale_consumers_pruned_total:
+// the trail of its own, legitimate prunes (the allocation pod's entry once
+// per reservation, then each finished pod). A stolen token writes the claim
+// directly and produces neither; that is found in the API server's audit
+// log, by a pod-entry removal with no matching event.
+const eventStaleConsumerPruned = "StaleConsumerPruned"
 
 // maxPodReads bounds the reads of one check: a claim with more pod entries
 // is checked with one metadata list of the namespace's pods, and only the
@@ -163,6 +172,21 @@ func (r *GPUReservationReconciler) pruneStaleConsumers(ctx context.Context, ga *
 		"pods", names, "assignment", ga.Name)
 	// Counted at once, not with the status write: the prune is done (L1).
 	staleConsumersPruned.WithLabelValues(ga.Spec.Pool).Add(float64(len(names)))
+	// One event per prune, an action already taken: emitted even if the status
+	// write fails (security review L1: one per entry would use up the
+	// reservation's event budget).
+	r.actionEvent(ga, corev1.EventTypeNormal, eventStaleConsumerPruned, "%s", pruneMessage(claim.Name, names))
 	claim.ResourceVersion = fresh.ResourceVersion
 	claim.Status.ReservedFor = fresh.Status.ReservedFor
+}
+
+// pruneMessage is the event of a prune: the claim and the pods, at most five
+// named.
+func pruneMessage(claim string, names []string) string {
+	const shown = 5
+	list := strings.Join(names[:min(len(names), shown)], ", ")
+	if len(names) > shown {
+		list += fmt.Sprintf(" and %d more", len(names)-shown)
+	}
+	return fmt.Sprintf("removed from claim %s the reservedFor entries of pods that are gone (%d): %s", claim, len(names), list)
 }

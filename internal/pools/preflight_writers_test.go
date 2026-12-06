@@ -97,3 +97,58 @@ func TestNamespaceWritersWhoCanJSON(t *testing.T) {
 		t.Errorf("awk printed\n%s\nwant\n%s", got, want)
 	}
 }
+
+// stubOC writes an executable oc into a new directory and returns the
+// environment that puts it first on PATH: the script under test then talks
+// to the stub, never to a cluster.
+func stubOC(t *testing.T, script string) []string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "oc"), []byte("#!/bin/bash\n"+script), 0o700); err != nil { //nolint:gosec // an executable stub of the test
+		t.Fatal(err)
+	}
+	return append(os.Environ(), "LC_ALL=C", "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// TestNamespaceWritersHintQuoted runs check 16 alone against a stub oc
+// whose who-can answers name the GPU Operator's ServiceAccount and a user
+// whose name is a shell command substitution (security review M3): the
+// FAIL line offers only the safe name, single-quoted with the earlier
+// acknowledgment (a quote in it escaped), and names the other as not
+// offered. Nothing runs the substitution.
+func TestNamespaceWritersHintQuoted(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatalf("bash is needed to test scripts/preflight.sh: %v", err)
+	}
+	env := stubOC(t, `case "$1 $2" in
+"whoami "*) echo admin ;;
+"get namespaces") echo team-a ;;
+"adm policy")
+  if [ "$4" = escalate ]; then echo '{"users": [], "groups": ["system:masters"]}'
+  else echo '{"users": ["system:serviceaccount:nvidia-gpu-operator:gpu-operator", "x$(touch pwned)"], "groups": []}'; fi ;;
+*) exit 1 ;;
+esac
+`)
+	work := t.TempDir()
+	script, err := filepath.Abs(filepath.Join("..", "..", "scripts", "preflight.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), bash, filepath.ToSlash(script), "--check", "namespace-writers")
+	cmd.Dir = work
+	cmd.Env = append(env, "PREFLIGHT_ACKNOWLEDGED_NAMESPACE_WRITERS=user:o'brien")
+	b, _ := cmd.CombinedOutput() // check 16 fails here by design
+	out := strings.ReplaceAll(string(b), "\r\n", "\n")
+	for _, want := range []string{
+		`PREFLIGHT_ACKNOWLEDGED_NAMESPACE_WRITERS='user:o'\''brien,serviceaccount:nvidia-gpu-operator/gpu-operator'`,
+		"Not offered for acknowledgment, their names have unusual characters: user x$(touch pwned)",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("no %q in:\n%s", want, out)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(work, "pwned")); err == nil {
+		t.Error("the subject name was run as a command")
+	}
+}

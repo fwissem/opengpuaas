@@ -252,6 +252,9 @@ func TestPreflightMIGModeFixtures(t *testing.T) {
 	dynamic := migFixture{slices: map[string][]resourcev1.ResourceSlice{
 		"gpu-a.example.com": {counterSlice("n1", 1, 2), slice("n1", 1, 2, partDev("p-0"))},
 	}}
+	settling := migFixture{slices: map[string][]resourcev1.ResourceSlice{
+		"gpu-a.example.com": {slice("n1", 2, 2, migDev("gpu-0-mig-0", "GPU-0"))},
+	}}
 	mixed := migFixture{slices: map[string][]resourcev1.ResourceSlice{
 		"gpu-a.example.com": {slice("n1", 1, 1, gpuDev("gpu-0", "GPU-0"), migDev("gpu-0-mig-0", "GPU-0"))},
 	}}
@@ -282,6 +285,12 @@ func TestPreflightMIGModeFixtures(t *testing.T) {
 			[]string{"WARN  MIG mode: Dynamic MIG is a Technology Preview, not for production. It needs OpenShift 5.0 or Kubernetes 1.36 or later (OpenShift 5.0.1, Kubernetes 1.36.2: ok), the DRAPartitionableDevices feature (on), and the driver's alpha DynamicMIG gate",
 				"PASS  MIG mode: Dynamic, and the pool drivers agree (gpu-a.example.com Dynamic)"}},
 		{"an unknown mode", static.migDump("dynamic", "true", "- -", "-"), true, []string{`FAIL  MIG mode: migMode is "dynamic", want Static or Dynamic`}},
+		// One slice of two of the newest generation: still being published,
+		// as for a minute after the driver's kubelet plugin restarts. A dump
+		// is read once (no wait), and the warning says how long to wait.
+		{"a pool still being published", settling.migDump("Static", "false", "4.22.1 1.35.2", "-"), false,
+			[]string{"WARN  MIG mode: the resource pools of the drivers gpu-a.example.com are still being published, so their mode is not known. " +
+				"This happens for up to a minute after a driver's kubelet plugin restarts (a new MIG layout): wait a minute, then run the preflight again"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			file := filepath.Join(t.TempDir(), "dump.txt")
@@ -299,6 +308,110 @@ func TestPreflightMIGModeFixtures(t *testing.T) {
 				if !strings.Contains(out, w) {
 					t.Errorf("no %q in:\n%s", w, out)
 				}
+			}
+		})
+	}
+}
+
+// fullRunStub is a stub oc for a whole preflight run on the example overlay:
+// the overlay renders with the real kustomize (STUB_KUSTOMIZE), the pools are
+// pinned to gpu.example.com, the namespace exists, the ResourceSlices show a
+// pool still being published for the first STUB_UNKNOWN reads of check 18
+// (its go-template; counted in STUB_DIR/slices), one user may mint ServiceAccount tokens in the namespace,
+// and the controller has a long-lived token Secret. Anything else fails.
+const fullRunStub = `args="$*"
+case "$args" in
+whoami*) echo admin ;;
+"kustomize "*) exec "$STUB_KUSTOMIZE" kustomize "$2" ;;
+api-resources*) printf 'resourceslices.resource.k8s.io\ndeviceclasses.resource.k8s.io\n' ;;
+"get deviceclasses.resource.k8s.io "*)
+  for p in gpu-a.example.com gpu-b.example.com gpu-c.example.com; do printf '@@class %s\n@@sel\ndevice.driver == "gpu.example.com"\n' "$p"; done ;;
+"get resourceslices.resource.k8s.io -o go-template="*)
+  n=$(( $(cat "$STUB_DIR/slices" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$STUB_DIR/slices"
+  count=1; [ "$n" -le "$STUB_UNKNOWN" ] && count=2
+  printf '@@slice gpu.example.com n1 1 %s\n@@dev gpu-0-mig-0\n@@attr s type mig\n@@attr s parentUUID GPU-0\n' "$count" ;;
+"get namespace opengpuaas --ignore-not-found -o name") echo namespace/opengpuaas ;;
+"get namespaces "*) echo team-a ;;
+"adm policy who-can create serviceaccounts --subresource=token -n opengpuaas -o json") echo '{"users": ["alice"], "groups": []}' ;;
+"adm policy who-can escalate "*) echo '{"users": [], "groups": ["system:masters"]}' ;;
+"adm policy who-can "*) echo '{"users": [], "groups": []}' ;;
+"-n opengpuaas get secrets "*) echo "opengpuaas-controller opengpuaas-controller-token-abc" ;;
+*) exit 1 ;;
+esac
+`
+
+// TestPreflightLiveRun runs the whole preflight against fullRunStub: check
+// 18's settle loop reads the slices again every 10 seconds (sleep is
+// stubbed) up to PREFLIGHT_MIG_SETTLE_SECONDS, stops once the pool is
+// published, reads once with 0, and refuses a value that is not a number;
+// check 12b reports the token right by name and the long-lived Secret.
+func TestPreflightLiveRun(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatalf("bash is needed to test scripts/preflight.sh: %v", err)
+	}
+	var kustomize string
+	for _, name := range []string{"kubectl", "oc"} {
+		if p, err := exec.LookPath(name); err == nil {
+			kustomize = p
+			break
+		}
+	}
+	if kustomize == "" {
+		t.Fatal("neither kubectl nor oc on PATH: the overlay cannot be rendered")
+	}
+	script, err := filepath.Abs(filepath.Join("..", "..", "scripts", "preflight.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	overlay, err := filepath.Abs(filepath.Join("..", "..", "deploy", "overlays", "example"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, settle string
+		unknown      int
+		wantReads    int
+		want         []string
+		notWant      string
+	}{
+		{"published while waiting", "20", 2, 3, []string{"PASS  MIG mode: Static, and the pool drivers agree (gpu.example.com Static)"}, "still being published"},
+		{"still publishing at the bound", "20", 9, 3, []string{"WARN  MIG mode: the resource pools of the drivers gpu.example.com are still being published after 20 seconds, so their mode is not known"}, ""},
+		{"no wait", "0", 9, 1, []string{"WARN  MIG mode: the resource pools of the drivers gpu.example.com are still being published, so their mode is not known"}, "after 0 seconds"},
+		{"not a number", "1m", 0, 0, []string{"FAIL  PREFLIGHT_MIG_SETTLE_SECONDS (1m) is not a number of seconds"}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, body := range map[string]string{"oc": fullRunStub, "sleep": "exit 0\n"} {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/bash\n"+body), 0o700); err != nil { //nolint:gosec // an executable stub of the test
+					t.Fatal(err)
+				}
+			}
+			cmd := exec.CommandContext(t.Context(), bash, filepath.ToSlash(script), "--skip-pull-check", filepath.ToSlash(overlay))
+			cmd.Dir = dir
+			cmd.Env = append(os.Environ(), "LC_ALL=C", "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"),
+				"STUB_DIR="+filepath.ToSlash(dir), "STUB_KUSTOMIZE="+filepath.ToSlash(kustomize),
+				"STUB_UNKNOWN="+strconv.Itoa(c.unknown), "PREFLIGHT_MIG_SETTLE_SECONDS="+c.settle)
+			b, _ := cmd.CombinedOutput() // other checks fail against the stub by design
+			out := strings.ReplaceAll(string(b), "\r\n", "\n")
+			reads := 0
+			if s, err := os.ReadFile(filepath.Join(dir, "slices")); err == nil {
+				reads, _ = strconv.Atoi(strings.TrimSpace(string(s)))
+			}
+			if reads != c.wantReads {
+				t.Errorf("%d reads of the ResourceSlices, want %d:\n%s", reads, c.wantReads, out)
+			}
+			want := append(c.want,
+				"WARN  controller token: subjects other than cluster administrators hold rights that give the controller's token in namespace opengpuaas",
+				"user alice (create:serviceaccounts/token, namespace opengpuaas)",
+				"WARN  controller token: long-lived token Secrets exist for the product's ServiceAccounts in namespace opengpuaas: opengpuaas-controller-token-abc (opengpuaas-controller)")
+			for _, w := range want {
+				if !strings.Contains(out, w) {
+					t.Errorf("no %q in:\n%s", w, out)
+				}
+			}
+			if c.notWant != "" && strings.Contains(out, c.notWant) {
+				t.Errorf("%q in:\n%s", c.notWant, out)
 			}
 		})
 	}
