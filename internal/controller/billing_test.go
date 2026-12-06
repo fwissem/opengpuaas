@@ -472,13 +472,14 @@ func TestBillingNoTeamAtRelease(t *testing.T) {
 	ns := newNamespace(t, true)
 	ga := reserve(t, createAssignment(t, ns, "no-team", time.Hour))
 	labelNamespace(t, ns, map[string]string{testLevelLabel: testLevel})
-	eventually(t, waitTimeout, "the controller's cache has the namespace without its team", func(ctx context.Context) (bool, string) {
-		var cur corev1.Namespace
-		if err := testReconciler.client.Get(ctx, client.ObjectKey{Name: ns}, &cur); err != nil {
-			return false, err.Error()
-		}
-		_, teamed := cur.Labels[testTeamLabel]
-		return !teamed, fmt.Sprint(cur.Labels)
+	// A reconcile that read the namespace with its team before the label
+	// went may still be on its way to the store: were puts back before it
+	// ends, it would open the record with that team. TeamAccess=False is
+	// written by a reconcile that read the namespace without it, and a
+	// reservation is never reconciled twice at once: every reconcile that
+	// saw the team has ended by then.
+	waitForAssignment(t, ga, "TeamAccess=False after the label went", func(g *v1alpha1.GPUReservation) bool {
+		return hasCondition(g, v1alpha1.ConditionTeamAccess, metav1.ConditionFalse, v1alpha1.ReasonNoTeamLabel)
 	})
 	faulty.failPuts.Store(false)
 	if err := k8sClient.Delete(testCtx(t), ga); err != nil {
@@ -490,6 +491,9 @@ func TestBillingNoTeamAtRelease(t *testing.T) {
 	}
 	if d := counterValue(t, billingHoldNotRecorded, holdNoTeam) - before; d != 1 {
 		t.Errorf("%s{reason=%s} grew by %v, want 1", metricBillingHoldNotRecorded, holdNoTeam, d)
+	}
+	if rec, found, _ := faulty.Get(testCtx(t), ga.UID); found {
+		t.Errorf("a record was written for a hold without a team: %+v", rec)
 	}
 }
 
