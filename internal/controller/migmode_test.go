@@ -6,8 +6,10 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 	resourcev1 "k8s.io/api/resource/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/tools/record"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/inventory"
@@ -102,6 +104,59 @@ func TestDevicePublishedRule(t *testing.T) {
 			if published != tt.published || known != tt.known {
 				t.Errorf("devicePublished(%s/%s, %s) = %v, %v; want %v, %v",
 					tt.pool, tt.device, tt.memory.String(), published, known, tt.published, tt.known)
+			}
+		})
+	}
+}
+
+// TestApplyDevicePublishedNodeGone (decision 49): with no slice of the
+// resource pool, nothing is known and the condition is kept while the node
+// is there (a driver restarting); once the node is gone too (a preemption
+// replaced it) the device is not published, with the node named and one
+// Warning event. A node gone while its slices are still published changes
+// nothing: the slices decide.
+func TestApplyDevicePublishedNodeGone(t *testing.T) {
+	t.Parallel()
+	published := resourcev1.ResourceSlice{Spec: resourcev1.ResourceSliceSpec{
+		Driver: "a", Pool: resourcev1.ResourcePool{Name: "n1", Generation: 1, ResourceSliceCount: 1},
+		Devices: []resourcev1.Device{{Name: "d0"}},
+	}}
+	notPublished := metav1.Condition{Type: v1alpha1.ConditionDevicePublished, Status: metav1.ConditionFalse,
+		Reason: v1alpha1.ReasonDeviceNotPublished, Message: devicePublishedMessage("SIM slice")}
+	for _, tt := range []struct {
+		name     string
+		before   []metav1.Condition
+		slices   []resourcev1.ResourceSlice
+		nodeGone bool
+		want     string // the message of DevicePublished False, "" for no condition
+		events   int
+	}{
+		{name: "no slice, node there: nothing known"},
+		{name: "no slice, node gone", nodeGone: true, want: nodeGoneMessage("n1", "SIM slice"), events: 1},
+		{name: "re-cut, then the node gone: no second event", before: []metav1.Condition{notPublished},
+			nodeGone: true, want: nodeGoneMessage("n1", "SIM slice")},
+		{name: "slices still published", slices: []resourcev1.ResourceSlice{published}, nodeGone: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			rec := record.NewFakeRecorder(4)
+			r := &GPUReservationReconciler{recorder: rec}
+			ga := &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Name: "r", Namespace: "ns"}}
+			ga.Status.ReadableDevice, ga.Status.Node = "SIM slice", "n1"
+			ga.Status.Conditions = append(ga.Status.Conditions, tt.before...)
+			claim := &resourcev1.ResourceClaim{Status: resourcev1.ResourceClaimStatus{Allocation: &resourcev1.AllocationResult{
+				Devices: resourcev1.DeviceAllocationResult{Results: []resourcev1.DeviceRequestAllocationResult{{Driver: "a", Pool: "n1", Device: "d0"}}},
+			}}}
+			r.applyDevicePublished(ga, claim, tt.slices, tt.nodeGone)
+			got := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionDevicePublished)
+			switch {
+			case tt.want == "" && got != nil:
+				t.Errorf("condition %+v, want none", got)
+			case tt.want != "" && (got == nil || got.Status != metav1.ConditionFalse || got.Message != tt.want):
+				t.Errorf("condition %+v, want False with %q", got, tt.want)
+			}
+			if n := len(rec.Events); n != tt.events {
+				t.Errorf("%d events, want %d", n, tt.events)
 			}
 		})
 	}

@@ -5,14 +5,17 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -116,25 +119,81 @@ func devicePublishedMessage(name string) string {
 		"until you delete it; reserve again for a new slice", name)
 }
 
+// nodeGoneMessage is the message of DevicePublished False when the node of
+// the device is gone with its slices (decision 49).
+func nodeGoneMessage(node, name string) string {
+	return fmt.Sprintf("the node %s of the slice %s no longer exists (deleted or replaced, "+
+		"for example after a preemption); the reservation is kept and counted "+
+		"until you delete it; reserve again for a new slice", node, name)
+}
+
+// nodeRecheck is used while no slice of a reserved device's resource pool
+// is published and its node still exists: a driver restarting republishes
+// them, but a node deleted after its slices went sends no slice event
+// (decision 49).
+const nodeRecheck = 30 * time.Second
+
+// poolUnpublished reports whether no slice of the resource pool of any of
+// the allocated devices is published.
+func poolUnpublished(all []resourcev1.ResourceSlice, results []resourcev1.DeviceRequestAllocationResult) bool {
+	for i := range all {
+		for _, res := range results {
+			if all[i].Spec.Driver == res.Driver && all[i].Spec.Pool.Name == res.Pool {
+				return false
+			}
+		}
+	}
+	return len(results) > 0
+}
+
+// nodeGone reports whether the reservation's device went with its node: no
+// slice of its resource pool is published and the API server no longer
+// knows the Node named in status.node (a preemption replaced it). recheck
+// is true while the pool is unpublished but the node exists or cannot be
+// read: the caller looks again after nodeRecheck. One metadata read by name,
+// uncached, and only while the pool is unpublished.
+func (r *GPUReservationReconciler) nodeGone(
+	ctx context.Context,
+	ga *v1alpha1.GPUReservation,
+	claim *resourcev1.ResourceClaim,
+	all []resourcev1.ResourceSlice,
+) (gone, recheck bool) {
+	if ga.Status.Node == "" || !poolUnpublished(all, claim.Status.Allocation.Devices.Results) {
+		return false, false
+	}
+	node := &metav1.PartialObjectMetadata{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Node"}}
+	err := r.apiReader.Get(ctx, client.ObjectKey{Name: ga.Status.Node}, node)
+	if apierrors.IsNotFound(err) {
+		return true, false
+	}
+	if err != nil {
+		logf.FromContext(ctx).Error(err, "read the node of a reservation", "node", ga.Status.Node)
+	}
+	return false, true
+}
+
 // applyDevicePublished sets DevicePublished on a reserved reservation from
 // the slices just listed: False when one of its devices is no longer
-// published (or with another memory), True again once all are, and left as
-// it is when nothing is known or when it was never False (absent: always
-// published). Nothing is deleted or placed again.
+// published (or with another memory), or when nodeGone (its node gone with
+// its slices, decision 49), True again once all are, and left as it is when
+// nothing is known or when it was never False (absent: always published).
+// Nothing is deleted or placed again.
 func (r *GPUReservationReconciler) applyDevicePublished(
 	ga *v1alpha1.GPUReservation,
 	claim *resourcev1.ResourceClaim,
 	all []resourcev1.ResourceSlice,
+	nodeGone bool,
 ) {
 	results := claim.Status.Allocation.Devices.Results
 	memory := ga.Spec.SliceSize()
 	if _, whole := ga.Spec.WholeCards(); whole {
 		memory = recordedCardMemory(claim)
 	}
-	gone := false
+	nodeGone = nodeGone && poolUnpublished(all, results)
+	gone := nodeGone
 	for _, res := range results {
 		published, known := devicePublished(all, res, memory)
-		if !known {
+		if !known && !nodeGone {
 			return
 		}
 		gone = gone || !published
@@ -145,6 +204,9 @@ func (r *GPUReservationReconciler) applyDevicePublished(
 	switch {
 	case gone:
 		msg := devicePublishedMessage(cmp.Or(ga.Status.ReadableDevice, ga.Status.Device))
+		if nodeGone {
+			msg = nodeGoneMessage(ga.Status.Node, cmp.Or(ga.Status.ReadableDevice, ga.Status.Device))
+		}
 		setCondition(ga, v1alpha1.ConditionDevicePublished, metav1.ConditionFalse, v1alpha1.ReasonDeviceNotPublished, msg)
 		if !wasFalse {
 			r.recorder.Event(ga, corev1.EventTypeWarning, v1alpha1.ReasonDeviceNotPublished, msg)
@@ -173,8 +235,9 @@ func (r *GPUReservationReconciler) refreshDevicePublished(ctx context.Context, g
 	if err := r.client.List(ctx, &sl); err != nil {
 		return
 	}
-	r.applyDevicePublished(ga, &claim, sl.Items)
-	r.applyCardHealth(ga, &claim, sl.Items)
+	gone, _ := r.nodeGone(ctx, ga, &claim, sl.Items)
+	r.applyDevicePublished(ga, &claim, sl.Items, gone)
+	r.applyCardHealth(ga, &claim, sl.Items, gone)
 }
 
 // devicePublishedFalse reports whether the reservation's device is flagged
