@@ -622,9 +622,10 @@ func TestAssignmentConsumers(t *testing.T) {
 	ga := createAssignment(t, ns, "consumers", time.Hour)
 	reserve(t, ga)
 
-	uid := types.UID("user-pod-" + randomSuffix(t))
+	entry := livePodEntry(t, ga, "user-pod")
+	uid := entry.UID
 	updateClaimStatus(t, ga, func(c *resourcev1.ResourceClaim) {
-		c.Status.ReservedFor = append(c.Status.ReservedFor, podEntry("user-pod", uid))
+		c.Status.ReservedFor = append(c.Status.ReservedFor, entry)
 	})
 	waitForAssignment(t, ga, "consumers list the user pod", func(g *v1alpha1.GPUReservation) bool {
 		return slices.Equal(g.Status.Consumers, []string{"user-pod"})
@@ -707,9 +708,10 @@ func TestAssignmentDeletionWithConsumer(t *testing.T) {
 	ga := createAssignment(t, ns, "in-use", time.Hour)
 	reserve(t, ga)
 
-	uid := types.UID("user-pod-" + randomSuffix(t))
+	entry := livePodEntry(t, ga, "user-pod")
+	uid := entry.UID
 	updateClaimStatus(t, ga, func(c *resourcev1.ResourceClaim) {
-		c.Status.ReservedFor = append(c.Status.ReservedFor, podEntry("user-pod", uid))
+		c.Status.ReservedFor = append(c.Status.ReservedFor, entry)
 	})
 	waitForAssignment(t, ga, "consumers list the user pod", func(g *v1alpha1.GPUReservation) bool {
 		return slices.Equal(g.Status.Consumers, []string{"user-pod"})
