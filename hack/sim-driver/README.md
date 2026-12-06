@@ -68,6 +68,9 @@ the go-toolset image):
   (see "Static MIG").
 - `0004-device-health.patch`: `--unhealthy-cards` / `UNHEALTHY_CARDS`, default
   empty (see "Device health").
+- `0005-driver-versions.patch`: see "Driver and CUDA versions".
+- `0006-several-models-per-driver.patch`: `--gpu-models` / `GPU_MODELS`,
+  default empty (see "Two models under one driver").
 
 With no env set the image behaves exactly like upstream, but for the versions
 of patch 0005 (see "Driver and CUDA versions"). The patches are
@@ -141,6 +144,32 @@ them: `580.65.06` becomes `580.65.6`, `13.0` becomes `13.0.0`. Empty
 panics at start. Each pool's ConfigMap sets them: pools A and B `580.65.06` /
 `13.0`, pool C `570.172.08` / `12.8`, so the pages show that pools differ.
 Read once at start, like `MIG_LAYOUT`.
+
+## Two models under one driver
+
+`0006-several-models-per-driver.patch` adds `--gpu-models` / `GPU_MODELS`:
+one model per card, separated by `;`, the last one repeating for the
+remaining cards (as `MIG_LAYOUT`'s groups). Empty keeps `GPU_MODEL` for every
+card. A card's slices and partitions carry its model. An empty model in the
+list panics at start. Read once at start.
+
+It proves decision 48 on the development cluster: one pool per card model
+under one driver, next to a broad class over the whole driver, as the GPU
+Operator's `gpu.nvidia.com` is over the NVIDIA driver.
+`deploy/components/models-d`, which `deploy/overlays/static` and
+`deploy/overlays/dynamic` include, runs a fourth instance:
+
+| Driver | `NUM_DEVICES` | `GPU_MODELS` | `MIG_LAYOUT` | Classes |
+|---|---|---|---|---|
+| `gpu-d.example.com` | 2 | `SIM-D1-80GB;SIM-D2-80GB` | `none` (both modes) | `sim-d1-80gb.gpu-d.example.com` and `sim-d2-80gb.gpu-d.example.com` (one model each), `vendor.gpu-d.example.com` (the whole driver) |
+
+The development install does not make the two per-model classes pools, so
+nothing that counts pools changes; it lists `vendor.gpu-d.example.com` in
+`protectedDeviceClasses` (the parameter ConfigMap and the three user-side
+policies), which `test/e2e/protected_test.go` requires. `make sim-mode`
+applies only ConfigMaps and DeviceClasses and restarts pools A to C: apply
+the overlay itself once to create driver D, with an image built with patch
+0006 (without it both cards publish `GPU_MODEL`).
 
 ## Add another pool
 

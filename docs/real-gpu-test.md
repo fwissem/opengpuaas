@@ -66,8 +66,9 @@ It is read-only apart from the image pull check. Which checks matter on real har
 | 1, 5 | `oc` logged in; the overlay builds |
 | 2, 3, 4 | OpenShift version, the DRA API, a real driver with DeviceClasses and ResourceSlices (4 is a warning only) |
 | 6, 7 | Image digests, and that the cluster can pull them (use `--skip-pull-check` only if the rights are missing, and say so in the report) |
-| 14 | Every DeviceClass outside the pools selects no pool's devices: this is where the driver's broad default classes show up |
-| 15 | The allocation pod's toleration keys agree with the pools and the nodes' taints |
+| 14 | Every DeviceClass outside the pools selects no pool's devices: this is where the driver's broad default classes show up; with the GPU Operator they pass once listed in `protectedDeviceClasses`, and the PASS line names them |
+| 15 | The allocation pod's toleration keys agree with the pools and the nodes' taints; the protected classes agree in the parameter ConfigMap and the three policies, and none is a pool |
+| 20 | The ResourceClaimTemplates and ResourceClaims of a pool or protected class that are not the controller's (a warning): with the GPU Operator, its DCGM exporter and validator in `nvidia-gpu-operator` |
 | 17 | The sharing policy: no pool DeviceClass carries a device configuration or lets a device be allocated several times |
 | 18 | The MIG mode, read against the driver's real type, parent and card attributes |
 | 19 | The activity source, only if the overlay sets `--activity-source=prometheus`: the exporter's namespace exists, the controller may read the metrics, framebuffer series are present (a warning only) |
@@ -196,6 +197,22 @@ This is the one list. Each item was proven only on the simulated driver, or only
 - [x] **Type and parent attributes of static MIG.** Static detection reads the device type (`mig` for a pre-cut slice, `gpu` for a whole card) and the parent. Names: `--type-attribute` and `--parent-attribute`. Check: `oc get gpupools -o yaml` shows `status.migMode: Static` and one card per physical GPU with its slices. *Result: `type` (`mig`) and `parentUUID`, the base's names; the pool showed `migMode: Static`, one card, four slices. MIG devices also carry `profile`, which the product does not read.*
 - [x] **Driver and CUDA version attributes.** The driver publishes `driverVersion` and `cudaDriverVersion` (version attributes) on MIG devices as well as on whole GPUs, so a pool of MIG slices shows its versions too. Names: `--driver-version-attribute` and `--cuda-version-attribute` (`OpenGPUaaS.spec.attributes.driverVersion`, `.cudaVersion`). Check: `oc get resourceslices -o yaml` on one MIG device and one whole GPU; `oc get gpupools -o yaml` shows `status.driverVersion` and `status.cudaVersion` per pool, and the Inventory shows "Driver …, CUDA …" under each pool. *Result: both on the MIG devices, shown on the pool and in the Inventory (no whole GPU was published, the card being cut).*
 - [x] **The driver's default DeviceClasses.** They are listed as pools or disabled, and the product's match on their selectors sees the real classes (`gpu.nvidia.com`, `mig.nvidia.com` and any others). Check: preflight check 14 passes with the classes as installed. *Result: check 14 fails while they are not pools; the GPU Operator owns `gpu.nvidia.com`, `mig.nvidia.com` and `vfio.gpu.nvidia.com` and recreates them when deleted, so with it they are the pools (`deploy/overlays/nvidia-example`).*
+- [ ] **The GPU Operator's templates after the install** (decision 48: the admin-access exemption waits for this check). With `gpu.nvidia.com`, `mig.nvidia.com` and `vfio.gpu.nvidia.com` listed in `protectedDeviceClasses`, the user-side policies refuse every write of a claim or template on them unless every request asks admin access. The question: does the GPU Operator write its templates or claims after OpenGPUaaS is installed, and do they all ask admin access? Before the install, record what exists:
+  ```sh
+  oc get resourceclaimtemplates -A -o custom-columns='NS:.metadata.namespace,NAME:.metadata.name,CLASS:.spec.spec.devices.requests[*].exactly.deviceClassName,ADMIN:.spec.spec.devices.requests[*].exactly.adminAccess'
+  oc get resourceclaims -A -o custom-columns='NS:.metadata.namespace,NAME:.metadata.name,OWNER:.metadata.ownerReferences[*].kind,CLASS:.spec.devices.requests[*].exactly.deviceClassName,ADMIN:.spec.devices.requests[*].exactly.adminAccess'
+  oc get namespace nvidia-gpu-operator -o jsonpath='{.metadata.labels}{"\n"}'
+  oc get resourceclaimtemplates -n nvidia-gpu-operator -o yaml > before-templates.yaml
+  ```
+  Install OpenGPUaaS with the protected list, then make the GPU Operator write its objects again: delete its DCGM exporter and validator pods (the names `oc -n nvidia-gpu-operator get pods` shows) and, if the lab allows it, delete one of its templates and watch whether it comes back (`oc -n nvidia-gpu-operator get resourceclaimtemplates -w`). Then record:
+  ```sh
+  oc -n nvidia-gpu-operator get pods
+  oc -n nvidia-gpu-operator get events --field-selector type=Warning | grep -i -e admission -e denied -e resourceclaim
+  oc -n nvidia-gpu-operator logs deploy/gpu-operator --since=15m | grep -i -e denied -e forbidden -e resourceclaimtemplate
+  oc get resourceclaimtemplates -n nvidia-gpu-operator -o yaml > after-templates.yaml; diff before-templates.yaml after-templates.yaml
+  scripts/preflight.sh <overlay dir> | grep '^WARN  ResourceClaimTemplates'
+  ```
+  What each outcome means. (a) Every write after the install asks admin access on every request, and the DCGM and validator pods run: the exemption is enough and is confirmed; note the namespace label `resource.kubernetes.io/admin-access` it relies on. (b) A write without admin access on a protected class is refused (a Warning event or an operator log line naming `gpu-claim-template-write-protection` or `gpu-claim-write-protection`, pods stuck without their claim): the exemption does not cover the GPU Operator; the owner chooses between exempting its ServiceAccount by name (option iii of decision 48) and leaving it refused and documented (option i). (c) The GPU Operator writes nothing and its pods run on templates that predate the install: the exemption is not needed today, but an upgrade that recreates the templates falls under (a) or (b), so repeat this check after each GPU Operator upgrade. In every case check 20 lists those templates: keep pod creation in `nvidia-gpu-operator` to cluster administrators. *Result:*
 - [ ] **Selector forms with a real scheduler.** Presence guards, per-type exclusion lists and the three-alternative shape of a claim are allocated as intended. Check: steps 5.2 and 5.3 allocate; a `GPUReservation` for size `any` is allocated.
 
 ### 7.2 Nodes and scheduling

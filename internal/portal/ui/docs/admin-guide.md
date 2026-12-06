@@ -230,10 +230,28 @@ A pool groups every card of one model in the cluster, whatever node it is on. A 
 - The controller creates the `GPUPool` object of each pool. The portal changes its settings on the Pools page and never creates or deletes one.
 - **Adding a pool.** The Pools page lists, under "Card models without a pool", the card models the driver publishes that no pool selects. The portal creates no DeviceClass: a cluster administrator applies the DeviceClass, the `--pools` of the controller and the portal and the allowlists of the write-protection policies together, so that the new pool is protected from its first second (see the install guide).
 - **Removing a pool.** First release its reservations, or let them end: once the write-protection policies no longer list the pool, a namespace editor could change its remaining claims. Then remove the pool from the DeviceClasses and from the lists above together, and run the preflight.
-- Every DeviceClass of the GPU driver must be a pool, or be disabled in the driver's installation: the write protection covers only the pools in the list. The controller logs a warning at start for a class that selects a pool driver's devices without being a pool.
+- Every DeviceClass of the GPU driver must be a pool, a protected class (see "Protected classes"), or be disabled in the driver's installation: the write protection covers only the pools and the protected classes. The controller logs a warning at start for a class that selects a pool driver's devices without being either.
 - Device attributes: `--product-attribute` (default `productName`, recorded in `status.model`), `--card-attribute` (default `parentUUID`, recorded in `status.card`), and for static MIG `--type-attribute` (default `type`: `gpu` for a whole card, `mig` for a slice) and `--parent-attribute` (default `parentUUID`, the card of a slice). The controller and the portal take the same values.
 - **Driver and CUDA versions come from the driver.** Each device's `--driver-version-attribute` (default `driverVersion`) and `--cuda-version-attribute` (default `cudaDriverVersion`), the NVIDIA DRA driver's names, give one value per pool, or "mixed" with the list, in `status.driverVersion` and `status.cudaVersion` of its `GPUPool` and on Inventory and Pools; never typed by hand, never used for placement. The controller and the portal take the same values; on an operator install set them in `OpenGPUaaS.spec.attributes.driverVersion` and `.cudaVersion`.
 - **Sizes are never configured.** The controller reads each pool's devices from the driver's `ResourceSlice` objects and writes the sizes the pool offers, smallest first, into the status of its `GPUPool`. It refreshes them when the slices change (at most every 2 seconds) and at least every 10 minutes. Admission refuses a size the pool does not offer, naming the sizes and the nearest larger one.
+
+## Protected classes
+
+Some DeviceClasses belong to the driver or its operator and come back when deleted: the GPU Operator's `gpu.nvidia.com`, `mig.nvidia.com` and `vfio.gpu.nvidia.com`. Each selects every device of one type, all card models together, so none can be a pool (a pool selects one product name). List them as **protected**:
+
+- `OpenGPUaaS.spec.protectedDeviceClasses` with the operator; with Kustomize, the parameter ConfigMap's `protectedDeviceClasses` key and the `protectedDeviceClasses` literal of `gpu-claim-write-protection`, `gpu-claim-template-write-protection` and `gpu-extended-resource-protection` (`deploy/overlays/nvidia-example`). The preflight compares the four (check 15).
+- No user can claim through a protected class: a claim, a claim template or a pod asking it as an extended resource is refused as for a pool. The controller cannot claim through it either, and no page offers it: the Pools page proposes the per-model class instead. A class cannot be both a pool and protected.
+- One exception: a claim or template whose every request asks admin access (`adminAccess: true`) passes for a protected class, so that the GPU Operator's DCGM exporter and validator keep their claims. Kubernetes allows admin access only in namespaces labelled `resource.kubernetes.io/admin-access`: keep that label, and the right to create pods in `nvidia-gpu-operator`, to cluster administrators. A pool never has this exception. It waits for a check on a real cluster (real-gpu-test.md, "The GPU Operator's templates after the install").
+- What it does not cover: a pod that uses a claim template written before the install. The preflight lists every template and claim of a pool or protected class that is not OpenGPUaaS's (check 20); delete those no platform component needs. A class the driver adds in a later version is reported (preflight, the operator's `PoolsAvailable` condition, the controller's start-up warning) but not covered until you list it.
+- **Removing a protected class.** Delete or disable its DeviceClass first. While it exists the operator keeps it in the policies and holds the change (`PoolsAvailable` false, "the protected classes X are being removed").
+
+**From the NVIDIA classes as pools to per-model pools.** An install that made the GPU Operator's classes its pools (one pool `mig.nvidia.com` mixes the slices of every model) moves to one pool per model:
+
+1. Release the reservations on the old pools (`mig.nvidia.com`), or let them end.
+2. Create one DeviceClass per card model: Admin > Pools hands out the manifest under "Card models without a pool".
+3. In one apply, set the pools to the per-model classes and the protected classes to `gpu.nvidia.com,mig.nvidia.com,vfio.gpu.nvidia.com` (operator: `spec.pools` and `spec.protectedDeviceClasses`; Kustomize: every place of both lists), then run the preflight.
+
+The old `GPUPool` objects stay, with `Listed` false; billing records keep the old pool name.
 
 ## Whole-card marking
 
