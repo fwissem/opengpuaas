@@ -4,3 +4,4 @@
 @@report user system:anonymous (patch, cluster-wide)
 @@report group system:serviceaccounts:tools (patch, cluster-wide)
 @@ignored 0 0 0
+@@ackline group:system:serviceaccounts:tools

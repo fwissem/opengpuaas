@@ -3,3 +3,4 @@
 @@report serviceaccount tools/labeler (update, namespace team-a)
 @@report user system:serviceaccount:system:x:y (update, namespace team-a)
 @@ignored 0 0 0
+@@ackline user:alice,user:carol,serviceaccount:tools/labeler,user:system:serviceaccount:system:x:y

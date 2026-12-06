@@ -1,3 +1,4 @@
 @@report user bob (update, cluster-wide)
 @@ignored 0 0 0
 @@acknowledged serviceaccount gitops/argocd-application-controller, group ops
+@@ackline user:bob

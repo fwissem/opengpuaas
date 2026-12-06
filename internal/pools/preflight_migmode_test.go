@@ -252,6 +252,9 @@ func TestPreflightMIGModeFixtures(t *testing.T) {
 	dynamic := migFixture{slices: map[string][]resourcev1.ResourceSlice{
 		"gpu-a.example.com": {counterSlice("n1", 1, 2), slice("n1", 1, 2, partDev("p-0"))},
 	}}
+	settling := migFixture{slices: map[string][]resourcev1.ResourceSlice{
+		"gpu-a.example.com": {slice("n1", 2, 2, migDev("gpu-0-mig-0", "GPU-0"))},
+	}}
 	mixed := migFixture{slices: map[string][]resourcev1.ResourceSlice{
 		"gpu-a.example.com": {slice("n1", 1, 1, gpuDev("gpu-0", "GPU-0"), migDev("gpu-0-mig-0", "GPU-0"))},
 	}}
@@ -282,6 +285,12 @@ func TestPreflightMIGModeFixtures(t *testing.T) {
 			[]string{"WARN  MIG mode: Dynamic MIG is a Technology Preview, not for production. It needs OpenShift 5.0 or Kubernetes 1.36 or later (OpenShift 5.0.1, Kubernetes 1.36.2: ok), the DRAPartitionableDevices feature (on), and the driver's alpha DynamicMIG gate",
 				"PASS  MIG mode: Dynamic, and the pool drivers agree (gpu-a.example.com Dynamic)"}},
 		{"an unknown mode", static.migDump("dynamic", "true", "- -", "-"), true, []string{`FAIL  MIG mode: migMode is "dynamic", want Static or Dynamic`}},
+		// One slice of two of the newest generation: still being published,
+		// as for a minute after the driver's kubelet plugin restarts. A dump
+		// is read once (no wait), and the warning says how long to wait.
+		{"a pool still being published", settling.migDump("Static", "false", "4.22.1 1.35.2", "-"), false,
+			[]string{"WARN  MIG mode: the resource pools of the drivers gpu-a.example.com are still being published, so their mode is not known. " +
+				"This happens for up to a minute after a driver's kubelet plugin restarts (a new MIG layout): wait a minute, then run the preflight again"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			file := filepath.Join(t.TempDir(), "dump.txt")

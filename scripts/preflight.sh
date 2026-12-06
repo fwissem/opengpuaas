@@ -153,7 +153,9 @@ IFS= read -r -d '' nw_filter_awk <<'AWK' || true
 # Input: "@@ns name", "@@admin kind name", "@@who verb scope kind name"
 # (scope - is cluster-wide). Output for @@ns: "@@other name" for a namespace
 # that is not a platform namespace; else "@@report ..." lines, "@@ignored
-# <platform ServiceAccounts> <component identities> <product>", "@@acknowledged ...".
+# <platform ServiceAccounts> <component identities> <product>", "@@acknowledged ...",
+# and "@@ackline key,key" with the reported subjects that may be acknowledged,
+# in the form of PREFLIGHT_ACKNOWLEDGED_NAMESPACE_WRITERS.
 # The project's system-namespace rule (internal/sysns), with one named
 # exception: third parties install into openshift-operators.
 function isplat(ns) {
@@ -191,6 +193,7 @@ END {
     if (cres == "product") { if (!(ckey in seen)) { seen[ckey] = 1; npr++ }; continue }
     if (cres == "component") { if (!(ckey in seen)) { seen[ckey] = 1; nc++ }; continue }
     if (cres == "report" && (ckey in isack)) { if (!(ckey in acked)) { acked[ckey] = 1; al2 = al2 (al2 == "" ? "" : ", ") cdisp }; continue }
+    if (cres == "report" && !(ckey in inline)) { inline[ckey] = 1; ackl = ackl (ackl == "" ? "" : ",") ckey }
     sv = ckey SUBSEP verb[i]
     if (!(sv in disp)) { disp[sv] = cdisp; order[++no] = sv; vb[sv] = verb[i] }
     if (scope[i] == "-") cw[sv] = 1
@@ -205,6 +208,7 @@ END {
   }
   print "@@ignored " np + 0, nc + 0, npr + 0
   if (al2 != "") print "@@acknowledged " al2
+  if (ackl != "") print "@@ackline " ackl
 }
 AWK
 IFS= read -r -d '' nw_label_awk <<'AWK' || true
@@ -297,8 +301,12 @@ $(cat "$nw_dir"/o*)"
       nw_rep="$(printf '%s\n' "$nw_out" | sed -n 's/^@@report //p' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
       nw_ign="$(printf '%s\n' "$nw_out" | sed -n 's/^@@ignored //p')"
       nw_acked="$(printf '%s\n' "$nw_out" | sed -n 's/^@@acknowledged //p')"
+      nw_ackl="$(printf '%s\n' "$nw_out" | sed -n 's/^@@ackline //p')"
       if [ -n "$nw_rep" ]; then
-        fail "namespace labels: subjects other than cluster administrators can change namespaces, so they could move a namespace into another team: $nw_rep. Remove the right, or list a trusted provisioning identity in PREFLIGHT_ACKNOWLEDGED_NAMESPACE_WRITERS"
+        # The exact setting that acknowledges every subject reported that may be acknowledged, the earlier ones kept.
+        nw_hint=""
+        [ -n "$nw_ackl" ] && nw_hint=". If they are trusted provisioning identities (a platform operator such as the NVIDIA GPU Operator's serviceaccount nvidia-gpu-operator/gpu-operator), run the preflight again with PREFLIGHT_ACKNOWLEDGED_NAMESPACE_WRITERS=${nw_ack:+$nw_ack,}$nw_ackl (docs/install.md, \"Preflight\")"
+        fail "namespace labels: subjects other than cluster administrators can change namespaces, so they could move a namespace into another team: $nw_rep. Remove the right, or list a trusted provisioning identity in PREFLIGHT_ACKNOWLEDGED_NAMESPACE_WRITERS$nw_hint"
       else
         nw_ign_p="${nw_ign%% *}"; nw_ign_r="${nw_ign#* }"
         pass "namespace labels: only cluster administrators and platform components can create, update or patch namespaces (ignored: $nw_ign_p platform ServiceAccounts, ${nw_ign_r% *} component identities, product: ${nw_ign_r#* }; acknowledged: ${nw_acked:-none})"
@@ -450,7 +458,11 @@ check_sharing() { # pools drivers: the live check; with $sh_dump the dump replac
 # or Kubernetes older than 1.36. For Dynamic it lists the needs: the version,
 # the DRAPartitionableDevices feature (read from the cluster's FeatureGate
 # where readable) and the driver's alpha DynamicMIG gate, which it cannot read
-# (a WARN). Check 2 stays "4.21 or later" for Static.
+# (a WARN). Check 2 stays "4.21 or later" for Static. A resource pool is
+# still being published for some seconds after the driver's kubelet plugin
+# restarts (a new MIG layout): the live check reads the slices again every 10
+# seconds, up to PREFLIGHT_MIG_SETTLE_SECONDS (default 60, 0 for no wait),
+# before it reports Unknown; a dump is read once.
 # check_mig_mode reads check 17's dump, extended (written from the cluster or
 # by hand):
 #   @@drivers d1,d2           the pool drivers (check 14)
@@ -532,9 +544,14 @@ version_at_least() {
 }
 
 check_mig_mode() { # drivers migMode ack typeattr parentattr cardattr: the live check; with $sh_dump the dump replaces the cluster and the arguments
+  mm_waited=""
   if [ -n "$sh_dump" ]; then
     mm_in="$(tr -d '\r' <"$sh_dump")"
   else
+    mm_settle="${PREFLIGHT_MIG_SETTLE_SECONDS:-60}"
+    case "$mm_settle" in
+      ''|*[!0-9]*) fail "PREFLIGHT_MIG_SETTLE_SECONDS ($mm_settle) is not a number of seconds"; return 0 ;;
+    esac
     mm_ocp="${ver:--}"
     mm_k8s="$(oc get --raw /version 2>/dev/null | sed -n 's/.*"gitVersion": *"v\{0,1\}\([0-9][0-9.]*\).*/\1/p' | head -n 1)"
     mm_fg="$(oc get featuregates.config.openshift.io cluster -o 'jsonpath={.status.featureGates[*].enabled[*].name}' 2>/dev/null)" || mm_fg=""
@@ -552,12 +569,21 @@ check_mig_mode() { # drivers migMode ack typeattr parentattr cardattr: the live 
 {{end}}{{range $k, $v := .attributes}}{{range $t, $x := $v}}{{if eq $t "string"}}@@attr s {{$k}} {{$x}}
 {{else if eq $t "int"}}@@attr i {{$k}} {{printf "%.0f" $x}}
 {{end}}{{end}}{{end}}{{end}}{{end}}'
-    if ! mm_sl="$(oc get resourceslices.resource.k8s.io -o "go-template=$mm_tpl" 2>/dev/null)"; then
-      fail "MIG mode: cannot list the ResourceSlices (oc get resourceslices.resource.k8s.io failed)"
-      return 0
-    fi
-    mm_in="$(printf '@@drivers %s\n@@mig %s %s\n@@attributes %s %s %s\n@@version %s %s\n@@featuregates %s\n@@slices\n%s\n' \
-      "$1" "${2:--}" "${3:--}" "${4:--}" "${5:--}" "${6:--}" "$mm_ocp" "${mm_k8s:--}" "${mm_fg:--}" "$mm_sl" | tr -d '\r')"
+    mm_waited=0
+    while :; do
+      if ! mm_sl="$(oc get resourceslices.resource.k8s.io -o "go-template=$mm_tpl" 2>/dev/null)"; then
+        fail "MIG mode: cannot list the ResourceSlices (oc get resourceslices.resource.k8s.io failed)"
+        return 0
+      fi
+      mm_in="$(printf '@@drivers %s\n@@mig %s %s\n@@attributes %s %s %s\n@@version %s %s\n@@featuregates %s\n@@slices\n%s\n' \
+        "$1" "${2:--}" "${3:--}" "${4:--}" "${5:--}" "${6:--}" "$mm_ocp" "${mm_k8s:--}" "${mm_fg:--}" "$mm_sl" | tr -d '\r')"
+      # A resource pool still being published (Unknown): read again in 10 seconds, within the bound.
+      if [ "$mm_waited" -ge "$mm_settle" ] || ! printf '%s\n' "$mm_in" | LC_ALL=C awk "$mm_awk" | grep -q '^@@mode .* Unknown$'; then
+        break
+      fi
+      sleep 10
+      mm_waited=$((mm_waited + 10))
+    done
   fi
   mm_out="$(printf '%s\n' "$mm_in" | LC_ALL=C awk "$mm_awk")"
   read -r mm_mode mm_ack <<EOF
@@ -577,7 +603,7 @@ EOF
   mm_before="$fails"
   mm_unknown="$(mm_list Unknown)"
   if [ -n "$mm_unknown" ]; then
-    warn "MIG mode: the resource pools of the drivers $mm_unknown are still being published, so their mode is not known; run the preflight again"
+    warn "MIG mode: the resource pools of the drivers $mm_unknown are still being published${mm_waited:+ after $mm_waited seconds}, so their mode is not known. This happens for up to a minute after a driver's kubelet plugin restarts (a new MIG layout): wait a minute, then run the preflight again"
   fi
   mm_mixed="$(mm_list Mixed)"
   if [ -n "$mm_mixed" ]; then
