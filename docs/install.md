@@ -132,7 +132,7 @@ PREFLIGHT_ACKNOWLEDGED_NAMESPACE_WRITERS=serviceaccount:nvidia-gpu-operator/gpu-
 
 `system:authenticated`, `system:unauthenticated`, `system:anonymous` and `system:serviceaccounts` can never be acknowledged.
 
-**The controller's token.** When the namespace exists, preflight warns if anyone but cluster administrators and platform components can `create` `pods/exec`, `pods/attach` or `pods/portforward` in it, and if a long-lived token Secret (type `kubernetes.io/service-account-token`) exists for `opengpuaas-controller` or `opengpuaas-portal`; see the admin guide, "Protecting the controller's token".
+**The controller's token.** When the namespace exists, preflight warns if anyone but cluster administrators and platform components holds a right that gives the controller's token in it (exec, attach, port-forward or ephemeral containers into its pods, a token request, impersonation, creating pods, creating or reading Secrets, changing its Deployments; impersonation of users and groups cluster-wide), and if a long-lived token Secret (type `kubernetes.io/service-account-token`) exists for `opengpuaas-controller` or `opengpuaas-portal`; see the admin guide, "Protecting the controller's token". On a first install the namespace does not exist yet: run the preflight again after the install for this check.
 
 **The MIG mode right after a driver restart.** For up to a minute after the DRA driver's kubelet plugin restarts (a new MIG layout), its resource pools are still being published and their MIG mode is not known. The MIG mode check reads the ResourceSlices again every 10 seconds, up to `PREFLIGHT_MIG_SETTLE_SECONDS` (default 60; 0 for no wait), before it warns; if it still warns, wait a minute and run the preflight again.
 
