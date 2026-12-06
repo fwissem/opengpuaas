@@ -888,3 +888,19 @@ func TestApprovalsReadsTheLimitFreshAfterASave(t *testing.T) {
 		t.Errorf("Approvals still shows the old limit right after the save:\n%s", textOf(mainContent(body)))
 	}
 }
+
+// TestAdminApprovalsQueueSaysWhenNoRequesterIsRecorded: a request created
+// with oc has no requester; the queue says so in the words of the other
+// pages instead of a bare "-".
+func TestAdminApprovalsQueueSaysWhenNoRequesterIsRecorded(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	setLifetimeLimit(s, "40Gi")
+	req := waitingLifetimeRequest(s, "team-b", "anon")
+	req.Spec.Requester = ""
+	s.kube.put(req)
+	body := s.do("GET", "/admin/approvals", "root").Body.String()
+	if !strings.Contains(body, `<span class="muted">(created with oc)</span>`) {
+		t.Errorf("the queue does not say that no requester is recorded:\n%s", body)
+	}
+}
