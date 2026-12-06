@@ -1151,7 +1151,9 @@ fi
 # literal, empty for "", or BAD>". For check 18: "configmap <name>
 # migmode|migack <value>" and "deploy <component> typeattr|parentattr|cardattr
 # <value, - when empty>". For check 19, the activity arguments:
-# "deploy <component> activitysource|activityurl|activityns <value>".
+# "deploy <component> activitysource|activityurl|activityns <value>". The
+# protected classes (decision 48): "configmap <name> protected <sorted
+# list>" and "policy <name> protected <sorted list or BAD>".
 IFS= read -r -d '' ag_awk <<'AWK' || true
 function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
 function sorted(n, a,   i, j, t, out) {
@@ -1202,6 +1204,8 @@ function flushitem(   v) {
   if (iname == "pools") {
     v = yaml(iexpr)
     if (v ~ /^\[/) rec[++nr] = "policy @N pools " cel(v)
+  } else if (iname == "protectedDeviceClasses") {
+    rec[++nr] = "policy @N protected " cel(yaml(iexpr))
   } else if (iname == "allocationPodTolerationKeys") {
     rec[++nr] = "policy @N tolerations " cel(yaml(iexpr))
   } else if (iname == "teamLabel") {
@@ -1231,6 +1235,7 @@ BEGIN { sq = sprintf("%c", 39); dq = "\"" }
 top == "metadata:" && /^  name: / { name = $2 }
 top == "metadata:" && /^    app\.kubernetes\.io\/component: / { comp = $2 }
 top == "data:" && /^  pools:/ { rec[++nr] = "configmap @N pools " csv(yaml(substr($0, 9))) }
+top == "data:" && /^  protectedDeviceClasses:/ { rec[++nr] = "configmap @N protected " csv(yaml(substr($0, 26))) }
 top == "data:" && /^  teamLabel:/ { rec[++nr] = "configmap @N teamlabel " yaml(substr($0, 13)) }
 top == "data:" && /^  organisationLabel:/ { rec[++nr] = "configmap @N orglabel " yaml(substr($0, 21)) }
 top == "data:" && /^  levelLabel:/ { rec[++nr] = "configmap @N levellabel " yaml(substr($0, 14)) }
@@ -1268,11 +1273,16 @@ ag_out=""
 [ -n "$rendered" ] && ag_out="$(printf '%s\n' "$rendered" | tr -d '\r' | awk "$ag_awk")"
 
 # 14. Every DeviceClass outside the pools is proved not to select a pool
-# driver's devices. The write protection covers the pools only (--pools,
-# and the policies' pools literals), so a DeviceClass outside them that can
-# select the same driver's devices (the NVIDIA DRA driver ships
-# gpu.nvidia.com and mig.nvidia.com) lets anyone with edit in a namespace
-# claim a GPU with no quota, expiry or portal. The rule is that of
+# driver's devices. The write protection covers the pools and the protected
+# classes only (--pools, the policies' pools literals, and the parameter
+# ConfigMap's protectedDeviceClasses with the protectedDeviceClasses
+# literal of the three user-side policies, decision 48), so a DeviceClass
+# outside them that can select the same driver's devices (the NVIDIA DRA
+# driver ships gpu.nvidia.com and mig.nvidia.com) lets anyone with edit in a
+# namespace claim a GPU with no quota, expiry or portal. A protected class
+# is not a pool and adds no pool driver; it is skipped like a pool. The
+# protected classes are read from the parameter ConfigMap (check 15
+# compares them with the policies' literals). The rule is that of
 # internal/pools (PoolDrivers, AnchoredPins, Bypassing), which the operator
 # applies and the controller warns with; keep them equal (a Go test,
 # internal/pools TestPreflightParity, runs this program on the Go tests'
@@ -1341,6 +1351,8 @@ BEGIN {
   rev = "^(" dq "[^" dq "]+" dq "|" sq "[^" sq "]+" sq ")[ \t\r\n]*==[ \t\r\n]*device\\.driver$"
   np = split(pools, pl, ",")
   for (i = 1; i <= np; i++) ispool[pl[i]] = 1
+  nq = split(protected, ql, ",")
+  for (i = 1; i <= nq; i++) isprot[ql[i]] = 1
   na = split(ack, al, ",")
   for (i = 1; i <= na; i++) isack[al[i]] = 1
   nc = 0; ndrv = 0
@@ -1364,10 +1376,10 @@ END {
   # proved safe while a pool has no DeviceClass, since its drivers are
   # unknown (a pinned class may be pinned to them).
   no = 0
-  for (c = 1; c <= nc; c++) if (!(name[c] in ispool) && !((name[c] in isack) && pinned(c) == 0)) no++
+  for (c = 1; c <= nc; c++) if (!(name[c] in ispool) && !(name[c] in isprot) && !((name[c] in isack) && pinned(c) == 0)) no++
   print "@@outside " no
   for (c = 1; c <= nc; c++) {
-    if (name[c] in ispool) continue
+    if ((name[c] in ispool) || (name[c] in isprot)) continue
     safe = 0; first = ""
     for (j = 1; j <= nsel[c]; j++) {
       if (expr[c, j] == "") continue
@@ -1380,6 +1392,7 @@ END {
 }
 AWK
 pc_pools=""
+pc_protected=""
 pc_drivers=""
 pc_unknown=""
 if [ "$dra_ok" -ne 1 ]; then
@@ -1389,6 +1402,9 @@ elif [ -z "$rendered" ]; then
 else
   # The controller's --pools (check 15 compares it with the others).
   pc_pools="$(printf '%s\n' "$ag_out" | awk '$1 == "deploy" && $2 == "controller" && $3 == "pools" && $4 != "-" {print $4; exit}')"
+  # The protected classes of the parameter ConfigMap (check 15 compares
+  # them with the policies' literals); none when the key is absent.
+  pc_protected="$(printf '%s\n' "$ag_out" | awk '$1 == "configmap" && $3 == "protected" && $4 != "-" {print $4; exit}')"
   pc_ack="$(normalise_list "${PREFLIGHT_ACKNOWLEDGED_CLASSES:-}")"
   case "$pc_ack" in
     *[!a-z0-9.,-]*) pc_ack_ok=0 ;;
@@ -1398,10 +1414,12 @@ else
     fail "cannot read the controller's --pools (Deployment labelled app.kubernetes.io/component: controller) from the rendered overlay to check the DeviceClasses outside the pools"
   elif [ "$pc_ack_ok" -ne 1 ]; then
     fail "PREFLIGHT_ACKNOWLEDGED_CLASSES ($pc_ack) is not a comma-separated list of DeviceClass names"
+  elif [ -n "$(printf '%s' "$pc_protected" | tr -d 'a-z0-9.,-')" ]; then
+    fail "the parameter ConfigMap's protectedDeviceClasses ($pc_protected) is not a comma-separated list of DeviceClass names"
   elif ! pc_list="$(oc get deviceclasses.resource.k8s.io -o 'jsonpath={range .items[*]}{"@@class "}{.metadata.name}{"\n"}{range .spec.selectors[*]}{"@@sel\n"}{.cel.expression}{"\n"}{end}{end}' 2>/dev/null)"; then
     fail "cannot list the DeviceClasses to check the classes outside the pools"
   else
-    pc_out="$(printf '%s\n' "$pc_list" | tr -d '\r' | LC_ALL=C awk -v pools="$pc_pools" -v ack="$pc_ack" "$pc_awk")"
+    pc_out="$(printf '%s\n' "$pc_list" | tr -d '\r' | LC_ALL=C awk -v pools="$pc_pools" -v protected="$pc_protected" -v ack="$pc_ack" "$pc_awk")"
     pc_missing="$(printf '%s\n' "$pc_out" | sed -n 's/^@@missing //p' | tr '\n' ' ' | sed 's/ $//')"
     pc_unknown="$(printf '%s\n' "$pc_out" | sed -n 's/^@@unknown //p' | tr '\n' ' ' | sed 's/ $//; s/ /, /g')"
     pc_drivers="$(printf '%s\n' "$pc_out" | sed -n 's/^@@drivers //p')"
@@ -1423,9 +1441,54 @@ else
       pc_ok=0
     fi
     if [ -n "$pc_bad" ]; then
-      fail "DeviceClasses outside the pools not pinned to another driver: $pc_bad. Claims through them may bypass the GPU portal's write protection, quotas and expiry: list them as pools (--pools of the controller and the portal, the policies' pools literals and the parameter ConfigMap), disable them in the driver's installation, pin them with a selector device.driver == \"<driver>\" to a driver that is not a pool driver, or, if they are pinned to no driver and harmless, acknowledge them in PREFLIGHT_ACKNOWLEDGED_CLASSES (the operator: spec.acknowledgedDeviceClasses; a class pinned to a pool driver cannot be acknowledged)"
+      fail "DeviceClasses outside the pools not pinned to another driver: $pc_bad. Claims through them may bypass the GPU portal's write protection, quotas and expiry: list them as protected classes when they are a driver's or operator's own broad classes (the parameter ConfigMap's protectedDeviceClasses and the protectedDeviceClasses literal of gpu-claim-write-protection, gpu-claim-template-write-protection and gpu-extended-resource-protection; the operator: spec.protectedDeviceClasses; users and the controller can then claim nothing through them), list them as pools (--pools of the controller and the portal, the policies' pools literals and the parameter ConfigMap), disable them in the driver's installation, pin them with a selector device.driver == \"<driver>\" to a driver that is not a pool driver, or, if they are pinned to no driver and harmless, acknowledge them in PREFLIGHT_ACKNOWLEDGED_CLASSES (the operator: spec.acknowledgedDeviceClasses; a class pinned to a pool driver cannot be acknowledged)"
     elif [ "$pc_ok" -eq 1 ]; then
-      pass "every DeviceClass outside the pools is pinned to a driver that is not a pool driver (pools: $pc_pools; pool drivers: ${pc_drivers:-none}; acknowledged: ${pc_acked:-none})"
+      pass "every DeviceClass outside the pools is protected or pinned to a driver that is not a pool driver (pools: $pc_pools; protected: ${pc_protected:-none}; pool drivers: ${pc_drivers:-none}; acknowledged: ${pc_acked:-none})"
+    fi
+  fi
+fi
+
+# 20. Existing ResourceClaimTemplates and ResourceClaims for the pools or the
+# protected classes (decision 48), a warning. The write protection refuses
+# new ones, but a pod that uses a template written before the install (or by
+# an exempt identity) gets a claim from the resource-claim controller, which
+# is exempt: anyone who can create pods in that namespace then holds a GPU
+# outside the portal. The GPU Operator's DCGM exporter and validator are
+# such a case, with admin access, in its own namespace. Listed: every
+# template and claim in any namespace whose requests (exact or an
+# alternative) name a pool or a protected class, except the controller's
+# claims (labelled app.kubernetes.io/part-of=opengpuaas and owned by a
+# GPUReservation). ec_awk reads one line per object,
+# "template|claim|<ns>/<name>|<part-of label>|<owner kinds>|<classes>", and
+# prints "<kind> <ns>/<name> (<classes>)"; internal/pools
+# TestPreflightExistingClaims runs it.
+IFS= read -r -d '' ec_awk <<'AWK' || true
+BEGIN {
+  n = split(classes, cl, ",")
+  for (i = 1; i <= n; i++) if (cl[i] != "") guarded[cl[i]] = 1
+}
+{
+  if (split($0, f, "|") < 5) next
+  if (f[1] == "claim" && f[3] == "opengpuaas" && (" " f[4] " ") ~ / GPUReservation /) next
+  m = split(f[5], c, " "); hit = ""; split("", seen)
+  for (i = 1; i <= m; i++) if ((c[i] in guarded) && !(c[i] in seen)) { seen[c[i]] = 1; hit = hit (hit == "" ? "" : ", ") c[i] }
+  if (hit != "") print f[1] " " f[2] " (" hit ")"
+}
+AWK
+if [ -z "$pc_pools" ]; then
+  warn "existing ResourceClaimTemplates and ResourceClaims not checked (the pools were not read: see check 14)"
+else
+  ec_tmpl='{range .items[*]}{"template|"}{.metadata.namespace}{"/"}{.metadata.name}{"|"}{.metadata.labels.app\.kubernetes\.io/part-of}{"|"}{.metadata.ownerReferences[*].kind}{"|"}{.spec.spec.devices.requests[*].exactly.deviceClassName}{" "}{.spec.spec.devices.requests[*].firstAvailable[*].deviceClassName}{"\n"}{end}'
+  ec_claim='{range .items[*]}{"claim|"}{.metadata.namespace}{"/"}{.metadata.name}{"|"}{.metadata.labels.app\.kubernetes\.io/part-of}{"|"}{.metadata.ownerReferences[*].kind}{"|"}{.spec.devices.requests[*].exactly.deviceClassName}{" "}{.spec.devices.requests[*].firstAvailable[*].deviceClassName}{"\n"}{end}'
+  if ! ec_t="$(oc get resourceclaimtemplates.resource.k8s.io -A -o "jsonpath=$ec_tmpl" 2>/dev/null)" ||
+     ! ec_c="$(oc get resourceclaims.resource.k8s.io -A -o "jsonpath=$ec_claim" 2>/dev/null)"; then
+    warn "cannot list the ResourceClaimTemplates and ResourceClaims of every namespace to find those for the pools or the protected classes"
+  else
+    ec_out="$(printf '%s\n%s\n' "$ec_t" "$ec_c" | tr -d '\r' | awk -v classes="$pc_pools,$pc_protected" "$ec_awk")"
+    if [ -n "$ec_out" ]; then
+      warn "ResourceClaimTemplates and ResourceClaims for the pools or the protected classes that are not OpenGPUaaS's own: $(printf '%s\n' "$ec_out" | tr '\n' ';' | sed 's/;$//; s/;/; /g'). The write protection refuses new ones, but anyone who can create pods in their namespaces gets a claim from an existing template: delete those that no platform component needs, and keep pod creation in the others (the GPU Operator's nvidia-gpu-operator) to cluster administrators (docs/install.md, \"Prerequisites\")"
+    else
+      pass "no ResourceClaimTemplate or ResourceClaim requests a pool or a protected class, apart from the controller's claims"
     fi
   fi
 fi
@@ -1481,8 +1544,10 @@ AWK
 # not offered); and the policy literal allocationPodTolerationKeys must be
 # a list of quoted strings equal to the controller's
 # --allocation-pod-tolerations ([] for none), or the allocation pods are
-# refused. Lists are compared sorted. Then the team label key, and the
-# label keys of namespace-label-fence (see below).
+# refused. Lists are compared sorted. The protected DeviceClasses (decision
+# 48) likewise agree in the parameter ConfigMap and the three user-side
+# policies, and none is a pool. Then the team label key, and the label keys
+# of namespace-label-fence (see below).
 if [ -z "$rendered" ]; then
   warn "pools and toleration keys not compared (the overlay does not build)"
 else
@@ -1498,6 +1563,26 @@ else
     fail "the pools disagree: $(printf '%s\n' "$ag_pools" | awk '{print $1 " " $2 "=" ($4 == "BAD" ? "(not a list of quoted strings)" : $4)}' | tr '\n' ';' | sed 's/;$//; s/;/; /g'). The controller's and the portal's --pools, the policies' pools literals and the parameter ConfigMap's pools key must list the same DeviceClasses"
   else
     pass "the pools agree in the controller, the portal, $(printf '%s\n' "$ag_pools" | grep -c '^policy ') policies and the parameter ConfigMap ($ag_values)"
+  fi
+  # The protected classes (decision 48): the parameter ConfigMap's
+  # protectedDeviceClasses and the literal of the three user-side policies
+  # name the same classes (none is written "" and []), and none is a pool.
+  ag_prot="$(printf '%s\n' "$ag_out" | awk 'NF == 4 && $3 == "protected"')"
+  ag_prot_missing=""
+  for ag_want in "configmap" "policy gpu-claim-write-protection" "policy gpu-claim-template-write-protection" "policy gpu-extended-resource-protection"; do
+    printf '%s\n' "$ag_prot" | grep -q "^$ag_want " || ag_prot_missing="$ag_prot_missing${ag_prot_missing:+, }$ag_want"
+  done
+  ag_prot_values="$(printf '%s\n' "$ag_prot" | awk '{print $4}' | sort -u)"
+  ag_prot_overlap="$(printf '%s\n' "$ag_prot_values" | awk -v pools=",$(printf '%s\n' "$ag_pools" | awk '$4 != "BAD" && $4 != "-" {print $4}' | tr '\n' ','),"  '{
+    n = split($0, a, ","); for (i = 1; i <= n; i++) if (a[i] != "" && a[i] != "-" && index(pools, "," a[i] ",")) print a[i] }' | sort -u | tr '\n' ' ' | sed 's/ $//; s/ /, /g')"
+  if [ -n "$ag_prot_missing" ]; then
+    fail "cannot find the protected DeviceClasses (protectedDeviceClasses) of: $ag_prot_missing in the rendered overlay"
+  elif [ "$(printf '%s\n' "$ag_prot_values" | wc -l | tr -d ' ')" -ne 1 ] || [ "$ag_prot_values" = BAD ]; then
+    fail "the protected DeviceClasses disagree: $(printf '%s\n' "$ag_prot" | awk '{print $1 " " $2 "=" ($4 == "BAD" ? "(not a list of quoted strings)" : ($4 == "-" ? "none" : $4))}' | tr '\n' ';' | sed 's/;$//; s/;/; /g'). The parameter ConfigMap's protectedDeviceClasses and the protectedDeviceClasses literals of the three user-side policies must list the same DeviceClasses, or a class is reported protected but users can claim through it"
+  elif [ -n "$ag_prot_overlap" ]; then
+    fail "DeviceClasses both pools and protected: $ag_prot_overlap. A protected class is never offered: list each class in one of the two"
+  else
+    pass "the protected DeviceClasses agree in the parameter ConfigMap and 3 policies ($([ "$ag_prot_values" = - ] && echo none || echo "$ag_prot_values"))"
   fi
   ag_tol="$(printf '%s\n' "$ag_out" | awk 'NF == 4 && $3 == "tolerations"')"
   ag_ctl="$(printf '%s\n' "$ag_tol" | awk '$1 == "deploy" && $2 == "controller" {print $4}')"
