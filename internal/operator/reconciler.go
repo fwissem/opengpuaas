@@ -713,6 +713,24 @@ func (r *Reconciler) apply(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s Setti
 	return ctrl.Result{RequeueAfter: resyncPeriod}, nil
 }
 
+// heldPolicySettings are the settings the policies keep while checkPools
+// holds a change: those the live policies carry (desired on a first
+// install), but for the protected classes, which are those of both lists,
+// carried first: a newly listed class only tightens the users' side
+// (decision 48), so it is applied at once, and one being removed stays.
+func heldPolicySettings(carried *v1alpha1.OpenGPUaaSSettings, desired v1alpha1.OpenGPUaaSSettings) v1alpha1.OpenGPUaaSSettings {
+	if carried == nil {
+		return desired
+	}
+	kept := WithFallbacks(*carried, desired)
+	for _, c := range desired.ProtectedDeviceClasses {
+		if !slices.Contains(kept.ProtectedDeviceClasses, c) {
+			kept.ProtectedDeviceClasses = append(kept.ProtectedDeviceClasses, c)
+		}
+	}
+	return kept
+}
+
 // repairGated runs while checkPools holds the install of an installed
 // system. It applies what the normal flow applies before the Route and the
 // Deployments, so that nothing of it drifts during the hold: the namespace
@@ -728,10 +746,7 @@ func (r *Reconciler) apply(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s Setti
 // checked during the hold. The Deployments and the OAuthClient wait until
 // the DeviceClasses are fixed.
 func (r *Reconciler) repairGated(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s Settings, want Rendered, carried *v1alpha1.OpenGPUaaSSettings, desired v1alpha1.OpenGPUaaSSettings) (ctrl.Result, error) {
-	applied, kept := want, desired
-	if carried != nil {
-		kept = WithFallbacks(*carried, desired)
-	}
+	applied, kept := want, heldPolicySettings(carried, desired)
 	if !SamePolicySettings(kept, desired) {
 		var err error
 		if applied, err = Render(s.WithPolicySettings(kept)); err != nil {
