@@ -702,6 +702,69 @@ func TestApplyIdleRelease(t *testing.T) {
 	}
 }
 
+// TestIdleReleaseNeverWithoutUsage: with idle release On and a release date
+// long past, a reservation whose usage is unknown (the source fails for
+// longer than the delay) or not measured at all (no activity source, as when
+// DCGM was never there) is never released: no date, no Expired condition,
+// the phase stays Reserved.
+func TestIdleReleaseNeverWithoutUsage(t *testing.T) {
+	now := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+	s := usage.Settings{Threshold: time.Minute, Release: true, ReleaseDelay: 2 * time.Minute}
+	due := now.Add(-10 * 24 * time.Hour)
+	// Scheduled long ago, with a date long past: the release would fire were
+	// the card idle.
+	scheduled := func() *v1alpha1.GPUReservation {
+		ga := expiredAssignment(now.Add(30 * 24 * time.Hour))
+		ga.Status.Usage = &v1alpha1.GPUReservationUsage{ReleaseAt: statusTime(due)}
+		setCondition(ga, v1alpha1.ConditionIdleReleaseScheduled, metav1.ConditionTrue, v1alpha1.ReasonReleaseScheduled, "scheduled")
+		meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionIdleReleaseScheduled).LastTransitionTime = metav1.NewTime(due.Add(-time.Hour))
+		return ga
+	}
+	notReleased := func(t *testing.T, ga *v1alpha1.GPUReservation) {
+		t.Helper()
+		if ga.Status.Phase != v1alpha1.PhaseReserved || ga.Status.DeleteAfter != nil || isIdleReleased(ga) {
+			t.Errorf("released although the usage is unknown: %s", describe(ga))
+		}
+	}
+
+	t.Run("control: the same reservation idle with known usage is released", func(t *testing.T) {
+		ga := scheduled()
+		f := usage.Figures{SampledAt: now, IdleSince: due.Add(-2 * time.Minute)}
+		_, _, rel := desiredUsage(ga, f, nil, s, now)
+		if !rel.Release {
+			t.Fatalf("decision %+v, want a release: the fixture must be releasable for the rows below to prove anything", rel)
+		}
+	})
+
+	t.Run("the source failed for longer than the delay", func(t *testing.T) {
+		ga := scheduled()
+		f := usage.Figures{SampledAt: now, IdleSince: due.Add(-2 * time.Minute), UnknownSince: due}
+		_, cond, rel := desiredUsage(ga, f, nil, s, now)
+		if rel.Release || !rel.ReleaseAt.IsZero() || rel.Why == "" {
+			t.Errorf("decision %+v, want nothing scheduled and a reason", rel)
+		}
+		if cond.Status != metav1.ConditionUnknown || cond.Reason != v1alpha1.ReasonSourceUnavailable {
+			t.Errorf("Idle condition %s/%s, want Unknown/%s", cond.Status, cond.Reason, v1alpha1.ReasonSourceUnavailable)
+		}
+		r := newGraceReconciler(DefaultExpiryGrace)
+		r.applyIdleRelease(testCtx(t), ga, rel, f, now)
+		notReleased(t, ga)
+	})
+
+	t.Run("no activity source at all", func(t *testing.T) {
+		ga := scheduled()
+		r := newGraceReconciler(DefaultExpiryGrace) // r.usage is nil: no source
+		r.applyUsage(testCtx(t), ga)
+		notReleased(t, ga)
+		if ga.Status.Usage != nil || meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionIdle) != nil {
+			t.Errorf("usage or Idle condition left without a source: %s", describe(ga))
+		}
+		if !hasCondition(ga, v1alpha1.ConditionIdleReleaseScheduled, metav1.ConditionFalse, v1alpha1.ReasonIdleReleaseCancelled) {
+			t.Errorf("the stale schedule was not withdrawn: %s", describe(ga))
+		}
+	})
+}
+
 // setIdleSettings sets the live idle settings of the suite (threshold 1m,
 // release delay 2m, so the warning lead is 1m) and waits until the
 // controller reads them; the installed values come back when the test ends.
