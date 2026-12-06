@@ -29,6 +29,7 @@ import (
 	"github.com/fwissem/opengpuaas/internal/billing"
 	"github.com/fwissem/opengpuaas/internal/controller"
 	"github.com/fwissem/opengpuaas/internal/inventory"
+	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
@@ -875,7 +876,7 @@ func gbText(q *resource.Quantity) string {
 	case wholeGB(q):
 		return gbField(q) + " GB"
 	}
-	return q.String()
+	return pools.MemoryLabel(*q)
 }
 
 // lifetimeText is a lifetime limit in words: absent is 0.
