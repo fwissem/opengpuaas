@@ -1080,7 +1080,8 @@ fi
 #    attach to or port-forward to the pods of the application namespace
 #    (who-can, filtered by check 16's rule, nothing acknowledged; creating
 #    pods by the controller's and by OpenShift's deployer ServiceAccount of
-#    the namespace is expected and not counted, decision 52);
+#    the namespace, in the namespace only, is expected and not counted,
+#    decision 52);
 #  - no long-lived token Secret (type kubernetes.io/service-account-token) of
 #    the controller's or the portal's ServiceAccount: their pods use
 #    projected tokens, which expire and rotate.
@@ -1098,8 +1099,8 @@ if [ -n "$tk_nso" ]; then
   # then impersonation cluster-wide. Each answer's verb becomes
   # "verb:resource", so the report says which right a subject holds.
   tk_q=("create pods/exec" "create pods/attach" "create pods/portforward" "update pods/ephemeralcontainers"
-    "create serviceaccounts/token" "impersonate serviceaccounts" "create pods" "create secrets" "get secrets" "list secrets"
-    "update deployments.apps" "patch deployments.apps")
+    "create serviceaccounts/token" "impersonate serviceaccounts" "create pods" "patch pods" "update pods"
+    "create secrets" "get secrets" "list secrets" "watch secrets" "update deployments.apps" "patch deployments.apps")
   nw_dir="$(mktemp -d)"
   nw_n=0
   nw_add escalate - clusterroles.rbac.authorization.k8s.io admin
@@ -1125,16 +1126,20 @@ $(cat "$nw_dir"/o*)"
     warn "controller token: cannot ask who can obtain the controller's token in namespace $ns (needs a cluster administrator): $tk_err"
   else
     # Decision 52: the expected rights, and only these, are not counted. The
-    # controller creates the allocation pods (its ClusterRole); OpenShift binds
-    # system:deployer, which creates pods, to the deployer ServiceAccount of
-    # every namespace. Getting either token already needs a right checked here.
+    # controller creates the allocation pods (its ClusterRole) and holds its
+    # own token. OpenShift binds system:deployer, which creates pods, to the
+    # deployer ServiceAccount of every namespace: the deployer's token is as
+    # good as the controller's (a pod it creates may run as the controller),
+    # and any way to the deployer's token also gives the controller's
+    # directly, so the exclusion hides no path the check covered. who-can does
+    # not see a grant limited by name (resourceNames) to either ServiceAccount.
     tk_exp="serviceaccount:$ns/opengpuaas-controller create:pods $ns,serviceaccount:$ns/deployer create:pods $ns"
     tk_rep="$(printf '%s\n' "$tk_in" | tr -d '\r' | LC_ALL=C awk -v ack= -v expect="$tk_exp" "$nw_filter_awk" | sed -n 's/^@@report //p' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
-    tk_not="not counted: creating pods by the controller's own ServiceAccount $ns/opengpuaas-controller and by OpenShift's deployer ServiceAccount $ns/deployer, which they are expected to hold"
+    tk_not="not counted: creating pods by the controller's own ServiceAccount $ns/opengpuaas-controller and by OpenShift's deployer ServiceAccount $ns/deployer, which they are expected to hold. The deployer's token gives the controller's (a pod it creates may run as the controller): protect it like the controller's; a right limited by name to either ServiceAccount is not seen by this check"
     if [ -n "$tk_rep" ]; then
-      warn "controller token: subjects other than cluster administrators hold rights that give the controller's token in namespace $ns (exec, attach, port-forward or ephemeral containers into its pods, a token request, impersonation, creating pods, reading or creating Secrets, changing its Deployments): $tk_rep. Keep these rights with cluster administrators (docs/admin-guide.md, \"Protecting the controller's token\"; $tk_not)"
+      warn "controller token: subjects other than cluster administrators hold rights that give the controller's token in namespace $ns (exec, attach, port-forward or ephemeral containers into its pods, a token request, impersonation, creating or changing pods, reading or creating Secrets, changing its Deployments): $tk_rep. Keep these rights with cluster administrators (docs/admin-guide.md, \"Protecting the controller's token\"; $tk_not)"
     else
-      pass "controller token: of the rights checked (exec, attach, port-forward and ephemeral containers into the pods of namespace $ns, token requests, impersonation, pods, Secrets, Deployments), only cluster administrators and platform components hold any ($tk_not)"
+      pass "controller token: of the rights checked (exec, attach, port-forward and ephemeral containers into the pods of namespace $ns, token requests, impersonation, creating or changing pods, Secrets, Deployments), only cluster administrators and platform components hold any ($tk_not)"
     fi
   fi
   if ! tk_sec="$(oc -n "$ns" get secrets --field-selector type=kubernetes.io/service-account-token \

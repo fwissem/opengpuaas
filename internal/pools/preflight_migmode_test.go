@@ -320,7 +320,8 @@ func TestPreflightMIGModeFixtures(t *testing.T) {
 // (its go-template; counted in STUB_DIR/slices), one user may mint ServiceAccount tokens in the namespace,
 // the controller's and OpenShift's deployer ServiceAccounts may create pods
 // there (expected, decision 52) and exec into them (not expected), so may a
-// deployer ServiceAccount of another namespace, and the controller has a
+// deployer ServiceAccount of another namespace, three users may change its
+// pods or watch its Secrets, and the controller has a
 // long-lived token Secret. Anything else fails.
 const fullRunStub = `args="$*"
 case "$args" in
@@ -338,6 +339,9 @@ api-resources*) printf 'resourceslices.resource.k8s.io\ndeviceclasses.resource.k
 "adm policy who-can create serviceaccounts --subresource=token -n opengpuaas -o json") echo '{"users": ["alice"], "groups": []}' ;;
 "adm policy who-can create pods -n opengpuaas -o json")
   echo '{"users": ["system:serviceaccount:opengpuaas:opengpuaas-controller", "system:serviceaccount:opengpuaas:deployer", "system:serviceaccount:team-a:deployer"], "groups": []}' ;;
+"adm policy who-can patch pods -n opengpuaas -o json") echo '{"users": ["carol"], "groups": []}' ;;
+"adm policy who-can update pods -n opengpuaas -o json") echo '{"users": ["erin"], "groups": []}' ;;
+"adm policy who-can watch secrets -n opengpuaas -o json") echo '{"users": ["dave"], "groups": []}' ;;
 "adm policy who-can create pods --subresource=exec -n opengpuaas -o json")
   echo '{"users": ["system:serviceaccount:opengpuaas:opengpuaas-controller", "system:serviceaccount:opengpuaas:deployer"], "groups": []}' ;;
 "adm policy who-can escalate "*) echo '{"users": [], "groups": ["system:masters"]}' ;;
@@ -414,6 +418,9 @@ func TestPreflightLiveRun(t *testing.T) {
 				"serviceaccount opengpuaas/opengpuaas-controller (create:pods/exec, namespace opengpuaas)",
 				"serviceaccount opengpuaas/deployer (create:pods/exec, namespace opengpuaas)",
 				"serviceaccount team-a/deployer (create:pods, namespace opengpuaas)",
+				"user carol (patch:pods, namespace opengpuaas)",
+				"user erin (update:pods, namespace opengpuaas)",
+				"user dave (watch:secrets, namespace opengpuaas)",
 				"WARN  controller token: long-lived token Secrets exist for the product's ServiceAccounts in namespace opengpuaas: opengpuaas-controller-token-abc (opengpuaas-controller)")
 			for _, w := range want {
 				if !strings.Contains(out, w) {
