@@ -552,11 +552,11 @@ func (tw *teamWrite) reductions(ctx context.Context, pool string, poolDefault bo
 			}
 		}
 	}
-	if to := cmp.Or(next.Quota, cp.TeamQuota); lowered(cmp.Or(old.Quota, cp.TeamQuota), to, held) {
-		out = append(out, "The quota of team "+tw.team+" in pool "+title+" becomes "+gbText(to)+" while "+heldText(held)+": no new reservation until the team frees some; running reservations keep running.")
+	if from, to := cmp.Or(old.Quota, cp.TeamQuota), cmp.Or(next.Quota, cp.TeamQuota); lowered(from, to, held) {
+		out = append(out, "The quota of team "+tw.team+" in pool "+title+" "+loweredText(from, to, held)+": while the team holds more than the new quota, no new reservation and no renewal until it frees some; running reservations are not stopped.")
 	}
-	if to := cmp.Or(next.LifetimeLimit, cp.LifetimeLimit); lowered(cmp.Or(old.LifetimeLimit, cp.LifetimeLimit), to, heldLifetime) {
-		out = append(out, "The lifetime limit of team "+tw.team+" in pool "+title+" becomes "+gbText(to)+" while "+heldText(heldLifetime)+" by active Lifetime reservations: no Lifetime request is activated until the team frees some.")
+	if from, to := cmp.Or(old.LifetimeLimit, cp.LifetimeLimit), cmp.Or(next.LifetimeLimit, cp.LifetimeLimit); lowered(from, to, heldLifetime) {
+		out = append(out, "The lifetime limit of team "+tw.team+" in pool "+title+" "+loweredText(from, to, heldLifetime)+" by active Lifetime reservations: while the team holds more than the new limit, no Lifetime request is activated; running reservations are not stopped.")
 	}
 	// A cap is a quota of one namespace: lowered (or set) below what that
 	// namespace holds, it is a reduction too.
@@ -567,7 +567,7 @@ func (tw *teamWrite) reductions(ctx context.Context, pool string, poolDefault bo
 		}
 		to := c.Memory
 		if lowered(before, &to, heldBy[c.Namespace]) {
-			out = append(out, "The cap of "+c.Namespace+" in pool "+title+" becomes "+gbText(&to)+" while "+heldText(heldBy[c.Namespace])+" by that namespace: no new reservation for it until it frees some; running reservations keep running.")
+			out = append(out, "The cap of "+c.Namespace+" in pool "+title+" "+loweredText(before, &to, heldBy[c.Namespace])+" by that namespace: while it holds more than the new cap, no new reservation for it until it frees some; running reservations are not stopped.")
 		}
 	}
 	return out

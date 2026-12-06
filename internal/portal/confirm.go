@@ -72,21 +72,26 @@ func (s *Server) confirmChange(w http.ResponseWriter, r *http.Request, id auth.I
 	return false
 }
 
-// lowered tells that a limit goes from from to to (nil: no limit) and lands
-// below held, what is held under it now; a limit held unknown (nil) counts
-// any lowering.
+// lowered tells that a limit goes from from to to (nil: no limit): any
+// lowering of a limit that was set is confirmed, whatever is held under it
+// (decision 51); a limit set where there was none is, only when it lands
+// below held, what is held under it now (nil: not known, counts).
 func lowered(from, to, held *resource.Quantity) bool {
-	if to == nil || (from != nil && to.Cmp(*from) >= 0) {
+	switch {
+	case to == nil:
 		return false
+	case from != nil:
+		return to.Cmp(*from) < 0
 	}
 	return held == nil || to.Cmp(*held) < 0
 }
 
-// heldText says what is held against a lowered limit: the figure, or that
-// it cannot be read now.
-func heldText(held *resource.Quantity) string {
-	if held == nil {
-		return "what is held cannot be read now"
+// loweredText says a limit goes from from to to, and what is held under it:
+// the figure, or that it cannot be read now.
+func loweredText(from, to, held *resource.Quantity) string {
+	h := "what is held cannot be read now"
+	if held != nil {
+		h = gbText(held) + " is held"
 	}
-	return gbText(held) + " is held"
+	return "goes from " + gbText(from) + " to " + gbText(to) + " while " + h
 }

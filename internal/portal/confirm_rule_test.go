@@ -12,6 +12,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/controller"
 )
 
 // The rule of 5 Dec 2026 (docs/architecture.md, "Confirmation before a
@@ -215,7 +216,7 @@ func TestConfirmChangeSaysWhatHappensAndCarriesTheForm(t *testing.T) {
 
 // TestChangesThatReduceNothingNeedNoConfirmation: a change that frees,
 // stops or switches nothing off goes through at once: a team switched on, a
-// quota raised or lowered while above what the team holds, a pool enabled.
+// quota raised, a pool enabled.
 func TestChangesThatReduceNothingNeedNoConfirmation(t *testing.T) {
 	t.Parallel()
 	q := resource.MustParse("200Gi")
@@ -226,9 +227,6 @@ func TestChangesThatReduceNothingNeedNoConfirmation(t *testing.T) {
 	for name, post := range map[string]func() *httptest.ResponseRecorder{
 		"team on": func() *httptest.ResponseRecorder {
 			return s.adminPost(t, "/admin/teams/team-a/enabled", "root", unconfirmed(teamSave(s.kube.team("team-a").ResourceVersion, "enabled", "on")), true)
-		},
-		"quota lowered above what is held (60Gi)": func() *httptest.ResponseRecorder {
-			return s.adminPost(t, "/admin/teams/team-a/pools/pool-a", "root", unconfirmed(teamSave(s.kube.team("team-a").ResourceVersion, "access", "on", "quota", "100")), true)
 		},
 		"quota raised": func() *httptest.ResponseRecorder {
 			return s.adminPost(t, "/admin/teams/team-a/pools/pool-a", "root", unconfirmed(teamSave(s.kube.team("team-a").ResourceVersion, "access", "on", "quota", "300")), true)
@@ -244,7 +242,26 @@ func TestChangesThatReduceNothingNeedNoConfirmation(t *testing.T) {
 	}
 }
 
-// TestClearingMaintenanceIsConfirmed: Clear on a card in maintenance asks
+// TestAnyQuotaLoweringIsConfirmed (decision 51): a team quota lowered, even
+// far above what the team holds (200 to 100 GB, 60 GB held), asks first,
+// says old and new and that nothing running is stopped; a raise does not.
+func TestAnyQuotaLoweringIsConfirmed(t *testing.T) {
+	t.Parallel()
+	q := resource.MustParse("200Gi")
+	s := teamAServer(t, func(sp *v1alpha1.GPUTeamSpec) { sp.Pools = []v1alpha1.TeamPool{{Pool: "pool-a", Quota: &q}} })
+	rv := s.kube.team("team-a").ResourceVersion
+	rec := s.adminPost(t, "/admin/teams/team-a/pools/pool-a", "root", unconfirmed(teamSave(rv, "access", "on", "quota", "100")), true)
+	if rec.Code != http.StatusOK || len(s.kube.writes) != 0 {
+		t.Fatalf("unconfirmed lowering: %d, writes %v:\n%s", rec.Code, s.kube.writes, textOf(mainContent(rec.Body.String())))
+	}
+	wantInOrder(t, "confirmation", mainContent(rec.Body.String()),
+		"The quota of team team-a", "goes from 200 GB to 100 GB", "running reservations are not stopped", undoBySettingBack)
+	if rec := s.adminPost(t, "/admin/teams/team-a/pools/pool-a", "root", teamSave(rv, "access", "on", "quota", "100"), true); rec.Code != http.StatusSeeOther {
+		t.Errorf("confirmed lowering: %d", rec.Code)
+	}
+}
+
+// TestClearingMaintenanceIsConfirmed:Clear on a card in maintenance asks
 // first, saying that the card takes reservations again; confirmed, it clears.
 func TestClearingMaintenanceIsConfirmed(t *testing.T) {
 	t.Parallel()
@@ -331,7 +348,35 @@ func TestConfirmPageWordsFollowWhatIsHeld(t *testing.T) {
 	}
 }
 
-// TestExportableSkipsNamespacesWithoutATeam (code review 12): a namespace
+// TestDeleteWithPodsSaysWhenTheGPUIsFreed (decision 51): the delete page of
+// a reservation pods use says the pods keep the GPU until they stop, when the
+// controller stops them (end date plus the default grace, as the controller
+// computes it) and, for an administrator, points to Reclaim now; the user's
+// page says the same without the link.
+func TestDeleteWithPodsSaysWhenTheGPUIsFreed(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	now := s.clk.Now()
+	expires := now.Add(5 * time.Hour)
+	s.kube.put(reservedAssignment("team-b", "busy", now.Add(-time.Hour), expires))
+	uid := string(s.kube.get("team-b", "busy").UID)
+	stop := controller.NextDeleteAfter(nil, time.Time{}, expires, controller.DefaultExpiryGrace, now)
+	for _, tc := range []struct{ path, user, reclaim string }{
+		{"/admin/assignments/team-b/busy/delete?uid=" + uid, "root", `href="/admin/assignments/team-b/busy/reclaim?uid=` + uid + `"`},
+		{"/namespaces/team-b/assignments/busy/release?uid=" + uid, "alice", ""},
+	} {
+		body := textOf(mainContent(s.do("GET", tc.path, tc.user).Body.String()))
+		if !strings.Contains(body, "keep the GPU until they stop") || !strings.Contains(s.do("GET", tc.path, tc.user).Body.String(), `datetime="`+stop.UTC().Format(time.RFC3339)+`"`) {
+			t.Errorf("%s: no word on when the GPU is freed (want %s):\n%s", tc.path, stop, body)
+		}
+		raw := s.do("GET", tc.path, tc.user).Body.String()
+		if has := strings.Contains(raw, "/reclaim?uid="); has != (tc.reclaim != "") || (tc.reclaim != "" && !strings.Contains(raw, tc.reclaim)) {
+			t.Errorf("%s: Reclaim now link present %v, want %v", tc.path, has, tc.reclaim != "")
+		}
+	}
+}
+
+// TestExportableSkipsNamespacesWithoutATeam(code review 12): a namespace
 // without a team has no team report, so the billing export reviews none.
 func TestExportableSkipsNamespacesWithoutATeam(t *testing.T) {
 	t.Parallel()
