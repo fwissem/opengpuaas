@@ -104,7 +104,8 @@ type GPUReservationSpec struct {
 	// both kinds (a rule on the spec); ignored once a Lifetime is active.
 	// +optional
 	// +kubebuilder:validation:Type=string
-	// +kubebuilder:validation:XValidation:rule="self.matches('^([0-9]+([.][0-9]+)?(h|m|s|ms|us|ns))+$') && duration(self) > duration('0s')",message="spec.duration is not a positive duration such as 72h"
+	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:XValidation:rule="self.matches('^([0-9]+([.][0-9]+)?(ns|us|µs|ms|s|m|h))+$') && duration(self) > duration('0s')",message="spec.duration is not a positive duration such as 72h"
 	Duration *metav1.Duration `json:"duration,omitempty"`
 
 	// Requester records who asked for the assignment. It is set by the portal

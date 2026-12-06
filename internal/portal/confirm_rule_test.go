@@ -261,7 +261,61 @@ func TestAnyQuotaLoweringIsConfirmed(t *testing.T) {
 	}
 }
 
-// TestClearingMaintenanceIsConfirmed:Clear on a card in maintenance asks
+// TestEveryLoweringOfASetLimitIsConfirmed (decision 51, security review M1):
+// each limit lowered while the team holds less than the new figure (60 GB) asks
+// first, naming old and new; clearing a lifetime limit is a lowering to 0 GB,
+// not to "no limit".
+func TestEveryLoweringOfASetLimitIsConfirmed(t *testing.T) {
+	t.Parallel()
+	q200 := resource.MustParse("200Gi")
+	teamWith := func(e v1alpha1.TeamPool) testServer {
+		return teamAServer(t, func(sp *v1alpha1.GPUTeamSpec) { sp.Pools = []v1alpha1.TeamPool{e} })
+	}
+	team := func(s testServer, kv ...string) *httptest.ResponseRecorder {
+		return s.adminPost(t, "/admin/teams/team-a/pools/pool-a", "root", unconfirmed(teamSave(s.kube.team("team-a").ResourceVersion, append([]string{"access", "on"}, kv...)...)), true)
+	}
+	pool := func(s testServer, kv ...string) *httptest.ResponseRecorder {
+		return s.adminPost(t, "/admin/pools/pool-a", "root", unconfirmed(poolSave(s.kube.pool("pool-a").ResourceVersion, append([]string{"enabled", "on", "default", "on"}, kv...)...)), true)
+	}
+	poolWith := func(change func(*v1alpha1.GPUPoolSpec)) func() testServer {
+		return func() testServer {
+			s := newWriteServer(t)
+			change(&s.kube.gpuPools[0].Spec)
+			return s
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		srv  func() testServer
+		post func(testServer) *httptest.ResponseRecorder
+		want string
+	}{
+		{"pool quota per team", poolWith(func(sp *v1alpha1.GPUPoolSpec) { sp.TeamQuota = &q200 }),
+			func(s testServer) *httptest.ResponseRecorder { return pool(s, "teamQuota", "100") }, "goes from 200 GB to 100 GB"},
+		{"pool lifetime limit lowered", poolWith(func(sp *v1alpha1.GPUPoolSpec) { sp.LifetimeLimit = &q200 }),
+			func(s testServer) *httptest.ResponseRecorder { return pool(s, "lifetimeLimit", "100") }, "goes from 200 GB to 100 GB"},
+		{"pool lifetime limit cleared", poolWith(func(sp *v1alpha1.GPUPoolSpec) { sp.LifetimeLimit = &q200 }),
+			func(s testServer) *httptest.ResponseRecorder { return pool(s, "lifetimeLimit", "") }, "goes from 200 GB to 0 GB"},
+		{"team lifetime limit lowered", func() testServer { return teamWith(v1alpha1.TeamPool{Pool: "pool-a", LifetimeLimit: &q200}) },
+			func(s testServer) *httptest.ResponseRecorder { return team(s, "lifetimeLimit", "100") }, "goes from 200 GB to 100 GB"},
+		{"team lifetime override cleared, pool has none", func() testServer { return teamWith(v1alpha1.TeamPool{Pool: "pool-a", LifetimeLimit: &q200}) },
+			func(s testServer) *httptest.ResponseRecorder { return team(s, "lifetimeLimit", "") }, "goes from 200 GB to 0 GB"},
+		{"namespace cap", func() testServer {
+			return teamWith(v1alpha1.TeamPool{Pool: "pool-a", NamespaceCaps: []v1alpha1.NamespaceCap{{Namespace: "team-a", Memory: q200}}})
+		}, func(s testServer) *httptest.ResponseRecorder { return team(s, "cap.team-a", "100") }, "goes from 200 GB to 100 GB"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := tc.srv()
+			rec := tc.post(s)
+			body := textOf(mainContent(rec.Body.String()))
+			if rec.Code != http.StatusOK || !strings.Contains(body, tc.want) || strings.Contains(body, "no limit") || len(s.kube.writes) != 0 {
+				t.Errorf("%d, writes %v, want the confirmation with %q:\n%s", rec.Code, s.kube.writes, tc.want, body)
+			}
+		})
+	}
+}
+
+// TestClearingMaintenanceIsConfirmed: Clear on a card in maintenance asks
 // first, saying that the card takes reservations again; confirmed, it clears.
 func TestClearingMaintenanceIsConfirmed(t *testing.T) {
 	t.Parallel()
@@ -376,7 +430,7 @@ func TestDeleteWithPodsSaysWhenTheGPUIsFreed(t *testing.T) {
 	}
 }
 
-// TestExportableSkipsNamespacesWithoutATeam(code review 12): a namespace
+// TestExportableSkipsNamespacesWithoutATeam (code review 12): a namespace
 // without a team has no team report, so the billing export reviews none.
 func TestExportableSkipsNamespacesWithoutATeam(t *testing.T) {
 	t.Parallel()

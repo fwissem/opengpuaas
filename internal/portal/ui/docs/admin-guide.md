@@ -97,7 +97,7 @@ Overview, Reservations, Pools and Approvals, like Inventory and My namespaces, u
 3. To change one team only, open **Teams** and choose the team.
 4. Under **Pools for this team**, switch a pool on or off for the team, or give it a non-default pool, and set a **Quota override** or a **Lifetime limit override**; press **Save**. **Use the pool defaults** removes the overrides.
 5. **GPU for team** switches the whole team on or off. A team switched off keeps its running reservations to their end; new requests and extensions are refused.
-6. A change that takes something away asks you to confirm first: switching a team or a pool off (also **Switch every pool off**), removing a grant, disabling a pool, lowering a quota or a lifetime limit below what is held, or **Use the pool defaults** when the pool's values are lower. The page says what will happen and that nothing running is stopped; press the button again there, or **Cancel**. A change that only raises or opens goes through at once.
+6. A change that takes something away asks you to confirm first: switching a team or a pool off (also **Switch every pool off**), removing a grant, disabling a pool, lowering a quota, a lifetime limit or a namespace cap, whatever is held (a limit set where there was none asks only when it lands below what is held; clearing a lifetime limit lowers it to 0), or **Use the pool defaults** when the pool's values are lower. The page says what will happen and that nothing running is stopped; press the button again there, or **Cancel**. A change that only raises or opens goes through at once.
 
 ### Approve, refuse or switch a Lifetime request
 

@@ -147,12 +147,12 @@ func TestWaitingMessages(t *testing.T) {
 		"position 1 in the waiting list for whole cards in pool C (best effort)"; got != want {
 		t.Errorf("whole cards: %q, want %q", got, want)
 	}
-	if got, want := withPlace("the reservation waits for a release", "position 1 of 1"),
-		"the reservation waits for a release: position 1 of 1"; got != want {
+	if got, want := withPlace("the reservation waits for a release", "position 1"),
+		"the reservation waits for a release: position 1"; got != want {
 		t.Errorf("withPlace: %q, want %q", got, want)
 	}
-	if got, want := withPlace("The request waits until cards are released.", "position 1 of 1"),
-		"The request waits until cards are released: position 1 of 1"; got != want {
+	if got, want := withPlace("The request waits until cards are released.", "position 1"),
+		"The request waits until cards are released: position 1"; got != want {
 		t.Errorf("withPlace after a full stop: %q, want %q", got, want)
 	}
 	if got, want := olderTurnMessage(&slice, "B"),

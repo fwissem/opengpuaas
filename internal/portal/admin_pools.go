@@ -1091,8 +1091,8 @@ func (s *Server) poolReductions(ctx context.Context, pool, title string, old, ne
 	if lowered(old.TeamQuota, next.TeamQuota, held) {
 		out = append(out, "The quota per team in pool "+title+" "+loweredText(old.TeamQuota, next.TeamQuota, held)+" by one team: no new reservation and no renewal for a team over it until it frees some; running reservations are not stopped.")
 	}
-	if lowered(old.LifetimeLimit, next.LifetimeLimit, heldLifetime) {
-		out = append(out, "The lifetime limit per team in pool "+title+" "+loweredText(old.LifetimeLimit, next.LifetimeLimit, heldLifetime)+" by one team's active Lifetime reservations: no Lifetime request is activated for a team over it; running reservations are not stopped.")
+	if from, to := orZero(old.LifetimeLimit), orZero(next.LifetimeLimit); lowered(from, to, heldLifetime) {
+		out = append(out, "The lifetime limit per team in pool "+title+" "+loweredText(from, to, heldLifetime)+" by one team's active Lifetime reservations: no Lifetime request is activated for a team over it; running reservations are not stopped.")
 	}
 	return out
 }

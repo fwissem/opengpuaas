@@ -86,6 +86,16 @@ func lowered(from, to, held *resource.Quantity) bool {
 	return held == nil || to.Cmp(*held) < 0
 }
 
+// orZero is a lifetime limit with the meaning of absent: 0, so that no
+// Lifetime is activated (not "no limit"). Clearing the field is a lowering to
+// 0 and reads "0 GB".
+func orZero(q *resource.Quantity) *resource.Quantity {
+	if q == nil {
+		return &resource.Quantity{}
+	}
+	return q
+}
+
 // loweredText says a limit goes from from to to, and what is held under it:
 // the figure, or that it cannot be read now.
 func loweredText(from, to, held *resource.Quantity) string {
