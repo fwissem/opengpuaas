@@ -271,7 +271,8 @@ spec:
         !variables.checkStatus ||
         !variables.removedEntries.exists(e, e.resource == "pods") ||
         (variables.allocationUnchanged &&
-          variables.newReservedFor.exists(e, e.resource == "gpureservations" && e.uid in variables.claimControllerUIDs))
+          variables.newReservedFor.exists(e, has(e.apiGroup) && e.apiGroup == "opengpuaas.io" &&
+            e.resource == "gpureservations" && e.uid in variables.claimControllerUIDs))
       message: "the GPU portal controller may remove pod entries from status.reservedFor only in a write that keeps the GPUReservation's entry and the allocation"
       reason: Forbidden
     # Status: allocation.

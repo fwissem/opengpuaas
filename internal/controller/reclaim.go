@@ -159,7 +159,7 @@ func (r *GPUReservationReconciler) markReclaimed(ctx context.Context, ga *v1alph
 	}
 	note := "Reclaimed now: " + rc.Reason
 	setCondition(ga, v1alpha1.ConditionReclaimed, metav1.ConditionTrue, v1alpha1.ReasonReclaimed, note)
-	r.recorder.Event(ga, corev1.EventTypeWarning, eventReclaimed, note+"; the controller stops the pods that still use its claim now")
+	r.recorder.Event(ga, corev1.EventTypeWarning, eventReclaimed, note+"; the reservation is released now, and any pod that still uses its claim is stopped")
 	pool := ga.Spec.Pool
 	r.count(func() { reclaims.WithLabelValues(pool).Inc() })
 	logf.FromContext(ctx).Info("reservation reclaimed", "reservation", ga.Name, "namespace", ga.Namespace, "reason", rc.Reason)

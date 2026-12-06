@@ -9,6 +9,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -25,26 +26,47 @@ import (
 // or another pod took its name. A pod that exists, whatever its state, keeps
 // its entry; a pod still terminating keeps the device until it is gone.
 
-// stalePodEntries returns the indexes of the pod entries of reservedFor whose
-// pod no longer exists with the entry's UID, read from the API server (pods
-// other than allocation pods are not cached). A pod that cannot be read is
-// kept: an entry is removed only on the API server's word that it is gone.
-func (r *GPUReservationReconciler) stalePodEntries(ctx context.Context, namespace string, reservedFor []resourcev1.ResourceClaimConsumerReference) ([]int, error) {
-	var stale []int
+// stalePodUIDs returns the UIDs of the pod entries of reservedFor whose pod
+// no longer exists with the entry's UID, read from the API server (pods
+// other than allocation pods are not cached). One metadata-only list of the
+// namespace's pods finds the candidates; each is then confirmed by its own
+// read, so an entry is removed only on the API server's word that its pod
+// is gone (a pod made between the list and the read is kept). A pod that
+// cannot be read is kept. A UID is never reused, so a confirmed UID stays
+// stale.
+func (r *GPUReservationReconciler) stalePodUIDs(ctx context.Context, namespace string, reservedFor []resourcev1.ResourceClaimConsumerReference) (map[types.UID]string, error) {
+	var refs []resourcev1.ResourceClaimConsumerReference
+	for _, ref := range reservedFor {
+		if ref.APIGroup == "" && ref.Resource == "pods" {
+			refs = append(refs, ref)
+		}
+	}
+	if len(refs) == 0 {
+		return nil, nil
+	}
+	list := &metav1.PartialObjectMetadataList{}
+	list.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("PodList"))
+	if err := r.apiReader.List(ctx, list, client.InNamespace(namespace)); err != nil {
+		return nil, fmt.Errorf("list the pods of namespace %s: %w", namespace, err)
+	}
+	live := make(map[string]types.UID, len(list.Items))
+	for _, p := range list.Items {
+		live[p.Name] = p.UID
+	}
+	stale := map[types.UID]string{}
 	var errs []error
-	for i, ref := range reservedFor {
-		if ref.APIGroup != "" || ref.Resource != "pods" {
+	for _, ref := range refs {
+		if uid, ok := live[ref.Name]; ok && uid == ref.UID {
 			continue
 		}
-		var pod corev1.Pod
-		err := r.apiReader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: ref.Name}, &pod)
+		pod := &metav1.PartialObjectMetadata{}
+		pod.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Pod"))
+		err := r.apiReader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: ref.Name}, pod)
 		switch {
-		case apierrors.IsNotFound(err):
-			stale = append(stale, i)
+		case apierrors.IsNotFound(err), err == nil && pod.UID != ref.UID:
+			stale[ref.UID] = ref.Name
 		case err != nil:
 			errs = append(errs, fmt.Errorf("get pod %s: %w", ref.Name, err))
-		case pod.UID != ref.UID:
-			stale = append(stale, i)
 		}
 	}
 	if len(errs) > 0 {
@@ -83,15 +105,16 @@ func (r *GPUReservationReconciler) pruneStaleConsumers(ctx context.Context, ga *
 		return
 	}
 	log := logf.FromContext(ctx)
-	stale, err := r.stalePodEntries(ctx, claim.Namespace, claim.Status.ReservedFor)
+	staleUIDs, err := r.stalePodUIDs(ctx, claim.Namespace, claim.Status.ReservedFor)
 	if err != nil {
 		log.Error(err, "could not check every pod entry of the claim; keeping the unread ones", "claim", claim.Name, "namespace", claim.Namespace)
 	}
-	if len(stale) == 0 {
+	if len(staleUIDs) == 0 {
 		return
 	}
 	// The claim may come from the cache: the patch is made against the API
-	// server's copy, checked again, so its version test holds.
+	// server's copy, on the entries of the UIDs confirmed gone, so its
+	// version test holds.
 	var fresh resourcev1.ResourceClaim
 	if err := r.apiReader.Get(ctx, client.ObjectKeyFromObject(claim), &fresh); err != nil {
 		log.Error(err, "could not read the claim to prune its stale pod entries", "claim", claim.Name, "namespace", claim.Namespace)
@@ -100,12 +123,16 @@ func (r *GPUReservationReconciler) pruneStaleConsumers(ctx context.Context, ga *
 	if fresh.UID != claim.UID || reservationIndex(fresh.Status.ReservedFor, ga.UID) < 0 {
 		return
 	}
-	if stale, err = r.stalePodEntries(ctx, fresh.Namespace, fresh.Status.ReservedFor); err != nil || len(stale) == 0 {
-		return
+	var stale []int
+	var names []string
+	for i, ref := range fresh.Status.ReservedFor {
+		if _, gone := staleUIDs[ref.UID]; gone && ref.APIGroup == "" && ref.Resource == "pods" {
+			stale = append(stale, i)
+			names = append(names, ref.Name)
+		}
 	}
-	names := make([]string, 0, len(stale))
-	for _, i := range stale {
-		names = append(names, fresh.Status.ReservedFor[i].Name)
+	if len(stale) == 0 {
+		return
 	}
 	data, err := prunePatch(&fresh, stale)
 	if err != nil {
@@ -119,7 +146,8 @@ func (r *GPUReservationReconciler) pruneStaleConsumers(ctx context.Context, ga *
 	}
 	log.Info("pruned the entries of pods that are gone from the claim's reservedFor", "claim", claim.Name, "namespace", claim.Namespace,
 		"pods", names, "assignment", ga.Name)
-	r.count(func() { staleConsumersPruned.WithLabelValues(ga.Spec.Pool).Add(float64(len(names))) })
+	// Counted at once, not with the status write: the prune is done (L1).
+	staleConsumersPruned.WithLabelValues(ga.Spec.Pool).Add(float64(len(names)))
 	claim.ResourceVersion = fresh.ResourceVersion
 	claim.Status.ReservedFor = fresh.Status.ReservedFor
 }
