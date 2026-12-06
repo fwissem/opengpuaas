@@ -332,6 +332,20 @@ func TestMIGLayoutLostAfterRebootStaysFlagged(t *testing.T) {
 	if n := countEvents(t, ga, corev1.EventTypeNormal, v1alpha1.ReasonRenewed); n != 0 {
 		t.Errorf("Renewed events = %d, want 0", n)
 	}
+
+	// Positive control: the flag was kept because the name is not published,
+	// not because the controller does not react to slice changes. With the
+	// original names back it clears.
+	if err := setPoolASlice(testCtx(t), []resourcev1.Device{
+		staticDevice("gpu-0-mig-0", testCardA, "20Gi"),
+		staticDevice("gpu-0-mig-1", testCardA, "20Gi"),
+		other,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitForAssignment(t, ga, "DevicePublished True with the original names", func(g *v1alpha1.GPUReservation) bool {
+		return hasCondition(g, v1alpha1.ConditionDevicePublished, metav1.ConditionTrue, v1alpha1.ReasonDevicePublished)
+	})
 }
 
 // TestDynamicRestartFlagsNothing: a dynamic driver restarting republishes the

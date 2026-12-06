@@ -34,8 +34,11 @@ import (
 // a new name from a test, so the returning card differs by what its devices
 // carry (the memory behind a name) and not by the names alone; the names-only
 // case (new names, same card) runs in the controller's envtest
-// TestMIGLayoutLostAfterRebootStaysFlagged. It restarts a driver twice: it
-// runs serially, with the other scenarios that do.
+// TestMIGLayoutLostAfterRebootStaysFlagged. A pool whose
+// resource slices all vanish at once (a one-card node removed) is not
+// covered: the controller leaves the flag as it is until the driver publishes
+// again (see docs/real-gpu-test.md 7.7). It restarts the driver four times
+// (about 4 to 8 minutes): it runs serially, with the other scenarios that do.
 func TestMIGLayoutLostAfterReboot(t *testing.T) {
 	requireAssignmentAPI(t)
 	waitPoolBFree(t)
@@ -53,7 +56,7 @@ func TestMIGLayoutLostAfterReboot(t *testing.T) {
 	if err := k8sClient.Get(opContext(t), client.ObjectKey{Namespace: simNamespace, Name: "sim-driver-b-config"}, &cm); err != nil {
 		t.Fatalf("read the settings of pool b: %v", err)
 	}
-	layout := cm.Data["MIG_LAYOUT"]
+	layout, healthy := cm.Data["MIG_LAYOUT"], cm.Data["UNHEALTHY_CARDS"]
 
 	// The node goes down: no slice of card 0 is published. (setSimHealth
 	// restores the health setting and waits for the sizes at the end.)
@@ -65,6 +68,13 @@ func TestMIGLayoutLostAfterReboot(t *testing.T) {
 	t.Cleanup(func() {
 		setSimLayout(t, layout)
 		waitSimRestarted(t)
+		// With the cards back (the health cleanup has nothing left to wait
+		// for then) the next scenario starts on the sizes it expects.
+		var now corev1.ConfigMap
+		err := k8sClient.Get(opContext(t), client.ObjectKey{Namespace: simNamespace, Name: "sim-driver-b-config"}, &now)
+		if err == nil && now.Data["UNHEALTHY_CARDS"] == healthy {
+			waitPoolBSizes(t, "40Gi,80Gi")
+		}
 	})
 	waitForAssignment(t, ga, 3*time.Minute, "DevicePublished False", func(g *v1alpha1.GPUReservation) bool {
 		c := meta.FindStatusCondition(g.Status.Conditions, v1alpha1.ConditionDevicePublished)
@@ -74,14 +84,18 @@ func TestMIGLayoutLostAfterReboot(t *testing.T) {
 	// The card is back, cut differently.
 	setSimLayout(t, "20Gi,20Gi,40Gi;80Gi")
 	waitSimRestarted(t)
-	setSimSetting(t, "UNHEALTHY_CARDS", "")
+	setSimSetting(t, "UNHEALTHY_CARDS", healthy)
 	waitSimRestarted(t)
 	waitPoolBSizes(t, "20Gi,40Gi,80Gi")
 
-	got := waitForAssignment(t, ga, 3*time.Minute, "still DevicePublished False, card 0 published again", func(g *v1alpha1.GPUReservation) bool {
-		c := meta.FindStatusCondition(g.Status.Conditions, v1alpha1.ConditionDevicePublished)
-		return c != nil && c.Status == metav1.ConditionFalse && c.Reason == v1alpha1.ReasonDeviceNotPublished
-	})
+	// The flag must stay: watch it for a while after the card is back.
+	var got *v1alpha1.GPUReservation
+	for end := time.Now().Add(30 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Second) {
+		got = waitForAssignment(t, ga, time.Minute, "the reservation read", func(*v1alpha1.GPUReservation) bool { return true })
+		if c := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionDevicePublished); c == nil || c.Status != metav1.ConditionFalse {
+			t.Fatalf("DevicePublished %+v after card 0 came back with another layout, want it False", c)
+		}
+	}
 	c := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionDevicePublished)
 	if !strings.Contains(c.Message, "is no longer published by the driver (a re-cut or a card fault); the reservation is kept and counted until you delete it") {
 		t.Errorf("DevicePublished message %q", c.Message)
