@@ -46,12 +46,15 @@ import (
 // three card models; each DeviceClass selects the driver of the same name, as
 // the simulated driver's classes do.
 const (
-	testDeviceClass = "gpu-a.example.com"
-	testDriver      = "gpu-a.example.com"
-	testPoolB       = "gpu-b.example.com"
-	testDriverB     = "gpu-b.example.com"
-	testPoolC       = "gpu-c.example.com"
-	testDriverC     = "gpu-c.example.com"
+	// testProtectedClass is the protected class of the suite's policies
+	// (decision 48): a vendor-like class over pool A's driver.
+	testProtectedClass = "vendor.gpu-a.example.com"
+	testDeviceClass    = "gpu-a.example.com"
+	testDriver         = "gpu-a.example.com"
+	testPoolB          = "gpu-b.example.com"
+	testDriverB        = "gpu-b.example.com"
+	testPoolC          = "gpu-c.example.com"
+	testDriverC        = "gpu-c.example.com"
 	// testTeamLabel is the team label key of deploy/base (params.yaml
 	// teamLabel); the suite labels a namespace with its own name as the team.
 	testTeamLabel = teams.DefaultTeamKey
@@ -632,6 +635,13 @@ func installPolicies() error {
 						return err
 					}
 					if err := setVariable(o, "allocationPodTolerationKeys", "["+strconv.Quote(testTaintKey)+"]"); err != nil {
+						return err
+					}
+				}
+				// As an overlay does: a protected class (decision 48).
+				switch o.Name {
+				case "gpu-claim-write-protection", "gpu-claim-template-write-protection", "gpu-extended-resource-protection":
+					if err := setVariable(o, "protectedDeviceClasses", "["+strconv.Quote(testProtectedClass)+"]"); err != nil {
 						return err
 					}
 				}

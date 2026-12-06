@@ -770,8 +770,8 @@ func transitionalMessage(transitional, desired v1alpha1.OpenGPUaaSSettings) stri
 }
 
 // settingsDescription names the policy settings of carried that differ
-// from desired: pools, allocation pod image and toleration
-// keys.
+// from desired: pools, allocation pod image, toleration keys and
+// protected DeviceClasses.
 func settingsDescription(carried, desired v1alpha1.OpenGPUaaSSettings) string {
 	var parts []string
 	if !slices.Equal(carried.Pools, desired.Pools) {
@@ -782,6 +782,9 @@ func settingsDescription(carried, desired v1alpha1.OpenGPUaaSSettings) string {
 	}
 	if !slices.Equal(carried.AllocationPodTolerationKeys, desired.AllocationPodTolerationKeys) {
 		parts = append(parts, "allocation pod toleration keys "+strings.Join(carried.AllocationPodTolerationKeys, ","))
+	}
+	if !slices.Equal(carried.ProtectedDeviceClasses, desired.ProtectedDeviceClasses) {
+		parts = append(parts, "protected DeviceClasses "+strings.Join(carried.ProtectedDeviceClasses, ","))
 	}
 	switch len(parts) {
 	case 0:
@@ -1378,26 +1381,41 @@ func (r *Reconciler) checkPools(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s 
 	// removal is held before anything is loosened while its DeviceClass
 	// could bypass the remaining pools.
 	poolNames := s.Pools
-	var removing []string
+	var removing, unprotecting []string
 	if carried != nil {
 		for _, p := range carried.Pools {
 			if !slices.Contains(poolNames, p) {
 				removing = append(removing, p)
 			}
 		}
+		// Likewise a protected class the spec no longer lists (decision 48):
+		// the live policies keep it until its class is gone.
+		for _, p := range carried.ProtectedDeviceClasses {
+			if !slices.Contains(s.ProtectedDeviceClasses, p) && !slices.Contains(poolNames, p) {
+				unprotecting = append(unprotecting, p)
+			}
+		}
 	}
-	// removal names the classes of removed pools among names.
+	// removal names the classes of removed pools and protected classes
+	// among names.
 	removal := func(names []string) string {
-		var r []string
+		var r, u []string
 		for _, n := range names {
 			if slices.Contains(removing, n) {
 				r = append(r, n)
 			}
+			if slices.Contains(unprotecting, n) {
+				u = append(u, n)
+			}
 		}
-		if len(r) == 0 {
-			return ""
+		var msg string
+		if len(r) > 0 {
+			msg = fmt.Sprintf("; the pools %s are being removed: delete or disable the DeviceClass %s first (or list it as a pool)", strings.Join(r, ", "), strings.Join(r, ", "))
 		}
-		return fmt.Sprintf("; the pools %s are being removed: delete or disable the DeviceClass %s first (or list it as a pool)", strings.Join(r, ", "), strings.Join(r, ", "))
+		if len(u) > 0 {
+			msg += fmt.Sprintf("; the protected classes %s are being removed: delete or disable the DeviceClass %s first (or keep it in spec.protectedDeviceClasses)", strings.Join(u, ", "), strings.Join(u, ", "))
+		}
+		return msg
 	}
 	hold := func(reason, msg string) (bool, error) {
 		setCondition(cr, ConditionPoolsAvailable, false, reason, msg)
@@ -1409,11 +1427,14 @@ func (r *Reconciler) checkPools(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s 
 		return hold(ReasonPoolDriverUnknown, fmt.Sprintf("the driver of the pool DeviceClasses %s cannot be determined, so the classes that bypass their pools cannot be found: "+
 			"give each a selector device.driver == \"<driver>\"; nothing is applied until then", strings.Join(unknown, ", ")))
 	}
-	all := pools.Bypassing(classes.Items, poolNames, drivers)
+	all := pools.Bypassing(classes.Items, poolNames, s.ProtectedDeviceClasses, drivers)
 	ack := s.AcknowledgedDeviceClasses
 	bypass, acked, ignored := pools.Partition(all, ack)
 	// The exemptions in force, and those refused, stay visible.
 	var notes string
+	if len(s.ProtectedDeviceClasses) > 0 {
+		notes += "; protected: " + strings.Join(s.ProtectedDeviceClasses, ", ")
+	}
 	if len(acked) > 0 {
 		notes += "; acknowledged: " + strings.Join(acked, ", ")
 	}
@@ -1422,12 +1443,13 @@ func (r *Reconciler) checkPools(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s 
 	}
 	if len(bypass) > 0 {
 		return hold(ReasonUnprotectedDeviceClasses, fmt.Sprintf("the DeviceClasses %s are not pools and no selector pins them to a driver other than the pools' drivers, so claims through them may bypass the GPU portal's write protection, quotas and expiry: "+
+			"list them in spec.protectedDeviceClasses when they are a driver's or operator's own broad classes (users and the controller can then claim nothing through them), "+
 			"list them in spec.pools, disable them in the driver's installation, pin them with a selector device.driver == \"<driver>\" to another driver, "+
 			"or, if they are pinned to no driver and cannot select a pool driver's devices, list them in spec.acknowledgedDeviceClasses (docs/architecture.md, section 5); nothing is applied until then%s",
 			strings.Join(pools.Classes(bypass), ", "), removal(pools.Classes(bypass))+notes))
 	}
 	if len(missing) > 0 {
-		if outside := pools.Outside(classes.Items, poolNames, ack); len(outside) > 0 {
+		if outside := pools.Outside(classes.Items, poolNames, s.ProtectedDeviceClasses, ack); len(outside) > 0 {
 			return hold(ReasonDeviceClassMissingUnprotected, fmt.Sprintf("no DeviceClass for the pools %s: their drivers are unknown, so the bypass check is incomplete and the DeviceClasses %s cannot be proved safe; "+
 				"create the pools' DeviceClasses (or acknowledge those classes in spec.acknowledgedDeviceClasses); nothing is applied until then%s",
 				strings.Join(missing, ", "), strings.Join(outside, ", "), removal(outside)+notes))

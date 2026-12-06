@@ -14,6 +14,7 @@ const OpenGPUaaSName = "cluster"
 // operator renders deploy/base with these values.
 // +kubebuilder:validation:XValidation:rule="!has(self.organisationLabel) || size(self.organisationLabel) == 0 || self.organisationLabel != ((!has(self.teamLabel) || size(self.teamLabel) == 0) ? 'opengpuaas.io/team' : self.teamLabel)",message="organisationLabel must differ from teamLabel"
 // +kubebuilder:validation:XValidation:rule="!has(self.mig) || !has(self.mig.mode) || self.mig.mode != 'Dynamic' || (has(self.mig.technologyPreviewAcknowledged) && self.mig.technologyPreviewAcknowledged)",message="Dynamic MIG is a Technology Preview, not for production: set mig.technologyPreviewAcknowledged to true"
+// +kubebuilder:validation:XValidation:rule="!has(self.protectedDeviceClasses) || !self.protectedDeviceClasses.exists(c, c in self.pools)",message="a DeviceClass cannot be both a pool and protected: list it in pools or in protectedDeviceClasses"
 // +kubebuilder:validation:XValidation:rule="((!has(self.levelLabel) || size(self.levelLabel) == 0) ? 'opengpuaas.io/level' : self.levelLabel) != ((!has(self.teamLabel) || size(self.teamLabel) == 0) ? 'opengpuaas.io/team' : self.teamLabel) && (!has(self.organisationLabel) || ((!has(self.levelLabel) || size(self.levelLabel) == 0) ? 'opengpuaas.io/level' : self.levelLabel) != self.organisationLabel)",message="levelLabel must differ from teamLabel and organisationLabel"
 type OpenGPUaaSSpec struct {
 	// Namespace is the application's namespace. It cannot be changed after
@@ -61,6 +62,23 @@ type OpenGPUaaSSpec struct {
 	// +kubebuilder:validation:items:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
 	// +listType=set
 	AcknowledgedDeviceClasses []string `json:"acknowledgedDeviceClasses,omitempty"`
+
+	// ProtectedDeviceClasses are DeviceClasses that are not pools and are
+	// never offered, but through which no user may claim either (decision
+	// 48): the broad classes a GPU driver or operator owns and recreates,
+	// such as the GPU Operator's gpu.nvidia.com, mig.nvidia.com and
+	// vfio.gpu.nvidia.com. The user-side write protection (claims, claim
+	// templates and pod extended resources) covers them as it covers the
+	// pools; the controller can neither claim through them nor offer them.
+	// A claim or template whose every request asks admin access is let
+	// through for them (docs/architecture.md, decision 48). They are not
+	// pools: a class may not be in both lists.
+	// +optional
+	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:validation:items:MaxLength=253
+	// +kubebuilder:validation:items:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+	// +listType=set
+	ProtectedDeviceClasses []string `json:"protectedDeviceClasses,omitempty"`
 
 	// ExtendedResourceNames are the extended resource names the pools'
 	// DeviceClasses publish (spec.extendedResourceName), refused in pod
@@ -573,6 +591,9 @@ type OpenGPUaaSSettings struct {
 	// +optional
 	// +listType=atomic
 	AllocationPodTolerationKeys []string `json:"allocationPodTolerationKeys,omitempty"`
+	// +optional
+	// +listType=atomic
+	ProtectedDeviceClasses []string `json:"protectedDeviceClasses,omitempty"`
 }
 
 // OpenGPUaaSStatus is the observed state of the application.

@@ -39,9 +39,14 @@ spec:
     # example '["example.com/gpu"]'.
     - name: extendedResourceNames
       expression: "[]"
+    # The protected DeviceClasses (decision 48), refused like the pools: an
+    # extended resource has no admin access. [] leaves the policy as it was.
+    - name: protectedDeviceClasses
+      expression: '[]'
     - name: gpuResourceNames
       expression: >-
-        variables.pools.map(p, "deviceclass.resource.kubernetes.io/" + p) + variables.extendedResourceNames
+        (variables.pools + variables.protectedDeviceClasses).map(p, "deviceclass.resource.kubernetes.io/" + p) +
+        variables.extendedResourceNames
     # Containers and init containers share a type; ephemeral containers are
     # looked at separately.
     - name: containers

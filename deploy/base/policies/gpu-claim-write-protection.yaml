@@ -54,6 +54,11 @@ spec:
       expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
     - name: pools
       expression: '["gpu-a.example.com", "gpu-b.example.com", "gpu-c.example.com"]'
+    # The protected DeviceClasses (decision 48): not pools, never offered,
+    # but no user claims through them either (the GPU Operator's own broad
+    # classes). [] leaves the policy as it was before them.
+    - name: protectedDeviceClasses
+      expression: '[]'
     # The objects to look at: the new one, the deleted one, or both on UPDATE.
     - name: targets
       expression: >-
@@ -61,21 +66,33 @@ spec:
         request.operation == "DELETE" ? [oldObject] : [object, oldObject]
     # requests is null, not absent, in a claim that requests nothing: has()
     # is true then, and only the type check keeps exists() from failing
-    # closed on an unrelated claim (F16).
+    # closed on an unrelated claim (F16). A request on a pool is always
+    # refused. A request on a protected class is refused unless every
+    # request of the claim asks admin access (adminAccess: true, which
+    # Kubernetes allows only in namespaces labelled
+    # resource.kubernetes.io/admin-access, and only on an exact request):
+    # the GPU Operator's monitoring claims (decision 48, pending the lab
+    # check of docs/real-gpu-test.md). A mixed claim stays refused.
     - name: requestsGPU
       expression: >-
         variables.targets.exists(t,
           has(t.spec.devices) && has(t.spec.devices.requests) &&
           type(t.spec.devices.requests) == list &&
-          t.spec.devices.requests.exists(r,
+          (t.spec.devices.requests.exists(r,
             (has(r.exactly) && r.exactly.deviceClassName in variables.pools) ||
-            (has(r.firstAvailable) && r.firstAvailable.exists(s, s.deviceClassName in variables.pools))))
+            (has(r.firstAvailable) && r.firstAvailable.exists(s, s.deviceClassName in variables.pools))) ||
+           (t.spec.devices.requests.exists(r,
+             (has(r.exactly) && r.exactly.deviceClassName in variables.protectedDeviceClasses) ||
+             (has(r.firstAvailable) && r.firstAvailable.exists(s, s.deviceClassName in variables.protectedDeviceClasses))) &&
+            !t.spec.devices.requests.all(r, has(r.exactly) && has(r.exactly.adminAccess) && r.exactly.adminAccess == true))))
   validations:
     - expression: request.userInfo.username == variables.controllerServiceAccount || !variables.requestsGPU
       message: "GPU claims and their reservations are managed by the GPU portal controller"
       messageExpression: >-
         "GPU claims and their reservations are managed by the GPU portal controller (GPU pools: " +
-        variables.pools.join(", ") + "); request a GPU with a GPUReservation"
+        variables.pools.join(", ") + "); request a GPU with a GPUReservation" +
+        (variables.protectedDeviceClasses.size() > 0 ? " (protected DeviceClasses: " +
+        variables.protectedDeviceClasses.join(", ") + ")" : "")
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1

@@ -283,6 +283,7 @@ func setSubjects(u *unstructured.Unstructured, ns string) error {
 func paramsData(s Settings) map[string]any {
 	data := map[string]any{
 		"pools":                      strings.Join(s.Pools, ","),
+		"protectedDeviceClasses":     strings.Join(s.ProtectedDeviceClasses, ","),
 		"teamLabel":                  s.TeamLabel,
 		"organisationLabel":          s.OrganisationLabel,
 		"newPoolsDefault":            strconv.FormatBool(s.NewPoolsDefault),
@@ -344,6 +345,7 @@ func setPolicy(u *unstructured.Unstructured, s Settings) error {
 		"organisationLabel":           celString(s.OrganisationLabel), // namespace-label-fence only (decision 24)
 		"levelLabel":                  celString(s.LevelLabel),        // namespace-label-fence only (decision 24)
 		"pools":                       celList(s.Pools),
+		"protectedDeviceClasses":      celList(s.ProtectedDeviceClasses), // the three user-side policies (decision 48)
 		"allocationPodImage":          celString(s.AllocationPodImage),
 		"extendedResourceNames":       celList(s.ExtendedResourceNames),
 		"allocationPodTolerationKeys": celList(s.AllocationPodTolerationKeys),
