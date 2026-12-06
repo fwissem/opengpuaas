@@ -80,6 +80,12 @@ rules:
   - apiGroups: [""]
     resources: ["namespaces"]
     verbs: ["get", "list", "watch"]
+  # Tell whether the node of a reserved device still exists once its
+  # resource pool publishes no slice (decision 49): metadata by name only,
+  # never cached, so no list and no watch.
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get"]
   # Record events on assignments, for example when one is flagged as expired.
   - apiGroups: [""]
     resources: ["events"]
