@@ -132,16 +132,17 @@ func reclaimApplied(ga *v1alpha1.GPUReservation) bool {
 	return meta.IsStatusConditionTrue(ga.Status.Conditions, v1alpha1.ConditionReclaimed)
 }
 
-// reclaimNow moves the stop date of a deleted, reclaimed reservation whose
-// claim pods use to now, when it is later, and reports whether it did: the
-// date is stored by this reconcile and acted on by the next, with the
-// condition Reclaimed. A date already passed is left (the release acts on
-// it), so the conditions, the event and the metric come once. A mark that
-// does not count (malformed, or stale) is ignored: the usual stop date
-// applies.
-func (r *GPUReservationReconciler) reclaimNow(ctx context.Context, ga *v1alpha1.GPUReservation, claimName string, consumers []string, now time.Time) bool {
-	if ga.DeletionTimestamp.IsZero() {
-		return false
+// markReclaimed applies the reclaim of a deleted reservation once: the
+// condition Reclaimed ("Reclaimed now: <reason>"), the Warning event and the
+// metric. It runs at the start of every release reconcile, so the reclaim
+// counts however the release goes on: pods to stop, none, a stop date
+// already passed, or a claim already gone (decision 46; before it, a
+// reservation without live pods was released without the condition and
+// its record ended Deleted). A mark that does not count (malformed, or
+// stale) is ignored with a log line: the usual stop date applies.
+func (r *GPUReservationReconciler) markReclaimed(ctx context.Context, ga *v1alpha1.GPUReservation) {
+	if ga.DeletionTimestamp.IsZero() || reclaimApplied(ga) {
+		return
 	}
 	rc, ok, err := reclaimOf(ga)
 	if err != nil {
@@ -151,21 +152,37 @@ func (r *GPUReservationReconciler) reclaimNow(ctx context.Context, ga *v1alpha1.
 			logf.FromContext(ctx).Info("ignoring a reclaim annotation that does not count: the pods are stopped at the usual stop date",
 				"reservation", ga.Name, "namespace", ga.Namespace, "error", err.Error())
 		}
+		return
+	}
+	if !ok {
+		return
+	}
+	note := "Reclaimed now: " + rc.Reason
+	setCondition(ga, v1alpha1.ConditionReclaimed, metav1.ConditionTrue, v1alpha1.ReasonReclaimed, note)
+	r.recorder.Event(ga, corev1.EventTypeWarning, eventReclaimed, note+"; the controller stops the pods that still use its claim now")
+	pool := ga.Spec.Pool
+	r.count(func() { reclaims.WithLabelValues(pool).Inc() })
+	logf.FromContext(ctx).Info("reservation reclaimed", "reservation", ga.Name, "namespace", ga.Namespace, "reason", rc.Reason)
+}
+
+// reclaimNow moves the stop date of a deleted reservation the controller
+// reclaimed (markReclaimed), whose claim live pods use, to now when it is
+// later, and reports whether it did: the date is stored by this reconcile
+// and acted on by the next. A date already passed is left: the release acts
+// on it.
+func (r *GPUReservationReconciler) reclaimNow(ctx context.Context, ga *v1alpha1.GPUReservation, claimName string, consumers []string, now time.Time) bool {
+	if ga.DeletionTimestamp.IsZero() || !reclaimApplied(ga) {
 		return false
 	}
 	at := now.Truncate(time.Second)
-	if !ok || (ga.Status.DeleteAfter != nil && !ga.Status.DeleteAfter.After(at)) {
+	if ga.Status.DeleteAfter != nil && !ga.Status.DeleteAfter.After(at) {
 		return false
 	}
 	ga.Status.DeleteAfter = &metav1.Time{Time: at}
-	note := "Reclaimed now: " + rc.Reason
-	msg := fmt.Sprintf("%s; the controller stops pods %s, which use claim %s, now", note, strings.Join(consumers, ", "), claimName)
+	c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReclaimed)
+	msg := fmt.Sprintf("%s; the controller stops pods %s, which use claim %s, now", c.Message, strings.Join(consumers, ", "), claimName)
 	setCondition(ga, v1alpha1.ConditionReleased, metav1.ConditionFalse, v1alpha1.ReasonReclaimed, msg)
-	setCondition(ga, v1alpha1.ConditionReclaimed, metav1.ConditionTrue, v1alpha1.ReasonReclaimed, note)
-	r.recorder.Event(ga, corev1.EventTypeWarning, eventReclaimed, msg)
-	pool := ga.Spec.Pool
-	r.count(func() { reclaims.WithLabelValues(pool).Inc() })
 	logf.FromContext(ctx).Info("reservation reclaimed: stopping its pods now", "reservation", ga.Name, "namespace", ga.Namespace,
-		"claim", claimName, "pods", consumers, "reason", rc.Reason)
+		"claim", claimName, "pods", consumers)
 	return true
 }

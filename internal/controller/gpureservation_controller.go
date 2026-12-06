@@ -1788,6 +1788,7 @@ func (r *GPUReservationReconciler) reserve(ctx context.Context, ga *v1alpha1.GPU
 	} else {
 		st.Model, st.Card, st.ReadableDevice, st.Node = "", "", "", ""
 	}
+	r.pruneStaleConsumers(ctx, ga, claim)
 	st.Consumers = Consumers(claim.Status.ReservedFor, allocUID)
 	st.Phase = v1alpha1.PhaseReserved
 	msg := fmt.Sprintf("claim %s is reserved, device %s", claim.Name, st.Device)
@@ -2215,6 +2216,8 @@ func (r *GPUReservationReconciler) removeReservation(ctx context.Context, ga *v1
 // removed and the status must not be written any more.
 func (r *GPUReservationReconciler) release(ctx context.Context, ga *v1alpha1.GPUReservation) (res ctrl.Result, done bool, err error) {
 	log := logf.FromContext(ctx)
+	// A reclaim counts however the release goes on, pods or not (decision 46).
+	r.markReclaimed(ctx, ga)
 	allocUID, err := r.removeAllocationPod(ctx, ga)
 	if err != nil {
 		return ctrl.Result{}, false, err
@@ -2273,8 +2276,11 @@ func (r *GPUReservationReconciler) release(ctx context.Context, ga *v1alpha1.GPU
 // still use it.
 func (r *GPUReservationReconciler) releaseClaim(ctx context.Context, ga *v1alpha1.GPUReservation, claim *resourcev1.ResourceClaim, allocUID types.UID) (ctrl.Result, bool, error) {
 	ga.Status.Phase = v1alpha1.PhaseReleasing
-	// The entry of an allocation pod that is already gone counts as a consumer
-	// until the resourceclaim controller drops it, which takes seconds.
+	// Only pods that exist count (decision 46): the entries of pods that are
+	// gone, the allocation pod's included, are pruned here, since the
+	// resourceclaim controller may never do it while the reservation's own
+	// entry is there.
+	r.pruneStaleConsumers(ctx, ga, claim)
 	consumers := Consumers(claim.Status.ReservedFor, allocUID)
 	if claim.Status.Allocation != nil {
 		ga.Status.Consumers = consumers

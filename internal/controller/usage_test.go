@@ -844,11 +844,11 @@ func TestIdleRelease(t *testing.T) {
 		return !pod.DeletionTimestamp.IsZero() && n == 1, fmt.Sprintf("deletion=%v events=%d %v", pod.DeletionTimestamp, n, err)
 	})
 
-	// The kubelet ends the pod; the claim and the reservation go.
+	// The kubelet ends the pod; the claim and the reservation go. Nobody
+	// drops its entry but the controller (decision 46).
 	if err := clientAs(t, nodeIdentity).Delete(testCtx(t), user, client.GracePeriodSeconds(0)); err != nil && !apierrors.IsNotFound(err) {
 		t.Fatal(err)
 	}
-	removeEntry(t, ga, user.UID)
 	eventually(t, waitTimeout, "allocation cleared", func(ctx context.Context) (bool, string) {
 		c, err := getClaim(ctx, ga)
 		if err != nil {

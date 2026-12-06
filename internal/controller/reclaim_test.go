@@ -14,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/record"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -89,6 +90,13 @@ func reclaimed(pool, value string, now time.Time) *v1alpha1.GPUReservation {
 	return ga
 }
 
+// releaseAsRelease runs what release does with a claim the assignment
+// controls: the reclaim applied first (markReclaimed), then releaseClaim.
+func releaseAsRelease(r *GPUReservationReconciler, ga *v1alpha1.GPUReservation, claim *resourcev1.ResourceClaim) (ctrl.Result, bool, error) {
+	r.markReclaimed(context.Background(), ga)
+	return r.releaseClaim(context.Background(), ga, claim, "")
+}
+
 func reclaimEvents(rec *record.FakeRecorder) int {
 	n := 0
 	for {
@@ -127,7 +135,7 @@ func TestReclaimStopDate(t *testing.T) {
 		before := counterValue(t, reclaims, "reclaim-pool")
 		now := time.Now()
 		ga := reclaimed("reclaim-pool", valid, now)
-		res, done, err := r.releaseClaim(context.Background(), ga, claim.DeepCopy(), "")
+		res, done, err := releaseAsRelease(r, ga, claim.DeepCopy())
 		if err != nil || done {
 			t.Fatalf("releaseClaim: done=%v err=%v", done, err)
 		}
@@ -157,7 +165,7 @@ func TestReclaimStopDate(t *testing.T) {
 		// the event and the metric stay as they are.
 		stored := *ga.Status.DeleteAfter
 		time.Sleep(time.Second)
-		if _, _, err := r.releaseClaim(context.Background(), ga, claim.DeepCopy(), ""); err != nil {
+		if _, _, err := releaseAsRelease(r, ga, claim.DeepCopy()); err != nil {
 			t.Fatal(err)
 		}
 		if !ga.Status.DeleteAfter.Equal(&stored) || !hasCondition(ga, v1alpha1.ConditionReleased, metav1.ConditionFalse, v1alpha1.ReasonStoppingPods) {
@@ -177,7 +185,7 @@ func TestReclaimStopDate(t *testing.T) {
 		ga := reclaimed("reclaim-later", valid, now)
 		later := metav1.NewTime(now.Add(DefaultExpiryGrace).Truncate(time.Second))
 		ga.Status.DeleteAfter = &later
-		if _, _, err := r.releaseClaim(context.Background(), ga, claim.DeepCopy(), ""); err != nil {
+		if _, _, err := releaseAsRelease(r, ga, claim.DeepCopy()); err != nil {
 			t.Fatal(err)
 		}
 		if ga.Status.DeleteAfter.After(now) {
@@ -185,6 +193,7 @@ func TestReclaimStopDate(t *testing.T) {
 		}
 	})
 
+	// The reclaim is still applied (decision 46): the record ends Reclaimed.
 	t.Run("a passed date is not moved", func(t *testing.T) {
 		r := newGraceReconciler(DefaultExpiryGrace)
 		r.apiReader = stubReader{pod: corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "web", UID: "another"}}}
@@ -192,11 +201,12 @@ func TestReclaimStopDate(t *testing.T) {
 		ga := reclaimed("reclaim-passed", valid, now)
 		past := metav1.NewTime(now.Add(-time.Hour).Truncate(time.Second))
 		ga.Status.DeleteAfter = &past
-		if _, _, err := r.releaseClaim(context.Background(), ga, claim.DeepCopy(), ""); err != nil {
+		if _, _, err := releaseAsRelease(r, ga, claim.DeepCopy()); err != nil {
 			t.Fatal(err)
 		}
-		if !ga.Status.DeleteAfter.Equal(&past) || reclaimEvents(r.recorder.(*record.FakeRecorder)) != 0 {
-			t.Errorf("stop date %s, want %s kept, and no event", ga.Status.DeleteAfter, past)
+		if !ga.Status.DeleteAfter.Equal(&past) || reclaimEvents(r.recorder.(*record.FakeRecorder)) != 1 ||
+			!meta.IsStatusConditionTrue(ga.Status.Conditions, v1alpha1.ConditionReclaimed) {
+			t.Errorf("stop date %s, want %s kept, with the reclaim applied once", ga.Status.DeleteAfter, past)
 		}
 	})
 
@@ -204,7 +214,7 @@ func TestReclaimStopDate(t *testing.T) {
 		r := newGraceReconciler(DefaultExpiryGrace)
 		now := time.Now()
 		ga := reclaimed("reclaim-malformed", `{"reason":"no time"}`, now)
-		if _, _, err := r.releaseClaim(context.Background(), ga, claim.DeepCopy(), ""); err != nil {
+		if _, _, err := releaseAsRelease(r, ga, claim.DeepCopy()); err != nil {
 			t.Fatal(err)
 		}
 		if ga.Status.DeleteAfter == nil || ga.Status.DeleteAfter.Sub(now) < DefaultExpiryGrace ||
@@ -236,7 +246,7 @@ func TestReclaimStopDate(t *testing.T) {
 				t.Fatal(err)
 			}
 			ga := reclaimed("reclaim-window", value, now)
-			if _, _, err := r.releaseClaim(context.Background(), ga, claim.DeepCopy(), ""); err != nil {
+			if _, _, err := releaseAsRelease(r, ga, claim.DeepCopy()); err != nil {
 				t.Fatal(err)
 			}
 			moved := !ga.Status.DeleteAfter.After(now)
@@ -329,7 +339,7 @@ func reclaimStopsPodsAtOnce(t *testing.T, store billing.Store) {
 	if err := kubelet.Delete(ctx, user, client.GracePeriodSeconds(0)); err != nil && !apierrors.IsNotFound(err) {
 		t.Fatal(err)
 	}
-	removeEntry(t, ga, user.UID)
+	// Nobody drops the pod's entry but the controller (decision 46).
 	eventually(t, waitTimeout, "claim and reservation gone", func(ctx context.Context) (bool, string) {
 		_, cerr := getClaim(ctx, ga)
 		_, gerr := getAssignment(ctx, ga)

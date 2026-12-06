@@ -319,9 +319,9 @@ func TestTeamLabelRemovedKeepsAssignment(t *testing.T) {
 
 	// A consumer appearing proves reconciles keep running after the label went.
 	ctx := testCtx(t)
-	uid := types.UID("user-pod-" + randomSuffix(t))
+	entry := livePodEntry(t, ga, "user-pod")
 	updateClaimStatus(t, ga, func(c *resourcev1.ResourceClaim) {
-		c.Status.ReservedFor = append(c.Status.ReservedFor, podEntry("user-pod", uid))
+		c.Status.ReservedFor = append(c.Status.ReservedFor, entry)
 	})
 	got = waitForAssignment(t, ga, "consumer listed without a team", func(g *v1alpha1.GPUReservation) bool {
 		return slices.Equal(g.Status.Consumers, []string{"user-pod"})

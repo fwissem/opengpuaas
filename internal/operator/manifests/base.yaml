@@ -3754,15 +3754,25 @@ spec:
     message: the GPU portal controller may add to status.reservedFor only the GPUReservation
       that controls the claim
     reason: Forbidden
-  - expression: '!variables.checkStatus || variables.removedEntries.all(e, has(e.apiGroup)
-      && e.apiGroup == "opengpuaas.io" && e.resource == "gpureservations")'
-    message: the GPU portal controller may remove only GPUReservation entries from
-      status.reservedFor
+  - expression: |-
+      !variables.checkStatus || variables.removedEntries.all(e,
+
+        (has(e.apiGroup) && e.apiGroup == "opengpuaas.io" && e.resource == "gpureservations") ||
+        ((!has(e.apiGroup) || e.apiGroup == "") && e.resource == "pods"))
+    message: the GPU portal controller may remove only GPUReservation and pod entries
+      from status.reservedFor
     reason: Forbidden
-  - expression: '!variables.checkStatus || variables.removedEntries.all(e, e.uid in
-      variables.claimControllerUIDs)'
+  - expression: '!variables.checkStatus || variables.removedEntries.all(e, e.resource
+      == "pods" || e.uid in variables.claimControllerUIDs)'
     message: the GPU portal controller may remove from status.reservedFor only the
       entry of the GPUReservation that controls the claim
+    reason: Forbidden
+  - expression: |-
+      !variables.checkStatus || !variables.removedEntries.exists(e, e.resource == "pods") || (variables.allocationUnchanged &&
+
+        variables.newReservedFor.exists(e, e.resource == "gpureservations" && e.uid in variables.claimControllerUIDs))
+    message: the GPU portal controller may remove pod entries from status.reservedFor
+      only in a write that keeps the GPUReservation's entry and the allocation
     reason: Forbidden
   - expression: '!variables.checkStatus || variables.allocationUnchanged || (variables.hadAllocation
       && !variables.hasAllocation)'

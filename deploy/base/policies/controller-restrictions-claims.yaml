@@ -24,9 +24,15 @@
 #    assignment whose namespace lost its team must still be released);
 #  - never update a claim's main resource;
 #  - on the status of a claim controlled by a GPUReservation, only add or
-#    remove the entry of that assignment in reservedFor, and clear the
-#    allocation once no entry remains. It may not reserve a claim for a pod,
-#    rewrite the allocation or touch the devices the driver reports.
+#    remove the entry of that assignment in reservedFor, remove the entries
+#    of pods (decision 46: the resourceclaim controller of Kubernetes 1.35
+#    does not prune a claim that carries a non-pod entry, so the controller
+#    removes the entries of pods that are gone, checked by name and UID
+#    against the API; a policy cannot see pods, so that check is the
+#    controller's) only in a write that keeps the assignment's entry and the
+#    allocation, and clear the allocation once no entry remains. It may not
+#    reserve a claim for a pod, rewrite the allocation or touch the devices
+#    the driver reports.
 #
 # A status patch reaches admission as an UPDATE of resourceclaims/status. On
 # Kubernetes 1.36 the API server also authorises such changes through the
@@ -248,13 +254,25 @@ spec:
       reason: Forbidden
     - expression: >-
         !variables.checkStatus ||
-        variables.removedEntries.all(e, has(e.apiGroup) && e.apiGroup == "opengpuaas.io" && e.resource == "gpureservations")
-      message: "the GPU portal controller may remove only GPUReservation entries from status.reservedFor"
+        variables.removedEntries.all(e,
+          (has(e.apiGroup) && e.apiGroup == "opengpuaas.io" && e.resource == "gpureservations") ||
+          ((!has(e.apiGroup) || e.apiGroup == "") && e.resource == "pods"))
+      message: "the GPU portal controller may remove only GPUReservation and pod entries from status.reservedFor"
       reason: Forbidden
     - expression: >-
         !variables.checkStatus ||
-        variables.removedEntries.all(e, e.uid in variables.claimControllerUIDs)
+        variables.removedEntries.all(e, e.resource == "pods" || e.uid in variables.claimControllerUIDs)
       message: "the GPU portal controller may remove from status.reservedFor only the entry of the GPUReservation that controls the claim"
+      reason: Forbidden
+    # Pod entries (decision 46): removed only while the assignment's entry
+    # stays and the allocation is unchanged, so pruning never frees the
+    # device in the same write.
+    - expression: >-
+        !variables.checkStatus ||
+        !variables.removedEntries.exists(e, e.resource == "pods") ||
+        (variables.allocationUnchanged &&
+          variables.newReservedFor.exists(e, e.resource == "gpureservations" && e.uid in variables.claimControllerUIDs))
+      message: "the GPU portal controller may remove pod entries from status.reservedFor only in a write that keeps the GPUReservation's entry and the allocation"
       reason: Forbidden
     # Status: allocation.
     - expression: >-

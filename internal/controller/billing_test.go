@@ -501,8 +501,9 @@ func TestBillingClaimGoneWhileReserved(t *testing.T) {
 		ga := reserve(t, createAssignment(t, newNamespace(t, true), "claim-gone", time.Hour))
 		start := transition(t, ga, v1alpha1.ConditionReserved)
 		waitForRecord(t, store, ga, "one open interval", intervals(1, true))
+		entry := livePodEntry(t, ga, "user-pod")
 		updateClaimStatus(t, ga, func(c *resourcev1.ResourceClaim) {
-			c.Status.ReservedFor = append(c.Status.ReservedFor, podEntry("user-pod", types.UID("user-pod-"+randomSuffix(t))))
+			c.Status.ReservedFor = append(c.Status.ReservedFor, entry)
 		})
 		waitForAssignment(t, ga, "the consumer listed", func(g *v1alpha1.GPUReservation) bool { return len(g.Status.Consumers) == 1 })
 		let := holdAssignment(t, ga)
@@ -565,9 +566,10 @@ func TestBillingConsumerAfterPublishedRelease(t *testing.T) {
 			ga := reserve(t, createAssignment(t, newNamespace(t, true), "late-pod", time.Hour))
 			start := transition(t, ga, v1alpha1.ConditionReserved)
 			waitForRecord(t, store, ga, "one open interval", intervals(1, true))
-			uid := types.UID("user-pod-" + randomSuffix(t))
+			entry := livePodEntry(t, ga, "user-pod")
+			uid := entry.UID
 			updateClaimStatus(t, ga, func(c *resourcev1.ResourceClaim) {
-				c.Status.ReservedFor = append(c.Status.ReservedFor, podEntry("user-pod", uid))
+				c.Status.ReservedFor = append(c.Status.ReservedFor, entry)
 			})
 			waitForAssignment(t, ga, "the consumer listed", func(g *v1alpha1.GPUReservation) bool { return len(g.Status.Consumers) == 1 })
 			if err := k8sClient.Delete(testCtx(t), ga); err != nil {

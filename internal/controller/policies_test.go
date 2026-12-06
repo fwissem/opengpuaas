@@ -1679,8 +1679,10 @@ func TestPolicyControllerClaimStatus(t *testing.T) {
 			"may add only GPUReservation entries to status.reservedFor"},
 		{"add another assignment's entry", []jsonPatchOp{{Op: "add", Path: "/status/reservedFor/-", Value: reservationEntry(other)}},
 			"only the GPUReservation that controls the claim"},
-		{"remove the pod entry", []jsonPatchOp{{Op: "remove", Path: "/status/reservedFor/0"}},
-			"may remove only GPUReservation entries from status.reservedFor"},
+		// Decision 46: a pod entry goes only in a write that keeps the
+		// assignment's entry and the allocation, never with them.
+		{"remove the pod entry with its own entry", []jsonPatchOp{{Op: "remove", Path: "/status/reservedFor/1"}, {Op: "remove", Path: "/status/reservedFor/0"}},
+			"may remove pod entries from status.reservedFor only in a write that keeps the GPUReservation's entry and the allocation"},
 		// The API server refuses these two itself, before admission, so the
 		// policy's rules for them are a second line that this request cannot
 		// reach: an allocation is immutable once set, and reservedFor needs one.
@@ -1702,6 +1704,17 @@ func TestPolicyControllerClaimStatus(t *testing.T) {
 			wantDenied(t, tc.name, statusPatch(testCtx(t), controller, c, nil, tc.ops...), tc.want)
 		})
 	}
+
+	t.Run("remove a pod entry, keeping its own", func(t *testing.T) {
+		// What pruneStaleConsumers does (decision 46); dry run, so the
+		// pod entry stays for the cases below.
+		c := fresh(t)
+		data, err := prunePatch(c, []int{0})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantAllowed(t, "prune", controller.Status().Patch(testCtx(t), c, client.RawPatch(types.JSONPatchType, data), client.DryRunAll))
+	})
 
 	t.Run("change status.devices with the driver's permission", func(t *testing.T) {
 		// The change itself is valid: the control plane may make it.

@@ -771,21 +771,33 @@ func TestExpiryDeletion(t *testing.T) {
 		t.Errorf("claim while pods stop: deletion=%v allocated=%v reservedFor=%v", claim.DeletionTimestamp, claim.Status.Allocation != nil, claim.Status.ReservedFor)
 	}
 
-	// The kubelet ends the pod; the resourceclaim controller drops its entry.
+	// The kubelet ends the pod; nobody drops its entry but the controller
+	// (decision 46).
 	kubelet := clientAs(t, nodeIdentity)
 	if err := kubelet.Delete(testCtx(t), user, client.GracePeriodSeconds(0)); err != nil && !apierrors.IsNotFound(err) {
 		t.Fatal(err)
 	}
-	removeEntry(t, ga, user.UID)
-	// The stale entry and the pod that does not reference the claim still
-	// hold it; neither the pod that took the stale entry's name nor the
-	// listed pod is stopped.
+	// The stale entry (its pod went, another took its name) is pruned by
+	// the controller itself (decision 46); the pod that does not reference
+	// the claim still holds it. Neither the pod that took the stale entry's
+	// name nor the listed pod is stopped.
+	eventually(t, waitTimeout, "the stale entry pruned, the listed pod's kept", func(ctx context.Context) (bool, string) {
+		c, err := getClaim(ctx, ga)
+		if err != nil {
+			return false, err.Error()
+		}
+		names := make([]string, 0, len(c.Status.ReservedFor))
+		for _, r := range c.Status.ReservedFor {
+			names = append(names, r.Name)
+		}
+		return !slices.Contains(names, recreated.Name) && slices.Contains(names, listedOnly.Name), fmt.Sprint(names)
+	})
 	consistently(t, time.Second, "a pod recreated under a consumer's name, or listed without referencing the claim", func(ctx context.Context) string {
 		return podsUntouched(ctx, recreated, listedOnly)
 	})
 	updateClaimStatus(t, ga, func(c *resourcev1.ResourceClaim) {
 		c.Status.ReservedFor = slices.DeleteFunc(c.Status.ReservedFor, func(r resourcev1.ResourceClaimConsumerReference) bool {
-			return r.Name == recreated.Name || r.Name == listedOnly.Name
+			return r.Name == listedOnly.Name
 		})
 	})
 
@@ -829,7 +841,7 @@ func TestExpiryDeletionWithoutConsumers(t *testing.T) {
 	pod := waitForPod(t, ga)
 	allocate(t, ga, pod)
 	waitForPodGone(t, ga)
-	removeEntry(t, ga, pod.UID)
+	// Nobody drops the allocation pod's entry but the controller (decision 46).
 	eventually(t, waitTimeout, "claim and assignment gone", func(ctx context.Context) (bool, string) {
 		_, cerr := getClaim(ctx, ga)
 		_, gerr := getAssignment(ctx, ga)
