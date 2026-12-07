@@ -61,7 +61,7 @@ func TestNamespacesShowsWaitingPlace(t *testing.T) {
 	if !strings.Contains(card, `<span class="status status-in-progress"><span class="label label-blue">Waiting</span>`) {
 		t.Errorf("no Waiting chip:\n%s", textOf(card))
 	}
-	if want := "is full. Your reservation waits for a release: position 2 in the waiting list (best effort); its time runs while it waits."; !strings.Contains(textOf(card), want) {
+	if want := "No free 20 GB slice; your reservation waits for one: position 2 in the waiting list (best effort); its time runs while it waits."; !strings.Contains(textOf(card), want) {
 		t.Errorf("the facts lack %q:\n%s", want, textOf(card))
 	}
 

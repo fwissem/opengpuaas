@@ -240,7 +240,7 @@ func TestRenderAppliesSettings(t *testing.T) {
 	}
 	p := argsOf(t, r, PortalDeployment)
 	for k, v := range map[string]string{
-		"--pools": pools, "--product-attribute": "productName", "--card-attribute": "parentUUID",
+		"--pools": pools, "--product-attribute": "productName", "--card-attribute": "parentUUID", "--expiry-grace": "48h",
 	} {
 		if p[k] != v {
 			t.Errorf("portal %s=%q, want %q", k, p[k], v)
