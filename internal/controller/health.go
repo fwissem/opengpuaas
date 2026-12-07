@@ -50,6 +50,7 @@ func (r *GPUReservationReconciler) applyCardHealth(
 	health, evicts := inventory.HealthOK, false
 	results := claim.Status.Allocation.Devices.Results
 	if nodeGone && poolUnpublished(all, results) {
+		// Gone with its node: no taint to read, so no NoExecute wording.
 		health, results = inventory.HealthGone, nil
 	}
 	for i, res := range results {

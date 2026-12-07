@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -130,8 +131,13 @@ func nodeGoneMessage(node, name string) string {
 // nodeRecheck is used while no slice of a reserved device's resource pool
 // is published and its node still exists: a driver restarting republishes
 // them, but a node deleted after its slices went sends no slice event
-// (decision 49).
-const nodeRecheck = 30 * time.Second
+// (decision 49). A variable only so that the envtest can shorten it, before
+// its manager starts.
+var nodeRecheck = 30 * time.Second
+
+// nodeForbiddenWarned records that a Node read was refused once: the
+// warning is logged once per process, not on every recheck.
+var nodeForbiddenWarned atomic.Bool
 
 // poolUnpublished reports whether no slice of the resource pool of any of
 // the allocated devices is published.
@@ -150,8 +156,11 @@ func poolUnpublished(all []resourcev1.ResourceSlice, results []resourcev1.Device
 // slice of its resource pool is published and the API server no longer
 // knows the Node named in status.node (a preemption replaced it). recheck
 // is true while the pool is unpublished but the node exists or cannot be
-// read: the caller looks again after nodeRecheck. One metadata read by name,
-// uncached, and only while the pool is unpublished.
+// read: the caller looks again after nodeRecheck. One read by name,
+// uncached, and only while the pool is unpublished. Without status.node
+// (no node-local slice and no one-node selector ever seen) nothing can be
+// told: never gone, no recheck. A refused read (a ClusterRole without get
+// on nodes) never flags, and is warned about once.
 func (r *GPUReservationReconciler) nodeGone(
 	ctx context.Context,
 	ga *v1alpha1.GPUReservation,
@@ -166,7 +175,13 @@ func (r *GPUReservationReconciler) nodeGone(
 	if apierrors.IsNotFound(err) {
 		return true, false
 	}
-	if err != nil {
+	switch {
+	case apierrors.IsForbidden(err):
+		if nodeForbiddenWarned.CompareAndSwap(false, true) {
+			logf.FromContext(ctx).Info("warning: the controller may not get nodes, so a reservation whose node is gone "+
+				"is not flagged (decision 49); grant get on nodes to its ClusterRole", "node", ga.Status.Node, "error", err.Error())
+		}
+	case err != nil:
 		logf.FromContext(ctx).Error(err, "read the node of a reservation", "node", ga.Status.Node)
 	}
 	return false, true

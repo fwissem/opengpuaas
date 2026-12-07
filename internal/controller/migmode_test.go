@@ -1,15 +1,19 @@
 package controller
 
 import (
+	"context"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
+	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/record"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/inventory"
@@ -157,6 +161,63 @@ func TestApplyDevicePublishedNodeGone(t *testing.T) {
 			}
 			if n := len(rec.Events); n != tt.events {
 				t.Errorf("%d events, want %d", n, tt.events)
+			}
+		})
+	}
+}
+
+// nodeReader answers every Get with err, counting the calls.
+type nodeReader struct {
+	client.Reader
+	err  error
+	gets int
+}
+
+func (f *nodeReader) Get(context.Context, client.ObjectKey, client.Object, ...client.GetOption) error {
+	f.gets++
+	return f.err
+}
+
+// TestNodeGone (decision 49): the Node is read only while the resource pool
+// publishes no slice and status.node names it; only NotFound is gone. A
+// Node that exists, or cannot be read (Forbidden included: a ClusterRole
+// without the right), is never gone and is looked at again; a Forbidden is
+// warned about once per process.
+func TestNodeGone(t *testing.T) {
+	published := resourcev1.ResourceSlice{Spec: resourcev1.ResourceSliceSpec{
+		Driver: "a", Pool: resourcev1.ResourcePool{Name: "n1", Generation: 1, ResourceSliceCount: 1},
+	}}
+	nodes := corev1.Resource("nodes")
+	for _, tt := range []struct {
+		name           string
+		node           string
+		slices         []resourcev1.ResourceSlice
+		err            error
+		gone, recheck  bool
+		gets           int
+		forbiddenAfter bool
+	}{
+		{name: "slices published: not read", node: "n1", slices: []resourcev1.ResourceSlice{published}},
+		{name: "no node recorded: not read"},
+		{name: "node gone", node: "n1", err: apierrors.NewNotFound(nodes, "n1"), gone: true, gets: 1},
+		{name: "node there", node: "n1", recheck: true, gets: 1},
+		{name: "forbidden: never gone, warned once", node: "n1", err: apierrors.NewForbidden(nodes, "n1", nil),
+			recheck: true, gets: 1, forbiddenAfter: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := &nodeReader{err: tt.err}
+			r := &GPUReservationReconciler{apiReader: f}
+			ga := &v1alpha1.GPUReservation{}
+			ga.Status.Node = tt.node
+			claim := &resourcev1.ResourceClaim{Status: resourcev1.ResourceClaimStatus{Allocation: &resourcev1.AllocationResult{
+				Devices: resourcev1.DeviceAllocationResult{Results: []resourcev1.DeviceRequestAllocationResult{{Driver: "a", Pool: "n1", Device: "d0"}}},
+			}}}
+			gone, recheck := r.nodeGone(t.Context(), ga, claim, tt.slices)
+			if gone != tt.gone || recheck != tt.recheck || f.gets != tt.gets {
+				t.Errorf("nodeGone = %v, %v after %d reads; want %v, %v after %d", gone, recheck, f.gets, tt.gone, tt.recheck, tt.gets)
+			}
+			if tt.forbiddenAfter && !nodeForbiddenWarned.Load() {
+				t.Error("a Forbidden read was not warned about")
 			}
 		})
 	}
