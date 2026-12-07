@@ -4448,6 +4448,41 @@ metadata:
     app.kubernetes.io/component: admission-policies
     app.kubernetes.io/name: opengpuaas
     app.kubernetes.io/part-of: opengpuaas
+  name: gpureservation-orphan-delete
+  namespace: opengpuaas
+spec:
+  failurePolicy: Fail
+  matchConditions:
+  - expression: 'has(request.options) && request.options != null && has(request.options.orphanDependents)
+      && request.options.orphanDependents != null ? request.options.orphanDependents
+      == true : has(request.options) && request.options != null && has(request.options.propagationPolicy)
+      && request.options.propagationPolicy != null ? request.options.propagationPolicy
+      == "Orphan" : has(oldObject.metadata.finalizers) && "orphan" in oldObject.metadata.finalizers'
+    name: orphans-dependents
+  matchConstraints:
+    resourceRules:
+    - apiGroups:
+      - opengpuaas.io
+      apiVersions:
+      - '*'
+      operations:
+      - DELETE
+      resources:
+      - gpureservations
+  validations:
+  - expression: authorizer.group("rbac.authorization.k8s.io").resource("clusterroles").check("escalate").allowed()
+    message: only a cluster administrator deletes a GPUReservation with orphan propagation
+    messageExpression: '"only a cluster administrator deletes a GPUReservation with
+      orphan propagation: delete " + request.name + " with --cascade=background"'
+    reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: gpureservation-policy
   namespace: opengpuaas
 spec:
@@ -5299,6 +5334,20 @@ metadata:
   namespace: opengpuaas
 spec:
   policyName: gpupool-write-protection
+  validationActions:
+  - Deny
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: gpureservation-orphan-delete
+  namespace: opengpuaas
+spec:
+  policyName: gpureservation-orphan-delete
   validationActions:
   - Deny
 ---

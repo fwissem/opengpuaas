@@ -1,5 +1,5 @@
 # Example overlay: copy this directory to a private location, replace the
-# placeholders, then: oc apply -k <your-overlay>
+# placeholders, then: scripts/install.sh <your-overlay> (it runs the preflight)
 # Keep real registry hosts, digests and device class names out of the repository.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization

@@ -47,6 +47,7 @@ func TestFlagDefaults(t *testing.T) {
 		SARCacheTTL:          30 * time.Second,
 		NamespaceConcurrency: 8,
 		RequestTimeout:       15 * time.Second,
+		ExpiryGrace:          72 * time.Hour,
 		ProductAttribute:     "productName",
 		CardAttribute:        "parentUUID",
 		PolicyParams:         types.NamespacedName{Namespace: "opengpuaas", Name: "opengpuaas-policy-params"},
@@ -284,5 +285,16 @@ func TestWatchCertificate(t *testing.T) {
 				t.Errorf("%s: failure not reported", tc.name)
 			}
 		}
+	}
+}
+
+func TestExpiryGraceFlag(t *testing.T) {
+	cfg := parse(t, "--pools", "a", "--expiry-grace", "24h")
+	if cfg.ExpiryGrace != 24*time.Hour {
+		t.Fatalf("--expiry-grace = %s", cfg.ExpiryGrace)
+	}
+	cfg = parse(t, "--pools", "a", "--expiry-grace", "721h")
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "expiry grace") {
+		t.Fatalf("an expiry grace over the controller's bound was accepted: %v", err)
 	}
 }

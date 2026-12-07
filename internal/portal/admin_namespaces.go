@@ -137,7 +137,9 @@ type namespaceRow struct {
 type namespaceMove struct {
 	Namespace, Version, Team, Org, Level, From string
 	OrgSent                                    bool
-	Held                                       int
+	// Held counts the reservations that hold a GPU, Waiting those that wait
+	// for one.
+	Held, Waiting int
 }
 
 // adminNamespacesPage is the data of the Namespaces page.
@@ -172,7 +174,7 @@ func (s *Server) handleAdminNamespacesPage(w http.ResponseWriter, r *http.Reques
 		s.refuseUnavailable(w, r)
 		return
 	}
-	held, err := s.heldReservations(ctx, "")
+	held, _, err := s.heldReservations(ctx, "")
 	if err != nil {
 		s.log.Error("listing the reservations failed", "error", err)
 		s.refuseUnavailable(w, r)
@@ -256,20 +258,24 @@ func (s *Server) renderNamespaces(w http.ResponseWriter, r *http.Request, id aut
 	s.render(w, r, "admin_namespaces", data)
 }
 
-// heldReservations counts the reservations that hold a GPU now (Reserved),
-// by namespace, in ns ("" for every namespace).
-func (s *Server) heldReservations(ctx context.Context, ns string) (map[string]int, error) {
+// heldReservations counts the reservations that hold a GPU now (Reserved) and
+// those that wait for one (Pending), by namespace, in ns ("" for every
+// namespace).
+func (s *Server) heldReservations(ctx context.Context, ns string) (held, waiting map[string]int, err error) {
 	var list v1alpha1.GPUReservationList
 	if err := s.kube.List(ctx, &list, client.InNamespace(ns)); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	held := map[string]int{}
+	held, waiting = map[string]int{}, map[string]int{}
 	for i := range list.Items {
-		if list.Items[i].Status.Phase == v1alpha1.PhaseReserved {
+		switch list.Items[i].Status.Phase {
+		case v1alpha1.PhaseReserved:
 			held[list.Items[i].Namespace]++
+		case v1alpha1.PhasePending:
+			waiting[list.Items[i].Namespace]++
 		}
 	}
-	return held, nil
+	return held, waiting, nil
 }
 
 // fenceGauge says whether namespace-label-fence and its binding were found at
@@ -392,7 +398,7 @@ func readLabelEdit(keys teams.Keys, levels teams.Levels, labels map[string]strin
 		case level == "":
 			return e, "Removing a namespace's level is done with oc by a cluster administrator (oc label namespace NAME KEY-); the portal sets or changes it."
 		case levels.Rank(level) == teams.NoRank:
-			return e, fmt.Sprintf("The level %q is not one of the configured levels (%s).", shorten(level, 63), strings.Join(levels, ", "))
+			return e, fmt.Sprintf("The level %q is not one of the configured levels (%s).", shorten(level, 63), orNone(strings.Join(levels, ", ")))
 		}
 		change("level", keys.Level, keys.LevelOf(labels), level)
 		e.levelLowered = levels.Rank(level) < levels.Rank(keys.LevelOf(labels))
@@ -491,18 +497,18 @@ func (s *Server) handleAdminNamespaceSave(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if edit.teamMoved && r.PostForm.Get(formConfirmMove) != confirmYes {
-		held, err := s.heldReservations(ctx, ns)
+		held, waiting, err := s.heldReservations(ctx, ns)
 		if err != nil {
 			s.log.Error("listing the reservations failed", "namespace", ns, "error", err)
 			s.refuseUnavailable(w, r)
 			return
 		}
-		if held[ns] > 0 {
+		if held[ns]+waiting[ns] > 0 {
 			_, orgSent := r.PostForm[formOrganisation]
 			s.renderNamespaces(w, r, id, &adminNamespacesPage{OrgKey: keys.Org, Move: &namespaceMove{
 				Namespace: ns, Version: obj.ResourceVersion, From: keys.TeamOf(obj.Labels),
 				Team: strings.TrimSpace(r.PostForm.Get(formTeam)), Org: strings.TrimSpace(r.PostForm.Get(formOrganisation)),
-				Level: r.PostForm.Get(formLevel), OrgSent: orgSent, Held: held[ns],
+				Level: r.PostForm.Get(formLevel), OrgSent: orgSent, Held: held[ns], Waiting: waiting[ns],
 			}})
 			return
 		}
@@ -510,7 +516,7 @@ func (s *Server) handleAdminNamespaceSave(w http.ResponseWriter, r *http.Request
 	// A lowered level takes the pool access from what the namespace holds
 	// (PoolAccess=False/BelowLevel): the rule of 5 Dec 2026 asks first.
 	if edit.levelLowered {
-		held, err := s.heldReservations(ctx, ns)
+		held, _, err := s.heldReservations(ctx, ns)
 		if err != nil {
 			s.log.Error("listing the reservations failed", "namespace", ns, "error", err)
 			s.refuseUnavailable(w, r)
@@ -548,12 +554,23 @@ func (s *Server) handleAdminNamespaceSave(w http.ResponseWriter, r *http.Request
 	redirectDone(w, r, routeAdminNamespaces, "namespace-saved")
 }
 
-// HeldText is "1 running reservation" or "N running reservations".
+// HeldText is "1 running reservation" or "N running reservations", then
+// "and 1 waiting request" or "and N waiting requests" when some wait.
 func (m namespaceMove) HeldText() string {
-	if m.Held == 1 {
-		return "1 running reservation"
+	var parts []string
+	switch {
+	case m.Held == 1:
+		parts = append(parts, "1 running reservation")
+	case m.Held > 1:
+		parts = append(parts, strconv.Itoa(m.Held)+" running reservations")
 	}
-	return strconv.Itoa(m.Held) + " running reservations"
+	switch {
+	case m.Waiting == 1:
+		parts = append(parts, "1 waiting request")
+	case m.Waiting > 1:
+		parts = append(parts, strconv.Itoa(m.Waiting)+" waiting requests")
+	}
+	return strings.Join(parts, " and ")
 }
 
 // changedOutsidePortal tells whether a label differs from what the trail's
@@ -573,6 +590,29 @@ func changedOutsidePortal(what string, now map[string]string) bool {
 		if to != current {
 			return true
 		}
+	}
+	return false
+}
+
+// unknownPostOnlyObject tells whether r, a GET of a POST-only Admin route
+// that names one pool or namespace, names one that does not exist: that is
+// 404 (like an unknown team), not 405. Any other route, or a read that
+// fails, is not judged here.
+func (s *Server) unknownPostOnlyObject(r *http.Request) bool {
+	_, pattern, vals, ok := lookupRoute(s.writes, http.MethodPost+" ", r.URL.Path)
+	if !ok {
+		return false
+	}
+	setPathValues(r, vals)
+	switch pattern {
+	case routeAdminPool:
+		return !slices.Contains(s.cfg.Pools, r.PathValue("pool"))
+	case routeAdminNamespace:
+		ns := r.PathValue("namespace")
+		if len(validation.IsDNS1123Label(ns)) > 0 || sysns.IsSystem(ns) {
+			return true
+		}
+		return apierrors.IsNotFound(s.kube.Get(r.Context(), client.ObjectKey{Name: ns}, &corev1.Namespace{}))
 	}
 	return false
 }

@@ -151,7 +151,9 @@ type modelKey struct{ driver, model string }
 // selectors, on the newest generation of each resource pool. A protected
 // class (decision 48) is never offered: it is not named among the classes
 // that already select a model, so the model gets its per-model manifest.
-func (i *Inventory) modelsWithoutPool(ctx context.Context, protected []string) ([]unpooledModel, error) {
+// With protectedKnown false (the parameters cannot be read) no class is
+// named at all: it could be a protected one.
+func (i *Inventory) modelsWithoutPool(ctx context.Context, protected []string, protectedKnown bool) ([]unpooledModel, error) {
 	var sl resourcev1.ResourceSliceList
 	if err := i.reader.List(ctx, &sl); err != nil {
 		return nil, fmt.Errorf("list resource slices: %w", err)
@@ -255,7 +257,7 @@ func (i *Inventory) modelsWithoutPool(ctx context.Context, protected []string) (
 		}
 		for j := range classes.Items {
 			name := classes.Items[j].Name
-			if slices.Contains(i.pools, name) || slices.Contains(protected, name) {
+			if !protectedKnown || slices.Contains(i.pools, name) || slices.Contains(protected, name) {
 				continue
 			}
 			if slices.ContainsFunc(devices[mk], func(d deviceRef) bool { return selected[name][d] }) {
@@ -353,7 +355,7 @@ func (s *Server) handleAdminPoolsPage(w http.ResponseWriter, r *http.Request) {
 	id, _ := auth.FromContext(r.Context())
 	data, perr := s.readParams(r.Context())
 	params := s.paramsOrNil(data, perr)
-	models, err := s.inventory.modelsWithoutPool(r.Context(), controller.ParsePools(params[controller.ParamProtectedDeviceClasses]))
+	models, err := s.inventory.modelsWithoutPool(r.Context(), controller.ParsePools(params[controller.ParamProtectedDeviceClasses]), params != nil)
 	if err != nil {
 		s.log.Error("reading the card models failed", "error", err)
 		s.refuseUnavailable(w, r)
@@ -361,9 +363,9 @@ func (s *Server) handleAdminPoolsPage(w http.ResponseWriter, r *http.Request) {
 	}
 	page := &adminPoolsPage{Pools: s.cfg.Pools}
 	if params == nil {
-		page.PoolsProblem = "The pools of the policy parameters cannot be read, so the portal cannot tell that its pools are the controller's: no allowlist is shown."
+		page.PoolsProblem = "The pools of the policy parameters cannot be read, so the portal cannot tell that its pools are the controller's: no allowlist is shown. The protected classes cannot be read either, so no DeviceClass is offered to add to the pools."
 	} else if controllerPools := controller.ParsePools(params["pools"]); !slices.Equal(controllerPools, s.cfg.Pools) {
-		page.PoolsProblem = "The portal's pools (" + strings.Join(s.cfg.Pools, ",") + ") differ from the controller's (" + strings.Join(controllerPools, ",") +
+		page.PoolsProblem = "The portal's pools (" + orNone(strings.Join(s.cfg.Pools, ",")) + ") differ from the controller's (" + orNone(strings.Join(controllerPools, ",")) +
 			", the pools of the policy parameters): align them first; no allowlist is shown."
 	}
 	for i := range models {

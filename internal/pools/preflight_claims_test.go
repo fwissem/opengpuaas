@@ -62,6 +62,103 @@ func TestPreflightExistingClaims(t *testing.T) {
 	}
 }
 
+// claimObjects are what check 20 lists, as the API server returns them: the
+// GPU Operator's DCGM template and a claim made from it (admin access to a
+// protected class only), a template that also asks a protected class
+// without admin access, one that asks admin access to a pool, and one with
+// a protected class among alternatives (which cannot ask admin access).
+const claimObjects = `apiVersion: v1
+kind: List
+items:
+- apiVersion: resource.k8s.io/v1
+  kind: ResourceClaimTemplate
+  metadata: {name: dcgm, namespace: nvidia-gpu-operator}
+  spec: {spec: {devices: {requests: [{name: gpu, exactly: {deviceClassName: gpu.nvidia.com, adminAccess: true}}]}}}
+- apiVersion: resource.k8s.io/v1
+  kind: ResourceClaimTemplate
+  metadata: {name: mixed, namespace: team-d}
+  spec: {spec: {devices: {requests: [{name: a, exactly: {deviceClassName: gpu.nvidia.com, adminAccess: true}}, {name: b, exactly: {deviceClassName: mig.nvidia.com}}]}}}
+- apiVersion: resource.k8s.io/v1
+  kind: ResourceClaimTemplate
+  metadata: {name: pool-admin, namespace: team-d}
+  spec: {spec: {devices: {requests: [{name: a, exactly: {deviceClassName: gpu-a.example.com, adminAccess: true}}]}}}
+- apiVersion: resource.k8s.io/v1
+  kind: ResourceClaimTemplate
+  metadata: {name: alt, namespace: team-d}
+  spec: {spec: {devices: {requests: [{name: a, firstAvailable: [{name: x, deviceClassName: nic.example.com}, {name: y, deviceClassName: gpu.nvidia.com}]}]}}}
+- apiVersion: resource.k8s.io/v1
+  kind: ResourceClaim
+  metadata:
+    name: dcgm-abc
+    namespace: nvidia-gpu-operator
+    ownerReferences: [{apiVersion: v1, kind: Pod, name: dcgm-0, uid: uid-p, controller: true}]
+  spec: {devices: {requests: [{name: gpu, exactly: {deviceClassName: gpu.nvidia.com, adminAccess: true}}]}}
+- apiVersion: resource.k8s.io/v1
+  kind: ResourceClaim
+  metadata: {name: stale, namespace: team-e}
+  spec: {devices: {requests: [{name: gpu, exactly: {deviceClassName: gpu.nvidia.com, adminAccess: true}}]}}
+- apiVersion: resource.k8s.io/v1
+  kind: ResourceClaimTemplate
+  metadata: {name: inert, namespace: team-e}
+  spec: {spec: {devices: {requests: [{name: gpu, exactly: {deviceClassName: gpu.nvidia.com, adminAccess: true}}]}}}
+`
+
+// TestPreflightExistingClaimsAdminAccess runs check 20's jsonpath and its
+// program on claimObjects (decision 64, audit O-11): a template or claim
+// whose every request for a pool or a protected class asks admin access to
+// a protected class is expected ("@@expected", not warned about): Kubernetes
+// allows it only in the namespaces check 21 lists, and the GPU Operator's
+// two templates are of that shape. A claim counts so only while its
+// namespace is labelled now (adminns): Kubernetes checks the label when the
+// claim is created, so a claim outlives a removed label, while a claim from
+// a template there is refused (review of #177 L3). Admin access to a pool,
+// or any request without it, is listed as before. The jsonpath runs in
+// kubectl offline (label --local), per object: the script's outer range over
+// items is cut.
+func TestPreflightExistingClaimsAdminAccess(t *testing.T) {
+	kubectl, err := exec.LookPath("kubectl")
+	if err != nil {
+		t.Fatalf("kubectl is needed to run check 20's jsonpath: %v", err)
+	}
+	script, err := os.ReadFile(filepath.Join("..", "..", "scripts", "preflight.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "objects.yaml")
+	if err := os.WriteFile(file, []byte(claimObjects), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var lines strings.Builder
+	for _, v := range []string{"ec_tmpl", "ec_claim"} {
+		_, rest, ok := strings.Cut(strings.ReplaceAll(string(script), "\r\n", "\n"), "\n  "+v+"='{range .items[*]}")
+		inner, _, ok2 := strings.Cut(rest, "{end}'\n")
+		if !ok || !ok2 {
+			t.Fatalf("scripts/preflight.sh has no line %s='{range .items[*]}...{end}'", v)
+		}
+		b, err := exec.CommandContext(t.Context(), kubectl, "label", "--local", "-f", file, "checked=yes", "-o", "jsonpath="+inner).Output()
+		if err != nil {
+			t.Fatalf("kubectl jsonpath of %s: %v", v, err)
+		}
+		lines.Write(b)
+	}
+	got := runAwk(t, awkProgram(t, "IFS= read -r -d '' ec_awk <<'AWK' || true"), strings.ReplaceAll(lines.String(), "\r\n", "\n"),
+		"classes=gpu-a.example.com,gpu.nvidia.com,mig.nvidia.com", "protected=gpu.nvidia.com,mig.nvidia.com",
+		"adminns=other nvidia-gpu-operator")
+	want := strings.Join([]string{
+		"@@expected template nvidia-gpu-operator/dcgm (gpu.nvidia.com)",
+		"template team-d/mixed (mig.nvidia.com)",
+		"template team-d/pool-admin (gpu-a.example.com)",
+		"template team-d/alt (gpu.nvidia.com)",
+		"@@expected template team-e/inert (gpu.nvidia.com)",
+		"@@expected claim nvidia-gpu-operator/dcgm-abc (gpu.nvidia.com)",
+		"claim team-e/stale (gpu.nvidia.com)",
+		"",
+	}, "\n")
+	if got != want {
+		t.Errorf("check 20 printed\n%s\nwant\n%s\nfrom\n%s", got, want, lines.String())
+	}
+}
+
 // TestPreflightProtectedRecords: check 15 reads the protected classes of
 // the parameter ConfigMap and the protectedDeviceClasses literals of the
 // rendered overlay.
