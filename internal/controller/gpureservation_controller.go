@@ -1243,7 +1243,7 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		} else if pool.FreeFor(ga.Spec.SliceSize()) == 0 {
 			msg := noCapacityMessage(pool, ga.Spec.SliceSize())
 			if !pool.Offers(ga.Spec.SliceSize()) {
-				msg = noDeviceNowMessage(className, ga.Spec.SliceSize())
+				msg = noDeviceNowMessage(className, ga.Spec.SliceSize(), pool.SizeNames())
 			}
 			r.waitInList(ga, className, msg, v)
 			return nil, false, noCapacityRequeue, nil
@@ -1516,11 +1516,17 @@ func noDevicePublishedMessage(pool string) string {
 }
 
 // noDeviceNowMessage is the NoCapacity message of a member of the waiting
-// list whose pool publishes no device of its size at the moment (decision 57).
-func noDeviceNowMessage(pool string, size resource.Quantity) string {
-	return fmt.Sprintf(pools.NoDeviceNowMessage+" No %s device is published (a GPU node down or restarting, or its cards re-cut); "+
+// list whose pool publishes no device of its size at the moment (decision 57),
+// naming the sizes it publishes now, if any, for a re-cut that is for good.
+func noDeviceNowMessage(pool string, size resource.Quantity, published []string) string {
+	msg := fmt.Sprintf(pools.NoDeviceNowMessage+" No %s device is published (a GPU node down or restarting, or its cards re-cut); "+
 		"the reservation keeps its place and waits until the driver publishes one again, and its time runs while it waits",
 		pool, size.String())
+	if len(published) == 0 {
+		return msg
+	}
+	return msg + ". Sizes published now: " + strings.Join(published, ", ") +
+		"; if the cards were re-cut for good, delete it and request one of those"
 }
 
 // noDevicePublished holds a request whose pool publishes no device at all:

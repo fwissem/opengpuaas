@@ -7,7 +7,6 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
@@ -153,10 +152,10 @@ func TestWaitingListNotForQuota(t *testing.T) {
 
 // waitKeptPlace waits until the reservation is still a member of the waiting
 // list at position of length while its pool publishes no 40Gi device, its
-// message saying so before the place.
-func waitKeptPlace(t *testing.T, ga *v1alpha1.GPUReservation, position, length int32) {
+// message msg before the place.
+func waitKeptPlace(t *testing.T, ga *v1alpha1.GPUReservation, msg string, position, length int32) {
 	t.Helper()
-	want := withPlace(noDeviceNowMessage(testPoolB, resource.MustParse("40Gi")),
+	want := withPlace(msg,
 		fmt.Sprintf("position %d in the waiting list for 40Gi in pool %s (best effort)", position, testPoolB))
 	waitForAssignment(t, ga, want, func(g *v1alpha1.GPUReservation) bool {
 		w, c := g.Status.Waiting, reservedCondition(g)
@@ -200,8 +199,12 @@ func TestWaitingListSurvivesNodeLoss(t *testing.T) {
 
 	emptyPoolB(t)
 	stayOnList(t, "node away: both keep their places", w1, w2)
-	waitKeptPlace(t, w1, 1, 2)
-	waitKeptPlace(t, w2, 2, 2)
+	// Nothing published: no list of sizes in the message.
+	away := "Pool " + testPoolB + " has no device of this size online at the moment. No 40Gi device is published " +
+		"(a GPU node down or restarting, or its cards re-cut); the reservation keeps its place and waits until " +
+		"the driver publishes one again, and its time runs while it waits"
+	waitKeptPlace(t, w1, away, 1, 2)
+	waitKeptPlace(t, w2, away, 2, 2)
 	release() // a 40Gi device frees while the node is away
 	stayOnList(t, "node away, a device freed: both keep their places", w1, w2)
 	assertNoClaim(t, w1)
@@ -221,7 +224,8 @@ func TestWaitingListSurvivesNodeLoss(t *testing.T) {
 // TestWaitingListSurvivesSizeGone (decision 57): a member of the waiting list
 // whose size the pool no longer publishes while it publishes others (a re-cut,
 // or the node with that size down) keeps its place: its size was offered when
-// it joined, so it is never failed UnknownSize.
+// it joined, so it is never failed UnknownSize. Its message names the sizes
+// the pool publishes now, for a re-cut that is for good.
 func TestWaitingListSurvivesSizeGone(t *testing.T) {
 	ns := newNamespace(t, true)
 	fillPoolB40(t, ns)
@@ -236,7 +240,10 @@ func TestWaitingListSurvivesSizeGone(t *testing.T) {
 	}
 	waitGPUPool(t, testPoolB, "pool b offers only 80Gi", func(gp *v1alpha1.GPUPool) bool { return sizesAre(gp, "80Gi") })
 	stayOnList(t, "40Gi no longer published: kept on the list", w1)
-	waitKeptPlace(t, w1, 1, 1)
+	waitKeptPlace(t, w1, "Pool "+testPoolB+" has no device of this size online at the moment. No 40Gi device is published "+
+		"(a GPU node down or restarting, or its cards re-cut); the reservation keeps its place and waits until "+
+		"the driver publishes one again, and its time runs while it waits. Sizes published now: 80Gi; "+
+		"if the cards were re-cut for good, delete it and request one of those", 1, 1)
 	assertNoClaim(t, w1)
 }
 
