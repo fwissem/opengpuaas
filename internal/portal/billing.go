@@ -811,9 +811,27 @@ func (s *Server) teamGone(w http.ResponseWriter, r *http.Request, c billingCalle
 		s.refuseUnavailable(w, r)
 		return true
 	}
-	if td.known(team) {
+	if td.known(team) || s.teamHasRows(r.Context(), team) {
 		return false
 	}
 	s.refuseNotFound(w, r)
 	return true
+}
+
+// teamHasRows tells whether team has a row in any month within the
+// retention: a team deleted since keeps its reports, empty months too. A
+// month that cannot be read counts as "has rows" (never a false 404).
+func (s *Server) teamHasRows(ctx context.Context, team string) bool {
+	cur, oldest := s.billingMonths(ctx)
+	for m := cur; !m.Start().Before(oldest.Start()); m = m.Prev() {
+		rs, err := s.monthRecords(ctx, m)
+		if err != nil {
+			return true
+		}
+		lines, _ := s.billingFigures(m, rs, s.now(), grouping{every: true})
+		if slices.ContainsFunc(lines, func(l billing.Line) bool { return l.Team == team }) {
+			return true
+		}
+	}
+	return false
 }
