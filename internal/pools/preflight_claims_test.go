@@ -93,6 +93,14 @@ items:
     namespace: nvidia-gpu-operator
     ownerReferences: [{apiVersion: v1, kind: Pod, name: dcgm-0, uid: uid-p, controller: true}]
   spec: {devices: {requests: [{name: gpu, exactly: {deviceClassName: gpu.nvidia.com, adminAccess: true}}]}}
+- apiVersion: resource.k8s.io/v1
+  kind: ResourceClaim
+  metadata: {name: stale, namespace: team-e}
+  spec: {devices: {requests: [{name: gpu, exactly: {deviceClassName: gpu.nvidia.com, adminAccess: true}}]}}
+- apiVersion: resource.k8s.io/v1
+  kind: ResourceClaimTemplate
+  metadata: {name: inert, namespace: team-e}
+  spec: {spec: {devices: {requests: [{name: gpu, exactly: {deviceClassName: gpu.nvidia.com, adminAccess: true}}]}}}
 `
 
 // TestPreflightExistingClaimsAdminAccess runs check 20's jsonpath and its
@@ -100,9 +108,13 @@ items:
 // whose every request for a pool or a protected class asks admin access to
 // a protected class is expected ("@@expected", not warned about): Kubernetes
 // allows it only in the namespaces check 21 lists, and the GPU Operator's
-// two templates are of that shape. Admin access to a pool, or any request
-// without it, is listed as before. The jsonpath runs in kubectl offline
-// (label --local), per object: the script's outer range over items is cut.
+// two templates are of that shape. A claim counts so only while its
+// namespace is labelled now (adminns): Kubernetes checks the label when the
+// claim is created, so a claim outlives a removed label, while a claim from
+// a template there is refused (review of #177 L3). Admin access to a pool,
+// or any request without it, is listed as before. The jsonpath runs in
+// kubectl offline (label --local), per object: the script's outer range over
+// items is cut.
 func TestPreflightExistingClaimsAdminAccess(t *testing.T) {
 	kubectl, err := exec.LookPath("kubectl")
 	if err != nil {
@@ -130,13 +142,16 @@ func TestPreflightExistingClaimsAdminAccess(t *testing.T) {
 		lines.Write(b)
 	}
 	got := runAwk(t, awkProgram(t, "IFS= read -r -d '' ec_awk <<'AWK' || true"), strings.ReplaceAll(lines.String(), "\r\n", "\n"),
-		"classes=gpu-a.example.com,gpu.nvidia.com,mig.nvidia.com", "protected=gpu.nvidia.com,mig.nvidia.com")
+		"classes=gpu-a.example.com,gpu.nvidia.com,mig.nvidia.com", "protected=gpu.nvidia.com,mig.nvidia.com",
+		"adminns=other nvidia-gpu-operator")
 	want := strings.Join([]string{
 		"@@expected template nvidia-gpu-operator/dcgm (gpu.nvidia.com)",
 		"template team-d/mixed (mig.nvidia.com)",
 		"template team-d/pool-admin (gpu-a.example.com)",
 		"template team-d/alt (gpu.nvidia.com)",
+		"@@expected template team-e/inert (gpu.nvidia.com)",
 		"@@expected claim nvidia-gpu-operator/dcgm-abc (gpu.nvidia.com)",
+		"claim team-e/stale (gpu.nvidia.com)",
 		"",
 	}, "\n")
 	if got != want {

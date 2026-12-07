@@ -252,24 +252,30 @@ nw_whocan() { # verb scope resource[/subresource] tag [admin]: runs in the backg
   # The answer's verb names the subresource: "update:namespaces/finalize".
   nw_sub=""
   nw_verb="$1"
+  nw_cmd="oc adm policy who-can $1 $3 (scope $2)"
   case "$3" in */*) nw_sub="--subresource=${3#*/}"; nw_verb="$1:$3" ;; esac
-  if [ "$2" = - ] && { [ "$3" = users ] || [ "$3" = groups ]; }; then
-    # Impersonation is authorised on the core group's users and groups
-    # (decision 64): who-can resolves the bare names through discovery to
-    # user.openshift.io and would ask about those. A ResourceAccessReview
-    # names the group; oc create prints the answer, which stores nothing.
-    nw_o="$(printf '{"kind":"ResourceAccessReview","apiVersion":"authorization.openshift.io/v1","verb":"%s","resourceAPIGroup":"","resource":"%s"}\n' "$1" "$3" |
-      oc create -f - -o json 2>"$nw_dir/e$4")"
-  elif [ "$2" = - ]; then
-    nw_o="$(oc adm policy who-can "$1" "${3%%/*}" ${nw_sub:+"$nw_sub"} --all-namespaces -o json 2>"$nw_dir/e$4")"
-  else
-    nw_o="$(oc adm policy who-can "$1" "${3%%/*}" ${nw_sub:+"$nw_sub"} -n "$2" -o json 2>"$nw_dir/e$4")"
-  fi
+  case "$2 $3" in
+    "- users" | "- groups" | "- systemusers" | "- systemgroups" | "- "*.user.openshift.io)
+      # Impersonation (decision 64): who-can resolves a bare name through
+      # discovery to one group (user.openshift.io), while the API server
+      # checks the core group and OpenShift's own roles name both. A
+      # ResourceAccessReview names the group ("<name>.user.openshift.io" for
+      # the second); oc create prints the answer, a review stores nothing.
+      # Every field of the review's Action is sent, for a client-side schema
+      # check that would want them.
+      nw_g=""
+      case "$3" in *.*) nw_g="${3#*.}" ;; esac
+      nw_cmd="oc create -f - (ResourceAccessReview, $1 $3)"
+      nw_o="$(printf '{"kind":"ResourceAccessReview","apiVersion":"authorization.openshift.io/v1","namespace":"","verb":"%s","resourceAPIGroup":"%s","resourceAPIVersion":"","resource":"%s","resourceName":"","path":"","isNonResourceURL":false}\n' "$1" "$nw_g" "${3%%.*}" |
+        oc create -f - -o json 2>"$nw_dir/e$4")" ;;
+    "- "*) nw_o="$(oc adm policy who-can "$1" "${3%%/*}" ${nw_sub:+"$nw_sub"} --all-namespaces -o json 2>"$nw_dir/e$4")" ;;
+    *) nw_o="$(oc adm policy who-can "$1" "${3%%/*}" ${nw_sub:+"$nw_sub"} -n "$2" -o json 2>"$nw_dir/e$4")" ;;
+  esac
   nw_rc=$?
   # stdout only is the answer: a warning on stderr must not reach the parser.
   if [ "$nw_rc" -ne 0 ] || { [ -z "$nw_o" ] && [ -s "$nw_dir/e$4" ]; }; then
     nw_m="$(head -n 1 "$nw_dir/e$4")"
-    printf '@@error oc adm policy who-can %s %s (scope %s): %s\n' "$1" "$3" "$2" "${nw_m:-exit status $nw_rc}" >"$nw_dir/o$4"
+    printf '@@error %s: %s\n' "$nw_cmd" "${nw_m:-exit status $nw_rc}" >"$nw_dir/o$4"
     return 0
   fi
   printf '%s\n' "$nw_o" | awk -v verb="$nw_verb" -v scope="$2" "$nw_json_awk" >"$nw_dir/o$4"
@@ -1160,10 +1166,15 @@ if [ -n "$tk_nso" ]; then
   for tk_x in "${tk_q[@]}"; do
     nw_add "${tk_x% *}" "$ns" "${tk_x#* }"
   done
-  # Cluster-wide: impersonation of users and groups, and the kubelet's
-  # exec on every node through nodes/proxy (get for a WebSocket, create for
-  # a POST).
-  for tk_x in "impersonate users" "impersonate groups" "get nodes/proxy" "create nodes/proxy"; do
+  # Cluster-wide: impersonation of users and groups, and of OpenShift's
+  # systemusers and systemgroups (system:admin, system:masters), in the core
+  # group and in user.openshift.io (nw_whocan: a superset cannot pass a
+  # holder by the wrong group); and the kubelet's exec on every node through
+  # nodes/proxy (get for a WebSocket, create for a POST).
+  for tk_x in "impersonate users" "impersonate groups" "impersonate systemusers" "impersonate systemgroups" \
+    "impersonate users.user.openshift.io" "impersonate groups.user.openshift.io" \
+    "impersonate systemusers.user.openshift.io" "impersonate systemgroups.user.openshift.io" \
+    "get nodes/proxy" "create nodes/proxy"; do
     tk_q+=("$tk_x")
     nw_add "${tk_x% *}" - "${tk_x#* }"
   done
@@ -1587,7 +1598,10 @@ fi
 # class is expected, not listed (decision 64): Kubernetes allows admin
 # access only in the namespaces check 21 warns about, whose risk it is (the
 # GPU Operator's two templates and their claims are of that shape); admin
-# access to a pool is listed. ec_awk reads first one
+# access to a pool is listed. A claim counts so only while its namespace is
+# labelled now (adminns, the namespaces of check 21, read first): the label
+# is checked when a claim is created, so a claim outlives its removal, while
+# a template there then makes no claim. ec_awk reads first one
 # line "@@gr <ns> <name> <uid>" per GPUReservation, then one line per object,
 # "<template or claim>|<ns>/<name>|<part-of label>|<controller owner
 # kind/name/uid>|<classes>", a class "<name>+true" for an exact request with
@@ -1601,6 +1615,8 @@ BEGIN {
   for (i = 1; i <= n; i++) if (cl[i] != "") guarded[cl[i]] = 1
   n = split(protected, cl, ",")
   for (i = 1; i <= n; i++) if (cl[i] != "") isprot[cl[i]] = 1
+  n = split(adminns, cl, " ")
+  for (i = 1; i <= n; i++) labelled[cl[i]] = 1
 }
 /^@@gr / { gr[$2 SUBSEP $3 SUBSEP $4] = 1; next }
 {
@@ -1608,8 +1624,9 @@ BEGIN {
   split(f[2], nn, "/"); m = split(f[4], o, "/")
   if (f[1] == "claim" && f[3] == "opengpuaas" && m == 3 && o[1] == "GPUReservation" && ((nn[1] SUBSEP o[2] SUBSEP o[3]) in gr)) next
   m = split(f[5], c, " "); hit = ""; adm = ""; split("", seen); split("", seena)
+  live = (f[1] == "template" || (nn[1] in labelled))
   for (i = 1; i <= m; i++) {
-    k = c[i]; admin = (k ~ /\+true$/); sub(/\+.*$/, "", k)
+    k = c[i]; admin = live && (k ~ /\+true$/); sub(/\+.*$/, "", k)
     if (!(k in guarded)) continue
     if (admin && (k in isprot)) { if (!(k in seena)) { seena[k] = 1; adm = adm (adm == "" ? "" : ", ") k }; continue }
     if (!(k in seen)) { seen[k] = 1; hit = hit (hit == "" ? "" : ", ") k }
@@ -1618,6 +1635,11 @@ BEGIN {
   else if (adm != "") print "@@expected " f[1] " " f[2] " (" adm ")"
 }
 AWK
+# Check 21's list, read here for check 20; on a failed read no claim is
+# exempt (ad_fail).
+ad_fail=0
+ad_ns="$(oc get namespaces -l resource.kubernetes.io/admin-access=true -o 'jsonpath={.items[*].metadata.name}' 2>/dev/null)" || { ad_fail=1; ad_ns=""; }
+ad_ns="$(printf '%s' "$ad_ns" | tr -d '\r' | tr -s ' \n' ' ' | sed 's/^ //; s/ $//')"
 if [ -z "$pc_pools" ]; then
   warn "existing ResourceClaimTemplates and ResourceClaims not checked (the pools were not read: see check 14)"
 else
@@ -1630,10 +1652,10 @@ else
      ! ec_c="$(oc get resourceclaims.resource.k8s.io -A -o "jsonpath=$ec_claim" 2>/dev/null)"; then
     warn "cannot list the ResourceClaimTemplates and ResourceClaims of every namespace to find those for the pools or the protected classes"
   else
-    ec_all="$(printf '%s\n%s\n%s\n' "$ec_gr" "$ec_t" "$ec_c" | tr -d '\r' | awk -v classes="$pc_pools,$pc_protected" -v protected="$pc_protected" "$ec_awk")"
+    ec_all="$(printf '%s\n%s\n%s\n' "$ec_gr" "$ec_t" "$ec_c" | tr -d '\r' | awk -v classes="$pc_pools,$pc_protected" -v protected="$pc_protected" -v adminns="$ad_ns" "$ec_awk")"
     ec_out="$(printf '%s\n' "$ec_all" | grep -v '^@@expected ' | tr '\n' ';' | sed 's/;*$//; s/;/; /g')"
     ec_exp="$(printf '%s\n' "$ec_all" | sed -n 's/^@@expected //p' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
-    ec_exp="${ec_exp:+. Not counted, admin access to a protected class only, which Kubernetes allows only in the namespaces check 21 lists (the DCGM exporter and validator of the GPU Operator): $ec_exp}"
+    ec_exp="${ec_exp:+. Not counted, admin access to a protected class only, templates, and claims in the namespaces check 21 lists as labelled now (the DCGM exporter and validator of the GPU Operator): $ec_exp}"
     if [ -n "$ec_out" ]; then
       warn "ResourceClaimTemplates and ResourceClaims for the pools or the protected classes that are not OpenGPUaaS's own: $ec_out. The write protection refuses new ones, but anyone who can create pods in their namespaces gets a claim from an existing template: delete those that no platform component needs, and keep pod creation in the others (the GPU Operator's nvidia-gpu-operator) to cluster administrators (docs/install.md, \"Prerequisites\")$ec_exp"
     else
@@ -1650,10 +1672,11 @@ fi
 # in such a namespace can then use, fill the memory of and observe every
 # device of a protected class, the pools' GPUs other teams hold included,
 # with no reservation. Listed: the namespaces that carry the label.
-if ! ad_ns="$(oc get namespaces -l resource.kubernetes.io/admin-access=true -o 'jsonpath={.items[*].metadata.name}' 2>/dev/null)"; then
+# (ad_ns and ad_fail are read before check 20.)
+if [ "$ad_fail" -eq 1 ]; then
   warn "admin access: cannot list the namespaces labelled resource.kubernetes.io/admin-access"
-elif [ -n "$(printf '%s' "$ad_ns" | tr -d ' \r\n')" ]; then
-  warn "admin access: the namespaces $(printf '%s' "$ad_ns" | tr -d '\r' | tr -s ' \n' ' ' | sed 's/ $//; s/ /, /g') are labelled resource.kubernetes.io/admin-access. Whoever may create ResourceClaims, ResourceClaimTemplates or pods there can claim admin access to every device of a protected class${pc_protected:+ ($pc_protected)}: use it, fill its memory and see the work of the team that holds it. Keep the label to the GPU operator's own namespace (nvidia-gpu-operator), and pod and claim creation there to cluster administrators"
+elif [ -n "$ad_ns" ]; then
+  warn "admin access: the namespaces $(printf '%s' "$ad_ns" | sed 's/ /, /g') are labelled resource.kubernetes.io/admin-access. Whoever may create ResourceClaims, ResourceClaimTemplates or pods there can claim admin access to every device of a protected class${pc_protected:+ ($pc_protected)}: use it, fill its memory and see the work of the team that holds it. Keep the label to the GPU operator's own namespace (nvidia-gpu-operator), and pod and claim creation there to cluster administrators"
 else
   pass "admin access: no namespace is labelled resource.kubernetes.io/admin-access"
 fi
