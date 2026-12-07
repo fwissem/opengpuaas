@@ -407,6 +407,28 @@ func TestReleaseRetriesWhenOnlyTheStatusMoved(t *testing.T) {
 	}
 }
 
+// TestReleaseNotRetriedWhenAnotherPodTookThePlace (audit P-7): one pod ends
+// and another starts between the page and the click, so the count of pods is
+// the same but a pod is not the one the page named: the page comes back with
+// the new pod and nothing is deleted.
+func TestReleaseNotRetriedWhenAnotherPodTookThePlace(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	now := s.clk.Now()
+	s.kube.put(reservedAssignment("team-b", "busy", now.Add(-time.Hour), now.Add(5*time.Hour)))
+	busy := s.kube.get("team-b", "busy")
+	path := "/namespaces/team-b/assignments/busy/release"
+	page := formTo(t, s.do("GET", path+"?uid="+string(busy.UID), "alice").Body.String(), path)
+	swapped := s.kube.get("team-b", "busy")
+	swapped.ResourceVersion = "9"
+	swapped.Status.Consumers = []string{"pod-1", "replacement-pod"}
+	s.kube.put(swapped)
+	rec := s.postForm(t, path, "alice", page.Fields, true)
+	if rec.Code != http.StatusOK || len(s.kube.deleted) != 0 || !strings.Contains(rec.Body.String(), "replacement-pod") {
+		t.Fatalf("release after a pod was replaced: %d, deleted %d:\n%s", rec.Code, len(s.kube.deleted), textOf(mainContent(rec.Body.String())))
+	}
+}
+
 // TestConfirmPageWordsFollowWhatIsHeld (code review 8): without a pod the
 // page does not speak of pods; a reservation that holds no device is
 // deleted, not freed.

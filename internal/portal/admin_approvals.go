@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sync/singleflight"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/util/validation"
 
@@ -393,6 +394,9 @@ type waitingCount struct {
 	mu    sync.Mutex
 	n     int
 	until time.Time
+	// flight makes the pages that find the count stale at the same moment
+	// share one list (audit review-portal-admin L5).
+	flight singleflight.Group
 }
 
 // approvalsWaiting is the count for the badge and the bell of an
@@ -406,14 +410,17 @@ func (s *Server) approvalsWaiting(ctx context.Context) int {
 	if s.now().Before(until) {
 		return n
 	}
-	var list v1alpha1.GPUReservationList
-	if err := s.kube.List(ctx, &list); err != nil {
-		// Kept for the cache's lifetime too: an outage costs one list and
-		// one line per lifetime, not one per page.
-		s.log.Debug("the Lifetime requests waiting cannot be counted; no badge for a while", "error", err)
-		return s.setApprovalsWaiting(0)
-	}
-	return s.setApprovalsWaiting(countUndecided(list.Items))
+	v, _, _ := s.waiting.flight.Do("count", func() (any, error) {
+		var list v1alpha1.GPUReservationList
+		if err := s.kube.List(ctx, &list); err != nil {
+			// Kept for the cache's lifetime too: an outage costs one list and
+			// one line per lifetime, not one per page.
+			s.log.Debug("the Lifetime requests waiting cannot be counted; no badge for a while", "error", err)
+			return s.setApprovalsWaiting(0), nil
+		}
+		return s.setApprovalsWaiting(countUndecided(list.Items)), nil
+	})
+	return v.(int)
 }
 
 // setApprovalsWaiting keeps n, counted by a page that listed the

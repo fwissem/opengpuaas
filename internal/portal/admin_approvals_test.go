@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -312,6 +314,17 @@ func TestAdminApproveWritesTheDecisionAndTheTrailInOneUpdate(t *testing.T) {
 	}
 	if flash := flashTexts["lifetime-approved"]; flash == "" {
 		t.Error("no toast for an approval")
+	}
+}
+
+// TestAdminRefuseFormSaysItIsFinal (review L3): the Refuse form says the
+// decision cannot be undone, as the answer to a second decision does.
+func TestAdminRefuseFormSaysItIsFinal(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	waitingLifetimeRequest(s, "team-b", "wanted")
+	if page := textOf(mainContent(s.do("GET", "/admin/approvals", "root").Body.String())); !strings.Contains(page, "the refusal is final") {
+		t.Errorf("the Refuse form does not say the refusal is final:\n%s", page)
 	}
 }
 
@@ -862,6 +875,31 @@ func TestApprovalsWaitingCachesTheOutage(t *testing.T) {
 	}
 	if lists, _ := s.kube.apiCalls(); lists-lists0 != 1 {
 		t.Errorf("%d lists for three counts during an outage, want 1", lists-lists0)
+	}
+}
+
+// TestApprovalsWaitingSharesOneList (review L5): pages that find the count
+// stale at the same moment share one list of the reservations.
+func TestApprovalsWaitingSharesOneList(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	waitingLifetimeRequest(s, "team-b", "wanted")
+	s.clk.Advance(approvalsWaitingTTL)
+	var entered atomic.Int32
+	release := make(chan struct{})
+	s.kube.onList = func() {
+		entered.Add(1)
+		<-release
+	}
+	var wg sync.WaitGroup
+	for range 5 {
+		wg.Go(func() { s.srv.approvalsWaiting(t.Context()) })
+	}
+	time.Sleep(100 * time.Millisecond) // let every caller reach the list
+	close(release)
+	wg.Wait()
+	if n := entered.Load(); n != 1 {
+		t.Errorf("%d lists for five simultaneous counts, want 1", n)
 	}
 }
 

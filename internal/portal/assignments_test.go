@@ -583,6 +583,30 @@ func TestNamespacesPageListFailures(t *testing.T) {
 	}
 }
 
+// TestNamespacesPageIsRateLimited (audit P-9): the page makes up to 32 usage
+// history reads and two reads for each namespace, so past
+// NamespacesReadRateLimit loads in a minute an identity gets 429 with
+// Retry-After, another identity does not, and the limit refills.
+func TestNamespacesPageIsRateLimited(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	for i := range NamespacesReadRateLimit {
+		if rec := s.do("GET", "/namespaces", "alice"); rec.Code != http.StatusOK {
+			t.Fatalf("load %d: %d", i, rec.Code)
+		}
+	}
+	if rec := s.do("GET", "/namespaces", "alice"); rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") == "" {
+		t.Errorf("load %d: %d, want 429 with Retry-After", NamespacesReadRateLimit+1, rec.Code)
+	}
+	if rec := s.do("GET", "/namespaces", "root"); rec.Code != http.StatusOK {
+		t.Errorf("another identity: %d", rec.Code)
+	}
+	s.clk.Advance(time.Minute)
+	if rec := s.do("GET", "/namespaces", "alice"); rec.Code != http.StatusOK {
+		t.Errorf("a minute later: %d", rec.Code)
+	}
+}
+
 // TestNamespacesPageManyReadsAreShared: above namespaceGetMax the
 // cluster-wide lists are reused for a short while by every page, so two loads
 // make one set of lists; a write, or the end of the time, drops them.

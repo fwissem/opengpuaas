@@ -24,6 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
 
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
@@ -471,6 +472,31 @@ func TestAdminNamespaceTeamMoveNeedsConfirmation(t *testing.T) {
 	form.Set(formConfirmMove, confirmYes)
 	if rec := s.adminPost(t, "/admin/namespaces/team-b", "root", form, true); rec.Code != http.StatusSeeOther || len(p.made()) != 2 {
 		t.Fatalf("confirmed move: %d, %d patches", rec.Code, len(p.made()))
+	}
+}
+
+// TestAdminNamespaceTeamMoveCountsWaitingRequests (review L4): a request
+// that waits for its GPU waits for the old team once the namespace moved
+// ("request a new one"), so the confirmation counts it too, and a namespace
+// with only waiting requests is confirmed as well.
+func TestAdminNamespaceTeamMoveCountsWaitingRequests(t *testing.T) {
+	t.Parallel()
+	s, p := newLabelServer(t)
+	now := s.clk.Now()
+	waiting := reservedAssignment("team-b", "waiting", now.Add(-time.Hour), now.Add(time.Hour))
+	waiting.Status.Phase, waiting.Status.Device, waiting.Status.Consumers = v1alpha1.PhasePending, "", nil
+	s.kube.put(waiting)
+	rec := s.adminPost(t, "/admin/namespaces/team-b", "root", labelForm("1", formTeam, "team-z", formLevel, "default"), true)
+	if body := textOf(mainContent(rec.Body.String())); rec.Code != http.StatusOK || !strings.Contains(body, "moves 1 waiting request from") {
+		t.Fatalf("a move with a waiting request: %d %s", rec.Code, body)
+	}
+	if len(p.made()) != 0 {
+		t.Fatal("an unconfirmed move was written")
+	}
+	s.kube.put(reservedAssignment("team-b", "held", now.Add(-time.Hour), now.Add(time.Hour)))
+	rec = s.adminPost(t, "/admin/namespaces/team-b", "root", labelForm("1", formTeam, "team-z", formLevel, "default"), true)
+	if body := textOf(mainContent(rec.Body.String())); !strings.Contains(body, "moves 1 running reservation and 1 waiting request from") {
+		t.Errorf("a move with both: %s", body)
 	}
 }
 

@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -1130,15 +1132,23 @@ type confirmPage struct {
 	// the page names what is released).
 	PoolSlice string
 	// Version is the resourceVersion the page shows, the delete's
-	// precondition; Pods the number of pods it lists, so that a status
+	// precondition; Pods the digest of the pods it lists, so that a status
 	// write that changed no pod does not bring the page back.
 	Version string
-	Pods    int
+	Pods    string
 }
 
-// fieldPods is the form field that carries the number of pods the
+// fieldPods is the form field that carries the digest of the pods the
 // confirmation page listed.
 const fieldPods = "pods"
+
+// podsDigest identifies which pods use a reservation (not only how many): a
+// pod that ended and another that started leave the count as it was.
+func podsDigest(consumers []string) string {
+	sorted := slices.Sorted(slices.Values(consumers))
+	sum := sha256.Sum256([]byte(strings.Join(sorted, "\n")))
+	return hex.EncodeToString(sum[:8])
+}
 
 // renderConfirm shows the confirmation of a release: a form with the same
 // hidden fields and confirm=yes.
@@ -1165,7 +1175,7 @@ func (s *Server) renderConfirmIn(w http.ResponseWriter, r *http.Request, id auth
 		Namespace: ga.Namespace, Name: ga.Name, UID: string(ga.UID), Consumers: ga.Status.Consumers, Device: ga.Status.Device,
 		Action: f.action, Back: f.back, Verb: f.verb, Reclaim: f.verb == verbReclaim,
 		PoolSlice: poolSlice(ga, poolTitle(cat, ga.Spec.Pool), whole),
-		Version:   ga.ResourceVersion, Pods: len(ga.Status.Consumers), Grace: daysText(s.cfg.ExpiryGrace),
+		Version:   ga.ResourceVersion, Pods: podsDigest(ga.Status.Consumers), Grace: daysText(s.cfg.ExpiryGrace),
 	}}
 	// A refused reservation's date is when it is deleted, not when pods stop
 	// (F3): it never had pods.
@@ -1271,7 +1281,7 @@ func (s *Server) releaseAssignment(w http.ResponseWriter, r *http.Request, id au
 			s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Changed since you looked", changedMessage)
 			return
 		}
-		if r.PostFormValue(fieldPods) != strconv.Itoa(len(cur.Status.Consumers)) {
+		if r.PostFormValue(fieldPods) != podsDigest(cur.Status.Consumers) {
 			s.renderConfirmIn(w, r, id, f, &cur)
 			return
 		}

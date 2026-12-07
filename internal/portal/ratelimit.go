@@ -27,6 +27,12 @@ const (
 	// such tokens together, for the whole portal (F7): a flood of made-up
 	// tokens costs at most that many reviews.
 	UnknownTokenReviewRateLimit = 300
+	// NamespacesReadRateLimit is how many loads of My namespaces one
+	// identity may make in a minute (audit P-9): a load costs the portal's
+	// ServiceAccount up to 32 usage history reads and two reads for each
+	// namespace, and API Priority and Fairness throttles that account for
+	// every user. A person using the page never reaches it.
+	NamespacesReadRateLimit = 60
 
 	// maxRateBuckets bounds the memory of a limiter of identities: past
 	// it, the bucket used the longest time ago is dropped.

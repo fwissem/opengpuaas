@@ -135,6 +135,9 @@ type Server struct {
 	// billingLimiter bounds the billing requests of one identity
 	// (billing.go).
 	billingLimiter *rateLimiter
+	// namespacesLimiter bounds the loads of My namespaces of one identity
+	// (assignments.go).
+	namespacesLimiter *rateLimiter
 	// publicOrigin is the canonical origin of cfg.PublicURL, the only one
 	// writes are accepted from; empty when the URL is missing or invalid,
 	// and writes then answer 503 (mutating.go).
@@ -199,6 +202,7 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 	s.reviewLimiter = newRateLimiter(TokenWriteRateLimit, WriteRateWindow, maxRateBuckets, clock)
 	s.unknownLimiter = newRateLimiter(UnknownTokenReviewRateLimit, WriteRateWindow, 1, clock)
 	s.billingLimiter = newRateLimiter(BillingReadRateLimit, time.Minute, maxRateBuckets, clock)
+	s.namespacesLimiter = newRateLimiter(NamespacesReadRateLimit, time.Minute, maxRateBuckets, clock)
 	s.teamSets = auth.NewCache[*readerTeamSet](cfg.SARCacheTTL, auth.DefaultCacheSize, clock)
 	s.liveSets = auth.NewCache[*liveSet](liveSetTTL, auth.DefaultCacheSize, clock)
 	s.api = map[string]http.HandlerFunc{
