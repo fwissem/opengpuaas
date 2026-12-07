@@ -750,7 +750,7 @@ func TestAdminHistorySources(t *testing.T) {
 
 func TestAdminPoolsAllowlistMismatch(t *testing.T) {
 	t.Parallel()
-	for name, pools := range map[string]*string{"other pools": ptrTo("pool-a"), "no parameters": nil} {
+	for name, pools := range map[string]*string{"other pools": ptrTo("pool-a"), "no pools": ptrTo(""), "no parameters": nil} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			s := newAdminServer(t)
@@ -764,6 +764,9 @@ func TestAdminPoolsAllowlistMismatch(t *testing.T) {
 			s.kube.mu.Unlock()
 			body := s.do("GET", "/admin/pools", "root").Body.String()
 			want := "differ from the controller&#39;s (pool-a,"
+			if pools != nil && *pools == "" {
+				want = "differ from the controller&#39;s (none,"
+			}
 			if pools == nil {
 				want = "cannot be read"
 			}

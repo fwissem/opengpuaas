@@ -444,6 +444,12 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 		return p, nil
 	}
 	p.Sizes, p.SizesPublished = poolSizes(poolViews[p.Pool])
+	// A pool that publishes no size has no card online (a node down or being
+	// re-cut): no form, one sentence, never a Size list with nothing in it.
+	if len(p.Sizes) == 0 {
+		p.Ready, p.Error = false, fmt.Sprintf("This pool has no card online at the moment; choose another pool, or come back when %s has a card again.", p.PoolTitle)
+		return p, nil
+	}
 	for i := range p.Sizes {
 		req := p.request(in.namespace, p.Sizes[i].quantity)
 		if d := quota.Check(req, p.standing.limits(), p.standing.Held); !d.Allowed {
@@ -1096,8 +1102,10 @@ type confirmPage struct {
 	// release sets it.
 	StopAt *time.Time
 	// StopEstimate is, when StopAt is nil and pods use the claim, the stop
-	// date a release would set with the default grace period.
+	// date a release would set with the configured grace period.
 	StopEstimate *time.Time
+	// Grace is that grace period in words (the controller's --expiry-grace).
+	Grace string
 	// Action is the route the confirmed form posts to, Back the page to
 	// return to, Verb the button's verb.
 	Action, Back, Verb string
@@ -1143,7 +1151,7 @@ func (s *Server) renderConfirmIn(w http.ResponseWriter, r *http.Request, id auth
 		Namespace: ga.Namespace, Name: ga.Name, UID: string(ga.UID), Consumers: ga.Status.Consumers, Device: ga.Status.Device,
 		Action: f.action, Back: f.back, Verb: f.verb, Reclaim: f.verb == verbReclaim,
 		PoolSlice: poolSlice(ga, poolTitle(cat, ga.Spec.Pool), whole),
-		Version:   ga.ResourceVersion, Pods: len(ga.Status.Consumers),
+		Version:   ga.ResourceVersion, Pods: len(ga.Status.Consumers), Grace: daysText(s.cfg.ExpiryGrace),
 	}}
 	// A refused reservation's date is when it is deleted, not when pods stop
 	// (F3): it never had pods.
@@ -1152,13 +1160,13 @@ func (s *Server) renderConfirmIn(w http.ResponseWriter, r *http.Request, id auth
 		data.Confirm.StopAt = &stop
 	} else if len(ga.Status.Consumers) > 0 && ga.Status.Phase != v1alpha1.PhaseFailed {
 		// What the controller sets when the release starts waiting
-		// (releaseStopDate), with the default grace: the portal does not
-		// know a changed --expiry-grace, so the page says "about".
+		// (releaseStopDate), with the grace the portal was given as the
+		// controller's --expiry-grace.
 		expires := s.now()
 		if ga.Status.ExpiresAt != nil {
 			expires = ga.Status.ExpiresAt.Time
 		}
-		est := controller.NextDeleteAfter(nil, time.Time{}, expires, controller.DefaultExpiryGrace, s.now())
+		est := controller.NextDeleteAfter(nil, time.Time{}, expires, s.cfg.ExpiryGrace, s.now())
 		data.Confirm.StopEstimate = &est
 	}
 	s.render(w, r, "confirm", data)
