@@ -338,6 +338,7 @@ The DRA driver reports a faulty card with a taint of effect `NoSchedule` or `NoE
 - **The alert "Card unhealthy".** A reservation holding a slice of the card is told: My namespaces and the Reservations page show the chip "Card unhealthy" and the message (condition `CardHealthy=False`, reason `MemoryErrors`, `OffBus`, `Other`, with the Warning event `CardUnhealthy`; or `Gone` when the driver publishes no device of the card any more, as for a card off the bus, without a second event). It keeps running and is counted and billed as before until it is deleted; it cannot be renewed or extended. Tell the team to reserve again for a healthy card and delete the old reservation. When the driver drops the taint and the reservation's slice is published, the condition turns `True` (`Recovered`, Normal event `CardRecovered`) and renewals are allowed again.
 - **`NoExecute`.** With that effect Kubernetes itself evicts the pods that use the card; the platform cannot prevent it, says so in the reservation's message, and keeps the reservation with its condition until deleted.
 - **A slice no longer published while its card stays** ("a re-cut or a card fault"): `DevicePublished=False` alone, as after a re-cut, never "Card unhealthy".
+- **Not a guard on its own.** The driver keeps no health state across a restart of its kubelet plugin: a faulty GPU is announced healthy again until its next XID error, so a restart clears "Card unhealthy" too early. Back it with your own monitoring of XID errors, and recheck the cards after any plugin restart ([known-issues.md](known-issues.md#a-faulty-gpu-is-announced-healthy-after-a-plugin-restart)).
 
 ## Deletion after expiry
 
@@ -567,6 +568,24 @@ The controller's ServiceAccount token is the one credential that can free a devi
 Break-glass: a cluster administrator holding `update` on `gpureservations/finalizers` can remove the release finalizer of a stuck reservation. Doing so leaves a claim reserved by nothing; delete the claim and clear its allocation by hand afterwards. The policy `gpureservation-policy` denies every update of a `GPUReservation` while its parameter ConfigMap (`opengpuaas-policy-params`) is missing (`parameterNotFoundAction: Deny`), the finalizer removal included. So never delete the application namespace by hand: `scripts/uninstall.sh` removes the bindings first. If it was deleted, re-create the namespace and the ConfigMap first (or delete the `gpureservation-policy` binding), then remove the finalizer.
 
 Each binary prints its flags and their meanings with `--help`.
+
+NVIDIA's driver and GPU Operator have open issues that touch static MIG; each has a link, what happens and what to do in [known-issues.md](known-issues.md).
+
+### After any MIG change
+
+1. Reboot the node first when a card on it, or any card of a multi-card node, was switched in or out of MIG mode (one GPU that needs a reset can keep the driver from starting, so the node announces no GPU), then cut the layout and restart the driver's GPU plugin (install guide, "Cut a static MIG layout").
+2. Check that every node publishes devices; a DEVICES column showing `<none>` (on a slice with no shared counters) is a node whose plugin pod needs a restart (preflight check 22 warns about it too):
+
+   ```sh
+   oc get resourceslices.resource.k8s.io -o custom-columns=NODE:.spec.nodeName,DRIVER:.spec.driver,POOL:.spec.pool.name,DEVICES:.spec.devices[*].name,COUNTERS:.spec.sharedCounters[*].name
+   ```
+
+3. Delete the pods that still hold a claim on a whole GPU that is gone (their owner recreates them):
+
+   ```sh
+   oc get events -A -o custom-columns=NAMESPACE:.metadata.namespace,POD:.involvedObject.name,MESSAGE:.message --no-headers | grep 'allocatable not found for device'
+   oc -n <namespace> delete pod <pod>
+   ```
 
 ### MIG layout lost after a reboot or preemption
 
