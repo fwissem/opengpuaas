@@ -960,7 +960,7 @@ func TestNamespacesRefreshSlowlyWhileWaiting(t *testing.T) {
 	s.kube.put(waitingAssignment(s, "queued", 2, 3))
 	body := namespacesBody(t, s)
 	if !regexp.MustCompile(`<meta http-equiv="refresh" content="30; url=/namespaces\?live=\d+#team-b/queued">`).MatchString(body) ||
-		strings.Count(body, "This page refreshes every 30 s while a reservation waits for a free slice.") != 1 {
+		strings.Count(body, "This page refreshes every 30 s while a reservation waits.") != 1 {
 		t.Errorf("the page with a waiting reservation lacks the 30 s refresh or its sentence:\n%.600s", body)
 	}
 	if strings.Contains(body, `content="5"`) || strings.Contains(body, "every 5 s") {

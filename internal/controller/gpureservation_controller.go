@@ -1500,8 +1500,9 @@ func (r *GPUReservationReconciler) unknownSize(ga *v1alpha1.GPUReservation, pool
 // noDevicePublishedMessage is the message of a reservation held because its
 // pool publishes no device at all (decision 50).
 func noDevicePublishedMessage(pool string) string {
-	return fmt.Sprintf("pool %s publishes no device right now (a GPU node down or restarting); "+
-		"the reservation waits until the driver publishes its devices again", pool)
+	return fmt.Sprintf("pool %s: its DeviceClass matches no published device right now (a GPU node down or restarting, "+
+		"or a class selector that matches nothing); the reservation waits until a matching device is published, "+
+		"and its time runs while it waits", pool)
 }
 
 // noDevicePublished holds a request whose pool publishes no device at all:
