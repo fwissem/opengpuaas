@@ -243,6 +243,10 @@ func run(cfg portal.Config, logger *slog.Logger) error {
 		"driverVersionAttribute", cfg.DriverVersionAttribute, "cudaVersionAttribute", cfg.CUDAVersionAttribute,
 		"publicURL", cfg.PublicURL)
 
+	// The fence gauge is read at start and every minute, not only when an
+	// administrator opens the Namespaces page.
+	go srv.WatchFence(ctx, time.Minute)
+
 	errCh := make(chan error, len(servers))
 	for i, s := range servers {
 		go func() { errCh <- s.Serve(listeners[i]) }()

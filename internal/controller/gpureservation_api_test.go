@@ -418,24 +418,34 @@ func TestGPUPoolMode(t *testing.T) {
 	}
 }
 
-// TestGPUReservationRejectsMemoryNotAWholePositiveSize (C3-5): the CRD alone
-// refuses a memory of zero, below zero or in fractions of a byte, whatever
-// the pool publishes; a size the pool offers is the pool policy's to judge.
-func TestGPUReservationRejectsMemoryNotAWholePositiveSize(t *testing.T) {
+// TestGPUReservationMemoryAtLeastOneByte (C3-5): the CRD alone refuses a
+// memory of zero, below zero or below one byte, whatever the pool publishes;
+// a size the pool offers is the pool policy's to judge. The values go on the
+// wire as written (raw objects, as oc apply sends them), because a Go client
+// canonicalises 1.5Gi to 1536Mi and would never test the decimal forms.
+func TestGPUReservationMemoryAtLeastOneByte(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-
-	for i, size := range []string{"0", "-10Gi", "10m", "1500m"} {
-		ga := newAssignment("bad-memory-" + strconv.Itoa(i))
-		ga.Spec.Memory = sliceOf(size)
-		wantInvalid(t, "create with memory "+size, k8sClient.Create(ctx, ga), "memory must be greater than 0 and a whole number of bytes")
+	raw := func(name, memory string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": v1alpha1.GroupVersion.String(),
+			"kind":       "GPUReservation",
+			"metadata":   map[string]any{"name": name, "namespace": "default"},
+			"spec":       map[string]any{"pool": testDeviceClass, "memory": memory, "duration": "72h"},
+		}}
 	}
-	ga := newAssignment("whole-bytes-memory")
-	ga.Spec.Memory = sliceOf("1.5Gi") // 1610612736 bytes: whole
-	if err := k8sClient.Create(ctx, ga); err != nil {
-		t.Fatalf("create with memory 1.5Gi: %v", err)
+	for i, size := range []string{"0", "-10Gi", "10m", "0.5", "-1"} {
+		wantInvalid(t, "create with memory "+size, k8sClient.Create(ctx, raw("bad-memory-"+strconv.Itoa(i), size)),
+			"memory must be at least one byte")
 	}
-	if err := k8sClient.Delete(ctx, ga); err != nil {
-		t.Fatalf("delete: %v", err)
+	for i, size := range []string{"1", "1.5Gi", "20Gi", "1Ei", "2Ei", "7Ei", "1e9"} {
+		ga := raw("good-memory-"+strconv.Itoa(i), size)
+		if err := k8sClient.Create(ctx, ga); err != nil {
+			t.Errorf("create with memory %s: %v", size, err)
+			continue
+		}
+		if err := k8sClient.Delete(ctx, ga); err != nil {
+			t.Errorf("delete %s: %v", size, err)
+		}
 	}
 }

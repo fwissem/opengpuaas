@@ -69,6 +69,9 @@ const (
 	metricUsageHistoryWrites = "opengpuaas_usage_history_writes_total"
 	metricUsageHistoryBytes  = "opengpuaas_usage_history_bytes"
 
+	// Update conflicts the reconcile of a reservation turned into a requeue.
+	metricReconcileConflicts = "opengpuaas_reconcile_conflicts_total"
+
 	// The billing record (decision 16): holds that are not in it, and the
 	// health of its store and of the leader's ledger.
 	metricBillingHoldNotRecorded = "opengpuaas_billing_hold_not_recorded_total"
@@ -225,6 +228,13 @@ var (
 		Name: metricUsageHistoryWrites,
 		Help: "Writes of the usage histories (GPUUsageHistory, GPUPoolHistory) by kind and result; dropped counts slots lost past the pending bound, capped cards past the card bound.",
 	}, []string{"kind", "result"})
+	// reconcileConflicts counts the update conflicts of a reservation's
+	// reconcile that were requeued quietly (C3-14); one that repeats
+	// maxConflictRun times for an object is returned as an error again.
+	reconcileConflicts = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: metricReconcileConflicts,
+		Help: "Update conflicts of a GPUReservation reconcile requeued after a short delay, not returned as an error.",
+	})
 	// historyBytes is the serialised size of every history as this leader
 	// last wrote it, by kind; reset at election. At most (measured
 	// reservations + cards) x 18 KiB, plus pools x 44 KiB.
@@ -292,7 +302,7 @@ func init() {
 		activitySourceUp, activitySourceInfo, activityPolls, activityPollDuration, activityDevicesUnmatched,
 		billingHoldNotRecorded, billingStoreUnwritable, billingLedgerReady, billingUpdateErrors,
 		billingRecordWrites, billingWriteFailures, billingRecordsRetired, billingOrphansClosed, billingSplitsExhausted,
-		historyWrites, historyBytes)
+		historyWrites, historyBytes, reconcileConflicts)
 	// Every reason starts at zero, so a rate is defined before the first refusal.
 	for _, r := range rejectionReasons {
 		requestsRejected.WithLabelValues(r)
@@ -456,7 +466,7 @@ func MetricNames() []string {
 		metricBillingSplitsExhausted,
 		metricRequestsRejectedByPool, metricRequestsWaited, metricRequestsWaiting, metricPoolInUsePeak, metricPoolFullSeconds,
 		metricWaitingListLength, metricWaitingListOldest,
-		metricUsageHistoryWrites, metricUsageHistoryBytes,
+		metricUsageHistoryWrites, metricUsageHistoryBytes, metricReconcileConflicts,
 	}
 }
 

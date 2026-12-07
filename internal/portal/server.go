@@ -91,6 +91,11 @@ func RegisterMetrics(reg prometheus.Registerer) error {
 	if err := reg.Register(signOutsRefused); err != nil {
 		return err
 	}
+	// Every reason is served at 0 from the start: increase() over a series
+	// that appears at its first increment misses that first refusal.
+	for _, reason := range []string{"user", "list", "other"} {
+		signOutsRefused.WithLabelValues(reason)
+	}
 	return auth.RegisterMetrics(reg)
 }
 

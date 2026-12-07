@@ -615,7 +615,7 @@ func (r *GPUReservationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	rr.recorder, rr.events = buf, buf
 	res, err := rr.reconcile(ctx, req)
 	buf.flush(err)
-	res, err = quietConflict(res, err)
+	res, err = quietConflict(req.NamespacedName, res, err)
 	if err != nil {
 		// controller-runtime ignores RequeueAfter next to an error and logs a
 		// warning each time; the workqueue's backoff paces the retry.
@@ -2012,14 +2012,47 @@ func heldDevice(ga *v1alpha1.GPUReservation) bool {
 	return ga.Status.Device != "" || len(ga.Status.Devices) > 0
 }
 
-// quietConflict turns an update conflict into a short requeue: the object
-// changed under the reconcile, which is no fault. controller-runtime logs
-// every returned error at ERROR, and the next reconcile reads the new object.
-func quietConflict(res ctrl.Result, err error) (ctrl.Result, error) {
-	if err != nil && apierrors.IsConflict(err) {
-		return ctrl.Result{RequeueAfter: conflictRequeue}, nil
+// maxConflictRun is how many reconciles of one object may end in an update
+// conflict in a row before the conflict is an error again.
+const maxConflictRun = 10
+
+// conflictRuns counts the conflicts in a row of each object.
+var conflictRuns = struct {
+	sync.Mutex
+	n map[types.NamespacedName]int
+}{n: map[types.NamespacedName]int{}}
+
+// pureConflict tells that err is an update conflict and nothing else: a
+// joined error carries another failure that must stay visible.
+func pureConflict(err error) bool {
+	for e := err; e != nil; e = errors.Unwrap(e) {
+		if _, joined := e.(interface{ Unwrap() []error }); joined {
+			return false
+		}
 	}
-	return res, err
+	return apierrors.IsConflict(err)
+}
+
+// quietConflict turns an update conflict into a short requeue: the object
+// changed under the reconcile, which is no fault, and controller-runtime logs
+// every returned error at ERROR. Each one is counted
+// (opengpuaas_reconcile_conflicts_total). The conflict of the maxConflictRun+1
+// th reconcile of the object in a row is returned, so the workqueue's backoff
+// and the ERROR line come back for a conflict that does not resolve. Any
+// other outcome resets the run.
+func quietConflict(key types.NamespacedName, res ctrl.Result, err error) (ctrl.Result, error) {
+	conflictRuns.Lock()
+	defer conflictRuns.Unlock()
+	if !pureConflict(err) {
+		delete(conflictRuns.n, key)
+		return res, err
+	}
+	reconcileConflicts.Inc()
+	conflictRuns.n[key]++
+	if conflictRuns.n[key] > maxConflictRun {
+		return res, err
+	}
+	return ctrl.Result{RequeueAfter: conflictRequeue}, nil
 }
 
 // applyExpiry flags an assignment whose duration has elapsed and records

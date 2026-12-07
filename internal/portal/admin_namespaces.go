@@ -273,16 +273,43 @@ func (s *Server) heldReservations(ctx context.Context, ns string) (map[string]in
 }
 
 // fenceGauge says whether namespace-label-fence and its binding were found at
-// the portal's last read of them (the Namespaces page and every label save).
+// the portal's last read of them (WatchFence's, the Namespaces page and every
+// label save). A vector without labels serves no series until it is set, so
+// a portal that has not read the fence yet exports nothing, never a 0.
 //
-// PromQL: opengpuaas_namespace_label_fence_present == 0
+// PromQL: max(opengpuaas_namespace_label_fence_present) == 0
 // Alert idea: that for 5 minutes means the fence was deleted: a stolen
 // administrator token could then change any field of a namespace its user
-// may patch.
-var fenceGauge = prometheus.NewGauge(prometheus.GaugeOpts{
+// may patch. max: with several replicas, only when none of them sees it.
+var fenceGauge = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 	Name: "opengpuaas_namespace_label_fence_present",
-	Help: "1 when namespace-label-fence and its binding were found at the portal's last read of them, 0 when either was missing.",
-})
+	Help: "1 when namespace-label-fence and its binding were found at the portal's last read of them, 0 when either was missing. No series before the first read.",
+}, nil)
+
+// WatchFence reads the fence at start and then every interval until ctx
+// ends, so the gauge is current whether or not anybody opens the Namespaces
+// page. A failed read is logged and leaves the gauge as it was.
+func (s *Server) WatchFence(ctx context.Context, every time.Duration) {
+	read := func() {
+		rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		if err := s.fencePresent(rctx); err != nil && ctx.Err() == nil &&
+			!apierrors.IsNotFound(err) && !errors.Is(err, errPolicyUnfit) {
+			s.log.Warn("could not read the namespace label fence", "error", err)
+		}
+	}
+	read()
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			read()
+		}
+	}
+}
 
 // errPolicyUnfit is a policy that exists but does not guard: its binding
 // names another policy or does not deny, or the policy no longer matches the
@@ -297,9 +324,9 @@ func (s *Server) fencePresent(ctx context.Context) error {
 	err := s.policyGuards(ctx, fencePolicy, "", "v1", resourceNamespaces)
 	switch {
 	case err == nil:
-		fenceGauge.Set(1)
+		fenceGauge.WithLabelValues().Set(1)
 	case apierrors.IsNotFound(err) || errors.Is(err, errPolicyUnfit):
-		fenceGauge.Set(0)
+		fenceGauge.WithLabelValues().Set(0)
 	}
 	return err
 }

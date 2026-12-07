@@ -13,11 +13,11 @@ spec:
   groups:
     - name: opengpuaas
       rules:
-        # 0. The portal found no namespace-label-fence policy (or binding)
+        # 0. No portal replica finds a namespace-label-fence policy (or binding)
         # that still fences: a stolen administrator token could change any
         # field of a namespace its user may patch.
         - alert: OpenGPUaaSLabelFenceMissing
-          expr: opengpuaas_namespace_label_fence_present == 0
+          expr: max(opengpuaas_namespace_label_fence_present) == 0
           for: 5m
           labels:
             severity: critical
