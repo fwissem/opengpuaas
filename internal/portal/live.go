@@ -25,7 +25,9 @@ import (
 const routeVersion = "/api/v1/version"
 
 // liveSetTTL is how long the poll remembers a user's last warm answer
-// (liveSet): the script's own idle bound, after which it stops polling.
+// (liveSet): the script's own idle bound, after which it stops polling. A
+// still-admin reader who loaded no page for liveSetTTL gets one non-admin
+// poll answer until the next page load.
 const liveSetTTL = 30 * time.Minute
 
 // liveSet is what the last warm answer knew of a user: whether he is an
