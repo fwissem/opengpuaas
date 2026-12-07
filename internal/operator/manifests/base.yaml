@@ -4238,7 +4238,18 @@ spec:
             (!has(t.spec.spec.devices.constraints) || type(t.spec.spec.devices.constraints) != list || size(t.spec.spec.devices.constraints) == 0)))))
     name: requestsGPU
   - expression: |-
-      request.operation in ["UPDATE", "DELETE"] && authorizer.group("admissionregistration.k8s.io").resource("validatingadmissionpolicies")
+      (request.operation == "DELETE" ||
+
+       (request.operation == "UPDATE" &&
+        (has(object.metadata.labels) ? object.metadata.labels : {}) ==
+          (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}) &&
+        (has(object.metadata.annotations) ? object.metadata.annotations : {}) ==
+          (has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}) &&
+        (has(object.metadata.ownerReferences) ? object.metadata.ownerReferences : []) ==
+          (has(oldObject.metadata.ownerReferences) ? oldObject.metadata.ownerReferences : []) &&
+        (has(object.metadata.finalizers) ? object.metadata.finalizers : []).all(f,
+          has(oldObject.metadata.finalizers) && f in oldObject.metadata.finalizers))) &&
+      authorizer.group("admissionregistration.k8s.io").resource("validatingadmissionpolicies")
 
         .name("gpu-claim-template-write-protection").check("update").allowed()
     name: breakGlass
@@ -4313,7 +4324,18 @@ spec:
             (!has(t.spec.devices.constraints) || type(t.spec.devices.constraints) != list || size(t.spec.devices.constraints) == 0)))))
     name: requestsGPU
   - expression: |-
-      request.operation in ["UPDATE", "DELETE"] && authorizer.group("admissionregistration.k8s.io").resource("validatingadmissionpolicies")
+      (request.operation == "DELETE" ||
+
+       (request.operation == "UPDATE" &&
+        (has(object.metadata.labels) ? object.metadata.labels : {}) ==
+          (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}) &&
+        (has(object.metadata.annotations) ? object.metadata.annotations : {}) ==
+          (has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}) &&
+        (has(object.metadata.ownerReferences) ? object.metadata.ownerReferences : []) ==
+          (has(oldObject.metadata.ownerReferences) ? oldObject.metadata.ownerReferences : []) &&
+        (has(object.metadata.finalizers) ? object.metadata.finalizers : []).all(f,
+          has(oldObject.metadata.finalizers) && f in oldObject.metadata.finalizers))) &&
+      authorizer.group("admissionregistration.k8s.io").resource("validatingadmissionpolicies")
 
         .name("gpu-claim-write-protection").check("update").allowed()
     name: breakGlass

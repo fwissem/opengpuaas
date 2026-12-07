@@ -261,7 +261,7 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			RecoverPanic:            ptr.To(true),
 			RateLimiter:             reconcileRateLimiter(),
 		}).
-		For(&v1alpha1.GPUReservation{}).
+		For(&v1alpha1.GPUReservation{}, builder.WithPredicates(readChangedPredicate())).
 		Owns(&resourcev1.ResourceClaim{}).
 		Owns(&corev1.Pod{}).
 		Watches(&corev1.Namespace{},

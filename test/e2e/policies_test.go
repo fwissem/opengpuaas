@@ -50,6 +50,7 @@ var policyNames = []string{
 	"gpureservation-team-policy",
 	"gpupool-write-protection",
 	"gputeam-write-protection",
+	"gpuusagerecord-write-protection",
 	// Matches two kinds: the type checker checks its expressions for both
 	// (the fields of one are read through dyn()).
 	"gpuusagehistory-write-protection",
