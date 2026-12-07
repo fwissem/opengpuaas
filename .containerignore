@@ -7,7 +7,17 @@ test/
 *.md
 .claude/
 # Files .gitignore keeps out of git: a clean checkout never has them, a working copy may.
-.env
+**/.env
+go.work
+go.work.sum
+**/*.pem
+**/*.key
+**/*.log
+**/kubeconfig
+**/*.kubeconfig
+**/secrets/
+.local/
+deploy/overlays/
 **/*.out
 **/*.test
 **/*.coverprofile

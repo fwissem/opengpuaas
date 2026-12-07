@@ -266,12 +266,13 @@ CONTAINER_TOOL ?= podman
 # untracked or modified file would ship. The image targets refuse a dirty tree; for a
 # local experiment: make image ALLOW_DIRTY=1. Outside a git checkout the check cannot
 # run, so it fails too. Ignored files are kept out of the build by .containerignore.
-# The bundle and catalog targets list tree-clean after the generating targets, so a stale
-# committed bundle is flagged; that order holds only for a serial make (not with -j).
+# The bundle and catalog targets run tree-clean as the first line of their recipe, which
+# starts after every generating prerequisite finished (also under -j), so a stale
+# committed bundle is flagged.
 ALLOW_DIRTY ?=
 .PHONY: tree-clean
 tree-clean: ## Fail when git status is not empty or unavailable (ALLOW_DIRTY=1 overrides).
-	@if [ -z "$(ALLOW_DIRTY)" ]; then \
+	@if [ "$(ALLOW_DIRTY)" != 1 ]; then \
 		st="$$(git status --porcelain)" || { echo "refusing to build: not a git checkout, so the tree cannot be checked (ALLOW_DIRTY=1 overrides)"; exit 1; }; \
 		if [ -n "$$st" ]; then \
 			echo "refusing to build: the tree has modified or untracked files (commit or remove them, or set ALLOW_DIRTY=1 for a local experiment):"; \
@@ -317,7 +318,8 @@ bundle-final: manifests operator-manifests ## Generate the bundle, refusing plac
 	go run ./hack/bundlegen -final
 
 .PHONY: bundle-image
-bundle-image: bundle-final tree-clean ## Build the bundle image.
+bundle-image: bundle-final ## Build the bundle image.
+	@$(MAKE) --no-print-directory tree-clean
 	$(CONTAINER_TOOL) build --file bundle/bundle.Dockerfile --tag $(BUNDLE_IMG) bundle
 
 .PHONY: catalog-final
@@ -325,5 +327,6 @@ catalog-final: ## Refuse a catalog whose base image or bundle reference is not p
 	go run ./hack/bundlegen -check-catalog
 
 .PHONY: catalog-image
-catalog-image: catalog-final tree-clean ## Build the catalog image from catalog/ (after opm render and opm validate).
+catalog-image: catalog-final ## Build the catalog image from catalog/ (after opm render and opm validate).
+	@$(MAKE) --no-print-directory tree-clean
 	$(CONTAINER_TOOL) build --file catalog/Containerfile --tag $(CATALOG_IMG) catalog
