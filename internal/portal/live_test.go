@@ -384,6 +384,63 @@ func TestVersionPollFillsNoUserCache(t *testing.T) {
 	if v := pollVersion(t, s, "root"); v.Approvals == nil || v.V != root.V || s.sar.count() != r2 {
 		t.Errorf("past the window the administrator's poll answered %s (was %s) with %d reviews", v.raw, root.raw, s.sar.count()-r2)
 	}
+	// The remembered answer lasts liveSetTTL, no longer.
+	s.clk.Advance(liveSetTTL + time.Second)
+	if v := pollVersion(t, s, "root"); v.Approvals != nil {
+		t.Errorf("past liveSetTTL the poll still answers the administrator's version: %s", v.raw)
+	}
+}
+
+// The same for a team user (RULE 0 re-check, round 2): the namespace listing
+// is still cached but its access reviews are not, so the poll follows the
+// remembered namespaces; polling alone must not keep them past liveSetTTL.
+func TestVersionPollNamespaceFallbackEnds(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	cfg := testConfig()
+	putInv(s, reservedAssignment("team-b", "mine", s.clk.Now().Add(-time.Hour), s.clk.Now().Add(24*time.Hour)))
+	cold := pollVersion(t, s, "alice")
+	s.do(http.MethodGet, routeNamespacesPage, "alice")
+	warm := pollVersion(t, s, "alice")
+	if warm.V == cold.V {
+		t.Fatalf("a warm poll answers the cold answer %q: alice's reservation is not covered", cold.V)
+	}
+	ns := s.srv.namespaces
+	l, ok := ns.Cached(alice)
+	if !ok {
+		t.Fatal("the page left no namespace listing")
+	}
+	key := ns.lastKeys.Load().Team + "\x00" + alice.Key()
+	keep := func() { ns.cache.Set(key, listing{namespaces: l.Namespaces, capped: l.Capped}) }
+	for elapsed := time.Duration(0); elapsed <= liveSetTTL+cfg.SARCacheTTL; elapsed += cfg.SARCacheTTL {
+		s.clk.Advance(cfg.SARCacheTTL)
+		keep()
+		pollVersion(t, s, "alice")
+	}
+	keep()
+	if v := pollVersion(t, s, "alice"); v.V != cold.V {
+		t.Errorf("polling alone kept alice's namespaces past liveSetTTL: %q, cold %q", v.V, cold.V)
+	}
+}
+
+// An answer the poll took from the user's remembered one is not remembered
+// again (RULE 0 re-check, M1): polling every step keeps no administrator
+// answer alive past liveSetTTL after the last fresh one.
+func TestVersionPollFallbackEnds(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	cfg := testConfig()
+	s.do(http.MethodGet, routeInventory, "root")
+	if v := pollVersion(t, s, "root"); v.Approvals == nil {
+		t.Fatalf("a warm administrator's poll carries no approvals: %s", v.raw)
+	}
+	for elapsed := time.Duration(0); elapsed <= liveSetTTL+cfg.SARCacheTTL; elapsed += cfg.SARCacheTTL {
+		s.clk.Advance(cfg.SARCacheTTL)
+		pollVersion(t, s, "root")
+	}
+	if v := pollVersion(t, s, "root"); v.Approvals != nil {
+		t.Errorf("polling alone kept the administrator's answer past liveSetTTL: %s", v.raw)
+	}
 }
 
 // A namespace without a team is listed but shows no reservation (decision

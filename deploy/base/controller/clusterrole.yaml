@@ -80,6 +80,14 @@ rules:
   - apiGroups: [""]
     resources: ["namespaces"]
     verbs: ["get", "list", "watch"]
+  # Tell whether the node of a reserved device still exists once its
+  # resource pool publishes no slice (decision 49). The controller asks for
+  # the metadata only, by name, never cached, so no list and no watch; the
+  # right itself reads the whole Node (addresses, node info, images, labels,
+  # annotations), which RBAC cannot narrow. No credential is in a Node.
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get"]
   # Record events on assignments, for example when one is flagged as expired.
   - apiGroups: [""]
     resources: ["events"]

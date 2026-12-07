@@ -214,6 +214,116 @@ func TestAssignmentUnknownSizeRecovers(t *testing.T) {
 	releaseAssignment(t, ga)
 }
 
+// emptyPoolB deletes pool b's slices, as a GPU node down does, waits until
+// its GPUPool lists no size, and restores them when the test ends, deleting
+// first the extra slices the test names.
+func emptyPoolB(t *testing.T, extra ...*resourcev1.ResourceSlice) {
+	t.Helper()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		for _, s := range extra {
+			if err := client.IgnoreNotFound(k8sClient.Delete(ctx, s)); err != nil {
+				t.Errorf("delete slice %s: %v", s.Name, err)
+			}
+		}
+		for _, s := range poolBSlices() {
+			if err := k8sClient.Create(ctx, s); err != nil && !apierrors.IsAlreadyExists(err) {
+				t.Errorf("restore slice %s: %v", s.Name, err)
+			}
+		}
+		waitGPUPool(t, testPoolB, "pool b's sizes back to 40Gi and 80Gi", func(gp *v1alpha1.GPUPool) bool {
+			return sizesAre(gp, "40Gi", "80Gi")
+		})
+	})
+	for _, s := range poolBSlices() {
+		if err := k8sClient.Delete(testCtx(t), s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitGPUPool(t, testPoolB, "pool b publishes no size", func(gp *v1alpha1.GPUPool) bool { return sizesAre(gp) })
+}
+
+// TestNoDevicePublishedWaits (decision 50): while the pool publishes no
+// device at all (its GPU node down), admission lets a request in and the
+// controller holds it Pending NoDevicePublished, with one Warning event and
+// no claim, instead of failing it UnknownSize; once the driver publishes
+// again a slice event places it and it is reserved, while a request of a
+// size the returning devices do not have fails UnknownSize as before.
+func TestNoDevicePublishedWaits(t *testing.T) {
+	requirePoolBFree(t)
+	emptyPoolB(t)
+
+	ns := newNamespace(t, true)
+	ga := createAssignment(t, ns, "no-device", time.Hour, onPool(testPoolB, "40Gi"))
+	t.Cleanup(func() { releaseAssignment(t, ga) })
+	odd := createAssignment(t, ns, "no-device-30gi", time.Hour, onPool(testPoolB, "30Gi"))
+	t.Cleanup(func() { releaseAssignment(t, odd) })
+	waitForAssignment(t, odd, "30Gi: phase Pending, reason NoDevicePublished", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.Phase == v1alpha1.PhasePending &&
+			hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonNoDevicePublished)
+	})
+	got := waitForAssignment(t, ga, "phase Pending, reason NoDevicePublished", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.Phase == v1alpha1.PhasePending &&
+			hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonNoDevicePublished)
+	})
+	if msg, want := reservedCondition(got).Message, noDevicePublishedMessage(testPoolB); msg != want {
+		t.Errorf("message = %q, want %q", msg, want)
+	}
+	assertNoClaim(t, ga)
+	waitForEvent(t, ga, corev1.EventTypeWarning, v1alpha1.ReasonNoDevicePublished)
+
+	// The node is back: the slices' events place it.
+	for _, s := range poolBSlices() {
+		if err := k8sClient.Create(testCtx(t), s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reserveOn(t, ga, "gpu-0-partition-0")
+	if n := countEvents(t, ga, corev1.EventTypeWarning, v1alpha1.ReasonNoDevicePublished); n != 1 {
+		t.Errorf("NoDevicePublished events = %d, want 1", n)
+	}
+	// Back without 30Gi: that one fails as an unknown size always did.
+	got = waitForAssignment(t, odd, "30Gi: phase Failed, reason UnknownSize", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.Phase == v1alpha1.PhaseFailed &&
+			hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonUnknownSize)
+	})
+	if msg, want := reservedCondition(got).Message, "pool "+testPoolB+" does not offer 30Gi; sizes: 40Gi, 80Gi (nearest larger: 40Gi)"; msg != want {
+		t.Errorf("message = %q, want %q", msg, want)
+	}
+	assertNoClaim(t, odd)
+}
+
+// TestNoMemoryCapacityStaysUnknownSize (decision 50): a pool whose devices
+// are published but carry no memory capacity offers no size; that is not a
+// node down, so a request fails UnknownSize ("sizes: none") as before and
+// never waits NoDevicePublished.
+func TestNoMemoryCapacityStaysUnknownSize(t *testing.T) {
+	requirePoolBFree(t)
+	d := testDevice("gpu-9-partition-0", testModelB, "GPU-B-9", "40Gi")
+	d.Capacity = nil
+	noMemory := testSlice(testDriverB, "node-no-memory", d)
+	emptyPoolB(t, noMemory)
+	if err := k8sClient.Create(testCtx(t), noMemory); err != nil {
+		t.Fatal(err)
+	}
+
+	ns := newNamespace(t, true)
+	ga := createAssignment(t, ns, "no-memory", time.Hour, onPool(testPoolB, "40Gi"))
+	t.Cleanup(func() { releaseAssignment(t, ga) })
+	got := waitForAssignment(t, ga, "phase Failed, reason UnknownSize", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.Phase == v1alpha1.PhaseFailed &&
+			hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonUnknownSize)
+	})
+	if msg, want := reservedCondition(got).Message, "pool "+testPoolB+" does not offer 40Gi; sizes: none"; msg != want {
+		t.Errorf("message = %q, want %q", msg, want)
+	}
+	if n := countEvents(t, ga, corev1.EventTypeWarning, v1alpha1.ReasonNoDevicePublished); n != 0 {
+		t.Errorf("NoDevicePublished events = %d, want 0", n)
+	}
+	assertNoClaim(t, ga)
+}
+
 // TestAssignmentNoCapacityThenRelease: with both 40Gi devices of pool b's
 // card 0 allocated and card 1 taken whole, a 40Gi assignment waits with
 // NoCapacity and no claim; deleting one of the claims lets it through,

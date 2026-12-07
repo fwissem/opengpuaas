@@ -94,7 +94,7 @@ func listName(ga *v1alpha1.GPUReservation) string {
 
 // waitingText says the place of ga in the waiting list of pool.
 func waitingText(ga *v1alpha1.GPUReservation, pool string, w v1alpha1.GPUReservationWaiting) string {
-	return fmt.Sprintf("position %d of %d in the waiting list for %s in pool %s (best effort)", w.Position, w.Length, listName(ga), pool)
+	return fmt.Sprintf("position %d in the waiting list for %s in pool %s (best effort)", w.Position, listName(ga), pool)
 }
 
 // withPlace appends the place to a NoCapacity message.

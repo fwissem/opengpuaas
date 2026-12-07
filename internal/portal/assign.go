@@ -24,6 +24,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/controller"
 	"github.com/fwissem/opengpuaas/internal/quota"
 	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
@@ -1094,6 +1095,9 @@ type confirmPage struct {
 	// the controller would stop the pods after a release; nil when the
 	// release sets it.
 	StopAt *time.Time
+	// StopEstimate is, when StopAt is nil and pods use the claim, the stop
+	// date a release would set with the default grace period.
+	StopEstimate *time.Time
 	// Action is the route the confirmed form posts to, Back the page to
 	// return to, Verb the button's verb.
 	Action, Back, Verb string
@@ -1146,6 +1150,16 @@ func (s *Server) renderConfirmIn(w http.ResponseWriter, r *http.Request, id auth
 	if ga.Status.DeleteAfter != nil && ga.Status.Phase != v1alpha1.PhaseFailed {
 		stop := ga.Status.DeleteAfter.UTC()
 		data.Confirm.StopAt = &stop
+	} else if len(ga.Status.Consumers) > 0 && ga.Status.Phase != v1alpha1.PhaseFailed {
+		// What the controller sets when the release starts waiting
+		// (releaseStopDate), with the default grace: the portal does not
+		// know a changed --expiry-grace, so the page says "about".
+		expires := s.now()
+		if ga.Status.ExpiresAt != nil {
+			expires = ga.Status.ExpiresAt.Time
+		}
+		est := controller.NextDeleteAfter(nil, time.Time{}, expires, controller.DefaultExpiryGrace, s.now())
+		data.Confirm.StopEstimate = &est
 	}
 	s.render(w, r, "confirm", data)
 }
@@ -1371,6 +1385,21 @@ func (s *Server) renewAssignment(w http.ResponseWriter, r *http.Request, id auth
 		lv := s.levelOf(r.Context(), ga.Namespace)
 		if msg := overMaximum(lv.name, lv.timed, d); msg != "" {
 			s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, "Renewal refused", msg+".")
+			return
+		}
+	}
+	// A shortening ends the reservation earlier, now when d is under the
+	// time run: the rule of 5 Dec 2026 asks first (a lengthening does not).
+	if ga.Spec.Duration != nil && d < ga.Spec.Duration.Duration {
+		ends := ga.CreationTimestamp.Add(d)
+		effect := "Reservation " + ga.Namespace + "/" + ga.Name + " ends " + ends.UTC().Format(timeFormat) + " instead of " +
+			ga.CreationTimestamp.Add(ga.Spec.Duration.Duration).UTC().Format(timeFormat) + "."
+		if !ends.After(s.now()) {
+			effect = "Reservation " + ga.Namespace + "/" + ga.Name + " has run longer than " + formatDuration(d) + ": it ends now."
+		}
+		undo := "It can be undone until the grace period after its end is over: set a longer duration. After that its pods are stopped and its device is freed, which cannot be undone."
+		if !s.confirmChange(w, r, id, change{title: "Shorten reservation " + ga.Namespace + "/" + ga.Name + "?", verb: "Shorten",
+			effects: []string{effect}, undo: undo, back: f.back}) {
 			return
 		}
 	}

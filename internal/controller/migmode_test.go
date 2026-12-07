@@ -1,13 +1,23 @@
 package controller
 
 import (
+	"bytes"
+	"context"
+	"log/slog"
+	"strings"
 	"testing"
 
+	"github.com/go-logr/logr"
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
+	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/tools/record"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/inventory"
@@ -107,6 +117,124 @@ func TestDevicePublishedRule(t *testing.T) {
 	}
 }
 
+// TestApplyDevicePublishedNodeGone (decision 49): with no slice of the
+// resource pool, nothing is known and the condition is kept while the node
+// is there (a driver restarting); once the node is gone too (a preemption
+// replaced it) the device is not published, with the node named and one
+// Warning event. A node gone while its slices are still published changes
+// nothing: the slices decide.
+func TestApplyDevicePublishedNodeGone(t *testing.T) {
+	t.Parallel()
+	published := resourcev1.ResourceSlice{Spec: resourcev1.ResourceSliceSpec{
+		Driver: "a", Pool: resourcev1.ResourcePool{Name: "n1", Generation: 1, ResourceSliceCount: 1},
+		Devices: []resourcev1.Device{{Name: "d0"}},
+	}}
+	notPublished := metav1.Condition{Type: v1alpha1.ConditionDevicePublished, Status: metav1.ConditionFalse,
+		Reason: v1alpha1.ReasonDeviceNotPublished, Message: devicePublishedMessage("SIM slice")}
+	for _, tt := range []struct {
+		name     string
+		before   []metav1.Condition
+		slices   []resourcev1.ResourceSlice
+		nodeGone bool
+		want     string // the message of DevicePublished False, "" for no condition
+		events   int
+	}{
+		{name: "no slice, node there: nothing known"},
+		{name: "no slice, node gone", nodeGone: true, want: nodeGoneMessage("n1", "SIM slice"), events: 1},
+		{name: "re-cut, then the node gone: no second event", before: []metav1.Condition{notPublished},
+			nodeGone: true, want: nodeGoneMessage("n1", "SIM slice")},
+		{name: "slices still published", slices: []resourcev1.ResourceSlice{published}, nodeGone: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			rec := record.NewFakeRecorder(4)
+			r := &GPUReservationReconciler{recorder: rec}
+			ga := &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Name: "r", Namespace: "ns"}}
+			ga.Status.ReadableDevice, ga.Status.Node = "SIM slice", "n1"
+			ga.Status.Conditions = append(ga.Status.Conditions, tt.before...)
+			claim := &resourcev1.ResourceClaim{Status: resourcev1.ResourceClaimStatus{Allocation: &resourcev1.AllocationResult{
+				Devices: resourcev1.DeviceAllocationResult{Results: []resourcev1.DeviceRequestAllocationResult{{Driver: "a", Pool: "n1", Device: "d0"}}},
+			}}}
+			r.applyDevicePublished(ga, claim, tt.slices, tt.nodeGone)
+			got := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionDevicePublished)
+			switch {
+			case tt.want == "" && got != nil:
+				t.Errorf("condition %+v, want none", got)
+			case tt.want != "" && (got == nil || got.Status != metav1.ConditionFalse || got.Message != tt.want):
+				t.Errorf("condition %+v, want False with %q", got, tt.want)
+			}
+			if n := len(rec.Events); n != tt.events {
+				t.Errorf("%d events, want %d", n, tt.events)
+			}
+		})
+	}
+}
+
+// nodeReader answers every Get with err, counting the calls.
+type nodeReader struct {
+	client.Reader
+	err  error
+	gets int
+}
+
+func (f *nodeReader) Get(context.Context, client.ObjectKey, client.Object, ...client.GetOption) error {
+	f.gets++
+	return f.err
+}
+
+// TestNodeGone (decision 49): the Node is read only while the resource pool
+// publishes no slice and status.node names it; only NotFound is gone. A
+// Node that exists, or cannot be read (Forbidden included: a ClusterRole
+// without the right), is never gone and is looked at again; a Forbidden is
+// warned about once per process.
+func TestNodeGone(t *testing.T) {
+	published := resourcev1.ResourceSlice{Spec: resourcev1.ResourceSliceSpec{
+		Driver: "a", Pool: resourcev1.ResourcePool{Name: "n1", Generation: 1, ResourceSliceCount: 1},
+	}}
+	nodes := corev1.Resource("nodes")
+	for _, tt := range []struct {
+		name           string
+		node           string
+		slices         []resourcev1.ResourceSlice
+		err            error
+		gone, recheck  bool
+		gets           int
+		forbiddenAfter bool
+	}{
+		{name: "slices published: not read", node: "n1", slices: []resourcev1.ResourceSlice{published}},
+		{name: "no node recorded: not read"},
+		{name: "node gone", node: "n1", err: apierrors.NewNotFound(nodes, "n1"), gone: true, gets: 1},
+		{name: "node there", node: "n1", recheck: true, gets: 1},
+		{name: "forbidden: never gone, warned once", node: "n1", err: apierrors.NewForbidden(nodes, "n1", nil),
+			recheck: true, gets: 1, forbiddenAfter: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := &nodeReader{err: tt.err}
+			r := &GPUReservationReconciler{apiReader: f}
+			ga := &v1alpha1.GPUReservation{}
+			ga.Status.Node = tt.node
+			claim := &resourcev1.ResourceClaim{Status: resourcev1.ResourceClaimStatus{Allocation: &resourcev1.AllocationResult{
+				Devices: resourcev1.DeviceAllocationResult{Results: []resourcev1.DeviceRequestAllocationResult{{Driver: "a", Pool: "n1", Device: "d0"}}},
+			}}}
+			var logs bytes.Buffer
+			ctx := logr.NewContext(t.Context(), logr.FromSlogHandler(slog.NewTextHandler(&logs, nil)))
+			if tt.forbiddenAfter {
+				nodeForbiddenWarned.Store(false) // the flag is per process: start from unwarned
+			}
+			gone, recheck := r.nodeGone(ctx, ga, claim, tt.slices)
+			if gone != tt.gone || recheck != tt.recheck || f.gets != tt.gets {
+				t.Errorf("nodeGone = %v, %v after %d reads; want %v, %v after %d", gone, recheck, f.gets, tt.gone, tt.recheck, tt.gets)
+			}
+			if tt.forbiddenAfter {
+				r.nodeGone(ctx, ga, claim, tt.slices)
+				if n := strings.Count(logs.String(), "may not get nodes"); n != 1 {
+					t.Errorf("two Forbidden reads logged the warning %d times, want once:\n%s", n, logs.String())
+				}
+			}
+		})
+	}
+}
+
 // TestSliceAffects: a slice event of a driver requeues the reserved
 // assignments of its resource pool only (and those whose model or resource
 // pool is not known yet), and the held-back ones whatever their resource
@@ -131,6 +259,7 @@ func TestSliceAffects(t *testing.T) {
 		{"reserved, model not known yet", reserved("node-2", ""), true},
 		{"held: MIG mode mismatch", pending(v1alpha1.ReasonMIGModeMismatch), true},
 		{"held: no capacity", pending(v1alpha1.ReasonNoCapacity), true},
+		{"held: no device published", pending(v1alpha1.ReasonNoDevicePublished), true},
 		// A claim not yet allocated is looked at again: a card that turned
 		// unhealthy makes it again with the card ruled out (card health).
 		{"waiting for allocation", pending(v1alpha1.ReasonWaitingForAllocation), true},

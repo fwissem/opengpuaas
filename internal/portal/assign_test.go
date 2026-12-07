@@ -1362,8 +1362,10 @@ func releaseForm(a *v1alpha1.GPUReservation) url.Values {
 	return url.Values{fieldUID: {string(a.UID)}, formVersion: {a.ResourceVersion}, fieldConfirm: {confirmYes}}
 }
 
+// renewForm carries the confirmation a shortening asks for (the rule of 5
+// Dec 2026), as the confirmation page's form does; unconfirmed removes it.
 func renewForm(a *v1alpha1.GPUReservation, d string) url.Values {
-	return url.Values{fieldUID: {string(a.UID)}, fieldGeneration: {strconv.FormatInt(a.Generation, 10)}, fieldDuration: {d}}
+	return url.Values{fieldUID: {string(a.UID)}, fieldGeneration: {strconv.FormatInt(a.Generation, 10)}, fieldDuration: {d}, fieldConfirm: {confirmYes}}
 }
 
 func TestRelease(t *testing.T) {

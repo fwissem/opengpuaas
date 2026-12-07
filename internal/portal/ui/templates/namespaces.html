@@ -7,7 +7,7 @@
     {{if .NS.AnyWritable}}<a href="/assign">Assign a GPU to a namespace</a>{{end}}</p>
   {{with .NS.ReviewCap}}<p class="muted">Only the first {{.}} namespaces were checked for a team: a namespace of yours without a team can be missing below.</p>{{end}}
   {{with .NS.FiguresAsOf}}<p class="muted">Figures as of {{withLocalTimes .}}; they can trail the cluster by a moment.</p>{{end}}
-  {{if .NS.Placing}}<p class="muted">This page refreshes every 5 s while a reservation is being placed or released.</p>{{else if .NS.Waiting}}<p class="muted">This page refreshes every 30 s while a reservation waits for a free slice.</p>{{end}}
+  {{if .NS.Placing}}<p class="muted">This page refreshes every 5 s while a reservation is being placed or released.</p>{{else if .NS.Waiting}}<p class="muted">This page refreshes every 30 s while a reservation waits.</p>{{end}}
 </div>
 {{range .NS.Releases}}<div class="alert alert-warning" role="status"><a href="#{{.Anchor}}">{{.Namespace}}/{{.Name}}</a>: {{withLocalTimes .Usage.Banner}}</div>
 {{end}}
