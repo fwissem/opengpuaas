@@ -191,6 +191,8 @@ type assignPage struct {
 	// SizeError is the refusal of the size chosen, shown under the size
 	// field as well (aria-invalid, .field-error).
 	SizeError string
+	// NameError marks the Name field: the name is taken.
+	NameError string
 	// team is the namespace's team and standing the team's standing in the
 	// chosen pool, for the courtesy check of a write.
 	team     string
@@ -901,11 +903,11 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 	}
 	d, err := requestedDuration(in)
 	if err != nil {
-		fail(http.StatusUnprocessableEntity, err.Error()+".")
+		fail(http.StatusUnprocessableEntity, "Duration: "+err.Error()+".")
 		return
 	}
-	if msg := overMaximum(page.level, page.timed, d); msg != "" {
-		fail(http.StatusUnprocessableEntity, msg+".")
+	if overMaximum(page.level, page.timed, d) != "" {
+		fail(http.StatusUnprocessableEntity, fmt.Sprintf("Duration: %s is more than the %s your level allows.", daysText(d), daysText(page.timed.Maximum)))
 		return
 	}
 	name := in.name
@@ -940,6 +942,11 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 		ga.Spec.Kind = v1alpha1.KindLifetime
 	}
 	if err := s.kube.Create(ctx, ga); err != nil {
+		if apierrors.IsAlreadyExists(err) {
+			page.NameError = "Choose another name."
+			fail(http.StatusConflict, fmt.Sprintf("You already have a reservation named %s in %s; choose another name.", name, in.namespace))
+			return
+		}
 		if code, msg, ok := apiRefusal(err); ok {
 			s.log.Info("assignment refused by the API", "user", id.User, "namespace", in.namespace, "name", name, "status", code)
 			fail(code, msg)
@@ -1042,7 +1049,14 @@ func (s *Server) getAssignment(w http.ResponseWriter, r *http.Request, ns, name 
 	var ga v1alpha1.GPUReservation
 	if err := s.kube.Get(r.Context(), client.ObjectKey{Namespace: ns, Name: name}, &ga); err != nil {
 		if apierrors.IsNotFound(err) {
-			s.refuseNotFound(w, r)
+			// A page that named the reservation by uid was opened while it
+			// existed: it is gone since (decision 60). A request that names
+			// none gets the 404 page every missing object gets.
+			if uidPattern.MatchString(cmp.Or(r.URL.Query().Get(fieldUID), r.PostFormValue(fieldUID))) {
+				s.refuseReleased(w, r)
+			} else {
+				s.refuseNotFound(w, r)
+			}
 			return nil
 		}
 		s.log.Error("reading an assignment failed", "namespace", ns, "name", name, "error", err)

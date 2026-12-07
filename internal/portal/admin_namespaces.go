@@ -576,3 +576,26 @@ func changedOutsidePortal(what string, now map[string]string) bool {
 	}
 	return false
 }
+
+// unknownPostOnlyObject tells whether r, a GET of a POST-only Admin route
+// that names one pool or namespace, names one that does not exist: that is
+// 404 (like an unknown team), not 405. Any other route, or a read that
+// fails, is not judged here.
+func (s *Server) unknownPostOnlyObject(r *http.Request) bool {
+	_, pattern, vals, ok := lookupRoute(s.writes, http.MethodPost+" ", r.URL.Path)
+	if !ok {
+		return false
+	}
+	setPathValues(r, vals)
+	switch pattern {
+	case routeAdminPool:
+		return !slices.Contains(s.cfg.Pools, r.PathValue("pool"))
+	case routeAdminNamespace:
+		ns := r.PathValue("namespace")
+		if len(validation.IsDNS1123Label(ns)) > 0 || sysns.IsSystem(ns) {
+			return true
+		}
+		return apierrors.IsNotFound(s.kube.Get(r.Context(), client.ObjectKey{Name: ns}, &corev1.Namespace{}))
+	}
+	return false
+}
