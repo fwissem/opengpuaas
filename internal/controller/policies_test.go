@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -1961,8 +1962,28 @@ func TestPolicyGPUReservationDurationShape(t *testing.T) {
 	ns := policyNamespace(t, true, nil)
 	ga := plainAssignment(ns, "zero", 0)
 	err := alice.Create(testCtx(t), ga, client.DryRunAll)
-	if !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "duration must be positive") {
+	if !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "is not a positive duration such as 72h") {
 		t.Errorf("zero duration: got %v, want the CRD's validation error", err)
+	}
+}
+
+// TestGPUReservationDurationNotADuration (decision 51): a spec.duration that
+// is no duration at all is refused by the CRD in the words of the policy, not
+// with the CEL conversion error.
+func TestGPUReservationDurationNotADuration(t *testing.T) {
+	alice := clientAs(t, aliceIdentity)
+	ns := policyNamespace(t, true, nil)
+	for _, bad := range []string{"soon", "5 days", "-1h", ""} {
+		u := &unstructured.Unstructured{}
+		u.SetAPIVersion(v1alpha1.GroupVersion.String())
+		u.SetKind("GPUReservation")
+		u.SetNamespace(ns)
+		u.SetName("bad-duration")
+		u.Object["spec"] = map[string]any{"pool": testDeviceClass, "memory": "20Gi", "duration": bad}
+		err := alice.Create(testCtx(t), u, client.DryRunAll)
+		if !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "is not a positive duration such as 72h") || strings.Contains(err.Error(), "conversion") {
+			t.Errorf("duration %q: got %v, want the readable refusal", bad, err)
+		}
 	}
 }
 

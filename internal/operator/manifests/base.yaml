@@ -974,10 +974,12 @@ spec:
                   creation, for example 72h. The limits of the namespace apply. A longer
                   value renews the assignment, a shorter one shortens it. Required for
                   both kinds (a rule on the spec); ignored once a Lifetime is active.
+                maxLength: 32
                 type: string
                 x-kubernetes-validations:
-                - message: duration must be positive
-                  rule: duration(self) > duration('0s')
+                - message: spec.duration is not a positive duration such as 72h
+                  rule: self.matches('^([0-9]+([.][0-9]+)?(ns|us|µs|ms|s|m|h))+$')
+                    && duration(self) > duration('0s')
               kind:
                 default: Timed
                 description: |-
