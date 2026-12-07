@@ -358,7 +358,7 @@ type typeErrorKube struct {
 const (
 	typeErrorPolicy = "gpu-extended-resource-protection"
 	// typeErrorVariable is the index of its variable containers.
-	typeErrorVariable = 4
+	typeErrorVariable = 6
 )
 
 func (k typeErrorKube) Apply(ctx context.Context, u *unstructured.Unstructured) error {

@@ -36,7 +36,7 @@ var policySettings = map[string][]string{
 	"policy-params-protection":            nil,
 	"gpu-claim-write-protection":          {"controllerServiceAccount", "pools", "protectedDeviceClasses"},
 	"gpu-claim-template-write-protection": {"controllerServiceAccount", "pools", "protectedDeviceClasses"},
-	"gpu-extended-resource-protection":    {"pools", "extendedResourceNames", "protectedDeviceClasses"},
+	"gpu-extended-resource-protection":    {"pools", "extendedResourceNames", "protectedDeviceClasses", "devicePluginResourceNames", "teamLabel"},
 	"allocation-pod-write-protection":     {"controllerServiceAccount"},
 	"pod-access-protection":               {"controllerServiceAccount"},
 	"gpureservation-policy":               nil,
@@ -167,6 +167,9 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 		// they were before them.
 		"extendedResourceNames":  "[]",
 		"protectedDeviceClasses": "[]",
+		// The GPU Operator device plugin's names, refused in team
+		// namespaces by default (C3-1, decision 55).
+		"devicePluginResourceNames": `["nvidia.com/gpu", "nvidia.com/gpu.shared", "nvidia.com/mig-*"]`,
 	}
 	// The values the parameter ConfigMap must have.
 	param := map[string]string{

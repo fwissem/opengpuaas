@@ -348,6 +348,7 @@ func setPolicy(u *unstructured.Unstructured, s Settings) error {
 		"protectedDeviceClasses":      celList(s.ProtectedDeviceClasses), // the three user-side policies (decision 48)
 		"allocationPodImage":          celString(s.AllocationPodImage),
 		"extendedResourceNames":       celList(s.ExtendedResourceNames),
+		"devicePluginResourceNames":   celList(s.DevicePluginResourceNames), // gpu-extended-resource-protection (decision 55)
 		"allocationPodTolerationKeys": celList(s.AllocationPodTolerationKeys),
 		"applicationNamespace":        celString(s.Namespace), // gpuusagerecord-write-protection
 	}

@@ -13,6 +13,15 @@
 # containers cannot have resources, and they are added through
 # pods/ephemeralcontainers, which this policy does not match.
 #
+# The device plugin's names (decision 55): on the classic route the GPU
+# Operator's device plugin, when it is on, hands a pod that asks for
+# nvidia.com/gpu or nvidia.com/mig-<profile> a card with no reservation,
+# quota or expiry, possibly one DRA hands out too. A pod in a namespace with
+# a team (the team label set, not empty) may not ask for them. Elsewhere they
+# are not judged: the GPU Operator's own pods ask for nvidia.com/gpu, and
+# cards outside the pools are not the portal's. Preflight check 23 fails
+# when a pool node advertises them.
+#
 # The policy takes no parameters (a missing ConfigMap must not block pod
 # creation cluster-wide). Its settings are the first variables, which
 # overlays patch.
@@ -43,6 +52,15 @@ spec:
     # extended resource has no admin access. [] leaves the policy as it was.
     - name: protectedDeviceClasses
       expression: '[]'
+    # The device plugin's resource names (decision 55), refused in namespaces
+    # with a team; a name ending in * is a prefix (a MIG name carries the
+    # profile). [] turns the rule off.
+    - name: devicePluginResourceNames
+      expression: '["nvidia.com/gpu", "nvidia.com/gpu.shared", "nvidia.com/mig-*"]'
+    # The team label key: the example overlay's replacements copy
+    # data.teamLabel of the parameter ConfigMap here, the operator sets it.
+    - name: teamLabel
+      expression: '"opengpuaas.io/team"'
     - name: gpuResourceNames
       expression: >-
         (variables.pools + variables.protectedDeviceClasses).map(p, "deviceclass.resource.kubernetes.io/" + p) +
@@ -60,6 +78,26 @@ spec:
         (has(object.spec.ephemeralContainers) && object.spec.ephemeralContainers.exists(c, has(c.resources) &&
           ((has(c.resources.requests) && c.resources.requests.exists(k, k in variables.gpuResourceNames)) ||
            (has(c.resources.limits) && c.resources.limits.exists(k, k in variables.gpuResourceNames)))))
+    # The namespace has a team: the team label set, not empty.
+    - name: teamed
+      expression: >-
+        has(namespaceObject.metadata.labels) &&
+        variables.teamLabel in namespaceObject.metadata.labels &&
+        namespaceObject.metadata.labels[variables.teamLabel] != ""
+    - name: devicePluginExact
+      expression: variables.devicePluginResourceNames.filter(n, !n.endsWith("*"))
+    - name: devicePluginPrefixes
+      expression: >-
+        variables.devicePluginResourceNames.filter(n, n.endsWith("*")).map(n, n.substring(0, n.size() - 1))
+    # Read only in a namespace with a team. Ephemeral containers cannot
+    # have resources (see above).
+    - name: requestsDevicePluginGPU
+      expression: >-
+        variables.teamed && variables.containers.exists(c, has(c.resources) &&
+          ((has(c.resources.requests) && c.resources.requests.exists(k,
+             k in variables.devicePluginExact || variables.devicePluginPrefixes.exists(p, k.startsWith(p)))) ||
+           (has(c.resources.limits) && c.resources.limits.exists(k,
+             k in variables.devicePluginExact || variables.devicePluginPrefixes.exists(p, k.startsWith(p))))))
   validations:
     - expression: "!variables.requestsGPU"
       message: "GPUs are requested through a GPUReservation, not through pod resources"
@@ -68,6 +106,12 @@ spec:
         variables.pools.join(", ") + ")" +
         (variables.protectedDeviceClasses.size() > 0 ? " (protected DeviceClasses: " +
         variables.protectedDeviceClasses.join(", ") + ")" : "")
+      reason: Forbidden
+    - expression: "!variables.requestsDevicePluginGPU"
+      message: "GPUs are requested through a GPUReservation, not through the device plugin's resources"
+      messageExpression: >-
+        "GPUs are requested through a GPUReservation, not through the device plugin's resources (" +
+        variables.devicePluginResourceNames.join(", ") + ") in a namespace with a team"
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1

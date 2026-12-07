@@ -32,6 +32,9 @@
 #   --check mig-mode --dump FILE  run only check 18 (the MIG mode) on a dump
 #                        in the same way (see check_mig_mode)
 #   --check empty-slices  run only check 22 (a ResourceSlice with no device)
+#   --check device-plugin  run only check 23 (device-plugin GPUs on the nodes
+#                        that publish a ResourceSlice of any driver; the full
+#                        run looks at the pool drivers' nodes only)
 # Environment:
 #   PREFLIGHT_ACKNOWLEDGED_CLASSES  comma-separated DeviceClass names that
 #     check 14 does not report: classes outside the pools an administrator
@@ -61,7 +64,7 @@ while [ $# -gt 0 ]; do
     --print) print_only=1; shift ;;
     --skip-pull-check) skip_pull=1; shift ;;
     --check)
-      case "${2:-}" in namespace-writers|sharing|mig-mode|empty-slices) ;; *) echo "usage: --check namespace-writers|sharing|mig-mode|empty-slices" >&2; exit 2 ;; esac
+      case "${2:-}" in namespace-writers|sharing|mig-mode|empty-slices|device-plugin) ;; *) echo "usage: --check namespace-writers|sharing|mig-mode|empty-slices|device-plugin" >&2; exit 2 ;; esac
       only="$2"; shift 2 ;;
     --dump)
       [ -n "${2:-}" ] && [ -f "$2" ] || { echo "usage: --dump needs a file" >&2; exit 2; }
@@ -74,7 +77,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 if [ -z "$only" ] && [ $# -ne 1 ] || [ $# -gt 1 ] || { [ $# -eq 1 ] && [ ! -d "$1" ]; }; then
-  echo "usage: $0 [--print] [--skip-pull-check] [--pull-timeout SECONDS] [--check namespace-writers|sharing|mig-mode|empty-slices] <overlay dir>" >&2
+  echo "usage: $0 [--print] [--skip-pull-check] [--pull-timeout SECONDS] [--check namespace-writers|sharing|mig-mode|empty-slices|device-plugin] <overlay dir>" >&2
   exit 2
 fi
 mm_dumped=0
@@ -704,10 +707,56 @@ check_empty_slices() {
   fi
 }
 
+# 23. GPUs advertised by the GPU Operator's device plugin on a pool node
+# (decision 55). The device plugin, on by default on the classic route,
+# hands a card to any pod that asks for nvidia.com/gpu (or
+# nvidia.com/gpu.shared, or nvidia.com/mig-<profile>), with no reservation,
+# quota or expiry, and DRA may hand the same card out again. A pool node
+# publishes a ResourceSlice of a pool driver (of any driver when no driver
+# is given: --check device-plugin). A resource at 0, which a device plugin
+# turned off leaves behind, does not count; capacity and allocatable are
+# both read.
+check_device_plugin() { # drivers: the pool drivers, comma-separated; empty for any
+  if ! dp_slices="$(oc get resourceslices.resource.k8s.io -o 'jsonpath={range .items[*]}{.spec.driver}{"\t"}{.spec.nodeName}{"\n"}{end}' 2>/dev/null)"; then
+    warn "device-plugin GPUs: cannot list the ResourceSlices (oc get resourceslices.resource.k8s.io failed)"
+    return
+  fi
+  if ! dp_nodes="$(oc get nodes -o 'go-template={{range .items}}{{.metadata.name}}{{range $k, $v := .status.capacity}}{{"\t"}}{{$k}}={{$v}}{{end}}{{range $k, $v := .status.allocatable}}{{"\t"}}{{$k}}={{$v}}{{end}}{{"\n"}}{{end}}' 2>/dev/null)"; then
+    warn "device-plugin GPUs: cannot list the nodes (oc get nodes failed)"
+    return
+  fi
+  dp_out="$({ printf '%s\n' "$dp_slices" | awk '{print "@@slice\t" $0}'; printf '%s\n' "$dp_nodes"; } | tr -d '\r' | LC_ALL=C awk -F'\t' -v drivers=",$1," '
+    $1 == "@@slice" { if (NF >= 3 && $3 != "" && (drivers == ",," || index(drivers, "," $2 ","))) pool[$3] = 1; next }
+    $1 in pool {
+      nodes++; found = ""; split("", seen)
+      for (i = 2; i <= NF; i++) {
+        eq = index($i, "="); k = substr($i, 1, eq - 1); v = substr($i, eq + 1)
+        if ((k == "nvidia.com/gpu" || k == "nvidia.com/gpu.shared" || substr(k, 1, 15) == "nvidia.com/mig-") && v != "0" && !(k in seen)) {
+          seen[k] = 1; found = found (found == "" ? "" : " ") k "=" v
+        }
+      }
+      if (found != "") { list = list sep $1 " (" found ")"; sep = ", " }
+    }
+    END { printf "%d %s\n", nodes, list }')"
+  dp_count="${dp_out%% *}"
+  dp_list="${dp_out#* }"
+  if [ -n "$dp_list" ]; then
+    fail "device-plugin GPUs: $dp_list advertise GPUs through the GPU Operator's device plugin, which hands them to any pod that asks for them outside OpenGPUaaS (no reservation, quota or expiry; DRA may hand the same card out again). Turn the device plugin off on the pool nodes (label them nvidia.com/gpu.deploy.device-plugin=false, or set devicePlugin.enabled: false in the GPU Operator's ClusterPolicy) and run preflight again once these resources read 0"
+  else
+    pass "device-plugin GPUs: no pool node advertises nvidia.com/gpu, nvidia.com/gpu.shared or nvidia.com/mig-* ($dp_count pool nodes)"
+  fi
+}
+
 if [ -n "$only" ]; then
   if [ "$only" = empty-slices ]; then
     check_empty_slices
     echo "Result: $fails failed, $warns warnings"
+    exit
+  fi
+  if [ "$only" = device-plugin ]; then
+    check_device_plugin ""
+    echo "Result: $fails failed, $warns warnings"
+    [ "$fails" -eq 0 ]
     exit
   fi
   if [ "$only" = sharing ] || [ "$only" = mig-mode ]; then
@@ -1847,6 +1896,15 @@ else
   mm_get() { printf '%s\n' "$ag_out" | awk -v w="$1" -v k="$2" '$1 == w && $3 == k {print $4; exit}'; }
   check_mig_mode "$pc_drivers" "$(mm_get configmap migmode)" "$(mm_get configmap migack)" \
     "$(mm_get deploy typeattr)" "$(mm_get deploy parentattr)" "$(mm_get deploy cardattr)"
+fi
+
+# 23. Device-plugin GPUs on the nodes of the pool drivers of check 14.
+if [ "$dra_ok" -ne 1 ]; then
+  warn "device-plugin GPUs not checked (DRA API not served)"
+elif [ -z "$pc_drivers" ]; then
+  warn "device-plugin GPUs not checked (the pool drivers are unknown: see check 14); scripts/preflight.sh --check device-plugin looks at every node that publishes a ResourceSlice"
+else
+  check_device_plugin "$pc_drivers"
 fi
 
 echo "Result: $fails failed, $warns warnings"
