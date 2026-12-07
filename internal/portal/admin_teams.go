@@ -523,9 +523,17 @@ func (tw *teamWrite) confirm(title, verb string, effects ...string) bool {
 func (tw *teamWrite) reductions(ctx context.Context, pool string, poolDefault bool, old, next v1alpha1.TeamPool) []string {
 	s := tw.s
 	cat := s.catalog(ctx)
-	cp, _ := cat.Pool(pool)
 	title := plainPoolTitle(cat, pool)
 	var out []string
+	// The pool's own limits fill what an entry leaves unset: read from the
+	// API, as poolDefault does, not from the inventory's catalog, which is
+	// empty when the inventory cannot be read. A pool with no object has none.
+	var gp v1alpha1.GPUPool
+	if err := s.kube.Get(ctx, client.ObjectKey{Name: pool}, &gp); err != nil && !apierrors.IsNotFound(err) {
+		s.log.Error("reading a GPUPool failed", "pool", pool, "error", err)
+		out = append(out, "The limits of pool "+title+" cannot be read now, so this change may lower a quota or a lifetime limit of team "+tw.team+".")
+	}
+	cp := gp.Spec
 	if openSwitch(poolDefault, old.Access) && !openSwitch(poolDefault, next.Access) {
 		out = append(out, "Pool "+title+" is switched off for team "+tw.team+": no new reservation and no renewal in it; running reservations are flagged and keep running.")
 	}

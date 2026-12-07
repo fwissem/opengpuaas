@@ -1,6 +1,7 @@
 package portal
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -109,7 +110,9 @@ var confirmedByField = map[string]fieldProbe{
 		q := resource.MustParse("200Gi")
 		s := teamAServer(t, func(sp *v1alpha1.GPUTeamSpec) { sp.Pools = []v1alpha1.TeamPool{{Pool: "pool-a", Quota: &q}} })
 		// Back to the pool's 40Gi while the team holds 60Gi.
-		setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { q := resource.MustParse("40Gi"); sp.TeamQuota = &q })
+		q40 := resource.MustParse("40Gi")
+		setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { sp.TeamQuota = &q40 })
+		s.kube.gpuPools[0].Spec.TeamQuota = &q40 // the API object reductions reads
 		rec := s.adminPost(t, "/admin/teams/team-a/pools/pool-a/reset", "root", unconfirmed(teamSave("3")), true)
 		return rec, len(s.kube.writes) != 0
 	}},
@@ -300,6 +303,22 @@ func TestEveryLoweringOfASetLimitIsConfirmed(t *testing.T) {
 			func(s testServer) *httptest.ResponseRecorder { return team(s, "lifetimeLimit", "100") }, "goes from 200 GB to 100 GB"},
 		{"team lifetime override cleared, pool has none", func() testServer { return teamWith(v1alpha1.TeamPool{Pool: "pool-a", LifetimeLimit: &q200}) },
 			func(s testServer) *httptest.ResponseRecorder { return team(s, "lifetimeLimit", "") }, "goes from 200 GB to 0 GB"},
+		// The inventory cannot be read: the pool's own limits are still read
+		// from the API, so what the entry leaves unset is not taken for 0 or
+		// "no limit".
+		{"team lifetime override set below the pool's, inventory unreadable", func() testServer {
+			s := teamWith(v1alpha1.TeamPool{Pool: "pool-a"})
+			s.kube.gpuPools[0].Spec.LifetimeLimit = &q200
+			s.invr.listErr = errors.New("api down")
+			return s
+		}, func(s testServer) *httptest.ResponseRecorder { return team(s, "lifetimeLimit", "100") }, "goes from 200 GB to 100 GB"},
+		{"team quota override cleared to the pool's, inventory unreadable", func() testServer {
+			s := teamWith(v1alpha1.TeamPool{Pool: "pool-a", Quota: &q200})
+			q40 := resource.MustParse("40Gi")
+			s.kube.gpuPools[0].Spec.TeamQuota = &q40
+			s.invr.listErr = errors.New("api down")
+			return s
+		}, func(s testServer) *httptest.ResponseRecorder { return team(s, "quota", "") }, "goes from 200 GB to 40 GB"},
 		{"namespace cap", func() testServer {
 			return teamWith(v1alpha1.TeamPool{Pool: "pool-a", NamespaceCaps: []v1alpha1.NamespaceCap{{Namespace: "team-a", Memory: q200}}})
 		}, func(s testServer) *httptest.ResponseRecorder { return team(s, "cap.team-a", "100") }, "goes from 200 GB to 100 GB"},
