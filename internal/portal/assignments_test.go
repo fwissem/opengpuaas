@@ -595,8 +595,14 @@ func TestNamespacesPageIsRateLimited(t *testing.T) {
 			t.Fatalf("load %d: %d", i, rec.Code)
 		}
 	}
-	if rec := s.do("GET", "/namespaces", "alice"); rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") == "" {
+	rec := s.do("GET", "/namespaces", "alice")
+	after := rec.Header().Get("Retry-After")
+	if rec.Code != http.StatusTooManyRequests || after == "" {
 		t.Errorf("load %d: %d, want 429 with Retry-After", NamespacesReadRateLimit+1, rec.Code)
+	}
+	// The header and the words agree: one token comes back after that long.
+	if want := "Wait " + after + " s and try again."; !strings.Contains(textOf(mainContent(rec.Body.String())), want) {
+		t.Errorf("Retry-After %q, the page says:\n%s\nwant %q", after, textOf(mainContent(rec.Body.String())), want)
 	}
 	if rec := s.do("GET", "/namespaces", "root"); rec.Code != http.StatusOK {
 		t.Errorf("another identity: %d", rec.Code)

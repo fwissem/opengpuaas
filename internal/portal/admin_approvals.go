@@ -3,6 +3,7 @@ package portal
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -401,8 +402,11 @@ type waitingCount struct {
 
 // approvalsWaiting is the count for the badge and the bell of an
 // administrator's page: the one kept while it is fresh, else one list of the
-// reservations, whichever page asks first. A list that fails counts 0 for
-// this page and keeps nothing.
+// reservations, whichever page asks first. The list is shared by the pages
+// that ask together, so it runs on a context of its own (the first page may
+// be closed) with a short timeout. A list that fails counts 0 for this page;
+// the 0 is kept for the cache's lifetime unless the failure is a context
+// error, which says nothing about the cluster.
 func (s *Server) approvalsWaiting(ctx context.Context) int {
 	s.waiting.mu.Lock()
 	n, until := s.waiting.n, s.waiting.until
@@ -411,11 +415,16 @@ func (s *Server) approvalsWaiting(ctx context.Context) int {
 		return n
 	}
 	v, _, _ := s.waiting.flight.Do("count", func() (any, error) {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), approvalsListTimeout)
+		defer cancel()
 		var list v1alpha1.GPUReservationList
 		if err := s.kube.List(ctx, &list); err != nil {
-			// Kept for the cache's lifetime too: an outage costs one list and
-			// one line per lifetime, not one per page.
 			s.log.Debug("the Lifetime requests waiting cannot be counted; no badge for a while", "error", err)
+			if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+				return 0, nil
+			}
+			// Kept too: an outage costs one list and one line per lifetime,
+			// not one per page.
 			return s.setApprovalsWaiting(0), nil
 		}
 		return s.setApprovalsWaiting(countUndecided(list.Items)), nil
@@ -648,3 +657,6 @@ func (s *Server) handleAdminMakeLifetime(w http.ResponseWriter, r *http.Request,
 // for a decision (the badge and the bell of every administrator page,
 // decision 41) is reused before the reservations are listed again.
 const approvalsWaitingTTL = 10 * time.Second
+
+// approvalsListTimeout bounds the shared list of the count.
+const approvalsListTimeout = 5 * time.Second

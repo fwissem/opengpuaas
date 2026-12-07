@@ -33,6 +33,10 @@ const (
 	// namespace, and API Priority and Fairness throttles that account for
 	// every user. A person using the page never reaches it.
 	NamespacesReadRateLimit = 60
+	// namespacesReadWindow is its window; one token comes back every
+	// namespacesReadRetryAfter seconds, the Retry-After of the 429.
+	namespacesReadWindow     = time.Minute
+	namespacesReadRetryAfter = int(namespacesReadWindow / NamespacesReadRateLimit / time.Second)
 
 	// maxRateBuckets bounds the memory of a limiter of identities: past
 	// it, the bucket used the longest time ago is dropped.

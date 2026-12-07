@@ -283,9 +283,12 @@ func (k *fakeKube) Get(_ context.Context, key client.ObjectKey, obj client.Objec
 	return nil
 }
 
-func (k *fakeKube) List(_ context.Context, list client.ObjectList, opts ...client.ListOption) error {
+func (k *fakeKube) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
 	if k.onList != nil {
 		k.onList()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	k.mu.Lock()
 	defer k.mu.Unlock()

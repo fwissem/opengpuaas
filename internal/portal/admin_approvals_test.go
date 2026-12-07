@@ -1,6 +1,7 @@
 package portal
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -885,21 +887,71 @@ func TestApprovalsWaitingSharesOneList(t *testing.T) {
 	s := newAdminServer(t)
 	waitingLifetimeRequest(s, "team-b", "wanted")
 	s.clk.Advance(approvalsWaitingTTL)
-	var entered atomic.Int32
-	release := make(chan struct{})
+	synctest.Test(t, func(t *testing.T) {
+		var entered atomic.Int32
+		release := make(chan struct{})
+		s.kube.onList = func() {
+			entered.Add(1)
+			<-release
+		}
+		var wg sync.WaitGroup
+		for range 5 {
+			wg.Go(func() { s.srv.approvalsWaiting(t.Context()) })
+		}
+		synctest.Wait() // every caller is blocked: one in the list, four waiting for it
+		close(release)
+		wg.Wait()
+		if n := entered.Load(); n != 1 {
+			t.Errorf("%d lists for five simultaneous counts, want 1", n)
+		}
+	})
+}
+
+// TestApprovalsWaitingSurvivesTheFirstCallersCancel (review L1): the shared
+// list does not run on the first caller's context, so a page that is closed
+// while it waits does not make every administrator page show no badge.
+func TestApprovalsWaitingSurvivesTheFirstCallersCancel(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	waitingLifetimeRequest(s, "team-b", "wanted")
+	s.clk.Advance(approvalsWaitingTTL)
+	entered, release := make(chan struct{}, 1), make(chan struct{})
 	s.kube.onList = func() {
-		entered.Add(1)
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
 		<-release
 	}
-	var wg sync.WaitGroup
-	for range 5 {
-		wg.Go(func() { s.srv.approvalsWaiting(t.Context()) })
-	}
-	time.Sleep(100 * time.Millisecond) // let every caller reach the list
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan int)
+	go func() { done <- s.srv.approvalsWaiting(ctx) }()
+	<-entered
+	cancel()
 	close(release)
-	wg.Wait()
-	if n := entered.Load(); n != 1 {
-		t.Errorf("%d lists for five simultaneous counts, want 1", n)
+	if got := <-done; got != 1 {
+		t.Errorf("the count after the first caller left = %d, want 1", got)
+	}
+	if got := s.srv.approvalsWaiting(t.Context()); got != 1 {
+		t.Errorf("the count kept = %d, want 1", got)
+	}
+}
+
+// TestApprovalsWaitingDoesNotKeepATimeout (review L1): a list that ends with
+// a context error says nothing about the cluster, so no 0 is kept for the
+// next pages.
+func TestApprovalsWaitingDoesNotKeepATimeout(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	waitingLifetimeRequest(s, "team-b", "wanted")
+	s.clk.Advance(approvalsWaitingTTL)
+	s.failList(&v1alpha1.GPUReservationList{}, context.DeadlineExceeded)
+	if got := s.srv.approvalsWaiting(t.Context()); got != 0 {
+		t.Errorf("the count while the list times out = %d, want 0", got)
+	}
+	s.failList(&v1alpha1.GPUReservationList{}, nil)
+	if got := s.srv.approvalsWaiting(t.Context()); got != 1 {
+		t.Errorf("the count after it = %d, want 1 (a timeout was kept)", got)
 	}
 }
 

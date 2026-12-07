@@ -202,7 +202,7 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 	s.reviewLimiter = newRateLimiter(TokenWriteRateLimit, WriteRateWindow, maxRateBuckets, clock)
 	s.unknownLimiter = newRateLimiter(UnknownTokenReviewRateLimit, WriteRateWindow, 1, clock)
 	s.billingLimiter = newRateLimiter(BillingReadRateLimit, time.Minute, maxRateBuckets, clock)
-	s.namespacesLimiter = newRateLimiter(NamespacesReadRateLimit, time.Minute, maxRateBuckets, clock)
+	s.namespacesLimiter = newRateLimiter(NamespacesReadRateLimit, namespacesReadWindow, maxRateBuckets, clock)
 	s.teamSets = auth.NewCache[*readerTeamSet](cfg.SARCacheTTL, auth.DefaultCacheSize, clock)
 	s.liveSets = auth.NewCache[*liveSet](liveSetTTL, auth.DefaultCacheSize, clock)
 	s.api = map[string]http.HandlerFunc{
