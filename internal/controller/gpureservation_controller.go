@@ -1151,6 +1151,10 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 				r.refuseShape(ga, v1alpha1.ReasonTooManyCards, why)
 				return nil, false, 0, nil
 			}
+		case OnWaitingList(ga):
+			// A member of the waiting list had its size offered when it
+			// joined: while the pool publishes none of it (a node down, a
+			// re-cut) it keeps its place below, never fails (decision 57).
 		case len(pool.Cards) == 0:
 			// No device published at all, so the size cannot be judged: it
 			// waits. Devices without a memory capacity make cards but no
@@ -1237,7 +1241,11 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 			}
 			ruledOut = *cardMemory
 		} else if pool.FreeFor(ga.Spec.SliceSize()) == 0 {
-			r.waitInList(ga, className, noCapacityMessage(pool, ga.Spec.SliceSize()), v)
+			msg := noCapacityMessage(pool, ga.Spec.SliceSize())
+			if !pool.Offers(ga.Spec.SliceSize()) {
+				msg = noDeviceNowMessage(className, ga.Spec.SliceSize(), pool.SizeNames())
+			}
+			r.waitInList(ga, className, msg, v)
 			return nil, false, noCapacityRequeue, nil
 		}
 		// 5. The waiting list: an older reservation waiting for capacity
@@ -1505,6 +1513,20 @@ func noDevicePublishedMessage(pool string) string {
 	return fmt.Sprintf("pool %s: its DeviceClass matches no published device right now (a GPU node down or restarting, "+
 		"or a class selector that matches nothing); the reservation waits until a matching device is published, "+
 		"and its time runs while it waits", pool)
+}
+
+// noDeviceNowMessage is the NoCapacity message of a member of the waiting
+// list whose pool publishes no device of its size at the moment (decision 57),
+// naming the sizes it publishes now, if any, for a re-cut that is for good.
+func noDeviceNowMessage(pool string, size resource.Quantity, published []string) string {
+	msg := fmt.Sprintf(pools.NoDeviceNowMessage+" No %s device is published (a GPU node down or restarting, or its cards re-cut); "+
+		"the reservation keeps its place and waits until the driver publishes one again, and its time runs while it waits",
+		pool, size.String())
+	if len(published) == 0 {
+		return msg
+	}
+	return msg + ". Sizes published now: " + strings.Join(published, ", ") +
+		"; if the cards were re-cut for good, delete it and request one of those"
 }
 
 // noDevicePublished holds a request whose pool publishes no device at all:

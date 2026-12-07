@@ -733,6 +733,9 @@ func statusText(v *AssignmentView, releasing bool) string {
 		// slices of other sizes: never "the pool is full".
 		s := "No free slice; your reservation waits for one"
 		switch {
+		case strings.HasPrefix(v.Message, fmt.Sprintf(pools.NoDeviceNowMessage, v.Pool)):
+			// Its GPU node down or its cards re-cut (decision 57).
+			s = "Pool " + v.PoolTitle + " has no device of this size online at the moment. Your reservation keeps its place"
 		case v.Cards == 1:
 			s = "No node has a free whole card; your reservation waits for a release"
 		case v.Cards > 1:
