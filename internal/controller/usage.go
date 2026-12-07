@@ -62,6 +62,19 @@ type usagePoller struct {
 	// status at the first poll that sees them.
 	figures  map[types.UID]usage.Figures
 	lastPoll time.Time
+
+	// Used by poll alone. poolGens are each resource pool's last generation
+	// and when it changed (zero: seen so since the first poll); unknownLogged
+	// the reason last logged for a reservation whose usage is unknown.
+	poolGens      map[usage.PoolRef]poolGeneration
+	unknownLogged map[types.UID]string
+}
+
+// poolGeneration is a resource pool's generation and when a poll saw it
+// change.
+type poolGeneration struct {
+	gen     int64
+	changed time.Time
 }
 
 func newUsagePoller(reader client.Reader, src usage.Source, attrs usage.Attributes, interval time.Duration,
@@ -69,7 +82,33 @@ func newUsagePoller(reader client.Reader, src usage.Source, attrs usage.Attribut
 	return &usagePoller{
 		reader: reader, source: src, attrs: attrs, interval: interval, settings: settings, changed: changed,
 		now: time.Now, figures: map[types.UID]usage.Figures{},
+		poolGens: map[usage.PoolRef]poolGeneration{}, unknownLogged: map[types.UID]string{},
 	}
+}
+
+// unsettledPools records the pools' generations seen at now and returns
+// those whose generation changed less than the window (and the source's
+// scrape slack) ago: the read may still hold series of the layout before,
+// so their slices are not matched by profile (decision 59). A pool seen for
+// the first time counts as settled.
+func (p *usagePoller) unsettledPools(gens map[usage.PoolRef]int64, now time.Time, window time.Duration) map[usage.PoolRef]bool {
+	out := map[usage.PoolRef]bool{}
+	next := make(map[usage.PoolRef]poolGeneration, len(gens))
+	for ref, g := range gens {
+		pg, known := p.poolGens[ref]
+		switch {
+		case !known:
+			pg = poolGeneration{gen: g}
+		case pg.gen != g:
+			pg = poolGeneration{gen: g, changed: now}
+		}
+		next[ref] = pg
+		if !pg.changed.IsZero() && now.Sub(pg.changed) < window+usage.ScrapeSlack {
+			out[ref] = true
+		}
+	}
+	p.poolGens = next
+	return out
 }
 
 // NeedLeaderElection makes the poller run on the leader only, with the
@@ -195,8 +234,9 @@ func (p *usagePoller) poll(ctx context.Context) (err error) {
 		}
 	}
 	devices := usage.IndexDevices(slices.Items)
+	unsettled := p.unsettledPools(devices.Generations(), now, window)
 	if readErr == nil {
-		devices.MatchProfiles(readings, p.attrs)
+		devices.MatchProfiles(readings, p.attrs, unsettled)
 	}
 	sizes := map[string][]resource.Quantity{}
 	for _, gp := range gps.Items {
@@ -241,11 +281,13 @@ func (p *usagePoller) poll(ctx context.Context) (err error) {
 			}
 			if !ok {
 				unmatched += len(allocated)
-				if f.UnknownSince.IsZero() {
+				if p.unknownLogged[ga.UID] != why {
+					p.unknownLogged[ga.UID] = why
 					turnedUnknown = append(turnedUnknown, unknownUsage{ga: ga, why: why, devices: allocated})
 				}
 			} else {
 				samples[key] = reservationSample(rs, devs)
+				delete(p.unknownLogged, ga.UID)
 			}
 		}
 		f = f.Fold(rs, ok, window, now, reservedAt(ga))
@@ -258,6 +300,11 @@ func (p *usagePoller) poll(ctx context.Context) (err error) {
 	for uid := range p.figures {
 		if !seen[uid] {
 			delete(p.figures, uid)
+		}
+	}
+	for uid := range p.unknownLogged {
+		if !seen[uid] {
+			delete(p.unknownLogged, uid)
 		}
 	}
 	p.lastPoll = now
@@ -288,7 +335,8 @@ func (p *usagePoller) poll(ctx context.Context) (err error) {
 const (
 	whyNoAllocation = "its claim has no allocation in the cache yet"
 	whyNotNamed     = "a device cannot be named: it is in no published slice, or it is a MIG slice whose GPU instance " +
-		"no attribute gives and whose profile is not the only one of its kind on the card in both the slices and the readings"
+		"no attribute gives and whose profile is not the only one of its kind on the card in both the slices and the readings " +
+		"(or whose pool republished less than a poll window ago)"
 	whyNotRead = "the activity source reports no reading for a device"
 )
 
@@ -300,10 +348,10 @@ type unknownUsage struct {
 	devices []resourcev1.DeviceRequestAllocationResult
 }
 
-// logTurnedUnknown logs at info level each reservation whose usage turned
-// unknown while the source could be read, with why: once when it turns so,
-// not at every poll (the gauge opengpuaas_activity_devices_unmatched counts
-// them).
+// logTurnedUnknown logs at info level each reservation whose usage is
+// unknown while the source could be read, with why: once per reservation and
+// reason, whenever its unknown began (an outage, a restart), not at every
+// poll (the gauge opengpuaas_activity_devices_unmatched counts them).
 func logTurnedUnknown(ctx context.Context, list []unknownUsage) {
 	log := logf.FromContext(ctx).WithName("usage")
 	for _, u := range list {

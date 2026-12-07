@@ -559,6 +559,9 @@ func TestUsagePollMIGProfiles(t *testing.T) {
 	}
 	big, bigClaim := reserved("big", "gpu-0-mig-3g40gb-9-4")
 	small, smallClaim := reserved("small", "gpu-0-mig-1g10gb-19-2")
+	// Unknown already (a source outage, or a status read after a restart):
+	// its reason is still logged once.
+	small.Status.Usage = &v1alpha1.GPUReservationUsage{UnknownSince: &metav1.Time{Time: time.Now().Add(-time.Hour)}}
 	reader := &pollReader{gas: []v1alpha1.GPUReservation{big, small}, claims: []resourcev1.ResourceClaim{bigClaim, smallClaim},
 		slices: []resourcev1.ResourceSlice{sl}}
 	src := &fakeSource{}
@@ -569,13 +572,20 @@ func TestUsagePollMIGProfiles(t *testing.T) {
 		{UUID: card, Instance: "1"}: reading("3g.40gb"), {UUID: card, Instance: "13"}: reading("1g.10gb"), {UUID: card, Instance: "14"}: reading("1g.10gb"),
 	}, nil)
 	p := newUsagePoller(reader, src, activityAttributes(ActivityConfig{UUIDAttributes: SplitList(DefaultActivityUUIDAttributes)}),
-		time.Minute, func() usage.Settings { return usage.Settings{Threshold: time.Hour} }, make(chan event.GenericEvent, 4))
+		time.Minute, func() usage.Settings { return usage.Settings{Threshold: time.Hour} }, make(chan event.GenericEvent, 16))
+	clock := &fakeClock{now: time.Now()}
+	p.now = clock.Now
 	var buf bytes.Buffer
 	ctx := logf.IntoContext(testCtx(t), logr.FromSlogHandler(slog.NewTextHandler(&buf, nil)))
-	for range 2 {
+	poll := func() {
+		t.Helper()
 		if err := p.poll(ctx); err != nil {
 			t.Fatalf("poll: %v", err)
 		}
+	}
+	for range 2 {
+		poll()
+		clock.add(time.Minute)
 	}
 	logged := strings.Split(buf.String(), "\n")
 	if f, _ := p.get(big.UID); f.SampledAt.IsZero() || f.PeakPercent != 40 {
@@ -596,6 +606,19 @@ func TestUsagePollMIGProfiles(t *testing.T) {
 	if len(unknown) != 1 || !strings.Contains(unknown[0], "level=INFO") || !strings.Contains(unknown[0], "reservation=small") ||
 		!strings.Contains(unknown[0], "gpu-0-mig-1g10gb-19-2") {
 		t.Errorf("unknown-usage log lines = %q; want one, naming reservation small and its device", unknown)
+	}
+
+	// The driver republishes the pool (a new generation, a re-cut): the
+	// window may still hold series of the layout before, so the card is
+	// not matched until a whole window (and the scrape slack) has passed.
+	reader.slices[0].Spec.Pool.Generation = 2
+	for i := range 3 {
+		poll()
+		f, _ := p.get(big.UID)
+		if settled := i == 2; (f.UnknownSince.IsZero()) != settled {
+			t.Errorf("poll %d after the new generation: 3g.40gb figures %+v; want unknown for two polls, measured at the third", i, f)
+		}
+		clock.add(time.Minute)
 	}
 }
 

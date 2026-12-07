@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
@@ -35,9 +37,11 @@ const eventNoDevicesPublished = "NoDevicesPublished"
 // before the GPU or its MIG layout was ready (after a reboot, MIG Manager
 // cuts the layout after the plugin published), and it stays so until the
 // plugin pod is restarted. A node with no slice of the driver at all (no
-// plugin there) is not counted. Each such node is read once per publish, by
-// name and uncached (get on nodes, decision 49); a node that cannot be read
-// is not counted, and a refusal is warned about once.
+// plugin there) is not counted. Such a node is read by name, uncached (get
+// on nodes, decision 49), and its verdict kept until its slices of the
+// driver change or the resync interval passes. A node that cannot be read is
+// not counted (a refusal is warned about once), except that a transient
+// failure keeps the verdict last read.
 func (p *SizesPublisher) flagUnpublishedNodes(ctx context.Context, sl []resourcev1.ResourceSlice, pools map[string]*inventory.Pool) {
 	if p.nodeReader == nil {
 		return
@@ -48,51 +52,89 @@ func (p *SizesPublisher) flagUnpublishedNodes(ctx context.Context, sl []resource
 			drivers = append(drivers, pool.Driver)
 		}
 	}
-	// published is, by driver and node, whether a slice there has a device.
-	published := map[[2]string]bool{}
+	// published is, by driver/node, whether a slice there has a device;
+	// signature tells when that node's slices of the driver change.
+	published := map[string]bool{}
+	signature := map[string]string{}
 	for i := range sl {
 		s := &sl[i].Spec
 		if s.NodeName == nil || *s.NodeName == "" || !slices.Contains(drivers, s.Driver) {
 			continue
 		}
-		k := [2]string{s.Driver, *s.NodeName}
+		k := s.Driver + "/" + *s.NodeName
 		published[k] = published[k] || len(s.Devices) > 0
+		signature[k] += fmt.Sprintf("%s@%s#%d;", sl[i].Name, sl[i].ResourceVersion, len(s.Devices))
 	}
-	flagged := map[string]bool{}
+	now := p.now()
+	checks := map[string]nodeCheck{}
 	count := map[string]int{}
-	for k, has := range published {
+	for key, has := range published {
 		if has {
 			continue
 		}
-		driver, nodeName := k[0], k[1]
-		node := &metav1.PartialObjectMetadata{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Node"}}
-		if err := p.nodeReader.Get(ctx, client.ObjectKey{Name: nodeName}, node); err != nil {
+		driver, nodeName, _ := strings.Cut(key, "/")
+		c, cached := p.nodeChecks[key]
+		if !cached || c.signature != signature[key] || (p.resync > 0 && now.Sub(c.at) >= p.resync) {
+			read, ok := p.readGPUNode(ctx, nodeName)
 			switch {
-			case apierrors.IsForbidden(err):
-				if nodeForbiddenWarned.CompareAndSwap(false, true) {
-					logf.FromContext(ctx).Info("warning: the controller may not get nodes, so GPU nodes whose driver publishes no device "+
-						"and reservations whose node is gone are not flagged; grant get on nodes to its ClusterRole", "node", nodeName, "error", err.Error())
-				}
-			case !apierrors.IsNotFound(err):
-				logf.FromContext(ctx).Error(err, "read a node whose driver publishes no device", "node", nodeName)
+			case ok:
+				c = nodeCheck{signature: signature[key], at: now, gpuNode: read}
+			case !cached:
+				continue
 			}
-			continue
 		}
-		if node.Labels[labelGPUPresent] != "true" && node.Labels[labelMIGConfigState] != "success" {
+		checks[key] = c
+		if c.gpuNode == nil {
 			continue
 		}
 		count[driver]++
-		key := driver + "/" + nodeName
-		flagged[key] = true
-		if !p.unpublished[key] && p.recorder != nil {
-			p.recorder.Event(node, corev1.EventTypeWarning, eventNoDevicesPublished, fmt.Sprintf(
+		if !p.nodeChecks[key].flagged() && p.recorder != nil {
+			p.recorder.Event(c.gpuNode, corev1.EventTypeWarning, eventNoDevicesPublished, fmt.Sprintf(
 				"the GPU Operator labels this node as holding GPUs, but the DRA driver %s publishes no device for it, so no reservation "+
 					"can use its GPUs: its kubelet plugin started before the GPU or its MIG layout was ready. Restart the driver's "+
 					"kubelet plugin pod on this node (known issues, \"Empty ResourceSlice\")", driver))
 		}
 	}
-	p.unpublished = flagged
+	p.nodeChecks = checks
+	// A driver no listed pool uses any more keeps no series.
+	nodesWithoutDevices.Reset()
 	for _, d := range drivers {
 		nodesWithoutDevices.WithLabelValues(d).Set(float64(count[d]))
 	}
+}
+
+// nodeCheck is the verdict on a node whose slices of a driver publish no
+// device: the node's metadata when the GPU Operator labels it as holding
+// GPUs (nil otherwise), read at at for the slices of signature.
+type nodeCheck struct {
+	signature string
+	at        time.Time
+	gpuNode   *metav1.PartialObjectMetadata
+}
+
+// flagged reports whether the node was counted.
+func (c nodeCheck) flagged() bool { return c.gpuNode != nil }
+
+// readGPUNode reads a node's metadata: the node when the GPU Operator labels
+// it as holding GPUs, nil when not or when it is gone; ok false when it
+// could not be read (a refusal is warned about once, another error logged).
+func (p *SizesPublisher) readGPUNode(ctx context.Context, name string) (*metav1.PartialObjectMetadata, bool) {
+	node := &metav1.PartialObjectMetadata{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Node"}}
+	err := p.nodeReader.Get(ctx, client.ObjectKey{Name: name}, node)
+	switch {
+	case apierrors.IsNotFound(err):
+		return nil, true
+	case apierrors.IsForbidden(err):
+		if nodeForbiddenWarned.CompareAndSwap(false, true) {
+			logf.FromContext(ctx).Info("warning: the controller may not get nodes, so GPU nodes whose driver publishes no device "+
+				"and reservations whose node is gone are not flagged; grant get on nodes to its ClusterRole", "node", name, "error", err.Error())
+		}
+		return nil, true
+	case err != nil:
+		logf.FromContext(ctx).Error(err, "read a node whose driver publishes no device; its last verdict stands", "node", name)
+		return nil, false
+	case node.Labels[labelGPUPresent] != "true" && node.Labels[labelMIGConfigState] != "success":
+		return nil, true
+	}
+	return node, true
 }

@@ -1,8 +1,9 @@
 # Series of NVIDIA dcgm-exporter 4.9 (GPU Operator 26.7.3, classic route) on one A100-SXM4-80GB
 # cut all-balanced by MIG Manager, read from the platform Prometheus on 7 Dec 2026 (lab phase H, H1).
 # Copied from the evidence; the hostname, instance and pod labels are left out. The engine series
-# carried every label below; the framebuffer series were recorded with UUID, GPU_I_ID and
-# GPU_I_PROFILE only. The DRA driver v0.5.1 published the same four slices as
+# carried every label below; the framebuffer series were recorded with GPU_I_ID and GPU_I_PROFILE
+# only, and their UUID is added here (the card's, the one GPU of the node). The DRA driver v0.5.1
+# published the same four slices as
 #   gpu-0-mig-3g40gb-9-4 (GI 1), gpu-0-mig-2g20gb-14-0 (GI 5),
 #   gpu-0-mig-1g10gb-19-2 (GI 13), gpu-0-mig-1g10gb-19-3 (GI 14)
 # (GI id to placement start read with nvidia-smi mig -lgi on the node).

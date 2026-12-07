@@ -48,6 +48,10 @@ const (
 	scrapeSlack = 30 * time.Second
 )
 
+// ScrapeSlack is how far before a window's start the Prometheus source's
+// queries reach.
+const ScrapeSlack = scrapeSlack
+
 // PrometheusConfig is where and how the Prometheus source reads.
 type PrometheusConfig struct {
 	// URL is the querier: https, or http on a loopback host.

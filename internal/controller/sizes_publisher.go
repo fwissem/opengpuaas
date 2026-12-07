@@ -133,9 +133,11 @@ type SizesPublisher struct {
 	// check. recorder writes the Warning event on such a node.
 	nodeReader client.Reader
 	recorder   record.EventRecorder
-	// unpublished are the driver/node pairs flagged at the last publish, so
-	// that a node gets one event when it turns so.
-	unpublished map[string]bool
+	// nodeChecks are, by driver/node, the verdicts on the nodes whose
+	// slices publish no device (flagUnpublishedNodes): kept between
+	// publishes so that a node is read again only when its slices change
+	// or at the resync, and gets one event when it turns so.
+	nodeChecks map[string]nodeCheck
 }
 
 // wakeAtMaintenance arms one refresh just after the earliest future date of

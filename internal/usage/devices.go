@@ -95,24 +95,26 @@ func monitored(d *resourcev1.Device, driver string, a Attributes) (out Device, i
 // instance. Two slices of one profile on a card, a card whose two sides
 // differ (a re-cut, a plugin that has not republished), an instance read
 // with two profiles in the window or a device without a profile leave the
-// card's slices unmatched: unknown, never idle. Call it once per read, on
-// the index of the same poll.
-func (idx DeviceIndex) MatchProfiles(readings map[Device]Reading, a Attributes) {
+// card's slices unmatched: unknown, never idle. So does a slice of a pool in
+// unsettled (its generation changed within the window, so the window may
+// still hold series of the layout before). Call it once per read, on the
+// index of the same poll.
+func (idx DeviceIndex) MatchProfiles(readings map[Device]Reading, a Attributes, unsettled map[PoolRef]bool) {
 	if a.Profile == "" {
 		return
 	}
-	type poolKey struct{ driver, pool string }
-	newest := map[poolKey]int64{}
-	for k, e := range idx {
-		p := poolKey{k.driver, k.pool}
-		newest[p] = max(newest[p], e.generation)
-	}
+	newest := idx.Generations()
 	// unsure are the cards one side cannot describe.
 	unsure := map[string]bool{}
 	published := map[string]map[string][]deviceKey{} // card, profile: its slices
 	for k, e := range idx {
 		d, isSlice, ok := monitored(e.device, k.driver, a)
-		if !ok || !isSlice || e.generation != newest[poolKey{k.driver, k.pool}] {
+		pool := PoolRef{Driver: k.driver, Pool: k.pool}
+		if !ok || !isSlice || e.generation != newest[pool] {
+			continue
+		}
+		if unsettled[pool] {
+			unsure[d.UUID] = true
 			continue
 		}
 		profile, present, ok := attribute(e.device.Attributes, k.driver, a.Profile)
@@ -130,7 +132,9 @@ func (idx DeviceIndex) MatchProfiles(readings map[Device]Reading, a Attributes) 
 		if d.UUID == "" || d.Instance == "" {
 			continue
 		}
-		if len(r.Profiles) == 0 {
+		// None, or two (an id reused by a re-cut in the window): the
+		// instance cannot stand for one slice.
+		if len(r.Profiles) != 1 {
 			unsure[d.UUID] = true
 		}
 		for _, p := range r.Profiles {
@@ -159,6 +163,19 @@ func (idx DeviceIndex) MatchProfiles(readings map[Device]Reading, a Attributes) 
 			}
 		}
 	}
+}
+
+// PoolRef names a resource pool of a driver.
+type PoolRef struct{ Driver, Pool string }
+
+// Generations are the newest generation of each pool in the index.
+func (idx DeviceIndex) Generations() map[PoolRef]int64 {
+	out := map[PoolRef]int64{}
+	for k, e := range idx {
+		p := PoolRef{Driver: k.driver, Pool: k.pool}
+		out[p] = max(out[p], e.generation)
+	}
+	return out
 }
 
 type deviceKey struct{ driver, pool, name string }
