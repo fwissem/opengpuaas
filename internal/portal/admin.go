@@ -782,7 +782,7 @@ func adminProblem(ga *v1alpha1.GPUReservation, v *AssignmentView) (word, why str
 	if w := v.Waiting; w != nil {
 		// The status chip already reads Waiting (decision 42): the panel
 		// says the place, the cell adds no second word.
-		return "", fmt.Sprintf("Position %d of %d in the waiting list of its pool and size (best effort).", w.Position, w.Length)
+		return "", fmt.Sprintf("Position %d in the waiting list of its pool and size (best effort).", w.Position)
 	}
 	return "", ""
 }

@@ -38,14 +38,22 @@ func cardUnhealthyMessage(device string, h inventory.Health, noExecute bool) str
 // again and its device is published (DevicePublished, judged first, not
 // False), and left as it is when nothing is known or when it was never False
 // (absent: always healthy). Only the first device is matched to the card the
-// status records, so only it can be Gone. Nothing is deleted or placed again.
+// status records, so only it can be Gone. A node gone with its slices
+// (nodeGone, decision 49) is the card Gone. Nothing is deleted or placed
+// again.
 func (r *GPUReservationReconciler) applyCardHealth(
 	ga *v1alpha1.GPUReservation,
 	claim *resourcev1.ResourceClaim,
 	all []resourcev1.ResourceSlice,
+	nodeGone bool,
 ) {
 	health, evicts := inventory.HealthOK, false
-	for i, res := range claim.Status.Allocation.Devices.Results {
+	results := claim.Status.Allocation.Devices.Results
+	if nodeGone && poolUnpublished(all, results) {
+		// Gone with its node: no taint to read, so no NoExecute wording.
+		health, results = inventory.HealthGone, nil
+	}
+	for i, res := range results {
 		card := ""
 		if i == 0 {
 			card = ga.Status.Card

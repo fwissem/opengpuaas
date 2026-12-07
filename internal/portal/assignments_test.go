@@ -119,7 +119,7 @@ func TestNamespacesStatusSentences(t *testing.T) {
 	pending.Status = v1alpha1.GPUReservationStatus{}
 	s.kube.put(pending)
 	body := namespacesBody(t, s)
-	const waits = "Pool &lt;script&gt;alert(1)&lt;/script&gt; 80" + nb + "GB is full. Your reservation waits for a release: position 2 of 3 in the waiting list (best effort); its time runs while it waits."
+	const waits = "Pool &lt;script&gt;alert(1)&lt;/script&gt; 80" + nb + "GB is full. Your reservation waits for a release: position 2 in the waiting list (best effort); its time runs while it waits."
 	const later = "shown once the reservation is Reserved"
 	for name, tt := range map[string]struct{ want, lack []string }{
 		"held":   {[]string{"<summary>Use it in a pod</summary>", "/extend", "/lifetime"}, []string{"<dt>Status</dt>", "claim is reserved", "none yet", "not created yet", later}},

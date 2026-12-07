@@ -86,6 +86,9 @@ func GrantedRules() []rbacv1.PolicyRule {
 		rule("discovery.k8s.io", strs("endpointslices"), strs("get", "list", "watch")),
 		// The operator also reads namespaces.
 		rule("", strs("namespaces"), strs("get", "list", "watch")),
+		// The controller: whether a reserved device's node still exists
+		// (decision 49).
+		rule("", strs("nodes"), strs("get")),
 		// The portal's token scope (opengpuaas-namespace-labeler, decision
 		// 35): the install object by its only name. The write protection
 		// admits the operator's own patches only for what it writes itself.

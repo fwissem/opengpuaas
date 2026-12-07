@@ -148,7 +148,7 @@ func reservationKey(ga *v1alpha1.GPUReservation) string {
 		b.WriteString(" deleting")
 	}
 	if w := ga.Status.Waiting; w != nil {
-		b.WriteString(" waiting " + strconv.Itoa(int(w.Position)) + "/" + strconv.Itoa(int(w.Length)))
+		b.WriteString(" waiting " + strconv.Itoa(int(w.Position)))
 	}
 	b.WriteString(" pods " + strconv.Itoa(len(ga.Status.Consumers)))
 	if u := ga.Status.Usage; u != nil {

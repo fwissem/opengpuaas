@@ -20,14 +20,14 @@ import (
 // aloneOnPoolB is the end of the NoCapacity message of the only member of
 // its list on pool b.
 func aloneOnPoolB(what string) string {
-	return ": position 1 of 1 in the waiting list for " + what + " in pool " + testPoolB + " (best effort)"
+	return ": position 1 in the waiting list for " + what + " in pool " + testPoolB + " (best effort)"
 }
 
 // waitPlace waits until the reservation waits for capacity at position of
 // length, its message saying so, and returns it.
 func waitPlace(t *testing.T, ga *v1alpha1.GPUReservation, position, length int32) *v1alpha1.GPUReservation {
 	t.Helper()
-	text := fmt.Sprintf("position %d of %d in the waiting list for 40Gi in pool %s (best effort)", position, length, testPoolB)
+	text := fmt.Sprintf("position %d in the waiting list for 40Gi in pool %s (best effort)", position, testPoolB)
 	return waitForAssignment(t, ga, text, func(g *v1alpha1.GPUReservation) bool {
 		w, c := g.Status.Waiting, reservedCondition(g)
 		return OnWaitingList(g) && w != nil && w.Position == position && w.Length == length &&

@@ -104,7 +104,8 @@ type GPUReservationSpec struct {
 	// both kinds (a rule on the spec); ignored once a Lifetime is active.
 	// +optional
 	// +kubebuilder:validation:Type=string
-	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s')",message="duration must be positive"
+	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:XValidation:rule="self.matches('^([0-9]+([.][0-9]+)?(ns|us|µs|ms|s|m|h))+$') && duration(self) > duration('0s')",message="spec.duration is not a positive duration such as 72h"
 	Duration *metav1.Duration `json:"duration,omitempty"`
 
 	// Requester records who asked for the assignment. It is set by the portal
@@ -634,7 +635,10 @@ type GPUReservationStatus struct {
 }
 
 // GPUReservationWaiting is a place in a waiting list: Position 1 is the next
-// in line, Length counts the reservations of the list, this one included.
+// in line, Length counts the reservations of the list, this one included, as
+// of the last time this reservation was reconciled: another one joining or
+// leaving does not rewrite it, so Length may be out of date. The portal shows
+// the position only.
 type GPUReservationWaiting struct {
 	// +kubebuilder:validation:Minimum=1
 	Position int32 `json:"position"`

@@ -731,7 +731,7 @@ func statusText(v *AssignmentView, releasing bool) string {
 	case v.Reason == v1alpha1.ReasonNoCapacity:
 		s := "Pool " + v.PoolTitle + " is full. Your reservation waits for a release"
 		if w := v.Waiting; w != nil {
-			s += fmt.Sprintf(": position %d of %d in the waiting list (best effort)", w.Position, w.Length)
+			s += fmt.Sprintf(": position %d in the waiting list (best effort)", w.Position)
 		}
 		return s + "; its time runs while it waits."
 	case v.Reason == "" || v.Reason == v1alpha1.ReasonReserved || v.Reason == v1alpha1.ReasonWaitingForAllocation:
