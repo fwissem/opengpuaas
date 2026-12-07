@@ -615,6 +615,7 @@ func (r *GPUReservationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	rr.recorder, rr.events = buf, buf
 	res, err := rr.reconcile(ctx, req)
 	buf.flush(err)
+	res, err = quietConflict(res, err)
 	if err != nil {
 		// controller-runtime ignores RequeueAfter next to an error and logs a
 		// warning each time; the workqueue's backoff paces the retry.
@@ -2005,6 +2006,22 @@ func (r *GPUReservationReconciler) applyDurationAllowed(ga *v1alpha1.GPUReservat
 	}, within)
 }
 
+// heldDevice tells that the reservation held a device, so pods may use its
+// claim. One that expired before it was placed never had any.
+func heldDevice(ga *v1alpha1.GPUReservation) bool {
+	return ga.Status.Device != "" || len(ga.Status.Devices) > 0
+}
+
+// quietConflict turns an update conflict into a short requeue: the object
+// changed under the reconcile, which is no fault. controller-runtime logs
+// every returned error at ERROR, and the next reconcile reads the new object.
+func quietConflict(res ctrl.Result, err error) (ctrl.Result, error) {
+	if err != nil && apierrors.IsConflict(err) {
+		return ctrl.Result{RequeueAfter: conflictRequeue}, nil
+	}
+	return res, err
+}
+
 // applyExpiry flags an assignment whose duration has elapsed and records
 // its deletion date (status.deleteAfter): the expiry plus --expiry-grace, at
 // least the minimum notice after the date was first published, and never
@@ -2043,8 +2060,11 @@ func (r *GPUReservationReconciler) applyExpiry(ga *v1alpha1.GPUReservation, expi
 	if isIdleReleased(ga) {
 		return // released for inactivity: its condition and date stand (releaseForInactivity)
 	}
-	msg := fmt.Sprintf("the reservation expired at %s; unless renewed, it will be deleted at %s, and the pods still using claim %s are stopped then",
-		ga.Status.ExpiresAt.UTC().Format(time.RFC3339), at.UTC().Format(time.RFC3339), ClaimName(ga.Name))
+	msg := fmt.Sprintf("the reservation expired at %s; unless renewed, it will be deleted at %s",
+		ga.Status.ExpiresAt.UTC().Format(time.RFC3339), at.UTC().Format(time.RFC3339))
+	if heldDevice(ga) {
+		msg += fmt.Sprintf(", and the pods still using claim %s are stopped then", ClaimName(ga.Name))
+	}
 	if setCondition(ga, v1alpha1.ConditionExpired, metav1.ConditionTrue, v1alpha1.ReasonDurationElapsed, msg) {
 		r.recorder.Event(ga, corev1.EventTypeNormal, eventExpired, msg)
 	}

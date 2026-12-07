@@ -77,9 +77,11 @@ type GPUReservationSpec struct {
 	// on a sliced pool (admission and the controller), absent on a
 	// whole-card pool. Immutable. A quantity of at most 64 characters (the
 	// rule refuses strings such as 1e1.5, which the pattern admits but no
-	// client can decode).
+	// client can decode), greater than 0 and a whole number of bytes (the
+	// CRD refuses 0, below 0 and milli-bytes whatever the pool publishes).
 	// +optional
 	// +kubebuilder:validation:XValidation:rule="size(string(self)) <= 64 && isQuantity(string(self))",message="memory must be a quantity, for example 40Gi"
+	// +kubebuilder:validation:XValidation:rule="!isQuantity(string(self)) || (quantity(string(self)).isGreaterThan(quantity('0')) && quantity(string(self)).isInteger())",message="memory must be greater than 0 and a whole number of bytes, for example 40Gi"
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="memory is immutable"
 	Memory *resource.Quantity `json:"memory,omitempty"`
 

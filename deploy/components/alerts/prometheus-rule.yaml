@@ -1,0 +1,64 @@
+# The alerts of the administrator guide. Every expression names only metrics
+# the controller or the portal serves (a unit test checks it). The rules are
+# numbered from 0 in this order; the component's kustomization.yaml shows how
+# an overlay patches a threshold.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: opengpuaas
+  labels:
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+spec:
+  groups:
+    - name: opengpuaas
+      rules:
+        # 0. The portal found no namespace-label-fence policy (or binding)
+        # that still fences: a stolen administrator token could change any
+        # field of a namespace its user may patch.
+        - alert: OpenGPUaaSLabelFenceMissing
+          expr: opengpuaas_namespace_label_fence_present == 0
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: The namespace label fence is missing
+            description: namespace-label-fence or its binding was deleted or no longer guards. Restore it from deploy/base/policies.
+        # 1. The controller could not write a usage history (admin guide,
+        # "Metrics"). Any failure for 5 minutes.
+        - alert: OpenGPUaaSHistoryWritesFailed
+          expr: sum by (kind) (rate(opengpuaas_usage_history_writes_total{result="failed"}[15m])) > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: Usage history writes of kind {{ $labels.kind }} are failing
+            description: The usage history of kind {{ $labels.kind }} could not be stored; the controller log names the error.
+        # 2. The portal's sign-out list holds its 100,000 entries: every
+        # sign-out is refused until entries expire.
+        - alert: OpenGPUaaSSignOutListFull
+          expr: sum(increase(opengpuaas_portal_signouts_refused_total{reason="list"}[10m])) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: The portal refuses sign-outs, its list is full
+            description: The sign-out list of a portal replica is full, so users stay signed in when they sign out. It clears as entries expire.
+        # 3. The first reservation of a waiting list has waited 6 hours: the
+        # list does not move and the pool needs capacity.
+        - alert: OpenGPUaaSWaitingListStuck
+          expr: max by (pool, size) (opengpuaas_waiting_list_oldest_seconds) > 21600
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: A reservation has waited over 6 hours in pool {{ $labels.pool }}
+            description: The waiting list of pool {{ $labels.pool }}, size {{ $labels.size }}, does not move. See the Fragmentation page; free or add capacity.
+        # 4. The driver reports a card faulty: it takes no new reservation.
+        - alert: OpenGPUaaSCardUnhealthy
+          expr: sum by (pool, reason) (opengpuaas_cards_unhealthy) > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: A card of pool {{ $labels.pool }} is unhealthy ({{ $labels.reason }})
+            description: The driver reports a card of pool {{ $labels.pool }} faulty ({{ $labels.reason }}). It takes no new reservation until the driver reports it healthy again.

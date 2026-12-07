@@ -226,7 +226,7 @@ func TestNextDeleteAfter(t *testing.T) {
 
 func expiredAssignment(exp time.Time) *v1alpha1.GPUReservation {
 	e := metav1.NewTime(exp.Truncate(time.Second))
-	return &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Name: "a"}, Status: v1alpha1.GPUReservationStatus{ExpiresAt: &e, Phase: v1alpha1.PhaseReserved}}
+	return &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Name: "a"}, Status: v1alpha1.GPUReservationStatus{ExpiresAt: &e, Phase: v1alpha1.PhaseReserved, Device: "gpu-0"}}
 }
 
 func newGraceReconciler(grace time.Duration) *GPUReservationReconciler {
@@ -1563,4 +1563,18 @@ func TestForgedAllocationPodBlocksNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForGrace(t, other, 17)
+}
+
+// TestExpiredMessageNamesNoPodsWithoutClaim (C3-6): a reservation that
+// expired before it held a device never had pods on a claim; its message
+// says when it is deleted and nothing about pods.
+func TestExpiredMessageNamesNoPodsWithoutClaim(t *testing.T) {
+	r := newGraceReconciler(DefaultExpiryGrace)
+	ga := expiredAssignment(time.Now().Add(-time.Minute))
+	ga.Status.Device, ga.Status.Phase = "", v1alpha1.PhasePending
+	r.applyExpiry(ga, true)
+	c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionExpired)
+	if c == nil || !strings.Contains(c.Message, "it will be deleted at ") || strings.Contains(c.Message, "pods") {
+		t.Errorf("Expired condition = %+v, want a deletion date and no pods", c)
+	}
 }

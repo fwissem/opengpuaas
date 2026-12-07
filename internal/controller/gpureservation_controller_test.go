@@ -17,10 +17,12 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
@@ -1624,5 +1626,31 @@ func TestPoolStateUnreadable(t *testing.T) {
 		!strings.Contains(c.Message, "connection refused") || !strings.Contains(c.Message, "renewal pending") ||
 		!strings.Contains(c.Message, pending.Format(time.RFC3339)) {
 		t.Errorf("PoolEnabled = %+v, want Unknown, PoolUnreadable, the error and the renewal held", c)
+	}
+}
+
+// TestQuietConflict (C3-14): an update conflict, wrapped or joined, is a
+// quiet requeue (controller-runtime logs a returned error at ERROR); any
+// other error stays an error.
+func TestQuietConflict(t *testing.T) {
+	conflict := apierrors.NewConflict(schema.GroupResource{Group: "opengpuaas.io", Resource: "gpureservations"}, "r", errors.New("the object has been modified"))
+	other := errors.New("boom")
+	for _, tt := range []struct {
+		name    string
+		err     error
+		wantErr error
+		wantReq time.Duration
+	}{
+		{"no error", nil, nil, 0},
+		{"wrapped conflict", fmt.Errorf("remove finalizer: %w", conflict), nil, conflictRequeue},
+		{"joined conflict", errors.Join(other, fmt.Errorf("patch status: %w", conflict)), nil, conflictRequeue},
+		{"other error", other, other, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			res, err := quietConflict(ctrl.Result{}, tt.err)
+			if err != tt.wantErr || res.RequeueAfter != tt.wantReq {
+				t.Errorf("quietConflict = %v, %v; want %v, %v", res, err, tt.wantReq, tt.wantErr)
+			}
+		})
 	}
 }
