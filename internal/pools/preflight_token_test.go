@@ -139,3 +139,77 @@ func TestPreflightTokenPaths(t *testing.T) {
 		})
 	}
 }
+
+// moreRightsStub is fullRunStub with answers for the rights decision 64 adds.
+// Impersonation of users and groups is asked of the core group by a
+// ResourceAccessReview on oc create's standard input; who-can's answer, which
+// resolves the bare names to user.openshift.io, names oauth-only.
+const moreRightsStub = `case "$*" in
+"create -f - -o json")
+  in="$(cat)"
+  case "$in" in
+    *'"kind":"ResourceAccessReview"'*'"verb":"impersonate","resourceAPIGroup":"","resource":"users"'*) echo '{"users": ["mallory"], "groups": []}' ;;
+    *'"kind":"ResourceAccessReview"'*'"verb":"impersonate","resourceAPIGroup":"","resource":"groups"'*) echo '{"users": [], "groups": ["sudoers"]}' ;;
+    *) exit 1 ;;
+  esac; exit 0 ;;
+"adm policy who-can impersonate users --all-namespaces -o json") echo '{"users": ["oauth-only"], "groups": []}'; exit 0 ;;
+"adm policy who-can get pods --subresource=exec -n opengpuaas -o json") echo '{"users": ["oscar"], "groups": []}'; exit 0 ;;
+"adm policy who-can get nodes --subresource=proxy --all-namespaces -o json") echo '{"users": ["system:serviceaccount:metrics:scraper"], "groups": []}'; exit 0 ;;
+"adm policy who-can bind clusterroles.rbac.authorization.k8s.io -n opengpuaas -o json") echo '{"users": ["peggy"], "groups": []}'; exit 0 ;;
+"adm policy who-can escalate roles.rbac.authorization.k8s.io -n opengpuaas -o json") echo '{"users": ["quinn"], "groups": []}'; exit 0 ;;
+"adm policy who-can update namespaces --subresource=finalize --all-namespaces -o json") echo '{"users": ["janitor"], "groups": []}'; exit 0 ;;
+"adm policy who-can patch namespaces --subresource=status -n team-a -o json") echo '{"users": ["tina"], "groups": []}'; exit 0 ;;
+esac
+` + fullRunStub
+
+// TestPreflightMoreTokenRights runs the whole preflight against
+// moreRightsStub (decision 64):
+//   - check 12b asks impersonation of the core group's users and groups, which
+//     the API server checks, not who-can's user.openshift.io (O-7);
+//   - it asks get on pods/exec (a WebSocket exec is a get) and nodes/proxy
+//     (O-14), and bind and escalate on roles in the namespace, which let a
+//     binder grant itself any of the rights checked (O-4);
+//   - check 16 asks update and patch on namespaces/status and update on
+//     namespaces/finalize, whose strategies keep the labels a write sets
+//     (O-9).
+func TestPreflightMoreTokenRights(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatalf("bash is needed to test scripts/preflight.sh: %v", err)
+	}
+	kustomize, err := exec.LookPath("kubectl")
+	if err != nil {
+		t.Fatalf("kubectl is needed to render the overlay: %v", err)
+	}
+	script, _ := filepath.Abs(filepath.Join("..", "..", "scripts", "preflight.sh"))
+	overlay, _ := filepath.Abs(filepath.Join("..", "..", "deploy", "overlays", "example"))
+	dir := t.TempDir()
+	for name, body := range map[string]string{"oc": moreRightsStub, "sleep": "exit 0\n"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/bash\n"+body), 0o700); err != nil { //nolint:gosec // an executable stub of the test
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.CommandContext(t.Context(), bash, filepath.ToSlash(script), "--skip-pull-check", filepath.ToSlash(overlay))
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "LC_ALL=C", "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"STUB_DIR="+filepath.ToSlash(dir), "STUB_KUSTOMIZE="+filepath.ToSlash(kustomize), "STUB_UNKNOWN=0", "PREFLIGHT_MIG_SETTLE_SECONDS=0")
+	b, _ := cmd.CombinedOutput() // other checks fail against the stub by design
+	out := strings.ReplaceAll(string(b), "\r\n", "\n")
+	for _, w := range []string{
+		"user mallory (impersonate:users, cluster-wide)",
+		"group sudoers (impersonate:groups, cluster-wide)",
+		"user oscar (get:pods/exec, namespace opengpuaas)",
+		"serviceaccount metrics/scraper (get:nodes/proxy, cluster-wide)",
+		"user peggy (bind:clusterroles.rbac.authorization.k8s.io, namespace opengpuaas)",
+		"user quinn (escalate:roles.rbac.authorization.k8s.io, namespace opengpuaas)",
+		"user janitor (update:namespaces/finalize, cluster-wide)",
+		"user tina (patch:namespaces/status, namespace team-a)",
+	} {
+		if !strings.Contains(out, w) {
+			t.Errorf("no %q in:\n%s", w, out)
+		}
+	}
+	if strings.Contains(out, "oauth-only") {
+		t.Errorf("impersonation was asked through who-can, which resolves users to user.openshift.io:\n%s", out)
+	}
+}

@@ -7,7 +7,9 @@
 # Prints one line per check (PASS, WARN or FAIL, then a short reason) and
 # exits non-zero when any check fails. Apart from the image pull check it
 # is read-only: it only runs "oc get", "oc api-resources", "oc auth can-i",
-# "oc whoami" and "oc kustomize" (which renders locally), and, when the
+# "oc whoami", "oc kustomize" (which renders locally), "oc adm policy
+# who-can" and "oc create" of a ResourceAccessReview (reviews store
+# nothing), and, when the
 # overlay sets --activity-source=prometheus, one query of the Thanos querier
 # with curl (check 19), only when every router keeps a host to one namespace.
 #
@@ -121,7 +123,8 @@ fi
 # nothing: the check stays read-only. It reads who can create, update and
 # patch namespaces cluster-wide, and update and patch in every namespace that
 # is not a platform namespace (a RoleBinding in N can grant patch on the
-# Namespace N), and drops, by rule: the cluster administrators (who can
+# Namespace N), update and patch through namespaces/status and update through
+# namespaces/finalize as well, and drops, by rule: the cluster administrators (who can
 # escalate clusterroles, and system:masters); system:* identities other than
 # ServiceAccounts; ServiceAccounts of a system namespace by the rule of
 # internal/sysns that every policy of the project uses (default, openshift,
@@ -177,8 +180,10 @@ function classify(kind, name,   p, ns) {
     split(name, p, ":"); ns = p[3]
     ckey = "serviceaccount:" ns "/" p[4]; cdisp = "serviceaccount " ns "/" p[4]
     # The product's own operator is cluster-admin-equivalent by design. Only this
-    # exact namespace and name: a tenant cannot bind cluster rights to a lookalike.
-    if (ns == "openshift-operators" && p[4] == "opengpuaas-operator") cres = "product"
+    # exact namespace and name, those the OLM guide installs it as
+    # (docs/install.md, "Install through OLM"): a tenant cannot bind cluster
+    # rights to a lookalike.
+    if (ns == "opengpuaas-operator" && p[4] == "opengpuaas-operator") cres = "product"
     else if (isplat(ns)) cres = "platform"
     return
   }
@@ -244,9 +249,18 @@ AWK
 
 nw_whocan() { # verb scope resource[/subresource] tag [admin]: runs in the background; writes the answer as @@who (or @@admin) lines, or one @@error line, to $nw_dir/o<tag>
   # A subresource goes in --subresource: "pods/exec" as the resource would name a resource "pods/exec".
+  # The answer's verb names the subresource: "update:namespaces/finalize".
   nw_sub=""
-  case "$3" in */*) nw_sub="--subresource=${3#*/}" ;; esac
-  if [ "$2" = - ]; then
+  nw_verb="$1"
+  case "$3" in */*) nw_sub="--subresource=${3#*/}"; nw_verb="$1:$3" ;; esac
+  if [ "$2" = - ] && { [ "$3" = users ] || [ "$3" = groups ]; }; then
+    # Impersonation is authorised on the core group's users and groups
+    # (decision 64): who-can resolves the bare names through discovery to
+    # user.openshift.io and would ask about those. A ResourceAccessReview
+    # names the group; oc create prints the answer, which stores nothing.
+    nw_o="$(printf '{"kind":"ResourceAccessReview","apiVersion":"authorization.openshift.io/v1","verb":"%s","resourceAPIGroup":"","resource":"%s"}\n' "$1" "$3" |
+      oc create -f - -o json 2>"$nw_dir/e$4")"
+  elif [ "$2" = - ]; then
     nw_o="$(oc adm policy who-can "$1" "${3%%/*}" ${nw_sub:+"$nw_sub"} --all-namespaces -o json 2>"$nw_dir/e$4")"
   else
     nw_o="$(oc adm policy who-can "$1" "${3%%/*}" ${nw_sub:+"$nw_sub"} -n "$2" -o json 2>"$nw_dir/e$4")"
@@ -258,7 +272,7 @@ nw_whocan() { # verb scope resource[/subresource] tag [admin]: runs in the backg
     printf '@@error oc adm policy who-can %s %s (scope %s): %s\n' "$1" "$3" "$2" "${nw_m:-exit status $nw_rc}" >"$nw_dir/o$4"
     return 0
   fi
-  printf '%s\n' "$nw_o" | awk -v verb="$1" -v scope="$2" "$nw_json_awk" >"$nw_dir/o$4"
+  printf '%s\n' "$nw_o" | awk -v verb="$nw_verb" -v scope="$2" "$nw_json_awk" >"$nw_dir/o$4"
   if [ "${5:-}" = admin ]; then
     sed 's/^@@who [^ ]* [^ ]* /@@admin /' "$nw_dir/o$4" >"$nw_dir/a$4" && mv "$nw_dir/a$4" "$nw_dir/o$4"
   fi
@@ -306,10 +320,13 @@ check_namespace_writers() {
     nw_n=0
     nw_add escalate - clusterroles.rbac.authorization.k8s.io admin
     nw_add create - namespaces
-    for nw_verb in update patch; do
-      nw_add "$nw_verb" - namespaces
+    # The status and finalize subresources too (decision 64): their update
+    # strategies reset the spec or the status, not the labels. Finalize serves
+    # update only.
+    for nw_q in "update namespaces" "patch namespaces" "update namespaces/status" "patch namespaces/status" "update namespaces/finalize"; do
+      nw_add "${nw_q% *}" - "${nw_q#* }"
       for nw_ns in $(printf '%s\n' "$nw_nsl" | sed -n 's/^@@other //p'); do
-        nw_add "$nw_verb" "$nw_ns" namespaces
+        nw_add "${nw_q% *}" "$nw_ns" "${nw_q#* }"
       done
     done
     wait
@@ -337,7 +354,7 @@ $(cat "$nw_dir"/o*)"
         fail "namespace labels: subjects other than cluster administrators can change namespaces, so they could move a namespace into another team, or label it resource.kubernetes.io/admin-access and so give its users admin access to every device of a protected class: $nw_rep. Remove the right, or list a trusted provisioning identity in PREFLIGHT_ACKNOWLEDGED_NAMESPACE_WRITERS (an acknowledged identity is trusted with both)$nw_hint"
       else
         nw_ign_p="${nw_ign%% *}"; nw_ign_r="${nw_ign#* }"
-        pass "namespace labels: only cluster administrators and platform components can create, update or patch namespaces (ignored: $nw_ign_p platform ServiceAccounts, ${nw_ign_r% *} component identities, product: ${nw_ign_r#* }; acknowledged: ${nw_acked:-none})"
+        pass "namespace labels: only cluster administrators and platform components can create, update or patch namespaces, their status and finalize subresources included (ignored: $nw_ign_p platform ServiceAccounts, ${nw_ign_r% *} component identities, product: ${nw_ign_r#* }; acknowledged: ${nw_acked:-none})"
       fi
     fi
   fi
@@ -1099,7 +1116,9 @@ fi
 # section 9), so the token is guarded where it lives. Warnings only:
 #  - only cluster administrators and platform components may exec into,
 #    attach to or port-forward to the pods of the application namespace, or
-#    create workloads that make pods there (decision 56) (who-can, filtered by check 16's rule, nothing acknowledged; creating
+#    create workloads that make pods there (decision 56), or bind or
+#    escalate roles there, or reach the kubelet's proxy of the nodes
+#    (decision 64) (who-can, filtered by check 16's rule, nothing acknowledged; creating
 #    pods by the controller's and by OpenShift's deployer ServiceAccount of
 #    the namespace is expected and not counted, decision 52; the question is
 #    asked in the namespace, so a cluster-wide grant answers as the same right
@@ -1127,13 +1146,23 @@ if [ -n "$tk_nso" ]; then
   # controller's ServiceAccount, like a pod created directly.
   tk_wl="jobs.batch cronjobs.batch deployments.apps daemonsets.apps statefulsets.apps replicasets.apps replicationcontrollers deploymentconfigs.apps.openshift.io"
   for tk_x in $tk_wl; do tk_q+=("create $tk_x"); done
+  # Decision 64: get on exec, attach and port-forward (a WebSocket upgrade is
+  # authorised as get); bind on roles and cluster roles, and escalate on
+  # roles, with which a subject that may create RoleBindings or Roles there
+  # grants itself any right above (create rolebindings alone binds only
+  # rights its holder has, so it is not asked).
+  tk_q+=("get pods/exec" "get pods/attach" "get pods/portforward" "bind roles.rbac.authorization.k8s.io"
+    "bind clusterroles.rbac.authorization.k8s.io" "escalate roles.rbac.authorization.k8s.io")
   nw_dir="$(mktemp -d)"
   nw_n=0
   nw_add escalate - clusterroles.rbac.authorization.k8s.io admin
   for tk_x in "${tk_q[@]}"; do
     nw_add "${tk_x% *}" "$ns" "${tk_x#* }"
   done
-  for tk_x in "impersonate users" "impersonate groups"; do
+  # Cluster-wide: impersonation of users and groups, and the kubelet's
+  # exec on every node through nodes/proxy (get for a WebSocket, create for
+  # a POST).
+  for tk_x in "impersonate users" "impersonate groups" "get nodes/proxy" "create nodes/proxy"; do
     tk_q+=("$tk_x")
     nw_add "${tk_x% *}" - "${tk_x#* }"
   done
@@ -1167,9 +1196,9 @@ $(cat "$nw_dir"/o*)"
     tk_rep="$(printf '%s\n' "$tk_in" | tr -d '\r' | LC_ALL=C awk -v ack= -v expect="$tk_exp" "$nw_filter_awk" | sed -n 's/^@@report //p' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
     tk_not="not counted: creating pods by the controller's own ServiceAccount $ns/opengpuaas-controller and by OpenShift's deployer ServiceAccount $ns/deployer, which they are expected to hold, and creating workloads by the deployer. The deployer's token gives the controller's (a pod it creates may run as the controller): protect it like the controller's; a right limited by name to either ServiceAccount is not seen by this check"
     if [ -n "$tk_rep" ]; then
-      warn "controller token: subjects other than cluster administrators hold rights that give the controller's token in namespace $ns (exec, attach, port-forward or ephemeral containers into its pods, a token request, impersonation, creating or changing pods, creating workloads that make pods, reading or creating Secrets, changing its Deployments): $tk_rep. Keep these rights with cluster administrators (docs/admin-guide.md, \"Protecting the controller's token\"; $tk_not)"
+      warn "controller token: subjects other than cluster administrators hold rights that give the controller's token in namespace $ns (exec, attach, port-forward or ephemeral containers into its pods, a token request, impersonation, creating or changing pods, creating workloads that make pods, reading or creating Secrets, changing its Deployments, binding or escalating roles, the nodes' kubelet proxy): $tk_rep. Keep these rights with cluster administrators (docs/admin-guide.md, \"Protecting the controller's token\"; $tk_not)"
     else
-      pass "controller token: of the rights checked (exec, attach, port-forward and ephemeral containers into the pods of namespace $ns, token requests, impersonation, creating or changing pods, creating workloads that make pods, Secrets, Deployments), only cluster administrators and platform components hold any ($tk_not)"
+      pass "controller token: of the rights checked (exec, attach, port-forward and ephemeral containers into the pods of namespace $ns, token requests, impersonation, creating or changing pods, creating workloads that make pods, Secrets, Deployments, binding or escalating roles, the nodes' kubelet proxy), only cluster administrators and platform components hold any ($tk_not)"
     fi
   fi
   if ! tk_sec="$(oc -n "$ns" get secrets --field-selector type=kubernetes.io/service-account-token \
@@ -1546,31 +1575,47 @@ fi
 # owner reference whose kind, name and UID are those of a GPUReservation
 # that exists in the claim's namespace. Whoever could create a claim could
 # also write the label and an owner reference, so neither alone is trusted;
-# a listed claim that carries the label is marked. ec_awk reads first one
+# a listed claim that carries the label is marked. An object whose every
+# request for a pool or a protected class asks admin access to a protected
+# class is expected, not listed (decision 64): Kubernetes allows admin
+# access only in the namespaces check 21 warns about, whose risk it is (the
+# GPU Operator's two templates and their claims are of that shape); admin
+# access to a pool is listed. ec_awk reads first one
 # line "@@gr <ns> <name> <uid>" per GPUReservation, then one line per object,
 # "<template or claim>|<ns>/<name>|<part-of label>|<controller owner
-# kind/name/uid>|<classes>", and prints "<kind> <ns>/<name> (<classes>)";
-# internal/pools TestPreflightExistingClaims runs it.
+# kind/name/uid>|<classes>", a class "<name>+true" for an exact request with
+# admin access ("<name>+" without, a bare name in an alternative), and prints
+# "<kind> <ns>/<name> (<classes>)", or "@@expected <kind> <ns>/<name>
+# (<classes>)"; internal/pools TestPreflightExistingClaims and
+# TestPreflightExistingClaimsAdminAccess run it.
 IFS= read -r -d '' ec_awk <<'AWK' || true
 BEGIN {
   n = split(classes, cl, ",")
   for (i = 1; i <= n; i++) if (cl[i] != "") guarded[cl[i]] = 1
+  n = split(protected, cl, ",")
+  for (i = 1; i <= n; i++) if (cl[i] != "") isprot[cl[i]] = 1
 }
 /^@@gr / { gr[$2 SUBSEP $3 SUBSEP $4] = 1; next }
 {
   if (split($0, f, "|") < 5) next
   split(f[2], nn, "/"); m = split(f[4], o, "/")
   if (f[1] == "claim" && f[3] == "opengpuaas" && m == 3 && o[1] == "GPUReservation" && ((nn[1] SUBSEP o[2] SUBSEP o[3]) in gr)) next
-  m = split(f[5], c, " "); hit = ""; split("", seen)
-  for (i = 1; i <= m; i++) if ((c[i] in guarded) && !(c[i] in seen)) { seen[c[i]] = 1; hit = hit (hit == "" ? "" : ", ") c[i] }
+  m = split(f[5], c, " "); hit = ""; adm = ""; split("", seen); split("", seena)
+  for (i = 1; i <= m; i++) {
+    k = c[i]; admin = (k ~ /\+true$/); sub(/\+.*$/, "", k)
+    if (!(k in guarded)) continue
+    if (admin && (k in isprot)) { if (!(k in seena)) { seena[k] = 1; adm = adm (adm == "" ? "" : ", ") k }; continue }
+    if (!(k in seen)) { seen[k] = 1; hit = hit (hit == "" ? "" : ", ") k }
+  }
   if (hit != "") print f[1] " " f[2] " (" hit ")" (f[3] == "opengpuaas" ? " labelled OpenGPUaaS" : "")
+  else if (adm != "") print "@@expected " f[1] " " f[2] " (" adm ")"
 }
 AWK
 if [ -z "$pc_pools" ]; then
   warn "existing ResourceClaimTemplates and ResourceClaims not checked (the pools were not read: see check 14)"
 else
-  ec_tmpl='{range .items[*]}{"template|"}{.metadata.namespace}{"/"}{.metadata.name}{"|"}{.metadata.labels.app\.kubernetes\.io/part-of}{"|"}{.metadata.ownerReferences[*].kind}{"|"}{.spec.spec.devices.requests[*].exactly.deviceClassName}{" "}{.spec.spec.devices.requests[*].firstAvailable[*].deviceClassName}{"\n"}{end}'
-  ec_claim='{range .items[*]}{"claim|"}{.metadata.namespace}{"/"}{.metadata.name}{"|"}{.metadata.labels.app\.kubernetes\.io/part-of}{"|"}{.metadata.ownerReferences[?(@.controller==true)].kind}{"/"}{.metadata.ownerReferences[?(@.controller==true)].name}{"/"}{.metadata.ownerReferences[?(@.controller==true)].uid}{"|"}{.spec.devices.requests[*].exactly.deviceClassName}{" "}{.spec.devices.requests[*].firstAvailable[*].deviceClassName}{"\n"}{end}'
+  ec_tmpl='{range .items[*]}{"template|"}{.metadata.namespace}{"/"}{.metadata.name}{"|"}{.metadata.labels.app\.kubernetes\.io/part-of}{"|"}{.metadata.ownerReferences[*].kind}{"|"}{range .spec.spec.devices.requests[*]}{.exactly.deviceClassName}{"+"}{.exactly.adminAccess}{" "}{.firstAvailable[*].deviceClassName}{" "}{end}{"\n"}{end}'
+  ec_claim='{range .items[*]}{"claim|"}{.metadata.namespace}{"/"}{.metadata.name}{"|"}{.metadata.labels.app\.kubernetes\.io/part-of}{"|"}{.metadata.ownerReferences[?(@.controller==true)].kind}{"/"}{.metadata.ownerReferences[?(@.controller==true)].name}{"/"}{.metadata.ownerReferences[?(@.controller==true)].uid}{"|"}{range .spec.devices.requests[*]}{.exactly.deviceClassName}{"+"}{.exactly.adminAccess}{" "}{.firstAvailable[*].deviceClassName}{" "}{end}{"\n"}{end}'
   # The reservations; none before the install (no CRD yet), so no claim is
   # skipped then.
   ec_gr="$(oc get gpureservations.opengpuaas.io -A -o 'jsonpath={range .items[*]}{"@@gr "}{.metadata.namespace}{" "}{.metadata.name}{" "}{.metadata.uid}{"\n"}{end}' 2>/dev/null || true)"
@@ -1578,11 +1623,14 @@ else
      ! ec_c="$(oc get resourceclaims.resource.k8s.io -A -o "jsonpath=$ec_claim" 2>/dev/null)"; then
     warn "cannot list the ResourceClaimTemplates and ResourceClaims of every namespace to find those for the pools or the protected classes"
   else
-    ec_out="$(printf '%s\n%s\n%s\n' "$ec_gr" "$ec_t" "$ec_c" | tr -d '\r' | awk -v classes="$pc_pools,$pc_protected" "$ec_awk")"
+    ec_all="$(printf '%s\n%s\n%s\n' "$ec_gr" "$ec_t" "$ec_c" | tr -d '\r' | awk -v classes="$pc_pools,$pc_protected" -v protected="$pc_protected" "$ec_awk")"
+    ec_out="$(printf '%s\n' "$ec_all" | grep -v '^@@expected ' | tr '\n' ';' | sed 's/;*$//; s/;/; /g')"
+    ec_exp="$(printf '%s\n' "$ec_all" | sed -n 's/^@@expected //p' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
+    ec_exp="${ec_exp:+. Not counted, admin access to a protected class only, which Kubernetes allows only in the namespaces check 21 lists (the DCGM exporter and validator of the GPU Operator): $ec_exp}"
     if [ -n "$ec_out" ]; then
-      warn "ResourceClaimTemplates and ResourceClaims for the pools or the protected classes that are not OpenGPUaaS's own: $(printf '%s\n' "$ec_out" | tr '\n' ';' | sed 's/;$//; s/;/; /g'). The write protection refuses new ones, but anyone who can create pods in their namespaces gets a claim from an existing template: delete those that no platform component needs, and keep pod creation in the others (the GPU Operator's nvidia-gpu-operator) to cluster administrators (docs/install.md, \"Prerequisites\")"
+      warn "ResourceClaimTemplates and ResourceClaims for the pools or the protected classes that are not OpenGPUaaS's own: $ec_out. The write protection refuses new ones, but anyone who can create pods in their namespaces gets a claim from an existing template: delete those that no platform component needs, and keep pod creation in the others (the GPU Operator's nvidia-gpu-operator) to cluster administrators (docs/install.md, \"Prerequisites\")$ec_exp"
     else
-      pass "no ResourceClaimTemplate or ResourceClaim requests a pool or a protected class, apart from the controller's claims"
+      pass "no ResourceClaimTemplate or ResourceClaim requests a pool or a protected class, apart from the controller's claims$ec_exp"
     fi
   fi
 fi
