@@ -62,3 +62,15 @@ spec:
           annotations:
             summary: A card of pool {{ $labels.pool }} is unhealthy ({{ $labels.reason }})
             description: The driver reports a card of pool {{ $labels.pool }} faulty ({{ $labels.reason }}). It takes no new reservation until the driver reports it healthy again.
+        # 5. No portal reports the fence at all (every portal down, or its
+        # read refused or failing): alert 0 cannot fire without a series, so
+        # this warns that the state is unknown. The portal reads the fence at
+        # start, so a rollout does not trip it.
+        - alert: OpenGPUaaSLabelFenceUnknown
+          expr: absent(opengpuaas_namespace_label_fence_present)
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: No portal reports the namespace label fence
+            description: No portal has read namespace-label-fence for 15 minutes (the portal is down, or its read fails; its log says why), so the alert on a missing fence cannot fire.

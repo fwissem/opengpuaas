@@ -23,9 +23,10 @@ var (
 		"opengpuaas_waiting_list_oldest_seconds":   {"pool", "size"},
 		"opengpuaas_cards_unhealthy":               {"pool", "reason"},
 	}
-	alertLabelValues = map[string][]string{
-		"result": {"written", "skipped", "conflict", "failed", "dropped", "capped"},
-		"reason": {"user", "list", "other"},
+	// alertLabelValues are keyed by metric and label.
+	alertLabelValues = map[string]map[string][]string{
+		"opengpuaas_usage_history_writes_total":    {"result": {"written", "skipped", "conflict", "failed", "dropped", "capped"}},
+		"opengpuaas_portal_signouts_refused_total": {"reason": {"user", "list", "other"}},
 	}
 	alertSelector = regexp.MustCompile(`([A-Za-z_:][A-Za-z0-9_:]*)\{([^}]*)\}`)
 	alertMatcher  = regexp.MustCompile(`([A-Za-z_][A-Za-z0-9_]*)\s*(?:=~|!~|!=|=)\s*"([^"]*)"`)
@@ -50,7 +51,7 @@ func checkAlertLabels(t *testing.T, alert, expr string, names []string) {
 			if !slices.Contains(have, m[1]) {
 				t.Errorf("%s: %q matches the label %s, which %s does not carry (%v)", alert, expr, m[1], sel[1], have)
 			}
-			if vals, ok := alertLabelValues[m[1]]; ok && !slices.Contains(vals, m[2]) {
+			if vals, ok := alertLabelValues[sel[1]][m[1]]; ok && !slices.Contains(vals, m[2]) {
 				t.Errorf("%s: %q matches %s=%q, a value the code never sets (%v)", alert, expr, m[1], m[2], vals)
 			}
 		}
@@ -67,7 +68,7 @@ func checkAlertLabels(t *testing.T, alert, expr string, names []string) {
 // TestAlertsUseOnlyServedMetrics (C3-15): every expression of the shipped
 // PrometheusRule selects only series the controller or the portal serves, so
 // no alert watches a name that never exists. The component lists the file and
-// the alerts are the five the administrator guide names.
+// the alerts are the five the administrator guide names, and one for a fence nobody reports.
 func TestAlertsUseOnlyServedMetrics(t *testing.T) {
 	// serial: gathers the package counters
 	allowed := registeredNames(t)
@@ -109,7 +110,7 @@ func TestAlertsUseOnlyServedMetrics(t *testing.T) {
 			checkAlertLabels(t, r.Alert, r.Expr, names)
 		}
 	}
-	want := []string{"OpenGPUaaSLabelFenceMissing", "OpenGPUaaSHistoryWritesFailed", "OpenGPUaaSSignOutListFull", "OpenGPUaaSWaitingListStuck", "OpenGPUaaSCardUnhealthy"}
+	want := []string{"OpenGPUaaSLabelFenceMissing", "OpenGPUaaSHistoryWritesFailed", "OpenGPUaaSSignOutListFull", "OpenGPUaaSWaitingListStuck", "OpenGPUaaSCardUnhealthy", "OpenGPUaaSLabelFenceUnknown"}
 	if !slices.Equal(alerts, want) {
 		t.Errorf("alerts = %v, want %v, in this order (the kustomization's patch example counts on it)", alerts, want)
 	}

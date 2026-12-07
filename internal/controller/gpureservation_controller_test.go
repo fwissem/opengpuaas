@@ -1631,37 +1631,58 @@ func TestPoolStateUnreadable(t *testing.T) {
 	}
 }
 
-// TestQuietConflict (C3-14): a pure update conflict, wrapped, is a quiet
-// requeue (controller-runtime logs a returned error at ERROR) and is counted;
-// a conflict joined with another error, any other error, and a conflict that
-// repeats maxConflictRun times for one object stay errors.
+// TestQuietConflict (C3-14): an update conflict is a quiet requeue
+// (controller-runtime logs a returned error at ERROR), however it is wrapped:
+// by %w, or by errors.Join with nil (reconcileActive joins its error with the
+// team, pool and rule errors, nil on the common path) or with another
+// conflict. A conflict joined with a real error, and any other error, stay
+// errors.
 func TestQuietConflict(t *testing.T) {
 	conflict := apierrors.NewConflict(schema.GroupResource{Group: "opengpuaas.io", Resource: "gpureservations"}, "r", errors.New("the object has been modified"))
 	other := errors.New("boom")
-	joined := errors.Join(other, fmt.Errorf("patch status: %w", conflict))
+	joinedWithError := errors.Join(other, fmt.Errorf("patch status: %w", conflict))
 	for _, tt := range []struct {
 		name    string
 		err     error
 		wantErr error
 		wantReq time.Duration
-		counted float64
 	}{
-		{"no error", nil, nil, 0, 0},
-		{"wrapped conflict", fmt.Errorf("remove finalizer: %w", conflict), nil, conflictRequeue, 1},
-		{"joined conflict", joined, joined, 0, 0},
-		{"other error", other, other, 0, 0},
+		{"no error", nil, nil, 0},
+		{"wrapped conflict", fmt.Errorf("remove finalizer: %w", conflict), nil, conflictRequeue},
+		{"conflict joined with nil", errors.Join(fmt.Errorf("patch: %w", conflict), nil, nil), nil, conflictRequeue},
+		{"active path join", errors.Join(errors.Join(conflict, nil), nil), nil, conflictRequeue},
+		{"conflicts joined", errors.Join(conflict, fmt.Errorf("delete: %w", conflict)), nil, conflictRequeue},
+		{"conflict joined with an error", joinedWithError, joinedWithError, 0},
+		{"other error", other, other, 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			before := plainCounter(t, reconcileConflicts)
 			key := types.NamespacedName{Namespace: "ns", Name: tt.name}
 			res, err := quietConflict(key, ctrl.Result{}, tt.err)
 			if err != tt.wantErr || res.RequeueAfter != tt.wantReq {
 				t.Errorf("quietConflict = %v, %v; want %v, %v", res, err, tt.wantReq, tt.wantErr)
 			}
-			if got := plainCounter(t, reconcileConflicts) - before; got != tt.counted {
-				t.Errorf("conflicts counted = %v, want %v", got, tt.counted)
-			}
 		})
+	}
+}
+
+// TestQuietConflictCountsQuietOnes: the manager of the suite reconciles
+// in the background and may count a conflict of its own, so the counter is
+// compared with >=.
+func TestQuietConflictCountsQuietOnes(t *testing.T) {
+	conflict := apierrors.NewConflict(schema.GroupResource{Group: "opengpuaas.io", Resource: "gpureservations"}, "r", errors.New("modified"))
+	key := types.NamespacedName{Namespace: "ns", Name: "counted"}
+	before := plainCounter(t, reconcileConflicts)
+	for i := 0; i < maxConflictRun; i++ {
+		if _, err := quietConflict(key, ctrl.Result{}, conflict); err != nil {
+			t.Fatal(err)
+		}
+	}
+	quiet := plainCounter(t, reconcileConflicts)
+	if quiet-before < maxConflictRun {
+		t.Errorf("counted %v quiet conflicts, want at least %d", quiet-before, maxConflictRun)
+	}
+	if _, err := quietConflict(key, ctrl.Result{}, conflict); err == nil {
+		t.Fatal("the conflict past the run is still quiet")
 	}
 }
 

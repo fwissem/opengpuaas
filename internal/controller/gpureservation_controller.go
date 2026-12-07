@@ -2022,24 +2022,41 @@ var conflictRuns = struct {
 	n map[types.NamespacedName]int
 }{n: map[types.NamespacedName]int{}}
 
-// pureConflict tells that err is an update conflict and nothing else: a
-// joined error carries another failure that must stay visible.
+// pureConflict tells that err is an update conflict and nothing else: every
+// non-nil leaf of the error, through %w wraps and errors.Join trees, is a
+// conflict. reconcileActive joins its error with the team, pool and rule
+// errors, nil on the common path, so a join of one conflict is a conflict; a
+// conflict joined with another failure keeps that failure visible.
 func pureConflict(err error) bool {
-	for e := err; e != nil; e = errors.Unwrap(e) {
-		if _, joined := e.(interface{ Unwrap() []error }); joined {
-			return false
+	switch e := err.(type) {
+	case nil:
+		return false
+	case interface{ Unwrap() []error }:
+		leaves := 0
+		for _, l := range e.Unwrap() {
+			if l == nil {
+				continue
+			}
+			if !pureConflict(l) {
+				return false
+			}
+			leaves++
 		}
+		return leaves > 0
+	}
+	if inner := errors.Unwrap(err); inner != nil {
+		return pureConflict(inner)
 	}
 	return apierrors.IsConflict(err)
 }
 
 // quietConflict turns an update conflict into a short requeue: the object
 // changed under the reconcile, which is no fault, and controller-runtime logs
-// every returned error at ERROR. Each one is counted
+// every returned error at ERROR. Each quiet one is counted
 // (opengpuaas_reconcile_conflicts_total). The conflict of the maxConflictRun+1
-// th reconcile of the object in a row is returned, so the workqueue's backoff
-// and the ERROR line come back for a conflict that does not resolve. Any
-// other outcome resets the run.
+// th reconcile of the object in a row is returned and not counted, so the
+// workqueue's backoff and the ERROR line come back for a conflict that does
+// not resolve. Any other outcome resets the run.
 func quietConflict(key types.NamespacedName, res ctrl.Result, err error) (ctrl.Result, error) {
 	conflictRuns.Lock()
 	defer conflictRuns.Unlock()
@@ -2047,11 +2064,11 @@ func quietConflict(key types.NamespacedName, res ctrl.Result, err error) (ctrl.R
 		delete(conflictRuns.n, key)
 		return res, err
 	}
-	reconcileConflicts.Inc()
 	conflictRuns.n[key]++
 	if conflictRuns.n[key] > maxConflictRun {
 		return res, err
 	}
+	reconcileConflicts.Inc()
 	return ctrl.Result{RequeueAfter: conflictRequeue}, nil
 }
 
