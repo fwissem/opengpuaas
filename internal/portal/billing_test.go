@@ -796,3 +796,26 @@ func TestBillingPoolTitlesAndTotalFromOneRead(t *testing.T) {
 		t.Errorf("the page is not as of the rows' computation:\n%s", textOf(mainContent(body)))
 	}
 }
+
+// TestBillingUnknownTeamIs404ForTheAdministratorToo (C3-13, decision 60): a
+// team that does not exist and has no record in the month is 404 for an
+// administrator, as for a user; a team that exists but used nothing still
+// gets its empty report.
+func TestBillingUnknownTeamIs404ForTheAdministratorToo(t *testing.T) {
+	t.Parallel()
+	s, _ := newBillingServer(t)
+	for _, path := range []string{
+		"/api/v1/billing/2026-01/teams/nope",
+		"/api/v1/billing/2026-01/teams/nope/report.csv",
+		"/api/v1/billing/2026-01/teams/nope/intervals.csv",
+	} {
+		for _, user := range []string{"root", "alice"} {
+			if rec := s.do("GET", path, user); rec.Code != http.StatusNotFound {
+				t.Errorf("GET %s as %s: %d, want 404", path, user, rec.Code)
+			}
+		}
+	}
+	if rec := s.do("GET", "/api/v1/billing/2026-01/teams/team-c/report.csv", "root"); rec.Code != http.StatusOK {
+		t.Errorf("root, team-c (exists, used nothing): %d, want 200", rec.Code)
+	}
+}

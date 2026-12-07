@@ -119,6 +119,20 @@ func (s *Server) refuseNotFound(w http.ResponseWriter, r *http.Request) {
 		back: routeInventory, backText: "Back to the inventory", anonymous: true})
 }
 
+// refuseReleased answers 404 for a reservation of a namespace the user may
+// act in that is gone: released in another tab, or never there. It says so
+// and leads to the page that lists the reservations (My namespaces, or the
+// Admin view), not to the inventory.
+func (s *Server) refuseReleased(w http.ResponseWriter, r *http.Request) {
+	back, backText := routeNamespacesPage, "Back to My namespaces"
+	if isAdminPath(r.URL.Path) {
+		back, backText = routeAdmin, "Back to Admin"
+	}
+	s.refuse(w, r, refusal{code: http.StatusNotFound, plain: "not found", title: "Already released",
+		text: "This reservation was already released, or it never existed. Nothing is left to change.",
+		back: back, backText: backText, anonymous: true})
+}
+
 // refuseUnavailable answers 503: an access review, the identity or the
 // cluster's API did not answer.
 func (s *Server) refuseUnavailable(w http.ResponseWriter, r *http.Request) {

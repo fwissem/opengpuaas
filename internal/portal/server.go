@@ -439,6 +439,8 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case allow == "":
 		s.refuseNotFound(w, r)
+	case !known && isAdminPath(r.URL.Path) && (r.Method == http.MethodGet || r.Method == http.MethodHead) && s.unknownPostOnlyObject(r):
+		s.refuseNotFound(w, r)
 	case !known || (r.Method != http.MethodGet && r.Method != http.MethodHead):
 		w.Header().Set("Allow", allow)
 		s.refuseMethod(w, r)

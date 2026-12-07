@@ -441,6 +441,9 @@ func (s *Server) handleBillingTeam(f billingFile) http.HandlerFunc {
 					rows = append(rows, row)
 				}
 			}
+			if s.teamGone(w, r, c, team, len(rows)) {
+				return
+			}
 			file += "-intervals." + f.ext
 			s.sendBilling(w, r, len(rows), file, func(out io.Writer) error {
 				if f.ext == "csv" {
@@ -457,6 +460,9 @@ func (s *Server) handleBillingTeam(f billingFile) http.HandlerFunc {
 			if l.Team == team {
 				lines = append(lines, l)
 			}
+		}
+		if s.teamGone(w, r, c, team, len(lines)) {
+			return
 		}
 		file += "-report." + f.ext
 		if f.ext == "" {
@@ -789,4 +795,25 @@ func keyText(group string, k billing.Key, cat *pools.Catalog) string {
 		return cmp.Or(k.Model, "unknown")
 	}
 	return k.Kind
+}
+
+// teamGone answers 404 for an administrator's request for a team that has
+// no row in the month (n is 0) and does not exist in the cluster: a user's
+// team always exists, an administrator may name anything. A team that is gone
+// but has rows keeps its report. It returns whether it answered.
+func (s *Server) teamGone(w http.ResponseWriter, r *http.Request, c billingCaller, team string, n int) bool {
+	if !c.admin || n > 0 {
+		return false
+	}
+	td, err := s.readTeams(r.Context())
+	if err != nil {
+		s.log.Error("reading the teams failed", "error", err)
+		s.refuseUnavailable(w, r)
+		return true
+	}
+	if td.known(team) {
+		return false
+	}
+	s.refuseNotFound(w, r)
+	return true
 }

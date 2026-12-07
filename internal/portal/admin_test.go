@@ -1599,3 +1599,21 @@ func TestAdminHistoryShowsTheMIGSwitches(t *testing.T) {
 		t.Errorf("the history lacks the switch:\n%s", regexp.MustCompile(`(?s)<h2>History</h2>.*?</table>`).FindString(body))
 	}
 }
+
+// TestAdminGetOfAnUnknownPostOnlyObjectIs404 (C3-12, decision 60): a GET of
+// the POST-only page of a pool or a namespace that does not exist is 404,
+// like /admin/teams/nope, never 405; a known one keeps its 405.
+func TestAdminGetOfAnUnknownPostOnlyObjectIs404(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	for path, want := range map[string]int{
+		"/admin/pools/nope.example.com": http.StatusNotFound,
+		"/admin/namespaces/nope":        http.StatusNotFound,
+		"/admin/pools/pool-a":           http.StatusMethodNotAllowed,
+		"/admin/namespaces/team-b":      http.StatusMethodNotAllowed,
+	} {
+		if rec := s.do("GET", path, "root"); rec.Code != want {
+			t.Errorf("GET %s: %d, want %d", path, rec.Code, want)
+		}
+	}
+}
