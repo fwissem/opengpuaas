@@ -321,7 +321,7 @@ func TestPreflightMIGModeFixtures(t *testing.T) {
 // the controller's and OpenShift's deployer ServiceAccounts may create pods
 // there (expected, decision 52) and exec into them (not expected), so may a
 // deployer ServiceAccount of another namespace, three users may change its
-// pods or watch its Secrets, and the controller has a
+// pods (also by patching their ephemeral containers) or watch its Secrets, and the controller has a
 // long-lived token Secret. Anything else fails.
 const fullRunStub = `args="$*"
 case "$args" in
@@ -342,6 +342,7 @@ api-resources*) printf 'resourceslices.resource.k8s.io\ndeviceclasses.resource.k
 "adm policy who-can patch pods -n opengpuaas -o json") echo '{"users": ["carol"], "groups": []}' ;;
 "adm policy who-can update pods -n opengpuaas -o json") echo '{"users": ["erin"], "groups": []}' ;;
 "adm policy who-can watch secrets -n opengpuaas -o json") echo '{"users": ["dave"], "groups": []}' ;;
+"adm policy who-can patch pods --subresource=ephemeralcontainers -n opengpuaas -o json") echo '{"users": ["frank"], "groups": []}' ;;
 "adm policy who-can create pods --subresource=exec -n opengpuaas -o json")
   echo '{"users": ["system:serviceaccount:opengpuaas:opengpuaas-controller", "system:serviceaccount:opengpuaas:deployer"], "groups": []}' ;;
 "adm policy who-can escalate "*) echo '{"users": [], "groups": ["system:masters"]}' ;;
@@ -421,6 +422,7 @@ func TestPreflightLiveRun(t *testing.T) {
 				"user carol (patch:pods, namespace opengpuaas)",
 				"user erin (update:pods, namespace opengpuaas)",
 				"user dave (watch:secrets, namespace opengpuaas)",
+				"user frank (patch:pods/ephemeralcontainers, namespace opengpuaas)",
 				"WARN  controller token: long-lived token Secrets exist for the product's ServiceAccounts in namespace opengpuaas: opengpuaas-controller-token-abc (opengpuaas-controller)")
 			for _, w := range want {
 				if !strings.Contains(out, w) {

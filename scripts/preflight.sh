@@ -1080,8 +1080,9 @@ fi
 #    attach to or port-forward to the pods of the application namespace
 #    (who-can, filtered by check 16's rule, nothing acknowledged; creating
 #    pods by the controller's and by OpenShift's deployer ServiceAccount of
-#    the namespace, in the namespace only, is expected and not counted,
-#    decision 52);
+#    the namespace is expected and not counted, decision 52; the question is
+#    asked in the namespace, so a cluster-wide grant answers as the same right
+#    and is not counted either, it gives nothing more there);
 #  - no long-lived token Secret (type kubernetes.io/service-account-token) of
 #    the controller's or the portal's ServiceAccount: their pods use
 #    projected tokens, which expire and rotate.
@@ -1099,7 +1100,7 @@ if [ -n "$tk_nso" ]; then
   # then impersonation cluster-wide. Each answer's verb becomes
   # "verb:resource", so the report says which right a subject holds.
   tk_q=("create pods/exec" "create pods/attach" "create pods/portforward" "update pods/ephemeralcontainers"
-    "create serviceaccounts/token" "impersonate serviceaccounts" "create pods" "patch pods" "update pods"
+    "patch pods/ephemeralcontainers" "create serviceaccounts/token" "impersonate serviceaccounts" "create pods" "patch pods" "update pods"
     "create secrets" "get secrets" "list secrets" "watch secrets" "update deployments.apps" "patch deployments.apps")
   nw_dir="$(mktemp -d)"
   nw_n=0
