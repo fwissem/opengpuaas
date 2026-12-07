@@ -384,6 +384,31 @@ func TestVersionPollFillsNoUserCache(t *testing.T) {
 	if v := pollVersion(t, s, "root"); v.Approvals == nil || v.V != root.V || s.sar.count() != r2 {
 		t.Errorf("past the window the administrator's poll answered %s (was %s) with %d reviews", v.raw, root.raw, s.sar.count()-r2)
 	}
+	// The remembered answer lasts liveSetTTL, no longer.
+	s.clk.Advance(liveSetTTL + time.Second)
+	if v := pollVersion(t, s, "root"); v.Approvals != nil {
+		t.Errorf("past liveSetTTL the poll still answers the administrator's version: %s", v.raw)
+	}
+}
+
+// An answer the poll took from the user's remembered one is not remembered
+// again (RULE 0 re-check, M1): polling every step keeps no administrator
+// answer alive past liveSetTTL after the last fresh one.
+func TestVersionPollFallbackEnds(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	cfg := testConfig()
+	s.do(http.MethodGet, routeInventory, "root")
+	if v := pollVersion(t, s, "root"); v.Approvals == nil {
+		t.Fatalf("a warm administrator's poll carries no approvals: %s", v.raw)
+	}
+	for elapsed := time.Duration(0); elapsed <= liveSetTTL+cfg.SARCacheTTL; elapsed += cfg.SARCacheTTL {
+		s.clk.Advance(cfg.SARCacheTTL)
+		pollVersion(t, s, "root")
+	}
+	if v := pollVersion(t, s, "root"); v.Approvals != nil {
+		t.Errorf("polling alone kept the administrator's answer past liveSetTTL: %s", v.raw)
+	}
 }
 
 // A namespace without a team is listed but shows no reservation (decision

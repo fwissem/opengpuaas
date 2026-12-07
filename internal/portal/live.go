@@ -87,15 +87,20 @@ func (s *Server) pageVersion(r *http.Request, id auth.Identity) string {
 // user's liveSet, else that part is empty.
 func (s *Server) liveVersion(ctx context.Context, id auth.Identity, inv *InventoryView) versionResponse {
 	known, hasKnown := s.liveSets.Get(id.Key())
-	admin, ok := s.checker.Cached(id, auth.AdminVerb, auth.APIGroup, auth.AdminResource, "", "")
-	if !ok && hasKnown {
+	admin, adminFresh := s.checker.Cached(id, auth.AdminVerb, auth.APIGroup, auth.AdminResource, "", "")
+	if !adminFresh && hasKnown {
 		admin = known.admin
 	}
+	// An answer taken from the remembered one is not remembered again: only
+	// a fresh one renews it, so a withdrawn right ends after liveSetTTL.
 	var mine map[string]bool
 	switch l, ok := s.namespaces.Cached(id); {
 	case admin:
-		s.liveSets.Set(id.Key(), &liveSet{admin: true})
+		if adminFresh {
+			s.liveSets.Set(id.Key(), &liveSet{admin: true})
+		}
 	case ok:
+		fresh := true
 		mine = make(map[string]bool, len(l.Namespaces))
 		for _, n := range l.Namespaces {
 			// A namespace without a team shows no reservation (N1).
@@ -106,9 +111,12 @@ func (s *Server) liveVersion(ctx context.Context, id auth.Identity, inv *Invento
 				mine[n.Name] = can
 			} else if hasKnown {
 				mine[n.Name] = known.mine[n.Name]
+				fresh = false
 			}
 		}
-		s.liveSets.Set(id.Key(), &liveSet{mine: mine})
+		if fresh {
+			s.liveSets.Set(id.Key(), &liveSet{mine: mine})
+		}
 	case hasKnown:
 		mine = known.mine
 	}
