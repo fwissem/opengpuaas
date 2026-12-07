@@ -325,6 +325,11 @@ const (
 	// ReasonUnknownSize means no device of the pool has the memory size in
 	// spec.memory, as the driver's ResourceSlices publish them.
 	ReasonUnknownSize = "UnknownSize"
+	// ReasonNoDevicePublished is a pending reason of condition Reserved: the
+	// pool's driver publishes no device at all right now (a GPU node down or
+	// restarting), so the size cannot be judged; the reservation waits for
+	// the driver to publish again (decision 50).
+	ReasonNoDevicePublished = "NoDevicePublished"
 	// ReasonNoCapacity means the pool offers the size but no device of that
 	// size is free now; the reservation waits for a release.
 	ReasonNoCapacity = "NoCapacity"
