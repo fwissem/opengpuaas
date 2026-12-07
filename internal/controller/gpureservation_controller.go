@@ -334,6 +334,7 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	tp.migModeChanged = p.Notify
 	demandFigures.Load().SetNotify(p.Notify)
 	p.history = r.history
+	p.nodeReader, p.recorder = r.apiReader, r.recorder
 	if err := mgr.Add(p); err != nil {
 		return fmt.Errorf("add the sizes publisher: %w", err)
 	}
@@ -367,8 +368,7 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	if src != nil {
 		a := r.cfg.Activity
-		p := newUsagePoller(mgr.GetCache(), src, usage.Attributes{UUID: a.UUIDAttributes, Instance: a.InstanceAttribute},
-			a.Interval, r.idleSettings, r.usageChanged)
+		p := newUsagePoller(mgr.GetCache(), src, activityAttributes(a), a.Interval, r.idleSettings, r.usageChanged)
 		p.history = r.history
 		r.usage.Store(p)
 		if err := mgr.Add(p); err != nil {
@@ -377,6 +377,17 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	return nil
 }
+
+// activityAttributes are the device attributes the usage poller joins
+// readings by: the configured ones, and the NVIDIA driver's MIG profile
+// for the slices no instance attribute names (decision 59).
+func activityAttributes(a ActivityConfig) usage.Attributes {
+	return usage.Attributes{UUID: a.UUIDAttributes, Instance: a.InstanceAttribute, Profile: activityProfileAttribute}
+}
+
+// activityProfileAttribute is the device attribute of NVIDIA's DRA driver
+// that carries a MIG device's profile (1g.10gb).
+const activityProfileAttribute = "profile"
 
 // newActivitySource builds the source of the activity configuration, nil
 // for none. The simulated source reads its ConfigMap through reader in the

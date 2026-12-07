@@ -195,6 +195,9 @@ func (p *usagePoller) poll(ctx context.Context) (err error) {
 		}
 	}
 	devices := usage.IndexDevices(slices.Items)
+	if readErr == nil {
+		devices.MatchProfiles(readings, p.attrs)
+	}
 	sizes := map[string][]resource.Quantity{}
 	for _, gp := range gps.Items {
 		sizes[gp.Name] = gp.Status.Sizes
@@ -202,6 +205,7 @@ func (p *usagePoller) poll(ctx context.Context) (err error) {
 	settings := p.settings()
 
 	var due []*v1alpha1.GPUReservation
+	var turnedUnknown []unknownUsage
 	unmatched := 0
 	// The history's hand-off: one key and at most one sample per measured
 	// reservation, numbers only.
@@ -227,11 +231,19 @@ func (p *usagePoller) poll(ctx context.Context) (err error) {
 			allocated := results[types.NamespacedName{Namespace: ga.Namespace, Name: ClaimName(ga.Name)}]
 			var devs []usage.Device
 			devs, ok = usage.DevicesOf(allocated, devices, p.attrs)
+			why := whyNotNamed
 			if ok {
 				rs, ok = usage.Lookup(readings, devs)
+				why = whyNotRead
+			}
+			if len(allocated) == 0 {
+				why = whyNoAllocation
 			}
 			if !ok {
 				unmatched += len(allocated)
+				if f.UnknownSince.IsZero() {
+					turnedUnknown = append(turnedUnknown, unknownUsage{ga: ga, why: why, devices: allocated})
+				}
 			} else {
 				samples[key] = reservationSample(rs, devs)
 			}
@@ -253,6 +265,7 @@ func (p *usagePoller) poll(ctx context.Context) (err error) {
 	if readErr == nil {
 		activityDevicesUnmatched.WithLabelValues().Set(float64(unmatched))
 	}
+	logTurnedUnknown(ctx, turnedUnknown)
 	if p.history != nil {
 		p.history.observe(now, window, measuredKeys, samples, readings, devices, p.attrs)
 	}
@@ -269,6 +282,38 @@ func (p *usagePoller) poll(ctx context.Context) (err error) {
 		}
 	}
 	return srcErr
+}
+
+// Why a reservation's usage is unknown with the source up.
+const (
+	whyNoAllocation = "its claim has no allocation in the cache yet"
+	whyNotNamed     = "a device cannot be named: it is in no published slice, or it is a MIG slice whose GPU instance " +
+		"no attribute gives and whose profile is not the only one of its kind on the card in both the slices and the readings"
+	whyNotRead = "the activity source reports no reading for a device"
+)
+
+// unknownUsage is a reservation whose usage turned unknown in a poll that
+// read the source.
+type unknownUsage struct {
+	ga      *v1alpha1.GPUReservation
+	why     string
+	devices []resourcev1.DeviceRequestAllocationResult
+}
+
+// logTurnedUnknown logs at info level each reservation whose usage turned
+// unknown while the source could be read, with why: once when it turns so,
+// not at every poll (the gauge opengpuaas_activity_devices_unmatched counts
+// them).
+func logTurnedUnknown(ctx context.Context, list []unknownUsage) {
+	log := logf.FromContext(ctx).WithName("usage")
+	for _, u := range list {
+		names := make([]string, 0, len(u.devices))
+		for _, d := range u.devices {
+			names = append(names, d.Driver+"/"+d.Pool+"/"+d.Device)
+		}
+		log.Info("the usage is unknown: "+u.why, "reservation", u.ga.Name, "namespace", u.ga.Namespace,
+			"devices", truncatedList(names, maxLoggedIDs))
+	}
 }
 
 // window is the time the next read covers: since the last poll; at the

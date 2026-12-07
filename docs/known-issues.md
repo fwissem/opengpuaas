@@ -17,6 +17,14 @@ Static MIG is the supported mode. A cluster administrator cuts each card's layou
 - Upstream: driver [#1580](https://github.com/kubernetes-sigs/dra-driver-nvidia-gpu/issues/1580) (open); the GPU Operator 26.7 release notes list it as a known issue; documentation change [cloud-native-docs#526](https://github.com/NVIDIA/cloud-native-docs/issues/526) (open).
 - What happens: with GPUCluster, the DCGM exporter and the DRA validator hold admin-access claims on `gpu.nvidia.com` (the whole GPU). A card in MIG mode publishes no whole GPU, so both stay Pending, and admin access on MIG devices is refused when the driver prepares them. There are no GPU metrics.
 - What to do: use the classic route (test it on your cluster first, see [The layout is cut by hand](#the-layout-is-cut-by-hand-and-is-lost-after-a-reboot-or-preemption)), or run a standalone `dcgm-exporter` without claims. Upstream proposes a tainted whole-GPU device for admin claims; follow #1580. OpenGPUaaS runs without metrics: usage, the activity columns and idle release are unavailable until the exporter works (admin guide, [Turn idle release on or off](admin-guide.md#turn-idle-release-on-or-off-and-set-its-delay): with usage unknown, nothing is released as idle). How to point the platform at the exporter is in the install guide, "Monitoring".
+- Seen on the lab (7 December 2026, A100, GPU Operator 26.7.3, DRA driver 0.5.1): both ways work. On the classic route the exporter and validator run in static MIG and serve a series per GPU instance; with GPUCluster, a standalone `dcgm-exporter` (no claim, privileged) serves the same series, but its namespace also needs a Role that lets the platform Prometheus scrape it, and the GPUCluster stays not ready. What the platform then reads is in the next item.
+
+### The exporter's 4.9 series and MIG slices without a GPU instance id
+
+- Upstream: dcgm-exporter 4.9 (shipped with GPU Operator 26.7.3) renamed two series; the DRA driver publishes no GPU instance id on a MIG device (only `uuid`, `parentUUID` and `profile`). No issue filed yet.
+- What happens: the exporter serves `DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO` (was `DCGM_FI_PROF_GR_ENGINE_ACTIVE`) and `DCGM_FI_DEV_FB_USED_BYTES` (bytes; was `DCGM_FI_DEV_FB_USED`, MiB). Each GPU instance is named by its card (`UUID`), its id (`GPU_I_ID`) and its profile (`GPU_I_PROFILE`); no label carries the MIG device's own UUID. The id follows the order the instances were created: the same all-balanced layout got ids 2, 3, 9 and 10 when cut by hand and 1, 5, 13 and 14 when MIG Manager cut it, so it cannot be computed from the device name.
+- What OpenGPUaaS does: it reads both names (the 4.9 one first, never a device twice) and converts the bytes. It matches a MIG slice to its GPU instance by profile when that profile is the only one of its kind on the card and the card shows the same profiles in the slices and in the exporter's series; a reservation on such a slice gets usage figures and idle release. Two slices of one profile on a card (the two `1g.10gb` of an all-balanced A100) cannot be told apart: their reservations stay "usage unknown" and are never released as idle. The controller logs once, at info, each reservation whose usage turns unknown and why, and `opengpuaas_activity_devices_unmatched` counts their devices.
+- What to do: nothing for the names. For idle release on every slice, prefer layouts where each profile appears once per card, or wait for a GPU instance attribute from the driver; if a later driver publishes one, set `--activity-instance-attribute` to its name. A recording-rule bridge that renames the series and maps instances to MIG UUIDs (with `nvidia-smi mig -lgi` on the node) worked on the lab but must be re-run after every re-cut: not a supported setup.
 
 ### Pods keep a claim on a device that is gone
 
@@ -36,6 +44,7 @@ Static MIG is the supported mode. A cluster administrator cuts each card's layou
 - Upstream: NVIDIA's installation documentation. GPUCluster or ClusterPolicy, never both; MIG Manager is managed only by ClusterPolicy; the DRA page does not say how a static layout is configured. "ClusterPolicy and a separate DRA driver" is the older standalone setup, and its support on OpenShift with GPU Operator 26.7 is not confirmed.
 - What happens: with GPUCluster there is no MIG Manager, so the layout is cut by hand and does not survive a reboot or a preemption of the node.
 - What to do: cut the layout again after every reboot (admin guide, "MIG layout lost after a reboot or preemption"). OpenGPUaaS keeps the reservations of a vanished slice, flags them `DevicePublished=False` and counts them until their owner or an administrator deletes them. The classic route, where MIG Manager re-applies the layout from the node label, is the fix; test it on your cluster before you rely on it.
+- Seen on the lab (7 December 2026, OpenShift 4.22, GPU Operator 26.7.3, DRA driver 0.5.1): the classic route with the DRA driver installed beside it works. MIG Manager cuts the layout from `nvidia.com/mig.config=<layout>` (`nvidia.com/mig.config.state=success`), and after a reboot it re-applies the layout by itself, with the same GPU instance ids. On cloud VMs that cannot reset a GPU, MIG Manager needs `WITH_REBOOT=true` (the first switch to MIG mode reboots the node once). After every cut, restart the DRA kubelet plugin pod of the node so that it publishes the new layout; after a reboot it is needed too, see [Empty ResourceSlice on a new node](#empty-resourceslice-on-a-new-node).
 
 ### The GPU Operator's templates are refused by the platform's claim policy
 
@@ -70,15 +79,16 @@ Static MIG is the supported mode. A cluster administrator cuts each card's layou
 ### Empty ResourceSlice on a new node
 
 - Upstream: driver [#1575](https://github.com/kubernetes-sigs/dra-driver-nvidia-gpu/issues/1575) (open; the same symptom was #1008, closed).
-- What happens: a new node (seen on cloud autoscaling) can publish a ResourceSlice with no device until the driver's kubelet plugin pod on that node is restarted. Its pool offers nothing there, and requests that need it wait ("no device published").
-- What to do: preflight check 22 warns about every slice with no device. To see them yourself, use the command of the previous item. Restart the plugin pod of that node:
+- What happens: a new node (seen on cloud autoscaling) can publish a ResourceSlice with no device until the driver's kubelet plugin pod on that node is restarted. Its pool offers nothing there, and requests that need it wait ("no device published"). The same after a reboot on the classic route (seen on the lab, 7 December 2026): the plugin starts before MIG Manager has cut the layout again, publishes an empty slice and does not republish once the layout is back (13 minutes observed), until it is restarted.
+- What OpenGPUaaS does: preflight check 22 warns about every slice with no device at install time. While it runs, the controller counts every node the GPU Operator labels as holding GPUs (`nvidia.com/gpu.present=true` or `nvidia.com/mig.config.state=success`) whose slices of a pool's driver publish no device in `opengpuaas_nodes_without_devices{driver}`, and records a Warning event `NoDevicesPublished` on the node when it turns so (`oc get events -n default --field-selector reason=NoDevicesPublished`). It does not restart the plugin itself. A node where the driver publishes no slice at all is not counted.
+- What to do: alert on `opengpuaas_nodes_without_devices > 0` for 10 minutes. To see the slices yourself, use the command of the previous item. Restart the plugin pod of that node:
 
   ```sh
   oc -n <driver namespace> get pods -o wide --field-selector spec.nodeName=<node>
   oc -n <driver namespace> delete pod <the kubelet plugin pod>
   ```
 
-  Wait until the device column fills. Do this after a driver is ready on a new node, and before you cut its layout.
+  Wait until the device column fills. Do this after a driver is ready on a new node, after a reboot once `nvidia.com/mig.config.state` is `success` again, and before you cut its layout.
 
 ### A faulty GPU is announced healthy after a plugin restart
 
@@ -96,7 +106,7 @@ Static MIG is the supported mode. A cluster administrator cuts each card's layou
 
 - Upstream: dcgm-exporter [#780](https://github.com/NVIDIA/dcgm-exporter/issues/780) (open).
 - What happens: with admin-access claims (the exporter's own, for example), the exporter attributes metrics to those pods too, so a series appears twice for one device, with other `pod` and `namespace` labels.
-- What OpenGPUaaS does: nothing changes. It reads usage with queries that aggregate by the device's UUID (and GPU instance) only (`max by (UUID, GPU_I_ID)`), so the extra series never becomes a second device or a second user, and when two series reach it for one device it keeps the higher value. A test pins it (`TestPrometheusAdminAccessDuplicates`). It joins activity to a reservation through the device, never through the pod. Not measured on a real exporter yet: when the exporter runs on your cluster, compare one device's reading in the portal with the exporter's own value.
+- What OpenGPUaaS does: nothing changes. It reads usage with queries that aggregate by the device's UUID, GPU instance and MIG profile only (`max by (UUID, GPU_I_ID, GPU_I_PROFILE)`), so the extra series never becomes a second device or a second user, and when two series reach it for one device it keeps the higher value. A test pins it (`TestPrometheusAdminAccessDuplicates`). It joins activity to a reservation through the device, never through the pod. Not measured on a real exporter yet: when the exporter runs on your cluster, compare one device's reading in the portal with the exporter's own value.
 
 ### Passthrough support advertises MIG GPUs as vfio devices
 

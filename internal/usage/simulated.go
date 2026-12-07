@@ -3,6 +3,7 @@ package usage
 import (
 	"context"
 	"fmt"
+	"maps"
 	"math"
 	"strings"
 	"time"
@@ -62,9 +63,12 @@ func (s *Simulated) Read(ctx context.Context, _ time.Duration) (map[Device]Readi
 // parseSeries reads DCGM series in Prometheus text format. A device has a
 // reading when it has an activity series: the engine activity (a ratio, as a
 // percent), else the GPU utilisation; its memory is the framebuffer used
-// (MiB, as bytes, saturating), 0 when absent; its power and temperature
-// those of its card (by UUID, any instance label ignored), none when absent.
-// Other series are ignored; of a series given twice, the last value counts.
+// (bytes, or MiB under the older name), 0 when absent; its power and
+// temperature those of its card (by UUID, any instance label ignored), none
+// when absent; its profiles those of its GPU_I_PROFILE labels. Of a device
+// given under both a dcgm-exporter 4.9 name and the older one, the 4.9
+// series counts, as in the Prometheus source's queries. Other series are
+// ignored; of a series given twice, the last value counts.
 func parseSeries(text string, at time.Time) (map[Device]Reading, error) {
 	// The parser needs a final newline, which --from-literal does not write.
 	if text != "" && !strings.HasSuffix(text, "\n") {
@@ -76,7 +80,8 @@ func parseSeries(text string, at time.Time) (map[Device]Reading, error) {
 		return nil, err
 	}
 	values := map[string]map[Device]float64{}
-	for _, name := range []string{metricEngineActive, metricGPUUtil, metricFBUsed, metricPower, metricTemp} {
+	profiles := map[Device]map[string]bool{}
+	for _, name := range []string{metricEngineRatio, metricEngineActive, metricGPUUtil, metricFBUsedBytes, metricFBUsed, metricPower, metricTemp} {
 		f, ok := families[name]
 		if !ok {
 			continue
@@ -88,32 +93,45 @@ func parseSeries(text string, at time.Time) (map[Device]Reading, error) {
 				return nil, fmt.Errorf("%s: value %v is not a non-negative number", name, v)
 			}
 			var d Device
+			var profile string
 			for _, l := range m.GetLabel() {
 				switch l.GetName() {
 				case labelUUID:
 					d.UUID = l.GetValue()
 				case labelInstance:
 					d.Instance = l.GetValue()
+				case labelProfile:
+					profile = l.GetValue()
 				}
 			}
 			if name == metricPower || name == metricTemp {
-				d.Instance = ""
+				d.Instance, profile = "", ""
 			}
 			if d.UUID != "" {
 				values[name][d] = v
+				addProfile(profiles, d, profile)
 			}
 		}
 	}
-	// The engine activity where present, else the GPU utilisation: the or of
-	// the Prometheus source's queries.
+	// The 4.9 engine ratio where present, else the older engine activity,
+	// else the GPU utilisation; the 4.9 bytes where present, else the older
+	// MiB: the ors of the Prometheus source's queries.
 	activity := map[Device]float64{}
-	for d, v := range values[metricGPUUtil] {
-		activity[d] = v
+	for _, name := range []string{metricGPUUtil, metricEngineActive, metricEngineRatio} {
+		scale := 100.0
+		if name == metricGPUUtil {
+			scale = 1
+		}
+		for d, v := range values[name] {
+			activity[d] = scale * v
+		}
 	}
-	for d, v := range values[metricEngineActive] {
-		activity[d] = 100 * v
+	fbMiB := map[Device]float64{}
+	maps.Copy(fbMiB, values[metricFBUsed])
+	for d, v := range values[metricFBUsedBytes] {
+		fbMiB[d] = v / (1 << 20)
 	}
-	return toReadings(activity, activity, values[metricFBUsed], values[metricPower], values[metricTemp], at), nil
+	return toReadings(activity, activity, fbMiB, values[metricPower], values[metricTemp], profiles, at), nil
 }
 
 // value is the sample of a gauge, counter or untyped series.

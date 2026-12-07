@@ -1776,10 +1776,12 @@ top == "metadata:" && /^  name: / { name = $2 }
 top == "metadata:" && /^  namespace: / { nsp = $2 }
 END { flush(); if (found) print "yes" }
 AWK
-# ac_series NAMESPACE: the number of DCGM_FI_DEV_FB_USED series of the
-# namespace, read through the querier's Route with this login's token (sent
-# to curl on its standard input, never on its command line) and the ingress
-# CA; or "?" and why it is not known.
+# ac_series NAMESPACE: the number of framebuffer series of the namespace
+# (DCGM_FI_DEV_FB_USED_BYTES of dcgm-exporter 4.9, else the older
+# DCGM_FI_DEV_FB_USED: the controller reads both), read through the
+# querier's Route with this login's token (sent to curl on its standard
+# input, never on its command line) and the ingress CA; or "?" and why it is
+# not known.
 ac_series() {
   command -v curl >/dev/null 2>&1 || { echo "?curl is not installed"; return; }
   ac_host="$(oc -n openshift-monitoring get route thanos-querier -o jsonpath='{.spec.host}' 2>/dev/null)"
@@ -1788,7 +1790,7 @@ ac_series() {
   [ -n "$ac_tok" ] || { echo "?this login has no token (oc whoami -t)"; return; }
   ac_ca="$(mktemp)"
   oc -n openshift-config-managed get configmap default-ingress-cert -o jsonpath='{.data.ca-bundle\.crt}' >"$ac_ca" 2>/dev/null
-  ac_q="query=count(DCGM_FI_DEV_FB_USED{namespace=\"$1\"})"
+  ac_q="query=count(DCGM_FI_DEV_FB_USED_BYTES{namespace=\"$1\"}) or count(DCGM_FI_DEV_FB_USED{namespace=\"$1\"})"
   if [ -s "$ac_ca" ]; then set -- --cacert "$ac_ca"; else set --; fi
   ac_ans="$(printf 'header = "Authorization: Bearer %s"\n' "$ac_tok" |
     curl -sS --max-time 20 --config - "$@" --get --data-urlencode "$ac_q" "https://$ac_host/api/v1/query" 2>&1)"
@@ -1821,8 +1823,8 @@ case "$ac" in
     ac_n="$(ac_series "$ac_ns")"
     case "$ac_n" in
       \?*) warn "activity source prometheus: the DCGM series were not checked: ${ac_n#\?}" ;;
-      0) warn "activity source prometheus: the Thanos querier holds no DCGM_FI_DEV_FB_USED series with namespace=$ac_ns: is the DCGM exporter running there and scraped? Until it is, every reservation's usage is unknown" ;;
-      *) pass "activity source prometheus: the Thanos querier holds $ac_n DCGM_FI_DEV_FB_USED series with namespace=$ac_ns" ;;
+      0) warn "activity source prometheus: the Thanos querier holds no DCGM framebuffer series (DCGM_FI_DEV_FB_USED_BYTES or DCGM_FI_DEV_FB_USED) with namespace=$ac_ns: is the DCGM exporter running there and scraped? Until it is, every reservation's usage is unknown" ;;
+      *) pass "activity source prometheus: the Thanos querier holds $ac_n DCGM framebuffer series with namespace=$ac_ns" ;;
     esac
     ;;
 esac

@@ -178,39 +178,47 @@ func (p *Prometheus) Read(ctx context.Context, window time.Duration) (map[Device
 	// One evaluation time for the five queries: the poll's.
 	now := time.Now()
 	var values [5]map[Device]float64
+	profiles := map[Device]map[string]bool{}
 	for i, q := range queries(p.namespace, window) {
-		if values[i], err = p.query(ctx, token, q, now); err != nil {
+		if values[i], err = p.query(ctx, token, q, now, profiles); err != nil {
 			return nil, err
 		}
 	}
-	return toReadings(values[0], values[1], values[2], values[3], values[4], now), nil
+	return toReadings(values[0], values[1], values[2], values[3], values[4], profiles, now), nil
 }
 
 // queries are the peak activity, the mean activity (both percent: the
 // engine activity ratio times 100, or else the GPU utilisation) and the
-// peak framebuffer used (MiB), one value per card and GPU instance, then the
-// mean power draw (W) and the highest temperature (°C), one value per card,
-// over the window widened by scrapeSlack. A series the exporter does not
-// give answers an empty vector: no value, not an error. Only the namespace,
-// validated as a DNS label, and the range in seconds enter them.
+// peak framebuffer used (MiB), one value per card, GPU instance and MIG
+// profile, then the mean power draw (W) and the highest temperature (°C),
+// one value per card, over the window widened by scrapeSlack. Each per
+// instance query reads the dcgm-exporter 4.9 name first: the or adds a
+// device of the older name only when the newer one has no series for it,
+// so a device is never read twice; bytes are turned into MiB. A series the
+// exporter does not give answers an empty vector: no value, not an error.
+// Only the namespace, validated as a DNS label, and the range in seconds
+// enter them.
 func queries(namespace string, window time.Duration) [5]string {
 	secs := max(int64((window+time.Second-1)/time.Second), 1) + int64(scrapeSlack/time.Second)
 	series := func(fn, metric, scale string) string {
-		return fmt.Sprintf("max by (%s, %s) (%s(%s{namespace=%q}[%ds])%s)", labelUUID, labelInstance, fn, metric, namespace, secs, scale)
+		return fmt.Sprintf("max by (%s, %s, %s) (%s(%s{namespace=%q}[%ds])%s)",
+			labelUUID, labelInstance, labelProfile, fn, metric, namespace, secs, scale)
 	}
 	card := func(fn, metric string) string {
 		return fmt.Sprintf("max by (%s) (%s(%s{namespace=%q}[%ds]))", labelUUID, fn, metric, namespace, secs)
 	}
 	activity := func(fn string) string {
-		return series(fn, metricEngineActive, " * 100") + " or " + series(fn, metricGPUUtil, "")
+		return series(fn, metricEngineRatio, " * 100") + " or " + series(fn, metricEngineActive, " * 100") +
+			" or " + series(fn, metricGPUUtil, "")
 	}
-	return [5]string{activity("max_over_time"), activity("avg_over_time"), series("max_over_time", metricFBUsed, ""),
+	memory := series("max_over_time", metricFBUsedBytes, " / 1048576") + " or " + series("max_over_time", metricFBUsed, "")
+	return [5]string{activity("max_over_time"), activity("avg_over_time"), memory,
 		card("avg_over_time", metricPower), card("max_over_time", metricTemp)}
 }
 
 // query runs one instant query at the time at and returns its value per
-// device.
-func (p *Prometheus) query(ctx context.Context, token, query string, at time.Time) (map[Device]float64, error) {
+// device, adding the MIG profiles it names to profiles.
+func (p *Prometheus) query(ctx context.Context, token, query string, at time.Time, profiles map[Device]map[string]bool) (map[Device]float64, error) {
 	u := *p.endpoint
 	u.RawQuery = url.Values{
 		"query": {query},
@@ -242,7 +250,7 @@ func (p *Prometheus) query(ctx context.Context, token, query string, at time.Tim
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return nil, fmt.Errorf("the activity source answered %s: %q", resp.Status, truncate(body, 256))
 	}
-	return parseVector(body)
+	return parseVector(body, profiles)
 }
 
 // vector is the answer of an instant query.
@@ -260,11 +268,11 @@ type vector struct {
 }
 
 // parseVector reads an instant vector: the value of each series by its UUID
-// and GPU_I_ID labels. An answer with warnings (a partial answer) is an
-// error. A series without a UUID is left out (it must never read as the zero
-// Device), and so is a value that is not finite; of two series of one
-// device, the higher counts.
-func parseVector(body []byte) (map[Device]float64, error) {
+// and GPU_I_ID labels, and its GPU_I_PROFILE into profiles. An answer with
+// warnings (a partial answer) is an error. A series without a UUID is left
+// out (it must never read as the zero Device), and so is a value that is not
+// finite; of two series of one device, the higher counts.
+func parseVector(body []byte, profiles map[Device]map[string]bool) (map[Device]float64, error) {
 	var v vector
 	if err := json.Unmarshal(body, &v); err != nil {
 		return nil, fmt.Errorf("decode the answer: %w", err)
@@ -292,6 +300,7 @@ func parseVector(body []byte) (map[Device]float64, error) {
 		if d.UUID == "" || !finite(f) {
 			continue
 		}
+		addProfile(profiles, d, s.Metric[labelProfile])
 		if old, seen := out[d]; !seen || f > old {
 			out[d] = f
 		}

@@ -15,46 +15,41 @@ type Attributes struct {
 	// driver's devices carry uuid.
 	UUID []string
 	// Instance gives the GPU instance id of a slice (the simulated driver's
-	// partition). Empty: not known (the NVIDIA driver, until verified on
-	// real GPUs), so a slice of a card reads as unknown.
+	// partition). Empty, or absent on a device: not known (NVIDIA's DRA
+	// driver v0.5.1 publishes none), so the slice is matched by its profile
+	// or reads as unknown.
 	Instance string
+	// Profile gives the MIG profile of a slice (NVIDIA's profile, as
+	// 1g.10gb), by which MatchProfiles matches a slice whose instance no
+	// attribute gives. Empty: no such match.
+	Profile string
 }
 
 // DevicesOf maps a claim's allocation results to monitoring devices through
-// the attributes the devices carry in the driver's ResourceSlices. ok is false
-// when no device is allocated or one of them cannot be named: it is in no
-// slice, carries none of the UUID attributes, has an instance attribute that
-// is neither a string nor an integer, or is a slice of a card whose instance
-// is not known. The reservation is then unknown: never idle.
+// the attributes the devices carry in the driver's ResourceSlices, or the
+// instance MatchProfiles found. ok is false when no device is allocated or
+// one of them cannot be named: it is in no slice, carries none of the UUID
+// attributes, has an instance attribute that is neither a string nor an
+// integer, or is a slice of a card whose instance is not known. The
+// reservation is then unknown: never idle.
 func DevicesOf(results []resourcev1.DeviceRequestAllocationResult, devices DeviceIndex, a Attributes) ([]Device, bool) {
 	if len(results) == 0 {
 		return nil, false
 	}
 	devs := make([]Device, 0, len(results))
 	for _, res := range results {
-		d := devices[deviceKey{res.Driver, res.Pool, res.Device}].device
-		if d == nil {
+		e := devices[deviceKey{res.Driver, res.Pool, res.Device}]
+		if e.device == nil {
 			return nil, false
 		}
-		var out Device
-		found := -1
-		for i, name := range a.UUID {
-			if v, present, ok := attribute(d.Attributes, res.Driver, name); present && ok && v != "" {
-				out.UUID, found = v, i
-				break
-			}
-		}
-		if found < 0 {
+		out, isSlice, ok := monitored(e.device, res.Driver, a)
+		if !ok {
 			return nil, false
 		}
-		if a.Instance != "" {
-			v, present, ok := attribute(d.Attributes, res.Driver, a.Instance)
-			if present && !ok {
-				return nil, false
-			}
-			out.Instance = v
+		if isSlice && out.Instance == "" {
+			out.Instance = e.instance
 		}
-		if found < len(a.UUID)-1 && out.Instance == "" {
+		if isSlice && out.Instance == "" {
 			return nil, false
 		}
 		devs = append(devs, out)
@@ -62,11 +57,117 @@ func DevicesOf(results []resourcev1.DeviceRequestAllocationResult, devices Devic
 	return devs, true
 }
 
+// monitored is a device as its attributes name it: the first UUID attribute
+// present, isSlice when that is any but the last (the card of a slice), and
+// the instance attribute's value. ok is false without a UUID, or with an
+// instance attribute of another type than a string or an integer.
+func monitored(d *resourcev1.Device, driver string, a Attributes) (out Device, isSlice, ok bool) {
+	found := -1
+	for i, name := range a.UUID {
+		if v, present, ok := attribute(d.Attributes, driver, name); present && ok && v != "" {
+			out.UUID, found = v, i
+			break
+		}
+	}
+	if found < 0 {
+		return Device{}, false, false
+	}
+	if a.Instance != "" {
+		v, present, ok := attribute(d.Attributes, driver, a.Instance)
+		if present && !ok {
+			return Device{}, false, false
+		}
+		out.Instance = v
+	}
+	return out, found < len(a.UUID)-1, true
+}
+
+// MatchProfiles finds the GPU instance of each slice whose instance no
+// attribute gives, by its MIG profile (decision 59). NVIDIA's DRA driver
+// (v0.5.1) publishes a slice's card (parentUUID) and profile but no GPU
+// instance id; the exporter names an instance by its card (UUID), id
+// (GPU_I_ID) and profile (GPU_I_PROFILE). The id follows the order the
+// instances were created, not their place on the card (the same layout cut
+// twice got other ids), so no rule derives it from the device name. A slice
+// is matched only when its card shows the same profiles, as many of each, in
+// the newest generation of the slices and in readings, and its profile is
+// the only one of its kind on the card: both sides then name the same
+// instance. Two slices of one profile on a card, a card whose two sides
+// differ (a re-cut, a plugin that has not republished), an instance read
+// with two profiles in the window or a device without a profile leave the
+// card's slices unmatched: unknown, never idle. Call it once per read, on
+// the index of the same poll.
+func (idx DeviceIndex) MatchProfiles(readings map[Device]Reading, a Attributes) {
+	if a.Profile == "" {
+		return
+	}
+	type poolKey struct{ driver, pool string }
+	newest := map[poolKey]int64{}
+	for k, e := range idx {
+		p := poolKey{k.driver, k.pool}
+		newest[p] = max(newest[p], e.generation)
+	}
+	// unsure are the cards one side cannot describe.
+	unsure := map[string]bool{}
+	published := map[string]map[string][]deviceKey{} // card, profile: its slices
+	for k, e := range idx {
+		d, isSlice, ok := monitored(e.device, k.driver, a)
+		if !ok || !isSlice || e.generation != newest[poolKey{k.driver, k.pool}] {
+			continue
+		}
+		profile, present, ok := attribute(e.device.Attributes, k.driver, a.Profile)
+		if !present || !ok || profile == "" {
+			unsure[d.UUID] = true
+			continue
+		}
+		if published[d.UUID] == nil {
+			published[d.UUID] = map[string][]deviceKey{}
+		}
+		published[d.UUID][profile] = append(published[d.UUID][profile], k)
+	}
+	read := map[string]map[string][]string{} // card, profile: its instances
+	for d, r := range readings {
+		if d.UUID == "" || d.Instance == "" {
+			continue
+		}
+		if len(r.Profiles) == 0 {
+			unsure[d.UUID] = true
+		}
+		for _, p := range r.Profiles {
+			if read[d.UUID] == nil {
+				read[d.UUID] = map[string][]string{}
+			}
+			read[d.UUID][p] = append(read[d.UUID][p], d.Instance)
+		}
+	}
+	for card, byProfile := range published {
+		if unsure[card] || len(read[card]) != len(byProfile) {
+			continue
+		}
+		same := true
+		for p, keys := range byProfile {
+			same = same && len(read[card][p]) == len(keys)
+		}
+		if !same {
+			continue
+		}
+		for p, keys := range byProfile {
+			if len(keys) == 1 {
+				e := idx[keys[0]]
+				e.instance = read[card][p][0]
+				idx[keys[0]] = e
+			}
+		}
+	}
+}
+
 type deviceKey struct{ driver, pool, name string }
 
 type indexedDevice struct {
 	device     *resourcev1.Device
 	generation int64
+	// instance is the GPU instance MatchProfiles found; "" when none.
+	instance string
 }
 
 // DeviceIndex holds the devices of the ResourceSlices by driver, resource
@@ -83,7 +184,7 @@ func IndexDevices(slices []resourcev1.ResourceSlice) DeviceIndex {
 		for j := range s.Spec.Devices {
 			k := deviceKey{s.Spec.Driver, s.Spec.Pool.Name, s.Spec.Devices[j].Name}
 			if cur, ok := idx[k]; !ok || s.Spec.Pool.Generation > cur.generation {
-				idx[k] = indexedDevice{&s.Spec.Devices[j], s.Spec.Pool.Generation}
+				idx[k] = indexedDevice{device: &s.Spec.Devices[j], generation: s.Spec.Pool.Generation}
 			}
 		}
 	}

@@ -14,6 +14,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	toolscache "k8s.io/client-go/tools/cache"
+	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -127,6 +128,14 @@ type SizesPublisher struct {
 	// stopWake stops the one-shot refresh armed at the earliest future
 	// maintenance date (wakeAtMaintenance).
 	stopWake func()
+	// nodeReader reads a Node's metadata by name, uncached, for the nodes
+	// whose slices publish no device (flagUnpublishedNodes); nil: no such
+	// check. recorder writes the Warning event on such a node.
+	nodeReader client.Reader
+	recorder   record.EventRecorder
+	// unpublished are the driver/node pairs flagged at the last publish, so
+	// that a node gets one event when it turns so.
+	unpublished map[string]bool
 }
 
 // wakeAtMaintenance arms one refresh just after the earliest future date of
@@ -353,10 +362,11 @@ func (p *SizesPublisher) publish(ctx context.Context) error {
 	}
 	reserved := poolcatalog.ReservedCards(gpuPools.Items, p.pools)
 	maint := poolcatalog.MaintenanceCards(gpuPools.Items, p.pools)
-	pools, err := p.inventories(ctx, reserved, maint)
+	pools, sl, err := p.inventories(ctx, reserved, maint)
 	if err != nil {
 		return err
 	}
+	p.flagUnpublishedNodes(ctx, sl, pools)
 	p.wakeAtMaintenance(gpuPools.Items)
 	if p.started.IsZero() {
 		p.started = p.now()
@@ -467,16 +477,16 @@ func truncatedList(ids []string, max int) string {
 // missing maps to nil. Sizes do not depend on allocations; the claims are
 // read for the free devices of the pool metrics. reserved are the cards
 // reserved for whole-card use, maint the cards in maintenance, by pool: a
-// card whose date has passed is withdrawn.
+// card whose date has passed is withdrawn. The slices read are returned too.
 func (p *SizesPublisher) inventories(ctx context.Context, reserved map[string][]string,
-	maint map[string]map[string]time.Time) (map[string]*inventory.Pool, error) {
+	maint map[string]map[string]time.Time) (map[string]*inventory.Pool, []resourcev1.ResourceSlice, error) {
 	var sl resourcev1.ResourceSliceList
 	if err := p.reader.List(ctx, &sl); err != nil {
-		return nil, fmt.Errorf("list resource slices: %w", err)
+		return nil, nil, fmt.Errorf("list resource slices: %w", err)
 	}
 	var claims resourcev1.ResourceClaimList
 	if err := p.reader.List(ctx, &claims); err != nil {
-		return nil, fmt.Errorf("list resource claims: %w", err)
+		return nil, nil, fmt.Errorf("list resource claims: %w", err)
 	}
 	out := make(map[string]*inventory.Pool, len(p.pools))
 	var errs []error
@@ -503,7 +513,7 @@ func (p *SizesPublisher) inventories(ctx context.Context, reserved map[string][]
 	// One pool failing must not remove the published sizes of another, nor
 	// publish a partial view: nothing is written until every pool is read.
 	if err := errors.Join(errs...); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return out, nil
+	return out, sl.Items, nil
 }

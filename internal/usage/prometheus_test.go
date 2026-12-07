@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"math"
@@ -21,17 +22,26 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/prometheus/common/expfmt"
+	"github.com/prometheus/common/model"
 )
 
 // The five queries for the default namespace and a 90 s window, written out:
 // the namespace is a constant label filter and the range is the window in
-// seconds widened by one scrape interval (30 s), so 120 s.
+// seconds widened by one scrape interval (30 s), so 120 s. dcgm-exporter 4.9
+// names come first: the or keeps a device of the older name only when the
+// newer one has no series for it, so one device is never read twice; the
+// framebuffer in bytes is turned into MiB in the query.
 const (
-	wantPeakQuery = `max by (UUID, GPU_I_ID) (max_over_time(DCGM_FI_PROF_GR_ENGINE_ACTIVE{namespace="nvidia-gpu-operator"}[120s]) * 100)` +
-		` or max by (UUID, GPU_I_ID) (max_over_time(DCGM_FI_DEV_GPU_UTIL{namespace="nvidia-gpu-operator"}[120s]))`
-	wantAvgQuery = `max by (UUID, GPU_I_ID) (avg_over_time(DCGM_FI_PROF_GR_ENGINE_ACTIVE{namespace="nvidia-gpu-operator"}[120s]) * 100)` +
-		` or max by (UUID, GPU_I_ID) (avg_over_time(DCGM_FI_DEV_GPU_UTIL{namespace="nvidia-gpu-operator"}[120s]))`
-	wantMemQuery = `max by (UUID, GPU_I_ID) (max_over_time(DCGM_FI_DEV_FB_USED{namespace="nvidia-gpu-operator"}[120s]))`
+	wantPeakQuery = `max by (UUID, GPU_I_ID, GPU_I_PROFILE) (max_over_time(DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO{namespace="nvidia-gpu-operator"}[120s]) * 100)` +
+		` or max by (UUID, GPU_I_ID, GPU_I_PROFILE) (max_over_time(DCGM_FI_PROF_GR_ENGINE_ACTIVE{namespace="nvidia-gpu-operator"}[120s]) * 100)` +
+		` or max by (UUID, GPU_I_ID, GPU_I_PROFILE) (max_over_time(DCGM_FI_DEV_GPU_UTIL{namespace="nvidia-gpu-operator"}[120s]))`
+	wantAvgQuery = `max by (UUID, GPU_I_ID, GPU_I_PROFILE) (avg_over_time(DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO{namespace="nvidia-gpu-operator"}[120s]) * 100)` +
+		` or max by (UUID, GPU_I_ID, GPU_I_PROFILE) (avg_over_time(DCGM_FI_PROF_GR_ENGINE_ACTIVE{namespace="nvidia-gpu-operator"}[120s]) * 100)` +
+		` or max by (UUID, GPU_I_ID, GPU_I_PROFILE) (avg_over_time(DCGM_FI_DEV_GPU_UTIL{namespace="nvidia-gpu-operator"}[120s]))`
+	wantMemQuery = `max by (UUID, GPU_I_ID, GPU_I_PROFILE) (max_over_time(DCGM_FI_DEV_FB_USED_BYTES{namespace="nvidia-gpu-operator"}[120s]) / 1048576)` +
+		` or max by (UUID, GPU_I_ID, GPU_I_PROFILE) (max_over_time(DCGM_FI_DEV_FB_USED{namespace="nvidia-gpu-operator"}[120s]))`
 	// Power and temperature are per card (decision 38): by UUID only.
 	wantPowerQuery = `max by (UUID) (avg_over_time(DCGM_FI_DEV_POWER_USAGE{namespace="nvidia-gpu-operator"}[120s]))`
 	wantTempQuery  = `max by (UUID) (max_over_time(DCGM_FI_DEV_GPU_TEMP{namespace="nvidia-gpu-operator"}[120s]))`
@@ -176,6 +186,68 @@ func TestPrometheusRead(t *testing.T) {
 	}
 	if len(got) != 2 {
 		t.Errorf("readings = %v, want two devices", got)
+	}
+}
+
+// evidenceSeries reads the dcgm-exporter 4.9 series of the testdata file:
+// each family's samples as instant-vector samples (all their labels), with
+// scale applied to the value, as the query's arithmetic would.
+func evidenceSeries(t *testing.T, family string, scale float64) []string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("testdata", "dcgm-exporter-4.9-a100-mig.prom"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	parser := expfmt.NewTextParser(model.UTF8Validation)
+	families, err := parser.TextToMetricFamilies(strings.NewReader(string(raw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, m := range families[family].GetMetric() {
+		labels := map[string]string{}
+		for _, l := range m.GetLabel() {
+			labels[l.GetName()] = l.GetValue()
+		}
+		b, err := json.Marshal(labels)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, sample(string(b), strconv.FormatFloat(value(m)*scale, 'g', -1, 64)))
+	}
+	if len(out) == 0 {
+		t.Fatalf("no series %s in the testdata", family)
+	}
+	return out
+}
+
+// TestPrometheusExporter49 reads the series dcgm-exporter 4.9 (GPU Operator
+// 26.7.3) served on a real A100 cut all-balanced (lab phase H): the engine
+// ratio under its new name, the framebuffer in bytes. Each GPU instance is a
+// device of its card with its MIG profile, and its memory is the bytes the
+// exporter gave, not 2^20 times them.
+func TestPrometheusExporter49(t *testing.T) {
+	engine := evidenceSeries(t, "DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO", 100)
+	q := allQueries(vectorBody(engine...), vectorBody(engine...),
+		vectorBody(evidenceSeries(t, "DCGM_FI_DEV_FB_USED_BYTES", 1.0/(1<<20))...))
+	p, _ := newTestPrometheus(t, q)
+	got, err := p.Read(t.Context(), 89500*time.Millisecond)
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	const card = "GPU-d27f47e7-e7f6-8719-4a4f-94de4adc7f2e"
+	want := map[string]struct {
+		profile string
+		bytes   int64
+	}{"1": {"3g.40gb", 111542272}, "5": {"2g.20gb", 74383360}, "13": {"1g.10gb", 37224448}, "14": {"1g.10gb", 37224448}}
+	if len(got) != len(want) {
+		t.Errorf("readings = %v, want the four GPU instances", got)
+	}
+	for gi, w := range want {
+		r, ok := got[Device{UUID: card, Instance: gi}]
+		if !ok || r.PeakPercent != 0 || r.AvgPercent != 0 || r.PeakMemory != w.bytes || !slices.Equal(r.Profiles, []string{w.profile}) {
+			t.Errorf("GPU instance %s = %+v, %v; want idle, %d bytes and profile %s", gi, r, ok, w.bytes, w.profile)
+		}
 	}
 }
 

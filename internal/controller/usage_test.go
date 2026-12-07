@@ -1,16 +1,20 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 	corev1 "k8s.io/api/core/v1"
@@ -25,6 +29,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/billing"
@@ -431,11 +436,12 @@ func TestUsage(t *testing.T) {
 	})
 }
 
-// pollReader is a cache holding fixed reservations and claims, and no
-// slices or GPUPools.
+// pollReader is a cache holding fixed reservations, claims and slices, and
+// no GPUPools.
 type pollReader struct {
 	gas    []v1alpha1.GPUReservation
 	claims []resourcev1.ResourceClaim
+	slices []resourcev1.ResourceSlice
 }
 
 func (r *pollReader) Get(context.Context, client.ObjectKey, client.Object, ...client.GetOption) error {
@@ -448,7 +454,9 @@ func (r *pollReader) List(_ context.Context, list client.ObjectList, _ ...client
 		l.Items = slices.Clone(r.gas)
 	case *resourcev1.ResourceClaimList:
 		l.Items = slices.Clone(r.claims)
-	case *resourcev1.ResourceSliceList, *v1alpha1.GPUPoolList:
+	case *resourcev1.ResourceSliceList:
+		l.Items = slices.Clone(r.slices)
+	case *v1alpha1.GPUPoolList:
 	default:
 		return fmt.Errorf("list %T is not supported", list)
 	}
@@ -519,6 +527,75 @@ func TestUsagePollResults(t *testing.T) {
 	}
 	if d := pollCount(t, pollError) - errorBefore; d != 1 {
 		t.Errorf("errors counted %v, want 1", d)
+	}
+}
+
+// TestUsagePollMIGProfiles: with the controller's default attributes, a
+// reservation on an NVIDIA MIG slice (no GPU instance attribute) is measured
+// through its profile when it is the only one of its kind on the card
+// (decision 59); a slice whose profile repeats stays unknown, and that is
+// logged once at info with the reason, not at every poll (PH-6).
+func TestUsagePollMIGProfiles(t *testing.T) {
+	const card, driver, pool = "GPU-d27f47e7", "gpu.nvidia.com", "node-gpu"
+	mig := func(name, profile string) resourcev1.Device {
+		return resourcev1.Device{Name: name, Attributes: map[resourcev1.QualifiedName]resourcev1.DeviceAttribute{
+			"parentUUID": {StringValue: ptrTo(card)}, "uuid": {StringValue: ptrTo("MIG-" + name)}, "profile": {StringValue: ptrTo(profile)}}}
+	}
+	sl := resourcev1.ResourceSlice{Spec: resourcev1.ResourceSliceSpec{Driver: driver, Pool: resourcev1.ResourcePool{Name: pool, Generation: 1},
+		Devices: []resourcev1.Device{mig("gpu-0-mig-3g40gb-9-4", "3g.40gb"), mig("gpu-0-mig-1g10gb-19-2", "1g.10gb"), mig("gpu-0-mig-1g10gb-19-3", "1g.10gb")}}}
+	reserved := func(name, device string) (v1alpha1.GPUReservation, resourcev1.ResourceClaim) {
+		ga := v1alpha1.GPUReservation{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "poll", Name: name, UID: types.UID("uid-" + name)},
+			Spec:       v1alpha1.GPUReservationSpec{Pool: testPoolB, Memory: sliceOf("40192Mi")},
+			Status:     v1alpha1.GPUReservationStatus{Phase: v1alpha1.PhaseReserved},
+		}
+		claim := resourcev1.ResourceClaim{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "poll", Name: ClaimName(name)},
+			Status: resourcev1.ResourceClaimStatus{Allocation: &resourcev1.AllocationResult{Devices: resourcev1.DeviceAllocationResult{
+				Results: []resourcev1.DeviceRequestAllocationResult{{Request: RequestName, Driver: driver, Pool: pool, Device: device}},
+			}}},
+		}
+		return ga, claim
+	}
+	big, bigClaim := reserved("big", "gpu-0-mig-3g40gb-9-4")
+	small, smallClaim := reserved("small", "gpu-0-mig-1g10gb-19-2")
+	reader := &pollReader{gas: []v1alpha1.GPUReservation{big, small}, claims: []resourcev1.ResourceClaim{bigClaim, smallClaim},
+		slices: []resourcev1.ResourceSlice{sl}}
+	src := &fakeSource{}
+	reading := func(profile string) usage.Reading {
+		return usage.Reading{PeakPercent: 40, AvgPercent: 20, PowerWatts: math.NaN(), TemperatureC: math.NaN(), Profiles: []string{profile}}
+	}
+	src.set(map[usage.Device]usage.Reading{
+		{UUID: card, Instance: "1"}: reading("3g.40gb"), {UUID: card, Instance: "13"}: reading("1g.10gb"), {UUID: card, Instance: "14"}: reading("1g.10gb"),
+	}, nil)
+	p := newUsagePoller(reader, src, activityAttributes(ActivityConfig{UUIDAttributes: SplitList(DefaultActivityUUIDAttributes)}),
+		time.Minute, func() usage.Settings { return usage.Settings{Threshold: time.Hour} }, make(chan event.GenericEvent, 4))
+	var buf bytes.Buffer
+	ctx := logf.IntoContext(testCtx(t), logr.FromSlogHandler(slog.NewTextHandler(&buf, nil)))
+	for range 2 {
+		if err := p.poll(ctx); err != nil {
+			t.Fatalf("poll: %v", err)
+		}
+	}
+	logged := strings.Split(buf.String(), "\n")
+	if f, _ := p.get(big.UID); f.SampledAt.IsZero() || f.PeakPercent != 40 {
+		t.Errorf("3g.40gb reservation figures = %+v; want measured through GPU instance 1", f)
+	}
+	if f, _ := p.get(small.UID); !f.SampledAt.IsZero() || f.UnknownSince.IsZero() {
+		t.Errorf("1g.10gb reservation figures = %+v; want unknown: two 1g.10gb slices on the card", f)
+	}
+	if v, ok := gaugeValue(t, metricActivityDevicesUnmatched); !ok || v != 1 {
+		t.Errorf("%s = %v (%v), want 1", metricActivityDevicesUnmatched, v, ok)
+	}
+	var unknown []string
+	for _, l := range logged {
+		if strings.Contains(l, "usage is unknown") {
+			unknown = append(unknown, l)
+		}
+	}
+	if len(unknown) != 1 || !strings.Contains(unknown[0], "level=INFO") || !strings.Contains(unknown[0], "reservation=small") ||
+		!strings.Contains(unknown[0], "gpu-0-mig-1g10gb-19-2") {
+		t.Errorf("unknown-usage log lines = %q; want one, naming reservation small and its device", unknown)
 	}
 }
 
