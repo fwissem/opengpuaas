@@ -796,3 +796,66 @@ func TestBillingPoolTitlesAndTotalFromOneRead(t *testing.T) {
 		t.Errorf("the page is not as of the rows' computation:\n%s", textOf(mainContent(body)))
 	}
 }
+
+// TestBillingUnknownTeamIs404ForTheAdministratorToo (C3-13, decision 60): a
+// team that does not exist and has no record in the month is 404 for an
+// administrator, as for a user; a team that exists but used nothing still
+// gets its empty report.
+func TestBillingUnknownTeamIs404ForTheAdministratorToo(t *testing.T) {
+	t.Parallel()
+	s, _ := newBillingServer(t)
+	for _, path := range []string{
+		"/api/v1/billing/2026-01/teams/nope",
+		"/api/v1/billing/2026-01/teams/nope/report.csv",
+		"/api/v1/billing/2026-01/teams/nope/intervals.csv",
+	} {
+		for _, user := range []string{"root", "alice"} {
+			if rec := s.do("GET", path, user); rec.Code != http.StatusNotFound {
+				t.Errorf("GET %s as %s: %d, want 404", path, user, rec.Code)
+			}
+		}
+	}
+	if rec := s.do("GET", "/api/v1/billing/2026-01/teams/team-c/report.csv", "root"); rec.Code != http.StatusOK {
+		t.Errorf("root, team-c (exists, used nothing): %d, want 200", rec.Code)
+	}
+}
+
+// TestBillingDeletedTeamKeepsItsReportInOtherMonths: a team no longer in the
+// cluster that has rows in one month gets an empty report, not a 404, for
+// another month, so an export walking its months meets no 404.
+func TestBillingDeletedTeamKeepsItsReportInOtherMonths(t *testing.T) {
+	t.Parallel()
+	s, mem := newBillingServer(t)
+	dec := time.Date(2025, 12, 10, 0, 0, 0, 0, time.UTC)
+	if _, err := mem.Put(t.Context(), billed("o1", "old-ns", "old-team", 20, dec, 1, nil)); err != nil {
+		t.Fatal(err)
+	}
+	if rec := s.do("GET", "/api/v1/billing/2026-01/teams/old-team/report.csv", "root"); rec.Code != http.StatusOK {
+		t.Errorf("root, deleted team with rows in 2025-12: %d, want 200", rec.Code)
+	}
+	if rec := s.do("GET", "/api/v1/billing/2026-01/teams/nope/report.csv", "root"); rec.Code != http.StatusNotFound {
+		t.Errorf("root, team with no row anywhere: %d, want 404", rec.Code)
+	}
+}
+
+// TestReleasedPageLeaksNothingAcrossNamespaces: a well-formed uid on a
+// namespace the user has no right in, or one that does not exist, gets the
+// very 404 page of a request with none.
+func TestReleasedPageLeaksNothingAcrossNamespaces(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	idleAssignment(s, "team-a", "gpu-x")
+	uid := "00000000-0000-4000-8000-000000000999"
+	for _, ns := range []string{"team-a", "no-such-ns"} {
+		path := "/namespaces/" + ns + "/assignments/gpu-x/release"
+		with := s.do("GET", path+"?uid="+uid, "alice")
+		without := s.do("GET", path, "alice")
+		if !isNotFoundPage(with) || with.Body.String() != without.Body.String() {
+			t.Errorf("%s: a uid changes the 404 (%d vs %d)", ns, with.Code, without.Code)
+		}
+		post := s.postForm(t, path, "alice", url.Values{fieldUID: {uid}}, true)
+		if (post.Code != http.StatusNotFound && post.Code != http.StatusForbidden) || strings.Contains(post.Body.String(), "already released") {
+			t.Errorf("%s: POST with a uid: %d", ns, post.Code)
+		}
+	}
+}

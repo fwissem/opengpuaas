@@ -53,7 +53,11 @@ Static MIG is the supported mode. A cluster administrator cuts each card's layou
 
 - Upstream: driver [#1454](https://github.com/kubernetes-sigs/dra-driver-nvidia-gpu/issues/1454), closed on 6 October 2026 after a merged change to the compute-instance choice.
 - What happens: on a B300 with OpenShift 4.22, the profile `1g.67gb` gave the container 18 multiprocessors while the ResourceSlice announced 30.
-- What to do: the fix is in a newer driver than the one that showed it. On a B300 cluster, check the driver version includes it, and compare the multiprocessor count a pod sees with the slice's before you offer `1g.67gb`. Not seen by this project (no B300 was available).
+- What to do: the fix is in a newer driver than the one that showed it; upgrade the driver first. Not seen by this project (no B300 was available). If a B300 stays on a driver without the fix, OpenGPUaaS has no per-profile switch: sizes come only from the ResourceSlices the driver publishes, never from a list the portal keeps. Keep `1g.67gb` from being offered in one of two ways that work today:
+  - Cut the card's layout without `1g.67gb` (install guide, [Cut a static MIG layout](install.md#cut-a-static-mig-layout)). The driver then publishes no such slice, and no page or request offers that size. Reservations already on a `1g.67gb` slice keep it until they end.
+  - Or mark the card for whole-card use (admin guide, [Whole-card marking](admin-guide.md#whole-card-marking): the Pools page, "Cards reserved for whole-card use"). A marked card offers only its full-card size, so none of its slices is offered. No rollout is needed.
+
+  Either way, compare the multiprocessor count a pod sees with the slice's before you offer `1g.67gb` again.
 
 ### One GPU that needs a reset stops the node's driver
 

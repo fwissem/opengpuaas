@@ -729,7 +729,17 @@ func statusText(v *AssignmentView, releasing bool) string {
 	case releasing:
 		return "Being released: the GPU goes back to the pool."
 	case v.Reason == v1alpha1.ReasonNoCapacity:
-		s := "Pool " + v.PoolTitle + " is full. Your reservation waits for a release"
+		// Only the size asked for is taken, and the pool may have free
+		// slices of other sizes: never "the pool is full".
+		s := "No free slice; your reservation waits for one"
+		switch {
+		case v.Cards == 1:
+			s = "No node has a free whole card; your reservation waits for a release"
+		case v.Cards > 1:
+			s = fmt.Sprintf("No node has %d free whole cards; your reservation waits for a release", v.Cards)
+		case v.Memory != "":
+			s = "No free " + gbOf(v.Memory) + " slice; your reservation waits for one"
+		}
 		if w := v.Waiting; w != nil {
 			s += fmt.Sprintf(": position %d in the waiting list (best effort)", w.Position)
 		}
@@ -1138,6 +1148,14 @@ type namespacesPage struct {
 
 func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 	id, _ := auth.FromContext(r.Context())
+	if !s.namespacesLimiter.allow(id.Key()) {
+		s.log.Info("My namespaces rate limit exceeded", "user", id.User)
+		retry := strconv.Itoa(namespacesReadRetryAfter)
+		w.Header().Set("Retry-After", retry)
+		s.refuse(w, r, refusal{code: http.StatusTooManyRequests, plain: "too many requests", title: "Too many requests",
+			text: "Too many loads of this page in a short time. Wait " + retry + " s and try again."})
+		return
+	}
 	rng, ok := chartRange(r)
 	if !ok {
 		s.refuseRange(w, r)

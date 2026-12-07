@@ -750,7 +750,7 @@ func TestAdminHistorySources(t *testing.T) {
 
 func TestAdminPoolsAllowlistMismatch(t *testing.T) {
 	t.Parallel()
-	for name, pools := range map[string]*string{"other pools": ptrTo("pool-a"), "no parameters": nil} {
+	for name, pools := range map[string]*string{"other pools": ptrTo("pool-a"), "no pools": ptrTo(""), "no parameters": nil} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			s := newAdminServer(t)
@@ -764,6 +764,9 @@ func TestAdminPoolsAllowlistMismatch(t *testing.T) {
 			s.kube.mu.Unlock()
 			body := s.do("GET", "/admin/pools", "root").Body.String()
 			want := "differ from the controller&#39;s (pool-a,"
+			if pools != nil && *pools == "" {
+				want = "differ from the controller&#39;s (none,"
+			}
 			if pools == nil {
 				want = "cannot be read"
 			}
@@ -835,6 +838,30 @@ func TestAdminPoolsProtectedClasses(t *testing.T) {
 		if strings.Contains(body, bad) {
 			t.Errorf("the pools page holds %q", bad)
 		}
+	}
+}
+
+// TestAdminPoolsProtectedUnknown (audit P-8): with the policy parameters
+// unreadable the protected classes are not known, so the page names no class
+// to add to the pools (it could be a protected one) and says why.
+func TestAdminPoolsProtectedUnknown(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	r := withModels(s)
+	r.mu.Lock()
+	vendor := modelClass("vendor.gpu-a.example.com", driverA, "x", "")
+	vendor.Spec.Selectors[0].CEL.Expression = fmt.Sprintf(`device.driver == %q`, driverA)
+	r.classes[vendor.Name] = vendor
+	r.mu.Unlock()
+	s.kube.paramsFailFrom = 1
+	body := mainContent(s.do("GET", "/admin/pools", "root").Body.String())
+	for _, bad := range []string{"vendor.gpu-a.example.com", "add that class to the pools instead"} {
+		if strings.Contains(body, bad) {
+			t.Errorf("the pools page advises with unreadable parameters: %q", bad)
+		}
+	}
+	if !strings.Contains(body, "protected classes cannot be read") {
+		t.Errorf("the pools page does not say the protected classes are unknown:\n%s", textOf(body))
 	}
 }
 
@@ -1594,5 +1621,23 @@ func TestAdminHistoryShowsTheMIGSwitches(t *testing.T) {
 	body := s.do("GET", "/admin", "root").Body.String()
 	if !strings.Contains(body, "<td>Install</td>") || !strings.Contains(body, "MIG mode Static → Dynamic (Technology Preview acknowledged) (by root)") {
 		t.Errorf("the history lacks the switch:\n%s", regexp.MustCompile(`(?s)<h2>History</h2>.*?</table>`).FindString(body))
+	}
+}
+
+// TestAdminGetOfAnUnknownPostOnlyObjectIs404 (C3-12, decision 60): a GET of
+// the POST-only page of a pool or a namespace that does not exist is 404,
+// like /admin/teams/nope, never 405; a known one keeps its 405.
+func TestAdminGetOfAnUnknownPostOnlyObjectIs404(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	for path, want := range map[string]int{
+		"/admin/pools/nope.example.com": http.StatusNotFound,
+		"/admin/namespaces/nope":        http.StatusNotFound,
+		"/admin/pools/pool-a":           http.StatusMethodNotAllowed,
+		"/admin/namespaces/team-b":      http.StatusMethodNotAllowed,
+	} {
+		if rec := s.do("GET", path, "root"); rec.Code != want {
+			t.Errorf("GET %s: %d, want %d", path, rec.Code, want)
+		}
 	}
 }
