@@ -33,6 +33,7 @@ const (
 	metricIdleReleased       = "opengpuaas_reservations_idle_released_total"
 	metricReclaims           = "opengpuaas_reclaims_total"
 	metricStalePruned        = "opengpuaas_claim_stale_consumers_pruned_total"
+	metricClaimsOrphaned     = "opengpuaas_claims_orphaned_total"
 	metricPoolInfo           = "opengpuaas_pool_info"
 	// metricRefusedDeleted counts the reservations refused for good at
 	// admission that the controller deleted after refusedReservationTTL (F3).
@@ -171,6 +172,12 @@ var (
 		Name: metricStalePruned,
 		Help: "Entries of deleted pods that the controller removed from the status.reservedFor of its claims (decision 46: the resourceclaim controller does not prune a claim that carries the reservation's entry).",
 	}, []string{"pool"})
+	// PromQL: increase(opengpuaas_claims_orphaned_total[1h]) > 0 alerts: a
+	// cluster administrator must release the claim (decision 54).
+	claimsOrphaned = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: metricClaimsOrphaned,
+		Help: "Deleted reservations whose claim lost its owner reference but still holds them (Released False ClaimOrphaned, decision 54), counted once when the condition is set. The reservation stays, billed, until a cluster administrator releases the claim and removes its finalizer.",
+	}, []string{"pool"})
 	// The readable name is a label of this one gauge only, so that a join
 	// can show it; no other series carries a name, a device name or a card
 	// number, which change when cards are added.
@@ -297,7 +304,7 @@ var rejectionReasons = []string{
 
 func init() {
 	metrics.Registry.MustRegister(poolDevices, cardRemainingRatio, placements, requestsRejected, queueLength, fullCardOnlyCards,
-		expiryPodsStopped, expiryPodsForceStopped, expiryDeleted, idleReleased, reclaims, staleConsumersPruned, refusedDeleted, poolInfo,
+		expiryPodsStopped, expiryPodsForceStopped, expiryDeleted, idleReleased, reclaims, staleConsumersPruned, claimsOrphaned, refusedDeleted, poolInfo,
 		cardsUnhealthy, cardHealthTransitions, cardsInMaintenance,
 		activitySourceUp, activitySourceInfo, activityPolls, activityPollDuration, activityDevicesUnmatched, nodesWithoutDevices,
 		billingHoldNotRecorded, billingStoreUnwritable, billingLedgerReady, billingUpdateErrors,
@@ -420,6 +427,7 @@ func initExpiryMetrics(pools []string) {
 		idleReleased.WithLabelValues(p)
 		reclaims.WithLabelValues(p)
 		staleConsumersPruned.WithLabelValues(p)
+		claimsOrphaned.WithLabelValues(p)
 	}
 }
 
@@ -446,7 +454,7 @@ func MetricNames() []string {
 	return []string{
 		metricPoolDevices, metricCardRemainingRatio, metricPlacements, metricRequestsRejected, metricQueueLength,
 		metricFullCardOnlyCards, metricExpiryPodsStopped, metricExpiryPodsForced, metricExpiryDeleted, metricIdleReleased, metricReclaims,
-		metricStalePruned, metricRefusedDeleted, metricPoolInfo,
+		metricStalePruned, metricClaimsOrphaned, metricRefusedDeleted, metricPoolInfo,
 		metricAssignments, metricAssignmentsExpiring, metricAssignmentsExpired,
 		metricTeamQuotaLimit, metricTeamQuotaUsed, metricTeamPoolOpen, metricNamespaceQuotaUsed, metricNamespaceCap,
 		metricNamespacesByLevel,
