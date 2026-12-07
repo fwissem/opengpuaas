@@ -81,7 +81,7 @@ func main() {
 	flag.StringVar(&activityUUID, "activity-uuid-attributes", controller.DefaultActivityUUIDAttributes,
 		"Comma-separated device attributes giving the UUID of a device's card as the monitoring names it, the first one present wins; any but the last names the card of a slice, whose instance must then be known.")
 	flag.StringVar(&cfg.Activity.InstanceAttribute, "activity-instance-attribute", "",
-		"Device attribute giving the GPU instance id of a slice (the simulated driver's partition). Empty: not known, so the usage of a slice of a card is unknown.")
+		"Device attribute giving the GPU instance id of a slice (the simulated driver's partition). Empty, or absent on a device (NVIDIA's DRA driver publishes none): a MIG slice is matched to the exporter's GPU instance by its profile when that profile is the only one of its kind on the card, else its usage is unknown.")
 	flag.DurationVar(&cfg.HistoryStep, "usage-history-step", v1alpha1.HistoryFineStep,
 		"Fine step of the usage histories (24 hours of 288 slots at the default), from 30s to 5m, dividing an hour; a pool's history steps by 12 of them. Shorter than 5m only on development clusters (the e2e suites).")
 	flag.Parse()

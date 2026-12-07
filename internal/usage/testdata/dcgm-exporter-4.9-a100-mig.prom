@@ -1,0 +1,17 @@
+# Series of NVIDIA dcgm-exporter 4.9 (GPU Operator 26.7.3, classic route) on one A100-SXM4-80GB
+# cut all-balanced by MIG Manager, read from the platform Prometheus on 7 Dec 2026 (lab phase H, H1).
+# Copied from the evidence; the hostname, instance and pod labels are left out. The engine series
+# carried every label below; the framebuffer series were recorded with GPU_I_ID and GPU_I_PROFILE
+# only, and their UUID is added here (the card's, the one GPU of the node). The DRA driver v0.5.1
+# published the same four slices as
+#   gpu-0-mig-3g40gb-9-4 (GI 1), gpu-0-mig-2g20gb-14-0 (GI 5),
+#   gpu-0-mig-1g10gb-19-2 (GI 13), gpu-0-mig-1g10gb-19-3 (GI 14)
+# (GI id to placement start read with nvidia-smi mig -lgi on the node).
+DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO{DCGM_FI_SYSTEM_DRIVER_VERSION="595.91.07",GPU_CI_ID="0",GPU_I_ID="1",GPU_I_PROFILE="MIG 3g.40gb",UUID="GPU-d27f47e7-e7f6-8719-4a4f-94de4adc7f2e",container="nvidia-dcgm-exporter",device="nvidia0",endpoint="gpu-metrics",gpu="0",job="nvidia-dcgm-exporter",modelName="NVIDIA A100-SXM4-80GB",namespace="nvidia-gpu-operator",pci_bus_id="00000000:00:05.0",service="nvidia-dcgm-exporter"} 0
+DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO{DCGM_FI_SYSTEM_DRIVER_VERSION="595.91.07",GPU_CI_ID="0",GPU_I_ID="5",GPU_I_PROFILE="MIG 2g.20gb",UUID="GPU-d27f47e7-e7f6-8719-4a4f-94de4adc7f2e",container="nvidia-dcgm-exporter",device="nvidia0",endpoint="gpu-metrics",gpu="0",job="nvidia-dcgm-exporter",modelName="NVIDIA A100-SXM4-80GB",namespace="nvidia-gpu-operator",pci_bus_id="00000000:00:05.0",service="nvidia-dcgm-exporter"} 0
+DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO{DCGM_FI_SYSTEM_DRIVER_VERSION="595.91.07",GPU_CI_ID="0",GPU_I_ID="13",GPU_I_PROFILE="MIG 1g.10gb",UUID="GPU-d27f47e7-e7f6-8719-4a4f-94de4adc7f2e",container="nvidia-dcgm-exporter",device="nvidia0",endpoint="gpu-metrics",gpu="0",job="nvidia-dcgm-exporter",modelName="NVIDIA A100-SXM4-80GB",namespace="nvidia-gpu-operator",pci_bus_id="00000000:00:05.0",service="nvidia-dcgm-exporter"} 0
+DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO{DCGM_FI_SYSTEM_DRIVER_VERSION="595.91.07",GPU_CI_ID="0",GPU_I_ID="14",GPU_I_PROFILE="MIG 1g.10gb",UUID="GPU-d27f47e7-e7f6-8719-4a4f-94de4adc7f2e",container="nvidia-dcgm-exporter",device="nvidia0",endpoint="gpu-metrics",gpu="0",job="nvidia-dcgm-exporter",modelName="NVIDIA A100-SXM4-80GB",namespace="nvidia-gpu-operator",pci_bus_id="00000000:00:05.0",service="nvidia-dcgm-exporter"} 0
+DCGM_FI_DEV_FB_USED_BYTES{GPU_I_ID="1",GPU_I_PROFILE="MIG 3g.40gb",UUID="GPU-d27f47e7-e7f6-8719-4a4f-94de4adc7f2e"} 111542272
+DCGM_FI_DEV_FB_USED_BYTES{GPU_I_ID="5",GPU_I_PROFILE="MIG 2g.20gb",UUID="GPU-d27f47e7-e7f6-8719-4a4f-94de4adc7f2e"} 74383360
+DCGM_FI_DEV_FB_USED_BYTES{GPU_I_ID="13",GPU_I_PROFILE="MIG 1g.10gb",UUID="GPU-d27f47e7-e7f6-8719-4a4f-94de4adc7f2e"} 37224448
+DCGM_FI_DEV_FB_USED_BYTES{GPU_I_ID="14",GPU_I_PROFILE="MIG 1g.10gb",UUID="GPU-d27f47e7-e7f6-8719-4a4f-94de4adc7f2e"} 37224448

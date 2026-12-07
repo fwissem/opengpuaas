@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"math"
+	"os"
+	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -63,6 +66,51 @@ DCGM_FI_DEV_POWER_USAGE{UUID="GPU-B-0"} 300
 	}
 	if len(got) != 3 {
 		t.Errorf("readings = %v, want three devices", got)
+	}
+}
+
+// TestSimulatedExporter49: the series of dcgm-exporter 4.9 as a real A100
+// served them (testdata): the engine ratio under its new name, the
+// framebuffer in bytes, and the MIG profile of each GPU instance.
+func TestSimulatedExporter49(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "dcgm-exporter-4.9-a100-mig.prom"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := NewSimulated(cmReader{map[string]string{"series": string(raw)}}, simKey).Read(t.Context(), time.Minute)
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	const card = "GPU-d27f47e7-e7f6-8719-4a4f-94de4adc7f2e"
+	if r := got[Device{UUID: card, Instance: "1"}]; r.PeakMemory != 111542272 || !slices.Equal(r.Profiles, []string{"3g.40gb"}) {
+		t.Errorf("GPU instance 1 = %+v; want 111542272 bytes and profile 3g.40gb", r)
+	}
+	if len(got) != 4 {
+		t.Errorf("readings = %v, want the four GPU instances", got)
+	}
+}
+
+// TestSimulatedBothNames: a device served under both the 4.9 names and the
+// older ones is read from the 4.9 series alone, never twice; a device served
+// only under the older names still reads.
+func TestSimulatedBothNames(t *testing.T) {
+	s := NewSimulated(cmReader{map[string]string{"series": `
+DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO{UUID="GPU-A",GPU_I_ID="1"} 0.1
+DCGM_FI_PROF_GR_ENGINE_ACTIVE{UUID="GPU-A",GPU_I_ID="1"} 0.9
+DCGM_FI_DEV_FB_USED_BYTES{UUID="GPU-A",GPU_I_ID="1"} 1048576
+DCGM_FI_DEV_FB_USED{UUID="GPU-A",GPU_I_ID="1"} 9216
+DCGM_FI_PROF_GR_ENGINE_ACTIVE{UUID="GPU-B",GPU_I_ID="2"} 0.5
+DCGM_FI_DEV_FB_USED{UUID="GPU-B",GPU_I_ID="2"} 2
+`}}, simKey)
+	got, err := s.Read(t.Context(), time.Minute)
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	if a := got[Device{UUID: "GPU-A", Instance: "1"}]; a.PeakPercent != 10 || a.PeakMemory != 1<<20 {
+		t.Errorf("GPU-A/1 = %+v; want 10 %% and 1 MiB, from the 4.9 series only", a)
+	}
+	if b := got[Device{UUID: "GPU-B", Instance: "2"}]; b.PeakPercent != 50 || b.PeakMemory != 2<<20 {
+		t.Errorf("GPU-B/2 = %+v; want 50 %% and 2 MiB, from the older series", b)
 	}
 }
 

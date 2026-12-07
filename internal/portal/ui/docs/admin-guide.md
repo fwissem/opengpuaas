@@ -59,6 +59,8 @@ This guide is for the administrators of OpenGPUaaS: the people who decide who ge
 
 Without a source none of these is shown, and a release already scheduled is withdrawn with an event. If the source runs but stops answering, the usage is shown as **Unknown** (Idle condition Unknown, reason SourceUnavailable). **An empty idle chart or a zero idle share means "not measured", not "nothing is idle".** In both cases an idle release never fires: nothing is released for inactivity while the usage is unknown, however long that lasts and however long the reservation has been idle before.
 
+**DCGM on MIG cards.** The platform reads the series of dcgm-exporter 4.9 (GPU Operator 26.7.3: `DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO`, `DCGM_FI_DEV_FB_USED_BYTES`) and those of older exporters. NVIDIA's DRA driver does not say which GPU instance a MIG slice is, so the platform finds it by the slice's profile: a reservation on a slice whose profile is the only one of its kind on its card (on an all-balanced A100: the `3g.40gb` and the `2g.20gb`) is measured; one on a slice whose profile repeats on the card (the two `1g.10gb`) shows usage **Unknown** and is never released as idle. Prefer layouts with each profile once per card where idle release matters. The controller logs once, at info, every reservation whose usage turns unknown and why, and `opengpuaas_activity_devices_unmatched` counts their devices ([known-issues.md](known-issues.md#the-exporters-49-series-and-mig-slices-without-a-gpu-instance-id)).
+
 ### What is billed, and to whom
 
 - What is **reserved** is billed, not what is used: GB-hours for slices (a GB held for an hour), card-hours for whole cards.
@@ -455,7 +457,8 @@ The controller serves `/metrics` over HTTPS on `--metrics-bind-address` (`:8443`
 | `opengpuaas_activity_source_info` | Always 1, labelled with the activity source in force. |
 | `opengpuaas_activity_polls_total` | Polls of the activity source, by result: `ok`, `error` or `signal_error`. |
 | `opengpuaas_activity_poll_duration_seconds` | Duration of one poll of the activity source. |
-| `opengpuaas_activity_devices_unmatched` | Allocated devices whose usage was unknown in the last poll: a device the attributes cannot name, or one the source does not report. |
+| `opengpuaas_activity_devices_unmatched` | Allocated devices whose usage was unknown in the last poll: a device the attributes cannot name (a MIG slice whose profile repeats on its card), or one the source does not report. |
+| `opengpuaas_nodes_without_devices` | Nodes the GPU Operator labels as holding GPUs whose slices of a pool's driver publish no device, by driver. Above 0 for 10 minutes: restart the driver's kubelet plugin pod on the node named by the Warning event `NoDevicesPublished`. |
 | `opengpuaas_billing_reserved_gb_hours` | GiB-hours reserved in the month, by team, pool, model, kind and month (the series carry `organisation` when the organisation key is set). Month-to-date: read by value, never with `rate()`. |
 | `opengpuaas_billing_reserved_card_hours` | Card-hours of whole-card reservations in the month. |
 | `opengpuaas_billing_cost_units` | Cost units of the month (never money), over the intervals that had a price weight. |
@@ -574,7 +577,7 @@ NVIDIA's driver and GPU Operator have open issues that touch static MIG; each ha
 ### After any MIG change
 
 1. Reboot the node first when a card on it, or any card of a multi-card node, was switched in or out of MIG mode (one GPU that needs a reset can keep the driver from starting, so the node announces no GPU), then cut the layout and restart the driver's GPU plugin (install guide, "Cut a static MIG layout").
-2. Check that every node publishes devices; a DEVICES column showing `<none>` (on a slice with no shared counters) is a node whose plugin pod needs a restart (preflight check 22 warns about it too):
+2. Check that every node publishes devices; a DEVICES column showing `<none>` (on a slice with no shared counters) is a node whose plugin pod needs a restart (preflight check 22 warns about it too; while the controller runs, such a GPU node gets a Warning event `NoDevicesPublished` and counts in `opengpuaas_nodes_without_devices`, also after a reboot where MIG Manager restored the layout):
 
    ```sh
    oc get resourceslices.resource.k8s.io -o custom-columns=NODE:.spec.nodeName,DRIVER:.spec.driver,POOL:.spec.pool.name,DEVICES:.spec.devices[*].name,COUNTERS:.spec.sharedCounters[*].name
@@ -636,7 +639,7 @@ What you do:
 | `--activity-ca-file` | empty (the service CA) | CA of the querier's certificate. |
 | `--activity-interval` | `1m` | Time between two reads of the activity source, 10s to 10m. |
 | `--activity-uuid-attributes` | `parentUUID,uuid` | Device attributes giving a card's UUID as the monitoring names it. |
-| `--activity-instance-attribute` | empty | Device attribute giving a slice's GPU instance id. |
+| `--activity-instance-attribute` | empty | Device attribute giving a slice's GPU instance id. Empty, or absent on a device (NVIDIA's driver publishes none): a MIG slice is matched by its profile when that profile is the only one of its kind on its card. |
 | `--usage-history-step` | `5m` | Fine step of the usage histories (24 hours of 288 slots), 30s to 5m dividing an hour; shorter only on development clusters. |
 
 ### Portal flags (`cmd/portal`)

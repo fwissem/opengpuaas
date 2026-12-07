@@ -65,6 +65,9 @@ const (
 	metricActivityPollDuration     = "opengpuaas_activity_poll_duration_seconds"
 	metricActivityDevicesUnmatched = "opengpuaas_activity_devices_unmatched"
 
+	// GPU nodes whose driver publishes no device (decision 59, PH-2).
+	metricNodesWithoutDevices = "opengpuaas_nodes_without_devices"
+
 	// The usage histories (decision 38): their writes by kind and result,
 	// and their size as this leader last wrote them.
 	metricUsageHistoryWrites = "opengpuaas_usage_history_writes_total"
@@ -223,6 +226,13 @@ var (
 		Name: metricActivityDevicesUnmatched,
 		Help: "Allocated devices of the reservations whose usage was unknown in the last successful poll: a device the attributes cannot name, or one the source does not report.",
 	}, nil)
+	// nodesWithoutDevices is set by the sizes publisher, for the drivers of
+	// the listed pools. Alert:
+	//   max by (driver) (opengpuaas_nodes_without_devices) > 0 for 10m
+	nodesWithoutDevices = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: metricNodesWithoutDevices,
+		Help: "Nodes the GPU Operator labels as holding GPUs (nvidia.com/gpu.present=true or nvidia.com/mig.config.state=success) whose ResourceSlices of a pool's driver publish no device, by driver: restart the driver's kubelet plugin pod on them (a Warning NoDevicesPublished event names each).",
+	}, []string{"driver"})
 
 	// historyWrites counts the history writes by kind (reservation, card,
 	// pool) and result (written, skipped, conflict, failed; dropped: slots
@@ -296,7 +306,7 @@ func init() {
 	metrics.Registry.MustRegister(poolDevices, cardRemainingRatio, placements, requestsRejected, queueLength, fullCardOnlyCards,
 		expiryPodsStopped, expiryPodsForceStopped, expiryDeleted, idleReleased, reclaims, staleConsumersPruned, claimsOrphaned, refusedDeleted, poolInfo,
 		cardsUnhealthy, cardHealthTransitions, cardsInMaintenance,
-		activitySourceUp, activitySourceInfo, activityPolls, activityPollDuration, activityDevicesUnmatched,
+		activitySourceUp, activitySourceInfo, activityPolls, activityPollDuration, activityDevicesUnmatched, nodesWithoutDevices,
 		billingHoldNotRecorded, billingStoreUnwritable, billingLedgerReady, billingUpdateErrors,
 		billingRecordWrites, billingWriteFailures, billingRecordsRetired, billingOrphansClosed, billingSplitsExhausted,
 		historyWrites, historyBytes)
@@ -454,7 +464,7 @@ func MetricNames() []string {
 		metricPoolMIGMode, metricPoolMIGModeMismatch, metricReservationsNotPublished,
 		metricCardsUnhealthy, metricCardHealthTransitions, metricReservationsCardUnhealthy,
 		metricCardsInMaintenance, metricReservationsOnMaintenanceCards,
-		metricActivitySourceUp, metricActivitySourceInfo, metricActivityPolls, metricActivityDevicesUnmatched,
+		metricActivitySourceUp, metricActivitySourceInfo, metricActivityPolls, metricActivityDevicesUnmatched, metricNodesWithoutDevices,
 		metricActivityPollDuration + "_bucket", metricActivityPollDuration + "_sum", metricActivityPollDuration + "_count",
 		metricBillingHoldNotRecorded, metricBillingStoreUnwritable, metricBillingLedgerReady, metricBillingUpdateErrors,
 		metricBillingReservedGBHours, metricBillingReservedCardHours, metricBillingCostUnits, metricBillingUnpricedGBHours,
