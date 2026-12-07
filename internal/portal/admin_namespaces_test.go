@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -220,7 +221,7 @@ func TestNamespaceLabelFenceGauge(t *testing.T) {
 	gauge := func() float64 {
 		t.Helper()
 		var m dto.Metric
-		if err := fenceGauge.Write(&m); err != nil {
+		if err := fenceGauge.WithLabelValues().Write(&m); err != nil {
 			t.Fatal(err)
 		}
 		return m.GetGauge().GetValue()
@@ -239,6 +240,57 @@ func TestNamespaceLabelFenceGauge(t *testing.T) {
 	if row := regexp1(t, body, `(?s)<tr id="ns-team-a">.*?</tr>`); !strings.Contains(row, "disabled") {
 		t.Errorf("a live form while the fence is missing: %s", row)
 	}
+}
+
+// fenceSeries gathers the portal's metrics and returns the value of the fence
+// gauge, and whether it is served at all.
+func fenceSeries(t *testing.T) (float64, bool) {
+	t.Helper()
+	reg := prometheus.NewRegistry()
+	if err := RegisterMetrics(reg); err != nil {
+		t.Fatal(err)
+	}
+	families, err := reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range families {
+		if f.GetName() == "opengpuaas_namespace_label_fence_present" && len(f.GetMetric()) == 1 {
+			return f.GetMetric()[0].GetGauge().GetValue(), true
+		}
+	}
+	return 0, false
+}
+
+// TestFenceGaugeServedOnlyAfterARead (C3-15): a portal that has not read the
+// fence yet serves no series, so the alert on 0 cannot fire after a rollout;
+// WatchFence reads it at start and then on a timer.
+func TestFenceGaugeServedOnlyAfterARead(t *testing.T) {
+	// serial: fenceGauge is a package gauge
+	s, _ := newLabelServer(t)
+	fenceGauge.Reset()
+	if v, ok := fenceSeries(t); ok {
+		t.Fatalf("a fresh portal serves the fence gauge (%v), want no series before the first read", v)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() { s.srv.WatchFence(ctx, time.Hour); close(done) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if v, ok := fenceSeries(t); ok {
+			if v != 1 {
+				t.Fatalf("fence gauge = %v after the first read of a present fence, want 1", v)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("WatchFence did not read the fence at start")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	<-done
 }
 
 func TestAdminNamespacesReadOnlyWithoutPatch(t *testing.T) {

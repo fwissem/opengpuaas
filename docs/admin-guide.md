@@ -401,7 +401,7 @@ The pages, in the Administration group of the side menu (the Approvals entry, an
 
 ## Metrics
 
-The platform Prometheus (`prometheus-k8s` in `openshift-monitoring`) scrapes both components every 30 seconds; the metrics are in the console under Observe, Metrics. How it is wired is in [Scraping and access](#scraping-and-access) below. Every metric carries its meaning in its `# HELP` line on `/metrics`.
+The platform Prometheus (`prometheus-k8s` in `openshift-monitoring`) scrapes both components every 30 seconds; the metrics are in the console under Observe, Metrics. How it is wired is in [Scraping and access](#scraping-and-access) below. Every metric carries its meaning in its `# HELP` line on `/metrics`. The alerts named below (label fence missing, history writes failed, sign-out list full, oldest waiting reservation, card unhealthy) ship as one `PrometheusRule`, the optional component `deploy/components/alerts`: include it from your overlay, and patch a threshold there (its `kustomization.yaml` shows how). The operator does not install it.
 
 The controller serves `/metrics` over HTTPS on `--metrics-bind-address` (`:8443`; the Service `opengpuaas-controller-metrics`). Besides the standard controller-runtime and Go metrics, all of the controller's own:
 

@@ -626,6 +626,7 @@ func (r *GPUReservationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	rr.recorder, rr.events = buf, buf
 	res, err := rr.reconcile(ctx, req)
 	buf.flush(err)
+	res, err = quietConflict(req.NamespacedName, res, err)
 	if err != nil {
 		// controller-runtime ignores RequeueAfter next to an error and logs a
 		// warning each time; the workqueue's backoff paces the retry.
@@ -2038,6 +2039,72 @@ func (r *GPUReservationReconciler) applyDurationAllowed(ga *v1alpha1.GPUReservat
 	}, within)
 }
 
+// heldDevice tells that the reservation held a device, so pods may use its
+// claim. One that expired before it was placed never had any.
+func heldDevice(ga *v1alpha1.GPUReservation) bool {
+	return ga.Status.Device != "" || len(ga.Status.Devices) > 0
+}
+
+// maxConflictRun is how many reconciles of one object may end in an update
+// conflict in a row before the conflict is an error again.
+const maxConflictRun = 10
+
+// conflictRuns counts the conflicts in a row of each object.
+var conflictRuns = struct {
+	sync.Mutex
+	n map[types.NamespacedName]int
+}{n: map[types.NamespacedName]int{}}
+
+// pureConflict tells that err is an update conflict and nothing else: every
+// non-nil leaf of the error, through %w wraps and errors.Join trees, is a
+// conflict. reconcileActive joins its error with the team, pool and rule
+// errors, nil on the common path, so a join of one conflict is a conflict; a
+// conflict joined with another failure keeps that failure visible.
+func pureConflict(err error) bool {
+	switch e := err.(type) {
+	case nil:
+		return false
+	case interface{ Unwrap() []error }:
+		leaves := 0
+		for _, l := range e.Unwrap() {
+			if l == nil {
+				continue
+			}
+			if !pureConflict(l) {
+				return false
+			}
+			leaves++
+		}
+		return leaves > 0
+	}
+	if inner := errors.Unwrap(err); inner != nil {
+		return pureConflict(inner)
+	}
+	return apierrors.IsConflict(err)
+}
+
+// quietConflict turns an update conflict into a short requeue: the object
+// changed under the reconcile, which is no fault, and controller-runtime logs
+// every returned error at ERROR. Each quiet one is counted
+// (opengpuaas_reconcile_conflicts_total). The conflict of the maxConflictRun+1
+// th reconcile of the object in a row is returned and not counted, so the
+// workqueue's backoff and the ERROR line come back for a conflict that does
+// not resolve. Any other outcome resets the run.
+func quietConflict(key types.NamespacedName, res ctrl.Result, err error) (ctrl.Result, error) {
+	conflictRuns.Lock()
+	defer conflictRuns.Unlock()
+	if !pureConflict(err) {
+		delete(conflictRuns.n, key)
+		return res, err
+	}
+	conflictRuns.n[key]++
+	if conflictRuns.n[key] > maxConflictRun {
+		return res, err
+	}
+	reconcileConflicts.Inc()
+	return ctrl.Result{RequeueAfter: conflictRequeue}, nil
+}
+
 // applyExpiry flags an assignment whose duration has elapsed and records
 // its deletion date (status.deleteAfter): the expiry plus --expiry-grace, at
 // least the minimum notice after the date was first published, and never
@@ -2076,8 +2143,11 @@ func (r *GPUReservationReconciler) applyExpiry(ga *v1alpha1.GPUReservation, expi
 	if isIdleReleased(ga) {
 		return // released for inactivity: its condition and date stand (releaseForInactivity)
 	}
-	msg := fmt.Sprintf("the reservation expired at %s; unless renewed, it will be deleted at %s, and the pods still using claim %s are stopped then",
-		ga.Status.ExpiresAt.UTC().Format(time.RFC3339), at.UTC().Format(time.RFC3339), ClaimName(ga.Name))
+	msg := fmt.Sprintf("the reservation expired at %s; unless renewed, it will be deleted at %s",
+		ga.Status.ExpiresAt.UTC().Format(time.RFC3339), at.UTC().Format(time.RFC3339))
+	if heldDevice(ga) {
+		msg += fmt.Sprintf(", and the pods still using claim %s are stopped then", ClaimName(ga.Name))
+	}
 	if setCondition(ga, v1alpha1.ConditionExpired, metav1.ConditionTrue, v1alpha1.ReasonDurationElapsed, msg) {
 		r.recorder.Event(ga, corev1.EventTypeNormal, eventExpired, msg)
 	}

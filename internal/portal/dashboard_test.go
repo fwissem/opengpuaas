@@ -120,6 +120,7 @@ func registeredNames(t *testing.T) []string {
 	// A vector without a series is not gathered: observe one sample on each.
 	httpRequestsTotal.WithLabelValues(routeMe, "200").Add(0)
 	httpRequestDuration.WithLabelValues(routeMe).Observe(0)
+	fenceGauge.WithLabelValues() // served only once read; its name exists
 	// Without this line the series exists only after another test refused a
 	// sign-out, and a guide naming it fails when run alone.
 	signOutsRefused.WithLabelValues("other").Add(0)
