@@ -235,9 +235,14 @@ func (r *GPUReservationReconciler) deleteExpired(ctx context.Context, ga *v1alph
 			"deleteAfter", at)
 		return ctrl.Result{}, nil
 	}
-	r.actionEvent(ga, corev1.EventTypeNormal, eventDeletedAfterExpiry,
-		"the reservation expired at %s and was deleted at its deletion date %s; the pods that still use claim %s are stopped, then the claim is released",
-		expiryText(ga), at, ga.Status.ClaimName)
+	if heldDevice(ga) {
+		r.actionEvent(ga, corev1.EventTypeNormal, eventDeletedAfterExpiry,
+			"the reservation expired at %s and was deleted at its deletion date %s; the pods that still use claim %s are stopped, then the claim is released",
+			expiryText(ga), at, ga.Status.ClaimName)
+	} else {
+		r.actionEvent(ga, corev1.EventTypeNormal, eventDeletedAfterExpiry,
+			"the reservation expired at %s and was deleted at its deletion date %s", expiryText(ga), at)
+	}
 	expiryDeleted.WithLabelValues(ga.Spec.Pool).Inc()
 	logf.FromContext(ctx).Info("deleted expired assignment", "assignment", ga.Name, "namespace", ga.Namespace,
 		"expiresAt", expiryText(ga), "deleteAfter", at)

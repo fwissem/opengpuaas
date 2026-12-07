@@ -28,6 +28,7 @@ resources:
   - gpureservation-policy.yaml
   - gpureservation-pool-policy.yaml
   - gpureservation-team-policy.yaml
+  - gpureservation-orphan-delete.yaml
   - gpupool-write-protection.yaml
   - gputeam-write-protection.yaml
   - gpuusagerecord-write-protection.yaml

@@ -1334,6 +1334,11 @@ func (in *OpenGPUaaSSpec) DeepCopyInto(out *OpenGPUaaSSpec) {
 		*out = make([]string, len(*in))
 		copy(*out, *in)
 	}
+	if in.DevicePluginResourceNames != nil {
+		in, out := &in.DevicePluginResourceNames, &out.DevicePluginResourceNames
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	in.Attributes.DeepCopyInto(&out.Attributes)
 	if in.NewPoolsDefault != nil {
 		in, out := &in.NewPoolsDefault, &out.NewPoolsDefault

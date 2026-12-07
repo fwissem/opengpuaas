@@ -261,7 +261,7 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			RecoverPanic:            ptr.To(true),
 			RateLimiter:             reconcileRateLimiter(),
 		}).
-		For(&v1alpha1.GPUReservation{}).
+		For(&v1alpha1.GPUReservation{}, builder.WithPredicates(readChangedPredicate())).
 		Owns(&resourcev1.ResourceClaim{}).
 		Owns(&corev1.Pod{}).
 		Watches(&corev1.Namespace{},
@@ -334,6 +334,7 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	tp.migModeChanged = p.Notify
 	demandFigures.Load().SetNotify(p.Notify)
 	p.history = r.history
+	p.nodeReader, p.recorder = r.apiReader, r.recorder
 	if err := mgr.Add(p); err != nil {
 		return fmt.Errorf("add the sizes publisher: %w", err)
 	}
@@ -367,8 +368,7 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	if src != nil {
 		a := r.cfg.Activity
-		p := newUsagePoller(mgr.GetCache(), src, usage.Attributes{UUID: a.UUIDAttributes, Instance: a.InstanceAttribute},
-			a.Interval, r.idleSettings, r.usageChanged)
+		p := newUsagePoller(mgr.GetCache(), src, activityAttributes(a), a.Interval, r.idleSettings, r.usageChanged)
 		p.history = r.history
 		r.usage.Store(p)
 		if err := mgr.Add(p); err != nil {
@@ -377,6 +377,17 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	return nil
 }
+
+// activityAttributes are the device attributes the usage poller joins
+// readings by: the configured ones, and the NVIDIA driver's MIG profile
+// for the slices no instance attribute names (decision 59).
+func activityAttributes(a ActivityConfig) usage.Attributes {
+	return usage.Attributes{UUID: a.UUIDAttributes, Instance: a.InstanceAttribute, Profile: activityProfileAttribute}
+}
+
+// activityProfileAttribute is the device attribute of NVIDIA's DRA driver
+// that carries a MIG device's profile (1g.10gb).
+const activityProfileAttribute = "profile"
 
 // newActivitySource builds the source of the activity configuration, nil
 // for none. The simulated source reads its ConfigMap through reader in the
@@ -615,6 +626,7 @@ func (r *GPUReservationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	rr.recorder, rr.events = buf, buf
 	res, err := rr.reconcile(ctx, req)
 	buf.flush(err)
+	res, err = quietConflict(req.NamespacedName, res, err)
 	if err != nil {
 		// controller-runtime ignores RequeueAfter next to an error and logs a
 		// warning each time; the workqueue's backoff paces the retry.
@@ -1151,6 +1163,10 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 				r.refuseShape(ga, v1alpha1.ReasonTooManyCards, why)
 				return nil, false, 0, nil
 			}
+		case OnWaitingList(ga):
+			// A member of the waiting list had its size offered when it
+			// joined: while the pool publishes none of it (a node down, a
+			// re-cut) it keeps its place below, never fails (decision 57).
 		case len(pool.Cards) == 0:
 			// No device published at all, so the size cannot be judged: it
 			// waits. Devices without a memory capacity make cards but no
@@ -1237,7 +1253,11 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 			}
 			ruledOut = *cardMemory
 		} else if pool.FreeFor(ga.Spec.SliceSize()) == 0 {
-			r.waitInList(ga, className, noCapacityMessage(pool, ga.Spec.SliceSize()), v)
+			msg := noCapacityMessage(pool, ga.Spec.SliceSize())
+			if !pool.Offers(ga.Spec.SliceSize()) {
+				msg = noDeviceNowMessage(className, ga.Spec.SliceSize(), pool.SizeNames())
+			}
+			r.waitInList(ga, className, msg, v)
 			return nil, false, noCapacityRequeue, nil
 		}
 		// 5. The waiting list: an older reservation waiting for capacity
@@ -1505,6 +1525,20 @@ func noDevicePublishedMessage(pool string) string {
 	return fmt.Sprintf("pool %s: its DeviceClass matches no published device right now (a GPU node down or restarting, "+
 		"or a class selector that matches nothing); the reservation waits until a matching device is published, "+
 		"and its time runs while it waits", pool)
+}
+
+// noDeviceNowMessage is the NoCapacity message of a member of the waiting
+// list whose pool publishes no device of its size at the moment (decision 57),
+// naming the sizes it publishes now, if any, for a re-cut that is for good.
+func noDeviceNowMessage(pool string, size resource.Quantity, published []string) string {
+	msg := fmt.Sprintf(pools.NoDeviceNowMessage+" No %s device is published (a GPU node down or restarting, or its cards re-cut); "+
+		"the reservation keeps its place and waits until the driver publishes one again, and its time runs while it waits",
+		pool, size.String())
+	if len(published) == 0 {
+		return msg
+	}
+	return msg + ". Sizes published now: " + strings.Join(published, ", ") +
+		"; if the cards were re-cut for good, delete it and request one of those"
 }
 
 // noDevicePublished holds a request whose pool publishes no device at all:
@@ -2005,6 +2039,72 @@ func (r *GPUReservationReconciler) applyDurationAllowed(ga *v1alpha1.GPUReservat
 	}, within)
 }
 
+// heldDevice tells that the reservation held a device, so pods may use its
+// claim. One that expired before it was placed never had any.
+func heldDevice(ga *v1alpha1.GPUReservation) bool {
+	return ga.Status.Device != "" || len(ga.Status.Devices) > 0
+}
+
+// maxConflictRun is how many reconciles of one object may end in an update
+// conflict in a row before the conflict is an error again.
+const maxConflictRun = 10
+
+// conflictRuns counts the conflicts in a row of each object.
+var conflictRuns = struct {
+	sync.Mutex
+	n map[types.NamespacedName]int
+}{n: map[types.NamespacedName]int{}}
+
+// pureConflict tells that err is an update conflict and nothing else: every
+// non-nil leaf of the error, through %w wraps and errors.Join trees, is a
+// conflict. reconcileActive joins its error with the team, pool and rule
+// errors, nil on the common path, so a join of one conflict is a conflict; a
+// conflict joined with another failure keeps that failure visible.
+func pureConflict(err error) bool {
+	switch e := err.(type) {
+	case nil:
+		return false
+	case interface{ Unwrap() []error }:
+		leaves := 0
+		for _, l := range e.Unwrap() {
+			if l == nil {
+				continue
+			}
+			if !pureConflict(l) {
+				return false
+			}
+			leaves++
+		}
+		return leaves > 0
+	}
+	if inner := errors.Unwrap(err); inner != nil {
+		return pureConflict(inner)
+	}
+	return apierrors.IsConflict(err)
+}
+
+// quietConflict turns an update conflict into a short requeue: the object
+// changed under the reconcile, which is no fault, and controller-runtime logs
+// every returned error at ERROR. Each quiet one is counted
+// (opengpuaas_reconcile_conflicts_total). The conflict of the maxConflictRun+1
+// th reconcile of the object in a row is returned and not counted, so the
+// workqueue's backoff and the ERROR line come back for a conflict that does
+// not resolve. Any other outcome resets the run.
+func quietConflict(key types.NamespacedName, res ctrl.Result, err error) (ctrl.Result, error) {
+	conflictRuns.Lock()
+	defer conflictRuns.Unlock()
+	if !pureConflict(err) {
+		delete(conflictRuns.n, key)
+		return res, err
+	}
+	conflictRuns.n[key]++
+	if conflictRuns.n[key] > maxConflictRun {
+		return res, err
+	}
+	reconcileConflicts.Inc()
+	return ctrl.Result{RequeueAfter: conflictRequeue}, nil
+}
+
 // applyExpiry flags an assignment whose duration has elapsed and records
 // its deletion date (status.deleteAfter): the expiry plus --expiry-grace, at
 // least the minimum notice after the date was first published, and never
@@ -2043,8 +2143,11 @@ func (r *GPUReservationReconciler) applyExpiry(ga *v1alpha1.GPUReservation, expi
 	if isIdleReleased(ga) {
 		return // released for inactivity: its condition and date stand (releaseForInactivity)
 	}
-	msg := fmt.Sprintf("the reservation expired at %s; unless renewed, it will be deleted at %s, and the pods still using claim %s are stopped then",
-		ga.Status.ExpiresAt.UTC().Format(time.RFC3339), at.UTC().Format(time.RFC3339), ClaimName(ga.Name))
+	msg := fmt.Sprintf("the reservation expired at %s; unless renewed, it will be deleted at %s",
+		ga.Status.ExpiresAt.UTC().Format(time.RFC3339), at.UTC().Format(time.RFC3339))
+	if heldDevice(ga) {
+		msg += fmt.Sprintf(", and the pods still using claim %s are stopped then", ClaimName(ga.Name))
+	}
 	if setCondition(ga, v1alpha1.ConditionExpired, metav1.ConditionTrue, v1alpha1.ReasonDurationElapsed, msg) {
 		r.recorder.Event(ga, corev1.EventTypeNormal, eventExpired, msg)
 	}
@@ -2282,6 +2385,20 @@ func (r *GPUReservationReconciler) release(ctx context.Context, ga *v1alpha1.GPU
 	switch {
 	case err == nil && metav1.IsControlledBy(&claim, ga):
 		return r.releaseClaim(ctx, ga, &claim, allocUID)
+	case err == nil && reservationIndex(claim.Status.ReservedFor, ga.UID) >= 0:
+		// Decision 54 (audit C-1): the claim lost its owner reference (a
+		// delete with orphan propagation, which gpureservation-policy refuses
+		// to all but cluster administrators) and still holds this
+		// reservation, which the controller may no longer remove. Letting
+		// the reservation go would leave the GPU held with no expiry, billing
+		// or quota: it stays, and says so.
+		msg := fmt.Sprintf("claim %s lost its owner reference but still holds this reservation; "+
+			"a cluster administrator must release the claim, then remove the finalizer %s", claimName, Finalizer)
+		if setCondition(ga, v1alpha1.ConditionReleased, metav1.ConditionFalse, v1alpha1.ReasonClaimOrphaned, msg) {
+			r.recorder.Event(ga, corev1.EventTypeWarning, v1alpha1.ReasonClaimOrphaned, msg)
+			r.count(func() { claimsOrphaned.WithLabelValues(ga.Spec.Pool).Inc() })
+		}
+		return ctrl.Result{RequeueAfter: inUseRequeue}, false, nil
 	case err == nil:
 		log.Info("claim is not controlled by the assignment, leaving it", "claim", claimName)
 	case !apierrors.IsNotFound(err):

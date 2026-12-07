@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -24,6 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
 
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
@@ -219,7 +221,7 @@ func TestNamespaceLabelFenceGauge(t *testing.T) {
 	gauge := func() float64 {
 		t.Helper()
 		var m dto.Metric
-		if err := fenceGauge.Write(&m); err != nil {
+		if err := fenceGauge.WithLabelValues().Write(&m); err != nil {
 			t.Fatal(err)
 		}
 		return m.GetGauge().GetValue()
@@ -238,6 +240,57 @@ func TestNamespaceLabelFenceGauge(t *testing.T) {
 	if row := regexp1(t, body, `(?s)<tr id="ns-team-a">.*?</tr>`); !strings.Contains(row, "disabled") {
 		t.Errorf("a live form while the fence is missing: %s", row)
 	}
+}
+
+// fenceSeries gathers the portal's metrics and returns the value of the fence
+// gauge, and whether it is served at all.
+func fenceSeries(t *testing.T) (float64, bool) {
+	t.Helper()
+	reg := prometheus.NewRegistry()
+	if err := RegisterMetrics(reg); err != nil {
+		t.Fatal(err)
+	}
+	families, err := reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range families {
+		if f.GetName() == "opengpuaas_namespace_label_fence_present" && len(f.GetMetric()) == 1 {
+			return f.GetMetric()[0].GetGauge().GetValue(), true
+		}
+	}
+	return 0, false
+}
+
+// TestFenceGaugeServedOnlyAfterARead (C3-15): a portal that has not read the
+// fence yet serves no series, so the alert on 0 cannot fire after a rollout;
+// WatchFence reads it at start and then on a timer.
+func TestFenceGaugeServedOnlyAfterARead(t *testing.T) {
+	// serial: fenceGauge is a package gauge
+	s, _ := newLabelServer(t)
+	fenceGauge.Reset()
+	if v, ok := fenceSeries(t); ok {
+		t.Fatalf("a fresh portal serves the fence gauge (%v), want no series before the first read", v)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() { s.srv.WatchFence(ctx, time.Hour); close(done) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if v, ok := fenceSeries(t); ok {
+			if v != 1 {
+				t.Fatalf("fence gauge = %v after the first read of a present fence, want 1", v)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("WatchFence did not read the fence at start")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	<-done
 }
 
 func TestAdminNamespacesReadOnlyWithoutPatch(t *testing.T) {
@@ -474,6 +527,31 @@ func TestAdminNamespaceTeamMoveNeedsConfirmation(t *testing.T) {
 	}
 }
 
+// TestAdminNamespaceTeamMoveCountsWaitingRequests (review L4): a request
+// that waits for its GPU waits for the old team once the namespace moved
+// ("request a new one"), so the confirmation counts it too, and a namespace
+// with only waiting requests is confirmed as well.
+func TestAdminNamespaceTeamMoveCountsWaitingRequests(t *testing.T) {
+	t.Parallel()
+	s, p := newLabelServer(t)
+	now := s.clk.Now()
+	waiting := reservedAssignment("team-b", "waiting", now.Add(-time.Hour), now.Add(time.Hour))
+	waiting.Status.Phase, waiting.Status.Device, waiting.Status.Consumers = v1alpha1.PhasePending, "", nil
+	s.kube.put(waiting)
+	rec := s.adminPost(t, "/admin/namespaces/team-b", "root", labelForm("1", formTeam, "team-z", formLevel, "default"), true)
+	if body := textOf(mainContent(rec.Body.String())); rec.Code != http.StatusOK || !strings.Contains(body, "moves 1 waiting request from") {
+		t.Fatalf("a move with a waiting request: %d %s", rec.Code, body)
+	}
+	if len(p.made()) != 0 {
+		t.Fatal("an unconfirmed move was written")
+	}
+	s.kube.put(reservedAssignment("team-b", "held", now.Add(-time.Hour), now.Add(time.Hour)))
+	rec = s.adminPost(t, "/admin/namespaces/team-b", "root", labelForm("1", formTeam, "team-z", formLevel, "default"), true)
+	if body := textOf(mainContent(rec.Body.String())); !strings.Contains(body, "moves 1 running reservation and 1 waiting request from") {
+		t.Errorf("a move with both: %s", body)
+	}
+}
+
 // TestUserNamespacePatcherSendsTheUserToken: the per-request client carries
 // the administrator's token, never the ServiceAccount's (neither its token
 // nor its token file), and no impersonation.
@@ -602,5 +680,15 @@ func TestAdminNamespacesSayChangedOutsideThePortal(t *testing.T) {
 	s.kube.mu.Unlock()
 	if row := regexp1(t, s.do(http.MethodGet, routeAdminNamespaces, "root").Body.String(), `(?s)<tr id="ns-team-a">.*?</tr>`); strings.Contains(row, "changed outside the portal") {
 		t.Errorf("a row whose labels match its trail says it changed outside:\n%s", row)
+	}
+}
+
+// TestLabelEditNamesNoLevelsWhenNoneAreConfigured (C3-4, decision 58): the
+// refusal of an unknown level never ends on an empty list.
+func TestLabelEditNamesNoLevelsWhenNoneAreConfigured(t *testing.T) {
+	t.Parallel()
+	_, msg := readLabelEdit(teams.Keys{Level: "tier"}, teams.Levels{}, map[string]string{}, url.Values{formLevel: {"gold"}})
+	if !strings.Contains(msg, "configured levels (none)") {
+		t.Errorf("message = %q", msg)
 	}
 }

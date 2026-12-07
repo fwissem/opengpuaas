@@ -99,6 +99,10 @@ type Config struct {
 	// RequestTimeout bounds the API calls made for one request. It must be
 	// shorter than the listener's WriteTimeout.
 	RequestTimeout time.Duration
+	// ExpiryGrace is the controller's --expiry-grace: the Release page
+	// computes from it when the controller stops the pods that still use a
+	// released reservation. Zero deletes at expiry, as in the controller.
+	ExpiryGrace time.Duration
 	// Pools are the DeviceClasses the portal shows, as the controller's
 	// --pools: the allowlist of pools. Required and non-empty.
 	Pools []string
@@ -146,6 +150,7 @@ func DefaultConfig() Config {
 		SARCacheTTL:          DefaultSARCacheTTL,
 		NamespaceConcurrency: DefaultNamespaceConcurrency,
 		RequestTimeout:       DefaultRequestTimeout,
+		ExpiryGrace:          controller.DefaultExpiryGrace,
 		ProductAttribute:     controller.DefaultProductAttribute,
 		CardAttribute:        controller.DefaultCardAttribute,
 		PolicyParams:         mustPolicyParams(controller.DefaultPolicyParams),
@@ -260,6 +265,9 @@ func (c *Config) Validate() error {
 	}
 	if c.RequestTimeout <= 0 || c.RequestTimeout >= WriteTimeout {
 		errs = append(errs, fmt.Errorf("request timeout must be positive and shorter than the write timeout (%s), got %s", WriteTimeout, c.RequestTimeout))
+	}
+	if err := controller.ValidateExpiryGrace(c.ExpiryGrace); err != nil {
+		errs = append(errs, err)
 	}
 	if len(c.Pools) == 0 {
 		errs = append(errs, errors.New("at least one pool must be set (--pools)"))

@@ -83,7 +83,7 @@ func TestPortalWaitingList(t *testing.T) {
 	s.page(t, "/namespaces", "My namespaces shows both places", func(b string) bool {
 		text := textOfHTML(s.card(b))
 		// The status sentence of decision 42, once per reservation.
-		return strings.Contains(text, "is full. Your reservation waits for a release: position 1 in the waiting list (best effort); its time runs while it waits.") &&
+		return strings.Contains(text, "slice; your reservation waits for one: position 1 in the waiting list (best effort); its time runs while it waits.") &&
 			strings.Contains(text, "position 2 in the waiting list (best effort); its time runs while it waits.")
 	})
 	code, _, raw, err := portalDo(s.c, http.MethodGet, s.host, "/api/v1/namespaces/"+s.mine+"/assignments", nil)

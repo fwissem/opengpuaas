@@ -147,9 +147,10 @@ func firstAvailableOn(ns, name, class string) *resourcev1.ResourceClaim {
 }
 
 // TestPolicyBreakGlass (decision 48, round 3 of #159): whoever may update
-// the claim policies (and so could disable them) may update and delete a
-// claim or template of a pool or a protected class, so that a cluster
-// administrator is never locked out of a stuck object; nobody else may; and
+// the claim policies (and so could disable them) may remove the finalizers
+// of, and delete, a claim or template of a pool or a protected class, so
+// that a cluster administrator is never locked out of a stuck object, but
+// make no other change to it (audit R-4); nobody else may; and
 // creating one stays refused for both, but for the admin-access shape.
 // Claim and template specs are immutable, so an update cannot widen what
 // an object requests. The break-glass identity may update exactly the two
@@ -169,19 +170,43 @@ func TestPolicyBreakGlass(t *testing.T) {
 		plainClaim(ns, "bg-pool"), plainTemplate(ns, "bg-pool"),
 		classClaim(ns, "bg-prot", protected), templateOf(classClaim(ns, "bg-prot", protected)),
 	}
+	const stuck = "example.com/stuck"
 	for _, obj := range objects {
+		// A stuck object: the controller's label and owner, and a finalizer
+		// nobody removes.
+		obj.SetLabels(map[string]string{LabelPartOf: PartOfValue})
+		obj.SetAnnotations(map[string]string{"example.com/note": "kept"})
+		obj.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "opengpuaas.io/v1alpha1", Kind: "GPUReservation",
+			Name: "bg", UID: "bg-uid", Controller: ptr.To(true)}})
+		obj.SetFinalizers([]string{stuck})
 		if err := k8sClient.Create(ctx, obj); err != nil {
 			t.Fatalf("create %T %s: %v", obj, obj.GetName(), err)
 		}
 		what := fmt.Sprintf("%T %s", obj, obj.GetName())
-		edited := obj.DeepCopyObject().(client.Object)
-		edited.SetLabels(map[string]string{"edited": "true"})
-		wantDenied(t, "a user updates "+what, alice.Update(ctx, edited.DeepCopyObject().(client.Object), client.DryRunAll), denyMessage)
+		edit := func(f func(client.Object)) client.Object {
+			o := obj.DeepCopyObject().(client.Object)
+			f(o)
+			return o
+		}
+		unstuck := edit(func(o client.Object) { o.SetFinalizers(nil) })
+		wantDenied(t, "a user updates "+what, alice.Update(ctx, unstuck.DeepCopyObject().(client.Object), client.DryRunAll), denyMessage)
 		wantDenied(t, "a user deletes "+what, alice.Delete(ctx, obj, client.DryRunAll), denyMessage)
-		wantDenied(t, "an updater of another policy updates "+what, other.Update(ctx, edited.DeepCopyObject().(client.Object), client.DryRunAll), denyMessage)
+		wantDenied(t, "an updater of another policy updates "+what, other.Update(ctx, unstuck.DeepCopyObject().(client.Object), client.DryRunAll), denyMessage)
 		wantDenied(t, "an updater of another policy deletes "+what, other.Delete(ctx, obj, client.DryRunAll), denyMessage)
-		wantAllowed(t, "the break-glass identity updates "+what, breakGlass.Update(ctx, edited, client.DryRunAll))
-		wantAllowed(t, "the break-glass identity deletes "+what, breakGlass.Delete(ctx, obj))
+		// Audit R-4: the break-glass update removes finalizers and changes
+		// nothing else, so it cannot lock the controller out of a claim (its
+		// status writes need the owner reference, its deletion the label).
+		for change, f := range map[string]func(client.Object){
+			"changes the labels of":          func(o client.Object) { o.SetLabels(map[string]string{"edited": "true"}) },
+			"removes the label of":           func(o client.Object) { o.SetLabels(nil) },
+			"changes the annotations of":     func(o client.Object) { o.SetAnnotations(map[string]string{"example.com/note": "changed"}) },
+			"removes the owner reference of": func(o client.Object) { o.SetOwnerReferences(nil) },
+			"adds a finalizer to":            func(o client.Object) { o.SetFinalizers([]string{stuck, "example.com/more"}) },
+		} {
+			wantDenied(t, "the break-glass identity "+change+" "+what, breakGlass.Update(ctx, edit(f), client.DryRunAll), denyMessage)
+		}
+		wantAllowed(t, "the break-glass identity removes the finalizer of "+what, breakGlass.Update(ctx, unstuck))
+		wantAllowed(t, "the break-glass identity deletes "+what, breakGlass.Delete(ctx, unstuck))
 	}
 	wantDenied(t, "the break-glass identity creates a pool claim", breakGlass.Create(ctx, plainClaim(ns, "bg-new"), client.DryRunAll), denyMessage)
 	wantDenied(t, "the break-glass identity creates a protected template",

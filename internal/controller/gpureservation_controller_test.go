@@ -11,16 +11,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
@@ -1625,4 +1629,91 @@ func TestPoolStateUnreadable(t *testing.T) {
 		!strings.Contains(c.Message, pending.Format(time.RFC3339)) {
 		t.Errorf("PoolEnabled = %+v, want Unknown, PoolUnreadable, the error and the renewal held", c)
 	}
+}
+
+// TestQuietConflict (C3-14): an update conflict is a quiet requeue
+// (controller-runtime logs a returned error at ERROR), however it is wrapped:
+// by %w, or by errors.Join with nil (reconcileActive joins its error with the
+// team, pool and rule errors, nil on the common path) or with another
+// conflict. A conflict joined with a real error, and any other error, stay
+// errors.
+func TestQuietConflict(t *testing.T) {
+	conflict := apierrors.NewConflict(schema.GroupResource{Group: "opengpuaas.io", Resource: "gpureservations"}, "r", errors.New("the object has been modified"))
+	other := errors.New("boom")
+	joinedWithError := errors.Join(other, fmt.Errorf("patch status: %w", conflict))
+	for _, tt := range []struct {
+		name    string
+		err     error
+		wantErr error
+		wantReq time.Duration
+	}{
+		{"no error", nil, nil, 0},
+		{"wrapped conflict", fmt.Errorf("remove finalizer: %w", conflict), nil, conflictRequeue},
+		{"conflict joined with nil", errors.Join(fmt.Errorf("patch: %w", conflict), nil, nil), nil, conflictRequeue},
+		{"active path join", errors.Join(errors.Join(conflict, nil), nil), nil, conflictRequeue},
+		{"conflicts joined", errors.Join(conflict, fmt.Errorf("delete: %w", conflict)), nil, conflictRequeue},
+		{"conflict joined with an error", joinedWithError, joinedWithError, 0},
+		{"other error", other, other, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			key := types.NamespacedName{Namespace: "ns", Name: tt.name}
+			res, err := quietConflict(key, ctrl.Result{}, tt.err)
+			if err != tt.wantErr || res.RequeueAfter != tt.wantReq {
+				t.Errorf("quietConflict = %v, %v; want %v, %v", res, err, tt.wantReq, tt.wantErr)
+			}
+		})
+	}
+}
+
+// TestQuietConflictCountsQuietOnes: the manager of the suite reconciles
+// in the background and may count a conflict of its own, so the counter is
+// compared with >=.
+func TestQuietConflictCountsQuietOnes(t *testing.T) {
+	conflict := apierrors.NewConflict(schema.GroupResource{Group: "opengpuaas.io", Resource: "gpureservations"}, "r", errors.New("modified"))
+	key := types.NamespacedName{Namespace: "ns", Name: "counted"}
+	before := plainCounter(t, reconcileConflicts)
+	for i := 0; i < maxConflictRun; i++ {
+		if _, err := quietConflict(key, ctrl.Result{}, conflict); err != nil {
+			t.Fatal(err)
+		}
+	}
+	quiet := plainCounter(t, reconcileConflicts)
+	if quiet-before < maxConflictRun {
+		t.Errorf("counted %v quiet conflicts, want at least %d", quiet-before, maxConflictRun)
+	}
+	if _, err := quietConflict(key, ctrl.Result{}, conflict); err == nil {
+		t.Fatal("the conflict past the run is still quiet")
+	}
+}
+
+// TestQuietConflictGivesUpWhenItRepeats: a conflict that never resolves is
+// quiet for maxConflictRun passes, then an error again, so the workqueue's
+// backoff and the ERROR line return; a pass that is not a conflict resets it.
+func TestQuietConflictGivesUpWhenItRepeats(t *testing.T) {
+	conflict := apierrors.NewConflict(schema.GroupResource{Group: "opengpuaas.io", Resource: "gpureservations"}, "r", errors.New("modified"))
+	key := types.NamespacedName{Namespace: "ns", Name: "repeats"}
+	for i := 1; i <= maxConflictRun; i++ {
+		if _, err := quietConflict(key, ctrl.Result{}, conflict); err != nil {
+			t.Fatalf("conflict %d: %v, want a quiet requeue", i, err)
+		}
+	}
+	if _, err := quietConflict(key, ctrl.Result{}, conflict); err == nil {
+		t.Fatalf("conflict %d in a row is still quiet", maxConflictRun+1)
+	}
+	if _, err := quietConflict(key, ctrl.Result{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := quietConflict(key, ctrl.Result{}, conflict); err != nil {
+		t.Errorf("first conflict after a clean pass: %v, want a quiet requeue", err)
+	}
+}
+
+// plainCounter reads a counter without labels.
+func plainCounter(t *testing.T, c prometheus.Counter) float64 {
+	t.Helper()
+	var m dto.Metric
+	if err := c.Write(&m); err != nil {
+		t.Fatal(err)
+	}
+	return m.GetCounter().GetValue()
 }

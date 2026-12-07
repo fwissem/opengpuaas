@@ -1,6 +1,8 @@
 package pools
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -130,6 +132,28 @@ func TestPreflightActivityRole(t *testing.T) {
 	} {
 		if got := strings.TrimSpace(runAwk(t, program, c.rendered, "ns=gpu-operator")); got != c.want {
 			t.Errorf("%s: preflight says %q, want %q", name, got, c.want)
+		}
+	}
+}
+
+// TestPreflightActivitySeries: check 19 counts the framebuffer series under
+// both names the controller reads (decision 59): dcgm-exporter 4.9 (GPU
+// Operator 26.7.3) serves DCGM_FI_DEV_FB_USED_BYTES only, and a check that
+// counts the older name alone warns that the exporter is missing.
+func TestPreflightActivitySeries(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "scripts", "preflight.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var query string
+	for _, line := range strings.Split(string(raw), "\n") {
+		if strings.Contains(line, "ac_q=") {
+			query = line
+		}
+	}
+	for _, want := range []string{`DCGM_FI_DEV_FB_USED_BYTES{namespace=\"$1\"}`, `DCGM_FI_DEV_FB_USED{namespace=\"$1\"}`} {
+		if !strings.Contains(query, want) {
+			t.Errorf("check 19's query %q does not count %s", query, want)
 		}
 	}
 }

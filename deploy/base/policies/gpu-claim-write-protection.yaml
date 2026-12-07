@@ -25,8 +25,10 @@
 # variables. Status writes go through the status subresource, which a rule on
 # "resourceclaims" does not match.
 # Break-glass (decision 48): whoever may update this policy, and so could
-# disable it, may UPDATE and DELETE a GPU claim (a stuck finalizer, a claim
-# left behind), so that a cluster administrator is never locked out. A claim's
+# disable it, may DELETE a GPU claim and UPDATE it to remove finalizers (a
+# stuck finalizer, a claim left behind), so that a cluster administrator is
+# never locked out; such an update changes no label, annotation or owner
+# reference (audit R-4, decision 62). A claim's
 # spec is immutable, so an update cannot widen what it requests; CREATE stays
 # refused. The authorizer is asked only for such a write on a GPU claim, and
 # an authorizer error is a refusal (allowed() is false).
@@ -98,10 +100,22 @@ spec:
             !(t.spec.devices.requests.all(r, has(r.exactly) && has(r.exactly.adminAccess) && r.exactly.adminAccess == true) &&
               (!has(t.spec.devices.config) || type(t.spec.devices.config) != list || size(t.spec.devices.config) == 0) &&
               (!has(t.spec.devices.constraints) || type(t.spec.devices.constraints) != list || size(t.spec.devices.constraints) == 0)))))
-    # Break-glass: an UPDATE or DELETE by whoever may update this policy.
+    # Break-glass: a DELETE, or an UPDATE that only removes finalizers, by
+    # whoever may update this policy. Labels, annotations and owner
+    # references stay as they are (audit R-4): without its owner reference
+    # or project label the controller could no longer release the claim.
     - name: breakGlass
       expression: >-
-        request.operation in ["UPDATE", "DELETE"] &&
+        (request.operation == "DELETE" ||
+         (request.operation == "UPDATE" &&
+          (has(object.metadata.labels) ? object.metadata.labels : {}) ==
+            (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}) &&
+          (has(object.metadata.annotations) ? object.metadata.annotations : {}) ==
+            (has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}) &&
+          (has(object.metadata.ownerReferences) ? object.metadata.ownerReferences : []) ==
+            (has(oldObject.metadata.ownerReferences) ? oldObject.metadata.ownerReferences : []) &&
+          (has(object.metadata.finalizers) ? object.metadata.finalizers : []).all(f,
+            has(oldObject.metadata.finalizers) && f in oldObject.metadata.finalizers))) &&
         authorizer.group("admissionregistration.k8s.io").resource("validatingadmissionpolicies")
           .name("gpu-claim-write-protection").check("update").allowed()
   validations:

@@ -77,9 +77,14 @@ type GPUReservationSpec struct {
 	// on a sliced pool (admission and the controller), absent on a
 	// whole-card pool. Immutable. A quantity of at most 64 characters (the
 	// rule refuses strings such as 1e1.5, which the pattern admits but no
-	// client can decode).
+	// client can decode) of at least one byte (the CRD refuses 0, below 0 and
+	// less than a byte, whatever the pool publishes; every whole byte count
+	// passes, in decimal or binary form). Rules need CRD validation ratcheting
+	// (Kubernetes 1.30 and later): an old object with an unchanged memory
+	// stays updatable and deletable.
 	// +optional
 	// +kubebuilder:validation:XValidation:rule="size(string(self)) <= 64 && isQuantity(string(self))",message="memory must be a quantity, for example 40Gi"
+	// +kubebuilder:validation:XValidation:rule="!isQuantity(string(self)) || !quantity(string(self)).isLessThan(quantity('1'))",message="memory must be at least one byte, for example 40Gi"
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="memory is immutable"
 	Memory *resource.Quantity `json:"memory,omitempty"`
 
@@ -355,6 +360,13 @@ const (
 	// ReasonWaitingForClaimDeletion means the reservation is removed and the
 	// claim is being deleted.
 	ReasonWaitingForClaimDeletion = "WaitingForClaimDeletion"
+	// ReasonClaimOrphaned (Released False) means the claim of a deleted
+	// assignment lost its owner reference (a delete with orphan propagation)
+	// but still holds the assignment's reservation: the controller may no
+	// longer release it, so the assignment stays, billed and counted, until a
+	// cluster administrator frees the claim and removes the finalizer
+	// (decision 54).
+	ReasonClaimOrphaned = "ClaimOrphaned"
 	// ReasonTeamMember (TeamAccess True) means the namespace carries the team
 	// label with the value status.team and the team is switched on.
 	ReasonTeamMember = "TeamMember"
