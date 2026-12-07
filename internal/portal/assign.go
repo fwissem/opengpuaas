@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -191,6 +193,8 @@ type assignPage struct {
 	// SizeError is the refusal of the size chosen, shown under the size
 	// field as well (aria-invalid, .field-error).
 	SizeError string
+	// NameError marks the Name field: the name is taken.
+	NameError string
 	// team is the namespace's team and standing the team's standing in the
 	// chosen pool, for the courtesy check of a write.
 	team     string
@@ -444,6 +448,12 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 		return p, nil
 	}
 	p.Sizes, p.SizesPublished = poolSizes(poolViews[p.Pool])
+	// A pool that publishes no size has no card online (a node down or being
+	// re-cut): no form, one sentence, never a Size list with nothing in it.
+	if len(p.Sizes) == 0 {
+		p.Ready, p.Error = false, fmt.Sprintf("This pool has no card online at the moment; choose another pool, or come back when %s has a card again.", p.PoolTitle)
+		return p, nil
+	}
 	for i := range p.Sizes {
 		req := p.request(in.namespace, p.Sizes[i].quantity)
 		if d := quota.Check(req, p.standing.limits(), p.standing.Held); !d.Allowed {
@@ -895,11 +905,11 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 	}
 	d, err := requestedDuration(in)
 	if err != nil {
-		fail(http.StatusUnprocessableEntity, err.Error()+".")
+		fail(http.StatusUnprocessableEntity, "Duration: "+err.Error()+".")
 		return
 	}
-	if msg := overMaximum(page.level, page.timed, d); msg != "" {
-		fail(http.StatusUnprocessableEntity, msg+".")
+	if overMaximum(page.level, page.timed, d) != "" {
+		fail(http.StatusUnprocessableEntity, fmt.Sprintf("Duration: %s is more than the %s your level allows.", daysText(d), daysText(page.timed.Maximum)))
 		return
 	}
 	name := in.name
@@ -934,6 +944,11 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 		ga.Spec.Kind = v1alpha1.KindLifetime
 	}
 	if err := s.kube.Create(ctx, ga); err != nil {
+		if apierrors.IsAlreadyExists(err) {
+			page.NameError = "Choose another name."
+			fail(http.StatusConflict, fmt.Sprintf("You already have a reservation named %s in %s; choose another name.", name, in.namespace))
+			return
+		}
 		if code, msg, ok := apiRefusal(err); ok {
 			s.log.Info("assignment refused by the API", "user", id.User, "namespace", in.namespace, "name", name, "status", code)
 			fail(code, msg)
@@ -1036,7 +1051,14 @@ func (s *Server) getAssignment(w http.ResponseWriter, r *http.Request, ns, name 
 	var ga v1alpha1.GPUReservation
 	if err := s.kube.Get(r.Context(), client.ObjectKey{Namespace: ns, Name: name}, &ga); err != nil {
 		if apierrors.IsNotFound(err) {
-			s.refuseNotFound(w, r)
+			// A page that named the reservation by uid was opened while it
+			// existed: it is gone since (decision 60). A request that names
+			// none gets the 404 page every missing object gets.
+			if uidPattern.MatchString(cmp.Or(r.URL.Query().Get(fieldUID), r.PostFormValue(fieldUID))) {
+				s.refuseReleased(w, r)
+			} else {
+				s.refuseNotFound(w, r)
+			}
 			return nil
 		}
 		s.log.Error("reading an assignment failed", "namespace", ns, "name", name, "error", err)
@@ -1096,8 +1118,10 @@ type confirmPage struct {
 	// release sets it.
 	StopAt *time.Time
 	// StopEstimate is, when StopAt is nil and pods use the claim, the stop
-	// date a release would set with the default grace period.
+	// date a release would set with the configured grace period.
 	StopEstimate *time.Time
+	// Grace is that grace period in words (the controller's --expiry-grace).
+	Grace string
 	// Action is the route the confirmed form posts to, Back the page to
 	// return to, Verb the button's verb.
 	Action, Back, Verb string
@@ -1108,15 +1132,23 @@ type confirmPage struct {
 	// the page names what is released).
 	PoolSlice string
 	// Version is the resourceVersion the page shows, the delete's
-	// precondition; Pods the number of pods it lists, so that a status
+	// precondition; Pods the digest of the pods it lists, so that a status
 	// write that changed no pod does not bring the page back.
 	Version string
-	Pods    int
+	Pods    string
 }
 
-// fieldPods is the form field that carries the number of pods the
+// fieldPods is the form field that carries the digest of the pods the
 // confirmation page listed.
 const fieldPods = "pods"
+
+// podsDigest identifies which pods use a reservation (not only how many): a
+// pod that ended and another that started leave the count as it was.
+func podsDigest(consumers []string) string {
+	sorted := slices.Sorted(slices.Values(consumers))
+	sum := sha256.Sum256([]byte(strings.Join(sorted, "\n")))
+	return hex.EncodeToString(sum[:8])
+}
 
 // renderConfirm shows the confirmation of a release: a form with the same
 // hidden fields and confirm=yes.
@@ -1143,7 +1175,7 @@ func (s *Server) renderConfirmIn(w http.ResponseWriter, r *http.Request, id auth
 		Namespace: ga.Namespace, Name: ga.Name, UID: string(ga.UID), Consumers: ga.Status.Consumers, Device: ga.Status.Device,
 		Action: f.action, Back: f.back, Verb: f.verb, Reclaim: f.verb == verbReclaim,
 		PoolSlice: poolSlice(ga, poolTitle(cat, ga.Spec.Pool), whole),
-		Version:   ga.ResourceVersion, Pods: len(ga.Status.Consumers),
+		Version:   ga.ResourceVersion, Pods: podsDigest(ga.Status.Consumers), Grace: graceText(s.cfg.ExpiryGrace),
 	}}
 	// A refused reservation's date is when it is deleted, not when pods stop
 	// (F3): it never had pods.
@@ -1152,13 +1184,13 @@ func (s *Server) renderConfirmIn(w http.ResponseWriter, r *http.Request, id auth
 		data.Confirm.StopAt = &stop
 	} else if len(ga.Status.Consumers) > 0 && ga.Status.Phase != v1alpha1.PhaseFailed {
 		// What the controller sets when the release starts waiting
-		// (releaseStopDate), with the default grace: the portal does not
-		// know a changed --expiry-grace, so the page says "about".
+		// (releaseStopDate), with the grace the portal was given as the
+		// controller's --expiry-grace.
 		expires := s.now()
 		if ga.Status.ExpiresAt != nil {
 			expires = ga.Status.ExpiresAt.Time
 		}
-		est := controller.NextDeleteAfter(nil, time.Time{}, expires, controller.DefaultExpiryGrace, s.now())
+		est := controller.NextDeleteAfter(nil, time.Time{}, expires, s.cfg.ExpiryGrace, s.now())
 		data.Confirm.StopEstimate = &est
 	}
 	s.render(w, r, "confirm", data)
@@ -1249,7 +1281,7 @@ func (s *Server) releaseAssignment(w http.ResponseWriter, r *http.Request, id au
 			s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Changed since you looked", changedMessage)
 			return
 		}
-		if r.PostFormValue(fieldPods) != strconv.Itoa(len(cur.Status.Consumers)) {
+		if r.PostFormValue(fieldPods) != podsDigest(cur.Status.Consumers) {
 			s.renderConfirmIn(w, r, id, f, &cur)
 			return
 		}
@@ -1606,3 +1638,12 @@ const (
 	lifetimeZeroText = "The team's lifetime limit in this pool is 0: the request waits until a limit is set; an administrator can set it in one step."
 	lifetimeFullText = "The team's lifetime limit in this pool is full: approved, the reservation keeps running as Timed until the limit is raised; an administrator can set it in one step."
 )
+
+// graceText is the grace period in words, "" for none (the controller then
+// stops the pods at the end date).
+func graceText(d time.Duration) string {
+	if d <= 0 {
+		return ""
+	}
+	return daysText(d)
+}

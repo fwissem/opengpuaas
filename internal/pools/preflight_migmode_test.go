@@ -322,7 +322,8 @@ func TestPreflightMIGModeFixtures(t *testing.T) {
 // there (expected, decision 52) and exec into them (not expected), so may a
 // deployer ServiceAccount of another namespace, three users may change its
 // pods (also by patching their ephemeral containers) or watch its Secrets, and the controller has a
-// long-lived token Secret. Anything else fails.
+// long-lived token Secret. Other who-can questions and ResourceAccessReviews
+// name nobody; anything else fails.
 const fullRunStub = `args="$*"
 case "$args" in
 whoami*) echo admin ;;
@@ -347,6 +348,7 @@ api-resources*) printf 'resourceslices.resource.k8s.io\ndeviceclasses.resource.k
   echo '{"users": ["system:serviceaccount:opengpuaas:opengpuaas-controller", "system:serviceaccount:opengpuaas:deployer"], "groups": []}' ;;
 "adm policy who-can escalate "*) echo '{"users": [], "groups": ["system:masters"]}' ;;
 "adm policy who-can "*) echo '{"users": [], "groups": []}' ;;
+"create -f - -o json") cat >/dev/null; echo '{"users": [], "groups": []}' ;;
 "-n opengpuaas get secrets "*) echo "opengpuaas-controller opengpuaas-controller-token-abc" ;;
 *) exit 1 ;;
 esac
