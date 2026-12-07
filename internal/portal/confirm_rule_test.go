@@ -532,3 +532,18 @@ func TestReleasePageSaysTheStopDateAndTheQuota(t *testing.T) {
 		}
 	}
 }
+
+// TestReleasePageWithoutGraceSaysNone: with --expiry-grace 0 the controller
+// stops the pods at the end date, so the page has no grace period clause.
+func TestReleasePageWithoutGraceSaysNone(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	s.srv.cfg.ExpiryGrace = 0
+	now := s.clk.Now()
+	s.kube.put(reservedAssignment("team-b", "busy", now.Add(-time.Hour), now.Add(5*time.Hour)))
+	uid := string(s.kube.get("team-b", "busy").UID)
+	body := textOf(mainContent(s.do("GET", "/namespaces/team-b/assignments/busy/release?uid="+uid, "alice").Body.String()))
+	if !strings.Contains(body, "stays counted in the team's quota until then") || strings.Contains(body, "grace period") || strings.Contains(body, "0s") {
+		t.Errorf("a zero grace:\n%s", body)
+	}
+}
