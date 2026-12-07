@@ -7,9 +7,11 @@
 # Prints one line per check (PASS, WARN or FAIL, then a short reason) and
 # exits non-zero when any check fails. Apart from the image pull check it
 # is read-only: it only runs "oc get", "oc api-resources", "oc auth can-i",
-# "oc whoami" and "oc kustomize" (which renders locally), and, when the
+# "oc whoami", "oc kustomize" (which renders locally), "oc adm policy
+# who-can" and "oc create" of a ResourceAccessReview (reviews store
+# nothing), and, when the
 # overlay sets --activity-source=prometheus, one query of the Thanos querier
-# with curl (check 19).
+# with curl (check 19), only when every router keeps a host to one namespace.
 #
 # Image pull check (7): proves the CLUSTER can pull every image of the
 # overlay, which a pull from this machine would not (mirrors, pull secrets,
@@ -32,6 +34,11 @@
 #   --check mig-mode --dump FILE  run only check 18 (the MIG mode) on a dump
 #                        in the same way (see check_mig_mode)
 #   --check empty-slices  run only check 22 (a ResourceSlice with no device)
+#   --check device-plugin [overlay dir]  run only check 23 (device-plugin GPUs
+#                        on the nodes that publish a ResourceSlice of any
+#                        driver; the full run looks at the pool drivers' nodes
+#                        only), with the overlay's devicePluginResourceNames,
+#                        or the NVIDIA defaults without an overlay
 # Environment:
 #   PREFLIGHT_ACKNOWLEDGED_CLASSES  comma-separated DeviceClass names that
 #     check 14 does not report: classes outside the pools an administrator
@@ -61,7 +68,7 @@ while [ $# -gt 0 ]; do
     --print) print_only=1; shift ;;
     --skip-pull-check) skip_pull=1; shift ;;
     --check)
-      case "${2:-}" in namespace-writers|sharing|mig-mode|empty-slices) ;; *) echo "usage: --check namespace-writers|sharing|mig-mode|empty-slices" >&2; exit 2 ;; esac
+      case "${2:-}" in namespace-writers|sharing|mig-mode|empty-slices|device-plugin) ;; *) echo "usage: --check namespace-writers|sharing|mig-mode|empty-slices|device-plugin" >&2; exit 2 ;; esac
       only="$2"; shift 2 ;;
     --dump)
       [ -n "${2:-}" ] && [ -f "$2" ] || { echo "usage: --dump needs a file" >&2; exit 2; }
@@ -74,7 +81,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 if [ -z "$only" ] && [ $# -ne 1 ] || [ $# -gt 1 ] || { [ $# -eq 1 ] && [ ! -d "$1" ]; }; then
-  echo "usage: $0 [--print] [--skip-pull-check] [--pull-timeout SECONDS] [--check namespace-writers|sharing|mig-mode|empty-slices] <overlay dir>" >&2
+  echo "usage: $0 [--print] [--skip-pull-check] [--pull-timeout SECONDS] [--check namespace-writers|sharing|mig-mode|empty-slices|device-plugin] <overlay dir>" >&2
   exit 2
 fi
 mm_dumped=0
@@ -121,7 +128,8 @@ fi
 # nothing: the check stays read-only. It reads who can create, update and
 # patch namespaces cluster-wide, and update and patch in every namespace that
 # is not a platform namespace (a RoleBinding in N can grant patch on the
-# Namespace N), and drops, by rule: the cluster administrators (who can
+# Namespace N), update and patch through namespaces/status and update through
+# namespaces/finalize as well, and drops, by rule: the cluster administrators (who can
 # escalate clusterroles, and system:masters); system:* identities other than
 # ServiceAccounts; ServiceAccounts of a system namespace by the rule of
 # internal/sysns that every policy of the project uses (default, openshift,
@@ -177,8 +185,10 @@ function classify(kind, name,   p, ns) {
     split(name, p, ":"); ns = p[3]
     ckey = "serviceaccount:" ns "/" p[4]; cdisp = "serviceaccount " ns "/" p[4]
     # The product's own operator is cluster-admin-equivalent by design. Only this
-    # exact namespace and name: a tenant cannot bind cluster rights to a lookalike.
-    if (ns == "openshift-operators" && p[4] == "opengpuaas-operator") cres = "product"
+    # exact namespace and name, those the OLM guide installs it as
+    # (docs/install.md, "Install through OLM"): a tenant cannot bind cluster
+    # rights to a lookalike.
+    if (ns == "opengpuaas-operator" && p[4] == "opengpuaas-operator") cres = "product"
     else if (isplat(ns)) cres = "platform"
     return
   }
@@ -244,21 +254,36 @@ AWK
 
 nw_whocan() { # verb scope resource[/subresource] tag [admin]: runs in the background; writes the answer as @@who (or @@admin) lines, or one @@error line, to $nw_dir/o<tag>
   # A subresource goes in --subresource: "pods/exec" as the resource would name a resource "pods/exec".
+  # The answer's verb names the subresource: "update:namespaces/finalize".
   nw_sub=""
-  case "$3" in */*) nw_sub="--subresource=${3#*/}" ;; esac
-  if [ "$2" = - ]; then
-    nw_o="$(oc adm policy who-can "$1" "${3%%/*}" ${nw_sub:+"$nw_sub"} --all-namespaces -o json 2>"$nw_dir/e$4")"
-  else
-    nw_o="$(oc adm policy who-can "$1" "${3%%/*}" ${nw_sub:+"$nw_sub"} -n "$2" -o json 2>"$nw_dir/e$4")"
-  fi
+  nw_verb="$1"
+  nw_cmd="oc adm policy who-can $1 $3 (scope $2)"
+  case "$3" in */*) nw_sub="--subresource=${3#*/}"; nw_verb="$1:$3" ;; esac
+  case "$2 $3" in
+    "- users" | "- groups" | "- systemusers" | "- systemgroups" | "- "*.user.openshift.io)
+      # Impersonation (decision 64): who-can resolves a bare name through
+      # discovery to one group (user.openshift.io), while the API server
+      # checks the core group and OpenShift's own roles name both. A
+      # ResourceAccessReview names the group ("<name>.user.openshift.io" for
+      # the second); oc create prints the answer, a review stores nothing.
+      # Every field of the review's Action is sent, for a client-side schema
+      # check that would want them.
+      nw_g=""
+      case "$3" in *.*) nw_g="${3#*.}" ;; esac
+      nw_cmd="oc create -f - (ResourceAccessReview, $1 $3)"
+      nw_o="$(printf '{"kind":"ResourceAccessReview","apiVersion":"authorization.openshift.io/v1","namespace":"","verb":"%s","resourceAPIGroup":"%s","resourceAPIVersion":"","resource":"%s","resourceName":"","path":"","isNonResourceURL":false}\n' "$1" "$nw_g" "${3%%.*}" |
+        oc create -f - -o json 2>"$nw_dir/e$4")" ;;
+    "- "*) nw_o="$(oc adm policy who-can "$1" "${3%%/*}" ${nw_sub:+"$nw_sub"} --all-namespaces -o json 2>"$nw_dir/e$4")" ;;
+    *) nw_o="$(oc adm policy who-can "$1" "${3%%/*}" ${nw_sub:+"$nw_sub"} -n "$2" -o json 2>"$nw_dir/e$4")" ;;
+  esac
   nw_rc=$?
   # stdout only is the answer: a warning on stderr must not reach the parser.
   if [ "$nw_rc" -ne 0 ] || { [ -z "$nw_o" ] && [ -s "$nw_dir/e$4" ]; }; then
     nw_m="$(head -n 1 "$nw_dir/e$4")"
-    printf '@@error oc adm policy who-can %s %s (scope %s): %s\n' "$1" "$3" "$2" "${nw_m:-exit status $nw_rc}" >"$nw_dir/o$4"
+    printf '@@error %s: %s\n' "$nw_cmd" "${nw_m:-exit status $nw_rc}" >"$nw_dir/o$4"
     return 0
   fi
-  printf '%s\n' "$nw_o" | awk -v verb="$1" -v scope="$2" "$nw_json_awk" >"$nw_dir/o$4"
+  printf '%s\n' "$nw_o" | awk -v verb="$nw_verb" -v scope="$2" "$nw_json_awk" >"$nw_dir/o$4"
   if [ "${5:-}" = admin ]; then
     sed 's/^@@who [^ ]* [^ ]* /@@admin /' "$nw_dir/o$4" >"$nw_dir/a$4" && mv "$nw_dir/a$4" "$nw_dir/o$4"
   fi
@@ -306,10 +331,13 @@ check_namespace_writers() {
     nw_n=0
     nw_add escalate - clusterroles.rbac.authorization.k8s.io admin
     nw_add create - namespaces
-    for nw_verb in update patch; do
-      nw_add "$nw_verb" - namespaces
+    # The status and finalize subresources too (decision 64): their update
+    # strategies reset the spec or the status, not the labels. Finalize serves
+    # update only.
+    for nw_q in "update namespaces" "patch namespaces" "update namespaces/status" "patch namespaces/status" "update namespaces/finalize"; do
+      nw_add "${nw_q% *}" - "${nw_q#* }"
       for nw_ns in $(printf '%s\n' "$nw_nsl" | sed -n 's/^@@other //p'); do
-        nw_add "$nw_verb" "$nw_ns" namespaces
+        nw_add "${nw_q% *}" "$nw_ns" "${nw_q#* }"
       done
     done
     wait
@@ -337,7 +365,7 @@ $(cat "$nw_dir"/o*)"
         fail "namespace labels: subjects other than cluster administrators can change namespaces, so they could move a namespace into another team, or label it resource.kubernetes.io/admin-access and so give its users admin access to every device of a protected class: $nw_rep. Remove the right, or list a trusted provisioning identity in PREFLIGHT_ACKNOWLEDGED_NAMESPACE_WRITERS (an acknowledged identity is trusted with both)$nw_hint"
       else
         nw_ign_p="${nw_ign%% *}"; nw_ign_r="${nw_ign#* }"
-        pass "namespace labels: only cluster administrators and platform components can create, update or patch namespaces (ignored: $nw_ign_p platform ServiceAccounts, ${nw_ign_r% *} component identities, product: ${nw_ign_r#* }; acknowledged: ${nw_acked:-none})"
+        pass "namespace labels: only cluster administrators and platform components can create, update or patch namespaces, their status and finalize subresources included (ignored: $nw_ign_p platform ServiceAccounts, ${nw_ign_r% *} component identities, product: ${nw_ign_r#* }; acknowledged: ${nw_acked:-none})"
       fi
     fi
   fi
@@ -704,6 +732,207 @@ check_empty_slices() {
   fi
 }
 
+# The settings of the rendered overlay, for checks 14, 15 and 23: one record
+# per value, "deploy <component> pools|tolerations <sorted list>",
+# "policy <name> pools|tolerations <sorted list or BAD>", "configmap <name>
+# pools <sorted list>"; "-" is an empty list, ABSENT a missing argument.
+# The team label key: "configmap <name> teamlabel|orglabel <value>" and
+# "policy <name> teamlabel <the string literal, or BAD>"; the level key and
+# levels, "configmap <name> levellabel|levels <value>"; the other keys of
+# namespace-label-fence, "policy <name> orglabel|levellabel <the string
+# literal, empty for "", or BAD>". For check 18: "configmap <name>
+# migmode|migack <value>" and "deploy <component> typeattr|parentattr|cardattr
+# <value, - when empty>". For check 19, the activity arguments:
+# "deploy <component> activitysource|activityurl|activityns <value>". The
+# protected classes (decision 48): "configmap <name> protected <sorted
+# list>" and "policy <name> protected <sorted list or BAD>". For check 23
+# (decision 55): "policy <name> deviceplugin <sorted list or BAD>".
+IFS= read -r -d '' ag_awk <<'AWK' || true
+function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+function sorted(n, a,   i, j, t, out) {
+  for (i = 2; i <= n; i++) { t = a[i]; for (j = i - 1; j >= 1 && a[j] > t; j--) a[j + 1] = a[j]; a[j + 1] = t }
+  out = ""
+  for (i = 1; i <= n; i++) out = out (i > 1 ? "," : "") a[i]
+  return n ? out : "-"
+}
+# csv(s): the comma-separated list s, sorted.
+function csv(s,   n, a, b, i, m) {
+  n = split(s, a, ","); m = 0
+  for (i = 1; i <= n; i++) { a[i] = trim(a[i]); if (a[i] != "") b[++m] = a[i] }
+  return sorted(m, b)
+}
+# cel(v): the CEL list of string literals v, sorted, or BAD.
+function cel(v,   n, a, b, i, m, e, q) {
+  v = trim(v)
+  if (v !~ /^\[.*\]$/) return "BAD"
+  v = trim(substr(v, 2, length(v) - 2))
+  if (v == "") return "-"
+  n = split(v, a, ","); m = 0
+  for (i = 1; i <= n; i++) {
+    e = trim(a[i]); q = substr(e, 1, 1)
+    if (length(e) < 3 || (q != dq && q != sq) || substr(e, length(e), 1) != q) return "BAD"
+    e = substr(e, 2, length(e) - 2)
+    if (index(e, q) || index(e, "\\") || e ~ /[ \t]/) return "BAD"
+    b[++m] = e
+  }
+  return sorted(m, b)
+}
+# str(v): the CEL string literal v, or BAD.
+function str(v,   q, e) {
+  v = trim(v); q = substr(v, 1, 1)
+  if (length(v) < 3 || (q != dq && q != sq) || substr(v, length(v), 1) != q) return "BAD"
+  e = substr(v, 2, length(v) - 2)
+  if (index(e, q) || index(e, "\\") || e ~ /[ \t]/) return "BAD"
+  return e
+}
+# yaml(v): the scalar of the YAML value v.
+function yaml(v) {
+  v = trim(v)
+  if (v ~ /^'.*'$/) { v = substr(v, 2, length(v) - 2); gsub(/''/, sq, v); return v }
+  if (v ~ /^".*"$/) { v = substr(v, 2, length(v) - 2); gsub(/\\"/, dq, v); return v }
+  if (v ~ /^[|>]/) { sub(/^[|>][-+0-9]*/, "", v); return trim(v) }
+  return v
+}
+function flushitem(   v) {
+  if (iname == "pools") {
+    v = yaml(iexpr)
+    if (v ~ /^\[/) rec[++nr] = "policy @N pools " cel(v)
+  } else if (iname == "protectedDeviceClasses") {
+    rec[++nr] = "policy @N protected " cel(yaml(iexpr))
+  } else if (iname == "devicePluginResourceNames") {
+    rec[++nr] = "policy @N deviceplugin " cel(yaml(iexpr))
+  } else if (iname == "allocationPodTolerationKeys") {
+    rec[++nr] = "policy @N tolerations " cel(yaml(iexpr))
+  } else if (iname == "teamLabel") {
+    rec[++nr] = "policy @N teamlabel " str(yaml(iexpr))
+  } else if (iname == "organisationLabel" || iname == "levelLabel") {
+    # namespace-label-fence; an empty literal is an empty key (organisations off).
+    v = trim(yaml(iexpr))
+    rec[++nr] = "policy @N " (iname == "levelLabel" ? "levellabel " : "orglabel ") (v == dq dq || v == sq sq ? "" : str(v))
+  }
+  iname = ""; iexpr = ""; initem = 0; lastkey = ""
+}
+function flushdoc(   i, r, who) {
+  flushitem()
+  if (kind == "Deployment" && comp == "controller" && !sawtol) rec[++nr] = "deploy @N tolerations ABSENT"
+  who = (kind == "Deployment" && comp != "") ? comp : name
+  for (i = 1; i <= nr; i++) {
+    r = rec[i]
+    if ((kind == "Deployment" && r ~ /^deploy /) || (kind == "ValidatingAdmissionPolicy" && r ~ /^policy /) || (kind == "ConfigMap" && r ~ /^configmap /)) {
+      sub(/@N/, who, r); print r
+    }
+  }
+  nr = 0; kind = ""; name = ""; comp = ""; top = ""; sect = ""; sawtol = 0
+}
+BEGIN { sq = sprintf("%c", 39); dq = "\"" }
+/^---/ { flushdoc(); next }
+/^[A-Za-z]/ { flushitem(); top = $1; sect = ""; if ($1 == "kind:") kind = $2; next }
+top == "metadata:" && /^  name: / { name = $2 }
+top == "metadata:" && /^    app\.kubernetes\.io\/component: / { comp = $2 }
+top == "data:" && /^  pools:/ { rec[++nr] = "configmap @N pools " csv(yaml(substr($0, 9))) }
+top == "data:" && /^  protectedDeviceClasses:/ { rec[++nr] = "configmap @N protected " csv(yaml(substr($0, 26))) }
+top == "data:" && /^  teamLabel:/ { rec[++nr] = "configmap @N teamlabel " yaml(substr($0, 13)) }
+top == "data:" && /^  organisationLabel:/ { rec[++nr] = "configmap @N orglabel " yaml(substr($0, 21)) }
+top == "data:" && /^  levelLabel:/ { rec[++nr] = "configmap @N levellabel " yaml(substr($0, 14)) }
+top == "data:" && /^  levels:/ { rec[++nr] = "configmap @N levels " yaml(substr($0, 10)) }
+top == "data:" && /^  migMode:/ { rec[++nr] = "configmap @N migmode " yaml(substr($0, 11)) }
+top == "data:" && /^  migTechnologyPreviewAcknowledged:/ { rec[++nr] = "configmap @N migack " yaml(substr($0, 36)) }
+top == "spec:" && /^[ ]*- "?--(type|parent|card)-attribute=/ {
+  v = $0; sub(/^[ ]*- "?--/, "", v); a = v; sub(/-attribute=.*/, "", a); sub(/^[a-z]+-attribute=/, "", v); sub(/"?[ \t]*$/, "", v)
+  rec[++nr] = "deploy @N " a "attr " (v == "" ? "-" : v)
+}
+top == "spec:" && /^  [A-Za-z]+:/ { flushitem(); sect = $1; next }
+top == "spec:" && sect == "variables:" {
+  if ($0 ~ /^  - /) { flushitem(); initem = 1; line = substr($0, 5) }
+  else if ($0 ~ /^    [A-Za-z]+:/) line = substr($0, 5)
+  else { if (initem && lastkey == "expression") iexpr = iexpr " " trim($0); next }
+  if (line ~ /^expression:/) { lastkey = "expression"; iexpr = substr(line, 12) }
+  else if (line ~ /^name:/) { lastkey = "name"; iname = trim(substr(line, 6)) }
+  else lastkey = ""
+  next
+}
+top == "spec:" && /^[ ]*- "?--pools=/ {
+  v = $0; sub(/^[ ]*- "?--pools=/, "", v); sub(/"?[ \t]*$/, "", v); rec[++nr] = "deploy @N pools " csv(v)
+}
+top == "spec:" && /^[ ]*- "?--allocation-pod-tolerations=/ {
+  v = $0; sub(/^[ ]*- "?--allocation-pod-tolerations=/, "", v); sub(/"?[ \t]*$/, "", v); rec[++nr] = "deploy @N tolerations " csv(v); sawtol = 1
+}
+top == "spec:" && /^[ ]*- "?--activity-(source|url|namespace)=/ {
+  v = $0; sub(/^[ ]*- "?--activity-/, "", v); sub(/"?[ \t]*$/, "", v)
+  k = v; sub(/=.*/, "", k); sub(/^[^=]*=/, "", v)
+  rec[++nr] = "deploy @N activity" (k == "namespace" ? "ns" : k) " " trim(v)
+}
+END { flushdoc() }
+AWK
+
+# 23. GPUs advertised by a GPU device plugin on a pool node (decision 55).
+# The GPU Operator's device plugin, on by default on the classic route,
+# hands a card to any pod that asks for nvidia.com/gpu (or
+# nvidia.com/gpu.shared, or nvidia.com/mig-<profile>), with no reservation,
+# quota or expiry, and DRA may hand the same card out again;
+# gpu-extended-resource-protection refuses those names only in namespaces
+# with a team. The names are the policy's devicePluginResourceNames literal
+# (a name ending in * is a prefix), checked with the operator's rule
+# (internal/operator Settings.Validate: the name, its * replaced by a
+# letter, is a domain-qualified resource name), else the NVIDIA defaults. A
+# pool node publishes a ResourceSlice of a pool driver (of any driver when
+# no driver is given: --check device-plugin). A resource at 0, which a
+# device plugin turned off leaves behind, does not count; capacity and
+# allocatable are both read.
+check_device_plugin() { # drivers: the pool drivers, comma-separated, empty for any; names: comma-separated, - for none, BAD
+  dp_names="$2"
+  if [ "$dp_names" = BAD ]; then
+    fail "device-plugin GPUs: devicePluginResourceNames of gpu-extended-resource-protection is not a list of quoted names"
+    return
+  fi
+  if [ "$dp_names" = - ]; then
+    warn "device-plugin GPUs not checked: devicePluginResourceNames is [] in gpu-extended-resource-protection (the rule is off)"
+    return
+  fi
+  dp_bad="$(printf '%s\n' "$dp_names" | tr ',' '\n' | LC_ALL=C awk '{
+    n = $0; if (substr(n, length(n)) == "*") n = substr(n, 1, length(n) - 1) "x"
+    s = index(n, "/")
+    if (n !~ /^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*\/[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$/ || s > 254 || length(n) - s > 63)
+      printf "%s\"%s\"", (bad++ ? ", " : ""), $0
+  }')"
+  if [ -n "$dp_bad" ]; then
+    fail "device-plugin GPUs: devicePluginResourceNames of gpu-extended-resource-protection lists $dp_bad, not a domain-qualified resource name or such a prefix followed by *; a broader prefix refuses every pod with resources in the namespaces with a team (the operator refuses it too)"
+    return
+  fi
+  if ! dp_slices="$(oc get resourceslices.resource.k8s.io -o 'jsonpath={range .items[*]}{.spec.driver}{"\t"}{.spec.nodeName}{"\n"}{end}' 2>/dev/null)"; then
+    warn "device-plugin GPUs: cannot list the ResourceSlices (oc get resourceslices.resource.k8s.io failed)"
+    return
+  fi
+  if ! dp_nodes="$(oc get nodes -o 'go-template={{range .items}}{{.metadata.name}}{{range $k, $v := .status.capacity}}{{"\t"}}{{$k}}={{$v}}{{end}}{{range $k, $v := .status.allocatable}}{{"\t"}}{{$k}}={{$v}}{{end}}{{"\n"}}{{end}}' 2>/dev/null)"; then
+    warn "device-plugin GPUs: cannot list the nodes (oc get nodes failed)"
+    return
+  fi
+  dp_out="$({ printf '%s\n' "$dp_slices" | awk '{print "@@slice\t" $0}'; printf '%s\n' "$dp_nodes"; } | tr -d '\r' | LC_ALL=C awk -F'\t' -v drivers=",$1," -v names="$dp_names" '
+    BEGIN { nn = split(names, nl, ","); for (i = 1; i <= nn; i++) if (substr(nl[i], length(nl[i])) == "*") pre[substr(nl[i], 1, length(nl[i]) - 1)] = 1; else exact[nl[i]] = 1 }
+    function wanted(k,   p) { if (k in exact) return 1; for (p in pre) if (substr(k, 1, length(p)) == p) return 1; return 0 }
+    $1 == "@@slice" { if (NF >= 3 && $3 != "" && (drivers == ",," || index(drivers, "," $2 ","))) pool[$3] = 1; next }
+    $1 in pool {
+      nodes++; found = ""; split("", seen)
+      for (i = 2; i <= NF; i++) {
+        eq = index($i, "="); k = substr($i, 1, eq - 1); v = substr($i, eq + 1)
+        if (wanted(k) && v != "0" && !(k in seen)) {
+          seen[k] = 1; found = found (found == "" ? "" : " ") k "=" v
+        }
+      }
+      if (found != "") { list = list sep $1 " (" found ")"; sep = ", " }
+    }
+    END { printf "%d %s\n", nodes, list }')"
+  dp_count="${dp_out%% *}"
+  dp_list="${dp_out#* }"
+  if [ -n "$dp_list" ]; then
+    fail "device-plugin GPUs: $dp_list advertise GPUs through a device plugin, which hands them to any pod that asks for them outside OpenGPUaaS (no reservation, quota or expiry; DRA may hand the same card out again). Turn the device plugin off on the pool nodes where it cannot drift back: devicePlugin.enabled: false in the GPU Operator's ClusterPolicy when no GPU outside the pools needs it, else the label nvidia.com/gpu.deploy.device-plugin=false in the node template of the pool nodes' MachineSet as well as on the nodes (a label set on a node alone is missing on a node added or replaced later). Run preflight again once these resources read 0"
+  elif [ "${dp_count:-0}" -eq 0 ]; then
+    warn "device-plugin GPUs: no node publishes a ResourceSlice of the pool drivers (${1:-any driver}), so no node was checked"
+  else
+    pass "device-plugin GPUs: no pool node advertises $(printf '%s' "$dp_names" | sed 's/,/, /g') ($dp_count pool nodes)"
+  fi
+}
+
 if [ -n "$only" ]; then
   if [ "$only" = empty-slices ]; then
     check_empty_slices
@@ -726,7 +955,22 @@ if [ -n "$only" ]; then
       kfail=1
     fi
   fi
-  [ "$kfail" -eq 0 ] && check_namespace_writers
+  if [ "$only" = device-plugin ]; then
+    # The overlay's names when an overlay is given, else the NVIDIA defaults.
+    dp_lit="nvidia.com/gpu,nvidia.com/gpu.shared,nvidia.com/mig-*"
+    if [ -n "$rendered" ]; then
+      dp_lit="$(printf '%s\n' "$rendered" | tr -d '\r' | awk "$ag_awk" | sed -n 's/^policy gpu-extended-resource-protection deviceplugin //p' | head -n 1)"
+    fi
+    if [ "$kfail" -ne 0 ]; then
+      :
+    elif [ -z "$dp_lit" ]; then
+      warn "device-plugin GPUs not checked: no devicePluginResourceNames literal in gpu-extended-resource-protection of the rendered overlay"
+    else
+      check_device_plugin "" "$dp_lit"
+    fi
+  else
+    [ "$kfail" -eq 0 ] && check_namespace_writers
+  fi
   echo "Result: $fails failed, $warns warnings"
   [ "$fails" -eq 0 ]
   exit
@@ -1098,8 +1342,10 @@ fi
 # the product's claims only (the residual risk M1, docs/architecture.md
 # section 9), so the token is guarded where it lives. Warnings only:
 #  - only cluster administrators and platform components may exec into,
-#    attach to or port-forward to the pods of the application namespace
-#    (who-can, filtered by check 16's rule, nothing acknowledged; creating
+#    attach to or port-forward to the pods of the application namespace, or
+#    create workloads that make pods there (decision 56), or bind or
+#    escalate roles there, or reach the kubelet's proxy of the nodes
+#    (decision 64) (who-can, filtered by check 16's rule, nothing acknowledged; creating
 #    pods by the controller's and by OpenShift's deployer ServiceAccount of
 #    the namespace is expected and not counted, decision 52; the question is
 #    asked in the namespace, so a cluster-wide grant answers as the same right
@@ -1122,14 +1368,34 @@ if [ -n "$tk_nso" ]; then
   # "verb:resource", so the report says which right a subject holds.
   tk_q=("create pods/exec" "create pods/attach" "create pods/portforward" "update pods/ephemeralcontainers"
     "patch pods/ephemeralcontainers" "create serviceaccounts/token" "impersonate serviceaccounts" "create pods" "patch pods" "update pods"
-    "create secrets" "get secrets" "list secrets" "watch secrets" "update deployments.apps" "patch deployments.apps")
+    "create secrets" "get secrets" "list secrets" "watch secrets" "update deployments.apps" "patch deployments.apps"
+    "update replicasets.apps" "patch replicasets.apps")
+  # Creating a workload that makes pods (decision 56): its pod may name the
+  # controller's ServiceAccount, like a pod created directly.
+  tk_wl="jobs.batch cronjobs.batch deployments.apps daemonsets.apps statefulsets.apps replicasets.apps replicationcontrollers deploymentconfigs.apps.openshift.io"
+  for tk_x in $tk_wl; do tk_q+=("create $tk_x"); done
+  # Decision 64: get on exec, attach and port-forward (a WebSocket upgrade is
+  # authorised as get); bind on roles and cluster roles, and escalate on
+  # roles, with which a subject that may create RoleBindings or Roles there
+  # grants itself any right above (create rolebindings alone binds only
+  # rights its holder has, so it is not asked).
+  tk_q+=("get pods/exec" "get pods/attach" "get pods/portforward" "bind roles.rbac.authorization.k8s.io"
+    "bind clusterroles.rbac.authorization.k8s.io" "escalate roles.rbac.authorization.k8s.io")
   nw_dir="$(mktemp -d)"
   nw_n=0
   nw_add escalate - clusterroles.rbac.authorization.k8s.io admin
   for tk_x in "${tk_q[@]}"; do
     nw_add "${tk_x% *}" "$ns" "${tk_x#* }"
   done
-  for tk_x in "impersonate users" "impersonate groups"; do
+  # Cluster-wide: impersonation of users and groups, and of OpenShift's
+  # systemusers and systemgroups (system:admin, system:masters), in the core
+  # group and in user.openshift.io (nw_whocan: a superset cannot pass a
+  # holder by the wrong group); and the kubelet's exec on every node through
+  # nodes/proxy (get for a WebSocket, create for a POST).
+  for tk_x in "impersonate users" "impersonate groups" "impersonate systemusers" "impersonate systemgroups" \
+    "impersonate users.user.openshift.io" "impersonate groups.user.openshift.io" \
+    "impersonate systemusers.user.openshift.io" "impersonate systemgroups.user.openshift.io" \
+    "get nodes/proxy" "create nodes/proxy"; do
     tk_q+=("$tk_x")
     nw_add "${tk_x% *}" - "${tk_x#* }"
   done
@@ -1155,13 +1421,17 @@ $(cat "$nw_dir"/o*)"
     # and any way to the deployer's token also gives the controller's
     # directly, so the exclusion hides no path the check covered. who-can does
     # not see a grant limited by name (resourceNames) to either ServiceAccount.
+    # The deployer's creation of workloads is not counted either (decision
+    # 56): it already creates pods. The controller's is: its pods are fenced
+    # by controller-restrictions-pods, a workload's pods would not be.
     tk_exp="serviceaccount:$ns/opengpuaas-controller create:pods $ns,serviceaccount:$ns/deployer create:pods $ns"
+    for tk_x in $tk_wl; do tk_exp="$tk_exp,serviceaccount:$ns/deployer create:$tk_x $ns"; done
     tk_rep="$(printf '%s\n' "$tk_in" | tr -d '\r' | LC_ALL=C awk -v ack= -v expect="$tk_exp" "$nw_filter_awk" | sed -n 's/^@@report //p' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
-    tk_not="not counted: creating pods by the controller's own ServiceAccount $ns/opengpuaas-controller and by OpenShift's deployer ServiceAccount $ns/deployer, which they are expected to hold. The deployer's token gives the controller's (a pod it creates may run as the controller): protect it like the controller's; a right limited by name to either ServiceAccount is not seen by this check"
+    tk_not="not counted: creating pods by the controller's own ServiceAccount $ns/opengpuaas-controller and by OpenShift's deployer ServiceAccount $ns/deployer, which they are expected to hold, and creating workloads by the deployer. The deployer's token gives the controller's (a pod it creates may run as the controller): protect it like the controller's; a right limited by name to either ServiceAccount is not seen by this check"
     if [ -n "$tk_rep" ]; then
-      warn "controller token: subjects other than cluster administrators hold rights that give the controller's token in namespace $ns (exec, attach, port-forward or ephemeral containers into its pods, a token request, impersonation, creating or changing pods, reading or creating Secrets, changing its Deployments): $tk_rep. Keep these rights with cluster administrators (docs/admin-guide.md, \"Protecting the controller's token\"; $tk_not)"
+      warn "controller token: subjects other than cluster administrators hold rights that give the controller's token in namespace $ns (exec, attach, port-forward or ephemeral containers into its pods, a token request, impersonation, creating or changing pods, creating workloads that make pods, reading or creating Secrets, changing its Deployments or ReplicaSets, binding or escalating roles, the nodes' kubelet proxy): $tk_rep. Keep these rights with cluster administrators (docs/admin-guide.md, \"Protecting the controller's token\"; $tk_not)"
     else
-      pass "controller token: of the rights checked (exec, attach, port-forward and ephemeral containers into the pods of namespace $ns, token requests, impersonation, creating or changing pods, Secrets, Deployments), only cluster administrators and platform components hold any ($tk_not)"
+      pass "controller token: of the rights checked (exec, attach, port-forward and ephemeral containers into the pods of namespace $ns, token requests, impersonation, creating or changing pods, creating workloads that make pods, Secrets, Deployments, ReplicaSets, binding or escalating roles, the nodes' kubelet proxy), only cluster administrators and platform components hold any ($tk_not)"
     fi
   fi
   if ! tk_sec="$(oc -n "$ns" get secrets --field-selector type=kubernetes.io/service-account-token \
@@ -1177,151 +1447,53 @@ $(cat "$nw_dir"/o*)"
   fi
 fi
 
+# 12c. The audit log that detects a stolen controller token (decision 56).
+# The rule on a removed reservedFor pod entry needs the request bodies of
+# the controller's writes; OpenShift's Default profile logs metadata only.
+# The first customRules entry whose group holds the controller's
+# ServiceAccount decides, else the profile (empty is Default). A warning only.
+# stdout only is the answer: a warning on stderr must not be read as the profile.
+au_err="$(mktemp)"
+if ! au="$(oc get apiservers.config.openshift.io cluster -o 'jsonpath={.spec.audit.profile}{"\n"}{range .spec.audit.customRules[*]}{.group}{"="}{.profile}{"\n"}{end}' 2>"$au_err")"; then
+  warn "audit log: cannot read the API server's audit settings (apiservers.config.openshift.io cluster): $(head -n 1 "$au_err")"
+else
+  au_eff="$(printf '%s\n' "$au" | tr -d '\r' | awk -v g="system:serviceaccounts:${ns:-opengpuaas}" '
+    NR == 1 { top = $0; next }
+    !done && index($0, "=") { i = index($0, "="); grp = substr($0, 1, i - 1)
+      if (grp == g || grp == "system:serviceaccounts" || grp == "system:authenticated") { print substr($0, i + 1) ", customRules group " grp; done = 1 } }
+    END { if (!done) print (top == "" ? "Default" : top) ", the profile" }')"
+  case "${au_eff%%,*}" in
+    WriteRequestBodies|AllRequestBodies)
+      pass "audit log: the API server logs request bodies for the application's ServiceAccounts ($au_eff), so the rule on the controller's reservedFor removals can be written (docs/admin-guide.md, \"Protecting the controller's token\")" ;;
+    *)
+      warn "audit log: the API server logs no request bodies for the application's ServiceAccounts ($au_eff): the audit-log rule that detects a stolen controller token removing a running pod's reservedFor entry cannot be written. Set spec.audit.profile WriteRequestBodies on apiservers.config.openshift.io cluster, or a customRules entry for group system:serviceaccounts:${ns:-opengpuaas} with profile WriteRequestBodies (docs/admin-guide.md, \"Protecting the controller's token\")" ;;
+  esac
+fi
+rm -f "$au_err"
+
 # 13. Route admission of the routers. An IngressController with
 # spec.routeAdmission.namespaceOwnership InterNamespaceAllowed lets a Route
 # of another namespace claim a longer path under the portal's host, such as
 # /oauth/callback, and receive the OAuth redirects; install.sh and the
-# operator then refuse to write the redirect URI.
+# operator then refuse to write the redirect URI. Check 19 sends this login's
+# token through a Route only when at least one IngressController is listed
+# and every one is Strict (ic_strict=1).
+ic_strict=0
 if ! ics="$(oc -n openshift-ingress-operator get ingresscontrollers -o 'jsonpath={range .items[*]}{.metadata.name}{"="}{.spec.routeAdmission.namespaceOwnership}{"\n"}{end}' 2>/dev/null)"; then
   warn "cannot list the IngressControllers of openshift-ingress-operator to check their route admission"
 else
   shared="$(printf '%s\n' "$ics" | tr -d '\r' | awk -F= 'NF == 2 && $2 != "" && $2 != "Strict" {print $1 "=" $2}' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
   if [ -n "$shared" ]; then
     warn "IngressControllers that let Routes of other namespaces claim a host (namespaceOwnership: $shared): the portal's Route must be admitted only by routers with Strict, or install.sh and the operator refuse to write the OAuth redirect URI"
+  elif [ -z "$(printf '%s' "$ics" | tr -d '\r\n')" ]; then
+    warn "no IngressController found in openshift-ingress-operator: the route admission of the routers that serve Routes is not known"
   else
+    ic_strict=1
     pass "every IngressController keeps a host to one namespace (routeAdmission.namespaceOwnership Strict)"
   fi
 fi
 
-# The settings of the rendered overlay, for checks 14 and 15: one record
-# per value, "deploy <component> pools|tolerations <sorted list>",
-# "policy <name> pools|tolerations <sorted list or BAD>", "configmap <name>
-# pools <sorted list>"; "-" is an empty list, ABSENT a missing argument.
-# The team label key: "configmap <name> teamlabel|orglabel <value>" and
-# "policy <name> teamlabel <the string literal, or BAD>"; the level key and
-# levels, "configmap <name> levellabel|levels <value>"; the other keys of
-# namespace-label-fence, "policy <name> orglabel|levellabel <the string
-# literal, empty for "", or BAD>". For check 18: "configmap <name>
-# migmode|migack <value>" and "deploy <component> typeattr|parentattr|cardattr
-# <value, - when empty>". For check 19, the activity arguments:
-# "deploy <component> activitysource|activityurl|activityns <value>". The
-# protected classes (decision 48): "configmap <name> protected <sorted
-# list>" and "policy <name> protected <sorted list or BAD>".
-IFS= read -r -d '' ag_awk <<'AWK' || true
-function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
-function sorted(n, a,   i, j, t, out) {
-  for (i = 2; i <= n; i++) { t = a[i]; for (j = i - 1; j >= 1 && a[j] > t; j--) a[j + 1] = a[j]; a[j + 1] = t }
-  out = ""
-  for (i = 1; i <= n; i++) out = out (i > 1 ? "," : "") a[i]
-  return n ? out : "-"
-}
-# csv(s): the comma-separated list s, sorted.
-function csv(s,   n, a, b, i, m) {
-  n = split(s, a, ","); m = 0
-  for (i = 1; i <= n; i++) { a[i] = trim(a[i]); if (a[i] != "") b[++m] = a[i] }
-  return sorted(m, b)
-}
-# cel(v): the CEL list of string literals v, sorted, or BAD.
-function cel(v,   n, a, b, i, m, e, q) {
-  v = trim(v)
-  if (v !~ /^\[.*\]$/) return "BAD"
-  v = trim(substr(v, 2, length(v) - 2))
-  if (v == "") return "-"
-  n = split(v, a, ","); m = 0
-  for (i = 1; i <= n; i++) {
-    e = trim(a[i]); q = substr(e, 1, 1)
-    if (length(e) < 3 || (q != dq && q != sq) || substr(e, length(e), 1) != q) return "BAD"
-    e = substr(e, 2, length(e) - 2)
-    if (index(e, q) || index(e, "\\") || e ~ /[ \t]/) return "BAD"
-    b[++m] = e
-  }
-  return sorted(m, b)
-}
-# str(v): the CEL string literal v, or BAD.
-function str(v,   q, e) {
-  v = trim(v); q = substr(v, 1, 1)
-  if (length(v) < 3 || (q != dq && q != sq) || substr(v, length(v), 1) != q) return "BAD"
-  e = substr(v, 2, length(v) - 2)
-  if (index(e, q) || index(e, "\\") || e ~ /[ \t]/) return "BAD"
-  return e
-}
-# yaml(v): the scalar of the YAML value v.
-function yaml(v) {
-  v = trim(v)
-  if (v ~ /^'.*'$/) { v = substr(v, 2, length(v) - 2); gsub(/''/, sq, v); return v }
-  if (v ~ /^".*"$/) { v = substr(v, 2, length(v) - 2); gsub(/\\"/, dq, v); return v }
-  if (v ~ /^[|>]/) { sub(/^[|>][-+0-9]*/, "", v); return trim(v) }
-  return v
-}
-function flushitem(   v) {
-  if (iname == "pools") {
-    v = yaml(iexpr)
-    if (v ~ /^\[/) rec[++nr] = "policy @N pools " cel(v)
-  } else if (iname == "protectedDeviceClasses") {
-    rec[++nr] = "policy @N protected " cel(yaml(iexpr))
-  } else if (iname == "allocationPodTolerationKeys") {
-    rec[++nr] = "policy @N tolerations " cel(yaml(iexpr))
-  } else if (iname == "teamLabel") {
-    rec[++nr] = "policy @N teamlabel " str(yaml(iexpr))
-  } else if (iname == "organisationLabel" || iname == "levelLabel") {
-    # namespace-label-fence; an empty literal is an empty key (organisations off).
-    v = trim(yaml(iexpr))
-    rec[++nr] = "policy @N " (iname == "levelLabel" ? "levellabel " : "orglabel ") (v == dq dq || v == sq sq ? "" : str(v))
-  }
-  iname = ""; iexpr = ""; initem = 0; lastkey = ""
-}
-function flushdoc(   i, r, who) {
-  flushitem()
-  if (kind == "Deployment" && comp == "controller" && !sawtol) rec[++nr] = "deploy @N tolerations ABSENT"
-  who = (kind == "Deployment" && comp != "") ? comp : name
-  for (i = 1; i <= nr; i++) {
-    r = rec[i]
-    if ((kind == "Deployment" && r ~ /^deploy /) || (kind == "ValidatingAdmissionPolicy" && r ~ /^policy /) || (kind == "ConfigMap" && r ~ /^configmap /)) {
-      sub(/@N/, who, r); print r
-    }
-  }
-  nr = 0; kind = ""; name = ""; comp = ""; top = ""; sect = ""; sawtol = 0
-}
-BEGIN { sq = sprintf("%c", 39); dq = "\"" }
-/^---/ { flushdoc(); next }
-/^[A-Za-z]/ { flushitem(); top = $1; sect = ""; if ($1 == "kind:") kind = $2; next }
-top == "metadata:" && /^  name: / { name = $2 }
-top == "metadata:" && /^    app\.kubernetes\.io\/component: / { comp = $2 }
-top == "data:" && /^  pools:/ { rec[++nr] = "configmap @N pools " csv(yaml(substr($0, 9))) }
-top == "data:" && /^  protectedDeviceClasses:/ { rec[++nr] = "configmap @N protected " csv(yaml(substr($0, 26))) }
-top == "data:" && /^  teamLabel:/ { rec[++nr] = "configmap @N teamlabel " yaml(substr($0, 13)) }
-top == "data:" && /^  organisationLabel:/ { rec[++nr] = "configmap @N orglabel " yaml(substr($0, 21)) }
-top == "data:" && /^  levelLabel:/ { rec[++nr] = "configmap @N levellabel " yaml(substr($0, 14)) }
-top == "data:" && /^  levels:/ { rec[++nr] = "configmap @N levels " yaml(substr($0, 10)) }
-top == "data:" && /^  migMode:/ { rec[++nr] = "configmap @N migmode " yaml(substr($0, 11)) }
-top == "data:" && /^  migTechnologyPreviewAcknowledged:/ { rec[++nr] = "configmap @N migack " yaml(substr($0, 36)) }
-top == "spec:" && /^[ ]*- "?--(type|parent|card)-attribute=/ {
-  v = $0; sub(/^[ ]*- "?--/, "", v); a = v; sub(/-attribute=.*/, "", a); sub(/^[a-z]+-attribute=/, "", v); sub(/"?[ \t]*$/, "", v)
-  rec[++nr] = "deploy @N " a "attr " (v == "" ? "-" : v)
-}
-top == "spec:" && /^  [A-Za-z]+:/ { flushitem(); sect = $1; next }
-top == "spec:" && sect == "variables:" {
-  if ($0 ~ /^  - /) { flushitem(); initem = 1; line = substr($0, 5) }
-  else if ($0 ~ /^    [A-Za-z]+:/) line = substr($0, 5)
-  else { if (initem && lastkey == "expression") iexpr = iexpr " " trim($0); next }
-  if (line ~ /^expression:/) { lastkey = "expression"; iexpr = substr(line, 12) }
-  else if (line ~ /^name:/) { lastkey = "name"; iname = trim(substr(line, 6)) }
-  else lastkey = ""
-  next
-}
-top == "spec:" && /^[ ]*- "?--pools=/ {
-  v = $0; sub(/^[ ]*- "?--pools=/, "", v); sub(/"?[ \t]*$/, "", v); rec[++nr] = "deploy @N pools " csv(v)
-}
-top == "spec:" && /^[ ]*- "?--allocation-pod-tolerations=/ {
-  v = $0; sub(/^[ ]*- "?--allocation-pod-tolerations=/, "", v); sub(/"?[ \t]*$/, "", v); rec[++nr] = "deploy @N tolerations " csv(v); sawtol = 1
-}
-top == "spec:" && /^[ ]*- "?--activity-(source|url|namespace)=/ {
-  v = $0; sub(/^[ ]*- "?--activity-/, "", v); sub(/"?[ \t]*$/, "", v)
-  k = v; sub(/=.*/, "", k); sub(/^[^=]*=/, "", v)
-  rec[++nr] = "deploy @N activity" (k == "namespace" ? "ns" : k) " " trim(v)
-}
-END { flushdoc() }
-AWK
+# The settings of the rendered overlay (ag_awk, defined above).
 ag_out=""
 [ -n "$rendered" ] && ag_out="$(printf '%s\n' "$rendered" | tr -d '\r' | awk "$ag_awk")"
 
@@ -1514,31 +1686,58 @@ fi
 # owner reference whose kind, name and UID are those of a GPUReservation
 # that exists in the claim's namespace. Whoever could create a claim could
 # also write the label and an owner reference, so neither alone is trusted;
-# a listed claim that carries the label is marked. ec_awk reads first one
+# a listed claim that carries the label is marked. An object whose every
+# request for a pool or a protected class asks admin access to a protected
+# class is expected, not listed (decision 64): Kubernetes allows admin
+# access only in the namespaces check 21 warns about, whose risk it is (the
+# GPU Operator's two templates and their claims are of that shape); admin
+# access to a pool is listed. A claim counts so only while its namespace is
+# labelled now (adminns, the namespaces of check 21, read first): the label
+# is checked when a claim is created, so a claim outlives its removal, while
+# a template there then makes no claim. ec_awk reads first one
 # line "@@gr <ns> <name> <uid>" per GPUReservation, then one line per object,
 # "<template or claim>|<ns>/<name>|<part-of label>|<controller owner
-# kind/name/uid>|<classes>", and prints "<kind> <ns>/<name> (<classes>)";
-# internal/pools TestPreflightExistingClaims runs it.
+# kind/name/uid>|<classes>", a class "<name>+true" for an exact request with
+# admin access ("<name>+" without, a bare name in an alternative), and prints
+# "<kind> <ns>/<name> (<classes>)", or "@@expected <kind> <ns>/<name>
+# (<classes>)"; internal/pools TestPreflightExistingClaims and
+# TestPreflightExistingClaimsAdminAccess run it.
 IFS= read -r -d '' ec_awk <<'AWK' || true
 BEGIN {
   n = split(classes, cl, ",")
   for (i = 1; i <= n; i++) if (cl[i] != "") guarded[cl[i]] = 1
+  n = split(protected, cl, ",")
+  for (i = 1; i <= n; i++) if (cl[i] != "") isprot[cl[i]] = 1
+  n = split(adminns, cl, " ")
+  for (i = 1; i <= n; i++) labelled[cl[i]] = 1
 }
 /^@@gr / { gr[$2 SUBSEP $3 SUBSEP $4] = 1; next }
 {
   if (split($0, f, "|") < 5) next
   split(f[2], nn, "/"); m = split(f[4], o, "/")
   if (f[1] == "claim" && f[3] == "opengpuaas" && m == 3 && o[1] == "GPUReservation" && ((nn[1] SUBSEP o[2] SUBSEP o[3]) in gr)) next
-  m = split(f[5], c, " "); hit = ""; split("", seen)
-  for (i = 1; i <= m; i++) if ((c[i] in guarded) && !(c[i] in seen)) { seen[c[i]] = 1; hit = hit (hit == "" ? "" : ", ") c[i] }
+  m = split(f[5], c, " "); hit = ""; adm = ""; split("", seen); split("", seena)
+  live = (f[1] == "template" || (nn[1] in labelled))
+  for (i = 1; i <= m; i++) {
+    k = c[i]; admin = live && (k ~ /\+true$/); sub(/\+.*$/, "", k)
+    if (!(k in guarded)) continue
+    if (admin && (k in isprot)) { if (!(k in seena)) { seena[k] = 1; adm = adm (adm == "" ? "" : ", ") k }; continue }
+    if (!(k in seen)) { seen[k] = 1; hit = hit (hit == "" ? "" : ", ") k }
+  }
   if (hit != "") print f[1] " " f[2] " (" hit ")" (f[3] == "opengpuaas" ? " labelled OpenGPUaaS" : "")
+  else if (adm != "") print "@@expected " f[1] " " f[2] " (" adm ")"
 }
 AWK
+# Check 21's list, read here for check 20; on a failed read no claim is
+# exempt (ad_fail).
+ad_fail=0
+ad_ns="$(oc get namespaces -l resource.kubernetes.io/admin-access=true -o 'jsonpath={.items[*].metadata.name}' 2>/dev/null)" || { ad_fail=1; ad_ns=""; }
+ad_ns="$(printf '%s' "$ad_ns" | tr -d '\r' | tr -s ' \n' ' ' | sed 's/^ //; s/ $//')"
 if [ -z "$pc_pools" ]; then
   warn "existing ResourceClaimTemplates and ResourceClaims not checked (the pools were not read: see check 14)"
 else
-  ec_tmpl='{range .items[*]}{"template|"}{.metadata.namespace}{"/"}{.metadata.name}{"|"}{.metadata.labels.app\.kubernetes\.io/part-of}{"|"}{.metadata.ownerReferences[*].kind}{"|"}{.spec.spec.devices.requests[*].exactly.deviceClassName}{" "}{.spec.spec.devices.requests[*].firstAvailable[*].deviceClassName}{"\n"}{end}'
-  ec_claim='{range .items[*]}{"claim|"}{.metadata.namespace}{"/"}{.metadata.name}{"|"}{.metadata.labels.app\.kubernetes\.io/part-of}{"|"}{.metadata.ownerReferences[?(@.controller==true)].kind}{"/"}{.metadata.ownerReferences[?(@.controller==true)].name}{"/"}{.metadata.ownerReferences[?(@.controller==true)].uid}{"|"}{.spec.devices.requests[*].exactly.deviceClassName}{" "}{.spec.devices.requests[*].firstAvailable[*].deviceClassName}{"\n"}{end}'
+  ec_tmpl='{range .items[*]}{"template|"}{.metadata.namespace}{"/"}{.metadata.name}{"|"}{.metadata.labels.app\.kubernetes\.io/part-of}{"|"}{.metadata.ownerReferences[*].kind}{"|"}{range .spec.spec.devices.requests[*]}{.exactly.deviceClassName}{"+"}{.exactly.adminAccess}{" "}{.firstAvailable[*].deviceClassName}{" "}{end}{"\n"}{end}'
+  ec_claim='{range .items[*]}{"claim|"}{.metadata.namespace}{"/"}{.metadata.name}{"|"}{.metadata.labels.app\.kubernetes\.io/part-of}{"|"}{.metadata.ownerReferences[?(@.controller==true)].kind}{"/"}{.metadata.ownerReferences[?(@.controller==true)].name}{"/"}{.metadata.ownerReferences[?(@.controller==true)].uid}{"|"}{range .spec.devices.requests[*]}{.exactly.deviceClassName}{"+"}{.exactly.adminAccess}{" "}{.firstAvailable[*].deviceClassName}{" "}{end}{"\n"}{end}'
   # The reservations; none before the install (no CRD yet), so no claim is
   # skipped then.
   ec_gr="$(oc get gpureservations.opengpuaas.io -A -o 'jsonpath={range .items[*]}{"@@gr "}{.metadata.namespace}{" "}{.metadata.name}{" "}{.metadata.uid}{"\n"}{end}' 2>/dev/null || true)"
@@ -1546,11 +1745,14 @@ else
      ! ec_c="$(oc get resourceclaims.resource.k8s.io -A -o "jsonpath=$ec_claim" 2>/dev/null)"; then
     warn "cannot list the ResourceClaimTemplates and ResourceClaims of every namespace to find those for the pools or the protected classes"
   else
-    ec_out="$(printf '%s\n%s\n%s\n' "$ec_gr" "$ec_t" "$ec_c" | tr -d '\r' | awk -v classes="$pc_pools,$pc_protected" "$ec_awk")"
+    ec_all="$(printf '%s\n%s\n%s\n' "$ec_gr" "$ec_t" "$ec_c" | tr -d '\r' | awk -v classes="$pc_pools,$pc_protected" -v protected="$pc_protected" -v adminns="$ad_ns" "$ec_awk")"
+    ec_out="$(printf '%s\n' "$ec_all" | grep -v '^@@expected ' | tr '\n' ';' | sed 's/;*$//; s/;/; /g')"
+    ec_exp="$(printf '%s\n' "$ec_all" | sed -n 's/^@@expected //p' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
+    ec_exp="${ec_exp:+. Not counted, admin access to a protected class only, templates, and claims in the namespaces check 21 lists as labelled now (the DCGM exporter and validator of the GPU Operator): $ec_exp}"
     if [ -n "$ec_out" ]; then
-      warn "ResourceClaimTemplates and ResourceClaims for the pools or the protected classes that are not OpenGPUaaS's own: $(printf '%s\n' "$ec_out" | tr '\n' ';' | sed 's/;$//; s/;/; /g'). The write protection refuses new ones, but anyone who can create pods in their namespaces gets a claim from an existing template: delete those that no platform component needs, and keep pod creation in the others (the GPU Operator's nvidia-gpu-operator) to cluster administrators (docs/install.md, \"Prerequisites\")"
+      warn "ResourceClaimTemplates and ResourceClaims for the pools or the protected classes that are not OpenGPUaaS's own: $ec_out. The write protection refuses new ones, but anyone who can create pods in their namespaces gets a claim from an existing template: delete those that no platform component needs, and keep pod creation in the others (the GPU Operator's nvidia-gpu-operator) to cluster administrators (docs/install.md, \"Prerequisites\")$ec_exp"
     else
-      pass "no ResourceClaimTemplate or ResourceClaim requests a pool or a protected class, apart from the controller's claims"
+      pass "no ResourceClaimTemplate or ResourceClaim requests a pool or a protected class, apart from the controller's claims$ec_exp"
     fi
   fi
 fi
@@ -1563,10 +1765,11 @@ fi
 # in such a namespace can then use, fill the memory of and observe every
 # device of a protected class, the pools' GPUs other teams hold included,
 # with no reservation. Listed: the namespaces that carry the label.
-if ! ad_ns="$(oc get namespaces -l resource.kubernetes.io/admin-access=true -o 'jsonpath={.items[*].metadata.name}' 2>/dev/null)"; then
+# (ad_ns and ad_fail are read before check 20.)
+if [ "$ad_fail" -eq 1 ]; then
   warn "admin access: cannot list the namespaces labelled resource.kubernetes.io/admin-access"
-elif [ -n "$(printf '%s' "$ad_ns" | tr -d ' \r\n')" ]; then
-  warn "admin access: the namespaces $(printf '%s' "$ad_ns" | tr -d '\r' | tr -s ' \n' ' ' | sed 's/ $//; s/ /, /g') are labelled resource.kubernetes.io/admin-access. Whoever may create ResourceClaims, ResourceClaimTemplates or pods there can claim admin access to every device of a protected class${pc_protected:+ ($pc_protected)}: use it, fill its memory and see the work of the team that holds it. Keep the label to the GPU operator's own namespace (nvidia-gpu-operator), and pod and claim creation there to cluster administrators"
+elif [ -n "$ad_ns" ]; then
+  warn "admin access: the namespaces $(printf '%s' "$ad_ns" | sed 's/ /, /g') are labelled resource.kubernetes.io/admin-access. Whoever may create ResourceClaims, ResourceClaimTemplates or pods there can claim admin access to every device of a protected class${pc_protected:+ ($pc_protected)}: use it, fill its memory and see the work of the team that holds it. Keep the label to the GPU operator's own namespace (nvidia-gpu-operator), and pod and claim creation there to cluster administrators"
 else
   pass "admin access: no namespace is labelled resource.kubernetes.io/admin-access"
 fi
@@ -1698,7 +1901,7 @@ else
   ag_keys="$(printf '%s\n%s\n%s\n' "$ag_team" "$ag_org" "$ag_level" | awk "$tk_awk")"
   ag_lits="$(printf '%s\n' "$ag_out" | awk '$1 == "policy" && $3 == "teamlabel"')"
   ag_lit_missing=""
-  for ag_p in controller-restrictions-pods controller-restrictions-claims gpureservation-team-policy namespace-label-fence; do
+  for ag_p in controller-restrictions-pods controller-restrictions-claims gpureservation-team-policy namespace-label-fence gpu-extended-resource-protection; do
     printf '%s\n' "$ag_lits" | grep -q "^policy $ag_p teamlabel " || ag_lit_missing="$ag_lit_missing${ag_lit_missing:+, }$ag_p"
   done
   ag_lit_bad="$(printf '%s\n' "$ag_lits" | awk -v want="$ag_team" 'NF >= 3 {
@@ -1711,7 +1914,7 @@ else
   elif [ -n "$ag_lit_bad" ]; then
     fail "the teamLabel literals disagree with the parameter ConfigMap's teamLabel ($ag_team): $ag_lit_bad. Set each to \"$ag_team\" (the example overlay's replacements copy it)"
   else
-    pass "the team label key $ag_team is valid and agrees in the parameter ConfigMap and 4 policies${ag_org:+ (organisation key $ag_org)}"
+    pass "the team label key $ag_team is valid and agrees in the parameter ConfigMap and 5 policies${ag_org:+ (organisation key $ag_org)}"
   fi
   # The fence of the portal's labeler token (decision 24): the organisation
   # and level literals of namespace-label-fence equal the parameter
@@ -1776,11 +1979,16 @@ top == "metadata:" && /^  name: / { name = $2 }
 top == "metadata:" && /^  namespace: / { nsp = $2 }
 END { flush(); if (found) print "yes" }
 AWK
-# ac_series NAMESPACE: the number of DCGM_FI_DEV_FB_USED series of the
-# namespace, read through the querier's Route with this login's token (sent
-# to curl on its standard input, never on its command line) and the ingress
-# CA; or "?" and why it is not known.
+# ac_series NAMESPACE: the number of framebuffer series of the namespace
+# (DCGM_FI_DEV_FB_USED_BYTES of dcgm-exporter 4.9, else the older
+# DCGM_FI_DEV_FB_USED: the controller reads both), read through the
+# querier's Route with this login's token (sent to curl on its standard
+# input, never on its command line) and the ingress CA; or "?" and why it is
+# not known. Not sent unless every router is Strict (check 13): with
+# InterNamespaceAllowed, a Route of another namespace could claim
+# /api/v1/query on the querier's host and receive the token (decision 56).
 ac_series() {
+  [ "$ic_strict" -eq 1 ] || { echo "?the token was not sent: not every IngressController is known to keep a host to one namespace (check 13), so a Route of another namespace could take this path of the querier's host and receive this login's token; check the series once every router has namespaceOwnership Strict"; return; }
   command -v curl >/dev/null 2>&1 || { echo "?curl is not installed"; return; }
   ac_host="$(oc -n openshift-monitoring get route thanos-querier -o jsonpath='{.spec.host}' 2>/dev/null)"
   [ -n "$ac_host" ] || { echo "?the Route openshift-monitoring/thanos-querier cannot be read"; return; }
@@ -1788,7 +1996,7 @@ ac_series() {
   [ -n "$ac_tok" ] || { echo "?this login has no token (oc whoami -t)"; return; }
   ac_ca="$(mktemp)"
   oc -n openshift-config-managed get configmap default-ingress-cert -o jsonpath='{.data.ca-bundle\.crt}' >"$ac_ca" 2>/dev/null
-  ac_q="query=count(DCGM_FI_DEV_FB_USED{namespace=\"$1\"})"
+  ac_q="query=count(DCGM_FI_DEV_FB_USED_BYTES{namespace=\"$1\"}) or count(DCGM_FI_DEV_FB_USED{namespace=\"$1\"})"
   if [ -s "$ac_ca" ]; then set -- --cacert "$ac_ca"; else set --; fi
   ac_ans="$(printf 'header = "Authorization: Bearer %s"\n' "$ac_tok" |
     curl -sS --max-time 20 --config - "$@" --get --data-urlencode "$ac_q" "https://$ac_host/api/v1/query" 2>&1)"
@@ -1821,8 +2029,8 @@ case "$ac" in
     ac_n="$(ac_series "$ac_ns")"
     case "$ac_n" in
       \?*) warn "activity source prometheus: the DCGM series were not checked: ${ac_n#\?}" ;;
-      0) warn "activity source prometheus: the Thanos querier holds no DCGM_FI_DEV_FB_USED series with namespace=$ac_ns: is the DCGM exporter running there and scraped? Until it is, every reservation's usage is unknown" ;;
-      *) pass "activity source prometheus: the Thanos querier holds $ac_n DCGM_FI_DEV_FB_USED series with namespace=$ac_ns" ;;
+      0) warn "activity source prometheus: the Thanos querier holds no DCGM framebuffer series (DCGM_FI_DEV_FB_USED_BYTES or DCGM_FI_DEV_FB_USED) with namespace=$ac_ns: is the DCGM exporter running there and scraped? Until it is, every reservation's usage is unknown" ;;
+      *) pass "activity source prometheus: the Thanos querier holds $ac_n DCGM framebuffer series with namespace=$ac_ns" ;;
     esac
     ;;
 esac
@@ -1847,6 +2055,20 @@ else
   mm_get() { printf '%s\n' "$ag_out" | awk -v w="$1" -v k="$2" '$1 == w && $3 == k {print $4; exit}'; }
   check_mig_mode "$pc_drivers" "$(mm_get configmap migmode)" "$(mm_get configmap migack)" \
     "$(mm_get deploy typeattr)" "$(mm_get deploy parentattr)" "$(mm_get deploy cardattr)"
+fi
+
+# 23. Device-plugin GPUs on the nodes of the pool drivers of check 14.
+if [ "$dra_ok" -ne 1 ]; then
+  warn "device-plugin GPUs not checked (DRA API not served)"
+elif [ -z "$pc_drivers" ]; then
+  warn "device-plugin GPUs not checked (the pool drivers are unknown: see check 14); scripts/preflight.sh --check device-plugin looks at every node that publishes a ResourceSlice"
+else
+  dp_lit="$(printf '%s\n' "$ag_out" | sed -n 's/^policy gpu-extended-resource-protection deviceplugin //p' | head -n 1)"
+  if [ -z "$dp_lit" ]; then
+    warn "device-plugin GPUs not checked: no devicePluginResourceNames literal in gpu-extended-resource-protection of the rendered overlay"
+  else
+    check_device_plugin "$pc_drivers" "$dp_lit"
+  fi
 fi
 
 echo "Result: $fails failed, $warns warnings"

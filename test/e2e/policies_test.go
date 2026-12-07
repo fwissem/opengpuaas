@@ -48,6 +48,7 @@ var policyNames = []string{
 	"gpureservation-policy",
 	"gpureservation-pool-policy",
 	"gpureservation-team-policy",
+	"gpureservation-orphan-delete",
 	"gpupool-write-protection",
 	"gputeam-write-protection",
 	"gpuusagerecord-write-protection",
@@ -418,7 +419,8 @@ func TestGPUReservationPolicy(t *testing.T) {
 // TestGPUReservationMetadataPolicy: a user neither presets the controller's
 // release finalizer nor sets the Reclaim-now annotation; a cluster
 // administrator may set it (the portal's ServiceAccount does in
-// TestPortalAdminReclaimNow).
+// TestPortalAdminReclaimNow). Nor does a user delete with orphan
+// propagation, which a cluster administrator may.
 func TestGPUReservationMetadataPolicy(t *testing.T) {
 	requireAssignmentAPI(t)
 	ns := newTestNamespace(t, "policy-meta")
@@ -441,6 +443,15 @@ func TestGPUReservationMetadataPolicy(t *testing.T) {
 		"the annotation opengpuaas.io/reclaim is set by an administrator through the portal")
 	if err := k8sClient.Patch(opContext(t), ga.DeepCopy(), annotate, client.DryRunAll); err != nil {
 		t.Errorf("a cluster administrator's annotate with %s: %v, want allowed", v1alpha1.AnnotationReclaim, err)
+	}
+
+	// Decision 54 (rule h): a delete with orphan propagation is a cluster
+	// administrator's only.
+	orphan := client.PropagationPolicy(metav1.DeletePropagationOrphan)
+	wantPolicyDenial(t, "a delete with orphan propagation", alice.Delete(opContext(t), ga.DeepCopy(), orphan, client.DryRunAll),
+		"only a cluster administrator deletes a GPUReservation with orphan propagation")
+	if err := k8sClient.Delete(opContext(t), ga.DeepCopy(), orphan, client.DryRunAll); err != nil {
+		t.Errorf("a cluster administrator's delete with orphan propagation: %v, want allowed", err)
 	}
 }
 

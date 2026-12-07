@@ -46,6 +46,11 @@ const (
 	// portal's whole answer to a request of a size with no free device (O14);
 	// the verb is the pool.
 	FullMessage = "Pool %s is full, contact the administrator."
+	// NoDeviceNowMessage begins the controller's NoCapacity message of a
+	// member of the waiting list whose pool publishes no device of its size
+	// at the moment (decision 57), which the portal recognises; the verb is
+	// the pool.
+	NoDeviceNowMessage = "Pool %s has no device of this size online at the moment."
 )
 
 // LevelFacts are what the texts of a pool closed by the levels name besides

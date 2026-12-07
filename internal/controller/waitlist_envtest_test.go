@@ -150,6 +150,103 @@ func TestWaitingListNotForQuota(t *testing.T) {
 	}
 }
 
+// waitKeptPlace waits until the reservation is still a member of the waiting
+// list at position of length while its pool publishes no 40Gi device, its
+// message msg before the place.
+func waitKeptPlace(t *testing.T, ga *v1alpha1.GPUReservation, msg string, position, length int32) {
+	t.Helper()
+	want := withPlace(msg,
+		fmt.Sprintf("position %d in the waiting list for 40Gi in pool %s (best effort)", position, testPoolB))
+	waitForAssignment(t, ga, want, func(g *v1alpha1.GPUReservation) bool {
+		w, c := g.Status.Waiting, reservedCondition(g)
+		return OnWaitingList(g) && w != nil && w.Position == position && w.Length == length &&
+			c != nil && c.Message == want
+	})
+}
+
+// stayOnList checks for a few seconds that every reservation stays a member
+// of its waiting list.
+func stayOnList(t *testing.T, what string, gas ...*v1alpha1.GPUReservation) {
+	t.Helper()
+	consistently(t, 3*time.Second, what, func(ctx context.Context) string {
+		for _, ga := range gas {
+			g, err := getAssignment(ctx, ga)
+			if err != nil {
+				return err.Error()
+			}
+			if !OnWaitingList(g) {
+				return describe(g)
+			}
+		}
+		return ""
+	})
+}
+
+// TestWaitingListSurvivesNodeLoss (decision 57): when the pool's GPU node
+// goes (its slices deleted), the members of the waiting list stay Pending
+// NoCapacity at their places, never Failed, with a message saying the pool
+// publishes no such device at the moment; a device freed meanwhile goes,
+// once the node is back, to the oldest member.
+func TestWaitingListSurvivesNodeLoss(t *testing.T) {
+	ns := newNamespace(t, true)
+	release := fillPoolB40(t, ns)
+	w1 := createAssignment(t, ns, "wln-1", time.Hour, onPool(testPoolB, "40Gi"))
+	t.Cleanup(func() { releaseAssignment(t, w1) })
+	waitPlace(t, w1, 1, 1)
+	w2 := createAssignment(t, ns, "wln-2", time.Hour, onPool(testPoolB, "40Gi"))
+	t.Cleanup(func() { releaseAssignment(t, w2) })
+	waitPlace(t, w2, 2, 2)
+
+	emptyPoolB(t)
+	stayOnList(t, "node away: both keep their places", w1, w2)
+	// Nothing published: no list of sizes in the message.
+	away := "Pool " + testPoolB + " has no device of this size online at the moment. No 40Gi device is published " +
+		"(a GPU node down or restarting, or its cards re-cut); the reservation keeps its place and waits until " +
+		"the driver publishes one again, and its time runs while it waits"
+	waitKeptPlace(t, w1, away, 1, 2)
+	waitKeptPlace(t, w2, away, 2, 2)
+	release() // a 40Gi device frees while the node is away
+	stayOnList(t, "node away, a device freed: both keep their places", w1, w2)
+	assertNoClaim(t, w1)
+
+	// The node is back with one free 40Gi device: the oldest takes it.
+	for _, s := range poolBSlices() {
+		if err := k8sClient.Create(testCtx(t), s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitClaimed(t, w1)
+	reserveOn(t, w1, "gpu-0-partition-0")
+	waitPlace(t, w2, 1, 1)
+	assertNoClaim(t, w2)
+}
+
+// TestWaitingListSurvivesSizeGone (decision 57): a member of the waiting list
+// whose size the pool no longer publishes while it publishes others (a re-cut,
+// or the node with that size down) keeps its place: its size was offered when
+// it joined, so it is never failed UnknownSize. Its message names the sizes
+// the pool publishes now, for a re-cut that is for good.
+func TestWaitingListSurvivesSizeGone(t *testing.T) {
+	ns := newNamespace(t, true)
+	fillPoolB40(t, ns)
+	w1 := createAssignment(t, ns, "wls-1", time.Hour, onPool(testPoolB, "40Gi"))
+	t.Cleanup(func() { releaseAssignment(t, w1) })
+	waitPlace(t, w1, 1, 1)
+
+	recut := testSlice(testDriverB, "node-recut", testDevice("gpu-9-full", testModelB, "GPU-B-9", "80Gi"))
+	emptyPoolB(t, recut)
+	if err := k8sClient.Create(testCtx(t), recut); err != nil {
+		t.Fatal(err)
+	}
+	waitGPUPool(t, testPoolB, "pool b offers only 80Gi", func(gp *v1alpha1.GPUPool) bool { return sizesAre(gp, "80Gi") })
+	stayOnList(t, "40Gi no longer published: kept on the list", w1)
+	waitKeptPlace(t, w1, "Pool "+testPoolB+" has no device of this size online at the moment. No 40Gi device is published "+
+		"(a GPU node down or restarting, or its cards re-cut); the reservation keeps its place and waits until "+
+		"the driver publishes one again, and its time runs while it waits. Sizes published now: 80Gi; "+
+		"if the cards were re-cut for good, delete it and request one of those", 1, 1)
+	assertNoClaim(t, w1)
+}
+
 // waitForAssignmentWithin is waitForAssignment with its own timeout.
 func waitForAssignmentWithin(t *testing.T, timeout time.Duration, ga *v1alpha1.GPUReservation, what string,
 	check func(*v1alpha1.GPUReservation) bool) {

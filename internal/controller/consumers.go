@@ -12,6 +12,7 @@ import (
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -24,9 +25,11 @@ import (
 // refuses to sync a claim that carries a non-pod entry ("unsupported
 // ReservedFor entry"), so with the GPUReservation's entry in place it never
 // drops the entries of deleted pods, and a release would wait for them for
-// ever. An entry is stale when no pod has its name and UID: the pod is gone,
-// or another pod took its name. A pod that exists, whatever its state, keeps
-// its entry; a pod still terminating keeps the device until it is gone.
+// ever. An entry is stale when no pod has its name and UID (the pod is gone,
+// or another pod took its name), or when its pod is done as Kubernetes'
+// resourceclaim controller reads it (podDone, decision 54): a finalizer on a
+// finished pod must not hold the GPU. A pod still terminating on its node
+// keeps the device until the kubelet ends it.
 
 // eventStaleConsumerPruned is the Normal event of each prune this controller
 // makes (decision 47), next to opengpuaas_claim_stale_consumers_pruned_total:
@@ -42,15 +45,33 @@ const eventStaleConsumerPruned = "StaleConsumerPruned"
 // pod-churning user must not cost one read per entry on every reconcile).
 const maxPodReads = 16
 
+// podDone tells whether a pod no longer uses its claims, as the
+// resourceclaim controller of Kubernetes reads it (isPodDone): it ended
+// (Succeeded or Failed: the kubelet marks a deleted pod so once its
+// containers stopped), or it is deleted before it reached a node.
+func podDone(pod *corev1.Pod) bool {
+	return pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed ||
+		(!pod.DeletionTimestamp.IsZero() && pod.Spec.NodeName == "")
+}
+
+// livePodsSelector lists the pods that are surely not done: on a node and
+// not ended. The others are read one by one and judged by podDone.
+var livePodsSelector = fields.AndSelectors(
+	fields.OneTermNotEqualSelector("spec.nodeName", ""),
+	fields.OneTermNotEqualSelector("status.phase", string(corev1.PodSucceeded)),
+	fields.OneTermNotEqualSelector("status.phase", string(corev1.PodFailed)),
+)
+
 // stalePodUIDs returns the UIDs of the pod entries of reservedFor whose pod
-// no longer exists with the entry's UID, from the API server (pods other
-// than allocation pods are not cached): one metadata-only read per pod
-// entry, or, past maxPodReads entries, one metadata list of the namespace
-// and a read of each entry it does not show live. An entry is removed only
-// on its own read's word: its pod is not found, or another pod has its name
-// (a pod made after the list is kept). A pod that cannot be read is kept,
-// and a failed list prunes nothing. A UID is never reused, so a UID found
-// stale stays stale.
+// no longer exists with the entry's UID, or is done (podDone), from the API
+// server (pods other than allocation pods are not cached): one read per pod
+// entry, or, past maxPodReads entries, one metadata list of the namespace's
+// pods that are on a node and not ended, and a read of each entry it does
+// not show. An entry is removed only on its own read's word: its pod is not
+// found, another pod has its name, or it is done (a pod made after the list
+// is kept). A pod that cannot be read is kept, and a failed list prunes
+// nothing. A UID is never reused and a done pod never runs again, so a UID
+// found stale stays stale.
 func (r *GPUReservationReconciler) stalePodUIDs(ctx context.Context, namespace string, reservedFor []resourcev1.ResourceClaimConsumerReference) (map[types.UID]string, error) {
 	var refs []resourcev1.ResourceClaimConsumerReference
 	for _, ref := range reservedFor {
@@ -62,7 +83,8 @@ func (r *GPUReservationReconciler) stalePodUIDs(ctx context.Context, namespace s
 	if len(refs) > maxPodReads {
 		list := &metav1.PartialObjectMetadataList{}
 		list.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("PodList"))
-		if err := r.apiReader.List(ctx, list, client.InNamespace(namespace)); err != nil {
+		err := r.apiReader.List(ctx, list, client.InNamespace(namespace), client.MatchingFieldsSelector{Selector: livePodsSelector})
+		if err != nil {
 			return nil, fmt.Errorf("list the pods of namespace %s: %w", namespace, err)
 		}
 		live = make(map[string]types.UID, len(list.Items))
@@ -76,11 +98,10 @@ func (r *GPUReservationReconciler) stalePodUIDs(ctx context.Context, namespace s
 		if uid, ok := live[ref.Name]; ok && uid == ref.UID {
 			continue
 		}
-		pod := &metav1.PartialObjectMetadata{}
-		pod.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Pod"))
+		pod := &corev1.Pod{}
 		err := r.apiReader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: ref.Name}, pod)
 		switch {
-		case apierrors.IsNotFound(err), err == nil && pod.UID != ref.UID:
+		case apierrors.IsNotFound(err), err == nil && (pod.UID != ref.UID || podDone(pod)):
 			stale[ref.UID] = ref.Name
 		case err != nil:
 			errs = append(errs, fmt.Errorf("get pod %s: %w", ref.Name, err))

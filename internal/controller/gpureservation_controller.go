@@ -334,6 +334,7 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	tp.migModeChanged = p.Notify
 	demandFigures.Load().SetNotify(p.Notify)
 	p.history = r.history
+	p.nodeReader, p.recorder = r.apiReader, r.recorder
 	if err := mgr.Add(p); err != nil {
 		return fmt.Errorf("add the sizes publisher: %w", err)
 	}
@@ -367,8 +368,7 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	if src != nil {
 		a := r.cfg.Activity
-		p := newUsagePoller(mgr.GetCache(), src, usage.Attributes{UUID: a.UUIDAttributes, Instance: a.InstanceAttribute},
-			a.Interval, r.idleSettings, r.usageChanged)
+		p := newUsagePoller(mgr.GetCache(), src, activityAttributes(a), a.Interval, r.idleSettings, r.usageChanged)
 		p.history = r.history
 		r.usage.Store(p)
 		if err := mgr.Add(p); err != nil {
@@ -377,6 +377,17 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	return nil
 }
+
+// activityAttributes are the device attributes the usage poller joins
+// readings by: the configured ones, and the NVIDIA driver's MIG profile
+// for the slices no instance attribute names (decision 59).
+func activityAttributes(a ActivityConfig) usage.Attributes {
+	return usage.Attributes{UUID: a.UUIDAttributes, Instance: a.InstanceAttribute, Profile: activityProfileAttribute}
+}
+
+// activityProfileAttribute is the device attribute of NVIDIA's DRA driver
+// that carries a MIG device's profile (1g.10gb).
+const activityProfileAttribute = "profile"
 
 // newActivitySource builds the source of the activity configuration, nil
 // for none. The simulated source reads its ConfigMap through reader in the
@@ -1151,6 +1162,10 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 				r.refuseShape(ga, v1alpha1.ReasonTooManyCards, why)
 				return nil, false, 0, nil
 			}
+		case OnWaitingList(ga):
+			// A member of the waiting list had its size offered when it
+			// joined: while the pool publishes none of it (a node down, a
+			// re-cut) it keeps its place below, never fails (decision 57).
 		case len(pool.Cards) == 0:
 			// No device published at all, so the size cannot be judged: it
 			// waits. Devices without a memory capacity make cards but no
@@ -1237,7 +1252,11 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 			}
 			ruledOut = *cardMemory
 		} else if pool.FreeFor(ga.Spec.SliceSize()) == 0 {
-			r.waitInList(ga, className, noCapacityMessage(pool, ga.Spec.SliceSize()), v)
+			msg := noCapacityMessage(pool, ga.Spec.SliceSize())
+			if !pool.Offers(ga.Spec.SliceSize()) {
+				msg = noDeviceNowMessage(className, ga.Spec.SliceSize(), pool.SizeNames())
+			}
+			r.waitInList(ga, className, msg, v)
 			return nil, false, noCapacityRequeue, nil
 		}
 		// 5. The waiting list: an older reservation waiting for capacity
@@ -1505,6 +1524,20 @@ func noDevicePublishedMessage(pool string) string {
 	return fmt.Sprintf("pool %s: its DeviceClass matches no published device right now (a GPU node down or restarting, "+
 		"or a class selector that matches nothing); the reservation waits until a matching device is published, "+
 		"and its time runs while it waits", pool)
+}
+
+// noDeviceNowMessage is the NoCapacity message of a member of the waiting
+// list whose pool publishes no device of its size at the moment (decision 57),
+// naming the sizes it publishes now, if any, for a re-cut that is for good.
+func noDeviceNowMessage(pool string, size resource.Quantity, published []string) string {
+	msg := fmt.Sprintf(pools.NoDeviceNowMessage+" No %s device is published (a GPU node down or restarting, or its cards re-cut); "+
+		"the reservation keeps its place and waits until the driver publishes one again, and its time runs while it waits",
+		pool, size.String())
+	if len(published) == 0 {
+		return msg
+	}
+	return msg + ". Sizes published now: " + strings.Join(published, ", ") +
+		"; if the cards were re-cut for good, delete it and request one of those"
 }
 
 // noDevicePublished holds a request whose pool publishes no device at all:
@@ -2282,6 +2315,20 @@ func (r *GPUReservationReconciler) release(ctx context.Context, ga *v1alpha1.GPU
 	switch {
 	case err == nil && metav1.IsControlledBy(&claim, ga):
 		return r.releaseClaim(ctx, ga, &claim, allocUID)
+	case err == nil && reservationIndex(claim.Status.ReservedFor, ga.UID) >= 0:
+		// Decision 54 (audit C-1): the claim lost its owner reference (a
+		// delete with orphan propagation, which gpureservation-policy refuses
+		// to all but cluster administrators) and still holds this
+		// reservation, which the controller may no longer remove. Letting
+		// the reservation go would leave the GPU held with no expiry, billing
+		// or quota: it stays, and says so.
+		msg := fmt.Sprintf("claim %s lost its owner reference but still holds this reservation; "+
+			"a cluster administrator must release the claim, then remove the finalizer %s", claimName, Finalizer)
+		if setCondition(ga, v1alpha1.ConditionReleased, metav1.ConditionFalse, v1alpha1.ReasonClaimOrphaned, msg) {
+			r.recorder.Event(ga, corev1.EventTypeWarning, v1alpha1.ReasonClaimOrphaned, msg)
+			r.count(func() { claimsOrphaned.WithLabelValues(ga.Spec.Pool).Inc() })
+		}
+		return ctrl.Result{RequeueAfter: inUseRequeue}, false, nil
 	case err == nil:
 		log.Info("claim is not controlled by the assignment, leaving it", "claim", claimName)
 	case !apierrors.IsNotFound(err):

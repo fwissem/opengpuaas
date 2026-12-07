@@ -61,6 +61,18 @@ func TestValidate(t *testing.T) {
 		"host suffix only":     {func(s *v1alpha1.OpenGPUaaSSpec) { s.Route.Host = "evilapps.example.com" }, "not under the cluster ingress domain"},
 		"bad secret":           {func(s *v1alpha1.OpenGPUaaSSpec) { s.Secrets.OAuthClient = "A_B" }, "secrets.oauthClient"},
 		"unqualified ext res":  {func(s *v1alpha1.OpenGPUaaSSpec) { s.ExtendedResourceNames = []string{"gpu"} }, "domain-qualified"},
+		"unqualified device-plugin name": {func(s *v1alpha1.OpenGPUaaSSpec) {
+			s.DevicePluginResourceNames = []string{"gpu"}
+		}, "devicePluginResourceNames"},
+		"device-plugin star inside": {func(s *v1alpha1.OpenGPUaaSSpec) {
+			s.DevicePluginResourceNames = []string{"nvidia.com/mig-*.shared"}
+		}, "devicePluginResourceNames"},
+		"device-plugin star alone": {func(s *v1alpha1.OpenGPUaaSSpec) {
+			s.DevicePluginResourceNames = []string{"*"}
+		}, "devicePluginResourceNames"},
+		"device-plugin name twice": {func(s *v1alpha1.OpenGPUaaSSpec) {
+			s.DevicePluginResourceNames = []string{"nvidia.com/gpu", "nvidia.com/gpu"}
+		}, "listed twice"},
 		"bad taint key": {func(s *v1alpha1.OpenGPUaaSSpec) {
 			s.AllocationPod.TolerationKeys = []string{"nvidia.com/gpu=present"}
 		}, "allocationPod.tolerationKeys"},
@@ -136,6 +148,29 @@ func TestValidate(t *testing.T) {
 }
 
 func hoursP(h int) *metav1.Duration { return &metav1.Duration{Duration: time.Duration(h) * time.Hour} }
+
+// TestDevicePluginResourceNamesSetting (decision 55): absent, the device
+// plugin's NVIDIA names; an explicit [] turns the rule off; a list is kept,
+// prefixes included, and valid.
+func TestDevicePluginResourceNamesSetting(t *testing.T) {
+	spec := customSpec()
+	spec.DevicePluginResourceNames = nil
+	if got := FromSpec(spec, Images{}).DevicePluginResourceNames; !slices.Equal(got, []string{"nvidia.com/gpu", "nvidia.com/gpu.shared", "nvidia.com/mig-*"}) {
+		t.Errorf("absent: %v", got)
+	}
+	spec.DevicePluginResourceNames = []string{}
+	if got := FromSpec(spec, Images{}).DevicePluginResourceNames; got == nil || len(got) != 0 {
+		t.Errorf("[]: %#v, want an empty list", got)
+	}
+	spec.DevicePluginResourceNames = []string{"example.com/gpu", "example.com/vgpu-*"}
+	s := FromSpec(spec, Images{})
+	if !slices.Equal(s.DevicePluginResourceNames, spec.DevicePluginResourceNames) {
+		t.Errorf("custom: %v", s.DevicePluginResourceNames)
+	}
+	if err := s.Validate("opengpuaas-operator", "apps.example.com"); err != nil {
+		t.Errorf("custom names refused: %v", err)
+	}
+}
 
 // TestLevelSettings: absent, the level key and the levels are the CRD's
 // defaults (default, gold, premium, each 72h and 720h); a level that sets

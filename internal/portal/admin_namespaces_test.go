@@ -24,6 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
 
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
@@ -474,6 +475,31 @@ func TestAdminNamespaceTeamMoveNeedsConfirmation(t *testing.T) {
 	}
 }
 
+// TestAdminNamespaceTeamMoveCountsWaitingRequests (review L4): a request
+// that waits for its GPU waits for the old team once the namespace moved
+// ("request a new one"), so the confirmation counts it too, and a namespace
+// with only waiting requests is confirmed as well.
+func TestAdminNamespaceTeamMoveCountsWaitingRequests(t *testing.T) {
+	t.Parallel()
+	s, p := newLabelServer(t)
+	now := s.clk.Now()
+	waiting := reservedAssignment("team-b", "waiting", now.Add(-time.Hour), now.Add(time.Hour))
+	waiting.Status.Phase, waiting.Status.Device, waiting.Status.Consumers = v1alpha1.PhasePending, "", nil
+	s.kube.put(waiting)
+	rec := s.adminPost(t, "/admin/namespaces/team-b", "root", labelForm("1", formTeam, "team-z", formLevel, "default"), true)
+	if body := textOf(mainContent(rec.Body.String())); rec.Code != http.StatusOK || !strings.Contains(body, "moves 1 waiting request from") {
+		t.Fatalf("a move with a waiting request: %d %s", rec.Code, body)
+	}
+	if len(p.made()) != 0 {
+		t.Fatal("an unconfirmed move was written")
+	}
+	s.kube.put(reservedAssignment("team-b", "held", now.Add(-time.Hour), now.Add(time.Hour)))
+	rec = s.adminPost(t, "/admin/namespaces/team-b", "root", labelForm("1", formTeam, "team-z", formLevel, "default"), true)
+	if body := textOf(mainContent(rec.Body.String())); !strings.Contains(body, "moves 1 running reservation and 1 waiting request from") {
+		t.Errorf("a move with both: %s", body)
+	}
+}
+
 // TestUserNamespacePatcherSendsTheUserToken: the per-request client carries
 // the administrator's token, never the ServiceAccount's (neither its token
 // nor its token file), and no impersonation.
@@ -602,5 +628,15 @@ func TestAdminNamespacesSayChangedOutsideThePortal(t *testing.T) {
 	s.kube.mu.Unlock()
 	if row := regexp1(t, s.do(http.MethodGet, routeAdminNamespaces, "root").Body.String(), `(?s)<tr id="ns-team-a">.*?</tr>`); strings.Contains(row, "changed outside the portal") {
 		t.Errorf("a row whose labels match its trail says it changed outside:\n%s", row)
+	}
+}
+
+// TestLabelEditNamesNoLevelsWhenNoneAreConfigured (C3-4, decision 58): the
+// refusal of an unknown level never ends on an empty list.
+func TestLabelEditNamesNoLevelsWhenNoneAreConfigured(t *testing.T) {
+	t.Parallel()
+	_, msg := readLabelEdit(teams.Keys{Level: "tier"}, teams.Levels{}, map[string]string{}, url.Values{formLevel: {"gold"}})
+	if !strings.Contains(msg, "configured levels (none)") {
+		t.Errorf("message = %q", msg)
 	}
 }

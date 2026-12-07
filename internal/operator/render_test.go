@@ -124,10 +124,12 @@ func customSpec() v1alpha1.OpenGPUaaSSpec {
 		Route:                 v1alpha1.OpenGPUaaSRoute{Host: "gpu-portal.apps.example.com"},
 		Pools:                 []string{"gpu-x.example.com", "gpu-y.example.com", "gpu-z.example.com"},
 		ExtendedResourceNames: []string{"example.com/gpu"},
-		Attributes:            v1alpha1.OpenGPUaaSAttributes{Product: "productName", Card: "parentUUID", Position: &pos},
-		TeamLabel:             "example.com/squad",
-		OrganisationLabel:     "example.com/division",
-		LevelLabel:            "example.com/tier",
+		// Another vendor's device plugin (decision 55).
+		DevicePluginResourceNames: []string{"example.com/gpu", "example.com/vgpu-*"},
+		Attributes:                v1alpha1.OpenGPUaaSAttributes{Product: "productName", Card: "parentUUID", Position: &pos},
+		TeamLabel:                 "example.com/squad",
+		OrganisationLabel:         "example.com/division",
+		LevelLabel:                "example.com/tier",
 		// Renamed levels: the base carries default, gold and premium.
 		Levels: []v1alpha1.ServiceLevel{
 			{Name: "bronze", TimedDefault: &metav1.Duration{Duration: time.Hour}, TimedMaximum: &metav1.Duration{Duration: 8 * time.Hour}},
@@ -240,7 +242,7 @@ func TestRenderAppliesSettings(t *testing.T) {
 	}
 	p := argsOf(t, r, PortalDeployment)
 	for k, v := range map[string]string{
-		"--pools": pools, "--product-attribute": "productName", "--card-attribute": "parentUUID",
+		"--pools": pools, "--product-attribute": "productName", "--card-attribute": "parentUUID", "--expiry-grace": "48h",
 	} {
 		if p[k] != v {
 			t.Errorf("portal %s=%q, want %q", k, p[k], v)
@@ -309,6 +311,7 @@ func TestRenderAppliesSettings(t *testing.T) {
 		"pools":                       celList(strings.Split(c["--pools"], ",")),
 		"allocationPodImage":          strconv.Quote(c["--allocation-pod-image"]),
 		"extendedResourceNames":       `["example.com/gpu"]`,
+		"devicePluginResourceNames":   `["example.com/gpu", "example.com/vgpu-*"]`,
 		"allocationPodTolerationKeys": celList(strings.Split(c["--allocation-pod-tolerations"], ",")),
 		"applicationNamespace":        strconv.Quote("gpu-apps"), // gpuusagerecord-write-protection
 	}
@@ -333,10 +336,11 @@ func TestRenderAppliesSettings(t *testing.T) {
 		}
 	}
 	// The team label literal of controller-restrictions-pods and -claims, of
-	// gpureservation-team-policy and of namespace-label-fence, which alone
-	// carries the organisation and level keys (decision 24).
-	if seen["teamLabel"] != 4 || seen["organisationLabel"] != 1 || seen["levelLabel"] != 1 {
-		t.Errorf("policies carrying the literals: teamLabel %d, organisationLabel %d, levelLabel %d; want 4, 1 and 1",
+	// gpureservation-team-policy, of gpu-extended-resource-protection
+	// (decision 55) and of namespace-label-fence, which alone carries the
+	// organisation and level keys (decision 24).
+	if seen["teamLabel"] != 5 || seen["organisationLabel"] != 1 || seen["levelLabel"] != 1 {
+		t.Errorf("policies carrying the literals: teamLabel %d, organisationLabel %d, levelLabel %d; want 5, 1 and 1",
 			seen["teamLabel"], seen["organisationLabel"], seen["levelLabel"])
 	}
 	b := decode[admissionregistrationv1.ValidatingAdmissionPolicyBinding](t, r.Find("ValidatingAdmissionPolicyBinding", paramsPolicyBinding))

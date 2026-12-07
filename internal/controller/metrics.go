@@ -33,6 +33,7 @@ const (
 	metricIdleReleased       = "opengpuaas_reservations_idle_released_total"
 	metricReclaims           = "opengpuaas_reclaims_total"
 	metricStalePruned        = "opengpuaas_claim_stale_consumers_pruned_total"
+	metricClaimsOrphaned     = "opengpuaas_claims_orphaned_total"
 	metricPoolInfo           = "opengpuaas_pool_info"
 	// metricRefusedDeleted counts the reservations refused for good at
 	// admission that the controller deleted after refusedReservationTTL (F3).
@@ -63,6 +64,9 @@ const (
 	metricActivityPolls            = "opengpuaas_activity_polls_total"
 	metricActivityPollDuration     = "opengpuaas_activity_poll_duration_seconds"
 	metricActivityDevicesUnmatched = "opengpuaas_activity_devices_unmatched"
+
+	// GPU nodes whose driver publishes no device (decision 59, PH-2).
+	metricNodesWithoutDevices = "opengpuaas_nodes_without_devices"
 
 	// The usage histories (decision 38): their writes by kind and result,
 	// and their size as this leader last wrote them.
@@ -168,6 +172,12 @@ var (
 		Name: metricStalePruned,
 		Help: "Entries of deleted pods that the controller removed from the status.reservedFor of its claims (decision 46: the resourceclaim controller does not prune a claim that carries the reservation's entry).",
 	}, []string{"pool"})
+	// PromQL: increase(opengpuaas_claims_orphaned_total[1h]) > 0 alerts: a
+	// cluster administrator must release the claim (decision 54).
+	claimsOrphaned = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: metricClaimsOrphaned,
+		Help: "Deleted reservations whose claim lost its owner reference but still holds them (Released False ClaimOrphaned, decision 54), counted once when the condition is set. The reservation stays, billed, until a cluster administrator releases the claim and removes its finalizer.",
+	}, []string{"pool"})
 	// The readable name is a label of this one gauge only, so that a join
 	// can show it; no other series carries a name, a device name or a card
 	// number, which change when cards are added.
@@ -216,6 +226,13 @@ var (
 		Name: metricActivityDevicesUnmatched,
 		Help: "Allocated devices of the reservations whose usage was unknown in the last successful poll: a device the attributes cannot name, or one the source does not report.",
 	}, nil)
+	// nodesWithoutDevices is set by the sizes publisher, for the drivers of
+	// the listed pools. Alert:
+	//   max by (driver) (opengpuaas_nodes_without_devices) > 0 for 10m
+	nodesWithoutDevices = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: metricNodesWithoutDevices,
+		Help: "Nodes the GPU Operator labels as holding GPUs (nvidia.com/gpu.present=true or nvidia.com/mig.config.state=success) whose ResourceSlices of a pool's driver publish no device, by driver: restart the driver's kubelet plugin pod on them (a Warning NoDevicesPublished event names each).",
+	}, []string{"driver"})
 
 	// historyWrites counts the history writes by kind (reservation, card,
 	// pool) and result (written, skipped, conflict, failed; dropped: slots
@@ -287,9 +304,9 @@ var rejectionReasons = []string{
 
 func init() {
 	metrics.Registry.MustRegister(poolDevices, cardRemainingRatio, placements, requestsRejected, queueLength, fullCardOnlyCards,
-		expiryPodsStopped, expiryPodsForceStopped, expiryDeleted, idleReleased, reclaims, staleConsumersPruned, refusedDeleted, poolInfo,
+		expiryPodsStopped, expiryPodsForceStopped, expiryDeleted, idleReleased, reclaims, staleConsumersPruned, claimsOrphaned, refusedDeleted, poolInfo,
 		cardsUnhealthy, cardHealthTransitions, cardsInMaintenance,
-		activitySourceUp, activitySourceInfo, activityPolls, activityPollDuration, activityDevicesUnmatched,
+		activitySourceUp, activitySourceInfo, activityPolls, activityPollDuration, activityDevicesUnmatched, nodesWithoutDevices,
 		billingHoldNotRecorded, billingStoreUnwritable, billingLedgerReady, billingUpdateErrors,
 		billingRecordWrites, billingWriteFailures, billingRecordsRetired, billingOrphansClosed, billingSplitsExhausted,
 		historyWrites, historyBytes)
@@ -410,6 +427,7 @@ func initExpiryMetrics(pools []string) {
 		idleReleased.WithLabelValues(p)
 		reclaims.WithLabelValues(p)
 		staleConsumersPruned.WithLabelValues(p)
+		claimsOrphaned.WithLabelValues(p)
 	}
 }
 
@@ -436,7 +454,7 @@ func MetricNames() []string {
 	return []string{
 		metricPoolDevices, metricCardRemainingRatio, metricPlacements, metricRequestsRejected, metricQueueLength,
 		metricFullCardOnlyCards, metricExpiryPodsStopped, metricExpiryPodsForced, metricExpiryDeleted, metricIdleReleased, metricReclaims,
-		metricStalePruned, metricRefusedDeleted, metricPoolInfo,
+		metricStalePruned, metricClaimsOrphaned, metricRefusedDeleted, metricPoolInfo,
 		metricAssignments, metricAssignmentsExpiring, metricAssignmentsExpired,
 		metricTeamQuotaLimit, metricTeamQuotaUsed, metricTeamPoolOpen, metricNamespaceQuotaUsed, metricNamespaceCap,
 		metricNamespacesByLevel,
@@ -446,7 +464,7 @@ func MetricNames() []string {
 		metricPoolMIGMode, metricPoolMIGModeMismatch, metricReservationsNotPublished,
 		metricCardsUnhealthy, metricCardHealthTransitions, metricReservationsCardUnhealthy,
 		metricCardsInMaintenance, metricReservationsOnMaintenanceCards,
-		metricActivitySourceUp, metricActivitySourceInfo, metricActivityPolls, metricActivityDevicesUnmatched,
+		metricActivitySourceUp, metricActivitySourceInfo, metricActivityPolls, metricActivityDevicesUnmatched, metricNodesWithoutDevices,
 		metricActivityPollDuration + "_bucket", metricActivityPollDuration + "_sum", metricActivityPollDuration + "_count",
 		metricBillingHoldNotRecorded, metricBillingStoreUnwritable, metricBillingLedgerReady, metricBillingUpdateErrors,
 		metricBillingReservedGBHours, metricBillingReservedCardHours, metricBillingCostUnits, metricBillingUnpricedGBHours,
