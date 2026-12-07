@@ -1149,8 +1149,10 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 				r.refuseShape(ga, v1alpha1.ReasonTooManyCards, why)
 				return nil, false, 0, nil
 			}
-		case len(pool.Sizes) == 0:
-			// Nothing published, so the size cannot be judged: it waits.
+		case len(pool.Cards) == 0:
+			// No device published at all, so the size cannot be judged: it
+			// waits. Devices without a memory capacity make cards but no
+			// size: those fail UnknownSize below.
 			r.noDevicePublished(ga)
 			return nil, false, 0, nil
 		case !pool.Offers(ga.Spec.SliceSize()):
