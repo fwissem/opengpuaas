@@ -1,9 +1,13 @@
 package controller
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
+	"strings"
 	"testing"
 
+	"github.com/go-logr/logr"
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 	corev1 "k8s.io/api/core/v1"
@@ -212,12 +216,20 @@ func TestNodeGone(t *testing.T) {
 			claim := &resourcev1.ResourceClaim{Status: resourcev1.ResourceClaimStatus{Allocation: &resourcev1.AllocationResult{
 				Devices: resourcev1.DeviceAllocationResult{Results: []resourcev1.DeviceRequestAllocationResult{{Driver: "a", Pool: "n1", Device: "d0"}}},
 			}}}
-			gone, recheck := r.nodeGone(t.Context(), ga, claim, tt.slices)
+			var logs bytes.Buffer
+			ctx := logr.NewContext(t.Context(), logr.FromSlogHandler(slog.NewTextHandler(&logs, nil)))
+			if tt.forbiddenAfter {
+				nodeForbiddenWarned.Store(false) // the flag is per process: start from unwarned
+			}
+			gone, recheck := r.nodeGone(ctx, ga, claim, tt.slices)
 			if gone != tt.gone || recheck != tt.recheck || f.gets != tt.gets {
 				t.Errorf("nodeGone = %v, %v after %d reads; want %v, %v after %d", gone, recheck, f.gets, tt.gone, tt.recheck, tt.gets)
 			}
-			if tt.forbiddenAfter && !nodeForbiddenWarned.Load() {
-				t.Error("a Forbidden read was not warned about")
+			if tt.forbiddenAfter {
+				r.nodeGone(ctx, ga, claim, tt.slices)
+				if n := strings.Count(logs.String(), "may not get nodes"); n != 1 {
+					t.Errorf("two Forbidden reads logged the warning %d times, want once:\n%s", n, logs.String())
+				}
 			}
 		})
 	}
