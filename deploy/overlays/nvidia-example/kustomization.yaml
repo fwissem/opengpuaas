@@ -156,6 +156,9 @@ patches:
       - op: replace
         path: /spec/variables/2/expression
         value: '["gpu.nvidia.com", "mig.nvidia.com", "vfio.gpu.nvidia.com"]'
+  # The GPU Operator device plugin's names (decision 55), refused in
+  # namespaces with a team, as in base: written out so that a site sees and
+  # keeps them (a name ending in * is a prefix; [] turns the rule off).
   - target:
       kind: ValidatingAdmissionPolicy
       name: gpu-extended-resource-protection
@@ -172,6 +175,12 @@ patches:
       - op: replace
         path: /spec/variables/2/expression
         value: '["gpu.nvidia.com", "mig.nvidia.com", "vfio.gpu.nvidia.com"]'
+      - op: test
+        path: /spec/variables/3/name
+        value: devicePluginResourceNames
+      - op: replace
+        path: /spec/variables/3/expression
+        value: '["nvidia.com/gpu", "nvidia.com/gpu.shared", "nvidia.com/mig-*"]'
   # The pools only, never the protected classes: the controller claims and
   # offers the pools alone.
   - target:

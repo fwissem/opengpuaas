@@ -569,6 +569,53 @@ func TestPolicyNoGPUThroughPodResources(t *testing.T) {
 	}
 }
 
+// TestPolicyNoDevicePluginGPUInTeamNamespace (C3-1): in a namespace with a
+// team, a pod may not ask for a GPU through the GPU Operator's device plugin
+// (nvidia.com/gpu, nvidia.com/mig-*), which would hand it a card outside the
+// portal. Elsewhere such pods are not judged: the GPU Operator's own pods
+// (its validator asks nvidia.com/gpu) and other workloads keep working.
+func TestPolicyNoDevicePluginGPUInTeamNamespace(t *testing.T) {
+	alice := clientAs(t, aliceIdentity)
+	teamed := policyNamespace(t, true, nil)
+	other := policyNamespace(t, false, nil)
+	const denial = "GPUs are requested through a GPUReservation, not through the device plugin"
+
+	withResource := func(ns, name string, init bool, res corev1.ResourceName) *corev1.Pod {
+		p := plainPod(ns, name)
+		qty := corev1.ResourceList{res: resource.MustParse("1")}
+		c := corev1.Container{Name: "c", Image: testImage, Resources: corev1.ResourceRequirements{Limits: qty}}
+		if init {
+			c.Name = "init"
+			p.Spec.InitContainers = []corev1.Container{c}
+		} else {
+			p.Spec.Containers = []corev1.Container{c}
+		}
+		return p
+	}
+	cases := []struct {
+		name string
+		pod  *corev1.Pod
+		want string
+	}{
+		{"whole GPU", withResource(teamed, "gpu", false, "nvidia.com/gpu"), denial},
+		{"shared GPU", withResource(teamed, "gpu-shared", false, "nvidia.com/gpu.shared"), denial},
+		{"MIG device", withResource(teamed, "mig", false, "nvidia.com/mig-1g.10gb"), denial},
+		{"MIG device in an init container", withResource(teamed, "mig-init", true, "nvidia.com/mig-3g.40gb"), denial},
+		{"another NVIDIA resource", withResource(teamed, "other", false, "nvidia.com/gpu-x"), ""},
+		{"a namespace without a team", withResource(other, "gpu", false, "nvidia.com/gpu"), ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := alice.Create(testCtx(t), tc.pod, client.DryRunAll)
+			if tc.want == "" {
+				wantAllowed(t, tc.name, err)
+			} else {
+				wantDenied(t, tc.name, err, tc.want)
+			}
+		})
+	}
+}
+
 // connect sends a CONNECT request for pods/<sub> (exec or attach) as id. The
 // policies decide before the API server looks for a running container, so a
 // request they let through fails later for another reason.

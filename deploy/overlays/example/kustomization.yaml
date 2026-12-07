@@ -90,6 +90,14 @@ replacements:
         options:
           delimiter: '"'
           index: 1
+      - select:
+          kind: ValidatingAdmissionPolicy
+          name: gpu-extended-resource-protection
+        fieldPaths:
+          - spec.variables.[name=teamLabel].expression
+        options:
+          delimiter: '"'
+          index: 1
   - source:
       kind: ConfigMap
       name: opengpuaas-policy-params
@@ -337,7 +345,10 @@ replacements:
 #         path: /spec/variables/2/expression
 #         value: '["gpu.nvidia.com", "mig.nvidia.com", "vfio.gpu.nvidia.com"]'
 #   # variables[0] pools, [1] extendedResourceNames (the class's
-#   # spec.extendedResourceName, if it sets one), [2] protectedDeviceClasses
+#   # spec.extendedResourceName, if it sets one), [2] protectedDeviceClasses,
+#   # [3] devicePluginResourceNames (decision 55: refused in namespaces with
+#   # a team; a name ending in * is a prefix; [] turns the rule off), [4]
+#   # teamLabel (set by the replacements above)
 #   - target:
 #       kind: ValidatingAdmissionPolicy
 #       name: gpu-extended-resource-protection
@@ -351,6 +362,9 @@ replacements:
 #       - op: replace
 #         path: /spec/variables/2/expression
 #         value: '["gpu.nvidia.com", "mig.nvidia.com", "vfio.gpu.nvidia.com"]'
+#       - op: replace
+#         path: /spec/variables/3/expression
+#         value: '["nvidia.com/gpu", "nvidia.com/gpu.shared", "nvidia.com/mig-*"]'
 #   # variables[0] controllerServiceAccount, [1] pools, [2] portalServiceAccount
 #   - target:
 #       kind: ValidatingAdmissionPolicy

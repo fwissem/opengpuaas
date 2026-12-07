@@ -149,6 +149,8 @@ spec:
     - gpu-a.example.com
     - gpu-b.example.com
   extendedResourceNames: []            # optional, for gpu-extended-resource-protection
+  # devicePluginResourceNames: []      # optional; absent: nvidia.com/gpu, nvidia.com/gpu.shared and
+  #                                    # nvidia.com/mig-*, refused in namespaces with a team (decision 55); [] turns it off
   attributes:
     product: model                     # default (simulated driver); productName on NVIDIA
     card: uuid                         # default; parentUUID on NVIDIA

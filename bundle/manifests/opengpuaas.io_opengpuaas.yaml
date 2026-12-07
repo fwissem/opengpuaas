@@ -214,6 +214,20 @@ spec:
                     minimum: 2
                     type: integer
                 type: object
+              devicePluginResourceNames:
+                description: |-
+                  DevicePluginResourceNames are the resource names of a GPU device
+                  plugin, refused in the pod resources of namespaces with a team by
+                  gpu-extended-resource-protection (decision 55): on the GPU Operator's
+                  classic route its device plugin would hand such a pod a card outside
+                  the portal. A name ending in * is a prefix. Absent: nvidia.com/gpu,
+                  nvidia.com/gpu.shared and nvidia.com/mig-*; [] turns the rule off.
+                items:
+                  maxLength: 253
+                  type: string
+                maxItems: 32
+                type: array
+                x-kubernetes-list-type: set
               expiryGrace:
                 description: |-
                   ExpiryGrace is how long after its expiry an assignment is deleted, from
@@ -977,6 +991,20 @@ spec:
                         minimum: 2
                         type: integer
                     type: object
+                  devicePluginResourceNames:
+                    description: |-
+                      DevicePluginResourceNames are the resource names of a GPU device
+                      plugin, refused in the pod resources of namespaces with a team by
+                      gpu-extended-resource-protection (decision 55): on the GPU Operator's
+                      classic route its device plugin would hand such a pod a card outside
+                      the portal. A name ending in * is a prefix. Absent: nvidia.com/gpu,
+                      nvidia.com/gpu.shared and nvidia.com/mig-*; [] turns the rule off.
+                    items:
+                      maxLength: 253
+                      type: string
+                    maxItems: 32
+                    type: array
+                    x-kubernetes-list-type: set
                   expiryGrace:
                     description: |-
                       ExpiryGrace is how long after its expiry an assignment is deleted, from

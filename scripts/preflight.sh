@@ -34,6 +34,11 @@
 #   --check mig-mode --dump FILE  run only check 18 (the MIG mode) on a dump
 #                        in the same way (see check_mig_mode)
 #   --check empty-slices  run only check 22 (a ResourceSlice with no device)
+#   --check device-plugin [overlay dir]  run only check 23 (device-plugin GPUs
+#                        on the nodes that publish a ResourceSlice of any
+#                        driver; the full run looks at the pool drivers' nodes
+#                        only), with the overlay's devicePluginResourceNames,
+#                        or the NVIDIA defaults without an overlay
 # Environment:
 #   PREFLIGHT_ACKNOWLEDGED_CLASSES  comma-separated DeviceClass names that
 #     check 14 does not report: classes outside the pools an administrator
@@ -63,7 +68,7 @@ while [ $# -gt 0 ]; do
     --print) print_only=1; shift ;;
     --skip-pull-check) skip_pull=1; shift ;;
     --check)
-      case "${2:-}" in namespace-writers|sharing|mig-mode|empty-slices) ;; *) echo "usage: --check namespace-writers|sharing|mig-mode|empty-slices" >&2; exit 2 ;; esac
+      case "${2:-}" in namespace-writers|sharing|mig-mode|empty-slices|device-plugin) ;; *) echo "usage: --check namespace-writers|sharing|mig-mode|empty-slices|device-plugin" >&2; exit 2 ;; esac
       only="$2"; shift 2 ;;
     --dump)
       [ -n "${2:-}" ] && [ -f "$2" ] || { echo "usage: --dump needs a file" >&2; exit 2; }
@@ -76,7 +81,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 if [ -z "$only" ] && [ $# -ne 1 ] || [ $# -gt 1 ] || { [ $# -eq 1 ] && [ ! -d "$1" ]; }; then
-  echo "usage: $0 [--print] [--skip-pull-check] [--pull-timeout SECONDS] [--check namespace-writers|sharing|mig-mode|empty-slices] <overlay dir>" >&2
+  echo "usage: $0 [--print] [--skip-pull-check] [--pull-timeout SECONDS] [--check namespace-writers|sharing|mig-mode|empty-slices|device-plugin] <overlay dir>" >&2
   exit 2
 fi
 mm_dumped=0
@@ -727,6 +732,207 @@ check_empty_slices() {
   fi
 }
 
+# The settings of the rendered overlay, for checks 14, 15 and 23: one record
+# per value, "deploy <component> pools|tolerations <sorted list>",
+# "policy <name> pools|tolerations <sorted list or BAD>", "configmap <name>
+# pools <sorted list>"; "-" is an empty list, ABSENT a missing argument.
+# The team label key: "configmap <name> teamlabel|orglabel <value>" and
+# "policy <name> teamlabel <the string literal, or BAD>"; the level key and
+# levels, "configmap <name> levellabel|levels <value>"; the other keys of
+# namespace-label-fence, "policy <name> orglabel|levellabel <the string
+# literal, empty for "", or BAD>". For check 18: "configmap <name>
+# migmode|migack <value>" and "deploy <component> typeattr|parentattr|cardattr
+# <value, - when empty>". For check 19, the activity arguments:
+# "deploy <component> activitysource|activityurl|activityns <value>". The
+# protected classes (decision 48): "configmap <name> protected <sorted
+# list>" and "policy <name> protected <sorted list or BAD>". For check 23
+# (decision 55): "policy <name> deviceplugin <sorted list or BAD>".
+IFS= read -r -d '' ag_awk <<'AWK' || true
+function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+function sorted(n, a,   i, j, t, out) {
+  for (i = 2; i <= n; i++) { t = a[i]; for (j = i - 1; j >= 1 && a[j] > t; j--) a[j + 1] = a[j]; a[j + 1] = t }
+  out = ""
+  for (i = 1; i <= n; i++) out = out (i > 1 ? "," : "") a[i]
+  return n ? out : "-"
+}
+# csv(s): the comma-separated list s, sorted.
+function csv(s,   n, a, b, i, m) {
+  n = split(s, a, ","); m = 0
+  for (i = 1; i <= n; i++) { a[i] = trim(a[i]); if (a[i] != "") b[++m] = a[i] }
+  return sorted(m, b)
+}
+# cel(v): the CEL list of string literals v, sorted, or BAD.
+function cel(v,   n, a, b, i, m, e, q) {
+  v = trim(v)
+  if (v !~ /^\[.*\]$/) return "BAD"
+  v = trim(substr(v, 2, length(v) - 2))
+  if (v == "") return "-"
+  n = split(v, a, ","); m = 0
+  for (i = 1; i <= n; i++) {
+    e = trim(a[i]); q = substr(e, 1, 1)
+    if (length(e) < 3 || (q != dq && q != sq) || substr(e, length(e), 1) != q) return "BAD"
+    e = substr(e, 2, length(e) - 2)
+    if (index(e, q) || index(e, "\\") || e ~ /[ \t]/) return "BAD"
+    b[++m] = e
+  }
+  return sorted(m, b)
+}
+# str(v): the CEL string literal v, or BAD.
+function str(v,   q, e) {
+  v = trim(v); q = substr(v, 1, 1)
+  if (length(v) < 3 || (q != dq && q != sq) || substr(v, length(v), 1) != q) return "BAD"
+  e = substr(v, 2, length(v) - 2)
+  if (index(e, q) || index(e, "\\") || e ~ /[ \t]/) return "BAD"
+  return e
+}
+# yaml(v): the scalar of the YAML value v.
+function yaml(v) {
+  v = trim(v)
+  if (v ~ /^'.*'$/) { v = substr(v, 2, length(v) - 2); gsub(/''/, sq, v); return v }
+  if (v ~ /^".*"$/) { v = substr(v, 2, length(v) - 2); gsub(/\\"/, dq, v); return v }
+  if (v ~ /^[|>]/) { sub(/^[|>][-+0-9]*/, "", v); return trim(v) }
+  return v
+}
+function flushitem(   v) {
+  if (iname == "pools") {
+    v = yaml(iexpr)
+    if (v ~ /^\[/) rec[++nr] = "policy @N pools " cel(v)
+  } else if (iname == "protectedDeviceClasses") {
+    rec[++nr] = "policy @N protected " cel(yaml(iexpr))
+  } else if (iname == "devicePluginResourceNames") {
+    rec[++nr] = "policy @N deviceplugin " cel(yaml(iexpr))
+  } else if (iname == "allocationPodTolerationKeys") {
+    rec[++nr] = "policy @N tolerations " cel(yaml(iexpr))
+  } else if (iname == "teamLabel") {
+    rec[++nr] = "policy @N teamlabel " str(yaml(iexpr))
+  } else if (iname == "organisationLabel" || iname == "levelLabel") {
+    # namespace-label-fence; an empty literal is an empty key (organisations off).
+    v = trim(yaml(iexpr))
+    rec[++nr] = "policy @N " (iname == "levelLabel" ? "levellabel " : "orglabel ") (v == dq dq || v == sq sq ? "" : str(v))
+  }
+  iname = ""; iexpr = ""; initem = 0; lastkey = ""
+}
+function flushdoc(   i, r, who) {
+  flushitem()
+  if (kind == "Deployment" && comp == "controller" && !sawtol) rec[++nr] = "deploy @N tolerations ABSENT"
+  who = (kind == "Deployment" && comp != "") ? comp : name
+  for (i = 1; i <= nr; i++) {
+    r = rec[i]
+    if ((kind == "Deployment" && r ~ /^deploy /) || (kind == "ValidatingAdmissionPolicy" && r ~ /^policy /) || (kind == "ConfigMap" && r ~ /^configmap /)) {
+      sub(/@N/, who, r); print r
+    }
+  }
+  nr = 0; kind = ""; name = ""; comp = ""; top = ""; sect = ""; sawtol = 0
+}
+BEGIN { sq = sprintf("%c", 39); dq = "\"" }
+/^---/ { flushdoc(); next }
+/^[A-Za-z]/ { flushitem(); top = $1; sect = ""; if ($1 == "kind:") kind = $2; next }
+top == "metadata:" && /^  name: / { name = $2 }
+top == "metadata:" && /^    app\.kubernetes\.io\/component: / { comp = $2 }
+top == "data:" && /^  pools:/ { rec[++nr] = "configmap @N pools " csv(yaml(substr($0, 9))) }
+top == "data:" && /^  protectedDeviceClasses:/ { rec[++nr] = "configmap @N protected " csv(yaml(substr($0, 26))) }
+top == "data:" && /^  teamLabel:/ { rec[++nr] = "configmap @N teamlabel " yaml(substr($0, 13)) }
+top == "data:" && /^  organisationLabel:/ { rec[++nr] = "configmap @N orglabel " yaml(substr($0, 21)) }
+top == "data:" && /^  levelLabel:/ { rec[++nr] = "configmap @N levellabel " yaml(substr($0, 14)) }
+top == "data:" && /^  levels:/ { rec[++nr] = "configmap @N levels " yaml(substr($0, 10)) }
+top == "data:" && /^  migMode:/ { rec[++nr] = "configmap @N migmode " yaml(substr($0, 11)) }
+top == "data:" && /^  migTechnologyPreviewAcknowledged:/ { rec[++nr] = "configmap @N migack " yaml(substr($0, 36)) }
+top == "spec:" && /^[ ]*- "?--(type|parent|card)-attribute=/ {
+  v = $0; sub(/^[ ]*- "?--/, "", v); a = v; sub(/-attribute=.*/, "", a); sub(/^[a-z]+-attribute=/, "", v); sub(/"?[ \t]*$/, "", v)
+  rec[++nr] = "deploy @N " a "attr " (v == "" ? "-" : v)
+}
+top == "spec:" && /^  [A-Za-z]+:/ { flushitem(); sect = $1; next }
+top == "spec:" && sect == "variables:" {
+  if ($0 ~ /^  - /) { flushitem(); initem = 1; line = substr($0, 5) }
+  else if ($0 ~ /^    [A-Za-z]+:/) line = substr($0, 5)
+  else { if (initem && lastkey == "expression") iexpr = iexpr " " trim($0); next }
+  if (line ~ /^expression:/) { lastkey = "expression"; iexpr = substr(line, 12) }
+  else if (line ~ /^name:/) { lastkey = "name"; iname = trim(substr(line, 6)) }
+  else lastkey = ""
+  next
+}
+top == "spec:" && /^[ ]*- "?--pools=/ {
+  v = $0; sub(/^[ ]*- "?--pools=/, "", v); sub(/"?[ \t]*$/, "", v); rec[++nr] = "deploy @N pools " csv(v)
+}
+top == "spec:" && /^[ ]*- "?--allocation-pod-tolerations=/ {
+  v = $0; sub(/^[ ]*- "?--allocation-pod-tolerations=/, "", v); sub(/"?[ \t]*$/, "", v); rec[++nr] = "deploy @N tolerations " csv(v); sawtol = 1
+}
+top == "spec:" && /^[ ]*- "?--activity-(source|url|namespace)=/ {
+  v = $0; sub(/^[ ]*- "?--activity-/, "", v); sub(/"?[ \t]*$/, "", v)
+  k = v; sub(/=.*/, "", k); sub(/^[^=]*=/, "", v)
+  rec[++nr] = "deploy @N activity" (k == "namespace" ? "ns" : k) " " trim(v)
+}
+END { flushdoc() }
+AWK
+
+# 23. GPUs advertised by a GPU device plugin on a pool node (decision 55).
+# The GPU Operator's device plugin, on by default on the classic route,
+# hands a card to any pod that asks for nvidia.com/gpu (or
+# nvidia.com/gpu.shared, or nvidia.com/mig-<profile>), with no reservation,
+# quota or expiry, and DRA may hand the same card out again;
+# gpu-extended-resource-protection refuses those names only in namespaces
+# with a team. The names are the policy's devicePluginResourceNames literal
+# (a name ending in * is a prefix), checked with the operator's rule
+# (internal/operator Settings.Validate: the name, its * replaced by a
+# letter, is a domain-qualified resource name), else the NVIDIA defaults. A
+# pool node publishes a ResourceSlice of a pool driver (of any driver when
+# no driver is given: --check device-plugin). A resource at 0, which a
+# device plugin turned off leaves behind, does not count; capacity and
+# allocatable are both read.
+check_device_plugin() { # drivers: the pool drivers, comma-separated, empty for any; names: comma-separated, - for none, BAD
+  dp_names="$2"
+  if [ "$dp_names" = BAD ]; then
+    fail "device-plugin GPUs: devicePluginResourceNames of gpu-extended-resource-protection is not a list of quoted names"
+    return
+  fi
+  if [ "$dp_names" = - ]; then
+    warn "device-plugin GPUs not checked: devicePluginResourceNames is [] in gpu-extended-resource-protection (the rule is off)"
+    return
+  fi
+  dp_bad="$(printf '%s\n' "$dp_names" | tr ',' '\n' | LC_ALL=C awk '{
+    n = $0; if (substr(n, length(n)) == "*") n = substr(n, 1, length(n) - 1) "x"
+    s = index(n, "/")
+    if (n !~ /^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*\/[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$/ || s > 254 || length(n) - s > 63)
+      printf "%s\"%s\"", (bad++ ? ", " : ""), $0
+  }')"
+  if [ -n "$dp_bad" ]; then
+    fail "device-plugin GPUs: devicePluginResourceNames of gpu-extended-resource-protection lists $dp_bad, not a domain-qualified resource name or such a prefix followed by *; a broader prefix refuses every pod with resources in the namespaces with a team (the operator refuses it too)"
+    return
+  fi
+  if ! dp_slices="$(oc get resourceslices.resource.k8s.io -o 'jsonpath={range .items[*]}{.spec.driver}{"\t"}{.spec.nodeName}{"\n"}{end}' 2>/dev/null)"; then
+    warn "device-plugin GPUs: cannot list the ResourceSlices (oc get resourceslices.resource.k8s.io failed)"
+    return
+  fi
+  if ! dp_nodes="$(oc get nodes -o 'go-template={{range .items}}{{.metadata.name}}{{range $k, $v := .status.capacity}}{{"\t"}}{{$k}}={{$v}}{{end}}{{range $k, $v := .status.allocatable}}{{"\t"}}{{$k}}={{$v}}{{end}}{{"\n"}}{{end}}' 2>/dev/null)"; then
+    warn "device-plugin GPUs: cannot list the nodes (oc get nodes failed)"
+    return
+  fi
+  dp_out="$({ printf '%s\n' "$dp_slices" | awk '{print "@@slice\t" $0}'; printf '%s\n' "$dp_nodes"; } | tr -d '\r' | LC_ALL=C awk -F'\t' -v drivers=",$1," -v names="$dp_names" '
+    BEGIN { nn = split(names, nl, ","); for (i = 1; i <= nn; i++) if (substr(nl[i], length(nl[i])) == "*") pre[substr(nl[i], 1, length(nl[i]) - 1)] = 1; else exact[nl[i]] = 1 }
+    function wanted(k,   p) { if (k in exact) return 1; for (p in pre) if (substr(k, 1, length(p)) == p) return 1; return 0 }
+    $1 == "@@slice" { if (NF >= 3 && $3 != "" && (drivers == ",," || index(drivers, "," $2 ","))) pool[$3] = 1; next }
+    $1 in pool {
+      nodes++; found = ""; split("", seen)
+      for (i = 2; i <= NF; i++) {
+        eq = index($i, "="); k = substr($i, 1, eq - 1); v = substr($i, eq + 1)
+        if (wanted(k) && v != "0" && !(k in seen)) {
+          seen[k] = 1; found = found (found == "" ? "" : " ") k "=" v
+        }
+      }
+      if (found != "") { list = list sep $1 " (" found ")"; sep = ", " }
+    }
+    END { printf "%d %s\n", nodes, list }')"
+  dp_count="${dp_out%% *}"
+  dp_list="${dp_out#* }"
+  if [ -n "$dp_list" ]; then
+    fail "device-plugin GPUs: $dp_list advertise GPUs through a device plugin, which hands them to any pod that asks for them outside OpenGPUaaS (no reservation, quota or expiry; DRA may hand the same card out again). Turn the device plugin off on the pool nodes where it cannot drift back: devicePlugin.enabled: false in the GPU Operator's ClusterPolicy when no GPU outside the pools needs it, else the label nvidia.com/gpu.deploy.device-plugin=false in the node template of the pool nodes' MachineSet as well as on the nodes (a label set on a node alone is missing on a node added or replaced later). Run preflight again once these resources read 0"
+  elif [ "${dp_count:-0}" -eq 0 ]; then
+    warn "device-plugin GPUs: no node publishes a ResourceSlice of the pool drivers (${1:-any driver}), so no node was checked"
+  else
+    pass "device-plugin GPUs: no pool node advertises $(printf '%s' "$dp_names" | sed 's/,/, /g') ($dp_count pool nodes)"
+  fi
+}
+
 if [ -n "$only" ]; then
   if [ "$only" = empty-slices ]; then
     check_empty_slices
@@ -749,7 +955,22 @@ if [ -n "$only" ]; then
       kfail=1
     fi
   fi
-  [ "$kfail" -eq 0 ] && check_namespace_writers
+  if [ "$only" = device-plugin ]; then
+    # The overlay's names when an overlay is given, else the NVIDIA defaults.
+    dp_lit="nvidia.com/gpu,nvidia.com/gpu.shared,nvidia.com/mig-*"
+    if [ -n "$rendered" ]; then
+      dp_lit="$(printf '%s\n' "$rendered" | tr -d '\r' | awk "$ag_awk" | sed -n 's/^policy gpu-extended-resource-protection deviceplugin //p' | head -n 1)"
+    fi
+    if [ "$kfail" -ne 0 ]; then
+      :
+    elif [ -z "$dp_lit" ]; then
+      warn "device-plugin GPUs not checked: no devicePluginResourceNames literal in gpu-extended-resource-protection of the rendered overlay"
+    else
+      check_device_plugin "" "$dp_lit"
+    fi
+  else
+    [ "$kfail" -eq 0 ] && check_namespace_writers
+  fi
   echo "Result: $fails failed, $warns warnings"
   [ "$fails" -eq 0 ]
   exit
@@ -1272,135 +1493,7 @@ else
   fi
 fi
 
-# The settings of the rendered overlay, for checks 14 and 15: one record
-# per value, "deploy <component> pools|tolerations <sorted list>",
-# "policy <name> pools|tolerations <sorted list or BAD>", "configmap <name>
-# pools <sorted list>"; "-" is an empty list, ABSENT a missing argument.
-# The team label key: "configmap <name> teamlabel|orglabel <value>" and
-# "policy <name> teamlabel <the string literal, or BAD>"; the level key and
-# levels, "configmap <name> levellabel|levels <value>"; the other keys of
-# namespace-label-fence, "policy <name> orglabel|levellabel <the string
-# literal, empty for "", or BAD>". For check 18: "configmap <name>
-# migmode|migack <value>" and "deploy <component> typeattr|parentattr|cardattr
-# <value, - when empty>". For check 19, the activity arguments:
-# "deploy <component> activitysource|activityurl|activityns <value>". The
-# protected classes (decision 48): "configmap <name> protected <sorted
-# list>" and "policy <name> protected <sorted list or BAD>".
-IFS= read -r -d '' ag_awk <<'AWK' || true
-function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
-function sorted(n, a,   i, j, t, out) {
-  for (i = 2; i <= n; i++) { t = a[i]; for (j = i - 1; j >= 1 && a[j] > t; j--) a[j + 1] = a[j]; a[j + 1] = t }
-  out = ""
-  for (i = 1; i <= n; i++) out = out (i > 1 ? "," : "") a[i]
-  return n ? out : "-"
-}
-# csv(s): the comma-separated list s, sorted.
-function csv(s,   n, a, b, i, m) {
-  n = split(s, a, ","); m = 0
-  for (i = 1; i <= n; i++) { a[i] = trim(a[i]); if (a[i] != "") b[++m] = a[i] }
-  return sorted(m, b)
-}
-# cel(v): the CEL list of string literals v, sorted, or BAD.
-function cel(v,   n, a, b, i, m, e, q) {
-  v = trim(v)
-  if (v !~ /^\[.*\]$/) return "BAD"
-  v = trim(substr(v, 2, length(v) - 2))
-  if (v == "") return "-"
-  n = split(v, a, ","); m = 0
-  for (i = 1; i <= n; i++) {
-    e = trim(a[i]); q = substr(e, 1, 1)
-    if (length(e) < 3 || (q != dq && q != sq) || substr(e, length(e), 1) != q) return "BAD"
-    e = substr(e, 2, length(e) - 2)
-    if (index(e, q) || index(e, "\\") || e ~ /[ \t]/) return "BAD"
-    b[++m] = e
-  }
-  return sorted(m, b)
-}
-# str(v): the CEL string literal v, or BAD.
-function str(v,   q, e) {
-  v = trim(v); q = substr(v, 1, 1)
-  if (length(v) < 3 || (q != dq && q != sq) || substr(v, length(v), 1) != q) return "BAD"
-  e = substr(v, 2, length(v) - 2)
-  if (index(e, q) || index(e, "\\") || e ~ /[ \t]/) return "BAD"
-  return e
-}
-# yaml(v): the scalar of the YAML value v.
-function yaml(v) {
-  v = trim(v)
-  if (v ~ /^'.*'$/) { v = substr(v, 2, length(v) - 2); gsub(/''/, sq, v); return v }
-  if (v ~ /^".*"$/) { v = substr(v, 2, length(v) - 2); gsub(/\\"/, dq, v); return v }
-  if (v ~ /^[|>]/) { sub(/^[|>][-+0-9]*/, "", v); return trim(v) }
-  return v
-}
-function flushitem(   v) {
-  if (iname == "pools") {
-    v = yaml(iexpr)
-    if (v ~ /^\[/) rec[++nr] = "policy @N pools " cel(v)
-  } else if (iname == "protectedDeviceClasses") {
-    rec[++nr] = "policy @N protected " cel(yaml(iexpr))
-  } else if (iname == "allocationPodTolerationKeys") {
-    rec[++nr] = "policy @N tolerations " cel(yaml(iexpr))
-  } else if (iname == "teamLabel") {
-    rec[++nr] = "policy @N teamlabel " str(yaml(iexpr))
-  } else if (iname == "organisationLabel" || iname == "levelLabel") {
-    # namespace-label-fence; an empty literal is an empty key (organisations off).
-    v = trim(yaml(iexpr))
-    rec[++nr] = "policy @N " (iname == "levelLabel" ? "levellabel " : "orglabel ") (v == dq dq || v == sq sq ? "" : str(v))
-  }
-  iname = ""; iexpr = ""; initem = 0; lastkey = ""
-}
-function flushdoc(   i, r, who) {
-  flushitem()
-  if (kind == "Deployment" && comp == "controller" && !sawtol) rec[++nr] = "deploy @N tolerations ABSENT"
-  who = (kind == "Deployment" && comp != "") ? comp : name
-  for (i = 1; i <= nr; i++) {
-    r = rec[i]
-    if ((kind == "Deployment" && r ~ /^deploy /) || (kind == "ValidatingAdmissionPolicy" && r ~ /^policy /) || (kind == "ConfigMap" && r ~ /^configmap /)) {
-      sub(/@N/, who, r); print r
-    }
-  }
-  nr = 0; kind = ""; name = ""; comp = ""; top = ""; sect = ""; sawtol = 0
-}
-BEGIN { sq = sprintf("%c", 39); dq = "\"" }
-/^---/ { flushdoc(); next }
-/^[A-Za-z]/ { flushitem(); top = $1; sect = ""; if ($1 == "kind:") kind = $2; next }
-top == "metadata:" && /^  name: / { name = $2 }
-top == "metadata:" && /^    app\.kubernetes\.io\/component: / { comp = $2 }
-top == "data:" && /^  pools:/ { rec[++nr] = "configmap @N pools " csv(yaml(substr($0, 9))) }
-top == "data:" && /^  protectedDeviceClasses:/ { rec[++nr] = "configmap @N protected " csv(yaml(substr($0, 26))) }
-top == "data:" && /^  teamLabel:/ { rec[++nr] = "configmap @N teamlabel " yaml(substr($0, 13)) }
-top == "data:" && /^  organisationLabel:/ { rec[++nr] = "configmap @N orglabel " yaml(substr($0, 21)) }
-top == "data:" && /^  levelLabel:/ { rec[++nr] = "configmap @N levellabel " yaml(substr($0, 14)) }
-top == "data:" && /^  levels:/ { rec[++nr] = "configmap @N levels " yaml(substr($0, 10)) }
-top == "data:" && /^  migMode:/ { rec[++nr] = "configmap @N migmode " yaml(substr($0, 11)) }
-top == "data:" && /^  migTechnologyPreviewAcknowledged:/ { rec[++nr] = "configmap @N migack " yaml(substr($0, 36)) }
-top == "spec:" && /^[ ]*- "?--(type|parent|card)-attribute=/ {
-  v = $0; sub(/^[ ]*- "?--/, "", v); a = v; sub(/-attribute=.*/, "", a); sub(/^[a-z]+-attribute=/, "", v); sub(/"?[ \t]*$/, "", v)
-  rec[++nr] = "deploy @N " a "attr " (v == "" ? "-" : v)
-}
-top == "spec:" && /^  [A-Za-z]+:/ { flushitem(); sect = $1; next }
-top == "spec:" && sect == "variables:" {
-  if ($0 ~ /^  - /) { flushitem(); initem = 1; line = substr($0, 5) }
-  else if ($0 ~ /^    [A-Za-z]+:/) line = substr($0, 5)
-  else { if (initem && lastkey == "expression") iexpr = iexpr " " trim($0); next }
-  if (line ~ /^expression:/) { lastkey = "expression"; iexpr = substr(line, 12) }
-  else if (line ~ /^name:/) { lastkey = "name"; iname = trim(substr(line, 6)) }
-  else lastkey = ""
-  next
-}
-top == "spec:" && /^[ ]*- "?--pools=/ {
-  v = $0; sub(/^[ ]*- "?--pools=/, "", v); sub(/"?[ \t]*$/, "", v); rec[++nr] = "deploy @N pools " csv(v)
-}
-top == "spec:" && /^[ ]*- "?--allocation-pod-tolerations=/ {
-  v = $0; sub(/^[ ]*- "?--allocation-pod-tolerations=/, "", v); sub(/"?[ \t]*$/, "", v); rec[++nr] = "deploy @N tolerations " csv(v); sawtol = 1
-}
-top == "spec:" && /^[ ]*- "?--activity-(source|url|namespace)=/ {
-  v = $0; sub(/^[ ]*- "?--activity-/, "", v); sub(/"?[ \t]*$/, "", v)
-  k = v; sub(/=.*/, "", k); sub(/^[^=]*=/, "", v)
-  rec[++nr] = "deploy @N activity" (k == "namespace" ? "ns" : k) " " trim(v)
-}
-END { flushdoc() }
-AWK
+# The settings of the rendered overlay (ag_awk, defined above).
 ag_out=""
 [ -n "$rendered" ] && ag_out="$(printf '%s\n' "$rendered" | tr -d '\r' | awk "$ag_awk")"
 
@@ -1808,7 +1901,7 @@ else
   ag_keys="$(printf '%s\n%s\n%s\n' "$ag_team" "$ag_org" "$ag_level" | awk "$tk_awk")"
   ag_lits="$(printf '%s\n' "$ag_out" | awk '$1 == "policy" && $3 == "teamlabel"')"
   ag_lit_missing=""
-  for ag_p in controller-restrictions-pods controller-restrictions-claims gpureservation-team-policy namespace-label-fence; do
+  for ag_p in controller-restrictions-pods controller-restrictions-claims gpureservation-team-policy namespace-label-fence gpu-extended-resource-protection; do
     printf '%s\n' "$ag_lits" | grep -q "^policy $ag_p teamlabel " || ag_lit_missing="$ag_lit_missing${ag_lit_missing:+, }$ag_p"
   done
   ag_lit_bad="$(printf '%s\n' "$ag_lits" | awk -v want="$ag_team" 'NF >= 3 {
@@ -1821,7 +1914,7 @@ else
   elif [ -n "$ag_lit_bad" ]; then
     fail "the teamLabel literals disagree with the parameter ConfigMap's teamLabel ($ag_team): $ag_lit_bad. Set each to \"$ag_team\" (the example overlay's replacements copy it)"
   else
-    pass "the team label key $ag_team is valid and agrees in the parameter ConfigMap and 4 policies${ag_org:+ (organisation key $ag_org)}"
+    pass "the team label key $ag_team is valid and agrees in the parameter ConfigMap and 5 policies${ag_org:+ (organisation key $ag_org)}"
   fi
   # The fence of the portal's labeler token (decision 24): the organisation
   # and level literals of namespace-label-fence equal the parameter
@@ -1961,6 +2054,20 @@ else
   mm_get() { printf '%s\n' "$ag_out" | awk -v w="$1" -v k="$2" '$1 == w && $3 == k {print $4; exit}'; }
   check_mig_mode "$pc_drivers" "$(mm_get configmap migmode)" "$(mm_get configmap migack)" \
     "$(mm_get deploy typeattr)" "$(mm_get deploy parentattr)" "$(mm_get deploy cardattr)"
+fi
+
+# 23. Device-plugin GPUs on the nodes of the pool drivers of check 14.
+if [ "$dra_ok" -ne 1 ]; then
+  warn "device-plugin GPUs not checked (DRA API not served)"
+elif [ -z "$pc_drivers" ]; then
+  warn "device-plugin GPUs not checked (the pool drivers are unknown: see check 14); scripts/preflight.sh --check device-plugin looks at every node that publishes a ResourceSlice"
+else
+  dp_lit="$(printf '%s\n' "$ag_out" | sed -n 's/^policy gpu-extended-resource-protection deviceplugin //p' | head -n 1)"
+  if [ -z "$dp_lit" ]; then
+    warn "device-plugin GPUs not checked: no devicePluginResourceNames literal in gpu-extended-resource-protection of the rendered overlay"
+  else
+    check_device_plugin "$pc_drivers" "$dp_lit"
+  fi
 fi
 
 echo "Result: $fails failed, $warns warnings"
