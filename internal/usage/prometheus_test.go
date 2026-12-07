@@ -229,6 +229,64 @@ func TestPrometheusReadings(t *testing.T) {
 	}
 }
 
+// TestPrometheusAdminAccessDuplicates pins the answer to dcgm-exporter
+// issue 780: pods that hold admin-access claims make the exporter publish a
+// second series for the same device, with the pod's labels. The queries
+// group by UUID and GPU_I_ID only, so such a series never becomes a second
+// device or a second user, and a duplicate that reaches the parser (a
+// querier that does not aggregate) does not change the reading.
+func TestPrometheusAdminAccessDuplicates(t *testing.T) {
+	const owner = `"pod":"workload","namespace":"team-a"`
+	const adminPod = `"pod":"nvidia-dcgm-exporter","namespace":"nvidia-gpu-operator"`
+	tests := []struct {
+		name     string
+		peak     []string
+		wantPeak float64
+	}{
+		{"one series", []string{sample(`{"UUID":"GPU-A",`+owner+`}`, "40")}, 40},
+		{"admin duplicate of the same value", []string{
+			sample(`{"UUID":"GPU-A",`+owner+`}`, "40"),
+			sample(`{"UUID":"GPU-A",`+adminPod+`}`, "40"),
+		}, 40},
+		{"admin duplicate listed first and lower", []string{
+			sample(`{"UUID":"GPU-A",`+adminPod+`}`, "0"),
+			sample(`{"UUID":"GPU-A",`+owner+`}`, "40"),
+		}, 40},
+		{"admin duplicate listed last and lower", []string{
+			sample(`{"UUID":"GPU-A",`+owner+`}`, "40"),
+			sample(`{"UUID":"GPU-A",`+adminPod+`}`, "0"),
+		}, 40},
+		{"admin duplicate on a MIG slice", []string{
+			sample(`{"UUID":"GPU-A","GPU_I_ID":"3",`+owner+`}`, "40"),
+			sample(`{"UUID":"GPU-A","GPU_I_ID":"3",`+adminPod+`}`, "40"),
+		}, 40},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			avg := vectorBody(sample(`{"UUID":"GPU-A"}`, "20"), sample(`{"UUID":"GPU-A","GPU_I_ID":"3"}`, "20"))
+			q := allQueries(vectorBody(tt.peak...), avg, vectorBody())
+			p, _ := newTestPrometheus(t, q)
+			got, err := p.Read(t.Context(), 90*time.Second)
+			if err != nil {
+				t.Fatalf("Read: %v", err)
+			}
+			if len(got) != 1 {
+				t.Errorf("%d devices %+v; want 1", len(got), got)
+			}
+			for d, r := range got {
+				if r.PeakPercent != tt.wantPeak {
+					t.Errorf("%+v peak = %v; want %v", d, r.PeakPercent, tt.wantPeak)
+				}
+			}
+			for _, query := range q.queries {
+				if strings.Contains(query, "pod") {
+					t.Errorf("query %q groups by pod; want UUID and GPU_I_ID only", query)
+				}
+			}
+		})
+	}
+}
+
 // TestPrometheusEmptyResult: no series is no reading, so every device is
 // unknown (Lookup fails), never idle.
 func TestPrometheusEmptyResult(t *testing.T) {

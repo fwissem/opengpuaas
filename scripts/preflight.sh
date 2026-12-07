@@ -31,6 +31,7 @@
 #                        the cluster or an overlay
 #   --check mig-mode --dump FILE  run only check 18 (the MIG mode) on a dump
 #                        in the same way (see check_mig_mode)
+#   --check empty-slices  run only check 22 (a ResourceSlice with no device)
 # Environment:
 #   PREFLIGHT_ACKNOWLEDGED_CLASSES  comma-separated DeviceClass names that
 #     check 14 does not report: classes outside the pools an administrator
@@ -60,7 +61,7 @@ while [ $# -gt 0 ]; do
     --print) print_only=1; shift ;;
     --skip-pull-check) skip_pull=1; shift ;;
     --check)
-      case "${2:-}" in namespace-writers|sharing|mig-mode) ;; *) echo "usage: --check namespace-writers|sharing|mig-mode" >&2; exit 2 ;; esac
+      case "${2:-}" in namespace-writers|sharing|mig-mode|empty-slices) ;; *) echo "usage: --check namespace-writers|sharing|mig-mode|empty-slices" >&2; exit 2 ;; esac
       only="$2"; shift 2 ;;
     --dump)
       [ -n "${2:-}" ] && [ -f "$2" ] || { echo "usage: --dump needs a file" >&2; exit 2; }
@@ -681,7 +682,26 @@ EOF
   fi
 }
 
+# 22. A ResourceSlice with no device, a warning. A new node, or one whose
+# driver has just started, can publish an empty slice until the driver's
+# kubelet plugin pod is restarted (upstream issue 1575): the pool then offers
+# nothing there and a request waits. The fix is in docs/known-issues.md.
+check_empty_slices() {
+  if ! es_out="$(oc get resourceslices.resource.k8s.io -o 'jsonpath={range .items[*]}{.metadata.name}{"\t"}{.spec.driver}{"\t"}{.spec.nodeName}{"\t"}{.spec.devices[*].name}{"\n"}{end}' 2>/dev/null)"; then
+    warn "empty ResourceSlices: cannot list the ResourceSlices (oc get resourceslices.resource.k8s.io failed)"
+  elif es_list="$(printf '%s\n' "$es_out" | tr -d '\r' | awk -F'\t' 'NF >= 4 && $4 == "" {printf "%s%s (driver %s, node %s)", sep, $1, $2, ($3 == "" ? "none" : $3); sep = ", "}')"; [ -n "$es_list" ]; then
+    warn "empty ResourceSlices: $es_list publish no device. A node that is new or whose driver has just restarted can do so until the driver's kubelet plugin pod on that node is restarted (docs/known-issues.md, \"Empty ResourceSlice on a new node\")"
+  else
+    pass "empty ResourceSlices: every ResourceSlice publishes a device"
+  fi
+}
+
 if [ -n "$only" ]; then
+  if [ "$only" = empty-slices ]; then
+    check_empty_slices
+    echo "Result: $fails failed, $warns warnings"
+    exit
+  fi
   if [ "$only" = sharing ] || [ "$only" = mig-mode ]; then
     if [ "$only" = sharing ]; then check_sharing "" ""; else check_mig_mode ""; fi
     echo "Result: $fails failed, $warns warnings"
@@ -1527,6 +1547,13 @@ elif [ -n "$(printf '%s' "$ad_ns" | tr -d ' \r\n')" ]; then
   warn "admin access: the namespaces $(printf '%s' "$ad_ns" | tr -d '\r' | tr -s ' \n' ' ' | sed 's/ $//; s/ /, /g') are labelled resource.kubernetes.io/admin-access. Whoever may create ResourceClaims, ResourceClaimTemplates or pods there can claim admin access to every device of a protected class${pc_protected:+ ($pc_protected)}: use it, fill its memory and see the work of the team that holds it. Keep the label to the GPU operator's own namespace (nvidia-gpu-operator), and pod and claim creation there to cluster administrators"
 else
   pass "admin access: no namespace is labelled resource.kubernetes.io/admin-access"
+fi
+
+# 22. A ResourceSlice with no device (check_empty_slices).
+if [ "$dra_ok" -eq 1 ]; then
+  check_empty_slices
+else
+  warn "empty ResourceSlices not checked (DRA API not served)"
 fi
 
 # The rules of internal/teams ParseKeys, on three lines: the team key, the
