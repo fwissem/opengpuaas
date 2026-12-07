@@ -85,7 +85,8 @@
     </div>
     <div class="field">
       <label for="name">Name (optional)</label>
-      <input type="text" id="name" name="name" value="{{.Name}}" size="30" maxlength="63" pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?">
+      <input type="text" id="name" name="name" value="{{.Name}}" size="30" maxlength="63" pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?"{{if .NameError}} aria-invalid="true" aria-describedby="name-error"{{end}}>
+      {{with .NameError}}<span class="field-error" id="name-error">{{.}}</span>{{end}}
       <span class="muted">lower-case letters, digits and '-'; generated when empty</span>
     </div>
     <button type="submit" class="btn btn-primary">Assign GPU</button>

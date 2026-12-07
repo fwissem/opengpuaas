@@ -42,6 +42,7 @@ var policySettings = map[string][]string{
 	"gpureservation-policy":               nil,
 	"gpureservation-pool-policy":          nil,
 	"gpureservation-team-policy":          {"teamLabel"},
+	"gpureservation-orphan-delete":        nil,
 	"gpupool-write-protection":            {"controllerServiceAccount", "pools", "portalServiceAccount"},
 	"gputeam-write-protection":            {"portalServiceAccount"},
 	"gpuusagerecord-write-protection":     {"controllerServiceAccount", "applicationNamespace"},
@@ -612,6 +613,49 @@ func TestPolicyRenewalGuardsDuration(t *testing.T) {
 		if e, ok := vars["durationChanged"]; ok && !strings.Contains(e, "has(object.spec.duration) != has(oldObject.spec.duration)") {
 			t.Errorf("%s: durationChanged = %q, want the presence of both durations compared first", name, e)
 		}
+	}
+}
+
+// TestReservationDeletesReadNoParameter (decision 54, review of #170): no
+// policy that judges a GPUReservation DELETE has a paramKind. The API server
+// fetches a binding's parameters before it evaluates the match conditions,
+// so a missing parameter ConfigMap would refuse every delete of a
+// reservation, the controller's and the portal's included.
+func TestReservationDeletesReadNoParameter(t *testing.T) {
+	dir := filepath.Join("..", "..", "deploy", "base", "policies")
+	files, err := filepath.Glob(filepath.Join(dir, "*.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	judged := 0
+	for _, f := range files {
+		if b := filepath.Base(f); b == "kustomization.yaml" || b == "params.yaml" {
+			continue
+		}
+		objs, err := decodeManifests(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, o := range objs {
+			p, ok := o.(*admissionregistrationv1.ValidatingAdmissionPolicy)
+			if !ok || p.Spec.MatchConstraints == nil {
+				continue
+			}
+			for _, r := range p.Spec.MatchConstraints.ResourceRules {
+				deletes := slices.Contains(r.Operations, admissionregistrationv1.Delete) ||
+					slices.Contains(r.Operations, admissionregistrationv1.OperationAll)
+				if !deletes || !slices.Contains(r.Resources, "gpureservations") {
+					continue
+				}
+				judged++
+				if p.Spec.ParamKind != nil {
+					t.Errorf("%s judges GPUReservation deletes with paramKind %v: a missing parameter object would refuse them all", p.Name, p.Spec.ParamKind)
+				}
+			}
+		}
+	}
+	if judged == 0 {
+		t.Error("no policy judges GPUReservation deletes: rule h (orphan propagation) is missing")
 	}
 }
 

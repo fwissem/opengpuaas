@@ -13,7 +13,7 @@
 # keeping the name example (or change ../example below), to a private
 # location, set the example copy's base path (Kustomize takes only a
 # relative path), fill in its placeholders, then:
-#   oc apply -k <your copy of nvidia-example>
+#   scripts/install.sh <your copy of nvidia-example>   (it runs the preflight)
 # (docs/install.md, "The private overlay").
 #
 # deploy/base already sets --type-attribute=type, --parent-attribute=parentUUID,

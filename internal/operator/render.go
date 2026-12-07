@@ -530,7 +530,7 @@ func setDeployment(u *unstructured.Unstructured, s Settings) error {
 			argList = append(argList, flag+"="+value)
 		}
 	}
-	if u.GetName() == ControllerDeployment && s.ExpiryGrace != nil {
+	if (u.GetName() == ControllerDeployment || u.GetName() == PortalDeployment) && s.ExpiryGrace != nil {
 		setArg("--expiry-grace", formatDuration(*s.ExpiryGrace))
 	}
 	// The base measures nothing. The prometheus source's read Role is not
