@@ -214,6 +214,57 @@ func TestAssignmentUnknownSizeRecovers(t *testing.T) {
 	releaseAssignment(t, ga)
 }
 
+// TestNoDevicePublishedWaits (decision 50): while the pool publishes no
+// device at all (its GPU node down), admission lets a request in and the
+// controller holds it Pending NoDevicePublished, with one Warning event and
+// no claim, instead of failing it UnknownSize; once the driver publishes
+// again a slice event places it and it is reserved.
+func TestNoDevicePublishedWaits(t *testing.T) {
+	requirePoolBFree(t)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		for _, s := range poolBSlices() {
+			if err := k8sClient.Create(ctx, s); err != nil && !apierrors.IsAlreadyExists(err) {
+				t.Errorf("restore slice %s: %v", s.Name, err)
+			}
+		}
+		waitGPUPool(t, testPoolB, "pool b's sizes back to 40Gi and 80Gi", func(gp *v1alpha1.GPUPool) bool {
+			return sizesAre(gp, "40Gi", "80Gi")
+		})
+	})
+	for _, s := range poolBSlices() {
+		if err := k8sClient.Delete(testCtx(t), s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitGPUPool(t, testPoolB, "pool b publishes no size", func(gp *v1alpha1.GPUPool) bool { return sizesAre(gp) })
+
+	ns := newNamespace(t, true)
+	ga := createAssignment(t, ns, "no-device", time.Hour, onPool(testPoolB, "40Gi"))
+	t.Cleanup(func() { releaseAssignment(t, ga) })
+	got := waitForAssignment(t, ga, "phase Pending, reason NoDevicePublished", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.Phase == v1alpha1.PhasePending &&
+			hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonNoDevicePublished)
+	})
+	if msg, want := reservedCondition(got).Message, noDevicePublishedMessage(testPoolB); msg != want {
+		t.Errorf("message = %q, want %q", msg, want)
+	}
+	assertNoClaim(t, ga)
+	waitForEvent(t, ga, corev1.EventTypeWarning, v1alpha1.ReasonNoDevicePublished)
+
+	// The node is back: the slices' events place it.
+	for _, s := range poolBSlices() {
+		if err := k8sClient.Create(testCtx(t), s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reserveOn(t, ga, "gpu-0-partition-0")
+	if n := countEvents(t, ga, corev1.EventTypeWarning, v1alpha1.ReasonNoDevicePublished); n != 1 {
+		t.Errorf("NoDevicePublished events = %d, want 1", n)
+	}
+}
+
 // TestAssignmentNoCapacityThenRelease: with both 40Gi devices of pool b's
 // card 0 allocated and card 1 taken whole, a 40Gi assignment waits with
 // NoCapacity and no claim; deleting one of the claims lets it through,

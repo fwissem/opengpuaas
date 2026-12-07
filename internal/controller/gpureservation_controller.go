@@ -427,7 +427,8 @@ func (r *GPUReservationReconciler) assignmentsInNamespace(ctx context.Context, o
 // device may no longer be published, DevicePublished) or whose model is not
 // known yet (the slice describing their device may just have appeared), and
 // assignments held back because the pool does
-// not offer their size (UnknownSize) or has none free (NoCapacity), or for
+// not offer their size (UnknownSize), publishes no device at all
+// (NoDevicePublished) or has none free (NoCapacity), or for
 // whole cards because no node holds as many (TooManyCards) or the cards
 // differ in memory (CardMemoryUnknown), or because the driver's MIG mode
 // disagrees with the setting (MIGModeMismatch). An assignment whose pool's
@@ -480,7 +481,7 @@ func sliceAffects(ga *v1alpha1.GPUReservation, slice *resourcev1.ResourceSlice) 
 		st := ga.Status
 		return st.Model == "" || st.ResourcePool == "" || st.ResourcePool == slice.Spec.Pool.Name
 	}
-	return waitsForPool(ga, v1alpha1.ReasonUnknownSize, v1alpha1.ReasonNoCapacity,
+	return waitsForPool(ga, v1alpha1.ReasonUnknownSize, v1alpha1.ReasonNoDevicePublished, v1alpha1.ReasonNoCapacity,
 		v1alpha1.ReasonCardMemoryUnknown, v1alpha1.ReasonTooManyCards, v1alpha1.ReasonMIGModeMismatch,
 		v1alpha1.ReasonWaitingForAllocation, v1alpha1.ReasonUnschedulable)
 }
@@ -1148,6 +1149,10 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 				r.refuseShape(ga, v1alpha1.ReasonTooManyCards, why)
 				return nil, false, 0, nil
 			}
+		case len(pool.Sizes) == 0:
+			// Nothing published, so the size cannot be judged: it waits.
+			r.noDevicePublished(ga)
+			return nil, false, 0, nil
 		case !pool.Offers(ga.Spec.SliceSize()):
 			r.unknownSize(ga, pool)
 			return nil, false, 0, nil
@@ -1488,6 +1493,25 @@ func unknownSizeMessage(pool *inventory.Pool, size resource.Quantity) string {
 func (r *GPUReservationReconciler) unknownSize(ga *v1alpha1.GPUReservation, pool *inventory.Pool) {
 	r.reject(ga, v1alpha1.ReasonUnknownSize, unknownSizeMessage(pool, ga.Spec.SliceSize()))
 	clearDevice(&ga.Status)
+}
+
+// noDevicePublishedMessage is the message of a reservation held because its
+// pool publishes no device at all (decision 50).
+func noDevicePublishedMessage(pool string) string {
+	return fmt.Sprintf("pool %s publishes no device right now (a GPU node down or restarting); "+
+		"the reservation waits until the driver publishes its devices again", pool)
+}
+
+// noDevicePublished holds a request whose pool publishes no device at all:
+// Pending with NoDevicePublished, one Warning event and one count when it
+// starts to wait, no claim. The slice watch requeues it (sliceAffects).
+func (r *GPUReservationReconciler) noDevicePublished(ga *v1alpha1.GPUReservation) {
+	msg := noDevicePublishedMessage(ga.Spec.Pool)
+	if reservedReason(ga) != v1alpha1.ReasonNoDevicePublished {
+		r.recorder.Event(ga, corev1.EventTypeWarning, v1alpha1.ReasonNoDevicePublished, msg)
+		r.count(func() { countRejection(ga.Spec.Pool, v1alpha1.ReasonNoDevicePublished) })
+	}
+	r.setPending(ga, v1alpha1.ReasonNoDevicePublished, msg)
 }
 
 // noCapacityMessage says that no device of the size is free in the pool,

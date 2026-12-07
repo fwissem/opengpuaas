@@ -131,6 +131,7 @@ func TestSliceAffects(t *testing.T) {
 		{"reserved, model not known yet", reserved("node-2", ""), true},
 		{"held: MIG mode mismatch", pending(v1alpha1.ReasonMIGModeMismatch), true},
 		{"held: no capacity", pending(v1alpha1.ReasonNoCapacity), true},
+		{"held: no device published", pending(v1alpha1.ReasonNoDevicePublished), true},
 		// A claim not yet allocated is looked at again: a card that turned
 		// unhealthy makes it again with the card ruled out (card health).
 		{"waiting for allocation", pending(v1alpha1.ReasonWaitingForAllocation), true},
