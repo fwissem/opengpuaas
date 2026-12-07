@@ -730,6 +730,10 @@ func statusText(v *AssignmentView, releasing bool) string {
 		return "Being released: the GPU goes back to the pool."
 	case v.Reason == v1alpha1.ReasonNoCapacity:
 		s := "Pool " + v.PoolTitle + " is full. Your reservation waits for a release"
+		if strings.HasPrefix(v.Message, fmt.Sprintf(pools.NoDeviceNowMessage, v.Pool)) {
+			// Its GPU node down or its cards re-cut (decision 57).
+			s = "Pool " + v.PoolTitle + " has no device of this size online at the moment. Your reservation keeps its place"
+		}
 		if w := v.Waiting; w != nil {
 			s += fmt.Sprintf(": position %d in the waiting list (best effort)", w.Position)
 		}
