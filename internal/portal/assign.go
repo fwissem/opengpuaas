@@ -1374,6 +1374,21 @@ func (s *Server) renewAssignment(w http.ResponseWriter, r *http.Request, id auth
 			return
 		}
 	}
+	// A shortening ends the reservation earlier, now when d is under the
+	// time run: the rule of 5 Dec 2026 asks first (a lengthening does not).
+	if ga.Spec.Duration != nil && d < ga.Spec.Duration.Duration {
+		ends := ga.CreationTimestamp.Add(d)
+		effect := "Reservation " + ga.Namespace + "/" + ga.Name + " ends " + ends.UTC().Format(timeFormat) + " instead of " +
+			ga.CreationTimestamp.Add(ga.Spec.Duration.Duration).UTC().Format(timeFormat) + "."
+		if !ends.After(s.now()) {
+			effect = "Reservation " + ga.Namespace + "/" + ga.Name + " has run longer than " + formatDuration(d) + ": it ends now."
+		}
+		undo := "It can be undone until the grace period after its end is over: set a longer duration. After that its pods are stopped and its device is freed, which cannot be undone."
+		if !s.confirmChange(w, r, id, change{title: "Shorten reservation " + ga.Namespace + "/" + ga.Name + "?", verb: "Shorten",
+			effects: []string{effect}, undo: undo, back: f.back}) {
+			return
+		}
+	}
 	if !s.patchDuration(w, r, id, f, ga, d, renewWords) {
 		return
 	}

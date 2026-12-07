@@ -555,8 +555,8 @@ func (tw *teamWrite) reductions(ctx context.Context, pool string, poolDefault bo
 	if to := cmp.Or(next.Quota, cp.TeamQuota); lowered(cmp.Or(old.Quota, cp.TeamQuota), to, held) {
 		out = append(out, "The quota of team "+tw.team+" in pool "+title+" becomes "+gbText(to)+" while "+heldText(held)+": no new reservation until the team frees some; running reservations keep running.")
 	}
-	if to := cmp.Or(next.LifetimeLimit, cp.LifetimeLimit); lowered(cmp.Or(old.LifetimeLimit, cp.LifetimeLimit), to, heldLifetime) {
-		out = append(out, "The lifetime limit of team "+tw.team+" in pool "+title+" becomes "+gbText(to)+" while "+heldText(heldLifetime)+" by active Lifetime reservations: no Lifetime request is activated until the team frees some.")
+	if to := cmp.Or(next.LifetimeLimit, cp.LifetimeLimit); lowered(lifetimeOrZero(cmp.Or(old.LifetimeLimit, cp.LifetimeLimit)), lifetimeOrZero(to), heldLifetime) {
+		out = append(out, "The lifetime limit of team "+tw.team+" in pool "+title+" becomes "+lifetimeText(to)+" while "+heldText(heldLifetime)+" by active Lifetime reservations: no Lifetime request is activated until the team frees some.")
 	}
 	// A cap is a quota of one namespace: lowered (or set) below what that
 	// namespace holds, it is a reduction too.

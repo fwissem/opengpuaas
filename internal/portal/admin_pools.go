@@ -1065,6 +1065,9 @@ func (s *Server) poolReductions(ctx context.Context, pool, title string, old, ne
 	if old.Default && !next.Default {
 		out = append(out, "Pool "+title+" is no longer open to every team: a team without a grant on it (or below its level) takes no new reservation and no renewal in it; running reservations are flagged and keep running.")
 	}
+	if s.narrowsAccess(ctx, old, next) {
+		out = append(out, "Pool "+title+" opens at a higher level or by grant only: a team without a grant on it (or below the level) takes no new reservation and no renewal in it; running reservations are flagged and keep running.")
+	}
 	// The most a team holds in the pool, and the most by active Lifetime
 	// reservations; unknown when the inventory or the teams cannot be read.
 	var held, heldLifetime *resource.Quantity
@@ -1091,10 +1094,31 @@ func (s *Server) poolReductions(ctx context.Context, pool, title string, old, ne
 	if lowered(old.TeamQuota, next.TeamQuota, held) {
 		out = append(out, "The quota per team in pool "+title+" becomes "+gbText(next.TeamQuota)+" while "+heldText(held)+" by one team: no new reservation for a team over it until it frees some; running reservations keep running.")
 	}
-	if lowered(old.LifetimeLimit, next.LifetimeLimit, heldLifetime) {
-		out = append(out, "The lifetime limit per team in pool "+title+" becomes "+gbText(next.LifetimeLimit)+" while "+heldText(heldLifetime)+" by one team's active Lifetime reservations: no Lifetime request is activated for a team over it until it frees some.")
+	if lowered(lifetimeOrZero(old.LifetimeLimit), lifetimeOrZero(next.LifetimeLimit), heldLifetime) {
+		out = append(out, "The lifetime limit per team in pool "+title+" becomes "+lifetimeText(next.LifetimeLimit)+" while "+heldText(heldLifetime)+" by one team's active Lifetime reservations: no Lifetime request is activated for a team over it until it frees some.")
 	}
 	return out
+}
+
+// narrowsAccess tells that a pool that opened at a level now opens at a
+// higher one or by grant only (a default pool that stops being one has its
+// own sentence). Levels that cannot be read count as narrowing.
+func (s *Server) narrowsAccess(ctx context.Context, old, next v1alpha1.GPUPoolSpec) bool {
+	switch {
+	case old.Default || next.Default || old.Level == "" || old.Level == next.Level:
+		return false
+	case next.Level == "":
+		return true
+	}
+	data, err := s.readParams(ctx)
+	if err != nil {
+		return true
+	}
+	levels, err := teams.ParseLevels(data[teams.ParamLevels])
+	if err != nil {
+		return true
+	}
+	return levels.Rank(old.Level) != teams.NoRank && levels.Rank(next.Level) > levels.Rank(old.Level)
 }
 
 // mostHeld is the largest of the figures by team, zero when there is none.

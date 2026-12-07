@@ -1,0 +1,236 @@
+package portal
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"k8s.io/apimachinery/pkg/api/resource"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/teams"
+)
+
+// The probes of confirm_rule_test.go show that a route asks first for one
+// reducing form. A route can reduce in several ways, so this file holds each
+// way to the rule: every variant below takes something away, and the handler
+// must show the confirmation and write nothing without confirm=yes. The
+// "reduces nothing" variants beside them keep the question from being asked
+// when nothing is lost.
+
+// variant is one form posted without the confirmation: written tells that
+// the handler wrote anyway.
+type variant struct {
+	name string
+	post func(t *testing.T) (rec *httptest.ResponseRecorder, written bool)
+}
+
+func lifetimeLimitOf(s string) func(*v1alpha1.GPUPoolSpec) {
+	return func(sp *v1alpha1.GPUPoolSpec) {
+		q := resource.MustParse(s)
+		sp.LifetimeLimit = &q
+	}
+}
+
+// poolVariant posts form to the Pools page after setup changed pool-a (and
+// the inventory, for what teams hold).
+func poolVariant(name string, setup func(s testServer), spec func(*v1alpha1.GPUPoolSpec), kv ...string) variant {
+	return variant{name, func(t *testing.T) (*httptest.ResponseRecorder, bool) {
+		s := newWriteServer(t)
+		if spec != nil {
+			spec(&s.kube.gpuPools[0].Spec)
+		}
+		if setup != nil {
+			setup(s)
+		}
+		rec := s.adminPost(t, "/admin/pools/pool-a", "root", unconfirmed(poolSave("7", kv...)), true)
+		return rec, len(s.kube.writes) != 0
+	}}
+}
+
+// teamVariant posts form to path after team-a's entry for pool-a was set.
+func teamVariant(name, path string, setup func(s testServer), pool v1alpha1.TeamPool, kv ...string) variant {
+	return variant{name, func(t *testing.T) (*httptest.ResponseRecorder, bool) {
+		s := teamAServer(t, func(sp *v1alpha1.GPUTeamSpec) { sp.Pools = []v1alpha1.TeamPool{pool} })
+		if setup != nil {
+			setup(s)
+		}
+		rec := s.adminPost(t, path, "root", unconfirmed(teamSave("3", kv...)), true)
+		return rec, len(s.kube.writes) != 0
+	}}
+}
+
+func holdLifetime(memory string) func(s testServer) {
+	return func(s testServer) { activeLifetime(s, "team-a", "forever", memory) }
+}
+
+func quantity(s string) *resource.Quantity {
+	q := resource.MustParse(s)
+	return &q
+}
+
+// checkAsks fails unless each variant answers with the confirmation page and
+// has written nothing.
+func checkAsks(t *testing.T, variants []variant) {
+	t.Helper()
+	for _, v := range variants {
+		t.Run(v.name, func(t *testing.T) {
+			t.Parallel()
+			rec, written := v.post(t)
+			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `name="confirm" value="yes"`) || written {
+				t.Errorf("unconfirmed: %d (want 200 with the confirmation), written %v:\n%s", rec.Code, written, textOf(mainContent(rec.Body.String())))
+			}
+		})
+	}
+}
+
+// checkGoesThrough fails unless each variant is written at once (303).
+func checkGoesThrough(t *testing.T, variants []variant) {
+	t.Helper()
+	for _, v := range variants {
+		t.Run(v.name, func(t *testing.T) {
+			t.Parallel()
+			rec, written := v.post(t)
+			if rec.Code != http.StatusSeeOther || !written {
+				t.Errorf("unconfirmed: %d (want 303), written %v:\n%s", rec.Code, written, textOf(mainContent(rec.Body.String())))
+			}
+		})
+	}
+}
+
+// TestLifetimeLimitReductionsAreConfirmed (re-check M1): a lifetime limit
+// that is absent means 0, so clearing it, removing a team's own limit when
+// the pool has none, or "Use the pool defaults" takes the limit below what
+// the team holds in active Lifetime reservations (40Gi here).
+func TestLifetimeLimitReductionsAreConfirmed(t *testing.T) {
+	t.Parallel()
+	checkAsks(t, []variant{
+		poolVariant("pool limit cleared", holdLifetime("40Gi"), lifetimeLimitOf("100Gi"), "enabled", "on", "default", "on", "lifetimeLimit", ""),
+		poolVariant("pool limit typed 0", holdLifetime("40Gi"), lifetimeLimitOf("100Gi"), "enabled", "on", "default", "on", "lifetimeLimit", "0"),
+		teamVariant("team limit cleared, pool has none", "/admin/teams/team-a/pools/pool-a", holdLifetime("40Gi"),
+			v1alpha1.TeamPool{Pool: "pool-a", LifetimeLimit: quantity("100Gi")}, "access", "on", "lifetimeLimit", ""),
+		teamVariant("team limit reset to the pool defaults, pool has none", "/admin/teams/team-a/pools/pool-a/reset", holdLifetime("40Gi"),
+			v1alpha1.TeamPool{Pool: "pool-a", LifetimeLimit: quantity("100Gi")}),
+	})
+}
+
+// TestLifetimeLimitRaisesFromZeroAreNotConfirmed (re-check L1): raising a
+// limit from the absent 0 is no reduction, whatever is held.
+func TestLifetimeLimitRaisesFromZeroAreNotConfirmed(t *testing.T) {
+	t.Parallel()
+	checkGoesThrough(t, []variant{
+		poolVariant("pool limit set", holdLifetime("20Gi"), nil, "enabled", "on", "default", "on", "lifetimeLimit", "10"),
+		teamVariant("team limit set, pool has none", "/admin/teams/team-a/pools/pool-a", holdLifetime("20Gi"),
+			v1alpha1.TeamPool{Pool: "pool-a"}, "access", "on", "lifetimeLimit", "10"),
+	})
+}
+
+// TestLifetimeLimitConfirmationSaysZero: the confirmation of a cleared limit
+// says it becomes 0, not "no limit".
+func TestLifetimeLimitConfirmationSaysZero(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	lifetimeLimitOf("100Gi")(&s.kube.gpuPools[0].Spec)
+	holdLifetime("40Gi")(s)
+	body := s.adminPost(t, "/admin/pools/pool-a", "root", unconfirmed(poolSave("7", "enabled", "on", "default", "on", "lifetimeLimit", "")), true).Body.String()
+	if text := textOf(mainContent(body)); !strings.Contains(text, "lifetime limit per team in pool") || !strings.Contains(text, "becomes 0 GB") || strings.Contains(text, "no limit") {
+		t.Errorf("the words of a cleared lifetime limit:\n%s", text)
+	}
+}
+
+// TestPoolAccessNarrowingIsConfirmed (re-check M2): a pool that opened at a
+// level and is changed to grant only, or to a higher level, loses the teams
+// without a grant, as a pool that stops being the default does.
+func TestPoolAccessNarrowingIsConfirmed(t *testing.T) {
+	t.Parallel()
+	atLevel := func(sp *v1alpha1.GPUPoolSpec) { sp.Default, sp.Level = false, "default" }
+	grantOnly := func(sp *v1alpha1.GPUPoolSpec) { sp.Default, sp.Level = false, "" }
+	checkAsks(t, []variant{
+		poolVariant("level to grant only", nil, atLevel, "enabled", "on", "serviceLevel", serviceGrant),
+		poolVariant("level to a higher level", nil, atLevel, "enabled", "on", "serviceLevel", "level:gold"),
+	})
+	checkGoesThrough(t, []variant{
+		poolVariant("grant only to a level", nil, grantOnly, "enabled", "on", "serviceLevel", "level:gold"),
+		poolVariant("a level to a lower one", nil, func(sp *v1alpha1.GPUPoolSpec) { sp.Default, sp.Level = false, "gold" }, "enabled", "on", "serviceLevel", "level:default"),
+		poolVariant("level to the default pool", nil, atLevel, "enabled", "on", "serviceLevel", serviceDefault),
+	})
+}
+
+// TestNamespaceLevelLoweringIsConfirmed (re-check M3): a namespace whose
+// level is lowered while it holds reservations leaves them without pool
+// access; with none held, or raised, the save goes through.
+func TestNamespaceLevelLoweringIsConfirmed(t *testing.T) {
+	t.Parallel()
+	post := func(held bool, to string) func(t *testing.T) (*httptest.ResponseRecorder, bool) {
+		return func(t *testing.T) (*httptest.ResponseRecorder, bool) {
+			s, p := newLabelServer(t)
+			s.kube.mu.Lock()
+			s.kube.namespaces["team-b"].Labels[teams.DefaultLevelKey] = "gold"
+			s.kube.mu.Unlock()
+			if held {
+				s.kube.put(reservedAssignment("team-b", "held", s.clk.Now().Add(-time.Hour), s.clk.Now().Add(time.Hour)))
+			}
+			rec := s.adminPost(t, "/admin/namespaces/team-b", "root", labelForm("1", formLevel, to), true)
+			return rec, len(p.made()) != 0
+		}
+	}
+	checkAsks(t, []variant{{"gold to default with a reservation", post(true, "default")}})
+	checkGoesThrough(t, []variant{{"gold to default, nothing held", post(false, "default")}})
+}
+
+// TestRenewShorteningIsConfirmed (re-check M4): a renewal to a shorter
+// duration ends the reservation earlier (at once when the time already run
+// is longer), on the Admin view and on the user's kept route; a longer one
+// goes through.
+func TestRenewShorteningIsConfirmed(t *testing.T) {
+	t.Parallel()
+	checkAsks(t, []variant{
+		{"admin, shorter than the time run", renewPost(routeAdminRenew, "root", "1h")},
+		{"admin, shorter, still ahead", renewPost(routeAdminRenew, "root", "12h")},
+		{"user, shorter than the time run", renewPost(routeRenew, "alice", "1h")},
+		{"user, shorter, still ahead", renewPost(routeRenew, "alice", "12h")},
+	})
+	checkGoesThrough(t, []variant{
+		{"admin, longer", renewPost(routeAdminRenew, "root", "48h")},
+		{"user, longer", renewPost(routeRenew, "alice", "48h")},
+	})
+}
+
+// renewPost posts the renewal of team-b/busy (24h in total, 5h run) to the
+// route as user, without the confirmation; written tells that the duration
+// changed.
+func renewPost(route, user, duration string) func(t *testing.T) (*httptest.ResponseRecorder, bool) {
+	return func(t *testing.T) (*httptest.ResponseRecorder, bool) {
+		s := newAdminServer(t)
+		now := s.clk.Now()
+		s.kube.put(reservedAssignment("team-b", "busy", now.Add(-5*time.Hour), now.Add(19*time.Hour)))
+		path := strings.NewReplacer("{namespace}", "team-b", "{name}", "busy").Replace(route)
+		form := unconfirmed(renewForm(s.kube.get("team-b", "busy"), duration))
+		var rec *httptest.ResponseRecorder
+		if user == "root" {
+			rec = s.adminPost(t, path, user, form, true)
+		} else {
+			rec = s.postForm(t, path, user, form, true)
+		}
+		return rec, s.kube.get("team-b", "busy").Spec.Duration.Duration != 24*time.Hour
+	}
+}
+
+// TestRenewShorteningConfirmationSaysWhatEnds: the page says the reservation
+// ends now when the new duration is shorter than the time run, and whether
+// it can be undone.
+func TestRenewShorteningConfirmationSaysWhatEnds(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	now := s.clk.Now()
+	s.kube.put(reservedAssignment("team-b", "busy", now.Add(-5*time.Hour), now.Add(19*time.Hour)))
+	rec := s.adminPost(t, "/admin/assignments/team-b/busy/renew", "root", unconfirmed(renewForm(s.kube.get("team-b", "busy"), "1h")), true)
+	text := textOf(mainContent(rec.Body.String()))
+	for _, want := range []string{"Shorten reservation team-b/busy?", "ends now", "set a longer duration", `value="1h"`} {
+		if !strings.Contains(text+rec.Body.String(), want) {
+			t.Errorf("the confirmation lacks %q:\n%s", want, text)
+		}
+	}
+}

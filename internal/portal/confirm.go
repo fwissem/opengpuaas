@@ -65,7 +65,11 @@ func (s *Server) confirmChange(w http.ResponseWriter, r *http.Request, id auth.I
 			fields[k] = vs
 		}
 	}
-	data := pageData{User: id.User, Admin: true, Active: "admin", AdminSection: adminSection(c.back), CSRF: tok, Change: &changePage{
+	admin, active := isAdminPath(r.URL.Path), "namespaces" // the user's kept renew route is not an Admin page
+	if admin {
+		active = "admin"
+	}
+	data := pageData{User: id.User, Admin: admin, Active: active, AdminSection: adminSection(c.back), CSRF: tok, Change: &changePage{
 		Title: c.title, Effects: c.effects, Undo: c.undo, Action: r.URL.Path, Fields: fields, Verb: c.verb, Back: c.back,
 	}}
 	s.render(w, r, "confirm_change", data)
@@ -80,6 +84,15 @@ func lowered(from, to, held *resource.Quantity) bool {
 		return false
 	}
 	return held == nil || to.Cmp(*held) < 0
+}
+
+// lifetimeOrZero is a lifetime limit for lowered: an absent one is 0, not "no
+// limit" (GPUPool.spec.lifetimeLimit).
+func lifetimeOrZero(q *resource.Quantity) *resource.Quantity {
+	if q == nil {
+		return &resource.Quantity{}
+	}
+	return q
 }
 
 // heldText says what is held against a lowered limit: the figure, or that
