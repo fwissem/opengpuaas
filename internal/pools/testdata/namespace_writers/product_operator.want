@@ -1,4 +1,5 @@
-@@report serviceaccount openshift-operators/opengpuaas-operator-x (patch, cluster-wide)
+@@report serviceaccount opengpuaas-operator/opengpuaas-operator-x (patch, cluster-wide)
+@@report serviceaccount openshift-operators/opengpuaas-operator (patch, cluster-wide)
 @@report serviceaccount team-a/opengpuaas-operator (patch, cluster-wide)
 @@ignored 0 0 1
-@@ackline serviceaccount:openshift-operators/opengpuaas-operator-x,serviceaccount:team-a/opengpuaas-operator
+@@ackline serviceaccount:opengpuaas-operator/opengpuaas-operator-x,serviceaccount:openshift-operators/opengpuaas-operator,serviceaccount:team-a/opengpuaas-operator

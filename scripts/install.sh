@@ -2,12 +2,13 @@
 # install.sh - install OpenGPUaaS from a private overlay. Idempotent:
 # running it again repairs what is missing and never resets a secret.
 #
-# Usage: scripts/install.sh [--print] [--admin-user NAME]... [--admin-group NAME]...
-#                           <overlay dir> [route host]
+# Usage: scripts/install.sh [--print] [--no-preflight] [--admin-user NAME]...
+#                           [--admin-group NAME]... <overlay dir> [route host]
 #
 #   --print             print the plain oc commands each step runs and run
 #                       nothing that changes the cluster (the overlay is
 #                       still rendered locally to read the namespace)
+#   --no-preflight      do not run scripts/preflight.sh first
 #   --admin-user NAME   make this user a portal administrator (repeatable)
 #   --admin-group NAME  make this group's members portal administrators
 #                       (repeatable)
@@ -15,10 +16,14 @@
 #                       known beforehand, instead of reading it from the Route;
 #                       it must be the Route's host either way
 #
-# Run scripts/preflight.sh first. Needs only oc, logged in as a cluster
-# administrator (the install creates cluster-scoped objects).
+# Needs only oc, logged in as a cluster administrator (the install creates
+# cluster-scoped objects).
 #
 # Steps:
+#   0. run scripts/preflight.sh --skip-pull-check on the overlay and stop,
+#      before anything is written, on any FAIL (unless --no-preflight; its
+#      variables PREFLIGHT_* apply). The pull check creates pods: run the
+#      preflight with it by hand
 #   1. in two passes, after checking that the rendered text holds as many
 #      policies and bindings as this script read. Pass 1: the overlay's
 #      CustomResourceDefinition (wait until Established), then shadow copies
@@ -58,14 +63,16 @@
 set -u
 
 usage() {
-  echo "usage: $0 [--print] [--admin-user NAME]... [--admin-group NAME]... <overlay dir> [route host]" >&2
+  echo "usage: $0 [--print] [--no-preflight] [--admin-user NAME]... [--admin-group NAME]... <overlay dir> [route host]" >&2
   exit 2
 }
 print_only=0
+no_preflight=0
 admin_args=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --print) print_only=1; shift ;;
+    --no-preflight) no_preflight=1; shift ;;
     --admin-user | --admin-group)
       [ $# -ge 2 ] || usage
       admin_args+=("--${1#--admin-}" "$2")
@@ -109,6 +116,17 @@ rendered="$(oc kustomize "$overlay")" || { echo "overlay does not build" >&2; ex
 ns="$(printf '%s\n' "$rendered" | awk '/^kind: Namespace$/ {k=1; next} k && /^  name:/ {print $2; exit}')"
 if [ -z "$ns" ]; then
   echo "no Namespace in the rendered output" >&2
+  exit 1
+fi
+
+# 0. The preflight (decision 64).
+preflight="$(dirname "$0")/preflight.sh"
+if [ "$no_preflight" -eq 1 ]; then
+  echo "--no-preflight given: the preflight is not run."
+elif [ "$print_only" -eq 1 ]; then
+  show "$preflight --skip-pull-check $overlay   (stop on any FAIL)"
+elif ! bash "$preflight" --skip-pull-check "$overlay"; then
+  echo "install.sh: the preflight failed: fix what its FAIL lines name and run install.sh again, or pass --no-preflight to install anyway (docs/install.md, \"Install\")" >&2
   exit 1
 fi
 
