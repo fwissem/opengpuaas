@@ -65,7 +65,11 @@ func (s *Server) confirmChange(w http.ResponseWriter, r *http.Request, id auth.I
 			fields[k] = vs
 		}
 	}
-	data := pageData{User: id.User, Admin: true, Active: "admin", AdminSection: adminSection(c.back), CSRF: tok, Change: &changePage{
+	admin, active := isAdminPath(r.URL.Path), "namespaces" // the user's kept renew route is not an Admin page
+	if admin {
+		active = "admin"
+	}
+	data := pageData{User: id.User, Admin: admin, Active: active, AdminSection: adminSection(c.back), CSRF: tok, Change: &changePage{
 		Title: c.title, Effects: c.effects, Undo: c.undo, Action: r.URL.Path, Fields: fields, Verb: c.verb, Back: c.back,
 	}}
 	s.render(w, r, "confirm_change", data)

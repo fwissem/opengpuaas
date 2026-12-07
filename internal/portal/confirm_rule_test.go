@@ -26,10 +26,8 @@ import (
 // revoke or switch nothing off, each with the reason it is one.
 var nonDestructiveWrites = map[string]string{
 	routeAssign:           "creates a reservation",
-	routeRenew:            "lengthens a reservation",
 	routeExtend:           "lengthens a reservation by whole days",
 	routeLifetime:         "asks for a Lifetime; the reservation runs on as Timed until it is decided",
-	routeAdminRenew:       "lengthens a reservation",
 	routeAdminApprove:     "grants a Lifetime",
 	routeAdminLifetime:    "makes a Timed reservation Lifetime: it grants",
 	routeAdminTeamPoolsOn: "switches the pools back on for a team",
@@ -63,6 +61,10 @@ func teamAServer(t *testing.T, mutate ...func(*v1alpha1.GPUTeamSpec)) testServer
 }
 
 var confirmedByField = map[string]fieldProbe{
+	// A renewal sets any duration; the reducing variant is the shortening
+	// (the others: confirm_variants_test.go).
+	routeRenew:      {field: fieldConfirm, code: http.StatusOK, mark: `name="confirm" value="yes"`, post: renewPost(routeRenew, "alice", "1h")},
+	routeAdminRenew: {field: fieldConfirm, code: http.StatusOK, mark: `name="confirm" value="yes"`, post: renewPost(routeAdminRenew, "root", "1h")},
 	routeRelease: {field: fieldConfirm, code: http.StatusOK, mark: `name="confirm" value="yes"`, post: func(t *testing.T) (*httptest.ResponseRecorder, bool) {
 		s := newTestServer(t)
 		idle := idleAssignment(s, "team-b", "long")

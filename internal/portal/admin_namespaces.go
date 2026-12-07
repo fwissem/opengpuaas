@@ -340,11 +340,12 @@ func matchesUpdates(m *admissionregistrationv1.MatchResources, group, version, r
 }
 
 // labelEdit is what a save changes: the label values to set (nil removes
-// the label), in words, and whether the team moves.
+// the label), in words, and whether the team moves or the level is lowered.
 type labelEdit struct {
-	set       map[string]*string
-	what      []string
-	teamMoved bool
+	set          map[string]*string
+	what         []string
+	teamMoved    bool
+	levelLowered bool
 }
 
 // readLabelEdit compares the form with the namespace's labels and returns
@@ -394,6 +395,7 @@ func readLabelEdit(keys teams.Keys, levels teams.Levels, labels map[string]strin
 			return e, fmt.Sprintf("The level %q is not one of the configured levels (%s).", shorten(level, 63), strings.Join(levels, ", "))
 		}
 		change("level", keys.Level, keys.LevelOf(labels), level)
+		e.levelLowered = levels.Rank(level) < levels.Rank(keys.LevelOf(labels))
 	}
 	return e, ""
 }
@@ -502,6 +504,24 @@ func (s *Server) handleAdminNamespaceSave(w http.ResponseWriter, r *http.Request
 				Team: strings.TrimSpace(r.PostForm.Get(formTeam)), Org: strings.TrimSpace(r.PostForm.Get(formOrganisation)),
 				Level: r.PostForm.Get(formLevel), OrgSent: orgSent, Held: held[ns],
 			}})
+			return
+		}
+	}
+	// A lowered level takes the pool access from what the namespace holds
+	// (PoolAccess=False/BelowLevel): the rule of 5 Dec 2026 asks first.
+	if edit.levelLowered {
+		held, err := s.heldReservations(ctx, ns)
+		if err != nil {
+			s.log.Error("listing the reservations failed", "namespace", ns, "error", err)
+			s.refuseUnavailable(w, r)
+			return
+		}
+		var effects []string
+		if held[ns] > 0 {
+			effects = []string{"Namespace " + ns + " goes from level " + keys.LevelOf(obj.Labels) + " to level " + strings.TrimSpace(r.PostForm.Get(formLevel)) + ". Its " +
+				(namespaceMove{Held: held[ns]}).HeldText() + " lose access to the pools that open above that level: they keep running to their end and cannot be renewed."}
+		}
+		if !s.confirmChange(w, r, id, change{title: "Lower the level of namespace " + ns + "?", verb: "Lower the level", undo: undoBySettingBack, back: routeAdminNamespaces, effects: effects}) {
 			return
 		}
 	}
