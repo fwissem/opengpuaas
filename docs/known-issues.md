@@ -16,7 +16,7 @@ Static MIG is the supported mode. A cluster administrator cuts each card's layou
 
 - Upstream: driver [#1580](https://github.com/kubernetes-sigs/dra-driver-nvidia-gpu/issues/1580) (open); the GPU Operator 26.7 release notes list it as a known issue; documentation change [cloud-native-docs#526](https://github.com/NVIDIA/cloud-native-docs/issues/526) (open).
 - What happens: with GPUCluster, the DCGM exporter and the DRA validator hold admin-access claims on `gpu.nvidia.com` (the whole GPU). A card in MIG mode publishes no whole GPU, so both stay Pending, and admin access on MIG devices is refused when the driver prepares them. There are no GPU metrics.
-- What to do: use the classic route, or run a standalone `dcgm-exporter` without claims. Upstream proposes a tainted whole-GPU device for admin claims; follow #1580. OpenGPUaaS runs without metrics: usage, the activity columns and idle release are unavailable until the exporter works (admin guide, [Turn idle release on or off](admin-guide.md#turn-idle-release-on-or-off-and-set-its-delay): with usage unknown, nothing is released as idle). How to point the platform at the exporter is in the install guide, "Monitoring".
+- What to do: use the classic route (test it on your cluster first, see S3), or run a standalone `dcgm-exporter` without claims. Upstream proposes a tainted whole-GPU device for admin claims; follow #1580. OpenGPUaaS runs without metrics: usage, the activity columns and idle release are unavailable until the exporter works (admin guide, [Turn idle release on or off](admin-guide.md#turn-idle-release-on-or-off-and-set-its-delay): with usage unknown, nothing is released as idle). How to point the platform at the exporter is in the install guide, "Monitoring".
 
 ### Pods keep a claim on a device that is gone
 
@@ -65,7 +65,7 @@ Static MIG is the supported mode. A cluster administrator cuts each card's layou
   oc get resourceslices.resource.k8s.io -o custom-columns=NODE:.spec.nodeName,DRIVER:.spec.driver,POOL:.spec.pool.name,DEVICES:.spec.devices[*].name
   ```
 
-  A node with a GPU but no row, or a row with an empty DEVICES column, is not published. Reservations on it wait or are flagged `DevicePublished=False`.
+  A node with a GPU but no row, or a row whose DEVICES column shows `<none>` (and that carries no shared counters), is not published. Reservations on it wait or are flagged `DevicePublished=False`.
 
 ### Empty ResourceSlice on a new node
 

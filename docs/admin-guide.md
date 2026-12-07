@@ -574,7 +574,7 @@ NVIDIA's driver and GPU Operator have open issues that touch static MIG; each ha
 ### After any MIG change
 
 1. Reboot the node first when a card on it, or any card of a multi-card node, was switched in or out of MIG mode (one GPU that needs a reset can keep the driver from starting, so the node announces no GPU), then cut the layout and restart the driver's GPU plugin (install guide, "Cut a static MIG layout").
-2. Check that every node publishes devices; an empty DEVICES column is a node whose plugin pod needs a restart (preflight check 22 warns about it too):
+2. Check that every node publishes devices; a DEVICES column showing `<none>` (on a slice with no shared counters) is a node whose plugin pod needs a restart (preflight check 22 warns about it too):
 
    ```sh
    oc get resourceslices.resource.k8s.io -o custom-columns=NODE:.spec.nodeName,DRIVER:.spec.driver,POOL:.spec.pool.name,DEVICES:.spec.devices[*].name

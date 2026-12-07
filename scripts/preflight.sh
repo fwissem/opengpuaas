@@ -686,10 +686,11 @@ EOF
 # driver has just started, can publish an empty slice until the driver's
 # kubelet plugin pod is restarted (upstream issue 1575): the pool then offers
 # nothing there and a request waits. The fix is in docs/known-issues.md.
+# A slice carries devices or shared counters, never both: counters-only is not empty.
 check_empty_slices() {
-  if ! es_out="$(oc get resourceslices.resource.k8s.io -o 'jsonpath={range .items[*]}{.metadata.name}{"\t"}{.spec.driver}{"\t"}{.spec.nodeName}{"\t"}{.spec.devices[*].name}{"\n"}{end}' 2>/dev/null)"; then
+  if ! es_out="$(oc get resourceslices.resource.k8s.io -o 'jsonpath={range .items[*]}{.metadata.name}{"\t"}{.spec.driver}{"\t"}{.spec.nodeName}{"\t"}{.spec.devices[*].name}{"\t"}{.spec.sharedCounters[*].name}{"\n"}{end}' 2>/dev/null)"; then
     warn "empty ResourceSlices: cannot list the ResourceSlices (oc get resourceslices.resource.k8s.io failed)"
-  elif es_list="$(printf '%s\n' "$es_out" | tr -d '\r' | awk -F'\t' 'NF >= 4 && $4 == "" {printf "%s%s (driver %s, node %s)", sep, $1, $2, ($3 == "" ? "none" : $3); sep = ", "}')"; [ -n "$es_list" ]; then
+  elif es_list="$(printf '%s\n' "$es_out" | tr -d '\r' | awk -F'\t' 'NF >= 5 && $4 == "" && $5 == "" {printf "%s%s (driver %s, node %s)", sep, $1, $2, ($3 == "" ? "none" : $3); sep = ", "}')"; [ -n "$es_list" ]; then
     warn "empty ResourceSlices: $es_list publish no device. A node that is new or whose driver has just restarted can do so until the driver's kubelet plugin pod on that node is restarted (docs/known-issues.md, \"Empty ResourceSlice on a new node\")"
   else
     pass "empty ResourceSlices: every ResourceSlice publishes a device"

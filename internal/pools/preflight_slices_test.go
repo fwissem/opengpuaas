@@ -24,8 +24,10 @@ func TestPreflightEmptySlices(t *testing.T) {
 		slice string // what the stub prints for oc get resourceslices
 		want  string
 	}{
-		{"every slice has a device", "a\\tgpu.nvidia.com\\tn1\\tgpu-0 gpu-1\\n", "PASS  empty ResourceSlices: every ResourceSlice publishes a device"},
-		{"one slice is empty", "a\\tgpu.nvidia.com\\tn1\\tgpu-0\\nb\\tgpu.nvidia.com\\tn2\\t\\n", "WARN  empty ResourceSlices: b (driver gpu.nvidia.com, node n2) publish no device."},
+		{"every slice has a device", "a\\tgpu.nvidia.com\\tn1\\tgpu-0 gpu-1\\t\\n", "PASS  empty ResourceSlices: every ResourceSlice publishes a device"},
+		{"one slice is empty", "a\\tgpu.nvidia.com\\tn1\\tgpu-0\\t\\nb\\tgpu.nvidia.com\\tn2\\t\\t\\n", "WARN  empty ResourceSlices: b (driver gpu.nvidia.com, node n2) publish no device."},
+		// Devices and SharedCounters never share a slice: a counters-only slice is not empty.
+		{"a counters-only slice", "a\\tgpu.nvidia.com\\tn1\\tgpu-0\\t\\nc\\tgpu.nvidia.com\\tn1\\t\\tgpu-0-counters\\n", "PASS  empty ResourceSlices: every ResourceSlice publishes a device"},
 		{"no slice at all", "", "PASS  empty ResourceSlices: every ResourceSlice publishes a device"},
 		{"the list fails", "FAIL", "WARN  empty ResourceSlices: cannot list the ResourceSlices"},
 	}
