@@ -1,18 +1,40 @@
 package pools
 
 import (
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 )
 
+// renderedPolicy is gpu-extended-resource-protection as oc kustomize prints
+// it, with the literal devicePluginResourceNames set to names.
+func renderedPolicy(names string) string {
+	return `apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: gpu-extended-resource-protection
+spec:
+  failurePolicy: Fail
+  variables:
+  - expression: '["gpu-a.example.com"]'
+    name: pools
+  - expression: '` + names + `'
+    name: devicePluginResourceNames
+  - expression: '"opengpuaas.io/team"'
+    name: teamLabel
+`
+}
+
 // TestPreflightDevicePlugin runs check 23 alone against a stub oc (C3-1): a
-// node that publishes a DRA ResourceSlice and advertises GPUs through the
-// GPU Operator's device plugin (nvidia.com/gpu, nvidia.com/mig-*, in capacity
-// or allocatable, not 0) is a FAIL that names it and says how to turn the
-// device plugin off; a resource left at 0 by a device plugin turned off, a
-// GPU node without a ResourceSlice and other resources pass.
+// node that publishes a DRA ResourceSlice and advertises GPUs through a
+// device plugin (in capacity or allocatable, not 0) is a FAIL that names it
+// and says how to keep the device plugin off; a resource left at 0 by a
+// device plugin turned off, a GPU node without a ResourceSlice and other
+// resources pass. Without an overlay the names are the NVIDIA defaults;
+// with one, the policy's devicePluginResourceNames literal, which must be
+// valid names or prefixes (L1, L2). No pool node at all is a warning (L3).
 func TestPreflightDevicePlugin(t *testing.T) {
 	bash, err := exec.LookPath("bash")
 	if err != nil {
@@ -23,24 +45,38 @@ func TestPreflightDevicePlugin(t *testing.T) {
 		t.Fatal(err)
 	}
 	const slices = `gpu.nvidia.com\tn1\ngpu.nvidia.com\tn2\n`
+	const pass = "PASS  device-plugin GPUs: no pool node advertises"
 	tests := []struct {
 		name   string
+		names  string // the policy literal of the rendered overlay; "" runs without an overlay
 		slices string // what the stub prints for oc get resourceslices
 		nodes  string // and for oc get nodes
 		want   string
 		failed bool
+		howTo  bool // the FAIL line says how to keep the device plugin off
 	}{
-		{"device plugin off", slices, `n1\tcpu=8\tnvidia.com/gpu=0\nn2\tcpu=8\n`, "PASS  device-plugin GPUs: no pool node advertises", false},
-		{"whole GPUs on a pool node", slices, `n1\tcpu=8\tnvidia.com/gpu=2\tnvidia.com/gpu=2\nn2\tcpu=8\n`,
-			"FAIL  device-plugin GPUs: n1 (nvidia.com/gpu=2) advertise", true},
-		{"MIG devices on a pool node", slices, `n1\tcpu=8\nn2\tnvidia.com/mig-1g.10gb=7\tnvidia.com/mig-3g.40gb=1\n`,
-			"FAIL  device-plugin GPUs: n2 (nvidia.com/mig-1g.10gb=7 nvidia.com/mig-3g.40gb=1) advertise", true},
-		{"shared GPUs on a pool node", slices, `n1\tnvidia.com/gpu.shared=8\nn2\tcpu=8\n`,
-			"FAIL  device-plugin GPUs: n1 (nvidia.com/gpu.shared=8) advertise", true},
-		{"a GPU node outside the pools", slices, `n1\tcpu=8\nn2\tcpu=8\nn3\tnvidia.com/gpu=4\n`, "PASS  device-plugin GPUs: no pool node advertises", false},
-		{"another resource", slices, `n1\tnvidia.com/gpu-x=1\nn2\tcpu=8\n`, "PASS  device-plugin GPUs: no pool node advertises", false},
-		{"no ResourceSlice", "", `n3\tnvidia.com/gpu=4\n`, "PASS  device-plugin GPUs: no pool node advertises", false},
-		{"the nodes cannot be read", slices, "FAIL", "WARN  device-plugin GPUs: cannot list the nodes", false},
+		{"device plugin off", "", slices, `n1\tcpu=8\tnvidia.com/gpu=0\nn2\tcpu=8\n`, pass, false, false},
+		{"whole GPUs on a pool node", "", slices, `n1\tcpu=8\tnvidia.com/gpu=2\tnvidia.com/gpu=2\nn2\tcpu=8\n`,
+			"FAIL  device-plugin GPUs: n1 (nvidia.com/gpu=2) advertise", true, true},
+		{"MIG devices on a pool node", "", slices, `n1\tcpu=8\nn2\tnvidia.com/mig-1g.10gb=7\tnvidia.com/mig-3g.40gb=1\n`,
+			"FAIL  device-plugin GPUs: n2 (nvidia.com/mig-1g.10gb=7 nvidia.com/mig-3g.40gb=1) advertise", true, true},
+		{"shared GPUs on a pool node", "", slices, `n1\tnvidia.com/gpu.shared=8\nn2\tcpu=8\n`,
+			"FAIL  device-plugin GPUs: n1 (nvidia.com/gpu.shared=8) advertise", true, true},
+		{"a GPU node outside the pools", "", slices, `n1\tcpu=8\nn2\tcpu=8\nn3\tnvidia.com/gpu=4\n`, pass, false, false},
+		{"another resource", "", slices, `n1\tnvidia.com/gpu-x=1\nn2\tcpu=8\n`, pass, false, false},
+		{"no pool node", "", "", `n3\tnvidia.com/gpu=4\n`, "WARN  device-plugin GPUs: no node publishes a ResourceSlice", false, false},
+		{"the nodes cannot be read", "", slices, "FAIL", "WARN  device-plugin GPUs: cannot list the nodes", false, false},
+		// L1: the overlay's names, not the NVIDIA defaults.
+		{"the overlay's prefix", `["example.com/gpu", "example.com/vgpu-*"]`, slices, `n1\texample.com/vgpu-a=1\nn2\tnvidia.com/gpu=1\n`,
+			"FAIL  device-plugin GPUs: n1 (example.com/vgpu-a=1) advertise", true, true},
+		{"a name the overlay does not list", `["example.com/gpu"]`, slices, `n1\tnvidia.com/gpu=1\nn2\tcpu=8\n`, pass, false, false},
+		{"the rule turned off", `[]`, slices, `n1\tnvidia.com/gpu=1\nn2\tcpu=8\n`,
+			"WARN  device-plugin GPUs not checked: devicePluginResourceNames is []", false, false},
+		// L2: names the operator refuses.
+		{"a star alone", `["*"]`, slices, `n1\tcpu=8\n`,
+			`FAIL  device-plugin GPUs: devicePluginResourceNames of gpu-extended-resource-protection lists "*"`, true, false},
+		{"a prefix without a slash", `["nvidia.com*"]`, slices, `n1\tcpu=8\n`, `lists "nvidia.com*"`, true, false},
+		{"a star inside", `["nvidia.com/gpu", "nvidia.com/mig-*.shared"]`, slices, `n1\tcpu=8\n`, `lists "nvidia.com/mig-*.shared"`, true, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -50,12 +86,21 @@ func TestPreflightDevicePlugin(t *testing.T) {
 			}
 			stub := `case "$1 $2" in
 "whoami "*) echo admin ;;
+"kustomize "*) cat "$2/rendered.yaml" ;;
 "get resourceslices.resource.k8s.io") printf '` + tt.slices + `' ;;
 "get nodes") ` + nodes + ` ;;
 *) exit 1 ;;
 esac
 `
-			cmd := exec.CommandContext(t.Context(), bash, filepath.ToSlash(script), "--check", "device-plugin")
+			args := []string{filepath.ToSlash(script), "--check", "device-plugin"}
+			if tt.names != "" {
+				overlay := t.TempDir()
+				if err := os.WriteFile(filepath.Join(overlay, "rendered.yaml"), []byte(renderedPolicy(tt.names)), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				args = append(args, filepath.ToSlash(overlay))
+			}
+			cmd := exec.CommandContext(t.Context(), bash, args...)
 			cmd.Dir = t.TempDir()
 			cmd.Env = stubOC(t, stub)
 			b, err := cmd.CombinedOutput()
@@ -66,8 +111,8 @@ esac
 			if !strings.Contains(out, tt.want) {
 				t.Errorf("want %q in:\n%s", tt.want, out)
 			}
-			if tt.failed && !strings.Contains(out, "nvidia.com/gpu.deploy.device-plugin=false") {
-				t.Errorf("the FAIL line does not say how to turn the device plugin off:\n%s", out)
+			if tt.howTo && (!strings.Contains(out, "nvidia.com/gpu.deploy.device-plugin=false") || !strings.Contains(out, "MachineSet")) {
+				t.Errorf("the FAIL line does not say how to keep the device plugin off:\n%s", out)
 			}
 		})
 	}
