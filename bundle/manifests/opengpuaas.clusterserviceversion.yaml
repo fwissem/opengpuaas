@@ -243,6 +243,12 @@ spec:
           - list
           - watch
         - apiGroups:
+          - ""
+          resources:
+          - nodes
+          verbs:
+          - get
+        - apiGroups:
           - opengpuaas.io
           resourceNames:
           - cluster

@@ -1026,9 +1026,11 @@ func (r *GPUReservationReconciler) reconcileActive(ctx context.Context, ga *v1al
 		timer.at(wait)
 
 	default:
-		if err := r.reserve(ctx, ga, claim); err != nil {
+		recheck, err := r.reserve(ctx, ga, claim)
+		if err != nil {
 			return ctrl.Result{}, err
 		}
+		timer.at(recheck)
 		if len(st.Consumers) > 0 {
 			timer.at(consumerRecheck)
 		}
@@ -1730,25 +1732,27 @@ func (r *GPUReservationReconciler) allocate(ctx context.Context, ga *v1alpha1.GP
 }
 
 // reserve adds the assignment's entry to an allocated claim, removes the
-// allocation pod and records the reserved state.
-func (r *GPUReservationReconciler) reserve(ctx context.Context, ga *v1alpha1.GPUReservation, claim *resourcev1.ResourceClaim) error {
+// allocation pod and records the reserved state. recheck is when to look
+// again with no event (nodeRecheck while its resource pool publishes no
+// slice and its node exists), zero for the next event.
+func (r *GPUReservationReconciler) reserve(ctx context.Context, ga *v1alpha1.GPUReservation, claim *resourcev1.ResourceClaim) (time.Duration, error) {
 	if reservationIndex(claim.Status.ReservedFor, ga.UID) < 0 {
 		// Read the claim from the API server, not the cache, so the patch's
 		// test op does not fail on a stale copy.
 		var fresh resourcev1.ResourceClaim
 		if err := r.apiReader.Get(ctx, client.ObjectKeyFromObject(claim), &fresh); err != nil {
-			return fmt.Errorf("get claim %s: %w", claim.Name, err)
+			return 0, fmt.Errorf("get claim %s: %w", claim.Name, err)
 		}
 		if fresh.Status.Allocation == nil || !fresh.DeletionTimestamp.IsZero() {
-			return fmt.Errorf("claim %s changed while reserving it, retrying", claim.Name)
+			return 0, fmt.Errorf("claim %s changed while reserving it, retrying", claim.Name)
 		}
 		if reservationIndex(fresh.Status.ReservedFor, ga.UID) < 0 {
 			data, err := reservePatch(&fresh, reservationEntry(ga))
 			if err != nil {
-				return err
+				return 0, err
 			}
 			if err := r.client.Status().Patch(ctx, &fresh, client.RawPatch(types.JSONPatchType, data)); err != nil {
-				return fmt.Errorf("add reservation to claim %s: %w", claim.Name, err)
+				return 0, fmt.Errorf("add reservation to claim %s: %w", claim.Name, err)
 			}
 			logf.FromContext(ctx).Info("reserved claim", "claim", claim.Name, "namespace", claim.Namespace)
 		}
@@ -1758,9 +1762,10 @@ func (r *GPUReservationReconciler) reserve(ctx context.Context, ga *v1alpha1.GPU
 	// The reservation is in place: the allocation pod is no longer needed.
 	allocUID, err := r.removeAllocationPod(ctx, ga)
 	if err != nil {
-		return err
+		return 0, err
 	}
 
+	var recheck time.Duration
 	st := &ga.Status
 	results := claim.Status.Allocation.Devices.Results
 	prevDevice, prevDevices := st.Device, st.Devices
@@ -1776,7 +1781,7 @@ func (r *GPUReservationReconciler) reserve(ctx context.Context, ga *v1alpha1.GPU
 		otherDevice := st.Device != prevDevice || !slices.Equal(st.Devices, prevDevices)
 		var sliceList resourcev1.ResourceSliceList
 		if err := r.client.List(ctx, &sliceList); err != nil {
-			return fmt.Errorf("list resource slices: %w", err)
+			return 0, fmt.Errorf("list resource slices: %w", err)
 		}
 		info, found := r.deviceInfo(ctx, sliceList.Items, results[0])
 		// A device that left the slices keeps what was read while it was there.
@@ -1791,8 +1796,12 @@ func (r *GPUReservationReconciler) reserve(ctx context.Context, ga *v1alpha1.GPU
 			prevName = "" // the name of another device
 		}
 		st.ReadableDevice = r.readableDevice(ctx, sliceList.Items, ga.Spec.Pool, st.Model, results[0], st.Devices, prevName)
-		r.applyDevicePublished(ga, claim, sliceList.Items)
-		r.applyCardHealth(ga, claim, sliceList.Items)
+		gone, again := r.nodeGone(ctx, ga, claim, sliceList.Items)
+		if again {
+			recheck = nodeRecheck
+		}
+		r.applyDevicePublished(ga, claim, sliceList.Items, gone)
+		r.applyCardHealth(ga, claim, sliceList.Items, gone)
 	} else {
 		st.Model, st.Card, st.ReadableDevice, st.Node = "", "", "", ""
 	}
@@ -1815,7 +1824,7 @@ func (r *GPUReservationReconciler) reserve(ctx context.Context, ga *v1alpha1.GPU
 	if !prevReserved && len(results) > 0 {
 		r.placementResult(ctx, ga, claim, results[0])
 	}
-	return nil
+	return recheck, nil
 }
 
 // applyDuration sets status.expiresAt as reservation.NextExpiry gives it

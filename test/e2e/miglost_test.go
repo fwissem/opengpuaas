@@ -34,10 +34,12 @@ import (
 // a new name from a test, so the returning card differs by what its devices
 // carry (the memory behind a name) and not by the names alone; the names-only
 // case (new names, same card) runs in the controller's envtest
-// TestMIGLayoutLostAfterRebootStaysFlagged. A pool whose
-// resource slices all vanish at once (a one-card node removed) is not
-// covered: the controller leaves the flag as it is until the driver publishes
-// again (see docs/real-gpu-test.md 7.7). It restarts the driver four times
+// TestMIGLayoutLostAfterRebootStaysFlagged. A resource pool whose slices
+// all vanish with its Node (a preemption, decision 49) is not covered here:
+// it would mean deleting a node of the development cluster; it runs in the
+// controller's envtest TestPreemptedNodeFlagged (see docs/real-gpu-test.md
+// 7.7). With the Node still there the controller leaves the flag as it is
+// until the driver publishes again. It restarts the driver four times
 // (about 4 to 8 minutes): it runs serially, with the other scenarios that do.
 func TestMIGLayoutLostAfterReboot(t *testing.T) {
 	requireAssignmentAPI(t)

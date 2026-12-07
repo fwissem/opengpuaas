@@ -232,6 +232,10 @@ func run(m *testing.M) int {
 		return 1
 	}
 
+	// Short, so TestPreemptedNodeFlagged waits seconds for the recheck;
+	// written once, before any manager reads it.
+	nodeRecheck = 2 * time.Second
+
 	// The controller acts as its ServiceAccount, as it does in a cluster, so
 	// its ClusterRole and the controller-restrictions policies apply to it.
 	stopManager, err = startManager(impersonating(cfg, controllerIdentity), scheme)
