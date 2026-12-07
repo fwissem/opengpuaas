@@ -69,7 +69,9 @@ func readFixture(t *testing.T, name string) string {
 
 // TestNamespaceWritersFilter runs the subject filter of check 16 on the
 // fixtures: name.in is what the script feeds it (its first line "# ack=" is
-// PREFLIGHT_ACKNOWLEDGED_NAMESPACE_WRITERS), name.want what it must print.
+// PREFLIGHT_ACKNOWLEDGED_NAMESPACE_WRITERS; an optional second line
+// "# expect=" is the expected rights check 12b passes), name.want what it
+// must print.
 func TestNamespaceWritersFilter(t *testing.T) {
 	program := awkProgram(t, "IFS= read -r -d '' nw_filter_awk <<'AWK' || true")
 	files, err := filepath.Glob(filepath.Join("testdata", "namespace_writers", "*.in"))
@@ -80,8 +82,13 @@ func TestNamespaceWritersFilter(t *testing.T) {
 		name := strings.TrimSuffix(filepath.Base(f), ".in")
 		t.Run(name, func(t *testing.T) {
 			in := readFixture(t, name+".in")
-			ack := strings.TrimSpace(strings.TrimPrefix(strings.SplitN(in, "\n", 2)[0], "# ack="))
-			if got, want := runAwk(t, program, in, "ack="+ack), readFixture(t, name+".want"); got != want {
+			lines := strings.SplitN(in, "\n", 3)
+			ack := strings.TrimSpace(strings.TrimPrefix(lines[0], "# ack="))
+			expect := ""
+			if len(lines) > 1 && strings.HasPrefix(lines[1], "# expect=") {
+				expect = strings.TrimSpace(strings.TrimPrefix(lines[1], "# expect="))
+			}
+			if got, want := runAwk(t, program, in, "ack="+ack, "expect="+expect), readFixture(t, name+".want"); got != want {
 				t.Errorf("awk printed\n%s\nwant\n%s", got, want)
 			}
 		})
