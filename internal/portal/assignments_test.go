@@ -119,7 +119,7 @@ func TestNamespacesStatusSentences(t *testing.T) {
 	pending.Status = v1alpha1.GPUReservationStatus{}
 	s.kube.put(pending)
 	body := namespacesBody(t, s)
-	const waits = "Pool &lt;script&gt;alert(1)&lt;/script&gt; 80" + nb + "GB is full. Your reservation waits for a release: position 2 of 3 in the waiting list (best effort); its time runs while it waits."
+	const waits = "Pool &lt;script&gt;alert(1)&lt;/script&gt; 80" + nb + "GB is full. Your reservation waits for a release: position 2 in the waiting list (best effort); its time runs while it waits."
 	const later = "shown once the reservation is Reserved"
 	for name, tt := range map[string]struct{ want, lack []string }{
 		"held":   {[]string{"<summary>Use it in a pod</summary>", "/extend", "/lifetime"}, []string{"<dt>Status</dt>", "claim is reserved", "none yet", "not created yet", later}},
@@ -960,11 +960,32 @@ func TestNamespacesRefreshSlowlyWhileWaiting(t *testing.T) {
 	s.kube.put(waitingAssignment(s, "queued", 2, 3))
 	body := namespacesBody(t, s)
 	if !regexp.MustCompile(`<meta http-equiv="refresh" content="30; url=/namespaces\?live=\d+#team-b/queued">`).MatchString(body) ||
-		strings.Count(body, "This page refreshes every 30 s while a reservation waits for a free slice.") != 1 {
+		strings.Count(body, "This page refreshes every 30 s while a reservation waits.") != 1 {
 		t.Errorf("the page with a waiting reservation lacks the 30 s refresh or its sentence:\n%.600s", body)
 	}
 	if strings.Contains(body, `content="5"`) || strings.Contains(body, "every 5 s") {
 		t.Error("a waiting reservation refreshes the page every 5 s")
+	}
+}
+
+// Decision 50: a request waiting for its pool's driver to publish again
+// recovers by itself, so the page refreshes, every 30 s like a waiting list
+// (a node can stay down for hours), never every 5 s.
+func TestNamespacesRefreshSlowlyWhileNoDevicePublished(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	now := s.clk.Now()
+	held := reservedAssignment("team-b", "node-down", now.Add(-time.Hour), now.Add(23*time.Hour))
+	held.Status.Phase, held.Status.Consumers, held.Status.Device = v1alpha1.PhasePending, nil, ""
+	held.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionReserved, Status: metav1.ConditionFalse,
+		Reason: v1alpha1.ReasonNoDevicePublished, Message: "pool pool-b publishes no device right now"}}
+	s.kube.put(held)
+	body := namespacesBody(t, s)
+	if !regexp.MustCompile(`<meta http-equiv="refresh" content="30; url=/namespaces\?live=\d+#team-b/node-down">`).MatchString(body) {
+		t.Errorf("the page with a request waiting for its pool's devices lacks the 30 s refresh:\n%.600s", body)
+	}
+	if strings.Contains(body, `content="5;`) || strings.Contains(body, "every 5 s") {
+		t.Error("a request waiting for its pool's devices refreshes the page every 5 s")
 	}
 }
 

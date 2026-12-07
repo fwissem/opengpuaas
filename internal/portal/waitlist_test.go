@@ -30,7 +30,7 @@ func waitingAssignment(s testServer, name string, position, length int32) *v1alp
 		Waiting:   &v1alpha1.GPUReservationWaiting{Position: position, Length: length},
 		Conditions: []metav1.Condition{{Type: v1alpha1.ConditionReserved, Status: "False", Reason: v1alpha1.ReasonNoCapacity,
 			Message: "Pool pool-b is full, contact the administrator. No free 20Gi device in pool pool-b (4 of 4 in use); " +
-				"the reservation waits for a release: position 2 of 3 in the waiting list for 20Gi in pool pool-b (best effort)"}},
+				"the reservation waits for a release: position 2 in the waiting list for 20Gi in pool pool-b (best effort)"}},
 	}
 	return a
 }
@@ -61,7 +61,7 @@ func TestNamespacesShowsWaitingPlace(t *testing.T) {
 	if !strings.Contains(card, `<span class="status status-in-progress"><span class="label label-blue">Waiting</span>`) {
 		t.Errorf("no Waiting chip:\n%s", textOf(card))
 	}
-	if want := "is full. Your reservation waits for a release: position 2 of 3 in the waiting list (best effort); its time runs while it waits."; !strings.Contains(textOf(card), want) {
+	if want := "is full. Your reservation waits for a release: position 2 in the waiting list (best effort); its time runs while it waits."; !strings.Contains(textOf(card), want) {
 		t.Errorf("the facts lack %q:\n%s", want, textOf(card))
 	}
 
@@ -93,7 +93,7 @@ func TestAdminShowsWaiting(t *testing.T) {
 	ga := waitingAssignment(s, "queued-up", 2, 3)
 	v := s.srv.assignmentView(ga, true, "default", reservation.Timed{}, s.clk.Now(), nil)
 	word, why := adminProblem(ga, &v)
-	if want := "Position 2 of 3 in the waiting list of its pool and size (best effort)."; word != "" || why != want {
+	if want := "Position 2 in the waiting list of its pool and size (best effort)."; word != "" || why != want {
 		t.Errorf("adminProblem = %q, %q; want no chip word, %q", word, why, want)
 	}
 	s.kube.put(ga)

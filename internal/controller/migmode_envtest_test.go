@@ -348,6 +348,105 @@ func TestMIGLayoutLostAfterRebootStaysFlagged(t *testing.T) {
 	})
 }
 
+// TestPreemptedNodeFlagged (decision 49): a spot preemption deletes the node
+// and its slices. While the slices alone are gone (a driver restarting, or
+// the node about to go) nothing changes; once the Node is gone too the
+// reservation is flagged DevicePublished False naming the node, its card
+// Gone, with no slice event to requeue it (nodeRecheck), kept Reserved with
+// its claim, and not renewed. The suite's allocations name the resource
+// pool as the node (allocateThrough): with the slices gone, status.node is
+// read from the allocation, so that is the Node.
+func TestPreemptedNodeFlagged(t *testing.T) {
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: testSlicePool}}
+	if err := adminClient.Create(testCtx(t), node); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := client.IgnoreNotFound(adminClient.Delete(ctx, node)); err != nil {
+			t.Errorf("delete node %s: %v", node.Name, err)
+		}
+		for _, s := range poolBSlices() {
+			if err := k8sClient.Create(ctx, s); err != nil && !apierrors.IsAlreadyExists(err) {
+				t.Errorf("restore slice %s: %v", s.Name, err)
+			}
+		}
+		waitGPUPool(t, testPoolB, "pool b's sizes back to 40Gi and 80Gi", func(gp *v1alpha1.GPUPool) bool {
+			return sizesAre(gp, "40Gi", "80Gi")
+		})
+	})
+	ns := newNamespace(t, true)
+	ga := createAssignment(t, ns, "node-gone", time.Hour, onPoolB)
+	t.Cleanup(func() { releaseAssignment(t, ga) })
+	reserved := reserveDevice(t, ga, testDriverB, "gpu-1-partition-0")
+	claim, err := getClaim(testCtx(t), ga)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The slices go first; the Node is still there.
+	for _, s := range poolBSlices() {
+		if err := k8sClient.Delete(testCtx(t), s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	consistently(t, 3*time.Second, "slices gone, node there: nothing flagged", func(ctx context.Context) string {
+		g, err := getAssignment(ctx, ga)
+		switch {
+		case err != nil:
+			return err.Error()
+		case meta.FindStatusCondition(g.Status.Conditions, v1alpha1.ConditionDevicePublished) != nil,
+			meta.FindStatusCondition(g.Status.Conditions, v1alpha1.ConditionCardHealthy) != nil,
+			g.Status.Phase != v1alpha1.PhaseReserved:
+			return describe(g)
+		}
+		return ""
+	})
+
+	// The Node goes: no event of a slice tells, the recheck does.
+	if err := adminClient.Delete(testCtx(t), node); err != nil {
+		t.Fatal(err)
+	}
+	want := nodeGoneMessage(node.Name, reserved.Status.ReadableDevice)
+	var got *v1alpha1.GPUReservation
+	eventually(t, nodeRecheck+waitTimeout, "DevicePublished False, the node gone", func(ctx context.Context) (bool, string) {
+		g, err := getAssignment(ctx, ga)
+		if err != nil {
+			return false, err.Error()
+		}
+		got = g
+		c := meta.FindStatusCondition(g.Status.Conditions, v1alpha1.ConditionDevicePublished)
+		return c != nil && c.Status == metav1.ConditionFalse && c.Message == want, describe(g)
+	})
+	if !hasCondition(got, v1alpha1.ConditionCardHealthy, metav1.ConditionFalse, v1alpha1.ReasonCardGone) {
+		t.Errorf("CardHealthy %+v, want False Gone", meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionCardHealthy))
+	}
+	if got.Status.Phase != v1alpha1.PhaseReserved || got.Status.Node != node.Name || !got.DeletionTimestamp.IsZero() {
+		t.Errorf("flagged reservation: %s, want kept Reserved on %s", describe(got), node.Name)
+	}
+	if after, err := getClaim(testCtx(t), ga); err != nil || after.UID != claim.UID || after.Status.Allocation == nil {
+		t.Errorf("claim after the node went: %v, want the same, still allocated", err)
+	}
+	waitForEvent(t, ga, corev1.EventTypeWarning, v1alpha1.ReasonDeviceNotPublished)
+
+	// Not renewable.
+	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUReservation) {
+		g.Spec.Duration = &metav1.Duration{Duration: 3 * time.Hour}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	after := waitForAssignment(t, ga, "the extension observed", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.ObservedGeneration == g.Generation
+	})
+	if !after.Status.ExpiresAt.Equal(reserved.Status.ExpiresAt) {
+		t.Errorf("expiresAt %v after an extension, want %v kept", after.Status.ExpiresAt, reserved.Status.ExpiresAt)
+	}
+	if n := countEvents(t, ga, corev1.EventTypeNormal, v1alpha1.ReasonRenewed); n != 0 {
+		t.Errorf("Renewed events = %d, want 0", n)
+	}
+}
+
 // TestDynamicRestartFlagsNothing: a dynamic driver restarting republishes the
 // same devices in a new generation, its counter slice first (the resource
 // pool incomplete meanwhile): the reservation is never flagged.

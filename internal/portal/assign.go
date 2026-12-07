@@ -24,6 +24,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/controller"
 	"github.com/fwissem/opengpuaas/internal/quota"
 	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
@@ -1094,6 +1095,9 @@ type confirmPage struct {
 	// the controller would stop the pods after a release; nil when the
 	// release sets it.
 	StopAt *time.Time
+	// StopEstimate is, when StopAt is nil and pods use the claim, the stop
+	// date a release would set with the default grace period.
+	StopEstimate *time.Time
 	// Action is the route the confirmed form posts to, Back the page to
 	// return to, Verb the button's verb.
 	Action, Back, Verb string
@@ -1146,6 +1150,16 @@ func (s *Server) renderConfirmIn(w http.ResponseWriter, r *http.Request, id auth
 	if ga.Status.DeleteAfter != nil && ga.Status.Phase != v1alpha1.PhaseFailed {
 		stop := ga.Status.DeleteAfter.UTC()
 		data.Confirm.StopAt = &stop
+	} else if len(ga.Status.Consumers) > 0 && ga.Status.Phase != v1alpha1.PhaseFailed {
+		// What the controller sets when the release starts waiting
+		// (releaseStopDate), with the default grace: the portal does not
+		// know a changed --expiry-grace, so the page says "about".
+		expires := s.now()
+		if ga.Status.ExpiresAt != nil {
+			expires = ga.Status.ExpiresAt.Time
+		}
+		est := controller.NextDeleteAfter(nil, time.Time{}, expires, controller.DefaultExpiryGrace, s.now())
+		data.Confirm.StopEstimate = &est
 	}
 	s.render(w, r, "confirm", data)
 }
