@@ -76,6 +76,7 @@ func TestApplyCardHealth(t *testing.T) {
 		want      *metav1.Condition
 		event     string
 		noExecute bool
+		nodeGone  bool
 	}{
 		{name: "always healthy", slices: healthSlices("", cardWhole)},
 		{name: "a sibling reports memory errors", slices: healthSlices("memoryErrors", cardWhole),
@@ -99,6 +100,12 @@ func TestApplyCardHealth(t *testing.T) {
 			want: unhealthy(v1alpha1.ReasonCardOffBus), event: "Warning CardUnhealthy"},
 		{name: "nothing known keeps the condition", before: []*metav1.Condition{unhealthy(v1alpha1.ReasonCardMemoryErrors)},
 			want: unhealthy(v1alpha1.ReasonCardMemoryErrors)},
+		// Decision 49: a node gone with its slices is the card gone, never
+		// Recovered (no event: DevicePublished told).
+		{name: "recovered, then the node gone", before: []*metav1.Condition{recovered, notPublished}, nodeGone: true,
+			want: unhealthy(v1alpha1.ReasonCardGone)},
+		{name: "node gone, never unhealthy", nodeGone: true, want: unhealthy(v1alpha1.ReasonCardGone)},
+		{name: "node gone but its slices still published", slices: healthSlices("", cardWhole), nodeGone: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -113,7 +120,7 @@ func TestApplyCardHealth(t *testing.T) {
 			claim := &resourcev1.ResourceClaim{Status: resourcev1.ResourceClaimStatus{Allocation: &resourcev1.AllocationResult{
 				Devices: resourcev1.DeviceAllocationResult{Results: []resourcev1.DeviceRequestAllocationResult{{Driver: "a", Pool: "n1", Device: "gpu-0-p1"}}},
 			}}}
-			r.applyCardHealth(ga, claim, tt.slices)
+			r.applyCardHealth(ga, claim, tt.slices, tt.nodeGone)
 			got := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionCardHealthy)
 			switch {
 			case tt.want == nil && got != nil:

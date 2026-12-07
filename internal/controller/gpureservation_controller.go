@@ -427,7 +427,8 @@ func (r *GPUReservationReconciler) assignmentsInNamespace(ctx context.Context, o
 // device may no longer be published, DevicePublished) or whose model is not
 // known yet (the slice describing their device may just have appeared), and
 // assignments held back because the pool does
-// not offer their size (UnknownSize) or has none free (NoCapacity), or for
+// not offer their size (UnknownSize), publishes no device at all
+// (NoDevicePublished) or has none free (NoCapacity), or for
 // whole cards because no node holds as many (TooManyCards) or the cards
 // differ in memory (CardMemoryUnknown), or because the driver's MIG mode
 // disagrees with the setting (MIGModeMismatch). An assignment whose pool's
@@ -480,7 +481,7 @@ func sliceAffects(ga *v1alpha1.GPUReservation, slice *resourcev1.ResourceSlice) 
 		st := ga.Status
 		return st.Model == "" || st.ResourcePool == "" || st.ResourcePool == slice.Spec.Pool.Name
 	}
-	return waitsForPool(ga, v1alpha1.ReasonUnknownSize, v1alpha1.ReasonNoCapacity,
+	return waitsForPool(ga, v1alpha1.ReasonUnknownSize, v1alpha1.ReasonNoDevicePublished, v1alpha1.ReasonNoCapacity,
 		v1alpha1.ReasonCardMemoryUnknown, v1alpha1.ReasonTooManyCards, v1alpha1.ReasonMIGModeMismatch,
 		v1alpha1.ReasonWaitingForAllocation, v1alpha1.ReasonUnschedulable)
 }
@@ -1026,9 +1027,11 @@ func (r *GPUReservationReconciler) reconcileActive(ctx context.Context, ga *v1al
 		timer.at(wait)
 
 	default:
-		if err := r.reserve(ctx, ga, claim); err != nil {
+		recheck, err := r.reserve(ctx, ga, claim)
+		if err != nil {
 			return ctrl.Result{}, err
 		}
+		timer.at(recheck)
 		if len(st.Consumers) > 0 {
 			timer.at(consumerRecheck)
 		}
@@ -1148,6 +1151,12 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 				r.refuseShape(ga, v1alpha1.ReasonTooManyCards, why)
 				return nil, false, 0, nil
 			}
+		case len(pool.Cards) == 0:
+			// No device published at all, so the size cannot be judged: it
+			// waits. Devices without a memory capacity make cards but no
+			// size: those fail UnknownSize below.
+			r.noDevicePublished(ga)
+			return nil, false, 0, nil
 		case !pool.Offers(ga.Spec.SliceSize()):
 			r.unknownSize(ga, pool)
 			return nil, false, 0, nil
@@ -1490,6 +1499,26 @@ func (r *GPUReservationReconciler) unknownSize(ga *v1alpha1.GPUReservation, pool
 	clearDevice(&ga.Status)
 }
 
+// noDevicePublishedMessage is the message of a reservation held because its
+// pool publishes no device at all (decision 50).
+func noDevicePublishedMessage(pool string) string {
+	return fmt.Sprintf("pool %s: its DeviceClass matches no published device right now (a GPU node down or restarting, "+
+		"or a class selector that matches nothing); the reservation waits until a matching device is published, "+
+		"and its time runs while it waits", pool)
+}
+
+// noDevicePublished holds a request whose pool publishes no device at all:
+// Pending with NoDevicePublished, one Warning event and one count when it
+// starts to wait, no claim. The slice watch requeues it (sliceAffects).
+func (r *GPUReservationReconciler) noDevicePublished(ga *v1alpha1.GPUReservation) {
+	msg := noDevicePublishedMessage(ga.Spec.Pool)
+	if reservedReason(ga) != v1alpha1.ReasonNoDevicePublished {
+		r.recorder.Event(ga, corev1.EventTypeWarning, v1alpha1.ReasonNoDevicePublished, msg)
+		r.count(func() { countRejection(ga.Spec.Pool, v1alpha1.ReasonNoDevicePublished) })
+	}
+	r.setPending(ga, v1alpha1.ReasonNoDevicePublished, msg)
+}
+
 // noCapacityMessage says that no device of the size is free in the pool,
 // and how many cards that could have taken it are reserved for whole-card
 // use (their held-back devices are not counted as in use), and how many
@@ -1730,25 +1759,27 @@ func (r *GPUReservationReconciler) allocate(ctx context.Context, ga *v1alpha1.GP
 }
 
 // reserve adds the assignment's entry to an allocated claim, removes the
-// allocation pod and records the reserved state.
-func (r *GPUReservationReconciler) reserve(ctx context.Context, ga *v1alpha1.GPUReservation, claim *resourcev1.ResourceClaim) error {
+// allocation pod and records the reserved state. recheck is when to look
+// again with no event (nodeRecheck while its resource pool publishes no
+// slice and its node exists), zero for the next event.
+func (r *GPUReservationReconciler) reserve(ctx context.Context, ga *v1alpha1.GPUReservation, claim *resourcev1.ResourceClaim) (time.Duration, error) {
 	if reservationIndex(claim.Status.ReservedFor, ga.UID) < 0 {
 		// Read the claim from the API server, not the cache, so the patch's
 		// test op does not fail on a stale copy.
 		var fresh resourcev1.ResourceClaim
 		if err := r.apiReader.Get(ctx, client.ObjectKeyFromObject(claim), &fresh); err != nil {
-			return fmt.Errorf("get claim %s: %w", claim.Name, err)
+			return 0, fmt.Errorf("get claim %s: %w", claim.Name, err)
 		}
 		if fresh.Status.Allocation == nil || !fresh.DeletionTimestamp.IsZero() {
-			return fmt.Errorf("claim %s changed while reserving it, retrying", claim.Name)
+			return 0, fmt.Errorf("claim %s changed while reserving it, retrying", claim.Name)
 		}
 		if reservationIndex(fresh.Status.ReservedFor, ga.UID) < 0 {
 			data, err := reservePatch(&fresh, reservationEntry(ga))
 			if err != nil {
-				return err
+				return 0, err
 			}
 			if err := r.client.Status().Patch(ctx, &fresh, client.RawPatch(types.JSONPatchType, data)); err != nil {
-				return fmt.Errorf("add reservation to claim %s: %w", claim.Name, err)
+				return 0, fmt.Errorf("add reservation to claim %s: %w", claim.Name, err)
 			}
 			logf.FromContext(ctx).Info("reserved claim", "claim", claim.Name, "namespace", claim.Namespace)
 		}
@@ -1758,9 +1789,10 @@ func (r *GPUReservationReconciler) reserve(ctx context.Context, ga *v1alpha1.GPU
 	// The reservation is in place: the allocation pod is no longer needed.
 	allocUID, err := r.removeAllocationPod(ctx, ga)
 	if err != nil {
-		return err
+		return 0, err
 	}
 
+	var recheck time.Duration
 	st := &ga.Status
 	results := claim.Status.Allocation.Devices.Results
 	prevDevice, prevDevices := st.Device, st.Devices
@@ -1776,7 +1808,7 @@ func (r *GPUReservationReconciler) reserve(ctx context.Context, ga *v1alpha1.GPU
 		otherDevice := st.Device != prevDevice || !slices.Equal(st.Devices, prevDevices)
 		var sliceList resourcev1.ResourceSliceList
 		if err := r.client.List(ctx, &sliceList); err != nil {
-			return fmt.Errorf("list resource slices: %w", err)
+			return 0, fmt.Errorf("list resource slices: %w", err)
 		}
 		info, found := r.deviceInfo(ctx, sliceList.Items, results[0])
 		// A device that left the slices keeps what was read while it was there.
@@ -1791,8 +1823,12 @@ func (r *GPUReservationReconciler) reserve(ctx context.Context, ga *v1alpha1.GPU
 			prevName = "" // the name of another device
 		}
 		st.ReadableDevice = r.readableDevice(ctx, sliceList.Items, ga.Spec.Pool, st.Model, results[0], st.Devices, prevName)
-		r.applyDevicePublished(ga, claim, sliceList.Items)
-		r.applyCardHealth(ga, claim, sliceList.Items)
+		gone, again := r.nodeGone(ctx, ga, claim, sliceList.Items)
+		if again {
+			recheck = nodeRecheck
+		}
+		r.applyDevicePublished(ga, claim, sliceList.Items, gone)
+		r.applyCardHealth(ga, claim, sliceList.Items, gone)
 	} else {
 		st.Model, st.Card, st.ReadableDevice, st.Node = "", "", "", ""
 	}
@@ -1815,7 +1851,7 @@ func (r *GPUReservationReconciler) reserve(ctx context.Context, ga *v1alpha1.GPU
 	if !prevReserved && len(results) > 0 {
 		r.placementResult(ctx, ga, claim, results[0])
 	}
-	return nil
+	return recheck, nil
 }
 
 // applyDuration sets status.expiresAt as reservation.NextExpiry gives it

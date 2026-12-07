@@ -523,9 +523,17 @@ func (tw *teamWrite) confirm(title, verb string, effects ...string) bool {
 func (tw *teamWrite) reductions(ctx context.Context, pool string, poolDefault bool, old, next v1alpha1.TeamPool) []string {
 	s := tw.s
 	cat := s.catalog(ctx)
-	cp, _ := cat.Pool(pool)
 	title := plainPoolTitle(cat, pool)
 	var out []string
+	// The pool's own limits fill what an entry leaves unset: read from the
+	// API, as poolDefault does, not from the inventory's catalog, which is
+	// empty when the inventory cannot be read. A pool with no object has none.
+	var gp v1alpha1.GPUPool
+	if err := s.kube.Get(ctx, client.ObjectKey{Name: pool}, &gp); err != nil && !apierrors.IsNotFound(err) {
+		s.log.Error("reading a GPUPool failed", "pool", pool, "error", err)
+		out = append(out, "The limits of pool "+title+" cannot be read now, so this change may lower a quota or a lifetime limit of team "+tw.team+".")
+	}
+	cp := gp.Spec
 	if openSwitch(poolDefault, old.Access) && !openSwitch(poolDefault, next.Access) {
 		out = append(out, "Pool "+title+" is switched off for team "+tw.team+": no new reservation and no renewal in it; running reservations are flagged and keep running.")
 	}
@@ -552,11 +560,11 @@ func (tw *teamWrite) reductions(ctx context.Context, pool string, poolDefault bo
 			}
 		}
 	}
-	if to := cmp.Or(next.Quota, cp.TeamQuota); lowered(cmp.Or(old.Quota, cp.TeamQuota), to, held) {
-		out = append(out, "The quota of team "+tw.team+" in pool "+title+" becomes "+gbText(to)+" while "+heldText(held)+": no new reservation until the team frees some; running reservations keep running.")
+	if from, to := cmp.Or(old.Quota, cp.TeamQuota), cmp.Or(next.Quota, cp.TeamQuota); lowered(from, to, held) {
+		out = append(out, "The quota of team "+tw.team+" in pool "+title+" "+loweredText(from, to, held)+". If the team holds more than the new quota, no new reservation and no renewal until it frees some; running reservations are not stopped.")
 	}
-	if to := cmp.Or(next.LifetimeLimit, cp.LifetimeLimit); lowered(lifetimeOrZero(cmp.Or(old.LifetimeLimit, cp.LifetimeLimit)), lifetimeOrZero(to), heldLifetime) {
-		out = append(out, "The lifetime limit of team "+tw.team+" in pool "+title+" becomes "+lifetimeText(to)+" while "+heldText(heldLifetime)+" by active Lifetime reservations: no Lifetime request is activated until the team frees some.")
+	if from, to := orZero(cmp.Or(old.LifetimeLimit, cp.LifetimeLimit)), orZero(cmp.Or(next.LifetimeLimit, cp.LifetimeLimit)); lowered(from, to, heldLifetime) {
+		out = append(out, "The lifetime limit of team "+tw.team+" in pool "+title+" "+loweredText(from, to, heldLifetime)+" by active Lifetime reservations. If the team holds more than the new limit, no Lifetime request is activated; running reservations are not stopped.")
 	}
 	// A cap is a quota of one namespace: lowered (or set) below what that
 	// namespace holds, it is a reduction too.
@@ -567,7 +575,7 @@ func (tw *teamWrite) reductions(ctx context.Context, pool string, poolDefault bo
 		}
 		to := c.Memory
 		if lowered(before, &to, heldBy[c.Namespace]) {
-			out = append(out, "The cap of "+c.Namespace+" in pool "+title+" becomes "+gbText(&to)+" while "+heldText(heldBy[c.Namespace])+" by that namespace: no new reservation for it until it frees some; running reservations keep running.")
+			out = append(out, "The cap of "+c.Namespace+" in pool "+title+" "+loweredText(before, &to, heldBy[c.Namespace])+" by that namespace. If it holds more than the new cap, no new reservation for it until it frees some; running reservations are not stopped.")
 		}
 	}
 	return out

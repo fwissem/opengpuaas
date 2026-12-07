@@ -611,3 +611,35 @@ func TestPolicyRenewalGuardsDuration(t *testing.T) {
 		}
 	}
 }
+
+// TestDurationRegexOfCRDAndPolicyAgree (decision 51): the CRD refuses a
+// spec.duration that is no duration in the policy's words, so its pattern must
+// accept exactly what the policy's does.
+func TestDurationRegexOfCRDAndPolicyAgree(t *testing.T) {
+	t.Parallel()
+	re := regexp.MustCompile(`matches\(r?'(\^\(\[0-9\]\+[^']*)'\)`)
+	// Every occurrence in the CRD and in the three policies is one pattern.
+	seen := map[string][]string{}
+	for _, path := range []string{
+		"deploy/base/crd/opengpuaas.io_gpureservations.yaml",
+		"deploy/base/policies/gpureservation-policy.yaml",
+		"deploy/base/policies/gpureservation-team-policy.yaml",
+		"deploy/base/policies/gpureservation-pool-policy.yaml",
+	} {
+		b, err := os.ReadFile(filepath.Join("..", "..", path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ms := re.FindAllStringSubmatch(string(b), -1)
+		if ms == nil {
+			t.Fatalf("%s: no duration pattern found", path)
+		}
+		for _, m := range ms {
+			p := strings.ReplaceAll(m[1], "[.]", `\.`)
+			seen[p] = append(seen[p], path)
+		}
+	}
+	if len(seen) != 1 {
+		t.Errorf("the duration patterns differ, by pattern and file: %v", seen)
+	}
+}

@@ -25,7 +25,9 @@ import (
 const routeVersion = "/api/v1/version"
 
 // liveSetTTL is how long the poll remembers a user's last warm answer
-// (liveSet): the script's own idle bound, after which it stops polling.
+// (liveSet): the script's own idle bound, after which it stops polling. A
+// still-admin reader who loaded no page for liveSetTTL gets one non-admin
+// poll answer until the next page load.
 const liveSetTTL = 30 * time.Minute
 
 // liveSet is what the last warm answer knew of a user: whether he is an
@@ -87,15 +89,20 @@ func (s *Server) pageVersion(r *http.Request, id auth.Identity) string {
 // user's liveSet, else that part is empty.
 func (s *Server) liveVersion(ctx context.Context, id auth.Identity, inv *InventoryView) versionResponse {
 	known, hasKnown := s.liveSets.Get(id.Key())
-	admin, ok := s.checker.Cached(id, auth.AdminVerb, auth.APIGroup, auth.AdminResource, "", "")
-	if !ok && hasKnown {
+	admin, adminFresh := s.checker.Cached(id, auth.AdminVerb, auth.APIGroup, auth.AdminResource, "", "")
+	if !adminFresh && hasKnown {
 		admin = known.admin
 	}
+	// An answer taken from the remembered one is not remembered again: only
+	// a fresh one renews it, so a withdrawn right ends after liveSetTTL.
 	var mine map[string]bool
 	switch l, ok := s.namespaces.Cached(id); {
 	case admin:
-		s.liveSets.Set(id.Key(), &liveSet{admin: true})
+		if adminFresh {
+			s.liveSets.Set(id.Key(), &liveSet{admin: true})
+		}
 	case ok:
+		fresh := true
 		mine = make(map[string]bool, len(l.Namespaces))
 		for _, n := range l.Namespaces {
 			// A namespace without a team shows no reservation (N1).
@@ -106,9 +113,12 @@ func (s *Server) liveVersion(ctx context.Context, id auth.Identity, inv *Invento
 				mine[n.Name] = can
 			} else if hasKnown {
 				mine[n.Name] = known.mine[n.Name]
+				fresh = false
 			}
 		}
-		s.liveSets.Set(id.Key(), &liveSet{mine: mine})
+		if fresh {
+			s.liveSets.Set(id.Key(), &liveSet{mine: mine})
+		}
 	case hasKnown:
 		mine = known.mine
 	}
@@ -148,7 +158,7 @@ func reservationKey(ga *v1alpha1.GPUReservation) string {
 		b.WriteString(" deleting")
 	}
 	if w := ga.Status.Waiting; w != nil {
-		b.WriteString(" waiting " + strconv.Itoa(int(w.Position)) + "/" + strconv.Itoa(int(w.Length)))
+		b.WriteString(" waiting " + strconv.Itoa(int(w.Position)))
 	}
 	b.WriteString(" pods " + strconv.Itoa(len(ga.Status.Consumers)))
 	if u := ga.Status.Usage; u != nil {

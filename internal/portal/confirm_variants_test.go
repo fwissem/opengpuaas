@@ -135,7 +135,7 @@ func TestLifetimeLimitConfirmationSaysZero(t *testing.T) {
 	lifetimeLimitOf("100Gi")(&s.kube.gpuPools[0].Spec)
 	holdLifetime("40Gi")(s)
 	body := s.adminPost(t, "/admin/pools/pool-a", "root", unconfirmed(poolSave("7", "enabled", "on", "default", "on", "lifetimeLimit", "")), true).Body.String()
-	if text := textOf(mainContent(body)); !strings.Contains(text, "lifetime limit per team in pool") || !strings.Contains(text, "becomes 0 GB") || strings.Contains(text, "no limit") {
+	if text := textOf(mainContent(body)); !strings.Contains(text, "lifetime limit per team in pool") || !strings.Contains(text, "to 0 GB") || strings.Contains(text, "no limit") {
 		t.Errorf("the words of a cleared lifetime limit:\n%s", text)
 	}
 }
