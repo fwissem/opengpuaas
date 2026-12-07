@@ -2661,6 +2661,24 @@ func TestPolicyOrphanDelete(t *testing.T) {
 		deleteAs(alice, client.PropagationPolicy(metav1.DeletePropagationForeground)))
 	wantAllowed(t, "a cluster administrator deletes with propagation Orphan",
 		deleteAs(admin, client.PropagationPolicy(metav1.DeletePropagationOrphan)))
+
+	// A reservation that carries the orphan finalizer (set before rule e3,
+	// which keeps finalizers already there) orphans on a delete that asks
+	// for no propagation (review of #170).
+	if err := updateAs(ctx, admin, ga, func(g *v1alpha1.GPUReservation) {
+		controllerutil.AddFinalizer(g, metav1.FinalizerOrphanDependents)
+	}); err != nil {
+		t.Fatalf("a cluster administrator adds the orphan finalizer: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = updateAs(context.Background(), admin, ga, func(g *v1alpha1.GPUReservation) {
+			controllerutil.RemoveFinalizer(g, metav1.FinalizerOrphanDependents)
+		})
+	})
+	wantDenied(t, "alice deletes a reservation that carries the orphan finalizer", deleteAs(alice), orphanDeleteDenial)
+	wantAllowed(t, "alice deletes it with propagation Background",
+		deleteAs(alice, client.PropagationPolicy(metav1.DeletePropagationBackground)))
+	wantAllowed(t, "a cluster administrator deletes it", deleteAs(admin))
 }
 
 // TestPolicyOwnerReferenceCap (F3 review M2, rule e4): at most 8 owner

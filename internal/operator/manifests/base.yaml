@@ -4448,16 +4448,45 @@ metadata:
     app.kubernetes.io/component: admission-policies
     app.kubernetes.io/name: opengpuaas
     app.kubernetes.io/part-of: opengpuaas
-  name: gpureservation-policy
+  name: gpureservation-orphan-delete
   namespace: opengpuaas
 spec:
   failurePolicy: Fail
   matchConditions:
-  - expression: request.operation != "DELETE" || (has(request.options) && request.options
-      != null && ((has(request.options.propagationPolicy) && request.options.propagationPolicy
-      == "Orphan") || (has(request.options.orphanDependents) && request.options.orphanDependents
-      == true)))
-    name: not-a-delete-or-orphan
+  - expression: 'has(request.options) && request.options != null && has(request.options.orphanDependents)
+      && request.options.orphanDependents != null ? request.options.orphanDependents
+      == true : has(request.options) && request.options != null && has(request.options.propagationPolicy)
+      && request.options.propagationPolicy != null ? request.options.propagationPolicy
+      == "Orphan" : has(oldObject.metadata.finalizers) && "orphan" in oldObject.metadata.finalizers'
+    name: orphans-dependents
+  matchConstraints:
+    resourceRules:
+    - apiGroups:
+      - opengpuaas.io
+      apiVersions:
+      - '*'
+      operations:
+      - DELETE
+      resources:
+      - gpureservations
+  validations:
+  - expression: authorizer.group("rbac.authorization.k8s.io").resource("clusterroles").check("escalate").allowed()
+    message: only a cluster administrator deletes a GPUReservation with orphan propagation
+    messageExpression: '"only a cluster administrator deletes a GPUReservation with
+      orphan propagation: delete " + request.name + " with --cascade=background"'
+    reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: gpureservation-policy
+  namespace: opengpuaas
+spec:
+  failurePolicy: Fail
   matchConstraints:
     resourceRules:
     - apiGroups:
@@ -4467,23 +4496,20 @@ spec:
       operations:
       - CREATE
       - UPDATE
-      - DELETE
       resources:
       - gpureservations
   paramKind:
     apiVersion: v1
     kind: ConfigMap
   validations:
-  - expression: variables.isDelete || !variables.specChanged || variables.team !=
-      ""
+  - expression: '!variables.specChanged || variables.team != ""'
     message: 'this namespace has no team: ask a cluster administrator to set the team
       label'
     messageExpression: '"namespace " + request.namespace + " has no team: ask a cluster
       administrator to set the label " + params.data.teamLabel'
     reason: Forbidden
-  - expression: variables.isDelete || !variables.specChanged || variables.team ==
-      "" || variables.shortened || (!variables.isCreate && variables.approvalChanged)
-      || variables.levelKnown
+  - expression: '!variables.specChanged || variables.team == "" || variables.shortened
+      || (!variables.isCreate && variables.approvalChanged) || variables.levelKnown'
     message: 'this namespace has no GPU service level: ask a cluster administrator
       to set the level label'
     messageExpression: '!variables.levelsValid ? "the levels parameter is invalid:
@@ -4494,26 +4520,24 @@ spec:
       + ", which is not one of " + variables.levels.join(", ") + ": ask a cluster
       administrator to set the label " + params.data.levelLabel'
     reason: Forbidden
-  - expression: variables.isDelete || !variables.renewal || variables.team == "" ||
-      variables.oldTeam == "" || variables.oldTeam == variables.team
+  - expression: '!variables.renewal || variables.team == "" || variables.oldTeam ==
+      "" || variables.oldTeam == variables.team'
     message: 'the namespace moved to another team: this reservation cannot be renewed;
       request a new one'
     messageExpression: '"namespace " + request.namespace + " moved from team " + variables.oldTeam
       + " to team " + variables.team + ": this reservation cannot be renewed; request
       a new one"'
     reason: Forbidden
-  - expression: variables.isDelete || !variables.durationChanged || variables.durationValid
+  - expression: '!variables.durationChanged || variables.durationValid'
     message: spec.duration must be a positive duration such as 72h
     messageExpression: '"spec.duration " + object.spec.duration + " is not a positive
       duration such as 72h"'
     reason: Forbidden
-  - expression: variables.isDelete || !variables.memoryChanged || !has(object.spec.memory)
-      || isQuantity(variables.memory)
+  - expression: '!variables.memoryChanged || !has(object.spec.memory) || isQuantity(variables.memory)'
     message: spec.memory is not a quantity, for example 40Gi
     reason: Forbidden
-  - expression: variables.isDelete || !(variables.isCreate || variables.renewal) ||
-      (variables.maximumValid && variables.durationValid && duration(object.spec.duration)
-      <= duration(variables.maximum))
+  - expression: '!(variables.isCreate || variables.renewal) || (variables.maximumValid
+      && variables.durationValid && duration(object.spec.duration) <= duration(variables.maximum))'
     message: 'spec.duration exceeds the maximum of this namespace''s service level,
       or the level has none: request a shorter duration, or ask an administrator'
     messageExpression: |-
@@ -4523,77 +4547,69 @@ spec:
         (("timedDefault." + variables.level) in params.data ? params.data["timedDefault." + variables.level] : "not set") +
         "): request at most " + variables.maximum + " in total"
     reason: Forbidden
-  - expression: variables.isDelete || !variables.poolChanged || variables.pool in
-      variables.pools
+  - expression: '!variables.poolChanged || variables.pool in variables.pools'
     message: spec.pool names a pool the GPU portal does not offer
     messageExpression: '"spec.pool " + variables.pool + " is not offered; pools: "
       + variables.pools.join(", ")'
     reason: Forbidden
-  - expression: variables.isDelete || !variables.isCreate || variables.requester ==
-      "" || variables.isPortal || variables.requester == request.userInfo.username
+  - expression: '!variables.isCreate || variables.requester == "" || variables.isPortal
+      || variables.requester == request.userInfo.username'
     message: spec.requester must be your own user name, or be left empty
     messageExpression: '"spec.requester must be your own user name (" + request.userInfo.username
       + ") or be left empty, not " + variables.requester'
     reason: Forbidden
-  - expression: variables.isDelete || variables.isCreate || variables.isPortal ||
-      variables.requester == variables.oldRequester
+  - expression: variables.isCreate || variables.isPortal || variables.requester ==
+      variables.oldRequester
     message: spec.requester cannot be changed
     messageExpression: '"spec.requester cannot be changed: keep it as \"" + variables.oldRequester
       + "\""'
     reason: Forbidden
   - expression: |-
-      variables.isDelete || !variables.hadReleaseFinalizer || variables.keepsReleaseFinalizer || variables.isController || authorizer.group("opengpuaas.io").resource("gpureservations").subresource("finalizers")
+      !variables.hadReleaseFinalizer || variables.keepsReleaseFinalizer || variables.isController || authorizer.group("opengpuaas.io").resource("gpureservations").subresource("finalizers")
 
         .namespace(request.namespace).name(request.name).check("update").allowed()
     message: the finalizer opengpuaas.io/release is managed by the GPU portal controller
       and cannot be removed
     reason: Forbidden
   - expression: |-
-      variables.isDelete || variables.hadReleaseFinalizer || !variables.keepsReleaseFinalizer || variables.isController || authorizer.group("opengpuaas.io").resource("gpureservations").subresource("finalizers")
+      variables.hadReleaseFinalizer || !variables.keepsReleaseFinalizer || variables.isController || authorizer.group("opengpuaas.io").resource("gpureservations").subresource("finalizers")
 
         .namespace(request.namespace).name(request.name).check("update").allowed()
     message: the finalizer opengpuaas.io/release is added by the GPU portal controller
       only
     reason: Forbidden
-  - expression: variables.isDelete || size(variables.addedForeignFinalizers) == 0
-      || variables.isController || variables.isClusterAdmin
+  - expression: size(variables.addedForeignFinalizers) == 0 || variables.isController
+      || variables.isClusterAdmin
     message: only the GPU portal controller or a cluster administrator adds a finalizer
       to a GPUReservation
     messageExpression: '"only the GPU portal controller or a cluster administrator
       adds a finalizer to a GPUReservation: remove " + variables.addedForeignFinalizers.join(",
       ")'
     reason: Forbidden
-  - expression: variables.isDelete || !has(object.metadata.ownerReferences) || size(object.metadata.ownerReferences)
+  - expression: '!has(object.metadata.ownerReferences) || size(object.metadata.ownerReferences)
       <= 8 || (!variables.isCreate && has(oldObject.metadata.ownerReferences) && size(object.metadata.ownerReferences)
-      <= size(oldObject.metadata.ownerReferences))
+      <= size(oldObject.metadata.ownerReferences))'
     message: a GPUReservation has at most 8 owner references
     reason: Forbidden
-  - expression: variables.isDelete || !variables.approvalChanged || variables.isClusterAdmin
-      || (!variables.isCreate && variables.isPortal)
+  - expression: '!variables.approvalChanged || variables.isClusterAdmin || (!variables.isCreate
+      && variables.isPortal)'
     message: only an administrator approves or refuses a Lifetime request, through
       the portal
     reason: Forbidden
-  - expression: variables.isDelete || !variables.approvalChanged || variables.isPortal
-      || !has(object.spec.approval) || object.spec.approval.by == request.userInfo.username
+  - expression: '!variables.approvalChanged || variables.isPortal || !has(object.spec.approval)
+      || object.spec.approval.by == request.userInfo.username'
     message: spec.approval.by must be your own user name
     messageExpression: '"spec.approval.by must be your own user name (" + request.userInfo.username
       + ")"'
     reason: Forbidden
-  - expression: variables.isDelete || !variables.reclaimSet || (!variables.isCreate
-      && variables.isPortal) || variables.isClusterAdmin
+  - expression: '!variables.reclaimSet || (!variables.isCreate && variables.isPortal)
+      || variables.isClusterAdmin'
     message: the annotation opengpuaas.io/reclaim is set by an administrator through
       the portal
-    reason: Forbidden
-  - expression: '!variables.isDelete || variables.isClusterAdmin'
-    message: only a cluster administrator deletes a GPUReservation with orphan propagation
-    messageExpression: '"only a cluster administrator deletes a GPUReservation with
-      orphan propagation: delete " + request.name + " without --cascade=orphan"'
     reason: Forbidden
   variables:
   - expression: request.operation == "CREATE"
     name: isCreate
-  - expression: request.operation == "DELETE"
-    name: isDelete
   - expression: 'has(namespaceObject.metadata.labels) && params.data.teamLabel in
       namespaceObject.metadata.labels ? namespaceObject.metadata.labels[params.data.teamLabel]
       : ""'
@@ -5318,6 +5334,20 @@ metadata:
   namespace: opengpuaas
 spec:
   policyName: gpupool-write-protection
+  validationActions:
+  - Deny
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: gpureservation-orphan-delete
+  namespace: opengpuaas
+spec:
+  policyName: gpureservation-orphan-delete
   validationActions:
   - Deny
 ---

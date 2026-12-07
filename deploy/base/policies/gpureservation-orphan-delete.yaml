@@ -1,0 +1,61 @@
+# Only a cluster administrator deletes a GPUReservation so that its
+# dependents are orphaned (decision 54, security audit C-1;
+# docs/architecture.md, section 9). The garbage collector would strip the
+# owner reference of the reservation's claim, which the controller may then
+# no longer write (controller-restrictions-claims): the GPU would stay held
+# with no expiry, billing or quota.
+#
+# A delete orphans, as the API server decides it (shouldOrphanDependents):
+# when orphanDependents is set, by its value; else when propagationPolicy is
+# set, if it is Orphan; else when the stored object carries the orphan
+# finalizer (one set before gpureservation-policy rule e3, which keeps
+# finalizers already there). The match condition lets only such deletes
+# reach the validation; every other delete is not judged.
+#
+# The policy takes no parameters: the API server fetches a binding's
+# parameters before it evaluates the match conditions, so a parameter
+# ConfigMap that is missing would otherwise refuse every delete of a
+# reservation, the controller's and the portal's included.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: gpureservation-orphan-delete
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["opengpuaas.io"]
+        apiVersions: ["*"]
+        operations: ["DELETE"]
+        resources: ["gpureservations"]
+  matchConditions:
+    - name: orphans-dependents
+      expression: >-
+        has(request.options) && request.options != null &&
+        has(request.options.orphanDependents) && request.options.orphanDependents != null
+        ? request.options.orphanDependents == true
+        : has(request.options) && request.options != null &&
+        has(request.options.propagationPolicy) && request.options.propagationPolicy != null
+        ? request.options.propagationPolicy == "Orphan"
+        : has(oldObject.metadata.finalizers) && "orphan" in oldObject.metadata.finalizers
+  validations:
+    # (h) Cluster administrators are whoever may escalate ClusterRoles, as in
+    # gpureservation-policy.
+    - expression: authorizer.group("rbac.authorization.k8s.io").resource("clusterroles").check("escalate").allowed()
+      message: "only a cluster administrator deletes a GPUReservation with orphan propagation"
+      messageExpression: >-
+        "only a cluster administrator deletes a GPUReservation with orphan propagation: delete " +
+        request.name + " with --cascade=background"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: gpureservation-orphan-delete
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  policyName: gpureservation-orphan-delete
+  validationActions: ["Deny"]

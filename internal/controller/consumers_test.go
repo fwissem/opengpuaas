@@ -736,6 +736,7 @@ func TestOrphanedClaimKeepsReservation(t *testing.T) {
 	waitForAssignment(t, ga, "waiting for the pod", func(g *v1alpha1.GPUReservation) bool {
 		return hasCondition(g, v1alpha1.ConditionReleased, metav1.ConditionFalse, v1alpha1.ReasonClaimInUse)
 	})
+	before := counterValue(t, claimsOrphaned, testDeviceClass)
 	updateClaim(t, ga, func(c *resourcev1.ResourceClaim) { c.OwnerReferences = nil })
 	g := waitForAssignment(t, ga, "the orphaned claim reported", func(g *v1alpha1.GPUReservation) bool {
 		return hasCondition(g, v1alpha1.ConditionReleased, metav1.ConditionFalse, v1alpha1.ReasonClaimOrphaned)
@@ -743,6 +744,12 @@ func TestOrphanedClaimKeepsReservation(t *testing.T) {
 	if !meta.IsStatusConditionTrue(g.Status.Conditions, v1alpha1.ConditionReserved) || !controllerutil.ContainsFinalizer(g, Finalizer) {
 		t.Errorf("conditions %v, finalizers %v: want Reserved True and the release finalizer kept", g.Status.Conditions, g.Finalizers)
 	}
+	// Counted when the condition is first set (review of #170): the state
+	// needs a cluster administrator, so alerting must see it.
+	eventually(t, waitTimeout, metricClaimsOrphaned+" counted once", func(context.Context) (bool, string) {
+		got := counterValue(t, claimsOrphaned, testDeviceClass) - before
+		return got == 1, fmt.Sprint(got)
+	})
 }
 
 // TestMarkReclaimedOnce: the reclaim of a deleted reservation is applied

@@ -2293,6 +2293,7 @@ func (r *GPUReservationReconciler) release(ctx context.Context, ga *v1alpha1.GPU
 			"a cluster administrator must release the claim, then remove the finalizer %s", claimName, Finalizer)
 		if setCondition(ga, v1alpha1.ConditionReleased, metav1.ConditionFalse, v1alpha1.ReasonClaimOrphaned, msg) {
 			r.recorder.Event(ga, corev1.EventTypeWarning, v1alpha1.ReasonClaimOrphaned, msg)
+			r.count(func() { claimsOrphaned.WithLabelValues(ga.Spec.Pool).Inc() })
 		}
 		return ctrl.Result{RequeueAfter: inUseRequeue}, false, nil
 	case err == nil:
