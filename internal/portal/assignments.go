@@ -694,13 +694,17 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 	// The state in the portal's words (decision 42): a reservation in flight
 	// offers neither the pod snippet nor Extend nor Request Lifetime. A
 	// Pending request held for an administrator (an unknown size, a mode
-	// mismatch, a pool nobody opened) is not being placed: no refresh.
+	// mismatch, a pool nobody opened) is not being placed: no refresh. One
+	// waiting for its pool's driver to publish again (decision 50) recovers
+	// by itself: in flight, refreshed every 30 s like a waiting list, since a
+	// node can stay down for hours.
 	v.Placed = st.Phase == v1alpha1.PhaseReserved && !v.Deleting
 	releasing := v.Deleting || st.Phase == v1alpha1.PhaseReleasing || v.Reason == v1alpha1.ReasonWaitingForClaimDeletion
 	placing := st.Phase == "" || (st.Phase == v1alpha1.PhasePending &&
 		(v.Reason == "" || v.Reason == v1alpha1.ReasonWaitingForAllocation || v.Reason == v1alpha1.ReasonQueued || v.Reason == v1alpha1.ReasonNoCapacity))
+	noDevice := st.Phase == v1alpha1.PhasePending && v.Reason == v1alpha1.ReasonNoDevicePublished
 	v.Placing = releasing || (v.Waiting == nil && placing)
-	v.InFlight = v.Placing || v.Waiting != nil
+	v.InFlight = v.Placing || v.Waiting != nil || noDevice
 	v.StatusText = statusText(&v, releasing)
 	if v.Placed && v.Usage == nil {
 		// The reserved size is known before any usage is published (round

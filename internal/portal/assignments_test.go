@@ -968,6 +968,27 @@ func TestNamespacesRefreshSlowlyWhileWaiting(t *testing.T) {
 	}
 }
 
+// Decision 50: a request waiting for its pool's driver to publish again
+// recovers by itself, so the page refreshes, every 30 s like a waiting list
+// (a node can stay down for hours), never every 5 s.
+func TestNamespacesRefreshSlowlyWhileNoDevicePublished(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	now := s.clk.Now()
+	held := reservedAssignment("team-b", "node-down", now.Add(-time.Hour), now.Add(23*time.Hour))
+	held.Status.Phase, held.Status.Consumers, held.Status.Device = v1alpha1.PhasePending, nil, ""
+	held.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionReserved, Status: metav1.ConditionFalse,
+		Reason: v1alpha1.ReasonNoDevicePublished, Message: "pool pool-b publishes no device right now"}}
+	s.kube.put(held)
+	body := namespacesBody(t, s)
+	if !regexp.MustCompile(`<meta http-equiv="refresh" content="30; url=/namespaces\?live=\d+#team-b/node-down">`).MatchString(body) {
+		t.Errorf("the page with a request waiting for its pool's devices lacks the 30 s refresh:\n%.600s", body)
+	}
+	if strings.Contains(body, `content="5;`) || strings.Contains(body, "every 5 s") {
+		t.Error("a request waiting for its pool's devices refreshes the page every 5 s")
+	}
+}
+
 // Code review of decision 42: a Pending request that waits for an
 // administrator (an unknown size, a mode mismatch, a pool nobody opened) is
 // not in flight: the page does not refresh itself for ever, and the row
