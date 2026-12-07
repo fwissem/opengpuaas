@@ -1165,7 +1165,7 @@ func (s *Server) renderConfirmIn(w http.ResponseWriter, r *http.Request, id auth
 		Namespace: ga.Namespace, Name: ga.Name, UID: string(ga.UID), Consumers: ga.Status.Consumers, Device: ga.Status.Device,
 		Action: f.action, Back: f.back, Verb: f.verb, Reclaim: f.verb == verbReclaim,
 		PoolSlice: poolSlice(ga, poolTitle(cat, ga.Spec.Pool), whole),
-		Version:   ga.ResourceVersion, Pods: len(ga.Status.Consumers), Grace: daysText(s.cfg.ExpiryGrace),
+		Version:   ga.ResourceVersion, Pods: len(ga.Status.Consumers), Grace: graceText(s.cfg.ExpiryGrace),
 	}}
 	// A refused reservation's date is when it is deleted, not when pods stop
 	// (F3): it never had pods.
@@ -1628,3 +1628,12 @@ const (
 	lifetimeZeroText = "The team's lifetime limit in this pool is 0: the request waits until a limit is set; an administrator can set it in one step."
 	lifetimeFullText = "The team's lifetime limit in this pool is full: approved, the reservation keeps running as Timed until the limit is raised; an administrator can set it in one step."
 )
+
+// graceText is the grace period in words, "" for none (the controller then
+// stops the pods at the end date).
+func graceText(d time.Duration) string {
+	if d <= 0 {
+		return ""
+	}
+	return daysText(d)
+}
