@@ -69,6 +69,9 @@ type fakeKube struct {
 	listKinds map[string]int
 	// listErrs makes the lists of a Go type ("%T" of the list) fail.
 	listErrs map[string]error
+	// onList, when set before the test starts goroutines, runs at the start
+	// of every List, before the lock: a test holds lists there.
+	onList func()
 	// gets counts the Get calls, of any kind; paramGets those of the
 	// policy parameters.
 	gets      int
@@ -280,7 +283,13 @@ func (k *fakeKube) Get(_ context.Context, key client.ObjectKey, obj client.Objec
 	return nil
 }
 
-func (k *fakeKube) List(_ context.Context, list client.ObjectList, opts ...client.ListOption) error {
+func (k *fakeKube) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if k.onList != nil {
+		k.onList()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	o := (&client.ListOptions{}).ApplyOptions(opts)

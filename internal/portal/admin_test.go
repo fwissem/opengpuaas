@@ -841,6 +841,30 @@ func TestAdminPoolsProtectedClasses(t *testing.T) {
 	}
 }
 
+// TestAdminPoolsProtectedUnknown (audit P-8): with the policy parameters
+// unreadable the protected classes are not known, so the page names no class
+// to add to the pools (it could be a protected one) and says why.
+func TestAdminPoolsProtectedUnknown(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	r := withModels(s)
+	r.mu.Lock()
+	vendor := modelClass("vendor.gpu-a.example.com", driverA, "x", "")
+	vendor.Spec.Selectors[0].CEL.Expression = fmt.Sprintf(`device.driver == %q`, driverA)
+	r.classes[vendor.Name] = vendor
+	r.mu.Unlock()
+	s.kube.paramsFailFrom = 1
+	body := mainContent(s.do("GET", "/admin/pools", "root").Body.String())
+	for _, bad := range []string{"vendor.gpu-a.example.com", "add that class to the pools instead"} {
+		if strings.Contains(body, bad) {
+			t.Errorf("the pools page advises with unreadable parameters: %q", bad)
+		}
+	}
+	if !strings.Contains(body, "protected classes cannot be read") {
+		t.Errorf("the pools page does not say the protected classes are unknown:\n%s", textOf(body))
+	}
+}
+
 // tableHeaders is the text of the column headers of each table of page, in
 // order.
 func tableHeaders(page string) [][]string {

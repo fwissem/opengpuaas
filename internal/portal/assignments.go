@@ -1148,6 +1148,14 @@ type namespacesPage struct {
 
 func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 	id, _ := auth.FromContext(r.Context())
+	if !s.namespacesLimiter.allow(id.Key()) {
+		s.log.Info("My namespaces rate limit exceeded", "user", id.User)
+		retry := strconv.Itoa(namespacesReadRetryAfter)
+		w.Header().Set("Retry-After", retry)
+		s.refuse(w, r, refusal{code: http.StatusTooManyRequests, plain: "too many requests", title: "Too many requests",
+			text: "Too many loads of this page in a short time. Wait " + retry + " s and try again."})
+		return
+	}
 	rng, ok := chartRange(r)
 	if !ok {
 		s.refuseRange(w, r)

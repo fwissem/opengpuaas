@@ -56,7 +56,7 @@
             <input type="hidden" name="{{$field}}" value="{{$csrf}}">
             <input type="hidden" name="uid" value="{{$r.UID}}">
             <input type="hidden" name="resourceVersion" value="{{$r.Version}}">
-            <label for="reason-{{$i}}">Reason, the requester reads it</label>
+            <label for="reason-{{$i}}">Reason, the requester reads it; the refusal is final</label>
             <input type="text" id="reason-{{$i}}" name="reason" size="24" maxlength="200" required>
             <button type="submit" class="btn btn-danger"{{if $r.Own}} disabled aria-describedby="why-{{$i}}"{{end}}>Refuse</button>
           </form>

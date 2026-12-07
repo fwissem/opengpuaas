@@ -9,7 +9,7 @@
 {{if .Move}}{{with .Move}}
 <section class="card">
   <h2>Move namespace {{.Namespace}} to team {{.Team}}?</h2>
-  <div class="alert alert-warning" role="alert">This moves {{.HeldText}} from team {{if .From}}{{.From}}{{else}}none{{end}} to team {{.Team}}. Nothing running is stopped: the reservations keep running to their end and are flagged as moved, and they cannot be renewed while the namespace is not in the team they started in.</div>
+  <div class="alert alert-warning" role="alert">This moves {{.HeldText}} from team {{if .From}}{{.From}}{{else}}none{{end}} to team {{.Team}}. Nothing running is stopped: the reservations keep running to their end and are flagged as moved, and they cannot be renewed while the namespace is not in the team they started in.{{if .Waiting}} A waiting request is not placed in the new team: it waits until the namespace is back in its team, and its user requests again.{{end}}</div>
   <form method="post" action="/admin/namespaces/{{.Namespace}}" class="form">
     <input type="hidden" name="{{$field}}" value="{{$csrf}}">
     <input type="hidden" name="resourceVersion" value="{{.Version}}">
