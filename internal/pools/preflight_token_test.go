@@ -87,7 +87,7 @@ func TestPreflightTokenPaths(t *testing.T) {
 		},
 		{
 			name: "strict routers, bodies logged", routers: `default=Strict\nsharded=\n`, audit: `WriteRequestBodies\n`, sent: true,
-			want:    []string{"WARN  activity source prometheus: the Thanos querier holds no DCGM_FI_DEV_FB_USED series", bodiesPass + " (WriteRequestBodies, the profile)"},
+			want:    []string{"WARN  activity source prometheus: the Thanos querier holds no DCGM framebuffer series", bodiesPass + " (WriteRequestBodies, the profile)"},
 			notWant: []string{notSent, bodiesWarn},
 		},
 		{
