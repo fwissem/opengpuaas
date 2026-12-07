@@ -577,7 +577,7 @@ NVIDIA's driver and GPU Operator have open issues that touch static MIG; each ha
 2. Check that every node publishes devices; a DEVICES column showing `<none>` (on a slice with no shared counters) is a node whose plugin pod needs a restart (preflight check 22 warns about it too):
 
    ```sh
-   oc get resourceslices.resource.k8s.io -o custom-columns=NODE:.spec.nodeName,DRIVER:.spec.driver,POOL:.spec.pool.name,DEVICES:.spec.devices[*].name
+   oc get resourceslices.resource.k8s.io -o custom-columns=NODE:.spec.nodeName,DRIVER:.spec.driver,POOL:.spec.pool.name,DEVICES:.spec.devices[*].name,COUNTERS:.spec.sharedCounters[*].name
    ```
 
 3. Delete the pods that still hold a claim on a whole GPU that is gone (their owner recreates them):

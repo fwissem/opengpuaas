@@ -74,7 +74,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 if [ -z "$only" ] && [ $# -ne 1 ] || [ $# -gt 1 ] || { [ $# -eq 1 ] && [ ! -d "$1" ]; }; then
-  echo "usage: $0 [--print] [--skip-pull-check] [--pull-timeout SECONDS] [--check namespace-writers] <overlay dir>" >&2
+  echo "usage: $0 [--print] [--skip-pull-check] [--pull-timeout SECONDS] [--check namespace-writers|sharing|mig-mode|empty-slices] <overlay dir>" >&2
   exit 2
 fi
 mm_dumped=0

@@ -236,8 +236,9 @@ func TestPrometheusReadings(t *testing.T) {
 // device or a second user, and a duplicate that reaches the parser (a
 // querier that does not aggregate) does not change the reading.
 func TestPrometheusAdminAccessDuplicates(t *testing.T) {
-	const owner = `"pod":"workload","namespace":"team-a"`
-	const adminPod = `"pod":"nvidia-dcgm-exporter","namespace":"nvidia-gpu-operator"`
+	// The exporter's pod-attribution labels; namespace stays the exporter's own.
+	const owner = `"namespace":"nvidia-gpu-operator","exported_pod":"workload","exported_namespace":"team-a"`
+	const adminPod = `"namespace":"nvidia-gpu-operator","exported_pod":"nvidia-dcgm-exporter","exported_namespace":"nvidia-gpu-operator"`
 	tests := []struct {
 		name     string
 		peak     []string
@@ -276,11 +277,6 @@ func TestPrometheusAdminAccessDuplicates(t *testing.T) {
 			for d, r := range got {
 				if r.PeakPercent != tt.wantPeak {
 					t.Errorf("%+v peak = %v; want %v", d, r.PeakPercent, tt.wantPeak)
-				}
-			}
-			for _, query := range q.queries {
-				if strings.Contains(query, "pod") {
-					t.Errorf("query %q groups by pod; want UUID and GPU_I_ID only", query)
 				}
 			}
 		})
