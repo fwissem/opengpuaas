@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,9 +17,11 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
@@ -88,10 +91,11 @@ func TestPrunePatch(t *testing.T) {
 	}
 }
 
-// pruneReader serves pods by name (a UID, or an error; absent: NotFound) as
-// metadata, and the claim, as the API server would; it counts the reads.
-// Its list of the namespace's pods shows the pods with a UID, but not the
-// unlisted ones (made after the list), or fails with listErr.
+// pruneReader serves pods by name (a UID, or an error; absent: NotFound),
+// as metadata or whole, and the claim, as the API server would; it counts
+// the reads. Its list of the namespace's pods shows the pods with a UID that
+// its field selector matches, but not the unlisted ones (made after the
+// list), or fails with listErr.
 type pruneReader struct {
 	client.Reader
 	pods  map[string]podRead
@@ -102,20 +106,41 @@ type pruneReader struct {
 	listErr error
 }
 
+// podRead is a pod as read: running on a node unless phase, unscheduled
+// or deleting say otherwise.
 type podRead struct {
-	uid      types.UID
-	err      error
-	unlisted bool
+	uid         types.UID
+	err         error
+	unlisted    bool
+	phase       corev1.PodPhase
+	unscheduled bool
+	deleting    bool
 }
 
-func (r pruneReader) List(_ context.Context, obj client.ObjectList, _ ...client.ListOption) error {
+func (p podRead) pod(key client.ObjectKey) *corev1.Pod {
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace, UID: p.uid},
+		Spec: corev1.PodSpec{NodeName: "node-1"}, Status: corev1.PodStatus{Phase: cmp.Or(p.phase, corev1.PodRunning)}}
+	if p.unscheduled {
+		pod.Spec.NodeName = ""
+	}
+	if p.deleting {
+		pod.DeletionTimestamp = &metav1.Time{Time: time.Now()}
+	}
+	return pod
+}
+
+func (r pruneReader) List(_ context.Context, obj client.ObjectList, opts ...client.ListOption) error {
 	*r.lists++
 	if r.listErr != nil {
 		return r.listErr
 	}
+	lo := (&client.ListOptions{}).ApplyOptions(opts)
 	list := obj.(*metav1.PartialObjectMetadataList) //nolint:forcetypeassert // only pods are listed here
 	for name, p := range r.pods {
-		if p.err == nil && !p.unlisted {
+		pod := p.pod(client.ObjectKey{Name: name})
+		matches := lo.FieldSelector == nil ||
+			lo.FieldSelector.Matches(fields.Set{"status.phase": string(pod.Status.Phase), "spec.nodeName": pod.Spec.NodeName})
+		if p.err == nil && !p.unlisted && matches {
 			list.Items = append(list.Items, metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: name, UID: p.uid}})
 		}
 	}
@@ -124,16 +149,22 @@ func (r pruneReader) List(_ context.Context, obj client.ObjectList, _ ...client.
 
 func (r pruneReader) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
 	*r.gets++
+	p, isPod := r.pods[key.Name]
 	switch o := obj.(type) {
-	case *metav1.PartialObjectMetadata:
-		p, ok := r.pods[key.Name]
-		if !ok {
+	case *metav1.PartialObjectMetadata, *corev1.Pod:
+		if !isPod {
 			return apierrors.NewNotFound(corev1.Resource("pods"), key.Name)
 		}
 		if p.err != nil {
 			return p.err
 		}
-		o.Name, o.Namespace, o.UID = key.Name, key.Namespace, p.uid
+		if pod, ok := o.(*corev1.Pod); ok {
+			p.pod(key).DeepCopyInto(pod)
+			return nil
+		}
+		o.SetName(key.Name)
+		o.SetNamespace(key.Namespace)
+		o.SetUID(p.uid)
 	case *resourcev1.ResourceClaim:
 		r.claim.DeepCopyInto(o)
 	default:
@@ -186,6 +217,14 @@ func TestStalePodUIDs(t *testing.T) {
 		{"not found: removed", map[string]podRead{}, map[types.UID]string{"u1": "p1"}, nil},
 		{"another UID under the name: removed", map[string]podRead{"p1": {uid: "other"}}, map[types.UID]string{"u1": "p1"}, nil},
 		{"same UID: kept", map[string]podRead{"p1": {uid: "u1"}}, map[types.UID]string{}, nil},
+		// Decision 54 (audit C-2): a pod that is done, as Kubernetes'
+		// resourceclaim controller reads it, gives its device back even
+		// while a finalizer keeps its object.
+		{"succeeded: removed", map[string]podRead{"p1": {uid: "u1", phase: corev1.PodSucceeded}}, map[types.UID]string{"u1": "p1"}, nil},
+		{"failed: removed", map[string]podRead{"p1": {uid: "u1", phase: corev1.PodFailed, deleting: true}}, map[types.UID]string{"u1": "p1"}, nil},
+		{"deleting on no node: removed", map[string]podRead{"p1": {uid: "u1", phase: corev1.PodPending, unscheduled: true, deleting: true}}, map[types.UID]string{"u1": "p1"}, nil},
+		{"deleting on a node: kept", map[string]podRead{"p1": {uid: "u1", deleting: true}}, map[types.UID]string{}, nil},
+		{"pending on no node: kept", map[string]podRead{"p1": {uid: "u1", phase: corev1.PodPending, unscheduled: true}}, map[types.UID]string{}, nil},
 		{"read error: kept", map[string]podRead{"p1": {err: unavailable}}, map[types.UID]string{}, unavailable},
 		{"forbidden: kept", map[string]podRead{"p1": {err: forbidden}}, map[types.UID]string{}, forbidden},
 	} {
@@ -261,6 +300,10 @@ func TestStalePodUIDsManyEntries(t *testing.T) {
 		{name: "all live: one list, no read", extra: podRead{uid: "ux"}, present: true, wantStale: map[types.UID]string{}, wantLists: 1},
 		{name: "one gone: read to confirm, removed", wantStale: map[types.UID]string{"ux": "px"}, wantLists: 1, wantGets: 1},
 		{name: "made after the list: kept", extra: podRead{uid: "ux", unlisted: true}, present: true, wantStale: map[types.UID]string{}, wantLists: 1, wantGets: 1},
+		// Decision 54: the list shows only pods not done, so a finished one
+		// is read, and removed on its read's word.
+		{name: "one finished: read to confirm, removed", extra: podRead{uid: "ux", phase: corev1.PodFailed}, present: true, wantStale: map[types.UID]string{"ux": "px"}, wantLists: 1, wantGets: 1},
+		{name: "one unscheduled: read, kept", extra: podRead{uid: "ux", phase: corev1.PodPending, unscheduled: true}, present: true, wantStale: map[types.UID]string{}, wantLists: 1, wantGets: 1},
 		{name: "list failed: nothing removed", present: false, listErr: listFailed, wantLists: 1, wantErr: listFailed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -609,6 +652,97 @@ func TestReclaimWhileStoppingKeepsReason(t *testing.T) {
 			t.Errorf("%s grew by %v, want 1", metricReclaims, got)
 		}
 	})
+}
+
+// TestFinishedConsumerHeldByFinalizer (decision 54, audit C-2): a consumer
+// pod whose tenant set a finalizer on it is stopped at the stop date, ends
+// (the kubelet marks it Failed) and stays as an object; its entry is pruned
+// as the entry of a pod that is done, so the release completes. Before,
+// a pod that existed in any state kept its entry, and the GPU for ever.
+func TestFinishedConsumerHeldByFinalizer(t *testing.T) {
+	ctx := testCtx(t)
+	ns := newNamespace(t, true)
+	ga := reserve(t, createAssignment(t, ns, "held", time.Hour))
+	pod := consumerPod(ns, "kept", ClaimName(ga.Name))
+	pod.Finalizers = []string{"example.com/keep"}
+	createPod(t, pod)
+	t.Cleanup(func() {
+		_ = retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			var p corev1.Pod
+			if err := k8sClient.Get(context.Background(), client.ObjectKeyFromObject(pod), &p); err != nil {
+				return client.IgnoreNotFound(err)
+			}
+			p.Finalizers = nil
+			return k8sClient.Update(context.Background(), &p)
+		})
+	})
+	updateClaimStatus(t, ga, func(c *resourcev1.ResourceClaim) {
+		c.Status.ReservedFor = append(c.Status.ReservedFor, podEntry(pod.Name, pod.UID))
+	})
+	if err := k8sClient.Delete(ctx, ga.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	waitForAssignment(t, ga, "waiting for the pod", func(g *v1alpha1.GPUReservation) bool {
+		return hasCondition(g, v1alpha1.ConditionReleased, metav1.ConditionFalse, v1alpha1.ReasonClaimInUse)
+	})
+	setDeleteAfter(t, ga, time.Now().Add(-time.Second))
+	waitForAssignment(t, ga, "stopping the pod", func(g *v1alpha1.GPUReservation) bool {
+		return hasCondition(g, v1alpha1.ConditionReleased, metav1.ConditionFalse, v1alpha1.ReasonStoppingPods)
+	})
+	// The pod is terminating on its node and keeps its entry; the kubelet
+	// stops it and marks it Failed, and the finalizer keeps the object.
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		var p corev1.Pod
+		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), &p); err != nil {
+			return err
+		}
+		if p.DeletionTimestamp.IsZero() {
+			return fmt.Errorf("pod %s is not terminating", p.Name)
+		}
+		p.Status.Phase = corev1.PodFailed
+		return k8sClient.Status().Update(ctx, &p)
+	})
+	if err != nil {
+		t.Fatalf("mark the pod Failed: %v", err)
+	}
+	waitForAssignmentGone(t, ga)
+}
+
+// TestOrphanedClaimKeepsReservation (decision 54, audit C-1, in depth
+// behind policy rule h): the garbage collector strips the owner reference of
+// the claim while the release waits for its pod (a delete with orphan
+// propagation). The claim still holds the reservation and the controller may
+// no longer write it, so the release keeps the reservation, billed and
+// counted, and says why, instead of letting it go and leaving the GPU held
+// with no expiry, billing or quota.
+func TestOrphanedClaimKeepsReservation(t *testing.T) {
+	ns := newNamespace(t, true)
+	ga := reserve(t, createAssignment(t, ns, "orphaned", time.Hour))
+	user := livePodEntry(t, ga, "user")
+	updateClaimStatus(t, ga, func(c *resourcev1.ResourceClaim) { c.Status.ReservedFor = append(c.Status.ReservedFor, user) })
+	if err := k8sClient.Delete(testCtx(t), ga.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			g, err := getAssignment(context.Background(), ga)
+			if err != nil {
+				return client.IgnoreNotFound(err)
+			}
+			controllerutil.RemoveFinalizer(g, Finalizer)
+			return k8sClient.Update(context.Background(), g)
+		})
+	})
+	waitForAssignment(t, ga, "waiting for the pod", func(g *v1alpha1.GPUReservation) bool {
+		return hasCondition(g, v1alpha1.ConditionReleased, metav1.ConditionFalse, v1alpha1.ReasonClaimInUse)
+	})
+	updateClaim(t, ga, func(c *resourcev1.ResourceClaim) { c.OwnerReferences = nil })
+	g := waitForAssignment(t, ga, "the orphaned claim reported", func(g *v1alpha1.GPUReservation) bool {
+		return hasCondition(g, v1alpha1.ConditionReleased, metav1.ConditionFalse, v1alpha1.ReasonClaimOrphaned)
+	})
+	if !meta.IsStatusConditionTrue(g.Status.Conditions, v1alpha1.ConditionReserved) || !controllerutil.ContainsFinalizer(g, Finalizer) {
+		t.Errorf("conditions %v, finalizers %v: want Reserved True and the release finalizer kept", g.Status.Conditions, g.Finalizers)
+	}
 }
 
 // TestMarkReclaimedOnce: the reclaim of a deleted reservation is applied

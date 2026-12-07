@@ -20,6 +20,12 @@
 # (rule e2), any other finalizer, which only the controller or a cluster
 # administrator adds (rule e3), and the Reclaim-now annotation, which only
 # an administrator sets (rule g).
+#
+# A DELETE is judged only when it asks for orphan propagation (the match
+# condition): rule (h) refuses it to all but cluster administrators
+# (decision 54). Every other DELETE passes untouched, its parameters unread,
+# so a missing parameter ConfigMap never blocks a release. On a DELETE the
+# object is null, so every other rule starts with isDelete.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -35,11 +41,21 @@ spec:
     resourceRules:
       - apiGroups: ["opengpuaas.io"]
         apiVersions: ["*"]
-        operations: ["CREATE", "UPDATE"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
         resources: ["gpureservations"]
+  matchConditions:
+    # Orphan propagation, asked by propagationPolicy or by the older
+    # orphanDependents (kubectl --cascade=orphan sends the first).
+    - name: not-a-delete-or-orphan
+      expression: >-
+        request.operation != "DELETE" || (has(request.options) && request.options != null &&
+        ((has(request.options.propagationPolicy) && request.options.propagationPolicy == "Orphan") ||
+        (has(request.options.orphanDependents) && request.options.orphanDependents == true)))
   variables:
     - name: isCreate
       expression: request.operation == "CREATE"
+    - name: isDelete
+      expression: request.operation == "DELETE"
     # The namespace's team: the value of the team label, "" when the label is
     # absent or empty (no team).
     - name: team
@@ -187,7 +203,7 @@ spec:
         oldObject.metadata.annotations[variables.reclaimKey] != object.metadata.annotations[variables.reclaimKey])
   validations:
     # (a) Only namespaces with a team: the team label set, not empty.
-    - expression: "!variables.specChanged || variables.team != \"\""
+    - expression: "variables.isDelete || !variables.specChanged || variables.team != \"\""
       message: "this namespace has no team: ask a cluster administrator to set the team label"
       messageExpression: >-
         "namespace " + request.namespace + " has no team: ask a cluster administrator to set the label " +
@@ -202,7 +218,7 @@ spec:
     # parameter refuses every other spec change; a missing levelLabel too,
     # with the static message.
     - expression: >-
-        !variables.specChanged || variables.team == "" || variables.shortened ||
+        variables.isDelete || !variables.specChanged || variables.team == "" || variables.shortened ||
         (!variables.isCreate && variables.approvalChanged) || variables.levelKnown
       message: "this namespace has no GPU service level: ask a cluster administrator to set the level label"
       messageExpression: >-
@@ -217,14 +233,15 @@ spec:
     # its namespace moved to another team it runs to its expiry, and a new
     # request is judged under the new team.
     - expression: >-
-        !variables.renewal || variables.team == "" || variables.oldTeam == "" || variables.oldTeam == variables.team
+        variables.isDelete || !variables.renewal || variables.team == "" || variables.oldTeam == "" ||
+        variables.oldTeam == variables.team
       message: "the namespace moved to another team: this reservation cannot be renewed; request a new one"
       messageExpression: >-
         "namespace " + request.namespace + " moved from team " + variables.oldTeam + " to team " + variables.team +
         ": this reservation cannot be renewed; request a new one"
       reason: Forbidden
     # (b) spec.duration itself must be a positive duration.
-    - expression: "!variables.durationChanged || variables.durationValid"
+    - expression: "variables.isDelete || !variables.durationChanged || variables.durationValid"
       message: "spec.duration must be a positive duration such as 72h"
       messageExpression: >-
         "spec.duration " + object.spec.duration + " is not a positive duration such as 72h"
@@ -233,7 +250,7 @@ spec:
     # first line; this one is the backstop for a CRD older than the policy,
     # for every pool, with or without a GPUPool: one stored value the typed
     # clients cannot decode stops every list and watch of GPUReservations.
-    - expression: "!variables.memoryChanged || !has(object.spec.memory) || isQuantity(variables.memory)"
+    - expression: "variables.isDelete || !variables.memoryChanged || !has(object.spec.memory) || isQuantity(variables.memory)"
       message: "spec.memory is not a quantity, for example 40Gi"
       reason: Forbidden
     # (b) spec.duration within the Timed maximum of the namespace's level, on
@@ -242,7 +259,7 @@ spec:
     # level that is not known, or whose maximum is missing or not a duration,
     # refuses (the controller holds such an extension too: DurationAllowed).
     - expression: >-
-        !(variables.isCreate || variables.renewal) ||
+        variables.isDelete || !(variables.isCreate || variables.renewal) ||
         (variables.maximumValid && variables.durationValid &&
         duration(object.spec.duration) <= duration(variables.maximum))
       message: "spec.duration exceeds the maximum of this namespace's service level, or the level has none: request a shorter duration, or ask an administrator"
@@ -258,14 +275,14 @@ spec:
       reason: Forbidden
     # (c) Only the pools the portal offers.
     # A missing pool passes only on an UPDATE that leaves it missing.
-    - expression: "!variables.poolChanged || variables.pool in variables.pools"
+    - expression: "variables.isDelete || !variables.poolChanged || variables.pool in variables.pools"
       message: "spec.pool names a pool the GPU portal does not offer"
       messageExpression: >-
         "spec.pool " + variables.pool + " is not offered; pools: " + variables.pools.join(", ")
       reason: Forbidden
     # (d) On CREATE, a requester other than yourself only from the portal.
     - expression: >-
-        !variables.isCreate || variables.requester == "" || variables.isPortal ||
+        variables.isDelete || !variables.isCreate || variables.requester == "" || variables.isPortal ||
         variables.requester == request.userInfo.username
       message: "spec.requester must be your own user name, or be left empty"
       messageExpression: >-
@@ -273,7 +290,7 @@ spec:
         variables.requester
       reason: Forbidden
     # (d) On UPDATE, only the portal may change the requester.
-    - expression: "variables.isCreate || variables.isPortal || variables.requester == variables.oldRequester"
+    - expression: "variables.isDelete || variables.isCreate || variables.isPortal || variables.requester == variables.oldRequester"
       message: "spec.requester cannot be changed"
       messageExpression: >-
         "spec.requester cannot be changed: keep it as \"" + variables.oldRequester + "\""
@@ -287,7 +304,7 @@ spec:
     # opengpuaas-admin) may remove it too, for an assignment the controller cannot
     # release.
     - expression: >-
-        !variables.hadReleaseFinalizer || variables.keepsReleaseFinalizer || variables.isController ||
+        variables.isDelete || !variables.hadReleaseFinalizer || variables.keepsReleaseFinalizer || variables.isController ||
         authorizer.group("opengpuaas.io").resource("gpureservations").subresource("finalizers")
           .namespace(request.namespace).name(request.name).check("update").allowed()
       message: "the finalizer opengpuaas.io/release is managed by the GPU portal controller and cannot be removed"
@@ -299,7 +316,7 @@ spec:
     # controller judges the status too (step 8f); this is the second line.
     # Break-glass as in (e).
     - expression: >-
-        variables.hadReleaseFinalizer || !variables.keepsReleaseFinalizer || variables.isController ||
+        variables.isDelete || variables.hadReleaseFinalizer || !variables.keepsReleaseFinalizer || variables.isController ||
         authorizer.group("opengpuaas.io").resource("gpureservations").subresource("finalizers")
           .namespace(request.namespace).name(request.name).check("update").allowed()
       message: "the finalizer opengpuaas.io/release is added by the GPU portal controller only"
@@ -309,15 +326,17 @@ spec:
     # (refused for good, expired) must go, not stay Terminating and cached
     # for ever on a finalizer its creator set. foregroundDeletion and orphan
     # are not exempt: a user presetting one is refused, while a DELETE with
-    # a propagation policy is not judged here (the rules match CREATE and
-    # UPDATE) and the garbage collector's later update only removes them.
+    # a propagation policy is judged by rule (h) alone (Orphan by cluster
+    # administrators only) and the garbage collector's later update only
+    # removes them.
     # Removing a finalizer, and an update that keeps the ones already there
     # (a reservation from before this rule), stay open. A foreground
     # deletion held by a dependent that blocks it relies on OpenShift's
     # OwnerReferencesPermissionEnforcement admission plugin: without it a
     # user could create a blocking dependent of a reservation they can read.
     - expression: >-
-        size(variables.addedForeignFinalizers) == 0 || variables.isController || variables.isClusterAdmin
+        variables.isDelete || size(variables.addedForeignFinalizers) == 0 || variables.isController ||
+        variables.isClusterAdmin
       message: "only the GPU portal controller or a cluster administrator adds a finalizer to a GPUReservation"
       messageExpression: >-
         "only the GPU portal controller or a cluster administrator adds a finalizer to a GPUReservation: remove " +
@@ -328,7 +347,7 @@ spec:
     # up to the object size limit. An update that does not grow a longer
     # list (one from before this rule) passes.
     - expression: >-
-        !has(object.metadata.ownerReferences) || size(object.metadata.ownerReferences) <= 8 ||
+        variables.isDelete || !has(object.metadata.ownerReferences) || size(object.metadata.ownerReferences) <= 8 ||
         (!variables.isCreate && has(oldObject.metadata.ownerReferences) &&
         size(object.metadata.ownerReferences) <= size(oldObject.metadata.ownerReferences))
       message: "a GPUReservation has at most 8 owner references"
@@ -340,13 +359,14 @@ spec:
     # UPDATE. A requester cannot approve their own request with oc. The CRD
     # keeps the decision final, only on Lifetime, and the kind frozen after it.
     - expression: >-
-        !variables.approvalChanged || variables.isClusterAdmin || (!variables.isCreate && variables.isPortal)
+        variables.isDelete || !variables.approvalChanged || variables.isClusterAdmin ||
+        (!variables.isCreate && variables.isPortal)
       message: "only an administrator approves or refuses a Lifetime request, through the portal"
       reason: Forbidden
     # (f2) A cluster administrator writing the approval names himself; the
     # portal names the administrator it acts for.
     - expression: >-
-        !variables.approvalChanged || variables.isPortal || !has(object.spec.approval) ||
+        variables.isDelete || !variables.approvalChanged || variables.isPortal || !has(object.spec.approval) ||
         object.spec.approval.by == request.userInfo.username
       message: "spec.approval.by must be your own user name"
       messageExpression: >-
@@ -360,8 +380,21 @@ spec:
     # stopping the pods at once and recording "Reclaimed". Removing it, which
     # withdraws the reclaim (the portal does after a failed delete), stays
     # open to any writer. The controller never writes it and is not exempt.
-    - expression: "!variables.reclaimSet || (!variables.isCreate && variables.isPortal) || variables.isClusterAdmin"
+    - expression: >-
+        variables.isDelete || !variables.reclaimSet || (!variables.isCreate && variables.isPortal) ||
+        variables.isClusterAdmin
       message: "the annotation opengpuaas.io/reclaim is set by an administrator through the portal"
+      reason: Forbidden
+    # (h) Only a cluster administrator deletes with orphan propagation
+    # (decision 54, audit C-1): the garbage collector would strip the owner
+    # reference of the claim, which the controller may then no longer
+    # release, and the GPU would stay held with no expiry, billing or quota.
+    # The match condition lets only such DELETEs reach this policy.
+    - expression: "!variables.isDelete || variables.isClusterAdmin"
+      message: "only a cluster administrator deletes a GPUReservation with orphan propagation"
+      messageExpression: >-
+        "only a cluster administrator deletes a GPUReservation with orphan propagation: delete " +
+        request.name + " without --cascade=orphan"
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1

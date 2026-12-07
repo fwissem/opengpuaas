@@ -2282,6 +2282,19 @@ func (r *GPUReservationReconciler) release(ctx context.Context, ga *v1alpha1.GPU
 	switch {
 	case err == nil && metav1.IsControlledBy(&claim, ga):
 		return r.releaseClaim(ctx, ga, &claim, allocUID)
+	case err == nil && reservationIndex(claim.Status.ReservedFor, ga.UID) >= 0:
+		// Decision 54 (audit C-1): the claim lost its owner reference (a
+		// delete with orphan propagation, which gpureservation-policy refuses
+		// to all but cluster administrators) and still holds this
+		// reservation, which the controller may no longer remove. Letting
+		// the reservation go would leave the GPU held with no expiry, billing
+		// or quota: it stays, and says so.
+		msg := fmt.Sprintf("claim %s lost its owner reference but still holds this reservation; "+
+			"a cluster administrator must release the claim, then remove the finalizer %s", claimName, Finalizer)
+		if setCondition(ga, v1alpha1.ConditionReleased, metav1.ConditionFalse, v1alpha1.ReasonClaimOrphaned, msg) {
+			r.recorder.Event(ga, corev1.EventTypeWarning, v1alpha1.ReasonClaimOrphaned, msg)
+		}
+		return ctrl.Result{RequeueAfter: inUseRequeue}, false, nil
 	case err == nil:
 		log.Info("claim is not controlled by the assignment, leaving it", "claim", claimName)
 	case !apierrors.IsNotFound(err):
