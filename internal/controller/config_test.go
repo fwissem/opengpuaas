@@ -12,8 +12,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	toolscache "k8s.io/client-go/tools/cache"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -84,6 +86,65 @@ func TestCacheTransformReservation(t *testing.T) {
 		v1alpha1.AnnotationReclaim: strings.Repeat("z", maxKeptAnnotation+1)}}}
 	if out, _ := transformOf(t, CacheOptions(policyParamsKey, testPools), long)(long); len(out.(*v1alpha1.GPUReservation).Annotations) != 0 {
 		t.Error("an oversized reclaim mark is kept")
+	}
+}
+
+// TestReadChangedPredicate (audit C-5): an update of a GPUReservation that
+// changes only what the cache drops (labels, owner references, an annotation
+// other than the reclaim mark) does not reconcile it, so a tenant's metadata
+// writes no longer repeat the pod reads of its claim; every change of what
+// the controller reads does, and so does a resync.
+func TestReadChangedPredicate(t *testing.T) {
+	trim := transformOf(t, CacheOptions(policyParamsKey, testPools), &v1alpha1.GPUReservation{})
+	cached := func(ga *v1alpha1.GPUReservation) *v1alpha1.GPUReservation {
+		t.Helper()
+		out, err := trim(ga.DeepCopy())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out.(*v1alpha1.GPUReservation)
+	}
+	old := &v1alpha1.GPUReservation{
+		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns", ResourceVersion: "1", Generation: 1,
+			Finalizers: []string{Finalizer}, Labels: map[string]string{"example.com/l": "1"},
+			Annotations: map[string]string{"example.com/a": "1"}},
+		Spec:   v1alpha1.GPUReservationSpec{Pool: testDeviceClass, Duration: &metav1.Duration{Duration: time.Hour}},
+		Status: v1alpha1.GPUReservationStatus{Phase: v1alpha1.PhaseReserved},
+	}
+	edit := func(f func(*v1alpha1.GPUReservation)) *v1alpha1.GPUReservation {
+		n := old.DeepCopy()
+		n.ResourceVersion = "2"
+		f(n)
+		return n
+	}
+	p := readChangedPredicate()
+	for _, tt := range []struct {
+		name string
+		n    *v1alpha1.GPUReservation
+		want bool
+	}{
+		{"label", edit(func(n *v1alpha1.GPUReservation) { n.Labels["example.com/l"] = "2" }), false},
+		{"annotation", edit(func(n *v1alpha1.GPUReservation) { n.Annotations["example.com/a"] = "2" }), false},
+		{"owner reference", edit(func(n *v1alpha1.GPUReservation) {
+			n.OwnerReferences = []metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap", Name: "x", UID: "u"}}
+		}), false},
+		{"resync", edit(func(n *v1alpha1.GPUReservation) { n.ResourceVersion = "1" }), true},
+		{"spec", edit(func(n *v1alpha1.GPUReservation) {
+			n.Generation, n.Spec.Duration = 2, &metav1.Duration{Duration: 2 * time.Hour}
+		}), true},
+		{"status", edit(func(n *v1alpha1.GPUReservation) { n.Status.Phase = v1alpha1.PhaseExpired }), true},
+		{"reclaim mark", edit(func(n *v1alpha1.GPUReservation) {
+			n.Annotations[v1alpha1.AnnotationReclaim] = `{"at":"2026-12-04T10:00:00Z","reason":"maintenance"}`
+		}), true},
+		{"deletion", edit(func(n *v1alpha1.GPUReservation) { n.DeletionTimestamp = ptr.To(metav1.Now()) }), true},
+		{"finalizer", edit(func(n *v1alpha1.GPUReservation) { n.Finalizers = nil }), true},
+	} {
+		if got := p.Update(event.UpdateEvent{ObjectOld: cached(old), ObjectNew: cached(tt.n)}); got != tt.want {
+			t.Errorf("update of the %s: %v, want %v", tt.name, got, tt.want)
+		}
+	}
+	if !p.Create(event.CreateEvent{Object: old}) || !p.Delete(event.DeleteEvent{Object: old}) {
+		t.Error("create and delete must pass")
 	}
 }
 

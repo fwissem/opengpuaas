@@ -413,6 +413,31 @@ func portalServiceAccount(t *testing.T, base string) string {
 	return sa
 }
 
+// TestE2EPolicyListNamesEveryPolicy (audit R-7): the end-to-end
+// TestPoliciesTypeChecked reads the type check of the policies in its list
+// policyNames (test/e2e/policies_test.go, built only with the e2e tag), so
+// that list names every shipped policy: those of policySettings, which
+// TestPolicyManifestsAgreeWithDeployment holds to deploy/base/policies.
+func TestE2EPolicyListNamesEveryPolicy(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("..", "..", "test", "e2e", "policies_test.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	block := regexp.MustCompile(`(?s)\nvar policyNames = \[\]string\{\n(.*?)\n\}\n`).FindSubmatch(src)
+	if block == nil {
+		t.Fatal("test/e2e/policies_test.go declares no var policyNames = []string{...}")
+	}
+	listed := map[string]bool{}
+	for _, m := range regexp.MustCompile(`(?m)^\s*"([a-z0-9-]+)",`).FindAllSubmatch(block[1], -1) {
+		listed[string(m[1])] = true
+	}
+	for _, name := range slices.Sorted(maps.Keys(policySettings)) {
+		if !listed[name] {
+			t.Errorf("policy %s is missing from policyNames in test/e2e/policies_test.go: its type check is never read", name)
+		}
+	}
+}
+
 // TestControllerClusterRoleHasNoDeleteCollection: the controller deletes
 // assignments, claims and pods one by one, each with preconditions, and
 // controller-restrictions-assignments and controller-restrictions-pods

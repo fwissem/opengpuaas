@@ -357,7 +357,7 @@ func TestBillingHoldNeverRecordedBeforeRelease(t *testing.T) {
 	}
 
 	faulty.failPuts.Store(false)
-	patchAssignmentAnnotation(t, ga, "store-back") // a reconcile now, not at the next requeue
+	poke(t, ga) // a reconcile now, not at the next requeue
 	waitForAssignmentGone(t, ga)
 	rec := waitForRecord(t, faulty, ga, "the record ended", func(r billing.Record) bool { return r.Ended() })
 	if len(rec.Intervals) != 1 || !rec.Intervals[0].Start.Equal(start) || !rec.Intervals[0].End.After(start) ||
@@ -450,7 +450,7 @@ func TestBillingKeysUnknownAtRelease(t *testing.T) {
 	}
 
 	keysRead()
-	patchAssignmentAnnotation(t, ga, "keys-read")
+	poke(t, ga)
 	waitForAssignmentGone(t, ga)
 	rec := waitForRecord(t, faulty, ga, "the record ended", func(r billing.Record) bool { return r.Ended() })
 	if len(rec.Intervals) != 1 || !rec.Intervals[0].Start.Equal(start) {
@@ -740,14 +740,6 @@ func TestBillingRestart(t *testing.T) {
 	}
 	if got, found := testReconciler.backend().ledger.Get(ga.UID); !found || !reflect.DeepEqual(got, after) {
 		t.Errorf("rebuilt ledger %+v (found %v), want the stored record %+v", got, found, after)
-	}
-}
-
-func patchAssignmentAnnotation(t *testing.T, ga *v1alpha1.GPUReservation, value string) {
-	t.Helper()
-	patch := client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"test.opengpuaas.io/touch":"`+value+`"}}}`))
-	if err := k8sClient.Patch(testCtx(t), ga.DeepCopy(), patch); err != nil {
-		t.Fatalf("annotate: %v", err)
 	}
 }
 

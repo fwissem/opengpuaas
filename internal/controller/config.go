@@ -11,6 +11,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
@@ -19,6 +20,8 @@ import (
 	toolscache "k8s.io/client-go/tools/cache"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/inventory"
@@ -497,6 +500,26 @@ func trimReservation(obj any) (any, error) {
 		ga.Annotations = kept(ga.Annotations, v1alpha1.AnnotationReclaim)
 	}
 	return obj, nil
+}
+
+// readChangedPredicate passes every event of a GPUReservation but an update
+// that changed nothing the controller reads (audit C-5). The cache keeps only
+// what it reads (trimReservation), so a change of the labels, the owner
+// references or an annotation other than the reclaim mark arrives as the same
+// object with a new resourceVersion: reconciling it would repeat the pod reads
+// of its claim (stalePodUIDs) for nothing, as often as a tenant writes. A
+// resync (same version) passes.
+func readChangedPredicate() predicate.Predicate {
+	return predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+		o, ook := e.ObjectOld.(*v1alpha1.GPUReservation)
+		n, nok := e.ObjectNew.(*v1alpha1.GPUReservation)
+		if !ook || !nok || o.ResourceVersion == n.ResourceVersion {
+			return true
+		}
+		o, n = o.DeepCopy(), n.DeepCopy()
+		o.ResourceVersion, n.ResourceVersion = "", ""
+		return !equality.Semantic.DeepEqual(o, n)
+	}}
 }
 
 // trimClaim drops from a cached claim what the controller does not read

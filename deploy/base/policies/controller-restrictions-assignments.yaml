@@ -22,7 +22,11 @@
 # the API server, so the date was visible to users before. The controller
 # also writes the status itself: a stolen token could mark an assignment
 # Expired first, which is a status write the assignment's users see, before
-# it could delete it. A deletecollection request is admitted object by object
+# it could delete it. Every rule here reads only status the controller
+# writes (phase, conditions, deleteAfter, the Lifetime condition), so this
+# policy holds a stolen token back only by that visible write: an accepted
+# residual (decision 62, audit R-6), since fencing those status writes
+# would also fence the controller's own expiry. A deletecollection request is admitted object by object
 # as DELETE, and the ClusterRole does not grant it.
 #
 # The ClusterRole also has update and patch on gpureservations, which the
