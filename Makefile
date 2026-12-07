@@ -262,11 +262,22 @@ secret-scan: ## Scan the working tree with gitleaks if installed.
 IMG ?= quay.io/example/opengpuaas:dev
 CONTAINER_TOOL ?= podman
 
+# The image build copies the whole tree (COPY . .) and embeds directories, so a stray
+# untracked or modified file would ship. The image targets refuse a dirty tree; for a
+# local experiment: make image ALLOW_DIRTY=1
+ALLOW_DIRTY ?=
+.PHONY: tree-clean
+tree-clean: ## Fail when git status is not empty (ALLOW_DIRTY=1 overrides).
+	@if [ -z "$(ALLOW_DIRTY)" ] && [ -n "$$(git status --porcelain)" ]; then \
+		echo "refusing to build: the tree has modified or untracked files (commit or remove them, or set ALLOW_DIRTY=1 for a local experiment):"; \
+		git status --short; exit 1; \
+	fi
+
 .PHONY: image
 BUILD_JOBS ?=
 # Memory limit for the build container (for example 1800m); empty means no limit.
 BUILD_MEMORY ?=
-image: ## Build the application image with podman from the vendored module (no network needed).
+image: tree-clean ## Build the application image with podman from the vendored module (no network needed).
 	$(CONTAINER_TOOL) build --file Containerfile --build-arg APP_VERSION=$(VERSION) --build-arg APP_COMMIT=$(COMMIT) --build-arg BUILD_JOBS=$(BUILD_JOBS) $(if $(BUILD_MEMORY),--memory=$(BUILD_MEMORY) --memory-swap=$(BUILD_MEMORY)) --tag $(IMG) .
 
 .PHONY: push
@@ -300,7 +311,7 @@ bundle-final: manifests operator-manifests ## Generate the bundle, refusing plac
 	go run ./hack/bundlegen -final
 
 .PHONY: bundle-image
-bundle-image: bundle-final ## Build the bundle image.
+bundle-image: tree-clean bundle-final ## Build the bundle image.
 	$(CONTAINER_TOOL) build --file bundle/bundle.Dockerfile --tag $(BUNDLE_IMG) bundle
 
 .PHONY: catalog-final
@@ -308,5 +319,5 @@ catalog-final: ## Refuse a catalog whose base image or bundle reference is not p
 	go run ./hack/bundlegen -check-catalog
 
 .PHONY: catalog-image
-catalog-image: catalog-final ## Build the catalog image from catalog/ (after opm render and opm validate).
+catalog-image: tree-clean catalog-final ## Build the catalog image from catalog/ (after opm render and opm validate).
 	$(CONTAINER_TOOL) build --file catalog/Containerfile --tag $(CATALOG_IMG) catalog
