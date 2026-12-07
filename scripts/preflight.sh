@@ -9,7 +9,7 @@
 # is read-only: it only runs "oc get", "oc api-resources", "oc auth can-i",
 # "oc whoami" and "oc kustomize" (which renders locally), and, when the
 # overlay sets --activity-source=prometheus, one query of the Thanos querier
-# with curl (check 19).
+# with curl (check 19), only when every router keeps a host to one namespace.
 #
 # Image pull check (7): proves the CLUSTER can pull every image of the
 # overlay, which a pull from this machine would not (mirrors, pull secrets,
@@ -1098,8 +1098,8 @@ fi
 # the product's claims only (the residual risk M1, docs/architecture.md
 # section 9), so the token is guarded where it lives. Warnings only:
 #  - only cluster administrators and platform components may exec into,
-#    attach to or port-forward to the pods of the application namespace
-#    (who-can, filtered by check 16's rule, nothing acknowledged; creating
+#    attach to or port-forward to the pods of the application namespace, or
+#    create workloads that make pods there (decision 56) (who-can, filtered by check 16's rule, nothing acknowledged; creating
 #    pods by the controller's and by OpenShift's deployer ServiceAccount of
 #    the namespace is expected and not counted, decision 52; the question is
 #    asked in the namespace, so a cluster-wide grant answers as the same right
@@ -1123,6 +1123,10 @@ if [ -n "$tk_nso" ]; then
   tk_q=("create pods/exec" "create pods/attach" "create pods/portforward" "update pods/ephemeralcontainers"
     "patch pods/ephemeralcontainers" "create serviceaccounts/token" "impersonate serviceaccounts" "create pods" "patch pods" "update pods"
     "create secrets" "get secrets" "list secrets" "watch secrets" "update deployments.apps" "patch deployments.apps")
+  # Creating a workload that makes pods (decision 56): its pod may name the
+  # controller's ServiceAccount, like a pod created directly.
+  tk_wl="jobs.batch cronjobs.batch deployments.apps daemonsets.apps statefulsets.apps replicasets.apps replicationcontrollers deploymentconfigs.apps.openshift.io"
+  for tk_x in $tk_wl; do tk_q+=("create $tk_x"); done
   nw_dir="$(mktemp -d)"
   nw_n=0
   nw_add escalate - clusterroles.rbac.authorization.k8s.io admin
@@ -1155,13 +1159,17 @@ $(cat "$nw_dir"/o*)"
     # and any way to the deployer's token also gives the controller's
     # directly, so the exclusion hides no path the check covered. who-can does
     # not see a grant limited by name (resourceNames) to either ServiceAccount.
+    # The deployer's creation of workloads is not counted either (decision
+    # 56): it already creates pods. The controller's is: its pods are fenced
+    # by controller-restrictions-pods, a workload's pods would not be.
     tk_exp="serviceaccount:$ns/opengpuaas-controller create:pods $ns,serviceaccount:$ns/deployer create:pods $ns"
+    for tk_x in $tk_wl; do tk_exp="$tk_exp,serviceaccount:$ns/deployer create:$tk_x $ns"; done
     tk_rep="$(printf '%s\n' "$tk_in" | tr -d '\r' | LC_ALL=C awk -v ack= -v expect="$tk_exp" "$nw_filter_awk" | sed -n 's/^@@report //p' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
-    tk_not="not counted: creating pods by the controller's own ServiceAccount $ns/opengpuaas-controller and by OpenShift's deployer ServiceAccount $ns/deployer, which they are expected to hold. The deployer's token gives the controller's (a pod it creates may run as the controller): protect it like the controller's; a right limited by name to either ServiceAccount is not seen by this check"
+    tk_not="not counted: creating pods by the controller's own ServiceAccount $ns/opengpuaas-controller and by OpenShift's deployer ServiceAccount $ns/deployer, which they are expected to hold, and creating workloads by the deployer. The deployer's token gives the controller's (a pod it creates may run as the controller): protect it like the controller's; a right limited by name to either ServiceAccount is not seen by this check"
     if [ -n "$tk_rep" ]; then
-      warn "controller token: subjects other than cluster administrators hold rights that give the controller's token in namespace $ns (exec, attach, port-forward or ephemeral containers into its pods, a token request, impersonation, creating or changing pods, reading or creating Secrets, changing its Deployments): $tk_rep. Keep these rights with cluster administrators (docs/admin-guide.md, \"Protecting the controller's token\"; $tk_not)"
+      warn "controller token: subjects other than cluster administrators hold rights that give the controller's token in namespace $ns (exec, attach, port-forward or ephemeral containers into its pods, a token request, impersonation, creating or changing pods, creating workloads that make pods, reading or creating Secrets, changing its Deployments): $tk_rep. Keep these rights with cluster administrators (docs/admin-guide.md, \"Protecting the controller's token\"; $tk_not)"
     else
-      pass "controller token: of the rights checked (exec, attach, port-forward and ephemeral containers into the pods of namespace $ns, token requests, impersonation, creating or changing pods, Secrets, Deployments), only cluster administrators and platform components hold any ($tk_not)"
+      pass "controller token: of the rights checked (exec, attach, port-forward and ephemeral containers into the pods of namespace $ns, token requests, impersonation, creating or changing pods, creating workloads that make pods, Secrets, Deployments), only cluster administrators and platform components hold any ($tk_not)"
     fi
   fi
   if ! tk_sec="$(oc -n "$ns" get secrets --field-selector type=kubernetes.io/service-account-token \
@@ -1177,11 +1185,34 @@ $(cat "$nw_dir"/o*)"
   fi
 fi
 
+# 12c. The audit log that detects a stolen controller token (decision 56).
+# The rule on a removed reservedFor pod entry needs the request bodies of
+# the controller's writes; OpenShift's Default profile logs metadata only.
+# The first customRules entry whose group holds the controller's
+# ServiceAccount decides, else the profile (empty is Default). A warning only.
+if ! au="$(oc get apiservers.config.openshift.io cluster -o 'jsonpath={.spec.audit.profile}{"\n"}{range .spec.audit.customRules[*]}{.group}{"="}{.profile}{"\n"}{end}' 2>&1)"; then
+  warn "audit log: cannot read the API server's audit settings (apiservers.config.openshift.io cluster): $(printf '%s' "$au" | head -n 1)"
+else
+  au_eff="$(printf '%s\n' "$au" | tr -d '\r' | awk -v g="system:serviceaccounts:${ns:-opengpuaas}" '
+    NR == 1 { top = $0; next }
+    !done && index($0, "=") { i = index($0, "="); grp = substr($0, 1, i - 1)
+      if (grp == g || grp == "system:serviceaccounts" || grp == "system:authenticated") { print substr($0, i + 1) ", customRules group " grp; done = 1 } }
+    END { if (!done) print (top == "" ? "Default" : top) ", the profile" }')"
+  case "${au_eff%%,*}" in
+    WriteRequestBodies|AllRequestBodies)
+      pass "audit log: the API server logs request bodies for the application's ServiceAccounts ($au_eff), so the rule on the controller's reservedFor removals can be written (docs/admin-guide.md, \"Protecting the controller's token\")" ;;
+    *)
+      warn "audit log: the API server logs no request bodies for the application's ServiceAccounts ($au_eff): the audit-log rule that detects a stolen controller token removing a running pod's reservedFor entry cannot be written. Set spec.audit.profile WriteRequestBodies on apiservers.config.openshift.io cluster, or a customRules entry for group system:serviceaccounts:${ns:-opengpuaas} with profile WriteRequestBodies (docs/admin-guide.md, \"Protecting the controller's token\")" ;;
+  esac
+fi
+
 # 13. Route admission of the routers. An IngressController with
 # spec.routeAdmission.namespaceOwnership InterNamespaceAllowed lets a Route
 # of another namespace claim a longer path under the portal's host, such as
 # /oauth/callback, and receive the OAuth redirects; install.sh and the
-# operator then refuse to write the redirect URI.
+# operator then refuse to write the redirect URI. Check 19 sends this login's
+# token through a Route only when every router is Strict (ic_strict=1).
+ic_strict=0
 if ! ics="$(oc -n openshift-ingress-operator get ingresscontrollers -o 'jsonpath={range .items[*]}{.metadata.name}{"="}{.spec.routeAdmission.namespaceOwnership}{"\n"}{end}' 2>/dev/null)"; then
   warn "cannot list the IngressControllers of openshift-ingress-operator to check their route admission"
 else
@@ -1189,6 +1220,7 @@ else
   if [ -n "$shared" ]; then
     warn "IngressControllers that let Routes of other namespaces claim a host (namespaceOwnership: $shared): the portal's Route must be admitted only by routers with Strict, or install.sh and the operator refuse to write the OAuth redirect URI"
   else
+    ic_strict=1
     pass "every IngressController keeps a host to one namespace (routeAdmission.namespaceOwnership Strict)"
   fi
 fi
@@ -1779,8 +1811,12 @@ AWK
 # ac_series NAMESPACE: the number of DCGM_FI_DEV_FB_USED series of the
 # namespace, read through the querier's Route with this login's token (sent
 # to curl on its standard input, never on its command line) and the ingress
-# CA; or "?" and why it is not known.
+# CA; or "?" and why it is not known. Not sent unless every router is
+# Strict (check 13): with InterNamespaceAllowed, a Route of another namespace
+# could claim /api/v1/query on the querier's host and receive the token
+# (decision 56).
 ac_series() {
+  [ "$ic_strict" -eq 1 ] || { echo "?the token was not sent: not every IngressController is known to keep a host to one namespace (check 13), so a Route of another namespace could take this path of the querier's host and receive this login's token; check the series once every router has namespaceOwnership Strict"; return; }
   command -v curl >/dev/null 2>&1 || { echo "?curl is not installed"; return; }
   ac_host="$(oc -n openshift-monitoring get route thanos-querier -o jsonpath='{.spec.host}' 2>/dev/null)"
   [ -n "$ac_host" ] || { echo "?the Route openshift-monitoring/thanos-querier cannot be read"; return; }
