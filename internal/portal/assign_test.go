@@ -1528,7 +1528,7 @@ func TestReleaseConfirmation(t *testing.T) {
 		t.Fatalf("confirmation: %d %s", rec.Code, body)
 	}
 	// It says when the pods are stopped: the release sets the date.
-	if want := "the later of the reservation's end date plus the grace period (three days unless the administrator set another)"; !strings.Contains(body, want) || strings.Contains(body, "does not stop them") {
+	if want := "the later of the reservation's end date and this deletion, plus the grace period of 3 days"; !strings.Contains(body, want) || strings.Contains(body, "does not stop them") {
 		t.Errorf("confirmation lacks %q: %s", want, body)
 	}
 	// An expired assignment's stored date is the stop date.
@@ -2713,5 +2713,29 @@ func TestAssignRefusesAForgedSizeOnTheForm(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Errorf("the refused form lost %q", want)
 		}
+	}
+}
+
+// TestAssignPoolWithoutSizes (C3-4, decision 58): a pool that publishes no
+// size (its card is offline) offers no form, only one sentence; a post says
+// the same, never "offers: ." with an empty list.
+func TestAssignPoolWithoutSizes(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	s.invr.mu.Lock()
+	s.invr.slices = nil
+	s.invr.gpuPools = nil
+	s.invr.mu.Unlock()
+	body := s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
+	if !strings.Contains(body, "This pool has no card online at the moment") || strings.Contains(body, `id="size"`) || strings.Contains(body, "Assign GPU") {
+		t.Errorf("want one sentence and no form:\n%s", textOf(mainContent(body)))
+	}
+	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", ""), true)
+	got := textOf(mainContent(rec.Body.String()))
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(got, "This pool has no card online at the moment") || strings.Contains(got, "offers: .") {
+		t.Errorf("post to a pool without sizes: %d\n%s", rec.Code, got)
+	}
+	if n := len(s.kube.created); n != 0 {
+		t.Errorf("%d assignments created", n)
 	}
 }

@@ -604,3 +604,13 @@ func TestAdminNamespacesSayChangedOutsideThePortal(t *testing.T) {
 		t.Errorf("a row whose labels match its trail says it changed outside:\n%s", row)
 	}
 }
+
+// TestLabelEditNamesNoLevelsWhenNoneAreConfigured (C3-4, decision 58): the
+// refusal of an unknown level never ends on an empty list.
+func TestLabelEditNamesNoLevelsWhenNoneAreConfigured(t *testing.T) {
+	t.Parallel()
+	_, msg := readLabelEdit(teams.Keys{Level: "tier"}, teams.Levels{}, map[string]string{}, url.Values{formLevel: {"gold"}})
+	if !strings.Contains(msg, "configured levels (none)") {
+		t.Errorf("message = %q", msg)
+	}
+}

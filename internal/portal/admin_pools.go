@@ -363,7 +363,7 @@ func (s *Server) handleAdminPoolsPage(w http.ResponseWriter, r *http.Request) {
 	if params == nil {
 		page.PoolsProblem = "The pools of the policy parameters cannot be read, so the portal cannot tell that its pools are the controller's: no allowlist is shown."
 	} else if controllerPools := controller.ParsePools(params["pools"]); !slices.Equal(controllerPools, s.cfg.Pools) {
-		page.PoolsProblem = "The portal's pools (" + strings.Join(s.cfg.Pools, ",") + ") differ from the controller's (" + strings.Join(controllerPools, ",") +
+		page.PoolsProblem = "The portal's pools (" + orNone(strings.Join(s.cfg.Pools, ",")) + ") differ from the controller's (" + orNone(strings.Join(controllerPools, ",")) +
 			", the pools of the policy parameters): align them first; no allowlist is shown."
 	}
 	for i := range models {

@@ -468,3 +468,60 @@ func TestExportableSkipsNamespacesWithoutATeam(t *testing.T) {
 		t.Error("an access review was made for the namespace without a team")
 	}
 }
+
+// TestReleasePageSaysTheStopDateAndTheQuota (C3-2, decision 58): the Release
+// and Delete page of a reservation pods use gives the stop date computed from
+// the grace period the portal was given (the controller's --expiry-grace),
+// not a guess at the default, and says the slice stays counted in the team's
+// quota until the pods stop. Without a pod the GPU is freed at once and the
+// page speaks of neither pods nor quota.
+func TestReleasePageSaysTheStopDateAndTheQuota(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	s.srv.cfg.ExpiryGrace = 24 * time.Hour
+	now := s.clk.Now()
+	expires := now.Add(5 * time.Hour)
+	s.kube.put(reservedAssignment("team-b", "busy", now.Add(-time.Hour), expires))
+	idle := reservedAssignment("team-b", "idle", now.Add(-time.Hour), expires)
+	idle.Status.Consumers = nil
+	s.kube.put(idle)
+	stop := controller.NextDeleteAfter(nil, time.Time{}, expires, 24*time.Hour, now)
+	for _, tc := range []struct{ path, user string }{
+		{"/admin/assignments/team-b/busy/delete", "root"},
+		{"/namespaces/team-b/assignments/busy/release", "alice"},
+	} {
+		uid := string(s.kube.get("team-b", "busy").UID)
+		raw := s.do("GET", tc.path+"?uid="+uid, tc.user).Body.String()
+		body := textOf(mainContent(raw))
+		if !strings.Contains(raw, `datetime="`+stop.UTC().Format(time.RFC3339)+`"`) ||
+			!strings.Contains(body, "stays counted in the team's quota until then") ||
+			!strings.Contains(body, "grace period of 1 day") ||
+			strings.Contains(body, "three days") || strings.Contains(body, "about") || strings.Contains(body, "is the default") {
+			t.Errorf("%s: want the stop date %s from the configured grace and the quota sentence:\n%s", tc.path, stop, body)
+		}
+	}
+	for _, tc := range []struct{ path, user string }{
+		{"/admin/assignments/team-b/idle/delete", "root"},
+		{"/namespaces/team-b/assignments/idle/release", "alice"},
+	} {
+		body := textOf(mainContent(s.do("GET", tc.path+"?uid="+string(s.kube.get("team-b", "idle").UID), tc.user).Body.String()))
+		if !strings.Contains(body, "The GPU is freed at once") || strings.Contains(body, "pods") && !strings.Contains(body, "No pod uses it now") || strings.Contains(body, "quota") {
+			t.Errorf("%s: a reservation no pod uses:\n%s", tc.path, body)
+		}
+	}
+}
+
+// TestReleasePageWithoutGraceSaysNone: with --expiry-grace 0 the controller
+// stops the pods at the end date, so the page has no grace period clause.
+func TestReleasePageWithoutGraceSaysNone(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	s.srv.cfg.ExpiryGrace = 0
+	now := s.clk.Now()
+	s.kube.put(reservedAssignment("team-b", "busy", now.Add(-time.Hour), now.Add(5*time.Hour)))
+	uid := string(s.kube.get("team-b", "busy").UID)
+	body := textOf(mainContent(s.do("GET", "/namespaces/team-b/assignments/busy/release?uid="+uid, "alice").Body.String()))
+	if !strings.Contains(body, "stays counted in the team's quota until then") || strings.Contains(body, "grace period") || strings.Contains(body, "0s") {
+		t.Errorf("a zero grace:\n%s", body)
+	}
+}
