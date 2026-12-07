@@ -2629,6 +2629,58 @@ func TestPolicyForeignFinalizer(t *testing.T) {
 		}, dry))
 }
 
+// orphanDeleteDenial is the refusal of rule (h).
+const orphanDeleteDenial = "only a cluster administrator deletes a GPUReservation with orphan propagation"
+
+// TestPolicyOrphanDelete (decision 54, audit C-1, rule h): a user cannot
+// delete a reservation with orphan propagation, either way it is asked, which
+// would let the garbage collector strip the owner of its claim and leave the
+// GPU allocated with no expiry, billing or quota; a cluster administrator
+// can. The other deletes are not judged.
+func TestPolicyOrphanDelete(t *testing.T) {
+	ctx := testCtx(t)
+	alice := clientAs(t, aliceIdentity)
+	admin := clientAs(t, rest.ImpersonationConfig{UserName: "envtest-cluster-admin", Groups: []string{"system:masters"}})
+	ns := policyNamespace(t, true, nil)
+	ga := plainAssignment(ns, "orphan", time.Hour)
+	if err := alice.Create(ctx, ga); err != nil {
+		t.Fatal(err)
+	}
+	deleteAs := func(c client.Client, opts ...client.DeleteOption) error {
+		return c.Delete(ctx, ga.DeepCopy(), append(opts, client.DryRunAll)...)
+	}
+	//nolint:staticcheck // SA1019: the deprecated field is still served, so the policy must refuse it too
+	orphanDependents := &client.DeleteOptions{Raw: &metav1.DeleteOptions{OrphanDependents: ptr.To(true)}}
+	wantDenied(t, "alice deletes with propagation Orphan",
+		deleteAs(alice, client.PropagationPolicy(metav1.DeletePropagationOrphan)), orphanDeleteDenial)
+	wantDenied(t, "alice deletes with orphanDependents", deleteAs(alice, orphanDependents), orphanDeleteDenial)
+	wantAllowed(t, "alice deletes", deleteAs(alice))
+	wantAllowed(t, "alice deletes with propagation Background",
+		deleteAs(alice, client.PropagationPolicy(metav1.DeletePropagationBackground)))
+	wantAllowed(t, "alice deletes with propagation Foreground",
+		deleteAs(alice, client.PropagationPolicy(metav1.DeletePropagationForeground)))
+	wantAllowed(t, "a cluster administrator deletes with propagation Orphan",
+		deleteAs(admin, client.PropagationPolicy(metav1.DeletePropagationOrphan)))
+
+	// A reservation that carries the orphan finalizer (set before rule e3,
+	// which keeps finalizers already there) orphans on a delete that asks
+	// for no propagation (review of #170).
+	if err := updateAs(ctx, admin, ga, func(g *v1alpha1.GPUReservation) {
+		controllerutil.AddFinalizer(g, metav1.FinalizerOrphanDependents)
+	}); err != nil {
+		t.Fatalf("a cluster administrator adds the orphan finalizer: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = updateAs(context.Background(), admin, ga, func(g *v1alpha1.GPUReservation) {
+			controllerutil.RemoveFinalizer(g, metav1.FinalizerOrphanDependents)
+		})
+	})
+	wantDenied(t, "alice deletes a reservation that carries the orphan finalizer", deleteAs(alice), orphanDeleteDenial)
+	wantAllowed(t, "alice deletes it with propagation Background",
+		deleteAs(alice, client.PropagationPolicy(metav1.DeletePropagationBackground)))
+	wantAllowed(t, "a cluster administrator deletes it", deleteAs(admin))
+}
+
 // TestPolicyOwnerReferenceCap (F3 review M2, rule e4): at most 8 owner
 // references on a GPUReservation.
 func TestPolicyOwnerReferenceCap(t *testing.T) {

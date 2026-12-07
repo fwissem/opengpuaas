@@ -310,7 +310,8 @@ spec:
     # for ever on a finalizer its creator set. foregroundDeletion and orphan
     # are not exempt: a user presetting one is refused, while a DELETE with
     # a propagation policy is not judged here (the rules match CREATE and
-    # UPDATE) and the garbage collector's later update only removes them.
+    # UPDATE; gpureservation-orphan-delete refuses an orphaning one, decision
+    # 54) and the garbage collector's later update only removes them.
     # Removing a finalizer, and an update that keeps the ones already there
     # (a reservation from before this rule), stay open. A foreground
     # deletion held by a dependent that blocks it relies on OpenShift's
