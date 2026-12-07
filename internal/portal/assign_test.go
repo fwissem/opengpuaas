@@ -69,6 +69,9 @@ type fakeKube struct {
 	listKinds map[string]int
 	// listErrs makes the lists of a Go type ("%T" of the list) fail.
 	listErrs map[string]error
+	// onList, when set before the test starts goroutines, runs at the start
+	// of every List, before the lock: a test holds lists there.
+	onList func()
 	// gets counts the Get calls, of any kind; paramGets those of the
 	// policy parameters.
 	gets      int
@@ -280,7 +283,13 @@ func (k *fakeKube) Get(_ context.Context, key client.ObjectKey, obj client.Objec
 	return nil
 }
 
-func (k *fakeKube) List(_ context.Context, list client.ObjectList, opts ...client.ListOption) error {
+func (k *fakeKube) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if k.onList != nil {
+		k.onList()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	o := (&client.ListOptions{}).ApplyOptions(opts)
@@ -768,7 +777,7 @@ func TestAssignRefusals(t *testing.T) {
 		"cross-site fetch":                             {assignForm("team-b", "pool-a", "20Gi", "1h", ""), true, []string{"Sec-Fetch-Site", "cross-site"}, 403, textStale},
 		"pool not offered":                             {assignForm("team-b", "pool-z", "20Gi", "1h", ""), true, nil, 422, "Choose one of the pools listed."},
 		"size not published":                           {assignForm("team-b", "pool-a", "40Gi", "1h", ""), true, nil, 422, "Choose a size pool SIM-A 80" + nb + "GB offers: 20" + nb + "GB, 80" + nb + "GB."},
-		"duration above the maximum":                   {assignForm("team-b", "pool-a", "20Gi", "200h", ""), true, nil, 422, "exceeds the maximum of level default (168h"},
+		"duration above the maximum":                   {assignForm("team-b", "pool-a", "20Gi", "200h", ""), true, nil, 422, "Duration: 200h is more than the 7 days your level allows."},
 		"bad duration":                                 {assignForm("team-b", "pool-a", "20Gi", "soon", ""), true, nil, 422, "enter a positive duration"},
 		"bad name":                                     {assignForm("team-b", "pool-a", "20Gi", "1h", "My_GPU"), true, nil, 422, "must be a DNS label"},
 		"hostile name":                                 {assignForm("team-b", "pool-a", "20Gi", "1h", "<script>x</script>"), true, nil, 422, `value="&lt;script&gt;x&lt;/script&gt;"`},
@@ -912,7 +921,7 @@ func TestAssignLevelMaximum(t *testing.T) {
 		t.Errorf("the level's maximum is not applied:\n%s", body)
 	}
 	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "13h", ""), true)
-	if rec.Code != 422 || !strings.Contains(rec.Body.String(), "exceeds the maximum of level gold (12h") {
+	if rec.Code != 422 || !strings.Contains(rec.Body.String(), "Duration: 13h is more than the 12h your level allows.") {
 		t.Fatalf("13h in a 12h level: %d %s", rec.Code, rec.Body.String())
 	}
 }
@@ -942,9 +951,9 @@ func TestAssignDaysFromTheLevel(t *testing.T) {
 		code int
 		text string
 	}{
-		"zero":         {"0", 422, "enter a whole number of days, at least 1."},
-		"not a number": {"3d", 422, "enter a whole number of days, at least 1."},
-		"over":         {"31", 422, "spec.duration 744h exceeds the maximum of level default (720h; the default is 72h): request at most 720h in total."},
+		"zero":         {"0", 422, "Duration: enter a whole number of days, at least 1."},
+		"not a number": {"3d", 422, "Duration: enter a whole number of days, at least 1."},
+		"over":         {"31", 422, "Duration: 31 days is more than the 30 days your level allows."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			// serial: one server, checked after the rows
@@ -1528,7 +1537,7 @@ func TestReleaseConfirmation(t *testing.T) {
 		t.Fatalf("confirmation: %d %s", rec.Code, body)
 	}
 	// It says when the pods are stopped: the release sets the date.
-	if want := "the later of the reservation's end date plus the grace period (three days unless the administrator set another)"; !strings.Contains(body, want) || strings.Contains(body, "does not stop them") {
+	if want := "the later of the reservation's end date and this deletion, plus the grace period of 3 days"; !strings.Contains(body, want) || strings.Contains(body, "does not stop them") {
 		t.Errorf("confirmation lacks %q: %s", want, body)
 	}
 	// An expired assignment's stored date is the stop date.
@@ -2713,5 +2722,86 @@ func TestAssignRefusesAForgedSizeOnTheForm(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Errorf("the refused form lost %q", want)
 		}
+	}
+}
+
+// TestAssignPoolWithoutSizes (C3-4, decision 58): a pool that publishes no
+// size (its card is offline) offers no form, only one sentence; a post says
+// the same, never "offers: ." with an empty list.
+func TestAssignPoolWithoutSizes(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	s.invr.mu.Lock()
+	s.invr.slices = nil
+	s.invr.gpuPools = nil
+	s.invr.mu.Unlock()
+	body := s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
+	if !strings.Contains(body, "This pool has no card online at the moment") || strings.Contains(body, `id="size"`) || strings.Contains(body, "Assign GPU") {
+		t.Errorf("want one sentence and no form:\n%s", textOf(mainContent(body)))
+	}
+	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", ""), true)
+	got := textOf(mainContent(rec.Body.String()))
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(got, "This pool has no card online at the moment") || strings.Contains(got, "offers: .") {
+		t.Errorf("post to a pool without sizes: %d\n%s", rec.Code, got)
+	}
+	if n := len(s.kube.created); n != 0 {
+		t.Errorf("%d assignments created", n)
+	}
+}
+
+// TestAssignDuplicateNameSaysSo (C3-9, decision 60): a name a reservation of
+// the namespace already has is refused in the portal's words, with the Name
+// field marked, never with the API's "already exists".
+func TestAssignDuplicateNameSaysSo(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	idleAssignment(s, "team-b", "g-one")
+	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", "g-one"), true)
+	body := rec.Body.String()
+	got := textOf(mainContent(body))
+	if rec.Code != http.StatusConflict ||
+		!strings.Contains(got, "You already have a reservation named g-one in team-b; choose another name.") ||
+		strings.Contains(got, "already exists") || strings.Contains(got, "gpureservations.") ||
+		!strings.Contains(body, `id="name" name="name" value="g-one"`) || !strings.Contains(body, `aria-invalid="true"`) {
+		t.Errorf("duplicate name: %d\n%s", rec.Code, got)
+	}
+}
+
+// TestActingOnAReleasedReservationSaysSo (C3-10, decision 60): a Release or
+// an Extend of a reservation gone since the page was opened (released in
+// another tab) says it was already released and leads to My namespaces,
+// not "Not found" and the inventory.
+func TestActingOnAReleasedReservationSaysSo(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	gone := idleAssignment(s, "team-b", "gone")
+	s.kube.mu.Lock()
+	delete(s.kube.assignments, "team-b/gone")
+	s.kube.mu.Unlock()
+	for name, tt := range map[string]struct {
+		method, path string
+		form         url.Values
+	}{
+		"release confirmation": {"GET", "/namespaces/team-b/assignments/gone/release?uid=" + string(gone.UID), nil},
+		"release":              {"POST", "/namespaces/team-b/assignments/gone/release", releaseForm(gone)},
+		"extend":               {"POST", "/namespaces/team-b/assignments/gone/extend", extendForm(gone, "1")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var rec *httptest.ResponseRecorder
+			if tt.method == "GET" {
+				rec = s.do("GET", tt.path, "alice")
+			} else {
+				rec = s.postForm(t, tt.path, "alice", tt.form, true)
+			}
+			body := rec.Body.String()
+			got := textOf(mainContent(body))
+			if rec.Code != http.StatusNotFound || !strings.Contains(got, "This reservation was already released") ||
+				strings.Contains(got, "Not found") || !strings.Contains(body, `href="/namespaces"`) {
+				t.Errorf("%d\n%s", rec.Code, got)
+			}
+		})
+	}
+	if len(s.kube.deleted) != 0 {
+		t.Error("a second release deleted something")
 	}
 }

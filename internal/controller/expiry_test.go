@@ -643,14 +643,17 @@ func setDeleteAfter(t *testing.T, ga *v1alpha1.GPUReservation, at time.Time) {
 	}
 }
 
-// poke changes an annotation of the assignment, which makes the controller
-// reconcile it.
+// poke changes an annotation of the assignment's claim, which makes the
+// controller reconcile the assignment that owns it. An annotation of the
+// assignment itself no longer does: the cache drops it, and an update that
+// changes nothing the controller reads is not reconciled (audit C-5).
 func poke(t *testing.T, ga *v1alpha1.GPUReservation) {
 	t.Helper()
-	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUReservation) {
-		metav1.SetMetaDataAnnotation(&g.ObjectMeta, "test/poke", randomSuffix(t))
-	}); err != nil {
-		t.Fatal(err)
+	key := claimKey(ga)
+	claim := &resourcev1.ResourceClaim{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name}}
+	patch := client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"test.opengpuaas.io/poke":"`+randomSuffix(t)+`"}}}`))
+	if err := k8sClient.Patch(testCtx(t), claim, patch); err != nil {
+		t.Fatalf("annotate claim %s: %v", key.Name, err)
 	}
 }
 

@@ -348,6 +348,7 @@ func setPolicy(u *unstructured.Unstructured, s Settings) error {
 		"protectedDeviceClasses":      celList(s.ProtectedDeviceClasses), // the three user-side policies (decision 48)
 		"allocationPodImage":          celString(s.AllocationPodImage),
 		"extendedResourceNames":       celList(s.ExtendedResourceNames),
+		"devicePluginResourceNames":   celList(s.DevicePluginResourceNames), // gpu-extended-resource-protection (decision 55)
 		"allocationPodTolerationKeys": celList(s.AllocationPodTolerationKeys),
 		"applicationNamespace":        celString(s.Namespace), // gpuusagerecord-write-protection
 	}
@@ -529,7 +530,7 @@ func setDeployment(u *unstructured.Unstructured, s Settings) error {
 			argList = append(argList, flag+"="+value)
 		}
 	}
-	if u.GetName() == ControllerDeployment && s.ExpiryGrace != nil {
+	if (u.GetName() == ControllerDeployment || u.GetName() == PortalDeployment) && s.ExpiryGrace != nil {
 		setArg("--expiry-grace", formatDuration(*s.ExpiryGrace))
 	}
 	// The base measures nothing. The prometheus source's read Role is not

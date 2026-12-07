@@ -58,6 +58,12 @@ const (
 // spec and the bundle's sample CR read this list.
 var DefaultPools = []string{"gpu-a.example.com", "gpu-b.example.com", "gpu-c.example.com"}
 
+// DefaultDevicePluginResourceNames are the GPU Operator device plugin's
+// names that gpu-extended-resource-protection refuses in namespaces with a
+// team when spec.devicePluginResourceNames is absent (decision 55), as
+// deploy/base writes them (TestRenderDefaultsEqualBase).
+var DefaultDevicePluginResourceNames = []string{"nvidia.com/gpu", "nvidia.com/gpu.shared", "nvidia.com/mig-*"}
+
 // Images are the default images of the operator, from the environment of its
 // Deployment (the relatedImages of the ClusterServiceVersion).
 type Images struct {
@@ -141,6 +147,9 @@ type Settings struct {
 	// decision 48): the policy literal protectedDeviceClasses and the
 	// parameter ConfigMap key of the same name.
 	ProtectedDeviceClasses []string
+	// DevicePluginResourceNames: the policy literal of the same name
+	// (decision 55); a name ending in * is a prefix.
+	DevicePluginResourceNames []string
 	// PublicURL is https://<route host>, known once the Route has a host.
 	PublicURL string
 }
@@ -190,6 +199,11 @@ func FromSpec(spec v1alpha1.OpenGPUaaSSpec, images Images) Settings {
 	}
 	if spec.Attributes.Position != nil {
 		s.PositionAttribute = *spec.Attributes.Position
+	}
+	// Absent takes the default; an explicit [] turns the rule off.
+	s.DevicePluginResourceNames = slices.Clone(spec.DevicePluginResourceNames)
+	if spec.DevicePluginResourceNames == nil {
+		s.DevicePluginResourceNames = slices.Clone(DefaultDevicePluginResourceNames)
 	}
 	s.DriverVersionAttribute = or(spec.Attributes.DriverVersion, DefaultDriverVersionAttribute)
 	s.CUDAVersionAttribute = or(spec.Attributes.CUDAVersion, DefaultCUDAVersionAttribute)
@@ -325,6 +339,22 @@ func (s Settings) Validate(operatorNamespace, ingressDomain string) error {
 		}
 		if seen[n] {
 			add("extendedResourceNames: %q is listed twice", n)
+		}
+		seen[n] = true
+	}
+	seen = map[string]bool{}
+	for _, n := range s.DevicePluginResourceNames {
+		// A trailing * makes a prefix: the prefix completed by one letter
+		// must be a domain-qualified name.
+		name := n
+		if p, ok := strings.CutSuffix(n, "*"); ok {
+			name = p + "x"
+		}
+		if msgs := validation.IsQualifiedName(name); len(msgs) > 0 || !strings.Contains(name, "/") {
+			add("devicePluginResourceNames: %q is not a domain-qualified resource name or such a prefix followed by *", n)
+		}
+		if seen[n] {
+			add("devicePluginResourceNames: %q is listed twice", n)
 		}
 		seen[n] = true
 	}

@@ -360,6 +360,13 @@ const (
 	// ReasonWaitingForClaimDeletion means the reservation is removed and the
 	// claim is being deleted.
 	ReasonWaitingForClaimDeletion = "WaitingForClaimDeletion"
+	// ReasonClaimOrphaned (Released False) means the claim of a deleted
+	// assignment lost its owner reference (a delete with orphan propagation)
+	// but still holds the assignment's reservation: the controller may no
+	// longer release it, so the assignment stays, billed and counted, until a
+	// cluster administrator frees the claim and removes the finalizer
+	// (decision 54).
+	ReasonClaimOrphaned = "ClaimOrphaned"
 	// ReasonTeamMember (TeamAccess True) means the namespace carries the team
 	// label with the value status.team and the team is switched on.
 	ReasonTeamMember = "TeamMember"

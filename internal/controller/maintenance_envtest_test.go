@@ -31,19 +31,6 @@ func setPoolASliceCount(t *testing.T, n int64) {
 	}
 }
 
-// nudge touches an annotation of the reservation, so that it is reconciled.
-func nudge(t *testing.T, ga *v1alpha1.GPUReservation, v string) {
-	t.Helper()
-	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUReservation) {
-		if g.Annotations == nil {
-			g.Annotations = map[string]string{}
-		}
-		g.Annotations["example.com/nudge"] = v
-	}); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // TestMaintenanceUnknownHolds (Part B, review H1): while the card of a
 // reservation cannot be told (its resource pool is being republished), what
 // maintenance bounds is held, never lifted: an extension past the date is
@@ -93,7 +80,7 @@ func TestMaintenanceUnknownHolds(t *testing.T) {
 	if !got.Status.ExpiresAt.Equal(before.Status.ExpiresAt) {
 		t.Errorf("an extension stored while the card is not known: expires %s, want %s held", got.Status.ExpiresAt, before.Status.ExpiresAt)
 	}
-	nudge(t, life, "window")
+	poke(t, life)
 	got = waitForAssignment(t, life, "the activation held while the card is not known", func(g *v1alpha1.GPUReservation) bool {
 		c := meta.FindStatusCondition(g.Status.Conditions, v1alpha1.ConditionLifetime)
 		return c != nil && strings.Contains(c.Message, maintenanceUnknown)
@@ -104,11 +91,11 @@ func TestMaintenanceUnknownHolds(t *testing.T) {
 
 	// Known again: the extension is cut at the date, the Lifetime stays held.
 	setPoolASliceCount(t, 1)
-	nudge(t, short, "known")
+	poke(t, short)
 	waitForAssignment(t, short, "the extension cut at the date", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.ExpiresAt != nil && g.Status.ExpiresAt.Time.Equal(from)
 	})
-	nudge(t, life, "known")
+	poke(t, life)
 	got = waitForAssignment(t, life, "held by the maintenance again", func(g *v1alpha1.GPUReservation) bool {
 		c := meta.FindStatusCondition(g.Status.Conditions, v1alpha1.ConditionLifetime)
 		return c != nil && strings.Contains(c.Message, "is in maintenance from")

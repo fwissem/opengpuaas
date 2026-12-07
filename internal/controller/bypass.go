@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"log/slog"
+	"slices"
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
@@ -21,7 +22,8 @@ const ParamProtectedDeviceClasses = "protectedDeviceClasses"
 // portal (pools.Bypassing), and for every pool class whose driver cannot
 // be determined (pools.PoolDrivers). The protected classes of the parameter
 // ConfigMap are covered by the users' write protection and are not
-// reported; when the ConfigMap cannot be read, none is skipped. It never
+// reported as bypassing, only logged as skipped (audit C-6); when the
+// ConfigMap cannot be read, none is skipped. It never
 // fails the start: the preflight and the operator refuse such a cluster
 // before the install, and a controller that crash-looped at run time would
 // stop releasing and expiring assignments.
@@ -50,7 +52,17 @@ func (r *GPUReservationReconciler) warnBypassingClasses(ctx context.Context) err
 		// Without every pool driver the bypass check means nothing.
 		return nil
 	}
-	for _, b := range pools.Bypassing(list.Items, r.cfg.Pools, protected, drivers) {
+	for _, b := range pools.Bypassing(list.Items, r.cfg.Pools, nil, drivers) {
+		if slices.Contains(protected, b.Class) {
+			// Audit C-6: the protection is the policies' own literal, which the
+			// controller cannot read; the skip is logged so that a class added
+			// to the ConfigMap only can be found.
+			log.Info("a DeviceClass that reaches the pools' devices is not reported because the policy parameters list it as protected; "+
+				"it is protected only if the protectedDeviceClasses literal of gpu-claim-write-protection, "+
+				"gpu-claim-template-write-protection and gpu-extended-resource-protection lists it too (preflight check 15 compares them)",
+				"deviceClass", b.Class, "driver", b.Driver)
+			continue
+		}
 		warn.WarnContext(ctx, b.Message(), "deviceClass", b.Class, "driver", b.Driver)
 	}
 	return nil

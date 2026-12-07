@@ -12,6 +12,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/reservation"
 )
 
@@ -61,7 +62,7 @@ func TestNamespacesShowsWaitingPlace(t *testing.T) {
 	if !strings.Contains(card, `<span class="status status-in-progress"><span class="label label-blue">Waiting</span>`) {
 		t.Errorf("no Waiting chip:\n%s", textOf(card))
 	}
-	if want := "is full. Your reservation waits for a release: position 2 in the waiting list (best effort); its time runs while it waits."; !strings.Contains(textOf(card), want) {
+	if want := "No free 20 GB slice; your reservation waits for one: position 2 in the waiting list (best effort); its time runs while it waits."; !strings.Contains(textOf(card), want) {
 		t.Errorf("the facts lack %q:\n%s", want, textOf(card))
 	}
 
@@ -81,6 +82,25 @@ func TestNamespacesShowsWaitingPlace(t *testing.T) {
 	v := s.srv.assignmentView(reserved, true, "default", reservation.Timed{}, s.clk.Now(), nil)
 	if v.Waiting != nil || v.Status == "Waiting" {
 		t.Errorf("a reserved reservation shows a place: %+v %q", v.Waiting, v.Status)
+	}
+}
+
+// TestNamespacesShowsPlaceKeptWhileNoDevice (decision 57): a member of the
+// waiting list whose pool publishes no device of its size at the moment (its
+// GPU node down) reads that it keeps its place, never that the pool is full.
+func TestNamespacesShowsPlaceKeptWhileNoDevice(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	ga := waitingAssignment(s, "node-down", 2, 3)
+	ga.Status.Conditions[0].Message = fmt.Sprintf(pools.NoDeviceNowMessage, "pool-b") + " No 20Gi device is published (a GPU node down); " +
+		"the reservation keeps its place: position 2 in the waiting list for 20Gi in pool pool-b (best effort)"
+	s.kube.put(ga)
+	text := textOf(cardOf(t, namespacesBody(t, s), "team-b"))
+	if want := "has no device of this size online at the moment. Your reservation keeps its place: position 2 in the waiting list (best effort); its time runs while it waits."; !strings.Contains(text, want) {
+		t.Errorf("the facts lack %q:\n%s", want, text)
+	}
+	if strings.Contains(text, "is full") {
+		t.Errorf("a pool with no device online reads full:\n%s", text)
 	}
 }
 

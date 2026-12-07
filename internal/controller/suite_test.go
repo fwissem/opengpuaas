@@ -547,6 +547,7 @@ var policyNames = []string{
 	"gpureservation-policy",
 	"gpureservation-pool-policy",
 	"gpureservation-team-policy",
+	"gpureservation-orphan-delete",
 	"gpupool-write-protection",
 	"gputeam-write-protection",
 	"gpuusagerecord-write-protection",
@@ -805,6 +806,16 @@ func waitForEnforcement(ctx context.Context) (err error) {
 	if err := adminClient.Create(ctx, probeAssignment); err != nil {
 		return fmt.Errorf("create probe assignment: %w", err)
 	}
+	// The portal may delete it (RBAC), so that its orphan delete meets
+	// gpureservation-orphan-delete.
+	portalDeletes := &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "portal-gpureservations", Namespace: assignmentNS.Name},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: gpuReservationsEditRole},
+		Subjects:   []rbacv1.Subject{portalSubject},
+	}
+	if err := adminClient.Create(ctx, portalDeletes); err != nil {
+		return fmt.Errorf("bind the portal in %s: %w", assignmentNS.Name, err)
+	}
 	// A pod asking for the GPU class as an extended resource.
 	extendedResourcePod := plainPod(off.Name, "probe-gpu")
 	gpuResource := corev1.ResourceList{corev1.ResourceName("deviceclass.resource.kubernetes.io/" + testDeviceClass): resource.MustParse("1")}
@@ -862,6 +873,9 @@ func waitForEnforcement(ctx context.Context) (err error) {
 		{"gpureservation-policy", create(adminClient, plainAssignment(off.Name, "probe", time.Hour)), "has no team"},
 		{"gpureservation-pool-policy", create(adminClient, offPoolRequest), "pool " + testPoolB + " is switched off by an administrator"},
 		{"gpureservation-team-policy", create(adminClient, plainAssignment(teamOff.Name, "probe", time.Hour)), "team " + teamOff.Name + " is switched off by an administrator"},
+		{"gpureservation-orphan-delete", func(ctx context.Context) error {
+			return portal.Delete(ctx, probeAssignment.DeepCopy(), client.PropagationPolicy(metav1.DeletePropagationOrphan), client.DryRunAll)
+		}, orphanDeleteDenial},
 		{"gpupool-write-protection", create(controller, &v1alpha1.GPUPool{
 			ObjectMeta: metav1.ObjectMeta{Name: "gpu-probe.example.com"},
 			Spec:       v1alpha1.GPUPoolSpec{DeviceClassName: "gpu-probe.example.com", Enabled: true},

@@ -4,7 +4,8 @@
 # Usage: scripts/uninstall.sh [--yes] [--force] [--discard-billing-records] <overlay dir>
 #
 #   --yes    do not ask for confirmation
-#   --force  continue although GPUReservation objects still exist
+#   --force  continue although GPUReservation objects still exist, or
+#            cannot be counted
 #   --discard-billing-records
 #            continue although billing records (GPUUsageRecord) exist: the
 #            namespace takes them with it, for good. Export them first.
@@ -66,19 +67,35 @@ names_of() { printf '%s\n' "$objects" | awk -v k="$1" '$1==k {print $2}'; }
 # shellcheck disable=SC2018,SC2019 # ASCII-only on purpose: object names are ASCII
 lower() { printf '%s' "$1" | tr 'A-Z' 'a-z'; }
 
-# GPUReservations still present?
-if oc get customresourcedefinition gpureservations.opengpuaas.io >/dev/null 2>&1; then
-  left="$(oc get gpureservations.opengpuaas.io -A -o name 2>/dev/null | wc -l | tr -d ' ')"
-  if [ "${left:-0}" -gt 0 ]; then
-    echo "WARNING: $left GPUReservation object(s) still exist. Deleting the CRD would delete them"
-    echo "before the controller releases their claims. List them with:"
-    echo "  oc get gpureservations.opengpuaas.io -A"
-    if [ "$force" -ne 1 ]; then
-      echo "Delete them first (the controller releases the claims), or use --force." >&2
-      exit 1
-    fi
-    echo "--force given: continuing."
+# GPUReservations still present? Only a CRD that is not found means none; a
+# failed lookup or list is not "none left" (decision 64): it stops, as
+# reservations do, unless --force.
+left=0
+if ! gr_crd="$(oc get customresourcedefinition gpureservations.opengpuaas.io -o name 2>&1)"; then
+  case "$gr_crd" in
+    *NotFound*|*"not found"*) ;;
+    *) left="?"; echo "ERROR: could not look up the GPUReservation CRD: $gr_crd" >&2 ;;
+  esac
+elif ! gr_list="$(oc get gpureservations.opengpuaas.io -A -o name)"; then
+  left="?"; echo "ERROR: could not list the GPUReservations (the error above)" >&2
+else
+  left="$(printf '%s' "$gr_list" | grep -c . || true)"
+fi
+if [ "$left" = "?" ]; then
+  if [ "$force" -ne 1 ]; then
+    echo "Cannot tell whether GPUReservations remain: fix the error and run again, or use --force." >&2
+    exit 1
   fi
+  echo "--force given: continuing."
+elif [ "$left" -gt 0 ]; then
+  echo "WARNING: $left GPUReservation object(s) still exist. Deleting the CRD would delete them"
+  echo "before the controller releases their claims. List them with:"
+  echo "  oc get gpureservations.opengpuaas.io -A"
+  if [ "$force" -ne 1 ]; then
+    echo "Delete them first (the controller releases the claims), or use --force." >&2
+    exit 1
+  fi
+  echo "--force given: continuing."
 fi
 
 # Billing records still present? They live in the namespace and go with it,

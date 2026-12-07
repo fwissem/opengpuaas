@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -88,8 +89,16 @@ func TestWarnBypassingClassesProtected(t *testing.T) {
 		}
 		return false
 	}
-	if lines := warned(t, types.NamespacedName{Namespace: ns, Name: "params"}); names(lines) {
+	lines := warned(t, types.NamespacedName{Namespace: ns, Name: "params"})
+	if names(lines) {
 		t.Errorf("the protected class %s is warned about:\n%s", broad.Name, strings.Join(lines, "\n"))
+	}
+	// Audit C-6: the skip is logged, naming the policy literals the class must
+	// be in too, so a class added to the ConfigMap only stays visible.
+	if !slices.ContainsFunc(lines, func(l string) bool {
+		return strings.Contains(l, broad.Name) && strings.Contains(l, "gpu-claim-write-protection")
+	}) {
+		t.Errorf("the skip of the protected class %s is not logged:\n%s", broad.Name, strings.Join(lines, "\n"))
 	}
 	missing := warned(t, types.NamespacedName{Namespace: ns, Name: "absent"})
 	if !names(missing) || !strings.Contains(strings.Join(missing, "\n"), "every class outside the pools is checked") {

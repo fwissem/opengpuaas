@@ -89,6 +89,18 @@ type OpenGPUaaSSpec struct {
 	// +listType=set
 	ExtendedResourceNames []string `json:"extendedResourceNames,omitempty"`
 
+	// DevicePluginResourceNames are the resource names of a GPU device
+	// plugin, refused in the pod resources of namespaces with a team by
+	// gpu-extended-resource-protection (decision 55): on the GPU Operator's
+	// classic route its device plugin would hand such a pod a card outside
+	// the portal. A name ending in * is a prefix. Absent: nvidia.com/gpu,
+	// nvidia.com/gpu.shared and nvidia.com/mig-*; [] turns the rule off.
+	// +optional
+	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:validation:items:MaxLength=253
+	// +listType=set
+	DevicePluginResourceNames []string `json:"devicePluginResourceNames,omitempty"`
+
 	// Attributes name the device attributes the controller and the portal read.
 	// +optional
 	Attributes OpenGPUaaSAttributes `json:"attributes,omitempty"`

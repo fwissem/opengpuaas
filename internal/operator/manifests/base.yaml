@@ -4244,7 +4244,18 @@ spec:
             (!has(t.spec.spec.devices.constraints) || type(t.spec.spec.devices.constraints) != list || size(t.spec.spec.devices.constraints) == 0)))))
     name: requestsGPU
   - expression: |-
-      request.operation in ["UPDATE", "DELETE"] && authorizer.group("admissionregistration.k8s.io").resource("validatingadmissionpolicies")
+      (request.operation == "DELETE" ||
+
+       (request.operation == "UPDATE" &&
+        (has(object.metadata.labels) ? object.metadata.labels : {}) ==
+          (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}) &&
+        (has(object.metadata.annotations) ? object.metadata.annotations : {}) ==
+          (has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}) &&
+        (has(object.metadata.ownerReferences) ? object.metadata.ownerReferences : []) ==
+          (has(oldObject.metadata.ownerReferences) ? oldObject.metadata.ownerReferences : []) &&
+        (has(object.metadata.finalizers) ? object.metadata.finalizers : []).all(f,
+          has(oldObject.metadata.finalizers) && f in oldObject.metadata.finalizers))) &&
+      authorizer.group("admissionregistration.k8s.io").resource("validatingadmissionpolicies")
 
         .name("gpu-claim-template-write-protection").check("update").allowed()
     name: breakGlass
@@ -4319,7 +4330,18 @@ spec:
             (!has(t.spec.devices.constraints) || type(t.spec.devices.constraints) != list || size(t.spec.devices.constraints) == 0)))))
     name: requestsGPU
   - expression: |-
-      request.operation in ["UPDATE", "DELETE"] && authorizer.group("admissionregistration.k8s.io").resource("validatingadmissionpolicies")
+      (request.operation == "DELETE" ||
+
+       (request.operation == "UPDATE" &&
+        (has(object.metadata.labels) ? object.metadata.labels : {}) ==
+          (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}) &&
+        (has(object.metadata.annotations) ? object.metadata.annotations : {}) ==
+          (has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}) &&
+        (has(object.metadata.ownerReferences) ? object.metadata.ownerReferences : []) ==
+          (has(oldObject.metadata.ownerReferences) ? oldObject.metadata.ownerReferences : []) &&
+        (has(object.metadata.finalizers) ? object.metadata.finalizers : []).all(f,
+          has(oldObject.metadata.finalizers) && f in oldObject.metadata.finalizers))) &&
+      authorizer.group("admissionregistration.k8s.io").resource("validatingadmissionpolicies")
 
         .name("gpu-claim-write-protection").check("update").allowed()
     name: breakGlass
@@ -4353,6 +4375,13 @@ spec:
       > 0 ? " (protected DeviceClasses: " + variables.protectedDeviceClasses.join(",
       ") + ")" : "")'
     reason: Forbidden
+  - expression: '!variables.requestsDevicePluginGPU'
+    message: GPUs are requested through a GPUReservation, not through the device plugin's
+      resources
+    messageExpression: '"GPUs are requested through a GPUReservation, not through
+      the device plugin''s resources (" + variables.devicePluginResourceNames.join(",
+      ") + ") in a namespace with a team"'
+    reason: Forbidden
   variables:
   - expression: '["gpu-a.example.com", "gpu-b.example.com", "gpu-c.example.com"]'
     name: pools
@@ -4360,6 +4389,10 @@ spec:
     name: extendedResourceNames
   - expression: '[]'
     name: protectedDeviceClasses
+  - expression: '["nvidia.com/gpu", "nvidia.com/gpu.shared", "nvidia.com/mig-*"]'
+    name: devicePluginResourceNames
+  - expression: '"opengpuaas.io/team"'
+    name: teamLabel
   - expression: (variables.pools + variables.protectedDeviceClasses).map(p, "deviceclass.resource.kubernetes.io/"
       + p) + variables.extendedResourceNames
     name: gpuResourceNames
@@ -4376,6 +4409,22 @@ spec:
         ((has(c.resources.requests) && c.resources.requests.exists(k, k in variables.gpuResourceNames)) ||
          (has(c.resources.limits) && c.resources.limits.exists(k, k in variables.gpuResourceNames)))))
     name: requestsGPU
+  - expression: has(namespaceObject.metadata.labels) && variables.teamLabel in namespaceObject.metadata.labels
+      && namespaceObject.metadata.labels[variables.teamLabel] != ""
+    name: teamed
+  - expression: variables.devicePluginResourceNames.filter(n, !n.endsWith("*"))
+    name: devicePluginExact
+  - expression: variables.devicePluginResourceNames.filter(n, n.endsWith("*")).map(n,
+      n.substring(0, n.size() - 1))
+    name: devicePluginPrefixes
+  - expression: |-
+      variables.teamed && variables.containers.exists(c, has(c.resources) &&
+
+        ((has(c.resources.requests) && c.resources.requests.exists(k,
+           k in variables.devicePluginExact || variables.devicePluginPrefixes.exists(p, k.startsWith(p)))) ||
+         (has(c.resources.limits) && c.resources.limits.exists(k,
+           k in variables.devicePluginExact || variables.devicePluginPrefixes.exists(p, k.startsWith(p))))))
+    name: requestsDevicePluginGPU
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
@@ -4446,6 +4495,41 @@ spec:
     name: metadataKept
   - expression: has(request.subResource) && request.subResource == "status"
     name: isStatus
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: gpureservation-orphan-delete
+  namespace: opengpuaas
+spec:
+  failurePolicy: Fail
+  matchConditions:
+  - expression: 'has(request.options) && request.options != null && has(request.options.orphanDependents)
+      && request.options.orphanDependents != null ? request.options.orphanDependents
+      == true : has(request.options) && request.options != null && has(request.options.propagationPolicy)
+      && request.options.propagationPolicy != null ? request.options.propagationPolicy
+      == "Orphan" : has(oldObject.metadata.finalizers) && "orphan" in oldObject.metadata.finalizers'
+    name: orphans-dependents
+  matchConstraints:
+    resourceRules:
+    - apiGroups:
+      - opengpuaas.io
+      apiVersions:
+      - '*'
+      operations:
+      - DELETE
+      resources:
+      - gpureservations
+  validations:
+  - expression: authorizer.group("rbac.authorization.k8s.io").resource("clusterroles").check("escalate").allowed()
+    message: only a cluster administrator deletes a GPUReservation with orphan propagation
+    messageExpression: '"only a cluster administrator deletes a GPUReservation with
+      orphan propagation: delete " + request.name + " with --cascade=background"'
+    reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
@@ -5305,6 +5389,20 @@ metadata:
   namespace: opengpuaas
 spec:
   policyName: gpupool-write-protection
+  validationActions:
+  - Deny
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: gpureservation-orphan-delete
+  namespace: opengpuaas
+spec:
+  policyName: gpureservation-orphan-delete
   validationActions:
   - Deny
 ---

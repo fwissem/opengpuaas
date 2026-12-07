@@ -36,12 +36,13 @@ var policySettings = map[string][]string{
 	"policy-params-protection":            nil,
 	"gpu-claim-write-protection":          {"controllerServiceAccount", "pools", "protectedDeviceClasses"},
 	"gpu-claim-template-write-protection": {"controllerServiceAccount", "pools", "protectedDeviceClasses"},
-	"gpu-extended-resource-protection":    {"pools", "extendedResourceNames", "protectedDeviceClasses"},
+	"gpu-extended-resource-protection":    {"pools", "extendedResourceNames", "protectedDeviceClasses", "devicePluginResourceNames", "teamLabel"},
 	"allocation-pod-write-protection":     {"controllerServiceAccount"},
 	"pod-access-protection":               {"controllerServiceAccount"},
 	"gpureservation-policy":               nil,
 	"gpureservation-pool-policy":          nil,
 	"gpureservation-team-policy":          {"teamLabel"},
+	"gpureservation-orphan-delete":        nil,
 	"gpupool-write-protection":            {"controllerServiceAccount", "pools", "portalServiceAccount"},
 	"gputeam-write-protection":            {"portalServiceAccount"},
 	"gpuusagerecord-write-protection":     {"controllerServiceAccount", "applicationNamespace"},
@@ -167,6 +168,9 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 		// they were before them.
 		"extendedResourceNames":  "[]",
 		"protectedDeviceClasses": "[]",
+		// The GPU Operator device plugin's names, refused in team
+		// namespaces by default (C3-1, decision 55).
+		"devicePluginResourceNames": `["nvidia.com/gpu", "nvidia.com/gpu.shared", "nvidia.com/mig-*"]`,
 	}
 	// The values the parameter ConfigMap must have.
 	param := map[string]string{
@@ -409,6 +413,31 @@ func portalServiceAccount(t *testing.T, base string) string {
 	return sa
 }
 
+// TestE2EPolicyListNamesEveryPolicy (audit R-7): the end-to-end
+// TestPoliciesTypeChecked reads the type check of the policies in its list
+// policyNames (test/e2e/policies_test.go, built only with the e2e tag), so
+// that list names every shipped policy: those of policySettings, which
+// TestPolicyManifestsAgreeWithDeployment holds to deploy/base/policies.
+func TestE2EPolicyListNamesEveryPolicy(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("..", "..", "test", "e2e", "policies_test.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	block := regexp.MustCompile(`(?s)\nvar policyNames = \[\]string\{\n(.*?)\n\}\n`).FindSubmatch(src)
+	if block == nil {
+		t.Fatal("test/e2e/policies_test.go declares no var policyNames = []string{...}")
+	}
+	listed := map[string]bool{}
+	for _, m := range regexp.MustCompile(`(?m)^\s*"([a-z0-9-]+)",`).FindAllSubmatch(block[1], -1) {
+		listed[string(m[1])] = true
+	}
+	for _, name := range slices.Sorted(maps.Keys(policySettings)) {
+		if !listed[name] {
+			t.Errorf("policy %s is missing from policyNames in test/e2e/policies_test.go: its type check is never read", name)
+		}
+	}
+}
+
 // TestControllerClusterRoleHasNoDeleteCollection: the controller deletes
 // assignments, claims and pods one by one, each with preconditions, and
 // controller-restrictions-assignments and controller-restrictions-pods
@@ -609,6 +638,49 @@ func TestPolicyRenewalGuardsDuration(t *testing.T) {
 		if e, ok := vars["durationChanged"]; ok && !strings.Contains(e, "has(object.spec.duration) != has(oldObject.spec.duration)") {
 			t.Errorf("%s: durationChanged = %q, want the presence of both durations compared first", name, e)
 		}
+	}
+}
+
+// TestReservationDeletesReadNoParameter (decision 54, review of #170): no
+// policy that judges a GPUReservation DELETE has a paramKind. The API server
+// fetches a binding's parameters before it evaluates the match conditions,
+// so a missing parameter ConfigMap would refuse every delete of a
+// reservation, the controller's and the portal's included.
+func TestReservationDeletesReadNoParameter(t *testing.T) {
+	dir := filepath.Join("..", "..", "deploy", "base", "policies")
+	files, err := filepath.Glob(filepath.Join(dir, "*.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	judged := 0
+	for _, f := range files {
+		if b := filepath.Base(f); b == "kustomization.yaml" || b == "params.yaml" {
+			continue
+		}
+		objs, err := decodeManifests(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, o := range objs {
+			p, ok := o.(*admissionregistrationv1.ValidatingAdmissionPolicy)
+			if !ok || p.Spec.MatchConstraints == nil {
+				continue
+			}
+			for _, r := range p.Spec.MatchConstraints.ResourceRules {
+				deletes := slices.Contains(r.Operations, admissionregistrationv1.Delete) ||
+					slices.Contains(r.Operations, admissionregistrationv1.OperationAll)
+				if !deletes || !slices.Contains(r.Resources, "gpureservations") {
+					continue
+				}
+				judged++
+				if p.Spec.ParamKind != nil {
+					t.Errorf("%s judges GPUReservation deletes with paramKind %v: a missing parameter object would refuse them all", p.Name, p.Spec.ParamKind)
+				}
+			}
+		}
+	}
+	if judged == 0 {
+		t.Error("no policy judges GPUReservation deletes: rule h (orphan propagation) is missing")
 	}
 }
 

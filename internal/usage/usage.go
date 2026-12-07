@@ -12,7 +12,9 @@ package usage
 import (
 	"context"
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -42,6 +44,10 @@ type Reading struct {
 	// the consumer decides (decision 38: never shown for a slice). Fold
 	// ignores both.
 	PowerWatts, TemperatureC float64
+	// Profiles are the MIG profiles the source names for a GPU instance in
+	// the window, as the driver writes them (1g.10gb): one, or more after a
+	// re-cut reused the id; none for a whole card. MatchProfiles reads them.
+	Profiles []string
 }
 
 // Source reads the monitoring once for every device it knows. It takes no
@@ -55,22 +61,32 @@ type Source interface {
 }
 
 // The DCGM series both sources read, with the labels that name a device.
-// Names and units to confirm at step 9.
+// dcgm-exporter 4.9 (GPU Operator 26.7.3) renamed two of them; both names
+// are read, the newer one first for a device that has both (decision 59).
 const (
-	// metricEngineActive is the graphics engine activity, a 0-1 ratio, per
-	// GPU instance on MIG.
+	// metricEngineRatio (4.9) and metricEngineActive (before) are the
+	// graphics engine activity, a 0-1 ratio, per GPU instance on MIG.
+	metricEngineRatio  = "DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO"
 	metricEngineActive = "DCGM_FI_PROF_GR_ENGINE_ACTIVE"
 	// metricGPUUtil is the GPU utilisation in percent, per whole GPU.
 	metricGPUUtil = "DCGM_FI_DEV_GPU_UTIL"
-	// metricFBUsed is the framebuffer used, in MiB.
-	metricFBUsed = "DCGM_FI_DEV_FB_USED"
+	// metricFBUsedBytes (4.9) is the framebuffer used in bytes,
+	// metricFBUsed (before) in MiB.
+	metricFBUsedBytes = "DCGM_FI_DEV_FB_USED_BYTES"
+	metricFBUsed      = "DCGM_FI_DEV_FB_USED"
 	// metricPower is the card's power draw in watts, metricTemp its
 	// temperature in degrees Celsius; both per GPU, absent on some cards.
 	metricPower   = "DCGM_FI_DEV_POWER_USAGE"
 	metricTemp    = "DCGM_FI_DEV_GPU_TEMP"
 	labelUUID     = "UUID"
 	labelInstance = "GPU_I_ID"
+	// labelProfile is a GPU instance's MIG profile, as "MIG 1g.10gb".
+	labelProfile = "GPU_I_PROFILE"
 )
+
+// profileOf is a GPU_I_PROFILE value as the driver writes the profile:
+// "MIG 1g.10gb" is 1g.10gb.
+func profileOf(label string) string { return strings.TrimPrefix(label, "MIG ") }
 
 // ActivePercent is the peak activity in a window from which the GPU counts as
 // used. Memory alone (a model loaded, no compute) is not activity.
@@ -291,8 +307,9 @@ func addSaturating(a, b int64) int64 {
 // both activity values, each a non-negative number (capped at 100); else it
 // is unknown. Its memory is 0 when absent, as bytes, saturating. Power and
 // temperature are by card (the UUID, no instance): NaN when the card has
-// none or the value is not a non-negative number.
-func toReadings(peak, avg, fbMiB, power, temp map[Device]float64, at time.Time) map[Device]Reading {
+// none or the value is not a non-negative number. Its profiles are those of
+// profiles, sorted.
+func toReadings(peak, avg, fbMiB, power, temp map[Device]float64, profiles map[Device]map[string]bool, at time.Time) map[Device]Reading {
 	out := make(map[Device]Reading, len(peak))
 	for d, p := range peak {
 		a, ok := avg[d]
@@ -301,9 +318,21 @@ func toReadings(peak, avg, fbMiB, power, temp map[Device]float64, at time.Time) 
 		}
 		card := Device{UUID: d.UUID}
 		out[d] = Reading{At: at, PeakPercent: min(p, 100), AvgPercent: min(a, 100), PeakMemory: BytesOfMiB(fbMiB[d]),
-			PowerWatts: cardValue(power, card), TemperatureC: cardValue(temp, card)}
+			PowerWatts: cardValue(power, card), TemperatureC: cardValue(temp, card),
+			Profiles: slices.Sorted(maps.Keys(profiles[d]))}
 	}
 	return out
+}
+
+// addProfile records a GPU instance's profile label, if any.
+func addProfile(profiles map[Device]map[string]bool, d Device, label string) {
+	if label == "" || d.Instance == "" {
+		return
+	}
+	if profiles[d] == nil {
+		profiles[d] = map[string]bool{}
+	}
+	profiles[d][profileOf(label)] = true
 }
 
 // cardValue is a card's non-negative value, else NaN.
