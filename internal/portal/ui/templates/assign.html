@@ -61,8 +61,9 @@
   <form method="post" action="/assign" class="form">
     <input type="hidden" name="{{$.CSRFField}}" value="{{$.CSRF}}">
     <input type="hidden" name="namespace" value="{{.Namespace}}">
-    <input type="hidden" name="pool" value="{{.Pool}}">
-    <p class="muted">Namespace {{.Namespace}}, pool {{.PoolTitle}}.</p>
+    {{if .Cross}}<p class="muted">Namespace {{.Namespace}}. The pool follows the size you choose.</p>
+    {{else}}<input type="hidden" name="pool" value="{{.Pool}}">
+    <p class="muted">Namespace {{.Namespace}}, pool {{.PoolTitle}}.</p>{{end}}
     {{if .MaintenanceNote}}<div class="alert alert-info" role="status">{{withLocalTimes .MaintenanceNote}}</div>{{end}}
     {{if .WholeCard}}
     <div class="field">
@@ -76,12 +77,25 @@
     <div class="field">
       <label for="size">Size</label>
       <select id="size" name="size"{{if .SizeError}} aria-invalid="true" aria-describedby="size-error"{{end}}>
-        {{range .Sizes}}<option value="{{.Memory}}"{{if .Selected}} selected{{end}}{{if .Over}} disabled{{end}}>{{if .WholeCard}}1 card ({{gb .Memory}}){{else}}{{gb .Memory}}{{end}}{{if .Over}} ({{.Over}}){{else if .Known}} ({{.FreeNow}} of {{.Total}} free{{with .Until}}, {{.}}{{end}}){{end}}</option>{{end}}
+        {{range .Sizes}}<option value="{{.Memory}}"{{if .Selected}} selected{{end}}{{if .Over}} disabled{{end}}>{{if .WholeCard}}1 card ({{gb .Memory}}){{else}}{{gb .Memory}}{{end}}{{if .Over}} ({{.Over}}){{else if .Known}} ({{.FreeNow}} of {{.Total}} free{{with .Until}}, {{.}}{{end}}{{if gt .PoolCount 1}}, {{.PoolCount}} pools{{end}}){{end}}</option>{{end}}
       </select>
       {{with .SizeError}}<span class="field-error" id="size-error">{{gb .}}</span>{{end}}
       {{if not .SizesPublished}}<p class="muted">Sizes not published yet: the size is checked when the reservation is created.</p>{{end}}
       {{range .Joins}}<p class="muted">{{gb .}}</p>{{end}}
     </div>
+    {{if .TiePools}}
+    <fieldset class="field pools">
+      <legend>Pool</legend>
+      <p class="muted">Needed only for a size marked with a number of pools: choose the pool that gets it.</p>
+      {{range .TiePools}}
+      <div class="choice">
+        <input type="radio" id="size-pool-{{.Name}}" name="pool" value="{{.Name}}">
+        <label for="size-pool-{{.Name}}">{{.Title}}</label>
+      </div>
+      {{end}}
+    </fieldset>
+    {{end}}
+    {{if .WholeCardPools}}<p class="muted">Whole cards: choose the pool under Change pool in step 1.</p>{{end}}
     {{end}}
     {{if .ByDays}}
     <div class="field">
