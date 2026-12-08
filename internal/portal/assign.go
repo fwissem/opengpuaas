@@ -146,6 +146,8 @@ type assignPage struct {
 	Pools      []PoolOption
 	Pool       string
 	PoolTitle  string
+	// QuotaLeft says what is left of the team's quota in the chosen pool.
+	QuotaLeft string
 	// MaintenanceNote says how many cards of the pool are in maintenance and
 	// from when (Part B): the card is not known before placement.
 	MaintenanceNote string
@@ -420,7 +422,7 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 			continue
 		}
 		p.Pools[i].Selected = true
-		p.Pool, p.PoolTitle = in.pool, p.Pools[i].Title
+		p.Pool, p.PoolTitle, p.QuotaLeft = in.pool, p.Pools[i].Title, p.Pools[i].Remaining
 		if !p.Pools[i].Access {
 			p.Error = p.Pools[i].Message
 			return p, nil
@@ -920,7 +922,8 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 			return
 		}
 	} else if bad := validation.IsDNS1123Label(name); len(bad) > 0 {
-		fail(http.StatusUnprocessableEntity, "The name must be a DNS label: at most 63 lower-case letters, digits and '-', starting and ending with a letter or digit.")
+		page.NameError = "The name must be a DNS label: at most 63 lower-case letters, digits and '-', starting and ending with a letter or digit."
+		s.renderAssignForm(w, r, id, http.StatusUnprocessableEntity, page)
 		return
 	}
 	ga := &v1alpha1.GPUReservation{
@@ -945,8 +948,8 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 	}
 	if err := s.kube.Create(ctx, ga); err != nil {
 		if apierrors.IsAlreadyExists(err) {
-			page.NameError = "Choose another name."
-			fail(http.StatusConflict, fmt.Sprintf("You already have a reservation named %s in %s; choose another name.", name, in.namespace))
+			page.NameError = fmt.Sprintf("You already have a reservation named %s in %s; choose another name.", name, in.namespace)
+			s.renderAssignForm(w, r, id, http.StatusConflict, page)
 			return
 		}
 		if code, msg, ok := apiRefusal(err); ok {

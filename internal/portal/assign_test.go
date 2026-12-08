@@ -1041,12 +1041,13 @@ func TestAssignAPIRefusalShown(t *testing.T) {
 	t.Parallel()
 	hostile := `pool pool-a does not offer 20Gi <script>alert(1)</script>`
 	for name, tt := range map[string]struct {
-		err  error
-		code int
+		err     error
+		code    int
+		noAlert bool
 	}{
-		"admission 403": {apierrors.NewForbidden(gaResource, "x", errors.New("ValidatingAdmissionPolicy 'gpureservation-policy' with binding 'b' denied request: "+hostile)), 403},
-		"invalid 422":   {apierrors.NewInvalid(schema.GroupKind{Group: gaResource.Group, Kind: "GPUReservation"}, "x", field.ErrorList{field.Invalid(field.NewPath("spec", "memory"), "20Gi", hostile)}), 422},
-		"name taken":    {apierrors.NewAlreadyExists(gaResource, "x"), 409},
+		"admission 403": {apierrors.NewForbidden(gaResource, "x", errors.New("ValidatingAdmissionPolicy 'gpureservation-policy' with binding 'b' denied request: "+hostile)), 403, false},
+		"invalid 422":   {apierrors.NewInvalid(schema.GroupKind{Group: gaResource.Group, Kind: "GPUReservation"}, "x", field.ErrorList{field.Invalid(field.NewPath("spec", "memory"), "20Gi", hostile)}), 422, false},
+		"name taken":    {apierrors.NewAlreadyExists(gaResource, "x"), 409, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1054,7 +1055,7 @@ func TestAssignAPIRefusalShown(t *testing.T) {
 			s.kube.createErr = tt.err
 			rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", "x"), true)
 			body := rec.Body.String()
-			if rec.Code != tt.code || !strings.Contains(body, `class="alert alert-danger"`) {
+			if rec.Code != tt.code || strings.Contains(body, `class="alert alert-danger"`) == tt.noAlert {
 				t.Fatalf("code %d, want %d; body %s", rec.Code, tt.code, body)
 			}
 			if strings.Contains(body, "<script>alert") {
@@ -2852,4 +2853,80 @@ func TestAssignOneNamespaceIsShownAsText(t *testing.T) {
 			t.Error("two namespaces: the namespace is a hidden field")
 		}
 	})
+}
+
+// moreOptions is the native disclosure that holds the Assign form's name,
+// Lifetime and pool choice.
+const (
+	moreOptions     = `<details class="more-options">`
+	moreOptionsOpen = `<details class="more-options" open>`
+)
+
+// TestAssignMoreOptionsHoldNameLifetimeAndPool: the size and the duration
+// stay in the open; the Lifetime box, the name and (once a pool is chosen)
+// the pool choice are behind one closed <details>, in the form's own order.
+func TestAssignMoreOptionsHoldNameLifetimeAndPool(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	body := mainContent(s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String())
+	// Step 1: the pool radios are behind the disclosure, the button after it.
+	wantInOrder(t, "step 1", body, `<h2>1. Namespace and pool</h2>`, moreOptions, `<summary>Change pool</summary>`,
+		`<fieldset class="field pools">`, `name="pool" value="pool-b"`, `</fieldset>`, `Show sizes`)
+	// Step 2: size and days, then the disclosure with Lifetime and name, then the button.
+	wantInOrder(t, "step 2", body, `<h2>2. Request</h2>`, `id="size"`, `id="days"`, moreOptions, `<summary>More options</summary>`,
+		`id="lifetime"`, `id="name"`, `</details>`, `Assign GPU`)
+	if strings.Contains(body, moreOptionsOpen) {
+		t.Error("a fresh form has its More options open")
+	}
+	// The team's quota left is text in the open, not in the disclosure.
+	wantInOrder(t, "the quota left", body, `<h2>2. Request</h2>`, `id="size"`, "Team quota: ", moreOptions)
+	// No pool chosen yet: the choice is required, so it is not behind anything.
+	if body = mainContent(s.do("GET", "/assign", "alice").Body.String()); strings.Contains(body, "more-options") || !strings.Contains(body, `<fieldset class="field pools">`) {
+		t.Errorf("with no pool chosen the pool choice is hidden or the disclosure shown:\n%s", body)
+	}
+}
+
+// TestAssignMoreOptionsOpenOnAnErrorInAHiddenField: a submitted form that
+// holds a name, a Lifetime or an error in a field behind the disclosure shows
+// it open, so the error and the value are in view; one that holds none of
+// them shows it closed.
+func TestAssignMoreOptionsOpenOnAnErrorInAHiddenField(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name     string
+		form     func() url.Values
+		code     int
+		wantOpen bool
+		wantText string
+	}{
+		{"invalid name", func() url.Values { return assignForm("team-b", "pool-a", "20Gi", "1h", "x y") }, 422, true, "The name must be a DNS label: at most 63"},
+		{"name taken", func() url.Values { return assignForm("team-b", "pool-a", "20Gi", "1h", "held") }, 409, true, "You already have a reservation named held in team-b; choose another name."},
+		{"lifetime ticked, size refused", func() url.Values {
+			f := assignForm("team-b", "pool-a", "99Gi", "1h", "")
+			f.Set(fieldLifetime, confirmYes)
+			return f
+		}, 422, true, ""},
+		{"error in a visible field only", func() url.Values { return assignForm("team-b", "pool-a", "99Gi", "1h", "") }, 422, false, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			s := newTestServer(t)
+			now := s.clk.Now()
+			s.kube.put(reservedAssignment("team-b", "held", now.Add(-time.Hour), now.Add(5*time.Hour)))
+			rec := s.postForm(t, routeAssign, "alice", tt.form(), true)
+			if rec.Code != tt.code {
+				t.Fatalf("POST: %d, want %d:\n%s", rec.Code, tt.code, rec.Body.String())
+			}
+			body := mainContent(rec.Body.String())
+			if got := strings.Contains(body, moreOptionsOpen); got != tt.wantOpen || (!tt.wantOpen && !strings.Contains(body, moreOptions)) {
+				t.Errorf("More options open = %v, want %v:\n%s", got, tt.wantOpen, body)
+			}
+			// The error shows once, under its field, not also in an alert.
+			if tt.wantText != "" {
+				if n := strings.Count(textOf(body), tt.wantText); n != 1 || strings.Contains(body, `class="alert alert-danger"`) {
+					t.Errorf("%q shows %d times, or an alert repeats it:\n%s", tt.wantText, n, body)
+				}
+			}
+		})
+	}
 }

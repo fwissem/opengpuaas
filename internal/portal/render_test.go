@@ -170,6 +170,7 @@ func renderPagesToDir(t *testing.T, dir string) {
 	pages["root teams /admin/pools"] = red.do(http.MethodGet, "/admin/pools", "root").Body.String()
 	q := quotaFixture(t)
 	pages["alice refused size /assign"] = q.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "80Gi", "1h", ""), true).Body.String()
+	pages["alice bad name /assign"] = c.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", "x y"), true).Body.String()
 	pages["alice quota /namespaces"] = q.do(http.MethodGet, "/namespaces", "alice").Body.String()
 	// The usage charts (decision 38): a slice gone idle with its release
 	// scheduled, whole cards at work with their power and a gap in the
