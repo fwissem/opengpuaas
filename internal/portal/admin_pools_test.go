@@ -1307,6 +1307,7 @@ func TestAdminPoolFormKeepsTheAdvancedFieldsBehindOneSwitch(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		mutate func(*v1alpha1.GPUPoolSpec)
+		setup  func(s testServer)
 		query  string
 		open   bool
 	}{
@@ -1316,6 +1317,8 @@ func TestAdminPoolFormKeepsTheAdvancedFieldsBehindOneSwitch(t *testing.T) {
 		{name: "a lifetime limit", mutate: func(sp *v1alpha1.GPUPoolSpec) { sp.LifetimeLimit = &limit }, open: true},
 		{name: "whole cards", mutate: func(sp *v1alpha1.GPUPoolSpec) { sp.Mode = v1alpha1.PoolModeWholeCard }, open: true},
 		{name: "opened from approvals", mutate: func(*v1alpha1.GPUPoolSpec) {}, query: "?pool=pool-a&lifetime=40&back=approvals", open: true},
+		{name: "a reserved card in sliced mode", mutate: func(sp *v1alpha1.GPUPoolSpec) { sp.WholeCardOnlyCards = []string{"GPU-1"} }, open: true},
+		{name: "unreadable cards", mutate: func(*v1alpha1.GPUPoolSpec) {}, setup: func(s testServer) { delete(s.invr.classes, "pool-a") }, open: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1323,6 +1326,9 @@ func TestAdminPoolFormKeepsTheAdvancedFieldsBehindOneSwitch(t *testing.T) {
 			sp := &s.kube.gpuPools[0].Spec
 			sp.Default, sp.Level, sp.LifetimeLimit, sp.Mode, sp.WholeCardOnlyCards = true, "", nil, "", nil
 			tc.mutate(sp)
+			if tc.setup != nil {
+				tc.setup(s)
+			}
 			body := s.do("GET", "/admin/pools"+tc.query, "root").Body.String()
 			f := formTo(t, body, "/admin/pools/pool-a")
 			blocks := advancedBlocks(f.HTML)
@@ -1364,7 +1370,7 @@ func TestAdminPoolPriceWeightsAndMaintenanceAreBehindTheirOwnSwitch(t *testing.T
 		name, anchor string
 		set          func(*v1alpha1.GPUPoolSpec)
 	}{
-		{"price weights", `id="pricing-pool-a"`, func(sp *v1alpha1.GPUPoolSpec) {
+		{"price entries", `name="costPerGBHour"`, func(sp *v1alpha1.GPUPoolSpec) {
 			sp.Pricing = []v1alpha1.PriceWeight{{From: metav1.NewTime(time.Date(2999, 1, 1, 0, 0, 0, 0, time.UTC)), CostPerGBHour: "0.4"}}
 		}},
 		{"maintenance", `id="maintenance-pool-a"`, func(sp *v1alpha1.GPUPoolSpec) {
@@ -1385,5 +1391,42 @@ func TestAdminPoolPriceWeightsAndMaintenanceAreBehindTheirOwnSwitch(t *testing.T
 				t.Errorf("a pool with an entry hides it: %.200s", open)
 			}
 		})
+	}
+}
+
+// TestAdminPoolPriceWarningAndAppliedPricingStayInSight: the warning that a
+// pool has no price entry and the read-only applied pricing are outside the
+// disclosure, which holds only the entries and the form that adds one: the
+// disclosure is closed exactly when that warning applies.
+func TestAdminPoolPriceWarningAndAppliedPricingStayInSight(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	body := s.do("GET", "/admin/pools", "root").Body.String()
+	price := blockWith(t, body, `name="costPerGBHour"`)
+	outside := strings.Replace(body, price, "", 1)
+	for _, want := range []string{"No price entry on this pool", "Applied pricing", `id="pricing-pool-a"`} {
+		if !strings.Contains(outside, want) {
+			t.Errorf("%q is hidden in the price disclosure", want)
+		}
+	}
+	if advancedOpen(price) {
+		t.Error("the price disclosure is open for a pool with no entry")
+	}
+}
+
+// TestAdminPoolNoLifetimeAlertNamesTheHiddenField: the lifetime limit field
+// is in Advanced settings, which stay closed at the default; the alert that
+// asks for a limit says where the field is.
+func TestAdminPoolNoLifetimeAlertNamesTheHiddenField(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	body := s.do("GET", "/admin/pools", "root").Body.String()
+	i := strings.Index(body, `id="nolifetime-pool-a"`)
+	if i < 0 {
+		t.Fatal("no lifetime alert for pool-a")
+	}
+	alert := body[i : i+strings.Index(body[i:], "</div>")]
+	if !strings.Contains(alert, `The field is under "Advanced settings" in the form below.`) {
+		t.Errorf("the alert does not say where the field is: %s", alert)
 	}
 }

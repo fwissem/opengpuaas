@@ -67,7 +67,7 @@
   {{end}}
   {{if .Exists}}
   {{if .Changed}}<div class="alert alert-warning" role="status">This pool was changed with oc after the last change made here ({{withLocalTimes .ChangedSince}}): the form shows what is set now.</div>{{end}}
-  {{if .NoLifetime}}<div class="alert alert-warning" role="status" id="nolifetime-{{.Name}}">{{.LifetimeNote}}</div>{{end}}
+  {{if .NoLifetime}}<div class="alert alert-warning" role="status" id="nolifetime-{{.Name}}">{{.LifetimeNote}} The field is under "Advanced settings" in the form below.</div>{{end}}
   {{if .BelowLevel}}<div class="alert alert-warning" role="status">{{.BelowLevel}} reservation{{if eq .BelowLevel 1}} on this pool is below the level {{.Level}}: it keeps{{else}}s on this pool are below the level {{.Level}}: they keep{{end}} running and cannot be extended.</div>{{end}}
   <h4>Settings of {{.Title}}</h4>
   <form method="post" action="/admin/pools/{{.Name}}" class="form">
@@ -139,8 +139,6 @@
     <button type="submit" class="btn btn-primary">Save {{.Title}}</button>
   </form>
   {{$p := .}}
-  <details class="advanced"{{if .Pricing.Rows}} open{{end}}>
-  <summary>Advanced settings: price weights of {{.Title}}</summary>
   <h4 id="pricing-{{.Name}}">Price weights of {{.Title}}</h4>
   <p class="muted">Every hour is priced at the weight in force at that hour. A new entry applies from 00:00 UTC of its day; hours already counted keep the weight they had, so a change never rewrites the past. The product computes cost units, never money.</p>
   {{with .Pricing}}
@@ -149,6 +147,9 @@
     {{if .HasInForce}}<dt>effectiveFrom</dt><dd>{{withLocalTimes .EffectiveFrom}}</dd>{{end}}
     <dt>Written by</dt><dd>the controller (status.appliedPricing), read-only here</dd>
   </dl>
+  {{if not .Rows}}<div class="alert alert-warning" role="status">No price entry on this pool. Hours reserved here are reported as unpriced, never as 0, until an entry takes effect.</div>{{end}}
+  <details class="advanced"{{if .Rows}} open{{end}}>
+  <summary>Advanced settings: price entries of {{$p.Title}}</summary>
   {{if .Rows}}
   <table class="table table-compact">
     <thead><tr><th scope="col">From</th><th scope="col" class="num">Cost per GB-hour</th>{{if $p.WholeCard}}<th scope="col" class="num">Cost per card-hour</th>{{end}}<th scope="col">State</th><th scope="col">Action</th></tr></thead>
@@ -165,7 +166,7 @@
     {{end}}
     </tbody>
   </table>
-  {{else}}<div class="alert alert-warning" role="status">No price entry on this pool. Hours reserved here are reported as unpriced, never as 0, until an entry takes effect.</div>{{end}}
+  {{end}}
   <form method="post" action="/admin/pools/{{$p.Name}}" class="form">
     <input type="hidden" name="{{$field}}" value="{{$csrf}}">
     <input type="hidden" name="resourceVersion" value="{{$p.Version}}"><input type="hidden" name="generation" value="{{$p.Generation}}">
@@ -187,8 +188,8 @@
     </div>{{end}}
     <button type="submit" class="btn btn-secondary">Add price entry</button>
   </form>
-  {{end}}
   </details>
+  {{end}}
   <details class="advanced"{{if .Maintenance.Rows}} open{{end}}>
   <summary>Advanced settings: maintenance of {{.Title}}</summary>
   <h4 id="maintenance-{{$p.Name}}">Maintenance</h4>
