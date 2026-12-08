@@ -910,3 +910,56 @@ func TestAdminTeamSaveWithCapsInAnotherOrderWritesNothing(t *testing.T) {
 		t.Errorf("a save of what the page shows: %d, writes %v", rec.Code, s.kube.writes)
 	}
 }
+
+// TestAdminTeamPoolFormKeepsTheOverridesBehindOneSwitch: the lifetime limit
+// override and the per-namespace caps sit in one native details of a pool's
+// form; the access switch, the quota override and the buttons stay in sight.
+// The details is closed while the team has neither and open when it has one,
+// or when the form was opened from Approvals.
+func TestAdminTeamPoolFormKeepsTheOverridesBehindOneSwitch(t *testing.T) {
+	t.Parallel()
+	limit, capQ := resource.MustParse("60Gi"), resource.MustParse("10Gi")
+	for _, tc := range []struct {
+		name  string
+		pool  v1alpha1.TeamPool
+		query string
+		open  bool
+	}{
+		{name: "no override", pool: v1alpha1.TeamPool{Pool: "pool-a"}},
+		{name: "a lifetime override", pool: v1alpha1.TeamPool{Pool: "pool-a", LifetimeLimit: &limit}, open: true},
+		{name: "a cap", pool: v1alpha1.TeamPool{Pool: "pool-a", NamespaceCaps: []v1alpha1.NamespaceCap{{Namespace: "team-a", Memory: capQ}}}, open: true},
+		{name: "opened from approvals", pool: v1alpha1.TeamPool{Pool: "pool-a"}, query: "?pool=pool-a&lifetime=40&back=approvals", open: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newWriteServer(t)
+			s.kube.gpuTeams = []v1alpha1.GPUTeam{teamObject("team-a", "team-a", func(sp *v1alpha1.GPUTeamSpec) {
+				sp.Pools = []v1alpha1.TeamPool{tc.pool}
+			})}
+			body := s.do("GET", "/admin/teams/team-a"+tc.query, "root").Body.String()
+			f := formTo(t, body, "/admin/teams/team-a/pools/pool-a")
+			blocks := advancedBlocks(f.HTML)
+			if len(blocks) != 1 {
+				t.Fatalf("the pool form holds %d advanced blocks, want 1:\n%s", len(blocks), f.HTML)
+			}
+			adv := blocks[0]
+			if !strings.Contains(adv, "<summary>Advanced settings</summary>") {
+				t.Errorf("the block has no Advanced settings summary: %.200s", adv)
+			}
+			for _, in := range []string{`name="lifetimeLimit"`, `name="cap.team-a"`} {
+				if !strings.Contains(adv, in) {
+					t.Errorf("the advanced block lacks %s", in)
+				}
+			}
+			outside := strings.Replace(f.HTML, adv, "", 1)
+			for _, in := range []string{`name="access"`, `name="quota"`, `name="csrf_token"`, `formaction="/admin/teams/team-a/pools/pool-a/reset"`} {
+				if !strings.Contains(outside, in) {
+					t.Errorf("%s is hidden in the advanced block", in)
+				}
+			}
+			if got := advancedOpen(adv); got != tc.open {
+				t.Errorf("open = %v, want %v", got, tc.open)
+			}
+		})
+	}
+}

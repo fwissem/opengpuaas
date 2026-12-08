@@ -90,7 +90,7 @@
   {{end}}
   {{if .Exists}}
   {{if .Changed}}<div class="alert alert-warning" role="status">This pool was changed with oc after the last change made here ({{withLocalTimes .ChangedSince}}): the form shows what is set now.</div>{{end}}
-  {{if .NoLifetime}}<div class="alert alert-warning" role="status" id="nolifetime-{{.Name}}">{{.LifetimeNote}}</div>{{end}}
+  {{if .NoLifetime}}<div class="alert alert-warning" role="status" id="nolifetime-{{.Name}}">{{.LifetimeNote}} The field is under "Advanced settings" in the form below.</div>{{end}}
   {{if .BelowLevel}}<div class="alert alert-warning" role="status">{{.BelowLevel}} reservation{{if eq .BelowLevel 1}} on this pool is below the level {{.Level}}: it keeps{{else}}s on this pool are below the level {{.Level}}: they keep{{end}} running and cannot be extended.</div>{{end}}
   <h4>Settings of {{.Title}}</h4>
   <form method="post" action="/admin/pools/{{.Name}}" class="form">
@@ -107,6 +107,13 @@
       <label for="enabled-{{.Name}}">Pool enabled</label>
       <p class="muted">Switching a pool off stops no running reservation: new reservations and renewals are refused.</p>
     </div>
+    <div class="field">
+      <label for="teamQuota-{{.Name}}">Quota per team (GB of GPU memory)</label>
+      <input type="text" inputmode="numeric" id="teamQuota-{{.Name}}" name="teamQuota" value="{{.QuotaField}}" size="8" maxlength="12" placeholder="no limit">
+      <p class="muted">What each team may hold in the pool across all its namespaces, unless its own settings differ. Empty: no limit, the pool's capacity is the only bound. 0: the pool is open and nothing fits. Whole GB, at most 1048576.</p>
+    </div>
+    <details class="advanced"{{if .AdvancedOpen}} open{{end}}>
+    <summary>Advanced settings</summary>
     <div class="field">
       <label for="serviceLevel-{{.Name}}">Service level</label>
       <select id="serviceLevel-{{.Name}}" name="serviceLevel">
@@ -128,11 +135,6 @@
         <option value="WholeCard"{{if .WholeCard}} selected{{end}}>Whole cards: a request names a number of cards on one node</option>
       </select>
       <p class="muted">{{.Holding}} reservation{{if eq .Holding 1}} on this pool keeps its devices{{else}}s on this pool keep their devices{{end}}; new requests follow the new mode.</p>
-    </div>
-    <div class="field">
-      <label for="teamQuota-{{.Name}}">Quota per team (GB of GPU memory)</label>
-      <input type="text" inputmode="numeric" id="teamQuota-{{.Name}}" name="teamQuota" value="{{.QuotaField}}" size="8" maxlength="12" placeholder="no limit">
-      <p class="muted">What each team may hold in the pool across all its namespaces, unless its own settings differ. Empty: no limit, the pool's capacity is the only bound. 0: the pool is open and nothing fits. Whole GB, at most 1048576.</p>
     </div>
     {{if .WholeCard}}
     <p class="muted">A whole-card pool hands out whole cards only: no card is reserved.</p>
@@ -156,6 +158,7 @@
       <p class="muted">A reserved card takes only requests of its full size: smaller requests never land on it. Reservations that run keep their devices.</p>
     </fieldset>
     {{end}}
+    </details>
     <button type="submit" class="btn btn-primary">Save {{.Title}}</button>
   </form>
   {{$p := .}}
@@ -167,6 +170,9 @@
     {{if .HasInForce}}<dt>effectiveFrom</dt><dd>{{withLocalTimes .EffectiveFrom}}</dd>{{end}}
     <dt>Written by</dt><dd>the controller (status.appliedPricing), read-only here</dd>
   </dl>
+  {{if not .Rows}}<div class="alert alert-warning" role="status">No price entry on this pool. Hours reserved here are reported as unpriced, never as 0, until an entry takes effect.</div>{{end}}
+  <details class="advanced"{{if .Rows}} open{{end}}>
+  <summary>Advanced settings: price entries of {{$p.Title}}</summary>
   {{if .Rows}}
   <table class="table table-compact">
     <thead><tr><th scope="col">From</th><th scope="col" class="num">Cost per GB-hour</th>{{if $p.WholeCard}}<th scope="col" class="num">Cost per card-hour</th>{{end}}<th scope="col">State</th><th scope="col">Action</th></tr></thead>
@@ -183,7 +189,7 @@
     {{end}}
     </tbody>
   </table>
-  {{else}}<div class="alert alert-warning" role="status">No price entry on this pool. Hours reserved here are reported as unpriced, never as 0, until an entry takes effect.</div>{{end}}
+  {{end}}
   <form method="post" action="/admin/pools/{{$p.Name}}" class="form">
     <input type="hidden" name="{{$field}}" value="{{$csrf}}">
     <input type="hidden" name="resourceVersion" value="{{$p.Version}}"><input type="hidden" name="generation" value="{{$p.Generation}}">
@@ -205,7 +211,10 @@
     </div>{{end}}
     <button type="submit" class="btn btn-secondary">Add price entry</button>
   </form>
+  </details>
   {{end}}
+  <details class="advanced"{{if .Maintenance.Rows}} open{{end}}>
+  <summary>Advanced settings: maintenance of {{.Title}}</summary>
   <h4 id="maintenance-{{$p.Name}}">Maintenance</h4>
   <p class="muted">A card in maintenance from a date takes no reservation that would still run then, and no renewal past the date; reservations already running keep running and their teams are told. A reservation ending at the date still holds the card through the expiry grace: the card is free from the date plus that grace. Remove the entry when the work is done.</p>
   {{with .Maintenance}}
@@ -255,6 +264,7 @@
   </form>
   {{else}}<p class="muted">No card of this pool carries the card attribute, so none can be put in maintenance from the page.</p>{{end}}
   {{end}}
+  </details>
   {{else}}
   <p class="muted">This pool has no GPUPool object yet: the controller creates it, the portal never does, so there is nothing to edit.</p>
   {{end}}
