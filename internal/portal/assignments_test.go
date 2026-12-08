@@ -890,7 +890,7 @@ func TestFailedOffersRequestAgain(t *testing.T) {
 
 	// The form reads every parameter of the link.
 	form := s.do("GET", "/assign?days=3&namespace=team-b&pool=pool-a&size=20Gi", "alice").Body.String()
-	for _, want := range []string{`<option value="team-b" selected>`, `value="pool-a" checked`, `<option value="20Gi" selected>`} {
+	for _, want := range []string{`name="namespace" value="team-b"`, `value="pool-a" checked`, `<option value="20Gi" selected>`} {
 		if !strings.Contains(form, want) {
 			t.Errorf("the form opened by Request again lacks %s:\n%s", want, mainContent(form))
 		}
@@ -920,7 +920,7 @@ func TestUserPagesUseNoAdminWords(t *testing.T) {
 	failed := reservedAssignment("team-b", "failed", now.Add(-time.Hour), now.Add(71*time.Hour))
 	failed.Status.Phase = v1alpha1.PhaseFailed
 	s.kube.put(failed)
-	for _, path := range []string{"/assign?namespace=team-b", "/assign?namespace=team-b&pool=pool-a", "/assign?namespace=team-b&pool=pool-b", "/namespaces"} {
+	for _, path := range []string{"/assign?namespace=team-b", "/assign?namespace=team-b&pool=pool-a", "/assign?namespace=team-b&pool=pool-b", "/assign?namespace=team-b&pool=pool-a&reserved=failed&joined=yes", "/namespaces"} {
 		text := textOf(mainContent(s.do("GET", path, "alice").Body.String()))
 		text = accessLevel.ReplaceAllString(regexp.MustCompile(`pool-[a-z0-9]+`).ReplaceAllString(text, ""), "")
 		if w := userWords.FindString(text); w != "" {

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -45,6 +46,12 @@ const (
 	fieldDays = "days"
 	// fieldLifetime, set to yes, requests a Lifetime on Assign.
 	fieldLifetime = "lifetime"
+	// fieldReserved is the query parameter that names the reservation a
+	// request just made, for the page it returns to (never a form field).
+	fieldReserved = "reserved"
+	// fieldJoined, set to yes beside fieldReserved, tells that the request
+	// joined a waiting list: it only chooses a sentence of the alert.
+	fieldJoined = "joined"
 	// fieldUID and fieldGeneration carry the assignment the page showed: a
 	// release applies to that object (UID) only, a renewal to that object
 	// with the spec the page showed (metadata.generation, which the
@@ -168,6 +175,8 @@ type assignPage struct {
 	Pools      []PoolOption
 	Pool       string
 	PoolTitle  string
+	// QuotaLeft says what is left of the team's quota in the chosen pool.
+	QuotaLeft string
 	// MaintenanceNote says how many cards of the pool are in maintenance and
 	// from when (Part B): the card is not known before placement.
 	MaintenanceNote string
@@ -210,6 +219,11 @@ type assignPage struct {
 	// Ready tells that a namespace and a pool it has access to are chosen:
 	// the request form is shown.
 	Ready bool
+	// Reserved is the reservation the user just requested, read back for the
+	// top of the page; nil when none is named or the user may not read it.
+	Reserved *AssignmentView
+	// Joined tells that Reserved joined a waiting list when it was requested.
+	Joined bool
 	// Error is shown above the form, escaped.
 	Error string
 	// SizeError is the refusal of the size chosen, shown under the size
@@ -448,7 +462,7 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 			continue
 		}
 		p.Pools[i].Selected = true
-		p.Pool, p.PoolTitle = in.pool, p.Pools[i].Title
+		p.Pool, p.PoolTitle, p.QuotaLeft = in.pool, p.Pools[i].Title, p.Pools[i].Remaining
 		if !p.Pools[i].Access {
 			p.Error = p.Pools[i].Message
 			return p, nil
@@ -675,6 +689,8 @@ func (s *Server) handleAssignPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data.Assign = page
+	page.Reserved = s.reservedView(r, id, page.Namespaces, q.Get(fieldNamespace), q.Get(fieldReserved))
+	page.Joined = q.Get(fieldJoined) == confirmYes
 	s.render(w, r, "assign", data)
 }
 
@@ -948,7 +964,8 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 			return
 		}
 	} else if bad := validation.IsDNS1123Label(name); len(bad) > 0 {
-		fail(http.StatusUnprocessableEntity, "The name must be a DNS label: at most 63 lower-case letters, digits and '-', starting and ending with a letter or digit.")
+		page.NameError = "The name must be a DNS label: at most 63 lower-case letters, digits and '-', starting and ending with a letter or digit."
+		s.renderAssignForm(w, r, id, http.StatusUnprocessableEntity, page)
 		return
 	}
 	ga := &v1alpha1.GPUReservation{
@@ -973,8 +990,8 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 	}
 	if err := s.kube.Create(ctx, ga); err != nil {
 		if apierrors.IsAlreadyExists(err) {
-			page.NameError = "Choose another name."
-			fail(http.StatusConflict, fmt.Sprintf("You already have a reservation named %s in %s; choose another name.", name, in.namespace))
+			page.NameError = fmt.Sprintf("You already have a reservation named %s in %s; choose another name.", name, in.namespace)
+			s.renderAssignForm(w, r, id, http.StatusConflict, page)
 			return
 		}
 		if code, msg, ok := apiRefusal(err); ok {
@@ -988,11 +1005,39 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 	}
 	s.log.Info("assignment created", "user", id.User, "namespace", in.namespace, "name", name, "pool", page.Pool, "request", what,
 		"duration", d.String(), "waitingList", joins)
-	flash := "assigned"
+	// Back to the request page, which shows the new reservation in one alert
+	// (post, redirect, get); no flash, so it is announced once.
+	back := url.Values{fieldNamespace: {in.namespace}, fieldReserved: {name}}
 	if joins {
-		flash = "waiting"
+		back.Set(fieldJoined, confirmYes)
 	}
-	redirectDone(w, r, routeNamespacesPage+"#"+in.namespace+"/"+name, flash)
+	http.Redirect(w, r, routeAssign+"?"+back.Encode(), http.StatusSeeOther)
+}
+
+// reservedView reads back the reservation a request named, for the top of
+// the request page: only in a namespace the user may deploy to and only when
+// she may get that object (the check the release page makes); nil otherwise.
+func (s *Server) reservedView(r *http.Request, id auth.Identity, writable []string, ns, name string) *AssignmentView {
+	if name == "" || !slices.Contains(writable, ns) || len(validation.IsDNS1123Subdomain(name)) > 0 {
+		return nil
+	}
+	ctx := r.Context()
+	if ok, err := s.checker.Can(ctx, id, verbGet, auth.APIGroup, resourceAssignments, ns, name); err != nil || !ok {
+		if err != nil {
+			s.log.Warn("access review failed; the new reservation is not shown", "user", id.User, "namespace", ns, "error", err)
+		}
+		return nil
+	}
+	var ga v1alpha1.GPUReservation
+	if err := s.kube.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &ga); err != nil {
+		if !apierrors.IsNotFound(err) {
+			s.log.Warn("reading the new reservation failed", "user", id.User, "namespace", ns, "name", name, "error", err)
+		}
+		return nil
+	}
+	lv := s.levelOf(ctx, ns)
+	v := s.assignmentView(&ga, true, lv.name, lv.timed, s.now(), s.catalog(ctx))
+	return &v
 }
 
 // requestedDuration is the duration a request names: its duration typed (the
