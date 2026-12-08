@@ -90,17 +90,49 @@
       <span class="status status-{{.StatusIcon}}"><span class="label{{with .StatusClass}} {{.}}{{end}}">{{.Status}}</span></span>
       {{if .CardUnhealthy}}<span class="label label-red">Card unhealthy</span>{{end}}
       {{if and .Maintenance (not .CardUnhealthy)}}<span class="label {{.MaintenanceClass}}">{{withLocalTimes .Maintenance}}</span>{{end}}
-      {{/* One chip about Lifetime (decision 42): the kind when it is settled (Timed, or an active Lifetime), else the state of the request. */}}{{if or (not .Chip) (eq .Kind "Timed")}}<span class="label">{{.Kind}}</span>{{end}}
-      {{if .Chip}}<span class="label{{with .ChipClass}} {{.}}{{end}}">{{.Chip}}</span>{{end}}
-      {{/* The end, said once (decision 37): the date, and the time left while it shows; amber when soon. A Lifetime says "Expires: never" in the facts, a request's note says the date, a releasing one has no end (decision 42). */}}{{if and .ExpiresAt (not .Lifetime) (not .EndsSaid) (not .Freeing)}}<span class="muted">Ends {{template "localtime" .ExpiresAt}}{{if and .EndsIn (not .EndsSoon)}}, in {{.EndsIn}}{{end}}</span>{{if .EndsSoon}} <span class="label label-yellow">in {{.EndsIn}}</span>{{end}}{{end}}
-      {{with .Usage}}{{if .Label}}<span class="label{{with .LabelClass}} {{.}}{{end}}">{{withLocalTimes .Label}}</span>{{end}}{{end}}
       {{.Spark}}
     </div>
+    {{/* One timeline replaces the chips of the kind, the Lifetime request, the end, the time left and the idle state, and the waiting text (proposal, section 4): each fact sits in its step or in the line under it. */}}
+    <ol class="timeline" role="list" aria-label="Progress of {{.Name}}">
+      {{range .Timeline}}<li class="{{.Class}}"{{if .Now}} aria-current="step"{{end}}><span class="timeline-name">{{.Name}}</span><span class="timeline-when">{{if .At}}{{template "localtime" .At}}{{end}}{{if .Text}}{{if .At}}, {{end}}{{withLocalTimes .Text}}{{end}}</span>{{with .Detail}}<span class="timeline-detail">{{withLocalTimes .}}</span>{{end}}{{if .Done}}<span class="visually-hidden"> (done)</span>{{end}}</li>
+      {{end}}
+    </ol>
+    {{with .StatusText}}<p class="timeline-note">{{withLocalTimes (gb .)}}</p>{{end}}
+    {{with .Chip}}{{if eq $a.ChipClass "label-red"}}<div class="alert alert-danger" role="status"><strong>{{.}}</strong></div>{{else if eq $a.ChipClass "label-orange"}}<div class="alert alert-warning" role="status"><strong>{{.}}</strong></div>{{else}}<p class="timeline-note"><strong>{{.}}</strong></p>{{end}}{{end}}
+    {{/* The next action, right under the timeline: Add days (Extend), Request again for a failed one, Release. Every release is confirmed first (decision 45). */}}
+    {{with .RequestAgain}}<p class="timeline-note"><a href="{{.}}">Request again</a> <span class="muted">to fill the request form from this one.</span></p>{{end}}
+    {{if or .CanExtend .CanLifetime .CanRelease .ExtendAtMax}}
+    <div class="actions">
+      {{if .CanExtend}}
+      <form method="post" action="/namespaces/{{$ns.Name}}/assignments/{{.Name}}/extend" class="inline-form">
+        <input type="hidden" name="{{$field}}" value="{{$csrf}}">
+        <input type="hidden" name="uid" value="{{.UID}}">
+        <input type="hidden" name="generation" value="{{.Generation}}">
+        <label for="extend-{{.Anchor}}">Days to add</label>
+        <input type="number" id="extend-{{.Anchor}}" name="days" value="{{.ExtendDefault}}" min="{{.ExtendMin}}" max="{{.ExtendMax}}" step="1" required>
+        <button type="submit" class="btn btn-secondary">Extend</button>
+        <span class="muted">{{withLocalTimes .ExtendBound}}</span>
+      </form>
+      {{else if .ExtendAtMax}}<span class="muted">{{.ExtendAtMax}}</span>
+      {{end}}
+      {{if .CanLifetime}}
+      <form method="post" action="/namespaces/{{$ns.Name}}/assignments/{{.Name}}/lifetime" class="inline-form">
+        <input type="hidden" name="{{$field}}" value="{{$csrf}}">
+        <input type="hidden" name="uid" value="{{.UID}}">
+        <input type="hidden" name="generation" value="{{.Generation}}">
+        <button type="submit" class="btn btn-secondary">Request Lifetime</button>
+        <span class="muted">{{with .LifetimeNote}}{{.}}{{else}}never expires once an administrator approves it; runs as Timed until then{{end}}</span>
+      </form>
+      {{end}}
+      {{if .CanRelease}}
+      <a class="btn btn-danger" href="/namespaces/{{$ns.Name}}/assignments/{{.Name}}/release?uid={{.UID}}">Release…</a>
+      {{end}}
+    </div>
+    {{end}}
     {{with .Usage}}{{if .Banner}}<div class="alert alert-warning" role="status">{{withLocalTimes .Banner}}</div>{{end}}{{end}}
     {{if .StopNow}}<div class="alert alert-warning" role="status">Freeing the GPU: its pods are being stopped now, each within its own termination grace period; the GPU is then free for others.</div>
     {{else if .StopText}}<div class="alert alert-warning" role="status">Freeing the GPU: pods still use it. Unless they stop first, they are stopped on {{template "localtime" .DeleteAfter}}, each within its own termination grace period; the GPU is then free for others.</div>
     {{else if .Expired}}<div class="alert alert-warning" role="status">Ending: this reservation's time is over. {{if .DeleteText}}Unless it is renewed, its pods are stopped on {{template "localtime" .DeleteAfter}}{{else}}Unless it is renewed, its pods are stopped when its grace period ends{{end}} and the GPU is freed. Until then the workload keeps running.{{with .ConsumerPods}} Pods using it: {{range $i, $p := .}}{{if $i}}, {{end}}<code>{{$p.Name}}</code>{{end}}.{{end}}</div>{{end}}
-    {{with .RequestAgain}}<p><a href="{{.}}">Request again</a> <span class="muted">to fill the request form from this one.</span></p>{{end}}
     {{if .Notice}}<div class="alert alert-warning" role="status">{{withLocalTimes (gb .Notice)}}</div>{{end}}
     {{range .Holds}}<div class="alert alert-warning" role="status">{{withLocalTimes (gb .)}}</div>{{end}}
     {{with .ChipNote}}<div class="alert alert-info" role="status">{{withLocalTimes (gb .)}}</div>{{end}}
@@ -135,7 +167,6 @@
     {{end}}
     <dl class="facts">
       <dt>GPU type and slice</dt><dd>{{.PoolTitle}}, {{if .Cards}}{{.Cards}} whole card{{if ne .Cards 1}}s{{end}}{{else if .WholeCard}}1 card{{else}}{{gb .Memory}}{{end}}</dd>
-      {{/* The status in the portal's words (decision 42): nothing for a Reserved one; the raw names stay under Raw names. */}}{{if .StatusText}}<dt>Status</dt><dd>{{withLocalTimes (gb .StatusText)}}</dd>{{end}}
       {{if or .ReadableDevice .Device}}<dt>Device</dt><dd>{{if .ReadableDevice}}{{.ReadableDevice}}{{else}}{{.Device}}{{if .Model}} <span class="muted">{{.Model}}</span>{{end}}{{end}}
         <details><summary>Raw names</summary>
           <dl class="facts"><dt>DeviceClass</dt><dd><code>{{.Pool}}</code></dd>{{if .Device}}<dt>Device</dt><dd><code>{{.Device}}</code></dd>{{end}}{{if .Model}}<dt>Model</dt><dd><code>{{.Model}}</code></dd>{{end}}{{if .Card}}<dt>Card</dt><dd><code>{{.Card}}</code></dd>{{end}}</dl>
@@ -143,7 +174,6 @@
       <dt>Pods using it</dt><dd>{{.Consumers}}</dd>
       <dt>Requested by</dt><dd>{{if .Requester}}{{.Requester}}{{else}}<span class="muted">(created with oc)</span>{{end}}</dd>
       <dt>Created</dt><dd>{{template "localtime" .CreatedAt}}{{if not .Lifetime}}, for {{days .Duration}}{{end}}</dd>
-      {{if .Lifetime}}<dt>Expires</dt><dd>never</dd>{{else if and (not .ExpiresAt) .InFlight}}<dt>Ends</dt><dd>set once it is placed</dd>{{end}}
       {{if .DeleteText}}<dt>Will be deleted on</dt><dd>{{template "localtime" .DeleteAfter}}</dd>{{end}}
       {{if .StopNow}}<dt>Pods</dt><dd>being stopped now</dd>{{else if .StopText}}<dt>Pods stopped on</dt><dd>{{template "localtime" .DeleteAfter}}</dd>{{end}}
       {{if .ClaimName}}<dt>Claim</dt><dd><code>{{.ClaimName}}</code></dd>{{end}}
@@ -159,34 +189,6 @@
       </div>
       <p class="muted"><a href="/help#examples-that-use-your-reservation">More examples</a>: a notebook, vLLM and Triton.</p>
     </details>
-    {{end}}
-    {{if or .CanExtend .CanLifetime .CanRelease .ExtendAtMax}}
-    <div class="actions">
-      {{if .CanExtend}}
-      <form method="post" action="/namespaces/{{$ns.Name}}/assignments/{{.Name}}/extend" class="inline-form">
-        <input type="hidden" name="{{$field}}" value="{{$csrf}}">
-        <input type="hidden" name="uid" value="{{.UID}}">
-        <input type="hidden" name="generation" value="{{.Generation}}">
-        <label for="extend-{{.Anchor}}">Days to add</label>
-        <input type="number" id="extend-{{.Anchor}}" name="days" value="{{.ExtendDefault}}" min="{{.ExtendMin}}" max="{{.ExtendMax}}" step="1" required>
-        <button type="submit" class="btn btn-secondary">Extend</button>
-        <span class="muted">{{withLocalTimes .ExtendBound}}</span>
-      </form>
-      {{else if .ExtendAtMax}}<span class="muted">{{.ExtendAtMax}}</span>
-      {{end}}
-      {{if .CanLifetime}}
-      <form method="post" action="/namespaces/{{$ns.Name}}/assignments/{{.Name}}/lifetime" class="inline-form">
-        <input type="hidden" name="{{$field}}" value="{{$csrf}}">
-        <input type="hidden" name="uid" value="{{.UID}}">
-        <input type="hidden" name="generation" value="{{.Generation}}">
-        <button type="submit" class="btn btn-secondary">Request Lifetime</button>
-        <span class="muted">{{with .LifetimeNote}}{{.}}{{else}}never expires once an administrator approves it; runs as Timed until then{{end}}</span>
-      </form>
-      {{end}}
-      {{/* Every release is confirmed first (decision 45). */}}{{if .CanRelease}}
-      <a class="btn btn-danger" href="/namespaces/{{$ns.Name}}/assignments/{{.Name}}/release?uid={{.UID}}">Release…</a>
-      {{end}}
-    </div>
     {{end}}
   </div>
   {{else}}

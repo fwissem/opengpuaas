@@ -135,7 +135,13 @@ func sayActivitySourceDown(views []NamespaceView, every []v1alpha1.GPUReservatio
 	}
 	for i := range views {
 		for j := range views[i].Assignments {
-			if u := views[i].Assignments[j].Usage; u != nil && u.State == usageUnknown && u.Label != "" {
+			a := &views[i].Assignments[j]
+			if u := a.Usage; u != nil && u.State == usageUnknown && u.Label != "" {
+				for k := range a.Timeline {
+					if a.Timeline[k].Detail == u.Label {
+						a.Timeline[k].Detail = ""
+					}
+				}
 				u.Label, u.Note = "", sourceDownText(since)
 			}
 		}
