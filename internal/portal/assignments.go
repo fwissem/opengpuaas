@@ -781,7 +781,8 @@ func (s TimelineStep) Class() string {
 // place in the waiting list, the time left, Lifetime never ends, idle) sit in
 // the steps. heldSince is the zero time when the controller did not say.
 func timelineOf(v *AssignmentView, heldSince time.Time) []TimelineStep {
-	steps := []TimelineStep{{Name: "Requested", At: &v.CreatedAt}, {Name: "Waiting"}, {Name: "GPU held"}, {Name: "Ends"}}
+	created := v.CreatedAt
+	steps := []TimelineStep{{Name: "Requested", At: &created}, {Name: "Waiting"}, {Name: "GPU held"}, {Name: "Ends"}}
 	cur := 2
 	switch v.Status {
 	case statusFailed:
@@ -808,7 +809,7 @@ func timelineOf(v *AssignmentView, heldSince time.Time) []TimelineStep {
 			steps[1].Text = "waited " + leftText(wait)
 		}
 	}
-	if u := v.Usage; u != nil && u.Label != "" && cur == 2 {
+	if u := v.Usage; u != nil && u.Label != "" && cur >= 2 {
 		steps[2].Detail, steps[2].Warn = u.Label, u.LabelClass != ""
 	}
 	end := &steps[3]
@@ -828,6 +829,10 @@ func timelineOf(v *AssignmentView, heldSince time.Time) []TimelineStep {
 		}
 	case v.InFlight:
 		end.Text = "set once it is placed"
+	}
+	// The kind stays on the page: until a Lifetime is active the reservation is Timed, and says so under its end.
+	if !v.Lifetime && v.Status != statusFailed && !v.Freeing {
+		end.Detail = "Timed"
 	}
 	return steps
 }

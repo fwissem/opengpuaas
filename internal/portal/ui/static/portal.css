@@ -561,6 +561,7 @@ input[type="text"][inputmode], .table input[type="text"] { min-width: 11rem; }
 .timeline-warn { border-block-start-color: var(--gp-amber-edge); }
 .timeline-warn .timeline-when, .timeline-warn .timeline-detail { color: var(--gp-amber-fg); background: var(--gp-amber-bg); border-radius: var(--gp-radius); padding-inline: var(--gp-s1); }
 .timeline-note { margin: 0 0 var(--gp-s2); }
+.visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 .pool-free { font-weight: var(--pf-t--global--font--weight--body--bold); }
 
 /* 9. The slice blocks (decisions 9, 34 and 37): one block per slice, its
