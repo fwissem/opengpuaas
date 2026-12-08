@@ -1259,3 +1259,131 @@ func TestAdminPagesShowUnhealthyCards(t *testing.T) {
 		}
 	}
 }
+
+// advancedBlocks returns the <details class="advanced"> blocks of html, each
+// from its opening tag to its closing tag (they do not nest).
+func advancedBlocks(html string) []string {
+	var out []string
+	for rest := html; ; {
+		i := strings.Index(rest, `<details class="advanced"`)
+		if i < 0 {
+			return out
+		}
+		j := strings.Index(rest[i:], "</details>")
+		if j < 0 {
+			return out
+		}
+		end := i + j + len("</details>")
+		out = append(out, rest[i:end])
+		rest = rest[end:]
+	}
+}
+
+// advancedOpen tells whether the block starts with its open attribute.
+func advancedOpen(block string) bool {
+	return strings.Contains(block[:strings.Index(block, ">")], " open")
+}
+
+// blockWith returns the advanced block that holds want.
+func blockWith(t *testing.T, body, want string) string {
+	t.Helper()
+	for _, b := range advancedBlocks(body) {
+		if strings.Contains(b, want) {
+			return b
+		}
+	}
+	t.Fatalf("no advanced block holds %q", want)
+	return ""
+}
+
+// TestAdminPoolFormKeepsTheAdvancedFieldsBehindOneSwitch: the service level,
+// the lifetime limit, the mode and the reserved cards sit in one native
+// details of the pool's form; the display name, the switch and the quota stay
+// in sight. The details is closed while all of them hold their default and
+// open as soon as one is set, so that nothing set is hidden.
+func TestAdminPoolFormKeepsTheAdvancedFieldsBehindOneSwitch(t *testing.T) {
+	t.Parallel()
+	limit := resource.MustParse("40Gi")
+	for _, tc := range []struct {
+		name   string
+		mutate func(*v1alpha1.GPUPoolSpec)
+		query  string
+		open   bool
+	}{
+		{name: "defaults", mutate: func(*v1alpha1.GPUPoolSpec) {}},
+		{name: "grant only", mutate: func(sp *v1alpha1.GPUPoolSpec) { sp.Default = false }, open: true},
+		{name: "a level", mutate: func(sp *v1alpha1.GPUPoolSpec) { sp.Default, sp.Level = false, "2" }, open: true},
+		{name: "a lifetime limit", mutate: func(sp *v1alpha1.GPUPoolSpec) { sp.LifetimeLimit = &limit }, open: true},
+		{name: "whole cards", mutate: func(sp *v1alpha1.GPUPoolSpec) { sp.Mode = v1alpha1.PoolModeWholeCard }, open: true},
+		{name: "opened from approvals", mutate: func(*v1alpha1.GPUPoolSpec) {}, query: "?pool=pool-a&lifetime=40&back=approvals", open: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newWriteServer(t)
+			sp := &s.kube.gpuPools[0].Spec
+			sp.Default, sp.Level, sp.LifetimeLimit, sp.Mode, sp.WholeCardOnlyCards = true, "", nil, "", nil
+			tc.mutate(sp)
+			body := s.do("GET", "/admin/pools"+tc.query, "root").Body.String()
+			f := formTo(t, body, "/admin/pools/pool-a")
+			blocks := advancedBlocks(f.HTML)
+			if len(blocks) != 1 {
+				t.Fatalf("the pool form holds %d advanced blocks, want 1:\n%s", len(blocks), f.HTML)
+			}
+			adv := blocks[0]
+			if !strings.Contains(adv, "<summary>Advanced settings</summary>") {
+				t.Errorf("the block has no Advanced settings summary: %.200s", adv)
+			}
+			reserved := "Cards reserved for whole-card use"
+			if tc.name == "whole cards" {
+				reserved = "A whole-card pool hands out whole cards only"
+			}
+			for _, in := range []string{`name="serviceLevel"`, `name="lifetimeLimit"`, `name="mode"`, reserved} {
+				if !strings.Contains(adv, in) {
+					t.Errorf("the advanced block lacks %s", in)
+				}
+			}
+			outside := strings.Replace(f.HTML, adv, "", 1)
+			for _, in := range []string{`name="displayName"`, `name="enabled"`, `name="teamQuota"`, `name="csrf_token"`, `type="submit"`} {
+				if !strings.Contains(outside, in) {
+					t.Errorf("%s is hidden in the advanced block", in)
+				}
+			}
+			if got := advancedOpen(adv); got != tc.open {
+				t.Errorf("open = %v, want %v", got, tc.open)
+			}
+		})
+	}
+}
+
+// TestAdminPoolPriceWeightsAndMaintenanceAreBehindTheirOwnSwitch: each of the
+// two blocks is one details, closed while the pool has no entry and open when
+// it has one.
+func TestAdminPoolPriceWeightsAndMaintenanceAreBehindTheirOwnSwitch(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, anchor string
+		set          func(*v1alpha1.GPUPoolSpec)
+	}{
+		{"price weights", `id="pricing-pool-a"`, func(sp *v1alpha1.GPUPoolSpec) {
+			sp.Pricing = []v1alpha1.PriceWeight{{From: metav1.NewTime(time.Date(2999, 1, 1, 0, 0, 0, 0, time.UTC)), CostPerGBHour: "0.4"}}
+		}},
+		{"maintenance", `id="maintenance-pool-a"`, func(sp *v1alpha1.GPUPoolSpec) {
+			sp.Maintenance = []v1alpha1.CardMaintenance{{Card: "GPU-0", From: metav1.NewTime(time.Date(2999, 1, 1, 0, 0, 0, 0, time.UTC))}}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newWriteServer(t)
+			closed := blockWith(t, s.do("GET", "/admin/pools", "root").Body.String(), tc.anchor)
+			if advancedOpen(closed) || !strings.Contains(closed, "<summary>Advanced settings: ") {
+				t.Errorf("a pool without an entry: block opens or lacks its summary: %.200s", closed)
+			}
+			s.kube.mu.Lock()
+			tc.set(&s.kube.gpuPools[0].Spec)
+			s.kube.mu.Unlock()
+			if open := blockWith(t, s.do("GET", "/admin/pools", "root").Body.String(), tc.anchor); !advancedOpen(open) {
+				t.Errorf("a pool with an entry hides it: %.200s", open)
+			}
+		})
+	}
+}

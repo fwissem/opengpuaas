@@ -577,6 +577,16 @@ type poolAdmin struct {
 	DemandSince *time.Time
 }
 
+// AdvancedOpen tells that the pool's advanced fields (service level, lifetime
+// limit, mode, reserved cards) hold something other than their defaults, or
+// that the form was opened from Approvals: the page then draws them open, so
+// that a value that is set is never hidden. The defaults are an open pool, no
+// lifetime limit, the sliced mode and no reserved card.
+func (p poolAdmin) AdvancedOpen() bool {
+	return !p.Default || p.Level != "" || !p.NoLifetime || p.WholeCard || p.Prefill ||
+		slices.ContainsFunc(p.Reserve, func(b reserveBox) bool { return b.Checked })
+}
+
 // cardLayout is a card of the Pools page with its fixed layout drawn as a
 // slice bar: its slices, and the reservations on it whose slice is no longer
 // published.

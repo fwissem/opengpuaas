@@ -882,6 +882,12 @@ input[type="radio"], input[type="checkbox"] { accent-color: var(--gp-accent); }
 .filters .filter { display: inline-flex; align-items: center; gap: var(--gp-s2); }
 .inline-form fieldset { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--gp-s2); min-width: 0; margin: 0; padding: 0; border: 0; }
 .card > p + :is(.table, .filters), .card > .table + h4 { margin-block-start: var(--gp-s3); }
+/* The advanced settings of a form or a block: one native switch, closed until something in it is set. */
+details.advanced { margin-block: var(--gp-s3); padding-block: var(--gp-s2); border-block: 1px solid var(--gp-line); }
+details.advanced > summary { font-weight: var(--pf-t--global--font--weight--body--bold); }
+details.advanced[open] > summary { margin-block-end: var(--gp-s3); }
+details.advanced > :is(h4, .field):first-of-type { margin-block-start: 0; }
+details.advanced + .actions { margin-block-start: 0; border-block-start: 0; }
 
 /* 18. User pages. */
 .steps-row > :only-child { grid-column: 1 / -1; }

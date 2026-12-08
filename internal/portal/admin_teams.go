@@ -251,6 +251,14 @@ type teamPoolForm struct {
 	Prefill bool
 }
 
+// AdvancedOpen tells that the team has a lifetime limit override or a
+// namespace cap in the pool, or that the form was opened from Approvals: the
+// page then draws the advanced fields open, so that a value that is set is
+// never hidden.
+func (f teamPoolForm) AdvancedOpen() bool {
+	return f.Lifetime != "" || f.Prefill || slices.ContainsFunc(f.Caps, func(c capField) bool { return c.Value != "" })
+}
+
 // adminTeamPage is the data of a team's page.
 type adminTeamPage struct {
 	Team, Org  string

@@ -85,6 +85,13 @@
       <p class="muted">Switching a pool off stops no running reservation: new reservations and renewals are refused.</p>
     </div>
     <div class="field">
+      <label for="teamQuota-{{.Name}}">Quota per team (GB of GPU memory)</label>
+      <input type="text" inputmode="numeric" id="teamQuota-{{.Name}}" name="teamQuota" value="{{.QuotaField}}" size="8" maxlength="12" placeholder="no limit">
+      <p class="muted">What each team may hold in the pool across all its namespaces, unless its own settings differ. Empty: no limit, the pool's capacity is the only bound. 0: the pool is open and nothing fits. Whole GB, at most 1048576.</p>
+    </div>
+    <details class="advanced"{{if .AdvancedOpen}} open{{end}}>
+    <summary>Advanced settings</summary>
+    <div class="field">
       <label for="serviceLevel-{{.Name}}">Service level</label>
       <select id="serviceLevel-{{.Name}}" name="serviceLevel">
         {{range .ServiceLevels}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Text}}</option>
@@ -105,11 +112,6 @@
         <option value="WholeCard"{{if .WholeCard}} selected{{end}}>Whole cards: a request names a number of cards on one node</option>
       </select>
       <p class="muted">{{.Holding}} reservation{{if eq .Holding 1}} on this pool keeps its devices{{else}}s on this pool keep their devices{{end}}; new requests follow the new mode.</p>
-    </div>
-    <div class="field">
-      <label for="teamQuota-{{.Name}}">Quota per team (GB of GPU memory)</label>
-      <input type="text" inputmode="numeric" id="teamQuota-{{.Name}}" name="teamQuota" value="{{.QuotaField}}" size="8" maxlength="12" placeholder="no limit">
-      <p class="muted">What each team may hold in the pool across all its namespaces, unless its own settings differ. Empty: no limit, the pool's capacity is the only bound. 0: the pool is open and nothing fits. Whole GB, at most 1048576.</p>
     </div>
     {{if .WholeCard}}
     <p class="muted">A whole-card pool hands out whole cards only: no card is reserved.</p>
@@ -133,9 +135,12 @@
       <p class="muted">A reserved card takes only requests of its full size: smaller requests never land on it. Reservations that run keep their devices.</p>
     </fieldset>
     {{end}}
+    </details>
     <button type="submit" class="btn btn-primary">Save {{.Title}}</button>
   </form>
   {{$p := .}}
+  <details class="advanced"{{if .Pricing.Rows}} open{{end}}>
+  <summary>Advanced settings: price weights of {{.Title}}</summary>
   <h4 id="pricing-{{.Name}}">Price weights of {{.Title}}</h4>
   <p class="muted">Every hour is priced at the weight in force at that hour. A new entry applies from 00:00 UTC of its day; hours already counted keep the weight they had, so a change never rewrites the past. The product computes cost units, never money.</p>
   {{with .Pricing}}
@@ -183,6 +188,9 @@
     <button type="submit" class="btn btn-secondary">Add price entry</button>
   </form>
   {{end}}
+  </details>
+  <details class="advanced"{{if .Maintenance.Rows}} open{{end}}>
+  <summary>Advanced settings: maintenance of {{.Title}}</summary>
   <h4 id="maintenance-{{$p.Name}}">Maintenance</h4>
   <p class="muted">A card in maintenance from a date takes no reservation that would still run then, and no renewal past the date; reservations already running keep running and their teams are told. A reservation ending at the date still holds the card through the expiry grace: the card is free from the date plus that grace. Remove the entry when the work is done.</p>
   {{with .Maintenance}}
@@ -232,6 +240,7 @@
   </form>
   {{else}}<p class="muted">No card of this pool carries the card attribute, so none can be put in maintenance from the page.</p>{{end}}
   {{end}}
+  </details>
   {{else}}
   <p class="muted">This pool has no GPUPool object yet: the controller creates it, the portal never does, so there is nothing to edit.</p>
   {{end}}
