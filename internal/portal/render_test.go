@@ -173,6 +173,32 @@ func renderPagesToDir(t *testing.T, dir string) {
 	pages["alice refused size /assign"] = q.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "80Gi", "1h", ""), true).Body.String()
 	pages["alice bad name /assign"] = c.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", "x y"), true).Body.String()
 	pages["alice quota /namespaces"] = q.do(http.MethodGet, "/namespaces", "alice").Body.String()
+	// The wording of the states (proposal 1): Ready to use, Waiting, Ending,
+	// Freeing the GPU, Failed with Request again, a Lifetime request awaiting
+	// approval; and a refusal page in the user's words.
+	w := newTestServer(t)
+	wNow := w.clk.Now()
+	w.kube.put(reservedAssignment("team-b", "ready", wNow.Add(-time.Hour), wNow.Add(23*time.Hour)))
+	w.kube.put(waitingAssignment(w, "queued", 2, 3))
+	ending := reservedAssignment("team-b", "ending", wNow.Add(-48*time.Hour), wNow.Add(-time.Hour))
+	ending.Status.Phase = v1alpha1.PhaseExpired
+	ending.Status.DeleteAfter = &metav1.Time{Time: wNow.Add(71 * time.Hour)}
+	w.kube.put(ending)
+	freeing := reservedAssignment("team-b", "freeing", wNow.Add(-time.Hour), wNow.Add(5*time.Hour))
+	freeing.DeletionTimestamp = &metav1.Time{Time: wNow}
+	freeing.Finalizers = []string{"opengpuaas.io/release"}
+	freeing.Status.Phase = v1alpha1.PhaseReleasing
+	freeing.Status.DeleteAfter = &metav1.Time{Time: wNow.Add(77 * time.Hour)}
+	w.kube.put(freeing)
+	failed := reservedAssignment("team-b", "failed", wNow.Add(-time.Hour), wNow.Add(71*time.Hour))
+	failed.Status.Phase = v1alpha1.PhaseFailed
+	w.kube.put(failed)
+	waitingLifetimeRequest(w, "team-b", "wanted")
+	pages["alice states /namespaces"] = w.do(http.MethodGet, "/namespaces", "alice").Body.String()
+	pages["root states /admin"] = w.do(http.MethodGet, "/admin", "root").Body.String()
+	n := quotaFixture(t)
+	setLevel(n, "team-b", "")
+	pages["alice no access refusal /assign"] = n.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", ""), true).Body.String()
 	// The usage charts (decision 38): a slice gone idle with its release
 	// scheduled, whole cards at work with their power and a gap in the
 	// readings, and a reservation without a reading yet; 24 hours and 14

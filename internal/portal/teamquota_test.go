@@ -114,14 +114,14 @@ func TestNamespacesShowsTeamQuota(t *testing.T) {
 		t.Errorf("the page does not say when the figures are from:\n%s", textOf(mainContent(body)))
 	}
 	a := textOf(quotaRow(t, body, "team-b", "pool-a"))
-	for _, want := range []string{"open, default pool", "80 GB", "100 GB", "20 GB"} {
+	for _, want := range []string{"open to every team (default)", "80 GB", "100 GB", "20 GB"} {
 		if !strings.Contains(a, want) {
 			t.Errorf("pool-a row lacks %q: %s", want, a)
 		}
 	}
 	b := textOf(quotaRow(t, body, "team-b", "pool-b"))
 	// Decision 42: the unit on a use of 0, "no limit" as the remainder.
-	if !strings.Contains(b, "open, default pool") || strings.Count(b, "no limit") != 2 || !strings.Contains(b, "0 GB") {
+	if !strings.Contains(b, "open to every team (default)") || strings.Count(b, "no limit") != 2 || !strings.Contains(b, "0 GB") {
 		t.Errorf("pool-b row: %s", b)
 	}
 	if strings.Count(body, "Figures as of") != 1 || !strings.Contains(body, "; they can trail the cluster by a moment.") || strings.Contains(body, "The controller decides") {
@@ -143,7 +143,7 @@ func TestNamespacesAccessPerPool(t *testing.T) {
 		change func(s testServer)
 		want   string
 	}{
-		{"default pool", func(testServer) {}, "open, default pool"},
+		{"default pool", func(testServer) {}, "open to every team (default)"},
 		{"granted", func(s testServer) {
 			setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { sp.Default = false })
 			setTeamPool(s, func(_ *v1alpha1.GPUTeamSpec, p *v1alpha1.TeamPool) { p.Access = v1alpha1.PoolAccessOn })
@@ -156,7 +156,7 @@ func TestNamespacesAccessPerPool(t *testing.T) {
 		}, "not granted to your team"},
 		{"pool disabled", func(s testServer) {
 			setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { sp.Enabled = false })
-		}, "pool disabled"},
+		}, "switched off"},
 		{"team switched off", func(s testServer) {
 			setTeamPool(s, func(sp *v1alpha1.GPUTeamSpec, _ *v1alpha1.TeamPool) { sp.Enabled = false })
 		}, "team switched off"},
@@ -194,7 +194,7 @@ func TestNamespacesShowsNamespaceCap(t *testing.T) {
 		p.NamespaceCaps = []v1alpha1.NamespaceCap{{Namespace: "team-b", Memory: qty("30Gi")}}
 	})
 	body := namespacesBody(t, s)
-	if row := textOf(quotaRow(t, body, "team-b", "pool-a")); !strings.Contains(row, "holds 20 GB of its cap of 30 GB") {
+	if row := textOf(quotaRow(t, body, "team-b", "pool-a")); !strings.Contains(row, "holds 20 GB of its limit of 30 GB") {
 		t.Errorf("the namespace cap is not shown: %s", row)
 	}
 	if other := textOf(quotaRow(t, body, "team-b", "pool-b")); strings.Contains(other, "cap") {
@@ -210,14 +210,17 @@ func TestNamespacesShowsNamespaceCap(t *testing.T) {
 func TestQuotaBarStates(t *testing.T) {
 	t.Parallel()
 	s := quotaFixture(t)
+	// The administrator's team page keeps its words; My namespaces says it
+	// without "quota" or "pool".
 	const reached = "Quota reached: no new reservation in this pool until the team frees some"
+	const reachedUser = "Limit reached: no new reservation of this GPU type until the team frees some"
 	if row := quotaRow(t, namespacesBody(t, s), "team-b", "pool-b"); strings.Contains(row, "<progress") {
 		t.Errorf("a bar without a limit: %s", row)
 	}
 	for _, tt := range []struct{ limit, bar, words string }{
 		{"200Gi", `<progress class="bar" max="100" value="40">`, ""},
 		{"100Gi", `<progress class="bar bar-warn" max="100" value="80">`, ""},
-		{"80Gi", `<progress class="bar bar-over" max="100" value="100">`, reached},
+		{"80Gi", `<progress class="bar bar-over" max="100" value="100">`, reachedUser},
 		{"50Gi", `<progress class="bar bar-over" max="100" value="100">`, "over by 30 GB"},
 	} {
 		setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { q := qty(tt.limit); sp.TeamQuota = &q })
@@ -226,7 +229,7 @@ func TestQuotaBarStates(t *testing.T) {
 		if !strings.Contains(row, tt.bar) || !strings.Contains(textOf(row), tt.words) {
 			t.Errorf("limit %s: want %s and %q in %s", tt.limit, tt.bar, tt.words, row)
 		}
-		if tt.words == "" && strings.Contains(row, "Quota reached") {
+		if tt.words == "" && strings.Contains(row, "Limit reached") {
 			t.Errorf("limit %s: the words of a full quota: %s", tt.limit, textOf(row))
 		}
 		// The team page says the same, "Quota reached" at the limit and over it.
@@ -272,7 +275,7 @@ func TestNamespacesPoolFiguresFailSafely(t *testing.T) {
 		s.kube.listErrs = map[string]error{"*v1alpha1.GPUTeamList": http.ErrAbortHandler}
 		body := namespacesBody(t, s)
 		card := cardOf(t, body, "team-b")
-		if !strings.Contains(textOf(card), "quota of the team cannot be read now") || quotaRow(t, body, "team-b", "pool-a") != "" {
+		if !strings.Contains(textOf(card), "limit of the team cannot be read now") || quotaRow(t, body, "team-b", "pool-a") != "" {
 			t.Errorf("GPUTeams failing: %s", textOf(card))
 		}
 	})
@@ -284,7 +287,7 @@ func TestNamespacesPoolFiguresFailSafely(t *testing.T) {
 		s.invr.mu.Unlock()
 		body := namespacesBody(t, s)
 		card := cardOf(t, body, "team-b")
-		if !strings.Contains(textOf(card), "quota of the team cannot be read now") || quotaRow(t, body, "team-b", "pool-a") != "" {
+		if !strings.Contains(textOf(card), "limit of the team cannot be read now") || quotaRow(t, body, "team-b", "pool-a") != "" {
 			t.Errorf("inventory failing: %s", textOf(card))
 		}
 	})
@@ -301,15 +304,15 @@ func TestNamespacesBannersForPoolAccessAndQuota(t *testing.T) {
 		want string
 	}{
 		{"switched off", metav1.Condition{Type: v1alpha1.ConditionPoolAccess, Status: "False", Reason: v1alpha1.ReasonSwitchedOff},
-			"cannot be renewed: the pool is switched off for the team"},
+			"cannot be renewed: the GPU type is switched off for the team"},
 		{"not granted", metav1.Condition{Type: v1alpha1.ConditionPoolAccess, Status: "False", Reason: v1alpha1.ReasonNotGranted},
-			"cannot be renewed: the pool is not open to the team"},
+			"cannot be renewed: the team has no access to the GPU type"},
 		{"over quota", metav1.Condition{Type: v1alpha1.ConditionWithinQuota, Status: "False", Reason: v1alpha1.ReasonOverQuota},
-			"cannot be renewed: the team is over its quota in the pool"},
+			"cannot be renewed: the team is over its limit in the GPU type"},
 		{"over cap", metav1.Condition{Type: v1alpha1.ConditionWithinQuota, Status: "False", Reason: v1alpha1.ReasonOverNamespaceCap},
-			"cannot be renewed: the namespace is over its cap in the pool"},
+			"cannot be renewed: the namespace is over its limit in the GPU type"},
 		{"unreadable", metav1.Condition{Type: v1alpha1.ConditionPoolAccess, Status: "Unknown", Reason: v1alpha1.ReasonAccessUnreadable},
-			"Renewal held: whether the pool is open to the team cannot be checked now"},
+			"Renewal held: whether the GPU type is open to the team cannot be checked now"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -403,8 +406,8 @@ func TestAssignListsOpenPoolsFirstWithRemaining(t *testing.T) {
 		t.Error("the open pool is disabled")
 	}
 	closed := poolChoice(t, body, "pool-a")
-	if !strings.Contains(poolRadio(t, body, "pool-a"), "disabled") || !strings.Contains(closed, v1alpha1.ReasonNotGranted) ||
-		!strings.Contains(closed, "pool pool-a is not open to team team-b") {
+	if !strings.Contains(poolRadio(t, body, "pool-a"), "disabled") || !strings.Contains(closed, "Not available to your team") ||
+		!strings.Contains(closed, "Team team-b has no access to GPU type SIM-A 80 GB") {
 		t.Errorf("pool-a: %s", closed)
 	}
 }
@@ -421,29 +424,31 @@ func TestAssignClosedPoolsAreDisabledWithTheReason(t *testing.T) {
 	}{
 		{"pool disabled", func(s testServer) {
 			setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { sp.Enabled = false })
-		}, v1alpha1.ReasonPoolDisabled, "pool pool-a is switched off by an administrator"},
+		}, "Switched off", "GPU type SIM-A 80" + nb + "GB is switched off by an administrator"},
 		{"switched off for the team", func(s testServer) {
 			setTeamPool(s, func(_ *v1alpha1.GPUTeamSpec, p *v1alpha1.TeamPool) { p.Access = v1alpha1.PoolAccessOff })
-		}, v1alpha1.ReasonSwitchedOff, fmt.Sprintf(pools.SwitchedOffMessage, "pool-a", "team-b")},
+		}, "Switched off for your team", "GPU type SIM-A 80" + nb + "GB is switched off for team team-b: ask your portal administrator to switch it on"},
 		{"not granted", func(s testServer) {
 			setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { sp.Default = false })
-		}, v1alpha1.ReasonNotGranted, fmt.Sprintf(pools.NotGrantedMessage, "pool-a", "team-b")},
+		}, "Not available to your team", "Team team-b has no access to GPU type SIM-A 80" + nb + "GB: ask your portal administrator to give the team access, or to make it a default type"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			s := quotaFixture(t)
 			tc.change(s)
+			// textOf folds the no-break space the page writes in a size.
+			text := strings.ReplaceAll(tc.text, nb, " ")
 			body := s.do("GET", "/assign?namespace=team-b", "alice").Body.String()
 			if got := poolChoice(t, body, "pool-a"); !strings.Contains(poolRadio(t, body, "pool-a"), "disabled") ||
-				!strings.Contains(got, tc.reason) || !strings.Contains(got, tc.text) {
+				!strings.Contains(got, tc.reason) || !strings.Contains(got, text) {
 				t.Errorf("pool-a: %s", got)
 			}
 			body = s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
-			if !strings.Contains(textOf(body), tc.text) || strings.Contains(mainContent(body), `method="post"`) {
+			if !strings.Contains(textOf(body), text) || strings.Contains(mainContent(body), `method="post"`) {
 				t.Errorf("pool-a chosen:\n%s", textOf(body))
 			}
 			rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", ""), true)
-			if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(textOf(rec.Body.String()), tc.text) || len(s.kube.created) != 0 {
+			if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(textOf(rec.Body.String()), text) || len(s.kube.created) != 0 {
 				t.Errorf("POST: %d %s (created %d)", rec.Code, textOf(rec.Body.String()), len(s.kube.created))
 			}
 		})
@@ -478,7 +483,7 @@ func TestAssignSizesOverTheRemainingQuotaAreDisabled(t *testing.T) {
 	s := quotaFixture(t) // 20Gi remain of 100Gi
 	body := s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
 	big := sizeOption(t, body, "80Gi")
-	if !strings.Contains(big, "disabled") || !strings.Contains(textOf(big), "over your team's remaining quota") {
+	if !strings.Contains(big, "disabled") || !strings.Contains(textOf(big), "over your team's remaining limit") {
 		t.Errorf("80Gi: %s", big)
 	}
 	if small := sizeOption(t, body, "20Gi"); strings.Contains(small, "disabled") || !strings.Contains(small, "selected") {
@@ -489,7 +494,7 @@ func TestAssignSizesOverTheRemainingQuotaAreDisabled(t *testing.T) {
 	body = s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
 	// Decision 42: the pool's display name, "your portal administrator", and
 	// no size before one is chosen.
-	noSize := "Team team-b is over its GPU quota in pool SIM-A 80 GB: it holds 100 GB of 100 GB (team-b2 80 GB, team-b 20 GB). No reservation is queued for quota: release one, or ask your portal administrator to raise the quota, then request again."
+	noSize := "Team team-b already uses 100 GB of the 100 GB it may use in GPU type SIM-A 80 GB (team-b2 80 GB, team-b 20 GB), so this request cannot wait in line: release a reservation, or ask your portal administrator to raise the team's limit, then request again."
 	if strings.Contains(body, `<option value="20Gi"`) || !strings.Contains(textOf(body), noSize) || strings.Contains(textOf(body), "this request of") {
 		t.Errorf("sizes offered with nothing left, or the refusal is not the portal's: %s", textOf(body))
 	}
@@ -505,8 +510,8 @@ func TestAssignCourtesyRefusalUsesTheControllersWords(t *testing.T) {
 	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "80Gi", "1h", ""), true)
 	got := textOf(rec.Body.String())
 	for _, want := range []string{
-		"Team team-b is over its GPU quota in pool SIM-A 80 GB: it holds 80 GB of 100 GB (team-b2 60 GB, team-b 20 GB); a further 80 GB would bring it to 160 GB.",
-		"No reservation is queued for quota: release one, or ask your portal administrator to raise the quota, then request again.",
+		"Team team-b already uses 80 GB of the 100 GB it may use in GPU type SIM-A 80 GB (team-b2 60 GB, team-b 20 GB) and a further 80 GB would bring it to 160 GB,",
+		"so this request cannot wait in line: release a reservation, or ask your portal administrator to raise the team's limit, then request again.",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("the refusal lacks %q: %s", want, got)
@@ -526,11 +531,11 @@ func TestAssignCourtesyRefusalForANamespaceCap(t *testing.T) {
 		p.NamespaceCaps = []v1alpha1.NamespaceCap{{Namespace: "team-b", Memory: qty("30Gi")}}
 	})
 	body := s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
-	if !strings.Contains(textOf(body), "Namespace team-b is capped at 30 GB in pool SIM-A 80 GB by team team-b: it holds 20 GB. Release one of its reservations, or ask your portal administrator to raise the cap.") {
+	if !strings.Contains(textOf(body), "Namespace team-b may use at most 30 GB in GPU type SIM-A 80 GB (set for team team-b) and already uses 20 GB: release one of its reservations, or ask your portal administrator to raise the namespace's limit.") {
 		t.Errorf("the page does not say the cap: %s", textOf(body))
 	}
 	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", ""), true)
-	want := "Namespace team-b is capped at 30 GB in pool SIM-A 80 GB by team team-b: it holds 20 GB; a further 20 GB would bring it to 40 GB."
+	want := "Namespace team-b may use at most 30 GB in GPU type SIM-A 80 GB (set for team team-b) and already uses 20 GB; a further 20 GB would bring it to 40 GB: release one of its reservations, or ask your portal administrator to raise the namespace's limit."
 	if rec.Code != http.StatusConflict || !strings.Contains(textOf(rec.Body.String()), want) || len(s.kube.created) != 0 {
 		t.Errorf("POST: %d %s", rec.Code, textOf(rec.Body.String()))
 	}
@@ -598,7 +603,7 @@ func TestAssignFormNamespaceReadFailure(t *testing.T) {
 		s := quotaFixture(t)
 		s.kube.nsGetErr = http.ErrAbortHandler
 		rec := s.do("GET", "/assign?namespace=team-b", "alice")
-		if rec.Code != http.StatusServiceUnavailable || strings.Contains(rec.Body.String(), "has no team") {
+		if rec.Code != http.StatusServiceUnavailable || strings.Contains(rec.Body.String(), "is not part of a team") {
 			t.Errorf("GET /assign: %d %s", rec.Code, textOf(rec.Body.String()))
 		}
 		if n := strings.Count(s.logs.String(), "building the Assign form failed"); n != 1 {
@@ -612,7 +617,7 @@ func TestAssignFormNamespaceReadFailure(t *testing.T) {
 		delete(s.kube.namespaces, "team-b")
 		s.kube.mu.Unlock()
 		rec := s.do("GET", "/assign?namespace=team-b", "alice")
-		if rec.Code != http.StatusOK || !strings.Contains(textOf(rec.Body.String()), "has no team") {
+		if rec.Code != http.StatusOK || !strings.Contains(textOf(rec.Body.String()), "is not part of a team") {
 			t.Errorf("GET /assign: %d %s", rec.Code, textOf(rec.Body.String()))
 		}
 	})
@@ -645,12 +650,12 @@ func TestAssignWhenEverySizeIsOverTheQuota(t *testing.T) {
 	s.teamHolds("team-b2", "extra", "pool-a", "20Gi") // nothing left of 100Gi
 	s.clk.Advance(InventoryCacheTTL)
 	body := s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
-	if !strings.Contains(textOf(body), "is over its GPU quota in pool SIM-A 80 GB") || strings.Contains(mainContent(body), `method="post" action="/assign"`) {
+	if !strings.Contains(textOf(body), "it may use in GPU type SIM-A 80 GB") || !strings.Contains(textOf(body), "cannot wait in line") || strings.Contains(mainContent(body), `method="post" action="/assign"`) {
 		t.Errorf("GET: %s", textOf(body))
 	}
 	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "", "1h", ""), true)
 	got := textOf(rec.Body.String())
-	if rec.Code != http.StatusConflict || !strings.Contains(got, "is over its GPU quota in pool SIM-A 80 GB") || strings.Contains(got, "Choose a size") || len(s.kube.created) != 0 {
+	if rec.Code != http.StatusConflict || !strings.Contains(got, "it may use in GPU type SIM-A 80 GB") || !strings.Contains(got, "cannot wait in line") || strings.Contains(got, "Choose a size") || len(s.kube.created) != 0 {
 		t.Errorf("POST: %d %s (created %d)", rec.Code, got, len(s.kube.created))
 	}
 }
@@ -665,7 +670,7 @@ func TestPoolFiguresFailClosedWithoutGPUPools(t *testing.T) {
 	s.invr.poolsErr = http.ErrAbortHandler
 	s.invr.mu.Unlock()
 	body := namespacesBody(t, s)
-	if !strings.Contains(textOf(cardOf(t, body, "team-b")), "quota of the team cannot be read now") || quotaRow(t, body, "team-b", "pool-a") != "" {
+	if !strings.Contains(textOf(cardOf(t, body, "team-b")), "limit of the team cannot be read now") || quotaRow(t, body, "team-b", "pool-a") != "" {
 		t.Errorf("My namespaces with the GPUPools unreadable: %s", textOf(cardOf(t, body, "team-b")))
 	}
 	if rec := s.do("GET", "/assign?namespace=team-b", "alice"); rec.Code != http.StatusServiceUnavailable {
@@ -685,7 +690,7 @@ func TestRenewRefusedWhilePoolAccessOrQuotaHoldsIt(t *testing.T) {
 	s.kube.put(ga)
 	ga = s.kube.get("team-b", "held")
 	rec := s.postForm(t, "/namespaces/team-b/assignments/held/renew", "alice", renewForm(ga, "2h"), true)
-	if got := textOf(rec.Body.String()); rec.Code != http.StatusConflict || !strings.Contains(got, "cannot be renewed: the team is over its quota in the pool") || len(s.kube.patches) != 0 {
+	if got := textOf(rec.Body.String()); rec.Code != http.StatusConflict || !strings.Contains(got, "cannot be renewed: the team is over its limit in the GPU type") || len(s.kube.patches) != 0 {
 		t.Errorf("renew: %d %s (patches %d)", rec.Code, got, len(s.kube.patches))
 	}
 }
@@ -797,15 +802,18 @@ func TestNamespacesShowsCardUnhealthy(t *testing.T) {
 }
 
 // TestRenewalHoldNamesTheLevel: a request waiting for a pool closed by the
-// levels shows the controller's own words, which name the levels, the
-// namespace and the label key the portal does not know.
+// levels shows the controller's facts, which name the levels, the namespace
+// and the label key the portal does not know, said in the user's words (no
+// pool, level or service level).
 func TestRenewalHoldNamesTheLevel(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct{ name, reason, msg string }{
+	for _, tc := range []struct{ name, reason, msg, want string }{
 		{"below the level", v1alpha1.ReasonBelowLevel,
-			"pool pool-a opens at level gold; namespace team-b is at level default: ask an administrator to raise the level"},
+			"pool pool-a opens at level gold; namespace team-b is at level default: ask an administrator to raise the level",
+			"GPU type SIM-A 80 GB needs access level gold or higher; namespace team-b has default: ask your portal administrator to raise it."},
 		{"no level", v1alpha1.ReasonNoLevel,
-			"namespace team-b has team team-b but no GPU service level: ask an administrator to set the label opengpuaas.io/level"},
+			"namespace team-b has team team-b but no GPU service level: ask an administrator to set the label opengpuaas.io/level",
+			"Namespace team-b has team team-b but no access level yet: ask your portal administrator to set the namespace label opengpuaas.io/level."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -820,8 +828,8 @@ func TestRenewalHoldNamesTheLevel(t *testing.T) {
 			}
 			s.kube.put(ga)
 			text := textOf(cardOf(t, namespacesBody(t, s), "team-b"))
-			if !strings.Contains(text, tc.msg+".") || strings.Contains(text, "level ;") || strings.Contains(text, "namespace  ") {
-				t.Errorf("no banner %q:\n%s", tc.msg, text)
+			if !strings.Contains(text, tc.want) || strings.Contains(text, tc.msg) {
+				t.Errorf("no banner %q:\n%s", tc.want, text)
 			}
 		})
 	}
@@ -839,7 +847,8 @@ func TestRenewalHoldTextFollowsThePhase(t *testing.T) {
 	waiting.Status.Consumers = nil
 	waiting.Status.Conditions = []metav1.Condition{
 		{Type: v1alpha1.ConditionReserved, Status: metav1.ConditionFalse, Reason: v1alpha1.ReasonPoolNotOpen},
-		{Type: v1alpha1.ConditionPoolAccess, Status: metav1.ConditionFalse, Reason: v1alpha1.ReasonNotGranted},
+		{Type: v1alpha1.ConditionPoolAccess, Status: metav1.ConditionFalse, Reason: v1alpha1.ReasonNotGranted,
+			Message: fmt.Sprintf(pools.NotGrantedMessage+"; the request waits until an administrator grants it or marks it default", "pool-a", "team-b")},
 	}
 	s.kube.put(waiting)
 	expired := reservedAssignment("team-b", "gone", now.Add(-3*time.Hour), now.Add(-time.Hour))
@@ -849,11 +858,11 @@ func TestRenewalHoldTextFollowsThePhase(t *testing.T) {
 	s.kube.put(expired)
 	card := cardOf(t, namespacesBody(t, s), "team-b")
 	text := textOf(card)
-	if want := fmt.Sprintf(pools.NotGrantedMessage, "pool-a", "team-b") + "; the request waits until an administrator grants it or marks it default"; !strings.Contains(text, want) {
+	if want := "Team team-b has no access to GPU type SIM-A 80 GB; the request waits until your portal administrator gives the team access or makes it a default type."; !strings.Contains(text, want) {
 		t.Errorf("no banner for the waiting request %q:\n%s", want, text)
 	}
 	until := timesMarked(expired.Status.ExpiresAt.UTC().Format(timeFormat))
-	if want := "Expired on " + until + ", cannot be renewed: the team is over its quota in the pool."; !strings.Contains(card, want) {
+	if want := "Expired on " + until + ", cannot be renewed: the team is over its limit in the GPU type."; !strings.Contains(card, want) {
 		t.Errorf("no banner for the expired reservation %q:\n%s", want, text)
 	}
 	if strings.Contains(text, "Runs until its expiry") || strings.Contains(card, "Runs until "+until) {
@@ -872,7 +881,7 @@ func TestGPUPoolKindNotServed(t *testing.T) {
 	s.invr.poolsErr = &meta.NoKindMatchError{GroupKind: schema.GroupKind{Group: v1alpha1.GroupVersion.Group, Kind: "GPUPool"}}
 	s.invr.mu.Unlock()
 	body := namespacesBody(t, s)
-	if row := textOf(quotaRow(t, body, "team-b", "pool-a")); !strings.Contains(row, "open, default pool") || !strings.Contains(row, "no limit") {
+	if row := textOf(quotaRow(t, body, "team-b", "pool-a")); !strings.Contains(row, "open to every team (default)") || !strings.Contains(row, "no limit") {
 		t.Errorf("GPUPool not served: %s", row)
 	}
 	if rec := s.do("GET", "/assign?namespace=team-b", "alice"); rec.Code != http.StatusOK {
@@ -898,7 +907,7 @@ func TestAdminShowsWhyRenewIsMissing(t *testing.T) {
 		metav1.Condition{Type: v1alpha1.ConditionTeamAccess, Status: metav1.ConditionUnknown, Reason: v1alpha1.ReasonSettingsUnreadable})
 	s.kube.put(unknown)
 	body := s.do("GET", "/admin?namespace=team-b", "root").Body.String()
-	for name, want := range map[string]string{"held": "cannot be renewed: the team is over its quota in the pool", "unknown": "The team access cannot be checked now; renewal held"} {
+	for name, want := range map[string]string{"held": "cannot be renewed: the team is over its limit in the GPU type", "unknown": "The team access cannot be checked now; renewal held"} {
 		// The row with its detail panel (decision 33).
 		row := regexp.MustCompile(`(?s)<tr id="team-b/` + name + `">.*?</tr>\s*<tr class="detail" id="detail-team-b/` + name + `">.*?</tr>`).FindString(body)
 		if !strings.Contains(textOf(row), want) || strings.Contains(row, "/"+name+"/renew") {
@@ -917,7 +926,7 @@ func TestTeamPoolsWarnOnceForATeam(t *testing.T) {
 	s.sar.mu.Unlock()
 	s.kube.listErrs = map[string]error{"*v1alpha1.GPUTeamList": errors.New("boom")}
 	body := namespacesBody(t, s)
-	if n := strings.Count(textOf(body), "quota of the team cannot be read now"); n < 2 {
+	if n := strings.Count(textOf(body), "limit of the team cannot be read now"); n < 2 {
 		t.Fatalf("%d namespaces show the problem, want at least 2", n)
 	}
 	if n := strings.Count(s.logs.String(), "the quota of the team cannot be read"); n != 1 {
@@ -976,17 +985,17 @@ func TestAssignPoolsOfMyLevel(t *testing.T) {
 	levelPool(s)
 	body := s.do("GET", "/assign?namespace=team-b", "alice").Body.String()
 	if got := poolChoice(t, body, "pool-b"); !strings.Contains(poolRadio(t, body, "pool-b"), "disabled") ||
-		!strings.Contains(got, v1alpha1.ReasonBelowLevel) || !strings.Contains(got, "opens at level gold") {
+		!strings.Contains(got, "Needs a higher access level") || !strings.Contains(got, "needs access level gold or higher") {
 		t.Errorf("pool-b at level default: %s", got)
 	}
 	if strings.Contains(poolRadio(t, body, "pool-a"), "disabled") {
 		t.Error("the default pool-a is disabled at level default")
 	}
-	if row := textOf(quotaRow(t, namespacesBody(t, s), "team-b", "pool-b")); !strings.Contains(row, "opens at level gold") {
+	if row := textOf(quotaRow(t, namespacesBody(t, s), "team-b", "pool-b")); !strings.Contains(row, "opens at access level gold") {
 		t.Errorf("My namespaces, pool-b at level default: %s", row)
 	}
 	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-b", "20Gi", "1h", ""), true)
-	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(textOf(rec.Body.String()), "opens at level gold") || len(s.kube.created) != 0 {
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(textOf(rec.Body.String()), "needs access level gold or higher") || len(s.kube.created) != 0 {
 		t.Errorf("POST at level default: %d %s (created %d)", rec.Code, textOf(rec.Body.String()), len(s.kube.created))
 	}
 
@@ -1022,16 +1031,16 @@ func TestPortalNoLevelMessage(t *testing.T) {
 	t.Parallel()
 	s := quotaFixture(t)
 	card := cardOf(t, namespacesBody(t, s), "team-b")
-	if !strings.Contains(textOf(card), "Level: default") || !strings.Contains(card, `href="/assign?namespace=team-b"`) {
+	if !strings.Contains(textOf(card), "Access level: default") || !strings.Contains(card, `href="/assign?namespace=team-b"`) {
 		t.Errorf("team-b at level default:\n%s", textOf(card))
 	}
 	setLevel(s, "team-b", "")
 	card = cardOf(t, namespacesBody(t, s), "team-b")
-	want := "This namespace belongs to team team-b but has no GPU service level, so it has no GPU access. An administrator sets the level; you cannot set it yourself."
+	want := "This namespace belongs to team team-b but has no access level set yet, so it cannot get GPUs. Ask an administrator to set it; you cannot set it yourself."
 	if got := textNoLevel("team-b"); got != want {
 		t.Errorf("textNoLevel = %q, want %q", got, want)
 	}
-	if !strings.Contains(textOf(card), want) || strings.Contains(card, `href="/assign?namespace=team-b"`) || strings.Contains(textOf(card), "Level:") {
+	if !strings.Contains(textOf(card), want) || strings.Contains(card, `href="/assign?namespace=team-b"`) || strings.Contains(textOf(card), "Access level:") {
 		t.Errorf("team-b without a level:\n%s", textOf(card))
 	}
 	// A level the parameters do not name is no level either.
@@ -1063,7 +1072,7 @@ func TestLevelsUnreadable(t *testing.T) {
 			}
 			s.kube.mu.Unlock()
 			card := textOf(cardOf(t, namespacesBody(t, s), "team-b"))
-			if !strings.Contains(card, textLevelsUnreadable) || strings.Contains(card, "has no GPU service level") {
+			if !strings.Contains(card, textLevelsUnreadable) || strings.Contains(card, "has no access level set yet") {
 				t.Errorf("My namespaces:\n%s", card)
 			}
 			if n := strings.Count(s.logs.String(), "the service levels cannot be read"); n != 1 || !strings.Contains(s.logs.String(), `"key":"`+tc.key+`"`) {
@@ -1078,5 +1087,49 @@ func TestLevelsUnreadable(t *testing.T) {
 				t.Errorf("POST: %d (created %d) %s", rec.Code, len(s.kube.created), textOf(mainContent(rec.Body.String())))
 			}
 		})
+	}
+}
+
+// TestPlainAccessHoldKeepsTheFacts: the controller's message of a request held
+// by a closed GPU type is said in the user's words with every fact, also when
+// the controller appends the renewal it holds back; a message of a shape the
+// portal does not know stays as it is, never a cause of the portal's own.
+func TestPlainAccessHoldKeepsTheFacts(t *testing.T) {
+	t.Parallel()
+	const (
+		at      = "2026-01-02T03:04:05Z"
+		pending = "; renewal pending: spec.duration asks for an expiry at " + at + ", applied once the rule allows it"
+		renewal = "; a renewal to " + at + " is applied once the rule allows it"
+	)
+	title := func(pool string) string { return "Title of " + pool }
+	for _, tc := range []struct{ name, msg, want string }{
+		{"below the level", "pool pool-a opens at level gold; namespace team-b is at level default: ask an administrator to raise the level",
+			"GPU type Title of pool-a needs access level gold or higher; namespace team-b has default: ask your portal administrator to raise it"},
+		{"no level", "namespace team-b has team team-b but no GPU service level: ask an administrator to set the label example.com/level",
+			"Namespace team-b has team team-b but no access level yet: ask your portal administrator to set the namespace label example.com/level"},
+		{"switched off", fmt.Sprintf(pools.SwitchedOffMessage, "pool-a", "team-b") + "; the request waits until it is switched on again",
+			"GPU type Title of pool-a is switched off for team team-b; the request waits until your portal administrator switches it on again"},
+		{"not granted", fmt.Sprintf(pools.NotGrantedMessage, "pool-a", "team-b") + "; the request waits until an administrator grants it or marks it default",
+			"Team team-b has no access to GPU type Title of pool-a; the request waits until your portal administrator gives the team access or makes it a default type"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got, ok := plainAccessHold(tc.msg, title); !ok || got != tc.want {
+				t.Errorf("plain = %q, %v; want %q", got, ok, tc.want)
+			}
+			if got, ok := plainAccessHold(tc.msg+pending, title); !ok || got != tc.want+renewal {
+				t.Errorf("with the renewal: %q, %v; want %q", got, ok, tc.want+renewal)
+			}
+			if got := accessHoldText(tc.msg+pending+".", title); got != tc.want+renewal+"." {
+				t.Errorf("accessHoldText = %q", got)
+			}
+		})
+	}
+	unknown := "pool pool-a is full of something the portal has never heard of" + pending
+	if got, ok := plainAccessHold(unknown, title); ok || got != unknown {
+		t.Errorf("an unknown shape: %q, %v; want it unchanged", got, ok)
+	}
+	if got := accessHoldText(unknown, title); got != unknown {
+		t.Errorf("accessHoldText of an unknown shape = %q", got)
 	}
 }

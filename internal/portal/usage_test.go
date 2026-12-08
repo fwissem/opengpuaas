@@ -232,7 +232,7 @@ func TestNamespacesUsage(t *testing.T) {
 			`<div class="alert alert-warning" role="status">` + banner(-25*time.Hour, scheduled, "23 h") + `</div>`}, lack: []string{never}},
 		{name: "unknown", want: []string{`<span class="label">Usage unknown since ` + when(-95*time.Minute) + `</span>`, "GPU use: peak 35 %, average 6 %"},
 			lack: []string{"Idle for"}},
-		{name: "pending", want: []string{"Lifetime requested", `<span class="label label-yellow">Idle for 25 h</span>`, banner(-25*time.Hour, awaiting, "22 h")},
+		{name: "pending", want: []string{"Waiting for approval", `<span class="label label-yellow">Idle for 25 h</span>`, banner(-25*time.Hour, awaiting, "22 h")},
 			lack: []string{never}},
 		{name: "lifetime", want: []string{`<span class="label label-yellow">Idle for 8 h</span>`, never}, lack: []string{"will be released"}},
 		{name: "whole", want: []string{"Reserved 2 whole cards, peak 133 GB across the cards", "GPU use: peak 35 %, average 6 %"},

@@ -36,7 +36,7 @@
     <tbody>
     {{range $i, $r := .Rows}}
       <tr id="req-{{$r.Namespace}}-{{$r.Name}}">
-        <th scope="row"><span class="nowrap">{{$r.Namespace}}/{{$r.Name}}</span><div><span class="label label-blue">Lifetime requested</span></div></th>
+        <th scope="row"><span class="nowrap">{{$r.Namespace}}/{{$r.Name}}</span><div><span class="label label-blue">Waiting for approval</span></div></th>
         <td class="nowrap">{{if $r.Team}}{{$r.Team}}{{else}}<span class="muted">no team</span>{{end}}</td>
         <td>{{if $r.Level}}<span class="label">{{$r.Level}}</span>{{else}}<span class="muted">no level</span>{{end}}</td>
         <td>{{$r.PoolTitle}}, <span class="nowrap">{{$r.Memory}}</span></td>
