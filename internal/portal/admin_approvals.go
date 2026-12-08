@@ -368,7 +368,7 @@ func (s *Server) handleAdminApprovalsPage(w http.ResponseWriter, r *http.Request
 	for _, ga := range waiting {
 		page.Rows = append(page.Rows, facts.row(ga))
 	}
-	data, ok := s.adminPage(w, r, id, "approvals")
+	data, ok := s.adminPage(w, r, id, "home")
 	if !ok {
 		return
 	}

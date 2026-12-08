@@ -124,9 +124,9 @@ func TestAdminApprovalsPageListsTheWaitingRequests(t *testing.T) {
 	if !strings.Contains(refuse.HTML, `name="reason"`) || !strings.Contains(refuse.HTML, "required") || !strings.Contains(refuse.HTML, `maxlength="200"`) {
 		t.Errorf("the refuse form has no required reason of at most 200 characters: %s", refuse.HTML)
 	}
-	// The menu entry carries the count of the waiting requests.
-	if !regexp.MustCompile(`href="/admin/approvals"[^>]*><span class="nav-icon nav-icon-approvals" aria-hidden="true"></span><span class="nav-label">Approvals</span> <span class="pf-v6-c-badge pf-m-unread">1<span class="pf-v6-screen-reader"> waiting</span></span>`).MatchString(body) {
-		t.Errorf("no Approvals entry with a count of 1:\n%s", body)
+	// Approvals is no menu entry (Home and the bell lead to it): the bell carries the count.
+	if !strings.Contains(body, `<a class="bell" id="approvals-bell" href="/admin/approvals"><span class="nav-icon nav-icon-bell" aria-hidden="true"></span><span class="pf-v6-c-badge pf-m-unread">1</span>`) {
+		t.Errorf("no bell with a count of 1:\n%s", body)
 	}
 }
 
@@ -653,7 +653,7 @@ func TestApprovalsLinkOnlyForAdministrators(t *testing.T) {
 			t.Errorf("%s shows alice an Approvals link", p)
 		}
 	}
-	for _, p := range []string{"/admin", "/admin/pools", "/admin/teams-namespaces", "/admin/settings", "/admin/fragmentation"} {
+	for _, p := range []string{"/admin", "/admin/pools", "/admin/teams-namespaces", "/admin/settings", "/admin/usage"} {
 		if body := s.do("GET", p, "root").Body.String(); !strings.Contains(body, `href="/admin/approvals"`) {
 			t.Errorf("%s has no Approvals tab", p)
 		}

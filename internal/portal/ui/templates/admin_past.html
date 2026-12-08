@@ -10,7 +10,7 @@
     <h2>Past reservations</h2>
     <span class="muted">Showing {{len .Rows}} of {{.Matching}}</span>
   </div>
-  <p class="muted">The reservations with a billing record in {{.Month}} (UTC) that have ended, newest end first. The records are kept {{.RetentionMonths}} months (the billing retention), and only a reservation that held a GPU has one. <a href="/admin">Back to the reservations</a>; every interval of the month: <a href="/admin/billing?month={{.Month}}">Billing</a>. The team is the one billed when the reservation ended, and the team filter matches it.</p>
+  <p class="muted">The reservations with a billing record in {{.Month}} (UTC) that have ended, newest end first. The records are kept {{.RetentionMonths}} months (the billing retention), and only a reservation that held a GPU has one. <a href="/admin">Back to the reservations</a>; every interval of the month: <a href="/admin/usage?month={{.Month}}">Billing</a>. The team is the one billed when the reservation ended, and the team filter matches it.</p>
   {{if gt .Matching (len .Rows)}}<div class="alert alert-warning" role="status">The table shows the first {{.TableCap}} reservations: filter to see the others.</div>{{end}}
   <form method="get" action="/admin/past" class="filters">
     <span class="filter"><label for="past-month">Month</label>

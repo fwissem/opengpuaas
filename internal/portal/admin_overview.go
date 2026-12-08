@@ -6,7 +6,6 @@ import (
 	"html/template"
 	"math"
 	"math/big"
-	"net/http"
 	"slices"
 	"strconv"
 	"time"
@@ -16,7 +15,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
-	"github.com/fwissem/opengpuaas/internal/auth"
 	"github.com/fwissem/opengpuaas/internal/billing"
 	"github.com/fwissem/opengpuaas/internal/history"
 	"github.com/fwissem/opengpuaas/internal/pools"
@@ -71,9 +69,10 @@ type adminOverviewPage struct {
 	Refused, Wait, Started chartBlock
 }
 
-func (s *Server) handleAdminOverviewPage(w http.ResponseWriter, r *http.Request) {
-	id, _ := auth.FromContext(r.Context())
-	ctx, now := r.Context(), s.now()
+// overviewPage is the charts of the Usage and billing page: the capacity and
+// idle share, the GB-hours, the demand and the reservations started and ended.
+func (s *Server) overviewPage(ctx context.Context) *adminOverviewPage {
+	now := s.now()
 	reads := teamReads{ctx: ctx, s: s}
 	titles := map[string]string{}
 	if inv, err := reads.inventory(); err == nil {
@@ -101,12 +100,7 @@ func (s *Server) handleAdminOverviewPage(w http.ResponseWriter, r *http.Request)
 	}
 	page.Refused, page.Wait = demandCharts(daily, now)
 	page.GBHours, page.GBHoursEmpty, page.Started = s.billingCharts(ctx, &reads, titles, now)
-	pd, ok := s.adminPage(w, r, id, "overview")
-	if !ok {
-		return
-	}
-	pd.AdminO, pd.Live = page, s.pageVersion(r, id)
-	s.render(w, r, "admin_overview", pd)
+	return page
 }
 
 // poolHistory is the GPUPoolHistory of pool, nil when it has none yet.

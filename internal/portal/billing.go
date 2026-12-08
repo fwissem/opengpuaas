@@ -27,7 +27,8 @@ import (
 // a GET in s.api; the only billing write is the price editor's pool save.
 const (
 	routeBilling                  = "/billing"
-	routeAdminBilling             = "/admin/billing"
+	routeAdminBilling             = "/admin/billing" // answers 303 to routeAdminUsage
+	routeAdminUsage               = "/admin/usage"
 	routeBillingTeam              = "/api/v1/billing/{month}/teams/{team}"
 	routeBillingTeamReportCSV     = routeBillingTeam + "/report.csv"
 	routeBillingTeamReportJSON    = routeBillingTeam + "/report.json"
@@ -724,15 +725,17 @@ func sumLines(lines []billing.Line) billing.Line {
 }
 
 // renderBilling renders the report page: /billing under the Billing entry
-// of the navigation, or /admin/billing under the Admin view's Billing tab.
+// of the navigation, or /admin/usage under the Admin view's Usage and
+// billing entry, which adds the Overview's charts under the report.
 func (s *Server) renderBilling(w http.ResponseWriter, r *http.Request, c billingCaller, page *billingPage) {
 	name, data := "billing", s.basePage(r, c.id, "billing")
 	if page.Admin {
 		var ok bool
-		if data, ok = s.adminPage(w, r, c.id, "billing"); !ok {
+		if data, ok = s.adminPage(w, r, c.id, "usage"); !ok {
 			return
 		}
-		name = "admin_billing"
+		name = "admin_usage"
+		data.AdminO, data.Live = s.overviewPage(r.Context()), s.pageVersion(r, c.id)
 	}
 	data.Billing = page
 	s.render(w, r, name, data)
@@ -834,4 +837,14 @@ func (s *Server) teamHasRows(ctx context.Context, team string) bool {
 		}
 	}
 	return false
+}
+
+// redirectBilling answers the old /admin/billing with 303 to the report of
+// Usage and billing, with the month, team and grouping it was asked for.
+func redirectBilling(w http.ResponseWriter, r *http.Request) {
+	to := routeAdminUsage
+	if q := r.URL.RawQuery; q != "" {
+		to += "?" + q
+	}
+	http.Redirect(w, r, to+"#report", http.StatusSeeOther) //nolint:gosec // the path is the constant; the asker's query stays after its "?"
 }

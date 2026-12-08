@@ -166,7 +166,7 @@ func (s *Server) adminRefuse(
 func adminSection(back string) string {
 	for route, section := range map[string]string{
 		routeAdminNamespaces: "teams", routeAdminPools: "pools", routeAdminTeams: "teams",
-		routeAdminApprovals: "approvals", routeAdminSettings: "settings",
+		routeAdminApprovals: "home", routeAdminSettings: "settings",
 	} {
 		if strings.HasPrefix(back, route) {
 			return section

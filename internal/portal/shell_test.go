@@ -412,9 +412,9 @@ func renderedPages(t *testing.T, s testServer) map[string]string {
 	t.Helper()
 	pages := map[string]string{}
 	for _, user := range []string{"alice", "root"} {
-		for _, p := range []string{"/inventory", "/namespaces", "/assign?namespace=team-b", "/help", "/billing", "/admin", "/admin/home", "/admin/fragmentation",
-			"/admin/pools", "/admin/settings", "/admin/teams-namespaces", "/admin/teams/team-b", "/admin/approvals", "/admin/billing",
-			"/admin/past", "/admin/overview", "/sign-out", "/nope"} {
+		for _, p := range []string{"/inventory", "/namespaces", "/assign?namespace=team-b", "/help", "/billing", "/admin", "/admin/home", "/admin/usage",
+			"/admin/pools", "/admin/settings", "/admin/teams-namespaces", "/admin/teams/team-b", "/admin/approvals",
+			"/admin/past", "/sign-out", "/nope"} {
 			pages[user+" "+p] = s.do("GET", p, user).Body.String()
 		}
 	}
@@ -545,14 +545,11 @@ var userMenu = []struct{ name, href, active string }{
 // adminMenu is the side menu's Administration group in the order it is drawn.
 var adminMenu = []struct{ name, href string }{
 	{"Home", "/admin/home"},
-	{"Overview", "/admin/overview"},
 	{"Reservations", "/admin"},
 	{"Teams and namespaces", "/admin/teams-namespaces"},
-	{"Pools", "/admin/pools"},
+	{"Pools and cards", "/admin/pools"},
+	{"Usage and billing", "/admin/usage"},
 	{"Settings", "/admin/settings"},
-	{"Approvals", "/admin/approvals"},
-	{"Fragmentation", "/admin/fragmentation"},
-	{"Billing (all teams)", "/admin/billing"},
 }
 
 var (
@@ -626,21 +623,18 @@ func TestAdminMenuGroup(t *testing.T) {
 	s := newWriteServer(t)
 	setLifetimeLimit(s, "40Gi")
 	waitingLifetimeRequest(s, "team-b", "wanted")
-	const badge = ` <span class="pf-v6-c-badge pf-m-unread">1<span class="pf-v6-screen-reader"> waiting</span></span>`
 	pages := []struct {
 		path    string
 		current int // index in adminMenu
 	}{
 		{"/admin/home", 0},
-		{"/admin/overview", 1},
-		{"/admin", 2},
-		{"/admin/teams-namespaces", 3},
-		{"/admin/teams/team-a", 3},
-		{"/admin/pools", 4},
+		{"/admin", 1},
+		{"/admin/teams-namespaces", 2},
+		{"/admin/teams/team-a", 2},
+		{"/admin/pools", 3},
+		{"/admin/usage", 4},
 		{"/admin/settings", 5},
-		{"/admin/approvals", 6},
-		{"/admin/fragmentation", 7},
-		{"/admin/billing", 8},
+		{"/admin/approvals", 0}, // reached from Home and the bell: Home stays current
 	}
 	for _, page := range pages {
 		t.Run(page.path, func(t *testing.T) {
@@ -663,8 +657,9 @@ func TestAdminMenuGroup(t *testing.T) {
 					t.Errorf("entry %d is %q, want %s to %s, current %v", j, it[0], adminMenu[j].name, adminMenu[j].href, isCurrent)
 				}
 			}
-			if got := items[6][5]; got != badge {
-				t.Errorf("the Approvals entry carries %q, want the count", got)
+			// The count is on the bell of every page and on Home, not on a menu entry.
+			if strings.Contains(group[1], "pf-v6-c-badge") {
+				t.Error("a menu entry carries a count badge; the bell carries it")
 			}
 			if n := strings.Count(body, `aria-current="page"`); n != 1 {
 				t.Errorf("%d entries are current, want 1", n)
@@ -778,17 +773,16 @@ func TestApprovalsBellOnEveryAdministratorPage(t *testing.T) {
 	s := newWriteServer(t)
 	setLifetimeLimit(s, "40Gi")
 	waitingLifetimeRequest(s, "team-b", "wanted")
-	const badge = ` <span class="pf-v6-c-badge pf-m-unread">1<span class="pf-v6-screen-reader"> waiting</span></span>`
 	const bell = `<a class="bell" id="approvals-bell" href="/admin/approvals"><span class="nav-icon nav-icon-bell" aria-hidden="true"></span>` +
 		`<span class="pf-v6-c-badge pf-m-unread">1</span><span class="pf-v6-screen-reader"> Lifetime request waiting</span></a>`
 	userPages := []string{"/inventory", "/namespaces", "/help"}
-	for _, path := range append(userPages, "/admin/overview", "/admin/teams-namespaces", "/admin/pools") {
+	for _, path := range append(userPages, "/admin/usage", "/admin/teams-namespaces", "/admin/pools") {
 		body := s.do(http.MethodGet, path, "root").Body.String()
-		if !strings.Contains(body, badge) || !strings.Contains(body, bell) {
-			t.Errorf("the administrator's %s lacks the badge or the bell:\n%s", path, body[:min(len(body), 6000)])
+		if !strings.Contains(body, bell) {
+			t.Errorf("the administrator's %s lacks the bell:\n%s", path, body[:min(len(body), 6000)])
 		}
 		// The Overview says it in a line too (decision 42).
-		if line := `<a href="/admin/approvals">1 Lifetime request waiting</a>`; (path == "/admin/overview") != strings.Contains(body, line) {
+		if line := `<a href="/admin/approvals">1 Lifetime request waiting</a>`; (path == "/admin/usage") != strings.Contains(body, line) {
 			t.Errorf("%s: the Overview's line %q is %v", path, line, strings.Contains(body, line))
 		}
 	}
@@ -1129,9 +1123,9 @@ func TestLivePagesCarryTheMarker(t *testing.T) {
 	s := newWriteServer(t)
 	ga := waitingLifetimeRequest(s, "team-b", "wanted")
 	live := map[string]bool{
-		"/inventory": true, "/namespaces": true, "/admin/overview": true, "/admin": true, "/admin/pools": true, "/admin/approvals": true,
+		"/inventory": true, "/namespaces": true, "/admin/usage": true, "/admin": true, "/admin/pools": true, "/admin/approvals": true,
 		"/assign": false, "/help": false, "/billing": false, "/admin/teams-namespaces": false, "/admin/settings": false,
-		"/admin/fragmentation": false, "/admin/assignments/team-b/wanted/lifetime?uid=" + string(ga.UID): false,
+		"/admin/assignments/team-b/wanted/lifetime?uid=" + string(ga.UID): false,
 	}
 	for path, want := range live {
 		rec := s.do(http.MethodGet, path, "root")

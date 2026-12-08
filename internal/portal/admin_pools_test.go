@@ -1252,7 +1252,7 @@ func TestAdminPagesShowUnhealthyCards(t *testing.T) {
 	s := newAdminServer(t)
 	taintDevices(s.srv.inventory.reader.(*invReader), driverA, "offBus", "card-1-part-3")
 	const chip = `<span class="label label-red">Unhealthy: off the bus</span>`
-	for _, page := range []string{"/admin/pools", "/admin/fragmentation"} {
+	for _, page := range []string{"/admin/pools"} {
 		body := s.do("GET", page, "root").Body.String()
 		if n := strings.Count(body, chip); n != 1 {
 			t.Errorf("%s shows the unhealthy chip %d times, want once: %s", page, n, body)

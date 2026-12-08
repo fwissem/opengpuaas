@@ -73,7 +73,7 @@ func TestAdminRoutesAreNotFoundForOthers(t *testing.T) {
 	ga := idleAssignment(s, "team-b", "gpu-x")
 	s.kube.put(&v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Namespace: "team-b", Name: "busy"}})
 	reads, writes := adminRoutePaths(s)
-	if len(reads) != 19 || len(writes) != 14 { // 19: the MIG switch page (decision 35), the Overview (decision 38), the home and Teams and namespaces
+	if len(reads) != 20 || len(writes) != 14 { // 20: the MIG switch page (decision 35), the Overview (decision 38), the home and Teams and namespaces
 		t.Fatalf("admin routes: reads %v writes %v", reads, writes)
 	}
 	form := url.Values{fieldUID: {string(ga.UID)}, fieldGeneration: {"1"}, fieldDuration: {"2h"}, fieldConfirm: {confirmYes},
@@ -132,8 +132,8 @@ func TestAdminRoutesAreNotFoundForOthers(t *testing.T) {
 			p += "?mode=Dynamic"
 		}
 		want := http.StatusOK
-		if p == routeAdminTeams || p == routeAdminNamespaces {
-			want = http.StatusSeeOther // the old lists lead to Teams and namespaces
+		if slices.Contains([]string{routeAdminTeams, routeAdminNamespaces, routeAdminFragmentation, routeAdminOverview, routeAdminBilling}, p) {
+			want = http.StatusSeeOther // the old pages lead to where their content is now
 		}
 		if rec := s.do("GET", p, "root"); rec.Code != want {
 			t.Errorf("GET %s as root: %d %s", p, rec.Code, rec.Body.String())
@@ -636,15 +636,15 @@ func TestAdminFragmentationPage(t *testing.T) {
 		a.Name = "frag-" + a.Name
 		s.kube.put(&a)
 	}
-	rec := s.do("GET", "/admin/fragmentation", "root")
+	rec := s.do("GET", "/admin/pools", "root")
 	if rec.Code != 200 {
-		t.Fatalf("GET /admin/fragmentation: %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("GET /admin/pools: %d %s", rec.Code, rec.Body.String())
 	}
 	body := rec.Body.String()
 	for _, want := range []string{
 		"2 partly used cards", `<code class="nowrap">team-a/frag-one</code>`, "20" + nb + "GB on SIM-A-80GB #1, 20 GB slice, 1 pod", "<code>card-0-part-0</code>",
 		`<code class="nowrap">team-a/frag-two</code>`, `<code class="nowrap">team-a/frag-three</code>`, "20 GB slice, no pod</span>", "Partly used", "20" + nb + "GB &times;",
-		"&lt;script&gt;", currentEntry("/admin/fragmentation", "fragmentation", "Fragmentation"),
+		"&lt;script&gt;", currentEntry("/admin/pools", "pools", "Pools and cards"),
 		// Each card's slice bar names the holders (decision 9), by team; a
 		// reservation without a team by its namespace.
 		`<ul class="slicebar" aria-label="Card 2, 80` + nb + `GB: 20` + nb + `GB, team-a; 20` + nb + `GB, team-a; 40` + nb + `GB free, largest slice 20` + nb + `GB, split">`,
@@ -1362,8 +1362,7 @@ func TestAdminPageHeadings(t *testing.T) {
 		{"/admin/pools", "Pools", "Pools"},
 		{"/admin/settings", "Settings", "Settings"},
 		{"/admin/approvals", "Approvals", "Approvals"},
-		{"/admin/fragmentation", "Fragmentation", "Fragmentation"},
-		{"/admin/billing", "Billing", "Billing (all teams)"},
+		{"/admin/usage", "Usage and billing", "Usage and billing"},
 		{"/admin/past", "Past reservations", "Past reservations"},
 		{"/admin/guide", "Guide", "Guide"},
 	} {
@@ -1401,7 +1400,7 @@ func TestAdminFragmentationTeamColours(t *testing.T) {
 		a.Name = "frag-" + a.Name
 		s.kube.put(&a)
 	}
-	body := s.do(http.MethodGet, "/admin/fragmentation", "root").Body.String()
+	body := s.do(http.MethodGet, "/admin/pools", "root").Body.String()
 	for _, want := range []string{
 		`<li class="seg seg-used seg-2 team-4" title="20` + nb + `GB, team-b"><strong>20` + nb + `GB</strong>, team-b</li>`,
 		`<li class="seg seg-used seg-2 team-7" title="20` + nb + `GB, team-a"><strong>20` + nb + `GB</strong>, team-a</li>`,
@@ -1505,13 +1504,6 @@ func TestAdminEmptyStates(t *testing.T) {
 				"<p>A cluster administrator adds the pools with their DeviceClasses; each shows here with its cards.</p>",
 				`<a class="btn btn-primary" href="/admin/guide">Open the guide</a>`},
 			not: []string{`id="pool-list"`},
-		},
-		{
-			name: "fragmentation",
-			body: pageContent(t, "admin_fragmentation", pageData{AdminF: &adminFragmentationPage{}}),
-			want: []string{`<h2 class="pf-v6-c-empty-state__title-text">No GPU pool yet</h2>`,
-				"<p>A cluster administrator adds the pools with their DeviceClasses; each shows here with its cards.</p>",
-				`<a class="btn btn-primary" href="/admin/guide">Open the guide</a>`},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

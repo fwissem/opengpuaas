@@ -104,10 +104,11 @@ func (s *Server) renderTeamsNamespaces(w http.ResponseWriter, r *http.Request, i
 	s.render(w, r, "admin_teams_namespaces", data)
 }
 
-// redirectOldList answers an old list route with 303 to the row of the new
-// page the old page led to.
-func redirectOldList(anchor string) http.HandlerFunc {
+// redirectTo answers an old page's route with 303 to where its content is
+// now (a path, with the anchor of the part it led to), so old links and
+// bookmarks work.
+func redirectTo(to string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, routeAdminTeamsNamespaces+"#"+anchor, http.StatusSeeOther)
+		http.Redirect(w, r, to, http.StatusSeeOther)
 	}
 }

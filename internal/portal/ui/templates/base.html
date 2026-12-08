@@ -47,14 +47,11 @@
 <h2 class="pf-v6-c-nav__section-title" id="nav-admin">Administration</h2>
 <ul class="pf-v6-c-nav__list" role="list">
 <li class="pf-v6-c-nav__item"><a href="/admin/home"{{if eq $s "home"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-home" aria-hidden="true"></span><span class="nav-label">Home</span></a></li>
-<li class="pf-v6-c-nav__item"><a href="/admin/overview"{{if eq $s "overview"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-overview" aria-hidden="true"></span><span class="nav-label">Overview</span></a></li>
 <li class="pf-v6-c-nav__item"><a href="/admin"{{if eq $s "assignments"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-reservations" aria-hidden="true"></span><span class="nav-label">Reservations</span></a></li>
 <li class="pf-v6-c-nav__item"><a href="/admin/teams-namespaces"{{if eq $s "teams"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-teams" aria-hidden="true"></span><span class="nav-label">Teams and namespaces</span></a></li>
-<li class="pf-v6-c-nav__item"><a href="/admin/pools"{{if eq $s "pools"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-pools" aria-hidden="true"></span><span class="nav-label">Pools</span></a></li>
+<li class="pf-v6-c-nav__item"><a href="/admin/pools"{{if eq $s "pools"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-pools" aria-hidden="true"></span><span class="nav-label">Pools and cards</span></a></li>
+<li class="pf-v6-c-nav__item"><a href="/admin/usage"{{if eq $s "usage"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-overview" aria-hidden="true"></span><span class="nav-label">Usage and billing</span></a></li>
 <li class="pf-v6-c-nav__item"><a href="/admin/settings"{{if eq $s "settings"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-settings" aria-hidden="true"></span><span class="nav-label">Settings</span></a></li>
-<li class="pf-v6-c-nav__item"><a href="/admin/approvals"{{if eq $s "approvals"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-approvals" aria-hidden="true"></span><span class="nav-label">Approvals</span>{{if .ApprovalsWaiting}} <span class="pf-v6-c-badge pf-m-unread">{{.ApprovalsWaiting}}<span class="pf-v6-screen-reader"> waiting</span></span>{{end}}</a></li>
-<li class="pf-v6-c-nav__item"><a href="/admin/fragmentation"{{if eq $s "fragmentation"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-fragmentation" aria-hidden="true"></span><span class="nav-label">Fragmentation</span></a></li>
-<li class="pf-v6-c-nav__item"><a href="/admin/billing"{{if eq $s "billing"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-billing" aria-hidden="true"></span><span class="nav-label">Billing (all teams)</span></a></li>
 </ul>
 </section>{{end}}
 </nav>
@@ -104,10 +101,10 @@
 </section>
 {{end}}
 {{define "billingreport"}}
-<div class="alert alert-info" role="status">{{if .Admin}}{{if .OrgOn}}Organisation totals and other teams are for administrators.{{else}}Organisations are off (no organisation label key is set).{{end}} A team sees its own figures only, with one row per namespace.{{else}}{{if gt (len .Teams) 1}}This page shows the figures of your teams.{{else}}This page shows the figures of {{with .Team}}team {{.}}{{else}}one team{{end}} only.{{end}} Other teams are for administrators.{{if .AdminLink}} Every team: <a href="/admin/billing?month={{.Month}}">the Admin view's billing report</a>.{{end}}{{end}}</div>
+<div class="alert alert-info" role="status">{{if .Admin}}{{if .OrgOn}}Organisation totals and other teams are for administrators.{{else}}Organisations are off (no organisation label key is set).{{end}} A team sees its own figures only, with one row per namespace.{{else}}{{if gt (len .Teams) 1}}This page shows the figures of your teams.{{else}}This page shows the figures of {{with .Team}}team {{.}}{{else}}one team{{end}} only.{{end}} Other teams are for administrators.{{if .AdminLink}} Every team: <a href="/admin/usage?month={{.Month}}">the Admin view's billing report</a>.{{end}}{{end}}</div>
 <section class="card" id="report">
   <div class="card-title"><h2>{{if .Admin}}Consumption and cost, all teams{{else}}Consumption and cost{{with .Team}}, team {{.}}{{end}}{{end}}</h2><span class="muted">{{.Month}} (UTC)</span></div>
-  <form method="get" action="{{if .Admin}}/admin/billing{{else}}/billing{{end}}" class="filters">
+  <form method="get" action="{{if .Admin}}/admin/usage{{else}}/billing{{end}}" class="filters">
     {{if not .Admin}}<label for="billing-team">Team</label>
     <select id="billing-team" name="team">{{range .Teams}}<option value="{{.}}"{{if eq . $.Team}} selected{{end}}>{{.}}</option>{{end}}</select>{{end}}
     <label for="billing-month">Month</label>

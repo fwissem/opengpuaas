@@ -342,8 +342,6 @@ code, .snippet { font-family: var(--gp-font-mono); font-size: var(--gp-fs-label)
 .nav-icon-teams { --gp-icon: "\f0c0"; }          /* users */
 .nav-icon-pools { --gp-icon: "\f233"; }          /* server */
 .nav-icon-settings { --gp-icon: "\f013"; }       /* cog */
-.nav-icon-approvals { --gp-icon: "\f00c"; }      /* check */
-.nav-icon-fragmentation { --gp-icon: "\f12e"; }  /* puzzle-piece */
 .nav-icon-bell { --gp-icon: "\f0f3"; }           /* bell: the masthead's count of requests waiting */
 .nav-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .sidebar .pf-v6-c-badge { margin-inline-start: auto; }

@@ -146,8 +146,8 @@ func TestPortalAdminPages(t *testing.T) {
 	})
 
 	// The fragmentation and pools pages.
-	if code, _, _, err := portalDo(admin, http.MethodGet, host, "/admin/fragmentation", nil); err != nil || code != http.StatusOK {
-		t.Errorf("GET /admin/fragmentation: %d (%v)", code, err)
+	if code, _, _, err := portalDo(admin, http.MethodGet, host, "/admin/pools", nil); err != nil || code != http.StatusOK {
+		t.Errorf("GET /admin/pools: %d (%v)", code, err)
 	}
 	code, _, page, err = portalDo(admin, http.MethodGet, host, "/admin/pools", nil)
 	if err != nil || code != http.StatusOK {
@@ -187,7 +187,7 @@ func TestPortalAdminPages(t *testing.T) {
 
 	// As alice, every Admin view route is 404, read and write.
 	session := portalLogin(t, host, tr, oauth, testUser, password)
-	for _, p := range []string{"/admin", "/admin/home", "/admin/fragmentation", "/admin/pools", "/admin/teams", "/admin/teams-namespaces", "/admin/namespaces", "/admin/teams/" + url.PathEscape(testTeamOf(t, mine)), "/admin/settings", "/admin/guide",
+	for _, p := range []string{"/admin", "/admin/home", "/admin/fragmentation", "/admin/overview", "/admin/billing", "/admin/usage", "/admin/pools", "/admin/teams", "/admin/teams-namespaces", "/admin/namespaces", "/admin/teams/" + url.PathEscape(testTeamOf(t, mine)), "/admin/settings", "/admin/guide",
 		"/admin/assignments/" + fresh + "/" + there.Name + "/delete?uid=x"} {
 		if code, _, _, err := portalDo(session, http.MethodGet, host, p, nil); err != nil || code != http.StatusNotFound {
 			t.Errorf("GET %s as %s: %d (%v), want 404", p, testUser, code, err)

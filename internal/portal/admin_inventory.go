@@ -1,13 +1,11 @@
 package portal
 
 import (
-	"net/http"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
-	"github.com/fwissem/opengpuaas/internal/auth"
 )
 
 // fragHolder is an assignment that holds a device of a card.
@@ -39,26 +37,12 @@ type fragPool struct {
 	Cards                       []fragCard
 }
 
-// adminFragmentationPage is the data of the fragmentation page.
-type adminFragmentationPage struct {
-	GeneratedAt time.Time
-	Pools       []fragPool
-}
-
-func (s *Server) handleAdminFragmentationPage(w http.ResponseWriter, r *http.Request) {
-	id, _ := auth.FromContext(r.Context())
-	inv, ok := s.inventoryView(w, r)
-	if !ok {
-		return
-	}
-	var list v1alpha1.GPUReservationList
-	if err := s.kube.List(r.Context(), &list); err != nil {
-		s.log.Error("listing the assignments failed", "error", err)
-		s.refuseUnavailable(w, r)
-		return
-	}
-	page := &adminFragmentationPage{GeneratedAt: inv.GeneratedAt, Pools: []fragPool{}}
-	now := s.now()
+// fragPools are the pools of inv with, per card, the devices in use, the
+// free slices and the reservations of items that hold them: the facts of the
+// old Fragmentation page, shown in each pool's section of Pools and cards.
+func fragPools(inv *InventoryView, items []v1alpha1.GPUReservation, now time.Time) []fragPool {
+	list := v1alpha1.GPUReservationList{Items: items}
+	pools := []fragPool{}
 	for _, pv := range inv.Pools {
 		fp := fragPool{Name: pv.Name, Title: readableName(pv.ReadableName), Model: pv.Model, Problem: pv.Problem, Cards: []fragCard{}}
 		cp, _ := inv.catalog.Pool(pv.Name)
@@ -89,14 +73,9 @@ func (s *Server) handleAdminFragmentationPage(w http.ResponseWriter, r *http.Req
 			}
 			fp.Cards = append(fp.Cards, fc)
 		}
-		page.Pools = append(page.Pools, fp)
+		pools = append(pools, fp)
 	}
-	data, ok := s.adminPage(w, r, id, "fragmentation")
-	if !ok {
-		return
-	}
-	data.AdminF = page
-	s.render(w, r, "admin_fragmentation", data)
+	return pools
 }
 
 // cardHolds tells whether the device named by an assignment's status is on
