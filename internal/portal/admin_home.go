@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/api/resource"
+
 	"github.com/fwissem/opengpuaas/internal/auth"
 )
 
@@ -47,40 +49,48 @@ func pick(n int, one, many string) string {
 func (s *Server) handleAdminHomePage(w http.ResponseWriter, r *http.Request) {
 	id, _ := auth.FromContext(r.Context())
 	ctx := r.Context()
+	data, ok := s.adminPage(w, r, id, "home")
+	if !ok {
+		return
+	}
 	page := &adminHomePage{Rows: []homeRow{}}
-	if n := s.approvalsWaiting(ctx); n > 0 {
+	var problems []string
+	if n, known := s.approvalsCount(ctx); !known {
+		problems = append(problems, "The Lifetime requests waiting cannot be counted now.")
+	} else if n > 0 {
 		page.Rows = append(page.Rows, homeRow{Count: n, Href: routeAdminApprovals, Action: "Review requests",
 			Text: pick(n, "Lifetime request waiting for a decision", "Lifetime requests waiting for a decision")})
 	}
 	inv, err := s.inventory.View(ctx, false)
 	if err != nil {
 		s.log.Warn("inventory unavailable; the home lists only the Lifetime requests", "error", err)
-		page.Problem = "The pools and reservations cannot be read now, so only the Lifetime requests are listed."
+		problems = append(problems, "The pools and reservations cannot be read now, so only the Lifetime requests are listed.")
 	} else {
+		if !inv.poolsKnown {
+			problems = append(problems, "The pools' settings cannot be read now: the pools may be incompletely checked.")
+		}
 		page.Rows = append(page.Rows, inventoryRows(inv)...)
 		page.Now = homeNow(inv)
 	}
-	data, ok := s.adminPage(w, r, id, "home")
-	if !ok {
-		return
-	}
+	page.Problem = strings.Join(problems, " ")
 	data.AdminH, data.Live = page, s.pageVersion(r, id)
 	s.render(w, r, "admin_home", data)
 }
 
 // inventoryRows are the rows the inventory view tells: the full pools with
-// a waiting list, the unhealthy cards, and the reclaims due (a deleted
-// reservation whose pods still run, which "Reclaim now" stops at once).
+// a waiting list, the unhealthy cards, the pools that cannot be checked, and
+// the deleted reservations whose pods still run.
 func inventoryRows(inv *InventoryView) []homeRow {
 	var rows []homeRow
-	var fullPools, badPools []string
+	var fullPools, badPools, unchecked []string
 	badCards := 0
 	for _, p := range inv.Pools {
 		if p.Problem != "" {
+			unchecked = append(unchecked, p.Name)
 			continue
 		}
 		title := readableName(p.ReadableName)
-		if waiting := len(inv.waiters[p.Name]); waiting > 0 && poolFull(p) {
+		if waiting := starvedWaiters(p, inv.waiters[p.Name]); waiting > 0 {
 			fullPools = append(fullPools, fmt.Sprintf("%s: %d waiting", title, waiting))
 		}
 		bad := 0
@@ -102,18 +112,51 @@ func inventoryRows(inv *InventoryView) []homeRow {
 		rows = append(rows, homeRow{Count: badCards, Text: pick(badCards, "Unhealthy card", "Unhealthy cards"),
 			Detail: strings.Join(badPools, "; "), Href: routeAdminPools, Action: "Open pools"})
 	}
-	due := 0
+	if n := len(unchecked); n > 0 {
+		rows = append(rows, homeRow{Count: n, Text: "Pools that cannot be checked", Detail: strings.Join(unchecked, "; "),
+			Href: routeAdminPools, Action: "Open pools"})
+	}
+	// Informational: a delete with pods still running is the normal path
+	// (the pods stop at the stop date); Reclaim now is the administrator's
+	// option to stop them at once. No threshold of "due" is invented.
+	gone := 0
 	for i := range inv.reservations {
 		if a := &inv.reservations[i]; !a.DeletionTimestamp.IsZero() && len(a.Status.Consumers) > 0 {
-			due++
+			gone++
 		}
 	}
-	if due > 0 {
-		rows = append(rows, homeRow{Count: due, Href: routeAdmin, Action: "Open reservations",
-			Text:   pick(due, "Reclaim due: a deleted reservation still runs pods", "Reclaims due: deleted reservations still run pods"),
+	if gone > 0 {
+		rows = append(rows, homeRow{Count: gone, Href: routeAdmin, Action: "Open reservations",
+			Text:   pick(gone, "Deleted reservation, pods still running", "Deleted reservations, pods still running"),
 			Detail: "Reclaim now stops the pods at once, after a confirmation."})
 	}
 	return rows
+}
+
+// starvedWaiters counts the requests on the pool's waiting lists whose list
+// has no free slice: a request for a size waits on a full pool only when that
+// size has none free; a request for whole cards, when no whole card is free
+// together. shortcut: whole cards use freeTogether (the most free whole cards
+// on one node), and a size the pool does not publish counts as full; upgrade
+// when the waiting list carries its own reason.
+func starvedWaiters(p PoolView, ws []waiter) int {
+	n := 0
+	for _, w := range ws {
+		free := p.freeTogether
+		if !w.cards {
+			free = 0
+			for _, sz := range p.Sizes {
+				if q, err := resource.ParseQuantity(sz.Memory); err == nil && q.Cmp(w.size) == 0 {
+					free = sz.Free
+					break
+				}
+			}
+		}
+		if free == 0 {
+			n++
+		}
+	}
+	return n
 }
 
 // homeNow is the line of figures of the moment: the reservations holding a

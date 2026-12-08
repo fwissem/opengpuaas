@@ -395,6 +395,8 @@ type waitingCount struct {
 	mu    sync.Mutex
 	n     int
 	until time.Time
+	// unread tells that n is a 0 kept after a list that failed.
+	unread bool
 	// flight makes the pages that find the count stale at the same moment
 	// share one list (audit review-portal-admin L5).
 	flight singleflight.Group
@@ -408,11 +410,23 @@ type waitingCount struct {
 // the 0 is kept for the cache's lifetime unless the failure is a context
 // error, which says nothing about the cluster.
 func (s *Server) approvalsWaiting(ctx context.Context) int {
+	n, _ := s.approvalsCount(ctx)
+	return n
+}
+
+// approvalsCount is approvalsWaiting with whether the count could be read:
+// false after a list that failed (the 0 is then not a count), which the
+// home says instead of "Nothing needs your action".
+func (s *Server) approvalsCount(ctx context.Context) (n int, ok bool) {
 	s.waiting.mu.Lock()
-	n, until := s.waiting.n, s.waiting.until
+	n, until, unread := s.waiting.n, s.waiting.until, s.waiting.unread
 	s.waiting.mu.Unlock()
 	if s.now().Before(until) {
-		return n
+		return n, !unread
+	}
+	type count struct {
+		n  int
+		ok bool
 	}
 	v, _, _ := s.waiting.flight.Do("count", func() (any, error) {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), approvalsListTimeout)
@@ -421,15 +435,20 @@ func (s *Server) approvalsWaiting(ctx context.Context) int {
 		if err := s.kube.List(ctx, &list); err != nil {
 			s.log.Debug("the Lifetime requests waiting cannot be counted; no badge for a while", "error", err)
 			if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-				return 0, nil
+				return count{}, nil
 			}
 			// Kept too: an outage costs one list and one line per lifetime,
 			// not one per page.
-			return s.setApprovalsWaiting(0), nil
+			s.setApprovalsWaiting(0)
+			s.waiting.mu.Lock()
+			s.waiting.unread = true
+			s.waiting.mu.Unlock()
+			return count{}, nil
 		}
-		return s.setApprovalsWaiting(countUndecided(list.Items)), nil
+		return count{s.setApprovalsWaiting(countUndecided(list.Items)), true}, nil
 	})
-	return v.(int)
+	c := v.(count)
+	return c.n, c.ok
 }
 
 // setApprovalsWaiting keeps n, counted by a page that listed the
@@ -437,7 +456,7 @@ func (s *Server) approvalsWaiting(ctx context.Context) int {
 func (s *Server) setApprovalsWaiting(n int) int {
 	s.waiting.mu.Lock()
 	defer s.waiting.mu.Unlock()
-	s.waiting.n, s.waiting.until = n, s.now().Add(approvalsWaitingTTL)
+	s.waiting.n, s.waiting.unread, s.waiting.until = n, false, s.now().Add(approvalsWaitingTTL)
 	return n
 }
 

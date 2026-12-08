@@ -1,6 +1,7 @@
 package portal
 
 import (
+	"errors"
 	"net/http"
 	"regexp"
 	"strings"
@@ -8,7 +9,61 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
+
+// TestAdminHomeNeverSaysNothingWhenASourceIsUnreadable: a pool that cannot be
+// shown, GPUPools that cannot be read, and a count of Lifetime requests that
+// cannot be read each keep the page from saying that nothing needs action.
+func TestAdminHomeNeverSaysNothingWhenASourceIsUnreadable(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		breakIt func(s testServer)
+		want    string
+	}{
+		{"pool that cannot be shown", func(s testServer) {
+			s.invr.mu.Lock()
+			delete(s.invr.classes, "pool-b")
+			s.invr.mu.Unlock()
+		}, "1 Pools that cannot be checked"},
+		{"gpu pools unknown", func(s testServer) {
+			s.invr.mu.Lock()
+			s.invr.poolsErr = errors.New("etcd is down")
+			s.invr.mu.Unlock()
+		}, "The pools' settings cannot be read now"},
+		{"approvals count unread", func(s testServer) {
+			s.failList(&v1alpha1.GPUReservationList{}, errors.New("the API is down"))
+		}, "The Lifetime requests waiting cannot be counted now"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newWriteServer(t)
+			tc.breakIt(s)
+			text := textOf(mainContent(s.do(http.MethodGet, "/admin/home", "root").Body.String()))
+			if strings.Contains(text, "Nothing needs your action") || !strings.Contains(text, tc.want) {
+				t.Errorf("want %q and not the Nothing sentence:\n%s", tc.want, text)
+			}
+		})
+	}
+}
+
+// TestAdminHomeFlagsAPoolOnlyWhenAListedSizeIsFull: a request waiting for a
+// size that has a free slice is no full pool, whatever the other sizes do.
+func TestAdminHomeFlagsAPoolOnlyWhenAListedSizeIsFull(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	w := assignment("w-0", "pool-a", "", "", v1alpha1.PhasePending)
+	w.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionReserved, Status: "False", Reason: v1alpha1.ReasonNoCapacity}}
+	s.invr.mu.Lock()
+	s.invr.assignments = append(s.invr.assignments, w)
+	s.invr.mu.Unlock()
+	body := s.do(http.MethodGet, "/admin/home", "root").Body.String()
+	if words, _ := homeRows(body); len(words) != 0 {
+		t.Errorf("rows %q for a waiter of a size with free slices, want none", words)
+	}
+}
 
 var homeRowRe = regexp.MustCompile(`(?s)<li class="home-row">(.*?)</li>`)
 
@@ -61,7 +116,7 @@ func TestAdminHomeListsWhatNeedsAction(t *testing.T) {
 		"1 Lifetime request waiting for a decision Review requests",
 		"1 Full pool with a waiting list",
 		"1 Unhealthy card",
-		"1 Reclaim due: a deleted reservation still runs pods",
+		"1 Deleted reservation, pods still running",
 	}
 	wantLinks := []string{"/admin/approvals", "/admin/pools", "/admin/pools", "/admin"}
 	if len(words) != len(wantWords) {
