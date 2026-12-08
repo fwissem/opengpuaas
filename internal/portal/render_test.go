@@ -1,6 +1,7 @@
 package portal
 
 import (
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -111,8 +112,16 @@ func renderPagesToDir(t *testing.T, dir string) {
 		static.kube.put(&a)
 	}
 	pages["root admin pools static"] = static.do(http.MethodGet, "/admin/pools", "root").Body.String()
+	// The Admin home with one row of each kind, and with none.
+	home := newWriteServer(t)
+	putHomeItems(home)
+	pages["root admin home"] = home.do(http.MethodGet, routeAdminHome, "root").Body.String()
+	// And with a notice: the count of Lifetime requests cannot be read.
+	blind := newWriteServer(t)
+	blind.failList(&v1alpha1.GPUReservationList{}, errors.New("the API is down"))
+	pages["root problem /admin/home"] = blind.do(http.MethodGet, routeAdminHome, "root").Body.String()
 	empty := newAdminServer(t)
-	for _, p := range []string{"/admin", "/admin/approvals", "/admin/past"} {
+	for _, p := range []string{"/admin", "/admin/approvals", "/admin/past", routeAdminHome} {
 		pages["root empty "+p] = empty.do(http.MethodGet, p, "root").Body.String()
 	}
 	// The empty states: no pool, no reservation, a month without a line; and
@@ -131,6 +140,9 @@ func renderPagesToDir(t *testing.T, dir string) {
 	two := newTestServer(t)
 	grantAliceTeamA(two)
 	pages["alice two namespaces /assign"] = two.do(http.MethodGet, "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
+	sizeFirst := newTestServer(t)
+	poolBPublishes20(sizeFirst)
+	pages["alice size first /assign"] = sizeFirst.do(http.MethodGet, "/assign?namespace=team-b", "alice").Body.String()
 	now := c.clk.Now()
 	c.kube.put(reservedAssignment("team-b", "busy", now.Add(-time.Hour), now.Add(5*time.Hour)))
 	pages["alice result /assign"] = c.do(http.MethodGet, "/assign?namespace=team-b&reserved=busy", "alice").Body.String()

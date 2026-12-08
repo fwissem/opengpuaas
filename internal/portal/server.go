@@ -225,6 +225,7 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		routeHelp:           s.handleHelpPage,
 		// The Admin view: route checks IsAdminFresh first (404 otherwise).
 		routeAdmin:                s.handleAdminPage,
+		routeAdminHome:            s.handleAdminHomePage,
 		routeAdminOverview:        s.handleAdminOverviewPage,
 		routeAdminDelete:          s.handleAdminDeleteConfirm,
 		routeAdminReclaim:         s.handleAdminReclaimConfirm,
