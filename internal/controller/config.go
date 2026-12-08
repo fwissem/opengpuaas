@@ -83,6 +83,16 @@ const (
 	DefaultExpiryGrace = 72 * time.Hour
 	// MaxExpiryGrace bounds --expiry-grace.
 	MaxExpiryGrace = 30 * 24 * time.Hour
+	// DefaultReleaseStopDelay is the default of --release-stop-delay: the
+	// pods still using a released reservation's claim are stopped 15
+	// minutes after the release (decision 65).
+	DefaultReleaseStopDelay = 15 * time.Minute
+	// DefaultExpiryStopDelay is the default of --expiry-stop-delay: the pods
+	// still using an expired reservation's claim are stopped a day after
+	// its expiry, at the latest at its deletion (decision 65).
+	DefaultExpiryStopDelay = 24 * time.Hour
+	// MaxStopDelay bounds both stop delays.
+	MaxStopDelay = MaxExpiryGrace
 )
 
 // Config is the controller's configuration, set from the command line.
@@ -149,6 +159,13 @@ type Config struct {
 	// Nil means DefaultExpiryGrace; zero deletes at expiry. Validate
 	// resolves it and bounds it to [0, MaxExpiryGrace].
 	ExpiryGrace *time.Duration
+	// ReleaseStopDelay is how long after a release the pods still using
+	// the claim are stopped (--release-stop-delay); ExpiryStopDelay how
+	// long after an expiry, at the latest at the deletion
+	// (--expiry-stop-delay). Nil means the default; Validate resolves them
+	// and bounds them to [0, MaxStopDelay].
+	ReleaseStopDelay *time.Duration
+	ExpiryStopDelay  *time.Duration
 	// Activity is how the controller measures GPU usage (--activity-*).
 	Activity ActivityConfig
 	// HistoryStep is the fine step of the usage histories
@@ -380,6 +397,8 @@ func (c *Config) Validate() error {
 		errs = append(errs, err)
 	}
 	c.ExpiryGrace = &grace
+	c.ReleaseStopDelay = resolveStopDelay(&errs, "release stop delay", c.ReleaseStopDelay, DefaultReleaseStopDelay)
+	c.ExpiryStopDelay = resolveStopDelay(&errs, "expiry stop delay", c.ExpiryStopDelay, DefaultExpiryStopDelay)
 	on := c.PositionPreferenceOn()
 	if on && c.PositionAttribute == "" {
 		errs = append(errs, errors.New("position preference needs a position attribute"))
@@ -401,6 +420,28 @@ func (c *Config) Validate() error {
 		errs = append(errs, fmt.Errorf("packing %q: want %s or %s", c.Packing, PackingLeastRemaining, PackingNone))
 	}
 	return errors.Join(errs...)
+}
+
+// resolveStopDelay returns d, or def when d is nil, adding an error to errs
+// when it is out of bounds (ValidateStopDelay).
+func resolveStopDelay(errs *[]error, name string, d *time.Duration, def time.Duration) *time.Duration {
+	v := def
+	if d != nil {
+		v = *d
+	}
+	if err := ValidateStopDelay(name, v); err != nil {
+		*errs = append(*errs, err)
+	}
+	return &v
+}
+
+// ValidateStopDelay checks a stop delay (--release-stop-delay,
+// --expiry-stop-delay): from zero (stop at once) to MaxStopDelay.
+func ValidateStopDelay(name string, d time.Duration) error {
+	if d < 0 || d > MaxStopDelay {
+		return fmt.Errorf("%s must be between 0 and %s, got %s", name, MaxStopDelay, d)
+	}
+	return nil
 }
 
 // ValidateExpiryGrace checks --expiry-grace: from zero (delete at expiry)

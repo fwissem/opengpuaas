@@ -168,6 +168,26 @@ type OpenGPUaaSSpec struct {
 	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s') && duration(self) <= duration('720h')",message="expiryGrace must be from 0 to 720h"
 	ExpiryGrace *metav1.Duration `json:"expiryGrace,omitempty"`
 
+	// ReleaseStopDelay is how long after a release the pods still using the
+	// reservation's claim are stopped, from 0 to 720h. Empty: the
+	// controller's default (15m).
+	// +optional
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s') && duration(self) <= duration('720h')",message="releaseStopDelay must be from 0 to 720h"
+	ReleaseStopDelay *metav1.Duration `json:"releaseStopDelay,omitempty"`
+
+	// ExpiryStopDelay is how long after its expiry the pods still using an
+	// expired reservation's claim are stopped, from 0 to 720h; the
+	// reservation itself stays, renewable, until expiryGrace has passed,
+	// and a delay longer than expiryGrace stops them at the deletion.
+	// Empty: the controller's default (24h).
+	// +optional
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s') && duration(self) <= duration('720h')",message="expiryStopDelay must be from 0 to 720h"
+	ExpiryStopDelay *metav1.Duration `json:"expiryStopDelay,omitempty"`
+
 	// Idle sets when a reservation counts as idle.
 	// +optional
 	Idle OpenGPUaaSIdle `json:"idle,omitempty"`
@@ -396,6 +416,17 @@ type OpenGPUaaSReservations struct {
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=1000
 	CreationsPerHour *int32 `json:"creationsPerHour,omitempty"`
+
+	// MinimumDuration is the shortest spec.duration a reservation may ask
+	// for, from 1s to 24h and at most every level's timedMaximum. Empty:
+	// 10m. gpureservation-policy refuses a request or an extension below
+	// it, and so does the controller (decision 66). The operator writes it
+	// into the policy parameters (key minimumDuration).
+	// +optional
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('1s') && duration(self) <= duration('24h')",message="minimumDuration must be from 1s to 24h"
+	MinimumDuration *metav1.Duration `json:"minimumDuration,omitempty"`
 }
 
 // IdleRelease switches the release of idle reservations.

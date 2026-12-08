@@ -556,7 +556,8 @@ func TestReadSettingsParsesLevels(t *testing.T) {
 	if !slices.Equal(s.Levels, teams.Levels{"default", "gold"}) {
 		t.Errorf("levels %v", s.Levels)
 	}
-	if got := s.Reservation.Timed["gold"]; got != (reservation.Timed{Maximum: 1440 * time.Hour}) {
+	// The minimum duration absent: its default (decision 66).
+	if got := s.Reservation.Timed["gold"]; got != (reservation.Timed{Maximum: 1440 * time.Hour, Minimum: reservation.DefaultMinimumDuration}) {
 		t.Errorf("gold %+v", got)
 	}
 

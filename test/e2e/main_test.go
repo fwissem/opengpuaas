@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/discovery"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/clientcmd"
@@ -85,7 +87,51 @@ func run(m *testing.M) int {
 		fmt.Fprintf(os.Stderr, "e2e: %v\n", err)
 		return 1
 	}
+	restore, err := setSuiteMinimumDuration("1s")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "e2e: %v\n", err)
+		return 1
+	}
+	defer restore()
 	return m.Run()
+}
+
+// setSuiteMinimumDuration sets the minimum duration of a reservation
+// (decision 66, the policy parameter minimumDuration) for the suite's run,
+// whose scenarios ask for seconds, and returns what restores the value it
+// had. The policy reads its parameters through an informer: a changed value
+// is given a few seconds to reach it.
+func setSuiteMinimumDuration(value string) (func(), error) {
+	const key = "minimumDuration"
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var cm corev1.ConfigMap
+	if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: policyNamespace, Name: policyParams}, &cm); err != nil {
+		return nil, fmt.Errorf("read the policy parameters: %w", err)
+	}
+	old, had := cm.Data[key]
+	if had && old == value {
+		return func() {}, nil
+	}
+	patch := func(v any) error {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		body, _ := json.Marshal(map[string]any{"data": map[string]any{key: v}})
+		return k8sClient.Patch(ctx, &cm, client.RawPatch(types.MergePatchType, body))
+	}
+	if err := patch(value); err != nil {
+		return nil, fmt.Errorf("set %s for the suite: %w", key, err)
+	}
+	time.Sleep(5 * time.Second)
+	return func() {
+		var v any = old
+		if !had {
+			v = nil
+		}
+		if err := patch(v); err != nil {
+			fmt.Fprintf(os.Stderr, "e2e: restore %s: %v\n", key, err)
+		}
+	}, nil
 }
 
 // checkPoolsAtDefaults fails the suite unless every GPUPool is enabled and

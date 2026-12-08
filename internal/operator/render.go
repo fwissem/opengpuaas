@@ -297,6 +297,9 @@ func paramsData(s Settings) map[string]any {
 		billing.ParamRetentionMonths: strconv.Itoa(int(s.BillingRetentionMonths)),
 		// The churn limit (decision 32), read live by the controller.
 		reservation.ParamCreationsPerHour: strconv.Itoa(int(s.CreationsPerHour)),
+		// The minimum duration (decision 66), read by gpureservation-policy
+		// and the controller.
+		reservation.ParamMinimumDuration: formatDuration(s.MinimumDuration),
 		// The MIG mode (decision 26), read live by the controller.
 		inventory.ParamMIGMode:                          s.MIGMode,
 		inventory.ParamMIGTechnologyPreviewAcknowledged: strconv.FormatBool(s.MIGAcknowledged),
@@ -532,6 +535,14 @@ func setDeployment(u *unstructured.Unstructured, s Settings) error {
 	}
 	if (u.GetName() == ControllerDeployment || u.GetName() == PortalDeployment) && s.ExpiryGrace != nil {
 		setArg("--expiry-grace", formatDuration(*s.ExpiryGrace))
+	}
+	// The portal gives the release's stop date on its confirmation page
+	// (decision 65); it shows the expiry's from the published status.
+	if (u.GetName() == ControllerDeployment || u.GetName() == PortalDeployment) && s.ReleaseStopDelay != nil {
+		setArg("--release-stop-delay", formatDuration(*s.ReleaseStopDelay))
+	}
+	if u.GetName() == ControllerDeployment && s.ExpiryStopDelay != nil {
+		setArg("--expiry-stop-delay", formatDuration(*s.ExpiryStopDelay))
 	}
 	// The base measures nothing. The prometheus source's read Role is not
 	// rendered (see OpenGPUaaSActivity).

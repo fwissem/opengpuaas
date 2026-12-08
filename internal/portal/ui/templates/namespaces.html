@@ -131,8 +131,8 @@
     {{end}}
     {{with .Usage}}{{if .Banner}}<div class="alert alert-warning" role="status">{{withLocalTimes .Banner}}</div>{{end}}{{end}}
     {{if .StopNow}}<div class="alert alert-warning" role="status">Freeing the GPU: its pods are being stopped now, each within its own termination grace period; the GPU is then free for others.</div>
-    {{else if .StopText}}<div class="alert alert-warning" role="status">Freeing the GPU: pods still use it. Unless they stop first, they are stopped on {{template "localtime" .DeleteAfter}}, each within its own termination grace period; the GPU is then free for others.</div>
-    {{else if .Expired}}<div class="alert alert-warning" role="status">Ending: this reservation's time is over. {{if .DeleteText}}Unless it is renewed, its pods are stopped on {{template "localtime" .DeleteAfter}}{{else}}Unless it is renewed, its pods are stopped when its grace period ends{{end}} and the GPU is freed. Until then the workload keeps running.{{with .ConsumerPods}} Pods using it: {{range $i, $p := .}}{{if $i}}, {{end}}<code>{{$p.Name}}</code>{{end}}.{{end}}</div>{{end}}
+    {{else if .StopText}}<div class="alert alert-warning" role="status">Freeing the GPU: pods still use it. Unless they stop first, they are stopped on {{template "localtime" .PodsStopAt}}, each within its own termination grace period; the GPU is then free for others.</div>
+    {{else if .Expired}}<div class="alert alert-warning" role="status">Ending: this reservation's time is over. {{if .StopEarly}}Its pods are stopped on {{template "localtime" .PodsStopAt}}; unless it is renewed, it is deleted on {{template "localtime" .DeleteAfter}}, and its slice stays counted in the team's quota until then. Until the stop the workload keeps running.{{else if not .Device}}{{/* Never placed: no claim, no pods (C3-6). */}}{{if .DeleteText}}Unless it is renewed, it is deleted on {{template "localtime" .DeleteAfter}}.{{else}}Unless it is renewed, it is deleted when its grace period ends.{{end}}{{else}}{{if .DeleteText}}Unless it is renewed, its pods are stopped on {{template "localtime" .DeleteAfter}}{{else}}Unless it is renewed, its pods are stopped when its grace period ends{{end}} and the GPU is freed. Until then the workload keeps running.{{end}}{{with .ConsumerPods}} Pods using it: {{range $i, $p := .}}{{if $i}}, {{end}}<code>{{$p.Name}}</code>{{end}}.{{end}}</div>{{end}}
     {{if .Notice}}<div class="alert alert-warning" role="status">{{withLocalTimes (gb .Notice)}}</div>{{end}}
     {{range .Holds}}<div class="alert alert-warning" role="status">{{withLocalTimes (gb .)}}</div>{{end}}
     {{with .ChipNote}}<div class="alert alert-info" role="status">{{withLocalTimes (gb .)}}</div>{{end}}
@@ -175,7 +175,7 @@
       <dt>Requested by</dt><dd>{{if .Requester}}{{.Requester}}{{else}}<span class="muted">(created with oc)</span>{{end}}</dd>
       <dt>Created</dt><dd>{{template "localtime" .CreatedAt}}{{if not .Lifetime}}, for {{days .Duration}}{{end}}</dd>
       {{if .DeleteText}}<dt>Will be deleted on</dt><dd>{{template "localtime" .DeleteAfter}}</dd>{{end}}
-      {{if .StopNow}}<dt>Pods</dt><dd>being stopped now</dd>{{else if .StopText}}<dt>Pods stopped on</dt><dd>{{template "localtime" .DeleteAfter}}</dd>{{end}}
+      {{if .StopNow}}<dt>Pods</dt><dd>being stopped now</dd>{{else if .PodsStopAt}}<dt>Pods stopped on</dt><dd>{{template "localtime" .PodsStopAt}}</dd>{{end}}
       {{if .ClaimName}}<dt>Claim</dt><dd><code>{{.ClaimName}}</code></dd>{{end}}
     </dl>
     {{if and .InFlight (not .Freeing)}}<p class="muted">Use it in a pod: shown once the reservation is Ready to use.</p>{{end}}

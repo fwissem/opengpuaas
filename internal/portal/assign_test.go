@@ -29,6 +29,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/controller"
 	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/quota"
 	"github.com/fwissem/opengpuaas/internal/reservation"
@@ -778,6 +779,7 @@ func TestAssignRefusals(t *testing.T) {
 		"pool not offered":                             {assignForm("team-b", "pool-z", "20Gi", "1h", ""), true, nil, 422, "Choose one of the GPU types listed."},
 		"size not published":                           {assignForm("team-b", "pool-a", "40Gi", "1h", ""), true, nil, 422, "Choose a size that GPU type SIM-A 80" + nb + "GB offers: 20" + nb + "GB, 80" + nb + "GB."},
 		"duration above the maximum":                   {assignForm("team-b", "pool-a", "20Gi", "200h", ""), true, nil, 422, "Duration: 200h is more than the 7 days your access level allows."},
+		"duration below the minimum":                   {assignForm("team-b", "pool-a", "20Gi", "5m", ""), true, nil, 422, "Duration: 5m is less than the minimum of 10m."},
 		"bad duration":                                 {assignForm("team-b", "pool-a", "20Gi", "soon", ""), true, nil, 422, "enter a positive duration"},
 		"bad name":                                     {assignForm("team-b", "pool-a", "20Gi", "1h", "My_GPU"), true, nil, 422, "must be a DNS label"},
 		"hostile name":                                 {assignForm("team-b", "pool-a", "20Gi", "1h", "<script>x</script>"), true, nil, 422, `value="&lt;script&gt;x&lt;/script&gt;"`},
@@ -1227,6 +1229,13 @@ func TestNamespacesPage(t *testing.T) {
 	deleteAfter := metav1.NewTime(now.Add(71 * time.Hour))
 	old.Status.DeleteAfter = &deleteAfter
 	s.kube.put(old)
+	// Expired, its pods stopped a day after the expiry and before its
+	// deletion date (decision 65).
+	ending := reservedAssignment("team-b", "ending", now.Add(-48*time.Hour), now.Add(-time.Hour))
+	ending.Status.Phase = v1alpha1.PhaseExpired
+	endingDelete, endingStop := metav1.NewTime(now.Add(71*time.Hour)), metav1.NewTime(now.Add(23*time.Hour))
+	ending.Status.DeleteAfter, ending.Status.PodsStopAt = &endingDelete, &endingStop
+	s.kube.put(ending)
 	s.kube.put(reservedAssignment("team-c", "theirs", now.Add(-time.Hour), now.Add(5*time.Hour)))
 	s.kube.put(reservedAssignment("team-a", "hidden-one", now.Add(-time.Hour), now.Add(5*time.Hour)))
 	idle := reservedAssignment("team-b", "idle", now.Add(-time.Hour), now.Add(5*time.Hour))
@@ -1264,6 +1273,9 @@ func TestNamespacesPage(t *testing.T) {
 		"<dt>Will be deleted on</dt><dd>" + deleteAfter.UTC().Format("2006-01-02 15:04 UTC") + "</dd>",
 		"Unless they stop first, they are stopped on " + stopAt.UTC().Format("2006-01-02 15:04 UTC"),
 		"<dt>Pods stopped on</dt><dd>" + stopAt.UTC().Format("2006-01-02 15:04 UTC") + "</dd>",
+		"Its pods are stopped on " + endingStop.UTC().Format("2006-01-02 15:04 UTC") + "; unless it is renewed, it is deleted on " +
+			endingDelete.UTC().Format("2006-01-02 15:04 UTC") + ", and its slice stays counted in the team's quota until then.",
+		"<dt>Pods stopped on</dt><dd>" + endingStop.UTC().Format("2006-01-02 15:04 UTC") + "</dd>",
 		`href="/namespaces/team-b/assignments/long/release?uid=` + string(s.kube.get("team-b", "long").UID) + `"`,
 		`action="/namespaces/team-b/assignments/long/extend"`, `name="generation" value="1"`,
 		`href="/namespaces/team-b/assignments/idle/release?uid=` + string(s.kube.get("team-b", "idle").UID) + `"`,
@@ -1501,6 +1513,27 @@ func TestReleaseOfAnAssignmentThatGotAPod(t *testing.T) {
 	}
 }
 
+// TestExpiredWithoutDeviceNamesNoPods (C3-6, decision 66): a reservation that
+// expired before it held a device never had pods on a claim; My namespaces
+// says when it is deleted and nothing about pods or a GPU to free.
+func TestExpiredWithoutDeviceNamesNoPods(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	now := s.clk.Now()
+	ga := reservedAssignment("team-b", "unplaced", now.Add(-time.Hour), now.Add(-time.Minute))
+	ga.Status.Phase, ga.Status.Device, ga.Status.Card, ga.Status.Consumers = v1alpha1.PhaseExpired, "", "", nil
+	deleteAfter := metav1.NewTime(now.Add(71 * time.Hour))
+	ga.Status.DeleteAfter = &deleteAfter
+	s.kube.put(ga)
+	body := s.do("GET", "/namespaces", "alice").Body.String()
+	section := body[strings.Index(body, `id="team-b/unplaced"`):]
+	section = section[:strings.Index(section, "</dl>")]
+	if want := timesMarked("Unless it is renewed, it is deleted on " + deleteAfter.UTC().Format("2006-01-02 15:04 UTC") + "."); !strings.Contains(section, want) ||
+		strings.Contains(section, "its pods") || strings.Contains(section, "GPU is freed") {
+		t.Errorf("an expired reservation without a device, want %q and no pods:\n%s", want, textOf(section))
+	}
+}
+
 // TestRefusedForGoodDeletionDate (F3): a reservation refused for good
 // carries the date the controller deletes it: the view shows it as its
 // deletion date, and the confirmation never presents it as the date pods
@@ -1541,19 +1574,23 @@ func TestReleaseConfirmation(t *testing.T) {
 		!strings.Contains(body, `name="uid" value="`+string(busy.UID)+`"`) || !strings.Contains(body, `name="csrf_token" value="`) {
 		t.Fatalf("confirmation: %d %s", rec.Code, body)
 	}
-	// It says when the pods are stopped: the release sets the date.
-	if want := "the later of the reservation's end date and this deletion, plus the grace period of 3 days"; !strings.Contains(body, want) || strings.Contains(body, "does not stop them") {
+	// It says when the pods are stopped: the release delay after the
+	// release, not the end date plus the grace (decision 65).
+	stop := controller.ReleaseStopAt(busy, controller.DefaultReleaseStopDelay, now)
+	if want := timesMarked("on " + stop.UTC().Format("2006-01-02 15:04 UTC") + " if you confirm now, 15 minutes after the release"); !strings.Contains(body, want) ||
+		strings.Contains(body, "does not stop them") || strings.Contains(body, "grace period") {
 		t.Errorf("confirmation lacks %q: %s", want, body)
 	}
-	// An expired assignment's stored date is the stop date.
+	// An expired assignment whose stop date comes before the release
+	// delay: that stored date is the stop date (decision 65).
 	expired := reservedAssignment("team-b", "expired", now.Add(-48*time.Hour), now.Add(-time.Hour))
 	expired.Status.Phase = v1alpha1.PhaseExpired
-	deleteAfter := metav1.NewTime(now.Add(71 * time.Hour))
-	expired.Status.DeleteAfter = &deleteAfter
+	deleteAfter, podsStopAt := metav1.NewTime(now.Add(71*time.Hour)), metav1.NewTime(now.Add(5*time.Minute))
+	expired.Status.DeleteAfter, expired.Status.PodsStopAt = &deleteAfter, &podsStopAt
 	s.kube.put(expired)
 	expired = s.kube.get("team-b", "expired")
 	rec = s.do("GET", "/namespaces/team-b/assignments/expired/release?uid="+string(expired.UID), "alice")
-	if want := timesMarked("stopped then, each with its own time to shut down: on " + deleteAfter.UTC().Format("2006-01-02 15:04 UTC") + ", the reservation's deletion date"); rec.Code != 200 || !strings.Contains(rec.Body.String(), want) {
+	if want := timesMarked("stopped then, each with its own time to shut down: on " + podsStopAt.UTC().Format("2006-01-02 15:04 UTC") + ", the stop date already set for this reservation"); rec.Code != 200 || !strings.Contains(rec.Body.String(), want) {
 		t.Errorf("confirmation of an expired assignment: %d, lacks %q", rec.Code, want)
 	}
 	if rec := s.do("GET", "/namespaces/team-b/assignments/busy/release?uid=00000000-0000-4000-8000-999999999999", "alice"); rec.Code != http.StatusConflict {

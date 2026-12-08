@@ -593,6 +593,18 @@ func TestSpecMarkersMirrorValidate(t *testing.T) {
 		{"image with an upper-case repository path", func(s *v1alpha1.OpenGPUaaSSpec) { s.Images.OAuthProxy = "registry.example.com/Org/x" + digest }, true},
 		{"expiryGrace negative", func(s *v1alpha1.OpenGPUaaSSpec) { s.ExpiryGrace = dur(-time.Hour) }, true},
 		{"expiryGrace over 720h", func(s *v1alpha1.OpenGPUaaSSpec) { s.ExpiryGrace = dur(721 * time.Hour) }, true},
+		{"releaseStopDelay negative", func(s *v1alpha1.OpenGPUaaSSpec) { s.ReleaseStopDelay = dur(-time.Minute) }, true},
+		{"minimumDuration 0", func(s *v1alpha1.OpenGPUaaSSpec) { s.Reservations.MinimumDuration = dur(0) }, true},
+		{"minimumDuration over 24h", func(s *v1alpha1.OpenGPUaaSSpec) { s.Reservations.MinimumDuration = dur(25 * time.Hour) }, true},
+		{"minimumDuration 1s", func(s *v1alpha1.OpenGPUaaSSpec) { s.Reservations.MinimumDuration = dur(time.Second) }, false},
+		{"minimumDuration 24h", func(s *v1alpha1.OpenGPUaaSSpec) { s.Reservations.MinimumDuration = dur(24 * time.Hour) }, false},
+		{"releaseStopDelay over 720h", func(s *v1alpha1.OpenGPUaaSSpec) { s.ReleaseStopDelay = dur(721 * time.Hour) }, true},
+		{"expiryStopDelay negative", func(s *v1alpha1.OpenGPUaaSSpec) { s.ExpiryStopDelay = dur(-time.Minute) }, true},
+		{"expiryStopDelay over 720h", func(s *v1alpha1.OpenGPUaaSSpec) { s.ExpiryStopDelay = dur(721 * time.Hour) }, true},
+		{"stop delays 0", func(s *v1alpha1.OpenGPUaaSSpec) { s.ReleaseStopDelay, s.ExpiryStopDelay = dur(0), dur(0) }, false},
+		{"stop delays 720h", func(s *v1alpha1.OpenGPUaaSSpec) {
+			s.ReleaseStopDelay, s.ExpiryStopDelay = dur(720*time.Hour), dur(720*time.Hour)
+		}, false},
 		{"attribute of 32 characters", func(s *v1alpha1.OpenGPUaaSSpec) { s.Attributes.Position = str(strings.Repeat("a", 32)) }, false},
 		{"image with an upper-case registry host", func(s *v1alpha1.OpenGPUaaSSpec) { s.Images.OAuthProxy = "Registry.Example.COM:5000/org/x" + digest }, false},
 		{"qualified attribute", func(s *v1alpha1.OpenGPUaaSSpec) { s.Attributes.Product = "gpu.example.com/model_name" }, false},

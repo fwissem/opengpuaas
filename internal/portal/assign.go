@@ -995,6 +995,11 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 		fail(http.StatusUnprocessableEntity, "Duration: "+err.Error()+".")
 		return
 	}
+	// The minimum duration (decision 66), the policy's and the controller's.
+	if d < page.timed.Minimum {
+		fail(http.StatusUnprocessableEntity, fmt.Sprintf("Duration: %s is less than the minimum of %s.", daysText(d), daysText(page.timed.Minimum)))
+		return
+	}
 	if overMaximum(page.level, page.timed, d) != "" {
 		fail(http.StatusUnprocessableEntity, fmt.Sprintf("Duration: %s is more than the %s your access level allows.", daysText(d), daysText(page.timed.Maximum)))
 		return
@@ -1229,15 +1234,15 @@ type confirmPage struct {
 	Namespace, Name, UID string
 	Consumers            []string
 	Device               string
-	// StopAt is the stored deletion date of an expired assignment, when
-	// the controller would stop the pods after a release; nil when the
-	// release sets it.
-	StopAt *time.Time
-	// StopEstimate is, when StopAt is nil and pods use the claim, the stop
-	// date a release would set with the configured grace period.
-	StopEstimate *time.Time
-	// Grace is that grace period in words (the controller's --expiry-grace).
-	Grace string
+	// StopAt is, while pods use the claim, when the controller stops them
+	// after a release confirmed now (controller.ReleaseStopAt, decision
+	// 65); StopSet tells that it is a date already set (an expiry's stop
+	// date, a deletion date), not the release delay from now.
+	StopAt  *time.Time
+	StopSet bool
+	// Delay is the release stop delay in words (the controller's
+	// --release-stop-delay), "" for none.
+	Delay string
 	// Action is the route the confirmed form posts to, Back the page to
 	// return to, Verb the button's verb.
 	Action, Back, Verb string
@@ -1291,23 +1296,18 @@ func (s *Server) renderConfirmIn(w http.ResponseWriter, r *http.Request, id auth
 		Namespace: ga.Namespace, Name: ga.Name, UID: string(ga.UID), Consumers: ga.Status.Consumers, Device: ga.Status.Device,
 		Action: f.action, Back: f.back, Verb: f.verb, Reclaim: f.verb == verbReclaim,
 		PoolSlice: poolSlice(ga, poolTitle(cat, ga.Spec.Pool), whole),
-		Version:   ga.ResourceVersion, Pods: podsDigest(ga.Status.Consumers), Grace: graceText(s.cfg.ExpiryGrace),
+		Version:   ga.ResourceVersion, Pods: podsDigest(ga.Status.Consumers), Delay: delayText(s.cfg.ReleaseStopDelay),
 	}}
 	// A refused reservation's date is when it is deleted, not when pods stop
 	// (F3): it never had pods.
-	if ga.Status.DeleteAfter != nil && ga.Status.Phase != v1alpha1.PhaseFailed {
-		stop := ga.Status.DeleteAfter.UTC()
-		data.Confirm.StopAt = &stop
-	} else if len(ga.Status.Consumers) > 0 && ga.Status.Phase != v1alpha1.PhaseFailed {
-		// What the controller sets when the release starts waiting
-		// (releaseStopDate), with the grace the portal was given as the
-		// controller's --expiry-grace.
-		expires := s.now()
-		if ga.Status.ExpiresAt != nil {
-			expires = ga.Status.ExpiresAt.Time
-		}
-		est := controller.NextDeleteAfter(nil, time.Time{}, expires, s.cfg.ExpiryGrace, s.now())
-		data.Confirm.StopEstimate = &est
+	if len(ga.Status.Consumers) > 0 && ga.Status.Phase != v1alpha1.PhaseFailed {
+		// What the controller sets when the release starts waiting, with
+		// the delay the portal was given as the controller's
+		// --release-stop-delay.
+		now := s.now()
+		stop := controller.ReleaseStopAt(ga, s.cfg.ReleaseStopDelay, now).UTC()
+		fresh := controller.ReleaseStopAt(&v1alpha1.GPUReservation{}, s.cfg.ReleaseStopDelay, now)
+		data.Confirm.StopAt, data.Confirm.StopSet = &stop, stop.Before(fresh)
 	}
 	s.render(w, r, "confirm", data)
 }
@@ -1546,7 +1546,7 @@ func (s *Server) renewAssignment(w http.ResponseWriter, r *http.Request, id auth
 		if !ends.After(s.now()) {
 			effect = "Reservation " + ga.Namespace + "/" + ga.Name + " has run longer than " + formatDuration(d) + ": it ends now."
 		}
-		undo := "It can be undone until the grace period after its end is over: set a longer duration. After that its pods are stopped and its device is freed, which cannot be undone."
+		undo := "It can be undone until the grace period after its end is over: set a longer duration. After its end its pods are stopped on the date the reservation then shows, at the latest when the grace period is over, and then its device is freed; neither can be undone."
 		if !s.confirmChange(w, r, id, change{title: "Shorten reservation " + ga.Namespace + "/" + ga.Name + "?", verb: "Shorten",
 			effects: []string{effect}, undo: undo, back: f.back}) {
 			return
@@ -1756,13 +1756,20 @@ const (
 	lifetimeFullText = "The team's lifetime limit in this GPU type is full: approved, the reservation keeps running as Timed until the limit is raised; an administrator can set it in one step."
 )
 
-// graceText is the grace period in words, "" for none (the controller then
-// stops the pods at the end date).
-func graceText(d time.Duration) string {
-	if d <= 0 {
+// delayText is a stop delay in words, "" for none (the controller then
+// stops the pods at once): whole days, hours or minutes, else as typed.
+func delayText(d time.Duration) string {
+	switch {
+	case d <= 0:
 		return ""
+	case d%day == 0:
+		return daysText(d)
+	case d%time.Hour == 0:
+		return plural(int(d/time.Hour), "hour")
+	case d < time.Hour && d%time.Minute == 0:
+		return plural(int(d/time.Minute), "minute")
 	}
-	return daysText(d)
+	return formatDuration(d)
 }
 
 // selectSize marks the size want names when the team may take it, else the

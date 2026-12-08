@@ -237,6 +237,18 @@ spec:
                 x-kubernetes-validations:
                 - message: expiryGrace must be from 0 to 720h
                   rule: duration(self) >= duration('0s') && duration(self) <= duration('720h')
+              expiryStopDelay:
+                description: |-
+                  ExpiryStopDelay is how long after its expiry the pods still using an
+                  expired reservation's claim are stopped, from 0 to 720h; the
+                  reservation itself stays, renewable, until expiryGrace has passed,
+                  and a delay longer than expiryGrace stops them at the deletion.
+                  Empty: the controller's default (24h).
+                maxLength: 32
+                type: string
+                x-kubernetes-validations:
+                - message: expiryStopDelay must be from 0 to 720h
+                  rule: duration(self) >= duration('0s') && duration(self) <= duration('720h')
               extendedResourceNames:
                 description: |-
                   ExtendedResourceNames are the extended resource names the pools'
@@ -547,6 +559,16 @@ spec:
                 maxItems: 32
                 type: array
                 x-kubernetes-list-type: set
+              releaseStopDelay:
+                description: |-
+                  ReleaseStopDelay is how long after a release the pods still using the
+                  reservation's claim are stopped, from 0 to 720h. Empty: the
+                  controller's default (15m).
+                maxLength: 32
+                type: string
+                x-kubernetes-validations:
+                - message: releaseStopDelay must be from 0 to 720h
+                  rule: duration(self) >= duration('0s') && duration(self) <= duration('720h')
               reservations:
                 description: Reservations sets the limit on new reservations.
                 properties:
@@ -562,6 +584,19 @@ spec:
                     maximum: 1000
                     minimum: 0
                     type: integer
+                  minimumDuration:
+                    description: |-
+                      MinimumDuration is the shortest spec.duration a reservation may ask
+                      for, from 1s to 24h and at most every level's timedMaximum. Empty:
+                      10m. gpureservation-policy refuses a request or an extension below
+                      it, and so does the controller (decision 66). The operator writes it
+                      into the policy parameters (key minimumDuration).
+                    maxLength: 32
+                    type: string
+                    x-kubernetes-validations:
+                    - message: minimumDuration must be from 1s to 24h
+                      rule: duration(self) >= duration('1s') && duration(self) <=
+                        duration('24h')
                 type: object
               resources:
                 description: Resources override the requests and limits of each component.
@@ -1015,6 +1050,19 @@ spec:
                     - message: expiryGrace must be from 0 to 720h
                       rule: duration(self) >= duration('0s') && duration(self) <=
                         duration('720h')
+                  expiryStopDelay:
+                    description: |-
+                      ExpiryStopDelay is how long after its expiry the pods still using an
+                      expired reservation's claim are stopped, from 0 to 720h; the
+                      reservation itself stays, renewable, until expiryGrace has passed,
+                      and a delay longer than expiryGrace stops them at the deletion.
+                      Empty: the controller's default (24h).
+                    maxLength: 32
+                    type: string
+                    x-kubernetes-validations:
+                    - message: expiryStopDelay must be from 0 to 720h
+                      rule: duration(self) >= duration('0s') && duration(self) <=
+                        duration('720h')
                   extendedResourceNames:
                     description: |-
                       ExtendedResourceNames are the extended resource names the pools'
@@ -1326,6 +1374,17 @@ spec:
                     maxItems: 32
                     type: array
                     x-kubernetes-list-type: set
+                  releaseStopDelay:
+                    description: |-
+                      ReleaseStopDelay is how long after a release the pods still using the
+                      reservation's claim are stopped, from 0 to 720h. Empty: the
+                      controller's default (15m).
+                    maxLength: 32
+                    type: string
+                    x-kubernetes-validations:
+                    - message: releaseStopDelay must be from 0 to 720h
+                      rule: duration(self) >= duration('0s') && duration(self) <=
+                        duration('720h')
                   reservations:
                     description: Reservations sets the limit on new reservations.
                     properties:
@@ -1341,6 +1400,19 @@ spec:
                         maximum: 1000
                         minimum: 0
                         type: integer
+                      minimumDuration:
+                        description: |-
+                          MinimumDuration is the shortest spec.duration a reservation may ask
+                          for, from 1s to 24h and at most every level's timedMaximum. Empty:
+                          10m. gpureservation-policy refuses a request or an extension below
+                          it, and so does the controller (decision 66). The operator writes it
+                          into the policy parameters (key minimumDuration).
+                        maxLength: 32
+                        type: string
+                        x-kubernetes-validations:
+                        - message: minimumDuration must be from 1s to 24h
+                          rule: duration(self) >= duration('1s') && duration(self)
+                            <= duration('24h')
                     type: object
                   resources:
                     description: Resources override the requests and limits of each

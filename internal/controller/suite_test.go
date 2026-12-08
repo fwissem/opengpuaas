@@ -39,6 +39,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/inventory"
+	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
@@ -219,8 +220,12 @@ func run(m *testing.M) int {
 	// pool a, plain devices, fits either): the suite's cluster is set to
 	// Dynamic, as a cluster on dynamic MIG must be (decision 26). The static
 	// tests set Static for their duration (setMIGMode, through republishPoolA).
+	// The suite's reservations expire after seconds: its runs set the minimum
+	// duration to a second (decision 66; TestPolicyMinimumDuration sets 10m
+	// for its own duration).
 	if err := patchParams(context.Background(), adminClient, map[string]any{
 		inventory.ParamMIGMode: string(inventory.ModeDynamic), inventory.ParamMIGTechnologyPreviewAcknowledged: "true",
+		reservation.ParamMinimumDuration: "1s",
 	}); err != nil {
 		fmt.Fprintf(os.Stderr, "set the MIG mode of the suite: %v\n", err)
 		return 1

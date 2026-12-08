@@ -19,7 +19,7 @@ This guide is for people who run workloads in an OpenShift namespace, want a GPU
            claims:
              - name: gpu
    ```
-5. **Extend or release.** On [My namespaces](/namespaces), extend by whole days, up to your namespace's service level maximum, or release the GPU when you are done. An expired reservation keeps running until its deletion date, shown on the page; on that date its pods are stopped and the GPU goes back to the pool, unless you extend it first.
+5. **Extend or release.** On [My namespaces](/namespaces), extend by whole days, up to your namespace's service level maximum, or release the GPU when you are done. An expired reservation's pods keep running until the date shown as "Pods stopped on" (a day after the end date unless your administrator set another delay); the reservation itself stays, and can be extended, until its deletion date, shown on the page too, when the GPU goes back to the pool. Until then its slice counts in your team's quota.
 6. **Who to ask.** For a namespace's team or level, ask your cluster administrator; for a pool or a quota, ask your portal administrator.
 
 The sections below explain each step in full.
@@ -52,7 +52,7 @@ The sections below explain each step in full.
 1. Open [Reserve a GPU](/assign).
 2. Choose the namespace and the pool. A pool your namespace may not use cannot be chosen, and the page says why.
 3. Choose a size; the list shows how many are free. When the administrator set the pool to whole-card mode, choose the number of cards instead: the cards of one request are on one node.
-4. Keep the duration in days the form proposes (3 days unless your administrator set another default), or enter another, up to the maximum the form shows. This makes a **Timed** reservation: it ends at its end date.
+4. Keep the duration in days the form proposes (3 days unless your administrator set another default), or enter another, up to the maximum the form shows and at least the minimum (10 minutes unless your administrator set another one). This makes a **Timed** reservation: it ends at its end date.
 5. Leave **Request Lifetime** unticked, unless the work must run with no end date (see "Request Lifetime").
 6. Optionally give it a name (lower-case letters, digits and `-`); otherwise one is made for you.
 7. Press **Assign GPU**. My namespaces opens with the new reservation. It shows Pending, then Reserved once a GPU is held for it, usually within seconds.
@@ -175,7 +175,7 @@ A slice holds part of a card's memory: pick a model that fits in the reserved si
 1. Open [My namespaces](/namespaces) and find the reservation.
 2. Enter the number of days under **Days to add** and press **Extend**.
 
-The end date can move up to the maximum of your namespace's level, counted from when the reservation was made. The "Ends in" chip appears when less than 3 days are left. An expired reservation can still be extended until its deletion date.
+The end date can move up to the maximum of your namespace's level, counted from when the reservation was made. The "Ends in" chip appears when less than 3 days are left. An expired reservation can still be extended until its deletion date, also after its pods were stopped; you then start them again.
 
 ## Request Lifetime
 
@@ -191,7 +191,7 @@ A **Lifetime** reservation never expires. An administrator must approve it.
 1. Open [My namespaces](/namespaces) and find the reservation.
 2. Press **Release...**. It opens a page that names the reservation, its namespace, its pool and size, lists the pods that use it, and says what happens: the GPU is freed, the pods using the claim lose it, and this cannot be undone. Press **Release** there, or **Cancel** to go back to the row.
 
-The GPU goes back to the pool as soon as no pod uses it. While pods still use it, the reservation waits until the date shown as "Pods stopped on"; on that date the platform stops them, each within its own termination grace period but never longer than the limit your administrator sets (10 minutes unless changed), counted from when the pod began to stop. Stop your pods first to release at once.
+The GPU goes back to the pool as soon as no pod uses it. While pods still use it, the reservation waits until the date shown as "Pods stopped on", 15 minutes after the release unless your administrator set another delay (the Release page gives the date), and the slice stays counted in your team's quota until then. Shortly before that date the reservation gets the warning event `PodsStopSoon`. On that date the platform stops them, each within its own termination grace period but never longer than the limit your administrator sets (10 minutes unless changed), counted from when the pod began to stop. Stop your pods first to release at once.
 
 ## Past reservations
 
@@ -283,14 +283,15 @@ The reservation's status conditions and the namespace's events carry the same me
 | `PodRejected` | The cluster refused that short-lived pod, often because the namespace's CPU or memory quota leaves no room for a pod of a few MB. Leave room for it, or ask an administrator. |
 | `NameConflict` | An object with the claim's name exists and does not belong to the reservation. Rename the reservation or remove the other object. |
 | `ClaimInUse` | The reservation is being released but pods still use its claim. Stop them; the message gives the date when they are stopped for you. |
-| `StoppingPods` | The reservation's deletion date has passed and its pods are being stopped, each within its own termination grace period, at most the administrator's limit (10 minutes unless changed). Nothing to do. |
+| `StopSoon` | Condition `PodsStopWarning`: the pods still using the claim are stopped on the date the message gives (event `PodsStopSoon`, given once). Stop them first, or extend an expired reservation, to keep control. |
+| `StoppingPods` | The reservation's stop date has passed and its pods are being stopped, each within its own termination grace period, at most the administrator's limit (10 minutes unless changed). Nothing to do. |
 
 ## What the statuses mean
 
 - **Pending** or **Queued**: the request is waiting for a GPU.
 - **Waiting** (on the waiting list): the pool has no free slice of the size; the reservation is on the waiting list, at the place shown.
 - **Reserved**: a GPU is held for the reservation; your pods can use it.
-- **Expired**: the end date has passed. The reservation keeps running until its deletion date, shown on the page; extend it before then to keep it.
+- **Expired**: the end date has passed. Its pods keep running until the "Pods stopped on" date, and the reservation stays, counted in your team's quota, until its deletion date; both are shown on the page. Extend it before the deletion date to keep it.
 - **Releasing**: the reservation was released or deleted, and the GPU goes back to the pool once no pod uses it.
 - **Failed**: the request was refused; the status line says why. Release it and make a new request.
 

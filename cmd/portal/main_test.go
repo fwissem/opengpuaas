@@ -48,6 +48,7 @@ func TestFlagDefaults(t *testing.T) {
 		NamespaceConcurrency: 8,
 		RequestTimeout:       15 * time.Second,
 		ExpiryGrace:          72 * time.Hour,
+		ReleaseStopDelay:     15 * time.Minute,
 		ProductAttribute:     "productName",
 		CardAttribute:        "parentUUID",
 		PolicyParams:         types.NamespacedName{Namespace: "opengpuaas", Name: "opengpuaas-policy-params"},
@@ -296,5 +297,20 @@ func TestExpiryGraceFlag(t *testing.T) {
 	cfg = parse(t, "--pools", "a", "--expiry-grace", "721h")
 	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "expiry grace") {
 		t.Fatalf("an expiry grace over the controller's bound was accepted: %v", err)
+	}
+}
+
+// TestReleaseStopDelayFlag (decision 65): the portal takes the controller's
+// --release-stop-delay, within the controller's bounds.
+func TestReleaseStopDelayFlag(t *testing.T) {
+	cfg := parse(t, "--pools", "a", "--release-stop-delay", "20m")
+	if cfg.ReleaseStopDelay != 20*time.Minute {
+		t.Fatalf("--release-stop-delay = %s", cfg.ReleaseStopDelay)
+	}
+	for _, bad := range []string{"721h", "-1m"} {
+		cfg = parse(t, "--pools", "a", "--release-stop-delay", bad)
+		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "release stop delay") {
+			t.Errorf("--release-stop-delay %s was accepted: %v", bad, err)
+		}
 	}
 }

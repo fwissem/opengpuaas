@@ -102,10 +102,15 @@ type Settings struct {
 	Reservation reservation.Settings
 	// ExpiryGrace nil leaves the controller's default (no argument).
 	ExpiryGrace *time.Duration
+	// ReleaseStopDelay and ExpiryStopDelay: nil leaves the controller's
+	// defaults (no argument).
+	ReleaseStopDelay, ExpiryStopDelay *time.Duration
 	// BillingRetentionMonths is the params key billingRetentionMonths.
 	BillingRetentionMonths int32
 	// CreationsPerHour is the params key reservationCreationsPerHour.
 	CreationsPerHour int32
+	// MinimumDuration is the params key minimumDuration (decision 66).
+	MinimumDuration time.Duration
 	// IdleThreshold is the params key idleThreshold, read live by the
 	// controller.
 	IdleThreshold time.Duration
@@ -230,6 +235,12 @@ func FromSpec(spec v1alpha1.OpenGPUaaSSpec, images Images) Settings {
 		g := spec.ExpiryGrace.Duration
 		s.ExpiryGrace = &g
 	}
+	if spec.ReleaseStopDelay != nil {
+		s.ReleaseStopDelay = &spec.ReleaseStopDelay.Duration
+	}
+	if spec.ExpiryStopDelay != nil {
+		s.ExpiryStopDelay = &spec.ExpiryStopDelay.Duration
+	}
 	if spec.NewPoolsDefault != nil {
 		s.NewPoolsDefault = *spec.NewPoolsDefault
 	}
@@ -246,6 +257,10 @@ func FromSpec(spec v1alpha1.OpenGPUaaSSpec, images Images) Settings {
 	s.CreationsPerHour = reservation.DefaultCreationsPerHour
 	if spec.Reservations.CreationsPerHour != nil {
 		s.CreationsPerHour = *spec.Reservations.CreationsPerHour
+	}
+	s.MinimumDuration = reservation.DefaultMinimumDuration
+	if spec.Reservations.MinimumDuration != nil {
+		s.MinimumDuration = spec.Reservations.MinimumDuration.Duration
 	}
 	p := spec.Placement
 	if p.SerializePerPool != nil {
@@ -394,6 +409,14 @@ func (s Settings) Validate(operatorNamespace, ingressDomain string) error {
 	if s.ExpiryGrace != nil && (*s.ExpiryGrace < 0 || *s.ExpiryGrace > maxExpiryGrace) {
 		add("expiryGrace must be from 0 to %s", maxExpiryGrace)
 	}
+	for _, d := range []struct {
+		name string
+		v    *time.Duration
+	}{{"releaseStopDelay", s.ReleaseStopDelay}, {"expiryStopDelay", s.ExpiryStopDelay}} {
+		if d.v != nil && (*d.v < 0 || *d.v > maxExpiryGrace) {
+			add("%s must be from 0 to %s", d.name, maxExpiryGrace)
+		}
+	}
 	if s.IdleThreshold < usage.MinThreshold || s.IdleThreshold > usage.MaxThreshold {
 		add("idle.threshold must be from %s to %s", formatDuration(usage.MinThreshold), formatDuration(usage.MaxThreshold))
 	}
@@ -415,6 +438,14 @@ func (s Settings) Validate(operatorNamespace, ingressDomain string) error {
 	}
 	if s.CreationsPerHour < 0 || s.CreationsPerHour > reservation.MaxCreationsPerHour {
 		add("reservations.creationsPerHour must be from 0 (no limit) to %d", reservation.MaxCreationsPerHour)
+	}
+	if s.MinimumDuration < time.Second || s.MinimumDuration > reservation.MaxMinimumDuration {
+		add("reservations.minimumDuration must be from 1s to %s", formatDuration(reservation.MaxMinimumDuration))
+	}
+	for _, l := range s.Levels {
+		if m := s.Reservation.Timed[l].Maximum; m > 0 && s.MinimumDuration > m {
+			add("reservations.minimumDuration %s is above the timedMaximum %s of level %s", formatDuration(s.MinimumDuration), formatDuration(m), l)
+		}
 	}
 	switch s.MIGMode {
 	case v1alpha1.MIGModeStatic:

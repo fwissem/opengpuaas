@@ -136,6 +136,10 @@ type GPUReservationReconciler struct {
 	// grace is --expiry-grace in nanoseconds, resolved by Config.Validate;
 	// a pointer so the per-reconcile copies share it (setExpiryGrace).
 	grace *atomic.Int64
+	// releaseDelay and expiryDelay are --release-stop-delay and
+	// --expiry-stop-delay in nanoseconds, shared the same way
+	// (setStopDelays).
+	releaseDelay, expiryDelay *atomic.Int64
 	// teamPublisher publishes the GPUTeam statuses and holds the team keys.
 	teamPublisher *TeamPublisher
 	// usage is the activity poller; it holds nil with --activity-source=none.
@@ -174,13 +178,18 @@ func NewGPUReservationReconciler(mgr ctrl.Manager, cfg Config) (*GPUReservationR
 	initActivityMetrics(cfg.Activity.Source)
 	grace := &atomic.Int64{}
 	grace.Store(int64(*cfg.ExpiryGrace))
+	releaseDelay, expiryDelay := &atomic.Int64{}, &atomic.Int64{}
+	releaseDelay.Store(int64(*cfg.ReleaseStopDelay))
+	expiryDelay.Store(int64(*cfg.ExpiryStopDelay))
 	window := &atomic.Int64{}
 	window.Store(int64(churn.Window))
 	return &GPUReservationReconciler{
-		position:  position,
-		grace:     grace,
-		client:    mgr.GetClient(),
-		apiReader: mgr.GetAPIReader(),
+		position:     position,
+		grace:        grace,
+		releaseDelay: releaseDelay,
+		expiryDelay:  expiryDelay,
+		client:       mgr.GetClient(),
+		apiReader:    mgr.GetAPIReader(),
 		// The new events API recorder (GetEventRecorder) writes events.k8s.io
 		// events; the controller's RBAC grants core events, which this one writes.
 		//lint:ignore SA1019 core events are what the ClusterRole grants.
@@ -990,6 +999,8 @@ func (r *GPUReservationReconciler) reconcileActive(ctx context.Context, ga *v1al
 	st := &ga.Status
 	now := time.Now()
 	st.ClaimName = ClaimName(ga.Name)
+	// The expiry's stop date as read: acted on only unchanged (expiryStop).
+	storedStop := st.PodsStopAt.DeepCopy()
 	// An active Lifetime has no expiry: it never expires and arms no timer.
 	expired := isExpired(ga, now)
 	timer := newRequeue()
@@ -1047,6 +1058,9 @@ func (r *GPUReservationReconciler) reconcileActive(ctx context.Context, ga *v1al
 		if len(st.Consumers) > 0 {
 			timer.at(consumerRecheck)
 		}
+		r.applyExpiry(ga, expired)
+		timer.at(r.expiryStop(ctx, ga, claim, storedStop, now))
+		return timer.result(), nil
 	}
 
 	r.applyExpiry(ga, expired)
@@ -2123,6 +2137,7 @@ func (r *GPUReservationReconciler) applyExpiry(ga *v1alpha1.GPUReservation, expi
 	// no deletion date, never Expired (Reserved again from the grace).
 	if reservation.LifetimeActive(ga) {
 		ga.Status.ExpiresAt, ga.Status.DeleteAfter = nil, nil
+		clearPodsStop(ga)
 		if ga.Status.Phase == v1alpha1.PhaseExpired {
 			ga.Status.Phase = v1alpha1.PhaseReserved
 		}
@@ -2131,6 +2146,7 @@ func (r *GPUReservationReconciler) applyExpiry(ga *v1alpha1.GPUReservation, expi
 	}
 	if !expired {
 		ga.Status.DeleteAfter = nil
+		clearPodsStop(ga)
 		if meta.IsStatusConditionTrue(ga.Status.Conditions, v1alpha1.ConditionExpired) {
 			setCondition(ga, v1alpha1.ConditionExpired, metav1.ConditionFalse, v1alpha1.ReasonRenewed,
 				fmt.Sprintf("the reservation was renewed, it now expires at %s", ga.Status.ExpiresAt.UTC().Format(time.RFC3339)))
@@ -2138,19 +2154,41 @@ func (r *GPUReservationReconciler) applyExpiry(ga *v1alpha1.GPUReservation, expi
 		return
 	}
 	ga.Status.Phase = v1alpha1.PhaseExpired
-	at := r.nextDeleteAfter(ga, time.Now())
+	now := time.Now()
+	at := r.nextDeleteAfter(ga, now)
 	ga.Status.DeleteAfter = &metav1.Time{Time: at}
 	if isIdleReleased(ga) {
 		return // released for inactivity: its condition and date stand (releaseForInactivity)
 	}
-	msg := fmt.Sprintf("the reservation expired at %s; unless renewed, it will be deleted at %s",
-		ga.Status.ExpiresAt.UTC().Format(time.RFC3339), at.UTC().Format(time.RFC3339))
-	if heldDevice(ga) {
-		msg += fmt.Sprintf(", and the pods still using claim %s are stopped then", ClaimName(ga.Name))
+	text := func(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+	msg := fmt.Sprintf("the reservation expired at %s; unless renewed, it will be deleted at %s", text(ga.Status.ExpiresAt.Time), text(at))
+	// A reservation that never held a device never had pods on a claim.
+	if !heldDevice(ga) {
+		clearPodsStop(ga)
+	} else {
+		// Decision 65: the pods stop the expiry stop delay after the
+		// expiry, at the latest at the deletion; the slice stays counted
+		// until the deletion, since the reservation stays renewable.
+		stop := r.nextPodsStopAt(ga, at, now)
+		ga.Status.PodsStopAt = &metav1.Time{Time: stop}
+		if stop.Before(at) {
+			msg = fmt.Sprintf("the reservation expired at %s; the pods still using claim %s are stopped at %s; "+
+				"unless renewed, it will be deleted at %s, and its slice stays counted in the team's quota until then",
+				text(ga.Status.ExpiresAt.Time), ClaimName(ga.Name), text(stop), text(at))
+		} else {
+			msg += fmt.Sprintf(", and the pods still using claim %s are stopped then; its slice stays counted in the team's quota until then", ClaimName(ga.Name))
+		}
 	}
 	if setCondition(ga, v1alpha1.ConditionExpired, metav1.ConditionTrue, v1alpha1.ReasonDurationElapsed, msg) {
 		r.recorder.Event(ga, corev1.EventTypeNormal, eventExpired, msg)
 	}
+}
+
+// clearPodsStop removes the stop date of an expiry and its warning: the
+// assignment is renewed, never expires or never held a device.
+func clearPodsStop(ga *v1alpha1.GPUReservation) {
+	ga.Status.PodsStopAt = nil
+	meta.RemoveStatusCondition(&ga.Status.Conditions, v1alpha1.ConditionPodsStopWarning)
 }
 
 // switchState is a switch an admitted assignment depends on, reported by
@@ -2453,26 +2491,31 @@ func (r *GPUReservationReconciler) releaseClaim(ctx context.Context, ga *v1alpha
 			setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonClaimInUse,
 				fmt.Sprintf("claim %s is used again by pods %s", claim.Name, strings.Join(consumers, ", ")))
 		}
-		// The stop date is the one stored when the release started waiting
-		// (or the deletion date of an expired assignment), read back from
-		// the API server: past it the pods are stopped, before it the
+		// The stop date (status.deleteAfter, published as podsStopAt) is
+		// the release delay from when the release started waiting, or an
+		// earlier date already published (an expiry's stop date, the
+		// deletion date of an expired assignment, Reclaim now), read back
+		// from the API server: past it the pods are stopped, before it the
 		// release waits for them. The release reads no spec, so later spec
-		// changes do not move it.
+		// changes do not move it, and a stored date moves only earlier.
 		now := time.Now()
 		if r.reclaimNow(ctx, ga, claim.Name, consumers, now) {
 			return ctrl.Result{RequeueAfter: publishedRequeue}, false, nil
 		}
 		stored := ga.Status.DeleteAfter
 		if stored != nil && !now.Before(stored.Time) {
+			ga.Status.PodsStopAt = stored.DeepCopy()
 			return r.stopConsumers(ctx, ga, claim, allocUID, consumers, stored.Time)
 		}
-		at := r.releaseStopDate(ga, now)
-		if stored != nil {
-			at = stored.Time
-		} else {
+		at := ReleaseStopAt(ga, r.releaseStopDelay(), now)
+		if stored == nil || at.Before(stored.Time) {
 			ga.Status.DeleteAfter = &metav1.Time{Time: at}
+		} else {
+			at = stored.Time
 		}
-		msg := fmt.Sprintf("claim %s is still used by pods %s; unless they stop first, the controller stops them at %s",
+		ga.Status.PodsStopAt = &metav1.Time{Time: at}
+		msg := fmt.Sprintf("claim %s is still used by pods %s; unless they stop first, the controller stops them at %s; "+
+			"the slice stays counted in the team's quota until then",
 			claim.Name, strings.Join(consumers, ", "), at.UTC().Format(time.RFC3339))
 		if setCondition(ga, v1alpha1.ConditionReleased, metav1.ConditionFalse, v1alpha1.ReasonClaimInUse, msg) {
 			r.recorder.Event(ga, corev1.EventTypeWarning, eventClaimInUse, msg)
@@ -2482,13 +2525,16 @@ func (r *GPUReservationReconciler) releaseClaim(ctx context.Context, ga *v1alpha
 			// A date published by this reconcile is acted on by the next.
 			wait = max(d, publishedRequeue)
 		}
+		if w := r.warnBeforeStop(ga, r.releaseStopDelay(), now); w > 0 && w < wait {
+			wait = w
+		}
 		return ctrl.Result{RequeueAfter: wait}, false, nil
 	}
 
 	// Publish then act: the end of the hold is stored before the claim is
 	// released, so a crash in between loses no end time (the billing record
 	// closes at it). The next reconcile reads it stored and releases.
-	ga.Status.Consumers = nil
+	ga.Status.Consumers, ga.Status.PodsStopAt = nil, nil
 	if !hasStoredRelease(ga) {
 		// The record is opened first if it never was (the store failed
 		// during the whole hold): once the end is published, the stored
