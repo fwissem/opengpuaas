@@ -49,6 +49,39 @@ func TestAdminHomeNeverSaysNothingWhenASourceIsUnreadable(t *testing.T) {
 	}
 }
 
+// TestAdminHomeFlagsAPoolWhoseWaitedSizeIsFull: a request waiting for a size
+// with no free slice flags its pool although the pool still has free slices
+// of another size (pool-a: 20 GB slices free, no free 80 GB device).
+func TestAdminHomeFlagsAPoolWhoseWaitedSizeIsFull(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	w := assignment("w-80", "pool-a", "", "", v1alpha1.PhasePending)
+	w.Spec.Memory = sliceOf("80Gi")
+	w.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionReserved, Status: "False", Reason: v1alpha1.ReasonNoCapacity}}
+	s.invr.mu.Lock()
+	s.invr.assignments = append(s.invr.assignments, w)
+	s.invr.mu.Unlock()
+	words, _ := homeRows(s.do(http.MethodGet, "/admin/home", "root").Body.String())
+	if len(words) != 1 || !strings.HasPrefix(words[0], "1 Full pool with a waiting list") {
+		t.Errorf("rows %q, want one full pool", words)
+	}
+}
+
+// TestAdminHomeIgnoresDeletedReservationsWithPods: the normal delete with
+// pods still running never makes the action list non-empty.
+func TestAdminHomeIgnoresDeletedReservationsWithPods(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	gone := reservedAssignment("team-a", "gone", s.clk.Now().Add(-time.Hour), s.clk.Now().Add(time.Hour))
+	gone.Status.ResourcePool, gone.Status.Device = "node-a", "card-0-part-2"
+	gone.DeletionTimestamp, gone.Finalizers = &metav1.Time{Time: s.clk.Now()}, []string{"opengpuaas.io/test"}
+	s.invr.assignments = append(s.invr.assignments, *gone)
+	text := textOf(mainContent(s.do(http.MethodGet, "/admin/home", "root").Body.String()))
+	if !strings.Contains(text, "Nothing needs your action") || !strings.Contains(text, "1 deleted reservation with pods still running") {
+		t.Errorf("a delete with running pods:\n%s", text)
+	}
+}
+
 // TestAdminHomeFlagsAPoolOnlyWhenAListedSizeIsFull: a request waiting for a
 // size that has a free slice is no full pool, whatever the other sizes do.
 func TestAdminHomeFlagsAPoolOnlyWhenAListedSizeIsFull(t *testing.T) {
@@ -116,9 +149,8 @@ func TestAdminHomeListsWhatNeedsAction(t *testing.T) {
 		"1 Lifetime request waiting for a decision Review requests",
 		"1 Full pool with a waiting list",
 		"1 Unhealthy card",
-		"1 Deleted reservation, pods still running",
 	}
-	wantLinks := []string{"/admin/approvals", "/admin/pools", "/admin/pools", "/admin"}
+	wantLinks := []string{"/admin/approvals", "/admin/pools", "/admin/pools"}
 	if len(words) != len(wantWords) {
 		t.Fatalf("%d rows %q, want %d", len(words), words, len(wantWords))
 	}
@@ -131,10 +163,12 @@ func TestAdminHomeListsWhatNeedsAction(t *testing.T) {
 		}
 	}
 	if strings.Contains(body, "Nothing needs your action") {
-		t.Error("the page says nothing needs action beside four rows")
+		t.Error("the page says nothing needs action beside three rows")
 	}
 	main := mainContent(body)
-	for _, want := range []string{"Needs your action", `<p class="home-now">`, " reservations held", " waiting"} {
+	// The deleted reservation whose pods still run is informational: in the
+	// Now line, never a row of the action list.
+	for _, want := range []string{"Needs your action", `<p class="home-now">`, " reservations held", " waiting", "1 deleted reservation with pods still running"} {
 		if !strings.Contains(main, want) {
 			t.Errorf("the home lacks %q:\n%s", want, textOf(main))
 		}

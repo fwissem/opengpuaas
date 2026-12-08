@@ -439,10 +439,7 @@ func (s *Server) approvalsCount(ctx context.Context) (n int, ok bool) {
 			}
 			// Kept too: an outage costs one list and one line per lifetime,
 			// not one per page.
-			s.setApprovalsWaiting(0)
-			s.waiting.mu.Lock()
-			s.waiting.unread = true
-			s.waiting.mu.Unlock()
+			s.keepApprovals(0, true)
 			return count{}, nil
 		}
 		return count{s.setApprovalsWaiting(countUndecided(list.Items)), true}, nil
@@ -453,10 +450,14 @@ func (s *Server) approvalsCount(ctx context.Context) (n int, ok bool) {
 
 // setApprovalsWaiting keeps n, counted by a page that listed the
 // reservations anyway, for approvalsWaitingTTL, and returns it.
-func (s *Server) setApprovalsWaiting(n int) int {
+func (s *Server) setApprovalsWaiting(n int) int { return s.keepApprovals(n, false) }
+
+// keepApprovals keeps n and whether it is a 0 kept after a failed list, under
+// one lock.
+func (s *Server) keepApprovals(n int, unread bool) int {
 	s.waiting.mu.Lock()
 	defer s.waiting.mu.Unlock()
-	s.waiting.n, s.waiting.unread, s.waiting.until = n, false, s.now().Add(approvalsWaitingTTL)
+	s.waiting.n, s.waiting.unread, s.waiting.until = n, unread, s.now().Add(approvalsWaitingTTL)
 	return n
 }
 

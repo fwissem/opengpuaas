@@ -1,6 +1,7 @@
 package portal
 
 import (
+	"cmp"
 	"fmt"
 	"net/http"
 	"strings"
@@ -86,7 +87,7 @@ func inventoryRows(inv *InventoryView) []homeRow {
 	badCards := 0
 	for _, p := range inv.Pools {
 		if p.Problem != "" {
-			unchecked = append(unchecked, p.Name)
+			unchecked = append(unchecked, readableName(cmp.Or(p.ReadableName, p.Name)))
 			continue
 		}
 		title := readableName(p.ReadableName)
@@ -115,20 +116,6 @@ func inventoryRows(inv *InventoryView) []homeRow {
 	if n := len(unchecked); n > 0 {
 		rows = append(rows, homeRow{Count: n, Text: "Pools that cannot be checked", Detail: strings.Join(unchecked, "; "),
 			Href: routeAdminPools, Action: "Open pools"})
-	}
-	// Informational: a delete with pods still running is the normal path
-	// (the pods stop at the stop date); Reclaim now is the administrator's
-	// option to stop them at once. No threshold of "due" is invented.
-	gone := 0
-	for i := range inv.reservations {
-		if a := &inv.reservations[i]; !a.DeletionTimestamp.IsZero() && len(a.Status.Consumers) > 0 {
-			gone++
-		}
-	}
-	if gone > 0 {
-		rows = append(rows, homeRow{Count: gone, Href: routeAdmin, Action: "Open reservations",
-			Text:   pick(gone, "Deleted reservation, pods still running", "Deleted reservations, pods still running"),
-			Detail: "Reclaim now stops the pods at once, after a confirmation."})
 	}
 	return rows
 }
@@ -163,10 +150,16 @@ func starvedWaiters(p PoolView, ws []waiter) int {
 // GPU, the requests on a waiting list, and the memory in use as the
 // Inventory's tile counts it.
 func homeNow(inv *InventoryView) string {
-	held, waiting := 0, 0
+	held, waiting, gone := 0, 0, 0
 	for i := range inv.reservations {
-		if holdsDevice(&inv.reservations[i]) {
+		a := &inv.reservations[i]
+		if holdsDevice(a) {
 			held++
+		}
+		// Informational: a delete with pods still running is the normal path
+		// (the pods stop at the stop date); Reclaim now stops them at once.
+		if !a.DeletionTimestamp.IsZero() && len(a.Status.Consumers) > 0 {
+			gone++
 		}
 	}
 	for _, ws := range inv.waiters {
@@ -177,6 +170,9 @@ func homeNow(inv *InventoryView) string {
 		if t.Label == "In use" {
 			now += ", " + t.Figure + " of the GPU memory in use"
 		}
+	}
+	if gone > 0 {
+		now += fmt.Sprintf(", %d %s with pods still running", gone, pick(gone, "deleted reservation", "deleted reservations"))
 	}
 	return now
 }
