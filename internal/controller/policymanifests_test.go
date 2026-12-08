@@ -185,6 +185,8 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 		billing.ParamRetentionMonths: "13",  // billing.DefaultRetentionMonths
 		// The churn limit (decision 32): reservation.DefaultCreationsPerHour.
 		reservation.ParamCreationsPerHour: "30",
+		// The minimum duration (decision 66), the controller's default.
+		reservation.ParamMinimumDuration: reservation.Format(reservation.DefaultMinimumDuration),
 		// The MIG mode (decision 26): Static, the default, unacknowledged.
 		inventory.ParamMIGMode:                          string(inventory.ModeStatic),
 		inventory.ParamMIGTechnologyPreviewAcknowledged: "false",
