@@ -225,16 +225,16 @@ func TestNamespacesUsage(t *testing.T) {
 			lack: []string{"Idle for", "Usage unknown", "will be released"}},
 		{name: "fresh", want: []string{"Reserved 20 GB, no GPU activity yet"}, lack: []string{"would fit", "Idle for", "last activity"}},
 		{name: "held", want: []string{"Reserved 20 GB, peak 12 GB, no GPU activity yet"}, lack: []string{"would fit", "last activity"}},
-		{name: "idle", want: []string{`<span class="label label-yellow">Idle for 6 h</span>`, "last activity 6 h ago"},
+		{name: "idle", want: []string{`<span class="timeline-detail">Idle for 6 h</span>`, "last activity 6 h ago"},
 			lack: []string{"will be released", never}},
-		{name: "scheduled", want: []string{`<span class="label label-yellow">Idle for 25 h</span>`,
+		{name: "scheduled", want: []string{`<span class="timeline-detail">Idle for 25 h</span>`,
 			// An amber warning, not a red alert (decision 37): the slice goes back unless used.
 			`<div class="alert alert-warning" role="status">` + banner(-25*time.Hour, scheduled, "23 h") + `</div>`}, lack: []string{never}},
-		{name: "unknown", want: []string{`<span class="label">Usage unknown since ` + when(-95*time.Minute) + `</span>`, "GPU use: peak 35 %, average 6 %"},
+		{name: "unknown", want: []string{`<span class="timeline-detail">Usage unknown since ` + when(-95*time.Minute) + `</span>`, "GPU use: peak 35 %, average 6 %"},
 			lack: []string{"Idle for"}},
-		{name: "pending", want: []string{"Waiting for approval", `<span class="label label-yellow">Idle for 25 h</span>`, banner(-25*time.Hour, awaiting, "22 h")},
+		{name: "pending", want: []string{"Waiting for approval", `<span class="timeline-detail">Idle for 25 h</span>`, banner(-25*time.Hour, awaiting, "22 h")},
 			lack: []string{never}},
-		{name: "lifetime", want: []string{`<span class="label label-yellow">Idle for 8 h</span>`, never}, lack: []string{"will be released"}},
+		{name: "lifetime", want: []string{`<span class="timeline-detail">Idle for 8 h</span>`, never}, lack: []string{"will be released"}},
 		{name: "whole", want: []string{"Reserved 2 whole cards, peak 133 GB across the cards", "GPU use: peak 35 %, average 6 %"},
 			lack: []string{"would fit"}},
 		// Round 5: the reserved size is said on a placed row even before any figures.
@@ -511,11 +511,11 @@ func TestNamespacesUsageEdges(t *testing.T) {
 	if strings.Contains(body, "This reservation will be released at") {
 		t.Errorf("an ended or zero-dated row is warned:\n%s", body)
 	}
-	if block := assignmentOf(t, body, "team-b", "nodate"); !strings.Contains(block, `<span class="label">Usage unknown</span>`) {
+	if block := assignmentOf(t, body, "team-b", "nodate"); !strings.Contains(block, `<span class="timeline-detail">Usage unknown</span>`) {
 		t.Errorf("unknown without a date:\n%s", block)
 	}
 	block := assignmentOf(t, body, "team-b", "zero")
-	if !strings.Contains(block, `<span class="label label-yellow">Idle</span>`) || strings.Contains(block, "0001") ||
+	if !strings.Contains(block, `<span class="timeline-detail">Idle</span>`) || strings.Contains(block, "0001") ||
 		strings.Contains(block, "106751") || strings.Contains(block, "last activity") {
 		t.Errorf("zero times:\n%s", block)
 	}

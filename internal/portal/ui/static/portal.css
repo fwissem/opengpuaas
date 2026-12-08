@@ -545,6 +545,23 @@ input[type="text"][inputmode], .table input[type="text"] { min-width: 11rem; }
 .status-error-circle-o .label::before { content: "\e926"; content: "\e926" / ""; }
 .status-warning-triangle .label::before { content: "\e975"; content: "\e975" / ""; }
 .card-title .label, .assignment .card-title .muted { flex: none; }
+/* A reservation's status timeline: an ordered list of four steps, each with a
+   rule on top (green done, accent now, amber when the step needs a look) and
+   its words beneath; no script, wraps to two by two on a narrow card. */
+.timeline { display: flex; flex-wrap: wrap; gap: var(--gp-s2); margin: var(--gp-s3) 0; padding: 0; list-style: none; }
+.timeline-step { flex: 1 1 9rem; min-width: 0; padding-block-start: var(--gp-s2); border-block-start: 4px solid var(--gp-line-strong); color: var(--gp-subtle); overflow-wrap: anywhere; }
+.timeline-name, .timeline-when, .timeline-detail { display: block; }
+.timeline-name { color: var(--gp-subtle); font-weight: var(--pf-t--global--font--weight--body--bold); }
+.timeline-done .timeline-name, .timeline-current .timeline-name, .timeline-warn .timeline-name { color: var(--gp-ink); }
+.timeline-current .timeline-name::before { content: "\25B8\00a0"; content: "\25B8\00a0" / ""; color: var(--gp-accent); }
+.timeline-when { font-size: var(--gp-fs-label); line-height: var(--gp-lh-tight); font-variant-numeric: tabular-nums; }
+.timeline-detail { font-size: var(--gp-fs-label); }
+.timeline-done { border-block-start-color: var(--gp-green-edge); }
+.timeline-current { border-block-start-color: var(--gp-accent); }
+.timeline-current .timeline-when { color: var(--gp-ink); }
+.timeline-warn { border-block-start-color: var(--gp-amber-edge); }
+.timeline-warn .timeline-when, .timeline-warn .timeline-detail { color: var(--gp-amber-fg); background: var(--gp-amber-bg); border-radius: var(--gp-radius); padding-inline: var(--gp-s1); }
+.timeline-note { margin: 0 0 var(--gp-s2); }
 .pool-free { font-weight: var(--pf-t--global--font--weight--body--bold); }
 
 /* 9. The slice blocks (decisions 9, 34 and 37): one block per slice, its

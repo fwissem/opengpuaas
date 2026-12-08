@@ -244,6 +244,8 @@ type AssignmentView struct {
 	// of its row (usage_history.go); nil and empty when not read.
 	Charts *UsageCharts  `json:"-"`
 	Spark  template.HTML `json:"-"`
+	// Timeline is the status timeline of My namespaces (timelineOf).
+	Timeline []TimelineStep `json:"-"`
 }
 
 // NamespaceView is one of the user's namespaces on My namespaces.
@@ -739,7 +741,95 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 	if releasing || v.Waiting != nil {
 		v.CanExtend, v.CanLifetime = false, false
 	}
+	var heldSince time.Time
+	if c := meta.FindStatusCondition(st.Conditions, v1alpha1.ConditionReserved); c != nil && c.Status == metav1.ConditionTrue {
+		heldSince = c.LastTransitionTime.UTC()
+	}
+	v.Timeline = timelineOf(&v, heldSince)
 	return v
+}
+
+// TimelineStep is one step of a reservation's status timeline on My
+// namespaces. At is the date the page knows (nil when it does not), Text what
+// follows the date on the same line, Detail a line of its own.
+type TimelineStep struct {
+	Name         string
+	At           *time.Time
+	Text, Detail string
+	Done, Now    bool
+	// Warn turns the step amber: little time left, or no GPU activity.
+	Warn bool
+}
+
+// Class is the step's CSS classes.
+func (s TimelineStep) Class() string {
+	switch {
+	case s.Now && s.Warn:
+		return "timeline-step timeline-current timeline-warn"
+	case s.Now:
+		return "timeline-step timeline-current"
+	case s.Warn:
+		return "timeline-step timeline-warn"
+	case s.Done:
+		return "timeline-step timeline-done"
+	}
+	return "timeline-step"
+}
+
+// timelineOf is the status timeline of v: Requested, Waiting, GPU held, Ends.
+// The status word picks the current step; the facts the old chips gave (the
+// place in the waiting list, the time left, Lifetime never ends, idle) sit in
+// the steps. heldSince is the zero time when the controller did not say.
+func timelineOf(v *AssignmentView, heldSince time.Time) []TimelineStep {
+	steps := []TimelineStep{{Name: "Requested", At: &v.CreatedAt}, {Name: "Waiting"}, {Name: "GPU held"}, {Name: "Ends"}}
+	cur := 2
+	switch v.Status {
+	case statusFailed:
+		cur = 0
+	case statusWaiting:
+		cur = 1
+	case statusReady:
+	case statusEnding, statusFreeing:
+		cur = 3
+	default:
+		cur = 1
+	}
+	for i := range steps {
+		steps[i].Done, steps[i].Now = i < cur, i == cur
+	}
+	if w := v.Waiting; w != nil && cur == 1 {
+		steps[1].Text = fmt.Sprintf("place %d of %d", w.Position, max(w.Length, w.Position))
+	} else if cur == 1 && v.Placing {
+		steps[1].Text = "being placed"
+	}
+	if cur >= 2 && !heldSince.IsZero() {
+		steps[2].At = &heldSince
+		if wait := heldSince.Sub(v.CreatedAt); wait >= time.Minute {
+			steps[1].Text = "waited " + leftText(wait)
+		}
+	}
+	if u := v.Usage; u != nil && u.Label != "" && cur == 2 {
+		steps[2].Detail, steps[2].Warn = u.Label, u.LabelClass != ""
+	}
+	end := &steps[3]
+	switch {
+	case v.Status == statusFailed:
+	case v.Freeing:
+		end.Text = "freeing the GPU"
+	case v.Lifetime:
+		end.Text = "never (Lifetime)"
+	case v.ExpiresAt != nil:
+		end.At = v.ExpiresAt
+		switch {
+		case v.Expired:
+			end.Text = "time is over"
+		case v.EndsIn != "":
+			end.Text, end.Warn = "in "+v.EndsIn, v.EndsSoon
+		}
+	case v.InFlight:
+		end.Text = "set once it is placed"
+	}
+	return steps
 }
 
 // statusText is the status line of My namespaces: nothing for a Reserved
