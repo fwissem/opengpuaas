@@ -125,9 +125,9 @@ type AssignmentView struct {
 	PodsStopAt *time.Time `json:"podsStopAt,omitempty"`
 	StopEarly  bool       `json:"-"`
 	Expiring   bool       `json:"expiring"`
-	Expired     bool       `json:"expired"`
-	Deleting    bool       `json:"deleting"`
-	ClaimName   string     `json:"claimName,omitempty"`
+	Expired    bool       `json:"expired"`
+	Deleting   bool       `json:"deleting"`
+	ClaimName  string     `json:"claimName,omitempty"`
 	// Notice says, while the assignment has lost its team access (condition
 	// TeamAccess False), why, until when it runs and that it cannot be
 	// renewed.

@@ -595,7 +595,9 @@ func TestSpecMarkersMirrorValidate(t *testing.T) {
 		{"expiryStopDelay negative", func(s *v1alpha1.OpenGPUaaSSpec) { s.ExpiryStopDelay = dur(-time.Minute) }, true},
 		{"expiryStopDelay over 720h", func(s *v1alpha1.OpenGPUaaSSpec) { s.ExpiryStopDelay = dur(721 * time.Hour) }, true},
 		{"stop delays 0", func(s *v1alpha1.OpenGPUaaSSpec) { s.ReleaseStopDelay, s.ExpiryStopDelay = dur(0), dur(0) }, false},
-		{"stop delays 720h", func(s *v1alpha1.OpenGPUaaSSpec) { s.ReleaseStopDelay, s.ExpiryStopDelay = dur(720*time.Hour), dur(720*time.Hour) }, false},
+		{"stop delays 720h", func(s *v1alpha1.OpenGPUaaSSpec) {
+			s.ReleaseStopDelay, s.ExpiryStopDelay = dur(720*time.Hour), dur(720*time.Hour)
+		}, false},
 		{"attribute of 32 characters", func(s *v1alpha1.OpenGPUaaSSpec) { s.Attributes.Position = str(strings.Repeat("a", 32)) }, false},
 		{"image with an upper-case registry host", func(s *v1alpha1.OpenGPUaaSSpec) { s.Images.OAuthProxy = "Registry.Example.COM:5000/org/x" + digest }, false},
 		{"qualified attribute", func(s *v1alpha1.OpenGPUaaSSpec) { s.Attributes.Product = "gpu.example.com/model_name" }, false},

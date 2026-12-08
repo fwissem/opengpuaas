@@ -188,8 +188,8 @@ func NewGPUReservationReconciler(mgr ctrl.Manager, cfg Config) (*GPUReservationR
 		grace:        grace,
 		releaseDelay: releaseDelay,
 		expiryDelay:  expiryDelay,
-		client:    mgr.GetClient(),
-		apiReader: mgr.GetAPIReader(),
+		client:       mgr.GetClient(),
+		apiReader:    mgr.GetAPIReader(),
 		// The new events API recorder (GetEventRecorder) writes events.k8s.io
 		// events; the controller's RBAC grants core events, which this one writes.
 		//lint:ignore SA1019 core events are what the ClusterRole grants.
