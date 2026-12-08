@@ -128,8 +128,12 @@ func renderPagesToDir(t *testing.T, dir string) {
 	c := newTestServer(t)
 	pages["alice empty /namespaces"] = c.do(http.MethodGet, "/namespaces", "alice").Body.String()
 	pages["alice steps /assign"] = c.do(http.MethodGet, "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
+	two := newTestServer(t)
+	grantAliceTeamA(two)
+	pages["alice two namespaces /assign"] = two.do(http.MethodGet, "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
 	now := c.clk.Now()
 	c.kube.put(reservedAssignment("team-b", "busy", now.Add(-time.Hour), now.Add(5*time.Hour)))
+	pages["alice result /assign"] = c.do(http.MethodGet, "/assign?namespace=team-b&reserved=busy", "alice").Body.String()
 	pages["confirm"] = c.do(http.MethodGet, "/namespaces/team-b/assignments/busy/release?uid="+string(c.kube.get("team-b", "busy").UID), "alice").Body.String()
 	// Decision 45: the confirmation of a release no pod uses; the rule of 5
 	// Dec 2026: the confirmation of a team switched off.
@@ -167,6 +171,7 @@ func renderPagesToDir(t *testing.T, dir string) {
 	pages["root teams /admin/pools"] = red.do(http.MethodGet, "/admin/pools", "root").Body.String()
 	q := quotaFixture(t)
 	pages["alice refused size /assign"] = q.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "80Gi", "1h", ""), true).Body.String()
+	pages["alice bad name /assign"] = c.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", "x y"), true).Body.String()
 	pages["alice quota /namespaces"] = q.do(http.MethodGet, "/namespaces", "alice").Body.String()
 	// The usage charts (decision 38): a slice gone idle with its release
 	// scheduled, whole cards at work with their power and a gap in the

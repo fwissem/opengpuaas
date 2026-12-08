@@ -6,6 +6,15 @@
 </div>
 {{with .Assign}}
 {{if .Error}}<div class="alert alert-danger" role="alert">{{gb .Error}}</div>{{end}}
+{{with .Reserved}}
+<div class="alert alert-success" role="status" id="reserved">
+  <p>Reservation requested: <strong>{{.Name}}</strong>, {{if .Cards}}{{.Cards}} whole card{{if ne .Cards 1}}s{{end}}{{else}}{{gb .Memory}}{{end}} in namespace {{.Namespace}}.
+  <span class="label{{with .StatusClass}} {{.}}{{end}}">{{.Status}}</span>
+  <a href="/namespaces#{{.Anchor}}">See it on My namespaces</a></p>
+  {{if $.Assign.Joined}}<p class="muted">The pool is full, so it joined the waiting list (best effort); its time runs while it waits.</p>{{end}}
+  {{with .StatusText}}<p class="muted">{{withLocalTimes (gb .)}}</p>{{end}}
+</div>
+{{end}}
 {{if not .Namespaces}}
 {{template "nonamespace" ""}}
 {{else}}
@@ -13,6 +22,11 @@
 <section class="card">
   <div class="card-title"><h2>1. Namespace and pool</h2></div>
   <form method="get" action="/assign" class="form">
+    {{if eq (len .Namespaces) 1}}
+    {{/* One namespace: shown as text. The POST checks the user's access again; this field is never trusted. */}}
+    <input type="hidden" name="namespace" value="{{index .Namespaces 0}}">
+    <p class="field">Namespace <strong>{{index .Namespaces 0}}</strong></p>
+    {{else}}
     <div class="field">
       <label for="namespace">Namespace</label>
       <select id="namespace" name="namespace">
@@ -20,7 +34,10 @@
         {{range .Namespaces}}<option value="{{.}}"{{if eq . $.Assign.Namespace}} selected{{end}}>{{.}}</option>{{end}}
       </select>
     </div>
+    {{end}}
     {{if .Pools}}
+    {{/* Once a pool is chosen it is an option to change; until then it is the choice to make. */}}
+    {{if .Ready}}<details class="more-options"><summary>Change pool</summary>{{end}}
     <fieldset class="field pools">
       <legend>Pool</legend>
       {{range .Pools}}
@@ -33,6 +50,7 @@
       </div>
       {{end}}
     </fieldset>
+    {{if .Ready}}</details>{{end}}
     {{end}}
     <button type="submit" class="btn btn-secondary">{{if .Pools}}Show sizes{{else}}Show pools{{end}}</button>
   </form>
@@ -78,6 +96,9 @@
       <span class="muted">for example 5 days or 24h{{with .MaxDuration}}; at most {{days .}}{{end}}</span>
     </div>
     {{end}}
+    {{with .QuotaLeft}}<p class="muted">Team quota: {{gb .}}.</p>{{end}}
+    {{/* Open when a field inside holds a value or an error, so that it is in view. */}}
+    <details class="more-options"{{if or .NameError .Name .Lifetime}} open{{end}}><summary>More options</summary>
     <div class="field">
       <input type="checkbox" id="lifetime" name="lifetime" value="yes"{{if .Lifetime}} checked{{end}} aria-describedby="lifetime-note">
       <label for="lifetime">Request Lifetime</label>
@@ -89,6 +110,7 @@
       {{with .NameError}}<span class="field-error" id="name-error">{{.}}</span>{{end}}
       <span class="muted">lower-case letters, digits and '-'; generated when empty</span>
     </div>
+    </details>
     <button type="submit" class="btn btn-primary">Assign GPU</button>
   </form>
 </section>

@@ -133,9 +133,10 @@ var flashAlert = regexp.MustCompile(`<div class="pf-v6-c-alert pf-m-inline pf-m-
 func TestResultOfAnActionIsShownOnceAsAnAlert(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
-	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20480Mi", "2h", "my-gpu"), true)
+	long := idleAssignment(s, "team-b", "long")
+	rec := s.postForm(t, "/namespaces/team-b/assignments/long/extend", "alice", extendForm(long, "1"), true)
 	if rec.Code != http.StatusSeeOther {
-		t.Fatalf("POST /assign: %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("POST extend: %d %s", rec.Code, rec.Body.String())
 	}
 	var flash *http.Cookie
 	for _, c := range rec.Result().Cookies() {
@@ -153,7 +154,7 @@ func TestResultOfAnActionIsShownOnceAsAnAlert(t *testing.T) {
 	page := httptest.NewRecorder()
 	s.handler.ServeHTTP(page, r)
 	body := page.Body.String()
-	if !flashAlert.MatchString(body) || !strings.Contains(body, "Reservation requested.") {
+	if !flashAlert.MatchString(body) || !strings.Contains(body, "Reservation extended.") {
 		t.Errorf("no result alert after the action:\n%s", body)
 	}
 	cleared := false
@@ -552,7 +553,6 @@ var adminMenu = []struct{ name, href string }{
 	{"Approvals", "/admin/approvals"},
 	{"Fragmentation", "/admin/fragmentation"},
 	{"Billing (all teams)", "/admin/billing"},
-	{"Guide", "/admin/guide"},
 }
 
 var (
@@ -641,7 +641,6 @@ func TestAdminMenuGroup(t *testing.T) {
 		{"/admin/approvals", 6},
 		{"/admin/fragmentation", 7},
 		{"/admin/billing", 8},
-		{"/admin/guide", 9},
 	}
 	for _, page := range pages {
 		t.Run(page.path, func(t *testing.T) {

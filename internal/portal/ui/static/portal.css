@@ -344,7 +344,6 @@ code, .snippet { font-family: var(--gp-font-mono); font-size: var(--gp-fs-label)
 .nav-icon-settings { --gp-icon: "\f013"; }       /* cog */
 .nav-icon-approvals { --gp-icon: "\f00c"; }      /* check */
 .nav-icon-fragmentation { --gp-icon: "\f12e"; }  /* puzzle-piece */
-.nav-icon-guide { --gp-icon: "\f02d"; }          /* book */
 .nav-icon-bell { --gp-icon: "\f0f3"; }           /* bell: the masthead's count of requests waiting */
 .nav-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .sidebar .pf-v6-c-badge { margin-inline-start: auto; }
@@ -743,6 +742,9 @@ input[type="radio"], input[type="checkbox"] { accent-color: var(--gp-accent); }
 /* Reserve a GPU: step 1 and step 2 side by side from 1,200px. */
 .steps-row { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0 var(--gp-gutter); align-items: start; }
 .form > p.muted:first-of-type { margin: 0 0 var(--gp-s3); }
+/* The disclosure of the Reserve a GPU forms: its fields keep the form's rhythm. */
+.form .more-options { margin: var(--gp-s3) 0; }
+.form .more-options[open] > summary { margin-block-end: var(--gp-s2); }
 @media (min-width: 1200px) { .steps-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
 /* The pool radios as selectable rows. */
 .form fieldset.pools .choice {

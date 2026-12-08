@@ -122,7 +122,7 @@ func portalAssignScenario(t *testing.T, prefix string, grant func(*testing.T, st
 			return false, err.Error()
 		}
 		body = string(b)
-		return code == http.StatusOK && strings.Contains(body, `<option value="`+mine+`" selected>`) && strings.Contains(body, `method="post" action="/assign"`),
+		return code == http.StatusOK && strings.Contains(body, `<input type="hidden" name="namespace" value="`+mine+`">`) && strings.Contains(body, `method="post" action="/assign"`),
 			fmt.Sprintf("status %d", code)
 	})
 	if !strings.Contains(body, `value="`+pool+`" checked>`) {
@@ -178,7 +178,8 @@ func portalAssignScenario(t *testing.T, prefix string, grant func(*testing.T, st
 		t.Fatalf("a refused POST /assign created %s: %v", name, err)
 	}
 	code, loc, resp, err := portalPost(session, host, "/assign", form.fields)
-	if err != nil || code != http.StatusSeeOther || loc != "/namespaces#"+mine+"/"+name {
+	back, perr := url.Parse(loc)
+	if err != nil || perr != nil || code != http.StatusSeeOther || back.Path != "/assign" || back.Query().Get("namespace") != mine || back.Query().Get("reserved") != name {
 		t.Fatalf("POST /assign: %d Location %q (%v); body %.500s", code, loc, err, resp)
 	}
 	reserved := waitForAssignment(t, ga, 3*time.Minute, "the portal's assignment Reserved", func(g *v1alpha1.GPUReservation) bool {

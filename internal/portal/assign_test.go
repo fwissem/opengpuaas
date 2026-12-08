@@ -524,7 +524,7 @@ func TestAssignFormOffersTheTeamsPools(t *testing.T) {
 	body := rec.Body.String()
 	// Only the writable namespace, chosen since it is the only one; the
 	// read-only and the invisible ones are not offered.
-	if !strings.Contains(body, `<option value="team-b" selected>team-b</option>`) {
+	if !strings.Contains(body, `<input type="hidden" name="namespace" value="team-b">`) {
 		t.Errorf("team-b not offered and chosen:\n%s", body)
 	}
 	for _, bad := range []string{`value="team-c"`, `value="team-a"`, `value="other"`} {
@@ -660,7 +660,7 @@ func TestAssignCreates(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
 	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20480Mi", "2h", "my-gpu"), true)
-	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/namespaces#team-b/my-gpu" {
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/assign?namespace=team-b&reserved=my-gpu" {
 		t.Fatalf("POST /assign: %d Location %q body %s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
 	}
 	if len(s.kube.created) != 1 {
@@ -885,11 +885,11 @@ func TestAssignWholeCardsPoolFull(t *testing.T) {
 		t.Fatalf("one card held, the form does not say 1 free:\n%s", body)
 	}
 	rec := s.postForm(t, routeAssign, "alice", cardsForm("team-b", "pool-a", "2", "1h"), true)
-	if c := rec.Result().Cookies(); rec.Code != http.StatusSeeOther || len(s.kube.created) != 1 || len(c) == 0 || c[0].Value != "waiting" {
+	if joined, ok := landedOnRequest(rec); !ok || !joined || len(s.kube.created) != 1 {
 		t.Errorf("two cards with one free: %d (created %d) %s", rec.Code, len(s.kube.created), textOf(mainContent(rec.Body.String())))
 	}
 	rec = s.postForm(t, routeAssign, "alice", cardsForm("team-b", "pool-a", "1", "1h"), true)
-	if c := rec.Result().Cookies(); rec.Code != http.StatusSeeOther || len(s.kube.created) != 2 || len(c) == 0 || c[0].Value != "assigned" {
+	if joined, ok := landedOnRequest(rec); !ok || joined || len(s.kube.created) != 2 {
 		t.Errorf("one card with one free: %d %s", rec.Code, textOf(mainContent(rec.Body.String())))
 	}
 }
@@ -1028,7 +1028,7 @@ func TestPortalPoolFullMessage(t *testing.T) {
 	if got := fmt.Sprintf(pools.FullMessage, "pool-b"); got != want {
 		t.Errorf("pools.FullMessage gives %q, want %q", got, want)
 	}
-	if c := rec.Result().Cookies(); rec.Code != http.StatusSeeOther || len(s.kube.created) != 1 || len(c) == 0 || c[0].Value != "waiting" {
+	if joined, ok := landedOnRequest(rec); !ok || !joined || len(s.kube.created) != 1 {
 		t.Errorf("POST: %d (created %d) %s", rec.Code, len(s.kube.created), textOf(mainContent(rec.Body.String())))
 	}
 	// A size with a free device still goes through.
@@ -1041,12 +1041,13 @@ func TestAssignAPIRefusalShown(t *testing.T) {
 	t.Parallel()
 	hostile := `pool pool-a does not offer 20Gi <script>alert(1)</script>`
 	for name, tt := range map[string]struct {
-		err  error
-		code int
+		err     error
+		code    int
+		noAlert bool
 	}{
-		"admission 403": {apierrors.NewForbidden(gaResource, "x", errors.New("ValidatingAdmissionPolicy 'gpureservation-policy' with binding 'b' denied request: "+hostile)), 403},
-		"invalid 422":   {apierrors.NewInvalid(schema.GroupKind{Group: gaResource.Group, Kind: "GPUReservation"}, "x", field.ErrorList{field.Invalid(field.NewPath("spec", "memory"), "20Gi", hostile)}), 422},
-		"name taken":    {apierrors.NewAlreadyExists(gaResource, "x"), 409},
+		"admission 403": {apierrors.NewForbidden(gaResource, "x", errors.New("ValidatingAdmissionPolicy 'gpureservation-policy' with binding 'b' denied request: "+hostile)), 403, false},
+		"invalid 422":   {apierrors.NewInvalid(schema.GroupKind{Group: gaResource.Group, Kind: "GPUReservation"}, "x", field.ErrorList{field.Invalid(field.NewPath("spec", "memory"), "20Gi", hostile)}), 422, false},
+		"name taken":    {apierrors.NewAlreadyExists(gaResource, "x"), 409, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1054,7 +1055,7 @@ func TestAssignAPIRefusalShown(t *testing.T) {
 			s.kube.createErr = tt.err
 			rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", "x"), true)
 			body := rec.Body.String()
-			if rec.Code != tt.code || !strings.Contains(body, `class="alert alert-danger"`) {
+			if rec.Code != tt.code || strings.Contains(body, `class="alert alert-danger"`) == tt.noAlert {
 				t.Fatalf("code %d, want %d; body %s", rec.Code, tt.code, body)
 			}
 			if strings.Contains(body, "<script>alert") {
@@ -1089,21 +1090,20 @@ var csrfValue = regexp.MustCompile(`name="csrf_token" value="[^"]*"`)
 
 // TestAssignFormMarkupUnchanged (10e): the layout of the Assign page never
 // changes a form, a field, its attribute order, an option or a button text.
-// The wants are the markup of dev before 10e, byte for byte.
+// The wants are the markup of dev before 10e, byte for byte, except that the
+// one namespace of the user is a hidden field, not a list of one.
 func TestAssignFormMarkupUnchanged(t *testing.T) {
 	t.Parallel()
 	const (
-		get       = `<form method="get" action="/assign" class="form">`
-		namespace = `<select id="namespace" name="namespace">`
-		teamB     = `<option value="team-b" selected>team-b</option>`
-		radioA    = `<input type="radio" id="pool-pool-a" name="pool" value="pool-a" checked>`
-		radioB    = `<input type="radio" id="pool-pool-b" name="pool" value="pool-b">`
-		show      = `<button type="submit" class="btn btn-secondary">Show sizes</button>`
-		post      = `<form method="post" action="/assign" class="form">`
-		csrf      = `<input type="hidden" name="csrf_token" value="TOKEN">`
-		hiddenNS  = `<input type="hidden" name="namespace" value="team-b">`
-		hiddenA   = `<input type="hidden" name="pool" value="pool-a">`
-		size      = `<select id="size" name="size">`
+		get      = `<form method="get" action="/assign" class="form">`
+		radioA   = `<input type="radio" id="pool-pool-a" name="pool" value="pool-a" checked>`
+		radioB   = `<input type="radio" id="pool-pool-b" name="pool" value="pool-b">`
+		show     = `<button type="submit" class="btn btn-secondary">Show sizes</button>`
+		post     = `<form method="post" action="/assign" class="form">`
+		csrf     = `<input type="hidden" name="csrf_token" value="TOKEN">`
+		hiddenNS = `<input type="hidden" name="namespace" value="team-b">`
+		hiddenA  = `<input type="hidden" name="pool" value="pool-a">`
+		size     = `<select id="size" name="size">`
 		// The option's words in GB (decision 37); its value stays the quantity.
 		size20   = `<option value="20Gi" selected>20` + nb + `GB (3 of 8 free)</option>`
 		size80   = `<option value="80Gi">1 card (80` + nb + `GB) (0 of 2 free)</option>`
@@ -1120,11 +1120,11 @@ func TestAssignFormMarkupUnchanged(t *testing.T) {
 		want  []string
 	}{
 		{name: "sizes in days", path: "/assign?namespace=team-b&pool=pool-a",
-			want: []string{get, namespace, teamB, radioA, radioB, show,
+			want: []string{get, hiddenNS, radioA, radioB, show,
 				post, csrf, hiddenNS, hiddenA, size, size20, size80, days, lifetime, name, assign}},
 		{name: "pool switched off", path: "/assign?namespace=team-b", setup: func(s testServer) {
 			s.invr.gpuPools = []v1alpha1.GPUPool{gpuPool("pool-a", false, "20Gi", "80Gi"), gpuPool("pool-b", true, "20Gi")}
-		}, want: []string{get, namespace, teamB,
+		}, want: []string{get, hiddenNS,
 			`<input type="radio" id="pool-pool-b" name="pool" value="pool-b" checked>`,
 			`<input type="radio" id="pool-pool-a" name="pool" value="pool-a" disabled>`,
 			show, post, csrf, hiddenNS, `<input type="hidden" name="pool" value="pool-b">`, size,
@@ -1132,12 +1132,12 @@ func TestAssignFormMarkupUnchanged(t *testing.T) {
 		{name: "whole cards", path: "/assign?namespace=team-b&pool=pool-a", setup: func(s testServer) {
 			s.invr.assignments = nil
 			setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { sp.Mode = v1alpha1.PoolModeWholeCard })
-		}, want: []string{get, namespace, teamB, radioA, radioB, show, post, csrf, hiddenNS, hiddenA,
+		}, want: []string{get, hiddenNS, radioA, radioB, show, post, csrf, hiddenNS, hiddenA,
 			`<select id="cards" name="cards">`, `<option value="1" selected>1 card</option>`,
 			`<option value="2">2 cards</option>`, days, lifetime, name, assign}},
 		{name: "duration under a day", path: "/assign?pool=pool-a", setup: func(s testServer) {
 			s.kube.namespaces["team-b"].Labels[teams.DefaultLevelKey] = "gold"
-		}, want: []string{get, namespace, teamB, radioA, radioB, show,
+		}, want: []string{get, hiddenNS, radioA, radioB, show,
 			post, csrf, hiddenNS, hiddenA, size, size20, size80,
 			`<input type="text" id="duration" name="duration" value="12h" size="10" maxlength="32" required>`,
 			lifetime, name, assign}},
@@ -2700,14 +2700,6 @@ func TestAssignNamePatternIsValid(t *testing.T) {
 	}
 }
 
-// Round 5 of decision 42: the waiting-list toast names no controller.
-func TestWaitingToastNamesNoController(t *testing.T) {
-	t.Parallel()
-	if got := flashTexts["waiting"]; strings.Contains(got, "controller") || !strings.Contains(got, "once it is placed in the list") {
-		t.Errorf("the toast reads %q", got)
-	}
-}
-
 // Round 8 of decision 42: a forged size is refused on the form, with the
 // namespace and the pool kept and the pool named by its display name.
 func TestAssignRefusesAForgedSizeOnTheForm(t *testing.T) {
@@ -2803,5 +2795,238 @@ func TestActingOnAReleasedReservationSaysSo(t *testing.T) {
 	}
 	if len(s.kube.deleted) != 0 {
 		t.Error("a second release deleted something")
+	}
+}
+
+// grantAliceTeamA makes team-a a second namespace alice may deploy to.
+func grantAliceTeamA(s testServer) {
+	s.sar.mu.Lock()
+	defer s.sar.mu.Unlock()
+	s.sar.rules = append(s.sar.rules,
+		rule{"alice", "create", "", "pods", "", "team-a"},
+		rule{"alice", "create", auth.APIGroup, "gpureservations", "", "team-a"},
+		rule{"alice", "list", auth.APIGroup, "gpureservations", "", "team-a"},
+	)
+}
+
+// TestAssignOneNamespaceIsShownAsText: a user who may deploy to exactly one
+// namespace sees it as text with a hidden field, not as a list of one;
+// with two or more the list is unchanged.
+func TestAssignOneNamespaceIsShownAsText(t *testing.T) {
+	t.Parallel()
+	const (
+		list   = `<select id="namespace" name="namespace">`
+		hidden = `<input type="hidden" name="namespace" value="team-b">`
+	)
+	t.Run("one namespace", func(t *testing.T) {
+		t.Parallel()
+		s := newTestServer(t)
+		for _, path := range []string{"/assign", "/assign?namespace=team-b&pool=pool-a"} {
+			body := mainContent(s.do("GET", path, "alice").Body.String())
+			if strings.Contains(body, list) {
+				t.Errorf("%s: a list of one namespace is offered", path)
+			}
+			if !strings.Contains(body, hidden) || !strings.Contains(textOf(body), "Namespace team-b") {
+				t.Errorf("%s: the namespace is not shown as text with a hidden field:\n%s", path, body)
+			}
+		}
+	})
+	t.Run("two namespaces", func(t *testing.T) {
+		t.Parallel()
+		s := newTestServer(t)
+		grantAliceTeamA(s)
+		body := mainContent(s.do("GET", "/assign", "alice").Body.String())
+		for _, want := range []string{list, `<option value="">Choose a namespace</option>`, `<option value="team-a">team-a</option>`, `<option value="team-b">team-b</option>`} {
+			if !strings.Contains(body, want) {
+				t.Errorf("two namespaces: the form lacks %q:\n%s", want, body)
+			}
+		}
+		if strings.Contains(body, hidden) {
+			t.Error("two namespaces: the namespace is a hidden field")
+		}
+	})
+}
+
+// moreOptions is the native disclosure that holds the Assign form's name,
+// Lifetime and pool choice.
+const (
+	moreOptions     = `<details class="more-options">`
+	moreOptionsOpen = `<details class="more-options" open>`
+)
+
+// TestAssignMoreOptionsHoldNameLifetimeAndPool: the size and the duration
+// stay in the open; the Lifetime box, the name and (once a pool is chosen)
+// the pool choice are behind one closed <details>, in the form's own order.
+func TestAssignMoreOptionsHoldNameLifetimeAndPool(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	body := mainContent(s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String())
+	// Step 1: the pool radios are behind the disclosure, the button after it.
+	wantInOrder(t, "step 1", body, `<h2>1. Namespace and pool</h2>`, moreOptions, `<summary>Change pool</summary>`,
+		`<fieldset class="field pools">`, `name="pool" value="pool-b"`, `</fieldset>`, `Show sizes`)
+	// Step 2: size and days, then the disclosure with Lifetime and name, then the button.
+	wantInOrder(t, "step 2", body, `<h2>2. Request</h2>`, `id="size"`, `id="days"`, moreOptions, `<summary>More options</summary>`,
+		`id="lifetime"`, `id="name"`, `</details>`, `Assign GPU`)
+	if strings.Contains(body, moreOptionsOpen) {
+		t.Error("a fresh form has its More options open")
+	}
+	// The team's quota left is text in the open, not in the disclosure.
+	wantInOrder(t, "the quota left", body, `<h2>2. Request</h2>`, `id="size"`, "Team quota: ", moreOptions)
+	// No pool chosen yet: the choice is required, so it is not behind anything.
+	if body = mainContent(s.do("GET", "/assign", "alice").Body.String()); strings.Contains(body, "more-options") || !strings.Contains(body, `<fieldset class="field pools">`) {
+		t.Errorf("with no pool chosen the pool choice is hidden or the disclosure shown:\n%s", body)
+	}
+}
+
+// TestAssignMoreOptionsOpenOnAnErrorInAHiddenField: a submitted form that
+// holds a name, a Lifetime or an error in a field behind the disclosure shows
+// it open, so the error and the value are in view; one that holds none of
+// them shows it closed.
+func TestAssignMoreOptionsOpenOnAnErrorInAHiddenField(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name     string
+		form     func() url.Values
+		code     int
+		wantOpen bool
+		wantText string
+	}{
+		{"invalid name", func() url.Values { return assignForm("team-b", "pool-a", "20Gi", "1h", "x y") }, 422, true, "The name must be a DNS label: at most 63"},
+		{"name taken", func() url.Values { return assignForm("team-b", "pool-a", "20Gi", "1h", "held") }, 409, true, "You already have a reservation named held in team-b; choose another name."},
+		{"lifetime ticked, size refused", func() url.Values {
+			f := assignForm("team-b", "pool-a", "99Gi", "1h", "")
+			f.Set(fieldLifetime, confirmYes)
+			return f
+		}, 422, true, ""},
+		{"error in a visible field only", func() url.Values { return assignForm("team-b", "pool-a", "99Gi", "1h", "") }, 422, false, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			s := newTestServer(t)
+			now := s.clk.Now()
+			s.kube.put(reservedAssignment("team-b", "held", now.Add(-time.Hour), now.Add(5*time.Hour)))
+			rec := s.postForm(t, routeAssign, "alice", tt.form(), true)
+			if rec.Code != tt.code {
+				t.Fatalf("POST: %d, want %d:\n%s", rec.Code, tt.code, rec.Body.String())
+			}
+			body := mainContent(rec.Body.String())
+			if got := strings.Contains(body, moreOptionsOpen); got != tt.wantOpen || (!tt.wantOpen && !strings.Contains(body, moreOptions)) {
+				t.Errorf("More options open = %v, want %v:\n%s", got, tt.wantOpen, body)
+			}
+			// The error shows once, under its field, not also in an alert.
+			if tt.wantText != "" {
+				if n := strings.Count(textOf(body), tt.wantText); n != 1 || strings.Contains(body, `class="alert alert-danger"`) {
+					t.Errorf("%q shows %d times, or an alert repeats it:\n%s", tt.wantText, n, body)
+				}
+			}
+		})
+	}
+}
+
+// TestAssignResultInPlace: after a request the user is sent back to the
+// request page, which shows the new reservation at the top: its name, size,
+// namespace, state and a link to it on My namespaces.
+func TestAssignResultInPlace(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20480Mi", "2h", "my-gpu"), true)
+	const to = "/assign?namespace=team-b&reserved=my-gpu"
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != to {
+		t.Fatalf("POST /assign: %d Location %q", rec.Code, rec.Header().Get("Location"))
+	}
+	body := mainContent(s.do("GET", to, "alice").Body.String())
+	wantInOrder(t, "the request page", body, `<div class="alert alert-success" role="status" id="reserved">`, "my-gpu", "20"+nb+"GB",
+		"team-b", `<span class="label`, `href="/namespaces#team-b%2fmy-gpu"`, `</div>`, `<h2>1. Namespace and pool</h2>`)
+}
+
+// TestAssignResultInPlaceShowsOnlyWhatTheUserMayRead: the GET names a
+// reservation; the page shows it only for a namespace the user may deploy to
+// and a reservation she may get. Nothing of any other is echoed or shown.
+func TestAssignResultInPlaceShowsOnlyWhatTheUserMayRead(t *testing.T) {
+	t.Parallel()
+	now := newFakeClock().Now()
+	for _, tt := range []struct {
+		name  string
+		query string
+		setup func(testServer)
+	}{
+		{"a namespace of another team", "namespace=team-a&reserved=secret-one", nil},
+		{"a namespace she may only view", "namespace=team-c&reserved=secret-one", func(s testServer) {
+			s.kube.put(reservedAssignment("team-c", "secret-one", now.Add(-time.Hour), now.Add(time.Hour)))
+		}},
+		{"a reservation she may not get", "namespace=team-b&reserved=secret-one", func(s testServer) {
+			s.sar.revoke(rule{"group:team-b-devs", "get", auth.APIGroup, "gpureservations", "", "team-b"})
+		}},
+		{"a name that is not a name", "namespace=team-b&reserved=Secret_One%2F..", nil},
+		{"a reservation that does not exist", "namespace=team-b&reserved=secret-one", nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			s := newTestServer(t)
+			s.kube.put(reservedAssignment("team-a", "secret-one", now.Add(-time.Hour), now.Add(time.Hour)))
+			if tt.name == "a reservation she may not get" {
+				s.kube.put(reservedAssignment("team-b", "secret-one", now.Add(-time.Hour), now.Add(time.Hour)))
+			}
+			if tt.setup != nil {
+				tt.setup(s)
+			}
+			rec := s.do("GET", "/assign?"+tt.query, "alice")
+			body := mainContent(rec.Body.String())
+			if strings.Contains(body, `id="reserved"`) || strings.Contains(body, "secret-one") || strings.Contains(strings.ToLower(body), "secret_one") {
+				t.Errorf("%d: the page shows or echoes the reservation:\n%s", rec.Code, body)
+			}
+		})
+	}
+}
+
+// landedOnRequest tells whether rec sends the user back to the request page
+// with the reservation named, without a flash (the alert on that page is the
+// one announcement), and whether the request joined the waiting list.
+func landedOnRequest(rec *httptest.ResponseRecorder) (joined, ok bool) {
+	u, err := url.Parse(rec.Header().Get("Location"))
+	if err != nil || rec.Code != http.StatusSeeOther || u.Path != routeAssign || u.Query().Get(fieldReserved) == "" {
+		return false, false
+	}
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == flashCookie {
+			return false, false
+		}
+	}
+	return u.Query().Get(fieldJoined) == confirmYes, true
+}
+
+// TestAssignResultSaysItOnce: the request page announces a new reservation
+// in one alert, which starts "Reservation requested:"; one that joined the
+// waiting list says so there, in words that never promise a position below.
+func TestAssignResultSaysItOnce(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	idleAssignment(s, "team-b", "mine")
+	for _, tt := range []struct {
+		name, query string
+		wantWait    bool
+	}{
+		{"placed", "namespace=team-b&reserved=mine", false},
+		{"joined the waiting list", "namespace=team-b&reserved=mine&joined=yes", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			rec := s.do("GET", "/assign?"+tt.query, "alice")
+			body := mainContent(rec.Body.String())
+			got := textOf(body)
+			if n := strings.Count(got, "Reservation requested"); n != 1 || !strings.Contains(body, `role="status" id="reserved">`+"\n  <p>Reservation requested: <strong>mine</strong>") {
+				t.Errorf("the announcement shows %d times or does not lead the alert:\n%s", n, body)
+			}
+			if flashAlert.MatchString(body) {
+				t.Error("a flash toast repeats the alert")
+			}
+			wait := "joined the waiting list (best effort); its time runs while it waits"
+			if strings.Contains(got, wait) != tt.wantWait {
+				t.Errorf("waiting sentence shown = %v, want %v:\n%s", !tt.wantWait, tt.wantWait, got)
+			}
+			if strings.Contains(got, "position shows below") || strings.Contains(got, "controller") {
+				t.Errorf("the alert promises a position below or names the controller:\n%s", got)
+			}
+		})
 	}
 }

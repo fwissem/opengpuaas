@@ -67,6 +67,10 @@ func TestHelpPage(t *testing.T) {
 		if strings.Contains(body, helpDocsLink) || !strings.Contains(body, helpFallback) {
 			t.Errorf("%s: a docs link, or no fallback line, without --docs-url", user)
 		}
+		// The Administrator guide is linked from Help for administrators only.
+		if has := strings.Contains(body, `<a href="/admin/guide">Administrator guide</a>`); has != (user == "root") {
+			t.Errorf("%s: link to the Administrator guide is %v", user, has)
+		}
 	}
 	if rec := s.do("GET", "/help", ""); rec.Code == 200 {
 		t.Error("/help answers without an identity")
@@ -281,8 +285,11 @@ func TestAdminGuidePage(t *testing.T) {
 	}
 	checkSecurityHeaders(t, rec.Header())
 	body := rec.Body.String()
-	if !strings.Contains(body, currentEntry("/admin/guide", "guide", "Guide")) {
-		t.Error("Guide is not the current entry of the Administration menu")
+	// The Guide is no entry of the Administration menu (Help links it), so no
+	// entry of the menu is current on its page.
+	group := adminGroup.FindStringSubmatch(body)
+	if group == nil || strings.Contains(group[1], "/admin/guide") || strings.Contains(group[1], `aria-current="page"`) {
+		t.Errorf("the Administration menu lists the Guide, or marks an entry current on the Guide page: %v", group)
 	}
 	_, card, ok := strings.Cut(body, `<section class="card guide">`)
 	if !ok {
