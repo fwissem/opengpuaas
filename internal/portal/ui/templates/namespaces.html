@@ -93,12 +93,12 @@
       {{.Spark}}
     </div>
     {{/* One timeline replaces the chips of the kind, the Lifetime request, the end, the time left and the idle state, and the waiting text (proposal, section 4): each fact sits in its step or in the line under it. */}}
-    <ol class="timeline" aria-label="Progress of {{.Name}}">
-      {{range .Timeline}}<li class="{{.Class}}"{{if .Now}} aria-current="step"{{end}}><span class="timeline-name">{{.Name}}</span><span class="timeline-when">{{if .At}}{{template "localtime" .At}}{{end}}{{if .Text}}{{if .At}}, {{end}}{{withLocalTimes .Text}}{{end}}</span>{{with .Detail}}<span class="timeline-detail">{{withLocalTimes .}}</span>{{end}}</li>
+    <ol class="timeline" role="list" aria-label="Progress of {{.Name}}">
+      {{range .Timeline}}<li class="{{.Class}}"{{if .Now}} aria-current="step"{{end}}><span class="timeline-name">{{.Name}}</span><span class="timeline-when">{{if .At}}{{template "localtime" .At}}{{end}}{{if .Text}}{{if .At}}, {{end}}{{withLocalTimes .Text}}{{end}}</span>{{with .Detail}}<span class="timeline-detail">{{withLocalTimes .}}</span>{{end}}{{if .Done}}<span class="visually-hidden"> (done)</span>{{end}}</li>
       {{end}}
     </ol>
     {{with .StatusText}}<p class="timeline-note">{{withLocalTimes (gb .)}}</p>{{end}}
-    {{with .Chip}}<p class="timeline-note"><strong>{{.}}</strong></p>{{end}}
+    {{with .Chip}}{{if eq $a.ChipClass "label-red"}}<div class="alert alert-danger" role="status"><strong>{{.}}</strong></div>{{else if eq $a.ChipClass "label-orange"}}<div class="alert alert-warning" role="status"><strong>{{.}}</strong></div>{{else}}<p class="timeline-note"><strong>{{.}}</strong></p>{{end}}{{end}}
     {{/* The next action, right under the timeline: Add days (Extend), Request again for a failed one, Release. Every release is confirmed first (decision 45). */}}
     {{with .RequestAgain}}<p class="timeline-note"><a href="{{.}}">Request again</a> <span class="muted">to fill the request form from this one.</span></p>{{end}}
     {{if or .CanExtend .CanLifetime .CanRelease .ExtendAtMax}}

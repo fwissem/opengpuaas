@@ -78,12 +78,13 @@ func TestNamespacesLifetimeChips(t *testing.T) {
 	// request; an active Lifetime says "never (Lifetime)" in its Ends step; no
 	// chip about the kind or the end is left.
 	const ends = `Ends</span><span class="timeline-when">`
+	const timed = `<span class="timeline-detail">Timed</span>`
 	for name, tt := range map[string]struct{ want, lack []string }{
-		"timed":     {[]string{ends + until}, []string{`">Lifetime`, "Runs as Timed", `<span class="label">Timed</span>`}},
-		"requested": {[]string{`<strong>Waiting for approval, running to its end date</strong>`, "Runs as Timed until " + until, ends + until}, []string{`<span class="label">Lifetime</span>`, `label-blue">Waiting for approval`}},
-		"active":    {[]string{ends + `never (Lifetime)</span>`}, []string{`<span class="label">Lifetime</span>`, `<dt>Expires</dt>`}},
-		"refused":   {[]string{`<strong>Lifetime refused: no budget &lt;b&gt;now&lt;/b&gt;</strong>`, ends + until}, []string{`>Lifetime</span>`, "Keeps running as Timed", `role="alert"`, `<span class="label">Timed</span>`}},
-		"waiting":   {[]string{`<strong>Approved, waiting for room in the team&#39;s lifetime limit</strong>`, "Runs as Timed until " + until, ends + until}, []string{`<span class="label">Lifetime</span>`, `label-orange">Approved`}},
+		"timed":     {[]string{ends + until, timed}, []string{`">Lifetime`, "Runs as Timed", `<span class="label">Timed</span>`}},
+		"requested": {[]string{`<strong>Waiting for approval, running to its end date</strong>`, "Runs as Timed until " + until, ends + until, timed}, []string{`<span class="label">Lifetime</span>`, `label-blue">Waiting for approval`}},
+		"active":    {[]string{ends + `never (Lifetime)</span>`}, []string{`<span class="label">Lifetime</span>`, `<dt>Expires</dt>`, timed}},
+		"refused":   {[]string{`<div class="alert alert-danger" role="status"><strong>Lifetime refused: no budget &lt;b&gt;now&lt;/b&gt;</strong>`, ends + until, timed}, []string{`>Lifetime</span>`, "Keeps running as Timed", `role="alert"`, `<span class="label">Timed</span>`}},
+		"waiting":   {[]string{`<div class="alert alert-warning" role="status"><strong>Approved, waiting for room in the team&#39;s lifetime limit</strong>`, "Runs as Timed until " + until, ends + until, timed}, []string{`<span class="label">Lifetime</span>`, `label-orange">Approved`}},
 	} {
 		block := assignmentOf(t, body, "team-b", name)
 		for _, w := range tt.want {
@@ -1493,5 +1494,32 @@ func TestAddDaysInTheTimeline(t *testing.T) {
 	// once is the room left: a day less to add.
 	if got := assignmentOf(t, namespacesBody(t, s), "team-b", "long"); !strings.Contains(got, `max="5"`) {
 		t.Errorf("after one day the form does not stop at 5:\n%s", got)
+	}
+}
+
+// TestTimelineKeepsFactsOnAnyStep: the idle fact stays whatever the current
+// step is (an Ending reservation keeps its Idle line), the kind stays under
+// the end ("Timed"), the list is a list for assistive technology, and a
+// completed step says so in words, not only in colour.
+func TestTimelineKeepsFactsOnAnyStep(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	now := s.clk.Now()
+	over := reservedAssignment("team-b", "overidle", now.Add(-48*time.Hour), now.Add(-time.Hour))
+	over.Status.Phase = v1alpha1.PhaseExpired
+	s.kube.put(withUsage(over, v1alpha1.GPUReservationUsage{IdleSince: at(s, -time.Hour)}, metav1.ConditionTrue))
+	s.kube.put(reservedAssignment("team-b", "held", now.Add(-time.Hour), now.Add(23*time.Hour)))
+	body := namespacesBody(t, s)
+	ending := assignmentOf(t, body, "team-b", "overidle")
+	for _, want := range []string{`<li class="timeline-step timeline-current" aria-current="step"><span class="timeline-name">Ends</span>`, `<span class="timeline-detail">Idle for `, `<span class="timeline-detail">Timed</span>`} {
+		if !strings.Contains(ending, want) {
+			t.Errorf("an Ending, idle reservation lacks %q:\n%s", want, ending)
+		}
+	}
+	held := assignmentOf(t, body, "team-b", "held")
+	for _, want := range []string{`<ol class="timeline" role="list"`, `<span class="visually-hidden"> (done)</span>`, `<span class="timeline-detail">Timed</span>`} {
+		if !strings.Contains(held, want) {
+			t.Errorf("a held reservation lacks %q:\n%s", want, held)
+		}
 	}
 }
