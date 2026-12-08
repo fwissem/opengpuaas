@@ -3178,3 +3178,44 @@ func TestAssignSizeFirst(t *testing.T) {
 func poolBPublishes20(s testServer) {
 	s.invr.gpuPools = []v1alpha1.GPUPool{gpuPool("pool-a", true, "20Gi", "80Gi"), gpuPool("pool-b", true, "20Gi")}
 }
+
+// TestAssignSizeFirstNotesNameTheirPool: on the size-first form the lifetime
+// and maintenance notes are said per pool, each prefixed with the pool's
+// title; and a bad or taken name shows the size-first form again, with the
+// error under the name field and the size kept.
+func TestAssignSizeFirstNotesNameTheirPool(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	poolBPublishes20(s)
+	from := s.clk.Now().Add(72 * time.Hour).UTC()
+	setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) {
+		sp.Maintenance = []v1alpha1.CardMaintenance{{Card: "GPU-0", From: metav1.NewTime(from)}}
+	})
+	got := textOf(mainContent(s.do("GET", "/assign?namespace=team-b", "alice").Body.String()))
+	for _, want := range []string{
+		"SIM-A 80 GB: " + lifetimeZeroText,
+		"<script>alert(1)</script> 80 GB: " + lifetimeZeroText,
+		"SIM-A 80 GB: 1 card of this GPU type is in maintenance from",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the size-first form lacks %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "<script>alert(1)</script> 80 GB: 1 card of this GPU type is in maintenance") {
+		t.Error("the maintenance of pool-a is said for pool-b")
+	}
+	idleAssignment(s, "team-b", "held")
+	for _, tt := range []struct {
+		name, reservation string
+		code              int
+	}{{"bad name", "x y", http.StatusUnprocessableEntity}, {"taken name", "held", http.StatusConflict}} {
+		f := assignForm("team-b", "", "", "1h", tt.reservation)
+		f.Set(fieldPick, "pool-a/80Gi")
+		rec := s.postForm(t, routeAssign, "alice", f, true)
+		body := mainContent(rec.Body.String())
+		if rec.Code != tt.code || !strings.Contains(body, `<select id="size" name="pick"`) || !strings.Contains(body, `<option value="pool-a/80Gi" selected>`) ||
+			!strings.Contains(body, `aria-invalid="true"`) || strings.Contains(body, `class="alert alert-danger"`) {
+			t.Errorf("%s: %d, want the size-first form with 80 GB kept and the error under the name:\n%s", tt.name, rec.Code, body)
+		}
+	}
+}

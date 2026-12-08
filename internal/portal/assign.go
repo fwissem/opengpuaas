@@ -888,7 +888,9 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 	if page.Cross {
 		cross = page
 	}
-	fail := func(code int, msg string) {
+	// show renders the form again: the size-first one when that is what was
+	// posted, with the error msg above it ("" when the error is under its field).
+	show := func(code int, msg string) {
 		target := page
 		if cross != nil {
 			cross.NameError, cross.SizeError, target = page.NameError, page.SizeError, cross
@@ -896,6 +898,7 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 		target.Error = msg
 		s.renderAssignForm(w, r, id, code, target)
 	}
+	fail := show
 	// Size first: the pick names pool and size. The pool-first checks below
 	// then run on that pool and size as if they had been posted, so a stale
 	// or forged pick (another team's pool, a size the pool does not publish)
@@ -1005,7 +1008,7 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 		}
 	} else if bad := validation.IsDNS1123Label(name); len(bad) > 0 {
 		page.NameError = "The name must be a DNS label: at most 63 lower-case letters, digits and '-', starting and ending with a letter or digit."
-		s.renderAssignForm(w, r, id, http.StatusUnprocessableEntity, page)
+		show(http.StatusUnprocessableEntity, "")
 		return
 	}
 	ga := &v1alpha1.GPUReservation{
@@ -1031,7 +1034,7 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 	if err := s.kube.Create(ctx, ga); err != nil {
 		if apierrors.IsAlreadyExists(err) {
 			page.NameError = fmt.Sprintf("You already have a reservation named %s in %s; choose another name.", name, in.namespace)
-			s.renderAssignForm(w, r, id, http.StatusConflict, page)
+			show(http.StatusConflict, "")
 			return
 		}
 		if code, msg, ok := apiRefusal(err); ok {
