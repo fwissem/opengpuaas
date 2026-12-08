@@ -336,6 +336,7 @@ code, .snippet { font-family: var(--gp-font-mono); font-size: var(--gp-fs-label)
 .nav-icon-assign { --gp-icon: "\f067"; }         /* plus */
 .nav-icon-billing { --gp-icon: "\f543"; }        /* receipt */
 .nav-icon-help { --gp-icon: "\f059"; }           /* question-circle */
+.nav-icon-home { --gp-icon: "\f015"; }           /* house */
 .nav-icon-overview { --gp-icon: "\f201"; }       /* chart-line */
 .nav-icon-reservations { --gp-icon: "\f03a"; }   /* list */
 .nav-icon-tags { --gp-icon: "\f02c"; }           /* tags: Namespaces */
@@ -424,6 +425,17 @@ code, .snippet { font-family: var(--gp-font-mono); font-size: var(--gp-fs-label)
 .tile .tile-meter { order: 3; margin-block-start: var(--gp-s1); }
 .tile .bar { display: block; width: 100%; }
 @media (max-width: 899.98px) { .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* The Admin home: one row per thing that needs action, the count first, the page that acts last. */
+.home-list { list-style: none; margin: 0; padding: 0; }
+.home-row { display: flex; align-items: center; gap: var(--gp-s4); padding: var(--gp-s3) 0; border-block-start: 1px solid var(--gp-line); }
+.home-row:first-child { border-block-start: 0; }
+.home-count { flex: none; min-width: 2.5ch; font-family: var(--gp-font-heading); font-size: var(--gp-fs-figure); font-weight: var(--pf-t--global--font--weight--heading--bold); line-height: var(--gp-lh-tight); font-variant-numeric: tabular-nums; color: var(--gp-ink); }
+.home-what { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.home-detail { display: block; font-size: var(--gp-fs-label); }
+.home-row .btn { flex: none; }
+.home-now { margin: 0; font-size: var(--gp-fs-body); }
+@media (max-width: 599.98px) { .home-row { flex-wrap: wrap; } .home-what { flex-basis: calc(100% - 6ch); } }
 
 /* 6. Cards: one surface over the page, a hairline, 16px corners, no shadow. */
 .card {
@@ -903,6 +915,12 @@ input[type="radio"], input[type="checkbox"] { accent-color: var(--gp-accent); }
 .filters .filter { display: inline-flex; align-items: center; gap: var(--gp-s2); }
 .inline-form fieldset { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--gp-s2); min-width: 0; margin: 0; padding: 0; border: 0; }
 .card > p + :is(.table, .filters), .card > .table + h4 { margin-block-start: var(--gp-s3); }
+/* The advanced settings of a form or a block: one native switch, closed until something in it is set. */
+details.advanced { margin-block: var(--gp-s3); padding-block: var(--gp-s2); border-block: 1px solid var(--gp-line); }
+details.advanced > summary { font-weight: var(--pf-t--global--font--weight--body--bold); }
+details.advanced[open] > summary { margin-block-end: var(--gp-s3); }
+details.advanced > :is(h4, .field):first-of-type { margin-block-start: 0; }
+details.advanced + .actions { margin-block-start: 0; border-block-start: 0; }
 
 /* 18. User pages. */
 .steps-row > :only-child { grid-column: 1 / -1; }

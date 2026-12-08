@@ -73,7 +73,7 @@ func TestAdminRoutesAreNotFoundForOthers(t *testing.T) {
 	ga := idleAssignment(s, "team-b", "gpu-x")
 	s.kube.put(&v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Namespace: "team-b", Name: "busy"}})
 	reads, writes := adminRoutePaths(s)
-	if len(reads) != 17 || len(writes) != 14 { // 17: the MIG switch page (decision 35) and the Overview (decision 38)
+	if len(reads) != 18 || len(writes) != 14 { // 18: the MIG switch page (decision 35), the Overview (decision 38) and the home
 		t.Fatalf("admin routes: reads %v writes %v", reads, writes)
 	}
 	form := url.Values{fieldUID: {string(ga.UID)}, fieldGeneration: {"1"}, fieldDuration: {"2h"}, fieldConfirm: {confirmYes},
@@ -1351,6 +1351,7 @@ func TestAdminPageHeadings(t *testing.T) {
 	t.Parallel()
 	s := newWriteServer(t)
 	for _, tc := range []struct{ path, h1, title string }{
+		{"/admin/home", "Administration", "Home"},
 		{"/admin", "Reservations", "Reservations"},
 		{"/admin/namespaces", "Namespaces", "Namespaces"},
 		{"/admin/teams", "Teams", "Teams"},
