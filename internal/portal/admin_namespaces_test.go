@@ -89,7 +89,7 @@ func TestAdminNamespacesPageListsEveryNamespace(t *testing.T) {
 	t.Parallel()
 	s, _ := newLabelServer(t)
 	s.kube.put(reservedAssignment("team-b", "held", s.clk.Now().Add(-time.Hour), s.clk.Now().Add(time.Hour)))
-	rec := s.do("GET", "/admin/namespaces", "root")
+	rec := s.do("GET", routeAdminTeamsNamespaces, "root")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET: %d %s", rec.Code, rec.Body.String())
 	}
@@ -118,15 +118,15 @@ func TestAdminNamespacesPageListsEveryNamespace(t *testing.T) {
 	if !strings.Contains(row, `<td class="num">1</td>`) || strings.Contains(row, "disabled") {
 		t.Errorf("team-b's row: want one reservation held and an enabled form: %s", row)
 	}
-	if !strings.Contains(body, `href="/admin/namespaces"`) {
-		t.Error("no Namespaces tab")
+	if !strings.Contains(body, `href="/admin/teams-namespaces"`) {
+		t.Error("no Teams and namespaces tab")
 	}
 
 	// With an organisation key, the column shows.
 	s.kube.mu.Lock()
 	s.kube.params.Data[teams.ParamOrgLabel] = "opengpuaas.io/organisation"
 	s.kube.mu.Unlock()
-	if body := s.do("GET", "/admin/namespaces", "root").Body.String(); !strings.Contains(body, "<th scope=\"col\">Organisation</th>") {
+	if body := s.do("GET", routeAdminTeamsNamespaces, "root").Body.String(); !strings.Contains(body, "<th scope=\"col\">Organisation</th>") {
 		t.Error("no organisation column with the key set")
 	}
 }
@@ -140,7 +140,7 @@ func TestAdminNamespaceUnconfiguredLevelIsKept(t *testing.T) {
 	s.kube.mu.Lock()
 	s.kube.namespaces["team-a"].Labels[teams.DefaultLevelKey] = "gold2"
 	s.kube.mu.Unlock()
-	row := regexp1(t, s.do("GET", "/admin/namespaces", "root").Body.String(), `(?s)<tr id="ns-team-a">.*?</tr>`)
+	row := regexp1(t, s.do("GET", routeAdminTeamsNamespaces, "root").Body.String(), `(?s)<tr id="ns-team-a">.*?</tr>`)
 	if !strings.Contains(row, `<option value="gold2" selected>gold2 (not configured)</option>`) {
 		t.Fatalf("team-a's level select does not keep gold2: %s", row)
 	}
@@ -158,7 +158,7 @@ func TestAdminNamespaceUnconfiguredLevelIsKept(t *testing.T) {
 func TestAdminNamespaceLevelWithoutTeam(t *testing.T) {
 	t.Parallel()
 	s, p := newLabelServer(t)
-	row := regexp1(t, s.do("GET", "/admin/namespaces", "root").Body.String(), `(?s)<tr id="ns-other">.*?</tr>`)
+	row := regexp1(t, s.do("GET", routeAdminTeamsNamespaces, "root").Body.String(), `(?s)<tr id="ns-other">.*?</tr>`)
 	if strings.Contains(row, "required") {
 		t.Errorf("the team field of a namespace without a team is required: %s", row)
 	}
@@ -185,7 +185,7 @@ func TestAdminNamespacesFormsPerNamespaceRight(t *testing.T) {
 	}
 	s.sar.rules = kept
 	s.sar.mu.Unlock()
-	body := s.do("GET", "/admin/namespaces", "root").Body.String()
+	body := s.do("GET", routeAdminTeamsNamespaces, "root").Body.String()
 	if row := regexp1(t, body, `(?s)<tr id="ns-team-a">.*?</tr>`); strings.Contains(row, "disabled") {
 		t.Errorf("team-a, where root may patch, has a disabled form: %s", row)
 	}
@@ -226,13 +226,13 @@ func TestNamespaceLabelFenceGauge(t *testing.T) {
 		}
 		return m.GetGauge().GetValue()
 	}
-	if rec := s.do("GET", "/admin/namespaces", "root"); rec.Code != http.StatusOK || gauge() != 1 {
+	if rec := s.do("GET", routeAdminTeamsNamespaces, "root"); rec.Code != http.StatusOK || gauge() != 1 {
 		t.Fatalf("fence present: %d, gauge %v, want 200 and 1", rec.Code, gauge())
 	}
 	s.kube.mu.Lock()
 	s.kube.fenceMissing = true
 	s.kube.mu.Unlock()
-	rec := s.do("GET", "/admin/namespaces", "root")
+	rec := s.do("GET", routeAdminTeamsNamespaces, "root")
 	body := rec.Body.String()
 	if rec.Code != http.StatusOK || gauge() != 0 || !strings.Contains(body, fencePolicy) {
 		t.Fatalf("fence missing: %d, gauge %v, want 200, 0 and a warning naming %s", rec.Code, gauge(), fencePolicy)
@@ -300,7 +300,7 @@ func TestAdminNamespacesReadOnlyWithoutPatch(t *testing.T) {
 	s.sar.rules = s.sar.rules[:0:0]
 	s.sar.rules = append(s.sar.rules, rule{"group:portal-admins", "administer", "opengpuaas.io", "gpureservations", "admin", ""})
 	s.sar.mu.Unlock()
-	body := s.do("GET", "/admin/namespaces", "root").Body.String()
+	body := s.do("GET", routeAdminTeamsNamespaces, "root").Body.String()
 	row := regexp1(t, body, `(?s)<tr id="ns-team-a">.*?</tr>`)
 	if !strings.Contains(row, "disabled") || !strings.Contains(row, "ask a cluster administrator") {
 		t.Errorf("team-a's form is not disabled, or the row does not say whom to ask, for an administrator who cannot patch namespaces: %s", row)
@@ -640,7 +640,7 @@ func regexp1(t *testing.T, s, expr string) string {
 func TestAdminNamespacesSayRemovalIsWithOC(t *testing.T) {
 	t.Parallel()
 	s, _ := newLabelServer(t)
-	body := s.do(http.MethodGet, routeAdminNamespaces, "root").Body.String()
+	body := s.do(http.MethodGet, routeAdminTeamsNamespaces, "root").Body.String()
 	for _, want := range []string{
 		"To remove a team or a level, a cluster administrator uses oc (<code>oc label namespace NAME KEY-</code>).",
 		`name="team" value="team-a" list="known-teams" maxlength="63" size="12" placeholder="team name" required title="To remove the team, a cluster administrator uses oc (oc label namespace NAME KEY-); the portal sets or changes it.">`,
@@ -655,7 +655,7 @@ func TestAdminNamespacesSayRemovalIsWithOC(t *testing.T) {
 	}
 	version := s.kube.namespaces["team-a"].ResourceVersion
 	rec := s.adminPost(t, routeAdminNamespaces+"/team-a", "root", url.Values{formVersion: {version}, formTeam: {""}, formLevel: {"default"}}, true)
-	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), `<a href="/admin/namespaces" aria-current="page"`) ||
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), `<a href="/admin/teams-namespaces" aria-current="page"`) ||
 		!strings.Contains(rec.Body.String(), "is done with oc by a cluster administrator") {
 		t.Errorf("a save with an empty team: %d, current section or sentence missing:\n%s", rec.Code, textOf(mainContent(rec.Body.String())))
 	}
@@ -670,7 +670,7 @@ func TestAdminNamespacesSayChangedOutsideThePortal(t *testing.T) {
 	ns := s.kube.namespaces["team-a"]
 	ns.Annotations = map[string]string{annotationTrail: `[{"at":"2026-01-01T00:00:00Z","by":"carol","what":"team none → team-a; level none → gold","generation":0}]`}
 	s.kube.mu.Unlock()
-	body := s.do(http.MethodGet, routeAdminNamespaces, "root").Body.String()
+	body := s.do(http.MethodGet, routeAdminTeamsNamespaces, "root").Body.String()
 	row := regexp1(t, body, `(?s)<tr id="ns-team-a">.*?</tr>`)
 	if !strings.Contains(row, `changed outside the portal since <time datetime="2026-01-01T00:00:00Z"`) {
 		t.Errorf("the row whose level differs from its trail does not say so:\n%s", row)
@@ -678,7 +678,7 @@ func TestAdminNamespacesSayChangedOutsideThePortal(t *testing.T) {
 	s.kube.mu.Lock()
 	ns.Annotations[annotationTrail] = `[{"at":"2026-01-01T00:00:00Z","by":"carol","what":"team none → team-a; level none → default","generation":0}]`
 	s.kube.mu.Unlock()
-	if row := regexp1(t, s.do(http.MethodGet, routeAdminNamespaces, "root").Body.String(), `(?s)<tr id="ns-team-a">.*?</tr>`); strings.Contains(row, "changed outside the portal") {
+	if row := regexp1(t, s.do(http.MethodGet, routeAdminTeamsNamespaces, "root").Body.String(), `(?s)<tr id="ns-team-a">.*?</tr>`); strings.Contains(row, "changed outside the portal") {
 		t.Errorf("a row whose labels match its trail says it changed outside:\n%s", row)
 	}
 }

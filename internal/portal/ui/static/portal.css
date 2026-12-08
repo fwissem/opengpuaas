@@ -339,7 +339,6 @@ code, .snippet { font-family: var(--gp-font-mono); font-size: var(--gp-fs-label)
 .nav-icon-home { --gp-icon: "\f015"; }           /* house */
 .nav-icon-overview { --gp-icon: "\f201"; }       /* chart-line */
 .nav-icon-reservations { --gp-icon: "\f03a"; }   /* list */
-.nav-icon-tags { --gp-icon: "\f02c"; }           /* tags: Namespaces */
 .nav-icon-teams { --gp-icon: "\f0c0"; }          /* users */
 .nav-icon-pools { --gp-icon: "\f233"; }          /* server */
 .nav-icon-settings { --gp-icon: "\f013"; }       /* cog */
@@ -510,6 +509,9 @@ code, .snippet { font-family: var(--gp-font-mono); font-size: var(--gp-fs-label)
 .table tbody th[scope="row"], .table .num { white-space: nowrap; }
 .table tbody th[scope="row"] > :is(p, div, details), .table .num > :is(.label, .muted) { white-space: normal; }
 .table-note { margin: var(--gp-s2) 0 0; }
+/* Teams and namespaces: a namespace sits under its team's row, indented; a group without a team has a heading row. */
+.table tr[id^="ns-"] > th { padding-inline-start: var(--gp-s5); font-weight: normal; }
+.table .group-row > th { padding-block-start: var(--gp-s4); }
 .table .label:has(time) { white-space: normal; }
 .table tbody th .label { font-weight: var(--pf-t--global--font--weight--body--default); }
 .table tbody.card-row tr:first-child > * { border-block-end: 0; padding-block-end: var(--gp-s1); }

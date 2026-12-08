@@ -159,26 +159,24 @@ type adminNamespacesPage struct {
 	Move *namespaceMove
 }
 
-func (s *Server) handleAdminNamespacesPage(w http.ResponseWriter, r *http.Request) {
-	id, _ := auth.FromContext(r.Context())
-	ctx := r.Context()
+// namespacesPage reads the namespaces with their labels and the reservations
+// they hold, for the namespaces part of the Teams and namespaces page; the
+// error is logged here and means the page is unavailable.
+func (s *Server) namespacesPage(ctx context.Context, id auth.Identity) (*adminNamespacesPage, error) {
 	keys, levels, err := s.labelSettings(ctx)
 	if err != nil {
 		s.log.Error("reading the label keys failed", "error", err)
-		s.refuseUnavailable(w, r)
-		return
+		return nil, err
 	}
 	list := namespaceMetadata()
 	if err := s.kube.List(ctx, list); err != nil {
 		s.log.Error("listing the namespaces failed", "error", err)
-		s.refuseUnavailable(w, r)
-		return
+		return nil, err
 	}
 	held, _, err := s.heldReservations(ctx, "")
 	if err != nil {
 		s.log.Error("listing the reservations failed", "error", err)
-		s.refuseUnavailable(w, r)
-		return
+		return nil, err
 	}
 	canWrite, err := s.checker.Can(ctx, id, "patch", "", resourceNamespaces, "", "")
 	if err != nil {
@@ -217,7 +215,7 @@ func (s *Server) handleAdminNamespacesPage(w http.ResponseWriter, r *http.Reques
 	page.Rows = newBounded(rows)
 	s.markWritable(ctx, id, page.Rows.Rows, page.CanWrite, fenceMissing)
 	page.CanWrite = slices.ContainsFunc(page.Rows.Rows, func(r namespaceRow) bool { return r.Writable })
-	s.renderNamespaces(w, r, id, page)
+	return page, nil
 }
 
 // markWritable sets Writable on the rows the page shows: none while the
@@ -250,12 +248,7 @@ func (s *Server) markWritable(ctx context.Context, id auth.Identity, rows []name
 }
 
 func (s *Server) renderNamespaces(w http.ResponseWriter, r *http.Request, id auth.Identity, page *adminNamespacesPage) {
-	data, ok := s.adminPage(w, r, id, "namespaces")
-	if !ok {
-		return
-	}
-	data.AdminN = page
-	s.render(w, r, "admin_namespaces", data)
+	s.renderTeamsNamespaces(w, r, id, &adminTeamsNamespacesPage{NS: page})
 }
 
 // heldReservations counts the reservations that hold a GPU now (Reserved) and

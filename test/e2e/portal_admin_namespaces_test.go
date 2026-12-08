@@ -39,8 +39,8 @@ func TestPortalAdminNamespaces(t *testing.T) {
 	ns := newTestNamespace(t, "e2e-labels")
 	labelTeam(t, ns)
 	levelKey, _ := paramValue(t, "levelLabel")
-	page := "/admin/namespaces"
-	action := page + "/" + ns
+	page := "/admin/teams-namespaces"
+	action := "/admin/namespaces/" + ns
 
 	noLabelerBinding(t)
 

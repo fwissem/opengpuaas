@@ -73,7 +73,7 @@ func TestAdminRoutesAreNotFoundForOthers(t *testing.T) {
 	ga := idleAssignment(s, "team-b", "gpu-x")
 	s.kube.put(&v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Namespace: "team-b", Name: "busy"}})
 	reads, writes := adminRoutePaths(s)
-	if len(reads) != 18 || len(writes) != 14 { // 18: the MIG switch page (decision 35), the Overview (decision 38) and the home
+	if len(reads) != 19 || len(writes) != 14 { // 19: the MIG switch page (decision 35), the Overview (decision 38), the home and Teams and namespaces
 		t.Fatalf("admin routes: reads %v writes %v", reads, writes)
 	}
 	form := url.Values{fieldUID: {string(ga.UID)}, fieldGeneration: {"1"}, fieldDuration: {"2h"}, fieldConfirm: {confirmYes},
@@ -131,7 +131,11 @@ func TestAdminRoutesAreNotFoundForOthers(t *testing.T) {
 		if p == routeAdminSettingsMIG {
 			p += "?mode=Dynamic"
 		}
-		if rec := s.do("GET", p, "root"); rec.Code != http.StatusOK {
+		want := http.StatusOK
+		if p == routeAdminTeams || p == routeAdminNamespaces {
+			want = http.StatusSeeOther // the old lists lead to Teams and namespaces
+		}
+		if rec := s.do("GET", p, "root"); rec.Code != want {
 			t.Errorf("GET %s as root: %d %s", p, rec.Code, rec.Body.String())
 		}
 	}
@@ -1353,8 +1357,7 @@ func TestAdminPageHeadings(t *testing.T) {
 	for _, tc := range []struct{ path, h1, title string }{
 		{"/admin/home", "Administration", "Home"},
 		{"/admin", "Reservations", "Reservations"},
-		{"/admin/namespaces", "Namespaces", "Namespaces"},
-		{"/admin/teams", "Teams", "Teams"},
+		{"/admin/teams-namespaces", "Teams and namespaces", "Teams and namespaces"},
 		{"/admin/teams/team-a", "Team team-a", "Team team-a"},
 		{"/admin/pools", "Pools", "Pools"},
 		{"/admin/settings", "Settings", "Settings"},
@@ -1481,7 +1484,7 @@ func TestAdminEmptyStates(t *testing.T) {
 		},
 		{
 			name: "namespaces: the empty state alone, titled with the row's old words",
-			body: pageContent(t, "admin_namespaces", pageData{AdminN: &adminNamespacesPage{}}),
+			body: pageContent(t, "admin_teams_namespaces", pageData{AdminTN: &adminTeamsNamespacesPage{NS: &adminNamespacesPage{}}}),
 			want: []string{`<h3 class="pf-v6-c-empty-state__title-text">No namespace.</h3>`,
 				"<p>Every namespace of the cluster but the system ones shows here, to be given its team and service level.</p>",
 				`<a class="btn btn-primary" href="/admin/guide">Open the guide</a>`},
@@ -1489,7 +1492,7 @@ func TestAdminEmptyStates(t *testing.T) {
 		},
 		{
 			name: "teams",
-			body: pageContent(t, "admin_teams", pageData{AdminT: &adminTeamsPage{}}),
+			body: pageContent(t, "admin_teams_namespaces", pageData{AdminTN: &adminTeamsNamespacesPage{Teams: &adminTeamsPage{}}}),
 			want: []string{`<h3 class="pf-v6-c-empty-state__title-text">No team yet</h3>`,
 				"<p>No team: no namespace carries the team label, and no GPUTeam exists.</p>",
 				`<a class="btn btn-primary" href="/admin/guide">Open the guide</a>`},

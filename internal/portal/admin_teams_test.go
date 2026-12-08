@@ -53,7 +53,7 @@ func TestAdminTeamsListShowsEveryTeam(t *testing.T) {
 		teamObject("team-b", "team-b", func(sp *v1alpha1.GPUTeamSpec) { sp.Enabled = false }),
 		teamObject("ghost", "ghost"),
 	}
-	rec := s.do("GET", "/admin/teams", "root")
+	rec := s.do("GET", routeAdminTeamsNamespaces, "root")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /admin/teams: %d %s", rec.Code, rec.Body.String())
 	}
@@ -92,16 +92,23 @@ func TestAdminTeamsListShowsEveryTeam(t *testing.T) {
 		t.Error("an alert names team-c")
 	}
 	for _, bad := range []string{"Production quota", "Organisation"} {
-		if strings.Contains(body, bad) {
+		if strings.Contains(strings.Replace(body, orgsOff, "", 1), bad) {
 			t.Errorf("the teams page shows %q", bad)
 		}
 	}
 }
 
+// orgsOff is the one sentence that says organisations are off: no
+// organisation column or field.
+const orgsOff = " Organisations are off (no organisation label key is set)."
+
 func TestAdminTeamsOrganisationOnlyWithTheKey(t *testing.T) {
 	t.Parallel()
 	s := newWriteServer(t)
-	if body := s.do("GET", "/admin/teams", "root").Body.String(); strings.Contains(body, "rganisation") {
+	// The one sentence that says organisations are off (the namespaces part of
+	// the page, asserted in admin_namespaces_test.go) is no organisation
+	// column or field.
+	if body := s.do("GET", routeAdminTeamsNamespaces, "root").Body.String(); strings.Contains(strings.Replace(body, orgsOff, "", 1), "rganisation") {
 		t.Error("the page mentions organisations with the key off")
 	}
 	if body := s.do("GET", "/admin/teams/team-a", "root").Body.String(); strings.Contains(body, "rganisation") {
@@ -109,7 +116,7 @@ func TestAdminTeamsOrganisationOnlyWithTheKey(t *testing.T) {
 	}
 	s.kube.params.Data[teams.ParamOrgLabel] = divisionKey
 	labelNamespace(s, "team-a", divisionKey, "div-1")
-	body := s.do("GET", "/admin/teams", "root").Body.String()
+	body := s.do("GET", routeAdminTeamsNamespaces, "root").Body.String()
 	if !strings.Contains(body, "Organisation") || !strings.Contains(body, "div-1") {
 		t.Errorf("the organisation is not shown with the key on: %s", mainContent(body))
 	}
@@ -639,17 +646,17 @@ func TestAdminTeamsPagesAreNotFoundForUsers(t *testing.T) {
 func TestAdminNavListsTheTenTabs(t *testing.T) {
 	t.Parallel()
 	s := newWriteServer(t)
-	body := s.do("GET", "/admin/teams", "root").Body.String()
+	body := s.do("GET", routeAdminTeamsNamespaces, "root").Body.String()
 	nav := regexp.MustCompile(`(?s)<section class="pf-v6-c-nav__section" aria-labelledby="nav-admin">.*?</section>`).FindString(body)
 	var got []string
 	for _, m := range regexp.MustCompile(`class="pf-v6-c-nav__link[^"]*"><span class="nav-icon [^"]*" aria-hidden="true"></span><span class="nav-label">([A-Za-z ()]+?)</span> ?(?:<span class="pf-v6-c-badge[^"]*">.*?</span></span>)?</a>`).FindAllStringSubmatch(nav, -1) {
 		got = append(got, m[1])
 	}
-	want := []string{"Home", "Overview", "Reservations", "Namespaces", "Teams", "Pools", "Settings", "Approvals", "Fragmentation", "Billing (all teams)"}
+	want := []string{"Home", "Overview", "Reservations", "Teams and namespaces", "Pools", "Settings", "Approvals", "Fragmentation", "Billing (all teams)"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("admin tabs %v, want %v", got, want)
 	}
-	if !strings.Contains(nav, currentEntry("/admin/teams", "teams", "Teams")) {
+	if !strings.Contains(nav, currentEntry("/admin/teams-namespaces", "teams", "Teams and namespaces")) {
 		t.Errorf("Teams is not the current entry: %s", nav)
 	}
 }
@@ -704,7 +711,7 @@ func TestAdminTeamsListIsBounded(t *testing.T) {
 		name := fmt.Sprintf("off-%04d", i)
 		s.kube.gpuTeams = append(s.kube.gpuTeams, teamObject(name, name, func(sp *v1alpha1.GPUTeamSpec) { sp.Enabled = false }))
 	}
-	body := s.do("GET", "/admin/teams", "root").Body.String()
+	body := s.do("GET", routeAdminTeamsNamespaces, "root").Body.String()
 	if n := strings.Count(body, `<tr id="team-`); n != settingsRowCap {
 		t.Errorf("%d rows, want the first %d", n, settingsRowCap)
 	}

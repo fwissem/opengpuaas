@@ -342,11 +342,11 @@ func renderPagesToDir(t *testing.T, dir string) {
 		teamObject("team-a", "team-a", func(sp *v1alpha1.GPUTeamSpec) { sp.Pools = []v1alpha1.TeamPool{{Pool: "pool-a", Quota: &quota}} }),
 		teamObject("team-b", "team-b", func(sp *v1alpha1.GPUTeamSpec) { sp.Enabled = false }),
 	}
-	pages["root /admin/teams"] = teams.do(http.MethodGet, routeAdminTeams, "root").Body.String()
+	pages["root /admin/teams-namespaces"] = teams.do(http.MethodGet, routeAdminTeamsNamespaces, "root").Body.String()
 	pages["root /admin/teams/team-a"] = teams.do(http.MethodGet, "/admin/teams/team-a", "root").Body.String()
 	ns, _ := newLabelServer(t)
 	ns.kube.put(reservedAssignment("team-b", "held", ns.clk.Now().Add(-time.Hour), ns.clk.Now().Add(time.Hour)))
-	pages["root /admin/namespaces"] = ns.do(http.MethodGet, routeAdminNamespaces, "root").Body.String()
+	pages["root /admin/teams-namespaces ns"] = ns.do(http.MethodGet, routeAdminTeamsNamespaces, "root").Body.String()
 	pages["alice /help"] = c.do(http.MethodGet, routeHelp, "alice").Body.String()
 	pages["alice not found"] = c.do(http.MethodGet, "/no-such-page", "alice").Body.String()
 	so := newTestServer(t)

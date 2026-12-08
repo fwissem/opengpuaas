@@ -4,7 +4,7 @@
 {{$csrf := $.CSRF}}{{$field := $.CSRFField}}{{$team := .Team}}{{$version := .Version}}
 <div class="page-header">
   <h1>Team {{.Team}}</h1>
-  <p class="muted"><a href="/admin/teams">All teams</a>. Nothing running is stopped by any switch below: a switched-off team, a lowered quota and a revoked pool flag the existing reservations and refuse only new reservations and renewals.</p>
+  <p class="muted"><a href="/admin/teams-namespaces#teams">All teams</a>. Nothing running is stopped by any switch below: a switched-off team, a lowered quota and a revoked pool flag the existing reservations and refuse only new reservations and renewals.</p>
 </div>
 {{if .Problem}}<div class="alert alert-danger" role="alert">{{.Problem}}</div>{{end}}
 {{if .Changed}}<div class="alert alert-warning" role="status">This team was changed with oc after the last change made here ({{withLocalTimes .ChangedSince}}): the forms show what is set now.</div>{{end}}

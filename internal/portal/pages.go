@@ -58,12 +58,11 @@ type pageData struct {
 	AdminA       *adminAssignmentsPage
 	AdminF       *adminFragmentationPage
 	AdminP       *adminPoolsPage
-	AdminT       *adminTeamsPage
+	AdminTN      *adminTeamsNamespacesPage
 	AdminD       *adminTeamPage
 	AdminS       *adminSettingsPage
 	AdminM       *migSwitchPage
 	AdminL       *adminApprovalsPage
-	AdminN       *adminNamespacesPage
 	AdminPast    *adminPastPage
 	AdminO       *adminOverviewPage
 	AdminH       *adminHomePage
@@ -191,7 +190,7 @@ func parsePages(files fs.FS) (map[string]*template.Template, error) {
 	pages := map[string]*template.Template{}
 	names := []string{
 		"inventory", "namespaces", "assign", "message", "confirm", "confirm_change", "admin", "admin_fragmentation", "admin_pools",
-		"admin_teams", "admin_team", "admin_settings", "admin_approvals", "admin_namespaces", "relogin", "signout",
+		"admin_teams_namespaces", "admin_team", "admin_settings", "admin_approvals", "relogin", "signout",
 		"help", "billing", "admin_billing", "admin_guide", "admin_past", "admin_settings_mig", "admin_overview", "admin_home",
 	}
 	for _, name := range names {
