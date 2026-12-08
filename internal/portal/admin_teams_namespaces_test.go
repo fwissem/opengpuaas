@@ -2,6 +2,7 @@ package portal
 
 import (
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -55,5 +56,24 @@ func TestTeamsAndNamespacesNestsNamespacesUnderTheirTeam(t *testing.T) {
 	}
 	if row := regexp1(t, body, `(?s)<tr id="team-team-a">.*?</tr>`); !strings.Contains(textOf(row), "60 GB of") {
 		t.Errorf("the quota is not on the team row: %s", textOf(row))
+	}
+}
+
+// TestTeamsAndNamespacesHasNoDuplicateId: a namespace named like a team (the
+// fixture's team-a) must not give a form field the id of the team's row, or
+// the label of the field would point at the row.
+func TestTeamsAndNamespacesHasNoDuplicateId(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	body := s.do(http.MethodGet, routeAdminTeamsNamespaces, "root").Body.String()
+	seen := map[string]bool{}
+	for _, m := range regexp.MustCompile(`\sid="([^"]+)"`).FindAllStringSubmatch(body, -1) {
+		if seen[m[1]] {
+			t.Errorf("the id %q is used twice", m[1])
+		}
+		seen[m[1]] = true
+	}
+	if !strings.Contains(body, `<label for="nsteam-team-a">Team of team-a</label>`) || !strings.Contains(body, `id="nsteam-team-a"`) {
+		t.Error("the team field of a namespace is not labelled by its own id")
 	}
 }
