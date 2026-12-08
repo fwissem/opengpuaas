@@ -524,7 +524,7 @@ func TestAssignFormOffersTheTeamsPools(t *testing.T) {
 	body := rec.Body.String()
 	// Only the writable namespace, chosen since it is the only one; the
 	// read-only and the invisible ones are not offered.
-	if !strings.Contains(body, `<option value="team-b" selected>team-b</option>`) {
+	if !strings.Contains(body, `<input type="hidden" name="namespace" value="team-b">`) {
 		t.Errorf("team-b not offered and chosen:\n%s", body)
 	}
 	for _, bad := range []string{`value="team-c"`, `value="team-a"`, `value="other"`} {
@@ -1089,21 +1089,20 @@ var csrfValue = regexp.MustCompile(`name="csrf_token" value="[^"]*"`)
 
 // TestAssignFormMarkupUnchanged (10e): the layout of the Assign page never
 // changes a form, a field, its attribute order, an option or a button text.
-// The wants are the markup of dev before 10e, byte for byte.
+// The wants are the markup of dev before 10e, byte for byte, except that the
+// one namespace of the user is a hidden field, not a list of one.
 func TestAssignFormMarkupUnchanged(t *testing.T) {
 	t.Parallel()
 	const (
-		get       = `<form method="get" action="/assign" class="form">`
-		namespace = `<select id="namespace" name="namespace">`
-		teamB     = `<option value="team-b" selected>team-b</option>`
-		radioA    = `<input type="radio" id="pool-pool-a" name="pool" value="pool-a" checked>`
-		radioB    = `<input type="radio" id="pool-pool-b" name="pool" value="pool-b">`
-		show      = `<button type="submit" class="btn btn-secondary">Show sizes</button>`
-		post      = `<form method="post" action="/assign" class="form">`
-		csrf      = `<input type="hidden" name="csrf_token" value="TOKEN">`
-		hiddenNS  = `<input type="hidden" name="namespace" value="team-b">`
-		hiddenA   = `<input type="hidden" name="pool" value="pool-a">`
-		size      = `<select id="size" name="size">`
+		get      = `<form method="get" action="/assign" class="form">`
+		radioA   = `<input type="radio" id="pool-pool-a" name="pool" value="pool-a" checked>`
+		radioB   = `<input type="radio" id="pool-pool-b" name="pool" value="pool-b">`
+		show     = `<button type="submit" class="btn btn-secondary">Show sizes</button>`
+		post     = `<form method="post" action="/assign" class="form">`
+		csrf     = `<input type="hidden" name="csrf_token" value="TOKEN">`
+		hiddenNS = `<input type="hidden" name="namespace" value="team-b">`
+		hiddenA  = `<input type="hidden" name="pool" value="pool-a">`
+		size     = `<select id="size" name="size">`
 		// The option's words in GB (decision 37); its value stays the quantity.
 		size20   = `<option value="20Gi" selected>20` + nb + `GB (3 of 8 free)</option>`
 		size80   = `<option value="80Gi">1 card (80` + nb + `GB) (0 of 2 free)</option>`
@@ -1120,11 +1119,11 @@ func TestAssignFormMarkupUnchanged(t *testing.T) {
 		want  []string
 	}{
 		{name: "sizes in days", path: "/assign?namespace=team-b&pool=pool-a",
-			want: []string{get, namespace, teamB, radioA, radioB, show,
+			want: []string{get, hiddenNS, radioA, radioB, show,
 				post, csrf, hiddenNS, hiddenA, size, size20, size80, days, lifetime, name, assign}},
 		{name: "pool switched off", path: "/assign?namespace=team-b", setup: func(s testServer) {
 			s.invr.gpuPools = []v1alpha1.GPUPool{gpuPool("pool-a", false, "20Gi", "80Gi"), gpuPool("pool-b", true, "20Gi")}
-		}, want: []string{get, namespace, teamB,
+		}, want: []string{get, hiddenNS,
 			`<input type="radio" id="pool-pool-b" name="pool" value="pool-b" checked>`,
 			`<input type="radio" id="pool-pool-a" name="pool" value="pool-a" disabled>`,
 			show, post, csrf, hiddenNS, `<input type="hidden" name="pool" value="pool-b">`, size,
@@ -1132,12 +1131,12 @@ func TestAssignFormMarkupUnchanged(t *testing.T) {
 		{name: "whole cards", path: "/assign?namespace=team-b&pool=pool-a", setup: func(s testServer) {
 			s.invr.assignments = nil
 			setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { sp.Mode = v1alpha1.PoolModeWholeCard })
-		}, want: []string{get, namespace, teamB, radioA, radioB, show, post, csrf, hiddenNS, hiddenA,
+		}, want: []string{get, hiddenNS, radioA, radioB, show, post, csrf, hiddenNS, hiddenA,
 			`<select id="cards" name="cards">`, `<option value="1" selected>1 card</option>`,
 			`<option value="2">2 cards</option>`, days, lifetime, name, assign}},
 		{name: "duration under a day", path: "/assign?pool=pool-a", setup: func(s testServer) {
 			s.kube.namespaces["team-b"].Labels[teams.DefaultLevelKey] = "gold"
-		}, want: []string{get, namespace, teamB, radioA, radioB, show,
+		}, want: []string{get, hiddenNS, radioA, radioB, show,
 			post, csrf, hiddenNS, hiddenA, size, size20, size80,
 			`<input type="text" id="duration" name="duration" value="12h" size="10" maxlength="32" required>`,
 			lifetime, name, assign}},
@@ -2804,4 +2803,53 @@ func TestActingOnAReleasedReservationSaysSo(t *testing.T) {
 	if len(s.kube.deleted) != 0 {
 		t.Error("a second release deleted something")
 	}
+}
+
+// grantAliceTeamA makes team-a a second namespace alice may deploy to.
+func grantAliceTeamA(s testServer) {
+	s.sar.mu.Lock()
+	defer s.sar.mu.Unlock()
+	s.sar.rules = append(s.sar.rules,
+		rule{"alice", "create", "", "pods", "", "team-a"},
+		rule{"alice", "create", auth.APIGroup, "gpureservations", "", "team-a"},
+		rule{"alice", "list", auth.APIGroup, "gpureservations", "", "team-a"},
+	)
+}
+
+// TestAssignOneNamespaceIsShownAsText: a user who may deploy to exactly one
+// namespace sees it as text with a hidden field, not as a list of one;
+// with two or more the list is unchanged.
+func TestAssignOneNamespaceIsShownAsText(t *testing.T) {
+	t.Parallel()
+	const (
+		list   = `<select id="namespace" name="namespace">`
+		hidden = `<input type="hidden" name="namespace" value="team-b">`
+	)
+	t.Run("one namespace", func(t *testing.T) {
+		t.Parallel()
+		s := newTestServer(t)
+		for _, path := range []string{"/assign", "/assign?namespace=team-b&pool=pool-a"} {
+			body := mainContent(s.do("GET", path, "alice").Body.String())
+			if strings.Contains(body, list) {
+				t.Errorf("%s: a list of one namespace is offered", path)
+			}
+			if !strings.Contains(body, hidden) || !strings.Contains(textOf(body), "Namespace team-b") {
+				t.Errorf("%s: the namespace is not shown as text with a hidden field:\n%s", path, body)
+			}
+		}
+	})
+	t.Run("two namespaces", func(t *testing.T) {
+		t.Parallel()
+		s := newTestServer(t)
+		grantAliceTeamA(s)
+		body := mainContent(s.do("GET", "/assign", "alice").Body.String())
+		for _, want := range []string{list, `<option value="">Choose a namespace</option>`, `<option value="team-a">team-a</option>`, `<option value="team-b">team-b</option>`} {
+			if !strings.Contains(body, want) {
+				t.Errorf("two namespaces: the form lacks %q:\n%s", want, body)
+			}
+		}
+		if strings.Contains(body, hidden) {
+			t.Error("two namespaces: the namespace is a hidden field")
+		}
+	})
 }

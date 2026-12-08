@@ -13,6 +13,11 @@
 <section class="card">
   <div class="card-title"><h2>1. Namespace and pool</h2></div>
   <form method="get" action="/assign" class="form">
+    {{if eq (len .Namespaces) 1}}
+    {{/* One namespace: shown as text. The POST checks the user's access again; this field is never trusted. */}}
+    <input type="hidden" name="namespace" value="{{index .Namespaces 0}}">
+    <p class="field">Namespace <strong>{{index .Namespaces 0}}</strong></p>
+    {{else}}
     <div class="field">
       <label for="namespace">Namespace</label>
       <select id="namespace" name="namespace">
@@ -20,6 +25,7 @@
         {{range .Namespaces}}<option value="{{.}}"{{if eq . $.Assign.Namespace}} selected{{end}}>{{.}}</option>{{end}}
       </select>
     </div>
+    {{end}}
     {{if .Pools}}
     <fieldset class="field pools">
       <legend>Pool</legend>

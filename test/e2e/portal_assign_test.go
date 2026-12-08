@@ -122,7 +122,7 @@ func portalAssignScenario(t *testing.T, prefix string, grant func(*testing.T, st
 			return false, err.Error()
 		}
 		body = string(b)
-		return code == http.StatusOK && strings.Contains(body, `<option value="`+mine+`" selected>`) && strings.Contains(body, `method="post" action="/assign"`),
+		return code == http.StatusOK && strings.Contains(body, `<input type="hidden" name="namespace" value="`+mine+`">`) && strings.Contains(body, `method="post" action="/assign"`),
 			fmt.Sprintf("status %d", code)
 	})
 	if !strings.Contains(body, `value="`+pool+`" checked>`) {
