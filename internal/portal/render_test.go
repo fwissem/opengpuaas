@@ -133,6 +133,7 @@ func renderPagesToDir(t *testing.T, dir string) {
 	pages["alice two namespaces /assign"] = two.do(http.MethodGet, "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
 	now := c.clk.Now()
 	c.kube.put(reservedAssignment("team-b", "busy", now.Add(-time.Hour), now.Add(5*time.Hour)))
+	pages["alice result /assign"] = c.do(http.MethodGet, "/assign?namespace=team-b&reserved=busy", "alice").Body.String()
 	pages["confirm"] = c.do(http.MethodGet, "/namespaces/team-b/assignments/busy/release?uid="+string(c.kube.get("team-b", "busy").UID), "alice").Body.String()
 	// Decision 45: the confirmation of a release no pod uses; the rule of 5
 	// Dec 2026: the confirmation of a team switched off.

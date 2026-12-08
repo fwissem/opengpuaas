@@ -178,7 +178,7 @@ func portalAssignScenario(t *testing.T, prefix string, grant func(*testing.T, st
 		t.Fatalf("a refused POST /assign created %s: %v", name, err)
 	}
 	code, loc, resp, err := portalPost(session, host, "/assign", form.fields)
-	if err != nil || code != http.StatusSeeOther || loc != "/namespaces#"+mine+"/"+name {
+	if err != nil || code != http.StatusSeeOther || loc != "/assign?namespace="+url.QueryEscape(mine)+"&reserved="+url.QueryEscape(name) {
 		t.Fatalf("POST /assign: %d Location %q (%v); body %.500s", code, loc, err, resp)
 	}
 	reserved := waitForAssignment(t, ga, 3*time.Minute, "the portal's assignment Reserved", func(g *v1alpha1.GPUReservation) bool {

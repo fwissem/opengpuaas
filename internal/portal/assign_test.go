@@ -660,7 +660,7 @@ func TestAssignCreates(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
 	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20480Mi", "2h", "my-gpu"), true)
-	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/namespaces#team-b/my-gpu" {
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/assign?namespace=team-b&reserved=my-gpu" {
 		t.Fatalf("POST /assign: %d Location %q body %s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
 	}
 	if len(s.kube.created) != 1 {
@@ -2922,6 +2922,62 @@ func TestAssignMoreOptionsOpenOnAnErrorInAHiddenField(t *testing.T) {
 			}
 			if !strings.Contains(textOf(body), tt.wantText) {
 				t.Errorf("the page lacks %q", tt.wantText)
+			}
+		})
+	}
+}
+
+// TestAssignResultInPlace: after a request the user is sent back to the
+// request page, which shows the new reservation at the top: its name, size,
+// namespace, state and a link to it on My namespaces.
+func TestAssignResultInPlace(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20480Mi", "2h", "my-gpu"), true)
+	const to = "/assign?namespace=team-b&reserved=my-gpu"
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != to {
+		t.Fatalf("POST /assign: %d Location %q", rec.Code, rec.Header().Get("Location"))
+	}
+	body := mainContent(s.do("GET", to, "alice").Body.String())
+	wantInOrder(t, "the request page", body, `<div class="alert alert-success" role="status" id="reserved">`, "my-gpu", "20"+nb+"GB",
+		"team-b", `<span class="label`, `href="/namespaces#team-b%2fmy-gpu"`, `</div>`, `<h2>1. Namespace and pool</h2>`)
+}
+
+// TestAssignResultInPlaceShowsOnlyWhatTheUserMayRead: the GET names a
+// reservation; the page shows it only for a namespace the user may deploy to
+// and a reservation she may get. Nothing of any other is echoed or shown.
+func TestAssignResultInPlaceShowsOnlyWhatTheUserMayRead(t *testing.T) {
+	t.Parallel()
+	now := newFakeClock().Now()
+	for _, tt := range []struct {
+		name  string
+		query string
+		setup func(testServer)
+	}{
+		{"a namespace of another team", "namespace=team-a&reserved=secret-one", nil},
+		{"a namespace she may only view", "namespace=team-c&reserved=secret-one", func(s testServer) {
+			s.kube.put(reservedAssignment("team-c", "secret-one", now.Add(-time.Hour), now.Add(time.Hour)))
+		}},
+		{"a reservation she may not get", "namespace=team-b&reserved=secret-one", func(s testServer) {
+			s.sar.revoke(rule{"group:team-b-devs", "get", auth.APIGroup, "gpureservations", "", "team-b"})
+		}},
+		{"a name that is not a name", "namespace=team-b&reserved=Secret_One%2F..", nil},
+		{"a reservation that does not exist", "namespace=team-b&reserved=secret-one", nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			s := newTestServer(t)
+			s.kube.put(reservedAssignment("team-a", "secret-one", now.Add(-time.Hour), now.Add(time.Hour)))
+			if tt.name == "a reservation she may not get" {
+				s.kube.put(reservedAssignment("team-b", "secret-one", now.Add(-time.Hour), now.Add(time.Hour)))
+			}
+			if tt.setup != nil {
+				tt.setup(s)
+			}
+			rec := s.do("GET", "/assign?"+tt.query, "alice")
+			body := mainContent(rec.Body.String())
+			if strings.Contains(body, `id="reserved"`) || strings.Contains(body, "secret-one") || strings.Contains(strings.ToLower(body), "secret_one") {
+				t.Errorf("%d: the page shows or echoes the reservation:\n%s", rec.Code, body)
 			}
 		})
 	}
