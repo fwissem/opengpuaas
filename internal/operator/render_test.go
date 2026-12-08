@@ -135,8 +135,10 @@ func customSpec() v1alpha1.OpenGPUaaSSpec {
 			{Name: "bronze", TimedDefault: &metav1.Duration{Duration: time.Hour}, TimedMaximum: &metav1.Duration{Duration: 8 * time.Hour}},
 			{Name: "silver"},
 		},
-		NewPoolsDefault: ptr(false),
-		ExpiryGrace:     &grace,
+		NewPoolsDefault:  ptr(false),
+		ExpiryGrace:      &grace,
+		ReleaseStopDelay: &metav1.Duration{Duration: 20 * time.Minute},
+		ExpiryStopDelay:  &metav1.Duration{Duration: 6 * time.Hour},
 		Idle: v1alpha1.OpenGPUaaSIdle{Threshold: &metav1.Duration{Duration: 30 * time.Minute},
 			Release: v1alpha1.IdleReleaseOff, ReleaseDelay: &metav1.Duration{Duration: 6 * time.Hour}},
 		Billing:      v1alpha1.OpenGPUaaSBilling{RetentionMonths: ptr(int32(24))},
@@ -234,6 +236,7 @@ func TestRenderAppliesSettings(t *testing.T) {
 		"--product-attribute": "productName", "--card-attribute": "parentUUID", "--policy-params": "gpu-apps/opengpuaas-policy-params",
 		"--packing": "none", "--serialize-per-pool": "false", "--serialize-timeout": "10m", "--position-attribute": "slot",
 		"--position-preference": "true", "--expiry-grace": "48h",
+		"--release-stop-delay": "20m", "--expiry-stop-delay": "6h",
 		"--allocation-pod-tolerations": "nvidia.com/gpu,example.com/dedicated",
 	} {
 		if c[k] != v {
@@ -243,10 +246,15 @@ func TestRenderAppliesSettings(t *testing.T) {
 	p := argsOf(t, r, PortalDeployment)
 	for k, v := range map[string]string{
 		"--pools": pools, "--product-attribute": "productName", "--card-attribute": "parentUUID", "--expiry-grace": "48h",
+		// The Release confirmation gives the stop date (decision 65).
+		"--release-stop-delay": "20m",
 	} {
 		if p[k] != v {
 			t.Errorf("portal %s=%q, want %q", k, p[k], v)
 		}
+	}
+	if v, ok := p["--expiry-stop-delay"]; ok {
+		t.Errorf("portal --expiry-stop-delay=%q, want no such argument (the portal shows the published date)", v)
 	}
 	// The Timed durations are per level, in the policy parameters (7k2).
 	for _, flag := range []string{"--max-duration", "--default-duration"} {

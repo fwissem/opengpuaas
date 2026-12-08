@@ -32,13 +32,20 @@ const maxE2EGrace = 2 * time.Minute
 // Deployment, or the controller's default when the argument is absent.
 func deployedExpiryGrace(t *testing.T) time.Duration {
 	t.Helper()
+	return deployedDuration(t, "--expiry-grace", 72*time.Hour)
+}
+
+// deployedDuration returns the duration argument flag of the controller
+// Deployment, or def when the argument is absent.
+func deployedDuration(t *testing.T, flag string, def time.Duration) time.Duration {
+	t.Helper()
 	var dep appsv1.Deployment
 	if err := k8sClient.Get(opContext(t), client.ObjectKey{Namespace: policyNamespace, Name: controllerDeployment}, &dep); err != nil {
 		t.Fatalf("read the controller Deployment %s/%s: %v", policyNamespace, controllerDeployment, err)
 	}
 	for _, c := range dep.Spec.Template.Spec.Containers {
 		for _, a := range c.Args {
-			if v, ok := strings.CutPrefix(a, "--expiry-grace="); ok {
+			if v, ok := strings.CutPrefix(a, flag+"="); ok {
 				d, err := time.ParseDuration(v)
 				if err != nil {
 					t.Fatalf("the controller's %s does not parse: %v", a, err)
@@ -47,7 +54,133 @@ func deployedExpiryGrace(t *testing.T) time.Duration {
 			}
 		}
 	}
-	return 72 * time.Hour
+	return def
+}
+
+// TestReleaseStopDelay (decision 65) checks on the cluster that a reservation
+// released while a pod uses its claim publishes the stop date, its release
+// plus --release-stop-delay, in status.podsStopAt, warns once (a Warning
+// PodsStopSoon event), and at that date the controller stops the pod and
+// the claim and the reservation go. It needs a controller deployed with
+// --release-stop-delay of at most two minutes (for example
+// --release-stop-delay=1m, as the gate sets --expiry-grace=1m) and fails
+// otherwise; the deployed default is 15m.
+func TestReleaseStopDelay(t *testing.T) {
+	delay := deployedDuration(t, "--release-stop-delay", 15*time.Minute)
+	if delay > maxE2EGrace {
+		t.Fatalf("the controller runs with --release-stop-delay=%s, this test needs at most %s: add --release-stop-delay=1m to the controller's arguments in the overlay you deploy from before running the suite", delay, maxE2EGrace)
+	}
+	ns, ga := reservedAssignment(t, "release-stop")
+	pod := consumerPod(ns, "user", ga.Status.ClaimName)
+	if err := k8sClient.Create(opContext(t), pod); err != nil {
+		t.Fatalf("create consumer pod: %v", err)
+	}
+	waitForAssignment(t, ga, 3*time.Minute, "the pod listed as a consumer", func(g *v1alpha1.GPUReservation) bool {
+		return slices.Contains(g.Status.Consumers, pod.Name)
+	})
+	released := time.Now()
+	if err := k8sClient.Delete(opContext(t), ga.DeepCopy()); err != nil {
+		t.Fatalf("release the reservation: %v", err)
+	}
+	waiting := waitForAssignment(t, ga, time.Minute, "a published stop date", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.PodsStopAt != nil && condition(g, v1alpha1.ConditionReleased, metav1.ConditionFalse, v1alpha1.ReasonClaimInUse)
+	})
+	stop := waiting.Status.PodsStopAt.Time
+	// The controller's clock and this one differ a little; the date is the
+	// delay after the release, not the end date plus the grace.
+	if want := released.Add(delay); stop.Before(want.Add(-5*time.Second)) || stop.After(want.Add(30*time.Second)) {
+		t.Errorf("podsStopAt %s, want about %s (the release plus %s)", stop, want, delay)
+	}
+	poll(t, time.Until(stop)+3*time.Minute, "pod, claim and reservation gone", func(ctx context.Context) (bool, string) {
+		perr := k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), &corev1.Pod{})
+		cerr := k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: ga.Status.ClaimName}, &resourcev1.ResourceClaim{})
+		gerr := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &v1alpha1.GPUReservation{})
+		return apierrors.IsNotFound(perr) && apierrors.IsNotFound(cerr) && apierrors.IsNotFound(gerr),
+			fmt.Sprintf("pod: %v, claim: %v, reservation: %v", perr, cerr, gerr)
+	})
+	counts := reservationEvents(t, ns, ga)
+	if counts["Warning/PodsStopSoon"] != 1 || counts["Normal/PodStopped"] == 0 {
+		t.Errorf("events %v, want one Warning PodsStopSoon and a PodStopped", counts)
+	}
+}
+
+// TestExpiryStopDelay (decision 65) checks on the cluster that an expired
+// reservation's pods are stopped at its expiry plus --expiry-stop-delay,
+// published in status.podsStopAt before its deletion date, while the
+// reservation stays Expired and renewable with its claim until the
+// deletion date. It needs --expiry-stop-delay shorter than --expiry-grace,
+// both at most two minutes (for example --expiry-stop-delay=20s with
+// --expiry-grace=1m), and fails otherwise.
+func TestExpiryStopDelay(t *testing.T) {
+	grace := deployedExpiryGrace(t)
+	delay := deployedDuration(t, "--expiry-stop-delay", 24*time.Hour)
+	if grace > maxE2EGrace || delay >= grace {
+		t.Fatalf("the controller runs with --expiry-grace=%s and --expiry-stop-delay=%s, this test needs a stop delay shorter than the grace, both at most %s: add --expiry-stop-delay=20s and --expiry-grace=1m to the controller's arguments in the overlay you deploy from", grace, delay, maxE2EGrace)
+	}
+	ns, ga := reservedAssignment(t, "expiry-stop")
+	pod := consumerPod(ns, "user", ga.Status.ClaimName)
+	if err := k8sClient.Create(opContext(t), pod); err != nil {
+		t.Fatalf("create consumer pod: %v", err)
+	}
+	waitForAssignment(t, ga, 3*time.Minute, "the pod listed as a consumer", func(g *v1alpha1.GPUReservation) bool {
+		return slices.Contains(g.Status.Consumers, pod.Name)
+	})
+	poll(t, time.Minute, "duration shortened", func(ctx context.Context) (bool, string) {
+		var cur v1alpha1.GPUReservation
+		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &cur); err != nil {
+			return false, err.Error()
+		}
+		cur.Spec.Duration = &metav1.Duration{Duration: time.Second}
+		err := k8sClient.Update(ctx, &cur)
+		return err == nil, fmt.Sprint(err)
+	})
+	expired := waitForAssignment(t, ga, time.Minute, "Expired with a stop date before the deletion date", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.Phase == v1alpha1.PhaseExpired && g.Status.PodsStopAt != nil && g.Status.DeleteAfter != nil
+	})
+	stop, del := expired.Status.PodsStopAt.Time, expired.Status.DeleteAfter.Time
+	if !stop.Before(del) {
+		t.Fatalf("podsStopAt %s not before deleteAfter %s", stop, del)
+	}
+	poll(t, time.Until(stop)+time.Minute, "the pod stopped", func(ctx context.Context) (bool, string) {
+		var p corev1.Pod
+		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), &p)
+		return apierrors.IsNotFound(err) || (err == nil && p.DeletionTimestamp != nil), fmt.Sprint(err)
+	})
+	// Before its deletion date the reservation and its claim are still
+	// there: renewable, and counted.
+	if time.Now().Before(del.Add(-5 * time.Second)) {
+		var cur v1alpha1.GPUReservation
+		if err := k8sClient.Get(opContext(t), client.ObjectKeyFromObject(ga), &cur); err != nil || cur.DeletionTimestamp != nil || cur.Status.Phase != v1alpha1.PhaseExpired {
+			t.Errorf("reservation before its deletion date: %v, deletion %v, phase %s", err, cur.DeletionTimestamp, cur.Status.Phase)
+		}
+		if err := k8sClient.Get(opContext(t), client.ObjectKey{Namespace: ns, Name: ga.Status.ClaimName}, &resourcev1.ResourceClaim{}); err != nil {
+			t.Errorf("claim before the deletion date: %v", err)
+		}
+	}
+	poll(t, time.Until(del)+3*time.Minute, "claim and reservation gone at the deletion date", func(ctx context.Context) (bool, string) {
+		cerr := k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: ga.Status.ClaimName}, &resourcev1.ResourceClaim{})
+		gerr := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &v1alpha1.GPUReservation{})
+		return apierrors.IsNotFound(cerr) && apierrors.IsNotFound(gerr), fmt.Sprintf("claim: %v, reservation: %v", cerr, gerr)
+	})
+	if counts := reservationEvents(t, ns, ga); counts["Normal/PodStopped"] == 0 {
+		t.Errorf("events %v, want a PodStopped", counts)
+	}
+}
+
+// reservationEvents counts the events of ga by "type/reason".
+func reservationEvents(t *testing.T, ns string, ga *v1alpha1.GPUReservation) map[string]int {
+	t.Helper()
+	var events corev1.EventList
+	if err := k8sClient.List(opContext(t), &events, client.InNamespace(ns)); err != nil {
+		t.Fatal(err)
+	}
+	counts := map[string]int{}
+	for _, e := range events.Items {
+		if e.InvolvedObject.UID == ga.UID {
+			counts[e.Type+"/"+e.Reason] += max(int(e.Count), 1)
+		}
+	}
+	return counts
 }
 
 // TestControllerPodDeletePolicy checks controller-restrictions-pods as

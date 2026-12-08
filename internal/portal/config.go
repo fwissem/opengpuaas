@@ -99,10 +99,14 @@ type Config struct {
 	// RequestTimeout bounds the API calls made for one request. It must be
 	// shorter than the listener's WriteTimeout.
 	RequestTimeout time.Duration
-	// ExpiryGrace is the controller's --expiry-grace: the Release page
-	// computes from it when the controller stops the pods that still use a
-	// released reservation. Zero deletes at expiry, as in the controller.
+	// ExpiryGrace is the controller's --expiry-grace, checked against the
+	// controller's bounds. Since decision 65 the Release page computes the
+	// stop date from ReleaseStopDelay instead.
 	ExpiryGrace time.Duration
+	// ReleaseStopDelay is the controller's --release-stop-delay: the Release
+	// page computes from it when the controller stops the pods that still
+	// use a released reservation (decision 65). Zero stops them at once.
+	ReleaseStopDelay time.Duration
 	// Pools are the DeviceClasses the portal shows, as the controller's
 	// --pools: the allowlist of pools. Required and non-empty.
 	Pools []string
@@ -151,6 +155,7 @@ func DefaultConfig() Config {
 		NamespaceConcurrency: DefaultNamespaceConcurrency,
 		RequestTimeout:       DefaultRequestTimeout,
 		ExpiryGrace:          controller.DefaultExpiryGrace,
+		ReleaseStopDelay:     controller.DefaultReleaseStopDelay,
 		ProductAttribute:     controller.DefaultProductAttribute,
 		CardAttribute:        controller.DefaultCardAttribute,
 		PolicyParams:         mustPolicyParams(controller.DefaultPolicyParams),
@@ -267,6 +272,9 @@ func (c *Config) Validate() error {
 		errs = append(errs, fmt.Errorf("request timeout must be positive and shorter than the write timeout (%s), got %s", WriteTimeout, c.RequestTimeout))
 	}
 	if err := controller.ValidateExpiryGrace(c.ExpiryGrace); err != nil {
+		errs = append(errs, err)
+	}
+	if err := controller.ValidateStopDelay("release stop delay", c.ReleaseStopDelay); err != nil {
 		errs = append(errs, err)
 	}
 	if len(c.Pools) == 0 {

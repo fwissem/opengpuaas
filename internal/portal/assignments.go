@@ -117,7 +117,14 @@ type AssignmentView struct {
 	// use its claim, when the controller stops those pods; for one refused
 	// for good (Failed), when the controller deletes it.
 	DeleteAfter *time.Time `json:"deleteAfter,omitempty"`
-	Expiring    bool       `json:"expiring"`
+	// PodsStopAt is status.podsStopAt (decision 65): when the controller
+	// stops the pods that still use the claim, after a release or an
+	// expiry; for a release stored by an older controller, deleteAfter.
+	// StopEarly tells that an expired assignment's pods stop before its
+	// deletion date, while it stays renewable and counted.
+	PodsStopAt *time.Time `json:"podsStopAt,omitempty"`
+	StopEarly  bool       `json:"-"`
+	Expiring   bool       `json:"expiring"`
 	Expired     bool       `json:"expired"`
 	Deleting    bool       `json:"deleting"`
 	ClaimName   string     `json:"claimName,omitempty"`
@@ -608,11 +615,20 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 		t := st.DeleteAfter.UTC()
 		v.DeleteAfter = &t
 		if v.Deleting {
-			// Released: the date is when the pods still using the claim
-			// are stopped.
-			v.StopText, v.StopNow = t.Format("2006-01-02 15:04 UTC"), !now.Before(t)
+			// Released: when the pods still using the claim are stopped,
+			// published as podsStopAt (deleteAfter by an older controller).
+			stop := t
+			if st.PodsStopAt != nil {
+				stop = st.PodsStopAt.UTC()
+			}
+			v.PodsStopAt = &stop
+			v.StopText, v.StopNow = stop.Format("2006-01-02 15:04 UTC"), !now.Before(stop)
 		} else {
 			v.DeleteText = t.Format("2006-01-02 15:04 UTC")
+			if st.PodsStopAt != nil && v.Expired {
+				stop := st.PodsStopAt.UTC()
+				v.PodsStopAt, v.StopEarly = &stop, stop.Before(t)
+			}
 		}
 	}
 	if v.ClaimName != "" {

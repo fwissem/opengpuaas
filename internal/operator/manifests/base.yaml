@@ -1190,6 +1190,18 @@ spec:
                 - Releasing
                 - Failed
                 type: string
+              podsStopAt:
+                description: |-
+                  PodsStopAt is when the controller stops the pods that still use the
+                  claim (decision 65). After a release: the release plus the
+                  controller's --release-stop-delay, or an earlier stop date already
+                  published. After an expiry: expiresAt plus --expiry-stop-delay, at
+                  most deleteAfter; the reservation stays, renewable and counted in its
+                  team's quota, until deleteAfter. An expiry's date only moves later
+                  once published, and a renewal clears it. Absent when no stop is
+                  scheduled.
+                format: date-time
+                type: string
               readableDevice:
                 description: |-
                   ReadableDevice names the allocated device the way the portal does, for

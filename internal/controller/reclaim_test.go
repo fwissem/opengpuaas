@@ -217,7 +217,8 @@ func TestReclaimStopDate(t *testing.T) {
 		if _, _, err := releaseAsRelease(r, ga, claim.DeepCopy()); err != nil {
 			t.Fatal(err)
 		}
-		if ga.Status.DeleteAfter == nil || ga.Status.DeleteAfter.Sub(now) < DefaultExpiryGrace ||
+		// The usual date: the release stop delay from now (decision 65).
+		if ga.Status.DeleteAfter == nil || ga.Status.DeleteAfter.Sub(now) < DefaultReleaseStopDelay ||
 			!hasCondition(ga, v1alpha1.ConditionReleased, metav1.ConditionFalse, v1alpha1.ReasonClaimInUse) {
 			t.Errorf("stop date %v, conditions %+v: want the usual date and ClaimInUse", ga.Status.DeleteAfter, ga.Status.Conditions)
 		}
@@ -356,8 +357,9 @@ func reclaimStopsPodsAtOnce(t *testing.T, store billing.Store) {
 }
 
 // TestReclaimDeletedAndWaiting: a reservation already deleted, waiting with
-// ClaimInUse for a stop date three days out, then marked, has its pod
-// stopped at once (the mark is later than the deletion: within the window).
+// ClaimInUse for a stop date minutes out (the release stop delay, 15
+// minutes, decision 65), then marked, has its pod stopped at once (the mark
+// is later than the deletion: within the window).
 func TestReclaimDeletedAndWaiting(t *testing.T) {
 	ctx := testCtx(t)
 	ns := newNamespace(t, true)
@@ -369,8 +371,8 @@ func TestReclaimDeletedAndWaiting(t *testing.T) {
 	if err := k8sClient.Delete(ctx, ga.DeepCopy()); err != nil {
 		t.Fatal(err)
 	}
-	waiting := waitForAssignment(t, ga, "ClaimInUse with a stop date days out", func(g *v1alpha1.GPUReservation) bool {
-		return g.Status.DeleteAfter != nil && time.Until(g.Status.DeleteAfter.Time) > time.Hour &&
+	waiting := waitForAssignment(t, ga, "ClaimInUse with a stop date minutes out", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.DeleteAfter != nil && time.Until(g.Status.DeleteAfter.Time) > 10*time.Minute &&
 			hasCondition(g, v1alpha1.ConditionReleased, metav1.ConditionFalse, v1alpha1.ReasonClaimInUse)
 	})
 	t.Logf("waiting with stop date %s", waiting.Status.DeleteAfter)
