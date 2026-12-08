@@ -11,7 +11,8 @@
   {{if .Rows}}<ul class="home-list" role="list">
   {{range .Rows}}<li class="home-row"><span class="home-count">{{.Count}}</span><span class="home-what">{{.Text}}{{with .Detail}}<span class="home-detail muted">{{.}}</span>{{end}}</span><a class="btn btn-secondary" href="{{.Href}}">{{.Action}}</a></li>
   {{end}}</ul>
-  {{else if not .Problem}}<p class="muted">Nothing needs your action.</p>{{end}}
+  {{else if .Problem}}<p class="muted">Nothing is listed, but the list may be incomplete: see the notice above.</p>
+  {{else}}<p class="muted">Nothing needs your action.</p>{{end}}
 </section>
 {{if .Now}}<section class="card" id="now">
   <div class="card-title"><h2>Now</h2></div>
