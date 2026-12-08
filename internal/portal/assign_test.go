@@ -3109,7 +3109,7 @@ func TestAssignSizeFirst(t *testing.T) {
 		}
 		// The waiting-list sentence is said for the pool it is about, and the
 		// full pool's option is the one selected: pool-a may not be taken.
-		if !strings.Contains(got, "80 GB: 20 GB: all in use. Nobody is waiting") && !strings.Contains(got, "GB: 20 GB: all in use. Nobody is waiting") {
+		if !strings.Contains(got, "20 GB on <script>alert(1)</script> 80 GB: all in use. Nobody is waiting") || strings.Contains(got, "80 GB: 20 GB:") {
 			t.Errorf("no waiting-list sentence prefixed with the pool:\n%s", got)
 		}
 		if strings.Contains(body, `<option value="pool-a/20Gi" selected`) {
@@ -3132,6 +3132,9 @@ func TestAssignSizeFirst(t *testing.T) {
 		}{
 			{"a size the pool does not publish", "pool-b/80Gi", nil},
 			{"a pool the team does not have", "pool-z/20Gi", nil},
+			{"a pool that exists but is not open to the team", "pool-b/20Gi", func(s testServer) {
+				setPoolSpec(s, "pool-b", func(sp *v1alpha1.GPUPoolSpec) { sp.Default, sp.Level = false, "gold" })
+			}},
 			{"a pool switched off since the form was shown", "pool-a/20Gi", func(s testServer) {
 				s.invr.gpuPools = []v1alpha1.GPUPool{gpuPool("pool-a", false, "20Gi", "80Gi"), gpuPool("pool-b", true, "20Gi")}
 			}},

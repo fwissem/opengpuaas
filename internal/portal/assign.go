@@ -1812,7 +1812,9 @@ func (p *assignPage) sizeFirst(in assignInput, standings []poolStanding, views m
 			maintenance = append(maintenance, prefix+sub.MaintenanceNote)
 		}
 		for _, j := range sub.Joins {
-			joins = append(joins, prefix+j)
+			// "20Gi: all in use. ..." becomes "20Gi on <pool>: all in use. ...", as the option reads.
+			size, rest, _ := strings.Cut(j, ": ")
+			joins = append(joins, size+" on "+st.Title+": "+rest)
 		}
 		if j := slices.IndexFunc(p.Pools, func(o PoolOption) bool { return o.Name == st.Access.Pool }); j >= 0 {
 			quotas = append(quotas, prefix+p.Pools[j].Remaining)
