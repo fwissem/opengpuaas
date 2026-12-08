@@ -165,7 +165,7 @@ func (s *Server) adminRefuse(
 // (round 6: the refused page keeps its section current).
 func adminSection(back string) string {
 	for route, section := range map[string]string{
-		routeAdminNamespaces: "namespaces", routeAdminPools: "pools", routeAdminTeams: "teams",
+		routeAdminNamespaces: "teams", routeAdminPools: "pools", routeAdminTeams: "teams",
 		routeAdminApprovals: "approvals", routeAdminSettings: "settings",
 	} {
 		if strings.HasPrefix(back, route) {

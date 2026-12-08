@@ -155,18 +155,9 @@ type adminTeamsPage struct {
 	AsOf string
 }
 
-func (s *Server) handleAdminTeamsPage(w http.ResponseWriter, r *http.Request) {
-	id, _ := auth.FromContext(r.Context())
-	td, err := s.readTeams(r.Context())
-	if err != nil {
-		s.log.Error("reading the teams failed", "error", err)
-		s.refuseUnavailable(w, r)
-		return
-	}
-	inv, ok := s.inventoryView(w, r)
-	if !ok {
-		return
-	}
+// teamsPage is the teams of td with their quota standing from inv, the teams
+// part of the Teams and namespaces page.
+func teamsPage(td *teamData, inv *InventoryView) *adminTeamsPage {
 	page := &adminTeamsPage{OrgOn: td.keys.Org != "", AsOf: asOf(inv)}
 	// Only the rows the page shows are built, each from the objects of its
 	// team, found in one pass over the GPUTeams.
@@ -211,12 +202,7 @@ func (s *Server) handleAdminTeamsPage(w http.ResponseWriter, r *http.Request) {
 			"and %d more warnings, for more teams over quota or switched off: see the Status column.", moreAlerts))
 	}
 	page.Rows = bounded[teamRow]{Total: total, Rows: rows}
-	data, ok := s.adminPage(w, r, id, "teams")
-	if !ok {
-		return
-	}
-	data.AdminT = page
-	s.render(w, r, "admin_teams", data)
+	return page
 }
 
 // maxTeamAlerts is the most warnings the Teams list writes; the rest is counted.

@@ -79,9 +79,8 @@ func TestTableHeaders(t *testing.T) {
 			{"Namespace / name", "Requester", "Pool and slice", "Status", "Usage", "Ends", "Actions"},
 			{"When", "Object", "Reason", "Message", "Source"},
 		},
-		"root /admin/namespaces":   {{"Namespace", "Team", "Level", "Reservations held", "Change"}},
-		"root /admin/teams":        {{"Team", "Namespaces", "Pools for the team", "Quota used of limit", "Status"}},
-		"root /admin/teams/team-b": {trail},
+		"root /admin/teams-namespaces": {{"Team or namespace", "Team and status", "Level", "Reservations held", "Pools for the team", "Quota used of limit", "Change"}},
+		"root /admin/teams/team-b":     {trail},
 		"root /admin/pools": {
 			{"Pool", "Service level", "Enabled", "Quota per team", "Sizes", "Cards"},
 			{"From", "Cost per GB-hour", "State", "Action"}, trail, trail,
@@ -132,8 +131,8 @@ func TestPageTimes(t *testing.T) {
 			t.Errorf("%s says assignment: %q", name, regexp.MustCompile(`(?i).{0,60}assignment.{0,60}`).FindString(text))
 		}
 	}
-	for _, name := range []string{"alice /inventory", "alice /namespaces", "alice /billing", "root /admin/teams", "root /admin/teams/team-b",
-		"root /admin/pools", "root /admin/approvals", "root /admin/fragmentation", "root /admin/namespaces", "root /admin/past"} {
+	for _, name := range []string{"alice /inventory", "alice /namespaces", "alice /billing", "root /admin/teams-namespaces", "root /admin/teams/team-b",
+		"root /admin/pools", "root /admin/approvals", "root /admin/fragmentation", "root /admin/past"} {
 		if !strings.Contains(pages[name], "<time datetime=") {
 			t.Errorf("%s: no <time>", name)
 		}
@@ -189,10 +188,9 @@ func TestNamesDoNotWrap(t *testing.T) {
 		"root /admin/approvals": {`<div class="table-scroll">`,
 			`<th scope="row"><span class="nowrap">team-b/wanted</span><div><span class="label label-blue">Waiting for approval</span></div></th>`,
 			`<td class="nowrap">team-b</td>`},
-		"root /admin/namespaces":    {`<td class="nowrap">team-b</td>`},
-		"root /admin/teams":         {`<div class="nowrap">team-b</div>`},
-		"root /admin/pools":         {`<span class="nowrap">20` + nb + `GB</span>, <span class="nowrap">80` + nb + `GB</span>`},
-		"root /admin/fragmentation": {`<code class="nowrap">team-b/active</code>`},
+		"root /admin/teams-namespaces": {`<td class="nowrap">team-b</td>`},
+		"root /admin/pools":            {`<span class="nowrap">20` + nb + `GB</span>, <span class="nowrap">80` + nb + `GB</span>`},
+		"root /admin/fragmentation":    {`<code class="nowrap">team-b/active</code>`},
 	} {
 		containsAll(t, name, pages[name], cells...)
 	}

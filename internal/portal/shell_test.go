@@ -413,7 +413,7 @@ func renderedPages(t *testing.T, s testServer) map[string]string {
 	pages := map[string]string{}
 	for _, user := range []string{"alice", "root"} {
 		for _, p := range []string{"/inventory", "/namespaces", "/assign?namespace=team-b", "/help", "/billing", "/admin", "/admin/home", "/admin/fragmentation",
-			"/admin/pools", "/admin/settings", "/admin/namespaces", "/admin/teams", "/admin/teams/team-b", "/admin/approvals", "/admin/billing",
+			"/admin/pools", "/admin/settings", "/admin/teams-namespaces", "/admin/teams/team-b", "/admin/approvals", "/admin/billing",
 			"/admin/past", "/admin/overview", "/sign-out", "/nope"} {
 			pages[user+" "+p] = s.do("GET", p, user).Body.String()
 		}
@@ -547,8 +547,7 @@ var adminMenu = []struct{ name, href string }{
 	{"Home", "/admin/home"},
 	{"Overview", "/admin/overview"},
 	{"Reservations", "/admin"},
-	{"Namespaces", "/admin/namespaces"},
-	{"Teams", "/admin/teams"},
+	{"Teams and namespaces", "/admin/teams-namespaces"},
 	{"Pools", "/admin/pools"},
 	{"Settings", "/admin/settings"},
 	{"Approvals", "/admin/approvals"},
@@ -635,14 +634,13 @@ func TestAdminMenuGroup(t *testing.T) {
 		{"/admin/home", 0},
 		{"/admin/overview", 1},
 		{"/admin", 2},
-		{"/admin/namespaces", 3},
-		{"/admin/teams", 4},
-		{"/admin/teams/team-a", 4},
-		{"/admin/pools", 5},
-		{"/admin/settings", 6},
-		{"/admin/approvals", 7},
-		{"/admin/fragmentation", 8},
-		{"/admin/billing", 9},
+		{"/admin/teams-namespaces", 3},
+		{"/admin/teams/team-a", 3},
+		{"/admin/pools", 4},
+		{"/admin/settings", 5},
+		{"/admin/approvals", 6},
+		{"/admin/fragmentation", 7},
+		{"/admin/billing", 8},
 	}
 	for _, page := range pages {
 		t.Run(page.path, func(t *testing.T) {
@@ -665,7 +663,7 @@ func TestAdminMenuGroup(t *testing.T) {
 					t.Errorf("entry %d is %q, want %s to %s, current %v", j, it[0], adminMenu[j].name, adminMenu[j].href, isCurrent)
 				}
 			}
-			if got := items[7][5]; got != badge {
+			if got := items[6][5]; got != badge {
 				t.Errorf("the Approvals entry carries %q, want the count", got)
 			}
 			if n := strings.Count(body, `aria-current="page"`); n != 1 {
@@ -784,7 +782,7 @@ func TestApprovalsBellOnEveryAdministratorPage(t *testing.T) {
 	const bell = `<a class="bell" id="approvals-bell" href="/admin/approvals"><span class="nav-icon nav-icon-bell" aria-hidden="true"></span>` +
 		`<span class="pf-v6-c-badge pf-m-unread">1</span><span class="pf-v6-screen-reader"> Lifetime request waiting</span></a>`
 	userPages := []string{"/inventory", "/namespaces", "/help"}
-	for _, path := range append(userPages, "/admin/overview", "/admin/teams", "/admin/pools") {
+	for _, path := range append(userPages, "/admin/overview", "/admin/teams-namespaces", "/admin/pools") {
 		body := s.do(http.MethodGet, path, "root").Body.String()
 		if !strings.Contains(body, badge) || !strings.Contains(body, bell) {
 			t.Errorf("the administrator's %s lacks the badge or the bell:\n%s", path, body[:min(len(body), 6000)])
@@ -810,7 +808,7 @@ func TestApprovalsBellOnEveryAdministratorPage(t *testing.T) {
 	}
 	// At zero, neither.
 	z := newWriteServer(t)
-	for _, path := range []string{"/inventory", "/admin/teams"} {
+	for _, path := range []string{"/inventory", "/admin/teams-namespaces"} {
 		body := z.do(http.MethodGet, path, "root").Body.String()
 		if strings.Contains(body, "approvals-bell") || strings.Contains(body, "pf-m-unread") {
 			t.Errorf("%s shows a count at zero", path)
@@ -1132,7 +1130,7 @@ func TestLivePagesCarryTheMarker(t *testing.T) {
 	ga := waitingLifetimeRequest(s, "team-b", "wanted")
 	live := map[string]bool{
 		"/inventory": true, "/namespaces": true, "/admin/overview": true, "/admin": true, "/admin/pools": true, "/admin/approvals": true,
-		"/assign": false, "/help": false, "/billing": false, "/admin/teams": false, "/admin/settings": false, "/admin/namespaces": false,
+		"/assign": false, "/help": false, "/billing": false, "/admin/teams-namespaces": false, "/admin/settings": false,
 		"/admin/fragmentation": false, "/admin/assignments/team-b/wanted/lifetime?uid=" + string(ga.UID): false,
 	}
 	for path, want := range live {

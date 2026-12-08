@@ -71,6 +71,7 @@ func TestPortalAdminPagesLoadQuickly(t *testing.T) {
 	}{
 		{"/admin", http.StatusOK},
 		{"/admin/home", http.StatusOK},
+		{"/admin/teams-namespaces", http.StatusOK},
 		{"/admin/settings", http.StatusOK},
 		{"/admin/fragmentation", http.StatusOK},
 		{"/admin/pools", http.StatusOK},

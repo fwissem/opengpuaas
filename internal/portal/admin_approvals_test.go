@@ -653,7 +653,7 @@ func TestApprovalsLinkOnlyForAdministrators(t *testing.T) {
 			t.Errorf("%s shows alice an Approvals link", p)
 		}
 	}
-	for _, p := range []string{"/admin", "/admin/pools", "/admin/teams", "/admin/settings", "/admin/fragmentation"} {
+	for _, p := range []string{"/admin", "/admin/pools", "/admin/teams-namespaces", "/admin/settings", "/admin/fragmentation"} {
 		if body := s.do("GET", p, "root").Body.String(); !strings.Contains(body, `href="/admin/approvals"`) {
 			t.Errorf("%s has no Approvals tab", p)
 		}

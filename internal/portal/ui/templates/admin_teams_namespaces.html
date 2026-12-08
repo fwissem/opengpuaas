@@ -1,0 +1,102 @@
+{{define "title"}}Teams and namespaces - OpenGPUaaS{{end}}
+{{define "content"}}
+<div class="page-header">
+  <h1>Teams and namespaces</h1>
+  <p class="muted">Which teams may use which GPU pools and how much of each, with the namespaces of every team, their GPU service level and what they hold. A team is every namespace with the same value of the team label; labels are set by cluster administrators, never by this product. A namespace without a team label has no GPU access.{{with .AdminTN}}{{with .NS}}{{if not .OrgKey}} Organisations are off (no organisation label key is set).{{end}}{{end}}{{end}}</p>
+</div>
+{{$csrf := $.CSRF}}{{$field := $.CSRFField}}
+{{with .AdminTN}}{{$tn := .}}
+{{if and .NS .NS.Move}}{{with .NS.Move}}
+<section class="card">
+  <h2>Move namespace {{.Namespace}} to team {{.Team}}?</h2>
+  <div class="alert alert-warning" role="alert">This moves {{.HeldText}} from team {{if .From}}{{.From}}{{else}}none{{end}} to team {{.Team}}. Nothing running is stopped: the reservations keep running to their end and are flagged as moved, and they cannot be renewed while the namespace is not in the team they started in.{{if .Waiting}} A waiting request is not placed in the new team: it waits until the namespace is back in its team, and its user requests again.{{end}}</div>
+  <form method="post" action="/admin/namespaces/{{.Namespace}}" class="form">
+    <input type="hidden" name="{{$field}}" value="{{$csrf}}">
+    <input type="hidden" name="resourceVersion" value="{{.Version}}">
+    <input type="hidden" name="team" value="{{.Team}}">
+    {{if .OrgSent}}<input type="hidden" name="organisation" value="{{.Org}}">{{end}}
+    <input type="hidden" name="level" value="{{.Level}}">
+    <div class="field choice">
+      <input type="checkbox" id="confirm-move" name="confirmMove" value="yes" required>
+      <label for="confirm-move">I have read this and want to move the reservations</label>
+    </div>
+    <div class="actions">
+      <button type="submit" class="btn btn-primary">Save</button>
+      <a class="btn btn-secondary" href="/admin/namespaces">Cancel</a>
+    </div>
+  </form>
+</section>
+{{end}}{{else}}
+{{with .Teams}}{{range .Alerts}}<div class="alert alert-warning" role="status">{{.}}</div>
+{{end}}{{end}}
+{{with .NS}}{{if .FenceMissing}}<div class="alert alert-danger" role="alert" id="ns-fence-missing">The admission policy {{.Fence}} or its binding cannot be read, so the portal changes no label: without it, a token with the portal's scope would not be limited to the team, organisation and level labels. A cluster administrator restores it (it ships with the application; preflight check 16 reports it missing).</div>
+{{else if not .CanWrite}}<div class="alert alert-info" role="status" id="ns-read-only">You can see the labels but not change them: changing a namespace's labels needs the right to change namespaces (patch), which a cluster administrator has. A cluster administrator runs, for example: <code>oc label namespace NAME {{.TeamKey}}=TEAM {{.LevelKey}}=LEVEL --overwrite</code></div>{{end}}{{end}}
+{{if .Groups}}
+<section class="card" id="namespaces">
+  <div class="card-title"><h2>Teams and namespaces</h2><span class="muted">{{with .Teams}}{{.Rows.Total}} teams; quota figures as of {{withLocalTimes .AsOf}}; the controller decides, this page can trail it by a moment{{end}}{{with .NS}}{{if $tn.Teams}}; {{end}}{{.Rows.Total}} namespaces; system namespaces are not listed{{end}}</span></div>
+  {{with .Teams}}{{if .Rows.Capped}}<p class="muted">Showing the first {{.Rows.Cap}} of {{.Rows.Total}} teams.</p>{{end}}{{end}}
+  {{with .NS}}{{if .Rows.Capped}}<p class="muted">Showing the first {{.Rows.Cap}} of {{.Rows.Total}} namespaces.</p>{{end}}
+  <datalist id="known-teams">{{range .Teams}}<option value="{{.}}">{{end}}</datalist>{{end}}
+  {{$org := false}}{{with .Teams}}{{$org = .OrgOn}}{{end}}{{with .NS}}{{if .OrgKey}}{{$org = true}}{{end}}{{end}}
+  <table class="table" id="teams">
+    <thead><tr><th scope="col">Team or namespace</th><th scope="col">Team and status</th>{{if $org}}<th scope="col">Organisation</th>{{end}}<th scope="col">Level</th><th scope="col">Reservations held</th><th scope="col">Pools for the team</th><th scope="col">Quota used of limit</th><th scope="col">Change</th></tr></thead>
+    {{range .Groups}}<tbody>
+    {{with .Team}}
+      <tr id="team-{{.Name}}">
+        <th scope="row"><a href="/admin/teams/{{.Name}}">{{.Name}}</a>{{if .NoNamespace}} <span class="label label-orange">No namespace</span>{{end}}</th>
+        <td>
+          {{if .Off}}<span class="label">Switched off</span>{{end}}
+          {{if .Over}}<span class="label label-red">Over quota</span>{{end}}
+          {{if .NoObject}}<span class="label">Pool defaults (no own settings)</span>{{end}}
+          {{if and (not .Off) (not .Over) (not .NoObject)}}<span class="muted">Within quota</span>{{end}}
+        </td>
+        {{if $org}}<td>{{.Org}}</td>{{end}}
+        <td class="muted">-</td>
+        <td class="muted">-</td>
+        <td>{{range .Pools}}<div>{{.Title}}: <span class="label">{{.Access}}</span></div>{{end}}</td>
+        <td>{{range .Pools}}<div>{{if .Open}}{{.Title}}: {{.Used}} of {{.Limit}}{{if .Bar}} <progress class="bar{{if or .Over .Full}} bar-over{{else if .Warn}} bar-warn{{end}}" max="100" value="{{.Percent}}">{{.Percent}}%</progress>{{end}}{{if .Full}}<p class="quota-reached">Quota reached: no new reservation in this pool until the team frees some</p>{{end}}{{else}}<span class="muted">{{.Title}}: no access</span>{{end}}</div>{{end}}</td>
+        <td><a href="/admin/teams/{{.Name}}">Team settings</a></td>
+      </tr>
+    {{else}}
+      <tr class="group-row"><th scope="rowgroup" colspan="{{if $org}}8{{else}}7{{end}}">{{.Title}}<span class="muted">: {{.Note}}</span></th></tr>
+    {{end}}
+    {{$page := $tn.NS}}
+    {{range .Namespaces}}
+      <tr id="ns-{{.Name}}">
+        <th scope="row">{{.Name}}{{if .Last}}<div class="muted">{{withLocalTimes .Last}}</div>{{end}}</th>
+        <td class="nowrap">{{if .Team}}{{.Team}}{{else}}<span class="label label-orange">No team</span>{{end}}{{if .Outside}}<div class="muted">changed outside the portal since {{withLocalTimes .Outside}}</div>{{end}}</td>
+        {{if $org}}<td class="nowrap">{{.Org}}</td>{{end}}
+        <td class="nowrap">{{if .Level}}{{.Level}}{{else}}<span class="label label-red">No level</span>{{end}}</td>
+        <td class="num">{{.Held}}</td>
+        <td colspan="3">
+          {{if not .Writable}}<p class="muted">ask a cluster administrator</p>{{end}}
+          <form method="post" action="/admin/namespaces/{{.Name}}" class="inline-form">
+            <input type="hidden" name="{{$field}}" value="{{$csrf}}">
+            <input type="hidden" name="resourceVersion" value="{{.Version}}">
+            <fieldset{{if not .Writable}} disabled{{end}}>
+              <label for="team-{{.Name}}">Team of {{.Name}}</label>
+              <input type="text" id="team-{{.Name}}" name="team" value="{{.Team}}" list="known-teams" maxlength="63" size="12"{{if .Team}} placeholder="team name" required title="To remove the team, a cluster administrator uses oc (oc label namespace NAME KEY-); the portal sets or changes it."{{else}} placeholder="no team"{{end}}>
+              {{if $page.OrgKey}}<label for="org-{{.Name}}">Organisation of {{.Name}}</label>
+              <input type="text" id="org-{{.Name}}" name="organisation" value="{{.Org}}" maxlength="63" size="10" placeholder="none">{{end}}
+              <label for="level-{{.Name}}">Level of {{.Name}}{{if .Level}} (removal with oc){{end}}</label>
+              <select id="level-{{.Name}}" name="level">{{$level := .Level}}
+                {{if not .Level}}<option value="" selected>No level</option>{{end}}
+                {{if .LevelUnknown}}<option value="{{.Level}}" selected>{{.Level}} (not configured)</option>{{end}}
+                {{range $page.Levels}}<option value="{{.}}"{{if eq . $level}} selected{{end}}>{{.}}</option>{{end}}
+              </select>
+              <button type="submit" class="btn btn-primary">Save</button>
+            </fieldset>
+          </form>
+        </td>
+      </tr>
+    {{end}}
+    </tbody>{{end}}
+  </table>
+  {{if .NS}}<p class="muted table-note">The portal sets or changes a team and a level. To remove a team or a level, a cluster administrator uses oc (<code>oc label namespace NAME KEY-</code>).</p>{{end}}
+</section>
+{{end}}
+{{with .Teams}}{{if not .Rows.Rows}}{{template "emptystate" (emptyState 3 "No team yet" "No team: no namespace carries the team label, and no GPUTeam exists." "/admin/guide" "Open the guide")}}{{end}}{{end}}
+{{with .NS}}{{if not .Rows.Rows}}{{template "emptystate" (emptyState 3 "No namespace." "Every namespace of the cluster but the system ones shows here, to be given its team and service level." "/admin/guide" "Open the guide")}}{{end}}{{end}}
+{{end}}
+{{end}}
+{{end}}
