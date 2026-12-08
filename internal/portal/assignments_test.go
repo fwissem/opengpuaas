@@ -1458,3 +1458,40 @@ func TestTimelinePerReservation(t *testing.T) {
 		t.Errorf("a reservation with time left is warned, or marks no done step:\n%s", block)
 	}
 }
+
+// TestAddDaysInTheTimeline (proposal PR 7): the timeline's action is one small
+// "Add days" form, right under the timeline, that posts to the extend route
+// with 1 day proposed and the page's own maximum as its bound. Extending
+// reduces nothing, so one click does it (no confirmation page), and My
+// namespaces then shows the later end in place.
+func TestAddDaysInTheTimeline(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	long := idleAssignment(s, "team-b", "long") // 24h of level default's 168h
+	block := assignmentOf(t, namespacesBody(t, s), "team-b", "long")
+	_, after, ok := strings.Cut(block, "</ol>")
+	if !ok {
+		t.Fatalf("no timeline:\n%s", block)
+	}
+	form := regexp.MustCompile(`(?s)<form method="post" action="/namespaces/team-b/assignments/long/extend" class="inline-form add-days">.*?</form>`).FindString(after)
+	if form == "" {
+		t.Fatalf("no Add days form under the timeline:\n%s", after)
+	}
+	for _, want := range []string{`>Days to add</label>`, `name="days" value="1" min="1" max="6"`, `>Add days</button>`, `name="uid"`, `name="generation"`, `name="csrf_token"`} {
+		if !strings.Contains(form, want) {
+			t.Errorf("the Add days form lacks %q:\n%s", want, form)
+		}
+	}
+	if strings.Contains(block, ">Extend</button>") || strings.Count(block, "/extend") != 1 {
+		t.Errorf("the reservation keeps a second way to extend:\n%s", block)
+	}
+	rec := s.postForm(t, "/namespaces/team-b/assignments/long/extend", "alice", extendForm(long, "1"), true)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/namespaces#team-b/long" || !strings.Contains(rec.Header().Get("Set-Cookie"), flashCookie) {
+		t.Fatalf("Add days: %d, Location %q, no confirmation step expected: %s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
+	}
+	// The controller moves status.expiresAt; what the portal itself shows at
+	// once is the room left: a day less to add.
+	if got := assignmentOf(t, namespacesBody(t, s), "team-b", "long"); !strings.Contains(got, `max="5"`) {
+		t.Errorf("after one day the form does not stop at 5:\n%s", got)
+	}
+}
