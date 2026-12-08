@@ -8,9 +8,10 @@
 {{if .Error}}<div class="alert alert-danger" role="alert">{{gb .Error}}</div>{{end}}
 {{with .Reserved}}
 <div class="alert alert-success" role="status" id="reserved">
-  <p><strong>{{.Name}}</strong>: {{if .Cards}}{{.Cards}} whole card{{if ne .Cards 1}}s{{end}}{{else}}{{gb .Memory}}{{end}} in namespace {{.Namespace}}.
+  <p>Reservation requested: <strong>{{.Name}}</strong>, {{if .Cards}}{{.Cards}} whole card{{if ne .Cards 1}}s{{end}}{{else}}{{gb .Memory}}{{end}} in namespace {{.Namespace}}.
   <span class="label{{with .StatusClass}} {{.}}{{end}}">{{.Status}}</span>
   <a href="/namespaces#{{.Anchor}}">See it on My namespaces</a></p>
+  {{if $.Assign.Joined}}<p class="muted">The pool is full, so it joined the waiting list (best effort); its time runs while it waits.</p>{{end}}
   {{with .StatusText}}<p class="muted">{{withLocalTimes (gb .)}}</p>{{end}}
 </div>
 {{end}}

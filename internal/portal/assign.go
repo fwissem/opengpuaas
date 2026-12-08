@@ -49,6 +49,9 @@ const (
 	// fieldReserved is the query parameter that names the reservation a
 	// request just made, for the page it returns to (never a form field).
 	fieldReserved = "reserved"
+	// fieldJoined, set to yes beside fieldReserved, tells that the request
+	// joined a waiting list: it only chooses a sentence of the alert.
+	fieldJoined = "joined"
 	// fieldUID and fieldGeneration carry the assignment the page showed: a
 	// release applies to that object (UID) only, a renewal to that object
 	// with the spec the page showed (metadata.generation, which the
@@ -197,6 +200,8 @@ type assignPage struct {
 	// Reserved is the reservation the user just requested, read back for the
 	// top of the page; nil when none is named or the user may not read it.
 	Reserved *AssignmentView
+	// Joined tells that Reserved joined a waiting list when it was requested.
+	Joined bool
 	// Error is shown above the form, escaped.
 	Error string
 	// SizeError is the refusal of the size chosen, shown under the size
@@ -657,6 +662,7 @@ func (s *Server) handleAssignPage(w http.ResponseWriter, r *http.Request) {
 	}
 	data.Assign = page
 	page.Reserved = s.reservedView(r, id, page.Namespaces, q.Get(fieldNamespace), q.Get(fieldReserved))
+	page.Joined = q.Get(fieldJoined) == confirmYes
 	s.render(w, r, "assign", data)
 }
 
@@ -971,13 +977,13 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 	}
 	s.log.Info("assignment created", "user", id.User, "namespace", in.namespace, "name", name, "pool", page.Pool, "request", what,
 		"duration", d.String(), "waitingList", joins)
-	flash := "assigned"
-	if joins {
-		flash = "waiting"
-	}
-	// Back to the request page, which shows the new reservation (post, redirect, get).
+	// Back to the request page, which shows the new reservation in one alert
+	// (post, redirect, get); no flash, so it is announced once.
 	back := url.Values{fieldNamespace: {in.namespace}, fieldReserved: {name}}
-	redirectDone(w, r, routeAssign+"?"+back.Encode(), flash)
+	if joins {
+		back.Set(fieldJoined, confirmYes)
+	}
+	http.Redirect(w, r, routeAssign+"?"+back.Encode(), http.StatusSeeOther)
 }
 
 // reservedView reads back the reservation a request named, for the top of
