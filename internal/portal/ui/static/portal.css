@@ -712,6 +712,7 @@ details summary:hover { color: var(--gp-link-hover); }
 details summary:active { color: var(--gp-accent-hover); }
 details summary:focus-visible { outline: 2px solid var(--gp-focus); outline-offset: 2px; border-radius: var(--gp-radius); }
 .actions { display: flex; flex-wrap: wrap; gap: var(--gp-s3); align-items: center; margin-block-start: var(--gp-s3); padding-block-start: var(--gp-s3); border-block-start: 1px solid var(--gp-line); }
+.assignment .actions { margin-block-end: var(--gp-s3); }
 
 /* 12. Forms and buttons. A field's edge is 3:1 on its card; its width never
    changes with its state. */

@@ -104,13 +104,13 @@
     {{if or .CanExtend .CanLifetime .CanRelease .ExtendAtMax}}
     <div class="actions">
       {{if .CanExtend}}
-      <form method="post" action="/namespaces/{{$ns.Name}}/assignments/{{.Name}}/extend" class="inline-form">
+      <form method="post" action="/namespaces/{{$ns.Name}}/assignments/{{.Name}}/extend" class="inline-form add-days">
         <input type="hidden" name="{{$field}}" value="{{$csrf}}">
         <input type="hidden" name="uid" value="{{.UID}}">
         <input type="hidden" name="generation" value="{{.Generation}}">
         <label for="extend-{{.Anchor}}">Days to add</label>
         <input type="number" id="extend-{{.Anchor}}" name="days" value="{{.ExtendDefault}}" min="{{.ExtendMin}}" max="{{.ExtendMax}}" step="1" required>
-        <button type="submit" class="btn btn-secondary">Extend</button>
+        <button type="submit" class="btn btn-primary">Add days</button>
         <span class="muted">{{withLocalTimes .ExtendBound}}</span>
       </form>
       {{else if .ExtendAtMax}}<span class="muted">{{.ExtendAtMax}}</span>
