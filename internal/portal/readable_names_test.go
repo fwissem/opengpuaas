@@ -182,7 +182,7 @@ func TestAssignPageReadableNames(t *testing.T) {
 	body := s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
 	containsAll(t, "the Assign form", body,
 		`id="pool-pool-a" name="pool" value="pool-a" checked>`, `<label for="pool-pool-a">SIM-A 80`+nb+`GB</label>`,
-		"<code>pool-a</code>", "Namespace team-b, pool SIM-A 80"+nb+"GB.")
+		"<code>pool-a</code>", "Namespace team-b, GPU type SIM-A 80"+nb+"GB.")
 }
 
 // One request builds the catalog once: a failing inventory is warned about

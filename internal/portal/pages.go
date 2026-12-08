@@ -455,7 +455,7 @@ const flashCookie = "opengpuaas_flash"
 var flashTexts = map[string]string{
 	"renewed":         "Reservation renewed.",
 	"extended":        "Reservation extended.",
-	"lifetime":        "Lifetime requested: an administrator decides.",
+	"lifetime":        "Lifetime requested: waiting for approval, it runs to its end date meanwhile.",
 	"released":        "Reservation released.",
 	"reclaimed":       "Reservation reclaimed: its pods are being stopped.",
 	"namespace-saved": "Namespace updated.",

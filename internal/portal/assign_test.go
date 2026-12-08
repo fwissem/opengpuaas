@@ -598,9 +598,9 @@ func TestAssignPoolSwitchedOff(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
 	s.invr.gpuPools = []v1alpha1.GPUPool{gpuPool("pool-a", false, "20Gi", "80Gi"), gpuPool("pool-b", false)}
-	off := "pool pool-a is switched off by an administrator"
+	off := "GPU type SIM-A 80" + nb + "GB is switched off by an administrator"
 	body := s.do("GET", "/assign?namespace=team-b", "alice").Body.String()
-	if !strings.Contains(body, `id="pool-pool-a" name="pool" value="pool-a" disabled>`) || !strings.Contains(body, v1alpha1.ReasonPoolDisabled) ||
+	if !strings.Contains(body, `id="pool-pool-a" name="pool" value="pool-a" disabled>`) || !strings.Contains(body, `<span class="label">Switched off</span>`) ||
 		!strings.Contains(body, off) {
 		t.Errorf("pool-a not marked off:\n%s", body)
 	}
@@ -612,7 +612,7 @@ func TestAssignPoolSwitchedOff(t *testing.T) {
 		t.Errorf("request on pool-a: %d\n%s", rec.Code, rec.Body.String())
 	}
 	rec = s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-b", "20Gi", "1h", ""), true)
-	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "pool pool-b is switched off by an administrator") {
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "80"+nb+"GB is switched off by an administrator") {
 		t.Errorf("request on pool-b, switched off: %d\n%s", rec.Code, rec.Body.String())
 	}
 	if n := len(s.kube.created); n != 0 {
@@ -622,23 +622,23 @@ func TestAssignPoolSwitchedOff(t *testing.T) {
 
 // TestAssignRefusesMismatchedPool (decision 26): a pool whose driver
 // disagrees with the cluster's MIG setting (GPUPool condition MIGModeMismatch
-// True) is listed but cannot be chosen, with the condition's message, and a
+// True) is listed but cannot be chosen, with a sentence in the user's words
+// (no MIG, no pool: the condition's message stays on the Admin pages), and a
 // request on it is refused before anything is created; the other pool stays
 // open, and a condition that is False closes nothing.
 func TestAssignRefusesMismatchedPool(t *testing.T) {
 	t.Parallel()
-	const why = "pool pool-a: the cluster is set to Static MIG but the driver publishes dynamic MIG devices; " +
-		"no new reservation on this pool until an administrator aligns the setting or the driver. Reservations already running are not affected."
+	const why = "GPU type SIM-A 80" + nb + "GB takes no new reservation until an administrator fixes its setup; reservations already running are not affected"
 	s := newTestServer(t)
 	a, b := gpuPool("pool-a", true, "20Gi", "80Gi"), gpuPool("pool-b", true, "20Gi", "80Gi")
 	a.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionMIGModeMismatch, Status: metav1.ConditionTrue,
-		Reason: v1alpha1.MIGReasonSettingStatic, Message: why}}
+		Reason: v1alpha1.MIGReasonSettingStatic, Message: "pool pool-a: the cluster is set to Static MIG but the driver publishes dynamic MIG devices"}}
 	b.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionMIGModeMismatch, Status: metav1.ConditionFalse,
 		Reason: v1alpha1.MIGReasonAligned, Message: "aligned"}}
 	s.invr.gpuPools = []v1alpha1.GPUPool{a, b}
 	body := html.UnescapeString(s.do("GET", "/assign?namespace=team-b", "alice").Body.String())
-	if !strings.Contains(body, `id="pool-pool-a" name="pool" value="pool-a" disabled>`) || !strings.Contains(body, v1alpha1.ReasonMIGModeMismatch) ||
-		!strings.Contains(body, why) {
+	if !strings.Contains(body, `id="pool-pool-a" name="pool" value="pool-a" disabled>`) || !strings.Contains(body, `<span class="label">Closed for now</span>`) ||
+		!strings.Contains(body, why) || strings.Contains(mainContent(body), "MIG") {
 		t.Errorf("pool-a not marked closed by the MIG mode:\n%s", mainContent(body))
 	}
 	if strings.Contains(body, `value="pool-b" disabled>`) {
@@ -775,9 +775,9 @@ func TestAssignRefusals(t *testing.T) {
 		"no CSRF token":                                {assignForm("team-b", "pool-a", "20Gi", "1h", ""), false, nil, 403, textStale},
 		"foreign Origin":                               {assignForm("team-b", "pool-a", "20Gi", "1h", ""), true, []string{"Origin", "https://evil.example.com"}, 403, textStale},
 		"cross-site fetch":                             {assignForm("team-b", "pool-a", "20Gi", "1h", ""), true, []string{"Sec-Fetch-Site", "cross-site"}, 403, textStale},
-		"pool not offered":                             {assignForm("team-b", "pool-z", "20Gi", "1h", ""), true, nil, 422, "Choose one of the pools listed."},
-		"size not published":                           {assignForm("team-b", "pool-a", "40Gi", "1h", ""), true, nil, 422, "Choose a size pool SIM-A 80" + nb + "GB offers: 20" + nb + "GB, 80" + nb + "GB."},
-		"duration above the maximum":                   {assignForm("team-b", "pool-a", "20Gi", "200h", ""), true, nil, 422, "Duration: 200h is more than the 7 days your level allows."},
+		"pool not offered":                             {assignForm("team-b", "pool-z", "20Gi", "1h", ""), true, nil, 422, "Choose one of the GPU types listed."},
+		"size not published":                           {assignForm("team-b", "pool-a", "40Gi", "1h", ""), true, nil, 422, "Choose a size that GPU type SIM-A 80" + nb + "GB offers: 20" + nb + "GB, 80" + nb + "GB."},
+		"duration above the maximum":                   {assignForm("team-b", "pool-a", "20Gi", "200h", ""), true, nil, 422, "Duration: 200h is more than the 7 days your access level allows."},
 		"bad duration":                                 {assignForm("team-b", "pool-a", "20Gi", "soon", ""), true, nil, 422, "enter a positive duration"},
 		"bad name":                                     {assignForm("team-b", "pool-a", "20Gi", "1h", "My_GPU"), true, nil, 422, "must be a DNS label"},
 		"hostile name":                                 {assignForm("team-b", "pool-a", "20Gi", "1h", "<script>x</script>"), true, nil, 422, `value="&lt;script&gt;x&lt;/script&gt;"`},
@@ -841,7 +841,7 @@ func TestAssignWholeCards(t *testing.T) {
 	for _, bad := range []url.Values{cardsForm("team-b", "pool-a", "3", "1h"), cardsForm("team-b", "pool-a", "0", "1h"),
 		cardsForm("team-b", "pool-a", "two", "1h"), assignForm("team-b", "pool-a", "80Gi", "1h", "")} {
 		rec := s.postForm(t, routeAssign, "alice", bad, true)
-		if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "Choose 1 to 2 whole cards on pool pool-a.") {
+		if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "Choose 1 to 2 whole cards on GPU type SIM-A 80"+nb+"GB.") {
 			t.Errorf("POST %v: %d %s", bad, rec.Code, rec.Body.String())
 		}
 	}
@@ -921,7 +921,7 @@ func TestAssignLevelMaximum(t *testing.T) {
 		t.Errorf("the level's maximum is not applied:\n%s", body)
 	}
 	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "13h", ""), true)
-	if rec.Code != 422 || !strings.Contains(rec.Body.String(), "Duration: 13h is more than the 12h your level allows.") {
+	if rec.Code != 422 || !strings.Contains(rec.Body.String(), "Duration: 13h is more than the 12h your access level allows.") {
 		t.Fatalf("13h in a 12h level: %d %s", rec.Code, rec.Body.String())
 	}
 }
@@ -953,7 +953,7 @@ func TestAssignDaysFromTheLevel(t *testing.T) {
 	}{
 		"zero":         {"0", 422, "Duration: enter a whole number of days, at least 1."},
 		"not a number": {"3d", 422, "Duration: enter a whole number of days, at least 1."},
-		"over":         {"31", 422, "Duration: 31 days is more than the 30 days your level allows."},
+		"over":         {"31", 422, "Duration: 31 days is more than the 30 days your access level allows."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			// serial: one server, checked after the rows
@@ -980,7 +980,7 @@ func TestAssignLifetimeBox(t *testing.T) {
 	s := newTestServer(t)
 	body := textOf(mainContent(s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()))
 	// Decision 42: with a limit of 0 the hint says what happens to the request.
-	want := "The team's lifetime limit in this pool is 0: the request waits until a limit is set; an administrator can set it in one step."
+	want := "The team's lifetime limit in this GPU type is 0: the request waits until a limit is set; an administrator can set it in one step."
 	if !strings.Contains(body, "Request Lifetime") || !strings.Contains(body, want) || strings.Contains(body, "none allowed") {
 		t.Errorf("the form lacks the Lifetime box %q:\n%s", want, body)
 	}
@@ -991,7 +991,7 @@ func TestAssignLifetimeBox(t *testing.T) {
 	// A fresh server: the inventory's snapshot is cached.
 	limited := newTestServer(t)
 	setPoolSpec(limited, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { q := qty("40Gi"); sp.LifetimeLimit = &q })
-	if body := textOf(mainContent(limited.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String())); !strings.Contains(body, "lifetime limit in this pool: 0 of 40 GB") ||
+	if body := textOf(mainContent(limited.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String())); !strings.Contains(body, "lifetime limit in this GPU type: 0 of 40 GB") ||
 		strings.Contains(body, "must choose one") {
 		t.Errorf("with a limit of 40Gi:\n%s", body)
 	}
@@ -1166,7 +1166,7 @@ func TestAssignCardsInSequence(t *testing.T) {
 	body := s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
 	wantInOrder(t, "the Assign page", body,
 		`<title>Reserve a GPU - OpenGPUaaS</title>`, `<h1>Reserve a GPU</h1>`,
-		`<h2>1. Namespace and pool</h2>`, `method="get" action="/assign"`,
+		`<h2>1. Namespace and GPU type</h2>`, `method="get" action="/assign"`,
 		`<h2>2. Request</h2>`, `method="post" action="/assign"`)
 }
 
@@ -1177,7 +1177,7 @@ func TestAssignStepsInOneRow(t *testing.T) {
 	s := newTestServer(t)
 	body := s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
 	wantInOrder(t, "the Assign page with a pool", body,
-		`<div class="steps-row">`, `<h2>1. Namespace and pool</h2>`, `<h2>2. Request</h2>`, "</section>\n</div>", "</main>")
+		`<div class="steps-row">`, `<h2>1. Namespace and GPU type</h2>`, `<h2>2. Request</h2>`, "</section>\n</div>", "</main>")
 	// Two open pools and no pool chosen: the size comes first, step 2 shows
 	// (TestAssignSizeFirst). With only whole-card pools open there is no size
 	// to list: step 1 is alone until a pool is chosen.
@@ -1185,7 +1185,7 @@ func TestAssignStepsInOneRow(t *testing.T) {
 	setPoolSpec(whole, "pool-b", func(sp *v1alpha1.GPUPoolSpec) { sp.Mode = v1alpha1.PoolModeWholeCard })
 	body = whole.do("GET", "/assign", "alice").Body.String()
 	wantInOrder(t, "the Assign page without a pool", body,
-		`<div class="steps-row">`, `<h2>1. Namespace and pool</h2>`, "</section>\n</div>", "</main>")
+		`<div class="steps-row">`, `<h2>1. Namespace and GPU type</h2>`, "</section>\n</div>", "</main>")
 	if strings.Contains(body, `<h2>2. Request</h2>`) {
 		t.Error("step 2 shows before a pool is chosen")
 	}
@@ -1254,22 +1254,22 @@ func TestNamespacesPage(t *testing.T) {
 	for _, want := range []string{
 		"<title>My namespaces - OpenGPUaaS</title>",
 		`<section class="card" id="team-b">`, `<section class="card" id="team-c">`,
-		`id="team-b/long"`, "card-0-part-1", "GPU-0", "Reserved", "<dt>Pods using it</dt><dd>2</dd>",
+		`id="team-b/long"`, "card-0-part-1", "GPU-0", "Ready to use", "<dt>Pods using it</dt><dd>2</dd>",
 		"long-gpu", "resourceClaimName: long-gpu", `<pre class="snippet" id="pod-team-b/long" tabindex="0">`,
 		// soon has a third of its span left: the normal tone; long too. The
 		// time left follows the end date (decision 37).
-		`</time>, in 30 min</span>`, `</time>, in 23 h</span>`, `<span class="status status-error-circle-o"><span class="label label-red">Expired</span></span>`,
-		"Unless it is renewed, it will be deleted on " + deleteAfter.UTC().Format("2006-01-02 15:04 UTC") +
-			": the controller then stops the pods that still use its claim",
+		`</time>, in 30 min</span>`, `</time>, in 23 h</span>`, `<span class="status status-error-circle-o"><span class="label label-red">Ending</span></span>`,
+		"Unless it is renewed, its pods are stopped on " + deleteAfter.UTC().Format("2006-01-02 15:04 UTC") +
+			" and the GPU is freed",
 		"<dt>Will be deleted on</dt><dd>" + deleteAfter.UTC().Format("2006-01-02 15:04 UTC") + "</dd>",
-		"Unless they stop first, the controller stops them on " + stopAt.UTC().Format("2006-01-02 15:04 UTC"),
+		"Unless they stop first, they are stopped on " + stopAt.UTC().Format("2006-01-02 15:04 UTC"),
 		"<dt>Pods stopped on</dt><dd>" + stopAt.UTC().Format("2006-01-02 15:04 UTC") + "</dd>",
 		`href="/namespaces/team-b/assignments/long/release?uid=` + string(s.kube.get("team-b", "long").UID) + `"`,
 		`action="/namespaces/team-b/assignments/long/extend"`, `name="generation" value="1"`,
 		`href="/namespaces/team-b/assignments/idle/release?uid=` + string(s.kube.get("team-b", "idle").UID) + `"`,
 		`action="/namespaces/team-b/assignments/old/extend"`,
 		"GPU access withdrawn: no team label; runs until " + idle.Status.ExpiresAt.UTC().Format("2006-01-02 15:04 UTC") + ", cannot be renewed",
-		"pool-a", "open, default pool",
+		"pool-a", "open to every team (default)",
 		`name="csrf_token" value="`,
 		`href="/namespaces" aria-current="page"`,
 	} {
@@ -1657,7 +1657,7 @@ func TestExtendStopsAtMaximum(t *testing.T) {
 	body := namespacesBody(t, s)
 	block := assignmentOf(t, body, "team-b", "long")
 	// Decision 42: the days still addable, in days.
-	const left = "You can add up to 6 more days; the maximum at level default is 7 days in total."
+	const left = "You can add up to 6 more days; the maximum for access level default is 7 days in total."
 	for _, want := range []string{`action="/namespaces/team-b/assignments/long/extend"`, `name="days"`, `max="6"`, left} {
 		if !strings.Contains(block, want) {
 			t.Errorf("the Extend form lacks %q:\n%s", want, block)
@@ -1666,7 +1666,7 @@ func TestExtendStopsAtMaximum(t *testing.T) {
 	if strings.Contains(block, "/renew") || strings.Contains(block, "in total at level") {
 		t.Errorf("My namespaces still offers Renew or the old bound:\n%s", block)
 	}
-	if block := assignmentOf(t, body, "team-b", "full"); strings.Contains(block, "/extend") || !strings.Contains(block, "At the maximum of level default (7 days in total).") {
+	if block := assignmentOf(t, body, "team-b", "full"); strings.Contains(block, "/extend") || !strings.Contains(block, "At the maximum for access level default (7 days in total).") {
 		t.Errorf("a reservation at the maximum offers Extend or does not say why not:\n%s", block)
 	}
 	path := "/namespaces/team-b/assignments/long/extend"
@@ -1809,11 +1809,11 @@ func TestAssignShowsMaintenanceNote(t *testing.T) {
 	s.invr.gpuPools[0].Spec.Maintenance = []v1alpha1.CardMaintenance{{Card: "GPU-0", From: metav1.NewTime(from)}}
 	s.invr.mu.Unlock()
 	body := s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
-	if want := timesMarked("1 card of this pool is in maintenance from " + from.Format(time.RFC3339)); !strings.Contains(body, want) {
+	if want := timesMarked("1 card of this GPU type is in maintenance from " + from.Format(time.RFC3339)); !strings.Contains(body, want) {
 		t.Errorf("the Assign page lacks %q", want)
 	}
 	if got := maintenanceNote([]CardView{{Maintenance: "2027-01-02T00:00:00Z"}, {Maintenance: "2027-01-01T00:00:00Z"}, {}}); !strings.HasPrefix(got,
-		"2 cards of this pool are in maintenance, the first from 2027-01-01T00:00:00Z") {
+		"2 cards of this GPU type are in maintenance, the first from 2027-01-01T00:00:00Z") {
 		t.Errorf("note %q", got)
 	}
 }
@@ -2209,7 +2209,7 @@ func TestAssignmentListNeedsListRight(t *testing.T) {
 	s.sar.revoke(rule{"group:team-b-devs", "list", auth.APIGroup, "gpureservations", "", "team-b"})
 	body := s.do("GET", "/namespaces", "alice").Body.String()
 	if strings.Contains(body, "secret-one") || !strings.Contains(body, "You may not list the GPU reservations of this namespace") ||
-		!strings.Contains(body, "open, default pool") {
+		!strings.Contains(body, "open to every team (default)") {
 		t.Fatalf("page:\n%s", body)
 	}
 	rec := s.do("GET", "/api/v1/namespaces/team-b/assignments", "alice")
@@ -2573,7 +2573,7 @@ func TestTeamViewUsesTheListingsKey(t *testing.T) {
 		t.Fatalf("second page: %d", rec.Code)
 	}
 	body := rec.Body.String()
-	if strings.Contains(body, "has no team") {
+	if strings.Contains(body, "has no team") || strings.Contains(body, "is not part of a team") {
 		t.Error("the page says a namespace the listing found has no team")
 	}
 	if mates := teammatesOf(t, body, "team-b"); !strings.Contains(mates, "team-b2") {
@@ -2680,7 +2680,7 @@ func TestLifetimeLimitFullIsSaid(t *testing.T) {
 	activeLifetime(s, "team-b", "running", "20Gi")
 	now := s.clk.Now()
 	s.kube.put(reservedAssignment("team-b", "timed", now.Add(-time.Hour), now.Add(23*time.Hour)))
-	const full = "The team's lifetime limit in this pool is full: approved, the reservation keeps running as Timed until the limit is raised; an administrator can set it in one step."
+	const full = "The team's lifetime limit in this GPU type is full: approved, the reservation keeps running as Timed until the limit is raised; an administrator can set it in one step."
 	form := html.UnescapeString(s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String())
 	if !strings.Contains(form, full) || strings.Contains(form, "Approvals page") {
 		t.Errorf("the form does not say the limit is full:\n%s", textOf(mainContent(form)))
@@ -2712,7 +2712,7 @@ func TestAssignRefusesAForgedSizeOnTheForm(t *testing.T) {
 	s := newTestServer(t)
 	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "7Gi", "2h", "my-gpu"), true)
 	body := rec.Body.String()
-	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(body, "Choose a size pool SIM-A 80"+nb+"GB offers: 20"+nb+"GB, 80"+nb+"GB.") || strings.Contains(body, "pool pool-a offers") {
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(body, "Choose a size that GPU type SIM-A 80"+nb+"GB offers: 20"+nb+"GB, 80"+nb+"GB.") || strings.Contains(body, "pool pool-a offers") {
 		t.Errorf("a forged size: %d, the refusal does not name the pool by its display name:\n%s", rec.Code, textOf(mainContent(body)))
 	}
 	for _, want := range []string{`<input type="hidden" name="namespace" value="team-b">`, `<input type="hidden" name="pool" value="pool-a">`, `name="csrf_token"`} {
@@ -2733,12 +2733,12 @@ func TestAssignPoolWithoutSizes(t *testing.T) {
 	s.invr.gpuPools = nil
 	s.invr.mu.Unlock()
 	body := s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
-	if !strings.Contains(body, "This pool has no card online at the moment") || strings.Contains(body, `id="size"`) || strings.Contains(body, "Assign GPU") {
+	if !strings.Contains(body, "This GPU type has no card online at the moment") || strings.Contains(body, `id="size"`) || strings.Contains(body, "Assign GPU") {
 		t.Errorf("want one sentence and no form:\n%s", textOf(mainContent(body)))
 	}
 	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", ""), true)
 	got := textOf(mainContent(rec.Body.String()))
-	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(got, "This pool has no card online at the moment") || strings.Contains(got, "offers: .") {
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(got, "This GPU type has no card online at the moment") || strings.Contains(got, "offers: .") {
 		t.Errorf("post to a pool without sizes: %d\n%s", rec.Code, got)
 	}
 	if n := len(s.kube.created); n != 0 {
@@ -2867,7 +2867,7 @@ func TestAssignMoreOptionsHoldNameLifetimeAndPool(t *testing.T) {
 	s := newTestServer(t)
 	body := mainContent(s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String())
 	// Step 1: the pool radios are behind the disclosure, the button after it.
-	wantInOrder(t, "step 1", body, `<h2>1. Namespace and pool</h2>`, moreOptions, `<summary>Change pool</summary>`,
+	wantInOrder(t, "step 1", body, `<h2>1. Namespace and GPU type</h2>`, moreOptions, `<summary>Change GPU type</summary>`,
 		`<fieldset class="field pools">`, `name="pool" value="pool-b"`, `</fieldset>`, `Show sizes`)
 	// Step 2: size and days, then the disclosure with Lifetime and name, then the button.
 	wantInOrder(t, "step 2", body, `<h2>2. Request</h2>`, `id="size"`, `id="days"`, moreOptions, `<summary>More options</summary>`,
@@ -2876,10 +2876,10 @@ func TestAssignMoreOptionsHoldNameLifetimeAndPool(t *testing.T) {
 		t.Error("a fresh form has its More options open")
 	}
 	// The team's quota left is text in the open, not in the disclosure.
-	wantInOrder(t, "the quota left", body, `<h2>2. Request</h2>`, `id="size"`, "Team quota: ", moreOptions)
+	wantInOrder(t, "the quota left", body, `<h2>2. Request</h2>`, `id="size"`, "Team limit: ", moreOptions)
 	// Size first: the pool is a change to make, behind its own disclosure.
-	if body = mainContent(s.do("GET", "/assign", "alice").Body.String()); !strings.Contains(body, `<summary>Change pool</summary>`) {
-		t.Errorf("size-first form: the pool choice is not behind Change pool:\n%s", body)
+	if body = mainContent(s.do("GET", "/assign", "alice").Body.String()); !strings.Contains(body, `<summary>Change GPU type</summary>`) {
+		t.Errorf("size-first form: the pool choice is not behind Change GPU type:\n%s", body)
 	}
 	// No size to list (whole-card pools only): the pool choice is required, so it is not behind anything.
 	whole := wholeCardServer(t)
@@ -2947,7 +2947,7 @@ func TestAssignResultInPlace(t *testing.T) {
 	}
 	body := mainContent(s.do("GET", to, "alice").Body.String())
 	wantInOrder(t, "the request page", body, `<div class="alert alert-success" role="status" id="reserved">`, "my-gpu", "20"+nb+"GB",
-		"team-b", `<span class="label`, `href="/namespaces#team-b%2fmy-gpu"`, `</div>`, `<h2>1. Namespace and pool</h2>`)
+		"team-b", `<span class="label`, `href="/namespaces#team-b%2fmy-gpu"`, `</div>`, `<h2>1. Namespace and GPU type</h2>`)
 }
 
 // TestAssignResultInPlaceShowsOnlyWhatTheUserMayRead: the GET names a
@@ -3101,7 +3101,7 @@ func TestAssignSizeFirst(t *testing.T) {
 		s.invr.mu.Unlock()
 		body := mainContent(s.do("GET", "/assign?namespace=team-b", "alice").Body.String())
 		got := textOf(body)
-		for _, want := range []string{`<option value="pool-a/20Gi" disabled>20` + nb + `GB on SIM-A 80` + nb + `GB (over your team&#39;s remaining quota)</option>`,
+		for _, want := range []string{`<option value="pool-a/20Gi" disabled>20` + nb + `GB on SIM-A 80` + nb + `GB (over your team&#39;s remaining limit)</option>`,
 			`GB (0 of 4 free)</option>`} {
 			if !strings.Contains(body, want) {
 				t.Errorf("the form lacks %q:\n%s", want, body)

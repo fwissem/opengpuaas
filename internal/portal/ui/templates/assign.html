@@ -11,7 +11,7 @@
   <p>Reservation requested: <strong>{{.Name}}</strong>, {{if .Cards}}{{.Cards}} whole card{{if ne .Cards 1}}s{{end}}{{else}}{{gb .Memory}}{{end}} in namespace {{.Namespace}}.
   <span class="label{{with .StatusClass}} {{.}}{{end}}">{{.Status}}</span>
   <a href="/namespaces#{{.Anchor}}">See it on My namespaces</a></p>
-  {{if $.Assign.Joined}}<p class="muted">The pool is full, so it joined the waiting list (best effort); its time runs while it waits.</p>{{end}}
+  {{if $.Assign.Joined}}<p class="muted">That GPU type is full, so it is waiting: it joined the waiting list (best effort); its time runs while it waits.</p>{{end}}
   {{with .StatusText}}<p class="muted">{{withLocalTimes (gb .)}}</p>{{end}}
 </div>
 {{end}}
@@ -20,7 +20,7 @@
 {{else}}
 <div class="steps-row">
 <section class="card">
-  <div class="card-title"><h2>1. Namespace and pool</h2></div>
+  <div class="card-title"><h2>1. Namespace and GPU type</h2></div>
   <form method="get" action="/assign" class="form">
     {{if eq (len .Namespaces) 1}}
     {{/* One namespace: shown as text. The POST checks the user's access again; this field is never trusted. */}}
@@ -37,9 +37,9 @@
     {{end}}
     {{if .Pools}}
     {{/* Once a pool is chosen it is an option to change; until then it is the choice to make. */}}
-    {{if .Ready}}<details class="more-options"><summary>Change pool</summary>{{end}}
+    {{if .Ready}}<details class="more-options"><summary>Change GPU type</summary>{{end}}
     <fieldset class="field pools">
-      <legend>Pool</legend>
+      <legend>GPU type</legend>
       {{range .Pools}}
       <div class="choice" id="choice-{{.Name}}">
         <input type="radio" id="pool-{{.Name}}" name="pool" value="{{.Name}}"{{if .Selected}} checked{{end}}{{if not .Access}} disabled{{end}}>
@@ -52,7 +52,7 @@
     </fieldset>
     {{if .Ready}}</details>{{end}}
     {{end}}
-    <button type="submit" class="btn btn-secondary">{{if .Pools}}Show sizes{{else}}Show pools{{end}}</button>
+    <button type="submit" class="btn btn-secondary">{{if .Pools}}Show sizes{{else}}Show GPU types{{end}}</button>
   </form>
 </section>
 {{if .Ready}}
@@ -61,9 +61,9 @@
   <form method="post" action="/assign" class="form">
     <input type="hidden" name="{{$.CSRFField}}" value="{{$.CSRF}}">
     <input type="hidden" name="namespace" value="{{.Namespace}}">
-    {{if .Cross}}<p class="muted">Namespace {{.Namespace}}. Each size names its pool when two pools offer it.</p>
+    {{if .Cross}}<p class="muted">Namespace {{.Namespace}}. Each size names its GPU type when two offer it.</p>
     {{else}}<input type="hidden" name="pool" value="{{.Pool}}">
-    <p class="muted">Namespace {{.Namespace}}, pool {{.PoolTitle}}.</p>{{end}}
+    <p class="muted">Namespace {{.Namespace}}, GPU type {{.PoolTitle}}.</p>{{end}}
     {{if .MaintenanceNote}}<div class="alert alert-info" role="status">{{withLocalTimes .MaintenanceNote}}</div>{{end}}
     {{if .WholeCard}}
     <div class="field">
@@ -83,7 +83,7 @@
       {{if not .SizesPublished}}<p class="muted">Sizes not published yet: the size is checked when the reservation is created.</p>{{end}}
       {{range .Joins}}<p class="muted">{{gb .}}</p>{{end}}
     </div>
-    {{if .WholeCardPools}}<p class="muted">Whole cards: choose the pool under Change pool in step 1.</p>{{end}}
+    {{if .WholeCardPools}}<p class="muted">Whole cards: choose the GPU type under Change GPU type in step 1.</p>{{end}}
     {{end}}
     {{if .ByDays}}
     <div class="field">
@@ -98,7 +98,7 @@
       <span class="muted">for example 5 days or 24h{{with .MaxDuration}}; at most {{days .}}{{end}}</span>
     </div>
     {{end}}
-    {{with .QuotaLeft}}<p class="muted">Team quota: {{gb .}}.</p>{{end}}
+    {{with .QuotaLeft}}<p class="muted">Team limit: {{gb .}}.</p>{{end}}
     {{/* Open when a field inside holds a value or an error, so that it is in view. */}}
     <details class="more-options"{{if or .NameError .Name .Lifetime}} open{{end}}><summary>More options</summary>
     <div class="field">
