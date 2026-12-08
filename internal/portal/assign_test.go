@@ -660,7 +660,7 @@ func TestAssignCreates(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
 	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20480Mi", "2h", "my-gpu"), true)
-	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/namespaces#team-b/my-gpu" {
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/assign?namespace=team-b&reserved=my-gpu" {
 		t.Fatalf("POST /assign: %d Location %q body %s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
 	}
 	if len(s.kube.created) != 1 {
@@ -885,11 +885,11 @@ func TestAssignWholeCardsPoolFull(t *testing.T) {
 		t.Fatalf("one card held, the form does not say 1 free:\n%s", body)
 	}
 	rec := s.postForm(t, routeAssign, "alice", cardsForm("team-b", "pool-a", "2", "1h"), true)
-	if c := rec.Result().Cookies(); rec.Code != http.StatusSeeOther || len(s.kube.created) != 1 || len(c) == 0 || c[0].Value != "waiting" {
+	if joined, ok := landedOnRequest(rec); !ok || !joined || len(s.kube.created) != 1 {
 		t.Errorf("two cards with one free: %d (created %d) %s", rec.Code, len(s.kube.created), textOf(mainContent(rec.Body.String())))
 	}
 	rec = s.postForm(t, routeAssign, "alice", cardsForm("team-b", "pool-a", "1", "1h"), true)
-	if c := rec.Result().Cookies(); rec.Code != http.StatusSeeOther || len(s.kube.created) != 2 || len(c) == 0 || c[0].Value != "assigned" {
+	if joined, ok := landedOnRequest(rec); !ok || joined || len(s.kube.created) != 2 {
 		t.Errorf("one card with one free: %d %s", rec.Code, textOf(mainContent(rec.Body.String())))
 	}
 }
@@ -1028,7 +1028,7 @@ func TestPortalPoolFullMessage(t *testing.T) {
 	if got := fmt.Sprintf(pools.FullMessage, "pool-b"); got != want {
 		t.Errorf("pools.FullMessage gives %q, want %q", got, want)
 	}
-	if c := rec.Result().Cookies(); rec.Code != http.StatusSeeOther || len(s.kube.created) != 1 || len(c) == 0 || c[0].Value != "waiting" {
+	if joined, ok := landedOnRequest(rec); !ok || !joined || len(s.kube.created) != 1 {
 		t.Errorf("POST: %d (created %d) %s", rec.Code, len(s.kube.created), textOf(mainContent(rec.Body.String())))
 	}
 	// A size with a free device still goes through.
@@ -2700,14 +2700,6 @@ func TestAssignNamePatternIsValid(t *testing.T) {
 	}
 }
 
-// Round 5 of decision 42: the waiting-list toast names no controller.
-func TestWaitingToastNamesNoController(t *testing.T) {
-	t.Parallel()
-	if got := flashTexts["waiting"]; strings.Contains(got, "controller") || !strings.Contains(got, "once it is placed in the list") {
-		t.Errorf("the toast reads %q", got)
-	}
-}
-
 // Round 8 of decision 42: a forged size is refused on the form, with the
 // namespace and the pool kept and the pool named by its display name.
 func TestAssignRefusesAForgedSizeOnTheForm(t *testing.T) {
@@ -2926,6 +2918,114 @@ func TestAssignMoreOptionsOpenOnAnErrorInAHiddenField(t *testing.T) {
 				if n := strings.Count(textOf(body), tt.wantText); n != 1 || strings.Contains(body, `class="alert alert-danger"`) {
 					t.Errorf("%q shows %d times, or an alert repeats it:\n%s", tt.wantText, n, body)
 				}
+			}
+		})
+	}
+}
+
+// TestAssignResultInPlace: after a request the user is sent back to the
+// request page, which shows the new reservation at the top: its name, size,
+// namespace, state and a link to it on My namespaces.
+func TestAssignResultInPlace(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20480Mi", "2h", "my-gpu"), true)
+	const to = "/assign?namespace=team-b&reserved=my-gpu"
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != to {
+		t.Fatalf("POST /assign: %d Location %q", rec.Code, rec.Header().Get("Location"))
+	}
+	body := mainContent(s.do("GET", to, "alice").Body.String())
+	wantInOrder(t, "the request page", body, `<div class="alert alert-success" role="status" id="reserved">`, "my-gpu", "20"+nb+"GB",
+		"team-b", `<span class="label`, `href="/namespaces#team-b%2fmy-gpu"`, `</div>`, `<h2>1. Namespace and pool</h2>`)
+}
+
+// TestAssignResultInPlaceShowsOnlyWhatTheUserMayRead: the GET names a
+// reservation; the page shows it only for a namespace the user may deploy to
+// and a reservation she may get. Nothing of any other is echoed or shown.
+func TestAssignResultInPlaceShowsOnlyWhatTheUserMayRead(t *testing.T) {
+	t.Parallel()
+	now := newFakeClock().Now()
+	for _, tt := range []struct {
+		name  string
+		query string
+		setup func(testServer)
+	}{
+		{"a namespace of another team", "namespace=team-a&reserved=secret-one", nil},
+		{"a namespace she may only view", "namespace=team-c&reserved=secret-one", func(s testServer) {
+			s.kube.put(reservedAssignment("team-c", "secret-one", now.Add(-time.Hour), now.Add(time.Hour)))
+		}},
+		{"a reservation she may not get", "namespace=team-b&reserved=secret-one", func(s testServer) {
+			s.sar.revoke(rule{"group:team-b-devs", "get", auth.APIGroup, "gpureservations", "", "team-b"})
+		}},
+		{"a name that is not a name", "namespace=team-b&reserved=Secret_One%2F..", nil},
+		{"a reservation that does not exist", "namespace=team-b&reserved=secret-one", nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			s := newTestServer(t)
+			s.kube.put(reservedAssignment("team-a", "secret-one", now.Add(-time.Hour), now.Add(time.Hour)))
+			if tt.name == "a reservation she may not get" {
+				s.kube.put(reservedAssignment("team-b", "secret-one", now.Add(-time.Hour), now.Add(time.Hour)))
+			}
+			if tt.setup != nil {
+				tt.setup(s)
+			}
+			rec := s.do("GET", "/assign?"+tt.query, "alice")
+			body := mainContent(rec.Body.String())
+			if strings.Contains(body, `id="reserved"`) || strings.Contains(body, "secret-one") || strings.Contains(strings.ToLower(body), "secret_one") {
+				t.Errorf("%d: the page shows or echoes the reservation:\n%s", rec.Code, body)
+			}
+		})
+	}
+}
+
+// landedOnRequest tells whether rec sends the user back to the request page
+// with the reservation named, without a flash (the alert on that page is the
+// one announcement), and whether the request joined the waiting list.
+func landedOnRequest(rec *httptest.ResponseRecorder) (joined, ok bool) {
+	u, err := url.Parse(rec.Header().Get("Location"))
+	if err != nil || rec.Code != http.StatusSeeOther || u.Path != routeAssign || u.Query().Get(fieldReserved) == "" {
+		return false, false
+	}
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == flashCookie {
+			return false, false
+		}
+	}
+	return u.Query().Get(fieldJoined) == confirmYes, true
+}
+
+// TestAssignResultSaysItOnce: the request page announces a new reservation
+// in one alert, which starts "Reservation requested:"; one that joined the
+// waiting list says so there, in words that never promise a position below.
+func TestAssignResultSaysItOnce(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	idleAssignment(s, "team-b", "mine")
+	for _, tt := range []struct {
+		name, query string
+		wantWait    bool
+	}{
+		{"placed", "namespace=team-b&reserved=mine", false},
+		{"joined the waiting list", "namespace=team-b&reserved=mine&joined=yes", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			rec := s.do("GET", "/assign?"+tt.query, "alice")
+			body := mainContent(rec.Body.String())
+			got := textOf(body)
+			if n := strings.Count(got, "Reservation requested"); n != 1 || !strings.Contains(body, `role="status" id="reserved">`+"\n  <p>Reservation requested: <strong>mine</strong>") {
+				t.Errorf("the announcement shows %d times or does not lead the alert:\n%s", n, body)
+			}
+			if flashAlert.MatchString(body) {
+				t.Error("a flash toast repeats the alert")
+			}
+			wait := "joined the waiting list (best effort); its time runs while it waits"
+			if strings.Contains(got, wait) != tt.wantWait {
+				t.Errorf("waiting sentence shown = %v, want %v:\n%s", !tt.wantWait, tt.wantWait, got)
+			}
+			if strings.Contains(got, "position shows below") || strings.Contains(got, "controller") {
+				t.Errorf("the alert promises a position below or names the controller:\n%s", got)
 			}
 		})
 	}

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -45,6 +46,12 @@ const (
 	fieldDays = "days"
 	// fieldLifetime, set to yes, requests a Lifetime on Assign.
 	fieldLifetime = "lifetime"
+	// fieldReserved is the query parameter that names the reservation a
+	// request just made, for the page it returns to (never a form field).
+	fieldReserved = "reserved"
+	// fieldJoined, set to yes beside fieldReserved, tells that the request
+	// joined a waiting list: it only chooses a sentence of the alert.
+	fieldJoined = "joined"
 	// fieldUID and fieldGeneration carry the assignment the page showed: a
 	// release applies to that object (UID) only, a renewal to that object
 	// with the spec the page showed (metadata.generation, which the
@@ -190,6 +197,11 @@ type assignPage struct {
 	// Ready tells that a namespace and a pool it has access to are chosen:
 	// the request form is shown.
 	Ready bool
+	// Reserved is the reservation the user just requested, read back for the
+	// top of the page; nil when none is named or the user may not read it.
+	Reserved *AssignmentView
+	// Joined tells that Reserved joined a waiting list when it was requested.
+	Joined bool
 	// Error is shown above the form, escaped.
 	Error string
 	// SizeError is the refusal of the size chosen, shown under the size
@@ -649,6 +661,8 @@ func (s *Server) handleAssignPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data.Assign = page
+	page.Reserved = s.reservedView(r, id, page.Namespaces, q.Get(fieldNamespace), q.Get(fieldReserved))
+	page.Joined = q.Get(fieldJoined) == confirmYes
 	s.render(w, r, "assign", data)
 }
 
@@ -963,11 +977,39 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 	}
 	s.log.Info("assignment created", "user", id.User, "namespace", in.namespace, "name", name, "pool", page.Pool, "request", what,
 		"duration", d.String(), "waitingList", joins)
-	flash := "assigned"
+	// Back to the request page, which shows the new reservation in one alert
+	// (post, redirect, get); no flash, so it is announced once.
+	back := url.Values{fieldNamespace: {in.namespace}, fieldReserved: {name}}
 	if joins {
-		flash = "waiting"
+		back.Set(fieldJoined, confirmYes)
 	}
-	redirectDone(w, r, routeNamespacesPage+"#"+in.namespace+"/"+name, flash)
+	http.Redirect(w, r, routeAssign+"?"+back.Encode(), http.StatusSeeOther)
+}
+
+// reservedView reads back the reservation a request named, for the top of
+// the request page: only in a namespace the user may deploy to and only when
+// she may get that object (the check the release page makes); nil otherwise.
+func (s *Server) reservedView(r *http.Request, id auth.Identity, writable []string, ns, name string) *AssignmentView {
+	if name == "" || !slices.Contains(writable, ns) || len(validation.IsDNS1123Subdomain(name)) > 0 {
+		return nil
+	}
+	ctx := r.Context()
+	if ok, err := s.checker.Can(ctx, id, verbGet, auth.APIGroup, resourceAssignments, ns, name); err != nil || !ok {
+		if err != nil {
+			s.log.Warn("access review failed; the new reservation is not shown", "user", id.User, "namespace", ns, "error", err)
+		}
+		return nil
+	}
+	var ga v1alpha1.GPUReservation
+	if err := s.kube.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &ga); err != nil {
+		if !apierrors.IsNotFound(err) {
+			s.log.Warn("reading the new reservation failed", "user", id.User, "namespace", ns, "name", name, "error", err)
+		}
+		return nil
+	}
+	lv := s.levelOf(ctx, ns)
+	v := s.assignmentView(&ga, true, lv.name, lv.timed, s.now(), s.catalog(ctx))
+	return &v
 }
 
 // requestedDuration is the duration a request names: its duration typed (the
