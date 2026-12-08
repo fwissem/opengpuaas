@@ -96,9 +96,9 @@ func reasonWord(reason string) string {
 	case v1alpha1.ReasonSwitchedOff:
 		return "Switched off for your team"
 	case v1alpha1.ReasonNoLevel:
-		return "No GPU access yet"
+		return "No access level yet"
 	case v1alpha1.ReasonBelowLevel:
-		return "Needs more GPU access"
+		return "Needs a higher access level"
 	case v1alpha1.ReasonNotGranted:
 		return "Not available to your team"
 	case v1alpha1.ReasonMIGModeMismatch:
@@ -937,7 +937,7 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 		return
 	}
 	if overMaximum(page.level, page.timed, d) != "" {
-		fail(http.StatusUnprocessableEntity, fmt.Sprintf("Duration: %s is more than the %s your GPU access allows.", daysText(d), daysText(page.timed.Maximum)))
+		fail(http.StatusUnprocessableEntity, fmt.Sprintf("Duration: %s is more than the %s your access level allows.", daysText(d), daysText(page.timed.Maximum)))
 		return
 	}
 	name := in.name
@@ -1392,7 +1392,8 @@ func (s *Server) checkChangeable(w http.ResponseWriter, r *http.Request, id auth
 	}
 	// Nor one the pool's access or the team's quota holds back (the
 	// controller would defer it, and the page would say it was renewed).
-	if holds := renewalHolds(ga, ""); len(holds) > 0 {
+	cat := s.catalog(r.Context())
+	if holds := renewalHolds(ga, "", func(pool string) string { return poolTitle(cat, pool) }); len(holds) > 0 {
 		s.writeRefusedIn(w, r, id, f, http.StatusConflict, words.title, strings.Join(holds, " "))
 		return false
 	}
@@ -1618,7 +1619,7 @@ func (s *Server) extendAssignment(w http.ResponseWriter, r *http.Request, id aut
 	// namespace not read): admission decides.
 	if lv.judged && lv.timed.Maximum > 0 && d > lv.timed.Maximum {
 		left := int((lv.timed.Maximum - ga.Spec.Duration.Duration) / day)
-		msg := fmt.Sprintf("You can add up to %d more %s; the maximum for GPU access %s is %s in total.", left, dayWord(left), lv.name, daysText(lv.timed.Maximum))
+		msg := fmt.Sprintf("You can add up to %d more %s; the maximum for access level %s is %s in total.", left, dayWord(left), lv.name, daysText(lv.timed.Maximum))
 		if atMax := extendAtMax(ga.Spec.Duration.Duration, lv.timed.Maximum, lv.name); atMax != "" {
 			msg = atMax
 		}

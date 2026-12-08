@@ -360,7 +360,7 @@ func TestRenewProposalKeepsCurrentDuration(t *testing.T) {
 		if strings.Contains(body, `action="/namespaces/team-b/assignments/over/extend"`) {
 			t.Error("Extend is offered above the lowered maximum")
 		}
-		if want := "The maximum for GPU access gold was lowered: it keeps its end date and cannot be extended."; !strings.Contains(body, want) {
+		if want := "The maximum for access level gold was lowered: it keeps its end date and cannot be extended."; !strings.Contains(body, want) {
 			t.Errorf("the page lacks %q:\n%s", want, body)
 		}
 	})
@@ -900,22 +900,29 @@ func TestFailedOffersRequestAgain(t *testing.T) {
 // userWords are the words of the administrator's vocabulary that the pages a
 // user acts on do not use: the request form and My namespaces (the wording
 // proposal, section 3). Raw names, shown under "Raw name", are not words.
-var userWords = regexp.MustCompile(`(?i)\b(pools?|MIG|levels?|quota|team label)\b`)
+var userWords = regexp.MustCompile(`(?i)\b(pools?|MIG|levels?|quota|cap|team label)\b`)
+
+// accessLevel is the one use of "level" the user pages keep: the name of the
+// namespace's service level, "access level", beside "GPU access withdrawn".
+var accessLevel = regexp.MustCompile(`(?i)access level`)
 
 // TestUserPagesUseNoAdminWords: the request form, in every state it shows a
-// pool, and My namespaces say GPU type, GPU access and limit, never pool, MIG,
+// pool, and My namespaces say GPU type, access level and limit, never pool, MIG,
 // level, quota or team label.
 func TestUserPagesUseNoAdminWords(t *testing.T) {
 	t.Parallel()
 	s := quotaFixture(t)
 	levelPool(s) // pool-b opens at a higher level than team-b has
+	setTeamPool(s, func(_ *v1alpha1.GPUTeamSpec, p *v1alpha1.TeamPool) {
+		p.NamespaceCaps = []v1alpha1.NamespaceCap{{Namespace: "team-b", Memory: qty("30Gi")}}
+	}) // a namespace cap shows
 	now := s.clk.Now()
 	failed := reservedAssignment("team-b", "failed", now.Add(-time.Hour), now.Add(71*time.Hour))
 	failed.Status.Phase = v1alpha1.PhaseFailed
 	s.kube.put(failed)
 	for _, path := range []string{"/assign?namespace=team-b", "/assign?namespace=team-b&pool=pool-a", "/assign?namespace=team-b&pool=pool-b", "/namespaces"} {
 		text := textOf(mainContent(s.do("GET", path, "alice").Body.String()))
-		text = regexp.MustCompile(`pool-[a-z0-9]+`).ReplaceAllString(text, "")
+		text = accessLevel.ReplaceAllString(regexp.MustCompile(`pool-[a-z0-9]+`).ReplaceAllString(text, ""), "")
 		if w := userWords.FindString(text); w != "" {
 			t.Errorf("%s says %q:\n%s", path, w, text)
 		}
@@ -1121,7 +1128,7 @@ func TestExtendSaysWhenLessThanADayIsLeft(t *testing.T) {
 	now := s.clk.Now()
 	nearly := reservedAssignment("team-b", "nearly", now.Add(-time.Hour), now.Add(149*time.Hour)) // 150 h of the 7-day maximum
 	s.kube.put(nearly)
-	const why = "Less than a day can be added: the maximum for GPU access default is 7 days in total."
+	const why = "Less than a day can be added: the maximum for access level default is 7 days in total."
 	block := assignmentOf(t, namespacesBody(t, s), "team-b", "nearly")
 	if strings.Contains(block, "/extend") || !strings.Contains(block, why) || strings.Contains(block, "At the maximum") {
 		t.Errorf("the row offers Extend, or does not say that less than a day is left:\n%s", block)
@@ -1238,5 +1245,73 @@ func TestNamespaceWithoutATeamListsItsReservationsWithReleaseOnly(t *testing.T) 
 	}
 	if rec := s.postForm(t, "/namespaces/other/assignments/left/release", "alice", releaseForm(left), true); rec.Code != http.StatusSeeOther || len(s.kube.deleted) != 1 {
 		t.Errorf("release in the namespace without a team: %d, deleted %d", rec.Code, len(s.kube.deleted))
+	}
+}
+
+// TestRequestAgainOnlyWhereTheFormTakesARequest: no link in a namespace the
+// user only views, none in one without an access level (as "Assign a GPU
+// here"), cards= for a request of whole cards.
+func TestRequestAgainOnlyWhereTheFormTakesARequest(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	now := s.clk.Now()
+	fail := func(ns, name string) *v1alpha1.GPUReservation {
+		ga := reservedAssignment(ns, name, now.Add(-time.Hour), now.Add(71*time.Hour))
+		ga.Status.Phase = v1alpha1.PhaseFailed
+		return ga
+	}
+	cards := fail("team-b", "cards")
+	two := int32(2)
+	cards.Spec.Memory, cards.Spec.Cards = nil, &two
+	s.kube.put(cards)
+	s.kube.put(fail("team-c", "viewed"))
+	body := namespacesBody(t, s)
+	if block := assignmentOf(t, body, "team-b", "cards"); !strings.Contains(block, `<a href="/assign?cards=2&amp;days=3&amp;namespace=team-b&amp;pool=pool-a">Request again</a>`) {
+		t.Errorf("whole cards: no Request again with cards=:\n%s", block)
+	}
+	if block := assignmentOf(t, body, "team-c", "viewed"); strings.Contains(block, "Request again") {
+		t.Errorf("a namespace the user only views offers Request again:\n%s", block)
+	}
+	setLevel(s, "team-b", "")
+	if block := assignmentOf(t, namespacesBody(t, s), "team-b", "cards"); strings.Contains(block, "Request again") {
+		t.Errorf("a namespace without an access level offers Request again:\n%s", block)
+	}
+}
+
+// TestWaitingRequestKeepsTheRenewalAndAnUnknownShape: a request held by a
+// closed GPU type says the controller's facts in the user's words, with the
+// renewal the controller holds back and the GPU type by its title, in the
+// banner and in the Status line; a message of an unknown shape is shown as the
+// controller wrote it.
+func TestWaitingRequestKeepsTheRenewalAndAnUnknownShape(t *testing.T) {
+	t.Parallel()
+	const at = "2026-01-02T03:04:05Z"
+	for _, tc := range []struct{ name, msg, want string }{
+		{"known", fmt.Sprintf(pools.NotGrantedMessage, "pool-a", "team-b") + "; the request waits until an administrator grants it or marks it default" +
+			"; renewal pending: spec.duration asks for an expiry at " + at + ", applied once the rule allows it",
+			"Team team-b has no access to GPU type SIM-A 80 GB; the request waits until your portal administrator gives the team access or makes it a default type; " +
+				"a renewal to 2 Jan 03:04 UTC is applied once the rule allows it."}, // the page writes times as it shows them
+		{"unknown", "pool pool-a has a problem nobody foresaw", "pool pool-a has a problem nobody foresaw"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newTestServer(t)
+			now := s.clk.Now()
+			ga := reservedAssignment("team-b", "waiting", now, now.Add(time.Hour))
+			ga.Status.Phase, ga.Status.Device, ga.Status.Team, ga.Status.ExpiresAt, ga.Status.Consumers = v1alpha1.PhasePending, "", "team-b", nil, nil
+			ga.Status.Conditions = []metav1.Condition{
+				{Type: v1alpha1.ConditionReserved, Status: metav1.ConditionFalse, Reason: v1alpha1.ReasonPoolNotOpen, Message: tc.msg},
+				{Type: v1alpha1.ConditionPoolAccess, Status: metav1.ConditionFalse, Reason: v1alpha1.ReasonNotGranted, Message: tc.msg},
+			}
+			s.kube.put(ga)
+			block := textOf(assignmentOf(t, namespacesBody(t, s), "team-b", "waiting"))
+			// The banner and the Status line each carry it.
+			if n := strings.Count(block, tc.want); n != 2 {
+				t.Errorf("%d times %q, want 2:\n%s", n, tc.want, block)
+			}
+			if strings.Contains(block, "not open to this namespace") {
+				t.Errorf("a cause the controller did not state:\n%s", block)
+			}
+		})
 	}
 }

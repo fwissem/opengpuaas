@@ -777,7 +777,7 @@ func TestAssignRefusals(t *testing.T) {
 		"cross-site fetch":                             {assignForm("team-b", "pool-a", "20Gi", "1h", ""), true, []string{"Sec-Fetch-Site", "cross-site"}, 403, textStale},
 		"pool not offered":                             {assignForm("team-b", "pool-z", "20Gi", "1h", ""), true, nil, 422, "Choose one of the GPU types listed."},
 		"size not published":                           {assignForm("team-b", "pool-a", "40Gi", "1h", ""), true, nil, 422, "Choose a size that GPU type SIM-A 80" + nb + "GB offers: 20" + nb + "GB, 80" + nb + "GB."},
-		"duration above the maximum":                   {assignForm("team-b", "pool-a", "20Gi", "200h", ""), true, nil, 422, "Duration: 200h is more than the 7 days your GPU access allows."},
+		"duration above the maximum":                   {assignForm("team-b", "pool-a", "20Gi", "200h", ""), true, nil, 422, "Duration: 200h is more than the 7 days your access level allows."},
 		"bad duration":                                 {assignForm("team-b", "pool-a", "20Gi", "soon", ""), true, nil, 422, "enter a positive duration"},
 		"bad name":                                     {assignForm("team-b", "pool-a", "20Gi", "1h", "My_GPU"), true, nil, 422, "must be a DNS label"},
 		"hostile name":                                 {assignForm("team-b", "pool-a", "20Gi", "1h", "<script>x</script>"), true, nil, 422, `value="&lt;script&gt;x&lt;/script&gt;"`},
@@ -921,7 +921,7 @@ func TestAssignLevelMaximum(t *testing.T) {
 		t.Errorf("the level's maximum is not applied:\n%s", body)
 	}
 	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "13h", ""), true)
-	if rec.Code != 422 || !strings.Contains(rec.Body.String(), "Duration: 13h is more than the 12h your GPU access allows.") {
+	if rec.Code != 422 || !strings.Contains(rec.Body.String(), "Duration: 13h is more than the 12h your access level allows.") {
 		t.Fatalf("13h in a 12h level: %d %s", rec.Code, rec.Body.String())
 	}
 }
@@ -953,7 +953,7 @@ func TestAssignDaysFromTheLevel(t *testing.T) {
 	}{
 		"zero":         {"0", 422, "Duration: enter a whole number of days, at least 1."},
 		"not a number": {"3d", 422, "Duration: enter a whole number of days, at least 1."},
-		"over":         {"31", 422, "Duration: 31 days is more than the 30 days your GPU access allows."},
+		"over":         {"31", 422, "Duration: 31 days is more than the 30 days your access level allows."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			// serial: one server, checked after the rows
@@ -1652,7 +1652,7 @@ func TestExtendStopsAtMaximum(t *testing.T) {
 	body := namespacesBody(t, s)
 	block := assignmentOf(t, body, "team-b", "long")
 	// Decision 42: the days still addable, in days.
-	const left = "You can add up to 6 more days; the maximum for GPU access default is 7 days in total."
+	const left = "You can add up to 6 more days; the maximum for access level default is 7 days in total."
 	for _, want := range []string{`action="/namespaces/team-b/assignments/long/extend"`, `name="days"`, `max="6"`, left} {
 		if !strings.Contains(block, want) {
 			t.Errorf("the Extend form lacks %q:\n%s", want, block)
@@ -1661,7 +1661,7 @@ func TestExtendStopsAtMaximum(t *testing.T) {
 	if strings.Contains(block, "/renew") || strings.Contains(block, "in total at level") {
 		t.Errorf("My namespaces still offers Renew or the old bound:\n%s", block)
 	}
-	if block := assignmentOf(t, body, "team-b", "full"); strings.Contains(block, "/extend") || !strings.Contains(block, "At the maximum for GPU access default (7 days in total).") {
+	if block := assignmentOf(t, body, "team-b", "full"); strings.Contains(block, "/extend") || !strings.Contains(block, "At the maximum for access level default (7 days in total).") {
 		t.Errorf("a reservation at the maximum offers Extend or does not say why not:\n%s", block)
 	}
 	path := "/namespaces/team-b/assignments/long/extend"
@@ -2703,7 +2703,7 @@ func TestAssignNamePatternIsValid(t *testing.T) {
 // Round 5 of decision 42: the waiting-list toast names no controller.
 func TestWaitingToastNamesNoController(t *testing.T) {
 	t.Parallel()
-	if got := flashTexts["waiting"]; strings.Contains(got, "controller") || !strings.Contains(got, "once it is in the waiting list") {
+	if got := flashTexts["waiting"]; strings.Contains(got, "controller") || !strings.Contains(got, "once it is in the list") {
 		t.Errorf("the toast reads %q", got)
 	}
 }

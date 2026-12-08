@@ -91,12 +91,12 @@ func TestPortalNoLevelMessage(t *testing.T) {
 	s := newLevelsSession(t, "e2e-portal-nolevel")
 	levelKey, _ := paramValue(t, "levelLabel")
 	unlabelNS(t, s.mine, levelKey)
-	want := "This namespace belongs to team " + s.mine + " but has no GPU access set yet, so it cannot get GPUs. " +
+	want := "This namespace belongs to team " + s.mine + " but has no access level set yet, so it cannot get GPUs. " +
 		"Ask an administrator to set it; you cannot set it yourself."
 	body := s.page(t, "/namespaces", "My namespaces shows the no-level sentence for "+s.mine, func(b string) bool {
 		return strings.Contains(textOfHTML(s.card(b)), want)
 	})
-	if card := s.card(body); strings.Contains(card, `href="/assign?namespace=`+s.mine+`"`) || strings.Contains(textOfHTML(card), "GPU access:") {
+	if card := s.card(body); strings.Contains(card, `href="/assign?namespace=`+s.mine+`"`) || strings.Contains(textOfHTML(card), "Access level:") {
 		t.Errorf("the card of a namespace without a level offers Assign or shows a level: %.800s", textOfHTML(card))
 	}
 	assign := s.page(t, "/assign?namespace="+url.QueryEscape(s.mine), "Assign shows the no-level sentence", func(b string) bool {
@@ -137,7 +137,7 @@ func TestPortalPoolsOfMyLevel(t *testing.T) {
 	}
 	path := "/assign?namespace=" + url.QueryEscape(s.mine)
 	form := s.page(t, path, secondPool+" disabled at level default", func(b string) bool {
-		return strings.Contains(radio(b), "disabled") && strings.Contains(textOfHTML(b), "needs GPU access gold or higher")
+		return strings.Contains(radio(b), "disabled") && strings.Contains(textOfHTML(b), "needs access level gold or higher")
 	})
 	if r := regexp.MustCompile(`<input type="radio" id="pool-` + regexp.QuoteMeta(firstPool()) + `"[^>]*>`).FindString(form); r == "" || strings.Contains(r, "disabled") {
 		t.Errorf("the default pool %s is not selectable at level default: %q", firstPool(), r)
@@ -200,7 +200,7 @@ func TestPortalExtendStopsAtMaximum(t *testing.T) {
 	body := s.page(t, "/namespaces", "My namespaces offers Extend for "+ga.Name, func(b string) bool {
 		return strings.Contains(b, `action="`+path+`"`)
 	})
-	const bound = "You can add up to 29 more days; the maximum for GPU access default is 30 days in total."
+	const bound = "You can add up to 29 more days; the maximum for access level default is 30 days in total."
 	if !strings.Contains(textOfHTML(s.card(body)), bound) || !strings.Contains(s.card(body), `max="29"`) {
 		t.Errorf("the Extend form does not stop at the maximum: %.800s", textOfHTML(s.card(body)))
 	}

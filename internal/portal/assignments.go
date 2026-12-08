@@ -477,9 +477,9 @@ func formatDuration(d time.Duration) string { return reservation.Format(d) }
 func extendAtMax(current, maximum time.Duration, level string) string {
 	switch {
 	case current >= maximum:
-		return "At the maximum for GPU access " + level + " (" + daysText(maximum) + " in total)."
+		return "At the maximum for access level " + level + " (" + daysText(maximum) + " in total)."
 	case (maximum-current)/day < 1:
-		return "Less than a day can be added: the maximum for GPU access " + level + " is " + daysText(maximum) + " in total."
+		return "Less than a day can be added: the maximum for access level " + level + " is " + daysText(maximum) + " in total."
 	}
 	return ""
 }
@@ -626,7 +626,7 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 	if notice := reclaimedNotice(a); notice != "" {
 		v.Notice, v.Reclaimed = notice, true
 	}
-	v.Holds = renewalHolds(a, v.ExpiresText)
+	v.Holds = renewalHolds(a, v.ExpiresText, func(pool string) string { return poolTitle(cat, pool) })
 	v.CardUnhealthy = meta.IsStatusConditionFalse(a.Status.Conditions, v1alpha1.ConditionCardHealthy)
 	var current time.Duration
 	if a.Spec.Duration != nil {
@@ -680,7 +680,7 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 	if v.CanRenew && durationHeld == "" && !v.Lifetime && timed.Maximum > 0 && current > 0 {
 		v.ExtendMax = int((timed.Maximum - current) / day)
 		// The days still addable, in days (decision 42).
-		v.ExtendBound = fmt.Sprintf("You can add up to %d more %s; the maximum for GPU access %s is %s in total.",
+		v.ExtendBound = fmt.Sprintf("You can add up to %d more %s; the maximum for access level %s is %s in total.",
 			v.ExtendMax, dayWord(v.ExtendMax), level, daysText(timed.Maximum))
 		v.ExtendAtMax = extendAtMax(current, timed.Maximum, level)
 		// The card's maintenance date, when it comes first: the controller
@@ -779,8 +779,14 @@ func statusText(v *AssignmentView, releasing bool) string {
 		}
 		return s + "; its time runs while it waits."
 	case v.Reason == v1alpha1.ReasonPoolNotOpen && v.Message != "":
-		// The controller's words name the pool, the levels and the label.
-		return plainAccessHold(v.Message) + "."
+		// The controller's words name the pool, the levels and the label;
+		// a shape the portal does not know stays as it is.
+		return accessHoldText(v.Message, func(pool string) string {
+			if pool == v.Pool {
+				return v.PoolTitle
+			}
+			return pool
+		})
 	case v.Reason == "" || v.Reason == v1alpha1.ReasonReserved || v.Reason == v1alpha1.ReasonWaitingForAllocation:
 		// The chip says Ready to use or Waiting.
 		return ""
@@ -827,7 +833,7 @@ func durationNotAllowedText(ga *v1alpha1.GPUReservation, level string, timed res
 		return ""
 	}
 	if ga.Spec.Duration != nil && timed.Maximum > 0 && ga.Spec.Duration.Duration > timed.Maximum {
-		return fmt.Sprintf("The maximum for GPU access %s was lowered: it keeps its end date and cannot be extended.", level)
+		return fmt.Sprintf("The maximum for access level %s was lowered: it keeps its end date and cannot be extended.", level)
 	}
 	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionDurationAllowed); c != nil && c.Status == metav1.ConditionFalse {
 		// The controller's verdict when the portal cannot see it.
@@ -1356,6 +1362,9 @@ func (s *Server) addTeams(ctx context.Context, views []NamespaceView, keys teams
 			a := &v.Assignments[i]
 			if j := slices.IndexFunc(v.Pools, func(p TeamPoolView) bool { return p.Pool == a.Pool }); j >= 0 {
 				a.LifetimeNote = v.Pools[j].lifetimeNote()
+			}
+			if v.NoLevel != "" {
+				a.RequestAgain = "" // as "Assign a GPU here": the form takes no request there
 			}
 		}
 		v.OthersHere = slices.ContainsFunc(snap.Namespaces(m.Team), func(ns string) bool { return ns != v.Name })
