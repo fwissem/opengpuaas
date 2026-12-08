@@ -200,7 +200,7 @@ func TestReclaimedNotice(t *testing.T) {
 	ga.Status.Conditions = append(ga.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionReclaimed, Status: metav1.ConditionTrue,
 		Reason: v1alpha1.ReasonReclaimed, Message: "Reclaimed now: urgent job"})
 	v := s.srv.assignmentView(ga, true, "", reservation.Timed{}, now, nil)
-	if v.Status != "Releasing" || v.Notice != "Reclaimed now: urgent job" || !v.Reclaimed {
+	if v.Status != "Freeing the GPU" || v.Notice != "Reclaimed now: urgent job" || !v.Reclaimed {
 		t.Errorf("status %q, notice %q", v.Status, v.Notice)
 	}
 }

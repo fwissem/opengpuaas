@@ -146,7 +146,7 @@ func TestNamespacesPastReservations(t *testing.T) {
 			t.Errorf("My namespaces shows %s", gone)
 		}
 	}
-	if heads := tableHeaders(teamB); len(heads) != 2 || strings.Join(heads[1], ",") != "Name,Pool and slice,From,To,Ended" {
+	if heads := tableHeaders(teamB); len(heads) != 2 || strings.Join(heads[1], ",") != "Name,GPU type and slice,From,To,Ended" {
 		t.Errorf("team-b tables %q", heads)
 	}
 	// The API is unchanged.

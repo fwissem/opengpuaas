@@ -73,13 +73,13 @@ func TestPortalShowsTeamQuota(t *testing.T) {
 		page = string(b)
 		r := row(page, open)
 		// Sizes in GB on the page (decision 37), a no-break space before GB.
-		return code == http.StatusOK && strings.Contains(r, "open, default pool") && strings.Contains(textOfHTML(r), "40 GB") && strings.Contains(textOfHTML(r), "20 GB"),
+		return code == http.StatusOK && strings.Contains(r, "open to every team (default)") && strings.Contains(textOfHTML(r), "40 GB") && strings.Contains(textOfHTML(r), "20 GB"),
 			fmt.Sprintf("status %d, row %q", code, r)
 	})
 	if r := row(page, off); !strings.Contains(r, "switched off for your team") {
 		t.Errorf("the switched-off pool %s on My namespaces: %q", off, r)
 	}
-	if !strings.Contains(textOfHTML(page), "GPU quota of team "+team) {
+	if !strings.Contains(textOfHTML(page), "GPU limit of team "+team) {
 		t.Errorf("My namespaces does not show the quota of team %s", team)
 	}
 

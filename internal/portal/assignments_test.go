@@ -79,7 +79,7 @@ func TestNamespacesLifetimeChips(t *testing.T) {
 	const ends = `<span class="muted">Ends `
 	for name, tt := range map[string]struct{ want, lack []string }{
 		"timed":     {[]string{`<span class="label">Timed</span>`, ends + until}, []string{`">Lifetime`, "Runs as Timed"}},
-		"requested": {[]string{`label-blue">Lifetime requested, waiting for an administrator</span>`, "Runs as Timed until " + until}, []string{`<span class="label">Lifetime</span>`, ends}},
+		"requested": {[]string{`label-blue">Waiting for approval, running to its end date</span>`, "Runs as Timed until " + until}, []string{`<span class="label">Lifetime</span>`, ends}},
 		"active":    {[]string{`<span class="label">Lifetime</span>`, `<dt>Expires</dt><dd>never</dd>`}, []string{ends}},
 		"refused":   {[]string{`label-red">Lifetime refused: no budget &lt;b&gt;now&lt;/b&gt;</span>`, `<span class="label">Timed</span>`, ends + until}, []string{`>Lifetime</span>`, "Keeps running as Timed", `role="alert"`}},
 		"waiting":   {[]string{`label-orange">Approved, waiting for room in the team&#39;s lifetime limit</span>`, "Runs as Timed until " + until}, []string{`<span class="label">Lifetime</span>`, ends}},
@@ -99,9 +99,9 @@ func TestNamespacesLifetimeChips(t *testing.T) {
 }
 
 // Decision 42: the status line is a sentence of the portal, never a reason
-// code or a raw name: none for a Reserved one, one line for a waiting one
-// with the pool's display name, "Being released" for a releasing one, and
-// "Pending" with "Ends: set once it is placed" for one not placed yet. A
+// code or a raw name: none for a Ready to use one, one line for a waiting one
+// with the GPU type's display name, "Freeing the GPU" for a releasing one, and
+// "Waiting" with "Ends: set once it is placed" for one not placed yet. A
 // reservation in flight offers no pod snippet, no Extend and no Request
 // Lifetime, a releasing one no Ends chip; while one is in flight the page
 // refreshes itself every 5 s and says so.
@@ -120,12 +120,12 @@ func TestNamespacesStatusSentences(t *testing.T) {
 	s.kube.put(pending)
 	body := namespacesBody(t, s)
 	const waits = "No free 20" + nb + "GB slice; your reservation waits for one: position 2 in the waiting list (best effort); its time runs while it waits."
-	const later = "shown once the reservation is Reserved"
+	const later = "shown once the reservation is Ready to use"
 	for name, tt := range map[string]struct{ want, lack []string }{
 		"held":   {[]string{"<summary>Use it in a pod</summary>", "/extend", "/lifetime"}, []string{"<dt>Status</dt>", "claim is reserved", "none yet", "not created yet", later}},
 		"queued": {[]string{waits, later}, []string{"NoCapacity", "contact the administrator", "Waiting list", "<summary>Use it in a pod</summary>", "/extend", "/lifetime", "pool-b is full"}},
-		"going":  {[]string{"Being released: the GPU goes back to the pool."}, []string{"WaitingForClaimDeletion", "going-gpu is being", `<span class="muted">Ends `, "<summary>Use it in a pod</summary>", "/extend", "/lifetime", later, "no GPU activity yet"}},
-		"fresh":  {[]string{`<span class="label label-blue">Pending</span>`, "<dt>Ends</dt><dd>set once it is placed</dd>", later}, []string{"not set yet", "none yet", "not created yet", "<dt>Status</dt>", "<dt>Device</dt>", "<dt>Claim</dt>"}},
+		"going":  {[]string{"Freeing the GPU: it is free for others in a moment."}, []string{"WaitingForClaimDeletion", "going-gpu is being", `<span class="muted">Ends `, "<summary>Use it in a pod</summary>", "/extend", "/lifetime", later, "no GPU activity yet"}},
+		"fresh":  {[]string{`<span class="label label-blue">Waiting</span>`, "<dt>Ends</dt><dd>set once it is placed</dd>", later}, []string{"not set yet", "none yet", "not created yet", "<dt>Status</dt>", "<dt>Device</dt>", "<dt>Claim</dt>"}},
 	} {
 		block := assignmentOf(t, body, "team-b", name)
 		for _, w := range tt.want {
@@ -360,7 +360,7 @@ func TestRenewProposalKeepsCurrentDuration(t *testing.T) {
 		if strings.Contains(body, `action="/namespaces/team-b/assignments/over/extend"`) {
 			t.Error("Extend is offered above the lowered maximum")
 		}
-		if want := "The maximum of level gold was lowered: it keeps its end date and cannot be extended."; !strings.Contains(body, want) {
+		if want := "The maximum for access level gold was lowered: it keeps its end date and cannot be extended."; !strings.Contains(body, want) {
 			t.Errorf("the page lacks %q:\n%s", want, body)
 		}
 	})
@@ -421,7 +421,7 @@ func TestNamespacesPageReadsOncePerRequest(t *testing.T) {
 		}
 	}
 	// team-b is writable and has a team: the page shows both.
-	if !strings.Contains(body, `id="team-b"`) || !strings.Contains(body, "open, default pool") {
+	if !strings.Contains(body, `id="team-b"`) || !strings.Contains(body, "open to every team (default)") {
 		t.Error("the page lost team-b or its quota")
 	}
 	if !strings.Contains(body, "Longest duration: 1h30m") {
@@ -467,7 +467,7 @@ func TestNamespacesShowWholeCards(t *testing.T) {
 	ga.Spec.Memory, ga.Spec.Cards = nil, &two
 	s.kube.put(ga)
 	body := s.do("GET", "/namespaces", "alice").Body.String()
-	if !regexp.MustCompile(`<dt>Pool and slice</dt><dd>[^<]+, 2 whole cards</dd>`).MatchString(body) {
+	if !regexp.MustCompile(`<dt>GPU type and slice</dt><dd>[^<]+, 2 whole cards</dd>`).MatchString(body) {
 		t.Errorf("the page does not show the cards:\n%s", mainContent(body))
 	}
 	api := s.do("GET", "/api/v1/namespaces/team-b/assignments", "alice").Body.String()
@@ -797,21 +797,21 @@ func TestStatusChip(t *testing.T) {
 		request  bool // a Lifetime request awaiting approval
 		expected string
 	}{
-		{name: "no phase yet", expected: chip("in-progress", "label label-blue", "Pending")},
-		{name: "pending", phase: v1alpha1.PhasePending, reason: v1alpha1.ReasonWaitingForAllocation, expected: chip("in-progress", "label label-blue", "Pending")},
-		{name: "queued", phase: v1alpha1.PhasePending, reason: v1alpha1.ReasonQueued, expected: chip("in-progress", "label label-blue", "Queued")},
-		{name: "reserved", phase: v1alpha1.PhaseReserved, expected: chip("ok", "label label-green", "Reserved")},
-		{name: "releasing", phase: v1alpha1.PhaseReleasing, expected: chip("in-progress", "label", "Releasing")},
-		{name: "reserved and being released", phase: v1alpha1.PhaseReserved, deleting: true, expected: chip("in-progress", "label", "Releasing")},
-		{name: "expired", phase: v1alpha1.PhaseExpired, expires: -2 * time.Hour, expected: chip("error-circle-o", "label label-red", "Expired")},
-		{name: "reserved past its expiry", phase: v1alpha1.PhaseReserved, expires: -time.Minute, expected: chip("error-circle-o", "label label-red", "Expired")},
+		{name: "no phase yet", expected: chip("in-progress", "label label-blue", "Waiting")},
+		{name: "pending", phase: v1alpha1.PhasePending, reason: v1alpha1.ReasonWaitingForAllocation, expected: chip("in-progress", "label label-blue", "Waiting")},
+		{name: "queued", phase: v1alpha1.PhasePending, reason: v1alpha1.ReasonQueued, expected: chip("in-progress", "label label-blue", "Waiting")},
+		{name: "reserved", phase: v1alpha1.PhaseReserved, expected: chip("ok", "label label-green", "Ready to use")},
+		{name: "releasing", phase: v1alpha1.PhaseReleasing, expected: chip("in-progress", "label", "Freeing the GPU")},
+		{name: "reserved and being released", phase: v1alpha1.PhaseReserved, deleting: true, expected: chip("in-progress", "label", "Freeing the GPU")},
+		{name: "expired", phase: v1alpha1.PhaseExpired, expires: -2 * time.Hour, expected: chip("error-circle-o", "label label-red", "Ending")},
+		{name: "reserved past its expiry", phase: v1alpha1.PhaseReserved, expires: -time.Minute, expected: chip("error-circle-o", "label label-red", "Ending")},
 		{name: "failed", phase: v1alpha1.PhaseFailed, expected: chip("warning-triangle", "label label-red", "Failed")},
-		{name: "lifetime request awaiting approval", phase: v1alpha1.PhaseReserved, request: true, expected: chip("ok", "label label-green", "Reserved")},
-		{name: "lifetime request awaiting approval pending", phase: v1alpha1.PhasePending, request: true, expected: chip("in-progress", "label label-blue", "Pending")},
+		{name: "lifetime request awaiting approval", phase: v1alpha1.PhaseReserved, request: true, expected: chip("ok", "label label-green", "Ready to use")},
+		{name: "lifetime request awaiting approval pending", phase: v1alpha1.PhasePending, request: true, expected: chip("in-progress", "label label-blue", "Waiting")},
 		// The order: releasing, failed, expired, queued.
-		{name: "failed and being released", phase: v1alpha1.PhaseFailed, deleting: true, expected: chip("in-progress", "label", "Releasing")},
+		{name: "failed and being released", phase: v1alpha1.PhaseFailed, deleting: true, expected: chip("in-progress", "label", "Freeing the GPU")},
 		{name: "failed past its expiry", phase: v1alpha1.PhaseFailed, expires: -time.Minute, expected: chip("warning-triangle", "label label-red", "Failed")},
-		{name: "queued without a phase", reason: v1alpha1.ReasonQueued, expected: chip("in-progress", "label label-blue", "Queued")},
+		{name: "queued without a phase", reason: v1alpha1.ReasonQueued, expected: chip("in-progress", "label label-blue", "Waiting")},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -866,6 +866,84 @@ func TestStatusChip(t *testing.T) {
 	}
 }
 
+// TestFailedOffersRequestAgain: a Failed reservation carries one "Request
+// again" link to the request form, pre-filled from it with the query
+// parameters the form already reads (namespace, pool, size or cards, days);
+// no other state offers it.
+func TestFailedOffersRequestAgain(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	now := s.clk.Now()
+	failed := reservedAssignment("team-b", "failed", now.Add(-time.Hour), now.Add(71*time.Hour))
+	failed.Status.Phase = v1alpha1.PhaseFailed
+	s.kube.put(failed)
+	s.kube.put(reservedAssignment("team-b", "fine", now.Add(-time.Hour), now.Add(71*time.Hour)))
+	body := namespacesBody(t, s)
+
+	const link = `<a href="/assign?days=3&amp;namespace=team-b&amp;pool=pool-a&amp;size=20Gi">Request again</a>`
+	if block := assignmentOf(t, body, "team-b", "failed"); strings.Count(block, link) != 1 {
+		t.Errorf("the failed reservation lacks once %s:\n%s", link, block)
+	}
+	if block := assignmentOf(t, body, "team-b", "fine"); strings.Contains(block, "Request again") {
+		t.Errorf("a reservation that did not fail offers Request again:\n%s", block)
+	}
+
+	// The form reads every parameter of the link.
+	form := s.do("GET", "/assign?days=3&namespace=team-b&pool=pool-a&size=20Gi", "alice").Body.String()
+	for _, want := range []string{`name="namespace" value="team-b"`, `value="pool-a" checked`, `<option value="20Gi" selected>`} {
+		if !strings.Contains(form, want) {
+			t.Errorf("the form opened by Request again lacks %s:\n%s", want, mainContent(form))
+		}
+	}
+}
+
+// userWords are the words of the administrator's vocabulary that the pages a
+// user acts on do not use: the request form and My namespaces (the wording
+// proposal, section 3). Raw names, shown under "Raw name", are not words.
+var userWords = regexp.MustCompile(`(?i)\b(pools?|MIG|levels?|quota|cap|team label)\b`)
+
+// accessLevel is the one use of "level" the user pages keep: the name of the
+// namespace's service level, "access level", beside "GPU access withdrawn".
+var accessLevel = regexp.MustCompile(`(?i)access level`)
+
+// TestUserPagesUseNoAdminWords: the request form, in every state it shows a
+// pool, and My namespaces say GPU type, access level and limit, never pool, MIG,
+// level, quota or team label.
+func TestUserPagesUseNoAdminWords(t *testing.T) {
+	t.Parallel()
+	s := quotaFixture(t)
+	levelPool(s) // pool-b opens at a higher level than team-b has
+	setTeamPool(s, func(_ *v1alpha1.GPUTeamSpec, p *v1alpha1.TeamPool) {
+		p.NamespaceCaps = []v1alpha1.NamespaceCap{{Namespace: "team-b", Memory: qty("30Gi")}}
+	}) // a namespace cap shows
+	now := s.clk.Now()
+	failed := reservedAssignment("team-b", "failed", now.Add(-time.Hour), now.Add(71*time.Hour))
+	failed.Status.Phase = v1alpha1.PhaseFailed
+	s.kube.put(failed)
+	for _, path := range []string{"/assign?namespace=team-b", "/assign?namespace=team-b&pool=pool-a", "/assign?namespace=team-b&pool=pool-b", "/assign?namespace=team-b&pool=pool-a&reserved=failed&joined=yes", "/namespaces"} {
+		text := textOf(mainContent(s.do("GET", path, "alice").Body.String()))
+		text = accessLevel.ReplaceAllString(regexp.MustCompile(`pool-[a-z0-9]+`).ReplaceAllString(text, ""), "")
+		if w := userWords.FindString(text); w != "" {
+			t.Errorf("%s says %q:\n%s", path, w, text)
+		}
+	}
+}
+
+// TestFreeingNamesThePodsHoldingIt: a reservation being released says Freeing
+// the GPU and names the pods that still use it.
+func TestFreeingNamesThePodsHoldingIt(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	now := s.clk.Now()
+	going := reservedAssignment("team-b", "going", now.Add(-time.Hour), now.Add(23*time.Hour))
+	going.Status.Phase = v1alpha1.PhaseReleasing
+	s.kube.put(going)
+	block := textOf(assignmentOf(t, namespacesBody(t, s), "team-b", "going"))
+	if want := "Freeing the GPU: it is free for others once the pods using it stop: pod-1, pod-2."; !strings.Contains(block, want) {
+		t.Errorf("the row lacks %q:\n%s", want, block)
+	}
+}
+
 // TestAssignmentTitleRow (step 10d): the title row reads name (monospace),
 // status chip, kind, Lifetime chip, the end date with the time left (decision
 // 37: said once), usage.
@@ -881,9 +959,9 @@ func TestAssignmentTitleRow(t *testing.T) {
 	last := -1
 	for _, part := range []string{
 		`<h4 class="reservation-name">pending</h4>`,
-		`<span class="status status-ok"><span class="label label-green">Reserved</span></span>`,
+		`<span class="status status-ok"><span class="label label-green">Ready to use</span></span>`,
 		// Decision 42: one chip about Lifetime, and the date in the note only.
-		`<span class="label label-blue">Lifetime requested, waiting for an administrator</span>`,
+		`<span class="label label-blue">Waiting for approval, running to its end date</span>`,
 		`<span class="label label-yellow">Idle for 25 h</span>`,
 	} {
 		i := strings.Index(row, part)
@@ -1050,7 +1128,7 @@ func TestExtendSaysWhenLessThanADayIsLeft(t *testing.T) {
 	now := s.clk.Now()
 	nearly := reservedAssignment("team-b", "nearly", now.Add(-time.Hour), now.Add(149*time.Hour)) // 150 h of the 7-day maximum
 	s.kube.put(nearly)
-	const why = "Less than a day can be added: the maximum at level default is 7 days in total."
+	const why = "Less than a day can be added: the maximum for access level default is 7 days in total."
 	block := assignmentOf(t, namespacesBody(t, s), "team-b", "nearly")
 	if strings.Contains(block, "/extend") || !strings.Contains(block, why) || strings.Contains(block, "At the maximum") {
 		t.Errorf("the row offers Extend, or does not say that less than a day is left:\n%s", block)
@@ -1075,7 +1153,7 @@ func TestNamespacesRefusedLifetimeIsFinal(t *testing.T) {
 }
 
 // Round 5 of decision 42: a device that is a whole card by the catalog's
-// rule reads "1 card" under Pool and slice, on My namespaces and on Admin.
+// rule reads "1 card" under GPU type and slice (Pool and slice on Admin).
 func TestWholeCardDeviceReadsCard(t *testing.T) {
 	t.Parallel()
 	s := newAdminServer(t)
@@ -1083,7 +1161,7 @@ func TestWholeCardDeviceReadsCard(t *testing.T) {
 	card := reservedAssignment("team-b", "whole", now.Add(-time.Hour), now.Add(23*time.Hour))
 	card.Spec.Memory = sliceOf("80Gi")
 	s.kube.put(card)
-	if block := assignmentOf(t, namespacesBody(t, s), "team-b", "whole"); !strings.Contains(block, "<dt>Pool and slice</dt><dd>SIM-A 80"+nb+"GB, 1 card</dd>") {
+	if block := assignmentOf(t, namespacesBody(t, s), "team-b", "whole"); !strings.Contains(block, "<dt>GPU type and slice</dt><dd>SIM-A 80"+nb+"GB, 1 card</dd>") {
 		t.Errorf("My namespaces does not call the device a card:\n%s", block)
 	}
 	if row := adminMainRow(t, s.do(http.MethodGet, "/admin", "root").Body.String(), "team-b/whole"); !strings.Contains(row, `<td class="nowrap">SIM-A 80`+nb+`GB, 1 card</td>`) {
@@ -1158,7 +1236,7 @@ func TestNamespaceWithoutATeamListsItsReservationsWithReleaseOnly(t *testing.T) 
 	s.kube.put(reservedAssignment("other", "left", now.Add(-time.Hour), now.Add(5*time.Hour)))
 	left := s.kube.get("other", "left")
 	row := quietRow(t, namespacesBody(t, s), "other")
-	wantInOrder(t, "quiet row", row, `<span class="label">No team yet</span>`, "left", "Reserved",
+	wantInOrder(t, "quiet row", row, `<span class="label">No team yet</span>`, "left", "Ready to use",
 		`href="/namespaces/other/assignments/left/release?uid=`+string(left.UID)+`"`)
 	for _, no := range []string{`id="quota-other"`, "/extend", "/lifetime", "/assign?namespace=other", "<table"} {
 		if strings.Contains(row, no) {
@@ -1167,5 +1245,102 @@ func TestNamespaceWithoutATeamListsItsReservationsWithReleaseOnly(t *testing.T) 
 	}
 	if rec := s.postForm(t, "/namespaces/other/assignments/left/release", "alice", releaseForm(left), true); rec.Code != http.StatusSeeOther || len(s.kube.deleted) != 1 {
 		t.Errorf("release in the namespace without a team: %d, deleted %d", rec.Code, len(s.kube.deleted))
+	}
+}
+
+// TestRequestAgainOnlyWhereTheFormTakesARequest: no link in a namespace the
+// user only views, none in one without an access level (as "Assign a GPU
+// here"), cards= for a request of whole cards.
+func TestRequestAgainOnlyWhereTheFormTakesARequest(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	now := s.clk.Now()
+	fail := func(ns, name string) *v1alpha1.GPUReservation {
+		ga := reservedAssignment(ns, name, now.Add(-time.Hour), now.Add(71*time.Hour))
+		ga.Status.Phase = v1alpha1.PhaseFailed
+		return ga
+	}
+	cards := fail("team-b", "cards")
+	two := int32(2)
+	cards.Spec.Memory, cards.Spec.Cards = nil, &two
+	s.kube.put(cards)
+	s.kube.put(fail("team-c", "viewed"))
+	body := namespacesBody(t, s)
+	if block := assignmentOf(t, body, "team-b", "cards"); !strings.Contains(block, `<a href="/assign?cards=2&amp;days=3&amp;namespace=team-b&amp;pool=pool-a">Request again</a>`) {
+		t.Errorf("whole cards: no Request again with cards=:\n%s", block)
+	}
+	if block := assignmentOf(t, body, "team-c", "viewed"); strings.Contains(block, "Request again") {
+		t.Errorf("a namespace the user only views offers Request again:\n%s", block)
+	}
+	setLevel(s, "team-b", "")
+	if block := assignmentOf(t, namespacesBody(t, s), "team-b", "cards"); strings.Contains(block, "Request again") {
+		t.Errorf("a namespace without an access level offers Request again:\n%s", block)
+	}
+}
+
+// TestWaitingRequestKeepsTheRenewalAndAnUnknownShape: a request held by a
+// closed GPU type says the controller's facts in the user's words, with the
+// renewal the controller holds back and the GPU type by its title, in the
+// banner and in the Status line; a message of an unknown shape is shown as the
+// controller wrote it.
+func TestWaitingRequestKeepsTheRenewalAndAnUnknownShape(t *testing.T) {
+	t.Parallel()
+	const at = "2026-01-02T03:04:05Z"
+	for _, tc := range []struct{ name, msg, want string }{
+		{"known", fmt.Sprintf(pools.NotGrantedMessage, "pool-a", "team-b") + "; the request waits until an administrator grants it or marks it default" +
+			"; renewal pending: spec.duration asks for an expiry at " + at + ", applied once the rule allows it",
+			"Team team-b has no access to GPU type SIM-A 80 GB; the request waits until your portal administrator gives the team access or makes it a default type; " +
+				"a renewal to 2 Jan 03:04 UTC is applied once the rule allows it."}, // the page writes times as it shows them
+		{"unknown", "pool pool-a has a problem nobody foresaw", "pool pool-a has a problem nobody foresaw"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newTestServer(t)
+			now := s.clk.Now()
+			ga := reservedAssignment("team-b", "waiting", now, now.Add(time.Hour))
+			ga.Status.Phase, ga.Status.Device, ga.Status.Team, ga.Status.ExpiresAt, ga.Status.Consumers = v1alpha1.PhasePending, "", "team-b", nil, nil
+			ga.Status.Conditions = []metav1.Condition{
+				{Type: v1alpha1.ConditionReserved, Status: metav1.ConditionFalse, Reason: v1alpha1.ReasonPoolNotOpen, Message: tc.msg},
+				{Type: v1alpha1.ConditionPoolAccess, Status: metav1.ConditionFalse, Reason: v1alpha1.ReasonNotGranted, Message: tc.msg},
+			}
+			s.kube.put(ga)
+			block := textOf(assignmentOf(t, namespacesBody(t, s), "team-b", "waiting"))
+			// The banner and the Status line each carry it.
+			if n := strings.Count(block, tc.want); n != 2 {
+				t.Errorf("%d times %q, want 2:\n%s", n, tc.want, block)
+			}
+			if strings.Contains(block, "not open to this namespace") {
+				t.Errorf("a cause the controller did not state:\n%s", block)
+			}
+		})
+	}
+}
+
+// TestWaitingRequestWithoutAMessageSaysItFromTheReason: a request held by a
+// closed GPU type whose condition has no message still gets its banner, from
+// the reason, with the GPU type by its title.
+func TestWaitingRequestWithoutAMessageSaysItFromTheReason(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, reason, want string }{
+		{"switched off", v1alpha1.ReasonSwitchedOff,
+			"GPU type SIM-A 80 GB is switched off for team team-b; the request waits until your portal administrator switches it on again."},
+		{"not granted", v1alpha1.ReasonNotGranted,
+			"Team team-b has no access to GPU type SIM-A 80 GB; the request waits until your portal administrator gives the team access or makes it a default type."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newTestServer(t)
+			now := s.clk.Now()
+			ga := reservedAssignment("team-b", "waiting", now, now.Add(time.Hour))
+			ga.Status.Phase, ga.Status.Device, ga.Status.Team, ga.Status.ExpiresAt, ga.Status.Consumers = v1alpha1.PhasePending, "", "team-b", nil, nil
+			ga.Status.Conditions = []metav1.Condition{
+				{Type: v1alpha1.ConditionReserved, Status: metav1.ConditionFalse, Reason: v1alpha1.ReasonPoolNotOpen},
+				{Type: v1alpha1.ConditionPoolAccess, Status: metav1.ConditionFalse, Reason: tc.reason},
+			}
+			s.kube.put(ga)
+			if block := textOf(assignmentOf(t, namespacesBody(t, s), "team-b", "waiting")); !strings.Contains(block, tc.want) {
+				t.Errorf("no banner %q:\n%s", tc.want, block)
+			}
+		})
 	}
 }

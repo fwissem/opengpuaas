@@ -72,8 +72,8 @@ func TestTableHeaders(t *testing.T) {
 	want := map[string][][]string{
 		// The Inventory has no table (decision 37): a line and a bar per card.
 		"alice /inventory": nil,
-		"alice /namespaces": {{"Pool", "Access", "Team used", "Limit", "Remaining", "Lifetime: used of limit"},
-			{"Name", "Pool and slice", "From", "To", "Ended"}},
+		"alice /namespaces": {{"GPU type", "Access", "Team used", "Limit", "Remaining", "Lifetime: used of limit"},
+			{"Name", "GPU type and slice", "From", "To", "Ended"}},
 		"alice /billing": {append([]string{"Namespace"}, figures...)},
 		"root /admin": {
 			{"Namespace / name", "Requester", "Pool and slice", "Status", "Usage", "Ends", "Actions"},
@@ -187,7 +187,7 @@ func TestNamesDoNotWrap(t *testing.T) {
 		// The label goes under the name, and a name longer than the card
 		// scrolls inside it.
 		"root /admin/approvals": {`<div class="table-scroll">`,
-			`<th scope="row"><span class="nowrap">team-b/wanted</span><div><span class="label label-blue">Lifetime requested</span></div></th>`,
+			`<th scope="row"><span class="nowrap">team-b/wanted</span><div><span class="label label-blue">Waiting for approval</span></div></th>`,
 			`<td class="nowrap">team-b</td>`},
 		"root /admin/namespaces":    {`<td class="nowrap">team-b</td>`},
 		"root /admin/teams":         {`<div class="nowrap">team-b</div>`},

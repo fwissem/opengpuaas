@@ -155,16 +155,13 @@ func TestAssignJoinsWaitingList(t *testing.T) {
 	if rec.Code != http.StatusSeeOther || len(s.kube.created) != 1 {
 		t.Fatalf("POST on a full size: %d (created %d) %s", rec.Code, len(s.kube.created), textOf(mainContent(rec.Body.String())))
 	}
-	if c := rec.Result().Cookies(); len(c) == 0 || c[0].Value != "waiting" {
-		t.Errorf("flash = %v, want waiting", c)
-	}
-	if !strings.Contains(flashTexts["waiting"], "waiting list") || !strings.Contains(flashTexts["waiting"], "time runs while it waits") {
-		t.Errorf("the waiting flash says %q", flashTexts["waiting"])
+	if joined, ok := landedOnRequest(rec); !ok || !joined {
+		t.Errorf("a request on a full size: %d Location %q, want the request page marked joined", rec.Code, rec.Header().Get("Location"))
 	}
 	// A size with a free device is requested as before.
 	rec = s.postForm(t, routeAssign, "alice", daysForm("team-b", "pool-a", "20Gi", "1"), true)
-	if c := rec.Result().Cookies(); rec.Code != http.StatusSeeOther || len(c) == 0 || c[0].Value != "assigned" {
-		t.Errorf("a free size: %d %v", rec.Code, c)
+	if joined, ok := landedOnRequest(rec); !ok || joined {
+		t.Errorf("a free size: %d Location %q", rec.Code, rec.Header().Get("Location"))
 	}
 }
 
@@ -181,8 +178,8 @@ func TestAssignWholeCardsJoinWaitingList(t *testing.T) {
 		t.Errorf("the cards note lacks %q:\n%s", want, body)
 	}
 	rec := s.postForm(t, routeAssign, "alice", cardsForm("team-b", "pool-a", "2", "1h"), true)
-	if c := rec.Result().Cookies(); rec.Code != http.StatusSeeOther || len(s.kube.created) != 1 || len(c) == 0 || c[0].Value != "waiting" {
-		t.Errorf("two cards with one free: %d (created %d) %v", rec.Code, len(s.kube.created), c)
+	if joined, ok := landedOnRequest(rec); !ok || !joined || len(s.kube.created) != 1 {
+		t.Errorf("two cards with one free: %d (created %d) Location %q", rec.Code, len(s.kube.created), rec.Header().Get("Location"))
 	}
 }
 

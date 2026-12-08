@@ -97,7 +97,7 @@ func TestAdminApprovalsPageListsTheWaitingRequests(t *testing.T) {
 	}
 	body := rec.Body.String()
 	text := textOf(mainContent(body))
-	for _, want := range []string{"wanted", "Lifetime requested", "team-b", "gold", "alice", "40 GB left of 40 GB"} {
+	for _, want := range []string{"wanted", "Waiting for approval", "team-b", "gold", "alice", "40 GB left of 40 GB"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the queue lacks %q:\n%s", want, text)
 		}

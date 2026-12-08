@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"html/template"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -56,6 +57,20 @@ const (
 	endsInWithin = 3 * day
 	// maxMessageLength bounds a status or API message shown on a page.
 	maxMessageLength = 1024
+)
+
+// The words of the status chip, for every page that shows a reservation's
+// state (the wording proposal, section 3). They are display words: the phase
+// in the API keeps its names.
+const (
+	statusWaiting = "Waiting"
+	statusReady   = "Ready to use"
+	statusEnding  = "Ending"
+	statusFreeing = "Freeing the GPU"
+	statusFailed  = "Failed"
+	// chipAwaitingApproval is the chip of a Lifetime request nobody decided
+	// yet; the note beside it says the end date.
+	chipAwaitingApproval = "Waiting for approval, running to its end date"
 )
 
 // ConsumerPod is a pod that uses a reservation, and its node.
@@ -158,9 +173,15 @@ type AssignmentView struct {
 	// Status is the word of the reservation's status chip, StatusClass its
 	// label colour and StatusIcon the name of its pficon (in-progress, ok,
 	// error-circle-o, warning-triangle), the suffix of its status- class.
-	Status       string `json:"-"`
-	StatusClass  string `json:"-"`
-	StatusIcon   string `json:"-"`
+	Status      string `json:"-"`
+	StatusClass string `json:"-"`
+	StatusIcon  string `json:"-"`
+	// Freeing tells that the chip says so (the GPU is being freed); the
+	// pages show no end and no usage for it.
+	Freeing bool `json:"-"`
+	// RequestAgain is the link of a Failed reservation's "Request again":
+	// the request form filled from it; "" for any other state.
+	RequestAgain string `json:"-"`
 	DeleteText   string `json:"-"`
 	StopText     string `json:"-"`
 	StopNow      bool   `json:"-"` // the pods' stop date has come: they are being stopped now (round 6)
@@ -456,9 +477,9 @@ func formatDuration(d time.Duration) string { return reservation.Format(d) }
 func extendAtMax(current, maximum time.Duration, level string) string {
 	switch {
 	case current >= maximum:
-		return "At the maximum of level " + level + " (" + daysText(maximum) + " in total)."
+		return "At the maximum for access level " + level + " (" + daysText(maximum) + " in total)."
 	case (maximum-current)/day < 1:
-		return "Less than a day can be added: the maximum at level " + level + " is " + daysText(maximum) + " in total."
+		return "Less than a day can be added: the maximum for access level " + level + " is " + daysText(maximum) + " in total."
 	}
 	return ""
 }
@@ -578,7 +599,7 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 	if st.Phase == v1alpha1.PhaseExpired {
 		v.Expired, v.Expiring = true, false
 	}
-	v.Status, v.StatusClass, v.StatusIcon = statusChip(st.Phase, v.Reason, v.Expired, v.Deleting)
+	v.Status, v.StatusClass, v.StatusIcon = statusChip(st.Phase, v.Expired, v.Deleting)
 	// A Failed reservation with a date was refused for good: the controller
 	// deletes it then (F3).
 	if st.DeleteAfter != nil && (v.Expired || v.Deleting || st.Phase == v1alpha1.PhaseFailed) {
@@ -605,7 +626,7 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 	if notice := reclaimedNotice(a); notice != "" {
 		v.Notice, v.Reclaimed = notice, true
 	}
-	v.Holds = renewalHolds(a, v.ExpiresText)
+	v.Holds = renewalHolds(a, v.ExpiresText, func(pool string) string { return poolTitle(cat, pool) })
 	v.CardUnhealthy = meta.IsStatusConditionFalse(a.Status.Conditions, v1alpha1.ConditionCardHealthy)
 	var current time.Duration
 	if a.Spec.Duration != nil {
@@ -659,7 +680,7 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 	if v.CanRenew && durationHeld == "" && !v.Lifetime && timed.Maximum > 0 && current > 0 {
 		v.ExtendMax = int((timed.Maximum - current) / day)
 		// The days still addable, in days (decision 42).
-		v.ExtendBound = fmt.Sprintf("You can add up to %d more %s; the maximum at level %s is %s in total.",
+		v.ExtendBound = fmt.Sprintf("You can add up to %d more %s; the maximum for access level %s is %s in total.",
 			v.ExtendMax, dayWord(v.ExtendMax), level, daysText(timed.Maximum))
 		v.ExtendAtMax = extendAtMax(current, timed.Maximum, level)
 		// The card's maintenance date, when it comes first: the controller
@@ -689,8 +710,10 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 	if v.Waiting = waitingOf(a); v.Waiting != nil && !v.Expired {
 		// One word for the wait on every page (decision 42), in the
 		// neutral colour of a request in progress.
-		v.Status, v.StatusClass, v.StatusIcon = "Waiting", "label-blue", "in-progress"
+		v.Status, v.StatusClass, v.StatusIcon = statusWaiting, "label-blue", "in-progress"
 	}
+	v.Freeing = v.Status == statusFreeing
+	v.RequestAgain = requestAgainLink(a, writable)
 	// The state in the portal's words (decision 42): a reservation in flight
 	// offers neither the pod snippet nor Extend nor Request Lifetime. A
 	// Pending request held for an administrator (an unknown size, a mode
@@ -721,13 +744,21 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 
 // statusText is the status line of My namespaces: nothing for a Reserved
 // one (the chips and the device say it), one sentence for a waiting one with
-// the pool's display name, "Being released" for a releasing one, "Pending"
-// for one not placed yet, else the controller's message without its reason
-// code. The raw names stay under "Raw names".
+// the GPU type's display name, "Freeing the GPU" (with the pods that still
+// hold it) for a releasing one, nothing for one not placed yet, else the
+// controller's message without its reason code. The raw names stay under
+// "Raw names".
 func statusText(v *AssignmentView, releasing bool) string {
 	switch {
 	case releasing:
-		return "Being released: the GPU goes back to the pool."
+		if len(v.ConsumerPods) == 0 {
+			return statusFreeing + ": it is free for others in a moment."
+		}
+		pods := make([]string, len(v.ConsumerPods))
+		for i, p := range v.ConsumerPods {
+			pods[i] = p.Name
+		}
+		return statusFreeing + ": it is free for others once the pods using it stop: " + strings.Join(pods, ", ") + "."
 	case v.Reason == v1alpha1.ReasonNoCapacity:
 		// Only the size asked for is taken, and the pool may have free
 		// slices of other sizes: never "the pool is full".
@@ -735,7 +766,7 @@ func statusText(v *AssignmentView, releasing bool) string {
 		switch {
 		case strings.HasPrefix(v.Message, fmt.Sprintf(pools.NoDeviceNowMessage, v.Pool)):
 			// Its GPU node down or its cards re-cut (decision 57).
-			s = "Pool " + v.PoolTitle + " has no device of this size online at the moment. Your reservation keeps its place"
+			s = "GPU type " + v.PoolTitle + " has no device of this size online at the moment. Your reservation keeps its place"
 		case v.Cards == 1:
 			s = "No node has a free whole card; your reservation waits for a release"
 		case v.Cards > 1:
@@ -747,8 +778,17 @@ func statusText(v *AssignmentView, releasing bool) string {
 			s += fmt.Sprintf(": position %d in the waiting list (best effort)", w.Position)
 		}
 		return s + "; its time runs while it waits."
+	case v.Reason == v1alpha1.ReasonPoolNotOpen && v.Message != "":
+		// The controller's words name the pool, the levels and the label;
+		// a shape the portal does not know stays as it is.
+		return accessHoldText(v.Message, func(pool string) string {
+			if pool == v.Pool {
+				return v.PoolTitle
+			}
+			return pool
+		})
 	case v.Reason == "" || v.Reason == v1alpha1.ReasonReserved || v.Reason == v1alpha1.ReasonWaitingForAllocation:
-		// The chip says Reserved or Pending.
+		// The chip says Ready to use or Waiting.
 		return ""
 	}
 	return v.Message
@@ -793,7 +833,7 @@ func durationNotAllowedText(ga *v1alpha1.GPUReservation, level string, timed res
 		return ""
 	}
 	if ga.Spec.Duration != nil && timed.Maximum > 0 && ga.Spec.Duration.Duration > timed.Maximum {
-		return fmt.Sprintf("The maximum of level %s was lowered: it keeps its end date and cannot be extended.", level)
+		return fmt.Sprintf("The maximum for access level %s was lowered: it keeps its end date and cannot be extended.", level)
 	}
 	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionDurationAllowed); c != nil && c.Status == metav1.ConditionFalse {
 		// The controller's verdict when the portal cannot see it.
@@ -802,28 +842,47 @@ func durationNotAllowedText(ga *v1alpha1.GPUReservation, level string, timed res
 	return ""
 }
 
+// requestAgainLink is the request form filled from a Failed reservation of a
+// user who may deploy in its namespace, by the query parameters the form
+// reads: namespace, pool, size or cards, and the duration in whole days when
+// it is one. "" for every other state. The form still checks everything: a
+// link grants nothing.
+func requestAgainLink(a *v1alpha1.GPUReservation, writable bool) string {
+	if !writable || a.Status.Phase != v1alpha1.PhaseFailed || !a.DeletionTimestamp.IsZero() {
+		return ""
+	}
+	q := url.Values{fieldNamespace: {a.Namespace}, fieldPool: {a.Spec.Pool}}
+	if n, whole := a.Spec.WholeCards(); whole {
+		q.Set(fieldCards, strconv.Itoa(int(n)))
+	} else {
+		q.Set(fieldSize, a.Spec.Memory.String())
+	}
+	if d := a.Spec.Duration; d != nil && d.Duration >= day && d.Duration%day == 0 {
+		q.Set(fieldDays, strconv.Itoa(int(d.Duration/day)))
+	}
+	return routeAssign + "?" + q.Encode()
+}
+
 // statusChip is the word, label colour and pficon glyph of a reservation's
 // status chip (design direction A): releasing (deleted, or phase Releasing)
-// first, then failed, expired, queued, new, reserved and pending.
-func statusChip(phase v1alpha1.GPUReservationPhase, reason string, expired, deleting bool) (word, class, icon string) {
+// first, then failed, expired, new or pending (queued too), reserved. The
+// words are the page's, mapped here from the phase at render time; the API's
+// phases are unchanged (the wording proposal, section 3).
+func statusChip(phase v1alpha1.GPUReservationPhase, expired, deleting bool) (word, class, icon string) {
 	switch {
 	case deleting || phase == v1alpha1.PhaseReleasing:
-		return "Releasing", "", "in-progress"
+		return statusFreeing, "", "in-progress"
 	case phase == v1alpha1.PhaseFailed:
-		return "Failed", "label-red", "warning-triangle"
+		return statusFailed, "label-red", "warning-triangle"
 	case expired:
 		// The red label of 10a, capitalised here like every status word
 		// (decision 37: the stylesheet no longer does it).
-		return "Expired", "label-red", "error-circle-o"
-	case reason == v1alpha1.ReasonQueued && (phase == "" || phase == v1alpha1.PhasePending):
-		return "Queued", "label-blue", "in-progress"
-	case phase == "":
-		// Not placed yet: the Help's word (decision 42).
-		return "Pending", "label-blue", "in-progress"
+		return statusEnding, "label-red", "error-circle-o"
+	case phase == "" || phase == v1alpha1.PhasePending:
+		// Not placed yet, or queued: one word for the wait.
+		return statusWaiting, "label-blue", "in-progress"
 	case phase == v1alpha1.PhaseReserved:
-		return "Reserved", "label-green", "ok"
-	case phase == v1alpha1.PhasePending:
-		return "Pending", "label-blue", "in-progress"
+		return statusReady, "label-green", "ok"
 	}
 	// A phase this portal does not know yet: its own word.
 	return string(phase), "label-blue", "in-progress"
@@ -885,7 +944,7 @@ func (v *AssignmentView) lifetimeChip(a *v1alpha1.GPUReservation) {
 			v.LifetimeText += " on " + c.LastTransitionTime.UTC().Format(timeFormat)
 		}
 	case ap == nil:
-		v.Chip, v.ChipClass = "Lifetime requested, waiting for an administrator", "label-blue"
+		v.Chip, v.ChipClass = chipAwaitingApproval, "label-blue"
 		v.ChipNote, v.EndsSaid = "Runs as Timed until "+until+" unless an administrator approves it.", true
 	case ap.Decision == v1alpha1.DecisionRefused:
 		// Refused, it is a Timed reservation: the chip carries the reason
@@ -896,7 +955,7 @@ func (v *AssignmentView) lifetimeChip(a *v1alpha1.GPUReservation) {
 		v.ChipNote = "A refusal is final for this reservation: to ask again, make a new reservation."
 	default:
 		v.Chip, v.ChipClass = "Approved, waiting for room in the team's lifetime limit", "label-orange"
-		v.ChipNote, v.EndsSaid = "Runs as Timed until "+until+"; it becomes Lifetime when the team's lifetime limit in the pool has room.", true
+		v.ChipNote, v.EndsSaid = "Runs as Timed until "+until+"; it becomes Lifetime when the team's lifetime limit in this GPU type has room.", true
 		if c := meta.FindStatusCondition(a.Status.Conditions, v1alpha1.ConditionLifetime); c != nil && c.Reason != v1alpha1.ReasonOverLifetimeLimit {
 			// Approved but held by another rule: the controller's words.
 			v.Chip = "Approved, not active yet"
@@ -1303,6 +1362,9 @@ func (s *Server) addTeams(ctx context.Context, views []NamespaceView, keys teams
 			a := &v.Assignments[i]
 			if j := slices.IndexFunc(v.Pools, func(p TeamPoolView) bool { return p.Pool == a.Pool }); j >= 0 {
 				a.LifetimeNote = v.Pools[j].lifetimeNote()
+			}
+			if v.NoLevel != "" {
+				a.RequestAgain = "" // as "Assign a GPU here": the form takes no request there
 			}
 		}
 		v.OthersHere = slices.ContainsFunc(snap.Namespaces(m.Team), func(ns string) bool { return ns != v.Name })

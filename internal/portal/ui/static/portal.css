@@ -754,6 +754,9 @@ input[type="radio"], input[type="checkbox"] { accent-color: var(--gp-accent); }
 /* Reserve a GPU: step 1 and step 2 side by side from 1,200px. */
 .steps-row { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0 var(--gp-gutter); align-items: start; }
 .form > p.muted:first-of-type { margin: 0 0 var(--gp-s3); }
+/* The disclosure of the Reserve a GPU forms: its fields keep the form's rhythm. */
+.form .more-options { margin: var(--gp-s3) 0; }
+.form .more-options[open] > summary { margin-block-end: var(--gp-s2); }
 @media (min-width: 1200px) { .steps-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
 /* The pool radios as selectable rows. */
 .form fieldset.pools .choice {
