@@ -448,9 +448,15 @@ func renewalHolds(ga *v1alpha1.GPUReservation, expires string, title func(pool s
 		case c.Status == metav1.ConditionFalse && waiting:
 			// The controller's words name the levels, the namespace and the
 			// label key, which the portal does not read (7k5): said in the
-			// user's words, with the same facts; none without a message.
-			if c.Message != "" {
+			// user's words, with the same facts; without a message, from
+			// the reason.
+			switch {
+			case c.Message != "":
 				out = append(out, accessHoldText(c.Message, title))
+			case c.Reason == v1alpha1.ReasonSwitchedOff:
+				out = append(out, "GPU type "+title(ga.Spec.Pool)+" is switched off for team "+ga.Status.Team+"; the request waits until your portal administrator switches it on again.")
+			default:
+				out = append(out, "Team "+ga.Status.Team+" has no access to GPU type "+title(ga.Spec.Pool)+"; the request waits until your portal administrator gives the team access or makes it a default type.")
 			}
 		case c.Status == metav1.ConditionFalse && c.Reason == v1alpha1.ReasonSwitchedOff:
 			out = append(out, lead+", cannot be renewed: the GPU type is switched off for the team.")

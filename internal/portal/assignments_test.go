@@ -1315,3 +1315,32 @@ func TestWaitingRequestKeepsTheRenewalAndAnUnknownShape(t *testing.T) {
 		})
 	}
 }
+
+// TestWaitingRequestWithoutAMessageSaysItFromTheReason: a request held by a
+// closed GPU type whose condition has no message still gets its banner, from
+// the reason, with the GPU type by its title.
+func TestWaitingRequestWithoutAMessageSaysItFromTheReason(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, reason, want string }{
+		{"switched off", v1alpha1.ReasonSwitchedOff,
+			"GPU type SIM-A 80 GB is switched off for team team-b; the request waits until your portal administrator switches it on again."},
+		{"not granted", v1alpha1.ReasonNotGranted,
+			"Team team-b has no access to GPU type SIM-A 80 GB; the request waits until your portal administrator gives the team access or makes it a default type."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newTestServer(t)
+			now := s.clk.Now()
+			ga := reservedAssignment("team-b", "waiting", now, now.Add(time.Hour))
+			ga.Status.Phase, ga.Status.Device, ga.Status.Team, ga.Status.ExpiresAt, ga.Status.Consumers = v1alpha1.PhasePending, "", "team-b", nil, nil
+			ga.Status.Conditions = []metav1.Condition{
+				{Type: v1alpha1.ConditionReserved, Status: metav1.ConditionFalse, Reason: v1alpha1.ReasonPoolNotOpen},
+				{Type: v1alpha1.ConditionPoolAccess, Status: metav1.ConditionFalse, Reason: tc.reason},
+			}
+			s.kube.put(ga)
+			if block := textOf(assignmentOf(t, namespacesBody(t, s), "team-b", "waiting")); !strings.Contains(block, tc.want) {
+				t.Errorf("no banner %q:\n%s", tc.want, block)
+			}
+		})
+	}
+}
