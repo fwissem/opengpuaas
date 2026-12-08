@@ -74,3 +74,24 @@ spec:
           annotations:
             summary: No portal reports the namespace label fence
             description: No portal has read namespace-label-fence for 15 minutes (the portal is down, or its read fails; its log says why), so the alert on a missing fence cannot fire.
+        # 6. The parameter ConfigMap of gpureservation-policy is missing
+        # (decision 67): every GPUReservation create and update is refused.
+        # Only the controller's leader serves the series, once it has read.
+        - alert: OpenGPUaaSPolicyParamsMissing
+          expr: max(opengpuaas_policy_params_present) == 0
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: The policy parameter ConfigMap is missing
+            description: opengpuaas-policy-params is gone, so gpureservation-policy refuses every GPUReservation create and update. Run scripts/install.sh with the overlay again (the operator re-creates it by itself); the administrator guide, "The policy parameters", says how.
+        # 7. No controller reports the parameter ConfigMap (the controller is
+        # down, has no leader, or has not read it yet): alert 6 cannot fire.
+        - alert: OpenGPUaaSPolicyParamsUnknown
+          expr: absent(opengpuaas_policy_params_present)
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: No controller reports the policy parameter ConfigMap
+            description: No controller leader has reported opengpuaas-policy-params for 15 minutes (the controller is down or has no leader; its log says why), so the alert on a missing parameter ConfigMap cannot fire.
