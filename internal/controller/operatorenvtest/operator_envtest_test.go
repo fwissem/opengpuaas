@@ -1952,9 +1952,6 @@ func testUnprotectedDeviceClasses(t *testing.T) {
 		if !exists(t, &corev1.ConfigMap{}, client.ObjectKey{Namespace: appNS, Name: operator.PolicyParamsConfigMap}) {
 			t.Fatal("the deleted parameter ConfigMap was not repaired while the gate holds on an installed system")
 		}
-		if !exists(t, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}, client.ObjectKey{Name: paramsGuardPolicy}) {
-			t.Fatal("the deleted binding of " + paramsGuardPolicy + " was not repaired while the gate holds on an installed system")
-		}
 		if exists(t, &appsv1.Deployment{}, client.ObjectKey{Namespace: appNS, Name: operator.ProxyDeployment}) {
 			t.Fatal("the operator applied a Deployment while an unprotected DeviceClass exists")
 		}

@@ -167,7 +167,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// Deletion bumps the generation too; the operator's own status
 		// writes do not trigger a reconcile.
 		For(&v1alpha1.OpenGPUaaS{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
-		Watches(&corev1.ConfigMap{}, paramsHandler, builder.WithPredicates(paramsDeleted)).
+		Watches(&corev1.ConfigMap{}, paramsHandler, builder.WithPredicates(r.paramsDeleted())).
 		Complete(r)
 }
 

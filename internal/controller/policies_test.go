@@ -770,6 +770,34 @@ func TestPolicyParamsProtection(t *testing.T) {
 	})
 	wantAllowed(t, "delete by the namespace controller", del(nsController, key.Namespace, key.Name))
 
+	// The break-glass: whoever may change the parameters labels the
+	// ConfigMap opengpuaas.io/allow-delete=true, an update the guard checks
+	// like any other, and then whoever may change the parameters may delete
+	// it. The binding stays, so creates and updates stay guarded.
+	label := func(c client.Client, value any) error {
+		patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"labels": map[string]any{paramsDeleteLabel: value}}})
+		if err != nil {
+			return err
+		}
+		return c.Patch(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name}}, client.RawPatch(types.MergePatchType, patch))
+	}
+	wantDenied(t, "the delete label set by a ConfigMap editor", label(editor, "true"), paramsDenial)
+	if err := label(adminClient, "true"); err != nil {
+		t.Fatalf("set the delete label: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := label(adminClient, nil); err != nil {
+			t.Errorf("remove the delete label: %v", err)
+		}
+	})
+	wantAllowed(t, "delete by a cluster admin once labelled", del(adminClient, key.Namespace, key.Name))
+	wantAllowed(t, "delete by a policy administrator once labelled", del(policyAdmin, key.Namespace, key.Name))
+	wantDenied(t, "delete by a ConfigMap editor once labelled", del(editor, key.Namespace, key.Name), paramsDeleteDenial)
+	if err := label(adminClient, nil); err != nil {
+		t.Fatalf("remove the delete label: %v", err)
+	}
+	wantDenied(t, "delete by a cluster admin once unlabelled", del(adminClient, key.Namespace, key.Name), paramsDeleteDenial)
+
 	// Never closed for another ConfigMap: another name in the namespace,
 	// and the same name in another namespace.
 	other := policyNamespace(t, false, nil)
@@ -790,6 +818,10 @@ func TestPolicyParamsProtection(t *testing.T) {
 // paramsDeleteDenial is the message of policy-params-protection for a
 // delete.
 const paramsDeleteDenial = "the GPU portal policy parameters cannot be deleted: without them every GPUReservation create and update is refused"
+
+// paramsDeleteLabel, set to "true" on the parameter ConfigMap, is the
+// break-glass that lets whoever may change the parameters delete it.
+const paramsDeleteLabel = "opengpuaas.io/allow-delete"
 
 // conformingPod is an allocation pod as the controller builds it.
 func conformingPod(t *testing.T, ns string) *corev1.Pod {

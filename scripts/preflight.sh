@@ -943,9 +943,12 @@ check_device_plugin() { # drivers: the pool drivers, comma-separated, empty for 
 # policy is bound a missing ConfigMap refuses every GPUReservation create
 # and update in the cluster. Read from the binding's paramRef, so it holds
 # for any overlay and for the operator's install alike. Before the install
-# (no binding) there is nothing to check; when install.sh runs the
-# preflight (PREFLIGHT_INSTALLING=1) a missing ConfigMap only warns, since
-# that install re-creates it.
+# (no binding) there is nothing to check. Once installed, the binding of
+# policy-params-protection must be there too (without it the parameters are
+# unguarded), and the break-glass label opengpuaas.io/allow-delete=true
+# left on the ConfigMap warns. When install.sh runs the preflight
+# (PREFLIGHT_INSTALLING=1) a missing ConfigMap or guard binding only warns,
+# since that install re-creates them.
 check_policy_params() {
   if ! pp_ref="$(oc get validatingadmissionpolicybinding gpureservation-policy --ignore-not-found -o 'jsonpath={.spec.paramRef.namespace}/{.spec.paramRef.name}' 2>/dev/null)"; then
     warn "policy parameters: cannot read the binding gpureservation-policy"
@@ -962,10 +965,25 @@ check_policy_params() {
     warn "policy parameters: the binding gpureservation-policy names no ConfigMap (paramRef $pp_ref)"
     return
   fi
-  if ! pp_found="$(oc -n "$pp_ns" get configmap "$pp_name" --ignore-not-found -o name 2>/dev/null)"; then
+  pp_guarded=0
+  if ! pp_guard="$(oc get validatingadmissionpolicybinding policy-params-protection --ignore-not-found -o name 2>/dev/null)"; then
+    warn "policy parameters: cannot read the binding policy-params-protection"
+  elif [ -n "$(printf '%s' "$pp_guard" | tr -d '\r')" ]; then
+    pp_guarded=1
+  elif [ "${PREFLIGHT_INSTALLING:-}" = 1 ]; then
+    warn "policy parameters: the binding policy-params-protection is missing: this install re-creates it"
+  else
+    fail "policy parameters: the binding policy-params-protection is missing: the parameters of gpureservation-policy are unguarded (any writer of ConfigMaps in $pp_ns may change or delete them). Run scripts/install.sh with your overlay again; the operator re-creates it by itself"
+  fi
+  if ! pp_found="$(oc -n "$pp_ns" get configmap "$pp_name" --ignore-not-found -o 'jsonpath={.metadata.name}{" "}{.metadata.labels.opengpuaas\.io/allow-delete}' 2>/dev/null)"; then
     warn "policy parameters: cannot read the ConfigMap $pp_ns/$pp_name"
   elif [ -n "$(printf '%s' "$pp_found" | tr -d '\r')" ]; then
-    pass "policy parameters: ConfigMap $pp_ns/$pp_name is there"
+    pp_label="$(printf '%s' "${pp_found#* }" | tr -d '\r')"
+    if [ "$pp_label" = true ]; then
+      warn "policy parameters: ConfigMap $pp_ns/$pp_name carries opengpuaas.io/allow-delete=true, the break-glass that lets whoever may change it delete it; remove the label (oc -n $pp_ns label configmap $pp_name opengpuaas.io/allow-delete-)"
+    elif [ "$pp_guarded" -eq 1 ]; then
+      pass "policy parameters: ConfigMap $pp_ns/$pp_name is there, guarded by policy-params-protection"
+    fi
   elif [ "${PREFLIGHT_INSTALLING:-}" = 1 ]; then
     warn "policy parameters: ConfigMap $pp_ns/$pp_name is missing: every GPUReservation create and update is refused until this install re-creates it"
   else

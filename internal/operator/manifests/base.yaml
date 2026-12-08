@@ -5272,11 +5272,15 @@ spec:
       resources:
       - configmaps
   validations:
-  - expression: request.operation != "DELETE"
+  - expression: |-
+      request.operation != "DELETE" || (has(oldObject.metadata.labels) && "opengpuaas.io/allow-delete" in oldObject.metadata.labels &&
+
+        oldObject.metadata.labels["opengpuaas.io/allow-delete"] == "true" &&
+        authorizer.group("admissionregistration.k8s.io").resource("validatingadmissionpolicies")
+          .name("gpureservation-policy").check("update").allowed())
     message: 'the GPU portal policy parameters cannot be deleted: without them every
-      GPUReservation create and update is refused. A cluster administrator who must
-      remove them deletes the ValidatingAdmissionPolicyBinding policy-params-protection
-      first'
+      GPUReservation create and update is refused. Whoever may change them and must
+      remove them labels the ConfigMap opengpuaas.io/allow-delete=true first'
     reason: Forbidden
   - expression: |-
       request.operation == "DELETE" || authorizer.group("admissionregistration.k8s.io").resource("validatingadmissionpolicies")

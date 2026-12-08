@@ -10,10 +10,12 @@ import (
 
 // TestPreflightPolicyParams runs check 24 alone (decision 67, audit R-2)
 // against a stub oc: once gpureservation-policy is bound, a missing
-// parameter ConfigMap fails (every reservation is refused), or warns when
-// install.sh runs the preflight, since that install re-creates it; before
-// the install, and with the ConfigMap there, it passes; a read that fails
-// warns.
+// parameter ConfigMap fails (every reservation is refused), and so does a
+// missing binding of policy-params-protection (the parameters unguarded);
+// both only warn when install.sh runs the preflight, since that install
+// re-creates them. The break-glass label left on the ConfigMap warns.
+// Before the install, and with everything there, it passes; a read that
+// fails warns.
 func TestPreflightPolicyParams(t *testing.T) {
 	bash, err := exec.LookPath("bash")
 	if err != nil {
@@ -23,27 +25,38 @@ func TestPreflightPolicyParams(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const bound = "echo opengpuaas/opengpuaas-policy-params"
+	const (
+		bound   = "echo opengpuaas/opengpuaas-policy-params"
+		present = "echo 'opengpuaas-policy-params '"
+		armed   = "echo 'opengpuaas-policy-params true'"
+		guarded = "echo validatingadmissionpolicybinding.admissionregistration.k8s.io/policy-params-protection"
+	)
 	tests := []struct {
 		name       string
 		binding    string // what the stub does for the binding of gpureservation-policy
-		configMap  string // and for the ConfigMap
+		configMap  string // for the ConfigMap
+		guard      string // for the binding of policy-params-protection
 		installing bool
 		want       string
 		fails      int
 	}{
-		{"before the install", ":", "exit 1", false, "PASS  policy parameters: gpureservation-policy is not bound yet", 0},
-		{"present", bound, "echo configmap/opengpuaas-policy-params", false, "PASS  policy parameters: ConfigMap opengpuaas/opengpuaas-policy-params is there", 0},
-		{"missing", bound, ":", false, "FAIL  policy parameters: ConfigMap opengpuaas/opengpuaas-policy-params is missing: gpureservation-policy refuses every GPUReservation create and update", 1},
-		{"missing while install.sh runs", bound, ":", true, "WARN  policy parameters: ConfigMap opengpuaas/opengpuaas-policy-params is missing: every GPUReservation create and update is refused until this install re-creates it", 0},
-		{"the binding cannot be read", "exit 1", "exit 1", false, "WARN  policy parameters: cannot read the binding gpureservation-policy", 0},
-		{"the ConfigMap cannot be read", bound, "exit 1", false, "WARN  policy parameters: cannot read the ConfigMap opengpuaas/opengpuaas-policy-params", 0},
+		{"before the install", ":", "exit 1", "exit 1", false, "PASS  policy parameters: gpureservation-policy is not bound yet", 0},
+		{"present", bound, present, guarded, false, "PASS  policy parameters: ConfigMap opengpuaas/opengpuaas-policy-params is there, guarded by policy-params-protection", 0},
+		{"missing", bound, ":", guarded, false, "FAIL  policy parameters: ConfigMap opengpuaas/opengpuaas-policy-params is missing: gpureservation-policy refuses every GPUReservation create and update", 1},
+		{"missing while install.sh runs", bound, ":", guarded, true, "WARN  policy parameters: ConfigMap opengpuaas/opengpuaas-policy-params is missing: every GPUReservation create and update is refused until this install re-creates it", 0},
+		{"unguarded", bound, present, ":", false, "FAIL  policy parameters: the binding policy-params-protection is missing", 1},
+		{"unguarded while install.sh runs", bound, present, ":", true, "WARN  policy parameters: the binding policy-params-protection is missing: this install re-creates it", 0},
+		{"the break-glass label left", bound, armed, guarded, false, "WARN  policy parameters: ConfigMap opengpuaas/opengpuaas-policy-params carries opengpuaas.io/allow-delete=true", 0},
+		{"the binding cannot be read", "exit 1", "exit 1", "exit 1", false, "WARN  policy parameters: cannot read the binding gpureservation-policy", 0},
+		{"the ConfigMap cannot be read", bound, "exit 1", guarded, false, "WARN  policy parameters: cannot read the ConfigMap opengpuaas/opengpuaas-policy-params", 0},
+		{"the guard cannot be read", bound, present, "exit 1", false, "WARN  policy parameters: cannot read the binding policy-params-protection", 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			stub := `case "$*" in
 whoami) echo admin ;;
 "get validatingadmissionpolicybinding gpureservation-policy "*) ` + tt.binding + ` ;;
+"get validatingadmissionpolicybinding policy-params-protection "*) ` + tt.guard + ` ;;
 "-n opengpuaas get configmap opengpuaas-policy-params "*) ` + tt.configMap + ` ;;
 *) exit 1 ;;
 esac

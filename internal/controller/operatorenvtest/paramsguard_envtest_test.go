@@ -11,6 +11,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -36,15 +37,15 @@ func paramsDeleteRefused(err error) error {
 }
 
 // breakParamsGuard does what the break-glass of decision 67 says: a
-// cluster administrator deletes the binding of paramsGuardPolicy, then the
-// parameter ConfigMap, which the policy no longer refuses a moment later.
+// cluster administrator labels the parameter ConfigMap
+// opengpuaas.io/allow-delete=true, then deletes it. The binding stays.
 func breakParamsGuard(t *testing.T) {
 	t.Helper()
-	binding := &admissionregistrationv1.ValidatingAdmissionPolicyBinding{ObjectMeta: metav1.ObjectMeta{Name: paramsGuardPolicy}}
-	if err := admin.Delete(ctx, binding); err != nil {
+	patch := []byte(`{"metadata":{"labels":{"opengpuaas.io/allow-delete":"true"}}}`)
+	if err := admin.Patch(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: paramsKey.Namespace, Name: paramsKey.Name}}, client.RawPatch(types.MergePatchType, patch)); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "delete the parameter ConfigMap once its guard is unbound", func() error {
+	eventually(t, "delete the labelled parameter ConfigMap", func() error {
 		return client.IgnoreNotFound(deleteParams(admin))
 	})
 }
@@ -52,9 +53,9 @@ func breakParamsGuard(t *testing.T) {
 // testParamsGuard (decision 67, audit R-2): the policy the operator renders
 // refuses the deletion of the parameter ConfigMap to a cluster
 // administrator (the operator has no delete right on it at all); after the
-// break-glass the next reconcile restores the binding and the ConfigMap.
-// The cache that wakes that reconcile on the deletion syncs with the
-// operator's own rights and holds that ConfigMap only.
+// break-glass the next reconcile re-creates it, without the label, and the
+// binding never left. The cache that wakes that reconcile on the deletion
+// syncs with the operator's own rights and holds that ConfigMap only.
 func testParamsGuard(t *testing.T) {
 	eventually(t, "a cluster administrator's delete refused", func() error {
 		return paramsDeleteRefused(deleteParams(admin, client.DryRunAll))
@@ -64,11 +65,15 @@ func testParamsGuard(t *testing.T) {
 		t.Fatal("the parameter ConfigMap is still there")
 	}
 	reconcile(t)
-	if !exists(t, &corev1.ConfigMap{}, paramsKey) {
+	var cm corev1.ConfigMap
+	if !exists(t, &cm, paramsKey) {
 		t.Fatal("the reconcile did not re-create the parameter ConfigMap")
 	}
+	if v, ok := cm.Labels["opengpuaas.io/allow-delete"]; ok {
+		t.Errorf("the re-created parameter ConfigMap carries the delete label (%q)", v)
+	}
 	if !exists(t, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}, client.ObjectKey{Name: paramsGuardPolicy}) {
-		t.Fatal("the reconcile did not re-create the binding of " + paramsGuardPolicy)
+		t.Fatal("the binding of " + paramsGuardPolicy + " is gone")
 	}
 	eventually(t, "a cluster administrator's delete refused again", func() error {
 		return paramsDeleteRefused(deleteParams(admin, client.DryRunAll))

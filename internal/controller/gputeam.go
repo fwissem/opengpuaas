@@ -354,7 +354,9 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 	err := p.reader.Get(ctx, p.params, &cm)
 	p.presence.observe(ctx, p.params, err)
 	if err != nil {
-		p.logBadKeys(ctx, "policy parameters: "+err.Error(), err)
+		if !apierrors.IsNotFound(err) { // a missing ConfigMap is logged once by observe
+			p.logBadKeys(ctx, "policy parameters: "+err.Error(), err)
+		}
 		return p.settings.Load() != nil
 	}
 	p.warnOldWholeCardKeys(ctx, cm.Data)

@@ -27,15 +27,26 @@ func CacheOptions() cache.Options {
 	}}
 }
 
-// paramsDeleted passes only the deletion of the parameter ConfigMap
-// (decision 67, audit R-2): without it gpureservation-policy refuses every
-// GPUReservation, so the reconcile that re-creates it runs at once instead
-// of at the next resync.
-var paramsDeleted = predicate.Funcs{
-	CreateFunc:  func(event.CreateEvent) bool { return false },
-	UpdateFunc:  func(event.UpdateEvent) bool { return false },
-	DeleteFunc:  func(e event.DeleteEvent) bool { return e.Object.GetName() == PolicyParamsConfigMap },
-	GenericFunc: func(event.GenericEvent) bool { return false },
+// paramsDeleted passes only the deletion of the parameter ConfigMap of the
+// installed application (decision 67, audit R-2): without it
+// gpureservation-policy refuses every GPUReservation, so the reconcile that
+// re-creates it runs at once instead of at the next resync. A ConfigMap of
+// that name in another namespace, which any namespace editor may create and
+// delete, wakes nothing.
+func (r *Reconciler) paramsDeleted() predicate.Funcs {
+	return predicate.Funcs{
+		CreateFunc: func(event.CreateEvent) bool { return false },
+		UpdateFunc: func(event.UpdateEvent) bool { return false },
+		DeleteFunc: func(e event.DeleteEvent) bool {
+			if e.Object.GetName() != PolicyParamsConfigMap {
+				return false
+			}
+			var cr v1alpha1.OpenGPUaaS
+			err := r.Client.Get(context.Background(), types.NamespacedName{Name: v1alpha1.OpenGPUaaSName}, &cr)
+			return err == nil && cr.Status.Namespace != "" && e.Object.GetNamespace() == cr.Status.Namespace
+		},
+		GenericFunc: func(event.GenericEvent) bool { return false },
+	}
 }
 
 // installRequest maps any event to the reconcile of the OpenGPUaaS.
