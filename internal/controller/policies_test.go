@@ -31,6 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
@@ -2121,6 +2122,42 @@ func TestPolicyLevelMaximum(t *testing.T) {
 	eventuallyDenied(t, "a request in a namespace without a level", func(ctx context.Context) error {
 		return alice.Create(ctx, plainAssignment(noLevel, "none", time.Hour), client.DryRunAll)
 	}, "namespace "+noLevel+" has no GPU service level: ask a cluster administrator to set the label "+testLevelLabel)
+}
+
+// TestPolicyMinimumDuration (rule b3, decision 66, C3-6): the minimum
+// duration (the parameter minimumDuration, 10m here; the suite runs with 1s)
+// bounds a new request and an extension, with a message naming it; a
+// shortening below it, a metadata update and a release pass; a minimum that
+// is not a duration refuses with a message, not an evaluation error.
+func TestPolicyMinimumDuration(t *testing.T) {
+	alice := clientAs(t, aliceIdentity)
+	ns := policyNamespace(t, true, nil)
+	ctx := testCtx(t)
+	ga := plainAssignment(ns, "kept", 20*time.Minute)
+	createWithFinalizer(t, alice, ga)
+	setParamKey(t, reservation.ParamMinimumDuration, "10m")
+	eventuallyDenied(t, "a request below the minimum", func(ctx context.Context) error {
+		return alice.Create(ctx, plainAssignment(ns, "short", time.Millisecond), client.DryRunAll)
+	}, "spec.duration 1ms is below the minimum of 10m: request at least 10m")
+	wantAllowed(t, "a request at the minimum", alice.Create(ctx, plainAssignment(ns, "ten", 10*time.Minute), client.DryRunAll))
+
+	set := func(d time.Duration) func(*v1alpha1.GPUReservation) {
+		return func(g *v1alpha1.GPUReservation) { g.Spec.Duration.Duration = d }
+	}
+	setParamKey(t, reservation.ParamMinimumDuration, "1h")
+	eventuallyDenied(t, "an extension still below a raised minimum", func(ctx context.Context) error {
+		return updateAs(ctx, alice, ga, set(30*time.Minute), client.DryRunAll)
+	}, "spec.duration 30m0s is below the minimum of 1h: request at least 1h")
+	wantAllowed(t, "a shortening below the minimum", updateAs(ctx, alice, ga, set(5*time.Minute), client.DryRunAll))
+	wantAllowed(t, "a metadata-only update below the minimum", updateAs(ctx, alice, ga, func(g *v1alpha1.GPUReservation) {
+		metav1.SetMetaDataLabel(&g.ObjectMeta, "example.com/note", "kept")
+	}, client.DryRunAll))
+	wantReleasable(t, alice, ga)
+
+	setParamKey(t, reservation.ParamMinimumDuration, "ten minutes")
+	eventuallyDenied(t, "a request while the minimum is not a duration", func(ctx context.Context) error {
+		return alice.Create(ctx, plainAssignment(ns, "any", time.Hour), client.DryRunAll)
+	}, "the minimum duration of a reservation (minimumDuration) is not a duration: ask an administrator")
 }
 
 // conflictBackoff is how long a test keeps retrying a 409 conflict: 12 attempts

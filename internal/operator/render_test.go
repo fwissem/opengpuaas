@@ -142,7 +142,7 @@ func customSpec() v1alpha1.OpenGPUaaSSpec {
 		Idle: v1alpha1.OpenGPUaaSIdle{Threshold: &metav1.Duration{Duration: 30 * time.Minute},
 			Release: v1alpha1.IdleReleaseOff, ReleaseDelay: &metav1.Duration{Duration: 6 * time.Hour}},
 		Billing:      v1alpha1.OpenGPUaaSBilling{RetentionMonths: ptr(int32(24))},
-		Reservations: v1alpha1.OpenGPUaaSReservations{CreationsPerHour: ptr(int32(5))},
+		Reservations: v1alpha1.OpenGPUaaSReservations{CreationsPerHour: ptr(int32(5)), MinimumDuration: &metav1.Duration{Duration: 2 * time.Minute}},
 		Placement: v1alpha1.OpenGPUaaSPlacement{
 			Packing: "none", SerializePerPool: ptr(false), SerializeTimeout: &metav1.Duration{Duration: 10 * time.Minute},
 			PositionPreference: ptr(true),
@@ -304,6 +304,7 @@ func TestRenderAppliesSettings(t *testing.T) {
 	wantCM := map[string]string{"pools": pools, "teamLabel": s.TeamLabel, "organisationLabel": s.OrganisationLabel, "newPoolsDefault": "false", "idleThreshold": "30m",
 		"idleRelease": "Off", "idleReleaseDelay": "6h", "controllerServiceAccount": ctrlSA, "portalServiceAccount": portalSA,
 		"levelLabel": "example.com/tier", "levels": "bronze,silver", "billingRetentionMonths": "24", "reservationCreationsPerHour": "5",
+		"minimumDuration":     "2m",
 		"timedDefault.bronze": "1h", "timedMaximum.bronze": "8h", "timedDefault.silver": "72h", "timedMaximum.silver": "720h",
 		"migMode": "Static", "migTechnologyPreviewAcknowledged": "false", "protectedDeviceClasses": ""}
 	if !reflect.DeepEqual(cm.Data, wantCM) {
@@ -396,7 +397,7 @@ func TestConfigMapsCarryOnlyOperatorKeys(t *testing.T) {
 		}
 		slices.Sort(keys)
 		want := []string{"billingRetentionMonths", "controllerServiceAccount", "idleRelease", "idleReleaseDelay", "idleThreshold",
-			"levelLabel", "levels", "migMode", "migTechnologyPreviewAcknowledged", "newPoolsDefault", "organisationLabel", "pools",
+			"levelLabel", "levels", "migMode", "migTechnologyPreviewAcknowledged", "minimumDuration", "newPoolsDefault", "organisationLabel", "pools",
 			"portalServiceAccount", "protectedDeviceClasses", "reservationCreationsPerHour", "teamLabel",
 			"timedDefault.bronze", "timedDefault.silver", "timedMaximum.bronze", "timedMaximum.silver"}
 		if !slices.Equal(keys, want) {

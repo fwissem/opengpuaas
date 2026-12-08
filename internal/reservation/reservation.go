@@ -23,8 +23,20 @@ const (
 	MaximumKeyPrefix = "timedMaximum."
 )
 
+// The minimum duration of a reservation (decision 66): the policy
+// parameter minimumDuration, the same for every level, DefaultMinimumDuration
+// when absent, from 1s to MaxMinimumDuration and at most every level's
+// maximum. gpureservation-policy refuses a request or extension below it,
+// and the controller refuses such a request too.
+const (
+	ParamMinimumDuration   = "minimumDuration"
+	DefaultMinimumDuration = 10 * time.Minute
+	MaxMinimumDuration     = 24 * time.Hour
+)
+
 // Timed are a level's durations for Timed reservations; 0: not configured.
-type Timed struct{ Default, Maximum time.Duration }
+// Minimum is the minimum duration (ParamMinimumDuration), 0 for none.
+type Timed struct{ Default, Maximum, Minimum time.Duration }
 
 // Settings are the Timed durations by level.
 type Settings struct{ Timed map[string]Timed }
@@ -48,10 +60,19 @@ func ParseSettings(data map[string]string, levels []string) (Settings, error) {
 		}
 		return d
 	}
+	minimum := DefaultMinimumDuration
+	if _, ok := data[ParamMinimumDuration]; ok {
+		if minimum = read(ParamMinimumDuration); minimum > MaxMinimumDuration {
+			errs = append(errs, fmt.Errorf("%s is %s, want at most %s", ParamMinimumDuration, Format(minimum), Format(MaxMinimumDuration)))
+		}
+	}
 	for _, l := range levels {
-		t := Timed{Default: read(DefaultKeyPrefix + l), Maximum: read(MaximumKeyPrefix + l)}
+		t := Timed{Default: read(DefaultKeyPrefix + l), Maximum: read(MaximumKeyPrefix + l), Minimum: minimum}
 		if t.Default > 0 && t.Maximum > 0 && t.Default > t.Maximum {
 			errs = append(errs, fmt.Errorf("%s%s is %s, above %s%s %s", DefaultKeyPrefix, l, Format(t.Default), MaximumKeyPrefix, l, Format(t.Maximum)))
+		}
+		if t.Maximum > 0 && t.Minimum > t.Maximum {
+			errs = append(errs, fmt.Errorf("%s is %s, above %s%s %s", ParamMinimumDuration, Format(t.Minimum), MaximumKeyPrefix, l, Format(t.Maximum)))
 		}
 		s.Timed[l] = t
 	}
@@ -79,6 +100,9 @@ func (s Settings) Admit(level string, d *time.Duration) error {
 	}
 	if d == nil || *d <= 0 {
 		return fmt.Errorf("a reservation needs a positive spec.duration: level %s %s, at most %s", level, proposes, Format(t.Maximum))
+	}
+	if *d < t.Minimum {
+		return fmt.Errorf("spec.duration %s is below the minimum of %s: request at least %s", Format(*d), Format(t.Minimum), Format(t.Minimum))
 	}
 	if *d > t.Maximum {
 		return fmt.Errorf("spec.duration %s exceeds the maximum of level %s (%s; %s): request at most %s in total",

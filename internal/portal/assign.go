@@ -995,6 +995,11 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 		fail(http.StatusUnprocessableEntity, "Duration: "+err.Error()+".")
 		return
 	}
+	// The minimum duration (decision 66), the policy's and the controller's.
+	if d < page.timed.Minimum {
+		fail(http.StatusUnprocessableEntity, fmt.Sprintf("Duration: %s is less than the minimum of %s.", daysText(d), daysText(page.timed.Minimum)))
+		return
+	}
 	if overMaximum(page.level, page.timed, d) != "" {
 		fail(http.StatusUnprocessableEntity, fmt.Sprintf("Duration: %s is more than the %s your access level allows.", daysText(d), daysText(page.timed.Maximum)))
 		return

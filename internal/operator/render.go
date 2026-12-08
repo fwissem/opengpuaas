@@ -297,6 +297,9 @@ func paramsData(s Settings) map[string]any {
 		billing.ParamRetentionMonths: strconv.Itoa(int(s.BillingRetentionMonths)),
 		// The churn limit (decision 32), read live by the controller.
 		reservation.ParamCreationsPerHour: strconv.Itoa(int(s.CreationsPerHour)),
+		// The minimum duration (decision 66), read by gpureservation-policy
+		// and the controller.
+		reservation.ParamMinimumDuration: formatDuration(s.MinimumDuration),
 		// The MIG mode (decision 26), read live by the controller.
 		inventory.ParamMIGMode:                          s.MIGMode,
 		inventory.ParamMIGTechnologyPreviewAcknowledged: strconv.FormatBool(s.MIGAcknowledged),

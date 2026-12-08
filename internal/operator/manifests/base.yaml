@@ -3067,6 +3067,7 @@ data:
   levels: default,gold,premium
   migMode: Static
   migTechnologyPreviewAcknowledged: "false"
+  minimumDuration: 10m
   newPoolsDefault: "true"
   organisationLabel: ""
   pools: gpu-a.example.com,gpu-b.example.com,gpu-c.example.com
@@ -4614,6 +4615,15 @@ spec:
         (("timedDefault." + variables.level) in params.data ? params.data["timedDefault." + variables.level] : "not set") +
         "): request at most " + variables.maximum + " in total"
     reason: Forbidden
+  - expression: '!(variables.isCreate || variables.renewal) || !variables.durationValid
+      || (variables.minimumValid && duration(object.spec.duration) >= duration(variables.minimum))'
+    message: 'spec.duration is below the minimum duration of a reservation: request
+      a longer duration'
+    messageExpression: |-
+      !variables.minimumValid ? "the minimum duration of a reservation (minimumDuration) is not a duration: ask an administrator" : "spec.duration " + object.spec.duration + " is below the minimum of " + variables.minimum +
+
+        ": request at least " + variables.minimum
+    reason: Forbidden
   - expression: '!variables.poolChanged || variables.pool in variables.pools'
     message: spec.pool names a pool the GPU portal does not offer
     messageExpression: '"spec.pool " + variables.pool + " is not offered; pools: "
@@ -4749,6 +4759,11 @@ spec:
       && (has(object.spec.kind) ? object.spec.kind : "") == (has(oldObject.spec.kind)
       ? oldObject.spec.kind : "")'
     name: shortened
+  - expression: '"minimumDuration" in params.data ? params.data.minimumDuration :
+      "10m"'
+    name: minimum
+  - expression: variables.minimum.matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$')
+    name: minimumValid
   - expression: '"timedMaximum." + variables.level'
     name: maxKey
   - expression: 'variables.levelKnown && variables.maxKey in params.data ? params.data[variables.maxKey]

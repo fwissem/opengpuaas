@@ -431,6 +431,31 @@ func TestBillingRetentionSetting(t *testing.T) {
 	}
 }
 
+// TestMinimumDurationSetting (decision 66): absent is 10m, rendered as the
+// parameter minimumDuration; from 1s to 24h and at most every level's
+// maximum.
+func TestMinimumDurationSetting(t *testing.T) {
+	spec := customSpec()
+	spec.Reservations.MinimumDuration = nil
+	r, err := Render(FromSpec(spec, Images{}))
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	if got := decode[corev1.ConfigMap](t, r.Find("ConfigMap", PolicyParamsConfigMap)).Data["minimumDuration"]; got != "10m" {
+		t.Errorf("an absent spec.reservations.minimumDuration rendered %q, want 10m", got)
+	}
+	for _, tc := range []struct {
+		d  time.Duration
+		ok bool
+	}{{time.Second, true}, {time.Hour, true}, {0, false}, {25 * time.Hour, false}, {9 * time.Hour, false}} {
+		spec.Reservations.MinimumDuration = &metav1.Duration{Duration: tc.d}
+		err := FromSpec(spec, Images{}).Validate("opengpuaas-operator", "apps.example.com")
+		if tc.ok != (err == nil) || (err != nil && !strings.Contains(err.Error(), "minimumDuration")) {
+			t.Errorf("minimumDuration %s: %v, want accepted %v", tc.d, err, tc.ok)
+		}
+	}
+}
+
 // TestCreationsPerHourSetting (decision 32): absent is 30; the spec's value
 // is kept and rendered as the parameter reservationCreationsPerHour; 0 (no
 // limit) and 1000 are the bounds.

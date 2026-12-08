@@ -584,6 +584,19 @@ spec:
                     maximum: 1000
                     minimum: 0
                     type: integer
+                  minimumDuration:
+                    description: |-
+                      MinimumDuration is the shortest spec.duration a reservation may ask
+                      for, from 1s to 24h and at most every level's timedMaximum. Empty:
+                      10m. gpureservation-policy refuses a request or an extension below
+                      it, and so does the controller (decision 66). The operator writes it
+                      into the policy parameters (key minimumDuration).
+                    maxLength: 32
+                    type: string
+                    x-kubernetes-validations:
+                    - message: minimumDuration must be from 1s to 24h
+                      rule: duration(self) >= duration('1s') && duration(self) <=
+                        duration('24h')
                 type: object
               resources:
                 description: Resources override the requests and limits of each component.
@@ -1387,6 +1400,19 @@ spec:
                         maximum: 1000
                         minimum: 0
                         type: integer
+                      minimumDuration:
+                        description: |-
+                          MinimumDuration is the shortest spec.duration a reservation may ask
+                          for, from 1s to 24h and at most every level's timedMaximum. Empty:
+                          10m. gpureservation-policy refuses a request or an extension below
+                          it, and so does the controller (decision 66). The operator writes it
+                          into the policy parameters (key minimumDuration).
+                        maxLength: 32
+                        type: string
+                        x-kubernetes-validations:
+                        - message: minimumDuration must be from 1s to 24h
+                          rule: duration(self) >= duration('1s') && duration(self)
+                            <= duration('24h')
                     type: object
                   resources:
                     description: Resources override the requests and limits of each

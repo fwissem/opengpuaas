@@ -535,6 +535,40 @@ func TestPolicyMaxWholeCardsPinned(t *testing.T) {
 	}
 }
 
+// TestPolicyMinimumDurationPinned (decision 66): gpureservation-policy reads
+// the key the controller and the operator read, with the controller's
+// default when it is absent, and deploy/base sets that default.
+func TestPolicyMinimumDurationPinned(t *testing.T) {
+	dir := filepath.Join("..", "..", "deploy", "base", "policies")
+	def := reservation.Format(reservation.DefaultMinimumDuration)
+	objs, err := decodeManifests(filepath.Join(dir, "gpureservation-policy.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var expr string
+	for _, o := range objs {
+		if p, ok := o.(*admissionregistrationv1.ValidatingAdmissionPolicy); ok {
+			for _, v := range p.Spec.Variables {
+				if v.Name == "minimum" {
+					expr = v.Expression
+				}
+			}
+		}
+	}
+	if want := `"` + reservation.ParamMinimumDuration + `" in params.data ? params.data.` + reservation.ParamMinimumDuration + ` : "` + def + `"`; expr != want {
+		t.Errorf("gpureservation-policy minimum = %q, want %q", expr, want)
+	}
+	objs, err = decodeManifests(filepath.Join(dir, "params.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range objs {
+		if cm, ok := o.(*corev1.ConfigMap); ok && cm.Data[reservation.ParamMinimumDuration] != def {
+			t.Errorf("params.yaml %s = %q, want %s", reservation.ParamMinimumDuration, cm.Data[reservation.ParamMinimumDuration], def)
+		}
+	}
+}
+
 // TestPolicyMinStopGracePinned: the shortest forced stop the policy admits
 // is the lowest stopGracePeriod the controller accepts, so a valid setting is
 // never refused by admission (F4).

@@ -779,6 +779,7 @@ func TestAssignRefusals(t *testing.T) {
 		"pool not offered":                             {assignForm("team-b", "pool-z", "20Gi", "1h", ""), true, nil, 422, "Choose one of the GPU types listed."},
 		"size not published":                           {assignForm("team-b", "pool-a", "40Gi", "1h", ""), true, nil, 422, "Choose a size that GPU type SIM-A 80" + nb + "GB offers: 20" + nb + "GB, 80" + nb + "GB."},
 		"duration above the maximum":                   {assignForm("team-b", "pool-a", "20Gi", "200h", ""), true, nil, 422, "Duration: 200h is more than the 7 days your access level allows."},
+		"duration below the minimum":                   {assignForm("team-b", "pool-a", "20Gi", "5m", ""), true, nil, 422, "Duration: 5m is less than the minimum of 10m."},
 		"bad duration":                                 {assignForm("team-b", "pool-a", "20Gi", "soon", ""), true, nil, 422, "enter a positive duration"},
 		"bad name":                                     {assignForm("team-b", "pool-a", "20Gi", "1h", "My_GPU"), true, nil, 422, "must be a DNS label"},
 		"hostile name":                                 {assignForm("team-b", "pool-a", "20Gi", "1h", "<script>x</script>"), true, nil, 422, `value="&lt;script&gt;x&lt;/script&gt;"`},
@@ -1509,6 +1510,27 @@ func TestReleaseOfAnAssignmentThatGotAPod(t *testing.T) {
 		t.Errorf("the page shown again carries version %q, want 2", again.Fields.Get(formVersion))
 	} else if rec := s.postForm(t, path, "alice", again.Fields, true); rec.Code != http.StatusSeeOther || len(s.kube.deleted) != 1 {
 		t.Errorf("the release confirmed on the page shown again: %d, deleted %d", rec.Code, len(s.kube.deleted))
+	}
+}
+
+// TestExpiredWithoutDeviceNamesNoPods (C3-6, decision 66): a reservation that
+// expired before it held a device never had pods on a claim; My namespaces
+// says when it is deleted and nothing about pods or a GPU to free.
+func TestExpiredWithoutDeviceNamesNoPods(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	now := s.clk.Now()
+	ga := reservedAssignment("team-b", "unplaced", now.Add(-time.Hour), now.Add(-time.Minute))
+	ga.Status.Phase, ga.Status.Device, ga.Status.Card, ga.Status.Consumers = v1alpha1.PhaseExpired, "", "", nil
+	deleteAfter := metav1.NewTime(now.Add(71 * time.Hour))
+	ga.Status.DeleteAfter = &deleteAfter
+	s.kube.put(ga)
+	body := s.do("GET", "/namespaces", "alice").Body.String()
+	section := body[strings.Index(body, `id="team-b/unplaced"`):]
+	section = section[:strings.Index(section, "</dl>")]
+	if want := timesMarked("Unless it is renewed, it is deleted on " + deleteAfter.UTC().Format("2006-01-02 15:04 UTC") + "."); !strings.Contains(section, want) ||
+		strings.Contains(section, "its pods") || strings.Contains(section, "GPU is freed") {
+		t.Errorf("an expired reservation without a device, want %q and no pods:\n%s", want, textOf(section))
 	}
 }
 

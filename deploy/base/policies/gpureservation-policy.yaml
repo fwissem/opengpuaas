@@ -161,6 +161,12 @@ spec:
         !variables.isCreate && variables.durationChanged && variables.durationValid && variables.oldDurationValid &&
         duration(object.spec.duration) < duration(oldObject.spec.duration) &&
         (has(object.spec.kind) ? object.spec.kind : "") == (has(oldObject.spec.kind) ? oldObject.spec.kind : "")
+    # The minimum duration (decision 66): the key minimumDuration, 10m when
+    # absent (reservation.DefaultMinimumDuration).
+    - name: minimum
+      expression: '"minimumDuration" in params.data ? params.data.minimumDuration : "10m"'
+    - name: minimumValid
+      expression: variables.minimum.matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$')
     - name: maxKey
       expression: '"timedMaximum." + variables.level'
     - name: maximum
@@ -255,6 +261,21 @@ spec:
           " (" + variables.maximum + "; the default is " +
           (("timedDefault." + variables.level) in params.data ? params.data["timedDefault." + variables.level] : "not set") +
           "): request at most " + variables.maximum + " in total"
+      reason: Forbidden
+    # (b3) spec.duration at least the minimum duration (decision 66), on a new
+    # request or an extension only, as the maximum: a shortening, which ends
+    # the reservation sooner, and any other update pass. A duration that is
+    # not one is refused by (b) alone; a minimum that is not a duration
+    # refuses, as a maximum does.
+    - expression: >-
+        !(variables.isCreate || variables.renewal) || !variables.durationValid ||
+        (variables.minimumValid && duration(object.spec.duration) >= duration(variables.minimum))
+      message: "spec.duration is below the minimum duration of a reservation: request a longer duration"
+      messageExpression: >-
+        !variables.minimumValid
+        ? "the minimum duration of a reservation (minimumDuration) is not a duration: ask an administrator"
+        : "spec.duration " + object.spec.duration + " is below the minimum of " + variables.minimum +
+          ": request at least " + variables.minimum
       reason: Forbidden
     # (c) Only the pools the portal offers.
     # A missing pool passes only on an UPDATE that leaves it missing.
