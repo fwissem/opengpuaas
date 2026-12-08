@@ -502,6 +502,9 @@ func (s *Server) countBelowLevel(ctx context.Context, inv *InventoryView, rows [
 // it, and the settings of its GPUPool.
 type poolAdmin struct {
 	Name, Title, Model, Problem string
+	// Frag is the pool's cards with their free slices and holders (the old
+	// Fragmentation page); nil when the pool cannot be shown.
+	Frag *fragPool
 	// Versions is the pool's driver and CUDA versions in words (versionsText).
 	Versions string
 	// Exists tells that the pool has a GPUPool object: the form is shown
@@ -780,10 +783,11 @@ func serviceText(isDefault bool, level string) string {
 // Inventory and Fragmentation.
 func poolRows(inv *InventoryView, objs []v1alpha1.GPUPool, reservations []v1alpha1.GPUReservation, levels teams.Levels, now time.Time) []poolAdmin {
 	rows := make([]poolAdmin, 0, len(inv.Pools))
-	for _, pv := range inv.Pools {
+	frags := fragPools(inv, reservations, now)
+	for fi, pv := range inv.Pools {
 		cp, _ := inv.catalog.Pool(pv.Name)
 		row := poolAdmin{
-			Name: pv.Name, Title: readableName(pv.ReadableName), Model: pv.Model, Problem: pv.Problem, Sizes: pv.Sizes, Cards: pv.Cards,
+			Name: pv.Name, Title: readableName(pv.ReadableName), Model: pv.Model, Problem: pv.Problem, Sizes: pv.Sizes, Cards: pv.Cards, Frag: &frags[fi],
 			Enabled: cp.Enabled, Default: cp.Default, QuotaField: gbField(cp.TeamQuota), QuotaText: gbText(cp.TeamQuota),
 			WholeCard: cp.Mode == v1alpha1.PoolModeWholeCard, Trail: []trailRow{},
 		}

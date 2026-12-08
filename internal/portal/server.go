@@ -226,12 +226,12 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		// The Admin view: route checks IsAdminFresh first (404 otherwise).
 		routeAdmin:                s.handleAdminPage,
 		routeAdminHome:            s.handleAdminHomePage,
-		routeAdminOverview:        s.handleAdminOverviewPage,
+		routeAdminOverview:        redirectTo(routeAdminUsage + "#capacity"),
 		routeAdminDelete:          s.handleAdminDeleteConfirm,
 		routeAdminReclaim:         s.handleAdminReclaimConfirm,
-		routeAdminFragmentation:   s.handleAdminFragmentationPage,
+		routeAdminFragmentation:   redirectTo(routeAdminPools),
 		routeAdminPools:           s.handleAdminPoolsPage,
-		routeAdminTeams:           redirectOldList("teams"),
+		routeAdminTeams:           redirectTo(routeAdminTeamsNamespaces + "#teams"),
 		routeAdminTeamsNamespaces: s.handleAdminTeamsNamespacesPage,
 		routeAdminTeam:            s.handleAdminTeamPage,
 		routeAdminSettings:        s.handleAdminSettingsPage,
@@ -239,14 +239,15 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		routeAdminSettingsMIG:     s.handleAdminSettingsMIGConfirm,
 		routeAdminApprovals:       s.handleAdminApprovalsPage,
 		routeAdminLifetime:        s.handleAdminLifetimeConfirm,
-		routeAdminNamespaces:      redirectOldList("namespaces"),
+		routeAdminNamespaces:      redirectTo(routeAdminTeamsNamespaces + "#namespaces"),
 		routeAdminGuide:           s.handleAdminGuidePage,
 		// Past reservations, from the billing records (admin_past.go).
 		routeAdminPast: s.handleAdminPastPage,
 		// The billing report and its files (decision 16), read only; each
 		// handler checks who may read whose figures (billing.go).
 		routeBilling:                  s.handleBillingPage,
-		routeAdminBilling:             s.handleAdminBillingPage,
+		routeAdminBilling:             redirectBilling,
+		routeAdminUsage:               s.handleAdminBillingPage,
 		routeBillingTeam:              s.handleBillingTeam(billingFile{}),
 		routeBillingTeamReportCSV:     s.handleBillingTeam(billingFile{ext: "csv"}),
 		routeBillingTeamReportJSON:    s.handleBillingTeam(billingFile{ext: "json"}),

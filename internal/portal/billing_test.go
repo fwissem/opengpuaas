@@ -206,7 +206,7 @@ func TestBillingMonthValidation(t *testing.T) {
 	if c := code("2025-11"); c != http.StatusOK {
 		t.Errorf("month 2025-11 with 2 months of retention: %d, want 200", c)
 	}
-	for _, p := range []string{"/billing?month=2026-02", "/billing?month=x", "/admin/billing?month=2025-10"} {
+	for _, p := range []string{"/billing?month=2026-02", "/billing?month=x", "/admin/usage?month=2025-10"} {
 		if rec := s.do("GET", p, "root"); rec.Code != http.StatusNotFound {
 			t.Errorf("GET %s: %d, want 404", p, rec.Code)
 		}
@@ -299,13 +299,13 @@ func TestBillingNoOrganisationColumnWithoutTheKey(t *testing.T) {
 		t.Error("alice's page shows an organisation")
 	}
 	// Decision 42: the Admin page says that organisations are on or off.
-	if body := s.do("GET", "/admin/billing", "root").Body.String(); !strings.Contains(body, "What each team and organisation reserved") || strings.Contains(body, "Organisations are off") {
+	if body := s.do("GET", "/admin/usage", "root").Body.String(); !strings.Contains(body, "What each team and organisation reserved") || strings.Contains(body, "Organisations are off") {
 		t.Error("the Admin page with the key set does not speak of organisations")
 	}
 	s.kube.mu.Lock()
 	delete(s.kube.params.Data, teams.ParamOrgLabel)
 	s.kube.mu.Unlock()
-	if body := s.do("GET", "/admin/billing", "root").Body.String(); strings.Count(body, "Organisations are off (no organisation label key is set).") != 1 || strings.Contains(body, "team and organisation") {
+	if body := s.do("GET", "/admin/usage", "root").Body.String(); strings.Count(body, "Organisations are off (no organisation label key is set).") != 1 || strings.Contains(body, "team and organisation") {
 		t.Errorf("the Admin page with the key off promises organisations:\n%s", textOf(mainContent(body)))
 	}
 }
@@ -393,9 +393,9 @@ func TestBillingPages(t *testing.T) {
 	if body := s.do("GET", "/billing?month=2025-12", "alice").Body.String(); !strings.Contains(body, "Month closed") {
 		t.Error("a past month is not marked closed")
 	}
-	rec = s.do("GET", "/admin/billing", "root")
+	rec = s.do("GET", "/admin/usage", "root")
 	if rec.Code != http.StatusOK {
-		t.Fatalf("/admin/billing: %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("/admin/usage: %d %s", rec.Code, rec.Body.String())
 	}
 	body = rec.Body.String()
 	for _, want := range []string{`<th scope="row">team-a</th>`, `<th scope="row">team-b</th>`, "/api/v1/billing/2026-01/intervals.csv"} {
@@ -403,11 +403,11 @@ func TestBillingPages(t *testing.T) {
 			t.Errorf("the admin page lacks %q", want)
 		}
 	}
-	if body := s.do("GET", "/billing", "root").Body.String(); !strings.Contains(body, `href="/admin/billing?month=2026-01"`) {
+	if body := s.do("GET", "/billing", "root").Body.String(); !strings.Contains(body, `href="/admin/usage?month=2026-01"`) {
 		t.Error("an administrator's /billing does not lead to every team's report")
 	}
-	if rec := s.do("GET", "/admin/billing", "alice"); rec.Code != http.StatusNotFound {
-		t.Errorf("/admin/billing as alice: %d, want 404", rec.Code)
+	if rec := s.do("GET", "/admin/usage", "alice"); rec.Code != http.StatusNotFound {
+		t.Errorf("/admin/usage as alice: %d, want 404", rec.Code)
 	}
 }
 
@@ -705,7 +705,7 @@ func TestBillingEmptyMonth(t *testing.T) {
 	body := s.do("GET", "/billing?month=2025-12", "alice").Body.String()
 	wantInOrder(t, "alice's empty month", body, `<section class="card" id="report">`, title,
 		`<p>Pick another month above, or reserve a GPU.</p>`, reserve, `<section class="card" id="export">`)
-	body = s.do("GET", "/admin/billing?month=2025-12", "root").Body.String()
+	body = s.do("GET", "/admin/usage?month=2025-12", "root").Body.String()
 	wantInOrder(t, "the Admin report's empty month", body, title, `<p>Pick another month above, or reserve a GPU.</p>`)
 	if strings.Contains(body, reserve) {
 		t.Error("the Admin report's empty month offers to reserve a GPU")
@@ -722,9 +722,9 @@ func TestBillingAdminNeverHasNoTeam(t *testing.T) {
 	if strings.Contains(body, "No team of yours") || !strings.Contains(body, "Nothing was reserved in this month.") {
 		t.Errorf("root, an empty month:\n%s", body)
 	}
-	body = s.do("GET", "/admin/billing", "root").Body.String()
-	if !strings.Contains(body, `<a href="/admin/billing" aria-current="page" class="pf-v6-c-nav__link pf-m-current">`) {
-		t.Error("/admin/billing does not show its Administration entry as current")
+	body = s.do("GET", "/admin/usage", "root").Body.String()
+	if !strings.Contains(body, `<a href="/admin/usage" aria-current="page" class="pf-v6-c-nav__link pf-m-current">`) {
+		t.Error("/admin/usage does not show its Administration entry as current")
 	}
 }
 

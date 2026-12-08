@@ -196,7 +196,7 @@ func TestCardInMaintenanceOnTheInventoryPages(t *testing.T) {
 	s.invr.gpuPools[0].Spec.Maintenance = []v1alpha1.CardMaintenance{{Card: "GPU-0", From: metav1.NewTime(from)}}
 	s.invr.mu.Unlock()
 	chip := `<span class="label label-yellow">Maintenance from ` + timesMarked(from.Format(time.RFC3339)) + `</span>`
-	for _, page := range []string{"/inventory", "/admin/fragmentation"} {
+	for _, page := range []string{"/inventory", "/admin/pools"} {
 		if body := s.do("GET", page, "root").Body.String(); strings.Count(body, chip) != 1 {
 			t.Errorf("%s shows the maintenance chip %d times, want once", page, strings.Count(body, chip))
 		}

@@ -1,8 +1,8 @@
-{{define "title"}}Pools - OpenGPUaaS{{end}}
+{{define "title"}}Pools and cards - OpenGPUaaS{{end}}
 {{define "head"}}<link rel="stylesheet" href="/static/charts.css">{{end}}
 {{define "content"}}
 <div class="page-header">
-  <h1>Pools</h1>
+  <h1>Pools and cards</h1>
   <p class="muted">The GPU pools of the cluster: who may use them, and how much. A pool is a DeviceClass that selects one product name; its sizes always come from the driver. The controller creates a pool's object, the portal changes its settings and never creates or deletes one.</p>
 </div>
 {{with .AdminP}}
@@ -62,6 +62,29 @@
     <li class="pool-card"><p class="muted">No card found.</p></li>
     {{end}}
   </ol>
+  {{/* The old Fragmentation page: per card the devices in use, the free slices and who holds them. The card's health is said once, above. */}}
+  {{with .Frag}}{{if and (not .Problem) .Cards}}
+  <h4>Free slices and holders{{if .PartlyUsed}} <span class="label label-orange">{{.PartlyUsed}} partly used card{{if ne .PartlyUsed 1}}s{{end}}</span>{{end}}</h4>
+  <p class="muted">Per card: the devices in use, the free slices, and the reservations that keep a partly used card from being empty. Reservations read now.</p>
+  <table class="table table-compact">
+    <thead><tr><th scope="col">Card</th><th scope="col" class="num">Devices in use</th><th scope="col">Memory in use</th><th scope="col">Free slices</th><th scope="col">Held by</th></tr></thead>
+    {{range .Cards}}
+    <tbody class="card-row">
+      <tr>
+        <th scope="row">Card #{{.Card.Number}}
+          <details><summary>Raw names</summary><code>{{with .Card}}{{if .Attribute}}{{.Attribute}}{{else}}{{.ID}}{{end}}{{end}}</code></details>
+          {{if .PartlyUsed}}<br><span class="label label-orange">Partly used</span>{{else if not .Card.BusyDevices}}<br><span class="label label-green">Empty</span>{{else}}<br><span class="label">Full</span>{{end}}</th>
+        <td class="num">{{.Card.BusyDevices}} of {{.Card.TotalDevices}}</td>
+        <td class="nowrap">{{if .Card.TotalMemory}}{{gb .Card.UsedMemory}} of {{gb .Card.TotalMemory}}{{else}}<span class="muted">-</span>{{end}}</td>
+        <td>{{range $i, $s := .Shapes}}{{if $i}}, {{end}}<span class="nowrap">{{gb $s.Memory}} &times;{{$s.Free}}</span>{{if $s.Held}} <span class="muted">(+{{$s.Held}} held)</span>{{end}}{{else}}<span class="muted">none</span>{{end}}</td>
+        <td>{{range .Holders}}<div><code class="nowrap">{{.Namespace}}/{{.Name}}</code> <span class="muted">{{gb .Memory}} on {{.ReadableDevice}}, {{if .Consumers}}{{.Consumers}} pod{{if ne .Consumers 1}}s{{end}}{{else}}no pod{{end}}</span>
+          <details><summary>Raw names</summary><code>{{.Device}}</code></details></div>{{else}}<span class="muted">-</span>{{end}}</td>
+      </tr>
+      {{with .Bar}}<tr class="bar-row"><td colspan="5">{{template "slicebar" .}}</td></tr>{{end}}
+    </tbody>
+    {{end}}
+  </table>
+  {{end}}{{end}}
   {{if .StaticMIG}}<p class="muted">In Static MIG the slice layout is fixed. An administrator changes it outside the portal (the administrator's MIG tooling, then a restart of the driver's plugin).</p>
   {{else if .DynamicMIG}}<p class="muted">In Dynamic MIG the driver cuts slices on demand: a card shows the sizes it can still cut and a whole card appears as a slice of its full size; the figures return to the fixed layout in Static.</p>{{end}}
   {{end}}

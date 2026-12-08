@@ -112,7 +112,7 @@ func TestSignOutOnEveryPage(t *testing.T) {
 		{"confirm", "alice", "/namespaces/team-b/assignments/busy/release?uid=" + string(busy.UID), true},
 		{"message", "alice", "/namespaces/team-b/assignments/busy/release?uid=00000000-0000-4000-8000-999999999999", false},
 		{"admin", "root", "/admin", true},
-		{"admin fragmentation", "root", "/admin/fragmentation", false},
+		{"admin usage and billing", "root", "/admin/usage", false},
 		{"admin pools", "root", "/admin/pools", false},
 		{"admin settings", "root", "/admin/settings", false},
 		{"admin delete confirm", "root", "/admin/assignments/team-b/busy/delete?uid=" + string(busy.UID), true},

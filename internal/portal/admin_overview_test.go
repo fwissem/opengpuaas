@@ -106,7 +106,7 @@ func tableRows(t *testing.T, body, marker string) [][]string {
 func TestAdminOverviewCapacity(t *testing.T) {
 	t.Parallel()
 	s := overviewServer(t)
-	rec := s.do(http.MethodGet, routeAdminOverview, "root")
+	rec := s.do(http.MethodGet, routeAdminUsage, "root")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /admin/overview: %d", rec.Code)
 	}
@@ -161,7 +161,7 @@ func TestAdminOverviewCapacity(t *testing.T) {
 func TestAdminOverviewDemand(t *testing.T) {
 	t.Parallel()
 	s := overviewServer(t)
-	body := s.do(http.MethodGet, routeAdminOverview, "root").Body.String()
+	body := s.do(http.MethodGet, routeAdminUsage, "root").Body.String()
 	now := s.clk.Now()
 	d := poolDaily(now)
 	first := now.UTC().Truncate(day).Add(-(overviewDays - 1) * day)
@@ -216,8 +216,8 @@ func TestAdminOverviewDemand(t *testing.T) {
 func TestAdminOverviewBilling(t *testing.T) {
 	t.Parallel()
 	s := overviewServer(t)
-	body := s.do(http.MethodGet, routeAdminOverview, "root").Body.String()
-	billingPage := s.do(http.MethodGet, "/admin/billing?month=2026-01", "root").Body.String()
+	body := s.do(http.MethodGet, routeAdminUsage, "root").Body.String()
+	billingPage := s.do(http.MethodGet, "/admin/usage?month=2026-01", "root").Body.String()
 	for _, gbh := range []string{"20.000000", "100.000000"} {
 		if !strings.Contains(billingPage, gbh) {
 			t.Fatalf("the Billing page lacks %s", gbh)
@@ -228,7 +228,7 @@ func TestAdminOverviewBilling(t *testing.T) {
 		`<figcaption>GB-hours this month per team, `,
 		"GB-hours: team-b 100, Quota × hours so far 18240; team-a 20, Quota × hours so far 18240.",
 		`<li><span class="key key-ref"></span>Quota × hours so far</li>`,
-		`href="/admin/billing"`,
+		`href="#report"`,
 		`<figcaption>Reservations started and ended per day (UTC days)</figcaption>`,
 		`<li><span class="key key-line-2"></span>Ended</li>`,
 		`href="/admin"`,
@@ -252,7 +252,7 @@ func TestAdminOverviewBilling(t *testing.T) {
 func TestAdminOverviewEveryChartHasItsTable(t *testing.T) {
 	t.Parallel()
 	s := overviewServer(t)
-	body := s.do(http.MethodGet, routeAdminOverview, "root").Body.String()
+	body := s.do(http.MethodGet, routeAdminUsage, "root").Body.String()
 	charts, tables := strings.Count(body, `<figure class="chart">`), strings.Count(body, `<details class="chart-table">`)
 	// pool-a's capacity and idle share, its GB-hours, the refusals, the
 	// waits, the reservations started and ended.
@@ -269,7 +269,7 @@ func TestAdminOverviewEveryChartHasItsTable(t *testing.T) {
 func TestAdminOverviewEmpty(t *testing.T) {
 	t.Parallel()
 	s := newAdminServer(t)
-	body := s.do(http.MethodGet, routeAdminOverview, "root").Body.String()
+	body := s.do(http.MethodGet, routeAdminUsage, "root").Body.String()
 	next := string(localTime(s.clk.Now().Truncate(time.Hour).Add(time.Hour)))
 	containsAll(t, "the page", body,
 		"No history yet. The first hourly point is expected at "+next+".",
@@ -288,17 +288,17 @@ func TestAdminOverviewEmpty(t *testing.T) {
 func TestAdminOverviewIsAdministratorsOnly(t *testing.T) {
 	t.Parallel()
 	s := overviewServer(t)
-	if rec := s.do(http.MethodGet, routeAdminOverview, "alice"); rec.Code != http.StatusNotFound {
+	if rec := s.do(http.MethodGet, routeAdminUsage, "alice"); rec.Code != http.StatusNotFound {
 		t.Errorf("alice: %d, want 404", rec.Code)
 	}
-	if body := s.do(http.MethodGet, "/help", "alice").Body.String(); strings.Contains(body, routeAdminOverview) || strings.Contains(body, "nav-icon-overview") {
+	if body := s.do(http.MethodGet, "/help", "alice").Body.String(); strings.Contains(body, routeAdminUsage) || strings.Contains(body, "nav-icon-overview") {
 		t.Error("a user's menu has the Overview")
 	}
 	if len(s.kube.poolHistoryGets) != 0 {
 		t.Errorf("a user's request read %d pool histories", len(s.kube.poolHistoryGets))
 	}
-	body := s.do(http.MethodGet, routeAdminOverview, "root").Body.String()
-	if !strings.Contains(body, currentEntry(routeAdminOverview, "overview", "Overview")) {
+	body := s.do(http.MethodGet, routeAdminUsage, "root").Body.String()
+	if !strings.Contains(body, currentEntry(routeAdminUsage, "overview", "Usage and billing")) {
 		t.Error("Overview is not the current entry")
 	}
 }
@@ -309,7 +309,7 @@ func TestAdminOverviewReadBounds(t *testing.T) {
 	t.Parallel()
 	s := overviewServer(t)
 	lists0 := len(s.kube.listOpts)
-	s.do(http.MethodGet, routeAdminOverview, "root")
+	s.do(http.MethodGet, routeAdminUsage, "root")
 	if got := strings.Join(s.kube.poolHistoryGets, ","); got != "pool-a,pool-b" {
 		t.Errorf("pool history gets %q, want one per listed pool", got)
 	}
@@ -340,7 +340,7 @@ func TestAdminOverviewHistorySinceAndFullTeamNames(t *testing.T) {
 	since := h.End.UTC().Add(-47 * time.Hour)
 	mem, _ := s.srv.billing.(*billing.Memory)
 	putRecords(t, mem, billed("z1", "ns-z", "history-restart-long-team-name-x", 20, time.Date(2026, 1, 12, 0, 0, 0, 0, time.UTC), 1, nil))
-	body := s.do(http.MethodGet, routeAdminOverview, "root").Body.String()
+	body := s.do(http.MethodGet, routeAdminUsage, "root").Body.String()
 	if want := timesMarked("History since " + since.Format(timeFormat) + ": the earlier days of the chart are empty."); !strings.Contains(body, want) {
 		t.Errorf("the capacity chart does not say %q:\n%s", want, textOf(mainContent(body)))
 	}
@@ -363,7 +363,7 @@ func TestAdminOverviewDoesNotCallAGapAYoungHistory(t *testing.T) {
 	for i := 48; i < n-48; i++ {
 		h.CapacityMiB[i], h.HeldMiB[i], h.IdleMiB[i], h.UnavailableMiB[i] = -1, -1, -1, -1
 	}
-	body := s.do(http.MethodGet, routeAdminOverview, "root").Body.String()
+	body := s.do(http.MethodGet, routeAdminUsage, "root").Body.String()
 	if strings.Contains(body, "History since") {
 		t.Errorf("a gap is called a young history:\n%s", textOf(mainContent(body)))
 	}

@@ -98,7 +98,7 @@ func renderPagesToDir(t *testing.T, dir string) {
 	active.Status.Team = "team-b"
 	rich.kube.put(active)
 	pages["root admin rows"] = rich.do(http.MethodGet, "/admin", "root").Body.String()
-	pages["root admin fragmentation teams"] = rich.do(http.MethodGet, "/admin/fragmentation", "root").Body.String()
+	pages["root admin pools teams"] = rich.do(http.MethodGet, "/admin/pools", "root").Body.String()
 	static := newWriteServer(t)
 	static.invr.slices = append(staticSlices(false), partitionedCards(driverB, "node-b", modelB, 1)...)
 	static.invr.assignments = nil
@@ -254,8 +254,8 @@ func renderPagesToDir(t *testing.T, dir string) {
 		hourly.HeldMiB[i], hourly.IdleMiB[i] = -1, -1
 	}
 	o.kube.poolHistories["pool-a"].Spec.Hourly = hourly
-	pages["root charts /admin/overview"] = o.do(http.MethodGet, routeAdminOverview, "root").Body.String()
-	pages["root empty /admin/overview"] = newAdminServer(t).do(http.MethodGet, routeAdminOverview, "root").Body.String()
+	pages["root charts /admin/usage"] = o.do(http.MethodGet, routeAdminUsage, "root").Body.String()
+	pages["root empty /admin/usage"] = newAdminServer(t).do(http.MethodGet, routeAdminUsage, "root").Body.String()
 	pc := newAdminServer(t)
 	pcNow := pc.clk.Now()
 	cards := poolCards(t, pc, "pool-a")
@@ -332,7 +332,7 @@ func renderPagesToDir(t *testing.T, dir string) {
 		t.Fatalf("set the maintenance: %d %s", rec.Code, rec.Body.String())
 	}
 	pages["root maintenance /admin/pools"] = m.do(http.MethodGet, routeAdminPools, "root").Body.String()
-	pages["root rows /admin/billing"] = b.do(http.MethodGet, "/admin/billing?month=2026-01", "root").Body.String()
+	pages["root rows /admin/usage"] = b.do(http.MethodGet, "/admin/usage?month=2026-01", "root").Body.String()
 	past, records := newBillingServer(t)
 	putRecords(t, records, pastRecord("r1", "team-a", time.Date(2026, 1, 12, 0, 0, 0, 0, time.UTC), 5, v1alpha1.UsageEndReclaimed))
 	pages["root rows /admin/past"] = past.do(http.MethodGet, routeAdminPast, "root").Body.String()

@@ -220,7 +220,7 @@ func TestProtectedClassOnNoPortalPage(t *testing.T) {
 	tr := ingressTransport(t, host, oauth)
 	bindPortalAdmin(t)
 	admin := portalLogin(t, host, tr, oauth, adminTestUser, password)
-	for _, path := range []string{"/admin", "/admin/home", "/admin/overview", "/admin/pools", "/admin/fragmentation", "/admin/teams-namespaces", "/admin/settings", "/assign", "/namespaces"} {
+	for _, path := range []string{"/admin", "/admin/home", "/admin/usage", "/admin/pools", "/admin/teams-namespaces", "/admin/settings", "/assign", "/namespaces"} {
 		code, _, body, err := portalDo(admin, http.MethodGet, host, path, nil)
 		if err != nil || code != http.StatusOK {
 			t.Errorf("GET %s: %d %v", path, code, err)

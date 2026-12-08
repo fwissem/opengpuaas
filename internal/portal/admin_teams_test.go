@@ -643,7 +643,7 @@ func TestAdminTeamsPagesAreNotFoundForUsers(t *testing.T) {
 	}
 }
 
-func TestAdminNavListsTheTenTabs(t *testing.T) {
+func TestAdminNavListsTheSixTabs(t *testing.T) {
 	t.Parallel()
 	s := newWriteServer(t)
 	body := s.do("GET", routeAdminTeamsNamespaces, "root").Body.String()
@@ -652,7 +652,7 @@ func TestAdminNavListsTheTenTabs(t *testing.T) {
 	for _, m := range regexp.MustCompile(`class="pf-v6-c-nav__link[^"]*"><span class="nav-icon [^"]*" aria-hidden="true"></span><span class="nav-label">([A-Za-z ()]+?)</span> ?(?:<span class="pf-v6-c-badge[^"]*">.*?</span></span>)?</a>`).FindAllStringSubmatch(nav, -1) {
 		got = append(got, m[1])
 	}
-	want := []string{"Home", "Overview", "Reservations", "Teams and namespaces", "Pools", "Settings", "Approvals", "Fragmentation", "Billing (all teams)"}
+	want := []string{"Home", "Reservations", "Teams and namespaces", "Pools and cards", "Usage and billing", "Settings"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("admin tabs %v, want %v", got, want)
 	}
