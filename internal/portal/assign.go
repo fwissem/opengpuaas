@@ -85,6 +85,28 @@ const changedMessage = "The reservation changed since you looked at it (it was m
 // generatedNameChars are the characters of a generated name's suffix.
 const generatedNameChars = "abcdefghijklmnopqrstuvwxyz0123456789"
 
+// reasonWord is the label of a closed GPU type on the form, in place of the
+// reason code of the condition.
+func reasonWord(reason string) string {
+	switch reason {
+	case v1alpha1.ReasonTeamDisabled:
+		return "Team switched off"
+	case v1alpha1.ReasonPoolDisabled:
+		return "Switched off"
+	case v1alpha1.ReasonSwitchedOff:
+		return "Switched off for your team"
+	case v1alpha1.ReasonNoLevel:
+		return "No GPU access yet"
+	case v1alpha1.ReasonBelowLevel:
+		return "Needs more GPU access"
+	case v1alpha1.ReasonNotGranted:
+		return "Not available to your team"
+	case v1alpha1.ReasonMIGModeMismatch:
+		return "Closed for now"
+	}
+	return reason
+}
+
 // PoolOption is a pool on the Assign form.
 type PoolOption struct {
 	Name string
@@ -234,7 +256,7 @@ func quotaRefusal(d quota.Decision, req quota.Request, poolTitle string, withSiz
 	if withSize {
 		after := d.Used.DeepCopy()
 		after.Add(req.Memory)
-		further = "; a further " + req.Memory.String() + " would bring it to " + after.String()
+		further = " a further " + req.Memory.String() + " would bring it to " + after.String()
 	}
 	switch d.Reason {
 	case v1alpha1.ReasonOverQuota:
@@ -252,11 +274,17 @@ func quotaRefusal(d quota.Decision, req quota.Request, poolTitle string, withSiz
 		if len(parts) > 0 {
 			by = " (" + strings.Join(parts, ", ") + ")"
 		}
-		return "Team " + req.Team + " is over its GPU quota in pool " + poolTitle + ": it holds " + d.Used.String() + " of " + d.Limit.String() + by + further +
-			". No reservation is queued for quota: release one, or ask your portal administrator to raise the quota, then request again."
+		if further != "" {
+			further = " and" + further
+		}
+		return "Team " + req.Team + " already uses " + d.Used.String() + " of the " + d.Limit.String() + " it may use in GPU type " + poolTitle + by + further +
+			", so this request cannot wait in line: release a reservation, or ask your portal administrator to raise the team's limit, then request again."
 	case v1alpha1.ReasonOverNamespaceCap:
-		return "Namespace " + req.Namespace + " is capped at " + d.Limit.String() + " in pool " + poolTitle + " by team " + req.Team + ": it holds " + d.Used.String() + further +
-			". Release one of its reservations, or ask your portal administrator to raise the cap."
+		if further != "" {
+			further = ";" + further
+		}
+		return "Namespace " + req.Namespace + " may use at most " + d.Limit.String() + " in GPU type " + poolTitle + " (set for team " + req.Team + ") and already uses " + d.Used.String() + further +
+			": release one of its reservations, or ask your portal administrator to raise the namespace's limit."
 	}
 	return d.Message(req)
 }
@@ -264,9 +292,9 @@ func quotaRefusal(d quota.Decision, req quota.Request, poolTitle string, withSiz
 // overText says why a size is over the team's quota.
 func overText(reason string) string {
 	if reason == v1alpha1.ReasonOverNamespaceCap {
-		return "over this namespace's cap"
+		return "over this namespace's limit"
 	}
-	return "over your team's remaining quota"
+	return "over your team's remaining limit"
 }
 
 // assignInput is what a request names.
@@ -402,7 +430,7 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 			if st.open() != pass {
 				continue
 			}
-			o := PoolOption{Name: st.Access.Pool, Title: st.Title, Access: st.open(), Reason: st.Reason, Message: st.Message}
+			o := PoolOption{Name: st.Access.Pool, Title: st.Title, Access: st.open(), Reason: reasonWord(st.Reason), Message: st.Message}
 			if st.open() {
 				o.Remaining = st.remainingText(p.team)
 				if pv, ok := poolViews[o.Name]; ok && poolFull(pv) {
@@ -428,12 +456,12 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 		p.Ready = true
 	}
 	if in.pool != "" && p.Pool == "" {
-		p.Error = "Choose one of the pools listed."
+		p.Error = "Choose one of the GPU types listed."
 	}
 	if !p.Ready {
 		return p, nil
 	}
-	p.LifetimeNote = "never expires once an administrator approves it; runs as Timed until then; the team's lifetime limit in this pool: " + p.standing.lifetimeText()
+	p.LifetimeNote = "never expires once an administrator approves it; runs as Timed until then; the team's lifetime limit in this GPU type: " + p.standing.lifetimeText()
 	switch {
 	case p.standing.Access.LifetimeLimit.IsZero():
 		// A limit of 0: what happens to the request (decision 42), never "0 of 0".
@@ -451,7 +479,7 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 	// A pool that publishes no size has no card online (a node down or being
 	// re-cut): no form, one sentence, never a Size list with nothing in it.
 	if len(p.Sizes) == 0 {
-		p.Ready, p.Error = false, fmt.Sprintf("This pool has no card online at the moment; choose another pool, or come back when %s has a card again.", p.PoolTitle)
+		p.Ready, p.Error = false, fmt.Sprintf("This GPU type has no card online at the moment; choose another, or come back when %s has a card again.", p.PoolTitle)
 		return p, nil
 	}
 	for i := range p.Sizes {
@@ -513,10 +541,10 @@ func (p *assignPage) wholeCards(in assignInput, pv PoolView) {
 	p.WholeCard, p.FreeTogether = true, pv.freeTogether
 	switch {
 	case pv.cardMemory == nil:
-		p.Ready, p.Error = false, fmt.Sprintf("The cards of pool %s differ in memory: whole cards cannot be requested until they agree.", p.PoolTitle)
+		p.Ready, p.Error = false, fmt.Sprintf("The cards of GPU type %s differ in memory: whole cards cannot be requested until they agree.", p.PoolTitle)
 		return
 	case pv.perNode == 0:
-		p.Ready, p.Error = false, fmt.Sprintf("Pool %s publishes no card on a single node: whole cards cannot be requested.", p.PoolTitle)
+		p.Ready, p.Error = false, fmt.Sprintf("GPU type %s publishes no card on a single node: whole cards cannot be requested.", p.PoolTitle)
 		return
 	}
 	for n := 1; n <= min(v1alpha1.MaxWholeCards, pv.perNode); n++ {
@@ -835,7 +863,7 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 	}
 	if !page.Ready {
 		if page.Error == "" {
-			page.Error = "Choose a pool."
+			page.Error = "Choose a GPU type."
 		}
 		code := http.StatusUnprocessableEntity
 		if page.refused {
@@ -853,7 +881,7 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 		n, _ := strconv.Atoi(in.cards)
 		i := slices.IndexFunc(page.Cards, func(o CardsOption) bool { return o.Count == n })
 		if i < 0 {
-			fail(http.StatusUnprocessableEntity, fmt.Sprintf("Choose 1 to %d whole cards on pool %s.", len(page.Cards), page.Pool))
+			fail(http.StatusUnprocessableEntity, fmt.Sprintf("Choose 1 to %d whole cards on GPU type %s.", len(page.Cards), page.PoolTitle))
 			return
 		}
 		if page.Cards[i].Over != "" {
@@ -883,7 +911,7 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 			for _, o := range page.Sizes {
 				names = append(names, gbOf(o.Memory))
 			}
-			fail(http.StatusUnprocessableEntity, fmt.Sprintf("Choose a size pool %s offers: %s.", page.PoolTitle, strings.Join(names, ", ")))
+			fail(http.StatusUnprocessableEntity, fmt.Sprintf("Choose a size that GPU type %s offers: %s.", page.PoolTitle, strings.Join(names, ", ")))
 			return
 		}
 		if size.Over != "" {
@@ -909,7 +937,7 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 		return
 	}
 	if overMaximum(page.level, page.timed, d) != "" {
-		fail(http.StatusUnprocessableEntity, fmt.Sprintf("Duration: %s is more than the %s your level allows.", daysText(d), daysText(page.timed.Maximum)))
+		fail(http.StatusUnprocessableEntity, fmt.Sprintf("Duration: %s is more than the %s your GPU access allows.", daysText(d), daysText(page.timed.Maximum)))
 		return
 	}
 	name := in.name
@@ -1590,7 +1618,7 @@ func (s *Server) extendAssignment(w http.ResponseWriter, r *http.Request, id aut
 	// namespace not read): admission decides.
 	if lv.judged && lv.timed.Maximum > 0 && d > lv.timed.Maximum {
 		left := int((lv.timed.Maximum - ga.Spec.Duration.Duration) / day)
-		msg := fmt.Sprintf("You can add up to %d more %s; the maximum at level %s is %s in total.", left, dayWord(left), lv.name, daysText(lv.timed.Maximum))
+		msg := fmt.Sprintf("You can add up to %d more %s; the maximum for GPU access %s is %s in total.", left, dayWord(left), lv.name, daysText(lv.timed.Maximum))
 		if atMax := extendAtMax(ga.Spec.Duration.Duration, lv.timed.Maximum, lv.name); atMax != "" {
 			msg = atMax
 		}
@@ -1635,8 +1663,8 @@ type messagePage struct {
 // lifetimeFullText the hint of a limit without room (round 5). Neither
 // names the Approvals page, which a user never sees.
 const (
-	lifetimeZeroText = "The team's lifetime limit in this pool is 0: the request waits until a limit is set; an administrator can set it in one step."
-	lifetimeFullText = "The team's lifetime limit in this pool is full: approved, the reservation keeps running as Timed until the limit is raised; an administrator can set it in one step."
+	lifetimeZeroText = "The team's lifetime limit in this GPU type is 0: the request waits until a limit is set; an administrator can set it in one step."
+	lifetimeFullText = "The team's lifetime limit in this GPU type is full: approved, the reservation keeps running as Timed until the limit is raised; an administrator can set it in one step."
 )
 
 // graceText is the grace period in words, "" for none (the controller then

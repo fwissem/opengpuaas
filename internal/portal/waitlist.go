@@ -22,7 +22,7 @@ import (
 // waitingQuotaMessage refuses a join whose team's reservations and waiting
 // requests of the size already take its quota (decision of 11e: a waiting
 // request holds nothing in the controller, so the portal bounds the list).
-const waitingQuotaMessage = "Your team's quota for this size is used by its reservations and waiting requests."
+const waitingQuotaMessage = "Your team's limit for this size is used up by its reservations and waiting requests: release one, or ask your portal administrator to raise the limit."
 
 // WaitingView is a reservation's place in its waiting list, as the API
 // carries it.

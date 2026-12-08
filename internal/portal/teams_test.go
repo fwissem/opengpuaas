@@ -137,7 +137,7 @@ func TestReleaseWithoutTeam(t *testing.T) {
 // team and say who acts.
 func TestRefusalTexts(t *testing.T) {
 	t.Parallel()
-	if got, want := textNoTeam("lab", "example.com/team"), "Namespace lab has no team (label example.com/team), so it cannot get GPUs. Ask your cluster administrator to set the label."; got != want {
+	if got, want := textNoTeam("lab", "example.com/team"), "Namespace lab is not part of a team (the namespace label example.com/team names it), so it cannot get GPUs. Ask your cluster administrator to add it to a team."; got != want {
 		t.Errorf("textNoTeam = %q, want %q", got, want)
 	}
 	if got, want := textTeamDisabled("vision"), "Team vision is switched off by an administrator: it takes no new GPU and no renewal. Ask an administrator to switch it on."; got != want {

@@ -992,7 +992,7 @@ func TestAdminDetailPanel(t *testing.T) {
 			t.Errorf("the row still holds %q", moved)
 		}
 	}
-	containsAll(t, "a Lifetime request's panel", adminPanel(t, body, "team-b/pending"), "Lifetime requested, waiting for an administrator")
+	containsAll(t, "a Lifetime request's panel", adminPanel(t, body, "team-b/pending"), "Waiting for approval, running to its end date")
 	containsAll(t, "a scheduled release's panel", adminPanel(t, body, "team-b/scheduled"), "Idle for 25 h, in 23 h")
 
 	panel = adminPanel(t, body, "other/opted-out")
@@ -1089,10 +1089,10 @@ func TestAdminStatusCell(t *testing.T) {
 		anchor, text string
 		warning      bool
 	}{
-		{anchor: "team-b/short", text: "Reserved Over quota", warning: true},
-		{anchor: "team-b/scheduled", text: "Reserved Release scheduled", warning: true},
-		{anchor: "team-b/idle", text: "Reserved Idle", warning: true},
-		{anchor: "team-b/active", text: "Reserved"},
+		{anchor: "team-b/short", text: "Ready to use Over quota", warning: true},
+		{anchor: "team-b/scheduled", text: "Ready to use Release scheduled", warning: true},
+		{anchor: "team-b/idle", text: "Ready to use Idle", warning: true},
+		{anchor: "team-b/active", text: "Ready to use"},
 	}
 	for _, tt := range tests {
 		c := regexp.MustCompile(`(?s)<td class="status-cell">.*?</td>`).FindString(adminMainRow(t, body, tt.anchor))
@@ -1329,9 +1329,9 @@ func TestAdminReservationsTiles(t *testing.T) {
 	// Not reconciled yet: no phase, counted as other so the note adds up.
 	s.kube.put(at("team-c", "fresh", ""))
 	want := `<dl class="tiles">` +
-		`<div class="tile"><dt>Reservations</dt><dd class="tile-figure">9</dd><dd class="tile-note">4 reserved, 1 pending, 1 waiting, 1 expired, 1 releasing, 1 other</dd></div>` +
+		`<div class="tile"><dt>Reservations</dt><dd class="tile-figure">9</dd><dd class="tile-note">4 ready to use, 2 waiting, 1 ending, 1 freeing the GPU, 1 other</dd></div>` +
 		`<div class="tile"><dt>Waiting for approval</dt><dd class="tile-figure">1</dd><dd class="tile-note">Lifetime requests; see Approvals</dd></div>` +
-		`<div class="tile"><dt>Idle</dt><dd class="tile-figure">1</dd><dd class="tile-note">reserved, no GPU activity</dd></div>` +
+		`<div class="tile"><dt>Idle</dt><dd class="tile-figure">1</dd><dd class="tile-note">ready to use, no GPU activity</dd></div>` +
 		`<div class="tile"><dt>Cards</dt><dd class="tile-figure">3</dd><dd class="tile-note">in 2 pools</dd></div>` +
 		`</dl>`
 	// The filters narrow the table, not the tiles.
@@ -1560,7 +1560,7 @@ func TestAdminNamesLifetimeInThreeStates(t *testing.T) {
 	for anchor, want := range map[string]string{
 		"team-b/forever": "<dt>Lifetime</dt><dd>approved by boss-admin</dd>",
 		"team-b/refused": `<dt>Lifetime request</dt><dd><span class="label label-red">Lifetime refused: no room</span>`,
-		"team-b/wanted":  `<dt>Lifetime request</dt><dd><span class="label label-blue">Lifetime requested, waiting for an administrator</span>`,
+		"team-b/wanted":  `<dt>Lifetime request</dt><dd><span class="label label-blue">Waiting for approval, running to its end date</span>`,
 	} {
 		if panel := adminPanel(t, body, anchor); !strings.Contains(panel, want) {
 			t.Errorf("%s: the panel lacks %q:\n%s", anchor, want, panel)
@@ -1587,8 +1587,8 @@ func TestAdminReleasingRowAndOnceSaidIdle(t *testing.T) {
 	s.kube.put(withUsage(going, v1alpha1.GPUReservationUsage{IdleSince: at(s, -25*time.Hour), ReleaseAt: at(s, 23*time.Hour)}, metav1.ConditionTrue))
 	body := s.do(http.MethodGet, "/admin", "root").Body.String()
 	row := adminMainRow(t, body, "team-b/going")
-	if c := textOf(regexp.MustCompile(`(?s)<td class="status-cell">.*?</td>`).FindString(row)); c != "Releasing" {
-		t.Errorf("the status cell of a releasing row reads %q, want Releasing alone", c)
+	if c := textOf(regexp.MustCompile(`(?s)<td class="status-cell">.*?</td>`).FindString(row)); c != "Freeing the GPU" {
+		t.Errorf("the status cell of a releasing row reads %q, want Freeing the GPU alone", c)
 	}
 	if strings.Contains(row, "Idle") || !strings.Contains(row, `<td class="nowrap"><span class="muted">-</span></td>`) ||
 		!strings.Contains(row, `<td class="nowrap"><span class="muted">(created with oc)</span></td>`) {
@@ -1598,7 +1598,7 @@ func TestAdminReleasingRowAndOnceSaidIdle(t *testing.T) {
 		t.Errorf("the idle fact is said twice in the panel:\n%s", panel)
 	}
 	block := assignmentOf(t, namespacesBody(t, s), "team-b", "going")
-	if !strings.Contains(block, "its pods are being stopped now") || strings.Contains(block, "stops them on") || !strings.Contains(block, "<dt>Pods</dt><dd>being stopped now</dd>") ||
+	if !strings.Contains(block, "its pods are being stopped now") || strings.Contains(block, "they are stopped on") || !strings.Contains(block, "<dt>Pods</dt><dd>being stopped now</dd>") ||
 		!strings.Contains(block, `<dt>Requested by</dt><dd><span class="muted">(created with oc)</span></dd>`) {
 		t.Errorf("the releasing row does not say the pods are being stopped now:\n%s", block)
 	}

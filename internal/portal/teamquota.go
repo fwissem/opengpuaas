@@ -1,9 +1,11 @@
 package portal
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -90,24 +92,27 @@ func (v *InventoryView) standings(team string, pol teams.Policy, nss []string, r
 			}
 		}
 		p.Used, p.Over, p.By = quota.Usage(p.limits(), p.Held)
+		// The sentences are the page's own, in the user's words: the GPU
+		// type by its display name, who to ask and what to change.
+		gpuType := cmp.Or(p.Title, a.Pool)
 		switch {
 		case !pol.Enabled:
 			p.Reason, p.Message = v1alpha1.ReasonTeamDisabled, fmt.Sprintf(v1alpha1.TeamDisabledMessage, team)
 		case !pool.Enabled:
-			p.Reason, p.Message = v1alpha1.ReasonPoolDisabled, fmt.Sprintf(v1alpha1.PoolDisabledMessage, a.Pool)
+			p.Reason, p.Message = v1alpha1.ReasonPoolDisabled, "GPU type "+gpuType+" is switched off by an administrator"
 		case a.Why == v1alpha1.UsageAccessSwitchedOff:
-			p.Reason, p.Message = v1alpha1.ReasonSwitchedOff, fmt.Sprintf(pools.SwitchedOffMessage, a.Pool, team)
+			p.Reason, p.Message = v1alpha1.ReasonSwitchedOff, "GPU type "+gpuType+" is switched off for team "+team+": ask your portal administrator to switch it on"
 		case a.Why == v1alpha1.UsageAccessNoLevel:
-			p.Reason, p.Message = v1alpha1.ReasonNoLevel, "this namespace has no GPU service level"
+			p.Reason, p.Message = v1alpha1.ReasonNoLevel, "this namespace has no GPU access yet: ask your portal administrator to set it"
 		case a.Why == v1alpha1.UsageAccessBelowLevel:
 			p.Reason = v1alpha1.ReasonBelowLevel
-			p.Message = fmt.Sprintf("pool %s opens at level %s: ask an administrator to raise the namespace's level", a.Pool, pool.Level)
+			p.Message = "GPU type " + gpuType + " needs GPU access " + pool.Level + " or higher, which this namespace does not have: ask your portal administrator to raise it"
 		case !a.Open:
 			p.Reason = v1alpha1.ReasonNotGranted
-			p.Message = fmt.Sprintf(pools.NotGrantedMessage, a.Pool, team) + "; ask an administrator to grant it or to mark it default"
+			p.Message = "Team " + team + " has no access to GPU type " + gpuType + ": ask your portal administrator to give the team access, or to make it a default type"
 		case v.poolMismatch(a.Pool) != "":
 			// The controller holds new placements on it (decision 26).
-			p.Reason, p.Message = v1alpha1.ReasonMIGModeMismatch, v.poolMismatch(a.Pool)
+			p.Reason, p.Message = v1alpha1.ReasonMIGModeMismatch, "GPU type "+gpuType+" takes no new reservation until an administrator fixes its setup; reservations already running are not affected"
 		}
 		out = append(out, p)
 	}
@@ -271,10 +276,35 @@ func (p poolStanding) accessText() string {
 	return "not granted to your team"
 }
 
+// userAccessText is accessText in the words of My namespaces: no pool, MIG
+// or level; the administrator pages keep accessText.
+func (p poolStanding) userAccessText() string {
+	switch {
+	case p.Reason == v1alpha1.ReasonPoolDisabled:
+		return "switched off"
+	case p.Reason == v1alpha1.ReasonMIGModeMismatch:
+		return "closed until an administrator fixes its setup"
+	}
+	if p.Reason == v1alpha1.ReasonTeamDisabled {
+		return p.accessText() // "team switched off": no pool, MIG or level in it
+	}
+	switch p.Access.Why {
+	case v1alpha1.UsageAccessDefault:
+		return "open to every team (default)"
+	case v1alpha1.UsageAccessLevel:
+		return "open at this namespace's GPU access"
+	case v1alpha1.UsageAccessBelowLevel:
+		return "opens at GPU access " + p.PoolLevel
+	case v1alpha1.UsageAccessNoLevel:
+		return "no GPU access yet"
+	}
+	return p.accessText()
+}
+
 // view is the standing as the namespace ns shows it.
 func (p poolStanding) view(ns string) TeamPoolView {
 	v := TeamPoolView{
-		Pool: p.Access.Pool, Title: p.Title, Open: p.open(), Access: p.accessText(),
+		Pool: p.Access.Pool, Title: p.Title, Open: p.open(), Access: p.userAccessText(),
 		Limit: "no limit", Used: p.Used.String(), Remaining: "no limit", Over: p.Over,
 		LifetimeZero: p.Access.LifetimeLimit.IsZero(), LifetimeFull: p.lifetimeFull(),
 	}
@@ -337,6 +367,34 @@ func (s *Server) gpuTeams(ctx context.Context) ([]v1alpha1.GPUTeam, error) {
 	return list.Items, nil
 }
 
+var (
+	belowLevelWords  = regexp.MustCompile(`^pool (\S+) opens at level (\S+); namespace (\S+) is at level (\S+): ask an administrator to raise the level$`)
+	noLevelWords     = regexp.MustCompile(`^namespace (\S+) has team (\S+) but no GPU service level: ask an administrator to set the label (\S+)$`)
+	switchedOffWords = regexp.MustCompile(`^pool (\S+) is not open to team (\S+): an administrator switched it off for the team; the request waits until it is switched on again$`)
+	notGrantedWords  = regexp.MustCompile(`^pool (\S+) is not open to team (\S+): it is not a default pool and not granted to the team; the request waits until an administrator grants it or marks it default$`)
+)
+
+// plainAccessHold says the controller's message of a request held because its
+// GPU type is closed to it (pools.NotOpenMessage) in the user's words, with
+// its facts: the GPU type, the team or namespace and the names of the levels.
+// A message of another shape is said without them. No trailing full stop.
+func plainAccessHold(msg string) string {
+	msg = strings.TrimSuffix(msg, ".")
+	if m := belowLevelWords.FindStringSubmatch(msg); m != nil {
+		return "GPU type " + m[1] + " needs GPU access " + m[2] + " or higher; namespace " + m[3] + " has " + m[4] + ": ask your portal administrator to raise it"
+	}
+	if m := noLevelWords.FindStringSubmatch(msg); m != nil {
+		return "Namespace " + m[1] + " has team " + m[2] + " but no GPU access yet: ask your portal administrator to set the namespace label " + m[3]
+	}
+	if m := switchedOffWords.FindStringSubmatch(msg); m != nil {
+		return "GPU type " + m[1] + " is switched off for team " + m[2] + "; the request waits until your portal administrator switches it on again"
+	}
+	if m := notGrantedWords.FindStringSubmatch(msg); m != nil {
+		return "Team " + m[2] + " has no access to GPU type " + m[1] + "; the request waits until your portal administrator gives the team access or makes it a default type"
+	}
+	return "This GPU type is not open to this namespace yet: ask your portal administrator to open it"
+}
+
 // renewalHolds are the banners of a reservation whose renewal the controller
 // holds back, by the conditions PoolAccess and WithinQuota; expires is the
 // text of its expiry. A request still waiting for its pool never ran and an
@@ -358,24 +416,26 @@ func renewalHolds(ga *v1alpha1.GPUReservation, expires string) []string {
 	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionPoolAccess); c != nil {
 		switch {
 		case c.Status == metav1.ConditionUnknown:
-			out = append(out, "Renewal held: whether the pool is open to the team cannot be checked now.")
-		case c.Status == metav1.ConditionFalse && waiting &&
-			(c.Reason == v1alpha1.ReasonBelowLevel || c.Reason == v1alpha1.ReasonNoLevel) && c.Message != "":
+			out = append(out, "Renewal held: whether the GPU type is open to the team cannot be checked now.")
+		case c.Status == metav1.ConditionFalse && waiting && c.Message != "":
 			// The controller's words name the levels, the namespace and the
-			// label key, which the portal does not read (7k5).
-			out = append(out, strings.TrimSuffix(c.Message, ".")+".")
+			// label key, which the portal does not read (7k5): said in the
+			// user's words, with the same facts.
+			out = append(out, plainAccessHold(c.Message)+".")
+		case c.Status == metav1.ConditionFalse && waiting && c.Reason == v1alpha1.ReasonSwitchedOff:
+			out = append(out, "GPU type "+ga.Spec.Pool+" is switched off for team "+ga.Status.Team+"; the request waits until your portal administrator switches it on again.")
 		case c.Status == metav1.ConditionFalse && waiting:
-			out = append(out, pools.NotOpenMessage(ga.Spec.Pool, ga.Status.Team, c.Reason, pools.LevelFacts{})+".")
+			out = append(out, "Team "+ga.Status.Team+" has no access to GPU type "+ga.Spec.Pool+"; the request waits until your portal administrator gives the team access or makes it a default type.")
 		case c.Status == metav1.ConditionFalse && c.Reason == v1alpha1.ReasonSwitchedOff:
-			out = append(out, lead+", cannot be renewed: the pool is switched off for the team.")
+			out = append(out, lead+", cannot be renewed: the GPU type is switched off for the team.")
 		case c.Status == metav1.ConditionFalse:
-			out = append(out, lead+", cannot be renewed: the pool is not open to the team.")
+			out = append(out, lead+", cannot be renewed: the team has no access to the GPU type.")
 		}
 	}
 	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionWithinQuota); c != nil && c.Status == metav1.ConditionFalse {
-		why := "the team is over its quota in the pool"
+		why := "the team is over its limit in the GPU type"
 		if c.Reason == v1alpha1.ReasonOverNamespaceCap {
-			why = "the namespace is over its cap in the pool"
+			why = "the namespace is over its limit in the GPU type"
 		}
 		out = append(out, lead+", cannot be renewed: "+why+".")
 	}

@@ -11,7 +11,7 @@
 {{else}}
 <div class="steps-row">
 <section class="card">
-  <div class="card-title"><h2>1. Namespace and pool</h2></div>
+  <div class="card-title"><h2>1. Namespace and GPU type</h2></div>
   <form method="get" action="/assign" class="form">
     <div class="field">
       <label for="namespace">Namespace</label>
@@ -22,7 +22,7 @@
     </div>
     {{if .Pools}}
     <fieldset class="field pools">
-      <legend>Pool</legend>
+      <legend>GPU type</legend>
       {{range .Pools}}
       <div class="choice" id="choice-{{.Name}}">
         <input type="radio" id="pool-{{.Name}}" name="pool" value="{{.Name}}"{{if .Selected}} checked{{end}}{{if not .Access}} disabled{{end}}>
@@ -34,7 +34,7 @@
       {{end}}
     </fieldset>
     {{end}}
-    <button type="submit" class="btn btn-secondary">{{if .Pools}}Show sizes{{else}}Show pools{{end}}</button>
+    <button type="submit" class="btn btn-secondary">{{if .Pools}}Show sizes{{else}}Show GPU types{{end}}</button>
   </form>
 </section>
 {{if .Ready}}
@@ -44,7 +44,7 @@
     <input type="hidden" name="{{$.CSRFField}}" value="{{$.CSRF}}">
     <input type="hidden" name="namespace" value="{{.Namespace}}">
     <input type="hidden" name="pool" value="{{.Pool}}">
-    <p class="muted">Namespace {{.Namespace}}, pool {{.PoolTitle}}.</p>
+    <p class="muted">Namespace {{.Namespace}}, GPU type {{.PoolTitle}}.</p>
     {{if .MaintenanceNote}}<div class="alert alert-info" role="status">{{withLocalTimes .MaintenanceNote}}</div>{{end}}
     {{if .WholeCard}}
     <div class="field">

@@ -94,6 +94,20 @@ var adminPhases = []string{
 	string(v1alpha1.PhaseReleasing), string(v1alpha1.PhaseFailed),
 }
 
+// phaseOption is a phase in the filter: the query value is the API's phase,
+// the label the page's word for it.
+type phaseOption struct{ Value, Label string }
+
+// adminPhaseOptions are adminPhases with the words of the status chip.
+func adminPhaseOptions() []phaseOption {
+	out := make([]phaseOption, len(adminPhases))
+	for i, ph := range adminPhases {
+		word, _, _ := statusChip(v1alpha1.GPUReservationPhase(ph), ph == string(v1alpha1.PhaseExpired), false)
+		out[i] = phaseOption{Value: ph, Label: word}
+	}
+	return out
+}
+
 // isAdminPath tells whether path belongs to the Admin view.
 func isAdminPath(path string) bool {
 	return path == routeAdmin || strings.HasPrefix(path, routeAdmin+"/")
@@ -230,7 +244,7 @@ type eventView struct {
 type adminAssignmentsPage struct {
 	// Namespace and Phase are the filters applied ("" for all).
 	Namespace, Phase string
-	Phases           []string
+	Phases           []phaseOption
 	// Namespaces are the namespaces that hold assignments, for the filter.
 	Namespaces []string
 	// Assignments are the rows shown: the first TableCap of those that
@@ -269,7 +283,7 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 	id, _ := auth.FromContext(r.Context())
 	ctx := r.Context()
 	q := r.URL.Query()
-	page := &adminAssignmentsPage{Phases: adminPhases, Assignments: []reservationRow{}, Events: []eventView{},
+	page := &adminAssignmentsPage{Phases: adminPhaseOptions(), Assignments: []reservationRow{}, Events: []eventView{},
 		TableCap: adminTableCap, EventsRead: eventPageSize, HistorySeconds: int(historyCacheTTL.Seconds())}
 	if ns := q.Get(queryNamespace); ns != "" {
 		if len(validation.IsDNS1123Label(ns)) > 0 {
@@ -390,6 +404,16 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, "admin", data)
 }
 
+// tileWord is the status word of a phase in the Reservations tile's counts
+// ("3 ready to use, 1 waiting"), the lower-case words of the status chip.
+var tileWord = map[v1alpha1.GPUReservationPhase]string{
+	v1alpha1.PhaseReserved:  "ready to use",
+	v1alpha1.PhasePending:   "waiting",
+	v1alpha1.PhaseExpired:   "ending",
+	v1alpha1.PhaseReleasing: "freeing the GPU",
+	v1alpha1.PhaseFailed:    "failed",
+}
+
 // adminTiles are the tiles of the Admin landing page (decision 34): counts
 // over every reservation listed, before the filters, the requests waiting
 // for a decision, and the cards of inv; nil inv (the inventory cannot be
@@ -420,11 +444,12 @@ func adminTiles(items []v1alpha1.GPUReservation, waiting int, inv *InventoryView
 	}
 	var counts []string
 	for _, ph := range named {
-		if n := phases[ph]; n > 0 {
-			counts = append(counts, strconv.Itoa(n)+" "+strings.ToLower(string(ph)))
+		n := phases[ph]
+		if ph == v1alpha1.PhasePending {
+			n += onList // one word for the wait: a queued request is waiting too
 		}
-		if ph == v1alpha1.PhasePending && onList > 0 {
-			counts = append(counts, strconv.Itoa(onList)+" waiting")
+		if n > 0 {
+			counts = append(counts, strconv.Itoa(n)+" "+tileWord[ph])
 		}
 	}
 	if other > 0 {
@@ -433,7 +458,7 @@ func adminTiles(items []v1alpha1.GPUReservation, waiting int, inv *InventoryView
 	if len(counts) == 0 {
 		counts = []string{"none yet"}
 	}
-	idleTile := tile{Label: "Idle", Figure: strconv.Itoa(idle), Note: "reserved, no GPU activity"}
+	idleTile := tile{Label: "Idle", Figure: strconv.Itoa(idle), Note: "ready to use, no GPU activity"}
 	if sourceDown {
 		idleTile = tile{Label: "Idle", Figure: "not measured", Note: "no usage reading for any device"}
 	}

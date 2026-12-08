@@ -46,7 +46,7 @@ func textNotAllowed(ns string) string {
 // textNoTeam is the refusal of a write in a namespace without a team: the
 // team label key is absent or empty there (or the namespace does not exist).
 func textNoTeam(ns, key string) string {
-	return "Namespace " + ns + " has no team (label " + key + "), so it cannot get GPUs. Ask your cluster administrator to set the label."
+	return "Namespace " + ns + " is not part of a team (the namespace label " + key + " names it), so it cannot get GPUs. Ask your cluster administrator to add it to a team."
 }
 
 // textNoTeamYet is the row of a namespace without a team on My namespaces
@@ -57,12 +57,12 @@ const textNoTeamYet = "This namespace cannot get GPUs yet: ask a cluster adminis
 // label, or one the levels do not name) shows on My namespaces and Assign, and
 // the refusal of a write there. It does not name the administrator.
 func textNoLevel(team string) string {
-	return "This namespace belongs to team " + team + " but has no GPU service level, so it has no GPU access. An administrator sets the level; you cannot set it yourself."
+	return "This namespace belongs to team " + team + " but has no GPU access set yet, so it cannot get GPUs. Ask an administrator to set it; you cannot set it yourself."
 }
 
 // textLevelsUnreadable is what the pages show, and a write's refusal (503),
 // while the service level settings of the policy parameters cannot be read.
-const textLevelsUnreadable = "The service levels cannot be read now, so no GPU can be requested or changed. Try again in a moment; if it keeps happening, tell an administrator."
+const textLevelsUnreadable = "The GPU access settings cannot be read now, so no GPU can be requested or changed. Try again in a moment; if it keeps happening, tell an administrator."
 
 // textTeamDisabled is the refusal of a new assignment or a renewal in a team
 // an administrator switched off.
@@ -172,13 +172,13 @@ func (s *Server) refuseNoTeamYet(w http.ResponseWriter, r *http.Request) {
 // refuseNoLevel answers 403 for a user's write in a namespace of team
 // without a service level.
 func (s *Server) refuseNoLevel(w http.ResponseWriter, r *http.Request, team string) {
-	s.refuse(w, r, refusal{code: http.StatusForbidden, plain: "forbidden", title: "No GPU service level", text: textNoLevel(team)})
+	s.refuse(w, r, refusal{code: http.StatusForbidden, plain: "forbidden", title: "No GPU access yet", text: textNoLevel(team)})
 }
 
 // refuseLevelsUnreadable answers 503 for a user's write while the service
 // level settings cannot be read (levelSettingsOf logged why).
 func (s *Server) refuseLevelsUnreadable(w http.ResponseWriter, r *http.Request) {
-	s.refuse(w, r, refusal{code: http.StatusServiceUnavailable, plain: "service unavailable", title: "Service levels unreadable", text: textLevelsUnreadable})
+	s.refuse(w, r, refusal{code: http.StatusServiceUnavailable, plain: "service unavailable", title: "GPU access settings unreadable", text: textLevelsUnreadable})
 }
 
 // refuseTeamDisabled answers 403 for a new assignment or a renewal in a team

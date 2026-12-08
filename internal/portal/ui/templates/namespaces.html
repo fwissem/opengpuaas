@@ -3,7 +3,7 @@
 {{define "content"}}
 <div class="page-header">
   <h1>My namespaces</h1>
-  <p class="muted">The GPU reservations, and your team's GPU quota, of the namespaces you can deploy to (or only view).
+  <p class="muted">The GPU reservations, and your team's GPU limit, of the namespaces you can deploy to (or only view).
     {{if .NS.AnyWritable}}<a href="/assign">Assign a GPU to a namespace</a>{{end}}</p>
   {{with .NS.ReviewCap}}<p class="muted">Only the first {{.}} namespaces were checked for a team: a namespace of yours without a team can be missing below.</p>{{end}}
   {{with .NS.FiguresAsOf}}<p class="muted">Figures as of {{withLocalTimes .}}; they can trail the cluster by a moment.</p>{{end}}
@@ -30,7 +30,7 @@
   <div class="card-title">
     <h2>{{.Name}}</h2>
     {{if .Writable}}<span class="label label-green">Can deploy</span>{{else}}<span class="label">Read only</span>{{end}}
-    {{with .Level}}<span class="label">Level: {{.}}</span>{{end}}
+    {{with .Level}}<span class="label">GPU access: {{.}}</span>{{end}}
     {{with .MaxDuration}}<span class="muted">Longest duration: {{days .}}</span>{{end}}
     {{/* Without a reservation the empty state's button is the one action. */}}
     {{if and .Writable (not .NoLevel) (or .Assignments .AssignmentsHidden)}}<a href="/assign?namespace={{.Name}}">Assign a GPU here</a>{{end}}
@@ -57,11 +57,11 @@
   </div>
   {{else if .NoTeam}}<p class="muted">{{.NoTeam}}</p>{{end}}
   {{if .Team}}
-  <h3>GPU quota of team {{.Team}}</h3>
+  <h3>GPU limit of team {{.Team}}</h3>
   {{if .PoolsProblem}}<p class="muted">{{.PoolsProblem}}</p>
   {{else}}
   <table class="table" id="quota-{{.Name}}">
-    <thead><tr><th scope="col">Pool</th><th scope="col">Access</th><th scope="col" class="num">Team used</th><th scope="col" class="num">Limit</th><th scope="col" class="num">Remaining</th><th scope="col" class="num">Lifetime: used of limit</th></tr></thead>
+    <thead><tr><th scope="col">GPU type</th><th scope="col">Access</th><th scope="col" class="num">Team used</th><th scope="col" class="num">Limit</th><th scope="col" class="num">Remaining</th><th scope="col" class="num">Lifetime: used of limit</th></tr></thead>
     <tbody>
     {{range .Pools}}
       <tr id="quota-{{$ns.Name}}-{{.Pool}}">
@@ -69,7 +69,7 @@
           <details><summary>Raw name</summary><code>{{.Pool}}</code></details>
           {{if .Cap}}<p class="muted">{{gb .Cap}}</p>{{end}}</th>
         <td><span class="label">{{.Access}}</span></td>
-        <td class="num">{{if .Bar}}<progress class="bar{{if or .Over .Full}} bar-over{{else if .Warn}} bar-warn{{end}}" max="100" value="{{.Percent}}">{{.Percent}}%</progress> {{end}}{{gb .Used}}{{if .Full}}<p class="quota-reached">Quota reached: no new reservation in this pool until the team frees some</p>{{end}}</td>
+        <td class="num">{{if .Bar}}<progress class="bar{{if or .Over .Full}} bar-over{{else if .Warn}} bar-warn{{end}}" max="100" value="{{.Percent}}">{{.Percent}}%</progress> {{end}}{{gb .Used}}{{if .Full}}<p class="quota-reached">Limit reached: no new reservation of this GPU type until the team frees some</p>{{end}}</td>
         <td class="num">{{gb .Limit}}</td>
         <td class="num">{{gb .Remaining}}</td>
         <td class="num">{{if eq .Lifetime "0 of 0"}}none allowed{{else}}{{gb .Lifetime}}{{end}}</td>
@@ -92,14 +92,15 @@
       {{if and .Maintenance (not .CardUnhealthy)}}<span class="label {{.MaintenanceClass}}">{{withLocalTimes .Maintenance}}</span>{{end}}
       {{/* One chip about Lifetime (decision 42): the kind when it is settled (Timed, or an active Lifetime), else the state of the request. */}}{{if or (not .Chip) (eq .Kind "Timed")}}<span class="label">{{.Kind}}</span>{{end}}
       {{if .Chip}}<span class="label{{with .ChipClass}} {{.}}{{end}}">{{.Chip}}</span>{{end}}
-      {{/* The end, said once (decision 37): the date, and the time left while it shows; amber when soon. A Lifetime says "Expires: never" in the facts, a request's note says the date, a releasing one has no end (decision 42). */}}{{if and .ExpiresAt (not .Lifetime) (not .EndsSaid) (ne .Status "Releasing")}}<span class="muted">Ends {{template "localtime" .ExpiresAt}}{{if and .EndsIn (not .EndsSoon)}}, in {{.EndsIn}}{{end}}</span>{{if .EndsSoon}} <span class="label label-yellow">in {{.EndsIn}}</span>{{end}}{{end}}
+      {{/* The end, said once (decision 37): the date, and the time left while it shows; amber when soon. A Lifetime says "Expires: never" in the facts, a request's note says the date, a releasing one has no end (decision 42). */}}{{if and .ExpiresAt (not .Lifetime) (not .EndsSaid) (not .Freeing)}}<span class="muted">Ends {{template "localtime" .ExpiresAt}}{{if and .EndsIn (not .EndsSoon)}}, in {{.EndsIn}}{{end}}</span>{{if .EndsSoon}} <span class="label label-yellow">in {{.EndsIn}}</span>{{end}}{{end}}
       {{with .Usage}}{{if .Label}}<span class="label{{with .LabelClass}} {{.}}{{end}}">{{withLocalTimes .Label}}</span>{{end}}{{end}}
       {{.Spark}}
     </div>
     {{with .Usage}}{{if .Banner}}<div class="alert alert-warning" role="status">{{withLocalTimes .Banner}}</div>{{end}}{{end}}
-    {{if .StopNow}}<div class="alert alert-warning" role="status">This reservation is being released and its pods are being stopped now, each within its own termination grace period; the GPU then goes back to the pool.</div>
-    {{else if .StopText}}<div class="alert alert-warning" role="status">This reservation is being released and pods still use its claim. Unless they stop first, the controller stops them on {{template "localtime" .DeleteAfter}}, each within its own termination grace period; the GPU then goes back to the pool.</div>
-    {{else if .Expired}}<div class="alert alert-warning" role="status">This reservation has expired. {{if .DeleteText}}Unless it is renewed, it will be deleted on {{template "localtime" .DeleteAfter}}{{else}}Unless it is renewed, it will be deleted when its grace period ends{{end}}: the controller then stops the pods that still use its claim and releases the GPU. Until then the workload keeps running.</div>{{end}}
+    {{if .StopNow}}<div class="alert alert-warning" role="status">Freeing the GPU: its pods are being stopped now, each within its own termination grace period; the GPU is then free for others.</div>
+    {{else if .StopText}}<div class="alert alert-warning" role="status">Freeing the GPU: pods still use it. Unless they stop first, they are stopped on {{template "localtime" .DeleteAfter}}, each within its own termination grace period; the GPU is then free for others.</div>
+    {{else if .Expired}}<div class="alert alert-warning" role="status">Ending: this reservation's time is over. {{if .DeleteText}}Unless it is renewed, its pods are stopped on {{template "localtime" .DeleteAfter}}{{else}}Unless it is renewed, its pods are stopped when its grace period ends{{end}} and the GPU is freed. Until then the workload keeps running.{{with .ConsumerPods}} Pods using it: {{range $i, $p := .}}{{if $i}}, {{end}}<code>{{$p.Name}}</code>{{end}}.{{end}}</div>{{end}}
+    {{with .RequestAgain}}<p><a href="{{.}}">Request again</a> <span class="muted">to fill the request form from this one.</span></p>{{end}}
     {{if .Notice}}<div class="alert alert-warning" role="status">{{withLocalTimes (gb .Notice)}}</div>{{end}}
     {{range .Holds}}<div class="alert alert-warning" role="status">{{withLocalTimes (gb .)}}</div>{{end}}
     {{with .ChipNote}}<div class="alert alert-info" role="status">{{withLocalTimes (gb .)}}</div>{{end}}
@@ -133,7 +134,7 @@
     </div>
     {{end}}
     <dl class="facts">
-      <dt>Pool and slice</dt><dd>{{.PoolTitle}}, {{if .Cards}}{{.Cards}} whole card{{if ne .Cards 1}}s{{end}}{{else if .WholeCard}}1 card{{else}}{{gb .Memory}}{{end}}</dd>
+      <dt>GPU type and slice</dt><dd>{{.PoolTitle}}, {{if .Cards}}{{.Cards}} whole card{{if ne .Cards 1}}s{{end}}{{else if .WholeCard}}1 card{{else}}{{gb .Memory}}{{end}}</dd>
       {{/* The status in the portal's words (decision 42): nothing for a Reserved one; the raw names stay under Raw names. */}}{{if .StatusText}}<dt>Status</dt><dd>{{withLocalTimes (gb .StatusText)}}</dd>{{end}}
       {{if or .ReadableDevice .Device}}<dt>Device</dt><dd>{{if .ReadableDevice}}{{.ReadableDevice}}{{else}}{{.Device}}{{if .Model}} <span class="muted">{{.Model}}</span>{{end}}{{end}}
         <details><summary>Raw names</summary>
@@ -147,7 +148,7 @@
       {{if .StopNow}}<dt>Pods</dt><dd>being stopped now</dd>{{else if .StopText}}<dt>Pods stopped on</dt><dd>{{template "localtime" .DeleteAfter}}</dd>{{end}}
       {{if .ClaimName}}<dt>Claim</dt><dd><code>{{.ClaimName}}</code></dd>{{end}}
     </dl>
-    {{if and .InFlight (ne .Status "Releasing")}}<p class="muted">Use it in a pod: shown once the reservation is Reserved.</p>{{end}}
+    {{if and .InFlight (not .Freeing)}}<p class="muted">Use it in a pod: shown once the reservation is Ready to use.</p>{{end}}
     {{if and .Manifest .Placed}}
     <details>
       <summary>Use it in a pod</summary>
@@ -204,7 +205,7 @@
     {{if .Problem}}<p class="muted">{{.Problem}}</p>
     {{else if .Rows}}
     <table class="table table-compact">
-      <thead><tr><th scope="col">Name</th><th scope="col">Pool and slice</th><th scope="col">From</th><th scope="col">To</th><th scope="col">Ended</th></tr></thead>
+      <thead><tr><th scope="col">Name</th><th scope="col">GPU type and slice</th><th scope="col">From</th><th scope="col">To</th><th scope="col">Ended</th></tr></thead>
       <tbody>
       {{range .Rows}}<tr><th scope="row"><span class="nowrap">{{.Name}}</span></th><td class="nowrap">{{.PoolSize}}</td><td>{{template "localtime" .From}}</td><td>{{template "localtime" .To}}</td><td>{{template "endedcell" .Ended}}</td></tr>
       {{end}}

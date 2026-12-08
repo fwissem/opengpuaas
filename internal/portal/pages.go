@@ -454,11 +454,11 @@ const flashCookie = "opengpuaas_flash"
 // a toast) after a successful write.
 var flashTexts = map[string]string{
 	"assigned": "Reservation requested.",
-	"waiting": "Reservation requested: the pool is full, so it joined the waiting list. Its position shows below once " +
-		"it is placed in the list (best effort); its time runs while it waits.",
+	"waiting": "Reservation requested: that GPU type is full, so it is waiting. Its place in the queue shows below once " +
+		"it is in the waiting list (best effort); its time runs while it waits.",
 	"renewed":         "Reservation renewed.",
 	"extended":        "Reservation extended.",
-	"lifetime":        "Lifetime requested: an administrator decides.",
+	"lifetime":        "Lifetime requested: waiting for approval, it runs to its end date meanwhile.",
 	"released":        "Reservation released.",
 	"reclaimed":       "Reservation reclaimed: its pods are being stopped.",
 	"namespace-saved": "Namespace updated.",
