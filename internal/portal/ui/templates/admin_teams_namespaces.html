@@ -22,7 +22,7 @@
     </div>
     <div class="actions">
       <button type="submit" class="btn btn-primary">Save</button>
-      <a class="btn btn-secondary" href="/admin/namespaces">Cancel</a>
+      <a class="btn btn-secondary" href="/admin/teams-namespaces#ns-{{.Namespace}}">Cancel</a>
     </div>
   </form>
 </section>
@@ -74,8 +74,8 @@
             <input type="hidden" name="{{$field}}" value="{{$csrf}}">
             <input type="hidden" name="resourceVersion" value="{{.Version}}">
             <fieldset{{if not .Writable}} disabled{{end}}>
-              <label for="team-{{.Name}}">Team of {{.Name}}</label>
-              <input type="text" id="team-{{.Name}}" name="team" value="{{.Team}}" list="known-teams" maxlength="63" size="12"{{if .Team}} placeholder="team name" required title="To remove the team, a cluster administrator uses oc (oc label namespace NAME KEY-); the portal sets or changes it."{{else}} placeholder="no team"{{end}}>
+              <label for="nsteam-{{.Name}}">Team of {{.Name}}</label>
+              <input type="text" id="nsteam-{{.Name}}" name="team" value="{{.Team}}" list="known-teams" maxlength="63" size="12"{{if .Team}} placeholder="team name" required title="To remove the team, a cluster administrator uses oc (oc label namespace NAME KEY-); the portal sets or changes it."{{else}} placeholder="no team"{{end}}>
               {{if $page.OrgKey}}<label for="org-{{.Name}}">Organisation of {{.Name}}</label>
               <input type="text" id="org-{{.Name}}" name="organisation" value="{{.Org}}" maxlength="63" size="10" placeholder="none">{{end}}
               <label for="level-{{.Name}}">Level of {{.Name}}{{if .Level}} (removal with oc){{end}}</label>

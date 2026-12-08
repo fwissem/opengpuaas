@@ -343,7 +343,7 @@ func renderPagesToDir(t *testing.T, dir string) {
 	pages["root /admin/teams/team-a"] = teams.do(http.MethodGet, "/admin/teams/team-a", "root").Body.String()
 	ns, _ := newLabelServer(t)
 	ns.kube.put(reservedAssignment("team-b", "held", ns.clk.Now().Add(-time.Hour), ns.clk.Now().Add(time.Hour)))
-	pages["root /admin/namespaces"] = ns.do(http.MethodGet, routeAdminNamespaces, "root").Body.String()
+	pages["root /admin/teams-namespaces ns"] = ns.do(http.MethodGet, routeAdminTeamsNamespaces, "root").Body.String()
 	pages["alice /help"] = c.do(http.MethodGet, routeHelp, "alice").Body.String()
 	pages["alice not found"] = c.do(http.MethodGet, "/no-such-page", "alice").Body.String()
 	so := newTestServer(t)
