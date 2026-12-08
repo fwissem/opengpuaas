@@ -1,8 +1,9 @@
 # The parameters of gpureservation-policy are as sensitive as the policy: whoever
 # could edit them could raise the maximum duration, offer another device class
 # or make any identity the portal or the controller. So only whoever may update
-# the policy that reads them, gpureservation-policy, may create, update or
-# delete the ConfigMap. The check names that policy, so that the right it
+# the policy that reads them, gpureservation-policy, may create or update the
+# ConfigMap: the installing identity (a cluster administrator running
+# install.sh) and the operator. The check names that policy, so that the right it
 # asks for can be granted by name (the operator holds update on
 # gpureservation-policy only, not on every ValidatingAdmissionPolicy); a
 # cluster administrator, or anyone who may update every policy, passes too.
@@ -12,6 +13,14 @@
 # (deploy/base/controller/policy-params-role.yaml) grants get, list and watch
 # on this ConfigMap only, no patch. The sizes each pool offers are published in
 # the status of its GPUPool, which gpureservation-pool-policy reads.
+#
+# Nobody deletes the ConfigMap (decision 67, audit R-2): gpureservation-policy
+# reads it with parameterNotFoundAction Deny, so without it every
+# GPUReservation create and update in the cluster is refused, a cluster
+# administrator's included. Neither install.sh, nor uninstall.sh (which
+# deletes this binding first, then the namespace), nor the operator deletes
+# it. The break-glass is a cluster administrator's: delete this binding
+# first; install.sh or the operator puts it back.
 #
 # The namespace controller is let through so that deleting the namespace
 # opengpuaas does not hang on the ConfigMap. The policy takes no
@@ -36,7 +45,11 @@ spec:
     - name: not-the-namespace-controller
       expression: request.userInfo.username != "system:serviceaccount:kube-system:namespace-controller"
   validations:
+    - expression: request.operation != "DELETE"
+      message: "the GPU portal policy parameters cannot be deleted: without them every GPUReservation create and update is refused. A cluster administrator who must remove them deletes the ValidatingAdmissionPolicyBinding policy-params-protection first"
+      reason: Forbidden
     - expression: >-
+        request.operation == "DELETE" ||
         authorizer.group("admissionregistration.k8s.io").resource("validatingadmissionpolicies")
           .name("gpureservation-policy").check("update").allowed()
       message: "the GPU portal policy parameters may be changed only by whoever may change the policies themselves"

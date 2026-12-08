@@ -745,18 +745,51 @@ func TestPolicyParamsProtection(t *testing.T) {
 			return c.Update(ctx, &cm, client.DryRunAll)
 		})
 	}
+	del := func(c client.Client, ns, name string) error {
+		return c.Delete(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}, client.DryRunAll)
+	}
 	editor := clientAs(t, paramsEditorIdentity)
 	wantDenied(t, "update by a ConfigMap editor", update(ctx, editor), paramsDenial)
-	wantDenied(t, "delete by a ConfigMap editor", editor.Delete(ctx, &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name},
-	}, client.DryRunAll), paramsDenial)
 	policyAdmin := clientAs(t, policyAdminIdentity)
 	eventually(t, waitTimeout, "update by a policy administrator", func(ctx context.Context) (bool, string) {
 		err := update(ctx, policyAdmin)
 		return err == nil, fmt.Sprint(err)
 	})
 	wantAllowed(t, "update by a cluster admin", update(ctx, adminClient))
+
+	// Decision 67 (audit R-2): nobody deletes the parameters, a cluster
+	// administrator included; gpureservation-policy refuses every
+	// reservation without them. Only the namespace controller passes, so
+	// that deleting the namespace does not hang.
+	wantDenied(t, "delete by a ConfigMap editor", del(editor, key.Namespace, key.Name), paramsDeleteDenial)
+	wantDenied(t, "delete by a policy administrator", del(policyAdmin, key.Namespace, key.Name), paramsDeleteDenial)
+	wantDenied(t, "delete by a cluster admin", del(adminClient, key.Namespace, key.Name), paramsDeleteDenial)
+	nsController := clientAs(t, rest.ImpersonationConfig{
+		UserName: "system:serviceaccount:kube-system:namespace-controller",
+		Groups:   []string{"system:serviceaccounts", "system:serviceaccounts:kube-system", "system:authenticated"},
+	})
+	wantAllowed(t, "delete by the namespace controller", del(nsController, key.Namespace, key.Name))
+
+	// Never closed for another ConfigMap: another name in the namespace,
+	// and the same name in another namespace.
+	other := policyNamespace(t, false, nil)
+	for _, cm := range []*corev1.ConfigMap{
+		{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: "params-guard-" + randomSuffix(t)}},
+		{ObjectMeta: metav1.ObjectMeta{Namespace: other, Name: key.Name}},
+	} {
+		what := cm.Namespace + "/" + cm.Name
+		if err := adminClient.Create(ctx, cm); err != nil {
+			t.Fatalf("create %s: %v", what, err)
+		}
+		cm.Data = map[string]string{"a": "b"}
+		wantAllowed(t, "update of "+what, adminClient.Update(ctx, cm))
+		wantAllowed(t, "delete of "+what, adminClient.Delete(ctx, cm))
+	}
 }
+
+// paramsDeleteDenial is the message of policy-params-protection for a
+// delete.
+const paramsDeleteDenial = "the GPU portal policy parameters cannot be deleted: without them every GPUReservation create and update is refused"
 
 // conformingPod is an allocation pod as the controller builds it.
 func conformingPod(t *testing.T, ns string) *corev1.Pod {

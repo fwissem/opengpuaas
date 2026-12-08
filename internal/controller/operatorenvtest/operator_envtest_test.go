@@ -77,9 +77,11 @@ var (
 	clientset *kubernetes.Clientset
 	// restCfg is envtest's administrator configuration, for impersonation.
 	restCfg *rest.Config
-	rec     *operator.Reconciler
-	ctx     = context.Background()
-	crKey   = types.NamespacedName{Name: v1alpha1.OpenGPUaaSName}
+	// opRestCfg is the operator's: its ServiceAccount, with its UID.
+	opRestCfg *rest.Config
+	rec       *operator.Reconciler
+	ctx       = context.Background()
+	crKey     = types.NamespacedName{Name: v1alpha1.OpenGPUaaSName}
 )
 
 func TestMain(m *testing.M) { os.Exit(run(m)) }
@@ -272,6 +274,7 @@ func setup(cfg *rest.Config) error {
 	if opClient, err = client.New(opCfg, client.Options{Scheme: scheme}); err != nil {
 		return err
 	}
+	opRestCfg = opCfg
 	// The same name without the UID: a ServiceAccount created again under
 	// that name after the operator namespace was deleted.
 	impCfg := rest.CopyConfig(opCfg)
@@ -679,6 +682,7 @@ func TestOperatorLifecycle(t *testing.T) {
 		{"install", testInstall},
 		{"the GPUPool rights are rendered and the operator may read every GPUPool", testGPUPoolRights},
 		{"the operator's own ReplicaSets and Pods do not stop it once the namespace is marked", testOwnWorkloads},
+		{"the parameter ConfigMap cannot be deleted and is re-created when missing", testParamsGuard},
 		{"write protection admits only cluster administrators and the operator", testWriteProtection},
 		{"a portal token may change only spec.mig and the trail", testWriteProtectionPortalToken},
 		{"no reconcile while the write protection differs", testWriteProtectionDiffers},
@@ -1923,9 +1927,8 @@ func testUnprotectedDeviceClasses(t *testing.T) {
 	if err := admin.Delete(ctx, binding); err != nil {
 		t.Fatal(err)
 	}
-	if err := admin.Delete(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: appNS, Name: operator.PolicyParamsConfigMap}}); err != nil {
-		t.Fatal(err)
-	}
+	// The parameter ConfigMap only after the break-glass of decision 67.
+	breakParamsGuard(t)
 	proxy := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: appNS, Name: operator.ProxyDeployment}}
 	if err := admin.Delete(ctx, proxy); err != nil {
 		t.Fatal(err)
@@ -1948,6 +1951,9 @@ func testUnprotectedDeviceClasses(t *testing.T) {
 		}
 		if !exists(t, &corev1.ConfigMap{}, client.ObjectKey{Namespace: appNS, Name: operator.PolicyParamsConfigMap}) {
 			t.Fatal("the deleted parameter ConfigMap was not repaired while the gate holds on an installed system")
+		}
+		if !exists(t, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}, client.ObjectKey{Name: paramsGuardPolicy}) {
+			t.Fatal("the deleted binding of " + paramsGuardPolicy + " was not repaired while the gate holds on an installed system")
 		}
 		if exists(t, &appsv1.Deployment{}, client.ObjectKey{Namespace: appNS, Name: operator.ProxyDeployment}) {
 			t.Fatal("the operator applied a Deployment while an unprotected DeviceClass exists")

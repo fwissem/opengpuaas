@@ -319,7 +319,7 @@ func init() {
 		activitySourceUp, activitySourceInfo, activityPolls, activityPollDuration, activityDevicesUnmatched, nodesWithoutDevices,
 		billingHoldNotRecorded, billingStoreUnwritable, billingLedgerReady, billingUpdateErrors,
 		billingRecordWrites, billingWriteFailures, billingRecordsRetired, billingOrphansClosed, billingSplitsExhausted,
-		historyWrites, historyBytes, reconcileConflicts)
+		historyWrites, historyBytes, reconcileConflicts, policyParamsPresent)
 	// Every reason starts at zero, so a rate is defined before the first refusal.
 	for _, r := range rejectionReasons {
 		requestsRejected.WithLabelValues(r)
@@ -485,6 +485,7 @@ func MetricNames() []string {
 		metricRequestsRejectedByPool, metricRequestsWaited, metricRequestsWaiting, metricPoolInUsePeak, metricPoolFullSeconds,
 		metricWaitingListLength, metricWaitingListOldest,
 		metricUsageHistoryWrites, metricUsageHistoryBytes, metricReconcileConflicts,
+		metricPolicyParamsPresent,
 	}
 }
 

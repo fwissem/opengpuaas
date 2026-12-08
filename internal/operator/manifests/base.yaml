@@ -5272,8 +5272,14 @@ spec:
       resources:
       - configmaps
   validations:
+  - expression: request.operation != "DELETE"
+    message: 'the GPU portal policy parameters cannot be deleted: without them every
+      GPUReservation create and update is refused. A cluster administrator who must
+      remove them deletes the ValidatingAdmissionPolicyBinding policy-params-protection
+      first'
+    reason: Forbidden
   - expression: |-
-      authorizer.group("admissionregistration.k8s.io").resource("validatingadmissionpolicies")
+      request.operation == "DELETE" || authorizer.group("admissionregistration.k8s.io").resource("validatingadmissionpolicies")
 
         .name("gpureservation-policy").check("update").allowed()
     message: the GPU portal policy parameters may be changed only by whoever may change

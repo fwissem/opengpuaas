@@ -88,6 +88,8 @@ type TeamPublisher struct {
 	// oldKeysLogged is the last set of such keys warned of (under readMu).
 	recorder      record.EventRecorder
 	oldKeysLogged string
+	// presence reports whether the parameter ConfigMap exists (under readMu).
+	presence paramsPresence
 
 	debounce, resync, retryMax time.Duration
 	trigger                    chan struct{}
@@ -159,6 +161,7 @@ func NewTeamPublisher(c cache.Cache, writer client.Client, params types.Namespac
 		resync:   sizesResync,
 		retryMax: sizesRetryMax,
 		trigger:  make(chan struct{}, 1),
+		presence: paramsPresence{gauge: policyParamsPresent},
 
 		keysChanged: make(chan event.GenericEvent, 1),
 		ready:       make(chan struct{}),
@@ -348,7 +351,9 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 	p.readMu.Lock()
 	defer p.readMu.Unlock()
 	var cm corev1.ConfigMap
-	if err := p.reader.Get(ctx, p.params, &cm); err != nil {
+	err := p.reader.Get(ctx, p.params, &cm)
+	p.presence.observe(ctx, p.params, err)
+	if err != nil {
 		p.logBadKeys(ctx, "policy parameters: "+err.Error(), err)
 		return p.settings.Load() != nil
 	}

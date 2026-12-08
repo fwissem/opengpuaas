@@ -39,6 +39,9 @@
 #                        driver; the full run looks at the pool drivers' nodes
 #                        only), with the overlay's devicePluginResourceNames,
 #                        or the NVIDIA defaults without an overlay
+#   --check policy-params  run only check 24 (the parameter ConfigMap of
+#                        gpureservation-policy, once that policy is bound);
+#                        no overlay, so it also serves the operator's install
 # Environment:
 #   PREFLIGHT_ACKNOWLEDGED_CLASSES  comma-separated DeviceClass names that
 #     check 14 does not report: classes outside the pools an administrator
@@ -53,6 +56,8 @@
 #     --activity-source=simulated (deploy/components/sim-activity), for a
 #     development cluster only: anyone who may edit the application namespace
 #     can fake its GPU activity.
+#   PREFLIGHT_INSTALLING=1  set by install.sh: check 24 warns instead of
+#     failing on a missing parameter ConfigMap, which that install re-creates.
 # Needs only oc (and bash and awk), logged in to the target cluster; check
 # 19 also uses curl when it is installed.
 
@@ -68,7 +73,7 @@ while [ $# -gt 0 ]; do
     --print) print_only=1; shift ;;
     --skip-pull-check) skip_pull=1; shift ;;
     --check)
-      case "${2:-}" in namespace-writers|sharing|mig-mode|empty-slices|device-plugin) ;; *) echo "usage: --check namespace-writers|sharing|mig-mode|empty-slices|device-plugin" >&2; exit 2 ;; esac
+      case "${2:-}" in namespace-writers|sharing|mig-mode|empty-slices|device-plugin|policy-params) ;; *) echo "usage: --check namespace-writers|sharing|mig-mode|empty-slices|device-plugin|policy-params" >&2; exit 2 ;; esac
       only="$2"; shift 2 ;;
     --dump)
       [ -n "${2:-}" ] && [ -f "$2" ] || { echo "usage: --dump needs a file" >&2; exit 2; }
@@ -81,7 +86,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 if [ -z "$only" ] && [ $# -ne 1 ] || [ $# -gt 1 ] || { [ $# -eq 1 ] && [ ! -d "$1" ]; }; then
-  echo "usage: $0 [--print] [--skip-pull-check] [--pull-timeout SECONDS] [--check namespace-writers|sharing|mig-mode|empty-slices|device-plugin] <overlay dir>" >&2
+  echo "usage: $0 [--print] [--skip-pull-check] [--pull-timeout SECONDS] [--check namespace-writers|sharing|mig-mode|empty-slices|device-plugin|policy-params] <overlay dir>" >&2
   exit 2
 fi
 mm_dumped=0
@@ -933,7 +938,48 @@ check_device_plugin() { # drivers: the pool drivers, comma-separated, empty for 
   fi
 }
 
+# 24. The parameter ConfigMap of gpureservation-policy (decision 67, audit
+# R-2). The binding reads it with parameterNotFoundAction: Deny, so once the
+# policy is bound a missing ConfigMap refuses every GPUReservation create
+# and update in the cluster. Read from the binding's paramRef, so it holds
+# for any overlay and for the operator's install alike. Before the install
+# (no binding) there is nothing to check; when install.sh runs the
+# preflight (PREFLIGHT_INSTALLING=1) a missing ConfigMap only warns, since
+# that install re-creates it.
+check_policy_params() {
+  if ! pp_ref="$(oc get validatingadmissionpolicybinding gpureservation-policy --ignore-not-found -o 'jsonpath={.spec.paramRef.namespace}/{.spec.paramRef.name}' 2>/dev/null)"; then
+    warn "policy parameters: cannot read the binding gpureservation-policy"
+    return
+  fi
+  pp_ref="$(printf '%s' "$pp_ref" | tr -d '\r')"
+  if [ -z "$pp_ref" ]; then
+    pass "policy parameters: gpureservation-policy is not bound yet (not installed); the install creates its ConfigMap"
+    return
+  fi
+  pp_ns="${pp_ref%%/*}"
+  pp_name="${pp_ref#*/}"
+  if [ -z "$pp_ns" ] || [ -z "$pp_name" ]; then
+    warn "policy parameters: the binding gpureservation-policy names no ConfigMap (paramRef $pp_ref)"
+    return
+  fi
+  if ! pp_found="$(oc -n "$pp_ns" get configmap "$pp_name" --ignore-not-found -o name 2>/dev/null)"; then
+    warn "policy parameters: cannot read the ConfigMap $pp_ns/$pp_name"
+  elif [ -n "$(printf '%s' "$pp_found" | tr -d '\r')" ]; then
+    pass "policy parameters: ConfigMap $pp_ns/$pp_name is there"
+  elif [ "${PREFLIGHT_INSTALLING:-}" = 1 ]; then
+    warn "policy parameters: ConfigMap $pp_ns/$pp_name is missing: every GPUReservation create and update is refused until this install re-creates it"
+  else
+    fail "policy parameters: ConfigMap $pp_ns/$pp_name is missing: gpureservation-policy refuses every GPUReservation create and update (parameterNotFoundAction: Deny). Run scripts/install.sh with your overlay again; the operator re-creates it by itself"
+  fi
+}
+
 if [ -n "$only" ]; then
+  if [ "$only" = policy-params ]; then
+    check_policy_params
+    echo "Result: $fails failed, $warns warnings"
+    [ "$fails" -eq 0 ]
+    exit
+  fi
   if [ "$only" = empty-slices ]; then
     check_empty_slices
     echo "Result: $fails failed, $warns warnings"
@@ -2070,6 +2116,9 @@ else
     check_device_plugin "$pc_drivers" "$dp_lit"
   fi
 fi
+
+# 24. The parameter ConfigMap, once gpureservation-policy is bound.
+check_policy_params
 
 echo "Result: $fails failed, $warns warnings"
 [ "$fails" -eq 0 ]

@@ -23,7 +23,8 @@
 #   0. run scripts/preflight.sh --skip-pull-check on the overlay and stop,
 #      before anything is written, on any FAIL (unless --no-preflight; its
 #      variables PREFLIGHT_* apply). The pull check creates pods: run the
-#      preflight with it by hand
+#      preflight with it by hand. PREFLIGHT_INSTALLING=1: a missing parameter
+#      ConfigMap (check 24) warns, since this install re-creates it
 #   1. in two passes, after checking that the rendered text holds as many
 #      policies and bindings as this script read. Pass 1: the overlay's
 #      CustomResourceDefinition (wait until Established), then shadow copies
@@ -125,7 +126,7 @@ if [ "$no_preflight" -eq 1 ]; then
   echo "--no-preflight given: the preflight is not run."
 elif [ "$print_only" -eq 1 ]; then
   show "$preflight --skip-pull-check $overlay   (stop on any FAIL)"
-elif ! bash "$preflight" --skip-pull-check "$overlay"; then
+elif ! PREFLIGHT_INSTALLING=1 bash "$preflight" --skip-pull-check "$overlay"; then
   echo "install.sh: the preflight failed: fix what its FAIL lines name and run install.sh again, or pass --no-preflight to install anyway (docs/install.md, \"Install\")" >&2
   exit 1
 fi
