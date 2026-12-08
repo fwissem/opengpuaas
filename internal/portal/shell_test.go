@@ -552,7 +552,6 @@ var adminMenu = []struct{ name, href string }{
 	{"Approvals", "/admin/approvals"},
 	{"Fragmentation", "/admin/fragmentation"},
 	{"Billing (all teams)", "/admin/billing"},
-	{"Guide", "/admin/guide"},
 }
 
 var (
@@ -641,7 +640,6 @@ func TestAdminMenuGroup(t *testing.T) {
 		{"/admin/approvals", 6},
 		{"/admin/fragmentation", 7},
 		{"/admin/billing", 8},
-		{"/admin/guide", 9},
 	}
 	for _, page := range pages {
 		t.Run(page.path, func(t *testing.T) {
