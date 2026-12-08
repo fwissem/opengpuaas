@@ -1178,7 +1178,12 @@ func TestAssignStepsInOneRow(t *testing.T) {
 	body := s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
 	wantInOrder(t, "the Assign page with a pool", body,
 		`<div class="steps-row">`, `<h2>1. Namespace and GPU type</h2>`, `<h2>2. Request</h2>`, "</section>\n</div>", "</main>")
-	body = s.do("GET", "/assign", "alice").Body.String()
+	// Two open pools and no pool chosen: the size comes first, step 2 shows
+	// (TestAssignSizeFirst). With only whole-card pools open there is no size
+	// to list: step 1 is alone until a pool is chosen.
+	whole := wholeCardServer(t)
+	setPoolSpec(whole, "pool-b", func(sp *v1alpha1.GPUPoolSpec) { sp.Mode = v1alpha1.PoolModeWholeCard })
+	body = whole.do("GET", "/assign", "alice").Body.String()
 	wantInOrder(t, "the Assign page without a pool", body,
 		`<div class="steps-row">`, `<h2>1. Namespace and GPU type</h2>`, "</section>\n</div>", "</main>")
 	if strings.Contains(body, `<h2>2. Request</h2>`) {
@@ -2872,8 +2877,14 @@ func TestAssignMoreOptionsHoldNameLifetimeAndPool(t *testing.T) {
 	}
 	// The team's quota left is text in the open, not in the disclosure.
 	wantInOrder(t, "the quota left", body, `<h2>2. Request</h2>`, `id="size"`, "Team limit: ", moreOptions)
-	// No pool chosen yet: the choice is required, so it is not behind anything.
-	if body = mainContent(s.do("GET", "/assign", "alice").Body.String()); strings.Contains(body, "more-options") || !strings.Contains(body, `<fieldset class="field pools">`) {
+	// Size first: the pool is a change to make, behind its own disclosure.
+	if body = mainContent(s.do("GET", "/assign", "alice").Body.String()); !strings.Contains(body, `<summary>Change GPU type</summary>`) {
+		t.Errorf("size-first form: the pool choice is not behind Change GPU type:\n%s", body)
+	}
+	// No size to list (whole-card pools only): the pool choice is required, so it is not behind anything.
+	whole := wholeCardServer(t)
+	setPoolSpec(whole, "pool-b", func(sp *v1alpha1.GPUPoolSpec) { sp.Mode = v1alpha1.PoolModeWholeCard })
+	if body = mainContent(whole.do("GET", "/assign", "alice").Body.String()); strings.Contains(body, "more-options") || !strings.Contains(body, `<fieldset class="field pools">`) {
 		t.Errorf("with no pool chosen the pool choice is hidden or the disclosure shown:\n%s", body)
 	}
 }
@@ -3028,5 +3039,183 @@ func TestAssignResultSaysItOnce(t *testing.T) {
 				t.Errorf("the alert promises a position below or names the controller:\n%s", got)
 			}
 		})
+	}
+}
+
+// TestAssignSizeFirst (proposal PR 4): with no pool chosen and two or more
+// pools open, the form lists each pool's sizes as its own option (value
+// pool/size, that pool's own free count); a pick is checked exactly as a
+// pool-first request for that pool and size.
+func TestAssignSizeFirst(t *testing.T) {
+	t.Parallel()
+	pick := func(pool, size string) url.Values {
+		f := assignForm("team-b", "", "", "1h", "")
+		f.Set(fieldPick, pool+"/"+size)
+		return f
+	}
+	t.Run("the form lists each pool's sizes with its own free count", func(t *testing.T) {
+		t.Parallel()
+		s := newTestServer(t)
+		poolBPublishes20(s)
+		body := mainContent(s.do("GET", "/assign?namespace=team-b", "alice").Body.String())
+		for _, want := range []string{`<h2>2. Request</h2>`, `<select id="size" name="pick">`,
+			`<option value="pool-a/20Gi" selected>20` + nb + `GB on SIM-A 80` + nb + `GB (5 of 8 free)</option>`,
+			`<option value="pool-b/20Gi">20` + nb + `GB on `, `GB (3 of 4 free)</option>`,
+			// One pool offers 80 GB: no pool is named.
+			`<option value="pool-a/80Gi">1 card (80` + nb + `GB) (0 of 2 free)</option>`} {
+			if !strings.Contains(body, want) {
+				t.Errorf("the size-first form lacks %q:\n%s", want, body)
+			}
+		}
+		if strings.Contains(body, "12 free") || strings.Contains(body, "pools)") {
+			t.Error("the form sums the free counts of two pools")
+		}
+		if post := body[strings.Index(body, `method="post"`):]; strings.Contains(post, `<input type="hidden" name="pool"`) || strings.Contains(post, `type="radio"`) {
+			t.Error("the form fixes a pool or asks for one before the size")
+		}
+	})
+	t.Run("a pick creates the request in its pool", func(t *testing.T) {
+		t.Parallel()
+		s := newTestServer(t)
+		poolBPublishes20(s)
+		for _, tt := range []struct{ pool, size string }{{"pool-a", "80Gi"}, {"pool-b", "20Gi"}} {
+			rec := s.postForm(t, routeAssign, "alice", pick(tt.pool, tt.size), true)
+			if rec.Code != http.StatusSeeOther {
+				t.Fatalf("POST %s/%s: %d %s", tt.pool, tt.size, rec.Code, textOf(mainContent(rec.Body.String())))
+			}
+			ga := s.kube.created[len(s.kube.created)-1]
+			if ga.Spec.Pool != tt.pool || ga.Spec.Memory.String() != tt.size {
+				t.Errorf("pick %s/%s created pool %s size %s", tt.pool, tt.size, ga.Spec.Pool, ga.Spec.Memory.String())
+			}
+		}
+	})
+	t.Run("one pool over quota and the other full", func(t *testing.T) {
+		t.Parallel()
+		s := newTestServer(t)
+		poolBPublishes20(s)
+		setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { q := qty("10Gi"); sp.TeamQuota = &q })
+		s.invr.mu.Lock()
+		for i, d := range []string{"card-0-part-0", "card-0-part-1", "card-0-part-3"} {
+			s.invr.assignments = append(s.invr.assignments, assignment("fill"+strconv.Itoa(i), "pool-b", "node-b", d, v1alpha1.PhaseReserved))
+		}
+		s.invr.mu.Unlock()
+		body := mainContent(s.do("GET", "/assign?namespace=team-b", "alice").Body.String())
+		got := textOf(body)
+		for _, want := range []string{`<option value="pool-a/20Gi" disabled>20` + nb + `GB on SIM-A 80` + nb + `GB (over your team&#39;s remaining limit)</option>`,
+			`GB (0 of 4 free)</option>`} {
+			if !strings.Contains(body, want) {
+				t.Errorf("the form lacks %q:\n%s", want, body)
+			}
+		}
+		// The waiting-list sentence is said for the pool it is about, and the
+		// full pool's option is the one selected: pool-a may not be taken.
+		if !strings.Contains(got, "20 GB on <script>alert(1)</script> 80 GB: all in use. Nobody is waiting") || strings.Contains(got, "80 GB: 20 GB:") {
+			t.Errorf("no waiting-list sentence prefixed with the pool:\n%s", got)
+		}
+		if strings.Contains(body, `<option value="pool-a/20Gi" selected`) {
+			t.Error("the pool over quota is selected")
+		}
+		rec := s.postForm(t, routeAssign, "alice", pick("pool-a", "20Gi"), true)
+		if b := rec.Body.String(); rec.Code != http.StatusConflict || len(s.kube.created) != 0 || !strings.Contains(b, `name="pick"`) || !strings.Contains(b, `aria-invalid="true"`) {
+			t.Errorf("POST of the pool over quota: %d created %d; the size-first form shows again with the size marked invalid: %v", rec.Code, len(s.kube.created), strings.Contains(b, `name="pick"`))
+		}
+		rec = s.postForm(t, routeAssign, "alice", pick("pool-b", "20Gi"), true)
+		if rec.Code != http.StatusSeeOther || len(s.kube.created) != 1 || s.kube.created[0].Spec.Pool != "pool-b" || !strings.Contains(rec.Header().Get("Location"), "joined=yes") {
+			t.Errorf("POST of the full pool: %d created %d Location %q", rec.Code, len(s.kube.created), rec.Header().Get("Location"))
+		}
+	})
+	t.Run("a stale or forged pick is refused and nothing is created", func(t *testing.T) {
+		t.Parallel()
+		for _, tt := range []struct {
+			name, value string
+			setup       func(testServer)
+		}{
+			{"a size the pool does not publish", "pool-b/80Gi", nil},
+			{"a pool the team does not have", "pool-z/20Gi", nil},
+			{"a pool that exists but is not open to the team", "pool-b/20Gi", func(s testServer) {
+				setPoolSpec(s, "pool-b", func(sp *v1alpha1.GPUPoolSpec) { sp.Default, sp.Level = false, "gold" })
+			}},
+			{"a pool switched off since the form was shown", "pool-a/20Gi", func(s testServer) {
+				s.invr.gpuPools = []v1alpha1.GPUPool{gpuPool("pool-a", false, "20Gi", "80Gi"), gpuPool("pool-b", true, "20Gi")}
+			}},
+			{"no slash", "pool-a", nil},
+			{"two slashes", "pool-a/20Gi/x", nil},
+			{"empty", "", nil},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				t.Parallel()
+				s := newTestServer(t)
+				poolBPublishes20(s)
+				if tt.setup != nil {
+					tt.setup(s)
+				}
+				f := assignForm("team-b", "", "", "1h", "")
+				f.Set(fieldPick, tt.value)
+				rec := s.postForm(t, routeAssign, "alice", f, true)
+				if rec.Code != http.StatusUnprocessableEntity || len(s.kube.created) != 0 {
+					t.Errorf("POST pick %q: %d created %d %s", tt.value, rec.Code, len(s.kube.created), textOf(mainContent(rec.Body.String())))
+				}
+			})
+		}
+	})
+	t.Run("the pool-first POST is unchanged", func(t *testing.T) {
+		t.Parallel()
+		s := newTestServer(t)
+		poolBPublishes20(s)
+		rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-b", "20Gi", "1h", ""), true)
+		if rec.Code != http.StatusSeeOther || len(s.kube.created) != 1 || s.kube.created[0].Spec.Pool != "pool-b" {
+			t.Fatalf("POST: %d created %d", rec.Code, len(s.kube.created))
+		}
+		rec = s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-b", "80Gi", "1h", ""), true)
+		if rec.Code != http.StatusUnprocessableEntity || len(s.kube.created) != 1 {
+			t.Errorf("a forged pool and size pair: %d created %d", rec.Code, len(s.kube.created))
+		}
+	})
+}
+
+// poolBPublishes20 makes pool-b publish only the 20 GB size, pool-a 20 and
+// 80: the one size both offer is the tie.
+func poolBPublishes20(s testServer) {
+	s.invr.gpuPools = []v1alpha1.GPUPool{gpuPool("pool-a", true, "20Gi", "80Gi"), gpuPool("pool-b", true, "20Gi")}
+}
+
+// TestAssignSizeFirstNotesNameTheirPool: on the size-first form the lifetime
+// and maintenance notes are said per pool, each prefixed with the pool's
+// title; and a bad or taken name shows the size-first form again, with the
+// error under the name field and the size kept.
+func TestAssignSizeFirstNotesNameTheirPool(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	poolBPublishes20(s)
+	from := s.clk.Now().Add(72 * time.Hour).UTC()
+	setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) {
+		sp.Maintenance = []v1alpha1.CardMaintenance{{Card: "GPU-0", From: metav1.NewTime(from)}}
+	})
+	got := textOf(mainContent(s.do("GET", "/assign?namespace=team-b", "alice").Body.String()))
+	for _, want := range []string{
+		"SIM-A 80 GB: " + lifetimeZeroText,
+		"<script>alert(1)</script> 80 GB: " + lifetimeZeroText,
+		"SIM-A 80 GB: 1 card of this GPU type is in maintenance from",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the size-first form lacks %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "<script>alert(1)</script> 80 GB: 1 card of this GPU type is in maintenance") {
+		t.Error("the maintenance of pool-a is said for pool-b")
+	}
+	idleAssignment(s, "team-b", "held")
+	for _, tt := range []struct {
+		name, reservation string
+		code              int
+	}{{"bad name", "x y", http.StatusUnprocessableEntity}, {"taken name", "held", http.StatusConflict}} {
+		f := assignForm("team-b", "", "", "1h", tt.reservation)
+		f.Set(fieldPick, "pool-a/80Gi")
+		rec := s.postForm(t, routeAssign, "alice", f, true)
+		body := mainContent(rec.Body.String())
+		if rec.Code != tt.code || !strings.Contains(body, `<select id="size" name="pick"`) || !strings.Contains(body, `<option value="pool-a/80Gi" selected>`) ||
+			!strings.Contains(body, `aria-invalid="true"`) || strings.Contains(body, `class="alert alert-danger"`) {
+			t.Errorf("%s: %d, want the size-first form with 80 GB kept and the error under the name:\n%s", tt.name, rec.Code, body)
+		}
 	}
 }
