@@ -111,8 +111,12 @@ func renderPagesToDir(t *testing.T, dir string) {
 		static.kube.put(&a)
 	}
 	pages["root admin pools static"] = static.do(http.MethodGet, "/admin/pools", "root").Body.String()
+	// The Admin home with one row of each kind, and with none.
+	home := newWriteServer(t)
+	putHomeItems(home)
+	pages["root admin home"] = home.do(http.MethodGet, routeAdminHome, "root").Body.String()
 	empty := newAdminServer(t)
-	for _, p := range []string{"/admin", "/admin/approvals", "/admin/past"} {
+	for _, p := range []string{"/admin", "/admin/approvals", "/admin/past", routeAdminHome} {
 		pages["root empty "+p] = empty.do(http.MethodGet, p, "root").Body.String()
 	}
 	// The empty states: no pool, no reservation, a month without a line; and

@@ -543,6 +543,7 @@ var userMenu = []struct{ name, href, active string }{
 
 // adminMenu is the side menu's Administration group in the order it is drawn.
 var adminMenu = []struct{ name, href string }{
+	{"Home", "/admin/home"},
 	{"Overview", "/admin/overview"},
 	{"Reservations", "/admin"},
 	{"Namespaces", "/admin/namespaces"},
@@ -630,16 +631,17 @@ func TestAdminMenuGroup(t *testing.T) {
 		path    string
 		current int // index in adminMenu
 	}{
-		{"/admin/overview", 0},
-		{"/admin", 1},
-		{"/admin/namespaces", 2},
-		{"/admin/teams", 3},
-		{"/admin/teams/team-a", 3},
-		{"/admin/pools", 4},
-		{"/admin/settings", 5},
-		{"/admin/approvals", 6},
-		{"/admin/fragmentation", 7},
-		{"/admin/billing", 8},
+		{"/admin/home", 0},
+		{"/admin/overview", 1},
+		{"/admin", 2},
+		{"/admin/namespaces", 3},
+		{"/admin/teams", 4},
+		{"/admin/teams/team-a", 4},
+		{"/admin/pools", 5},
+		{"/admin/settings", 6},
+		{"/admin/approvals", 7},
+		{"/admin/fragmentation", 8},
+		{"/admin/billing", 9},
 	}
 	for _, page := range pages {
 		t.Run(page.path, func(t *testing.T) {
@@ -662,7 +664,7 @@ func TestAdminMenuGroup(t *testing.T) {
 					t.Errorf("entry %d is %q, want %s to %s, current %v", j, it[0], adminMenu[j].name, adminMenu[j].href, isCurrent)
 				}
 			}
-			if got := items[6][5]; got != badge {
+			if got := items[7][5]; got != badge {
 				t.Errorf("the Approvals entry carries %q, want the count", got)
 			}
 			if n := strings.Count(body, `aria-current="page"`); n != 1 {
