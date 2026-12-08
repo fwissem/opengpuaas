@@ -430,7 +430,7 @@ func (s *Server) gbHoursCharts(rs []billing.Record, m billing.Month, reads *team
 		c := charts.HBars{ID: "gbhours-" + strconv.Itoa(i), Caption: "GB-hours this month per team, " + title,
 			Title: "GB-hours per team in " + title + ", " + m.String(), Name: "GB-hours", RefLabel: quotaLabel}
 		grid := charts.Grid{Label: "GB-hours in " + title, Columns: []string{"Team", "GB-hours", quotaLabel},
-			Note: template.HTML(template.HTMLEscapeString("The figures of the Billing page for " + m.String() + //nolint:gosec // escaped
+			Note: template.HTML(template.HTMLEscapeString("The figures of the report above for " + m.String() + //nolint:gosec // escaped
 				"; the quota mark is the team's quota in the pool times the hours since the month began."))}
 		rest, restTeams := new(big.Rat), 0
 		for j, l := range lines {

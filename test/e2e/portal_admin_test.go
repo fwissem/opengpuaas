@@ -145,9 +145,19 @@ func TestPortalAdminPages(t *testing.T) {
 		return apierrors.IsNotFound(err), fmt.Sprintf("get: %v", err)
 	})
 
-	// The fragmentation and pools pages.
-	if code, _, _, err := portalDo(admin, http.MethodGet, host, "/admin/pools", nil); err != nil || code != http.StatusOK {
-		t.Errorf("GET /admin/pools: %d (%v)", code, err)
+	// The old pages lead to where their content is now (the client reports
+	// redirects, it does not follow them).
+	for old, want := range map[string]string{
+		"/admin/fragmentation":         "/admin/pools",
+		"/admin/overview":              "/admin/usage#capacity",
+		"/admin/billing":               "/admin/usage#report",
+		"/admin/billing?month=2026-01": "/admin/usage?month=2026-01#report",
+		"/admin/teams":                 "/admin/teams-namespaces#teams",
+		"/admin/namespaces":            "/admin/teams-namespaces#namespaces",
+	} {
+		if code, hdr, _, err := portalDo(admin, http.MethodGet, host, old, nil); err != nil || code != http.StatusSeeOther || hdr.Get("Location") != want {
+			t.Errorf("GET %s: %d %q (%v), want 303 to %s", old, code, hdr.Get("Location"), err, want)
+		}
 	}
 	code, _, page, err = portalDo(admin, http.MethodGet, host, "/admin/pools", nil)
 	if err != nil || code != http.StatusOK {

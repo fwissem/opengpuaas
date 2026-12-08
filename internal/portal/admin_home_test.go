@@ -191,6 +191,10 @@ func TestAdminHomeSaysWhenNothingNeedsAction(t *testing.T) {
 	if !strings.Contains(textOf(mainContent(body)), "Nothing needs your action") {
 		t.Errorf("the empty list does not say so:\n%s", textOf(mainContent(body)))
 	}
+	// Approvals has no menu entry: Home leads to it also with an empty queue.
+	if !strings.Contains(mainContent(body), `<a href="/admin/approvals">Lifetime requests (Approvals)</a>`) {
+		t.Error("Home has no standing link to Approvals")
+	}
 }
 
 // TestAdminHomeIsForAdministrators: a user gets the refusal of the other

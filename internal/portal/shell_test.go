@@ -776,7 +776,7 @@ func TestApprovalsBellOnEveryAdministratorPage(t *testing.T) {
 	const bell = `<a class="bell" id="approvals-bell" href="/admin/approvals"><span class="nav-icon nav-icon-bell" aria-hidden="true"></span>` +
 		`<span class="pf-v6-c-badge pf-m-unread">1</span><span class="pf-v6-screen-reader"> Lifetime request waiting</span></a>`
 	userPages := []string{"/inventory", "/namespaces", "/help"}
-	for _, path := range append(userPages, "/admin/usage", "/admin/teams-namespaces", "/admin/pools") {
+	for _, path := range append(userPages, "/admin/usage", "/admin/teams-namespaces", "/admin/pools", "/admin/home", "/admin", "/admin/settings", "/admin/approvals") {
 		body := s.do(http.MethodGet, path, "root").Body.String()
 		if !strings.Contains(body, bell) {
 			t.Errorf("the administrator's %s lacks the bell:\n%s", path, body[:min(len(body), 6000)])

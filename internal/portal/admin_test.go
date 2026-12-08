@@ -1359,7 +1359,7 @@ func TestAdminPageHeadings(t *testing.T) {
 		{"/admin", "Reservations", "Reservations"},
 		{"/admin/teams-namespaces", "Teams and namespaces", "Teams and namespaces"},
 		{"/admin/teams/team-a", "Team team-a", "Team team-a"},
-		{"/admin/pools", "Pools", "Pools"},
+		{"/admin/pools", "Pools and cards", "Pools and cards"},
 		{"/admin/settings", "Settings", "Settings"},
 		{"/admin/approvals", "Approvals", "Approvals"},
 		{"/admin/usage", "Usage and billing", "Usage and billing"},

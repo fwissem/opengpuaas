@@ -654,8 +654,8 @@ func TestApprovalsLinkOnlyForAdministrators(t *testing.T) {
 		}
 	}
 	for _, p := range []string{"/admin", "/admin/pools", "/admin/teams-namespaces", "/admin/settings", "/admin/usage"} {
-		if body := s.do("GET", p, "root").Body.String(); !strings.Contains(body, `href="/admin/approvals"`) {
-			t.Errorf("%s has no Approvals tab", p)
+		if body := s.do("GET", p, "root").Body.String(); !strings.Contains(body, `<a class="bell" id="approvals-bell" href="/admin/approvals">`) {
+			t.Errorf("%s has no bell leading to Approvals", p)
 		}
 	}
 }
