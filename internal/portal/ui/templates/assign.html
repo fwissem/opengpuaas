@@ -28,7 +28,7 @@
     {{end}}
     {{if .Pools}}
     {{/* Once a pool is chosen it is an option to change; until then it is the choice to make. */}}
-    {{if .Ready}}<details class="more-options"><summary>More options</summary>{{end}}
+    {{if .Ready}}<details class="more-options"><summary>Change pool</summary>{{end}}
     <fieldset class="field pools">
       <legend>Pool</legend>
       {{range .Pools}}

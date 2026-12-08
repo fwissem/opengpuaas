@@ -922,8 +922,8 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 			return
 		}
 	} else if bad := validation.IsDNS1123Label(name); len(bad) > 0 {
-		page.NameError = "Not a valid name."
-		fail(http.StatusUnprocessableEntity, "The name must be a DNS label: at most 63 lower-case letters, digits and '-', starting and ending with a letter or digit.")
+		page.NameError = "The name must be a DNS label: at most 63 lower-case letters, digits and '-', starting and ending with a letter or digit."
+		s.renderAssignForm(w, r, id, http.StatusUnprocessableEntity, page)
 		return
 	}
 	ga := &v1alpha1.GPUReservation{
@@ -948,8 +948,8 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 	}
 	if err := s.kube.Create(ctx, ga); err != nil {
 		if apierrors.IsAlreadyExists(err) {
-			page.NameError = "Choose another name."
-			fail(http.StatusConflict, fmt.Sprintf("You already have a reservation named %s in %s; choose another name.", name, in.namespace))
+			page.NameError = fmt.Sprintf("You already have a reservation named %s in %s; choose another name.", name, in.namespace)
+			s.renderAssignForm(w, r, id, http.StatusConflict, page)
 			return
 		}
 		if code, msg, ok := apiRefusal(err); ok {
