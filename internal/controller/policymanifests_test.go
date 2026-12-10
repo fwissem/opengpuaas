@@ -266,6 +266,17 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 						fence[name] = o.Spec.Variables[i].Expression
 					}
 				}
+			case *admissionregistrationv1.ValidatingAdmissionPolicyBinding:
+				// gpureservation-ended-claim reads the reservations of the
+				// pod's namespace (no namespace in paramRef) and admits a pod
+				// in a namespace without any.
+				if o.Name == "gpureservation-ended-claim" {
+					ref := o.Spec.ParamRef
+					if ref == nil || ref.Namespace != "" || ref.Name != "" || ref.Selector == nil ||
+						ref.ParameterNotFoundAction == nil || *ref.ParameterNotFoundAction != admissionregistrationv1.AllowAction {
+						t.Errorf("binding %s: paramRef %+v, want a selector, no name or namespace, parameterNotFoundAction Allow", o.Name, ref)
+					}
+				}
 			case *corev1.ConfigMap:
 				params = o
 				for k := range o.Data {

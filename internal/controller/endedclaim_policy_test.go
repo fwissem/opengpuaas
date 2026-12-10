@@ -184,3 +184,92 @@ func TestPolicyEndedReservationClaim(t *testing.T) {
 	updateClaim(t, ga, func(c *resourcev1.ResourceClaim) { controllerutil.RemoveFinalizer(c, resourcev1.Finalizer) })
 	waitForAssignmentGone(t, ga)
 }
+
+// TestPolicyEndedReservationLeavesOthersAlone (decision 68): while one
+// reservation of a namespace has ended, another one of the same namespace
+// is created, allocated through the controller's allocation pod (reserve
+// fails if the policy refuses it), reserved, extended before its expiry,
+// and new pods on its claim are admitted throughout; only the ended
+// reservation's claim is refused.
+func TestPolicyEndedReservationLeavesOthersAlone(t *testing.T) {
+	ctx := testCtx(t)
+	ns := endedClaimNamespace(t)
+	old := reserve(t, createAssignment(t, ns, "old", time.Hour))
+	if err := updateAssignment(ctx, old, func(g *v1alpha1.GPUReservation) { g.Spec.Duration = &metav1.Duration{Duration: time.Second} }); err != nil {
+		t.Fatal(err)
+	}
+	waitForAssignment(t, old, "Expired", func(g *v1alpha1.GPUReservation) bool { return g.Status.Phase == v1alpha1.PhaseExpired })
+	eventuallyDenied(t, "a pod on the ended claim", func(ctx context.Context) error {
+		return k8sClient.Create(ctx, consumerPod(ns, "late-"+randomSuffix(t), ClaimName(old.Name)), client.DryRunAll)
+	}, endedClaimDenial(old.Name))
+
+	next := reserve(t, createAssignment(t, ns, "next", time.Hour))
+	onNext := func(ctx context.Context) error {
+		return k8sClient.Create(ctx, consumerPod(ns, "next-"+randomSuffix(t), ClaimName(next.Name)), client.DryRunAll)
+	}
+	wantAllowed(t, "a pod on the new reservation's claim", onNext(ctx))
+
+	// Extended before its expiry: still Reserved, pods still admitted.
+	if err := updateAssignment(ctx, next, func(g *v1alpha1.GPUReservation) { g.Spec.Duration = &metav1.Duration{Duration: 2 * time.Hour} }); err != nil {
+		t.Fatal(err)
+	}
+	want := next.CreationTimestamp.Add(2 * time.Hour)
+	waitForAssignment(t, next, "extended, still Reserved", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.Phase == v1alpha1.PhaseReserved && g.Status.ExpiresAt != nil && g.Status.ExpiresAt.Time.Equal(want)
+	})
+	wantAllowed(t, "a pod on the extended reservation's claim", onNext(ctx))
+}
+
+// TestPolicyEndedReservationPendingAndFailed (decision 68, review S1, S2):
+// a Pending reservation does not refuse pods on its claim, and neither does
+// a reservation Failed with NameConflict, before or after its delete: the
+// claim of its name belongs to someone else, whose pods must not be
+// refused while the deleted reservation is held (here by a finalizer of
+// another party).
+func TestPolicyEndedReservationPendingAndFailed(t *testing.T) {
+	ctx := testCtx(t)
+	ns := endedClaimNamespace(t)
+
+	pending := createAssignment(t, ns, "waiting", time.Hour)
+	waitForAssignment(t, pending, "Pending", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.Phase == v1alpha1.PhasePending && g.Status.ClaimName != ""
+	})
+	wantAllowed(t, "a pod on the claim of a Pending reservation",
+		k8sClient.Create(ctx, consumerPod(ns, "on-pending", ClaimName(pending.Name)), client.DryRunAll))
+
+	// A claim of the reservation's name that is not its own.
+	owner := fakeAssignment(t, ns)
+	owner.Name = "taken"
+	foreign := buildClaim(owner, testDeviceClass, testDriver, nil)
+	foreign.Labels = nil
+	if err := k8sClient.Create(ctx, foreign); err != nil {
+		t.Fatalf("create claim: %v", err)
+	}
+	const hold = "example.com/hold"
+	failed := createAssignment(t, ns, "taken", time.Hour, func(g *v1alpha1.GPUReservation) { g.Finalizers = []string{hold} })
+	t.Cleanup(func() {
+		ctx := context.WithoutCancel(ctx)
+		cur, err := getAssignment(ctx, failed)
+		if err == nil && controllerutil.RemoveFinalizer(cur, hold) {
+			_ = k8sClient.Update(ctx, cur)
+		}
+	})
+	waitForConflict(t, failed, "not controlled by this reservation")
+	ownersPod := func(ctx context.Context) error {
+		return k8sClient.Create(ctx, consumerPod(ns, "owners-"+randomSuffix(t), foreign.Name), client.DryRunAll)
+	}
+	wantAllowed(t, "the claim owner's pod while the reservation is Failed", ownersPod(ctx))
+
+	if err := k8sClient.Delete(ctx, failed.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	waitForAssignment(t, failed, "deleted, the controller's finalizer gone, held by the other", func(g *v1alpha1.GPUReservation) bool {
+		return !g.DeletionTimestamp.IsZero() && !controllerutil.ContainsFinalizer(g, Finalizer)
+	})
+	consistently(t, 3*time.Second, "the claim owner's pod after the delete", func(ctx context.Context) string {
+		if err := ownersPod(ctx); err != nil {
+			return err.Error()
+		}
+		return ""
+	})
+}

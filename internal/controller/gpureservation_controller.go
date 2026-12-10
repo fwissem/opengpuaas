@@ -1724,6 +1724,11 @@ func (r *GPUReservationReconciler) conflict(ga *v1alpha1.GPUReservation, msg str
 		r.recorder.Event(ga, corev1.EventTypeWarning, eventNameConflict, msg)
 	}
 	ga.Status.Phase = v1alpha1.PhaseFailed
+	// The claim of its name may be another's: status.claimName names no
+	// claim of a conflicting reservation, so gpureservation-ended-claim
+	// never refuses that owner's pods once this one is deleted (decision
+	// 68). The release falls back to ClaimName.
+	ga.Status.ClaimName = ""
 	clearDevice(&ga.Status)
 	setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonNameConflict, msg)
 }
