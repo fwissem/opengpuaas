@@ -133,12 +133,18 @@ func TestPodUsesClaimAndOwnerNote(t *testing.T) {
 	if podUsesClaim(pod, "gpur-x") {
 		t.Error("podUsesClaim: a template of the same name is not the claim")
 	}
-	if note := ownerNote(pod); note != "" {
+	if note := ownerNote(pod, true); note != "" {
 		t.Errorf("ownerNote of a bare pod = %q", note)
 	}
 	pod.OwnerReferences = []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "ReplicaSet", Name: "web-7d", UID: "rs", Controller: ptr.To(true)}}
-	if note := ownerNote(pod); !strings.Contains(note, "ReplicaSet web-7d") || !strings.Contains(note, "cannot start without the claim") {
+	if note := ownerNote(pod, true); !strings.Contains(note, "ReplicaSet web-7d") || !strings.Contains(note, "cannot start without the claim") {
 		t.Errorf("ownerNote = %q", note)
+	}
+	// Decision 65: at an expiry's stop date the claim stays, so the
+	// replacement takes it and is stopped in turn until a renewal.
+	if note := ownerNote(pod, false); !strings.Contains(note, "ReplicaSet web-7d") || strings.Contains(note, "cannot start") ||
+		!strings.Contains(note, "its replacement takes the claim and is stopped too until the reservation is renewed; scale it down") {
+		t.Errorf("ownerNote at an expiry stop = %q", note)
 	}
 }
 
@@ -672,7 +678,32 @@ func TestReleaseClaimStopDate(t *testing.T) {
 			if !ga.Status.DeleteAfter.Equal(&stored) {
 				t.Errorf("the stop date moved from %s to %s", stored, ga.Status.DeleteAfter)
 			}
+			// Nor earlier: a release delay lowered later (even to 0) does not
+			// pull in a date the release published (review of #191).
+			r.setStopDelays(0, DefaultExpiryStopDelay)
+			if _, _, err := r.releaseClaim(context.Background(), ga, claim.DeepCopy(), ""); err != nil {
+				t.Fatal(err)
+			}
+			if !ga.Status.DeleteAfter.Equal(&stored) || !ga.Status.PodsStopAt.Equal(&stored) {
+				t.Errorf("a lowered delay moved the stop date from %s to %s (podsStopAt %s)", stored, ga.Status.DeleteAfter, ga.Status.PodsStopAt)
+			}
 		})
+	}
+
+	// A release that was waiting before decision 65 (its date stored, no
+	// podsStopAt) takes the release delay when that is sooner.
+	r := newGraceReconciler(DefaultExpiryGrace)
+	now := time.Now()
+	ga := expiredAssignment(now.Add(time.Hour))
+	ga.DeletionTimestamp = &metav1.Time{Time: now.Add(-time.Hour)}
+	old := metav1.NewTime(now.Add(70 * time.Hour).Truncate(time.Second))
+	ga.Status.DeleteAfter = &old
+	setCondition(ga, v1alpha1.ConditionReleased, metav1.ConditionFalse, v1alpha1.ReasonClaimInUse, "waiting")
+	if _, _, err := r.releaseClaim(context.Background(), ga, claim.DeepCopy(), ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := ga.Status.DeleteAfter.Sub(now); got > DefaultReleaseStopDelay+2*time.Second || !ga.Status.PodsStopAt.Equal(ga.Status.DeleteAfter) {
+		t.Errorf("a pre-65 release: stop date in %s (podsStopAt %v), want the release delay", got, ga.Status.PodsStopAt)
 	}
 }
 
@@ -729,8 +760,9 @@ func TestApplyExpirySetsPodsStopAt(t *testing.T) {
 	}
 	c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionExpired)
 	text := func(t time.Time) string { return t.UTC().Format(time.RFC3339) }
-	if c == nil || !strings.Contains(c.Message, "the pods still using claim gpur-a are stopped at "+text(stop)) ||
-		!strings.Contains(c.Message, "unless renewed, it will be deleted at "+text(del)+", and its slice stays counted in the team's quota until then") {
+	// A renewal cancels the stop too (review of #191).
+	if want := "unless renewed, the pods still using claim gpur-a are stopped at " + text(stop) + " and it will be deleted at " + text(del) +
+		"; its slice stays counted in the team's quota until then"; c == nil || !strings.Contains(c.Message, want) {
 		t.Errorf("Expired condition = %+v", c)
 	}
 
@@ -806,7 +838,7 @@ func TestWarnBeforeStop(t *testing.T) {
 		t.Fatalf("conditions %+v, want PodsStopWarning True", ga.Status.Conditions)
 	}
 	msg := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionPodsStopWarning).Message
-	want := "the pods still using claim gpur-a are stopped at " + stop.UTC().Format(time.RFC3339) + " unless they stop first"
+	want := "unless renewed, the pods still using claim gpur-a are stopped at " + stop.UTC().Format(time.RFC3339) + " unless they stop first"
 	if !strings.Contains(msg, want) || !strings.Contains(msg, "counted in the team's quota until its deletion at "+del.UTC().Format(time.RFC3339)) {
 		t.Errorf("message %q, want %q and the quota until the deletion", msg, want)
 	}
@@ -1453,6 +1485,44 @@ func TestExpiryStopsPodsBeforeDeletion(t *testing.T) {
 		return g.Status.PodsStopAt == nil && g.Status.DeleteAfter == nil && g.Status.Phase == v1alpha1.PhaseReserved &&
 			meta.FindStatusCondition(g.Status.Conditions, v1alpha1.ConditionPodsStopWarning) == nil
 	})
+}
+
+// TestExpiryStopLosesToRenewal (review of #191, as L3 for the deletion): the
+// expiry stop acts only on the version the reconcile read, checked against
+// the API server; a renewal written in between wins, nothing is stopped, and
+// the reconcile looks again shortly.
+func TestExpiryStopLosesToRenewal(t *testing.T) {
+	ctx := testCtx(t)
+	ns := newNamespace(t, true)
+	ga := createAssignment(t, ns, "renewed-stop", time.Hour)
+	reserve(t, ga)
+	user := createPod(t, consumerPod(ns, "user", ClaimName(ga.Name)))
+	updateClaimStatus(t, ga, func(c *resourcev1.ResourceClaim) {
+		c.Status.ReservedFor = append(c.Status.ReservedFor, podEntry(user.Name, user.UID))
+	})
+	stale, err := getAssignment(ctx, ga)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := updateAssignment(ctx, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration = &metav1.Duration{Duration: 2 * time.Hour} }); err != nil {
+		t.Fatal(err)
+	}
+	// As a reconcile that read the reservation expired, past its stop date
+	// and before its deletion date, just before the renewal.
+	now := time.Now()
+	past, later := metav1.NewTime(now.Add(-time.Minute).Truncate(time.Second)), metav1.NewTime(now.Add(time.Hour).Truncate(time.Second))
+	stale.Status.Phase, stale.Status.PodsStopAt, stale.Status.DeleteAfter = v1alpha1.PhaseExpired, &past, &later
+	stale.Status.Consumers = []string{user.Name}
+	claim, err := getClaim(ctx, ga)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := testReconciler.expiryStop(ctx, stale, claim, past.DeepCopy(), now); d != conflictRequeue {
+		t.Errorf("expiryStop with a stale version: requeue %s, want %s", d, conflictRequeue)
+	}
+	if msg := podsUntouched(ctx, user); msg != "" {
+		t.Errorf("a renewal written in between: %s", msg)
+	}
 }
 
 // stubClient is a client whose reads and writes are replaced one by one; any

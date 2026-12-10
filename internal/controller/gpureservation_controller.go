@@ -2172,8 +2172,8 @@ func (r *GPUReservationReconciler) applyExpiry(ga *v1alpha1.GPUReservation, expi
 		stop := r.nextPodsStopAt(ga, at, now)
 		ga.Status.PodsStopAt = &metav1.Time{Time: stop}
 		if stop.Before(at) {
-			msg = fmt.Sprintf("the reservation expired at %s; the pods still using claim %s are stopped at %s; "+
-				"unless renewed, it will be deleted at %s, and its slice stays counted in the team's quota until then",
+			msg = fmt.Sprintf("the reservation expired at %s; unless renewed, the pods still using claim %s are stopped at %s "+
+				"and it will be deleted at %s; its slice stays counted in the team's quota until then",
 				text(ga.Status.ExpiresAt.Time), ClaimName(ga.Name), text(stop), text(at))
 		} else {
 			msg += fmt.Sprintf(", and the pods still using claim %s are stopped then; its slice stays counted in the team's quota until then", ClaimName(ga.Name))
@@ -2497,7 +2497,8 @@ func (r *GPUReservationReconciler) releaseClaim(ctx context.Context, ga *v1alpha
 		// deletion date of an expired assignment, Reclaim now), read back
 		// from the API server: past it the pods are stopped, before it the
 		// release waits for them. The release reads no spec, so later spec
-		// changes do not move it, and a stored date moves only earlier.
+		// changes do not move it, and a stored date moves only earlier, until
+		// the release has published its own.
 		now := time.Now()
 		if r.reclaimNow(ctx, ga, claim.Name, consumers, now) {
 			return ctrl.Result{RequeueAfter: publishedRequeue}, false, nil
@@ -2507,8 +2508,13 @@ func (r *GPUReservationReconciler) releaseClaim(ctx context.Context, ga *v1alpha
 			ga.Status.PodsStopAt = stored.DeepCopy()
 			return r.stopConsumers(ctx, ga, claim, allocUID, consumers, stored.Time)
 		}
+		// A date the release published itself (ClaimInUse with podsStopAt)
+		// never moves: a delay lowered later does not pull it in. Before
+		// that, the release takes the sooner of its delay and a date
+		// already published (an expiry's, or one stored before decision 65,
+		// which has no podsStopAt).
 		at := ReleaseStopAt(ga, r.releaseStopDelay(), now)
-		if stored == nil || at.Before(stored.Time) {
+		if stored == nil || (!releaseDatePublished(ga) && at.Before(stored.Time)) {
 			ga.Status.DeleteAfter = &metav1.Time{Time: at}
 		} else {
 			at = stored.Time
@@ -2562,6 +2568,14 @@ func (r *GPUReservationReconciler) releaseClaim(ctx context.Context, ga *v1alpha
 		fmt.Sprintf("reservation removed, waiting for claim %s to be deleted", claim.Name))
 	// The claim's deletion event requeues the assignment; the timer is a fallback.
 	return ctrl.Result{RequeueAfter: shortRequeue}, false, nil
+}
+
+// releaseDatePublished tells whether the release published its stop date
+// (decision 65): condition Released False ClaimInUse, written with
+// status.podsStopAt.
+func releaseDatePublished(ga *v1alpha1.GPUReservation) bool {
+	c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReleased)
+	return c != nil && c.Status == metav1.ConditionFalse && c.Reason == v1alpha1.ReasonClaimInUse && ga.Status.PodsStopAt != nil
 }
 
 // hasStoredRelease tells whether the reservation, as read, holds condition

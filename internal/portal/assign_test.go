@@ -1236,6 +1236,12 @@ func TestNamespacesPage(t *testing.T) {
 	endingDelete, endingStop := metav1.NewTime(now.Add(71*time.Hour)), metav1.NewTime(now.Add(23*time.Hour))
 	ending.Status.DeleteAfter, ending.Status.PodsStopAt = &endingDelete, &endingStop
 	s.kube.put(ending)
+	// The same, its stop date passed.
+	stopped := ending.DeepCopy()
+	stopped.Name = "stopped"
+	stoppedAt := metav1.NewTime(now.Add(-2 * time.Hour))
+	stopped.Status.PodsStopAt = &stoppedAt
+	s.kube.put(stopped)
 	s.kube.put(reservedAssignment("team-c", "theirs", now.Add(-time.Hour), now.Add(5*time.Hour)))
 	s.kube.put(reservedAssignment("team-a", "hidden-one", now.Add(-time.Hour), now.Add(5*time.Hour)))
 	idle := reservedAssignment("team-b", "idle", now.Add(-time.Hour), now.Add(5*time.Hour))
@@ -1273,7 +1279,10 @@ func TestNamespacesPage(t *testing.T) {
 		"<dt>Will be deleted on</dt><dd>" + deleteAfter.UTC().Format("2006-01-02 15:04 UTC") + "</dd>",
 		"Unless they stop first, they are stopped on " + stopAt.UTC().Format("2006-01-02 15:04 UTC"),
 		"<dt>Pods stopped on</dt><dd>" + stopAt.UTC().Format("2006-01-02 15:04 UTC") + "</dd>",
-		"Its pods are stopped on " + endingStop.UTC().Format("2006-01-02 15:04 UTC") + "; unless it is renewed, it is deleted on " +
+		// A renewal cancels the stop too (review of #191).
+		"Unless it is renewed, its pods are stopped on " + endingStop.UTC().Format("2006-01-02 15:04 UTC") + " and it is deleted on " +
+			endingDelete.UTC().Format("2006-01-02 15:04 UTC") + "; its slice stays counted in the team's quota until then.",
+		"Its pods were stopped on " + stoppedAt.UTC().Format("2006-01-02 15:04 UTC") + ", and a pod that takes the GPU again is stopped too; unless it is renewed, it is deleted on " +
 			endingDelete.UTC().Format("2006-01-02 15:04 UTC") + ", and its slice stays counted in the team's quota until then.",
 		"<dt>Pods stopped on</dt><dd>" + endingStop.UTC().Format("2006-01-02 15:04 UTC") + "</dd>",
 		`href="/namespaces/team-b/assignments/long/release?uid=` + string(s.kube.get("team-b", "long").UID) + `"`,
