@@ -109,6 +109,8 @@ type Settings struct {
 	BillingRetentionMonths int32
 	// CreationsPerHour is the params key reservationCreationsPerHour.
 	CreationsPerHour int32
+	// MinimumDuration is the params key minimumDuration (decision 66).
+	MinimumDuration time.Duration
 	// IdleThreshold is the params key idleThreshold, read live by the
 	// controller.
 	IdleThreshold time.Duration
@@ -255,6 +257,17 @@ func FromSpec(spec v1alpha1.OpenGPUaaSSpec, images Images) Settings {
 	s.CreationsPerHour = reservation.DefaultCreationsPerHour
 	if spec.Reservations.CreationsPerHour != nil {
 		s.CreationsPerHour = *spec.Reservations.CreationsPerHour
+	}
+	// Unset: the shorter of 10m and the smallest level maximum, as the
+	// controller and the policy read an absent key; Validate then checks
+	// only an explicit value against the maxima, by construction.
+	maxima := make([]time.Duration, 0, len(s.Reservation.Timed))
+	for _, t := range s.Reservation.Timed {
+		maxima = append(maxima, t.Maximum)
+	}
+	s.MinimumDuration = reservation.DefaultMinimum(maxima...)
+	if spec.Reservations.MinimumDuration != nil {
+		s.MinimumDuration = spec.Reservations.MinimumDuration.Duration
 	}
 	p := spec.Placement
 	if p.SerializePerPool != nil {
@@ -432,6 +445,14 @@ func (s Settings) Validate(operatorNamespace, ingressDomain string) error {
 	}
 	if s.CreationsPerHour < 0 || s.CreationsPerHour > reservation.MaxCreationsPerHour {
 		add("reservations.creationsPerHour must be from 0 (no limit) to %d", reservation.MaxCreationsPerHour)
+	}
+	if s.MinimumDuration < time.Second || s.MinimumDuration > reservation.MaxMinimumDuration {
+		add("reservations.minimumDuration must be from 1s to %s", formatDuration(reservation.MaxMinimumDuration))
+	}
+	for _, l := range s.Levels {
+		if m := s.Reservation.Timed[l].Maximum; m > 0 && s.MinimumDuration > m {
+			add("reservations.minimumDuration %s is above the timedMaximum %s of level %s", formatDuration(s.MinimumDuration), formatDuration(m), l)
+		}
 	}
 	switch s.MIGMode {
 	case v1alpha1.MIGModeStatic:

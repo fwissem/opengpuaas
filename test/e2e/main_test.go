@@ -6,8 +6,10 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +18,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/discovery"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/clientcmd"
@@ -85,7 +88,160 @@ func run(m *testing.M) int {
 		fmt.Fprintf(os.Stderr, "e2e: %v\n", err)
 		return 1
 	}
+	restore, err := setSuiteMinimumDuration("1s")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "e2e: %v\n", err)
+		return 1
+	}
+	defer restore()
 	return m.Run()
+}
+
+// setSuiteMinimumDuration sets the minimum duration of a reservation
+// (decision 66, the policy parameter minimumDuration) for the suite's run,
+// whose scenarios ask for seconds, and returns what restores the value it
+// had. The policy reads its parameters through an informer: both ways it
+// polls a dry-run request of a second in a scratch namespace with a team
+// and a level until the value is in force.
+func setSuiteMinimumDuration(value string) (func(), error) {
+	const key = "minimumDuration"
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var cm corev1.ConfigMap
+	if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: policyNamespace, Name: policyParams}, &cm); err != nil {
+		return nil, fmt.Errorf("read the policy parameters: %w", err)
+	}
+	old, had := cm.Data[key]
+	if had && old == value {
+		// Left by a run that could not restore it (killed by -timeout, a
+		// panic, an orphaned session): restoring it would keep the suite's
+		// value for the cluster's real users. The key is removed instead, as
+		// deploy/base leaves it (the shorter of 10m and the smallest level
+		// maximum); an operator writes its own value back.
+		fmt.Fprintf(os.Stderr, "e2e: warning: %s is already %s, left by an interrupted run; the key is removed at the end (its default, at most 10m)\n", key, value)
+		had = false
+	}
+	sweepProbeNamespaces()
+	probe, done, err := secondRequestProbe(cm.Data["teamLabel"], cm.Data["levelLabel"])
+	if err != nil {
+		return nil, err
+	}
+	patch := func(v any) error {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		body, _ := json.Marshal(map[string]any{"data": map[string]any{key: v}})
+		return k8sClient.Patch(ctx, &cm, client.RawPatch(types.MergePatchType, body))
+	}
+	// The value the key had (absent: null removes it).
+	var oldValue any = old
+	if !had {
+		oldValue = nil
+	}
+	if err := patch(value); err != nil {
+		done()
+		return nil, fmt.Errorf("set %s for the suite: %w", key, err)
+	}
+	if err := waitUntil(time.Minute, "a request of a second admitted", func(ctx context.Context) (bool, string) {
+		err := probe(ctx)
+		return err == nil, fmt.Sprint(err)
+	}); err != nil {
+		// TestMain exits without calling restore: put the value back here, or
+		// the cluster keeps the suite's value for its real users.
+		if rerr := patch(oldValue); rerr != nil {
+			fmt.Fprintf(os.Stderr, "e2e: restore %s: %v\n", key, rerr)
+		}
+		done()
+		return nil, err
+	}
+	return func() {
+		defer done()
+		if err := patch(oldValue); err != nil {
+			fmt.Fprintf(os.Stderr, "e2e: restore %s: %v\n", key, err)
+			return
+		}
+		// Refused for the minimum again: the restored value is in force.
+		if err := waitUntil(time.Minute, "the restored minimum in force", func(ctx context.Context) (bool, string) {
+			err := probe(ctx)
+			return err != nil && strings.Contains(err.Error(), "minimum"), fmt.Sprint(err)
+		}); err != nil {
+			fmt.Fprintf(os.Stderr, "e2e: restore %s: %v\n", key, err)
+		}
+	}, nil
+}
+
+// sweepProbeNamespaces deletes the scratch namespaces of probes an
+// interrupted run left (-timeout, a panic, a killed session); they carry a
+// team label and would show as a stray team to administrators.
+func sweepProbeNamespaces() {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var list corev1.NamespaceList
+	if err := k8sClient.List(ctx, &list, client.MatchingLabels{"opengpuaas/test": "true"}); err != nil {
+		fmt.Fprintf(os.Stderr, "e2e: list leftover probe namespaces: %v\n", err)
+		return
+	}
+	for i := range list.Items {
+		ns := &list.Items[i]
+		if !strings.HasPrefix(ns.Name, "min-probe-") {
+			continue
+		}
+		if err := k8sClient.Delete(ctx, ns); err != nil && !apierrors.IsNotFound(err) {
+			fmt.Fprintf(os.Stderr, "e2e: delete leftover namespace %s: %v\n", ns.Name, err)
+		}
+	}
+}
+
+// secondRequestProbe creates a scratch namespace with a team and the level
+// default, and returns a dry-run create of a reservation of a second there
+// and what deletes the namespace.
+func secondRequestProbe(teamLabel, levelLabel string) (func(context.Context) error, func(), error) {
+	if teamLabel == "" || levelLabel == "" {
+		return nil, nil, fmt.Errorf("the policy parameters set no teamLabel or levelLabel")
+	}
+	suffix := make([]byte, 4)
+	if _, err := rand.Read(suffix); err != nil {
+		return nil, nil, fmt.Errorf("random suffix: %w", err)
+	}
+	name := "min-probe-" + hex.EncodeToString(suffix)
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{
+		"app.kubernetes.io/part-of": "opengpuaas", "opengpuaas/test": "true", teamLabel: name, levelLabel: "default",
+	}}}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := k8sClient.Create(ctx, ns); err != nil {
+		return nil, nil, fmt.Errorf("create namespace %s: %w", name, err)
+	}
+	probe := func(ctx context.Context) error {
+		ga := newAssignment(name, "minimum-probe")
+		ga.Spec.Duration.Duration = time.Second
+		return k8sClient.Create(ctx, ga, client.DryRunAll)
+	}
+	done := func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := k8sClient.Delete(ctx, ns); err != nil && !apierrors.IsNotFound(err) {
+			fmt.Fprintf(os.Stderr, "e2e: delete namespace %s: %v\n", name, err)
+		}
+	}
+	return probe, done, nil
+}
+
+// waitUntil calls cond until it returns true or timeout passes, as poll
+// does where there is no test.
+func waitUntil(timeout time.Duration, what string, cond func(ctx context.Context) (bool, string)) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ok, seen := cond(ctx)
+		cancel()
+		if ok {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("%s: not reached within %s; last seen: %s", what, timeout, seen)
+		}
+		time.Sleep(pollInterval)
+	}
 }
 
 // checkPoolsAtDefaults fails the suite unless every GPUPool is enabled and

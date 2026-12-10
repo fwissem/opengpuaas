@@ -29,7 +29,7 @@ This guide is for the administrators of OpenGPUaaS: the people who decide who ge
 
 - A namespace's **service level** is the value of a second label, the level label (by default `opengpuaas.io/level`), set like the team label.
 - The levels are an ordered list, lowest first: by default `default`, `gold`, `premium`. A level opens the default pools, the pools of its own level and those of every lower level.
-- Each level has a default and a maximum duration for Timed reservations (by default 3 days and 30 days).
+- Each level has a default and a maximum duration for Timed reservations (by default 3 days and 30 days). A request asks for at least the minimum duration, the same for every level (`OpenGPUaaS` `spec.reservations.minimumDuration`, from 1s to 24h and at most every level's maximum, written into the policy parameter `minimumDuration`; unset, or the parameter absent as in the Kustomize base, it is 10 minutes, or the smallest level maximum when that is shorter). A request or an extension below it is refused, by admission and by the controller, with a message naming the minimum. The minimum binds requests and extensions, not shortenings: a user may shorten a reservation below it, as Release ends one early anyway.
 - A namespace with a team but no level, or a level that is not configured, gets no GPU.
 
 ### Team quota per pool

@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -42,6 +43,37 @@ func removeLevel(t *testing.T, ns string) {
 func poolAccessIs(g *v1alpha1.GPUReservation, status metav1.ConditionStatus, reason string) bool {
 	c := meta.FindStatusCondition(g.Status.Conditions, v1alpha1.ConditionPoolAccess)
 	return c != nil && c.Status == status && c.Reason == reason
+}
+
+// TestMinimumDuration (decision 66, C3-6): with the minimum duration at 10m
+// (the suite runs with 1s; restored when the test ends), gpureservation-policy
+// refuses a request below it with a message naming the minimum, and admits
+// one at it (dry runs). It ends once the suite's 1s is in force again.
+func TestMinimumDuration(t *testing.T) {
+	ns := newTestNamespace(t, "min-duration")
+	labelTeam(t, ns)
+	// Registered before setParam, so it runs after its restore (review of
+	// #192): the next scenarios ask for seconds.
+	t.Cleanup(func() {
+		second := newAssignment(ns, "one-second")
+		second.Spec.Duration.Duration = time.Second
+		poll(t, time.Minute, "the suite's minimum of 1s back in force", func(ctx context.Context) (bool, string) {
+			err := k8sClient.Create(ctx, second.DeepCopy(), client.DryRunAll)
+			return err == nil, fmt.Sprint(err)
+		})
+	})
+	setParam(t, "minimumDuration", "10m")
+	short := newAssignment(ns, "short")
+	short.Spec.Duration.Duration = time.Millisecond
+	poll(t, time.Minute, "a request below the minimum refused", func(ctx context.Context) (bool, string) {
+		err := k8sClient.Create(ctx, short.DeepCopy(), client.DryRunAll)
+		return err != nil && strings.Contains(err.Error(), "spec.duration 1ms is below the minimum of 10m: request at least 10m"), fmt.Sprint(err)
+	})
+	at := newAssignment(ns, "at-minimum")
+	at.Spec.Duration.Duration = 10 * time.Minute
+	if err := k8sClient.Create(opContext(t), at, client.DryRunAll); err != nil {
+		t.Errorf("a request at the minimum: %v, want admitted", err)
+	}
 }
 
 // TestNoLevelNoGPU: a namespace with a team but no service level gets no

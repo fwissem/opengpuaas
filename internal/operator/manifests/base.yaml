@@ -4614,6 +4614,15 @@ spec:
         (("timedDefault." + variables.level) in params.data ? params.data["timedDefault." + variables.level] : "not set") +
         "): request at most " + variables.maximum + " in total"
     reason: Forbidden
+  - expression: '!(variables.isCreate || variables.renewal) || !variables.durationValid
+      || (variables.minimumValid && duration(object.spec.duration) >= duration(variables.minimum))'
+    message: 'spec.duration is below the minimum duration of a reservation: request
+      a longer duration'
+    messageExpression: |-
+      !variables.minimumValid ? "the minimum duration of a reservation (minimumDuration) is not a duration from 1s to 24h: ask an administrator" : "spec.duration " + object.spec.duration + " is below the minimum of " + variables.minimum +
+
+        ": request at least " + variables.minimum
+    reason: Forbidden
   - expression: '!variables.poolChanged || variables.pool in variables.pools'
     message: spec.pool names a pool the GPU portal does not offer
     messageExpression: '"spec.pool " + variables.pool + " is not offered; pools: "
@@ -4749,6 +4758,23 @@ spec:
       && (has(object.spec.kind) ? object.spec.kind : "") == (has(oldObject.spec.kind)
       ? oldObject.spec.kind : "")'
     name: shortened
+  - expression: |-
+      variables.levelsValid ? variables.levels.map(l, "timedMaximum." + l).filter(k, k in params.data &&
+
+        size(params.data[k]) <= 32 &&
+        params.data[k].matches(r'^([0-9]{1,14}(\.[0-9]+)?(ns|us|µs)|[0-9]{1,11}(\.[0-9]+)?ms|[0-9]{1,8}(\.[0-9]+)?s|[0-9]{1,6}(\.[0-9]+)?m|[0-9]{1,5}(\.[0-9]+)?h)+$') &&
+        duration(params.data[k]) > duration('0s')).map(k, params.data[k])
+      : []
+    name: maxima
+  - expression: '"minimumDuration" in params.data ? params.data.minimumDuration :
+      (variables.maxima + ["10m"]).filter(m, (variables.maxima + ["10m"]).all(o, duration(m)
+      <= duration(o)))[0]'
+    name: minimum
+  - expression: '!("minimumDuration" in params.data) || (size(variables.minimum) <=
+      32 && variables.minimum.matches(r''^([0-9]{1,14}(\.[0-9]+)?(ns|us|µs)|[0-9]{1,11}(\.[0-9]+)?ms|[0-9]{1,8}(\.[0-9]+)?s|[0-9]{1,6}(\.[0-9]+)?m|[0-9]{1,5}(\.[0-9]+)?h)+$'')
+      && duration(variables.minimum) >= duration(''1s'') && duration(variables.minimum)
+      <= duration(''24h''))'
+    name: minimumValid
   - expression: '"timedMaximum." + variables.level'
     name: maxKey
   - expression: 'variables.levelKnown && variables.maxKey in params.data ? params.data[variables.maxKey]

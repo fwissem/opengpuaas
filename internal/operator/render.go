@@ -297,6 +297,9 @@ func paramsData(s Settings) map[string]any {
 		billing.ParamRetentionMonths: strconv.Itoa(int(s.BillingRetentionMonths)),
 		// The churn limit (decision 32), read live by the controller.
 		reservation.ParamCreationsPerHour: strconv.Itoa(int(s.CreationsPerHour)),
+		// The minimum duration (decision 66), read by gpureservation-policy
+		// and the controller.
+		reservation.ParamMinimumDuration: formatDuration(s.MinimumDuration),
 		// The MIG mode (decision 26), read live by the controller.
 		inventory.ParamMIGMode:                          s.MIGMode,
 		inventory.ParamMIGTechnologyPreviewAcknowledged: strconv.FormatBool(s.MIGAcknowledged),
@@ -319,7 +322,9 @@ func isLevelKey(k string) bool {
 // ConfigMap. Its other keys (whatever else is there, such as the
 // fullCardOnly.* an older release read, now ignored) are never in the applied
 // object, so server-side apply leaves them to whoever set them. The base
-// must carry exactly those keys, each level family counting as one.
+// must carry exactly those keys, each level family counting as one, except
+// minimumDuration, which it leaves out so that a Kustomize install gets the
+// default that follows its levels (decision 66).
 func setParams(u *unstructured.Unstructured, s Settings) error {
 	data := paramsData(s)
 	old, _, _ := unstructured.NestedMap(u.Object, "data")
@@ -329,7 +334,7 @@ func setParams(u *unstructured.Unstructured, s Settings) error {
 		}
 	}
 	for k := range data {
-		if _, ok := old[k]; !ok && !isLevelKey(k) {
+		if _, ok := old[k]; !ok && !isLevelKey(k) && k != reservation.ParamMinimumDuration {
 			return fmt.Errorf("deploy/base no longer sets the key %s", k)
 		}
 	}

@@ -161,6 +161,33 @@ spec:
         !variables.isCreate && variables.durationChanged && variables.durationValid && variables.oldDurationValid &&
         duration(object.spec.duration) < duration(oldObject.spec.duration) &&
         (has(object.spec.kind) ? object.spec.kind : "") == (has(oldObject.spec.kind) ? oldObject.spec.kind : "")
+    # The minimum duration (decision 66): the key minimumDuration; when absent,
+    # the shorter of 10m and the smallest positive timedMaximum of the levels
+    # (reservation.DefaultMinimum). Only a value of at most 32 characters with
+    # at most 5 digits of hours (8 of seconds, and so on) is read as a
+    # duration: duration() cannot overflow on it, which would be an
+    # evaluation error instead of the message. The levels are at most 8
+    # (levelsValid), so the smallest is found by comparing each with all.
+    - name: maxima
+      expression: >-
+        variables.levelsValid
+        ? variables.levels.map(l, "timedMaximum." + l).filter(k, k in params.data &&
+          size(params.data[k]) <= 32 &&
+          params.data[k].matches(r'^([0-9]{1,14}(\.[0-9]+)?(ns|us|µs)|[0-9]{1,11}(\.[0-9]+)?ms|[0-9]{1,8}(\.[0-9]+)?s|[0-9]{1,6}(\.[0-9]+)?m|[0-9]{1,5}(\.[0-9]+)?h)+$') &&
+          duration(params.data[k]) > duration('0s')).map(k, params.data[k])
+        : []
+    - name: minimum
+      expression: >-
+        "minimumDuration" in params.data ? params.data.minimumDuration :
+        (variables.maxima + ["10m"]).filter(m, (variables.maxima + ["10m"]).all(o, duration(m) <= duration(o)))[0]
+    # An explicit minimum is a duration from 1s to 24h, as the CRD and the
+    # controller require.
+    - name: minimumValid
+      expression: >-
+        !("minimumDuration" in params.data) ||
+        (size(variables.minimum) <= 32 &&
+        variables.minimum.matches(r'^([0-9]{1,14}(\.[0-9]+)?(ns|us|µs)|[0-9]{1,11}(\.[0-9]+)?ms|[0-9]{1,8}(\.[0-9]+)?s|[0-9]{1,6}(\.[0-9]+)?m|[0-9]{1,5}(\.[0-9]+)?h)+$') &&
+        duration(variables.minimum) >= duration('1s') && duration(variables.minimum) <= duration('24h'))
     - name: maxKey
       expression: '"timedMaximum." + variables.level'
     - name: maximum
@@ -255,6 +282,22 @@ spec:
           " (" + variables.maximum + "; the default is " +
           (("timedDefault." + variables.level) in params.data ? params.data["timedDefault." + variables.level] : "not set") +
           "): request at most " + variables.maximum + " in total"
+      reason: Forbidden
+    # (b3) spec.duration at least the minimum duration (decision 66), on a new
+    # request or an extension only, as the maximum: a shortening, which ends
+    # the reservation sooner, and any other update pass. A duration that is
+    # not one is refused by (b) alone; a minimum that is not a duration from
+    # 1s to 24h refuses, as a maximum does. The minimum binds requests and
+    # extensions only: Release ends a reservation early anyway.
+    - expression: >-
+        !(variables.isCreate || variables.renewal) || !variables.durationValid ||
+        (variables.minimumValid && duration(object.spec.duration) >= duration(variables.minimum))
+      message: "spec.duration is below the minimum duration of a reservation: request a longer duration"
+      messageExpression: >-
+        !variables.minimumValid
+        ? "the minimum duration of a reservation (minimumDuration) is not a duration from 1s to 24h: ask an administrator"
+        : "spec.duration " + object.spec.duration + " is below the minimum of " + variables.minimum +
+          ": request at least " + variables.minimum
       reason: Forbidden
     # (c) Only the pools the portal offers.
     # A missing pool passes only on an UPDATE that leaves it missing.

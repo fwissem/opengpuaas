@@ -26,14 +26,33 @@ func TestParseSettings(t *testing.T) {
 		wantErr string // a key the error must name; empty: no error
 	}{
 		{"both levels", nil, map[string]Timed{
-			"default": {Default: 72 * time.Hour, Maximum: 720 * time.Hour},
-			"gold":    {Default: 24 * time.Hour, Maximum: 1440 * time.Hour},
+			"default": {Default: 72 * time.Hour, Maximum: 720 * time.Hour, Minimum: DefaultMinimumDuration},
+			"gold":    {Default: 24 * time.Hour, Maximum: 1440 * time.Hour, Minimum: DefaultMinimumDuration},
 		}, ""},
 		{"a missing maximum leaves the level unconfigured", func(m map[string]string) { delete(m, "timedMaximum.gold") }, map[string]Timed{
-			"default": {Default: 72 * time.Hour, Maximum: 720 * time.Hour},
-			"gold":    {Default: 24 * time.Hour},
+			"default": {Default: 72 * time.Hour, Maximum: 720 * time.Hour, Minimum: DefaultMinimumDuration},
+			"gold":    {Default: 24 * time.Hour, Minimum: DefaultMinimumDuration},
 		}, ""},
-		{"no keys at all", func(m map[string]string) { clear(m) }, map[string]Timed{"default": {}, "gold": {}}, ""},
+		{"no keys at all", func(m map[string]string) { clear(m) }, map[string]Timed{
+			"default": {Minimum: DefaultMinimumDuration}, "gold": {Minimum: DefaultMinimumDuration}}, ""},
+		// Decision 66: the minimum duration, 10m when absent.
+		{"a minimum of a second (the e2e suites)", func(m map[string]string) { m["minimumDuration"] = "1s" }, map[string]Timed{
+			"default": {Default: 72 * time.Hour, Maximum: 720 * time.Hour, Minimum: time.Second},
+			"gold":    {Default: 24 * time.Hour, Maximum: 1440 * time.Hour, Minimum: time.Second},
+		}, ""},
+		{"invalid minimum", func(m map[string]string) { m["minimumDuration"] = "ten minutes" }, nil, "minimumDuration"},
+		{"zero minimum", func(m map[string]string) { m["minimumDuration"] = "0s" }, nil, "minimumDuration"},
+		{"minimum above a day", func(m map[string]string) { m["minimumDuration"] = "25h" }, nil, "minimumDuration"},
+		{"minimum below a second", func(m map[string]string) { m["minimumDuration"] = "500ms" }, nil, "minimumDuration"},
+		// Only an explicit minimum is checked against the maxima; an absent
+		// one is the shorter of 10m and the smallest maximum (review of #192).
+		{"explicit minimum above a maximum", func(m map[string]string) {
+			m["minimumDuration"], m["timedMaximum.default"], m["timedDefault.default"] = "10m", "5m", "5m"
+		}, nil, "minimumDuration"},
+		{"absent minimum takes a shorter maximum", func(m map[string]string) { m["timedMaximum.default"], m["timedDefault.default"] = "5m", "5m" }, map[string]Timed{
+			"default": {Default: 5 * time.Minute, Maximum: 5 * time.Minute, Minimum: 5 * time.Minute},
+			"gold":    {Default: 24 * time.Hour, Maximum: 1440 * time.Hour, Minimum: 5 * time.Minute},
+		}, ""},
 		{"invalid maximum", func(m map[string]string) { m["timedMaximum.gold"] = "a month" }, nil, "timedMaximum.gold"},
 		{"zero default", func(m map[string]string) { m["timedDefault.default"] = "0s" }, nil, "timedDefault.default"},
 		{"negative maximum", func(m map[string]string) { m["timedMaximum.default"] = "-1h" }, nil, "timedMaximum.default"},
@@ -68,7 +87,7 @@ func TestParseSettings(t *testing.T) {
 
 func TestAdmit(t *testing.T) {
 	s := Settings{Timed: map[string]Timed{
-		"default": {Default: 72 * time.Hour, Maximum: 720 * time.Hour},
+		"default": {Default: 72 * time.Hour, Maximum: 720 * time.Hour, Minimum: 10 * time.Minute},
 		"gold":    {Default: 24 * time.Hour},
 		"silver":  {Maximum: 8 * time.Hour},
 	}}
@@ -81,6 +100,11 @@ func TestAdmit(t *testing.T) {
 	}{
 		{"within", "default", d(72 * time.Hour), ""},
 		{"at the maximum", "default", d(720 * time.Hour), ""},
+		// Decision 66 (C3-6): the minimum, named in the message.
+		{"at the minimum", "default", d(10 * time.Minute), ""},
+		{"below the minimum", "default", d(time.Millisecond),
+			"spec.duration 1ms is below the minimum of 10m: request at least 10m"},
+		{"no minimum configured", "silver", d(time.Second), ""},
 		{"over the maximum", "default", d(800 * time.Hour),
 			"spec.duration 800h exceeds the maximum of level default (720h; the default is 72h): request at most 720h in total"},
 		{"no duration", "default", nil, "a reservation needs a positive spec.duration: level default proposes 72h, at most 720h"},

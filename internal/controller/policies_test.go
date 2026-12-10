@@ -31,6 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
@@ -2121,6 +2122,72 @@ func TestPolicyLevelMaximum(t *testing.T) {
 	eventuallyDenied(t, "a request in a namespace without a level", func(ctx context.Context) error {
 		return alice.Create(ctx, plainAssignment(noLevel, "none", time.Hour), client.DryRunAll)
 	}, "namespace "+noLevel+" has no GPU service level: ask a cluster administrator to set the label "+testLevelLabel)
+}
+
+// TestPolicyMinimumDuration (rule b3, decision 66, C3-6): the minimum
+// duration (the parameter minimumDuration, 10m here; the suite runs with 1s)
+// bounds a new request and an extension, with a message naming it; a
+// shortening below it, a metadata update and a release pass; a minimum that
+// is not a duration from 1s to 24h refuses with a message, not an evaluation
+// error. Absent, it is the shorter of 10m and the smallest level maximum
+// (reservation.DefaultMinimum).
+func TestPolicyMinimumDuration(t *testing.T) {
+	alice := clientAs(t, aliceIdentity)
+	ns := policyNamespace(t, true, nil)
+	ctx := testCtx(t)
+	ga := plainAssignment(ns, "kept", 20*time.Minute)
+	createWithFinalizer(t, alice, ga)
+	// Registered before the parameters' restores, so it runs after them: the
+	// tests that follow find the suite's 1s and level durations in force, in
+	// the policy and in the controller (review of #192).
+	initial, err := reservation.ParseSettings(initialParams, []string{testLevel})
+	if err != nil {
+		t.Fatalf("the suite's parameters: %v", err)
+	}
+	t.Cleanup(func() {
+		eventually(t, waitTimeout, "the suite's minimum of 1s back in force", func(ctx context.Context) (bool, string) {
+			err := alice.Create(ctx, plainAssignment(ns, "one-second", time.Second), client.DryRunAll)
+			got := testReconciler.teamPublisher.Settings().Reservation.Timed[testLevel]
+			return err == nil && got == initial.Timed[testLevel], fmt.Sprintf("dry run %v, controller %+v", err, got)
+		})
+	})
+	setParamKey(t, reservation.ParamMinimumDuration, "10m")
+	eventuallyDenied(t, "a request below the minimum", func(ctx context.Context) error {
+		return alice.Create(ctx, plainAssignment(ns, "short", time.Millisecond), client.DryRunAll)
+	}, "spec.duration 1ms is below the minimum of 10m: request at least 10m")
+	wantAllowed(t, "a request at the minimum", alice.Create(ctx, plainAssignment(ns, "ten", 10*time.Minute), client.DryRunAll))
+
+	set := func(d time.Duration) func(*v1alpha1.GPUReservation) {
+		return func(g *v1alpha1.GPUReservation) { g.Spec.Duration.Duration = d }
+	}
+	setParamKey(t, reservation.ParamMinimumDuration, "1h")
+	eventuallyDenied(t, "an extension still below a raised minimum", func(ctx context.Context) error {
+		return updateAs(ctx, alice, ga, set(30*time.Minute), client.DryRunAll)
+	}, "spec.duration 30m0s is below the minimum of 1h: request at least 1h")
+	wantAllowed(t, "a shortening below the minimum", updateAs(ctx, alice, ga, set(5*time.Minute), client.DryRunAll))
+	wantAllowed(t, "a metadata-only update below the minimum", updateAs(ctx, alice, ga, func(g *v1alpha1.GPUReservation) {
+		metav1.SetMetaDataLabel(&g.ObjectMeta, "example.com/note", "kept")
+	}, client.DryRunAll))
+	wantReleasable(t, alice, ga)
+
+	for _, bad := range []string{"ten minutes", "25h", "500ms", "3000000h"} {
+		setParamKey(t, reservation.ParamMinimumDuration, bad)
+		eventuallyDenied(t, "a request while the minimum is "+bad, func(ctx context.Context) error {
+			return alice.Create(ctx, plainAssignment(ns, "any", time.Hour), client.DryRunAll)
+		}, "the minimum duration of a reservation (minimumDuration) is not a duration from 1s to 24h: ask an administrator")
+	}
+
+	// Absent: 10m while every level maximum is longer, else the smallest.
+	setParamKey(t, reservation.ParamMinimumDuration, nil)
+	eventuallyDenied(t, "a request below the absent minimum", func(ctx context.Context) error {
+		return alice.Create(ctx, plainAssignment(ns, "nine", 9*time.Minute), client.DryRunAll)
+	}, "spec.duration 9m0s is below the minimum of 10m: request at least 10m")
+	setParamKey(t, reservation.DefaultKeyPrefix+testLevel, "5m")
+	setParamKey(t, reservation.MaximumKeyPrefix+testLevel, "5m")
+	eventuallyDenied(t, "a request below a level maximum under 10m", func(ctx context.Context) error {
+		return alice.Create(ctx, plainAssignment(ns, "four", 4*time.Minute), client.DryRunAll)
+	}, "spec.duration 4m0s is below the minimum of 5m: request at least 5m")
+	wantAllowed(t, "a request at that level maximum", alice.Create(ctx, plainAssignment(ns, "five", 5*time.Minute), client.DryRunAll))
 }
 
 // conflictBackoff is how long a test keeps retrying a 409 conflict: 12 attempts
