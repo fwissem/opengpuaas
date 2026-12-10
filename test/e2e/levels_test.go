@@ -48,10 +48,20 @@ func poolAccessIs(g *v1alpha1.GPUReservation, status metav1.ConditionStatus, rea
 // TestMinimumDuration (decision 66, C3-6): with the minimum duration at 10m
 // (the suite runs with 1s; restored when the test ends), gpureservation-policy
 // refuses a request below it with a message naming the minimum, and admits
-// one at it (dry runs).
+// one at it (dry runs). It ends once the suite's 1s is in force again.
 func TestMinimumDuration(t *testing.T) {
 	ns := newTestNamespace(t, "min-duration")
 	labelTeam(t, ns)
+	// Registered before setParam, so it runs after its restore (review of
+	// #192): the next scenarios ask for seconds.
+	t.Cleanup(func() {
+		second := newAssignment(ns, "one-second")
+		second.Spec.Duration.Duration = time.Second
+		poll(t, time.Minute, "the suite's minimum of 1s back in force", func(ctx context.Context) (bool, string) {
+			err := k8sClient.Create(ctx, second.DeepCopy(), client.DryRunAll)
+			return err == nil, fmt.Sprint(err)
+		})
+	})
 	setParam(t, "minimumDuration", "10m")
 	short := newAssignment(ns, "short")
 	short.Spec.Duration.Duration = time.Millisecond

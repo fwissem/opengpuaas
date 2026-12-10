@@ -185,8 +185,6 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 		billing.ParamRetentionMonths: "13",  // billing.DefaultRetentionMonths
 		// The churn limit (decision 32): reservation.DefaultCreationsPerHour.
 		reservation.ParamCreationsPerHour: "30",
-		// The minimum duration (decision 66), the controller's default.
-		reservation.ParamMinimumDuration: reservation.Format(reservation.DefaultMinimumDuration),
 		// The MIG mode (decision 26): Static, the default, unacknowledged.
 		inventory.ParamMIGMode:                          string(inventory.ModeStatic),
 		inventory.ParamMIGTechnologyPreviewAcknowledged: "false",
@@ -539,7 +537,9 @@ func TestPolicyMaxWholeCardsPinned(t *testing.T) {
 
 // TestPolicyMinimumDurationPinned (decision 66): gpureservation-policy reads
 // the key the controller and the operator read, with the controller's
-// default when it is absent, and deploy/base sets that default.
+// default bound (10m) when it is absent, and deploy/base leaves the key out,
+// so a Kustomize install gets reservation.DefaultMinimum (TestPolicyMinimumDuration
+// checks the policy's value against levels).
 func TestPolicyMinimumDurationPinned(t *testing.T) {
 	dir := filepath.Join("..", "..", "deploy", "base", "policies")
 	def := reservation.Format(reservation.DefaultMinimumDuration)
@@ -557,16 +557,19 @@ func TestPolicyMinimumDurationPinned(t *testing.T) {
 			}
 		}
 	}
-	if want := `"` + reservation.ParamMinimumDuration + `" in params.data ? params.data.` + reservation.ParamMinimumDuration + ` : "` + def + `"`; expr != want {
-		t.Errorf("gpureservation-policy minimum = %q, want %q", expr, want)
+	key := `"` + reservation.ParamMinimumDuration + `" in params.data ? params.data.` + reservation.ParamMinimumDuration + ` :`
+	if !strings.HasPrefix(expr, key) || !strings.Contains(expr, `(variables.maxima + ["`+def+`"])`) {
+		t.Errorf("gpureservation-policy minimum = %q, want the key %s, else the smallest of the maxima and %s", expr, reservation.ParamMinimumDuration, def)
 	}
 	objs, err = decodeManifests(filepath.Join(dir, "params.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, o := range objs {
-		if cm, ok := o.(*corev1.ConfigMap); ok && cm.Data[reservation.ParamMinimumDuration] != def {
-			t.Errorf("params.yaml %s = %q, want %s", reservation.ParamMinimumDuration, cm.Data[reservation.ParamMinimumDuration], def)
+		if cm, ok := o.(*corev1.ConfigMap); ok {
+			if v, has := cm.Data[reservation.ParamMinimumDuration]; has {
+				t.Errorf("params.yaml sets %s = %q, want it absent (its default follows the levels)", reservation.ParamMinimumDuration, v)
+			}
 		}
 	}
 }

@@ -51,12 +51,13 @@ data:
   # still holds GPUs is never deleted. A lower value deletes the older
   # records for good. No policy reads it.
   billingRetentionMonths: "13"
-  # The shortest spec.duration a GPUReservation may ask for (decision 66),
-  # from 1s to 24h and at most every level's timedMaximum; 10m when absent.
-  # gpureservation-policy refuses a request or an extension below it, and the
-  # controller refuses such a request too (Failed, Rejected); both read it
-  # live. The e2e suites set 1s for their own runs.
-  minimumDuration: 10m
+  # minimumDuration, left out here: the shortest spec.duration a
+  # GPUReservation may ask for (decision 66). Absent, it is the shorter of 10m
+  # and the smallest timedMaximum; set, it is from 1s to 24h and at most every
+  # level's timedMaximum. gpureservation-policy refuses a request or an
+  # extension below it (a shortening passes), and the controller refuses such
+  # a request too (Failed, Rejected); both read it live. The e2e suites set
+  # 1s for their own runs.
   # How many new GPUReservations a namespace may create per rolling hour,
   # from 0 to 1000; 0 is no limit. The controller refuses the one over the
   # limit (Failed, OverCreationLimit) and reads the value live; no policy

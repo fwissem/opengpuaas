@@ -43,7 +43,16 @@ func TestParseSettings(t *testing.T) {
 		{"invalid minimum", func(m map[string]string) { m["minimumDuration"] = "ten minutes" }, nil, "minimumDuration"},
 		{"zero minimum", func(m map[string]string) { m["minimumDuration"] = "0s" }, nil, "minimumDuration"},
 		{"minimum above a day", func(m map[string]string) { m["minimumDuration"] = "25h" }, nil, "minimumDuration"},
-		{"minimum above a maximum", func(m map[string]string) { m["timedMaximum.default"] = "5m"; m["timedDefault.default"] = "5m" }, nil, "minimumDuration"},
+		{"minimum below a second", func(m map[string]string) { m["minimumDuration"] = "500ms" }, nil, "minimumDuration"},
+		// Only an explicit minimum is checked against the maxima; an absent
+		// one is the shorter of 10m and the smallest maximum (review of #192).
+		{"explicit minimum above a maximum", func(m map[string]string) {
+			m["minimumDuration"], m["timedMaximum.default"], m["timedDefault.default"] = "10m", "5m", "5m"
+		}, nil, "minimumDuration"},
+		{"absent minimum takes a shorter maximum", func(m map[string]string) { m["timedMaximum.default"], m["timedDefault.default"] = "5m", "5m" }, map[string]Timed{
+			"default": {Default: 5 * time.Minute, Maximum: 5 * time.Minute, Minimum: 5 * time.Minute},
+			"gold":    {Default: 24 * time.Hour, Maximum: 1440 * time.Hour, Minimum: 5 * time.Minute},
+		}, ""},
 		{"invalid maximum", func(m map[string]string) { m["timedMaximum.gold"] = "a month" }, nil, "timedMaximum.gold"},
 		{"zero default", func(m map[string]string) { m["timedDefault.default"] = "0s" }, nil, "timedDefault.default"},
 		{"negative maximum", func(m map[string]string) { m["timedMaximum.default"] = "-1h" }, nil, "timedMaximum.default"},
