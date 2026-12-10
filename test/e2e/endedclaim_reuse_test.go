@@ -25,6 +25,10 @@ import (
 // exactly two independent 40Gi devices: one is the ended reservation's,
 // the other a filler's, so a request of another namespace waits for the
 // freed one (decision 68, owner's request of 10 Dec 2026).
+//
+// Needs: pool B free at the start (its two 40Gi slices), one free 20Gi
+// slice of the first pool, and the controller run with
+// --release-stop-delay=1m, --expiry-stop-delay=20s and --expiry-grace=1m.
 
 // restarts sums the restart counts of the pod's containers.
 func restarts(p *corev1.Pod) int32 {
@@ -63,23 +67,6 @@ func checkRunning(t *testing.T, pod corev1.Pod, labels map[string]string) {
 	}
 }
 
-// onlyPod checks, for window, that no pod with labels other than uid
-// exists: the owner makes none.
-func onlyPod(t *testing.T, ns string, labels map[string]string, uid types.UID, window time.Duration) {
-	t.Helper()
-	for deadline := time.Now().Add(window); time.Now().Before(deadline); time.Sleep(pollInterval) {
-		var pods corev1.PodList
-		if err := k8sClient.List(opContext(t), &pods, client.InNamespace(ns), client.MatchingLabels(labels)); err != nil {
-			t.Fatal(err)
-		}
-		for _, p := range pods.Items {
-			if p.UID != uid {
-				t.Fatalf("pod %s (%s, phase %s) of %s was created while the reservation has ended", p.Name, p.UID, p.Status.Phase, labels["app"])
-			}
-		}
-	}
-}
-
 // namespaceQuotaUsed is the gauge of the memory a namespace holds in a pool.
 const namespaceQuotaUsed = "opengpuaas_namespace_quota_used_bytes"
 
@@ -97,10 +84,12 @@ type endReservation func(t *testing.T, ga *v1alpha1.GPUReservation) (stop, freed
 //     pod is made again; once the slice is freed (the claim gone) the
 //     request waiting in another namespace gets it within 30 s and the
 //     namespace's quota usage drops;
-//   - a new reservation of the same size in the same namespace (named as the
-//     old one when sameName, so with the same claim name) is reserved and
-//     the Deployment's pod starts on its claim (pointed at it otherwise).
-func endedReuse(t *testing.T, prefix string, end endReservation, sameName bool) {
+//   - a new reservation of the same size in the same namespace is reserved
+//     and the Deployment pointed at its claim starts its pod. (Not under the
+//     old name: the pods the Deployment makes once the old reservation is
+//     gone would wait for a claim of that name and take it from the new
+//     reservation before its own allocation.)
+func endedReuse(t *testing.T, prefix string, end endReservation) {
 	t.Helper()
 	requireAssignmentAPI(t)
 	waitPoolBFree(t)
@@ -133,18 +122,31 @@ func endedReuse(t *testing.T, prefix string, end endReservation, sameName bool) 
 	})
 
 	stop, freed := end(t, old)
-	// Checked at once, so that the check before the stop date never falls
-	// out of a short window (an expiry's 20 s).
-	if !time.Now().Before(stop) {
-		t.Fatalf("the stop date %s passed before the running pod could be checked; raise the stop delay", stop)
+	// Checked at once, for the time left before the stop date (an expiry's
+	// is 20 s); past it, the pod may only have been stopped at the stop
+	// date or later, never restarted.
+	if time.Now().Before(stop) {
+		checkRunning(t, first, labels)
+	} else {
+		var p corev1.Pod
+		err := k8sClient.Get(opContext(t), client.ObjectKeyFromObject(&first), &p)
+		switch {
+		case apierrors.IsNotFound(err):
+			t.Logf("the stop date %s passed before the first check; pod %s already gone", stop, first.Name)
+		case err != nil:
+			t.Fatal(err)
+		case restarts(&p) != restarts(&first) || (p.DeletionTimestamp != nil && p.DeletionTimestamp.Time.Before(stop)):
+			t.Fatalf("pod %s changed before the stop date %s: restarts %d (were %d), deletion %v", p.Name, stop, restarts(&p), restarts(&first), p.DeletionTimestamp)
+		}
 	}
-	checkRunning(t, first, labels)
 	waitForEndedDenial(t, nsA, claim, old.Name)
 	scale := client.RawPatch(types.MergePatchType, []byte(`{"spec":{"replicas":2}}`))
 	if err := k8sClient.Patch(opContext(t), dep.DeepCopy(), scale); err != nil {
 		t.Fatalf("scale the Deployment to 2: %v", err)
 	}
-	waitForFailedCreate(t, nsA, labels, old.Name, min(time.Minute, time.Until(freed)-20*time.Second))
+	// While the old reservation exists every attempt is refused: a floor of
+	// 30 s covers a ReplicaSet backoff on a slow cluster.
+	waitForFailedCreate(t, nsA, labels, old.Name, max(30*time.Second, min(time.Minute, time.Until(freed)-20*time.Second)))
 
 	// The controller's own work goes on in the namespace while the old
 	// reservation has ended: a reservation made then (on the first pool) is
@@ -175,10 +177,12 @@ func endedReuse(t *testing.T, prefix string, end endReservation, sameName bool) 
 		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(&first), &p)
 		return apierrors.IsNotFound(err) || (err == nil && p.DeletionTimestamp != nil), fmt.Sprint(err)
 	})
-	if !meanwhileDone {
-		if time.Until(freed) < 20*time.Second {
-			t.Fatalf("no time left before the deletion date %s to create a reservation meanwhile; raise --expiry-grace", freed)
-		}
+	switch {
+	case meanwhileDone:
+	case time.Until(freed) < 20*time.Second:
+		// The release scenario and the envtest cover it.
+		t.Logf("no time left before the deletion date %s for a reservation made meanwhile; not checked here", freed)
+	default:
 		meanwhile(time.Until(freed) - 5*time.Second)
 	}
 	if left := time.Until(freed); left > 10*time.Second {
@@ -187,12 +191,23 @@ func endedReuse(t *testing.T, prefix string, end endReservation, sameName bool) 
 			t.Errorf("quota usage %v %s before the deletion date, want still counted", v, left)
 		}
 	}
-	onlyPod(t, nsA, labels, first.UID, max(time.Until(freed)-5*time.Second, 10*time.Second))
-
+	// Until the old reservation is gone, the Deployment makes no pod; after
+	// it, a pod it makes is admitted and waits for the missing claim.
 	var freedAt time.Time
-	poll(t, time.Until(freed)+3*time.Minute, "the old claim and reservation gone", func(ctx context.Context) (bool, string) {
+	poll(t, time.Until(freed)+3*time.Minute, "the old claim and reservation gone, no pod made meanwhile", func(ctx context.Context) (bool, string) {
+		var pods corev1.PodList
+		if err := k8sClient.List(ctx, &pods, client.InNamespace(nsA), client.MatchingLabels(labels)); err != nil {
+			return false, err.Error()
+		}
 		cerr := k8sClient.Get(ctx, client.ObjectKey{Namespace: nsA, Name: claim}, &resourcev1.ResourceClaim{})
 		gerr := k8sClient.Get(ctx, client.ObjectKeyFromObject(old), &v1alpha1.GPUReservation{})
+		if gerr == nil {
+			for _, p := range pods.Items {
+				if p.UID != first.UID {
+					t.Fatalf("pod %s of the Deployment was created while reservation %s has ended", p.Name, old.Name)
+				}
+			}
+		}
 		freedAt = time.Now()
 		return apierrors.IsNotFound(cerr) && apierrors.IsNotFound(gerr), fmt.Sprintf("claim: %v, reservation: %v", cerr, gerr)
 	})
@@ -217,26 +232,15 @@ func endedReuse(t *testing.T, prefix string, end endReservation, sameName bool) 
 		err := k8sClient.Get(ctx, client.ObjectKey{Namespace: nsB, Name: filler.Status.ClaimName}, &resourcev1.ResourceClaim{})
 		return apierrors.IsNotFound(err), fmt.Sprint(err)
 	})
-	name := "e2e-new"
-	if sameName {
-		name = old.Name
-	}
-	fresh := poolBAssignment(nsA, name, "40Gi")
+	fresh := poolBAssignment(nsA, "e2e-new", "40Gi")
 	createAssignment(t, fresh)
 	fresh = waitForAssignment(t, fresh, time.Minute, "the new reservation Reserved at once", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved && g.Status.ClaimName != ""
 	})
-	if sameName {
-		if fresh.Status.ClaimName != claim {
-			t.Fatalf("the reservation named as the old one has claim %s, want %s", fresh.Status.ClaimName, claim)
-		}
-		pokeReplicaSets(t, nsA, labels)
-	} else {
-		repoint := client.RawPatch(types.MergePatchType, []byte(fmt.Sprintf(
-			`{"spec":{"replicas":1,"template":{"spec":{"resourceClaims":[{"name":"gpu","resourceClaimName":%q}]}}}}`, fresh.Status.ClaimName)))
-		if err := k8sClient.Patch(opContext(t), dep.DeepCopy(), repoint); err != nil {
-			t.Fatalf("point the Deployment at claim %s: %v", fresh.Status.ClaimName, err)
-		}
+	repoint := client.RawPatch(types.MergePatchType, []byte(fmt.Sprintf(
+		`{"spec":{"replicas":1,"template":{"spec":{"resourceClaims":[{"name":"gpu","resourceClaimName":%q}]}}}}`, fresh.Status.ClaimName)))
+	if err := k8sClient.Patch(opContext(t), dep.DeepCopy(), repoint); err != nil {
+		t.Fatalf("point the Deployment at claim %s: %v", fresh.Status.ClaimName, err)
 	}
 	next := runningPodOf(t, nsA, labels, first.UID)
 	if got := ptr.Deref(next.Spec.ResourceClaims[0].ResourceClaimName, ""); got != fresh.Status.ClaimName {
@@ -244,9 +248,7 @@ func endedReuse(t *testing.T, prefix string, end endReservation, sameName bool) 
 	}
 }
 
-// TestEndedReservationRelease: endedReuse after a release. The new
-// reservation has another name and the Deployment is pointed at its claim.
-// It needs --release-stop-delay of at most two minutes (as
+// TestEndedReservationRelease: endedReuse after a release. It needs --release-stop-delay of at most two minutes (as
 // TestReleaseStopDelay).
 func TestEndedReservationRelease(t *testing.T) {
 	delay := deployedDuration(t, "--release-stop-delay", 15*time.Minute)
@@ -263,14 +265,12 @@ func TestEndedReservationRelease(t *testing.T) {
 				condition(g, v1alpha1.ConditionReleased, metav1.ConditionFalse, v1alpha1.ReasonClaimInUse)
 		})
 		return got.Status.PodsStopAt.Time, got.Status.PodsStopAt.Time
-	}, false)
+	})
 }
 
 // TestEndedReservationExpiry: endedReuse after an expiry, the regression
 // test of the loop: past the stop date the claim stays until the deletion
-// date, and no pod is made on it. The new reservation has the old one's
-// name, so its claim has the same name and the Deployment, unchanged,
-// runs on it. It needs --expiry-stop-delay shorter than --expiry-grace,
+// date, and no pod is made on it. It needs --expiry-stop-delay shorter than --expiry-grace,
 // both at most two minutes (as TestExpiryStopDelay).
 func TestEndedReservationExpiry(t *testing.T) {
 	grace := deployedExpiryGrace(t)
@@ -289,5 +289,5 @@ func TestEndedReservationExpiry(t *testing.T) {
 			t.Fatalf("podsStopAt %s not before deleteAfter %s", stop, del)
 		}
 		return stop, del
-	}, true)
+	})
 }
