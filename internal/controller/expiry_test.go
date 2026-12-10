@@ -140,7 +140,7 @@ func TestPodUsesClaimAndOwnerNote(t *testing.T) {
 	// Decision 68: gpureservation-ended-claim refuses the replacement, so
 	// the owner shows FailedCreate.
 	if note := ownerNote(pod, true); !strings.Contains(note, "ReplicaSet web-7d") || !strings.Contains(note, "shows FailedCreate") ||
-		!strings.Contains(note, "cannot start without the claim") {
+		!strings.Contains(note, "a replacement made anyway cannot start without the claim") {
 		t.Errorf("ownerNote = %q", note)
 	}
 	// Decision 65: at an expiry's stop date the claim stays; a replacement

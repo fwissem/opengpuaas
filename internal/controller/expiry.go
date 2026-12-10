@@ -464,8 +464,8 @@ func ownerNote(pod *corev1.Pod, deleting bool) string {
 		return fmt.Sprintf("; it is controlled by %s %s, which is left alone and shows FailedCreate while the reservation stays expired: "+
 			"a replacement that takes the claim anyway is stopped too, within a minute; renew the reservation or scale it down", ref.Kind, ref.Name)
 	}
-	return fmt.Sprintf("; it is controlled by %s %s, which is left alone and shows FailedCreate: "+
-		"a replacement cannot start without the claim; create a new reservation or scale it down", ref.Kind, ref.Name)
+	return fmt.Sprintf("; it is controlled by %s %s, which is left alone and shows FailedCreate while the reservation is released: "+
+		"a replacement made anyway cannot start without the claim; create a new reservation or scale it down", ref.Kind, ref.Name)
 }
 
 // stopConsumers runs on the release of a deleted assignment whose stored
