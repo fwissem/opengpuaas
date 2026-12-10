@@ -157,14 +157,17 @@ func (r *Reconciler) fenceSettle() time.Duration {
 	return DefaultFenceSettle
 }
 
-// SetupWithManager registers the reconciler. Only the OpenGPUaaS is
-// watched; the application's objects are repaired on every resync.
+// SetupWithManager registers the reconciler. The OpenGPUaaS is watched,
+// and the deletion of the parameter ConfigMap (the manager's cache must be
+// built with CacheOptions); the rest of the application is repaired on
+// every resync.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("opengpuaas").
 		// Deletion bumps the generation too; the operator's own status
 		// writes do not trigger a reconcile.
 		For(&v1alpha1.OpenGPUaaS{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		Watches(&corev1.ConfigMap{}, paramsHandler, builder.WithPredicates(r.paramsDeleted())).
 		Complete(r)
 }
 

@@ -18,6 +18,7 @@ import (
 var (
 	alertLabels = map[string][]string{
 		"opengpuaas_namespace_label_fence_present": {},
+		"opengpuaas_policy_params_present":         {},
 		"opengpuaas_usage_history_writes_total":    {"kind", "result"},
 		"opengpuaas_portal_signouts_refused_total": {"reason"},
 		"opengpuaas_waiting_list_oldest_seconds":   {"pool", "size"},
@@ -68,7 +69,8 @@ func checkAlertLabels(t *testing.T, alert, expr string, names []string) {
 // TestAlertsUseOnlyServedMetrics (C3-15): every expression of the shipped
 // PrometheusRule selects only series the controller or the portal serves, so
 // no alert watches a name that never exists. The component lists the file and
-// the alerts are the five the administrator guide names, and one for a fence nobody reports.
+// the alerts are the five the administrator guide names, one for a fence nobody reports,
+// and two for the parameter ConfigMap (decision 67): missing, and nobody reports it.
 func TestAlertsUseOnlyServedMetrics(t *testing.T) {
 	// serial: gathers the package counters
 	allowed := registeredNames(t)
@@ -110,7 +112,8 @@ func TestAlertsUseOnlyServedMetrics(t *testing.T) {
 			checkAlertLabels(t, r.Alert, r.Expr, names)
 		}
 	}
-	want := []string{"OpenGPUaaSLabelFenceMissing", "OpenGPUaaSHistoryWritesFailed", "OpenGPUaaSSignOutListFull", "OpenGPUaaSWaitingListStuck", "OpenGPUaaSCardUnhealthy", "OpenGPUaaSLabelFenceUnknown"}
+	want := []string{"OpenGPUaaSLabelFenceMissing", "OpenGPUaaSHistoryWritesFailed", "OpenGPUaaSSignOutListFull", "OpenGPUaaSWaitingListStuck", "OpenGPUaaSCardUnhealthy", "OpenGPUaaSLabelFenceUnknown",
+		"OpenGPUaaSPolicyParamsMissing", "OpenGPUaaSPolicyParamsUnknown"}
 	if !slices.Equal(alerts, want) {
 		t.Errorf("alerts = %v, want %v, in this order (the kustomization's patch example counts on it)", alerts, want)
 	}

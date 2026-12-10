@@ -1,4 +1,4 @@
-# Alerts for the platform Prometheus (decision 61): the five the
+# Alerts for the platform Prometheus (decisions 61 and 67): those the
 # administrator guide names, as one PrometheusRule. An overlay includes it
 # after deploy/base:
 #   components:

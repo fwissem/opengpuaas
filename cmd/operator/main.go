@@ -72,6 +72,9 @@ func main() {
 
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
 		Scheme: scheme,
+		// Of ConfigMaps, only the parameter ConfigMap, whose deletion the
+		// reconciler watches (decision 67).
+		Cache: operator.CacheOptions(),
 		// No metrics endpoint: the operator's state is in the OpenGPUaaS
 		// status, and an endpoint would need its own certificate and auth.
 		Metrics:                       metricsserver.Options{BindAddress: "0"},
