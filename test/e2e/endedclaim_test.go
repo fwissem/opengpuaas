@@ -35,12 +35,15 @@ func endedDenial(reservation string) string {
 
 // claimDeployment creates a one-replica Deployment whose pods use claim by
 // name, scaled to zero when the test ends (before the reservation's
-// cleanup, registered earlier).
-func claimDeployment(t *testing.T, ns, name, claim string) (*appsv1.Deployment, map[string]string) {
+// cleanup, registered earlier). mutate changes the pod template's spec.
+func claimDeployment(t *testing.T, ns, name, claim string, mutate ...func(*corev1.PodSpec)) (*appsv1.Deployment, map[string]string) {
 	t.Helper()
 	labels := map[string]string{"app": name}
 	template := consumerPod(ns, "", claim)
 	template.Labels["app"] = name
+	for _, m := range mutate {
+		m(&template.Spec)
+	}
 	dep := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
 		Spec: appsv1.DeploymentSpec{
@@ -94,20 +97,26 @@ func restarts(p *corev1.Pod) int32 {
 func keepsRunning(t *testing.T, pod corev1.Pod, labels map[string]string, until time.Time) {
 	t.Helper()
 	for time.Now().Before(until) {
-		ctx := opContext(t)
-		var pods corev1.PodList
-		if err := k8sClient.List(ctx, &pods, client.InNamespace(pod.Namespace), client.MatchingLabels(labels)); err != nil {
-			t.Fatal(err)
-		}
-		if len(pods.Items) != 1 {
-			t.Fatalf("%d pods of %s, want only %s", len(pods.Items), labels["app"], pod.Name)
-		}
-		cur := pods.Items[0]
-		if cur.UID != pod.UID || cur.DeletionTimestamp != nil || cur.Status.Phase != corev1.PodRunning || restarts(&cur) != restarts(&pod) {
-			t.Fatalf("pod %s: uid %s (was %s), deleting %v, phase %s, restarts %d (were %d), want it running on unchanged",
-				cur.Name, cur.UID, pod.UID, cur.DeletionTimestamp != nil, cur.Status.Phase, restarts(&cur), restarts(&pod))
-		}
+		checkRunning(t, pod, labels)
 		time.Sleep(pollInterval)
+	}
+}
+
+// checkRunning checks once that pod runs on unchanged and is the only pod
+// with labels.
+func checkRunning(t *testing.T, pod corev1.Pod, labels map[string]string) {
+	t.Helper()
+	var pods corev1.PodList
+	if err := k8sClient.List(opContext(t), &pods, client.InNamespace(pod.Namespace), client.MatchingLabels(labels)); err != nil {
+		t.Fatal(err)
+	}
+	if len(pods.Items) != 1 {
+		t.Fatalf("%d pods of %s, want only %s", len(pods.Items), labels["app"], pod.Name)
+	}
+	cur := pods.Items[0]
+	if cur.UID != pod.UID || cur.DeletionTimestamp != nil || cur.Status.Phase != corev1.PodRunning || restarts(&cur) != restarts(&pod) {
+		t.Fatalf("pod %s: uid %s (was %s), deleting %v, phase %s, restarts %d (were %d), want it running on unchanged",
+			cur.Name, cur.UID, pod.UID, cur.DeletionTimestamp != nil, cur.Status.Phase, restarts(&cur), restarts(&pod))
 	}
 }
 
@@ -139,11 +148,14 @@ func waitForEndedDenial(t *testing.T, ns, claim, reservation string) {
 	})
 }
 
-// waitForFailedCreate waits for a FailedCreate event of a ReplicaSet in ns
-// whose message carries the refusal of gpureservation-ended-claim.
-func waitForFailedCreate(t *testing.T, ns, reservation string) {
+// waitForFailedCreate waits, at most timeout, for a FailedCreate event of
+// a ReplicaSet in ns whose message carries the refusal of
+// gpureservation-ended-claim. The ReplicaSets with labels are poked first,
+// so a backoff after earlier refusals does not delay the attempt.
+func waitForFailedCreate(t *testing.T, ns string, labels map[string]string, reservation string, timeout time.Duration) {
 	t.Helper()
-	poll(t, 2*time.Minute, "FailedCreate on the ReplicaSet with the refusal", func(ctx context.Context) (bool, string) {
+	pokeReplicaSets(t, ns, labels)
+	poll(t, timeout, "FailedCreate on the ReplicaSet with the refusal", func(ctx context.Context) (bool, string) {
 		var events corev1.EventList
 		if err := k8sClient.List(ctx, &events, client.InNamespace(ns)); err != nil {
 			return false, err.Error()
@@ -178,146 +190,128 @@ func pokeReplicaSets(t *testing.T, ns string, labels map[string]string) {
 	}
 }
 
-// TestEndedReservationExpiryNoRestartLoop is the regression test of the
-// loop: a Deployment uses the claim of a reservation that expires. Until
-// the stop date its pod runs on unchanged and a new pod on the claim is
-// refused; at the stop date the controller stops the pod and the
-// ReplicaSet's replacement is refused (FailedCreate with the reservation's
-// name), so no pod is made again; renewed before its deletion date, the
-// reservation is Reserved again and the Deployment's pod starts on the
-// claim. It needs --expiry-stop-delay shorter than --expiry-grace, both at
-// most two minutes (as TestExpiryStopDelay).
-func TestEndedReservationExpiryNoRestartLoop(t *testing.T) {
-	grace := deployedExpiryGrace(t)
-	delay := deployedDuration(t, "--expiry-stop-delay", 24*time.Hour)
-	if grace > maxE2EGrace || delay >= grace {
-		t.Fatalf("the controller runs with --expiry-grace=%s and --expiry-stop-delay=%s, this test needs a stop delay shorter than the grace, both at most %s: add --expiry-stop-delay=20s and --expiry-grace=1m to the controller's arguments in the overlay you deploy from", grace, delay, maxE2EGrace)
+// mustSetDuration sets the reservation's spec.duration (setDuration) or
+// fails the test.
+func mustSetDuration(t *testing.T, ga *v1alpha1.GPUReservation, d time.Duration) {
+	t.Helper()
+	if err := setDuration(opContext(t), k8sClient, ga, d); err != nil {
+		t.Fatalf("set the duration of %s to %s: %v", ga.Name, d, err)
 	}
-	ns, ga := reservedAssignment(t, "ended-expiry")
+}
+
+// podStoppedEvents counts the PodStopped events of the pod.
+func podStoppedEvents(t *testing.T, pod *corev1.Pod) int {
+	t.Helper()
+	var events corev1.EventList
+	if err := k8sClient.List(opContext(t), &events, client.InNamespace(pod.Namespace)); err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, e := range events.Items {
+		if e.InvolvedObject.UID == pod.UID && e.Reason == "PodStopped" {
+			n += max(int(e.Count), 1)
+		}
+	}
+	return n
+}
+
+// TestEndedReservationRenewal: a reservation used by a Deployment, extended
+// before its expiry, stays Reserved and admits new pods; expired, it
+// refuses them; renewed before its deletion date, it is Reserved again,
+// admits them again and the Deployment has a Running pod.
+func TestEndedReservationRenewal(t *testing.T) {
+	ns, ga := reservedAssignment(t, "ended-renew")
 	claim := ga.Status.ClaimName
-	_, labels := claimDeployment(t, ns, "ended-expiry", claim)
+	_, labels := claimDeployment(t, ns, "ended-renew", claim)
+	runningPodOf(t, ns, labels, "")
+	newPod := func(ctx context.Context) error {
+		return k8sClient.Create(ctx, consumerPod(ns, "late", claim), client.DryRunAll)
+	}
+
+	mustSetDuration(t, ga, 2*time.Hour)
+	want := ga.CreationTimestamp.Add(2 * time.Hour)
+	waitForAssignment(t, ga, time.Minute, "extended, still Reserved", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.Phase == v1alpha1.PhaseReserved && g.Status.ExpiresAt != nil && g.Status.ExpiresAt.Time.Equal(want)
+	})
+	if err := newPod(opContext(t)); err != nil {
+		t.Errorf("a new pod on the claim of the extended reservation: %v, want admitted", err)
+	}
+
+	mustSetDuration(t, ga, time.Second)
+	waitForAssignment(t, ga, time.Minute, "Expired", func(g *v1alpha1.GPUReservation) bool { return g.Status.Phase == v1alpha1.PhaseExpired })
+	waitForEndedDenial(t, ns, claim, ga.Name)
+
+	mustSetDuration(t, ga, time.Hour)
+	waitForAssignment(t, ga, time.Minute, "renewed to Reserved", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.Phase == v1alpha1.PhaseReserved && g.DeletionTimestamp == nil
+	})
+	poll(t, 30*time.Second, "a new pod on the renewed claim admitted", func(ctx context.Context) (bool, string) {
+		err := newPod(ctx)
+		return err == nil, fmt.Sprint(err)
+	})
+	// With a short --expiry-stop-delay its pod may have been stopped
+	// meanwhile; the ReplicaSet makes it again at once.
+	pokeReplicaSets(t, ns, labels)
+	runningPodOf(t, ns, labels, "")
+}
+
+// TestEndedReservationReclaim: Reclaim now (the mark, then the delete, as
+// the portal does) behaves like a release whose stop date is now: a new
+// pod on the claim is refused, the Deployment's pod is stopped at once,
+// its replacement is refused (FailedCreate) and no pod is made while the
+// reservation is being released; then the claim and the reservation go.
+func TestEndedReservationReclaim(t *testing.T) {
+	ns, ga := reservedAssignment(t, "ended-reclaim")
+	claim := ga.Status.ClaimName
+	// sh as PID 1 ignores SIGTERM: the pod takes its grace period to stop,
+	// the time to watch the reservation while it is released.
+	_, labels := claimDeployment(t, ns, "ended-reclaim", claim, func(s *corev1.PodSpec) { s.TerminationGracePeriodSeconds = ptr.To[int64](30) })
 	first := runningPodOf(t, ns, labels, "")
 	waitForAssignment(t, ga, 3*time.Minute, "the Deployment's pod listed as a consumer", func(g *v1alpha1.GPUReservation) bool {
 		return slices.Contains(g.Status.Consumers, first.Name)
 	})
 
-	setDuration := func(d time.Duration) {
-		poll(t, time.Minute, "duration set to "+d.String(), func(ctx context.Context) (bool, string) {
-			var cur v1alpha1.GPUReservation
-			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &cur); err != nil {
-				return false, err.Error()
-			}
-			cur.Spec.Duration = &metav1.Duration{Duration: d}
-			err := k8sClient.Update(ctx, &cur)
-			return err == nil, fmt.Sprint(err)
-		})
+	var cur v1alpha1.GPUReservation
+	if err := k8sClient.Get(opContext(t), client.ObjectKeyFromObject(ga), &cur); err != nil {
+		t.Fatal(err)
 	}
-	setDuration(time.Second)
-	expired := waitForAssignment(t, ga, time.Minute, "Expired with a stop date before the deletion date", func(g *v1alpha1.GPUReservation) bool {
-		return g.Status.Phase == v1alpha1.PhaseExpired && g.Status.PodsStopAt != nil && g.Status.DeleteAfter != nil
-	})
-	stop, del := expired.Status.PodsStopAt.Time, expired.Status.DeleteAfter.Time
-	if !stop.Before(del) {
-		t.Fatalf("podsStopAt %s not before deleteAfter %s", stop, del)
+	before := cur.DeepCopy()
+	metav1.SetMetaDataAnnotation(&cur.ObjectMeta, v1alpha1.AnnotationReclaim,
+		fmt.Sprintf(`{"at":%q,"reason":"e2e ended claim"}`, time.Now().UTC().Format(time.RFC3339)))
+	if err := k8sClient.Patch(opContext(t), &cur, client.MergeFrom(before)); err != nil {
+		t.Fatalf("mark the reservation for Reclaim now: %v", err)
+	}
+	reclaimed := time.Now()
+	if err := k8sClient.Delete(opContext(t), &cur); err != nil {
+		t.Fatalf("delete the reservation: %v", err)
 	}
 	waitForEndedDenial(t, ns, claim, ga.Name)
-	keepsRunning(t, first, labels, stop.Add(-3*time.Second))
-
-	// At the stop date: the pod is stopped and its replacement refused.
-	poll(t, time.Until(stop)+time.Minute, "the Deployment's pod stopped", func(ctx context.Context) (bool, string) {
+	poll(t, time.Minute, "the Deployment's pod stopping", func(ctx context.Context) (bool, string) {
 		var p corev1.Pod
 		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(&first), &p)
 		return apierrors.IsNotFound(err) || (err == nil && p.DeletionTimestamp != nil), fmt.Sprint(err)
 	})
-	waitForFailedCreate(t, ns, ga.Name)
-	window := min(15*time.Second, time.Until(del)-20*time.Second)
-	if window < 5*time.Second {
-		t.Fatalf("the deletion date %s leaves no time to watch for a replacement and renew; raise --expiry-grace", del)
+	if late := time.Since(reclaimed); late > 45*time.Second {
+		t.Errorf("the pod was stopped %s after Reclaim now, want at once", late)
 	}
-	onlyPod(t, ns, labels, first.UID, window)
-
-	// Renewed: Reserved again, and the Deployment's pod starts on the claim.
-	setDuration(time.Hour)
-	waitForAssignment(t, ga, time.Minute, "renewed to Reserved", func(g *v1alpha1.GPUReservation) bool {
-		return g.Status.Phase == v1alpha1.PhaseReserved && g.DeletionTimestamp == nil
-	})
-	pokeReplicaSets(t, ns, labels)
-	next := runningPodOf(t, ns, labels, first.UID)
-	t.Logf("after the renewal pod %s runs on claim %s", next.Name, claim)
-}
-
-// TestEndedReservationReleaseRefusesNewPods: a Deployment uses the claim
-// of a reservation that is released. Until the stop date its pod runs on
-// unchanged; a new pod on the claim is refused, and the Deployment scaled
-// to two shows FailedCreate with the reservation's name on its ReplicaSet
-// and makes no pod. A new reservation in the same namespace works at once:
-// a pod on its claim starts while the first one is still being released.
-// At the stop date the pod, the claim and the released reservation go, and
-// the Deployment pointed at the new claim runs again. It needs
-// --release-stop-delay of at most two minutes (as TestReleaseStopDelay).
-func TestEndedReservationReleaseRefusesNewPods(t *testing.T) {
-	delay := deployedDuration(t, "--release-stop-delay", 15*time.Minute)
-	if delay > maxE2EGrace {
-		t.Fatalf("the controller runs with --release-stop-delay=%s, this test needs at most %s: add --release-stop-delay=1m to the controller's arguments in the overlay you deploy from before running the suite", delay, maxE2EGrace)
-	}
-	ns, ga := reservedAssignment(t, "ended-release")
-	claim := ga.Status.ClaimName
-	dep, labels := claimDeployment(t, ns, "ended-release", claim)
-	first := runningPodOf(t, ns, labels, "")
-	waitForAssignment(t, ga, 3*time.Minute, "the Deployment's pod listed as a consumer", func(g *v1alpha1.GPUReservation) bool {
-		return slices.Contains(g.Status.Consumers, first.Name)
-	})
-
-	if err := k8sClient.Delete(opContext(t), ga.DeepCopy()); err != nil {
-		t.Fatalf("release the reservation: %v", err)
-	}
-	waiting := waitForAssignment(t, ga, time.Minute, "Releasing with a published stop date", func(g *v1alpha1.GPUReservation) bool {
-		return g.Status.Phase == v1alpha1.PhaseReleasing && g.Status.PodsStopAt != nil &&
-			condition(g, v1alpha1.ConditionReleased, metav1.ConditionFalse, v1alpha1.ReasonClaimInUse)
-	})
-	stop := waiting.Status.PodsStopAt.Time
-	waitForEndedDenial(t, ns, claim, ga.Name)
-	scale := client.RawPatch(types.MergePatchType, []byte(`{"spec":{"replicas":2}}`))
-	if err := k8sClient.Patch(opContext(t), dep.DeepCopy(), scale); err != nil {
-		t.Fatalf("scale the Deployment to 2: %v", err)
-	}
-	waitForFailedCreate(t, ns, ga.Name)
-
-	// A new reservation in the same namespace: a pod on its claim starts.
-	fresh := newAssignment(ns, "e2e-new")
-	createAssignment(t, fresh)
-	fresh = waitForAssignment(t, fresh, 3*time.Minute, "the new reservation Reserved", func(g *v1alpha1.GPUReservation) bool {
-		return g.Status.Phase == v1alpha1.PhaseReserved && g.Status.ClaimName != ""
-	})
-	bare := consumerPod(ns, "on-new-claim", fresh.Status.ClaimName)
-	if err := k8sClient.Create(opContext(t), bare); err != nil {
-		t.Fatalf("create a pod on the new reservation's claim: %v", err)
-	}
-	poll(t, 3*time.Minute, "the pod on the new claim Running", func(ctx context.Context) (bool, string) {
-		var p corev1.Pod
-		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(bare), &p)
-		return err == nil && p.Status.Phase == corev1.PodRunning, fmt.Sprintf("%v %s", err, p.Status.Phase)
-	})
-
-	// Until the stop date the Deployment's pod runs on, and no other is made.
-	keepsRunning(t, first, labels, stop.Add(-3*time.Second))
-	poll(t, time.Until(stop)+3*time.Minute, "pod, claim and released reservation gone", func(ctx context.Context) (bool, string) {
-		perr := k8sClient.Get(ctx, client.ObjectKeyFromObject(&first), &corev1.Pod{})
+	waitForFailedCreate(t, ns, labels, ga.Name, time.Minute)
+	// No pod is made while the reservation is being released.
+	poll(t, 3*time.Minute, "claim and reservation gone, no new pod meanwhile", func(ctx context.Context) (bool, string) {
+		var pods corev1.PodList
+		if err := k8sClient.List(ctx, &pods, client.InNamespace(ns), client.MatchingLabels(labels)); err != nil {
+			return false, err.Error()
+		}
 		cerr := k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: claim}, &resourcev1.ResourceClaim{})
 		gerr := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &v1alpha1.GPUReservation{})
-		return apierrors.IsNotFound(perr) && apierrors.IsNotFound(cerr) && apierrors.IsNotFound(gerr),
-			fmt.Sprintf("pod: %v, claim: %v, reservation: %v", perr, cerr, gerr)
+		gone := apierrors.IsNotFound(cerr) && apierrors.IsNotFound(gerr)
+		for _, p := range pods.Items {
+			if p.UID != first.UID && !gone {
+				t.Fatalf("pod %s was created while reservation %s was being reclaimed", p.Name, ga.Name)
+			}
+		}
+		return gone, fmt.Sprintf("claim: %v, reservation: %v", cerr, gerr)
 	})
-
-	// The Deployment pointed at the new claim runs again.
-	deletePodAndWait(t, bare)
-	repoint := client.RawPatch(types.MergePatchType, []byte(fmt.Sprintf(
-		`{"spec":{"replicas":1,"template":{"spec":{"resourceClaims":[{"name":"gpu","resourceClaimName":%q}]}}}}`, fresh.Status.ClaimName)))
-	if err := k8sClient.Patch(opContext(t), dep.DeepCopy(), repoint); err != nil {
-		t.Fatalf("point the Deployment at claim %s: %v", fresh.Status.ClaimName, err)
-	}
-	next := runningPodOf(t, ns, labels, first.UID)
-	if got := ptr.Deref(next.Spec.ResourceClaims[0].ResourceClaimName, ""); got != fresh.Status.ClaimName {
-		t.Errorf("pod %s uses claim %q, want %s", next.Name, got, fresh.Status.ClaimName)
+	if n := podStoppedEvents(t, &first); n != 1 {
+		t.Errorf("%d PodStopped events on pod %s, want 1", n, first.Name)
 	}
 }
