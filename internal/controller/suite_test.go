@@ -553,6 +553,7 @@ var policyNames = []string{
 	"gpureservation-pool-policy",
 	"gpureservation-team-policy",
 	"gpureservation-orphan-delete",
+	"gpureservation-ended-claim",
 	"gpupool-write-protection",
 	"gputeam-write-protection",
 	"gpuusagerecord-write-protection",
@@ -591,7 +592,8 @@ const paramsDenial = "the GPU portal policy parameters may be changed only by wh
 // allocation pod image variable of controller-restrictions-pods is the
 // suite's test image, and the bindings of gpureservation-policy and
 // gpureservation-pool-policy are limited to namespaces labelled
-// policyTestLabel. The pools of the policies and of the parameters are those
+// policyTestLabel, that of gpureservation-ended-claim to namespaces labelled
+// endedClaimTestLabel. The pools of the policies and of the parameters are those
 // of deploy/base, which the suite's controller uses too (testPools;
 // TestPolicyManifestsAgreeWithDeployment ties them to --pools).
 // It returns once every policy is enforced, and fails when one has
@@ -635,6 +637,11 @@ func installPolicies() error {
 				if o.Name == "gpureservation-policy" || o.Name == "gpureservation-pool-policy" || o.Name == "gpureservation-team-policy" {
 					o.Spec.MatchResources = &admissionregistrationv1.MatchResources{
 						NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{policyTestLabel: "true"}},
+					}
+				}
+				if o.Name == "gpureservation-ended-claim" {
+					o.Spec.MatchResources = &admissionregistrationv1.MatchResources{
+						NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{endedClaimTestLabel: "true"}},
 					}
 				}
 			case *admissionregistrationv1.ValidatingAdmissionPolicy:
@@ -853,6 +860,26 @@ func waitForEnforcement(ctx context.Context) (err error) {
 			err = errors.Join(err, fmt.Errorf("delete the probe GPUTeam: %w", derr))
 		}
 	}()
+	// An expired reservation, its status written by hand before the
+	// controller starts, for which gpureservation-ended-claim refuses a pod
+	// on its claim; deleted on return (it has no finalizer).
+	endedNS := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "policy-probe-ended", Labels: map[string]string{endedClaimTestLabel: "true"}}}
+	if err := adminClient.Create(ctx, endedNS); err != nil {
+		return fmt.Errorf("create namespace %s: %w", endedNS.Name, err)
+	}
+	ended := plainAssignment(endedNS.Name, "probe", time.Hour)
+	if err := adminClient.Create(ctx, ended); err != nil {
+		return fmt.Errorf("create the probe reservation: %w", err)
+	}
+	defer func() {
+		if derr := adminClient.Delete(context.WithoutCancel(ctx), ended); derr != nil {
+			err = errors.Join(err, fmt.Errorf("delete the probe reservation: %w", derr))
+		}
+	}()
+	ended.Status = v1alpha1.GPUReservationStatus{Phase: v1alpha1.PhaseExpired, ClaimName: "probe-claim"}
+	if err := adminClient.Status().Update(ctx, ended); err != nil {
+		return fmt.Errorf("expire the probe reservation: %w", err)
+	}
 	create := func(c client.Client, obj client.Object) func(context.Context) error {
 		return func(ctx context.Context) error {
 			return c.Create(ctx, obj.DeepCopyObject().(client.Object), client.DryRunAll)
@@ -881,6 +908,7 @@ func waitForEnforcement(ctx context.Context) (err error) {
 		{"gpureservation-orphan-delete", func(ctx context.Context) error {
 			return portal.Delete(ctx, probeAssignment.DeepCopy(), client.PropagationPolicy(metav1.DeletePropagationOrphan), client.DryRunAll)
 		}, orphanDeleteDenial},
+		{"gpureservation-ended-claim", create(adminClient, consumerPod(endedNS.Name, "probe", "probe-claim")), endedClaimDenial("probe")},
 		{"gpupool-write-protection", create(controller, &v1alpha1.GPUPool{
 			ObjectMeta: metav1.ObjectMeta{Name: "gpu-probe.example.com"},
 			Spec:       v1alpha1.GPUPoolSpec{DeviceClassName: "gpu-probe.example.com", Enabled: true},

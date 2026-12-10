@@ -1124,9 +1124,10 @@ func testInstall(t *testing.T) {
 	// gpureservation-team-policy, step 6d's gputeam-write-protection, step
 	// 7k7's namespace-label-fence and step 8d-2's
 	// gpuusagerecord-write-protection, decision 38's gpuusagehistory-write-protection,
-	// decision 54's gpureservation-orphan-delete) and the write protection.
-	if len(vaps.Items) != 19 || len(bindings.Items) != 19 {
-		t.Errorf("%d policies and %d bindings, want 19 of each (18 and the write protection)", len(vaps.Items), len(bindings.Items))
+	// decision 54's gpureservation-orphan-delete, decision 68's
+	// gpureservation-ended-claim) and the write protection.
+	if len(vaps.Items) != 20 || len(bindings.Items) != 20 {
+		t.Errorf("%d policies and %d bindings, want 20 of each (19 and the write protection)", len(vaps.Items), len(bindings.Items))
 	}
 	for _, b := range bindings.Items {
 		if !operator.IsManaged(b.Labels) {

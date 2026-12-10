@@ -1,0 +1,95 @@
+# No new pod joins the claim of a reservation that has ended
+# (docs/architecture.md, section 5 "Duration, expiry and renewal", and
+# decision 68). After a release or an expiry the claim stays allocated until
+# the stop date, so that the pods already running keep their GPU; without
+# this policy a Deployment's replacement pod would take the claim, start, be
+# stopped by the controller and be made again, once a minute, until the
+# stop. Refused at pod CREATE, the owner shows FailedCreate with the message
+# and makes no pod; the pods already running are not touched.
+#
+# Ended: the reservation is deleted (a release or a Reclaim now; the phase
+# becomes Releasing at the next reconcile, and the condition Reclaimed is
+# set only on a deleted reservation) or its phase is Expired (its expiry
+# passed, or it was released for inactivity). A renewal makes it Reserved
+# again and new pods are admitted again. Pending and Failed are not ended: a
+# Pending reservation waits for its device, and a Failed one holds no claim
+# of its own (a refusal creates none; a name conflict leaves the claim of
+# that name to its owner, whose pods must not be refused).
+#
+# The binding selects every GPUReservation (selector {}) of the pod's
+# namespace (paramRef without a namespace, and GPUReservation is
+# namespaced): the policy is evaluated once per reservation, and only the
+# one whose status.claimName the pod names counts. With no reservation in
+# the namespace the pod is admitted (parameterNotFoundAction Allow). The API
+# server reads the reservations with its own informer: no RBAC is needed.
+#
+# Blast radius: this policy matches every pod creation in the cluster, and
+# the API server fetches a binding's parameters before it evaluates the
+# match conditions (TestReservationDeletesReadNoParameter), so an error
+# there (the CRD missing, its informer not synced) would refuse every pod
+# with failurePolicy Fail. failurePolicy is therefore Ignore: the policy
+# fails open, and the controller's stop of the pods that take an ended
+# claim (paced to once a minute, events on the pod) stays the safety net.
+# The match conditions drop, without reading a parameter, every pod that
+# names no claim by resourceClaimName and the controller's allocation pod
+# (the label opengpuaas.io/role=allocation, which only the controller may
+# set: allocation-pod-write-protection). A pod naming a
+# resourceClaimTemplateName is not judged: Kubernetes makes a new claim
+# for it, never a reservation's (and GPU templates are refused,
+# gpu-claim-template-write-protection). A field missing never refuses.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: gpureservation-ended-claim
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  failurePolicy: Ignore
+  paramKind:
+    apiVersion: opengpuaas.io/v1alpha1
+    kind: GPUReservation
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods"]
+  matchConditions:
+    - name: names-a-claim
+      expression: >-
+        has(object.spec.resourceClaims) &&
+        object.spec.resourceClaims.exists(c, has(c.resourceClaimName) && c.resourceClaimName != "")
+    - name: not-an-allocation-pod
+      expression: >-
+        !(has(object.metadata.labels) && type(object.metadata.labels) == map &&
+          "opengpuaas.io/role" in object.metadata.labels &&
+          object.metadata.labels["opengpuaas.io/role"] == "allocation")
+  variables:
+    - name: claimName
+      expression: >-
+        has(params.status) && has(params.status.claimName) ? params.status.claimName : ""
+    - name: ended
+      expression: >-
+        has(params.metadata.deletionTimestamp) ||
+        (has(params.status) && has(params.status.phase) && params.status.phase in ["Releasing", "Expired"])
+  validations:
+    - expression: >-
+        variables.claimName == "" || !variables.ended ||
+        !object.spec.resourceClaims.exists(c, has(c.resourceClaimName) && c.resourceClaimName == variables.claimName)
+      message: "the reservation has ended; create a new reservation"
+      messageExpression: >-
+        "reservation " + params.metadata.name + " has ended; create a new reservation"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: gpureservation-ended-claim
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  policyName: gpureservation-ended-claim
+  paramRef:
+    selector: {}
+    parameterNotFoundAction: Allow
+  validationActions: ["Deny"]

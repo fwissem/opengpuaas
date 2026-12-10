@@ -605,6 +605,7 @@ spec:
           - gpu-claim-write-protection
           - gpu-extended-resource-protection
           - gpupool-write-protection
+          - gpureservation-ended-claim
           - gpureservation-orphan-delete
           - gpureservation-policy
           - gpureservation-pool-policy
@@ -632,6 +633,7 @@ spec:
           - gpu-claim-write-protection
           - gpu-extended-resource-protection
           - gpupool-write-protection
+          - gpureservation-ended-claim
           - gpureservation-orphan-delete
           - gpureservation-policy
           - gpureservation-pool-policy

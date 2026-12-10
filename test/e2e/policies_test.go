@@ -49,6 +49,7 @@ var policyNames = []string{
 	"gpureservation-pool-policy",
 	"gpureservation-team-policy",
 	"gpureservation-orphan-delete",
+	"gpureservation-ended-claim",
 	"gpupool-write-protection",
 	"gputeam-write-protection",
 	"gpuusagerecord-write-protection",

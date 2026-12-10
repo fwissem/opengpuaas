@@ -1,11 +1,14 @@
 # Admission policies of the OpenGPUaaS (docs/architecture.md, section 9).
 #
-# Three policies read parameters, and all match only the GPUReservation
+# Three policies read parameters and match only the GPUReservation
 # resource: gpureservation-policy reads the ConfigMap in params.yaml, so a
 # missing or broken ConfigMap blocks GPUReservation writes and nothing else;
 # gpureservation-pool-policy reads the GPUPool objects and
 # gpureservation-team-policy the GPUTeam objects, and both let everything
-# through when there is none. The policies
+# through when there is none. A fourth, gpureservation-ended-claim, reads the
+# GPUReservation objects of a pod's namespace and matches pod creations: it
+# fails open (failurePolicy Ignore), so it can refuse only a pod that names
+# the claim of an ended reservation. The other policies
 # that match pods, claims and ConfigMaps cluster-wide take no parameters: a
 # missing ConfigMap or a mistyped key, with failurePolicy Fail, would block
 # every pod or claim write in the cluster. Their settings are literal CEL
@@ -29,6 +32,7 @@ resources:
   - gpureservation-pool-policy.yaml
   - gpureservation-team-policy.yaml
   - gpureservation-orphan-delete.yaml
+  - gpureservation-ended-claim.yaml
   - gpupool-write-protection.yaml
   - gputeam-write-protection.yaml
   - gpuusagerecord-write-protection.yaml
