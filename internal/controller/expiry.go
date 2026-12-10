@@ -451,14 +451,15 @@ func podUsesClaim(pod *corev1.Pod, claimName string) bool {
 // ownerNote says, for a pod made by a controller, that it will be made
 // again: on a release (deleting) the replacement cannot start without the
 // claim; at an expiry's stop date the claim stays, so the replacement takes
-// it and is stopped in turn until the reservation is renewed (decision 65).
+// it and is stopped in turn, within a minute (stopConsumers' pace), until
+// the reservation is renewed (decision 65).
 func ownerNote(pod *corev1.Pod, deleting bool) string {
 	ref := metav1.GetControllerOf(pod)
 	if ref == nil {
 		return ""
 	}
 	if !deleting {
-		return fmt.Sprintf("; it is controlled by %s %s, which is left alone: its replacement takes the claim and is stopped too until the reservation is renewed; scale it down", ref.Kind, ref.Name)
+		return fmt.Sprintf("; it is controlled by %s %s, which is left alone: its replacement takes the claim and is stopped too, within a minute, until the reservation is renewed; scale it down", ref.Kind, ref.Name)
 	}
 	return fmt.Sprintf("; it is controlled by %s %s, which is left alone and will create a replacement that cannot start without the claim", ref.Kind, ref.Name)
 }
@@ -474,7 +475,8 @@ func ownerNote(pod *corev1.Pod, deleting bool) string {
 // it does nothing, unless the assignment is expired and its own stop date
 // has passed before its deletion date (expiryStopDue, decision 65): then it
 // stops the pods and leaves the claim, which the assignment keeps until its
-// deletion date, renewable.
+// deletion date, renewable; a pod made after that stop date is stopped at
+// the paced re-check (stopRequeue), not as soon as it takes the claim.
 //
 // A consumer is a pod entry of the claim's reservedFor whose pod has the
 // entry's UID and references the claim by name. The delete carries the UID
@@ -522,6 +524,8 @@ func (r *GPUReservationReconciler) stopConsumers(ctx context.Context, ga *v1alph
 		stopGrace = DefaultStopGracePeriod
 	}
 	maxGrace := int64(stopGrace / time.Second)
+	pace := stopRequeue(ga, at, now)
+	wait := pace
 	var errs []error
 	var failed []string
 	for _, ref := range podConsumers(claim.Status.ReservedFor, allocUID) {
@@ -546,6 +550,19 @@ func (r *GPUReservationReconciler) stopConsumers(ctx context.Context, ga *v1alph
 			continue
 		case !pod.DeletionTimestamp.IsZero() && ptr.Deref(pod.DeletionGracePeriodSeconds, 0) <= maxGrace:
 			// Stopping already, within the stop grace period.
+			continue
+		}
+		// Past an expiry's stop date the claim stays, so an owner makes a
+		// replacement that takes it at once. A pod made after the stop date
+		// is stopped once it is as old as the re-check interval (5 s growing
+		// to 1 min), not as soon as it appears: a Deployment is stopped about
+		// once a minute, not once a second. Its stop is recorded on the pod
+		// only; the assignment's first PodStopped said replacements are
+		// stopped too, and a flood of them would starve the assignment's
+		// other events in the recorder's spam filter.
+		later := !deleting && pod.CreationTimestamp.After(at)
+		if age := now.Sub(pod.CreationTimestamp.Time); later && age < pace {
+			wait = min(wait, pace-age)
 			continue
 		}
 		// A pod stopping already (its tenant deleted it) with a longer grace
@@ -580,8 +597,10 @@ func (r *GPUReservationReconciler) stopConsumers(ctx context.Context, ga *v1alph
 		if !terminating {
 			log.Info("stopped pod using the claim of an assignment past its stop date", "pod", pod.Name, "namespace", pod.Namespace, "claim", claim.Name,
 				"assignment", ga.Name, "deleteAfter", date, "owner", strings.TrimPrefix(note, "; "))
-			r.actionEvent(ga, corev1.EventTypeNormal, eventPodStopped,
-				"stopped pod %s, which still used claim %s after the stop date %s%s", pod.Name, claim.Name, date, note)
+			if !later {
+				r.actionEvent(ga, corev1.EventTypeNormal, eventPodStopped,
+					"stopped pod %s, which still used claim %s after the stop date %s%s", pod.Name, claim.Name, date, note)
+			}
 			r.actionEvent(&pod, corev1.EventTypeNormal, eventPodStopped,
 				"stopped by the GPU portal: GPU reservation %s %s and its stop date %s has passed; this pod used its claim %s%s",
 				ga.Name, endedNote(ga), date, claim.Name, note)
@@ -592,10 +611,12 @@ func (r *GPUReservationReconciler) stopConsumers(ctx context.Context, ga *v1alph
 		if forced {
 			log.Info("stopped pod with the stop grace period, shorter than its own", "pod", pod.Name, "namespace", pod.Namespace,
 				"assignment", ga.Name, "gracePeriodSeconds", maxGrace, "ownGracePeriodSeconds", own)
-			r.actionEvent(ga, corev1.EventTypeWarning, eventForcedStop,
-				"stopped pod %s with at most %ds of grace, counted from when its termination began, instead of its own %ds: "+
-					"stopGracePeriod bounds how long a pod keeps claim %s after the stop date %s",
-				pod.Name, maxGrace, own, claim.Name, date)
+			if !later {
+				r.actionEvent(ga, corev1.EventTypeWarning, eventForcedStop,
+					"stopped pod %s with at most %ds of grace, counted from when its termination began, instead of its own %ds: "+
+						"stopGracePeriod bounds how long a pod keeps claim %s after the stop date %s",
+					pod.Name, maxGrace, own, claim.Name, date)
+			}
 			r.actionEvent(&pod, corev1.EventTypeWarning, eventForcedStop,
 				"stopped by the GPU portal with at most %ds of grace, counted from when this pod's termination began, instead of its own %ds: "+
 					"GPU reservation %s %s and its stop date %s has passed",
@@ -610,7 +631,6 @@ func (r *GPUReservationReconciler) stopConsumers(ctx context.Context, ga *v1alph
 	}
 	// An error returned with the requeue would make controller-runtime drop
 	// the requeue and back off to 1000 s: log the failures, keep the pacing.
-	wait := stopRequeue(ga, at, now)
 	if err := errors.Join(errs...); err != nil {
 		log.Error(err, "stop pods using the claim of a deleted assignment; trying again",
 			"assignment", ga.Name, "namespace", ga.Namespace, "claim", claim.Name, "retryIn", wait.String())
