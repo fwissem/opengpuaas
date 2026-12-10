@@ -124,10 +124,13 @@ type AssignmentView struct {
 	// deletion date, while it stays renewable and counted.
 	PodsStopAt *time.Time `json:"podsStopAt,omitempty"`
 	StopEarly  bool       `json:"-"`
-	Expiring   bool       `json:"expiring"`
-	Expired    bool       `json:"expired"`
-	Deleting   bool       `json:"deleting"`
-	ClaimName  string     `json:"claimName,omitempty"`
+	// StopPassed tells that an expired assignment's stop date has passed:
+	// its pods were stopped, and one that takes the claim again is too.
+	StopPassed bool   `json:"-"`
+	Expiring   bool   `json:"expiring"`
+	Expired    bool   `json:"expired"`
+	Deleting   bool   `json:"deleting"`
+	ClaimName  string `json:"claimName,omitempty"`
 	// Notice says, while the assignment has lost its team access (condition
 	// TeamAccess False), why, until when it runs and that it cannot be
 	// renewed.
@@ -627,7 +630,7 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 			v.DeleteText = t.Format("2006-01-02 15:04 UTC")
 			if st.PodsStopAt != nil && v.Expired {
 				stop := st.PodsStopAt.UTC()
-				v.PodsStopAt, v.StopEarly = &stop, stop.Before(t)
+				v.PodsStopAt, v.StopEarly, v.StopPassed = &stop, stop.Before(t), !now.Before(stop)
 			}
 		}
 	}
