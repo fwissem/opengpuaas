@@ -276,7 +276,12 @@ func (r *GPUReservationReconciler) expiryStop(ctx context.Context, ga *v1alpha1.
 	// As deleteExpired's preconditions: only the version this reconcile
 	// read, checked against the API server, so a renewal written since wins.
 	var fresh v1alpha1.GPUReservation
-	if err := r.apiReader.Get(ctx, client.ObjectKeyFromObject(ga), &fresh); err != nil || fresh.UID != ga.UID || fresh.ResourceVersion != ga.ResourceVersion {
+	if err := r.apiReader.Get(ctx, client.ObjectKeyFromObject(ga), &fresh); err != nil {
+		logf.FromContext(ctx).V(1).Info("read the assignment before the expiry stop failed; trying again",
+			"assignment", ga.Name, "namespace", ga.Namespace, "error", err.Error())
+		return conflictRequeue
+	}
+	if fresh.UID != ga.UID || fresh.ResourceVersion != ga.ResourceVersion {
 		return conflictRequeue
 	}
 	res, _, _ := r.stopConsumers(ctx, ga, claim, "", ga.Status.Consumers, at.Time)
