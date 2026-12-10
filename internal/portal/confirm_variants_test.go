@@ -228,7 +228,9 @@ func TestRenewShorteningConfirmationSaysWhatEnds(t *testing.T) {
 	s.kube.put(reservedAssignment("team-b", "busy", now.Add(-5*time.Hour), now.Add(19*time.Hour)))
 	rec := s.adminPost(t, "/admin/assignments/team-b/busy/renew", "root", unconfirmed(renewForm(s.kube.get("team-b", "busy"), "1h")), true)
 	text := textOf(mainContent(rec.Body.String()))
-	for _, want := range []string{"Shorten reservation team-b/busy?", "ends now", "set a longer duration", `value="1h"`} {
+	for _, want := range []string{"Shorten reservation team-b/busy?", "ends now", "set a longer duration", `value="1h"`,
+		// Decision 65: the pods may stop before the grace is over.
+		"its pods are stopped on the date the reservation then shows"} {
 		if !strings.Contains(text+rec.Body.String(), want) {
 			t.Errorf("the confirmation lacks %q:\n%s", want, text)
 		}

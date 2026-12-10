@@ -40,13 +40,17 @@ func TestValidate(t *testing.T) {
 		"placeholder digest": {func(s *v1alpha1.OpenGPUaaSSpec) {
 			s.Images.OAuthProxy = "registry.example.com/x@" + placeholderDigest
 		}, "placeholder digest"},
-		"no default image":     {func(s *v1alpha1.OpenGPUaaSSpec) { s.Images.OAuthProxy = "" }, "has no default"},
-		"system namespace":     {func(s *v1alpha1.OpenGPUaaSSpec) { s.Namespace = "openshift-config" }, "system namespace"},
-		"kube namespace":       {func(s *v1alpha1.OpenGPUaaSSpec) { s.Namespace = "kube-system" }, "system namespace"},
-		"operator namespace":   {func(s *v1alpha1.OpenGPUaaSSpec) { s.Namespace = "opengpuaas-operator" }, "operator's own namespace"},
-		"bad team label":       {func(s *v1alpha1.OpenGPUaaSSpec) { s.TeamLabel = "bad key!" }, "not a label key"},
-		"org is team":          {func(s *v1alpha1.OpenGPUaaSSpec) { s.TeamLabel, s.OrganisationLabel = "a.io/t", "a.io/t" }, "must differ"},
-		"grace too long":       {func(s *v1alpha1.OpenGPUaaSSpec) { s.ExpiryGrace = &metav1.Duration{Duration: 721 * time.Hour} }, "expiryGrace"},
+		"no default image":   {func(s *v1alpha1.OpenGPUaaSSpec) { s.Images.OAuthProxy = "" }, "has no default"},
+		"system namespace":   {func(s *v1alpha1.OpenGPUaaSSpec) { s.Namespace = "openshift-config" }, "system namespace"},
+		"kube namespace":     {func(s *v1alpha1.OpenGPUaaSSpec) { s.Namespace = "kube-system" }, "system namespace"},
+		"operator namespace": {func(s *v1alpha1.OpenGPUaaSSpec) { s.Namespace = "opengpuaas-operator" }, "operator's own namespace"},
+		"bad team label":     {func(s *v1alpha1.OpenGPUaaSSpec) { s.TeamLabel = "bad key!" }, "not a label key"},
+		"org is team":        {func(s *v1alpha1.OpenGPUaaSSpec) { s.TeamLabel, s.OrganisationLabel = "a.io/t", "a.io/t" }, "must differ"},
+		"grace too long":     {func(s *v1alpha1.OpenGPUaaSSpec) { s.ExpiryGrace = &metav1.Duration{Duration: 721 * time.Hour} }, "expiryGrace"},
+		"release stop too long": {func(s *v1alpha1.OpenGPUaaSSpec) {
+			s.ReleaseStopDelay = &metav1.Duration{Duration: 721 * time.Hour}
+		}, "releaseStopDelay"},
+		"negative expiry stop": {func(s *v1alpha1.OpenGPUaaSSpec) { s.ExpiryStopDelay = &metav1.Duration{Duration: -time.Second} }, "expiryStopDelay"},
 		"idle too short":       {func(s *v1alpha1.OpenGPUaaSSpec) { s.Idle.Threshold = &metav1.Duration{Duration: 59 * time.Second} }, "idle.threshold"},
 		"idle too long":        {func(s *v1alpha1.OpenGPUaaSSpec) { s.Idle.Threshold = &metav1.Duration{Duration: 721 * time.Hour} }, "idle.threshold"},
 		"retention of 1 month": {func(s *v1alpha1.OpenGPUaaSSpec) { s.Billing.RetentionMonths = ptr(int32(1)) }, "billing.retentionMonths"},

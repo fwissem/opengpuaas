@@ -102,6 +102,9 @@ type Settings struct {
 	Reservation reservation.Settings
 	// ExpiryGrace nil leaves the controller's default (no argument).
 	ExpiryGrace *time.Duration
+	// ReleaseStopDelay and ExpiryStopDelay: nil leaves the controller's
+	// defaults (no argument).
+	ReleaseStopDelay, ExpiryStopDelay *time.Duration
 	// BillingRetentionMonths is the params key billingRetentionMonths.
 	BillingRetentionMonths int32
 	// CreationsPerHour is the params key reservationCreationsPerHour.
@@ -229,6 +232,12 @@ func FromSpec(spec v1alpha1.OpenGPUaaSSpec, images Images) Settings {
 	if spec.ExpiryGrace != nil {
 		g := spec.ExpiryGrace.Duration
 		s.ExpiryGrace = &g
+	}
+	if spec.ReleaseStopDelay != nil {
+		s.ReleaseStopDelay = &spec.ReleaseStopDelay.Duration
+	}
+	if spec.ExpiryStopDelay != nil {
+		s.ExpiryStopDelay = &spec.ExpiryStopDelay.Duration
 	}
 	if spec.NewPoolsDefault != nil {
 		s.NewPoolsDefault = *spec.NewPoolsDefault
@@ -393,6 +402,14 @@ func (s Settings) Validate(operatorNamespace, ingressDomain string) error {
 	}
 	if s.ExpiryGrace != nil && (*s.ExpiryGrace < 0 || *s.ExpiryGrace > maxExpiryGrace) {
 		add("expiryGrace must be from 0 to %s", maxExpiryGrace)
+	}
+	for _, d := range []struct {
+		name string
+		v    *time.Duration
+	}{{"releaseStopDelay", s.ReleaseStopDelay}, {"expiryStopDelay", s.ExpiryStopDelay}} {
+		if d.v != nil && (*d.v < 0 || *d.v > maxExpiryGrace) {
+			add("%s must be from 0 to %s", d.name, maxExpiryGrace)
+		}
 	}
 	if s.IdleThreshold < usage.MinThreshold || s.IdleThreshold > usage.MaxThreshold {
 		add("idle.threshold must be from %s to %s", formatDuration(usage.MinThreshold), formatDuration(usage.MaxThreshold))

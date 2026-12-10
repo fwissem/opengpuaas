@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -21,6 +22,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/usage"
 )
 
 // Deletion after expiry (docs/architecture.md, section 5, "Duration, expiry
@@ -55,6 +57,10 @@ const (
 	// eventForcedStop: a pod was stopped with the stop grace period, shorter
 	// than its own (F4). Warning, on the assignment and on the pod.
 	eventForcedStop = "ForcedStop"
+	// eventPodsStopSoon: the pods still using the claim are stopped at
+	// status.podsStopAt, within the warning lead (decision 65). Warning,
+	// once (condition PodsStopWarning).
+	eventPodsStopSoon = "PodsStopSoon"
 )
 
 const (
@@ -114,6 +120,67 @@ func NextDeleteAfter(prev *metav1.Time, publishedAt, expiresAt time.Time, grace 
 	return at
 }
 
+// ExpiryStopAt is the stop date to publish for the pods of an expired
+// reservation (status.podsStopAt, decision 65): NextDeleteAfter with the
+// expiry stop delay in place of the grace (never earlier than prev, at
+// least the delay after its first publication), and never later than the
+// deletion date deleteAfter, when the deletion stops them anyway.
+func ExpiryStopAt(prev *metav1.Time, publishedAt, expiresAt time.Time, delay time.Duration, deleteAfter, now time.Time) time.Time {
+	at := NextDeleteAfter(prev, publishedAt, expiresAt, delay, now)
+	if d := deleteAfter.Truncate(time.Second); d.Before(at) {
+		return d
+	}
+	return at
+}
+
+// ReleaseStopAt is the stop date a release publishes for the pods still
+// using the claim (decision 65): the release delay from now, rounded up to
+// the second, unless a stop date or a deletion date already published
+// comes sooner (an expired reservation's, one deleted at its deletion
+// date, a Reclaim now).
+func ReleaseStopAt(ga *v1alpha1.GPUReservation, delay time.Duration, now time.Time) time.Time {
+	at := ceilSecond(now.Add(max(delay, 0)))
+	for _, p := range []*metav1.Time{ga.Status.PodsStopAt, ga.Status.DeleteAfter} {
+		if p != nil && p.Before(&metav1.Time{Time: at}) {
+			at = p.Truncate(time.Second)
+		}
+	}
+	return at
+}
+
+// StopWarningLead is how long before a stop date the users are warned:
+// half the stop delay, at most a day, as before an idle release. No delay,
+// no warning.
+func StopWarningLead(delay time.Duration) time.Duration {
+	return min(usage.MaxReleaseLead, max(delay, 0)/2)
+}
+
+// releaseStopDelay and expiryStopDelay return --release-stop-delay and
+// --expiry-stop-delay; a reconciler built without
+// NewGPUReservationReconciler (unit tests) has the defaults.
+func (r *GPUReservationReconciler) releaseStopDelay() time.Duration {
+	if r.releaseDelay == nil {
+		return DefaultReleaseStopDelay
+	}
+	return time.Duration(r.releaseDelay.Load())
+}
+
+func (r *GPUReservationReconciler) expiryStopDelay() time.Duration {
+	if r.expiryDelay == nil {
+		return DefaultExpiryStopDelay
+	}
+	return time.Duration(r.expiryDelay.Load())
+}
+
+// setStopDelays changes both stop delays at run time (tests).
+func (r *GPUReservationReconciler) setStopDelays(release, expiry time.Duration) {
+	if r.releaseDelay == nil {
+		r.releaseDelay, r.expiryDelay = &atomic.Int64{}, &atomic.Int64{}
+	}
+	r.releaseDelay.Store(int64(release))
+	r.expiryDelay.Store(int64(expiry))
+}
+
 // expiryGrace returns --expiry-grace. A reconciler built without
 // NewGPUReservationReconciler (unit tests) has the default.
 func (r *GPUReservationReconciler) expiryGrace() time.Duration {
@@ -158,15 +225,98 @@ func (r *GPUReservationReconciler) nextDeleteAfter(ga *v1alpha1.GPUReservation, 
 	return NextDeleteAfter(ga.Status.DeleteAfter, publishedAt, ga.Status.ExpiresAt.Time, r.expiryGrace(), now)
 }
 
-// releaseStopDate is the stop date of a deleted assignment whose claim pods
-// still use, set when its release starts waiting for them: the expiry plus
-// the grace, and at least the minimum notice from now.
-func (r *GPUReservationReconciler) releaseStopDate(ga *v1alpha1.GPUReservation, now time.Time) time.Time {
-	expiresAt := now
-	if ga.Status.ExpiresAt != nil {
-		expiresAt = ga.Status.ExpiresAt.Time
+// nextPodsStopAt is the stop date of the pods of an expired assignment
+// (ExpiryStopAt) whose deletion date is deleteAfter. Its previous date was
+// first published with the deletion date, when its Expired condition
+// turned true.
+func (r *GPUReservationReconciler) nextPodsStopAt(ga *v1alpha1.GPUReservation, deleteAfter, now time.Time) time.Time {
+	var publishedAt time.Time
+	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionExpired); c != nil && c.Status == metav1.ConditionTrue {
+		publishedAt = c.LastTransitionTime.Truncate(time.Second)
 	}
-	return NextDeleteAfter(nil, time.Time{}, expiresAt, r.expiryGrace(), now)
+	return ExpiryStopAt(ga.Status.PodsStopAt, publishedAt, ga.Status.ExpiresAt.Time, r.expiryStopDelay(), deleteAfter, now)
+}
+
+// expiryStopDue reports whether the pods of an assignment that is not
+// being deleted are stopped at now: it is expired and its stop date has
+// passed before its deletion date (at the deletion date, the release that
+// follows the deletion stops them).
+func expiryStopDue(ga *v1alpha1.GPUReservation, now time.Time) bool {
+	at := ga.Status.PodsStopAt
+	return ga.Status.Phase == v1alpha1.PhaseExpired && at != nil && !now.Before(at.Time) &&
+		(ga.Status.DeleteAfter == nil || at.Before(ga.Status.DeleteAfter))
+}
+
+// expiryStop stops, past the stop date of an expired assignment that is not
+// deleted yet, the pods that still use its claim (decision 65), and warns
+// the users a lead before it (warnBeforeStop). The claim stays: the
+// assignment is renewable until its deletion date, and a pod that takes
+// the claim after the stop date is stopped in turn. stored is the stop date
+// as this reconcile read it: a date this reconcile set or moved is acted on
+// only once read back. It returns when to look again (zero: no date).
+func (r *GPUReservationReconciler) expiryStop(ctx context.Context, ga *v1alpha1.GPUReservation, claim *resourcev1.ResourceClaim,
+	stored *metav1.Time, now time.Time) time.Duration {
+	at := ga.Status.PodsStopAt
+	if at == nil || ga.Status.Phase != v1alpha1.PhaseExpired {
+		return 0
+	}
+	wait := r.warnBeforeStop(ga, min(r.expiryStopDelay(), r.expiryGrace()), now)
+	if d := at.Sub(now); d > 0 {
+		if wait > 0 {
+			return min(wait, d)
+		}
+		return d
+	}
+	if !stored.Equal(at) {
+		return publishedRequeue
+	}
+	if claim == nil || len(ga.Status.Consumers) == 0 || !expiryStopDue(ga, now) {
+		return 0
+	}
+	// As deleteExpired's preconditions: only the version this reconcile
+	// read, checked against the API server, so a renewal written since wins.
+	var fresh v1alpha1.GPUReservation
+	if err := r.apiReader.Get(ctx, client.ObjectKeyFromObject(ga), &fresh); err != nil {
+		logf.FromContext(ctx).V(1).Info("read the assignment before the expiry stop failed; trying again",
+			"assignment", ga.Name, "namespace", ga.Namespace, "error", err.Error())
+		return conflictRequeue
+	}
+	if fresh.UID != ga.UID || fresh.ResourceVersion != ga.ResourceVersion {
+		return conflictRequeue
+	}
+	res, _, _ := r.stopConsumers(ctx, ga, claim, "", ga.Status.Consumers, at.Time)
+	return res.RequeueAfter
+}
+
+// warnBeforeStop warns, once, a lead before status.podsStopAt
+// (StopWarningLead of delay), that the pods still using the claim are
+// stopped then: condition PodsStopWarning True and a Warning event when it
+// turns so. Only while pods use the claim, and only before the date. It
+// returns how long until the warning is due, zero when there is none to
+// wait for.
+func (r *GPUReservationReconciler) warnBeforeStop(ga *v1alpha1.GPUReservation, delay time.Duration, now time.Time) time.Duration {
+	at := ga.Status.PodsStopAt
+	lead := StopWarningLead(delay)
+	if at == nil || lead <= 0 || len(ga.Status.Consumers) == 0 || !now.Before(at.Time) {
+		return 0
+	}
+	if wait := at.Add(-lead).Sub(now); wait > 0 {
+		return wait
+	}
+	msg := fmt.Sprintf("the pods still using claim %s are stopped at %s unless they stop first", ClaimName(ga.Name), at.UTC().Format(time.RFC3339))
+	if ga.DeletionTimestamp.IsZero() && ga.Status.DeleteAfter != nil {
+		// A renewal cancels the stop and the deletion.
+		msg = "unless renewed, " + msg + fmt.Sprintf("; the reservation stays, counted in the team's quota until its deletion at %s",
+			ga.Status.DeleteAfter.UTC().Format(time.RFC3339))
+	} else {
+		msg += "; the slice stays counted in the team's quota until then"
+	}
+	warned := meta.IsStatusConditionTrue(ga.Status.Conditions, v1alpha1.ConditionPodsStopWarning)
+	setCondition(ga, v1alpha1.ConditionPodsStopWarning, metav1.ConditionTrue, v1alpha1.ReasonStopSoon, msg)
+	if !warned {
+		r.recorder.Event(ga, corev1.EventTypeWarning, eventPodsStopSoon, msg)
+	}
+	return 0
 }
 
 // publishedDate returns the stored date of the assignment as this reconcile
@@ -299,11 +449,17 @@ func podUsesClaim(pod *corev1.Pod, claimName string) bool {
 }
 
 // ownerNote says, for a pod made by a controller, that it will be made
-// again and that its replacement cannot start without the claim.
-func ownerNote(pod *corev1.Pod) string {
+// again: on a release (deleting) the replacement cannot start without the
+// claim; at an expiry's stop date the claim stays, so the replacement takes
+// it and is stopped in turn, within a minute (stopConsumers' pace), until
+// the reservation is renewed (decision 65).
+func ownerNote(pod *corev1.Pod, deleting bool) string {
 	ref := metav1.GetControllerOf(pod)
 	if ref == nil {
 		return ""
+	}
+	if !deleting {
+		return fmt.Sprintf("; it is controlled by %s %s, which is left alone: its replacement takes the claim and is stopped too, within a minute, until the reservation is renewed; scale it down", ref.Kind, ref.Name)
 	}
 	return fmt.Sprintf("; it is controlled by %s %s, which is left alone and will create a replacement that cannot start without the claim", ref.Kind, ref.Name)
 }
@@ -315,8 +471,12 @@ func ownerNote(pod *corev1.Pod) string {
 // stopGracePeriod: a pod already stopping with a longer grace period is
 // deleted again with the cap, announced by a ForcedStop event), and requeues until the
 // pods are gone and releaseClaim has pruned their entries; releaseClaim then
-// goes on as for any release. It does nothing for an assignment that is not
-// being deleted: only a release stops pods.
+// goes on as for any release. For an assignment that is not being deleted
+// it does nothing, unless the assignment is expired and its own stop date
+// has passed before its deletion date (expiryStopDue, decision 65): then it
+// stops the pods and leaves the claim, which the assignment keeps until its
+// deletion date, renewable; a pod made after that stop date is stopped at
+// the paced re-check (stopRequeue), not as soon as it takes the claim.
 //
 // A consumer is a pod entry of the claim's reservedFor whose pod has the
 // entry's UID and references the claim by name. The delete carries the UID
@@ -325,11 +485,12 @@ func ownerNote(pod *corev1.Pod) string {
 // Jobs, StatefulSets) are not touched: they make a replacement, which waits
 // for a claim that is being deleted, then gone.
 func (r *GPUReservationReconciler) stopConsumers(ctx context.Context, ga *v1alpha1.GPUReservation, claim *resourcev1.ResourceClaim, allocUID types.UID, consumers []string, at time.Time) (ctrl.Result, bool, error) {
-	if ga.DeletionTimestamp.IsZero() {
-		return ctrl.Result{}, false, nil
-	}
 	log := logf.FromContext(ctx)
 	now := time.Now()
+	deleting := !ga.DeletionTimestamp.IsZero()
+	if !deleting && !expiryStopDue(ga, now) {
+		return ctrl.Result{}, false, nil
+	}
 	// The scheduler reserves a claim being deleted for no new pod, and the
 	// delete-protection finalizer the scheduler adds at allocation keeps
 	// the claim, allocated, until no pod uses it. Without that finalizer
@@ -338,6 +499,8 @@ func (r *GPUReservationReconciler) stopConsumers(ctx context.Context, ga *v1alph
 	// keeps a new pod off the claim: a replacement made by the owner of a
 	// stopped pod may be reserved the claim and is stopped in turn.
 	switch {
+	case !deleting:
+		// Expired, not deleted: the claim stays for a renewal.
 	case !claim.DeletionTimestamp.IsZero():
 	case controllerutil.ContainsFinalizer(claim, resourcev1.Finalizer):
 		err := r.client.Delete(ctx, claim,
@@ -361,6 +524,8 @@ func (r *GPUReservationReconciler) stopConsumers(ctx context.Context, ga *v1alph
 		stopGrace = DefaultStopGracePeriod
 	}
 	maxGrace := int64(stopGrace / time.Second)
+	pace := stopRequeue(ga, at, now)
+	wait := pace
 	var errs []error
 	var failed []string
 	for _, ref := range podConsumers(claim.Status.ReservedFor, allocUID) {
@@ -385,6 +550,19 @@ func (r *GPUReservationReconciler) stopConsumers(ctx context.Context, ga *v1alph
 			continue
 		case !pod.DeletionTimestamp.IsZero() && ptr.Deref(pod.DeletionGracePeriodSeconds, 0) <= maxGrace:
 			// Stopping already, within the stop grace period.
+			continue
+		}
+		// Past an expiry's stop date the claim stays, so an owner makes a
+		// replacement that takes it at once. A pod made after the stop date
+		// is stopped once it is as old as the re-check interval (5 s growing
+		// to 1 min), not as soon as it appears: a Deployment is stopped about
+		// once a minute, not once a second. Its stop is recorded on the pod
+		// only; the assignment's first PodStopped said replacements are
+		// stopped too, and a flood of them would starve the assignment's
+		// other events in the recorder's spam filter.
+		later := !deleting && pod.CreationTimestamp.After(at)
+		if age := now.Sub(pod.CreationTimestamp.Time); later && age < pace {
+			wait = min(wait, pace-age)
 			continue
 		}
 		// A pod stopping already (its tenant deleted it) with a longer grace
@@ -415,12 +593,14 @@ func (r *GPUReservationReconciler) stopConsumers(ctx context.Context, ga *v1alph
 			failed = append(failed, pod.Name)
 			continue
 		}
-		note := ownerNote(&pod)
+		note := ownerNote(&pod, deleting)
 		if !terminating {
-			log.Info("stopped pod using the claim of a deleted assignment past its stop date", "pod", pod.Name, "namespace", pod.Namespace, "claim", claim.Name,
+			log.Info("stopped pod using the claim of an assignment past its stop date", "pod", pod.Name, "namespace", pod.Namespace, "claim", claim.Name,
 				"assignment", ga.Name, "deleteAfter", date, "owner", strings.TrimPrefix(note, "; "))
-			r.actionEvent(ga, corev1.EventTypeNormal, eventPodStopped,
-				"stopped pod %s, which still used claim %s after the stop date %s%s", pod.Name, claim.Name, date, note)
+			if !later {
+				r.actionEvent(ga, corev1.EventTypeNormal, eventPodStopped,
+					"stopped pod %s, which still used claim %s after the stop date %s%s", pod.Name, claim.Name, date, note)
+			}
 			r.actionEvent(&pod, corev1.EventTypeNormal, eventPodStopped,
 				"stopped by the GPU portal: GPU reservation %s %s and its stop date %s has passed; this pod used its claim %s%s",
 				ga.Name, endedNote(ga), date, claim.Name, note)
@@ -431,10 +611,12 @@ func (r *GPUReservationReconciler) stopConsumers(ctx context.Context, ga *v1alph
 		if forced {
 			log.Info("stopped pod with the stop grace period, shorter than its own", "pod", pod.Name, "namespace", pod.Namespace,
 				"assignment", ga.Name, "gracePeriodSeconds", maxGrace, "ownGracePeriodSeconds", own)
-			r.actionEvent(ga, corev1.EventTypeWarning, eventForcedStop,
-				"stopped pod %s with at most %ds of grace, counted from when its termination began, instead of its own %ds: "+
-					"stopGracePeriod bounds how long a pod keeps claim %s after the stop date %s",
-				pod.Name, maxGrace, own, claim.Name, date)
+			if !later {
+				r.actionEvent(ga, corev1.EventTypeWarning, eventForcedStop,
+					"stopped pod %s with at most %ds of grace, counted from when its termination began, instead of its own %ds: "+
+						"stopGracePeriod bounds how long a pod keeps claim %s after the stop date %s",
+					pod.Name, maxGrace, own, claim.Name, date)
+			}
 			r.actionEvent(&pod, corev1.EventTypeWarning, eventForcedStop,
 				"stopped by the GPU portal with at most %ds of grace, counted from when this pod's termination began, instead of its own %ds: "+
 					"GPU reservation %s %s and its stop date %s has passed",
@@ -442,12 +624,13 @@ func (r *GPUReservationReconciler) stopConsumers(ctx context.Context, ga *v1alph
 			expiryPodsForceStopped.WithLabelValues(ga.Spec.Pool).Inc()
 		}
 	}
-	setCondition(ga, v1alpha1.ConditionReleased, metav1.ConditionFalse, v1alpha1.ReasonStoppingPods,
-		fmt.Sprintf("the stop date %s has passed: stopping the pods that use claim %s (%s), each within its termination grace period, at most %ds",
-			date, claim.Name, strings.Join(consumers, ", "), maxGrace))
+	if deleting {
+		setCondition(ga, v1alpha1.ConditionReleased, metav1.ConditionFalse, v1alpha1.ReasonStoppingPods,
+			fmt.Sprintf("the stop date %s has passed: stopping the pods that use claim %s (%s), each within its termination grace period, at most %ds",
+				date, claim.Name, strings.Join(consumers, ", "), maxGrace))
+	}
 	// An error returned with the requeue would make controller-runtime drop
 	// the requeue and back off to 1000 s: log the failures, keep the pacing.
-	wait := stopRequeue(ga, at, now)
 	if err := errors.Join(errs...); err != nil {
 		log.Error(err, "stop pods using the claim of a deleted assignment; trying again",
 			"assignment", ga.Name, "namespace", ga.Namespace, "claim", claim.Name, "retryIn", wait.String())
@@ -463,6 +646,10 @@ func (r *GPUReservationReconciler) stopConsumers(ctx context.Context, ga *v1alph
 func endedNote(ga *v1alpha1.GPUReservation) string {
 	if isIdleReleased(ga) {
 		return "was released for inactivity"
+	}
+	if ga.DeletionTimestamp.IsZero() {
+		// Stopped at an expiry's stop date (decision 65): not deleted yet.
+		return "expired at " + expiryText(ga)
 	}
 	if ga.Status.ExpiresAt != nil && !ga.Status.ExpiresAt.After(ga.DeletionTimestamp.Time) {
 		return "expired at " + ga.Status.ExpiresAt.UTC().Format(time.RFC3339) + " and was deleted"

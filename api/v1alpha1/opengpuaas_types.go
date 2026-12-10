@@ -168,6 +168,26 @@ type OpenGPUaaSSpec struct {
 	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s') && duration(self) <= duration('720h')",message="expiryGrace must be from 0 to 720h"
 	ExpiryGrace *metav1.Duration `json:"expiryGrace,omitempty"`
 
+	// ReleaseStopDelay is how long after a release the pods still using the
+	// reservation's claim are stopped, from 0 to 720h. Empty: the
+	// controller's default (15m).
+	// +optional
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s') && duration(self) <= duration('720h')",message="releaseStopDelay must be from 0 to 720h"
+	ReleaseStopDelay *metav1.Duration `json:"releaseStopDelay,omitempty"`
+
+	// ExpiryStopDelay is how long after its expiry the pods still using an
+	// expired reservation's claim are stopped, from 0 to 720h; the
+	// reservation itself stays, renewable, until expiryGrace has passed,
+	// and a delay longer than expiryGrace stops them at the deletion.
+	// Empty: the controller's default (24h).
+	// +optional
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s') && duration(self) <= duration('720h')",message="expiryStopDelay must be from 0 to 720h"
+	ExpiryStopDelay *metav1.Duration `json:"expiryStopDelay,omitempty"`
+
 	// Idle sets when a reservation counts as idle.
 	// +optional
 	Idle OpenGPUaaSIdle `json:"idle,omitempty"`

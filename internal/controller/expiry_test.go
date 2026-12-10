@@ -133,12 +133,18 @@ func TestPodUsesClaimAndOwnerNote(t *testing.T) {
 	if podUsesClaim(pod, "gpur-x") {
 		t.Error("podUsesClaim: a template of the same name is not the claim")
 	}
-	if note := ownerNote(pod); note != "" {
+	if note := ownerNote(pod, true); note != "" {
 		t.Errorf("ownerNote of a bare pod = %q", note)
 	}
 	pod.OwnerReferences = []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "ReplicaSet", Name: "web-7d", UID: "rs", Controller: ptr.To(true)}}
-	if note := ownerNote(pod); !strings.Contains(note, "ReplicaSet web-7d") || !strings.Contains(note, "cannot start without the claim") {
+	if note := ownerNote(pod, true); !strings.Contains(note, "ReplicaSet web-7d") || !strings.Contains(note, "cannot start without the claim") {
 		t.Errorf("ownerNote = %q", note)
+	}
+	// Decision 65: at an expiry's stop date the claim stays, so the
+	// replacement takes it and is stopped in turn, paced, until a renewal.
+	if note := ownerNote(pod, false); !strings.Contains(note, "ReplicaSet web-7d") || strings.Contains(note, "cannot start") ||
+		!strings.Contains(note, "its replacement takes the claim and is stopped too, within a minute, until the reservation is renewed; scale it down") {
+		t.Errorf("ownerNote at an expiry stop = %q", note)
 	}
 }
 
@@ -224,6 +230,121 @@ func TestNextDeleteAfter(t *testing.T) {
 	}
 }
 
+// TestStopDelayBounds (decision 65): both stop delays default (15m after a
+// release, 24h after an expiry), accept 0 to 720h and refuse the rest.
+func TestStopDelayBounds(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		release, expiry  *time.Duration
+		wantRel, wantExp time.Duration
+		bad              string
+	}{
+		{"defaults", nil, nil, 15 * time.Minute, 24 * time.Hour, ""},
+		{"zero", ptr.To(time.Duration(0)), ptr.To(time.Duration(0)), 0, 0, ""},
+		{"maximum", ptr.To(MaxStopDelay), ptr.To(MaxStopDelay), MaxStopDelay, MaxStopDelay, ""},
+		{"release too long", ptr.To(MaxStopDelay + time.Second), nil, 0, 0, "release stop delay must be between 0 and 720h0m0s"},
+		{"release negative", ptr.To(-time.Second), nil, 0, 0, "release stop delay must be between 0 and 720h0m0s"},
+		{"expiry too long", nil, ptr.To(MaxStopDelay + time.Second), 0, 0, "expiry stop delay must be between 0 and 720h0m0s"},
+		{"expiry negative", nil, ptr.To(-time.Second), 0, 0, "expiry stop delay must be between 0 and 720h0m0s"},
+	} {
+		cfg := Config{Pools: []string{"gpu.example.com"}, AllocationPodImage: "img", ReleaseStopDelay: tc.release, ExpiryStopDelay: tc.expiry}
+		err := cfg.Validate()
+		switch {
+		case tc.bad != "" && (err == nil || !strings.Contains(err.Error(), tc.bad)):
+			t.Errorf("%s: err = %v, want %q", tc.name, err, tc.bad)
+		case tc.bad == "" && err != nil:
+			t.Errorf("%s: %v", tc.name, err)
+		case tc.bad == "" && (*cfg.ReleaseStopDelay != tc.wantRel || *cfg.ExpiryStopDelay != tc.wantExp):
+			t.Errorf("%s: resolved to %s and %s, want %s and %s", tc.name, *cfg.ReleaseStopDelay, *cfg.ExpiryStopDelay, tc.wantRel, tc.wantExp)
+		}
+	}
+}
+
+// TestExpiryStopAt (decision 65): the pods of an expired reservation are
+// stopped the expiry stop delay after its expiry, never later than its
+// deletion date; the date only moves later once published and gives at
+// least the delay as notice from its first publication.
+func TestExpiryStopAt(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	at := func(d time.Duration) *metav1.Time {
+		m := metav1.NewTime(now.Add(d))
+		return &m
+	}
+	for _, tc := range []struct {
+		name        string
+		prev        *metav1.Time
+		publishedAt time.Time
+		expiresAt   time.Time
+		delay       time.Duration
+		deleteAfter time.Time
+		want        time.Time
+	}{
+		{"expires now, defaults", nil, time.Time{}, now, DefaultExpiryStopDelay, now.Add(72 * time.Hour), now.Add(24 * time.Hour)},
+		{"delay longer than the grace: at the deletion", nil, time.Time{}, now, 96 * time.Hour, now.Add(72 * time.Hour), now.Add(72 * time.Hour)},
+		{"delay equal to the grace", nil, time.Time{}, now, time.Hour, now.Add(time.Hour), now.Add(time.Hour)},
+		{"delay 0: at the expiry", nil, time.Time{}, now.Add(-time.Hour), 0, now.Add(time.Hour), now},
+		{"upgrade, expired two days ago: the delay as notice", nil, time.Time{}, now.Add(-48 * time.Hour), DefaultExpiryStopDelay, now.Add(24 * time.Hour), now.Add(24 * time.Hour)},
+		{"upgrade, deletion sooner than the notice", nil, time.Time{}, now.Add(-48 * time.Hour), DefaultExpiryStopDelay, now.Add(time.Hour), now.Add(time.Hour)},
+		{"published, delay lowered: stays", at(20 * time.Hour), now.Add(-4 * time.Hour), now.Add(-4 * time.Hour), time.Hour, now.Add(68 * time.Hour), now.Add(20 * time.Hour)},
+		{"published, delay raised: later", at(20 * time.Hour), now.Add(-4 * time.Hour), now.Add(-4 * time.Hour), 48 * time.Hour, now.Add(68 * time.Hour), now.Add(44 * time.Hour)},
+		{"passed and unchanged", at(-time.Minute), now.Add(-25 * time.Hour), now.Add(-25 * time.Hour), 24 * time.Hour, now.Add(47 * time.Hour), now.Add(-time.Minute)},
+	} {
+		got := ExpiryStopAt(tc.prev, tc.publishedAt, tc.expiresAt, tc.delay, tc.deleteAfter, now)
+		if !got.Equal(tc.want) {
+			t.Errorf("%s: ExpiryStopAt = %s, want %s", tc.name, got, tc.want)
+		}
+		if got.After(tc.deleteAfter) {
+			t.Errorf("%s: %s is after the deletion date %s", tc.name, got, tc.deleteAfter)
+		}
+	}
+}
+
+// TestReleaseStopAt (decision 65): a release stops the pods the release
+// stop delay after it, rounded up to the second, unless a stop date or
+// deletion date already published comes sooner.
+func TestReleaseStopAt(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 300_000_000, time.UTC)
+	sec := now.Truncate(time.Second)
+	at := func(d time.Duration) *metav1.Time {
+		m := metav1.NewTime(sec.Add(d))
+		return &m
+	}
+	for _, tc := range []struct {
+		name                  string
+		podsStopAt, deleteAft *metav1.Time
+		delay                 time.Duration
+		want                  time.Time
+	}{
+		{"active reservation, default delay", nil, nil, DefaultReleaseStopDelay, sec.Add(15*time.Minute + time.Second)},
+		{"delay 0: now, to the second", nil, nil, 0, sec.Add(time.Second)},
+		{"expired, its stop date sooner", at(5 * time.Minute), at(48 * time.Hour), DefaultReleaseStopDelay, sec.Add(5 * time.Minute)},
+		{"expired, its stop date later", at(20 * time.Hour), at(48 * time.Hour), DefaultReleaseStopDelay, sec.Add(15*time.Minute + time.Second)},
+		{"expired, its stop date passed", at(-time.Hour), at(48 * time.Hour), DefaultReleaseStopDelay, sec.Add(-time.Hour)},
+		{"deleted at its deletion date (or Reclaim now)", nil, at(-time.Second), DefaultReleaseStopDelay, sec.Add(-time.Second)},
+		{"a release date already published", at(3 * time.Minute), at(3 * time.Minute), DefaultReleaseStopDelay, sec.Add(3 * time.Minute)},
+	} {
+		ga := &v1alpha1.GPUReservation{Status: v1alpha1.GPUReservationStatus{PodsStopAt: tc.podsStopAt, DeleteAfter: tc.deleteAft}}
+		if got := ReleaseStopAt(ga, tc.delay, now); !got.Equal(tc.want) {
+			t.Errorf("%s: ReleaseStopAt = %s, want %s", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestStopWarningLead: the warning comes half the delay before the stop, at
+// most a day, as for the idle release; no delay, no warning.
+func TestStopWarningLead(t *testing.T) {
+	for d, want := range map[time.Duration]time.Duration{
+		0:                       0,
+		DefaultReleaseStopDelay: 7*time.Minute + 30*time.Second,
+		DefaultExpiryStopDelay:  12 * time.Hour,
+		72 * time.Hour:          24 * time.Hour,
+	} {
+		if got := StopWarningLead(d); got != want {
+			t.Errorf("StopWarningLead(%s) = %s, want %s", d, got, want)
+		}
+	}
+}
+
 func expiredAssignment(exp time.Time) *v1alpha1.GPUReservation {
 	e := metav1.NewTime(exp.Truncate(time.Second))
 	return &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Name: "a"}, Status: v1alpha1.GPUReservationStatus{ExpiresAt: &e, Phase: v1alpha1.PhaseReserved, Device: "gpu-0"}}
@@ -237,6 +358,9 @@ func newGraceReconciler(grace time.Duration) *GPUReservationReconciler {
 
 func TestApplyExpirySetsDeleteAfter(t *testing.T) {
 	r := newGraceReconciler(DefaultExpiryGrace)
+	// The pods stopped at the deletion (decision 65: a stop delay at least
+	// the grace), as before the stop delay existed.
+	r.setStopDelays(DefaultReleaseStopDelay, DefaultExpiryGrace)
 	now := time.Now()
 	ga := expiredAssignment(now.Add(-time.Minute))
 	orig := ga.DeepCopy()
@@ -487,20 +611,31 @@ func TestReleaseClaimStopDate(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name  string
-		grace time.Duration
+		delay time.Duration
 		exp   time.Duration
-		want  time.Duration
+		// stopAt is an expiry's stop date already published, from now.
+		stopAt time.Duration
+		want   time.Duration
 	}{
-		{"released before expiry", DefaultExpiryGrace, time.Hour, time.Hour + DefaultExpiryGrace},
-		{"released after expiry, no date yet", DefaultExpiryGrace, -time.Hour, DefaultExpiryGrace},
-		{"short grace, released after expiry", time.Minute, -time.Hour, time.Minute},
-		{"grace 0", 0, 3 * time.Second, 3 * time.Second},
+		// Decision 65: the release delay from the release, whatever the
+		// expiry and the grace (it was the expiry plus the grace).
+		{"released before expiry", DefaultReleaseStopDelay, 1000 * time.Hour, 0, DefaultReleaseStopDelay},
+		{"released after expiry, no date yet", DefaultReleaseStopDelay, -time.Hour, 0, DefaultReleaseStopDelay},
+		{"short delay", time.Minute, time.Hour, 0, time.Minute},
+		{"delay 0", 0, time.Hour, 0, 0},
+		{"expired, its stop date sooner", DefaultReleaseStopDelay, -time.Hour, 5 * time.Minute, 5 * time.Minute},
+		{"expired, its stop date later", DefaultReleaseStopDelay, -time.Hour, 20 * time.Hour, DefaultReleaseStopDelay},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := newGraceReconciler(tc.grace)
+			r := newGraceReconciler(DefaultExpiryGrace)
+			r.setStopDelays(tc.delay, DefaultExpiryStopDelay)
 			now := time.Now()
 			ga := expiredAssignment(now.Add(tc.exp))
 			ga.DeletionTimestamp = &metav1.Time{Time: now}
+			if tc.stopAt != 0 {
+				stop, del := metav1.NewTime(now.Add(tc.stopAt).Truncate(time.Second)), metav1.NewTime(now.Add(48*time.Hour).Truncate(time.Second))
+				ga.Status.Phase, ga.Status.PodsStopAt, ga.Status.DeleteAfter = v1alpha1.PhaseExpired, &stop, &del
+			}
 			res, done, err := r.releaseClaim(context.Background(), ga, claim.DeepCopy(), "")
 			if err != nil || done {
 				t.Fatalf("releaseClaim: done=%v err=%v", done, err)
@@ -514,18 +649,27 @@ func TestReleaseClaimStopDate(t *testing.T) {
 			if got := ga.Status.DeleteAfter.Sub(now); got < tc.want-2*time.Second || got > tc.want+2*time.Second {
 				t.Errorf("stop date in %s, want %s", got, tc.want)
 			}
+			// The exact stop time is published (decision 65).
+			if !ga.Status.PodsStopAt.Equal(ga.Status.DeleteAfter) {
+				t.Errorf("podsStopAt %v, want the stop date %s", ga.Status.PodsStopAt, ga.Status.DeleteAfter)
+			}
 			msg := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReleased).Message
-			if !strings.Contains(msg, "the controller stops them at "+ga.Status.DeleteAfter.UTC().Format(time.RFC3339)) {
-				t.Errorf("ClaimInUse message %q lacks the date", msg)
+			if !strings.Contains(msg, "the controller stops them at "+ga.Status.DeleteAfter.UTC().Format(time.RFC3339)+
+				"; the slice stays counted in the team's quota until then") {
+				t.Errorf("ClaimInUse message %q lacks the date or the quota", msg)
 			}
 			// Requeued at the date when it comes before the usual poll.
 			wantWait := min(inUseRequeue, max(time.Until(ga.Status.DeleteAfter.Time), publishedRequeue))
 			if res.RequeueAfter > wantWait+time.Second || res.RequeueAfter < wantWait-time.Second {
 				t.Errorf("RequeueAfter = %s, want about %s", res.RequeueAfter, wantWait)
 			}
-			// L4: the stored date stays, whatever the expiry or grace become.
+			if tc.want == 0 {
+				return // passed at once: acted on by the next reconcile
+			}
+			// L4: the stored date stays, whatever the expiry, grace or delay become.
 			stored := *ga.Status.DeleteAfter
 			r.setExpiryGrace(10 * DefaultExpiryGrace)
+			r.setStopDelays(10*DefaultReleaseStopDelay, DefaultExpiryStopDelay)
 			later := metav1.NewTime(now.Add(1000 * time.Hour))
 			ga.Status.ExpiresAt = &later
 			if _, _, err := r.releaseClaim(context.Background(), ga, claim.DeepCopy(), ""); err != nil {
@@ -534,22 +678,189 @@ func TestReleaseClaimStopDate(t *testing.T) {
 			if !ga.Status.DeleteAfter.Equal(&stored) {
 				t.Errorf("the stop date moved from %s to %s", stored, ga.Status.DeleteAfter)
 			}
+			// Nor earlier: a release delay lowered later (even to 0) does not
+			// pull in a date the release published (review of #191).
+			r.setStopDelays(0, DefaultExpiryStopDelay)
+			if _, _, err := r.releaseClaim(context.Background(), ga, claim.DeepCopy(), ""); err != nil {
+				t.Fatal(err)
+			}
+			if !ga.Status.DeleteAfter.Equal(&stored) || !ga.Status.PodsStopAt.Equal(&stored) {
+				t.Errorf("a lowered delay moved the stop date from %s to %s (podsStopAt %s)", stored, ga.Status.DeleteAfter, ga.Status.PodsStopAt)
+			}
 		})
+	}
+
+	// A release that was waiting before decision 65 (its date stored, no
+	// podsStopAt) takes the release delay when that is sooner.
+	r := newGraceReconciler(DefaultExpiryGrace)
+	now := time.Now()
+	ga := expiredAssignment(now.Add(time.Hour))
+	ga.DeletionTimestamp = &metav1.Time{Time: now.Add(-time.Hour)}
+	old := metav1.NewTime(now.Add(70 * time.Hour).Truncate(time.Second))
+	ga.Status.DeleteAfter = &old
+	setCondition(ga, v1alpha1.ConditionReleased, metav1.ConditionFalse, v1alpha1.ReasonClaimInUse, "waiting")
+	if _, _, err := r.releaseClaim(context.Background(), ga, claim.DeepCopy(), ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := ga.Status.DeleteAfter.Sub(now); got > DefaultReleaseStopDelay+2*time.Second || !ga.Status.PodsStopAt.Equal(ga.Status.DeleteAfter) {
+		t.Errorf("a pre-65 release: stop date in %s (podsStopAt %v), want the release delay", got, ga.Status.PodsStopAt)
 	}
 }
 
 // TestStopConsumersOnlyWhileDeleting (M1): an assignment that is not being
-// deleted never stops a pod, whatever its date. The reconciler has no
-// client: any API call would panic.
+// deleted never stops a pod, whatever its date, unless it is expired and
+// its own stop date (status.podsStopAt, decision 65) has passed before its
+// deletion date. The reconciler has no client: any API call would panic.
 func TestStopConsumersOnlyWhileDeleting(t *testing.T) {
 	r := newGraceReconciler(0)
-	ga := expiredAssignment(time.Now().Add(-1000 * time.Hour))
-	past := metav1.NewTime(time.Now().Add(-time.Hour))
-	ga.Status.DeleteAfter = &past
-	claim := &resourcev1.ResourceClaim{Status: resourcev1.ResourceClaimStatus{ReservedFor: []resourcev1.ResourceClaimConsumerReference{podEntry("web", "w")}}}
-	res, done, err := r.stopConsumers(context.Background(), ga, claim, "", []string{"web"}, past.Time)
-	if err != nil || done || res.RequeueAfter != 0 || len(ga.Status.Conditions) != 0 {
-		t.Errorf("stopConsumers on an assignment not being deleted: res=%v done=%v err=%v conditions=%v", res, done, err, ga.Status.Conditions)
+	now := time.Now()
+	at := func(d time.Duration) *metav1.Time {
+		m := metav1.NewTime(now.Add(d))
+		return &m
+	}
+	for _, tc := range []struct {
+		name                    string
+		phase                   v1alpha1.GPUReservationPhase
+		deleteAfter, podsStopAt *metav1.Time
+	}{
+		{"deletion date passed, no stop date", v1alpha1.PhaseExpired, at(-time.Hour), nil},
+		{"stop date ahead", v1alpha1.PhaseExpired, at(time.Hour), at(time.Minute)},
+		{"stop date at the deletion date: the deletion stops them", v1alpha1.PhaseExpired, at(-time.Hour), at(-time.Hour)},
+		{"not expired", v1alpha1.PhaseReserved, at(time.Hour), at(-time.Minute)},
+	} {
+		ga := expiredAssignment(now.Add(-1000 * time.Hour))
+		ga.Status.Phase, ga.Status.DeleteAfter, ga.Status.PodsStopAt = tc.phase, tc.deleteAfter, tc.podsStopAt
+		claim := &resourcev1.ResourceClaim{Status: resourcev1.ResourceClaimStatus{ReservedFor: []resourcev1.ResourceClaimConsumerReference{podEntry("web", "w")}}}
+		res, done, err := r.stopConsumers(context.Background(), ga, claim, "", []string{"web"}, now.Add(-time.Hour))
+		if err != nil || done || res.RequeueAfter != 0 || len(ga.Status.Conditions) != 0 {
+			t.Errorf("%s: stopConsumers on an assignment not being deleted: res=%v done=%v err=%v conditions=%v", tc.name, res, done, err, ga.Status.Conditions)
+		}
+	}
+}
+
+// TestApplyExpirySetsPodsStopAt (decision 65): an expired reservation that
+// held a device publishes when its pods are stopped, the expiry stop delay
+// after its expiry and before its deletion date, and says that it stays
+// renewable and counted until the deletion; the date only moves later, is
+// capped by the deletion date and goes with a renewal, with its warning.
+func TestApplyExpirySetsPodsStopAt(t *testing.T) {
+	r := newGraceReconciler(DefaultExpiryGrace)
+	now := time.Now()
+	ga := expiredAssignment(now.Add(-time.Minute))
+	r.applyExpiry(ga, true)
+	if ga.Status.PodsStopAt == nil || ga.Status.DeleteAfter == nil {
+		t.Fatalf("podsStopAt %v, deleteAfter %v, want both", ga.Status.PodsStopAt, ga.Status.DeleteAfter)
+	}
+	stop, del := ga.Status.PodsStopAt.Time, ga.Status.DeleteAfter.Time
+	if want := now.Add(DefaultExpiryStopDelay); stop.Before(want.Add(-time.Second)) || stop.After(want.Add(2*time.Second)) {
+		t.Errorf("podsStopAt %s, want about %s (the delay from the first publication)", stop, want)
+	}
+	if !stop.Before(del) {
+		t.Errorf("podsStopAt %s not before deleteAfter %s", stop, del)
+	}
+	c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionExpired)
+	text := func(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+	// A renewal cancels the stop too (review of #191).
+	if want := "unless renewed, the pods still using claim gpur-a are stopped at " + text(stop) + " and it will be deleted at " + text(del) +
+		"; its slice stays counted in the team's quota until then"; c == nil || !strings.Contains(c.Message, want) {
+		t.Errorf("Expired condition = %+v", c)
+	}
+
+	// Read back: it stays; a lower delay moves nothing earlier.
+	stored := ga.DeepCopy()
+	stored.Status.Conditions[0].LastTransitionTime = metav1.NewTime(stored.Status.Conditions[0].LastTransitionTime.Truncate(time.Second))
+	next := stored.DeepCopy()
+	r.applyExpiry(next, true)
+	r.setStopDelays(DefaultReleaseStopDelay, 0)
+	lowered := stored.DeepCopy()
+	r.applyExpiry(lowered, true)
+	for _, g := range []*v1alpha1.GPUReservation{next, lowered} {
+		if !g.Status.PodsStopAt.Equal(stored.Status.PodsStopAt) {
+			t.Errorf("the stop date moved from %s to %s", stored.Status.PodsStopAt, g.Status.PodsStopAt)
+		}
+	}
+	// A delay longer than the grace: the pods stop at the deletion.
+	r.setStopDelays(DefaultReleaseStopDelay, 10*DefaultExpiryGrace)
+	raised := stored.DeepCopy()
+	r.applyExpiry(raised, true)
+	if !raised.Status.PodsStopAt.Equal(raised.Status.DeleteAfter) {
+		t.Errorf("podsStopAt %s, want the deletion date %s", raised.Status.PodsStopAt, raised.Status.DeleteAfter)
+	}
+	if c := meta.FindStatusCondition(raised.Status.Conditions, v1alpha1.ConditionExpired); !strings.Contains(c.Message, "the pods still using claim gpur-a are stopped then; its slice stays counted in the team's quota until then") {
+		t.Errorf("Expired message %q", c.Message)
+	}
+
+	// Renewed: the date and its warning go with the flag.
+	renewed := stored.DeepCopy()
+	setCondition(renewed, v1alpha1.ConditionPodsStopWarning, metav1.ConditionTrue, v1alpha1.ReasonStopSoon, "warned")
+	later := metav1.NewTime(now.Add(time.Hour))
+	renewed.Status.ExpiresAt = &later
+	r.applyExpiry(renewed, false)
+	if renewed.Status.PodsStopAt != nil || meta.FindStatusCondition(renewed.Status.Conditions, v1alpha1.ConditionPodsStopWarning) != nil {
+		t.Errorf("after renewal: podsStopAt %v, conditions %v", renewed.Status.PodsStopAt, renewed.Status.Conditions)
+	}
+
+	// No device held: no pods, no stop date.
+	unplaced := expiredAssignment(now.Add(-time.Minute))
+	unplaced.Status.Device, unplaced.Status.Phase = "", v1alpha1.PhasePending
+	r.applyExpiry(unplaced, true)
+	if unplaced.Status.PodsStopAt != nil {
+		t.Errorf("unplaced: podsStopAt %v, want none", unplaced.Status.PodsStopAt)
+	}
+}
+
+// TestWarnBeforeStop (decision 65): the users are warned once, half the
+// delay (at most a day) before the stop date, while pods use the claim.
+func TestWarnBeforeStop(t *testing.T) {
+	rec := record.NewFakeRecorder(8)
+	r := &GPUReservationReconciler{recorder: rec}
+	now := time.Now().Truncate(time.Second)
+	stop := metav1.NewTime(now.Add(20 * time.Hour))
+	ga := expiredAssignment(now.Add(-4 * time.Hour))
+	ga.Status.Phase, ga.Status.PodsStopAt, ga.Status.Consumers = v1alpha1.PhaseExpired, &stop, []string{"web"}
+	del := metav1.NewTime(now.Add(68 * time.Hour))
+	ga.Status.DeleteAfter = &del
+
+	// Before the lead (12 hours for a day): nothing, the wait to it.
+	if w := r.warnBeforeStop(ga, DefaultExpiryStopDelay, now); w != 8*time.Hour {
+		t.Errorf("wait = %s, want 8h", w)
+	}
+	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionPodsStopWarning); c != nil || len(rec.Events) != 0 {
+		t.Fatalf("warned before the lead: %+v, %d events", c, len(rec.Events))
+	}
+	// Within it: once, whatever the reconciles.
+	for _, at := range []time.Time{stop.Add(-time.Hour), stop.Add(-30 * time.Minute)} {
+		if w := r.warnBeforeStop(ga, DefaultExpiryStopDelay, at); w != 0 {
+			t.Errorf("wait = %s within the lead", w)
+		}
+	}
+	if !hasCondition(ga, v1alpha1.ConditionPodsStopWarning, metav1.ConditionTrue, v1alpha1.ReasonStopSoon) {
+		t.Fatalf("conditions %+v, want PodsStopWarning True", ga.Status.Conditions)
+	}
+	msg := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionPodsStopWarning).Message
+	want := "unless renewed, the pods still using claim gpur-a are stopped at " + stop.UTC().Format(time.RFC3339) + " unless they stop first"
+	if !strings.Contains(msg, want) || !strings.Contains(msg, "counted in the team's quota until its deletion at "+del.UTC().Format(time.RFC3339)) {
+		t.Errorf("message %q, want %q and the quota until the deletion", msg, want)
+	}
+	if n := len(rec.Events); n != 1 {
+		t.Fatalf("%d events, want 1", n)
+	}
+	if e := <-rec.Events; !strings.HasPrefix(e, "Warning "+eventPodsStopSoon+" ") {
+		t.Errorf("event %q", e)
+	}
+
+	// No pod uses the claim, or no delay: no warning.
+	for _, tc := range []struct {
+		name      string
+		consumers []string
+		delay     time.Duration
+	}{{"no pods", nil, DefaultExpiryStopDelay}, {"no delay", []string{"web"}, 0}} {
+		g := ga.DeepCopy()
+		g.Status.Conditions, g.Status.Consumers = nil, tc.consumers
+		r.warnBeforeStop(g, tc.delay, stop.Add(-time.Second))
+		if len(g.Status.Conditions) != 0 || len(rec.Events) != 0 {
+			t.Errorf("%s: conditions %v, %d events", tc.name, g.Status.Conditions, len(rec.Events))
+		}
 	}
 }
 
@@ -986,23 +1297,27 @@ func TestDeleteExpiredLosesToRenewal(t *testing.T) {
 	})
 }
 
-// TestReleaseBeforeExpiryStopsPods (M2, L3, L4): an assignment deleted by
-// its user before its expiry, with a pod still using its claim, waits with
-// ClaimInUse and a stored stop date (with grace 0, its expiry); a later spec
-// change does not move that date; the controller requeues at it and then
-// stops the pod. The claim lacks the scheduler's delete-protection
-// finalizer, so it is not deleted before the pod is gone.
+// TestReleaseBeforeExpiryStopsPods (M2, L3, L4, decision 65): an assignment
+// deleted by its user before its expiry, with a pod still using its claim,
+// waits with ClaimInUse and a stored stop date, the release stop delay
+// after the release (6s here; not the expiry plus the grace), published in
+// status.podsStopAt; a Warning PodsStopSoon comes once, half the delay
+// before it; a later spec change does not move that date; the controller
+// requeues at it and then stops the pod. The claim lacks the scheduler's
+// delete-protection finalizer, so it is not deleted before the pod is gone.
 func TestReleaseBeforeExpiryStopsPods(t *testing.T) {
-	testReconciler.setExpiryGrace(0)
-	t.Cleanup(func() { testReconciler.setExpiryGrace(DefaultExpiryGrace) })
+	const delay = 6 * time.Second
+	testReconciler.setStopDelays(delay, DefaultExpiryStopDelay)
+	t.Cleanup(func() { testReconciler.setStopDelays(DefaultReleaseStopDelay, DefaultExpiryStopDelay) })
 	ctx := testCtx(t)
 	ns := newNamespace(t, true)
-	ga := createAssignment(t, ns, "released", 20*time.Second)
+	ga := createAssignment(t, ns, "released", time.Hour)
 	reserve(t, ga)
 	user := createPod(t, consumerPod(ns, "user", ClaimName(ga.Name)))
 	updateClaimStatus(t, ga, func(c *resourcev1.ResourceClaim) {
 		c.Status.ReservedFor = append(c.Status.ReservedFor, podEntry(user.Name, user.UID))
 	})
+	released := time.Now()
 	if err := k8sClient.Delete(ctx, ga.DeepCopy()); err != nil {
 		t.Fatal(err)
 	}
@@ -1010,11 +1325,21 @@ func TestReleaseBeforeExpiryStopsPods(t *testing.T) {
 		return g.Status.DeleteAfter != nil && hasCondition(g, v1alpha1.ConditionReleased, metav1.ConditionFalse, v1alpha1.ReasonClaimInUse)
 	})
 	date := waiting.Status.DeleteAfter.Time
-	if !date.Equal(waiting.Status.ExpiresAt.Time) {
-		t.Errorf("stop date %s, want the expiry %s (grace 0)", date, waiting.Status.ExpiresAt)
+	if earliest := released.Add(delay).Truncate(time.Second); date.Before(earliest) || date.After(earliest.Add(3*time.Second)) {
+		t.Errorf("stop date %s, want the release delay after the release, about %s", date, earliest)
+	}
+	if !waiting.Status.PodsStopAt.Equal(waiting.Status.DeleteAfter) {
+		t.Errorf("podsStopAt %v, want the stop date %s", waiting.Status.PodsStopAt, date)
 	}
 	if msg := meta.FindStatusCondition(waiting.Status.Conditions, v1alpha1.ConditionReleased).Message; !strings.Contains(msg, date.UTC().Format(time.RFC3339)) {
 		t.Errorf("ClaimInUse message %q lacks the stop date", msg)
+	}
+	waitForEvent(t, ga, corev1.EventTypeWarning, eventPodsStopSoon)
+	warned := waitForAssignment(t, ga, "PodsStopWarning True", func(g *v1alpha1.GPUReservation) bool {
+		return hasCondition(g, v1alpha1.ConditionPodsStopWarning, metav1.ConditionTrue, v1alpha1.ReasonStopSoon)
+	})
+	if at := meta.FindStatusCondition(warned.Status.Conditions, v1alpha1.ConditionPodsStopWarning).LastTransitionTime; at.Time.Before(date.Add(-StopWarningLead(delay) - time.Second)) {
+		t.Errorf("warned at %s, more than the lead %s before the stop date %s", at, StopWarningLead(delay), date)
 	}
 	// L4: a terminating assignment's date does not follow its spec.
 	if err := updateAssignment(ctx, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration = &metav1.Duration{Duration: time.Second} }); err != nil {
@@ -1068,6 +1393,231 @@ func TestReleaseBeforeExpiryStopsPods(t *testing.T) {
 	if n := countEvents(t, ga, corev1.EventTypeNormal, eventPodStopped); n != 1 {
 		t.Errorf("%s events = %d, want 1", eventPodStopped, n)
 	}
+	if n := countEvents(t, ga, corev1.EventTypeWarning, eventPodsStopSoon); n != 1 {
+		t.Errorf("%s events = %d, want 1 (once, not at each reconcile)", eventPodsStopSoon, n)
+	}
+}
+
+// TestExpiryStopsPodsBeforeDeletion (decision 65): with an expiry stop delay
+// (4s) shorter than the grace (1h), an expired reservation publishes its
+// stop date in status.podsStopAt before its deletion date, warns once
+// (PodsStopWarning, a Warning PodsStopSoon half the delay before), and at
+// that date the controller stops the pods using its claim while the
+// reservation stays, Expired and renewable, with its claim allocated and
+// reserved (still counted in the quota) until its deletion date. A
+// renewal then clears the stop date and its warning.
+func TestExpiryStopsPodsBeforeDeletion(t *testing.T) {
+	const delay = 4 * time.Second
+	testReconciler.setExpiryGrace(time.Hour)
+	testReconciler.setStopDelays(DefaultReleaseStopDelay, delay)
+	t.Cleanup(func() {
+		testReconciler.setExpiryGrace(DefaultExpiryGrace)
+		testReconciler.setStopDelays(DefaultReleaseStopDelay, DefaultExpiryStopDelay)
+	})
+	ctx := testCtx(t)
+	stoppedBefore := counterValue(t, expiryPodsStopped, testDeviceClass)
+	ns := newNamespace(t, true)
+	ga := createAssignment(t, ns, "stops", time.Hour)
+	reserve(t, ga)
+	claimName := ClaimName(ga.Name)
+	updateClaim(t, ga, func(c *resourcev1.ResourceClaim) { controllerutil.AddFinalizer(c, resourcev1.Finalizer) })
+	user := createPod(t, consumerPod(ns, "user", claimName))
+	bystander := createPod(t, plainPod(ns, "bystander"))
+	updateClaimStatus(t, ga, func(c *resourcev1.ResourceClaim) {
+		c.Status.ReservedFor = append(c.Status.ReservedFor, podEntry(user.Name, user.UID))
+	})
+	waitForAssignment(t, ga, "the pod listed", func(g *v1alpha1.GPUReservation) bool { return slices.Contains(g.Status.Consumers, user.Name) })
+
+	if err := updateAssignment(ctx, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration = &metav1.Duration{Duration: time.Second} }); err != nil {
+		t.Fatal(err)
+	}
+	expired := waitForAssignment(t, ga, "Expired with a stop date and a deletion date", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.Phase == v1alpha1.PhaseExpired && g.Status.PodsStopAt != nil && g.Status.DeleteAfter != nil
+	})
+	stop, del := expired.Status.PodsStopAt.Time, expired.Status.DeleteAfter.Time
+	if !stop.Before(del) || del.Sub(stop) < 50*time.Minute {
+		t.Errorf("podsStopAt %s, deleteAfter %s: want the stop about an hour before the deletion", stop, del)
+	}
+	msg := meta.FindStatusCondition(expired.Status.Conditions, v1alpha1.ConditionExpired).Message
+	if !strings.Contains(msg, "are stopped at "+stop.UTC().Format(time.RFC3339)) || !strings.Contains(msg, "its slice stays counted in the team's quota until then") {
+		t.Errorf("Expired message %q", msg)
+	}
+	waitForEvent(t, ga, corev1.EventTypeWarning, eventPodsStopSoon)
+
+	// At the stop date: the pod is stopped with its own grace period, the
+	// reservation and its claim stay.
+	eventually(t, time.Until(stop)+waitTimeout, "the consumer is terminating", func(ctx context.Context) (bool, string) {
+		var cur corev1.Pod
+		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(user), &cur); err != nil {
+			return false, err.Error()
+		}
+		return !cur.DeletionTimestamp.IsZero() && ptr.Deref(cur.DeletionGracePeriodSeconds, -1) == 17,
+			fmt.Sprintf("deletion=%v grace=%v", cur.DeletionTimestamp, cur.DeletionGracePeriodSeconds)
+	})
+	waitForEvent(t, ga, corev1.EventTypeNormal, eventPodStopped)
+	consistently(t, 2*time.Second, "the reservation and its claim kept until the deletion date", func(ctx context.Context) string {
+		g, err := getAssignment(ctx, ga)
+		if err != nil || !g.DeletionTimestamp.IsZero() || g.Status.Phase != v1alpha1.PhaseExpired {
+			return fmt.Sprintf("assignment: %v, deletion %v, phase %s", err, g.DeletionTimestamp, g.Status.Phase)
+		}
+		c, err := getClaim(ctx, ga)
+		if err != nil || !c.DeletionTimestamp.IsZero() || c.Status.Allocation == nil || ourEntry(c, ga) == nil {
+			return fmt.Sprintf("claim: %v, deletion %v, allocated %v", err, c.DeletionTimestamp, c.Status.Allocation != nil)
+		}
+		return podsUntouched(ctx, bystander)
+	})
+	if got := counterValue(t, expiryPodsStopped, testDeviceClass) - stoppedBefore; got != 1 {
+		t.Errorf("%s grew by %v, want 1", metricExpiryPodsStopped, got)
+	}
+	if n := countEvents(t, ga, corev1.EventTypeWarning, eventPodsStopSoon); n != 1 {
+		t.Errorf("%s events = %d, want 1", eventPodsStopSoon, n)
+	}
+
+	// The kubelet ends the pod; a renewal clears the stop date and its warning.
+	if err := clientAs(t, nodeIdentity).Delete(ctx, user, client.GracePeriodSeconds(0)); err != nil && !apierrors.IsNotFound(err) {
+		t.Fatal(err)
+	}
+	removeEntry(t, ga, user.UID)
+	if err := updateAssignment(ctx, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration = &metav1.Duration{Duration: 2 * time.Hour} }); err != nil {
+		t.Fatal(err)
+	}
+	waitForAssignment(t, ga, "renewed: no stop date, no warning", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.PodsStopAt == nil && g.Status.DeleteAfter == nil && g.Status.Phase == v1alpha1.PhaseReserved &&
+			meta.FindStatusCondition(g.Status.Conditions, v1alpha1.ConditionPodsStopWarning) == nil
+	})
+}
+
+// TestExpiryStopLosesToRenewal (review of #191, as L3 for the deletion): the
+// expiry stop acts only on the version the reconcile read, checked against
+// the API server; a renewal written in between wins, nothing is stopped, and
+// the reconcile looks again shortly.
+func TestExpiryStopLosesToRenewal(t *testing.T) {
+	ctx := testCtx(t)
+	ns := newNamespace(t, true)
+	ga := createAssignment(t, ns, "renewed-stop", time.Hour)
+	reserve(t, ga)
+	user := createPod(t, consumerPod(ns, "user", ClaimName(ga.Name)))
+	updateClaimStatus(t, ga, func(c *resourcev1.ResourceClaim) {
+		c.Status.ReservedFor = append(c.Status.ReservedFor, podEntry(user.Name, user.UID))
+	})
+	stale, err := getAssignment(ctx, ga)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := updateAssignment(ctx, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration = &metav1.Duration{Duration: 2 * time.Hour} }); err != nil {
+		t.Fatal(err)
+	}
+	// As a reconcile that read the reservation expired, past its stop date
+	// and before its deletion date, just before the renewal.
+	now := time.Now()
+	past, later := metav1.NewTime(now.Add(-time.Minute).Truncate(time.Second)), metav1.NewTime(now.Add(time.Hour).Truncate(time.Second))
+	stale.Status.Phase, stale.Status.PodsStopAt, stale.Status.DeleteAfter = v1alpha1.PhaseExpired, &past, &later
+	stale.Status.Consumers = []string{user.Name}
+	claim, err := getClaim(ctx, ga)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := testReconciler.expiryStop(ctx, stale, claim, past.DeepCopy(), now); d != conflictRequeue {
+		t.Errorf("expiryStop with a stale version: requeue %s, want %s", d, conflictRequeue)
+	}
+	if msg := podsUntouched(ctx, user); msg != "" {
+		t.Errorf("a renewal written in between: %s", msg)
+	}
+}
+
+// TestExpiryStopPacesLaterPods (lab gate of #191): past an expiry's stop
+// date, pods made since (a Deployment's replacements) are stopped at the
+// paced re-check, not as soon as they take the claim, and each such stop is
+// recorded on the pod only. Recorded on the reservation too, a replacement
+// stopped about once a second drained the event recorder's spam filter (25
+// events per object and type, then one per 5 minutes) and the
+// DeletedAfterExpiry event was lost.
+func TestExpiryStopPacesLaterPods(t *testing.T) {
+	const pods = 30
+	testReconciler.setExpiryGrace(time.Hour)
+	testReconciler.setStopDelays(DefaultReleaseStopDelay, 2*time.Second)
+	t.Cleanup(func() {
+		testReconciler.setExpiryGrace(DefaultExpiryGrace)
+		testReconciler.setStopDelays(DefaultReleaseStopDelay, DefaultExpiryStopDelay)
+	})
+	ctx := testCtx(t)
+	ns := newNamespace(t, true)
+	ga := createAssignment(t, ns, "paced", time.Hour)
+	reserve(t, ga)
+	claimName := ClaimName(ga.Name)
+	updateClaim(t, ga, func(c *resourcev1.ResourceClaim) { controllerutil.AddFinalizer(c, resourcev1.Finalizer) })
+	if err := updateAssignment(ctx, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration = &metav1.Duration{Duration: time.Second} }); err != nil {
+		t.Fatal(err)
+	}
+	expired := waitForAssignment(t, ga, "Expired with a stop date", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.Phase == v1alpha1.PhaseExpired && g.Status.PodsStopAt != nil && g.Status.DeleteAfter != nil
+	})
+	time.Sleep(time.Until(expired.Status.PodsStopAt.Add(time.Second)))
+
+	// Replacements made after the stop date take the claim.
+	var later []*corev1.Pod
+	for i := range pods {
+		later = append(later, createPod(t, consumerPod(ns, fmt.Sprintf("replacement-%d", i), claimName)))
+	}
+	updateClaimStatus(t, ga, func(c *resourcev1.ResourceClaim) {
+		for _, p := range later {
+			c.Status.ReservedFor = append(c.Status.ReservedFor, podEntry(p.Name, p.UID))
+		}
+	})
+	terminating := func(ctx context.Context) (int, error) {
+		n := 0
+		for _, p := range later {
+			var cur corev1.Pod
+			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(p), &cur); err != nil {
+				return 0, err
+			}
+			if !cur.DeletionTimestamp.IsZero() {
+				n++
+			}
+		}
+		return n, nil
+	}
+	time.Sleep(2 * time.Second)
+	if n, err := terminating(ctx); err != nil || n != 0 {
+		t.Errorf("2s after they took the claim: %d of %d pods stopping (%v), want none before the paced re-check (%s)", n, pods, err, minStopRequeue)
+	}
+	eventually(t, maxStopRequeue+waitTimeout, "the later pods stopped at the paced re-check", func(ctx context.Context) (bool, string) {
+		n, err := terminating(ctx)
+		return err == nil && n == pods, fmt.Sprintf("%d of %d stopping, %v", n, pods, err)
+	})
+
+	// The deletion date (moved to now, as an administrator would, with no
+	// grace to move it later again): the reservation's DeletedAfterExpiry
+	// event is recorded.
+	testReconciler.setExpiryGrace(0)
+	setDeleteAfter(t, ga, time.Now().Add(-time.Second))
+	waitForEvent(t, ga, corev1.EventTypeNormal, eventDeletedAfterExpiry)
+	if n := countEvents(t, ga, corev1.EventTypeNormal, eventPodStopped); n != 0 {
+		t.Errorf("%d %s events on the reservation for pods made after the stop date, want none", n, eventPodStopped)
+	}
+	for _, p := range later {
+		if n, err := podEvents(ctx, p, eventPodStopped); err != nil || n != 1 {
+			t.Errorf("pod %s: %d %s events (%v), want 1", p.Name, n, eventPodStopped, err)
+		}
+	}
+
+	// The kubelet ends the pods; the reservation is removed from the claim.
+	kubelet := clientAs(t, nodeIdentity)
+	for _, p := range later {
+		if err := kubelet.Delete(ctx, p, client.GracePeriodSeconds(0)); err != nil && !apierrors.IsNotFound(err) {
+			t.Fatal(err)
+		}
+	}
+	updateClaimStatus(t, ga, func(c *resourcev1.ResourceClaim) {
+		c.Status.ReservedFor = slices.DeleteFunc(c.Status.ReservedFor, func(r resourcev1.ResourceClaimConsumerReference) bool {
+			return r.Resource == "pods"
+		})
+	})
+	eventually(t, waitTimeout, "allocation cleared", func(ctx context.Context) (bool, string) {
+		c, err := getClaim(ctx, ga)
+		return err == nil && c.Status.Allocation == nil, fmt.Sprintf("%v, reservedFor=%v", err, c.Status.ReservedFor)
+	})
+	updateClaim(t, ga, func(c *resourcev1.ResourceClaim) { controllerutil.RemoveFinalizer(c, resourcev1.Finalizer) })
 }
 
 // stubClient is a client whose reads and writes are replaced one by one; any

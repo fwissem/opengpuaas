@@ -179,6 +179,7 @@ func (r *GPUReservationReconciler) reclaimNow(ctx context.Context, ga *v1alpha1.
 		return false
 	}
 	ga.Status.DeleteAfter = &metav1.Time{Time: at}
+	ga.Status.PodsStopAt = &metav1.Time{Time: at}
 	c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReclaimed)
 	msg := fmt.Sprintf("%s; the controller stops pods %s, which use claim %s, now", c.Message, strings.Join(consumers, ", "), claimName)
 	setCondition(ga, v1alpha1.ConditionReleased, metav1.ConditionFalse, v1alpha1.ReasonReclaimed, msg)

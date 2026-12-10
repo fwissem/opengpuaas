@@ -238,6 +238,12 @@ const (
 	// device was always published. Nothing is deleted or placed again; the
 	// reservation counts until deleted and cannot be renewed while False.
 	ConditionDevicePublished = "DevicePublished"
+	// ConditionPodsStopWarning is True (StopSoon) once the users were warned
+	// that the pods still using the claim are stopped at status.podsStopAt:
+	// a lead before that date (half the stop delay, at most a day), and only
+	// while pods use the claim. It is set once, with a Warning event, and
+	// removed with the date (a renewal). Absent until the warning.
+	ConditionPodsStopWarning = "PodsStopWarning"
 	// ConditionCardHealthy is False on a Reserved reservation whose card the
 	// driver reports unhealthy (a NoSchedule or NoExecute taint on a device
 	// of the card: MemoryErrors, OffBus, Other) or of which no device is
@@ -357,6 +363,9 @@ const (
 	ReasonMarkingTooLarge = "MarkingTooLarge"
 	// ReasonClaimInUse means pods still use the claim of a deleted assignment.
 	ReasonClaimInUse = "ClaimInUse"
+	// ReasonStopSoon (PodsStopWarning True): the pods still using the claim
+	// are stopped at status.podsStopAt, within the warning lead.
+	ReasonStopSoon = "StopSoon"
 	// ReasonWaitingForClaimDeletion means the reservation is removed and the
 	// claim is being deleted.
 	ReasonWaitingForClaimDeletion = "WaitingForClaimDeletion"
@@ -617,6 +626,17 @@ type GPUReservationStatus struct {
 	// still use the claim and releases the claim.
 	// +optional
 	DeleteAfter *metav1.Time `json:"deleteAfter,omitempty"`
+
+	// PodsStopAt is when the controller stops the pods that still use the
+	// claim (decision 65). After a release: the release plus the
+	// controller's --release-stop-delay, or an earlier stop date already
+	// published. After an expiry: expiresAt plus --expiry-stop-delay, at
+	// most deleteAfter; the reservation stays, renewable and counted in its
+	// team's quota, until deleteAfter. An expiry's date only moves later
+	// once published, and a renewal clears it. Absent when no stop is
+	// scheduled.
+	// +optional
+	PodsStopAt *metav1.Time `json:"podsStopAt,omitempty"`
 
 	// Consumers lists the pods currently using the claim.
 	// +optional

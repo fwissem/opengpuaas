@@ -470,6 +470,10 @@ func (in *GPUReservationStatus) DeepCopyInto(out *GPUReservationStatus) {
 		in, out := &in.DeleteAfter, &out.DeleteAfter
 		*out = (*in).DeepCopy()
 	}
+	if in.PodsStopAt != nil {
+		in, out := &in.PodsStopAt, &out.PodsStopAt
+		*out = (*in).DeepCopy()
+	}
 	if in.Consumers != nil {
 		in, out := &in.Consumers, &out.Consumers
 		*out = make([]string, len(*in))
@@ -1354,6 +1358,16 @@ func (in *OpenGPUaaSSpec) DeepCopyInto(out *OpenGPUaaSSpec) {
 	}
 	if in.ExpiryGrace != nil {
 		in, out := &in.ExpiryGrace, &out.ExpiryGrace
+		*out = new(v1.Duration)
+		**out = **in
+	}
+	if in.ReleaseStopDelay != nil {
+		in, out := &in.ReleaseStopDelay, &out.ReleaseStopDelay
+		*out = new(v1.Duration)
+		**out = **in
+	}
+	if in.ExpiryStopDelay != nil {
+		in, out := &in.ExpiryStopDelay, &out.ExpiryStopDelay
 		*out = new(v1.Duration)
 		**out = **in
 	}

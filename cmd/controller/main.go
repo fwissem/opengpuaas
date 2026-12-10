@@ -35,6 +35,8 @@ func main() {
 		tolerations    string
 		policyParams   string
 		expiryGrace    time.Duration
+		releaseStop    time.Duration
+		expiryStop     time.Duration
 		activityUUID   string
 		cfg            controller.Config
 	)
@@ -68,6 +70,10 @@ func main() {
 		"Make a packed claim prefer first, on its preferred card, the free device that leaves the most larger shapes available, then the lowest position (needs --position-attribute). Default: on when --position-attribute is set, off otherwise.")
 	flag.DurationVar(&expiryGrace, "expiry-grace", controller.DefaultExpiryGrace,
 		"How long after its expiry an assignment is deleted, from 0 (at expiry) to 720h. At that time the controller stops the pods that still use its claim, releases the claim and deletes the assignment; until then it can be renewed.")
+	flag.DurationVar(&releaseStop, "release-stop-delay", controller.DefaultReleaseStopDelay,
+		"How long after a release (the reservation deleted) the controller stops the pods that still use its claim, from 0 (at once) to 720h; the slice stays counted in the team's quota until they stop. The portal takes the same value.")
+	flag.DurationVar(&expiryStop, "expiry-stop-delay", controller.DefaultExpiryStopDelay,
+		"How long after its expiry the controller stops the pods that still use an assignment's claim, from 0 to 720h, at the latest at the deletion (--expiry-grace); the assignment itself stays, renewable and counted in the team's quota, until its deletion.")
 	flag.StringVar(&cfg.Activity.Source, "activity-source", controller.ActivityNone,
 		"Where the controller reads GPU usage (status.usage, the Idle condition): none (nothing is measured), prometheus (the NVIDIA DCGM exporter's series through --activity-url, with the controller's ServiceAccount token) or simulated (the ConfigMap opengpuaas-sim-activity of the namespace of --policy-params, for development clusters only).")
 	flag.StringVar(&cfg.Activity.URL, "activity-url", usage.DefaultPrometheusURL,
@@ -88,6 +94,7 @@ func main() {
 	cfg.Pools = controller.ParsePools(pools)
 	cfg.AllocationPodTolerationKeys = controller.ParseTolerationKeys(tolerations)
 	cfg.ExpiryGrace = &expiryGrace
+	cfg.ReleaseStopDelay, cfg.ExpiryStopDelay = &releaseStop, &expiryStop
 	cfg.Activity.UUIDAttributes = controller.SplitList(activityUUID)
 
 	handler := slog.NewJSONHandler(os.Stderr, nil)
@@ -110,7 +117,7 @@ func main() {
 		"driverVersionAttribute", cfg.DriverVersionAttribute, "cudaVersionAttribute", cfg.CUDAVersionAttribute,
 		"allocationPodImage", cfg.AllocationPodImage, "allocationPodTolerationKeys", cfg.AllocationPodTolerationKeys, "packing", cfg.Packing, "serializePerPool", cfg.SerializePerPool, "serializeTimeout", cfg.SerializeTimeout.String(),
 		"positionAttribute", cfg.PositionAttribute, "positionPreference", cfg.PositionPreferenceOn(),
-		"expiryGrace", expiryGrace.String(),
+		"expiryGrace", expiryGrace.String(), "releaseStopDelay", releaseStop.String(), "expiryStopDelay", expiryStop.String(),
 		"activitySource", cfg.Activity.Source, "activityInterval", cfg.Activity.Interval.String(),
 		"activityUUIDAttributes", cfg.Activity.UUIDAttributes, "activityInstanceAttribute", cfg.Activity.InstanceAttribute,
 		"activityURL", usage.RedactURL(cfg.Activity.URL), "activityNamespace", cfg.Activity.Namespace, "activityCAFile", cfg.Activity.CAFile,
