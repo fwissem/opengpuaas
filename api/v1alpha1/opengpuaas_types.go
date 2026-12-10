@@ -419,8 +419,9 @@ type OpenGPUaaSReservations struct {
 
 	// MinimumDuration is the shortest spec.duration a reservation may ask
 	// for, from 1s to 24h and at most every level's timedMaximum. Empty:
-	// 10m. gpureservation-policy refuses a request or an extension below
-	// it, and so does the controller (decision 66). The operator writes it
+	// the shorter of 10m and the smallest timedMaximum. gpureservation-policy
+	// refuses a request or an extension below it (a shortening passes), and
+	// so does the controller (decision 66). The operator writes it
 	// into the policy parameters (key minimumDuration).
 	// +optional
 	// +kubebuilder:validation:Type=string

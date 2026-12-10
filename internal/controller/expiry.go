@@ -273,6 +273,12 @@ func (r *GPUReservationReconciler) expiryStop(ctx context.Context, ga *v1alpha1.
 	if claim == nil || len(ga.Status.Consumers) == 0 || !expiryStopDue(ga, now) {
 		return 0
 	}
+	// As deleteExpired's preconditions: only the version this reconcile
+	// read, checked against the API server, so a renewal written since wins.
+	var fresh v1alpha1.GPUReservation
+	if err := r.apiReader.Get(ctx, client.ObjectKeyFromObject(ga), &fresh); err != nil || fresh.UID != ga.UID || fresh.ResourceVersion != ga.ResourceVersion {
+		return conflictRequeue
+	}
 	res, _, _ := r.stopConsumers(ctx, ga, claim, "", ga.Status.Consumers, at.Time)
 	return res.RequeueAfter
 }
@@ -294,7 +300,8 @@ func (r *GPUReservationReconciler) warnBeforeStop(ga *v1alpha1.GPUReservation, d
 	}
 	msg := fmt.Sprintf("the pods still using claim %s are stopped at %s unless they stop first", ClaimName(ga.Name), at.UTC().Format(time.RFC3339))
 	if ga.DeletionTimestamp.IsZero() && ga.Status.DeleteAfter != nil {
-		msg += fmt.Sprintf("; unless renewed, the reservation stays, counted in the team's quota until its deletion at %s",
+		// A renewal cancels the stop and the deletion.
+		msg = "unless renewed, " + msg + fmt.Sprintf("; the reservation stays, counted in the team's quota until its deletion at %s",
 			ga.Status.DeleteAfter.UTC().Format(time.RFC3339))
 	} else {
 		msg += "; the slice stays counted in the team's quota until then"
@@ -437,11 +444,16 @@ func podUsesClaim(pod *corev1.Pod, claimName string) bool {
 }
 
 // ownerNote says, for a pod made by a controller, that it will be made
-// again and that its replacement cannot start without the claim.
-func ownerNote(pod *corev1.Pod) string {
+// again: on a release (deleting) the replacement cannot start without the
+// claim; at an expiry's stop date the claim stays, so the replacement takes
+// it and is stopped in turn until the reservation is renewed (decision 65).
+func ownerNote(pod *corev1.Pod, deleting bool) string {
 	ref := metav1.GetControllerOf(pod)
 	if ref == nil {
 		return ""
+	}
+	if !deleting {
+		return fmt.Sprintf("; it is controlled by %s %s, which is left alone: its replacement takes the claim and is stopped too until the reservation is renewed; scale it down", ref.Kind, ref.Name)
 	}
 	return fmt.Sprintf("; it is controlled by %s %s, which is left alone and will create a replacement that cannot start without the claim", ref.Kind, ref.Name)
 }
@@ -559,9 +571,9 @@ func (r *GPUReservationReconciler) stopConsumers(ctx context.Context, ga *v1alph
 			failed = append(failed, pod.Name)
 			continue
 		}
-		note := ownerNote(&pod)
+		note := ownerNote(&pod, deleting)
 		if !terminating {
-			log.Info("stopped pod using the claim of a deleted assignment past its stop date", "pod", pod.Name, "namespace", pod.Namespace, "claim", claim.Name,
+			log.Info("stopped pod using the claim of an assignment past its stop date", "pod", pod.Name, "namespace", pod.Namespace, "claim", claim.Name,
 				"assignment", ga.Name, "deleteAfter", date, "owner", strings.TrimPrefix(note, "; "))
 			r.actionEvent(ga, corev1.EventTypeNormal, eventPodStopped,
 				"stopped pod %s, which still used claim %s after the stop date %s%s", pod.Name, claim.Name, date, note)

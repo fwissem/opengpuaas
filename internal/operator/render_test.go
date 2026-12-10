@@ -21,6 +21,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/reservation"
 )
 
 // baseImages are the images deploy/base carries.
@@ -100,6 +101,14 @@ func TestRenderBaseSettingsReproducesBase(t *testing.T) {
 			delete(labels, ApplicationNamespaceLabel)
 		}
 		got.SetLabels(labels)
+		if want.GetKind() == "ConfigMap" && want.GetName() == PolicyParamsConfigMap {
+			// deploy/base leaves minimumDuration out (decision 66); the
+			// operator writes the default its levels give.
+			if v, _, _ := unstructured.NestedString(got.Object, "data", reservation.ParamMinimumDuration); v != "10m" {
+				t.Errorf("rendered %s = %q, want 10m", reservation.ParamMinimumDuration, v)
+			}
+			unstructured.RemoveNestedField(got.Object, "data", reservation.ParamMinimumDuration)
+		}
 		if !reflect.DeepEqual(got.Object, want.Object) {
 			g, _ := yaml.Marshal(got.Object)
 			w, _ := yaml.Marshal(want.Object)
