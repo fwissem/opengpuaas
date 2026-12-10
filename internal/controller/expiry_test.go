@@ -141,9 +141,9 @@ func TestPodUsesClaimAndOwnerNote(t *testing.T) {
 		t.Errorf("ownerNote = %q", note)
 	}
 	// Decision 65: at an expiry's stop date the claim stays, so the
-	// replacement takes it and is stopped in turn until a renewal.
+	// replacement takes it and is stopped in turn, paced, until a renewal.
 	if note := ownerNote(pod, false); !strings.Contains(note, "ReplicaSet web-7d") || strings.Contains(note, "cannot start") ||
-		!strings.Contains(note, "its replacement takes the claim and is stopped too until the reservation is renewed; scale it down") {
+		!strings.Contains(note, "its replacement takes the claim and is stopped too, within a minute, until the reservation is renewed; scale it down") {
 		t.Errorf("ownerNote at an expiry stop = %q", note)
 	}
 }
@@ -1523,6 +1523,101 @@ func TestExpiryStopLosesToRenewal(t *testing.T) {
 	if msg := podsUntouched(ctx, user); msg != "" {
 		t.Errorf("a renewal written in between: %s", msg)
 	}
+}
+
+// TestExpiryStopPacesLaterPods (lab gate of #191): past an expiry's stop
+// date, pods made since (a Deployment's replacements) are stopped at the
+// paced re-check, not as soon as they take the claim, and each such stop is
+// recorded on the pod only. Recorded on the reservation too, a replacement
+// stopped about once a second drained the event recorder's spam filter (25
+// events per object and type, then one per 5 minutes) and the
+// DeletedAfterExpiry event was lost.
+func TestExpiryStopPacesLaterPods(t *testing.T) {
+	const pods = 30
+	testReconciler.setExpiryGrace(time.Hour)
+	testReconciler.setStopDelays(DefaultReleaseStopDelay, 2*time.Second)
+	t.Cleanup(func() {
+		testReconciler.setExpiryGrace(DefaultExpiryGrace)
+		testReconciler.setStopDelays(DefaultReleaseStopDelay, DefaultExpiryStopDelay)
+	})
+	ctx := testCtx(t)
+	ns := newNamespace(t, true)
+	ga := createAssignment(t, ns, "paced", time.Hour)
+	reserve(t, ga)
+	claimName := ClaimName(ga.Name)
+	updateClaim(t, ga, func(c *resourcev1.ResourceClaim) { controllerutil.AddFinalizer(c, resourcev1.Finalizer) })
+	if err := updateAssignment(ctx, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration = &metav1.Duration{Duration: time.Second} }); err != nil {
+		t.Fatal(err)
+	}
+	expired := waitForAssignment(t, ga, "Expired with a stop date", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.Phase == v1alpha1.PhaseExpired && g.Status.PodsStopAt != nil && g.Status.DeleteAfter != nil
+	})
+	time.Sleep(time.Until(expired.Status.PodsStopAt.Add(time.Second)))
+
+	// Replacements made after the stop date take the claim.
+	var later []*corev1.Pod
+	for i := range pods {
+		later = append(later, createPod(t, consumerPod(ns, fmt.Sprintf("replacement-%d", i), claimName)))
+	}
+	updateClaimStatus(t, ga, func(c *resourcev1.ResourceClaim) {
+		for _, p := range later {
+			c.Status.ReservedFor = append(c.Status.ReservedFor, podEntry(p.Name, p.UID))
+		}
+	})
+	terminating := func(ctx context.Context) (int, error) {
+		n := 0
+		for _, p := range later {
+			var cur corev1.Pod
+			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(p), &cur); err != nil {
+				return 0, err
+			}
+			if !cur.DeletionTimestamp.IsZero() {
+				n++
+			}
+		}
+		return n, nil
+	}
+	time.Sleep(2 * time.Second)
+	if n, err := terminating(ctx); err != nil || n != 0 {
+		t.Errorf("2s after they took the claim: %d of %d pods stopping (%v), want none before the paced re-check (%s)", n, pods, err, minStopRequeue)
+	}
+	eventually(t, maxStopRequeue+waitTimeout, "the later pods stopped at the paced re-check", func(ctx context.Context) (bool, string) {
+		n, err := terminating(ctx)
+		return err == nil && n == pods, fmt.Sprintf("%d of %d stopping, %v", n, pods, err)
+	})
+
+	// The deletion date (moved to now, as an administrator would, with no
+	// grace to move it later again): the reservation's DeletedAfterExpiry
+	// event is recorded.
+	testReconciler.setExpiryGrace(0)
+	setDeleteAfter(t, ga, time.Now().Add(-time.Second))
+	waitForEvent(t, ga, corev1.EventTypeNormal, eventDeletedAfterExpiry)
+	if n := countEvents(t, ga, corev1.EventTypeNormal, eventPodStopped); n != 0 {
+		t.Errorf("%d %s events on the reservation for pods made after the stop date, want none", n, eventPodStopped)
+	}
+	for _, p := range later {
+		if n, err := podEvents(ctx, p, eventPodStopped); err != nil || n != 1 {
+			t.Errorf("pod %s: %d %s events (%v), want 1", p.Name, n, eventPodStopped, err)
+		}
+	}
+
+	// The kubelet ends the pods; the reservation is removed from the claim.
+	kubelet := clientAs(t, nodeIdentity)
+	for _, p := range later {
+		if err := kubelet.Delete(ctx, p, client.GracePeriodSeconds(0)); err != nil && !apierrors.IsNotFound(err) {
+			t.Fatal(err)
+		}
+	}
+	updateClaimStatus(t, ga, func(c *resourcev1.ResourceClaim) {
+		c.Status.ReservedFor = slices.DeleteFunc(c.Status.ReservedFor, func(r resourcev1.ResourceClaimConsumerReference) bool {
+			return r.Resource == "pods"
+		})
+	})
+	eventually(t, waitTimeout, "allocation cleared", func(ctx context.Context) (bool, string) {
+		c, err := getClaim(ctx, ga)
+		return err == nil && c.Status.Allocation == nil, fmt.Sprintf("%v, reservedFor=%v", err, c.Status.ReservedFor)
+	})
+	updateClaim(t, ga, func(c *resourcev1.ResourceClaim) { controllerutil.RemoveFinalizer(c, resourcev1.Finalizer) })
 }
 
 // stubClient is a client whose reads and writes are replaced one by one; any
