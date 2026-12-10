@@ -193,6 +193,18 @@ A **Lifetime** reservation never expires. An administrator must approve it.
 
 The GPU goes back to the pool as soon as no pod uses it. While pods still use it, the reservation waits until the date shown as "Pods stopped on", 15 minutes after the release unless your administrator set another delay (the Release page gives the date), and the slice stays counted in your team's quota until then. Shortly before that date the reservation gets the warning event `PodsStopSoon`. On that date the platform stops them, each within its own termination grace period but never longer than the limit your administrator sets (10 minutes unless changed), counted from when the pod began to stop. Stop your pods first to release at once.
 
+## After a release or an expiry: no new pods
+
+Once a reservation is released or has expired, no new pod can use its claim. The pods already running keep the GPU until the "Pods stopped on" date. A new pod that names the claim is refused with "reservation <name> has ended; create a new reservation".
+
+A Deployment, StatefulSet or Job that needs a new pod (a crash, a restart, a scale-up) does not make one. Its events show `FailedCreate` with that message; for a Deployment they are on its ReplicaSet (`oc get events --field-selector reason=FailedCreate`). Nothing restarts in a loop.
+
+What to do:
+
+- Create a new reservation, then point the workload at its claim: change `resourceClaimName` in the pod template.
+- Or, for an expired reservation, extend it before its deletion date. New pods start again.
+- Otherwise scale the workload down.
+
 ## Past reservations
 
 Each namespace on [My namespaces](/namespaces) whose reservations you may see ends with **Past reservations**, collapsed: the reservations of that namespace that ended this month or last month while it belonged to its team now, newest first, at most 20 (as in Billing, a namespace's reservations from another team are not shown). Each row gives the name, the pool and slice, when it started and ended, and how it ended: **Released** (by you, a teammate or an administrator), **Expired**, **Idle** (released for inactivity), **Reclaimed** (by an administrator, "Reclaim now") or **Deleted** (removed without the platform's release). Only a reservation that held a GPU is listed. Older reservations are in the exports of [Billing](/billing), as far back as your administrator keeps the billing records (13 months unless changed).
@@ -241,6 +253,7 @@ Each message names the namespace, the team or the pool it is about.
 - **"does not offer"**: the size is not one the pool offers. The message lists the sizes and the nearest larger one; choose one of them.
 - **"opens at level"**: the pool needs a higher level than your namespace has. See "Who to ask for a higher level".
 - **"is not open to team"**: the pool is switched off for your team, or not granted to it. Ask your portal administrator.
+- **"reservation X has ended; create a new reservation"**: the pod names the claim of a reservation that was released or has expired. See "After a release or an expiry: no new pods".
 
 ## Who to ask for a higher level
 
