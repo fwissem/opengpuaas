@@ -121,6 +121,7 @@ func setSuiteMinimumDuration(value string) (func(), error) {
 		fmt.Fprintf(os.Stderr, "e2e: warning: %s is already %s, left by an interrupted run; the key is removed at the end (its default, at most 10m)\n", key, value)
 		had = false
 	}
+	sweepProbeNamespaces()
 	probe, done, err := secondRequestProbe(cm.Data["teamLabel"], cm.Data["levelLabel"])
 	if err != nil {
 		return nil, err
@@ -131,6 +132,11 @@ func setSuiteMinimumDuration(value string) (func(), error) {
 		body, _ := json.Marshal(map[string]any{"data": map[string]any{key: v}})
 		return k8sClient.Patch(ctx, &cm, client.RawPatch(types.MergePatchType, body))
 	}
+	// The value the key had (absent: null removes it).
+	var oldValue any = old
+	if !had {
+		oldValue = nil
+	}
 	if err := patch(value); err != nil {
 		done()
 		return nil, fmt.Errorf("set %s for the suite: %w", key, err)
@@ -139,16 +145,17 @@ func setSuiteMinimumDuration(value string) (func(), error) {
 		err := probe(ctx)
 		return err == nil, fmt.Sprint(err)
 	}); err != nil {
+		// TestMain exits without calling restore: put the value back here, or
+		// the cluster keeps the suite's value for its real users.
+		if rerr := patch(oldValue); rerr != nil {
+			fmt.Fprintf(os.Stderr, "e2e: restore %s: %v\n", key, rerr)
+		}
 		done()
 		return nil, err
 	}
 	return func() {
 		defer done()
-		var v any = old
-		if !had {
-			v = nil
-		}
-		if err := patch(v); err != nil {
+		if err := patch(oldValue); err != nil {
 			fmt.Fprintf(os.Stderr, "e2e: restore %s: %v\n", key, err)
 			return
 		}
@@ -160,6 +167,28 @@ func setSuiteMinimumDuration(value string) (func(), error) {
 			fmt.Fprintf(os.Stderr, "e2e: restore %s: %v\n", key, err)
 		}
 	}, nil
+}
+
+// sweepProbeNamespaces deletes the scratch namespaces of probes an
+// interrupted run left (-timeout, a panic, a killed session); they carry a
+// team label and would show as a stray team to administrators.
+func sweepProbeNamespaces() {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var list corev1.NamespaceList
+	if err := k8sClient.List(ctx, &list, client.MatchingLabels{"opengpuaas/test": "true"}); err != nil {
+		fmt.Fprintf(os.Stderr, "e2e: list leftover probe namespaces: %v\n", err)
+		return
+	}
+	for i := range list.Items {
+		ns := &list.Items[i]
+		if !strings.HasPrefix(ns.Name, "min-probe-") {
+			continue
+		}
+		if err := k8sClient.Delete(ctx, ns); err != nil && !apierrors.IsNotFound(err) {
+			fmt.Fprintf(os.Stderr, "e2e: delete leftover namespace %s: %v\n", ns.Name, err)
+		}
+	}
 }
 
 // secondRequestProbe creates a scratch namespace with a team and the level
