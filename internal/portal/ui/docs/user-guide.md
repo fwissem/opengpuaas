@@ -197,12 +197,12 @@ The GPU goes back to the pool as soon as no pod uses it. While pods still use it
 
 Once a reservation is released or has expired, no new pod can use its claim. The pods already running keep the GPU until the "Pods stopped on" date. A new pod that names the claim is refused with "reservation <name> has ended; create a new reservation".
 
-A Deployment, StatefulSet or Job that needs a new pod (a crash, a restart, a scale-up) does not make one. Its events show `FailedCreate` with that message; for a Deployment they are on its ReplicaSet (`oc get events --field-selector reason=FailedCreate`). Nothing restarts in a loop.
+A Deployment, StatefulSet or Job that needs a new pod (a crash, a restart, a scale-up) does not make one. Its events show `FailedCreate` with that message; for a Deployment they are on its ReplicaSet (`oc get events --field-selector reason=FailedCreate`). Nothing restarts in a loop. A pod you delete, or that a node drain moves, before the stop date is not made again either.
 
 What to do:
 
 - Create a new reservation, then point the workload at its claim: change `resourceClaimName` in the pod template.
-- Or, for an expired reservation, extend it before its deletion date. New pods start again.
+- Or, for an expired reservation, extend it before its deletion date. New pods start again once it shows Reserved, a few seconds later. A workload refused in between tries again by itself.
 - Otherwise scale the workload down.
 
 ## Past reservations
