@@ -83,60 +83,6 @@ func runningPodOf(t *testing.T, ns string, labels map[string]string, exclude typ
 	return found
 }
 
-// restarts sums the restart counts of the pod's containers.
-func restarts(p *corev1.Pod) int32 {
-	var n int32
-	for _, s := range p.Status.ContainerStatuses {
-		n += s.RestartCount
-	}
-	return n
-}
-
-// keepsRunning checks, until until, that pod runs on unchanged (same UID,
-// not terminating, no restart) and is the only pod with labels.
-func keepsRunning(t *testing.T, pod corev1.Pod, labels map[string]string, until time.Time) {
-	t.Helper()
-	for time.Now().Before(until) {
-		checkRunning(t, pod, labels)
-		time.Sleep(pollInterval)
-	}
-}
-
-// checkRunning checks once that pod runs on unchanged and is the only pod
-// with labels.
-func checkRunning(t *testing.T, pod corev1.Pod, labels map[string]string) {
-	t.Helper()
-	var pods corev1.PodList
-	if err := k8sClient.List(opContext(t), &pods, client.InNamespace(pod.Namespace), client.MatchingLabels(labels)); err != nil {
-		t.Fatal(err)
-	}
-	if len(pods.Items) != 1 {
-		t.Fatalf("%d pods of %s, want only %s", len(pods.Items), labels["app"], pod.Name)
-	}
-	cur := pods.Items[0]
-	if cur.UID != pod.UID || cur.DeletionTimestamp != nil || cur.Status.Phase != corev1.PodRunning || restarts(&cur) != restarts(&pod) {
-		t.Fatalf("pod %s: uid %s (was %s), deleting %v, phase %s, restarts %d (were %d), want it running on unchanged",
-			cur.Name, cur.UID, pod.UID, cur.DeletionTimestamp != nil, cur.Status.Phase, restarts(&cur), restarts(&pod))
-	}
-}
-
-// onlyPod checks, for window, that no pod with labels other than uid
-// exists: the owner makes none.
-func onlyPod(t *testing.T, ns string, labels map[string]string, uid types.UID, window time.Duration) {
-	t.Helper()
-	for deadline := time.Now().Add(window); time.Now().Before(deadline); time.Sleep(pollInterval) {
-		var pods corev1.PodList
-		if err := k8sClient.List(opContext(t), &pods, client.InNamespace(ns), client.MatchingLabels(labels)); err != nil {
-			t.Fatal(err)
-		}
-		for _, p := range pods.Items {
-			if p.UID != uid {
-				t.Fatalf("pod %s (%s, phase %s) of %s was created while the reservation has ended", p.Name, p.UID, p.Status.Phase, labels["app"])
-			}
-		}
-	}
-}
-
 // waitForEndedDenial waits until a new pod on claim is refused with the
 // message of gpureservation-ended-claim (the API server reads the
 // reservations through an informer).
