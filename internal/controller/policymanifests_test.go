@@ -43,6 +43,7 @@ var policySettings = map[string][]string{
 	"gpureservation-pool-policy":          nil,
 	"gpureservation-team-policy":          {"teamLabel"},
 	"gpureservation-orphan-delete":        nil,
+	"gpureservation-ended-claim":          nil,
 	"gpupool-write-protection":            {"controllerServiceAccount", "pools", "portalServiceAccount"},
 	"gputeam-write-protection":            {"portalServiceAccount"},
 	"gpuusagerecord-write-protection":     {"controllerServiceAccount", "applicationNamespace"},
@@ -238,8 +239,20 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 				if o.Spec.ParamKind != nil {
 					gotKind = o.Spec.ParamKind.Kind
 				}
-				if want := map[string]string{"gpureservation-policy": "ConfigMap", "gpureservation-pool-policy": "GPUPool", "gpureservation-team-policy": "GPUTeam"}[o.Name]; gotKind != want {
-					t.Errorf("policy %s: paramKind %q, want %q; only the three GPUReservation policies take parameters", o.Name, gotKind, want)
+				paramKinds := map[string]string{"gpureservation-policy": "ConfigMap", "gpureservation-pool-policy": "GPUPool",
+					"gpureservation-team-policy": "GPUTeam", "gpureservation-ended-claim": "GPUReservation"}
+				if want := paramKinds[o.Name]; gotKind != want {
+					t.Errorf("policy %s: paramKind %q, want %q; only the three GPUReservation policies and gpureservation-ended-claim take parameters", o.Name, gotKind, want)
+				}
+				// The API server fetches a binding's parameters before the
+				// match conditions: a policy that reads them and matches more
+				// than GPUReservations fails open, or a parameter it cannot
+				// read would refuse everything it matches.
+				for _, r := range o.Spec.MatchConstraints.ResourceRules {
+					wide := slices.ContainsFunc(r.Resources, func(res string) bool { return res != "gpureservations" })
+					if gotKind != "" && wide && (o.Spec.FailurePolicy == nil || *o.Spec.FailurePolicy != admissionregistrationv1.Ignore) {
+						t.Errorf("policy %s reads %s parameters and matches %v: failurePolicy must be Ignore", o.Name, gotKind, r.Resources)
+					}
 				}
 				for i, name := range settings {
 					if i >= len(o.Spec.Variables) || o.Spec.Variables[i].Name != name {
@@ -251,6 +264,17 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 					}
 					if o.Name == "namespace-label-fence" {
 						fence[name] = o.Spec.Variables[i].Expression
+					}
+				}
+			case *admissionregistrationv1.ValidatingAdmissionPolicyBinding:
+				// gpureservation-ended-claim reads the reservations of the
+				// pod's namespace (no namespace in paramRef) and admits a pod
+				// in a namespace without any.
+				if o.Name == "gpureservation-ended-claim" {
+					ref := o.Spec.ParamRef
+					if ref == nil || ref.Namespace != "" || ref.Name != "" || ref.Selector == nil ||
+						ref.ParameterNotFoundAction == nil || *ref.ParameterNotFoundAction != admissionregistrationv1.AllowAction {
+						t.Errorf("binding %s: paramRef %+v, want a selector, no name or namespace, parameterNotFoundAction Allow", o.Name, ref)
 					}
 				}
 			case *corev1.ConfigMap:

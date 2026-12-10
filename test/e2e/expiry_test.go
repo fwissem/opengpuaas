@@ -219,8 +219,9 @@ func TestControllerPodDeletePolicy(t *testing.T) {
 // TestExpiryDeletion checks the deletion after expiry on the cluster: the
 // assignment is expired (its duration shortened), flagged with a deletion
 // date, and at that date deleted; the controller stops a bare consumer pod
-// and a Deployment's pod, the Deployment's replacement does not get the
-// claim, and the claim and the assignment go. It needs a controller
+// and a Deployment's pod, the Deployment's replacement does not run (it is
+// refused while the reservation has ended, decision 68, and would wait for
+// a claim being deleted), and the claim and the assignment go. It needs a controller
 // deployed with --expiry-grace of at most two minutes (for example
 // --expiry-grace=1m in a development overlay) and fails otherwise; the deployed
 // default is 72h.
@@ -281,7 +282,7 @@ func TestExpiryDeletion(t *testing.T) {
 	if err := k8sClient.Get(opContext(t), client.ObjectKeyFromObject(bare), &corev1.Pod{}); !apierrors.IsNotFound(err) {
 		t.Errorf("bare consumer pod: %v, want stopped", err)
 	}
-	// The Deployment is left alone; its replacement waits for the claim.
+	// The Deployment is left alone; no replacement of its runs.
 	var pods corev1.PodList
 	if err := k8sClient.List(opContext(t), &pods, client.InNamespace(ns), client.MatchingLabels(labels)); err != nil {
 		t.Fatal(err)

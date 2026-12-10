@@ -137,13 +137,18 @@ func TestPodUsesClaimAndOwnerNote(t *testing.T) {
 		t.Errorf("ownerNote of a bare pod = %q", note)
 	}
 	pod.OwnerReferences = []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "ReplicaSet", Name: "web-7d", UID: "rs", Controller: ptr.To(true)}}
-	if note := ownerNote(pod, true); !strings.Contains(note, "ReplicaSet web-7d") || !strings.Contains(note, "cannot start without the claim") {
+	// Decision 68: gpureservation-ended-claim refuses the replacement, so
+	// the owner shows FailedCreate.
+	if note := ownerNote(pod, true); !strings.Contains(note, "ReplicaSet web-7d") || !strings.Contains(note, "shows FailedCreate") ||
+		!strings.Contains(note, "a replacement made anyway cannot start without the claim") {
 		t.Errorf("ownerNote = %q", note)
 	}
-	// Decision 65: at an expiry's stop date the claim stays, so the
-	// replacement takes it and is stopped in turn, paced, until a renewal.
+	// Decision 65: at an expiry's stop date the claim stays; a replacement
+	// that takes it anyway (the policy not installed) is stopped in turn,
+	// paced, until a renewal.
 	if note := ownerNote(pod, false); !strings.Contains(note, "ReplicaSet web-7d") || strings.Contains(note, "cannot start") ||
-		!strings.Contains(note, "its replacement takes the claim and is stopped too, within a minute, until the reservation is renewed; scale it down") {
+		!strings.Contains(note, "shows FailedCreate while the reservation stays expired") ||
+		!strings.Contains(note, "a replacement that takes the claim anyway is stopped too, within a minute; renew the reservation or scale it down") {
 		t.Errorf("ownerNote at an expiry stop = %q", note)
 	}
 }

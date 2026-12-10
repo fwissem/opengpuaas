@@ -448,20 +448,24 @@ func podUsesClaim(pod *corev1.Pod, claimName string) bool {
 	return false
 }
 
-// ownerNote says, for a pod made by a controller, that it will be made
-// again: on a release (deleting) the replacement cannot start without the
-// claim; at an expiry's stop date the claim stays, so the replacement takes
-// it and is stopped in turn, within a minute (stopConsumers' pace), until
-// the reservation is renewed (decision 65).
+// ownerNote says, for a pod made by a controller, what becomes of its
+// replacement: gpureservation-ended-claim refuses it while the reservation
+// has ended, so the owner shows FailedCreate (decision 68). On a release
+// (deleting) a replacement made anyway cannot start without the claim; at
+// an expiry's stop date the claim stays, so one made anyway (the policy not
+// installed) takes it and is stopped in turn, within a minute
+// (stopConsumers' pace), until the reservation is renewed (decision 65).
 func ownerNote(pod *corev1.Pod, deleting bool) string {
 	ref := metav1.GetControllerOf(pod)
 	if ref == nil {
 		return ""
 	}
 	if !deleting {
-		return fmt.Sprintf("; it is controlled by %s %s, which is left alone: its replacement takes the claim and is stopped too, within a minute, until the reservation is renewed; scale it down", ref.Kind, ref.Name)
+		return fmt.Sprintf("; it is controlled by %s %s, which is left alone and shows FailedCreate while the reservation stays expired: "+
+			"a replacement that takes the claim anyway is stopped too, within a minute; renew the reservation or scale it down", ref.Kind, ref.Name)
 	}
-	return fmt.Sprintf("; it is controlled by %s %s, which is left alone and will create a replacement that cannot start without the claim", ref.Kind, ref.Name)
+	return fmt.Sprintf("; it is controlled by %s %s, which is left alone and shows FailedCreate while the reservation is released: "+
+		"a replacement made anyway cannot start without the claim; create a new reservation or scale it down", ref.Kind, ref.Name)
 }
 
 // stopConsumers runs on the release of a deleted assignment whose stored
@@ -482,8 +486,10 @@ func ownerNote(pod *corev1.Pod, deleting bool) string {
 // entry's UID and references the claim by name. The delete carries the UID
 // as a precondition, so a pod made again under the same name is never
 // deleted on the strength of its predecessor's entry. Owners (ReplicaSets,
-// Jobs, StatefulSets) are not touched: they make a replacement, which waits
-// for a claim that is being deleted, then gone.
+// Jobs, StatefulSets) are not touched: gpureservation-ended-claim refuses
+// their replacements while the reservation has ended (decision 68); one
+// made anyway (the policy not installed) waits for a claim that is being
+// deleted, then gone, or, past an expiry's stop date, is stopped in turn.
 func (r *GPUReservationReconciler) stopConsumers(ctx context.Context, ga *v1alpha1.GPUReservation, claim *resourcev1.ResourceClaim, allocUID types.UID, consumers []string, at time.Time) (ctrl.Result, bool, error) {
 	log := logf.FromContext(ctx)
 	now := time.Now()

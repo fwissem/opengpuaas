@@ -4515,6 +4515,55 @@ metadata:
     app.kubernetes.io/component: admission-policies
     app.kubernetes.io/name: opengpuaas
     app.kubernetes.io/part-of: opengpuaas
+  name: gpureservation-ended-claim
+  namespace: opengpuaas
+spec:
+  failurePolicy: Ignore
+  matchConditions:
+  - expression: has(object.spec.resourceClaims) && object.spec.resourceClaims.exists(c,
+      has(c.resourceClaimName) && c.resourceClaimName != "")
+    name: names-a-claim
+  - expression: |-
+      !(has(object.metadata.labels) && type(object.metadata.labels) == map &&
+
+        "opengpuaas.io/role" in object.metadata.labels &&
+        object.metadata.labels["opengpuaas.io/role"] == "allocation")
+    name: not-an-allocation-pod
+  matchConstraints:
+    resourceRules:
+    - apiGroups:
+      - ""
+      apiVersions:
+      - v1
+      operations:
+      - CREATE
+      resources:
+      - pods
+  paramKind:
+    apiVersion: opengpuaas.io/v1alpha1
+    kind: GPUReservation
+  validations:
+  - expression: variables.claimName == "" || !variables.ended || !object.spec.resourceClaims.exists(c,
+      has(c.resourceClaimName) && c.resourceClaimName == variables.claimName)
+    message: the reservation has ended; create a new reservation
+    messageExpression: '"reservation " + params.metadata.name + " has ended; create
+      a new reservation"'
+    reason: Forbidden
+  variables:
+  - expression: 'has(params.status) && has(params.status.claimName) ? params.status.claimName
+      : ""'
+    name: claimName
+  - expression: has(params.metadata.deletionTimestamp) || (has(params.status) && has(params.status.phase)
+      && params.status.phase in ["Releasing", "Expired"])
+    name: ended
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: gpureservation-orphan-delete
   namespace: opengpuaas
 spec:
@@ -5437,6 +5486,23 @@ metadata:
   namespace: opengpuaas
 spec:
   policyName: gpupool-write-protection
+  validationActions:
+  - Deny
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: gpureservation-ended-claim
+  namespace: opengpuaas
+spec:
+  paramRef:
+    parameterNotFoundAction: Allow
+    selector: {}
+  policyName: gpureservation-ended-claim
   validationActions:
   - Deny
 ---
