@@ -8,6 +8,26 @@ Repositories: the DRA driver is `kubernetes-sigs/dra-driver-nvidia-gpu` ("the dr
 
 **State on 7 December 2026.** Open: driver 1580, 1652, 1575, 1562, 1641, 1594, 1595, 1593, 1456; dcgm-exporter 780; cloud-native-docs 526. Closed upstream: driver 1454 (fixed by a merged change that picks the compute instance with the most multiprocessors, closed 6 October 2026), driver 883 (closed 7 May 2026), driver 1008 (closed; the same symptom is open again as 1575), dcgm-exporter 714 (closed 3 December 2026, "fixed in 4.9.0"). No state changed between 6 and 7 December.
 
+## The tested and recommended setup for static MIG
+
+Use the classic route: the GPU Operator's ClusterPolicy install, with MIG Manager cutting the layout from the node label `nvidia.com/mig.config`, the classic DCGM exporter and validator, the device plugin off, and the DRA driver installed from its own Helm chart. It is the setup tested on the lab (7 December 2026, A100, OpenShift 4.22, GPU Operator 26.7.3, DRA driver 0.5.1).
+
+Why, on the GPUCluster route of GPU Operator 26.7:
+
+- The DCGM exporter and the validator stay `Pending` in MIG mode (driver [#1580](https://github.com/kubernetes-sigs/dra-driver-nvidia-gpu/issues/1580), below).
+- There is no MIG Manager: the layout is cut by hand and is lost at each reboot or preemption.
+- The GPUCluster reports not ready for as long as MIG is on.
+
+Both routes work for reservations: slices are offered, reserved, released and expired the same way. What you lose on GPUCluster is the activity source. Without a working DCGM exporter there are no usage figures, so the activity columns show "usage unknown" and idle release never fires. A standalone `dcgm-exporter` without claims brings the figures back (see the first item below), but the GPUCluster stays not ready.
+
+Three points on the classic route:
+
+- **One reboot on GCP.** A cloud VM that cannot reset a GPU needs `WITH_REBOOT=true` for MIG Manager; the first switch to MIG mode reboots the node once.
+- **Restart the DRA plugin.** After every layout change and after every node reboot, restart the driver's kubelet plugin pod of the node. It starts before MIG Manager has cut the layout, publishes an empty ResourceSlice and does not republish (13 minutes observed). See [Empty ResourceSlice on a new node](#empty-resourceslice-on-a-new-node).
+- **Labels arrive late.** The `nvidia.com/mig.capable` label comes from NFD a few minutes after the node joins; MIG Manager is scheduled only then.
+
+GPUCluster will be re-tested in a later version; this page changes if the upstream state does.
+
 ## Static MIG: known upstream issues and what to do
 
 Static MIG is the supported mode. A cluster administrator cuts each card's layout outside OpenGPUaaS (install guide, [Cut a static MIG layout](install.md#cut-a-static-mig-layout)), and the driver publishes it. The items below are in the order a cluster meets them.
