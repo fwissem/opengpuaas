@@ -1523,3 +1523,26 @@ func TestTimelineKeepsFactsOnAnyStep(t *testing.T) {
 		}
 	}
 }
+
+// Final campaign, S-A F2: an ended (expired) reservation that was idle
+// neither promises a release for inactivity nor offers Request Lifetime;
+// Release stays, it frees the slice from the team's quota early.
+func TestEndedIdleRowOffersNoIdleReleaseNorLifetime(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	now := s.clk.Now()
+	ended := reservedAssignment("team-b", "ended", now.Add(-48*time.Hour), now.Add(-time.Hour))
+	ended.Status.Phase = v1alpha1.PhaseExpired
+	deleteAfter := metav1.NewTime(now.Add(71 * time.Hour))
+	ended.Status.DeleteAfter = &deleteAfter
+	s.kube.put(withUsage(ended, v1alpha1.GPUReservationUsage{IdleSince: at(s, -3*time.Hour)}, metav1.ConditionTrue))
+	block := assignmentOf(t, namespacesBody(t, s), "team-b", "ended")
+	for _, no := range []string{"Release expected", "/lifetime"} {
+		if strings.Contains(block, no) {
+			t.Errorf("an ended reservation's row shows %q:\n%s", no, block)
+		}
+	}
+	if !strings.Contains(block, "/assignments/ended/release?uid=") {
+		t.Errorf("an ended reservation's row lost its Release link:\n%s", block)
+	}
+}
