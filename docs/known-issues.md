@@ -10,7 +10,7 @@ Repositories: the DRA driver is `kubernetes-sigs/dra-driver-nvidia-gpu` ("the dr
 
 ## The tested and recommended setup for static MIG
 
-Use the classic route: the GPU Operator's ClusterPolicy install, with MIG Manager cutting the layout from the node label `nvidia.com/mig.config`, the classic DCGM exporter and validator, the device plugin off, and the DRA driver installed from its own Helm chart. It is the setup tested on the lab (7 December 2026, A100, OpenShift 4.22, GPU Operator 26.7.3, DRA driver 0.5.1).
+Use the classic route: the GPU Operator's ClusterPolicy install, with MIG Manager cutting the layout from the node label `nvidia.com/mig.config`, the classic DCGM exporter and validator, the device plugin off, and the DRA driver installed from its own Helm chart. It was tested on the lab A100 80GB (phase H 7 Dec 2026 and the final campaign 11 Dec 2026), with OpenShift 4.22, GPU Operator 26.7.3 and DRA driver 0.5.1.
 
 Why, on the GPUCluster route of GPU Operator 26.7:
 
@@ -45,6 +45,26 @@ Static MIG is the supported mode. A cluster administrator cuts each card's layou
 - What happens: the exporter serves `DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO` (was `DCGM_FI_PROF_GR_ENGINE_ACTIVE`) and `DCGM_FI_DEV_FB_USED_BYTES` (bytes; was `DCGM_FI_DEV_FB_USED`, MiB). Each GPU instance is named by its card (`UUID`), its id (`GPU_I_ID`) and its profile (`GPU_I_PROFILE`); no label carries the MIG device's own UUID. The id follows the order the instances were created: the same all-balanced layout got ids 2, 3, 9 and 10 when cut by hand and 1, 5, 13 and 14 when MIG Manager cut it, so it cannot be computed from the device name.
 - What OpenGPUaaS does: it reads both names (the 4.9 one first, never a device twice) and converts the bytes. It matches a MIG slice to its GPU instance by profile when that profile is the only one of its kind on the card and the card shows the same profiles in the slices and in the exporter's series; a reservation on such a slice gets usage figures and idle release. Two slices of one profile on a card (the two `1g.10gb` of an all-balanced A100) cannot be told apart: their reservations stay "usage unknown" and are never released as idle. The controller logs once, at info, each reservation whose usage turns unknown and why, and `opengpuaas_activity_devices_unmatched` counts their devices.
 - What to do: nothing for the names. For idle release on every slice, prefer layouts where each profile appears once per card, or wait for a GPU instance attribute from the driver; if a later driver publishes one, set `--activity-instance-attribute` to its name. A recording-rule bridge that renames the series and maps instances to MIG UUIDs (with `nvidia-smi mig -lgi` on the node) worked on the lab but must be re-run after every re-cut: not a supported setup.
+
+### A card cut all `1g.10gb` has no usage figures and no idle release
+
+- Upstream: the DRA driver 0.5.1 (the same missing GPU instance id as in the previous item). No issue filed yet.
+- What you see: the reservations of a card cut into slices of one profile only (seven `1g.10gb` on an A100 80GB) show "usage unknown" and are never released as idle. The final campaign (11 December 2026) saw it on the lab.
+- Why: the driver publishes no GPU instance id, and the profile is not unique on that card, so the controller cannot tell which slice is which. The classic DCGM exporter does publish a series per slice.
+- What to do: nothing in 0.2, there is no fix. Use idle release only on layouts where each profile appears once per card, or release such reservations by hand.
+
+### After a node reboot the DRA plugin publishes no slice until it is restarted
+
+- Upstream: driver [#1575](https://github.com/kubernetes-sigs/dra-driver-nvidia-gpu/issues/1575) (the same symptom as "Empty ResourceSlice on a new node" below). The question to NVIDIA is open: should the plugin enumerate again when MIG Manager restores the layout?
+- What you see, on the classic route: after the node reboots, the DRA kubelet plugin starts before MIG Manager has cut the layout again. It publishes 0 slices and does not enumerate again. Reservations on that node stay `Reserved` with `DevicePublished` False, the node gets the event `NoDevicesPublished`, and `opengpuaas_nodes_without_devices` is above 0. In the final campaign the node published nothing for about 12 minutes after the reboot.
+- What to do, once `nvidia.com/mig.config.state` is `success` on the node again, restart the plugin of that node (the names are those of the lab install; check yours with the first command):
+
+  ```sh
+  oc -n nvidia-gpu-operator get pods -o wide --field-selector spec.nodeName=<node> | grep kubelet-plugin
+  oc -n nvidia-gpu-operator delete pod <the kubelet-plugin pod of the node>
+  ```
+
+  To restart the plugin on every node instead: `oc -n nvidia-gpu-operator rollout restart daemonset/nvidia-dra-driver-kubelet-plugin`. The reservations turn `DevicePublished` True when the slices are back. No fix in 0.2.
 
 ### Pods keep a claim on a device that is gone
 
@@ -143,6 +163,12 @@ Static MIG is the supported mode. A cluster administrator cuts each card's layou
 - Upstream: the Kubernetes 1.35 resource-claim controller. A non-pod entry in a claim's `status.reservedFor` makes it abandon the whole claim ("unsupported ReservedFor entry"). No upstream issue is filed yet.
 - What happens: the platform's claims were affected.
 - What to do: nothing; it is handled. The controller keeps only pod entries in the `reservedFor` of its claims and prunes entries of pods that no longer exist (decision 46 of [architecture.md](architecture.md)).
+
+## The OpenGPUaaS image is built with Go 1.27.4
+
+- What you see: an image scan of the application image lists six advisories of the Go standard library, all fixed in Go 1.27.5: GO-2026-7037 (media-type parsing, Medium: a portal client can reach it, and the work per request is bounded) and five Low ones, GO-2026-7038, GO-2026-7039, GO-2026-7049, GO-2026-7051 and GO-2026-7052. The base image and every other module are clean.
+- Why: Red Hat has not shipped a `ubi10/go-toolset` with Go 1.27.5 (checked 11 December 2026: the newest is 1.27.4-1796900342). CI and the tests already run on Go 1.27.5.
+- What to do: nothing; no fix in 0.2. The image is rebuilt when the toolset ships.
 
 ## Dynamic MIG (Technology Preview): known upstream issues
 
