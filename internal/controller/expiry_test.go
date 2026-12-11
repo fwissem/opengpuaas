@@ -518,9 +518,10 @@ func TestIdleReleaseExpiry(t *testing.T) {
 	if _, err := r.deleteExpired(testCtx(t), next); err != nil {
 		t.Fatalf("deleteExpired: %v", err)
 	}
-	if e := <-r.recorder.(*record.FakeRecorder).Events; !strings.Contains(e, eventDeletedAfterExpiry) ||
+	if e := <-r.recorder.(*record.FakeRecorder).Events; !strings.Contains(e, "Normal "+eventDeletedAfterIdleRelease+" ") ||
+		strings.Contains(e, eventDeletedAfterExpiry) ||
 		!strings.Contains(e, "released for inactivity at "+releaseAt.UTC().Format(time.RFC3339)) {
-		t.Errorf("deletion event = %q, want it worded for inactivity", e)
+		t.Errorf("deletion event = %q, want %s worded for inactivity (not %s)", e, eventDeletedAfterIdleRelease, eventDeletedAfterExpiry)
 	}
 	if d := counterValue(t, idleReleased, ga.Spec.Pool) - idleBefore; d != 1 {
 		t.Errorf("%s grew by %v, want 1", metricIdleReleased, d)

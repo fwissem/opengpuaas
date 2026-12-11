@@ -991,7 +991,7 @@ func TestIdleRelease(t *testing.T) {
 		t.Fatalf("poll: %v", err)
 	}
 	waitForEvent(t, ga, corev1.EventTypeNormal, eventIdleReleased)
-	waitForEvent(t, ga, corev1.EventTypeNormal, eventDeletedAfterExpiry)
+	waitForEvent(t, ga, corev1.EventTypeNormal, eventDeletedAfterIdleRelease)
 	deleting := waitForAssignment(t, ga, "being deleted, Expired (IdleReleased) at the release date", func(g *v1alpha1.GPUReservation) bool {
 		return !g.DeletionTimestamp.IsZero() && hasCondition(g, v1alpha1.ConditionExpired, metav1.ConditionTrue, v1alpha1.ReasonIdleReleased)
 	})

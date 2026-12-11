@@ -47,6 +47,8 @@ const (
 	// eventDeletedAfterExpiry: the controller deleted an assignment whose
 	// deletion date had passed.
 	eventDeletedAfterExpiry = "DeletedAfterExpiry"
+	// eventDeletedAfterIdleRelease: the same for one released for inactivity.
+	eventDeletedAfterIdleRelease = "DeletedAfterIdleRelease"
 	// eventPodStopped: the controller deleted a pod that still used the
 	// claim of a deleted assignment past its stop date. Recorded on the
 	// assignment and on the pod.
@@ -377,7 +379,7 @@ func (r *GPUReservationReconciler) deleteExpired(ctx context.Context, ga *v1alph
 	}
 	at := ga.Status.DeleteAfter.UTC().Format(time.RFC3339)
 	if isIdleReleased(ga) {
-		r.actionEvent(ga, corev1.EventTypeNormal, eventDeletedAfterExpiry,
+		r.actionEvent(ga, corev1.EventTypeNormal, eventDeletedAfterIdleRelease,
 			"the reservation was released for inactivity at %s and deleted; the pods that still use claim %s are stopped, then the claim is released",
 			at, ga.Status.ClaimName)
 		idleReleased.WithLabelValues(ga.Spec.Pool).Inc()
