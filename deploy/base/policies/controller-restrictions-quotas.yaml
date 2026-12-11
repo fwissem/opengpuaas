@@ -47,13 +47,18 @@ spec:
       expression: request.userInfo.username == variables.controllerServiceAccount
     - name: checkWrite
       expression: variables.isController && request.operation in ["CREATE", "UPDATE"]
+    # spec.hard as dyn: the type checker of Kubernetes 1.35 (OpenShift 4.22)
+    # knows no field 'hard' on ResourceQuota (map of quantities) and reports
+    # the policy as not type-checked, which install.sh and the operator refuse.
+    - name: spec
+      expression: dyn(object.spec)
   validations:
     - expression: "!variables.isController || request.name == variables.quotaName"
       message: "the GPU portal controller may write only the ResourceQuota opengpuaas-reservations"
       reason: Forbidden
     - expression: >-
         !variables.checkWrite ||
-        (has(object.spec.hard) && size(object.spec.hard) == 1 && variables.countedResource in object.spec.hard &&
+        (has(variables.spec.hard) && size(variables.spec.hard) == 1 && variables.countedResource in variables.spec.hard &&
          (!has(object.spec.scopes) || size(object.spec.scopes) == 0) && !has(object.spec.scopeSelector))
       message: "the ResourceQuota opengpuaas-reservations of the GPU portal controller may only count GPUReservations (count/gpureservations.opengpuaas.io), with no scope"
       reason: Forbidden
