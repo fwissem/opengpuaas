@@ -794,6 +794,7 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	maintRead := maintErr == nil && maintKnown
 	renewable := poolErr == nil && poolOn && team.renewable() && rules.renewable() && maximum > 0 && maintRead
 	pending := r.applyDuration(&ga, maximum, renewable && !devicePublishedFalse(&ga) && !cardUnhealthy(&ga), maint)
+	r.tellHeldRenewal(&ga, pending, renewable)
 	// A Lifetime request: its condition, and the activation of an approved
 	// one. A failed read leaves both as they are; the reconcile returns it.
 	var life lifetimeOutcome
@@ -1985,6 +1986,35 @@ func (r *GPUReservationReconciler) applyDuration(ga *v1alpha1.GPUReservation, ma
 	r.recorder.Eventf(ga, corev1.EventTypeNormal, reason, "the reservation was %s: duration %s, it now expires at %s instead of %s",
 		verb, ga.Spec.Duration.Duration, next.UTC().Format(time.RFC3339), old.UTC().Format(time.RFC3339))
 	return nil
+}
+
+// eventRenewalHeld is the Warning event of a renewal that a gone slice or an
+// unhealthy card holds back.
+const eventRenewalHeld = "RenewalHeld"
+
+// tellHeldRenewal gives one Warning event per edit of the spec for a renewal
+// (pending, as applyDuration returns it) that the team and the pool allow
+// (allowed) and only a gone slice or an unhealthy card holds back: it would
+// otherwise stay silent, the expiry unchanged (final campaign, S15).
+func (r *GPUReservationReconciler) tellHeldRenewal(ga *v1alpha1.GPUReservation, pending *time.Time, allowed bool) {
+	if pending == nil || !allowed {
+		return
+	}
+	var why string
+	switch {
+	case devicePublishedFalse(ga):
+		why = "its slice is no longer published by the driver"
+	case cardUnhealthy(ga):
+		why = "the driver reports its card unhealthy"
+	default:
+		return
+	}
+	if _, seen := r.warned.LoadOrStore(fmt.Sprintf("renewal-held/%s/%d", ga.UID, ga.Generation), struct{}{}); seen {
+		return
+	}
+	r.recorder.Eventf(ga, corev1.EventTypeWarning, eventRenewalHeld,
+		"the renewal to %s is not applied: %s; the reservation still expires at %s",
+		pending.UTC().Format(time.RFC3339), why, expiryText(ga))
 }
 
 // durationSettledAt is the generation whose spec.duration was settled

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1745,4 +1746,54 @@ func plainCounter(t *testing.T, c prometheus.Counter) float64 {
 		t.Fatal(err)
 	}
 	return m.GetCounter().GetValue()
+}
+
+// TestTellHeldRenewal (final campaign, S15): a renewal that the team and the
+// pool allow but a gone slice or an unhealthy card holds back is told with one
+// Warning event per edit of the spec, not silently left unapplied.
+func TestTellHeldRenewal(t *testing.T) {
+	created := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	end := metav1.NewTime(created.Add(4 * time.Hour))
+	pending := created.Add(6 * time.Hour)
+	gone := metav1.Condition{Type: v1alpha1.ConditionDevicePublished, Status: metav1.ConditionFalse, Reason: v1alpha1.ReasonCardGone}
+	sick := metav1.Condition{Type: v1alpha1.ConditionCardHealthy, Status: metav1.ConditionFalse, Reason: "Unhealthy"}
+	for _, tt := range []struct {
+		name    string
+		cond    *metav1.Condition
+		pending *time.Time
+		allowed bool
+		want    string
+	}{
+		{"slice gone", &gone, &pending, true, "no longer published"},
+		{"card unhealthy", &sick, &pending, true, "unhealthy"},
+		{"nothing pending", &gone, nil, true, ""},
+		{"held for another reason already", &gone, &pending, false, ""},
+		{"healthy", nil, &pending, true, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := record.NewFakeRecorder(4)
+			r := &GPUReservationReconciler{recorder: rec, warned: &sync.Map{}}
+			ga := &v1alpha1.GPUReservation{
+				ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns", UID: "u1", Generation: 2},
+				Status:     v1alpha1.GPUReservationStatus{ExpiresAt: &end},
+			}
+			if tt.cond != nil {
+				ga.Status.Conditions = []metav1.Condition{*tt.cond}
+			}
+			r.tellHeldRenewal(ga, tt.pending, tt.allowed)
+			r.tellHeldRenewal(ga, tt.pending, tt.allowed) // the next reconcile: no second event
+			close(rec.Events)
+			var got []string
+			for e := range rec.Events {
+				got = append(got, e)
+			}
+			switch {
+			case tt.want == "" && len(got) != 0:
+				t.Errorf("events %q, want none", got)
+			case tt.want != "" && (len(got) != 1 || !strings.HasPrefix(got[0], "Warning "+eventRenewalHeld+" ") || !strings.Contains(got[0], tt.want) ||
+				!strings.Contains(got[0], end.UTC().Format(time.RFC3339))):
+				t.Errorf("events %q, want one Warning %s naming %q and the expiry", got, eventRenewalHeld, tt.want)
+			}
+		})
+	}
 }
