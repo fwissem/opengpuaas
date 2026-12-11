@@ -48,7 +48,7 @@ jobs:
           # Exact patch release, kept in step with the developer workstations and
           # at or above the UBI Go toolset image. go.mod stays at go 1.27.0 with
           # no toolchain line so offline builds never try to download a toolchain.
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache: true
       - run: go version
       - run: make tools

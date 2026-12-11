@@ -8,9 +8,11 @@
 # The build arguments are APP_VERSION and APP_COMMIT: the go-toolset image sets
 # an environment variable named VERSION (the Go version) that would shadow a
 # build argument of the same name.
-# Base: Red Hat UBI 10 Go toolset 1.27.4-1796321832, Go 1.27.4, resolved 4 Dec 2026.
+# Base: Red Hat UBI 10 Go toolset 1.27.4-1796900342, Go 1.27.4, resolved 11 Dec 2026.
+# Newest published toolset: no Go 1.27.5 toolset exists yet (11 Dec 2026). Move to it
+# once published (Go 1.27.5 fixes the net/http advisories GO-2026-7049/7051/7052).
 # The toolset runs as uid 1001 with a writable /opt/app-root/src.
-FROM registry.access.redhat.com/ubi10/go-toolset@sha256:e43ad9d72e7d2cd8738173e251d4d57fa6bf5cc8834ec9f46ad4a320307a18fa AS build
+FROM registry.access.redhat.com/ubi10/go-toolset@sha256:f849d31b244fa3c304a8bc4f0b2138bb4894f442006d2bcc319bd7982fc358b4 AS build
 
 ARG APP_VERSION=dev
 ARG APP_COMMIT=unknown
