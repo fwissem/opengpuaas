@@ -707,6 +707,35 @@ func TestAssignmentDeletionWithoutConsumers(t *testing.T) {
 	})
 }
 
+// TestFinalizeForgetsWarnedKeys: the once-only warnings are keyed by the
+// reservation's UID, so a released reservation's keys must not pile up.
+func TestFinalizeForgetsWarnedKeys(t *testing.T) {
+	ns := newNamespace(t, true)
+	ga := createAssignment(t, ns, "forget-me", time.Hour)
+	reserve(t, ga)
+	mine := []string{"queue-timeout/" + string(ga.UID), "queue-stuck/" + string(ga.UID) + "/Pending", "lifetime-limit-counted/" + string(ga.UID)}
+	other := "queue-timeout/some-other-uid"
+	for _, k := range append(mine, other) {
+		testReconciler.warned.Store(k, struct{}{})
+	}
+	t.Cleanup(func() { testReconciler.warned.Delete(other) })
+	if err := k8sClient.Delete(testCtx(t), ga); err != nil {
+		t.Fatalf("delete assignment: %v", err)
+	}
+	eventually(t, waitTimeout, "assignment gone", func(ctx context.Context) (bool, string) {
+		_, err := getAssignment(ctx, ga)
+		return apierrors.IsNotFound(err), fmt.Sprint(err)
+	})
+	for _, k := range mine {
+		if _, left := testReconciler.warned.Load(k); left {
+			t.Errorf("warned key %q is still kept after the release", k)
+		}
+	}
+	if _, kept := testReconciler.warned.Load(other); !kept {
+		t.Errorf("the key of another reservation was dropped")
+	}
+}
+
 func TestAssignmentDeletionWithConsumer(t *testing.T) {
 	ns := newNamespace(t, true)
 	ga := createAssignment(t, ns, "in-use", time.Hour)

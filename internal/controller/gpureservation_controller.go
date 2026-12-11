@@ -2469,11 +2469,23 @@ func (r *GPUReservationReconciler) release(ctx context.Context, ga *v1alpha1.GPU
 	if err := r.client.Patch(ctx, ga, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
 		return ctrl.Result{}, false, fmt.Errorf("remove finalizer: %w", err)
 	}
+	r.forgetWarned(ga.UID)
 	r.recorder.Eventf(ga, corev1.EventTypeNormal, eventReleased, "claim %s released", claimName)
 	log.Info("assignment released",
 		"assignment", ga.Name, "namespace", ga.Namespace, "phase", "Released",
 		"claim", claimName, "device", ga.Status.Device, "requester", ga.Spec.Requester)
 	return ctrl.Result{}, true, nil
+}
+
+// forgetWarned drops the once-only warning keys of a finalized reservation
+// (they hold its UID after a slash), so the map does not grow for ever.
+func (r *GPUReservationReconciler) forgetWarned(uid types.UID) {
+	r.warned.Range(func(k, _ any) bool {
+		if key, ok := k.(string); ok && strings.Contains(key, "/"+string(uid)) {
+			r.warned.Delete(k)
+		}
+		return true
+	})
 }
 
 // releaseClaim removes the reservation and deletes the claim, unless user pods
