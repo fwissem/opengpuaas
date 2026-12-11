@@ -57,6 +57,19 @@ func DevicesOf(results []resourcev1.DeviceRequestAllocationResult, devices Devic
 	return devs, true
 }
 
+// CardUUID is the monitoring UUID of the card a device sits on, whole or
+// slice: unlike DevicesOf it needs no GPU instance, because a card's figure is
+// built from every instance the exporter reads for the UUID. ok is false when
+// the device is in no slice or carries no UUID attribute.
+func (idx DeviceIndex) CardUUID(driver, pool, name string, a Attributes) (string, bool) {
+	e := idx[deviceKey{driver, pool, name}]
+	if e.device == nil {
+		return "", false
+	}
+	d, _, ok := monitored(e.device, driver, a)
+	return d.UUID, ok
+}
+
 // monitored is a device as its attributes name it: the first UUID attribute
 // present, isSlice when that is any but the last (the card of a slice), and
 // the instance attribute's value. ok is false without a UUID, or with an

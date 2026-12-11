@@ -452,6 +452,13 @@ const (
 	// a ResourceQuota of the site on the device class made the API server
 	// refuse the claim; the controller retries.
 	ReasonNamespaceResourceQuota = "NamespaceResourceQuota"
+	// ReasonQuotaHeldByUnpublished is a pending reason of condition Reserved:
+	// the request is over its team's quota or its namespace's cap only
+	// because of the team's reservations flagged DevicePublished False (their
+	// node gone, a re-cut or a card fault). They still count, so it waits
+	// until they are deleted or expire instead of failing OverQuota
+	// (decision 71).
+	ReasonQuotaHeldByUnpublished = "QuotaHeldByUnpublished"
 	// ReasonRenewed is the reason of the Normal event recorded when a change
 	// of spec.duration moves the expiry later, and of the Expired condition
 	// turned False when an expired assignment is renewed.

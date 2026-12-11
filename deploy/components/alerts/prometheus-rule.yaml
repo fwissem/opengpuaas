@@ -6,6 +6,9 @@ apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
 metadata:
   name: opengpuaas
+  # Set, so this file applied alone lands beside the application; an overlay's
+  # namespace transformer replaces it.
+  namespace: opengpuaas
   labels:
     app.kubernetes.io/name: opengpuaas
     app.kubernetes.io/part-of: opengpuaas
@@ -95,3 +98,14 @@ spec:
           annotations:
             summary: No controller reports the policy parameter ConfigMap
             description: No controller leader has reported opengpuaas-policy-params for 15 minutes (the controller is down or has no leader; its log says why), so the alert on a missing parameter ConfigMap cannot fire.
+        # 8. A node of a pool's driver advertises device-plugin GPUs (decision
+        # 69): a pod of a namespace with no team can take a card there outside
+        # any reservation. Preflight check 23 checks the same at install.
+        - alert: OpenGPUaaSDevicePluginGPUsOnPoolNode
+          expr: max by (driver) (opengpuaas_pool_nodes_with_device_plugin_gpus) > 0
+          for: 10m
+          labels:
+            severity: critical
+          annotations:
+            summary: A node of driver {{ $labels.driver }} advertises device-plugin GPUs
+            description: A node holding cards of the pools of driver {{ $labels.driver }} also advertises nvidia.com/gpu, nvidia.com/gpu.shared or nvidia.com/mig-* through a device plugin, so a pod of a namespace with no team can take a card there outside any reservation. The Warning event DevicePluginGPUs names the node; switch the device plugin off on it.

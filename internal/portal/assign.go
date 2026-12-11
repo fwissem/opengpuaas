@@ -530,7 +530,7 @@ func (p *assignPage) poolTail(in assignInput, pv PoolView) {
 		req := p.request(in.namespace, p.Sizes[i].quantity)
 		if d := quota.Check(req, p.standing.limits(), p.standing.Held); !d.Allowed {
 			p.Sizes[i].Over = overText(d.Reason)
-			p.Sizes[i].refusal, p.Sizes[i].refusalNoSize = quotaRefusal(d, req, p.PoolTitle, true), quotaRefusal(d, req, p.PoolTitle, false)
+			p.Sizes[i].refusal, p.Sizes[i].refusalNoSize = p.refusal(d, req, true), p.refusal(d, req, false)
 		}
 		if o := p.Sizes[i]; o.Over == "" && o.Known && o.Free == 0 {
 			// Who waits ahead (decision 42): never "0 waiting" beside "position 1 of 1".
@@ -577,7 +577,7 @@ func (p *assignPage) wholeCards(in assignInput, pv PoolView) {
 		req := p.request(in.namespace, memory)
 		if d := quota.Check(req, p.standing.limits(), p.standing.Held); !d.Allowed {
 			o.Over = overText(d.Reason)
-			o.refusal, o.refusalNoSize = quotaRefusal(d, req, p.PoolTitle, true), quotaRefusal(d, req, p.PoolTitle, false)
+			o.refusal, o.refusalNoSize = p.refusal(d, req, true), p.refusal(d, req, false)
 		}
 		p.Cards = append(p.Cards, o)
 	}
@@ -846,12 +846,41 @@ func apiRefusal(err error) (code int, msg string, ok bool) {
 		return 0, "", false
 	}
 	msg = st.Status().Message
+	if readable, ok := reservationQuotaRefusal(msg); ok {
+		return code, readable, true
+	}
 	// An admission policy's message follows this prefix; the rest names
 	// the policy and its binding.
 	if _, after, found := strings.Cut(msg, "denied request: "); found {
 		msg = after
 	}
 	return code, truncateMessage(msg), true
+}
+
+// quotaLimited is the bound in the API server's "exceeded quota" refusal
+// of a GPUReservation create.
+var quotaLimited = regexp.MustCompile(`limited: [^,]*count/gpureservations\.opengpuaas\.io=(\d+)`)
+
+// reservationQuotaRefusal rewrites the API server's refusals of a
+// reservation create by a quota on the number of GPUReservations (the
+// controller's reservation quota, decision 70, or an administrator's own) as
+// a sentence; false for any other message, shown as it is.
+func reservationQuotaRefusal(msg string) (string, bool) {
+	if !strings.Contains(msg, "count/gpureservations.opengpuaas.io") {
+		return "", false
+	}
+	switch {
+	case strings.Contains(msg, "exceeded quota: "):
+		bound := ""
+		if m := quotaLimited.FindStringSubmatch(msg); m != nil {
+			bound = " (" + m[1] + ")"
+		}
+		return "This namespace already holds as many GPU reservations as its quota allows" + bound +
+			". Delete the ones it no longer needs, then try again. Ended reservations and refused ones are deleted by themselves, the refused ones after the refused-reservation retention the administrator set (refusedReservationTTL); delete refused reservations yourself to make room now.", true
+	case strings.Contains(msg, "status unknown for quota: "):
+		return "The reservation limit of this namespace is being set up; try again in a few seconds.", true
+	}
+	return "", false
 }
 
 func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Identity, fresh FreshChecker) {
@@ -1857,4 +1886,16 @@ func (p *assignPage) sizeFirst(in assignInput, standings []poolStanding, views m
 	p.LifetimeNote, p.MaintenanceNote, p.Joins, p.QuotaLeft = strings.Join(lifetimes, " "), strings.Join(maintenance, " "), joins, strings.Join(quotas, "; ")
 	p.selectSize(func(o SizeOption) bool { return o.Pick == in.pick })
 	return true
+}
+
+// refusal is quotaRefusal for the page's standing. The form still refuses; when
+// the request is over only because of reservations flagged DevicePublished
+// False (decision 71) it says so, and that deleting them frees the quota.
+func (p *assignPage) refusal(d quota.Decision, req quota.Request, withSize bool) string {
+	s := quotaRefusal(d, req, p.PoolTitle, withSize)
+	if _, flagged := quota.UnpublishedWait(d, req, p.standing.limits(), p.standing.Held); flagged {
+		s += " Part of it is held by reservations flagged as having no device published (their node is gone, " +
+			"or a re-cut or a card fault); they count until they are deleted or expire, and deleting them frees the quota."
+	}
+	return s
 }

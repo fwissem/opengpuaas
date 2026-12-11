@@ -376,18 +376,14 @@ func TestVersionPollFillsNoUserCache(t *testing.T) {
 	if n, m := nsLists()-l1, s.sar.count()-r1; n != 0 || m != 0 {
 		t.Errorf("past the window the polls listed the namespaces %d times and made %d access reviews", n, m)
 	}
-	// The administrator too: his warm answer is remembered past the window.
+	// The administrator too: past the window one access review confirms him
+	// (R6 L3), and the version stays his.
 	s.do(http.MethodGet, routeInventory, "root")
 	root := pollVersion(t, s, "root")
 	s.clk.Advance(cfg.SARCacheTTL)
 	r2 := s.sar.count()
-	if v := pollVersion(t, s, "root"); v.Approvals == nil || v.V != root.V || s.sar.count() != r2 {
-		t.Errorf("past the window the administrator's poll answered %s (was %s) with %d reviews", v.raw, root.raw, s.sar.count()-r2)
-	}
-	// The remembered answer lasts liveSetTTL, no longer.
-	s.clk.Advance(liveSetTTL + time.Second)
-	if v := pollVersion(t, s, "root"); v.Approvals != nil {
-		t.Errorf("past liveSetTTL the poll still answers the administrator's version: %s", v.raw)
+	if v := pollVersion(t, s, "root"); v.Approvals == nil || v.V != root.V || s.sar.count() != r2+1 {
+		t.Errorf("past the window the administrator's poll answered %s (was %s) with %d reviews, want 1", v.raw, root.raw, s.sar.count()-r2)
 	}
 }
 
@@ -434,6 +430,7 @@ func TestVersionPollFallbackEnds(t *testing.T) {
 	if v := pollVersion(t, s, "root"); v.Approvals == nil {
 		t.Fatalf("a warm administrator's poll carries no approvals: %s", v.raw)
 	}
+	s.sar.revoke(rule{"group:portal-admins", auth.AdminVerb, auth.APIGroup, "gpureservations", "admin", ""})
 	for elapsed := time.Duration(0); elapsed <= liveSetTTL+cfg.SARCacheTTL; elapsed += cfg.SARCacheTTL {
 		s.clk.Advance(cfg.SARCacheTTL)
 		pollVersion(t, s, "root")
@@ -500,5 +497,23 @@ func TestPageCarriesItsVersion(t *testing.T) {
 	}
 	if v := pollVersion(t, s, "root"); v.V != m[1] {
 		t.Errorf("the administrator's first poll answers %q, the page carried %q", v.V, m[1])
+	}
+}
+
+// Final campaign, R6 L3: the remembered answer never grants the administrator
+// reading. Once the right is withdrawn and the cached review is stale, the
+// next poll is the non-admin answer, not 30 minutes later.
+func TestVersionPollDropsAWithdrawnAdmin(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	cfg := testConfig()
+	s.do(http.MethodGet, routeInventory, "root")
+	if v := pollVersion(t, s, "root"); v.Approvals == nil {
+		t.Fatalf("a warm administrator's poll carries no approvals: %s", v.raw)
+	}
+	s.sar.revoke(rule{"group:portal-admins", auth.AdminVerb, auth.APIGroup, "gpureservations", "admin", ""})
+	s.clk.Advance(cfg.SARCacheTTL + time.Second)
+	if v := pollVersion(t, s, "root"); v.Approvals != nil {
+		t.Errorf("a withdrawn administrator's poll still carries the approvals: %s", v.raw)
 	}
 }

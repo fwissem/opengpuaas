@@ -19,7 +19,7 @@
 # release finalizer, which only the controller may remove (rule e) or add
 # (rule e2), any other finalizer, which only the controller or a cluster
 # administrator adds (rule e3), and the Reclaim-now annotation, which only
-# an administrator sets (rule g).
+# an administrator sets (rule g) or removes (rule g2).
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -212,6 +212,11 @@ spec:
         (variables.isCreate || !has(oldObject.metadata.annotations) ||
         !(variables.reclaimKey in oldObject.metadata.annotations) ||
         oldObject.metadata.annotations[variables.reclaimKey] != object.metadata.annotations[variables.reclaimKey])
+    # The Reclaim-now annotation removed (rule g2).
+    - name: reclaimRemoved
+      expression: >-
+        !variables.isCreate && has(oldObject.metadata.annotations) && variables.reclaimKey in oldObject.metadata.annotations &&
+        !(has(object.metadata.annotations) && variables.reclaimKey in object.metadata.annotations)
   validations:
     # (a) Only namespaces with a team: the team label set, not empty.
     - expression: "!variables.specChanged || variables.team != \"\""
@@ -401,11 +406,20 @@ spec:
     # UPDATE only: the portal never creates a marked reservation) and cluster
     # administrators (on CREATE and UPDATE) add or change the annotation
     # opengpuaas.io/reclaim, which the controller honours on deletion by
-    # stopping the pods at once and recording "Reclaimed". Removing it, which
-    # withdraws the reclaim (the portal does after a failed delete), stays
-    # open to any writer. The controller never writes it and is not exempt.
+    # stopping the pods at once and recording "Reclaimed". The controller
+    # never writes it and is not exempt.
     - expression: "!variables.reclaimSet || (!variables.isCreate && variables.isPortal) || variables.isClusterAdmin"
       message: "the annotation opengpuaas.io/reclaim is set by an administrator through the portal"
+      reason: Forbidden
+    # (g2) Removing it withdraws the reclaim: the portal does after a failed
+    # delete, and a cluster administrator may. Anyone else removing it,
+    # between the portal's annotate and its delete or while the reservation
+    # is being deleted, would turn "Reclaim now" into a normal release
+    # (decision 69, S18 L6). A mark left on a live reservation stops nothing
+    # by itself: the controller honours it only within 10 minutes of the
+    # deletion (reclaim.go).
+    - expression: "!variables.reclaimRemoved || variables.isPortal || variables.isClusterAdmin"
+      message: "the annotation opengpuaas.io/reclaim is removed by an administrator through the portal"
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1

@@ -1083,6 +1083,44 @@ func TestAssignAPIRefusalShown(t *testing.T) {
 	}
 }
 
+// TestAssignQuotaRefusalReadable (decision 70): the API server's refusal by
+// the reservation quota reads as a sentence on /assign, not as the quota's
+// raw figures.
+func TestAssignQuotaRefusalReadable(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		msg, want string
+	}{
+		"over the bound": {
+			"exceeded quota: opengpuaas-reservations, requested: count/gpureservations.opengpuaas.io=1, " +
+				"used: count/gpureservations.opengpuaas.io=130, limited: count/gpureservations.opengpuaas.io=130",
+			"This namespace already holds as many GPU reservations as its quota allows (130). Delete the ones it no longer needs, then try again. Ended reservations and refused ones are deleted by themselves, the refused ones after the refused-reservation retention the administrator set (refusedReservationTTL); delete refused reservations yourself to make room now.",
+		},
+		"another quota, other figures": {
+			"exceeded quota: site-objects, requested: count/gpureservations.opengpuaas.io=1, used: count/gpureservations.opengpuaas.io=5, limited: count/gpureservations.opengpuaas.io=5",
+			"This namespace already holds as many GPU reservations as its quota allows (5).",
+		},
+		"quota being set up": {
+			"status unknown for quota: opengpuaas-reservations, resources: count/gpureservations.opengpuaas.io",
+			"The reservation limit of this namespace is being set up; try again in a few seconds.",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newTestServer(t)
+			s.kube.createErr = apierrors.NewForbidden(gaResource, "x", errors.New(tt.msg))
+			rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", "x"), true)
+			body := rec.Body.String()
+			if rec.Code != http.StatusForbidden || !strings.Contains(body, tt.want) {
+				t.Fatalf("code %d, want 403 and %q; body %s", rec.Code, tt.want, textOf(body))
+			}
+			if strings.Contains(body, "count/gpureservations") {
+				t.Errorf("the raw quota figures are shown: %s", textOf(body))
+			}
+		})
+	}
+}
+
 // formControl matches each form, field, option and button of a page, with
 // the text of an option or a button: the markup the e2e regexes read.
 var formControl = regexp.MustCompile(`<form [^>]*>|<input [^>]*>|<select [^>]*>|<option [^>]*>[^<]*</option>|<button [^>]*>[^<]*</button>`)
@@ -3263,5 +3301,75 @@ func TestAssignSizeFirstNotesNameTheirPool(t *testing.T) {
 			!strings.Contains(body, `aria-invalid="true"`) || strings.Contains(body, `class="alert alert-danger"`) {
 			t.Errorf("%s: %d, want the size-first form with 80 GB kept and the error under the name:\n%s", tt.name, rec.Code, body)
 		}
+	}
+}
+
+// Decision 71: a request over quota only because of reservations flagged
+// DevicePublished False is still refused by the form, and the refusal names
+// that cause and that deleting them frees the quota.
+func TestQuotaRefusalNamesFlaggedReservations(t *testing.T) {
+	t.Parallel()
+	limit := resource.MustParse("80Gi")
+	mk := func(held ...quota.Holding) *assignPage {
+		return &assignPage{standing: &poolStanding{Access: pools.Access{Limit: &limit}, Held: held}}
+	}
+	live := quota.Holding{Namespace: "ns-a", Name: "live", Memory: resource.MustParse("40Gi")}
+	lost := quota.Holding{Namespace: "ns-a", Name: "lost", Memory: resource.MustParse("40Gi"), Unpublished: true}
+	req := quota.Request{Team: "team-a", Pool: "pool-a", Namespace: "ns-a", Memory: resource.MustParse("40Gi")}
+	for _, c := range []struct {
+		name    string
+		p       *assignPage
+		flagged bool
+	}{
+		{"over because of a flagged one", mk(live, lost), true},
+		{"over without the flagged ones", mk(
+			quota.Holding{Namespace: "ns-a", Name: "big", Memory: resource.MustParse("80Gi")}, lost), false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := quota.Check(req, c.p.standing.limits(), c.p.standing.Held)
+			if d.Allowed {
+				t.Fatal("the case needs a refusal")
+			}
+			got := c.p.refusal(d, req, false)
+			if !strings.Contains(got, "cannot wait in line") {
+				t.Errorf("the refusal is no longer a refusal: %s", got)
+			}
+			if has := strings.Contains(got, "no device published"); has != c.flagged {
+				t.Errorf("flagged sentence present %v, want %v:\n%s", has, c.flagged, got)
+			}
+		})
+	}
+}
+
+// Final campaign, R6 L2: a write refused 429 never reached the API, so it
+// leaves the inventory cache alone; one that did expires it.
+func TestRefusedWriteKeepsTheInventoryCache(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	path := "/namespaces/team-b/assignments/nope/release"
+	built := func() bool {
+		inv := s.srv.inventory
+		inv.mu.Lock()
+		defer inv.mu.Unlock()
+		return !inv.built.IsZero()
+	}
+	s.do(http.MethodGet, routeInventory, "root")
+	if !built() {
+		t.Fatal("the inventory page left no cached view")
+	}
+	for i := range WriteRateLimit {
+		if rec := s.postForm(t, path, "alice", nil, true); rec.Code != 404 {
+			t.Fatalf("request %d: %d", i+1, rec.Code)
+		}
+	}
+	if built() {
+		t.Fatal("a write that went through left the inventory cache in place")
+	}
+	s.do(http.MethodGet, routeInventory, "root")
+	if rec := s.postForm(t, path, "alice", nil, true); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("request past the limit: %d, want 429", rec.Code)
+	}
+	if !built() {
+		t.Error("a write refused with 429 expired the inventory cache")
 	}
 }

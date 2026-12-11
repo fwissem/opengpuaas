@@ -2677,6 +2677,24 @@ rules:
 - apiGroups:
   - ""
   resources:
+  - resourcequotas
+  verbs:
+  - create
+- apiGroups:
+  - ""
+  resourceNames:
+  - opengpuaas-reservations
+  resources:
+  - resourcequotas
+  verbs:
+  - get
+  - list
+  - watch
+  - update
+  - delete
+- apiGroups:
+  - ""
+  resources:
   - namespaces
   verbs:
   - get
@@ -3590,6 +3608,49 @@ metadata:
     app.kubernetes.io/component: admission-policies
     app.kubernetes.io/name: opengpuaas
     app.kubernetes.io/part-of: opengpuaas
+  name: claim-label-protection
+  namespace: opengpuaas
+spec:
+  failurePolicy: Fail
+  matchConditions:
+  - expression: |-
+      request.operation == "CREATE" || !(has(oldObject.metadata.labels) && "app.kubernetes.io/part-of" in oldObject.metadata.labels &&
+
+        oldObject.metadata.labels["app.kubernetes.io/part-of"] == "opengpuaas")
+    name: sets-the-label
+  matchConstraints:
+    objectSelector:
+      matchLabels:
+        app.kubernetes.io/part-of: opengpuaas
+    resourceRules:
+    - apiGroups:
+      - resource.k8s.io
+      apiVersions:
+      - v1
+      operations:
+      - CREATE
+      - UPDATE
+      resources:
+      - resourceclaims
+  validations:
+  - expression: |-
+      request.userInfo.username == variables.controllerServiceAccount || authorizer.group("admissionregistration.k8s.io").resource("validatingadmissionpolicies")
+
+        .name("claim-label-protection").check("update").allowed()
+    message: only the GPU portal controller labels a ResourceClaim app.kubernetes.io/part-of=opengpuaas;
+      remove the label or use another value
+    reason: Forbidden
+  variables:
+  - expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
+    name: controllerServiceAccount
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: controller-restrictions-assignments
   namespace: opengpuaas
 spec:
@@ -4194,6 +4255,65 @@ metadata:
     app.kubernetes.io/component: admission-policies
     app.kubernetes.io/name: opengpuaas
     app.kubernetes.io/part-of: opengpuaas
+  name: controller-restrictions-quotas
+  namespace: opengpuaas
+spec:
+  failurePolicy: Fail
+  matchConditions:
+  - expression: request.userInfo.username.startsWith("system:serviceaccount:")
+    name: is-a-service-account
+  matchConstraints:
+    resourceRules:
+    - apiGroups:
+      - ""
+      apiVersions:
+      - v1
+      operations:
+      - CREATE
+      - UPDATE
+      - DELETE
+      resources:
+      - resourcequotas
+  validations:
+  - expression: '!variables.isController || request.name == variables.quotaName'
+    message: the GPU portal controller may write only the ResourceQuota opengpuaas-reservations
+    reason: Forbidden
+  - expression: |-
+      !variables.checkWrite || (has(variables.spec.hard) && size(variables.spec.hard) == 1 && variables.countedResource in variables.spec.hard &&
+
+       (!has(object.spec.scopes) || size(object.spec.scopes) == 0) && !has(object.spec.scopeSelector))
+    message: the ResourceQuota opengpuaas-reservations of the GPU portal controller
+      may only count GPUReservations (count/gpureservations.opengpuaas.io), with no
+      scope
+    reason: Forbidden
+  - expression: |-
+      !variables.checkWrite || ((!has(object.metadata.finalizers) || size(object.metadata.finalizers) == 0) &&
+
+       (!has(object.metadata.ownerReferences) || size(object.metadata.ownerReferences) == 0))
+    message: the ResourceQuota opengpuaas-reservations of the GPU portal controller
+      may carry no finalizer and no owner reference
+    reason: Forbidden
+  variables:
+  - expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
+    name: controllerServiceAccount
+  - expression: '"opengpuaas-reservations"'
+    name: quotaName
+  - expression: '"count/gpureservations.opengpuaas.io"'
+    name: countedResource
+  - expression: request.userInfo.username == variables.controllerServiceAccount
+    name: isController
+  - expression: variables.isController && request.operation in ["CREATE", "UPDATE"]
+    name: checkWrite
+  - expression: dyn(object.spec)
+    name: spec
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: gpu-claim-template-write-protection
   namespace: opengpuaas
 spec:
@@ -4732,6 +4852,10 @@ spec:
     message: the annotation opengpuaas.io/reclaim is set by an administrator through
       the portal
     reason: Forbidden
+  - expression: '!variables.reclaimRemoved || variables.isPortal || variables.isClusterAdmin'
+    message: the annotation opengpuaas.io/reclaim is removed by an administrator through
+      the portal
+    reason: Forbidden
   variables:
   - expression: request.operation == "CREATE"
     name: isCreate
@@ -4844,6 +4968,10 @@ spec:
       in oldObject.metadata.annotations) || oldObject.metadata.annotations[variables.reclaimKey]
       != object.metadata.annotations[variables.reclaimKey])
     name: reclaimSet
+  - expression: '!variables.isCreate && has(oldObject.metadata.annotations) && variables.reclaimKey
+      in oldObject.metadata.annotations && !(has(object.metadata.annotations) && variables.reclaimKey
+      in object.metadata.annotations)'
+    name: reclaimRemoved
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
@@ -5398,6 +5526,20 @@ metadata:
     app.kubernetes.io/component: admission-policies
     app.kubernetes.io/name: opengpuaas
     app.kubernetes.io/part-of: opengpuaas
+  name: claim-label-protection
+  namespace: opengpuaas
+spec:
+  policyName: claim-label-protection
+  validationActions:
+  - Deny
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: controller-restrictions-assignments
   namespace: opengpuaas
 spec:
@@ -5430,6 +5572,20 @@ metadata:
   namespace: opengpuaas
 spec:
   policyName: controller-restrictions-pods
+  validationActions:
+  - Deny
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: controller-restrictions-quotas
+  namespace: opengpuaas
+spec:
+  policyName: controller-restrictions-quotas
   validationActions:
   - Deny
 ---

@@ -128,9 +128,10 @@ type SizesPublisher struct {
 	// stopWake stops the one-shot refresh armed at the earliest future
 	// maintenance date (wakeAtMaintenance).
 	stopWake func()
-	// nodeReader reads a Node's metadata by name, uncached, for the nodes
-	// whose slices publish no device (flagUnpublishedNodes); nil: no such
-	// check. recorder writes the Warning event on such a node.
+	// nodeReader reads a Node by name, uncached: its metadata for the nodes
+	// whose slices publish no device (flagUnpublishedNodes), the whole node
+	// for its allocatable resources (flagDevicePluginNodes); nil: no such
+	// checks. recorder writes the Warning events on such nodes.
 	nodeReader client.Reader
 	recorder   record.EventRecorder
 	// nodeChecks are, by driver/node, the verdicts on the nodes whose
@@ -138,6 +139,10 @@ type SizesPublisher struct {
 	// publishes so that a node is read again only when its slices change
 	// or at the resync, and gets one event when it turns so.
 	nodeChecks map[string]nodeCheck
+	// pluginChecks are, by driver/node, the verdicts on the nodes of the
+	// pools' drivers that advertise device-plugin GPUs
+	// (flagDevicePluginNodes), kept the same way.
+	pluginChecks map[string]pluginCheck
 }
 
 // wakeAtMaintenance arms one refresh just after the earliest future date of
@@ -369,6 +374,7 @@ func (p *SizesPublisher) publish(ctx context.Context) error {
 		return err
 	}
 	p.flagUnpublishedNodes(ctx, sl, pools)
+	p.flagDevicePluginNodes(ctx, sl, pools)
 	p.wakeAtMaintenance(gpuPools.Items)
 	if p.started.IsZero() {
 		p.started = p.now()

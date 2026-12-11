@@ -451,7 +451,9 @@ func (r *GPUReservationReconciler) assignmentsInNamespace(ctx context.Context, o
 // (NoDevicePublished) or has none free (NoCapacity), or for
 // whole cards because no node holds as many (TooManyCards) or the cards
 // differ in memory (CardMemoryUnknown), or because the driver's MIG mode
-// disagrees with the setting (MIGModeMismatch). An assignment whose pool's
+// disagrees with the setting (MIGModeMismatch), or over quota only because
+// of flagged reservations, whose node may come back (QuotaHeldByUnpublished).
+// An assignment whose pool's
 // DeviceClass cannot be read is requeued anyway. Only the listed pools are
 // read, each through the pool index and without copying (F19): an
 // assignment of another pool is refused and no slice changes that.
@@ -503,7 +505,7 @@ func sliceAffects(ga *v1alpha1.GPUReservation, slice *resourcev1.ResourceSlice) 
 	}
 	return waitsForPool(ga, v1alpha1.ReasonUnknownSize, v1alpha1.ReasonNoDevicePublished, v1alpha1.ReasonNoCapacity,
 		v1alpha1.ReasonCardMemoryUnknown, v1alpha1.ReasonTooManyCards, v1alpha1.ReasonMIGModeMismatch,
-		v1alpha1.ReasonWaitingForAllocation, v1alpha1.ReasonUnschedulable)
+		v1alpha1.ReasonWaitingForAllocation, v1alpha1.ReasonUnschedulable, v1alpha1.ReasonQuotaHeldByUnpublished)
 }
 
 // assignmentsOfPool maps a GPUPool to the assignments of its pool.
@@ -532,8 +534,9 @@ func waitsForPool(ga *v1alpha1.GPUReservation, reasons ...string) bool {
 }
 
 // noCapacityAssignmentsForClaim maps the release of one of the controller's
-// claims to the assignments waiting with NoCapacity on the claim's pool (its
-// device class). A claim with no class requeues nothing (F10): a namespace
+// claims to the assignments waiting with NoCapacity, or with
+// QuotaHeldByUnpublished (the claim may be a flagged reservation's), on the
+// claim's pool (its device class). A claim with no class requeues nothing (F10): a namespace
 // user may label a claim as the portal's, and point it at a reservation
 // they can read, but cannot write a claim of a listed pool
 // (gpu-claim-write-protection), and the cache keeps the class of those only
@@ -544,7 +547,7 @@ func (r *GPUReservationReconciler) noCapacityAssignmentsForClaim(ctx context.Con
 		return nil
 	}
 	return r.assignmentsOfPoolWhere(ctx, claimClass(claim), "", func(ga *v1alpha1.GPUReservation) bool {
-		return waitsForPool(ga, v1alpha1.ReasonNoCapacity)
+		return waitsForPool(ga, v1alpha1.ReasonNoCapacity, v1alpha1.ReasonQuotaHeldByUnpublished)
 	})
 }
 
@@ -794,6 +797,7 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	maintRead := maintErr == nil && maintKnown
 	renewable := poolErr == nil && poolOn && team.renewable() && rules.renewable() && maximum > 0 && maintRead
 	pending := r.applyDuration(&ga, maximum, renewable && !devicePublishedFalse(&ga) && !cardUnhealthy(&ga), maint)
+	r.tellHeldRenewal(&ga, pending, renewable)
 	// A Lifetime request: its condition, and the activation of an approved
 	// one. A failed read leaves both as they are; the reconcile returns it.
 	var life lifetimeOutcome
@@ -1230,12 +1234,19 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 			return nil, false, 0, nil
 		}
 		// 2. The team's quota, against what the team holds in the pool: a
-		// refusal is final, never queued. Whole cards count cards times
-		// the card memory.
+		// refusal is final, never queued, unless the request is over only
+		// because of reservations flagged DevicePublished False: then it
+		// waits (decision 71). Whole cards count cards times the card
+		// memory.
 		memory, _ := quota.MemoryOf(ga, cardMemory)
 		req := quota.Request{Team: ga.Status.Team, Pool: className, Namespace: ga.Namespace, Memory: memory}
 		limits := quota.Limits{Team: access.Limit, Caps: access.Caps}
-		if d := quota.Check(req, limits, v.Held[ga.Status.Team]); !d.Allowed {
+		held := v.Held[ga.Status.Team]
+		if d := quota.Check(req, limits, held); !d.Allowed {
+			if msg, wait := quota.UnpublishedWait(d, req, limits, held); wait {
+				r.quotaHeldByUnpublished(ga, msg)
+				return nil, false, quotaRequeue, nil
+			}
 			r.overQuota(ga, d.Reason, d.Message(req))
 			return nil, false, 0, nil
 		}
@@ -1987,6 +1998,35 @@ func (r *GPUReservationReconciler) applyDuration(ga *v1alpha1.GPUReservation, ma
 	return nil
 }
 
+// eventRenewalHeld is the Warning event of a renewal that a gone slice or an
+// unhealthy card holds back.
+const eventRenewalHeld = "RenewalHeld"
+
+// tellHeldRenewal gives one Warning event per edit of the spec for a renewal
+// (pending, as applyDuration returns it) that the team and the pool allow
+// (allowed) and only a gone slice or an unhealthy card holds back: it would
+// otherwise stay silent, the expiry unchanged (final campaign, S15).
+func (r *GPUReservationReconciler) tellHeldRenewal(ga *v1alpha1.GPUReservation, pending *time.Time, allowed bool) {
+	if pending == nil || !allowed {
+		return
+	}
+	var why string
+	switch {
+	case devicePublishedFalse(ga):
+		why = "its slice is no longer published by the driver"
+	case cardUnhealthy(ga):
+		why = "the driver reports its card unhealthy"
+	default:
+		return
+	}
+	if _, seen := r.warned.LoadOrStore(fmt.Sprintf("renewal-held/%s/%d", ga.UID, ga.Generation), struct{}{}); seen {
+		return
+	}
+	r.recorder.Eventf(ga, corev1.EventTypeWarning, eventRenewalHeld,
+		"the renewal to %s is not applied: %s; the reservation still expires at %s",
+		pending.UTC().Format(time.RFC3339), why, expiryText(ga))
+}
+
 // durationSettledAt is the generation whose spec.duration was settled
 // (applied, capped or shortened; not held): the observedGeneration of
 // DurationAllowed, or, before it is set (a reservation of 0.1 among them),
@@ -2469,11 +2509,23 @@ func (r *GPUReservationReconciler) release(ctx context.Context, ga *v1alpha1.GPU
 	if err := r.client.Patch(ctx, ga, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
 		return ctrl.Result{}, false, fmt.Errorf("remove finalizer: %w", err)
 	}
+	r.forgetWarned(ga.UID)
 	r.recorder.Eventf(ga, corev1.EventTypeNormal, eventReleased, "claim %s released", claimName)
 	log.Info("assignment released",
 		"assignment", ga.Name, "namespace", ga.Namespace, "phase", "Released",
 		"claim", claimName, "device", ga.Status.Device, "requester", ga.Spec.Requester)
 	return ctrl.Result{}, true, nil
+}
+
+// forgetWarned drops the once-only warning keys of a finalized reservation
+// (they hold its UID after a slash), so the map does not grow for ever.
+func (r *GPUReservationReconciler) forgetWarned(uid types.UID) {
+	r.warned.Range(func(k, _ any) bool {
+		if key, ok := k.(string); ok && strings.Contains(key, "/"+string(uid)) {
+			r.warned.Delete(k)
+		}
+		return true
+	})
 }
 
 // releaseClaim removes the reservation and deletes the claim, unless user pods

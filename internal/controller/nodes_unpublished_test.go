@@ -120,7 +120,8 @@ func TestFlagUnpublishedNodes(t *testing.T) {
 	}
 	got := events()
 	if len(got) != 2 || !strings.HasPrefix(got[0], "Warning NoDevicesPublished") ||
-		!strings.Contains(got[1], "Restart the driver's kubelet plugin pod") {
+		!strings.Contains(got[1], "Restart the driver's kubelet plugin pod") ||
+		!strings.Contains(got[1], "after a node reboot") || !strings.Contains(got[1], "MIG Manager") {
 		t.Errorf("events = %q; want one Warning NoDevicesPublished for each of the two nodes, saying to restart the plugin", got)
 	}
 	for _, m := range gather(t)[metricNodesWithoutDevices].GetMetric() {

@@ -81,7 +81,8 @@ func parseSeries(text string, at time.Time) (map[Device]Reading, error) {
 	}
 	values := map[string]map[Device]float64{}
 	profiles := map[Device]map[string]bool{}
-	for _, name := range []string{metricEngineRatio, metricEngineActive, metricGPUUtil, metricFBUsedBytes, metricFBUsed, metricPower, metricTemp} {
+	for _, name := range []string{metricEngineRatio, metricEngineActive, metricGPUUtil, metricFBUsedBytes, metricFBUsed,
+		metricPowerWatts, metricPower, metricTempCelsius, metricTemp} {
 		f, ok := families[name]
 		if !ok {
 			continue
@@ -104,7 +105,7 @@ func parseSeries(text string, at time.Time) (map[Device]Reading, error) {
 					profile = l.GetValue()
 				}
 			}
-			if name == metricPower || name == metricTemp {
+			if name == metricPowerWatts || name == metricPower || name == metricTempCelsius || name == metricTemp {
 				d.Instance, profile = "", ""
 			}
 			if d.UUID != "" {
@@ -131,7 +132,14 @@ func parseSeries(text string, at time.Time) (map[Device]Reading, error) {
 	for d, v := range values[metricFBUsedBytes] {
 		fbMiB[d] = v / (1 << 20)
 	}
-	return toReadings(activity, activity, fbMiB, values[metricPower], values[metricTemp], profiles, at), nil
+	// The card's power and temperature likewise: the 4.9 name, else the older.
+	newer := func(newName, oldName string) map[Device]float64 {
+		out := map[Device]float64{}
+		maps.Copy(out, values[oldName])
+		maps.Copy(out, values[newName])
+		return out
+	}
+	return toReadings(activity, activity, fbMiB, newer(metricPowerWatts, metricPower), newer(metricTempCelsius, metricTemp), profiles, at), nil
 }
 
 // value is the sample of a gauge, counter or untyped series.

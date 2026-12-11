@@ -1,5 +1,5 @@
 {{define "title"}}My namespaces - OpenGPUaaS{{end}}
-{{define "head"}}<link rel="stylesheet" href="/static/charts.css">{{/* While a reservation is in flight the page refreshes itself (decision 42): no script, allowed by the CSP. */}}{{if .NS.Placing}}<meta http-equiv="refresh" content="5; url=/namespaces?live={{.NS.Live}}#{{.NS.LiveAnchor}}">{{else if .NS.Waiting}}<meta http-equiv="refresh" content="30; url=/namespaces?live={{.NS.Live}}#{{.NS.LiveAnchor}}">{{end}}{{end}}
+{{define "head"}}<link rel="stylesheet" href="/static/charts.css">{{end}}
 {{define "content"}}
 <div class="page-header">
   <h1>My namespaces</h1>
@@ -7,7 +7,10 @@
     {{if .NS.AnyWritable}}<a href="/assign">Assign a GPU to a namespace</a>{{end}}</p>
   {{with .NS.ReviewCap}}<p class="muted">Only the first {{.}} namespaces were checked for a team: a namespace of yours without a team can be missing below.</p>{{end}}
   {{with .NS.FiguresAsOf}}<p class="muted">Figures as of {{withLocalTimes .}}; they can trail the cluster by a moment.</p>{{end}}
-  {{if .NS.Placing}}<p class="muted">This page refreshes every 5 s while a reservation is being placed or released.</p>{{else if .NS.Waiting}}<p class="muted">This page refreshes every 30 s while a reservation waits.</p>{{end}}
+  {{/* Decision 72: no meta refresh (WCAG 2.2.1). Without script this note and the link are all there is; portal.js rewrites the sentence, shows the Pause button and announces an update in the status region, which stays on every state so the announcement survives the reload. */}}
+  {{if or .NS.Placing .NS.Waiting}}<p class="muted"><span id="live-text">This page does not refresh by itself.</span> {{if .NS.Placing}}A reservation is being placed or released.{{else}}A reservation waits.{{end}} <a href="/namespaces?live={{.NS.Live}}#{{.NS.LiveAnchor}}">Refresh</a>
+    <button type="button" class="btn btn-secondary" data-live-pause hidden>Pause updates</button></p>{{end}}
+  <div class="pf-v6-screen-reader" id="live-status" role="status" aria-live="polite"></div>
 </div>
 {{range .NS.Releases}}<div class="alert alert-warning" role="status"><a href="#{{.Anchor}}">{{.Namespace}}/{{.Name}}</a>: {{withLocalTimes .Usage.Banner}}</div>
 {{end}}

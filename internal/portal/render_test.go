@@ -70,8 +70,9 @@ func renderPagesToDir(t *testing.T, dir string) {
 	nopod.Status.Consumers = nil
 	l0.kube.put(withUsage(nopod, v1alpha1.GPUReservationUsage{UnknownSince: at(l0, -50*time.Minute)}, metav1.ConditionUnknown))
 	pages["alice lifetime /namespaces"] = l0.do(http.MethodGet, "/namespaces", "alice").Body.String()
-	// Rows in flight (round 5): the page refreshes itself; the Playwright
-	// proof of the refresh loads this file.
+	// Rows in flight (round 5): the page shows the live note (decision 72,
+	// no meta refresh); axe checks it in this state, and the Playwright
+	// proof of the update loads this file.
 	l0.kube.put(waitingAssignment(l0, "queued", 1, 2))
 	placing := reservedAssignment("team-b", "placing", l0Now, l0Now.Add(23*time.Hour))
 	placing.Status = v1alpha1.GPUReservationStatus{}

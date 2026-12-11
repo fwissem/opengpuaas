@@ -195,10 +195,10 @@ func (p *Prometheus) Read(ctx context.Context, window time.Duration) (map[Device
 // engine activity ratio times 100, or else the GPU utilisation) and the
 // peak framebuffer used (MiB), one value per card, GPU instance and MIG
 // profile, then the mean power draw (W) and the highest temperature (°C),
-// one value per card, over the window widened by scrapeSlack. Each per
-// instance query reads the dcgm-exporter 4.9 name first: the or adds a
-// device of the older name only when the newer one has no series for it,
-// so a device is never read twice; bytes are turned into MiB. A series the
+// one value per card, over the window widened by scrapeSlack. Each query
+// reads the dcgm-exporter 4.9 name first: the or adds a device (or card) of
+// the older name only when the newer one has no series for it, so one is
+// never read twice; bytes are turned into MiB. A series the
 // exporter does not give answers an empty vector: no value, not an error.
 // Only the namespace, validated as a DNS label, and the range in seconds
 // enter them.
@@ -217,7 +217,8 @@ func queries(namespace string, window time.Duration) [5]string {
 	}
 	memory := series("max_over_time", metricFBUsedBytes, " / 1048576") + " or " + series("max_over_time", metricFBUsed, "")
 	return [5]string{activity("max_over_time"), activity("avg_over_time"), memory,
-		card("avg_over_time", metricPower), card("max_over_time", metricTemp)}
+		card("avg_over_time", metricPowerWatts) + " or " + card("avg_over_time", metricPower),
+		card("max_over_time", metricTempCelsius) + " or " + card("max_over_time", metricTemp)}
 }
 
 // query runs one instant query at the time at and returns its value per
