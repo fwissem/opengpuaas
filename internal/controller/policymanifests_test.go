@@ -36,6 +36,7 @@ var policySettings = map[string][]string{
 	"policy-params-protection":            nil,
 	"gpu-claim-write-protection":          {"controllerServiceAccount", "pools", "protectedDeviceClasses"},
 	"gpu-claim-template-write-protection": {"controllerServiceAccount", "pools", "protectedDeviceClasses"},
+	"claim-label-protection":              {"controllerServiceAccount"},
 	"gpu-extended-resource-protection":    {"pools", "extendedResourceNames", "protectedDeviceClasses", "devicePluginResourceNames", "teamLabel"},
 	"allocation-pod-write-protection":     {"controllerServiceAccount"},
 	"pod-access-protection":               {"controllerServiceAccount"},

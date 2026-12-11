@@ -546,6 +546,7 @@ var policyNames = []string{
 	"policy-params-protection",
 	"gpu-claim-write-protection",
 	"gpu-claim-template-write-protection",
+	"claim-label-protection",
 	"gpu-extended-resource-protection",
 	"allocation-pod-write-protection",
 	"pod-access-protection",
@@ -834,6 +835,24 @@ func waitForEnforcement(ctx context.Context) (err error) {
 	extendedResourcePod.Spec.Containers[0].Resources = corev1.ResourceRequirements{Requests: gpuResource, Limits: gpuResource}
 	labelledPod := plainPod(on.Name, "probe")
 	labelledPod.Labels = map[string]string{LabelRole: RoleAllocation}
+	// A claim of another class carrying the controller's label, which a
+	// namespace user may not create (claim-label-protection): alice gets the
+	// edit role's rights on claims in off, since a cluster administrator
+	// passes the policy's break-glass.
+	labelledClaim := otherClassClaim(off.Name, "probe")
+	labelledClaim.Labels = map[string]string{LabelPartOf: PartOfValue}
+	aliceWorkloads := &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "alice-workloads", Namespace: off.Name},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: testWorkloadsRole},
+		Subjects:   []rbacv1.Subject{userSubject("alice")},
+	}
+	if err := adminClient.Create(ctx, aliceWorkloads); err != nil {
+		return fmt.Errorf("bind alice in %s: %w", off.Name, err)
+	}
+	alice, err := impersonatingClient(aliceIdentity)
+	if err != nil {
+		return err
+	}
 	// Pool b switched off, for which gpureservation-pool-policy refuses a
 	// request. It is deleted on return, whatever the outcome: the controller,
 	// started later, creates the pool's GPUPool with the defaults.
@@ -892,6 +911,7 @@ func waitForEnforcement(ctx context.Context) (err error) {
 	}{
 		{"gpu-claim-write-protection", create(adminClient, plainClaim(off.Name, "probe")), denyMessage},
 		{"gpu-claim-template-write-protection", create(adminClient, plainTemplate(off.Name, "probe")), denyMessage},
+		{"claim-label-protection", create(alice, labelledClaim), claimLabelDenial},
 		{"gpu-extended-resource-protection", create(adminClient, extendedResourcePod), "GPUs are requested through a GPUReservation"},
 		{"allocation-pod-write-protection", create(adminClient, labelledPod), denyMessage},
 		{"pod-access-protection", func(ctx context.Context) error { return evict(ctx, adminClient, allocNamed) }, denyMessage},
