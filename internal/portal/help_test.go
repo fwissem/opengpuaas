@@ -405,6 +405,55 @@ func TestGuidesSayWhatShips(t *testing.T) {
 	}
 }
 
+// classicRouteTested is the one sentence every document uses for what was
+// tested on the classic route (GPU Operator ClusterPolicy install).
+const classicRouteTested = "tested on the lab A100 80GB (phase H 7 Dec 2026 and the final campaign 11 Dec 2026)"
+
+var installPolicyCount = regexp.MustCompile("the (\\d+) policies of `deploy/base/policies`")
+
+// TestInstallDocsSayWhatShips: the install guide and the known-issues page
+// (not shown by the portal) state the number of policies the base ships,
+// the one tested statement on the classic route, and a fresh install only.
+func TestInstallDocsSayWhatShips(t *testing.T) {
+	t.Parallel()
+	read := func(path string) string {
+		t.Helper()
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+
+	// Policies: the entries of the base's kustomization except the ConfigMap.
+	shipped := 0
+	for _, line := range strings.Split(read("../../deploy/base/policies/kustomization.yaml"), "\n") {
+		if name, ok := strings.CutPrefix(strings.TrimRight(line, "\r"), "  - "); ok && name != "params.yaml" {
+			shipped++
+		}
+	}
+	install := read("../../docs/install.md")
+	if m := installPolicyCount.FindStringSubmatch(install); m == nil || m[1] != fmt.Sprint(shipped) {
+		t.Errorf("docs/install.md must say \"the %d policies of `deploy/base/policies`\", found %q", shipped, m)
+	}
+
+	for _, path := range []string{"docs/install.md", "docs/known-issues.md", "docs/admin-guide.md", "docs/architecture.md", "docs/real-gpu-test.md", "CHANGELOG.md"} {
+		if !strings.Contains(read("../../"+path), classicRouteTested) {
+			t.Errorf("%s lacks the classic route statement %q", path, classicRouteTested)
+		}
+	}
+	for _, name := range []string{"install.md", "known-issues.md"} {
+		if strings.Contains(strings.ToLower(read("../../docs/"+name)), "proven only on the simulated driver") {
+			t.Errorf("docs/%s still says \"proven only on the simulated driver\"", name)
+		}
+	}
+
+	// 0.2 renamed the API group, namespace, kinds and roles: nothing carries over.
+	if !strings.Contains(install, "0.2 is a fresh install only") || strings.Contains(install, "Upgrading from 0.1") {
+		t.Error("docs/install.md must say \"0.2 is a fresh install only\" and give no upgrade from 0.1")
+	}
+}
+
 // Round 5 of decision 42: the Help names the pool mode an administrator
 // sets, not every pool of whole cards.
 func TestHelpNamesTheWholeCardMode(t *testing.T) {
