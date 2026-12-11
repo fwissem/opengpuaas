@@ -84,13 +84,23 @@
   var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
   // Writes each <time datetime> (rendered in UTC) in the browser's time
-  // zone, short form "3 Dec 19:02"; the UTC text stays in its title.
+  // zone with the zone's name, short form "3 Dec 19:02 CET"; the UTC text
+  // stays in its title.
   function localTimes() {
     var pad = function (n) { return (n < 10 ? '0' : '') + n; };
+    var zone = function (d) {
+      try {
+        var part = new Intl.DateTimeFormat(undefined, { timeZoneName: 'short' }).formatToParts(d)
+          .filter(function (p) { return p.type === 'timeZoneName'; })[0];
+        return part ? ' ' + part.value : '';
+      } catch (e) {
+        return ''; // no Intl: the title still names UTC
+      }
+    };
     document.querySelectorAll('time[datetime]').forEach(function (el) {
       var d = new Date(el.getAttribute('datetime'));
       if (isNaN(d.getTime())) return;
-      el.textContent = d.getDate() + ' ' + MONTHS[d.getMonth()] + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+      el.textContent = d.getDate() + ' ' + MONTHS[d.getMonth()] + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + zone(d);
     });
   }
 

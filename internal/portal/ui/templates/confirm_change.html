@@ -7,8 +7,8 @@
 </div>
 {{/* The rule of 5 Dec 2026: what will happen, and whether it can be undone, before a change that reduces something. */}}
 <div class="alert alert-warning" role="alert">
-  {{range .Effects}}<p>{{.}}</p>{{end}}
-  <p>{{.Undo}}</p>
+  {{range .Effects}}<p>{{withLocalTimes .}}</p>{{end}}
+  <p>{{withLocalTimes .Undo}}</p>
 </div>
 <section class="card">
   <form method="post" action="{{.Action}}" class="inline-form confirm-actions">

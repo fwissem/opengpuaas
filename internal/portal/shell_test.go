@@ -1192,3 +1192,17 @@ func TestNoTemplateRefreshesItself(t *testing.T) {
 		t.Errorf("%d templates set a meta refresh, want only %s", seen, exception)
 	}
 }
+
+// TestPortalScriptLabelsTheZone (F4): a time written in the reader's zone
+// carries the zone's abbreviation, so two readers in two zones, or the card
+// and an admin page, never read two unlabelled clocks.
+func TestPortalScriptLabelsTheZone(t *testing.T) {
+	t.Parallel()
+	src, err := fs.ReadFile(ui.Static(), "portal.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(src), "timeZoneName") {
+		t.Error("portal.js writes local times without the zone abbreviation")
+	}
+}
