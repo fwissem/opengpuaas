@@ -177,7 +177,59 @@ The suite applies these on every page it opens and after every action. They are 
 
 ## 4. How to run
 
-The suite lives in `test/workflows`. This section is filled when the suite exists: the command, the environment variables (portal host, the two users' password through the environment only), the browser, the fixtures script and the report path.
+The suite lives in `test/workflows`: Node (ESM), Playwright and a Chromium-based browser, as `test/a11y` (axe-core is the file `test/a11y/axe.min.js`). Playwright is not vendored and not committed: install it in a folder of your own (`npm install playwright` in `test/a11y`, which `.gitignore` keeps out, or anywhere) and pass that `node_modules`.
+
+**Journeys written** (the IDs of section 2 they cover): `U-inventory` (U1, U2), `U-reserve-slice` (U4, U5), `U-reserve-whole-card` (U6), `U-add-days` (U9), `U-release` (U12-U14), `A-home` (A1), `A-reservations` (A2, A3), `A-pools-and-cards` (A11), `A-teams-namespaces` (A10), `B-other-team-namespace` (B4, B7), `B-invalid-values` (B3), `B-double-click` (B9), `B-back-reload` (B13, B14). One module per group in `test/workflows/journeys`; a journey is `{ id, persona, needs, run }`, `needs` names the fixtures it reads.
+
+**Through the e2e suite** (the way to run it: it makes and removes the fixtures, and checks the cluster afterwards):
+
+```sh
+export E2E_USER_PASSWORD=...            # as for every e2e scenario; never on a command line
+export E2E_WORKFLOWS_NODE_MODULES=/path/to/node_modules   # default: test/a11y/node_modules
+export A11Y_BROWSER=/path/to/chromium-based-browser       # default: Edge at its Windows path
+go test -count=1 -v -tags 'e2e' -run 'TestWorkflows' -timeout 90m ./test/e2e/            # all journeys
+go test -count=1 -v -tags 'e2e' -run 'TestWorkflows/U-release' -timeout 30m ./test/e2e/  # one
+```
+
+The test fails, naming the variable to set, when node, Playwright or the browser is missing; it never skips. It needs what the other portal scenarios need (the portal route, the two users, `bindPortalAdmin` for the admin journeys, empty pools). `E2E_WORKFLOWS_OUT` names the folder for the reports and screenshots (default: a temp folder, logged); `E2E_IDENTITY_PROVIDER` names the identity provider when the login offers a list. The build tag is `e2e` without `dynamic`: the journeys assume the static MIG layout of section 1.
+
+**By hand**, against a portal whose fixtures exist (a fixtures file names them):
+
+```sh
+WF_USER_TEAM=... WF_USER_ADMIN=... WF_PASSWORD=... \
+node test/workflows/run.mjs --base https://<portal host> --browser <browser> \
+  --node-modules <dir> --journey U-inventory,A-home --fixtures fixtures.json --out out
+```
+
+| Flag or variable | Meaning |
+|---|---|
+| `--base` | Portal URL, `https://host`. |
+| `--browser` | Chromium-based browser executable. |
+| `--node-modules` | Folder that holds `playwright` (else `NODE_PATH`). |
+| `--journey ID[,ID]` | Journeys to run (default all). |
+| `--fixtures file` | JSON of the names the journeys need: `namespace`, `otherNamespace`, `team`, `poolSlice`, `poolWhole`, `reservation`. A journey whose `needs` are missing fails. |
+| `--out dir` | Report and screenshots. |
+| `--host-rules` | Chromium host-resolver rule for a test machine that cannot resolve the cluster domain, for example `MAP *.apps.example.com 10.0.0.1`. |
+| `--axe-fail` | Impacts that fail a journey (default `critical,serious`; every impact is in the report). |
+| `WF_USER_TEAM`, `WF_USER_ADMIN` | User names of the team user and the administrator. |
+| `WF_PASSWORD` | The shared password. Read from the environment only; the report and the console are scrubbed of it and of both names. |
+| `WF_IDP` | Identity provider to pick when the OAuth server shows a list (default `htpasswd`). |
+
+The certificate of the portal is not checked (`ignoreHTTPSErrors`; the lab router's is self-signed): use the runner on test clusters only.
+
+**Report.** `<out>/workflows-report.json` has, per journey: `id`, `persona`, `status` (`pass` or `fail`), `failingStep`, `error`, `failures` (`check`, `step`, `message`), `axe` (every violation of every impact: step, URL, theme, rule, impact, target), `notes` (page-frame observations that do not fail: not one `h1`, a title that does not end " - OpenGPUaaS", two current menu entries) and `screenshots`. A screenshot is written at the end of each journey and at each failure (at most five). Exit code: 0 all journeys pass, 1 one fails, 2 the tooling failed (Playwright, the browser, a login, an unknown journey).
+
+**The shared checks of section 3 as implemented** (`test/workflows/lib/checks.mjs`; every journey step goes through them):
+
+- Check 1 (a visible effect after a click): `dead-action`. The URL, the main text, the focus (not the clicked control itself), a message (`[role=status]`, `[role=alert]`, `[data-toast]`, `.field-error`), an `aria-expanded`, `aria-current`, `aria-pressed` or `open` state, or a download must change within 3 seconds. Browser Back and Reload are exempt.
+- Check 2 (console): `console`. Console errors of the portal origin, uncaught exceptions and any browser dialog (the portal confirms on a page, never in a dialog); a CSP violation is a console error, so check 7 is covered. A failed resource is reported once, as `http`.
+- Check 3 (status): `http`. Every response of the portal origin must be below 400 unless the step names the code (`expect`). A request that fails at the network is a failure.
+- Check 4 (axe): `axe`, in both themes, once per page of a journey (and again where a journey forces it, for an opened menu or a confirmation page). Only the impacts of `--axe-fail` fail; the catalogue's target of zero violations of every impact is read from the report.
+- Check 5 (confirmation): `confirmation`. `destructive()` opens a confirmation page, checks the heading, what it says, the verb's button and **Cancel**, and that the first click wrote nothing; only `confirm()` writes. Any POST to a release, delete or reclaim route that answers with a redirect without `confirm=yes` fails. The routes that ask only when a change reduces something (renew, team and pool saves, namespace moves) are for the journeys of part 2.
+- Check 6 (page frame): notes only, for now.
+- Checks 7 and 8: check 7 as above; check 8 (live reload while typing) has no journey yet.
+
+**Differences found while writing the journeys** (page wins, see section 5): after Reserved the status label reads **Ready to use**, not "Reserved"; the portal's Extend route is `/extend` and the button **Add days**.
 
 ## 5. Differences between the guides and the portal
 
