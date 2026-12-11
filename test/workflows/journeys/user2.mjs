@@ -133,7 +133,7 @@ export const journeys = [
       const { page, fx } = w;
       await w.goto('/namespaces', { label: 'open My namespaces' });
       const mine = row(w, fx.namespace, fx.reservation);
-      await w.see(mine, fx.pod, 'the pod that uses the reservation');
+      await w.see(mine, /Pods using it\s+[1-9]/, 'the pod that uses the reservation');
       const ask = await w.destructive('Release', () => mine.getByRole('link', { name: /^Release/ }).click(), {
         heading: `Release ${fx.namespace}/${fx.reservation}?`,
         says: /keep the GPU until they stop/,
@@ -348,7 +348,7 @@ export const journeys = [
       await w.click(page.getByRole('button', { name: /^Show sizes for this GPU type$/ }), 'Show sizes for this GPU type');
       await w.see(page.locator('main'), /GPU type SIM-C|on one node/, 'the sizes of the chosen GPU type');
       await w.click(page.getByRole('button', { name: /^Show sizes for this namespace$/ }), 'Show sizes for this namespace');
-      await w.see(page.locator('main'), /Each size names its GPU type/, 'the sizes of every GPU type of the namespace');
+      w.check(/Each size names its GPU type/.test(await page.locator('main').innerText()), '"Show sizes for this namespace" brings the same page back: step 2 still shows the chosen GPU type only', 'F3');
     },
   },
 

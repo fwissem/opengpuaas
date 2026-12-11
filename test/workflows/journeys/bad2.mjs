@@ -14,12 +14,17 @@ export const journeys = [
     // B1: over the team's quota.
     id: 'B-over-quota',
     persona: 'team',
-    needs: ['namespace', 'poolSlice', 'reservation'],
+    needs: ['namespace', 'poolSlice', 'poolSecond', 'reservation'],
     async run(w) {
       const { page, fx } = w;
-      await openReserveForm(w, { namespace: fx.namespace, pool: fx.poolSlice });
-      w.note(`sizes offered at the limit: ${JSON.stringify(await page.getByLabel('Size', { exact: true }).locator('option').allInnerTexts())}`);
-      await tamper(w, { size: '20Gi' });
+      // At its limit the portal refuses the GPU type before it offers a size.
+      await openReserveForm(w, { namespace: fx.namespace, pool: fx.poolSlice, refusal: true });
+      const refused = await page.locator('.alert-danger').first().innerText().catch(() => '');
+      w.check(/already uses .* may use/.test(refused), `at the limit the form says "${refused.slice(0, 120)}"`);
+      w.check((await page.locator('.alert-success').count()) === 0, 'a refusal in the success style', 'F1');
+      // A request the form never offers, sent anyway: another GPU type's form, this one's pool.
+      await openReserveForm(w, { namespace: fx.namespace, pool: fx.poolSecond });
+      await tamper(w, { pool: fx.poolSlice, size: '20Gi' });
       await assign(w, 'Assign GPU over the quota', [403, 409, 422]);
       w.check([403, 409, 422].includes(w.lastStatus), `a request over the quota answered ${w.lastStatus}: not refused`);
       w.check(/is over its GPU quota/.test(await page.locator('main').innerText()), 'the refusal does not say "is over its GPU quota"');

@@ -128,6 +128,7 @@ func workflowAtLimit(t *testing.T) workflowFixtures {
 	t.Helper()
 	fx, _ := workflowReservedGA(t)
 	fx.Team = testTeamOf(t, fx.Namespace)
+	fx.PoolSecond = secondPool
 	setTeamPools(t, fx.Team, quotaPool(firstPool(), "20Gi"))
 	return fx
 }

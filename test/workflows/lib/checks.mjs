@@ -45,7 +45,7 @@ function snapshot([messages]) {
     messages: all(messages).map((e) => e.innerText).join('|'),
     states: all('[aria-expanded],[aria-current],[aria-pressed],details')
       .map((e) => [e.getAttribute('aria-expanded'), e.getAttribute('aria-current'), e.getAttribute('aria-pressed'), e.open].join(','))
-      .join(';'),
+      .join(';') + '|' + all('input[type=checkbox],input[type=radio]').map((e) => e.checked).join(','),
   };
 }
 

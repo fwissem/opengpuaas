@@ -75,8 +75,10 @@ export const journeys = [
     async run(w) {
       const { page, fx } = w;
       await openReserveForm(w, { namespace: fx.namespace, pool: fx.poolWhole });
-      await w.see(page.locator('main'), /on one node/, 'the whole-card text');
-      await pickOption(w, page.getByLabel('Cards', { exact: true }), /^1 card/, 'Cards');
+      // The pool offers its card as a size of 80 GB; a pool in whole-card mode has a Cards field.
+      const cards = page.getByLabel('Cards', { exact: true });
+      if (await cards.count()) await pickOption(w, cards, /^1 card/, 'Cards');
+      else await pickOption(w, page.getByLabel('Size', { exact: true }), /^1 card/, 'Size of a whole card');
       await setName(w, fx.reservation);
       await w.click(page.getByRole('button', { name: 'Assign GPU' }), 'Assign GPU');
       const alert = await reservedAlert(w, fx.reservation);

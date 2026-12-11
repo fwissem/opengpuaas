@@ -9,7 +9,7 @@ export const row = (w, ns, name) => w.page.locator(`[id="${ns}/${name}"]`);
 // raw name is the radio's value; its label is the readable title) and the
 // button Show sizes. The cluster caches access reviews for a while after a
 // role binding, so it reloads until the namespace is offered.
-export async function openReserveForm(w, { namespace, pool }) {
+export async function openReserveForm(w, { namespace, pool, refusal = false }) {
   const { page } = w;
   const offered = page.locator(`input[name="namespace"][value="${namespace}"], select[name="namespace"] option[value="${namespace}"]`);
   await w.until('Reserve a GPU offers the namespace', async () => {
@@ -26,7 +26,7 @@ export async function openReserveForm(w, { namespace, pool }) {
   // Two buttons: the sizes of the chosen GPU type, or of every type of the namespace.
   const show = page.getByRole('button', { name: /^Show sizes( for this GPU type)?$/ });
   await w.click(show.first(), 'Show sizes');
-  await page.getByRole('heading', { name: '2. Request' }).waitFor();
+  if (!refusal) await page.getByRole('heading', { name: '2. Request' }).waitFor();
 }
 
 // chooseNamespace picks the namespace when alice may deploy to several: the GPU
