@@ -309,7 +309,7 @@ var rejectionReasons = []string{
 	v1alpha1.ReasonNoLevel, v1alpha1.ReasonBelowLevel,
 	v1alpha1.ReasonTooManyCards, v1alpha1.ReasonPoolModeMismatch, v1alpha1.ReasonCardMemoryUnknown,
 	v1alpha1.ReasonOverLifetimeLimit, v1alpha1.ReasonMIGModeMismatch, v1alpha1.ReasonOverCreationLimit,
-	v1alpha1.ReasonOverStock, v1alpha1.ReasonNoDevicePublished,
+	v1alpha1.ReasonOverStock, v1alpha1.ReasonNoDevicePublished, v1alpha1.ReasonQuotaHeldByUnpublished,
 }
 
 func init() {
