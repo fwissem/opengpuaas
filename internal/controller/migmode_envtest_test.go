@@ -581,6 +581,10 @@ func TestNodeReplacedFlaggedHoldQuota(t *testing.T) {
 		return ""
 	})
 	waitForEvent(t, waiting[0], corev1.EventTypeWarning, v1alpha1.ReasonQuotaHeldByUnpublished)
+	// One event per transition, not one per requeue of the wait.
+	if n := countEvents(t, waiting[0], corev1.EventTypeWarning, v1alpha1.ReasonQuotaHeldByUnpublished); n != 1 {
+		t.Errorf("%d QuotaHeldByUnpublished events after several reconciles, want 1", n)
+	}
 
 	// One flagged reservation deleted: room for one request, the other waits.
 	releaseAssignment(t, lost[0])

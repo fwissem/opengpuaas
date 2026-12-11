@@ -3265,3 +3265,40 @@ func TestAssignSizeFirstNotesNameTheirPool(t *testing.T) {
 		}
 	}
 }
+
+// Decision 71: a request over quota only because of reservations flagged
+// DevicePublished False is still refused by the form, and the refusal names
+// that cause and that deleting them frees the quota.
+func TestQuotaRefusalNamesFlaggedReservations(t *testing.T) {
+	t.Parallel()
+	limit := resource.MustParse("80Gi")
+	mk := func(held ...quota.Holding) *assignPage {
+		return &assignPage{standing: &poolStanding{Access: pools.Access{Limit: &limit}, Held: held}}
+	}
+	live := quota.Holding{Namespace: "ns-a", Name: "live", Memory: resource.MustParse("40Gi")}
+	lost := quota.Holding{Namespace: "ns-a", Name: "lost", Memory: resource.MustParse("40Gi"), Unpublished: true}
+	req := quota.Request{Team: "team-a", Pool: "pool-a", Namespace: "ns-a", Memory: resource.MustParse("40Gi")}
+	for _, c := range []struct {
+		name    string
+		p       *assignPage
+		flagged bool
+	}{
+		{"over because of a flagged one", mk(live, lost), true},
+		{"over without the flagged ones", mk(
+			quota.Holding{Namespace: "ns-a", Name: "big", Memory: resource.MustParse("80Gi")}, lost), false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := quota.Check(req, c.p.standing.limits(), c.p.standing.Held)
+			if d.Allowed {
+				t.Fatal("the case needs a refusal")
+			}
+			got := c.p.refusal(d, req, false)
+			if !strings.Contains(got, "cannot wait in line") {
+				t.Errorf("the refusal is no longer a refusal: %s", got)
+			}
+			if has := strings.Contains(got, "no device published"); has != c.flagged {
+				t.Errorf("flagged sentence present %v, want %v:\n%s", has, c.flagged, got)
+			}
+		})
+	}
+}

@@ -382,10 +382,10 @@ func TestUnpublishedWait(t *testing.T) {
 		parts []string
 	}{
 		{"over only because of flagged ones", team, []Holding{lost("ns-a", "l0", "40Gi"), lost("ns-b", "l1", "40Gi")}, true,
-			[]string{"team T holds 80Gi of its GPU quota of 80Gi in pool p", "80Gi of it", "ns-a/l0, ns-b/l1",
-				"This request of 40Gi waits"}},
+			[]string{"team T holds 80Gi of its GPU quota of 80Gi in pool p", "80Gi of it", "ns-a/l0",
+				"1 in namespace ns-b (40Gi)", "This request of 40Gi may go ahead by itself"}},
 		{"room once one flagged goes", team, []Holding{hold("ns-a", "40Gi"), lost("ns-b", "l1", "40Gi")}, true,
-			[]string{"40Gi of it", "ns-b/l1"}},
+			[]string{"40Gi of it", "1 in namespace ns-b (40Gi)"}},
 		{"over even without them", team, []Holding{hold("ns-a", "80Gi"), lost("ns-b", "l1", "40Gi")}, false, nil},
 		{"none flagged", team, []Holding{hold("ns-a", "80Gi")}, false, nil},
 		{"cap held by a flagged one of the namespace", capped, []Holding{lost("ns-a", "l0", "40Gi"), lost("ns-b", "l1", "40Gi")}, true,
@@ -406,8 +406,8 @@ func TestUnpublishedWait(t *testing.T) {
 					t.Errorf("message %q does not contain %q", msg, p)
 				}
 			}
-			if strings.Contains(msg, "ns-b/l1") && d.Reason == v1alpha1.ReasonOverNamespaceCap {
-				t.Errorf("cap message names another namespace's reservation: %q", msg)
+			if strings.Contains(msg, "ns-b/l1") {
+				t.Errorf("message names another namespace's reservation: %q", msg)
 			}
 		})
 	}

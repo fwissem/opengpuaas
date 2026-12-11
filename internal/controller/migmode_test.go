@@ -264,6 +264,7 @@ func TestSliceAffects(t *testing.T) {
 		// unhealthy makes it again with the card ruled out (card health).
 		{"waiting for allocation", pending(v1alpha1.ReasonWaitingForAllocation), true},
 		{"unschedulable", pending(v1alpha1.ReasonUnschedulable), true},
+		{"quota held by flagged reservations", pending(v1alpha1.ReasonQuotaHeldByUnpublished), true},
 		{"queued", pending(v1alpha1.ReasonQueued), false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

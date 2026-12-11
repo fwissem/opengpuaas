@@ -6,6 +6,7 @@ package quota
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -129,11 +130,15 @@ func LifetimeCheck(r Request, limit resource.Quantity, held []Holding) Decision 
 // without the holdings flagged Unpublished, it is over only because of them
 // and waits instead of failing (decision 71). They still count, so it is
 // admitted only once Check passes with them: a node that comes back with
-// their devices never takes the team past its limit. msg names them.
+// their devices never takes the team past its limit. msg names the
+// requester's namespace's (the user may delete those); those of the team's
+// other namespaces are only counted, with their memory, per namespace.
 func UnpublishedWait(d Decision, r Request, l Limits, held []Holding) (msg string, wait bool) {
 	var live []Holding
 	var names []string
 	var memory resource.Quantity
+	others := map[string]*NamespaceUse{}
+	counts := map[string]int{}
 	for _, h := range held {
 		if !h.Unpublished {
 			live = append(live, h)
@@ -141,12 +146,20 @@ func UnpublishedWait(d Decision, r Request, l Limits, held []Holding) (msg strin
 		}
 		// Only those that count against the limit refused: the team's, or
 		// the namespace's for its cap.
-		if d.Reason == v1alpha1.ReasonOverQuota || h.Namespace == r.Namespace {
+		switch {
+		case h.Namespace == r.Namespace:
 			names = append(names, h.Namespace+"/"+h.Name)
+			memory.Add(h.Memory)
+		case d.Reason == v1alpha1.ReasonOverQuota:
+			if others[h.Namespace] == nil {
+				others[h.Namespace] = &NamespaceUse{Namespace: h.Namespace}
+			}
+			others[h.Namespace].Used.Add(h.Memory)
+			counts[h.Namespace]++
 			memory.Add(h.Memory)
 		}
 	}
-	if len(names) == 0 || !Check(r, l, live).Allowed {
+	if (len(names) == 0 && len(others) == 0) || !Check(r, l, live).Allowed {
 		return "", false
 	}
 	slices.Sort(names)
@@ -159,10 +172,21 @@ func UnpublishedWait(d Decision, r Request, l Limits, held []Holding) (msg strin
 		over = fmt.Sprintf("namespace %s holds %s of its cap of %s in pool %s (team %s)", r.Namespace,
 			d.Used.String(), d.Limit.String(), r.Pool, r.Team)
 	}
+	var who []string
+	if len(names) > 0 {
+		who = append(who, "yours: "+strings.Join(names, ", "))
+	}
+	for _, ns := range slices.Sorted(maps.Keys(others)) {
+		who = append(who, fmt.Sprintf("%d in namespace %s (%s)", counts[ns], ns, others[ns].Used.String()))
+	}
+	if len(who) > maxListed {
+		who = append(who[:maxListed], fmt.Sprintf("and %d more namespaces", len(who)-maxListed))
+	}
 	return fmt.Sprintf("%s, and %s of it is held by reservations whose device is no longer published "+
 		"(their node is gone, or a re-cut or a card fault): %s. They count until they are deleted or expire. "+
-		"This request of %s waits and goes ahead once they no longer hold it; delete them to free the quota now.",
-		over, memory.String(), strings.Join(names, ", "), r.Memory.String()), true
+		"This request of %s may go ahead by itself once they no longer hold it; "+
+		"delete the ones in your namespace to free the quota now.",
+		over, memory.String(), strings.Join(who, "; "), r.Memory.String()), true
 }
 
 func exceeds(used, request, limit resource.Quantity) bool {
