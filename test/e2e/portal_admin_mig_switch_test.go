@@ -525,19 +525,14 @@ func migCardOf(t *testing.T, body string) string {
 	return card
 }
 
-// csrfOf reads the CSRF token of the session from a form of the Settings
-// page (the sign-out form of the header carries one).
+// csrfOf reads the CSRF token of the session from the sign-out page, the
+// one page that always holds a form (the Settings page writes nothing, and
+// the header's Sign out is a link).
 func csrfOf(t *testing.T, c *http.Client, host string) string {
 	t.Helper()
-	code, _, body, err := portalDo(c, http.MethodGet, host, "/admin/settings", nil)
+	code, _, body, err := portalDo(c, http.MethodGet, host, portalSignOut, nil)
 	if err != nil || code != http.StatusOK {
-		t.Fatalf("GET /admin/settings: %d (%v)", code, err)
+		t.Fatalf("GET %s: %d (%v)", portalSignOut, code, err)
 	}
-	for _, f := range parseForms(string(body)) {
-		if v := f.fields.Get(csrfField); v != "" {
-			return v
-		}
-	}
-	t.Fatal("no form with a CSRF token on the Settings page")
-	return ""
+	return pageForm(t, string(body), portalSignOut).fields.Get(csrfField)
 }

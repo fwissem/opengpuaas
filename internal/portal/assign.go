@@ -1555,7 +1555,22 @@ func (s *Server) renewAssignment(w http.ResponseWriter, r *http.Request, id auth
 	}
 	d, err := parseDuration(r.PostFormValue(fieldDuration))
 	if err != nil {
-		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, "Renewal refused", err.Error()+".")
+		// Not a dead end: the form comes back with the typed value (F22).
+		action := "/namespaces/" + ga.Namespace + "/assignments/" + ga.Name + "/renew"
+		if f.admin {
+			action = "/admin/assignments/" + ga.Namespace + "/" + ga.Name + "/renew"
+		}
+		tok, terr := s.csrf.Token(w, r, id)
+		if terr != nil {
+			s.log.Error("issuing a CSRF token failed", "error", terr)
+			s.refuseInternal(w, r)
+			return
+		}
+		data := pageData{User: id.User, Admin: f.admin, Active: f.active, AdminSection: f.section, CSRF: tok, Message: &messagePage{
+			Title: "Renewal refused", Text: err.Error() + ".", Back: f.back, BackText: f.backText,
+			Retry: &renewRetry{Action: action, UID: string(ga.UID), Generation: strconv.FormatInt(ga.Generation, 10), Value: r.PostFormValue(fieldDuration)},
+		}}
+		s.renderStatus(w, r, http.StatusUnprocessableEntity, "message", data)
 		return
 	}
 	// An extension only (decision 20): a shortening passes even above a
@@ -1775,6 +1790,14 @@ type messagePage struct {
 	Done bool
 	// Code, when set, is shown as a block to copy.
 	Code string
+	// Retry, when set, shows the renew form again under the message.
+	Retry *renewRetry
+}
+
+// renewRetry is the renew form shown again after a refused duration: the
+// route, the version the first form was made from, and the typed value.
+type renewRetry struct {
+	Action, UID, Generation, Value string
 }
 
 // lifetimeZeroText is the Lifetime hint of a pool where the team's lifetime

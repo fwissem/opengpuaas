@@ -1652,24 +1652,31 @@ func TestAdminConfirmWithoutUID(t *testing.T) {
 	}
 }
 
-// TestAdminRenewPlainDays (F22): a plain number is a number of days, as in
-// the user form; text that is no duration keeps the person on a page with
-// the message and the way back.
-func TestAdminRenewPlainDays(t *testing.T) {
+// TestAdminRenewRefusedValueKeepsTheForm (F22): a duration without a unit is
+// refused (a bare number is not guessed as days or minutes), and the refusal
+// keeps the person on the form with the typed value, a hint that names the
+// unit, and the way back.
+func TestAdminRenewRefusedValueKeepsTheForm(t *testing.T) {
 	t.Parallel()
 	s := newAdminServer(t)
 	now := s.clk.Now()
 	s.kube.put(reservedAssignment("team-a", "first", now.Add(-time.Hour), now.Add(5*time.Hour)))
+	ga := s.kube.get("team-a", "first")
 	path := "/admin/assignments/team-a/first/renew"
-	rec := s.adminPost(t, path, "root", renewForm(s.kube.get("team-a", "first"), "abc"), true)
-	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "enter a positive duration") ||
-		!strings.Contains(rec.Body.String(), `<a href="/admin#team-a/first">Back to the Admin view</a>`) {
-		t.Fatalf("renew with abc: %d %s", rec.Code, rec.Body.String())
+	for _, typed := range []string{"1", "abc"} {
+		rec := s.adminPost(t, path, "root", renewForm(ga, typed), true)
+		body := rec.Body.String()
+		for _, want := range []string{
+			"enter a positive duration", `<a href="/admin#team-a/first">Back to the Admin view</a>`,
+			`<form method="post" action="` + path + `"`, `name="duration" value="` + typed + `"`, `aria-describedby="renew-hint"`,
+			`id="renew-hint"`, "add a unit", `name="uid" value="` + string(ga.UID) + `"`, `name="csrf_token" value="`, "autofocus",
+		} {
+			if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(body, want) {
+				t.Errorf("renew with %q: %d, lacks %q: %s", typed, rec.Code, want, body)
+			}
+		}
 	}
-	if rec := s.adminPost(t, path, "root", renewForm(s.kube.get("team-a", "first"), "1"), true); rec.Code != http.StatusSeeOther {
-		t.Fatalf("renew with 1: %d %s", rec.Code, rec.Body.String())
-	}
-	if got := s.kube.get("team-a", "first"); got.Spec.Duration.Duration != 24*time.Hour {
-		t.Errorf("duration %s, want 24h", got.Spec.Duration.Duration)
+	if got := s.kube.get("team-a", "first"); got.Spec.Duration.Duration != ga.Spec.Duration.Duration {
+		t.Errorf("a refused renew changed the duration to %s", got.Spec.Duration.Duration)
 	}
 }
