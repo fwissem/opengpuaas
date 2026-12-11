@@ -1,0 +1,54 @@
+// Steps several journeys share, written with the visible labels of the pages
+// (internal/portal/ui/templates).
+
+// row is a reservation's block on My namespaces (its id is "namespace/name").
+export const row = (w, ns, name) => w.page.locator(`[id="${ns}/${name}"]`);
+
+// openReserveForm walks Reserve a GPU to step "2. Request": the namespace
+// (a choice only when alice may deploy to several), the GPU type radio (the
+// raw name is the radio's value; its label is the readable title) and the
+// button Show sizes. The cluster caches access reviews for a while after a
+// role binding, so it reloads until the namespace is offered.
+export async function openReserveForm(w, { namespace, pool }) {
+  const { page } = w;
+  const offered = page.locator(`input[name="namespace"][value="${namespace}"], select[name="namespace"] option[value="${namespace}"]`);
+  await w.until('Reserve a GPU offers the namespace', async () => {
+    await w.goto('/assign', { label: 'open Reserve a GPU', scan: false });
+    return (await offered.count()) > 0;
+  });
+  await w.scan('Reserve a GPU');
+  if (await page.locator('select[name="namespace"]').count()) await page.getByLabel('Namespace', { exact: true }).selectOption(namespace);
+  const radio = page.locator(`input[name="pool"][value="${pool}"]`);
+  w.must((await radio.count()) === 1, 'Reserve a GPU does not list the GPU type');
+  w.must(await radio.isEnabled(), 'the GPU type is listed but disabled for this user');
+  if (!(await radio.isVisible())) await w.click(page.getByText('Change GPU type', { exact: true }), 'open Change GPU type');
+  await radio.check();
+  await w.click(page.getByRole('button', { name: 'Show sizes' }), 'Show sizes');
+  await page.getByRole('heading', { name: '2. Request' }).waitFor();
+}
+
+// pickOption chooses the option of a select whose text matches re.
+export async function pickOption(w, select, re, what) {
+  const options = await select.locator('option').allInnerTexts();
+  const i = options.findIndex((o) => re.test(o.trim()));
+  w.must(i >= 0, `${what}: no option matches ${re} among ${JSON.stringify(options)}`);
+  await select.selectOption({ index: i });
+}
+
+// setName fills "Name (optional)", which sits under "More options".
+export async function setName(w, name) {
+  const field = w.page.getByLabel('Name (optional)');
+  if (!(await field.isVisible())) await w.click(w.page.getByText('More options', { exact: true }), 'open More options');
+  await field.fill(name);
+}
+
+// reservedAlert reads the alert "Reservation requested: NAME, ..." that
+// follows the request.
+export async function reservedAlert(w, name) {
+  const alert = w.page.locator('#reserved');
+  await w.see(alert, `Reservation requested: ${name}`, 'the alert after Assign GPU', 20_000);
+  return alert.innerText();
+}
+
+// toast waits for the message the portal shows after a write.
+export const toast = (w, text) => w.see(w.page.locator('[data-toast]'), text, `the message "${text}"`);
