@@ -344,6 +344,14 @@ replacements:
 #       - op: replace
 #         path: /spec/variables/2/expression
 #         value: '["gpu.nvidia.com", "mig.nvidia.com", "vfio.gpu.nvidia.com"]'
+#   # variables[0] controllerServiceAccount
+#   - target:
+#       kind: ValidatingAdmissionPolicy
+#       name: claim-label-protection
+#     patch: |-
+#       - op: replace
+#         path: /spec/variables/0/expression
+#         value: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
 #   # variables[0] pools, [1] extendedResourceNames (the class's
 #   # spec.extendedResourceName, if it sets one), [2] protectedDeviceClasses,
 #   # [3] devicePluginResourceNames (decision 55: refused in namespaces with

@@ -25,6 +25,7 @@ resources:
   - policy-params-protection.yaml
   - gpu-claim-write-protection.yaml
   - gpu-claim-template-write-protection.yaml
+  - claim-label-protection.yaml
   - gpu-extended-resource-protection.yaml
   - allocation-pod-write-protection.yaml
   - pod-access-protection.yaml

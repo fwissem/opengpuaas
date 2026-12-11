@@ -1,0 +1,75 @@
+# Only the controller labels a ResourceClaim app.kubernetes.io/part-of=opengpuaas
+# (docs/architecture.md, section 9; decision 69, security set S18 M1). The
+# controller caches every claim carrying that label, in every namespace
+# (controller.CacheOptions): without this policy any namespace editor could
+# create such claims without limit, for any device class, and push the
+# controller past its memory limit, which would halt expiry, release and stop
+# for every team.
+#
+# The objectSelector does the cheap filtering, as in
+# allocation-pod-write-protection: only claims carrying the label reach the
+# policy (for an UPDATE, when the old or the new object carries it). The
+# match condition then keeps only a write that sets it: a CREATE, or an
+# UPDATE whose old object did not carry it. An update that keeps it, one that
+# removes it or changes its value, and every DELETE pass, so a claim labelled
+# before this policy is still updated, released and deleted as before. Status
+# writes use resourceclaims/status and are not matched. No Kubernetes
+# component is exempt: the resourceclaim controller copies a template's
+# labels into the claims it makes, so a template carrying the label yields a
+# refused claim (and a pending pod), never a cached one; the scheduler only
+# updates claims, keeping their labels.
+#
+# Allowed writers: the controller's ServiceAccount, which an overlay may
+# rename (a variable, checked in the validation), and, as break-glass
+# (decision 48), whoever may update this policy, and so could disable it: a
+# cluster administrator is never locked out. The authorizer is asked only
+# for a write that sets the label by someone else, and an authorizer error is
+# a refusal (allowed() is false). The policy takes no parameters: a missing
+# ConfigMap must not block claim writes cluster-wide.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: claim-label-protection
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    objectSelector:
+      matchLabels:
+        app.kubernetes.io/part-of: opengpuaas
+    resourceRules:
+      - apiGroups: ["resource.k8s.io"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["resourceclaims"]
+  matchConditions:
+    # The selector matched, so on a CREATE the new claim carries the label
+    # and on an UPDATE one of the two does: it is set when the old one did
+    # not carry it.
+    - name: sets-the-label
+      expression: >-
+        request.operation == "CREATE" ||
+        !(has(oldObject.metadata.labels) && "app.kubernetes.io/part-of" in oldObject.metadata.labels &&
+          oldObject.metadata.labels["app.kubernetes.io/part-of"] == "opengpuaas")
+  variables:
+    # Settings: overlays patch these variables.
+    - name: controllerServiceAccount
+      expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
+  validations:
+    - expression: >-
+        request.userInfo.username == variables.controllerServiceAccount ||
+        authorizer.group("admissionregistration.k8s.io").resource("validatingadmissionpolicies")
+          .name("claim-label-protection").check("update").allowed()
+      message: "only the GPU portal controller labels a ResourceClaim app.kubernetes.io/part-of=opengpuaas; remove the label or use another value"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: claim-label-protection
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  policyName: claim-label-protection
+  validationActions: ["Deny"]
