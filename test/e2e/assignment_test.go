@@ -71,7 +71,8 @@ func labelTeam(t *testing.T, ns string, team ...string) {
 	}
 	labelNS(t, ns, map[string]string{teamKey(t): value})
 	labelLevel(t, ns, "default")
-	if reservationQuotaOn(t) {
+	// An empty value is no team, so the controller keeps no quota there.
+	if value != "" && reservationQuotaOn(t) {
 		waitReservationQuota(t, ns, 0)
 	}
 }
