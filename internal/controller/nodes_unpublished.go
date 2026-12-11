@@ -91,8 +91,8 @@ func (p *SizesPublisher) flagUnpublishedNodes(ctx context.Context, sl []resource
 		if !p.nodeChecks[key].flagged() && p.recorder != nil {
 			p.recorder.Event(c.gpuNode, corev1.EventTypeWarning, eventNoDevicesPublished, fmt.Sprintf(
 				"the GPU Operator labels this node as holding GPUs, but the DRA driver %s publishes no device for it, so no reservation "+
-					"can use its GPUs: its kubelet plugin started before the GPU or its MIG layout was ready. Restart the driver's "+
-					"kubelet plugin pod on this node (known issues, \"Empty ResourceSlice\")", driver))
+					"can use its GPUs: its kubelet plugin started before the GPU or its MIG layout was ready (after a node reboot, before MIG Manager "+
+					"restored the layout). Restart the driver's kubelet plugin pod on this node (known issues, \"Empty ResourceSlice\")", driver))
 		}
 	}
 	p.nodeChecks = checks

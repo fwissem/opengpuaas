@@ -469,7 +469,7 @@ func idleSettingsOf(params map[string]string) (usage.Settings, []string) {
 // before, usage.Figures.Decide): idle since plus the delay (round 8).
 func expectedRelease(a *AssignmentView, idle usage.Settings, known bool) {
 	u := a.Usage
-	if !known || !idle.Release || a.Lifetime || u == nil || u.State != usageIdle || u.ReleaseAt != nil || u.IdleSince == nil || u.Note != "" {
+	if !known || !idle.Release || a.Lifetime || a.Expired || a.Deleting || u == nil || u.State != usageIdle || u.ReleaseAt != nil || u.IdleSince == nil || u.Note != "" {
 		return
 	}
 	u.Note = "Release expected at " + u.IdleSince.Add(idle.Delay()).Format(timeFormat) + " unless its GPU is used; the date is confirmed " +

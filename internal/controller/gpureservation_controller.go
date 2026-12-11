@@ -797,6 +797,7 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	maintRead := maintErr == nil && maintKnown
 	renewable := poolErr == nil && poolOn && team.renewable() && rules.renewable() && maximum > 0 && maintRead
 	pending := r.applyDuration(&ga, maximum, renewable && !devicePublishedFalse(&ga) && !cardUnhealthy(&ga), maint)
+	r.tellHeldRenewal(&ga, pending, renewable)
 	// A Lifetime request: its condition, and the activation of an approved
 	// one. A failed read leaves both as they are; the reconcile returns it.
 	var life lifetimeOutcome
@@ -1997,6 +1998,35 @@ func (r *GPUReservationReconciler) applyDuration(ga *v1alpha1.GPUReservation, ma
 	return nil
 }
 
+// eventRenewalHeld is the Warning event of a renewal that a gone slice or an
+// unhealthy card holds back.
+const eventRenewalHeld = "RenewalHeld"
+
+// tellHeldRenewal gives one Warning event per edit of the spec for a renewal
+// (pending, as applyDuration returns it) that the team and the pool allow
+// (allowed) and only a gone slice or an unhealthy card holds back: it would
+// otherwise stay silent, the expiry unchanged (final campaign, S15).
+func (r *GPUReservationReconciler) tellHeldRenewal(ga *v1alpha1.GPUReservation, pending *time.Time, allowed bool) {
+	if pending == nil || !allowed {
+		return
+	}
+	var why string
+	switch {
+	case devicePublishedFalse(ga):
+		why = "its slice is no longer published by the driver"
+	case cardUnhealthy(ga):
+		why = "the driver reports its card unhealthy"
+	default:
+		return
+	}
+	if _, seen := r.warned.LoadOrStore(fmt.Sprintf("renewal-held/%s/%d", ga.UID, ga.Generation), struct{}{}); seen {
+		return
+	}
+	r.recorder.Eventf(ga, corev1.EventTypeWarning, eventRenewalHeld,
+		"the renewal to %s is not applied: %s; the reservation still expires at %s",
+		pending.UTC().Format(time.RFC3339), why, expiryText(ga))
+}
+
 // durationSettledAt is the generation whose spec.duration was settled
 // (applied, capped or shortened; not held): the observedGeneration of
 // DurationAllowed, or, before it is set (a reservation of 0.1 among them),
@@ -2479,11 +2509,23 @@ func (r *GPUReservationReconciler) release(ctx context.Context, ga *v1alpha1.GPU
 	if err := r.client.Patch(ctx, ga, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
 		return ctrl.Result{}, false, fmt.Errorf("remove finalizer: %w", err)
 	}
+	r.forgetWarned(ga.UID)
 	r.recorder.Eventf(ga, corev1.EventTypeNormal, eventReleased, "claim %s released", claimName)
 	log.Info("assignment released",
 		"assignment", ga.Name, "namespace", ga.Namespace, "phase", "Released",
 		"claim", claimName, "device", ga.Status.Device, "requester", ga.Spec.Requester)
 	return ctrl.Result{}, true, nil
+}
+
+// forgetWarned drops the once-only warning keys of a finalized reservation
+// (they hold its UID after a slash), so the map does not grow for ever.
+func (r *GPUReservationReconciler) forgetWarned(uid types.UID) {
+	r.warned.Range(func(k, _ any) bool {
+		if key, ok := k.(string); ok && strings.Contains(key, "/"+string(uid)) {
+			r.warned.Delete(k)
+		}
+		return true
+	})
 }
 
 // releaseClaim removes the reservation and deletes the claim, unless user pods
