@@ -408,12 +408,14 @@ func TestPolicyUserCannotWriteGPUClaims(t *testing.T) {
 		wantDenied(t, "two-alternative claim create in "+ns, alice.Create(ctx, twoAlt("two-alt")), denyMessage)
 		// The controller's three-alternative claim (position preference),
 		// as it builds it and with only the last alternative on a pool.
+		// Without the controller's labels, which claim-label-protection
+		// refuses first (TestPolicyClaimLabel): this is the pool fence.
 		threeAlt := positionClaim(t, ns, testDeviceClass, testDriver)
-		threeAlt.OwnerReferences = nil
+		threeAlt.OwnerReferences, threeAlt.Labels = nil, nil
 		wantDenied(t, "three-alternative claim create in "+ns, alice.Create(ctx, threeAlt), denyMessage)
 		wantDenied(t, "three-alternative claim template create in "+ns, alice.Create(ctx, templateOf(threeAlt)), denyMessage)
 		lastOnPool := positionClaim(t, ns, testDeviceClass, testDriver)
-		lastOnPool.OwnerReferences = nil
+		lastOnPool.OwnerReferences, lastOnPool.Labels = nil, nil
 		lastOnPool.Name = "three-alt-last"
 		lastOnPool.Spec.Devices.Requests[0].FirstAvailable[0].DeviceClassName = "other.example.com"
 		lastOnPool.Spec.Devices.Requests[0].FirstAvailable[1].DeviceClassName = "other.example.com"
