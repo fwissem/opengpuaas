@@ -207,7 +207,7 @@ func capacityCharts(id, title string, h *v1alpha1.PoolHourly, now time.Time) (ca
 	for _, b := range bands {
 		cols = append(cols, charts.Column{Name: b.Name, Unit: "GB", Scale: 1024, Values: b.Values})
 	}
-	capacity.Table = charts.Table{Label: "capacity", Start: start, Step: step, From: from, To: now, Columns: cols, Time: localTime,
+	capacity.Table = charts.Table{Label: "capacity", Start: start, Step: step, From: first, To: end, Columns: cols, Time: localTime,
 		Note: "One row per span of equal hours, each the mean of its hour; – is an hour without a sample. Unavailable is the free memory of unhealthy cards and cards in maintenance; free is the capacity less the held and the unavailable memory."}.HTML()
 
 	shares := noReadings(overviewDays)

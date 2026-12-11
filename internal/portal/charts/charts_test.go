@@ -500,3 +500,27 @@ func TestSmallValuesKeepAVisibleBar(t *testing.T) {
 		t.Errorf("a bar of 1 against 1000 is %s px high, want at least %d", hs[1][1], minBar)
 	}
 }
+
+// TestBarsLabelShortRangesAndOtherZones (review of F21): a per-day chart of
+// one or two days still labels its first day, and a Start in another zone
+// labels the same days as one in UTC.
+func TestBarsLabelShortRangesAndOtherZones(t *testing.T) {
+	t.Parallel()
+	bars := func(start time.Time, n int) string {
+		values := make([]int32, n)
+		for i := range values {
+			values[i] = 1
+		}
+		return string(Bars{ID: "b", Caption: "c", Title: "t", Unit: "u", Start: start, Step: 24 * time.Hour,
+			Bands: []Band{{Name: "n", Class: "series-1", Values: values}}}.HTML())
+	}
+	for _, n := range []int{1, 2} {
+		if got := axisLabels(bars(day0, n)); len(got) == 0 || got[0] != "4 Dec" {
+			t.Errorf("%d day(s): labels %v, want the first day, 4 Dec, labelled", n, got)
+		}
+	}
+	zone := time.FixedZone("UTC+1", 3600)
+	if utc, local := axisLabels(bars(day0, 30)), axisLabels(bars(day0.In(zone), 30)); len(utc) == 0 || strings.Join(utc, ",") != strings.Join(local, ",") {
+		t.Errorf("a start in another zone labels %v, in UTC %v", local, utc)
+	}
+}

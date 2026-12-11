@@ -555,10 +555,20 @@ func (c Bars) HTML() template.HTML {
 	yAxis(&b, top, y)
 	w := float64(plotRight-plotLeft) / float64(max(n, 1))
 	bw := math.Min(24, w*0.7)
-	// The days labelled are those a line over the same days labels.
-	labelled := map[time.Time]bool{}
+	// The days labelled are those a line over the same days labels; a range
+	// too short for two of them also labels its first day.
+	ticked := map[int64]bool{}
 	for _, t := range visibleTicks(c.Start, day(n), timeX(c.Start, day(n))) {
-		labelled[t] = true
+		ticked[t.Unix()] = true
+	}
+	labelled := map[int64]bool{}
+	for i := range n {
+		if ticked[day(i).Unix()] {
+			labelled[day(i).Unix()] = true
+		}
+	}
+	if n > 0 && len(labelled) < 2 {
+		labelled[day(0).Unix()] = true
 	}
 	for i := range n {
 		cx := plotLeft + (float64(i)+0.5)*w
@@ -573,7 +583,7 @@ func (c Bars) HTML() template.HTML {
 				`" width="` + num(bw) + `" height="` + num(h) + `"/>`)
 			sum += v
 		}
-		if labelled[day(i)] {
+		if labelled[day(i).Unix()] {
 			b.WriteString(`<text class="axis axis-mid" x="` + num(cx) + `" y="` + strconv.Itoa(labelY) + `">` + day(i).UTC().Format("2 Jan") + `</text>`)
 		}
 	}

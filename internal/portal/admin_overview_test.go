@@ -387,3 +387,19 @@ func TestAdminOverviewPairedChartsShareTheirRange(t *testing.T) {
 		t.Errorf("capacity chart shows %s, the idle-share chart %s", capacity, idle)
 	}
 }
+
+// TestAdminOverviewCapacityTableCoversTheChartsSpan (review of F21): the
+// capacity table starts where the chart's window starts and holds the rows
+// of the same slots the chart's description counts.
+func TestAdminOverviewCapacityTableCoversTheChartsSpan(t *testing.T) {
+	t.Parallel()
+	body := overviewServer(t).do(http.MethodGet, routeAdminUsage, "root").Body.String()
+	m := regexp.MustCompile(`<desc id="capacity-[^"]*-d">[^<]*?(\d+ \w+), 00:00 UTC to`).FindStringSubmatch(body)
+	if m == nil {
+		t.Fatal("no capacity chart window in its description")
+	}
+	rows := tableRows(t, body, "Held and active, GB")
+	if len(rows) < 2 || !strings.HasPrefix(rows[1][0], m[1]+" 00:00") {
+		t.Errorf("the chart starts %s, the table's first row %q", m[1], rows[1])
+	}
+}
