@@ -1072,19 +1072,32 @@ func TestStylesheetPutsToastsAtTheBottom(t *testing.T) {
 // endpoint every 10 s and reloads the page, keeping the scroll position and
 // the open panels, when the version changes; never while a form field has the
 // focus or a form has unsaved input (then the "New figures" bar), never on a
-// hidden tab, never after a refusal or 30 minutes without interaction; a page
-// that refreshes itself (the in-flight meta) is left to its meta. The bell's
-// count is written in place from the same answer.
+// hidden tab, never after a refusal or 30 minutes without interaction, never
+// while the reader has paused it (decision 72). The bell's count is written
+// in place from the same answer.
 func TestPortalScriptPollsTheVersion(t *testing.T) {
 	t.Parallel()
 	src, err := fs.ReadFile(ui.Static(), "portal.js")
 	if err != nil {
 		t.Fatal(err)
 	}
+	if strings.Contains(string(src), "http-equiv") {
+		t.Error("portal.js still defers to a meta refresh")
+	}
+	for _, bad := range []string{"eval(", "new Function", "document.write"} {
+		if strings.Contains(string(src), bad) {
+			t.Errorf("portal.js uses %q, which the CSP (script-src 'self') is built to do without", bad)
+		}
+	}
 	for _, want := range []string{
 		// The baseline is the page's own version, rendered on the body.
 		"var version = document.body.dataset.live",
-		`document.querySelector('meta[http-equiv="refresh"]')`,
+		// Decision 72: the user's Pause button and the announcement in the
+		// polite region after an update; no meta refresh to defer to.
+		"document.querySelector('[data-live-pause]')",
+		"paused = !paused",
+		"document.getElementById('live-status')",
+		"if (paused) return;",
 		"POLL_MS = 10000",
 		"IDLE_MS = 30 * 60 * 1000",
 		"fetch('/api/v1/version'",
@@ -1140,5 +1153,37 @@ func TestLivePagesCarryTheMarker(t *testing.T) {
 	// A refused page never polls.
 	if body := s.do(http.MethodGet, "/admin/assignments/team-b/nope/delete", "root").Body.String(); strings.Contains(body, "data-live") {
 		t.Error("a refusal page carries data-live")
+	}
+}
+
+// Decision 72 (WCAG 2.2.1, axe critical rule meta-refresh): no template sets a
+// timed http-equiv refresh. The Signed out page is the one exception: a 1 s
+// hand-over to the login proxy that follows the reader's own sign-out, with a
+// Continue link and no other way to reach the proxy's sign-out without script.
+func TestNoTemplateRefreshesItself(t *testing.T) {
+	t.Parallel()
+	const exception = "signout.html"
+	seen := 0
+	err := fs.WalkDir(ui.Templates(), ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		src, err := fs.ReadFile(ui.Templates(), path)
+		if err != nil {
+			return err
+		}
+		if refresh := regexp.MustCompile(`(?i)http-equiv\s*=\s*["']?refresh`); refresh.Match(src) {
+			if path != exception {
+				t.Errorf("%s sets a meta refresh (WCAG 2.2.1)", path)
+			}
+			seen++
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seen != 1 {
+		t.Errorf("%d templates set a meta refresh, want only %s", seen, exception)
 	}
 }
