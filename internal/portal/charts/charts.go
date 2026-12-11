@@ -342,16 +342,12 @@ func yAxis(b *strings.Builder, top float64, y func(float64) float64) {
 // timeAxis writes the times of the x axis: hours over two days at most,
 // else days.
 func timeAxis(b *strings.Builder, from, to time.Time, x func(time.Time) float64) {
-	for _, t := range ticks(from, to) {
-		tx := x(t)
-		if tx < plotLeft+16 || tx > plotRight-16 {
-			continue
-		}
+	for _, t := range visibleTicks(from, to, x) {
 		label := t.Format("15:04")
 		if to.Sub(from) > 2*24*time.Hour {
 			label = t.Format("2 Jan")
 		}
-		b.WriteString(`<text class="axis axis-mid" x="` + num(tx) + `" y="` + strconv.Itoa(labelY) + `">` + label + `</text>`)
+		b.WriteString(`<text class="axis axis-mid" x="` + num(x(t)) + `" y="` + strconv.Itoa(labelY) + `">` + label + `</text>`)
 	}
 }
 
@@ -559,7 +555,11 @@ func (c Bars) HTML() template.HTML {
 	yAxis(&b, top, y)
 	w := float64(plotRight-plotLeft) / float64(max(n, 1))
 	bw := math.Min(24, w*0.7)
-	every := (n + 5) / 6
+	// The days labelled are those a line over the same days labels.
+	labelled := map[time.Time]bool{}
+	for _, t := range visibleTicks(c.Start, day(n), timeX(c.Start, day(n))) {
+		labelled[t] = true
+	}
 	for i := range n {
 		cx := plotLeft + (float64(i)+0.5)*w
 		sum := 0.0
@@ -568,11 +568,12 @@ func (c Bars) HTML() template.HTML {
 			if v <= 0 {
 				continue
 			}
-			b.WriteString(`<rect class="` + template.HTMLEscapeString(band.Class) + `" x="` + num(cx-bw/2) + `" y="` + num(y(sum+v)) +
-				`" width="` + num(bw) + `" height="` + num(y(sum)-y(sum+v)) + `"/>`)
+			h := math.Max(y(sum)-y(sum+v), minBar)
+			b.WriteString(`<rect class="` + template.HTMLEscapeString(band.Class) + `" x="` + num(cx-bw/2) + `" y="` + num(y(sum)-h) +
+				`" width="` + num(bw) + `" height="` + num(h) + `"/>`)
 			sum += v
 		}
-		if i%every == 0 {
+		if labelled[day(i)] {
 			b.WriteString(`<text class="axis axis-mid" x="` + num(cx) + `" y="` + strconv.Itoa(labelY) + `">` + day(i).UTC().Format("2 Jan") + `</text>`)
 		}
 	}
@@ -639,7 +640,11 @@ func (c HBars) HTML() template.HTML {
 		}
 		ty := strconv.Itoa(row + 16)
 		b.WriteString(`<text class="axis axis-end" x="` + strconv.Itoa(barLeft-6) + `" y="` + ty + `">` + esc(label) + `</text>`)
-		b.WriteString(`<rect class="hbar" x="` + strconv.Itoa(barLeft) + `" y="` + strconv.Itoa(row+5) + `" width="` + num(x(bar.Value)-barLeft) +
+		w := x(bar.Value) - barLeft
+		if bar.Value > 0 {
+			w = math.Max(w, minBar)
+		}
+		b.WriteString(`<rect class="hbar" x="` + strconv.Itoa(barLeft) + `" y="` + strconv.Itoa(row+5) + `" width="` + num(w) +
 			`" height="14"/><text class="axis" x="` + num(x(bar.Value)+6) + `" y="` + ty + `">` + num(bar.Value) + `</text>`)
 		if bar.HasRef {
 			rx := num(x(bar.Ref))
@@ -714,16 +719,28 @@ func hline(class string, y float64) string {
 }
 
 // ticks are the times labelled on the axis: every 6 hours over two days at
-// most, else every few UTC days (five labels at most).
+// most, else every few UTC days (five labels at most). They are multiples of
+// the step, not offsets of from, so charts of the same days (paired charts,
+// bars and lines) label the same days whatever their window starts at.
 func ticks(from, to time.Time) []time.Time {
-	step, t := 6*time.Hour, from.UTC().Truncate(6*time.Hour)
+	step := 6 * time.Hour
 	if days := to.Sub(from).Hours() / 24; days > 2 {
 		step = time.Duration(math.Ceil(days/5)) * 24 * time.Hour
-		t = from.UTC().Truncate(24 * time.Hour)
 	}
 	var out []time.Time
-	for t = t.Add(step); t.Before(to); t = t.Add(step) {
+	for t := from.UTC().Truncate(step).Add(step); t.Before(to); t = t.Add(step) {
 		out = append(out, t)
+	}
+	return out
+}
+
+// visibleTicks are the ticks of [from, to] clear of the plot's edges.
+func visibleTicks(from, to time.Time, x func(time.Time) float64) []time.Time {
+	var out []time.Time
+	for _, t := range ticks(from, to) {
+		if tx := x(t); tx >= plotLeft+16 && tx <= plotRight-16 {
+			out = append(out, t)
+		}
 	}
 	return out
 }
@@ -893,3 +910,8 @@ func minTime(a, b time.Time) time.Time {
 	}
 	return b
 }
+
+// minBar is the least length in px of a bar of a non-zero value, so a small
+// figure beside a large scale stays visible; the exact value is in the
+// chart's text and table.
+const minBar = 3
