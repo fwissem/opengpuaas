@@ -1149,7 +1149,10 @@ func dayWord(n int) string {
 func parseDays(s string, daysMax int) (int, error) {
 	n, err := strconv.Atoi(s)
 	if !daysPattern.MatchString(s) || err != nil || n < 1 {
-		if daysMax >= 1 {
+		switch {
+		case daysMax == 1:
+			return 0, errors.New("enter 1 day")
+		case daysMax > 1:
 			return 0, fmt.Errorf("enter a whole number of days from 1 to %d", daysMax)
 		}
 		return 0, errors.New("enter a whole number of days, at least 1")

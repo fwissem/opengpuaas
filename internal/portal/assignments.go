@@ -907,7 +907,7 @@ func statusText(v *AssignmentView, releasing bool) string {
 	}
 	// The controller's words name the pool by its object name: say the GPU type.
 	if v.PoolTitle != "" && v.Pool != "" {
-		return strings.ReplaceAll(v.Message, v.Pool, v.PoolTitle)
+		return replaceName(v.Message, v.Pool, v.PoolTitle)
 	}
 	return v.Message
 }
@@ -1546,4 +1546,32 @@ func (s *Server) basePage(r *http.Request, id auth.Identity, active string) page
 		s.log.Warn("admin check failed", "user", id.User, "error", err)
 	}
 	return pageData{User: id.User, Admin: admin, Active: active, CacheSeconds: int(InventoryCacheTTL.Seconds())}
+}
+
+// replaceName replaces name in s by title where name stands alone: not part
+// of a longer name (a team "ml-a100-lab", a pool "a100-mig"). A name is made
+// of lower-case letters, digits, '-' and '.', so a '.' that ends a sentence
+// still closes it.
+func replaceName(s, name, title string) string {
+	isName := func(b byte) bool { return b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '-' || b == '.' }
+	var out strings.Builder
+	for {
+		i := strings.Index(s, name)
+		if i < 0 {
+			break
+		}
+		end := i + len(name)
+		openOK := i == 0 || !isName(s[i-1])
+		closeOK := end == len(s) || !isName(s[end]) ||
+			(s[end] == '.' && (end+1 == len(s) || !isName(s[end+1])))
+		out.WriteString(s[:i])
+		if openOK && closeOK {
+			out.WriteString(title)
+		} else {
+			out.WriteString(name)
+		}
+		s = s[end:]
+	}
+	out.WriteString(s)
+	return out.String()
 }

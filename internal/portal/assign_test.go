@@ -3474,3 +3474,31 @@ func reservedAlert(page string) string {
 	alert, _, _ := strings.Cut(page[strings.LastIndex(page[:i], "<div"):], "</div>")
 	return alert
 }
+
+// The controller's words name a pool by its object name; only the whole name
+// becomes the title, never a piece of a team, namespace or other pool name.
+func TestReplaceNameOnlyWholeNames(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct{ name, in, want string }{
+		{"in a team name", "team ml-a100-lab is over its quota in pool a100: x.", "team ml-a100-lab is over its quota in pool A100 80 GB: x."},
+		{"in another pool name", "pool a100-mig and pool a100.", "pool a100-mig and pool A100 80 GB."},
+		{"with dots", "pool a100 and ns a100.lab", "pool A100 80 GB and ns a100.lab"},
+		{"at the ends", "a100", "A100 80 GB"},
+		{"not there", "nothing", "nothing"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := replaceName(tt.in, "a100", "A100 80 GB"); got != tt.want {
+				t.Errorf("replaceName(%q) = %q, want %q", tt.in, got, tt.want)
+			}
+		})
+	}
+}
+
+// A form that may hold one day says so, not "from 1 to 1".
+func TestParseDaysOneDayMax(t *testing.T) {
+	t.Parallel()
+	if _, err := parseDays("x", 1); err == nil || err.Error() != "enter 1 day" {
+		t.Errorf("parseDays(x, 1) = %v, want \"enter 1 day\"", err)
+	}
+}
