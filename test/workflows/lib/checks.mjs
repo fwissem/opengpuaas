@@ -72,6 +72,7 @@ export class Checker {
     this.downloads = 0;
     this.writes = 0;
     this.scanned = new Set();
+    this.frames = new Set();
     this.shotJobs = [];
     this.attach(page);
     page.context().on('page', (p) => this.attach(p));
@@ -326,9 +327,16 @@ export class Checker {
       }))
       .catch(() => null);
     if (!f) return;
-    if (f.h1 !== 1) this.note(`${f.path}: ${f.h1} h1 headings, expected 1`);
-    if (!f.title.endsWith(' - OpenGPUaaS')) this.note(`${f.path}: title "${f.title}" does not end with " - OpenGPUaaS"`);
-    if (f.current > 1) this.note(`${f.path}: ${f.current} menu entries with aria-current="page"`);
+    // Failing since the first lab runs: 60 journeys and about 200 pages never tripped these.
+    const seen = (m) => {
+      if (!this.frames.has(m)) {
+        this.frames.add(m);
+        this.record('frame', m);
+      }
+    };
+    if (f.h1 !== 1) seen(`${f.path}: ${f.h1} h1 headings, expected 1`);
+    if (!f.title.endsWith(' - OpenGPUaaS')) seen(`${f.path}: title "${f.title}" does not end with " - OpenGPUaaS"`);
+    if (f.current > 1) seen(`${f.path}: ${f.current} menu entries with aria-current="page"`);
   }
 
   // setTheme sets the theme as a person does, with the theme button when the

@@ -4,7 +4,7 @@
 // U17 and U18 (Lifetime), U19, U22, U23 and U24 (past reservations and
 // billing), U25 (limit table), U26 (no team yet), U27 (theme), U28 (sign out)
 // and check 8 (no reload while typing). U20 and U21 cannot run honestly.
-import { openReserveForm, pickOption, reservedAlert, row, setName, toast } from '../lib/portal.mjs';
+import { chooseNamespace, openReserveForm, pickOption, reservedAlert, row, setName, toast } from '../lib/portal.mjs';
 
 const h1 = (w) => w.page.getByRole('heading', { level: 1 });
 const READY = /Ready to use/;
@@ -163,7 +163,7 @@ export const journeys = [
       await w.click(mine.getByRole('button', { name: 'Request Lifetime' }), 'Request Lifetime');
       await toast(w, 'Lifetime requested: waiting for approval');
       w.check((await mine.getByRole('button', { name: 'Request Lifetime' }).count()) === 0, 'the button Request Lifetime stays after the request');
-      await w.see(mine.locator('ol.timeline'), /Lifetime/, 'the timeline names the Lifetime request');
+      await w.see(mine, /Waiting for approval/, 'the note about the Lifetime request');
 
       await openReserveForm(w, { namespace: fx.namespace, pool: fx.poolSlice });
       await pickOption(w, page.getByLabel('Size', { exact: true }), /^20\s*GB/, 'Size');
@@ -174,7 +174,7 @@ export const journeys = [
       await w.click(page.getByRole('button', { name: 'Assign GPU' }), 'Assign GPU with Request Lifetime');
       await reservedAlert(w, fx.newReservation);
       await w.click(page.getByRole('link', { name: 'See it on My namespaces' }), 'See it on My namespaces');
-      await w.see(row(w, fx.namespace, fx.newReservation).locator('ol.timeline'), /Lifetime/, 'the Lifetime request of the new reservation');
+      await w.see(row(w, fx.namespace, fx.newReservation), /Waiting for approval/, 'the Lifetime request of the new reservation');
     },
   },
 
@@ -330,6 +330,25 @@ export const journeys = [
       await page.waitForTimeout(16_000);
       w.check(await page.evaluate(() => window.__workflowMarker === 1), 'the page reloaded while a field held input');
       w.check((await field.inputValue()) === '2', 'the field lost its input');
+    },
+  },
+
+  {
+    // F3: both buttons that show sizes change the page.
+    id: 'U-show-sizes',
+    persona: 'team',
+    needs: ['namespace', 'poolSlice', 'poolWhole'],
+    async run(w) {
+      const { page, fx } = w;
+      await w.goto('/assign', { label: 'open Reserve a GPU' });
+      await chooseNamespace(w, fx.namespace);
+      const radio = page.locator(`input[name="pool"][value="${fx.poolWhole}"]`);
+      if (!(await radio.isVisible())) await w.click(page.getByText('Change GPU type', { exact: true }), 'open Change GPU type');
+      await radio.check();
+      await w.click(page.getByRole('button', { name: /^Show sizes for this GPU type$/ }), 'Show sizes for this GPU type');
+      await w.see(page.locator('main'), /GPU type SIM-C|on one node/, 'the sizes of the chosen GPU type');
+      await w.click(page.getByRole('button', { name: /^Show sizes for this namespace$/ }), 'Show sizes for this namespace');
+      await w.see(page.locator('main'), /Each size names its GPU type/, 'the sizes of every GPU type of the namespace');
     },
   },
 

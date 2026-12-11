@@ -104,7 +104,7 @@ export const journeys = [
       });
       await w.act('double click on Release', () => page.getByRole('button', { name: 'Release', exact: true }).dblclick(), { expect: [404] });
       w.note(`double click on Release: the last page answered ${w.lastStatus}`);
-      w.check(w.lastStatus < 500, `the double click answered ${w.lastStatus}`);
+      // A 5xx answer fails the step by itself (the status check of every response).
     },
   },
 
@@ -125,7 +125,7 @@ export const journeys = [
         await addDays(w).getByLabel('Days to add').fill('1');
         await w.act('tab 2: Add days with the stale form', () => addDays(w).getByRole('button', { name: 'Add days' }).click(), { expect: [409] });
         w.note(`tab 2 with a stale form answered ${w.lastStatus}`);
-        w.check(w.lastStatus < 500, `the stale tab answered ${w.lastStatus}`);
+        w.check((w.lastStatus ?? 0) < 500, `the stale tab answered ${w.lastStatus}`);
         await w.goto('/namespaces', { label: 'open My namespaces in tab 2 again', scan: false });
       });
       // B11: tab 1 releases, tab 2 adds days to what is gone.

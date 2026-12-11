@@ -33,7 +33,7 @@ export const journeys = [
       await mine.getByLabel(/New duration from creation/).fill('2h');
       const ask = await w.destructive('Shorten', () => mine.getByRole('button', { name: 'Renew' }).click(), {
         heading: `Shorten reservation ${fx.namespace}/${fx.reservation}?`,
-        says: /renew/i,
+        says: /undone/,
         button: 'Shorten',
       });
       await ask.cancel();
@@ -41,7 +41,7 @@ export const journeys = [
       await mine.getByLabel(/New duration from creation/).fill('2h');
       const again = await w.destructive('Shorten', () => mine.getByRole('button', { name: 'Renew' }).click(), {
         heading: `Shorten reservation ${fx.namespace}/${fx.reservation}?`,
-        says: /renew/i,
+        says: /undone/,
         button: 'Shorten',
       });
       await again.confirm();

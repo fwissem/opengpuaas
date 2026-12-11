@@ -215,7 +215,7 @@ export const journeys = [
       // T11: another team, on a namespace that holds a reservation.
       await nsRow().getByLabel(`Team of ${fx.namespace}`).fill(fx.otherTeam);
       await w.click(save(), 'Save another team');
-      await w.see(h1(w), /^Move namespace .* to team/, 'the heading of the move page');
+      await w.see(page.getByRole('heading', { level: 2, name: /^Move namespace .* to team/ }), /^Move namespace/, 'the heading of the move page');
       const tick = page.getByLabel('I have read this and want to move the reservations');
       await w.click(page.getByRole('link', { name: 'Cancel' }), 'Cancel the move');
       await nsRow().getByLabel(`Team of ${fx.namespace}`).fill(fx.otherTeam);

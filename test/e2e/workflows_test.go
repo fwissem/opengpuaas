@@ -238,6 +238,7 @@ func workflowJourneys() []workflowJourney {
 		{id: "U-theme", setup: none},
 		{id: "U-sign-out", setup: none},
 		{id: "U-no-reload-while-typing", setup: workflowReserved},
+		{id: "U-show-sizes", setup: workflowUser},
 		{id: "U-idle-warning", setup: none},
 		{id: "U-usage-range", setup: none},
 

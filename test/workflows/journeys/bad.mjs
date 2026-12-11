@@ -98,6 +98,7 @@ export const journeys = [
       // have a reservation named"); a 5xx never.
       await w.act('double click on Assign GPU', () => page.getByRole('button', { name: 'Assign GPU' }).dblclick(), { expect: [409] });
       w.note(`double click on Assign GPU: the last page answered ${w.lastStatus}`);
+      await page.waitForTimeout(2000); // the second submit may still be on its way
       await w.goto('/namespaces', { label: 'open My namespaces' });
       w.check((await row(w, fx.namespace, fx.reservation).count()) === 1, 'My namespaces does not list exactly one reservation of that name after the double click');
     },

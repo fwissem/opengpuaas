@@ -73,7 +73,8 @@ func workflowExpired(t *testing.T) workflowFixtures {
 func workflowConsumer(t *testing.T) workflowFixtures {
 	t.Helper()
 	fx, ga := workflowReservedGA(t)
-	pod := consumerPod(fx.Namespace, "user", ga.Status.ClaimName)
+	placed := waitForAssignment(t, ga, time.Minute, "the claim named", func(g *v1alpha1.GPUReservation) bool { return g.Status.ClaimName != "" })
+	pod := consumerPod(fx.Namespace, "user", placed.Status.ClaimName)
 	if err := k8sClient.Create(opCtx(t), pod); err != nil {
 		t.Fatalf("create the consumer pod: %v", err)
 	}

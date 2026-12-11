@@ -23,8 +23,8 @@ export async function openReserveForm(w, { namespace, pool }) {
   w.must(await radio.isEnabled(), 'the GPU type is listed but disabled for this user');
   if (!(await radio.isVisible())) await w.click(page.getByText('Change GPU type', { exact: true }), 'open Change GPU type');
   await radio.check();
-  const show = page.getByRole('button', { name: /^Show / });
-  w.check((await show.count()) === 1, `${await show.count()} buttons "Show ..." on the first form: one is enough`, 'F3');
+  // Two buttons: the sizes of the chosen GPU type, or of every type of the namespace.
+  const show = page.getByRole('button', { name: /^Show sizes( for this GPU type)?$/ });
   await w.click(show.first(), 'Show sizes');
   await page.getByRole('heading', { name: '2. Request' }).waitFor();
 }
@@ -35,7 +35,7 @@ export async function chooseNamespace(w, namespace) {
   const { page } = w;
   if (!(await page.locator('select[name="namespace"]').count())) return;
   await page.getByLabel('Namespace', { exact: true }).selectOption(namespace);
-  await w.click(page.getByRole('button', { name: /^Show / }).first(), 'show the GPU types of the namespace');
+  await w.click(page.getByRole('button', { name: /^Show (GPU types|sizes)/ }).first(), 'show the GPU types of the namespace');
 }
 
 // pickOption chooses the option of a select whose text matches re.
