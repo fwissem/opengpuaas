@@ -133,6 +133,48 @@ func TestCardSamples(t *testing.T) {
 	}
 }
 
+// TestCardSamplesMIGFromTheLab: the A100 of the final real-GPU campaign (S14,
+// S14c) cut 3g.40gb + 2g.20gb + two 1g.10gb. The driver gives no GPU instance
+// id (only parentUUID and the profile), so the two 1g slices cannot be told
+// apart and the card's own member, whichever it is, cannot be matched to an
+// instance; the exporter publishes memory and activity per slice and only
+// power and temperature per card. The card's figure is built from the slices
+// the exporter reads for its UUID: memory summed, the busiest slice's use.
+func TestCardSamplesMIGFromTheLab(t *testing.T) {
+	slice := func(name, profile string) resourcev1.Device {
+		return resourcev1.Device{Name: name, Attributes: map[resourcev1.QualifiedName]resourcev1.DeviceAttribute{
+			"parentUUID": {StringValue: ptr.To("GPU-A100")}, "profile": {StringValue: ptr.To(profile)}}}
+	}
+	slices := testSlice(testDriver, testSlicePool, slice("gpu-0-mig-a", "1g.10gb"), slice("gpu-0-mig-b", "1g.10gb"),
+		slice("gpu-0-mig-c", "2g.20gb"), slice("gpu-0-mig-d", "3g.40gb"))
+	idx := usage.IndexDevices([]resourcev1.ResourceSlice{*slices})
+	attrs := usage.Attributes{UUID: []string{"parentUUID", "uuid"}, Profile: "profile"}
+	key := cardKey{Name: "a100", Pool: testDeviceClass, ID: "a100"}
+	// The card's first member is a 1g slice: it cannot be named by instance.
+	cards := map[cardKey]cardRef{key: {driver: testDriver, resourcePool: testSlicePool, device: "gpu-0-mig-a"}}
+	// S14c-a3-card-series.txt (FB_USED_BYTES, GR_ENGINE_UTIL_RATIO by gi) and
+	// S14-pools-card-history.txt (BOARD_POWER_WATTS, GPU_TEMP_CELSIUS).
+	sliceReading := func(bytes int64, ratio float64) usage.Reading {
+		return usage.Reading{PeakPercent: ratio * 100, AvgPercent: ratio * 100, PeakMemory: bytes, PowerWatts: 116.268, TemperatureC: 41}
+	}
+	readings := map[usage.Device]usage.Reading{
+		{UUID: "GPU-A100", Instance: "2"}:  sliceReading(111542272, 0.035216),
+		{UUID: "GPU-A100", Instance: "3"}:  sliceReading(74383360, 0),
+		{UUID: "GPU-A100", Instance: "9"}:  sliceReading(37224448, 0),
+		{UUID: "GPU-A100", Instance: "10"}: sliceReading(37224448, 0),
+	}
+	s, ok := cardSamples(cards, readings, idx, attrs)[key]
+	if !ok {
+		t.Fatal("a MIG card whose first member cannot be named by instance has no sample: its chart stays empty (S14)")
+	}
+	if want := float64(111542272+74383360+2*37224448) / mib; s.MemoryMiB != want {
+		t.Errorf("memory = %v MiB, want the four slices summed, %v", s.MemoryMiB, want)
+	}
+	if math.Abs(s.Utilization-3.5216) > 1e-9 || s.Power != 116.268 || s.Temperature != 41 {
+		t.Errorf("sample %+v, want the busiest slice's 3.5216 %%, the card's 116.268 W and 41 °C", s)
+	}
+}
+
 // TestPoolValues: the hourly sample of a pool: its cards' memory, what its
 // reservations hold and the idle part, the free memory of its cards out of
 // service (Rule 2: the inventory's figures).

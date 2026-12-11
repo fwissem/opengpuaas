@@ -141,6 +141,42 @@ DCGM_FI_DEV_GPU_UTIL{UUID="GPU-N"} 10
 	}
 }
 
+// TestSimulatedCardSeriesBothNames: a MIG card as the lab's exporters
+// publish it (S14, S14c): per slice the framebuffer and engine ratio, per
+// card only the power and temperature, under the names of dcgm-exporter 4.9
+// (BOARD_POWER_WATTS, GPU_TEMP_CELSIUS) or the older ones (POWER_USAGE,
+// GPU_TEMP). Both give the card's figures on every slice's reading; of a
+// card given under both, the 4.9 series counts.
+func TestSimulatedCardSeriesBothNames(t *testing.T) {
+	slices := `
+DCGM_FI_DEV_FB_USED_BYTES{UUID="GPU-M",GPU_I_ID="2",GPU_I_PROFILE="MIG 3g.40gb"} 111542272
+DCGM_FI_DEV_FB_USED_BYTES{UUID="GPU-M",GPU_I_ID="3",GPU_I_PROFILE="MIG 2g.20gb"} 74383360
+DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO{UUID="GPU-M",GPU_I_ID="2",GPU_I_PROFILE="MIG 3g.40gb"} 0.035216
+DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO{UUID="GPU-M",GPU_I_ID="3",GPU_I_PROFILE="MIG 2g.20gb"} 0
+`
+	for _, tc := range []struct {
+		name, card   string
+		wantW, wantC float64
+	}{
+		{"4.9 names (S14, S14c)", "DCGM_FI_DEV_BOARD_POWER_WATTS{UUID=\"GPU-M\"} 116.268\nDCGM_FI_DEV_GPU_TEMP_CELSIUS{UUID=\"GPU-M\"} 41\n", 116.268, 41},
+		{"older names", "DCGM_FI_DEV_POWER_USAGE{UUID=\"GPU-M\"} 120\nDCGM_FI_DEV_GPU_TEMP{UUID=\"GPU-M\"} 55\n", 120, 55},
+		{"both: the 4.9 one counts", "DCGM_FI_DEV_POWER_USAGE{UUID=\"GPU-M\"} 120\nDCGM_FI_DEV_BOARD_POWER_WATTS{UUID=\"GPU-M\"} 116.268\n" +
+			"DCGM_FI_DEV_GPU_TEMP{UUID=\"GPU-M\"} 55\nDCGM_FI_DEV_GPU_TEMP_CELSIUS{UUID=\"GPU-M\"} 41\n", 116.268, 41},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := NewSimulated(cmReader{map[string]string{"series": slices + tc.card}}, simKey).Read(context.Background(), time.Minute)
+			if err != nil {
+				t.Fatalf("Read: %v", err)
+			}
+			for _, gi := range []string{"2", "3"} {
+				if r := got[Device{UUID: "GPU-M", Instance: gi}]; r.PowerWatts != tc.wantW || r.TemperatureC != tc.wantC {
+					t.Errorf("slice %s = %.3f W, %.0f °C; want its card's %.3f W, %.0f °C", gi, r.PowerWatts, r.TemperatureC, tc.wantW, tc.wantC)
+				}
+			}
+		})
+	}
+}
+
 // TestSimulatedNoFinalNewline: a value written without a final newline (as
 // --from-literal writes it) reads like one with it.
 func TestSimulatedNoFinalNewline(t *testing.T) {
