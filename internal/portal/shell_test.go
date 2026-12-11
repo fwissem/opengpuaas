@@ -1114,6 +1114,11 @@ func TestPortalScriptPollsTheVersion(t *testing.T) {
 		"document.getElementById('approvals-bell')",
 		"' Lifetime request' + (n === 1 ? '' : 's') + ' waiting'",
 		"document.addEventListener('DOMContentLoaded', live)",
+		// When the poll stops (idle, a refused request) the note must not keep
+		// promising updates: it says so, hides Pause and announces it.
+		"text.textContent = 'Automatic updates stopped. Use Refresh.'",
+		"if (pause) pause.hidden = true;",
+		"announce('Automatic updates stopped. Use Refresh.')",
 	} {
 		if !strings.Contains(string(src), want) {
 			t.Errorf("portal.js lacks %q", want)

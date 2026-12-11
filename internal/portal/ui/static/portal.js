@@ -305,7 +305,14 @@
       var body = document.querySelector('.pf-v6-c-page__main-body');
       body.insertBefore(bar, body.firstChild);
     };
-    var stop = function () { clearInterval(timer); };
+    // The poll ended (idle, a refused request): the note stops promising
+    // updates, Pause goes, and the Refresh link stays the way to check.
+    var stop = function () {
+      clearInterval(timer);
+      if (text) text.textContent = 'Automatic updates stopped. Use Refresh.';
+      if (pause) pause.hidden = true;
+      announce('Automatic updates stopped. Use Refresh.');
+    };
     var tick = function () {
       if (document.visibilityState !== 'visible') return;
       if (paused) return;
