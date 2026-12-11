@@ -59,6 +59,10 @@ type TeamPublisher struct {
 	params types.NamespacedName
 	// pools are the listed pools (--pools), whose usage the status gives.
 	pools []string
+	// noReservationQuota, tests only, keeps no reservation quota (decision
+	// 70): envtest runs no quota controller, and the API server refuses
+	// every create that a quota without a status counts.
+	noReservationQuota bool
 	// measuresIdle is true when an activity source reads idleThreshold;
 	// without one a bad value is not worth an error in the log.
 	measuresIdle bool
@@ -304,6 +308,21 @@ func (p *TeamPublisher) watch(ctx context.Context) {
 			}
 		},
 	})
+	if !p.noReservationQuota {
+		// The reservation quotas (decision 70): one deleted or edited by
+		// someone else is written again. Not their status, which the API
+		// server rewrites on every reservation create.
+		add(&corev1.ResourceQuota{}, "ClusterRole opengpuaas-controller", toolscache.ResourceEventHandlerFuncs{
+			DeleteFunc: notify,
+			UpdateFunc: func(o, n any) {
+				oq, ook := o.(*corev1.ResourceQuota)
+				nq, nok := n.(*corev1.ResourceQuota)
+				if !ook || !nok || !equality.Semantic.DeepEqual(oq.Spec, nq.Spec) || !maps.Equal(oq.Labels, nq.Labels) {
+					p.Notify()
+				}
+			},
+		})
+	}
 	if p.params.Name == "" {
 		return
 	}
@@ -672,15 +691,24 @@ func (p *TeamPublisher) publish(ctx context.Context) error {
 	}
 	resolved := teams.Resolve(keys, metas)
 
+	// The reservation quotas first: a failed GPUTeam read must not hold
+	// back the bound of a namespace that just got a team.
+	var errs []error
+	if !p.noReservationQuota {
+		hard := reservationQuotaHard(p.Settings())
+		if err := p.syncReservationQuotas(ctx, hard, teamedNamespaces(resolved, nss.Items)); err != nil {
+			errs = append(errs, err)
+		}
+	}
+
 	var objs v1alpha1.GPUTeamList
 	if err := p.reader.List(ctx, &objs); err != nil {
-		return fmt.Errorf("list GPUTeams: %w", err)
+		return errors.Join(append(errs, fmt.Errorf("list GPUTeams: %w", err))...)
 	}
 	u, err := p.readUsage(ctx, resolved)
 	if err != nil {
-		return err
+		return errors.Join(append(errs, err)...)
 	}
-	var errs []error
 	for i := range objs.Items {
 		gt := &objs.Items[i]
 		want := p.status(gt, resolved, objs.Items, u)

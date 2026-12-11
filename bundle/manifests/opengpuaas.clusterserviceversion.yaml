@@ -249,6 +249,24 @@ spec:
           verbs:
           - get
         - apiGroups:
+          - ""
+          resources:
+          - resourcequotas
+          verbs:
+          - create
+        - apiGroups:
+          - ""
+          resourceNames:
+          - opengpuaas-reservations
+          resources:
+          - resourcequotas
+          verbs:
+          - get
+          - list
+          - watch
+          - update
+          - delete
+        - apiGroups:
           - opengpuaas.io
           resourceNames:
           - cluster
@@ -598,9 +616,11 @@ spec:
           - admissionregistration.k8s.io
           resourceNames:
           - allocation-pod-write-protection
+          - claim-label-protection
           - controller-restrictions-assignments
           - controller-restrictions-claims
           - controller-restrictions-pods
+          - controller-restrictions-quotas
           - gpu-claim-template-write-protection
           - gpu-claim-write-protection
           - gpu-extended-resource-protection
@@ -626,9 +646,11 @@ spec:
           - admissionregistration.k8s.io
           resourceNames:
           - allocation-pod-write-protection
+          - claim-label-protection
           - controller-restrictions-assignments
           - controller-restrictions-claims
           - controller-restrictions-pods
+          - controller-restrictions-quotas
           - gpu-claim-template-write-protection
           - gpu-claim-write-protection
           - gpu-extended-resource-protection

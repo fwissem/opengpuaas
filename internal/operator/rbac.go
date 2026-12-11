@@ -89,6 +89,11 @@ func GrantedRules() []rbacv1.PolicyRule {
 		// The controller: whether a reserved device's node still exists
 		// (decision 49).
 		rule("", strs("nodes"), strs("get")),
+		// The controller keeps the reservation quota of every namespace with
+		// a team (decision 70): create, which RBAC cannot narrow by name
+		// (controller-restrictions-quotas does), and the rest by that name.
+		rule("", strs("resourcequotas"), strs("create")),
+		rule("", strs("resourcequotas"), strs("get", "list", "watch", "update", "delete"), ReservationQuotaName),
 		// The portal's token scope (opengpuaas-namespace-labeler, decision
 		// 35): the install object by its only name. The write protection
 		// admits the operator's own patches only for what it writes itself.
@@ -203,9 +208,10 @@ func OwnRules() ([]rbacv1.PolicyRule, error) {
 		rule("rbac.authorization.k8s.io", strs("clusterrolebindings"), strs("get", "patch", "delete"), names("ClusterRoleBinding", AdminsBinding)...),
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("create")),
 		// Never update on these policies: whoever may update
-		// gpu-claim-write-protection, gpu-claim-template-write-protection or
-		// allocation-pod-write-protection passes their break-glass (decision
-		// 48), and the operator must not (TestOperatorHasNoBreakGlass).
+		// gpu-claim-write-protection, gpu-claim-template-write-protection,
+		// allocation-pod-write-protection or claim-label-protection passes
+		// their break-glass (decisions 48, 69), and the operator must not
+		// (TestOperatorHasNoBreakGlass).
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies"), strs("get", "patch", "delete"), names("ValidatingAdmissionPolicy")...),
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicybindings"), strs("get", "patch", "delete"), names("ValidatingAdmissionPolicyBinding")...),
 		// policy-params-protection admits a write of the parameter

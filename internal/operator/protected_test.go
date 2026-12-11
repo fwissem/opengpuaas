@@ -207,8 +207,9 @@ func TestHeldPolicySettings(t *testing.T) {
 }
 
 // TestOperatorHasNoBreakGlass (security review of #159 round 3, N1): whoever
-// may update gpu-claim-write-protection, gpu-claim-template-write-protection
-// or allocation-pod-write-protection passes their break-glass (decision 48);
+// may update gpu-claim-write-protection, gpu-claim-template-write-protection,
+// allocation-pod-write-protection or claim-label-protection passes their
+// break-glass (decisions 48, 69);
 // the operator patches and deletes them but must never hold update on them,
 // nor any role it renders, or the break-glass would extend to it.
 func TestOperatorHasNoBreakGlass(t *testing.T) {
@@ -236,4 +237,5 @@ func TestOperatorHasNoBreakGlass(t *testing.T) {
 }
 
 // breakGlassPolicies are the policies whose updaters pass their break-glass.
-var breakGlassPolicies = []string{"gpu-claim-write-protection", "gpu-claim-template-write-protection", "allocation-pod-write-protection"}
+var breakGlassPolicies = []string{"gpu-claim-write-protection", "gpu-claim-template-write-protection", "allocation-pod-write-protection",
+	"claim-label-protection"}

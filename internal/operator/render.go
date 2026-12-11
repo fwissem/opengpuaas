@@ -75,6 +75,10 @@ const (
 	paramsPolicyBinding    = ParamsPolicy
 	// ParamsPolicy is the policy that reads the parameter ConfigMap.
 	ParamsPolicy = "gpureservation-policy"
+	// ReservationQuotaName is the ResourceQuota the controller keeps in
+	// every namespace with a team (controller.ReservationQuotaName,
+	// decision 70).
+	ReservationQuotaName = "opengpuaas-reservations"
 )
 
 // partOf maps each kind of deploy/base to its part. A kind that is not
