@@ -213,10 +213,26 @@
   // input: then a quiet "New figures: reload" bar, once. Nothing while the
   // tab is hidden; the poll stops after a refusal or an error of the server
   // and after 30 minutes without interaction (the page then stays as it is
-  // until the reader comes back and reloads). A page that refreshes itself
-  // (the in-flight meta of My namespaces) is left to its meta, so it is not
-  // reloaded twice. Without script, every page keeps working as before.
-  var POLL_MS = 10000, IDLE_MS = 30 * 60 * 1000, SCROLL = 'opengpuaas-scroll', PANELS = 'opengpuaas-panels';
+  // until the reader comes back and reloads). My namespaces, while a
+  // reservation is in flight or waits, has a Pause updates button (WCAG 2.2.1,
+  // decision 72) and a polite status region that says after a reload that the
+  // page was updated. Without script, every page keeps working as before and
+  // that page offers a plain Refresh link.
+  var POLL_MS = 10000, IDLE_MS = 30 * 60 * 1000, SCROLL = 'opengpuaas-scroll', PANELS = 'opengpuaas-panels', UPDATED = 'opengpuaas-updated';
+
+  // Says in the status region that the reload just made changed the figures.
+  function announce(text) {
+    var region = document.getElementById('live-status');
+    if (region) setTimeout(function () { region.textContent = text; }, 300);
+  }
+
+  function announceUpdate() {
+    try {
+      if (sessionStorage.getItem(UPDATED) === null) return;
+      sessionStorage.removeItem(UPDATED);
+      announce('The reservations on this page were updated.');
+    } catch (e) { /* storage off: no announcement */ }
+  }
 
   // Writes the count of the Lifetime requests waiting on the bell and the
   // Approvals entry's badge in place; both exist only on a page rendered
@@ -236,8 +252,19 @@
   function live() {
     // The baseline is the page's own version, rendered on the body: a
     // change between the render and the first poll reloads the page.
-    var version = document.body.dataset.live, bar = null, last = Date.now(), timer;
-    if (!version || document.querySelector('meta[http-equiv="refresh"]')) return;
+    var version = document.body.dataset.live, bar = null, last = Date.now(), timer, paused = false;
+    if (!version) return;
+    var pause = document.querySelector('[data-live-pause]'), text = document.getElementById('live-text');
+    if (text) text.textContent = 'This page updates itself when a reservation changes.';
+    if (pause) {
+      pause.hidden = false;
+      pause.addEventListener('click', function () {
+        paused = !paused;
+        pause.textContent = paused ? 'Resume updates' : 'Pause updates';
+        announce(paused ? 'Updates paused. Use Refresh to check now.' : 'Updates resumed.');
+        if (!paused) tick();
+      });
+    }
     var touch = function () { last = Date.now(); };
     ['pointerdown', 'keydown', 'scroll'].forEach(function (t) { document.addEventListener(t, touch, { passive: true }); });
     // A field with the focus, an open row menu, or a form whose values are
@@ -259,6 +286,7 @@
     var reload = function () {
       try {
         sessionStorage.setItem(SCROLL, String(window.scrollY));
+        sessionStorage.setItem(UPDATED, '1');
         sessionStorage.setItem(PANELS, Array.prototype.map.call(document.querySelectorAll('tr.detail.is-open'), function (p) { return p.id; }).join('\n'));
       } catch (e) { /* storage off: the page reloads at its top */ }
       location.reload();
@@ -277,9 +305,17 @@
       var body = document.querySelector('.pf-v6-c-page__main-body');
       body.insertBefore(bar, body.firstChild);
     };
-    var stop = function () { clearInterval(timer); };
+    // The poll ended (idle, a refused request): the note stops promising
+    // updates, Pause goes, and the Refresh link stays the way to check.
+    var stop = function () {
+      clearInterval(timer);
+      if (text) text.textContent = 'Automatic updates stopped. Use Refresh.';
+      if (pause) pause.hidden = true;
+      announce('Automatic updates stopped. Use Refresh.');
+    };
     var tick = function () {
       if (document.visibilityState !== 'visible') return;
+      if (paused) return;
       if (Date.now() - last > IDLE_MS) { stop(); return; }
       fetch('/api/v1/version', { headers: { Accept: 'application/json' }, credentials: 'same-origin', cache: 'no-store' }).then(function (res) {
         if (!res.ok) { stop(); return null; }
@@ -314,5 +350,6 @@
   document.addEventListener('DOMContentLoaded', panels);
   document.addEventListener('DOMContentLoaded', menus);
   document.addEventListener('DOMContentLoaded', restoreScroll);
+  document.addEventListener('DOMContentLoaded', announceUpdate);
   document.addEventListener('DOMContentLoaded', live);
 })();
