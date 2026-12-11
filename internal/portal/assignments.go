@@ -905,6 +905,10 @@ func statusText(v *AssignmentView, releasing bool) string {
 		// The chip says Ready to use or Waiting.
 		return ""
 	}
+	// The controller's words name the pool by its object name: say the GPU type.
+	if v.PoolTitle != "" && v.Pool != "" {
+		return strings.ReplaceAll(v.Message, v.Pool, v.PoolTitle)
+	}
 	return v.Message
 }
 

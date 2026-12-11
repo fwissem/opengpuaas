@@ -953,8 +953,8 @@ func TestAssignDaysFromTheLevel(t *testing.T) {
 		code int
 		text string
 	}{
-		"zero":         {"0", 422, "Duration: enter a whole number of days, at least 1."},
-		"not a number": {"3d", 422, "Duration: enter a whole number of days, at least 1."},
+		"zero":         {"0", 422, "Duration: enter a whole number of days from 1 to 30."},
+		"not a number": {"3d", 422, "Duration: enter a whole number of days from 1 to 30."},
 		"over":         {"31", 422, "Duration: 31 days is more than the 30 days your access level allows."},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -3031,7 +3031,7 @@ func TestAssignResultInPlace(t *testing.T) {
 	}
 	body := mainContent(s.do("GET", to, "alice").Body.String())
 	wantInOrder(t, "the request page", body, `<div class="alert alert-success" role="status" id="reserved">`, "my-gpu", "20"+nb+"GB",
-		"team-b", `<span class="label`, `href="/namespaces#team-b%2fmy-gpu"`, `</div>`, `<h2>1. Namespace and GPU type</h2>`)
+		"team-b", `href="/namespaces#team-b%2fmy-gpu"`, `</div>`, `<h2>1. Namespace and GPU type</h2>`)
 }
 
 // TestAssignResultInPlaceShowsOnlyWhatTheUserMayRead: the GET names a
@@ -3372,4 +3372,105 @@ func TestRefusedWriteKeepsTheInventoryCache(t *testing.T) {
 	if !built() {
 		t.Error("a write refused with 429 expired the inventory cache")
 	}
+}
+
+// F1: the controller refuses a request the portal's snapshot let through (a
+// reservation made seconds before has no status yet, so the portal cannot
+// count it). The page then shows an error, not the green success alert, and
+// names the GPU type by its title, never by the pool's object name.
+func TestAssignResultFailedIsAnError(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	at := metav1.NewTime(s.clk.Now().Add(time.Hour))
+	failed := reservedAssignment("team-b", "refused", s.clk.Now().Add(-time.Minute), s.clk.Now().Add(time.Hour))
+	failed.Status = v1alpha1.GPUReservationStatus{Phase: v1alpha1.PhaseFailed, DeleteAfter: &at,
+		Conditions: []metav1.Condition{{Type: v1alpha1.ConditionReserved, Status: "False", Reason: v1alpha1.ReasonOverQuota,
+			Message: "team team-b is over its GPU quota in pool pool-a: it holds 40 GB of 40 GB. No reservation is queued for quota: release one, or ask an administrator to raise the quota, then request again."}}}
+	s.kube.put(failed)
+	body := reservedAlert(s.do("GET", "/assign?namespace=team-b&reserved=refused", "alice").Body.String())
+	got := textOf(body)
+	if strings.Contains(body, "alert-success") || !strings.Contains(body, `class="alert alert-danger" role="alert" id="reserved"`) {
+		t.Errorf("a Failed reservation is not shown as an error:\n%s", body)
+	}
+	for _, want := range []string{"not reserved", "SIM-A 80 GB", "release one", "See it on My namespaces"} {
+		if !strings.Contains(strings.ToLower(got), strings.ToLower(want)) {
+			t.Errorf("the error lacks %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "pool-a") {
+		t.Errorf("the error names the pool object, not the GPU type:\n%s", got)
+	}
+}
+
+// F2 and F12: right after a request the status is not known, so the alert
+// shows no phase chip; a request on a waiting list says so once.
+func TestAssignResultShowsNoGuessedPhase(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	idleAssignment(s, "team-b", "mine")
+	waiting := idleAssignment(s, "team-b", "queued")
+	waiting.Status.Phase = v1alpha1.PhasePending
+	waiting.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionReserved, Status: "False", Reason: v1alpha1.ReasonNoCapacity, Message: "no free device"}}
+	s.kube.put(waiting)
+	body := reservedAlert(s.do("GET", "/assign?namespace=team-b&reserved=mine", "alice").Body.String())
+	if strings.Contains(body, `<span class="label`) || !strings.Contains(textOf(body), "Its status is on My namespaces") {
+		t.Errorf("the alert shows a phase, or does not send the user to My namespaces for it:\n%s", body)
+	}
+	got := textOf(reservedAlert(s.do("GET", "/assign?namespace=team-b&reserved=queued&joined=yes", "alice").Body.String()))
+	if n := strings.Count(got, "waiting list"); n != 1 {
+		t.Errorf("the waiting-list alert says it %d times, want once:\n%s", n, got)
+	}
+}
+
+// F13: a request for a device that is a whole card is announced as a card.
+func TestAssignResultNamesAWholeCard(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	card := idleAssignment(s, "team-b", "card")
+	card.Spec.Memory = sliceOf("80Gi")
+	s.kube.put(card)
+	got := textOf(reservedAlert(s.do("GET", "/assign?namespace=team-b&reserved=card", "alice").Body.String()))
+	if !strings.Contains(got, "1 whole card") || strings.Contains(got, "80 GB") {
+		t.Errorf("a whole card is announced by its memory:\n%s", got)
+	}
+}
+
+// F11: the days field says its real bounds and speaks of days only.
+func TestAssignDaysErrorsGiveTheBounds(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	s.kube.mu.Lock()
+	s.kube.params.Data["timedDefault.default"], s.kube.params.Data["timedMaximum.default"] = "72h", "720h"
+	s.kube.mu.Unlock()
+	for _, days := range []string{"99999", "abc", "", "0", "-2"} {
+		rec := s.postForm(t, routeAssign, "alice", daysForm("team-b", "pool-a", "20Gi", days), true)
+		got := textOf(mainContent(rec.Body.String()))
+		if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(got, "enter a whole number of days from 1 to 30") || strings.Contains(got, "24h") {
+			t.Errorf("days %q: %d %s", days, rec.Code, got)
+		}
+	}
+}
+
+// F14: with several GPU types open the Lifetime hint is one line each.
+func TestAssignLifetimeHintIsOneLinePerPool(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	poolBPublishes20(s)
+	body := mainContent(s.do("GET", "/assign?namespace=team-b", "alice").Body.String())
+	note := body[strings.Index(body, `id="lifetime-note"`):]
+	note = note[:strings.Index(note, "</div>")]
+	if n := strings.Count(note, "<p>"); n < 2 {
+		t.Errorf("the Lifetime hint has %d lines, want one per GPU type:\n%s", n, note)
+	}
+}
+
+// reservedAlert is the alert of the reservation just requested, without the
+// form below it.
+func reservedAlert(page string) string {
+	i := strings.Index(page, `id="reserved"`)
+	if i < 0 {
+		return ""
+	}
+	alert, _, _ := strings.Cut(page[strings.LastIndex(page[:i], "<div"):], "</div>")
+	return alert
 }

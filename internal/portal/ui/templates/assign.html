@@ -1,4 +1,5 @@
 {{define "title"}}Reserve a GPU - OpenGPUaaS{{end}}
+{{define "reservedwhat"}}{{if .Cards}}{{.Cards}} whole card{{if ne .Cards 1}}s{{end}}{{else if .WholeCard}}1 whole card{{else}}{{gb .Memory}}{{end}}{{end}}
 {{define "content"}}
 <div class="page-header">
   <h1>Reserve a GPU</h1>
@@ -7,13 +8,20 @@
 {{with .Assign}}
 {{if .Error}}<div class="alert alert-danger" role="alert">{{gb .Error}}</div>{{end}}
 {{with .Reserved}}
-<div class="alert alert-success" role="status" id="reserved">
-  <p>Reservation requested: <strong>{{.Name}}</strong>, {{if .Cards}}{{.Cards}} whole card{{if ne .Cards 1}}s{{end}}{{else}}{{gb .Memory}}{{end}} in namespace {{.Namespace}}.
-  <span class="label{{with .StatusClass}} {{.}}{{end}}">{{.Status}}</span>
+{{if eq .Phase "Failed"}}
+<div class="alert alert-danger" role="alert" id="reserved">
+  <p>Not reserved: <strong>{{.Name}}</strong>, {{template "reservedwhat" .}} in namespace {{.Namespace}}, was refused{{with .PoolTitle}} in GPU type {{.}}{{end}}.
   <a href="/namespaces#{{.Anchor}}">See it on My namespaces</a></p>
-  {{if $.Assign.Joined}}<p class="muted">That GPU type is full, so it is waiting: it joined the waiting list (best effort); its time runs while it waits.</p>{{end}}
-  {{with .StatusText}}<p class="muted">{{withLocalTimes (gb .)}}</p>{{end}}
+  {{with .StatusText}}<p>{{withLocalTimes (gb .)}}</p>{{end}}
 </div>
+{{else}}
+<div class="alert alert-success" role="status" id="reserved">
+  <p>Reservation requested: <strong>{{.Name}}</strong>, {{template "reservedwhat" .}} in namespace {{.Namespace}}. Its status is on My namespaces.
+  <a href="/namespaces#{{.Anchor}}">See it on My namespaces</a></p>
+  {{if $.Assign.Joined}}<p class="muted">That GPU type is full, so it is waiting: it joined the waiting list (best effort); its time runs while it waits.</p>
+  {{else}}{{with .StatusText}}<p class="muted">{{withLocalTimes (gb .)}}</p>{{end}}{{end}}
+</div>
+{{end}}
 {{end}}
 {{if not .Namespaces}}
 {{template "nonamespace" ""}}
@@ -104,7 +112,7 @@
     <div class="field">
       <input type="checkbox" id="lifetime" name="lifetime" value="yes"{{if .Lifetime}} checked{{end}} aria-describedby="lifetime-note">
       <label for="lifetime">Request Lifetime</label>
-      <p class="muted" id="lifetime-note">{{gb .LifetimeNote}}</p>
+      <div class="muted" id="lifetime-note">{{range .LifetimeLines}}<p>{{gb .}}</p>{{else}}<p>{{gb .LifetimeNote}}</p>{{end}}</div>
     </div>
     <div class="field">
       <label for="name">Name (optional)</label>
