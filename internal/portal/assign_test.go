@@ -1138,7 +1138,7 @@ func TestAssignFormMarkupUnchanged(t *testing.T) {
 		get      = `<form method="get" action="/assign" class="form">`
 		radioA   = `<input type="radio" id="pool-pool-a" name="pool" value="pool-a" checked>`
 		radioB   = `<input type="radio" id="pool-pool-b" name="pool" value="pool-b">`
-		show     = `<button type="submit" class="btn btn-secondary">Show sizes</button>`
+		show     = `<button type="submit" class="btn btn-secondary">Show sizes for this GPU type</button>`
 		post     = `<form method="post" action="/assign" class="form">`
 		csrf     = `<input type="hidden" name="csrf_token" value="TOKEN">`
 		hiddenNS = `<input type="hidden" name="namespace" value="team-b">`
@@ -3372,4 +3372,66 @@ func TestRefusedWriteKeepsTheInventoryCache(t *testing.T) {
 	if !built() {
 		t.Error("a write refused with 429 expired the inventory cache")
 	}
+}
+
+// TestAssignShowButtonOnlyWhenItChangesSomething: once a GPU type is chosen
+// and its sizes are shown, the step 1 submit button would reload the same
+// page. It is then offered only where it changes something: inside "Change
+// GPU type" (another type), and, with two or more namespaces, next to the
+// namespace list (another namespace). Before a GPU type is chosen it shows
+// the sizes; with no GPU type to choose it shows the types.
+func TestAssignShowButtonOnlyWhenItChangesSomething(t *testing.T) {
+	t.Parallel()
+	const (
+		sizes     = `<button type="submit" class="btn btn-secondary">Show sizes</button>`
+		forType   = `<button type="submit" class="btn btn-secondary">Show sizes for this GPU type</button>`
+		forNS     = `<button type="submit" class="btn btn-secondary">Show sizes for this namespace</button>`
+		typesForN = `<button type="submit" class="btn btn-secondary">Show GPU types for this namespace</button>`
+	)
+	step1 := func(s testServer, path string) string {
+		body := mainContent(s.do("GET", path, "alice").Body.String())
+		start := strings.Index(body, `<h2>1. Namespace and GPU type</h2>`)
+		if start < 0 {
+			t.Fatalf("%s: no step 1:\n%s", path, body)
+		}
+		body = body[start:]
+		if end := strings.Index(body, `<h2>2. Request</h2>`); end >= 0 {
+			body = body[:end]
+		}
+		return body
+	}
+	t.Run("sizes shown, one namespace: only inside Change GPU type", func(t *testing.T) {
+		t.Parallel()
+		body := step1(newTestServer(t), "/assign?namespace=team-b&pool=pool-a")
+		wantInOrder(t, "step 1", body, `<summary>Change GPU type</summary>`, `</fieldset>`, forType, `</details>`)
+		if n := strings.Count(body, "<button"); n != 1 || strings.Contains(body, sizes) || strings.Contains(body, forNS) {
+			t.Errorf("%d buttons, a dead Show sizes button remains:\n%s", n, body)
+		}
+	})
+	t.Run("sizes shown, two namespaces: one more for the namespace", func(t *testing.T) {
+		t.Parallel()
+		s := newTestServer(t)
+		grantAliceTeamA(s)
+		body := step1(s, "/assign?namespace=team-b&pool=pool-a")
+		wantInOrder(t, "step 1", body, `<select id="namespace"`, `<summary>Change GPU type</summary>`, `</fieldset>`, forType, `</details>`, forNS)
+		if n := strings.Count(body, "<button"); n != 2 || strings.Contains(body, sizes) {
+			t.Errorf("%d buttons:\n%s", n, body)
+		}
+	})
+	t.Run("a GPU type not chosen yet (a name that is not one of them): Show sizes", func(t *testing.T) {
+		t.Parallel()
+		body := step1(newTestServer(t), "/assign?namespace=team-b&pool=unknown")
+		if !strings.Contains(body, sizes) || strings.Count(body, "<button") != 1 || strings.Contains(body, "Change GPU type") {
+			t.Errorf("want one Show sizes button:\n%s", body)
+		}
+	})
+	t.Run("no GPU type to choose: Show GPU types", func(t *testing.T) {
+		t.Parallel()
+		s := newTestServer(t)
+		delete(s.kube.namespaces["team-b"].Labels, teams.DefaultTeamKey) // no team: no GPU type is offered
+		body := step1(s, "/assign?namespace=team-b")
+		if !strings.Contains(body, typesForN) || strings.Count(body, "<button") != 1 {
+			t.Errorf("want one Show GPU types button:\n%s", body)
+		}
+	})
 }
