@@ -100,10 +100,24 @@ func poolNotOpenMessage(ga *v1alpha1.GPUReservation, a pools.Access, f pools.Lev
 
 // overQuota refuses a request over its team's quota (ReasonOverQuota) or its
 // namespace's cap (ReasonOverNamespaceCap): Failed, for good (no queue for
-// quota).
+// quota), unless it is over only because of reservations flagged
+// DevicePublished False (quotaHeldByUnpublished).
 func (r *GPUReservationReconciler) overQuota(ga *v1alpha1.GPUReservation, reason, msg string) {
 	r.reject(ga, reason, msg)
 	clearDevice(&ga.Status)
+}
+
+// quotaHeldByUnpublished holds back a request over its team's quota or its
+// namespace's cap only because of the team's reservations flagged
+// DevicePublished False (decision 71): Pending, retried after quotaRequeue
+// or when a claim of the pool goes, with one Warning event and one count
+// when it starts to wait.
+func (r *GPUReservationReconciler) quotaHeldByUnpublished(ga *v1alpha1.GPUReservation, msg string) {
+	if reservedReason(ga) != v1alpha1.ReasonQuotaHeldByUnpublished {
+		r.recorder.Event(ga, corev1.EventTypeWarning, v1alpha1.ReasonQuotaHeldByUnpublished, msg)
+		r.count(func() { countRejection(ga.Spec.Pool, v1alpha1.ReasonQuotaHeldByUnpublished) })
+	}
+	r.setPending(ga, v1alpha1.ReasonQuotaHeldByUnpublished, msg)
 }
 
 // namespaceResourceQuota holds back a request whose claim a site's own
