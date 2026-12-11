@@ -49,12 +49,20 @@ type workflowFixtures struct {
 	Team           string `json:"team,omitempty"`           // the team of Namespace
 	PoolSlice      string `json:"poolSlice,omitempty"`      // raw name of a pool that offers slices
 	PoolWhole      string `json:"poolWhole,omitempty"`      // raw name of the whole-card pool
+	PoolSecond     string `json:"poolSecond,omitempty"`     // raw name of the second pool (cards of 40 GB and 80 GB)
 	Reservation    string `json:"reservation,omitempty"`    // a name for the reservation the journey makes, or the one that exists
+	NewReservation string `json:"newReservation,omitempty"` // a name for a second reservation the journey makes
+	Pod            string `json:"pod,omitempty"`            // a pod of the test that uses the reservation
+	OtherTeam      string `json:"otherTeam,omitempty"`      // a team to move the namespace to
+
+	NoTeamNamespace  string `json:"noTeamNamespace,omitempty"`  // alice may edit it; no team label
+	NoLevelNamespace string `json:"noLevelNamespace,omitempty"` // alice may edit it; a team label, no level
 }
 
 type workflowJourney struct {
 	id    string
 	admin bool
+	// setup makes the fixtures; nil for a journey the script skips.
 	setup func(t *testing.T) workflowFixtures
 	// verify reads the cluster after the journey; nil when the report is all.
 	verify func(t *testing.T, fx workflowFixtures)
@@ -71,6 +79,7 @@ type workflowReport struct {
 	Journeys []struct {
 		ID          string `json:"id"`
 		Status      string `json:"status"`
+		Error       string `json:"error"`
 		FailingStep string `json:"failingStep"`
 		Failures    []struct {
 			Check   string `json:"check"`
@@ -205,13 +214,34 @@ func extendedOnce(t *testing.T, fx workflowFixtures) {
 }
 
 func workflowJourneys() []workflowJourney {
+	none := func(*testing.T) workflowFixtures { return workflowFixtures{} }
 	return []workflowJourney{
+		// Team user.
 		{id: "U-inventory", setup: workflowUser},
 		{id: "U-reserve-slice", setup: workflowNamed, verify: reservationExists},
 		{id: "U-reserve-whole-card", setup: workflowNamed, verify: reservationExists},
 		{id: "U-add-days", setup: workflowReserved, verify: extendedOnce},
 		{id: "U-release", setup: workflowReserved, verify: reservationGone},
-		{id: "A-home", admin: true, setup: func(*testing.T) workflowFixtures { return workflowFixtures{} }},
+		{id: "U-full-pool", setup: workflowFull},
+		{id: "U-use-in-pod", setup: workflowReserved},
+		{id: "U-help", setup: none},
+		{id: "U-add-days-bound", setup: workflowReserved, verify: notExtended},
+		{id: "U-extend-expired", setup: workflowExpired},
+		{id: "U-release-with-pods", setup: workflowConsumer},
+		{id: "U-lifetime-request", setup: workflowTwoReservations},
+		{id: "U-ending-soon", setup: workflowReserved},
+		{id: "U-past-reservations", setup: workflowUser},
+		{id: "U-billing", setup: workflowUser},
+		{id: "U-limit-table", setup: workflowAtLimit},
+		{id: "U-no-team", setup: workflowNoTeam},
+		{id: "U-theme", setup: none},
+		{id: "U-sign-out", setup: none},
+		{id: "U-no-reload-while-typing", setup: workflowReserved},
+		{id: "U-idle-warning", setup: none},
+		{id: "U-usage-range", setup: none},
+
+		// Administrator.
+		{id: "A-home", admin: true, setup: none},
 		{id: "A-reservations", admin: true, setup: workflowReserved},
 		{id: "A-pools-and-cards", admin: true, setup: func(*testing.T) workflowFixtures { return workflowFixtures{PoolSlice: firstPool()} }},
 		{id: "A-teams-namespaces", admin: true, setup: func(t *testing.T) workflowFixtures {
@@ -219,6 +249,32 @@ func workflowJourneys() []workflowJourney {
 			fx.Team = testTeamOf(t, fx.Namespace)
 			return fx
 		}},
+		{id: "A-renew", admin: true, setup: workflowReserved},
+		{id: "A-delete", admin: true, setup: workflowReserved, verify: reservationGone},
+		{id: "A-reclaim", admin: true, setup: workflowConsumer},
+		{id: "A-make-lifetime", admin: true, setup: workflowTimedInLifetimeTeam},
+		{id: "A-past", admin: true, setup: workflowUser},
+		{id: "A-pool-settings", admin: true, setup: workflowPool},
+		{id: "A-price", admin: true, setup: workflowPool},
+		{id: "A-maintenance", admin: true, setup: workflowPoolSecond},
+		{id: "A-usage", admin: true, setup: none},
+		{id: "A-settings", admin: true, setup: none},
+		{id: "A-guide", admin: true, setup: none},
+		{id: "A-inventory", admin: true, setup: none},
+
+		// Team administration, as the administrator.
+		{id: "T-approve-lifetime", admin: true, setup: workflowLifetime("40Gi"), verify: decided(v1alpha1.DecisionApproved)},
+		{id: "T-approve-needs-limit", admin: true, setup: workflowLifetime(""), verify: stillUndecided},
+		{id: "T-refuse-lifetime", admin: true, setup: workflowLifetime("40Gi"), verify: decided(v1alpha1.DecisionRefused)},
+		{id: "T-team-quota", admin: true, setup: workflowTeam},
+		{id: "T-team-switches", admin: true, setup: workflowTeam},
+		{id: "T-namespace-labels", admin: true, setup: workflowLabels},
+		{id: "B-own-request", admin: true, setup: workflowOwnRequest, verify: stillUndecided},
+		{id: "B-approve-stale", admin: true, setup: workflowLifetime("40Gi"), verify: stillUndecided},
+		{id: "B-team-quota-invalid", admin: true, setup: workflowTeam, verify: quotaUnchanged},
+		{id: "B-reclaim-no-reason", admin: true, setup: workflowConsumer, verify: notReclaimed},
+
+		// Bad paths of the team user.
 		{id: "B-other-team-namespace", setup: func(t *testing.T) workflowFixtures {
 			fx := workflowUser(t)
 			fx.OtherNamespace = newTestNamespace(t, "e2e-wf-other")
@@ -228,6 +284,17 @@ func workflowJourneys() []workflowJourney {
 		{id: "B-invalid-values", setup: workflowUser, verify: wantReservations(0, inNamespace)},
 		{id: "B-double-click", setup: workflowNamed, verify: wantReservations(1, inNamespace)},
 		{id: "B-back-reload", setup: workflowReserved, verify: extendedOnce},
+		{id: "B-over-quota", setup: workflowAtLimit, verify: wantReservations(1, inNamespace)},
+		{id: "B-no-access", setup: workflowNoAccess},
+		{id: "B-no-team-no-level", setup: workflowNoLevel, verify: wantReservations(0, inNamespace, inNoTeam, inNoLevel)},
+		{id: "B-stale-forms", setup: workflowReserved, verify: notExtended},
+		{id: "B-release-twice", setup: workflowReserved, verify: reservationGone},
+		{id: "B-two-tabs", setup: workflowReserved, verify: reservationGone},
+		{id: "B-session-expiry", setup: none},
+		{id: "B-csrf", setup: workflowUser, verify: wantReservations(0, inNamespace)},
+		{id: "B-not-found", setup: none},
+		{id: "B-rate-limit", setup: workflowReserved, verify: notExtended},
+		{id: "B-admin-routes", setup: workflowLifetime("40Gi"), verify: stillUndecided},
 	}
 }
 
@@ -262,7 +329,10 @@ func TestWorkflows(t *testing.T) {
 			if j.admin {
 				bindPortalAdmin(t)
 			}
-			fx := j.setup(t)
+			var fx workflowFixtures
+			if j.setup != nil {
+				fx = j.setup(t)
+			}
 			runWorkflowJourney(t, env, j, fx)
 			if j.verify != nil && !t.Failed() {
 				j.verify(t, fx)
@@ -310,6 +380,7 @@ func runWorkflowJourney(t *testing.T, env workflowEnv, j workflowJourney, fx wor
 	var exit *exec.ExitError
 	switch {
 	case runErr == nil:
+		skipIfSkipped(t, out)
 		return
 	case errors.As(runErr, &exit) && exit.ExitCode() == 1:
 		reportWorkflowFailures(t, out)
@@ -340,6 +411,26 @@ func reportWorkflowFailures(t *testing.T, dir string) {
 				break
 			}
 			t.Errorf("[%s] %s: %s", f.Check, f.Step, f.Message)
+		}
+	}
+}
+
+// skipIfSkipped skips the subtest, with the script's reason, when the journey
+// says it cannot run honestly (a journey the catalogue lists but real time or
+// hardware decides).
+func skipIfSkipped(t *testing.T, dir string) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(dir, "workflows-report.json"))
+	if err != nil {
+		t.Fatalf("the journey left no report: %v", err)
+	}
+	var rep workflowReport
+	if err := json.Unmarshal(raw, &rep); err != nil {
+		t.Fatalf("read the report: %v", err)
+	}
+	for _, j := range rep.Journeys {
+		if j.Status == "skipped" {
+			t.Skipf("journey %s is skipped by its script: %s", j.ID, j.Error)
 		}
 	}
 }

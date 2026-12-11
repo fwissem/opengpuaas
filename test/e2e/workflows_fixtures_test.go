@@ -1,0 +1,279 @@
+//go:build e2e && !dynamic
+
+package e2e
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+)
+
+// The fixtures of the browser journeys that need more than a namespace: each
+// function makes its objects with the helpers of this package and leaves the
+// cleanup to the test's t.Cleanup, so a journey leaves nothing behind.
+
+// slicesOfFirstPool is how many slices the simulated driver's first pool
+// offers (2 cards of 4 slices of 20 GB, docs/test-workflows.md section 1).
+const slicesOfFirstPool = 8
+
+// workflowReservedGA is workflowReserved with the reservation itself.
+func workflowReservedGA(t *testing.T) (workflowFixtures, *v1alpha1.GPUReservation) {
+	t.Helper()
+	fx := workflowUser(t)
+	fx.Reservation = newTeam(t, "wf-r") // a unique name, not a team
+	return fx, reservedAs(t, fx.Namespace, fx.Reservation, v1alpha1.KindTimed)
+}
+
+// workflowFull holds every slice of the first pool with another team.
+func workflowFull(t *testing.T) workflowFixtures {
+	t.Helper()
+	fx := workflowNamed(t)
+	holder := newTestNamespace(t, "e2e-wf-holder")
+	labelTeam(t, holder)
+	fx.OtherNamespace = holder
+	var held []*v1alpha1.GPUReservation
+	for i := range slicesOfFirstPool {
+		ga := newAssignment(holder, fmt.Sprintf("hold-%d", i))
+		createAssignment(t, ga)
+		held = append(held, ga)
+	}
+	for _, ga := range held {
+		waitReserved(t, ga)
+	}
+	return fx
+}
+
+// workflowExpired is a reservation of alice whose time is over and that is
+// not deleted yet.
+func workflowExpired(t *testing.T) workflowFixtures {
+	t.Helper()
+	fx := workflowUser(t)
+	fx.Reservation = newTeam(t, "wf-x")
+	ga := newAssignment(fx.Namespace, fx.Reservation)
+	ga.Spec.Requester = testUser
+	ga.Spec.Duration = &metav1.Duration{Duration: 5 * time.Second}
+	createAs(t, userClient(t), ga)
+	got := waitForAssignment(t, ga, 3*time.Minute, "the short reservation placed", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.ExpiresAt != nil
+	})
+	time.Sleep(time.Until(got.Status.ExpiresAt.Time) + 3*time.Second)
+	return fx
+}
+
+// workflowConsumer is workflowReserved with a pod that uses the claim.
+func workflowConsumer(t *testing.T) workflowFixtures {
+	t.Helper()
+	fx, ga := workflowReservedGA(t)
+	pod := consumerPod(fx.Namespace, "user", ga.Status.ClaimName)
+	if err := k8sClient.Create(opCtx(t), pod); err != nil {
+		t.Fatalf("create the consumer pod: %v", err)
+	}
+	waitForAssignment(t, ga, 3*time.Minute, "the pod listed as a consumer", func(g *v1alpha1.GPUReservation) bool {
+		return slices.Contains(g.Status.Consumers, pod.Name)
+	})
+	fx.Pod = pod.Name
+	return fx
+}
+
+// workflowLifetime is a Lifetime request of alice, waiting, in a team whose
+// lifetime limit on the first pool is limit ("" for none).
+func workflowLifetime(limit string) func(*testing.T) workflowFixtures {
+	return func(t *testing.T) workflowFixtures {
+		t.Helper()
+		ns := lifetimeTeam(t, "wf-lt", limit)
+		fx := workflowFixtures{Namespace: ns, Team: testTeamOf(t, ns), PoolSlice: firstPool(), Reservation: newTeam(t, "wf-l")}
+		lifetimeRequestAs(t, ns, fx.Reservation)
+		return fx
+	}
+}
+
+// workflowTimedInLifetimeTeam is a Timed reservation of alice in a team with a
+// lifetime limit that fits it, to be made Lifetime by an administrator.
+func workflowTimedInLifetimeTeam(t *testing.T) workflowFixtures {
+	t.Helper()
+	ns := lifetimeTeam(t, "wf-lt", "40Gi")
+	fx := workflowFixtures{Namespace: ns, Team: testTeamOf(t, ns), PoolSlice: firstPool(), Reservation: newTeam(t, "wf-r")}
+	reservedAs(t, ns, fx.Reservation, v1alpha1.KindTimed)
+	return fx
+}
+
+// workflowOwnRequest is a Lifetime request of the administrator himself.
+func workflowOwnRequest(t *testing.T) workflowFixtures {
+	t.Helper()
+	fx := workflowUser(t)
+	grantRole(t, fx.Namespace, adminTestUser, "edit")
+	fx.Reservation = newTeam(t, "wf-o")
+	ga := newAssignment(fx.Namespace, fx.Reservation)
+	ga.Spec.Kind, ga.Spec.Requester = v1alpha1.KindLifetime, adminTestUser
+	createAs(t, clientAs(t, adminTestUser), ga)
+	waitForAssignment(t, ga, 3*time.Minute, "the administrator's request placed", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.Phase == v1alpha1.PhaseReserved
+	})
+	return fx
+}
+
+// workflowAtLimit is a reservation that fills the team's limit of 20 GB on the
+// first pool.
+func workflowAtLimit(t *testing.T) workflowFixtures {
+	t.Helper()
+	fx, _ := workflowReservedGA(t)
+	fx.Team = testTeamOf(t, fx.Namespace)
+	setTeamPools(t, fx.Team, quotaPool(firstPool(), "20Gi"))
+	return fx
+}
+
+// workflowNoAccess is a team that may not use the second pool.
+func workflowNoAccess(t *testing.T) workflowFixtures {
+	t.Helper()
+	fx := workflowUser(t)
+	fx.PoolSecond = secondPool
+	setTeamPools(t, testTeamOf(t, fx.Namespace), v1alpha1.TeamPool{Pool: secondPool, Access: v1alpha1.PoolAccessOff})
+	return fx
+}
+
+// workflowNoTeam adds a namespace of alice without a team.
+func workflowNoTeam(t *testing.T) workflowFixtures {
+	t.Helper()
+	fx := workflowUser(t)
+	fx.NoTeamNamespace = newTestNamespace(t, "e2e-wf-noteam")
+	grantEdit(t, fx.NoTeamNamespace)
+	return fx
+}
+
+// workflowNoLevel adds a namespace without a team and one with a team and no level.
+func workflowNoLevel(t *testing.T) workflowFixtures {
+	t.Helper()
+	fx := workflowNoTeam(t)
+	fx.NoLevelNamespace = newTestNamespace(t, "e2e-wf-nolevel")
+	labelNS(t, fx.NoLevelNamespace, map[string]string{teamKey(t): fx.NoLevelNamespace})
+	grantEdit(t, fx.NoLevelNamespace)
+	return fx
+}
+
+// workflowTeam is a team of one namespace with a quota of 100 GB on the first
+// pool, holding one reservation of 20 GB.
+func workflowTeam(t *testing.T) workflowFixtures {
+	t.Helper()
+	team := newTeam(t, "wf-team")
+	ns := teamNamespaces(t, team, 1)[0]
+	grantEdit(t, ns)
+	setTeamPools(t, team, quotaPool(firstPool(), "100Gi"))
+	fx := workflowFixtures{Namespace: ns, Team: team, PoolSlice: firstPool(), Reservation: newTeam(t, "wf-r")}
+	reservedAs(t, ns, fx.Reservation, v1alpha1.KindTimed)
+	return fx
+}
+
+// workflowLabels is a namespace with a reservation, a second team to move it
+// to, and the right for gpu-admin to patch namespaces.
+func workflowLabels(t *testing.T) workflowFixtures {
+	t.Helper()
+	bindNamespacePatcher(t)
+	fx, _ := workflowReservedGA(t)
+	other := newTestNamespace(t, "e2e-wf-team")
+	labelTeam(t, other)
+	fx.OtherTeam = testTeamOf(t, other)
+	return fx
+}
+
+// workflowPool restores the first pool's object when the journey ends.
+func workflowPool(t *testing.T) workflowFixtures {
+	t.Helper()
+	restorePool(t, firstPool())
+	return workflowFixtures{PoolSlice: firstPool()}
+}
+
+// workflowPoolSecond restores the second pool's object (its maintenance).
+func workflowPoolSecond(t *testing.T) workflowFixtures {
+	t.Helper()
+	restorePool(t, secondPool)
+	return workflowFixtures{PoolSecond: secondPool}
+}
+
+// workflowTwoReservations makes names for a second reservation a journey asks for.
+func workflowTwoReservations(t *testing.T) workflowFixtures {
+	t.Helper()
+	fx, _ := workflowReservedGA(t)
+	fx.NewReservation = newTeam(t, "wf-n")
+	return fx
+}
+
+// ---- what the cluster must look like afterwards ---------------------------
+
+func inNoTeam(fx workflowFixtures) string  { return fx.NoTeamNamespace }
+func inNoLevel(fx workflowFixtures) string { return fx.NoLevelNamespace }
+
+func getReservation(t *testing.T, fx workflowFixtures) *v1alpha1.GPUReservation {
+	t.Helper()
+	var ga v1alpha1.GPUReservation
+	if err := k8sClient.Get(context.Background(), client.ObjectKey{Namespace: fx.Namespace, Name: fx.Reservation}, &ga); err != nil {
+		t.Fatalf("read %s/%s: %v", fx.Namespace, fx.Reservation, err)
+	}
+	return &ga
+}
+
+// notExtended fails when a refused request moved the end of the reservation.
+func notExtended(t *testing.T, fx workflowFixtures) {
+	t.Helper()
+	ga := getReservation(t, fx)
+	if ga.Status.ExpiresAt == nil || !ga.Status.ExpiresAt.Time.Equal(ga.CreationTimestamp.Add(time.Hour)) {
+		t.Errorf("the end is %v, not creation + 1h: a refused request changed the reservation", ga.Status.ExpiresAt)
+	}
+}
+
+// stillUndecided fails when a refused request decided the Lifetime request.
+func stillUndecided(t *testing.T, fx workflowFixtures) {
+	t.Helper()
+	if ga := getReservation(t, fx); ga.Spec.Approval != nil {
+		t.Errorf("the Lifetime request carries a decision %s after a refused request", ga.Spec.Approval.Decision)
+	}
+}
+
+func decided(want v1alpha1.ApprovalDecision) func(*testing.T, workflowFixtures) {
+	return func(t *testing.T, fx workflowFixtures) {
+		t.Helper()
+		poll(t, time.Minute, "the decision on the request", func(context.Context) (bool, string) {
+			ga := getReservation(t, fx)
+			return ga.Spec.Approval != nil && ga.Spec.Approval.Decision == want, fmt.Sprintf("approval %v", ga.Spec.Approval)
+		})
+	}
+}
+
+// quotaUnchanged fails when a refused value reached the GPUTeam.
+func quotaUnchanged(t *testing.T, fx workflowFixtures) {
+	t.Helper()
+	var gt v1alpha1.GPUTeam
+	if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: fx.Team}, &gt); err != nil {
+		t.Fatalf("read GPUTeam %s: %v", fx.Team, err)
+	}
+	for _, p := range gt.Spec.Pools {
+		if p.Pool == fx.PoolSlice && (p.Quota == nil || p.Quota.String() != "100Gi") {
+			t.Errorf("the team's quota is %v, not the 100Gi the journey started with", p.Quota)
+		}
+	}
+}
+
+// notReclaimed fails when Reclaim now without a reason stopped anything.
+func notReclaimed(t *testing.T, fx workflowFixtures) {
+	t.Helper()
+	ga := getReservation(t, fx)
+	if ga.Annotations[v1alpha1.AnnotationReclaim] != "" || !ga.DeletionTimestamp.IsZero() {
+		t.Errorf("the reservation was reclaimed or deleted without a reason: %v", ga.Annotations)
+	}
+	var pod corev1.Pod
+	err := k8sClient.Get(context.Background(), client.ObjectKey{Namespace: fx.Namespace, Name: fx.Pod}, &pod)
+	if err != nil && !apierrors.IsNotFound(err) {
+		t.Fatalf("read the pod: %v", err)
+	}
+	if err != nil || !pod.DeletionTimestamp.IsZero() {
+		t.Errorf("the pod was stopped by a Reclaim now without a reason: %v", err)
+	}
+}

@@ -179,7 +179,21 @@ The suite applies these on every page it opens and after every action. They are 
 
 The suite lives in `test/workflows`: Node (ESM), Playwright and a Chromium-based browser, as `test/a11y` (axe-core is the file `test/a11y/axe.min.js`). Playwright is not vendored and not committed: install it in a folder of your own (`npm install playwright` in `test/a11y`, which `.gitignore` keeps out, or anywhere) and pass that `node_modules`.
 
-**Journeys written** (the IDs of section 2 they cover): `U-inventory` (U1, U2), `U-reserve-slice` (U4, U5), `U-reserve-whole-card` (U6), `U-add-days` (U9), `U-release` (U12-U14), `A-home` (A1), `A-reservations` (A2, A3), `A-pools-and-cards` (A11), `A-teams-namespaces` (A10), `B-other-team-namespace` (B4, B7), `B-invalid-values` (B3), `B-double-click` (B9), `B-back-reload` (B13, B14). One module per group in `test/workflows/journeys`; a journey is `{ id, persona, needs, run }`, `needs` names the fixtures it reads.
+**Journeys written** (63; one module per group in `test/workflows/journeys`; a journey is `{ id, persona, needs, run }`, `needs` names the fixtures it reads; `skip` marks a journey that cannot run honestly; `isolated` gives it a browser context of its own). The IDs of section 2 they cover:
+
+| Module | Journeys (catalogue IDs) |
+|---|---|
+| `user.mjs` | `U-inventory` (U1, U2), `U-reserve-slice` (U4, U5), `U-reserve-whole-card` (U6), `U-add-days` (U9), `U-release` (U12-U14) |
+| `user2.mjs` | `U-full-pool` (U3, U16), `U-use-in-pod` (U7), `U-help` (U8, U29), `U-add-days-bound` (U10), `U-extend-expired` (U11), `U-release-with-pods` (U15), `U-lifetime-request` (U17, U18), `U-ending-soon` (U19), `U-past-reservations` (U22), `U-billing` (U23, U24), `U-limit-table` (U25), `U-no-team` (U26), `U-theme` (U27), `U-sign-out` (U28), `U-no-reload-while-typing` (check 8), `U-idle-warning` (U20, skipped), `U-usage-range` (U21, skipped) |
+| `admin.mjs` | `A-home` (A1), `A-reservations` (A2, A3), `A-pools-and-cards` (A11), `A-teams-namespaces` (A10) |
+| `admin2.mjs` | `A-renew` (A4, A5), `A-delete` (A6), `A-reclaim` (A7), `A-make-lifetime` (A8), `A-past` (A9), `A-pool-settings` (A12, A13), `A-price` (A14), `A-maintenance` (A15, A16), `A-usage` (A17, A18), `A-settings` (A19-A21), `A-guide` (A22), `A-inventory` (A24) |
+| `team.mjs` | `T-approve-lifetime` (T1, A23), `T-approve-needs-limit` (T2), `T-refuse-lifetime` (T3), `T-team-quota` (T5, T6, T9), `T-team-switches` (T7, T8), `T-namespace-labels` (T10-T12), `B-own-request` (B20), `B-approve-stale` (B21), `B-team-quota-invalid` (B22) |
+| `bad.mjs` | `B-other-team-namespace` (B4, B7), `B-invalid-values` (B3), `B-double-click` (B9), `B-back-reload` (B13, B14) |
+| `bad2.mjs` | `B-over-quota` (B1), `B-no-access` (B2), `B-no-team-no-level` (B5, B6), `B-stale-forms` (B8), `B-release-twice` (B10), `B-two-tabs` (B11, B12), `B-session-expiry` (B15), `B-csrf` (B16), `B-not-found` (B17), `B-rate-limit` (B18), `B-admin-routes` (T4, B19), `B-reclaim-no-reason` (B23) |
+
+**Not automated.** U20 (idle warning) needs the simulated usage source and the idle threshold to pass, minutes of real time. U21 (usage range links) needs sampled usage history, which builds up over real time. Both are `skip` journeys: the run reports them as skipped with the reason, and the e2e test skips with the same reason. The break-glass path (GAP-6) has no page. Parts of journeys that wait on a decision of the cluster are covered where the page shows it (the status `Ready to use`); the stale-session write of B15 (403 or 401 with a stale session) and the reservation that shows "Maintenance DATE" on a user's page (A15) are not walked.
+
+**Deviations from the catalogue.** A12 changes the display name only: a quota entered on a pool without a limit lowers it, and the page then asks first (A13 walks that page and leaves). A21 opens the MIG switch and presses **Keep ...** only when the administrator already has the right to switch; otherwise the journey is A20 (read only card, 403 on the address). A MIG switch is never confirmed. A journey that edits a pool (A12-A16) restores the pool object when it ends. B7 walks the foreign namespace only; B18 records the statuses and fails on a 5xx, because the limit may not be reached. The "Switch every pool on" of T8 is the button **Switch the pools back**.
 
 **Through the e2e suite** (the way to run it: it makes and removes the fixtures, and checks the cluster afterwards):
 
@@ -191,7 +205,7 @@ go test -count=1 -v -tags 'e2e' -run 'TestWorkflows' -timeout 90m ./test/e2e/   
 go test -count=1 -v -tags 'e2e' -run 'TestWorkflows/U-release' -timeout 30m ./test/e2e/  # one
 ```
 
-The test fails, naming the variable to set, when node, Playwright or the browser is missing; it never skips. It needs what the other portal scenarios need (the portal route, the two users, `bindPortalAdmin` for the admin journeys, empty pools). `E2E_WORKFLOWS_OUT` names the folder for the reports and screenshots (default: a temp folder, logged); `E2E_IDENTITY_PROVIDER` names the identity provider when the login offers a list. The build tag is `e2e` without `dynamic`: the journeys assume the static MIG layout of section 1.
+The test fails, naming the variable to set, when node, Playwright or the browser is missing; it never skips. It needs what the other portal scenarios need (the portal route, the two users, `bindPortalAdmin` for the admin journeys, empty pools). `E2E_WORKFLOWS_OUT` names the folder for the reports and screenshots (default: a temp folder, logged); `E2E_IDENTITY_PROVIDER` names the identity provider when the login offers a list. Journeys that need empty pools (`U-full-pool` fills the first pool with another team's reservations) fail the run for the others when a standing reservation exists. The build tag is `e2e` without `dynamic`: the journeys assume the static MIG layout of section 1.
 
 **By hand**, against a portal whose fixtures exist (a fixtures file names them):
 
@@ -217,7 +231,7 @@ node test/workflows/run.mjs --base https://<portal host> --browser <browser> \
 
 The certificate of the portal is not checked (`ignoreHTTPSErrors`; the lab router's is self-signed): use the runner on test clusters only.
 
-**Report.** `<out>/workflows-report.json` has, per journey: `id`, `persona`, `status` (`pass` or `fail`), `failingStep`, `error`, `failures` (`check`, `step`, `message`), `axe` (every violation of every impact: step, URL, theme, rule, impact, target), `notes` (page-frame observations that do not fail: not one `h1`, a title that does not end " - OpenGPUaaS", two current menu entries) and `screenshots`. A screenshot is written at the end of each journey and at each failure (at most five). Exit code: 0 all journeys pass, 1 one fails, 2 the tooling failed (Playwright, the browser, a login, an unknown journey).
+**Report.** `<out>/workflows-report.json` has, per journey: `id`, `persona`, `status` (`pass` or `fail`), `failingStep`, `error`, `failures` (`check`, `step`, `message`), `axe` (every violation of every impact: step, URL, theme, rule, impact, target), `notes` (page-frame observations that do not fail: not one `h1`, a title that does not end " - OpenGPUaaS", two current menu entries) and `screenshots`. A screenshot is written at the end of each journey and at each failure (at most five). A skipped journey has `status` `skipped` and its reason in `error`. Exit code: 0 all journeys pass (skipped ones do not count), 1 one fails, 2 the tooling failed (Playwright, the browser, a login, an unknown journey).
 
 **The shared checks of section 3 as implemented** (`test/workflows/lib/checks.mjs`; every journey step goes through them):
 
@@ -226,7 +240,7 @@ The certificate of the portal is not checked (`ignoreHTTPSErrors`; the lab route
 - Check 3 (status): `http`. Every response of the portal origin must be below 400 unless the step names the code (`expect`). A request that fails at the network is a failure.
 - Check 4 (axe): `axe`, in both themes, once per page of a journey (and again where a journey forces it, for an opened menu or a confirmation page). Only the impacts of `--axe-fail` fail; the catalogue's target of zero violations of every impact is read from the report.
 - Check 5 (confirmation): `confirmation`. `destructive()` opens a confirmation page, checks the heading, what it says, the verb's button and **Cancel**, and that the first click wrote nothing; only `confirm()` writes. Any POST to a release, delete or reclaim route that answers with a redirect without `confirm=yes` fails. The routes that ask only when a change reduces something (renew, team and pool saves, namespace moves) are for the journeys of part 2.
-- Check 6 (page frame): notes only, for now.
+- Check 6 (page frame): notes only. It stays so until a run against the lab shows that no note is a false alarm (the confirmation pages and message pages may legitimately have no current menu entry).
 - Checks 7 and 8: check 7 as above; check 8 (live reload while typing) has no journey yet.
 
 **Differences found while writing the journeys** (page wins, see section 5): after Reserved the status label reads **Ready to use**, not "Reserved"; the portal's Extend route is `/extend` and the button **Add days**.
