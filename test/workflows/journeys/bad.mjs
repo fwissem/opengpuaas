@@ -3,7 +3,7 @@
 // Reload). Each names the status codes it expects; any other 4xx or 5xx
 // fails the journey. The test that starts the journey reads the cluster
 // afterwards: a refused request must have created or changed nothing.
-import { openReserveForm, pickOption, row, setName, toast } from '../lib/portal.mjs';
+import { openReserveForm, pickOption, row, setName, toast, toastBox } from '../lib/portal.mjs';
 
 const REFUSED = [400, 403, 422];
 const postForm = (w) => w.page.locator('form[method="post"][action="/assign"]');
@@ -123,7 +123,7 @@ export const journeys = [
       await w.act('Back', () => page.goBack(), { effect: false });
       w.check(new URL(page.url()).pathname === '/namespaces', `Back did not return to My namespaces (at ${new URL(page.url()).pathname})`);
       await w.act('Reload', () => page.reload(), { effect: false });
-      w.check((await page.locator('[data-toast]').count()) === 0, 'the message "Reservation extended." shows again after a reload');
+      w.check((await toastBox(w).count()) === 0, 'the message "Reservation extended." shows again after a reload');
       w.check((await mine.locator('ol.timeline').innerText()) === extended, 'the reservation changed again after Back and Reload');
 
       // The page after a reservation, opened again: read only.

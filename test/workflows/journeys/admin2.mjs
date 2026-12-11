@@ -2,10 +2,10 @@
 // A4-A8 (reservation actions), A9 (past), A12-A16 (pools), A17-A18 (usage),
 // A19-A21 (settings), A22 (guide), A24 (inventory). A23 is in T-approve.
 // Nothing here confirms a MIG switch.
-import { row, toast } from '../lib/portal.mjs';
+import { row, toast, toastBox } from '../lib/portal.mjs';
 
 const h1 = (w) => w.page.getByRole('heading', { level: 1 });
-const anyToast = (w) => w.see(w.page.locator('[data-toast]'), /\S/, 'a message after the write');
+const anyToast = (w) => w.see(toastBox(w), /\S/, 'a message after the write');
 const poolCard = (w, pool) => w.page.locator(`section[id="pool-${pool}"]`);
 
 // openActions opens the row menu of a reservation on Reservations.
@@ -32,7 +32,7 @@ export const journeys = [
       mine = await openActions(w, fx.namespace, fx.reservation);
       await mine.getByLabel(/New duration from creation/).fill('2h');
       const ask = await w.destructive('Shorten', () => mine.getByRole('button', { name: 'Renew' }).click(), {
-        heading: `Shorten ${fx.namespace}/${fx.reservation}?`,
+        heading: `Shorten reservation ${fx.namespace}/${fx.reservation}?`,
         says: /renew/i,
         button: 'Shorten',
       });
@@ -40,7 +40,7 @@ export const journeys = [
       mine = await openActions(w, fx.namespace, fx.reservation);
       await mine.getByLabel(/New duration from creation/).fill('2h');
       const again = await w.destructive('Shorten', () => mine.getByRole('button', { name: 'Renew' }).click(), {
-        heading: `Shorten ${fx.namespace}/${fx.reservation}?`,
+        heading: `Shorten reservation ${fx.namespace}/${fx.reservation}?`,
         says: /renew/i,
         button: 'Shorten',
       });
@@ -114,7 +114,7 @@ export const journeys = [
       const { page, fx } = w;
       let mine = await openActions(w, fx.namespace, fx.reservation);
       await w.click(mine.getByRole('link', { name: /^Make Lifetime/ }), 'Make Lifetime…');
-      await w.see(h1(w), `Make ${fx.namespace}/${fx.reservation} Lifetime?`, 'the heading of the page that asks');
+      await w.see(page.getByRole('heading', { level: 2, name: `Make ${fx.namespace}/${fx.reservation} Lifetime?` }), 'Lifetime?', 'the heading of the page that asks');
       await w.click(page.getByRole('link', { name: 'Keep it Timed' }), 'Keep it Timed');
       mine = await openActions(w, fx.namespace, fx.reservation);
       await w.click(mine.getByRole('link', { name: /^Make Lifetime/ }), 'Make Lifetime…');

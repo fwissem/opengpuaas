@@ -2,7 +2,7 @@
 // B6, B8, B10-B12, B15-B19 and B23 (B20-B22 are in team.mjs). Each names the
 // statuses it expects; the test that starts the journey reads the cluster
 // afterwards. B-rate-limit records what it sees: the limit may not be reached.
-import { openReserveForm, pickOption, plainText, row } from '../lib/portal.mjs';
+import { chooseNamespace, openReserveForm, pickOption, plainText, row } from '../lib/portal.mjs';
 import { assign, tamper } from './bad.mjs';
 
 const h1 = (w) => w.page.getByRole('heading', { level: 1 });
@@ -38,6 +38,7 @@ export const journeys = [
     async run(w) {
       const { page, fx } = w;
       await w.goto('/assign', { label: 'open Reserve a GPU' });
+      await chooseNamespace(w, fx.namespace);
       const radio = page.locator(`input[name="pool"][value="${fx.poolSecond}"]`);
       w.must((await radio.count()) === 1, 'the GPU type is not listed at all');
       w.check(await radio.isDisabled(), 'the radio of a GPU type the team may not use is not disabled');
@@ -75,7 +76,7 @@ export const journeys = [
       const { page, fx } = w;
       for (const field of ['uid', 'generation']) {
         await w.goto('/namespaces', { label: `open My namespaces (tamper ${field})`, scan: false });
-        await addDays(w).evaluate((f, name) => { f.elements.namedItem(name).value = name === 'uid' ? 'tampered' : '999999'; }, field);
+        await addDays(w).evaluate((f, name) => { f.elements.namedItem(name).value = name === 'uid' ? '00000000-0000-4000-8000-000000000000' : '999999'; }, field);
         await w.act(`Add days with a wrong ${field}`, () => addDays(w).getByRole('button', { name: 'Add days' }).click(), { expect: [404, 409] });
         w.check([404, 409].includes(w.lastStatus), `a wrong ${field} answered ${w.lastStatus}, not 409`);
         await w.see(page.locator('main'), /Changed since you looked|changed since you looked|Already released/, `the refusal of a wrong ${field}`);

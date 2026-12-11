@@ -17,14 +17,25 @@ export async function openReserveForm(w, { namespace, pool }) {
     return (await offered.count()) > 0;
   });
   await w.scan('Reserve a GPU');
-  if (await page.locator('select[name="namespace"]').count()) await page.getByLabel('Namespace', { exact: true }).selectOption(namespace);
+  await chooseNamespace(w, namespace);
   const radio = page.locator(`input[name="pool"][value="${pool}"]`);
   w.must((await radio.count()) === 1, 'Reserve a GPU does not list the GPU type');
   w.must(await radio.isEnabled(), 'the GPU type is listed but disabled for this user');
   if (!(await radio.isVisible())) await w.click(page.getByText('Change GPU type', { exact: true }), 'open Change GPU type');
   await radio.check();
-  await w.click(page.getByRole('button', { name: 'Show sizes' }), 'Show sizes');
+  const show = page.getByRole('button', { name: /^Show / });
+  w.check((await show.count()) === 1, `${await show.count()} buttons "Show ..." on the first form: one is enough`, 'F3');
+  await w.click(show.first(), 'Show sizes');
   await page.getByRole('heading', { name: '2. Request' }).waitFor();
+}
+
+// chooseNamespace picks the namespace when alice may deploy to several: the GPU
+// types of a namespace show once the first form is sent.
+export async function chooseNamespace(w, namespace) {
+  const { page } = w;
+  if (!(await page.locator('select[name="namespace"]').count())) return;
+  await page.getByLabel('Namespace', { exact: true }).selectOption(namespace);
+  await w.click(page.getByRole('button', { name: /^Show / }).first(), 'show the GPU types of the namespace');
 }
 
 // pickOption chooses the option of a select whose text matches re.
@@ -67,4 +78,6 @@ export async function zones(w, scope = w.page.locator('main')) {
 }
 
 // toast waits for the message the portal shows after a write.
-export const toast = (w, text) => w.see(w.page.locator('[data-toast]'), text, `the message "${text}"`);
+// The page's script moves the result alert into the toast group.
+export const toastBox = (w) => w.page.locator('#toasts .pf-v6-c-alert, [data-toast]');
+export const toast = (w, text) => w.see(toastBox(w), text, `the message "${text}"`);

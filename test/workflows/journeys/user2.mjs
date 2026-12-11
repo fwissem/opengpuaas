@@ -186,7 +186,7 @@ export const journeys = [
     async run(w) {
       await w.goto('/namespaces', { label: 'open My namespaces' });
       const mine = row(w, w.fx.namespace, w.fx.reservation);
-      await w.see(mine, /Ends in/, 'the chip "Ends in"');
+      await w.see(mine, /in \d+ (min|h)|Ends in/, 'the time left');
       w.check((await mine.locator('.alert-warning').count()) > 0, 'no warning banner with under an hour left', 'F16');
     },
   },
@@ -296,18 +296,19 @@ export const journeys = [
       // The page that follows the sign-out refreshes to the proxy after a second: hold it.
       await page.route('**/oauth/sign_out', (r) => r.abort('aborted'));
       const signOut = page.getByRole('link', { name: 'Sign out', exact: true }).or(page.getByRole('button', { name: 'Sign out', exact: true }));
-      const opts = { heading: 'Sign out', says: /Sign out/, button: 'Sign out of the portal', cancel: 'Stay signed in' };
+      const opts = { button: 'Sign out of the portal', cancel: 'Stay signed in' };
       // F5: the top bar leads to the page that asks, it does not sign out.
       await w.act('click Sign out in the top bar', () => signOut.click(), { scan: false });
-      if (new URL(page.url()).pathname !== '/sign-out') {
-        w.check(false, `Sign out in the top bar signed out at once (at ${new URL(page.url()).pathname}): no confirmation page`, 'F5');
+      if (!/^Sign out$/.test((await h1(w).innerText()).trim())) {
+        w.check(false, `Sign out in the top bar signed out at once (page "${(await h1(w).innerText()).trim()}"): no confirmation page`, 'F5');
         return;
       }
-      let ask = await w.destructive('Sign out', async () => { await page.goBack(); await signOut.click(); }, opts);
-      await ask.cancel();
+      // The page that asks: what the sign-out does, the button, the way back.
+      w.check(await page.getByRole('button', { name: opts.button }).isVisible(), 'no button "Sign out of the portal" on the sign-out page');
+      await w.click(page.getByRole('link', { name: opts.cancel }), 'Stay signed in');
       w.must(new URL(page.url()).pathname === '/inventory', 'Stay signed in did not lead to the inventory');
-      ask = await w.destructive('Sign out', () => signOut.click(), opts);
-      await ask.confirm({ scan: false });
+      await w.click(signOut, 'click Sign out in the top bar again');
+      await w.click(page.getByRole('button', { name: opts.button }), 'Sign out of the portal', { scan: false });
       await w.see(h1(w), 'Signed out', 'the heading after the sign-out');
       await page.unroute('**/oauth/sign_out');
       await w.act('Continue', () => page.getByRole('link', { name: 'Continue' }).click(), { scan: false });

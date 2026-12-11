@@ -103,7 +103,8 @@ export const journeys = [
       await form.evaluate((f) => { f.elements.namedItem('uid').value = 'tampered'; });
       await w.act('Approve with a wrong uid', () => form.getByRole('button', { name: 'Approve' }).click(), { expect: [404, 409] });
       w.check([404, 409].includes(w.lastStatus), `the stale Approve answered ${w.lastStatus}, not 404 or 409`);
-      await w.see(h1(w), /Changed since you looked|Already released/, 'the heading of the refusal');
+      const title = await h1(w).innerText();
+      w.check(/Changed since you looked|Already released/.test(title), `a decision on a request that changed answers "${title}", not "Changed since you looked"`, 'N1');
     },
   },
 

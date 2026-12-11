@@ -70,7 +70,7 @@ export class Checker {
     this.allowed = new Set();
     this.lastStatus = undefined;
     this.downloads = 0;
-    this.posts = 0;
+    this.writes = 0;
     this.scanned = new Set();
     this.shotJobs = [];
     this.attach(page);
@@ -89,9 +89,6 @@ export class Checker {
       d.dismiss().catch(() => {});
     });
     page.on('download', () => this.downloads++);
-    page.on('request', (r) => {
-      if (r.method() !== 'GET' && r.url().startsWith(this.origin)) this.posts++;
-    });
     page.on('requestfailed', (r) => {
       if (r.url().startsWith(this.origin) && !/ERR_ABORTED/.test(r.failure()?.errorText ?? '')) {
         this.record('http', `${r.method()} ${new URL(r.url()).pathname} failed: ${r.failure()?.errorText}`);
@@ -114,6 +111,7 @@ export class Checker {
     const req = r.request();
     const status = r.status();
     if (req.isNavigationRequest() && req.frame() === page.mainFrame()) this.lastStatus = status;
+    if (req.method() !== 'GET' && status >= 300 && status < 400) this.writes++;
     if (status >= 400 && !this.allowed.has(status)) {
       this.record('http', `${req.method()} ${u.pathname} answered ${status}, not expected here`);
     }
@@ -218,8 +216,29 @@ export class Checker {
     this.lastStatus = undefined;
     await this.page.goto(new URL(p, this.base).href, { waitUntil: 'load' });
     await this.settle();
+    if (p === '/namespaces' && expect.length === 0) await this.namespacesReady();
     await this.frame();
     if (scan) await this.scan(label);
+  }
+
+  // namespacesReady reloads My namespaces until the namespaces of the fixtures
+  // (and the reservation, when it exists) show: the portal caches a user's
+  // access reviews for a short while after a role is bound.
+  async namespacesReady() {
+    const { namespace, noTeamNamespace, reservation, fresh } = this.fx;
+    const ids = [namespace, noTeamNamespace, namespace && reservation && !fresh ? `${namespace}/${reservation}` : ''].filter(Boolean);
+    if (ids.length === 0) return;
+    const here = async () => {
+      for (const id of ids) if (!(await this.page.locator(`[id="${id}"]`).count())) return false;
+      return true;
+    };
+    const deadline = Date.now() + 120_000;
+    while (!(await here())) {
+      if (Date.now() > deadline) return; // the journey reports what is missing
+      await this.page.waitForTimeout(3000);
+      await this.page.reload({ waitUntil: 'load' });
+      await this.settle();
+    }
   }
 
   async reload(label = 'reload') {
@@ -260,6 +279,7 @@ export class Checker {
       after = await this.look();
     }
     if (effect && same()) this.record('dead-action', `dead action: "${label}" changed nothing a person can see`);
+    this.lastStatus ??= await this.page.evaluate(() => performance.getEntriesByType('navigation')[0]?.responseStatus).catch(() => undefined);
     await this.frame();
     if (scan && after.url.split('#')[0] !== before.url.split('#')[0]) await this.scan(label);
     return after;
@@ -275,9 +295,9 @@ export class Checker {
   // object in its heading, says what happens (says), has the verb's button
   // and a Cancel link. It returns the two ways out; only confirm writes.
   async destructive(label, open, { heading, says, button, cancel = 'Cancel' }) {
-    const posts = this.posts;
+    const writes = this.writes;
     await this.act(`${label}: open the confirmation page`, open);
-    this.check(this.posts === posts, `${label}: the first click wrote before any confirmation`);
+    this.check(this.writes === writes, `${label}: the first click wrote before any confirmation`);
     const h1 = await this.page.getByRole('heading', { level: 1 }).first().innerText();
     this.must(matches(heading, h1), `${label}: the confirmation page is headed "${h1}", not ${heading}`);
     const text = await this.page.locator('main').innerText();
@@ -330,6 +350,7 @@ export class Checker {
     const key = await this.page.evaluate(() => location.pathname + location.search + '|' + document.title).catch(() => null);
     if (key === null || (!force && this.scanned.has(key))) return;
     this.scanned.add(key);
+    await this.page.bringToFront().catch(() => {}); // a background tab does not finish its colour transitions
     const url = key.split('|')[0];
     const seen = new Set();
     const wasDark = await this.page.evaluate(() => document.documentElement.classList.contains('pf-v6-theme-dark')).catch(() => true);
