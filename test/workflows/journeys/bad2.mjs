@@ -27,7 +27,7 @@ export const journeys = [
       await tamper(w, { pool: fx.poolSlice, size: '20Gi' });
       await assign(w, 'Assign GPU over the quota', [403, 409, 422]);
       w.check([403, 409, 422].includes(w.lastStatus), `a request over the quota answered ${w.lastStatus}: not refused`);
-      w.check(/is over its GPU quota/.test(await page.locator('main').innerText()), 'the refusal does not say "is over its GPU quota"');
+      w.check(/already uses .*(cannot wait|over)/.test(await page.locator('.alert-danger').first().innerText().catch(() => '')), 'the refusal is not an error alert that says the team already uses its limit');
       w.check((await page.locator('.alert-success').filter({ hasText: /Failed/ }).count()) === 0, 'a failed request is shown in the success style', 'F1');
       w.check(!(await plainText(page.locator('main'))).includes(fx.poolSlice), 'the message names the raw pool', 'F1');
       await w.goto('/namespaces', { label: 'open My namespaces' });
