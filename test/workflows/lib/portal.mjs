@@ -50,5 +50,21 @@ export async function reservedAlert(w, name) {
   return alert.innerText();
 }
 
+// plainText is the text of a locator without its raw-name disclosures (details,
+// code, pre): what a user reads.
+export const plainText = (locator) =>
+  locator.first().evaluate((el) => {
+    const c = el.cloneNode(true);
+    c.querySelectorAll('details, code, pre').forEach((e) => e.remove());
+    return c.textContent.replace(/\s+/g, ' ');
+  });
+
+// zones checks that every time on the page names its zone (finding F4).
+export async function zones(w, scope = w.page.locator('main')) {
+  const times = await scope.locator('time').allInnerTexts();
+  const bare = times.filter((t) => !/(UTC|GMT|[A-Z]{3,5}|[+-]\d\d:?\d\d)\s*$/.test(t.trim()));
+  w.check(bare.length === 0, `times without a zone: ${bare.slice(0, 3).join('; ')}`, 'F4');
+}
+
 // toast waits for the message the portal shows after a write.
 export const toast = (w, text) => w.see(w.page.locator('[data-toast]'), text, `the message "${text}"`);

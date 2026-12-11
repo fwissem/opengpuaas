@@ -29,6 +29,7 @@ export const journeys = [
       await w.click(page.getByRole('button', { name: 'Assign GPU' }), 'Assign GPU on a full pool');
       const alert = await reservedAlert(w, fx.reservation);
       w.check(/waiting list/.test(alert), 'the alert does not say the request joined the waiting list');
+      w.check((alert.match(/waiting list/gi) ?? []).length <= 1, 'the alert says the same thing twice', 'F12');
       await w.click(page.getByRole('link', { name: 'See it on My namespaces' }), 'See it on My namespaces');
       const mine = row(w, fx.namespace, fx.reservation);
       await w.see(mine.locator('.status .label'), /Waiting/, 'the status of the waiting reservation');
@@ -167,6 +168,8 @@ export const journeys = [
       await openReserveForm(w, { namespace: fx.namespace, pool: fx.poolSlice });
       await pickOption(w, page.getByLabel('Size', { exact: true }), /^20\s*GB/, 'Size');
       await setName(w, fx.newReservation);
+      const note = await page.locator('#lifetime-note').innerText();
+      w.check(note.length < 160 || note.includes('\n'), 'the Lifetime hint is one run-on string for several pools', 'F14');
       await w.click(page.getByLabel('Request Lifetime', { exact: true }), 'tick Request Lifetime');
       await w.click(page.getByRole('button', { name: 'Assign GPU' }), 'Assign GPU with Request Lifetime');
       await reservedAlert(w, fx.newReservation);
@@ -182,7 +185,9 @@ export const journeys = [
     needs: ['namespace', 'reservation'],
     async run(w) {
       await w.goto('/namespaces', { label: 'open My namespaces' });
-      await w.see(row(w, w.fx.namespace, w.fx.reservation), /Ends in/, 'the chip "Ends in"');
+      const mine = row(w, w.fx.namespace, w.fx.reservation);
+      await w.see(mine, /Ends in/, 'the chip "Ends in"');
+      w.check((await mine.locator('.alert-warning').count()) > 0, 'no warning banner with under an hour left', 'F16');
     },
   },
 
@@ -292,7 +297,13 @@ export const journeys = [
       await page.route('**/oauth/sign_out', (r) => r.abort('aborted'));
       const signOut = page.getByRole('link', { name: 'Sign out', exact: true }).or(page.getByRole('button', { name: 'Sign out', exact: true }));
       const opts = { heading: 'Sign out', says: /Sign out/, button: 'Sign out of the portal', cancel: 'Stay signed in' };
-      let ask = await w.destructive('Sign out', () => signOut.click(), opts);
+      // F5: the top bar leads to the page that asks, it does not sign out.
+      await w.act('click Sign out in the top bar', () => signOut.click(), { scan: false });
+      if (new URL(page.url()).pathname !== '/sign-out') {
+        w.check(false, `Sign out in the top bar signed out at once (at ${new URL(page.url()).pathname}): no confirmation page`, 'F5');
+        return;
+      }
+      let ask = await w.destructive('Sign out', async () => { await page.goBack(); await signOut.click(); }, opts);
       await ask.cancel();
       w.must(new URL(page.url()).pathname === '/inventory', 'Stay signed in did not lead to the inventory');
       ask = await w.destructive('Sign out', () => signOut.click(), opts);

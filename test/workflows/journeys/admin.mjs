@@ -44,6 +44,8 @@ export const journeys = [
       await w.see(page.locator('main'), /Showing 1 of/, 'the count line');
       const mine = row(w, fx.namespace, fx.reservation);
       w.must((await mine.count()) === 1, 'the filtered table does not list the reservation');
+      const words = (await page.locator('section.card', { has: page.getByRole('heading', { name: 'History' }) }).locator('tbody td:nth-child(3)').allInnerTexts()).filter((r) => /^[A-Z][a-z]+(?:[A-Z][a-z]+)+$/.test(r.trim()));
+      w.check(words.length === 0, `History shows controller words: ${[...new Set(words)].join(', ')}`, 'F20');
       await w.click(mine.getByRole('link', { name: `${fx.namespace}/${fx.reservation}` }), 'open the reservation detail');
       const detail = page.locator(`[id="detail-${fx.namespace}/${fx.reservation}"]`);
       for (const dt of ['Device and card', 'Pods', 'Duration']) {
@@ -72,6 +74,7 @@ export const journeys = [
       w.must(new URL(page.url()).hash === `#pool-${fx.poolSlice}`, 'the pool link did not move to the pool section');
       const section = page.locator(`[id="pool-${fx.poolSlice}"]`);
       w.check((await section.locator('.pool-card').count()) >= 1, 'the pool section lists no card');
+      w.check(!((await section.locator('ol.pool-cards').count()) > 0 && (await section.locator('tbody.card-row').count()) > 0), 'the pool section shows its cards twice (list and table)', 'F9');
       await w.see(section, /Demand/, 'the demand line');
       const how = section.getByRole('link', { name: 'How this works' });
       w.check((await how.getAttribute('href'))?.includes('/admin/guide#demand-figures'), 'the link "How this works" does not lead to the guide');
@@ -96,6 +99,8 @@ export const journeys = [
       const ns = page.locator(`[id="ns-${fx.namespace}"]`);
       w.must((await ns.count()) === 1, 'the namespace is not in the table');
       w.check((await ns.innerText()).includes(fx.team), 'the row of the namespace does not show its team');
+      const blind = await page.locator('fieldset[disabled]').evaluateAll((fs) => fs.filter((f) => ![f, ...f.querySelectorAll('input,select,button')].some((e) => e.getAttribute('aria-describedby'))).length);
+      w.check(blind === 0, `${blind} disabled forms give no reason (aria-describedby)`, 'F18');
       await w.click(page.locator(`a[href="/admin/teams/${fx.team}"]`).first(), 'open the team');
       w.must(new URL(page.url()).pathname === `/admin/teams/${fx.team}`, 'the team link did not open the team page');
       await w.see(h1(w), `Team ${fx.team}`, 'the heading of the team page');

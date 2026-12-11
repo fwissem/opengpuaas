@@ -123,8 +123,8 @@ export class Checker {
     }
   }
 
-  record(check, message) {
-    this.failures.push({ check, step: this.step, message });
+  record(check, message, finding) {
+    this.failures.push({ check, step: this.step, message, ...(finding ? { finding } : {}) });
     if (this.shotJobs.length < 5) this.shotJobs.push(this.shoot(`fail-${this.failures.length}`));
   }
 
@@ -172,8 +172,10 @@ export class Checker {
     }
   }
 
-  check(cond, message) {
-    if (!cond) this.record('assert', message);
+  // check is a soft assertion; finding tags it with the ID of a known defect
+  // (docs of the exploratory pass: F1..F22, or an N-ID), which the report carries.
+  check(cond, message, finding) {
+    if (!cond) this.record('assert', message, finding);
     return Boolean(cond);
   }
 

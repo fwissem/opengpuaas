@@ -2,7 +2,7 @@
 // U4-U5 (reserve a slice), U6 (a whole card), U9 (add days), U12-U14
 // (release). The user is the persona "team": it edits one namespace that has
 // a team and the level default.
-import { openReserveForm, pickOption, reservedAlert, row, setName, toast } from '../lib/portal.mjs';
+import { openReserveForm, pickOption, plainText, reservedAlert, row, setName, toast, zones } from '../lib/portal.mjs';
 
 const READY = /Ready to use/;
 
@@ -29,6 +29,13 @@ export const journeys = [
       await w.click(page.getByRole('link', { name: 'Refresh', exact: true }), 'click Refresh');
       w.must(new URL(page.url()).searchParams.get('refresh') === '1', 'Refresh does not go to /inventory?refresh=1');
       await w.see(page.getByRole('heading', { level: 1 }), 'Inventory', 'the heading after Refresh');
+      await zones(w);
+      // F7: the quota tile names every team of the user.
+      const tile = (await page.locator('.tiles .tile', { hasText: 'My team quota' }).first().innerText()).replace(/\s+/g, ' ');
+      await w.goto('/namespaces', { label: 'open My namespaces for the teams', scan: false });
+      const teams = (await page.locator('h3').allInnerTexts()).map((t) => t.match(/^GPU limit of team (.+)$/)?.[1]).filter(Boolean);
+      const missing = teams.filter((t) => !tile.includes(t));
+      w.check(teams.length < 2 || missing.length === 0, `the tile "My team quota" (${tile}) does not name the teams ${missing.join(', ')}`, 'F7');
     },
   },
 
@@ -46,6 +53,8 @@ export const journeys = [
       w.must(url.pathname === '/assign' && url.searchParams.get('reserved') === fx.reservation, `Assign GPU did not return to /assign?reserved=NAME (at ${url.pathname}${url.search})`);
       const alert = await reservedAlert(w, fx.reservation);
       w.check(/20\s*GB/.test(alert) && alert.includes(fx.namespace), 'the alert does not name the size and the namespace');
+      w.check(!/Waiting/.test(await page.locator('#reserved .label').first().innerText()), 'the alert says Waiting on a pool with free slices', 'F2');
+      w.check(!(await plainText(page.locator('#reserved'))).includes(fx.poolSlice), 'the alert names the raw pool', 'F1');
       await w.click(page.getByRole('link', { name: 'See it on My namespaces' }), 'See it on My namespaces');
       const mine = row(w, fx.namespace, fx.reservation);
       await mine.waitFor();
@@ -54,6 +63,7 @@ export const journeys = [
         await w.reload('reload My namespaces');
         return false;
       }, { timeout: 180_000, every: 3000 });
+      await zones(w);
       await w.scan('My namespaces with a reservation');
     },
   },
@@ -70,9 +80,16 @@ export const journeys = [
       await setName(w, fx.reservation);
       await w.click(page.getByRole('button', { name: 'Assign GPU' }), 'Assign GPU');
       const alert = await reservedAlert(w, fx.reservation);
-      w.check(/1 whole card/.test(alert), 'the alert does not say "1 whole card"');
+      w.check(/1 whole card/.test(alert), 'the alert does not say "1 whole card"', 'F13');
+      w.check(!/Waiting/.test(await page.locator('#reserved .label').first().innerText()), 'the alert says Waiting on a pool with free cards', 'F2');
       await w.click(page.getByRole('link', { name: 'See it on My namespaces' }), 'See it on My namespaces');
       await w.see(row(w, fx.namespace, fx.reservation), /1 card/, 'the facts of the reservation');
+      // F10: a whole card that was held bills card-hours.
+      await w.goto('/billing', { label: 'open Billing' });
+      const total = await page.locator('table tfoot tr').first().innerText().catch(() => '');
+      const nums = total.match(/[\d.]+/g) ?? [];
+      if (nums.length >= 2) w.check(!(Number(nums[0]) > 0 && Number(nums[1]) === 0), `the report shows ${nums[0]} GB-hours and ${nums[1]} card-hours for a whole card`, 'F10');
+      else w.note('Billing shows no total yet: F10 not checked');
     },
   },
 

@@ -238,6 +238,7 @@ export const journeys = [
         await w.act(`Save the quota "${value}"`, () => saveButton(poolBlock(w)).first().click(), { expect: [400, 422] });
         w.check([400, 422].includes(w.lastStatus), `the quota "${value}" answered ${w.lastStatus}: not refused`);
         await w.see(page.locator('.field-error, .alert-danger').first(), /GB|whole|1048576/i, `the message for "${value}"`);
+        w.check(new URL(page.url()).pathname === `/admin/teams/${fx.team}`, `the page after a refused save is at ${new URL(page.url()).pathname}, the POST address: a reload resubmits`, 'F19');
       }
       await w.scan('the refusal of a quota', true);
     },

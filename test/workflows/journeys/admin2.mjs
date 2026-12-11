@@ -46,6 +46,11 @@ export const journeys = [
       });
       await again.confirm();
       await anyToast(w);
+      // F22: a plain number of days is a duration, as on the user form.
+      mine = await openActions(w, fx.namespace, fx.reservation);
+      await mine.getByLabel(/New duration from creation/).fill('1');
+      await w.act('Renew to "1"', () => mine.getByRole('button', { name: 'Renew' }).click(), { expect: [400, 422] });
+      w.check(w.lastStatus < 400, 'Renew refuses a plain "1" (days)', 'F22');
     },
   },
 
@@ -89,6 +94,14 @@ export const journeys = [
       await page.getByLabel('Reason').fill('workflow suite');
       await again.confirm();
       await toast(w, 'Reservation reclaimed: its pods are being stopped.');
+      // F6: the reason stays readable once the reservation is gone.
+      let rows = '';
+      await w.until('the reservation is on Past reservations', async () => {
+        await w.goto(`/admin/past?namespace=${encodeURIComponent(fx.namespace)}`, { label: 'open Past reservations', scan: false });
+        rows = await page.locator('main table').innerText().catch(() => '');
+        return rows.includes(fx.reservation);
+      }, { timeout: 240_000, every: 10_000 });
+      w.check(rows.includes('workflow suite'), 'Past reservations does not keep the reason of the reclaim', 'F6');
     },
   },
 

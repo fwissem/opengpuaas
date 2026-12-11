@@ -150,7 +150,7 @@ async function main() {
       const r = await runJourney(j, { contexts, opts, fixtures, axeSource });
       report.journeys.push(r);
       console.log(redact(`${r.status.toUpperCase()} ${r.id} (${r.persona})${r.failingStep ? `, first failure at "${r.failingStep}"` : ''}`));
-      for (const f of r.failures.slice(0, 8)) console.log(redact(`  [${f.check}] ${f.step}: ${f.message}`));
+      for (const f of r.failures.slice(0, 8)) console.log(redact(`  [${f.check}${f.finding ? ' ' + f.finding : ''}] ${f.step}: ${f.message}`));
     }
   } catch (err) {
     if (!(err instanceof ToolingError)) throw err;

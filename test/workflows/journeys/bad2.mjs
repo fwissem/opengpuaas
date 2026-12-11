@@ -2,7 +2,7 @@
 // B6, B8, B10-B12, B15-B19 and B23 (B20-B22 are in team.mjs). Each names the
 // statuses it expects; the test that starts the journey reads the cluster
 // afterwards. B-rate-limit records what it sees: the limit may not be reached.
-import { openReserveForm, pickOption, row } from '../lib/portal.mjs';
+import { openReserveForm, pickOption, plainText, row } from '../lib/portal.mjs';
 import { assign, tamper } from './bad.mjs';
 
 const h1 = (w) => w.page.getByRole('heading', { level: 1 });
@@ -22,7 +22,11 @@ export const journeys = [
       await tamper(w, { size: '20Gi' });
       await assign(w, 'Assign GPU over the quota', [403, 409, 422]);
       w.check([403, 409, 422].includes(w.lastStatus), `a request over the quota answered ${w.lastStatus}: not refused`);
-      await w.see(page.locator('main'), /is over its GPU quota/, 'the refusal text');
+      w.check(/is over its GPU quota/.test(await page.locator('main').innerText()), 'the refusal does not say "is over its GPU quota"');
+      w.check((await page.locator('.alert-success').filter({ hasText: /Failed/ }).count()) === 0, 'a failed request is shown in the success style', 'F1');
+      w.check(!(await plainText(page.locator('main'))).includes(fx.poolSlice), 'the message names the raw pool', 'F1');
+      await w.goto('/namespaces', { label: 'open My namespaces' });
+      w.check((await page.locator(`section[id="${fx.namespace}"] .status .label`).filter({ hasText: /Failed/ }).count()) === 0, 'a Failed reservation stays on My namespaces', 'F1');
     },
   },
 
@@ -77,6 +81,9 @@ export const journeys = [
         await w.see(page.locator('main'), /Changed since you looked|changed since you looked|Already released/, `the refusal of a wrong ${field}`);
       }
       await w.scan('the refusal of a stale form', true);
+      // F17: a release link without its uid is a stale link, said plainly.
+      await w.goto(`/namespaces/${fx.namespace}/assignments/${fx.reservation}/release`, { label: 'open a release link without uid', expect: [404, 409] });
+      w.check(!/Changed since you looked/.test(await page.locator('main').innerText()), 'a release link without uid says "Changed since you looked"', 'F17');
     },
   },
 
@@ -220,6 +227,7 @@ export const journeys = [
       }
       w.note(`45 stale changes in a row: statuses ${JSON.stringify(seen)}`);
       w.check(!Object.keys(seen).some((s) => Number(s) >= 500), `a change answered 5xx: ${JSON.stringify(seen)}`);
+      w.check(!seen[429], 'the rate limit counts refused requests: it answered 429 to stale posts that wrote nothing', 'F8');
       if (limited) w.check(/Too many changes/.test(limited), 'the 429 page does not say "Too many changes"');
     },
   },
