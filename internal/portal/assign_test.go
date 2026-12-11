@@ -3265,3 +3265,36 @@ func TestAssignSizeFirstNotesNameTheirPool(t *testing.T) {
 		}
 	}
 }
+
+// Final campaign, R6 L2: a write refused 429 never reached the API, so it
+// leaves the inventory cache alone; one that did expires it.
+func TestRefusedWriteKeepsTheInventoryCache(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	path := "/namespaces/team-b/assignments/nope/release"
+	built := func() bool {
+		inv := s.srv.inventory
+		inv.mu.Lock()
+		defer inv.mu.Unlock()
+		return !inv.built.IsZero()
+	}
+	s.do(http.MethodGet, routeInventory, "root")
+	if !built() {
+		t.Fatal("the inventory page left no cached view")
+	}
+	for i := range WriteRateLimit {
+		if rec := s.postForm(t, path, "alice", nil, true); rec.Code != 404 {
+			t.Fatalf("request %d: %d", i+1, rec.Code)
+		}
+	}
+	if built() {
+		t.Fatal("a write that went through left the inventory cache in place")
+	}
+	s.do(http.MethodGet, routeInventory, "root")
+	if rec := s.postForm(t, path, "alice", nil, true); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("request past the limit: %d, want 429", rec.Code)
+	}
+	if !built() {
+		t.Error("a write refused with 429 expired the inventory cache")
+	}
+}
