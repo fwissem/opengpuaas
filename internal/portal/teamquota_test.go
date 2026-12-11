@@ -1133,3 +1133,16 @@ func TestPlainAccessHoldKeepsTheFacts(t *testing.T) {
 		t.Errorf("accessHoldText of an unknown shape = %q", got)
 	}
 }
+
+// TestNamespacesSwitchedOffTeamHasNoLimitFigure: a team switched off holds
+// nothing, so its row says so instead of "no limit" for limit and remaining.
+func TestNamespacesSwitchedOffTeamHasNoLimitFigure(t *testing.T) {
+	t.Parallel()
+	s := quotaFixture(t)
+	setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { sp.TeamQuota = nil })
+	setTeamPool(s, func(sp *v1alpha1.GPUTeamSpec, _ *v1alpha1.TeamPool) { sp.Enabled = false })
+	row := textOf(quotaRow(t, namespacesBody(t, s), "team-b", "pool-a"))
+	if strings.Contains(row, "no limit") || strings.Count(row, "team switched off") < 3 {
+		t.Errorf("a switched-off team's row says a limit or does not say it is off: %s", row)
+	}
+}

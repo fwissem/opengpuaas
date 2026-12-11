@@ -10,9 +10,11 @@ import (
 	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
 	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/teams"
@@ -97,7 +99,7 @@ type pageData struct {
 }
 
 // pageFuncs are the functions the page templates call.
-var pageFuncs = template.FuncMap{"localTime": localTime, "withLocalTimes": withLocalTimes, "emptyState": newEmptyState, "gb": inGB, "days": inDays}
+var pageFuncs = template.FuncMap{"localTime": localTime, "withLocalTimes": withLocalTimes, "emptyState": newEmptyState, "eventWords": eventWords, "gb": inGB, "days": inDays}
 
 // tile is one tile of the base layout's "tiles" partial (decision 34): its
 // label, its figure, one line under it and, for a share, a meter of Percent.
@@ -107,6 +109,14 @@ type tile struct {
 	Meter               bool
 	Percent             int
 	Link                tileLink
+	// Lines follow the note, one per item (a team and its limits).
+	Lines []tileLine
+}
+
+// tileLine is one line of a tile: a link, then its text.
+type tileLine struct {
+	Link tileLink
+	Text string
 }
 
 // tileLink is a link of a tile's line.
@@ -368,33 +378,53 @@ type readerTeamSet struct {
 func (t *readerTeamSet) has(team string) bool { return t != nil && slices.Contains(t.names, team) }
 
 // teamQuotaTile is the Inventory's fourth tile for a reader with a team
-// (decision 37): what the first of his teams holds of its quota in the
-// first pool that limits it, and a link to his other teams; ok is false
-// without a team, and the tile stays the largest free slice.
+// (decision 37): one line per team of his, linked to its section of My
+// namespaces (decision 42), with what it holds of its limit in each pool it
+// may use. The figure is the first limit of a single team, the count of
+// teams otherwise; ok is false without a team, and the tile stays the
+// largest free slice.
 func (s *Server) teamQuotaTile(ctx context.Context, mine *readerTeamSet) (tile, bool) {
 	if mine == nil || len(mine.names) == 0 {
 		return tile{}, false
 	}
-	team := mine.names[0]
-	t := tile{Label: "My team quota", Figure: "-", Note: "The quota of " + team + " cannot be read now."}
+	t := tile{Label: "My team quota", Figure: "No limit"}
 	reads := teamReads{ctx: ctx, s: s}
-	if st, _, err := reads.standings(team, mine.snap, pools.AnyLevel); err == nil {
-		t.Figure, t.Note = "No limit", team+": no limit in any pool."
+	for _, team := range mine.names {
+		line := tileLine{Link: tileLink{Href: "/namespaces#team-" + mine.ns[team], Text: team}}
+		st, _, err := reads.standings(team, mine.snap, pools.AnyLevel)
+		if err != nil {
+			line.Text, t.Figure = "its limit cannot be read now", "-"
+			t.Lines = append(t.Lines, line)
+			continue
+		}
+		var parts []string
 		for _, p := range st {
-			if p.Access.Limit != nil {
-				t.Figure = strings.TrimSuffix(gb(p.Used), nbsp+"GB") + " / " + gb(*p.Access.Limit)
-				t.Note = team + " in " + p.Title + "."
+			switch {
+			case p.Reason == v1alpha1.ReasonTeamDisabled:
+				parts = []string{"switched off"}
+			case !p.open():
+				continue
+			case p.Access.Limit != nil:
+				figure := strings.TrimSuffix(gb(p.Used), nbsp+"GB") + " / " + gb(*p.Access.Limit)
+				parts = append(parts, p.Title+": "+figure)
+				if len(mine.names) == 1 && t.Figure == "No limit" {
+					t.Figure = figure
+				}
+			default:
+				parts = append(parts, p.Title+": no limit")
+			}
+			if p.Reason == v1alpha1.ReasonTeamDisabled {
 				break
 			}
 		}
-	}
-	if others := mine.names[1:]; len(others) > 0 {
-		t.Note += " Your other team:"
-		if len(others) > 1 {
-			t.Note = strings.TrimSuffix(t.Note, ":") + "s:"
+		if len(parts) == 0 {
+			parts = []string{"no pool open"}
 		}
-		// The team's section of its namespace's card (decision 42).
-		t.Link = tileLink{Href: "/namespaces#team-" + mine.ns[others[0]], Text: strings.Join(others, ", ")}
+		line.Text = strings.Join(parts, ", ")
+		t.Lines = append(t.Lines, line)
+	}
+	if len(mine.names) > 1 {
+		t.Figure = strconv.Itoa(len(mine.names)) + " teams"
 	}
 	return t, true
 }
