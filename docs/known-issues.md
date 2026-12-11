@@ -183,3 +183,30 @@ Notes only. Nothing here is worked around until dynamic MIG is released as suppo
 | dcgm-exporter [#714](https://github.com/NVIDIA/dcgm-exporter/issues/714) (closed 3 December 2026), driver [#1456](https://github.com/kubernetes-sigs/dra-driver-nvidia-gpu/issues/1456) (open) | Metrics cannot be attributed to pods on dynamic MIG devices: the concrete MIG UUID exists only after the driver prepares the device. The exporter side is reported fixed in 4.9.0; the driver side is open. | Usage and idle release on dynamic MIG depend on both. Re-check when you test. |
 | NVIDIA documentation | `DynamicMIG` conflicts with `PassthroughSupport`, `NVMLDeviceHealthCheck` and `MPSSupport`. | With dynamic MIG there are no health checks through NVML, so "Card unhealthy" may never fire. |
 | OpenGPUaaS decision 26 | Dynamic MIG needs OpenShift 5.0 or Kubernetes 1.36 and the driver's alpha gate. | Test it on an OpenShift 5 cluster. |
+
+## Low findings not fixed in 0.2
+
+Each one is rare, or has a workaround. Nothing here changes the install.
+
+- **Made-up tokens can cause 429s (R6 L1).** A flood of made-up tokens can make writes by a user whose cached identity has expired get 429 meanwhile. Wait for the flood to stop, then retry.
+- **`/namespaces` read limit (R6 L4).** The read limit of 60 a minute counts each read, and one page load costs many of them. On a large cluster, reload the page less often.
+- **Cluster-wide policy-parameter ConfigMaps (R6 L5).** The operator caches every ConfigMap named `opengpuaas-policy-params` in the cluster, so a copy elsewhere costs memory. Do not create other ConfigMaps with that name.
+- **Token can switch MIG (R6 L9).** A portal-scoped token of a subject allowed to patch `opengpuaas/cluster` can switch MIG, not only a cluster administrator. Grant that patch only to people who may switch MIG.
+- **Namespaces labelled for admin access (R6 L10).** They may claim any pool device with admin access. Preflight check 21 lists them; review the list.
+- **Stolen controller token (R6 L11).** A stolen controller token can stop GPU pods. This is an accepted design; protect the token.
+- **Operator may create ResourceQuotas anywhere.** The operator's ServiceAccount may create ResourceQuotas in any namespace, and the fence judges only the controller's. Review the operator's rights if that matters to you.
+- **Refused reservations fill the bound.** With a long `refusedReservationTTL`, refused reservations can fill a namespace's `reservationsPerNamespace` bound. Delete them, or raise the setting.
+- **OLM removal leaves quotas.** On the OLM route, removing the operator leaves the `opengpuaas-reservations` quotas. The command to delete them is in [olm-packaging.md](olm-packaging.md).
+- **Waiting requests have no order.** Requests waiting for quota held by flagged reservations have no first-come order. The portal form still refuses such a request; with `oc` it waits.
+- **Signed out page redirects in 1 second.** The Signed out page keeps its 1-second redirect. It is outside My namespaces, where the accessibility check flags meta refresh.
+- **Release record reads Deleted.** A user release record has endReason `Deleted` with interval `Released`. Read the interval.
+- **Benign finalizer error.** After a deletion race the reconciler logs "remove finalizer ... not found". It is harmless; ignore it.
+- **Preflight MIG-mode check may WARN, then PASS.** It can do so right after a plugin restart. Run the check again after a minute.
+- **"No free 9.5 GB slice" wording.** The wording is known to be unclear; the refusal is right. Free a slice or ask the administrator, as for any full pool.
+- **Idle release skips the stop delay.** Idle release stops pods without the release stop delay.
+- **NoDevicesPublished only with a running plugin.** It fires only once the plugin runs, not while the node is down.
+- **`install.sh` resets idle settings.** It restarts the portal on every run and resets the idle settings of the policy parameters to the defaults. Set them again after each run.
+- **Release offered on Expired.** Release is still offered on an Expired reservation. It frees the quota before the deletion date, by design.
+- **Customised ClusterRole.** A customised ClusterRole without list and watch on `opengpuaas-reservations` stops the team status from being written. The shipped roles are fine.
+- **Access-review error reloads an admin page.** A transient access-review error can reload an admin page once.
+
