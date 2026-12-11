@@ -532,8 +532,9 @@ var groupTitles = map[string]string{
 }
 
 // billingLine is a row of the report table. An empty Used is not measured,
-// an empty Cost unpriced (never 0); Unpriced is the GB-hours without a weight
-// of a row that has a cost too.
+// an empty Cost unpriced (never 0); an empty CardHours no whole card (the row
+// holds slices only, "none"); Unpriced is the GB-hours without a weight of a
+// row that has a cost too.
 type billingLine struct {
 	Key, Organisation, Team string
 	// FiguresOnly marks a namespace whose intervals are not in the user's
@@ -544,7 +545,10 @@ type billingLine struct {
 
 func lineView(l billing.Line, key string) billingLine {
 	v := billingLine{Key: key, Organisation: l.Organisation, Team: l.Team,
-		GBHours: billing.Decimal(l.GBHours()), CardHours: billing.Decimal(l.CardHours()), Cost: billing.Decimal(l.Cost)}
+		GBHours: billing.Decimal(l.GBHours()), Cost: billing.Decimal(l.Cost)}
+	if l.CardSeconds.Sign() > 0 {
+		v.CardHours = billing.Decimal(l.CardHours())
+	}
 	if l.UsedMeasured {
 		v.Used = billing.Decimal(new(big.Rat).SetFrac64(l.UsedGPUSeconds, 3600))
 	}
