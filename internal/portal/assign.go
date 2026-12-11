@@ -876,7 +876,7 @@ func reservationQuotaRefusal(msg string) (string, bool) {
 			bound = " (" + m[1] + ")"
 		}
 		return "This namespace already holds as many GPU reservations as its quota allows" + bound +
-			". Delete the ones it no longer needs, then try again; ended and refused reservations are deleted by themselves within minutes.", true
+			". Delete the ones it no longer needs, then try again. Ended reservations and refused ones are deleted by themselves, the refused ones after the refused-reservation retention the administrator set (refusedReservationTTL); delete refused reservations yourself to make room now.", true
 	case strings.Contains(msg, "status unknown for quota: "):
 		return "The reservation limit of this namespace is being set up; try again in a few seconds.", true
 	}

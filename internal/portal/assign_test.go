@@ -1094,7 +1094,7 @@ func TestAssignQuotaRefusalReadable(t *testing.T) {
 		"over the bound": {
 			"exceeded quota: opengpuaas-reservations, requested: count/gpureservations.opengpuaas.io=1, " +
 				"used: count/gpureservations.opengpuaas.io=130, limited: count/gpureservations.opengpuaas.io=130",
-			"This namespace already holds as many GPU reservations as its quota allows (130). Delete the ones it no longer needs, then try again; ended and refused reservations are deleted by themselves within minutes.",
+			"This namespace already holds as many GPU reservations as its quota allows (130). Delete the ones it no longer needs, then try again. Ended reservations and refused ones are deleted by themselves, the refused ones after the refused-reservation retention the administrator set (refusedReservationTTL); delete refused reservations yourself to make room now.",
 		},
 		"another quota, other figures": {
 			"exceeded quota: site-objects, requested: count/gpureservations.opengpuaas.io=1, used: count/gpureservations.opengpuaas.io=5, limited: count/gpureservations.opengpuaas.io=5",

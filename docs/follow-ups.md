@@ -269,6 +269,8 @@ The Low findings of the Go-skill and security reviews of the settings preview (5
 - **`TestPortalAdminTeamsAndPools` assumes the first listed pool is a default one** (`test/e2e/portal_admin_teams_test.go`). On a cluster whose first pool is not default the scenario fails for a reason that is not the portal's. Fix: pick the pool by `spec.default`, or set the default on the pool it uses and restore it in the cleanup.
 - **`TestNamespacesPageReadsOneSnapshotForQuotaAndTeammates` pins exactly two inventory builds per My namespaces load** (`internal/portal/teamquota_test.go`). By design, not a defect: the page's own catalog and one view for the card. Whoever makes the view load the inventory a third time changes the count on purpose, with the comment that explains it.
 
+- **The operator's ServiceAccount holds `create` on ResourceQuotas cluster-wide, and `controller-restrictions-quotas` judges only the controller (Low, review of decision 70).** The operator already holds pod create and delete, so the reach is not new; fencing it means extending the policy to the operator's ServiceAccount.
+
 ### Lesson from a flaky test (pull request 82)
 
 Tests that read the process-wide rejection counter right after a Failed status may read it one behind: the event buffer counts after the status write. Wait for the counter (`eventually`) or compare a delta taken after the buffer's flush, never a single read right after the status; check the other `counterValue` users in `internal/controller` for the same shape.

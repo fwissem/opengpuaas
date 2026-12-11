@@ -225,6 +225,8 @@ Uninstall follows architecture section 9, so that nobody can recreate the namesp
 
 Uninstall acts only on `status.namespace`, never on `spec.namespace`: when it is empty nothing was installed and only the finalizer is removed. It deletes only objects that carry `app.kubernetes.io/managed-by=opengpuaas-operator`, each with a precondition on the UID it read; a namespace without the label is left in place.
 
+The reservation quotas the controller wrote are not among those objects: `opengpuaas-reservations` in every namespace that had a team carries `app.kubernetes.io/part-of=opengpuaas`, not the operator's `managed-by` label, so it stays after the uninstall (`scripts/uninstall.sh` deletes it). Once the uninstall has finished, an administrator deletes them: `oc delete resourcequota -A -l app.kubernetes.io/part-of=opengpuaas --field-selector metadata.name=opengpuaas-reservations`.
+
 The CRDs stay: OLM owns them and does not remove them on operator removal unless asked, which matches the safety rule that deleting the `GPUReservation` CRD would delete users' assignments. The rendered objects carry no owner reference to the `OpenGPUaaS`, so even a forced removal of its finalizer leaves the application and its protections in place. Removing the operator's own `Subscription` and CSV does not remove the application either.
 
 ## Decisions (29 Nov 2026)
