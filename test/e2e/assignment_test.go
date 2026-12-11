@@ -60,7 +60,9 @@ func joinTeam(t *testing.T, ns string, team ...string) {
 // and its service level to the first one, default (a namespace without a
 // level gets no GPU once the levels are enforced). The keys are the ones in
 // force, read from the policy parameters; the team is the namespace's own
-// name unless one is given.
+// name unless one is given. It returns once the namespace's reservation
+// quota (decision 70) is in force: until the cluster's quota controller has
+// filled its usage, the API server refuses every reservation create there.
 func labelTeam(t *testing.T, ns string, team ...string) {
 	t.Helper()
 	value := ns
@@ -69,6 +71,9 @@ func labelTeam(t *testing.T, ns string, team ...string) {
 	}
 	labelNS(t, ns, map[string]string{teamKey(t): value})
 	labelLevel(t, ns, "default")
+	if reservationQuotaOn(t) {
+		waitReservationQuota(t, ns, 0)
+	}
 }
 
 // labelLevel sets the namespace's service level label, as a cluster
