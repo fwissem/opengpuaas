@@ -1083,6 +1083,44 @@ func TestAssignAPIRefusalShown(t *testing.T) {
 	}
 }
 
+// TestAssignQuotaRefusalReadable (decision 70): the API server's refusal by
+// the reservation quota reads as a sentence on /assign, not as the quota's
+// raw figures.
+func TestAssignQuotaRefusalReadable(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		msg, want string
+	}{
+		"over the bound": {
+			"exceeded quota: opengpuaas-reservations, requested: count/gpureservations.opengpuaas.io=1, " +
+				"used: count/gpureservations.opengpuaas.io=130, limited: count/gpureservations.opengpuaas.io=130",
+			"This namespace already holds as many GPU reservations as its quota allows (130). Delete the ones it no longer needs, then try again; ended and refused reservations are deleted by themselves within minutes.",
+		},
+		"another quota, other figures": {
+			"exceeded quota: site-objects, requested: count/gpureservations.opengpuaas.io=1, used: count/gpureservations.opengpuaas.io=5, limited: count/gpureservations.opengpuaas.io=5",
+			"This namespace already holds as many GPU reservations as its quota allows (5).",
+		},
+		"quota being set up": {
+			"status unknown for quota: opengpuaas-reservations, resources: count/gpureservations.opengpuaas.io",
+			"The reservation limit of this namespace is being set up; try again in a few seconds.",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newTestServer(t)
+			s.kube.createErr = apierrors.NewForbidden(gaResource, "x", errors.New(tt.msg))
+			rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", "x"), true)
+			body := rec.Body.String()
+			if rec.Code != http.StatusForbidden || !strings.Contains(body, tt.want) {
+				t.Fatalf("code %d, want 403 and %q; body %s", rec.Code, tt.want, textOf(body))
+			}
+			if strings.Contains(body, "count/gpureservations") {
+				t.Errorf("the raw quota figures are shown: %s", textOf(body))
+			}
+		})
+	}
+}
+
 // formControl matches each form, field, option and button of a page, with
 // the text of an option or a button: the markup the e2e regexes read.
 var formControl = regexp.MustCompile(`<form [^>]*>|<input [^>]*>|<select [^>]*>|<option [^>]*>[^<]*</option>|<button [^>]*>[^<]*</button>`)
