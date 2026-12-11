@@ -67,6 +67,8 @@ const (
 
 	// GPU nodes whose driver publishes no device (decision 59, PH-2).
 	metricNodesWithoutDevices = "opengpuaas_nodes_without_devices"
+	// Nodes of a pool's driver that advertise device-plugin GPUs (decision 69).
+	metricPoolNodesWithDevicePluginGPUs = "opengpuaas_pool_nodes_with_device_plugin_gpus"
 
 	// The usage histories (decision 38): their writes by kind and result,
 	// and their size as this leader last wrote them.
@@ -236,6 +238,14 @@ var (
 		Name: metricNodesWithoutDevices,
 		Help: "Nodes the GPU Operator labels as holding GPUs (nvidia.com/gpu.present=true or nvidia.com/mig.config.state=success) whose ResourceSlices of a pool's driver publish no device, by driver: restart the driver's kubelet plugin pod on them (a Warning NoDevicesPublished event names each).",
 	}, []string{"driver"})
+	// poolNodesWithDevicePluginGPUs is set by the sizes publisher, for the
+	// drivers of the listed pools (decision 69). Alert
+	// OpenGPUaaSDevicePluginGPUsOnPoolNode:
+	//   max by (driver) (opengpuaas_pool_nodes_with_device_plugin_gpus) > 0 for 10m
+	poolNodesWithDevicePluginGPUs = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: metricPoolNodesWithDevicePluginGPUs,
+		Help: "Nodes with a ResourceSlice of a pool's driver whose allocatable resources hold a device-plugin GPU (nvidia.com/gpu, nvidia.com/gpu.shared, nvidia.com/mig-*), by driver: a pod of a namespace with no team can take a card of the pool there outside any reservation; switch the device plugin off on those nodes (a Warning DevicePluginGPUs event names each).",
+	}, []string{"driver"})
 
 	// historyWrites counts the history writes by kind (reservation, card,
 	// pool) and result (written, skipped, conflict, failed; dropped: slots
@@ -317,6 +327,7 @@ func init() {
 		expiryPodsStopped, expiryPodsForceStopped, expiryDeleted, idleReleased, reclaims, staleConsumersPruned, claimsOrphaned, refusedDeleted, poolInfo,
 		cardsUnhealthy, cardHealthTransitions, cardsInMaintenance,
 		activitySourceUp, activitySourceInfo, activityPolls, activityPollDuration, activityDevicesUnmatched, nodesWithoutDevices,
+		poolNodesWithDevicePluginGPUs,
 		billingHoldNotRecorded, billingStoreUnwritable, billingLedgerReady, billingUpdateErrors,
 		billingRecordWrites, billingWriteFailures, billingRecordsRetired, billingOrphansClosed, billingSplitsExhausted,
 		historyWrites, historyBytes, reconcileConflicts, policyParamsPresent)
@@ -475,6 +486,7 @@ func MetricNames() []string {
 		metricCardsUnhealthy, metricCardHealthTransitions, metricReservationsCardUnhealthy,
 		metricCardsInMaintenance, metricReservationsOnMaintenanceCards,
 		metricActivitySourceUp, metricActivitySourceInfo, metricActivityPolls, metricActivityDevicesUnmatched, metricNodesWithoutDevices,
+		metricPoolNodesWithDevicePluginGPUs,
 		metricActivityPollDuration + "_bucket", metricActivityPollDuration + "_sum", metricActivityPollDuration + "_count",
 		metricBillingHoldNotRecorded, metricBillingStoreUnwritable, metricBillingLedgerReady, metricBillingUpdateErrors,
 		metricBillingReservedGBHours, metricBillingReservedCardHours, metricBillingCostUnits, metricBillingUnpricedGBHours,

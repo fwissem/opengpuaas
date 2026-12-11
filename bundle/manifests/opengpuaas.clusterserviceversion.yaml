@@ -598,6 +598,7 @@ spec:
           - admissionregistration.k8s.io
           resourceNames:
           - allocation-pod-write-protection
+          - claim-label-protection
           - controller-restrictions-assignments
           - controller-restrictions-claims
           - controller-restrictions-pods
@@ -626,6 +627,7 @@ spec:
           - admissionregistration.k8s.io
           resourceNames:
           - allocation-pod-write-protection
+          - claim-label-protection
           - controller-restrictions-assignments
           - controller-restrictions-claims
           - controller-restrictions-pods

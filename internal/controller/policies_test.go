@@ -408,12 +408,14 @@ func TestPolicyUserCannotWriteGPUClaims(t *testing.T) {
 		wantDenied(t, "two-alternative claim create in "+ns, alice.Create(ctx, twoAlt("two-alt")), denyMessage)
 		// The controller's three-alternative claim (position preference),
 		// as it builds it and with only the last alternative on a pool.
+		// Without the controller's labels, which claim-label-protection
+		// refuses first (TestPolicyClaimLabel): this is the pool fence.
 		threeAlt := positionClaim(t, ns, testDeviceClass, testDriver)
-		threeAlt.OwnerReferences = nil
+		threeAlt.OwnerReferences, threeAlt.Labels = nil, nil
 		wantDenied(t, "three-alternative claim create in "+ns, alice.Create(ctx, threeAlt), denyMessage)
 		wantDenied(t, "three-alternative claim template create in "+ns, alice.Create(ctx, templateOf(threeAlt)), denyMessage)
 		lastOnPool := positionClaim(t, ns, testDeviceClass, testDriver)
-		lastOnPool.OwnerReferences = nil
+		lastOnPool.OwnerReferences, lastOnPool.Labels = nil, nil
 		lastOnPool.Name = "three-alt-last"
 		lastOnPool.Spec.Devices.Requests[0].FirstAvailable[0].DeviceClassName = "other.example.com"
 		lastOnPool.Spec.Devices.Requests[0].FirstAvailable[1].DeviceClassName = "other.example.com"
@@ -523,6 +525,79 @@ func TestPolicyExemptWriters(t *testing.T) {
 	}
 	// The real thing, with the node stand-in: a kubelet deleting the pod.
 	wantAllowed(t, "node deletes the allocation pod", clientAs(t, nodeIdentity).Delete(ctx, pod))
+}
+
+// claimLabelDenial is the message of claim-label-protection.
+const claimLabelDenial = "only the GPU portal controller labels a ResourceClaim app.kubernetes.io/part-of=opengpuaas"
+
+// TestPolicyClaimLabel (decision 69, S18 M1): the controller caches every
+// claim labelled app.kubernetes.io/part-of=opengpuaas, so nobody but the
+// controller (and whoever may update the policy, the break-glass) creates a
+// claim with that label or adds it to one, whatever the claim requests and
+// whatever the namespace; the resourceclaim controller is not exempt (a
+// template's labels would otherwise reach the cache). A claim that already
+// carries it is still updated, unlabelled and deleted; another value of the
+// label is no business of the policy.
+func TestPolicyClaimLabel(t *testing.T) {
+	ctx := testCtx(t)
+	alice := clientAs(t, aliceIdentity)
+	teamed, untouched := policyNamespace(t, true, nil), policyNamespace(t, false, nil)
+	dry := client.DryRunAll
+	labelled := func(ns, name, value string) *resourcev1.ResourceClaim {
+		c := otherClassClaim(ns, name)
+		c.Labels = map[string]string{LabelPartOf: value}
+		return c
+	}
+	for _, ns := range []string{teamed, untouched} {
+		wantDenied(t, "alice creates a labelled claim in "+ns, alice.Create(ctx, labelled(ns, "flood", PartOfValue), dry), claimLabelDenial)
+		wantAllowed(t, "alice creates a claim labelled part-of=other in "+ns, alice.Create(ctx, labelled(ns, "other", "other"), dry))
+		wantAllowed(t, "alice creates an unlabelled claim in "+ns, alice.Create(ctx, otherClassClaim(ns, "plain"), dry))
+	}
+	const claimController = "system:serviceaccount:kube-system:resource-claim-controller"
+	bindClusterRole(t, teamed, testWorkloadsRole, userSubject(claimController))
+	waitForAccess(t, claimController, teamed, "create", "resource.k8s.io", "resourceclaims")
+	wantDenied(t, "the resourceclaim controller creates a labelled claim (from a template)",
+		clientAs(t, rest.ImpersonationConfig{UserName: claimController,
+			Groups: []string{"system:serviceaccounts", "system:serviceaccounts:kube-system"}}).Create(ctx, labelled(teamed, "tmpl", PartOfValue), dry),
+		claimLabelDenial)
+	// The controller's ClusterRole lets it create claims in every namespace.
+	wantAllowed(t, "the controller creates its claim", clientAs(t, controllerIdentity).Create(ctx, conformingClaim(t, teamed), dry))
+
+	// Adding the label, or turning another value into it, is creating it.
+	plain := otherClassClaim(teamed, "plain")
+	if err := alice.Create(ctx, plain); err != nil {
+		t.Fatal(err)
+	}
+	other := labelled(teamed, "other", "other")
+	if err := alice.Create(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	relabel := func(c *resourcev1.ResourceClaim, change func(map[string]string)) *resourcev1.ResourceClaim {
+		c = c.DeepCopy()
+		if c.Labels == nil {
+			c.Labels = map[string]string{}
+		}
+		change(c.Labels)
+		return c
+	}
+	toPortal := func(l map[string]string) { l[LabelPartOf] = PartOfValue }
+	wantDenied(t, "alice adds the label", alice.Update(ctx, relabel(plain, toPortal), dry), claimLabelDenial)
+	wantDenied(t, "alice changes part-of=other to the label", alice.Update(ctx, relabel(other, toPortal), dry), claimLabelDenial)
+
+	// Break-glass: whoever may update the policy (a cluster administrator).
+	bindClusterRole(t, teamed, testWorkloadsRole, userSubject(policyAdminIdentity.UserName))
+	waitForAccess(t, policyAdminIdentity.UserName, teamed, "create", "resource.k8s.io", "resourceclaims")
+	policyAdmin := clientAs(t, policyAdminIdentity)
+	wantAllowed(t, "the policy updater adds the label", policyAdmin.Update(ctx, relabel(plain, toPortal), dry))
+	// A claim labelled before the policy, made here by the break-glass identity.
+	old := labelled(teamed, "old", PartOfValue)
+	wantAllowed(t, "the policy updater creates a labelled claim", policyAdmin.Create(ctx, old))
+	wantAllowed(t, "alice updates a labelled claim, the label kept",
+		alice.Update(ctx, relabel(old, func(l map[string]string) { l["edited"] = "true" }), dry))
+	wantAllowed(t, "alice removes the label", alice.Update(ctx, relabel(old, func(l map[string]string) { delete(l, LabelPartOf) }), dry))
+	wantAllowed(t, "alice changes the label to another value",
+		alice.Update(ctx, relabel(old, func(l map[string]string) { l[LabelPartOf] = "other" }), dry))
+	wantAllowed(t, "alice deletes a labelled claim", alice.Delete(ctx, old))
 }
 
 // TestPolicyNoGPUThroughPodResources: a pod may not request the GPU class as
@@ -2758,6 +2833,8 @@ func opengpuaasAdmin(t *testing.T, ns string) client.Client {
 const (
 	finalizerAddDenial = "the finalizer opengpuaas.io/release is added by the GPU portal controller only"
 	reclaimDenial      = "the annotation opengpuaas.io/reclaim is set by an administrator through the portal"
+	// The refusal of rule (g2).
+	reclaimRemoveDenial = "the annotation opengpuaas.io/reclaim is removed by an administrator through the portal"
 	// The refusal of rule (e3).
 	foreignFinalizerDenial = "only the GPU portal controller or a cluster administrator adds a finalizer to a GPUReservation"
 )
@@ -2952,9 +3029,32 @@ func TestPolicyReclaimAnnotation(t *testing.T) {
 	wantAllowed(t, "alice changes another annotation", updateAs(ctx, alice, ga, func(g *v1alpha1.GPUReservation) {
 		metav1.SetMetaDataAnnotation(&g.ObjectMeta, "example.com/note", "x")
 	}, dry))
-	wantAllowed(t, "alice removes the annotation an administrator set", updateAs(ctx, alice, ga, func(g *v1alpha1.GPUReservation) {
-		delete(g.Annotations, v1alpha1.AnnotationReclaim)
-	}))
+	// Decision 69 (S18 L6): removing it withdraws the reclaim, so it is the
+	// portal's (after a failed delete) or a cluster administrator's, also
+	// while the reservation is being deleted: a namespace editor removing it
+	// between the portal's annotate and delete would turn "Reclaim now" into
+	// a normal release.
+	unmark := func(g *v1alpha1.GPUReservation) { delete(g.Annotations, v1alpha1.AnnotationReclaim) }
+	wantDenied(t, "alice removes the annotation an administrator set", updateAs(ctx, alice, ga, unmark, dry), reclaimRemoveDenial)
+	wantDenied(t, "opengpuaas-admin removes it with oc", updateAs(ctx, gina, ga, unmark, dry), reclaimRemoveDenial)
+	wantDenied(t, "the controller removes it", updateAs(ctx, clientAs(t, controllerIdentity), ga, unmark, dry), reclaimRemoveDenial)
+	wantAllowed(t, "the portal removes it", updateAs(ctx, portal, ga, unmark, dry))
+	wantAllowed(t, "a cluster administrator removes it", updateAs(ctx, admin, ga, unmark, dry))
+
+	// Being deleted: held by a finalizer a cluster administrator adds.
+	const hold = "example.com/hold"
+	if err := updateAs(ctx, admin, ga, func(g *v1alpha1.GPUReservation) { g.Finalizers = append(g.Finalizers, hold) }); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = updateAs(context.Background(), admin, ga, func(g *v1alpha1.GPUReservation) { controllerutil.RemoveFinalizer(g, hold) })
+	})
+	if err := alice.Delete(ctx, ga); err != nil {
+		t.Fatal(err)
+	}
+	wantDenied(t, "alice removes it from a reservation being deleted", updateAs(ctx, alice, ga, unmark, dry), reclaimRemoveDenial)
+	wantAllowed(t, "the portal removes it from a reservation being deleted", updateAs(ctx, portal, ga, unmark, dry))
+	wantAllowed(t, "a cluster administrator removes it from a reservation being deleted", updateAs(ctx, admin, ga, unmark))
 }
 
 // aggregateRole does what the clusterrole-aggregation controller of
