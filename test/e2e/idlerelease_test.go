@@ -335,7 +335,7 @@ func TestIdleRelease(t *testing.T) {
 // idleReleased: an idle reservation with a pod on its claim gets the Warning
 // IdleReleaseScheduled with releaseAt about idleSince + the delay, which the portal
 // shows (the user's warning, the Admin State column); at that date it is
-// released (IdleReleased, DeletedAfterExpiry), the pod is stopped and the
+// released (IdleReleased, DeletedAfterIdleRelease), the pod is stopped and the
 // counter rises by one. Then the user reserves again under the same name and
 // gets a GPU (the team quota bounds it).
 func idleReleased(t *testing.T) {
@@ -363,7 +363,7 @@ func idleReleased(t *testing.T) {
 		t.Errorf("released %s before its release date %s", early, releaseAt)
 	}
 	waitForReservationEvent(t, ga, corev1.EventTypeNormal, "IdleReleased", time.Minute)
-	waitForReservationEvent(t, ga, corev1.EventTypeNormal, "DeletedAfterExpiry", time.Minute)
+	waitForReservationEvent(t, ga, corev1.EventTypeNormal, "DeletedAfterIdleRelease", time.Minute)
 	poll(t, time.Minute, "the consumer pod stopped", func(ctx context.Context) (bool, string) {
 		var cur corev1.Pod
 		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), &cur)

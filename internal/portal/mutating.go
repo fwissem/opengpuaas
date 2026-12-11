@@ -218,8 +218,15 @@ func (m *mutatingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// A write, even one that failed half way, may change what the pages list
 	// and what the version poll follows (the inventory's reservations).
-	defer s.dropListings()
-	defer s.inventory.Expire()
+	// Except one the rate limit refused (429): it never reached the API.
+	rec := &statusRecorder{ResponseWriter: w}
+	w = rec
+	defer func() {
+		if rec.code != http.StatusTooManyRequests {
+			s.dropListings()
+			s.inventory.Expire()
+		}
+	}()
 	handled = true
 	m.h(w, r.WithContext(auth.WithIdentity(r.Context(), id)), id, freshView{checker: s.checker, namespaces: s.namespaces})
 }
