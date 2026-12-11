@@ -4236,7 +4236,7 @@ spec:
     message: the GPU portal controller may write only the ResourceQuota opengpuaas-reservations
     reason: Forbidden
   - expression: |-
-      !variables.checkWrite || (has(object.spec.hard) && size(object.spec.hard) == 1 && variables.countedResource in object.spec.hard &&
+      !variables.checkWrite || (has(variables.spec.hard) && size(variables.spec.hard) == 1 && variables.countedResource in variables.spec.hard &&
 
        (!has(object.spec.scopes) || size(object.spec.scopes) == 0) && !has(object.spec.scopeSelector))
     message: the ResourceQuota opengpuaas-reservations of the GPU portal controller
@@ -4261,6 +4261,8 @@ spec:
     name: isController
   - expression: variables.isController && request.operation in ["CREATE", "UPDATE"]
     name: checkWrite
+  - expression: dyn(object.spec)
+    name: spec
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
