@@ -20,7 +20,7 @@ import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { Checker, JourneyFailure } from './lib/checks.mjs';
+import { Checker, JourneyFailure, Skipped } from './lib/checks.mjs';
 import { login, ToolingError } from './lib/login.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -76,21 +76,26 @@ const redact = (text) => secrets().reduce((t, s) => t.split(s).join('***'), text
 async function runJourney(j, { contexts, opts, fixtures, axeSource }) {
   const started = Date.now();
   const result = { id: j.id, persona: j.persona, status: 'pass', failingStep: null, error: null, failures: [], axe: [], notes: [], screenshots: [] };
+  if (j.skip) return { ...result, status: 'skipped', error: j.skip, durationMs: 0 };
   const missing = (j.needs ?? []).filter((k) => !fixtures[k]);
   if (missing.length) {
     return { ...result, status: 'fail', error: `missing fixture ${missing.join(', ')}`, durationMs: 0 };
   }
-  const context = await contexts.get(j.persona);
+  // An isolated journey ends or breaks its session: it gets a context of its own.
+  const context = await contexts.get(j.persona, j.isolated);
   const page = await context.newPage();
   page.setDefaultTimeout(20_000);
-  const w = new Checker({ page, base: opts.base, axeSource, axeFail: opts.axeFail, journeyId: j.id, outDir: opts.out, fixtures });
+  const w = new Checker({ page, base: opts.base, axeSource, axeFail: opts.axeFail, journeyId: j.id, outDir: opts.out, fixtures, relogin: () => contexts.signIn(context, j.persona) });
   try {
     await Promise.race([
       j.run(w),
       new Promise((_, reject) => setTimeout(() => reject(new Error(`the journey took longer than ${JOURNEY_TIMEOUT_MS / 60_000} minutes`)), JOURNEY_TIMEOUT_MS).unref()),
     ]);
   } catch (err) {
-    if (!(err instanceof JourneyFailure)) {
+    if (err instanceof Skipped) {
+      result.status = 'skipped';
+      result.error = err.message;
+    } else if (!(err instanceof JourneyFailure)) {
       w.record('error', String(err.message).split('\n')[0].slice(0, 300));
       result.error = String(err.message).split('\n')[0].slice(0, 300);
     }
@@ -99,6 +104,7 @@ async function runJourney(j, { contexts, opts, fixtures, axeSource }) {
   await page.close().catch(() => {});
   Object.assign(result, { failures: w.failures, axe: w.axeResults, notes: w.notes, screenshots: w.screenshots, durationMs: Date.now() - started });
   if (w.failures.length) Object.assign(result, { status: 'fail', failingStep: w.failures[0].step });
+  if (j.isolated) await context.close().catch(() => {});
   return result;
 }
 
@@ -123,11 +129,18 @@ async function main() {
     });
     // One context per persona, signed in on first use.
     const cache = new Map();
+    const newContext = () => browser.newContext({ ignoreHTTPSErrors: true, colorScheme: 'dark', acceptDownloads: true, viewport: { width: 1280, height: 900 } });
     const contexts = {
-      async get(persona) {
+      signIn: (context, persona) => login({ context, base: opts.base, user: process.env[PERSONAS[persona]], password: process.env.WF_PASSWORD, idp: process.env.WF_IDP || 'htpasswd' }),
+      async get(persona, isolated) {
+        if (isolated) {
+          const context = await newContext();
+          await this.signIn(context, persona);
+          return context;
+        }
         if (!cache.has(persona)) {
-          const context = await browser.newContext({ ignoreHTTPSErrors: true, colorScheme: 'dark', acceptDownloads: true, viewport: { width: 1280, height: 900 } });
-          await login({ context, base: opts.base, user: process.env[PERSONAS[persona]], password: process.env.WF_PASSWORD, idp: process.env.WF_IDP || 'htpasswd' });
+          const context = await newContext();
+          await this.signIn(context, persona);
           cache.set(persona, context);
         }
         return cache.get(persona);
@@ -149,8 +162,8 @@ async function main() {
     await browser?.close();
   }
   await write();
-  const failed = report.journeys.filter((j) => j.status !== 'pass').length;
-  console.log(`${report.journeys.length} journeys, ${failed} failed, report ${path.join(opts.out, 'workflows-report.json')}`);
+  const failed = report.journeys.filter((j) => j.status === 'fail').length;
+  console.log(`${report.journeys.length} journeys, ${failed} failed, ${report.journeys.filter((j) => j.status === 'skipped').length} skipped, report ${path.join(opts.out, 'workflows-report.json')}`);
   return failed ? 1 : 0;
 }
 

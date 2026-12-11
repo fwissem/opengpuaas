@@ -17,6 +17,8 @@
 import path from 'node:path';
 
 export class JourneyFailure extends Error {}
+// Skipped ends a journey that cannot run honestly on this cluster (not a failure).
+export class Skipped extends Error {}
 
 // POST routes that free or delete something and that internal/portal/
 // confirm_rule_test.go holds to a confirmation page: the form of that page
@@ -50,8 +52,9 @@ function snapshot([messages]) {
 const matches = (want, got) => (want instanceof RegExp ? want.test(got) : got === want);
 
 export class Checker {
-  constructor({ page, base, axeSource, axeFail, journeyId, outDir, fixtures }) {
+  constructor({ page, base, axeSource, axeFail, journeyId, outDir, fixtures, relogin }) {
     this.page = page;
+    this.relogin = relogin;
     this.base = base;
     this.origin = new URL(base).origin;
     this.axeSource = axeSource;
@@ -145,6 +148,22 @@ export class Checker {
   }
 
   // ---- assertions -------------------------------------------------------
+
+  skip(reason) {
+    throw new Skipped(reason);
+  }
+
+  // onPage runs fn with every step of this checker on another tab of the
+  // same context (two tabs of one person).
+  async onPage(page, fn) {
+    const previous = this.page;
+    this.page = page;
+    try {
+      return await fn();
+    } finally {
+      this.page = previous;
+    }
+  }
 
   must(cond, message) {
     if (!cond) {
