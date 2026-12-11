@@ -3590,6 +3590,49 @@ metadata:
     app.kubernetes.io/component: admission-policies
     app.kubernetes.io/name: opengpuaas
     app.kubernetes.io/part-of: opengpuaas
+  name: claim-label-protection
+  namespace: opengpuaas
+spec:
+  failurePolicy: Fail
+  matchConditions:
+  - expression: |-
+      request.operation == "CREATE" || !(has(oldObject.metadata.labels) && "app.kubernetes.io/part-of" in oldObject.metadata.labels &&
+
+        oldObject.metadata.labels["app.kubernetes.io/part-of"] == "opengpuaas")
+    name: sets-the-label
+  matchConstraints:
+    objectSelector:
+      matchLabels:
+        app.kubernetes.io/part-of: opengpuaas
+    resourceRules:
+    - apiGroups:
+      - resource.k8s.io
+      apiVersions:
+      - v1
+      operations:
+      - CREATE
+      - UPDATE
+      resources:
+      - resourceclaims
+  validations:
+  - expression: |-
+      request.userInfo.username == variables.controllerServiceAccount || authorizer.group("admissionregistration.k8s.io").resource("validatingadmissionpolicies")
+
+        .name("claim-label-protection").check("update").allowed()
+    message: only the GPU portal controller labels a ResourceClaim app.kubernetes.io/part-of=opengpuaas;
+      remove the label or use another value
+    reason: Forbidden
+  variables:
+  - expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
+    name: controllerServiceAccount
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: controller-restrictions-assignments
   namespace: opengpuaas
 spec:
@@ -4732,6 +4775,10 @@ spec:
     message: the annotation opengpuaas.io/reclaim is set by an administrator through
       the portal
     reason: Forbidden
+  - expression: '!variables.reclaimRemoved || variables.isPortal || variables.isClusterAdmin'
+    message: the annotation opengpuaas.io/reclaim is removed by an administrator through
+      the portal
+    reason: Forbidden
   variables:
   - expression: request.operation == "CREATE"
     name: isCreate
@@ -4844,6 +4891,10 @@ spec:
       in oldObject.metadata.annotations) || oldObject.metadata.annotations[variables.reclaimKey]
       != object.metadata.annotations[variables.reclaimKey])
     name: reclaimSet
+  - expression: '!variables.isCreate && has(oldObject.metadata.annotations) && variables.reclaimKey
+      in oldObject.metadata.annotations && !(has(object.metadata.annotations) && variables.reclaimKey
+      in object.metadata.annotations)'
+    name: reclaimRemoved
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
@@ -5388,6 +5439,20 @@ metadata:
   namespace: opengpuaas
 spec:
   policyName: allocation-pod-write-protection
+  validationActions:
+  - Deny
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: claim-label-protection
+  namespace: opengpuaas
+spec:
+  policyName: claim-label-protection
   validationActions:
   - Deny
 ---

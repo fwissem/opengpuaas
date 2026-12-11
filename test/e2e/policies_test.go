@@ -36,12 +36,15 @@ const (
 	policyParams    = "opengpuaas-policy-params"
 	policyNamespace = "opengpuaas"
 	claimDenial     = "GPU claims and their reservations are managed by the GPU portal controller"
+	// claimLabelDenial is the message of claim-label-protection (decision 69).
+	claimLabelDenial = "only the GPU portal controller labels a ResourceClaim app.kubernetes.io/part-of=opengpuaas"
 )
 
 var policyNames = []string{
 	"policy-params-protection",
 	"gpu-claim-write-protection",
 	"gpu-claim-template-write-protection",
+	"claim-label-protection",
 	"gpu-extended-resource-protection",
 	"allocation-pod-write-protection",
 	"pod-access-protection",
@@ -278,6 +281,16 @@ func TestUserCannotWriteGPUClaims(t *testing.T) {
 		}
 		wantPolicyDenial(t, "claim template create for pool "+pool, alice.Create(ctx, tmpl), claimDenial)
 	}
+	// Decision 69 (S18 M1): nor a claim of any class carrying the label the
+	// controller caches its claims by.
+	labelled := &resourcev1.ResourceClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: "labelled", Namespace: ns, Labels: map[string]string{"app.kubernetes.io/part-of": "opengpuaas"}},
+		Spec: resourcev1.ResourceClaimSpec{Devices: resourcev1.DeviceClaim{Requests: []resourcev1.DeviceRequest{{
+			Name:    "gpu",
+			Exactly: &resourcev1.ExactDeviceRequest{DeviceClassName: "other.example.com"},
+		}}}},
+	}
+	wantPolicyDenial(t, "labelled claim create", alice.Create(ctx, labelled, client.DryRunAll), claimLabelDenial)
 
 	// The edit role lets alice request a GPU the declarative way.
 	ga := newAssignment(ns, "alice-edit")
@@ -444,6 +457,18 @@ func TestGPUReservationMetadataPolicy(t *testing.T) {
 		"the annotation opengpuaas.io/reclaim is set by an administrator through the portal")
 	if err := k8sClient.Patch(opContext(t), ga.DeepCopy(), annotate, client.DryRunAll); err != nil {
 		t.Errorf("a cluster administrator's annotate with %s: %v, want allowed", v1alpha1.AnnotationReclaim, err)
+	}
+	// Decision 69 (S18 L6): nor does a user remove it once set. The mark is
+	// stored and removed by the cluster administrator; the reservation is
+	// not deleted, so the mark stops nothing.
+	if err := k8sClient.Patch(opContext(t), ga.DeepCopy(), annotate); err != nil {
+		t.Fatalf("a cluster administrator's annotate with %s: %v", v1alpha1.AnnotationReclaim, err)
+	}
+	unmark := client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"`+v1alpha1.AnnotationReclaim+`":null}}}`))
+	wantPolicyDenial(t, "a removal of "+v1alpha1.AnnotationReclaim, alice.Patch(opContext(t), ga.DeepCopy(), unmark, client.DryRunAll),
+		"the annotation opengpuaas.io/reclaim is removed by an administrator through the portal")
+	if err := k8sClient.Patch(opContext(t), ga.DeepCopy(), unmark); err != nil {
+		t.Errorf("a cluster administrator's removal of %s: %v, want allowed", v1alpha1.AnnotationReclaim, err)
 	}
 
 	// Decision 54 (rule h): a delete with orphan propagation is a cluster
