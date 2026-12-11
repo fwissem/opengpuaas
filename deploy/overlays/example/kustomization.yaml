@@ -459,3 +459,11 @@ replacements:
 #       - op: replace
 #         path: /spec/variables/0/expression
 #         value: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
+#   # variables[0] controllerServiceAccount
+#   - target:
+#       kind: ValidatingAdmissionPolicy
+#       name: controller-restrictions-quotas
+#     patch: |-
+#       - op: replace
+#         path: /spec/variables/0/expression
+#         value: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'

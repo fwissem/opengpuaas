@@ -40,4 +40,5 @@ resources:
   - controller-restrictions-pods.yaml
   - controller-restrictions-claims.yaml
   - controller-restrictions-assignments.yaml
+  - controller-restrictions-quotas.yaml
   - namespace-label-fence.yaml

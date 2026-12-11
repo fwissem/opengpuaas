@@ -175,7 +175,7 @@ func grantedVerb(r rbacv1.PolicyRule) bool {
 // purpose. The names are written out, not taken from the render.
 func TestOwnRulesGolden(t *testing.T) {
 	policies := strs("allocation-pod-write-protection", "controller-restrictions-assignments", "controller-restrictions-claims", "controller-restrictions-pods",
-		"gpu-claim-template-write-protection", "gpu-claim-write-protection", "gpu-extended-resource-protection", "gpupool-write-protection", "gpureservation-ended-claim", "gpureservation-orphan-delete", "gpureservation-policy", "gpureservation-pool-policy", "gpureservation-team-policy", "gputeam-write-protection",
+		"controller-restrictions-quotas", "gpu-claim-template-write-protection", "gpu-claim-write-protection", "gpu-extended-resource-protection", "gpupool-write-protection", "gpureservation-ended-claim", "gpureservation-orphan-delete", "gpureservation-policy", "gpureservation-pool-policy", "gpureservation-team-policy", "gputeam-write-protection",
 		"gpuusagehistory-write-protection", "gpuusagerecord-write-protection", "namespace-label-fence", "pod-access-protection", "policy-params-protection")
 	want := []rbacv1.PolicyRule{
 		rule("opengpuaas.io", strs("opengpuaas"), strs("list", "watch")),
@@ -383,22 +383,39 @@ func TestGPUTeamRights(t *testing.T) {
 	}
 }
 
-// TestNoResourceQuotaRights: no rendered role and no right of the operator
-// names resourcequotas: the portal writes no quota (step 6c) and the
-// controller reads none, and the operator needs the right only to grant it.
-func TestNoResourceQuotaRights(t *testing.T) {
+// TestResourceQuotaRights: the controller's ClusterRole alone names
+// resourcequotas, with create (which RBAC cannot narrow by name; the policy
+// controller-restrictions-quotas does) and every other verb on the
+// reservation quota only (decision 70); the portal writes no quota (step
+// 6c), and the operator holds the two rules only to grant them.
+func TestResourceQuotaRights(t *testing.T) {
 	rules, err := OperatorRules()
 	if err != nil {
 		t.Fatal(err)
+	}
+	want := []rbacv1.PolicyRule{
+		rule("", strs("resourcequotas"), strs("create")),
+		rule("", strs("resourcequotas"), strs("get", "list", "watch", "update", "delete"), "opengpuaas-reservations"),
 	}
 	all := map[string][]rbacv1.PolicyRule{"operator": rules}
 	for name, r := range grantedRules(t) {
 		all[name] = r
 	}
 	for role, rs := range all {
+		var got []rbacv1.PolicyRule
 		for _, r := range rs {
 			if slices.Contains(r.Resources, "resourcequotas") {
-				t.Errorf("%s has the rule %+v on resourcequotas", role, r)
+				got = append(got, rbacv1.PolicyRule{APIGroups: r.APIGroups, Resources: r.Resources, Verbs: r.Verbs, ResourceNames: r.ResourceNames})
+			}
+		}
+		switch role {
+		case "operator", "ClusterRole/opengpuaas-controller":
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("%s has %+v on resourcequotas, want %+v", role, got, want)
+			}
+		default:
+			if len(got) > 0 {
+				t.Errorf("%s has %+v on resourcequotas", role, got)
 			}
 		}
 	}

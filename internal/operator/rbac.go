@@ -89,6 +89,11 @@ func GrantedRules() []rbacv1.PolicyRule {
 		// The controller: whether a reserved device's node still exists
 		// (decision 49).
 		rule("", strs("nodes"), strs("get")),
+		// The controller keeps the reservation quota of every namespace with
+		// a team (decision 70): create, which RBAC cannot narrow by name
+		// (controller-restrictions-quotas does), and the rest by that name.
+		rule("", strs("resourcequotas"), strs("create")),
+		rule("", strs("resourcequotas"), strs("get", "list", "watch", "update", "delete"), ReservationQuotaName),
 		// The portal's token scope (opengpuaas-namespace-labeler, decision
 		// 35): the install object by its only name. The write protection
 		// admits the operator's own patches only for what it writes itself.

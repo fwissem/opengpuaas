@@ -2677,6 +2677,24 @@ rules:
 - apiGroups:
   - ""
   resources:
+  - resourcequotas
+  verbs:
+  - create
+- apiGroups:
+  - ""
+  resourceNames:
+  - opengpuaas-reservations
+  resources:
+  - resourcequotas
+  verbs:
+  - get
+  - list
+  - watch
+  - update
+  - delete
+- apiGroups:
+  - ""
+  resources:
   - namespaces
   verbs:
   - get
@@ -4194,6 +4212,63 @@ metadata:
     app.kubernetes.io/component: admission-policies
     app.kubernetes.io/name: opengpuaas
     app.kubernetes.io/part-of: opengpuaas
+  name: controller-restrictions-quotas
+  namespace: opengpuaas
+spec:
+  failurePolicy: Fail
+  matchConditions:
+  - expression: request.userInfo.username.startsWith("system:serviceaccount:")
+    name: is-a-service-account
+  matchConstraints:
+    resourceRules:
+    - apiGroups:
+      - ""
+      apiVersions:
+      - v1
+      operations:
+      - CREATE
+      - UPDATE
+      - DELETE
+      resources:
+      - resourcequotas
+  validations:
+  - expression: '!variables.isController || request.name == variables.quotaName'
+    message: the GPU portal controller may write only the ResourceQuota opengpuaas-reservations
+    reason: Forbidden
+  - expression: |-
+      !variables.checkWrite || (has(object.spec.hard) && size(object.spec.hard) == 1 && variables.countedResource in object.spec.hard &&
+
+       (!has(object.spec.scopes) || size(object.spec.scopes) == 0) && !has(object.spec.scopeSelector))
+    message: the ResourceQuota opengpuaas-reservations of the GPU portal controller
+      may only count GPUReservations (count/gpureservations.opengpuaas.io), with no
+      scope
+    reason: Forbidden
+  - expression: |-
+      !variables.checkWrite || ((!has(object.metadata.finalizers) || size(object.metadata.finalizers) == 0) &&
+
+       (!has(object.metadata.ownerReferences) || size(object.metadata.ownerReferences) == 0))
+    message: the ResourceQuota opengpuaas-reservations of the GPU portal controller
+      may carry no finalizer and no owner reference
+    reason: Forbidden
+  variables:
+  - expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
+    name: controllerServiceAccount
+  - expression: '"opengpuaas-reservations"'
+    name: quotaName
+  - expression: '"count/gpureservations.opengpuaas.io"'
+    name: countedResource
+  - expression: request.userInfo.username == variables.controllerServiceAccount
+    name: isController
+  - expression: variables.isController && request.operation in ["CREATE", "UPDATE"]
+    name: checkWrite
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: gpu-claim-template-write-protection
   namespace: opengpuaas
 spec:
@@ -5430,6 +5505,20 @@ metadata:
   namespace: opengpuaas
 spec:
   policyName: controller-restrictions-pods
+  validationActions:
+  - Deny
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: controller-restrictions-quotas
+  namespace: opengpuaas
+spec:
+  policyName: controller-restrictions-quotas
   validationActions:
   - Deny
 ---

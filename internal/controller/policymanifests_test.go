@@ -51,6 +51,7 @@ var policySettings = map[string][]string{
 	"controller-restrictions-pods":        {"controllerServiceAccount", "teamLabel", "allocationPodImage", "allocationPodTolerationKeys"},
 	"controller-restrictions-claims":      {"controllerServiceAccount", "teamLabel", "pools"},
 	"controller-restrictions-assignments": {"controllerServiceAccount"},
+	"controller-restrictions-quotas":      {"controllerServiceAccount"},
 	// Decision 24: the three label keys a portal token may change.
 	"namespace-label-fence": fenceKeys,
 }
