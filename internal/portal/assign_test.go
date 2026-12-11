@@ -2952,7 +2952,7 @@ func TestAssignMoreOptionsHoldNameLifetimeAndPool(t *testing.T) {
 	body := mainContent(s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String())
 	// Step 1: the pool radios are behind the disclosure, the button after it.
 	wantInOrder(t, "step 1", body, `<h2>1. Namespace and GPU type</h2>`, moreOptions, `<summary>Change GPU type</summary>`,
-		`<fieldset class="field pools">`, `name="pool" value="pool-b"`, `</fieldset>`, `Show sizes`)
+		`<fieldset class="field pools">`, `name="pool" value="pool-b"`, `</fieldset>`, `<button type="submit" class="btn btn-secondary">Show sizes for this GPU type</button>`)
 	// Step 2: size and days, then the disclosure with Lifetime and name, then the button.
 	wantInOrder(t, "step 2", body, `<h2>2. Request</h2>`, `id="size"`, `id="days"`, moreOptions, `<summary>More options</summary>`,
 		`id="lifetime"`, `id="name"`, `</details>`, `Assign GPU`)
@@ -3377,15 +3377,14 @@ func TestRefusedWriteKeepsTheInventoryCache(t *testing.T) {
 // TestAssignShowButtonOnlyWhenItChangesSomething: once a GPU type is chosen
 // and its sizes are shown, the step 1 submit button would reload the same
 // page. It is then offered only where it changes something: inside "Change
-// GPU type" (another type), and, with two or more namespaces, next to the
-// namespace list (another namespace). Before a GPU type is chosen it shows
+// GPU type" (one namespace), or, with two or more namespaces, as one button
+// outside it that serves the list and the type. Before a GPU type is chosen it shows
 // the sizes; with no GPU type to choose it shows the types.
 func TestAssignShowButtonOnlyWhenItChangesSomething(t *testing.T) {
 	t.Parallel()
 	const (
 		sizes     = `<button type="submit" class="btn btn-secondary">Show sizes</button>`
 		forType   = `<button type="submit" class="btn btn-secondary">Show sizes for this GPU type</button>`
-		forNS     = `<button type="submit" class="btn btn-secondary">Show sizes for this namespace</button>`
 		typesForN = `<button type="submit" class="btn btn-secondary">Show GPU types for this namespace</button>`
 	)
 	step1 := func(s testServer, path string) string {
@@ -3404,17 +3403,25 @@ func TestAssignShowButtonOnlyWhenItChangesSomething(t *testing.T) {
 		t.Parallel()
 		body := step1(newTestServer(t), "/assign?namespace=team-b&pool=pool-a")
 		wantInOrder(t, "step 1", body, `<summary>Change GPU type</summary>`, `</fieldset>`, forType, `</details>`)
-		if n := strings.Count(body, "<button"); n != 1 || strings.Contains(body, sizes) || strings.Contains(body, forNS) {
+		if n := strings.Count(body, "<button"); n != 1 || strings.Contains(body, sizes) {
 			t.Errorf("%d buttons, a dead Show sizes button remains:\n%s", n, body)
 		}
 	})
-	t.Run("sizes shown, two namespaces: one more for the namespace", func(t *testing.T) {
+	t.Run("sizes shown across the open GPU types (none chosen): inside Change GPU type", func(t *testing.T) {
+		t.Parallel()
+		body := step1(newTestServer(t), "/assign?namespace=team-b")
+		wantInOrder(t, "step 1", body, `<summary>Change GPU type</summary>`, `</fieldset>`, forType, `</details>`)
+		if n := strings.Count(body, "<button"); n != 1 || strings.Contains(body, sizes) {
+			t.Errorf("%d buttons:\n%s", n, body)
+		}
+	})
+	t.Run("sizes shown, two namespaces: one button outside, for both", func(t *testing.T) {
 		t.Parallel()
 		s := newTestServer(t)
 		grantAliceTeamA(s)
 		body := step1(s, "/assign?namespace=team-b&pool=pool-a")
-		wantInOrder(t, "step 1", body, `<select id="namespace"`, `<summary>Change GPU type</summary>`, `</fieldset>`, forType, `</details>`, forNS)
-		if n := strings.Count(body, "<button"); n != 2 || strings.Contains(body, sizes) {
+		wantInOrder(t, "step 1", body, `<select id="namespace"`, `<summary>Change GPU type</summary>`, `</fieldset>`, `</details>`, sizes)
+		if n := strings.Count(body, "<button"); n != 1 || strings.Contains(body, forType) {
 			t.Errorf("%d buttons:\n%s", n, body)
 		}
 	})
