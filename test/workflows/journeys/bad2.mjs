@@ -1,0 +1,270 @@
+// Bad paths, second part (docs/test-workflows.md section 2.4): B1, B2, B5,
+// B6, B8, B10-B12, B15-B19 and B23 (B20-B22 are in team.mjs). Each names the
+// statuses it expects; the test that starts the journey reads the cluster
+// afterwards. B-rate-limit records what it sees: the limit may not be reached.
+import { openReserveForm, pickOption, row } from '../lib/portal.mjs';
+import { assign, tamper } from './bad.mjs';
+
+const h1 = (w) => w.page.getByRole('heading', { level: 1 });
+const formUrl = (fx, ns = fx.namespace) => `/assign?namespace=${encodeURIComponent(ns)}&pool=${encodeURIComponent(fx.poolSlice)}`;
+const addDays = (w) => row(w, w.fx.namespace, w.fx.reservation).locator('form.add-days');
+
+export const journeys = [
+  {
+    // B1: over the team's quota.
+    id: 'B-over-quota',
+    persona: 'team',
+    needs: ['namespace', 'poolSlice', 'reservation'],
+    async run(w) {
+      const { page, fx } = w;
+      await openReserveForm(w, { namespace: fx.namespace, pool: fx.poolSlice });
+      w.note(`sizes offered at the limit: ${JSON.stringify(await page.getByLabel('Size', { exact: true }).locator('option').allInnerTexts())}`);
+      await tamper(w, { size: '20Gi' });
+      await assign(w, 'Assign GPU over the quota', [403, 409, 422]);
+      w.check([403, 409, 422].includes(w.lastStatus), `a request over the quota answered ${w.lastStatus}: not refused`);
+      await w.see(page.locator('main'), /is over its GPU quota/, 'the refusal text');
+    },
+  },
+
+  {
+    // B2: a GPU type the team may not use cannot be chosen.
+    id: 'B-no-access',
+    persona: 'team',
+    needs: ['namespace', 'poolSecond'],
+    async run(w) {
+      const { page, fx } = w;
+      await w.goto('/assign', { label: 'open Reserve a GPU' });
+      const radio = page.locator(`input[name="pool"][value="${fx.poolSecond}"]`);
+      w.must((await radio.count()) === 1, 'the GPU type is not listed at all');
+      w.check(await radio.isDisabled(), 'the radio of a GPU type the team may not use is not disabled');
+      const choice = page.locator(`[id="choice-${fx.poolSecond}"]`);
+      w.check((await choice.locator('.label').count()) > 0, 'a disabled GPU type shows no reason label');
+    },
+  },
+
+  {
+    // B5 and B6: a namespace without a team, one without a level.
+    id: 'B-no-team-no-level',
+    persona: 'team',
+    needs: ['namespace', 'poolSlice', 'noTeamNamespace', 'noLevelNamespace'],
+    async run(w) {
+      const { page, fx } = w;
+      await openReserveForm(w, { namespace: fx.namespace, pool: fx.poolSlice });
+      await tamper(w, { namespace: fx.noTeamNamespace });
+      await assign(w, 'Assign GPU for a namespace without a team', [403, 422]);
+      w.check([403, 422].includes(w.lastStatus), `a namespace without a team answered ${w.lastStatus}`);
+      await w.see(h1(w), 'Namespace without a team', 'the heading of the refusal');
+      await w.goto(formUrl(fx), { label: 'open the request form again', scan: false });
+      await tamper(w, { namespace: fx.noLevelNamespace });
+      await assign(w, 'Assign GPU for a namespace without a level', [403]);
+      w.check(w.lastStatus === 403, `a namespace without a level answered ${w.lastStatus}, not 403`);
+      await w.see(h1(w), 'No access level yet', 'the heading of the refusal');
+    },
+  },
+
+  {
+    // B8: a form that no longer matches the reservation.
+    id: 'B-stale-forms',
+    persona: 'team',
+    needs: ['namespace', 'reservation'],
+    async run(w) {
+      const { page, fx } = w;
+      for (const field of ['uid', 'generation']) {
+        await w.goto('/namespaces', { label: `open My namespaces (tamper ${field})`, scan: false });
+        await addDays(w).evaluate((f, name) => { f.elements.namedItem(name).value = name === 'uid' ? 'tampered' : '999999'; }, field);
+        await w.act(`Add days with a wrong ${field}`, () => addDays(w).getByRole('button', { name: 'Add days' }).click(), { expect: [404, 409] });
+        w.check([404, 409].includes(w.lastStatus), `a wrong ${field} answered ${w.lastStatus}, not 409`);
+        await w.see(page.locator('main'), /Changed since you looked|changed since you looked|Already released/, `the refusal of a wrong ${field}`);
+      }
+      await w.scan('the refusal of a stale form', true);
+    },
+  },
+
+  {
+    // B10: a double click on Release.
+    id: 'B-release-twice',
+    persona: 'team',
+    needs: ['namespace', 'reservation'],
+    async run(w) {
+      const { page, fx } = w;
+      await w.goto('/namespaces', { label: 'open My namespaces' });
+      const mine = row(w, fx.namespace, fx.reservation);
+      await w.destructive('Release', () => mine.getByRole('link', { name: /^Release/ }).click(), {
+        heading: `Release ${fx.namespace}/${fx.reservation}?`,
+        says: /cannot be undone/,
+        button: 'Release',
+      });
+      await w.act('double click on Release', () => page.getByRole('button', { name: 'Release', exact: true }).dblclick(), { expect: [404] });
+      w.note(`double click on Release: the last page answered ${w.lastStatus}`);
+      w.check(w.lastStatus < 500, `the double click answered ${w.lastStatus}`);
+    },
+  },
+
+  {
+    // B12 then B11: two tabs of one person.
+    id: 'B-two-tabs',
+    persona: 'team',
+    needs: ['namespace', 'reservation'],
+    async run(w) {
+      const { page, fx } = w;
+      const tab2 = await page.context().newPage();
+      await w.goto('/namespaces', { label: 'open My namespaces in tab 1' });
+      await w.onPage(tab2, () => w.goto('/namespaces', { label: 'open My namespaces in tab 2', scan: false }));
+      // B12: both tabs add a day; the second form is stale.
+      await addDays(w).getByLabel('Days to add').fill('1');
+      await w.click(addDays(w).getByRole('button', { name: 'Add days' }), 'tab 1: Add days');
+      await w.onPage(tab2, async () => {
+        await addDays(w).getByLabel('Days to add').fill('1');
+        await w.act('tab 2: Add days with the stale form', () => addDays(w).getByRole('button', { name: 'Add days' }).click(), { expect: [409] });
+        w.note(`tab 2 with a stale form answered ${w.lastStatus}`);
+        w.check(w.lastStatus < 500, `the stale tab answered ${w.lastStatus}`);
+        await w.goto('/namespaces', { label: 'open My namespaces in tab 2 again', scan: false });
+      });
+      // B11: tab 1 releases, tab 2 adds days to what is gone.
+      await w.goto('/namespaces', { label: 'open My namespaces in tab 1 again', scan: false });
+      const mine = row(w, fx.namespace, fx.reservation);
+      const ask = await w.destructive('Release', () => mine.getByRole('link', { name: /^Release/ }).click(), {
+        heading: `Release ${fx.namespace}/${fx.reservation}?`,
+        says: /cannot be undone/,
+        button: 'Release',
+      });
+      await ask.confirm();
+      await w.onPage(tab2, async () => {
+        await w.act('tab 2: Add days to a released reservation', () => addDays(w).getByRole('button', { name: 'Add days' }).click(), { expect: [404, 409] });
+        w.check([404, 409].includes(w.lastStatus), `Add days to a released reservation answered ${w.lastStatus}`);
+        await w.see(w.page.locator('main'), /Already released|Changed since you looked/, 'the refusal in tab 2');
+      });
+      await tab2.close();
+    },
+  },
+
+  {
+    // B15: no session; the next click must lead to the login.
+    id: 'B-session-expiry',
+    persona: 'team',
+    isolated: true,
+    needs: [],
+    async run(w) {
+      const { page } = w;
+      await w.goto('/inventory', { label: 'open the inventory' });
+      await page.context().clearCookies();
+      await w.act('click Reserve a GPU without a session', () => page.getByRole('link', { name: 'Reserve a GPU' }).click(), { scan: false });
+      await w.until('the login of the cluster', async () => (await page.locator('input[name="password"], a[href*="idp="]').count()) > 0, { timeout: 30_000, every: 500 });
+      const text = await page.locator('body').innerText();
+      w.check(!/Something went wrong|panic|goroutine|stack/i.test(text), 'the page after the lost session shows an error, not the login');
+      await w.relogin();
+      await w.goto('/inventory', { label: 'open the inventory after the login' });
+      await w.see(h1(w), 'Inventory', 'the page after the new login');
+    },
+  },
+
+  {
+    // B16: a form without its token.
+    id: 'B-csrf',
+    persona: 'team',
+    needs: ['namespace', 'poolSlice'],
+    async run(w) {
+      const { page, fx } = w;
+      await openReserveForm(w, { namespace: fx.namespace, pool: fx.poolSlice });
+      await pickOption(w, page.getByLabel('Size', { exact: true }), /^20\s*GB/, 'Size');
+      await page.locator('form[method="post"][action="/assign"] input[name="csrf_token"]').evaluate((e) => e.remove());
+      await assign(w, 'Assign GPU without the token', [403]);
+      w.check(w.lastStatus === 403, `a request without the token answered ${w.lastStatus}, not 403`);
+      await w.see(page.locator('main'), 'Reload the page', 'the refusal text');
+    },
+  },
+
+  {
+    // B17.
+    id: 'B-not-found',
+    persona: 'team',
+    needs: [],
+    async run(w) {
+      const { page } = w;
+      for (const path of ['/nope', '/static/%2e%2e/etc/passwd']) {
+        await w.goto(path, { label: `open ${path}`, expect: [400, 404] });
+        w.check([400, 404].includes(w.lastStatus), `${path} answered ${w.lastStatus}`);
+      }
+      await w.goto('/nope', { label: 'open /nope', expect: [404] });
+      await w.see(h1(w), 'Not found', 'the heading of a missing page');
+      await w.click(page.getByRole('link', { name: 'Back to the inventory' }), 'Back to the inventory');
+      w.must(new URL(page.url()).pathname === '/inventory', 'the link did not lead to the inventory');
+    },
+  },
+
+  {
+    // B18: many changes in a row; the limit may not be reached, which is recorded.
+    id: 'B-rate-limit',
+    persona: 'team',
+    needs: ['namespace', 'reservation'],
+    async run(w) {
+      const { page, fx } = w;
+      await w.goto('/namespaces', { label: 'open My namespaces' });
+      const form = addDays(w);
+      const csrf = await form.locator('input[name="csrf_token"]').inputValue();
+      const path = `/namespaces/${fx.namespace}/assignments/${fx.reservation}/extend`;
+      const seen = {};
+      let limited = '';
+      for (let i = 0; i < 45; i++) {
+        // A stale uid: the portal answers each with a refusal, and writes nothing.
+        const r = await page.context().request.post(new URL(path, w.base).href, {
+          form: { csrf_token: csrf, uid: 'stale', generation: '0', days: '1' },
+          headers: { Origin: w.origin, Referer: `${w.origin}/namespaces` },
+          maxRedirects: 0,
+        });
+        seen[r.status()] = (seen[r.status()] ?? 0) + 1;
+        if (r.status() === 429) {
+          limited = await r.text();
+          break;
+        }
+      }
+      w.note(`45 stale changes in a row: statuses ${JSON.stringify(seen)}`);
+      w.check(!Object.keys(seen).some((s) => Number(s) >= 500), `a change answered 5xx: ${JSON.stringify(seen)}`);
+      if (limited) w.check(/Too many changes/.test(limited), 'the 429 page does not say "Too many changes"');
+    },
+  },
+
+  {
+    // T4 and B19: an administrator's address, from a user.
+    id: 'B-admin-routes',
+    persona: 'team',
+    needs: ['namespace', 'reservation'],
+    async run(w) {
+      const { page, fx } = w;
+      for (const path of ['/admin', '/admin/approvals', '/admin/teams-namespaces']) {
+        await w.goto(path, { label: `open ${path} as a user`, expect: [404] });
+        w.check(w.lastStatus === 404, `${path} answered ${w.lastStatus} to a user, not 404`);
+        await w.see(h1(w), 'Not found', `the heading of ${path}`);
+        w.check((await page.getByRole('link', { name: 'Back to the inventory' }).count()) === 1, `no link "Back to the inventory" on ${path}`);
+        w.check((await page.getByRole('heading', { name: 'Administration' }).count()) === 0, `${path} shows the administration menu to a user`);
+      }
+      const csrf = await page.locator('input[name="csrf_token"]').first().inputValue().catch(() => '');
+      const r = await page.context().request.post(new URL(`/admin/approvals/${fx.namespace}/${fx.reservation}/approve`, w.base).href, {
+        form: { csrf_token: csrf, uid: 'x', resourceVersion: '1' },
+        headers: { Origin: w.origin, Referer: `${w.origin}/inventory` },
+        maxRedirects: 0,
+      });
+      w.check(r.status() === 404, `a POST to an administrator's route answered ${r.status()} to a user, not 404`);
+    },
+  },
+
+  {
+    // B23: Reclaim now without its reason.
+    id: 'B-reclaim-no-reason',
+    persona: 'admin',
+    needs: ['namespace', 'reservation', 'pod'],
+    async run(w) {
+      const { page, fx } = w;
+      await w.goto(`/admin?namespace=${encodeURIComponent(fx.namespace)}`, { label: 'open Reservations of the namespace' });
+      const mine = row(w, fx.namespace, fx.reservation);
+      await w.click(mine.getByLabel('Actions'), 'open the row menu Actions');
+      await w.click(mine.getByRole('link', { name: /^Reclaim now/ }), 'Reclaim now…');
+      const reason = page.getByLabel('Reason');
+      w.check((await reason.getAttribute('required')) !== null, 'the reason is not required in the browser');
+      await page.locator('form.confirm-actions').evaluate((f) => { f.noValidate = true; });
+      await w.act('Reclaim now without a reason', () => page.getByRole('button', { name: 'Reclaim now', exact: true }).click(), { expect: [422] });
+      w.check(w.lastStatus === 422, `Reclaim now without a reason answered ${w.lastStatus}, not 422`);
+      await w.see(page.locator('main'), /Give the reason/, 'the message about the reason');
+    },
+  },
+];

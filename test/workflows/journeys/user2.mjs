@@ -1,0 +1,338 @@
+// Team user journeys, second part (docs/test-workflows.md section 2.1): U3 and
+// U16 (a full pool), U7 (use it in a pod), U8 and U29 (help), U10 (bound of
+// Add days), U11 (extend an expired reservation), U15 (release with pods),
+// U17 and U18 (Lifetime), U19, U22, U23 and U24 (past reservations and
+// billing), U25 (limit table), U26 (no team yet), U27 (theme), U28 (sign out)
+// and check 8 (no reload while typing). U20 and U21 cannot run honestly.
+import { openReserveForm, pickOption, reservedAlert, row, setName, toast } from '../lib/portal.mjs';
+
+const h1 = (w) => w.page.getByRole('heading', { level: 1 });
+const READY = /Ready to use/;
+const timelineOf = (w) => row(w, w.fx.namespace, w.fx.reservation).locator('ol.timeline');
+
+export const journeys = [
+  {
+    // U3 and U16: every slice of the pool is held by another team.
+    id: 'U-full-pool',
+    persona: 'team',
+    needs: ['namespace', 'otherNamespace', 'poolSlice', 'reservation'],
+    emptyPools: true,
+    async run(w) {
+      const { page, fx } = w;
+      await w.goto('/inventory', { label: 'open the inventory' });
+      const pool = page.locator('section.card', { has: page.locator('details.pool-figures', { hasText: fx.poolSlice }) });
+      await w.see(pool.locator('.pool-free'), /Full/, 'the chip of the full pool');
+      w.check(!(await page.locator('main').innerText()).includes(fx.otherNamespace), "the inventory names another team's namespace");
+      await openReserveForm(w, { namespace: fx.namespace, pool: fx.poolSlice });
+      await pickOption(w, page.getByLabel('Size', { exact: true }), /^20\s*GB.*\(0 of \d+ free/, 'Size of a full pool');
+      await setName(w, fx.reservation);
+      await w.click(page.getByRole('button', { name: 'Assign GPU' }), 'Assign GPU on a full pool');
+      const alert = await reservedAlert(w, fx.reservation);
+      w.check(/waiting list/.test(alert), 'the alert does not say the request joined the waiting list');
+      await w.click(page.getByRole('link', { name: 'See it on My namespaces' }), 'See it on My namespaces');
+      const mine = row(w, fx.namespace, fx.reservation);
+      await w.see(mine.locator('.status .label'), /Waiting/, 'the status of the waiting reservation');
+      await w.see(mine, /position \d+/, 'the place on the waiting list');
+    },
+  },
+
+  {
+    // U7: the snippet that uses the reservation, and the link to more examples.
+    id: 'U-use-in-pod',
+    persona: 'team',
+    needs: ['namespace', 'reservation'],
+    async run(w) {
+      const { page, fx } = w;
+      await w.goto('/namespaces', { label: 'open My namespaces' });
+      const mine = row(w, fx.namespace, fx.reservation);
+      await w.click(mine.locator('summary', { hasText: 'Use it in a pod' }), 'open Use it in a pod');
+      const snippet = mine.locator('pre.snippet');
+      await w.see(snippet, /resourceClaimName: \S+/, 'the claim name in the snippet');
+      await w.see(snippet, /claims:/, 'the claims section of the snippet');
+      const copy = mine.getByRole('button', { name: 'Copy' });
+      w.check(await copy.isVisible(), 'no Copy button with script on');
+      // Copying leaves no mark on the page: the click is exempt from the dead-action check.
+      await w.act('Copy the snippet', () => copy.click(), { effect: false, scan: false });
+      await w.click(mine.getByRole('link', { name: 'More examples' }), 'More examples');
+      w.must(new URL(page.url()).pathname === '/help' && new URL(page.url()).hash === '#examples-that-use-your-reservation', 'More examples did not lead to /help#examples-that-use-your-reservation');
+    },
+  },
+
+  {
+    // U8 and U29: the examples of the guide, and no administrator guide for a user.
+    id: 'U-help',
+    persona: 'team',
+    needs: [],
+    async run(w) {
+      const { page } = w;
+      await w.goto('/help', { label: 'open Help' });
+      w.check(((await h1(w).innerText()) ?? '').trim().length > 0, 'the guide has no heading');
+      w.check((await page.getByRole('link', { name: 'Administrator guide' }).count()) === 0, 'a user sees the link "Administrator guide"');
+      await w.goto('/help#examples-that-use-your-reservation', { label: 'open the examples of the guide' });
+      const text = await page.locator('main').innerText();
+      for (const word of [/notebook/i, /vLLM/, /Triton/, /8888/]) w.check(word.test(text), `the examples lack ${word}`);
+    },
+  },
+
+  {
+    // U10: Add days with more days than the field allows.
+    id: 'U-add-days-bound',
+    persona: 'team',
+    needs: ['namespace', 'reservation'],
+    async run(w) {
+      const { page, fx } = w;
+      await w.goto('/namespaces', { label: 'open My namespaces' });
+      const mine = row(w, fx.namespace, fx.reservation);
+      const field = mine.getByLabel('Days to add');
+      const max = Number(await field.getAttribute('max'));
+      w.must(max > 0, 'the field Days to add has no max');
+      const before = await timelineOf(w).innerText();
+      // The browser blocks the value; with its checks off, the portal must too.
+      await mine.locator('form.add-days').evaluate((f, v) => {
+        f.noValidate = true;
+        f.elements.namedItem('days').value = String(v);
+      }, max + 1000);
+      await w.act('Add days beyond the bound', () => mine.getByRole('button', { name: 'Add days' }).click(), { expect: [400, 403, 409, 422] });
+      w.check([400, 403, 409, 422].includes(w.lastStatus), `${max + 1000} days answered ${w.lastStatus}: not refused`);
+      await w.see(page.locator('main'), /\S/, 'a message page');
+      await w.goto('/namespaces', { label: 'open My namespaces again' });
+      w.check((await timelineOf(w).innerText()) === before, 'the reservation changed although the days were refused');
+    },
+  },
+
+  {
+    // U11: extend a reservation whose time is over.
+    id: 'U-extend-expired',
+    persona: 'team',
+    needs: ['namespace', 'reservation'],
+    async run(w) {
+      const { page, fx } = w;
+      await w.goto('/namespaces', { label: 'open My namespaces' });
+      const mine = row(w, fx.namespace, fx.reservation);
+      await w.see(mine, /Ending: this reservation's time is over/, 'the alert of an expired reservation');
+      await mine.getByLabel('Days to add').fill('1');
+      await w.click(mine.getByRole('button', { name: 'Add days' }), 'Add days to an expired reservation');
+      await toast(w, 'Reservation extended.');
+      await w.until('the reservation is Ready to use again', async () => {
+        const gone = !/time is over/.test(await mine.innerText().catch(() => 'time is over'));
+        if (gone && READY.test(await mine.locator('.status .label').first().innerText().catch(() => ''))) return true;
+        await w.reload('reload My namespaces');
+        return false;
+      }, { timeout: 90_000, every: 3000 });
+      w.must(new URL(page.url()).pathname === '/namespaces', 'not on My namespaces');
+    },
+  },
+
+  {
+    // U15: release a reservation a pod uses.
+    id: 'U-release-with-pods',
+    persona: 'team',
+    needs: ['namespace', 'reservation', 'pod'],
+    async run(w) {
+      const { page, fx } = w;
+      await w.goto('/namespaces', { label: 'open My namespaces' });
+      const mine = row(w, fx.namespace, fx.reservation);
+      await w.see(mine, fx.pod, 'the pod that uses the reservation');
+      const ask = await w.destructive('Release', () => mine.getByRole('link', { name: /^Release/ }).click(), {
+        heading: `Release ${fx.namespace}/${fx.reservation}?`,
+        says: /keep the GPU until they stop/,
+        button: 'Release',
+      });
+      await w.see(page.locator('main'), 'Pods using it', 'the list of pods');
+      await w.see(page.locator('ul.pod-list'), fx.pod, 'the pod on the confirmation page');
+      await ask.confirm();
+      await toast(w, 'Reservation released.');
+      await w.until('the row shows when the pods are stopped', async () => {
+        if (/Pods stopped on|being stopped now/.test(await mine.innerText().catch(() => ''))) return true;
+        await w.reload('reload My namespaces');
+        return false;
+      }, { timeout: 120_000, every: 3000 });
+    },
+  },
+
+  {
+    // U17 and U18: ask for Lifetime on a Timed reservation, and with a new one.
+    id: 'U-lifetime-request',
+    persona: 'team',
+    needs: ['namespace', 'poolSlice', 'reservation', 'newReservation'],
+    async run(w) {
+      const { page, fx } = w;
+      await w.goto('/namespaces', { label: 'open My namespaces' });
+      const mine = row(w, fx.namespace, fx.reservation);
+      await w.click(mine.getByRole('button', { name: 'Request Lifetime' }), 'Request Lifetime');
+      await toast(w, 'Lifetime requested: waiting for approval');
+      w.check((await mine.getByRole('button', { name: 'Request Lifetime' }).count()) === 0, 'the button Request Lifetime stays after the request');
+      await w.see(mine.locator('ol.timeline'), /Lifetime/, 'the timeline names the Lifetime request');
+
+      await openReserveForm(w, { namespace: fx.namespace, pool: fx.poolSlice });
+      await pickOption(w, page.getByLabel('Size', { exact: true }), /^20\s*GB/, 'Size');
+      await setName(w, fx.newReservation);
+      await w.click(page.getByLabel('Request Lifetime', { exact: true }), 'tick Request Lifetime');
+      await w.click(page.getByRole('button', { name: 'Assign GPU' }), 'Assign GPU with Request Lifetime');
+      await reservedAlert(w, fx.newReservation);
+      await w.click(page.getByRole('link', { name: 'See it on My namespaces' }), 'See it on My namespaces');
+      await w.see(row(w, fx.namespace, fx.newReservation).locator('ol.timeline'), /Lifetime/, 'the Lifetime request of the new reservation');
+    },
+  },
+
+  {
+    // U19: a reservation with less than three days left.
+    id: 'U-ending-soon',
+    persona: 'team',
+    needs: ['namespace', 'reservation'],
+    async run(w) {
+      await w.goto('/namespaces', { label: 'open My namespaces' });
+      await w.see(row(w, w.fx.namespace, w.fx.reservation), /Ends in/, 'the chip "Ends in"');
+    },
+  },
+
+  {
+    id: 'U-past-reservations',
+    persona: 'team',
+    needs: ['namespace'],
+    async run(w) {
+      const { page, fx } = w;
+      await w.goto('/namespaces', { label: 'open My namespaces' });
+      const card = page.locator(`section[id="${fx.namespace}"]`);
+      await w.click(card.locator('summary', { hasText: 'Past reservations' }), 'open Past reservations');
+      const panel = card.locator('details', { has: page.locator('summary', { hasText: 'Past reservations' }) });
+      await w.see(panel, /No reservation of this namespace ended this month or last month\.|From/, 'the past reservations');
+    },
+  },
+
+  {
+    // U23 and U24: the billing report and its exports.
+    id: 'U-billing',
+    persona: 'team',
+    needs: ['namespace'],
+    async run(w) {
+      const { page } = w;
+      await w.goto('/billing', { label: 'open Billing' });
+      const groups = await page.getByLabel('Group by', { exact: true }).locator('option').evaluateAll((o) => o.map((e) => e.value));
+      w.must(groups.length > 0, 'Group by offers nothing');
+      await page.getByLabel('Group by', { exact: true }).selectOption(groups[groups.length - 1]);
+      await w.click(page.getByRole('button', { name: 'Show report' }), 'Show report');
+      const q = new URL(page.url()).searchParams;
+      w.check(q.has('month') && q.get('group') === groups[groups.length - 1], 'the report URL lacks the month or the group');
+      await w.see(page.getByRole('heading', { level: 2 }).first(), /Consumption and cost/, 'the report heading');
+      await w.act('Export CSV', () => page.getByRole('link', { name: 'Export CSV' }).click(), { scan: false });
+      await w.act('Export JSON', () => page.getByRole('link', { name: 'Export JSON' }).click(), { scan: false });
+    },
+  },
+
+  {
+    // U25: the limit table of the team, at its limit.
+    id: 'U-limit-table',
+    persona: 'team',
+    needs: ['namespace', 'team'],
+    async run(w) {
+      const { page, fx } = w;
+      await w.goto('/namespaces', { label: 'open My namespaces' });
+      await w.see(page.getByRole('heading', { name: `GPU limit of team ${fx.team}` }), /GPU limit of team/, 'the limit heading');
+      const table = page.locator(`table[id="quota-${fx.namespace}"]`);
+      const heads = await table.locator('thead th').allInnerTexts();
+      for (const col of ['GPU type', 'Access', 'Team used', 'Limit', 'Remaining', 'Lifetime: used of limit']) {
+        w.check(heads.includes(col), `the limit table has no column "${col}"`);
+      }
+      // The controller fills the team's figures a moment after the limit is set.
+      await w.until('the limit table says the limit is reached', async () => {
+        if ((await table.innerText()).includes('Limit reached: no new reservation of this GPU type until the team frees some')) return true;
+        await w.reload('reload My namespaces');
+        return false;
+      }, { timeout: 90_000, every: 3000 });
+    },
+  },
+
+  {
+    // U26: a namespace without a team.
+    id: 'U-no-team',
+    persona: 'team',
+    needs: ['noTeamNamespace'],
+    async run(w) {
+      const { page, fx } = w;
+      await w.goto('/namespaces', { label: 'open My namespaces' });
+      const card = page.locator(`section[id="${fx.noTeamNamespace}"]`);
+      await w.see(card, 'No team yet', 'the chip of a namespace without a team');
+      await w.see(card, 'This namespace cannot get GPUs yet: ask a cluster administrator to give it a team.', 'the explanation');
+      w.check((await card.locator('table').count()) === 0, 'a namespace without a team shows a limit table');
+      w.check((await card.getByRole('link', { name: 'Reserve a GPU' }).count()) === 0, 'a namespace without a team offers Reserve a GPU');
+    },
+  },
+
+  {
+    // U27: the theme survives a reload.
+    id: 'U-theme',
+    persona: 'team',
+    needs: [],
+    async run(w) {
+      const { page } = w;
+      const dark = () => page.locator('html').evaluate((h) => h.classList.contains('pf-v6-theme-dark'));
+      await w.goto('/inventory', { label: 'open the inventory' });
+      await w.click(page.getByRole('button', { name: 'Switch to light theme' }), 'Switch to light theme');
+      w.must(!(await dark()), 'the page is still dark after Switch to light theme');
+      await w.reload('reload in the light theme');
+      w.check(!(await dark()), 'the light theme did not survive a reload');
+      await w.click(page.getByRole('button', { name: 'Switch to dark theme' }), 'Switch to dark theme');
+      w.must(await dark(), 'the page is not dark after Switch to dark theme');
+      await w.reload('reload in the dark theme');
+      w.check(await dark(), 'the dark theme did not survive a reload');
+    },
+  },
+
+  {
+    // U28: the sign-out page asks first.
+    id: 'U-sign-out',
+    persona: 'team',
+    isolated: true,
+    needs: [],
+    async run(w) {
+      const { page } = w;
+      await w.goto('/inventory', { label: 'open the inventory' });
+      // The page that follows the sign-out refreshes to the proxy after a second: hold it.
+      await page.route('**/oauth/sign_out', (r) => r.abort('aborted'));
+      const signOut = page.getByRole('link', { name: 'Sign out', exact: true }).or(page.getByRole('button', { name: 'Sign out', exact: true }));
+      const opts = { heading: 'Sign out', says: /Sign out/, button: 'Sign out of the portal', cancel: 'Stay signed in' };
+      let ask = await w.destructive('Sign out', () => signOut.click(), opts);
+      await ask.cancel();
+      w.must(new URL(page.url()).pathname === '/inventory', 'Stay signed in did not lead to the inventory');
+      ask = await w.destructive('Sign out', () => signOut.click(), opts);
+      await ask.confirm({ scan: false });
+      await w.see(h1(w), 'Signed out', 'the heading after the sign-out');
+      await page.unroute('**/oauth/sign_out');
+      await w.act('Continue', () => page.getByRole('link', { name: 'Continue' }).click(), { scan: false });
+      await w.until('the login of the cluster', async () => (await page.locator('input[name="password"], a[href*="idp="]').count()) > 0, { timeout: 30_000, every: 500 });
+    },
+  },
+
+  {
+    // Check 8: a page that reloads by itself must not reload while a field holds input.
+    id: 'U-no-reload-while-typing',
+    persona: 'team',
+    needs: ['namespace', 'reservation'],
+    async run(w) {
+      const { page, fx } = w;
+      await w.goto('/namespaces', { label: 'open My namespaces' });
+      const field = row(w, fx.namespace, fx.reservation).getByLabel('Days to add');
+      await page.evaluate(() => { window.__workflowMarker = 1; });
+      await field.fill('2');
+      await page.waitForTimeout(16_000);
+      w.check(await page.evaluate(() => window.__workflowMarker === 1), 'the page reloaded while a field held input');
+      w.check((await field.inputValue()) === '2', 'the field lost its input');
+    },
+  },
+
+  {
+    id: 'U-idle-warning',
+    persona: 'team',
+    skip: 'U20 needs the simulated usage source and the idle threshold to pass (minutes of real time); the idle e2e scenarios own it',
+    needs: [],
+    async run() {},
+  },
+  {
+    id: 'U-usage-range',
+    persona: 'team',
+    skip: 'U21 needs sampled usage history, which builds up over real time; the page offers no range links without it',
+    needs: [],
+    async run() {},
+  },
+];

@@ -1,0 +1,296 @@
+// Administrator journeys, second part (docs/test-workflows.md section 2.3):
+// A4-A8 (reservation actions), A9 (past), A12-A16 (pools), A17-A18 (usage),
+// A19-A21 (settings), A22 (guide), A24 (inventory). A23 is in T-approve.
+// Nothing here confirms a MIG switch.
+import { row, toast } from '../lib/portal.mjs';
+
+const h1 = (w) => w.page.getByRole('heading', { level: 1 });
+const anyToast = (w) => w.see(w.page.locator('[data-toast]'), /\S/, 'a message after the write');
+const poolCard = (w, pool) => w.page.locator(`section[id="pool-${pool}"]`);
+
+// openActions opens the row menu of a reservation on Reservations.
+async function openActions(w, ns, name) {
+  await w.goto(`/admin?namespace=${encodeURIComponent(ns)}`, { label: 'open Reservations of the namespace' });
+  const mine = row(w, ns, name);
+  await mine.waitFor();
+  await w.click(mine.getByLabel('Actions'), 'open the row menu Actions');
+  return mine;
+}
+
+export const journeys = [
+  {
+    // A4 renew longer, A5 renew shorter (asks first).
+    id: 'A-renew',
+    persona: 'admin',
+    needs: ['namespace', 'reservation'],
+    async run(w) {
+      const { fx } = w;
+      let mine = await openActions(w, fx.namespace, fx.reservation);
+      await mine.getByLabel(/New duration from creation/).fill('48h');
+      await w.click(mine.getByRole('button', { name: 'Renew' }), 'Renew to 48h');
+      await toast(w, 'Reservation renewed.');
+      mine = await openActions(w, fx.namespace, fx.reservation);
+      await mine.getByLabel(/New duration from creation/).fill('2h');
+      const ask = await w.destructive('Shorten', () => mine.getByRole('button', { name: 'Renew' }).click(), {
+        heading: `Shorten ${fx.namespace}/${fx.reservation}?`,
+        says: /renew/i,
+        button: 'Shorten',
+      });
+      await ask.cancel();
+      mine = await openActions(w, fx.namespace, fx.reservation);
+      await mine.getByLabel(/New duration from creation/).fill('2h');
+      const again = await w.destructive('Shorten', () => mine.getByRole('button', { name: 'Renew' }).click(), {
+        heading: `Shorten ${fx.namespace}/${fx.reservation}?`,
+        says: /renew/i,
+        button: 'Shorten',
+      });
+      await again.confirm();
+      await anyToast(w);
+    },
+  },
+
+  {
+    // A6: delete a reservation.
+    id: 'A-delete',
+    persona: 'admin',
+    needs: ['namespace', 'reservation'],
+    async run(w) {
+      const { fx } = w;
+      const opts = { heading: `Delete ${fx.namespace}/${fx.reservation}?`, says: /cannot be undone/, button: 'Delete' };
+      let mine = await openActions(w, fx.namespace, fx.reservation);
+      const ask = await w.destructive('Delete', () => mine.getByRole('link', { name: /^Delete/ }).click(), opts);
+      await ask.cancel();
+      mine = await openActions(w, fx.namespace, fx.reservation);
+      const again = await w.destructive('Delete', () => mine.getByRole('link', { name: /^Delete/ }).click(), opts);
+      await again.confirm();
+      await anyToast(w);
+      await w.until('the reservation is gone', async () => {
+        await w.goto(`/admin?namespace=${encodeURIComponent(fx.namespace)}`, { label: 'reload Reservations', scan: false });
+        return (await row(w, fx.namespace, fx.reservation).count()) === 0;
+      }, { timeout: 120_000, every: 3000 });
+    },
+  },
+
+  {
+    // A7: reclaim now, on a reservation a pod of the test uses.
+    id: 'A-reclaim',
+    persona: 'admin',
+    needs: ['namespace', 'reservation', 'pod'],
+    async run(w) {
+      const { page, fx } = w;
+      const opts = { heading: `Reclaim now ${fx.namespace}/${fx.reservation}?`, says: /cannot be undone/, button: 'Reclaim now' };
+      let mine = await openActions(w, fx.namespace, fx.reservation);
+      const ask = await w.destructive('Reclaim now', () => mine.getByRole('link', { name: /^Reclaim now/ }).click(), opts);
+      await w.see(page.locator('.alert-danger'), /pods listed are stopped now/, 'the red alert');
+      await w.see(page.locator('ul.pod-list'), fx.pod, 'the pod on the page');
+      await ask.cancel();
+      mine = await openActions(w, fx.namespace, fx.reservation);
+      const again = await w.destructive('Reclaim now', () => mine.getByRole('link', { name: /^Reclaim now/ }).click(), opts);
+      await page.getByLabel('Reason').fill('workflow suite');
+      await again.confirm();
+      await toast(w, 'Reservation reclaimed: its pods are being stopped.');
+    },
+  },
+
+  {
+    // A8: make a Timed reservation Lifetime directly.
+    id: 'A-make-lifetime',
+    persona: 'admin',
+    needs: ['namespace', 'reservation'],
+    async run(w) {
+      const { page, fx } = w;
+      let mine = await openActions(w, fx.namespace, fx.reservation);
+      await w.click(mine.getByRole('link', { name: /^Make Lifetime/ }), 'Make Lifetime…');
+      await w.see(h1(w), `Make ${fx.namespace}/${fx.reservation} Lifetime?`, 'the heading of the page that asks');
+      await w.click(page.getByRole('link', { name: 'Keep it Timed' }), 'Keep it Timed');
+      mine = await openActions(w, fx.namespace, fx.reservation);
+      await w.click(mine.getByRole('link', { name: /^Make Lifetime/ }), 'Make Lifetime…');
+      const make = page.getByRole('button', { name: 'Make Lifetime', exact: true });
+      w.must(await make.isEnabled(), 'Make Lifetime is disabled: the team has no lifetime limit');
+      await w.click(make, 'Make Lifetime');
+      await toast(w, 'Made Lifetime.');
+    },
+  },
+
+  {
+    id: 'A-past',
+    persona: 'admin',
+    needs: ['namespace', 'poolSlice'],
+    async run(w) {
+      const { page, fx } = w;
+      await w.goto('/admin/past', { label: 'open Past reservations' });
+      await w.see(h1(w), 'Past reservations', 'the page heading');
+      await page.getByLabel('Namespace', { exact: true }).fill(fx.namespace);
+      await page.getByLabel('Pool', { exact: true }).selectOption(fx.poolSlice);
+      await w.click(page.getByRole('button', { name: 'Filter' }), 'Filter');
+      const q = new URL(page.url()).searchParams;
+      w.check(q.get('namespace') === fx.namespace && q.get('pool') === fx.poolSlice && q.has('month'), 'the filters are not in the URL');
+      await w.see(page.locator('main'), /No reservation matches the filters\.|Ended/, 'the table or its empty line');
+    },
+  },
+
+  {
+    // A12 saves, A13 asks before a change that switches something off.
+    id: 'A-pool-settings',
+    persona: 'admin',
+    needs: ['poolSlice'],
+    async run(w) {
+      const { page, fx } = w;
+      await w.goto('/admin/pools', { label: 'open Pools and cards' });
+      const card = poolCard(w, fx.poolSlice);
+      const name = `Workflow ${Date.now() % 100000}`;
+      await card.getByLabel('Display name').fill(name);
+      await w.click(card.getByRole('button', { name: /^Save / }).first(), 'Save the pool');
+      await toast(w, 'Pool saved.');
+      await w.see(poolCard(w, fx.poolSlice).locator('h3').first(), name, 'the new name of the pool');
+      await poolCard(w, fx.poolSlice).getByLabel('Pool enabled').uncheck();
+      const ask = await w.destructive('Disable the pool', () => poolCard(w, fx.poolSlice).getByRole('button', { name: /^Save / }).first().click(), {
+        heading: /^Change pool/,
+        says: /pool/i,
+        button: 'Save',
+      });
+      await ask.cancel();
+      await w.goto('/admin/pools', { label: 'open Pools and cards again' });
+      w.check(await poolCard(w, fx.poolSlice).getByLabel('Pool enabled').isChecked(), 'the pool is disabled although Cancel was pressed');
+    },
+  },
+
+  {
+    // A14: add a price entry and remove it.
+    id: 'A-price',
+    persona: 'admin',
+    needs: ['poolSlice'],
+    async run(w) {
+      const { page, fx } = w;
+      await w.goto('/admin/pools', { label: 'open Pools and cards' });
+      const open = () => poolCard(w, fx.poolSlice).locator('summary', { hasText: 'price entries of' });
+      await w.click(open(), 'open the price entries');
+      const card = poolCard(w, fx.poolSlice);
+      await card.getByLabel('Cost per GB-hour (cost units)').fill('0.55');
+      await w.click(card.getByRole('button', { name: 'Add price entry' }), 'Add price entry');
+      await toast(w, 'Price entry added.');
+      const remove = poolCard(w, fx.poolSlice).getByRole('button', { name: /Remove/ });
+      if (!(await remove.count())) await w.click(open(), 'open the price entries');
+      await w.click(remove.first(), 'Remove the entry');
+      await toast(w, 'Entry removed.');
+    },
+  },
+
+  {
+    // A15 and A16: put a card in maintenance, then clear it through its confirmation.
+    id: 'A-maintenance',
+    persona: 'admin',
+    needs: ['poolSecond'],
+    async run(w) {
+      const { page, fx } = w;
+      await w.goto('/admin/pools', { label: 'open Pools and cards' });
+      const open = () => poolCard(w, fx.poolSecond).locator('summary', { hasText: 'maintenance of' });
+      await w.click(open(), 'open the maintenance of the pool');
+      const card = poolCard(w, fx.poolSecond);
+      const target = card.getByLabel('Card or node');
+      const options = await target.locator('option').allInnerTexts();
+      const i = options.findIndex((o) => /^Card/.test(o.trim()));
+      w.must(i >= 0, `the maintenance form offers no card: ${JSON.stringify(options)}`);
+      await target.selectOption({ index: i });
+      const when = new Date(Date.now() + 2 * 3600_000).toISOString().slice(0, 16);
+      await card.getByLabel(/^In maintenance from/).fill(when);
+      await w.click(card.getByRole('button', { name: 'Put in maintenance' }), 'Put in maintenance');
+      await toast(w, 'Card put in maintenance.');
+      await w.goto('/inventory', { label: 'open the inventory' });
+      await w.see(page.locator('main'), /Maintenance from/, 'the maintenance label on the card');
+
+      await w.goto('/admin/pools', { label: 'open Pools and cards' });
+      const clear = () => poolCard(w, fx.poolSecond).getByRole('button', { name: /^Clear the maintenance/ });
+      if (!(await clear().isVisible())) await w.click(open(), 'open the maintenance of the pool');
+      const ask = await w.destructive('Clear the maintenance', () => clear().click(), { heading: /^Clear the maintenance of/, says: /\S/, button: 'Clear' });
+      await ask.cancel();
+      if (!(await clear().isVisible())) await w.click(open(), 'open the maintenance of the pool');
+      const again = await w.destructive('Clear the maintenance', () => clear().click(), { heading: /^Clear the maintenance of/, says: /\S/, button: 'Clear' });
+      await again.confirm();
+      await toast(w, 'Maintenance cleared.');
+    },
+  },
+
+  {
+    // A17 and A18.
+    id: 'A-usage',
+    persona: 'admin',
+    needs: [],
+    async run(w) {
+      const { page } = w;
+      await w.goto('/admin/billing', { label: 'open the old address /admin/billing' });
+      w.must(new URL(page.url()).pathname === '/admin/usage', `/admin/billing led to ${new URL(page.url()).pathname}, not /admin/usage`);
+      await w.see(h1(w), 'Usage and billing', 'the page heading');
+      for (const title of ['Capacity and idle memory', 'GB-hours this month', 'Demand', 'Reservations started and ended']) {
+        w.check((await page.getByRole('heading', { name: title }).count()) === 1, `no card "${title}"`);
+      }
+      await w.see(page.getByRole('heading', { name: /Consumption and cost/ }), 'all teams', 'the report heading');
+      w.check(/UTC/.test(await page.locator('main').innerText()), 'the charts do not say UTC');
+      await w.click(page.getByRole('button', { name: 'Show report' }), 'Show report');
+      await w.act('Export CSV', () => page.getByRole('link', { name: 'Export CSV' }).click(), { scan: false });
+      await w.act('Export JSON', () => page.getByRole('link', { name: 'Export JSON' }).click(), { scan: false });
+    },
+  },
+
+  {
+    // A19, A20 and A21: Settings, and the MIG card. A MIG switch is opened and left, never confirmed.
+    id: 'A-settings',
+    persona: 'admin',
+    needs: [],
+    async run(w) {
+      const { page } = w;
+      await w.goto('/admin/settings', { label: 'open Settings' });
+      for (const title of ['Keys in force', 'Service levels', 'New pools', 'Idle reservations', 'New reservations', 'MIG mode', 'Billing', 'Preview other keys']) {
+        w.check((await page.getByRole('heading', { name: title, exact: true }).count()) === 1, `Settings has no card "${title}"`);
+      }
+      const card = page.locator('section.card', { has: page.getByRole('heading', { name: 'MIG mode', exact: true }) });
+      const sw = card.getByRole('link', { name: /^Switch to / });
+      if (!(await sw.count())) {
+        // A20: the portal administrator has no right to the switch.
+        w.check(/Read-only/.test(await card.innerText()), 'the MIG card is not read only');
+        await w.goto('/admin/settings/mig?mode=Dynamic', { label: 'open the MIG switch by its address', expect: [403] });
+        w.check(w.lastStatus === 403, `the MIG switch without the right answered ${w.lastStatus}, not 403`);
+        return;
+      }
+      // A21: with the right, the page that asks.
+      const target = (await sw.innerText()).match(/Switch to (\w+)/)[1];
+      await w.click(sw, 'Switch to ' + target);
+      await w.see(h1(w), `Switch the MIG mode to ${target}?`, 'the heading of the MIG page');
+      if (target === 'Dynamic') {
+        const ack = page.getByLabel('I understand Dynamic MIG is a Technology Preview, not for production');
+        w.check(!(await ack.isChecked()), 'the acknowledgment of the Technology Preview is ticked beforehand');
+      }
+      const keep = page.getByRole('link', { name: /^Keep / });
+      w.must(await keep.isVisible(), 'no link Keep… on the MIG page');
+      await w.click(keep, 'Keep the mode');
+      w.must(new URL(page.url()).pathname === '/admin/settings', 'Keep did not return to Settings');
+    },
+  },
+
+  {
+    // A22.
+    id: 'A-guide',
+    persona: 'admin',
+    needs: [],
+    async run(w) {
+      const { page } = w;
+      await w.goto('/help', { label: 'open Help' });
+      await w.click(page.getByRole('link', { name: 'Administrator guide' }), 'open the administrator guide');
+      w.must(new URL(page.url()).pathname === '/admin/guide', 'the link did not open /admin/guide');
+      w.check(((await h1(w).innerText()) ?? '').trim().length > 0, 'the administrator guide has no heading');
+      await w.goto('/admin/guide#how-deleting-and-expiry-work', { label: 'open an anchor of the guide' });
+      w.check((await page.locator('[id="how-deleting-and-expiry-work"]').count()) === 1, 'the anchor how-deleting-and-expiry-work is missing');
+    },
+  },
+
+  {
+    // A24: the inventory of an administrator names nodes.
+    id: 'A-inventory',
+    persona: 'admin',
+    needs: [],
+    async run(w) {
+      await w.goto('/inventory', { label: 'open the inventory' });
+      await w.see(w.page.locator('main'), / on node /, 'a node name on a card line');
+    },
+  },
+];

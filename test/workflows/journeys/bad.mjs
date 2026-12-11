@@ -12,20 +12,24 @@ const postForm = (w) => w.page.locator('form[method="post"][action="/assign"]');
 // browser's developer tools does: client-side checks off, a value no list
 // offers, a number field that holds text. "duration" names whichever of Days
 // or Duration the GPU type uses.
-async function tamper(w, changes) {
+export async function tamper(w, changes) {
   await postForm(w).evaluate((form, ch) => {
     form.noValidate = true;
     for (const [key, value] of Object.entries(ch)) {
       const name = key === '__duration' ? (form.elements.namedItem('days') ? 'days' : 'duration') : key;
       const el = form.elements.namedItem(name);
-      if (el.tagName === 'SELECT') el.add(new Option(value, value));
+      if (el.tagName === 'SELECT') {
+        for (const o of el.options) o.disabled = false;
+        el.add(new Option(value, value));
+      }
       if (el.type === 'number') el.type = 'text';
       el.value = value;
+      if (el.tagName === 'SELECT') el.selectedIndex = el.options.length - 1;
     }
   }, changes);
 }
 
-const assign = (w, label, expect) =>
+export const assign = (w, label, expect) =>
   w.act(label, () => postForm(w).getByRole('button', { name: 'Assign GPU' }).click(), { expect });
 
 export const journeys = [
