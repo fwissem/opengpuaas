@@ -10,10 +10,12 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
 
 	"k8s.io/apimachinery/pkg/util/validation"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/internal/auth"
 )
@@ -221,14 +223,73 @@ func (m *mutatingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Except one the rate limit refused (429): it never reached the API.
 	rec := &statusRecorder{ResponseWriter: w}
 	w = rec
+	mark := &writeMark{}
 	defer func() {
 		if rec.code != http.StatusTooManyRequests {
 			s.dropListings()
 			s.inventory.Expire()
 		}
+		// F8: a request refused before any write to the API (validation, a
+		// refused value) gives its token back, so a person fixing typos is
+		// not locked out. A write that failed at the API, or a page that
+		// answered 2xx or 3xx, keeps it; so does a 429.
+		if mark.key != "" && !mark.wrote.Load() && rec.code >= http.StatusBadRequest && rec.code != http.StatusTooManyRequests {
+			s.limiter.refund(mark.key)
+		}
 	}()
 	handled = true
-	m.h(w, r.WithContext(auth.WithIdentity(r.Context(), id)), id, freshView{checker: s.checker, namespaces: s.namespaces})
+	ctx := context.WithValue(auth.WithIdentity(r.Context(), id), writeMarkKey{}, mark)
+	m.h(w, r.WithContext(ctx), id, freshView{checker: s.checker, namespaces: s.namespaces})
+}
+
+// writeMark follows one state-changing request: key is the bucket of the
+// per-identity limit (allowWrite) the request took a token from, wrote is set
+// when the request sent a write to the API (markWrite).
+type writeMark struct {
+	key   string
+	wrote atomic.Bool
+}
+
+type writeMarkKey struct{}
+
+// markWrite records that the request of ctx is about to write to the API. It
+// runs before the call: a write the API refused still reached it.
+func markWrite(ctx context.Context) {
+	if m, ok := ctx.Value(writeMarkKey{}).(*writeMark); ok {
+		m.wrote.Store(true)
+	}
+}
+
+// markingKube is the Kube of the portal's writes: it marks the request before
+// each write. Reads pass through.
+type markingKube struct{ Kube }
+
+func (k markingKube) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+	markWrite(ctx)
+	return k.Kube.Create(ctx, obj, opts...)
+}
+
+func (k markingKube) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
+	markWrite(ctx)
+	return k.Kube.Delete(ctx, obj, opts...)
+}
+
+func (k markingKube) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+	markWrite(ctx)
+	return k.Kube.Patch(ctx, obj, patch, opts...)
+}
+
+func (k markingKube) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
+	markWrite(ctx)
+	return k.Kube.Update(ctx, obj, opts...)
+}
+
+// markingInstallObject marks the request before the install object's patch.
+type markingInstallObject struct{ InstallObjectClient }
+
+func (c markingInstallObject) Patch(ctx context.Context, token string, patch []byte) error {
+	markWrite(ctx)
+	return c.InstallObjectClient.Patch(ctx, token, patch)
 }
 
 // allowFreshReview takes a token from the bucket a write counts against

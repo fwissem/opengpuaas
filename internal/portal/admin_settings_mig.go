@@ -118,7 +118,13 @@ func (c userInstallObject) Patch(ctx context.Context, token string, patch []byte
 
 // SetInstallObjectClient sets how the MIG switch reads and writes the install
 // object; without one the card stays read-only and the switch answers 503.
-func (s *Server) SetInstallObjectClient(c InstallObjectClient) { s.installObject = c }
+func (s *Server) SetInstallObjectClient(c InstallObjectClient) {
+	if c == nil {
+		s.installObject = nil
+		return
+	}
+	s.installObject = markingInstallObject{c}
+}
 
 // ClusterVersion returns the cluster's Kubernetes version, the gitVersion of
 // GET /version.
