@@ -311,6 +311,16 @@ export class Checker {
     if (f.current > 1) this.note(`${f.path}: ${f.current} menu entries with aria-current="page"`);
   }
 
+  // setTheme sets the theme as a person does, with the theme button when the
+  // page has one (the choice is also stored), else by the root class.
+  async setTheme(dark) {
+    const isDark = () => this.page.evaluate(() => document.documentElement.classList.contains('pf-v6-theme-dark'));
+    if ((await isDark()) === dark) return;
+    const button = this.page.locator('#theme-switch');
+    if (await button.isVisible().catch(() => false)) await button.click();
+    if ((await isDark()) !== dark) await this.page.evaluate((d) => document.documentElement.classList.toggle('pf-v6-theme-dark', d), dark);
+  }
+
   // ---- axe --------------------------------------------------------------
 
   // scan runs axe-core over the page in both themes. A page is scanned once
@@ -327,16 +337,18 @@ export class Checker {
       if (!(await this.page.evaluate(() => Boolean(window.axe)))) await this.page.evaluate(this.axeSource);
       for (const theme of ['dark', 'light']) {
         await this.page.emulateMedia({ colorScheme: theme });
-        await this.page.evaluate((t) => document.documentElement.classList.toggle('pf-v6-theme-dark', t === 'dark'), theme);
+        await this.setTheme(theme === 'dark');
+        await this.page.waitForTimeout(700); // colour transitions of the theme change must end before axe measures
         const violations = await this.page.evaluate(() => window.axe.run(document, { resultTypes: ['violations'] }).then((r) => r.violations));
         for (const v of violations) {
           for (const n of v.nodes) {
             const target = n.target.join(' ');
-            this.axeResults.push({ step: label, url, theme, rule: v.id, impact: v.impact, help: v.help, target });
+            const why = (n.any[0]?.message ?? '').slice(0, 160);
+            this.axeResults.push({ step: label, url, theme, rule: v.id, impact: v.impact, help: v.help, target, why });
             const id = `${v.id}|${target}`;
             if (this.axeFail.has(v.impact) && !seen.has(id)) {
               seen.add(id);
-              this.record('axe', `${url} (${theme}): ${v.id}, ${v.impact}: ${v.help}; ${target}`);
+              this.record('axe', `${url} (${theme}): ${v.id}, ${v.impact}: ${v.help}; ${target}; ${why}`);
             }
           }
         }
@@ -345,7 +357,7 @@ export class Checker {
       this.record('axe', `axe-core could not run on ${url}: ${String(err.message).slice(0, 200)}`);
     } finally {
       await this.page.emulateMedia({ colorScheme: wasDark ? 'dark' : 'light' }).catch(() => {});
-      await this.page.evaluate((d) => document.documentElement.classList.toggle('pf-v6-theme-dark', d), wasDark).catch(() => {});
+      await this.setTheme(wasDark).catch(() => {});
     }
   }
 

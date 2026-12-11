@@ -83,6 +83,7 @@ type workflowReport struct {
 		FailingStep string `json:"failingStep"`
 		Failures    []struct {
 			Check   string `json:"check"`
+			Finding string `json:"finding"`
 			Step    string `json:"step"`
 			Message string `json:"message"`
 		} `json:"failures"`
@@ -410,7 +411,7 @@ func reportWorkflowFailures(t *testing.T, dir string) {
 				t.Errorf("... %d more in the report", len(j.Failures)-i)
 				break
 			}
-			t.Errorf("[%s] %s: %s", f.Check, f.Step, f.Message)
+			t.Errorf("[%s %s] %s: %s", f.Check, f.Finding, f.Step, f.Message)
 		}
 	}
 }
