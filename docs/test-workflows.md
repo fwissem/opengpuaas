@@ -1,0 +1,197 @@
+# Workflow catalogue for the scripted browser suite
+
+This file lists every user journey the browser suite in `test/workflows` walks. It is the source for the suite: each journey gives the page, the controls by their visible label, and the result to expect. Labels are copied from `internal/portal/ui/templates/*.html` and `internal/portal/*.go`. When a label here and the page differ, the page wins and this file is wrong: fix it.
+
+A line that starts with **GAP** marks a difference between the guides (`docs/user-guide.md`, `docs/admin-guide.md`) and the portal. The suite does not test a GAP behaviour as if it existed.
+
+## 1. Personas and fixtures
+
+| Persona | E2E user | What it needs | Sees |
+|---|---|---|---|
+| Team user | `alice` | A namespace with a team label and the level `default`, and an `edit` binding for alice in it (e2e helpers `newTestNamespace`, `labelTeam`, `grantEdit`). | Inventory, My namespaces, Reserve a GPU, Billing, Help. `/admin/*` answers 404. |
+| Team admin | none | Does not exist. See GAP-1. | - |
+| Administrator | `gpu-admin` | The binding `opengpuaas-admin` (`scripts/grant-admin.sh`, e2e helper `bindPortalAdmin`). This is a portal administrator, not a cluster administrator. | The menu group **Administration**: Home, Reservations, Teams and namespaces, Pools and cards, Usage and billing, Settings; plus Approvals (by the bell or Home). |
+| Administrator who may switch the MIG mode | `gpu-admin` plus a cluster role | Rights to patch the `OpenGPUaaS` named `cluster` and to escalate ClusterRoles (the e2e test `TestPortalSwitchesMIGMode` binds them for its duration). Without them the MIG card is read only. | The button **Switch to Dynamic…** or **Switch to Static…** on Settings. |
+
+Both users log in through the OAuth login form of the cluster (the suite reuses the login helper idea of `test/e2e/portal_test.go`). The password comes from the environment, never from this file.
+
+Simulated pools (`hack/sim-driver`, static MIG layout, the default):
+
+| Pool (raw name) | Model | Cards | Slices the pool offers |
+|---|---|---|---|
+| `gpu-a.example.com` | SIM-A-80GB | 2 | 20 GB slices, 4 per card, 8 in all |
+| `gpu-b.example.com` | SIM-B-80GB | 2 | card 1: two 40 GB slices; card 2: one 80 GB slice |
+| `gpu-c.example.com` | SIM-C-80GB | 2 | whole cards only (one node), 1 or 2 cards |
+
+The pages show the readable pool title; the raw name sits under **Raw name**. The suite reads titles from the page and never hard-codes them.
+
+Fixture names used below:
+
+- **NS-ok**: namespace with team label, level `default`, alice may edit, no reservation, team quota large enough (for example 80 GB on pool A).
+- **NS-noteam**: namespace alice may edit, no team label.
+- **NS-nolevel**: namespace with a team label and no level label.
+- **NS-other**: namespace of another team that alice may not use.
+- **Q20**: team quota of 20 GB on pool A (the pool's `teamQuota`, or a `GPUTeam` object), so one 20 GB slice fills it.
+- **FULL-A**: every slice of pool A held by reservations of other teams.
+- **R-reserved**: one Timed reservation of alice in NS-ok, status Reserved.
+- **R-expired**: a Timed reservation past its end date, before its deletion date.
+- **R-lifetime-req**: a Lifetime request of alice, waiting.
+- **R-consumer**: R-reserved with a pod that names its claim (shows under **Pods using it**).
+- **R-idle**: a Timed reservation flagged Idle (needs the sim activity component).
+- **No standing reservation** of any owner in the pools (the e2e suite needs empty pools; check before a run).
+
+Time-dependent states (expired, idle, maintenance) are made by editing the object through the API, as the e2e tests do, never by waiting.
+
+## 2. Journeys
+
+Page paths are on the portal host. "Click X" means the link or button with that visible name. "Expect" lists what the suite asserts. **Confirm** says whether the action goes through a confirmation page.
+
+### 2.1 Team user (alice)
+
+| ID | Start page | Steps | Expect | Confirm | Fixture |
+|---|---|---|---|---|---|
+| U1 | `/` | Open the portal root. | Lands on `/inventory`; heading **Inventory**; menu entry **Inventory** has `aria-current="page"`. | no | NS-ok |
+| U2 | `/inventory` | Read the four tiles; open **Driver and raw names** on a pool; click **Refresh** next to "Built ...". | Tiles **Cards**, **Free slices**, **In use**, **My team quota**; one card per pool with a chip such as "N slices free"; **Refresh** goes to `/inventory?refresh=1` and keeps the heading. Alice sees no node name (admin only). | no | NS-ok |
+| U3 | `/inventory` | Look at a pool with no free slice. | Chip **Full**. No raw names of other teams: other teams' slices read "in use". | no | FULL-A |
+| U4 | `/assign` | Reserve a slice (pool A). Choose the namespace in **Namespace** (a text line when alice has one namespace). Under **GPU type** pick the pool radio, click **Show sizes**. In step "2. Request" pick **Size** `20 GB`, keep the duration, click **Assign GPU**. | 303 to `/assign?namespace=...&reserved=NAME`. Alert "Reservation requested: NAME, 20 GB in namespace NS." with a status label and the link **See it on My namespaces**. Following the link shows NAME on `/namespaces` with status Pending, then Reserved. | no (creates) | NS-ok, pool A free |
+| U5 | `/assign` | Same as U4 with a **Name (optional)** under **More options** (`my-gpu`). | The alert and My namespaces use the name `my-gpu`. | no | NS-ok |
+| U6 | `/assign` | Reserve a whole card (pool C): choose pool C, **Show sizes**, **Cards** = `1 card`, **Assign GPU**. | Alert says "1 whole card"; on My namespaces the facts read "1 card". The page says whole cards sit on one node. | no | NS-ok, pool C free |
+| U7 | `/namespaces` | On R-reserved open the details **Use it in a pod**. | The snippet (`pre.snippet`, id `pod-...`) holds `resourceClaimName: gpur-<name>` and `resources: claims:`. With script a **Copy** button shows. Link **More examples** goes to `/help#examples-that-use-your-reservation`. Before Reserved, the page says "Use it in a pod: shown once the reservation is Ready to use." | no | R-reserved |
+| U8 | `/help` | Click **More examples** or scroll to "Examples that use your reservation". | The notebook pod (image `<your-registry>/<jupyter-notebook-image>:<tag>`, port 8888) and the vLLM and Triton pods are on the page. The portal shows no notebook action of its own. See GAP-2. | no | none |
+| U9 | `/namespaces` | On R-reserved fill **Days to add** with `1`, click **Add days**. | 303 to `/namespaces`; toast "Reservation extended."; the timeline end date moves by one day. | no (adds time) | R-reserved, level maximum above the current end |
+| U10 | `/namespaces` | Same with more days than the bound shown next to the field. | The field has `max`; the browser blocks it. With the attribute removed in the page, the portal must answer with a message page and leave the reservation unchanged. | no | R-reserved |
+| U11 | `/namespaces` | Extend an expired reservation: **Days to add**, **Add days**. | Toast "Reservation extended."; status returns to Reserved after a few seconds; the alert "Ending: this reservation's time is over..." goes. | no | R-expired |
+| U12 | `/namespaces` | On R-reserved click **Release…**. | GET `/namespaces/NS/assignments/NAME/release?uid=...`. Heading "Release NS/NAME?"; facts **Reservation**, **Namespace**, **Pool and slice**; alert "The GPU is freed at once; this cannot be undone." (with pods: lists them under **Pods using it** and says the GPU goes back when they stop). Buttons **Release** and link **Cancel**. | yes, page "Release NS/NAME?" | R-reserved |
+| U13 | release page of U12 | Click **Cancel**. | Back on `/namespaces`; the reservation is unchanged. | - | R-reserved |
+| U14 | release page of U12 | Click **Release**. | 303 to `/namespaces`; toast "Reservation released."; status Releasing, then the row goes and the slice shows free on `/inventory`. | yes | R-reserved |
+| U15 | release page with pods | Same with R-consumer. | The page lists the pod; alert warns the pods keep the GPU until they stop; the row shows "Pods stopped on" a date. | yes | R-consumer |
+| U16 | `/assign` | Reserve a size with no free slice (FULL-A): choose pool A, the size. | The size line reads "(0 of N free...)" and a muted line says how many wait. **Assign GPU** still works. Alert "Reservation requested" plus "That GPU type is full, so it is waiting: it joined the waiting list (best effort)". My namespaces shows status Waiting and "position N, best effort". | no | FULL-A |
+| U17 | `/namespaces` | Request Lifetime on a Timed reservation: click **Request Lifetime**. | Toast "Lifetime requested: waiting for approval, it runs to its end date meanwhile."; the timeline shows the request; the button is gone. | no | R-reserved |
+| U18 | `/assign` | Tick **Request Lifetime** under **More options**, **Assign GPU**. | The alert shows the new reservation; My namespaces shows the Lifetime request waiting. | no | NS-ok |
+| U19 | `/namespaces` | Look at a reservation with under 3 days left. | The timeline or chip "Ends in ..." shows; the alert "Ending: ..." appears once expired. Warning banner (`.alert-warning`) names the release or stop date. | no | reservation ending soon |
+| U20 | `/namespaces` | Idle warning: open R-idle. | The row shows the Idle chip and a banner with the release date (alert-warning). Charts block "Usage" is present. | no | R-idle |
+| U21 | `/namespaces` | In **Usage** click **Last 14 days**, then **Last 24 hours**. | URL `/namespaces?range=14d#anchor`, then `range=24h`; the link of the active range has `aria-current="page"`; charts redraw. | no | R-reserved with history |
+| U22 | `/namespaces` | Open **Past reservations** on a namespace. | The details open; a table with columns Name, GPU type and slice, From, To, Ended; or "No reservation of this namespace ended this month or last month." | no | NS-ok |
+| U23 | `/billing` | Pick **Month**, **Group by**, click **Show report**. | URL carries `month` and `group`; heading "Consumption and cost, team X"; a table with Reserved GB-hours and Cost units, or the empty state "Nothing was reserved in this month." | no | NS-ok with usage |
+| U24 | `/billing` | Click **Export CSV**, **Export JSON**. | A file downloads (`download` attribute); status 200. | no | NS-ok |
+| U25 | `/namespaces` | On a namespace with a team read **GPU limit of team X**. | Table columns GPU type, Access, Team used, Limit, Remaining, "Lifetime: used of limit"; at the limit the text "Limit reached: no new reservation of this GPU type until the team frees some". | no | Q20 filled |
+| U26 | `/namespaces` | Open NS-noteam. | Card with chip **No team yet**, the text "This namespace cannot get GPUs yet: ask a cluster administrator to give it a team." and no quota table and no reserve button. | no | NS-noteam |
+| U27 | any page | Click **Switch to light theme**, reload, then **Switch to dark theme**. | `html` class changes between `pf-v6-theme-dark` and the light theme; the choice survives reload; the button label flips. | no | none |
+| U28 | any page | Click **Sign out**. | Page "Sign out" with **Sign out of the portal** and the link **Stay signed in**; **Stay signed in** goes to `/inventory`; **Sign out of the portal** shows "Signed out" and **Continue**. | yes (page "Sign out") | none |
+| U29 | `/help` | Read the page. | Heading from the user guide; link **Administrator guide** is absent for alice. | no | none |
+
+Renewal by the user: see GAP-3.
+
+### 2.2 Team admin
+
+GAP-1: neither guide nor portal has a team admin. A team has no role of its own: Lifetime approval, team quota and namespace labels are for the portal administrator only. The journeys below run as `gpu-admin` and act for a team. T4 shows that a team user is refused.
+
+| ID | Start page | Steps | Expect | Confirm | Fixture |
+|---|---|---|---|---|---|
+| T1 | bell in the top bar | Click the bell (name "N Lifetime request(s) waiting") or open `/admin/approvals`. Find the row `NS/NAME`, click **Approve**. | 303 to Approvals; toast "Lifetime approved."; the row is gone; the user's My namespaces shows Lifetime. | no (grants) | R-lifetime-req, team lifetime limit at least the size |
+| T2 | `/admin/approvals` | Row with limit 0: **Approve** is disabled; click **Set a lifetime limit**. | Opens the team's form on that pool with **Lifetime limit override (GB of GPU memory)** prefilled; **Save** returns to Approvals. | no | R-lifetime-req, limit 0 |
+| T3 | `/admin/approvals` | Fill **Reason, the requester reads it; the refusal is final** with `no capacity`, click **Refuse**. | Toast "Lifetime refused." (info); the reservation keeps running as Timed; alice's My namespaces shows the reason. Empty reason: browser blocks (`required`). | the reason is the confirmation (no page) | R-lifetime-req |
+| T4 | `/admin/approvals` as alice | Open `/admin/approvals`, `/admin`, `/admin/teams-namespaces`. | Each answers 404, heading "Not found", link "Back to the inventory". No admin menu. | no | alice |
+| T5 | `/admin/teams-namespaces` | Click the team link, or **Team settings**. Set **Quota override (GB of GPU memory)** to a higher value on a pool, click **Save <pool title>**. | URL `/admin/teams/TEAM`; toast "Team saved."; the quota bar of the team on the list moves. | no (raises) | team with a GPUTeam |
+| T6 | `/admin/teams/TEAM` | Lower the **Quota override** below what the team holds, click **Save <pool>**. | A page "Change pool X for team T?" with the effects and "It can be undone: set the values back. Nothing running is stopped by this change."; button **Save**, link **Cancel**. **Save** writes; toast "Team saved." | yes | team holding more than the new value |
+| T7 | `/admin/teams/TEAM` | Untick **GPU for team TEAM**, click **Save**. | Page "Switch team TEAM off?", button **Switch off**; after it, chip **GPU off**. Tick again and **Save** goes through at once (no page). | yes (off) | team with GPUTeam |
+| T8 | `/admin/teams/TEAM` | Click **Switch every pool off**; later **Switch every pool on**. | Off: page "Switch every pool off for team TEAM?", button **Switch every pool off**. On: no page, toast. | yes (off only) | team with pools |
+| T9 | `/admin/teams/TEAM` | Click **Use the pool defaults** on a pool with an override. | Page "Use the pool defaults of POOL for team TEAM?", button **Use the pool defaults** when the values go down; otherwise it goes through. | yes when it lowers | override present |
+| T10 | `/admin/teams-namespaces` | In the row of a namespace set **Team of NS** to a known team and **Level of NS**, click **Save**. | Toast "Namespace updated."; the row shows the team and level. | no (raises) | NS without a level, label rights |
+| T11 | `/admin/teams-namespaces` | Change **Team of NS** to another team on a namespace that holds reservations, click **Save**. | Page "Move namespace NS to team T?" with the held reservations; tick **I have read this and want to move the reservations**, click **Save**; link **Cancel** returns. | yes | namespace with a reservation |
+| T12 | `/admin/teams-namespaces` | Lower **Level of NS** (for example `gold` to `default`), **Save**. | Page "Lower the level of namespace NS?", button **Lower the level**. | yes | NS at `gold` |
+
+### 2.3 Administrator (gpu-admin)
+
+| ID | Start page | Steps | Expect | Confirm | Fixture |
+|---|---|---|---|---|---|
+| A1 | `/admin/home` | Open **Home**. | Heading **Administration**; cards "Needs your action" (rows with a count and a button such as **Review requests**, **Open pools**) and "Now"; link "Lifetime requests (Approvals)". Menu **Home** is current. | no | any |
+| A2 | `/admin` | Open **Reservations**; choose **Namespace** and **Phase** in the filters, click **Filter**. | URL `/admin?namespace=...&phase=...`; "Showing N of M"; rows filtered; "No reservation matches the filters." when none. | no | R-reserved |
+| A3 | `/admin` | Click a row's name link; open the row menu **Actions**. | The detail row (id `detail-...`) shows Device and card, Pods, Duration; the menu lists **Delete…**, **Make Lifetime…**, **Reclaim now…** as the state allows. Renew field **New duration from creation**. | no | R-reserved |
+| A4 | `/admin` | **Actions**, **New duration from creation** longer, click **Renew**. | Toast "Reservation renewed."; end date moves. | no | R-reserved |
+| A5 | `/admin` | Same with a shorter duration. | Page "Shorten reservation NS/NAME?", button **Shorten**, text that it can be undone by renewing. | yes | R-reserved |
+| A6 | `/admin` | **Actions**, **Delete…**. | GET `/admin/assignments/NS/NAME/delete?uid=...`; heading "Delete NS/NAME?"; same facts and warning as the user's release page; **Delete** and **Cancel**. **Delete** gives the reservation up; toast shows. | yes | R-reserved |
+| A7 | `/admin` | **Actions**, **Reclaim now…** on R-consumer. | GET `.../reclaim?uid=...`; red alert "The pods listed are stopped now... this cannot be undone."; field **Reason** required; button **Reclaim now**. After it: toast "Reservation reclaimed: its pods are being stopped."; the user sees "Reclaimed now: <reason>". Past table later shows **Reclaimed**. | yes | R-consumer |
+| A8 | `/admin` | **Actions**, **Make Lifetime…** on a Timed reservation. | Page "Make NS/NAME Lifetime?" with the facts, **Make Lifetime**, **Keep it Timed**. Toast "Made Lifetime." The button is disabled when the team limit is 0 (a **Set a lifetime limit** link shows). | page shown (a grant) | R-reserved with requester |
+| A9 | `/admin/past` | Pick **Month**, type **Namespace**, pick **Team** and **Pool**, click **Filter**. | URL carries the filters; table Namespace / name, Team, Pool and slice, From, To, Ended, Duration. | no | ended reservations |
+| A10 | `/admin/teams-namespaces` | Read the teams and namespaces table. | Columns Team or namespace, Team and status, Level, Reservations held, Pools for the team, Quota used of limit, Change. Chips: **Over quota**, **Switched off**, **No team**, **No level**. Team links lead to `/admin/teams/TEAM`. | no | several teams |
+| A11 | `/admin/pools` | Open **Pools and cards**. | Table of pools with a link per pool (`#pool-...`); per pool the cards with slices and the holder's team; "Demand" line with link **How this works**; section "Card models without a pool". | no | pools A-C |
+| A12 | `/admin/pools` | In a pool form change **Display name** and **Quota per team (GB of GPU memory)** upward, click **Save <pool>**. | Toast "Pool saved."; the new name shows. | no | pools |
+| A13 | `/admin/pools` | Untick **Pool enabled**, or lower **Quota per team**, click **Save <pool>**. | Page "Change pool P?", button **Save**, link **Cancel**. | yes | pools |
+| A14 | `/admin/pools` | Open **Advanced settings: price entries of P**; set **Starts at 00:00 UTC on**, **Cost per GB-hour (cost units)**, click **Add price entry**; later **Remove**. | Toasts "Price entry added." and "Entry removed." | no (Remove is one entry; no page) | pools |
+| A15 | `/admin/pools` | Open **Advanced settings: maintenance of P**; choose **Card or node**, set **In maintenance from (UTC; ...)** in the future, click **Put in maintenance**. | Toast "Card put in maintenance."; the card shows the label **Maintenance from ...** on Inventory; a user's reservation on the card shows "Maintenance DATE". | no | pool, future date |
+| A16 | `/admin/pools` | Click **Clear** on the card's maintenance row. | Page "Clear the maintenance of CARD?", button **Clear**; toast "Maintenance cleared." | yes | A15 done |
+| A17 | `/admin/usage` | Open **Usage and billing**; pick **Month**, **Group by**, click **Show report**. | The same report as `/billing`, for all teams (heading "Consumption and cost, all teams"); the cards "Capacity and idle memory", "GB-hours this month", "Demand", "Reservations started and ended" with SVG charts and, under each, a table. Charts say UTC. Exports **Export CSV** and **Export JSON**. | no | usage records |
+| A18 | `/admin/billing` | Open the old address. | 303 to `/admin/usage`. | no | none |
+| A19 | `/admin/settings` | Open **Settings**. | Cards "Keys in force", "Service levels", "New pools", "Idle reservations", "New reservations", "MIG mode", "Billing" (read only, with commands to copy); "Preview other keys" form. | no | none |
+| A20 | `/admin/settings` | With no extra rights: read the card **MIG mode**. | Read only; no **Switch to ...** button; the command for a cluster administrator is shown. Direct `GET /admin/settings/mig?mode=Dynamic` is refused (403 for gpu-admin). | no | gpu-admin only |
+| A21 | `/admin/settings` | With the MIG rights: click **Switch to Dynamic…**. | Page "Switch the MIG mode to Dynamic?" with the pools table and "What the switch does"; **Switch to Dynamic** needs the tick **I understand Dynamic MIG is a Technology Preview, not for production**; link **Keep Static** changes nothing. After the switch: toast "MIG mode set to Dynamic. ..." with link **How to change it**. Switch back to Static at the end of the run. | yes, page "Switch the MIG mode to Dynamic?" | MIG rights; a quiet cluster |
+| A22 | `/admin/guide` | Open the link **Administrator guide** on `/help`. | Heading from the admin guide; anchors such as `#how-deleting-and-expiry-work` work. | no | none |
+| A23 | any admin page | Create a Lifetime request as alice, wait. | The bell with the count and the text " Lifetime request(s) waiting" shows on every page within about 10 seconds; it goes at zero. | no | R-lifetime-req |
+| A24 | `/inventory` | Read as admin. | Card lines add "on node N"; pool empty state links **Set up pools** when there are none. | no | pools |
+
+**Break-glass.** The guide describes removing a stuck claim, allocation pod or finalizer with `oc` only. The portal has no page for it, so the suite has no journey. See GAP-6.
+
+### 2.4 Bad paths
+
+For every row the suite also applies the shared checks of section 3, except that the listed status code is expected (not an error).
+
+| ID | Persona | Start | Steps | Expect | Fixture |
+|---|---|---|---|---|---|
+| B1 | alice | `/assign` | Over quota: with Q20 and one 20 GB slice held, reserve another 20 GB. | The size line says the quota is reached or the form refuses; if posted: 4xx page with "is over its GPU quota", the team's holding, limit and per namespace breakdown. Nothing is queued. Row is not created. | Q20, R-reserved |
+| B2 | alice | `/assign` | No GPU free and team within quota: see U16. A pool alice may not use: the radio is `disabled` with a label (reason) and a muted message. | Joins the waiting list; the disabled radio cannot be chosen. | FULL-A; a pool of a higher level |
+| B3 | alice | `/assign` | Tamper the form fields before **Assign GPU**: change `size` to `13Gi` (not offered); `days` to `0`, `-1`, `99999`, `abc`; `name` to `Bad_Name`; `pool` to a raw name not in the list. | A page or inline error, no reservation: size "does not offer" with the offered sizes (message page or `.field-error`, 4xx); name error "The name must be a DNS label: ..." (422, inline); duration refused with the bound; unknown pool refused. Status codes 400, 403 or 422 are expected here. Nothing is created. | NS-ok |
+| B4 | alice | `/assign` | Tamper `namespace` to a namespace of NS-other. | 403 page titled "Not allowed", text "You are not allowed to do this in namespace X." No reservation. | NS-other |
+| B5 | alice | `/assign` | Tamper `namespace` to NS-noteam. | 422 page "Namespace without a team", text "This namespace cannot get GPUs yet: ask a cluster administrator to give it a team." | NS-noteam |
+| B6 | alice | `/assign` | Tamper `namespace` to NS-nolevel. | 403 page "No access level yet". | NS-nolevel |
+| B7 | alice | `/namespaces` | Tamper the release link: change `NS` to a namespace of NS-other, or `uid` to a wrong value. | Other namespace: 403 "Not allowed" or 404 "Not found". Wrong `uid`: 409 page "Changed since you looked" or 404 "Already released". Nothing is released. | NS-other, R-reserved |
+| B8 | alice | `/namespaces` | Tamper hidden `uid` or `generation` in the **Add days** form, then submit. | 409 page "Changed since you looked": "The reservation changed since you looked at it ... Nothing was done; look at it again." | R-reserved |
+| B9 | alice | `/assign` | Double click on **Assign GPU** (two clicks, no wait). | Expect at most one new reservation per click, and no 5xx. The portal has no client script that disables the button (GAP-4): the suite records the count of new reservations; with a fixed `name`, the second POST gives 409 "You already have a reservation named X in NS; choose another name." | NS-ok |
+| B10 | alice | `/namespaces` | Double click on **Release** on the confirmation page. | The first call releases. The second gives 404 "Already released" or lands on `/namespaces`; never 5xx; no second delete. | R-reserved |
+| B11 | alice | two tabs | Open `/namespaces` in tabs 1 and 2. In tab 1 release the reservation (U14). In tab 2 click **Add days**. | Tab 2: 404 page "Already released" ("This reservation was already released, or it never existed.") with link "Back to My namespaces". | R-reserved |
+| B12 | alice | two tabs | Tab 1: **Add days**. Tab 2 (stale form): **Add days**. | Tab 2 either extends again or answers 409 "Changed since you looked". Never 5xx. The suite records which. | R-reserved |
+| B13 | alice | `/namespaces` | After U9 or U14 (a POST that redirected), press Back, then Reload. | The browser shows `/namespaces` by GET (303 after POST); no "resubmit" dialog; no second change; the toast does not show again after reload (the flash cookie lasts one view). | after U9 |
+| B14 | alice | `/assign` | After U4 reload the page with `reserved=NAME` in the URL. | The alert shows again (read only); no second reservation. | after U4 |
+| B15 | alice | any | Delete the proxy's session cookie (the one the OAuth proxy sets on the portal host) and reload. | The proxy sends the browser to the OAuth login form. Log in: back to the page. A write with a stale session: 403 "Reload the page" or 401 "Sign in again" (title), never a stack trace. | none |
+| B16 | alice | form page | Open `/assign` for a long time (CSRF token stale) or remove the hidden CSRF field, then **Assign GPU**. | 403 page "Reload the page": "This page was open too long, or your session changed." | none |
+| B17 | alice | any | Open `/nope` and `/static/../etc/passwd`. | 404 page "Not found"; link "Back to the inventory". | none |
+| B18 | alice | `/namespaces` | Make many changes quickly (about 30 **Add days** posts). | 429 page "Too many changes" with "Wait a minute and try again." (only if the limit is reached; record). | R-reserved |
+| B19 | alice | `/admin/...` | POST to an admin route (for example `/admin/approvals/NS/NAME/approve`). | 404, no change. | R-lifetime-req |
+| B20 | gpu-admin | `/admin/approvals` | Approve or refuse a request that gpu-admin made himself. | **Refuse** is disabled (`aria-describedby`); the portal refuses a decision by the named requester. | request by gpu-admin |
+| B21 | gpu-admin | `/admin/approvals` | Tamper `uid` or `resourceVersion`, then **Approve**. | Page "Changed since you looked" (409) or "Already released" (404). | R-lifetime-req |
+| B22 | gpu-admin | `/admin/teams/TEAM` | Type `abc`, `-5`, `99999999999` in **Quota override (GB of GPU memory)**, **Save**. | Inline error naming the rule ("Whole GB, at most 1048576"); status 4xx expected; nothing is written. | team |
+| B23 | gpu-admin | `/admin/assignments/NS/NAME/reclaim?uid=...` | Submit with an empty **Reason**. | The browser blocks (`required`). With the check removed: 422, text "Give the reason ...". Nothing is stopped. | R-consumer |
+
+## 3. Shared checks
+
+The suite applies these on every page it opens and after every action. They are implemented once in the suite's base helpers.
+
+1. **A visible effect after every click.** After a click, key press or submit the suite compares the page before and after. It accepts at least one of: a URL change (path, query or hash); a change of the main region's text; a change of focus (`document.activeElement`); a new or changed message (`[role=status]`, `[role=alert]`, `[data-toast]`, `.field-error`); a changed `aria-expanded`, `aria-current`, `open` or `aria-pressed`; a download. If none changes, the click is reported as a **dead action** and the journey fails. Controls that are `disabled` are not clicked; the suite asserts they are `disabled` and that a reason is linked by `aria-describedby`.
+2. **No console error.** `console.error`, uncaught exceptions and failed requests of the page's own origin fail the journey. Warnings are logged only. A listed expected failure (such as the 4xx of a bad path) is allowed by status code, not by silence: the suite names the code per step.
+3. **No unexpected 4xx or 5xx.** Every response of the portal origin, for the page, its static files, its fetches and its form posts, must be 2xx or 3xx. A bad path names the code it expects (section 2.4); any other 4xx or any 5xx fails. `/favicon.ico` and `/static/*` must be 200.
+4. **Axe: 0 violations.** After each page loads, and after each state change that alters the page (opening a menu or details, a confirmation page, a message page), the suite runs axe-core (`test/a11y/axe.min.js`, in both themes). The rule is zero violations of every impact, tighter than the unit check, which refuses only critical and serious. The suite records the page, theme, rule and target for each.
+5. **Every destructive action goes through its confirmation page.** The suite keeps a list of the actions in section 2 marked "yes". For each, a click on the first control must not change the cluster: it lands on a confirmation page (heading names the object, text says what happens and whether it can be undone, a button with the verb, and **Cancel** or "Keep ..."), and only the button on that page writes. The suite checks by reading the object before and after the first click. The rule is held in code by `internal/portal/confirm_rule_test.go`; this check does it in the browser.
+6. **Page frame.** Each page has one `<h1>`, a `<title>` ending " - OpenGPUaaS", a working **Skip to content** link, and exactly one menu entry with `aria-current="page"` (an admin confirmation page belongs to Reservations).
+7. **Security headers.** The Content-Security-Policy of the response allows no inline script. The suite fails on a CSP violation report in the console.
+8. **Live reload.** Pages that reload by themselves (Inventory, My namespaces, Reservations, Pools and cards, Usage and billing, Approvals) must not reload while a field has focus or holds input; the bar **New figures: reload** shows instead. The suite types into a field and waits 15 seconds to check this on My namespaces.
+
+## 4. How to run
+
+The suite lives in `test/workflows`. This section is filled when the suite exists: the command, the environment variables (portal host, the two users' password through the environment only), the browser, the fixtures script and the report path.
+
+## 5. Differences between the guides and the portal
+
+GAP lines. Each is a behaviour the guides name that the portal does not offer, or the reverse.
+
+- **GAP-1** Team admin: the task and the guides' phrase "team" suggest a team role. The portal has none: Approvals, team quota and namespace labels need `opengpuaas-admin` (journeys T1-T12 run as the administrator).
+- **GAP-2** Notebook: the user guide says "a notebook pod among them" and gives YAML. The portal shows a pod snippet and a link to examples; it has no notebook button, no launch and no URL of a notebook.
+- **GAP-3** User renewal: the portal has a user route `POST /namespaces/{namespace}/assignments/{name}/renew` but My namespaces offers only **Add days** (extend). The user guide says "extend ... press **Extend**" and, in the card chips, "cannot be extended or renewed". A user cannot shorten a reservation in the page (only an administrator: A5). The label in the guide (**Extend**) is **Add days** on the page.
+- **GAP-4** Double submit: the portal has no script that disables **Assign GPU** after a click. B9 records what happens.
+- **GAP-5** Reserve result: the user guide says "Press **Assign GPU**. My namespaces opens with the new reservation." The portal redirects to `/assign?...&reserved=NAME`, shows the alert "Reservation requested: ..." with a link **See it on My namespaces**; My namespaces opens only after that link.
+- **GAP-6** Break-glass, finalizer removal and the `oc annotate` path of Reclaim are guide text for `oc`; no portal page exists. No journey.
+- **GAP-7** Admin guide names the menu **Teams**, **Namespaces**, **Pools**, **Overview**, **Billing**; the portal menu has **Teams and namespaces**, **Pools and cards**, **Usage and billing** (the guide says the old addresses lead to the new pages; `/admin/billing` does, A18). The guide step "Open **Namespaces**" and "Open **Pools**" therefore use other words on the page.
+- **GAP-8** The guides call the object a "pool" in most steps; the user pages label it **GPU type** (form legend, quota table, messages). Messages differ too: the guide quotes "Quota reached: no new reservation in this pool until the team frees some" for My namespaces, the page says "Limit reached: no new reservation of this GPU type until the team frees some" (the admin pages use the guide's words); the guide says "GPU quota of team", the page says "GPU limit of team".
+- **GAP-9** Admin guide: "enter the **Duration from creation**"; the page label is "New duration from creation:".
+- **GAP-10** The Inventory page hides node names from users (user guide, correct); the admin Inventory adds "on node N" (A24), which the admin guide does not mention.
+
+Not checked: the exact label of the confirm button for every reducing change on Pools (it is "Save" in code), the visible text of the Home rows beyond the three seen, and whether the `Duration` field is days or free text for alice (the page picks by pool; the suite finds the field by its label, **Duration in days** or **Duration**).
