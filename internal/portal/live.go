@@ -25,9 +25,9 @@ import (
 const routeVersion = "/api/v1/version"
 
 // liveSetTTL is how long the poll remembers a user's last warm answer
-// (liveSet): the script's own idle bound, after which it stops polling. A
-// still-admin reader who loaded no page for liveSetTTL gets one non-admin
-// poll answer until the next page load.
+// (liveSet): the script's own idle bound, after which it stops polling. The
+// administrator reading is not part of what is remembered as an answer: a
+// remembered administrator is confirmed by one access review per cache window.
 const liveSetTTL = 30 * time.Minute
 
 // liveSet is what the last warm answer knew of a user: whether he is an
@@ -90,11 +90,17 @@ func (s *Server) pageVersion(r *http.Request, id auth.Identity) string {
 func (s *Server) liveVersion(ctx context.Context, id auth.Identity, inv *InventoryView) versionResponse {
 	known, hasKnown := s.liveSets.Get(id.Key())
 	admin, adminFresh := s.checker.Cached(id, auth.AdminVerb, auth.APIGroup, auth.AdminResource, "", "")
-	if !adminFresh && hasKnown {
-		admin = known.admin
+	if !adminFresh && hasKnown && known.admin {
+		// Never the remembered answer (R6 L3): a withdrawn right ends at the
+		// next poll. One cached review per window, only for a known admin;
+		// an error reads as not an administrator.
+		var err error
+		admin, err = s.checker.IsAdmin(ctx, id)
+		adminFresh = err == nil
 	}
-	// An answer taken from the remembered one is not remembered again: only
-	// a fresh one renews it, so a withdrawn right ends after liveSetTTL.
+	// An answer taken from the remembered namespaces is not remembered
+	// again: only a fresh one renews it, so a withdrawn right ends after
+	// liveSetTTL.
 	var mine map[string]bool
 	switch l, ok := s.namespaces.Cached(id); {
 	case admin:
