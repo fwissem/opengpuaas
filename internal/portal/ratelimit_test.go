@@ -1,10 +1,17 @@
 package portal
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 // validAssign posts an Assign form that reaches the API (a create).
@@ -115,5 +122,122 @@ func TestRateLimiterRefundIsCapped(t *testing.T) {
 	l.refund("k")
 	if !l.allow("k") || !l.allow("k") || l.allow("k") {
 		t.Fatal("a refund must restore one token, never past the limit of 2")
+	}
+}
+
+// F8 review: a refused post wrote nothing, so it expires no cache either: a
+// person cannot make the portal re-list the cluster by posting refused forms.
+func TestRefusedPostExpiresNoCache(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	built := func() bool {
+		inv := s.srv.inventory
+		inv.mu.Lock()
+		defer inv.mu.Unlock()
+		return !inv.built.IsZero()
+	}
+	s.do(http.MethodGet, routeInventory, "root")
+	if !built() {
+		t.Fatal("the inventory page left no cached view")
+	}
+	if code := invalidAssign(t, s, "alice"); code != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid post: %d", code)
+	}
+	if !built() {
+		t.Fatal("a post refused before any write expired the inventory cache")
+	}
+	if code := validAssign(t, s, "alice"); code != http.StatusSeeOther || built() {
+		t.Fatalf("a write must expire it: %d, built %v", code, built())
+	}
+}
+
+// Every write the portal makes marks its request before the call, so a write
+// the API refuses still counts.
+func TestEveryWritePathMarksTheRequest(t *testing.T) {
+	t.Parallel()
+	denied := apierrors.NewForbidden(gaResource, "x", errors.New("denied"))
+	fk := newFakeKube()
+	fk.createErr, fk.deleteErr, fk.patchErr, fk.updateErr = denied, denied, denied, denied
+	kube := markingKube{Kube: fk}
+	s := newTestServer(t)
+	s.srv.SetNamespacePatcher(func(context.Context, string, string, []byte) error { return denied })
+	s.srv.SetInstallObjectClient(&fakeInstall{patchErr: denied})
+	obj := &v1alpha1.GPUReservation{}
+	for name, call := range map[string]func(context.Context) error{
+		"Create": func(ctx context.Context) error { return kube.Create(ctx, obj) },
+		"Update": func(ctx context.Context) error { return kube.Update(ctx, obj) },
+		"Patch":  func(ctx context.Context) error { return kube.Patch(ctx, obj, client.MergeFrom(obj)) },
+		"Delete": func(ctx context.Context) error { return kube.Delete(ctx, obj) },
+		"namespace patch": func(ctx context.Context) error {
+			return s.srv.patchNamespace(ctx, "tok", "team-b", nil)
+		},
+		"install object patch": func(ctx context.Context) error {
+			return s.srv.installObject.Patch(ctx, "tok", nil)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mark := &writeMark{}
+			ctx := context.WithValue(context.Background(), writeMarkKey{}, mark)
+			if err := call(ctx); err == nil {
+				t.Fatal("the fake API did not refuse")
+			}
+			if !mark.wrote.Load() {
+				t.Fatal("the write did not mark its request")
+			}
+		})
+	}
+}
+
+// A write the API refuses (4xx or 5xx) keeps its token: the limit holds.
+func TestRefusedByTheAPIKeepsTheToken(t *testing.T) {
+	t.Parallel()
+	for name, err := range map[string]error{
+		"forbidden":      apierrors.NewForbidden(gaResource, "x", errors.New("denied")),
+		"already exists": apierrors.NewAlreadyExists(gaResource, "x"),
+		"server error":   apierrors.NewInternalError(errors.New("down")),
+	} {
+		t.Run("create "+name, func(t *testing.T) {
+			s := newTestServer(t)
+			s.kube.createErr = err
+			for i := range WriteRateLimit {
+				if code := validAssign(t, s, "alice"); code == http.StatusTooManyRequests || code == http.StatusSeeOther {
+					t.Fatalf("write %d: %d", i+1, code)
+				}
+			}
+			if code := validAssign(t, s, "alice"); code != http.StatusTooManyRequests {
+				t.Fatalf("write %d: %d, want 429", WriteRateLimit+1, code)
+			}
+		})
+	}
+	t.Run("release forbidden", func(t *testing.T) {
+		s := newTestServer(t)
+		long := idleAssignment(s, "team-b", "long")
+		s.kube.deleteErr = apierrors.NewForbidden(gaResource, "long", errors.New("denied"))
+		path := "/namespaces/team-b/assignments/long/release"
+		for i := range WriteRateLimit {
+			if code := s.postForm(t, path, "alice", releaseForm(long), true).Code; code != http.StatusForbidden {
+				t.Fatalf("release %d: %d", i+1, code)
+			}
+		}
+		if code := s.postForm(t, path, "alice", releaseForm(long), true).Code; code != http.StatusTooManyRequests {
+			t.Fatalf("release %d: %d, want 429", WriteRateLimit+1, code)
+		}
+	})
+}
+
+// A refusal with a 5xx is not given back either: with the API degraded the
+// cap holds.
+func TestServerErrorWithoutWriteKeepsTheToken(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	s.kube.nsGetErr = errors.New("api down")
+	for i := range WriteRateLimit {
+		if code := invalidAssign(t, s, "alice"); code < 500 {
+			t.Skipf("post %d: %d is not a 5xx on this path", i+1, code)
+		}
+	}
+	s.kube.nsGetErr = nil
+	if code := validAssign(t, s, "alice"); code != http.StatusTooManyRequests {
+		t.Fatalf("after %d 5xx refusals: %d, want 429", WriteRateLimit, code)
 	}
 }

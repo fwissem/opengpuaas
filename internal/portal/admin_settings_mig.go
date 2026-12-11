@@ -123,7 +123,7 @@ func (s *Server) SetInstallObjectClient(c InstallObjectClient) {
 		s.installObject = nil
 		return
 	}
-	s.installObject = markingInstallObject{c}
+	s.installObject = markingInstallObject{InstallObjectClient: c}
 }
 
 // ClusterVersion returns the cluster's Kubernetes version, the gitVersion of

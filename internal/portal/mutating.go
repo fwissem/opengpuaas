@@ -225,15 +225,18 @@ func (m *mutatingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w = rec
 	mark := &writeMark{}
 	defer func() {
-		if rec.code != http.StatusTooManyRequests {
+		// Only a request that sent a write expires the caches: a refused one
+		// would let a person force re-lists by posting refused forms (F8).
+		if mark.wrote.Load() {
 			s.dropListings()
 			s.inventory.Expire()
 		}
 		// F8: a request refused before any write to the API (validation, a
 		// refused value) gives its token back, so a person fixing typos is
-		// not locked out. A write that failed at the API, or a page that
-		// answered 2xx or 3xx, keeps it; so does a 429.
-		if mark.key != "" && !mark.wrote.Load() && rec.code >= http.StatusBadRequest && rec.code != http.StatusTooManyRequests {
+		// not locked out. A write that failed at the API, a page that
+		// answered 2xx or 3xx, a 429 and a 5xx keep it: with the API degraded
+		// the cap must hold.
+		if mark.key != "" && !mark.wrote.Load() && rec.code >= http.StatusBadRequest && rec.code < http.StatusInternalServerError && rec.code != http.StatusTooManyRequests {
 			s.limiter.refund(mark.key)
 		}
 	}()
@@ -261,7 +264,8 @@ func markWrite(ctx context.Context) {
 }
 
 // markingKube is the Kube of the portal's writes: it marks the request before
-// each write. Reads pass through.
+// each write. Reads pass through. A new write method of Kube must be marked
+// here too, or a failed write would get its token back.
 type markingKube struct{ Kube }
 
 func (k markingKube) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {

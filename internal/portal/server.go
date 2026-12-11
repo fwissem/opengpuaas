@@ -194,7 +194,7 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{cfg: cfg, authn: authn, checker: checker, namespaces: namespaces, csrf: csrf, inventory: inv, kube: markingKube{kube},
+	s := &Server{cfg: cfg, authn: authn, checker: checker, namespaces: namespaces, csrf: csrf, inventory: inv, kube: markingKube{Kube: kube},
 		now: time.Now, pages: pages, static: ui.Static(), log: log}
 	// One reader of the team label keys: a finder made without keys lists
 	// by the server's.
