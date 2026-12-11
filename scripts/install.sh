@@ -38,7 +38,7 @@
 #      the result does not arrive. Pass 2: the real policies and their
 #      bindings, then the whole rendered overlay; delete the obsolete policy
 #      portal-namespace-protection, portal-quota-protection and their
-#      bindings left by 0.1 (idempotent);
+#      bindings, to tidy a leftover 0.1 install (fresh install only; idempotent);
 #      and label the namespace
 #      openshift.io/cluster-monitoring=true so that the platform Prometheus
 #      scrapes the controller and the portal (idempotent)
@@ -412,8 +412,9 @@ if [ "$print_only" -eq 0 ]; then
 fi
 # 0.1 shipped the policies portal-namespace-protection and
 # portal-quota-protection; the portal no longer writes namespaces or
-# ResourceQuotas and oc apply does not prune, so an upgrade deletes each policy
-# and its binding (binding first). Nothing happens on a new install.
+# ResourceQuotas and oc apply does not prune, so this tidies a leftover 0.1
+# install: each policy and its binding are deleted (binding first). 0.2 is a
+# fresh install only; nothing happens on a clean cluster.
 for obsolete in portal-namespace-protection portal-quota-protection; do
   run oc delete validatingadmissionpolicybinding "$obsolete" --ignore-not-found ||
     { echo "could not delete the obsolete binding $obsolete" >&2; exit 1; }

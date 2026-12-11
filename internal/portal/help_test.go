@@ -437,9 +437,9 @@ func TestInstallDocsSayWhatShips(t *testing.T) {
 		t.Errorf("docs/install.md must say \"the %d policies of `deploy/base/policies`\", found %q", shipped, m)
 	}
 
-	for _, name := range []string{"install.md", "known-issues.md", "admin-guide.md", "architecture.md"} {
-		if !strings.Contains(read("../../docs/"+name), classicRouteTested) {
-			t.Errorf("docs/%s lacks the classic route statement %q", name, classicRouteTested)
+	for _, path := range []string{"docs/install.md", "docs/known-issues.md", "docs/admin-guide.md", "docs/architecture.md", "docs/real-gpu-test.md", "CHANGELOG.md"} {
+		if !strings.Contains(read("../../"+path), classicRouteTested) {
+			t.Errorf("%s lacks the classic route statement %q", path, classicRouteTested)
 		}
 	}
 	for _, name := range []string{"install.md", "known-issues.md"} {

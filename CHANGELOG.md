@@ -4,7 +4,7 @@ All notable changes to OpenGPUaaS. Versions follow the OLM bundle version in `ha
 
 ## 0.2.0 (unreleased, release candidate)
 
-Static MIG is the default; Dynamic MIG is a Technology Preview. Everything below is proven on the simulated driver; on real GPUs only the classic route was tested, on the lab A100 80GB (phase H 7 Dec 2026 and the final campaign 11 Dec 2026). The OLM packaging is experimental. 0.2 is a fresh install only: nothing of 0.1 carries over. See "Known limits" at the end of this section.
+Static MIG is the default; Dynamic MIG is a Technology Preview. Everything below is proven on the simulated driver; on real GPUs only the classic route is covered, tested on the lab A100 80GB (phase H 7 Dec 2026 and the final campaign 11 Dec 2026). The OLM packaging is experimental. 0.2 is a fresh install only: nothing of 0.1 carries over. See "Known limits" at the end of this section.
 
 ### Added
 
@@ -138,7 +138,7 @@ Static MIG is the default; Dynamic MIG is a Technology Preview. Everything below
 ### Known limits
 
 - Dynamic MIG is a Technology Preview, not for production; Static MIG is the default.
-- Everything is proven on the simulated driver in `hack/sim-driver`; on real GPUs only the classic route was tested (lab A100 80GB). The list to check there is in [docs/real-gpu-test.md](docs/real-gpu-test.md), "Re-check on real GPUs". The OLM operator, bundle and catalog are experimental: never installed through OLM on a cluster. Their version stays 0.1.0 in this release (`hack/bundlegen/release.yaml` and the bundle's ClusterServiceVersion): it is not raised to 0.2.0.
+- Everything is proven on the simulated driver in `hack/sim-driver`; on real GPUs only the classic route is covered, tested on the lab A100 80GB (phase H 7 Dec 2026 and the final campaign 11 Dec 2026). The list to check there is in [docs/real-gpu-test.md](docs/real-gpu-test.md), "Re-check on real GPUs". The OLM operator, bundle and catalog are experimental: never installed through OLM on a cluster. Their version stays 0.1.0 in this release (`hack/bundlegen/release.yaml` and the bundle's ClusterServiceVersion): it is not raised to 0.2.0.
 - Decisions parked for the owner that affect users, each with a safe default in the code: a controller-side cap on the waiting list per team (the portal's join is bound by the quota, `oc` only by the churn limit); strict first-in-first-out in whole-card pools (today the oldest request that fits goes first); billing continues while a card is unhealthy; maintenance warnings are shown with a text to copy and are not mailed.
 - Audit M1, the rest: a "Reclaim now" mark dated in the future counts (only an administrator can write the mark).
 - Audit M2: a Lifetime request that is released or expires while pending is not closed with the reason in the trail, and the controller and the portal disagree on approving during the Expired grace (the portal refuses).
