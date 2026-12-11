@@ -312,7 +312,7 @@ The reservation's status conditions and the namespace's events carry the same me
 ## Sign in and sign out
 
 - Open the portal address your administrator gave you. The browser goes through the OpenShift login and back. A session lasts up to 8 hours.
-- To sign out, press **Sign out** next to your name. The next sign-in asks for your password again. Signing out of the portal does not sign you out of the OpenShift console or of `oc`.
+- To sign out, press **Sign out** next to your name and confirm on the page that opens. The next sign-in asks for your password again. Signing out of the portal does not sign you out of the OpenShift console or of `oc`.
 - On a shared computer, close the browser when you are done.
 
 The links in this guide lead to the portal's pages when you read it in the portal.

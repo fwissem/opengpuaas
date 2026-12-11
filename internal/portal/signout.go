@@ -29,7 +29,7 @@ import (
 //     asks for the password again even while the OAuth server's own session
 //     lasts: that session needs no ending of its own.
 //
-// GET /sign-out, the header's link when the page has no CSRF token, shows a
+// GET /sign-out, the header's Sign out link on every page, shows a
 // page holding the POST form; it revokes nothing. While writes are disabled
 // (no public URL), every POST is refused, and GET /sign-out answers 303 to
 // signOutPath instead: that grants no power a cross-site page lacks, since

@@ -77,10 +77,6 @@ type pageData struct {
 	Flash     string
 	FlashInfo bool
 	FlashLink flashLink
-	// SignOutLink, set by renderStatus while writes are disabled (POST
-	// /sign-out, a write, would be refused) or when the page has no CSRF
-	// token, makes the header's Sign out a link to GET /sign-out.
-	SignOutLink bool
 	// SignOut is the data of the sign-out pages.
 	SignOut *signOutPage
 	// Help is the data of the Help page.
@@ -224,27 +220,6 @@ func (s *Server) renderStatus(w http.ResponseWriter, r *http.Request, code int, 
 	// bell. A normal user's page never carries it (F6).
 	if data.Admin && data.User != "" {
 		data.ApprovalsWaiting = s.approvalsWaiting(r.Context())
-	}
-	// The header's Sign out form, on every page that shows a user: it needs
-	// the user's CSRF token, which only some pages ask for themselves.
-	if data.User != "" {
-		data.SignOutLink = s.publicOrigin == ""
-		if data.CSRF == "" && !data.SignOutLink {
-			if id, ok := auth.FromContext(r.Context()); ok && id.User == data.User {
-				tok, err := s.csrf.Token(w, r, id)
-				if err != nil {
-					s.log.Error("issuing a CSRF token failed", "error", err)
-					plain(w, http.StatusInternalServerError, "internal error")
-					return
-				}
-				data.CSRF = tok
-			}
-		}
-		// No token (no identity in the request): an empty form would only be
-		// refused; the link leads to a page that has one.
-		if data.CSRF == "" {
-			data.SignOutLink = true
-		}
 	}
 	var buf bytes.Buffer
 	if err := s.pages[name].ExecuteTemplate(&buf, "base.html", data); err != nil {

@@ -36,21 +36,21 @@ func wantInOrder(t *testing.T, what, body string, wants ...string) {
 	}
 }
 
-var signOutForm = regexp.MustCompile(`<form method="post" action="/sign-out" class="inline-form sign-out">\s*<input type="hidden" name="csrf_token" value="([^"]*)">\s*<button type="submit" class="pf-v6-c-button pf-m-secondary pf-m-small"><span class="pf-v6-c-button__text">Sign out</span></button>\s*</form>`)
+// signOutLink is the header's Sign out: a link to the confirmation page.
+const signOutLink = `<a href="/sign-out" class="pf-v6-c-button pf-m-secondary pf-m-small">`
 
-// signOutToken returns the CSRF token of the page's Sign out form, which
-// must be in the header, once.
-func signOutToken(t *testing.T, what, body string) string {
+// signOutCreds opens the confirmation page GET /sign-out as user, the only
+// place of the Sign out form, and returns the CSRF cookie it sets and the
+// token of its form.
+func signOutCreds(t *testing.T, s testServer, user string) (*http.Cookie, string) {
 	t.Helper()
-	header, _, _ := strings.Cut(body, "</header>")
-	m := signOutForm.FindAllStringSubmatch(header, -1)
-	if len(m) != 1 || strings.Count(body, `action="/sign-out"`) != 1 {
-		t.Fatalf("%s: %d Sign out forms in the header, want 1:\n%s", what, len(m), body)
+	rec := s.do(http.MethodGet, routeSignOut, user)
+	cookie := csrfCookie(rec)
+	m := csrfFieldRE.FindAllStringSubmatch(mainContent(rec.Body.String()), -1)
+	if cookie == nil || len(m) != 1 || m[0][1] != cookie.Value {
+		t.Fatalf("GET /sign-out as %s: cookie %v, %d token fields:\n%s", user, cookie, len(m), rec.Body.String())
 	}
-	if m[0][1] == "" {
-		t.Fatalf("%s: the Sign out form has no CSRF token", what)
-	}
-	return m[0][1]
+	return cookie, m[0][1]
 }
 
 // csrfCookie returns the CSRF cookie a response sets, or nil.
@@ -92,8 +92,8 @@ func signOut(s testServer, user string, cookie *http.Cookie, token, target strin
 }
 
 // TestSignOutOnEveryPage checks that every page that shows a user has the
-// Sign out form in its header, with a CSRF token that the page's cookie
-// verifies, and that a page that shows no user has none.
+// Sign out link to the confirmation page in its header, never the form
+// itself, and that a page that shows no user has none.
 func TestSignOutOnEveryPage(t *testing.T) {
 	t.Parallel()
 	s := newAdminServer(t)
@@ -128,46 +128,30 @@ func TestSignOutOnEveryPage(t *testing.T) {
 			t.Errorf("%s: the page does not show %s", p.what, p.user)
 			continue
 		}
-		tok := signOutToken(t, p.what, body)
-		cookie := csrfCookie(rec)
-		if cookie == nil {
-			t.Errorf("%s: no CSRF cookie with the Sign out form", p.what)
-			continue
+		header, _, _ := strings.Cut(body, "</header>")
+		if !strings.Contains(header, signOutLink) || strings.Contains(body, `action="/sign-out"`) {
+			t.Errorf("%s: the header lacks the Sign out link to the confirmation page, or the page holds the form", p.what)
 		}
-		if cookie.Value != tok {
-			t.Errorf("%s: the Sign out form's token is not the cookie's", p.what)
-		}
-		// Every CSRF field of the page, its own forms' included, holds the
-		// cookie's token: one cookie, one token.
+		// Every CSRF field of the page (its own forms') holds the cookie's
+		// token: one cookie, one token.
 		fields := csrfFieldRE.FindAllStringSubmatch(body, -1)
+		cookie := csrfCookie(rec)
+		if p.ownForms && (cookie == nil || len(fields) < 1) {
+			t.Errorf("%s: %d CSRF fields, cookie %v, want the page's own forms'", p.what, len(fields), cookie)
+		}
 		for _, m := range fields {
-			if m[1] != cookie.Value {
+			if cookie == nil || m[1] != cookie.Value {
 				t.Errorf("%s: a csrf_token field does not hold the cookie's token", p.what)
 			}
 		}
-		if p.ownForms && len(fields) < 2 {
-			t.Errorf("%s: %d CSRF fields, want the page's own forms' besides Sign out", p.what, len(fields))
-		}
-	}
-
-	// A page whose cookie already holds a valid token keeps it.
-	rec := s.do(http.MethodGet, "/inventory", "alice")
-	c := csrfCookie(rec)
-	r := httptest.NewRequest(http.MethodGet, "/namespaces", nil)
-	r.Header.Set(auth.DefaultTokenHeader, tokenAlice)
-	r.Header.Set(auth.DefaultUserHeader, "alice")
-	r.AddCookie(c)
-	rec = serve(s, r)
-	if got := signOutToken(t, "namespaces with a cookie", rec.Body.String()); got != c.Value || csrfCookie(rec) != nil {
-		t.Errorf("a valid token was replaced")
 	}
 
 	// The page of a refused identity shows no user and no form.
 	strict := newStrictServer(t)
-	r = httptest.NewRequest(http.MethodGet, "/inventory", nil)
+	r := httptest.NewRequest(http.MethodGet, "/inventory", nil)
 	r.Header.Set(auth.DefaultTokenHeader, "refused-token")
 	r.AddCookie(&http.Cookie{Name: reloginCookie, Value: "1"})
-	rec = serve(strict, r)
+	rec := serve(strict, r)
 	if rec.Code != http.StatusUnauthorized || strings.Contains(rec.Body.String(), "/sign-out") {
 		t.Errorf("relogin page: %d, holds a Sign out form: %v", rec.Code, strings.Contains(rec.Body.String(), "/sign-out"))
 	}
@@ -200,9 +184,7 @@ func checkRevoked(t *testing.T, s testServer, user string) {
 func TestSignOut(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
-	page := s.do(http.MethodGet, "/inventory", "alice")
-	cookie := csrfCookie(page)
-	tok := signOutToken(t, "inventory", page.Body.String())
+	cookie, tok := signOutCreds(t, s, "alice")
 	rec := signOut(s, "alice", cookie, tok, routeSignOut+"?rd=https://evil.example.com/&then=//evil.example.com", "Referer", testPublicURL+"/inventory?rd=https://evil.example.com/")
 	// A page, not a redirect: the form's navigation must not be redirected
 	// out of the origin (form-action 'self' applies to every redirect).
@@ -251,14 +233,12 @@ func checkSignOutCookies(t *testing.T, rec *httptest.ResponseRecorder) {
 func TestSignOutRefusals(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
-	page := s.do(http.MethodGet, "/inventory", "alice")
-	cookie := csrfCookie(page)
-	tok := signOutToken(t, "inventory", page.Body.String())
-	rootPage := s.do(http.MethodGet, "/inventory", "root")
+	cookie, tok := signOutCreds(t, s, "alice")
+	rootCookie, rootTok := signOutCreds(t, s, "root")
 	for name, rec := range map[string]*httptest.ResponseRecorder{
 		"no token":          signOut(s, "alice", cookie, "", ""),
 		"no cookie":         signOut(s, "alice", nil, tok, ""),
-		"another's token":   signOut(s, "alice", csrfCookie(rootPage), signOutToken(t, "root", rootPage.Body.String()), ""),
+		"another's token":   signOut(s, "alice", rootCookie, rootTok, ""),
 		"another origin":    signOut(s, "alice", cookie, tok, "", "Origin", "https://evil.example.com"),
 		"no origin":         signOut(s, "alice", cookie, tok, "", "Origin", ""),
 		"cross-site":        signOut(s, "alice", cookie, tok, "", "Sec-Fetch-Site", "cross-site"),
@@ -285,7 +265,7 @@ func TestSignOutLinkWhileWritesDisabled(t *testing.T) {
 	s := newTestServerPublicURL(t, "")
 	rec := s.do(http.MethodGet, "/inventory", "alice")
 	header, _, _ := strings.Cut(rec.Body.String(), "</header>")
-	if !strings.Contains(header, `<a href="/sign-out" class="pf-v6-c-button pf-m-secondary pf-m-small">`) || strings.Contains(header, `action="/sign-out"`) {
+	if !strings.Contains(header, signOutLink) || strings.Contains(header, `action="/sign-out"`) {
 		t.Errorf("header without a public URL:\n%s", header)
 	}
 	rec = s.do(http.MethodGet, routeSignOut+"?rd=https://evil.example.com/", "alice")
@@ -359,15 +339,12 @@ func TestSignOutOnRefusedWritePage(t *testing.T) {
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("a release of another version: %d", rec.Code)
 	}
-	if got := signOutToken(t, "refused release", rec.Body.String()); got != cookie.Value {
-		t.Error("the refused write's page carries another token than the request's cookie")
-	}
 
 	// A page without a token (no identity in the request's context).
 	page := httptest.NewRecorder()
 	s.srv.renderStatus(page, httptest.NewRequest(http.MethodPost, "/x", nil), http.StatusConflict, "message", pageData{User: "alice", Message: &messagePage{Title: "t", Text: "x", Back: routeInventory}})
 	header, _, _ := strings.Cut(page.Body.String(), "</header>")
-	if !strings.Contains(header, `<a href="/sign-out" class="pf-v6-c-button pf-m-secondary pf-m-small">`) || strings.Contains(header, `<form`) {
+	if !strings.Contains(header, signOutLink) || strings.Contains(header, `<form`) {
 		t.Errorf("a page without a token:\n%s", header)
 	}
 }
@@ -452,8 +429,7 @@ func TestSignOutRefusedCountedAndLogged(t *testing.T) {
 func TestSignOutUnavailableIsLogged(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
-	page := s.do(http.MethodGet, "/inventory", "alice")
-	cookie, tok := csrfCookie(page), signOutToken(t, "inventory", page.Body.String())
+	cookie, tok := signOutCreds(t, s, "alice")
 	s.tokens.mu.Lock()
 	s.tokens.err = errTest
 	s.tokens.mu.Unlock()
@@ -463,4 +439,12 @@ func TestSignOutUnavailableIsLogged(t *testing.T) {
 	if n := strings.Count(s.logs.String(), `"msg":"sign-out failed with 503: the user stays signed in"`); n != 1 {
 		t.Errorf("the failed sign-out logged %d times, want once:\n%s", n, s.logs.String())
 	}
+}
+
+// signOutAs signs user out through the confirmation page's form, as a
+// browser does.
+func signOutAs(t *testing.T, s testServer, user, target string) *httptest.ResponseRecorder {
+	t.Helper()
+	cookie, tok := signOutCreds(t, s, user)
+	return signOut(s, user, cookie, tok, target)
 }
