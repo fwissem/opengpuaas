@@ -29,7 +29,8 @@ import (
 // place is shown in status.waiting and in the NoCapacity message; it is
 // informational and best effort, never read back. Members are requeued when
 // one leaves the list (leftWaitingListPredicate), not on a join. Quota is
-// never a wait (O1): a refusal is final.
+// never a wait (O1), except decision 71 (QuotaHeldByUnpublished, outside
+// this list); otherwise a refusal is final.
 
 const (
 	// waitlistCards is the list, and the size label, of whole cards.
