@@ -18,7 +18,7 @@ Out of scope for 0.2: consumers from other clusters, money (the product computes
 |---|---|---|
 | Purpose | Build and test the application end to end | Prove real slicing |
 | DRA driver | Simulated GPU driver, no hardware; static MIG layouts by default, dynamic MIG through its overlay (`make sim-mode`) | NVIDIA DRA driver with static MIG (the supported default: a fixed layout cut outside the product); dynamic MIG only as a Technology Preview (`spec.mig`, decision 26) |
-| GPU Operator | none | GPUCluster mode (replaces ClusterPolicy) |
+| GPU Operator | none | the classic route (ClusterPolicy install, MIG Manager), tested and recommended for static MIG; GPUCluster mode to be re-tested in a later version |
 | Constraint | Small node, no GPU | DRA mode is a cluster-wide switch |
 
 The application is identical in both. It reads devices and capacities from ResourceSlices and hardcodes no vendor profile.
