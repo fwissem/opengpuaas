@@ -120,8 +120,13 @@ func TestRateLimiterRefundIsCapped(t *testing.T) {
 	}
 	l.refund("k")
 	l.refund("k")
-	if !l.allow("k") || !l.allow("k") || l.allow("k") {
-		t.Fatal("a refund must restore one token, never past the limit of 2")
+	for i := range 2 {
+		if !l.allow("k") {
+			t.Fatalf("token %d refused after the refunds", i+1)
+		}
+	}
+	if l.allow("k") {
+		t.Fatal("a refund went past the limit of 2")
 	}
 }
 
