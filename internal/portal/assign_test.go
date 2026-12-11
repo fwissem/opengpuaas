@@ -3374,12 +3374,13 @@ func TestRefusedWriteKeepsTheInventoryCache(t *testing.T) {
 	}
 }
 
-// TestAssignShowButtonOnlyWhenItChangesSomething: once a GPU type is chosen
-// and its sizes are shown, the step 1 submit button would reload the same
-// page. It is then offered only where it changes something: inside "Change
-// GPU type" (one namespace), or, with two or more namespaces, as one button
-// outside it that serves the list and the type. Before a GPU type is chosen it shows
-// the sizes; with no GPU type to choose it shows the types.
+// TestAssignShowButtonOnlyWhenItChangesSomething: once the sizes are shown, a
+// step 1 submit button outside "Change GPU type" would reload the same page,
+// so it is offered only where it changes something. One namespace: inside
+// Change GPU type, named for the type when one is chosen, else Show sizes.
+// Two or more namespaces: one button outside, serving the list and the type.
+// Before the sizes are shown it is Show sizes; with no GPU type to choose it
+// is Show GPU types for this namespace.
 func TestAssignShowButtonOnlyWhenItChangesSomething(t *testing.T) {
 	t.Parallel()
 	const (
@@ -3410,8 +3411,8 @@ func TestAssignShowButtonOnlyWhenItChangesSomething(t *testing.T) {
 	t.Run("sizes shown across the open GPU types (none chosen): inside Change GPU type", func(t *testing.T) {
 		t.Parallel()
 		body := step1(newTestServer(t), "/assign?namespace=team-b")
-		wantInOrder(t, "step 1", body, `<summary>Change GPU type</summary>`, `</fieldset>`, forType, `</details>`)
-		if n := strings.Count(body, "<button"); n != 1 || strings.Contains(body, sizes) {
+		wantInOrder(t, "step 1", body, `<summary>Change GPU type</summary>`, `</fieldset>`, sizes, `</details>`)
+		if n := strings.Count(body, "<button"); n != 1 || strings.Contains(body, forType) {
 			t.Errorf("%d buttons:\n%s", n, body)
 		}
 	})
