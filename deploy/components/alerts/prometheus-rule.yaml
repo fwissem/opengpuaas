@@ -6,6 +6,9 @@ apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
 metadata:
   name: opengpuaas
+  # Set, so this file applied alone lands beside the application; an overlay's
+  # namespace transformer replaces it.
+  namespace: opengpuaas
   labels:
     app.kubernetes.io/name: opengpuaas
     app.kubernetes.io/part-of: opengpuaas

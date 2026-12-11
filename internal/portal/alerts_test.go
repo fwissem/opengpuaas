@@ -164,3 +164,24 @@ func TestSignOutRefusalSeriesStartAtZero(t *testing.T) {
 		t.Errorf("reasons served at start = %v, want %v", reasons, want)
 	}
 }
+
+// TestAlertRuleNamesItsNamespace: applied alone (oc apply -f) the rule must
+// land in the application namespace without -n; an overlay's namespace
+// transformer overrides it.
+func TestAlertRuleNamesItsNamespace(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "deploy", "components", "alerts", "prometheus-rule.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rule struct {
+		Metadata struct {
+			Namespace string `json:"namespace"`
+		} `json:"metadata"`
+	}
+	if err := yaml.Unmarshal(data, &rule); err != nil {
+		t.Fatal(err)
+	}
+	if rule.Metadata.Namespace != "opengpuaas" {
+		t.Errorf("metadata.namespace = %q, want opengpuaas", rule.Metadata.Namespace)
+	}
+}
