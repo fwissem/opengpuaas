@@ -69,22 +69,22 @@
         <td class="nowrap">{{if .Level}}{{.Level}}{{else}}<span class="label label-red">No level</span>{{end}}</td>
         <td class="num">{{.Held}}</td>
         <td colspan="3">
-          {{if not .Writable}}<p class="muted">ask a cluster administrator</p>{{end}}
+          {{if not .Writable}}<p class="muted" id="ro-{{.Name}}">Team, level and Save are off: your account may not change this namespace; ask a cluster administrator.</p>{{end}}
           <form method="post" action="/admin/namespaces/{{.Name}}" class="inline-form">
             <input type="hidden" name="{{$field}}" value="{{$csrf}}">
             <input type="hidden" name="resourceVersion" value="{{.Version}}">
-            <fieldset{{if not .Writable}} disabled{{end}}>
+            <fieldset{{if not .Writable}} disabled aria-describedby="ro-{{.Name}}"{{end}}>
               <label for="nsteam-{{.Name}}">Team of {{.Name}}</label>
-              <input type="text" id="nsteam-{{.Name}}" name="team" value="{{.Team}}" list="known-teams" maxlength="63" size="12"{{if .Team}} placeholder="team name" required title="To remove the team, a cluster administrator uses oc (oc label namespace NAME KEY-); the portal sets or changes it."{{else}} placeholder="no team"{{end}}>
+              <input type="text" id="nsteam-{{.Name}}" name="team" value="{{.Team}}" list="known-teams" maxlength="63" size="12"{{if not .Writable}} aria-describedby="ro-{{.Name}}"{{end}}{{if .Team}} placeholder="team name" required title="To remove the team, a cluster administrator uses oc (oc label namespace NAME KEY-); the portal sets or changes it."{{else}} placeholder="no team"{{end}}>
               {{if $page.OrgKey}}<label for="org-{{.Name}}">Organisation of {{.Name}}</label>
-              <input type="text" id="org-{{.Name}}" name="organisation" value="{{.Org}}" maxlength="63" size="10" placeholder="none">{{end}}
+              <input type="text" id="org-{{.Name}}" name="organisation" value="{{.Org}}" maxlength="63" size="10" placeholder="none"{{if not .Writable}} aria-describedby="ro-{{.Name}}"{{end}}>{{end}}
               <label for="level-{{.Name}}">Level of {{.Name}}{{if .Level}} (removal with oc){{end}}</label>
-              <select id="level-{{.Name}}" name="level">{{$level := .Level}}
+              <select id="level-{{.Name}}" name="level"{{if not .Writable}} aria-describedby="ro-{{.Name}}"{{end}}>{{$level := .Level}}
                 {{if not .Level}}<option value="" selected>No level</option>{{end}}
                 {{if .LevelUnknown}}<option value="{{.Level}}" selected>{{.Level}} (not configured)</option>{{end}}
                 {{range $page.Levels}}<option value="{{.}}"{{if eq . $level}} selected{{end}}>{{.}}</option>{{end}}
               </select>
-              <button type="submit" class="btn btn-primary">Save</button>
+              <button type="submit" class="btn btn-primary"{{if not .Writable}} aria-describedby="ro-{{.Name}}"{{end}}>Save</button>
             </fieldset>
           </form>
         </td>

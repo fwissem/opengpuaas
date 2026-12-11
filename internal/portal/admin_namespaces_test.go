@@ -692,3 +692,21 @@ func TestLabelEditNamesNoLevelsWhenNoneAreConfigured(t *testing.T) {
 		t.Errorf("message = %q", msg)
 	}
 }
+
+// TestNamespaceRowsExplainDisabledControls (F18): for an administrator
+// without the patch right on a namespace, the row says why Team, Level and
+// Save are off, and the controls point at that sentence.
+func TestNamespaceRowsExplainDisabledControls(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t) // no patch right on namespaces
+	body := s.do(http.MethodGet, routeAdminTeamsNamespaces, "root").Body.String()
+	if !strings.Contains(body, `<fieldset disabled aria-describedby="ro-team-a">`) || !strings.Contains(body, `<p class="muted" id="ro-team-a">Team, level and Save are off`) ||
+		strings.Count(body, `aria-describedby="ro-team-a"`) < 4 {
+		t.Errorf("a namespace row without the patch right does not explain its disabled controls:\n%s", body)
+	}
+	// A writable row says nothing of the kind.
+	w, _ := newLabelServer(t)
+	if body := w.do(http.MethodGet, routeAdminTeamsNamespaces, "root").Body.String(); strings.Contains(body, `id="ro-team-a"`) {
+		t.Error("a writable namespace row shows the reason")
+	}
+}
