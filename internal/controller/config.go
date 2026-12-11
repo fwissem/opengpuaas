@@ -489,6 +489,9 @@ func CacheOptions(params types.NamespacedName, poolNames []string) cache.Options
 		&resourcev1.ResourceClaim{}: {Label: labels.SelectorFromSet(labels.Set{LabelPartOf: PartOfValue}),
 			Transform: trimClaim(poolNames)},
 		&v1alpha1.GPUReservation{}: {Transform: trimReservation},
+		// The reservation quotas only (decision 70): the ClusterRole lists
+		// and watches resourcequotas by that name only.
+		&corev1.ResourceQuota{}: {Field: fields.OneTermEqualSelector("metadata.name", ReservationQuotaName)},
 	}
 	if params.Name != "" {
 		// The one parameter ConfigMap, for the team publisher: the controller's

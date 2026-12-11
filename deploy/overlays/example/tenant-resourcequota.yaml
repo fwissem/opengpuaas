@@ -6,19 +6,18 @@
 # or put it in the template of new projects.
 #
 # Why: the controller caches every GPUReservation, and every ResourceClaim
-# labelled app.kubernetes.io/part-of=opengpuaas, of the cluster. It keeps
-# only what it reads of them and refuses a namespace's reservations past
-# reservationsPerNamespace (default 100), deleting the refused ones after
-# refusedReservationTTL (default 15m); this quota stops a namespace from
-# storing thousands of objects in between.
+# labelled app.kubernetes.io/part-of=opengpuaas, of the cluster. The
+# GPUReservations are already bounded at the API server without this file:
+# the controller keeps its own quota, opengpuaas-reservations, in every
+# namespace with a team, at reservationsPerNamespace plus
+# reservationCreationsPerHour (decision 70). This example adds the bound on
+# the claims, and a reservation bound of your own if you want a lower one:
+# both quotas apply, the stricter refusing. Do not name yours
+# opengpuaas-reservations, which the controller rewrites.
 #
-# The per-hour creation limit (creationsPerHour) is the controller's, not the
-# API server's: a burst of creates is stored first and the controller refuses
-# the ones over the limit afterwards. Only this quota stops the burst at the
-# API server, so apply it in every namespace that gets GPU access.
-#
-# Numbers: count/gpureservations must stay above reservationsPerNamespace,
-# with room for the refusals waiting for their deletion. Every admitted
+# Numbers: a count/gpureservations above the controller's bound changes
+# nothing; below it, keep it above reservationsPerNamespace, with room for
+# the refusals waiting for their deletion. Every admitted
 # reservation has one ResourceClaim in the namespace, made by the controller
 # and counted here: count/resourceclaims must leave room for those as well as
 # the namespace's own claims. A claim the quota refuses makes the

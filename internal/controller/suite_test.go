@@ -315,6 +315,10 @@ func startManager(cfg *rest.Config, scheme *runtime.Scheme) (func() error, error
 	if err := r.SetupWithManager(mgr); err != nil {
 		return nil, err
 	}
+	// envtest runs no quota controller, so a reservation quota would refuse
+	// every create in a namespace with a team; TestReservationQuotaKept
+	// runs a publisher of its own.
+	r.teamPublisher.noReservationQuota = true
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -562,6 +566,7 @@ var policyNames = []string{
 	"controller-restrictions-pods",
 	"controller-restrictions-claims",
 	"controller-restrictions-assignments",
+	"controller-restrictions-quotas",
 	"namespace-label-fence",
 }
 
@@ -948,6 +953,10 @@ func waitForEnforcement(ctx context.Context) (err error) {
 		{"controller-restrictions-assignments", func(ctx context.Context) error {
 			return controller.Delete(ctx, probeAssignment.DeepCopy(), client.DryRunAll)
 		}, "may delete only an expired GPUReservation"},
+		{"controller-restrictions-quotas", create(controller, &corev1.ResourceQuota{
+			ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: on.Name},
+			Spec:       corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{reservationQuotaResource: resource.MustParse("1")}},
+		}), quotaNameDenial},
 		{"namespace-label-fence", func(ctx context.Context) error {
 			return patchNamespace(ctx, labeler, off.Name, `{"metadata":{"labels":{"example.com/other":"x"}}}`, client.DryRunAll)
 		}, fenceLabelDenial},
