@@ -387,46 +387,51 @@ func (s *Server) teamQuotaTile(ctx context.Context, mine *readerTeamSet) (tile, 
 	if mine == nil || len(mine.names) == 0 {
 		return tile{}, false
 	}
-	t := tile{Label: "My team quota", Figure: "No limit"}
+	t := tile{Label: "My team quota"}
 	reads := teamReads{ctx: ctx, s: s}
 	for _, team := range mine.names {
-		line := tileLine{Link: tileLink{Href: "/namespaces#team-" + mine.ns[team], Text: team}}
 		st, _, err := reads.standings(team, mine.snap, pools.AnyLevel)
-		if err != nil {
-			line.Text, t.Figure = "its limit cannot be read now", "-"
-			t.Lines = append(t.Lines, line)
-			continue
-		}
-		var parts []string
-		for _, p := range st {
-			switch {
-			case p.Reason == v1alpha1.ReasonTeamDisabled:
-				parts = []string{"switched off"}
-			case !p.open():
-				continue
-			case p.Access.Limit != nil:
-				figure := strings.TrimSuffix(gb(p.Used), nbsp+"GB") + " / " + gb(*p.Access.Limit)
-				parts = append(parts, p.Title+": "+figure)
-				if len(mine.names) == 1 && t.Figure == "No limit" {
-					t.Figure = figure
-				}
-			default:
-				parts = append(parts, p.Title+": no limit")
-			}
-			if p.Reason == v1alpha1.ReasonTeamDisabled {
-				break
-			}
-		}
-		if len(parts) == 0 {
-			parts = []string{"no pool open"}
-		}
-		line.Text = strings.Join(parts, ", ")
-		t.Lines = append(t.Lines, line)
+		text, figure := teamQuotaLine(st, err)
+		t.Figure = figure
+		t.Lines = append(t.Lines, tileLine{Link: tileLink{Href: "/namespaces#team-" + mine.ns[team], Text: team}, Text: text})
 	}
 	if len(mine.names) > 1 {
 		t.Figure = strconv.Itoa(len(mine.names)) + " teams"
 	}
 	return t, true
+}
+
+// teamQuotaLine is the text of a team's line on the tile and the figure the
+// tile shows for a reader with that one team: its first limit, "No limit"
+// when the pools it may use have none, and "Switched off" or "-" when no
+// limit applies to it now.
+func teamQuotaLine(st []poolStanding, err error) (text, figure string) {
+	if err != nil {
+		return "its limit cannot be read now", "-"
+	}
+	var parts []string
+	figure = "No limit"
+	limited := false
+	for _, p := range st {
+		if p.Reason == v1alpha1.ReasonTeamDisabled {
+			return "switched off", "Switched off"
+		}
+		switch {
+		case !p.open():
+		case p.Access.Limit != nil:
+			f := strings.TrimSuffix(gb(p.Used), nbsp+"GB") + " / " + gb(*p.Access.Limit)
+			parts = append(parts, p.Title+": "+f)
+			if !limited {
+				figure, limited = f, true
+			}
+		default:
+			parts = append(parts, p.Title+": no limit")
+		}
+	}
+	if len(parts) == 0 {
+		return "no pool open", "-"
+	}
+	return strings.Join(parts, ", "), figure
 }
 
 func (s *Server) handleInventoryAPI(w http.ResponseWriter, r *http.Request) {

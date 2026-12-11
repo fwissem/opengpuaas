@@ -41,7 +41,7 @@ func TestAdminPast(t *testing.T) {
 		t.Errorf("headers %s", got)
 	}
 	// The record carries no reason: the row says where to ask.
-	containsAll(t, "the page", body, "Showing 4 of 4", `<td>Reclaimed <span class="muted">by an administrator; the reason is not kept after the release, ask a cluster administrator</span></td>`, "<td>5 h</td>", "<td>Released</td>",
+	containsAll(t, "the page", body, "Showing 4 of 4", `<td>Reclaimed <span class="muted">by an administrator; the reason was in the reclaim event, and events expire</span></td>`, "<td>5 h</td>", "<td>Released</td>",
 		`<input type="text" id="past-namespace" name="namespace" list="past-namespaces"`, `<datalist id="past-namespaces">`,
 		`<time datetime="2026-01-12T05:00:00Z"`, `<option value="2024-12">`, `<a href="/admin" aria-current="page" class="pf-v6-c-nav__link pf-m-current">`,
 		"13 months")

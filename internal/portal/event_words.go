@@ -88,6 +88,10 @@ var eventSentences = map[string]string{
 	"BillingSplitsExhausted": "The billing record is full: later changes are not recorded",
 	"BillingRecordOrphaned":  "A billing record lost its reservation",
 	"BillingHoldNotRecorded": "A held reservation could not be written to the billing record",
+	"MaintenanceScheduled":   "A card will go into maintenance",
+	"MaintenanceStarted":     "A card is now in maintenance",
+	"MaintenanceCleared":     "Maintenance of a card ended",
+	"CardMemoryUnknown":      "The cards' memory is not known, so whole cards are held back",
 
 	// Written by the portal.
 	reasonAdminDeleted:            "Deleted by an administrator",

@@ -64,7 +64,7 @@ func pageFixture(t *testing.T) testServer {
 func TestTableHeaders(t *testing.T) {
 	t.Parallel()
 	var (
-		trail  = []string{"When", "Who", "What"}
+		trail   = []string{"When", "Who", "What"}
 		levels  = []string{"Level, lowest first", "Timed default", "Timed maximum", "Namespaces"}
 		figures = []string{"Reserved GB-hours", "Reserved card-hours", "Used GPU-hours", "Cost units"}
 	)

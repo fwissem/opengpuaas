@@ -100,7 +100,7 @@
     <tbody>
     {{range .Events}}
       <tr><td>{{template "localtime" .When}}{{if gt .Count 1}} <span class="muted">({{.Count}} times)</span>{{end}}</td><td>{{.Object}}</td>
-        {{$words := eventWords .Reason}}<td>{{if eq .Type "Warning"}}<span class="label label-orange">{{$words}}</span>{{else}}{{$words}}{{end}}{{if ne $words .Reason}}<details><summary>Raw name</summary><code>{{.Reason}}</code></details>{{end}}</td><td>{{withLocalTimes (gb .Message)}}</td>
+        {{$words := .Reason}}{{if not .Unverified}}{{$words = eventWords .Reason}}{{end}}<td>{{if eq .Type "Warning"}}<span class="label label-orange">{{$words}}</span>{{else}}{{$words}}{{end}}{{if ne $words .Reason}}<details><summary>Raw name</summary><code>{{.Reason}}</code></details>{{end}}</td><td>{{withLocalTimes (gb .Message)}}</td>
         <td>{{if .Source}}<code>{{.Source}}</code>{{else}}<span class="muted">none</span>{{end}}{{if .Unverified}} <span class="label label-orange">other source</span>{{end}}</td></tr>
     {{else}}
       <tr><td colspan="5" class="muted">No event (events are kept for a limited time by the cluster).</td></tr>

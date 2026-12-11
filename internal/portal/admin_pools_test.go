@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -1446,6 +1447,10 @@ func TestAdminPoolsShowsEachCardOnce(t *testing.T) {
 	cards, bars := strings.Count(body, `<li class="pool-card`), strings.Count(body, `<ul class="slicebar"`)
 	if cards == 0 || bars != cards {
 		t.Errorf("%d cards but %d slice bars", cards, bars)
+	}
+	// The card's line keeps the device count the second table had.
+	if !regexp.MustCompile(`: [^<]*; \d+ of \d+ devices? in use`).MatchString(body) {
+		t.Error("the card line lacks the count of devices in use")
 	}
 	for _, bad := range []string{"Free slices and holders", `<tbody class="card-row">`, "Devices in use"} {
 		if strings.Contains(body, bad) {

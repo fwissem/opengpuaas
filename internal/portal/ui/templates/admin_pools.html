@@ -55,7 +55,7 @@
   <ol class="pool-cards">
     {{range $i, $c := .Cards}}
     {{$frag := index $row.Frag.Cards $i}}
-    <li class="pool-card{{if .Health}} card-unhealthy{{else if .Maintenance}} card-maintenance{{end}}"><p class="pool-card-name"><span><strong>Card {{.Number}}</strong>{{with .NodeName}} on node {{.}}{{end}}: {{.Line}}</span>
+    <li class="pool-card{{if .Health}} card-unhealthy{{else if .Maintenance}} card-maintenance{{end}}"><p class="pool-card-name"><span><strong>Card {{.Number}}</strong>{{with .NodeName}} on node {{.}}{{end}}: {{.Line}}; {{.BusyDevices}} of {{.TotalDevices}} device{{if ne .TotalDevices 1}}s{{end}} in use{{range .Sizes}}{{if .Held}}, {{.Held}} of {{gb .Memory}} held back{{end}}{{end}}</span>
       {{if .Health}}<span class="label label-red">Unhealthy: {{.Health}}</span>{{else if .Maintenance}}<span class="label label-yellow">Maintenance from {{withLocalTimes .Maintenance}}</span>{{end}}{{if .FullCardOnly}} <span class="label">Whole card only</span>{{end}}{{if $frag.PartlyUsed}} <span class="label label-orange">Partly used</span>{{end}}</p>
       <details><summary>Raw names</summary><code>{{if .Attribute}}{{.Attribute}}{{else}}{{.ID}}{{end}}</code></details>
       {{with index $row.Layouts $i}}{{with .Bar}}{{template "slicebar" .}}{{end}}{{end}}
@@ -133,7 +133,7 @@
       {{range $i, $b := .Reserve}}
       <div class="choice">
         <input type="checkbox" id="reserve-{{$pool}}-{{$i}}" name="wholeCardOnly" value="{{$b.Value}}"{{if $b.Checked}} checked{{end}}{{if or $problem $b.Reason}} disabled{{end}}>
-        <label for="reserve-{{$pool}}-{{$i}}">{{if $b.Missing}}{{if not $problem}}<span class="muted">not found in the pool</span>{{end}}{{else}}Card #{{$b.Number}}{{end}} <code>{{$b.Value}}</code>{{if $b.Reason}} <span class="muted">{{$b.Reason}}</span>{{end}}</label>
+        <label for="reserve-{{$pool}}-{{$i}}">{{if $b.Missing}}{{if not $problem}}<span class="muted">not found in the pool</span>{{end}}{{else}}Card {{$b.Number}}{{end}} <code>{{$b.Value}}</code>{{if $b.Reason}} <span class="muted">{{$b.Reason}}</span>{{end}}</label>
       </div>
       {{else}}
       {{if not $problem}}<p class="muted">No card of this pool carries the card attribute, so none can be named.</p>{{end}}
@@ -205,7 +205,7 @@
   <table class="table table-compact">
     <thead><tr><th scope="col">Card</th><th scope="col">From</th><th scope="col">Reservations on it</th><th scope="col">Action</th></tr></thead>
     <tbody>
-    {{range .Rows}}<tr><th scope="row">{{if .Missing}}<span class="muted">not found in the pool</span>{{else}}Card #{{.Number}}{{end}} <code>{{.Card}}</code>{{if .Node}}<br><span class="muted">node {{.Node}}</span>{{end}}</th>
+    {{range .Rows}}<tr><th scope="row">{{if .Missing}}<span class="muted">not found in the pool</span>{{else}}Card {{.Number}}{{end}} <code>{{.Card}}</code>{{if .Node}}<br><span class="muted">node {{.Node}}</span>{{end}}</th>
       <td class="nowrap">{{withLocalTimes .From}}{{if .Started}}<br><span class="label label-red">In maintenance</span>{{end}}</td>
       <td>{{range .Holders}}<p><code>{{.Name}}</code>, team {{if .Team}}{{.Team}}{{else}}<span class="muted">none</span>{{end}}, {{withLocalTimes .Ends}}{{if .AfterStart}} <span class="label label-orange">ends after maintenance starts</span>{{end}}</p>{{else}}<span class="muted">none</span>{{end}}</td>
       <td><form method="post" action="/admin/pools/{{$p.Name}}" class="inline-form">
