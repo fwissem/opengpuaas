@@ -1367,7 +1367,8 @@ func (s *Server) handleReleaseConfirm(w http.ResponseWriter, r *http.Request) {
 	if ga == nil {
 		return
 	}
-	if uid := r.URL.Query().Get(fieldUID); uid != string(ga.UID) {
+	// A link without uid opens the current version; a uid that is not the current one is refused.
+	if uid := r.URL.Query().Get(fieldUID); uid != "" && uid != string(ga.UID) {
 		s.writeRefused(w, r, id, http.StatusConflict, "Changed since you looked", changedMessage, ga)
 		return
 	}

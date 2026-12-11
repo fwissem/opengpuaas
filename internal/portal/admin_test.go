@@ -1637,3 +1637,39 @@ func TestAdminGetOfAnUnknownPostOnlyObjectIs404(t *testing.T) {
 		}
 	}
 }
+
+// TestAdminConfirmWithoutUID (F17): an Admin confirmation link opened without
+// ?uid shows the confirmation of the current version, not a 409.
+func TestAdminConfirmWithoutUID(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	now := s.clk.Now()
+	s.kube.put(reservedAssignment("team-b", "busy", now.Add(-time.Hour), now.Add(23*time.Hour)))
+	busy := s.kube.get("team-b", "busy")
+	rec := s.do("GET", "/admin/assignments/team-b/busy/delete", "root")
+	if body := rec.Body.String(); rec.Code != http.StatusOK || !strings.Contains(body, `name="uid" value="`+string(busy.UID)+`"`) {
+		t.Errorf("admin delete without uid: %d %s", rec.Code, body)
+	}
+}
+
+// TestAdminRenewPlainDays (F22): a plain number is a number of days, as in
+// the user form; text that is no duration keeps the person on a page with
+// the message and the way back.
+func TestAdminRenewPlainDays(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	now := s.clk.Now()
+	s.kube.put(reservedAssignment("team-a", "first", now.Add(-time.Hour), now.Add(5*time.Hour)))
+	path := "/admin/assignments/team-a/first/renew"
+	rec := s.adminPost(t, path, "root", renewForm(s.kube.get("team-a", "first"), "abc"), true)
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "enter a positive duration") ||
+		!strings.Contains(rec.Body.String(), `<a href="/admin#team-a/first">Back to the Admin view</a>`) {
+		t.Fatalf("renew with abc: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := s.adminPost(t, path, "root", renewForm(s.kube.get("team-a", "first"), "1"), true); rec.Code != http.StatusSeeOther {
+		t.Fatalf("renew with 1: %d %s", rec.Code, rec.Body.String())
+	}
+	if got := s.kube.get("team-a", "first"); got.Spec.Duration.Duration != 24*time.Hour {
+		t.Errorf("duration %s, want 24h", got.Spec.Duration.Duration)
+	}
+}

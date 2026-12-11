@@ -479,7 +479,7 @@ func (s *Server) confirmTarget(w http.ResponseWriter, r *http.Request, id auth.I
 	if ga == nil {
 		return nil
 	}
-	if r.URL.Query().Get(fieldUID) != string(ga.UID) {
+	if uid := r.URL.Query().Get(fieldUID); uid != "" && uid != string(ga.UID) {
 		back, backText := adminBack(r)
 		s.adminRefuse(w, r, id, back, backText, http.StatusConflict, changedTitle, changedMessage)
 		return nil

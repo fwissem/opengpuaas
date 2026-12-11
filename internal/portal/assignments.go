@@ -496,8 +496,8 @@ func extendAtMax(current, maximum time.Duration, level string) string {
 	return ""
 }
 
-// daysTyped matches a duration typed in days, as the forms propose it.
-var daysTyped = regexp.MustCompile(`^(\d{1,4}) days?$`)
+// daysTyped matches a duration typed in days, as the forms propose it; a plain number is days.
+var daysTyped = regexp.MustCompile(`^(\d{1,4})( days?)?$`)
 
 // parseDuration reads a duration typed in a form: days ("5 days") or a Go
 // duration ("24h", "90m"), positive, whole seconds.
