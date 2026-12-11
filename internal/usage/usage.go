@@ -74,12 +74,17 @@ const (
 	// metricFBUsed (before) in MiB.
 	metricFBUsedBytes = "DCGM_FI_DEV_FB_USED_BYTES"
 	metricFBUsed      = "DCGM_FI_DEV_FB_USED"
-	// metricPower is the card's power draw in watts, metricTemp its
-	// temperature in degrees Celsius; both per GPU, absent on some cards.
-	metricPower   = "DCGM_FI_DEV_POWER_USAGE"
-	metricTemp    = "DCGM_FI_DEV_GPU_TEMP"
-	labelUUID     = "UUID"
-	labelInstance = "GPU_I_ID"
+	// metricPowerWatts (4.9, as the lab's exporters publish it on a MIG card:
+	// S14, S14c) and metricPower (before) are the card's power draw in watts,
+	// metricTempCelsius (4.9) and metricTemp (before) its temperature in
+	// degrees Celsius: the same units under both names. Per card, not per
+	// slice; absent on some cards.
+	metricPowerWatts  = "DCGM_FI_DEV_BOARD_POWER_WATTS"
+	metricPower       = "DCGM_FI_DEV_POWER_USAGE"
+	metricTempCelsius = "DCGM_FI_DEV_GPU_TEMP_CELSIUS"
+	metricTemp        = "DCGM_FI_DEV_GPU_TEMP"
+	labelUUID         = "UUID"
+	labelInstance     = "GPU_I_ID"
 	// labelProfile is a GPU instance's MIG profile, as "MIG 1g.10gb".
 	labelProfile = "GPU_I_PROFILE"
 )

@@ -11,7 +11,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -616,8 +615,12 @@ func reservationSample(rs []usage.Reading, devs []usage.Device) history.Sample {
 }
 
 // cardSamples are the cards' samples: a card's whole-GPU reading where there
-// is one, else the sum of its slices' memory and the busiest slice's
-// activity; its power and temperature; its state. A card without any
+// is one, else (MIG, where the exporter has no card-level memory or activity
+// series) the sum of its slices' memory and the busiest slice's activity: the
+// slices' mean would hide a card whose one slice is saturated, as the GPU
+// utilisation of a whole card counts any work running, and a weight by size
+// would need a size the readings do not give (the Pools page says "busiest
+// slice"); its power and temperature, the card's own; its state. A card without any
 // reading has a sample only when it is not in service, for its state.
 func cardSamples(cards map[cardKey]cardRef, readings map[usage.Device]usage.Reading, devices usage.DeviceIndex, attrs usage.Attributes) map[cardKey]history.Sample {
 	byUUID := map[string][]usage.Reading{}
@@ -634,10 +637,12 @@ func cardSamples(cards map[cardKey]cardRef, readings map[usage.Device]usage.Read
 	out := map[cardKey]history.Sample{}
 	for k, c := range cards {
 		s := history.Sample{MemoryMiB: math.NaN(), Utilization: math.NaN(), Power: math.NaN(), Temperature: math.NaN(), State: c.state}
-		devs, ok := usage.DevicesOf([]resourcev1.DeviceRequestAllocationResult{{Driver: c.driver, Pool: c.resourcePool, Device: c.device}}, devices, attrs)
+		// Only the card's UUID is needed: its member may be a slice whose GPU
+		// instance no attribute gives (driver 0.5.1), which DevicesOf cannot
+		// name, and the card's figure takes every slice read for the UUID.
+		uuid, ok := devices.CardUUID(c.driver, c.resourcePool, c.device, attrs)
 		var rs []usage.Reading
 		if ok {
-			uuid := devs[0].UUID
 			if r, isWhole := whole[uuid]; isWhole {
 				rs = []usage.Reading{r}
 			} else {
