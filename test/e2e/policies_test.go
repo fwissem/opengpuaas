@@ -59,6 +59,7 @@ var policyNames = []string{
 	"controller-restrictions-pods",
 	"controller-restrictions-claims",
 	"controller-restrictions-assignments",
+	"controller-restrictions-quotas",
 	"namespace-label-fence",
 }
 
