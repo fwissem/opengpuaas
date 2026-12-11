@@ -372,7 +372,7 @@ This is what the Reservations page of the Administration menu refers to under it
 
 The charts read histories that the controller keeps. The portal queries no monitoring system. Two kinds, both written only by the controller:
 
-- **`GPUUsageHistory`** (short name `gpuuh`). One per reservation, in its namespace and with its name, deleted with the reservation. One per card, in the application namespace, named `card-` and a hash: at most 512, each deleted after 24 hours without its card. It holds GPU memory used and GPU use, and for whole cards power draw and temperature where the source gives them, in two windows: 24 hours in 288 slots of 5 minutes, and 14 days in 336 hourly slots. A card's history also marks when the card was unhealthy or in maintenance.
+- **`GPUUsageHistory`** (short name `gpuuh`). One per reservation, in its namespace and with its name, deleted with the reservation. One per card, in the application namespace, named `card-` and a hash: at most 512, each deleted after 24 hours without its card. It holds GPU memory used and GPU use, and power draw and temperature where the source gives them (on a reservation's history only for whole cards; a card's history has them for a MIG card too), in two windows: 24 hours in 288 slots of 5 minutes, and 14 days in 336 hourly slots. A card's history also marks when the card was unhealthy or in maintenance.
 - **`GPUPoolHistory`** (short name `gpuph`, cluster-scoped). One per pool, with its name, deleted with its `GPUPool`. It holds the capacity, held, idle and unavailable memory by the hour over 30 days, and the refusals by reason and the waits before reserved by UTC day over 30 days.
 
 How they behave:

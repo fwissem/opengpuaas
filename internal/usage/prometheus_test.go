@@ -43,8 +43,12 @@ const (
 	wantMemQuery = `max by (UUID, GPU_I_ID, GPU_I_PROFILE) (max_over_time(DCGM_FI_DEV_FB_USED_BYTES{namespace="nvidia-gpu-operator"}[120s]) / 1048576)` +
 		` or max by (UUID, GPU_I_ID, GPU_I_PROFILE) (max_over_time(DCGM_FI_DEV_FB_USED{namespace="nvidia-gpu-operator"}[120s]))`
 	// Power and temperature are per card (decision 38): by UUID only.
-	wantPowerQuery = `max by (UUID) (avg_over_time(DCGM_FI_DEV_POWER_USAGE{namespace="nvidia-gpu-operator"}[120s]))`
-	wantTempQuery  = `max by (UUID) (max_over_time(DCGM_FI_DEV_GPU_TEMP{namespace="nvidia-gpu-operator"}[120s]))`
+	// The exporter's card series are BOARD_POWER_WATTS and GPU_TEMP_CELSIUS
+	// (S14, S14c); the older POWER_USAGE and GPU_TEMP are kept, after them.
+	wantPowerQuery = `max by (UUID) (avg_over_time(DCGM_FI_DEV_BOARD_POWER_WATTS{namespace="nvidia-gpu-operator"}[120s]))` +
+		` or max by (UUID) (avg_over_time(DCGM_FI_DEV_POWER_USAGE{namespace="nvidia-gpu-operator"}[120s]))`
+	wantTempQuery = `max by (UUID) (max_over_time(DCGM_FI_DEV_GPU_TEMP_CELSIUS{namespace="nvidia-gpu-operator"}[120s]))` +
+		` or max by (UUID) (max_over_time(DCGM_FI_DEV_GPU_TEMP{namespace="nvidia-gpu-operator"}[120s]))`
 )
 
 // querier is a fake Thanos querier: it answers each query text with a
