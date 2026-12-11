@@ -17,12 +17,13 @@ import (
 // in internal/controller/metrics.go, waitlist.go and portal's signout.go).
 var (
 	alertLabels = map[string][]string{
-		"opengpuaas_namespace_label_fence_present": {},
-		"opengpuaas_policy_params_present":         {},
-		"opengpuaas_usage_history_writes_total":    {"kind", "result"},
-		"opengpuaas_portal_signouts_refused_total": {"reason"},
-		"opengpuaas_waiting_list_oldest_seconds":   {"pool", "size"},
-		"opengpuaas_cards_unhealthy":               {"pool", "reason"},
+		"opengpuaas_namespace_label_fence_present":      {},
+		"opengpuaas_policy_params_present":              {},
+		"opengpuaas_usage_history_writes_total":         {"kind", "result"},
+		"opengpuaas_portal_signouts_refused_total":      {"reason"},
+		"opengpuaas_waiting_list_oldest_seconds":        {"pool", "size"},
+		"opengpuaas_cards_unhealthy":                    {"pool", "reason"},
+		"opengpuaas_pool_nodes_with_device_plugin_gpus": {"driver"},
 	}
 	// alertLabelValues are keyed by metric and label.
 	alertLabelValues = map[string]map[string][]string{
@@ -70,7 +71,8 @@ func checkAlertLabels(t *testing.T, alert, expr string, names []string) {
 // PrometheusRule selects only series the controller or the portal serves, so
 // no alert watches a name that never exists. The component lists the file and
 // the alerts are the five the administrator guide names, one for a fence nobody reports,
-// and two for the parameter ConfigMap (decision 67): missing, and nobody reports it.
+// two for the parameter ConfigMap (decision 67): missing, and nobody reports it,
+// and one for a pool node that advertises device-plugin GPUs (decision 69).
 func TestAlertsUseOnlyServedMetrics(t *testing.T) {
 	// serial: gathers the package counters
 	allowed := registeredNames(t)
@@ -113,7 +115,7 @@ func TestAlertsUseOnlyServedMetrics(t *testing.T) {
 		}
 	}
 	want := []string{"OpenGPUaaSLabelFenceMissing", "OpenGPUaaSHistoryWritesFailed", "OpenGPUaaSSignOutListFull", "OpenGPUaaSWaitingListStuck", "OpenGPUaaSCardUnhealthy", "OpenGPUaaSLabelFenceUnknown",
-		"OpenGPUaaSPolicyParamsMissing", "OpenGPUaaSPolicyParamsUnknown"}
+		"OpenGPUaaSPolicyParamsMissing", "OpenGPUaaSPolicyParamsUnknown", "OpenGPUaaSDevicePluginGPUsOnPoolNode"}
 	if !slices.Equal(alerts, want) {
 		t.Errorf("alerts = %v, want %v, in this order (the kustomization's patch example counts on it)", alerts, want)
 	}

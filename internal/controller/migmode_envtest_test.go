@@ -447,6 +447,188 @@ func TestPreemptedNodeFlagged(t *testing.T) {
 	}
 }
 
+// replacementNode is the node that replaces the suite's node in
+// TestNodeReplacedFlaggedHoldQuota: pool b's slices under its name.
+const replacementNode = "replacement-node"
+
+// replacementSlices are pool b's slices published by replacementNode, a
+// resource pool of its own, as the driver of a new node publishes them.
+func replacementSlices() []*resourcev1.ResourceSlice {
+	out := poolBSlices()
+	for _, s := range out {
+		s.Name += "-replacement"
+		s.Spec.Pool.Name = replacementNode
+		s.Spec.NodeName = ptr.To(replacementNode)
+	}
+	return out
+}
+
+// waitQuotaHeldByUnpublished waits until the request waits, Pending with
+// QuotaHeldByUnpublished and a message holding every part, with no claim.
+func waitQuotaHeldByUnpublished(t *testing.T, ga *v1alpha1.GPUReservation, parts ...string) {
+	t.Helper()
+	got := waitForAssignment(t, ga, "Pending, reason QuotaHeldByUnpublished", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.Phase == v1alpha1.PhasePending &&
+			hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonQuotaHeldByUnpublished)
+	})
+	for _, p := range parts {
+		if !strings.Contains(reservedMessage(got), p) {
+			t.Errorf("message %q does not contain %q", reservedMessage(got), p)
+		}
+	}
+	assertNoClaim(t, ga)
+}
+
+// TestNodeReplacedFlaggedHoldQuota (decision 71, real-GPU finding S17): a
+// team's quota is full with two reservations on a node that a preemption
+// replaced (its slices and its Node gone, the claims still allocated on its
+// resource pool, the reservations flagged), and a new node publishes the
+// same devices under another resource pool. A request of the team over the
+// quota only because of the flagged reservations waits, Pending with
+// QuotaHeldByUnpublished and no claim, instead of failing OverQuota; one is
+// admitted when a flagged reservation is deleted; and when the old node
+// comes back with the old claims still allocated, the flagged reservation
+// counts as live again and the request still waiting fails OverQuota: the
+// team never holds more than its quota.
+func TestNodeReplacedFlaggedHoldQuota(t *testing.T) {
+	serializeOff(t)
+	team := newTeamName(t)
+	setTeamPools(t, team, teamPool(testPoolB, "80Gi"))
+	ns := namespaceOfTeam(t, team)
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: testSlicePool}}
+	if err := adminClient.Create(testCtx(t), node); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := client.IgnoreNotFound(adminClient.Delete(ctx, node)); err != nil {
+			t.Errorf("delete node %s: %v", node.Name, err)
+		}
+		for _, s := range replacementSlices() {
+			if err := client.IgnoreNotFound(k8sClient.Delete(ctx, s)); err != nil {
+				t.Errorf("delete slice %s: %v", s.Name, err)
+			}
+		}
+		for _, s := range poolBSlices() {
+			if err := k8sClient.Create(ctx, s); err != nil && !apierrors.IsAlreadyExists(err) {
+				t.Errorf("restore slice %s: %v", s.Name, err)
+			}
+		}
+		waitGPUPool(t, testPoolB, "pool b's sizes back to 40Gi and 80Gi", func(gp *v1alpha1.GPUPool) bool {
+			return sizesAre(gp, "40Gi", "80Gi")
+		})
+	})
+	lost := []*v1alpha1.GPUReservation{
+		createAssignment(t, ns, "lost-0", time.Hour, onPoolB),
+		createAssignment(t, ns, "lost-1", time.Hour, onPoolB),
+	}
+	for i, ga := range lost {
+		t.Cleanup(func() { releaseAssignment(t, ga) })
+		reserveDevice(t, ga, testDriverB, fmt.Sprintf("gpu-%d-partition-0", i))
+	}
+
+	// The preemption: the slices go, then the Node.
+	for _, s := range poolBSlices() {
+		if err := k8sClient.Delete(testCtx(t), s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := adminClient.Delete(testCtx(t), node); err != nil {
+		t.Fatal(err)
+	}
+	for _, ga := range lost {
+		eventually(t, nodeRecheck+waitTimeout, ga.Name+" flagged, its node gone", func(ctx context.Context) (bool, string) {
+			g, err := getAssignment(ctx, ga)
+			if err != nil {
+				return false, err.Error()
+			}
+			return hasCondition(g, v1alpha1.ConditionDevicePublished, metav1.ConditionFalse, v1alpha1.ReasonDeviceNotPublished) &&
+				hasCondition(g, v1alpha1.ConditionCardHealthy, metav1.ConditionFalse, v1alpha1.ReasonCardGone), describe(g)
+		})
+	}
+
+	// The replacement node publishes the same devices.
+	for _, s := range replacementSlices() {
+		if err := k8sClient.Create(testCtx(t), s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitGPUPool(t, testPoolB, "pool b published by the replacement node", func(gp *v1alpha1.GPUPool) bool {
+		return sizesAre(gp, "40Gi", "80Gi")
+	})
+
+	// Two requests of the team: over the quota only because of the flagged
+	// reservations, they wait.
+	waiting := []*v1alpha1.GPUReservation{
+		createAssignment(t, ns, "waits-0", time.Hour, onPoolB),
+		createAssignment(t, ns, "waits-1", time.Hour, onPoolB),
+	}
+	for _, ga := range waiting {
+		t.Cleanup(func() { releaseAssignment(t, ga) })
+		waitQuotaHeldByUnpublished(t, ga, "team "+team, "80Gi", lost[0].Name, lost[1].Name)
+	}
+	consistently(t, 3*time.Second, "the requests keep waiting", func(ctx context.Context) string {
+		for _, ga := range waiting {
+			g, err := getAssignment(ctx, ga)
+			if err != nil {
+				return err.Error()
+			}
+			if g.Status.Phase != v1alpha1.PhasePending {
+				return describe(g)
+			}
+		}
+		return ""
+	})
+	waitForEvent(t, waiting[0], corev1.EventTypeWarning, v1alpha1.ReasonQuotaHeldByUnpublished)
+	// One event per transition, not one per requeue of the wait.
+	if n := countEvents(t, waiting[0], corev1.EventTypeWarning, v1alpha1.ReasonQuotaHeldByUnpublished); n != 1 {
+		t.Errorf("%d QuotaHeldByUnpublished events after several reconciles, want 1", n)
+	}
+
+	// One flagged reservation deleted: room for one request, the other waits.
+	releaseAssignment(t, lost[0])
+	var admitted, still *v1alpha1.GPUReservation
+	eventually(t, quotaRequeue+waitTimeout, "one request admitted, the other waiting", func(ctx context.Context) (bool, string) {
+		admitted, still = nil, nil
+		for _, ga := range waiting {
+			g, err := getAssignment(ctx, ga)
+			if err != nil {
+				return false, err.Error()
+			}
+			_, cerr := getClaim(ctx, ga)
+			switch {
+			case cerr == nil:
+				admitted = ga
+			case hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonQuotaHeldByUnpublished):
+				still = ga
+			}
+		}
+		return admitted != nil && still != nil, fmt.Sprintf("admitted %v, waiting %v", admitted, still)
+	})
+
+	// The old node comes back with its devices: the flagged reservation left
+	// is live again and counts; the team holds its quota, so the request
+	// still waiting fails OverQuota and no claim is made for it.
+	for _, s := range poolBSlices() {
+		if err := k8sClient.Create(testCtx(t), s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitForAssignment(t, lost[1], "DevicePublished True, the old node back", func(g *v1alpha1.GPUReservation) bool {
+		return hasCondition(g, v1alpha1.ConditionDevicePublished, metav1.ConditionTrue, v1alpha1.ReasonDevicePublished)
+	})
+	eventually(t, quotaRequeue+waitTimeout, still.Name+" Failed OverQuota", func(ctx context.Context) (bool, string) {
+		g, err := getAssignment(ctx, still)
+		if err != nil {
+			return false, err.Error()
+		}
+		return g.Status.Phase == v1alpha1.PhaseFailed &&
+			hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonOverQuota), describe(g)
+	})
+	assertNoClaim(t, still)
+}
+
 // TestDynamicRestartFlagsNothing: a dynamic driver restarting republishes the
 // same devices in a new generation, its counter slice first (the resource
 // pool incomplete meanwhile): the reservation is never flagged.

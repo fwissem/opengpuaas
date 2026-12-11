@@ -181,6 +181,10 @@ printf '+ oc delete namespace %s --ignore-not-found --wait=true\n' "$ns"
 oc delete namespace "$ns" --ignore-not-found --wait=true --timeout=300s || rc=1
 
 echo; echo "== 3. Remaining cluster-scoped objects"
+# The reservation quota the controller kept in every namespace with a team
+# (decision 70), now that the controller is gone.
+printf '+ oc delete resourcequota -A -l app.kubernetes.io/part-of=opengpuaas --field-selector metadata.name=opengpuaas-reservations --ignore-not-found\n'
+oc delete resourcequota -A -l app.kubernetes.io/part-of=opengpuaas --field-selector metadata.name=opengpuaas-reservations --ignore-not-found || rc=1
 del ValidatingAdmissionPolicy
 # The shadow copies install.sh type-checks (<name>-typecheck, labelled
 # opengpuaas.io/typecheck-shadow=true, bound by nothing), in case an

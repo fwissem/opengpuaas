@@ -345,3 +345,70 @@ func TestHeldByStatus(t *testing.T) {
 		})
 	}
 }
+
+// lost is a holding flagged DevicePublished False (decision 71).
+func lost(ns, name, mem string) Holding {
+	return Holding{Namespace: ns, Name: name, Memory: q(mem), Unpublished: true}
+}
+
+func TestHoldingOfUnpublished(t *testing.T) {
+	ga := &v1alpha1.GPUReservation{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "ns-a", Name: "r"},
+		Spec:       v1alpha1.GPUReservationSpec{Memory: qp("20Gi")},
+	}
+	if h, _ := HoldingOf(ga, false, nil); h.Unpublished || h.Name != "r" {
+		t.Errorf("no DevicePublished condition: %+v, want published, named r", h)
+	}
+	for _, c := range []struct {
+		status metav1.ConditionStatus
+		want   bool
+	}{{metav1.ConditionTrue, false}, {metav1.ConditionFalse, true}} {
+		meta.SetStatusCondition(&ga.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionDevicePublished,
+			Status: c.status, Reason: v1alpha1.ReasonDeviceNotPublished})
+		if h, _ := HoldingOf(ga, false, nil); h.Unpublished != c.want {
+			t.Errorf("DevicePublished %s: Unpublished %v, want %v", c.status, h.Unpublished, c.want)
+		}
+	}
+}
+
+func TestUnpublishedWait(t *testing.T) {
+	team := Limits{Team: qp("80Gi")}
+	capped := Limits{Team: qp("200Gi"), Caps: map[string]resource.Quantity{"ns-a": q("40Gi")}}
+	for _, c := range []struct {
+		name  string
+		l     Limits
+		held  []Holding
+		wait  bool
+		parts []string
+	}{
+		{"over only because of flagged ones", team, []Holding{lost("ns-a", "l0", "40Gi"), lost("ns-b", "l1", "40Gi")}, true,
+			[]string{"team T holds 80Gi of its GPU quota of 80Gi in pool p", "80Gi of it", "ns-a/l0",
+				"1 in namespace ns-b (40Gi)", "This request of 40Gi may go ahead by itself"}},
+		{"room once one flagged goes", team, []Holding{hold("ns-a", "40Gi"), lost("ns-b", "l1", "40Gi")}, true,
+			[]string{"40Gi of it", "1 in namespace ns-b (40Gi)"}},
+		{"over even without them", team, []Holding{hold("ns-a", "80Gi"), lost("ns-b", "l1", "40Gi")}, false, nil},
+		{"none flagged", team, []Holding{hold("ns-a", "80Gi")}, false, nil},
+		{"cap held by a flagged one of the namespace", capped, []Holding{lost("ns-a", "l0", "40Gi"), lost("ns-b", "l1", "40Gi")}, true,
+			[]string{"namespace ns-a holds 40Gi of its cap of 40Gi", "40Gi of it", "ns-a/l0"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := Request{Team: "T", Pool: "p", Namespace: "ns-a", Memory: q("40Gi")}
+			d := Check(r, c.l, c.held)
+			if d.Allowed {
+				t.Fatal("Check allowed the request; the case needs a refusal")
+			}
+			msg, wait := UnpublishedWait(d, r, c.l, c.held)
+			if wait != c.wait {
+				t.Fatalf("wait %v, want %v (%q)", wait, c.wait, msg)
+			}
+			for _, p := range c.parts {
+				if !strings.Contains(msg, p) {
+					t.Errorf("message %q does not contain %q", msg, p)
+				}
+			}
+			if strings.Contains(msg, "ns-b/l1") {
+				t.Errorf("message names another namespace's reservation: %q", msg)
+			}
+		})
+	}
+}

@@ -36,6 +36,7 @@ var policySettings = map[string][]string{
 	"policy-params-protection":            nil,
 	"gpu-claim-write-protection":          {"controllerServiceAccount", "pools", "protectedDeviceClasses"},
 	"gpu-claim-template-write-protection": {"controllerServiceAccount", "pools", "protectedDeviceClasses"},
+	"claim-label-protection":              {"controllerServiceAccount"},
 	"gpu-extended-resource-protection":    {"pools", "extendedResourceNames", "protectedDeviceClasses", "devicePluginResourceNames", "teamLabel"},
 	"allocation-pod-write-protection":     {"controllerServiceAccount"},
 	"pod-access-protection":               {"controllerServiceAccount"},
@@ -51,6 +52,7 @@ var policySettings = map[string][]string{
 	"controller-restrictions-pods":        {"controllerServiceAccount", "teamLabel", "allocationPodImage", "allocationPodTolerationKeys"},
 	"controller-restrictions-claims":      {"controllerServiceAccount", "teamLabel", "pools"},
 	"controller-restrictions-assignments": {"controllerServiceAccount"},
+	"controller-restrictions-quotas":      {"controllerServiceAccount"},
 	// Decision 24: the three label keys a portal token may change.
 	"namespace-label-fence": fenceKeys,
 }

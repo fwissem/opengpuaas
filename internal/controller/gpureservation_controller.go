@@ -451,7 +451,9 @@ func (r *GPUReservationReconciler) assignmentsInNamespace(ctx context.Context, o
 // (NoDevicePublished) or has none free (NoCapacity), or for
 // whole cards because no node holds as many (TooManyCards) or the cards
 // differ in memory (CardMemoryUnknown), or because the driver's MIG mode
-// disagrees with the setting (MIGModeMismatch). An assignment whose pool's
+// disagrees with the setting (MIGModeMismatch), or over quota only because
+// of flagged reservations, whose node may come back (QuotaHeldByUnpublished).
+// An assignment whose pool's
 // DeviceClass cannot be read is requeued anyway. Only the listed pools are
 // read, each through the pool index and without copying (F19): an
 // assignment of another pool is refused and no slice changes that.
@@ -503,7 +505,7 @@ func sliceAffects(ga *v1alpha1.GPUReservation, slice *resourcev1.ResourceSlice) 
 	}
 	return waitsForPool(ga, v1alpha1.ReasonUnknownSize, v1alpha1.ReasonNoDevicePublished, v1alpha1.ReasonNoCapacity,
 		v1alpha1.ReasonCardMemoryUnknown, v1alpha1.ReasonTooManyCards, v1alpha1.ReasonMIGModeMismatch,
-		v1alpha1.ReasonWaitingForAllocation, v1alpha1.ReasonUnschedulable)
+		v1alpha1.ReasonWaitingForAllocation, v1alpha1.ReasonUnschedulable, v1alpha1.ReasonQuotaHeldByUnpublished)
 }
 
 // assignmentsOfPool maps a GPUPool to the assignments of its pool.
@@ -532,8 +534,9 @@ func waitsForPool(ga *v1alpha1.GPUReservation, reasons ...string) bool {
 }
 
 // noCapacityAssignmentsForClaim maps the release of one of the controller's
-// claims to the assignments waiting with NoCapacity on the claim's pool (its
-// device class). A claim with no class requeues nothing (F10): a namespace
+// claims to the assignments waiting with NoCapacity, or with
+// QuotaHeldByUnpublished (the claim may be a flagged reservation's), on the
+// claim's pool (its device class). A claim with no class requeues nothing (F10): a namespace
 // user may label a claim as the portal's, and point it at a reservation
 // they can read, but cannot write a claim of a listed pool
 // (gpu-claim-write-protection), and the cache keeps the class of those only
@@ -544,7 +547,7 @@ func (r *GPUReservationReconciler) noCapacityAssignmentsForClaim(ctx context.Con
 		return nil
 	}
 	return r.assignmentsOfPoolWhere(ctx, claimClass(claim), "", func(ga *v1alpha1.GPUReservation) bool {
-		return waitsForPool(ga, v1alpha1.ReasonNoCapacity)
+		return waitsForPool(ga, v1alpha1.ReasonNoCapacity, v1alpha1.ReasonQuotaHeldByUnpublished)
 	})
 }
 
@@ -1231,12 +1234,19 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 			return nil, false, 0, nil
 		}
 		// 2. The team's quota, against what the team holds in the pool: a
-		// refusal is final, never queued. Whole cards count cards times
-		// the card memory.
+		// refusal is final, never queued, unless the request is over only
+		// because of reservations flagged DevicePublished False: then it
+		// waits (decision 71). Whole cards count cards times the card
+		// memory.
 		memory, _ := quota.MemoryOf(ga, cardMemory)
 		req := quota.Request{Team: ga.Status.Team, Pool: className, Namespace: ga.Namespace, Memory: memory}
 		limits := quota.Limits{Team: access.Limit, Caps: access.Caps}
-		if d := quota.Check(req, limits, v.Held[ga.Status.Team]); !d.Allowed {
+		held := v.Held[ga.Status.Team]
+		if d := quota.Check(req, limits, held); !d.Allowed {
+			if msg, wait := quota.UnpublishedWait(d, req, limits, held); wait {
+				r.quotaHeldByUnpublished(ga, msg)
+				return nil, false, quotaRequeue, nil
+			}
 			r.overQuota(ga, d.Reason, d.Message(req))
 			return nil, false, 0, nil
 		}

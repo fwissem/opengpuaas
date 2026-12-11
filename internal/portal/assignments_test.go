@@ -141,20 +141,42 @@ func TestNamespacesStatusSentences(t *testing.T) {
 			}
 		}
 	}
-	// The refresh names a URL that differs each time and keeps the first
-	// in-flight row's anchor (round 5: a refresh on a URL with a fragment
-	// only jumps to the anchor), and it sits in the head.
-	meta := regexp.MustCompile(`<meta http-equiv="refresh" content="5; url=/namespaces\?live=\d+#team-b/[a-z-]+">`)
-	if m := meta.FindAllStringIndex(body, -1); len(m) != 1 || m[0][0] > strings.Index(body, "</head>") {
-		t.Errorf("the page with reservations in flight lacks the 5 s refresh in its head once:\n%.600s", body)
-	}
-	if strings.Count(body, "This page refreshes every 5 s while a reservation is being placed or released.") != 1 {
-		t.Error("the page with reservations in flight does not say it refreshes")
-	}
+	// Decision 72: no meta refresh; the Refresh link names a URL that differs
+	// each time and keeps the first in-flight row's anchor (round 5: a
+	// refresh on a URL with a fragment only jumps to the anchor).
+	checkLiveAlternative(t, body, `team-b%2f[a-z-]+`)
 	settled := newTestServer(t)
 	settled.kube.put(reservedAssignment("team-b", "held", now.Add(-time.Hour), now.Add(23*time.Hour)))
-	if body := namespacesBody(t, settled); strings.Contains(body, `http-equiv="refresh"`) || strings.Contains(body, "refreshes every") {
-		t.Error("a page with every reservation settled refreshes itself")
+	if body := namespacesBody(t, settled); strings.Contains(body, `http-equiv="refresh"`) || strings.Contains(body, "data-live-pause") || strings.Contains(body, "does not refresh by itself") {
+		t.Error("a page with every reservation settled carries the live note")
+	}
+}
+
+// checkLiveAlternative asserts decision 72 on a My namespaces body drawn
+// while a reservation is in flight or waits: no http-equiv refresh (WCAG
+// 2.2.1, axe meta-refresh), the plain Refresh link on the anchor URL with the
+// sentence that the page does not refresh by itself, the Pause button the
+// script reveals, and the polite live region that announces an update.
+func checkLiveAlternative(t *testing.T, body, anchor string) {
+	t.Helper()
+	if strings.Contains(strings.ToLower(body), "http-equiv") {
+		t.Errorf("My namespaces carries an http-equiv header:\n%.600s", body)
+	}
+	if strings.Contains(body, "refreshes every") {
+		t.Error("My namespaces still says it refreshes every N s")
+	}
+	if strings.Count(body, "This page does not refresh by itself.") != 1 {
+		t.Errorf("My namespaces does not say once that it does not refresh by itself:\n%.600s", body)
+	}
+	link := regexp.MustCompile(`<a href="/namespaces\?live=\d+#` + anchor + `">Refresh</a>`)
+	if len(link.FindAllString(body, -1)) != 1 {
+		t.Errorf("My namespaces lacks the Refresh link on the live URL once:\n%.600s", body)
+	}
+	if strings.Count(body, `<button type="button" class="btn btn-secondary" data-live-pause hidden>Pause updates</button>`) != 1 {
+		t.Error("My namespaces lacks the hidden Pause updates button")
+	}
+	if strings.Count(body, `id="live-status" role="status" aria-live="polite"`) != 1 {
+		t.Error("My namespaces lacks the polite live region")
 	}
 }
 
@@ -1075,27 +1097,20 @@ func TestNamespacesNoReservationEmptyState(t *testing.T) {
 	}
 }
 
-// Security review of decision 42: a reservation on a waiting list can wait
-// for days, so a page with only waiting reservations refreshes every 30 s
-// and says so; the 5 s refresh is for a placement or a release alone.
-func TestNamespacesRefreshSlowlyWhileWaiting(t *testing.T) {
+// Decision 72 (replaces decision 42's 30 s meta refresh): a reservation on a
+// waiting list can wait for days; the page carries no meta refresh, only the
+// Refresh link, the sentence and the Pause button.
+func TestNamespacesWaitingHasNoMetaRefresh(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
 	s.kube.put(waitingAssignment(s, "queued", 2, 3))
-	body := namespacesBody(t, s)
-	if !regexp.MustCompile(`<meta http-equiv="refresh" content="30; url=/namespaces\?live=\d+#team-b/queued">`).MatchString(body) ||
-		strings.Count(body, "This page refreshes every 30 s while a reservation waits.") != 1 {
-		t.Errorf("the page with a waiting reservation lacks the 30 s refresh or its sentence:\n%.600s", body)
-	}
-	if strings.Contains(body, `content="5"`) || strings.Contains(body, "every 5 s") {
-		t.Error("a waiting reservation refreshes the page every 5 s")
-	}
+	checkLiveAlternative(t, namespacesBody(t, s), `team-b%2fqueued`)
 }
 
 // Decision 50: a request waiting for its pool's driver to publish again
-// recovers by itself, so the page refreshes, every 30 s like a waiting list
-// (a node can stay down for hours), never every 5 s.
-func TestNamespacesRefreshSlowlyWhileNoDevicePublished(t *testing.T) {
+// recovers by itself; the page shows the live alternative, no meta refresh
+// (decision 72).
+func TestNamespacesNoDevicePublishedHasNoMetaRefresh(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
 	now := s.clk.Now()
@@ -1104,13 +1119,7 @@ func TestNamespacesRefreshSlowlyWhileNoDevicePublished(t *testing.T) {
 	held.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionReserved, Status: metav1.ConditionFalse,
 		Reason: v1alpha1.ReasonNoDevicePublished, Message: "pool pool-b publishes no device right now"}}
 	s.kube.put(held)
-	body := namespacesBody(t, s)
-	if !regexp.MustCompile(`<meta http-equiv="refresh" content="30; url=/namespaces\?live=\d+#team-b/node-down">`).MatchString(body) {
-		t.Errorf("the page with a request waiting for its pool's devices lacks the 30 s refresh:\n%.600s", body)
-	}
-	if strings.Contains(body, `content="5;`) || strings.Contains(body, "every 5 s") {
-		t.Error("a request waiting for its pool's devices refreshes the page every 5 s")
-	}
+	checkLiveAlternative(t, namespacesBody(t, s), `team-b%2fnode-down`)
 }
 
 // Code review of decision 42: a Pending request that waits for an
@@ -1127,8 +1136,8 @@ func TestNamespacesDoNotRefreshForARequestHeldForAnAdministrator(t *testing.T) {
 		Reason: v1alpha1.ReasonUnknownSize, Message: "no device of the pool has 20Gi"}}
 	s.kube.put(held)
 	body := namespacesBody(t, s)
-	if strings.Contains(body, `http-equiv="refresh"`) || strings.Contains(body, "refreshes every") {
-		t.Error("a request held for an administrator refreshes the page")
+	if strings.Contains(body, "http-equiv") || strings.Contains(body, "does not refresh by itself") || strings.Contains(body, "data-live-pause") {
+		t.Error("a request held for an administrator carries the live note")
 	}
 	if block := assignmentOf(t, body, "team-b", "held-up"); strings.Contains(block, "set once it is placed") {
 		t.Errorf("the row promises a placement:\n%s", block)

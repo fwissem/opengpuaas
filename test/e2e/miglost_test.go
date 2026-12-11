@@ -11,6 +11,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -24,8 +25,12 @@ import (
 // after the reboot). The 40Gi reservation held on card 0 is flagged
 // DevicePublished False when the card goes, stays flagged when it returns
 // (the device it holds is not what the card publishes now), is kept with its
-// claim, and its renewal is not applied. It is then deleted: a flagged
-// reservation can be released. The driver's settings are restored when the
+// claim, and its renewal is not applied. The team's quota in pool b is 40Gi,
+// all of it held by the flagged reservation: a second 40Gi request of the
+// team waits, Pending with QuotaHeldByUnpublished, instead of failing
+// OverQuota (decision 71, real-GPU finding S17). The flagged reservation is
+// then deleted (a flagged reservation can be released) and the waiting
+// request is reserved. The driver's settings are restored when the
 // test ends (after a killed run make sim-mode MODE=static restores them).
 //
 // What it exercises: the controller's reaction to slices that vanish and
@@ -47,6 +52,8 @@ func TestMIGLayoutLostAfterReboot(t *testing.T) {
 	waitPoolBSizes(t, "40Gi,80Gi")
 	ns := newTestNamespace(t, "mig-lost")
 	joinTeam(t, ns)
+	// The namespace is its own team (joinTeam): 40Gi in pool b, one slice.
+	setTeamPools(t, ns, quotaPool(secondPool, "40Gi"))
 	ga := newAssignment(ns, "lost")
 	ga.Spec.Pool, ga.Spec.Memory = secondPool, sliceOf("40Gi")
 	createAssignment(t, ga)
@@ -109,5 +116,27 @@ func TestMIGLayoutLostAfterReboot(t *testing.T) {
 		t.Errorf("claim changed: %s, allocation %v; want the same, kept", after.UID, after.Status.Allocation)
 	}
 	renewRefused(t, ga)
+
+	// Over the quota only because of the flagged reservation: it waits.
+	waits := newAssignment(ns, "waits")
+	waits.Spec.Pool, waits.Spec.Memory = secondPool, sliceOf("40Gi")
+	createAssignment(t, waits)
+	t.Cleanup(func() { deleteAssignment(t, waits) })
+	w := waitForAssignment(t, waits, 2*time.Minute, "waits Pending QuotaHeldByUnpublished", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.Phase == v1alpha1.PhasePending && condition(g, v1alpha1.ConditionReserved,
+			metav1.ConditionFalse, v1alpha1.ReasonQuotaHeldByUnpublished)
+	})
+	if msg := conditionMessage(w, v1alpha1.ConditionReserved); !strings.Contains(msg, ns+"/"+ga.Name) {
+		t.Errorf("QuotaHeldByUnpublished message %q does not name %s/%s", msg, ns, ga.Name)
+	}
+	if w.Status.ClaimName != "" {
+		if err := k8sClient.Get(opContext(t), client.ObjectKey{Namespace: ns, Name: w.Status.ClaimName},
+			&resourcev1.ResourceClaim{}); err == nil {
+			t.Errorf("claim %s exists for a request waiting for quota", w.Status.ClaimName)
+		}
+	}
+
+	// The flagged reservation deleted, the waiting request goes ahead.
 	deleteAssignment(t, ga)
+	waitReserved(t, waits)
 }

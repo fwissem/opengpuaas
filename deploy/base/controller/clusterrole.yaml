@@ -76,6 +76,20 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list", "watch", "create", "delete"]
+  # Keep the ResourceQuota opengpuaas-reservations in every namespace with a
+  # team (decision 70): it bounds the GPUReservations a namespace stores, at
+  # the API server, before storage. RBAC cannot narrow create by name;
+  # controller-restrictions-quotas admits only that name, counting only
+  # GPUReservations, with no scope, finalizer or owner reference. Every
+  # other verb is by name, so the controller reads, changes and deletes no
+  # other quota (list and watch carry a metadata.name field selector).
+  - apiGroups: [""]
+    resources: ["resourcequotas"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["resourcequotas"]
+    resourceNames: ["opengpuaas-reservations"]
+    verbs: ["get", "list", "watch", "update", "delete"]
   # Read namespaces for their team label (the key in the policy parameters).
   - apiGroups: [""]
     resources: ["namespaces"]
