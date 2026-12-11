@@ -92,7 +92,8 @@ func workflowLifetime(limit string) func(*testing.T) workflowFixtures {
 		t.Helper()
 		ns := lifetimeTeam(t, "wf-lt", limit)
 		fx := workflowFixtures{Namespace: ns, Team: testTeamOf(t, ns), PoolSlice: firstPool(), Reservation: newTeam(t, "wf-l")}
-		lifetimeRequestAs(t, ns, fx.Reservation)
+		ga := lifetimeRequestAs(t, ns, fx.Reservation)
+		settled(t, ga)
 		return fx
 	}
 }
@@ -278,4 +279,25 @@ func notReclaimed(t *testing.T, fx workflowFixtures) {
 	if err != nil || !pod.DeletionTimestamp.IsZero() {
 		t.Errorf("the pod was stopped by a Reclaim now without a reason: %v", err)
 	}
+}
+
+// settled waits until the controller has stopped writing to the reservation:
+// the portal's Approve carries the version the page showed, and a write in
+// between answers 409 "Changed since you looked".
+func settled(t *testing.T, ga *v1alpha1.GPUReservation) {
+	t.Helper()
+	var last string
+	stable := 0
+	poll(t, 2*time.Minute, "the reservation stops changing", func(ctx context.Context) (bool, string) {
+		var cur v1alpha1.GPUReservation
+		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &cur); err != nil {
+			return false, err.Error()
+		}
+		if cur.ResourceVersion == last {
+			stable++
+		} else {
+			last, stable = cur.ResourceVersion, 0
+		}
+		return stable >= 3, "resourceVersion " + cur.ResourceVersion
+	})
 }

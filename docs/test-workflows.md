@@ -231,6 +231,30 @@ node test/workflows/run.mjs --base https://<portal host> --browser <browser> \
 
 The certificate of the portal is not checked (`ignoreHTTPSErrors`; the lab router's is self-signed): use the runner on test clusters only.
 
+**Findings the suite reports.** A check that carries a defect ID (`F1`..`F22` of the exploratory pass, `N1`.. found by the suite) shows it in the failure line and in the report's `finding` field. These stay red until the portal is fixed; they are never weakened. Status of the first lab run (dev plus the Show sizes fix):
+
+| ID | Journey | What the suite sees |
+|---|---|---|
+| F2 | `U-reserve-whole-card` | The alert says Waiting on a pool with free cards. |
+| F3 | `U-show-sizes` | "Show sizes for this namespace" brings the same page back. |
+| F4 | `U-inventory`, `U-reserve-slice` | Times written without a zone. |
+| F5 | `U-sign-out` | The top bar's Sign out signs out at once. |
+| F6 | `A-reclaim` | Past reservations does not keep the reclaim reason. |
+| F8 | `B-rate-limit` | The rate limit answers 429 to refused posts. |
+| F9 | `A-pools-and-cards` | A pool shows its cards twice. |
+| F11 | `B-invalid-values` | 99999 days is refused without an upper bound. |
+| F12 | `U-full-pool` | The waiting alert says the same thing twice. |
+| F13 | `U-reserve-whole-card` | The alert says "80 GB", not "1 whole card". |
+| F16 | `U-ending-soon` | No warning banner with under an hour left. |
+| F17 | `B-stale-forms` | A release link without uid says "Changed since you looked". |
+| F18 | `A-teams-namespaces` | 13 disabled forms give no reason by `aria-describedby`. |
+| F19 | `B-team-quota-invalid` | The page after a refused quota is the POST address. |
+| F20 | `A-reservations` | History shows controller words. |
+| F22 | `A-renew` | Renew refuses a plain "1". |
+| N1 | `B-approve-stale` | An Approve with a wrong uid answers "Not found", not "Changed since you looked". |
+
+Checked and found fixed: F1 (the refusal at the limit is an error alert, with no Failed row, no raw pool name; `B-over-quota`). Not checked by a script: F7 (the lab user has one team with limits only where a fixture makes it), F10 (Billing had no total for the minutes-old whole-card reservation), F14, F15, F21. The run also showed one race, not a defect the suite tags: an Approve sent within seconds of a new request can answer 409 because the controller writes to the reservation meanwhile; the fixtures wait for the reservation to settle.
+
 **Report.** `<out>/workflows-report.json` has, per journey: `id`, `persona`, `status` (`pass` or `fail`), `failingStep`, `error`, `failures` (`check`, `step`, `message`), `axe` (every violation of every impact: step, URL, theme, rule, impact, target), `notes` (page-frame observations that do not fail: not one `h1`, a title that does not end " - OpenGPUaaS", two current menu entries) and `screenshots`. A screenshot is written at the end of each journey and at each failure (at most five). A skipped journey has `status` `skipped` and its reason in `error`. Exit code: 0 all journeys pass (skipped ones do not count), 1 one fails, 2 the tooling failed (Playwright, the browser, a login, an unknown journey).
 
 **The shared checks of section 3 as implemented** (`test/workflows/lib/checks.mjs`; every journey step goes through them):

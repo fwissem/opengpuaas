@@ -4,7 +4,7 @@
 // U17 and U18 (Lifetime), U19, U22, U23 and U24 (past reservations and
 // billing), U25 (limit table), U26 (no team yet), U27 (theme), U28 (sign out)
 // and check 8 (no reload while typing). U20 and U21 cannot run honestly.
-import { chooseNamespace, openReserveForm, pickOption, reservedAlert, row, setName, toast } from '../lib/portal.mjs';
+import { chooseNamespace, openAssign, openReserveForm, pickOption, reservedAlert, row, setName, toast } from '../lib/portal.mjs';
 
 const h1 = (w) => w.page.getByRole('heading', { level: 1 });
 const READY = /Ready to use/;
@@ -340,7 +340,7 @@ export const journeys = [
     needs: ['namespace', 'poolSlice', 'poolWhole'],
     async run(w) {
       const { page, fx } = w;
-      await w.goto('/assign', { label: 'open Reserve a GPU' });
+      await openAssign(w, fx.namespace);
       await chooseNamespace(w, fx.namespace);
       const radio = page.locator(`input[name="pool"][value="${fx.poolWhole}"]`);
       if (!(await radio.isVisible())) await w.click(page.getByText('Change GPU type', { exact: true }), 'open Change GPU type');

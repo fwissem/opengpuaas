@@ -2,7 +2,7 @@
 // B6, B8, B10-B12, B15-B19 and B23 (B20-B22 are in team.mjs). Each names the
 // statuses it expects; the test that starts the journey reads the cluster
 // afterwards. B-rate-limit records what it sees: the limit may not be reached.
-import { chooseNamespace, openReserveForm, pickOption, plainText, row } from '../lib/portal.mjs';
+import { chooseNamespace, openAssign, openReserveForm, pickOption, plainText, row } from '../lib/portal.mjs';
 import { assign, tamper } from './bad.mjs';
 
 const h1 = (w) => w.page.getByRole('heading', { level: 1 });
@@ -42,7 +42,7 @@ export const journeys = [
     needs: ['namespace', 'poolSecond'],
     async run(w) {
       const { page, fx } = w;
-      await w.goto('/assign', { label: 'open Reserve a GPU' });
+      await openAssign(w, fx.namespace);
       await chooseNamespace(w, fx.namespace);
       const radio = page.locator(`input[name="pool"][value="${fx.poolSecond}"]`);
       w.must((await radio.count()) === 1, 'the GPU type is not listed at all');

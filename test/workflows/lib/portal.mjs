@@ -4,6 +4,17 @@
 // row is a reservation's block on My namespaces (its id is "namespace/name").
 export const row = (w, ns, name) => w.page.locator(`[id="${ns}/${name}"]`);
 
+// openAssign opens Reserve a GPU once it offers the namespace: the cluster
+// caches access reviews for a while after a role binding.
+export async function openAssign(w, namespace) {
+  const offered = w.page.locator(`input[name="namespace"][value="${namespace}"], select[name="namespace"] option[value="${namespace}"]`);
+  await w.until('Reserve a GPU offers the namespace', async () => {
+    await w.goto('/assign', { label: 'open Reserve a GPU', scan: false });
+    return (await offered.count()) > 0;
+  });
+  await w.scan('Reserve a GPU');
+}
+
 // openReserveForm walks Reserve a GPU to step "2. Request": the namespace
 // (a choice only when alice may deploy to several), the GPU type radio (the
 // raw name is the radio's value; its label is the readable title) and the
@@ -11,12 +22,7 @@ export const row = (w, ns, name) => w.page.locator(`[id="${ns}/${name}"]`);
 // role binding, so it reloads until the namespace is offered.
 export async function openReserveForm(w, { namespace, pool, refusal = false }) {
   const { page } = w;
-  const offered = page.locator(`input[name="namespace"][value="${namespace}"], select[name="namespace"] option[value="${namespace}"]`);
-  await w.until('Reserve a GPU offers the namespace', async () => {
-    await w.goto('/assign', { label: 'open Reserve a GPU', scan: false });
-    return (await offered.count()) > 0;
-  });
-  await w.scan('Reserve a GPU');
+  await openAssign(w, namespace);
   await chooseNamespace(w, namespace);
   const radio = page.locator(`input[name="pool"][value="${pool}"]`);
   w.must((await radio.count()) === 1, 'Reserve a GPU does not list the GPU type');
