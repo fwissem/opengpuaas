@@ -66,6 +66,7 @@ func deployedDuration(t *testing.T, flag string, def time.Duration) time.Duratio
 // --release-stop-delay=1m, as the gate sets --expiry-grace=1m) and fails
 // otherwise; the deployed default is 15m.
 func TestReleaseStopDelay(t *testing.T) {
+	t.Parallel()
 	delay := deployedDuration(t, "--release-stop-delay", 15*time.Minute)
 	if delay > maxE2EGrace {
 		t.Fatalf("the controller runs with --release-stop-delay=%s, this test needs at most %s: add --release-stop-delay=1m to the controller's arguments in the overlay you deploy from before running the suite", delay, maxE2EGrace)
@@ -112,6 +113,7 @@ func TestReleaseStopDelay(t *testing.T) {
 // both at most two minutes (for example --expiry-stop-delay=20s with
 // --expiry-grace=1m), and fails otherwise.
 func TestExpiryStopDelay(t *testing.T) {
+	t.Parallel()
 	grace := deployedExpiryGrace(t)
 	delay := deployedDuration(t, "--expiry-stop-delay", 24*time.Hour)
 	if grace > maxE2EGrace || delay >= grace {
@@ -188,6 +190,7 @@ func reservationEvents(t *testing.T, ns string, ga *v1alpha1.GPUReservation) map
 // deletes: a pod that uses a GPU claim (gpur-*) by name may be deleted, a pod
 // that does not may not.
 func TestControllerPodDeletePolicy(t *testing.T) {
+	t.Parallel()
 	ns := newTestNamespace(t, "stop-policy")
 	labelTeam(t, ns)
 	ctx := opContext(t)
@@ -226,6 +229,7 @@ func TestControllerPodDeletePolicy(t *testing.T) {
 // --expiry-grace=1m in a development overlay) and fails otherwise; the deployed
 // default is 72h.
 func TestExpiryDeletion(t *testing.T) {
+	t.Parallel()
 	grace := deployedExpiryGrace(t)
 	if grace > maxE2EGrace {
 		t.Fatalf("the controller runs with --expiry-grace=%s, this test needs at most %s: add --expiry-grace=1m to the controller's arguments in the overlay you deploy from before running the suite", grace, maxE2EGrace)

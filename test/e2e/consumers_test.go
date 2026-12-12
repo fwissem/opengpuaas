@@ -115,6 +115,7 @@ func deletePodAndWait(t *testing.T, pod *corev1.Pod) {
 // by the kubelet gets the same device again, and that the restarts disturb
 // neither the assignment nor the claim.
 func TestConsumerRestartKeepsDevice(t *testing.T) {
+	t.Parallel()
 	ns, ga := reservedAssignment(t, "restart")
 	claimName, device := ga.Status.ClaimName, ga.Status.Device
 	allocBefore := allocatedDevice(getClaim(t, ns, claimName))
@@ -209,6 +210,7 @@ func TestConsumerRestartKeepsDevice(t *testing.T) {
 // pod gets the same device through the same claim, and that the claim follows
 // the change of consumer without losing its allocation.
 func TestDeploymentReplacesPodOnSameClaim(t *testing.T) {
+	t.Parallel()
 	ns, ga := reservedAssignment(t, "deploy")
 	claimName, device := ga.Status.ClaimName, ga.Status.Device
 	allocBefore := allocatedDevice(getClaim(t, ns, claimName))

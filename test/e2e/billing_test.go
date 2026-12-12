@@ -88,6 +88,7 @@ func waitForRecord(t *testing.T, ga *v1alpha1.GPUReservation, what string, check
 // deleted leaves one record with one closed interval from the stored
 // Reserved=True time, ended Deleted, of exactly 20 x seconds / 3600 GB-hours.
 func TestBillingRecordLifecycle(t *testing.T) {
+	t.Parallel()
 	ns, ga, start := reservedFor(t, "billing")
 	rec := waitForRecord(t, ga, "one open interval", func(r billing.Record) bool {
 		return len(r.Intervals) == 1 && r.Intervals[0].Open()
@@ -134,6 +135,7 @@ func TestBillingRecordLifecycle(t *testing.T) {
 // controller's opengpuaas_billing_reserved_gb_hours gauge of its team (the
 // namespace's own) and month equals the record's GB-hours.
 func TestBillingMetricsAgree(t *testing.T) {
+	t.Parallel()
 	ns, ga, _ := reservedFor(t, "billing-metrics")
 	waitForRecord(t, ga, "one open interval", func(r billing.Record) bool { return len(r.Intervals) == 1 && r.Intervals[0].Open() })
 	if err := k8sClient.Delete(opContext(t), ga); err != nil {
@@ -182,6 +184,7 @@ func TestBillingMetricsAgree(t *testing.T) {
 // TestBillingTeamMove: a namespace relabelled to another team by a cluster
 // administrator splits the record between the patch and the check.
 func TestBillingTeamMove(t *testing.T) {
+	t.Parallel()
 	ns, ga, _ := reservedFor(t, "billing-move")
 	waitForRecord(t, ga, "one open interval", func(r billing.Record) bool { return len(r.Intervals) == 1 && r.Intervals[0].Open() })
 	time.Sleep(2 * time.Second) // past the second the interval opened in
@@ -200,6 +203,7 @@ func TestBillingTeamMove(t *testing.T) {
 // GPUUsageRecords (as OLM's aggregation into admin gives) cannot create one,
 // in their namespace or the application namespace.
 func TestBillingRecordFenced(t *testing.T) {
+	t.Parallel()
 	requireAssignmentAPI(t)
 	ns := newTestNamespace(t, "billing-fence")
 	joinTeam(t, ns)

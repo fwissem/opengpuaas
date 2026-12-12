@@ -17,6 +17,7 @@ import (
 // impersonated dry-run patch gets an RBAC refusal (no admission policy
 // of ours is involved).
 func TestPortalHasNoNamespaceWrite(t *testing.T) {
+	t.Parallel()
 	portalSA := policyParameters(t)["portalServiceAccount"]
 	if portalSA == "" {
 		t.Fatal("the policy parameters name no portalServiceAccount")

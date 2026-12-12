@@ -227,6 +227,7 @@ func clientset(t *testing.T) kubernetes.Interface {
 }
 
 func TestAssignmentReservesClaim(t *testing.T) {
+	t.Parallel()
 	requireAssignmentAPI(t)
 	ns := newTestNamespace(t, "assign")
 	joinTeam(t, ns)
@@ -299,6 +300,7 @@ func TestAssignmentReservesClaim(t *testing.T) {
 // TestAssignmentRejectedWithoutTeam: in a namespace without a team label, or
 // with an empty one, gpureservation-policy refuses an assignment.
 func TestAssignmentRejectedWithoutTeam(t *testing.T) {
+	t.Parallel()
 	requireAssignmentAPI(t)
 	ns := newTestNamespace(t, "reject")
 

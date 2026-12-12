@@ -109,6 +109,7 @@ func TestPortalShowsTeamQuota(t *testing.T) {
 // and in a namespace, while its reads of GPUTeams (the control) are allowed,
 // and an impersonated dry-run create gets an RBAC refusal.
 func TestPortalHasNoQuotaWrite(t *testing.T) {
+	t.Parallel()
 	portalSA := policyParameters(t)["portalServiceAccount"]
 	if portalSA == "" {
 		t.Fatal("the policy parameters name no portalServiceAccount")

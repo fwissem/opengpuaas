@@ -183,6 +183,7 @@ func (s *teamScenario) release(t *testing.T) {
 // TeamAccess=False/NoTeamLabel, cannot be renewed and a new request is
 // refused; it is released while the label is gone.
 func TestTeamLabelRemovedKeepsRunning(t *testing.T) {
+	t.Parallel()
 	s := newTeamScenario(t, "noteam")
 	removeTeam(t, s.ns)
 	s.lostAccess(t, v1alpha1.ReasonNoTeamLabel)
@@ -204,6 +205,7 @@ func TestTeamLabelRemovedKeepsRunning(t *testing.T) {
 // its first team: TeamAccess=False/TeamChanged naming both teams, no renewal
 // (rule a2), while a new request is admitted under the new team.
 func TestNamespaceMovedToAnotherTeam(t *testing.T) {
+	t.Parallel()
 	s := newTeamScenario(t, "moved")
 	other := s.ns + "-other"
 	labelTeam(t, s.ns, other)
@@ -258,6 +260,7 @@ func setTeamEnabled(t *testing.T, team string, on bool) {
 // and a renewal, and flags its running reservation (TeamAccess=False/
 // TeamDisabled) without stopping it; switched on, both are admitted again.
 func TestTeamDisabled(t *testing.T) {
+	t.Parallel()
 	s := newTeamScenario(t, "teamoff")
 	setTeamEnabled(t, s.ns, false)
 	s.lostAccess(t, v1alpha1.ReasonTeamDisabled)

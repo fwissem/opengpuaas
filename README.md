@@ -60,6 +60,7 @@ make verify    # gofmt, vet, staticcheck, govulncheck, unit tests, envtest
 make build     # build bin/controller and bin/portal
 make build-operator # build bin/operator
 make e2e       # end-to-end tests against the cluster in KUBECONFIG, on static MIG (E2E_TAGS=e2e)
+               # E2E_PARALLEL=4 (default) runs that many t.Parallel() scenarios at once, after the serial ones
 make e2e-dynamic # the whole suite on dynamic MIG (switches the cluster with make sim-mode, then back to static)
 ```
 

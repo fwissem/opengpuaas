@@ -158,12 +158,15 @@ endif
 E2E_TAGS ?= e2e
 # The static suite takes about 66 minutes on the lab cluster.
 E2E_TIMEOUT ?= 120m
+# How many scenarios that call t.Parallel() run at once, after the serial
+# ones. Each holds at most two of the first pool's eight 20Gi slices.
+E2E_PARALLEL ?= 4
 # The dynamic smoke subset: reserve, pack, release, quota, whole card.
 E2E_DYNAMIC_SMOKE ?= ^(TestAssignmentReservesClaim|TestPackingFillsUsedCardFirst|TestNoCapacityThenRelease|TestTeamQuotaSharedAcrossNamespaces|TestWholeCardsOnOneNode)$$
 
 .PHONY: e2e
 e2e: ## Run the whole end-to-end suite against the cluster in KUBECONFIG, on static MIG (E2E_TAGS=e2e).
-	go test -tags $(E2E_TAGS) -count=1 -v ./test/e2e/... -timeout $(E2E_TIMEOUT)
+	go test -tags $(E2E_TAGS) -count=1 -v ./test/e2e/... -timeout $(E2E_TIMEOUT) -parallel $(E2E_PARALLEL)
 
 # sim-mode switches the development cluster's MIG mode: the simulated
 # driver's ConfigMaps and DeviceClasses from hack/sim-driver/deploy/overlays/
@@ -205,13 +208,13 @@ sim-mode: ## Switch the development cluster to MODE=static|dynamic (simulated dr
 .PHONY: e2e-dynamic-smoke
 e2e-dynamic-smoke: ## Switch to dynamic MIG, run the dynamic smoke subset, switch back to static (always).
 	$(MAKE) --no-print-directory sim-mode MODE=dynamic || { $(MAKE) --no-print-directory sim-mode MODE=static; exit 1; }; \
-	go test -tags e2e,dynamic -count=1 -v ./test/e2e/... -timeout $(E2E_TIMEOUT) -run '$(E2E_DYNAMIC_SMOKE)'; rc=$$?; \
+	go test -tags e2e,dynamic -count=1 -v ./test/e2e/... -timeout $(E2E_TIMEOUT) -parallel $(E2E_PARALLEL) -run '$(E2E_DYNAMIC_SMOKE)'; rc=$$?; \
 	$(MAKE) --no-print-directory sim-mode MODE=static || rc=1; exit $$rc
 
 .PHONY: e2e-dynamic
 e2e-dynamic: ## Switch to dynamic MIG, run the whole suite on it (before the release audit), switch back to static (always).
 	$(MAKE) --no-print-directory sim-mode MODE=dynamic || { $(MAKE) --no-print-directory sim-mode MODE=static; exit 1; }; \
-	go test -tags e2e,dynamic -count=1 -v ./test/e2e/... -timeout $(E2E_TIMEOUT); rc=$$?; \
+	go test -tags e2e,dynamic -count=1 -v ./test/e2e/... -timeout $(E2E_TIMEOUT) -parallel $(E2E_PARALLEL); rc=$$?; \
 	$(MAKE) --no-print-directory sim-mode MODE=static || rc=1; exit $$rc
 
 .PHONY: build

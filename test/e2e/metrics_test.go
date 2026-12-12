@@ -250,6 +250,7 @@ func metricsGet(t *testing.T, pool *x509.CertPool, service, addr, token string) 
 // not bound to the reader role, 200 with the project's metrics for one that
 // is.
 func TestMetricsEndpointsRequireAuthorization(t *testing.T) {
+	t.Parallel()
 	ns := newTestNamespace(t, "e2e-metrics")
 	reader := serviceAccountToken(t, ns, "metrics-reader")
 	nobody := serviceAccountToken(t, ns, "metrics-nobody")
@@ -297,6 +298,7 @@ type thanosResult struct {
 // TestPlatformPrometheusScrapes asks the platform Thanos querier whether
 // both targets are up, waiting a few minutes for the first scrapes.
 func TestPlatformPrometheusScrapes(t *testing.T) {
+	t.Parallel()
 	rules := clientcmd.NewDefaultClientConfigLoadingRules()
 	cfg, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, &clientcmd.ConfigOverrides{}).ClientConfig()
 	if err != nil {
@@ -401,6 +403,7 @@ func keys(m map[string]bool) []string {
 // series, the team quota gauge shows what its team holds, and the time to
 // reserved of its pool has at least one observation.
 func TestControllerMetricsShowAssignments(t *testing.T) {
+	t.Parallel()
 	requireAssignmentAPI(t)
 	ns := newTestNamespace(t, "e2e-metrics-state")
 	joinTeam(t, ns)

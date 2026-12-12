@@ -81,6 +81,7 @@ func distinct(qs []resource.Quantity) string {
 // slices and no counter, and the sizes each GPUPool publishes (what admission
 // accepts) are exactly the sizes of those slices.
 func TestStaticSizesAreCutSlices(t *testing.T) {
+	t.Parallel()
 	requireAssignmentAPI(t)
 	published := waitPublishedSizes(t)
 	for _, want := range []struct{ pool, sizes string }{{firstPool(), "20Gi"}, {secondPool, "40Gi,80Gi"}} {

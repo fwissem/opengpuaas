@@ -112,6 +112,7 @@ func TestSecondPoolReserves(t *testing.T) {
 // admission is bypassed; the envtest suite covers that
 // (TestAssignmentRejectsUnknownPool).
 func TestUnknownPoolRejected(t *testing.T) {
+	t.Parallel()
 	requireAssignmentAPI(t)
 	pools := deployedPools(t)
 	ns := newTestNamespace(t, "pool-unknown")

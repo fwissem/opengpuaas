@@ -79,6 +79,7 @@ func waitActive(t *testing.T, ga *v1alpha1.GPUReservation) *v1alpha1.GPUReservat
 // cluster administrator within the team's lifetime limit, it loses its
 // expiry.
 func TestLifetimeWaitsForApproval(t *testing.T) {
+	t.Parallel()
 	requireAssignmentAPI(t)
 	team := newTeam(t, "lt-wait")
 	ns := teamNamespaces(t, team, 1)[0]
@@ -108,6 +109,7 @@ func TestLifetimeWaitsForApproval(t *testing.T) {
 // Lifetime, a second approved request stays Timed (OverLifetimeLimit, its
 // expiry unchanged); the limit raised to 40Gi activates it.
 func TestLifetimeBeyondTeamLimit(t *testing.T) {
+	t.Parallel()
 	requireAssignmentAPI(t)
 	team := newTeam(t, "lt-limit")
 	ns := teamNamespaces(t, team, 1)[0]
@@ -139,6 +141,7 @@ func TestLifetimeBeyondTeamLimit(t *testing.T) {
 // a second outlives the deployed grace (one minute): still Reserved, no
 // expiry, not deleted.
 func TestLifetimeNeverExpires(t *testing.T) {
+	t.Parallel()
 	requireAssignmentAPI(t)
 	grace := deployedExpiryGrace(t)
 	if grace > maxE2EGrace {
@@ -193,6 +196,7 @@ func TestLifetimeNeverExpires(t *testing.T) {
 // request Lifetime but neither approve her request nor create one approved;
 // the policy's message names the rule.
 func TestUserCannotApproveOwnLifetime(t *testing.T) {
+	t.Parallel()
 	requireAssignmentAPI(t)
 	ns := newTestNamespace(t, "lt-self")
 	joinTeam(t, ns)

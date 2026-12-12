@@ -162,6 +162,7 @@ func wantPolicyDenial(t *testing.T, what string, err error, want string) {
 // checking of every installed policy (done by kube-controller-manager)
 // reports no warning.
 func TestPoliciesTypeChecked(t *testing.T) {
+	t.Parallel()
 	for _, name := range policyNames {
 		poll(t, 2*time.Minute, "policy "+name+" type-checked", func(ctx context.Context) (bool, string) {
 			var p admissionregistrationv1.ValidatingAdmissionPolicy
@@ -200,6 +201,7 @@ func TestPoliciesTypeChecked(t *testing.T) {
 // never bound (and matches only ConfigMaps in namespaces carrying a label
 // nobody sets), so it denies nothing.
 func TestTypeCheckDetectsSchemaErrors(t *testing.T) {
+	t.Parallel()
 	suffix := make([]byte, 4)
 	if _, err := rand.Read(suffix); err != nil {
 		t.Fatalf("random suffix: %v", err)
@@ -257,6 +259,7 @@ func TestTypeCheckDetectsSchemaErrors(t *testing.T) {
 }
 
 func TestUserCannotWriteGPUClaims(t *testing.T) {
+	t.Parallel()
 	requireAssignmentAPI(t)
 	params := policyParameters(t)
 	ns := newTestNamespace(t, "policy-claims")
@@ -322,6 +325,7 @@ func TestUserCannotWriteGPUClaims(t *testing.T) {
 // policy tests cover it (TestPolicyControllerPodCreate in
 // internal/controller/policies_test.go).
 func TestUserCannotCreateAllocationPod(t *testing.T) {
+	t.Parallel()
 	ns := newTestNamespace(t, "policy-allocpod")
 	joinTeam(t, ns)
 	grantEdit(t, ns)
@@ -390,6 +394,7 @@ func deleteAssignment(t *testing.T, ga *v1alpha1.GPUReservation) {
 }
 
 func TestGPUReservationPolicy(t *testing.T) {
+	t.Parallel()
 	requireAssignmentAPI(t)
 	params := policyParameters(t)
 	// joinTeam puts the namespace at level default.
@@ -437,6 +442,7 @@ func TestGPUReservationPolicy(t *testing.T) {
 // TestPortalAdminReclaimNow). Nor does a user delete with orphan
 // propagation, which a cluster administrator may.
 func TestGPUReservationMetadataPolicy(t *testing.T) {
+	t.Parallel()
 	requireAssignmentAPI(t)
 	ns := newTestNamespace(t, "policy-meta")
 	joinTeam(t, ns)

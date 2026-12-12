@@ -129,6 +129,7 @@ func sharingDump(config bool, allow string) string {
 // each FAIL and name what they found; a clean dump, and one whose field is
 // explicitly false, PASS.
 func TestPreflightFailsOnSharedClass(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	for _, c := range []struct {
