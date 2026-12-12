@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -1428,5 +1429,49 @@ func TestAdminPoolNoLifetimeAlertNamesTheHiddenField(t *testing.T) {
 	alert := body[i : i+strings.Index(body[i:], "</div>")]
 	if !strings.Contains(alert, `The field is under "Advanced settings" in the form below.`) {
 		t.Errorf("the alert does not say where the field is: %s", alert)
+	}
+}
+
+// TestAdminPoolsShowsEachCardOnce: a card has one entry on its pool's
+// section, with its slice bar and its holders; no second table lists the
+// same cards again.
+func TestAdminPoolsShowsEachCardOnce(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	r := s.srv.inventory.reader.(*invReader)
+	for _, a := range r.assignments {
+		a.Name = "frag-" + a.Name
+		s.kube.put(&a)
+	}
+	body := s.do("GET", "/admin/pools", "root").Body.String()
+	cards, bars := strings.Count(body, `<li class="pool-card`), strings.Count(body, `<ul class="slicebar"`)
+	if cards == 0 || bars != cards {
+		t.Errorf("%d cards but %d slice bars", cards, bars)
+	}
+	// The card's line keeps the device count the second table had.
+	if !regexp.MustCompile(`: [^<]*; \d+ of \d+ devices? in use`).MatchString(body) {
+		t.Error("the card line lacks the count of devices in use")
+	}
+	for _, bad := range []string{"Free slices and holders", `<tbody class="card-row">`, "Devices in use"} {
+		if strings.Contains(body, bad) {
+			t.Errorf("the cards are listed a second time: %q", bad)
+		}
+	}
+	for _, name := range []string{"frag-one", "frag-two"} {
+		if n := strings.Count(body, `<code class="nowrap">team-a/`+name+`</code>`); n != 1 {
+			t.Errorf("holder %s is named %d times, want once", name, n)
+		}
+	}
+}
+
+// TestAdminPoolWithoutPriceSaysItOnce: the missing price entry is one
+// warning per pool; the applied pricing line does not say it again.
+func TestAdminPoolWithoutPriceSaysItOnce(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	body := s.do("GET", "/admin/pools", "root").Body.String()
+	pools, said := strings.Count(body, "No price entry on this pool"), strings.Count(body, "reported as unpriced")
+	if pools == 0 || said != pools {
+		t.Errorf("%d pools without a price entry, the page says unpriced %d times", pools, said)
 	}
 }

@@ -236,3 +236,20 @@ func TestRenewShorteningConfirmationSaysWhatEnds(t *testing.T) {
 		}
 	}
 }
+
+// TestShorteningConfirmationTimesAreLocalised (F4): the end the confirmation
+// names is a <time>, which portal.js writes in the reader's zone with its
+// label, like the same instant on the card; without script the UTC text stays.
+func TestShorteningConfirmationTimesAreLocalised(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	now := s.clk.Now()
+	s.kube.put(reservedAssignment("team-b", "busy", now.Add(-5*time.Hour), now.Add(19*time.Hour)))
+	rec := s.adminPost(t, "/admin/assignments/team-b/busy/renew", "root", unconfirmed(renewForm(s.kube.get("team-b", "busy"), "12h")), true)
+	body := rec.Body.String()
+	for _, end := range []time.Time{now.Add(7 * time.Hour), now.Add(19 * time.Hour)} {
+		if want := "ends " + string(localTime(end)); !strings.Contains(body, want) && !strings.Contains(body, string(localTime(end))) {
+			t.Errorf("the confirmation lacks the end %s as a <time>:\n%s", want, textOf(mainContent(body)))
+		}
+	}
+}

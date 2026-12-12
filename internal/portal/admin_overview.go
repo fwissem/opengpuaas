@@ -201,12 +201,13 @@ func capacityCharts(id, title string, h *v1alpha1.PoolHourly, now time.Time) (ca
 	}
 	capacity.Chart = charts.Area{ID: "capacity-" + id, Caption: "Capacity, GB, last 30 days (UTC)",
 		Title: "Memory of " + title + ": held and active, held and idle, unavailable and free", Unit: "GB", Scale: 1024,
-		From: from, To: now, Start: start, Step: step, Bands: bands}.HTML()
+		// The window of the idle-share chart beside it (UTC days), so one tick is one day in both.
+		From: first, To: end, Start: start, Step: step, Bands: bands}.HTML()
 	cols := []charts.Column{{Name: "Capacity", Unit: "GB", Scale: 1024, Values: capMiB}}
 	for _, b := range bands {
 		cols = append(cols, charts.Column{Name: b.Name, Unit: "GB", Scale: 1024, Values: b.Values})
 	}
-	capacity.Table = charts.Table{Label: "capacity", Start: start, Step: step, From: from, To: now, Columns: cols, Time: localTime,
+	capacity.Table = charts.Table{Label: "capacity", Start: start, Step: step, From: first, To: end, Columns: cols, Time: localTime,
 		Note: "One row per span of equal hours, each the mean of its hour; – is an hour without a sample. Unavailable is the free memory of unhealthy cards and cards in maintenance; free is the capacity less the held and the unavailable memory."}.HTML()
 
 	shares := noReadings(overviewDays)

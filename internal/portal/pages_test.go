@@ -88,7 +88,7 @@ func TestInventoryPage(t *testing.T) {
 // TestInventoryPageTiles (decisions 34 and 37): above the pool cards, four
 // tiles count what the page shows: the fixture's 3 cards in 2 pools, its
 // free 20 GB slices, 80 GB of its 240 GB in use, and the reader's team
-// quota (alice: team-b, no limit, her other team team-c), the largest free
+// quota (alice: her two teams team-b and team-c, each with its limit per pool), the largest free
 // slice for a reader without a team.
 func TestInventoryPageTiles(t *testing.T) {
 	t.Parallel()
@@ -100,7 +100,9 @@ func TestInventoryPageTiles(t *testing.T) {
 		`<div class="tile"><dt>Free slices</dt><dd class="tile-figure">6</dd><dd class="tile-note">20`+nb+`GB ×6</dd></div>`,
 		`<div class="tile"><dt>In use</dt><dd class="tile-figure">33%</dd><dd class="tile-note">80`+nb+`GB of 240`+nb+`GB</dd>`+
 			`<dd class="tile-meter"><progress class="bar" max="100" value="33">33%</progress></dd></div>`,
-		`<div class="tile"><dt>My team quota</dt><dd class="tile-figure">No limit</dd><dd class="tile-note">team-b: no limit in any pool. Your other team: <a href="/namespaces#team-team-c">team-c</a></dd></div>`,
+		`<div class="tile"><dt>My team quota</dt><dd class="tile-figure">2 teams</dd><dd class="tile-note"><ul class="tile-lines">`+
+			`<li><a href="/namespaces#team-team-b">team-b</a>: `,
+		`<li><a href="/namespaces#team-team-c">team-c</a>: `,
 		`</dl>`,
 		`<h2>SIM-A 80`+nb+`GB</h2>`)
 	root := s.do("GET", "/inventory", "root").Body.String()

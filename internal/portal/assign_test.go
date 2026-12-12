@@ -1138,7 +1138,7 @@ func TestAssignFormMarkupUnchanged(t *testing.T) {
 		get      = `<form method="get" action="/assign" class="form">`
 		radioA   = `<input type="radio" id="pool-pool-a" name="pool" value="pool-a" checked>`
 		radioB   = `<input type="radio" id="pool-pool-b" name="pool" value="pool-b">`
-		show     = `<button type="submit" class="btn btn-secondary">Show sizes</button>`
+		show     = `<button type="submit" class="btn btn-secondary">Show sizes for this GPU type</button>`
 		post     = `<form method="post" action="/assign" class="form">`
 		csrf     = `<input type="hidden" name="csrf_token" value="TOKEN">`
 		hiddenNS = `<input type="hidden" name="namespace" value="team-b">`
@@ -2953,7 +2953,7 @@ func TestAssignMoreOptionsHoldNameLifetimeAndPool(t *testing.T) {
 	body := mainContent(s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String())
 	// Step 1: the pool radios are behind the disclosure, the button after it.
 	wantInOrder(t, "step 1", body, `<h2>1. Namespace and GPU type</h2>`, moreOptions, `<summary>Change GPU type</summary>`,
-		`<fieldset class="field pools">`, `name="pool" value="pool-b"`, `</fieldset>`, `Show sizes`)
+		`<fieldset class="field pools">`, `name="pool" value="pool-b"`, `</fieldset>`, `<button type="submit" class="btn btn-secondary">Show sizes for this GPU type</button>`)
 	// Step 2: size and days, then the disclosure with Lifetime and name, then the button.
 	wantInOrder(t, "step 2", body, `<h2>2. Request</h2>`, `id="size"`, `id="days"`, moreOptions, `<summary>More options</summary>`,
 		`id="lifetime"`, `id="name"`, `</details>`, `Assign GPU`)
@@ -3371,5 +3371,94 @@ func TestRefusedWriteKeepsTheInventoryCache(t *testing.T) {
 	}
 	if !built() {
 		t.Error("a write refused with 429 expired the inventory cache")
+	}
+}
+
+// TestAssignShowButtonOnlyWhenItChangesSomething: once the sizes are shown, a
+// step 1 submit button outside "Change GPU type" would reload the same page,
+// so it is offered only where it changes something. One namespace: inside
+// Change GPU type, named for the type when one is chosen, else Show sizes.
+// Two or more namespaces: one button outside, serving the list and the type.
+// Before the sizes are shown it is Show sizes; with no GPU type to choose it
+// is Show GPU types for this namespace.
+func TestAssignShowButtonOnlyWhenItChangesSomething(t *testing.T) {
+	t.Parallel()
+	const (
+		sizes     = `<button type="submit" class="btn btn-secondary">Show sizes</button>`
+		forType   = `<button type="submit" class="btn btn-secondary">Show sizes for this GPU type</button>`
+		typesForN = `<button type="submit" class="btn btn-secondary">Show GPU types for this namespace</button>`
+	)
+	step1 := func(s testServer, path string) string {
+		body := mainContent(s.do("GET", path, "alice").Body.String())
+		start := strings.Index(body, `<h2>1. Namespace and GPU type</h2>`)
+		if start < 0 {
+			t.Fatalf("%s: no step 1:\n%s", path, body)
+		}
+		body = body[start:]
+		if end := strings.Index(body, `<h2>2. Request</h2>`); end >= 0 {
+			body = body[:end]
+		}
+		return body
+	}
+	t.Run("sizes shown, one namespace: only inside Change GPU type", func(t *testing.T) {
+		t.Parallel()
+		body := step1(newTestServer(t), "/assign?namespace=team-b&pool=pool-a")
+		wantInOrder(t, "step 1", body, `<summary>Change GPU type</summary>`, `</fieldset>`, forType, `</details>`)
+		if n := strings.Count(body, "<button"); n != 1 || strings.Contains(body, sizes) {
+			t.Errorf("%d buttons, a dead Show sizes button remains:\n%s", n, body)
+		}
+	})
+	t.Run("sizes shown across the open GPU types (none chosen): inside Change GPU type", func(t *testing.T) {
+		t.Parallel()
+		body := step1(newTestServer(t), "/assign?namespace=team-b")
+		wantInOrder(t, "step 1", body, `<summary>Change GPU type</summary>`, `</fieldset>`, sizes, `</details>`)
+		if n := strings.Count(body, "<button"); n != 1 || strings.Contains(body, forType) {
+			t.Errorf("%d buttons:\n%s", n, body)
+		}
+	})
+	t.Run("sizes shown, two namespaces: one button outside, for both", func(t *testing.T) {
+		t.Parallel()
+		s := newTestServer(t)
+		grantAliceTeamA(s)
+		body := step1(s, "/assign?namespace=team-b&pool=pool-a")
+		wantInOrder(t, "step 1", body, `<select id="namespace"`, `<summary>Change GPU type</summary>`, `</fieldset>`, `</details>`, sizes)
+		if n := strings.Count(body, "<button"); n != 1 || strings.Contains(body, forType) {
+			t.Errorf("%d buttons:\n%s", n, body)
+		}
+	})
+	t.Run("a GPU type not chosen yet (a name that is not one of them): Show sizes", func(t *testing.T) {
+		t.Parallel()
+		body := step1(newTestServer(t), "/assign?namespace=team-b&pool=unknown")
+		if !strings.Contains(body, sizes) || strings.Count(body, "<button") != 1 || strings.Contains(body, "Change GPU type") {
+			t.Errorf("want one Show sizes button:\n%s", body)
+		}
+	})
+	t.Run("no GPU type to choose: Show GPU types", func(t *testing.T) {
+		t.Parallel()
+		s := newTestServer(t)
+		delete(s.kube.namespaces["team-b"].Labels, teams.DefaultTeamKey) // no team: no GPU type is offered
+		body := step1(s, "/assign?namespace=team-b")
+		if !strings.Contains(body, typesForN) || strings.Count(body, "<button") != 1 {
+			t.Errorf("want one Show GPU types button:\n%s", body)
+		}
+	})
+}
+
+// TestReleaseConfirmationWithoutUID (F17): a release link opened without ?uid
+// opens the confirmation of the current version, not a 409; a wrong uid still
+// answers 409, and the confirmation's POST keeps the uid check.
+func TestReleaseConfirmationWithoutUID(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	now := s.clk.Now()
+	s.kube.put(reservedAssignment("team-b", "busy", now.Add(-time.Hour), now.Add(23*time.Hour)))
+	busy := s.kube.get("team-b", "busy")
+	rec := s.do("GET", "/namespaces/team-b/assignments/busy/release", "alice")
+	body := rec.Body.String()
+	if rec.Code != 200 || !strings.Contains(body, `name="uid" value="`+string(busy.UID)+`"`) || !strings.Contains(body, `name="confirm" value="yes"`) {
+		t.Errorf("release without uid: %d %s", rec.Code, body)
+	}
+	if rec := s.do("GET", "/namespaces/team-b/assignments/busy/release?uid=00000000-0000-4000-8000-999999999999", "alice"); rec.Code != http.StatusConflict {
+		t.Errorf("release of another version: %d", rec.Code)
 	}
 }

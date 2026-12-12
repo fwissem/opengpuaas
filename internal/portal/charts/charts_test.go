@@ -5,6 +5,7 @@ import (
 	"html/template"
 	"io"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -334,7 +335,8 @@ func TestBarsHTML(t *testing.T) {
 		`<rect class="series-1" x="91.3" y="88" width="24" height="68"/>`,
 		`<rect class="series-2" x="91.3" y="54" width="24" height="34"/>`,
 		`<rect class="series-1" x="360.7" y="122" width="24" height="34"/>`,
-		`<text class="axis axis-mid" x="103.3" y="174">4 Dec</text>`,
+		// The days a line over the same days labels (ticks), not the first.
+		`<text class="axis axis-mid" x="238" y="174">5 Dec</text>`,
 		`<ul class="chart-legend"><li><span class="key key-series-2"></span>Other reasons</li><li><span class="key key-series-1"></span>QuotaExceeded</li></ul>`,
 	} {
 		if !strings.Contains(got, want) {
@@ -417,5 +419,108 @@ func TestZeroSpanAndTop(t *testing.T) {
 	checkMarkup(t, got)
 	if !strings.Contains(got, `d="M0 23H48V23H96"`) {
 		t.Errorf("a zero top is not flat: %s", got)
+	}
+}
+
+// axisLabels are the texts of a chart's x axis, in order.
+func axisLabels(svg string) []string {
+	var out []string
+	for _, m := range regexp.MustCompile(`<text class="axis axis-mid" x="[^"]*" y="174">([^<]*)</text>`).FindAllStringSubmatch(svg, -1) {
+		out = append(out, m[1])
+	}
+	return out
+}
+
+// TestDayTicksDoNotDependOnTheWindowStart (F21): two charts of the same
+// 30 days that start a day apart label the same days, so paired charts
+// never read 17 Nov on one and 18 Nov on the other.
+func TestDayTicksDoNotDependOnTheWindowStart(t *testing.T) {
+	t.Parallel()
+	a := day0.Add(-30 * 24 * time.Hour)
+	got := map[time.Time]bool{}
+	for _, tk := range ticks(a, a.Add(30*24*time.Hour)) {
+		got[tk] = true
+	}
+	shared := 0
+	for _, tk := range ticks(a.Add(24*time.Hour), a.Add(31*24*time.Hour)) {
+		if got[tk] {
+			shared++
+		}
+	}
+	if shared < 4 {
+		t.Errorf("windows a day apart share %d day ticks, want at least 4", shared)
+	}
+}
+
+// TestBarsAndLineLabelTheSameDays (F21): the days of a per-day bar chart and
+// of a line chart over the same range are the same days.
+func TestBarsAndLineLabelTheSameDays(t *testing.T) {
+	t.Parallel()
+	const n = 30
+	values := make([]int32, n)
+	for i := range values {
+		values[i] = int32(i + 1)
+	}
+	step := 24 * time.Hour
+	bars := string(Bars{ID: "b", Caption: "c", Title: "t", Unit: "u", Start: day0, Step: step,
+		Bands: []Band{{Name: "n", Class: "series-1", Values: values}}}.HTML())
+	line := string(Line{ID: "l", Caption: "c", Title: "t", Name: "n", Unit: "u", From: day0, To: day0.Add(n * step),
+		Data: Series{Start: day0, Step: step, Values: values}}.HTML())
+	if got, want := axisLabels(bars), axisLabels(line); len(want) == 0 || strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("bars label %v, the line over the same days %v", got, want)
+	}
+}
+
+// TestSmallValuesKeepAVisibleBar (F21): a non-zero value is never drawn
+// thinner than minBar, however large the scale; a zero draws nothing, and
+// the exact value stays in the figures (desc, the value text, the table).
+func TestSmallValuesKeepAVisibleBar(t *testing.T) {
+	t.Parallel()
+	h := string(HBars{ID: "g", Caption: "c", Title: "t", Name: "GB-hours", Bars: []Bar{{Label: "big", Value: 15000}, {Label: "small", Value: 3.6}, {Label: "none"}}}.HTML())
+	widths := regexp.MustCompile(`<rect class="hbar" x="120" y="\d+" width="([\d.]+)"`).FindAllStringSubmatch(h, -1)
+	if len(widths) != 3 {
+		t.Fatalf("%d bars, want 3:\n%s", len(widths), h)
+	}
+	if w, _ := strconv.ParseFloat(widths[1][1], 64); w < minBar {
+		t.Errorf("a bar of 3.6 against 15000 is %s px wide, want at least %d", widths[1][1], minBar)
+	}
+	if widths[2][1] != "0" {
+		t.Errorf("a bar of 0 is %s px wide, want 0", widths[2][1])
+	}
+	if !strings.Contains(h, ">3.6</text>") || !strings.Contains(h, "small 3.6") {
+		t.Errorf("the exact value 3.6 is not in the text:\n%s", h)
+	}
+	v := string(Bars{ID: "v", Caption: "c", Title: "t", Unit: "u", Start: day0, Step: 24 * time.Hour,
+		Bands: []Band{{Name: "n", Class: "series-1", Values: []int32{1000, 1, 0}}}}.HTML())
+	hs := regexp.MustCompile(`<rect class="series-1" x="[\d.]+" y="[\d.]+" width="[\d.]+" height="([\d.]+)"`).FindAllStringSubmatch(v, -1)
+	if len(hs) != 2 {
+		t.Fatalf("%d bars, want 2:\n%s", len(hs), v)
+	}
+	if h, _ := strconv.ParseFloat(hs[1][1], 64); h < minBar {
+		t.Errorf("a bar of 1 against 1000 is %s px high, want at least %d", hs[1][1], minBar)
+	}
+}
+
+// TestBarsLabelShortRangesAndOtherZones (review of F21): a per-day chart of
+// one or two days still labels its first day, and a Start in another zone
+// labels the same days as one in UTC.
+func TestBarsLabelShortRangesAndOtherZones(t *testing.T) {
+	t.Parallel()
+	bars := func(start time.Time, n int) string {
+		values := make([]int32, n)
+		for i := range values {
+			values[i] = 1
+		}
+		return string(Bars{ID: "b", Caption: "c", Title: "t", Unit: "u", Start: start, Step: 24 * time.Hour,
+			Bands: []Band{{Name: "n", Class: "series-1", Values: values}}}.HTML())
+	}
+	for _, n := range []int{1, 2} {
+		if got := axisLabels(bars(day0, n)); len(got) == 0 || got[0] != "4 Dec" {
+			t.Errorf("%d day(s): labels %v, want the first day, 4 Dec, labelled", n, got)
+		}
+	}
+	zone := time.FixedZone("UTC+1", 3600)
+	if utc, local := axisLabels(bars(day0, 30)), axisLabels(bars(day0.In(zone), 30)); len(utc) == 0 || strings.Join(utc, ",") != strings.Join(local, ",") {
+		t.Errorf("a start in another zone labels %v, in UTC %v", local, utc)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -630,7 +631,7 @@ func TestInventoryTiles(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			if got := inventoryTiles(&InventoryView{Pools: tt.pools}); !slices.Equal(got, tt.want) {
+			if got := inventoryTiles(&InventoryView{Pools: tt.pools}); !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("tiles\n got %+v\nwant %+v", got, tt.want)
 			}
 		})
@@ -659,7 +660,7 @@ func TestCardsTile(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := cardsTile(&InventoryView{Pools: tc.pools}); got != tc.want {
+			if got := cardsTile(&InventoryView{Pools: tc.pools}); !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("cardsTile = %+v, want %+v", got, tc.want)
 			}
 		})
@@ -768,7 +769,8 @@ func TestInventoryTeamQuotaTile(t *testing.T) {
 	t.Parallel()
 	s := redactionServer(t)
 	user := s.do(http.MethodGet, "/inventory", "alice").Body.String()
-	if !strings.Contains(user, `<dt>My team quota</dt><dd class="tile-figure">20 / 40`+nb+`GB</dd><dd class="tile-note">team-b in SIM-A 80`+nb+`GB.`) {
+	if !strings.Contains(user, `<dt>My team quota</dt><dd class="tile-figure">2 teams</dd><dd class="tile-note"><ul class="tile-lines"><li><a href="/namespaces#team-team-b">team-b</a>: SIM-A 80`+nb+`GB: 20 / 40`+nb+`GB, `) ||
+		!strings.Contains(user, `<li><a href="/namespaces#team-team-c">team-c</a>: SIM-A 80`+nb+`GB: 0 / 40`+nb+`GB, `) {
 		t.Errorf("alice has no team quota tile:\n%s", mainContent(user))
 	}
 	if root := s.do(http.MethodGet, "/inventory", "root").Body.String(); !strings.Contains(root, "<dt>Largest free slice</dt>") {

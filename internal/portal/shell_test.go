@@ -73,8 +73,7 @@ func TestShellMarkup(t *testing.T) {
 func TestSignedOutShellsHaveNoMenu(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
-	page := s.do(http.MethodGet, "/inventory", "alice")
-	signedOut := signOut(s, "alice", csrfCookie(page), signOutToken(t, "inventory", page.Body.String()), routeSignOut)
+	signedOut := signOutAs(t, s, "alice", routeSignOut)
 	strict := newStrictServer(t)
 	r := httptest.NewRequest(http.MethodGet, "/inventory", nil)
 	r.Header.Set(auth.DefaultTokenHeader, "refused-token")
@@ -97,8 +96,7 @@ func TestSignedOutShellsHaveNoMenu(t *testing.T) {
 func TestSignedOutPagesAreANarrowCard(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
-	page := s.do(http.MethodGet, "/inventory", "alice")
-	signedOut := signOut(s, "alice", csrfCookie(page), signOutToken(t, "inventory", page.Body.String()), routeSignOut)
+	signedOut := signOutAs(t, s, "alice", routeSignOut)
 	r := httptest.NewRequest(http.MethodGet, "/inventory", nil)
 	r.Header.Set(auth.DefaultTokenHeader, "refused-token")
 	r.AddCookie(&http.Cookie{Name: reloginCookie, Value: "1"})
@@ -420,8 +418,7 @@ func renderedPages(t *testing.T, s testServer) map[string]string {
 	}
 	pages["root preview"] = s.do("GET", previewURL(squadKey, divisionKey), "root").Body.String()
 	pages["refusal"] = s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20480Mi", "2h", "x y"), true).Body.String()
-	page := s.do(http.MethodGet, "/inventory", "alice")
-	pages["signed out"] = signOut(s, "alice", csrfCookie(page), signOutToken(t, "inventory", page.Body.String()), routeSignOut).Body.String()
+	pages["signed out"] = signOutAs(t, s, "alice", routeSignOut).Body.String()
 	r := httptest.NewRequest(http.MethodGet, "/inventory", nil)
 	r.Header.Set(auth.DefaultTokenHeader, "refused-token")
 	r.AddCookie(&http.Cookie{Name: reloginCookie, Value: "1"})
@@ -1190,5 +1187,19 @@ func TestNoTemplateRefreshesItself(t *testing.T) {
 	}
 	if seen != 1 {
 		t.Errorf("%d templates set a meta refresh, want only %s", seen, exception)
+	}
+}
+
+// TestPortalScriptLabelsTheZone (F4): a time written in the reader's zone
+// carries the zone's abbreviation, so two readers in two zones, or the card
+// and an admin page, never read two unlabelled clocks.
+func TestPortalScriptLabelsTheZone(t *testing.T) {
+	t.Parallel()
+	src, err := fs.ReadFile(ui.Static(), "portal.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(src), "timeZoneName") {
+		t.Error("portal.js writes local times without the zone abbreviation")
 	}
 }

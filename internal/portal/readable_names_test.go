@@ -173,7 +173,7 @@ func TestAdminPagesReadableNames(t *testing.T) {
 	whole.Spec.Memory, whole.Status.Device, whole.Status.ResourcePool = sliceOf("80Gi"), "card-1-full", "node-a"
 	s.kube.put(whole)
 	body = s.do("GET", "/admin/pools", "root").Body.String()
-	containsAll(t, "the fragmentation page", body, "SIM-A 80"+nb+"GB", "Card #1", "Card #2", "SIM-A-80GB #1, 20 GB slice", "SIM-A-80GB #2, whole card", "<code>card-0-part-0</code>", "<code>pool-a</code>", "<code>GPU-0</code>")
+	containsAll(t, "the fragmentation page", body, "SIM-A 80"+nb+"GB", "<strong>Card 1</strong>", "<strong>Card 2</strong>", "SIM-A-80GB #1, 20 GB slice", "SIM-A-80GB #2, whole card", "<code>card-0-part-0</code>", "<code>pool-a</code>", "<code>GPU-0</code>")
 }
 
 func TestAssignPageReadableNames(t *testing.T) {
