@@ -983,14 +983,23 @@ func (r *GPUReservationReconciler) reject(ga *v1alpha1.GPUReservation, reason, m
 	setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionFalse, reason, msg)
 }
 
+// setCondition sets a condition of ga's status. The end of a hold (Reserved
+// turning from True) is also kept in status.holdEndedAt, which a new hold
+// does not overwrite: the billing record closes a missed close there.
 func setCondition(ga *v1alpha1.GPUReservation, condType string, status metav1.ConditionStatus, reason, msg string) bool {
-	return meta.SetStatusCondition(&ga.Status.Conditions, metav1.Condition{
+	held := condType == v1alpha1.ConditionReserved && meta.IsStatusConditionTrue(ga.Status.Conditions, condType)
+	changed := meta.SetStatusCondition(&ga.Status.Conditions, metav1.Condition{
 		Type:               condType,
 		Status:             status,
 		Reason:             reason,
 		Message:            msg,
 		ObservedGeneration: ga.Generation,
 	})
+	if held && status != metav1.ConditionTrue {
+		ended := meta.FindStatusCondition(ga.Status.Conditions, condType).LastTransitionTime
+		ga.Status.HoldEndedAt = &ended
+	}
+	return changed
 }
 
 // reconcileActive handles an admitted assignment that is not being deleted.

@@ -329,6 +329,15 @@ spec:
                 description: ExpiresAt is when the assignment ends.
                 format: date-time
                 type: string
+              holdEndedAt:
+                description: |-
+                  HoldEndedAt is when the reservation last stopped holding a device
+                  (condition Reserved turned False). It stays when the reservation is
+                  placed again, so the billing record closes the earlier hold there even
+                  when the record could not be written in between (decision 78). Absent
+                  while the reservation never stopped holding.
+                format: date-time
+                type: string
               model:
                 description: |-
                   Model is the product name of the allocated device, read from the

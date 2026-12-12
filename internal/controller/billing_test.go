@@ -944,6 +944,56 @@ func billingAllocationLost(t *testing.T, store billing.Store) {
 	}
 }
 
+// TestBillingMissedClose (decision 78): the allocation is lost while the
+// store refuses writes and the reservation is placed again before the
+// retry, with or without a restart in between. The earlier interval closes
+// at the stored end of its hold (status.holdEndedAt), AllocationLost; the
+// time between the two holds is not billed; the new hold opens at its start.
+func TestBillingMissedClose(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restart %v", restart), func(t *testing.T) {
+			faulty := &faultyStore{Store: &billing.Memory{}}
+			useBillingStore(t, faulty)
+			ga := reserve(t, createAssignment(t, newNamespace(t, true), "missed", time.Hour))
+			start := transition(t, ga, v1alpha1.ConditionReserved)
+			waitForRecord(t, faulty, ga, "one open interval", intervals(1, true))
+
+			faulty.failPuts.Store(true)
+			nextSecond()
+			updateClaimStatus(t, ga, func(c *resourcev1.ResourceClaim) { c.Status.Allocation, c.Status.ReservedFor = nil, nil })
+			pending := waitForAssignment(t, ga, "pending again", func(g *v1alpha1.GPUReservation) bool {
+				return g.Status.Phase == v1alpha1.PhasePending
+			})
+			lost := transition(t, pending, v1alpha1.ConditionReserved)
+			if restart {
+				restartManager(t)
+				useBillingStore(t, faulty)
+			}
+			nextSecond()
+			again := reserve(t, ga)
+			placed := transition(t, again, v1alpha1.ConditionReserved)
+			if e := again.Status.HoldEndedAt; e == nil || !e.Time.UTC().Equal(lost) {
+				t.Errorf("status.holdEndedAt %v, want %s kept after the new placement", e, lost)
+			}
+			faulty.failPuts.Store(false)
+
+			var rec billing.Record
+			eventually(t, waitTimeout+billingRetry, "two intervals, the second open", func(ctx context.Context) (bool, string) {
+				r, _, err := faulty.Get(ctx, ga.UID)
+				rec = r
+				return err == nil && intervals(2, true)(r), fmt.Sprintf("%+v (err %v)", r, err)
+			})
+			first, second := rec.Intervals[0], rec.Intervals[1]
+			if !first.Start.Equal(start) || !first.End.Equal(lost) || first.CloseReason != v1alpha1.UsageCloseAllocationLost {
+				t.Errorf("first interval %+v, want [%s, %s) AllocationLost", first, start, lost)
+			}
+			if !second.Start.Equal(placed) || !placed.After(lost) {
+				t.Errorf("second interval %+v, want from %s, after the loss at %s", second, placed, lost)
+			}
+		})
+	}
+}
+
 // TestBillingExpiredEndReason: a reservation deleted once expired ends its
 // record as Expired.
 func TestBillingExpiredEndReason(t *testing.T) { forEachStore(t, billingExpiredEndReason) }

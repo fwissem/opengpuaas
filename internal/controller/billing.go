@@ -145,6 +145,9 @@ func (r *GPUReservationReconciler) observe(ctx context.Context, ga *v1alpha1.GPU
 		o.HeldSince = c.LastTransitionTime.Time
 		o.Released = c.Status == metav1.ConditionFalse && c.Reason == v1alpha1.ReasonWaitingForClaimDeletion
 	}
+	if e := ga.Status.HoldEndedAt; e != nil {
+		o.HoldEndedAt = e.Time
+	}
 	if u := ga.Status.Usage; u != nil {
 		s := u.GPUSeconds
 		o.GPUSeconds = &s

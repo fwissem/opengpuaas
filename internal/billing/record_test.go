@@ -227,6 +227,84 @@ func TestNextCloses(t *testing.T) {
 	})
 }
 
+// TestNextMissedClose: the allocation is lost and placed again before the
+// record is written (a store outage, a restart): the earlier hold closes at
+// its stored end, the gap is not billed, the new hold opens at its start.
+func TestNextMissedClose(t *testing.T) {
+	lost := t0.Add(3 * time.Hour)
+	again := lost.Add(40 * time.Minute)
+	for _, tc := range []struct {
+		name    string
+		ended   time.Time
+		wantEnd time.Time
+	}{
+		{"closed at the stored end of the hold", lost.Add(300 * time.Millisecond), lost},
+		// Without a usable stored end the earlier hold ends where the new one starts.
+		{"no stored end", time.Time{}, again},
+		{"a stored end before the open interval", t0.Add(-time.Hour), again},
+		{"a stored end after the new start", again.Add(time.Minute), again},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := holding(again, again.Add(time.Minute), redAttrs())
+			o.HoldEndedAt, o.GPUSeconds = tc.ended, i64(50)
+			r, changed := next(t, opened(t), o)
+			if !changed || len(r.Intervals) != 2 {
+				t.Fatalf("changed %v, intervals %+v", changed, r.Intervals)
+			}
+			first, second := r.Intervals[0], r.Intervals[1]
+			if !first.Start.Equal(t0) || !first.End.Equal(tc.wantEnd) || first.CloseReason != v1alpha1.UsageCloseAllocationLost ||
+				first.GPUSecondsAtEnd == nil || *first.GPUSecondsAtEnd != 50 {
+				t.Errorf("closed interval %+v, want end %v AllocationLost at 50", first, tc.wantEnd)
+			}
+			if !second.Start.Equal(again) || !second.End.IsZero() || second.Attrs != redAttrs() ||
+				second.GPUSecondsAtStart == nil || *second.GPUSecondsAtStart != 50 {
+				t.Errorf("new interval %+v, want open from %v", second, again)
+			}
+		})
+	}
+	t.Run("the attributes unknown: closed, nothing opens yet", func(t *testing.T) {
+		o := holding(again, again.Add(time.Minute), redAttrs())
+		o.HoldEndedAt, o.AttrsKnown = lost, false
+		r, changed := next(t, opened(t), o)
+		if !changed || len(r.Intervals) != 1 || !r.Intervals[0].End.Equal(lost) {
+			t.Fatalf("changed %v, intervals %+v", changed, r.Intervals)
+		}
+		o.AttrsKnown = true
+		if r, _ = next(t, r, o); len(r.Intervals) != 2 || !r.Intervals[1].Start.Equal(again) {
+			t.Errorf("intervals %+v", r.Intervals)
+		}
+	})
+	// The same hold seen again, or an older observation: nothing closes.
+	for name, start := range map[string]time.Time{
+		"held since the start": t0,
+		"held since before it": t0.Add(-time.Hour),
+		"to the second of it":  t0.Add(400 * time.Millisecond),
+	} {
+		t.Run(name, func(t *testing.T) {
+			o := holding(start, again, redAttrs())
+			o.HoldEndedAt = lost
+			if r, changed := next(t, opened(t), o); changed || len(r.Intervals) != 1 || !r.Intervals[0].Open() {
+				t.Errorf("changed %v, intervals %+v", changed, r.Intervals)
+			}
+		})
+	}
+	t.Run("a full record closes and opens nothing", func(t *testing.T) {
+		r := newRecord()
+		for i := range MaxIntervals - 1 {
+			s := t0.Add(time.Duration(i) * 10 * time.Second)
+			r.Intervals = append(r.Intervals, Interval{Attrs: redAttrs(), Start: s, End: s.Add(5 * time.Second),
+				CloseReason: v1alpha1.UsageCloseAllocationLost})
+		}
+		r.Intervals = append(r.Intervals, Interval{Attrs: redAttrs(), Start: t0.Add(2 * time.Hour)})
+		o := holding(again, again.Add(time.Minute), redAttrs())
+		o.HoldEndedAt = lost
+		got, changed := next(t, r, o)
+		if !changed || len(got.Intervals) != MaxIntervals || !got.Intervals[MaxIntervals-1].End.Equal(lost) || !got.Full() {
+			t.Errorf("changed %v, %d intervals, last %+v", changed, len(got.Intervals), got.Intervals[len(got.Intervals)-1])
+		}
+	})
+}
+
 func TestNextEndReasons(t *testing.T) {
 	end := t0.Add(3 * time.Hour)
 	for _, reason := range []v1alpha1.UsageEndReason{v1alpha1.UsageEndExpired, v1alpha1.UsageEndIdleReleased, v1alpha1.UsageEndDeleted} {
