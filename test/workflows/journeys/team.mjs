@@ -9,6 +9,24 @@ const request = (w) => w.page.locator(`[id="req-${w.fx.namespace}-${w.fx.reserva
 const poolBlock = (w) => w.page.locator(`.assignment[id="pool-${w.fx.poolSlice}"]`);
 const saveButton = (block) => block.getByRole('button', { name: /^Save / });
 
+// teamSettled opens the team page again until the version its forms carry
+// has held for three reads two seconds apart. After every save the
+// controller publishes the team's status (at most every 2 s, later when the
+// cluster is busy), and a form that carries the version before it answers
+// 409 "Changed since you looked"; the test's settled() waits the same way
+// before an Approve.
+async function teamSettled(w) {
+  let last = null;
+  let stable = 0;
+  await w.until('the team stops changing', async () => {
+    await w.goto(`/admin/teams/${w.fx.team}`, { label: 'open the team again', scan: false });
+    const version = await w.page.locator('input[name="resourceVersion"]').first().inputValue();
+    stable = version === last ? stable + 1 : 0;
+    last = version;
+    return stable >= 3;
+  }, { timeout: 90_000, every: 2000 });
+}
+
 export const journeys = [
   {
     // T1 and A23: the bell, the queue, Approve.
@@ -129,6 +147,7 @@ export const journeys = [
       await quota().fill(String(now + 60));
       await w.click(saveButton(poolBlock(w)).first(), 'Save a higher quota');
       await toast(w, 'Team saved.');
+      await teamSettled(w);
 
       // Below what the team holds: the page that asks first.
       await quota().fill('5');
@@ -139,6 +158,7 @@ export const journeys = [
       const again = await w.destructive('Lower the quota', () => saveButton(poolBlock(w)).first().click(), opts);
       await again.confirm();
       await toast(w, 'Team saved.');
+      await teamSettled(w);
 
       // Back to the pool's defaults: through the page that asks when the values go down.
       await w.click(poolBlock(w).getByRole('button', { name: 'Use the pool defaults' }), 'Use the pool defaults');
@@ -168,9 +188,11 @@ export const journeys = [
       const again = await w.destructive('Switch the team off', () => saveTeam().click(), off);
       await again.confirm();
       await w.see(page.locator('section#team'), 'GPU off', 'the chip of a team that is off');
+      await teamSettled(w);
       await enabled().check();
       await w.click(saveTeam(), 'Save the team switched on');
       await w.see(page.locator('section#team'), 'GPU on', 'the chip of a team that is on');
+      await teamSettled(w);
 
       const all = { heading: `Switch every pool off for team ${fx.team}?`, says: /\S/, button: 'Switch every pool off' };
       const askAll = await w.destructive('Switch every pool off', () => page.getByRole('button', { name: 'Switch every pool off', exact: true }).click(), all);
@@ -178,6 +200,7 @@ export const journeys = [
       const againAll = await w.destructive('Switch every pool off', () => page.getByRole('button', { name: 'Switch every pool off', exact: true }).click(), all);
       await againAll.confirm();
       await toast(w, 'Team saved.');
+      await teamSettled(w);
       await w.click(page.getByRole('button', { name: 'Switch the pools back' }), 'Switch the pools back');
       await toast(w, 'Team saved.');
     },
