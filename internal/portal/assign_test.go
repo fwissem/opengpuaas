@@ -2325,30 +2325,31 @@ func TestRateLimiterEvictsOldest(t *testing.T) {
 	}
 }
 
+// The writes that reach the API are what the limit counts (F8,
+// ratelimit_test.go: a refused post is not one).
 func TestWriteRateLimit(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
-	path := "/namespaces/team-b/assignments/nope/release"
 	for i := range WriteRateLimit {
-		if rec := s.postForm(t, path, "alice", nil, true); rec.Code != 404 {
-			t.Fatalf("request %d: %d", i+1, rec.Code)
+		if code := validAssign(t, s, "alice"); code != http.StatusSeeOther {
+			t.Fatalf("request %d: %d", i+1, code)
 		}
 	}
-	rec := s.postForm(t, path, "alice", nil, true)
+	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "80Gi", "1h", ""), true)
 	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") == "" {
 		t.Fatalf("request %d: %d, want 429", WriteRateLimit+1, rec.Code)
 	}
 	// Another identity has its own bucket.
-	if rec := s.postForm(t, path, "root", nil, true); rec.Code == http.StatusTooManyRequests {
+	if code := validAssign(t, s, "root"); code == http.StatusTooManyRequests {
 		t.Fatal("root limited by alice's requests")
 	}
 	// A token comes back after a sixth of the window.
 	s.clk.Advance(WriteRateWindow / WriteRateLimit)
-	if rec := s.postForm(t, path, "alice", nil, true); rec.Code != 404 {
-		t.Fatalf("after the refill: %d", rec.Code)
+	if code := validAssign(t, s, "alice"); code != http.StatusSeeOther {
+		t.Fatalf("after the refill: %d", code)
 	}
-	if rec := s.postForm(t, path, "alice", nil, true); rec.Code != http.StatusTooManyRequests {
-		t.Fatalf("second after the refill: %d", rec.Code)
+	if code := validAssign(t, s, "alice"); code != http.StatusTooManyRequests {
+		t.Fatalf("second after the refill: %d", code)
 	}
 }
 
@@ -3346,7 +3347,6 @@ func TestQuotaRefusalNamesFlaggedReservations(t *testing.T) {
 func TestRefusedWriteKeepsTheInventoryCache(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
-	path := "/namespaces/team-b/assignments/nope/release"
 	built := func() bool {
 		inv := s.srv.inventory
 		inv.mu.Lock()
@@ -3358,16 +3358,16 @@ func TestRefusedWriteKeepsTheInventoryCache(t *testing.T) {
 		t.Fatal("the inventory page left no cached view")
 	}
 	for i := range WriteRateLimit {
-		if rec := s.postForm(t, path, "alice", nil, true); rec.Code != 404 {
-			t.Fatalf("request %d: %d", i+1, rec.Code)
+		if code := validAssign(t, s, "alice"); code != http.StatusSeeOther {
+			t.Fatalf("request %d: %d", i+1, code)
 		}
 	}
 	if built() {
 		t.Fatal("a write that went through left the inventory cache in place")
 	}
 	s.do(http.MethodGet, routeInventory, "root")
-	if rec := s.postForm(t, path, "alice", nil, true); rec.Code != http.StatusTooManyRequests {
-		t.Fatalf("request past the limit: %d, want 429", rec.Code)
+	if code := validAssign(t, s, "alice"); code != http.StatusTooManyRequests {
+		t.Fatalf("request past the limit: %d, want 429", code)
 	}
 	if !built() {
 		t.Error("a write refused with 429 expired the inventory cache")

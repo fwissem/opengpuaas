@@ -704,9 +704,14 @@ func (s *Server) handleAssignPage(w http.ResponseWriter, r *http.Request) {
 }
 
 // allowWrite applies the per-identity rate limit, writing 429 when it is
-// exceeded.
+// exceeded. It takes the token before the handler goes on, so a burst cannot
+// pass the limit; mutating gives the token back to a request refused before
+// it wrote anything (F8, writeMark).
 func (s *Server) allowWrite(w http.ResponseWriter, r *http.Request, id auth.Identity) bool {
 	if s.limiter.allow(id.Key()) {
+		if m, ok := r.Context().Value(writeMarkKey{}).(*writeMark); ok {
+			m.key = id.Key()
+		}
 		return true
 	}
 	s.log.Info("write rate limit exceeded", "path", r.URL.Path, "user", id.User)
