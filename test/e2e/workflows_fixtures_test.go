@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -139,6 +140,37 @@ func bindNamespacePatcherOf(t *testing.T, user string) {
 			if err := k8sClient.Delete(ctx, obj); err != nil && !apierrors.IsNotFound(err) {
 				t.Errorf("delete %s: %v", obj.GetName(), err)
 			}
+		})
+	}
+}
+
+// cardsOfThirdPool is how many whole cards the simulated driver's third pool
+// offers (docs/test-workflows.md section 1).
+const cardsOfThirdPool = 2
+
+// requirePoolHeadroom fails the parallel phase before it starts when a
+// leftover or standing reservation holds what its journeys need at once:
+// each worker's journey may hold 2 slices of the first pool, and
+// U-reserve-whole-card one of the third pool's cards. Without the check a
+// journey would wait on the waiting list and time out.
+func requirePoolHeadroom(t *testing.T, workers int) {
+	t.Helper()
+	for _, p := range []struct {
+		pool       string
+		size, need int
+		unit       string
+	}{
+		{pool: firstPool(), size: slicesOfFirstPool, need: 2 * workers, unit: "20 GB slices"},
+		{pool: thirdPool, size: cardsOfThirdPool, need: 2, unit: "whole cards"},
+	} {
+		what := fmt.Sprintf("%d free %s of %s for %d workers (a leftover or standing reservation holds them: release it, or lower %s)",
+			p.need, p.unit, p.pool, workers, workflowsWorkersEnv)
+		poll(t, time.Minute, what, func(ctx context.Context) (bool, string) {
+			held, err := poolAllocations(ctx, p.pool)
+			if err != nil {
+				return false, err.Error()
+			}
+			return p.size-len(held) >= p.need, fmt.Sprintf("%d of %d held: %s", len(held), p.size, strings.Join(held, ", "))
 		})
 	}
 }

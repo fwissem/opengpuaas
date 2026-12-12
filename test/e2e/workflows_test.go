@@ -133,32 +133,41 @@ func (c *workflowUserClock) wait(user string) {
 }
 
 // done marks the end of user's journey: the portal answered its last page.
-func (c *workflowUserClock) done(user string) {
+// The user's next journey starts hold later.
+func (c *workflowUserClock) done(user string, hold time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.ready[user] = time.Now().Add(c.ttl)
+	c.ready[user] = time.Now().Add(hold)
 }
 
-// portalCacheTTL is the portal Deployment's --sar-cache-ttl, or the portal's
-// default when the argument is absent, plus a second of margin.
+// portalCacheTTL is the portal Deployment's --sar-cache-ttl (as
+// --sar-cache-ttl=D or --sar-cache-ttl D), or the portal's default when the
+// argument is absent, plus a second of margin.
 func portalCacheTTL(t *testing.T) time.Duration {
 	t.Helper()
 	var dep appsv1.Deployment
 	if err := k8sClient.Get(opContext(t), client.ObjectKey{Namespace: portalNamespace, Name: portalDeployment}, &dep); err != nil {
 		t.Fatalf("read the portal Deployment %s/%s: %v", portalNamespace, portalDeployment, err)
 	}
-	ttl := portal.DefaultSARCacheTTL
+	const flag = "--sar-cache-ttl"
+	ttl, from := portal.DefaultSARCacheTTL, "the portal's default"
 	for _, c := range dep.Spec.Template.Spec.Containers {
-		for _, a := range c.Args {
-			if v, ok := strings.CutPrefix(a, "--sar-cache-ttl="); ok {
-				d, err := time.ParseDuration(v)
-				if err != nil {
-					t.Fatalf("the portal's %s does not parse: %v", a, err)
-				}
-				ttl = d
+		for i, a := range c.Args {
+			v, ok := strings.CutPrefix(a, flag+"=")
+			if !ok && a == flag && i+1 < len(c.Args) {
+				v, ok = c.Args[i+1], true
 			}
+			if !ok {
+				continue
+			}
+			d, err := time.ParseDuration(v)
+			if err != nil {
+				t.Fatalf("the portal's %s %q does not parse: %v", flag, v, err)
+			}
+			ttl, from = d, "the portal Deployment"
 		}
 	}
+	t.Logf("portal %s is %s (%s): a user's next journey starts that plus 1s after the last", flag, ttl, from)
 	return ttl + time.Second
 }
 
@@ -444,6 +453,9 @@ func TestWorkflows(t *testing.T) {
 			t.Run(j.id, func(t *testing.T) { workflowSubtest(t, env, j, ids[0]) })
 		}
 	}
+	if len(ids) > 1 {
+		requirePoolHeadroom(t, len(ids))
+	}
 	for _, j := range journeys {
 		if j.serial {
 			continue
@@ -511,7 +523,12 @@ func runWorkflowJourney(t *testing.T, env workflowEnv, j workflowJourney, fx wor
 	}
 	env.users.wait(user)
 	output, runErr := cmd.CombinedOutput()
-	env.users.done(user)
+	hold := env.users.ttl
+	if j.id == "B-rate-limit" {
+		// It may empty the user's write bucket: the next journey gets it full.
+		hold = max(hold, portal.WriteRateWindow)
+	}
+	env.users.done(user, hold)
 	t.Logf("%s\nreport and screenshots: %s", output, out)
 
 	var exit *exec.ExitError

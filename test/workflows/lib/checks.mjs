@@ -295,9 +295,12 @@ export class Checker {
   // (rule of 5 Dec 2026): the first click wrote nothing; the page names the
   // object in its heading, says what happens (says), has the verb's button
   // and a Cancel link. It returns the two ways out; only confirm writes.
-  async destructive(label, open, { heading, says, button, cancel = 'Cancel' }) {
+  // expect lists refusals the caller checks itself: on one of them it
+  // returns null instead of a confirmation page.
+  async destructive(label, open, { heading, says, button, cancel = 'Cancel', expect = [] }) {
     const writes = this.writes;
-    await this.act(`${label}: open the confirmation page`, open);
+    await this.act(`${label}: open the confirmation page`, open, { expect });
+    if (expect.includes(this.lastStatus)) return null;
     this.check(this.writes === writes, `${label}: the first click wrote before any confirmation`);
     const h1 = await this.page.getByRole('heading', { level: 1 }).first().innerText();
     this.must(matches(heading, h1), `${label}: the confirmation page is headed "${h1}", not ${heading}`);
