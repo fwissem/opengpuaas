@@ -12,9 +12,12 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/controller"
+	"github.com/fwissem/opengpuaas/internal/usage"
 )
 
 // The fixtures of the browser journeys that need more than a namespace: each
@@ -323,6 +326,11 @@ const endingAmberSpan = 6 * time.Minute
 // workflowEndingSoon is a placed reservation of alice with a short span.
 func workflowEndingSoon(t *testing.T) workflowFixtures {
 	t.Helper()
+	// The journey goes on to the end of the span and the verify to the
+	// deletion: the grace is a flag of the lab install, not a setting.
+	if grace := deployedExpiryGrace(t); grace > maxE2EGrace {
+		t.Fatalf("U-ending-amber needs the controller's --expiry-grace to be at most %s, it is %s: add --expiry-grace=1m to the controller's arguments in the overlay you deploy from", maxE2EGrace, grace)
+	}
 	fx := workflowUser(t)
 	fx.Reservation = newTeam(t, "wf-e")
 	ga := newAssignment(fx.Namespace, fx.Reservation)
@@ -333,4 +341,121 @@ func workflowEndingSoon(t *testing.T) workflowFixtures {
 		return g.Status.Phase == v1alpha1.PhaseReserved && g.Status.ExpiresAt != nil
 	})
 	return fx
+}
+
+// The short settings of the usage journeys, for the lab test install only:
+// the product defaults (an idle threshold of 24 h, a release after 48 h, the
+// warning a day ahead) are not touched. Each fixture sets them through
+// setParam, which restores them when the subtest ends.
+const (
+	// idleWarningDelay is the release delay of U-idle-warning: the warning
+	// comes half of it, three minutes, before the release, which leaves the
+	// journey time to sign in and read it.
+	idleWarningDelay = 6 * time.Minute
+	// seededHours is how many hourly figures of the past usage-range fixture
+	// seeds: the controller writes an hourly figure only for a complete hour
+	// of its slots, which no run can wait for.
+	seededHours = 3
+)
+
+// workflowIdleWarning is a Timed reservation of alice whose device the
+// simulated source reports at 0 %, with the idle threshold at 1 minute, the
+// release On after idleWarningDelay: it returns when the controller has
+// scheduled the release (the warning of My namespaces), and tells the date.
+func workflowIdleWarning(t *testing.T) workflowFixtures {
+	t.Helper()
+	requireSimulatedActivity(t)
+	setParam(t, usage.ParamIdleThreshold, "1m")
+	setParam(t, usage.ParamIdleReleaseDelay, idleWarningDelay.String())
+	setParam(t, usage.ParamIdleRelease, "On")
+	fx, ga := workflowReservedGA(t)
+	placed := waitForAssignment(t, ga, 3*time.Minute, "the reservation holds a device", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.ClaimName != "" && g.Status.Device != ""
+	})
+	uuid, instance := simDevice(t, placed)
+	setSimDevice(t, uuid, instance, simSeries(uuid, instance, 0, 0))
+	scheduled := waitForAssignment(t, ga, idleWarningDelay+2*time.Minute, "IdleReleaseScheduled True with releaseAt", func(g *v1alpha1.GPUReservation) bool {
+		return condition(g, v1alpha1.ConditionIdleReleaseScheduled, metav1.ConditionTrue, v1alpha1.ReasonReleaseScheduled) &&
+			g.Status.Usage != nil && g.Status.Usage.ReleaseAt != nil
+	})
+	// The banner names the date to the minute.
+	fx.ReleaseAt = scheduled.Status.Usage.ReleaseAt.UTC().Truncate(time.Minute).Format(time.RFC3339)
+	return fx
+}
+
+// workflowUsageRange is a Timed reservation of alice with a usage history for
+// both windows of My namespaces: the controller's own slots of the simulated
+// 35 % and 9 GiB (the history step is 30 s, requireHistoryStep) for the last
+// 24 hours, and hourly figures seeded as the cluster administrator, who may
+// write a history, for the last 14 days.
+func workflowUsageRange(t *testing.T) workflowFixtures {
+	t.Helper()
+	requireHistoryStep(t)
+	fx, ga := workflowReservedGA(t)
+	placed := waitForAssignment(t, ga, 3*time.Minute, "the reservation holds a device", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.ClaimName != "" && g.Status.Device != ""
+	})
+	seedHourlyHistory(t, placed)
+	uuid, instance := simDevice(t, placed)
+	setSimDevice(t, uuid, instance, simSeries(uuid, instance, 0.35, 9216))
+	waitForHistory(t, placed, historyWait, "a slot of 35 % and 9216 MiB", func(h *v1alpha1.GPUUsageHistory) bool {
+		return slices.Contains(h.Spec.Fine.MemoryMiB, 9216)
+	})
+	return fx
+}
+
+// seedHourlyHistory writes the reservation's history with seededHours hourly
+// figures ending two hours ago, or adds them to the one the controller made
+// first. The controller goes on from it: it never rewrites an hour that holds
+// a reading.
+func seedHourlyHistory(t *testing.T, ga *v1alpha1.GPUReservation) {
+	t.Helper()
+	end := time.Now().UTC().Truncate(time.Hour).Add(-2 * time.Hour)
+	coarse := &v1alpha1.UsageSeries{StepSeconds: int32(v1alpha1.HistoryCoarseStep / time.Second), End: metav1.NewTime(end)}
+	for i := range seededHours {
+		coarse.MemoryMiB = append(coarse.MemoryMiB, int32(2048*(i+1)))
+		coarse.UtilizationPercent = append(coarse.UtilizationPercent, int32(10*(i+1)))
+	}
+	var err error
+	for range 3 {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		var h v1alpha1.GPUUsageHistory
+		switch err = k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &h); {
+		case apierrors.IsNotFound(err):
+			h = v1alpha1.GPUUsageHistory{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: ga.Namespace, Name: ga.Name,
+					Labels: map[string]string{controller.LabelPartOf: controller.PartOfValue},
+					OwnerReferences: []metav1.OwnerReference{{APIVersion: v1alpha1.GroupVersion.String(), Kind: "GPUReservation",
+						Name: ga.Name, UID: ga.UID, Controller: ptr.To(true)}},
+				},
+				Spec: v1alpha1.GPUUsageHistorySpec{Reservation: &v1alpha1.HistoryReservationRef{Name: ga.Name, UID: ga.UID}, Pool: ga.Spec.Pool, Coarse: coarse},
+			}
+			err = k8sClient.Create(ctx, &h)
+		case err == nil:
+			h.Spec.Coarse = coarse
+			err = k8sClient.Update(ctx, &h)
+		}
+		cancel()
+		if err == nil {
+			return
+		}
+	}
+	t.Fatalf("seed the hourly history of %s/%s: %v", ga.Namespace, ga.Name, err)
+}
+
+// endedThenReused runs after U-ending-amber: the reservation, whose time ran
+// out while the journey watched, is deleted after the expiry grace, and the
+// same name reserves again on the freed slice.
+func endedThenReused(t *testing.T, fx workflowFixtures) {
+	t.Helper()
+	reservationGone(t, fx)
+	alice := userClient(t)
+	again := newAssignment(fx.Namespace, fx.Reservation)
+	again.Spec.Requester = testUser
+	poll(t, time.Minute, "the name reserved again", func(ctx context.Context) (bool, string) {
+		err := alice.Create(ctx, again)
+		return err == nil, fmt.Sprint(err)
+	})
+	waitReserved(t, again)
 }

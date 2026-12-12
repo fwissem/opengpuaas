@@ -57,16 +57,15 @@ type workflowFixtures struct {
 
 	NoTeamNamespace  string `json:"noTeamNamespace,omitempty"`  // alice may edit it; no team label
 	NoLevelNamespace string `json:"noLevelNamespace,omitempty"` // alice may edit it; a team label, no level
+
+	ReleaseAt string `json:"releaseAt,omitempty"` // the date the controller scheduled the idle release for, RFC 3339 UTC to the minute
 }
 
 type workflowJourney struct {
 	id    string
 	admin bool
-	// setup makes the fixtures; nil for a journey the script skips.
+	// setup makes the fixtures.
 	setup func(t *testing.T) workflowFixtures
-	// skip is the reason a journey cannot run honestly: the subtest skips before
-	// any fixture or browser (the script of the journey carries the same reason).
-	skip string
 	// verify reads the cluster after the journey; nil when the report is all.
 	verify func(t *testing.T, fx workflowFixtures)
 }
@@ -236,7 +235,7 @@ func workflowJourneys() []workflowJourney {
 		{id: "U-release-with-pods", setup: workflowConsumer},
 		{id: "U-lifetime-request", setup: workflowTwoReservations},
 		{id: "U-ending-soon", setup: workflowReserved},
-		{id: "U-ending-amber", setup: workflowEndingSoon},
+		{id: "U-ending-amber", setup: workflowEndingSoon, verify: endedThenReused},
 		{id: "U-past-reservations", setup: workflowUser},
 		{id: "U-billing", setup: workflowUser},
 		{id: "U-limit-table", setup: workflowAtLimit},
@@ -245,8 +244,8 @@ func workflowJourneys() []workflowJourney {
 		{id: "U-sign-out", setup: none},
 		{id: "U-no-reload-while-typing", setup: workflowReserved},
 		{id: "U-show-sizes", setup: workflowUser},
-		{id: "U-idle-warning", skip: "U20 needs the simulated usage source and the idle threshold to pass (minutes of real time); the idle e2e scenarios own it"},
-		{id: "U-usage-range", skip: "U21 needs sampled usage history, which builds up over real time; the page offers no range links without it"},
+		{id: "U-idle-warning", setup: workflowIdleWarning},
+		{id: "U-usage-range", setup: workflowUsageRange},
 
 		// Administrator.
 		{id: "A-home", admin: true, setup: none},
@@ -334,9 +333,6 @@ func TestWorkflows(t *testing.T) {
 
 	for _, j := range workflowJourneys() {
 		t.Run(j.id, func(t *testing.T) {
-			if j.skip != "" {
-				t.Skipf("journey %s is skipped: %s", j.id, j.skip)
-			}
 			if j.admin {
 				bindPortalAdmin(t)
 			}

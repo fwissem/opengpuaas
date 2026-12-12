@@ -40,7 +40,18 @@ Fixture names used below:
 - **R-idle**: a Timed reservation flagged Idle (needs the sim activity component).
 - **No standing reservation** of any owner in the pools (the e2e suite needs empty pools; check before a run).
 
-Time-dependent states are made by the fixtures through the API where that is possible (a maintenance date in the future, a Lifetime request, a team limit). Two are made by waiting: R-expired (a reservation of a few seconds, which the fixture lets run out; the controller's `--expiry-grace` must be at least 45 s, and the test fails naming the flag otherwise) and the amber time-left chip (a reservation of six minutes, which the journey waits on, up to eight minutes). The idle warning and the usage history need real time and sampled data, and are skipped.
+Time-dependent states are made by the fixtures through the API where that is possible (a maintenance date in the future, a Lifetime request, a team limit). Three are made by waiting: R-expired (a reservation of a few seconds, which the fixture lets run out; the controller's `--expiry-grace` must be at least 45 s, and the test fails naming the flag otherwise), the amber time-left chip (a reservation of six minutes: `U-ending-amber` waits for the amber chip, then for "time is over", and the test then waits for the deletion after the grace and reserves the same name again; the grace must be at most 2 minutes) and R-idle (`U-idle-warning`, below). No journey is skipped.
+
+**Short settings, lab test install only.** The product defaults (minimum duration 10 min, the stop delays and the grace 15 min and 24 h, idle threshold and release delay of a day or more) are never changed in code or manifests. The suite sets and restores these values:
+
+| Setting | Value in the run | Set by | Restored |
+|---|---|---|---|
+| `minimumDuration` (policy parameters) | 1 s | `TestMain` (`setSuiteMinimumDuration`), for the whole run | at the end of the run |
+| `idleThreshold`, `idleReleaseDelay`, `idleRelease` | 1 min, 6 min (so the warning comes 3 min before the release), On | the fixture of `U-idle-warning` (`setParam`) | when that subtest ends |
+| `--expiry-grace`, `--release-stop-delay`, `--expiry-stop-delay` | 1 min, 1 min, 20 s | the controller arguments of the lab gate overlay, not the suite; the fixtures read them and fail naming the flag when they are too long | not changed by the suite |
+| the simulated activity source (`opengpuaas-sim-activity`) and `--usage-history-step=30s` | a device at 0 % (`U-idle-warning`) or 35 % and 9 GiB (`U-usage-range`) | the fixtures (`setSimDevice`), the `sim-activity` component of the overlay | the ConfigMap is restored when the last test that drives a device ends |
+
+The two usage journeys run as follows. `U-idle-warning` (U20, about 5 minutes): the fixture reserves, makes the device idle and waits until the controller has scheduled the release; the journey then reads the warning on My namespaces, checks its wording and that the date it names is the scheduled one, and that the reservation is still Ready to use. `U-usage-range` (U21, about 2 minutes): the fixture has the controller write real 30-second slots of the simulated usage and, as the cluster administrator, seeds three hourly figures (the controller rolls up an hour only when it is complete, which a run cannot wait for); the journey clicks **Last 14 days** and **Last 24 hours** and checks the address, the current-window mark and the chart captions each time.
 
 ## 2. Journeys
 
@@ -179,19 +190,19 @@ The suite applies these on every page it opens and after every action. They are 
 
 The suite lives in `test/workflows`: Node (ESM), Playwright and a Chromium-based browser, as `test/a11y` (axe-core is the file `test/a11y/axe.min.js`). Playwright is not vendored and not committed: install it in a folder of your own (`npm install playwright` in `test/a11y`, which `.gitignore` keeps out, or anywhere) and pass that `node_modules`.
 
-**Journeys written** (65; one module per group in `test/workflows/journeys`; a journey is `{ id, persona, needs, run }`, `needs` names the fixtures it reads; `skip` marks a journey that cannot run honestly; `isolated` gives it a browser context of its own). The IDs of section 2 they cover:
+**Journeys written** (65; one module per group in `test/workflows/journeys`; a journey is `{ id, persona, needs, run }`, `needs` names the fixtures it reads; `skip` (unused now) would end a journey as skipped with its reason; `isolated` gives it a browser context of its own). The IDs of section 2 they cover:
 
 | Module | Journeys (catalogue IDs) |
 |---|---|
 | `user.mjs` | `U-inventory` (U1, U2), `U-reserve-slice` (U4, U5), `U-reserve-whole-card` (U6), `U-add-days` (U9), `U-release` (U12-U14) |
-| `user2.mjs` | `U-full-pool` (U3, U16), `U-use-in-pod` (U7), `U-help` (U8, U29), `U-add-days-bound` (U10), `U-extend-expired` (U11), `U-release-with-pods` (U15), `U-lifetime-request` (U17, U18), `U-ending-soon` and `U-ending-amber` (U19), `U-past-reservations` (U22), `U-billing` (U23, U24), `U-limit-table` (U25), `U-no-team` (U26), `U-theme` (U27), `U-sign-out` (U28), `U-no-reload-while-typing` (check 8), `U-idle-warning` (U20, skipped), `U-usage-range` (U21, skipped) |
+| `user2.mjs` | `U-full-pool` (U3, U16), `U-use-in-pod` (U7), `U-help` (U8, U29), `U-add-days-bound` (U10), `U-extend-expired` (U11), `U-release-with-pods` (U15), `U-lifetime-request` (U17, U18), `U-ending-soon` and `U-ending-amber` (U19), `U-past-reservations` (U22), `U-billing` (U23, U24), `U-limit-table` (U25), `U-no-team` (U26), `U-theme` (U27), `U-sign-out` (U28), `U-no-reload-while-typing` (check 8), `U-idle-warning` (U20), `U-usage-range` (U21) |
 | `admin.mjs` | `A-home` (A1), `A-reservations` (A2, A3), `A-pools-and-cards` (A11), `A-teams-namespaces` (A10) |
 | `admin2.mjs` | `A-renew` (A4, A5), `A-delete` (A6), `A-reclaim` (A7), `A-make-lifetime` (A8), `A-past` (A9), `A-pool-settings` (A12, A13), `A-price` (A14), `A-maintenance` (A15, A16), `A-usage` (A17, A18), `A-settings` (A19-A21), `A-guide` (A22), `A-inventory` (A24) |
 | `team.mjs` | `T-approve-lifetime` (T1, A23), `T-approve-needs-limit` (T2), `T-refuse-lifetime` (T3), `T-team-quota` (T5, T6, T9), `T-team-switches` (T7, T8), `T-namespace-labels` (T10-T12), `B-own-request` (B20), `B-approve-stale` (B21), `B-team-quota-invalid` (B22) |
 | `bad.mjs` | `B-other-team-namespace` (B4, B7), `B-invalid-values` (B3), `B-double-click` (B9), `B-back-reload` (B13, B14) |
 | `bad2.mjs` | `B-over-quota` (B1), `B-no-access` (B2), `B-no-team-no-level` (B5, B6), `B-stale-forms` (B8), `B-release-twice` (B10), `B-two-tabs` (B11, B12), `B-session-expiry` (B15), `B-csrf` (B16), `B-not-found` (B17), `B-rate-limit` (B18), `B-admin-routes` (T4, B19), `B-reclaim-no-reason` (B23) |
 
-**Not automated.** U20 (idle warning) needs the simulated usage source and the idle threshold to pass, minutes of real time. U21 (usage range links) needs sampled usage history, which builds up over real time. Both are `skip` journeys: the run reports them as skipped with the reason, and the e2e test skips with the same reason. The break-glass path (GAP-6) has no page. Parts of journeys that wait on a decision of the cluster are covered where the page shows it (the status `Ready to use`); the stale-session write of B15 (403 or 401 with a stale session) and the reservation that shows "Maintenance DATE" on a user's page (A15) are not walked.
+**Not automated.** The break-glass path (GAP-6) has no page. Parts of journeys that wait on a decision of the cluster are covered where the page shows it (the status `Ready to use`); the stale-session write of B15 (403 or 401 with a stale session) and the reservation that shows "Maintenance DATE" on a user's page (A15) are not walked.
 
 **Deviations from the catalogue.** A12 changes the display name only: a quota entered on a pool without a limit lowers it, and the page then asks first (A13 walks that page and leaves). A21 opens the MIG switch and presses **Keep ...** only when the administrator already has the right to switch; otherwise the journey is A20 (read only card, 403 on the address). A MIG switch is never confirmed. A journey that edits a pool (A12-A16) restores the pool object when it ends. B7 walks the foreign namespace only; B18 records the statuses and fails on a 5xx, because the limit may not be reached. The "Switch every pool on" of T8 is the button **Switch the pools back**.
 
