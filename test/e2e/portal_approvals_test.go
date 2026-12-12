@@ -40,6 +40,29 @@ func reservedAs(t *testing.T, ns, name string, kind v1alpha1.ReservationKind) *v
 	return ga
 }
 
+// waitUnchanged waits until the controller has stopped writing to ga (its
+// resourceVersion holds for three polls), so a portal form opened next
+// carries the version a confirm will find. shortcut: duplicates settled of
+// workflows_fixtures_test.go, which builds in static mode only; merge the two
+// when both branches are in dev.
+func waitUnchanged(t *testing.T, ga *v1alpha1.GPUReservation) {
+	t.Helper()
+	var last string
+	stable := 0
+	poll(t, 2*time.Minute, ga.Name+" stops changing", func(ctx context.Context) (bool, string) {
+		var cur v1alpha1.GPUReservation
+		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &cur); err != nil {
+			return false, err.Error()
+		}
+		if cur.ResourceVersion == last {
+			stable++
+		} else {
+			last, stable = cur.ResourceVersion, 0
+		}
+		return stable >= 3, "resourceVersion " + cur.ResourceVersion
+	})
+}
+
 // lifetimeTeam makes a team of one namespace where alice may edit, with the
 // given lifetime limit on the first pool in its GPUTeam ("" for none).
 func lifetimeTeam(t *testing.T, prefix, limit string) string {
@@ -143,6 +166,9 @@ func TestPortalApprovesLifetime(t *testing.T) {
 	// The direct switch: gpu-admin makes a Timed reservation of alice's
 	// Lifetime from its confirmation; 20 GB of the 40 GB limit are left.
 	direct := reservedAs(t, ns, "direct", v1alpha1.KindTimed)
+	// The form carries the version it shows: a controller status write after
+	// Reserved would answer 409 Changed since you looked (seen on a gate).
+	waitUnchanged(t, direct)
 	var cur v1alpha1.GPUReservation
 	if err := k8sClient.Get(opCtx(t), client.ObjectKeyFromObject(direct), &cur); err != nil {
 		t.Fatal(err)
