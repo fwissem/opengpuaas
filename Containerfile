@@ -11,9 +11,12 @@
 # Base: Red Hat UBI 10 Go toolset 1.27.4-1796900342, Go 1.27.4, resolved 11 Dec 2026.
 # Newest published toolset: no Go 1.27.5 toolset exists yet (11 Dec 2026). Move to it
 # once published (Go 1.27.5 fixes the net/http advisories GO-2026-7049/7051/7052).
+# go.mod names toolchain go1.27.5; until the toolset has it, GOTOOLCHAIN=local keeps the
+# build on the image's Go and never downloads a toolchain (a disconnected build must not).
 # The toolset runs as uid 1001 with a writable /opt/app-root/src.
 FROM registry.access.redhat.com/ubi10/go-toolset@sha256:f849d31b244fa3c304a8bc4f0b2138bb4894f442006d2bcc319bd7982fc358b4 AS build
 
+ENV GOTOOLCHAIN=local
 ARG APP_VERSION=dev
 ARG APP_COMMIT=unknown
 # Compile jobs the build may run at once; empty means the Go default (every CPU the build host
