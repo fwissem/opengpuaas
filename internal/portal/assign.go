@@ -225,6 +225,8 @@ type assignPage struct {
 	// it means and the team's lifetime limit in the chosen pool.
 	Lifetime     bool
 	LifetimeNote string
+	// LifetimeLines is LifetimeNote said per GPU type on the size-first form.
+	LifetimeLines []string
 	// Ready tells that a namespace and a pool it has access to are chosen:
 	// the request form is shown.
 	Ready bool
@@ -1024,7 +1026,7 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 		}
 		shape.Memory, what = ptr.To(size.quantity.DeepCopy()), size.Memory
 	}
-	d, err := requestedDuration(in)
+	d, err := requestedDuration(in, page.DaysMax)
 	if err != nil {
 		fail(http.StatusUnprocessableEntity, "Duration: "+err.Error()+".")
 		return
@@ -1125,11 +1127,13 @@ func (s *Server) reservedView(r *http.Request, id auth.Identity, writable []stri
 // requestedDuration is the duration a request names: its duration typed (the
 // form of a level whose maximum is under a day, and API clients), else its
 // whole days.
-func requestedDuration(in assignInput) (time.Duration, error) {
-	if in.duration != "" || in.days == "" {
+func requestedDuration(in assignInput, daysMax int) (time.Duration, error) {
+	// A form that asks in days (daysMax > 0) is answered in days, even when
+	// the field is empty.
+	if in.duration != "" || (in.days == "" && daysMax == 0) {
 		return parseDuration(in.duration)
 	}
-	n, err := parseDays(in.days)
+	n, err := parseDays(in.days, daysMax)
 	if err != nil {
 		return 0, err
 	}
@@ -1145,10 +1149,17 @@ func dayWord(n int) string {
 }
 
 // parseDays reads a whole number of days typed in a form (Assign, Extend):
-// 1 to 9999.
-func parseDays(s string) (int, error) {
+// 1 to 9999. With a daysMax the refusal names the bounds; a number within
+// 9999 but above daysMax is left to the caller's maximum check.
+func parseDays(s string, daysMax int) (int, error) {
 	n, err := strconv.Atoi(s)
 	if !daysPattern.MatchString(s) || err != nil || n < 1 {
+		switch {
+		case daysMax == 1:
+			return 0, errors.New("enter 1 day")
+		case daysMax > 1:
+			return 0, fmt.Errorf("enter a whole number of days from 1 to %d", daysMax)
+		}
 		return 0, errors.New("enter a whole number of days, at least 1")
 	}
 	return n, nil
@@ -1742,7 +1753,7 @@ func (s *Server) extendAssignment(w http.ResponseWriter, r *http.Request, id aut
 	if !ok {
 		return
 	}
-	days, err := parseDays(strings.TrimSpace(r.PostFormValue(fieldDays)))
+	days, err := parseDays(strings.TrimSpace(r.PostFormValue(fieldDays)), 0)
 	if err != nil {
 		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, extendWords.title, err.Error()+".")
 		return
@@ -1912,6 +1923,7 @@ func (p *assignPage) sizeFirst(in assignInput, standings []poolStanding, views m
 		return true
 	}
 	p.Ready, p.Cross = true, true
+	p.LifetimeLines = lifetimes
 	p.LifetimeNote, p.MaintenanceNote, p.Joins, p.QuotaLeft = strings.Join(lifetimes, " "), strings.Join(maintenance, " "), joins, strings.Join(quotas, "; ")
 	p.selectSize(func(o SizeOption) bool { return o.Pick == in.pick })
 	return true
