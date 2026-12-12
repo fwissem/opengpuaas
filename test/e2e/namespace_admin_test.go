@@ -150,6 +150,10 @@ func TestNamespaceAdminCannotChangeTeam(t *testing.T) {
 	other := newTestNamespace(t, "e2e-nsadmin-other")
 	levelLabel := levelKey(t)
 	labelNS(t, teamed, map[string]string{teamLabel: teamed, orgLabel: "north", levelLabel: "default"})
+	// As labelTeam: reservation creates there are refused until the quota is filled.
+	if reservationQuotaOn(t) {
+		waitReservationQuota(t, teamed, 0)
+	}
 	func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()

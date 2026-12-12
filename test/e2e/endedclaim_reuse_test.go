@@ -251,7 +251,6 @@ func endedReuse(t *testing.T, prefix string, end endReservation) {
 // TestEndedReservationRelease: endedReuse after a release. It needs --release-stop-delay of at most two minutes (as
 // TestReleaseStopDelay).
 func TestEndedReservationRelease(t *testing.T) {
-	t.Parallel()
 	delay := deployedDuration(t, "--release-stop-delay", 15*time.Minute)
 	if delay > maxE2EGrace {
 		t.Fatalf("the controller runs with --release-stop-delay=%s, this test needs at most %s: add --release-stop-delay=1m to the controller's arguments in the overlay you deploy from before running the suite", delay, maxE2EGrace)

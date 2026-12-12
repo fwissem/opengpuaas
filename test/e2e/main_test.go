@@ -7,8 +7,10 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -39,12 +41,23 @@ var (
 // (policy parameters, GPUPool spec, simulated driver or activity, controller
 // restart, admin binding), no portal session (portalLogin and
 // bindPortalAdmin act per user, cluster-wide), no wait for an empty pool and
-// no assertion on whole-cluster counts or global metric deltas may. Pool B
-// has one parallel holder, TestEndedReservationRelease, which fills it; the
-// other parallel scenarios only dry-run or are refused there.
+// no assertion on whole-cluster counts or global metric deltas may. No
+// parallel scenario holds a slice of the other pools: they only dry-run or
+// are refused there.
 func TestMain(m *testing.M) {
+	flag.Parse()
+	// Four scenarios of at most two slices fit the first pool's eight; a
+	// plain go test would otherwise run GOMAXPROCS of them at once.
+	if f := flag.Lookup("test.parallel"); f != nil {
+		if n, err := strconv.Atoi(f.Value.String()); err == nil && n > maxParallel {
+			_ = f.Value.Set(strconv.Itoa(maxParallel))
+		}
+	}
 	os.Exit(run(m))
 }
+
+// maxParallel bounds -parallel (see TestMain).
+const maxParallel = 4
 
 func run(m *testing.M) int {
 	// The whole suite needs these; failing here beats scenarios that skip and
@@ -69,6 +82,9 @@ func run(m *testing.M) int {
 		return 1
 	}
 	restConfig.Timeout = 30 * time.Second
+	// Parallel scenarios share this client: client-go's default 5 QPS would
+	// queue their polls against their own time bounds.
+	restConfig.QPS, restConfig.Burst = 50, 100
 
 	scheme := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, resourcev1.AddToScheme, v1alpha1.AddToScheme} {
