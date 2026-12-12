@@ -50,9 +50,12 @@
       </div>
       {{end}}
     </fieldset>
-    {{if .Ready}}</details>{{end}}
+    {{/* With the sizes shown, a button outside would reload the same page: it is offered only where it changes something.
+         One namespace: inside Change GPU type. Two or more: one button outside, as it serves the namespace list and the GPU type. */}}
+    {{if .Ready}}{{if eq (len .Namespaces) 1}}<button type="submit" class="btn btn-secondary">Show sizes{{if .Pool}} for this GPU type{{end}}</button>{{end}}</details>{{end}}
     {{end}}
-    <button type="submit" class="btn btn-secondary">{{if .Pools}}Show sizes{{else}}Show GPU types{{end}}</button>
+    {{if not .Ready}}<button type="submit" class="btn btn-secondary">{{if .Pools}}Show sizes{{else}}Show GPU types for this namespace{{end}}</button>
+    {{else if gt (len .Namespaces) 1}}<button type="submit" class="btn btn-secondary">Show sizes</button>{{end}}
   </form>
 </section>
 {{if .Ready}}
