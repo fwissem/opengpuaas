@@ -69,7 +69,8 @@ func (r *GPUReservationReconciler) applyLifetime(ctx context.Context, ga *v1alph
 	}
 	// Released for inactivity or past its grace, it is being deleted: an
 	// approval does not revive it.
-	if ga.Status.Phase == v1alpha1.PhaseFailed || reservation.LifetimeActive(ga) || reservation.LifetimeRequestClosed(ga, now) != "" {
+	closed := reservation.LifetimeRequestClosed(ga, now) != ""
+	if ga.Status.Phase == v1alpha1.PhaseFailed || reservation.LifetimeActive(ga) || closed {
 		return lifetimeOutcome{}, nil
 	}
 	timed := "it runs as Timed until " + expiryText(ga)
@@ -149,8 +150,8 @@ func (r *GPUReservationReconciler) lifetimeWaits(ga *v1alpha1.GPUReservation, re
 // of this reconcile is applied, so a renewal that moves the deletion date
 // later keeps the request open.
 func (r *GPUReservationReconciler) closeLifetimeRequest(ga *v1alpha1.GPUReservation, now time.Time) {
-	a := ga.Spec.Approval
-	if ga.Spec.Kind != v1alpha1.KindLifetime || reservation.LifetimeActive(ga) || (a != nil && a.Decision != v1alpha1.DecisionApproved) {
+	refused := ga.Spec.Approval != nil && ga.Spec.Approval.Decision != v1alpha1.DecisionApproved
+	if ga.Spec.Kind != v1alpha1.KindLifetime || reservation.LifetimeActive(ga) || refused {
 		return
 	}
 	why := reservation.LifetimeRequestClosed(ga, now)
