@@ -51,6 +51,7 @@ var eventSentences = map[string]string{
 	"LifetimeActive":    "Lifetime active",
 	"AwaitingApproval":  "Lifetime waiting for approval",
 	"ApprovalRefused":   "Lifetime refused",
+	"RequestClosed":     "Lifetime request closed",
 	"OverLifetimeLimit": "Over the Lifetime limit",
 
 	// Access and limits.

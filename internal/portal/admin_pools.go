@@ -404,7 +404,7 @@ func (s *Server) handleAdminPoolsPage(w http.ResponseWriter, r *http.Request) {
 		page.LevelsProblem = "The service levels cannot be read now: the service level offers the default pool, grant only and each pool's current level."
 	}
 	// The requests waiting, from the list this page reads anyway (decision 41).
-	s.setApprovalsWaiting(countUndecided(reservations.Items))
+	s.setApprovalsWaiting(countUndecided(reservations.Items, s.now()))
 	page.Rows = poolRows(inv, objs.Items, reservations.Items, levels, s.now())
 	for i := range page.Rows {
 		if j := slices.IndexFunc(objs.Items, func(o v1alpha1.GPUPool) bool { return o.Name == page.Rows[i].Name }); j >= 0 {

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
@@ -218,6 +219,38 @@ func LifetimeActive(ga *v1alpha1.GPUReservation) bool {
 	return ga != nil && ga.Spec.Kind == v1alpha1.KindLifetime &&
 		ga.Spec.Approval != nil && ga.Spec.Approval.Decision == v1alpha1.DecisionApproved &&
 		meta.IsStatusConditionTrue(ga.Status.Conditions, v1alpha1.ConditionLifetime)
+}
+
+// The reasons LifetimeRequestClosed gives.
+const (
+	ClosedIdleReleased = "released for inactivity"
+	ClosedExpired      = "expired"
+)
+
+// LifetimeRequestClosed tells why a reservation takes no Lifetime decision
+// and no activation any more (decisions 28 and 77): ClosedIdleReleased once
+// it was released for inactivity, ClosedExpired once its Expired grace has
+// ended (its deletion date has passed); "" otherwise, in the Expired grace
+// too, where an approval still activates it. The controller closes a request
+// not active with it (Lifetime=False/RequestClosed) and the portal refuses a
+// decision on it: one rule for both.
+func LifetimeRequestClosed(ga *v1alpha1.GPUReservation, now time.Time) string {
+	st := &ga.Status
+	switch {
+	case IdleReleased(ga):
+		return ClosedIdleReleased
+	case st.Phase == v1alpha1.PhaseExpired && st.DeleteAfter != nil && !now.Before(st.DeleteAfter.Time):
+		return ClosedExpired
+	}
+	return ""
+}
+
+// IdleReleased reports whether the reservation was released for
+// inactivity: Expired True with reason IdleReleased. It stays so: a renewal
+// does not undo it.
+func IdleReleased(ga *v1alpha1.GPUReservation) bool {
+	c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionExpired)
+	return c != nil && c.Status == metav1.ConditionTrue && c.Reason == v1alpha1.ReasonIdleReleased
 }
 
 // End is when a reservation stops holding its device, as card maintenance

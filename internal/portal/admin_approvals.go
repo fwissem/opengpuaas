@@ -21,6 +21,7 @@ import (
 	"github.com/fwissem/opengpuaas/internal/auth"
 	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/quota"
+	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
@@ -50,19 +51,23 @@ const (
 	notTimedText = "It is not a Timed reservation: a Lifetime request is decided on the Approvals page."
 )
 
-// endedPhases are the phases of a reservation that no longer runs.
-var endedPhases = []v1alpha1.GPUReservationPhase{v1alpha1.PhaseExpired, v1alpha1.PhaseReleasing, v1alpha1.PhaseFailed}
+// endedPhases are the phases of a reservation that no longer runs. Expired
+// is not one: in its grace an approval still activates it (decision 77).
+var endedPhases = []v1alpha1.GPUReservationPhase{v1alpha1.PhaseReleasing, v1alpha1.PhaseFailed}
 
-// decidable tells whether ga still runs, so that a decision on it means
-// something: not being deleted, not expired, released or failed.
-func decidable(ga *v1alpha1.GPUReservation) bool {
-	return ga.DeletionTimestamp == nil && !slices.Contains(endedPhases, ga.Status.Phase)
+// decidable tells whether ga still runs at now, so that a decision on it
+// means something: not being deleted, released or failed, and not released
+// for inactivity or past its Expired grace, by the rule the controller
+// closes a request with (reservation.LifetimeRequestClosed).
+func decidable(ga *v1alpha1.GPUReservation, now time.Time) bool {
+	return ga.DeletionTimestamp == nil && !slices.Contains(endedPhases, ga.Status.Phase) &&
+		reservation.LifetimeRequestClosed(ga, now) == ""
 }
 
 // waitingDecision tells whether ga is a running Lifetime request no
-// administrator decided yet.
-func waitingDecision(ga *v1alpha1.GPUReservation) bool {
-	return ga.Spec.Kind == v1alpha1.KindLifetime && ga.Spec.Approval == nil && decidable(ga)
+// administrator decided yet at now.
+func waitingDecision(ga *v1alpha1.GPUReservation, now time.Time) bool {
+	return ga.Spec.Kind == v1alpha1.KindLifetime && ga.Spec.Approval == nil && decidable(ga, now)
 }
 
 // timedUndecided is the direct switch's rule on the spec: a Timed
@@ -71,8 +76,10 @@ func timedUndecided(ga *v1alpha1.GPUReservation) bool {
 	return ga.Spec.Kind != v1alpha1.KindLifetime && ga.Spec.Approval == nil
 }
 
-// switchable tells whether the direct switch applies to ga.
-func switchable(ga *v1alpha1.GPUReservation) bool { return timedUndecided(ga) && decidable(ga) }
+// switchable tells whether the direct switch applies to ga at now.
+func switchable(ga *v1alpha1.GPUReservation, now time.Time) bool {
+	return timedUndecided(ga) && decidable(ga, now)
+}
 
 // ownRequest is O13: no administrator decides on his own request. A
 // reservation that names no requester may be his own (whoever creates it with
@@ -348,8 +355,9 @@ func (s *Server) handleAdminApprovalsPage(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var waiting []*v1alpha1.GPUReservation
+	now := s.now()
 	for i := range list.Items {
-		if waitingDecision(&list.Items[i]) {
+		if waitingDecision(&list.Items[i], now) {
 			waiting = append(waiting, &list.Items[i])
 		}
 	}
@@ -377,11 +385,12 @@ func (s *Server) handleAdminApprovalsPage(w http.ResponseWriter, r *http.Request
 	s.render(w, r, "admin_approvals", data)
 }
 
-// countUndecided counts the Lifetime requests of items that wait for a decision.
-func countUndecided(items []v1alpha1.GPUReservation) int {
+// countUndecided counts the Lifetime requests of items that wait for a
+// decision at now.
+func countUndecided(items []v1alpha1.GPUReservation, now time.Time) int {
 	n := 0
 	for i := range items {
-		if waitingDecision(&items[i]) {
+		if waitingDecision(&items[i], now) {
 			n++
 		}
 	}
@@ -442,7 +451,7 @@ func (s *Server) approvalsCount(ctx context.Context) (n int, ok bool) {
 			s.keepApprovals(0, true)
 			return count{}, nil
 		}
-		return count{s.setApprovalsWaiting(countUndecided(list.Items)), true}, nil
+		return count{s.setApprovalsWaiting(countUndecided(list.Items, s.now())), true}, nil
 	})
 	c := v.(count)
 	return c.n, c.ok
@@ -501,7 +510,7 @@ func (s *Server) handleAdminLifetimeConfirm(w http.ResponseWriter, r *http.Reque
 	}
 	row := facts.row(ga)
 	switch {
-	case !decidable(ga):
+	case !decidable(ga, s.now()):
 		row.Blocked = endedText
 	case !timedUndecided(ga):
 		row.Blocked = notTimedText
@@ -556,7 +565,7 @@ func (lw *lifetimeWrite) refuse(code int, title, msg string) {
 // may have requested (403), and tells whether the write goes on.
 func (lw *lifetimeWrite) decidable() bool {
 	switch {
-	case !decidable(lw.ga):
+	case !decidable(lw.ga, lw.s.now()):
 		lw.refuse(http.StatusConflict, "Ended", endedText)
 		return false
 	case ownRequest(lw.ga, lw.id.User):

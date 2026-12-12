@@ -802,14 +802,19 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	// one. A failed read leaves both as they are; the reconcile returns it.
 	var life lifetimeOutcome
 	var lifeErr error
+	// One instant for the Lifetime request and the deletion below: a request
+	// past its grace is closed by the reconcile that deletes it, at the
+	// latest.
+	now := time.Now()
 	if team.err == nil && poolErr == nil && rules.err == nil && maintErr == nil {
 		blocked := renewalBlocker(ga.Spec.Pool, team, poolOn, rules)
 		if blocked == "" {
 			blocked = maintenanceHold(maint, maintKnown)
 		}
-		life, lifeErr = r.applyLifetime(ctx, &ga, blocked, rules)
+		life, lifeErr = r.applyLifetime(ctx, &ga, blocked, rules, now)
 	}
 	res, err := r.reconcileActive(ctx, &ga, team, poolOn, mode, poolErr, &rules)
+	r.closeLifetimeRequest(&ga, now)
 	if life.requeue > 0 && (res.RequeueAfter == 0 || life.requeue < res.RequeueAfter) {
 		res.RequeueAfter = life.requeue
 	}
@@ -846,7 +851,6 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	// expired assignment is deleted once its status is stored; the release
 	// then stops the pods that use its claim. A date this reconcile set or
 	// moved is acted on only once read back.
-	now := time.Now()
 	if dueForDeletion(orig, &ga, now) {
 		return r.deleteExpired(ctx, &ga)
 	}

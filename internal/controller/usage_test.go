@@ -884,12 +884,14 @@ func setIdleSettings(t *testing.T, release string) {
 // tell, was reserved an hour ago, and gives the reconciler a poller whose
 // clock starts a minute after that; set drives the card's activity. The
 // dates the release computes are then in the past, so the deletion, which
-// runs on the real clock, is not waited for.
-func idleReady(t *testing.T, name string) (ga *v1alpha1.GPUReservation, clock *fakeClock, p *usagePoller, set func(pct float64)) {
+// runs on the real clock, is not waited for. mutate changes the request
+// before it is created.
+func idleReady(t *testing.T, name string, mutate ...func(*v1alpha1.GPUReservation)) (ga *v1alpha1.GPUReservation, clock *fakeClock,
+	p *usagePoller, set func(pct float64)) {
 	t.Helper()
 	requirePoolBFree(t)
 	ns := newNamespace(t, true)
-	ga = createAssignment(t, ns, name, time.Hour, onPool(testPoolB, "80Gi"))
+	ga = createAssignment(t, ns, name, time.Hour, append([]func(*v1alpha1.GPUReservation){onPool(testPoolB, "80Gi")}, mutate...)...)
 	t.Cleanup(func() { releaseAssignment(t, ga) })
 	pod := waitForPod(t, ga)
 	allocateDevice(t, ga, pod, testDriverB, testSlicePool, "gpu-0-full")
@@ -1031,6 +1033,27 @@ func TestIdleRelease(t *testing.T) {
 	rec := waitForRecord(t, store, ga, "the record ended", func(r billing.Record) bool { return r.Ended() })
 	if rec.EndReason != v1alpha1.UsageEndIdleReleased {
 		t.Errorf("end reason %q, want %q", rec.EndReason, v1alpha1.UsageEndIdleReleased)
+	}
+}
+
+// TestIdleReleaseClosesLifetimeRequest (decision 77): a Lifetime request
+// still awaiting approval is released for inactivity like a Timed one; its
+// request is then closed with the reason (Lifetime=False/RequestClosed) and
+// one Normal event before the deletion.
+func TestIdleReleaseClosesLifetimeRequest(t *testing.T) {
+	setIdleSettings(t, "On")
+	ga, clock, p, set := idleReady(t, "idle-lifetime", lifetimeKind)
+	waitLifetime(t, ga, metav1.ConditionFalse, v1alpha1.ReasonAwaitingApproval)
+	scheduleIdleRelease(t, ga, clock, p, set)
+	clock.add(time.Minute)
+	if err := pollOnce(t, p); err != nil {
+		t.Fatalf("poll: %v", err)
+	}
+	waitForEvent(t, ga, corev1.EventTypeNormal, eventIdleReleased)
+	waitForEvent(t, ga, corev1.EventTypeNormal, v1alpha1.ReasonRequestClosed)
+	waitForAssignmentGone(t, ga)
+	if n := countEvents(t, ga, corev1.EventTypeNormal, v1alpha1.ReasonRequestClosed); n != 1 {
+		t.Errorf("%s events = %d, want 1", v1alpha1.ReasonRequestClosed, n)
 	}
 }
 
