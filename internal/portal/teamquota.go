@@ -311,6 +311,10 @@ func (p poolStanding) view(ns string) TeamPoolView {
 	if p.Used.IsZero() {
 		v.Used = "0Gi" // with its unit on the page (decision 42)
 	}
+	if p.Reason == v1alpha1.ReasonTeamDisabled {
+		// Without a limit of its own, "no limit" would read as open; a limit that is set replaces this below.
+		v.Limit, v.Remaining = p.accessText(), p.accessText()
+	}
 	if left, ok := p.remaining(); ok {
 		v.Limit, v.Bar = p.Access.Limit.String(), true
 		v.Remaining = left.String()

@@ -1133,3 +1133,45 @@ func TestPlainAccessHoldKeepsTheFacts(t *testing.T) {
 		t.Errorf("accessHoldText of an unknown shape = %q", got)
 	}
 }
+
+// TestNamespacesSwitchedOffTeamHasNoLimitFigure: a team switched off holds
+// nothing, so its row says so instead of "no limit" for limit and remaining.
+func TestNamespacesSwitchedOffTeamHasNoLimitFigure(t *testing.T) {
+	t.Parallel()
+	s := quotaFixture(t)
+	setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { sp.TeamQuota = nil })
+	setTeamPool(s, func(sp *v1alpha1.GPUTeamSpec, _ *v1alpha1.TeamPool) { sp.Enabled = false })
+	row := textOf(quotaRow(t, namespacesBody(t, s), "team-b", "pool-a"))
+	if strings.Contains(row, "no limit") || strings.Count(row, "team switched off") < 3 {
+		t.Errorf("a switched-off team's row says a limit or does not say it is off: %s", row)
+	}
+}
+
+// TestTeamQuotaLine: the text of a team's line on the Inventory tile and the
+// figure a reader with that one team gets: truthful when the team is
+// switched off, has no pool open or cannot be read.
+func TestTeamQuotaLine(t *testing.T) {
+	t.Parallel()
+	limit, used := qty("40Gi"), qty("20Gi")
+	open := poolStanding{Title: "SIM-A 80 GB", Access: pools.Access{Pool: "pool-a", Limit: &limit}, Used: used}
+	free := poolStanding{Title: "SIM-B 80 GB", Access: pools.Access{Pool: "pool-b"}}
+	closed := poolStanding{Title: "SIM-C 80 GB", Reason: v1alpha1.ReasonPoolDisabled}
+	off := poolStanding{Title: "SIM-A 80 GB", Reason: v1alpha1.ReasonTeamDisabled}
+	for _, tc := range []struct {
+		name         string
+		st           []poolStanding
+		err          error
+		text, figure string
+	}{
+		{"a limit", []poolStanding{open, free}, nil, "SIM-A 80 GB: 20 / 40" + nbsp + "GB, SIM-B 80 GB: no limit", "20 / 40" + nbsp + "GB"},
+		{"no limit", []poolStanding{free}, nil, "SIM-B 80 GB: no limit", "No limit"},
+		{"switched off", []poolStanding{open, off}, nil, "switched off", "Switched off"},
+		{"no pool open", []poolStanding{closed}, nil, "no pool open", "-"},
+		{"unreadable", nil, errors.New("down"), "its limit cannot be read now", "-"},
+	} {
+		text, figure := teamQuotaLine(tc.st, tc.err)
+		if text != tc.text || figure != tc.figure {
+			t.Errorf("%s: got %q, %q; want %q, %q", tc.name, text, figure, tc.text, tc.figure)
+		}
+	}
+}

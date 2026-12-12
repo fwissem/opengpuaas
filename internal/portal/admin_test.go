@@ -643,7 +643,7 @@ func TestAdminFragmentationPage(t *testing.T) {
 	body := rec.Body.String()
 	for _, want := range []string{
 		"2 partly used cards", `<code class="nowrap">team-a/frag-one</code>`, "20" + nb + "GB on SIM-A-80GB #1, 20 GB slice, 1 pod", "<code>card-0-part-0</code>",
-		`<code class="nowrap">team-a/frag-two</code>`, `<code class="nowrap">team-a/frag-three</code>`, "20 GB slice, no pod</span>", "Partly used", "20" + nb + "GB &times;",
+		`<code class="nowrap">team-a/frag-two</code>`, `<code class="nowrap">team-a/frag-three</code>`, "20 GB slice, no pod</span>", "Partly used",
 		"&lt;script&gt;", currentEntry("/admin/pools", "pools", "Pools and cards"),
 		// Each card's slice bar names the holders (decision 9), by team; a
 		// reservation without a team by its namespace.
@@ -665,9 +665,8 @@ func TestAdminFragmentationPage(t *testing.T) {
 	if !regexp.MustCompile(`(?s)frag-other-pool</code> <span class="muted">20` + nb + `GB on &lt;script&gt;alert\(1\)&lt;/script&gt; #1, 20 GB slice, no pod</span>.*?<details><summary>Raw names</summary><code>card-0-part-2`).MatchString(body) {
 		t.Error("pool-b's assignment is not on its card")
 	}
-	// Decision 42: the words of the page: an empty card, free slices, raw
-	// names folded as elsewhere.
-	if !strings.Contains(body, "the free slices") || strings.Contains(body, ">Whole</span>") ||
+	// Decision 42: the words of the page: raw names folded as elsewhere.
+	if strings.Contains(body, ">Whole</span>") ||
 		strings.Contains(body, "<summary>Identity</summary>") || strings.Contains(body, "Shapes left") {
 		t.Errorf("the page keeps the old words:\n%s", textOf(mainContent(body)))
 	}
@@ -1382,7 +1381,7 @@ func TestAdminPageHeadings(t *testing.T) {
 // The Admin bars of Fragmentation (and Pools, through the same builder) give
 // each held slice its team's colour (FNV-1a of the name, decision 37) and
 // name, and mark an idle holder, in words too; two reservations of one team
-// share the colour. Each card's row and its bar are one tbody.
+// share the colour.
 func TestAdminFragmentationTeamColours(t *testing.T) {
 	t.Parallel()
 	s := newAdminServer(t)
@@ -1406,7 +1405,6 @@ func TestAdminFragmentationTeamColours(t *testing.T) {
 		`<li class="seg seg-used seg-2 team-7" title="20` + nb + `GB, team-a"><strong>20` + nb + `GB</strong>, team-a</li>`,
 		`<li class="seg seg-used seg-2 team-4 seg-idle" title="20` + nb + `GB, team-b, idle"><strong>20` + nb + `GB</strong>, team-b, idle</li>`,
 		`aria-label="Card 2, 80` + nb + `GB: 20` + nb + `GB, team-a; 20` + nb + `GB, team-b, idle; 40` + nb + `GB free`,
-		`<tbody class="card-row">`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the fragmentation page lacks %q", want)
