@@ -253,8 +253,11 @@ func stillUndecided(t *testing.T, fx workflowFixtures) {
 func decided(want v1alpha1.ApprovalDecision) func(*testing.T, workflowFixtures) {
 	return func(t *testing.T, fx workflowFixtures) {
 		t.Helper()
-		poll(t, time.Minute, "the decision on the request", func(context.Context) (bool, string) {
-			ga := getReservation(t, fx)
+		poll(t, time.Minute, "the decision on the request", func(ctx context.Context) (bool, string) {
+			var ga v1alpha1.GPUReservation
+			if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: fx.Namespace, Name: fx.Reservation}, &ga); err != nil {
+				return false, err.Error()
+			}
 			return ga.Spec.Approval != nil && ga.Spec.Approval.Decision == want, fmt.Sprintf("approval %v", ga.Spec.Approval)
 		})
 	}
