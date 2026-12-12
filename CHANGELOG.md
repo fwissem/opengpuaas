@@ -145,6 +145,7 @@ Static MIG is the default; Dynamic MIG is a Technology Preview. Everything below
 - The help text of `opengpuaas_activity_source_info` names all three values of `--activity-source`: `none`, `prometheus` and `simulated`.
 - `scripts/install.sh` creates its two Secrets from a private (0600) temporary file, removed on exit, so it works with the Windows `oc.exe` (`--from-file=/dev/stdin` did not).
 - The operator envtest suite waits for the observable effect (an object created now is past the fence's settle margin, the namespace is gone) instead of sleeping.
+- Decision 76 (audit M1): a Reclaim-now mark dated more than 2 minutes past the controller's clock no longer counts, so a mark dated in the future cannot stop the pods of a later deletion; it is ignored with a log line, as a stale one. Only the portal's ServiceAccount and cluster administrators set, change or remove the mark (`gpureservation-policy` rules g and g2, unchanged).
 
 ### Known limits
 

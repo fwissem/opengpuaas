@@ -766,6 +766,10 @@ func TestMarkReclaimedOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	future, err := ReclaimValue(now.Add(time.Hour), "forged")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name, value string
 		live, want  bool
@@ -773,6 +777,7 @@ func TestMarkReclaimedOnce(t *testing.T) {
 		{"deleted, valid", valid, false, true},
 		{"live", valid, true, false},
 		{"stale", stale, false, false},
+		{"dated in the future", future, false, false},
 		{"malformed", "{", false, false},
 		{"none", "", false, false},
 	} {

@@ -47,6 +47,11 @@ const MaxReclaimReason = 200
 // pods of a later deletion. A mark written after the deletion counts.
 const reclaimWindow = 10 * time.Minute
 
+// reclaimClockSkew is how far past the controller's clock a mark may be
+// dated and still count: the portal dates it from its own node's clock, which
+// NTP keeps within seconds of the controller's; 2 minutes is ample margin.
+const reclaimClockSkew = 2 * time.Minute
+
 // Reclaim is the value of the annotation: when and why.
 type Reclaim struct {
 	At     time.Time `json:"at"`
@@ -109,10 +114,13 @@ func ReclaimValue(at time.Time, reason string) (string, error) {
 	return string(b), err
 }
 
-// reclaimOf returns the reclaim of the deleted reservation ga; ok is false
-// without one, or with one that does not count (err): a value that does not
-// parse, or one written more than reclaimWindow before the deletion.
-func reclaimOf(ga *v1alpha1.GPUReservation) (rc Reclaim, ok bool, err error) {
+// reclaimOf returns the reclaim of the deleted reservation ga at now; ok is
+// false without one, or with one that does not count (err): a value that
+// does not parse, one written more than reclaimWindow before the deletion,
+// or one dated more than reclaimClockSkew after now (audit M1: a mark dated
+// in the future would count for any later deletion). The bound is now, not
+// the deletion: the portal marks a reservation already being deleted too.
+func reclaimOf(ga *v1alpha1.GPUReservation, now time.Time) (rc Reclaim, ok bool, err error) {
 	value, found := ga.Annotations[v1alpha1.AnnotationReclaim]
 	if !found {
 		return Reclaim{}, false, nil
@@ -123,6 +131,10 @@ func reclaimOf(ga *v1alpha1.GPUReservation) (rc Reclaim, ok bool, err error) {
 	if rc.At.Before(ga.DeletionTimestamp.Add(-reclaimWindow)) {
 		return Reclaim{}, false, fmt.Errorf("reclaim annotation: written at %s, more than %s before the deletion at %s",
 			rc.At.UTC().Format(time.RFC3339), reclaimWindow, ga.DeletionTimestamp.UTC().Format(time.RFC3339))
+	}
+	if rc.At.After(now.Add(reclaimClockSkew)) {
+		return Reclaim{}, false, fmt.Errorf("reclaim annotation: dated %s, more than %s after now (%s)",
+			rc.At.UTC().Format(time.RFC3339), reclaimClockSkew, now.UTC().Format(time.RFC3339))
 	}
 	return rc, true, nil
 }
@@ -138,13 +150,14 @@ func reclaimApplied(ga *v1alpha1.GPUReservation) bool {
 // counts however the release goes on: pods to stop, none, a stop date
 // already passed, or a claim already gone (decision 46; before it, a
 // reservation without live pods was released without the condition and
-// its record ended Deleted). A mark that does not count (malformed, or
-// stale) is ignored with a log line: the usual stop date applies.
+// its record ended Deleted). A mark that does not count (malformed, stale,
+// or dated in the future) is ignored with a log line: the usual stop date
+// applies.
 func (r *GPUReservationReconciler) markReclaimed(ctx context.Context, ga *v1alpha1.GPUReservation) {
 	if ga.DeletionTimestamp.IsZero() || reclaimApplied(ga) {
 		return
 	}
-	rc, ok, err := reclaimOf(ga)
+	rc, ok, err := reclaimOf(ga, time.Now())
 	if err != nil {
 		// Logged once per release, not at every poll of the wait.
 		if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReleased); c == nil ||
