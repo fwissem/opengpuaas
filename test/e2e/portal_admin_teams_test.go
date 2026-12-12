@@ -249,6 +249,7 @@ func TestPortalAdminTeamsAndPools(t *testing.T) {
 // controls), but a SubjectAccessReview denies it delete on GPUTeams, create
 // and delete on GPUPools, patch on both, and update and patch on both status subresources.
 func TestPortalCannotDeleteTeamsOrCreatePools(t *testing.T) {
+	t.Parallel()
 	portalSA := policyParameters(t)["portalServiceAccount"]
 	if portalSA == "" {
 		t.Fatal("the policy parameters name no portalServiceAccount")

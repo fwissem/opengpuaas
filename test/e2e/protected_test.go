@@ -146,6 +146,7 @@ func TestProtectedClassRefused(t *testing.T) {
 // refuses the broad class while it is not protected and accepts it once it
 // is, and a protected class adds no pool driver.
 func TestOneDriverTwoModelClasses(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	var classes resourcev1.DeviceClassList

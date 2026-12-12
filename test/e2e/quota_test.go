@@ -203,6 +203,7 @@ func renewHeld(t *testing.T, ga *v1alpha1.GPUReservation, typ string) {
 // 40Gi on the first pool: 20Gi and 20Gi are reserved, a third 20Gi is Failed
 // OverQuota naming both namespaces.
 func TestTeamQuotaSharedAcrossNamespaces(t *testing.T) {
+	t.Parallel()
 	requireAssignmentAPI(t)
 	team := newTeam(t, "tq-shared")
 	nss := teamNamespaces(t, team, 2)
@@ -218,6 +219,7 @@ func TestTeamQuotaSharedAcrossNamespaces(t *testing.T) {
 // once from two goroutines in two namespaces of the team: exactly one is
 // Reserved, the other Failed OverQuota.
 func TestTeamQuotaConcurrent(t *testing.T) {
+	t.Parallel()
 	requireAssignmentAPI(t)
 	team := newTeam(t, "tq-race")
 	nss := teamNamespaces(t, team, 2)
@@ -330,6 +332,7 @@ func TestDefaultPools(t *testing.T) {
 // refuses both pools; switched back on, both are admitted. A team switched
 // off entirely is TestTeamDisabled.
 func TestTeamPoolSwitches(t *testing.T) {
+	t.Parallel()
 	s := newTeamScenario(t, "poolswitch")
 	team := s.ns
 	request := func(pool string) func(context.Context) error {
@@ -379,6 +382,7 @@ func TestTeamPoolSwitches(t *testing.T) {
 // WithinQuota=False/OverQuota, a renewal is held and a new request refused;
 // the limit restored clears the flag.
 func TestQuotaLoweredKeepsRunning(t *testing.T) {
+	t.Parallel()
 	requireAssignmentAPI(t)
 	team := newTeam(t, "tq-lowered")
 	ns := teamNamespaces(t, team, 1)[0]

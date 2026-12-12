@@ -166,6 +166,7 @@ func podStoppedEvents(t *testing.T, pod *corev1.Pod) int {
 // refuses them; renewed before its deletion date, it is Reserved again,
 // admits them again and the Deployment has a Running pod.
 func TestEndedReservationRenewal(t *testing.T) {
+	t.Parallel()
 	ns, ga := reservedAssignment(t, "ended-renew")
 	claim := ga.Status.ClaimName
 	_, labels := claimDeployment(t, ns, "ended-renew", claim)
@@ -207,6 +208,7 @@ func TestEndedReservationRenewal(t *testing.T) {
 // its replacement is refused (FailedCreate) and no pod is made while the
 // reservation is being released; then the claim and the reservation go.
 func TestEndedReservationReclaim(t *testing.T) {
+	t.Parallel()
 	ns, ga := reservedAssignment(t, "ended-reclaim")
 	claim := ga.Status.ClaimName
 	// sh as PID 1 ignores SIGTERM: the pod takes its grace period to stop,

@@ -130,6 +130,7 @@ func jsonPointer(key string) string {
 // level labels and a maximum duration set by the cluster admin), and
 // has no role on other.
 func TestNamespaceAdminCannotChangeTeam(t *testing.T) {
+	t.Parallel()
 	requireAssignmentAPI(t)
 	pools := paramPools(t, policyParameters(t))
 	pool := pools[0]

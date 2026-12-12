@@ -124,6 +124,7 @@ func TestUsageHistoryWritten(t *testing.T) {
 // OLM's -edit aggregation gives) cannot write one; a viewer of the
 // namespace reads it; a viewer of another namespace does not.
 func TestUsageHistoryFenced(t *testing.T) {
+	t.Parallel()
 	requireAssignmentAPI(t)
 	ns := newTestNamespace(t, "history-fence")
 	other := newTestNamespace(t, "history-other")
@@ -279,6 +280,7 @@ func restartController(t *testing.T) {
 // TestReservationNode: a reservation names the node of its device, the
 // slice's; oc get shows it in the Node column; its billing record keeps it.
 func TestReservationNode(t *testing.T) {
+	t.Parallel()
 	_, ga := reservedAssignment(t, "node")
 	claim := getClaim(t, ga.Namespace, ga.Status.ClaimName)
 	res := claim.Status.Allocation.Devices.Results[0]
@@ -326,6 +328,7 @@ func containsDevice(devs []resourcev1.Device, name string) bool {
 // its GPUPool, with an hour of capacity (twelve 30 s steps: 6 minutes in
 // the development component).
 func TestPoolHistoryWritten(t *testing.T) {
+	t.Parallel()
 	requireHistoryStep(t)
 	pool := firstPool()
 	var gp v1alpha1.GPUPool

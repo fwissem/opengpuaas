@@ -235,6 +235,7 @@ func setPoolSpec(t *testing.T, pool string, spec map[string]any) {
 // sizes the driver publishes and the nearest larger size. The controller
 // publishes the sizes in the status of the pool's GPUPool first.
 func TestUnknownSizeRejectedAtApply(t *testing.T) {
+	t.Parallel()
 	requireAssignmentAPI(t)
 	published := waitPublishedSizes(t)
 	if got, want := published[secondPool], "40Gi,80Gi"; got != want {
@@ -326,6 +327,7 @@ func TestPoolDisabled(t *testing.T) {
 // be reached only by bypassing admission; the envtest suite covers it
 // (TestAssignmentUnknownSize, TestPoolPolicyUnpublishedSizes).
 func TestUnknownSizeRejected(t *testing.T) {
+	t.Parallel()
 	requireAssignmentAPI(t)
 	waitPublishedSizes(t)
 	ns := newTestNamespace(t, "size-unknown")

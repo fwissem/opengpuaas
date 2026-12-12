@@ -82,6 +82,7 @@ func TestMinimumDuration(t *testing.T) {
 // reservation the controller placed before keeps running with
 // PoolAccess=False/NoLevel, and it is released.
 func TestNoLevelNoGPU(t *testing.T) {
+	t.Parallel()
 	s := newTeamScenario(t, "nolevel")
 	removeLevel(t, s.ns)
 	want := "namespace " + s.ns + " has no GPU service level: ask a cluster administrator to set the label " + levelKey(t)

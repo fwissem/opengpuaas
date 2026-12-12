@@ -13,6 +13,7 @@ import (
 )
 
 func TestDRAAPIServed(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
@@ -29,6 +30,7 @@ func TestDRAAPIServed(t *testing.T) {
 
 // TestNamespaceHelper checks the namespace fixture the other scenarios build on.
 func TestNamespaceHelper(t *testing.T) {
+	t.Parallel()
 	name := newTestNamespace(t, "smoke")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

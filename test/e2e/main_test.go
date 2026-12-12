@@ -32,6 +32,16 @@ var (
 	discover  discovery.DiscoveryInterface
 )
 
+// Parallel scenarios: a top-level test that calls t.Parallel() (first
+// statement) runs after every serial one, beside the others, up to -parallel
+// (make e2e: E2E_PARALLEL, 4). Only a scenario with its own namespace and
+// team, at most two 20Gi slices of the first pool, no cluster-wide change
+// (policy parameters, GPUPool spec, simulated driver or activity, controller
+// restart, admin binding), no portal session (portalLogin and
+// bindPortalAdmin act per user, cluster-wide), no wait for an empty pool and
+// no assertion on whole-cluster counts or global metric deltas may. Pool B
+// has one parallel holder, TestEndedReservationRelease, which fills it; the
+// other parallel scenarios only dry-run or are refused there.
 func TestMain(m *testing.M) {
 	os.Exit(run(m))
 }

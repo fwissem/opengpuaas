@@ -84,6 +84,7 @@ func gpuPoolCardCount(ctx context.Context, pool string) (int, error) {
 // pool, enabled, with the cards and sizes the driver publishes; `-o wide`
 // adds the model, the card memory and the DeviceClass.
 func TestGPUPoolsMirrorDriver(t *testing.T) {
+	t.Parallel()
 	requireAssignmentAPI(t)
 	for _, want := range []struct {
 		pool, model, size string
