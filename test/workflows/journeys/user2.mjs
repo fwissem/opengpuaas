@@ -3,7 +3,7 @@
 // Add days), U11 (extend an expired reservation), U15 (release with pods),
 // U17 and U18 (Lifetime), U19, U22, U23 and U24 (past reservations and
 // billing), U25 (limit table), U26 (no team yet), U27 (theme), U28 (sign out)
-// and check 8 (no reload while typing). U20 and U21 cannot run honestly.
+// and check 8 (no reload while typing), U20 (idle warning) and U21 (usage window).
 import { chooseNamespace, openAssign, openReserveForm, pickOption, reservedAlert, row, setName, toast } from '../lib/portal.mjs';
 
 const h1 = (w) => w.page.getByRole('heading', { level: 1 });
@@ -208,6 +208,12 @@ export const journeys = [
         await w.reload('reload My namespaces');
         return false;
       }, { timeout: 8 * 60_000, every: 10_000 });
+      // Then the end itself, so that the run goes through expiry (the spec of the test then checks the deletion and the reuse).
+      await w.until('the row says its time is over', async () => {
+        if (/Ending: this reservation's time is over/.test(await mine.innerText().catch(() => ''))) return true;
+        await w.reload('reload My namespaces');
+        return false;
+      }, { timeout: 4 * 60_000, every: 10_000 });
     },
   },
 
@@ -378,17 +384,53 @@ export const journeys = [
   },
 
   {
+    // U20: the fixture made the reservation idle (simulated source at 0 %, threshold 1 minute, release after 6 minutes)
+    // and waited for the controller to schedule the release; its warning is on the page.
     id: 'U-idle-warning',
     persona: 'team',
-    skip: 'U20 needs the simulated usage source and the idle threshold to pass (minutes of real time); the idle e2e scenarios own it',
-    needs: [],
-    async run() {},
+    needs: ['namespace', 'reservation', 'releaseAt'],
+    async run(w) {
+      const { fx } = w;
+      await w.goto('/namespaces', { label: 'open My namespaces' });
+      const mine = row(w, fx.namespace, fx.reservation);
+      const banner = mine.locator('.alert-warning', { hasText: 'unless its GPU is used' });
+      await w.see(
+        banner,
+        /No GPU activity since [\s\S]+ This reservation will be released at [\s\S]+ \(in [\s\S]+\) unless its GPU is used\. You can reserve again afterwards\./,
+        'the idle warning',
+        30_000,
+      );
+      // The date the user reads is the one the controller scheduled (the last time of the banner; the first is when the idleness began).
+      const stamps = await banner.first().locator('time[datetime]').evaluateAll((els) => els.map((e) => e.getAttribute('datetime')));
+      w.check(stamps.at(-1) === fx.releaseAt, `the warning names ${stamps.at(-1)}, the controller scheduled ${fx.releaseAt}`);
+      w.check(Date.parse(fx.releaseAt) > Date.now(), `the release date ${fx.releaseAt} had passed when the page was read: the journey was too slow for the warning lead`);
+      await w.see(mine.locator('.status .label'), READY, 'the reservation is still there, not released yet');
+    },
   },
+
   {
+    // U21: the usage window links. The fixture gave the reservation real 24-hour slots and seeded hourly figures for 14 days.
     id: 'U-usage-range',
     persona: 'team',
-    skip: 'U21 needs sampled usage history, which builds up over real time; the page offers no range links without it',
-    needs: [],
-    async run() {},
+    needs: ['namespace', 'reservation'],
+    async run(w) {
+      const { page, fx } = w;
+      await w.goto('/namespaces', { label: 'open My namespaces' });
+      const mine = row(w, fx.namespace, fx.reservation);
+      const nav = mine.locator('nav.range');
+      const link = (name) => nav.getByRole('link', { name });
+      const show = async (range, name, words) => {
+        w.must(new URL(page.url()).searchParams.get('range') === range || (range === '24h' && !new URL(page.url()).searchParams.has('range')), `the address does not carry range=${range}: ${page.url()}`);
+        w.check((await link(name).getAttribute('aria-current')) === 'page', `${name} is not marked as the current window`);
+        await w.see(mine.locator('figcaption').first(), words, `the charts of ${name}`);
+      };
+      await w.see(nav, /Last 24 hours[\s\S]*Last 14 days/, 'the usage window links', 30_000);
+      await show('24h', 'Last 24 hours', /last 24 hours \(UTC\)/);
+      await w.click(link('Last 14 days'), 'Last 14 days');
+      await show('14d', 'Last 14 days', /last 14 days \(UTC\)/);
+      w.check((await link('Last 24 hours').getAttribute('aria-current')) === null, 'Last 24 hours is still marked as current on the 14-day window');
+      await w.click(link('Last 24 hours'), 'Last 24 hours');
+      await show('24h', 'Last 24 hours', /last 24 hours \(UTC\)/);
+    },
   },
 ];
