@@ -49,7 +49,7 @@ You need OpenShift 4.21 or later (or 5.x) serving `resource.k8s.io/v1`, a DRA GP
 
 ## Development
 
-Prerequisites: Go 1.27, GNU make, and for end-to-end tests a cluster that serves `resource.k8s.io/v1`. Dependencies are vendored, so building needs no network access.
+Prerequisites: Go 1.27, GNU make, and for end-to-end tests a cluster that serves `resource.k8s.io/v1`. Dependencies are vendored, so building needs no network access. `go.mod` names `toolchain go1.27.5`, which CI and `govulncheck` use; an offline workstation without go1.27.5 in its module cache builds with `GOTOOLCHAIN=local` on Go 1.27.4.
 
 ```sh
 make tools     # install pinned developer tools into ./bin
