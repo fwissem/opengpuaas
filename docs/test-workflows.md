@@ -40,7 +40,7 @@ Fixture names used below:
 - **R-idle**: a Timed reservation flagged Idle (needs the sim activity component).
 - **No standing reservation** of any owner in the pools (the e2e suite needs empty pools; check before a run).
 
-Time-dependent states (expired, idle, maintenance) are made by editing the object through the API, as the e2e tests do, never by waiting.
+Time-dependent states are made by the fixtures through the API where that is possible (a maintenance date in the future, a Lifetime request, a team limit). Two are made by waiting: R-expired (a reservation of a few seconds, which the fixture lets run out; the controller's `--expiry-grace` must be at least 45 s, and the test fails naming the flag otherwise) and the amber time-left chip (a reservation of six minutes, which the journey waits on, up to eight minutes). The idle warning and the usage history need real time and sampled data, and are skipped.
 
 ## 2. Journeys
 
@@ -201,8 +201,8 @@ The suite lives in `test/workflows`: Node (ESM), Playwright and a Chromium-based
 export E2E_USER_PASSWORD=...            # as for every e2e scenario; never on a command line
 export E2E_WORKFLOWS_NODE_MODULES=/path/to/node_modules   # default: test/a11y/node_modules
 export A11Y_BROWSER=/path/to/chromium-based-browser       # default: Edge at its Windows path
-go test -count=1 -v -tags 'e2e' -run 'TestWorkflows' -timeout 90m ./test/e2e/            # all journeys
-go test -count=1 -v -tags 'e2e' -run 'TestWorkflows/U-release' -timeout 30m ./test/e2e/  # one
+go test -count=1 -v -tags 'e2e' -run 'TestWorkflows' -timeout 60m ./test/e2e/            # all journeys, about 31 minutes
+go test -count=1 -v -tags 'e2e' -run 'TestWorkflows/U-release' -timeout 30m ./test/e2e/  # one; a group by regular expression: -run 'TestWorkflows/(U-release|A-renew)$'
 ```
 
 The test fails, naming the variable to set, when node, Playwright or the browser is missing; it never skips. It needs what the other portal scenarios need (the portal route, the two users, `bindPortalAdmin` for the admin journeys, empty pools). `E2E_WORKFLOWS_OUT` names the folder for the reports and screenshots (default: a temp folder, logged); `E2E_IDENTITY_PROVIDER` names the identity provider when the login offers a list. Journeys that need empty pools (`U-full-pool` fills the first pool with another team's reservations) fail the run for the others when a standing reservation exists. The build tag is `e2e` without `dynamic`: the journeys assume the static MIG layout of section 1.
@@ -210,7 +210,7 @@ The test fails, naming the variable to set, when node, Playwright or the browser
 **By hand**, against a portal whose fixtures exist (a fixtures file names them):
 
 ```sh
-WF_USER_TEAM=... WF_USER_ADMIN=... WF_PASSWORD=... \
+export WF_USER_TEAM=... WF_USER_ADMIN=... WF_PASSWORD=...   # exported, never typed inline (shell history)
 node test/workflows/run.mjs --base https://<portal host> --browser <browser> \
   --node-modules <dir> --journey U-inventory,A-home --fixtures fixtures.json --out out
 ```

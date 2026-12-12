@@ -64,6 +64,9 @@ type workflowJourney struct {
 	admin bool
 	// setup makes the fixtures; nil for a journey the script skips.
 	setup func(t *testing.T) workflowFixtures
+	// skip is the reason a journey cannot run honestly: the subtest skips before
+	// any fixture or browser (the script of the journey carries the same reason).
+	skip string
 	// verify reads the cluster after the journey; nil when the report is all.
 	verify func(t *testing.T, fx workflowFixtures)
 }
@@ -175,7 +178,9 @@ func inOther(fx workflowFixtures) string     { return fx.OtherNamespace }
 func reservationExists(t *testing.T, fx workflowFixtures) {
 	t.Helper()
 	var ga v1alpha1.GPUReservation
-	if err := k8sClient.Get(context.Background(), client.ObjectKey{Namespace: fx.Namespace, Name: fx.Reservation}, &ga); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: fx.Namespace, Name: fx.Reservation}, &ga); err != nil {
 		t.Fatalf("the journey's reservation %s/%s: %v", fx.Namespace, fx.Reservation, err)
 	}
 	if ga.Spec.Requester != testUser {
@@ -240,8 +245,8 @@ func workflowJourneys() []workflowJourney {
 		{id: "U-sign-out", setup: none},
 		{id: "U-no-reload-while-typing", setup: workflowReserved},
 		{id: "U-show-sizes", setup: workflowUser},
-		{id: "U-idle-warning", setup: none},
-		{id: "U-usage-range", setup: none},
+		{id: "U-idle-warning", skip: "U20 needs the simulated usage source and the idle threshold to pass (minutes of real time); the idle e2e scenarios own it"},
+		{id: "U-usage-range", skip: "U21 needs sampled usage history, which builds up over real time; the page offers no range links without it"},
 
 		// Administrator.
 		{id: "A-home", admin: true, setup: none},
@@ -329,6 +334,9 @@ func TestWorkflows(t *testing.T) {
 
 	for _, j := range workflowJourneys() {
 		t.Run(j.id, func(t *testing.T) {
+			if j.skip != "" {
+				t.Skipf("journey %s is skipped: %s", j.id, j.skip)
+			}
 			if j.admin {
 				bindPortalAdmin(t)
 			}

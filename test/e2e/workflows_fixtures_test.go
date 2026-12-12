@@ -52,10 +52,18 @@ func workflowFull(t *testing.T) workflowFixtures {
 	return fx
 }
 
+// minGraceForExpired is the least the expiry grace may be for U-extend-expired:
+// the journey signs in and opens My namespaces after the fixture, while the
+// reservation must still be there to be extended.
+const minGraceForExpired = 45 * time.Second
+
 // workflowExpired is a reservation of alice whose time is over and that is
-// not deleted yet.
+// not deleted yet. The fixture waits the few seconds of its own duration.
 func workflowExpired(t *testing.T) workflowFixtures {
 	t.Helper()
+	if grace := deployedExpiryGrace(t); grace < minGraceForExpired {
+		t.Fatalf("U-extend-expired needs the controller's --expiry-grace to be at least %s, it is %s: the reservation would be deleted before the journey has signed in", minGraceForExpired, grace)
+	}
 	fx := workflowUser(t)
 	fx.Reservation = newTeam(t, "wf-x")
 	ga := newAssignment(fx.Namespace, fx.Reservation)
@@ -217,7 +225,9 @@ func inNoLevel(fx workflowFixtures) string { return fx.NoLevelNamespace }
 func getReservation(t *testing.T, fx workflowFixtures) *v1alpha1.GPUReservation {
 	t.Helper()
 	var ga v1alpha1.GPUReservation
-	if err := k8sClient.Get(context.Background(), client.ObjectKey{Namespace: fx.Namespace, Name: fx.Reservation}, &ga); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: fx.Namespace, Name: fx.Reservation}, &ga); err != nil {
 		t.Fatalf("read %s/%s: %v", fx.Namespace, fx.Reservation, err)
 	}
 	return &ga
@@ -302,20 +312,22 @@ func settled(t *testing.T, ga *v1alpha1.GPUReservation) {
 	})
 }
 
-// workflowEndingSoon is a reservation of alice with under a quarter of its
-// three minutes left (decision 37: the time-left chip turns amber), and not
-// over yet when the journey has signed in.
+// endingAmberSpan is the span of the reservation of U-ending-amber: the chip
+// turns amber for the last quarter, a window of a minute and a half. The
+// journey signs in first and then waits for the window.
+const endingAmberSpan = 6 * time.Minute
+
+// workflowEndingSoon is a placed reservation of alice with a short span.
 func workflowEndingSoon(t *testing.T) workflowFixtures {
 	t.Helper()
 	fx := workflowUser(t)
 	fx.Reservation = newTeam(t, "wf-e")
 	ga := newAssignment(fx.Namespace, fx.Reservation)
 	ga.Spec.Requester = testUser
-	ga.Spec.Duration = &metav1.Duration{Duration: 3 * time.Minute}
+	ga.Spec.Duration = &metav1.Duration{Duration: endingAmberSpan}
 	createAs(t, userClient(t), ga)
-	got := waitForAssignment(t, ga, 3*time.Minute, "the reservation placed", func(g *v1alpha1.GPUReservation) bool {
+	waitForAssignment(t, ga, 3*time.Minute, "the reservation placed", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved && g.Status.ExpiresAt != nil
 	})
-	time.Sleep(time.Until(got.Status.ExpiresAt.Time.Add(-40 * time.Second)))
 	return fx
 }

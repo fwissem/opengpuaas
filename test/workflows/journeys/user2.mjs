@@ -201,7 +201,13 @@ export const journeys = [
       await w.goto('/namespaces', { label: 'open My namespaces' });
       const mine = row(w, w.fx.namespace, w.fx.reservation);
       await w.see(mine, /in \d+ (sec|min|s\b)/, 'the time left');
-      w.check((await mine.locator('.timeline-warn').count()) > 0, 'the time-left chip is not amber with under a quarter of the span left');
+      // The fixture's span is six minutes: the chip turns amber for the last one and a half. Wait for it.
+      await w.until('the time-left chip turns amber', async () => {
+        if ((await mine.locator('.timeline-warn').count()) > 0) return true;
+        w.must(!/time is over/.test(await mine.innerText()), 'the reservation ended and the time-left chip never turned amber');
+        await w.reload('reload My namespaces');
+        return false;
+      }, { timeout: 8 * 60_000, every: 10_000 });
     },
   },
 

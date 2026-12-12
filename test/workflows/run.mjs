@@ -71,7 +71,12 @@ async function loadJourneys(only) {
 
 // The secrets the report and the console must not carry.
 const secrets = () => [...Object.values(PERSONAS).map((k) => process.env[k]), process.env.WF_PASSWORD].filter((s) => s && s.length >= 3);
-const redact = (text) => secrets().reduce((t, s) => t.split(s).join('***'), text);
+// Longest first (a name inside another), each also as it reads inside JSON.
+const redact = (text) =>
+  secrets()
+    .sort((a, b) => b.length - a.length)
+    .flatMap((s) => [s, JSON.stringify(s).slice(1, -1)])
+    .reduce((t, s) => (s ? t.split(s).join('***') : t), text);
 
 async function runJourney(j, { contexts, opts, fixtures, axeSource }) {
   const started = Date.now();
