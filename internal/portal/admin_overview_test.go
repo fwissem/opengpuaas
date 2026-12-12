@@ -117,7 +117,8 @@ func TestAdminOverviewCapacity(t *testing.T) {
 		`<path class="area-held"`, `<path class="area-idle"`, `<path class="area-unavailable"`, `<path class="area-free"`,
 		// The latest hour in words: 30 held of which 10 idle, 8 unavailable, 42 free of 80.
 		"Held and active 30; Held and idle 10; Unavailable 8; Free 32; total 80.",
-		"No reading in 24 of 720 slots.",
+		// 29 UTC days to the 20th, 00:00: the chart starts at the first UTC day, like the idle share beside it.
+		"No reading in 24 of 696 slots.",
 		`<figcaption>Idle share of held memory, %, last 30 days (UTC days)</figcaption>`,
 		"25 % of the memory held in the last 24 hours was idle.",
 		`href="/admin/pools"`,
@@ -366,5 +367,39 @@ func TestAdminOverviewDoesNotCallAGapAYoungHistory(t *testing.T) {
 	body := s.do(http.MethodGet, routeAdminUsage, "root").Body.String()
 	if strings.Contains(body, "History since") {
 		t.Errorf("a gap is called a young history:\n%s", textOf(mainContent(body)))
+	}
+}
+
+// TestAdminOverviewPairedChartsShareTheirRange (F21): a pool's capacity
+// chart and its idle-share chart show the same x range, so the same tick is
+// the same day at the same place.
+func TestAdminOverviewPairedChartsShareTheirRange(t *testing.T) {
+	t.Parallel()
+	body := overviewServer(t).do(http.MethodGet, routeAdminUsage, "root").Body.String()
+	window := func(id string) string {
+		m := regexp.MustCompile(`<desc id="` + id + `-[^"]*-d">[^<]*?(\d+ \w+, \d\d:\d\d UTC to \d+ \w+, \d\d:\d\d UTC)`).FindStringSubmatch(body)
+		if m == nil {
+			t.Fatalf("no %s chart with a window in its description", id)
+		}
+		return m[1]
+	}
+	if capacity, idle := window("capacity"), window("idle"); capacity != idle {
+		t.Errorf("capacity chart shows %s, the idle-share chart %s", capacity, idle)
+	}
+}
+
+// TestAdminOverviewCapacityTableCoversTheChartsSpan (review of F21): the
+// capacity table starts where the chart's window starts and holds the rows
+// of the same slots the chart's description counts.
+func TestAdminOverviewCapacityTableCoversTheChartsSpan(t *testing.T) {
+	t.Parallel()
+	body := overviewServer(t).do(http.MethodGet, routeAdminUsage, "root").Body.String()
+	m := regexp.MustCompile(`<desc id="capacity-[^"]*-d">[^<]*?(\d+ \w+), 00:00 UTC to`).FindStringSubmatch(body)
+	if m == nil {
+		t.Fatal("no capacity chart window in its description")
+	}
+	rows := tableRows(t, body, "Held and active, GB")
+	if len(rows) < 2 || !strings.HasPrefix(rows[1][0], m[1]+" 00:00") {
+		t.Errorf("the chart starts %s, the table's first row %q", m[1], rows[1])
 	}
 }

@@ -4,7 +4,7 @@
 <div class="page-header">
   <h1>{{.Message.Title}}</h1>
 </div>
-<div class="alert {{if .Message.Done}}alert-success{{else}}alert-danger{{end}}" role="{{if .Message.Done}}status{{else}}alert{{end}}">{{.Message.Text}}</div>
+<div class="alert {{if .Message.Done}}alert-success{{else}}alert-danger{{end}}" role="{{if .Message.Done}}status{{else}}alert{{end}}">{{withLocalTimes .Message.Text}}</div>
 {{if .Message.Code}}<pre class="snippet" tabindex="0">{{.Message.Code}}</pre>{{end}}
 {{with .Message.Retry}}<form method="post" action="{{.Action}}" class="inline-form">
 <input type="hidden" name="{{$.CSRFField}}" value="{{$.CSRF}}">
