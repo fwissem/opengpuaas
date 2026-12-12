@@ -72,3 +72,4 @@ coverage.out
 
 # Playwright for the accessibility check (test/a11y), installed locally, never committed
 test/a11y/node_modules/
+test/workflows/node_modules/

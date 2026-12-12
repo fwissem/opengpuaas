@@ -140,6 +140,10 @@ func bindNamespacePatcher(t *testing.T) {
 		RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: name},
 		Subjects: []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: adminTestUser}}}
 	for _, obj := range []client.Object{role, binding} {
+		// A run that was aborted leaves the fixed-name objects: replace them.
+		if err := k8sClient.Delete(opCtx(t), obj.DeepCopyObject().(client.Object)); err != nil && !apierrors.IsNotFound(err) {
+			t.Fatalf("delete a leftover %s: %v", obj.GetName(), err)
+		}
 		if err := k8sClient.Create(opCtx(t), obj); err != nil {
 			t.Fatalf("create %s: %v", obj.GetName(), err)
 		}
