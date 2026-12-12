@@ -459,7 +459,8 @@ else
   show "oc -n $ns create secret generic $session_secret_name --from-file=session_secret=\"\$secretfile\"; rm -f \"\$secretfile\""
   if [ "$print_only" -eq 0 ]; then
     secretfile="$(umask 077; mktemp)" || exit 1
-    head -c 24 /dev/urandom | base64 | tr -d '\n' > "$secretfile"
+    (set -o pipefail; head -c 24 /dev/urandom | base64 | tr -d '\n' > "$secretfile") && [ -s "$secretfile" ] ||
+      { echo "could not generate the value of $session_secret_name" >&2; exit 1; }
     oc -n "$ns" create secret generic "$session_secret_name" --from-file=session_secret="$secretfile" >/dev/null ||
       { echo "could not create $session_secret_name" >&2; exit 1; }
     rm -f "$secretfile"
@@ -474,7 +475,8 @@ else
   show "oc -n $ns create secret generic $client_secret_name --from-file=client_secret=\"\$secretfile\"; rm -f \"\$secretfile\""
   if [ "$print_only" -eq 0 ]; then
     secretfile="$(umask 077; mktemp)" || exit 1
-    head -c 32 /dev/urandom | base64 | tr -d '/+=\n' > "$secretfile"
+    (set -o pipefail; head -c 32 /dev/urandom | base64 | tr -d '/+=\n' > "$secretfile") && [ -s "$secretfile" ] ||
+      { echo "could not generate the value of $client_secret_name" >&2; exit 1; }
     oc -n "$ns" create secret generic "$client_secret_name" --from-file=client_secret="$secretfile" >/dev/null ||
       { echo "could not create $client_secret_name" >&2; exit 1; }
     rm -f "$secretfile"
