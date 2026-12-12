@@ -385,9 +385,16 @@ func TestAdminDecisionsRefuseTheUnfit(t *testing.T) {
 		code  int
 		text  string
 	}{
+		// The object was replaced since the page: the stale answer that release
+		// and reclaim give, not a 404 that hides why.
 		{"another object of that name", func(s testServer, ga *v1alpha1.GPUReservation) url.Values {
 			f := decisionForm(ga)
 			f.Set(fieldUID, "00000000-0000-4000-8000-999999999999")
+			return f
+		}, []string{"approve", "refuse", "lifetime"}, http.StatusConflict, "Changed since you looked"},
+		{"no such object", func(s testServer, ga *v1alpha1.GPUReservation) url.Values {
+			f := decisionForm(ga)
+			delete(s.kube.assignments, ga.Namespace+"/"+ga.Name)
 			return f
 		}, []string{"approve", "refuse", "lifetime"}, http.StatusNotFound, ""},
 		{"a stale resourceVersion", func(s testServer, ga *v1alpha1.GPUReservation) url.Values {

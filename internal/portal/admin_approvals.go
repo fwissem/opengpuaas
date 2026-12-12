@@ -517,7 +517,8 @@ func (s *Server) handleAdminLifetimeConfirm(w http.ResponseWriter, r *http.Reque
 // lifetimeTarget makes the checks every decision and switch shares: the
 // fresh review of update on the reservation and its read
 // (adminAssignmentTarget), then the version the page showed: another object
-// of that name is 404, a moved one 409 leading back.
+// of that name or a moved one is 409 leading back, as release and reclaim
+// answer; an object that is gone stays 404.
 func (s *Server) lifetimeTarget(
 	w http.ResponseWriter, r *http.Request, id auth.Identity, fresh FreshChecker, back, backText string,
 ) *v1alpha1.GPUReservation {
@@ -529,11 +530,7 @@ func (s *Server) lifetimeTarget(
 		s.refuseBadForm(w, r)
 		return nil
 	}
-	if r.PostForm.Get(fieldUID) != string(ga.UID) {
-		s.refuseNotFound(w, r)
-		return nil
-	}
-	if r.PostForm.Get(formVersion) != ga.ResourceVersion {
+	if r.PostForm.Get(fieldUID) != string(ga.UID) || r.PostForm.Get(formVersion) != ga.ResourceVersion {
 		s.adminRefuse(w, r, id, back, backText, http.StatusConflict, changedTitle, changedAdminText)
 		return nil
 	}
