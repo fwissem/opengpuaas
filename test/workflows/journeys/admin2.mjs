@@ -50,7 +50,10 @@ export const journeys = [
       mine = await openActions(w, fx.namespace, fx.reservation);
       await mine.getByLabel(/New duration from creation/).fill('1');
       await w.act('Renew to "1"', () => mine.getByRole('button', { name: 'Renew' }).click(), { expect: [400, 422] });
-      w.check(w.lastStatus < 400, 'Renew refuses a plain "1" (days)', 'F22');
+      w.check([400, 422].includes(w.lastStatus), `a bare "1" answered ${w.lastStatus}: it is still refused`);
+      const shown = w.page.locator('form input[name="duration"]');
+      w.check((await shown.count()) === 1 && (await shown.inputValue()) === '1', 'the refused Renew does not show the form again with the typed value (a dead end)', 'F22');
+      w.check(/unit/i.test(await w.page.locator('main').innerText()), 'the refused Renew gives no hint about the unit', 'F22');
     },
   },
 
@@ -101,7 +104,7 @@ export const journeys = [
         rows = await page.locator('main table').innerText().catch(() => '');
         return rows.includes(fx.reservation);
       }, { timeout: 240_000, every: 10_000 });
-      w.check(rows.includes('workflow suite'), 'Past reservations does not keep the reason of the reclaim', 'F6');
+      w.check(/Reclaimed[\s\S]*?(not kept|ask a cluster administrator)/.test(rows), 'Past reservations says the reclaim reason was shown while it was released, but it is not kept: it should say where to ask', 'F6');
     },
   },
 

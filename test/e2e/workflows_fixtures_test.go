@@ -301,3 +301,21 @@ func settled(t *testing.T, ga *v1alpha1.GPUReservation) {
 		return stable >= 3, "resourceVersion " + cur.ResourceVersion
 	})
 }
+
+// workflowEndingSoon is a reservation of alice with under a quarter of its
+// three minutes left (decision 37: the time-left chip turns amber), and not
+// over yet when the journey has signed in.
+func workflowEndingSoon(t *testing.T) workflowFixtures {
+	t.Helper()
+	fx := workflowUser(t)
+	fx.Reservation = newTeam(t, "wf-e")
+	ga := newAssignment(fx.Namespace, fx.Reservation)
+	ga.Spec.Requester = testUser
+	ga.Spec.Duration = &metav1.Duration{Duration: 3 * time.Minute}
+	createAs(t, userClient(t), ga)
+	got := waitForAssignment(t, ga, 3*time.Minute, "the reservation placed", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.Phase == v1alpha1.PhaseReserved && g.Status.ExpiresAt != nil
+	})
+	time.Sleep(time.Until(got.Status.ExpiresAt.Time.Add(-40 * time.Second)))
+	return fx
+}

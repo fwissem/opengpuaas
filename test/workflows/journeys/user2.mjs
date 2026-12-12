@@ -187,7 +187,21 @@ export const journeys = [
       await w.goto('/namespaces', { label: 'open My namespaces' });
       const mine = row(w, w.fx.namespace, w.fx.reservation);
       await w.see(mine, /in \d+ (min|h)|Ends in/, 'the time left');
-      w.check((await mine.locator('.alert-warning').count()) > 0, 'no warning banner with under an hour left', 'F16');
+      // More than a quarter of the span is left: the chip is not amber.
+      w.check((await mine.locator('.timeline-warn').count()) === 0, 'the time-left chip is amber with most of the span left');
+    },
+  },
+
+  {
+    // Decision 37: under a quarter of the span left, the chip turns amber (no separate warning banner).
+    id: 'U-ending-amber',
+    persona: 'team',
+    needs: ['namespace', 'reservation'],
+    async run(w) {
+      await w.goto('/namespaces', { label: 'open My namespaces' });
+      const mine = row(w, w.fx.namespace, w.fx.reservation);
+      await w.see(mine, /in \d+ (sec|min|s\b)/, 'the time left');
+      w.check((await mine.locator('.timeline-warn').count()) > 0, 'the time-left chip is not amber with under a quarter of the span left');
     },
   },
 
@@ -345,10 +359,15 @@ export const journeys = [
       const radio = page.locator(`input[name="pool"][value="${fx.poolWhole}"]`);
       if (!(await radio.isVisible())) await w.click(page.getByText('Change GPU type', { exact: true }), 'open Change GPU type');
       await radio.check();
-      await w.click(page.getByRole('button', { name: /^Show sizes for this GPU type$/ }), 'Show sizes for this GPU type');
-      await w.see(page.locator('main'), /GPU type SIM-C|on one node/, 'the sizes of the chosen GPU type');
-      await w.click(page.getByRole('button', { name: /^Show sizes for this namespace$/ }), 'Show sizes for this namespace');
-      w.check(/Each size names its GPU type/.test(await page.locator('main').innerText()), '"Show sizes for this namespace" brings the same page back: step 2 still shows the chosen GPU type only', 'F3');
+      await w.click(page.getByRole('button', { name: /^Show sizes/ }).first(), 'Show sizes');
+      await w.see(page.locator('main'), /GPU type SIM-C|1 card/, 'the sizes of the chosen GPU type');
+      // With the sizes shown and several namespaces there is one button, outside the disclosure, and it changes something.
+      const buttons = page.locator('form[method="get"][action="/assign"] button[type="submit"]');
+      w.check((await buttons.count()) === 1, `${await buttons.count()} buttons on the first form after the sizes are shown, expected one`, 'F3');
+      await w.click(page.getByText('Change GPU type', { exact: true }), 'open Change GPU type');
+      await page.locator(`input[name="pool"][value="${fx.poolSlice}"]`).check();
+      await w.click(buttons.first(), 'Show sizes of another GPU type');
+      await w.see(page.locator('main'), /GPU type SIM-A|20 GB/, 'the sizes of the other GPU type');
     },
   },
 

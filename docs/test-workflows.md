@@ -179,12 +179,12 @@ The suite applies these on every page it opens and after every action. They are 
 
 The suite lives in `test/workflows`: Node (ESM), Playwright and a Chromium-based browser, as `test/a11y` (axe-core is the file `test/a11y/axe.min.js`). Playwright is not vendored and not committed: install it in a folder of your own (`npm install playwright` in `test/a11y`, which `.gitignore` keeps out, or anywhere) and pass that `node_modules`.
 
-**Journeys written** (63; one module per group in `test/workflows/journeys`; a journey is `{ id, persona, needs, run }`, `needs` names the fixtures it reads; `skip` marks a journey that cannot run honestly; `isolated` gives it a browser context of its own). The IDs of section 2 they cover:
+**Journeys written** (65; one module per group in `test/workflows/journeys`; a journey is `{ id, persona, needs, run }`, `needs` names the fixtures it reads; `skip` marks a journey that cannot run honestly; `isolated` gives it a browser context of its own). The IDs of section 2 they cover:
 
 | Module | Journeys (catalogue IDs) |
 |---|---|
 | `user.mjs` | `U-inventory` (U1, U2), `U-reserve-slice` (U4, U5), `U-reserve-whole-card` (U6), `U-add-days` (U9), `U-release` (U12-U14) |
-| `user2.mjs` | `U-full-pool` (U3, U16), `U-use-in-pod` (U7), `U-help` (U8, U29), `U-add-days-bound` (U10), `U-extend-expired` (U11), `U-release-with-pods` (U15), `U-lifetime-request` (U17, U18), `U-ending-soon` (U19), `U-past-reservations` (U22), `U-billing` (U23, U24), `U-limit-table` (U25), `U-no-team` (U26), `U-theme` (U27), `U-sign-out` (U28), `U-no-reload-while-typing` (check 8), `U-idle-warning` (U20, skipped), `U-usage-range` (U21, skipped) |
+| `user2.mjs` | `U-full-pool` (U3, U16), `U-use-in-pod` (U7), `U-help` (U8, U29), `U-add-days-bound` (U10), `U-extend-expired` (U11), `U-release-with-pods` (U15), `U-lifetime-request` (U17, U18), `U-ending-soon` and `U-ending-amber` (U19), `U-past-reservations` (U22), `U-billing` (U23, U24), `U-limit-table` (U25), `U-no-team` (U26), `U-theme` (U27), `U-sign-out` (U28), `U-no-reload-while-typing` (check 8), `U-idle-warning` (U20, skipped), `U-usage-range` (U21, skipped) |
 | `admin.mjs` | `A-home` (A1), `A-reservations` (A2, A3), `A-pools-and-cards` (A11), `A-teams-namespaces` (A10) |
 | `admin2.mjs` | `A-renew` (A4, A5), `A-delete` (A6), `A-reclaim` (A7), `A-make-lifetime` (A8), `A-past` (A9), `A-pool-settings` (A12, A13), `A-price` (A14), `A-maintenance` (A15, A16), `A-usage` (A17, A18), `A-settings` (A19-A21), `A-guide` (A22), `A-inventory` (A24) |
 | `team.mjs` | `T-approve-lifetime` (T1, A23), `T-approve-needs-limit` (T2), `T-refuse-lifetime` (T3), `T-team-quota` (T5, T6, T9), `T-team-switches` (T7, T8), `T-namespace-labels` (T10-T12), `B-own-request` (B20), `B-approve-stale` (B21), `B-team-quota-invalid` (B22) |
@@ -231,29 +231,33 @@ node test/workflows/run.mjs --base https://<portal host> --browser <browser> \
 
 The certificate of the portal is not checked (`ignoreHTTPSErrors`; the lab router's is self-signed): use the runner on test clusters only.
 
-**Findings the suite reports.** A check that carries a defect ID (`F1`..`F22` of the exploratory pass, `N1`.. found by the suite) shows it in the failure line and in the report's `finding` field. These stay red until the portal is fixed; they are never weakened. Status of the first lab run (dev plus the Show sizes fix):
+**Findings the suite reports.** A check that carries a defect ID (`F1`..`F22` of the exploratory pass, `N1` found by the suite) shows it in the failure line and in the report's `finding` field. Each assertion states what the fix for that finding does, so it is red on a tree without the fix and green with it; none is weakened. Where the fix is:
 
-| ID | Journey | What the suite sees |
+| ID | Journey | Asserted |
 |---|---|---|
-| F2 | `U-reserve-whole-card` | The alert says Waiting on a pool with free cards. |
-| F3 | `U-show-sizes` | "Show sizes for this namespace" brings the same page back. |
-| F4 | `U-inventory`, `U-reserve-slice` | Times written without a zone. |
-| F5 | `U-sign-out` | The top bar's Sign out signs out at once. |
-| F6 | `A-reclaim` | Past reservations does not keep the reclaim reason. |
-| F8 | `B-rate-limit` | The rate limit answers 429 to refused posts. |
-| F9 | `A-pools-and-cards` | A pool shows its cards twice. |
-| F11 | `B-invalid-values` | 99999 days is refused without an upper bound. |
-| F12 | `U-full-pool` | The waiting alert says the same thing twice. |
-| F13 | `U-reserve-whole-card` | The alert says "80 GB", not "1 whole card". |
-| F16 | `U-ending-soon` | No warning banner with under an hour left. |
-| F17 | `B-stale-forms` | A release link without uid says "Changed since you looked". |
-| F18 | `A-teams-namespaces` | 13 disabled forms give no reason by `aria-describedby`. |
-| F19 | `B-team-quota-invalid` | The page after a refused quota is the POST address. |
-| F20 | `A-reservations` | History shows controller words. |
-| F22 | `A-renew` | Renew refuses a plain "1". |
-| N1 | `B-approve-stale` | An Approve with a wrong uid answers "Not found", not "Changed since you looked". |
+| F1 | `B-over-quota` | A refusal is an error alert, shows no Failed row and no raw pool name. |
+| F2 | `U-reserve-slice`, `U-reserve-whole-card` | The alert after Assign GPU carries no status, or one that is not Waiting on a free pool. |
+| F3 | `U-show-sizes` | With several namespaces one Show sizes button outside the disclosure, and it changes the page. |
+| F4 | `U-inventory`, `U-reserve-slice` | Every time names its zone. |
+| F5 | `U-sign-out` | The header Sign out leads to the confirmation page. |
+| F6 | `A-reclaim` | Past reservations says the reclaim reason is not kept and where to ask. |
+| F7 | `U-inventory` | The quota tile names every team of the user. |
+| F8 | `B-rate-limit` | Refused posts do not use up the write budget (no 429 over 45 refusals). |
+| F9 | `A-pools-and-cards` | A pool shows its cards once. |
+| F10 | `U-reserve-whole-card` | Billing says "none" for card-hours a pool does not bill, never a 0 beside GB-hours. |
+| F11 | `B-invalid-values` | A refused duration names the bounds ("from 1 to N"); the days hint does not mention 24h. |
+| F12, F13, F14 | `U-full-pool`, `U-reserve-whole-card`, `U-lifetime-request` | One sentence for the waiting list; "1 whole card"; one line per GPU type in the Lifetime hint. |
+| F17 | `B-stale-forms` | A release link without uid opens the confirmation of the current version. |
+| F18 | `A-teams-namespaces` | A disabled form gives its reason by `aria-describedby`. |
+| F20 | `A-reservations` | History shows plain words, not controller names. |
+| F22 | `A-renew` | A bare number is refused, the form shows again with the typed value and a hint about the unit. |
+| N1 | `B-approve-stale` | Approve and Refuse with a wrong uid answer 409 "Changed since you looked". |
 
-Checked and found fixed: F1 (the refusal at the limit is an error alert, with no Failed row, no raw pool name; `B-over-quota`). Checked and not reproduced on the lab: F7 (the tile names every team), F10 (card-hours of a whole card), F14. Not checked by a script: F15, F21. The run also showed one race, not a defect the suite tags: an Approve sent within seconds of a new request can answer 409 because the controller writes to the reservation meanwhile; the fixtures wait for the reservation to settle.
+**Decided by design, asserted the other way.** F16: the time-left chip turns amber under a quarter of the span and there is no separate expiry warning (decision 37): `U-ending-soon` asserts the chip is not amber with most of the span left, `U-ending-amber` that it is amber under a quarter.
+
+**Not asserted, by decision.** F19: every portal form shows its error at the address it was posted to, so a reload resubmits; a portal-wide change is left to the owner, so `B-team-quota-invalid` asserts the refusal, the message and that nothing is written, not the address. F15 and F21 have no script (a switched-off team's limit text, chart axes).
+
+The race behind one early flake is not a defect the suite tags: an Approve sent within seconds of a new request can answer 409 because the controller writes to the reservation meanwhile; the fixtures wait for the reservation to settle.
 
 **Report.** `<out>/workflows-report.json` has, per journey: `id`, `persona`, `status` (`pass` or `fail`), `failingStep`, `error`, `failures` (`check`, `step`, `message`), `axe` (every violation of every impact: step, URL, theme, rule, impact, target), `notes` (page-frame observations that do not fail: not one `h1`, a title that does not end " - OpenGPUaaS", two current menu entries) and `screenshots`. A screenshot is written at the end of each journey and at each failure (at most five). A skipped journey has `status` `skipped` and its reason in `error`. Exit code: 0 all journeys pass (skipped ones do not count), 1 one fails, 2 the tooling failed (Playwright, the browser, a login, an unknown journey).
 

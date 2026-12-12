@@ -53,7 +53,7 @@ export const journeys = [
       w.must(url.pathname === '/assign' && url.searchParams.get('reserved') === fx.reservation, `Assign GPU did not return to /assign?reserved=NAME (at ${url.pathname}${url.search})`);
       const alert = await reservedAlert(w, fx.reservation);
       w.check(/20\s*GB/.test(alert) && alert.includes(fx.namespace), 'the alert does not name the size and the namespace');
-      w.check(!/Waiting/.test(await page.locator('#reserved .label').first().innerText()), 'the alert says Waiting on a pool with free slices', 'F2');
+      w.check(!/Waiting/.test(await page.locator('#reserved .label').allInnerTexts().then((t) => t.join(' '))), 'the alert says Waiting on a pool with free slices', 'F2');
       w.check(!(await plainText(page.locator('#reserved'))).includes(fx.poolSlice), 'the alert names the raw pool', 'F1');
       await w.click(page.getByRole('link', { name: 'See it on My namespaces' }), 'See it on My namespaces');
       const mine = row(w, fx.namespace, fx.reservation);
@@ -83,15 +83,16 @@ export const journeys = [
       await w.click(page.getByRole('button', { name: 'Assign GPU' }), 'Assign GPU');
       const alert = await reservedAlert(w, fx.reservation);
       w.check(/1 whole card/.test(alert), 'the alert does not say "1 whole card"', 'F13');
-      w.check(!/Waiting/.test(await page.locator('#reserved .label').first().innerText()), 'the alert says Waiting on a pool with free cards', 'F2');
+      w.check(!/Waiting/.test(await page.locator('#reserved .label').allInnerTexts().then((t) => t.join(' '))), 'the alert says Waiting on a pool with free cards', 'F2');
       await w.click(page.getByRole('link', { name: 'See it on My namespaces' }), 'See it on My namespaces');
       await w.see(row(w, fx.namespace, fx.reservation), /1 card/, 'the facts of the reservation');
       // F10: a whole card that was held bills card-hours.
       await w.goto('/billing', { label: 'open Billing' });
-      const total = await page.locator('table tfoot tr').first().innerText().catch(() => '');
-      const nums = total.match(/[\d.]+/g) ?? [];
-      if (nums.length >= 2) w.check(!(Number(nums[0]) > 0 && Number(nums[1]) === 0), `the report shows ${nums[0]} GB-hours and ${nums[1]} card-hours for a whole card`, 'F10');
-      else w.note('Billing shows no total yet: F10 not checked');
+      const cells = await page.locator('table tfoot tr').first().locator('td').allInnerTexts().catch(() => []);
+      if (cells.length >= 2) {
+        const [gbHours, cardHours] = cells.map((c) => c.trim());
+        w.check(!(Number(gbHours) > 0 && /^0(\.0+)?$/.test(cardHours)), `the report shows ${gbHours} GB-hours and ${cardHours} card-hours: a zero where the pool bills none (it should say "none")`, 'F10');
+      } else w.note('Billing shows no total yet: F10 not checked');
     },
   },
 

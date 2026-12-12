@@ -79,7 +79,7 @@ export const plainText = (locator) =>
 // zones checks that every time on the page names its zone (finding F4).
 export async function zones(w, scope = w.page.locator('main')) {
   const times = await scope.locator('time').allInnerTexts();
-  const bare = times.filter((t) => !/(UTC|GMT|[A-Z]{3,5}|[+-]\d\d:?\d\d)\s*$/.test(t.trim()));
+  const bare = times.filter((t) => !/(UTC|GMT([+-]\d+(:\d\d)?)?|[A-Z]{3,5}|[+-]\d\d:?\d\d)\s*$/.test(t.trim()));
   w.check(bare.length === 0, `times without a zone: ${bare.slice(0, 3).join('; ')}`, 'F4');
 }
 

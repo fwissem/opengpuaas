@@ -231,6 +231,7 @@ func workflowJourneys() []workflowJourney {
 		{id: "U-release-with-pods", setup: workflowConsumer},
 		{id: "U-lifetime-request", setup: workflowTwoReservations},
 		{id: "U-ending-soon", setup: workflowReserved},
+		{id: "U-ending-amber", setup: workflowEndingSoon},
 		{id: "U-past-reservations", setup: workflowUser},
 		{id: "U-billing", setup: workflowUser},
 		{id: "U-limit-table", setup: workflowAtLimit},

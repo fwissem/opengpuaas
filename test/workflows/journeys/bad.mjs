@@ -78,7 +78,7 @@ export const journeys = [
         w.check(REFUSED.includes(w.lastStatus), `${c.label}: the portal answered ${w.lastStatus}, not one of ${REFUSED}: the value was accepted`);
         const msg = await page.locator('.alert-danger, .field-error').first().innerText().catch(() => '');
         w.check(c.says.test(msg), `${c.label}: the error message is "${msg.slice(0, 120)}"`);
-        if (c.change.__duration === '99999') w.check(/at most|no more than|\d+ days/i.test(msg), `99999 days: the message names no upper bound ("${msg.slice(0, 100)}")`, 'F11');
+        if (c.change.__duration === '99999') w.check(/from 1 to \d+|at most|no more than/i.test(msg), `99999 days: the message names no upper bound ("${msg.slice(0, 100)}")`, 'F11');
         if (c.change.__duration === 'abc') w.check(!/24h/.test(msg), 'the days hint mentions 24h', 'F11');
       }
       await w.scan('the refusal page', true);

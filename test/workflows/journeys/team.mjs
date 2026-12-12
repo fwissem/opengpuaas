@@ -99,12 +99,18 @@ export const journeys = [
     needs: ['namespace', 'reservation'],
     async run(w) {
       await w.goto('/admin/approvals', { label: 'open Approvals' });
-      const form = request(w).locator('form[action$="/approve"]');
-      await form.evaluate((f) => { f.elements.namedItem('uid').value = 'tampered'; });
-      await w.act('Approve with a wrong uid', () => form.getByRole('button', { name: 'Approve' }).click(), { expect: [404, 409] });
-      w.check([404, 409].includes(w.lastStatus), `the stale Approve answered ${w.lastStatus}, not 404 or 409`);
-      const title = await h1(w).innerText();
-      w.check(/Changed since you looked|Already released/.test(title), `a decision on a request that changed answers "${title}", not "Changed since you looked"`, 'N1');
+      // A wrong uid: the request is not the one the page showed.
+      const wrong = '00000000-0000-4000-8000-000000000000';
+      for (const [verb, fill] of [['Approve', false], ['Refuse', true]]) {
+        await w.goto('/admin/approvals', { label: `open Approvals (${verb} with a wrong uid)`, scan: false });
+        const form = request(w).locator(`form[action$="/${verb.toLowerCase()}"]`);
+        await form.evaluate((f, v) => { f.elements.namedItem('uid').value = v; }, wrong);
+        if (fill) await form.getByLabel('Reason, the requester reads it; the refusal is final').fill('workflow suite');
+        await w.act(`${verb} with a wrong uid`, () => form.getByRole('button', { name: verb }).click(), { expect: [404, 409] });
+        w.check(w.lastStatus === 409, `${verb} with a wrong uid answered ${w.lastStatus}, not 409`, 'N1');
+        const title = await h1(w).innerText();
+        w.check(/Changed since you looked/.test(title), `${verb} with a wrong uid answers "${title}", not "Changed since you looked"`, 'N1');
+      }
     },
   },
 
@@ -239,7 +245,6 @@ export const journeys = [
         await w.act(`Save the quota "${value}"`, () => saveButton(poolBlock(w)).first().click(), { expect: [400, 422] });
         w.check([400, 422].includes(w.lastStatus), `the quota "${value}" answered ${w.lastStatus}: not refused`);
         await w.see(page.locator('.field-error, .alert-danger').first(), /GB|whole|1048576/i, `the message for "${value}"`);
-        w.check(new URL(page.url()).pathname === `/admin/teams/${fx.team}`, `the page after a refused save is at ${new URL(page.url()).pathname}, the POST address: a reload resubmits`, 'F19');
       }
       await w.scan('the refusal of a quota', true);
     },

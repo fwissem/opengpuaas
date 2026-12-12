@@ -89,7 +89,7 @@ export const journeys = [
       await w.scan('the refusal of a stale form', true);
       // F17: a release link without its uid is a stale link, said plainly.
       await w.goto(`/namespaces/${fx.namespace}/assignments/${fx.reservation}/release`, { label: 'open a release link without uid', expect: [404, 409] });
-      w.check(!/Changed since you looked/.test(await page.locator('main').innerText()), 'a release link without uid says "Changed since you looked"', 'F17');
+      w.check(/^Release /.test(await page.getByRole('heading', { level: 1 }).innerText()), 'a release link without uid does not open the confirmation of the current version', 'F17');
     },
   },
 
