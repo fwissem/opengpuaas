@@ -17,6 +17,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -73,19 +74,20 @@ func writeTeamLabel(t *testing.T, st teamLabelState) error {
 	keep(k8sClient.Patch(opCtx(t), cm, client.RawPatch(types.MergePatchType, []byte(body))))
 	for name, expr := range st.literals {
 		// A read and an update: the variables are a list, and the VAP
-		// controller writes the status beside.
-		var p admissionregistrationv1.ValidatingAdmissionPolicy
-		if err := k8sClient.Get(opCtx(t), client.ObjectKey{Name: name}, &p); err != nil {
-			keep(err)
-			continue
-		}
-		i := teamLabelVariable(p.Spec.Variables)
-		if i < 0 {
-			keep(fmt.Errorf("policy %s has no variable teamLabel", name))
-			continue
-		}
-		p.Spec.Variables[i].Expression = expr
-		keep(k8sClient.Update(opCtx(t), &p))
+		// controller writes the status beside, so a conflict re-reads and
+		// tries again (a gate saw the restore fail on one).
+		keep(retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+			var p admissionregistrationv1.ValidatingAdmissionPolicy
+			if err := k8sClient.Get(opCtx(t), client.ObjectKey{Name: name}, &p); err != nil {
+				return err
+			}
+			i := teamLabelVariable(p.Spec.Variables)
+			if i < 0 {
+				return fmt.Errorf("policy %s has no variable teamLabel", name)
+			}
+			p.Spec.Variables[i].Expression = expr
+			return k8sClient.Update(opCtx(t), &p)
+		}))
 	}
 	return first
 }
