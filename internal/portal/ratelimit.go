@@ -98,3 +98,14 @@ func (l *rateLimiter) allow(key string) bool {
 	b.tokens--
 	return true
 }
+
+// refund gives back the token allow took from key's bucket, never past the
+// limit. A bucket evicted meanwhile has nothing to give back to.
+func (l *rateLimiter) refund(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if el, ok := l.buckets[key]; ok {
+		b := el.Value.(*bucket)
+		b.tokens = min(l.limit, b.tokens+1)
+	}
+}

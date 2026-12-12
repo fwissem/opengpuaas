@@ -40,8 +40,8 @@ func TestAdminPast(t *testing.T) {
 	if got := fmt.Sprint(tableHeaders(body)); got != fmt.Sprint([][]string{{"Namespace / name", "Team", "Pool and slice", "From", "To", "Ended", "Duration"}}) {
 		t.Errorf("headers %s", got)
 	}
-	// The record carries no reason (round 6): the row says where it was shown.
-	containsAll(t, "the page", body, "Showing 4 of 4", `<td>Reclaimed <span class="muted">by an administrator; the reason was shown while it was released</span></td>`, "<td>5 h</td>", "<td>Released</td>",
+	// The record carries no reason: the row says where to ask.
+	containsAll(t, "the page", body, "Showing 4 of 4", `<td>Reclaimed <span class="muted">by an administrator; the reason was in the reclaim event, and events expire</span></td>`, "<td>5 h</td>", "<td>Released</td>",
 		`<input type="text" id="past-namespace" name="namespace" list="past-namespaces"`, `<datalist id="past-namespaces">`,
 		`<time datetime="2026-01-12T05:00:00Z"`, `<option value="2024-12">`, `<a href="/admin" aria-current="page" class="pf-v6-c-nav__link pf-m-current">`,
 		"13 months")

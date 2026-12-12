@@ -706,9 +706,14 @@ func (s *Server) handleAssignPage(w http.ResponseWriter, r *http.Request) {
 }
 
 // allowWrite applies the per-identity rate limit, writing 429 when it is
-// exceeded.
+// exceeded. It takes the token before the handler goes on, so a burst cannot
+// pass the limit; mutating gives the token back to a request refused before
+// it wrote anything (F8, writeMark).
 func (s *Server) allowWrite(w http.ResponseWriter, r *http.Request, id auth.Identity) bool {
 	if s.limiter.allow(id.Key()) {
+		if m, ok := r.Context().Value(writeMarkKey{}).(*writeMark); ok {
+			m.key = id.Key()
+		}
 		return true
 	}
 	s.log.Info("write rate limit exceeded", "path", r.URL.Path, "user", id.User)
@@ -1378,7 +1383,8 @@ func (s *Server) handleReleaseConfirm(w http.ResponseWriter, r *http.Request) {
 	if ga == nil {
 		return
 	}
-	if uid := r.URL.Query().Get(fieldUID); uid != string(ga.UID) {
+	// A link without uid opens the current version; a uid that is not the current one is refused.
+	if uid := r.URL.Query().Get(fieldUID); uid != "" && uid != string(ga.UID) {
 		s.writeRefused(w, r, id, http.StatusConflict, "Changed since you looked", changedMessage, ga)
 		return
 	}
@@ -1565,7 +1571,22 @@ func (s *Server) renewAssignment(w http.ResponseWriter, r *http.Request, id auth
 	}
 	d, err := parseDuration(r.PostFormValue(fieldDuration))
 	if err != nil {
-		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, "Renewal refused", err.Error()+".")
+		// Not a dead end: the form comes back with the typed value (F22).
+		action := "/namespaces/" + ga.Namespace + "/assignments/" + ga.Name + "/renew"
+		if f.admin {
+			action = "/admin/assignments/" + ga.Namespace + "/" + ga.Name + "/renew"
+		}
+		tok, terr := s.csrf.Token(w, r, id)
+		if terr != nil {
+			s.log.Error("issuing a CSRF token failed", "error", terr)
+			s.refuseInternal(w, r)
+			return
+		}
+		data := pageData{User: id.User, Admin: f.admin, Active: f.active, AdminSection: f.section, CSRF: tok, Message: &messagePage{
+			Title: "Renewal refused", Text: err.Error() + ".", Back: f.back, BackText: f.backText,
+			Retry: &renewRetry{Action: action, UID: string(ga.UID), Generation: strconv.FormatInt(ga.Generation, 10), Value: r.PostFormValue(fieldDuration)},
+		}}
+		s.renderStatus(w, r, http.StatusUnprocessableEntity, "message", data)
 		return
 	}
 	// An extension only (decision 20): a shortening passes even above a
@@ -1785,6 +1806,14 @@ type messagePage struct {
 	Done bool
 	// Code, when set, is shown as a block to copy.
 	Code string
+	// Retry, when set, shows the renew form again under the message.
+	Retry *renewRetry
+}
+
+// renewRetry is the renew form shown again after a refused duration: the
+// route, the version the first form was made from, and the typed value.
+type renewRetry struct {
+	Action, UID, Generation, Value string
 }
 
 // lifetimeZeroText is the Lifetime hint of a pool where the team's lifetime

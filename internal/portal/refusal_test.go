@@ -204,8 +204,9 @@ func TestRefusalPages(t *testing.T) {
 			}},
 		{name: "write rate limit", code: 429, text: textTooMany, back: routeNamespacesPage,
 			req: func(t *testing.T, s testServer) *httptest.ResponseRecorder {
+				// Only writes that reach the API use the budget (F8).
 				for range WriteRateLimit {
-					s.postForm(t, "/namespaces/team-b/assignments/nope/release", "alice", nil, true)
+					validAssign(t, s, "alice")
 				}
 				rec := s.postForm(t, "/namespaces/team-b/assignments/nope/release", "alice", nil, true)
 				if rec.Header().Get("Retry-After") == "" {

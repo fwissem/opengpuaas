@@ -64,7 +64,6 @@ func pageFixture(t *testing.T) testServer {
 func TestTableHeaders(t *testing.T) {
 	t.Parallel()
 	var (
-		frag    = []string{"Card", "Devices in use", "Memory in use", "Free slices", "Held by"}
 		trail   = []string{"When", "Who", "What"}
 		levels  = []string{"Level, lowest first", "Timed default", "Timed maximum", "Namespaces"}
 		figures = []string{"Reserved GB-hours", "Reserved card-hours", "Used GPU-hours", "Cost units"}
@@ -83,7 +82,7 @@ func TestTableHeaders(t *testing.T) {
 		"root /admin/teams/team-b":     {trail},
 		"root /admin/pools": {
 			{"Pool", "Service level", "Enabled", "Quota per team", "Sizes", "Cards"},
-			frag, {"From", "Cost per GB-hour", "State", "Action"}, trail, frag, trail,
+			{"From", "Cost per GB-hour", "State", "Action"}, trail, trail,
 		},
 		"root /admin/settings": {levels},
 		"root preview": {levels, {"Namespace", "Now", "Under these keys"}, {"GPUTeam", "Team", "Namespaces now"},

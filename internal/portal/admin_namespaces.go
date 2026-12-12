@@ -89,7 +89,16 @@ func UserNamespacePatcher(base *rest.Config) NamespacePatcher {
 
 // SetNamespacePatcher sets how the Namespaces page writes labels; without
 // one it writes none (503).
-func (s *Server) SetNamespacePatcher(p NamespacePatcher) { s.patchNamespace = p }
+func (s *Server) SetNamespacePatcher(p NamespacePatcher) {
+	if p == nil {
+		s.patchNamespace = nil
+		return
+	}
+	s.patchNamespace = func(ctx context.Context, token, name string, patch []byte) error {
+		markWrite(ctx)
+		return p(ctx, token, name, patch)
+	}
+}
 
 // labelSettings reads the label keys and the levels from the policy
 // parameters, on every call as admission does. The level key is required:

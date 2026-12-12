@@ -419,6 +419,7 @@ code, .snippet { font-family: var(--gp-font-mono); font-size: var(--gp-fs-label)
 .tile dd { margin: 0; }
 .tile .tile-figure { order: 1; font-family: var(--gp-font-heading); font-size: var(--gp-fs-figure); font-weight: var(--pf-t--global--font--weight--heading--bold); line-height: var(--gp-lh-tight); font-variant-numeric: tabular-nums; color: var(--gp-ink); white-space: nowrap; }
 .tile .tile-note { order: 2; color: var(--gp-subtle); font-size: var(--gp-fs-label); overflow-wrap: anywhere; }
+.tile .tile-lines { margin: 0; padding: 0; list-style: none; }
 .tile .tile-meter { order: 3; margin-block-start: var(--gp-s1); }
 .tile .bar { display: block; width: 100%; }
 @media (max-width: 899.98px) { .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
@@ -475,6 +476,7 @@ code, .snippet { font-family: var(--gp-font-mono); font-size: var(--gp-fs-label)
 .card > p + .pool-cards { margin-block: var(--gp-s4); }
 .card > h4 { margin-block: var(--gp-s4) var(--gp-s2); }
 .pool-card { display: grid; gap: var(--gp-s2); min-width: 0; }
+.card-holders { margin: 0; padding: 0; list-style: none; display: grid; gap: var(--gp-s1); }
 .pool-card-name { display: flex; flex-wrap: wrap; align-items: center; gap: var(--gp-s1) var(--gp-s2); margin: 0; color: var(--gp-subtle); }
 .pool-card-name strong { color: var(--gp-ink); font-weight: var(--pf-t--global--font--weight--body--bold); }
 .pool-figures { margin-block-start: var(--gp-s3); padding-block-start: var(--gp-s3); border-block-start: 1px solid var(--gp-line); }

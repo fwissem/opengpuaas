@@ -10,9 +10,11 @@ import (
 	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
 	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/teams"
@@ -77,10 +79,6 @@ type pageData struct {
 	Flash     string
 	FlashInfo bool
 	FlashLink flashLink
-	// SignOutLink, set by renderStatus while writes are disabled (POST
-	// /sign-out, a write, would be refused) or when the page has no CSRF
-	// token, makes the header's Sign out a link to GET /sign-out.
-	SignOutLink bool
 	// SignOut is the data of the sign-out pages.
 	SignOut *signOutPage
 	// Help is the data of the Help page.
@@ -97,7 +95,7 @@ type pageData struct {
 }
 
 // pageFuncs are the functions the page templates call.
-var pageFuncs = template.FuncMap{"localTime": localTime, "withLocalTimes": withLocalTimes, "emptyState": newEmptyState, "gb": inGB, "days": inDays}
+var pageFuncs = template.FuncMap{"localTime": localTime, "withLocalTimes": withLocalTimes, "emptyState": newEmptyState, "eventWords": eventWords, "gb": inGB, "days": inDays}
 
 // tile is one tile of the base layout's "tiles" partial (decision 34): its
 // label, its figure, one line under it and, for a share, a meter of Percent.
@@ -107,6 +105,14 @@ type tile struct {
 	Meter               bool
 	Percent             int
 	Link                tileLink
+	// Lines follow the note, one per item (a team and its limits).
+	Lines []tileLine
+}
+
+// tileLine is one line of a tile: a link, then its text.
+type tileLine struct {
+	Link tileLink
+	Text string
 }
 
 // tileLink is a link of a tile's line.
@@ -224,27 +230,6 @@ func (s *Server) renderStatus(w http.ResponseWriter, r *http.Request, code int, 
 	// bell. A normal user's page never carries it (F6).
 	if data.Admin && data.User != "" {
 		data.ApprovalsWaiting = s.approvalsWaiting(r.Context())
-	}
-	// The header's Sign out form, on every page that shows a user: it needs
-	// the user's CSRF token, which only some pages ask for themselves.
-	if data.User != "" {
-		data.SignOutLink = s.publicOrigin == ""
-		if data.CSRF == "" && !data.SignOutLink {
-			if id, ok := auth.FromContext(r.Context()); ok && id.User == data.User {
-				tok, err := s.csrf.Token(w, r, id)
-				if err != nil {
-					s.log.Error("issuing a CSRF token failed", "error", err)
-					plain(w, http.StatusInternalServerError, "internal error")
-					return
-				}
-				data.CSRF = tok
-			}
-		}
-		// No token (no identity in the request): an empty form would only be
-		// refused; the link leads to a page that has one.
-		if data.CSRF == "" {
-			data.SignOutLink = true
-		}
 	}
 	var buf bytes.Buffer
 	if err := s.pages[name].ExecuteTemplate(&buf, "base.html", data); err != nil {
@@ -368,35 +353,60 @@ type readerTeamSet struct {
 func (t *readerTeamSet) has(team string) bool { return t != nil && slices.Contains(t.names, team) }
 
 // teamQuotaTile is the Inventory's fourth tile for a reader with a team
-// (decision 37): what the first of his teams holds of its quota in the
-// first pool that limits it, and a link to his other teams; ok is false
-// without a team, and the tile stays the largest free slice.
+// (decision 37): one line per team of his, linked to its section of My
+// namespaces (decision 42), with what it holds of its limit in each pool it
+// may use. The figure is the first limit of a single team, the count of
+// teams otherwise; ok is false without a team, and the tile stays the
+// largest free slice.
 func (s *Server) teamQuotaTile(ctx context.Context, mine *readerTeamSet) (tile, bool) {
 	if mine == nil || len(mine.names) == 0 {
 		return tile{}, false
 	}
-	team := mine.names[0]
-	t := tile{Label: "My team quota", Figure: "-", Note: "The quota of " + team + " cannot be read now."}
+	t := tile{Label: "My team quota"}
 	reads := teamReads{ctx: ctx, s: s}
-	if st, _, err := reads.standings(team, mine.snap, pools.AnyLevel); err == nil {
-		t.Figure, t.Note = "No limit", team+": no limit in any pool."
-		for _, p := range st {
-			if p.Access.Limit != nil {
-				t.Figure = strings.TrimSuffix(gb(p.Used), nbsp+"GB") + " / " + gb(*p.Access.Limit)
-				t.Note = team + " in " + p.Title + "."
-				break
-			}
-		}
+	for _, team := range mine.names {
+		st, _, err := reads.standings(team, mine.snap, pools.AnyLevel)
+		text, figure := teamQuotaLine(st, err)
+		t.Figure = figure
+		t.Lines = append(t.Lines, tileLine{Link: tileLink{Href: "/namespaces#team-" + mine.ns[team], Text: team}, Text: text})
 	}
-	if others := mine.names[1:]; len(others) > 0 {
-		t.Note += " Your other team:"
-		if len(others) > 1 {
-			t.Note = strings.TrimSuffix(t.Note, ":") + "s:"
-		}
-		// The team's section of its namespace's card (decision 42).
-		t.Link = tileLink{Href: "/namespaces#team-" + mine.ns[others[0]], Text: strings.Join(others, ", ")}
+	if len(mine.names) > 1 {
+		t.Figure = strconv.Itoa(len(mine.names)) + " teams"
 	}
 	return t, true
+}
+
+// teamQuotaLine is the text of a team's line on the tile and the figure the
+// tile shows for a reader with that one team: its first limit, "No limit"
+// when the pools it may use have none, and "Switched off" or "-" when no
+// limit applies to it now.
+func teamQuotaLine(st []poolStanding, err error) (text, figure string) {
+	if err != nil {
+		return "its limit cannot be read now", "-"
+	}
+	var parts []string
+	figure = "No limit"
+	limited := false
+	for _, p := range st {
+		if p.Reason == v1alpha1.ReasonTeamDisabled {
+			return "switched off", "Switched off"
+		}
+		switch {
+		case !p.open():
+		case p.Access.Limit != nil:
+			f := strings.TrimSuffix(gb(p.Used), nbsp+"GB") + " / " + gb(*p.Access.Limit)
+			parts = append(parts, p.Title+": "+f)
+			if !limited {
+				figure, limited = f, true
+			}
+		default:
+			parts = append(parts, p.Title+": no limit")
+		}
+	}
+	if len(parts) == 0 {
+		return "no pool open", "-"
+	}
+	return strings.Join(parts, ", "), figure
 }
 
 func (s *Server) handleInventoryAPI(w http.ResponseWriter, r *http.Request) {

@@ -24,10 +24,7 @@
       <span class="user-name">{{.User}}</span>
       {{/* The bell (decision 41): the count of the Lifetime requests waiting, for an administrator only, never at zero; its name is the count and the words. */}}{{if and .Admin .ApprovalsWaiting}}<a class="bell" id="approvals-bell" href="/admin/approvals"><span class="nav-icon nav-icon-bell" aria-hidden="true"></span><span class="pf-v6-c-badge pf-m-unread">{{.ApprovalsWaiting}}</span><span class="pf-v6-screen-reader"> Lifetime request{{if ne .ApprovalsWaiting 1}}s{{end}} waiting</span></a>{{end}}
       {{if .Admin}}<span class="label">Admin</span>{{end}}
-      {{if .SignOutLink}}<a href="/sign-out" class="pf-v6-c-button pf-m-secondary pf-m-small"><span class="pf-v6-c-button__text">Sign out</span></a>{{else}}<form method="post" action="/sign-out" class="inline-form sign-out">
-        <input type="hidden" name="{{.CSRFField}}" value="{{.CSRF}}">
-        <button type="submit" class="pf-v6-c-button pf-m-secondary pf-m-small"><span class="pf-v6-c-button__text">Sign out</span></button>
-      </form>{{end}}
+      {{/* Signing out ends something: the control leads to the confirmation page (GET /sign-out), which holds the CSRF-protected POST. */}}<a href="/sign-out" class="pf-v6-c-button pf-m-secondary pf-m-small"><span class="pf-v6-c-button__text">Sign out</span></a>
     </div>
   </div>{{end}}
 </header>
@@ -73,7 +70,7 @@
 </div>
 </body>
 </html>
-{{define "tiles"}}{{/* A row of equal tiles (a []tile): the label first, the figure, one line under it, a meter for a share. */}}<dl class="tiles">{{range .}}<div class="tile"><dt>{{.Label}}</dt><dd class="tile-figure">{{.Figure}}</dd>{{if or .Note .Link.Href}}<dd class="tile-note">{{withLocalTimes .Note}}{{with .Link}}{{if .Href}} <a href="{{.Href}}">{{.Text}}</a>{{end}}{{end}}</dd>{{end}}{{if .Meter}}<dd class="tile-meter"><progress class="bar" max="100" value="{{.Percent}}">{{.Percent}}%</progress></dd>{{end}}</div>{{end}}</dl>{{end}}
+{{define "tiles"}}{{/* A row of equal tiles (a []tile): the label first, the figure, one line under it, a meter for a share. */}}<dl class="tiles">{{range .}}<div class="tile"><dt>{{.Label}}</dt><dd class="tile-figure">{{.Figure}}</dd>{{if or .Note .Link.Href}}<dd class="tile-note">{{withLocalTimes .Note}}{{with .Link}}{{if .Href}} <a href="{{.Href}}">{{.Text}}</a>{{end}}{{end}}</dd>{{end}}{{with .Lines}}<dd class="tile-note"><ul class="tile-lines">{{range .}}<li><a href="{{.Link.Href}}">{{.Link.Text}}</a>: {{.Text}}</li>{{end}}</ul></dd>{{end}}{{if .Meter}}<dd class="tile-meter"><progress class="bar" max="100" value="{{.Percent}}">{{.Percent}}%</progress></dd>{{end}}</div>{{end}}</dl>{{end}}
 {{define "logo"}}{{/* The logo (decision 39): the brand files as they are, one per theme; portal.css shows the one of the theme. Never the name as text. */}}<img class="logo logo-on-dark" src="/static/brand/opengpuaas-logo-on-dark.svg" alt="OpenGPUaaS" width="632" height="120"><img class="logo logo-on-light" src="/static/brand/opengpuaas-logo.svg" alt="OpenGPUaaS" width="635" height="120">{{end}}
 {{define "emptyicon"}}<div class="pf-v6-c-empty-state__icon"><svg viewBox="0 0 64 40" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false"><rect x="1" y="1" width="62" height="38" rx="5"/><rect x="8" y="9" width="10" height="22" rx="2" stroke-dasharray="3 3"/><rect x="21" y="9" width="10" height="22" rx="2" stroke-dasharray="3 3"/><rect x="34" y="9" width="10" height="22" rx="2" stroke-dasharray="3 3"/><rect x="47" y="9" width="10" height="22" rx="2" stroke-dasharray="3 3"/></svg></div>{{end}}
 {{define "emptystate"}}{{/* PatternFly's empty state (an emptyState, from the emptyState function): the drawing of a card with empty slots, the title, one sentence, at most one action. */}}
@@ -115,7 +112,7 @@
   </form>
   <dl class="facts">
     <dt>Status</dt><dd>{{if .Current}}<span class="label label-blue">As of {{template "localtime" .AsOf}}</span> <span class="muted">the month is still running: the figures grow</span>{{else}}<span class="label label-green">Month closed</span> <span class="muted">the figures no longer change</span>{{end}}</dd>
-    <dt>Reserved</dt><dd>What is billed. A GB-hour is a GB (2<sup>30</sup> bytes) held for an hour; card-hours count whole cards.</dd>
+    <dt>Reserved</dt><dd>What is billed. A GB-hour is a GB (2<sup>30</sup> bytes) held for an hour. Card-hours count the cards of a whole-card pool; a slice, even one the size of a whole card, counts in GB-hours only.</dd>
     <dt>Used</dt><dd>GPU-hours of activity, best effort, from GPU monitoring: "not measured" when any part of the hours has no measurement. Never billed.</dd>
     <dt>Cost units</dt><dd>Reserved hours times the price weight of the pool at that time. Cost units are not money. Figures to 6 decimals, rounded half to even.</dd>
   </dl>
@@ -149,7 +146,7 @@
 </section>
 {{end}}
 {{end}}
-{{define "billingfigures"}}<td class="num">{{.GBHours}}</td><td class="num">{{.CardHours}}</td><td class="num">{{if .Used}}{{.Used}}{{else}}<span class="muted">not measured</span>{{end}}</td><td class="num">{{if .Cost}}{{.Cost}}{{if .Unpriced}}<br><span class="label label-yellow">partly unpriced</span> <span class="muted">{{.Unpriced}} GB-hours unpriced</span>{{end}}{{else}}<span class="label label-yellow" title="No price weight in force for these hours: they are not zero, they are not priced">unpriced</span>{{end}}</td>{{end}}
+{{define "billingfigures"}}<td class="num">{{.GBHours}}</td><td class="num">{{if .CardHours}}{{.CardHours}}{{else}}<span class="muted">none</span>{{end}}</td><td class="num">{{if .Used}}{{.Used}}{{else}}<span class="muted">not measured</span>{{end}}</td><td class="num">{{if .Cost}}{{.Cost}}{{if .Unpriced}}<br><span class="label label-yellow">partly unpriced</span> <span class="muted">{{.Unpriced}} GB-hours unpriced</span>{{end}}{{else}}<span class="label label-yellow" title="No price weight in force for these hours: they are not zero, they are not priced">unpriced</span>{{end}}</td>{{end}}
 {{define "slicebar"}}{{/* A card's slice bar (a *cardBar): the size and state in words in every segment, one line, the whole words in its title; its width a class; the holder's team colour, seg-idle or seg-other as classes after them. */}}{{if .Segments}}<ul class="slicebar" aria-label="{{.Label}}">{{range .Segments}}<li class="seg seg-{{.State}} seg-{{.Units}}{{with .Class}} {{.}}{{end}}" title="{{.Words}}"><strong>{{.Size}}</strong>{{.Text}}</li>{{end}}</ul>{{end}}{{if .FreeUnknown}}<p class="muted bar-note">free memory unknown</p>{{end}}{{end}}
 {{define "localtime"}}{{/* An absolute time (a time.Time or *time.Time, not nil) in UTC; portal.js localTimes() writes it in the reader's zone (decision 33). */}}{{localTime .}}{{end}}
-{{define "endedcell"}}{{/* How a past reservation ended; the record carries no reclaim reason (round 6). */}}{{if eq . "Reclaimed"}}Reclaimed <span class="muted">by an administrator; the reason was shown while it was released</span>{{else}}{{.}}{{end}}{{end}}
+{{define "endedcell"}}{{/* How a past reservation ended. Nothing keeps a reclaim's reason after the release: the record has none, the reservation is gone, events expire. */}}{{if eq . "Reclaimed"}}Reclaimed <span class="muted">by an administrator; the reason is not kept after the release, ask a cluster administrator</span>{{else}}{{.}}{{end}}{{end}}

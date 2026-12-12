@@ -643,7 +643,7 @@ func TestAdminFragmentationPage(t *testing.T) {
 	body := rec.Body.String()
 	for _, want := range []string{
 		"2 partly used cards", `<code class="nowrap">team-a/frag-one</code>`, "20" + nb + "GB on SIM-A-80GB #1, 20 GB slice, 1 pod", "<code>card-0-part-0</code>",
-		`<code class="nowrap">team-a/frag-two</code>`, `<code class="nowrap">team-a/frag-three</code>`, "20 GB slice, no pod</span>", "Partly used", "20" + nb + "GB &times;",
+		`<code class="nowrap">team-a/frag-two</code>`, `<code class="nowrap">team-a/frag-three</code>`, "20 GB slice, no pod</span>", "Partly used",
 		"&lt;script&gt;", currentEntry("/admin/pools", "pools", "Pools and cards"),
 		// Each card's slice bar names the holders (decision 9), by team; a
 		// reservation without a team by its namespace.
@@ -665,9 +665,8 @@ func TestAdminFragmentationPage(t *testing.T) {
 	if !regexp.MustCompile(`(?s)frag-other-pool</code> <span class="muted">20` + nb + `GB on &lt;script&gt;alert\(1\)&lt;/script&gt; #1, 20 GB slice, no pod</span>.*?<details><summary>Raw names</summary><code>card-0-part-2`).MatchString(body) {
 		t.Error("pool-b's assignment is not on its card")
 	}
-	// Decision 42: the words of the page: an empty card, free slices, raw
-	// names folded as elsewhere.
-	if !strings.Contains(body, "the free slices") || strings.Contains(body, ">Whole</span>") ||
+	// Decision 42: the words of the page: raw names folded as elsewhere.
+	if strings.Contains(body, ">Whole</span>") ||
 		strings.Contains(body, "<summary>Identity</summary>") || strings.Contains(body, "Shapes left") {
 		t.Errorf("the page keeps the old words:\n%s", textOf(mainContent(body)))
 	}
@@ -1382,7 +1381,7 @@ func TestAdminPageHeadings(t *testing.T) {
 // The Admin bars of Fragmentation (and Pools, through the same builder) give
 // each held slice its team's colour (FNV-1a of the name, decision 37) and
 // name, and mark an idle holder, in words too; two reservations of one team
-// share the colour. Each card's row and its bar are one tbody.
+// share the colour.
 func TestAdminFragmentationTeamColours(t *testing.T) {
 	t.Parallel()
 	s := newAdminServer(t)
@@ -1406,7 +1405,6 @@ func TestAdminFragmentationTeamColours(t *testing.T) {
 		`<li class="seg seg-used seg-2 team-7" title="20` + nb + `GB, team-a"><strong>20` + nb + `GB</strong>, team-a</li>`,
 		`<li class="seg seg-used seg-2 team-4 seg-idle" title="20` + nb + `GB, team-b, idle"><strong>20` + nb + `GB</strong>, team-b, idle</li>`,
 		`aria-label="Card 2, 80` + nb + `GB: 20` + nb + `GB, team-a; 20` + nb + `GB, team-b, idle; 40` + nb + `GB free`,
-		`<tbody class="card-row">`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the fragmentation page lacks %q", want)
@@ -1635,5 +1633,48 @@ func TestAdminGetOfAnUnknownPostOnlyObjectIs404(t *testing.T) {
 		if rec := s.do("GET", path, "root"); rec.Code != want {
 			t.Errorf("GET %s: %d, want %d", path, rec.Code, want)
 		}
+	}
+}
+
+// TestAdminConfirmWithoutUID (F17): an Admin confirmation link opened without
+// ?uid shows the confirmation of the current version, not a 409.
+func TestAdminConfirmWithoutUID(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	now := s.clk.Now()
+	s.kube.put(reservedAssignment("team-b", "busy", now.Add(-time.Hour), now.Add(23*time.Hour)))
+	busy := s.kube.get("team-b", "busy")
+	rec := s.do("GET", "/admin/assignments/team-b/busy/delete", "root")
+	if body := rec.Body.String(); rec.Code != http.StatusOK || !strings.Contains(body, `name="uid" value="`+string(busy.UID)+`"`) {
+		t.Errorf("admin delete without uid: %d %s", rec.Code, body)
+	}
+}
+
+// TestAdminRenewRefusedValueKeepsTheForm (F22): a duration without a unit is
+// refused (a bare number is not guessed as days or minutes), and the refusal
+// keeps the person on the form with the typed value, a hint that names the
+// unit, and the way back.
+func TestAdminRenewRefusedValueKeepsTheForm(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	now := s.clk.Now()
+	s.kube.put(reservedAssignment("team-a", "first", now.Add(-time.Hour), now.Add(5*time.Hour)))
+	ga := s.kube.get("team-a", "first")
+	path := "/admin/assignments/team-a/first/renew"
+	for _, typed := range []string{"1", "abc"} {
+		rec := s.adminPost(t, path, "root", renewForm(ga, typed), true)
+		body := rec.Body.String()
+		for _, want := range []string{
+			"enter a positive duration", `<a href="/admin#team-a/first">Back to the Admin view</a>`,
+			`<form method="post" action="` + path + `"`, `name="duration" value="` + typed + `"`, `aria-describedby="renew-hint"`,
+			`id="renew-hint"`, "add a unit", `name="uid" value="` + string(ga.UID) + `"`, `name="csrf_token" value="`, "autofocus",
+		} {
+			if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(body, want) {
+				t.Errorf("renew with %q: %d, lacks %q: %s", typed, rec.Code, want, body)
+			}
+		}
+	}
+	if got := s.kube.get("team-a", "first"); got.Spec.Duration.Duration != ga.Spec.Duration.Duration {
+		t.Errorf("a refused renew changed the duration to %s", got.Spec.Duration.Duration)
 	}
 }
