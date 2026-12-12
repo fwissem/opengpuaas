@@ -797,6 +797,38 @@ func TestBillingPoolTitlesAndTotalFromOneRead(t *testing.T) {
 	}
 }
 
+// TestBillingCardHoursOnlyForWholeCards (lab finding F10): card-hours count
+// the cards of a whole-card reservation; a slice, even one the size of a
+// whole card, counts in GB-hours only, so its card-hours cell reads "none",
+// never "0.000000", and the legend says so.
+func TestBillingCardHoursOnlyForWholeCards(t *testing.T) {
+	t.Parallel()
+	s, mem := newBillingServer(t)
+	start := time.Date(2026, 1, 11, 0, 0, 0, 0, time.UTC)
+	whole := billed("w1", "team-b", "team-b", 80, start, 1, nil)
+	whole.Pool, whole.Cards = "pool-b", 1
+	whole.Intervals[0].End = start.Add(90 * time.Minute)
+	if _, err := mem.Put(t.Context(), whole); err != nil {
+		t.Fatal(err)
+	}
+	body := s.do("GET", "/billing?group=pool", "alice").Body.String()
+	cells := regexp.MustCompile(`<tr><th scope="row">([^<]*)</th><td class="num">[0-9.]+</td><td class="num">(.*?)</td>`).FindAllStringSubmatch(body, -1)
+	got := map[string]string{}
+	for _, c := range cells {
+		got[c[1]] = c[2]
+	}
+	none := `<span class="muted">none</span>`
+	if got["SIM-A 80"+nb+"GB"] != none || got["Total, team team-b"] != "1.500000" {
+		t.Errorf("card-hours cells %q, want %s for the sliced pool and 1.500000 in the total", got, none)
+	}
+	if strings.Contains(body, `<td class="num">0.000000</td>`) {
+		t.Error("a zero figure reads 0.000000")
+	}
+	if want := "Card-hours count the cards of a whole-card pool; a slice, even one the size of a whole card, counts in GB-hours only."; !strings.Contains(body, want) {
+		t.Errorf("the legend lacks %q", want)
+	}
+}
+
 // TestBillingUnknownTeamIs404ForTheAdministratorToo (C3-13, decision 60): a
 // team that does not exist and has no record in the month is 404 for an
 // administrator, as for a user; a team that exists but used nothing still
