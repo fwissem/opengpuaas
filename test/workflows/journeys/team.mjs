@@ -9,6 +9,22 @@ const request = (w) => w.page.locator(`[id="req-${w.fx.namespace}-${w.fx.reserva
 const poolBlock = (w) => w.page.locator(`.assignment[id="pool-${w.fx.poolSlice}"]`);
 const saveButton = (block) => block.getByRole('button', { name: /^Save / });
 
+// sendFresh sends a form of the team page with send(expect), which fills it
+// in and sends it as the current page offers it. After every save the
+// controller publishes the team's status (at most every 2 s, later when the
+// cluster is busy), so the page a save returned can carry a version that is
+// already old: the portal then answers 409 "Changed since you looked" and
+// changes nothing. That page must say so and lead back to the team; the
+// journey follows it and sends once more, where a second 409 fails.
+async function sendFresh(w, label, send) {
+  await send([409]);
+  if (w.lastStatus !== 409) return;
+  await w.see(h1(w), 'Changed since you looked', `${label}: the refusal of an old form`);
+  w.check(/Nothing was done/.test(await w.page.locator('main').innerText()), `${label}: the refusal of an old form does not say that nothing was done`);
+  await w.click(w.page.getByRole('link', { name: `Back to team ${w.fx.team}`, exact: true }), `${label}: Back to team`);
+  await send([]);
+}
+
 export const journeys = [
   {
     // T1 and A23: the bell, the queue, Approve.
@@ -126,25 +142,33 @@ export const journeys = [
       const quota = () => poolBlock(w).getByLabel('Quota override (GB of GPU memory)');
       const now = Number(await quota().inputValue());
       w.must(now > 0, 'the team has no quota override to raise');
-      await quota().fill(String(now + 60));
-      await w.click(saveButton(poolBlock(w)).first(), 'Save a higher quota');
+      await sendFresh(w, 'Save a higher quota', async (expect) => {
+        await quota().fill(String(now + 60));
+        await w.click(saveButton(poolBlock(w)).first(), 'Save a higher quota', { expect });
+      });
       await toast(w, 'Team saved.');
 
       // Below what the team holds: the page that asks first.
-      await quota().fill('5');
       const opts = { heading: /^Change pool .* for team/, says: /undone/, button: 'Save' };
-      const ask = await w.destructive('Lower the quota', () => saveButton(poolBlock(w)).first().click(), opts);
-      await ask.cancel();
-      await quota().fill('5');
-      const again = await w.destructive('Lower the quota', () => saveButton(poolBlock(w)).first().click(), opts);
-      await again.confirm();
+      await sendFresh(w, 'Lower the quota, then cancel', async (expect) => {
+        await quota().fill('5');
+        const ask = await w.destructive('Lower the quota', () => saveButton(poolBlock(w)).first().click(), { ...opts, expect });
+        if (ask) await ask.cancel();
+      });
+      await sendFresh(w, 'Lower the quota', async (expect) => {
+        await quota().fill('5');
+        const again = await w.destructive('Lower the quota', () => saveButton(poolBlock(w)).first().click(), { ...opts, expect });
+        if (again) await again.confirm({ expect });
+      });
       await toast(w, 'Team saved.');
 
       // Back to the pool's defaults: through the page that asks when the values go down.
-      await w.click(poolBlock(w).getByRole('button', { name: 'Use the pool defaults' }), 'Use the pool defaults');
-      if (/^Use the pool defaults of/.test(await h1(w).innerText())) {
-        await w.click(page.getByRole('button', { name: 'Use the pool defaults', exact: true }), 'confirm the pool defaults');
-      }
+      await sendFresh(w, 'Use the pool defaults', async (expect) => {
+        await w.click(poolBlock(w).getByRole('button', { name: 'Use the pool defaults' }), 'Use the pool defaults', { expect });
+        if (w.lastStatus !== 409 && /^Use the pool defaults of/.test(await h1(w).innerText())) {
+          await w.click(page.getByRole('button', { name: 'Use the pool defaults', exact: true }), 'confirm the pool defaults', { expect });
+        }
+      });
       await toast(w, 'Team saved.');
     },
   },
@@ -160,25 +184,37 @@ export const journeys = [
       const teamCard = page.locator('section#team');
       const enabled = () => teamCard.getByLabel(`GPU for team ${fx.team}`);
       const saveTeam = () => teamCard.getByRole('button', { name: 'Save', exact: true });
-      await enabled().uncheck();
       const off = { heading: `Switch team ${fx.team} off?`, says: /\S/, button: 'Switch off' };
-      const ask = await w.destructive('Switch the team off', () => saveTeam().click(), off);
-      await ask.cancel();
-      await enabled().uncheck();
-      const again = await w.destructive('Switch the team off', () => saveTeam().click(), off);
-      await again.confirm();
+      await sendFresh(w, 'Switch the team off, then cancel', async (expect) => {
+        await enabled().uncheck();
+        const ask = await w.destructive('Switch the team off', () => saveTeam().click(), { ...off, expect });
+        if (ask) await ask.cancel();
+      });
+      await sendFresh(w, 'Switch the team off', async (expect) => {
+        await enabled().uncheck();
+        const again = await w.destructive('Switch the team off', () => saveTeam().click(), { ...off, expect });
+        if (again) await again.confirm({ expect });
+      });
       await w.see(page.locator('section#team'), 'GPU off', 'the chip of a team that is off');
-      await enabled().check();
-      await w.click(saveTeam(), 'Save the team switched on');
+      await sendFresh(w, 'Switch the team on', async (expect) => {
+        await enabled().check();
+        await w.click(saveTeam(), 'Save the team switched on', { expect });
+      });
       await w.see(page.locator('section#team'), 'GPU on', 'the chip of a team that is on');
 
       const all = { heading: `Switch every pool off for team ${fx.team}?`, says: /\S/, button: 'Switch every pool off' };
-      const askAll = await w.destructive('Switch every pool off', () => page.getByRole('button', { name: 'Switch every pool off', exact: true }).click(), all);
-      await askAll.cancel();
-      const againAll = await w.destructive('Switch every pool off', () => page.getByRole('button', { name: 'Switch every pool off', exact: true }).click(), all);
-      await againAll.confirm();
+      const everyPoolOff = () => page.getByRole('button', { name: 'Switch every pool off', exact: true }).click();
+      await sendFresh(w, 'Switch every pool off, then cancel', async (expect) => {
+        const askAll = await w.destructive('Switch every pool off', everyPoolOff, { ...all, expect });
+        if (askAll) await askAll.cancel();
+      });
+      await sendFresh(w, 'Switch every pool off', async (expect) => {
+        const againAll = await w.destructive('Switch every pool off', everyPoolOff, { ...all, expect });
+        if (againAll) await againAll.confirm({ expect });
+      });
       await toast(w, 'Team saved.');
-      await w.click(page.getByRole('button', { name: 'Switch the pools back' }), 'Switch the pools back');
+      await sendFresh(w, 'Switch the pools back', (expect) =>
+        w.click(page.getByRole('button', { name: 'Switch the pools back' }), 'Switch the pools back', { expect }));
       await toast(w, 'Team saved.');
     },
   },
