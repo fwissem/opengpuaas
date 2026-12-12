@@ -6,6 +6,15 @@
 </div>
 <div class="alert {{if .Message.Done}}alert-success{{else}}alert-danger{{end}}" role="{{if .Message.Done}}status{{else}}alert{{end}}">{{.Message.Text}}</div>
 {{if .Message.Code}}<pre class="snippet" tabindex="0">{{.Message.Code}}</pre>{{end}}
+{{with .Message.Retry}}<form method="post" action="{{.Action}}" class="inline-form">
+<input type="hidden" name="{{$.CSRFField}}" value="{{$.CSRF}}">
+<input type="hidden" name="uid" value="{{.UID}}">
+<input type="hidden" name="generation" value="{{.Generation}}">
+<label for="renew-duration">New duration from creation</label>
+<input type="text" id="renew-duration" name="duration" value="{{.Value}}" size="8" maxlength="32" required autofocus aria-describedby="renew-hint">
+<button type="submit" class="btn btn-secondary">Renew</button>
+<p class="muted" id="renew-hint">Your value needs a unit: add a unit, for example 5 days or 24h.</p>
+</form>{{end}}
 <p><a href="{{.Message.Back}}">{{if .Message.BackText}}{{.Message.BackText}}{{else}}Back to My namespaces{{end}}</a></p>
 </div>
 {{end}}

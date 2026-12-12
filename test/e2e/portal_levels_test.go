@@ -105,7 +105,9 @@ func TestPortalNoLevelMessage(t *testing.T) {
 	if strings.Contains(assign, `type="radio"`) || strings.Contains(assign, `method="post" action="/assign"`) {
 		t.Error("Assign offers a pool or the request form without a level")
 	}
-	form := url.Values{csrfField: {pageForm(t, assign, "/sign-out").fields.Get(csrfField)}, "namespace": {s.mine},
+	// The page has no form of its own: the CSRF token is the sign-out page's, the one place of the Sign out form.
+	signOut := s.page(t, "/sign-out", "the sign-out confirmation", func(b string) bool { return strings.Contains(b, `action="/sign-out"`) })
+	form := url.Values{csrfField: {pageForm(t, signOut, "/sign-out").fields.Get(csrfField)}, "namespace": {s.mine},
 		"pool": {firstPool()}, "size": {"20Gi"}, "days": {"1"}, "name": {"e2e-nolevel"}}
 	code, _, resp, err := portalPost(s.c, s.host, "/assign", form)
 	if err != nil || code != http.StatusForbidden || !strings.Contains(textOfHTML(resp), want) {

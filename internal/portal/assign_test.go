@@ -3443,3 +3443,22 @@ func TestAssignShowButtonOnlyWhenItChangesSomething(t *testing.T) {
 		}
 	})
 }
+
+// TestReleaseConfirmationWithoutUID (F17): a release link opened without ?uid
+// opens the confirmation of the current version, not a 409; a wrong uid still
+// answers 409, and the confirmation's POST keeps the uid check.
+func TestReleaseConfirmationWithoutUID(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	now := s.clk.Now()
+	s.kube.put(reservedAssignment("team-b", "busy", now.Add(-time.Hour), now.Add(23*time.Hour)))
+	busy := s.kube.get("team-b", "busy")
+	rec := s.do("GET", "/namespaces/team-b/assignments/busy/release", "alice")
+	body := rec.Body.String()
+	if rec.Code != 200 || !strings.Contains(body, `name="uid" value="`+string(busy.UID)+`"`) || !strings.Contains(body, `name="confirm" value="yes"`) {
+		t.Errorf("release without uid: %d %s", rec.Code, body)
+	}
+	if rec := s.do("GET", "/namespaces/team-b/assignments/busy/release?uid=00000000-0000-4000-8000-999999999999", "alice"); rec.Code != http.StatusConflict {
+		t.Errorf("release of another version: %d", rec.Code)
+	}
+}

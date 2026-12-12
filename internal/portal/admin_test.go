@@ -1637,3 +1637,46 @@ func TestAdminGetOfAnUnknownPostOnlyObjectIs404(t *testing.T) {
 		}
 	}
 }
+
+// TestAdminConfirmWithoutUID (F17): an Admin confirmation link opened without
+// ?uid shows the confirmation of the current version, not a 409.
+func TestAdminConfirmWithoutUID(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	now := s.clk.Now()
+	s.kube.put(reservedAssignment("team-b", "busy", now.Add(-time.Hour), now.Add(23*time.Hour)))
+	busy := s.kube.get("team-b", "busy")
+	rec := s.do("GET", "/admin/assignments/team-b/busy/delete", "root")
+	if body := rec.Body.String(); rec.Code != http.StatusOK || !strings.Contains(body, `name="uid" value="`+string(busy.UID)+`"`) {
+		t.Errorf("admin delete without uid: %d %s", rec.Code, body)
+	}
+}
+
+// TestAdminRenewRefusedValueKeepsTheForm (F22): a duration without a unit is
+// refused (a bare number is not guessed as days or minutes), and the refusal
+// keeps the person on the form with the typed value, a hint that names the
+// unit, and the way back.
+func TestAdminRenewRefusedValueKeepsTheForm(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	now := s.clk.Now()
+	s.kube.put(reservedAssignment("team-a", "first", now.Add(-time.Hour), now.Add(5*time.Hour)))
+	ga := s.kube.get("team-a", "first")
+	path := "/admin/assignments/team-a/first/renew"
+	for _, typed := range []string{"1", "abc"} {
+		rec := s.adminPost(t, path, "root", renewForm(ga, typed), true)
+		body := rec.Body.String()
+		for _, want := range []string{
+			"enter a positive duration", `<a href="/admin#team-a/first">Back to the Admin view</a>`,
+			`<form method="post" action="` + path + `"`, `name="duration" value="` + typed + `"`, `aria-describedby="renew-hint"`,
+			`id="renew-hint"`, "add a unit", `name="uid" value="` + string(ga.UID) + `"`, `name="csrf_token" value="`, "autofocus",
+		} {
+			if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(body, want) {
+				t.Errorf("renew with %q: %d, lacks %q: %s", typed, rec.Code, want, body)
+			}
+		}
+	}
+	if got := s.kube.get("team-a", "first"); got.Spec.Duration.Duration != ga.Spec.Duration.Duration {
+		t.Errorf("a refused renew changed the duration to %s", got.Spec.Duration.Duration)
+	}
+}

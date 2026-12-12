@@ -105,8 +105,17 @@ func TestPortalSignOut(t *testing.T) {
 	if err != nil || code != http.StatusOK {
 		t.Fatalf("GET /inventory: %d (%v)", code, err)
 	}
-	// The header's Sign out form, with its CSRF token.
-	token := pageForm(t, string(body), portalSignOut).fields.Get(csrfField)
+	// The header's Sign out is a link to the confirmation page (F5), never
+	// the form: signing out ends something.
+	if !strings.Contains(string(body), `<a href="`+portalSignOut+`" class="pf-v6-c-button pf-m-secondary pf-m-small">`) || strings.Contains(string(body), `action="`+portalSignOut+`"`) {
+		t.Errorf("the header's Sign out is not a link to %s alone", portalSignOut)
+	}
+	// The confirmation page holds the form, with its CSRF token.
+	code, _, confirm, err := portalDo(session, http.MethodGet, host, portalSignOut, browserPage)
+	if err != nil || code != http.StatusOK {
+		t.Fatalf("GET %s: %d (%v)", portalSignOut, code, err)
+	}
+	token := pageForm(t, string(confirm), portalSignOut).fields.Get(csrfField)
 
 	form := url.Values{csrfField: {token}}.Encode()
 	var answer string // the body of the last POST

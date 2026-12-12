@@ -106,9 +106,9 @@ func (s *Server) refuse(w http.ResponseWriter, r *http.Request, f refusal) {
 			data.User = id.User
 		}
 	}
-	// No identity for renderStatus: a refusal sets no cookie (no CSRF token
-	// is issued for the header's Sign out, which is then the link to GET
-	// /sign-out).
+	// No identity for renderStatus: a refusal sets no cookie and shows no
+	// user (its header's Sign out is the link to GET /sign-out, which needs
+	// no token).
 	s.renderStatus(w, r.WithContext(auth.WithIdentity(r.Context(), auth.Identity{})), f.code, "message", data)
 }
 
