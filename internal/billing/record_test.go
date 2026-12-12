@@ -303,6 +303,33 @@ func TestNextMissedClose(t *testing.T) {
 			t.Errorf("changed %v, %d intervals, last %+v", changed, len(got.Intervals), got.Intervals[len(got.Intervals)-1])
 		}
 	})
+	t.Run("taken again after a published release: the missed end was a release", func(t *testing.T) {
+		o := holding(again, again.Add(time.Minute), redAttrs())
+		o.HoldEndedAt, o.Retaken = lost, true
+		r, _ := next(t, opened(t), o)
+		if iv := r.Intervals[0]; !iv.End.Equal(lost) || iv.CloseReason != v1alpha1.UsageCloseReleased {
+			t.Errorf("closed interval %+v, want end %v Released", iv, lost)
+		}
+	})
+	// The controller keeps an earlier unrecorded end in holdEndedAt when a
+	// later hold ends in the same outage: the open interval closes there,
+	// not at the later end, so the time between the holds is not billed.
+	t.Run("an earlier end kept past a later one", func(t *testing.T) {
+		later := again.Add(time.Hour)
+		for name, o := range map[string]Observation{
+			"lost again": {Now: later, HeldSince: later, HoldEndedAt: lost, GPUSeconds: i64(60)},
+			"released":   {Now: later, HeldSince: later, HoldEndedAt: lost, Released: true, GPUSeconds: i64(60)},
+			"ending":     {Now: later, HeldSince: later, HoldEndedAt: lost, Released: true, Ending: true, EndReason: v1alpha1.UsageEndDeleted},
+		} {
+			t.Run(name, func(t *testing.T) {
+				r, changed := next(t, opened(t), o)
+				if iv := r.Intervals[0]; !changed || len(r.Intervals) != 1 || !iv.End.Equal(lost) ||
+					iv.CloseReason != v1alpha1.UsageCloseAllocationLost {
+					t.Errorf("changed %v, intervals %+v, want one closed at %v AllocationLost", changed, r.Intervals, lost)
+				}
+			})
+		}
+	})
 }
 
 func TestNextEndReasons(t *testing.T) {

@@ -648,8 +648,9 @@ type GPUReservationStatus struct {
 	// HoldEndedAt is when the reservation last stopped holding a device
 	// (condition Reserved turned False). It stays when the reservation is
 	// placed again, so the billing record closes the earlier hold there even
-	// when the record could not be written in between (decision 78). Absent
-	// while the reservation never stopped holding.
+	// when the record could not be written in between (decision 78). While
+	// the record still has that earlier hold open, a later end does not
+	// replace it. Absent while the reservation never stopped holding.
 	// +optional
 	HoldEndedAt *metav1.Time `json:"holdEndedAt,omitempty"`
 

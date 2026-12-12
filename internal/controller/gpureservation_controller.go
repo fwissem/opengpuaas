@@ -862,6 +862,10 @@ func (r *GPUReservationReconciler) finish(ctx context.Context, orig, ga *v1alpha
 	if !OnWaitingList(ga) {
 		ga.Status.Waiting = nil // only a member of a waiting list has a place
 	}
+	kept := r.earlierEnd(ctx, orig, ga)
+	if kept != nil {
+		ga.Status.HoldEndedAt = kept
+	}
 	if equality.Semantic.DeepEqual(orig.Status, ga.Status) {
 		r.events.committed = true
 		return res, err
@@ -876,6 +880,12 @@ func (r *GPUReservationReconciler) finish(ctx context.Context, orig, ga *v1alpha
 		return ctrl.Result{}, errors.Join(err, fmt.Errorf("patch status: %w", perr))
 	}
 	r.events.committed = true
+	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved); kept != nil &&
+		c.Reason != v1alpha1.ReasonWaitingForClaimDeletion {
+		// The hold that ended is not recorded; a release says so itself, past
+		// its grace (billBeforeRelease).
+		r.holdNotRecorded(ctx, ga, holdStoreUnwritable)
+	}
 	if orig.Status.Phase != ga.Status.Phase {
 		logStateChange(ctx, ga)
 	}

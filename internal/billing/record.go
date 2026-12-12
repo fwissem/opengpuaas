@@ -97,10 +97,16 @@ type Observation struct {
 	// LastTransitionTime: the start, or the end when Holding is false.
 	Holding   bool
 	HeldSince time.Time
-	// HoldEndedAt is status.holdEndedAt: when Reserved last turned False. It
-	// survives a new hold, so a close the record missed is still dated
-	// right. Zero: not stored.
+	// HoldEndedAt is status.holdEndedAt: when Reserved last turned False, or
+	// an earlier end the record has not closed yet, which the controller
+	// keeps when a later hold ends in the same outage. It survives a new
+	// hold, so a close the record missed is still dated right. Zero: not
+	// stored.
 	HoldEndedAt time.Time
+	// Retaken is true while Reserved is True again for pods that took the
+	// claim after its release was published (ClaimInUse): the end before
+	// this hold was a release.
+	Retaken bool
 	// Released is true when Reserved turned False for the release
 	// (WaitingForClaimDeletion), false when the allocation was lost.
 	Released bool
@@ -263,8 +269,18 @@ func (r *Record) close(i int, o Observation, now time.Time) bool {
 		}
 		end = clampTime(now, iv.Start, now)
 	}
+	// An earlier end the controller kept (a later hold ended in the same
+	// outage): the hold of this interval ended there; the later one is not
+	// recorded (a BillingHoldNotRecorded Warning said so).
+	earlier := toSecond(o.HoldEndedAt)
+	missed := earlier.After(iv.Start) && earlier.Before(end)
+	if missed {
+		end = earlier
+	}
 	if iv.CloseReason == "" {
 		switch {
+		case missed:
+			iv.CloseReason = v1alpha1.UsageCloseAllocationLost
 		case o.EndReason == v1alpha1.UsageEndOrphaned:
 			iv.CloseReason = v1alpha1.UsageCloseOrphaned
 		case o.Released || o.Ending:
@@ -289,6 +305,9 @@ func (r *Record) closeMissed(i int, o Observation) {
 	}
 	if iv.CloseReason == "" {
 		iv.CloseReason = v1alpha1.UsageCloseAllocationLost
+		if o.Retaken {
+			iv.CloseReason = v1alpha1.UsageCloseReleased
+		}
 	}
 	iv.End, iv.GPUSecondsAtEnd = end, o.GPUSeconds
 }
