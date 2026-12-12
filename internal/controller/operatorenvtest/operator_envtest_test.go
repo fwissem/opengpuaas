@@ -307,9 +307,24 @@ func setup(cfg *rest.Config) error {
 		return err
 	}
 	// A OpenGPUaaS created later is trusted only if its creationTimestamp,
-	// to the second, is after the settle margin: wait past it.
-	time.Sleep(time.Second + 100*time.Millisecond)
-	return nil
+	// to the second, is after the settle margin (checkTrust): wait until an
+	// object the API server creates now is past it.
+	record, err := rec.Protect(ctx)
+	if err != nil || record == nil {
+		return err
+	}
+	trustedAfter := record.RepairedAt.Add(2 * rec.FenceSettle)
+	return poll(10*time.Second, func() error {
+		probe := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{GenerateName: "settle-probe-", Namespace: operatorNS}}
+		if err := admin.Create(ctx, probe); err != nil {
+			return err
+		}
+		_ = admin.Delete(ctx, probe)
+		if !probe.CreationTimestamp.Time.After(trustedAfter) {
+			return errors.New("the API server's clock is not past the settle margin yet")
+		}
+		return nil
+	})
 }
 
 // poolClass is the DeviceClass of a pool whose driver has the pool's name.
@@ -389,22 +404,33 @@ func (k typeErrorKube) Apply(ctx context.Context, u *unstructured.Unstructured) 
 	return k.Kube.Apply(ctx, u)
 }
 
+// poll retries fn until it returns nil, and returns its last error when
+// timeout has passed.
+func poll(timeout time.Duration, fn func() error) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		err := fn()
+		if err == nil || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// eventuallyWithin fails the test when fn still returns an error after timeout.
+func eventuallyWithin(t *testing.T, timeout time.Duration, what string, fn func() error) {
+	t.Helper()
+	if err := poll(timeout, fn); err != nil {
+		t.Fatalf("%s: %v", what, err)
+	}
+}
+
 // eventually retries fn until it returns nil or ten seconds have passed,
 // for admission policies, which the API server loads a moment after they
 // are written.
 func eventually(t *testing.T, what string, fn func() error) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		err := fn()
-		if err == nil {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s: %v", what, err)
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
+	eventuallyWithin(t, 10*time.Second, what, fn)
 }
 
 // deniedBy returns nil when err is the write protection's denial.
@@ -1445,14 +1471,13 @@ func testDeleteInOrder(t *testing.T) {
 	if _, err := clientset.CoreV1().Namespaces().Finalize(ctx, &ns, metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(30 * time.Second)
-	for exists(t, &corev1.Namespace{}, client.ObjectKey{Name: appNS}) {
-		if time.Now().After(deadline) {
-			t.Fatal("namespace still there")
+	eventuallyWithin(t, 30*time.Second, "namespace gone", func() error {
+		if !exists(t, &corev1.Namespace{}, client.ObjectKey{Name: appNS}) {
+			return nil
 		}
 		_ = admin.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: appNS}})
-		time.Sleep(200 * time.Millisecond)
-	}
+		return errors.New("namespace still there")
+	})
 
 	reconcile(t)
 	if exists(t, &v1alpha1.OpenGPUaaS{}, crKey) {

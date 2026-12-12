@@ -216,7 +216,7 @@ var (
 	}, nil)
 	activitySourceInfo = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: metricActivitySourceInfo,
-		Help: "Always 1, labelled with the activity source the controller runs with (--activity-source): none or simulated.",
+		Help: "Always 1, labelled with the activity source the controller runs with (--activity-source): none, prometheus or simulated.",
 	}, []string{"source"})
 	activityPolls = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: metricActivityPolls,

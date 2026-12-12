@@ -77,7 +77,7 @@ manifests: ## Generate the CRD manifests into deploy/base/crd.
 .PHONY: generate-check
 generate-check: ## Fail if generated code or CRDs are stale.
 	@before="$$(find api deploy/base/crd internal/portal/ui/docs -type f | sort | xargs cksum)"; \
-	$(MAKE) --no-print-directory generate manifests >/dev/null; \
+	$(MAKE) --no-print-directory generate manifests >/dev/null || { echo "make generate manifests failed"; exit 1; }; \
 	after="$$(find api deploy/base/crd internal/portal/ui/docs -type f | sort | xargs cksum)"; \
 	if [ "$$before" != "$$after" ]; then \
 		echo "generated files are stale, run make generate manifests:"; \

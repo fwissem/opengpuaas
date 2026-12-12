@@ -140,6 +140,10 @@ Static MIG is the default; Dynamic MIG is a Technology Preview. Everything below
 - End-to-end suite: `TestAssignmentReservesClaim` no longer reuses an expired 30 s context after the pod waits, and `TestPoolDisabled` sends its spec change as a merge patch with a fresh context instead of a Get and Update on a stale one.
 - Decision 73: the Pools page charts read the DCGM 4.9 power and temperature series as well as the older names. A MIG card is named by its UUID, so its memory and utilisation charts draw even when its first member is a 1g slice.
 - Cheap Lows of the final campaign: the `NoDevicesPublished` event says a reboot may have started the plugin before MIG Manager, and names the plugin restart as the fix; the `PrometheusRule` file sets its namespace so it applies alone; an idle release deletion records `DeletedAfterIdleRelease`, not `DeletedAfterExpiry`; the Warning event `RenewalHeld` says when a gone slice or an unhealthy card holds a renewal back; a reservation that has ended shows no idle text and no Request Lifetime on My namespaces; a former administrator loses the admin pages on the version poll; a write refused with 429 no longer expires the inventory cache; the once-only warning keys of a finalized reservation are forgotten.
+- `make generate-check` stops, and prints why, when `make generate manifests` fails (a missing `controller-gen` used to pass as "nothing changed").
+- The help text of `opengpuaas_activity_source_info` names all three values of `--activity-source`: `none`, `prometheus` and `simulated`.
+- `scripts/install.sh` creates its two Secrets from a private (0600) temporary file, removed on exit, so it works with the Windows `oc.exe` (`--from-file=/dev/stdin` did not).
+- The operator envtest suite waits for the observable effect (an object created now is past the fence's settle margin, the namespace is gone) instead of sleeping.
 
 ### Known limits
 
