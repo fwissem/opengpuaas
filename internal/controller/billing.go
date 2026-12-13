@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -57,6 +58,9 @@ const (
 	// retries until then.
 	billingGrace = 5 * time.Minute
 	billingRetry = 15 * time.Second
+	// pendingTrimRequeue is how soon a reconcile drops from the status the
+	// pending closes the record has just written.
+	pendingTrimRequeue = time.Second
 )
 
 // The values of the reason label of metricBillingHoldNotRecorded: why a
@@ -70,6 +74,7 @@ const (
 	holdAttrsUnknown      = "attributes_unknown"  // the keys, the namespace or the pool unread until then
 	holdRecordDeleted     = "record_deleted"      // a cluster administrator deleted the open record
 	holdNoRecord          = "no_record"           // a hold ended (allocation lost) with no record
+	holdPendingFull       = "pending_full"        // the end found status.pendingCloses full (decision 86)
 	holdUnknown           = "unknown"             // none of the above: the record does not open
 )
 
@@ -77,7 +82,7 @@ const (
 // metricBillingHoldNotRecorded, each served from zero.
 var holdReasons = []string{
 	holdNoTeam, holdNamespaceGone, holdCardMemoryUnknown, holdRecordFull, holdStoreUnwritable,
-	holdAttrsUnknown, holdRecordDeleted, holdNoRecord, holdUnknown,
+	holdAttrsUnknown, holdRecordDeleted, holdNoRecord, holdPendingFull, holdUnknown,
 }
 
 // billingBackend is the store of the records and the leader's ledger of it.
@@ -167,8 +172,10 @@ func (r *GPUReservationReconciler) observe(ctx context.Context, ga *v1alpha1.GPU
 	if err != nil && !apierrors.IsNotFound(err) {
 		logf.FromContext(ctx).Error(err, "read the pool's pricing for the billing record; the record is not split meanwhile",
 			"pool", ga.Spec.Pool)
+		o.PendingCloses = pendingHolds(ga, nil) // closed, not opened: the attributes are unknown
 		return o, nil
 	}
+	o.PendingCloses = pendingHolds(ga, pool.Status.AppliedPricing)
 	o.Attrs.Weights, _ = weightsAt(pool.Status.AppliedPricing, now)
 	o.AttrsKnown = o.Attrs.Team != ""
 	return o, pool.Status.AppliedPricing
@@ -196,18 +203,25 @@ func (r *GPUReservationReconciler) bill(ctx context.Context, ga *v1alpha1.GPURes
 	if found {
 		// A record deleted outside the controller comes back empty: while
 		// the hold goes on, a new one opens at its stored start.
-		if rec, err = r.applyBilling(ctx, be, ga, rec, o); err != nil || rec.Version != "" {
+		if rec, err = r.applyBilling(ctx, be, ga, rec, o); err != nil {
 			return wait, err
 		}
 	}
-	if !o.Holding {
-		return wait, nil
+	if rec.Version == "" && o.Holding {
+		if rec, err = r.openRecord(ctx, be, ga, o, applied); err != nil || rec.Version == "" {
+			return wait, err
+		}
+		if rec, err = r.applyBilling(ctx, be, ga, rec, o); err != nil {
+			return wait, err
+		}
 	}
-	if rec, err = r.openRecord(ctx, be, ga, o, applied); err != nil || rec.Version == "" {
-		return wait, err
+	// The record now shows a pending close: the next reconcile drops it
+	// from the status (trimPending).
+	if rec.Version != "" && slices.ContainsFunc(o.PendingCloses, func(h billing.Hold) bool { return billing.Settled(rec, o, h) }) &&
+		(wait == 0 || wait > pendingTrimRequeue) {
+		wait = pendingTrimRequeue
 	}
-	_, err = r.applyBilling(ctx, be, ga, rec, o)
-	return wait, err
+	return wait, nil
 }
 
 // billOrRetry is bill for a reconcile that must go on whatever the record:
@@ -244,9 +258,12 @@ func (r *GPUReservationReconciler) openRecord(ctx context.Context, be *billingBa
 // billBeforeRelease brings the record up to date, opening it at the stored
 // start if no reconcile did, before the release publishes the end of the
 // hold: once Reserved is False the start is stored nowhere. It returns how
-// long to wait before publishing: 0 to publish now. Only a fault that may
-// pass (a store error, the keys, the namespace or the pool not read) makes
-// it wait, and never past the release deadline: then, as for a hold that
+// long to wait before publishing: 0 to publish now. A store that refuses
+// writes while the record can be read does not make it wait: the release's
+// pending close keeps the hold (decision 86). Only a fault that may pass (a
+// store error with no record, or none readable; the keys, the namespace or
+// the pool not read) makes it wait, and never past the release deadline:
+// then, as for a hold that
 // cannot be recorded (no team, unknown card memory, a full record), the end
 // is published with a BillingHoldNotRecorded Warning. A GPU is never held
 // for its billing.
@@ -271,6 +288,14 @@ func (r *GPUReservationReconciler) billBeforeRelease(ctx context.Context, ga *v1
 		return 0
 	}
 	reason, passing := r.unrecordedReason(ctx, ga, ns, nsErr, rec, found, errors.Join(billErr, readErr))
+	if reason == holdStoreUnwritable && readErr == nil && found && !rec.Full() {
+		// No wait (owner, 13 Dec 2026): the end goes to status.pendingCloses
+		// with the release (finish warns if the list is full), and the record
+		// writes this hold once the store answers (decision 86).
+		log.Info("the end is published before the billing record shows the hold; the record writes it once the store answers",
+			"assignment", ga.Name, "namespace", ga.Namespace, "error", billErr)
+		return 0
+	}
 	if passing {
 		if left := time.Until(be.releaseDeadline(ga)); left > 0 {
 			log.Info("the release waits for the hold to be recorded in the billing record", "assignment", ga.Name,
@@ -319,30 +344,69 @@ func (r *GPUReservationReconciler) holdNotRecorded(ctx context.Context, ga *v1al
 	billingHoldNotRecorded.WithLabelValues(reason).Inc()
 }
 
-// earlierEnd is status.holdEndedAt of orig when the hold orig shows ends in
-// ga while the record still has an earlier hold open, its close missed in
-// a store outage (decision 78): the end of this hold must not replace it,
-// or the record would close the earlier interval here and bill the time
-// between the two holds. The record then closes it at the earlier end and
-// this hold is not recorded. nil otherwise, and while the record cannot be
-// read.
-func (r *GPUReservationReconciler) earlierEnd(ctx context.Context, orig, ga *v1alpha1.GPUReservation) *metav1.Time {
-	held := meta.FindStatusCondition(orig.Status.Conditions, v1alpha1.ConditionReserved)
-	kept, be := orig.Status.HoldEndedAt, r.backend()
-	if be == nil || kept == nil || held == nil || held.Status != metav1.ConditionTrue ||
-		meta.IsStatusConditionTrue(ga.Status.Conditions, v1alpha1.ConditionReserved) {
-		return nil
+// trimPending drops from status.pendingCloses the holds the billing record
+// needs nothing more from (billing.Settled): written, stale, or that the
+// record cannot take. It runs before the reconcile changes the status, so a
+// settled hold never takes the room of a new end. A record that cannot be
+// read trims nothing. A record never written keeps the holds while a hold
+// goes on (its record opens with them), and drops them otherwise: nothing
+// would write them, and the release said so (billBeforeRelease). Without
+// billing the list is cleared.
+func (r *GPUReservationReconciler) trimPending(ctx context.Context, ga *v1alpha1.GPUReservation) {
+	if len(ga.Status.PendingCloses) == 0 {
+		return
+	}
+	be := r.backend()
+	if be == nil {
+		ga.Status.PendingCloses = nil
+		return
 	}
 	rec, found, err := be.record(ctx, ga.UID)
-	n := len(rec.Intervals)
-	if err != nil || !found || n == 0 || !rec.Intervals[n-1].Open() {
-		return nil
+	if err != nil {
+		return
 	}
-	start := rec.Intervals[n-1].Start
-	if !held.LastTransitionTime.UTC().Truncate(time.Second).After(start) || kept.UTC().Truncate(time.Second).Before(start) {
-		return nil // the open interval is this hold's, or the kept end is older than it
+	o := billing.Observation{PendingCloses: pendingHolds(ga, nil)}
+	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved); c != nil {
+		o.Holding, o.HeldSince = c.Status == metav1.ConditionTrue, c.LastTransitionTime.Time
 	}
-	return kept.DeepCopy()
+	if !found {
+		if !o.Holding {
+			ga.Status.PendingCloses = nil
+		}
+		return
+	}
+	var keep []v1alpha1.PendingClose
+	for i, h := range o.PendingCloses {
+		if !billing.Settled(rec, o, h) {
+			keep = append(keep, ga.Status.PendingCloses[i])
+		}
+	}
+	ga.Status.PendingCloses = keep
+}
+
+// pendingHolds is status.pendingCloses for the billing record, each with
+// the weights of applied in force at its start.
+func pendingHolds(ga *v1alpha1.GPUReservation, applied []v1alpha1.AppliedPriceWeight) []billing.Hold {
+	holds := make([]billing.Hold, 0, len(ga.Status.PendingCloses))
+	for _, p := range ga.Status.PendingCloses {
+		w, _ := weightsAt(applied, p.Start.Time)
+		holds = append(holds, billing.Hold{Start: p.Start.Time, End: p.End.Time,
+			Reason: v1alpha1.UsageCloseReason(p.Reason), Weights: w})
+	}
+	return holds
+}
+
+// endNotKept tells whether a hold ended between orig and ga without its end
+// being added to status.pendingCloses: the list was full.
+func endNotKept(orig, ga *v1alpha1.GPUReservation) bool {
+	c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved)
+	if !meta.IsStatusConditionTrue(orig.Status.Conditions, v1alpha1.ConditionReserved) || c == nil ||
+		c.Status == metav1.ConditionTrue {
+		return false
+	}
+	return !slices.ContainsFunc(ga.Status.PendingCloses, func(p v1alpha1.PendingClose) bool {
+		return p.End.Equal(&c.LastTransitionTime)
+	})
 }
 
 // holdReasonText is the reason of metricBillingHoldNotRecorded in words.
@@ -364,6 +428,9 @@ func holdReasonText(reason string) string {
 		return "its record was deleted outside the controller while the hold was open"
 	case holdNoRecord:
 		return "it has no record"
+	case holdPendingFull:
+		return fmt.Sprintf("the billing store failed for %d holds in a row, the most whose ends are kept until it answers",
+			v1alpha1.MaxPendingCloses)
 	}
 	return "the record did not open"
 }
@@ -425,7 +492,12 @@ func (r *GPUReservationReconciler) endBilling(ctx context.Context, ga *v1alpha1.
 			return nil
 		}
 	}
-	_, err = r.applyBilling(ctx, be, ga, rec, o)
+	// A pending hold that must open while the attributes are unknown is not
+	// written, and the record ends without it.
+	blocked := billing.Blocked(rec, o)
+	if _, err = r.applyBilling(ctx, be, ga, rec, o); err == nil && blocked {
+		r.holdNotRecorded(ctx, ga, holdAttrsUnknown)
+	}
 	return err
 }
 

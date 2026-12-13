@@ -332,6 +332,198 @@ func TestNextMissedClose(t *testing.T) {
 	})
 }
 
+// TestNextPendingCloses (decision 86): the ends of the holds of one store
+// outage are kept in status.pendingCloses; when the store answers, Next
+// writes them in start order: no hold is billed twice and no gap is billed.
+func TestNextPendingCloses(t *testing.T) {
+	lostA := t0.Add(20 * time.Minute)
+	placedB, lostB := t0.Add(25*time.Minute), t0.Add(40*time.Minute)
+	placedC, lostC := t0.Add(45*time.Minute), t0.Add(50*time.Minute)
+	placedD := t0.Add(55 * time.Minute)
+	price := Weights{PerGBHour: weight(t, "0.5"), From: t0}
+	a := Hold{Start: t0, End: lostA, Reason: v1alpha1.UsageCloseAllocationLost}
+	b := Hold{Start: placedB, End: lostB, Reason: v1alpha1.UsageCloseAllocationLost, Weights: price}
+	c := Hold{Start: placedC, End: lostC.Add(300 * time.Millisecond), Reason: v1alpha1.UsageCloseReleased}
+	type span struct {
+		start, end time.Time // end zero: open
+		reason     v1alpha1.UsageCloseReason
+	}
+	check := func(t *testing.T, r Record, want []span) {
+		t.Helper()
+		if len(r.Intervals) != len(want) {
+			t.Fatalf("intervals %+v, want %+v", r.Intervals, want)
+		}
+		for i, w := range want {
+			if iv := r.Intervals[i]; !iv.Start.Equal(w.start) || !iv.End.Equal(w.end) || iv.CloseReason != w.reason {
+				t.Errorf("interval %d %+v, want [%v, %v) %s", i, iv, w.start, w.end, w.reason)
+			}
+		}
+	}
+	// pending is the reservation holding since placedD (zero: not holding,
+	// its last end lostC) with the given pending closes.
+	pending := func(held time.Time, holds ...Hold) Observation {
+		o := holding(held, placedD.Add(time.Minute), redAttrs())
+		if held.IsZero() {
+			o = Observation{Now: placedD, HeldSince: lostC, Released: true, Attrs: redAttrs(), AttrsKnown: true}
+		}
+		o.PendingCloses = holds
+		for _, h := range holds { // the controller writes the latest end there
+			if h.End.After(o.HoldEndedAt) {
+				o.HoldEndedAt = h.End
+			}
+		}
+		return o
+	}
+
+	t.Run("one entry closes the open interval", func(t *testing.T) {
+		r, changed := next(t, opened(t), pending(placedB, a))
+		if !changed {
+			t.Fatal("not changed")
+		}
+		check(t, r, []span{{t0, lostA, v1alpha1.UsageCloseAllocationLost}, {placedB, time.Time{}, ""}})
+	})
+	t.Run("two entries close A, open and close B, then C opens", func(t *testing.T) {
+		r, _ := next(t, opened(t), pending(placedC, b, a)) // any order: written in start order
+		check(t, r, []span{{t0, lostA, v1alpha1.UsageCloseAllocationLost}, {placedB, lostB, v1alpha1.UsageCloseAllocationLost},
+			{placedC, time.Time{}, ""}})
+		if !r.Intervals[1].Weights.equal(price) || r.Intervals[2].Weights.PerGBHour != nil {
+			t.Errorf("weights %+v %+v, want the hold's own weights for B, the observation's for C", r.Intervals[1].Weights, r.Intervals[2].Weights)
+		}
+	})
+	t.Run("three entries, released last, not holding", func(t *testing.T) {
+		r, _ := next(t, opened(t), pending(time.Time{}, a, b, c))
+		check(t, r, []span{{t0, lostA, v1alpha1.UsageCloseAllocationLost}, {placedB, lostB, v1alpha1.UsageCloseAllocationLost},
+			{placedC, lostC, v1alpha1.UsageCloseReleased}})
+	})
+	t.Run("entries already written are skipped", func(t *testing.T) {
+		o := pending(placedD, a, b, c)
+		r, _ := next(t, opened(t), o)
+		if again, changed := Next(r, o); changed || !reflect.DeepEqual(again, r) {
+			t.Errorf("written twice: %+v", again.Intervals)
+		}
+		for _, h := range []Hold{a, b, c} {
+			if !Settled(r, o, h) {
+				t.Errorf("hold %v not settled in %+v", h.Start, r.Intervals)
+			}
+		}
+		if Settled(opened(t), o, a) || Settled(opened(t), o, b) {
+			t.Error("a hold not written yet is settled")
+		}
+	})
+	t.Run("a stale entry is skipped", func(t *testing.T) {
+		stale := Hold{Start: t0.Add(-time.Hour), End: t0.Add(-30 * time.Minute), Reason: v1alpha1.UsageCloseAllocationLost}
+		o := pending(placedB, stale, a)
+		r, _ := next(t, opened(t), o)
+		check(t, r, []span{{t0, lostA, v1alpha1.UsageCloseAllocationLost}, {placedB, time.Time{}, ""}})
+		if !Settled(r, o, stale) || !Settled(opened(t), o, stale) {
+			t.Error("a stale hold is not settled")
+		}
+	})
+	t.Run("a hold split before its end closes at its end", func(t *testing.T) {
+		split := opened(t)
+		split.Intervals[0].End, split.Intervals[0].CloseReason = t0.Add(10*time.Minute), v1alpha1.UsageCloseTeamChanged
+		split.Intervals = append(split.Intervals, Interval{Attrs: redAttrs(), Start: t0.Add(10 * time.Minute)})
+		r, _ := next(t, split, pending(placedB, a))
+		check(t, r, []span{{t0, t0.Add(10 * time.Minute), v1alpha1.UsageCloseTeamChanged},
+			{t0.Add(10 * time.Minute), lostA, v1alpha1.UsageCloseAllocationLost}, {placedB, time.Time{}, ""}})
+	})
+	t.Run("no record yet: every hold opens and closes", func(t *testing.T) {
+		r, _ := next(t, newRecord(), pending(placedC, a, b))
+		check(t, r, []span{{t0, lostA, v1alpha1.UsageCloseAllocationLost}, {placedB, lostB, v1alpha1.UsageCloseAllocationLost},
+			{placedC, time.Time{}, ""}})
+	})
+	t.Run("attributes unknown: closes, opens nothing until known", func(t *testing.T) {
+		o := pending(placedC, a, b)
+		o.AttrsKnown = false
+		r, changed := next(t, opened(t), o)
+		if !changed {
+			t.Fatal("not changed")
+		}
+		check(t, r, []span{{t0, lostA, v1alpha1.UsageCloseAllocationLost}})
+		if !Settled(r, o, a) || Settled(r, o, b) {
+			t.Error("settled: want A only")
+		}
+		o.AttrsKnown = true
+		r, _ = next(t, r, o)
+		check(t, r, []span{{t0, lostA, v1alpha1.UsageCloseAllocationLost}, {placedB, lostB, v1alpha1.UsageCloseAllocationLost},
+			{placedC, time.Time{}, ""}})
+	})
+	t.Run("ending writes the entries then the end reason", func(t *testing.T) {
+		o := pending(time.Time{}, a, b, c)
+		o.Ending, o.EndReason = true, v1alpha1.UsageEndDeleted
+		r, _ := next(t, opened(t), o)
+		check(t, r, []span{{t0, lostA, v1alpha1.UsageCloseAllocationLost}, {placedB, lostB, v1alpha1.UsageCloseAllocationLost},
+			{placedC, lostC, v1alpha1.UsageCloseReleased}})
+		if r.EndReason != v1alpha1.UsageEndDeleted || !Settled(r, o, a) {
+			t.Errorf("end reason %q", r.EndReason)
+		}
+	})
+	t.Run("upgraded in an outage, an earlier hold not in the list closes at the next start", func(t *testing.T) {
+		// A controller before decision 86 kept A's end in holdEndedAt; B's end
+		// is the first in the list and setCondition wrote it to holdEndedAt
+		// too (pending sets the last end), so A closes at B's start: the gap
+		// A..B is billed (docs/follow-ups.md, known edge).
+		o := pending(placedC, b)
+		r, _ := next(t, opened(t), o)
+		check(t, r, []span{{t0, placedB, v1alpha1.UsageCloseAllocationLost}, {placedB, lostB, v1alpha1.UsageCloseAllocationLost},
+			{placedC, time.Time{}, ""}})
+	})
+	t.Run("ending with the attributes unknown leaves a hold unwritten", func(t *testing.T) {
+		o := pending(time.Time{}, a, b, c)
+		o.Ending, o.EndReason, o.AttrsKnown = true, v1alpha1.UsageEndDeleted, false
+		if !Blocked(opened(t), o) {
+			t.Error("not blocked: B and C cannot open without the attributes")
+		}
+		if o.AttrsKnown = true; Blocked(opened(t), o) {
+			t.Error("blocked with the attributes known")
+		}
+		if o.AttrsKnown, o.PendingCloses = false, []Hold{a}; Blocked(opened(t), o) {
+			t.Error("blocked when the only hold closes the open interval")
+		}
+	})
+	t.Run("empty list with holdEndedAt: decision 78", func(t *testing.T) {
+		o := holding(placedB, placedB.Add(time.Minute), redAttrs())
+		o.HoldEndedAt = lostA
+		r, _ := next(t, opened(t), o)
+		check(t, r, []span{{t0, lostA, v1alpha1.UsageCloseAllocationLost}, {placedB, time.Time{}, ""}})
+	})
+	t.Run("a full record closes its open interval and opens nothing", func(t *testing.T) {
+		full := newRecord()
+		for i := range MaxIntervals - 1 {
+			s := t0.Add(-time.Duration(MaxIntervals-i) * time.Minute)
+			full.Intervals = append(full.Intervals, Interval{Attrs: redAttrs(), Start: s, End: s.Add(30 * time.Second),
+				CloseReason: v1alpha1.UsageCloseAllocationLost})
+		}
+		full.Intervals = append(full.Intervals, Interval{Attrs: redAttrs(), Start: t0})
+		o := pending(placedC, a, b)
+		r, _ := next(t, full, o)
+		if len(r.Intervals) != MaxIntervals || !r.Intervals[MaxIntervals-1].End.Equal(lostA) || !r.Full() {
+			t.Fatalf("%d intervals, last %+v", len(r.Intervals), r.Intervals[len(r.Intervals)-1])
+		}
+		if !Settled(r, o, b) {
+			t.Error("a hold a full record cannot take is not settled")
+		}
+	})
+	t.Run("an ended record settles everything", func(t *testing.T) {
+		ended := opened(t)
+		ended.Intervals[0].End, ended.EndReason = lostA, v1alpha1.UsageEndDeleted
+		if r, changed := next(t, ended, pending(placedC, a, b)); changed || !Settled(r, pending(placedC, a, b), b) {
+			t.Errorf("changed %v", changed)
+		}
+	})
+	t.Run("placed again in the second it was lost", func(t *testing.T) {
+		// The new hold starts at the second of the end: its interval is not
+		// the lost hold's, and the lost one is not closed twice.
+		lost := Hold{Start: t0, End: placedB, Reason: v1alpha1.UsageCloseAllocationLost}
+		o := pending(placedB, lost)
+		r, _ := next(t, opened(t), o)
+		check(t, r, []span{{t0, placedB, v1alpha1.UsageCloseAllocationLost}, {placedB, time.Time{}, ""}})
+		if !Settled(r, o, lost) {
+			t.Error("not settled")
+		}
+	})
+}
+
 func TestNextEndReasons(t *testing.T) {
 	end := t0.Add(3 * time.Hour)
 	for _, reason := range []v1alpha1.UsageEndReason{v1alpha1.UsageEndExpired, v1alpha1.UsageEndIdleReleased, v1alpha1.UsageEndDeleted} {
