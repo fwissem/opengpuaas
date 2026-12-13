@@ -555,6 +555,7 @@ var policyNames = []string{
 	"allocation-pod-write-protection",
 	"pod-access-protection",
 	"gpureservation-policy",
+	"gpureservation-static-policy",
 	"gpureservation-pool-policy",
 	"gpureservation-team-policy",
 	"gpureservation-orphan-delete",
@@ -640,10 +641,23 @@ func installPolicies() error {
 		for _, obj := range objs {
 			switch o := obj.(type) {
 			case *admissionregistrationv1.ValidatingAdmissionPolicyBinding:
-				if o.Name == "gpureservation-policy" || o.Name == "gpureservation-pool-policy" || o.Name == "gpureservation-team-policy" {
-					o.Spec.MatchResources = &admissionregistrationv1.MatchResources{
-						NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{policyTestLabel: "true"}},
+				// Only the namespace selector: a binding's own resource
+				// rules (the operations of gpureservation-policy's two
+				// bindings) stay as they are.
+				var selector *metav1.LabelSelector
+				switch o.Name {
+				case "gpureservation-policy", "gpureservation-policy-updates", "gpureservation-pool-policy", "gpureservation-team-policy":
+					selector = &metav1.LabelSelector{MatchLabels: map[string]string{policyTestLabel: "true"}}
+				case "gpureservation-static-policy":
+					selector = &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{
+						Key: policyTestLabel, Operator: metav1.LabelSelectorOpIn, Values: []string{"true", staticPolicyLabel},
+					}}}
+				}
+				if selector != nil {
+					if o.Spec.MatchResources == nil {
+						o.Spec.MatchResources = &admissionregistrationv1.MatchResources{}
 					}
+					o.Spec.MatchResources.NamespaceSelector = selector
 				}
 				if o.Name == "gpureservation-ended-claim" {
 					o.Spec.MatchResources = &admissionregistrationv1.MatchResources{
@@ -904,6 +918,10 @@ func waitForEnforcement(ctx context.Context) (err error) {
 	if err := adminClient.Status().Update(ctx, ended); err != nil {
 		return fmt.Errorf("expire the probe reservation: %w", err)
 	}
+	// A request on behalf of someone else, from a cluster administrator, not
+	// the portal: refused by gpureservation-static-policy (rule d) alone.
+	onBehalf := plainAssignment(on.Name, "probe-requester", time.Hour)
+	onBehalf.Spec.Requester = "someone-else"
 	create := func(c client.Client, obj client.Object) func(context.Context) error {
 		return func(ctx context.Context) error {
 			return c.Create(ctx, obj.DeepCopyObject().(client.Object), client.DryRunAll)
@@ -928,6 +946,7 @@ func waitForEnforcement(ctx context.Context) (err error) {
 			return editor.Update(ctx, &cm, client.DryRunAll)
 		}, paramsDenial},
 		{"gpureservation-policy", create(adminClient, plainAssignment(off.Name, "probe", time.Hour)), "has no team"},
+		{"gpureservation-static-policy", create(adminClient, onBehalf), "spec.requester must be your own user name"},
 		{"gpureservation-pool-policy", create(adminClient, offPoolRequest), "pool " + testPoolB + " is switched off by an administrator"},
 		{"gpureservation-team-policy", create(adminClient, plainAssignment(teamOff.Name, "probe", time.Hour)), "team " + teamOff.Name + " is switched off by an administrator"},
 		{"gpureservation-orphan-delete", func(ctx context.Context) error {

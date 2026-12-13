@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -77,6 +78,137 @@ func TestInstallRunsPreflight(t *testing.T) {
 	out, _, _ = runScript(t, "install.sh", notLoggedIn, "--print", overlay)
 	if strings.Contains(out, "Result:") || !strings.Contains(out, "preflight.sh --skip-pull-check "+overlay) {
 		t.Errorf("with --print install.sh ran the preflight or did not show it:\n%s", out)
+	}
+}
+
+// TestInstallChecksOverlayIdentities (decision 79, review R2 and R3): an
+// overlay that moves the namespace but leaves the updates binding of
+// gpureservation-policy, or an identity literal, on the base's namespace is
+// refused before anything is written, even with --no-preflight: an updates
+// binding (parameterNotFoundAction Allow) that reads a missing ConfigMap
+// turns the update rules off, and an identity in another namespace can be
+// taken by whoever creates it. The example overlay passes.
+func TestInstallChecksOverlayIdentities(t *testing.T) {
+	overlay, err := filepath.Abs(filepath.Join("testdata", "overlays", "renamed-namespace"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, failed, log := runScript(t, "install.sh", "exit 0\n", "--no-preflight", filepath.ToSlash(overlay))
+	if !failed {
+		t.Errorf("install.sh accepted the overlay:\n%s", out)
+	}
+	for _, want := range []string{
+		"the overlay names other identities or parameters than its own namespace",
+		"ValidatingAdmissionPolicyBinding gpureservation-policy-updates reads the parameters opengpuaas/opengpuaas-policy-params, want gpu-x/opengpuaas-policy-params",
+		`ValidatingAdmissionPolicy gpureservation-static-policy: variable controllerServiceAccount is "system:serviceaccount:opengpuaas:opengpuaas-controller", want "system:serviceaccount:gpu-x:opengpuaas-controller"`,
+		`ValidatingAdmissionPolicy gpureservation-static-policy: variable portalServiceAccount is "system:serviceaccount:opengpuaas:opengpuaas-portal", want "system:serviceaccount:gpu-x:opengpuaas-portal"`,
+		`ConfigMap opengpuaas-policy-params: portalServiceAccount is "system:serviceaccount:opengpuaas:opengpuaas-portal", want "system:serviceaccount:gpu-x:opengpuaas-portal"`,
+		"Nothing was changed",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("install.sh output lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "ValidatingAdmissionPolicyBinding gpureservation-policy reads") {
+		t.Errorf("the patched creates binding was reported:\n%s", out)
+	}
+	if log != "" {
+		t.Errorf("install.sh called oc: %q\n%s", log, out)
+	}
+
+	out, _, _ = runScript(t, "install.sh", "exit 0\n", "--no-preflight", "--print", exampleOverlay(t))
+	if strings.Contains(out, "names other identities") || !strings.Contains(out, "== 1.") {
+		t.Errorf("install.sh refused the example overlay:\n%s", out)
+	}
+}
+
+// appliedObjects runs install.sh on the example overlay against a stub oc
+// that accepts everything and type-checks every policy at once, and returns,
+// for each oc apply, the kind/name of the objects it was given, in order.
+func appliedObjects(t *testing.T) [][]string {
+	t.Helper()
+	stub := `case "$1 $2" in
+"apply -f") { echo "=== apply"; cat; } >> "$STUB_DIR/applied" ;;
+"get validatingadmissionpolicy") echo '1|1|{}' ;;
+esac
+exit 0
+`
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatalf("bash is needed: %v", err)
+	}
+	kustomize, err := exec.LookPath("kubectl")
+	if err != nil {
+		t.Fatalf("kubectl is needed to render the overlay: %v", err)
+	}
+	script, _ := filepath.Abs(filepath.Join("..", "..", "scripts", "install.sh"))
+	dir := t.TempDir()
+	oc := "case \"$1\" in kustomize) exec \"$STUB_KUSTOMIZE\" kustomize \"$2\" ;; esac\n" + stub
+	for file, body := range map[string]string{"oc": oc, "sleep": "exit 0\n"} {
+		if err := os.WriteFile(filepath.Join(dir, file), []byte("#!/bin/bash\n"+body), 0o700); err != nil { //nolint:gosec // an executable stub of the test
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.CommandContext(t.Context(), bash, filepath.ToSlash(script), "--no-preflight", exampleOverlay(t))
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "LC_ALL=C", "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"STUB_DIR="+filepath.ToSlash(dir), "STUB_KUSTOMIZE="+filepath.ToSlash(kustomize))
+	_ = cmd.Run() // the later steps fail against the stub; only the applies matter
+	b, err := os.ReadFile(filepath.Join(dir, "applied"))
+	if err != nil {
+		t.Fatalf("nothing applied: %v", err)
+	}
+	var applies [][]string
+	kindRE, nameRE := regexp.MustCompile(`(?m)^kind: (\S+)`), regexp.MustCompile(`(?m)^  name: (\S+)`)
+	for _, block := range strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "=== apply\n")[1:] {
+		var objs []string
+		for _, doc := range strings.Split(block, "\n---\n") {
+			k, n := kindRE.FindStringSubmatch(doc), nameRE.FindStringSubmatch(doc)
+			if k != nil && n != nil {
+				objs = append(objs, k[1]+"/"+n[1])
+			}
+		}
+		applies = append(applies, objs)
+	}
+	return applies
+}
+
+// TestInstallAppliesStaticPolicyFirst (decision 79, review R1): install.sh's
+// pass 2 puts gpureservation-static-policy and its binding, and the binding
+// gpureservation-policy-updates, in force before it applies the trimmed
+// gpureservation-policy, and the creates binding last, each in its own
+// apply: on an upgrade the old full policy stays in force until then, so
+// no rule it hands over is ever unenforced.
+func TestInstallAppliesStaticPolicyFirst(t *testing.T) {
+	const (
+		staticBinding = "ValidatingAdmissionPolicyBinding/gpureservation-static-policy"
+		updates       = "ValidatingAdmissionPolicyBinding/gpureservation-policy-updates"
+		trimmed       = "ValidatingAdmissionPolicy/gpureservation-policy"
+		creates       = "ValidatingAdmissionPolicyBinding/gpureservation-policy"
+	)
+	applies := appliedObjects(t)
+	// The first apply of each object, by its index in applies; the whole
+	// overlay (with the Deployments) applies them all again afterwards.
+	first := map[string]int{}
+	whole := -1
+	for i, objs := range applies {
+		for _, o := range objs {
+			if strings.HasPrefix(o, "Deployment/") && whole < 0 {
+				whole = i
+			}
+			if _, seen := first[o]; !seen {
+				first[o] = i
+			}
+		}
+	}
+	for _, o := range []string{staticBinding, updates, trimmed, creates} {
+		i, ok := first[o]
+		if !ok || i >= whole {
+			t.Fatalf("%s is not applied before the whole overlay (apply %d, whole overlay %d): %v", o, i, whole, applies)
+		}
+	}
+	if first[staticBinding] >= first[trimmed] || first[updates] >= first[trimmed] || first[trimmed] >= first[creates] {
+		t.Errorf("applies %v: want %s and %s, then %s, then %s, each in a later apply", applies, staticBinding, updates, trimmed, creates)
 	}
 }
 
