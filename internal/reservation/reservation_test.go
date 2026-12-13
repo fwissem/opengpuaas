@@ -224,6 +224,42 @@ func TestEnd(t *testing.T) {
 	}
 }
 
+// TestLifetimeRequestClosed (decision 77): a request stays open in the
+// Expired grace and closes once released for inactivity or past the
+// deletion date.
+func TestLifetimeRequestClosed(t *testing.T) {
+	now := time.Date(2026, time.December, 12, 12, 0, 0, 0, time.UTC)
+	expired := func(deleteAfter time.Time, reason string) *v1alpha1.GPUReservation {
+		return &v1alpha1.GPUReservation{Status: v1alpha1.GPUReservationStatus{
+			Phase:       v1alpha1.PhaseExpired,
+			DeleteAfter: &metav1.Time{Time: deleteAfter},
+			Conditions:  []metav1.Condition{{Type: v1alpha1.ConditionExpired, Status: metav1.ConditionTrue, Reason: reason}},
+		}}
+	}
+	tests := []struct {
+		name string
+		ga   *v1alpha1.GPUReservation
+		want string
+	}{
+		{"reserved", &v1alpha1.GPUReservation{Status: v1alpha1.GPUReservationStatus{Phase: v1alpha1.PhaseReserved}}, ""},
+		{"in the expired grace", expired(now.Add(time.Hour), v1alpha1.ReasonDurationElapsed), ""},
+		{"at the deletion date", expired(now, v1alpha1.ReasonDurationElapsed), ClosedExpired},
+		{"past the deletion date", expired(now.Add(-time.Hour), v1alpha1.ReasonDurationElapsed), ClosedExpired},
+		{"released for inactivity", expired(now.Add(time.Hour), v1alpha1.ReasonIdleReleased), ClosedIdleReleased},
+		{"released for inactivity, past the date", expired(now.Add(-time.Hour), v1alpha1.ReasonIdleReleased), ClosedIdleReleased},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := LifetimeRequestClosed(tt.ga, now); got != tt.want {
+				t.Errorf("LifetimeRequestClosed = %q, want %q", got, tt.want)
+			}
+		})
+	}
+	if !IdleReleased(tests[4].ga) || IdleReleased(tests[1].ga) {
+		t.Error("IdleReleased tells a release for inactivity from an expiry wrongly")
+	}
+}
+
 // TestLifetimeActive: only kind Lifetime, approved, with the condition
 // Lifetime True is an active Lifetime; every other combination is Timed.
 func TestLifetimeActive(t *testing.T) {

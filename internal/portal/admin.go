@@ -365,7 +365,7 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 		v := s.assignmentView(a, true, info.level, info.timed, now, cat)
 		// An assignment that lost its team access cannot be renewed
 		// (assignmentView); the reason names the namespace's team now.
-		v.CanMakeLifetime = switchable(a)
+		v.CanMakeLifetime = switchable(a, now)
 		v.AccessWithdrawn = accessWithdrawn(a, info.team)
 		if v.AccessWithdrawn != "" {
 			v.AccessReason = meta.FindStatusCondition(a.Status.Conditions, v1alpha1.ConditionTeamAccess).Reason
@@ -379,7 +379,7 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 		// The maintenance sentence once, as the Problem (decision 42).
 		v.MaintenanceHold = withoutDate(v.MaintenanceHold, v.ExpiresText)
 		v.Holds = slices.DeleteFunc(v.Holds, func(h string) bool { return h != "" && h == v.MaintenanceHold })
-		row := reservationRow{AssignmentView: v, PoolSlice: poolSlice(a, v.PoolTitle, v.WholeCard), Decide: waitingDecision(a)}
+		row := reservationRow{AssignmentView: v, PoolSlice: poolSlice(a, v.PoolTitle, v.WholeCard), Decide: waitingDecision(a, now)}
 		row.Problem, row.ProblemText = adminProblem(a, &v)
 		if row.Problem == "Idle" || row.Problem == "Release scheduled" {
 			row.ProblemText = "" // the panel's Usage state says it (round 6)
@@ -399,7 +399,7 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 	}
 	// The requests waiting, from the list this page reads anyway; the badge
 	// and the bell take the count from the cache render fills.
-	page.Tiles = adminTiles(list.Items, s.setApprovalsWaiting(countUndecided(list.Items)), inv, page.SourceDown != "")
+	page.Tiles = adminTiles(list.Items, s.setApprovalsWaiting(countUndecided(list.Items, s.now())), inv, page.SourceDown != "")
 	data.AdminA, data.Live = page, s.pageVersion(r, id)
 	s.render(w, r, "admin", data)
 }

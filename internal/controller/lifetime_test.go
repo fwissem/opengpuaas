@@ -308,7 +308,7 @@ func TestApplyLifetime(t *testing.T) {
 		reader.pools[0].Spec.Default = false // closed since this reconcile read the access
 		rules := poolRulesState{team: "gate-team", settings: r.teamPublisher.Settings(), rank: pools.AnyLevel,
 			access: pools.Access{Pool: "gate.example.com", Open: true, LifetimeLimit: resource.MustParse("40Gi")}}
-		out, err := r.applyLifetime(ctx, ga, "", rules)
+		out, err := r.applyLifetime(ctx, ga, "", rules, time.Now())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -339,13 +339,91 @@ func TestApplyLifetime(t *testing.T) {
 			t.Errorf("events %q, want the decision's and the activation's", ev)
 		}
 	})
+
+	// Decision 77: a request not active is closed, once, when its
+	// reservation is released for inactivity or its Expired grace ends; in
+	// the grace it stays open.
+	expiredAt := func(ga *v1alpha1.GPUReservation, deleteAfter time.Duration, reason string) {
+		ga.Status.Phase = v1alpha1.PhaseExpired
+		ga.Status.DeleteAfter = &metav1.Time{Time: time.Now().Add(deleteAfter)}
+		setCondition(ga, v1alpha1.ConditionExpired, metav1.ConditionTrue, reason, "ended")
+	}
+	// What a reconcile does with the request: applyLifetime, then the close.
+	reconcileLifetime := func(t *testing.T, r *GPUReservationReconciler, ga *v1alpha1.GPUReservation) lifetimeOutcome {
+		t.Helper()
+		out := applyLifetimeOf(t, r, ga, "")
+		r.closeLifetimeRequest(ga, time.Now())
+		return out
+	}
+	for _, tc := range []struct {
+		name, reason, want string
+		approved           bool
+	}{
+		{"pending, released for inactivity", v1alpha1.ReasonIdleReleased, "Lifetime request closed: released for inactivity", false},
+		{"pending, past its Expired grace", v1alpha1.ReasonDurationElapsed, "Lifetime request closed: expired", false},
+		{"approved, released for inactivity", v1alpha1.ReasonIdleReleased, "Lifetime request closed: released for inactivity", true},
+		{"approved, past its Expired grace", v1alpha1.ReasonDurationElapsed, "Lifetime request closed: expired", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ga := request()
+			if tc.approved {
+				approve(ga)
+			}
+			expiredAt(ga, -time.Second, tc.reason)
+			r, rec := lifetimeReconciler("40Gi", *ga)
+			for range 3 { // every reconcile until its deletion
+				if out := reconcileLifetime(t, r, ga); out.activated {
+					t.Fatal("a closed request was activated")
+				}
+			}
+			c := lifetimeOf(ga)
+			if c == nil || c.Status != metav1.ConditionFalse || c.Reason != v1alpha1.ReasonRequestClosed || c.Message != tc.want {
+				t.Errorf("Lifetime = %+v, want False/%s %q", c, v1alpha1.ReasonRequestClosed, tc.want)
+			}
+			ev := recorded(rec)
+			if n := countPrefix(ev, corev1.EventTypeNormal+" "+v1alpha1.ReasonRequestClosed+" "+tc.want); n != 1 || len(ev) != 1 {
+				t.Errorf("events %q, want one Normal %s", ev, v1alpha1.ReasonRequestClosed)
+			}
+			if ga.Status.Phase != v1alpha1.PhaseExpired || ga.Status.DeleteAfter == nil {
+				t.Errorf("closing changed the expiry: %s", describe(ga))
+			}
+		})
+	}
+
+	t.Run("pending in its Expired grace stays open", func(t *testing.T) {
+		ga := request()
+		expiredAt(ga, time.Hour, v1alpha1.ReasonDurationElapsed)
+		r, rec := lifetimeReconciler("40Gi", *ga)
+		reconcileLifetime(t, r, ga)
+		if c := lifetimeOf(ga); c == nil || c.Reason != v1alpha1.ReasonAwaitingApproval {
+			t.Errorf("Lifetime = %+v, want AwaitingApproval in the grace", c)
+		}
+		if ev := recorded(rec); len(ev) != 0 {
+			t.Errorf("events %q, want none", ev)
+		}
+	})
+
+	t.Run("refused, released for inactivity, keeps its refusal", func(t *testing.T) {
+		ga := request()
+		ga.Spec.Approval = &v1alpha1.Approval{Decision: v1alpha1.DecisionRefused, By: "admin", Reason: "no"}
+		setCondition(ga, v1alpha1.ConditionLifetime, metav1.ConditionFalse, v1alpha1.ReasonApprovalRefused, "Lifetime refused: no")
+		expiredAt(ga, -time.Second, v1alpha1.ReasonIdleReleased)
+		r, rec := lifetimeReconciler("40Gi", *ga)
+		reconcileLifetime(t, r, ga)
+		if c := lifetimeOf(ga); c == nil || c.Reason != v1alpha1.ReasonApprovalRefused {
+			t.Errorf("Lifetime = %+v, want the refusal kept", c)
+		}
+		if ev := recorded(rec); len(ev) != 0 {
+			t.Errorf("events %q, want none", ev)
+		}
+	})
 }
 
 // applyLifetimeOf runs applyLifetime with no rule broken and the access of
 // the reconciler's pool to team gate-team.
 func applyLifetimeOf(t *testing.T, r *GPUReservationReconciler, ga *v1alpha1.GPUReservation, blocked string) lifetimeOutcome {
 	t.Helper()
-	out, err := r.applyLifetime(context.Background(), ga, blocked, lifetimeRules(t, r, ga.Spec.Pool, "gate-team"))
+	out, err := r.applyLifetime(context.Background(), ga, blocked, lifetimeRules(t, r, ga.Spec.Pool, "gate-team"), time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -642,6 +720,39 @@ func TestLifetimeActivatedNeverExpires(t *testing.T) {
 	wantNeverExpires(t, waitForAssignment(t, late, "active and Reserved", func(g *v1alpha1.GPUReservation) bool {
 		return reservation.LifetimeActive(g) && g.Status.Phase == v1alpha1.PhaseReserved
 	}))
+}
+
+// TestLifetimeRequestClosedWhenExpired (decision 77): a request awaiting
+// approval stays open in its Expired grace; once the deletion date has
+// passed it is closed with the reason (Lifetime=False/RequestClosed) and one
+// Normal event, then deleted.
+func TestLifetimeRequestClosedWhenExpired(t *testing.T) {
+	testReconciler.setExpiryGrace(time.Hour)
+	t.Cleanup(func() { testReconciler.setExpiryGrace(DefaultExpiryGrace) })
+	ns := newNamespace(t, true)
+	ga := reserve(t, createAssignment(t, ns, "closes", time.Hour, lifetimeKind))
+	waitLifetime(t, ga, metav1.ConditionFalse, v1alpha1.ReasonAwaitingApproval)
+	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUReservation) {
+		g.Spec.Duration = &metav1.Duration{Duration: time.Second}
+	}); err != nil {
+		t.Fatalf("shorten the duration: %v", err)
+	}
+	got := waitForAssignment(t, ga, "phase Expired with a deletion date", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.Phase == v1alpha1.PhaseExpired && g.Status.DeleteAfter != nil
+	})
+	if !hasCondition(got, v1alpha1.ConditionLifetime, metav1.ConditionFalse, v1alpha1.ReasonAwaitingApproval) {
+		t.Errorf("in its Expired grace: %s, want the request still open (AwaitingApproval)", describe(got))
+	}
+
+	// The grace ends: grace 0 so the date moved to now stays (a grace keeps
+	// moving it later).
+	testReconciler.setExpiryGrace(0)
+	setDeleteAfter(t, ga, time.Now().Add(-time.Second))
+	waitForEvent(t, ga, corev1.EventTypeNormal, v1alpha1.ReasonRequestClosed)
+	waitForAssignmentGone(t, ga)
+	if n := countEvents(t, ga, corev1.EventTypeNormal, v1alpha1.ReasonRequestClosed); n != 1 {
+		t.Errorf("%s events = %d, want 1", v1alpha1.ReasonRequestClosed, n)
+	}
 }
 
 // TestLifetimeLimitZeroWaits: approved with no lifetime limit (0), the
