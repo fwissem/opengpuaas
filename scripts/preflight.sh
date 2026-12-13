@@ -939,22 +939,32 @@ check_device_plugin() { # drivers: the pool drivers, comma-separated, empty for 
 }
 
 # 24. The parameter ConfigMap of gpureservation-policy (decision 67, audit
-# R-2). The binding reads it with parameterNotFoundAction: Deny, so once the
-# policy is bound a missing ConfigMap refuses every GPUReservation create
-# and update in the cluster. Read from the binding's paramRef, so it holds
+# R-2). The binding gpureservation-policy reads it for creates with
+# parameterNotFoundAction: Deny, so once the policy is bound a missing
+# ConfigMap refuses every GPUReservation create in the cluster; the binding
+# gpureservation-policy-updates reads the same ConfigMap for updates with
+# Allow, and gpureservation-static-policy, with no parameters, judges them
+# without it (decision 79). Read from the binding's paramRef, so it holds
 # for any overlay and for the operator's install alike. Before the install
-# (no binding) there is nothing to check. Once installed, the binding of
-# policy-params-protection must be there too (without it the parameters are
-# unguarded), and the break-glass label opengpuaas.io/allow-delete=true
-# left on the ConfigMap warns. When install.sh runs the preflight
-# (PREFLIGHT_INSTALLING=1) a missing ConfigMap or guard binding only warns,
-# since that install re-creates them.
+# (no binding) there is nothing to check. Once installed, the two bindings
+# must read the same ConfigMap, creates with Deny and updates with Allow
+# (an updates binding that reads another one turns the update rules off for
+# good), the binding of gpureservation-static-policy and that of
+# policy-params-protection must be there too (without the latter the
+# parameters are unguarded), and the break-glass label
+# opengpuaas.io/allow-delete=true left on the ConfigMap warns. When
+# install.sh runs the preflight (PREFLIGHT_INSTALLING=1) a missing or stale
+# binding, or a missing ConfigMap, only warns, since that install re-applies
+# them.
 check_policy_params() {
-  if ! pp_ref="$(oc get validatingadmissionpolicybinding gpureservation-policy --ignore-not-found -o 'jsonpath={.spec.paramRef.namespace}/{.spec.paramRef.name}' 2>/dev/null)"; then
+  if ! pp_read="$(oc get validatingadmissionpolicybinding gpureservation-policy --ignore-not-found -o 'jsonpath={.spec.paramRef.namespace}/{.spec.paramRef.name} {.spec.paramRef.parameterNotFoundAction} {.spec.matchResources.resourceRules[*].operations[*]}' 2>/dev/null)"; then
     warn "policy parameters: cannot read the binding gpureservation-policy"
     return
   fi
-  pp_ref="$(printf '%s' "$pp_ref" | tr -d '\r')"
+  pp_read="$(printf '%s' "$pp_read" | tr -d '\r')"
+  pp_ref="${pp_read%% *}"
+  pp_create="${pp_read#"$pp_ref"}"
+  pp_create="${pp_create# }"
   if [ -z "$pp_ref" ]; then
     pass "policy parameters: gpureservation-policy is not bound yet (not installed); the install creates its ConfigMap"
     return
@@ -975,6 +985,40 @@ check_policy_params() {
   else
     fail "policy parameters: the binding policy-params-protection is missing: the parameters of gpureservation-policy are unguarded (any writer of ConfigMaps in $pp_ns may change or delete them). Run scripts/install.sh with your overlay again; the operator re-creates it by itself"
   fi
+  # The bindings of decision 79: a fault fails, or warns while install.sh
+  # runs, which re-applies them.
+  pp_bad=0
+  pp_stale() {
+    pp_bad=1
+    if [ "${PREFLIGHT_INSTALLING:-}" = 1 ]; then
+      warn "policy parameters: $1: this install re-applies it"
+    else
+      fail "policy parameters: $1. Run scripts/install.sh with your overlay again; the operator re-applies it by itself"
+    fi
+  }
+  if [ "$pp_create" != "Deny CREATE" ]; then
+    pp_stale "the binding gpureservation-policy has parameterNotFoundAction and operations '$pp_create', want 'Deny CREATE' (decision 79)"
+  fi
+  if ! pp_upd="$(oc get validatingadmissionpolicybinding gpureservation-policy-updates --ignore-not-found -o 'jsonpath={.spec.paramRef.namespace}/{.spec.paramRef.name} {.spec.paramRef.parameterNotFoundAction} {.spec.matchResources.resourceRules[*].operations[*]}' 2>/dev/null)"; then
+    warn "policy parameters: cannot read the binding gpureservation-policy-updates"
+    pp_bad=1
+  else
+    pp_upd="$(printf '%s' "$pp_upd" | tr -d '\r')"
+    if [ -z "$pp_upd" ]; then
+      pp_stale "the binding gpureservation-policy-updates is missing: gpureservation-policy no longer judges GPUReservation updates (renewals within the level maximum, team and level)"
+    elif [ "$pp_upd" != "$pp_ref Allow UPDATE" ]; then
+      pp_stale "the binding gpureservation-policy-updates is '$pp_upd', want '$pp_ref Allow UPDATE': reading another ConfigMap than gpureservation-policy, its parameterNotFoundAction Allow turns the update rules off for good"
+    fi
+  fi
+  if ! pp_static="$(oc get validatingadmissionpolicybinding gpureservation-static-policy --ignore-not-found -o name 2>/dev/null)"; then
+    warn "policy parameters: cannot read the binding gpureservation-static-policy"
+    pp_bad=1
+  elif [ -z "$(printf '%s' "$pp_static" | tr -d '\r')" ]; then
+    pp_stale "the binding gpureservation-static-policy is missing: nothing judges who removes or adds the finalizers of a GPUReservation, decides a Lifetime request, sets Reclaim now or changes the requester"
+  fi
+  if [ "$pp_bad" -eq 0 ]; then
+    pass "policy parameters: gpureservation-policy judges creates (Deny) and updates (Allow) with $pp_ref, beside gpureservation-static-policy"
+  fi
   if ! pp_found="$(oc -n "$pp_ns" get configmap "$pp_name" --ignore-not-found -o 'jsonpath={.metadata.name}{" "}{.metadata.labels.opengpuaas\.io/allow-delete}' 2>/dev/null)"; then
     warn "policy parameters: cannot read the ConfigMap $pp_ns/$pp_name"
   elif [ -n "$(printf '%s' "$pp_found" | tr -d '\r')" ]; then
@@ -985,9 +1029,9 @@ check_policy_params() {
       pass "policy parameters: ConfigMap $pp_ns/$pp_name is there, guarded by policy-params-protection"
     fi
   elif [ "${PREFLIGHT_INSTALLING:-}" = 1 ]; then
-    warn "policy parameters: ConfigMap $pp_ns/$pp_name is missing: every GPUReservation create and update is refused until this install re-creates it"
+    warn "policy parameters: ConfigMap $pp_ns/$pp_name is missing: every GPUReservation create is refused until this install re-creates it"
   else
-    fail "policy parameters: ConfigMap $pp_ns/$pp_name is missing: gpureservation-policy refuses every GPUReservation create and update (parameterNotFoundAction: Deny). Run scripts/install.sh with your overlay again; the operator re-creates it by itself"
+    fail "policy parameters: ConfigMap $pp_ns/$pp_name is missing: gpureservation-policy refuses every GPUReservation create (parameterNotFoundAction: Deny) and judges no update. Run scripts/install.sh with your overlay again; the operator re-creates it by itself"
   fi
 }
 
@@ -1334,6 +1378,9 @@ if [ -n "$rendered" ]; then
     /^kind: Namespace$/ {k=1; next}
     k && /^  name:/ {print $2; exit}')"
 fi
+# The monitoring mode (decision 84): user-workload when the overlay has
+# deploy/components/user-workload-monitoring (checks 11 and 12).
+monitoring="$(printf '%s\n' "$rendered" | awk '/^---$/ {k=0} /^kind: Namespace$/ {k=1} k && /^    opengpuaas\.io\/monitoring: / {print $2; exit}')"
 if [ -n "$ns" ]; then
   if oc get namespace "$ns" >/dev/null 2>&1; then
     found="$(oc -n "$ns" get deployments -o name 2>/dev/null | tr '\n' ' ')"
@@ -1372,8 +1419,57 @@ fi
 # platform Prometheus prometheus-k8s in openshift-monitoring. A warning only:
 # without it the install works, nothing is scraped, and the overlay's
 # ServiceMonitors fail to apply if their API is missing.
+# With deploy/components/user-workload-monitoring (decision 84), the
+# user-workload Prometheus scrapes instead, and these FAIL:
+#  a. user workload monitoring is not enabled (enableUserWorkload: true in
+#     openshift-monitoring/cluster-monitoring-config) or its Prometheus
+#     openshift-user-workload-monitoring/user-workload does not exist yet;
+#  b. the namespace, when it exists, carries openshift.io/cluster-monitoring=true
+#     (a WARN under install.sh, which removes it) or
+#     openshift.io/user-monitoring=false: user workload monitoring ignores it;
+#  c. the scraper's token Secret, when it exists, holds no token (its length
+#     is read, never the token); a WARN while it does not exist yet.
 mon_api="$(oc api-resources --api-group=monitoring.coreos.com -o name 2>/dev/null)"
-if ! printf '%s\n' "$mon_api" | grep -q '^servicemonitors\.'; then
+if [ "$monitoring" = user-workload ]; then
+  uwm_why=""
+  uwm_cfg="$(oc -n openshift-monitoring get configmap cluster-monitoring-config -o 'jsonpath={.data.config\.yaml}' 2>/dev/null | tr -d '\r')"
+  if ! printf '%s\n' "$uwm_cfg" | grep -Eq '^enableUserWorkload:[[:space:]]*true[[:space:]]*$'; then
+    uwm_why="enableUserWorkload is not true in the ConfigMap openshift-monitoring/cluster-monitoring-config, or it cannot be read"
+  elif ! oc -n openshift-user-workload-monitoring get prometheus user-workload -o name >/dev/null 2>&1; then
+    uwm_why="no Prometheus openshift-user-workload-monitoring/user-workload yet (or not readable): it starts a few minutes after enableUserWorkload is set"
+  fi
+  if [ -n "$uwm_why" ]; then
+    fail "user workload monitoring is not enabled ($uwm_why): the overlay has deploy/components/user-workload-monitoring, so nothing would scrape the controller and the portal. A cluster administrator enables it once: oc -n openshift-monitoring edit configmap cluster-monitoring-config, with enableUserWorkload: true in data.config.yaml (create the ConfigMap if it does not exist; docs/install.md, \"Monitoring\")"
+  else
+    pass "user workload monitoring enabled (Prometheus openshift-user-workload-monitoring/user-workload); it scrapes the controller and the portal"
+  fi
+  if [ -n "$ns" ] && oc get namespace "$ns" >/dev/null 2>&1; then
+    uwm_ns="$(oc get namespace "$ns" -o 'jsonpath=platform={.metadata.labels.openshift\.io/cluster-monitoring} user={.metadata.labels.openshift\.io/user-monitoring}' 2>/dev/null | tr -d '\r')"
+    uwm_bad=0
+    case "$uwm_ns" in
+      *"platform=true "*)
+        uwm_bad=1
+        if [ "${PREFLIGHT_INSTALLING:-0}" = 1 ]; then
+          warn "namespace $ns carries openshift.io/cluster-monitoring=true, which user workload monitoring ignores: install.sh removes it"
+        else
+          fail "namespace $ns carries openshift.io/cluster-monitoring=true, reserved for platform namespaces: user workload monitoring ignores it. Remove it (oc label namespace $ns openshift.io/cluster-monitoring-), or run scripts/install.sh, which does"
+        fi ;;
+    esac
+    case "$uwm_ns" in
+      *"user=false") uwm_bad=1; fail "namespace $ns carries openshift.io/user-monitoring=false: user workload monitoring ignores it. Remove the label (oc label namespace $ns openshift.io/user-monitoring-)" ;;
+    esac
+    [ "$uwm_bad" -eq 0 ] && pass "namespace $ns is scraped by user workload monitoring (no platform label, not opted out)"
+    # The token, by its length only: it never reaches the output.
+    uwm_sec=opengpuaas-metrics-scraper-token
+    if ! oc -n "$ns" get secret "$uwm_sec" -o name >/dev/null 2>&1; then
+      warn "the scraper's token Secret $ns/$uwm_sec does not exist yet (the install creates it): run the preflight again after the install"
+    elif [ "$(oc -n "$ns" get secret "$uwm_sec" -o 'jsonpath={.data.token}' 2>/dev/null | wc -c | tr -d ' ')" -gt 0 ]; then
+      pass "the scraper's token Secret $ns/$uwm_sec holds a token"
+    else
+      fail "the scraper's token Secret $ns/$uwm_sec holds no token: the token controller has not filled it, so the user-workload Prometheus cannot scrape (oc -n $ns describe secret $uwm_sec)"
+    fi
+  fi
+elif ! printf '%s\n' "$mon_api" | grep -q '^servicemonitors\.'; then
   warn "the ServiceMonitor API (monitoring.coreos.com) is not served: no monitoring stack; the overlay's ServiceMonitors will not apply, remove deploy/base/monitoring from it"
 elif oc -n openshift-monitoring get prometheus k8s -o name >/dev/null 2>&1; then
   pass "platform monitoring present (Prometheus openshift-monitoring/k8s); it scrapes the controller and the portal"
@@ -1386,14 +1482,19 @@ fi
 # ServiceMonitors, PodMonitors and PrometheusRules from it, and the
 # ClusterRoles admin and edit may create those: whoever holds them there can
 # make the platform Prometheus send its ServiceAccount token to a target of
-# their choosing. Only cluster administrators may hold them in it.
+# their choosing. Only cluster administrators may hold them in it. With user
+# workload monitoring (decision 84) the platform token is out of reach, and
+# the warning names what admin and edit give there instead: a read of the
+# scraper's token Secret.
 if [ -n "$ns" ] && oc get namespace "$ns" >/dev/null 2>&1; then
   rb="$(oc -n "$ns" get rolebindings -o 'jsonpath={range .items[?(@.roleRef.kind=="ClusterRole")]}{.roleRef.name}{" "}{.metadata.name}{":"}{range .subjects[*]}{" "}{.kind}{"/"}{.name}{end}{"\n"}{end}' 2>/dev/null)"
   if [ $? -ne 0 ]; then
     warn "cannot list the RoleBindings of namespace $ns to check who holds admin or edit in it"
   else
     writers="$(printf '%s\n' "$rb" | tr -d '\r' | awk '($1 == "admin" || $1 == "edit") && NF > 2 {$1 = $1 " via"; print}' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
-    if [ -n "$writers" ]; then
+    if [ -n "$writers" ] && [ "$monitoring" = user-workload ]; then
+      warn "namespace $ns grants admin or edit ($writers): they can read the scraper's token Secret opengpuaas-metrics-scraper-token (whose only right is get on /metrics) and create monitoring objects the user-workload Prometheus loads; keep the namespace dedicated and these roles with cluster administrators"
+    elif [ -n "$writers" ]; then
       warn "namespace $ns grants admin or edit ($writers): the cluster-monitoring label lets them make the platform Prometheus send its token to a target they choose; keep the namespace dedicated and these roles with cluster administrators"
     else
       pass "no RoleBinding grants admin or edit in namespace $ns"

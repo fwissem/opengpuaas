@@ -41,6 +41,7 @@ var policySettings = map[string][]string{
 	"allocation-pod-write-protection":     {"controllerServiceAccount"},
 	"pod-access-protection":               {"controllerServiceAccount"},
 	"gpureservation-policy":               nil,
+	"gpureservation-static-policy":        {"controllerServiceAccount", "portalServiceAccount"},
 	"gpureservation-pool-policy":          nil,
 	"gpureservation-team-policy":          {"teamLabel"},
 	"gpureservation-orphan-delete":        nil,
@@ -188,6 +189,9 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 		billing.ParamRetentionMonths: "13",  // billing.DefaultRetentionMonths
 		// The churn limit (decision 32): reservation.DefaultCreationsPerHour.
 		reservation.ParamCreationsPerHour: "30",
+		// Decision 85: both off, today's behaviour.
+		billing.ParamPauseWhileCardUnhealthy: "false",
+		reservation.ParamDurationFrom:        reservation.DurationFromCreation,
 		// The MIG mode (decision 26): Static, the default, unacknowledged.
 		inventory.ParamMIGMode:                          string(inventory.ModeStatic),
 		inventory.ParamMIGTechnologyPreviewAcknowledged: "false",
@@ -702,6 +706,91 @@ func TestPolicyRenewalGuardsDuration(t *testing.T) {
 		// evaluate, so durationChanged compares presence first.
 		if e, ok := vars["durationChanged"]; ok && !strings.Contains(e, "has(object.spec.duration) != has(oldObject.spec.duration)") {
 			t.Errorf("%s: durationChanged = %q, want the presence of both durations compared first", name, e)
+		}
+	}
+}
+
+// TestParamsPolicyBindings (decision 79): gpureservation-policy, which reads
+// the parameter ConfigMap, is bound twice to the same ConfigMap: for creates
+// with parameterNotFoundAction Deny, for updates with Allow, so a missing
+// ConfigMap refuses every new reservation but no update, the release
+// finalizer's removal included. Every identity rule is in
+// gpureservation-static-policy, which takes no parameters and therefore
+// holds without the ConfigMap; gpureservation-policy judges no identity.
+func TestParamsPolicyBindings(t *testing.T) {
+	dir := filepath.Join("..", "..", "deploy", "base", "policies")
+	objs, err := decodeManifests(filepath.Join(dir, "gpureservation-policy.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]struct {
+		op     admissionregistrationv1.OperationType
+		action admissionregistrationv1.ParameterNotFoundActionType
+	}{
+		"gpureservation-policy":         {admissionregistrationv1.Create, admissionregistrationv1.DenyAction},
+		"gpureservation-policy-updates": {admissionregistrationv1.Update, admissionregistrationv1.AllowAction},
+	}
+	var refs []admissionregistrationv1.ParamRef
+	for _, o := range objs {
+		switch o := o.(type) {
+		case *admissionregistrationv1.ValidatingAdmissionPolicy:
+			exprs := []string{}
+			for _, v := range o.Spec.Variables {
+				exprs = append(exprs, v.Expression)
+			}
+			for _, v := range o.Spec.Validations {
+				exprs = append(exprs, v.Expression, v.MessageExpression)
+			}
+			for _, e := range exprs {
+				if strings.Contains(e, "request.userInfo") || strings.Contains(e, "authorizer") {
+					t.Errorf("gpureservation-policy judges an identity (%q): that rule belongs in gpureservation-static-policy", e)
+				}
+			}
+		case *admissionregistrationv1.ValidatingAdmissionPolicyBinding:
+			w, ok := want[o.Name]
+			if !ok {
+				t.Errorf("unexpected binding %s", o.Name)
+				continue
+			}
+			delete(want, o.Name)
+			if o.Spec.PolicyName != "gpureservation-policy" || o.Spec.ParamRef == nil || o.Spec.ParamRef.ParameterNotFoundAction == nil ||
+				*o.Spec.ParamRef.ParameterNotFoundAction != w.action {
+				t.Errorf("binding %s: policy %s, paramRef %+v, want gpureservation-policy and parameterNotFoundAction %s", o.Name, o.Spec.PolicyName, o.Spec.ParamRef, w.action)
+				continue
+			}
+			refs = append(refs, *o.Spec.ParamRef)
+			mr := o.Spec.MatchResources
+			if mr == nil || len(mr.ResourceRules) != 1 || !slices.Equal(mr.ResourceRules[0].Operations, []admissionregistrationv1.OperationType{w.op}) ||
+				!slices.Equal(mr.ResourceRules[0].APIGroups, []string{v1alpha1.GroupVersion.Group}) || !slices.Equal(mr.ResourceRules[0].Resources, []string{"gpureservations"}) {
+				t.Errorf("binding %s: matchResources %+v, want gpureservations %s only", o.Name, mr, w.op)
+			}
+		}
+	}
+	for name := range want {
+		t.Errorf("no binding %s", name)
+	}
+	if len(refs) == 2 && (refs[0].Name != refs[1].Name || refs[0].Namespace != refs[1].Namespace) {
+		t.Errorf("the two bindings read different parameters: %s/%s and %s/%s", refs[0].Namespace, refs[0].Name, refs[1].Namespace, refs[1].Name)
+	}
+
+	objs, err = decodeManifests(filepath.Join(dir, "gpureservation-static-policy.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range objs {
+		switch o := o.(type) {
+		case *admissionregistrationv1.ValidatingAdmissionPolicy:
+			mc := o.Spec.MatchConstraints
+			if o.Spec.ParamKind != nil || o.Spec.FailurePolicy == nil || *o.Spec.FailurePolicy != admissionregistrationv1.Fail ||
+				mc == nil || len(mc.ResourceRules) != 1 || !slices.Equal(mc.ResourceRules[0].Resources, []string{"gpureservations"}) ||
+				!slices.Equal(mc.ResourceRules[0].Operations, []admissionregistrationv1.OperationType{admissionregistrationv1.Create, admissionregistrationv1.Update}) {
+				t.Errorf("gpureservation-static-policy: paramKind %v, failurePolicy %v, matchConstraints %+v; want no parameters, Fail, gpureservations CREATE and UPDATE",
+					o.Spec.ParamKind, o.Spec.FailurePolicy, mc)
+			}
+		case *admissionregistrationv1.ValidatingAdmissionPolicyBinding:
+			if o.Spec.ParamRef != nil || o.Spec.PolicyName != "gpureservation-static-policy" {
+				t.Errorf("binding %s: policy %s, paramRef %+v; want gpureservation-static-policy, no parameters", o.Name, o.Spec.PolicyName, o.Spec.ParamRef)
+			}
 		}
 	}
 }

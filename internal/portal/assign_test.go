@@ -1935,6 +1935,28 @@ func TestExtendExpired(t *testing.T) {
 	}
 }
 
+// TestExtendExpiredFromReserved (decision 85): an expired reservation whose
+// duration counts from its first reservation (status.reservedAt, 23h after
+// its creation) ended an hour ago, not a day ago: the form asks for one day
+// at least, and one day is accepted.
+func TestExtendExpiredFromReserved(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	now := s.clk.Now()
+	late := reservedAssignment("team-b", "late", now.Add(-48*time.Hour), now.Add(-24*time.Hour)) // 24h
+	reservedAt := metav1.NewTime(now.Add(-25 * time.Hour))
+	expires := metav1.NewTime(reservedAt.Add(24 * time.Hour))
+	late.Status.ReservedAt, late.Status.ExpiresAt = &reservedAt, &expires
+	late.Status.Phase, late.Status.Consumers = v1alpha1.PhaseExpired, nil
+	s.kube.put(late)
+	if block := assignmentOf(t, namespacesBody(t, s), "team-b", "late"); !strings.Contains(block, `name="days" value="2" min="1" max="6"`) {
+		t.Errorf("the form does not propose 1 day to reach now plus the default day:\n%s", block)
+	}
+	if rec := s.postForm(t, "/namespaces/team-b/assignments/late/extend", "alice", extendForm(s.kube.get("team-b", "late"), "1"), true); rec.Code != http.StatusSeeOther {
+		t.Errorf("1 day: %d %s", rec.Code, textOf(rec.Body.String()))
+	}
+}
+
 // TestExtendUnreadableSettings (7k5 review, code-review 4): an extension
 // while the service levels cannot be read answers 503, not "no level".
 func TestExtendUnreadableSettings(t *testing.T) {

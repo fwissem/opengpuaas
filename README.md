@@ -64,6 +64,8 @@ make e2e       # end-to-end tests against the cluster in KUBECONFIG, on static M
 make e2e-dynamic # the whole suite on dynamic MIG (switches the cluster with make sim-mode, then back to static)
 ```
 
+While the suite runs, no assignment from outside it (a demo assignment, a leftover) may sit on the simulated second pool `gpu-b.example.com`: it has one card, and the scenarios that need it free fail at once, naming the claim that holds it.
+
 `make help` lists all targets. The image repository used by the project is `quay.io/fer_wissem/opengpuaas`.
 
 ## Licence

@@ -8,6 +8,8 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
+
+	"github.com/fwissem/opengpuaas/internal/notify"
 )
 
 var descName = regexp.MustCompile(`fqName: "([^"]+)"`)
@@ -24,6 +26,7 @@ func TestMetricNames(t *testing.T) {
 		billingMetrics, billingRecordWrites, billingWriteFailures, billingRecordsRetired, billingOrphansClosed, billingSplitsExhausted,
 		requestsRejectedByPool, requestsWaited, demandMetrics, waitlistMetrics, historyWrites, historyBytes, reconcileConflicts,
 		policyParamsPresent}
+	collectors = append(collectors, notify.Collectors()...)
 	var want []string
 	for _, c := range collectors {
 		ch := make(chan *prometheus.Desc, 64) // Describe blocks on a full channel

@@ -197,6 +197,11 @@ type OpenGPUaaSSpec struct {
 	// +optional
 	Activity OpenGPUaaSActivity `json:"activity,omitempty"`
 
+	// Monitoring sets which Prometheus scrapes the controller and the
+	// portal (decision 84).
+	// +optional
+	Monitoring OpenGPUaaSMonitoring `json:"monitoring,omitempty"`
+
 	// MIG sets the cluster's MIG mode (decision 26): Static, the supported
 	// default, or Dynamic, a Technology Preview accepted only with
 	// technologyPreviewAcknowledged. The operator writes it into the policy
@@ -223,6 +228,11 @@ type OpenGPUaaSSpec struct {
 	// application namespace before creating this resource.
 	// +optional
 	Secrets OpenGPUaaSSecrets `json:"secrets,omitempty"`
+
+	// MaintenanceWebhook posts the maintenance warnings of the pools to a
+	// webhook (decision 87). Off unless secret is set.
+	// +optional
+	MaintenanceWebhook OpenGPUaaSMaintenanceWebhook `json:"maintenanceWebhook,omitempty"`
 
 	// Resources override the requests and limits of each component.
 	// +optional
@@ -319,6 +329,35 @@ type OpenGPUaaSActivity struct {
 	Namespace string `json:"namespace,omitempty"`
 }
 
+// OpenGPUaaSMonitoring sets the monitoring stack that scrapes the
+// application (decision 84).
+type OpenGPUaaSMonitoring struct {
+	// Mode is Platform (the default when empty: the platform Prometheus
+	// scrapes with its own token, and the namespace carries the label
+	// openshift.io/cluster-monitoring=true) or UserWorkload: the
+	// user-workload Prometheus scrapes with the token Secret of the
+	// ServiceAccount opengpuaas-metrics-scraper, whose only right is get on
+	// /metrics (of any endpoint that authorizes it with a
+	// SubjectAccessReview, the API server's included), and the operator
+	// removes the platform label from the
+	// namespace. UserWorkload needs user workload monitoring enabled by a
+	// cluster administrator; until it is, MonitoringReady is False
+	// (UserWorkloadMonitoringDisabled). The operator does not render the
+	// alerts (deploy/components/alerts).
+	// +optional
+	// +kubebuilder:validation:Enum=Platform;UserWorkload
+	Mode MonitoringMode `json:"mode,omitempty"`
+}
+
+// MonitoringMode is the monitoring stack that scrapes the application.
+type MonitoringMode string
+
+// The values of OpenGPUaaS spec.monitoring.mode.
+const (
+	MonitoringPlatform     MonitoringMode = "Platform"
+	MonitoringUserWorkload MonitoringMode = "UserWorkload"
+)
+
 // ActivitySource is the controller's GPU activity source.
 type ActivitySource string
 
@@ -402,6 +441,16 @@ type OpenGPUaaSBilling struct {
 	// +kubebuilder:validation:Minimum=2
 	// +kubebuilder:validation:Maximum=120
 	RetentionMonths *int32 `json:"retentionMonths,omitempty"`
+
+	// PauseWhileCardUnhealthy, when true, closes the billing interval of a
+	// reservation when its card turns unhealthy (close reason CardUnhealthy)
+	// and opens a new one when it recovers, so the time on a sick card is
+	// not billed; the reservation keeps its card and its end date (decision
+	// 85). Empty: false, the time on a sick card is billed. It applies from
+	// the next card that turns unhealthy. The operator writes it into the
+	// policy parameters (key billingPauseWhileCardUnhealthy).
+	// +optional
+	PauseWhileCardUnhealthy *bool `json:"pauseWhileCardUnhealthy,omitempty"`
 }
 
 // OpenGPUaaSReservations sets the limit on new reservations (decision 32).
@@ -428,6 +477,17 @@ type OpenGPUaaSReservations struct {
 	// +kubebuilder:validation:MaxLength=32
 	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('1s') && duration(self) <= duration('24h')",message="minimumDuration must be from 1s to 24h"
 	MinimumDuration *metav1.Duration `json:"minimumDuration,omitempty"`
+
+	// DurationFrom is where a reservation's duration and its level's
+	// maximum count from: Creation (empty, the default) or Reserved, the
+	// first time it holds a GPU (status.reservedAt), so the time a request
+	// waits does not shorten it (decision 85). A waiting request still
+	// expires at its creation + duration; a reservation that held before
+	// the switch keeps its end date. The operator writes it into the policy
+	// parameters (key reservationDurationFrom).
+	// +optional
+	// +kubebuilder:validation:Enum=Creation;Reserved
+	DurationFrom string `json:"durationFrom,omitempty"`
 }
 
 // IdleRelease switches the release of idle reservations.
@@ -582,6 +642,24 @@ type OpenGPUaaSSecrets struct {
 	// +kubebuilder:validation:MaxLength=253
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
 	OAuthClient string `json:"oauthClient,omitempty"`
+}
+
+// OpenGPUaaSMaintenanceWebhook names the Secret of the maintenance webhook,
+// which the administrator creates in the application namespace with the
+// keys url (https, required), hmac_key (optional, at least 32 bytes: the
+// body is signed), bearer_token (optional) and ca.crt (optional PEM, else
+// the system roots). The operator mounts it read-only and optional into the
+// controller, which reads it at each send and never reads it through the
+// API; a missing Secret sends nothing. The leader controller then posts one
+// JSON per change of a card's maintenance (scheduled, started, cleared)
+// with the pool, card, node, date, a reservation count and team names,
+// never namespaces or users.
+type OpenGPUaaSMaintenanceWebhook struct {
+	// Secret names the Secret; empty (the default): no webhook.
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$`
+	Secret string `json:"secret,omitempty"`
 }
 
 // OpenGPUaaSResources override the requests and limits per component.

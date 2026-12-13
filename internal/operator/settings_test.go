@@ -493,6 +493,35 @@ func TestCreationsPerHourSetting(t *testing.T) {
 	}
 }
 
+// TestRenderBillingAndDurationSettings (decision 85): absent, the billing of
+// a sick card goes on and durations count from the creation (today's
+// behaviour, rendered false and Creation); set, they are rendered as given.
+func TestRenderBillingAndDurationSettings(t *testing.T) {
+	spec := customSpec()
+	spec.Billing.PauseWhileCardUnhealthy, spec.Reservations.DurationFrom = nil, ""
+	for _, tc := range []struct {
+		pause     *bool
+		from      string
+		wantPause string
+		wantFrom  string
+	}{
+		{nil, "", "false", "Creation"},
+		{ptr(false), "Creation", "false", "Creation"},
+		{ptr(true), "Reserved", "true", "Reserved"},
+	} {
+		spec.Billing.PauseWhileCardUnhealthy, spec.Reservations.DurationFrom = tc.pause, tc.from
+		r, err := Render(FromSpec(spec, Images{}))
+		if err != nil {
+			t.Fatalf("render: %v", err)
+		}
+		data := decode[corev1.ConfigMap](t, r.Find("ConfigMap", PolicyParamsConfigMap)).Data
+		if data["billingPauseWhileCardUnhealthy"] != tc.wantPause || data["reservationDurationFrom"] != tc.wantFrom {
+			t.Errorf("%v, %q rendered %q, %q; want %q, %q", tc.pause, tc.from, data["billingPauseWhileCardUnhealthy"],
+				data["reservationDurationFrom"], tc.wantPause, tc.wantFrom)
+		}
+	}
+}
+
 // TestIdleReleaseSettings: absent in the spec, the release is On after 48h;
 // the spec's values are kept; the delay is bounded to 2m-720h; the parameter
 // ConfigMap carries both keys.

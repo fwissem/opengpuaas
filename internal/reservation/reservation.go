@@ -267,9 +267,20 @@ func End(ga *v1alpha1.GPUReservation) (end time.Time, endless bool) {
 	case st.ExpiresAt != nil:
 		return st.ExpiresAt.Time, false
 	case ga.Spec.Duration != nil:
-		return ga.CreationTimestamp.Add(ga.Spec.Duration.Duration), false
+		return DurationAnchor(ga).Add(ga.Spec.Duration.Duration), false
 	}
 	return time.Time{}, true
+}
+
+// DurationAnchor is where the duration and the level maximum of ga count
+// from: status.reservedAt when set (reservationDurationFrom Reserved,
+// decision 85), else the creation. The controller and the portal use it
+// alike, so a page states the end the controller sets.
+func DurationAnchor(ga *v1alpha1.GPUReservation) time.Time {
+	if at := ga.Status.ReservedAt; at != nil {
+		return at.Time
+	}
+	return ga.CreationTimestamp.Time
 }
 
 // HoldsPast reports whether the reservation still holds its device after t

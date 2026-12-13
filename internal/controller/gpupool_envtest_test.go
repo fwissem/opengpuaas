@@ -235,6 +235,99 @@ func TestGPUPoolSizesClearedAfterGrace(t *testing.T) {
 	}
 }
 
+// A pool already seen with sizes keeps them through one empty inventory (a
+// driver pod restarting in a DaemonSet rollout) and loses them only when a
+// second inventory, at least sizesEmptyConfirm later, is still empty.
+func TestGPUPoolSizesKeptThroughOneEmptyInventory(t *testing.T) {
+	f := newStartFixture(t)
+	rec := &statusRecorder{Client: adminClient}
+	f.p.writer = rec
+	ctx := testCtx(t)
+	waitGPUPool(t, testPoolB, "GPUPool published", func(gp *v1alpha1.GPUPool) bool { return sizesAre(gp, "40Gi", "80Gi") })
+	if err := f.p.publish(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// Past the start-up grace, which protects only pools never seen.
+	f.now = f.now.Add(sizesStartupGrace)
+	emptyOnce := func(what string) {
+		t.Helper()
+		f.hide(testPoolB)
+		rec.status = nil
+		if err := f.p.publish(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if st := rec.status[testPoolB]; st != nil {
+			t.Fatalf("%s: one empty inventory wrote the status: %+v", what, st)
+		}
+	}
+	emptyOnce("first loss")
+	if f.graceFire == nil || f.graceAfter != sizesEmptyConfirm {
+		t.Errorf("refresh armed = %v after %v, want one after %v", f.graceFire != nil, f.graceAfter, sizesEmptyConfirm)
+	}
+
+	// The slices come back: the next loss starts over.
+	f.hide()
+	if err := f.p.publish(ctx); err != nil {
+		t.Fatal(err)
+	}
+	f.now = f.now.Add(sizesEmptyConfirm)
+	emptyOnce("loss after the slices came back")
+
+	f.now = f.now.Add(sizesEmptyConfirm)
+	if err := f.p.publish(ctx); err != nil {
+		t.Fatal(err)
+	}
+	st := rec.status[testPoolB]
+	if st == nil {
+		t.Fatal("a second empty inventory wrote nothing")
+	}
+	if len(st.Sizes) != 0 || st.Cards != 0 {
+		t.Errorf("after the second empty inventory: %+v", st)
+	}
+}
+
+// Each pool's empty inventory arms its own refresh: a second pool turning
+// empty later does not stop the first pool's, which would delay its clearing
+// to the second pool's time.
+func TestGPUPoolEmptyConfirmRefreshPerPool(t *testing.T) {
+	f := newStartFixture(t)
+	f.p.writer = &statusRecorder{Client: adminClient}
+	type armed struct {
+		after   time.Duration
+		stopped bool
+	}
+	var refreshes []*armed
+	f.p.armGrace = func(d time.Duration, fn func()) func() {
+		a := &armed{after: d}
+		if d == sizesEmptyConfirm {
+			refreshes = append(refreshes, a)
+		}
+		return func() { a.stopped = true }
+	}
+	ctx := testCtx(t)
+	waitGPUPool(t, testDeviceClass, "GPUPool published", func(gp *v1alpha1.GPUPool) bool { return sizesAre(gp, "20Gi", "80Gi") })
+	waitGPUPool(t, testPoolB, "GPUPool published", func(gp *v1alpha1.GPUPool) bool { return sizesAre(gp, "40Gi", "80Gi") })
+	if err := f.p.publish(ctx); err != nil {
+		t.Fatal(err)
+	}
+	f.now = f.now.Add(sizesStartupGrace)
+	f.hide(testDeviceClass)
+	if err := f.p.publish(ctx); err != nil {
+		t.Fatal(err)
+	}
+	f.now = f.now.Add(sizesEmptyConfirm / 2)
+	f.hide(testDeviceClass, testPoolB)
+	if err := f.p.publish(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(refreshes) != 2 {
+		t.Fatalf("%d refreshes armed after %v, want one per pool turned empty", len(refreshes), sizesEmptyConfirm)
+	}
+	if refreshes[0].stopped {
+		t.Error("the second pool's empty inventory stopped the first pool's refresh")
+	}
+}
+
 // Nothing is written when nothing changed: the object's resourceVersion stays.
 func TestGPUPoolNoWriteWhenUnchanged(t *testing.T) {
 	waitGPUPool(t, testDeviceClass, "GPUPool published", func(gp *v1alpha1.GPUPool) bool { return sizesAre(gp, "20Gi", "80Gi") })

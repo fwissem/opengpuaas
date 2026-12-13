@@ -24,6 +24,23 @@ const (
 	ParamRetentionMonths   = "billingRetentionMonths"
 )
 
+// ParamPauseWhileCardUnhealthy is the policy parameter of OpenGPUaaS
+// spec.billing.pauseWhileCardUnhealthy (decision 85): "true" pauses the
+// billing of a hold while its card is unhealthy. The controller reads it live.
+const ParamPauseWhileCardUnhealthy = "billingPauseWhileCardUnhealthy"
+
+// ParsePauseWhileCardUnhealthy reads billingPauseWhileCardUnhealthy: empty
+// is false (the default); else "true" or "false", or an error naming the key.
+func ParsePauseWhileCardUnhealthy(v string) (bool, error) {
+	switch v {
+	case "", "false":
+		return false, nil
+	case "true":
+		return true, nil
+	}
+	return false, fmt.Errorf("%s is %q, want true or false", ParamPauseWhileCardUnhealthy, v)
+}
+
 // Month is a calendar month in UTC.
 type Month struct {
 	Year  int

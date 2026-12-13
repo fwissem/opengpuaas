@@ -378,9 +378,9 @@ func TestPolicyGPUReservationSizes(t *testing.T) {
 
 // TestGPUReservationPolicyRefusesUnparseableMemory (F15): behind the CRD's
 // rule (as on a cluster whose CRD is older than its policies),
-// gpureservation-policy refuses a spec.memory that is not a quantity, on a
-// pool with a GPUPool and on a listed pool without one, which
-// gpureservation-pool-policy never sees.
+// gpureservation-static-policy (rule b2, decision 79) refuses a spec.memory
+// that is not a quantity, on a pool with a GPUPool and on a listed pool
+// without one, which gpureservation-pool-policy never sees.
 func TestGPUReservationPolicyRefusesUnparseableMemory(t *testing.T) {
 	const extra = "gpu-extra.example.com"
 	waitPoolSizes(t)
@@ -398,9 +398,9 @@ func TestGPUReservationPolicyRefusesUnparseableMemory(t *testing.T) {
 		t.Fatal(err)
 	}
 	withoutQuantityRule(t, ns)
-	const policy = "ValidatingAdmissionPolicy 'gpureservation-policy'"
+	const policy = "ValidatingAdmissionPolicy 'gpureservation-static-policy'"
 	for _, pool := range []string{testPoolB, extra} {
-		eventually(t, waitTimeout, "1e1.5 on "+pool+" refused by gpureservation-policy", func(ctx context.Context) (bool, string) {
+		eventually(t, waitTimeout, "1e1.5 on "+pool+" refused by gpureservation-static-policy", func(ctx context.Context) (bool, string) {
 			err := alice.Create(ctx, unstructuredAssignment(ns, "unparseable", pool, "1e1.5"), client.DryRunAll)
 			return err != nil && strings.Contains(err.Error(), policy), fmt.Sprint(err)
 		})

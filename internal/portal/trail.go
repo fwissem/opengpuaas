@@ -145,6 +145,11 @@ const (
 		"Nothing was done; reload the page, look at the new values and try again."
 	invalidTitle      = "The values were refused"
 	maxInvalidMessage = 300
+
+	// formStrictOrderShown marks a form that shows the strict order box
+	// (whole-card pools): only then does formStrictOrder's absence mean off.
+	formStrictOrderShown = "strictOrderShown"
+	formStrictOrder      = "strictOrder"
 )
 
 // newTrailEntry is the entry of a write by id that leaves the object at generation.
