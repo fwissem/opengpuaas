@@ -200,6 +200,38 @@ func TestWaitingListCountPerTeam(t *testing.T) {
 	stayOnList(t, "the member keeps its place", w1)
 }
 
+// TestWaitingListMemberNotJudgedAgain (decision 80, review of #224): a
+// request that had a place on a waiting list is never judged by the bound
+// again, even after it left the list for a while (here its namespace's level
+// label removed and put back) and the bound was lowered meanwhile: both
+// members come back to the list, neither is refused.
+func TestWaitingListMemberNotJudgedAgain(t *testing.T) {
+	fillPoolB40(t, newNamespace(t, true))
+	team := newTeamName(t)
+	setTeamPools(t, team, teamPool(testPoolB, ""))
+	w1 := createAssignment(t, namespaceOfTeam(t, team), "wlj-1", time.Hour, onPool(testPoolB, "40Gi"))
+	t.Cleanup(func() { releaseAssignment(t, w1) })
+	waitPlace(t, w1, 1, 1)
+	ns := namespaceOfTeam(t, team)
+	w2 := createAssignment(t, ns, "wlj-2", time.Hour, onPool(testPoolB, "40Gi"))
+	t.Cleanup(func() { releaseAssignment(t, w2) })
+	waitPlace(t, w2, 2, 2)
+
+	// The second's namespace loses its level and gets it back while the
+	// first stays on the list and the bound is lowered to one.
+	setWaitingPerTeam(t, "1", 1)
+	labelNamespace(t, ns, map[string]string{testTeamLabel: team})
+	waitForAssignment(t, w2, "off the list without a level", func(g *v1alpha1.GPUReservation) bool { return !OnWaitingList(g) })
+	labelNamespace(t, ns, map[string]string{testTeamLabel: team, testLevelLabel: testLevel})
+	got := waitForAssignment(t, w2, "back on the list, or refused", func(g *v1alpha1.GPUReservation) bool {
+		return OnWaitingList(g) || g.Status.Phase == v1alpha1.PhaseFailed
+	})
+	if !OnWaitingList(got) {
+		t.Fatalf("a former member was judged again: %s", describe(got))
+	}
+	stayOnList(t, "both keep a place", w1, w2)
+}
+
 // setWaitingPerTeam sets waitingPerTeam until the test ends and waits until
 // the controller reads it; the cleanup waits for the default.
 func setWaitingPerTeam(t *testing.T, value string, want int) {

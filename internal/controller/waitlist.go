@@ -9,6 +9,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
@@ -123,6 +124,10 @@ func (r *GPUReservationReconciler) waitInList(ga *v1alpha1.GPUReservation, pool,
 	place := waitingPlace(ga, v.Capacity)
 	r.waitNoCapacity(ga, withPlace(msg, waitingText(ga, pool, place)))
 	ga.Status.Waiting = &place
+	if ga.Status.JoinedWaitingListAt == nil {
+		joined := metav1.NewTime(v.lim.Now)
+		ga.Status.JoinedWaitingListAt = &joined
+	}
 }
 
 // overWaitingLimit returns the refusal of ga, about to join its waiting list
@@ -130,10 +135,11 @@ func (r *GPUReservationReconciler) waitInList(ga *v1alpha1.GPUReservation, pool,
 // may join: the administrator's count perTeam of the team's members of the
 // pool's lists (0 none), and the portal's join rule, the team's quota and the
 // namespace's cap counting what the team holds plus its members of the same
-// list (quota.Check). A member already on the list keeps its place.
+// list (quota.Check). A reservation that ever had a place on a list
+// (status.joinedWaitingListAt) is never judged again.
 func (v queueView) overWaitingLimit(ga *v1alpha1.GPUReservation, req quota.Request, limits quota.Limits,
 	cardMemory *resource.Quantity, perTeam int) string {
-	if OnWaitingList(ga) {
+	if OnWaitingList(ga) || ga.Status.JoinedWaitingListAt != nil {
 		return ""
 	}
 	mine := v.Waiters[req.Team]

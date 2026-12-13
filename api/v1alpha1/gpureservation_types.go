@@ -684,6 +684,14 @@ type GPUReservationStatus struct {
 	// +optional
 	Waiting *GPUReservationWaiting `json:"waiting,omitempty"`
 
+	// JoinedWaitingListAt is when the reservation first had a place on a
+	// waiting list. Set once by the controller and never cleared: a
+	// reservation that had a place is never judged again by the bound on a
+	// team's waiting requests (decision 80), whatever made it leave the list
+	// for a while. Absent while it never waited for capacity.
+	// +optional
+	JoinedWaitingListAt *metav1.Time `json:"joinedWaitingListAt,omitempty"`
+
 	// ObservedGeneration is the generation the status was computed from.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
