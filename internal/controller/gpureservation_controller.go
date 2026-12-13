@@ -2143,6 +2143,7 @@ var conflictRuns = struct {
 // errors, nil on the common path, so a join of one conflict is a conflict; a
 // conflict joined with another failure keeps that failure visible.
 func pureConflict(err error) bool {
+	//nolint:errorlint // walks the wrap and join tree itself; errors.As would skip a join's other leaves
 	switch e := err.(type) {
 	case nil:
 		return false

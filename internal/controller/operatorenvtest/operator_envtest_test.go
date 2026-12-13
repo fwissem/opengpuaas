@@ -438,7 +438,7 @@ func deniedBy(err error) error {
 	if err != nil && apierrors.IsForbidden(err) && strings.Contains(err.Error(), "may be written only by cluster administrators") {
 		return nil
 	}
-	return fmt.Errorf("not denied by %s: %v", operator.WriteProtectionPolicy, err)
+	return fmt.Errorf("not denied by %s: %w", operator.WriteProtectionPolicy, err)
 }
 
 func reconcile(t *testing.T) ctrl.Result {

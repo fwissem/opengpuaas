@@ -306,7 +306,7 @@ func TestCheckWriteProtection(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), c.field) {
 				t.Fatalf("got %v, want a problem naming %s", err, c.field)
 			}
-			if _, ok := err.(*NotGuardingError); !ok {
+			if _, ok := errors.AsType[*NotGuardingError](err); !ok {
 				t.Errorf("error %T, want *NotGuardingError", err)
 			}
 		})

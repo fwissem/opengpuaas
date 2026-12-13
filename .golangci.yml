@@ -18,6 +18,7 @@ linters:
     - copyloopvar
     - durationcheck
     - errcheck
+    - errorlint
     - gosec
     - nilerr
     - noctx

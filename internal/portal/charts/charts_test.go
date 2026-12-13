@@ -2,6 +2,7 @@ package charts
 
 import (
 	"encoding/xml"
+	"errors"
 	"html/template"
 	"io"
 	"regexp"
@@ -35,7 +36,7 @@ func wellFormed(t *testing.T, s string) {
 	d := xml.NewDecoder(strings.NewReader(s))
 	for {
 		_, err := d.Token()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			return
 		}
 		if err != nil {
