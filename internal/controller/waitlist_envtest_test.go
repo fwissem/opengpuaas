@@ -245,7 +245,9 @@ func TestWaitingListMemberNotJudgedAgain(t *testing.T) {
 	ns := namespaceOfTeam(t, team)
 	w2 := createAssignment(t, ns, "wlj-2", time.Hour, onPool(testPoolB, "40Gi"))
 	t.Cleanup(func() { releaseAssignment(t, w2) })
-	waitPlace(t, w2, 2, 2)
+	// No fixed place: created in the same second, the two order by their
+	// random namespaces' names.
+	waitForAssignment(t, w2, "on the waiting list", OnWaitingList)
 
 	// The second's namespace loses its level and gets it back while the
 	// first stays on the list and the bound is lowered to one.
