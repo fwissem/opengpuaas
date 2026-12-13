@@ -13,6 +13,7 @@ var eventSentences = map[string]string{
 	"NoDevicePublished": "The driver publishes no device for it",
 	"Renewed":           "Reservation renewed",
 	"Shortened":         "Reservation shortened",
+	"DurationStarted":   "Duration counted from the first reservation",
 	"RenewalHeld":       "Renewal held back",
 	"RenewalCapped":     "Renewal cut short by a limit",
 	"Expired":           "Reservation expired",

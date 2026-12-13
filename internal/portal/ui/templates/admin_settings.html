@@ -81,6 +81,10 @@
   <h3>{{.Line}}</h3>
   <p class="muted">The controller refuses a namespace's reservation over this limit, however it is created (the portal or oc); deleting reservations does not lower the count. Allowed: 0 (no limit) to 1000.</p>
   <pre class="snippet" tabindex="0">{{.Patch}}</pre>
+  {{with .FromProblem}}<div class="alert alert-warning" role="status">{{.}}</div>{{end}}
+  <h3>{{.FromLine}}</h3>
+  <p class="muted">From the creation (the default for now), the time a request waits for a GPU is taken off its duration. From the first reservation, the duration and the level maximum count from when it first holds a GPU; a waiting request still ends at its creation + duration, and a reservation that held before the switch keeps its end date. This becomes the default at the next minor release.</p>
+  <pre class="snippet" tabindex="0">{{.FromPatch}}</pre>
   {{else}}<p class="muted">The policy parameters cannot be read now, so the limit on new reservations is not shown.</p>{{end}}
 </section>
 {{end}}
@@ -125,6 +129,10 @@
   <h3>Kustomize install</h3>
   <p class="muted">In the data of the policy parameters ConfigMap in your overlay's patch, then apply the overlay:</p>
   <pre class="snippet" tabindex="0">{{.Overlay}}</pre>
+  {{with .PauseProblem}}<div class="alert alert-warning" role="status">{{.}}</div>{{end}}
+  <h3>{{.PauseLine}}</h3>
+  <p class="muted">On, a reservation's billing interval closes when its card turns unhealthy (close reason CardUnhealthy) and a new one opens when the card recovers; the reservation keeps its card and its end date. It applies from the next card that turns unhealthy. Off is the default for now; on becomes the default at the next minor release.</p>
+  <pre class="snippet" tabindex="0">{{.PausePatch}}</pre>
   {{else}}<p class="muted">The policy parameters cannot be read now, so the billing retention is not shown.</p>{{end}}
 </section>
 {{end}}
