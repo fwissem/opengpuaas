@@ -47,7 +47,7 @@ func TestEventWordsCoverTheWritersReasons(t *testing.T) {
 		"NoDevicesPublished", "NoDevicePublished", "ClaimOrphaned", "CardUnhealthy", "CardRecovered", "WithinMaximum",
 		"MaximumLowered", "PoolOpen", "TeamMember", "WithinQuota", "TeamDisabled", "NoTeamLabel", "TeamChanged",
 		"SwitchedOff", "NotGranted", "NoLevel", "BelowLevel", "OverQuota", "OverNamespaceCap", "OverCreationLimit",
-		"OverStock", "PoolNotOpen", "NamespaceResourceQuota", "QuotaHeldByUnpublished", "MIGModeMismatch",
+		"OverStock", "OverWaitingLimit", "PoolNotOpen", "NamespaceResourceQuota", "QuotaHeldByUnpublished", "MIGModeMismatch",
 		reasonAdminDeleted, reasonAdminRenewed, reasonPortalRenewed, reasonPortalReleased, reasonAdminPoolSaved,
 		reasonAdminTeamSaved, reasonAdminLifetimeApproved, reasonAdminLifetimeRefused, reasonAdminLifetimeSet,
 		reasonAdminNamespaceLabelled, reasonAdminReclaimed, reasonAdminMIGModeChanged, reasonPortalExtended,

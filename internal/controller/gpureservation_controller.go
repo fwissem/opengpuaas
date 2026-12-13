@@ -1111,13 +1111,14 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 			r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, "the reservation expired before a claim was created")
 			return nil, false, 0, nil
 		}
-		// No queue for quota (O1): a refusal stays until the reservation is
-		// deleted and requested again.
+		// No queue for quota (O1), nor past the waiting-list bound (decision
+		// 80): a refusal stays until the reservation is deleted and requested
+		// again.
 		reason := reservedReason(ga)
 		// Nor for the refusals for good of admission (finalRefusals: the churn
 		// limit, decision 32, and the stock, F3).
 		refused := reason == v1alpha1.ReasonOverQuota || reason == v1alpha1.ReasonOverNamespaceCap ||
-			slices.Contains(finalRefusals, reason)
+			reason == v1alpha1.ReasonOverWaitingLimit || slices.Contains(finalRefusals, reason)
 		if ga.Status.Phase == v1alpha1.PhaseFailed && refused {
 			return nil, false, 0, nil
 		}
@@ -1293,14 +1294,29 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 				return nil, false, 0, nil
 			}
 		}
+		// A request about to join its waiting list does so only within its
+		// team's limits there (decision 80): else it is refused for good.
+		joinRefused := func() bool {
+			msg := v.overWaitingLimit(ga, req, limits, cardMemory, rules.settings.WaitingPerTeam)
+			if msg != "" {
+				r.overQuota(ga, v1alpha1.ReasonOverWaitingLimit, msg)
+			}
+			return msg != ""
+		}
 		ruledOut := ga.Spec.SliceSize()
 		if whole {
 			if best, _ := pool.WholeCards(); int(cards) > best {
+				if joinRefused() {
+					return nil, false, 0, nil
+				}
 				r.waitInList(ga, className, wholeCardsNoCapacityMessage(className, cards, best), v)
 				return nil, false, noCapacityRequeue, nil
 			}
 			ruledOut = *cardMemory
 		} else if pool.FreeFor(ga.Spec.SliceSize()) == 0 {
+			if joinRefused() {
+				return nil, false, 0, nil
+			}
 			msg := noCapacityMessage(pool, ga.Spec.SliceSize())
 			if !pool.Offers(ga.Spec.SliceSize()) {
 				msg = noDeviceNowMessage(className, ga.Spec.SliceSize(), pool.SizeNames())
