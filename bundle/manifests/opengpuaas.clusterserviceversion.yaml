@@ -629,6 +629,7 @@ spec:
           - gpureservation-orphan-delete
           - gpureservation-policy
           - gpureservation-pool-policy
+          - gpureservation-static-policy
           - gpureservation-team-policy
           - gputeam-write-protection
           - gpuusagehistory-write-protection
@@ -658,7 +659,9 @@ spec:
           - gpureservation-ended-claim
           - gpureservation-orphan-delete
           - gpureservation-policy
+          - gpureservation-policy-updates
           - gpureservation-pool-policy
+          - gpureservation-static-policy
           - gpureservation-team-policy
           - gputeam-write-protection
           - gpuusagehistory-write-protection
