@@ -155,6 +155,21 @@ func Settled(r Record, o Observation, h Hold) bool {
 	return !changed
 }
 
+// Blocked tells whether Next leaves a pending hold of o unwritten because it
+// must open and the attributes are unknown. Ending then, the record ends
+// without it: the controller warns.
+func Blocked(r Record, o Observation) bool {
+	c := r
+	c.Intervals = slices.Clone(r.Intervals)
+	holds := sortedHolds(o.PendingCloses)
+	for _, h := range holds {
+		if _, blocked := c.closeHold(h, holds, o); blocked {
+			return true
+		}
+	}
+	return false
+}
+
 // sortedHolds is hs in start order.
 func sortedHolds(hs []Hold) []Hold {
 	hs = slices.Clone(hs)

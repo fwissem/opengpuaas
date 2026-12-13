@@ -458,14 +458,28 @@ func TestNextPendingCloses(t *testing.T) {
 			t.Errorf("end reason %q", r.EndReason)
 		}
 	})
-	t.Run("an earlier hold not in the list closes at the stored end", func(t *testing.T) {
-		// Upgraded in an outage: decision 78 kept A's end in holdEndedAt; B's
-		// end is the first in the list.
+	t.Run("upgraded in an outage, an earlier hold not in the list closes at the next start", func(t *testing.T) {
+		// A controller before decision 86 kept A's end in holdEndedAt; B's end
+		// is the first in the list and setCondition wrote it to holdEndedAt
+		// too (pending sets the last end), so A closes at B's start: the gap
+		// A..B is billed (docs/follow-ups.md, known edge).
 		o := pending(placedC, b)
-		o.HoldEndedAt = lostA
 		r, _ := next(t, opened(t), o)
-		check(t, r, []span{{t0, lostA, v1alpha1.UsageCloseAllocationLost}, {placedB, lostB, v1alpha1.UsageCloseAllocationLost},
+		check(t, r, []span{{t0, placedB, v1alpha1.UsageCloseAllocationLost}, {placedB, lostB, v1alpha1.UsageCloseAllocationLost},
 			{placedC, time.Time{}, ""}})
+	})
+	t.Run("ending with the attributes unknown leaves a hold unwritten", func(t *testing.T) {
+		o := pending(time.Time{}, a, b, c)
+		o.Ending, o.EndReason, o.AttrsKnown = true, v1alpha1.UsageEndDeleted, false
+		if !Blocked(opened(t), o) {
+			t.Error("not blocked: B and C cannot open without the attributes")
+		}
+		if o.AttrsKnown = true; Blocked(opened(t), o) {
+			t.Error("blocked with the attributes known")
+		}
+		if o.AttrsKnown, o.PendingCloses = false, []Hold{a}; Blocked(opened(t), o) {
+			t.Error("blocked when the only hold closes the open interval")
+		}
 	})
 	t.Run("empty list with holdEndedAt: decision 78", func(t *testing.T) {
 		o := holding(placedB, placedB.Add(time.Minute), redAttrs())

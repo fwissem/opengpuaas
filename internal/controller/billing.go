@@ -258,9 +258,12 @@ func (r *GPUReservationReconciler) openRecord(ctx context.Context, be *billingBa
 // billBeforeRelease brings the record up to date, opening it at the stored
 // start if no reconcile did, before the release publishes the end of the
 // hold: once Reserved is False the start is stored nowhere. It returns how
-// long to wait before publishing: 0 to publish now. Only a fault that may
-// pass (a store error, the keys, the namespace or the pool not read) makes
-// it wait, and never past the release deadline: then, as for a hold that
+// long to wait before publishing: 0 to publish now. A store that refuses
+// writes while the record can be read does not make it wait: the release's
+// pending close keeps the hold (decision 86). Only a fault that may pass (a
+// store error with no record, or none readable; the keys, the namespace or
+// the pool not read) makes it wait, and never past the release deadline:
+// then, as for a hold that
 // cannot be recorded (no team, unknown card memory, a full record), the end
 // is published with a BillingHoldNotRecorded Warning. A GPU is never held
 // for its billing.
@@ -285,19 +288,19 @@ func (r *GPUReservationReconciler) billBeforeRelease(ctx context.Context, ga *v1
 		return 0
 	}
 	reason, passing := r.unrecordedReason(ctx, ga, ns, nsErr, rec, found, errors.Join(billErr, readErr))
+	if reason == holdStoreUnwritable && readErr == nil && found && !rec.Full() {
+		// No wait (owner, 13 Dec 2026): the end goes to status.pendingCloses
+		// with the release (finish warns if the list is full), and the record
+		// writes this hold once the store answers (decision 86).
+		log.Info("the end is published before the billing record shows the hold; the record writes it once the store answers",
+			"assignment", ga.Name, "namespace", ga.Namespace, "error", billErr)
+		return 0
+	}
 	if passing {
 		if left := time.Until(be.releaseDeadline(ga)); left > 0 {
 			log.Info("the release waits for the hold to be recorded in the billing record", "assignment", ga.Name,
 				"namespace", ga.Namespace, "reason", reason, "error", errors.Join(billErr, readErr, nsErr), "publishedIn", left.String())
 			return min(max(left, time.Second), billingRetry)
-		}
-		if reason == holdStoreUnwritable && readErr == nil && found && !rec.Full() {
-			// The end goes to status.pendingCloses with the release (finish
-			// warns if the list is full): the record writes this hold once
-			// the store answers (decision 86).
-			log.Info("the end is published before the billing record shows the hold; the record writes it once the store answers",
-				"assignment", ga.Name, "namespace", ga.Namespace, "error", billErr)
-			return 0
 		}
 	}
 	r.holdNotRecorded(ctx, ga, reason)
@@ -489,7 +492,12 @@ func (r *GPUReservationReconciler) endBilling(ctx context.Context, ga *v1alpha1.
 			return nil
 		}
 	}
-	_, err = r.applyBilling(ctx, be, ga, rec, o)
+	// A pending hold that must open while the attributes are unknown is not
+	// written, and the record ends without it.
+	blocked := billing.Blocked(rec, o)
+	if _, err = r.applyBilling(ctx, be, ga, rec, o); err == nil && blocked {
+		r.holdNotRecorded(ctx, ga, holdAttrsUnknown)
+	}
 	return err
 }
 

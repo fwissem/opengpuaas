@@ -1010,11 +1010,11 @@ func loseAndPlaceAgain(t *testing.T, ga *v1alpha1.GPUReservation) (lost, placed 
 }
 
 // TestBillingMissedCloseTwoTransitions (decisions 78 and 86): a second
-// transition of Reserved in the same store outage. The release waits for
-// the record (within its grace) instead of taking the earlier hold's open
-// interval for its own. Past the grace, or on a second loss, each end is
-// kept in status.pendingCloses and the record writes every hold once the
-// store answers: no Warning, and the time between the holds is never billed.
+// transition of Reserved in the same store outage. A release is published
+// at once and never takes the earlier hold's open interval for its own; on
+// a release or a second loss each end is kept in status.pendingCloses and
+// the record writes every hold once the store answers: no Warning, and the
+// time between the holds is never billed.
 // Changed by decision 86: decision 78 kept only the earlier end, so the later
 // hold was not billed and a BillingHoldNotRecorded Warning said so.
 func TestBillingMissedCloseTwoTransitions(t *testing.T) {
@@ -1038,46 +1038,48 @@ func TestBillingMissedCloseTwoTransitions(t *testing.T) {
 		return rec
 	}
 
-	t.Run("released, the store back within the grace", func(t *testing.T) {
+	// Changed by the owner's note of 13 Dec 2026 (decision 86): this release
+	// used to wait for the store within its grace (and was published once it
+	// answered); the pending close now keeps the hold, so the end is
+	// published at once, the store still refusing writes.
+	t.Run("released in the outage, published at once", func(t *testing.T) {
 		faulty, ga, start := setup(t, time.Hour)
 		lost, placed := loseAndPlaceAgain(t, ga)
 		let := holdAssignment(t, ga)
 		if err := k8sClient.Delete(testCtx(t), ga); err != nil {
 			t.Fatalf("delete: %v", err)
 		}
-		time.Sleep(2 * time.Second)
-		if g, err := getAssignment(testCtx(t), ga); err != nil || !meta.IsStatusConditionTrue(g.Status.Conditions, v1alpha1.ConditionReserved) {
-			t.Fatalf("the end was published while the record still had the earlier hold open: %v %s", err, describe(g))
-		}
+		published := waitForAssignment(t, ga, "the end published while the store refuses writes", func(g *v1alpha1.GPUReservation) bool {
+			return hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonWaitingForClaimDeletion)
+		})
+		end := transition(t, published, v1alpha1.ConditionReserved)
 		faulty.failPuts.Store(false)
-		poke(t, ga)
-		released := waitForReleased(t, ga)
-		end := transition(t, released, v1alpha1.ConditionReserved)
 		let()
 		rec := endedRecord(t, faulty, ga)
 		if len(rec.Intervals) != 2 || !rec.Intervals[0].Start.Equal(start) || !rec.Intervals[0].End.Equal(lost) ||
 			rec.Intervals[0].CloseReason != v1alpha1.UsageCloseAllocationLost ||
-			!rec.Intervals[1].Start.Equal(placed) || !rec.Intervals[1].End.Equal(end) {
-			t.Errorf("record %+v, want [%s, %s) AllocationLost and [%s, %s)", rec.Intervals, start, lost, placed, end)
+			!rec.Intervals[1].Start.Equal(placed) || !rec.Intervals[1].End.Equal(end) ||
+			rec.Intervals[1].CloseReason != v1alpha1.UsageCloseReleased {
+			t.Errorf("record %+v, want [%s, %s) AllocationLost and [%s, %s) Released", rec.Intervals, start, lost, placed, end)
+		}
+		if n := countEvents(t, ga, corev1.EventTypeWarning, eventBillingHoldNotRecorded); n != 0 {
+			t.Errorf("%d %s events, want none: both holds are recorded", n, eventBillingHoldNotRecorded)
 		}
 	})
 
-	t.Run("released past the grace", func(t *testing.T) {
+	t.Run("released with a short grace", func(t *testing.T) {
 		faulty, ga, start := setup(t, 3*time.Second)
 		lost, placed := loseAndPlaceAgain(t, ga)
 		let := holdAssignment(t, ga)
 		if err := k8sClient.Delete(testCtx(t), ga); err != nil {
 			t.Fatalf("delete: %v", err)
 		}
-		// The close needs the store, so the finalizer stays: the end is
-		// published, past the grace (the release timing of decision 78).
+		// The close needs the store, so the finalizer stays while it refuses
+		// writes; the end is published, kept in the pending closes.
 		published := waitForAssignment(t, ga, "the end published", func(g *v1alpha1.GPUReservation) bool {
 			return hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonWaitingForClaimDeletion)
 		})
 		end := transition(t, published, v1alpha1.ConditionReserved)
-		if earliest := published.DeletionTimestamp.Add(3 * time.Second); end.Before(earliest.Truncate(time.Second)) {
-			t.Errorf("the end was published at %s, before the grace past the deletion %s", end, earliest)
-		}
 		if n := len(published.Status.PendingCloses); n != 2 {
 			t.Errorf("status.pendingCloses %+v, want the two ends", published.Status.PendingCloses)
 		}
