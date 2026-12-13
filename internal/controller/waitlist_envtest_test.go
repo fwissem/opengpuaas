@@ -7,6 +7,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/reservation"
@@ -125,6 +126,35 @@ func TestWaitingListYoungerWaits(t *testing.T) {
 	reserveOn(t, w1, "gpu-0-partition-0")
 	waitPlace(t, young, 1, 1)
 	assertNoClaim(t, young)
+}
+
+// TestWaitingListWakePassesOn (decision 81): a release wakes only the oldest
+// member of the pool's waiting lists; when it does not fit (an 80Gi request
+// while a 40Gi device frees), it passes the wake to the oldest member after
+// it that fits, which places at once, well before its own periodic look
+// (noCapacityRequeue): nobody is stranded behind a head that does not fit.
+func TestWaitingListWakePassesOn(t *testing.T) {
+	ns := newNamespace(t, true)
+	release := fillPoolB40(t, ns)
+	// Named in queue order too: two creations in one second order by name.
+	head := createAssignment(t, ns, "wlp-1-80", time.Hour, onPool(testPoolB, "80Gi"))
+	t.Cleanup(func() { releaseAssignment(t, head) })
+	waitForAssignment(t, head, "on the waiting list", OnWaitingList)
+	next := createAssignment(t, ns, "wlp-2-40", time.Hour, onPool(testPoolB, "40Gi"))
+	t.Cleanup(func() { releaseAssignment(t, next) })
+	waitPlace(t, next, 1, 1)
+
+	// Its own periodic look is noCapacityRequeue away: only the wake passed
+	// on by the head can place it sooner.
+	release()
+	waitForAssignmentWithin(t, noCapacityRequeue/3, next, "placed by the wake the head passed on", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.Phase == v1alpha1.PhasePending && hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonWaitingForAllocation)
+	})
+	if g, err := getAssignment(testCtx(t), head); err != nil {
+		t.Fatal(err)
+	} else if !OnWaitingList(g) {
+		t.Errorf("the head that does not fit left the list: %s", describe(g))
+	}
 }
 
 // TestWaitingListNotForQuota: a request over its team's quota while the pool

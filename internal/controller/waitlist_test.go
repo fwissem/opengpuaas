@@ -384,9 +384,9 @@ func equalStatus(a, b *v1alpha1.GPUReservation) bool {
 
 // TestWaitersRequeuedOnLeave: only a reservation going from member to
 // non-member (placed, refused, deletion started) passes the predicate, and
-// it requeues the other members of its pool, gate on or off; a join or a
-// change of a non-member passes nothing. The gate's own watch still wakes
-// only the queued ones; a claim's change wakes both.
+// it wakes the oldest other member of its pool, gate on or off (decision
+// 81); a join or a change of a non-member passes nothing. The gate's own
+// watch still wakes only the queued ones; a claim's change wakes both.
 func TestWaitersRequeuedOnLeave(t *testing.T) {
 	m1, m2 := waiter("m1", 1, "40Gi"), waiter("m2", 2, "40Gi")
 	queued := queueAssignment("queued", waitPool, 3, v1alpha1.PhasePending, v1alpha1.ReasonQueued)
@@ -430,7 +430,7 @@ func TestWaitersRequeuedOnLeave(t *testing.T) {
 	}
 	for _, gate := range []bool{true, false} {
 		r := &GPUReservationReconciler{client: gateReader{assignments: all}, queues: newPoolQueues(gate, 0)}
-		if got, want := requeued(r.waitersForAssignment(context.Background(), &placed)), []string{"m1", "m2"}; !slices.Equal(got, want) {
+		if got, want := requeued(r.waitersForAssignment(context.Background(), &placed)), []string{"m1"}; !slices.Equal(got, want) {
 			t.Errorf("gate %v: a leave requeued %v, want %v", gate, got, want)
 		}
 		var want []string
@@ -441,8 +441,122 @@ func TestWaitersRequeuedOnLeave(t *testing.T) {
 			t.Errorf("gate %v: the gate's watch requeued %v, want %v", gate, got, want)
 		}
 		claim := buildClaim(&placed, waitPool, waitPool, nil)
-		if want = append([]string{"m1", "m2"}, want...); !slices.Equal(requeued(r.queuedForClaim(context.Background(), claim)), want) {
+		if want = append([]string{"m1"}, want...); !slices.Equal(requeued(r.queuedForClaim(context.Background(), claim)), want) {
 			t.Errorf("gate %v: a claim change requeued %v, want %v", gate, requeued(r.queuedForClaim(context.Background(), claim)), want)
+		}
+	}
+}
+
+// TestPoolChangeWakesOnlyTheOldest (decision 81, step 11e security L1): a
+// change in a pool wakes one waiting request, the oldest member of the
+// pool's waiting lists, and one queued request, the oldest, not every
+// waiter: draining a list of n costs O(n) reconciles, not O(n²). The member
+// woken is recorded, so that it passes the wake on if it does not place
+// (TestNextToWake). A request held by unpublished reservations' quota is
+// still woken by a claim released: it is not on the list.
+func TestPoolChangeWakesOnlyTheOldest(t *testing.T) {
+	var all []v1alpha1.GPUReservation
+	for i := 9; i >= 1; i-- { // out of creation order
+		all = append(all, waiter("m"+string(rune('0'+i)), i, "40Gi"))
+	}
+	for i := 19; i >= 11; i-- {
+		all = append(all, queueAssignment("q"+string(rune('a'+i-11)), waitPool, i, v1alpha1.PhasePending, v1alpha1.ReasonQueued))
+	}
+	held := queueAssignment("held", waitPool, 30, v1alpha1.PhasePending, v1alpha1.ReasonQuotaHeldByUnpublished)
+	all = append(all, held)
+	placed := queueAssignment("leaving", waitPool, 0, v1alpha1.PhasePending, v1alpha1.ReasonWaitingForAllocation)
+	claim := buildClaim(&placed, waitPool, waitPool, nil)
+
+	r := &GPUReservationReconciler{client: gateReader{assignments: all}, queues: newPoolQueues(true, 0), wakes: newWakeSet()}
+	for name, tt := range map[string]struct {
+		got  []reconcile.Request
+		want []string
+	}{
+		"a member leaves":       {r.waitersForAssignment(context.Background(), &placed), []string{"m1"}},
+		"the gate opens":        {r.queuedForAssignment(context.Background(), &placed), []string{"qa"}},
+		"a claim's users":       {r.queuedForClaim(context.Background(), claim), []string{"m1", "qa"}},
+		"a claim released":      {r.noCapacityAssignmentsForClaim(context.Background(), claim), []string{"held", "m1"}},
+		"a member leaves again": {r.waitersForAssignment(context.Background(), &all[8]), []string{"m2"}},
+	} {
+		if got := requestNames(tt.got); !slices.Equal(got, tt.want) {
+			t.Errorf("%s woke %v, want %v", name, got, tt.want)
+		}
+	}
+	for _, name := range []string{"m1", "m2"} {
+		if !r.wakes.take(types.NamespacedName{Namespace: "ns", Name: name}) {
+			t.Errorf("the wake of %s is not recorded", name)
+		}
+	}
+	if r.wakes.take(types.NamespacedName{Namespace: "ns", Name: "m3"}) {
+		t.Error("m3 was recorded as woken")
+	}
+}
+
+// TestPassWake (decision 81): a woken member passes the wake to the member
+// decide picked; when its reconcile ended before the pool's lock still on
+// the list, to the next member; never when it was not woken, when decide
+// found nobody (it placed, or was held), or when it left the list (its leave
+// wakes the pool again).
+func TestPassWake(t *testing.T) {
+	all := []v1alpha1.GPUReservation{waiter("m3", 3, "40Gi"), waiter("m1", 1, "40Gi"), waiter("m2", 2, "40Gi")}
+	left := queueAssignment("m1", waitPool, 1, v1alpha1.PhasePending, v1alpha1.ReasonWaitingForAllocation)
+	for _, tt := range []struct {
+		name string
+		turn wakeTurn
+		want []string
+	}{
+		{"not woken", wakeTurn{self: &all[1]}, nil},
+		{"ended before the lock", wakeTurn{woken: true, self: &all[1]}, []string{"m2"}},
+		{"decided", wakeTurn{woken: true, self: &all[1], decided: true, next: &all[0]}, []string{"m3"}},
+		{"placed or held", wakeTurn{woken: true, self: &all[1], decided: true}, nil},
+		{"left the list", wakeTurn{woken: true, self: &left}, nil},
+		{"the last one", wakeTurn{woken: true, self: &all[0]}, nil},
+	} {
+		r := &GPUReservationReconciler{client: gateReader{assignments: all}, wakes: newWakeSet(), wake: &tt.turn}
+		r.passWake(context.Background())
+		var got []string
+		for _, name := range []string{"m1", "m2", "m3"} {
+			if r.wakes.take(types.NamespacedName{Namespace: "ns", Name: name}) {
+				got = append(got, name)
+			}
+		}
+		if !slices.Equal(got, tt.want) {
+			t.Errorf("%s: woke %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
+
+// TestNextToWake (decision 81): a woken member that does not place passes
+// the wake to the oldest member after it that fits now, never to one before
+// it, so a chain of wakes ends; none fits, nobody. Without an inventory (the
+// reconcile ended before the pool's lock) it passes to the next member.
+func TestNextToWake(t *testing.T) {
+	members := ptrs([]v1alpha1.GPUReservation{
+		waiter("big", 1, "80Gi"), waiter("a", 2, "40Gi"), waiter("b", 3, "40Gi"), waiter("small", 4, "20Gi"),
+	})
+	fits40 := func(m *v1alpha1.GPUReservation) bool {
+		size := m.Spec.SliceSize()
+		return size.Cmp(resource.MustParse("40Gi")) == 0
+	}
+	name := func(m *v1alpha1.GPUReservation) string {
+		if m == nil {
+			return "nobody"
+		}
+		return m.Name
+	}
+	for _, tt := range []struct {
+		self *v1alpha1.GPUReservation
+		fits func(*v1alpha1.GPUReservation) bool
+		want string
+	}{
+		{members[0], fits40, "a"},      // the head does not fit: the oldest after it that does
+		{members[1], fits40, "b"},      // forward only
+		{members[2], fits40, "nobody"}, // nobody after it fits
+		{members[0], nil, "a"},         // no inventory: the next one
+		{members[3], nil, "nobody"},    // the last one
+	} {
+		if got := name(nextToWake(tt.self, members, tt.fits)); got != tt.want {
+			t.Errorf("after %s (inventory %v): woke %s, want %s", tt.self.Name, tt.fits != nil, got, tt.want)
 		}
 	}
 }
