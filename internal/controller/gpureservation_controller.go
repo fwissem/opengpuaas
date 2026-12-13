@@ -130,6 +130,13 @@ type GPUReservationReconciler struct {
 	warned *sync.Map
 	// queues is the per-pool gate of --serialize-per-pool.
 	queues *poolQueues
+	// wakes are the waiting-list members a change of their pool woke, and
+	// wakeNext the channel a member that did not place passes the wake on
+	// through (decision 81); shared by the copies. wake is the per-reconcile
+	// copy's part in a wake.
+	wakes    *wakeSet
+	wakeNext chan event.GenericEvent
+	wake     *wakeTurn
 	// position is --position-preference, resolved by Config.Validate; a
 	// pointer so the per-reconcile copies share it (setPositionPreference).
 	position *atomic.Bool
@@ -197,6 +204,8 @@ func NewGPUReservationReconciler(mgr ctrl.Manager, cfg Config) (*GPUReservationR
 		cfg:      cfg,
 		warned:   &sync.Map{},
 		queues:   newPoolQueues(cfg.SerializePerPool, cfg.SerializeTimeout),
+		wakes:    newWakeSet(),
+		wakeNext: make(chan event.GenericEvent),
 
 		usage:        &atomic.Pointer[usagePoller]{},
 		usageChanged: make(chan event.GenericEvent),
@@ -320,6 +329,8 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		WatchesRawSource(source.Channel(tp.keysChanged, handler.EnqueueRequestsFromMapFunc(r.allAssignments))).
 		// A reservation whose usage is due for a write (the usage poller).
 		WatchesRawSource(source.Channel(r.usageChanged, &handler.EnqueueRequestForObject{})).
+		// A waiting-list member woken that did not place passes the wake on.
+		WatchesRawSource(source.Channel(r.wakeNext, &handler.EnqueueRequestForObject{})).
 		Complete(r)
 	if err != nil {
 		return fmt.Errorf("set up %s: %w", ControllerName, err)
@@ -534,9 +545,10 @@ func waitsForPool(ga *v1alpha1.GPUReservation, reasons ...string) bool {
 }
 
 // noCapacityAssignmentsForClaim maps the release of one of the controller's
-// claims to the assignments waiting with NoCapacity, or with
-// QuotaHeldByUnpublished (the claim may be a flagged reservation's), on the
-// claim's pool (its device class). A claim with no class requeues nothing (F10): a namespace
+// claims to the oldest member of the claim's pool's waiting list (wakeOldest,
+// decision 81) and to the assignments waiting with QuotaHeldByUnpublished
+// (the claim may be a flagged reservation's), on the claim's pool (its
+// device class). A claim with no class requeues nothing (F10): a namespace
 // user may label a claim as the portal's, and point it at a reservation
 // they can read, but cannot write a claim of a listed pool
 // (gpu-claim-write-protection), and the cache keeps the class of those only
@@ -546,9 +558,10 @@ func (r *GPUReservationReconciler) noCapacityAssignmentsForClaim(ctx context.Con
 	if !ok {
 		return nil
 	}
-	return r.assignmentsOfPoolWhere(ctx, claimClass(claim), "", func(ga *v1alpha1.GPUReservation) bool {
-		return waitsForPool(ga, v1alpha1.ReasonNoCapacity, v1alpha1.ReasonQuotaHeldByUnpublished)
-	})
+	pool := claimClass(claim)
+	return append(r.assignmentsOfPoolWhere(ctx, pool, "", func(ga *v1alpha1.GPUReservation) bool {
+		return waitsForPool(ga, v1alpha1.ReasonQuotaHeldByUnpublished)
+	}), r.wakeOldest(ctx, pool, "")...)
 }
 
 // claimClass returns the device class of a claim's first request that has
@@ -636,7 +649,9 @@ func (r *GPUReservationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	buf := &eventBuffer{target: r.recorder}
 	rr := *r
 	rr.recorder, rr.events = buf, buf
+	rr.wake = &wakeTurn{woken: r.wakes.take(req.NamespacedName)}
 	res, err := rr.reconcile(ctx, req)
+	rr.passWake(ctx)
 	buf.flush(err)
 	res, err = quietConflict(req.NamespacedName, res, err)
 	if err != nil {
@@ -655,6 +670,7 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	if err := r.client.Get(ctx, req.NamespacedName, &ga); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	r.wake.saw(&ga)
 
 	if !ga.DeletionTimestamp.IsZero() {
 		if !controllerutil.ContainsFinalizer(&ga, Finalizer) {
@@ -777,11 +793,12 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	}
 	// The pool's switch decides the renewal and the PoolEnabled condition in
 	// the same way; while it cannot be read, a renewal is held.
-	poolOn, mode, poolErr := r.poolEnabled(ctx, ga.Spec.Pool)
+	poolOn, mode, strict, poolErr := r.poolEnabled(ctx, ga.Spec.Pool)
 	// The pool's access at the namespace's level and the team's quota
 	// decide the renewal and the PoolAccess and WithinQuota conditions in
 	// the same way.
 	rules := r.poolRules(ctx, &ga, ns, team)
+	rules.strictOrder = strict
 	// The maximum of the namespace's level bounds an extension (decision
 	// 20); while it is not known an extension is held: DurationAllowed is
 	// Unknown without a level or maximum, and kept as it was while the
@@ -1122,13 +1139,14 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 			r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, "the reservation expired before a claim was created")
 			return nil, false, 0, nil
 		}
-		// No queue for quota (O1): a refusal stays until the reservation is
-		// deleted and requested again.
+		// No queue for quota (O1), nor past the waiting-list bound (decision
+		// 80): a refusal stays until the reservation is deleted and requested
+		// again.
 		reason := reservedReason(ga)
 		// Nor for the refusals for good of admission (finalRefusals: the churn
 		// limit, decision 32, and the stock, F3).
 		refused := reason == v1alpha1.ReasonOverQuota || reason == v1alpha1.ReasonOverNamespaceCap ||
-			slices.Contains(finalRefusals, reason)
+			reason == v1alpha1.ReasonOverWaitingLimit || slices.Contains(finalRefusals, reason)
 		if ga.Status.Phase == v1alpha1.PhaseFailed && refused {
 			return nil, false, 0, nil
 		}
@@ -1253,6 +1271,17 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 			return nil, false, 0, err
 		}
 		defer turn.done()
+		// A member woken by a change of its pool that does not place passes
+		// the wake on, under the lock, with the inventory last read (decision
+		// 81); heldBack: the gate or an older member holds it.
+		heldBack := false
+		// The strict order (decision 83) counts the cards of Ready nodes only,
+		// read once per reconcile, uncached, for the pool's nodes.
+		var strict strictRule
+		if rules.strictOrder {
+			strict = strictRule{on: true, ready: r.readyNodes(ctx, pool)}
+		}
+		defer func() { r.wake.decide(ga, v.Capacity, pool, created || heldBack, strict) }()
 		// 1. Access, read again here so that a grant revoked since this
 		// reconcile's read is seen, at the namespace's level this reconcile
 		// read; the GPUPool, GPUTeam and Namespace watches requeue a closed
@@ -1287,6 +1316,7 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		// 3. One placement at a time per pool (serialization on): wait while
 		// another claim of the pool waits for the scheduler.
 		if wait := r.takeTurn(ctx, ga, className, v); wait > 0 {
+			heldBack = true
 			return nil, false, wait, nil
 		}
 		// 4. A claim of the pool in flight may have been allocated since
@@ -1304,14 +1334,29 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 				return nil, false, 0, nil
 			}
 		}
+		// A request about to join its waiting list does so only within its
+		// team's limits there (decision 80): else it is refused for good.
+		joinRefused := func() bool {
+			msg := v.overWaitingLimit(ga, req, limits, cardMemory, rules.settings.WaitingPerTeam)
+			if msg != "" {
+				r.overQuota(ga, v1alpha1.ReasonOverWaitingLimit, msg)
+			}
+			return msg != ""
+		}
 		ruledOut := ga.Spec.SliceSize()
 		if whole {
 			if best, _ := pool.WholeCards(); int(cards) > best {
+				if joinRefused() {
+					return nil, false, 0, nil
+				}
 				r.waitInList(ga, className, wholeCardsNoCapacityMessage(className, cards, best), v)
 				return nil, false, noCapacityRequeue, nil
 			}
 			ruledOut = *cardMemory
 		} else if pool.FreeFor(ga.Spec.SliceSize()) == 0 {
+			if joinRefused() {
+				return nil, false, 0, nil
+			}
 			msg := noCapacityMessage(pool, ga.Spec.SliceSize())
 			if !pool.Offers(ga.Spec.SliceSize()) {
 				msg = noDeviceNowMessage(className, ga.Spec.SliceSize(), pool.SizeNames())
@@ -1321,7 +1366,8 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		}
 		// 5. The waiting list: an older reservation waiting for capacity
 		// that fits now goes first.
-		if wait := r.waitForOlder(ctx, ga, pool, turn, v); wait > 0 {
+		if wait := r.waitForOlder(ctx, ga, pool, turn, v, strict); wait > 0 {
+			heldBack = true
 			return nil, false, wait, nil
 		}
 		if _, tooLarge := exclusionTooLarge(pool, ruledOut, DriverName(class), r.cfg.CardAttribute); tooLarge {
@@ -1986,6 +2032,12 @@ func (r *GPUReservationReconciler) applyDuration(ga *v1alpha1.GPUReservation, ma
 		return nil // never expires: spec.duration is ignored
 	}
 	st := &ga.Status
+	if st.ExpiresAt == nil && maximum <= 0 {
+		// No first expiry while the level's maximum is not known (decision
+		// 79, review L1): uncapped, it would be creation + a spec.duration
+		// edited meanwhile, and a later maximum never moves it earlier.
+		return nil
+	}
 	var prev *time.Time
 	if st.ExpiresAt != nil {
 		prev = &st.ExpiresAt.Time
@@ -2314,22 +2366,24 @@ func expiryText(ga *v1alpha1.GPUReservation) string {
 	return ga.Status.ExpiresAt.UTC().Format(time.RFC3339)
 }
 
-// poolEnabled reads spec.enabled and spec.mode of the pool's GPUPool from the
-// cache, in one read. A missing GPUPool counts as switched on and Sliced: it
-// is never a reason to refuse. So does a GPUPool kind the API server does not
-// serve, as for admission, which fails open without GPUPool objects.
-func (r *GPUReservationReconciler) poolEnabled(ctx context.Context, pool string) (bool, v1alpha1.PoolMode, error) {
+// poolEnabled reads spec.enabled, spec.mode and spec.strictOrder of the
+// pool's GPUPool from the cache, in one read; strict is true only on a
+// WholeCard pool (decision 83). A missing GPUPool counts as switched on and
+// Sliced: it is never a reason to refuse. So does a GPUPool kind the API
+// server does not serve, as for admission, which fails open without GPUPool
+// objects.
+func (r *GPUReservationReconciler) poolEnabled(ctx context.Context, pool string) (on bool, mode v1alpha1.PoolMode, strict bool, err error) {
 	var gp v1alpha1.GPUPool
 	if err := r.client.Get(ctx, client.ObjectKey{Name: pool}, &gp); err != nil {
 		if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
-			return true, v1alpha1.PoolModeSliced, nil
+			return true, v1alpha1.PoolModeSliced, false, nil
 		}
-		return false, "", fmt.Errorf("get GPUPool %s: %w", pool, err)
+		return false, "", false, fmt.Errorf("get GPUPool %s: %w", pool, err)
 	}
 	if gp.Spec.IsWholeCard() {
-		return gp.Spec.Enabled, v1alpha1.PoolModeWholeCard, nil
+		return gp.Spec.Enabled, v1alpha1.PoolModeWholeCard, gp.Spec.StrictOrder, nil
 	}
-	return gp.Spec.Enabled, v1alpha1.PoolModeSliced, nil
+	return gp.Spec.Enabled, v1alpha1.PoolModeSliced, false, nil
 }
 
 // poolOffMessage says that a pending assignment waits for its pool.

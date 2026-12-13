@@ -11,7 +11,8 @@ import (
 
 // metricPolicyParamsPresent is 1 while the leader finds the parameter
 // ConfigMap and 0 while it is missing (decision 67, audit R-2): without it
-// gpureservation-policy refuses every GPUReservation create and update.
+// gpureservation-policy refuses every GPUReservation create (decision 79:
+// updates pass, judged by gpureservation-static-policy).
 //
 //	max(opengpuaas_policy_params_present) == 0  (alert OpenGPUaaSPolicyParamsMissing)
 const metricPolicyParamsPresent = "opengpuaas_policy_params_present"
@@ -21,7 +22,7 @@ const metricPolicyParamsPresent = "opengpuaas_policy_params_present"
 // is the leader's, and a rollout does not make it 0.
 var policyParamsPresent = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 	Name: metricPolicyParamsPresent,
-	Help: "1 while the parameter ConfigMap of gpureservation-policy exists, 0 while it is missing (every GPUReservation create and update is then refused); served by the leader once it has read it.",
+	Help: "1 while the parameter ConfigMap of gpureservation-policy exists, 0 while it is missing (every GPUReservation create is then refused); served by the leader once it has read it.",
 }, nil)
 
 // paramsPresence is what the reads of the parameter ConfigMap found, so
@@ -60,7 +61,7 @@ func (pp *paramsPresence) observe(ctx context.Context, key types.NamespacedName,
 	log := logf.FromContext(ctx)
 	switch {
 	case state == presenceMissing:
-		log.Error(err, "the policy parameter ConfigMap is missing: gpureservation-policy refuses every GPUReservation create and update until it is back; "+
+		log.Error(err, "the policy parameter ConfigMap is missing: gpureservation-policy refuses every GPUReservation create until it is back; "+
 			"run scripts/install.sh with the overlay again (the operator re-creates it by itself)", "configMap", key.String())
 	case !first:
 		log.Info("the policy parameter ConfigMap is back", "configMap", key.String())

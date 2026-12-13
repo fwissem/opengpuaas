@@ -519,9 +519,11 @@ type poolAdmin struct {
 	QuotaText        string
 	// WholeCard is the mode (a pool without an object is Sliced); Holding
 	// counts the pool's reservations that hold devices, which a change of
-	// mode leaves as they are.
-	WholeCard bool
-	Holding   int
+	// mode leaves as they are. StrictOrder is spec.strictOrder (decision
+	// 83), shown on a whole-card pool only.
+	WholeCard   bool
+	StrictOrder bool
+	Holding     int
 	// Level is the level that opens the pool; ServiceLevels the select's
 	// options. LifetimeField is the form's value of the lifetime limit per
 	// team, NoLifetime tells that it is absent or 0 (no Lifetime is
@@ -815,6 +817,7 @@ func poolRows(inv *InventoryView, objs []v1alpha1.GPUPool, reservations []v1alph
 			row.Exists, row.DisplayName, row.Version = true, o.Spec.DisplayName, o.ResourceVersion
 			row.Generation = strconv.FormatInt(o.Generation, 10)
 			row.Enabled, row.Default, row.WholeCard = o.Spec.Enabled, o.Spec.Default, o.Spec.IsWholeCard()
+			row.StrictOrder = o.Spec.StrictOrder
 			row.QuotaField, row.QuotaText = gbField(o.Spec.TeamQuota), gbText(o.Spec.TeamQuota)
 			row.Level, row.LifetimeField = o.Spec.Level, gbField(o.Spec.LifetimeLimit)
 			row.Reserve = reserveBoxes(pv.Cards, o.Spec.WholeCardOnlyCards, row.StaticMIG)
@@ -945,6 +948,10 @@ func plainText(v string, limit int) bool {
 // errMode is the refusal of a mode that does not exist.
 var errMode = errors.New("the mode is " + string(v1alpha1.PoolModeSliced) + " or " + string(v1alpha1.PoolModeWholeCard))
 
+// errStrictOrderSliced refuses the strict order on a pool that is not in
+// whole cards (decision 83).
+var errStrictOrderSliced = errors.New("strict first come, first served applies to a whole-card pool only")
+
 // Route of the pool edit form's write.
 const routeAdminPool = "/admin/pools/{pool}"
 
@@ -1018,6 +1025,20 @@ func (s *Server) handleAdminPoolSave(w http.ResponseWriter, r *http.Request, id 
 	default:
 		err = errMode
 	}
+	// The strict order (decision 83): sent by the form of a whole-card pool
+	// only (strictOrderShown); else kept as it is. It is never switched on
+	// for a pool that stays or becomes Sliced, where it means nothing.
+	if r.PostForm.Get(formStrictOrderShown) != "" && err == nil {
+		next.Spec.StrictOrder = r.PostForm.Get(formStrictOrder) != ""
+		if next.Spec.StrictOrder && !gp.Spec.StrictOrder && !next.Spec.IsWholeCard() {
+			err = errStrictOrderSliced
+		}
+	}
+	// A pool switched to Sliced loses its strict order, so switching it back
+	// never turns it on without its confirmation.
+	if gp.Spec.IsWholeCard() && !next.Spec.IsWholeCard() {
+		next.Spec.StrictOrder = false
+	}
 	// The service level and the lifetime limit: a field the form does not
 	// send leaves the value as it is.
 	if v, ok := r.PostForm[formServiceLevel]; ok && err == nil {
@@ -1081,6 +1102,9 @@ func (s *Server) poolReductions(ctx context.Context, pool, title string, old, ne
 	}
 	if old.Default && !next.Default {
 		out = append(out, "Pool "+title+" is no longer open to every team: a team without a grant on it (or below its level) takes no new reservation and no renewal in it; running reservations are flagged and keep running.")
+	}
+	if !old.StrictOrder && next.StrictOrder {
+		out = append(out, "Pool "+title+" serves its waiting list in strict first come, first served: small requests may wait behind an older larger one while free cards stay idle. Undo: switch it off.")
 	}
 	if s.narrowsAccess(ctx, old, next) {
 		out = append(out, "Pool "+title+" opens at a higher level or by grant only: a team without a grant on it (or below the level) takes no new reservation and no renewal in it; running reservations are flagged and keep running.")
@@ -1176,6 +1200,9 @@ func poolChange(pool string, old, next v1alpha1.GPUPoolSpec) string {
 	}
 	if old.Mode != next.Mode {
 		parts = append(parts, fmt.Sprintf("mode %s (was %s)", next.Mode, cmp.Or(old.Mode, v1alpha1.PoolModeSliced)))
+	}
+	if old.StrictOrder != next.StrictOrder {
+		parts = append(parts, "strict first come, first served "+strconv.FormatBool(next.StrictOrder))
 	}
 	if !slices.Equal(old.WholeCardOnlyCards, next.WholeCardOnlyCards) {
 		parts = append(parts, "cards reserved for whole-card use: "+cardsChange(old.WholeCardOnlyCards, next.WholeCardOnlyCards))

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -70,16 +71,32 @@ func poolBAllocations(ctx context.Context) ([]string, error) {
 }
 
 // waitPoolBFree waits until no claim of the portal holds a device of the
-// second pool, for instance one an earlier test is still releasing.
+// second pool, for instance one an earlier test is still releasing. It fails
+// at once on a claim outside the suite's namespaces (a demo assignment), which
+// no wait frees.
 func waitPoolBFree(t *testing.T) {
 	t.Helper()
+	var foreign []string
 	poll(t, 3*time.Minute, "no device of "+secondPool+" allocated", func(ctx context.Context) (bool, string) {
 		held, err := poolBAllocations(ctx)
 		if err != nil {
 			return false, err.Error()
 		}
-		return len(held) == 0, strings.Join(held, ", ")
+		var suite corev1.NamespaceList
+		if err := k8sClient.List(ctx, &suite, client.MatchingLabels{"opengpuaas/test": "true"}); err != nil {
+			return false, err.Error()
+		}
+		suiteNamespaces := make(map[string]bool, len(suite.Items))
+		for _, ns := range suite.Items {
+			suiteNamespaces[ns.Name] = true
+		}
+		foreign = foreignHolders(held, suiteNamespaces)
+		return len(held) == 0 || len(foreign) > 0, strings.Join(held, ", ")
 	})
+	if len(foreign) > 0 {
+		t.Fatalf("%s is held outside the suite: %s; delete these assignments, no assignment from outside the suite may sit on %s while it runs",
+			secondPool, strings.Join(foreign, ", "), secondPool)
+	}
 }
 
 func waitReserved(t *testing.T, ga *v1alpha1.GPUReservation) *v1alpha1.GPUReservation {
@@ -187,6 +204,11 @@ func setPoolSpec(t *testing.T, pool string, spec map[string]any) {
 			restore[k] = gp.Spec.Default
 		case "mode":
 			restore[k] = string(cmp.Or(gp.Spec.Mode, v1alpha1.PoolModeSliced))
+		case "strictOrder":
+			restore[k] = nil
+			if gp.Spec.StrictOrder {
+				restore[k] = true
+			}
 		case "teamQuota":
 			restore[k] = nil
 			if gp.Spec.TeamQuota != nil {
