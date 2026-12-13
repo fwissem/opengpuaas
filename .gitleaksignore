@@ -1,0 +1,4 @@
+# One finding per line, pinned to its commit, file, rule and line.
+# A fake base64 test token of a stubbed oc ("secret-scraper-token"), never a
+# credential; later commits build it at run time (PR #231, decision 84).
+c9872178588b64f1c72d9a221fa52a92f56a5496:internal/pools/preflight_monitoring_test.go:generic-api-key:45
