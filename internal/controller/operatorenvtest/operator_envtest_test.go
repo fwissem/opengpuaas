@@ -729,6 +729,8 @@ func TestOperatorLifecycle(t *testing.T) {
 		{"preflight reports rights the operator lacks", testPreflight},
 		{"a DeviceClass of a pool driver outside the pools stops the apply", testUnprotectedDeviceClasses},
 		{"toleration keys reach the controller and the policy together", testTolerationKeysChange},
+		{"user workload monitoring removes the platform label and back", testUserWorkloadMonitoring},
+		{"the operator may create only the scraper's token Secret", testOperatorSecretRestriction},
 		{"pool change applies arguments, ConfigMap and policies together", testPoolChange},
 		{"deletion refused while a GPUReservation exists", testDeleteRefused},
 		{"deletion in order", testDeleteInOrder},
@@ -1153,10 +1155,11 @@ func testInstall(t *testing.T) {
 	// decision 54's gpureservation-orphan-delete, decision 68's
 	// gpureservation-ended-claim, decision 69's claim-label-protection and
 	// decision 70's controller-restrictions-quotas, decision 79's
-	// gpureservation-static-policy) and the write protection; one binding
-	// more, decision 79's gpureservation-policy-updates.
-	if len(vaps.Items) != 23 || len(bindings.Items) != 24 {
-		t.Errorf("%d policies and %d bindings, want 23 policies (22 and the write protection) and 24 bindings (one more for gpureservation-policy)", len(vaps.Items), len(bindings.Items))
+	// gpureservation-static-policy), the write protection and decision 84's
+	// operator-restrictions-secrets; one binding more, decision 79's
+	// gpureservation-policy-updates.
+	if len(vaps.Items) != 24 || len(bindings.Items) != 25 {
+		t.Errorf("%d policies and %d bindings, want 24 policies (22, the write protection and %s) and 25 bindings (one more for gpureservation-policy)", len(vaps.Items), len(bindings.Items), operator.SecretRestrictionPolicy)
 	}
 	for _, b := range bindings.Items {
 		if !operator.IsManaged(b.Labels) {
@@ -1451,8 +1454,14 @@ func testDeleteInOrder(t *testing.T) {
 	if err := admin.List(ctx, &bindings); err != nil {
 		t.Fatal(err)
 	}
-	if len(bindings.Items) != 1 || bindings.Items[0].Name != operator.WriteProtectionPolicy {
-		t.Errorf("%d policy bindings left, want only %s", len(bindings.Items), operator.WriteProtectionPolicy)
+	// The operator's own fences stay with the operator.
+	var left []string
+	for _, b := range bindings.Items {
+		left = append(left, b.Name)
+	}
+	slices.Sort(left)
+	if want := []string{operator.WriteProtectionPolicy, operator.SecretRestrictionPolicy}; !slices.Equal(left, want) {
+		t.Errorf("policy bindings left %v, want only %v", left, want)
 	}
 	for _, name := range []string{"opengpuaas-controller", "opengpuaas-portal", "opengpuaas-metrics-reader"} {
 		if exists(t, &rbacv1.ClusterRoleBinding{}, client.ObjectKey{Name: name}) {
@@ -2124,5 +2133,138 @@ func testTolerationKeysChange(t *testing.T) {
 	}
 	if c := condition(t, operator.ConditionReady); c == nil || c.Status != metav1.ConditionTrue {
 		t.Errorf("Ready %+v", c)
+	}
+}
+
+// testUserWorkloadMonitoring (decision 84, TestOperatorUserWorkloadRemovesLabel
+// of the design): switched to spec.monitoring.mode UserWorkload, the
+// operator removes the platform label from the namespace even where another
+// manager set it (server-side apply alone would leave it), marks the
+// namespace, creates the scraper ServiceAccount and its token Secret,
+// binds the metrics reader to it alone and deletes the platform
+// Prometheus' Role and binding; MonitoringReady is False until user
+// workload monitoring is enabled. Back to Platform, the label, the Role and
+// the binding return and the scraper's ServiceAccount and Secret go.
+func testUserWorkloadMonitoring(t *testing.T) {
+	const label = "openshift.io/cluster-monitoring"
+	setMode := func(mode v1alpha1.MonitoringMode) {
+		t.Helper()
+		cr := getCR(t)
+		cr.Spec.Monitoring.Mode = mode
+		if err := admin.Update(ctx, cr); err != nil {
+			t.Fatal(err)
+		}
+		reconcile(t)
+		markRolledOut(t)
+		reconcile(t)
+	}
+	// Another manager owns the label, as on a namespace an administrator
+	// labelled: it removes the label and sets it again (setting the same
+	// value alone changes nothing and takes no ownership).
+	for _, value := range []string{"null", `"true"`} {
+		if err := admin.Patch(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: appNS}},
+			client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"labels":{"`+label+`":`+value+`}}}`)), client.FieldOwner("an-administrator")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := admin.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "openshift-monitoring"}}); err != nil && !apierrors.IsAlreadyExists(err) {
+		t.Fatal(err)
+	}
+
+	setMode(v1alpha1.MonitoringUserWorkload)
+	var ns corev1.Namespace
+	if !exists(t, &ns, client.ObjectKey{Name: appNS}) || ns.Labels[label] != "" || ns.Annotations[operator.MonitoringAnnotation] != "user-workload" {
+		t.Errorf("namespace labels %v annotations %v, want no %s and the user-workload marker", ns.Labels, ns.Annotations, label)
+	}
+	var sec corev1.Secret
+	if !exists(t, &sec, client.ObjectKey{Namespace: appNS, Name: operator.MetricsScraperSecret}) ||
+		sec.Type != corev1.SecretTypeServiceAccountToken || sec.Annotations[corev1.ServiceAccountNameKey] != operator.MetricsScraperSA {
+		t.Errorf("token Secret %s: type %q annotations %v", operator.MetricsScraperSecret, sec.Type, sec.Annotations)
+	}
+	if !exists(t, &corev1.ServiceAccount{}, client.ObjectKey{Namespace: appNS, Name: operator.MetricsScraperSA}) {
+		t.Errorf("no ServiceAccount %s", operator.MetricsScraperSA)
+	}
+	var crb rbacv1.ClusterRoleBinding
+	if !exists(t, &crb, client.ObjectKey{Name: "opengpuaas-metrics-reader"}) ||
+		!slices.Equal(crb.Subjects, []rbacv1.Subject{{Kind: "ServiceAccount", Name: operator.MetricsScraperSA, Namespace: appNS}}) {
+		t.Errorf("metrics reader subjects %+v", crb.Subjects)
+	}
+	if exists(t, &rbacv1.Role{}, client.ObjectKey{Namespace: appNS, Name: operator.PlatformPrometheusRole}) ||
+		exists(t, &rbacv1.RoleBinding{}, client.ObjectKey{Namespace: appNS, Name: operator.PlatformPrometheusRole}) {
+		t.Error("the platform Prometheus' Role or RoleBinding is left in UserWorkload mode")
+	}
+	if c := condition(t, operator.ConditionFor(operator.PartMonitoring)); c == nil || c.Status != metav1.ConditionFalse || c.Reason != operator.ReasonUserWorkloadMonitoringDisabled {
+		t.Errorf("Monitoring condition %+v, want False %s", c, operator.ReasonUserWorkloadMonitoringDisabled)
+	}
+
+	cfg := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "openshift-monitoring", Name: "cluster-monitoring-config"},
+		Data:       map[string]string{"config.yaml": "enableUserWorkload: true\n"},
+	}
+	if err := admin.Create(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+	reconcile(t)
+	if c := condition(t, operator.ConditionFor(operator.PartMonitoring)); c == nil || c.Status != metav1.ConditionTrue {
+		t.Errorf("Monitoring condition %+v with user workload monitoring enabled, want True", c)
+	}
+
+	setMode(v1alpha1.MonitoringPlatform)
+	if !exists(t, &ns, client.ObjectKey{Name: appNS}) || ns.Labels[label] != "true" || ns.Annotations[operator.MonitoringAnnotation] != "" {
+		t.Errorf("namespace labels %v annotations %v, want %s=true and no marker", ns.Labels, ns.Annotations, label)
+	}
+	if exists(t, &corev1.Secret{}, client.ObjectKey{Namespace: appNS, Name: operator.MetricsScraperSecret}) ||
+		exists(t, &corev1.ServiceAccount{}, client.ObjectKey{Namespace: appNS, Name: operator.MetricsScraperSA}) {
+		t.Error("the scraper's ServiceAccount or token Secret is left in Platform mode")
+	}
+	if !exists(t, &rbacv1.Role{}, client.ObjectKey{Namespace: appNS, Name: operator.PlatformPrometheusRole}) ||
+		!exists(t, &crb, client.ObjectKey{Name: "opengpuaas-metrics-reader"}) || crb.Subjects[0].Name != operator.PlatformPrometheusRole {
+		t.Errorf("Platform mode: Role %s missing or metrics reader subjects %+v", operator.PlatformPrometheusRole, crb.Subjects)
+	}
+	if err := admin.Delete(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// testOperatorSecretRestriction (decision 84, review of #231): the
+// operator holds create on Secrets cluster-wide, which RBAC cannot narrow by
+// name, so operator-restrictions-secrets admits, from the operator's
+// identity only, the scraper's token Secret of its ServiceAccount in the
+// application namespace and nothing else. Another user's Secret is never
+// judged.
+func testOperatorSecretRestriction(t *testing.T) {
+	const denial = "the GPU portal operator may create only the Secret opengpuaas-metrics-scraper-token"
+	reconcile(t)
+	secret := func(ns, name string, typ corev1.SecretType, sa string) *corev1.Secret {
+		s := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}, Type: typ}
+		if sa != "" {
+			s.Annotations = map[string]string{corev1.ServiceAccountNameKey: sa}
+		}
+		return s
+	}
+	denied := func(err error) error {
+		if err != nil && apierrors.IsForbidden(err) && strings.Contains(err.Error(), denial) {
+			return nil
+		}
+		return fmt.Errorf("not denied by operator-restrictions-secrets: %v", err)
+	}
+	token, scraper := corev1.SecretTypeServiceAccountToken, operator.MetricsScraperSA
+	eventually(t, "the operator creates another Secret", func() error {
+		return denied(opClient.Create(ctx, secret(appNS, "other", corev1.SecretTypeOpaque, ""), client.DryRunAll))
+	})
+	for name, s := range map[string]*corev1.Secret{
+		"another type":                    secret(appNS, operator.MetricsScraperSecret, corev1.SecretTypeOpaque, scraper),
+		"another ServiceAccount":          secret(appNS, operator.MetricsScraperSecret, token, operator.ControllerSA),
+		"a namespace not the application": secret(operatorNS, operator.MetricsScraperSecret, token, scraper),
+	} {
+		if err := denied(opClient.Create(ctx, s, client.DryRunAll)); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if err := opClient.Create(ctx, secret(appNS, operator.MetricsScraperSecret, token, scraper), client.DryRunAll); err != nil {
+		t.Errorf("the scraper's token Secret refused: %v", err)
+	}
+	if err := admin.Create(ctx, secret(appNS, "an-administrators-secret", corev1.SecretTypeOpaque, ""), client.DryRunAll); err != nil {
+		t.Errorf("a cluster administrator's Secret refused: %v", err)
 	}
 }

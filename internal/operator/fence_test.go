@@ -81,6 +81,8 @@ func (m *memKube) Create(context.Context, client.Object) error { return nil }
 
 func (m *memKube) Delete(context.Context, client.Object, ...client.DeleteOption) error { return nil }
 
+func (m *memKube) Patch(context.Context, client.Object, client.Patch) error { return nil }
+
 const testOperatorUser = "system:serviceaccount:opengpuaas-operator:opengpuaas-operator"
 
 var testID = Identity{User: testOperatorUser, UID: "0b5c6a8e-7f1d-4c2a-9e3b-2d4f6a8c0e1f"}
