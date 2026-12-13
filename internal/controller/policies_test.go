@@ -2992,8 +2992,9 @@ func TestPolicyFinalizerAdd(t *testing.T) {
 
 // TestPolicyReclaimAnnotation: only the portal's ServiceAccount (on update)
 // and cluster administrators add or change the Reclaim-now annotation (rule
-// g), not the controller nor an opengpuaas-admin with oc; anyone who may
-// write the reservation may remove it, or change something else on a
+// g), not the controller nor an opengpuaas-admin with oc; only they remove
+// it too (rule g2, decision 69), also from a reservation being deleted;
+// anyone who may write the reservation may change something else on a
 // reservation that carries it.
 func TestPolicyReclaimAnnotation(t *testing.T) {
 	ctx := testCtx(t)
