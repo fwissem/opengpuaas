@@ -2,6 +2,8 @@ module github.com/fwissem/opengpuaas
 
 go 1.27.0
 
+toolchain go1.27.5
+
 require (
 	github.com/go-logr/logr v1.4.4
 	github.com/prometheus/client_golang v1.23.2
