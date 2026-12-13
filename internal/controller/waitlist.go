@@ -3,10 +3,12 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
@@ -17,6 +19,8 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/inventory"
+	"github.com/fwissem/opengpuaas/internal/quota"
+	"github.com/fwissem/opengpuaas/internal/reservation"
 )
 
 // The waiting list when a pool is full (Part B, docs/architecture.md section
@@ -119,6 +123,46 @@ func (r *GPUReservationReconciler) waitInList(ga *v1alpha1.GPUReservation, pool,
 	place := waitingPlace(ga, v.Capacity)
 	r.waitNoCapacity(ga, withPlace(msg, waitingText(ga, pool, place)))
 	ga.Status.Waiting = &place
+}
+
+// overWaitingLimit returns the refusal of ga, about to join its waiting list
+// in the view's pool, past its team's limits there (decision 80), "" when it
+// may join: the administrator's count perTeam of the team's members of the
+// pool's lists (0 none), and the portal's join rule, the team's quota and the
+// namespace's cap counting what the team holds plus its members of the same
+// list (quota.Check). A member already on the list keeps its place.
+func (v queueView) overWaitingLimit(ga *v1alpha1.GPUReservation, req quota.Request, limits quota.Limits,
+	cardMemory *resource.Quantity, perTeam int) string {
+	if OnWaitingList(ga) {
+		return ""
+	}
+	mine := v.Waiters[req.Team]
+	if perTeam > 0 && len(mine) >= perTeam {
+		return fmt.Sprintf("team %s already has as many requests on the waiting lists of pool %s as the administrator allows "+
+			"(waitingPerTeam %d); delete one it no longer needs, then request again", req.Team, req.Pool, perTeam)
+	}
+	held := slices.Clone(v.Held[req.Team])
+	for _, m := range mine {
+		if sameList(m, ga) {
+			// Same shape as ga: whole cards only when cardMemory is known.
+			h, _ := quota.HoldingOf(m, reservation.LifetimeActive(m), cardMemory)
+			held = append(held, h)
+		}
+	}
+	d := quota.Check(req, limits, held)
+	if d.Allowed {
+		return ""
+	}
+	after := d.Used.DeepCopy()
+	after.Add(req.Memory)
+	who := fmt.Sprintf("team %s cannot wait past its GPU quota in pool %s", req.Team, req.Pool)
+	if d.Reason == v1alpha1.ReasonOverNamespaceCap {
+		who = fmt.Sprintf("namespace %s cannot wait past its cap in pool %s (team %s)", req.Namespace, req.Pool, req.Team)
+	}
+	return fmt.Sprintf("%s: what it holds and its requests already waiting for %s come to %s of %s; "+
+		"this request of %s would bring them to %s. A request waits in line only within the limit: "+
+		"release a reservation or delete a waiting request, or ask an administrator to raise the limit, then request again",
+		who, listName(ga), d.Used.String(), d.Limit.String(), req.Memory.String(), after.String())
 }
 
 // missedTurn is a member's own record of turns it had and did not take: when

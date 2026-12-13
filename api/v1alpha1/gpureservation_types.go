@@ -447,6 +447,12 @@ const (
 	// reservations (reservationsPerNamespace, F3). Final: the controller
 	// never admits it later, and deletes it after refusedReservationTTL.
 	ReasonOverStock = "OverStock"
+	// ReasonOverWaitingLimit is a terminal (Failed) reason of condition
+	// Reserved: the request would join its pool's waiting list past its
+	// team's limit there, the team's quota counting its requests already
+	// waiting in that list, or the administrator's count waitingPerTeam
+	// (decision 80). No queue for it, as for quota.
+	ReasonOverWaitingLimit = "OverWaitingLimit"
 	// ReasonPoolNotOpen is a pending reason of condition Reserved: the pool is
 	// not open to the team; it waits until an administrator opens it.
 	ReasonPoolNotOpen = "PoolNotOpen"
