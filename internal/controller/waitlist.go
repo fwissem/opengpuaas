@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -32,8 +33,9 @@ import (
 // that fits waits while an older member fits too, unless that member had its
 // own turn headTurnTTL or more ago and did not take it (missedOwnTurn). The
 // place is shown in status.waiting and in the NoCapacity message; it is
-// informational and best effort, never read back. Members are requeued when
-// one leaves the list (leftWaitingListPredicate), not on a join. Quota is
+// informational and best effort, never read back. A change in the pool wakes
+// the oldest member only, which passes the wake on if it does not place
+// (wakeTurn, decision 81); a join wakes nobody. Quota is
 // never a wait (O1), except decision 71 (QuotaHeldByUnpublished, outside
 // this list); otherwise a refusal is final.
 
@@ -237,14 +239,7 @@ func (r *GPUReservationReconciler) waitForOlder(ctx context.Context, ga *v1alpha
 	if turn.q == nil {
 		return 0
 	}
-	best, _ := pool.WholeCards()
-	fits := func(m *v1alpha1.GPUReservation) bool {
-		if n, whole := m.Spec.WholeCards(); whole {
-			return int(n) <= best
-		}
-		return pool.FreeFor(m.Spec.SliceSize()) > 0
-	}
-	older, skipped := turn.q.olderFitting(ga, v.Capacity, fits, v.lim.Now)
+	older, skipped := turn.q.olderFitting(ga, v.Capacity, fitsNow(pool), v.lim.Now)
 	for _, s := range skipped {
 		r.warnOnce(ctx, "waitlist-head/"+string(s.UID), fmt.Sprintf(
 			"reservation %s/%s had its turn in the waiting list of pool %s more than %s ago without taking it; letting others proceed",
@@ -266,22 +261,155 @@ func (r *GPUReservationReconciler) waitForOlder(ctx context.Context, ga *v1alpha
 	return olderTurnRecheck
 }
 
-// waitingAssignmentsOfPool lists the members of the pool's waiting lists,
-// except the one with UID except.
-func (r *GPUReservationReconciler) waitingAssignmentsOfPool(ctx context.Context, pool string, except types.UID) []reconcile.Request {
-	return r.assignmentsOfPoolWhere(ctx, pool, except, OnWaitingList)
+// fitsNow tells whether a member of the pool's waiting list fits in the
+// inventory read now: its whole cards on one node, or a free device of its
+// size.
+func fitsNow(pool *inventory.Pool) func(*v1alpha1.GPUReservation) bool {
+	best, _ := pool.WholeCards()
+	return func(m *v1alpha1.GPUReservation) bool {
+		if n, whole := m.Spec.WholeCards(); whole {
+			return int(n) <= best
+		}
+		return pool.FreeFor(m.Spec.SliceSize()) > 0
+	}
+}
+
+// The wake of a waiting list (decision 81, step 11e security L1): a change in
+// a pool (a claim released or its users changed, a member leaving the list)
+// wakes only the oldest member of the pool's waiting lists (wakeOldest), not
+// every member, so draining a list of n costs O(n) reconciles, not O(n²). A
+// woken member that does not place passes the wake on (wakeTurn): under the
+// pool's lock, to the oldest member after it that fits the inventory it read;
+// when its reconcile ends before the lock, to the next member. It passes
+// nothing when it places, when the gate holds it (the claim in flight wakes
+// the pool again) or when an older member fits (that one places). A wake only
+// goes forward in queue order, so a chain ends. The places of the other
+// members follow at their periodic look (noCapacityRequeue).
+
+// wakeSet is the members woken by a change of their pool and not reconciled
+// since. Shared by the per-reconcile copies; nil records nothing.
+type wakeSet struct {
+	mu    sync.Mutex
+	woken map[types.NamespacedName]struct{}
+}
+
+func newWakeSet() *wakeSet { return &wakeSet{woken: map[types.NamespacedName]struct{}{}} }
+
+// add records that key was woken.
+func (w *wakeSet) add(key types.NamespacedName) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.woken[key] = struct{}{}
+}
+
+// take tells whether key was woken, and forgets it.
+func (w *wakeSet) take(key types.NamespacedName) bool {
+	if w == nil {
+		return false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	_, ok := w.woken[key]
+	delete(w.woken, key)
+	return ok
+}
+
+// wakeTurn is one reconcile's part in a wake: whether it was woken, the
+// reservation it judged (self, mutated in place, so its state at the end),
+// and, once decided under the pool's lock, whom it passes the wake to.
+type wakeTurn struct {
+	woken   bool
+	self    *v1alpha1.GPUReservation
+	decided bool
+	next    *v1alpha1.GPUReservation
+}
+
+// saw records the reservation the reconcile judges.
+func (w *wakeTurn) saw(ga *v1alpha1.GPUReservation) {
+	if w != nil {
+		w.self = ga
+	}
+}
+
+// decide, under the pool's lock with the inventory pool, picks whom a woken
+// member that did not place passes the wake to; none when stop (it placed,
+// or the gate or an older member holds it). Without an inventory (a failed
+// read) nothing is decided: passWake then goes to the next member.
+func (w *wakeTurn) decide(ga *v1alpha1.GPUReservation, members []*v1alpha1.GPUReservation, pool *inventory.Pool, stop bool) {
+	if w == nil || !w.woken || pool == nil {
+		return
+	}
+	w.decided = true
+	if !stop {
+		w.next = nextToWake(ga, members, fitsNow(pool))
+	}
+}
+
+// nextToWake is the oldest of members (in queue order) created after self
+// that fits, or the first after self when fits is nil; nil when none.
+func nextToWake(self *v1alpha1.GPUReservation, members []*v1alpha1.GPUReservation,
+	fits func(*v1alpha1.GPUReservation) bool) *v1alpha1.GPUReservation {
+	for _, m := range members {
+		if m.UID != self.UID && queueBefore(self, m) && (fits == nil || fits(m)) {
+			return m
+		}
+	}
+	return nil
+}
+
+// passWake passes the wake of a woken member that did not place: to the
+// member decide picked, or, when the reconcile ended before the pool's lock
+// and the member is still on its list, to the next member. A member that
+// left the list passes nothing there: its leave wakes the pool again.
+func (r *GPUReservationReconciler) passWake(ctx context.Context) {
+	w := r.wake
+	if w == nil || !w.woken || w.self == nil {
+		return
+	}
+	next := w.next
+	if !w.decided && OnWaitingList(w.self) {
+		members := r.poolMembers(ctx, w.self.Spec.Pool, "", OnWaitingList)
+		slices.SortFunc(members, queueCompare)
+		next = nextToWake(w.self, members, nil)
+	}
+	if next == nil {
+		return
+	}
+	key := client.ObjectKeyFromObject(next)
+	r.wakes.add(key)
+	if r.wakeNext == nil {
+		return
+	}
+	ev := event.GenericEvent{Object: &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name}}}
+	select {
+	case r.wakeNext <- ev:
+	case <-ctx.Done():
+	}
+}
+
+// wakeOldest wakes the oldest member of the pool's waiting lists other than
+// the one with UID except, and records it.
+func (r *GPUReservationReconciler) wakeOldest(ctx context.Context, pool string, except types.UID) []reconcile.Request {
+	members := r.poolMembers(ctx, pool, except, OnWaitingList)
+	if len(members) == 0 {
+		return nil
+	}
+	key := client.ObjectKeyFromObject(slices.MinFunc(members, queueCompare))
+	r.wakes.add(key)
+	return []reconcile.Request{{NamespacedName: key}}
 }
 
 // waitersForAssignment maps a reservation that left its pool's waiting list
-// (leftWaitingListPredicate) to the members still on it, whose place moves
-// up. Draining a list of n members costs O(n²) reconciles, by design; each
-// writes only when its place changed.
+// (leftWaitingListPredicate) to the oldest member still on it (wakeOldest).
 func (r *GPUReservationReconciler) waitersForAssignment(ctx context.Context, obj client.Object) []reconcile.Request {
 	ga, ok := obj.(*v1alpha1.GPUReservation)
 	if !ok {
 		return nil
 	}
-	return r.waitingAssignmentsOfPool(ctx, ga.Spec.Pool, ga.UID)
+	return r.wakeOldest(ctx, ga.Spec.Pool, ga.UID)
 }
 
 // leftWaitingListPredicate passes the update of a reservation from a member
