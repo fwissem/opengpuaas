@@ -241,7 +241,15 @@ func emptyPoolB(t *testing.T, extra ...*resourcev1.ResourceSlice) {
 			t.Fatal(err)
 		}
 	}
-	waitGPUPool(t, testPoolB, "pool b publishes no size", func(gp *v1alpha1.GPUPool) bool { return sizesAre(gp) })
+	// The sizes go only when an inventory sizesEmptyConfirm after the first
+	// empty one is still empty (decision 82): the refresh armed then clears them.
+	eventually(t, sizesEmptyConfirm+waitTimeout, "pool b publishes no size", func(ctx context.Context) (bool, string) {
+		gp, err := getGPUPool(ctx, testPoolB)
+		if err != nil {
+			return false, err.Error()
+		}
+		return sizesAre(gp), fmt.Sprintf("status %+v", gp.Status)
+	})
 }
 
 // TestNoDevicePublishedWaits (decision 50): while the pool publishes no
