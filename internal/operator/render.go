@@ -78,6 +78,8 @@ const (
 	MaintenanceWebhookDir    = "/etc/opengpuaas/maintenance-webhook"
 	policyParamsProtection   = "policy-params-protection"
 	paramsPolicyBinding      = ParamsPolicy
+	// paramsUpdatesBinding binds ParamsPolicy for updates (decision 79).
+	paramsUpdatesBinding = ParamsPolicy + "-updates"
 	// ParamsPolicy is the policy that reads the parameter ConfigMap.
 	ParamsPolicy = "gpureservation-policy"
 	// ReservationQuotaName is the ResourceQuota the controller keeps in
@@ -255,7 +257,9 @@ func transform(u *unstructured.Unstructured, s Settings) error {
 	case "ValidatingAdmissionPolicy":
 		return setPolicy(u, s)
 	case "ValidatingAdmissionPolicyBinding":
-		if u.GetName() == paramsPolicyBinding {
+		// Every binding that reads the parameter ConfigMap: both of
+		// gpureservation-policy (decision 79).
+		if _, has, _ := unstructured.NestedString(u.Object, "spec", "paramRef", "namespace"); has {
 			return unstructured.SetNestedField(u.Object, s.Namespace, "spec", "paramRef", "namespace")
 		}
 	case "ServiceMonitor":
