@@ -2,7 +2,10 @@
 # user-workload Prometheus refuses bearerTokenFile, so the ServiceMonitors
 # name this Secret; the token controller fills it with a token of the
 # ServiceAccount below (no data in git). Its only right is get on /metrics
-# (the ClusterRole opengpuaas-metrics-reader). The token does not expire:
+# (the ClusterRole opengpuaas-metrics-reader), of any endpoint that
+# authorizes /metrics with a SubjectAccessReview, the API server's included.
+# A Secret of this name that already exists is kept unchecked: delete it
+# before the first install into an existing namespace. The token does not expire:
 # rotate it by deleting the Secret and applying again; whoever may read
 # Secrets in the namespace may read it (cluster administrators only, as for
 # the rest of the namespace). The namespace is the base's; an overlay's

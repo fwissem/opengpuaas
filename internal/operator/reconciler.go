@@ -642,6 +642,14 @@ func (r *Reconciler) apply(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s Setti
 	if err := r.applyPart(ctx, cr, PartNetwork, want[PartNetwork]); err != nil {
 		return ctrl.Result{}, err
 	}
+	// The fence of the operator's create on Secrets, before the one Secret
+	// it creates (decision 84).
+	for _, u := range SecretRestriction(r.identity()) {
+		if err := r.Kube.Apply(ctx, u); err != nil {
+			setCondition(cr, ConditionFor(PartMonitoring), false, "ApplyFailed", fmt.Sprintf("%s %s: %v", u.GetKind(), u.GetName(), err))
+			return ctrl.Result{}, err
+		}
+	}
 	if err := r.applyPart(ctx, cr, PartMonitoring, want[PartMonitoring]); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -1042,12 +1050,12 @@ func (r *Reconciler) unexpectedRoleBindings(ctx context.Context, ns string, want
 	if err := r.Kube.List(ctx, &list, client.InNamespace(ns)); err != nil {
 		return nil, err
 	}
-	base, err := baseObjects()
-	if err != nil {
-		return nil, err
-	}
 	objs := want[PartRBAC]
 	if want.Find("RoleBinding", PlatformPrometheusRole) == nil {
+		base, err := baseObjects()
+		if err != nil {
+			return nil, err
+		}
 		for _, u := range base {
 			if u.GetKind() == "RoleBinding" && u.GetName() == PlatformPrometheusRole {
 				objs = append(slices.Clone(objs), u)

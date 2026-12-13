@@ -85,25 +85,29 @@ func TestInstallRunsPreflight(t *testing.T) {
 // sets the platform label, removes it and the platform Prometheus' Role and
 // RoleBinding (idempotent) and waits for the
 // scraper's token by its length only; without it, it labels the namespace
-// as before and waits for no token.
+// as before, deletes the scraper's token Secret and ServiceAccount an
+// earlier user workload install left (oc apply does not prune) and waits for
+// no token.
 func TestInstallSkipsPlatformLabel(t *testing.T) {
 	const (
-		setLabel    = "+ oc label namespace opengpuaas openshift.io/cluster-monitoring=true --overwrite"
-		removeLabel = "+ oc label namespace opengpuaas openshift.io/cluster-monitoring-"
-		removeRole  = "+ oc -n opengpuaas delete rolebinding,role prometheus-k8s --ignore-not-found"
-		tokenWait   = "opengpuaas-metrics-scraper-token -o jsonpath='{.data.token}' | wc -c"
+		setLabel      = "+ oc label namespace opengpuaas openshift.io/cluster-monitoring=true --overwrite"
+		removeLabel   = "+ oc label namespace opengpuaas openshift.io/cluster-monitoring-"
+		removeRole    = "+ oc -n opengpuaas delete rolebinding,role prometheus-k8s --ignore-not-found"
+		removeScraper = "+ oc -n opengpuaas delete secret/opengpuaas-metrics-scraper-token serviceaccount/opengpuaas-metrics-scraper --ignore-not-found"
+		tokenWait     = "opengpuaas-metrics-scraper-token -o jsonpath='{.data.token}' | wc -c"
 	)
 	uwm, err := filepath.Abs(filepath.Join("testdata", "overlay-user-workload"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	out, failed, _ := runScript(t, "install.sh", "exit 1\n", "--print", filepath.ToSlash(uwm))
-	if failed || !strings.Contains(out, removeLabel+"\n") || !strings.Contains(out, removeRole+"\n") || strings.Contains(out, "cluster-monitoring=true") || !strings.Contains(out, tokenWait) {
+	if failed || !strings.Contains(out, removeLabel+"\n") || !strings.Contains(out, removeRole+"\n") || strings.Contains(out, "cluster-monitoring=true") ||
+		strings.Contains(out, removeScraper) || !strings.Contains(out, tokenWait) {
 		t.Errorf("user workload overlay (failed %v): want %q, %q and the token wait %q, and no platform label:\n%s", failed, removeLabel, removeRole, tokenWait, out)
 	}
 	out, failed, _ = runScript(t, "install.sh", "exit 1\n", "--print", exampleOverlay(t))
-	if failed || !strings.Contains(out, setLabel+"\n") || strings.Contains(out, removeLabel) || strings.Contains(out, removeRole) || strings.Contains(out, tokenWait) {
-		t.Errorf("example overlay (failed %v): want %q only:\n%s", failed, setLabel, out)
+	if failed || !strings.Contains(out, setLabel+"\n") || !strings.Contains(out, removeScraper+"\n") || strings.Contains(out, removeLabel) || strings.Contains(out, removeRole) || strings.Contains(out, tokenWait) {
+		t.Errorf("example overlay (failed %v): want %q and %q only:\n%s", failed, setLabel, removeScraper, out)
 	}
 }
 

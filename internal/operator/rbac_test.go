@@ -227,6 +227,7 @@ func TestOwnRulesGolden(t *testing.T) {
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicybindings"), strs("get", "patch", "delete"), policies...),
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies"), strs("update"), "gpureservation-policy"),
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "patch"), "opengpuaas-write-protection"),
+		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("patch"), "operator-restrictions-secrets"),
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "delete"), "portal-namespace-protection", "portal-quota-protection"),
 		rule("oauth.openshift.io", strs("oauthclients"), strs("create")),
 		rule("oauth.openshift.io", strs("oauthclients"), strs("get", "patch", "delete"), "opengpuaas"),

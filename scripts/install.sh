@@ -469,6 +469,10 @@ else
   # created beforehand, and --overwrite makes it idempotent.
   run oc label namespace "$ns" openshift.io/cluster-monitoring=true --overwrite ||
     { echo "could not label namespace $ns for the platform monitoring" >&2; exit 1; }
+  # The scraper's long-lived token and its ServiceAccount of an earlier user
+  # workload monitoring install (decision 84; oc apply does not prune).
+  run oc -n "$ns" delete secret/opengpuaas-metrics-scraper-token serviceaccount/opengpuaas-metrics-scraper --ignore-not-found ||
+    { echo "could not delete the scraper's token Secret and ServiceAccount in namespace $ns" >&2; exit 1; }
 fi
 
 # ---------------------------------------------------------------- step 2

@@ -730,6 +730,7 @@ func TestOperatorLifecycle(t *testing.T) {
 		{"a DeviceClass of a pool driver outside the pools stops the apply", testUnprotectedDeviceClasses},
 		{"toleration keys reach the controller and the policy together", testTolerationKeysChange},
 		{"user workload monitoring removes the platform label and back", testUserWorkloadMonitoring},
+		{"the operator may create only the scraper's token Secret", testOperatorSecretRestriction},
 		{"pool change applies arguments, ConfigMap and policies together", testPoolChange},
 		{"deletion refused while a GPUReservation exists", testDeleteRefused},
 		{"deletion in order", testDeleteInOrder},
@@ -1153,9 +1154,10 @@ func testInstall(t *testing.T) {
 	// gpuusagerecord-write-protection, decision 38's gpuusagehistory-write-protection,
 	// decision 54's gpureservation-orphan-delete, decision 68's
 	// gpureservation-ended-claim, decision 69's claim-label-protection and
-	// decision 70's controller-restrictions-quotas) and the write protection.
-	if len(vaps.Items) != 22 || len(bindings.Items) != 22 {
-		t.Errorf("%d policies and %d bindings, want 22 of each (21 and the write protection)", len(vaps.Items), len(bindings.Items))
+	// decision 70's controller-restrictions-quotas), the write protection and
+	// decision 84's operator-restrictions-secrets.
+	if len(vaps.Items) != 23 || len(bindings.Items) != 23 {
+		t.Errorf("%d policies and %d bindings, want 23 of each (21, the write protection and %s)", len(vaps.Items), len(bindings.Items), operator.SecretRestrictionPolicy)
 	}
 	for _, b := range bindings.Items {
 		if !operator.IsManaged(b.Labels) {
@@ -1450,8 +1452,14 @@ func testDeleteInOrder(t *testing.T) {
 	if err := admin.List(ctx, &bindings); err != nil {
 		t.Fatal(err)
 	}
-	if len(bindings.Items) != 1 || bindings.Items[0].Name != operator.WriteProtectionPolicy {
-		t.Errorf("%d policy bindings left, want only %s", len(bindings.Items), operator.WriteProtectionPolicy)
+	// The operator's own fences stay with the operator.
+	var left []string
+	for _, b := range bindings.Items {
+		left = append(left, b.Name)
+	}
+	slices.Sort(left)
+	if want := []string{operator.WriteProtectionPolicy, operator.SecretRestrictionPolicy}; !slices.Equal(left, want) {
+		t.Errorf("policy bindings left %v, want only %v", left, want)
 	}
 	for _, name := range []string{"opengpuaas-controller", "opengpuaas-portal", "opengpuaas-metrics-reader"} {
 		if exists(t, &rbacv1.ClusterRoleBinding{}, client.ObjectKey{Name: name}) {
@@ -2213,5 +2221,48 @@ func testUserWorkloadMonitoring(t *testing.T) {
 	}
 	if err := admin.Delete(ctx, cfg); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// testOperatorSecretRestriction (decision 84, review of #231): the
+// operator holds create on Secrets cluster-wide, which RBAC cannot narrow by
+// name, so operator-restrictions-secrets admits, from the operator's
+// identity only, the scraper's token Secret of its ServiceAccount in the
+// application namespace and nothing else. Another user's Secret is never
+// judged.
+func testOperatorSecretRestriction(t *testing.T) {
+	const denial = "the GPU portal operator may create only the Secret opengpuaas-metrics-scraper-token"
+	reconcile(t)
+	secret := func(ns, name string, typ corev1.SecretType, sa string) *corev1.Secret {
+		s := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}, Type: typ}
+		if sa != "" {
+			s.Annotations = map[string]string{corev1.ServiceAccountNameKey: sa}
+		}
+		return s
+	}
+	denied := func(err error) error {
+		if err != nil && apierrors.IsForbidden(err) && strings.Contains(err.Error(), denial) {
+			return nil
+		}
+		return fmt.Errorf("not denied by operator-restrictions-secrets: %v", err)
+	}
+	token, scraper := corev1.SecretTypeServiceAccountToken, operator.MetricsScraperSA
+	eventually(t, "the operator creates another Secret", func() error {
+		return denied(opClient.Create(ctx, secret(appNS, "other", corev1.SecretTypeOpaque, ""), client.DryRunAll))
+	})
+	for name, s := range map[string]*corev1.Secret{
+		"another type":                    secret(appNS, operator.MetricsScraperSecret, corev1.SecretTypeOpaque, scraper),
+		"another ServiceAccount":          secret(appNS, operator.MetricsScraperSecret, token, operator.ControllerSA),
+		"a namespace not the application": secret(operatorNS, operator.MetricsScraperSecret, token, scraper),
+	} {
+		if err := denied(opClient.Create(ctx, s, client.DryRunAll)); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if err := opClient.Create(ctx, secret(appNS, operator.MetricsScraperSecret, token, scraper), client.DryRunAll); err != nil {
+		t.Errorf("the scraper's token Secret refused: %v", err)
+	}
+	if err := admin.Create(ctx, secret(appNS, "an-administrators-secret", corev1.SecretTypeOpaque, ""), client.DryRunAll); err != nil {
+		t.Errorf("a cluster administrator's Secret refused: %v", err)
 	}
 }

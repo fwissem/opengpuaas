@@ -332,7 +332,9 @@ type OpenGPUaaSMonitoring struct {
 	// openshift.io/cluster-monitoring=true) or UserWorkload: the
 	// user-workload Prometheus scrapes with the token Secret of the
 	// ServiceAccount opengpuaas-metrics-scraper, whose only right is get on
-	// /metrics, and the operator removes the platform label from the
+	// /metrics (of any endpoint that authorizes it with a
+	// SubjectAccessReview, the API server's included), and the operator
+	// removes the platform label from the
 	// namespace. UserWorkload needs user workload monitoring enabled by a
 	// cluster administrator; until it is, MonitoringReady is False
 	// (UserWorkloadMonitoringDisabled). The operator does not render the

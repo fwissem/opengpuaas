@@ -1,6 +1,7 @@
 package pools
 
 import (
+	"encoding/base64"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -41,8 +42,9 @@ func TestPreflightUserWorkloadMonitoring(t *testing.T) {
 	}
 	script, _ := filepath.Abs(filepath.Join("..", "..", "scripts", "preflight.sh"))
 	uwm, _ := filepath.Abs(filepath.Join("testdata", "overlay-user-workload"))
+	// The base64 the stub serves, built at run time (not a real token); never printed.
+	token := base64.StdEncoding.EncodeToString([]byte("not-a-real-scraper-token"))
 	const (
-		token       = "c2VjcmV0LXNjcmFwZXItdG9rZW4=" // the base64 the stub serves; never printed
 		enabled     = "enableUserWorkload: true"
 		failOff     = "FAIL  user workload monitoring is not enabled"
 		passOn      = "PASS  user workload monitoring enabled"
@@ -100,7 +102,7 @@ func TestPreflightUserWorkloadMonitoring(t *testing.T) {
 					t.Errorf("no %q in:\n%s", w, out)
 				}
 			}
-			for _, nw := range append(c.notWant, token, "secret-scraper-token") {
+			for _, nw := range append(c.notWant, token, "not-a-real-scraper-token") {
 				if strings.Contains(out, nw) {
 					t.Errorf("%q in:\n%s", nw, out)
 				}

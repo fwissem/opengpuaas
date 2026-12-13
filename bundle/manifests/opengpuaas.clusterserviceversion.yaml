@@ -725,6 +725,15 @@ spec:
         - apiGroups:
           - admissionregistration.k8s.io
           resourceNames:
+          - operator-restrictions-secrets
+          resources:
+          - validatingadmissionpolicies
+          - validatingadmissionpolicybindings
+          verbs:
+          - patch
+        - apiGroups:
+          - admissionregistration.k8s.io
+          resourceNames:
           - portal-namespace-protection
           - portal-quota-protection
           resources:
