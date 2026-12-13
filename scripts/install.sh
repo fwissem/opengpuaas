@@ -135,12 +135,16 @@ session_secret_name=opengpuaas-portal-session
 client_secret_name=opengpuaas-portal-oauth-client
 config_name=opengpuaas-portal-config
 patchfile=""
+# secretfile holds a generated Secret value (0600) while step 3 creates the
+# Secret: the Windows oc.exe cannot read --from-file=/dev/stdin.
+secretfile=""
 # shadows_applied is set once pass 1 of step 1 starts applying the shadow
 # policies, until they are deleted again: an interrupted run deletes them
 # here, best effort (a leftover one is harmless and the next run deletes it).
 shadows_applied=0
 cleanup() {
   [ -n "$patchfile" ] && rm -f "$patchfile"
+  [ -n "$secretfile" ] && rm -f "$secretfile"
   if [ "$shadows_applied" -eq 1 ]; then
     remove_shadows
   fi
@@ -450,24 +454,33 @@ step "3. Create the two Secrets if they do not exist"
 if [ "$print_only" -eq 0 ] && oc -n "$ns" get secret "$session_secret_name" >/dev/null 2>&1; then
   echo "Secret $session_secret_name exists, left as it is"
 else
-  show "head -c 24 /dev/urandom | base64 | tr -d '\\n' | oc -n $ns create secret generic $session_secret_name --from-file=session_secret=/dev/stdin"
+  show "secretfile=\"\$(umask 077; mktemp)\""
+  show "head -c 24 /dev/urandom | base64 | tr -d '\\n' > \"\$secretfile\""
+  show "oc -n $ns create secret generic $session_secret_name --from-file=session_secret=\"\$secretfile\"; rm -f \"\$secretfile\""
   if [ "$print_only" -eq 0 ]; then
-    head -c 24 /dev/urandom | base64 | tr -d '\n' |
-      oc -n "$ns" create secret generic "$session_secret_name" --from-file=session_secret=/dev/stdin >/dev/null ||
+    secretfile="$(umask 077; mktemp)" || exit 1
+    (set -o pipefail; head -c 24 /dev/urandom | base64 | tr -d '\n' > "$secretfile") && [ -s "$secretfile" ] ||
+      { echo "could not generate the value of $session_secret_name" >&2; exit 1; }
+    oc -n "$ns" create secret generic "$session_secret_name" --from-file=session_secret="$secretfile" >/dev/null ||
       { echo "could not create $session_secret_name" >&2; exit 1; }
+    rm -f "$secretfile"
+    secretfile=""
   fi
 fi
 if [ "$print_only" -eq 0 ] && oc -n "$ns" get secret "$client_secret_name" >/dev/null 2>&1; then
   echo "Secret $client_secret_name exists, left as it is"
 else
-  show "secret=\"\$(head -c 32 /dev/urandom | base64 | tr -d '/+=\\n')\""
-  show "printf '%s' \"\$secret\" | oc -n $ns create secret generic $client_secret_name --from-file=client_secret=/dev/stdin"
+  show "secretfile=\"\$(umask 077; mktemp)\""
+  show "head -c 32 /dev/urandom | base64 | tr -d '/+=\\n' > \"\$secretfile\""
+  show "oc -n $ns create secret generic $client_secret_name --from-file=client_secret=\"\$secretfile\"; rm -f \"\$secretfile\""
   if [ "$print_only" -eq 0 ]; then
-    new_secret="$(head -c 32 /dev/urandom | base64 | tr -d '/+=\n')"
-    printf '%s' "$new_secret" |
-      oc -n "$ns" create secret generic "$client_secret_name" --from-file=client_secret=/dev/stdin >/dev/null ||
+    secretfile="$(umask 077; mktemp)" || exit 1
+    (set -o pipefail; head -c 32 /dev/urandom | base64 | tr -d '/+=\n' > "$secretfile") && [ -s "$secretfile" ] ||
+      { echo "could not generate the value of $client_secret_name" >&2; exit 1; }
+    oc -n "$ns" create secret generic "$client_secret_name" --from-file=client_secret="$secretfile" >/dev/null ||
       { echo "could not create $client_secret_name" >&2; exit 1; }
-    new_secret=""
+    rm -f "$secretfile"
+    secretfile=""
   fi
 fi
 

@@ -131,6 +131,19 @@ func cardSeries(f *dto.MetricFamily, pool string) []string {
 	return out
 }
 
+// TestActivitySourceInfoHelp: the help text of activity_source_info names
+// every value of --activity-source.
+func TestActivitySourceInfoHelp(t *testing.T) {
+	ch := make(chan *prometheus.Desc, 1)
+	activitySourceInfo.Describe(ch)
+	desc := (<-ch).String()
+	for _, source := range []string{ActivityNone, ActivityPrometheus, ActivitySimulated} {
+		if !strings.Contains(desc, source) {
+			t.Errorf("the help of %s does not name the source %q: %s", metricActivitySourceInfo, source, desc)
+		}
+	}
+}
+
 // pool_info has one series per pool: a new name replaces the old one.
 func TestPoolInfo(t *testing.T) {
 	const pool = "info-pool.example.com"
