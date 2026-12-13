@@ -452,6 +452,15 @@ spec:
                 x-kubernetes-list-map-keys:
                 - from
                 x-kubernetes-list-type: map
+              strictOrder:
+                description: |-
+                  StrictOrder serves the waiting list of a WholeCard pool in strict
+                  order: its oldest request goes first and younger ones wait, even when
+                  they fit, unless the oldest asks for more cards than one node's usable
+                  cards hold. Free cards may then stay idle while the oldest waits.
+                  Absent or false: the oldest request that fits goes first. Ignored on a
+                  Sliced pool, whose lists are already in strict order per size.
+                type: boolean
               teamQuota:
                 allOf:
                 - pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
@@ -4678,11 +4687,11 @@ spec:
     reason: Forbidden
   - expression: '!variables.isController || variables.isStatus || request.operation
       != "CREATE" || (object.metadata.name in variables.pools && object.spec.enabled
-      == true && (!has(object.spec.mode) || object.spec.mode == "Sliced") && (!has(object.spec.displayName)
-      || object.spec.displayName == "") && !has(object.spec.teamQuota) && !has(object.spec.level)
-      && !has(object.spec.lifetimeLimit) && !has(object.spec.wholeCardOnlyCards) &&
-      !has(object.spec.maintenance) && !has(object.spec.pricing) && !has(object.metadata.ownerReferences)
-      && !has(object.metadata.finalizers))'
+      == true && (!has(object.spec.mode) || object.spec.mode == "Sliced") && (!has(object.spec.strictOrder)
+      || object.spec.strictOrder == false) && (!has(object.spec.displayName) || object.spec.displayName
+      == "") && !has(object.spec.teamQuota) && !has(object.spec.level) && !has(object.spec.lifetimeLimit)
+      && !has(object.spec.wholeCardOnlyCards) && !has(object.spec.maintenance) &&
+      !has(object.spec.pricing) && !has(object.metadata.ownerReferences) && !has(object.metadata.finalizers))'
     message: the GPU portal controller may create a GPUPool only for a pool it offers,
       switched on, without a display name, team quota, level, lifetime limit, whole-card-only
       cards, maintenance, pricing, owner or finalizer
