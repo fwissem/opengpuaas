@@ -44,16 +44,20 @@ const (
 	// pool whose slices vanished while the controller was down still loses
 	// them, without waiting for the resync.
 	sizesStartupGrace = 2 * time.Minute
-	// sizesEmptyConfirm is how long a pool seen with sizes keeps its
-	// published figures after an empty inventory: they are cleared only
-	// when an inventory this much later is still empty (a driver pod
-	// restarting in a DaemonSet rollout must not remove and re-add them).
-	sizesEmptyConfirm = time.Minute
+	// sizesEmptyConfirmDefault is sizesEmptyConfirm in production.
+	sizesEmptyConfirmDefault = time.Minute
 	// sizesRetryMax bounds the delay between retries after a failure.
 	sizesRetryMax = time.Minute
 	// sizesTimeout bounds one publication.
 	sizesTimeout = 30 * time.Second
 )
+
+// sizesEmptyConfirm is how long a pool seen with sizes keeps its published
+// figures after an empty inventory: they are cleared only when an inventory
+// this much later is still empty (a driver pod restarting in a DaemonSet
+// rollout must not remove and re-add them). A variable for the envtest
+// suite, which shortens it before the manager starts.
+var sizesEmptyConfirm = sizesEmptyConfirmDefault
 
 // ParsePolicyParams parses "namespace/name". The empty string is the zero
 // name: no card is then reserved for whole-card use.
@@ -115,9 +119,9 @@ type SizesPublisher struct {
 	armGrace  func(d time.Duration, f func()) (stop func())
 	stopGrace func()
 	// emptySince is, by seen pool, when its inventories turned empty (see
-	// emptyUnconfirmed); stopConfirm stops the refresh armed then.
+	// emptyUnconfirmed); stopConfirm, by pool, stops the refresh armed then.
 	emptySince  map[string]time.Time
-	stopConfirm func()
+	stopConfirm map[string]func()
 	// unknownLogged is, by pool, the reserved card identities matching no
 	// card that were last logged (and by "mig/<pool>" those naming a MIG
 	// card), so the same list is not logged on every refresh.
@@ -311,8 +315,8 @@ func (p *SizesPublisher) Start(ctx context.Context) error {
 		if p.stopWake != nil {
 			p.stopWake()
 		}
-		if p.stopConfirm != nil {
-			p.stopConfirm()
+		for _, stop := range p.stopConfirm {
+			stop()
 		}
 	}()
 	runDebounced(ctx, "pool sizes", p.trigger, resync.C, p.debounce, p.retryMax, p.publish)
@@ -463,10 +467,15 @@ func (p *SizesPublisher) emptyUnconfirmed(name string) bool {
 	}
 	p.emptySince[name] = p.now()
 	if p.armGrace != nil {
-		if p.stopConfirm != nil {
-			p.stopConfirm()
+		// One refresh per pool: another pool turning empty later must not
+		// delay this one's clearing.
+		if stop := p.stopConfirm[name]; stop != nil {
+			stop()
 		}
-		p.stopConfirm = p.armGrace(sizesEmptyConfirm, p.Notify)
+		if p.stopConfirm == nil {
+			p.stopConfirm = map[string]func(){}
+		}
+		p.stopConfirm[name] = p.armGrace(sizesEmptyConfirm, p.Notify)
 	}
 	return true
 }
