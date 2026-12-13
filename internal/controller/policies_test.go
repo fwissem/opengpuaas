@@ -924,77 +924,181 @@ func TestPolicyParamsProtection(t *testing.T) {
 
 // paramsDeleteDenial is the message of policy-params-protection for a
 // delete.
-const paramsDeleteDenial = "the GPU portal policy parameters cannot be deleted: without them every GPUReservation create and update is refused"
+const paramsDeleteDenial = "the GPU portal policy parameters cannot be deleted: without them every GPUReservation create is refused"
 
 // paramsDeleteLabel, set to "true" on the parameter ConfigMap, is the
 // break-glass that lets whoever may change the parameters delete it.
 const paramsDeleteLabel = "opengpuaas.io/allow-delete"
 
-// TestPolicyParamsMissingBreakGlass (audit M4): while the parameter
-// ConfigMap is missing, as after the application namespace was deleted by
-// hand, the binding of gpureservation-policy (parameterNotFoundAction Deny)
-// refuses every update of a reservation, a cluster administrator's removal
-// of the release finalizer included, and a match condition cannot open it:
-// the API server looks the parameters up, and denies without them, before
-// it evaluates the policy's match conditions. Deleting the binding, as the
-// administrator guide's "Operations" says, lets the removal through. A copy
-// of the policy, with a match condition that excludes every request and a
-// binding to one namespace and to a ConfigMap that does not exist, stands in
-// for the missing parameters, so the suite's own stay in place.
-func TestPolicyParamsMissingBreakGlass(t *testing.T) {
-	ctx := testCtx(t)
-	ns := policyNamespace(t, true, nil)
-	ga := plainAssignment(ns, "stuck", time.Hour)
-	createWithFinalizer(t, clientAs(t, aliceIdentity), ga)
+// paramsMissingDenial is how the API server refuses a request matched by a
+// binding with parameterNotFoundAction Deny whose parameters are missing.
+const paramsMissingDenial = "no params found for policy binding with `Deny` parameterNotFoundAction"
 
+// paramsMissingCopies stands in for a missing parameter ConfigMap, as after
+// the application namespace was deleted by hand, without touching the
+// suite's own: it creates a copy of gpureservation-policy that matches no
+// request (a match condition false, which the API server evaluates only
+// after it has looked the parameters up) and a copy of each of its bindings,
+// with its operations and parameterNotFoundAction, bound to namespace ns
+// only and to a ConfigMap that does not exist. It returns the copies by the
+// name of the binding they copy, once a create in ns is refused for the
+// missing parameters.
+func paramsMissingCopies(t *testing.T, ns string) map[string]*admissionregistrationv1.ValidatingAdmissionPolicyBinding {
+	t.Helper()
 	objs, err := decodeManifests(filepath.Join("..", "..", "deploy", "base", "policies", "gpureservation-policy.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var policy *admissionregistrationv1.ValidatingAdmissionPolicy
-	var binding *admissionregistrationv1.ValidatingAdmissionPolicyBinding
+	var bindings []*admissionregistrationv1.ValidatingAdmissionPolicyBinding
 	for _, obj := range objs {
 		switch o := obj.(type) {
 		case *admissionregistrationv1.ValidatingAdmissionPolicy:
 			policy = o
 		case *admissionregistrationv1.ValidatingAdmissionPolicyBinding:
-			binding = o
+			bindings = append(bindings, o)
 		}
 	}
-	if policy == nil || binding == nil || binding.Spec.ParamRef == nil {
-		t.Fatal("gpureservation-policy.yaml: want one policy and one binding with a paramRef")
+	if policy == nil || len(bindings) == 0 {
+		t.Fatal("gpureservation-policy.yaml: want the policy and its bindings")
 	}
 	name := "params-missing-" + randomSuffix(t)
 	policy.Name = name
 	policy.Spec.MatchConditions = []admissionregistrationv1.MatchCondition{{Name: "never", Expression: "false"}}
-	binding.Name = name
-	binding.Spec.PolicyName = name
-	binding.Spec.ParamRef.Name = name
-	binding.Spec.MatchResources = &admissionregistrationv1.MatchResources{
-		NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: ns}},
+	created := []client.Object{policy}
+	copies := map[string]*admissionregistrationv1.ValidatingAdmissionPolicyBinding{}
+	for _, b := range bindings {
+		if b.Spec.ParamRef == nil {
+			t.Fatalf("binding %s has no paramRef", b.Name)
+		}
+		copies[b.Name] = b
+		b.Name = name + strings.TrimPrefix(b.Name, "gpureservation-policy")
+		b.Spec.PolicyName = name
+		b.Spec.ParamRef.Name = name
+		if b.Spec.MatchResources == nil {
+			b.Spec.MatchResources = &admissionregistrationv1.MatchResources{}
+		}
+		b.Spec.MatchResources.NamespaceSelector = &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: ns}}
+		created = append(created, b)
 	}
-	for _, obj := range []client.Object{policy, binding} {
+	ctx := testCtx(t)
+	for _, obj := range created {
 		if err := adminClient.Create(ctx, obj); err != nil {
-			t.Fatalf("create %T %s: %v", obj, name, err)
+			t.Fatalf("create %T %s: %v", obj, obj.GetName(), err)
 		}
 		t.Cleanup(func() { _ = client.IgnoreNotFound(adminClient.Delete(context.Background(), obj)) })
 	}
+	eventually(t, waitTimeout, "a create refused without the parameters", func(ctx context.Context) (bool, string) {
+		err := adminClient.Create(ctx, plainAssignment(ns, "probe-"+randomSuffix(t), time.Hour), client.DryRunAll)
+		return err != nil && strings.Contains(err.Error(), paramsMissingDenial), fmt.Sprint(err)
+	})
+	return copies
+}
+
+// TestPolicyParamsMissingBreakGlass (audit M4, decision 79): while the
+// parameter ConfigMap is missing, as after the application namespace was
+// deleted by hand, gpureservation-policy still refuses every create (its
+// binding gpureservation-policy, operations CREATE, parameterNotFoundAction
+// Deny), but no longer an update: its binding gpureservation-policy-updates
+// lets updates through without the parameters (Allow), so the controller and
+// a cluster administrator remove the release finalizer, which
+// gpureservation-static-policy, with no parameters, still guards. A match
+// condition cannot do this: the API server looks the parameters up, and
+// denies without them, before it evaluates match conditions. Deleting the
+// binding, as the administrator guide's "Operations" says, still lets the
+// creates through.
+func TestPolicyParamsMissingBreakGlass(t *testing.T) {
+	ctx := testCtx(t)
+	ns := policyNamespace(t, true, nil)
+	ga := plainAssignment(ns, "stuck", time.Hour)
+	createWithFinalizer(t, clientAs(t, aliceIdentity), ga)
+	copies := paramsMissingCopies(t, ns)
 
 	unstick := func(g *v1alpha1.GPUReservation) { controllerutil.RemoveFinalizer(g, Finalizer) }
-	const missing = "no params found for policy binding with `Deny` parameterNotFoundAction"
-	eventually(t, waitTimeout, "a cluster administrator's finalizer removal refused without the parameters", func(ctx context.Context) (bool, string) {
-		err := updateAs(ctx, adminClient, ga, unstick, client.DryRunAll)
-		return err != nil && strings.Contains(err.Error(), missing), fmt.Sprint(err)
-	})
-	wantDenied(t, "a cluster administrator removes the release finalizer without the parameters",
-		updateAs(ctx, adminClient, ga, unstick, client.DryRunAll), missing)
-	if err := adminClient.Delete(ctx, binding); err != nil {
+	wantAllowed(t, "a cluster administrator removes the release finalizer without the parameters",
+		updateAs(ctx, adminClient, ga, unstick, client.DryRunAll))
+	wantAllowed(t, "the controller removes the release finalizer without the parameters",
+		updateAs(ctx, clientAs(t, controllerIdentity), ga, unstick, client.DryRunAll))
+	wantDenied(t, "a cluster administrator creates a reservation without the parameters",
+		adminClient.Create(ctx, plainAssignment(ns, "new", time.Hour), client.DryRunAll), paramsMissingDenial)
+
+	createBinding, ok := copies["gpureservation-policy"]
+	if !ok {
+		t.Fatal("gpureservation-policy.yaml: no binding gpureservation-policy")
+	}
+	if err := adminClient.Delete(ctx, createBinding); err != nil {
 		t.Fatalf("delete the binding: %v", err)
 	}
-	eventually(t, waitTimeout, "the finalizer removal admitted once the binding is deleted", func(ctx context.Context) (bool, string) {
-		err := updateAs(ctx, adminClient, ga, unstick, client.DryRunAll)
+	eventually(t, waitTimeout, "a create admitted once the binding is deleted", func(ctx context.Context) (bool, string) {
+		err := adminClient.Create(ctx, plainAssignment(ns, "new", time.Hour), client.DryRunAll)
 		return err == nil, fmt.Sprint(err)
 	})
+}
+
+// staticPolicyLabel is the value of policyTestLabel on a namespace that
+// only gpureservation-static-policy's binding applies to in this suite, not
+// those of gpureservation-policy (installPolicies).
+const staticPolicyLabel = "static"
+
+// TestPolicyStaticRulesWithoutParams (decision 79): every rule that reads no
+// configuration value is in gpureservation-static-policy, which takes no
+// parameters, so it holds while the parameter ConfigMap is missing and
+// gpureservation-policy lets updates through. In a namespace bound only by
+// it and by copies of gpureservation-policy's bindings to a missing
+// ConfigMap, alice is refused each change with the rule's own message.
+func TestPolicyStaticRulesWithoutParams(t *testing.T) {
+	ctx := testCtx(t)
+	alice := clientAs(t, aliceIdentity)
+	nsObj := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+		Name:   "pol-" + randomSuffix(t),
+		Labels: map[string]string{policyTestLabel: staticPolicyLabel, testLevelLabel: testLevel},
+	}}
+	nsObj.Labels[testTeamLabel] = nsObj.Name
+	if err := adminClient.Create(ctx, nsObj); err != nil {
+		t.Fatalf("create namespace: %v", err)
+	}
+	ns := nsObj.Name
+	bindClusterRole(t, ns, gpuReservationsEditRole, userSubject("alice"))
+	waitForAccess(t, "alice", ns, "update", v1alpha1.GroupVersion.Group, "gpureservations")
+
+	ga := plainAssignment(ns, "held", time.Hour)
+	ga.Spec.Kind, ga.Spec.Requester = v1alpha1.KindLifetime, "alice"
+	createWithFinalizer(t, alice, ga)
+	if err := updateAs(ctx, adminClient, ga, func(g *v1alpha1.GPUReservation) {
+		metav1.SetMetaDataAnnotation(&g.ObjectMeta, v1alpha1.AnnotationReclaim, time.Now().UTC().Format(time.RFC3339))
+	}); err != nil {
+		t.Fatalf("a cluster administrator marks the reservation: %v", err)
+	}
+	paramsMissingCopies(t, ns)
+
+	for _, tc := range []struct {
+		what   string
+		mutate func(*v1alpha1.GPUReservation)
+		want   string
+	}{
+		{"removes the release finalizer", func(g *v1alpha1.GPUReservation) { controllerutil.RemoveFinalizer(g, Finalizer) },
+			"the finalizer opengpuaas.io/release is managed by the GPU portal controller and cannot be removed"},
+		{"adds another finalizer", func(g *v1alpha1.GPUReservation) { controllerutil.AddFinalizer(g, "example.com/other") },
+			foreignFinalizerDenial},
+		{"approves her own request", func(g *v1alpha1.GPUReservation) {
+			g.Spec.Approval = &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: "alice"}
+		}, approvalFenceDenial},
+		{"changes the Reclaim-now mark", func(g *v1alpha1.GPUReservation) {
+			g.Annotations[v1alpha1.AnnotationReclaim] = time.Now().UTC().Add(time.Minute).Format(time.RFC3339)
+		}, reclaimDenial},
+		{"removes the Reclaim-now mark", func(g *v1alpha1.GPUReservation) { delete(g.Annotations, v1alpha1.AnnotationReclaim) },
+			reclaimRemoveDenial},
+		{"changes the requester", func(g *v1alpha1.GPUReservation) { g.Spec.Requester = "bob" },
+			`spec.requester cannot be changed: keep it as "alice"`},
+		{"adds 9 owner references", func(g *v1alpha1.GPUReservation) {
+			for i := range 9 {
+				g.OwnerReferences = append(g.OwnerReferences, metav1.OwnerReference{APIVersion: "v1", Kind: "ConfigMap",
+					Name: fmt.Sprint("owner-", i), UID: types.UID(fmt.Sprint("00000000-0000-4000-8000-00000000000", i))})
+			}
+		}, "a GPUReservation has at most 8 owner references"},
+	} {
+		wantDenied(t, "alice "+tc.what+" without the parameters", updateAs(ctx, alice, ga, tc.mutate, client.DryRunAll), tc.want)
+	}
 }
 
 // conformingPod is an allocation pod as the controller builds it.

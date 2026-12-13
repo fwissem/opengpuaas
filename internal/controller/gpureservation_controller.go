@@ -1975,6 +1975,12 @@ func (r *GPUReservationReconciler) applyDuration(ga *v1alpha1.GPUReservation, ma
 		return nil // never expires: spec.duration is ignored
 	}
 	st := &ga.Status
+	if st.ExpiresAt == nil && maximum <= 0 {
+		// No first expiry while the level's maximum is not known (decision
+		// 79, review L1): uncapped, it would be creation + a spec.duration
+		// edited meanwhile, and a later maximum never moves it earlier.
+		return nil
+	}
 	var prev *time.Time
 	if st.ExpiresAt != nil {
 		prev = &st.ExpiresAt.Time
