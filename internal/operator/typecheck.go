@@ -156,30 +156,53 @@ func splitPolicies(objs []*unstructured.Unstructured) (policies, bindings []*uns
 // after the policies may be applied; the caller then returns res.
 //
 // It does so in two stages (decision 79): first every other policy and
-// binding, gpureservation-static-policy and gpureservation-policy-updates
-// among them, then gpureservation-policy and its creates binding. The rules
-// gpureservation-static-policy took over from gpureservation-policy are
-// thus in force before an upgrade trims them from gpureservation-policy:
-// until then the old full policy is, through its old binding.
+// binding, gpureservation-static-policy among them, then
+// gpureservation-policy and its bindings. On an upgrade the binding
+// gpureservation-policy-updates is applied between the two stages, before
+// the policy is trimmed: the rules gpureservation-static-policy took over
+// are thus in force before they leave gpureservation-policy, until then the
+// old full policy is, through its old binding. The API server refuses a
+// binding with parameters to a policy that does not exist yet (the
+// operator may not get every resource), so on a fresh install, where there
+// is no old policy to keep in force, it follows the policy.
 func (r *Reconciler) applyPolicies(ctx context.Context, cr *v1alpha1.OpenGPUaaS, objs []*unstructured.Unstructured) (ok bool, res ctrl.Result, err error) {
 	var first, last []*unstructured.Unstructured
+	var updates *unstructured.Unstructured
 	for _, u := range objs {
-		if (u.GetKind() == "ValidatingAdmissionPolicy" && u.GetName() == ParamsPolicy) ||
-			(u.GetKind() == "ValidatingAdmissionPolicyBinding" && u.GetName() == paramsPolicyBinding) {
+		isBinding := u.GetKind() == "ValidatingAdmissionPolicyBinding"
+		switch {
+		case (u.GetKind() == "ValidatingAdmissionPolicy" && u.GetName() == ParamsPolicy) || (isBinding && u.GetName() == paramsPolicyBinding):
 			last = append(last, u)
-		} else {
+		case isBinding && u.GetName() == paramsUpdatesBinding:
+			updates = u
+		default:
 			first = append(first, u)
 		}
 	}
 	_, allBindings := splitPolicies(objs)
-	policies := 0
-	for _, stage := range [][]*unstructured.Unstructured{first, last} {
-		n, ok, res, err := r.applyPolicyStage(ctx, cr, stage, allBindings)
-		if !ok || err != nil {
-			return ok, res, err
-		}
-		policies += n
+	n, ok, res, err := r.applyPolicyStage(ctx, cr, first, allBindings)
+	if !ok || err != nil {
+		return ok, res, err
 	}
+	policies := n
+	if updates != nil {
+		_, err := r.getPolicy(ctx, ParamsPolicy)
+		switch {
+		case apierrors.IsNotFound(err):
+			last = append(last, updates)
+		case err != nil:
+			return false, ctrl.Result{}, err
+		default:
+			if err := r.applyPart(ctx, cr, PartPolicies, []*unstructured.Unstructured{updates}); err != nil {
+				return false, ctrl.Result{}, err
+			}
+		}
+	}
+	n, ok, res, err = r.applyPolicyStage(ctx, cr, last, allBindings)
+	if !ok || err != nil {
+		return ok, res, err
+	}
+	policies += n
 	setCondition(cr, ConditionPoliciesTypeChecked, true, ReasonTypeChecked, fmt.Sprintf("the API server type-checked the %d policies without warnings", policies))
 	setCondition(cr, ConditionFor(PartPolicies), true, "Applied", fmt.Sprintf("%d objects applied", len(objs)))
 	return true, ctrl.Result{}, nil

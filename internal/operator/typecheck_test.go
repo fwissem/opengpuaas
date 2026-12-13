@@ -2,6 +2,8 @@ package operator
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -58,17 +60,34 @@ func TestTypeCheckResult(t *testing.T) {
 
 // policyKube serves the policies it applied with the status the test
 // chooses, as the API server's type checker would write it, and the
-// bindings named in bound, as they exist after an install.
+// bindings named in bound, as they exist after an install. The policies
+// named in fresh do not exist until applied (a fresh install): like the API
+// server, it refuses a binding with parameters to a policy that does not
+// exist yet, which the operator, without get on every resource, cannot
+// create.
 type policyKube struct {
 	Kube
 	applied []string
 	status  map[string]map[string]any
 	bound   map[string]bool
+	fresh   map[string]bool
 }
 
 func (k *policyKube) Apply(_ context.Context, u *unstructured.Unstructured) error {
+	if u.GetKind() == "ValidatingAdmissionPolicyBinding" {
+		policy, _, _ := unstructured.NestedString(u.Object, "spec", "policyName")
+		_, hasParams, _ := unstructured.NestedMap(u.Object, "spec", "paramRef")
+		if hasParams && k.missing(policy) {
+			return fmt.Errorf("spec.paramRef: Forbidden: unable to get policy %s", policy)
+		}
+	}
 	k.applied = append(k.applied, u.GetKind()+"/"+u.GetName())
 	return nil
+}
+
+// missing tells whether the policy does not exist (yet).
+func (k *policyKube) missing(policy string) bool {
+	return k.fresh[policy] && !slices.Contains(k.applied, "ValidatingAdmissionPolicy/"+policy)
 }
 
 func (k *policyKube) Get(_ context.Context, key client.ObjectKey, obj client.Object) error {
@@ -77,7 +96,7 @@ func (k *policyKube) Get(_ context.Context, key client.ObjectKey, obj client.Obj
 		u.SetName(key.Name)
 		return nil
 	}
-	if !ok || u.GetKind() != "ValidatingAdmissionPolicy" {
+	if !ok || u.GetKind() != "ValidatingAdmissionPolicy" || k.missing(key.Name) {
 		return apierrors.NewNotFound(schema.GroupResource{}, key.Name)
 	}
 	u.SetName(key.Name)
@@ -312,6 +331,20 @@ func TestApplyPoliciesParamsPolicyLast(t *testing.T) {
 	}
 	if at(creates) != len(k.applied)-1 {
 		t.Errorf("%s is not the last object applied: %v", creates, k.applied)
+	}
+	if n := len(k.applied); n != len(objs) {
+		t.Errorf("applied %d objects, want %d (each once): %v", n, len(objs), k.applied)
+	}
+
+	// A fresh install: gpureservation-policy does not exist yet, and the API
+	// server refuses a binding with parameters to it, so both of its
+	// bindings follow it (there is no old policy to keep in force).
+	k = &policyKube{fresh: map[string]bool{ParamsPolicy: true}}
+	if ok, cr := run(k); !ok {
+		t.Fatalf("fresh install: not applied: %v, conditions %+v", k.applied, cr.Status.Conditions)
+	}
+	if !(at(staticBinding) < at(trimmed) && at(trimmed) < at(updates) && at(trimmed) < at(creates)) || len(k.applied) != len(objs) {
+		t.Errorf("fresh install: order %v: want the static binding, then %s, then its two bindings, each once", k.applied, ParamsPolicy)
 	}
 
 	// The static policy does not type-check: gpureservation-policy is not

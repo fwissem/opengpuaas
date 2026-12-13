@@ -73,6 +73,8 @@ const (
 	PublicURLAnnotation    = "opengpuaas.io/public-url"
 	policyParamsProtection = "policy-params-protection"
 	paramsPolicyBinding    = ParamsPolicy
+	// paramsUpdatesBinding binds ParamsPolicy for updates (decision 79).
+	paramsUpdatesBinding = ParamsPolicy + "-updates"
 	// ParamsPolicy is the policy that reads the parameter ConfigMap.
 	ParamsPolicy = "gpureservation-policy"
 	// ReservationQuotaName is the ResourceQuota the controller keeps in
