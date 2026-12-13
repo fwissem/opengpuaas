@@ -4623,11 +4623,11 @@ spec:
     reason: Forbidden
   - expression: '!variables.isController || variables.isStatus || request.operation
       != "CREATE" || (object.metadata.name in variables.pools && object.spec.enabled
-      == true && (!has(object.spec.mode) || object.spec.mode == "Sliced") && (!has(object.spec.displayName)
-      || object.spec.displayName == "") && !has(object.spec.teamQuota) && !has(object.spec.level)
-      && !has(object.spec.lifetimeLimit) && !has(object.spec.wholeCardOnlyCards) &&
-      !has(object.spec.maintenance) && !has(object.spec.pricing) && !has(object.metadata.ownerReferences)
-      && !has(object.metadata.finalizers))'
+      == true && (!has(object.spec.mode) || object.spec.mode == "Sliced") && (!has(object.spec.strictOrder)
+      || object.spec.strictOrder == false) && (!has(object.spec.displayName) || object.spec.displayName
+      == "") && !has(object.spec.teamQuota) && !has(object.spec.level) && !has(object.spec.lifetimeLimit)
+      && !has(object.spec.wholeCardOnlyCards) && !has(object.spec.maintenance) &&
+      !has(object.spec.pricing) && !has(object.metadata.ownerReferences) && !has(object.metadata.finalizers))'
     message: the GPU portal controller may create a GPUPool only for a pool it offers,
       switched on, without a display name, team quota, level, lifetime limit, whole-card-only
       cards, maintenance, pricing, owner or finalizer
