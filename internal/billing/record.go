@@ -97,11 +97,10 @@ type Observation struct {
 	// LastTransitionTime: the start, or the end when Holding is false.
 	Holding   bool
 	HeldSince time.Time
-	// HoldEndedAt is status.holdEndedAt: when Reserved last turned False, or
-	// an earlier end the record has not closed yet, which the controller
-	// keeps when a later hold ends in the same outage. It survives a new
-	// hold, so a close the record missed is still dated right. Zero: not
-	// stored.
+	// HoldEndedAt is status.holdEndedAt: when Reserved last turned False (a
+	// controller before decision 86 kept an earlier end the record had not
+	// closed). It survives a new hold, so a close the record missed and that
+	// no pending close covers is still dated right. Zero: not stored.
 	HoldEndedAt time.Time
 	// Retaken is true while Reserved is True again for pods that took the
 	// claim after its release was published (ClaimInUse): the end before
@@ -127,6 +126,130 @@ type Observation struct {
 	// closes and EndReason is set.
 	Ending    bool
 	EndReason v1alpha1.UsageEndReason
+	// PendingCloses are status.pendingCloses: the holds that ended and that
+	// the record may not show yet (decision 86). While there are any,
+	// HoldEndedAt only dates an earlier hold that is not among them.
+	PendingCloses []Hold
+}
+
+// Hold is a hold that ended, [Start, End), from status.pendingCloses.
+type Hold struct {
+	Start, End time.Time
+	Reason     v1alpha1.UsageCloseReason
+	// Weights are those in force at Start: a hold the record never opened
+	// is written with them and the attributes observed when it is written.
+	Weights Weights
+}
+
+// Settled tells whether the record needs nothing more from the pending
+// hold h of o: it shows h closed, or h is stale, or the record cannot take
+// it (ended, or full). The controller drops a settled hold from the status.
+func Settled(r Record, o Observation, h Hold) bool {
+	if r.Ended() {
+		return true
+	}
+	c := r
+	c.Intervals = slices.Clone(r.Intervals)
+	o.AttrsKnown = true // whether a hold is settled does not depend on them
+	changed, _ := c.closeHold(h, sortedHolds(o.PendingCloses), o)
+	return !changed
+}
+
+// Blocked tells whether Next leaves a pending hold of o unwritten because it
+// must open and the attributes are unknown. Ending then, the record ends
+// without it: the controller warns.
+func Blocked(r Record, o Observation) bool {
+	c := r
+	c.Intervals = slices.Clone(r.Intervals)
+	holds := sortedHolds(o.PendingCloses)
+	for _, h := range holds {
+		if _, blocked := c.closeHold(h, holds, o); blocked {
+			return true
+		}
+	}
+	return false
+}
+
+// sortedHolds is hs in start order.
+func sortedHolds(hs []Hold) []Hold {
+	hs = slices.Clone(hs)
+	slices.SortStableFunc(hs, func(a, b Hold) int { return a.Start.Compare(b.Start) })
+	return hs
+}
+
+// closeHolds writes the pending holds in start order, and stops at one it
+// cannot open yet (the attributes unknown), so that none is skipped.
+func (r *Record) closeHolds(o Observation) bool {
+	holds := sortedHolds(o.PendingCloses)
+	changed := false
+	for _, h := range holds {
+		ch, blocked := r.closeHold(h, holds, o)
+		changed = changed || ch
+		if blocked {
+			break
+		}
+	}
+	return changed
+}
+
+// closeHold writes the pending hold h: the open interval, when h owns it,
+// closes at h's end; an open interval of an earlier hold not in the list
+// closes as a missed close (decision 78); then h, not in the record yet,
+// opens and closes at once. h is skipped when a later hold owns the open
+// interval or the record already has a later start: it is written already,
+// or stale. blocked is true when h must open and the attributes are unknown.
+func (r *Record) closeHold(h Hold, holds []Hold, o Observation) (changed, blocked bool) {
+	start, end := toSecond(h.Start), toSecond(h.End)
+	if start.IsZero() || end.Before(start) {
+		return false, false // not a hold
+	}
+	if i := r.open(); i >= 0 {
+		iv := &r.Intervals[i]
+		owner := ownerStart(iv.Start, holds, o)
+		switch {
+		case owner.After(start):
+			return false, false
+		case owner.Equal(start):
+			iv.End, iv.GPUSecondsAtEnd = clampTime(end, iv.Start, end), o.GPUSeconds
+			if iv.CloseReason == "" {
+				iv.CloseReason = h.Reason
+			}
+			return true, false
+		}
+		missed := o
+		missed.HeldSince, missed.Retaken = start, false
+		r.closeMissed(i, missed)
+		changed = true
+	}
+	n := len(r.Intervals)
+	if n > 0 && (!start.After(r.Intervals[n-1].Start) || start.Before(r.Intervals[n-1].End)) || n >= MaxIntervals {
+		return changed, false // stale, or the record is full: not recorded
+	}
+	if !o.AttrsKnown {
+		return changed, true
+	}
+	a := o.Attrs
+	a.Weights = h.Weights
+	a.Weights.From = toSecond(a.Weights.From)
+	r.Intervals = append(r.Intervals, Interval{Attrs: a, Start: start, End: end, CloseReason: h.Reason,
+		GPUSecondsAtStart: o.GPUSeconds, GPUSecondsAtEnd: o.GPUSeconds})
+	return true, false
+}
+
+// ownerStart is the start of the hold an interval opened at belongs to: the
+// latest start, among the pending holds and the current one, not after at.
+// Zero: none, an earlier hold not in the list.
+func ownerStart(at time.Time, holds []Hold, o Observation) time.Time {
+	var owner time.Time
+	for _, h := range holds {
+		if s := toSecond(h.Start); !s.After(at) && s.After(owner) {
+			owner = s
+		}
+	}
+	if s := toSecond(o.HeldSince); o.Holding && !s.After(at) && s.After(owner) {
+		owner = s
+	}
+	return owner
 }
 
 // Next is the record after observing o. It is pure and idempotent: Next of
@@ -135,7 +258,8 @@ type Observation struct {
 // o, but the split of a label change, which Kubernetes does not time, is
 // at o.Now. A closed interval never changes, and an ended record not at all.
 // A record without an interval is never written: a reservation that never
-// held a GPU has no record. A hold on a Full record is not recorded. A hold
+// held a GPU has no record. A hold on a Full record is not recorded. The
+// pending closes are written first, in start order (decision 86). A hold
 // whose stored start is after the open interval's is a new one: the open
 // interval closes at HoldEndedAt (decision 78) and the new one opens.
 // Instants are taken to the second, as the record stores them.
@@ -148,20 +272,23 @@ func Next(r Record, o Observation) (next Record, changed bool) {
 	next = r
 	next.Intervals = slices.Clone(r.Intervals)
 	now := toSecond(o.Now)
+	changed = next.closeHolds(o)
+	var ch bool
 	switch i := next.open(); {
 	case i >= 0 && (!o.Holding || o.Ending):
-		changed = next.close(i, o, now)
+		ch = next.close(i, o, now)
 	case i >= 0 && toSecond(o.HeldSince).After(next.Intervals[i].Start):
 		// A hold that started after the open interval: the earlier one
 		// ended (allocation lost) and its close was missed.
 		next.closeMissed(i, o)
 		next.start(o)
-		changed = true
+		ch = true
 	case i >= 0:
-		changed = next.split(i, o, now)
+		ch = next.split(i, o, now)
 	case o.Holding && !o.Ending:
-		changed = next.start(o)
+		ch = next.start(o)
 	}
+	changed = changed || ch
 	if o.Ending && o.EndReason != "" && next.open() < 0 {
 		next.EndReason = o.EndReason
 		changed = true

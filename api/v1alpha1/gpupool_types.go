@@ -96,6 +96,15 @@ type GPUPoolSpec struct {
 	// +kubebuilder:default=Sliced
 	Mode PoolMode `json:"mode,omitempty"`
 
+	// StrictOrder serves the waiting list of a WholeCard pool in strict
+	// order: its oldest request goes first and younger ones wait, even when
+	// they fit, unless the oldest asks for more cards than one node's usable
+	// cards hold. Free cards may then stay idle while the oldest waits.
+	// Absent or false: the oldest request that fits goes first. Ignored on a
+	// Sliced pool, whose lists are already in strict order per size.
+	// +optional
+	StrictOrder bool `json:"strictOrder,omitempty"`
+
 	// Level is the lowest service level that opens the pool to a namespace
 	// (that level and every higher one). Empty: a default pool is opened by
 	// every level, any other pool only by a grant. A level that is not

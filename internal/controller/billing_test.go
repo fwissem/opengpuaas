@@ -12,6 +12,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -1008,12 +1009,14 @@ func loseAndPlaceAgain(t *testing.T, ga *v1alpha1.GPUReservation) (lost, placed 
 	return lost, transition(t, reserve(t, ga), v1alpha1.ConditionReserved)
 }
 
-// TestBillingMissedCloseTwoTransitions (decision 78): a second transition
-// of Reserved in the same store outage. The release waits for the record
-// (within its grace) instead of taking the earlier hold's open interval for
-// its own; past the grace, or on a second loss, the earlier end is kept in
-// status.holdEndedAt, the earlier interval closes there and the later hold
-// is reported as not recorded: the time between the holds is never billed.
+// TestBillingMissedCloseTwoTransitions (decisions 78 and 86): a second
+// transition of Reserved in the same store outage. A release is published
+// at once and never takes the earlier hold's open interval for its own; on
+// a release or a second loss each end is kept in status.pendingCloses and
+// the record writes every hold once the store answers: no Warning, and the
+// time between the holds is never billed.
+// Changed by decision 86: decision 78 kept only the earlier end, so the later
+// hold was not billed and a BillingHoldNotRecorded Warning said so.
 func TestBillingMissedCloseTwoTransitions(t *testing.T) {
 	setup := func(t *testing.T, grace time.Duration) (*faultyStore, *v1alpha1.GPUReservation, time.Time) {
 		faulty := &faultyStore{Store: &billing.Memory{}}
@@ -1035,79 +1038,284 @@ func TestBillingMissedCloseTwoTransitions(t *testing.T) {
 		return rec
 	}
 
-	t.Run("released, the store back within the grace", func(t *testing.T) {
+	// Changed by the owner's note of 13 Dec 2026 (decision 86): this release
+	// used to wait for the store within its grace (and was published once it
+	// answered); the pending close now keeps the hold, so the end is
+	// published at once, the store still refusing writes.
+	t.Run("released in the outage, published at once", func(t *testing.T) {
 		faulty, ga, start := setup(t, time.Hour)
 		lost, placed := loseAndPlaceAgain(t, ga)
 		let := holdAssignment(t, ga)
 		if err := k8sClient.Delete(testCtx(t), ga); err != nil {
 			t.Fatalf("delete: %v", err)
 		}
-		time.Sleep(2 * time.Second)
-		if g, err := getAssignment(testCtx(t), ga); err != nil || !meta.IsStatusConditionTrue(g.Status.Conditions, v1alpha1.ConditionReserved) {
-			t.Fatalf("the end was published while the record still had the earlier hold open: %v %s", err, describe(g))
-		}
+		published := waitForAssignment(t, ga, "the end published while the store refuses writes", func(g *v1alpha1.GPUReservation) bool {
+			return hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonWaitingForClaimDeletion)
+		})
+		end := transition(t, published, v1alpha1.ConditionReserved)
 		faulty.failPuts.Store(false)
-		poke(t, ga)
-		released := waitForReleased(t, ga)
-		end := transition(t, released, v1alpha1.ConditionReserved)
 		let()
 		rec := endedRecord(t, faulty, ga)
 		if len(rec.Intervals) != 2 || !rec.Intervals[0].Start.Equal(start) || !rec.Intervals[0].End.Equal(lost) ||
 			rec.Intervals[0].CloseReason != v1alpha1.UsageCloseAllocationLost ||
-			!rec.Intervals[1].Start.Equal(placed) || !rec.Intervals[1].End.Equal(end) {
-			t.Errorf("record %+v, want [%s, %s) AllocationLost and [%s, %s)", rec.Intervals, start, lost, placed, end)
+			!rec.Intervals[1].Start.Equal(placed) || !rec.Intervals[1].End.Equal(end) ||
+			rec.Intervals[1].CloseReason != v1alpha1.UsageCloseReleased {
+			t.Errorf("record %+v, want [%s, %s) AllocationLost and [%s, %s) Released", rec.Intervals, start, lost, placed, end)
+		}
+		if n := countEvents(t, ga, corev1.EventTypeWarning, eventBillingHoldNotRecorded); n != 0 {
+			t.Errorf("%d %s events, want none: both holds are recorded", n, eventBillingHoldNotRecorded)
 		}
 	})
 
-	t.Run("released past the grace", func(t *testing.T) {
+	t.Run("released with a short grace", func(t *testing.T) {
 		faulty, ga, start := setup(t, 3*time.Second)
-		lost, _ := loseAndPlaceAgain(t, ga)
+		lost, placed := loseAndPlaceAgain(t, ga)
 		let := holdAssignment(t, ga)
 		if err := k8sClient.Delete(testCtx(t), ga); err != nil {
 			t.Fatalf("delete: %v", err)
 		}
-		// The close needs the store, so the finalizer stays: the end is
-		// published, past the grace.
+		// The close needs the store, so the finalizer stays while it refuses
+		// writes; the end is published, kept in the pending closes.
 		published := waitForAssignment(t, ga, "the end published", func(g *v1alpha1.GPUReservation) bool {
 			return hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonWaitingForClaimDeletion)
 		})
-		if e := published.Status.HoldEndedAt; e == nil || !e.Time.UTC().Equal(lost) {
-			t.Errorf("status.holdEndedAt %v, want the earlier end %s kept", e, lost)
+		end := transition(t, published, v1alpha1.ConditionReserved)
+		if n := len(published.Status.PendingCloses); n != 2 {
+			t.Errorf("status.pendingCloses %+v, want the two ends", published.Status.PendingCloses)
 		}
-		waitForEvent(t, ga, corev1.EventTypeWarning, eventBillingHoldNotRecorded)
 		faulty.failPuts.Store(false)
 		let()
 		rec := endedRecord(t, faulty, ga)
-		if len(rec.Intervals) != 1 || !rec.Intervals[0].Start.Equal(start) || !rec.Intervals[0].End.Equal(lost) ||
-			rec.Intervals[0].CloseReason != v1alpha1.UsageCloseAllocationLost {
-			t.Errorf("record %+v, want one interval [%s, %s) AllocationLost", rec.Intervals, start, lost)
+		if len(rec.Intervals) != 2 || !rec.Intervals[0].Start.Equal(start) || !rec.Intervals[0].End.Equal(lost) ||
+			rec.Intervals[0].CloseReason != v1alpha1.UsageCloseAllocationLost ||
+			!rec.Intervals[1].Start.Equal(placed) || !rec.Intervals[1].End.Equal(end) ||
+			rec.Intervals[1].CloseReason != v1alpha1.UsageCloseReleased {
+			t.Errorf("record %+v, want [%s, %s) AllocationLost and [%s, %s) Released", rec.Intervals, start, lost, placed, end)
+		}
+		if n := countEvents(t, ga, corev1.EventTypeWarning, eventBillingHoldNotRecorded); n != 0 {
+			t.Errorf("%d %s events, want none: both holds are recorded", n, eventBillingHoldNotRecorded)
 		}
 	})
 
 	t.Run("lost twice", func(t *testing.T) {
 		faulty, ga, start := setup(t, time.Hour)
-		lost, _ := loseAndPlaceAgain(t, ga)
-		_, placed := loseAndPlaceAgain(t, ga)
+		lostA, placedB := loseAndPlaceAgain(t, ga)
+		lostB, placedC := loseAndPlaceAgain(t, ga)
 		g, err := getAssignment(testCtx(t), ga)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if e := g.Status.HoldEndedAt; e == nil || !e.Time.UTC().Equal(lost) {
-			t.Errorf("status.holdEndedAt %v, want the earlier end %s kept", e, lost)
+		if n := len(g.Status.PendingCloses); n != 2 {
+			t.Errorf("status.pendingCloses %+v, want the two ends", g.Status.PendingCloses)
 		}
-		waitForEvent(t, ga, corev1.EventTypeWarning, eventBillingHoldNotRecorded)
 		faulty.failPuts.Store(false)
-		var rec billing.Record
-		eventually(t, waitTimeout+billingRetry, "two intervals, the second open", func(ctx context.Context) (bool, string) {
-			r, _, err := faulty.Get(ctx, ga.UID)
-			rec = r
-			return err == nil && intervals(2, true)(r), fmt.Sprintf("%+v (err %v)", r, err)
-		})
-		if !rec.Intervals[0].Start.Equal(start) || !rec.Intervals[0].End.Equal(lost) ||
-			rec.Intervals[0].CloseReason != v1alpha1.UsageCloseAllocationLost || !rec.Intervals[1].Start.Equal(placed) {
-			t.Errorf("record %+v, want [%s, %s) AllocationLost and open from %s", rec.Intervals, start, lost, placed)
+		rec := threeIntervals(t, faulty, ga)
+		wantHolds(t, rec, start, lostA, placedB, lostB, placedC)
+		if n := countEvents(t, ga, corev1.EventTypeWarning, eventBillingHoldNotRecorded); n != 0 {
+			t.Errorf("%d %s events, want none: every hold is recorded", n, eventBillingHoldNotRecorded)
 		}
 	})
+}
+
+// threeIntervals waits for the record of ga to have three intervals, the
+// last open.
+func threeIntervals(t *testing.T, store billing.Store, ga *v1alpha1.GPUReservation) billing.Record {
+	t.Helper()
+	var rec billing.Record
+	eventually(t, waitTimeout+billingRetry, "three intervals, the last open", func(ctx context.Context) (bool, string) {
+		r, _, err := store.Get(ctx, ga.UID)
+		rec = r
+		return err == nil && intervals(3, true)(r), fmt.Sprintf("%+v (err %v)", r, err)
+	})
+	return rec
+}
+
+// wantHolds checks the record of a reservation lost twice: [start, lostA)
+// and [placedB, lostB) closed AllocationLost, open from placedC.
+func wantHolds(t *testing.T, rec billing.Record, start, lostA, placedB, lostB, placedC time.Time) {
+	t.Helper()
+	a, b, c := rec.Intervals[0], rec.Intervals[1], rec.Intervals[2]
+	if !a.Start.Equal(start) || !a.End.Equal(lostA) || a.CloseReason != v1alpha1.UsageCloseAllocationLost ||
+		!b.Start.Equal(placedB) || !b.End.Equal(lostB) || b.CloseReason != v1alpha1.UsageCloseAllocationLost ||
+		!c.Start.Equal(placedC) || !c.Open() {
+		t.Errorf("record %+v, want [%s, %s) and [%s, %s) AllocationLost, open from %s",
+			rec.Intervals, start, lostA, placedB, lostB, placedC)
+	}
+}
+
+// TestSetConditionAppendsPendingClose (decision 86): Reserved turning from
+// True adds the hold to status.pendingCloses in the same write, Released for
+// the release, AllocationLost otherwise; at MaxPendingCloses nothing is
+// added. status.holdEndedAt is the last end.
+func TestSetConditionAppendsPendingClose(t *testing.T) {
+	ga := &v1alpha1.GPUReservation{}
+	hold := func(start time.Time) metav1.Time {
+		at := metav1.NewTime(start.UTC().Truncate(time.Second))
+		meta.RemoveStatusCondition(&ga.Status.Conditions, v1alpha1.ConditionReserved)
+		ga.Status.Conditions = append(ga.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionReserved,
+			Status: metav1.ConditionTrue, Reason: v1alpha1.ReasonReserved, LastTransitionTime: at})
+		return at
+	}
+	ended := func() metav1.Time {
+		return meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved).LastTransitionTime
+	}
+	first := hold(time.Now().Add(-time.Hour))
+	setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonWaitingForClaimDeletion, "released")
+	want := []v1alpha1.PendingClose{{Start: first, End: ended(), Reason: string(v1alpha1.UsageCloseReleased)}}
+	if !equality.Semantic.DeepEqual(ga.Status.PendingCloses, want) {
+		t.Fatalf("pendingCloses %+v, want %+v", ga.Status.PendingCloses, want)
+	}
+	setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonNameConflict, "not a hold")
+	if len(ga.Status.PendingCloses) != 1 {
+		t.Fatalf("a turn from False added %+v", ga.Status.PendingCloses)
+	}
+	second := hold(time.Now().Add(-time.Minute))
+	setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonWaitingForAllocation, "lost")
+	want = append(want, v1alpha1.PendingClose{Start: second, End: ended(), Reason: string(v1alpha1.UsageCloseAllocationLost)})
+	if !equality.Semantic.DeepEqual(ga.Status.PendingCloses, want) {
+		t.Fatalf("pendingCloses %+v, want %+v", ga.Status.PendingCloses, want)
+	}
+	for len(ga.Status.PendingCloses) < v1alpha1.MaxPendingCloses {
+		ga.Status.PendingCloses = append(ga.Status.PendingCloses, want[1])
+	}
+	hold(time.Now())
+	setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonWaitingForAllocation, "lost")
+	if n := len(ga.Status.PendingCloses); n != v1alpha1.MaxPendingCloses {
+		t.Errorf("%d pending closes, want the bound %d", n, v1alpha1.MaxPendingCloses)
+	}
+	if e := ga.Status.HoldEndedAt; e == nil || !e.Time.Equal(ended().Time) {
+		t.Errorf("status.holdEndedAt %v, want the last end %v", e, ended())
+	}
+}
+
+// TestBillingTwoLossesRecordUnreadable (decision 86): the allocation is lost
+// twice while the store refuses reads and writes and the ledger is not
+// rebuilt. Decision 78 could not keep the earlier end without reading the
+// record, so the time between the holds was billed; the ends are now kept in
+// status.pendingCloses without a read, and the record shows the three holds
+// exactly once the store answers.
+func TestBillingTwoLossesRecordUnreadable(t *testing.T) {
+	faulty := &faultyStore{Store: &billing.Memory{}}
+	useUnreadyStore(t, faulty) // the record is read by name, from the store
+	ga := reserve(t, createAssignment(t, newNamespace(t, true), "unreadable", time.Hour))
+	start := transition(t, ga, v1alpha1.ConditionReserved)
+	waitForRecord(t, faulty, ga, "one open interval", intervals(1, true))
+	faulty.failPuts.Store(true)
+	faulty.failGets.Store(true)
+	lostA, placedB := loseAndPlaceAgain(t, ga)
+	lostB, placedC := loseAndPlaceAgain(t, ga)
+	faulty.failPuts.Store(false)
+	faulty.failGets.Store(false)
+	wantHolds(t, threeIntervals(t, faulty, ga), start, lostA, placedB, lostB, placedC)
+	if n := countEvents(t, ga, corev1.EventTypeWarning, eventBillingHoldNotRecorded); n != 0 {
+		t.Errorf("%d %s events, want none", n, eventBillingHoldNotRecorded)
+	}
+}
+
+// TestBillingPendingClosesTrimmed (decision 86): a pending close is dropped
+// from the status once the record shows it, with the store up and after an
+// outage, so the list does not grow.
+func TestBillingPendingClosesTrimmed(t *testing.T) {
+	faulty := &faultyStore{Store: &billing.Memory{}}
+	useBillingStore(t, faulty)
+	ga := reserve(t, createAssignment(t, newNamespace(t, true), "trimmed", time.Hour))
+	waitForRecord(t, faulty, ga, "one open interval", intervals(1, true))
+	empty := func(what string) {
+		t.Helper()
+		waitForAssignment(t, ga, what, func(g *v1alpha1.GPUReservation) bool { return len(g.Status.PendingCloses) == 0 })
+	}
+	loseAndPlaceAgain(t, ga)
+	waitForRecord(t, faulty, ga, "two intervals, the second open", intervals(2, true))
+	empty("no pending close with the store up")
+
+	faulty.failPuts.Store(true)
+	loseAndPlaceAgain(t, ga)
+	if g, err := getAssignment(testCtx(t), ga); err != nil || len(g.Status.PendingCloses) != 1 {
+		t.Fatalf("pending closes in the outage: %v %+v", err, g.Status.PendingCloses)
+	}
+	faulty.failPuts.Store(false)
+	threeIntervals(t, faulty, ga)
+	empty("no pending close once the record shows it")
+}
+
+// TestBillingPendingClosesBound (decision 86): 17 losses in one outage keep
+// the first 16 ends; the 17th is not kept, one BillingHoldNotRecorded
+// Warning (pending_full) and the counter say so, and that hold only is not
+// billed: no gap is.
+func TestBillingPendingClosesBound(t *testing.T) {
+	faulty := &faultyStore{Store: &billing.Memory{}}
+	useBillingStore(t, faulty)
+	before := counterValue(t, billingHoldNotRecorded, holdPendingFull)
+	ga := reserve(t, createAssignment(t, newNamespace(t, true), "bound", 2*time.Hour))
+	starts := []time.Time{transition(t, ga, v1alpha1.ConditionReserved)}
+	var ends []time.Time
+	waitForRecord(t, faulty, ga, "one open interval", intervals(1, true))
+	faulty.failPuts.Store(true)
+	for range v1alpha1.MaxPendingCloses + 1 {
+		lost, placed := loseAndPlaceAgain(t, ga)
+		ends, starts = append(ends, lost), append(starts, placed)
+	}
+	g, err := getAssignment(testCtx(t), ga)
+	if err != nil || len(g.Status.PendingCloses) != v1alpha1.MaxPendingCloses {
+		t.Fatalf("pending closes %v %d, want %d", err, len(g.Status.PendingCloses), v1alpha1.MaxPendingCloses)
+	}
+	waitForEvent(t, ga, corev1.EventTypeWarning, eventBillingHoldNotRecorded)
+	faulty.failPuts.Store(false)
+	var rec billing.Record
+	eventually(t, waitTimeout+billingRetry, "17 intervals, the last open", func(ctx context.Context) (bool, string) {
+		r, _, err := faulty.Get(ctx, ga.UID)
+		rec = r
+		return err == nil && intervals(v1alpha1.MaxPendingCloses+1, true)(r), fmt.Sprintf("%d intervals (err %v)", len(r.Intervals), err)
+	})
+	for i := range v1alpha1.MaxPendingCloses {
+		if iv := rec.Intervals[i]; !iv.Start.Equal(starts[i]) || !iv.End.Equal(ends[i]) || iv.CloseReason != v1alpha1.UsageCloseAllocationLost {
+			t.Errorf("interval %d %+v, want [%s, %s) AllocationLost", i, iv, starts[i], ends[i])
+		}
+	}
+	if last := rec.Intervals[v1alpha1.MaxPendingCloses]; !last.Start.Equal(starts[len(starts)-1]) {
+		t.Errorf("last interval %+v, want open from %s (the 17th hold is not billed)", last, starts[len(starts)-1])
+	}
+	if n := countEvents(t, ga, corev1.EventTypeWarning, eventBillingHoldNotRecorded); n != 1 {
+		t.Errorf("%d %s events, want one", n, eventBillingHoldNotRecorded)
+	}
+	if d := counterValue(t, billingHoldNotRecorded, holdPendingFull) - before; d != 1 {
+		t.Errorf("%s{reason=%s} grew by %v, want 1", metricBillingHoldNotRecorded, holdPendingFull, d)
+	}
+}
+
+// TestBillingUpgradeHoldEndedAt (decision 86): a reservation left by a
+// controller before decision 86 (its end in status.holdEndedAt only, no
+// pending close) closes the missed hold there, as decision 78 did.
+func TestBillingUpgradeHoldEndedAt(t *testing.T) {
+	faulty := &faultyStore{Store: &billing.Memory{}}
+	useBillingStore(t, faulty)
+	ga := reserve(t, createAssignment(t, newNamespace(t, true), "upgrade", time.Hour))
+	start := transition(t, ga, v1alpha1.ConditionReserved)
+	waitForRecord(t, faulty, ga, "one open interval", intervals(1, true))
+	faulty.failPuts.Store(true)
+	lost, placed := loseAndPlaceAgain(t, ga)
+	g, err := getAssignment(testCtx(t), ga)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e := g.Status.HoldEndedAt; e == nil || !e.Time.UTC().Equal(lost) {
+		t.Fatalf("status.holdEndedAt %v, want %s", e, lost)
+	}
+	if err := k8sClient.Status().Patch(testCtx(t), g, client.RawPatch(types.MergePatchType,
+		[]byte(`{"status":{"pendingCloses":null}}`))); err != nil {
+		t.Fatalf("drop the pending closes: %v", err)
+	}
+	faulty.failPuts.Store(false)
+	var rec billing.Record
+	eventually(t, waitTimeout+billingRetry, "two intervals, the second open", func(ctx context.Context) (bool, string) {
+		r, _, err := faulty.Get(ctx, ga.UID)
+		rec = r
+		return err == nil && intervals(2, true)(r), fmt.Sprintf("%+v (err %v)", r, err)
+	})
+	if a := rec.Intervals[0]; !a.Start.Equal(start) || !a.End.Equal(lost) || a.CloseReason != v1alpha1.UsageCloseAllocationLost ||
+		!rec.Intervals[1].Start.Equal(placed) {
+		t.Errorf("record %+v, want [%s, %s) AllocationLost and open from %s", rec.Intervals, start, lost, placed)
+	}
 }
 
 // TestBillingExpiredEndReason: a reservation deleted once expired ends its
