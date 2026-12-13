@@ -38,7 +38,10 @@ const SecretRestrictionPolicy = "operator-restrictions-secrets"
 // for the application. The operator writes no other Secret (it only reads
 // the OAuth client Secret). The match condition keeps every other user's
 // Secret out of the policy, so it never fails for anyone else. Like the write
-// protection, it is applied on every reconcile and kept by uninstall.
+// protection, it is applied on every reconcile and kept by uninstall. It
+// guards against operator defects, not against a stolen operator token:
+// admission policies do not apply to writes of admission policies, so such a
+// token could patch this one away (and it already creates pods cluster-wide).
 func SecretRestriction(id Identity) []*unstructured.Unstructured {
 	policy := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "admissionregistration.k8s.io/v1",

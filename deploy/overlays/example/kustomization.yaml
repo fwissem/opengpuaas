@@ -177,10 +177,14 @@ replacements:
 #         path: /spec/endpoints/0/tlsConfig/serverName
 #         value: opengpuaas-portal-metrics.my-namespace.svc
 #   # Namespace rename, mandatory (Kustomize does not rewrite it; without it every
-#   # GPUReservation write is refused): the binding reads the parameters here.
+#   # GPUReservation create is refused and every update goes unjudged by
+#   # gpureservation-policy): both of its bindings, creates and updates
+#   # (decision 79), read the parameters here. The name is a regular
+#   # expression that matches the two; scripts/install.sh refuses an overlay
+#   # where one of them reads another ConfigMap.
 #   - target:
 #       kind: ValidatingAdmissionPolicyBinding
-#       name: gpureservation-policy
+#       name: gpureservation-policy(-updates)?
 #     patch: |-
 #       - op: replace
 #         path: /spec/paramRef/namespace
@@ -279,8 +283,7 @@ replacements:
 # controller's allocation pods and claims, or the users' requests:
 #  - gpureservation-policy reads the ConfigMap opengpuaas-policy-params
 #    (deploy/base/policies/params.yaml): pools (comma-separated), teamLabel,
-#    organisationLabel, controllerServiceAccount, portalServiceAccount, and
-#    the service levels: levelLabel, levels and, per level,
+#    organisationLabel, and the service levels: levelLabel, levels and, per level,
 #    timedDefault.<level> and timedMaximum.<level> (an upgrade adds them and
 #    may drop maxDuration, which nothing reads any more; a renamed level
 #    renames its two keys; a level without timedMaximum takes no request);
@@ -421,6 +424,20 @@ replacements:
 #     patch: |-
 #       - op: replace
 #         path: /spec/variables/0/expression
+#         value: '"system:serviceaccount:opengpuaas:opengpuaas-portal"'
+#   # variables[0] controllerServiceAccount, [1] portalServiceAccount: who
+#   # removes the release finalizer, decides a Lifetime request, sets Reclaim
+#   # now (decision 79); the ConfigMap keys of the same names must be equal
+#   # (scripts/install.sh checks both against the namespace)
+#   - target:
+#       kind: ValidatingAdmissionPolicy
+#       name: gpureservation-static-policy
+#     patch: |-
+#       - op: replace
+#         path: /spec/variables/0/expression
+#         value: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
+#       - op: replace
+#         path: /spec/variables/1/expression
 #         value: '"system:serviceaccount:opengpuaas:opengpuaas-portal"'
 #   # variables[0] controllerServiceAccount
 #   - target:

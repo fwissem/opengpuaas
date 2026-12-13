@@ -5,7 +5,8 @@
 # value here and there.
 # policy-params-protection lets only whoever may update gpureservation-policy change
 # this ConfigMap, and nobody delete it (decision 67): without it
-# gpureservation-policy refuses every GPUReservation. The break-glass is the
+# gpureservation-policy refuses every GPUReservation create (updates pass,
+# decision 79). The break-glass is the
 # label opengpuaas.io/allow-delete=true, set by whoever may change it.
 #
 # The sizes each pool offers are not here: the controller publishes them in
@@ -75,10 +76,11 @@ data:
   # activity source only; no policy reads them.
   idleRelease: "On"
   idleReleaseDelay: 48h
-  # The controller's ServiceAccount: the only identity that removes the
-  # release finalizer.
+  # The controller's and the portal's ServiceAccounts. No policy reads them
+  # (decision 79): gpureservation-static-policy carries them as literals,
+  # which must be equal to these (scripts/install.sh checks it); tools and
+  # tests read the identities here.
   controllerServiceAccount: system:serviceaccount:opengpuaas:opengpuaas-controller
-  # The portal's ServiceAccount. It may set spec.requester on behalf of a user.
   portalServiceAccount: system:serviceaccount:opengpuaas:opengpuaas-portal
   # The pools a GPUReservation may name in spec.pool, comma-separated: the
   # controller's --pools.

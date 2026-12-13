@@ -1,0 +1,252 @@
+# The GPUReservation rules that read no configuration value
+# (docs/architecture.md, sections 5 and 9; decision 79): who removes or adds
+# a finalizer, who decides a Lifetime request, who sets the Reclaim-now
+# annotation, who names the requester, and the shape of spec.duration,
+# spec.memory and the owner references. The rules keep the letters they had
+# in gpureservation-policy, which keeps the rules that read its parameter
+# ConfigMap (the namespace's team and level, the Timed durations, the pools).
+#
+# The policy takes no parameters, so a missing parameter ConfigMap leaves it
+# in force: gpureservation-policy then refuses every create (its binding
+# gpureservation-policy, parameterNotFoundAction Deny) and lets every update
+# through (its binding gpureservation-policy-updates, Allow), and this policy
+# still judges the update, so the controller, or the break-glass, removes the
+# release finalizer of a reservation and nobody else does (audit M4).
+#
+# Its settings are the first variables, which overlays patch by index (see
+# deploy/overlays/example/kustomization.yaml) and the operator by name: the
+# controller's and the portal's ServiceAccounts. They must name the namespace
+# the application runs in; scripts/install.sh checks it on the rendered
+# overlay.
+#
+# Nobody is exempt from the spec rules, the controller included: it never
+# writes the spec. The duration and memory rules run only when the field
+# changes (on CREATE, or an UPDATE that edits it), so an update that touches
+# only metadata, such as the controller adding or removing its finalizer, is
+# not re-validated against them.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: gpureservation-static-policy
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["opengpuaas.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["gpureservations"]
+  variables:
+    # Settings: overlays patch these variables (keep them first, the example
+    # overlay addresses them by index).
+    - name: controllerServiceAccount
+      expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
+    - name: portalServiceAccount
+      expression: '"system:serviceaccount:opengpuaas:opengpuaas-portal"'
+    - name: isCreate
+      expression: request.operation == "CREATE"
+    - name: isPortal
+      expression: request.userInfo.username == variables.portalServiceAccount
+    - name: isController
+      expression: request.userInfo.username == variables.controllerServiceAccount
+    # spec.duration is optional in the schema (a CRD rule requires it):
+    # comparing a missing one would fail to evaluate, so presence comes first.
+    - name: durationChanged
+      expression: >-
+        variables.isCreate || has(object.spec.duration) != has(oldObject.spec.duration) ||
+        (has(object.spec.duration) && object.spec.duration != oldObject.spec.duration)
+    # duration() fails on a malformed string, which would deny with an
+    # evaluation error instead of a message, so the format of spec.duration,
+    # which must also be positive, is checked first. The CRD already
+    # requires a positive duration.
+    - name: durationValid
+      expression: >-
+        has(object.spec.duration) && object.spec.duration.matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$') &&
+        duration(object.spec.duration) > duration('0s')
+    # spec.memory is an int-or-string: string() gives the string as written,
+    # or the integer's digits. Compared as strings, so that a value that is
+    # not a quantity cannot raise an evaluation error.
+    - name: memory
+      expression: 'has(object.spec.memory) ? string(object.spec.memory) : ""'
+    - name: memoryChanged
+      expression: >-
+        variables.isCreate ||
+        variables.memory != (has(oldObject.spec.memory) ? string(oldObject.spec.memory) : "")
+    - name: requester
+      expression: 'has(object.spec.requester) ? object.spec.requester : ""'
+    - name: oldRequester
+      expression: >-
+        !variables.isCreate && has(oldObject.spec.requester) ? oldObject.spec.requester : ""
+    - name: hadReleaseFinalizer
+      expression: >-
+        !variables.isCreate && has(oldObject.metadata.finalizers) &&
+        "opengpuaas.io/release" in oldObject.metadata.finalizers
+    - name: keepsReleaseFinalizer
+      expression: >-
+        has(object.metadata.finalizers) && "opengpuaas.io/release" in object.metadata.finalizers
+    # The finalizers this request adds other than the release finalizer
+    # (rules e, e2; rule e3).
+    - name: addedForeignFinalizers
+      expression: >-
+        has(object.metadata.finalizers) ? object.metadata.finalizers.filter(f,
+        f != "opengpuaas.io/release" &&
+        (variables.isCreate || !has(oldObject.metadata.finalizers) || !(f in oldObject.metadata.finalizers))) : []
+    # The approval fence (f, f2) reads approvalChanged and isClusterAdmin.
+    - name: approvalChanged
+      expression: >-
+        variables.isCreate ? has(object.spec.approval) :
+        has(object.spec.approval) != has(oldObject.spec.approval) ||
+        (has(object.spec.approval) && object.spec.approval != oldObject.spec.approval)
+    - name: isClusterAdmin
+      expression: authorizer.group("rbac.authorization.k8s.io").resource("clusterroles").check("escalate").allowed()
+    # The Reclaim-now annotation added or changed (rule g); a removal is not.
+    # Annotations may be absent on either side.
+    - name: reclaimKey
+      expression: '"opengpuaas.io/reclaim"'
+    - name: reclaimSet
+      expression: >-
+        has(object.metadata.annotations) && variables.reclaimKey in object.metadata.annotations &&
+        (variables.isCreate || !has(oldObject.metadata.annotations) ||
+        !(variables.reclaimKey in oldObject.metadata.annotations) ||
+        oldObject.metadata.annotations[variables.reclaimKey] != object.metadata.annotations[variables.reclaimKey])
+    # The Reclaim-now annotation removed (rule g2).
+    - name: reclaimRemoved
+      expression: >-
+        !variables.isCreate && has(oldObject.metadata.annotations) && variables.reclaimKey in oldObject.metadata.annotations &&
+        !(has(object.metadata.annotations) && variables.reclaimKey in object.metadata.annotations)
+  validations:
+    # (b) spec.duration itself must be a positive duration.
+    - expression: "!variables.durationChanged || variables.durationValid"
+      message: "spec.duration must be a positive duration such as 72h"
+      messageExpression: >-
+        "spec.duration " + object.spec.duration + " is not a positive duration such as 72h"
+      reason: Forbidden
+    # (b2) spec.memory must be a quantity (F15). The CRD's own rule is the
+    # first line; this one is the backstop for a CRD older than the policy,
+    # for every pool, with or without a GPUPool: one stored value the typed
+    # clients cannot decode stops every list and watch of GPUReservations.
+    - expression: "!variables.memoryChanged || !has(object.spec.memory) || isQuantity(variables.memory)"
+      message: "spec.memory is not a quantity, for example 40Gi"
+      reason: Forbidden
+    # (d) On CREATE, a requester other than yourself only from the portal.
+    - expression: >-
+        !variables.isCreate || variables.requester == "" || variables.isPortal ||
+        variables.requester == request.userInfo.username
+      message: "spec.requester must be your own user name, or be left empty"
+      messageExpression: >-
+        "spec.requester must be your own user name (" + request.userInfo.username + ") or be left empty, not " +
+        variables.requester
+      reason: Forbidden
+    # (d) On UPDATE, only the portal may change the requester.
+    - expression: "variables.isCreate || variables.isPortal || variables.requester == variables.oldRequester"
+      message: "spec.requester cannot be changed"
+      messageExpression: >-
+        "spec.requester cannot be changed: keep it as \"" + variables.oldRequester + "\""
+      reason: Forbidden
+    # (e) Only the controller removes its release finalizer. Anyone with
+    # update on the main resource could otherwise strip it and delete the
+    # assignment before its claim is released: the claim would stay behind on
+    # its delete-protection finalizer with the assignment's reservedFor entry,
+    # and the device would never return to the pool. Break-glass: whoever may
+    # update gpureservations/finalizers (cluster-admin; not edit, admin or
+    # opengpuaas-admin) may remove it too, for an assignment the controller cannot
+    # release.
+    - expression: >-
+        !variables.hadReleaseFinalizer || variables.keepsReleaseFinalizer || variables.isController ||
+        authorizer.group("opengpuaas.io").resource("gpureservations").subresource("finalizers")
+          .namespace(request.namespace).name(request.name).check("update").allowed()
+      message: "the finalizer opengpuaas.io/release is managed by the GPU portal controller and cannot be removed"
+      reason: Forbidden
+    # (e2) Only the controller adds its release finalizer, on CREATE or
+    # UPDATE: the controller reads it as the record that it admitted the
+    # reservation, so a user who preset it, or patched it onto a refused
+    # reservation, would skip that admission (the churn limit). The
+    # controller judges the status too (step 8f); this is the second line.
+    # Break-glass as in (e).
+    - expression: >-
+        variables.hadReleaseFinalizer || !variables.keepsReleaseFinalizer || variables.isController ||
+        authorizer.group("opengpuaas.io").resource("gpureservations").subresource("finalizers")
+          .namespace(request.namespace).name(request.name).check("update").allowed()
+      message: "the finalizer opengpuaas.io/release is added by the GPU portal controller only"
+      reason: Forbidden
+    # (e3) Any other finalizer is added only by the controller or a cluster
+    # administrator (F3, audit L5): a reservation the controller deletes
+    # (refused for good, expired) must go, not stay Terminating and cached
+    # for ever on a finalizer its creator set. foregroundDeletion and orphan
+    # are not exempt: a user presetting one is refused, while a DELETE with
+    # a propagation policy is not judged here (the rules match CREATE and
+    # UPDATE; gpureservation-orphan-delete refuses an orphaning one, decision
+    # 54) and the garbage collector's later update only removes them.
+    # Removing a finalizer, and an update that keeps the ones already there
+    # (a reservation from before this rule), stay open. A foreground
+    # deletion held by a dependent that blocks it relies on OpenShift's
+    # OwnerReferencesPermissionEnforcement admission plugin: without it a
+    # user could create a blocking dependent of a reservation they can read.
+    - expression: >-
+        size(variables.addedForeignFinalizers) == 0 || variables.isController || variables.isClusterAdmin
+      message: "only the GPU portal controller or a cluster administrator adds a finalizer to a GPUReservation"
+      messageExpression: >-
+        "only the GPU portal controller or a cluster administrator adds a finalizer to a GPUReservation: remove " +
+        variables.addedForeignFinalizers.join(", ")
+      reason: Forbidden
+    # (e4) At most 8 owner references (F3 review M2): the controller reads
+    # none, and a list of thousands would make each stored reservation weigh
+    # up to the object size limit. An update that does not grow a longer
+    # list (one from before this rule) passes.
+    - expression: >-
+        !has(object.metadata.ownerReferences) || size(object.metadata.ownerReferences) <= 8 ||
+        (!variables.isCreate && has(oldObject.metadata.ownerReferences) &&
+        size(object.metadata.ownerReferences) <= size(oldObject.metadata.ownerReferences))
+      message: "a GPUReservation has at most 8 owner references"
+      reason: Forbidden
+    # (f) Only an administrator decides a Lifetime request: the portal's
+    # ServiceAccount (acting for a holder of the administrator marker, on an
+    # UPDATE only: the portal never creates a decided reservation) and cluster
+    # administrators (whoever may escalate ClusterRoles), on CREATE and
+    # UPDATE. A requester cannot approve their own request with oc. The CRD
+    # keeps the decision final, only on Lifetime, and the kind frozen after it.
+    - expression: >-
+        !variables.approvalChanged || variables.isClusterAdmin || (!variables.isCreate && variables.isPortal)
+      message: "only an administrator approves or refuses a Lifetime request, through the portal"
+      reason: Forbidden
+    # (f2) A cluster administrator writing the approval names himself; the
+    # portal names the administrator it acts for.
+    - expression: >-
+        !variables.approvalChanged || variables.isPortal || !has(object.spec.approval) ||
+        object.spec.approval.by == request.userInfo.username
+      message: "spec.approval.by must be your own user name"
+      messageExpression: >-
+        "spec.approval.by must be your own user name (" + request.userInfo.username + ")"
+      reason: Forbidden
+    # (g) Only an administrator asks for Reclaim now: the portal's
+    # ServiceAccount (acting for a holder of the administrator marker, on an
+    # UPDATE only: the portal never creates a marked reservation) and cluster
+    # administrators (on CREATE and UPDATE) add or change the annotation
+    # opengpuaas.io/reclaim, which the controller honours on deletion by
+    # stopping the pods at once and recording "Reclaimed". The controller
+    # never writes it and is not exempt.
+    - expression: "!variables.reclaimSet || (!variables.isCreate && variables.isPortal) || variables.isClusterAdmin"
+      message: "the annotation opengpuaas.io/reclaim is set by an administrator through the portal"
+      reason: Forbidden
+    # (g2) Removing it withdraws the reclaim: the portal does after a failed
+    # delete, and a cluster administrator may. Anyone else removing it,
+    # between the portal's annotate and its delete or while the reservation
+    # is being deleted, would turn "Reclaim now" into a normal release
+    # (decision 69, S18 L6). A mark left on a live reservation stops nothing
+    # by itself: the controller honours it only within 10 minutes of the
+    # deletion (reclaim.go).
+    - expression: "!variables.reclaimRemoved || variables.isPortal || variables.isClusterAdmin"
+      message: "the annotation opengpuaas.io/reclaim is removed by an administrator through the portal"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: gpureservation-static-policy
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  policyName: gpureservation-static-policy
+  validationActions: ["Deny"]

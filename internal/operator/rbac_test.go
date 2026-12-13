@@ -181,8 +181,11 @@ func grantedVerb(r rbacv1.PolicyRule) bool {
 // purpose. The names are written out, not taken from the render.
 func TestOwnRulesGolden(t *testing.T) {
 	policies := strs("allocation-pod-write-protection", "claim-label-protection", "controller-restrictions-assignments", "controller-restrictions-claims", "controller-restrictions-pods",
-		"controller-restrictions-quotas", "gpu-claim-template-write-protection", "gpu-claim-write-protection", "gpu-extended-resource-protection", "gpupool-write-protection", "gpureservation-ended-claim", "gpureservation-orphan-delete", "gpureservation-policy", "gpureservation-pool-policy", "gpureservation-team-policy", "gputeam-write-protection",
+		"controller-restrictions-quotas", "gpu-claim-template-write-protection", "gpu-claim-write-protection", "gpu-extended-resource-protection", "gpupool-write-protection", "gpureservation-ended-claim", "gpureservation-orphan-delete", "gpureservation-policy", "gpureservation-pool-policy", "gpureservation-static-policy", "gpureservation-team-policy", "gputeam-write-protection",
 		"gpuusagehistory-write-protection", "gpuusagerecord-write-protection", "namespace-label-fence", "pod-access-protection", "policy-params-protection")
+	// The bindings: one per policy, and the second of gpureservation-policy (decision 79).
+	bindings := append(slices.Clone(policies), "gpureservation-policy-updates")
+	slices.Sort(bindings)
 	want := []rbacv1.PolicyRule{
 		rule("opengpuaas.io", strs("opengpuaas"), strs("list", "watch")),
 		rule("opengpuaas.io", strs("opengpuaas"), strs("get", "update"), "cluster"),
@@ -224,7 +227,7 @@ func TestOwnRulesGolden(t *testing.T) {
 		rule("rbac.authorization.k8s.io", strs("clusterrolebindings"), strs("get", "patch", "delete"), "opengpuaas-admins", "opengpuaas-controller", "opengpuaas-metrics-reader", "opengpuaas-portal"),
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("create")),
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies"), strs("get", "patch", "delete"), policies...),
-		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicybindings"), strs("get", "patch", "delete"), policies...),
+		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicybindings"), strs("get", "patch", "delete"), bindings...),
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies"), strs("update"), "gpureservation-policy"),
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "patch"), "opengpuaas-write-protection"),
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("patch"), "operator-restrictions-secrets"),

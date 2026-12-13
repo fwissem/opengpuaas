@@ -1154,10 +1154,12 @@ func testInstall(t *testing.T) {
 	// gpuusagerecord-write-protection, decision 38's gpuusagehistory-write-protection,
 	// decision 54's gpureservation-orphan-delete, decision 68's
 	// gpureservation-ended-claim, decision 69's claim-label-protection and
-	// decision 70's controller-restrictions-quotas), the write protection and
-	// decision 84's operator-restrictions-secrets.
-	if len(vaps.Items) != 23 || len(bindings.Items) != 23 {
-		t.Errorf("%d policies and %d bindings, want 23 of each (21, the write protection and %s)", len(vaps.Items), len(bindings.Items), operator.SecretRestrictionPolicy)
+	// decision 70's controller-restrictions-quotas, decision 79's
+	// gpureservation-static-policy), the write protection and decision 84's
+	// operator-restrictions-secrets; one binding more, decision 79's
+	// gpureservation-policy-updates.
+	if len(vaps.Items) != 24 || len(bindings.Items) != 25 {
+		t.Errorf("%d policies and %d bindings, want 24 policies (22, the write protection and %s) and 25 bindings (one more for gpureservation-policy)", len(vaps.Items), len(bindings.Items), operator.SecretRestrictionPolicy)
 	}
 	for _, b := range bindings.Items {
 		if !operator.IsManaged(b.Labels) {

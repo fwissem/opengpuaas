@@ -939,22 +939,32 @@ check_device_plugin() { # drivers: the pool drivers, comma-separated, empty for 
 }
 
 # 24. The parameter ConfigMap of gpureservation-policy (decision 67, audit
-# R-2). The binding reads it with parameterNotFoundAction: Deny, so once the
-# policy is bound a missing ConfigMap refuses every GPUReservation create
-# and update in the cluster. Read from the binding's paramRef, so it holds
+# R-2). The binding gpureservation-policy reads it for creates with
+# parameterNotFoundAction: Deny, so once the policy is bound a missing
+# ConfigMap refuses every GPUReservation create in the cluster; the binding
+# gpureservation-policy-updates reads the same ConfigMap for updates with
+# Allow, and gpureservation-static-policy, with no parameters, judges them
+# without it (decision 79). Read from the binding's paramRef, so it holds
 # for any overlay and for the operator's install alike. Before the install
-# (no binding) there is nothing to check. Once installed, the binding of
-# policy-params-protection must be there too (without it the parameters are
-# unguarded), and the break-glass label opengpuaas.io/allow-delete=true
-# left on the ConfigMap warns. When install.sh runs the preflight
-# (PREFLIGHT_INSTALLING=1) a missing ConfigMap or guard binding only warns,
-# since that install re-creates them.
+# (no binding) there is nothing to check. Once installed, the two bindings
+# must read the same ConfigMap, creates with Deny and updates with Allow
+# (an updates binding that reads another one turns the update rules off for
+# good), the binding of gpureservation-static-policy and that of
+# policy-params-protection must be there too (without the latter the
+# parameters are unguarded), and the break-glass label
+# opengpuaas.io/allow-delete=true left on the ConfigMap warns. When
+# install.sh runs the preflight (PREFLIGHT_INSTALLING=1) a missing or stale
+# binding, or a missing ConfigMap, only warns, since that install re-applies
+# them.
 check_policy_params() {
-  if ! pp_ref="$(oc get validatingadmissionpolicybinding gpureservation-policy --ignore-not-found -o 'jsonpath={.spec.paramRef.namespace}/{.spec.paramRef.name}' 2>/dev/null)"; then
+  if ! pp_read="$(oc get validatingadmissionpolicybinding gpureservation-policy --ignore-not-found -o 'jsonpath={.spec.paramRef.namespace}/{.spec.paramRef.name} {.spec.paramRef.parameterNotFoundAction} {.spec.matchResources.resourceRules[*].operations[*]}' 2>/dev/null)"; then
     warn "policy parameters: cannot read the binding gpureservation-policy"
     return
   fi
-  pp_ref="$(printf '%s' "$pp_ref" | tr -d '\r')"
+  pp_read="$(printf '%s' "$pp_read" | tr -d '\r')"
+  pp_ref="${pp_read%% *}"
+  pp_create="${pp_read#"$pp_ref"}"
+  pp_create="${pp_create# }"
   if [ -z "$pp_ref" ]; then
     pass "policy parameters: gpureservation-policy is not bound yet (not installed); the install creates its ConfigMap"
     return
@@ -975,6 +985,40 @@ check_policy_params() {
   else
     fail "policy parameters: the binding policy-params-protection is missing: the parameters of gpureservation-policy are unguarded (any writer of ConfigMaps in $pp_ns may change or delete them). Run scripts/install.sh with your overlay again; the operator re-creates it by itself"
   fi
+  # The bindings of decision 79: a fault fails, or warns while install.sh
+  # runs, which re-applies them.
+  pp_bad=0
+  pp_stale() {
+    pp_bad=1
+    if [ "${PREFLIGHT_INSTALLING:-}" = 1 ]; then
+      warn "policy parameters: $1: this install re-applies it"
+    else
+      fail "policy parameters: $1. Run scripts/install.sh with your overlay again; the operator re-applies it by itself"
+    fi
+  }
+  if [ "$pp_create" != "Deny CREATE" ]; then
+    pp_stale "the binding gpureservation-policy has parameterNotFoundAction and operations '$pp_create', want 'Deny CREATE' (decision 79)"
+  fi
+  if ! pp_upd="$(oc get validatingadmissionpolicybinding gpureservation-policy-updates --ignore-not-found -o 'jsonpath={.spec.paramRef.namespace}/{.spec.paramRef.name} {.spec.paramRef.parameterNotFoundAction} {.spec.matchResources.resourceRules[*].operations[*]}' 2>/dev/null)"; then
+    warn "policy parameters: cannot read the binding gpureservation-policy-updates"
+    pp_bad=1
+  else
+    pp_upd="$(printf '%s' "$pp_upd" | tr -d '\r')"
+    if [ -z "$pp_upd" ]; then
+      pp_stale "the binding gpureservation-policy-updates is missing: gpureservation-policy no longer judges GPUReservation updates (renewals within the level maximum, team and level)"
+    elif [ "$pp_upd" != "$pp_ref Allow UPDATE" ]; then
+      pp_stale "the binding gpureservation-policy-updates is '$pp_upd', want '$pp_ref Allow UPDATE': reading another ConfigMap than gpureservation-policy, its parameterNotFoundAction Allow turns the update rules off for good"
+    fi
+  fi
+  if ! pp_static="$(oc get validatingadmissionpolicybinding gpureservation-static-policy --ignore-not-found -o name 2>/dev/null)"; then
+    warn "policy parameters: cannot read the binding gpureservation-static-policy"
+    pp_bad=1
+  elif [ -z "$(printf '%s' "$pp_static" | tr -d '\r')" ]; then
+    pp_stale "the binding gpureservation-static-policy is missing: nothing judges who removes or adds the finalizers of a GPUReservation, decides a Lifetime request, sets Reclaim now or changes the requester"
+  fi
+  if [ "$pp_bad" -eq 0 ]; then
+    pass "policy parameters: gpureservation-policy judges creates (Deny) and updates (Allow) with $pp_ref, beside gpureservation-static-policy"
+  fi
   if ! pp_found="$(oc -n "$pp_ns" get configmap "$pp_name" --ignore-not-found -o 'jsonpath={.metadata.name}{" "}{.metadata.labels.opengpuaas\.io/allow-delete}' 2>/dev/null)"; then
     warn "policy parameters: cannot read the ConfigMap $pp_ns/$pp_name"
   elif [ -n "$(printf '%s' "$pp_found" | tr -d '\r')" ]; then
@@ -985,9 +1029,9 @@ check_policy_params() {
       pass "policy parameters: ConfigMap $pp_ns/$pp_name is there, guarded by policy-params-protection"
     fi
   elif [ "${PREFLIGHT_INSTALLING:-}" = 1 ]; then
-    warn "policy parameters: ConfigMap $pp_ns/$pp_name is missing: every GPUReservation create and update is refused until this install re-creates it"
+    warn "policy parameters: ConfigMap $pp_ns/$pp_name is missing: every GPUReservation create is refused until this install re-creates it"
   else
-    fail "policy parameters: ConfigMap $pp_ns/$pp_name is missing: gpureservation-policy refuses every GPUReservation create and update (parameterNotFoundAction: Deny). Run scripts/install.sh with your overlay again; the operator re-creates it by itself"
+    fail "policy parameters: ConfigMap $pp_ns/$pp_name is missing: gpureservation-policy refuses every GPUReservation create (parameterNotFoundAction: Deny) and judges no update. Run scripts/install.sh with your overlay again; the operator re-creates it by itself"
   fi
 }
 

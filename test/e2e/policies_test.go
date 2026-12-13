@@ -49,6 +49,7 @@ var policyNames = []string{
 	"allocation-pod-write-protection",
 	"pod-access-protection",
 	"gpureservation-policy",
+	"gpureservation-static-policy",
 	"gpureservation-pool-policy",
 	"gpureservation-team-policy",
 	"gpureservation-orphan-delete",

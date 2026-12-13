@@ -1428,6 +1428,28 @@ func TestApplyDurationBounds(t *testing.T) {
 	}
 }
 
+// TestApplyDurationHoldsFirstExpiryWithoutMaximum (decision 79, review L1):
+// a reservation with no expiry yet (its first status write lost) whose
+// level maximum is not known (the parameter ConfigMap missing at a restart)
+// gets no expiry: one written then would be creation + spec.duration,
+// which the user may have raised while gpureservation-policy let updates
+// through, and a later maximum never moves a stored expiry earlier. Once
+// the maximum is known the first expiry is written, capped by it.
+func TestApplyDurationHoldsFirstExpiryWithoutMaximum(t *testing.T) {
+	created := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	r := &GPUReservationReconciler{recorder: record.NewFakeRecorder(4)}
+	ga := &v1alpha1.GPUReservation{
+		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns", CreationTimestamp: metav1.NewTime(created), Generation: 2},
+		Spec:       v1alpha1.GPUReservationSpec{Duration: &metav1.Duration{Duration: 10000 * time.Hour}},
+	}
+	if pending := r.applyDuration(ga, 0, true, nil); pending != nil || ga.Status.ExpiresAt != nil {
+		t.Fatalf("maximum unknown: pending %v, expiry %v; want no expiry yet", pending, ga.Status.ExpiresAt)
+	}
+	if pending := r.applyDuration(ga, 8*time.Hour, true, nil); pending != nil || ga.Status.ExpiresAt == nil || !ga.Status.ExpiresAt.Time.Equal(created.Add(8*time.Hour)) {
+		t.Errorf("maximum known: pending %v, expiry %v; want %s", pending, ga.Status.ExpiresAt, created.Add(8*time.Hour))
+	}
+}
+
 // TestApplyDurationAllowed: the condition DurationAllowed is True while the
 // end date is within creation + the level's maximum, False (MaximumLowered,
 // one Warning event) once the maximum was lowered below it, and Unknown

@@ -324,6 +324,7 @@ func TestRenderAppliesSettings(t *testing.T) {
 	// The literals of every policy agree with the arguments and the ConfigMap.
 	want := map[string]string{
 		"controllerServiceAccount":    strconv.Quote(cm.Data["controllerServiceAccount"]),
+		"portalServiceAccount":        strconv.Quote(cm.Data["portalServiceAccount"]),
 		"teamLabel":                   strconv.Quote(s.TeamLabel),
 		"organisationLabel":           strconv.Quote(cm.Data["organisationLabel"]),
 		"levelLabel":                  strconv.Quote(cm.Data["levelLabel"]),
@@ -362,9 +363,24 @@ func TestRenderAppliesSettings(t *testing.T) {
 		t.Errorf("policies carrying the literals: teamLabel %d, organisationLabel %d, levelLabel %d; want 5, 1 and 1",
 			seen["teamLabel"], seen["organisationLabel"], seen["levelLabel"])
 	}
-	b := decode[admissionregistrationv1.ValidatingAdmissionPolicyBinding](t, r.Find("ValidatingAdmissionPolicyBinding", paramsPolicyBinding))
-	if b.Spec.ParamRef.Namespace != "gpu-apps" {
-		t.Errorf("gpureservation-policy binding reads parameters from %s", b.Spec.ParamRef.Namespace)
+	// Both bindings of gpureservation-policy, creates and updates (decision
+	// 79), read the parameters of the namespace installed into.
+	for _, name := range []string{paramsPolicyBinding, paramsPolicyBinding + "-updates"} {
+		u := r.Find("ValidatingAdmissionPolicyBinding", name)
+		if u == nil {
+			t.Errorf("no binding %s in the render", name)
+			continue
+		}
+		b := decode[admissionregistrationv1.ValidatingAdmissionPolicyBinding](t, u)
+		if b.Spec.ParamRef == nil || b.Spec.ParamRef.Namespace != "gpu-apps" || b.Spec.ParamRef.Name != PolicyParamsConfigMap {
+			t.Errorf("binding %s reads parameters from %+v, want gpu-apps/%s", name, b.Spec.ParamRef, PolicyParamsConfigMap)
+		}
+	}
+	// The identities of gpureservation-static-policy (decision 79, R3).
+	for name, sa := range map[string]string{"controllerServiceAccount": ctrlSA, "portalServiceAccount": portalSA} {
+		if got, ok := policyLiteral(t, r, "gpureservation-static-policy", name); !ok || got != strconv.Quote(sa) {
+			t.Errorf("gpureservation-static-policy %s = %q (found %v), want %q", name, got, ok, strconv.Quote(sa))
+		}
 	}
 
 	route := r.Find("Route", RouteName)
