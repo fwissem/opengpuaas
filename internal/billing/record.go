@@ -97,6 +97,16 @@ type Observation struct {
 	// LastTransitionTime: the start, or the end when Holding is false.
 	Holding   bool
 	HeldSince time.Time
+	// HoldEndedAt is status.holdEndedAt: when Reserved last turned False, or
+	// an earlier end the record has not closed yet, which the controller
+	// keeps when a later hold ends in the same outage. It survives a new
+	// hold, so a close the record missed is still dated right. Zero: not
+	// stored.
+	HoldEndedAt time.Time
+	// Retaken is true while Reserved is True again for pods that took the
+	// claim after its release was published (ClaimInUse): the end before
+	// this hold was a release.
+	Retaken bool
 	// Released is true when Reserved turned False for the release
 	// (WaitingForClaimDeletion), false when the allocation was lost.
 	Released bool
@@ -125,7 +135,9 @@ type Observation struct {
 // o, but the split of a label change, which Kubernetes does not time, is
 // at o.Now. A closed interval never changes, and an ended record not at all.
 // A record without an interval is never written: a reservation that never
-// held a GPU has no record. A hold on a Full record is not recorded.
+// held a GPU has no record. A hold on a Full record is not recorded. A hold
+// whose stored start is after the open interval's is a new one: the open
+// interval closes at HoldEndedAt (decision 78) and the new one opens.
 // Instants are taken to the second, as the record stores them.
 func Next(r Record, o Observation) (next Record, changed bool) {
 	if r.Ended() {
@@ -139,6 +151,12 @@ func Next(r Record, o Observation) (next Record, changed bool) {
 	switch i := next.open(); {
 	case i >= 0 && (!o.Holding || o.Ending):
 		changed = next.close(i, o, now)
+	case i >= 0 && toSecond(o.HeldSince).After(next.Intervals[i].Start):
+		// A hold that started after the open interval: the earlier one
+		// ended (allocation lost) and its close was missed.
+		next.closeMissed(i, o)
+		next.start(o)
+		changed = true
 	case i >= 0:
 		changed = next.split(i, o, now)
 	case o.Holding && !o.Ending:
@@ -251,8 +269,18 @@ func (r *Record) close(i int, o Observation, now time.Time) bool {
 		}
 		end = clampTime(now, iv.Start, now)
 	}
+	// An earlier end the controller kept (a later hold ended in the same
+	// outage): the hold of this interval ended there; the later one is not
+	// recorded (a BillingHoldNotRecorded Warning said so).
+	earlier := toSecond(o.HoldEndedAt)
+	missed := earlier.After(iv.Start) && earlier.Before(end)
+	if missed {
+		end = earlier
+	}
 	if iv.CloseReason == "" {
 		switch {
+		case missed:
+			iv.CloseReason = v1alpha1.UsageCloseAllocationLost
 		case o.EndReason == v1alpha1.UsageEndOrphaned:
 			iv.CloseReason = v1alpha1.UsageCloseOrphaned
 		case o.Released || o.Ending:
@@ -263,6 +291,25 @@ func (r *Record) close(i int, o Observation, now time.Time) bool {
 	}
 	iv.End, iv.GPUSecondsAtEnd = end, o.GPUSeconds
 	return true
+}
+
+// closeMissed closes the open interval of a hold that a later one shows
+// lost, at its stored end, so the time between the two holds is not billed.
+func (r *Record) closeMissed(i int, o Observation) {
+	iv := &r.Intervals[i]
+	start, end := toSecond(o.HeldSince), toSecond(o.HoldEndedAt)
+	if end.Before(iv.Start) || end.After(start) {
+		// No usable stored end (none, from before the field, or skewed): the
+		// latest the hold can have ended; dropping it all would lose held time.
+		end = start
+	}
+	if iv.CloseReason == "" {
+		iv.CloseReason = v1alpha1.UsageCloseAllocationLost
+		if o.Retaken {
+			iv.CloseReason = v1alpha1.UsageCloseReleased
+		}
+	}
+	iv.End, iv.GPUSecondsAtEnd = end, o.GPUSeconds
 }
 
 // Query selects records: those with an interval in Month (open ones
