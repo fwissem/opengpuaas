@@ -529,6 +529,104 @@ func TestNextPendingCloses(t *testing.T) {
 	})
 }
 
+// TestNextCardUnhealthy (decision 85): with billingPauseWhileCardUnhealthy
+// the controller reports the hold paused at the stored instant the card
+// turned unhealthy (billingPausedAt, kept as HoldEndedAt) and held again from
+// its stored recovery: the open interval closes there as CardUnhealthy, the
+// next opens at the recovery, and the sick stretch is not billed.
+func TestNextCardUnhealthy(t *testing.T) {
+	sick := t0.Add(2 * time.Hour)
+	recovered := sick.Add(90 * time.Minute)
+	released := recovered.Add(2 * time.Hour)
+	paused := Observation{Now: sick.Add(time.Minute), HeldSince: sick, HoldEndedAt: sick, Unhealthy: true,
+		Attrs: redAttrs(), AttrsKnown: true, GPUSeconds: i64(30)}
+	for name, o := range map[string]Observation{
+		"from the status":           paused,
+		"from the pending close":    func() Observation { p := paused; p.PendingCloses = []Hold{{t0, sick, v1alpha1.UsageCloseCardUnhealthy, Weights{}}}; return p }(),
+		"to the second of the time": func() Observation { p := paused; p.HeldSince = sick.Add(400 * time.Millisecond); return p }(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, changed := next(t, opened(t), o)
+			if iv := r.Intervals[0]; !changed || len(r.Intervals) != 1 || !iv.End.Equal(sick) || iv.CloseReason != v1alpha1.UsageCloseCardUnhealthy {
+				t.Fatalf("changed %v, intervals %+v, want one closed at %v CardUnhealthy", changed, r.Intervals, sick)
+			}
+		})
+	}
+	r, _ := next(t, opened(t), paused)
+	resumed := holding(recovered, recovered.Add(time.Minute), redAttrs())
+	resumed.HoldEndedAt, resumed.Unhealthy = sick, true
+	r, changed := next(t, r, resumed)
+	if !changed || len(r.Intervals) != 2 || !r.Intervals[1].Start.Equal(recovered) || !r.Intervals[1].Open() {
+		t.Fatalf("changed %v, intervals %+v, want a second open from %v", changed, r.Intervals, recovered)
+	}
+	r, _ = next(t, r, Observation{Now: released, HeldSince: released, HoldEndedAt: released, Released: true})
+	if iv := r.Intervals[1]; !iv.End.Equal(released) || iv.CloseReason != v1alpha1.UsageCloseReleased {
+		t.Errorf("closed %+v, want %v Released", iv, released)
+	}
+	if r.Intervals[0].CloseReason != v1alpha1.UsageCloseCardUnhealthy {
+		t.Errorf("the first interval changed: %+v", r.Intervals[0])
+	}
+}
+
+// TestNextCardUnhealthyMissedClose (decision 85): the store refused writes
+// across the pause and the recovery, and no pending close is left (a full
+// list): the open interval closes at the stored pause, the sick stretch is
+// not billed, and the interval is labelled CardUnhealthy.
+func TestNextCardUnhealthyMissedClose(t *testing.T) {
+	sick := t0.Add(2 * time.Hour)
+	recovered := sick.Add(90 * time.Minute)
+	t.Run("seen held again from the recovery", func(t *testing.T) {
+		o := holding(recovered, recovered.Add(time.Minute), redAttrs())
+		o.HoldEndedAt, o.Unhealthy, o.Retaken = sick, true, false
+		r, _ := next(t, opened(t), o)
+		if len(r.Intervals) != 2 || !r.Intervals[0].End.Equal(sick) || r.Intervals[0].CloseReason != v1alpha1.UsageCloseCardUnhealthy ||
+			!r.Intervals[1].Start.Equal(recovered) {
+			t.Errorf("intervals %+v, want [t0, %v) CardUnhealthy then open from %v", r.Intervals, sick, recovered)
+		}
+	})
+	t.Run("released while the card was unhealthy", func(t *testing.T) {
+		end := recovered.Add(time.Hour)
+		o := Observation{Now: end, HeldSince: end, HoldEndedAt: sick, Unhealthy: true, Released: true}
+		r, _ := next(t, opened(t), o)
+		if len(r.Intervals) != 1 || !r.Intervals[0].End.Equal(sick) || r.Intervals[0].CloseReason != v1alpha1.UsageCloseCardUnhealthy {
+			t.Errorf("intervals %+v, want one closed at %v CardUnhealthy", r.Intervals, sick)
+		}
+	})
+}
+
+// TestNextCardUnhealthyFlapsToFull (decision 85): a card that keeps flapping
+// opens and closes an interval per recovery; at MaxIntervals the record is
+// full and a later hold is not recorded: under-billed, never billed twice.
+func TestNextCardUnhealthyFlapsToFull(t *testing.T) {
+	r := newRecord()
+	start := t0
+	var billed time.Duration
+	for i := range MaxIntervals + 4 {
+		r, _ = next(t, r, holding(start, start.Add(time.Second), redAttrs()))
+		sick := start.Add(10 * time.Minute)
+		o := Observation{Now: sick.Add(time.Second), HeldSince: sick, HoldEndedAt: sick, Unhealthy: true, Attrs: redAttrs(), AttrsKnown: true,
+			PendingCloses: []Hold{{Start: start, End: sick, Reason: v1alpha1.UsageCloseCardUnhealthy}}}
+		r, _ = next(t, r, o)
+		if i < MaxIntervals {
+			billed += 10 * time.Minute
+		}
+		start = sick.Add(5 * time.Minute)
+	}
+	if len(r.Intervals) != MaxIntervals || !r.Full() {
+		t.Fatalf("%d intervals, full %v", len(r.Intervals), r.Full())
+	}
+	var got time.Duration
+	for i, iv := range r.Intervals {
+		if iv.CloseReason != v1alpha1.UsageCloseCardUnhealthy || i > 0 && iv.Start.Before(r.Intervals[i-1].End) {
+			t.Fatalf("interval %d %+v", i, iv)
+		}
+		got += iv.End.Sub(iv.Start)
+	}
+	if got != billed {
+		t.Errorf("billed %v, want %v", got, billed)
+	}
+}
+
 func TestNextEndReasons(t *testing.T) {
 	end := t0.Add(3 * time.Hour)
 	for _, reason := range []v1alpha1.UsageEndReason{v1alpha1.UsageEndExpired, v1alpha1.UsageEndIdleReleased, v1alpha1.UsageEndDeleted} {

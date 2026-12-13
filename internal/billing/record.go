@@ -130,6 +130,10 @@ type Observation struct {
 	// the record may not show yet (decision 86). While there are any,
 	// HoldEndedAt only dates an earlier hold that is not among them.
 	PendingCloses []Hold
+	// Unhealthy is true when HoldEndedAt is a pause of the billing for an
+	// unhealthy card (status.billingPausedAt, decision 85), not the end of
+	// condition Reserved: an interval closed there is labelled CardUnhealthy.
+	Unhealthy bool
 }
 
 // Hold is a hold that ended, [Start, End), from status.pendingCloses.
@@ -409,6 +413,8 @@ func (r *Record) close(i int, o Observation, now time.Time) bool {
 	}
 	if iv.CloseReason == "" {
 		switch {
+		case o.Unhealthy && end.Equal(earlier):
+			iv.CloseReason = v1alpha1.UsageCloseCardUnhealthy
 		case missed:
 			iv.CloseReason = v1alpha1.UsageCloseAllocationLost
 		case o.EndReason == v1alpha1.UsageEndOrphaned:
@@ -434,9 +440,13 @@ func (r *Record) closeMissed(i int, o Observation) {
 		end = start
 	}
 	if iv.CloseReason == "" {
-		iv.CloseReason = v1alpha1.UsageCloseAllocationLost
-		if o.Retaken {
+		switch {
+		case o.Unhealthy && end.Equal(toSecond(o.HoldEndedAt)):
+			iv.CloseReason = v1alpha1.UsageCloseCardUnhealthy
+		case o.Retaken:
 			iv.CloseReason = v1alpha1.UsageCloseReleased
+		default:
+			iv.CloseReason = v1alpha1.UsageCloseAllocationLost
 		}
 	}
 	iv.End, iv.GPUSecondsAtEnd = end, o.GPUSeconds

@@ -59,6 +59,28 @@ const (
 	MaxCreationsPerHour     = 1000
 )
 
+// ParamDurationFrom is the policy parameter of OpenGPUaaS
+// spec.reservations.durationFrom (decision 85): Creation (the default) or
+// Reserved, where a reservation's duration and its level maximum count from.
+// The controller reads it live.
+const (
+	ParamDurationFrom    = "reservationDurationFrom"
+	DurationFromCreation = "Creation"
+	DurationFromReserved = "Reserved"
+)
+
+// ParseDurationFrom reads reservationDurationFrom: true for Reserved; empty
+// or Creation is false; anything else is an error naming the key.
+func ParseDurationFrom(v string) (fromReserved bool, err error) {
+	switch v {
+	case "", DurationFromCreation:
+		return false, nil
+	case DurationFromReserved:
+		return true, nil
+	}
+	return false, fmt.Errorf("%s is %q, want %s or %s", ParamDurationFrom, v, DurationFromCreation, DurationFromReserved)
+}
+
 // ParseCreationsPerHour reads reservationCreationsPerHour: empty is the
 // default; else a number from 0 to MaxCreationsPerHour, or an error naming
 // the key.
