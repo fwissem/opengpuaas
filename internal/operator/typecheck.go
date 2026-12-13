@@ -154,10 +154,46 @@ func splitPolicies(objs []*unstructured.Unstructured) (policies, bindings []*uns
 // fails the API server's type check denies everything it matches (every pod write in the
 // cluster for several of them) once it is bound. ok is false when nothing
 // after the policies may be applied; the caller then returns res.
+//
+// It does so in two stages (decision 79): first every other policy and
+// binding, gpureservation-static-policy and gpureservation-policy-updates
+// among them, then gpureservation-policy and its creates binding. The rules
+// gpureservation-static-policy took over from gpureservation-policy are
+// thus in force before an upgrade trims them from gpureservation-policy:
+// until then the old full policy is, through its old binding.
 func (r *Reconciler) applyPolicies(ctx context.Context, cr *v1alpha1.OpenGPUaaS, objs []*unstructured.Unstructured) (ok bool, res ctrl.Result, err error) {
+	var first, last []*unstructured.Unstructured
+	for _, u := range objs {
+		if (u.GetKind() == "ValidatingAdmissionPolicy" && u.GetName() == ParamsPolicy) ||
+			(u.GetKind() == "ValidatingAdmissionPolicyBinding" && u.GetName() == paramsPolicyBinding) {
+			last = append(last, u)
+		} else {
+			first = append(first, u)
+		}
+	}
+	_, allBindings := splitPolicies(objs)
+	policies := 0
+	for _, stage := range [][]*unstructured.Unstructured{first, last} {
+		n, ok, res, err := r.applyPolicyStage(ctx, cr, stage, allBindings)
+		if !ok || err != nil {
+			return ok, res, err
+		}
+		policies += n
+	}
+	setCondition(cr, ConditionPoliciesTypeChecked, true, ReasonTypeChecked, fmt.Sprintf("the API server type-checked the %d policies without warnings", policies))
+	setCondition(cr, ConditionFor(PartPolicies), true, "Applied", fmt.Sprintf("%d objects applied", len(objs)))
+	return true, ctrl.Result{}, nil
+}
+
+// applyPolicyStage applies the policies of objs, waits for their type
+// check, and applies the bindings of objs only when every expression
+// type-checks. It returns the number of policies; ok is false when nothing
+// after them may be applied. allBindings are the bindings of every stage:
+// a policy bound by one of them denies requests as soon as it is applied.
+func (r *Reconciler) applyPolicyStage(ctx context.Context, cr *v1alpha1.OpenGPUaaS, objs, allBindings []*unstructured.Unstructured) (n int, ok bool, res ctrl.Result, err error) {
 	policies, bindings := splitPolicies(objs)
 	if err := r.applyPart(ctx, cr, PartPolicies, policies); err != nil {
-		return false, ctrl.Result{}, err
+		return 0, false, ctrl.Result{}, err
 	}
 	names := make([]string, 0, len(policies))
 	for _, u := range policies {
@@ -165,7 +201,7 @@ func (r *Reconciler) applyPolicies(ctx context.Context, cr *v1alpha1.OpenGPUaaS,
 	}
 	pending, warnings, err := r.typeCheck(ctx, names)
 	if err != nil {
-		return false, ctrl.Result{}, err
+		return 0, false, ctrl.Result{}, err
 	}
 	if len(warnings) > 0 {
 		// Bound counts across every policy with a warning: the first bound
@@ -177,9 +213,9 @@ func (r *Reconciler) applyPolicies(ctx context.Context, cr *v1alpha1.OpenGPUaaS,
 				continue
 			}
 			checked[x.Policy] = true
-			b, err := r.policyBound(ctx, x.Policy, bindings)
+			b, err := r.policyBound(ctx, x.Policy, allBindings)
 			if err != nil {
-				return false, ctrl.Result{}, err
+				return 0, false, ctrl.Result{}, err
 			}
 			if b {
 				w, bound = x, true
@@ -201,7 +237,7 @@ func (r *Reconciler) applyPolicies(ctx context.Context, cr *v1alpha1.OpenGPUaaS,
 		setCondition(cr, ConditionPoliciesTypeChecked, false, ReasonExpressionError, msg)
 		setCondition(cr, ConditionFor(PartPolicies), false, ReasonExpressionError, msg)
 		notReady(cr, ReasonExpressionError, msg)
-		return false, ctrl.Result{RequeueAfter: waitAssignment}, nil
+		return 0, false, ctrl.Result{RequeueAfter: waitAssignment}, nil
 	}
 	if len(pending) > 0 {
 		msg := "the API server has not type-checked the current generation of " + strings.Join(pending, ", ") + " yet; the policy bindings and everything after them wait for it. " +
@@ -209,12 +245,10 @@ func (r *Reconciler) applyPolicies(ctx context.Context, cr *v1alpha1.OpenGPUaaS,
 		setCondition(cr, ConditionPoliciesTypeChecked, false, ReasonTypeCheckPending, msg)
 		setCondition(cr, ConditionFor(PartPolicies), false, ReasonTypeCheckPending, msg)
 		notReady(cr, ReasonTypeCheckPending, msg)
-		return false, ctrl.Result{RequeueAfter: waitShort}, nil
+		return 0, false, ctrl.Result{RequeueAfter: waitShort}, nil
 	}
-	setCondition(cr, ConditionPoliciesTypeChecked, true, ReasonTypeChecked, fmt.Sprintf("the API server type-checked the %d policies without warnings", len(policies)))
 	if err := r.applyPart(ctx, cr, PartPolicies, bindings); err != nil {
-		return false, ctrl.Result{}, err
+		return 0, false, ctrl.Result{}, err
 	}
-	setCondition(cr, ConditionFor(PartPolicies), true, "Applied", fmt.Sprintf("%d objects applied", len(objs)))
-	return true, ctrl.Result{}, nil
+	return len(policies), true, ctrl.Result{}, nil
 }

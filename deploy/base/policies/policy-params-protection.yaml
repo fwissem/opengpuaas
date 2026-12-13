@@ -15,9 +15,9 @@
 # the status of its GPUPool, which gpureservation-pool-policy reads.
 #
 # Nobody deletes the ConfigMap as it is (decision 67, audit R-2):
-# gpureservation-policy reads it with parameterNotFoundAction Deny, so
-# without it every GPUReservation create and update in the cluster is
-# refused, a cluster administrator's included. Neither install.sh, nor
+# gpureservation-policy reads it for creates with parameterNotFoundAction
+# Deny, so without it every GPUReservation create in the cluster is
+# refused, a cluster administrator's included (updates pass, decision 79). Neither install.sh, nor
 # uninstall.sh (which deletes this binding first, then the namespace), nor
 # the operator deletes it. The break-glass: whoever may change the
 # parameters labels the ConfigMap opengpuaas.io/allow-delete=true (an
@@ -56,7 +56,7 @@ spec:
           oldObject.metadata.labels["opengpuaas.io/allow-delete"] == "true" &&
           authorizer.group("admissionregistration.k8s.io").resource("validatingadmissionpolicies")
             .name("gpureservation-policy").check("update").allowed())
-      message: "the GPU portal policy parameters cannot be deleted: without them every GPUReservation create and update is refused. Whoever may change them and must remove them labels the ConfigMap opengpuaas.io/allow-delete=true first"
+      message: "the GPU portal policy parameters cannot be deleted: without them every GPUReservation create is refused. Whoever may change them and must remove them labels the ConfigMap opengpuaas.io/allow-delete=true first"
       reason: Forbidden
     - expression: >-
         request.operation == "DELETE" ||
