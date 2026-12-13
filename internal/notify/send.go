@@ -71,7 +71,7 @@ func (c *config) target() string { return c.url.Scheme + "://" + c.url.Host }
 // roots in place of a CA given.
 func readConfig(dir string) (*config, error) {
 	read := func(key string) ([]byte, bool, error) {
-		f, err := os.Open(filepath.Join(dir, key))
+		f, err := os.Open(filepath.Join(dir, key)) //nolint:gosec // G304: dir is the administrator's --maintenance-webhook-dir, key one of four constants
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, false, nil
 		}

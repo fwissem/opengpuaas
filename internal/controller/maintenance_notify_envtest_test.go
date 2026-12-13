@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	resourcev1 "k8s.io/api/resource/v1"
+
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/notify"
 )
@@ -68,12 +70,16 @@ func TestMaintenanceWebhookTrigger(t *testing.T) {
 
 	// The card leaves the inventory (its node drained for the work): its
 	// status entry goes, nothing is sent.
-	republishPoolA(t, other)
+	if err := setPoolASlice(testCtx(t), []resourcev1.Device{other}); err != nil {
+		t.Fatal(err)
+	}
 	waitGPUPool(t, testDeviceClass, "the card gone from status.maintenance", func(gp *v1alpha1.GPUPool) bool {
 		return len(gp.Spec.Maintenance) == 1 && len(gp.Status.Maintenance) == 0
 	})
 	// Back: its status entry returns, nothing is sent either.
-	republishPoolA(t, held, other)
+	if err := setPoolASlice(testCtx(t), []resourcev1.Device{held, other}); err != nil {
+		t.Fatal(err)
+	}
 	waitGPUPool(t, testDeviceClass, "the card back in status.maintenance", func(gp *v1alpha1.GPUPool) bool {
 		return len(gp.Status.Maintenance) == 1 && gp.Status.Maintenance[0].Card == testCardA
 	})
