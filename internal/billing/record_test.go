@@ -480,6 +480,11 @@ func TestNextPendingCloses(t *testing.T) {
 		if o.AttrsKnown, o.PendingCloses = false, []Hold{a}; Blocked(opened(t), o) {
 			t.Error("blocked when the only hold closes the open interval")
 		}
+		ended := opened(t)
+		ended.Intervals[0].End, ended.EndReason = lostA, v1alpha1.UsageEndDeleted
+		if o.PendingCloses = []Hold{a, b, c}; Blocked(ended, o) {
+			t.Error("an ended record is blocked: Next writes nothing to it")
+		}
 	})
 	t.Run("empty list with holdEndedAt: decision 78", func(t *testing.T) {
 		o := holding(placedB, placedB.Add(time.Minute), redAttrs())
