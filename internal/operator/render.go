@@ -385,6 +385,10 @@ func paramsData(s Settings) map[string]any {
 		// The minimum duration (decision 66), read by gpureservation-policy
 		// and the controller.
 		reservation.ParamMinimumDuration: formatDuration(s.MinimumDuration),
+		// The billing pause on a sick card and the start of the durations
+		// (decision 85), read live by the controller.
+		billing.ParamPauseWhileCardUnhealthy: strconv.FormatBool(s.PauseWhileCardUnhealthy),
+		reservation.ParamDurationFrom:        s.DurationFrom,
 		// The MIG mode (decision 26), read live by the controller.
 		inventory.ParamMIGMode:                          s.MIGMode,
 		inventory.ParamMIGTechnologyPreviewAcknowledged: strconv.FormatBool(s.MIGAcknowledged),

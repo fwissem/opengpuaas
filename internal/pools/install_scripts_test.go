@@ -110,6 +110,22 @@ func TestInstallSkipsPlatformLabel(t *testing.T) {
 	if failed || !strings.Contains(out, setLabel+"\n") || !strings.Contains(out, removeScraper+"\n") || strings.Contains(out, removeLabel) || strings.Contains(out, removeRole) || strings.Contains(out, tokenWait) {
 		t.Errorf("example overlay (failed %v): want %q and %q only:\n%s", failed, setLabel, removeScraper, out)
 	}
+	if !strings.Contains(out, "3. Metrics: the platform Prometheus scrapes") {
+		t.Errorf("example overlay: step 8 does not name the platform Prometheus:\n%s", out)
+	}
+}
+
+// TestInstallNamesTheScraper (decision 84, lab check of #236): step 8 names
+// the Prometheus that scrapes in the overlay's monitoring mode.
+func TestInstallNamesTheScraper(t *testing.T) {
+	uwm, err := filepath.Abs(filepath.Join("testdata", "overlay-user-workload"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, _, _ := runScript(t, "install.sh", "exit 1\n", "--print", filepath.ToSlash(uwm))
+	if !strings.Contains(out, "3. Metrics: the user workload Prometheus scrapes") || strings.Contains(out, "the platform Prometheus scrapes") {
+		t.Errorf("user workload overlay: step 8 does not name the user workload Prometheus:\n%s", out)
+	}
 }
 
 // TestInstallChecksOverlayIdentities (decision 79, review R2 and R3): an

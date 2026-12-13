@@ -224,6 +224,86 @@ func TestAdminPoolsMode(t *testing.T) {
 	}
 }
 
+// TestAdminPoolSaveStrictOrder (decision 83): a whole-card pool's form has
+// the strict order box, a sliced pool's none; switching it on asks for a
+// confirmation that names the idle cards, then writes it with a trail row; a
+// form without the marker keeps it; it is refused on a sliced pool.
+func TestAdminPoolSaveStrictOrder(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	if body := s.do("GET", "/admin/pools", "root").Body.String(); strings.Contains(body, `name="strictOrder"`) {
+		t.Error("a sliced pool's form shows the strict order box")
+	}
+	rec := s.adminPost(t, "/admin/pools/pool-a", "root", poolSave("7", "enabled", "on", "default", "on",
+		"strictOrderShown", "on", "strictOrder", "on"), true)
+	if rec.Code != http.StatusUnprocessableEntity || len(s.kube.writes) != 0 ||
+		!strings.Contains(rec.Body.String(), "applies to a whole-card pool only") {
+		t.Errorf("strict order on a sliced pool: %d, writes %v; want 422 and nothing written", rec.Code, s.kube.writes)
+	}
+
+	if rec := s.adminPost(t, "/admin/pools/pool-a", "root", poolSave("7", "enabled", "on", "default", "on", "mode", "WholeCard"), true); rec.Code != http.StatusSeeOther {
+		t.Fatalf("save of the mode: %d %s", rec.Code, mainContent(rec.Body.String()))
+	}
+	body := s.do("GET", "/admin/pools", "root").Body.String()
+	for _, want := range []string{`<input type="hidden" name="strictOrderShown" value="on">`,
+		`<input type="checkbox" id="strictOrder-pool-a" name="strictOrder" value="on">`, "Strict first come, first served"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the whole-card pool's form lacks %q", want)
+		}
+	}
+	on := poolSave(s.kube.pool("pool-a").ResourceVersion, "enabled", "on", "default", "on", "strictOrderShown", "on", "strictOrder", "on")
+	unconfirmed := url.Values{}
+	for k, v := range on {
+		if k != fieldConfirm {
+			unconfirmed[k] = v
+		}
+	}
+	writes := len(s.kube.writes)
+	rec = s.adminPost(t, "/admin/pools/pool-a", "root", unconfirmed, true)
+	if rec.Code != http.StatusOK || len(s.kube.writes) != writes || !strings.Contains(rec.Body.String(), "free cards stay idle") {
+		t.Errorf("switching strict order on without confirming: %d, writes %v; want the confirmation page naming idle cards",
+			rec.Code, s.kube.writes)
+	}
+	if rec := s.adminPost(t, "/admin/pools/pool-a", "root", on, true); rec.Code != http.StatusSeeOther {
+		t.Fatalf("save of the strict order: %d %s", rec.Code, mainContent(rec.Body.String()))
+	}
+	got := s.kube.pool("pool-a")
+	if !got.Spec.StrictOrder {
+		t.Fatalf("strict order not written: %+v", got.Spec)
+	}
+	if trail := trailOf(got); len(trail) == 0 || !strings.Contains(trail[len(trail)-1].What, "strict first come, first served true") {
+		t.Errorf("trail %+v", trail)
+	}
+	if !strings.Contains(s.do("GET", "/admin/pools", "root").Body.String(), `name="strictOrder" value="on" checked>`) {
+		t.Error("the box is not ticked after the save")
+	}
+	rec = s.adminPost(t, "/admin/pools/pool-a", "root", poolSave(got.ResourceVersion, "enabled", "on", "default", "on"), true)
+	if rec.Code != http.StatusSeeOther || !s.kube.pool("pool-a").Spec.StrictOrder {
+		t.Errorf("a form without the marker: %d, strict %v; want it kept", rec.Code, s.kube.pool("pool-a").Spec.StrictOrder)
+	}
+	rec = s.adminPost(t, "/admin/pools/pool-a", "root", poolSave(got.ResourceVersion, "enabled", "on", "default", "on", "strictOrderShown", "on"), true)
+	if rec.Code != http.StatusSeeOther || s.kube.pool("pool-a").Spec.StrictOrder {
+		t.Errorf("the box unticked: %d, strict %v; want it off", rec.Code, s.kube.pool("pool-a").Spec.StrictOrder)
+	}
+
+	// Switched to Sliced, the pool loses its strict order (review of #234):
+	// switching back to whole cards never turns it on without its confirmation.
+	rec = s.adminPost(t, "/admin/pools/pool-a", "root", poolSave(s.kube.pool("pool-a").ResourceVersion, "enabled", "on", "default", "on",
+		"strictOrderShown", "on", "strictOrder", "on"), true)
+	if rec.Code != http.StatusSeeOther || !s.kube.pool("pool-a").Spec.StrictOrder {
+		t.Fatalf("strict order on again: %d %s", rec.Code, mainContent(rec.Body.String()))
+	}
+	rec = s.adminPost(t, "/admin/pools/pool-a", "root", poolSave(s.kube.pool("pool-a").ResourceVersion, "enabled", "on", "default", "on",
+		"mode", "Sliced", "strictOrderShown", "on", "strictOrder", "on"), true)
+	got = s.kube.pool("pool-a")
+	if rec.Code != http.StatusSeeOther || got.Spec.Mode != v1alpha1.PoolModeSliced || got.Spec.StrictOrder {
+		t.Fatalf("switched to Sliced: %d, mode %q, strict %v; want Sliced without strict order", rec.Code, got.Spec.Mode, got.Spec.StrictOrder)
+	}
+	if trail := trailOf(got); !strings.Contains(trail[len(trail)-1].What, "strict first come, first served false") {
+		t.Errorf("trail %+v", trail)
+	}
+}
+
 // reserveSave is the form of pool-a with the cards reserved for whole-card
 // use ticked: the marker that says the boxes were on the page, and one
 // wholeCardOnly value per ticked box.

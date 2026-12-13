@@ -121,6 +121,12 @@
     </div>
     {{if .WholeCard}}
     <p class="muted">A whole-card pool hands out whole cards only: no card is reserved.</p>
+    <div class="field choice">
+      <input type="hidden" name="strictOrderShown" value="on">
+      <input type="checkbox" id="strictOrder-{{.Name}}" name="strictOrder" value="on"{{if .StrictOrder}} checked{{end}}>
+      <label for="strictOrder-{{.Name}}">Strict first come, first served</label>
+      <p class="muted">The oldest request of the waiting list goes first: smaller requests wait behind it even when they fit, so free cards may stay idle while it waits. Off: the oldest request that fits goes first, and a large request can wait long behind a stream of small ones.</p>
+    </div>
     {{else}}
     {{$pool := .Name}}{{$problem := .Problem}}
     <fieldset class="field">

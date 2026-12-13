@@ -50,6 +50,28 @@ func ParseRefusedReservationTTL(v string) (time.Duration, error) {
 	return d, nil
 }
 
+// The waiting list per team (decision 80): at most WaitingPerTeam of a team's
+// requests wait on the waiting lists of one pool, 0 (the default) no count
+// limit; a team's quota bounds them anyway. A policy parameter key the
+// controller reads live.
+const (
+	ParamWaitingPerTeam = "waitingPerTeam"
+	MaxWaitingPerTeam   = 10000
+)
+
+// ParseWaitingPerTeam reads waitingPerTeam: empty is 0 (no count limit);
+// else a number from 0 to MaxWaitingPerTeam.
+func ParseWaitingPerTeam(v string) (int, error) {
+	if v == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 || n > MaxWaitingPerTeam {
+		return 0, fmt.Errorf("%s is %q, want a number from 0 (no limit) to %d", ParamWaitingPerTeam, v, MaxWaitingPerTeam)
+	}
+	return n, nil
+}
+
 // The limit on new reservations a namespace may create per rolling hour
 // (decision 32; OpenGPUaaS spec.reservations.creationsPerHour) and its policy
 // parameter key. 0 is no limit.
@@ -58,6 +80,28 @@ const (
 	DefaultCreationsPerHour = 30
 	MaxCreationsPerHour     = 1000
 )
+
+// ParamDurationFrom is the policy parameter of OpenGPUaaS
+// spec.reservations.durationFrom (decision 85): Creation (the default) or
+// Reserved, where a reservation's duration and its level maximum count from.
+// The controller reads it live.
+const (
+	ParamDurationFrom    = "reservationDurationFrom"
+	DurationFromCreation = "Creation"
+	DurationFromReserved = "Reserved"
+)
+
+// ParseDurationFrom reads reservationDurationFrom: true for Reserved; empty
+// or Creation is false; anything else is an error naming the key.
+func ParseDurationFrom(v string) (fromReserved bool, err error) {
+	switch v {
+	case "", DurationFromCreation:
+		return false, nil
+	case DurationFromReserved:
+		return true, nil
+	}
+	return false, fmt.Errorf("%s is %q, want %s or %s", ParamDurationFrom, v, DurationFromCreation, DurationFromReserved)
+}
 
 // ParseCreationsPerHour reads reservationCreationsPerHour: empty is the
 // default; else a number from 0 to MaxCreationsPerHour, or an error naming

@@ -139,7 +139,7 @@ func TestApplyCardHealth(t *testing.T) {
 				t.Errorf("events %v, want one %q", events, tt.event)
 			}
 			if tt.slices != nil && tt.before == nil && got != nil && got.Status == metav1.ConditionFalse &&
-				got.Message != cardUnhealthyMessage("SIM 40 GB slice", inventory.Health(got.Reason), tt.noExecute) {
+				got.Message != cardUnhealthyMessage("SIM 40 GB slice", inventory.Health(got.Reason), tt.noExecute, false) {
 				t.Errorf("message %q", got.Message)
 			}
 		})
@@ -152,13 +152,21 @@ func TestApplyCardHealth(t *testing.T) {
 // renewed, and what to do.
 func TestCardUnhealthyMessage(t *testing.T) {
 	t.Parallel()
-	got := cardUnhealthyMessage("SIM-B-80GB #1, 40 GB slice", inventory.HealthMemoryErrors, false)
+	got := cardUnhealthyMessage("SIM-B-80GB #1, 40 GB slice", inventory.HealthMemoryErrors, false, false)
 	want := "the card of SIM-B-80GB #1, 40 GB slice is unhealthy (memory errors); the reservation keeps running and is counted " +
 		"until you delete it; it cannot be renewed while the card is unhealthy; reserve again for a healthy card"
 	if got != want {
 		t.Errorf("message\n got %q\nwant %q", got, want)
 	}
-	got = cardUnhealthyMessage("SIM-B-80GB #1, 40 GB slice", inventory.HealthOffBus, true)
+	// Decision 85: with the billing paused the message says so.
+	got = cardUnhealthyMessage("SIM-B-80GB #1, 40 GB slice", inventory.HealthMemoryErrors, false, true)
+	want = "the card of SIM-B-80GB #1, 40 GB slice is unhealthy (memory errors); the reservation keeps running and is counted " +
+		"until you delete it; it is not billed until the card is healthy again; it cannot be renewed while the card is unhealthy; " +
+		"reserve again for a healthy card"
+	if got != want {
+		t.Errorf("paused message\n got %q\nwant %q", got, want)
+	}
+	got = cardUnhealthyMessage("SIM-B-80GB #1, 40 GB slice", inventory.HealthOffBus, true, false)
 	want = "the card of SIM-B-80GB #1, 40 GB slice is unhealthy (off the bus); Kubernetes evicts the pods that use it " +
 		"(the driver's NoExecute taint); the reservation is kept and counted until you delete it; " +
 		"it cannot be renewed while the card is unhealthy; reserve again for a healthy card"

@@ -312,6 +312,11 @@ func startManager(cfg *rest.Config, scheme *runtime.Scheme) (func() error, error
 	// tests read it at once, and a refresh due later would write a GPUPool
 	// in the middle of a test that expects no write.
 	demandFigures.Load().SetStatusEvery(0)
+	// A pool's sizes go 5 s after its slices, not a minute (decision 82):
+	// the tests that empty a pool wait for that, still through the armed
+	// refresh (longer than the debounce). TestSizesEmptyConfirmDefault pins
+	// the production value.
+	sizesEmptyConfirm = 5 * time.Second
 	if err := r.SetupWithManager(mgr); err != nil {
 		return nil, err
 	}

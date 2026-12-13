@@ -203,6 +203,12 @@ func policyNamespace(t *testing.T, teamed bool, annotations map[string]string) s
 	if err := adminClient.Create(testCtx(t), ns); err != nil {
 		t.Fatalf("create namespace: %v", err)
 	}
+	// Registered first, so it runs after the test's own cleanups (a foreign
+	// finalizer removed). envtest deletes no namespace content: a reservation
+	// left here stays Pending on the first pool, and each takes the pool's
+	// placement gate for SerializeTimeout in the tests that follow
+	// (TestQuotaLoweredKeepsRunning waited behind seven of them).
+	t.Cleanup(func() { deleteReservations(t, ns.Name) })
 	bindClusterRole(t, ns.Name, testWorkloadsRole, userSubject("alice"))
 	bindClusterRole(t, ns.Name, gpuReservationsEditRole, userSubject("alice"))
 	bindClusterRole(t, ns.Name, gpuReservationsEditRole, portalSubject)
@@ -210,6 +216,29 @@ func policyNamespace(t *testing.T, teamed bool, annotations map[string]string) s
 	waitForAccess(t, "alice", ns.Name, "create", v1alpha1.GroupVersion.Group, "gpureservations")
 	waitForAccess(t, portalSA, ns.Name, "update", v1alpha1.GroupVersion.Group, "gpureservations")
 	return ns.Name
+}
+
+// deleteReservations deletes the GPUReservations of ns and waits until the
+// controller has released them (its finalizer gone).
+func deleteReservations(t *testing.T, ns string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), waitTimeout)
+	defer cancel()
+	if err := adminClient.DeleteAllOf(ctx, &v1alpha1.GPUReservation{}, client.InNamespace(ns)); err != nil {
+		t.Errorf("delete the reservations of %s: %v", ns, err)
+		return
+	}
+	eventually(t, waitTimeout, "the reservations of "+ns+" released", func(ctx context.Context) (bool, string) {
+		var list v1alpha1.GPUReservationList
+		if err := adminClient.List(ctx, &list, client.InNamespace(ns)); err != nil {
+			return false, err.Error()
+		}
+		names := make([]string, 0, len(list.Items))
+		for _, g := range list.Items {
+			names = append(names, g.Name)
+		}
+		return len(list.Items) == 0, strings.Join(names, ", ")
+	})
 }
 
 // setTeam sets the team label of ns to team, as a cluster administrator
@@ -3402,6 +3431,10 @@ func TestPolicyGPUPoolWrites(t *testing.T) {
 	priced := newPool(testPoolB, true, "")
 	priced.Spec.Pricing = []v1alpha1.PriceWeight{{From: metav1.NewTime(time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC)), CostPerGBHour: "1"}}
 	wantDeniedWith(t, "controller creates a GPUPool with pricing", controller.Create(ctx, priced, dry), gpupoolCreateDenial)
+	// A pool the controller creates holds no strict order (decision 83).
+	strict := newPool(testPoolB, true, "")
+	strict.Spec.StrictOrder = true
+	wantDeniedWith(t, "controller creates a GPUPool in strict order", controller.Create(ctx, strict, dry), gpupoolCreateDenial)
 	quota := newPool(testPoolB, true, "")
 	quota.Spec.TeamQuota = resource.NewQuantity(0, resource.BinarySI)
 	wantDeniedWith(t, "controller creates a GPUPool with a team quota", controller.Create(ctx, quota, dry), gpupoolCreateDenial)

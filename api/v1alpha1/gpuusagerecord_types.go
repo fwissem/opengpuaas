@@ -12,7 +12,7 @@ import (
 const MaxUsageIntervals = 128
 
 // UsageCloseReason is why a usage interval closed (spec.intervals[].closeReason).
-// +kubebuilder:validation:Enum=TeamChanged;OrganisationChanged;LevelChanged;KindChanged;PriceChanged;Released;AllocationLost;Orphaned;SplitsExhausted
+// +kubebuilder:validation:Enum=TeamChanged;OrganisationChanged;LevelChanged;KindChanged;PriceChanged;Released;AllocationLost;Orphaned;SplitsExhausted;CardUnhealthy
 type UsageCloseReason string
 
 // The close reasons.
@@ -33,6 +33,9 @@ const (
 	// UsageCloseSplitsExhausted: the record had no room for another split, so
 	// the interval kept its attributes until it closed.
 	UsageCloseSplitsExhausted UsageCloseReason = "SplitsExhausted"
+	// UsageCloseCardUnhealthy: the card turned unhealthy and the billing
+	// paused until it recovered (billingPauseWhileCardUnhealthy, decision 85).
+	UsageCloseCardUnhealthy UsageCloseReason = "CardUnhealthy"
 )
 
 // UsageEndReason is how a record's reservation ended (spec.endReason).

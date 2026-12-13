@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/billing"
 	"github.com/fwissem/opengpuaas/internal/inventory"
 )
 
@@ -70,7 +72,7 @@ func TestCardHealthFlagsAndClears(t *testing.T) {
 	got := waitForAssignment(t, ga, "CardHealthy False (MemoryErrors)", func(g *v1alpha1.GPUReservation) bool {
 		return hasCondition(g, v1alpha1.ConditionCardHealthy, metav1.ConditionFalse, v1alpha1.ReasonCardMemoryErrors)
 	})
-	if c := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionCardHealthy); c.Message != cardUnhealthyMessage(reserved.Status.ReadableDevice, inventory.HealthMemoryErrors, false) {
+	if c := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionCardHealthy); c.Message != cardUnhealthyMessage(reserved.Status.ReadableDevice, inventory.HealthMemoryErrors, false, false) {
 		t.Errorf("message %q", c.Message)
 	}
 	if got.Status.Phase != v1alpha1.PhaseReserved || got.Status.Device != held.Name || !got.DeletionTimestamp.IsZero() {
@@ -111,6 +113,134 @@ func TestCardHealthFlagsAndClears(t *testing.T) {
 	waitGPUPool(t, testDeviceClass, "no unhealthy card", func(gp *v1alpha1.GPUPool) bool {
 		return gp.Status.UnhealthyCards == 0 && meta.IsStatusConditionTrue(gp.Status.Conditions, v1alpha1.PoolConditionCardsHealthy)
 	})
+}
+
+// setReadSetting sets a key of the parameter ConfigMap until the test ends,
+// and waits until the controller reads it as want, then, at the end, reads
+// the installed value back (off, as both decision 85 settings install).
+func setReadSetting(t *testing.T, key, value string, read func(Settings) bool, want bool) {
+	t.Helper()
+	// Registered first, so it runs after setParamKey's restore.
+	t.Cleanup(func() {
+		eventually(t, waitTimeout, "the controller reads the installed "+key, func(context.Context) (bool, string) {
+			got := read(testReconciler.teamPublisher.Settings())
+			return !got, fmt.Sprint(got)
+		})
+	})
+	setParamKey(t, key, value)
+	eventually(t, waitTimeout, "the controller reads "+key+"="+value, func(context.Context) (bool, string) {
+		got := read(testReconciler.teamPublisher.Settings())
+		return got == want, fmt.Sprint(got)
+	})
+}
+
+// unhealthyCardHold reserves the first 20Gi slice of card GPU-A-0 in pool a,
+// whose second slice the test taints, and returns the reservation, its
+// stored start and the two slices.
+func unhealthyCardHold(t *testing.T, name string) (ga *v1alpha1.GPUReservation, start time.Time, held, sibling resourcev1.Device) {
+	t.Helper()
+	held = staticDevice("gpu-0-mig-h0", testCardA, "20Gi")
+	sibling = staticDevice("gpu-0-mig-h1", testCardA, "20Gi")
+	republishPoolA(t, held, sibling)
+	waitGPUPool(t, testDeviceClass, "pool a published as static MIG", func(gp *v1alpha1.GPUPool) bool {
+		return sizesAre(gp, "20Gi") && gp.Status.UnhealthyCards == 0
+	})
+	ga = createAssignment(t, newNamespace(t, true), name, time.Hour, onPool(testDeviceClass, "20Gi"))
+	t.Cleanup(func() { releaseAssignment(t, ga) })
+	reserved := reserveDevice(t, ga, testDriver, held.Name)
+	return reserved, transition(t, reserved, v1alpha1.ConditionReserved), held, sibling
+}
+
+// taintSibling taints the sibling slice in place (memory errors), or skips
+// the test when the API server drops device taints.
+func taintSibling(t *testing.T, held, sibling resourcev1.Device) {
+	t.Helper()
+	tainted := sibling
+	tainted.Taints = []resourcev1.DeviceTaint{{Key: testDriver + "/unhealthy", Value: "memoryErrors", Effect: resourcev1.DeviceTaintEffectNoSchedule}}
+	if !slicesCarryTaints(updatePoolAInPlace(t, held, tainted)) {
+		t.Skip("DRA device taints are not served by this API server")
+	}
+}
+
+// TestBillingPausedWhileCardUnhealthy (decision 85): with
+// billingPauseWhileCardUnhealthy the billing interval closes at the stored
+// turn of CardHealthy to False, as CardUnhealthy, kept in
+// status.billingPausedAt, and the next opens at its stored turn to True: the
+// sick stretch is not billed. The reservation keeps its card and its expiry.
+func TestBillingPausedWhileCardUnhealthy(t *testing.T) {
+	setReadSetting(t, billing.ParamPauseWhileCardUnhealthy, "true", func(s Settings) bool { return s.PauseWhileCardUnhealthy }, true)
+	store := crStore(t)
+	ga, start, held, sibling := unhealthyCardHold(t, "paused")
+	waitForRecord(t, store, ga, "one open interval", intervals(1, true))
+
+	nextSecond()
+	taintSibling(t, held, sibling)
+	sick := waitForAssignment(t, ga, "CardHealthy False and the billing paused", func(g *v1alpha1.GPUReservation) bool {
+		return hasCondition(g, v1alpha1.ConditionCardHealthy, metav1.ConditionFalse, v1alpha1.ReasonCardMemoryErrors) &&
+			g.Status.BillingPausedAt != nil
+	})
+	pausedAt := transition(t, sick, v1alpha1.ConditionCardHealthy)
+	if !sick.Status.BillingPausedAt.Time.UTC().Equal(pausedAt) || !sick.Status.ExpiresAt.Equal(ga.Status.ExpiresAt) ||
+		sick.Status.Phase != v1alpha1.PhaseReserved {
+		t.Errorf("billingPausedAt %v (want %s), expiry %v (want %v), phase %s", sick.Status.BillingPausedAt, pausedAt,
+			sick.Status.ExpiresAt, ga.Status.ExpiresAt, sick.Status.Phase)
+	}
+	rec := waitForRecord(t, store, ga, "closed as CardUnhealthy", intervals(1, false))
+	if iv := rec.Intervals[0]; !iv.Start.Equal(start) || !iv.End.Equal(pausedAt) || iv.CloseReason != v1alpha1.UsageCloseCardUnhealthy {
+		t.Errorf("interval %+v, want [%s, %s) CardUnhealthy", iv, start, pausedAt)
+	}
+
+	nextSecond()
+	updatePoolAInPlace(t, held, sibling)
+	back := waitForAssignment(t, ga, "CardHealthy True (Recovered)", func(g *v1alpha1.GPUReservation) bool {
+		return hasCondition(g, v1alpha1.ConditionCardHealthy, metav1.ConditionTrue, v1alpha1.ReasonCardRecovered)
+	})
+	recovered := transition(t, back, v1alpha1.ConditionCardHealthy)
+	rec = waitForRecord(t, store, ga, "a second interval from the recovery", intervals(2, true))
+	if iv := rec.Intervals[1]; !iv.Start.Equal(recovered) {
+		t.Errorf("second interval %+v, want from %s", iv, recovered)
+	}
+
+	nextSecond()
+	releaseAssignment(t, ga)
+	rec = waitForRecord(t, store, ga, "the second closed at the release", intervals(2, false))
+	if iv := rec.Intervals[1]; iv.CloseReason != v1alpha1.UsageCloseReleased || !iv.Start.Equal(recovered) ||
+		rec.Intervals[0].CloseReason != v1alpha1.UsageCloseCardUnhealthy {
+		t.Errorf("intervals %+v, want the second from %s closed Released", rec.Intervals, recovered)
+	}
+}
+
+// TestBillingUnhealthySettingOff (decision 85): without the setting (the
+// default) an unhealthy card is billed as before: one interval from the
+// start to the release, through the fault and the recovery.
+func TestBillingUnhealthySettingOff(t *testing.T) {
+	store := crStore(t)
+	ga, start, held, sibling := unhealthyCardHold(t, "not-paused")
+	waitForRecord(t, store, ga, "one open interval", intervals(1, true))
+
+	nextSecond()
+	taintSibling(t, held, sibling)
+	waitForAssignment(t, ga, "CardHealthy False", func(g *v1alpha1.GPUReservation) bool {
+		return hasCondition(g, v1alpha1.ConditionCardHealthy, metav1.ConditionFalse, v1alpha1.ReasonCardMemoryErrors)
+	})
+	nextSecond()
+	updatePoolAInPlace(t, held, sibling)
+	back := waitForAssignment(t, ga, "CardHealthy True (Recovered)", func(g *v1alpha1.GPUReservation) bool {
+		return hasCondition(g, v1alpha1.ConditionCardHealthy, metav1.ConditionTrue, v1alpha1.ReasonCardRecovered)
+	})
+	if back.Status.BillingPausedAt != nil || len(back.Status.PendingCloses) != 0 {
+		t.Errorf("billingPausedAt %v, pendingCloses %+v: want none", back.Status.BillingPausedAt, back.Status.PendingCloses)
+	}
+	if rec := waitForRecord(t, store, ga, "one open interval", intervals(1, true)); !rec.Intervals[0].Start.Equal(start) {
+		t.Errorf("interval %+v, want open from %s", rec.Intervals[0], start)
+	}
+
+	nextSecond()
+	releaseAssignment(t, ga)
+	rec := waitForRecord(t, store, ga, "one interval closed at the release", intervals(1, false))
+	if iv := rec.Intervals[0]; !iv.Start.Equal(start) || iv.CloseReason != v1alpha1.UsageCloseReleased {
+		t.Errorf("interval %+v, want from %s closed Released", iv, start)
+	}
 }
 
 // updatePoolAInPlace replaces the devices of pool a's slice without a new

@@ -2,18 +2,23 @@ package controller
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -293,7 +298,7 @@ func TestWaitForOlder(t *testing.T) {
 	run := func(pool *inventory.Pool, self *v1alpha1.GPUReservation, q *poolQueue, members ...v1alpha1.GPUReservation) time.Duration {
 		r := &GPUReservationReconciler{recorder: record.NewFakeRecorder(4), warned: &sync.Map{}}
 		v := queueView{Capacity: ptrs(members), lim: queueLimit{Now: now}}
-		return r.waitForOlder(context.Background(), self, pool, queueTurn{q: q}, v)
+		return r.waitForOlder(context.Background(), self, pool, queueTurn{q: q}, v, strictRule{})
 	}
 
 	young := queueAssignment("young", waitPool, 9, "", "")
@@ -384,9 +389,9 @@ func equalStatus(a, b *v1alpha1.GPUReservation) bool {
 
 // TestWaitersRequeuedOnLeave: only a reservation going from member to
 // non-member (placed, refused, deletion started) passes the predicate, and
-// it requeues the other members of its pool, gate on or off; a join or a
-// change of a non-member passes nothing. The gate's own watch still wakes
-// only the queued ones; a claim's change wakes both.
+// it wakes the oldest other member of its pool, gate on or off (decision
+// 81); a join or a change of a non-member passes nothing. The gate's own
+// watch still wakes only the queued ones; a claim's change wakes both.
 func TestWaitersRequeuedOnLeave(t *testing.T) {
 	m1, m2 := waiter("m1", 1, "40Gi"), waiter("m2", 2, "40Gi")
 	queued := queueAssignment("queued", waitPool, 3, v1alpha1.PhasePending, v1alpha1.ReasonQueued)
@@ -430,7 +435,7 @@ func TestWaitersRequeuedOnLeave(t *testing.T) {
 	}
 	for _, gate := range []bool{true, false} {
 		r := &GPUReservationReconciler{client: gateReader{assignments: all}, queues: newPoolQueues(gate, 0)}
-		if got, want := requeued(r.waitersForAssignment(context.Background(), &placed)), []string{"m1", "m2"}; !slices.Equal(got, want) {
+		if got, want := requeued(r.waitersForAssignment(context.Background(), &placed)), []string{"m1"}; !slices.Equal(got, want) {
 			t.Errorf("gate %v: a leave requeued %v, want %v", gate, got, want)
 		}
 		var want []string
@@ -441,8 +446,122 @@ func TestWaitersRequeuedOnLeave(t *testing.T) {
 			t.Errorf("gate %v: the gate's watch requeued %v, want %v", gate, got, want)
 		}
 		claim := buildClaim(&placed, waitPool, waitPool, nil)
-		if want = append([]string{"m1", "m2"}, want...); !slices.Equal(requeued(r.queuedForClaim(context.Background(), claim)), want) {
+		if want = append([]string{"m1"}, want...); !slices.Equal(requeued(r.queuedForClaim(context.Background(), claim)), want) {
 			t.Errorf("gate %v: a claim change requeued %v, want %v", gate, requeued(r.queuedForClaim(context.Background(), claim)), want)
+		}
+	}
+}
+
+// TestPoolChangeWakesOnlyTheOldest (decision 81, step 11e security L1): a
+// change in a pool wakes one waiting request, the oldest member of the
+// pool's waiting lists, and one queued request, the oldest, not every
+// waiter: draining a list of n costs O(n) reconciles, not O(n²). The member
+// woken is recorded, so that it passes the wake on if it does not place
+// (TestNextToWake). A request held by unpublished reservations' quota is
+// still woken by a claim released: it is not on the list.
+func TestPoolChangeWakesOnlyTheOldest(t *testing.T) {
+	var all []v1alpha1.GPUReservation
+	for i := 9; i >= 1; i-- { // out of creation order
+		all = append(all, waiter("m"+string(rune('0'+i)), i, "40Gi"))
+	}
+	for i := 19; i >= 11; i-- {
+		all = append(all, queueAssignment("q"+string(rune('a'+i-11)), waitPool, i, v1alpha1.PhasePending, v1alpha1.ReasonQueued))
+	}
+	held := queueAssignment("held", waitPool, 30, v1alpha1.PhasePending, v1alpha1.ReasonQuotaHeldByUnpublished)
+	all = append(all, held)
+	placed := queueAssignment("leaving", waitPool, 0, v1alpha1.PhasePending, v1alpha1.ReasonWaitingForAllocation)
+	claim := buildClaim(&placed, waitPool, waitPool, nil)
+
+	r := &GPUReservationReconciler{client: gateReader{assignments: all}, queues: newPoolQueues(true, 0), wakes: newWakeSet()}
+	for name, tt := range map[string]struct {
+		got  []reconcile.Request
+		want []string
+	}{
+		"a member leaves":       {r.waitersForAssignment(context.Background(), &placed), []string{"m1"}},
+		"the gate opens":        {r.queuedForAssignment(context.Background(), &placed), []string{"qa"}},
+		"a claim's users":       {r.queuedForClaim(context.Background(), claim), []string{"m1", "qa"}},
+		"a claim released":      {r.noCapacityAssignmentsForClaim(context.Background(), claim), []string{"held", "m1"}},
+		"a member leaves again": {r.waitersForAssignment(context.Background(), &all[8]), []string{"m2"}},
+	} {
+		if got := requestNames(tt.got); !slices.Equal(got, tt.want) {
+			t.Errorf("%s woke %v, want %v", name, got, tt.want)
+		}
+	}
+	for _, name := range []string{"m1", "m2"} {
+		if !r.wakes.take(types.NamespacedName{Namespace: "ns", Name: name}) {
+			t.Errorf("the wake of %s is not recorded", name)
+		}
+	}
+	if r.wakes.take(types.NamespacedName{Namespace: "ns", Name: "m3"}) {
+		t.Error("m3 was recorded as woken")
+	}
+}
+
+// TestPassWake (decision 81): a woken member passes the wake to the member
+// decide picked; when its reconcile ended before the pool's lock still on
+// the list, to the next member; never when it was not woken, when decide
+// found nobody (it placed, or was held), or when it left the list (its leave
+// wakes the pool again).
+func TestPassWake(t *testing.T) {
+	all := []v1alpha1.GPUReservation{waiter("m3", 3, "40Gi"), waiter("m1", 1, "40Gi"), waiter("m2", 2, "40Gi")}
+	left := queueAssignment("m1", waitPool, 1, v1alpha1.PhasePending, v1alpha1.ReasonWaitingForAllocation)
+	for _, tt := range []struct {
+		name string
+		turn wakeTurn
+		want []string
+	}{
+		{"not woken", wakeTurn{self: &all[1]}, nil},
+		{"ended before the lock", wakeTurn{woken: true, self: &all[1]}, []string{"m2"}},
+		{"decided", wakeTurn{woken: true, self: &all[1], decided: true, next: &all[0]}, []string{"m3"}},
+		{"placed or held", wakeTurn{woken: true, self: &all[1], decided: true}, nil},
+		{"left the list", wakeTurn{woken: true, self: &left}, nil},
+		{"the last one", wakeTurn{woken: true, self: &all[0]}, nil},
+	} {
+		r := &GPUReservationReconciler{client: gateReader{assignments: all}, wakes: newWakeSet(), wake: &tt.turn}
+		r.passWake(context.Background())
+		var got []string
+		for _, name := range []string{"m1", "m2", "m3"} {
+			if r.wakes.take(types.NamespacedName{Namespace: "ns", Name: name}) {
+				got = append(got, name)
+			}
+		}
+		if !slices.Equal(got, tt.want) {
+			t.Errorf("%s: woke %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
+
+// TestNextToWake (decision 81): a woken member that does not place passes
+// the wake to the oldest member after it that fits now, never to one before
+// it, so a chain of wakes ends; none fits, nobody. Without an inventory (the
+// reconcile ended before the pool's lock) it passes to the next member.
+func TestNextToWake(t *testing.T) {
+	members := ptrs([]v1alpha1.GPUReservation{
+		waiter("big", 1, "80Gi"), waiter("a", 2, "40Gi"), waiter("b", 3, "40Gi"), waiter("small", 4, "20Gi"),
+	})
+	fits40 := func(m *v1alpha1.GPUReservation) bool {
+		size := m.Spec.SliceSize()
+		return size.Cmp(resource.MustParse("40Gi")) == 0
+	}
+	name := func(m *v1alpha1.GPUReservation) string {
+		if m == nil {
+			return "nobody"
+		}
+		return m.Name
+	}
+	for _, tt := range []struct {
+		self *v1alpha1.GPUReservation
+		fits func(*v1alpha1.GPUReservation) bool
+		want string
+	}{
+		{members[0], fits40, "a"},      // the head does not fit: the oldest after it that does
+		{members[1], fits40, "b"},      // forward only
+		{members[2], fits40, "nobody"}, // nobody after it fits
+		{members[0], nil, "a"},         // no inventory: the next one
+		{members[3], nil, "nobody"},    // the last one
+	} {
+		if got := name(nextToWake(tt.self, members, tt.fits)); got != tt.want {
+			t.Errorf("after %s (inventory %v): woke %s, want %s", tt.self.Name, tt.fits != nil, got, tt.want)
 		}
 	}
 }
@@ -475,5 +594,166 @@ func TestWaitlistFigures(t *testing.T) {
 		if got[k] != w {
 			t.Errorf("%v = %+v, want %+v", k, got[k], w)
 		}
+	}
+}
+
+// strictPool is a whole-card pool of two nodes for the strict order
+// (decision 83): n1 has two usable cards, one free; n2 has one free card, one
+// unhealthy and one withdrawn for maintenance. One card is free on a node, and
+// one node's usable cards hold two whole cards at most (n2's three cards
+// count one).
+func strictPool() *inventory.Pool {
+	card := func(node, name string, free bool) inventory.Card {
+		return inventory.Card{Node: node, WholeDevice: true, Members: []inventory.Device{{Name: name, Free: free}}}
+	}
+	sick, away := card("n2", "c3", false), card("n2", "c4", false)
+	sick.Health, away.Withdrawn = inventory.HealthMemoryErrors, true
+	return &inventory.Pool{Name: "p", Cards: []inventory.Card{
+		card("n1", "c0", true), card("n1", "c1", false), card("n2", "c2", true), sick, away,
+	}}
+}
+
+// bothReady is the strict order on strictPool with both nodes Ready.
+var bothReady = strictRule{on: true, ready: map[string]bool{"n1": true, "n2": true}}
+
+// TestOlderFittingStrict (decision 83): in strict order an older whole-card
+// request holds back a younger one that fits, even when it does not fit now,
+// unless it asks for more cards than one node's usable cards (published,
+// healthy, not in maintenance, on a node whose Ready condition is True)
+// hold; without strict order the oldest that fits goes first, as before.
+func TestOlderFittingStrict(t *testing.T) {
+	now := time.Unix(1_800_001_000, 0)
+	two := []v1alpha1.GPUReservation{waiter("two", 1, "cards:2")}
+	for _, tt := range []struct {
+		name    string
+		members []v1alpha1.GPUReservation
+		strict  strictRule
+		want    string
+	}{
+		{"strict: an older 2-card request that does not fit holds a 1-card one", two, bothReady, "two"},
+		{"strict: a head larger than any usable node holds nothing",
+			[]v1alpha1.GPUReservation{waiter("three", 1, "cards:3")}, bothReady, ""},
+		{"strict: the oldest that could fit holds, past a larger one",
+			[]v1alpha1.GPUReservation{waiter("three", 1, "cards:3"), waiter("two", 2, "cards:2")}, bothReady, "two"},
+		{"strict: the cards of a node not Ready do not count", two, strictRule{on: true, ready: map[string]bool{"n2": true}}, ""},
+		{"strict: no node known Ready, nothing holds", two, strictRule{on: true}, ""},
+		{"strict off: a 1-card request passes", two, strictRule{}, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			self := waiter("one", 5, "cards:1")
+			older, _ := (&poolQueue{}).olderFitting(&self, ptrs(tt.members), holdsBack(strictPool(), tt.strict), now)
+			got := ""
+			if older != nil {
+				got = older.Name
+			}
+			if got != tt.want {
+				t.Errorf("older = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestWaitForOlderStrictMessage (decision 83): a request held back by the
+// strict order waits with NoCapacity, says the pool serves its list in
+// strict order and how many cards the older request asks for, with its place.
+// An older request that does not fit waits for a release, which wakes the
+// list: the held one looks again at its periodic look, not every 5 s; held
+// by one that fits, it looks again in 5 s.
+func TestWaitForOlderStrictMessage(t *testing.T) {
+	now := time.Unix(1_800_001_000, 0)
+	r := &GPUReservationReconciler{recorder: record.NewFakeRecorder(4), warned: &sync.Map{}}
+	one := queueAssignment("one", waitPool, 9, "", "")
+	one.Spec.Cards = ptr.To(int32(1))
+	v := queueView{Capacity: ptrs([]v1alpha1.GPUReservation{waiter("two", 1, "cards:2")}), lim: queueLimit{Now: now}}
+	if wait := r.waitForOlder(context.Background(), &one, strictPool(), queueTurn{q: &poolQueue{}}, v, bothReady); wait != noCapacityRequeue {
+		t.Fatalf("held by the strict order: wait %s, want %s", wait, noCapacityRequeue)
+	}
+	fresh := queueAssignment("fresh", waitPool, 9, "", "")
+	fresh.Spec.Cards = ptr.To(int32(1))
+	v.Capacity = ptrs([]v1alpha1.GPUReservation{waiter("first", 1, "cards:1")})
+	if wait := r.waitForOlder(context.Background(), &fresh, strictPool(), queueTurn{q: &poolQueue{}}, v, bothReady); wait != olderTurnRecheck {
+		t.Errorf("held by an older one that fits: wait %s, want %s", wait, olderTurnRecheck)
+	}
+	want := "Pool p serves its waiting list in strict order: an older request for 2 whole cards goes first; " +
+		"the reservation waits for it: position 2 in the waiting list for whole cards in pool p (best effort)"
+	if c := reservedCondition(&one); !OnWaitingList(&one) || c.Message != want {
+		t.Errorf("held: %+v, want %q", c, want)
+	}
+}
+
+// TestWakeDecideStrict (decisions 81 and 83): in strict order a woken head
+// that does not place passes the wake to nobody while it holds the younger
+// ones back; a head too large for any usable node passes it to the oldest
+// member after it that holds back or fits. Without strict order the wake
+// goes to the oldest after it that fits.
+func TestWakeDecideStrict(t *testing.T) {
+	members := ptrs([]v1alpha1.GPUReservation{waiter("three", 1, "cards:3"), waiter("two", 2, "cards:2"), waiter("one", 3, "cards:1")})
+	for _, tt := range []struct {
+		self   int
+		strict strictRule
+		want   string
+	}{
+		{1, strictRule{}, "one"},
+		{1, bothReady, "nobody"},
+		{0, bothReady, "two"},
+	} {
+		w := &wakeTurn{woken: true}
+		w.decide(members[tt.self], members, strictPool(), false, tt.strict)
+		got := "nobody"
+		if w.next != nil {
+			got = w.next.Name
+		}
+		if got != tt.want {
+			t.Errorf("woken %s (strict %v): passed to %s, want %s", members[tt.self].Name, tt.strict.on, got, tt.want)
+		}
+	}
+}
+
+// nodeStub answers Get of a Node from nodes (absent: not found) or with err.
+type nodeStub struct {
+	client.Reader
+	nodes map[string]*corev1.Node
+	err   error
+}
+
+func (s nodeStub) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+	if s.err != nil && key.Name == "broken" {
+		return s.err
+	}
+	n, ok := s.nodes[key.Name]
+	if !ok {
+		return apierrors.NewNotFound(corev1.Resource("nodes"), key.Name)
+	}
+	out, isNode := obj.(*corev1.Node)
+	if !isNode {
+		return fmt.Errorf("unexpected %T", obj)
+	}
+	n.DeepCopyInto(out)
+	return nil
+}
+
+// TestReadyNodes (decision 83, review of #234): a node of the pool counts as
+// Ready for the strict order only when its Ready condition is True; False,
+// Unknown, no condition, a node gone or a read error leave it out.
+func TestReadyNodes(t *testing.T) {
+	node := func(name string, status ...corev1.ConditionStatus) *corev1.Node {
+		n := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}}
+		for _, s := range status {
+			n.Status.Conditions = append(n.Status.Conditions, corev1.NodeCondition{Type: corev1.NodeReady, Status: s})
+		}
+		return n
+	}
+	stub := nodeStub{err: errors.New("connection refused"), nodes: map[string]*corev1.Node{
+		"ready": node("ready", corev1.ConditionTrue), "down": node("down", corev1.ConditionFalse),
+		"unknown": node("unknown", corev1.ConditionUnknown), "silent": node("silent"),
+	}}
+	pool := &inventory.Pool{}
+	for _, n := range []string{"ready", "down", "unknown", "silent", "gone", "broken", ""} {
+		pool.Cards = append(pool.Cards, inventory.Card{Node: n, WholeDevice: true})
+	}
+	r := &GPUReservationReconciler{apiReader: stub}
+	got := r.readyNodes(context.Background(), pool)
+	if len(got) != 1 || !got["ready"] {
+		t.Errorf("ready nodes %v, want only ready", got)
 	}
 }

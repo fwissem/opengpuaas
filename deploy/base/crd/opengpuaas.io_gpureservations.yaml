@@ -223,6 +223,17 @@ spec:
           status:
             description: GPUReservationStatus is the observed state of a GPUReservation.
             properties:
+              billingPausedAt:
+                description: |-
+                  BillingPausedAt is when the billing of a hold last paused because its
+                  card turned unhealthy (condition CardHealthy False, billing setting
+                  billingPauseWhileCardUnhealthy, decision 85): its interval closed there
+                  (close reason CardUnhealthy) and the next opens when CardHealthy turns
+                  True. It belongs to the current hold only when after the last turn of
+                  condition Reserved to True; an earlier value is a past hold's. Absent
+                  while no hold paused.
+                format: date-time
+                type: string
               card:
                 description: |-
                   Card identifies the physical card the allocated device is part of, read
@@ -333,10 +344,19 @@ spec:
                 description: |-
                   HoldEndedAt is when the reservation last stopped holding a device
                   (condition Reserved turned False). It stays when the reservation is
-                  placed again, so the billing record closes the earlier hold there even
-                  when the record could not be written in between (decision 78). While
-                  the record still has that earlier hold open, a later end does not
-                  replace it. Absent while the reservation never stopped holding.
+                  placed again. Absent while the reservation never stopped holding.
+                  Deprecated: replaced by pendingCloses (decision 86). Still written and
+                  read for one release, so that a downgraded controller closes a missed
+                  hold there (decision 78).
+                format: date-time
+                type: string
+              joinedWaitingListAt:
+                description: |-
+                  JoinedWaitingListAt is when the reservation first had a place on a
+                  waiting list. Set once by the controller and never cleared: a
+                  reservation that had a place is never judged again by the bound on a
+                  team's waiting requests (decision 80), whatever made it leave the list
+                  for a while. Absent while it never waited for capacity.
                 format: date-time
                 type: string
               model:
@@ -358,6 +378,46 @@ spec:
                   from.
                 format: int64
                 type: integer
+              pendingCloses:
+                description: |-
+                  PendingCloses are the holds that ended (condition Reserved turned from
+                  True) and that the billing record may not show yet. Each is added in
+                  the status write that ends its hold and dropped once the record shows
+                  it. The record writes them in start order when its store answers, so
+                  every hold of a store outage is billed and the time between two holds
+                  is not (decision 86). At most 16 (MaxPendingCloses): a later end is not
+                  kept, and a BillingHoldNotRecorded Warning (reason pending_full) says
+                  so.
+                items:
+                  description: PendingClose is a hold that ended, [Start, End), for
+                    the billing record.
+                  properties:
+                    end:
+                      description: |-
+                        End is when condition Reserved turned from True, or when the billing
+                        paused for an unhealthy card (status.billingPausedAt).
+                      format: date-time
+                      type: string
+                    reason:
+                      description: |-
+                        Reason is the close reason of its interval in the billing record:
+                        Released, AllocationLost or CardUnhealthy.
+                      maxLength: 64
+                      type: string
+                    start:
+                      description: |-
+                        Start is when the hold began: the last turn of condition Reserved to
+                        True before it ended, or the card's recovery after a pause.
+                      format: date-time
+                      type: string
+                  required:
+                  - end
+                  - reason
+                  - start
+                  type: object
+                maxItems: 16
+                type: array
+                x-kubernetes-list-type: atomic
               phase:
                 description: Phase is the lifecycle phase.
                 enum:
@@ -387,6 +447,16 @@ spec:
                   reconcile while reserved, so a renumbering of the cards or a new
                   display name shows after the next one.
                 maxLength: 128
+                type: string
+              reservedAt:
+                description: |-
+                  ReservedAt is when the reservation first held a device (condition
+                  Reserved first True), set once when the controller counts durations
+                  from Reserved (reservationDurationFrom, decision 85): the duration and
+                  the level maximum then count from it. Never moved, not even by a lost
+                  and re-placed hold. Absent: they count from the creation, as for a
+                  reservation that held before the setting.
+                format: date-time
                 type: string
               resourcePool:
                 description: |-

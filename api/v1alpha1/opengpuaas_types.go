@@ -441,6 +441,16 @@ type OpenGPUaaSBilling struct {
 	// +kubebuilder:validation:Minimum=2
 	// +kubebuilder:validation:Maximum=120
 	RetentionMonths *int32 `json:"retentionMonths,omitempty"`
+
+	// PauseWhileCardUnhealthy, when true, closes the billing interval of a
+	// reservation when its card turns unhealthy (close reason CardUnhealthy)
+	// and opens a new one when it recovers, so the time on a sick card is
+	// not billed; the reservation keeps its card and its end date (decision
+	// 85). Empty: false, the time on a sick card is billed. It applies from
+	// the next card that turns unhealthy. The operator writes it into the
+	// policy parameters (key billingPauseWhileCardUnhealthy).
+	// +optional
+	PauseWhileCardUnhealthy *bool `json:"pauseWhileCardUnhealthy,omitempty"`
 }
 
 // OpenGPUaaSReservations sets the limit on new reservations (decision 32).
@@ -467,6 +477,17 @@ type OpenGPUaaSReservations struct {
 	// +kubebuilder:validation:MaxLength=32
 	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('1s') && duration(self) <= duration('24h')",message="minimumDuration must be from 1s to 24h"
 	MinimumDuration *metav1.Duration `json:"minimumDuration,omitempty"`
+
+	// DurationFrom is where a reservation's duration and its level's
+	// maximum count from: Creation (empty, the default) or Reserved, the
+	// first time it holds a GPU (status.reservedAt), so the time a request
+	// waits does not shorten it (decision 85). A waiting request still
+	// expires at its creation + duration; a reservation that held before
+	// the switch keeps its end date. The operator writes it into the policy
+	// parameters (key reservationDurationFrom).
+	// +optional
+	// +kubebuilder:validation:Enum=Creation;Reserved
+	DurationFrom string `json:"durationFrom,omitempty"`
 }
 
 // IdleRelease switches the release of idle reservations.

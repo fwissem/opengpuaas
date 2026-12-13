@@ -863,6 +863,8 @@ done
 # ---------------------------------------------------------------- step 8
 step "8. Done"
 echo "Portal URL: https://$host/"
+scraper="the platform Prometheus"
+[ "$monitoring" = user-workload ] && scraper="the user workload Prometheus"
 cat <<EON
 
 Next steps for the cluster administrator:
@@ -874,7 +876,7 @@ Next steps for the cluster administrator:
      opengpuaas.io/team unless you changed it); a namespace without a team
      gets no GPU:
        oc label namespace <namespace> opengpuaas.io/team=<team>
-  3. Metrics: the platform Prometheus scrapes the controller and the portal
+  3. Metrics: $scraper scrapes the controller and the portal
      within a few minutes; check in the console (Observe, Targets) or with
        up{namespace="$ns"}
 EON

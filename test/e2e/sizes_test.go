@@ -204,6 +204,11 @@ func setPoolSpec(t *testing.T, pool string, spec map[string]any) {
 			restore[k] = gp.Spec.Default
 		case "mode":
 			restore[k] = string(cmp.Or(gp.Spec.Mode, v1alpha1.PoolModeSliced))
+		case "strictOrder":
+			restore[k] = nil
+			if gp.Spec.StrictOrder {
+				restore[k] = true
+			}
 		case "teamQuota":
 			restore[k] = nil
 			if gp.Spec.TeamQuota != nil {
