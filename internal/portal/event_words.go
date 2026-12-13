@@ -72,6 +72,7 @@ var eventSentences = map[string]string{
 	"OverNamespaceCap":       "Over the namespace's limit",
 	"OverCreationLimit":      "Too many reservations in the namespace",
 	"OverStock":              "More than the pool holds",
+	"OverWaitingLimit":       "Over the team's limit for waiting requests",
 	"PoolNotOpen":            "Pool not open to the team",
 	"NamespaceResourceQuota": "Refused by the namespace's resource quota",
 	"QuotaHeldByUnpublished": "Limit held by reservations whose card is gone",

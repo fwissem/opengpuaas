@@ -33,6 +33,33 @@ func TestParseReservationsPerNamespace(t *testing.T) {
 	}
 }
 
+func TestParseWaitingPerTeam(t *testing.T) {
+	tests := []struct {
+		name    string
+		value   string
+		want    int
+		wantErr bool
+	}{
+		{name: "missing is no count limit", value: "", want: 0},
+		{name: "a value", value: "5", want: 5},
+		{name: "the maximum", value: "10000", want: 10000},
+		{name: "above the maximum", value: "10001", wantErr: true},
+		{name: "negative", value: "-1", wantErr: true},
+		{name: "not a number", value: "many", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ParseWaitingPerTeam(tt.value)
+			if (err != nil) != tt.wantErr || (err == nil && got != tt.want) {
+				t.Errorf("ParseWaitingPerTeam(%q) = %d, %v; want %d, error %v", tt.value, got, err, tt.want, tt.wantErr)
+			}
+		})
+	}
+	if ParamWaitingPerTeam != "waitingPerTeam" {
+		t.Error("the key changed")
+	}
+}
+
 func TestParseRefusedReservationTTL(t *testing.T) {
 	tests := []struct {
 		name    string

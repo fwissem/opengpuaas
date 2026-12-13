@@ -79,14 +79,14 @@ type TeamPublisher struct {
 	// NewPoolsDefault, the sizes publisher both call; it guards badKeys,
 	// badDefault, badLevelKey, badLevels, badIdle, badRelease,
 	// badReleaseDelay, badRetention, badMIG, badCreations, badStock,
-	// badRefusedTTL, badStopGrace, badPause and badDurationFrom (the last
-	// invalid values logged, so each is logged once) and the keys-changed
-	// notification.
+	// badRefusedTTL, badStopGrace, badWaiting, badPause and badDurationFrom
+	// (the last invalid values logged, so each is logged once) and the
+	// keys-changed notification.
 	readMu                                               sync.Mutex
 	badKeys, badDefault, badLevelKey, badLevels, badIdle string
 	badRelease, badReleaseDelay, badRetention, badMIG    string
 	badCreations, badStock, badRefusedTTL, badStopGrace  string
-	badPause, badDurationFrom                            string
+	badWaiting, badPause, badDurationFrom                string
 	// migModeChanged, when set, is called after a change of the MIG setting
 	// is stored (the sizes publisher rewrites the GPUPool conditions).
 	migModeChanged func()
@@ -140,6 +140,10 @@ type Settings struct {
 	// (refusedReservationTTL): the stock of reservations (F3).
 	ReservationsPerNamespace int
 	RefusedTTL               time.Duration
+	// WaitingPerTeam is how many requests of one team may wait on the
+	// waiting lists of one pool, 0 no count limit (the key waitingPerTeam,
+	// decision 80).
+	WaitingPerTeam int
 	// MIGMode is the cluster's MIG setting, Static or Dynamic (the keys
 	// migMode and migTechnologyPreviewAcknowledged): it only holds new
 	// placements on pools whose driver disagrees (migGate).
@@ -398,6 +402,8 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 		p.Settings().RefusedTTL, &p.badRefusedTTL, "delay before a reservation refused for good is deleted")
 	stopGrace := parseKept(ctx, cm.Data[ParamStopGracePeriod], ParseStopGracePeriod,
 		p.Settings().StopGracePeriod, &p.badStopGrace, "stop grace period")
+	waiting := parseKept(ctx, cm.Data[reservation.ParamWaitingPerTeam], reservation.ParseWaitingPerTeam,
+		p.Settings().WaitingPerTeam, &p.badWaiting, "limit on a team's requests on a waiting list")
 	pause := parseKept(ctx, cm.Data[billing.ParamPauseWhileCardUnhealthy], billing.ParsePauseWhileCardUnhealthy,
 		p.Settings().PauseWhileCardUnhealthy, &p.badPause, "billing pause while a card is unhealthy")
 	fromReserved := parseKept(ctx, cm.Data[reservation.ParamDurationFrom], reservation.ParseDurationFrom,
@@ -428,7 +434,7 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 	// Store first: the reconcile the event triggers must read the new keys.
 	p.settings.Store(&Settings{Keys: k, NewPoolsDefault: newDefault, Levels: levels, Reservation: timed, Idle: idle,
 		RetentionMonths: retention, CreationsPerHour: creations, MIGMode: mig,
-		ReservationsPerNamespace: stock, RefusedTTL: refusedTTL, StopGracePeriod: stopGrace,
+		ReservationsPerNamespace: stock, RefusedTTL: refusedTTL, StopGracePeriod: stopGrace, WaitingPerTeam: waiting,
 		PauseWhileCardUnhealthy: pause, DurationFromReserved: fromReserved})
 	if (old == nil || old.MIGMode != mig) && p.migModeChanged != nil {
 		// The GPUPools' MIGModeMismatch condition follows the setting (the

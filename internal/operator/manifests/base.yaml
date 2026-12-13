@@ -1183,6 +1183,15 @@ spec:
                   hold there (decision 78).
                 format: date-time
                 type: string
+              joinedWaitingListAt:
+                description: |-
+                  JoinedWaitingListAt is when the reservation first had a place on a
+                  waiting list. Set once by the controller and never cleared: a
+                  reservation that had a place is never judged again by the bound on a
+                  team's waiting requests (decision 80), whatever made it leave the list
+                  for a while. Absent while it never waited for capacity.
+                format: date-time
+                type: string
               model:
                 description: |-
                   Model is the product name of the allocated device, read from the
