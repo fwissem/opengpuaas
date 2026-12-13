@@ -229,24 +229,33 @@ func TestReclaimStopDate(t *testing.T) {
 
 	// The mark counts only when written for this deletion: at most
 	// reclaimWindow before it (a mark written later, on a reservation already
-	// deleted, counts too).
+	// deleted, counts too), and never dated after the controller's clock plus
+	// reclaimClockSkew (audit M1: a mark dated 2099 counted for any later
+	// deletion).
 	for _, tc := range []struct {
-		name  string
-		at    time.Duration // from the deletion
-		moved bool
+		name    string
+		deleted time.Duration // the deletion, from now
+		at      time.Duration // the mark, from the deletion
+		moved   bool
 	}{
-		{"stale at", -reclaimWindow - time.Minute, false},
-		{"at within the window", -reclaimWindow + time.Minute, true},
-		{"at in the future", time.Hour, true},
+		{"stale at", 0, -reclaimWindow - time.Minute, false},
+		{"at within the window", 0, -reclaimWindow + time.Minute, true},
+		{"at in the future", 0, time.Hour, false},
+		{"at in 2099", 0, time.Until(time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)), false},
+		{"at within the clock skew", 0, reclaimClockSkew - time.Second, true},
+		{"at past the clock skew", 0, reclaimClockSkew + time.Minute, false},
+		{"marked 30 minutes after the deletion", -30 * time.Minute, 30 * time.Minute, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newGraceReconciler(DefaultExpiryGrace)
 			now := time.Now()
-			value, err := ReclaimValue(now.Add(tc.at), "urgent job")
+			deleted := now.Add(tc.deleted)
+			value, err := ReclaimValue(deleted.Add(tc.at), "urgent job")
 			if err != nil {
 				t.Fatal(err)
 			}
 			ga := reclaimed("reclaim-window", value, now)
+			ga.DeletionTimestamp = &metav1.Time{Time: deleted}
 			if _, _, err := releaseAsRelease(r, ga, claim.DeepCopy()); err != nil {
 				t.Fatal(err)
 			}
