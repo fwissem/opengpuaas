@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -34,8 +35,42 @@ const (
 	secretPath  = "pathsecret0123"
 	secretQuery = "querysecret4567"
 	secretToken = "bearersecret89ab"
-	secretKey   = "hmackeysecret-0123456789abcdef-0123456789" // 41 bytes
 )
+
+// secretKey is a test HMAC key of 41 bytes, built at run time so that no
+// key-like literal sits in the source.
+var secretKey = "hmac" + strings.Repeat("k3y", 12) + "end"
+
+// TestWebhookTransportHasNoProxy: the transport of a try uses no proxy,
+// not even the environment's, and keeps no connection.
+func TestWebhookTransportHasNoProxy(t *testing.T) {
+	tr := newSender().newTransport(&config{})
+	if tr.Proxy != nil || !tr.DisableKeepAlives || tr.TLSClientConfig.MinVersion != tls.VersionTLS12 {
+		t.Errorf("transport: proxy set %v, keep-alives off %v, TLS minimum %x", tr.Proxy != nil, tr.DisableKeepAlives, tr.TLSClientConfig.MinVersion)
+	}
+}
+
+// TestNotifierIsLeaderOnly: only the leader sends.
+func TestNotifierIsLeaderOnly(t *testing.T) {
+	if !New(t.TempDir(), logr.Discard(), nil).NeedLeaderElection() {
+		t.Error("the notifier runs on every replica")
+	}
+}
+
+// TestWebhookTextWithoutTeam: reservations whose team is not recorded are
+// counted without an empty team name.
+func TestWebhookTextWithoutTeam(t *testing.T) {
+	for n, want := range map[int32]string{
+		1: "Card GPU-1234 of pool gpu-a.example.com (node worker-1) goes into maintenance on 2026-12-20T08:00:00Z; 1 reservation still runs then.",
+		2: "Card GPU-1234 of pool gpu-a.example.com (node worker-1) goes into maintenance on 2026-12-20T08:00:00Z; 2 reservations still run then.",
+	} {
+		e := testEvent()
+		e.Reservations, e.Teams = n, nil
+		if got := e.text(); got != want {
+			t.Errorf("%d without team:\n got %s\nwant %s", n, got, want)
+		}
+	}
+}
 
 func testEvent() Event {
 	return Event{

@@ -94,12 +94,21 @@ func (e Event) text() string {
 		card += " (node " + e.Node + ")"
 	}
 	from := e.From.UTC().Format(time.RFC3339)
+	// A reservation whose team is not recorded is counted, not named.
+	teams := ""
+	switch len(e.Teams) {
+	case 0:
+	case 1:
+		teams = " of team " + e.Teams[0]
+	default:
+		teams = " of teams " + strings.Join(e.Teams, ", ")
+	}
 	held, onIt := "no reservation runs on it", ""
 	switch {
 	case e.Reservations == 1:
-		held, onIt = "1 reservation of team "+strings.Join(e.Teams, ", ")+" still runs", " on it"
+		held, onIt = "1 reservation"+teams+" still runs", " on it"
 	case e.Reservations > 1:
-		held, onIt = fmt.Sprintf("%d reservations of teams %s still run", e.Reservations, strings.Join(e.Teams, ", ")), " on it"
+		held, onIt = fmt.Sprintf("%d reservations%s still run", e.Reservations, teams), " on it"
 	}
 	switch e.Kind {
 	case EventStarted:
@@ -174,6 +183,10 @@ func New(dir string, log logr.Logger, failed FailFunc) *Notifier {
 		sender: newSender(),
 	}
 }
+
+// NeedLeaderElection makes the notifier run on the leader only, with the
+// sizes publisher that enqueues.
+func (n *Notifier) NeedLeaderElection() bool { return true }
 
 // Enqueue adds e to the queue and never waits: a full queue drops it.
 func (n *Notifier) Enqueue(e Event) {
