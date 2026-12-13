@@ -397,7 +397,7 @@ func TestGridHTML(t *testing.T) {
 func TestTableLabel(t *testing.T) {
 	t.Parallel()
 	tab := Table{Label: "capacity", Start: day0, Step: time.Hour, From: day0, To: day0.Add(time.Hour),
-		Columns: []Column{{Name: "m", Unit: "GB", Values: []int32{1}}}, Time: func(t time.Time) template.HTML { return "t" }}
+		Columns: []Column{{Name: "m", Unit: "GB", Values: []int32{1}}}, Time: func(time.Time) template.HTML { return "t" }}
 	if got := string(tab.HTML()); !strings.HasPrefix(got, `<details class="chart-table"><summary>Show capacity as table</summary>`) {
 		t.Errorf("got %s", got)
 	}

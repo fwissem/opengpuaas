@@ -42,14 +42,14 @@ type ring struct {
 }
 
 // put stores vals at slot (aligned to step), as the package rules say, and
-// keeps at most max slots. It reports whether anything changed.
-func (r ring) put(step time.Duration, max int, slot time.Time, vals []int32) bool {
+// keeps at most limit slots. It reports whether anything changed.
+func (r ring) put(step time.Duration, limit int, slot time.Time, vals []int32) bool {
 	n := r.len()
 	end := r.end.Time
 	if n == 0 || slot.After(end) {
 		gap := 0
 		if n > 0 {
-			gap = min(int(slot.Sub(end)/step)-1, max-1)
+			gap = min(int(slot.Sub(end)/step)-1, limit-1)
 		}
 		for i, c := range r.cols {
 			present := *c != nil || !r.optional[i]
@@ -60,8 +60,8 @@ func (r ring) put(step time.Duration, max int, slot time.Time, vals []int32) boo
 				*c = fill(n)
 			}
 			*c = append(append(*c, fill(gap)...), vals[i])
-			if len(*c) > max {
-				*c = append([]int32(nil), (*c)[len(*c)-max:]...)
+			if len(*c) > limit {
+				*c = append([]int32(nil), (*c)[len(*c)-limit:]...)
 			}
 		}
 		*r.end = metav1.NewTime(slot)

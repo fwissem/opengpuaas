@@ -23,6 +23,7 @@ linters:
     - gosec
     - nilerr
     - noctx
+    - revive
     - sloglint
     - staticcheck
     - thelper
@@ -32,6 +33,19 @@ linters:
         # Flags every `b := append(a, ...)`; the code uses it on purpose to
         # extend a slice it owns or a literal (cap == len), never a shared one.
         - appendAssign
+    revive:
+      # The default rules, with two arguments set.
+      enable-default-rules: true
+      rules:
+        # Test helpers take t first, as the testing package does.
+        - name: context-as-argument
+          arguments:
+            - allow-types-before: "*testing.T"
+        # operator.OperatorRules and its siblings name the operator's own
+        # identity and rights; renaming that exported API is not a lint fix.
+        - name: exported
+          arguments:
+            - disable-stuttering-check
     staticcheck:
       # Same checks as the standalone staticcheck that `make staticcheck` runs
       # (its default set), so the two never disagree. The QF checks are code
