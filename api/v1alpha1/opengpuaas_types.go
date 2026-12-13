@@ -197,6 +197,11 @@ type OpenGPUaaSSpec struct {
 	// +optional
 	Activity OpenGPUaaSActivity `json:"activity,omitempty"`
 
+	// Monitoring sets which Prometheus scrapes the controller and the
+	// portal (decision 84).
+	// +optional
+	Monitoring OpenGPUaaSMonitoring `json:"monitoring,omitempty"`
+
 	// MIG sets the cluster's MIG mode (decision 26): Static, the supported
 	// default, or Dynamic, a Technology Preview accepted only with
 	// technologyPreviewAcknowledged. The operator writes it into the policy
@@ -318,6 +323,33 @@ type OpenGPUaaSActivity struct {
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	Namespace string `json:"namespace,omitempty"`
 }
+
+// OpenGPUaaSMonitoring sets the monitoring stack that scrapes the
+// application (decision 84).
+type OpenGPUaaSMonitoring struct {
+	// Mode is Platform (the default when empty: the platform Prometheus
+	// scrapes with its own token, and the namespace carries the label
+	// openshift.io/cluster-monitoring=true) or UserWorkload: the
+	// user-workload Prometheus scrapes with the token Secret of the
+	// ServiceAccount opengpuaas-metrics-scraper, whose only right is get on
+	// /metrics, and the operator removes the platform label from the
+	// namespace. UserWorkload needs user workload monitoring enabled by a
+	// cluster administrator; until it is, MonitoringReady is False
+	// (UserWorkloadMonitoringDisabled). The operator does not render the
+	// alerts (deploy/components/alerts).
+	// +optional
+	// +kubebuilder:validation:Enum=Platform;UserWorkload
+	Mode MonitoringMode `json:"mode,omitempty"`
+}
+
+// MonitoringMode is the monitoring stack that scrapes the application.
+type MonitoringMode string
+
+// The values of OpenGPUaaS spec.monitoring.mode.
+const (
+	MonitoringPlatform     MonitoringMode = "Platform"
+	MonitoringUserWorkload MonitoringMode = "UserWorkload"
+)
 
 // ActivitySource is the controller's GPU activity source.
 type ActivitySource string

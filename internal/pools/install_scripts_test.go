@@ -80,6 +80,33 @@ func TestInstallRunsPreflight(t *testing.T) {
 	}
 }
 
+// TestInstallSkipsPlatformLabel (decision 84): install.sh reads the
+// user-workload marker from the rendered overlay. With it, install.sh never
+// sets the platform label, removes it and the platform Prometheus' Role and
+// RoleBinding (idempotent) and waits for the
+// scraper's token by its length only; without it, it labels the namespace
+// as before and waits for no token.
+func TestInstallSkipsPlatformLabel(t *testing.T) {
+	const (
+		setLabel    = "+ oc label namespace opengpuaas openshift.io/cluster-monitoring=true --overwrite"
+		removeLabel = "+ oc label namespace opengpuaas openshift.io/cluster-monitoring-"
+		removeRole  = "+ oc -n opengpuaas delete rolebinding,role prometheus-k8s --ignore-not-found"
+		tokenWait   = "opengpuaas-metrics-scraper-token -o jsonpath='{.data.token}' | wc -c"
+	)
+	uwm, err := filepath.Abs(filepath.Join("testdata", "overlay-user-workload"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, failed, _ := runScript(t, "install.sh", "exit 1\n", "--print", filepath.ToSlash(uwm))
+	if failed || !strings.Contains(out, removeLabel+"\n") || !strings.Contains(out, removeRole+"\n") || strings.Contains(out, "cluster-monitoring=true") || !strings.Contains(out, tokenWait) {
+		t.Errorf("user workload overlay (failed %v): want %q, %q and the token wait %q, and no platform label:\n%s", failed, removeLabel, removeRole, tokenWait, out)
+	}
+	out, failed, _ = runScript(t, "install.sh", "exit 1\n", "--print", exampleOverlay(t))
+	if failed || !strings.Contains(out, setLabel+"\n") || strings.Contains(out, removeLabel) || strings.Contains(out, removeRole) || strings.Contains(out, tokenWait) {
+		t.Errorf("example overlay (failed %v): want %q only:\n%s", failed, setLabel, out)
+	}
+}
+
 // TestOverlaysPointAtInstall: no shipped overlay tells the administrator to
 // apply it with oc apply -k, which skips the preflight and install.sh's type
 // check of the policies (decision 64, audit R-5/O-16).

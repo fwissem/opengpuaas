@@ -458,7 +458,17 @@ func (r *Reconciler) applyRBAC(ctx context.Context, cr *v1alpha1.OpenGPUaaS, obj
 
 func (r *Reconciler) applyPart(ctx context.Context, cr *v1alpha1.OpenGPUaaS, p Part, objs []*unstructured.Unstructured) error {
 	for _, u := range objs {
-		if err := r.Kube.Apply(ctx, u); err != nil {
+		var err error
+		if u.GetKind() == "Secret" {
+			// The scraper's token Secret (decision 84): created when missing,
+			// never applied, whose answer would carry the token.
+			if err = r.Kube.Create(ctx, u.DeepCopy()); apierrors.IsAlreadyExists(err) {
+				err = nil
+			}
+		} else {
+			err = r.Kube.Apply(ctx, u)
+		}
+		if err != nil {
 			msg := fmt.Sprintf("%s %s: %v", u.GetKind(), u.GetName(), err)
 			if u.GetKind() == "OAuthClient" {
 				// The object carries the client secret: report the reason only.
@@ -634,6 +644,16 @@ func (r *Reconciler) apply(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s Setti
 	}
 	if err := r.applyPart(ctx, cr, PartMonitoring, want[PartMonitoring]); err != nil {
 		return ctrl.Result{}, err
+	}
+	if err := r.switchMonitoring(ctx, s); err != nil {
+		setCondition(cr, ConditionFor(PartMonitoring), false, "ApplyFailed", err.Error())
+		return ctrl.Result{}, err
+	}
+	if s.MonitoringMode == v1alpha1.MonitoringUserWorkload {
+		if why := r.userWorkloadDisabled(ctx); why != "" {
+			setCondition(cr, ConditionFor(PartMonitoring), false, ReasonUserWorkloadMonitoringDisabled,
+				"user workload monitoring is not enabled ("+why+"): nothing scrapes the controller and the portal until a cluster administrator sets enableUserWorkload: true there")
+		}
 	}
 	// 6. The Route, and its host.
 	if err := r.applyPart(ctx, cr, PartRoute, want[PartRoute]); err != nil {
@@ -1014,14 +1034,28 @@ func (r *Reconciler) workloads(ctx context.Context, ns string) ([]string, error)
 
 // unexpectedRoleBindings returns the names of the RoleBindings of ns that
 // are neither rendered by the operator (same role and subjects) nor one of
-// the bindings OpenShift creates in every namespace.
+// the bindings OpenShift creates in every namespace. In UserWorkload mode,
+// the platform Prometheus' binding as the Platform mode renders it is not
+// foreign either: switchMonitoring deletes it (decision 84).
 func (r *Reconciler) unexpectedRoleBindings(ctx context.Context, ns string, want Rendered) ([]string, error) {
 	var list rbacv1.RoleBindingList
 	if err := r.Kube.List(ctx, &list, client.InNamespace(ns)); err != nil {
 		return nil, err
 	}
+	base, err := baseObjects()
+	if err != nil {
+		return nil, err
+	}
+	objs := want[PartRBAC]
+	if want.Find("RoleBinding", PlatformPrometheusRole) == nil {
+		for _, u := range base {
+			if u.GetKind() == "RoleBinding" && u.GetName() == PlatformPrometheusRole {
+				objs = append(slices.Clone(objs), u)
+			}
+		}
+	}
 	rendered := map[string]rbacv1.RoleBinding{}
-	for _, u := range want[PartRBAC] {
+	for _, u := range objs {
 		if u.GetKind() != "RoleBinding" {
 			continue
 		}

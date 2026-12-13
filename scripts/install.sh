@@ -41,7 +41,13 @@
 #      bindings, to tidy a leftover 0.1 install (fresh install only; idempotent);
 #      and label the namespace
 #      openshift.io/cluster-monitoring=true so that the platform Prometheus
-#      scrapes the controller and the portal (idempotent)
+#      scrapes the controller and the portal (idempotent). An overlay with
+#      deploy/components/user-workload-monitoring (its namespace carries
+#      opengpuaas.io/monitoring: user-workload, decision 84) instead removes
+#      that label and the platform Prometheus' Role and RoleBinding
+#      prometheus-k8s (idempotent) and waits up to 60 s for the token controller
+#      to fill the scraper's token Secret (its length is read, never the
+#      token)
 #   2. bind the given administrators to the ClusterRole opengpuaas-admin with
 #      scripts/grant-admin.sh (ClusterRoleBinding opengpuaas-admins)
 #   3. create the two Secrets (session key, OAuth client secret) if missing
@@ -119,6 +125,9 @@ if [ -z "$ns" ]; then
   echo "no Namespace in the rendered output" >&2
   exit 1
 fi
+# The monitoring mode (decision 84): user-workload when the overlay has
+# deploy/components/user-workload-monitoring, else the platform monitoring.
+monitoring="$(printf '%s\n' "$rendered" | awk '/^---$/ {k=0} /^kind: Namespace$/ {k=1} k && /^    opengpuaas\.io\/monitoring: / {print $2; exit}')"
 
 # 0. The preflight (decision 64).
 preflight="$(dirname "$0")/preflight.sh"
@@ -425,12 +434,42 @@ for obsolete in portal-namespace-protection portal-quota-protection; do
   run oc delete validatingadmissionpolicy "$obsolete" --ignore-not-found ||
     { echo "could not delete the obsolete policy $obsolete" >&2; exit 1; }
 done
-# The platform Prometheus (openshift-monitoring) reads the ServiceMonitors of
-# deploy/base/monitoring only in namespaces with this label. The overlay's
-# Namespace carries it too; labelling again covers a namespace that was
-# created beforehand, and --overwrite makes it idempotent.
-run oc label namespace "$ns" openshift.io/cluster-monitoring=true --overwrite ||
-  { echo "could not label namespace $ns for the platform monitoring" >&2; exit 1; }
+if [ "$monitoring" = user-workload ]; then
+  # User workload monitoring (decision 84): the label is reserved for
+  # platform namespaces, and user workload monitoring ignores a namespace
+  # that carries it. oc apply does not remove a label set by another manager
+  # (an earlier install, an administrator); removing an absent one is a no-op.
+  run oc label namespace "$ns" openshift.io/cluster-monitoring- ||
+    { echo "could not remove the platform monitoring label from namespace $ns" >&2; exit 1; }
+  # The platform Prometheus' Role and binding of an earlier install (oc apply
+  # does not prune).
+  run oc -n "$ns" delete rolebinding,role prometheus-k8s --ignore-not-found ||
+    { echo "could not delete the platform Prometheus' Role and RoleBinding in namespace $ns" >&2; exit 1; }
+  # The ServiceMonitors send the scraper's token, which the token controller
+  # writes into the Secret: wait for it, reading its length only.
+  scraper_secret=opengpuaas-metrics-scraper-token
+  show "oc -n $ns get secret $scraper_secret -o jsonpath='{.data.token}' | wc -c   (until not 0, up to 60 s; the token is never printed)"
+  if [ "$print_only" -eq 0 ]; then
+    i=0
+    while :; do
+      len="$(oc -n "$ns" get secret "$scraper_secret" -o jsonpath='{.data.token}' 2>/dev/null | wc -c | tr -d ' ')"
+      [ "${len:-0}" -gt 0 ] && break
+      i=$((i + 1))
+      if [ "$i" -ge 30 ]; then
+        echo "WARNING: the Secret $ns/$scraper_secret holds no token after 60 s: the user-workload Prometheus cannot scrape the controller and the portal until it does (oc -n $ns describe secret $scraper_secret)" >&2
+        break
+      fi
+      sleep 2
+    done
+  fi
+else
+  # The platform Prometheus (openshift-monitoring) reads the ServiceMonitors of
+  # deploy/base/monitoring only in namespaces with this label. The overlay's
+  # Namespace carries it too; labelling again covers a namespace that was
+  # created beforehand, and --overwrite makes it idempotent.
+  run oc label namespace "$ns" openshift.io/cluster-monitoring=true --overwrite ||
+    { echo "could not label namespace $ns for the platform monitoring" >&2; exit 1; }
+fi
 
 # ---------------------------------------------------------------- step 2
 step "2. Portal administrators (ClusterRole opengpuaas-admin)"

@@ -1,0 +1,32 @@
+# The identity user workload monitoring scrapes with (decision 84). The
+# user-workload Prometheus refuses bearerTokenFile, so the ServiceMonitors
+# name this Secret; the token controller fills it with a token of the
+# ServiceAccount below (no data in git). Its only right is get on /metrics
+# (the ClusterRole opengpuaas-metrics-reader). The token does not expire:
+# rotate it by deleting the Secret and applying again; whoever may read
+# Secrets in the namespace may read it (cluster administrators only, as for
+# the rest of the namespace). The namespace is the base's; an overlay's
+# namespace transformer moves these with the rest.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: opengpuaas-metrics-scraper
+  namespace: opengpuaas
+  labels:
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+    app.kubernetes.io/component: monitoring
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Secret
+type: kubernetes.io/service-account-token
+metadata:
+  name: opengpuaas-metrics-scraper-token
+  namespace: opengpuaas
+  labels:
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+    app.kubernetes.io/component: monitoring
+  annotations:
+    kubernetes.io/service-account.name: opengpuaas-metrics-scraper

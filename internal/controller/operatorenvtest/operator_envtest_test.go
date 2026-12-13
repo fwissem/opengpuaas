@@ -729,6 +729,7 @@ func TestOperatorLifecycle(t *testing.T) {
 		{"preflight reports rights the operator lacks", testPreflight},
 		{"a DeviceClass of a pool driver outside the pools stops the apply", testUnprotectedDeviceClasses},
 		{"toleration keys reach the controller and the policy together", testTolerationKeysChange},
+		{"user workload monitoring removes the platform label and back", testUserWorkloadMonitoring},
 		{"pool change applies arguments, ConfigMap and policies together", testPoolChange},
 		{"deletion refused while a GPUReservation exists", testDeleteRefused},
 		{"deletion in order", testDeleteInOrder},
@@ -2122,5 +2123,95 @@ func testTolerationKeysChange(t *testing.T) {
 	}
 	if c := condition(t, operator.ConditionReady); c == nil || c.Status != metav1.ConditionTrue {
 		t.Errorf("Ready %+v", c)
+	}
+}
+
+// testUserWorkloadMonitoring (decision 84, TestOperatorUserWorkloadRemovesLabel
+// of the design): switched to spec.monitoring.mode UserWorkload, the
+// operator removes the platform label from the namespace even where another
+// manager set it (server-side apply alone would leave it), marks the
+// namespace, creates the scraper ServiceAccount and its token Secret,
+// binds the metrics reader to it alone and deletes the platform
+// Prometheus' Role and binding; MonitoringReady is False until user
+// workload monitoring is enabled. Back to Platform, the label, the Role and
+// the binding return and the scraper's ServiceAccount and Secret go.
+func testUserWorkloadMonitoring(t *testing.T) {
+	const label = "openshift.io/cluster-monitoring"
+	setMode := func(mode v1alpha1.MonitoringMode) {
+		t.Helper()
+		cr := getCR(t)
+		cr.Spec.Monitoring.Mode = mode
+		if err := admin.Update(ctx, cr); err != nil {
+			t.Fatal(err)
+		}
+		reconcile(t)
+		markRolledOut(t)
+		reconcile(t)
+	}
+	// Another manager owns the label, as on a namespace an administrator
+	// labelled: it removes the label and sets it again (setting the same
+	// value alone changes nothing and takes no ownership).
+	for _, value := range []string{"null", `"true"`} {
+		if err := admin.Patch(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: appNS}},
+			client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"labels":{"`+label+`":`+value+`}}}`)), client.FieldOwner("an-administrator")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := admin.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "openshift-monitoring"}}); err != nil && !apierrors.IsAlreadyExists(err) {
+		t.Fatal(err)
+	}
+
+	setMode(v1alpha1.MonitoringUserWorkload)
+	var ns corev1.Namespace
+	if !exists(t, &ns, client.ObjectKey{Name: appNS}) || ns.Labels[label] != "" || ns.Annotations[operator.MonitoringAnnotation] != "user-workload" {
+		t.Errorf("namespace labels %v annotations %v, want no %s and the user-workload marker", ns.Labels, ns.Annotations, label)
+	}
+	var sec corev1.Secret
+	if !exists(t, &sec, client.ObjectKey{Namespace: appNS, Name: operator.MetricsScraperSecret}) ||
+		sec.Type != corev1.SecretTypeServiceAccountToken || sec.Annotations[corev1.ServiceAccountNameKey] != operator.MetricsScraperSA {
+		t.Errorf("token Secret %s: type %q annotations %v", operator.MetricsScraperSecret, sec.Type, sec.Annotations)
+	}
+	if !exists(t, &corev1.ServiceAccount{}, client.ObjectKey{Namespace: appNS, Name: operator.MetricsScraperSA}) {
+		t.Errorf("no ServiceAccount %s", operator.MetricsScraperSA)
+	}
+	var crb rbacv1.ClusterRoleBinding
+	if !exists(t, &crb, client.ObjectKey{Name: "opengpuaas-metrics-reader"}) ||
+		!slices.Equal(crb.Subjects, []rbacv1.Subject{{Kind: "ServiceAccount", Name: operator.MetricsScraperSA, Namespace: appNS}}) {
+		t.Errorf("metrics reader subjects %+v", crb.Subjects)
+	}
+	if exists(t, &rbacv1.Role{}, client.ObjectKey{Namespace: appNS, Name: operator.PlatformPrometheusRole}) ||
+		exists(t, &rbacv1.RoleBinding{}, client.ObjectKey{Namespace: appNS, Name: operator.PlatformPrometheusRole}) {
+		t.Error("the platform Prometheus' Role or RoleBinding is left in UserWorkload mode")
+	}
+	if c := condition(t, operator.ConditionFor(operator.PartMonitoring)); c == nil || c.Status != metav1.ConditionFalse || c.Reason != operator.ReasonUserWorkloadMonitoringDisabled {
+		t.Errorf("Monitoring condition %+v, want False %s", c, operator.ReasonUserWorkloadMonitoringDisabled)
+	}
+
+	cfg := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "openshift-monitoring", Name: "cluster-monitoring-config"},
+		Data:       map[string]string{"config.yaml": "enableUserWorkload: true\n"},
+	}
+	if err := admin.Create(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+	reconcile(t)
+	if c := condition(t, operator.ConditionFor(operator.PartMonitoring)); c == nil || c.Status != metav1.ConditionTrue {
+		t.Errorf("Monitoring condition %+v with user workload monitoring enabled, want True", c)
+	}
+
+	setMode(v1alpha1.MonitoringPlatform)
+	if !exists(t, &ns, client.ObjectKey{Name: appNS}) || ns.Labels[label] != "true" || ns.Annotations[operator.MonitoringAnnotation] != "" {
+		t.Errorf("namespace labels %v annotations %v, want %s=true and no marker", ns.Labels, ns.Annotations, label)
+	}
+	if exists(t, &corev1.Secret{}, client.ObjectKey{Namespace: appNS, Name: operator.MetricsScraperSecret}) ||
+		exists(t, &corev1.ServiceAccount{}, client.ObjectKey{Namespace: appNS, Name: operator.MetricsScraperSA}) {
+		t.Error("the scraper's ServiceAccount or token Secret is left in Platform mode")
+	}
+	if !exists(t, &rbacv1.Role{}, client.ObjectKey{Namespace: appNS, Name: operator.PlatformPrometheusRole}) ||
+		!exists(t, &crb, client.ObjectKey{Name: "opengpuaas-metrics-reader"}) || crb.Subjects[0].Name != operator.PlatformPrometheusRole {
+		t.Errorf("Platform mode: Role %s missing or metrics reader subjects %+v", operator.PlatformPrometheusRole, crb.Subjects)
+	}
+	if err := admin.Delete(ctx, cfg); err != nil {
+		t.Fatal(err)
 	}
 }

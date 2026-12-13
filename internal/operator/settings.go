@@ -124,6 +124,9 @@ type Settings struct {
 	ActivitySource    v1alpha1.ActivitySource
 	ActivityURL       string
 	ActivityNamespace string
+	// MonitoringMode is the stack that scrapes the application, Platform or
+	// UserWorkload (decision 84).
+	MonitoringMode v1alpha1.MonitoringMode
 	// MIGMode (Static or Dynamic) and MIGAcknowledged are the params keys
 	// migMode and migTechnologyPreviewAcknowledged, read live by the
 	// controller (decision 26).
@@ -184,6 +187,7 @@ func FromSpec(spec v1alpha1.OpenGPUaaSSpec, images Images) Settings {
 		ActivitySource:        v1alpha1.ActivitySource(or(string(spec.Activity.Source), string(v1alpha1.ActivitySourceNone))),
 		ActivityURL:           or(spec.Activity.URL, usage.DefaultPrometheusURL),
 		ActivityNamespace:     or(spec.Activity.Namespace, usage.DefaultPrometheusNamespace),
+		MonitoringMode:        v1alpha1.MonitoringMode(or(string(spec.Monitoring.Mode), string(v1alpha1.MonitoringPlatform))),
 		MIGMode:               or(spec.MIG.Mode, v1alpha1.MIGModeStatic),
 		MIGAcknowledged:       spec.MIG.TechnologyPreviewAcknowledged,
 		Packing:               or(spec.Placement.Packing, DefaultPacking),
@@ -439,6 +443,9 @@ func (s Settings) Validate(operatorNamespace, ingressDomain string) error {
 	default:
 		// The simulated source is for development clusters only (O17).
 		add("activity.source %q must be none or prometheus", s.ActivitySource)
+	}
+	if s.MonitoringMode != v1alpha1.MonitoringPlatform && s.MonitoringMode != v1alpha1.MonitoringUserWorkload {
+		add("monitoring.mode %q must be Platform or UserWorkload", s.MonitoringMode)
 	}
 	if s.BillingRetentionMonths < billing.MinRetentionMonths || s.BillingRetentionMonths > billing.MaxRetentionMonths {
 		add("billing.retentionMonths must be from %d to %d", billing.MinRetentionMonths, billing.MaxRetentionMonths)

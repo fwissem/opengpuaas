@@ -155,7 +155,12 @@ replacements:
 # and labels the namespace openshift.io/cluster-monitoring=true. When the
 # namespace is renamed, patch the serverName of both ServiceMonitors
 # (<service>.<namespace>.svc), as below; to scrape with another stack,
-# replace those objects here (docs/install.md, "Monitoring").
+# replace those objects here (docs/install.md, "Monitoring"). To scrape with
+# user workload monitoring instead (decision 84; a cluster administrator
+# enables it first), add the component after the alerts if you have them:
+# components:
+#   - ../../components/alerts
+#   - ../../components/user-workload-monitoring
 # patches:
 #   - target:
 #       kind: ServiceMonitor

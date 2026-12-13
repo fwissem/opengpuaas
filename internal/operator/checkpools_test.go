@@ -36,6 +36,7 @@ func (k *classKube) List(_ context.Context, list client.ObjectList, _ ...client.
 func (k *classKube) Apply(context.Context, *unstructured.Unstructured) error             { return nil }
 func (k *classKube) Create(context.Context, client.Object) error                         { return nil }
 func (k *classKube) Delete(context.Context, client.Object, ...client.DeleteOption) error { return nil }
+func (k *classKube) Patch(context.Context, client.Object, client.Patch) error            { return nil }
 
 func deviceClass(name, expr string) resourcev1.DeviceClass {
 	dc := resourcev1.DeviceClass{ObjectMeta: metav1.ObjectMeta{Name: name}}
