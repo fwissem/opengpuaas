@@ -437,6 +437,30 @@ spec:
                       a Technology Preview, not for production.
                     type: boolean
                 type: object
+              monitoring:
+                description: |-
+                  Monitoring sets which Prometheus scrapes the controller and the
+                  portal (decision 84).
+                properties:
+                  mode:
+                    description: |-
+                      Mode is Platform (the default when empty: the platform Prometheus
+                      scrapes with its own token, and the namespace carries the label
+                      openshift.io/cluster-monitoring=true) or UserWorkload: the
+                      user-workload Prometheus scrapes with the token Secret of the
+                      ServiceAccount opengpuaas-metrics-scraper, whose only right is get on
+                      /metrics (of any endpoint that authorizes it with a
+                      SubjectAccessReview, the API server's included), and the operator
+                      removes the platform label from the
+                      namespace. UserWorkload needs user workload monitoring enabled by a
+                      cluster administrator; until it is, MonitoringReady is False
+                      (UserWorkloadMonitoringDisabled). The operator does not render the
+                      alerts (deploy/components/alerts).
+                    enum:
+                    - Platform
+                    - UserWorkload
+                    type: string
+                type: object
               namespace:
                 default: opengpuaas
                 description: |-
@@ -1275,6 +1299,30 @@ spec:
                           TechnologyPreviewAcknowledged must be true for Dynamic: Dynamic MIG is
                           a Technology Preview, not for production.
                         type: boolean
+                    type: object
+                  monitoring:
+                    description: |-
+                      Monitoring sets which Prometheus scrapes the controller and the
+                      portal (decision 84).
+                    properties:
+                      mode:
+                        description: |-
+                          Mode is Platform (the default when empty: the platform Prometheus
+                          scrapes with its own token, and the namespace carries the label
+                          openshift.io/cluster-monitoring=true) or UserWorkload: the
+                          user-workload Prometheus scrapes with the token Secret of the
+                          ServiceAccount opengpuaas-metrics-scraper, whose only right is get on
+                          /metrics (of any endpoint that authorizes it with a
+                          SubjectAccessReview, the API server's included), and the operator
+                          removes the platform label from the
+                          namespace. UserWorkload needs user workload monitoring enabled by a
+                          cluster administrator; until it is, MonitoringReady is False
+                          (UserWorkloadMonitoringDisabled). The operator does not render the
+                          alerts (deploy/components/alerts).
+                        enum:
+                        - Platform
+                        - UserWorkload
+                        type: string
                     type: object
                   namespace:
                     default: opengpuaas

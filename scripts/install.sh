@@ -41,7 +41,13 @@
 #      bindings, to tidy a leftover 0.1 install (fresh install only; idempotent);
 #      and label the namespace
 #      openshift.io/cluster-monitoring=true so that the platform Prometheus
-#      scrapes the controller and the portal (idempotent)
+#      scrapes the controller and the portal (idempotent). An overlay with
+#      deploy/components/user-workload-monitoring (its namespace carries
+#      opengpuaas.io/monitoring: user-workload, decision 84) instead removes
+#      that label and the platform Prometheus' Role and RoleBinding
+#      prometheus-k8s (idempotent) and waits up to 60 s for the token controller
+#      to fill the scraper's token Secret (its length is read, never the
+#      token)
 #   2. bind the given administrators to the ClusterRole opengpuaas-admin with
 #      scripts/grant-admin.sh (ClusterRoleBinding opengpuaas-admins)
 #   3. create the two Secrets (session key, OAuth client secret) if missing
@@ -119,6 +125,9 @@ if [ -z "$ns" ]; then
   echo "no Namespace in the rendered output" >&2
   exit 1
 fi
+# The monitoring mode (decision 84): user-workload when the overlay has
+# deploy/components/user-workload-monitoring, else the platform monitoring.
+monitoring="$(printf '%s\n' "$rendered" | awk '/^---$/ {k=0} /^kind: Namespace$/ {k=1} k && /^    opengpuaas\.io\/monitoring: / {print $2; exit}')"
 
 # 0. The preflight (decision 64).
 preflight="$(dirname "$0")/preflight.sh"
@@ -189,14 +198,18 @@ step "1. Apply the overlay (namespace, CRD, RBAC, policies, controller, portal)"
 # "DOCS_OF_ERROR <why>" and exit 1: collect stops the install then. Every
 # pass reads the overlay rendered once above ($rendered), never the overlay
 # again.
+# docs_only and docs_skip, when set, are lists of kind/name: docs_of keeps
+# only the documents named in docs_only, and leaves out those in docs_skip.
 shadow_label=opengpuaas.io/typecheck-shadow
+docs_only="" docs_skip=""
 docs_of() {
   docs_mode="$1"
   shift
-  printf '%s\n' "$rendered" | tr -d '\r' | awk -v mode="$docs_mode" -v kinds=" $* " -v label="$shadow_label" '
+  printf '%s\n' "$rendered" | tr -d '\r' | awk -v mode="$docs_mode" -v kinds=" $* " -v label="$shadow_label" -v only="$docs_only" -v skip="$docs_skip" '
     function fail(why) { print "DOCS_OF_ERROR " why; bad = 1 }
-    function flush(   i) {
-      if (n > 0 && index(kinds, " " kind " ") > 0) {
+    function flush(   i, key) {
+      key = " " kind "/" name " "
+      if (n > 0 && index(kinds, " " kind " ") > 0 && (only == "" || index(" " only " ", key) > 0) && index(" " skip " ", key) == 0) {
         if (mode != "docs" && name == "") fail(kind " document without a recognised \"  name:\" line under metadata")
         else if (mode == "refs" && ref == "") fail(kind " " name " without a recognised \"  policyName:\" line under spec")
         else if (mode == "shadow" && badlabels) fail(kind " " name ": metadata.labels is not a block mapping")
@@ -241,7 +254,7 @@ collect() {
 }
 # collect() fills these by name with printf -v; declaring them here lets
 # ShellCheck (and a reader) see where they come from.
-policies="" crds="" refs="" real_policy_stream="" shadow_stream="" crd_stream="" policy_stream=""
+policies="" crds="" refs="" real_policy_stream="" shadow_stream="" crd_stream="" policy_stream="" params_policy_stream="" params_binding_stream=""
 collect policies names ValidatingAdmissionPolicy
 [ -n "$policies" ] || { echo "no ValidatingAdmissionPolicy in the rendered output" >&2; exit 1; }
 collect crds names CustomResourceDefinition
@@ -256,7 +269,19 @@ if printf '%s
 fi
 collect shadow_stream shadow ValidatingAdmissionPolicy
 collect crd_stream docs CustomResourceDefinition
+# Pass 2 applies gpureservation-policy and its creates binding last, apart
+# (decision 79): policy_stream is every other policy and binding.
+docs_skip="ValidatingAdmissionPolicy/gpureservation-policy ValidatingAdmissionPolicyBinding/gpureservation-policy"
 collect policy_stream docs ValidatingAdmissionPolicy ValidatingAdmissionPolicyBinding
+docs_skip="" docs_only="ValidatingAdmissionPolicy/gpureservation-policy"
+collect params_policy_stream docs ValidatingAdmissionPolicy
+docs_only="ValidatingAdmissionPolicyBinding/gpureservation-policy"
+collect params_binding_stream docs ValidatingAdmissionPolicyBinding
+docs_only=""
+if [ -z "$params_policy_stream" ] || [ -z "$params_binding_stream" ]; then
+  echo "the overlay has no ValidatingAdmissionPolicy gpureservation-policy or no binding gpureservation-policy; nothing was changed. Check the overlay." >&2
+  exit 1
+fi
 # shellcheck disable=SC2086 # $policies is a newline-separated list of object names, split on purpose
 policy_list=" $(printf '%s ' $policies)"
 shadows=""
@@ -274,6 +299,78 @@ for ref in $refs; do
     *) echo "a ValidatingAdmissionPolicyBinding of the overlay binds $ref, which is not among the ValidatingAdmissionPolicies type-checked here; nothing was changed. Check the overlay." >&2; exit 1 ;;
   esac
 done
+# The identities and the parameters, on the rendered overlay, whatever
+# --no-preflight says (decision 79, review R2 and R3). Every binding of
+# gpureservation-policy must read the overlay's ConfigMap
+# opengpuaas-policy-params: the updates binding reads it with
+# parameterNotFoundAction Allow, so one left on another namespace would turn
+# the update rules off for good, unnoticed. The policies' identity literals
+# (controllerServiceAccount, portalServiceAccount, those of
+# gpureservation-static-policy among them) and the same keys of that
+# ConfigMap must name the ServiceAccounts in the namespace of the rendered
+# controller Deployment: an identity left on another namespace could be
+# taken by whoever may create that namespace and a ServiceAccount in it.
+# Kustomize writes no comments and sorts the keys, which the program relies
+# on; a document it cannot read shows up as a mismatch.
+identity_errors="$(printf '%s\n' "$rendered" | tr -d '\r' | awk '
+  function strip(v) { sub(/^'"'"'/, "", v); sub(/'"'"'$/, "", v); return v }
+  function flushvar() {
+    if (vname == "controllerServiceAccount" || vname == "portalServiceAccount") lit[++nlit] = name "|" vname "|" strip(vexpr)
+    vname = ""; vexpr = ""
+  }
+  function flush() {
+    flushvar()
+    if (kind == "Deployment" && name == "opengpuaas-controller") dns = ns
+    if (kind == "ConfigMap" && name == "opengpuaas-policy-params") { cmns = ns; cmctrl = dctrl; cmportal = dportal }
+    if (kind == "ValidatingAdmissionPolicyBinding" && policy == "gpureservation-policy") { bref[++nb] = name "|" prns "/" prname; bnames = bnames " " name " " }
+    kind = ""; name = ""; ns = ""; policy = ""; prns = ""; prname = ""; dctrl = ""; dportal = ""; top = ""; sect = ""
+  }
+  /^---$/ { flush(); next }
+  /^[^ ]/ { top = $0; sub(/:.*/, "", top); sect = "" }
+  /^kind: / { kind = substr($0, 7) }
+  top == "metadata" && /^  name: / { name = substr($0, 9) }
+  top == "metadata" && /^  namespace: / { ns = substr($0, 14) }
+  top == "data" && /^  controllerServiceAccount: / { dctrl = substr($0, 29) }
+  top == "data" && /^  portalServiceAccount: / { dportal = substr($0, 25) }
+  top == "spec" && /^  [^ -]/ { flushvar(); sect = $0; sub(/^  /, "", sect); sub(/:.*/, "", sect) }
+  top == "spec" && /^  policyName: / { policy = substr($0, 15) }
+  top == "spec" && sect == "paramRef" && /^    name: / { prname = substr($0, 11) }
+  top == "spec" && sect == "paramRef" && /^    namespace: / { prns = substr($0, 16) }
+  top == "spec" && sect == "variables" && /^  - / { flushvar() }
+  top == "spec" && sect == "variables" && /^(  - |    )expression: / { vexpr = $0; sub(/^ *(- )?expression: /, "", vexpr) }
+  top == "spec" && sect == "variables" && /^(  - |    )name: / { vname = $0; sub(/^ *(- )?name: /, "", vname) }
+  END {
+    flush()
+    if (dns == "") { print "no Deployment opengpuaas-controller with a namespace in the rendered overlay"; exit }
+    want["controllerServiceAccount"] = "system:serviceaccount:" dns ":opengpuaas-controller"
+    want["portalServiceAccount"] = "system:serviceaccount:" dns ":opengpuaas-portal"
+    if (cmns == "") print "no ConfigMap opengpuaas-policy-params with a namespace in the rendered overlay"
+    else {
+      if (cmctrl != want["controllerServiceAccount"]) print "ConfigMap opengpuaas-policy-params: controllerServiceAccount is \"" cmctrl "\", want \"" want["controllerServiceAccount"] "\""
+      if (cmportal != want["portalServiceAccount"]) print "ConfigMap opengpuaas-policy-params: portalServiceAccount is \"" cmportal "\", want \"" want["portalServiceAccount"] "\""
+    }
+    static = 0
+    for (i = 1; i <= nlit; i++) {
+      split(lit[i], f, "|")
+      if (f[1] == "gpureservation-static-policy") static++
+      if (f[3] != "\"" want[f[2]] "\"") print "ValidatingAdmissionPolicy " f[1] ": variable " f[2] " is " f[3] ", want \"" want[f[2]] "\""
+    }
+    if (static != 2) print "ValidatingAdmissionPolicy gpureservation-static-policy: want its literals controllerServiceAccount and portalServiceAccount, found " static
+    for (i = 1; i <= nb; i++) {
+      split(bref[i], f, "|")
+      if (f[2] != cmns "/opengpuaas-policy-params") print "ValidatingAdmissionPolicyBinding " f[1] " reads the parameters " f[2] ", want " cmns "/opengpuaas-policy-params"
+    }
+    if (index(bnames, " gpureservation-policy ") == 0) print "no ValidatingAdmissionPolicyBinding gpureservation-policy (creates) in the rendered overlay"
+    if (index(bnames, " gpureservation-policy-updates ") == 0) print "no ValidatingAdmissionPolicyBinding gpureservation-policy-updates (updates) in the rendered overlay"
+  }')"
+if [ -n "$identity_errors" ]; then
+  {
+    echo "the overlay names other identities or parameters than its own namespace:"
+    printf '%s\n' "$identity_errors" | sed 's/^/    /'
+    echo "Nothing was changed. When the namespace is renamed, patch every policy identity literal, the ConfigMap keys controllerServiceAccount and portalServiceAccount, and /spec/paramRef/namespace of both bindings of gpureservation-policy (deploy/overlays/example/kustomization.yaml)."
+  } >&2
+  exit 1
+fi
 # A second, independent count, without the cluster (a client dry-run would
 # need discovery of every kind in the stream): the rendered text must hold as
 # many documents whose top-level kind is ValidatingAdmissionPolicy, and
@@ -403,12 +500,28 @@ fi
 # the Deployments before the policies: applied in that order, a failure
 # midway would leave the controller running unfenced. oc applies the
 # Namespace before the objects in it. The order that matters on removal is
-# in uninstall.sh.
-show "oc kustomize $overlay | <only the ValidatingAdmissionPolicy and ValidatingAdmissionPolicyBinding documents> | oc apply -f -   (pass 2: the policies, then their bindings)"
+# in uninstall.sh. gpureservation-policy and its creates binding come last,
+# each on its own (decision 79): on an upgrade the old full policy, which
+# still holds the rules gpureservation-static-policy takes over, stays in
+# force through its old binding until gpureservation-static-policy and
+# gpureservation-policy-updates are, and only then is it trimmed and its
+# binding narrowed to creates. A failure in between leaves a rule judged
+# twice, never by nobody.
+show "oc kustomize $overlay | <the ValidatingAdmissionPolicy and ValidatingAdmissionPolicyBinding documents but gpureservation-policy and its binding gpureservation-policy> | oc apply -f -   (pass 2: the policies, then their bindings)"
 if [ "$print_only" -eq 0 ]; then
   printf '%s
 ' "$policy_stream" | oc apply -f - ||
-    { echo "could not apply the policies and their bindings" >&2; exit 1; }
+    { echo "could not apply the policies and their bindings; gpureservation-policy and its binding gpureservation-policy were not touched" >&2; exit 1; }
+fi
+show "oc kustomize $overlay | <the ValidatingAdmissionPolicy gpureservation-policy> | oc apply -f -   (pass 2: once gpureservation-static-policy and gpureservation-policy-updates are bound)"
+if [ "$print_only" -eq 0 ]; then
+  printf '%s\n' "$params_policy_stream" | oc apply -f - ||
+    { echo "could not apply the ValidatingAdmissionPolicy gpureservation-policy; its binding gpureservation-policy was not touched. Run again." >&2; exit 1; }
+fi
+show "oc kustomize $overlay | <the ValidatingAdmissionPolicyBinding gpureservation-policy> | oc apply -f -   (pass 2: creates only)"
+if [ "$print_only" -eq 0 ]; then
+  printf '%s\n' "$params_binding_stream" | oc apply -f - ||
+    { echo "could not apply the ValidatingAdmissionPolicyBinding gpureservation-policy. Run again." >&2; exit 1; }
 fi
 show "oc kustomize $overlay | oc apply -f -   (pass 2: the whole overlay, rendered once above)"
 if [ "$print_only" -eq 0 ]; then
@@ -425,12 +538,46 @@ for obsolete in portal-namespace-protection portal-quota-protection; do
   run oc delete validatingadmissionpolicy "$obsolete" --ignore-not-found ||
     { echo "could not delete the obsolete policy $obsolete" >&2; exit 1; }
 done
-# The platform Prometheus (openshift-monitoring) reads the ServiceMonitors of
-# deploy/base/monitoring only in namespaces with this label. The overlay's
-# Namespace carries it too; labelling again covers a namespace that was
-# created beforehand, and --overwrite makes it idempotent.
-run oc label namespace "$ns" openshift.io/cluster-monitoring=true --overwrite ||
-  { echo "could not label namespace $ns for the platform monitoring" >&2; exit 1; }
+if [ "$monitoring" = user-workload ]; then
+  # User workload monitoring (decision 84): the label is reserved for
+  # platform namespaces, and user workload monitoring ignores a namespace
+  # that carries it. oc apply does not remove a label set by another manager
+  # (an earlier install, an administrator); removing an absent one is a no-op.
+  run oc label namespace "$ns" openshift.io/cluster-monitoring- ||
+    { echo "could not remove the platform monitoring label from namespace $ns" >&2; exit 1; }
+  # The platform Prometheus' Role and binding of an earlier install (oc apply
+  # does not prune).
+  run oc -n "$ns" delete rolebinding,role prometheus-k8s --ignore-not-found ||
+    { echo "could not delete the platform Prometheus' Role and RoleBinding in namespace $ns" >&2; exit 1; }
+  # The ServiceMonitors send the scraper's token, which the token controller
+  # writes into the Secret: wait for it, reading its length only.
+  scraper_secret=opengpuaas-metrics-scraper-token
+  show "oc -n $ns get secret $scraper_secret -o jsonpath='{.data.token}' | wc -c   (until not 0, up to 60 s; the token is never printed)"
+  if [ "$print_only" -eq 0 ]; then
+    i=0
+    while :; do
+      len="$(oc -n "$ns" get secret "$scraper_secret" -o jsonpath='{.data.token}' 2>/dev/null | wc -c | tr -d ' ')"
+      [ "${len:-0}" -gt 0 ] && break
+      i=$((i + 1))
+      if [ "$i" -ge 30 ]; then
+        echo "WARNING: the Secret $ns/$scraper_secret holds no token after 60 s: the user-workload Prometheus cannot scrape the controller and the portal until it does (oc -n $ns describe secret $scraper_secret)" >&2
+        break
+      fi
+      sleep 2
+    done
+  fi
+else
+  # The platform Prometheus (openshift-monitoring) reads the ServiceMonitors of
+  # deploy/base/monitoring only in namespaces with this label. The overlay's
+  # Namespace carries it too; labelling again covers a namespace that was
+  # created beforehand, and --overwrite makes it idempotent.
+  run oc label namespace "$ns" openshift.io/cluster-monitoring=true --overwrite ||
+    { echo "could not label namespace $ns for the platform monitoring" >&2; exit 1; }
+  # The scraper's long-lived token and its ServiceAccount of an earlier user
+  # workload monitoring install (decision 84; oc apply does not prune).
+  run oc -n "$ns" delete secret/opengpuaas-metrics-scraper-token serviceaccount/opengpuaas-metrics-scraper --ignore-not-found ||
+    { echo "could not delete the scraper's token Secret and ServiceAccount in namespace $ns" >&2; exit 1; }
+fi
 
 # ---------------------------------------------------------------- step 2
 step "2. Portal administrators (ClusterRole opengpuaas-admin)"
