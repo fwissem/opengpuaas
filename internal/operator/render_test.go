@@ -14,6 +14,7 @@ import (
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -658,5 +659,134 @@ func TestRenderMIGMode(t *testing.T) {
 					cm.Data["migMode"], cm.Data["migTechnologyPreviewAcknowledged"], tt.mode, tt.ack)
 			}
 		})
+	}
+}
+
+// monitoringObjects are the objects the monitoring mode changes (decision
+// 84), by kind and name.
+var monitoringObjects = [][2]string{
+	{"Namespace", "opengpuaas"},
+	{"ServiceAccount", MetricsScraperSA},
+	{"Secret", MetricsScraperSecret},
+	{"ClusterRoleBinding", "opengpuaas-metrics-reader"},
+	{"ServiceMonitor", "opengpuaas-controller"},
+	{"ServiceMonitor", "opengpuaas-portal"},
+	{"NetworkPolicy", "opengpuaas-controller-metrics"},
+	{"NetworkPolicy", "opengpuaas-portal-metrics"},
+}
+
+// TestRenderMonitoringPlatformDefault pins the default (decision 84): an
+// empty spec.monitoring renders today's platform scrape, the label, the
+// platform Prometheus' Role and binding, its own token file, and no scraper
+// ServiceAccount or token Secret.
+func TestRenderMonitoringPlatformDefault(t *testing.T) {
+	s := FromSpec(baseSpec(), baseImages)
+	if s.MonitoringMode != v1alpha1.MonitoringPlatform {
+		t.Errorf("default monitoring mode %q, want %q", s.MonitoringMode, v1alpha1.MonitoringPlatform)
+	}
+	r, err := Render(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns := r.Find("Namespace", "opengpuaas")
+	if ns.GetLabels()["openshift.io/cluster-monitoring"] != "true" || ns.GetAnnotations()[MonitoringAnnotation] != "" {
+		t.Errorf("namespace labels %v annotations %v, want the platform label and no monitoring marker", ns.GetLabels(), ns.GetAnnotations())
+	}
+	if r.Find("Role", "prometheus-k8s") == nil || r.Find("RoleBinding", "prometheus-k8s") == nil {
+		t.Error("the platform Prometheus' Role or RoleBinding is not rendered")
+	}
+	if r.Find("ServiceAccount", MetricsScraperSA) != nil || r.Find("Secret", MetricsScraperSecret) != nil {
+		t.Error("the scraper ServiceAccount or its token Secret is rendered in Platform mode")
+	}
+	for _, name := range []string{"opengpuaas-controller", "opengpuaas-portal"} {
+		eps, _, _ := unstructured.NestedSlice(r.Find("ServiceMonitor", name).Object, "spec", "endpoints")
+		if eps[0].(map[string]any)["bearerTokenFile"] == nil {
+			t.Errorf("ServiceMonitor %s lost bearerTokenFile in Platform mode", name)
+		}
+	}
+}
+
+// TestRenderMonitoringUserWorkload: spec.monitoring.mode UserWorkload
+// renders what the Kustomize component user-workload-monitoring renders
+// (decision 84), object for object, read from the test overlay; the
+// platform Prometheus' Role and binding are left out, the ServiceAccount is
+// applied with the namespace and the token Secret before the
+// ServiceMonitors. In another namespace, the binding's subject and the
+// Secret follow it.
+func TestRenderMonitoringUserWorkload(t *testing.T) {
+	spec := baseSpec()
+	spec.Monitoring.Mode = v1alpha1.MonitoringUserWorkload
+	r, err := Render(FromSpec(spec, baseImages))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tool string
+	for _, name := range []string{"kubectl", "oc"} {
+		if p, err := exec.LookPath(name); err == nil {
+			tool = p
+			break
+		}
+	}
+	if tool == "" {
+		t.Fatal("neither kubectl nor oc on PATH: the overlay cannot be rendered")
+	}
+	out, err := exec.Command(tool, "kustomize", filepath.Join("..", "pools", "testdata", "overlay-user-workload")).Output()
+	if err != nil {
+		t.Fatalf("kustomize the user workload test overlay: %v", err)
+	}
+	want := map[[2]string]map[string]any{}
+	for _, doc := range bytes.Split(bytes.ReplaceAll(out, []byte("\r\n"), []byte("\n")), []byte("\n---\n")) {
+		var m map[string]any
+		if err := yaml.Unmarshal(doc, &m); err != nil {
+			t.Fatal(err)
+		}
+		u := unstructured.Unstructured{Object: m}
+		want[[2]string{u.GetKind(), u.GetName()}] = m
+	}
+	for _, kn := range monitoringObjects {
+		w := &unstructured.Unstructured{Object: want[kn]}
+		if w.Object == nil {
+			t.Fatalf("the test overlay has no %s %s", kn[0], kn[1])
+		}
+		if clusterScoped[kn[0]] {
+			unstructured.RemoveNestedField(w.Object, "metadata", "namespace")
+		}
+		got := r.Find(kn[0], kn[1])
+		if got == nil {
+			t.Errorf("%s %s is not rendered", kn[0], kn[1])
+			continue
+		}
+		got = got.DeepCopy()
+		labels := got.GetLabels()
+		delete(labels, ManagedByLabel)
+		delete(labels, ApplicationNamespaceLabel)
+		got.SetLabels(labels)
+		if !reflect.DeepEqual(got.Object, w.Object) {
+			g, _ := yaml.Marshal(got.Object)
+			wy, _ := yaml.Marshal(w.Object)
+			t.Errorf("%s %s differs from the component's:\n--- rendered\n%s\n--- component\n%s", kn[0], kn[1], g, wy)
+		}
+	}
+	if r.Find("Role", "prometheus-k8s") != nil || r.Find("RoleBinding", "prometheus-k8s") != nil {
+		t.Error("the platform Prometheus' Role or RoleBinding is rendered in UserWorkload mode")
+	}
+	if !slices.ContainsFunc(r[PartNamespace], func(u *unstructured.Unstructured) bool { return u.GetName() == MetricsScraperSA }) {
+		t.Errorf("the scraper ServiceAccount is not in the part %s", PartNamespace)
+	}
+	if m := r[PartMonitoring]; len(m) == 0 || m[0].GetKind() != "Secret" {
+		t.Errorf("the part %s does not start with the token Secret", PartMonitoring)
+	}
+
+	spec.Namespace = "gpu-apps"
+	r, err = Render(FromSpec(spec, baseImages))
+	if err != nil {
+		t.Fatal(err)
+	}
+	crb := decode[rbacv1.ClusterRoleBinding](t, r.Find("ClusterRoleBinding", "opengpuaas-metrics-reader"))
+	if want := []rbacv1.Subject{{Kind: "ServiceAccount", Name: MetricsScraperSA, Namespace: "gpu-apps"}}; !reflect.DeepEqual(crb.Subjects, want) {
+		t.Errorf("metrics reader subjects %+v, want %+v", crb.Subjects, want)
+	}
+	if sec := r.Find("Secret", MetricsScraperSecret); sec == nil || sec.GetNamespace() != "gpu-apps" {
+		t.Errorf("token Secret %v, want it in gpu-apps", sec)
 	}
 }

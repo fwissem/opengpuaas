@@ -124,7 +124,7 @@ test-unit: ## Run unit tests (envtest and e2e packages are excluded).
 ifeq ($(GOOS),windows)
 	@echo "notice: GOOS=windows, running without -race (needs cgo)"
 endif
-	go test $(RACE) -count=1 $$(go list ./... | grep -v -e /test/e2e -e /internal/controller)
+	go test $(RACE) -count=1 -timeout 20m $$(go list ./... | grep -v -e /test/e2e -e /internal/controller)
 
 # axe-core over every rendered page in both themes (test/a11y/README.md). It
 # needs node, Playwright (A11Y_NODE_MODULES) and a Chromium-based browser

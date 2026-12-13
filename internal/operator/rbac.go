@@ -148,7 +148,17 @@ func OwnRules() ([]rbacv1.PolicyRule, error) {
 		rule("", strs("namespaces"), strs("patch")),
 		// get: in an existing namespace, a ServiceAccount with one of these
 		// names that the operator did not create stops the install.
-		rule("", strs("serviceaccounts"), strs("get", "patch"), names("ServiceAccount")...),
+		rule("", strs("serviceaccounts"), strs("get", "patch"), names("ServiceAccount", MetricsScraperSA)...),
+		// The user workload monitoring mode (decision 84): the scraper's
+		// token Secret is created when missing, never applied or read (the
+		// token controller fills it; create cannot be narrowed by name); the
+		// other mode's objects are deleted on a switch: the scraper's in
+		// Platform mode, the platform Prometheus' Role and binding in
+		// UserWorkload mode.
+		rule("", strs("secrets"), strs("create")),
+		rule("", strs("secrets"), strs("delete"), MetricsScraperSecret),
+		rule("", strs("serviceaccounts"), strs("delete"), MetricsScraperSA),
+		rule("rbac.authorization.k8s.io", strs("roles", "rolebindings"), strs("delete"), PlatformPrometheusRole),
 		rule("", strs("services"), strs("patch"), names("Service")...),
 		// The parameters (no role of the application writes them) and the
 		// portal's public URL.
@@ -221,6 +231,9 @@ func OwnRules() ([]rbacv1.PolicyRule, error) {
 		// The write protection of the OpenGPUaaS, applied and checked at
 		// start-up and on every reconcile; never deleted by the operator.
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "patch"), WriteProtectionPolicy),
+		// The fence of its own create on Secrets (decision 84), applied on
+		// every reconcile; never deleted by the operator.
+		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("patch"), SecretRestrictionPolicy),
 		// 0.1's portal-namespace-protection and portal-quota-protection,
 		// deleted on upgrade (pruneObsoletePolicies) when they carry the
 		// operator's label.

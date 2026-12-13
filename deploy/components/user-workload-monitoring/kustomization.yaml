@@ -1,0 +1,121 @@
+# User workload monitoring instead of the platform monitoring (decision 84):
+# the label openshift.io/cluster-monitoring=true is reserved for platform
+# namespaces, and an application is scraped by the user-workload Prometheus
+# (openshift-user-workload-monitoring). An overlay includes it after
+# deploy/base, and after the alerts component when it has it (so the
+# PrometheusRule gets its label):
+#   components:
+#     - ../../components/alerts                     (the path from your overlay)
+#     - ../../components/user-workload-monitoring
+# A cluster administrator enables user workload monitoring once
+# (enableUserWorkload: true in openshift-monitoring/cluster-monitoring-config);
+# the install never does it, and the preflight fails without it.
+#
+# What it changes in deploy/base/monitoring:
+#  - the namespace loses openshift.io/cluster-monitoring and carries the
+#    annotation opengpuaas.io/monitoring: user-workload, which install.sh and
+#    the preflight read (install.sh also removes the label from a namespace
+#    that had it);
+#  - the ServiceMonitors authenticate with the token Secret of the
+#    ServiceAccount opengpuaas-metrics-scraper (scraper.yaml) instead of the
+#    scraper's own token file, which user workload monitoring refuses;
+#  - opengpuaas-metrics-reader (get on /metrics, nothing else) is bound to
+#    that ServiceAccount instead of the platform Prometheus, whose Role is
+#    removed;
+#  - the NetworkPolicies admit the user-workload Prometheus pods instead of
+#    the platform ones;
+#  - the PrometheusRule, when present, is evaluated by the user-workload
+#    Prometheus (every expression reads the product's own series).
+# The activity source (deploy/components/activity-prometheus) is unchanged:
+# it reads the GPU operator's series through the Thanos querier, which fronts
+# both stacks. Each test op checks the base's value before a replace, so a
+# base that changed fails to build here instead of being patched wrongly.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - scraper.yaml
+patches:
+  - target:
+      kind: Namespace
+    patch: |-
+      - op: test
+        path: /metadata/labels/openshift.io~1cluster-monitoring
+        value: "true"
+      - op: remove
+        path: /metadata/labels/openshift.io~1cluster-monitoring
+  - target:
+      kind: Namespace
+    patch: |-
+      apiVersion: v1
+      kind: Namespace
+      metadata:
+        name: opengpuaas
+        annotations:
+          opengpuaas.io/monitoring: user-workload
+  - target:
+      kind: Role
+      name: prometheus-k8s
+    patch: |-
+      $patch: delete
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: Role
+      metadata:
+        name: prometheus-k8s
+  - target:
+      kind: RoleBinding
+      name: prometheus-k8s
+    patch: |-
+      $patch: delete
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: RoleBinding
+      metadata:
+        name: prometheus-k8s
+  - target:
+      kind: ClusterRoleBinding
+      name: opengpuaas-metrics-reader
+    patch: |-
+      - op: test
+        path: /subjects/0/name
+        value: prometheus-k8s
+      - op: replace
+        path: /subjects
+        value:
+          - kind: ServiceAccount
+            name: opengpuaas-metrics-scraper
+            namespace: opengpuaas
+  - target:
+      kind: ServiceMonitor
+      name: opengpuaas-(controller|portal)
+    patch: |-
+      - op: remove
+        path: /spec/endpoints/0/bearerTokenFile
+      - op: add
+        path: /spec/endpoints/0/authorization
+        value:
+          type: Bearer
+          credentials:
+            name: opengpuaas-metrics-scraper-token
+            key: token
+  - target:
+      kind: NetworkPolicy
+      name: opengpuaas-(controller|portal)-metrics
+    patch: |-
+      - op: test
+        path: /spec/ingress/0/from/0/namespaceSelector/matchLabels/kubernetes.io~1metadata.name
+        value: openshift-monitoring
+      - op: replace
+        path: /spec/ingress/0/from/0/namespaceSelector/matchLabels/kubernetes.io~1metadata.name
+        value: openshift-user-workload-monitoring
+      - op: test
+        path: /spec/ingress/0/from/0/podSelector/matchLabels/app.kubernetes.io~1instance
+        value: k8s
+      - op: replace
+        path: /spec/ingress/0/from/0/podSelector/matchLabels/app.kubernetes.io~1instance
+        value: user-workload
+  - target:
+      kind: PrometheusRule
+      name: opengpuaas
+    patch: |-
+      - op: add
+        path: /metadata/labels/openshift.io~1prometheus-rule-evaluation-scope
+        value: leaf-prometheus

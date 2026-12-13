@@ -81,6 +81,25 @@ const (
 	ReservationQuotaName = "opengpuaas-reservations"
 )
 
+// The user workload monitoring mode (decision 84): the names of
+// deploy/components/user-workload-monitoring, which the operator renders
+// with spec.monitoring.mode UserWorkload (TestRenderMonitoringUserWorkload
+// keeps the two equal).
+const (
+	MetricsScraperSA     = "opengpuaas-metrics-scraper"
+	MetricsScraperSecret = "opengpuaas-metrics-scraper-token" //nolint:gosec // G101: the Secret's name, not a credential
+	// MonitoringAnnotation marks a namespace scraped by user workload
+	// monitoring; install.sh and the preflight read it.
+	MonitoringAnnotation = "opengpuaas.io/monitoring"
+	// PlatformMonitoringLabel is reserved for platform namespaces.
+	PlatformMonitoringLabel = "openshift.io/cluster-monitoring"
+	// PlatformPrometheusRole is the Role and RoleBinding of the platform
+	// Prometheus, left out (and deleted) in UserWorkload mode.
+	PlatformPrometheusRole = "prometheus-k8s"
+	metricsReaderBinding   = "opengpuaas-metrics-reader"
+	uwmNamespace           = "openshift-user-workload-monitoring"
+)
+
 // partOf maps each kind of deploy/base to its part. A kind that is not
 // listed fails the render, so a new kind in the base needs a decision here.
 // The CRD is left out: OLM installs and upgrades it from the bundle.
@@ -139,6 +158,7 @@ func Render(s Settings) (Rendered, error) {
 		return nil, err
 	}
 	r := Rendered{}
+	userWorkload := s.MonitoringMode == v1alpha1.MonitoringUserWorkload
 	for _, u := range objs {
 		kind := u.GetKind()
 		part, known := partOf[kind]
@@ -148,12 +168,47 @@ func Render(s Settings) (Rendered, error) {
 		if part == "" {
 			continue
 		}
+		if userWorkload && (kind == "Role" || kind == "RoleBinding") && u.GetName() == PlatformPrometheusRole {
+			continue
+		}
 		if err := transform(u, s); err != nil {
 			return nil, fmt.Errorf("%s %s: %w", kind, u.GetName(), err)
 		}
 		r[part] = append(r[part], u)
 	}
+	if userWorkload {
+		// The ServiceAccount with the others; its token Secret before the
+		// ServiceMonitors that name it.
+		r[PartNamespace] = append(r[PartNamespace], scraperObject("ServiceAccount", s.Namespace))
+		r[PartMonitoring] = append([]*unstructured.Unstructured{scraperObject("Secret", s.Namespace)}, r[PartMonitoring]...)
+	}
 	return r, nil
+}
+
+// scraperObject returns the scraper ServiceAccount or its token Secret, as
+// deploy/components/user-workload-monitoring/scraper.yaml has them. The
+// Secret carries no data: the token controller fills it, and the operator
+// never reads it.
+func scraperObject(kind, ns string) *unstructured.Unstructured {
+	labels := map[string]any{
+		"app.kubernetes.io/name":      "opengpuaas",
+		"app.kubernetes.io/part-of":   "opengpuaas",
+		"app.kubernetes.io/component": "monitoring",
+	}
+	u := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1",
+		"kind":       kind,
+		"metadata":   map[string]any{"name": MetricsScraperSA, "namespace": ns, "labels": labels},
+	}}
+	if kind == "ServiceAccount" {
+		u.Object["automountServiceAccountToken"] = false
+	} else {
+		u.SetName(MetricsScraperSecret)
+		u.Object["type"] = string(corev1.SecretTypeServiceAccountToken)
+		u.SetAnnotations(map[string]string{corev1.ServiceAccountNameKey: MetricsScraperSA})
+	}
+	setManaged(u)
+	return u
 }
 
 // Find returns the object of a kind and name, or nil.
@@ -235,14 +290,31 @@ func transform(u *unstructured.Unstructured, s Settings) error {
 		u.SetNamespace(s.Namespace)
 	}
 	setManaged(u)
+	userWorkload := s.MonitoringMode == v1alpha1.MonitoringUserWorkload
 	switch kind {
 	case "Namespace":
 		u.SetName(s.Namespace)
 		labels := u.GetLabels()
 		labels[ApplicationNamespaceLabel] = "true"
+		if userWorkload {
+			if labels[PlatformMonitoringLabel] != "true" {
+				return fmt.Errorf("the base no longer sets %s=true", PlatformMonitoringLabel)
+			}
+			delete(labels, PlatformMonitoringLabel)
+			u.SetAnnotations(map[string]string{MonitoringAnnotation: "user-workload"})
+		}
 		u.SetLabels(labels)
 	case "RoleBinding", "ClusterRoleBinding":
+		if userWorkload && kind == "ClusterRoleBinding" && u.GetName() == metricsReaderBinding {
+			return unstructured.SetNestedSlice(u.Object, []any{map[string]any{
+				"kind": "ServiceAccount", "name": MetricsScraperSA, "namespace": s.Namespace,
+			}}, "subjects")
+		}
 		return setSubjects(u, s.Namespace)
+	case "NetworkPolicy":
+		if userWorkload && strings.HasSuffix(u.GetName(), "-metrics") {
+			return setUserWorkloadPeer(u)
+		}
 	case "ConfigMap":
 		if u.GetName() == PolicyParamsConfigMap {
 			return setParams(u, s)
@@ -254,7 +326,7 @@ func transform(u *unstructured.Unstructured, s Settings) error {
 			return unstructured.SetNestedField(u.Object, s.Namespace, "spec", "paramRef", "namespace")
 		}
 	case "ServiceMonitor":
-		return setServerName(u, s.Namespace)
+		return setServerName(u, s.Namespace, userWorkload)
 	case "Route":
 		if s.RouteHost != "" {
 			return unstructured.SetNestedField(u.Object, s.RouteHost, "spec", "host")
@@ -441,7 +513,11 @@ func celStrings(expr string) ([]string, bool) {
 	return out, true
 }
 
-func setServerName(u *unstructured.Unstructured, ns string) error {
+// setServerName sets the serverName of each endpoint for the namespace; in
+// UserWorkload mode the endpoint also sends the scraper's token Secret
+// instead of the scraper's own token file, which user workload monitoring
+// refuses.
+func setServerName(u *unstructured.Unstructured, ns string, userWorkload bool) error {
 	eps, _, err := unstructured.NestedSlice(u.Object, "spec", "endpoints")
 	if err != nil {
 		return err
@@ -456,8 +532,45 @@ func setServerName(u *unstructured.Unstructured, ns string) error {
 		if err := unstructured.SetNestedField(m, strings.TrimSuffix(name, suffix)+"."+ns+".svc", "tlsConfig", "serverName"); err != nil {
 			return err
 		}
+		if userWorkload {
+			delete(m, "bearerTokenFile")
+			m["authorization"] = map[string]any{
+				"type":        "Bearer",
+				"credentials": map[string]any{"name": MetricsScraperSecret, "key": "token"},
+			}
+		}
 	}
 	return unstructured.SetNestedSlice(u.Object, eps, "spec", "endpoints")
+}
+
+// setUserWorkloadPeer makes a metrics NetworkPolicy admit the user-workload
+// Prometheus pods instead of the platform ones.
+func setUserWorkloadPeer(u *unstructured.Unstructured) error {
+	ingress, _, err := unstructured.NestedSlice(u.Object, "spec", "ingress")
+	if err != nil {
+		return err
+	}
+	for _, rule := range ingress {
+		from, _, _ := unstructured.NestedSlice(rule.(map[string]any), "from")
+		for _, peer := range from {
+			p := peer.(map[string]any)
+			nsName, _, _ := unstructured.NestedString(p, "namespaceSelector", "matchLabels", "kubernetes.io/metadata.name")
+			instance, _, _ := unstructured.NestedString(p, "podSelector", "matchLabels", "app.kubernetes.io/instance")
+			if nsName != "openshift-monitoring" || instance != "k8s" {
+				return fmt.Errorf("a peer is not the platform Prometheus (namespace %q, instance %q)", nsName, instance)
+			}
+			if err := unstructured.SetNestedField(p, uwmNamespace, "namespaceSelector", "matchLabels", "kubernetes.io/metadata.name"); err != nil {
+				return err
+			}
+			if err := unstructured.SetNestedField(p, "user-workload", "podSelector", "matchLabels", "app.kubernetes.io/instance"); err != nil {
+				return err
+			}
+		}
+		if err := unstructured.SetNestedSlice(rule.(map[string]any), from, "from"); err != nil {
+			return err
+		}
+	}
+	return unstructured.SetNestedSlice(u.Object, ingress, "spec", "ingress")
 }
 
 func boolArg(b bool) string { return strconv.FormatBool(b) }

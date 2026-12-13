@@ -29,6 +29,9 @@ type Kube interface {
 	// Delete deletes the object; an object or kind that does not exist is
 	// not an error.
 	Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error
+	// Patch patches the object as FieldManager: for a field another manager
+	// owns, which apply cannot remove (the platform monitoring label).
+	Patch(ctx context.Context, obj client.Object, patch client.Patch) error
 }
 
 // NewKube returns a Kube that writes with c and reads with reader (the
@@ -58,6 +61,10 @@ func (k *kube) Apply(ctx context.Context, obj *unstructured.Unstructured) error 
 
 func (k *kube) Create(ctx context.Context, obj client.Object) error {
 	return k.c.Create(ctx, obj, client.FieldOwner(FieldManager))
+}
+
+func (k *kube) Patch(ctx context.Context, obj client.Object, patch client.Patch) error {
+	return k.c.Patch(ctx, obj, patch, client.FieldOwner(FieldManager))
 }
 
 func (k *kube) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
