@@ -80,6 +80,7 @@ spec:
         !variables.isController || variables.isStatus || request.operation != "CREATE" ||
         (object.metadata.name in variables.pools && object.spec.enabled == true &&
         (!has(object.spec.mode) || object.spec.mode == "Sliced") &&
+        (!has(object.spec.strictOrder) || object.spec.strictOrder == false) &&
         (!has(object.spec.displayName) || object.spec.displayName == "") &&
         !has(object.spec.teamQuota) &&
         !has(object.spec.level) && !has(object.spec.lifetimeLimit) && !has(object.spec.wholeCardOnlyCards) &&

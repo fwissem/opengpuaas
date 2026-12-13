@@ -164,6 +164,9 @@ type poolRulesState struct {
 	// (nothing published for the pool), so the quota is not judged:
 	// WithinQuota is left as it is and a renewal is held.
 	cardMemoryUnknown bool
+	// strictOrder: the pool serves its whole-card waiting list in strict
+	// order (decision 83), read with its switch (poolEnabled).
+	strictOrder bool
 }
 
 // renewable reports whether the rules allow a renewal: the pool is open and
