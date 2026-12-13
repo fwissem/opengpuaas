@@ -466,6 +466,10 @@ func (in *GPUReservationStatus) DeepCopyInto(out *GPUReservationStatus) {
 		in, out := &in.ExpiresAt, &out.ExpiresAt
 		*out = (*in).DeepCopy()
 	}
+	if in.ReservedAt != nil {
+		in, out := &in.ReservedAt, &out.ReservedAt
+		*out = (*in).DeepCopy()
+	}
 	if in.DeleteAfter != nil {
 		in, out := &in.DeleteAfter, &out.DeleteAfter
 		*out = (*in).DeepCopy()
@@ -484,6 +488,10 @@ func (in *GPUReservationStatus) DeepCopyInto(out *GPUReservationStatus) {
 		for i := range *in {
 			(*in)[i].DeepCopyInto(&(*out)[i])
 		}
+	}
+	if in.BillingPausedAt != nil {
+		in, out := &in.BillingPausedAt, &out.BillingPausedAt
+		*out = (*in).DeepCopy()
 	}
 	if in.Consumers != nil {
 		in, out := &in.Consumers, &out.Consumers
@@ -1039,6 +1047,11 @@ func (in *OpenGPUaaSBilling) DeepCopyInto(out *OpenGPUaaSBilling) {
 	if in.RetentionMonths != nil {
 		in, out := &in.RetentionMonths, &out.RetentionMonths
 		*out = new(int32)
+		**out = **in
+	}
+	if in.PauseWhileCardUnhealthy != nil {
+		in, out := &in.PauseWhileCardUnhealthy, &out.PauseWhileCardUnhealthy
+		*out = new(bool)
 		**out = **in
 	}
 }

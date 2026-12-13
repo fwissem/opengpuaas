@@ -1188,6 +1188,77 @@ func TestSetConditionAppendsPendingClose(t *testing.T) {
 	}
 }
 
+// TestBilledHold (decision 85): the hold the billing record follows. Without
+// status.billingPausedAt of the current hold it is condition Reserved, as
+// before the setting, whatever CardHealthy says; a pause of the current hold
+// ends it at that instant until CardHealthy turns True again.
+func TestBilledHold(t *testing.T) {
+	start := time.Date(2026, time.December, 13, 9, 0, 0, 0, time.UTC)
+	paused, recovered, end := start.Add(time.Hour), start.Add(90*time.Minute), start.Add(3*time.Hour)
+	at := func(t time.Time) *metav1.Time { m := metav1.NewTime(t); return &m }
+	cond := func(typ string, s metav1.ConditionStatus, reason string, t time.Time) metav1.Condition {
+		return metav1.Condition{Type: typ, Status: s, Reason: reason, LastTransitionTime: metav1.NewTime(t)}
+	}
+	reserved := cond(v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonReserved, start)
+	released := cond(v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonWaitingForClaimDeletion, end)
+	sick := cond(v1alpha1.ConditionCardHealthy, metav1.ConditionFalse, v1alpha1.ReasonCardMemoryErrors, paused)
+	healthy := cond(v1alpha1.ConditionCardHealthy, metav1.ConditionTrue, v1alpha1.ReasonCardRecovered, recovered)
+	for _, tc := range []struct {
+		name      string
+		conds     []metav1.Condition
+		pausedAt  *metav1.Time
+		held      bool
+		since     time.Time
+		afterSick bool
+	}{
+		{"never reserved", nil, nil, false, time.Time{}, false},
+		{"reserved", []metav1.Condition{reserved}, nil, true, start, false},
+		{"setting off: an unhealthy card is billed", []metav1.Condition{reserved, sick}, nil, true, start, false},
+		{"setting off: a recovery changes nothing", []metav1.Condition{reserved, healthy}, nil, true, start, false},
+		{"paused", []metav1.Condition{reserved, sick}, at(paused), false, paused, true},
+		{"held again from the recovery", []metav1.Condition{reserved, healthy}, at(paused), true, recovered, true},
+		{"a pause of a past hold", []metav1.Condition{cond(v1alpha1.ConditionReserved, metav1.ConditionTrue,
+			v1alpha1.ReasonReserved, end), sick}, at(paused), true, end, false},
+		{"a pause in the second of the start is not this hold's", []metav1.Condition{reserved, sick}, at(start), true, start, false},
+		{"released", []metav1.Condition{released, sick}, at(paused), false, end, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ga := &v1alpha1.GPUReservation{Status: v1alpha1.GPUReservationStatus{Conditions: tc.conds, BillingPausedAt: tc.pausedAt}}
+			held, since, afterSick := billedHold(ga)
+			if held != tc.held || !since.Time.Equal(tc.since) || afterSick != tc.afterSick {
+				t.Errorf("billedHold = %v, %v, %v; want %v, %v, %v", held, since.Time, afterSick, tc.held, tc.since, tc.afterSick)
+			}
+		})
+	}
+}
+
+// TestSetConditionAfterPause (decision 85): the end of a paused hold adds no
+// pending close (its pause did) and keeps the pause as holdEndedAt; the end
+// of a hold held again from a recovery adds the stretch from the recovery.
+func TestSetConditionAfterPause(t *testing.T) {
+	start := time.Now().Add(-3 * time.Hour).UTC().Truncate(time.Second)
+	paused, recovered := metav1.NewTime(start.Add(time.Hour)), metav1.NewTime(start.Add(2*time.Hour))
+	hold := func(health metav1.Condition) *v1alpha1.GPUReservation {
+		return &v1alpha1.GPUReservation{Status: v1alpha1.GPUReservationStatus{BillingPausedAt: &paused, Conditions: []metav1.Condition{
+			{Type: v1alpha1.ConditionReserved, Status: metav1.ConditionTrue, Reason: v1alpha1.ReasonReserved, LastTransitionTime: metav1.NewTime(start)},
+			health}}}
+	}
+	ga := hold(metav1.Condition{Type: v1alpha1.ConditionCardHealthy, Status: metav1.ConditionFalse, Reason: v1alpha1.ReasonCardMemoryErrors,
+		LastTransitionTime: paused})
+	setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonWaitingForClaimDeletion, "released")
+	if len(ga.Status.PendingCloses) != 0 || ga.Status.HoldEndedAt == nil || !ga.Status.HoldEndedAt.Equal(&paused) {
+		t.Errorf("paused: pendingCloses %+v, holdEndedAt %v; want none and %v", ga.Status.PendingCloses, ga.Status.HoldEndedAt, paused)
+	}
+	ga = hold(metav1.Condition{Type: v1alpha1.ConditionCardHealthy, Status: metav1.ConditionTrue, Reason: v1alpha1.ReasonCardRecovered,
+		LastTransitionTime: recovered})
+	setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonWaitingForClaimDeletion, "released")
+	ended := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved).LastTransitionTime
+	want := []v1alpha1.PendingClose{{Start: recovered, End: ended, Reason: string(v1alpha1.UsageCloseReleased)}}
+	if !equality.Semantic.DeepEqual(ga.Status.PendingCloses, want) || !ga.Status.HoldEndedAt.Equal(&ended) {
+		t.Errorf("held again: pendingCloses %+v, holdEndedAt %v; want %+v and %v", ga.Status.PendingCloses, ga.Status.HoldEndedAt, want, ended)
+	}
+}
+
 // TestBillingTwoLossesRecordUnreadable (decision 86): the allocation is lost
 // twice while the store refuses reads and writes and the ledger is not
 // rebuilt. Decision 78 could not keep the earlier end without reading the

@@ -74,6 +74,26 @@ func TestMaintenanceBound(t *testing.T) {
 	}
 }
 
+// TestMaintenanceEndFromReserved (decision 85): with durations counted from
+// Reserved a request that never held ends at its placement + duration; one
+// that held keeps its stored expiry; without the setting, its expiry.
+func TestMaintenanceEndFromReserved(t *testing.T) {
+	now := maintFrom.Add(-10 * time.Hour)
+	expiry := metav1.NewTime(now.Add(-time.Hour))
+	ga := &v1alpha1.GPUReservation{Spec: v1alpha1.GPUReservationSpec{Duration: &metav1.Duration{Duration: 8 * time.Hour}},
+		Status: v1alpha1.GPUReservationStatus{ExpiresAt: &expiry}}
+	if got := maintenanceEnd(ga, false, now); !got.Equal(expiry.Time) {
+		t.Errorf("setting off: %s, want the expiry %s", got, expiry.Time)
+	}
+	if got := maintenanceEnd(ga, true, now); !got.Equal(now.Add(8 * time.Hour)) {
+		t.Errorf("never held: %s, want now + 8h", got)
+	}
+	ga.Status.Device = "gpu-0"
+	if got := maintenanceEnd(ga, true, now); !got.Equal(expiry.Time) {
+		t.Errorf("held before: %s, want the expiry %s", got, expiry.Time)
+	}
+}
+
 // TestApplyDurationMaintenance: an extension across the date is cut to the
 // date (Renewed); one that cannot move gives RenewalCapped with the
 // maintenance message; a stored expiry already past the date is kept

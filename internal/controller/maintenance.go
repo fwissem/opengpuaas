@@ -34,8 +34,15 @@ import (
 var farFuture = time.Date(9999, time.December, 31, 0, 0, 0, 0, time.UTC)
 
 // maintenanceEnd is the end of a request being placed (reservation.End),
-// against which the cards in maintenance are judged.
-func maintenanceEnd(ga *v1alpha1.GPUReservation) time.Time {
+// against which the cards in maintenance are judged. When durations count
+// from Reserved (fromReserved, decision 85) a request that never held a
+// device ends at now + spec.duration: its first hold starts the duration.
+func maintenanceEnd(ga *v1alpha1.GPUReservation, fromReserved bool, now time.Time) time.Time {
+	st := &ga.Status
+	if fromReserved && st.ReservedAt == nil && st.Device == "" && st.HoldEndedAt == nil && ga.Spec.Duration != nil &&
+		!reservation.LifetimeActive(ga) {
+		return now.Add(ga.Spec.Duration.Duration)
+	}
 	if end, endless := reservation.End(ga); !endless {
 		return end
 	}

@@ -541,8 +541,12 @@ func TestNextCardUnhealthy(t *testing.T) {
 	paused := Observation{Now: sick.Add(time.Minute), HeldSince: sick, HoldEndedAt: sick, Unhealthy: true,
 		Attrs: redAttrs(), AttrsKnown: true, GPUSeconds: i64(30)}
 	for name, o := range map[string]Observation{
-		"from the status":           paused,
-		"from the pending close":    func() Observation { p := paused; p.PendingCloses = []Hold{{t0, sick, v1alpha1.UsageCloseCardUnhealthy, Weights{}}}; return p }(),
+		"from the status": paused,
+		"from the pending close": func() Observation {
+			p := paused
+			p.PendingCloses = []Hold{{t0, sick, v1alpha1.UsageCloseCardUnhealthy, Weights{}}}
+			return p
+		}(),
 		"to the second of the time": func() Observation { p := paused; p.HeldSince = sick.Add(400 * time.Millisecond); return p }(),
 	} {
 		t.Run(name, func(t *testing.T) {
