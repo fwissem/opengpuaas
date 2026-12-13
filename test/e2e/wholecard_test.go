@@ -94,6 +94,35 @@ func TestWholeCardsWaitForANode(t *testing.T) {
 	}
 }
 
+// TestWholeCardsStrictOrder (decision 83): with pool C in strict order and
+// one of its two cards held, a younger 1-card request waits behind an older
+// 2-card one, with the strict-order message and no claim, though a card is
+// free; the release of the held card places the 2-card request first. Pool C
+// is shared: the test runs outside the parallel group and setPoolSpec
+// restores spec.strictOrder.
+func TestWholeCardsStrictOrder(t *testing.T) {
+	requireWholeCardPool(t)
+	setPoolSpec(t, wholeCardPool, map[string]any{"strictOrder": true})
+	ns := newTestNamespace(t, "whole-strict")
+	joinTeam(t, ns)
+	first := reserved(t, cardsAssignment(ns, "one-card", 1))
+	head := cardsAssignment(ns, "two-cards", 2)
+	createAssignment(t, head)
+	waitNoCapacity(t, head)
+	young := cardsAssignment(ns, "younger-one-card", 1)
+	createAssignment(t, young)
+	want := "Pool " + wholeCardPool + " serves its waiting list in strict order: an older request for 2 whole cards goes first"
+	if msg := waitNoCapacity(t, young); !strings.Contains(msg, want) {
+		t.Errorf("NoCapacity message %q, want %q", msg, want)
+	}
+	assertNoClaim(t, young)
+	deleteAssignment(t, first)
+	if got := waitReserved(t, head); len(got.Status.Devices) != 2 {
+		t.Errorf("devices %v, want two", got.Status.Devices)
+	}
+	assertNoClaim(t, young)
+}
+
 // TestPoolModeRefusesWrongShape: admission refuses a size on the whole-card
 // pool, a card count on a sliced pool, and more cards than one node holds,
 // each with its message.

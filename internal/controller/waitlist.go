@@ -31,7 +31,10 @@ import (
 // whole cards of a whole-card pool, in creation order (queueCompare). Under
 // the pool's lock the oldest member that fits now places next; a request
 // that fits waits while an older member fits too, unless that member had its
-// own turn headTurnTTL or more ago and did not take it (missedOwnTurn). The
+// own turn headTurnTTL or more ago and did not take it (missedOwnTurn). In a
+// whole-card pool in strict order (decision 83) an older member also holds
+// back when it does not fit now but one node's usable cards could hold it
+// (holdsBack). The
 // place is shown in status.waiting and in the NoCapacity message; it is
 // informational and best effort, never read back. A change in the pool wakes
 // the oldest member only, which passes the wake on if it does not place
@@ -118,6 +121,13 @@ func olderTurnMessage(ga *v1alpha1.GPUReservation, pool string) string {
 		what = "free whole cards"
 	}
 	return fmt.Sprintf("Pool %s has %s for an older reservation; the reservation waits for a release", pool, what)
+}
+
+// strictOrderMessage says that pool serves its waiting list in strict order
+// (decision 83) and that an older request for cards whole cards goes first.
+func strictOrderMessage(pool string, cards int32) string {
+	return fmt.Sprintf("Pool %s serves its waiting list in strict order: an older request for %d whole %s goes first; "+
+		"the reservation waits for it", pool, cards, cardWord(int(cards)))
 }
 
 // waitInList holds back ga with NoCapacity, msg and its place in the waiting
@@ -231,15 +241,16 @@ func (q *poolQueue) olderFitting(self *v1alpha1.GPUReservation, members []*v1alp
 }
 
 // waitForOlder applies the waiting list to ga, which fits now in pool:
-// when an older member of the list fits too, that member places first and
-// ga waits with NoCapacity at its place. It returns when to look again, 0
-// when ga goes on. turn holds the pool's lock.
+// when an older member of the list fits too, or holds it back in strict
+// order (holdsBack), that member places first and ga waits with NoCapacity
+// at its place. It returns when to look again, 0 when ga goes on. turn holds
+// the pool's lock.
 func (r *GPUReservationReconciler) waitForOlder(ctx context.Context, ga *v1alpha1.GPUReservation, pool *inventory.Pool,
-	turn queueTurn, v queueView) time.Duration {
+	turn queueTurn, v queueView, strict bool) time.Duration {
 	if turn.q == nil {
 		return 0
 	}
-	older, skipped := turn.q.olderFitting(ga, v.Capacity, fitsNow(pool), v.lim.Now)
+	older, skipped := turn.q.olderFitting(ga, v.Capacity, holdsBack(pool, strict), v.lim.Now)
 	for _, s := range skipped {
 		r.warnOnce(ctx, "waitlist-head/"+string(s.UID), fmt.Sprintf(
 			"reservation %s/%s had its turn in the waiting list of pool %s more than %s ago without taking it; letting others proceed",
@@ -251,14 +262,60 @@ func (r *GPUReservationReconciler) waitForOlder(ctx context.Context, ga *v1alpha
 		}
 		return 0
 	}
+	// An older member that fits places within seconds; one that holds ga
+	// back in strict order without fitting waits for a release, which wakes
+	// the list (wakeOldest), so ga looks again at its periodic look.
+	recheck := olderTurnRecheck
+	if !fitsNow(pool)(older) {
+		recheck = noCapacityRequeue
+	}
 	// The hold is internal: a member keeps its message while its place is
 	// unchanged, so a release writes its status once, not twice.
 	place := waitingPlace(ga, v.Capacity)
 	if OnWaitingList(ga) && ga.Status.Waiting != nil && *ga.Status.Waiting == place {
-		return olderTurnRecheck
+		return recheck
 	}
-	r.waitInList(ga, pool.Name, olderTurnMessage(ga, pool.Name), v)
-	return olderTurnRecheck
+	msg := olderTurnMessage(ga, pool.Name)
+	if n, whole := older.Spec.WholeCards(); strict && whole {
+		msg = strictOrderMessage(pool.Name, n)
+	}
+	r.waitInList(ga, pool.Name, msg, v)
+	return recheck
+}
+
+// holdsBack tells whether an older member of the pool's waiting list goes
+// before a younger one that fits: when it fits now (fitsNow), or, in strict
+// order (decision 83, whole-card pools), when its whole cards fit one node's
+// usable cards even if none is free now (usableCardsPerNode), so that a head
+// that can never place holds nothing.
+func holdsBack(pool *inventory.Pool, strict bool) func(*v1alpha1.GPUReservation) bool {
+	fits := fitsNow(pool)
+	if !strict {
+		return fits
+	}
+	most := usableCardsPerNode(pool)
+	return func(m *v1alpha1.GPUReservation) bool {
+		if n, whole := m.Spec.WholeCards(); whole && int(n) <= most {
+			return true
+		}
+		return fits(m)
+	}
+}
+
+// usableCardsPerNode is the largest number of cards on one node of the pool
+// that can be taken whole (Card.Whole) and are healthy and not withdrawn for
+// maintenance; a card without a node is never counted (WholeCards).
+func usableCardsPerNode(pool *inventory.Pool) int {
+	cards, most := map[string]int{}, 0
+	for i := range pool.Cards {
+		c := &pool.Cards[i]
+		if c.Node == "" || !c.Whole() || c.Health != inventory.HealthOK || c.Withdrawn {
+			continue
+		}
+		cards[c.Node]++
+		most = max(most, cards[c.Node])
+	}
+	return most
 }
 
 // fitsNow tells whether a member of the pool's waiting list fits in the
@@ -336,16 +393,22 @@ func (w *wakeTurn) saw(ga *v1alpha1.GPUReservation) {
 
 // decide, under the pool's lock with the inventory pool, picks whom a woken
 // member that did not place passes the wake to; none when stop (it placed,
-// or the gate or an older member holds it). Without an inventory (a failed
-// read) nothing is decided: passWake then goes to the next member.
-func (w *wakeTurn) decide(ga *v1alpha1.GPUReservation, members []*v1alpha1.GPUReservation, pool *inventory.Pool, stop bool) {
+// or the gate or an older member holds it). In strict order (decision 83) a
+// member that holds back the younger ones (holdsBack) passes it to nobody,
+// and one too large for any usable node to the oldest after it that holds
+// back or fits. Without an inventory (a failed read) nothing is decided:
+// passWake then goes to the next member.
+func (w *wakeTurn) decide(ga *v1alpha1.GPUReservation, members []*v1alpha1.GPUReservation, pool *inventory.Pool,
+	stop, strict bool) {
 	if w == nil || !w.woken || pool == nil {
 		return
 	}
 	w.decided = true
-	if !stop {
-		w.next = nextToWake(ga, members, fitsNow(pool))
+	holds := holdsBack(pool, strict)
+	if stop || (strict && holds(ga)) {
+		return
 	}
+	w.next = nextToWake(ga, members, holds)
 }
 
 // nextToWake is the oldest of members (in queue order) created after self

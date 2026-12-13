@@ -293,7 +293,7 @@ func TestWaitForOlder(t *testing.T) {
 	run := func(pool *inventory.Pool, self *v1alpha1.GPUReservation, q *poolQueue, members ...v1alpha1.GPUReservation) time.Duration {
 		r := &GPUReservationReconciler{recorder: record.NewFakeRecorder(4), warned: &sync.Map{}}
 		v := queueView{Capacity: ptrs(members), lim: queueLimit{Now: now}}
-		return r.waitForOlder(context.Background(), self, pool, queueTurn{q: q}, v)
+		return r.waitForOlder(context.Background(), self, pool, queueTurn{q: q}, v, false)
 	}
 
 	young := queueAssignment("young", waitPool, 9, "", "")
@@ -588,6 +588,113 @@ func TestWaitlistFigures(t *testing.T) {
 	for k, w := range want {
 		if got[k] != w {
 			t.Errorf("%v = %+v, want %+v", k, got[k], w)
+		}
+	}
+}
+
+// strictPool is a whole-card pool of two nodes for the strict order
+// (decision 83): n1 has two usable cards, one free; n2 has one free card, one
+// unhealthy and one withdrawn for maintenance. One card is free on a node, and
+// one node's usable cards hold two whole cards at most (n2's three cards
+// count one).
+func strictPool() *inventory.Pool {
+	card := func(node, name string, free bool) inventory.Card {
+		return inventory.Card{Node: node, WholeDevice: true, Members: []inventory.Device{{Name: name, Free: free}}}
+	}
+	sick, away := card("n2", "c3", false), card("n2", "c4", false)
+	sick.Health, away.Withdrawn = inventory.HealthMemoryErrors, true
+	return &inventory.Pool{Name: "p", Cards: []inventory.Card{
+		card("n1", "c0", true), card("n1", "c1", false), card("n2", "c2", true), sick, away,
+	}}
+}
+
+// TestOlderFittingStrict (decision 83): in strict order an older whole-card
+// request holds back a younger one that fits, even when it does not fit now,
+// unless it asks for more cards than one node's usable cards (published,
+// healthy, not in maintenance) hold; without strict order the oldest that
+// fits goes first, as before.
+func TestOlderFittingStrict(t *testing.T) {
+	now := time.Unix(1_800_001_000, 0)
+	for _, tt := range []struct {
+		name    string
+		members []v1alpha1.GPUReservation
+		strict  bool
+		want    string
+	}{
+		{"strict: an older 2-card request that does not fit holds a 1-card one",
+			[]v1alpha1.GPUReservation{waiter("two", 1, "cards:2")}, true, "two"},
+		{"strict: a head larger than any usable node holds nothing",
+			[]v1alpha1.GPUReservation{waiter("three", 1, "cards:3")}, true, ""},
+		{"strict: the oldest that could fit holds, past a larger one",
+			[]v1alpha1.GPUReservation{waiter("three", 1, "cards:3"), waiter("two", 2, "cards:2")}, true, "two"},
+		{"strict off: a 1-card request passes", []v1alpha1.GPUReservation{waiter("two", 1, "cards:2")}, false, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			self := waiter("one", 5, "cards:1")
+			older, _ := (&poolQueue{}).olderFitting(&self, ptrs(tt.members), holdsBack(strictPool(), tt.strict), now)
+			got := ""
+			if older != nil {
+				got = older.Name
+			}
+			if got != tt.want {
+				t.Errorf("older = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestWaitForOlderStrictMessage (decision 83): a request held back by the
+// strict order waits with NoCapacity, says the pool serves its list in
+// strict order and how many cards the older request asks for, with its place.
+// An older request that does not fit waits for a release, which wakes the
+// list: the held one looks again at its periodic look, not every 5 s; held
+// by one that fits, it looks again in 5 s.
+func TestWaitForOlderStrictMessage(t *testing.T) {
+	now := time.Unix(1_800_001_000, 0)
+	r := &GPUReservationReconciler{recorder: record.NewFakeRecorder(4), warned: &sync.Map{}}
+	one := queueAssignment("one", waitPool, 9, "", "")
+	one.Spec.Cards = ptr.To(int32(1))
+	v := queueView{Capacity: ptrs([]v1alpha1.GPUReservation{waiter("two", 1, "cards:2")}), lim: queueLimit{Now: now}}
+	if wait := r.waitForOlder(context.Background(), &one, strictPool(), queueTurn{q: &poolQueue{}}, v, true); wait != noCapacityRequeue {
+		t.Fatalf("held by the strict order: wait %s, want %s", wait, noCapacityRequeue)
+	}
+	fresh := queueAssignment("fresh", waitPool, 9, "", "")
+	fresh.Spec.Cards = ptr.To(int32(1))
+	v.Capacity = ptrs([]v1alpha1.GPUReservation{waiter("first", 1, "cards:1")})
+	if wait := r.waitForOlder(context.Background(), &fresh, strictPool(), queueTurn{q: &poolQueue{}}, v, true); wait != olderTurnRecheck {
+		t.Errorf("held by an older one that fits: wait %s, want %s", wait, olderTurnRecheck)
+	}
+	want := "Pool p serves its waiting list in strict order: an older request for 2 whole cards goes first; " +
+		"the reservation waits for it: position 2 in the waiting list for whole cards in pool p (best effort)"
+	if c := reservedCondition(&one); !OnWaitingList(&one) || c.Message != want {
+		t.Errorf("held: %+v, want %q", c, want)
+	}
+}
+
+// TestWakeDecideStrict (decisions 81 and 83): in strict order a woken head
+// that does not place passes the wake to nobody while it holds the younger
+// ones back; a head too large for any usable node passes it to the oldest
+// member after it that holds back or fits. Without strict order the wake
+// goes to the oldest after it that fits.
+func TestWakeDecideStrict(t *testing.T) {
+	members := ptrs([]v1alpha1.GPUReservation{waiter("three", 1, "cards:3"), waiter("two", 2, "cards:2"), waiter("one", 3, "cards:1")})
+	for _, tt := range []struct {
+		self   int
+		strict bool
+		want   string
+	}{
+		{1, false, "one"},
+		{1, true, "nobody"},
+		{0, true, "two"},
+	} {
+		w := &wakeTurn{woken: true}
+		w.decide(members[tt.self], members, strictPool(), false, tt.strict)
+		got := "nobody"
+		if w.next != nil {
+			got = w.next.Name
+		}
+		if got != tt.want {
+			t.Errorf("woken %s (strict %v): passed to %s, want %s", members[tt.self].Name, tt.strict, got, tt.want)
 		}
 	}
 }

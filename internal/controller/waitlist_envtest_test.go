@@ -157,6 +157,54 @@ func TestWaitingListWakePassesOn(t *testing.T) {
 	}
 }
 
+// TestWaitingListStrictOrder (decision 83): on pool b in whole cards with
+// strict order on, an older 2-card head holds back a younger 1-card request
+// while one card is free (the head does not fit it): the younger one keeps its
+// place and gets no claim. When the second card frees, the
+// head places first and the younger one stays on the list.
+func TestWaitingListStrictOrder(t *testing.T) {
+	// Run alone, the test may start before the controller creates the GPUPool.
+	waitGPUPool(t, testPoolB, "pool b's GPUPool", func(*v1alpha1.GPUPool) bool { return true })
+	wholeCardPoolB(t)
+	t.Cleanup(func() { patchPoolSpec(t, testPoolB, map[string]any{"strictOrder": nil}) })
+	patchPoolSpec(t, testPoolB, map[string]any{"strictOrder": true})
+	ns := newNamespace(t, true)
+	card0 := blockerClaim(t, ns, "strict-block-0", "gpu-0-full")
+	card1 := blockerClaim(t, ns, "strict-block-1", "gpu-1-full")
+	// Named in queue order too: two creations in one second order by name.
+	head := createAssignment(t, ns, "strict-1-two", time.Hour, cardsOnPoolB(2))
+	t.Cleanup(func() { releaseAssignment(t, head) })
+	waitForAssignment(t, head, "on the waiting list", OnWaitingList)
+	young := createAssignment(t, ns, "strict-2-one", time.Hour, cardsOnPoolB(1))
+	t.Cleanup(func() { releaseAssignment(t, young) })
+	waitForAssignment(t, young, "on the waiting list", OnWaitingList)
+
+	if err := k8sClient.Delete(testCtx(t), card1); err != nil {
+		t.Fatalf("delete claim: %v", err)
+	}
+	// The wake goes to the head, which holds the younger one back and passes
+	// it to nobody; the younger one's own periodic look holds it too. Its
+	// message is kept while its place is unchanged (the wording is asserted
+	// in TestWaitForOlderStrictMessage).
+	time.Sleep(noCapacityRequeue + 2*time.Second)
+	if g, err := getAssignment(testCtx(t), young); err != nil {
+		t.Fatal(err)
+	} else if !OnWaitingList(g) || g.Status.Waiting == nil || g.Status.Waiting.Position != 2 {
+		t.Fatalf("the younger one did not wait behind the head with a card free: %s", describe(g))
+	}
+	assertNoClaim(t, young)
+
+	if err := k8sClient.Delete(testCtx(t), card0); err != nil {
+		t.Fatalf("delete claim: %v", err)
+	}
+	waitClaimed(t, head)
+	if g, err := getAssignment(testCtx(t), young); err != nil {
+		t.Fatal(err)
+	} else if !OnWaitingList(g) {
+		t.Errorf("the younger one left the list while the head places: %s", describe(g))
+	}
+}
+
 // TestWaitingListNotForQuota: a request over its team's quota while the pool
 // is full is refused (Failed, OverQuota) and never gets a place; the list
 // is unchanged.

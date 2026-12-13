@@ -1638,9 +1638,44 @@ func TestPoolEnabledReadErrors(t *testing.T) {
 		{errors.New("connection refused"), false, true},
 	} {
 		r := &GPUReservationReconciler{client: poolGetClient{err: tt.err}}
-		on, _, err := r.poolEnabled(context.Background(), "p")
+		on, _, _, err := r.poolEnabled(context.Background(), "p")
 		if on != tt.on || (err != nil) != tt.bad {
 			t.Errorf("read error %v: on=%v err=%v, want on=%v error=%v", tt.err, on, err, tt.on, tt.bad)
+		}
+	}
+}
+
+// poolSpecClient answers every Get of a GPUPool with spec.
+type poolSpecClient struct {
+	client.Client
+	spec v1alpha1.GPUPoolSpec
+}
+
+func (c poolSpecClient) Get(_ context.Context, _ client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+	gp, ok := obj.(*v1alpha1.GPUPool)
+	if !ok {
+		return fmt.Errorf("unexpected %T", obj)
+	}
+	gp.Spec = c.spec
+	return nil
+}
+
+// TestPoolEnabledReadsStrictOrder (decision 83): the same read gives the
+// pool's strict order, honoured on a whole-card pool only.
+func TestPoolEnabledReadsStrictOrder(t *testing.T) {
+	for _, tt := range []struct {
+		spec v1alpha1.GPUPoolSpec
+		want bool
+	}{
+		{v1alpha1.GPUPoolSpec{Enabled: true, Mode: v1alpha1.PoolModeWholeCard, StrictOrder: true}, true},
+		{v1alpha1.GPUPoolSpec{Enabled: true, Mode: v1alpha1.PoolModeWholeCard}, false},
+		{v1alpha1.GPUPoolSpec{Enabled: true, Mode: v1alpha1.PoolModeSliced, StrictOrder: true}, false},
+	} {
+		r := &GPUReservationReconciler{client: poolSpecClient{spec: tt.spec}}
+		_, mode, strict, err := r.poolEnabled(context.Background(), "p")
+		if err != nil || strict != tt.want {
+			t.Errorf("mode %s, strictOrder %v: strict %v (mode %s, err %v), want %v",
+				tt.spec.Mode, tt.spec.StrictOrder, strict, mode, err, tt.want)
 		}
 	}
 }

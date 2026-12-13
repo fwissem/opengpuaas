@@ -452,6 +452,15 @@ spec:
                 x-kubernetes-list-map-keys:
                 - from
                 x-kubernetes-list-type: map
+              strictOrder:
+                description: |-
+                  StrictOrder serves the waiting list of a WholeCard pool in strict
+                  order: its oldest request goes first and younger ones wait, even when
+                  they fit, unless the oldest asks for more cards than one node's usable
+                  cards hold. Free cards may then stay idle while the oldest waits.
+                  Absent or false: the oldest request that fits goes first. Ignored on a
+                  Sliced pool, whose lists are already in strict order per size.
+                type: boolean
               teamQuota:
                 allOf:
                 - pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
@@ -1170,6 +1179,15 @@ spec:
                   when the record could not be written in between (decision 78). While
                   the record still has that earlier hold open, a later end does not
                   replace it. Absent while the reservation never stopped holding.
+                format: date-time
+                type: string
+              joinedWaitingListAt:
+                description: |-
+                  JoinedWaitingListAt is when the reservation first had a place on a
+                  waiting list. Set once by the controller and never cleared: a
+                  reservation that had a place is never judged again by the bound on a
+                  team's waiting requests (decision 80), whatever made it leave the list
+                  for a while. Absent while it never waited for capacity.
                 format: date-time
                 type: string
               model:

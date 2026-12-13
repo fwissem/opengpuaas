@@ -789,11 +789,12 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	}
 	// The pool's switch decides the renewal and the PoolEnabled condition in
 	// the same way; while it cannot be read, a renewal is held.
-	poolOn, mode, poolErr := r.poolEnabled(ctx, ga.Spec.Pool)
+	poolOn, mode, strict, poolErr := r.poolEnabled(ctx, ga.Spec.Pool)
 	// The pool's access at the namespace's level and the team's quota
 	// decide the renewal and the PoolAccess and WithinQuota conditions in
 	// the same way.
 	rules := r.poolRules(ctx, &ga, ns, team)
+	rules.strictOrder = strict
 	// The maximum of the namespace's level bounds an extension (decision
 	// 20); while it is not known an extension is held: DurationAllowed is
 	// Unknown without a level or maximum, and kept as it was while the
@@ -1263,7 +1264,7 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		// the wake on, under the lock, with the inventory last read (decision
 		// 81); heldBack: the gate or an older member holds it.
 		heldBack := false
-		defer func() { r.wake.decide(ga, v.Capacity, pool, created || heldBack) }()
+		defer func() { r.wake.decide(ga, v.Capacity, pool, created || heldBack, rules.strictOrder) }()
 		// 1. Access, read again here so that a grant revoked since this
 		// reconcile's read is seen, at the namespace's level this reconcile
 		// read; the GPUPool, GPUTeam and Namespace watches requeue a closed
@@ -1348,7 +1349,7 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		}
 		// 5. The waiting list: an older reservation waiting for capacity
 		// that fits now goes first.
-		if wait := r.waitForOlder(ctx, ga, pool, turn, v); wait > 0 {
+		if wait := r.waitForOlder(ctx, ga, pool, turn, v, rules.strictOrder); wait > 0 {
 			heldBack = true
 			return nil, false, wait, nil
 		}
@@ -2342,22 +2343,24 @@ func expiryText(ga *v1alpha1.GPUReservation) string {
 	return ga.Status.ExpiresAt.UTC().Format(time.RFC3339)
 }
 
-// poolEnabled reads spec.enabled and spec.mode of the pool's GPUPool from the
-// cache, in one read. A missing GPUPool counts as switched on and Sliced: it
-// is never a reason to refuse. So does a GPUPool kind the API server does not
-// serve, as for admission, which fails open without GPUPool objects.
-func (r *GPUReservationReconciler) poolEnabled(ctx context.Context, pool string) (bool, v1alpha1.PoolMode, error) {
+// poolEnabled reads spec.enabled, spec.mode and spec.strictOrder of the
+// pool's GPUPool from the cache, in one read; strict is true only on a
+// WholeCard pool (decision 83). A missing GPUPool counts as switched on and
+// Sliced: it is never a reason to refuse. So does a GPUPool kind the API
+// server does not serve, as for admission, which fails open without GPUPool
+// objects.
+func (r *GPUReservationReconciler) poolEnabled(ctx context.Context, pool string) (on bool, mode v1alpha1.PoolMode, strict bool, err error) {
 	var gp v1alpha1.GPUPool
 	if err := r.client.Get(ctx, client.ObjectKey{Name: pool}, &gp); err != nil {
 		if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
-			return true, v1alpha1.PoolModeSliced, nil
+			return true, v1alpha1.PoolModeSliced, false, nil
 		}
-		return false, "", fmt.Errorf("get GPUPool %s: %w", pool, err)
+		return false, "", false, fmt.Errorf("get GPUPool %s: %w", pool, err)
 	}
 	if gp.Spec.IsWholeCard() {
-		return gp.Spec.Enabled, v1alpha1.PoolModeWholeCard, nil
+		return gp.Spec.Enabled, v1alpha1.PoolModeWholeCard, gp.Spec.StrictOrder, nil
 	}
-	return gp.Spec.Enabled, v1alpha1.PoolModeSliced, nil
+	return gp.Spec.Enabled, v1alpha1.PoolModeSliced, false, nil
 }
 
 // poolOffMessage says that a pending assignment waits for its pool.
