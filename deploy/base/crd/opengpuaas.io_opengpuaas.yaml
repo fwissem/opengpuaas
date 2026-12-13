@@ -402,6 +402,18 @@ spec:
                 x-kubernetes-list-map-keys:
                 - name
                 x-kubernetes-list-type: map
+              maintenanceWebhook:
+                description: |-
+                  MaintenanceWebhook posts the maintenance warnings of the pools to a
+                  webhook (decision 87). Off unless secret is set.
+                properties:
+                  secret:
+                    description: 'Secret names the Secret; empty (the default): no
+                      webhook.'
+                    maxLength: 253
+                    pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
+                    type: string
+                type: object
               mig:
                 description: |-
                   MIG sets the cluster's MIG mode (decision 26): Static, the supported
@@ -1218,6 +1230,18 @@ spec:
                     x-kubernetes-list-map-keys:
                     - name
                     x-kubernetes-list-type: map
+                  maintenanceWebhook:
+                    description: |-
+                      MaintenanceWebhook posts the maintenance warnings of the pools to a
+                      webhook (decision 87). Off unless secret is set.
+                    properties:
+                      secret:
+                        description: 'Secret names the Secret; empty (the default):
+                          no webhook.'
+                        maxLength: 253
+                        pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
+                        type: string
+                    type: object
                   mig:
                     description: |-
                       MIG sets the cluster's MIG mode (decision 26): Static, the supported

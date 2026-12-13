@@ -21,6 +21,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/inventory"
+	"github.com/fwissem/opengpuaas/internal/notify"
 	poolcatalog "github.com/fwissem/opengpuaas/internal/pools"
 )
 
@@ -128,6 +129,11 @@ type SizesPublisher struct {
 	// stopWake stops the one-shot refresh armed at the earliest future
 	// maintenance date (wakeAtMaintenance).
 	stopWake func()
+	// notify enqueues a maintenance webhook event, never waiting (the
+	// notifier's Enqueue, decision 87); nil: no webhook. notices turns the
+	// status writes into those events.
+	notify  func(notify.Event)
+	notices maintenanceNotices
 	// nodeReader reads a Node by name, uncached: its metadata for the nodes
 	// whose slices publish no device (flagUnpublishedNodes), the whole node
 	// for its allocatable resources (flagDevicePluginNodes); nil: no such

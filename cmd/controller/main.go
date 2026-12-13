@@ -90,6 +90,8 @@ func main() {
 		"Device attribute giving the GPU instance id of a slice (the simulated driver's partition). Empty, or absent on a device (NVIDIA's DRA driver publishes none): a MIG slice is matched to the exporter's GPU instance by its profile when that profile is the only one of its kind on the card, else its usage is unknown.")
 	flag.DurationVar(&cfg.HistoryStep, "usage-history-step", v1alpha1.HistoryFineStep,
 		"Fine step of the usage histories (24 hours of 288 slots at the default), from 30s to 5m, dividing an hour; a pool's history steps by 12 of them. Shorter than 5m only on development clusters (the e2e suites).")
+	flag.StringVar(&cfg.MaintenanceWebhookDir, "maintenance-webhook-dir", "",
+		"Directory where the maintenance webhook Secret is mounted (keys url, hmac_key, bearer_token, ca.crt), read at each send. Empty: no webhook (the default).")
 	flag.Parse()
 	cfg.Pools = controller.ParsePools(pools)
 	cfg.AllocationPodTolerationKeys = controller.ParseTolerationKeys(tolerations)
@@ -121,7 +123,8 @@ func main() {
 		"activitySource", cfg.Activity.Source, "activityInterval", cfg.Activity.Interval.String(),
 		"activityUUIDAttributes", cfg.Activity.UUIDAttributes, "activityInstanceAttribute", cfg.Activity.InstanceAttribute,
 		"activityURL", usage.RedactURL(cfg.Activity.URL), "activityNamespace", cfg.Activity.Namespace, "activityCAFile", cfg.Activity.CAFile,
-		"metricsBindAddress", metricsAddr, "metricsSecure", metricsSecure, "metricsCertDir", metricsCertDir)
+		"metricsBindAddress", metricsAddr, "metricsSecure", metricsSecure, "metricsCertDir", metricsCertDir,
+		"maintenanceWebhookDir", cfg.MaintenanceWebhookDir)
 	if cfg.Activity.Source == controller.ActivitySimulated {
 		logger.Warn("--activity-source=simulated: GPU usage is read from a ConfigMap that anyone who may edit the application namespace can write, " +
 			"so they can mark every reservation idle and have it released for inactivity; for development clusters only")

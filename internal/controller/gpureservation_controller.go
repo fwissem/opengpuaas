@@ -40,6 +40,7 @@ import (
 	"github.com/fwissem/opengpuaas/internal/churn"
 	"github.com/fwissem/opengpuaas/internal/history"
 	"github.com/fwissem/opengpuaas/internal/inventory"
+	"github.com/fwissem/opengpuaas/internal/notify"
 	"github.com/fwissem/opengpuaas/internal/placement"
 	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/quota"
@@ -142,6 +143,8 @@ type GPUReservationReconciler struct {
 	releaseDelay, expiryDelay *atomic.Int64
 	// teamPublisher publishes the GPUTeam statuses and holds the team keys.
 	teamPublisher *TeamPublisher
+	// sizesPublisher writes the GPUPool statuses (set by SetupWithManager).
+	sizesPublisher *SizesPublisher
 	// usage is the activity poller; it holds nil with --activity-source=none.
 	// A pointer so the per-reconcile copies share it.
 	usage *atomic.Pointer[usagePoller]
@@ -344,8 +347,18 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	demandFigures.Load().SetNotify(p.Notify)
 	p.history = r.history
 	p.nodeReader, p.recorder = r.apiReader, r.recorder
+	r.sizesPublisher = p
 	if err := mgr.Add(p); err != nil {
 		return fmt.Errorf("add the sizes publisher: %w", err)
+	}
+	// The maintenance webhook (decision 87): the publisher only enqueues;
+	// the notifier, leader-only like it, sends.
+	if dir := r.cfg.MaintenanceWebhookDir; dir != "" {
+		n := notify.New(dir, mgr.GetLogger().WithName("maintenance-webhook"), maintenanceWebhookFailed(mgr.GetCache(), r.recorder))
+		p.notify = n.Enqueue
+		if err := mgr.Add(n); err != nil {
+			return fmt.Errorf("add the maintenance webhook: %w", err)
+		}
 	}
 	if err := mgr.Add(r.history); err != nil {
 		return fmt.Errorf("add the usage history writer: %w", err)
