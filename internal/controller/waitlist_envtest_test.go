@@ -7,8 +7,10 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/reservation"
 )
 
 // The waiting list on pool b (Part B): with its 40Gi devices taken, the
@@ -126,6 +128,35 @@ func TestWaitingListYoungerWaits(t *testing.T) {
 	assertNoClaim(t, young)
 }
 
+// TestWaitingListWakePassesOn (decision 81): a release wakes only the oldest
+// member of the pool's waiting lists; when it does not fit (an 80Gi request
+// while a 40Gi device frees), it passes the wake to the oldest member after
+// it that fits, which places at once, well before its own periodic look
+// (noCapacityRequeue): nobody is stranded behind a head that does not fit.
+func TestWaitingListWakePassesOn(t *testing.T) {
+	ns := newNamespace(t, true)
+	release := fillPoolB40(t, ns)
+	// Named in queue order too: two creations in one second order by name.
+	head := createAssignment(t, ns, "wlp-1-80", time.Hour, onPool(testPoolB, "80Gi"))
+	t.Cleanup(func() { releaseAssignment(t, head) })
+	waitForAssignment(t, head, "on the waiting list", OnWaitingList)
+	next := createAssignment(t, ns, "wlp-2-40", time.Hour, onPool(testPoolB, "40Gi"))
+	t.Cleanup(func() { releaseAssignment(t, next) })
+	waitPlace(t, next, 1, 1)
+
+	// Its own periodic look is noCapacityRequeue away: only the wake passed
+	// on by the head can place it sooner.
+	release()
+	waitForAssignmentWithin(t, noCapacityRequeue/3, next, "placed by the wake the head passed on", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.Phase == v1alpha1.PhasePending && hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonWaitingForAllocation)
+	})
+	if g, err := getAssignment(testCtx(t), head); err != nil {
+		t.Fatal(err)
+	} else if !OnWaitingList(g) {
+		t.Errorf("the head that does not fit left the list: %s", describe(g))
+	}
+}
+
 // TestWaitingListNotForQuota: a request over its team's quota while the pool
 // is full is refused (Failed, OverQuota) and never gets a place; the list
 // is unchanged.
@@ -148,6 +179,106 @@ func TestWaitingListNotForQuota(t *testing.T) {
 	} else if g.Status.Waiting == nil || *g.Status.Waiting != (v1alpha1.GPUReservationWaiting{Position: 1, Length: 1}) {
 		t.Errorf("the list moved for a request over quota: %s", describe(g))
 	}
+}
+
+// TestWaitingListBoundByTeamQuota (decision 80): a request joins the waiting
+// list only while what its team holds in the pool, plus its requests already
+// waiting in that list, plus this one, stays within the team's quota (the
+// portal's own rule, now the controller's for oc too). The one over is
+// refused for good (Failed, OverWaitingLimit) with no place; the members
+// keep theirs, and another team still joins.
+func TestWaitingListBoundByTeamQuota(t *testing.T) {
+	fillPoolB40(t, newNamespace(t, true))
+	team := newTeamName(t)
+	setTeamPools(t, team, teamPool(testPoolB, "80Gi"))
+	ns := namespaceOfTeam(t, team)
+	w1 := createAssignment(t, ns, "wlt-1", time.Hour, onPool(testPoolB, "40Gi"))
+	t.Cleanup(func() { releaseAssignment(t, w1) })
+	waitPlace(t, w1, 1, 1)
+	w2 := createAssignment(t, ns, "wlt-2", time.Hour, onPool(testPoolB, "40Gi"))
+	t.Cleanup(func() { releaseAssignment(t, w2) })
+	waitPlace(t, w2, 2, 2)
+
+	over := createAssignment(t, ns, "wlt-3", time.Hour, onPool(testPoolB, "40Gi"))
+	t.Cleanup(func() { releaseAssignment(t, over) })
+	if got := waitRefused(t, over, v1alpha1.ReasonOverWaitingLimit, "team "+team, "80Gi of 80Gi", "120Gi"); got.Status.Waiting != nil {
+		t.Errorf("a request over the waiting limit has a place: %+v", got.Status.Waiting)
+	}
+	stayOnList(t, "the members keep their places", w1, w2)
+
+	other := createAssignment(t, newNamespace(t, true), "wlt-other", time.Hour, onPool(testPoolB, "40Gi"))
+	t.Cleanup(func() { releaseAssignment(t, other) })
+	waitPlace(t, other, 3, 3)
+}
+
+// TestWaitingListCountPerTeam (decision 80): with waitingPerTeam 1, a team
+// without a quota has at most one request on the pool's waiting lists; the
+// second is refused for good (OverWaitingLimit) with a message naming the
+// setting.
+func TestWaitingListCountPerTeam(t *testing.T) {
+	fillPoolB40(t, newNamespace(t, true))
+	setWaitingPerTeam(t, "1", 1)
+	team := newTeamName(t)
+	setTeamPools(t, team, teamPool(testPoolB, ""))
+	ns := namespaceOfTeam(t, team)
+	w1 := createAssignment(t, ns, "wlc-1", time.Hour, onPool(testPoolB, "40Gi"))
+	t.Cleanup(func() { releaseAssignment(t, w1) })
+	waitPlace(t, w1, 1, 1)
+	over := createAssignment(t, ns, "wlc-2", time.Hour, onPool(testPoolB, "40Gi"))
+	t.Cleanup(func() { releaseAssignment(t, over) })
+	waitRefused(t, over, v1alpha1.ReasonOverWaitingLimit, "team "+team, "waitingPerTeam 1")
+	stayOnList(t, "the member keeps its place", w1)
+}
+
+// TestWaitingListMemberNotJudgedAgain (decision 80, review of #224): a
+// request that had a place on a waiting list is never judged by the bound
+// again, even after it left the list for a while (here its namespace's level
+// label removed and put back) and the bound was lowered meanwhile: both
+// members come back to the list, neither is refused.
+func TestWaitingListMemberNotJudgedAgain(t *testing.T) {
+	fillPoolB40(t, newNamespace(t, true))
+	team := newTeamName(t)
+	setTeamPools(t, team, teamPool(testPoolB, ""))
+	w1 := createAssignment(t, namespaceOfTeam(t, team), "wlj-1", time.Hour, onPool(testPoolB, "40Gi"))
+	t.Cleanup(func() { releaseAssignment(t, w1) })
+	waitPlace(t, w1, 1, 1)
+	ns := namespaceOfTeam(t, team)
+	w2 := createAssignment(t, ns, "wlj-2", time.Hour, onPool(testPoolB, "40Gi"))
+	t.Cleanup(func() { releaseAssignment(t, w2) })
+	// No fixed place: created in the same second, the two order by their
+	// random namespaces' names.
+	waitForAssignment(t, w2, "on the waiting list", OnWaitingList)
+
+	// The second's namespace loses its level and gets it back while the
+	// first stays on the list and the bound is lowered to one.
+	setWaitingPerTeam(t, "1", 1)
+	labelNamespace(t, ns, map[string]string{testTeamLabel: team})
+	waitForAssignment(t, w2, "off the list without a level", func(g *v1alpha1.GPUReservation) bool { return !OnWaitingList(g) })
+	labelNamespace(t, ns, map[string]string{testTeamLabel: team, testLevelLabel: testLevel})
+	got := waitForAssignment(t, w2, "back on the list, or refused", func(g *v1alpha1.GPUReservation) bool {
+		return OnWaitingList(g) || g.Status.Phase == v1alpha1.PhaseFailed
+	})
+	if !OnWaitingList(got) {
+		t.Fatalf("a former member was judged again: %s", describe(got))
+	}
+	stayOnList(t, "both keep a place", w1, w2)
+}
+
+// setWaitingPerTeam sets waitingPerTeam until the test ends and waits until
+// the controller reads it; the cleanup waits for the default.
+func setWaitingPerTeam(t *testing.T, value string, want int) {
+	t.Helper()
+	t.Cleanup(func() {
+		eventually(t, waitTimeout, "the controller reads no waiting limit", func(context.Context) (bool, string) {
+			got := testReconciler.teamPublisher.Settings().WaitingPerTeam
+			return got == 0, fmt.Sprint(got)
+		})
+	})
+	setParamKey(t, reservation.ParamWaitingPerTeam, value)
+	eventually(t, waitTimeout, "the controller reads waitingPerTeam "+value, func(context.Context) (bool, string) {
+		got := testReconciler.teamPublisher.Settings().WaitingPerTeam
+		return got == want, fmt.Sprint(got)
+	})
 }
 
 // waitKeptPlace waits until the reservation is still a member of the waiting

@@ -1172,6 +1172,15 @@ spec:
                   replace it. Absent while the reservation never stopped holding.
                 format: date-time
                 type: string
+              joinedWaitingListAt:
+                description: |-
+                  JoinedWaitingListAt is when the reservation first had a place on a
+                  waiting list. Set once by the controller and never cleared: a
+                  reservation that had a place is never judged again by the bound on a
+                  team's waiting requests (decision 80), whatever made it leave the list
+                  for a while. Absent while it never waited for capacity.
+                format: date-time
+                type: string
               model:
                 description: |-
                   Model is the product name of the allocated device, read from the
@@ -4774,14 +4783,6 @@ spec:
       + " to team " + variables.team + ": this reservation cannot be renewed; request
       a new one"'
     reason: Forbidden
-  - expression: '!variables.durationChanged || variables.durationValid'
-    message: spec.duration must be a positive duration such as 72h
-    messageExpression: '"spec.duration " + object.spec.duration + " is not a positive
-      duration such as 72h"'
-    reason: Forbidden
-  - expression: '!variables.memoryChanged || !has(object.spec.memory) || isQuantity(variables.memory)'
-    message: spec.memory is not a quantity, for example 40Gi
-    reason: Forbidden
   - expression: '!(variables.isCreate || variables.renewal) || (variables.maximumValid
       && variables.durationValid && duration(object.spec.duration) <= duration(variables.maximum))'
     message: 'spec.duration exceeds the maximum of this namespace''s service level,
@@ -4806,65 +4807,6 @@ spec:
     message: spec.pool names a pool the GPU portal does not offer
     messageExpression: '"spec.pool " + variables.pool + " is not offered; pools: "
       + variables.pools.join(", ")'
-    reason: Forbidden
-  - expression: '!variables.isCreate || variables.requester == "" || variables.isPortal
-      || variables.requester == request.userInfo.username'
-    message: spec.requester must be your own user name, or be left empty
-    messageExpression: '"spec.requester must be your own user name (" + request.userInfo.username
-      + ") or be left empty, not " + variables.requester'
-    reason: Forbidden
-  - expression: variables.isCreate || variables.isPortal || variables.requester ==
-      variables.oldRequester
-    message: spec.requester cannot be changed
-    messageExpression: '"spec.requester cannot be changed: keep it as \"" + variables.oldRequester
-      + "\""'
-    reason: Forbidden
-  - expression: |-
-      !variables.hadReleaseFinalizer || variables.keepsReleaseFinalizer || variables.isController || authorizer.group("opengpuaas.io").resource("gpureservations").subresource("finalizers")
-
-        .namespace(request.namespace).name(request.name).check("update").allowed()
-    message: the finalizer opengpuaas.io/release is managed by the GPU portal controller
-      and cannot be removed
-    reason: Forbidden
-  - expression: |-
-      variables.hadReleaseFinalizer || !variables.keepsReleaseFinalizer || variables.isController || authorizer.group("opengpuaas.io").resource("gpureservations").subresource("finalizers")
-
-        .namespace(request.namespace).name(request.name).check("update").allowed()
-    message: the finalizer opengpuaas.io/release is added by the GPU portal controller
-      only
-    reason: Forbidden
-  - expression: size(variables.addedForeignFinalizers) == 0 || variables.isController
-      || variables.isClusterAdmin
-    message: only the GPU portal controller or a cluster administrator adds a finalizer
-      to a GPUReservation
-    messageExpression: '"only the GPU portal controller or a cluster administrator
-      adds a finalizer to a GPUReservation: remove " + variables.addedForeignFinalizers.join(",
-      ")'
-    reason: Forbidden
-  - expression: '!has(object.metadata.ownerReferences) || size(object.metadata.ownerReferences)
-      <= 8 || (!variables.isCreate && has(oldObject.metadata.ownerReferences) && size(object.metadata.ownerReferences)
-      <= size(oldObject.metadata.ownerReferences))'
-    message: a GPUReservation has at most 8 owner references
-    reason: Forbidden
-  - expression: '!variables.approvalChanged || variables.isClusterAdmin || (!variables.isCreate
-      && variables.isPortal)'
-    message: only an administrator approves or refuses a Lifetime request, through
-      the portal
-    reason: Forbidden
-  - expression: '!variables.approvalChanged || variables.isPortal || !has(object.spec.approval)
-      || object.spec.approval.by == request.userInfo.username'
-    message: spec.approval.by must be your own user name
-    messageExpression: '"spec.approval.by must be your own user name (" + request.userInfo.username
-      + ")"'
-    reason: Forbidden
-  - expression: '!variables.reclaimSet || (!variables.isCreate && variables.isPortal)
-      || variables.isClusterAdmin'
-    message: the annotation opengpuaas.io/reclaim is set by an administrator through
-      the portal
-    reason: Forbidden
-  - expression: '!variables.reclaimRemoved || variables.isPortal || variables.isClusterAdmin'
-    message: the annotation opengpuaas.io/reclaim is removed by an administrator through
-      the portal
     reason: Forbidden
   variables:
   - expression: request.operation == "CREATE"
@@ -4891,34 +4833,11 @@ spec:
     name: oldTeam
   - expression: params.data.pools.split(",").map(p, p.trim()).filter(p, p != "")
     name: pools
-  - expression: 'has(object.spec.memory) ? string(object.spec.memory) : ""'
-    name: memory
-  - expression: 'variables.isCreate || variables.memory != (has(oldObject.spec.memory)
-      ? string(oldObject.spec.memory) : "")'
-    name: memoryChanged
   - expression: 'has(object.spec.pool) ? object.spec.pool : ""'
     name: pool
   - expression: 'variables.isCreate || variables.pool != (has(oldObject.spec.pool)
       ? oldObject.spec.pool : "")'
     name: poolChanged
-  - expression: 'has(object.spec.requester) ? object.spec.requester : ""'
-    name: requester
-  - expression: '!variables.isCreate && has(oldObject.spec.requester) ? oldObject.spec.requester
-      : ""'
-    name: oldRequester
-  - expression: request.userInfo.username == params.data.portalServiceAccount
-    name: isPortal
-  - expression: request.userInfo.username == params.data.controllerServiceAccount
-    name: isController
-  - expression: '!variables.isCreate && has(oldObject.metadata.finalizers) && "opengpuaas.io/release"
-      in oldObject.metadata.finalizers'
-    name: hadReleaseFinalizer
-  - expression: has(object.metadata.finalizers) && "opengpuaas.io/release" in object.metadata.finalizers
-    name: keepsReleaseFinalizer
-  - expression: 'has(object.metadata.finalizers) ? object.metadata.finalizers.filter(f,
-      f != "opengpuaas.io/release" && (variables.isCreate || !has(oldObject.metadata.finalizers)
-      || !(f in oldObject.metadata.finalizers))) : []'
-    name: addedForeignFinalizers
   - expression: 'has(namespaceObject.metadata.labels) && "levelLabel" in params.data
       && params.data.levelLabel in namespaceObject.metadata.labels ? namespaceObject.metadata.labels[params.data.levelLabel]
       : ""'
@@ -4969,19 +4888,6 @@ spec:
       != has(oldObject.spec.approval) || (has(object.spec.approval) && object.spec.approval
       != oldObject.spec.approval)'
     name: approvalChanged
-  - expression: authorizer.group("rbac.authorization.k8s.io").resource("clusterroles").check("escalate").allowed()
-    name: isClusterAdmin
-  - expression: '"opengpuaas.io/reclaim"'
-    name: reclaimKey
-  - expression: has(object.metadata.annotations) && variables.reclaimKey in object.metadata.annotations
-      && (variables.isCreate || !has(oldObject.metadata.annotations) || !(variables.reclaimKey
-      in oldObject.metadata.annotations) || oldObject.metadata.annotations[variables.reclaimKey]
-      != object.metadata.annotations[variables.reclaimKey])
-    name: reclaimSet
-  - expression: '!variables.isCreate && has(oldObject.metadata.annotations) && variables.reclaimKey
-      in oldObject.metadata.annotations && !(has(object.metadata.annotations) && variables.reclaimKey
-      in object.metadata.annotations)'
-    name: reclaimRemoved
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
@@ -5087,6 +4993,150 @@ spec:
     name: cardsPerNode
   - expression: "8"
     name: maxWholeCards
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: gpureservation-static-policy
+  namespace: opengpuaas
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups:
+      - opengpuaas.io
+      apiVersions:
+      - '*'
+      operations:
+      - CREATE
+      - UPDATE
+      resources:
+      - gpureservations
+  validations:
+  - expression: '!variables.durationChanged || variables.durationValid'
+    message: spec.duration must be a positive duration such as 72h
+    messageExpression: '"spec.duration " + object.spec.duration + " is not a positive
+      duration such as 72h"'
+    reason: Forbidden
+  - expression: '!variables.memoryChanged || !has(object.spec.memory) || isQuantity(variables.memory)'
+    message: spec.memory is not a quantity, for example 40Gi
+    reason: Forbidden
+  - expression: '!variables.isCreate || variables.requester == "" || variables.isPortal
+      || variables.requester == request.userInfo.username'
+    message: spec.requester must be your own user name, or be left empty
+    messageExpression: '"spec.requester must be your own user name (" + request.userInfo.username
+      + ") or be left empty, not " + variables.requester'
+    reason: Forbidden
+  - expression: variables.isCreate || variables.isPortal || variables.requester ==
+      variables.oldRequester
+    message: spec.requester cannot be changed
+    messageExpression: '"spec.requester cannot be changed: keep it as \"" + variables.oldRequester
+      + "\""'
+    reason: Forbidden
+  - expression: |-
+      !variables.hadReleaseFinalizer || variables.keepsReleaseFinalizer || variables.isController || authorizer.group("opengpuaas.io").resource("gpureservations").subresource("finalizers")
+
+        .namespace(request.namespace).name(request.name).check("update").allowed()
+    message: the finalizer opengpuaas.io/release is managed by the GPU portal controller
+      and cannot be removed
+    reason: Forbidden
+  - expression: |-
+      variables.hadReleaseFinalizer || !variables.keepsReleaseFinalizer || variables.isController || authorizer.group("opengpuaas.io").resource("gpureservations").subresource("finalizers")
+
+        .namespace(request.namespace).name(request.name).check("update").allowed()
+    message: the finalizer opengpuaas.io/release is added by the GPU portal controller
+      only
+    reason: Forbidden
+  - expression: size(variables.addedForeignFinalizers) == 0 || variables.isController
+      || variables.isClusterAdmin
+    message: only the GPU portal controller or a cluster administrator adds a finalizer
+      to a GPUReservation
+    messageExpression: '"only the GPU portal controller or a cluster administrator
+      adds a finalizer to a GPUReservation: remove " + variables.addedForeignFinalizers.join(",
+      ")'
+    reason: Forbidden
+  - expression: '!has(object.metadata.ownerReferences) || size(object.metadata.ownerReferences)
+      <= 8 || (!variables.isCreate && has(oldObject.metadata.ownerReferences) && size(object.metadata.ownerReferences)
+      <= size(oldObject.metadata.ownerReferences))'
+    message: a GPUReservation has at most 8 owner references
+    reason: Forbidden
+  - expression: '!variables.approvalChanged || variables.isClusterAdmin || (!variables.isCreate
+      && variables.isPortal)'
+    message: only an administrator approves or refuses a Lifetime request, through
+      the portal
+    reason: Forbidden
+  - expression: '!variables.approvalChanged || variables.isPortal || !has(object.spec.approval)
+      || object.spec.approval.by == request.userInfo.username'
+    message: spec.approval.by must be your own user name
+    messageExpression: '"spec.approval.by must be your own user name (" + request.userInfo.username
+      + ")"'
+    reason: Forbidden
+  - expression: '!variables.reclaimSet || (!variables.isCreate && variables.isPortal)
+      || variables.isClusterAdmin'
+    message: the annotation opengpuaas.io/reclaim is set by an administrator through
+      the portal
+    reason: Forbidden
+  - expression: '!variables.reclaimRemoved || variables.isPortal || variables.isClusterAdmin'
+    message: the annotation opengpuaas.io/reclaim is removed by an administrator through
+      the portal
+    reason: Forbidden
+  variables:
+  - expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
+    name: controllerServiceAccount
+  - expression: '"system:serviceaccount:opengpuaas:opengpuaas-portal"'
+    name: portalServiceAccount
+  - expression: request.operation == "CREATE"
+    name: isCreate
+  - expression: request.userInfo.username == variables.portalServiceAccount
+    name: isPortal
+  - expression: request.userInfo.username == variables.controllerServiceAccount
+    name: isController
+  - expression: variables.isCreate || has(object.spec.duration) != has(oldObject.spec.duration)
+      || (has(object.spec.duration) && object.spec.duration != oldObject.spec.duration)
+    name: durationChanged
+  - expression: has(object.spec.duration) && object.spec.duration.matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$')
+      && duration(object.spec.duration) > duration('0s')
+    name: durationValid
+  - expression: 'has(object.spec.memory) ? string(object.spec.memory) : ""'
+    name: memory
+  - expression: 'variables.isCreate || variables.memory != (has(oldObject.spec.memory)
+      ? string(oldObject.spec.memory) : "")'
+    name: memoryChanged
+  - expression: 'has(object.spec.requester) ? object.spec.requester : ""'
+    name: requester
+  - expression: '!variables.isCreate && has(oldObject.spec.requester) ? oldObject.spec.requester
+      : ""'
+    name: oldRequester
+  - expression: '!variables.isCreate && has(oldObject.metadata.finalizers) && "opengpuaas.io/release"
+      in oldObject.metadata.finalizers'
+    name: hadReleaseFinalizer
+  - expression: has(object.metadata.finalizers) && "opengpuaas.io/release" in object.metadata.finalizers
+    name: keepsReleaseFinalizer
+  - expression: 'has(object.metadata.finalizers) ? object.metadata.finalizers.filter(f,
+      f != "opengpuaas.io/release" && (variables.isCreate || !has(oldObject.metadata.finalizers)
+      || !(f in oldObject.metadata.finalizers))) : []'
+    name: addedForeignFinalizers
+  - expression: 'variables.isCreate ? has(object.spec.approval) : has(object.spec.approval)
+      != has(oldObject.spec.approval) || (has(object.spec.approval) && object.spec.approval
+      != oldObject.spec.approval)'
+    name: approvalChanged
+  - expression: authorizer.group("rbac.authorization.k8s.io").resource("clusterroles").check("escalate").allowed()
+    name: isClusterAdmin
+  - expression: '"opengpuaas.io/reclaim"'
+    name: reclaimKey
+  - expression: has(object.metadata.annotations) && variables.reclaimKey in object.metadata.annotations
+      && (variables.isCreate || !has(oldObject.metadata.annotations) || !(variables.reclaimKey
+      in oldObject.metadata.annotations) || oldObject.metadata.annotations[variables.reclaimKey]
+      != object.metadata.annotations[variables.reclaimKey])
+    name: reclaimSet
+  - expression: '!variables.isCreate && has(oldObject.metadata.annotations) && variables.reclaimKey
+      in oldObject.metadata.annotations && !(has(object.metadata.annotations) && variables.reclaimKey
+      in object.metadata.annotations)'
+    name: reclaimRemoved
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
@@ -5504,8 +5554,8 @@ spec:
         authorizer.group("admissionregistration.k8s.io").resource("validatingadmissionpolicies")
           .name("gpureservation-policy").check("update").allowed())
     message: 'the GPU portal policy parameters cannot be deleted: without them every
-      GPUReservation create and update is refused. Whoever may change them and must
-      remove them labels the ConfigMap opengpuaas.io/allow-delete=true first'
+      GPUReservation create is refused. Whoever may change them and must remove them
+      labels the ConfigMap opengpuaas.io/allow-delete=true first'
     reason: Forbidden
   - expression: |-
       request.operation == "DELETE" || authorizer.group("admissionregistration.k8s.io").resource("validatingadmissionpolicies")
@@ -5696,10 +5746,48 @@ metadata:
   name: gpureservation-policy
   namespace: opengpuaas
 spec:
+  matchResources:
+    resourceRules:
+    - apiGroups:
+      - opengpuaas.io
+      apiVersions:
+      - '*'
+      operations:
+      - CREATE
+      resources:
+      - gpureservations
   paramRef:
     name: opengpuaas-policy-params
     namespace: opengpuaas
     parameterNotFoundAction: Deny
+  policyName: gpureservation-policy
+  validationActions:
+  - Deny
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: gpureservation-policy-updates
+  namespace: opengpuaas
+spec:
+  matchResources:
+    resourceRules:
+    - apiGroups:
+      - opengpuaas.io
+      apiVersions:
+      - '*'
+      operations:
+      - UPDATE
+      resources:
+      - gpureservations
+  paramRef:
+    name: opengpuaas-policy-params
+    namespace: opengpuaas
+    parameterNotFoundAction: Allow
   policyName: gpureservation-policy
   validationActions:
   - Deny
@@ -5718,6 +5806,20 @@ spec:
     parameterNotFoundAction: Allow
     selector: {}
   policyName: gpureservation-pool-policy
+  validationActions:
+  - Deny
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: gpureservation-static-policy
+  namespace: opengpuaas
+spec:
+  policyName: gpureservation-static-policy
   validationActions:
   - Deny
 ---
