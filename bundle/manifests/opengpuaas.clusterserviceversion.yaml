@@ -374,6 +374,7 @@ spec:
           - ""
           resourceNames:
           - opengpuaas-controller
+          - opengpuaas-metrics-scraper
           - opengpuaas-portal
           - opengpuaas-proxy
           resources:
@@ -381,6 +382,37 @@ spec:
           verbs:
           - get
           - patch
+        - apiGroups:
+          - ""
+          resources:
+          - secrets
+          verbs:
+          - create
+        - apiGroups:
+          - ""
+          resourceNames:
+          - opengpuaas-metrics-scraper-token
+          resources:
+          - secrets
+          verbs:
+          - delete
+        - apiGroups:
+          - ""
+          resourceNames:
+          - opengpuaas-metrics-scraper
+          resources:
+          - serviceaccounts
+          verbs:
+          - delete
+        - apiGroups:
+          - rbac.authorization.k8s.io
+          resourceNames:
+          - prometheus-k8s
+          resources:
+          - roles
+          - rolebindings
+          verbs:
+          - delete
         - apiGroups:
           - ""
           resourceNames:
@@ -692,6 +724,15 @@ spec:
           - validatingadmissionpolicybindings
           verbs:
           - get
+          - patch
+        - apiGroups:
+          - admissionregistration.k8s.io
+          resourceNames:
+          - operator-restrictions-secrets
+          resources:
+          - validatingadmissionpolicies
+          - validatingadmissionpolicybindings
+          verbs:
           - patch
         - apiGroups:
           - admissionregistration.k8s.io

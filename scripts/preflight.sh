@@ -1378,6 +1378,9 @@ if [ -n "$rendered" ]; then
     /^kind: Namespace$/ {k=1; next}
     k && /^  name:/ {print $2; exit}')"
 fi
+# The monitoring mode (decision 84): user-workload when the overlay has
+# deploy/components/user-workload-monitoring (checks 11 and 12).
+monitoring="$(printf '%s\n' "$rendered" | awk '/^---$/ {k=0} /^kind: Namespace$/ {k=1} k && /^    opengpuaas\.io\/monitoring: / {print $2; exit}')"
 if [ -n "$ns" ]; then
   if oc get namespace "$ns" >/dev/null 2>&1; then
     found="$(oc -n "$ns" get deployments -o name 2>/dev/null | tr '\n' ' ')"
@@ -1416,8 +1419,57 @@ fi
 # platform Prometheus prometheus-k8s in openshift-monitoring. A warning only:
 # without it the install works, nothing is scraped, and the overlay's
 # ServiceMonitors fail to apply if their API is missing.
+# With deploy/components/user-workload-monitoring (decision 84), the
+# user-workload Prometheus scrapes instead, and these FAIL:
+#  a. user workload monitoring is not enabled (enableUserWorkload: true in
+#     openshift-monitoring/cluster-monitoring-config) or its Prometheus
+#     openshift-user-workload-monitoring/user-workload does not exist yet;
+#  b. the namespace, when it exists, carries openshift.io/cluster-monitoring=true
+#     (a WARN under install.sh, which removes it) or
+#     openshift.io/user-monitoring=false: user workload monitoring ignores it;
+#  c. the scraper's token Secret, when it exists, holds no token (its length
+#     is read, never the token); a WARN while it does not exist yet.
 mon_api="$(oc api-resources --api-group=monitoring.coreos.com -o name 2>/dev/null)"
-if ! printf '%s\n' "$mon_api" | grep -q '^servicemonitors\.'; then
+if [ "$monitoring" = user-workload ]; then
+  uwm_why=""
+  uwm_cfg="$(oc -n openshift-monitoring get configmap cluster-monitoring-config -o 'jsonpath={.data.config\.yaml}' 2>/dev/null | tr -d '\r')"
+  if ! printf '%s\n' "$uwm_cfg" | grep -Eq '^enableUserWorkload:[[:space:]]*true[[:space:]]*$'; then
+    uwm_why="enableUserWorkload is not true in the ConfigMap openshift-monitoring/cluster-monitoring-config, or it cannot be read"
+  elif ! oc -n openshift-user-workload-monitoring get prometheus user-workload -o name >/dev/null 2>&1; then
+    uwm_why="no Prometheus openshift-user-workload-monitoring/user-workload yet (or not readable): it starts a few minutes after enableUserWorkload is set"
+  fi
+  if [ -n "$uwm_why" ]; then
+    fail "user workload monitoring is not enabled ($uwm_why): the overlay has deploy/components/user-workload-monitoring, so nothing would scrape the controller and the portal. A cluster administrator enables it once: oc -n openshift-monitoring edit configmap cluster-monitoring-config, with enableUserWorkload: true in data.config.yaml (create the ConfigMap if it does not exist; docs/install.md, \"Monitoring\")"
+  else
+    pass "user workload monitoring enabled (Prometheus openshift-user-workload-monitoring/user-workload); it scrapes the controller and the portal"
+  fi
+  if [ -n "$ns" ] && oc get namespace "$ns" >/dev/null 2>&1; then
+    uwm_ns="$(oc get namespace "$ns" -o 'jsonpath=platform={.metadata.labels.openshift\.io/cluster-monitoring} user={.metadata.labels.openshift\.io/user-monitoring}' 2>/dev/null | tr -d '\r')"
+    uwm_bad=0
+    case "$uwm_ns" in
+      *"platform=true "*)
+        uwm_bad=1
+        if [ "${PREFLIGHT_INSTALLING:-0}" = 1 ]; then
+          warn "namespace $ns carries openshift.io/cluster-monitoring=true, which user workload monitoring ignores: install.sh removes it"
+        else
+          fail "namespace $ns carries openshift.io/cluster-monitoring=true, reserved for platform namespaces: user workload monitoring ignores it. Remove it (oc label namespace $ns openshift.io/cluster-monitoring-), or run scripts/install.sh, which does"
+        fi ;;
+    esac
+    case "$uwm_ns" in
+      *"user=false") uwm_bad=1; fail "namespace $ns carries openshift.io/user-monitoring=false: user workload monitoring ignores it. Remove the label (oc label namespace $ns openshift.io/user-monitoring-)" ;;
+    esac
+    [ "$uwm_bad" -eq 0 ] && pass "namespace $ns is scraped by user workload monitoring (no platform label, not opted out)"
+    # The token, by its length only: it never reaches the output.
+    uwm_sec=opengpuaas-metrics-scraper-token
+    if ! oc -n "$ns" get secret "$uwm_sec" -o name >/dev/null 2>&1; then
+      warn "the scraper's token Secret $ns/$uwm_sec does not exist yet (the install creates it): run the preflight again after the install"
+    elif [ "$(oc -n "$ns" get secret "$uwm_sec" -o 'jsonpath={.data.token}' 2>/dev/null | wc -c | tr -d ' ')" -gt 0 ]; then
+      pass "the scraper's token Secret $ns/$uwm_sec holds a token"
+    else
+      fail "the scraper's token Secret $ns/$uwm_sec holds no token: the token controller has not filled it, so the user-workload Prometheus cannot scrape (oc -n $ns describe secret $uwm_sec)"
+    fi
+  fi
+elif ! printf '%s\n' "$mon_api" | grep -q '^servicemonitors\.'; then
   warn "the ServiceMonitor API (monitoring.coreos.com) is not served: no monitoring stack; the overlay's ServiceMonitors will not apply, remove deploy/base/monitoring from it"
 elif oc -n openshift-monitoring get prometheus k8s -o name >/dev/null 2>&1; then
   pass "platform monitoring present (Prometheus openshift-monitoring/k8s); it scrapes the controller and the portal"
@@ -1430,14 +1482,19 @@ fi
 # ServiceMonitors, PodMonitors and PrometheusRules from it, and the
 # ClusterRoles admin and edit may create those: whoever holds them there can
 # make the platform Prometheus send its ServiceAccount token to a target of
-# their choosing. Only cluster administrators may hold them in it.
+# their choosing. Only cluster administrators may hold them in it. With user
+# workload monitoring (decision 84) the platform token is out of reach, and
+# the warning names what admin and edit give there instead: a read of the
+# scraper's token Secret.
 if [ -n "$ns" ] && oc get namespace "$ns" >/dev/null 2>&1; then
   rb="$(oc -n "$ns" get rolebindings -o 'jsonpath={range .items[?(@.roleRef.kind=="ClusterRole")]}{.roleRef.name}{" "}{.metadata.name}{":"}{range .subjects[*]}{" "}{.kind}{"/"}{.name}{end}{"\n"}{end}' 2>/dev/null)"
   if [ $? -ne 0 ]; then
     warn "cannot list the RoleBindings of namespace $ns to check who holds admin or edit in it"
   else
     writers="$(printf '%s\n' "$rb" | tr -d '\r' | awk '($1 == "admin" || $1 == "edit") && NF > 2 {$1 = $1 " via"; print}' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
-    if [ -n "$writers" ]; then
+    if [ -n "$writers" ] && [ "$monitoring" = user-workload ]; then
+      warn "namespace $ns grants admin or edit ($writers): they can read the scraper's token Secret opengpuaas-metrics-scraper-token (whose only right is get on /metrics) and create monitoring objects the user-workload Prometheus loads; keep the namespace dedicated and these roles with cluster administrators"
+    elif [ -n "$writers" ]; then
       warn "namespace $ns grants admin or edit ($writers): the cluster-monitoring label lets them make the platform Prometheus send its token to a target they choose; keep the namespace dedicated and these roles with cluster administrators"
     else
       pass "no RoleBinding grants admin or edit in namespace $ns"

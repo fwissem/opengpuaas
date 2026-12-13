@@ -116,7 +116,7 @@ func TestGrantedRulesAreGranted(t *testing.T) {
 
 // TestOperatorRulesAreNarrow pins what the operator may not hold: no
 // wildcard but the verb * on gpureservations, no escalate, bind or
-// impersonate, Secrets only by name and only get, no CRD rights (OLM owns
+// impersonate, no read of a Secret but the OAuth client's (by name), no CRD rights (OLM owns
 // the CRDs), no deletecollection.
 func TestOperatorRulesAreNarrow(t *testing.T) {
 	rules, err := OperatorRules()
@@ -140,9 +140,15 @@ func TestOperatorRulesAreNarrow(t *testing.T) {
 		if slices.Contains(r.APIGroups, "apiextensions.k8s.io") {
 			t.Errorf("CRD rights in %+v", r)
 		}
+		// Secrets: get on the OAuth client Secret by name; create, which RBAC
+		// cannot narrow, and delete by name of the scraper's token Secret
+		// (decision 84), never read.
 		if slices.Contains(r.Resources, "secrets") {
-			if !slices.Equal(r.Verbs, []string{"get"}) || !slices.Equal(r.ResourceNames, []string{DefaultOAuthClientSecret}) {
-				t.Errorf("Secrets rule %+v, want get on %s only", r, DefaultOAuthClientSecret)
+			getOAuth := slices.Equal(r.Verbs, []string{"get"}) && slices.Equal(r.ResourceNames, []string{DefaultOAuthClientSecret})
+			create := slices.Equal(r.Verbs, []string{"create"}) && len(r.ResourceNames) == 0
+			deleteToken := slices.Equal(r.Verbs, []string{"delete"}) && slices.Equal(r.ResourceNames, []string{MetricsScraperSecret})
+			if !slices.Equal(r.Resources, []string{"secrets"}) || !(getOAuth || create || deleteToken) {
+				t.Errorf("Secrets rule %+v, want get on %s, create, or delete on %s only", r, DefaultOAuthClientSecret, MetricsScraperSecret)
 			}
 		}
 		for _, v := range r.Verbs {
@@ -187,7 +193,12 @@ func TestOwnRulesGolden(t *testing.T) {
 		rule("", strs("namespaces", "serviceaccounts", "services", "configmaps"), strs("create")),
 		rule("", strs("namespaces"), strs("delete"), "opengpuaas"),
 		rule("", strs("namespaces"), strs("patch")),
-		rule("", strs("serviceaccounts"), strs("get", "patch"), "opengpuaas-controller", "opengpuaas-portal", "opengpuaas-proxy"),
+		rule("", strs("serviceaccounts"), strs("get", "patch"), "opengpuaas-controller", "opengpuaas-metrics-scraper", "opengpuaas-portal", "opengpuaas-proxy"),
+		// Decision 84: the user workload monitoring mode and its switch.
+		rule("", strs("secrets"), strs("create")),
+		rule("", strs("secrets"), strs("delete"), "opengpuaas-metrics-scraper-token"),
+		rule("", strs("serviceaccounts"), strs("delete"), "opengpuaas-metrics-scraper"),
+		rule("rbac.authorization.k8s.io", strs("roles", "rolebindings"), strs("delete"), "prometheus-k8s"),
 		rule("", strs("services"), strs("patch"), "opengpuaas", "opengpuaas-controller-metrics", "opengpuaas-portal", "opengpuaas-portal-metrics"),
 		rule("", strs("configmaps"), strs("patch"), "opengpuaas-policy-params", "opengpuaas-portal-config"),
 		rule("", strs("configmaps"), strs("get")),
@@ -219,6 +230,7 @@ func TestOwnRulesGolden(t *testing.T) {
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicybindings"), strs("get", "patch", "delete"), bindings...),
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies"), strs("update"), "gpureservation-policy"),
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "patch"), "opengpuaas-write-protection"),
+		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("patch"), "operator-restrictions-secrets"),
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "delete"), "portal-namespace-protection", "portal-quota-protection"),
 		rule("oauth.openshift.io", strs("oauthclients"), strs("create")),
 		rule("oauth.openshift.io", strs("oauthclients"), strs("get", "patch", "delete"), "opengpuaas"),

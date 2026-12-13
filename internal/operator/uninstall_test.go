@@ -127,6 +127,8 @@ func (f *fakeKube) Apply(_ context.Context, u *unstructured.Unstructured) error 
 
 func (f *fakeKube) Create(context.Context, client.Object) error { return nil }
 
+func (f *fakeKube) Patch(context.Context, client.Object, client.Patch) error { return nil }
+
 func (f *fakeKube) Delete(_ context.Context, obj client.Object, opts ...client.DeleteOption) error {
 	kind := obj.GetObjectKind().GroupVersionKind().Kind
 	switch obj.(type) {
