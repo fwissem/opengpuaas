@@ -144,6 +144,10 @@ func (r *GPUReservationReconciler) observe(ctx context.Context, ga *v1alpha1.GPU
 		o.Holding = c.Status == metav1.ConditionTrue
 		o.HeldSince = c.LastTransitionTime.Time
 		o.Released = c.Status == metav1.ConditionFalse && c.Reason == v1alpha1.ReasonWaitingForClaimDeletion
+		o.Retaken = o.Holding && c.Reason == v1alpha1.ReasonClaimInUse
+	}
+	if e := ga.Status.HoldEndedAt; e != nil {
+		o.HoldEndedAt = e.Time
 	}
 	if u := ga.Status.Usage; u != nil {
 		s := u.GPUSeconds
@@ -256,7 +260,10 @@ func (r *GPUReservationReconciler) billBeforeRelease(ctx context.Context, ga *v1
 	// Its wait is for the next weight: not a gate here.
 	_, billErr := r.bill(ctx, ga, ns)
 	rec, found, readErr := be.record(ctx, ga.UID)
-	if n := len(rec.Intervals); readErr == nil && found && n > 0 && rec.Intervals[n-1].Open() {
+	// An open interval that started before this hold is an earlier hold's,
+	// whose close was missed (decision 78), not this one's.
+	held := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved).LastTransitionTime.UTC().Truncate(time.Second)
+	if n := len(rec.Intervals); readErr == nil && found && n > 0 && rec.Intervals[n-1].Open() && !held.After(rec.Intervals[n-1].Start) {
 		if billErr != nil {
 			log.Error(billErr, "the billing record could not be brought up to date before the release; its hold is open in it, "+
 				"so the release goes on and the close follows at the stored end", "assignment", ga.Name, "namespace", ga.Namespace)
@@ -310,6 +317,32 @@ func (r *GPUReservationReconciler) holdNotRecorded(ctx context.Context, ga *v1al
 		"assignment", ga.Name, "namespace", ga.Namespace, "reason", reason)
 	r.recorder.Event(ga, corev1.EventTypeWarning, eventBillingHoldNotRecorded, msg)
 	billingHoldNotRecorded.WithLabelValues(reason).Inc()
+}
+
+// earlierEnd is status.holdEndedAt of orig when the hold orig shows ends in
+// ga while the record still has an earlier hold open, its close missed in
+// a store outage (decision 78): the end of this hold must not replace it,
+// or the record would close the earlier interval here and bill the time
+// between the two holds. The record then closes it at the earlier end and
+// this hold is not recorded. nil otherwise, and while the record cannot be
+// read.
+func (r *GPUReservationReconciler) earlierEnd(ctx context.Context, orig, ga *v1alpha1.GPUReservation) *metav1.Time {
+	held := meta.FindStatusCondition(orig.Status.Conditions, v1alpha1.ConditionReserved)
+	kept, be := orig.Status.HoldEndedAt, r.backend()
+	if be == nil || kept == nil || held == nil || held.Status != metav1.ConditionTrue ||
+		meta.IsStatusConditionTrue(ga.Status.Conditions, v1alpha1.ConditionReserved) {
+		return nil
+	}
+	rec, found, err := be.record(ctx, ga.UID)
+	n := len(rec.Intervals)
+	if err != nil || !found || n == 0 || !rec.Intervals[n-1].Open() {
+		return nil
+	}
+	start := rec.Intervals[n-1].Start
+	if !held.LastTransitionTime.UTC().Truncate(time.Second).After(start) || kept.UTC().Truncate(time.Second).Before(start) {
+		return nil // the open interval is this hold's, or the kept end is older than it
+	}
+	return kept.DeepCopy()
 }
 
 // holdReasonText is the reason of metricBillingHoldNotRecorded in words.

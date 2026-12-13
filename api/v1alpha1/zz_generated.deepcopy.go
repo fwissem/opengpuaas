@@ -474,6 +474,10 @@ func (in *GPUReservationStatus) DeepCopyInto(out *GPUReservationStatus) {
 		in, out := &in.PodsStopAt, &out.PodsStopAt
 		*out = (*in).DeepCopy()
 	}
+	if in.HoldEndedAt != nil {
+		in, out := &in.HoldEndedAt, &out.HoldEndedAt
+		*out = (*in).DeepCopy()
+	}
 	if in.Consumers != nil {
 		in, out := &in.Consumers, &out.Consumers
 		*out = make([]string, len(*in))

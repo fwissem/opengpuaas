@@ -944,6 +944,172 @@ func billingAllocationLost(t *testing.T, store billing.Store) {
 	}
 }
 
+// TestBillingMissedClose (decision 78): the allocation is lost while the
+// store refuses writes and the reservation is placed again before the
+// retry, with or without a restart in between. The earlier interval closes
+// at the stored end of its hold (status.holdEndedAt), AllocationLost; the
+// time between the two holds is not billed; the new hold opens at its start.
+func TestBillingMissedClose(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restart %v", restart), func(t *testing.T) {
+			faulty := &faultyStore{Store: &billing.Memory{}}
+			useBillingStore(t, faulty)
+			ga := reserve(t, createAssignment(t, newNamespace(t, true), "missed", time.Hour))
+			start := transition(t, ga, v1alpha1.ConditionReserved)
+			waitForRecord(t, faulty, ga, "one open interval", intervals(1, true))
+
+			faulty.failPuts.Store(true)
+			nextSecond()
+			updateClaimStatus(t, ga, func(c *resourcev1.ResourceClaim) { c.Status.Allocation, c.Status.ReservedFor = nil, nil })
+			pending := waitForAssignment(t, ga, "pending again", func(g *v1alpha1.GPUReservation) bool {
+				return g.Status.Phase == v1alpha1.PhasePending
+			})
+			lost := transition(t, pending, v1alpha1.ConditionReserved)
+			if restart {
+				restartManager(t)
+				useBillingStore(t, faulty)
+			}
+			nextSecond()
+			again := reserve(t, ga)
+			placed := transition(t, again, v1alpha1.ConditionReserved)
+			if e := again.Status.HoldEndedAt; e == nil || !e.Time.UTC().Equal(lost) {
+				t.Errorf("status.holdEndedAt %v, want %s kept after the new placement", e, lost)
+			}
+			faulty.failPuts.Store(false)
+
+			var rec billing.Record
+			eventually(t, waitTimeout+billingRetry, "two intervals, the second open", func(ctx context.Context) (bool, string) {
+				r, _, err := faulty.Get(ctx, ga.UID)
+				rec = r
+				return err == nil && intervals(2, true)(r), fmt.Sprintf("%+v (err %v)", r, err)
+			})
+			first, second := rec.Intervals[0], rec.Intervals[1]
+			if !first.Start.Equal(start) || !first.End.Equal(lost) || first.CloseReason != v1alpha1.UsageCloseAllocationLost {
+				t.Errorf("first interval %+v, want [%s, %s) AllocationLost", first, start, lost)
+			}
+			if !second.Start.Equal(placed) || !placed.After(lost) {
+				t.Errorf("second interval %+v, want from %s, after the loss at %s", second, placed, lost)
+			}
+		})
+	}
+}
+
+// loseAndPlaceAgain loses the allocation of ga, then places it again, a
+// second apart each, and returns the stored end and the new start.
+func loseAndPlaceAgain(t *testing.T, ga *v1alpha1.GPUReservation) (lost, placed time.Time) {
+	t.Helper()
+	nextSecond()
+	updateClaimStatus(t, ga, func(c *resourcev1.ResourceClaim) { c.Status.Allocation, c.Status.ReservedFor = nil, nil })
+	pending := waitForAssignment(t, ga, "pending again", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.Phase == v1alpha1.PhasePending
+	})
+	lost = transition(t, pending, v1alpha1.ConditionReserved)
+	nextSecond()
+	return lost, transition(t, reserve(t, ga), v1alpha1.ConditionReserved)
+}
+
+// TestBillingMissedCloseTwoTransitions (decision 78): a second transition
+// of Reserved in the same store outage. The release waits for the record
+// (within its grace) instead of taking the earlier hold's open interval for
+// its own; past the grace, or on a second loss, the earlier end is kept in
+// status.holdEndedAt, the earlier interval closes there and the later hold
+// is reported as not recorded: the time between the holds is never billed.
+func TestBillingMissedCloseTwoTransitions(t *testing.T) {
+	setup := func(t *testing.T, grace time.Duration) (*faultyStore, *v1alpha1.GPUReservation, time.Time) {
+		faulty := &faultyStore{Store: &billing.Memory{}}
+		useGraceStore(t, faulty, grace)
+		ga := reserve(t, createAssignment(t, newNamespace(t, true), "twice", time.Hour))
+		start := transition(t, ga, v1alpha1.ConditionReserved)
+		waitForRecord(t, faulty, ga, "one open interval", intervals(1, true))
+		faulty.failPuts.Store(true)
+		return faulty, ga, start
+	}
+	endedRecord := func(t *testing.T, store billing.Store, ga *v1alpha1.GPUReservation) billing.Record {
+		t.Helper()
+		var rec billing.Record
+		eventually(t, waitTimeout+billingRetry, "the record ended", func(ctx context.Context) (bool, string) {
+			r, _, err := store.Get(ctx, ga.UID)
+			rec = r
+			return err == nil && r.Ended(), fmt.Sprintf("%+v (err %v)", r, err)
+		})
+		return rec
+	}
+
+	t.Run("released, the store back within the grace", func(t *testing.T) {
+		faulty, ga, start := setup(t, time.Hour)
+		lost, placed := loseAndPlaceAgain(t, ga)
+		let := holdAssignment(t, ga)
+		if err := k8sClient.Delete(testCtx(t), ga); err != nil {
+			t.Fatalf("delete: %v", err)
+		}
+		time.Sleep(2 * time.Second)
+		if g, err := getAssignment(testCtx(t), ga); err != nil || !meta.IsStatusConditionTrue(g.Status.Conditions, v1alpha1.ConditionReserved) {
+			t.Fatalf("the end was published while the record still had the earlier hold open: %v %s", err, describe(g))
+		}
+		faulty.failPuts.Store(false)
+		poke(t, ga)
+		released := waitForReleased(t, ga)
+		end := transition(t, released, v1alpha1.ConditionReserved)
+		let()
+		rec := endedRecord(t, faulty, ga)
+		if len(rec.Intervals) != 2 || !rec.Intervals[0].Start.Equal(start) || !rec.Intervals[0].End.Equal(lost) ||
+			rec.Intervals[0].CloseReason != v1alpha1.UsageCloseAllocationLost ||
+			!rec.Intervals[1].Start.Equal(placed) || !rec.Intervals[1].End.Equal(end) {
+			t.Errorf("record %+v, want [%s, %s) AllocationLost and [%s, %s)", rec.Intervals, start, lost, placed, end)
+		}
+	})
+
+	t.Run("released past the grace", func(t *testing.T) {
+		faulty, ga, start := setup(t, 3*time.Second)
+		lost, _ := loseAndPlaceAgain(t, ga)
+		let := holdAssignment(t, ga)
+		if err := k8sClient.Delete(testCtx(t), ga); err != nil {
+			t.Fatalf("delete: %v", err)
+		}
+		// The close needs the store, so the finalizer stays: the end is
+		// published, past the grace.
+		published := waitForAssignment(t, ga, "the end published", func(g *v1alpha1.GPUReservation) bool {
+			return hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonWaitingForClaimDeletion)
+		})
+		if e := published.Status.HoldEndedAt; e == nil || !e.Time.UTC().Equal(lost) {
+			t.Errorf("status.holdEndedAt %v, want the earlier end %s kept", e, lost)
+		}
+		waitForEvent(t, ga, corev1.EventTypeWarning, eventBillingHoldNotRecorded)
+		faulty.failPuts.Store(false)
+		let()
+		rec := endedRecord(t, faulty, ga)
+		if len(rec.Intervals) != 1 || !rec.Intervals[0].Start.Equal(start) || !rec.Intervals[0].End.Equal(lost) ||
+			rec.Intervals[0].CloseReason != v1alpha1.UsageCloseAllocationLost {
+			t.Errorf("record %+v, want one interval [%s, %s) AllocationLost", rec.Intervals, start, lost)
+		}
+	})
+
+	t.Run("lost twice", func(t *testing.T) {
+		faulty, ga, start := setup(t, time.Hour)
+		lost, _ := loseAndPlaceAgain(t, ga)
+		_, placed := loseAndPlaceAgain(t, ga)
+		g, err := getAssignment(testCtx(t), ga)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e := g.Status.HoldEndedAt; e == nil || !e.Time.UTC().Equal(lost) {
+			t.Errorf("status.holdEndedAt %v, want the earlier end %s kept", e, lost)
+		}
+		waitForEvent(t, ga, corev1.EventTypeWarning, eventBillingHoldNotRecorded)
+		faulty.failPuts.Store(false)
+		var rec billing.Record
+		eventually(t, waitTimeout+billingRetry, "two intervals, the second open", func(ctx context.Context) (bool, string) {
+			r, _, err := faulty.Get(ctx, ga.UID)
+			rec = r
+			return err == nil && intervals(2, true)(r), fmt.Sprintf("%+v (err %v)", r, err)
+		})
+		if !rec.Intervals[0].Start.Equal(start) || !rec.Intervals[0].End.Equal(lost) ||
+			rec.Intervals[0].CloseReason != v1alpha1.UsageCloseAllocationLost || !rec.Intervals[1].Start.Equal(placed) {
+			t.Errorf("record %+v, want [%s, %s) AllocationLost and open from %s", rec.Intervals, start, lost, placed)
+		}
+	})
+}
+
 // TestBillingExpiredEndReason: a reservation deleted once expired ends its
 // record as Expired.
 func TestBillingExpiredEndReason(t *testing.T) { forEachStore(t, billingExpiredEndReason) }
