@@ -206,7 +206,9 @@ const (
 	// approved and activated within the team's lifetime limit, it never
 	// expires. False: AwaitingApproval, ApprovalRefused, OverLifetimeLimit
 	// (approved, no room yet) or NotRenewable (approved while a team, pool or
-	// level rule is broken); it runs as Timed meanwhile.
+	// level rule is broken); it runs as Timed meanwhile. RequestClosed: the
+	// reservation was released for inactivity or its Expired grace ended
+	// before the request became active.
 	ConditionLifetime = "Lifetime"
 	// ConditionDurationAllowed tells whether the reservation's end date is
 	// within its creation plus the maximum of the namespace's level. True
@@ -513,6 +515,11 @@ const (
 	// ReasonNotRenewable (Lifetime False) means the request was approved
 	// while a team, pool or level rule is broken; the message names the rule.
 	ReasonNotRenewable = "NotRenewable"
+	// ReasonRequestClosed (Lifetime False) means the request, not active,
+	// was closed because its reservation was released for inactivity or its
+	// Expired grace ended (decision 28); the message says which. Nothing
+	// decides or activates it any more.
+	ReasonRequestClosed = "RequestClosed"
 	// ReasonWithinMaximum (DurationAllowed True) means the end date is
 	// within the maximum of the namespace's level.
 	ReasonWithinMaximum = "WithinMaximum"

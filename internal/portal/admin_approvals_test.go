@@ -705,19 +705,91 @@ func TestAdminDecisionsRefuseAnEmptyRequester(t *testing.T) {
 	}
 }
 
-// TestAdminEndedReservationsAreNotDecided: an expired, failed or released
-// reservation is not queued, not counted and not decided.
+// endExpired makes ga Expired with the deletion date deleteAfter and the
+// Expired reason, as the controller writes it.
+func endExpired(ga *v1alpha1.GPUReservation, deleteAfter time.Time, reason string) {
+	ga.Status.Phase = v1alpha1.PhaseExpired
+	ga.Status.DeleteAfter = &metav1.Time{Time: deleteAfter}
+	ga.Status.Conditions = append(ga.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionExpired,
+		Status: metav1.ConditionTrue, Reason: reason})
+}
+
+// closeRequest ends ga past its Expired grace, or released for inactivity,
+// with its request closed (decision 77).
+func closeRequest(ga *v1alpha1.GPUReservation, now time.Time, reason string) {
+	endExpired(ga, now.Add(-time.Minute), reason)
+	for i := range ga.Status.Conditions {
+		if ga.Status.Conditions[i].Type == v1alpha1.ConditionLifetime {
+			ga.Status.Conditions[i].Reason = v1alpha1.ReasonRequestClosed
+		}
+	}
+}
+
+// TestAdminDecisionsInTheExpiredGrace (decision 77): an Expired reservation
+// in its grace is still activated by the controller once approved, so the
+// portal queues its request and takes an approval, a refusal or the direct
+// switch on it.
+func TestAdminDecisionsInTheExpiredGrace(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	setLifetimeLimit(s, "40Gi")
+	grace := s.clk.Now().Add(time.Hour)
+	for _, name := range []string{"approved", "refused"} {
+		ga := waitingLifetimeRequest(s, "team-b", name)
+		endExpired(ga, grace, v1alpha1.ReasonDurationElapsed)
+		s.kube.put(ga)
+	}
+	ta := idleAssignment(s, "team-b", "timed")
+	endExpired(ta, grace, v1alpha1.ReasonDurationElapsed)
+	s.kube.put(ta)
+
+	body := s.do("GET", "/admin/approvals", "root").Body.String()
+	for _, name := range []string{"approved", "refused"} {
+		if !formAction(body, "/admin/approvals/team-b/"+name+"/approve") {
+			t.Errorf("the queue does not offer %s, in its Expired grace:\n%s", name, mainContent(body))
+		}
+	}
+	if !strings.Contains(s.do("GET", "/admin", "root").Body.String(), "Make Lifetime") {
+		t.Error("the reservations page offers no switch on a reservation in its Expired grace")
+	}
+	for p, form := range map[string]url.Values{
+		"/admin/approvals/team-b/approved/approve": decisionForm(s.kube.get("team-b", "approved")),
+		"/admin/approvals/team-b/refused/refuse":   decisionForm(s.kube.get("team-b", "refused"), formReason, "no"),
+		"/admin/assignments/team-b/timed/lifetime": decisionForm(s.kube.get("team-b", "timed")),
+	} {
+		if rec := s.adminPost(t, p, "root", form, true); rec.Code != http.StatusSeeOther {
+			t.Errorf("POST %s in the Expired grace: %d, want 303: %s", p, rec.Code, mainContent(rec.Body.String()))
+		}
+	}
+	for name, want := range map[string]v1alpha1.ApprovalDecision{
+		"approved": v1alpha1.DecisionApproved, "refused": v1alpha1.DecisionRefused, "timed": v1alpha1.DecisionApproved,
+	} {
+		if a := s.kube.get("team-b", name).Spec.Approval; a == nil || a.Decision != want {
+			t.Errorf("%s: approval %+v, want %s", name, a, want)
+		}
+	}
+}
+
+// TestAdminEndedReservationsAreNotDecided: a reservation past its Expired
+// grace or released for inactivity (its request closed, decision 77),
+// failed or released is not queued, not counted and not decided.
 func TestAdminEndedReservationsAreNotDecided(t *testing.T) {
 	t.Parallel()
 	s := newAdminServer(t)
 	setLifetimeLimit(s, "40Gi")
-	ended := map[string]v1alpha1.GPUReservationPhase{"gone": v1alpha1.PhaseExpired, "broken": v1alpha1.PhaseFailed, "leaving": v1alpha1.PhaseReleasing}
-	for name, phase := range ended {
+	now := s.clk.Now()
+	ended := map[string]func(*v1alpha1.GPUReservation){
+		"gone":    func(g *v1alpha1.GPUReservation) { closeRequest(g, now, v1alpha1.ReasonDurationElapsed) },
+		"idle":    func(g *v1alpha1.GPUReservation) { closeRequest(g, now, v1alpha1.ReasonIdleReleased) },
+		"broken":  func(g *v1alpha1.GPUReservation) { g.Status.Phase = v1alpha1.PhaseFailed },
+		"leaving": func(g *v1alpha1.GPUReservation) { g.Status.Phase = v1alpha1.PhaseReleasing },
+	}
+	for name, end := range ended {
 		ga := waitingLifetimeRequest(s, "team-b", name)
-		ga.Status.Phase = phase
+		end(ga)
 		s.kube.put(ga)
 		ta := idleAssignment(s, "team-b", "timed-"+name)
-		ta.Status.Phase = phase
+		end(ta)
 		s.kube.put(ta)
 	}
 	if body := s.do("GET", "/admin/approvals", "root").Body.String(); !strings.Contains(body, "No Lifetime request is waiting") ||

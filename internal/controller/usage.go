@@ -589,12 +589,8 @@ func (r *GPUReservationReconciler) releaseForInactivity(ctx context.Context, ga 
 }
 
 // isIdleReleased reports whether the reservation was released for
-// inactivity: Expired True with reason IdleReleased. It stays so: a renewal
-// does not undo it.
-func isIdleReleased(ga *v1alpha1.GPUReservation) bool {
-	c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionExpired)
-	return c != nil && c.Status == metav1.ConditionTrue && c.Reason == v1alpha1.ReasonIdleReleased
-}
+// inactivity (reservation.IdleReleased, which the portal reads too).
+func isIdleReleased(ga *v1alpha1.GPUReservation) bool { return reservation.IdleReleased(ga) }
 
 // isExpired reports whether the reservation is expired at now: its expiry
 // has passed, or it was released for inactivity.
