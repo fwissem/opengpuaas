@@ -678,6 +678,45 @@ func TestSettingsShowsMIGModeAndTPWording(t *testing.T) {
 	})
 }
 
+// TestSettingsShowsDecision85: the billing pause on a sick card (Billing
+// block) and where durations count from (New reservations block) are
+// read-only lines with the command that changes them; absent they are off;
+// an invalid value is the problem and the line shows the default.
+func TestSettingsShowsDecision85(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, pause, from     string
+		wantBilling, wantRsvn []string
+	}{
+		{name: "absent is off", wantBilling: []string{"The time on an unhealthy card is billed",
+			`{"spec":{"billing":{"pauseWhileCardUnhealthy":false}}}`},
+			wantRsvn: []string{"Durations count from the creation", `{"spec":{"reservations":{"durationFrom":"Creation"}}}`}},
+		{name: "on", pause: "true", from: "Reserved", wantBilling: []string{"The billing pauses while a card is unhealthy",
+			`{"spec":{"billing":{"pauseWhileCardUnhealthy":true}}}`},
+			wantRsvn: []string{"Durations count from the first reservation", `{"spec":{"reservations":{"durationFrom":"Reserved"}}}`}},
+		{name: "invalid", pause: "yes", from: "reserved", wantBilling: []string{`billingPauseWhileCardUnhealthy is "yes"`,
+			"The time on an unhealthy card is billed"},
+			wantRsvn: []string{`reservationDurationFrom is "reserved"`, "Durations count from the creation"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newAdminServer(t)
+			if tc.pause != "" {
+				s.kube.params.Data["billingPauseWhileCardUnhealthy"], s.kube.params.Data["reservationDurationFrom"] = tc.pause, tc.from
+			}
+			body := s.do("GET", "/admin/settings", "root").Body.String()
+			for id, want := range map[string][]string{"billing": tc.wantBilling, "reservations": tc.wantRsvn} {
+				block := section(t, body, id)
+				for _, w := range want {
+					if !strings.Contains(block, w) {
+						t.Errorf("%s lacks %q:\n%s", id, w, block)
+					}
+				}
+			}
+		})
+	}
+}
+
 // TestSettingsShowsCreationLimit (decision 32): the churn limit is one
 // read-only line with the command that changes it; an invalid value is the
 // problem and the line shows the default.

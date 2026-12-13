@@ -116,3 +116,22 @@ func TestParseCreationsPerHour(t *testing.T) {
 		t.Error("the default, the maximum or the key changed")
 	}
 }
+
+// TestParseDurationFrom (decision 85): absent or Creation counts from the
+// creation, today's rule; Reserved from the first hold; anything else is
+// refused.
+func TestParseDurationFrom(t *testing.T) {
+	for in, want := range map[string]bool{"": false, "Creation": false, "Reserved": true} {
+		if got, err := ParseDurationFrom(in); err != nil || got != want {
+			t.Errorf("%q: got %v, %v; want %v", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"reserved", "creation", "Placement", "true"} {
+		if _, err := ParseDurationFrom(in); err == nil {
+			t.Errorf("%q accepted", in)
+		}
+	}
+	if ParamDurationFrom != "reservationDurationFrom" {
+		t.Error("the key changed")
+	}
+}

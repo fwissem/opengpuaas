@@ -1065,6 +1065,17 @@ spec:
           status:
             description: GPUReservationStatus is the observed state of a GPUReservation.
             properties:
+              billingPausedAt:
+                description: |-
+                  BillingPausedAt is when the billing of a hold last paused because its
+                  card turned unhealthy (condition CardHealthy False, billing setting
+                  billingPauseWhileCardUnhealthy, decision 85): its interval closed there
+                  (close reason CardUnhealthy) and the next opens when CardHealthy turns
+                  True. It belongs to the current hold only when after the last turn of
+                  condition Reserved to True; an earlier value is a past hold's. Absent
+                  while no hold paused.
+                format: date-time
+                type: string
               card:
                 description: |-
                   Card identifies the physical card the allocated device is part of, read
@@ -1224,19 +1235,21 @@ spec:
                     the billing record.
                   properties:
                     end:
-                      description: End is when condition Reserved turned from True.
+                      description: |-
+                        End is when condition Reserved turned from True, or when the billing
+                        paused for an unhealthy card (status.billingPausedAt).
                       format: date-time
                       type: string
                     reason:
                       description: |-
                         Reason is the close reason of its interval in the billing record:
-                        Released or AllocationLost.
+                        Released, AllocationLost or CardUnhealthy.
                       maxLength: 64
                       type: string
                     start:
                       description: |-
                         Start is when the hold began: the last turn of condition Reserved to
-                        True before it ended.
+                        True before it ended, or the card's recovery after a pause.
                       format: date-time
                       type: string
                   required:
@@ -1276,6 +1289,16 @@ spec:
                   reconcile while reserved, so a renumbering of the cards or a new
                   display name shows after the next one.
                 maxLength: 128
+                type: string
+              reservedAt:
+                description: |-
+                  ReservedAt is when the reservation first held a device (condition
+                  Reserved first True), set once when the controller counts durations
+                  from Reserved (reservationDurationFrom, decision 85): the duration and
+                  the level maximum then count from it. Never moved, not even by a lost
+                  and re-placed hold. Absent: they count from the creation, as for a
+                  reservation that held before the setting.
+                format: date-time
                 type: string
               resourcePool:
                 description: |-
@@ -2227,6 +2250,7 @@ spec:
                       - AllocationLost
                       - Orphaned
                       - SplitsExhausted
+                      - CardUnhealthy
                       type: string
                     costPerCardHour:
                       maxLength: 16
@@ -3142,6 +3166,7 @@ subjects:
 ---
 apiVersion: v1
 data:
+  billingPauseWhileCardUnhealthy: "false"
   billingRetentionMonths: "13"
   controllerServiceAccount: system:serviceaccount:opengpuaas:opengpuaas-controller
   idleRelease: "On"
@@ -3157,6 +3182,7 @@ data:
   portalServiceAccount: system:serviceaccount:opengpuaas:opengpuaas-portal
   protectedDeviceClasses: ""
   reservationCreationsPerHour: "30"
+  reservationDurationFrom: Creation
   teamLabel: opengpuaas.io/team
   timedDefault.default: 72h
   timedDefault.gold: 72h

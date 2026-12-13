@@ -1854,3 +1854,81 @@ func TestTellHeldRenewal(t *testing.T) {
 		})
 	}
 }
+
+// durationFromReserved switches reservationDurationFrom to Reserved until
+// the test ends.
+func durationFromReserved(t *testing.T) {
+	t.Helper()
+	setReadSetting(t, reservation.ParamDurationFrom, reservation.DurationFromReserved,
+		func(s Settings) bool { return s.DurationFromReserved }, true)
+}
+
+// expiresAt is the stored expiry of g, in UTC.
+func expiresAt(t *testing.T, g *v1alpha1.GPUReservation) time.Time {
+	t.Helper()
+	if g.Status.ExpiresAt == nil {
+		t.Fatalf("no expiry: %s", describe(g))
+	}
+	return g.Status.ExpiresAt.Time.UTC()
+}
+
+// TestDurationCountsFromReserved (decision 85): with reservationDurationFrom
+// Reserved a request expires at creation + duration while it waits (one that
+// never gets a GPU still ends), and once placed at its first Reserved +
+// duration, in status.reservedAt, with one DurationStarted event: the time
+// it waited no longer shortens it. A lost and re-placed hold keeps the
+// anchor and the stop date.
+func TestDurationCountsFromReserved(t *testing.T) {
+	durationFromReserved(t)
+	ga := createAssignment(t, newNamespace(t, true), "from-reserved", time.Hour)
+	created := ga.CreationTimestamp.UTC()
+	pending := waitForAssignment(t, ga, "an expiry while it waits", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.ExpiresAt != nil
+	})
+	if got := expiresAt(t, pending); !got.Equal(created.Add(time.Hour)) || pending.Status.ReservedAt != nil {
+		t.Fatalf("waiting: expires %s, reservedAt %v; want %s from the creation and no reservedAt", got, pending.Status.ReservedAt, created.Add(time.Hour))
+	}
+	time.Sleep(2 * time.Second) // it waits for a GPU
+	reserve(t, ga)
+	placed := waitForAssignment(t, ga, "status.reservedAt set", func(g *v1alpha1.GPUReservation) bool { return g.Status.ReservedAt != nil })
+	start := transition(t, placed, v1alpha1.ConditionReserved)
+	waited := start.Sub(created)
+	if got := expiresAt(t, placed); !placed.Status.ReservedAt.Time.UTC().Equal(start) || !got.Equal(start.Add(time.Hour)) ||
+		got.Sub(created.Add(time.Hour)) != waited || waited < 2*time.Second {
+		t.Errorf("placed: reservedAt %v, expires %s; want %s and %s (%s later than from the creation)",
+			placed.Status.ReservedAt, got, start, start.Add(time.Hour), waited)
+	}
+	waitForEvent(t, ga, corev1.EventTypeNormal, eventDurationStarted)
+
+	loseAndPlaceAgain(t, placed)
+	again := waitForAssignment(t, ga, "reserved again", func(g *v1alpha1.GPUReservation) bool { return g.Status.Phase == v1alpha1.PhaseReserved })
+	if !again.Status.ReservedAt.Equal(placed.Status.ReservedAt) || !expiresAt(t, again).Equal(start.Add(time.Hour)) {
+		t.Errorf("after a loss: reservedAt %v, expires %s; want both kept (%v, %s)", again.Status.ReservedAt, expiresAt(t, again),
+			placed.Status.ReservedAt, start.Add(time.Hour))
+	}
+	if n := countEvents(t, ga, corev1.EventTypeNormal, eventDurationStarted); n != 1 {
+		t.Errorf("%d DurationStarted events, want 1", n)
+	}
+}
+
+// TestDurationFromReservedKeepsExistingStopDate (decision 85): without the
+// setting (the default) a request that waited still expires at creation +
+// duration; one that held before the setting was switched on keeps its stop
+// date and gets no reservedAt, even when it loses its hold and is placed
+// again.
+func TestDurationFromReservedKeepsExistingStopDate(t *testing.T) {
+	ga := createAssignment(t, newNamespace(t, true), "from-creation", time.Hour)
+	created := ga.CreationTimestamp.UTC()
+	time.Sleep(2 * time.Second)
+	held := reserve(t, ga)
+	if got := expiresAt(t, held); !got.Equal(created.Add(time.Hour)) || held.Status.ReservedAt != nil {
+		t.Fatalf("setting off: expires %s, reservedAt %v; want %s from the creation", got, held.Status.ReservedAt, created.Add(time.Hour))
+	}
+	durationFromReserved(t)
+	loseAndPlaceAgain(t, held)
+	again := waitForAssignment(t, ga, "reserved again", func(g *v1alpha1.GPUReservation) bool { return g.Status.Phase == v1alpha1.PhaseReserved })
+	if !expiresAt(t, again).Equal(created.Add(time.Hour)) || again.Status.ReservedAt != nil {
+		t.Errorf("held before the switch: expires %s, reservedAt %v; want %s kept and none", expiresAt(t, again), again.Status.ReservedAt,
+			created.Add(time.Hour))
+	}
+}

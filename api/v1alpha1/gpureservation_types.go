@@ -636,6 +636,15 @@ type GPUReservationStatus struct {
 	// +optional
 	ExpiresAt *metav1.Time `json:"expiresAt,omitempty"`
 
+	// ReservedAt is when the reservation first held a device (condition
+	// Reserved first True), set once when the controller counts durations
+	// from Reserved (reservationDurationFrom, decision 85): the duration and
+	// the level maximum then count from it. Never moved, not even by a lost
+	// and re-placed hold. Absent: they count from the creation, as for a
+	// reservation that held before the setting.
+	// +optional
+	ReservedAt *metav1.Time `json:"reservedAt,omitempty"`
+
 	// DeleteAfter is when the controller deletes an expired assignment, or,
 	// for an assignment being deleted while pods still use its claim, when
 	// it stops those pods. For an expired assignment it is the latest of
@@ -680,6 +689,16 @@ type GPUReservationStatus struct {
 	// +kubebuilder:validation:MaxItems=16
 	PendingCloses []PendingClose `json:"pendingCloses,omitempty"`
 
+	// BillingPausedAt is when the billing of a hold last paused because its
+	// card turned unhealthy (condition CardHealthy False, billing setting
+	// billingPauseWhileCardUnhealthy, decision 85): its interval closed there
+	// (close reason CardUnhealthy) and the next opens when CardHealthy turns
+	// True. It belongs to the current hold only when after the last turn of
+	// condition Reserved to True; an earlier value is a past hold's. Absent
+	// while no hold paused.
+	// +optional
+	BillingPausedAt *metav1.Time `json:"billingPausedAt,omitempty"`
+
 	// Consumers lists the pods currently using the claim.
 	// +optional
 	// +listType=set
@@ -722,12 +741,13 @@ const MaxPendingCloses = 16
 // PendingClose is a hold that ended, [Start, End), for the billing record.
 type PendingClose struct {
 	// Start is when the hold began: the last turn of condition Reserved to
-	// True before it ended.
+	// True before it ended, or the card's recovery after a pause.
 	Start metav1.Time `json:"start"`
-	// End is when condition Reserved turned from True.
+	// End is when condition Reserved turned from True, or when the billing
+	// paused for an unhealthy card (status.billingPausedAt).
 	End metav1.Time `json:"end"`
 	// Reason is the close reason of its interval in the billing record:
-	// Released or AllocationLost.
+	// Released, AllocationLost or CardUnhealthy.
 	// +kubebuilder:validation:MaxLength=64
 	Reason string `json:"reason"`
 }

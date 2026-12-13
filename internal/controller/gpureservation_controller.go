@@ -87,19 +87,22 @@ const (
 
 // Event reasons.
 const (
-	eventRejected       = "Rejected"
-	eventReserved       = "Reserved"
-	eventExpired        = "Expired"
-	eventUnschedulable  = "Unschedulable"
-	eventReleased       = "Released"
-	eventClaimInUse     = "ClaimInUse"
-	eventAllocationLost = "AllocationLost"
-	eventNameConflict   = "NameConflict"
-	eventClaimDeleted   = "ClaimDeleted"
-	eventPodRejected    = "PodRejected"
-	eventNoCapacity     = "NoCapacity"
-	eventPoolDisabled   = "PoolDisabled"
-	eventPoolEnabled    = "PoolEnabled"
+	eventRejected = "Rejected"
+	eventReserved = "Reserved"
+	// eventDurationStarted: the duration now counts from the first hold
+	// (reservationDurationFrom Reserved, decision 85); it says the new end.
+	eventDurationStarted = "DurationStarted"
+	eventExpired         = "Expired"
+	eventUnschedulable   = "Unschedulable"
+	eventReleased        = "Released"
+	eventClaimInUse      = "ClaimInUse"
+	eventAllocationLost  = "AllocationLost"
+	eventNameConflict    = "NameConflict"
+	eventClaimDeleted    = "ClaimDeleted"
+	eventPodRejected     = "PodRejected"
+	eventNoCapacity      = "NoCapacity"
+	eventPoolDisabled    = "PoolDisabled"
+	eventPoolEnabled     = "PoolEnabled"
 	// eventPlacementFallback: the scheduler allocated a packed claim through
 	// its "any" alternative, on another card than the preferred one.
 	eventPlacementFallback = "PlacementFallback"
@@ -835,6 +838,7 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 		life, lifeErr = r.applyLifetime(ctx, &ga, blocked, rules, now)
 	}
 	res, err := r.reconcileActive(ctx, &ga, team, poolOn, mode, poolErr, &rules)
+	r.startDuration(orig, &ga, maximum, maint)
 	r.closeLifetimeRequest(&ga, now)
 	if life.requeue > 0 && (res.RequeueAfter == 0 || life.requeue < res.RequeueAfter) {
 		res.RequeueAfter = life.requeue
@@ -1014,14 +1018,16 @@ func (r *GPUReservationReconciler) reject(ga *v1alpha1.GPUReservation, reason, m
 // setCondition sets a condition of ga's status. The end of a hold (Reserved
 // turning from True) is added, in the same write, to status.pendingCloses
 // for the billing record (decision 86), unless the list is full (finish
-// warns), and kept in status.holdEndedAt for a downgrade (decision 78).
+// warns), and kept in status.holdEndedAt for a downgrade (decision 78). The
+// hold billed is billedHold's: from a recovery after a pause, and none while
+// paused, whose end is the pause (decision 85).
 func setCondition(ga *v1alpha1.GPUReservation, condType string, status metav1.ConditionStatus, reason, msg string) bool {
-	var since metav1.Time // the start of the hold that ends here
-	held := false
+	reserved := false
 	if c := meta.FindStatusCondition(ga.Status.Conditions, condType); condType == v1alpha1.ConditionReserved && c != nil &&
 		c.Status == metav1.ConditionTrue {
-		held, since = true, c.LastTransitionTime
+		reserved = true
 	}
+	held, since, _ := billedHold(ga) // the billed hold that ends here: its start, or its pause
 	changed := meta.SetStatusCondition(&ga.Status.Conditions, metav1.Condition{
 		Type:               condType,
 		Status:             status,
@@ -1029,14 +1035,17 @@ func setCondition(ga *v1alpha1.GPUReservation, condType string, status metav1.Co
 		Message:            msg,
 		ObservedGeneration: ga.Generation,
 	})
-	if held && status != metav1.ConditionTrue {
+	if reserved && status != metav1.ConditionTrue {
 		ended := meta.FindStatusCondition(ga.Status.Conditions, condType).LastTransitionTime
+		if !held {
+			ended = since // paused: the billed hold ended at the pause, already in pendingCloses
+		}
 		ga.Status.HoldEndedAt = &ended
 		closeReason := v1alpha1.UsageCloseAllocationLost
 		if reason == v1alpha1.ReasonWaitingForClaimDeletion {
 			closeReason = v1alpha1.UsageCloseReleased
 		}
-		if len(ga.Status.PendingCloses) < v1alpha1.MaxPendingCloses {
+		if held && len(ga.Status.PendingCloses) < v1alpha1.MaxPendingCloses {
 			ga.Status.PendingCloses = append(ga.Status.PendingCloses,
 				v1alpha1.PendingClose{Start: since, End: ended, Reason: string(closeReason)})
 		}
@@ -1205,7 +1214,7 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		if opts.FullCardOnly, opts.Maintenance, err = r.cardSettings(ctx, className); err != nil {
 			return nil, false, 0, err
 		}
-		opts.MaintenanceEnd = maintenanceEnd(ga)
+		opts.MaintenanceEnd = maintenanceEnd(ga, r.teamPublisher.Settings().DurationFromReserved, time.Now())
 		pool, err := inventory.Read(ctx, r.client, class, DriverName(class), opts)
 		if err != nil {
 			return nil, false, 0, fmt.Errorf("read the inventory of pool %s: %w", className, err)
@@ -1766,7 +1775,8 @@ func (r *GPUReservationReconciler) verifyClaim(ctx context.Context, ga *v1alpha1
 		return false, 0, err
 	}
 	opts := r.inventoryOptions()
-	opts.FullCardOnly, opts.Maintenance, opts.MaintenanceEnd = reserved, maint, maintenanceEnd(ga)
+	opts.FullCardOnly, opts.Maintenance, opts.MaintenanceEnd = reserved, maint,
+		maintenanceEnd(ga, r.teamPublisher.Settings().DurationFromReserved, time.Now())
 	pool, err := inventory.Read(ctx, r.client, class, DriverName(class), opts)
 	switch {
 	case err != nil && len(reserved) == 0 && len(maint) == 0:
@@ -2043,8 +2053,9 @@ func (r *GPUReservationReconciler) applyDuration(ga *v1alpha1.GPUReservation, ma
 		prev = &st.ExpiresAt.Time
 	}
 	edited := durationSettledAt(ga) != ga.Generation
-	longest, byMaintenance := maintenanceBound(maximum, ga.CreationTimestamp.Time, m)
-	next, change := reservation.NextExpiry(ga.CreationTimestamp.Time, prev, ga.Spec.Duration.Duration, longest, renewable)
+	anchor, from := durationAnchor(ga)
+	longest, byMaintenance := maintenanceBound(maximum, anchor, m)
+	next, change := reservation.NextExpiry(anchor, prev, ga.Spec.Duration.Duration, longest, renewable)
 	// The bound moved, the spec did not: nothing to apply. A held extension
 	// is still returned as pending (what the user asked for), unless
 	// DurationAllowed records this generation as settled already.
@@ -2065,8 +2076,8 @@ func (r *GPUReservationReconciler) applyDuration(ga *v1alpha1.GPUReservation, ma
 			r.recorder.Event(ga, corev1.EventTypeWarning, v1alpha1.ReasonRenewalCapped, maintenanceCappedMessage(ga, m, next))
 		case edited:
 			r.recorder.Eventf(ga, corev1.EventTypeWarning, v1alpha1.ReasonRenewalCapped,
-				"spec.duration %s asks for more than the maximum of the namespace's level (%s from creation) allows: it still expires at %s",
-				reservation.Format(ga.Spec.Duration.Duration), reservation.Format(maximum), next.UTC().Format(time.RFC3339))
+				"spec.duration %s asks for more than the maximum of the namespace's level (%s from %s) allows: it still expires at %s",
+				reservation.Format(ga.Spec.Duration.Duration), reservation.Format(maximum), from, next.UTC().Format(time.RFC3339))
 		}
 		return nil
 	}
@@ -2082,6 +2093,43 @@ func (r *GPUReservationReconciler) applyDuration(ga *v1alpha1.GPUReservation, ma
 	r.recorder.Eventf(ga, corev1.EventTypeNormal, reason, "the reservation was %s: duration %s, it now expires at %s instead of %s",
 		verb, ga.Spec.Duration.Duration, next.UTC().Format(time.RFC3339), old.UTC().Format(time.RFC3339))
 	return nil
+}
+
+// durationAnchor is reservation.DurationAnchor and its name for the
+// messages (decision 85).
+func durationAnchor(ga *v1alpha1.GPUReservation) (time.Time, string) {
+	if ga.Status.ReservedAt != nil {
+		return reservation.DurationAnchor(ga), "the first reservation"
+	}
+	return reservation.DurationAnchor(ga), "creation"
+}
+
+// startDuration counts the duration from the first hold when
+// reservationDurationFrom is Reserved (decision 85): in the status write
+// where condition Reserved first turns True (orig is the status before this
+// reconcile) of a reservation that never held a device, it sets
+// status.reservedAt to that turn's time, moves the expiry once to it +
+// spec.duration (at most + the level maximum, or the maintenance date) and
+// says so with a Normal event DurationStarted. A reservation that held
+// before (a device, or an end of a hold, recorded) never gets one: its stop
+// date does not move, nor does a later loss move the anchor.
+func (r *GPUReservationReconciler) startDuration(orig, ga *v1alpha1.GPUReservation, maximum time.Duration, m *cardMaintenance) {
+	st := &ga.Status
+	c := meta.FindStatusCondition(st.Conditions, v1alpha1.ConditionReserved)
+	if !r.teamPublisher.Settings().DurationFromReserved || ga.Spec.Duration == nil || reservation.LifetimeActive(ga) ||
+		st.ReservedAt != nil || c == nil || c.Status != metav1.ConditionTrue ||
+		meta.IsStatusConditionTrue(orig.Status.Conditions, v1alpha1.ConditionReserved) ||
+		orig.Status.Device != "" || orig.Status.HoldEndedAt != nil {
+		return
+	}
+	at := c.LastTransitionTime
+	st.ReservedAt = &at
+	longest, _ := maintenanceBound(maximum, at.Time, m)
+	next, _ := reservation.NextExpiry(at.Time, nil, ga.Spec.Duration.Duration, longest, true)
+	st.ExpiresAt = &metav1.Time{Time: next}
+	r.recorder.Eventf(ga, corev1.EventTypeNormal, eventDurationStarted,
+		"the duration %s is counted from when the GPU was reserved (%s): the reservation now expires at %s",
+		reservation.Format(ga.Spec.Duration.Duration), at.UTC().Format(time.RFC3339), next.UTC().Format(time.RFC3339))
 }
 
 // eventRenewalHeld is the Warning event of a renewal that a gone slice or an
@@ -2172,7 +2220,8 @@ func (r *GPUReservationReconciler) applyDurationAllowed(ga *v1alpha1.GPUReservat
 		setCondition(ga, v1alpha1.ConditionDurationAllowed, metav1.ConditionUnknown, v1alpha1.ReasonSettingsUnreadable, msg)
 		return
 	}
-	bound := ga.CreationTimestamp.Add(maximum).Truncate(time.Second)
+	anchor, _ := durationAnchor(ga)
+	bound := anchor.Add(maximum).Truncate(time.Second)
 	within := ga.Status.ExpiresAt == nil || !ga.Status.ExpiresAt.Time.Truncate(time.Second).After(bound)
 	r.applySwitch(ga, switchState{
 		condition: v1alpha1.ConditionDurationAllowed,

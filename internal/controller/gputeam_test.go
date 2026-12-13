@@ -856,3 +856,33 @@ func TestReadSettingsCreationLimit(t *testing.T) {
 		}
 	}
 }
+
+// TestReadSettingsDecision85: billingPauseWhileCardUnhealthy and
+// reservationDurationFrom are read live; absent both are off (today's
+// behaviour); an invalid value keeps the last valid one.
+func TestReadSettingsDecision85(t *testing.T) {
+	if s := NewTeamPublisher(nil, nil, policyParamsKey).Settings(); s.PauseWhileCardUnhealthy || s.DurationFromReserved {
+		t.Errorf("before any read: %+v, want both off", s)
+	}
+	r := &paramsReader{data: map[string]string{teams.ParamTeamLabel: testTeamKey}}
+	p := NewTeamPublisher(nil, nil, policyParamsKey)
+	p.reader = r
+	ctx := testCtx(t)
+	for _, step := range []struct {
+		pause, from                 string
+		wantPause, wantFromReserved bool
+	}{
+		{"", "", false, false},
+		{"true", "Reserved", true, true},
+		{"yes", "reserved", true, true},
+		{"false", "Creation", false, false},
+		{"1", "Placement", false, false},
+	} {
+		r.data[billing.ParamPauseWhileCardUnhealthy], r.data[reservation.ParamDurationFrom] = step.pause, step.from
+		p.readSettings(ctx)
+		if s := p.Settings(); s.PauseWhileCardUnhealthy != step.wantPause || s.DurationFromReserved != step.wantFromReserved {
+			t.Errorf("%q, %q: pause %v, from Reserved %v; want %v, %v", step.pause, step.from, s.PauseWhileCardUnhealthy,
+				s.DurationFromReserved, step.wantPause, step.wantFromReserved)
+		}
+	}
+}

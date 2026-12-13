@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"regexp"
@@ -109,6 +110,11 @@ type Settings struct {
 	BillingRetentionMonths int32
 	// CreationsPerHour is the params key reservationCreationsPerHour.
 	CreationsPerHour int32
+	// PauseWhileCardUnhealthy and DurationFrom are the params keys
+	// billingPauseWhileCardUnhealthy and reservationDurationFrom (decision
+	// 85), read live by the controller.
+	PauseWhileCardUnhealthy bool
+	DurationFrom            string
 	// MinimumDuration is the params key minimumDuration (decision 66).
 	MinimumDuration time.Duration
 	// IdleThreshold is the params key idleThreshold, read live by the
@@ -262,6 +268,8 @@ func FromSpec(spec v1alpha1.OpenGPUaaSSpec, images Images) Settings {
 	if spec.Reservations.CreationsPerHour != nil {
 		s.CreationsPerHour = *spec.Reservations.CreationsPerHour
 	}
+	s.PauseWhileCardUnhealthy = spec.Billing.PauseWhileCardUnhealthy != nil && *spec.Billing.PauseWhileCardUnhealthy
+	s.DurationFrom = cmp.Or(spec.Reservations.DurationFrom, reservation.DurationFromCreation)
 	// Unset: the shorter of 10m and the smallest level maximum, as the
 	// controller and the policy read an absent key; Validate then checks
 	// only an explicit value against the maxima, by construction.

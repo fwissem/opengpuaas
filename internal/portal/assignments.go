@@ -678,10 +678,12 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 		v.Holds = append(v.Holds, v.MaintenanceHold)
 	}
 	// The proposal: the level's default duration from now, as a duration
-	// counted from creation, rounded up to the day (the form reads in days,
+	// counted from the anchor (the creation, or the first reservation:
+	// decision 85), rounded up to the day (the form reads in days,
 	// decision 42), never below the current duration (submitted as it is,
 	// the form never shortens), within the maximum when it is known.
-	proposal := now.Sub(a.CreationTimestamp.Time) + timed.Default
+	anchor := reservation.DurationAnchor(a)
+	proposal := now.Sub(anchor) + timed.Default
 	if r := proposal % day; r != 0 {
 		proposal += day - r
 	}
@@ -707,12 +709,12 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 		// The card's maintenance date, when it comes first: the controller
 		// ends any renewal there.
 		if inMaintenance {
-			if d := maintenanceFrom.Sub(a.CreationTimestamp.Add(current)); d < time.Duration(v.ExtendMax)*day {
+			if d := maintenanceFrom.Sub(anchor.Add(current)); d < time.Duration(v.ExtendMax)*day {
 				v.ExtendMax = int(d / day)
 				v.ExtendBound = fmt.Sprintf("You can add up to %d more %s: the card goes into maintenance on %s.", v.ExtendMax, dayWord(v.ExtendMax), v.MaintenanceFrom)
 			}
 		}
-		need := daysToReach(a.CreationTimestamp.Add(current), now)
+		need := daysToReach(anchor.Add(current), now)
 		v.ExtendMin, v.ExtendDefault = max(need, 1), 1
 		if need > 0 {
 			v.ExtendDefault = min(need+max(int(timed.Default/day), 1), v.ExtendMax)
