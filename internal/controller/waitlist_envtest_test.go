@@ -8,6 +8,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/reservation"
@@ -157,27 +158,71 @@ func TestWaitingListWakePassesOn(t *testing.T) {
 	}
 }
 
-// TestWaitingListStrictOrder (decision 83): on pool b in whole cards with
-// strict order on, an older 2-card head holds back a younger 1-card request
-// while one card is free (the head does not fit it): the younger one keeps its
-// place and gets no claim. When the second card frees, the
-// head places first and the younger one stays on the list.
-func TestWaitingListStrictOrder(t *testing.T) {
+// testNodeReady creates pool b's Node (testNode) until the test ends, its
+// Ready condition status.
+func testNodeReady(t *testing.T, status corev1.ConditionStatus) {
+	t.Helper()
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: testNode}}
+	if err := adminClient.Create(testCtx(t), node); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := client.IgnoreNotFound(adminClient.Delete(ctx, node)); err != nil {
+			t.Errorf("delete node %s: %v", node.Name, err)
+		}
+	})
+	node.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: status}}
+	if err := adminClient.Status().Update(testCtx(t), node); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// strictHeadAndYounger switches pool b to whole cards in strict order, takes
+// both its cards with blocker claims, and makes a 2-card head and a younger
+// 1-card request wait; it returns the two and the claims of cards 0 and 1.
+func strictHeadAndYounger(t *testing.T) (head, young *v1alpha1.GPUReservation, card0, card1 client.Object) {
+	t.Helper()
 	// Run alone, the test may start before the controller creates the GPUPool.
 	waitGPUPool(t, testPoolB, "pool b's GPUPool", func(*v1alpha1.GPUPool) bool { return true })
 	wholeCardPoolB(t)
 	t.Cleanup(func() { patchPoolSpec(t, testPoolB, map[string]any{"strictOrder": nil}) })
 	patchPoolSpec(t, testPoolB, map[string]any{"strictOrder": true})
 	ns := newNamespace(t, true)
-	card0 := blockerClaim(t, ns, "strict-block-0", "gpu-0-full")
-	card1 := blockerClaim(t, ns, "strict-block-1", "gpu-1-full")
+	card0 = blockerClaim(t, ns, "strict-block-0", "gpu-0-full")
+	card1 = blockerClaim(t, ns, "strict-block-1", "gpu-1-full")
 	// Named in queue order too: two creations in one second order by name.
-	head := createAssignment(t, ns, "strict-1-two", time.Hour, cardsOnPoolB(2))
+	head = createAssignment(t, ns, "strict-1-two", time.Hour, cardsOnPoolB(2))
 	t.Cleanup(func() { releaseAssignment(t, head) })
 	waitForAssignment(t, head, "on the waiting list", OnWaitingList)
-	young := createAssignment(t, ns, "strict-2-one", time.Hour, cardsOnPoolB(1))
+	young = createAssignment(t, ns, "strict-2-one", time.Hour, cardsOnPoolB(1))
 	t.Cleanup(func() { releaseAssignment(t, young) })
 	waitForAssignment(t, young, "on the waiting list", OnWaitingList)
+	return head, young, card0, card1
+}
+
+// TestWaitingListStrictOrderNodeNotReady (decision 83, review of #234): the
+// cards of a node whose Ready condition is not True do not count for the
+// strict order, so a head they alone could hold holds nothing: the younger
+// one takes the free card at once.
+func TestWaitingListStrictOrderNodeNotReady(t *testing.T) {
+	testNodeReady(t, corev1.ConditionUnknown)
+	_, young, _, card1 := strictHeadAndYounger(t)
+	if err := k8sClient.Delete(testCtx(t), card1); err != nil {
+		t.Fatalf("delete claim: %v", err)
+	}
+	waitClaimed(t, young)
+}
+
+// TestWaitingListStrictOrder (decision 83): on pool b in whole cards with
+// strict order on and its node Ready, an older 2-card head holds back a
+// younger 1-card request while one card is free (the head does not fit it):
+// the younger one keeps its place and gets no claim. When the second card
+// frees, the head places first and the younger one stays on the list.
+func TestWaitingListStrictOrder(t *testing.T) {
+	testNodeReady(t, corev1.ConditionTrue)
+	head, young, card0, card1 := strictHeadAndYounger(t)
 
 	if err := k8sClient.Delete(testCtx(t), card1); err != nil {
 		t.Fatalf("delete claim: %v", err)

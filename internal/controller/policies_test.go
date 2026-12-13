@@ -3298,6 +3298,10 @@ func TestPolicyGPUPoolWrites(t *testing.T) {
 	priced := newPool(testPoolB, true, "")
 	priced.Spec.Pricing = []v1alpha1.PriceWeight{{From: metav1.NewTime(time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC)), CostPerGBHour: "1"}}
 	wantDeniedWith(t, "controller creates a GPUPool with pricing", controller.Create(ctx, priced, dry), gpupoolCreateDenial)
+	// A pool the controller creates holds no strict order (decision 83).
+	strict := newPool(testPoolB, true, "")
+	strict.Spec.StrictOrder = true
+	wantDeniedWith(t, "controller creates a GPUPool in strict order", controller.Create(ctx, strict, dry), gpupoolCreateDenial)
 	quota := newPool(testPoolB, true, "")
 	quota.Spec.TeamQuota = resource.NewQuantity(0, resource.BinarySI)
 	wantDeniedWith(t, "controller creates a GPUPool with a team quota", controller.Create(ctx, quota, dry), gpupoolCreateDenial)

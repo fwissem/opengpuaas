@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -246,7 +248,7 @@ func (q *poolQueue) olderFitting(self *v1alpha1.GPUReservation, members []*v1alp
 // at its place. It returns when to look again, 0 when ga goes on. turn holds
 // the pool's lock.
 func (r *GPUReservationReconciler) waitForOlder(ctx context.Context, ga *v1alpha1.GPUReservation, pool *inventory.Pool,
-	turn queueTurn, v queueView, strict bool) time.Duration {
+	turn queueTurn, v queueView, strict strictRule) time.Duration {
 	if turn.q == nil {
 		return 0
 	}
@@ -276,11 +278,19 @@ func (r *GPUReservationReconciler) waitForOlder(ctx context.Context, ga *v1alpha
 		return recheck
 	}
 	msg := olderTurnMessage(ga, pool.Name)
-	if n, whole := older.Spec.WholeCards(); strict && whole {
+	if n, whole := older.Spec.WholeCards(); strict.on && whole {
 		msg = strictOrderMessage(pool.Name, n)
 	}
 	r.waitInList(ga, pool.Name, msg, v)
 	return recheck
+}
+
+// strictRule is the strict order of a whole-card pool for one reconcile
+// (decision 83): on, and the pool's nodes whose Ready condition is True
+// (readyNodes). The zero value is off.
+type strictRule struct {
+	on    bool
+	ready map[string]bool
 }
 
 // holdsBack tells whether an older member of the pool's waiting list goes
@@ -288,12 +298,12 @@ func (r *GPUReservationReconciler) waitForOlder(ctx context.Context, ga *v1alpha
 // order (decision 83, whole-card pools), when its whole cards fit one node's
 // usable cards even if none is free now (usableCardsPerNode), so that a head
 // that can never place holds nothing.
-func holdsBack(pool *inventory.Pool, strict bool) func(*v1alpha1.GPUReservation) bool {
+func holdsBack(pool *inventory.Pool, strict strictRule) func(*v1alpha1.GPUReservation) bool {
 	fits := fitsNow(pool)
-	if !strict {
+	if !strict.on {
 		return fits
 	}
-	most := usableCardsPerNode(pool)
+	most := usableCardsPerNode(pool, strict.ready)
 	return func(m *v1alpha1.GPUReservation) bool {
 		if n, whole := m.Spec.WholeCards(); whole && int(n) <= most {
 			return true
@@ -303,19 +313,49 @@ func holdsBack(pool *inventory.Pool, strict bool) func(*v1alpha1.GPUReservation)
 }
 
 // usableCardsPerNode is the largest number of cards on one node of the pool
-// that can be taken whole (Card.Whole) and are healthy and not withdrawn for
-// maintenance; a card without a node is never counted (WholeCards).
-func usableCardsPerNode(pool *inventory.Pool) int {
+// that can be taken whole (Card.Whole), are healthy and not withdrawn for
+// maintenance, on a node of ready; a card without a node is never counted
+// (WholeCards). A dead node whose slices are still published so never lets a
+// head hold the others back.
+func usableCardsPerNode(pool *inventory.Pool, ready map[string]bool) int {
 	cards, most := map[string]int{}, 0
 	for i := range pool.Cards {
 		c := &pool.Cards[i]
-		if c.Node == "" || !c.Whole() || c.Health != inventory.HealthOK || c.Withdrawn {
+		if c.Node == "" || !ready[c.Node] || !c.Whole() || c.Health != inventory.HealthOK || c.Withdrawn {
 			continue
 		}
 		cards[c.Node]++
 		most = max(most, cards[c.Node])
 	}
 	return most
+}
+
+// readyNodes reads, uncached, the nodes of the pool's cards and returns those
+// whose Ready condition is True. A node gone, without the condition, False or
+// Unknown, or that cannot be read (forbidden included) is left out: the
+// strict order fails towards today's oldest-that-fits.
+func (r *GPUReservationReconciler) readyNodes(ctx context.Context, pool *inventory.Pool) map[string]bool {
+	ready, seen := map[string]bool{}, map[string]bool{}
+	for i := range pool.Cards {
+		name := pool.Cards[i].Node
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		var node corev1.Node
+		if err := r.apiReader.Get(ctx, client.ObjectKey{Name: name}, &node); err != nil {
+			if !apierrors.IsNotFound(err) {
+				logf.FromContext(ctx).V(1).Info("read a node for the strict order; its cards do not count", "node", name, "error", err.Error())
+			}
+			continue
+		}
+		for _, c := range node.Status.Conditions {
+			if c.Type == corev1.NodeReady && c.Status == corev1.ConditionTrue {
+				ready[name] = true
+			}
+		}
+	}
+	return ready
 }
 
 // fitsNow tells whether a member of the pool's waiting list fits in the
@@ -399,13 +439,13 @@ func (w *wakeTurn) saw(ga *v1alpha1.GPUReservation) {
 // back or fits. Without an inventory (a failed read) nothing is decided:
 // passWake then goes to the next member.
 func (w *wakeTurn) decide(ga *v1alpha1.GPUReservation, members []*v1alpha1.GPUReservation, pool *inventory.Pool,
-	stop, strict bool) {
+	stop bool, strict strictRule) {
 	if w == nil || !w.woken || pool == nil {
 		return
 	}
 	w.decided = true
 	holds := holdsBack(pool, strict)
-	if stop || (strict && holds(ga)) {
+	if stop || (strict.on && holds(ga)) {
 		return
 	}
 	w.next = nextToWake(ga, members, holds)

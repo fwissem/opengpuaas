@@ -285,6 +285,23 @@ func TestAdminPoolSaveStrictOrder(t *testing.T) {
 	if rec.Code != http.StatusSeeOther || s.kube.pool("pool-a").Spec.StrictOrder {
 		t.Errorf("the box unticked: %d, strict %v; want it off", rec.Code, s.kube.pool("pool-a").Spec.StrictOrder)
 	}
+
+	// Switched to Sliced, the pool loses its strict order (review of #234):
+	// switching back to whole cards never turns it on without its confirmation.
+	rec = s.adminPost(t, "/admin/pools/pool-a", "root", poolSave(s.kube.pool("pool-a").ResourceVersion, "enabled", "on", "default", "on",
+		"strictOrderShown", "on", "strictOrder", "on"), true)
+	if rec.Code != http.StatusSeeOther || !s.kube.pool("pool-a").Spec.StrictOrder {
+		t.Fatalf("strict order on again: %d %s", rec.Code, mainContent(rec.Body.String()))
+	}
+	rec = s.adminPost(t, "/admin/pools/pool-a", "root", poolSave(s.kube.pool("pool-a").ResourceVersion, "enabled", "on", "default", "on",
+		"mode", "Sliced", "strictOrderShown", "on", "strictOrder", "on"), true)
+	got = s.kube.pool("pool-a")
+	if rec.Code != http.StatusSeeOther || got.Spec.Mode != v1alpha1.PoolModeSliced || got.Spec.StrictOrder {
+		t.Fatalf("switched to Sliced: %d, mode %q, strict %v; want Sliced without strict order", rec.Code, got.Spec.Mode, got.Spec.StrictOrder)
+	}
+	if trail := trailOf(got); !strings.Contains(trail[len(trail)-1].What, "strict first come, first served false") {
+		t.Errorf("trail %+v", trail)
+	}
 }
 
 // reserveSave is the form of pool-a with the cards reserved for whole-card

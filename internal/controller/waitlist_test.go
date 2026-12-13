@@ -2,18 +2,23 @@ package controller
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -293,7 +298,7 @@ func TestWaitForOlder(t *testing.T) {
 	run := func(pool *inventory.Pool, self *v1alpha1.GPUReservation, q *poolQueue, members ...v1alpha1.GPUReservation) time.Duration {
 		r := &GPUReservationReconciler{recorder: record.NewFakeRecorder(4), warned: &sync.Map{}}
 		v := queueView{Capacity: ptrs(members), lim: queueLimit{Now: now}}
-		return r.waitForOlder(context.Background(), self, pool, queueTurn{q: q}, v, false)
+		return r.waitForOlder(context.Background(), self, pool, queueTurn{q: q}, v, strictRule{})
 	}
 
 	young := queueAssignment("young", waitPool, 9, "", "")
@@ -608,26 +613,31 @@ func strictPool() *inventory.Pool {
 	}}
 }
 
+// bothReady is the strict order on strictPool with both nodes Ready.
+var bothReady = strictRule{on: true, ready: map[string]bool{"n1": true, "n2": true}}
+
 // TestOlderFittingStrict (decision 83): in strict order an older whole-card
 // request holds back a younger one that fits, even when it does not fit now,
 // unless it asks for more cards than one node's usable cards (published,
-// healthy, not in maintenance) hold; without strict order the oldest that
-// fits goes first, as before.
+// healthy, not in maintenance, on a node whose Ready condition is True)
+// hold; without strict order the oldest that fits goes first, as before.
 func TestOlderFittingStrict(t *testing.T) {
 	now := time.Unix(1_800_001_000, 0)
+	two := []v1alpha1.GPUReservation{waiter("two", 1, "cards:2")}
 	for _, tt := range []struct {
 		name    string
 		members []v1alpha1.GPUReservation
-		strict  bool
+		strict  strictRule
 		want    string
 	}{
-		{"strict: an older 2-card request that does not fit holds a 1-card one",
-			[]v1alpha1.GPUReservation{waiter("two", 1, "cards:2")}, true, "two"},
+		{"strict: an older 2-card request that does not fit holds a 1-card one", two, bothReady, "two"},
 		{"strict: a head larger than any usable node holds nothing",
-			[]v1alpha1.GPUReservation{waiter("three", 1, "cards:3")}, true, ""},
+			[]v1alpha1.GPUReservation{waiter("three", 1, "cards:3")}, bothReady, ""},
 		{"strict: the oldest that could fit holds, past a larger one",
-			[]v1alpha1.GPUReservation{waiter("three", 1, "cards:3"), waiter("two", 2, "cards:2")}, true, "two"},
-		{"strict off: a 1-card request passes", []v1alpha1.GPUReservation{waiter("two", 1, "cards:2")}, false, ""},
+			[]v1alpha1.GPUReservation{waiter("three", 1, "cards:3"), waiter("two", 2, "cards:2")}, bothReady, "two"},
+		{"strict: the cards of a node not Ready do not count", two, strictRule{on: true, ready: map[string]bool{"n2": true}}, ""},
+		{"strict: no node known Ready, nothing holds", two, strictRule{on: true}, ""},
+		{"strict off: a 1-card request passes", two, strictRule{}, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			self := waiter("one", 5, "cards:1")
@@ -655,13 +665,13 @@ func TestWaitForOlderStrictMessage(t *testing.T) {
 	one := queueAssignment("one", waitPool, 9, "", "")
 	one.Spec.Cards = ptr.To(int32(1))
 	v := queueView{Capacity: ptrs([]v1alpha1.GPUReservation{waiter("two", 1, "cards:2")}), lim: queueLimit{Now: now}}
-	if wait := r.waitForOlder(context.Background(), &one, strictPool(), queueTurn{q: &poolQueue{}}, v, true); wait != noCapacityRequeue {
+	if wait := r.waitForOlder(context.Background(), &one, strictPool(), queueTurn{q: &poolQueue{}}, v, bothReady); wait != noCapacityRequeue {
 		t.Fatalf("held by the strict order: wait %s, want %s", wait, noCapacityRequeue)
 	}
 	fresh := queueAssignment("fresh", waitPool, 9, "", "")
 	fresh.Spec.Cards = ptr.To(int32(1))
 	v.Capacity = ptrs([]v1alpha1.GPUReservation{waiter("first", 1, "cards:1")})
-	if wait := r.waitForOlder(context.Background(), &fresh, strictPool(), queueTurn{q: &poolQueue{}}, v, true); wait != olderTurnRecheck {
+	if wait := r.waitForOlder(context.Background(), &fresh, strictPool(), queueTurn{q: &poolQueue{}}, v, bothReady); wait != olderTurnRecheck {
 		t.Errorf("held by an older one that fits: wait %s, want %s", wait, olderTurnRecheck)
 	}
 	want := "Pool p serves its waiting list in strict order: an older request for 2 whole cards goes first; " +
@@ -680,12 +690,12 @@ func TestWakeDecideStrict(t *testing.T) {
 	members := ptrs([]v1alpha1.GPUReservation{waiter("three", 1, "cards:3"), waiter("two", 2, "cards:2"), waiter("one", 3, "cards:1")})
 	for _, tt := range []struct {
 		self   int
-		strict bool
+		strict strictRule
 		want   string
 	}{
-		{1, false, "one"},
-		{1, true, "nobody"},
-		{0, true, "two"},
+		{1, strictRule{}, "one"},
+		{1, bothReady, "nobody"},
+		{0, bothReady, "two"},
 	} {
 		w := &wakeTurn{woken: true}
 		w.decide(members[tt.self], members, strictPool(), false, tt.strict)
@@ -694,7 +704,56 @@ func TestWakeDecideStrict(t *testing.T) {
 			got = w.next.Name
 		}
 		if got != tt.want {
-			t.Errorf("woken %s (strict %v): passed to %s, want %s", members[tt.self].Name, tt.strict, got, tt.want)
+			t.Errorf("woken %s (strict %v): passed to %s, want %s", members[tt.self].Name, tt.strict.on, got, tt.want)
 		}
+	}
+}
+
+// nodeStub answers Get of a Node from nodes (absent: not found) or with err.
+type nodeStub struct {
+	client.Reader
+	nodes map[string]*corev1.Node
+	err   error
+}
+
+func (s nodeStub) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+	if s.err != nil && key.Name == "broken" {
+		return s.err
+	}
+	n, ok := s.nodes[key.Name]
+	if !ok {
+		return apierrors.NewNotFound(corev1.Resource("nodes"), key.Name)
+	}
+	out, isNode := obj.(*corev1.Node)
+	if !isNode {
+		return fmt.Errorf("unexpected %T", obj)
+	}
+	n.DeepCopyInto(out)
+	return nil
+}
+
+// TestReadyNodes (decision 83, review of #234): a node of the pool counts as
+// Ready for the strict order only when its Ready condition is True; False,
+// Unknown, no condition, a node gone or a read error leave it out.
+func TestReadyNodes(t *testing.T) {
+	node := func(name string, status ...corev1.ConditionStatus) *corev1.Node {
+		n := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}}
+		for _, s := range status {
+			n.Status.Conditions = append(n.Status.Conditions, corev1.NodeCondition{Type: corev1.NodeReady, Status: s})
+		}
+		return n
+	}
+	stub := nodeStub{err: errors.New("connection refused"), nodes: map[string]*corev1.Node{
+		"ready": node("ready", corev1.ConditionTrue), "down": node("down", corev1.ConditionFalse),
+		"unknown": node("unknown", corev1.ConditionUnknown), "silent": node("silent"),
+	}}
+	pool := &inventory.Pool{}
+	for _, n := range []string{"ready", "down", "unknown", "silent", "gone", "broken", ""} {
+		pool.Cards = append(pool.Cards, inventory.Card{Node: n, WholeDevice: true})
+	}
+	r := &GPUReservationReconciler{apiReader: stub}
+	got := r.readyNodes(context.Background(), pool)
+	if len(got) != 1 || !got["ready"] {
+		t.Errorf("ready nodes %v, want only ready", got)
 	}
 }

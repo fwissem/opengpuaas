@@ -1264,7 +1264,13 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		// the wake on, under the lock, with the inventory last read (decision
 		// 81); heldBack: the gate or an older member holds it.
 		heldBack := false
-		defer func() { r.wake.decide(ga, v.Capacity, pool, created || heldBack, rules.strictOrder) }()
+		// The strict order (decision 83) counts the cards of Ready nodes only,
+		// read once per reconcile, uncached, for the pool's nodes.
+		var strict strictRule
+		if rules.strictOrder {
+			strict = strictRule{on: true, ready: r.readyNodes(ctx, pool)}
+		}
+		defer func() { r.wake.decide(ga, v.Capacity, pool, created || heldBack, strict) }()
 		// 1. Access, read again here so that a grant revoked since this
 		// reconcile's read is seen, at the namespace's level this reconcile
 		// read; the GPUPool, GPUTeam and Namespace watches requeue a closed
@@ -1349,7 +1355,7 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		}
 		// 5. The waiting list: an older reservation waiting for capacity
 		// that fits now goes first.
-		if wait := r.waitForOlder(ctx, ga, pool, turn, v, rules.strictOrder); wait > 0 {
+		if wait := r.waitForOlder(ctx, ga, pool, turn, v, strict); wait > 0 {
 			heldBack = true
 			return nil, false, wait, nil
 		}

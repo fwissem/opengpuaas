@@ -1034,6 +1034,11 @@ func (s *Server) handleAdminPoolSave(w http.ResponseWriter, r *http.Request, id 
 			err = errStrictOrderSliced
 		}
 	}
+	// A pool switched to Sliced loses its strict order, so switching it back
+	// never turns it on without its confirmation.
+	if gp.Spec.IsWholeCard() && !next.Spec.IsWholeCard() {
+		next.Spec.StrictOrder = false
+	}
 	// The service level and the lifetime limit: a field the form does not
 	// send leaves the value as it is.
 	if v, ok := r.PostForm[formServiceLevel]; ok && err == nil {
