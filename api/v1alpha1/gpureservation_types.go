@@ -654,12 +654,25 @@ type GPUReservationStatus struct {
 
 	// HoldEndedAt is when the reservation last stopped holding a device
 	// (condition Reserved turned False). It stays when the reservation is
-	// placed again, so the billing record closes the earlier hold there even
-	// when the record could not be written in between (decision 78). While
-	// the record still has that earlier hold open, a later end does not
-	// replace it. Absent while the reservation never stopped holding.
+	// placed again. Absent while the reservation never stopped holding.
+	// Deprecated: replaced by pendingCloses (decision 86). Still written and
+	// read for one release, so that a downgraded controller closes a missed
+	// hold there (decision 78).
 	// +optional
 	HoldEndedAt *metav1.Time `json:"holdEndedAt,omitempty"`
+
+	// PendingCloses are the holds that ended (condition Reserved turned from
+	// True) and that the billing record may not show yet. Each is added in
+	// the status write that ends its hold and dropped once the record shows
+	// it. The record writes them in start order when its store answers, so
+	// every hold of a store outage is billed and the time between two holds
+	// is not (decision 86). At most 16 (MaxPendingCloses): a later end is not
+	// kept, and a BillingHoldNotRecorded Warning (reason pending_full) says
+	// so.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=16
+	PendingCloses []PendingClose `json:"pendingCloses,omitempty"`
 
 	// Consumers lists the pods currently using the claim.
 	// +optional
@@ -687,6 +700,22 @@ type GPUReservationStatus struct {
 	// +listType=map
 	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// MaxPendingCloses bounds status.pendingCloses (its MaxItems).
+const MaxPendingCloses = 16
+
+// PendingClose is a hold that ended, [Start, End), for the billing record.
+type PendingClose struct {
+	// Start is when the hold began: the last turn of condition Reserved to
+	// True before it ended.
+	Start metav1.Time `json:"start"`
+	// End is when condition Reserved turned from True.
+	End metav1.Time `json:"end"`
+	// Reason is the close reason of its interval in the billing record:
+	// Released or AllocationLost.
+	// +kubebuilder:validation:MaxLength=64
+	Reason string `json:"reason"`
 }
 
 // GPUReservationWaiting is a place in a waiting list: Position 1 is the next

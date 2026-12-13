@@ -475,7 +475,7 @@ The controller serves `/metrics` over HTTPS on `--metrics-bind-address` (`:8443`
 | `opengpuaas_billing_store_unwritable` | 1 after a failed write or read of a billing record: the records are not being kept up to date. |
 | `opengpuaas_billing_update_errors_total` | Reconciles whose billing record could not be brought up to date. |
 | `opengpuaas_billing_ledger_ready` | 1 once the leader's billing ledger is rebuilt from the store. |
-| `opengpuaas_billing_hold_not_recorded_total` | Holds released without being in their billing record, by reason. |
+| `opengpuaas_billing_hold_not_recorded_total` | Holds released without being in their billing record, by reason. `pending_full`: more than 16 holds of one reservation ended while the billing store refused writes; the ends of the first 16 are kept on the reservation and billed once it answers, the later ones are not. |
 | `opengpuaas_billing_records_retired_total` | Ended billing records deleted past the retention. |
 | `opengpuaas_billing_orphans_closed_total` | Billing records closed as Orphaned, with an estimated end. |
 | `opengpuaas_usage_history_writes_total` | Writes of the usage histories by `kind` (`reservation`, `card`, `pool`) and `result` (`written`, `skipped`, `conflict`, `failed`; `dropped`: slots lost past the two kept per history; `capped`: cards past the 512 kept). Alert on `sum by (kind) (rate(opengpuaas_usage_history_writes_total{result="failed"}[15m])) > 0`. |

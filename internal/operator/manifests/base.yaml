@@ -1166,10 +1166,10 @@ spec:
                 description: |-
                   HoldEndedAt is when the reservation last stopped holding a device
                   (condition Reserved turned False). It stays when the reservation is
-                  placed again, so the billing record closes the earlier hold there even
-                  when the record could not be written in between (decision 78). While
-                  the record still has that earlier hold open, a later end does not
-                  replace it. Absent while the reservation never stopped holding.
+                  placed again. Absent while the reservation never stopped holding.
+                  Deprecated: replaced by pendingCloses (decision 86). Still written and
+                  read for one release, so that a downgraded controller closes a missed
+                  hold there (decision 78).
                 format: date-time
                 type: string
               model:
@@ -1191,6 +1191,44 @@ spec:
                   from.
                 format: int64
                 type: integer
+              pendingCloses:
+                description: |-
+                  PendingCloses are the holds that ended (condition Reserved turned from
+                  True) and that the billing record may not show yet. Each is added in
+                  the status write that ends its hold and dropped once the record shows
+                  it. The record writes them in start order when its store answers, so
+                  every hold of a store outage is billed and the time between two holds
+                  is not (decision 86). At most 16 (MaxPendingCloses): a later end is not
+                  kept, and a BillingHoldNotRecorded Warning (reason pending_full) says
+                  so.
+                items:
+                  description: PendingClose is a hold that ended, [Start, End), for
+                    the billing record.
+                  properties:
+                    end:
+                      description: End is when condition Reserved turned from True.
+                      format: date-time
+                      type: string
+                    reason:
+                      description: |-
+                        Reason is the close reason of its interval in the billing record:
+                        Released or AllocationLost.
+                      maxLength: 64
+                      type: string
+                    start:
+                      description: |-
+                        Start is when the hold began: the last turn of condition Reserved to
+                        True before it ended.
+                      format: date-time
+                      type: string
+                  required:
+                  - end
+                  - reason
+                  - start
+                  type: object
+                maxItems: 16
+                type: array
+                x-kubernetes-list-type: atomic
               phase:
                 description: Phase is the lifecycle phase.
                 enum:

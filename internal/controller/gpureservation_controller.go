@@ -666,6 +666,7 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 			r.forgetActivation(&ga)
 		}
 		orig := ga.DeepCopy()
+		r.trimPending(ctx, &ga)
 		res, done, err := r.release(ctx, &ga)
 		if done {
 			return res, err
@@ -758,6 +759,9 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	}
 
 	orig := ga.DeepCopy()
+	// Before any change of the status: a written pending close frees its
+	// room for an end of this reconcile; finish stores the trim.
+	r.trimPending(ctx, &ga)
 	// The namespace of this reconcile decides the renewal and the TeamAccess
 	// condition (and records status.team at admission). A failed read leaves
 	// the expiry as it is (unless it is not set yet), holds a new placement
@@ -866,10 +870,6 @@ func (r *GPUReservationReconciler) finish(ctx context.Context, orig, ga *v1alpha
 	if !OnWaitingList(ga) {
 		ga.Status.Waiting = nil // only a member of a waiting list has a place
 	}
-	kept := r.earlierEnd(ctx, orig, ga)
-	if kept != nil {
-		ga.Status.HoldEndedAt = kept
-	}
 	if equality.Semantic.DeepEqual(orig.Status, ga.Status) {
 		r.events.committed = true
 		return res, err
@@ -884,11 +884,8 @@ func (r *GPUReservationReconciler) finish(ctx context.Context, orig, ga *v1alpha
 		return ctrl.Result{}, errors.Join(err, fmt.Errorf("patch status: %w", perr))
 	}
 	r.events.committed = true
-	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved); kept != nil &&
-		c.Reason != v1alpha1.ReasonWaitingForClaimDeletion {
-		// The hold that ended is not recorded; a release says so itself, past
-		// its grace (billBeforeRelease).
-		r.holdNotRecorded(ctx, ga, holdStoreUnwritable)
+	if endNotKept(orig, ga) && r.backend() != nil {
+		r.holdNotRecorded(ctx, ga, holdPendingFull)
 	}
 	if orig.Status.Phase != ga.Status.Phase {
 		logStateChange(ctx, ga)
@@ -998,10 +995,16 @@ func (r *GPUReservationReconciler) reject(ga *v1alpha1.GPUReservation, reason, m
 }
 
 // setCondition sets a condition of ga's status. The end of a hold (Reserved
-// turning from True) is also kept in status.holdEndedAt, which a new hold
-// does not overwrite: the billing record closes a missed close there.
+// turning from True) is added, in the same write, to status.pendingCloses
+// for the billing record (decision 86), unless the list is full (finish
+// warns), and kept in status.holdEndedAt for a downgrade (decision 78).
 func setCondition(ga *v1alpha1.GPUReservation, condType string, status metav1.ConditionStatus, reason, msg string) bool {
-	held := condType == v1alpha1.ConditionReserved && meta.IsStatusConditionTrue(ga.Status.Conditions, condType)
+	var since metav1.Time // the start of the hold that ends here
+	held := false
+	if c := meta.FindStatusCondition(ga.Status.Conditions, condType); condType == v1alpha1.ConditionReserved && c != nil &&
+		c.Status == metav1.ConditionTrue {
+		held, since = true, c.LastTransitionTime
+	}
 	changed := meta.SetStatusCondition(&ga.Status.Conditions, metav1.Condition{
 		Type:               condType,
 		Status:             status,
@@ -1012,6 +1015,14 @@ func setCondition(ga *v1alpha1.GPUReservation, condType string, status metav1.Co
 	if held && status != metav1.ConditionTrue {
 		ended := meta.FindStatusCondition(ga.Status.Conditions, condType).LastTransitionTime
 		ga.Status.HoldEndedAt = &ended
+		closeReason := v1alpha1.UsageCloseAllocationLost
+		if reason == v1alpha1.ReasonWaitingForClaimDeletion {
+			closeReason = v1alpha1.UsageCloseReleased
+		}
+		if len(ga.Status.PendingCloses) < v1alpha1.MaxPendingCloses {
+			ga.Status.PendingCloses = append(ga.Status.PendingCloses,
+				v1alpha1.PendingClose{Start: since, End: ended, Reason: string(closeReason)})
+		}
 	}
 	return changed
 }
