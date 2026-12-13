@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/teams"
@@ -215,6 +216,30 @@ func renewPost(route, user, duration string) func(t *testing.T) (*httptest.Respo
 			rec = s.postForm(t, path, user, form, true)
 		}
 		return rec, s.kube.get("team-b", "busy").Spec.Duration.Duration != 24*time.Hour
+	}
+}
+
+// TestShorteningConfirmationFromReserved (decision 85): durations counted
+// from the first reservation, a request that waited 2h: the page states the
+// end the controller sets, status.reservedAt + the new duration, not the
+// creation's.
+func TestShorteningConfirmationFromReserved(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	now := s.clk.Now()
+	ga := reservedAssignment("team-b", "waited", now.Add(-5*time.Hour), now.Add(19*time.Hour)) // 24h
+	reservedAt := metav1.NewTime(now.Add(-3 * time.Hour))
+	expires := metav1.NewTime(reservedAt.Add(24 * time.Hour))
+	ga.Status.ReservedAt, ga.Status.ExpiresAt = &reservedAt, &expires
+	s.kube.put(ga)
+	body := s.adminPost(t, "/admin/assignments/team-b/waited/renew", "root", unconfirmed(renewForm(s.kube.get("team-b", "waited"), "12h")), true).Body.String()
+	for _, want := range []time.Time{now.Add(9 * time.Hour), now.Add(21 * time.Hour)} {
+		if !strings.Contains(body, want.UTC().Format(timeFormat)) {
+			t.Errorf("the confirmation lacks %s (from the first reservation)", want.UTC().Format(timeFormat))
+		}
+	}
+	if from := now.Add(7 * time.Hour).UTC().Format(timeFormat); strings.Contains(body, from) {
+		t.Errorf("the confirmation states %s, the end counted from the creation", from)
 	}
 }
 

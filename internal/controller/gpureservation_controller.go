@@ -2043,14 +2043,13 @@ func (r *GPUReservationReconciler) applyDuration(ga *v1alpha1.GPUReservation, ma
 	return nil
 }
 
-// durationAnchor is where the duration and the level maximum of ga count
-// from, and its name for the messages: status.reservedAt when set (decision
-// 85), else the creation.
+// durationAnchor is reservation.DurationAnchor and its name for the
+// messages (decision 85).
 func durationAnchor(ga *v1alpha1.GPUReservation) (time.Time, string) {
-	if at := ga.Status.ReservedAt; at != nil {
-		return at.Time, "the first reservation"
+	if ga.Status.ReservedAt != nil {
+		return reservation.DurationAnchor(ga), "the first reservation"
 	}
-	return ga.CreationTimestamp.Time, "creation"
+	return reservation.DurationAnchor(ga), "creation"
 }
 
 // startDuration counts the duration from the first hold when
