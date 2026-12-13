@@ -221,7 +221,7 @@ With the operator, set `spec.monitoring.mode: UserWorkload` (default `Platform`)
 
 The token does not expire (user workload monitoring takes no projected token). It can only read `/metrics`; whoever may read Secrets in the namespace may read it, which is why only cluster administrators may hold `admin` or `edit` there in either mode. To rotate it, delete the Secret and run the install again (the operator re-creates it on its next pass). The GPU activity source does not change: the controller reads the DCGM exporter's series through the Thanos querier, which fronts both stacks. The preflight adds, with this option: user workload monitoring enabled and its Prometheus present, the namespace neither labelled for the platform nor opted out (`openshift.io/user-monitoring=false`), and the token Secret filled (a `FAIL` each; the platform label only warns under `scripts/install.sh`, which removes it, and a Secret not created yet warns).
 
-Recommendation (the owner decides): make this the default in 0.3, after one green lab run in this mode.
+The default stays the platform monitoring (the `openshift.io/cluster-monitoring` label) in 0.2; it switches to user workload monitoring in 0.3, after one green lab gate in this mode (owner, 13 Dec 2026).
 
 Check the scrape within a few minutes of the install, in the console (Observe, Targets, filter on the namespace) or with the query `up{namespace="opengpuaas"}`; both targets must be `1`.
 
