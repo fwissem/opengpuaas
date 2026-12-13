@@ -136,19 +136,22 @@ type Settings struct {
 	// MIGMode (Static or Dynamic) and MIGAcknowledged are the params keys
 	// migMode and migTechnologyPreviewAcknowledged, read live by the
 	// controller (decision 26).
-	MIGMode             string
-	MIGAcknowledged     bool
-	Packing             string
-	SerializePerPool    bool
-	SerializeTimeout    time.Duration
-	PositionPreference  bool
-	SessionSecret       string
-	OAuthClientSecret   string
-	ControllerResources *corev1.ResourceRequirements
-	PortalResources     *corev1.ResourceRequirements
-	ProxyResources      *corev1.ResourceRequirements
-	NodeSelector        map[string]string
-	Tolerations         []corev1.Toleration
+	MIGMode            string
+	MIGAcknowledged    bool
+	Packing            string
+	SerializePerPool   bool
+	SerializeTimeout   time.Duration
+	PositionPreference bool
+	SessionSecret      string
+	OAuthClientSecret  string
+	// MaintenanceWebhookSecret is spec.maintenanceWebhook.secret, mounted
+	// into the controller (decision 87); empty: no webhook.
+	MaintenanceWebhookSecret string
+	ControllerResources      *corev1.ResourceRequirements
+	PortalResources          *corev1.ResourceRequirements
+	ProxyResources           *corev1.ResourceRequirements
+	NodeSelector             map[string]string
+	Tolerations              []corev1.Toleration
 	// AllocationPodTolerationKeys are the taint keys the allocation pod
 	// tolerates: --allocation-pod-tolerations and the policy literal
 	// allocationPodTolerationKeys.
@@ -172,41 +175,42 @@ type Settings struct {
 // the defaults, images take those of the operator.
 func FromSpec(spec v1alpha1.OpenGPUaaSSpec, images Images) Settings {
 	s := Settings{
-		Namespace:             or(spec.Namespace, DefaultNamespace),
-		ApplicationImage:      or(spec.Images.Application, images.Application),
-		OAuthProxyImage:       or(spec.Images.OAuthProxy, images.OAuthProxy),
-		AllocationPodImage:    or(spec.Images.Application, images.Application),
-		RouteHost:             spec.Route.Host,
-		Pools:                 slices.Clone(spec.Pools),
-		ExtendedResourceNames: slices.Clone(spec.ExtendedResourceNames),
-		ProductAttribute:      or(spec.Attributes.Product, DefaultProductAttribute),
-		CardAttribute:         or(spec.Attributes.Card, DefaultCardAttribute),
-		TypeAttribute:         or(spec.Attributes.Type, DefaultTypeAttribute),
-		ParentAttribute:       or(spec.Attributes.Parent, DefaultParentAttribute),
-		PositionAttribute:     DefaultPositionAttribute,
-		TeamLabel:             or(spec.TeamLabel, DefaultTeamLabel),
-		OrganisationLabel:     spec.OrganisationLabel,
-		NewPoolsDefault:       true,
-		IdleThreshold:         usage.DefaultThreshold,
-		IdleRelease:           spec.Idle.Release != v1alpha1.IdleReleaseOff,
-		IdleReleaseDelay:      usage.DefaultReleaseDelay,
-		ActivitySource:        v1alpha1.ActivitySource(or(string(spec.Activity.Source), string(v1alpha1.ActivitySourceNone))),
-		ActivityURL:           or(spec.Activity.URL, usage.DefaultPrometheusURL),
-		ActivityNamespace:     or(spec.Activity.Namespace, usage.DefaultPrometheusNamespace),
-		MonitoringMode:        v1alpha1.MonitoringMode(or(string(spec.Monitoring.Mode), string(v1alpha1.MonitoringPlatform))),
-		MIGMode:               or(spec.MIG.Mode, v1alpha1.MIGModeStatic),
-		MIGAcknowledged:       spec.MIG.TechnologyPreviewAcknowledged,
-		Packing:               or(spec.Placement.Packing, DefaultPacking),
-		SerializePerPool:      defaultSerializePerPool,
-		SerializeTimeout:      DefaultSerializeTimeout,
-		PositionPreference:    defaultPositionPreference,
-		SessionSecret:         or(spec.Secrets.Session, DefaultSessionSecret),
-		OAuthClientSecret:     or(spec.Secrets.OAuthClient, DefaultOAuthClientSecret),
-		ControllerResources:   spec.Resources.Controller,
-		PortalResources:       spec.Resources.Portal,
-		ProxyResources:        spec.Resources.Proxy,
-		NodeSelector:          spec.NodePlacement.NodeSelector,
-		Tolerations:           spec.NodePlacement.Tolerations,
+		Namespace:                or(spec.Namespace, DefaultNamespace),
+		ApplicationImage:         or(spec.Images.Application, images.Application),
+		OAuthProxyImage:          or(spec.Images.OAuthProxy, images.OAuthProxy),
+		AllocationPodImage:       or(spec.Images.Application, images.Application),
+		RouteHost:                spec.Route.Host,
+		Pools:                    slices.Clone(spec.Pools),
+		ExtendedResourceNames:    slices.Clone(spec.ExtendedResourceNames),
+		ProductAttribute:         or(spec.Attributes.Product, DefaultProductAttribute),
+		CardAttribute:            or(spec.Attributes.Card, DefaultCardAttribute),
+		TypeAttribute:            or(spec.Attributes.Type, DefaultTypeAttribute),
+		ParentAttribute:          or(spec.Attributes.Parent, DefaultParentAttribute),
+		PositionAttribute:        DefaultPositionAttribute,
+		TeamLabel:                or(spec.TeamLabel, DefaultTeamLabel),
+		OrganisationLabel:        spec.OrganisationLabel,
+		NewPoolsDefault:          true,
+		IdleThreshold:            usage.DefaultThreshold,
+		IdleRelease:              spec.Idle.Release != v1alpha1.IdleReleaseOff,
+		IdleReleaseDelay:         usage.DefaultReleaseDelay,
+		ActivitySource:           v1alpha1.ActivitySource(or(string(spec.Activity.Source), string(v1alpha1.ActivitySourceNone))),
+		ActivityURL:              or(spec.Activity.URL, usage.DefaultPrometheusURL),
+		ActivityNamespace:        or(spec.Activity.Namespace, usage.DefaultPrometheusNamespace),
+		MonitoringMode:           v1alpha1.MonitoringMode(or(string(spec.Monitoring.Mode), string(v1alpha1.MonitoringPlatform))),
+		MIGMode:                  or(spec.MIG.Mode, v1alpha1.MIGModeStatic),
+		MIGAcknowledged:          spec.MIG.TechnologyPreviewAcknowledged,
+		Packing:                  or(spec.Placement.Packing, DefaultPacking),
+		SerializePerPool:         defaultSerializePerPool,
+		SerializeTimeout:         DefaultSerializeTimeout,
+		PositionPreference:       defaultPositionPreference,
+		SessionSecret:            or(spec.Secrets.Session, DefaultSessionSecret),
+		OAuthClientSecret:        or(spec.Secrets.OAuthClient, DefaultOAuthClientSecret),
+		MaintenanceWebhookSecret: spec.MaintenanceWebhook.Secret,
+		ControllerResources:      spec.Resources.Controller,
+		PortalResources:          spec.Resources.Portal,
+		ProxyResources:           spec.Resources.Proxy,
+		NodeSelector:             spec.NodePlacement.NodeSelector,
+		Tolerations:              spec.NodePlacement.Tolerations,
 
 		AllocationPodTolerationKeys: slices.Clone(spec.AllocationPod.TolerationKeys),
 		AcknowledgedDeviceClasses:   slices.Clone(spec.AcknowledgedDeviceClasses),
@@ -487,6 +491,11 @@ func (s Settings) Validate(operatorNamespace, ingressDomain string) error {
 	for name, v := range map[string]string{"secrets.session": s.SessionSecret, "secrets.oauthClient": s.OAuthClientSecret} {
 		if msgs := validation.IsDNS1123Subdomain(v); len(msgs) > 0 {
 			add("%s %q: %s", name, v, strings.Join(msgs, "; "))
+		}
+	}
+	if v := s.MaintenanceWebhookSecret; v != "" {
+		if msgs := validation.IsDNS1123Subdomain(v); len(msgs) > 0 {
+			add("maintenanceWebhook.secret %q: %s", v, strings.Join(msgs, "; "))
 		}
 	}
 	slices.SortFunc(errs, func(a, b error) int { return strings.Compare(a.Error(), b.Error()) })

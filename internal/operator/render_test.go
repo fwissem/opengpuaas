@@ -807,3 +807,104 @@ func TestRenderMonitoringUserWorkload(t *testing.T) {
 		t.Errorf("token Secret %v, want it in gpu-apps", sec)
 	}
 }
+
+// TestRenderMaintenanceWebhookVolume (decision 87): off by default, the
+// controller gets no volume, mount or flag; spec.maintenanceWebhook.secret
+// mounts that Secret read-only, optional, mode 0440, and passes the
+// directory. The portal and the proxy never get it.
+func TestRenderMaintenanceWebhookVolume(t *testing.T) {
+	webhookVolume := func(d *appsv1.Deployment) (*corev1.Volume, *corev1.VolumeMount) {
+		var v *corev1.Volume
+		var m *corev1.VolumeMount
+		for i := range d.Spec.Template.Spec.Volumes {
+			if d.Spec.Template.Spec.Volumes[i].Name == MaintenanceWebhookVolume {
+				v = &d.Spec.Template.Spec.Volumes[i]
+			}
+		}
+		for i := range d.Spec.Template.Spec.Containers[0].VolumeMounts {
+			if d.Spec.Template.Spec.Containers[0].VolumeMounts[i].Name == MaintenanceWebhookVolume {
+				m = &d.Spec.Template.Spec.Containers[0].VolumeMounts[i]
+			}
+		}
+		return v, m
+	}
+	_, off := renderCustom(t)
+	for _, name := range []string{ControllerDeployment, PortalDeployment, ProxyDeployment} {
+		if v, m := webhookVolume(decode[appsv1.Deployment](t, off.Find("Deployment", name))); v != nil || m != nil {
+			t.Errorf("off: %s has the webhook volume %+v, mount %+v", name, v, m)
+		}
+		if _, ok := argsOf(t, off, name)["--maintenance-webhook-dir"]; ok {
+			t.Errorf("off: %s has --maintenance-webhook-dir", name)
+		}
+	}
+
+	spec := customSpec()
+	spec.MaintenanceWebhook.Secret = "chat-hook"
+	s := FromSpec(spec, Images{})
+	if err := s.Validate("opengpuaas-operator", "apps.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Render(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := decode[appsv1.Deployment](t, r.Find("Deployment", ControllerDeployment))
+	v, m := webhookVolume(d)
+	if v == nil || v.Secret == nil || v.Secret.SecretName != "chat-hook" || v.Secret.Optional == nil || !*v.Secret.Optional ||
+		v.Secret.DefaultMode == nil || *v.Secret.DefaultMode != 0o440 {
+		t.Errorf("volume %+v", v)
+	}
+	if m == nil || !m.ReadOnly || m.MountPath != MaintenanceWebhookDir {
+		t.Errorf("mount %+v", m)
+	}
+	if got := argsOf(t, r, ControllerDeployment)["--maintenance-webhook-dir"]; got != MaintenanceWebhookDir {
+		t.Errorf("--maintenance-webhook-dir=%q, want %s", got, MaintenanceWebhookDir)
+	}
+	for _, name := range []string{PortalDeployment, ProxyDeployment} {
+		if v, m := webhookVolume(decode[appsv1.Deployment](t, r.Find("Deployment", name))); v != nil || m != nil {
+			t.Errorf("on: %s has the webhook volume", name)
+		}
+	}
+
+	// The Kustomize route renders the same pod: deploy/base with
+	// deploy/components/maintenance-webhook equals the operator's render
+	// with the component's Secret name.
+	tool, err := exec.LookPath("kubectl")
+	if err != nil {
+		if tool, err = exec.LookPath("oc"); err != nil {
+			t.Fatal("neither kubectl nor oc on PATH")
+		}
+	}
+	out, err := exec.Command(tool, "kustomize", filepath.Join("testdata", "maintenance-webhook")).Output()
+	if err != nil {
+		t.Fatalf("kustomize the component: %v", err)
+	}
+	var fromComponent *appsv1.Deployment
+	for _, doc := range strings.Split(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n---\n") {
+		var u unstructured.Unstructured
+		if err := yaml.Unmarshal([]byte(doc), &u.Object); err != nil {
+			t.Fatal(err)
+		}
+		if u.GetKind() == "Deployment" && u.GetName() == ControllerDeployment {
+			fromComponent = decode[appsv1.Deployment](t, &u)
+		}
+	}
+	base := baseSpec()
+	base.MaintenanceWebhook.Secret = "opengpuaas-maintenance-webhook"
+	rb, err := Render(FromSpec(base, baseImages))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fromOperator := decode[appsv1.Deployment](t, rb.Find("Deployment", ControllerDeployment))
+	if fromComponent == nil || !reflect.DeepEqual(fromComponent.Spec.Template.Spec, fromOperator.Spec.Template.Spec) {
+		g, _ := yaml.Marshal(fromComponent)
+		w, _ := yaml.Marshal(fromOperator.Spec.Template.Spec)
+		t.Errorf("the component's controller pod differs from the operator's:\n--- component\n%s\n--- operator\n%s", g, w)
+	}
+
+	// A name that is no Secret name is refused.
+	spec.MaintenanceWebhook.Secret = "Not_A_Name"
+	if err := FromSpec(spec, Images{}).Validate("opengpuaas-operator", "apps.example.com"); err == nil || !strings.Contains(err.Error(), "maintenanceWebhook.secret") {
+		t.Errorf("Validate = %v, want maintenanceWebhook.secret refused", err)
+	}
+}

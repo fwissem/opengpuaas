@@ -173,6 +173,10 @@ type Config struct {
 	// MinHistoryFineStep, dividing an hour. Shorter than 5 minutes only in
 	// the development overlays, for the e2e suites.
 	HistoryStep time.Duration
+	// MaintenanceWebhookDir is where the administrator's maintenance
+	// webhook Secret is mounted (--maintenance-webhook-dir, decision 87);
+	// empty: no webhook.
+	MaintenanceWebhookDir string
 }
 
 // ActivityConfig is the activity source of the usage figures and the Idle

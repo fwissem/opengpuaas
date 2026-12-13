@@ -121,7 +121,7 @@ func migOnlyExpression() string {
 	var parts []string
 	for _, f := range []string{"__namespace__", "images", "route", "pools", "acknowledgedDeviceClasses", "protectedDeviceClasses", "extendedResourceNames",
 		"devicePluginResourceNames", "attributes", "teamLabel", "organisationLabel", "newPoolsDefault", "levelLabel", "levels", "expiryGrace", "releaseStopDelay", "expiryStopDelay", "idle", "activity", "monitoring",
-		"billing", "reservations", "placement", "secrets", "resources", "nodePlacement", "allocationPod", "reviewed"} {
+		"billing", "reservations", "placement", "secrets", "maintenanceWebhook", "resources", "nodePlacement", "allocationPod", "reviewed"} {
 		parts = append(parts, fmt.Sprintf("has(object.spec.%[1]s) == has(oldObject.spec.%[1]s) && (!has(object.spec.%[1]s) || object.spec.%[1]s == oldObject.spec.%[1]s)", f))
 	}
 	for _, m := range []struct{ field, empty string }{{"labels", "{}"}, {"finalizers", "[]"}, {"ownerReferences", "[]"}} {

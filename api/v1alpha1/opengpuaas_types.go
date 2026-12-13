@@ -229,6 +229,11 @@ type OpenGPUaaSSpec struct {
 	// +optional
 	Secrets OpenGPUaaSSecrets `json:"secrets,omitempty"`
 
+	// MaintenanceWebhook posts the maintenance warnings of the pools to a
+	// webhook (decision 87). Off unless secret is set.
+	// +optional
+	MaintenanceWebhook OpenGPUaaSMaintenanceWebhook `json:"maintenanceWebhook,omitempty"`
+
 	// Resources override the requests and limits of each component.
 	// +optional
 	Resources OpenGPUaaSResources `json:"resources,omitempty"`
@@ -637,6 +642,24 @@ type OpenGPUaaSSecrets struct {
 	// +kubebuilder:validation:MaxLength=253
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
 	OAuthClient string `json:"oauthClient,omitempty"`
+}
+
+// OpenGPUaaSMaintenanceWebhook names the Secret of the maintenance webhook,
+// which the administrator creates in the application namespace with the
+// keys url (https, required), hmac_key (optional, at least 32 bytes: the
+// body is signed), bearer_token (optional) and ca.crt (optional PEM, else
+// the system roots). The operator mounts it read-only and optional into the
+// controller, which reads it at each send and never reads it through the
+// API; a missing Secret sends nothing. The leader controller then posts one
+// JSON per change of a card's maintenance (scheduled, started, cleared)
+// with the pool, card, node, date, a reservation count and team names,
+// never namespaces or users.
+type OpenGPUaaSMaintenanceWebhook struct {
+	// Secret names the Secret; empty (the default): no webhook.
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$`
+	Secret string `json:"secret,omitempty"`
 }
 
 // OpenGPUaaSResources override the requests and limits per component.
