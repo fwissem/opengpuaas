@@ -202,6 +202,16 @@ spec:
               billing:
                 description: Billing sets how long billing records are kept.
                 properties:
+                  pauseWhileCardUnhealthy:
+                    description: |-
+                      PauseWhileCardUnhealthy, when true, closes the billing interval of a
+                      reservation when its card turns unhealthy (close reason CardUnhealthy)
+                      and opens a new one when it recovers, so the time on a sick card is
+                      not billed; the reservation keeps its card and its end date (decision
+                      85). Empty: false, the time on a sick card is billed. It applies from
+                      the next card that turns unhealthy. The operator writes it into the
+                      policy parameters (key billingPauseWhileCardUnhealthy).
+                    type: boolean
                   retentionMonths:
                     description: |-
                       RetentionMonths is how many months a billing record is kept after the
@@ -402,6 +412,18 @@ spec:
                 x-kubernetes-list-map-keys:
                 - name
                 x-kubernetes-list-type: map
+              maintenanceWebhook:
+                description: |-
+                  MaintenanceWebhook posts the maintenance warnings of the pools to a
+                  webhook (decision 87). Off unless secret is set.
+                properties:
+                  secret:
+                    description: 'Secret names the Secret; empty (the default): no
+                      webhook.'
+                    maxLength: 253
+                    pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
+                    type: string
+                type: object
               mig:
                 description: |-
                   MIG sets the cluster's MIG mode (decision 26): Static, the supported
@@ -426,6 +448,30 @@ spec:
                       TechnologyPreviewAcknowledged must be true for Dynamic: Dynamic MIG is
                       a Technology Preview, not for production.
                     type: boolean
+                type: object
+              monitoring:
+                description: |-
+                  Monitoring sets which Prometheus scrapes the controller and the
+                  portal (decision 84).
+                properties:
+                  mode:
+                    description: |-
+                      Mode is Platform (the default when empty: the platform Prometheus
+                      scrapes with its own token, and the namespace carries the label
+                      openshift.io/cluster-monitoring=true) or UserWorkload: the
+                      user-workload Prometheus scrapes with the token Secret of the
+                      ServiceAccount opengpuaas-metrics-scraper, whose only right is get on
+                      /metrics (of any endpoint that authorizes it with a
+                      SubjectAccessReview, the API server's included), and the operator
+                      removes the platform label from the
+                      namespace. UserWorkload needs user workload monitoring enabled by a
+                      cluster administrator; until it is, MonitoringReady is False
+                      (UserWorkloadMonitoringDisabled). The operator does not render the
+                      alerts (deploy/components/alerts).
+                    enum:
+                    - Platform
+                    - UserWorkload
+                    type: string
                 type: object
               namespace:
                 default: opengpuaas
@@ -584,6 +630,19 @@ spec:
                     maximum: 1000
                     minimum: 0
                     type: integer
+                  durationFrom:
+                    description: |-
+                      DurationFrom is where a reservation's duration and its level's
+                      maximum count from: Creation (empty, the default) or Reserved, the
+                      first time it holds a GPU (status.reservedAt), so the time a request
+                      waits does not shorten it (decision 85). A waiting request still
+                      expires at its creation + duration; a reservation that held before
+                      the switch keeps its end date. The operator writes it into the policy
+                      parameters (key reservationDurationFrom).
+                    enum:
+                    - Creation
+                    - Reserved
+                    type: string
                   minimumDuration:
                     description: |-
                       MinimumDuration is the shortest spec.duration a reservation may ask
@@ -1015,6 +1074,16 @@ spec:
                   billing:
                     description: Billing sets how long billing records are kept.
                     properties:
+                      pauseWhileCardUnhealthy:
+                        description: |-
+                          PauseWhileCardUnhealthy, when true, closes the billing interval of a
+                          reservation when its card turns unhealthy (close reason CardUnhealthy)
+                          and opens a new one when it recovers, so the time on a sick card is
+                          not billed; the reservation keeps its card and its end date (decision
+                          85). Empty: false, the time on a sick card is billed. It applies from
+                          the next card that turns unhealthy. The operator writes it into the
+                          policy parameters (key billingPauseWhileCardUnhealthy).
+                        type: boolean
                       retentionMonths:
                         description: |-
                           RetentionMonths is how many months a billing record is kept after the
@@ -1218,6 +1287,18 @@ spec:
                     x-kubernetes-list-map-keys:
                     - name
                     x-kubernetes-list-type: map
+                  maintenanceWebhook:
+                    description: |-
+                      MaintenanceWebhook posts the maintenance warnings of the pools to a
+                      webhook (decision 87). Off unless secret is set.
+                    properties:
+                      secret:
+                        description: 'Secret names the Secret; empty (the default):
+                          no webhook.'
+                        maxLength: 253
+                        pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
+                        type: string
+                    type: object
                   mig:
                     description: |-
                       MIG sets the cluster's MIG mode (decision 26): Static, the supported
@@ -1242,6 +1323,30 @@ spec:
                           TechnologyPreviewAcknowledged must be true for Dynamic: Dynamic MIG is
                           a Technology Preview, not for production.
                         type: boolean
+                    type: object
+                  monitoring:
+                    description: |-
+                      Monitoring sets which Prometheus scrapes the controller and the
+                      portal (decision 84).
+                    properties:
+                      mode:
+                        description: |-
+                          Mode is Platform (the default when empty: the platform Prometheus
+                          scrapes with its own token, and the namespace carries the label
+                          openshift.io/cluster-monitoring=true) or UserWorkload: the
+                          user-workload Prometheus scrapes with the token Secret of the
+                          ServiceAccount opengpuaas-metrics-scraper, whose only right is get on
+                          /metrics (of any endpoint that authorizes it with a
+                          SubjectAccessReview, the API server's included), and the operator
+                          removes the platform label from the
+                          namespace. UserWorkload needs user workload monitoring enabled by a
+                          cluster administrator; until it is, MonitoringReady is False
+                          (UserWorkloadMonitoringDisabled). The operator does not render the
+                          alerts (deploy/components/alerts).
+                        enum:
+                        - Platform
+                        - UserWorkload
+                        type: string
                     type: object
                   namespace:
                     default: opengpuaas
@@ -1401,6 +1506,19 @@ spec:
                         maximum: 1000
                         minimum: 0
                         type: integer
+                      durationFrom:
+                        description: |-
+                          DurationFrom is where a reservation's duration and its level's
+                          maximum count from: Creation (empty, the default) or Reserved, the
+                          first time it holds a GPU (status.reservedAt), so the time a request
+                          waits does not shorten it (decision 85). A waiting request still
+                          expires at its creation + duration; a reservation that held before
+                          the switch keeps its end date. The operator writes it into the policy
+                          parameters (key reservationDurationFrom).
+                        enum:
+                        - Creation
+                        - Reserved
+                        type: string
                       minimumDuration:
                         description: |-
                           MinimumDuration is the shortest spec.duration a reservation may ask

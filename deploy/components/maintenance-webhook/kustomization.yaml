@@ -1,0 +1,44 @@
+# The maintenance webhook (decision 87): the leader controller posts one
+# signed JSON to an https receiver the administrator chooses each time a
+# card's maintenance is scheduled, starts or is cleared (pool, card, node,
+# date, a reservation count and team names; never namespaces or users).
+# Off by default. An overlay includes it after deploy/base:
+#   components:
+#     - ../../components/maintenance-webhook    (the path from your overlay)
+#
+# Create the Secret in the application namespace first (docs/admin-guide.md,
+# "Maintenance warnings by webhook"):
+#   oc -n opengpuaas create secret generic opengpuaas-maintenance-webhook \
+#     --from-file=url=<file> [--from-file=hmac_key=<file>] \
+#     [--from-file=bearer_token=<file>] [--from-file=ca.crt=<file>]
+# Another name: patch secretName below in your overlay. The Secret is
+# mounted read-only and optional: while it is missing nothing is sent and
+# opengpuaas_maintenance_webhook_configured is 0. The controller re-reads
+# it at each send, so a rotation needs no restart, and gets no right on
+# Secrets. The operator route does the same from
+# OpenGPUaaS.spec.maintenanceWebhook.secret.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+patches:
+  # Appended after the base's arguments, volumes and mounts.
+  - target:
+      kind: Deployment
+      name: opengpuaas-controller
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --maintenance-webhook-dir=/etc/opengpuaas/maintenance-webhook
+      - op: add
+        path: /spec/template/spec/containers/0/volumeMounts/-
+        value:
+          name: maintenance-webhook
+          mountPath: /etc/opengpuaas/maintenance-webhook
+          readOnly: true
+      - op: add
+        path: /spec/template/spec/volumes/-
+        value:
+          name: maintenance-webhook
+          secret:
+            secretName: opengpuaas-maintenance-webhook
+            optional: true
+            defaultMode: 0440

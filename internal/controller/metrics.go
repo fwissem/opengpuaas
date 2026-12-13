@@ -13,6 +13,7 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/billing"
 	"github.com/fwissem/opengpuaas/internal/inventory"
+	"github.com/fwissem/opengpuaas/internal/notify"
 	"github.com/fwissem/opengpuaas/internal/placement"
 )
 
@@ -320,6 +321,7 @@ var rejectionReasons = []string{
 	v1alpha1.ReasonTooManyCards, v1alpha1.ReasonPoolModeMismatch, v1alpha1.ReasonCardMemoryUnknown,
 	v1alpha1.ReasonOverLifetimeLimit, v1alpha1.ReasonMIGModeMismatch, v1alpha1.ReasonOverCreationLimit,
 	v1alpha1.ReasonOverStock, v1alpha1.ReasonNoDevicePublished, v1alpha1.ReasonQuotaHeldByUnpublished,
+	v1alpha1.ReasonOverWaitingLimit,
 }
 
 func init() {
@@ -331,6 +333,8 @@ func init() {
 		billingHoldNotRecorded, billingStoreUnwritable, billingLedgerReady, billingUpdateErrors,
 		billingRecordWrites, billingWriteFailures, billingRecordsRetired, billingOrphansClosed, billingSplitsExhausted,
 		historyWrites, historyBytes, reconcileConflicts, policyParamsPresent)
+	// The maintenance webhook (decision 87), served even when it is off.
+	metrics.Registry.MustRegister(notify.Collectors()...)
 	// Every reason starts at zero, so a rate is defined before the first refusal.
 	for _, r := range rejectionReasons {
 		requestsRejected.WithLabelValues(r)
@@ -498,6 +502,7 @@ func MetricNames() []string {
 		metricWaitingListLength, metricWaitingListOldest,
 		metricUsageHistoryWrites, metricUsageHistoryBytes, metricReconcileConflicts,
 		metricPolicyParamsPresent,
+		notify.MetricDeliveries, notify.MetricConfigured, notify.MetricQueueLength,
 	}
 }
 

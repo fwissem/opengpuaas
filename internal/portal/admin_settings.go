@@ -229,6 +229,9 @@ func (s *Server) idleSetting(ctx context.Context, params map[string]string, page
 type creationLimitView struct {
 	Known                bool
 	Problem, Line, Patch string
+	// From* are where the durations count from (reservationDurationFrom,
+	// decision 85), as the limit.
+	FromProblem, FromLine, FromPatch string
 }
 
 // creationLimit reads the limit from the policy parameters as the controller
@@ -249,6 +252,16 @@ func creationLimit(params map[string]string) creationLimitView {
 		v.Line = "New reservations: no limit"
 	}
 	v.Patch = fmt.Sprintf(`oc patch opengpuaas cluster --type merge -p '{"spec":{"reservations":{"creationsPerHour":%d}}}'`, n)
+	fromReserved, err := reservation.ParseDurationFrom(params[reservation.ParamDurationFrom])
+	if err != nil {
+		v.FromProblem = err.Error() + ": the controller keeps its last valid value; the line below shows the default."
+	}
+	from := reservation.DurationFromCreation
+	v.FromLine = "Durations count from the creation"
+	if fromReserved {
+		from, v.FromLine = reservation.DurationFromReserved, "Durations count from the first reservation"
+	}
+	v.FromPatch = ocPatch(map[string]any{"spec": map[string]any{"reservations": map[string]string{"durationFrom": from}}})
 	return v
 }
 
@@ -362,6 +375,9 @@ type retentionView struct {
 	Known                   bool
 	Months                  int
 	Problem, Patch, Overlay string
+	// Pause* are the billing pause on an unhealthy card
+	// (billingPauseWhileCardUnhealthy, decision 85).
+	PauseProblem, PauseLine, PausePatch string
 }
 
 // retentionSetting fills the retention line and the commands that set the
@@ -375,6 +391,15 @@ func retentionSetting(params map[string]string, page *adminSettingsPage) {
 	v.Months, v.Problem = retentionOf(params)
 	v.Patch = ocPatch(map[string]any{"spec": map[string]any{"billing": map[string]int{"retentionMonths": v.Months}}})
 	v.Overlay = billing.ParamRetentionMonths + ": " + strconv.Quote(strconv.Itoa(v.Months))
+	pause, err := billing.ParsePauseWhileCardUnhealthy(params[billing.ParamPauseWhileCardUnhealthy])
+	if err != nil {
+		v.PauseProblem = err.Error() + ": the controller keeps its last valid value; the line below shows the default."
+	}
+	v.PauseLine = "The time on an unhealthy card is billed"
+	if pause {
+		v.PauseLine = "The billing pauses while a card is unhealthy"
+	}
+	v.PausePatch = ocPatch(map[string]any{"spec": map[string]any{"billing": map[string]bool{"pauseWhileCardUnhealthy": pause}}})
 }
 
 // newPoolsSetting fills the read-only setting "new pools are default" from

@@ -5,7 +5,8 @@
 # value here and there.
 # policy-params-protection lets only whoever may update gpureservation-policy change
 # this ConfigMap, and nobody delete it (decision 67): without it
-# gpureservation-policy refuses every GPUReservation. The break-glass is the
+# gpureservation-policy refuses every GPUReservation create (updates pass,
+# decision 79). The break-glass is the
 # label opengpuaas.io/allow-delete=true, set by whoever may change it.
 #
 # The sizes each pool offers are not here: the controller publishes them in
@@ -15,7 +16,8 @@
 # The controller only reads this ConfigMap (the keys teamLabel,
 # organisationLabel, newPoolsDefault, idleThreshold, idleRelease,
 # idleReleaseDelay, levels and the levels' durations, migMode,
-# migTechnologyPreviewAcknowledged and stopGracePeriod).
+# migTechnologyPreviewAcknowledged, stopGracePeriod,
+# billingPauseWhileCardUnhealthy and reservationDurationFrom).
 #
 # One optional key is not set here, so that the operator, which owns the keys
 # below, leaves it to the administrator: stopGracePeriod, the longest grace
@@ -53,6 +55,21 @@ data:
   # still holds GPUs is never deleted. A lower value deletes the older
   # records for good. No policy reads it.
   billingRetentionMonths: "13"
+  # Whether the billing of a reservation pauses while its card is unhealthy
+  # (decision 85): "true" closes its billing interval when the card turns
+  # unhealthy (close reason CardUnhealthy) and opens a new one when it
+  # recovers; "false" (the default until the next minor release) bills the
+  # time on a sick card. The reservation keeps its card and its end date
+  # either way. Read live by the controller, from the next card that turns
+  # unhealthy; no policy reads it.
+  billingPauseWhileCardUnhealthy: "false"
+  # Where a reservation's duration and its level maximum count from
+  # (decision 85): Creation (the default until the next minor release) or
+  # Reserved, the first time it holds a GPU, so the time a request waits does
+  # not shorten it. A waiting request still expires at its creation +
+  # duration; a reservation that held before the switch keeps its end date.
+  # Read live by the controller; no policy reads it.
+  reservationDurationFrom: Creation
   # minimumDuration, left out here: the shortest spec.duration a
   # GPUReservation may ask for (decision 66). Absent, it is the shorter of 10m
   # and the smallest timedMaximum; set, it is from 1s to 24h and at most every
@@ -75,10 +92,11 @@ data:
   # activity source only; no policy reads them.
   idleRelease: "On"
   idleReleaseDelay: 48h
-  # The controller's ServiceAccount: the only identity that removes the
-  # release finalizer.
+  # The controller's and the portal's ServiceAccounts. No policy reads them
+  # (decision 79): gpureservation-static-policy carries them as literals,
+  # which must be equal to these (scripts/install.sh checks it); tools and
+  # tests read the identities here.
   controllerServiceAccount: system:serviceaccount:opengpuaas:opengpuaas-controller
-  # The portal's ServiceAccount. It may set spec.requester on behalf of a user.
   portalServiceAccount: system:serviceaccount:opengpuaas:opengpuaas-portal
   # The pools a GPUReservation may name in spec.pool, comma-separated: the
   # controller's --pools.

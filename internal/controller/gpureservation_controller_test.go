@@ -1428,6 +1428,28 @@ func TestApplyDurationBounds(t *testing.T) {
 	}
 }
 
+// TestApplyDurationHoldsFirstExpiryWithoutMaximum (decision 79, review L1):
+// a reservation with no expiry yet (its first status write lost) whose
+// level maximum is not known (the parameter ConfigMap missing at a restart)
+// gets no expiry: one written then would be creation + spec.duration,
+// which the user may have raised while gpureservation-policy let updates
+// through, and a later maximum never moves a stored expiry earlier. Once
+// the maximum is known the first expiry is written, capped by it.
+func TestApplyDurationHoldsFirstExpiryWithoutMaximum(t *testing.T) {
+	created := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	r := &GPUReservationReconciler{recorder: record.NewFakeRecorder(4)}
+	ga := &v1alpha1.GPUReservation{
+		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns", CreationTimestamp: metav1.NewTime(created), Generation: 2},
+		Spec:       v1alpha1.GPUReservationSpec{Duration: &metav1.Duration{Duration: 10000 * time.Hour}},
+	}
+	if pending := r.applyDuration(ga, 0, true, nil); pending != nil || ga.Status.ExpiresAt != nil {
+		t.Fatalf("maximum unknown: pending %v, expiry %v; want no expiry yet", pending, ga.Status.ExpiresAt)
+	}
+	if pending := r.applyDuration(ga, 8*time.Hour, true, nil); pending != nil || ga.Status.ExpiresAt == nil || !ga.Status.ExpiresAt.Time.Equal(created.Add(8*time.Hour)) {
+		t.Errorf("maximum known: pending %v, expiry %v; want %s", pending, ga.Status.ExpiresAt, created.Add(8*time.Hour))
+	}
+}
+
 // TestApplyDurationAllowed: the condition DurationAllowed is True while the
 // end date is within creation + the level's maximum, False (MaximumLowered,
 // one Warning event) once the maximum was lowered below it, and Unknown
@@ -1638,9 +1660,44 @@ func TestPoolEnabledReadErrors(t *testing.T) {
 		{errors.New("connection refused"), false, true},
 	} {
 		r := &GPUReservationReconciler{client: poolGetClient{err: tt.err}}
-		on, _, err := r.poolEnabled(context.Background(), "p")
+		on, _, _, err := r.poolEnabled(context.Background(), "p")
 		if on != tt.on || (err != nil) != tt.bad {
 			t.Errorf("read error %v: on=%v err=%v, want on=%v error=%v", tt.err, on, err, tt.on, tt.bad)
+		}
+	}
+}
+
+// poolSpecClient answers every Get of a GPUPool with spec.
+type poolSpecClient struct {
+	client.Client
+	spec v1alpha1.GPUPoolSpec
+}
+
+func (c poolSpecClient) Get(_ context.Context, _ client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+	gp, ok := obj.(*v1alpha1.GPUPool)
+	if !ok {
+		return fmt.Errorf("unexpected %T", obj)
+	}
+	gp.Spec = c.spec
+	return nil
+}
+
+// TestPoolEnabledReadsStrictOrder (decision 83): the same read gives the
+// pool's strict order, honoured on a whole-card pool only.
+func TestPoolEnabledReadsStrictOrder(t *testing.T) {
+	for _, tt := range []struct {
+		spec v1alpha1.GPUPoolSpec
+		want bool
+	}{
+		{v1alpha1.GPUPoolSpec{Enabled: true, Mode: v1alpha1.PoolModeWholeCard, StrictOrder: true}, true},
+		{v1alpha1.GPUPoolSpec{Enabled: true, Mode: v1alpha1.PoolModeWholeCard}, false},
+		{v1alpha1.GPUPoolSpec{Enabled: true, Mode: v1alpha1.PoolModeSliced, StrictOrder: true}, false},
+	} {
+		r := &GPUReservationReconciler{client: poolSpecClient{spec: tt.spec}}
+		_, mode, strict, err := r.poolEnabled(context.Background(), "p")
+		if err != nil || strict != tt.want {
+			t.Errorf("mode %s, strictOrder %v: strict %v (mode %s, err %v), want %v",
+				tt.spec.Mode, tt.spec.StrictOrder, strict, mode, err, tt.want)
 		}
 	}
 }
@@ -1795,5 +1852,83 @@ func TestTellHeldRenewal(t *testing.T) {
 				t.Errorf("events %q, want one Warning %s naming %q and the expiry", got, eventRenewalHeld, tt.want)
 			}
 		})
+	}
+}
+
+// durationFromReserved switches reservationDurationFrom to Reserved until
+// the test ends.
+func durationFromReserved(t *testing.T) {
+	t.Helper()
+	setReadSetting(t, reservation.ParamDurationFrom, reservation.DurationFromReserved,
+		func(s Settings) bool { return s.DurationFromReserved }, true)
+}
+
+// expiresAt is the stored expiry of g, in UTC.
+func expiresAt(t *testing.T, g *v1alpha1.GPUReservation) time.Time {
+	t.Helper()
+	if g.Status.ExpiresAt == nil {
+		t.Fatalf("no expiry: %s", describe(g))
+	}
+	return g.Status.ExpiresAt.Time.UTC()
+}
+
+// TestDurationCountsFromReserved (decision 85): with reservationDurationFrom
+// Reserved a request expires at creation + duration while it waits (one that
+// never gets a GPU still ends), and once placed at its first Reserved +
+// duration, in status.reservedAt, with one DurationStarted event: the time
+// it waited no longer shortens it. A lost and re-placed hold keeps the
+// anchor and the stop date.
+func TestDurationCountsFromReserved(t *testing.T) {
+	durationFromReserved(t)
+	ga := createAssignment(t, newNamespace(t, true), "from-reserved", time.Hour)
+	created := ga.CreationTimestamp.UTC()
+	pending := waitForAssignment(t, ga, "an expiry while it waits", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.ExpiresAt != nil
+	})
+	if got := expiresAt(t, pending); !got.Equal(created.Add(time.Hour)) || pending.Status.ReservedAt != nil {
+		t.Fatalf("waiting: expires %s, reservedAt %v; want %s from the creation and no reservedAt", got, pending.Status.ReservedAt, created.Add(time.Hour))
+	}
+	time.Sleep(2 * time.Second) // it waits for a GPU
+	reserve(t, ga)
+	placed := waitForAssignment(t, ga, "status.reservedAt set", func(g *v1alpha1.GPUReservation) bool { return g.Status.ReservedAt != nil })
+	start := transition(t, placed, v1alpha1.ConditionReserved)
+	waited := start.Sub(created)
+	if got := expiresAt(t, placed); !placed.Status.ReservedAt.Time.UTC().Equal(start) || !got.Equal(start.Add(time.Hour)) ||
+		got.Sub(created.Add(time.Hour)) != waited || waited < 2*time.Second {
+		t.Errorf("placed: reservedAt %v, expires %s; want %s and %s (%s later than from the creation)",
+			placed.Status.ReservedAt, got, start, start.Add(time.Hour), waited)
+	}
+	waitForEvent(t, ga, corev1.EventTypeNormal, eventDurationStarted)
+
+	loseAndPlaceAgain(t, placed)
+	again := waitForAssignment(t, ga, "reserved again", func(g *v1alpha1.GPUReservation) bool { return g.Status.Phase == v1alpha1.PhaseReserved })
+	if !again.Status.ReservedAt.Equal(placed.Status.ReservedAt) || !expiresAt(t, again).Equal(start.Add(time.Hour)) {
+		t.Errorf("after a loss: reservedAt %v, expires %s; want both kept (%v, %s)", again.Status.ReservedAt, expiresAt(t, again),
+			placed.Status.ReservedAt, start.Add(time.Hour))
+	}
+	if n := countEvents(t, ga, corev1.EventTypeNormal, eventDurationStarted); n != 1 {
+		t.Errorf("%d DurationStarted events, want 1", n)
+	}
+}
+
+// TestDurationFromReservedKeepsExistingStopDate (decision 85): without the
+// setting (the default) a request that waited still expires at creation +
+// duration; one that held before the setting was switched on keeps its stop
+// date and gets no reservedAt, even when it loses its hold and is placed
+// again.
+func TestDurationFromReservedKeepsExistingStopDate(t *testing.T) {
+	ga := createAssignment(t, newNamespace(t, true), "from-creation", time.Hour)
+	created := ga.CreationTimestamp.UTC()
+	time.Sleep(2 * time.Second)
+	held := reserve(t, ga)
+	if got := expiresAt(t, held); !got.Equal(created.Add(time.Hour)) || held.Status.ReservedAt != nil {
+		t.Fatalf("setting off: expires %s, reservedAt %v; want %s from the creation", got, held.Status.ReservedAt, created.Add(time.Hour))
+	}
+	durationFromReserved(t)
+	loseAndPlaceAgain(t, held)
+	again := waitForAssignment(t, ga, "reserved again", func(g *v1alpha1.GPUReservation) bool { return g.Status.Phase == v1alpha1.PhaseReserved })
+	if !expiresAt(t, again).Equal(created.Add(time.Hour)) || again.Status.ReservedAt != nil {
+		t.Errorf("held before the switch: expires %s, reservedAt %v; want %s kept and none", expiresAt(t, again), again.Status.ReservedAt,
+			created.Add(time.Hour))
 	}
 }

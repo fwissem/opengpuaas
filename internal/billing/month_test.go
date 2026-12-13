@@ -54,3 +54,21 @@ func TestMonthBounds(t *testing.T) {
 		t.Errorf("String = %q", got)
 	}
 }
+
+// TestParsePauseWhileCardUnhealthy (decision 85): absent is false, today's
+// billing; anything but true or false is refused.
+func TestParsePauseWhileCardUnhealthy(t *testing.T) {
+	for in, want := range map[string]bool{"": false, "false": false, "true": true} {
+		if got, err := ParsePauseWhileCardUnhealthy(in); err != nil || got != want {
+			t.Errorf("%q: got %v, %v; want %v", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"True", "yes", "on", "1", " true"} {
+		if _, err := ParsePauseWhileCardUnhealthy(in); err == nil {
+			t.Errorf("%q accepted", in)
+		}
+	}
+	if ParamPauseWhileCardUnhealthy != "billingPauseWhileCardUnhealthy" {
+		t.Error("the key changed")
+	}
+}

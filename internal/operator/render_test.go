@@ -14,6 +14,7 @@ import (
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -150,8 +151,9 @@ func customSpec() v1alpha1.OpenGPUaaSSpec {
 		ExpiryStopDelay:  &metav1.Duration{Duration: 6 * time.Hour},
 		Idle: v1alpha1.OpenGPUaaSIdle{Threshold: &metav1.Duration{Duration: 30 * time.Minute},
 			Release: v1alpha1.IdleReleaseOff, ReleaseDelay: &metav1.Duration{Duration: 6 * time.Hour}},
-		Billing:      v1alpha1.OpenGPUaaSBilling{RetentionMonths: ptr(int32(24))},
-		Reservations: v1alpha1.OpenGPUaaSReservations{CreationsPerHour: ptr(int32(5)), MinimumDuration: &metav1.Duration{Duration: 2 * time.Minute}},
+		Billing: v1alpha1.OpenGPUaaSBilling{RetentionMonths: ptr(int32(24)), PauseWhileCardUnhealthy: ptr(true)},
+		Reservations: v1alpha1.OpenGPUaaSReservations{CreationsPerHour: ptr(int32(5)), MinimumDuration: &metav1.Duration{Duration: 2 * time.Minute},
+			DurationFrom: "Reserved"},
 		Placement: v1alpha1.OpenGPUaaSPlacement{
 			Packing: "none", SerializePerPool: ptr(false), SerializeTimeout: &metav1.Duration{Duration: 10 * time.Minute},
 			PositionPreference: ptr(true),
@@ -313,7 +315,7 @@ func TestRenderAppliesSettings(t *testing.T) {
 	wantCM := map[string]string{"pools": pools, "teamLabel": s.TeamLabel, "organisationLabel": s.OrganisationLabel, "newPoolsDefault": "false", "idleThreshold": "30m",
 		"idleRelease": "Off", "idleReleaseDelay": "6h", "controllerServiceAccount": ctrlSA, "portalServiceAccount": portalSA,
 		"levelLabel": "example.com/tier", "levels": "bronze,silver", "billingRetentionMonths": "24", "reservationCreationsPerHour": "5",
-		"minimumDuration":     "2m",
+		"minimumDuration": "2m", "billingPauseWhileCardUnhealthy": "true", "reservationDurationFrom": "Reserved",
 		"timedDefault.bronze": "1h", "timedMaximum.bronze": "8h", "timedDefault.silver": "72h", "timedMaximum.silver": "720h",
 		"migMode": "Static", "migTechnologyPreviewAcknowledged": "false", "protectedDeviceClasses": ""}
 	if !reflect.DeepEqual(cm.Data, wantCM) {
@@ -323,6 +325,7 @@ func TestRenderAppliesSettings(t *testing.T) {
 	// The literals of every policy agree with the arguments and the ConfigMap.
 	want := map[string]string{
 		"controllerServiceAccount":    strconv.Quote(cm.Data["controllerServiceAccount"]),
+		"portalServiceAccount":        strconv.Quote(cm.Data["portalServiceAccount"]),
 		"teamLabel":                   strconv.Quote(s.TeamLabel),
 		"organisationLabel":           strconv.Quote(cm.Data["organisationLabel"]),
 		"levelLabel":                  strconv.Quote(cm.Data["levelLabel"]),
@@ -361,9 +364,24 @@ func TestRenderAppliesSettings(t *testing.T) {
 		t.Errorf("policies carrying the literals: teamLabel %d, organisationLabel %d, levelLabel %d; want 5, 1 and 1",
 			seen["teamLabel"], seen["organisationLabel"], seen["levelLabel"])
 	}
-	b := decode[admissionregistrationv1.ValidatingAdmissionPolicyBinding](t, r.Find("ValidatingAdmissionPolicyBinding", paramsPolicyBinding))
-	if b.Spec.ParamRef.Namespace != "gpu-apps" {
-		t.Errorf("gpureservation-policy binding reads parameters from %s", b.Spec.ParamRef.Namespace)
+	// Both bindings of gpureservation-policy, creates and updates (decision
+	// 79), read the parameters of the namespace installed into.
+	for _, name := range []string{paramsPolicyBinding, paramsPolicyBinding + "-updates"} {
+		u := r.Find("ValidatingAdmissionPolicyBinding", name)
+		if u == nil {
+			t.Errorf("no binding %s in the render", name)
+			continue
+		}
+		b := decode[admissionregistrationv1.ValidatingAdmissionPolicyBinding](t, u)
+		if b.Spec.ParamRef == nil || b.Spec.ParamRef.Namespace != "gpu-apps" || b.Spec.ParamRef.Name != PolicyParamsConfigMap {
+			t.Errorf("binding %s reads parameters from %+v, want gpu-apps/%s", name, b.Spec.ParamRef, PolicyParamsConfigMap)
+		}
+	}
+	// The identities of gpureservation-static-policy (decision 79, R3).
+	for name, sa := range map[string]string{"controllerServiceAccount": ctrlSA, "portalServiceAccount": portalSA} {
+		if got, ok := policyLiteral(t, r, "gpureservation-static-policy", name); !ok || got != strconv.Quote(sa) {
+			t.Errorf("gpureservation-static-policy %s = %q (found %v), want %q", name, got, ok, strconv.Quote(sa))
+		}
 	}
 
 	route := r.Find("Route", RouteName)
@@ -405,9 +423,9 @@ func TestConfigMapsCarryOnlyOperatorKeys(t *testing.T) {
 			keys = append(keys, k)
 		}
 		slices.Sort(keys)
-		want := []string{"billingRetentionMonths", "controllerServiceAccount", "idleRelease", "idleReleaseDelay", "idleThreshold",
+		want := []string{"billingPauseWhileCardUnhealthy", "billingRetentionMonths", "controllerServiceAccount", "idleRelease", "idleReleaseDelay", "idleThreshold",
 			"levelLabel", "levels", "migMode", "migTechnologyPreviewAcknowledged", "minimumDuration", "newPoolsDefault", "organisationLabel", "pools",
-			"portalServiceAccount", "protectedDeviceClasses", "reservationCreationsPerHour", "teamLabel",
+			"portalServiceAccount", "protectedDeviceClasses", "reservationCreationsPerHour", "reservationDurationFrom", "teamLabel",
 			"timedDefault.bronze", "timedDefault.silver", "timedMaximum.bronze", "timedMaximum.silver"}
 		if !slices.Equal(keys, want) {
 			t.Errorf("ConfigMap %s applies keys %v, want %v", u.GetName(), keys, want)
@@ -658,5 +676,235 @@ func TestRenderMIGMode(t *testing.T) {
 					cm.Data["migMode"], cm.Data["migTechnologyPreviewAcknowledged"], tt.mode, tt.ack)
 			}
 		})
+	}
+}
+
+// monitoringObjects are the objects the monitoring mode changes (decision
+// 84), by kind and name.
+var monitoringObjects = [][2]string{
+	{"Namespace", "opengpuaas"},
+	{"ServiceAccount", MetricsScraperSA},
+	{"Secret", MetricsScraperSecret},
+	{"ClusterRoleBinding", "opengpuaas-metrics-reader"},
+	{"ServiceMonitor", "opengpuaas-controller"},
+	{"ServiceMonitor", "opengpuaas-portal"},
+	{"NetworkPolicy", "opengpuaas-controller-metrics"},
+	{"NetworkPolicy", "opengpuaas-portal-metrics"},
+}
+
+// TestRenderMonitoringPlatformDefault pins the default (decision 84): an
+// empty spec.monitoring renders today's platform scrape, the label, the
+// platform Prometheus' Role and binding, its own token file, and no scraper
+// ServiceAccount or token Secret.
+func TestRenderMonitoringPlatformDefault(t *testing.T) {
+	s := FromSpec(baseSpec(), baseImages)
+	if s.MonitoringMode != v1alpha1.MonitoringPlatform {
+		t.Errorf("default monitoring mode %q, want %q", s.MonitoringMode, v1alpha1.MonitoringPlatform)
+	}
+	r, err := Render(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns := r.Find("Namespace", "opengpuaas")
+	if ns.GetLabels()["openshift.io/cluster-monitoring"] != "true" || ns.GetAnnotations()[MonitoringAnnotation] != "" {
+		t.Errorf("namespace labels %v annotations %v, want the platform label and no monitoring marker", ns.GetLabels(), ns.GetAnnotations())
+	}
+	if r.Find("Role", "prometheus-k8s") == nil || r.Find("RoleBinding", "prometheus-k8s") == nil {
+		t.Error("the platform Prometheus' Role or RoleBinding is not rendered")
+	}
+	if r.Find("ServiceAccount", MetricsScraperSA) != nil || r.Find("Secret", MetricsScraperSecret) != nil {
+		t.Error("the scraper ServiceAccount or its token Secret is rendered in Platform mode")
+	}
+	for _, name := range []string{"opengpuaas-controller", "opengpuaas-portal"} {
+		eps, _, _ := unstructured.NestedSlice(r.Find("ServiceMonitor", name).Object, "spec", "endpoints")
+		if eps[0].(map[string]any)["bearerTokenFile"] == nil {
+			t.Errorf("ServiceMonitor %s lost bearerTokenFile in Platform mode", name)
+		}
+	}
+}
+
+// TestRenderMonitoringUserWorkload: spec.monitoring.mode UserWorkload
+// renders what the Kustomize component user-workload-monitoring renders
+// (decision 84), object for object, read from the test overlay; the
+// platform Prometheus' Role and binding are left out, the ServiceAccount is
+// applied with the namespace and the token Secret before the
+// ServiceMonitors. In another namespace, the binding's subject and the
+// Secret follow it.
+func TestRenderMonitoringUserWorkload(t *testing.T) {
+	spec := baseSpec()
+	spec.Monitoring.Mode = v1alpha1.MonitoringUserWorkload
+	r, err := Render(FromSpec(spec, baseImages))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tool string
+	for _, name := range []string{"kubectl", "oc"} {
+		if p, err := exec.LookPath(name); err == nil {
+			tool = p
+			break
+		}
+	}
+	if tool == "" {
+		t.Fatal("neither kubectl nor oc on PATH: the overlay cannot be rendered")
+	}
+	out, err := exec.Command(tool, "kustomize", filepath.Join("..", "pools", "testdata", "overlay-user-workload")).Output()
+	if err != nil {
+		t.Fatalf("kustomize the user workload test overlay: %v", err)
+	}
+	want := map[[2]string]map[string]any{}
+	for _, doc := range bytes.Split(bytes.ReplaceAll(out, []byte("\r\n"), []byte("\n")), []byte("\n---\n")) {
+		var m map[string]any
+		if err := yaml.Unmarshal(doc, &m); err != nil {
+			t.Fatal(err)
+		}
+		u := unstructured.Unstructured{Object: m}
+		want[[2]string{u.GetKind(), u.GetName()}] = m
+	}
+	for _, kn := range monitoringObjects {
+		w := &unstructured.Unstructured{Object: want[kn]}
+		if w.Object == nil {
+			t.Fatalf("the test overlay has no %s %s", kn[0], kn[1])
+		}
+		if clusterScoped[kn[0]] {
+			unstructured.RemoveNestedField(w.Object, "metadata", "namespace")
+		}
+		got := r.Find(kn[0], kn[1])
+		if got == nil {
+			t.Errorf("%s %s is not rendered", kn[0], kn[1])
+			continue
+		}
+		got = got.DeepCopy()
+		labels := got.GetLabels()
+		delete(labels, ManagedByLabel)
+		delete(labels, ApplicationNamespaceLabel)
+		got.SetLabels(labels)
+		if !reflect.DeepEqual(got.Object, w.Object) {
+			g, _ := yaml.Marshal(got.Object)
+			wy, _ := yaml.Marshal(w.Object)
+			t.Errorf("%s %s differs from the component's:\n--- rendered\n%s\n--- component\n%s", kn[0], kn[1], g, wy)
+		}
+	}
+	if r.Find("Role", "prometheus-k8s") != nil || r.Find("RoleBinding", "prometheus-k8s") != nil {
+		t.Error("the platform Prometheus' Role or RoleBinding is rendered in UserWorkload mode")
+	}
+	if !slices.ContainsFunc(r[PartNamespace], func(u *unstructured.Unstructured) bool { return u.GetName() == MetricsScraperSA }) {
+		t.Errorf("the scraper ServiceAccount is not in the part %s", PartNamespace)
+	}
+	if m := r[PartMonitoring]; len(m) == 0 || m[0].GetKind() != "Secret" {
+		t.Errorf("the part %s does not start with the token Secret", PartMonitoring)
+	}
+
+	spec.Namespace = "gpu-apps"
+	r, err = Render(FromSpec(spec, baseImages))
+	if err != nil {
+		t.Fatal(err)
+	}
+	crb := decode[rbacv1.ClusterRoleBinding](t, r.Find("ClusterRoleBinding", "opengpuaas-metrics-reader"))
+	if want := []rbacv1.Subject{{Kind: "ServiceAccount", Name: MetricsScraperSA, Namespace: "gpu-apps"}}; !reflect.DeepEqual(crb.Subjects, want) {
+		t.Errorf("metrics reader subjects %+v, want %+v", crb.Subjects, want)
+	}
+	if sec := r.Find("Secret", MetricsScraperSecret); sec == nil || sec.GetNamespace() != "gpu-apps" {
+		t.Errorf("token Secret %v, want it in gpu-apps", sec)
+	}
+}
+
+// TestRenderMaintenanceWebhookVolume (decision 87): off by default, the
+// controller gets no volume, mount or flag; spec.maintenanceWebhook.secret
+// mounts that Secret read-only, optional, mode 0440, and passes the
+// directory. The portal and the proxy never get it.
+func TestRenderMaintenanceWebhookVolume(t *testing.T) {
+	webhookVolume := func(d *appsv1.Deployment) (*corev1.Volume, *corev1.VolumeMount) {
+		var v *corev1.Volume
+		var m *corev1.VolumeMount
+		for i := range d.Spec.Template.Spec.Volumes {
+			if d.Spec.Template.Spec.Volumes[i].Name == MaintenanceWebhookVolume {
+				v = &d.Spec.Template.Spec.Volumes[i]
+			}
+		}
+		for i := range d.Spec.Template.Spec.Containers[0].VolumeMounts {
+			if d.Spec.Template.Spec.Containers[0].VolumeMounts[i].Name == MaintenanceWebhookVolume {
+				m = &d.Spec.Template.Spec.Containers[0].VolumeMounts[i]
+			}
+		}
+		return v, m
+	}
+	_, off := renderCustom(t)
+	for _, name := range []string{ControllerDeployment, PortalDeployment, ProxyDeployment} {
+		if v, m := webhookVolume(decode[appsv1.Deployment](t, off.Find("Deployment", name))); v != nil || m != nil {
+			t.Errorf("off: %s has the webhook volume %+v, mount %+v", name, v, m)
+		}
+		if _, ok := argsOf(t, off, name)["--maintenance-webhook-dir"]; ok {
+			t.Errorf("off: %s has --maintenance-webhook-dir", name)
+		}
+	}
+
+	spec := customSpec()
+	spec.MaintenanceWebhook.Secret = "chat-hook"
+	s := FromSpec(spec, Images{})
+	if err := s.Validate("opengpuaas-operator", "apps.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Render(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := decode[appsv1.Deployment](t, r.Find("Deployment", ControllerDeployment))
+	v, m := webhookVolume(d)
+	if v == nil || v.Secret == nil || v.Secret.SecretName != "chat-hook" || v.Secret.Optional == nil || !*v.Secret.Optional ||
+		v.Secret.DefaultMode == nil || *v.Secret.DefaultMode != 0o440 {
+		t.Errorf("volume %+v", v)
+	}
+	if m == nil || !m.ReadOnly || m.MountPath != MaintenanceWebhookDir {
+		t.Errorf("mount %+v", m)
+	}
+	if got := argsOf(t, r, ControllerDeployment)["--maintenance-webhook-dir"]; got != MaintenanceWebhookDir {
+		t.Errorf("--maintenance-webhook-dir=%q, want %s", got, MaintenanceWebhookDir)
+	}
+	for _, name := range []string{PortalDeployment, ProxyDeployment} {
+		if v, m := webhookVolume(decode[appsv1.Deployment](t, r.Find("Deployment", name))); v != nil || m != nil {
+			t.Errorf("on: %s has the webhook volume", name)
+		}
+	}
+
+	// The Kustomize route renders the same pod: deploy/base with
+	// deploy/components/maintenance-webhook equals the operator's render
+	// with the component's Secret name.
+	tool, err := exec.LookPath("kubectl")
+	if err != nil {
+		if tool, err = exec.LookPath("oc"); err != nil {
+			t.Fatal("neither kubectl nor oc on PATH")
+		}
+	}
+	out, err := exec.Command(tool, "kustomize", filepath.Join("testdata", "maintenance-webhook")).Output()
+	if err != nil {
+		t.Fatalf("kustomize the component: %v", err)
+	}
+	var fromComponent *appsv1.Deployment
+	for _, doc := range strings.Split(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n---\n") {
+		var u unstructured.Unstructured
+		if err := yaml.Unmarshal([]byte(doc), &u.Object); err != nil {
+			t.Fatal(err)
+		}
+		if u.GetKind() == "Deployment" && u.GetName() == ControllerDeployment {
+			fromComponent = decode[appsv1.Deployment](t, &u)
+		}
+	}
+	base := baseSpec()
+	base.MaintenanceWebhook.Secret = "opengpuaas-maintenance-webhook"
+	rb, err := Render(FromSpec(base, baseImages))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fromOperator := decode[appsv1.Deployment](t, rb.Find("Deployment", ControllerDeployment))
+	if fromComponent == nil || !reflect.DeepEqual(fromComponent.Spec.Template.Spec, fromOperator.Spec.Template.Spec) {
+		g, _ := yaml.Marshal(fromComponent)
+		w, _ := yaml.Marshal(fromOperator.Spec.Template.Spec)
+		t.Errorf("the component's controller pod differs from the operator's:\n--- component\n%s\n--- operator\n%s", g, w)
+	}
+
+	// A name that is no Secret name is refused.
+	spec.MaintenanceWebhook.Secret = "Not_A_Name"
+	if err := FromSpec(spec, Images{}).Validate("opengpuaas-operator", "apps.example.com"); err == nil || !strings.Contains(err.Error(), "maintenanceWebhook.secret") {
+		t.Errorf("Validate = %v, want maintenanceWebhook.secret refused", err)
 	}
 }

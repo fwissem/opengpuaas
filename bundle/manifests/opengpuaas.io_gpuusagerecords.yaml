@@ -107,6 +107,7 @@ spec:
                       - AllocationLost
                       - Orphaned
                       - SplitsExhausted
+                      - CardUnhealthy
                       type: string
                     costPerCardHour:
                       maxLength: 16

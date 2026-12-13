@@ -165,6 +165,9 @@ type queueView struct {
 	// Held is the memory each team holds in the pool, by the current team
 	// of each namespace (holdings), the claims recorded in created included.
 	Held map[string][]quota.Holding
+	// Waiters are the members of Capacity by the current team of their
+	// namespace, for the waiting-list bound (overWaitingLimit).
+	Waiters map[string][]*v1alpha1.GPUReservation
 	// lim is the clock and cap the view was read with.
 	lim queueLimit
 }
@@ -468,11 +471,22 @@ func (r *GPUReservationReconciler) readQueue(ctx context.Context, ga *v1alpha1.G
 		return ok && rec.uid == a.UID, nil
 	}
 	cardMemories := map[string]*resource.Quantity{pool: cardMemory}
-	held, err := holdings(namespaceTeams(ctx, r.client, keys), pool, list.Items, ga.UID, hasClaim, cardMemories, true)
+	teamOf := namespaceTeams(ctx, r.client, keys)
+	held, err := holdings(teamOf, pool, list.Items, ga.UID, hasClaim, cardMemories, true)
 	if err != nil {
 		return queueView{}, err
 	}
 	v.Held = held[pool]
+	v.Waiters = map[string][]*v1alpha1.GPUReservation{}
+	for _, m := range v.Capacity {
+		team, err := teamOf(m.Namespace)
+		if err != nil {
+			return queueView{}, err
+		}
+		if team != "" {
+			v.Waiters[team] = append(v.Waiters[team], m)
+		}
+	}
 	return v, nil
 }
 
@@ -585,22 +599,38 @@ func (r *GPUReservationReconciler) warnStuck(ctx context.Context, ga *v1alpha1.G
 		"pool", pool, "stuckAssignment", ga.Name, "stuckNamespace", ga.Namespace, "reason", reason)
 }
 
-// queuedAssignmentsOfPool lists the queued assignments of the pool, except
-// the one with UID except.
+// queuedAssignmentsOfPool wakes the oldest queued assignment of the pool,
+// except the one with UID except (decision 81): only the oldest goes when the
+// gate opens, and its own change of reason opens it for the next.
 func (r *GPUReservationReconciler) queuedAssignmentsOfPool(ctx context.Context, pool string, except types.UID) []reconcile.Request {
 	if !r.queues.enabled() {
 		return nil
 	}
-	return r.assignmentsOfPoolWhere(ctx, pool, except, func(ga *v1alpha1.GPUReservation) bool {
+	queued := r.poolMembers(ctx, pool, except, func(ga *v1alpha1.GPUReservation) bool {
 		return waitsForPool(ga, v1alpha1.ReasonQueued)
 	})
+	if len(queued) == 0 {
+		return nil
+	}
+	return []reconcile.Request{{NamespacedName: client.ObjectKeyFromObject(slices.MinFunc(queued, queueCompare))}}
 }
 
 // assignmentsOfPoolWhere lists the assignments of the pool that keep says,
-// except the one with UID except: through the pool index, without copying
-// them (keep only reads), and none for no pool (F19).
+// except the one with UID except (poolMembers).
 func (r *GPUReservationReconciler) assignmentsOfPoolWhere(ctx context.Context, pool string, except types.UID,
 	keep func(*v1alpha1.GPUReservation) bool) []reconcile.Request {
+	var reqs []reconcile.Request
+	for _, ga := range r.poolMembers(ctx, pool, except, keep) {
+		reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ga)})
+	}
+	return reqs
+}
+
+// poolMembers returns the assignments of the pool that keep says, except the
+// one with UID except: through the pool index, without copying them (keep
+// and the caller only read), and none for no pool (F19).
+func (r *GPUReservationReconciler) poolMembers(ctx context.Context, pool string, except types.UID,
+	keep func(*v1alpha1.GPUReservation) bool) []*v1alpha1.GPUReservation {
 	if pool == "" {
 		return nil
 	}
@@ -611,13 +641,13 @@ func (r *GPUReservationReconciler) assignmentsOfPoolWhere(ctx context.Context, p
 		logf.FromContext(ctx).Error(err, "list assignments", "pool", pool)
 		return nil
 	}
-	var reqs []reconcile.Request
-	for _, ga := range list.Items {
-		if ga.UID != except && keep(&ga) {
-			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&ga)})
+	var out []*v1alpha1.GPUReservation
+	for i := range list.Items {
+		if ga := &list.Items[i]; ga.UID != except && keep(ga) {
+			out = append(out, ga)
 		}
 	}
-	return reqs
+	return out
 }
 
 // queuedForAssignment maps a change of an assignment that can release its
@@ -631,16 +661,16 @@ func (r *GPUReservationReconciler) queuedForAssignment(ctx context.Context, obj 
 }
 
 // queuedForClaim maps a change of a claim's reservations, or its deletion,
-// to the queued assignments of the claim's pool and the members of its
-// waiting list, whose place may have moved (gate on or off). A claim with
-// no class requeues nothing (F10, noCapacityAssignmentsForClaim).
+// to the oldest queued assignment of the claim's pool and the oldest member
+// of its waiting list (gate on or off; decision 81). A claim with no class
+// requeues nothing (F10, noCapacityAssignmentsForClaim).
 func (r *GPUReservationReconciler) queuedForClaim(ctx context.Context, obj client.Object) []reconcile.Request {
 	claim, ok := obj.(*resourcev1.ResourceClaim)
 	if !ok {
 		return nil
 	}
 	pool := claimClass(claim)
-	return append(r.queuedAssignmentsOfPool(ctx, pool, ""), r.waitingAssignmentsOfPool(ctx, pool, "")...)
+	return append(r.queuedAssignmentsOfPool(ctx, pool, ""), r.wakeOldest(ctx, pool, "")...)
 }
 
 // reservedReason is the reason of the Reserved condition, or "".

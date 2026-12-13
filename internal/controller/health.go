@@ -21,11 +21,15 @@ import (
 // a reservation that holds one of its devices is told and keeps running.
 
 // cardUnhealthyMessage is the message of CardHealthy False. On a NoExecute
-// taint Kubernetes itself evicts the pods that use the claim.
-func cardUnhealthyMessage(device string, h inventory.Health, noExecute bool) string {
+// taint Kubernetes itself evicts the pods that use the claim. paused: its
+// billing pauses until the card recovers (decision 85).
+func cardUnhealthyMessage(device string, h inventory.Health, noExecute, paused bool) string {
 	running := "the reservation keeps running and is counted until you delete it"
 	if noExecute {
 		running = "Kubernetes evicts the pods that use it (the driver's NoExecute taint); the reservation is kept and counted until you delete it"
+	}
+	if paused {
+		running += "; it is not billed until the card is healthy again"
 	}
 	return fmt.Sprintf("the card of %s is unhealthy (%s); %s; it cannot be renewed while the card is unhealthy; reserve again for a healthy card",
 		device, pools.HealthText(h), running)
@@ -67,8 +71,16 @@ func (r *GPUReservationReconciler) applyCardHealth(
 	wasFalse := cardUnhealthy(ga)
 	switch {
 	case health != inventory.HealthOK:
-		msg := cardUnhealthyMessage(cmp.Or(ga.Status.ReadableDevice, ga.Status.Device), health, evicts)
+		held, since, afterPause := billedHold(ga)
+		device := cmp.Or(ga.Status.ReadableDevice, ga.Status.Device)
+		msg := cardUnhealthyMessage(device, health, evicts, false)
 		setCondition(ga, v1alpha1.ConditionCardHealthy, metav1.ConditionFalse, string(health), msg)
+		// The pause needs the turn's stored time; the message then says it.
+		pauseBilling(ga, r.teamPublisher.Settings().PauseWhileCardUnhealthy, held, since, afterPause)
+		if billed, _, paused := billedHold(ga); !billed && paused {
+			msg = cardUnhealthyMessage(device, health, evicts, true)
+			setCondition(ga, v1alpha1.ConditionCardHealthy, metav1.ConditionFalse, string(health), msg)
+		}
 		if !wasFalse && health != inventory.HealthGone {
 			r.recorder.Event(ga, corev1.EventTypeWarning, v1alpha1.EventCardUnhealthy, msg)
 		}

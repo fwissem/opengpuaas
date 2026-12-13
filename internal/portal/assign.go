@@ -1601,9 +1601,10 @@ func (s *Server) renewAssignment(w http.ResponseWriter, r *http.Request, id auth
 	// A shortening ends the reservation earlier, now when d is under the
 	// time run: the rule of 5 Dec 2026 asks first (a lengthening does not).
 	if ga.Spec.Duration != nil && d < ga.Spec.Duration.Duration {
-		ends := ga.CreationTimestamp.Add(d)
+		anchor := reservation.DurationAnchor(ga) // the creation, or the first reservation (decision 85)
+		ends := anchor.Add(d)
 		effect := "Reservation " + ga.Namespace + "/" + ga.Name + " ends " + ends.UTC().Format(timeFormat) + " instead of " +
-			ga.CreationTimestamp.Add(ga.Spec.Duration.Duration).UTC().Format(timeFormat) + "."
+			anchor.Add(ga.Spec.Duration.Duration).UTC().Format(timeFormat) + "."
 		if !ends.After(s.now()) {
 			effect = "Reservation " + ga.Namespace + "/" + ga.Name + " has run longer than " + formatDuration(d) + ": it ends now."
 		}
@@ -1783,7 +1784,7 @@ func (s *Server) extendAssignment(w http.ResponseWriter, r *http.Request, id aut
 	}
 	// An expired reservation must end after now, or the page would say it
 	// was extended while it stays expired.
-	if need := daysToReach(ga.CreationTimestamp.Add(ga.Spec.Duration.Duration), s.now()); days < need {
+	if need := daysToReach(reservation.DurationAnchor(ga).Add(ga.Spec.Duration.Duration), s.now()); days < need {
 		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, extendWords.title,
 			fmt.Sprintf("Even with %d more %s it would have ended already: add at least %s.", days, dayWord(days), daysText(time.Duration(need)*day)))
 		return

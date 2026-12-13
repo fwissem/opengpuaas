@@ -94,6 +94,14 @@ func (f *startFixture) hide(pools ...string) {
 	}
 }
 
+// The suite shortens sizesEmptyConfirm; production keeps a pool's sizes for
+// a minute after an empty inventory (decision 82).
+func TestSizesEmptyConfirmDefault(t *testing.T) {
+	if sizesEmptyConfirmDefault != time.Minute {
+		t.Errorf("sizesEmptyConfirmDefault = %v, want 1m (decision 82)", sizesEmptyConfirmDefault)
+	}
+}
+
 // The end of the grace triggers a publication, which then clears the figures
 // of a pool that never showed up (TestGPUPoolSizesClearedAfterGrace).
 func TestSizesPublisherGraceEndTriggersPublication(t *testing.T) {

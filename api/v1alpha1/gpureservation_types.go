@@ -447,6 +447,12 @@ const (
 	// reservations (reservationsPerNamespace, F3). Final: the controller
 	// never admits it later, and deletes it after refusedReservationTTL.
 	ReasonOverStock = "OverStock"
+	// ReasonOverWaitingLimit is a terminal (Failed) reason of condition
+	// Reserved: the request would join its pool's waiting list past its
+	// team's limit there, the team's quota counting its requests already
+	// waiting in that list, or the administrator's count waitingPerTeam
+	// (decision 80). No queue for it, as for quota.
+	ReasonOverWaitingLimit = "OverWaitingLimit"
 	// ReasonPoolNotOpen is a pending reason of condition Reserved: the pool is
 	// not open to the team; it waits until an administrator opens it.
 	ReasonPoolNotOpen = "PoolNotOpen"
@@ -630,6 +636,15 @@ type GPUReservationStatus struct {
 	// +optional
 	ExpiresAt *metav1.Time `json:"expiresAt,omitempty"`
 
+	// ReservedAt is when the reservation first held a device (condition
+	// Reserved first True), set once when the controller counts durations
+	// from Reserved (reservationDurationFrom, decision 85): the duration and
+	// the level maximum then count from it. Never moved, not even by a lost
+	// and re-placed hold. Absent: they count from the creation, as for a
+	// reservation that held before the setting.
+	// +optional
+	ReservedAt *metav1.Time `json:"reservedAt,omitempty"`
+
 	// DeleteAfter is when the controller deletes an expired assignment, or,
 	// for an assignment being deleted while pods still use its claim, when
 	// it stops those pods. For an expired assignment it is the latest of
@@ -654,12 +669,35 @@ type GPUReservationStatus struct {
 
 	// HoldEndedAt is when the reservation last stopped holding a device
 	// (condition Reserved turned False). It stays when the reservation is
-	// placed again, so the billing record closes the earlier hold there even
-	// when the record could not be written in between (decision 78). While
-	// the record still has that earlier hold open, a later end does not
-	// replace it. Absent while the reservation never stopped holding.
+	// placed again. Absent while the reservation never stopped holding.
+	// Deprecated: replaced by pendingCloses (decision 86). Still written and
+	// read for one release, so that a downgraded controller closes a missed
+	// hold there (decision 78).
 	// +optional
 	HoldEndedAt *metav1.Time `json:"holdEndedAt,omitempty"`
+
+	// PendingCloses are the holds that ended (condition Reserved turned from
+	// True) and that the billing record may not show yet. Each is added in
+	// the status write that ends its hold and dropped once the record shows
+	// it. The record writes them in start order when its store answers, so
+	// every hold of a store outage is billed and the time between two holds
+	// is not (decision 86). At most 16 (MaxPendingCloses): a later end is not
+	// kept, and a BillingHoldNotRecorded Warning (reason pending_full) says
+	// so.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=16
+	PendingCloses []PendingClose `json:"pendingCloses,omitempty"`
+
+	// BillingPausedAt is when the billing of a hold last paused because its
+	// card turned unhealthy (condition CardHealthy False, billing setting
+	// billingPauseWhileCardUnhealthy, decision 85): its interval closed there
+	// (close reason CardUnhealthy) and the next opens when CardHealthy turns
+	// True. It belongs to the current hold only when after the last turn of
+	// condition Reserved to True; an earlier value is a past hold's. Absent
+	// while no hold paused.
+	// +optional
+	BillingPausedAt *metav1.Time `json:"billingPausedAt,omitempty"`
 
 	// Consumers lists the pods currently using the claim.
 	// +optional
@@ -678,6 +716,14 @@ type GPUReservationStatus struct {
 	// +optional
 	Waiting *GPUReservationWaiting `json:"waiting,omitempty"`
 
+	// JoinedWaitingListAt is when the reservation first had a place on a
+	// waiting list. Set once by the controller and never cleared: a
+	// reservation that had a place is never judged again by the bound on a
+	// team's waiting requests (decision 80), whatever made it leave the list
+	// for a while. Absent while it never waited for capacity.
+	// +optional
+	JoinedWaitingListAt *metav1.Time `json:"joinedWaitingListAt,omitempty"`
+
 	// ObservedGeneration is the generation the status was computed from.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
@@ -687,6 +733,23 @@ type GPUReservationStatus struct {
 	// +listType=map
 	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// MaxPendingCloses bounds status.pendingCloses (its MaxItems).
+const MaxPendingCloses = 16
+
+// PendingClose is a hold that ended, [Start, End), for the billing record.
+type PendingClose struct {
+	// Start is when the hold began: the last turn of condition Reserved to
+	// True before it ended, or the card's recovery after a pause.
+	Start metav1.Time `json:"start"`
+	// End is when condition Reserved turned from True, or when the billing
+	// paused for an unhealthy card (status.billingPausedAt).
+	End metav1.Time `json:"end"`
+	// Reason is the close reason of its interval in the billing record:
+	// Released, AllocationLost or CardUnhealthy.
+	// +kubebuilder:validation:MaxLength=64
+	Reason string `json:"reason"`
 }
 
 // GPUReservationWaiting is a place in a waiting list: Position 1 is the next
