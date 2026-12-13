@@ -165,6 +165,9 @@ type queueView struct {
 	// Held is the memory each team holds in the pool, by the current team
 	// of each namespace (holdings), the claims recorded in created included.
 	Held map[string][]quota.Holding
+	// Waiters are the members of Capacity by the current team of their
+	// namespace, for the waiting-list bound (overWaitingLimit).
+	Waiters map[string][]*v1alpha1.GPUReservation
 	// lim is the clock and cap the view was read with.
 	lim queueLimit
 }
@@ -468,11 +471,22 @@ func (r *GPUReservationReconciler) readQueue(ctx context.Context, ga *v1alpha1.G
 		return ok && rec.uid == a.UID, nil
 	}
 	cardMemories := map[string]*resource.Quantity{pool: cardMemory}
-	held, err := holdings(namespaceTeams(ctx, r.client, keys), pool, list.Items, ga.UID, hasClaim, cardMemories, true)
+	teamOf := namespaceTeams(ctx, r.client, keys)
+	held, err := holdings(teamOf, pool, list.Items, ga.UID, hasClaim, cardMemories, true)
 	if err != nil {
 		return queueView{}, err
 	}
 	v.Held = held[pool]
+	v.Waiters = map[string][]*v1alpha1.GPUReservation{}
+	for _, m := range v.Capacity {
+		team, err := teamOf(m.Namespace)
+		if err != nil {
+			return queueView{}, err
+		}
+		if team != "" {
+			v.Waiters[team] = append(v.Waiters[team], m)
+		}
+	}
 	return v, nil
 }
 

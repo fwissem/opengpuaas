@@ -493,6 +493,10 @@ func (in *GPUReservationStatus) DeepCopyInto(out *GPUReservationStatus) {
 		*out = new(GPUReservationWaiting)
 		**out = **in
 	}
+	if in.JoinedWaitingListAt != nil {
+		in, out := &in.JoinedWaitingListAt, &out.JoinedWaitingListAt
+		*out = (*in).DeepCopy()
+	}
 	if in.Conditions != nil {
 		in, out := &in.Conditions, &out.Conditions
 		*out = make([]v1.Condition, len(*in))
