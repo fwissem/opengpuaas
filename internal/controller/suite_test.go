@@ -315,6 +315,9 @@ func startManager(cfg *rest.Config, scheme *runtime.Scheme) (func() error, error
 	if err := r.SetupWithManager(mgr); err != nil {
 		return nil, err
 	}
+	// The maintenance webhook events go to a recorder (decision 87); set
+	// before the manager starts the publisher.
+	r.sizesPublisher.notify = testNotices.add
 	// envtest runs no quota controller, so a reservation quota would refuse
 	// every create in a namespace with a team; TestReservationQuotaKept
 	// runs a publisher of its own.

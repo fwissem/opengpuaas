@@ -294,7 +294,12 @@ func (p *SizesPublisher) syncGPUPools(ctx context.Context, list []v1alpha1.GPUPo
 			st.Demand = demandFigures.Load().Status(name)
 		}
 		recordPoolInfo(name, st.ReadableName, st.Model)
-		errs = append(errs, p.writePoolStatus(ctx, obj, st))
+		err := p.writePoolStatus(ctx, obj, st)
+		if err == nil {
+			// After the write only: a failed one is computed again.
+			p.notifyMaintenance(obj, st.Maintenance)
+		}
+		errs = append(errs, err)
 	}
 	for name, obj := range have {
 		if !slices.Contains(p.pools, name) {

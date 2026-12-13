@@ -176,7 +176,6 @@ The five Medium findings of the independent audit of release 0.2.0 come first, w
 - **Whole-card pools keep no strict order** (step 11e). The oldest request that fits goes first, so a smaller request can pass a larger one. Owner decision.
 - **The waiting list's requeue fans out** (step 11e, security L1). A change of one reservation of a pool wakes every waiter (`queuedForClaim`, `queuedForAssignment`), so draining a long list costs O(n squared) reconciles. Fix: wake the oldest member that fits only.
 - **Billing while a card is unhealthy, and from `Reserved` or from creation** (steps 11a and 8d). Today billing continues, and a duration counts from creation. Owner decisions.
-- **Maintenance warnings are not mailed** (step 11b). The Pools page shows the teams and a text to copy. Owner decision.
 - **A claim built while a card was unhealthy keeps excluding it after the card recovers** (step 11a, Low L3), until the claim is rebuilt; with the per-pool placement gate it can hold its pool's turn until `--serialize-timeout`.
 - **The activity CA is read once at start** (step 8c, Low L4): restart the controller after the CA rotates. Decide whether it must reload; see [real-gpu-test.md](real-gpu-test.md).
 - **A cancelled context during a billing record write counts as a store write failure** (step 8d-3, Low): `result=error` and `opengpuaas_billing_store_write_failures_total`. Accepted until it misleads an alert.

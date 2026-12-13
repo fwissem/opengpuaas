@@ -58,21 +58,26 @@ var InstallOrder = []Part{
 
 // Fixed names of deploy/base the operator works with.
 const (
-	baseNamespace          = "opengpuaas"
-	ControllerDeployment   = "opengpuaas-controller"
-	PortalDeployment       = "opengpuaas-portal"
-	ProxyDeployment        = "opengpuaas-proxy"
-	ControllerSA           = "opengpuaas-controller"
-	PortalSA               = "opengpuaas-portal"
-	PolicyParamsConfigMap  = "opengpuaas-policy-params"
-	PublicURLConfigMap     = "opengpuaas-portal-config"
-	OAuthClientName        = "opengpuaas"
-	RouteName              = "opengpuaas"
-	AdminsBinding          = "opengpuaas-admins"
-	AdminRole              = "opengpuaas-admin"
-	PublicURLAnnotation    = "opengpuaas.io/public-url"
-	policyParamsProtection = "policy-params-protection"
-	paramsPolicyBinding    = ParamsPolicy
+	baseNamespace         = "opengpuaas"
+	ControllerDeployment  = "opengpuaas-controller"
+	PortalDeployment      = "opengpuaas-portal"
+	ProxyDeployment       = "opengpuaas-proxy"
+	ControllerSA          = "opengpuaas-controller"
+	PortalSA              = "opengpuaas-portal"
+	PolicyParamsConfigMap = "opengpuaas-policy-params"
+	PublicURLConfigMap    = "opengpuaas-portal-config"
+	OAuthClientName       = "opengpuaas"
+	RouteName             = "opengpuaas"
+	AdminsBinding         = "opengpuaas-admins"
+	AdminRole             = "opengpuaas-admin"
+	PublicURLAnnotation   = "opengpuaas.io/public-url"
+	// MaintenanceWebhookVolume mounts spec.maintenanceWebhook.secret into
+	// the controller at MaintenanceWebhookDir (decision 87); the same in
+	// deploy/components/maintenance-webhook.
+	MaintenanceWebhookVolume = "maintenance-webhook"
+	MaintenanceWebhookDir    = "/etc/opengpuaas/maintenance-webhook"
+	policyParamsProtection   = "policy-params-protection"
+	paramsPolicyBinding      = ParamsPolicy
 	// ParamsPolicy is the policy that reads the parameter ConfigMap.
 	ParamsPolicy = "gpureservation-policy"
 	// ReservationQuotaName is the ResourceQuota the controller keeps in
@@ -556,6 +561,23 @@ func setDeployment(u *unstructured.Unstructured, s Settings) error {
 		setArg("--activity-source", string(v1alpha1.ActivitySourcePrometheus))
 		setArg("--activity-url", s.ActivityURL)
 		setArg("--activity-namespace", s.ActivityNamespace)
+	}
+	// The maintenance webhook's Secret, mounted read-only and optional (a
+	// missing Secret sends nothing); the operator never reads it.
+	if u.GetName() == ControllerDeployment && s.MaintenanceWebhookSecret != "" {
+		setArg("--maintenance-webhook-dir", MaintenanceWebhookDir)
+		mounts, _, _ := unstructured.NestedSlice(c, "volumeMounts")
+		mounts = append(mounts, map[string]any{"name": MaintenanceWebhookVolume, "mountPath": MaintenanceWebhookDir, "readOnly": true})
+		if err := unstructured.SetNestedSlice(c, mounts, "volumeMounts"); err != nil {
+			return err
+		}
+		vols, _, _ := unstructured.NestedSlice(u.Object, "spec", "template", "spec", "volumes")
+		vols = append(vols, map[string]any{"name": MaintenanceWebhookVolume, "secret": map[string]any{
+			"secretName": s.MaintenanceWebhookSecret, "optional": true, "defaultMode": int64(0o440),
+		}})
+		if err := unstructured.SetNestedSlice(u.Object, vols, "spec", "template", "spec", "volumes"); err != nil {
+			return err
+		}
 	}
 	if err := unstructured.SetNestedStringSlice(c, argList, "args"); err != nil {
 		return err
