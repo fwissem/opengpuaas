@@ -44,6 +44,11 @@ const (
 	// pool whose slices vanished while the controller was down still loses
 	// them, without waiting for the resync.
 	sizesStartupGrace = 2 * time.Minute
+	// sizesEmptyConfirm is how long a pool seen with sizes keeps its
+	// published figures after an empty inventory: they are cleared only
+	// when an inventory this much later is still empty (a driver pod
+	// restarting in a DaemonSet rollout must not remove and re-add them).
+	sizesEmptyConfirm = time.Minute
 	// sizesRetryMax bounds the delay between retries after a failure.
 	sizesRetryMax = time.Minute
 	// sizesTimeout bounds one publication.
@@ -109,6 +114,10 @@ type SizesPublisher struct {
 	// next unrelated event or the resync. A seam for tests.
 	armGrace  func(d time.Duration, f func()) (stop func())
 	stopGrace func()
+	// emptySince is, by seen pool, when its inventories turned empty (see
+	// emptyUnconfirmed); stopConfirm stops the refresh armed then.
+	emptySince  map[string]time.Time
+	stopConfirm func()
 	// unknownLogged is, by pool, the reserved card identities matching no
 	// card that were last logged (and by "mig/<pool>" those naming a MIG
 	// card), so the same list is not logged on every refresh.
@@ -302,6 +311,9 @@ func (p *SizesPublisher) Start(ctx context.Context) error {
 		if p.stopWake != nil {
 			p.stopWake()
 		}
+		if p.stopConfirm != nil {
+			p.stopConfirm()
+		}
 	}()
 	runDebounced(ctx, "pool sizes", p.trigger, resync.C, p.debounce, p.retryMax, p.publish)
 	return nil
@@ -382,15 +394,18 @@ func (p *SizesPublisher) publish(ctx context.Context) error {
 	}
 	inGrace := p.now().Sub(p.started) < p.startupGrace
 	// protected are the pools whose DeviceClass exists but which have shown
-	// no size yet, inside the grace: an empty inventory is no evidence there.
-	// A missing DeviceClass is evidence, and a pool outside the
-	// configuration is not in pools at all.
+	// no size yet, inside the grace: an empty inventory is no evidence there;
+	// and the pools seen with sizes whose inventories have been empty for
+	// less than sizesEmptyConfirm (decision 82). A missing DeviceClass is
+	// evidence, and a pool outside the configuration is not in pools at all.
 	protected := map[string]bool{}
 	for name, pool := range pools {
-		if pool != nil && len(pool.Sizes) > 0 {
+		hasSizes := pool != nil && len(pool.Sizes) > 0
+		if hasSizes {
 			p.seen[name] = true
+			delete(p.emptySince, name)
 		}
-		if pool != nil && !p.seen[name] && inGrace {
+		if pool != nil && (!p.seen[name] && inGrace || !hasSizes && p.emptyUnconfirmed(name)) {
 			protected[name] = true
 			// Keep its series.
 			continue
@@ -429,6 +444,31 @@ func (p *SizesPublisher) publish(ctx context.Context) error {
 		return fmt.Errorf("list GPUPools: %w", listErr)
 	}
 	return p.syncGPUPools(ctx, gpuPools.Items, pools, protected)
+}
+
+// emptyUnconfirmed reports whether a pool with an empty inventory keeps its
+// published figures: it was seen with sizes and its inventories have been
+// empty for less than sizesEmptyConfirm. The first empty one arms a refresh
+// then, so a pool that is really gone is cleared without waiting for the
+// resync.
+func (p *SizesPublisher) emptyUnconfirmed(name string) bool {
+	if !p.seen[name] {
+		return false
+	}
+	if since, ok := p.emptySince[name]; ok {
+		return p.now().Sub(since) < sizesEmptyConfirm
+	}
+	if p.emptySince == nil {
+		p.emptySince = map[string]time.Time{}
+	}
+	p.emptySince[name] = p.now()
+	if p.armGrace != nil {
+		if p.stopConfirm != nil {
+			p.stopConfirm()
+		}
+		p.stopConfirm = p.armGrace(sizesEmptyConfirm, p.Notify)
+	}
+	return true
 }
 
 // logIgnoredCards logs at info level the reserved card identities of the
