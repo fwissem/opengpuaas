@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	nodev1 "k8s.io/api/node/v1"
@@ -898,6 +900,73 @@ const paramsDeleteDenial = "the GPU portal policy parameters cannot be deleted: 
 // paramsDeleteLabel, set to "true" on the parameter ConfigMap, is the
 // break-glass that lets whoever may change the parameters delete it.
 const paramsDeleteLabel = "opengpuaas.io/allow-delete"
+
+// TestPolicyParamsMissingBreakGlass (audit M4): while the parameter
+// ConfigMap is missing, as after the application namespace was deleted by
+// hand, the binding of gpureservation-policy (parameterNotFoundAction Deny)
+// refuses every update of a reservation, a cluster administrator's removal
+// of the release finalizer included, and a match condition cannot open it:
+// the API server looks the parameters up, and denies without them, before
+// it evaluates the policy's match conditions. Deleting the binding, as the
+// administrator guide's "Operations" says, lets the removal through. A copy
+// of the policy, with a match condition that excludes every request and a
+// binding to one namespace and to a ConfigMap that does not exist, stands in
+// for the missing parameters, so the suite's own stay in place.
+func TestPolicyParamsMissingBreakGlass(t *testing.T) {
+	ctx := testCtx(t)
+	ns := policyNamespace(t, true, nil)
+	ga := plainAssignment(ns, "stuck", time.Hour)
+	createWithFinalizer(t, clientAs(t, aliceIdentity), ga)
+
+	objs, err := decodeManifests(filepath.Join("..", "..", "deploy", "base", "policies", "gpureservation-policy.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var policy *admissionregistrationv1.ValidatingAdmissionPolicy
+	var binding *admissionregistrationv1.ValidatingAdmissionPolicyBinding
+	for _, obj := range objs {
+		switch o := obj.(type) {
+		case *admissionregistrationv1.ValidatingAdmissionPolicy:
+			policy = o
+		case *admissionregistrationv1.ValidatingAdmissionPolicyBinding:
+			binding = o
+		}
+	}
+	if policy == nil || binding == nil || binding.Spec.ParamRef == nil {
+		t.Fatal("gpureservation-policy.yaml: want one policy and one binding with a paramRef")
+	}
+	name := "params-missing-" + randomSuffix(t)
+	policy.Name = name
+	policy.Spec.MatchConditions = []admissionregistrationv1.MatchCondition{{Name: "never", Expression: "false"}}
+	binding.Name = name
+	binding.Spec.PolicyName = name
+	binding.Spec.ParamRef.Name = name
+	binding.Spec.MatchResources = &admissionregistrationv1.MatchResources{
+		NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: ns}},
+	}
+	for _, obj := range []client.Object{policy, binding} {
+		if err := adminClient.Create(ctx, obj); err != nil {
+			t.Fatalf("create %T %s: %v", obj, name, err)
+		}
+		t.Cleanup(func() { _ = client.IgnoreNotFound(adminClient.Delete(context.Background(), obj)) })
+	}
+
+	unstick := func(g *v1alpha1.GPUReservation) { controllerutil.RemoveFinalizer(g, Finalizer) }
+	const missing = "no params found for policy binding with `Deny` parameterNotFoundAction"
+	eventually(t, waitTimeout, "a cluster administrator's finalizer removal refused without the parameters", func(ctx context.Context) (bool, string) {
+		err := updateAs(ctx, adminClient, ga, unstick, client.DryRunAll)
+		return err != nil && strings.Contains(err.Error(), missing), fmt.Sprint(err)
+	})
+	wantDenied(t, "a cluster administrator removes the release finalizer without the parameters",
+		updateAs(ctx, adminClient, ga, unstick, client.DryRunAll), missing)
+	if err := adminClient.Delete(ctx, binding); err != nil {
+		t.Fatalf("delete the binding: %v", err)
+	}
+	eventually(t, waitTimeout, "the finalizer removal admitted once the binding is deleted", func(ctx context.Context) (bool, string) {
+		err := updateAs(ctx, adminClient, ga, unstick, client.DryRunAll)
+		return err == nil, fmt.Sprint(err)
+	})
+}
 
 // conformingPod is an allocation pod as the controller builds it.
 func conformingPod(t *testing.T, ns string) *corev1.Pod {
