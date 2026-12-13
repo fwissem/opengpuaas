@@ -19,6 +19,7 @@ linters:
     - durationcheck
     - errcheck
     - errorlint
+    - gocritic
     - gosec
     - nilerr
     - noctx
@@ -26,6 +27,11 @@ linters:
     - staticcheck
     - thelper
   settings:
+    gocritic:
+      disabled-checks:
+        # Flags every `b := append(a, ...)`; the code uses it on purpose to
+        # extend a slice it owns or a literal (cap == len), never a shared one.
+        - appendAssign
     staticcheck:
       # Same checks as the standalone staticcheck that `make staticcheck` runs
       # (its default set), so the two never disagree. The QF checks are code
@@ -82,6 +88,11 @@ linters:
       # adds anything; the test's own timeout bounds it).
       - path: _test\.go
         linters: [gosec, noctx]
+      # Tests cut a page at a marker that must be there: a missing marker
+      # makes Index return -1, the slice panics and the test fails.
+      - path: _test\.go
+        linters: [gocritic]
+        text: "offBy1"
       # These two files send their requests through readBody
       # (test/e2e/portal_test.go), which closes the body but which bodyclose
       # cannot follow. Other e2e files are still checked.
