@@ -71,6 +71,7 @@ export class Checker {
     this.lastStatus = undefined;
     this.downloads = 0;
     this.writes = 0;
+    this.consoleExpected = null;
     this.scanned = new Set();
     this.frames = new Set();
     this.shotJobs = [];
@@ -82,6 +83,11 @@ export class Checker {
     page.on('console', (m) => {
       // A failed resource is reported once, by the status check.
       if (m.type() !== 'error' || /^Failed to load resource/.test(m.text()) || !this.onPortal(page)) return;
+      // The one error an act causes on purpose (act's console option), once.
+      if (this.consoleExpected?.test(m.text())) {
+        this.consoleExpected = null;
+        return;
+      }
       this.record('console', m.text().slice(0, 300));
     });
     page.on('pageerror', (e) => this.onPortal(page) && this.record('console', `uncaught exception: ${String(e.message).slice(0, 300)}`));
@@ -215,6 +221,7 @@ export class Checker {
     this.step = label;
     this.allowed = new Set(expect);
     this.lastStatus = undefined;
+    this.consoleExpected = null;
     await this.page.goto(new URL(p, this.base).href, { waitUntil: 'load' });
     await this.settle();
     if (p === '/namespaces' && expect.length === 0) await this.namespacesReady();
@@ -245,6 +252,7 @@ export class Checker {
   async reload(label = 'reload') {
     this.step = label;
     this.allowed = new Set();
+    this.consoleExpected = null;
     await this.page.reload({ waitUntil: 'load' });
     await this.settle();
   }
@@ -263,11 +271,16 @@ export class Checker {
 
   // act runs fn (a click, a submit, a key press) and fails with "dead action"
   // when nothing a person can see changes. effect:false is for browser
-  // history moves, which are not clicks. expect lists statuses wanted here.
-  async act(label, fn, { expect = [], effect = true, scan = true, own = '' } = {}) {
+  // history moves, which are not clicks. expect lists statuses wanted here;
+  // console is the one console error this act causes on purpose (a RegExp):
+  // let through once, by its exact text, until the next goto, reload or act
+  // starts. The browser may log it well after the click (it comes with the
+  // answer of the server), so the act's own end does not close it.
+  async act(label, fn, { expect = [], effect = true, scan = true, own = '', console = null } = {}) {
     this.step = label;
     this.allowed = new Set(expect);
     this.lastStatus = undefined;
+    this.consoleExpected = console;
     const before = await this.look();
     const downloads = this.downloads;
     await fn();

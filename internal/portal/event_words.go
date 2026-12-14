@@ -9,7 +9,7 @@ var eventSentences = map[string]string{
 	"Rejected":          "Reservation refused",
 	"Queued":            "Waiting for a free card",
 	"Unschedulable":     "No node can run its pods",
-	"NoCapacity":        "No free slice of the size",
+	"NoCapacity":        "Waiting for a free GPU",
 	"NoDevicePublished": "The driver publishes no device for it",
 	"Renewed":           "Reservation renewed",
 	"Shortened":         "Reservation shortened",
@@ -95,6 +95,9 @@ var eventSentences = map[string]string{
 	"MaintenanceStarted":     "A card is now in maintenance",
 	"MaintenanceCleared":     "Maintenance of a card ended",
 	"CardMemoryUnknown":      "The cards' memory is not known, so whole cards are held back",
+
+	// The maintenance webhook, on a GPUPool.
+	"MaintenanceWebhookFailed": "A maintenance warning could not be sent to the webhook",
 
 	// Written by the portal.
 	reasonAdminDeleted:            "Deleted by an administrator",

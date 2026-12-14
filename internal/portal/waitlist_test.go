@@ -232,3 +232,81 @@ func TestAssignFullAndOffPoolRefused(t *testing.T) {
 		t.Errorf("a full pool switched off: %d (created %d) %s", rec.Code, len(s.kube.created), textOf(mainContent(rec.Body.String())))
 	}
 }
+
+// TestNamespacesKeepsTheStrictOrderReason: a request of one whole card that
+// waits behind an older, larger one in a strict-order pool says what the
+// controller says (the older request goes first), never "No node has a free
+// whole card", which is false while a card is free.
+func TestNamespacesKeepsTheStrictOrderReason(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	ga := waitingAssignment(s, "behind-older", 2, 2)
+	ga.Spec.Memory = nil
+	ga.Status.Conditions[0].Message = "Pool pool-b serves its waiting list in strict order: an older request for 2 whole cards goes first; " +
+		"the reservation waits for it: position 2 in the waiting list for whole cards in pool pool-b (best effort)"
+	s.kube.put(ga)
+	text := textOf(cardOf(t, namespacesBody(t, s), "team-b"))
+	if want := "Pool <script>alert(1)</script> 80 GB serves its waiting list in strict order: an older request for 2 whole cards goes first; the reservation waits for it: position 2 in the waiting list (best effort); its time runs while it waits."; !strings.Contains(text, want) {
+		t.Errorf("the facts lack %q (the GPU type's name in place of the pool's):\n%s", want, text)
+	}
+	if strings.Contains(text, "Pool pool-b") {
+		t.Errorf("the pool's own name is shown, not its GPU type's:\n%s", text)
+	}
+	if strings.Contains(text, "No node has a free whole card") {
+		t.Errorf("a strict-order wait says no card is free:\n%s", text)
+	}
+}
+
+// TestNamespacesKeepsTheOlderTurnReason: a request that waits because the free
+// room is promised to an older reservation says so, for whole cards and for
+// slices alike, never "No node has a free whole card" or "No free ... slice",
+// which are false while room is free.
+func TestNamespacesKeepsTheOlderTurnReason(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		memory  string
+		message string
+		want    string
+		never   string
+	}{
+		{
+			name: "whole cards",
+			message: "Pool pool-b has free whole cards for an older reservation; the reservation waits for a release: " +
+				"position 2 in the waiting list for whole cards in pool pool-b (best effort)",
+			want:  "Pool <script>alert(1)</script> 80 GB has free whole cards for an older reservation; the reservation waits for a release: position 2 in the waiting list (best effort); its time runs while it waits.",
+			never: "No node has a free whole card",
+		},
+		{
+			name:   "slices",
+			memory: "40Gi",
+			message: "Pool pool-b has a free 40Gi device for an older reservation; the reservation waits for a release: " +
+				"position 2 in the waiting list for 40Gi in pool pool-b (best effort)",
+			want:  "Pool <script>alert(1)</script> 80 GB has a free 40 GB device for an older reservation; the reservation waits for a release: position 2 in the waiting list (best effort); its time runs while it waits.",
+			never: "slice; your reservation waits for one",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			s := newTestServer(t)
+			ga := waitingAssignment(s, "behind-older", 2, 2)
+			ga.Spec.Memory = nil
+			if tt.memory != "" {
+				ga.Spec.Memory = sliceOf(tt.memory)
+			}
+			ga.Status.Conditions[0].Message = tt.message
+			s.kube.put(ga)
+			text := textOf(cardOf(t, namespacesBody(t, s), "team-b"))
+			if !strings.Contains(text, tt.want) {
+				t.Errorf("the facts lack %q:\n%s", tt.want, text)
+			}
+			if strings.Contains(text, tt.never) {
+				t.Errorf("a wait for an older turn says no room is free (%q):\n%s", tt.never, text)
+			}
+			if strings.Contains(text, "Pool pool-b") {
+				t.Errorf("the pool's own name is shown, not its GPU type's:\n%s", text)
+			}
+		})
+	}
+}

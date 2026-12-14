@@ -20,39 +20,44 @@ import (
 const EventMaintenanceWebhookFailed = "MaintenanceWebhookFailed"
 
 // maintenanceNotices turns the status writes of the GPUPools into the
-// maintenance webhook's events (decision 87). away holds, by pool and card,
-// the entries still in spec whose card left the inventory (the node drained
-// for the work, a driver republishing): status.maintenance drops them, and
-// their leaving and coming back must send nothing. It lives in the leader's
-// memory only: after a restart a card that comes back is scheduled again,
-// with the same delivery id. Only the publish loop uses it.
+// maintenance webhook's events (decision 87). known holds, by pool and card,
+// the entries the events already told of: those of the pool's last status
+// written, and those still in spec whose card left the inventory (the node
+// drained for the work, a driver republishing), which status.maintenance
+// drops and whose leaving and coming back send nothing. A write is compared
+// with known, not with the GPUPool as read for it: the cache may not show
+// the publisher's previous write yet, and each pass then sent the same
+// warning again (M2). A pool not in known (the first write of this leader)
+// starts from its stored status.maintenance, which is written before its
+// events are enqueued: a new leader does not send again what the stored
+// status shows. It lives in the leader's memory: a card out of the
+// inventory at a restart is scheduled again when it comes back, with the
+// same delivery id. Only the publish loop uses it, from one goroutine.
 type maintenanceNotices struct {
-	away map[string]v1alpha1.CardMaintenanceStatus
+	known map[string]map[string]v1alpha1.CardMaintenanceStatus
 }
 
-// events are the changes of pool's status.maintenance from before to after,
-// written with spec.maintenance spec: an entry new or with another date is
-// scheduled (started when its date has passed), an entry whose date passes
-// is started, an entry removed from spec is cleared. Counts and teams
-// changing send nothing; an entry gone from status but still in spec (its
-// card out of the inventory) waits in away.
+// events are the changes of pool's status.maintenance from what known holds
+// (before, its stored status, the first time) to after, written with
+// spec.maintenance spec: an entry new or with another date is scheduled
+// (started when its date has passed), an entry whose date passes is
+// started, an entry removed from spec is cleared. Counts and teams changing
+// send nothing; an entry gone from status but still in spec (its card out of
+// the inventory) stays in known.
 func (m *maintenanceNotices) events(pool string, spec []v1alpha1.CardMaintenance, before, after []v1alpha1.CardMaintenanceStatus) []notify.Event {
-	key := func(card string) string { return pool + "/" + card }
-	prev := map[string]v1alpha1.CardMaintenanceStatus{}
-	for _, st := range before {
-		prev[st.Card] = st
-	}
-	for k, st := range m.away {
-		// k == key(st.Card): the entry is of this pool.
-		if _, ok := prev[st.Card]; !ok && k == key(st.Card) {
+	prev, seen := m.known[pool]
+	if !seen {
+		prev = make(map[string]v1alpha1.CardMaintenanceStatus, len(before))
+		for _, st := range before {
 			prev[st.Card] = st
 		}
 	}
+	next := make(map[string]v1alpha1.CardMaintenanceStatus, len(after))
 	var out []notify.Event
 	for _, st := range after {
 		p, ok := prev[st.Card]
 		delete(prev, st.Card)
-		delete(m.away, key(st.Card))
+		next[st.Card] = st
 		switch {
 		case !ok || !p.From.Equal(&st.From):
 			kind := notify.EventScheduled
@@ -68,15 +73,15 @@ func (m *maintenanceNotices) events(pool string, spec []v1alpha1.CardMaintenance
 	for _, p := range gone {
 		inSpec := slices.ContainsFunc(spec, func(e v1alpha1.CardMaintenance) bool { return e.Card == p.Card && e.From.Equal(&p.From) })
 		if inSpec {
-			if m.away == nil {
-				m.away = map[string]v1alpha1.CardMaintenanceStatus{}
-			}
-			m.away[key(p.Card)] = p
+			next[p.Card] = p
 			continue
 		}
-		delete(m.away, key(p.Card))
 		out = append(out, maintenanceEvent(pool, notify.EventCleared, p))
 	}
+	if m.known == nil {
+		m.known = map[string]map[string]v1alpha1.CardMaintenanceStatus{}
+	}
+	m.known[pool] = next
 	return out
 }
 
@@ -88,8 +93,9 @@ func maintenanceEvent(pool, kind string, st v1alpha1.CardMaintenanceStatus) noti
 }
 
 // notifyMaintenance enqueues the webhook events of a status written for
-// obj, the GPUPool as read before the write. Without a webhook it does
-// nothing.
+// obj, the GPUPool as read before the write (its stored status counts for
+// this leader's first write only, see maintenanceNotices). Without a webhook
+// it does nothing.
 func (p *SizesPublisher) notifyMaintenance(obj *v1alpha1.GPUPool, written []v1alpha1.CardMaintenanceStatus) {
 	if p.notify == nil {
 		return

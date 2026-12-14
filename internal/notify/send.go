@@ -209,12 +209,14 @@ const (
 	outcomeRefused         // the dial check
 )
 
-// post makes one try; reason says why it did not send, without the url's
-// path or query and without a key.
-func (s sender) post(ctx context.Context, c *config, id string, body []byte) (outcome, string) {
+// post makes one try; reason says why it did not send and names no part of
+// the address, nor a key: it goes into the GPUPool's Warning event. The error
+// of a try with no answer is returned for the log only (it may name the host
+// and the address dialed, never the path or query).
+func (s sender) post(ctx context.Context, c *config, id string, body []byte) (outcome, string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url.String(), bytes.NewReader(body))
 	if err != nil {
-		return outcomeFailed, "cannot build the request"
+		return outcomeFailed, "cannot build the request", nil
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "opengpuaas-controller")
@@ -246,23 +248,26 @@ func (s sender) post(ctx context.Context, c *config, id string, body []byte) (ou
 			err = ue.Err
 		}
 		if errors.Is(err, errLocalAddress) {
-			return outcomeRefused, "the target address is refused: " + c.url.Hostname() + " resolves to a local or link-local address"
+			return outcomeRefused, "the target address is refused: it resolves to a local or link-local address", err
 		}
-		return outcomeRetry, "no answer from " + c.target() + ": " + err.Error()
+		if ne, ok := errors.AsType[net.Error](err); ok && ne.Timeout() {
+			return outcomeRetry, "no answer (timed out)", err
+		}
+		return outcomeRetry, "no answer: the connection failed (the controller log says why)", err
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponse))
 	code := resp.StatusCode
-	reason := c.target() + " answered HTTP " + strconv.Itoa(code)
+	reason := "the receiver answered HTTP " + strconv.Itoa(code)
 	switch {
 	case code >= 200 && code < 300:
-		return outcomeSent, ""
+		return outcomeSent, "", nil
 	case code == http.StatusRequestTimeout || code == http.StatusTooManyRequests || code >= 500:
-		return outcomeRetry, reason
+		return outcomeRetry, reason, nil
 	case code >= 300 && code < 400:
-		return outcomeFailed, reason + " (redirects are refused)"
+		return outcomeFailed, reason + " (redirects are refused)", nil
 	}
-	return outcomeFailed, reason
+	return outcomeFailed, reason, nil
 }
 
 // sign is the X-OpenGPUaaS-Signature of body at t:
