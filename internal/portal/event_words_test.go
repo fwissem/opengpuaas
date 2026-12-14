@@ -23,6 +23,8 @@ func TestEventWords(t *testing.T) {
 		{"DeletedAfterExpiry", "Deleted after it expired"},
 		{"OverQuota", "Over the team's limit"},
 		{"AdminReclaimed", "Reclaimed by an administrator"},
+		// True for every wait, whole cards and strict order included (review of #245).
+		{"NoCapacity", "Waiting for a free GPU"},
 		{"SomethingNew", "SomethingNew"},
 		{"", ""},
 	} {

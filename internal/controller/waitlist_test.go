@@ -24,6 +24,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/inventory"
+	"github.com/fwissem/opengpuaas/internal/quota"
 )
 
 // The waiting list when a pool is full (Part B): the reservations of a pool
@@ -285,7 +286,8 @@ func TestOlderFittingSkipsAStuckHead(t *testing.T) {
 // lock. A younger request that fits waits (NoCapacity, "for an older
 // reservation", its place, the 5 s recheck) while an older member fits too;
 // it goes on when the older does not fit, or was skipped; a member that has
-// the turn records it; a member whose place is unchanged keeps its message.
+// the turn records it; a member whose place and message are unchanged is not
+// touched, and one whose place is unchanged gets the current message.
 func TestWaitForOlder(t *testing.T) {
 	now := time.Unix(1_800_001_000, 0)
 	slices40 := &inventory.Pool{Name: "p", Sizes: []inventory.Size{
@@ -311,10 +313,17 @@ func TestWaitForOlder(t *testing.T) {
 	if c := reservedCondition(&young); !OnWaitingList(&young) || c.Message != want || *young.Status.Waiting != (v1alpha1.GPUReservationWaiting{Position: 2, Length: 2}) {
 		t.Errorf("held: %+v %+v, want %q at 2 of 2", c, young.Status.Waiting, want)
 	}
-	// Held again with the same place: the message stays as it was.
-	young.Status.Conditions[0].Message = "unchanged"
-	if wait := run(slices40, &young, &poolQueue{}, waiter("old", 1, "40Gi")); wait != olderTurnRecheck || reservedCondition(&young).Message != "unchanged" {
-		t.Errorf("held again: wait %s, message %q; want the message kept", wait, reservedCondition(&young).Message)
+	// Held again with the same place and reason: the condition is untouched,
+	// so nothing is written.
+	before := *reservedCondition(&young)
+	if wait := run(slices40, &young, &poolQueue{}, waiter("old", 1, "40Gi")); wait != olderTurnRecheck || *reservedCondition(&young) != before {
+		t.Errorf("held again: wait %s, condition %+v; want it unchanged from %+v", wait, *reservedCondition(&young), before)
+	}
+	// Same place, but the message is from an earlier reason (review of #245):
+	// it follows the current one.
+	young.Status.Conditions[0].Message = "No free 40Gi slice: position 2 in the waiting list for 40Gi in pool p (best effort)"
+	if wait := run(slices40, &young, &poolQueue{}, waiter("old", 1, "40Gi")); wait != olderTurnRecheck || reservedCondition(&young).Message != want {
+		t.Errorf("held with a stale message: wait %s, message %q; want %q", wait, reservedCondition(&young).Message, want)
 	}
 
 	fresh := queueAssignment("fresh", waitPool, 9, "", "")
@@ -755,5 +764,46 @@ func TestReadyNodes(t *testing.T) {
 	got := r.readyNodes(context.Background(), pool)
 	if len(got) != 1 || !got["ready"] {
 		t.Errorf("ready nodes %v, want only ready", got)
+	}
+}
+
+// TestWaitingLimitRefusalSpeaksPlainly: the refusal shown to a user names the
+// number of requests waiting, never the settings key waitingPerTeam.
+func TestWaitingLimitRefusalSpeaksPlainly(t *testing.T) {
+	v := queueView{Waiters: map[string][]*v1alpha1.GPUReservation{"t": {{}, {}}}}
+	msg := v.overWaitingLimit(&v1alpha1.GPUReservation{}, quota.Request{Team: "t", Pool: "p"}, quota.Limits{}, nil, 2)
+	if strings.Contains(msg, "waitingPerTeam") {
+		t.Errorf("the refusal shows the settings key: %q", msg)
+	}
+	if want := "team t already has 2 requests waiting for pool p"; !strings.Contains(msg, want) {
+		t.Errorf("the refusal lacks %q: %q", want, msg)
+	}
+}
+
+// TestWaitingLimitRefusalCountsWhatWaits (review of #245): members keep their
+// places when an administrator lowers the limit (decision 80), so the refusal
+// names the team's real count of waiting requests and the limit, not the
+// limit as the count.
+func TestWaitingLimitRefusalCountsWhatWaits(t *testing.T) {
+	tests := []struct {
+		name    string
+		waiting int
+		limit   int
+		want    string
+	}{
+		{name: "over a lowered limit", waiting: 3, limit: 2,
+			want: "team t already has 3 requests waiting for pool p and may have at most 2"},
+		{name: "at the limit of one", waiting: 1, limit: 1,
+			want: "team t already has 1 request waiting for pool p and may have at most 1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			v := queueView{Waiters: map[string][]*v1alpha1.GPUReservation{"t": make([]*v1alpha1.GPUReservation, tt.waiting)}}
+			msg := v.overWaitingLimit(&v1alpha1.GPUReservation{}, quota.Request{Team: "t", Pool: "p"}, quota.Limits{}, nil, tt.limit)
+			if !strings.Contains(msg, tt.want) {
+				t.Errorf("the refusal = %q, want it to contain %q", msg, tt.want)
+			}
+		})
 	}
 }
