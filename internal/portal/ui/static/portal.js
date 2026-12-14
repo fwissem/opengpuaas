@@ -69,7 +69,9 @@
   // GET, so the login never leads back to the form's POST. It does not say
   // nothing was done: a session that ends between a write and the page after
   // it (the write's 303) is blocked the same way. A second blocked form
-  // brings the message back into view.
+  // brings the message back into view. Without a session every request goes
+  // to the login, so the message uses nothing the page has not loaded: its
+  // icon is inline SVG, not the status icon font of .alert.
   function sessionEnded(e) {
     if (e.effectiveDirective !== 'form-action' || e.disposition === 'report') return;
     var box = document.getElementById('session-ended');
@@ -80,14 +82,22 @@
     }
     box = document.createElement('div');
     box.id = 'session-ended';
-    box.className = 'alert alert-danger';
+    box.className = 'pf-v6-c-alert pf-m-inline pf-m-danger';
     box.setAttribute('role', 'alert');
-    box.appendChild(document.createTextNode('Your session has ended. '));
+    box.innerHTML = '<div class="pf-v6-c-alert__icon"><svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" fill-rule="evenodd" aria-hidden="true" focusable="false"><path d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1Zm-.75 3h1.5v5.25h-1.5V4ZM8 10.75a1 1 0 1 1 0 2 1 1 0 0 1 0-2Z"/></svg></div>';
+    var title = document.createElement('p');
+    title.className = 'pf-v6-c-alert__title';
+    var reader = document.createElement('span');
+    reader.className = 'pf-v6-screen-reader';
+    reader.textContent = 'Danger alert: ';
+    title.appendChild(reader);
+    title.appendChild(document.createTextNode('Your session has ended. '));
     var link = document.createElement('a');
     link.href = '/';
     link.textContent = 'Sign in again';
-    box.appendChild(link);
-    box.appendChild(document.createTextNode(', then check whether your action was done before you repeat it.'));
+    title.appendChild(link);
+    title.appendChild(document.createTextNode(', then check whether your action was done before you repeat it.'));
+    box.appendChild(title);
     var body = document.querySelector('.pf-v6-c-page__main-body') || document.body;
     body.insertBefore(box, body.firstChild);
     link.focus({ preventScroll: true });

@@ -221,6 +221,7 @@ export class Checker {
     this.step = label;
     this.allowed = new Set(expect);
     this.lastStatus = undefined;
+    this.consoleExpected = null;
     await this.page.goto(new URL(p, this.base).href, { waitUntil: 'load' });
     await this.settle();
     if (p === '/namespaces' && expect.length === 0) await this.namespacesReady();
@@ -251,6 +252,7 @@ export class Checker {
   async reload(label = 'reload') {
     this.step = label;
     this.allowed = new Set();
+    this.consoleExpected = null;
     await this.page.reload({ waitUntil: 'load' });
     await this.settle();
   }
@@ -270,22 +272,19 @@ export class Checker {
   // act runs fn (a click, a submit, a key press) and fails with "dead action"
   // when nothing a person can see changes. effect:false is for browser
   // history moves, which are not clicks. expect lists statuses wanted here;
-  // console is the one console error this act causes on purpose (a RegExp).
+  // console is the one console error this act causes on purpose (a RegExp):
+  // let through once, by its exact text, until the next goto, reload or act
+  // starts. The browser may log it well after the click (it comes with the
+  // answer of the server), so the act's own end does not close it.
   async act(label, fn, { expect = [], effect = true, scan = true, own = '', console = null } = {}) {
     this.step = label;
     this.allowed = new Set(expect);
     this.lastStatus = undefined;
+    this.consoleExpected = console;
     const before = await this.look();
     const downloads = this.downloads;
-    this.consoleExpected = console;
-    try {
-      await fn();
-      await this.settle();
-    } finally {
-      // The browser logs the error while it handles the click, before the
-      // settle ends: nothing later is let through.
-      this.consoleExpected = null;
-    }
+    await fn();
+    await this.settle();
     let after = await this.look();
     // Focus on the control that was just clicked is the click itself, not its effect.
     const same = () => JSON.stringify(before) === JSON.stringify({ ...after, focus: after.focus === own ? before.focus : after.focus }) && downloads === this.downloads;

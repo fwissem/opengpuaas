@@ -700,13 +700,19 @@ func TestPortalScriptWiresTheCopyButtons(t *testing.T) {
 // ends between a write and the page after it (its 303) blocks that page the
 // same way, so the user is told to check before doing it again. A report-only
 // violation blocked nothing and is ignored; a second blocked form brings the
-// message back into view with the focus on its link.
+// message back into view with the focus on its link. The message needs no
+// file the page has not loaded yet: without a session every request is sent
+// to the login, so its icon is inline SVG (the PatternFly alert of the result
+// messages), not the status icon font of .alert, which such a page would
+// fetch only then, in vain (lab run of 14 Dec 2026: a box instead of the
+// icon, and a blocked font in the console).
 func TestPortalScriptSaysAnEndedSessionStoppedAForm(t *testing.T) {
 	t.Parallel()
 	src, err := fs.ReadFile(ui.Static(), "portal.js")
 	if err != nil {
 		t.Fatal(err)
 	}
+	js := string(src)
 	for _, want := range []string{
 		"document.addEventListener('securitypolicyviolation'",
 		"e.effectiveDirective !== 'form-action' || e.disposition === 'report'",
@@ -717,10 +723,20 @@ func TestPortalScriptSaysAnEndedSessionStoppedAForm(t *testing.T) {
 		"setAttribute('role', 'alert')",
 		"if (box) {",
 		"box.querySelector('a').focus({ preventScroll: true })",
+		"box.className = 'pf-v6-c-alert pf-m-inline pf-m-danger'",
+		"'<div class=\"pf-v6-c-alert__icon\"><svg ",
 	} {
-		if !strings.Contains(string(src), want) {
+		if !strings.Contains(js, want) {
 			t.Errorf("portal.js lacks %q", want)
 		}
+	}
+	start := strings.Index(js, "function sessionEnded(")
+	end := strings.Index(js[max(start, 0):], "\n  }\n")
+	if start < 0 || end < 0 {
+		t.Fatal("portal.js has no sessionEnded function")
+	}
+	if body := js[start : start+end]; strings.Contains(body, "'alert alert-danger'") {
+		t.Error("the ended-session message uses .alert, whose icon is a font the page cannot load without a session")
 	}
 }
 
