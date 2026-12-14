@@ -215,7 +215,7 @@ Each one is rare, or has a workaround. Nothing here changes the install.
 
 ## What the lab could not test
 
-The real-GPU check of 14 December 2026 ran on one A100 on one node (static MIG, the classic route). Two things need more hardware and stay proven on the simulated driver and in the envtest suite only:
+The real-GPU check of the v0.2.0 full test (14 December 2026, summarised in the 0.2.1 release notes) ran on one A100 on one node (static MIG, the classic route). Two things need more hardware and stay proven on the simulated driver and in the envtest suite only:
 
 - **Strict order.** Telling strict first-come order from "the oldest request that fits" needs two whole cards on one node. On one card the setting is accepted and has no visible effect.
 - **Billing resume after a card recovers.** The billing pause at the loss of a card was seen on the real card; its resume needs the same card back healthy, and the lost node did not return.

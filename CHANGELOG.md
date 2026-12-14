@@ -17,9 +17,9 @@ Fixes and documentation after the full test of v0.2.0 on 14 Dec 2026. Upgrade fr
 
 ### Documentation
 
-- Install guide: the admin pages and Verify step 3 name the pages that exist in 0.2; the pool DeviceClass is applied before the preflight; what the install machine needs; the classic route's `PREFLIGHT_ACKNOWLEDGED_NAMESPACE_WRITERS`; the driver namespace and DaemonSet names of the tested install; usage and idle release (activity source); the rerun resets the idle settings; the valid levels and a minimal `GPUTeam`; `--discard-billing-records` and uninstalling with the overlay of the same version; the "no GPU node yet" warnings; the expected post-install preflight warnings. Duplicated paragraphs removed from `docs/architecture.md` and `docs/follow-ups.md`. (#243)
+- Install guide: the admin pages and Verify step 3 name the pages that exist in 0.2; the pool DeviceClass is applied before the preflight; what the install machine needs; the classic route's `PREFLIGHT_ACKNOWLEDGED_NAMESPACE_WRITERS`; the driver namespace and DaemonSet names of the tested install; usage and idle release (activity source); the rerun resets the idle settings; the valid levels and a minimal `GPUTeam`; `--discard-billing-records` and uninstalling with the overlay of the same version; the "no GPU node yet" warnings; the expected post-install preflight warnings. Duplicated paragraphs removed from `docs/architecture.md` and `docs/follow-ups.md`. (#243) The README says what 0.2 was tested on (the simulated driver, and the classic route on one real A100).
 
-## 0.2.0 (unreleased, release candidate)
+## 0.2.0 (14 Dec 2026, pre-release)
 
 Static MIG is the default; Dynamic MIG is a Technology Preview. Everything below is proven on the simulated driver; on real GPUs only the classic route is covered, tested on the lab A100 80GB (phase H 7 Dec 2026 and the final campaign 11 Dec 2026). The OLM packaging is experimental. 0.2 is a fresh install only: nothing of 0.1 carries over. See "Known limits" at the end of this section.
 
