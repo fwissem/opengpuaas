@@ -31,7 +31,7 @@ type writeProbe struct {
 // withWriteRoute registers a fake POST route through mutating.
 func withWriteRoute(s testServer) *writeProbe {
 	p := &writeProbe{}
-	s.srv.writes["POST "+testWritePath] = s.srv.mutating(func(w http.ResponseWriter, r *http.Request, id auth.Identity, fresh FreshChecker) {
+	s.srv.writes["POST "+testWritePath] = s.srv.mutating(func(w http.ResponseWriter, _ *http.Request, id auth.Identity, fresh FreshChecker) {
 		p.called, p.id, p.fresh = true, id, fresh
 
 		w.WriteHeader(http.StatusNoContent)

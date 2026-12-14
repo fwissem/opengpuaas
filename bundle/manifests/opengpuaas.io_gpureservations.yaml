@@ -345,6 +345,7 @@ spec:
                   HoldEndedAt is when the reservation last stopped holding a device
                   (condition Reserved turned False). It stays when the reservation is
                   placed again. Absent while the reservation never stopped holding.
+
                   Deprecated: replaced by pendingCloses (decision 86). Still written and
                   read for one release, so that a downgraded controller closes a missed
                   hold there (decision 78).

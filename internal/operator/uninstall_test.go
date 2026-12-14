@@ -340,7 +340,7 @@ func TestUninstallOrder(t *testing.T) {
 	}
 	kube.keepNamespace = false
 	delete(kube.objects, "Namespace/gpu-apps")
-	if _, err := r.uninstall(ctx, cr); err != errFinalizerRemoved {
+	if _, err := r.uninstall(ctx, cr); !errors.Is(err, errFinalizerRemoved) {
 		t.Fatalf("second pass = %v, want the finalizer removed", err)
 	}
 	if c.updates != 1 || slices.Contains(cr.Finalizers, Finalizer) {
@@ -424,7 +424,7 @@ func TestUninstallDeletesOnlyManaged(t *testing.T) {
 	}
 	kube := &fakeKube{objects: objs}
 	r := &Reconciler{Client: &crClient{}, Kube: kube}
-	if _, err := r.uninstall(context.Background(), deletingCR()); err != errFinalizerRemoved {
+	if _, err := r.uninstall(context.Background(), deletingCR()); !errors.Is(err, errFinalizerRemoved) {
 		t.Fatal(err)
 	}
 	for _, k := range []string{"Namespace/gpu-apps", "ClusterRoleBinding/opengpuaas-controller", "ClusterRole/opengpuaas-admin", "ValidatingAdmissionPolicy/gpureservation-policy"} {
@@ -446,7 +446,7 @@ func TestUninstallWithoutStatusNamespace(t *testing.T) {
 	r := &Reconciler{Client: c, Kube: kube}
 	cr := deletingCR()
 	cr.Status.Namespace = ""
-	if _, err := r.uninstall(context.Background(), cr); err != errFinalizerRemoved {
+	if _, err := r.uninstall(context.Background(), cr); !errors.Is(err, errFinalizerRemoved) {
 		t.Fatal(err)
 	}
 	if len(kube.deleted) > 0 || c.updates != 1 {
@@ -457,7 +457,7 @@ func TestUninstallWithoutStatusNamespace(t *testing.T) {
 func TestUninstallKeepsForeignAdminsBinding(t *testing.T) {
 	kube := &fakeKube{adminsRoleRef: "cluster-admin", objects: map[string]bool{}}
 	r := &Reconciler{Client: &crClient{}, Kube: kube}
-	if _, err := r.uninstall(context.Background(), deletingCR()); err != errFinalizerRemoved {
+	if _, err := r.uninstall(context.Background(), deletingCR()); !errors.Is(err, errFinalizerRemoved) {
 		t.Fatal(err)
 	}
 	if slices.Contains(kube.deleted, "ClusterRoleBinding/"+AdminsBinding) {
@@ -471,7 +471,7 @@ func TestUninstallKeepsForeignAdminsBinding(t *testing.T) {
 func TestUninstallKeepsNamespaceOfAnotherMarker(t *testing.T) {
 	kube := &fakeKube{objects: installed("gpu-apps"), marker: "another-uid"}
 	r := &Reconciler{Client: &crClient{}, Kube: kube}
-	if _, err := r.uninstall(context.Background(), deletingCR()); err != errFinalizerRemoved {
+	if _, err := r.uninstall(context.Background(), deletingCR()); !errors.Is(err, errFinalizerRemoved) {
 		t.Fatal(err)
 	}
 	if slices.Contains(kube.deleted, "Namespace/gpu-apps") {

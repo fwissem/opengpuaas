@@ -387,7 +387,7 @@ func TestAdminDecisionsRefuseTheUnfit(t *testing.T) {
 	}{
 		// The object was replaced since the page: the stale answer that release
 		// and reclaim give, not a 404 that hides why.
-		{"another object of that name", func(s testServer, ga *v1alpha1.GPUReservation) url.Values {
+		{"another object of that name", func(_ testServer, ga *v1alpha1.GPUReservation) url.Values {
 			f := decisionForm(ga)
 			f.Set(fieldUID, "00000000-0000-4000-8000-999999999999")
 			return f
@@ -397,7 +397,7 @@ func TestAdminDecisionsRefuseTheUnfit(t *testing.T) {
 			delete(s.kube.assignments, ga.Namespace+"/"+ga.Name)
 			return f
 		}, []string{"approve", "refuse", "lifetime"}, http.StatusNotFound, ""},
-		{"a stale resourceVersion", func(s testServer, ga *v1alpha1.GPUReservation) url.Values {
+		{"a stale resourceVersion", func(_ testServer, ga *v1alpha1.GPUReservation) url.Values {
 			f := decisionForm(ga)
 			f.Set(formVersion, "0")
 			return f
@@ -412,7 +412,7 @@ func TestAdminDecisionsRefuseTheUnfit(t *testing.T) {
 			s.kube.put(ga)
 			return decisionForm(s.kube.get(ga.Namespace, ga.Name))
 		}, []string{"approve", "refuse"}, http.StatusConflict, "not a Lifetime request"},
-		{"a Lifetime request is not switched directly", func(s testServer, ga *v1alpha1.GPUReservation) url.Values {
+		{"a Lifetime request is not switched directly", func(_ testServer, ga *v1alpha1.GPUReservation) url.Values {
 			return decisionForm(ga)
 		}, []string{"lifetime"}, http.StatusConflict, "not a Timed reservation"},
 		{"the administrator's own request", func(s testServer, ga *v1alpha1.GPUReservation) url.Values {
@@ -845,14 +845,14 @@ func TestAdminCourtesyRefusalNamesItsReason(t *testing.T) {
 		name, title string
 		setup       func(s testServer, ga *v1alpha1.GPUReservation)
 	}{
-		{"no team now", "No team", func(s testServer, ga *v1alpha1.GPUReservation) {
+		{"no team now", "No team", func(s testServer, _ *v1alpha1.GPUReservation) {
 			delete(s.kube.namespaces["team-b"].Labels, teams.DefaultTeamKey)
 		}},
 		{"pool not listed", "Pool not listed", func(s testServer, ga *v1alpha1.GPUReservation) {
 			ga.Spec.Pool = "pool-z"
 			s.kube.put(ga)
 		}},
-		{"no room", "No room in the lifetime limit", func(s testServer, ga *v1alpha1.GPUReservation) { setLifetimeLimit(s, "") }},
+		{"no room", "No room in the lifetime limit", func(s testServer, _ *v1alpha1.GPUReservation) { setLifetimeLimit(s, "") }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

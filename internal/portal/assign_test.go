@@ -374,7 +374,7 @@ func (k *fakeKube) List(ctx context.Context, list client.ObjectList, opts ...cli
 	return nil
 }
 
-func (k *fakeKube) Create(_ context.Context, obj client.Object, opts ...client.CreateOption) error {
+func (k *fakeKube) Create(_ context.Context, obj client.Object, _ ...client.CreateOption) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if ev, ok := obj.(*corev1.Event); ok {
