@@ -2,7 +2,24 @@
 
 All notable changes to OpenGPUaaS. Versions follow the OLM bundle version in `hack/bundlegen/release.yaml`.
 
-## 0.2.0 (unreleased, release candidate)
+## 0.2.1 (unreleased)
+
+Fixes and documentation after the full test of v0.2.0 on 14 Dec 2026. Upgrade from 0.2.0 is the image only: no manifest, CRD, RBAC or policy changes.
+
+### Fixed
+
+- A form sent after the login session ended (Release, Assign, any action) used to do nothing without a word: the browser blocked the redirect to the login and the page stayed as it was. The page now says "Your session has ended" with a Sign in again link to the home page, and asks to check whether the action was done before repeating it. The login does not lead back to the action, and the action is not done (unless the session ended just after it, before the page that follows). The CSP and the proxy's arguments are unchanged. (#246)
+- My namespaces no longer says "No node has a free whole card" to a waiting user while a card is free. In a pool with strict order, and when room is kept for an older request, the page now shows the controller's own sentence (which says an older request goes first) and the place in the list. The place and the sentence follow the current cause even when the place does not change. The History label of a wait is "Waiting for a free GPU". (#245)
+- The refusal of a request over the team's waiting limit no longer shows the setting name `waitingPerTeam`. It says how many requests the team has waiting for the pool, the most it may have, and what to do. (#245)
+- The maintenance webhook sent the same "scheduled" (or "started") warning 2 to 4 times when a reservation ran on the card in maintenance. Each warning is now sent once while one controller leads; a try without a 2xx answer is still repeated with the same id, as the admin guide says. (#247)
+- The `MaintenanceWebhookFailed` event no longer names the receiver's address, scheme or port, as the admin guide says; it says what happened (for example "the receiver answered HTTP 503 (try 4)"), and its History label is plain words (this was also so in 0.2.0). The controller log keeps the host. (#247)
+- End-to-end journeys: the first page load of a run retries a dropped first connection to the portal (every 5 seconds within 90 seconds, only on a connection error) instead of failing the first journey. Test tooling only. (#244)
+
+### Documentation
+
+- Install guide: the admin pages and Verify step 3 name the pages that exist in 0.2; the pool DeviceClass is applied before the preflight; what the install machine needs; the classic route's `PREFLIGHT_ACKNOWLEDGED_NAMESPACE_WRITERS`; the driver namespace and DaemonSet names of the tested install; usage and idle release (activity source); the rerun resets the idle settings; the valid levels and a minimal `GPUTeam`; `--discard-billing-records` and uninstalling with the overlay of the same version; the "no GPU node yet" warnings; the expected post-install preflight warnings. Duplicated paragraphs removed from `docs/architecture.md` and `docs/follow-ups.md`. (#243) The README says what 0.2 was tested on (the simulated driver, and the classic route on one real A100).
+
+## 0.2.0 (14 Dec 2026, pre-release)
 
 Static MIG is the default; Dynamic MIG is a Technology Preview. Everything below is proven on the simulated driver; on real GPUs only the classic route is covered, tested on the lab A100 80GB (phase H 7 Dec 2026 and the final campaign 11 Dec 2026). The OLM packaging is experimental. 0.2 is a fresh install only: nothing of 0.1 carries over. See "Known limits" at the end of this section.
 

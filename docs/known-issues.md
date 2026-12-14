@@ -168,7 +168,7 @@ Static MIG is the supported mode. A cluster administrator cuts each card's layou
 
 - What you see: an image scan of the application image lists six advisories of the Go standard library, all fixed in Go 1.27.5: GO-2026-7037 (media-type parsing, Medium: a portal client can reach it, and the work per request is bounded) and five Low ones, GO-2026-7038, GO-2026-7039, GO-2026-7049, GO-2026-7051 and GO-2026-7052. The base image and every other module are clean.
 - Why: Red Hat has not shipped a `ubi10/go-toolset` with Go 1.27.5 (checked 11 December 2026: the newest is 1.27.4-1796900342). CI and the tests already run on Go 1.27.5.
-- What to do: nothing; no fix in 0.2. The image is rebuilt when the toolset ships. Accepted by the owner for the v0.2.0 tag (13 Dec 2026); the build image digest is bumped as soon as Red Hat ships a go-toolset with Go 1.27.5 (checked 13 Dec 2026: newest is still 1.27.4).
+- What to do: nothing; no fix in 0.2. The image is rebuilt when the toolset ships. Accepted by the owner for the v0.2.0 tag (13 Dec 2026) and carried into v0.2.1 (the `Containerfile` digest is unchanged); the build image digest is bumped as soon as Red Hat ships a go-toolset with Go 1.27.5 (checked 13 Dec 2026: newest is still 1.27.4).
 
 ## Dynamic MIG (Technology Preview): known upstream issues
 
@@ -209,4 +209,18 @@ Each one is rare, or has a workaround. Nothing here changes the install.
 - **Release offered on Expired.** Release is still offered on an Expired reservation. It frees the quota before the deletion date, by design.
 - **Customised ClusterRole.** A customised ClusterRole without list and watch on `opengpuaas-reservations` stops the team status from being written. The shipped roles are fine.
 - **Access-review error reloads an admin page.** A transient access-review error can reload an admin page once.
+- **Double click on a confirmation's Save.** A double click on Save (or "Put in maintenance") on a confirmation page shows "Changed since you looked" although the first click worked. Reload the page and look: the change is stored.
+- **Quick clicks on Assign GPU.** Three quick clicks on Assign GPU can store two reservations (a double click, or Enter twice, stores one). Look at the list after assigning and release the extra one.
+- **Refused claim deletion has no pointer to break-glass.** When the admission policy or RBAC refuses the deletion of a claim the portal holds, the message does not say that a cluster administrator can use the break-glass procedure. It is in the admin guide, under "Protected classes" (removing a stuck claim, template or allocation pod).
+
+## What the lab could not test
+
+The real-GPU check of the v0.2.0 full test (14 December 2026, summarised in the 0.2.1 release notes) ran on one A100 on one node (static MIG, the classic route). Two things need more hardware and stay proven on the simulated driver and in the envtest suite only:
+
+- **Strict order.** Telling strict first-come order from "the oldest request that fits" needs two whole cards on one node. On one card the setting is accepted and has no visible effect.
+- **Billing resume after a card recovers.** The billing pause at the loss of a card was seen on the real card; its resume needs the same card back healthy, and the lost node did not return.
+
+Re-check both on a cluster with two cards per node (see [real-gpu-test.md](real-gpu-test.md), section 7, "Re-check on real GPUs").
+
+The dynamic MIG smoke was not run on the lab (deferred by the owner). Dynamic MIG stays a Technology Preview.
 
