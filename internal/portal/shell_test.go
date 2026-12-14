@@ -694,9 +694,13 @@ func TestPortalScriptWiresTheCopyButtons(t *testing.T) {
 // portal: the proxy answers with a redirect to the OpenShift login, another
 // origin, and the browser drops the submission under form-action 'self'
 // without a word (v0.2.0 exploratory test, M3). The script hears the
-// violation and says that the session ended, that nothing was done, and how
-// to sign in again: a fixed link to the portal's home page, a GET, so the
-// login never leads back to a form's POST.
+// violation and says that the session ended and how to sign in again: a
+// fixed link to the portal's home page, a GET, so the login never leads back
+// to a form's POST. It does not promise that nothing was done: a session that
+// ends between a write and the page after it (its 303) blocks that page the
+// same way, so the user is told to check before doing it again. A report-only
+// violation blocked nothing and is ignored; a second blocked form brings the
+// message back into view with the focus on its link.
 func TestPortalScriptSaysAnEndedSessionStoppedAForm(t *testing.T) {
 	t.Parallel()
 	src, err := fs.ReadFile(ui.Static(), "portal.js")
@@ -705,11 +709,14 @@ func TestPortalScriptSaysAnEndedSessionStoppedAForm(t *testing.T) {
 	}
 	for _, want := range []string{
 		"document.addEventListener('securitypolicyviolation'",
-		"e.effectiveDirective !== 'form-action'",
-		"'Your session has ended, so nothing was done. '",
+		"e.effectiveDirective !== 'form-action' || e.disposition === 'report'",
+		"'Your session has ended. '",
 		"link.textContent = 'Sign in again'",
+		"', then check whether your action was done before you repeat it.'",
 		"link.href = '/'",
 		"setAttribute('role', 'alert')",
+		"if (box) {",
+		"box.querySelector('a').focus({ preventScroll: true })",
 	} {
 		if !strings.Contains(string(src), want) {
 			t.Errorf("portal.js lacks %q", want)

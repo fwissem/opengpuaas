@@ -65,20 +65,29 @@
   // not the portal, with a redirect to the OpenShift login on another origin,
   // and the browser drops the submission under form-action 'self' without a
   // word. Every form posts to the portal, so a form-action violation means
-  // exactly that. The page says so once, with a fixed link to the home page:
-  // a GET, so the login never leads back to the form's POST.
+  // exactly that. The page says so, with a fixed link to the home page: a
+  // GET, so the login never leads back to the form's POST. It does not say
+  // nothing was done: a session that ends between a write and the page after
+  // it (the write's 303) is blocked the same way. A second blocked form
+  // brings the message back into view.
   function sessionEnded(e) {
-    if (e.effectiveDirective !== 'form-action' || document.getElementById('session-ended')) return;
-    var box = document.createElement('div');
+    if (e.effectiveDirective !== 'form-action' || e.disposition === 'report') return;
+    var box = document.getElementById('session-ended');
+    if (box) {
+      box.querySelector('a').focus({ preventScroll: true });
+      window.scrollTo(0, 0);
+      return;
+    }
+    box = document.createElement('div');
     box.id = 'session-ended';
     box.className = 'alert alert-danger';
     box.setAttribute('role', 'alert');
-    box.appendChild(document.createTextNode('Your session has ended, so nothing was done. '));
+    box.appendChild(document.createTextNode('Your session has ended. '));
     var link = document.createElement('a');
     link.href = '/';
     link.textContent = 'Sign in again';
     box.appendChild(link);
-    box.appendChild(document.createTextNode(', then do it again.'));
+    box.appendChild(document.createTextNode(', then check whether your action was done before you repeat it.'));
     var body = document.querySelector('.pf-v6-c-page__main-body') || document.body;
     body.insertBefore(box, body.firstChild);
     link.focus({ preventScroll: true });

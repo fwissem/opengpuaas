@@ -8,6 +8,8 @@ import { assign, tamper } from './bad.mjs';
 const h1 = (w) => w.page.getByRole('heading', { level: 1 });
 const formUrl = (fx, ns = fx.namespace) => `/assign?namespace=${encodeURIComponent(ns)}&pool=${encodeURIComponent(fx.poolSlice)}`;
 const addDays = (w) => row(w, w.fx.namespace, w.fx.reservation).locator('form.add-days');
+// Chromium's console error for a form submission that form-action 'self' blocks (two wordings across versions).
+const FORM_ACTION_BLOCKED = /^(Sending form data to '[^']*' violates the following Content Security Policy directive: "form-action 'self'"\. The request has been blocked\.|Refused to send form data to '[^']*' because it violates the following Content Security Policy directive: "form-action 'self'"\.)\s*$/;
 
 export const journeys = [
   {
@@ -170,11 +172,12 @@ export const journeys = [
       await w.see(h1(w), 'Inventory', 'the page after the new login');
       // A form sent without a session: the proxy's redirect to the login
       // leaves the origin, which form-action 'self' blocks. The page says the
-      // session ended and nothing was done; its link (a GET) leads to the login.
+      // session ended; its link (a GET) leads to the login. Chromium logs the
+      // block as a console error: the one this act lets through.
       await w.goto('/sign-out', { label: 'open the sign-out page' });
       await page.context().clearCookies();
-      await w.act('submit Sign out without a session', () => page.getByRole('button', { name: 'Sign out of the portal' }).click(), { scan: false });
-      await w.see(page.locator('[role="alert"]'), /Your session has ended, so nothing was done/, 'the ended session after a form');
+      await w.act('submit Sign out without a session', () => page.getByRole('button', { name: 'Sign out of the portal' }).click(), { scan: false, console: FORM_ACTION_BLOCKED });
+      await w.see(page.locator('[role="alert"]'), /Your session has ended/, 'the ended session after a form');
       w.check(new URL(page.url()).pathname === '/sign-out', `the form without a session left the page for ${page.url()}`);
       await w.act('click Sign in again', () => page.getByRole('link', { name: 'Sign in again' }).click(), { scan: false });
       await w.until('the login of the cluster after the form', async () => (await page.locator('input[name="password"], a[href*="idp="]').count()) > 0, { timeout: 30_000, every: 500 });
