@@ -346,8 +346,8 @@ func TestClearingMaintenanceIsConfirmed(t *testing.T) {
 		t.Fatalf("set: %d %s", rec.Code, textOf(mainContent(rec.Body.String())))
 	}
 	rv = s.kube.pool("pool-a").ResourceVersion
-	clear := poolSave(rv, "action", "clear-maintenance", "maintenanceCard", "GPU-0")
-	rec := s.adminPost(t, "/admin/pools/pool-a", "root", unconfirmed(clear), true)
+	clearForm := poolSave(rv, "action", "clear-maintenance", "maintenanceCard", "GPU-0")
+	rec := s.adminPost(t, "/admin/pools/pool-a", "root", unconfirmed(clearForm), true)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "The card takes reservations again") || len(s.kube.pool("pool-a").Spec.Maintenance) != 1 {
 		t.Fatalf("unconfirmed clear: %d, maintenance %+v", rec.Code, s.kube.pool("pool-a").Spec.Maintenance)
 	}

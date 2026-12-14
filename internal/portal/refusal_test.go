@@ -219,33 +219,33 @@ func TestRefusalPages(t *testing.T) {
 				return s.postForm(t, routeSignOut, "alice", nil, false, "Referer", testPublicURL+"/inventory")
 			}},
 		{name: "page: method not taken", code: 405, text: "This address does not take that kind of request.", back: "/namespaces?x=1",
-			req: func(t *testing.T, s testServer) *httptest.ResponseRecorder {
+			req: func(_ *testing.T, s testServer) *httptest.ResponseRecorder {
 				return s.do(http.MethodPut, "/inventory", "alice", "Referer", testPublicURL+"/namespaces?x=1")
 			}},
 		{name: "page: Referer of another site is no way back", code: 405, text: "This address does not take that kind of request.", back: "/",
-			req: func(t *testing.T, s testServer) *httptest.ResponseRecorder {
+			req: func(_ *testing.T, s testServer) *httptest.ResponseRecorder {
 				return s.do(http.MethodPut, "/inventory", "alice", "Referer", "https://evil.example.com/namespaces")
 			}},
 		{name: "page: unknown path", code: 404, text: textNotFound, back: routeInventory,
-			req: func(t *testing.T, s testServer) *httptest.ResponseRecorder {
+			req: func(_ *testing.T, s testServer) *httptest.ResponseRecorder {
 				return s.do(http.MethodGet, "/no-such-page", "alice")
 			}},
 		{name: "page: release confirmation of a hidden namespace", code: 404, text: textNotFound, back: routeInventory,
-			req: func(t *testing.T, s testServer) *httptest.ResponseRecorder {
+			req: func(_ *testing.T, s testServer) *httptest.ResponseRecorder {
 				return s.do(http.MethodGet, "/namespaces/team-a/assignments/gpu-x/release", "alice")
 			}},
 		{name: "page: Admin view for a non-administrator", code: 404, text: textNotFound, back: routeInventory,
-			req: func(t *testing.T, s testServer) *httptest.ResponseRecorder {
+			req: func(_ *testing.T, s testServer) *httptest.ResponseRecorder {
 				return s.do(http.MethodGet, routeAdminPools, "alice")
 			}},
 		{name: "page: admin check fails", code: 503, text: textUnavailable, back: "/",
 			setup: func(s testServer) { s.sar.failNamespaces = []string{""} },
-			req: func(t *testing.T, s testServer) *httptest.ResponseRecorder {
+			req: func(_ *testing.T, s testServer) *httptest.ResponseRecorder {
 				return s.do(http.MethodGet, routeAdmin, "root")
 			}},
 		{name: "page: identity unavailable", code: 503, text: textUnavailable, back: "/",
 			setup: func(s testServer) { s.tokens.err = errors.New("timeout") },
-			req: func(t *testing.T, s testServer) *httptest.ResponseRecorder {
+			req: func(_ *testing.T, s testServer) *httptest.ResponseRecorder {
 				return s.do(http.MethodGet, routeNamespacesPage, "alice")
 			}},
 		{name: "admin write: non-administrator", code: 404, text: textNotFound, back: routeInventory,

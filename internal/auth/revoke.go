@@ -62,12 +62,12 @@ type revokedEntry struct {
 	until     time.Time
 }
 
-// newRevokedSet returns a set of at most max entries (MaxRevokedTokens when
+// newRevokedSet returns a set of at most limit entries (MaxRevokedTokens when
 // not positive), at most perUser of them for one user (MaxRevokedPerUser
 // when not positive).
-func newRevokedSet(max, perUser int, now func() time.Time) *revokedSet {
-	if max <= 0 {
-		max = MaxRevokedTokens
+func newRevokedSet(limit, perUser int, now func() time.Time) *revokedSet {
+	if limit <= 0 {
+		limit = MaxRevokedTokens
 	}
 	if perUser <= 0 {
 		perUser = MaxRevokedPerUser
@@ -75,7 +75,7 @@ func newRevokedSet(max, perUser int, now func() time.Time) *revokedSet {
 	if now == nil {
 		now = time.Now
 	}
-	return &revokedSet{max: max, perUser: perUser, now: now, order: list.New(),
+	return &revokedSet{max: limit, perUser: perUser, now: now, order: list.New(),
 		items: map[string]*list.Element{}, users: map[string][]*list.Element{}}
 }
 

@@ -226,9 +226,9 @@ func TestSimulatedUnlisted(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unlisted %q: %v", tc.unlisted, err)
 		}
-		_, any := got[Device{}]
-		if any != tc.wantAny {
-			t.Errorf("unlisted %q: reading for every other device = %v, want %v", tc.unlisted, any, tc.wantAny)
+		_, found := got[Device{}]
+		if found != tc.wantAny {
+			t.Errorf("unlisted %q: reading for every other device = %v, want %v", tc.unlisted, found, tc.wantAny)
 		}
 		if _, ok := Lookup(got, []Device{{UUID: "GPU-X"}}); ok != tc.wantAny {
 			t.Errorf("unlisted %q: an unlisted device known = %v, want %v", tc.unlisted, ok, tc.wantAny)

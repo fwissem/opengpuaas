@@ -205,12 +205,13 @@ func (u *UsageView) figures(a *v1alpha1.GPUReservation, st *v1alpha1.GPUReservat
 // release the controller scheduled. ended tells an expired reservation or
 // one being released, whose own banner says what happens.
 func (u *UsageView) state(lifetime, ended bool, now time.Time) {
-	if u.LastActivity != nil {
+	switch {
+	case u.LastActivity != nil:
 		u.Ago = spanText(now.Sub(*u.LastActivity)) + " ago"
 		u.Activity = "last activity " + u.Ago
-	} else if u.State == usageUnknown {
+	case u.State == usageUnknown:
 		u.Ago = "unknown" // not "never": nothing is measured (decision 42)
-	} else {
+	default:
 		u.Ago = "never"
 	}
 	switch u.State {

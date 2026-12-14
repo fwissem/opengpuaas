@@ -294,7 +294,7 @@ func cmpOr(d, def time.Duration) time.Duration {
 // not hold the lock while it calls the API. The returned view is shared and
 // must not be changed.
 func (i *Inventory) View(ctx context.Context, refresh bool) (*InventoryView, error) {
-	if v, err, ok := i.cached(refresh); ok {
+	if v, ok, err := i.cached(refresh); ok {
 		return v, err
 	}
 	if i.beforeFlight != nil {
@@ -304,7 +304,7 @@ func (i *Inventory) View(ctx context.Context, refresh bool) (*InventoryView, err
 	ch := i.group.DoChan("build", func() (any, error) {
 		// Look again, whole gate included: see Authenticator.authenticate
 		// in internal/auth/identity.go.
-		if v, err, ok := i.cached(refresh); ok {
+		if v, ok, err := i.cached(refresh); ok {
 			return v, err
 		}
 		bctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), i.timeout)
@@ -355,7 +355,7 @@ func (i *Inventory) Expire() {
 // cached applies the gate before a build: a view still young enough is
 // returned, and so is the error of a recent failed build; ok is false when
 // a build is due.
-func (i *Inventory) cached(refresh bool) (*InventoryView, error, bool) {
+func (i *Inventory) cached(refresh bool) (*InventoryView, bool, error) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	now := i.now()
@@ -365,7 +365,7 @@ func (i *Inventory) cached(refresh bool) (*InventoryView, error, bool) {
 			limit = inventoryMinRefresh
 		}
 		if age := now.Sub(i.built); age >= 0 && age < limit {
-			return i.view, nil, true
+			return i.view, true, nil
 		}
 	}
 	if i.lastErr != nil {
@@ -374,10 +374,10 @@ func (i *Inventory) cached(refresh bool) (*InventoryView, error, bool) {
 			limit = inventoryMinRefresh
 		}
 		if since := now.Sub(i.attempt); since >= 0 && since < limit {
-			return nil, i.lastErr, true
+			return nil, true, i.lastErr
 		}
 	}
-	return nil, nil, false
+	return nil, false, nil
 }
 
 func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {

@@ -130,7 +130,7 @@ func TestParsePublicURL(t *testing.T) {
 		"HTTPS://Portal.Apps.Example.COM":        "https://portal.apps.example.com",
 		"https://portal.apps.example.com:443":    "https://portal.apps.example.com",
 		"https://portal.apps.example.com:8443":   "https://portal.apps.example.com:8443",
-		" https://portal.apps.example.com\n":     "https://portal.apps.example.com",
+		" https://portal.apps.example.com\n":     "https://portal.apps.example.com", //nolint:gocritic // the whitespace is the input under test
 		"https://portal-1.apps.example.com:0443": "https://portal-1.apps.example.com",
 	} {
 		got, err := ParsePublicURL(in)

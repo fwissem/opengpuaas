@@ -18,13 +18,34 @@ linters:
     - copyloopvar
     - durationcheck
     - errcheck
+    - errorlint
+    - gocritic
     - gosec
     - nilerr
     - noctx
+    - revive
     - sloglint
     - staticcheck
     - thelper
   settings:
+    gocritic:
+      disabled-checks:
+        # Flags every `b := append(a, ...)`; the code uses it on purpose to
+        # extend a slice it owns or a literal (cap == len), never a shared one.
+        - appendAssign
+    revive:
+      # The default rules, with two arguments set.
+      enable-default-rules: true
+      rules:
+        # Test helpers take t first, as the testing package does.
+        - name: context-as-argument
+          arguments:
+            - allow-types-before: "*testing.T"
+        # operator.OperatorRules and its siblings name the operator's own
+        # identity and rights; renaming that exported API is not a lint fix.
+        - name: exported
+          arguments:
+            - disable-stuttering-check
     staticcheck:
       # Same checks as the standalone staticcheck that `make staticcheck` runs
       # (its default set), so the two never disagree. The QF checks are code
@@ -75,12 +96,27 @@ linters:
       - path: internal/controller/gpureservation_controller\.go
         linters: [staticcheck]
         text: "SA1019: .*GetEventRecorderFor"
+      # status.holdEndedAt is deprecated by decision 86 but still written and
+      # read for one release (downgrade path of decision 78).
+      - path: internal/controller/
+        linters: [staticcheck]
+        text: "SA1019: .*HoldEndedAt is deprecated"
       # Tests build throwaway fixtures: file modes and local paths are not an
       # attack surface, and a test request or listener on loopback needs no
       # cancellation context (httptest.NewRequest has no context variant that
       # adds anything; the test's own timeout bounds it).
       - path: _test\.go
         linters: [gosec, noctx]
+      # Tests cut a page at a marker that must be there: a missing marker
+      # makes Index return -1, the slice panics and the test fails.
+      - path: _test\.go
+        linters: [gocritic]
+        text: "offBy1"
+      # Test poll helpers print the last result, often nil (the write was
+      # accepted): %w would print "%!w(<nil>)" where %v prints "<nil>".
+      - path: _test\.go
+        linters: [errorlint]
+        text: "non-wrapping format verb"
       # These two files send their requests through readBody
       # (test/e2e/portal_test.go), which closes the body but which bodyclose
       # cannot follow. Other e2e files are still checked.

@@ -1031,8 +1031,8 @@ func TestExpiryDeletion(t *testing.T) {
 	})
 	// The minimum notice is the grace: an hour from the publication.
 	first := expired.Status.DeleteAfter.Time
-	if min := published.Add(MinNotice(time.Hour)).Add(-time.Second); first.Before(min) || !first.After(expired.Status.ExpiresAt.Add(time.Hour)) {
-		t.Errorf("deleteAfter = %s, want at least 1h after the publication (%s) and after expiresAt + 1h", first, min)
+	if earliest := published.Add(MinNotice(time.Hour)).Add(-time.Second); first.Before(earliest) || !first.After(expired.Status.ExpiresAt.Add(time.Hour)) {
+		t.Errorf("deleteAfter = %s, want at least 1h after the publication (%s) and after expiresAt + 1h", first, earliest)
 	}
 	waitForEvent(t, ga, corev1.EventTypeNormal, eventExpired)
 
