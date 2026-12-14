@@ -303,7 +303,7 @@ The reservation's status conditions and the namespace's events carry the same me
 ## What the statuses mean
 
 - **Pending** or **Queued**: the request is waiting for a GPU.
-- **Waiting** (on the waiting list): the pool has no free slice of the size; the reservation is on the waiting list, at the place shown.
+- **Waiting** (on the waiting list): the reservation is on the waiting list, at the place shown, because the pool has no free GPU of the size, or the free one goes to an older request first (an older reservation that fits, or, in a pool that serves its list in strict order, an older whole-card request, even one that does not fit yet). The status line says which.
 - **Reserved**: a GPU is held for the reservation; your pods can use it.
 - **Expired**: the end date has passed. Its pods keep running until the "Pods stopped on" date, and the reservation stays, counted in your team's quota, until its deletion date; both are shown on the page. Extend it before the deletion date to keep it.
 - **Releasing**: the reservation was released or deleted, and the GPU goes back to the pool once no pod uses it.

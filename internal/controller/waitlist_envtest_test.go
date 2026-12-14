@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,12 +12,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/reservation"
 )
 
 // The waiting list on pool b (Part B): with its 40Gi devices taken, the
 // waiters get their places in creation order, the oldest places first when a
-// device frees, the status is written only when the place changes, the gate
+// device frees, the status is written only when the place or the message
+// changes, the gate
 // holds a waiter without a NoCapacity, Queued, NoCapacity flap, and a
 // request over quota never joins the list.
 
@@ -110,8 +113,7 @@ func TestWaitingListOldestFirst(t *testing.T) {
 // by the same release, does not take it, whichever of the two runs first:
 // it is held for the older one (step 5, waitForOlder) or by the gate. The
 // "for an older reservation" wording is asserted deterministically in
-// TestWaitForOlder; here a member keeps its own message while its place is
-// unchanged.
+// TestWaitForOlder; here only the order is checked.
 func TestWaitingListYoungerWaits(t *testing.T) {
 	ns := newNamespace(t, true)
 	release := fillPoolB40(t, ns)
@@ -229,8 +231,8 @@ func TestWaitingListStrictOrder(t *testing.T) {
 	}
 	// The wake goes to the head, which holds the younger one back and passes
 	// it to nobody; the younger one's own periodic look holds it too. Its
-	// message is kept while its place is unchanged (the wording is asserted
-	// in TestWaitForOlderStrictMessage).
+	// message follows to the strict-order reason at the same place
+	// (TestWaitingListStrictOrderReasonFollows, TestWaitForOlderStrictMessage).
 	time.Sleep(noCapacityRequeue + 2*time.Second)
 	if g, err := getAssignment(testCtx(t), young); err != nil {
 		t.Fatal(err)
@@ -248,6 +250,33 @@ func TestWaitingListStrictOrder(t *testing.T) {
 	} else if !OnWaitingList(g) {
 		t.Errorf("the younger one left the list while the head places: %s", describe(g))
 	}
+}
+
+// TestWaitingListStrictOrderReasonFollows (review of #245): the younger
+// 1-card request joins at place 2 of 2 while both cards are taken and says
+// no node has a free card; when one card frees and the 2-card head holds it
+// back, its place stays 2 of 2 but its message must follow the new reason
+// (strict order), not keep the "No node has 1 free whole card" it had.
+func TestWaitingListStrictOrderReasonFollows(t *testing.T) {
+	testNodeReady(t, corev1.ConditionTrue)
+	_, young, _, card1 := strictHeadAndYounger(t)
+	waitForAssignment(t, young, "no free card at 2 of 2", func(g *v1alpha1.GPUReservation) bool {
+		c := reservedCondition(g)
+		return g.Status.Waiting != nil && g.Status.Waiting.Position == 2 && c != nil &&
+			strings.Contains(c.Message, "No node has 1 free whole card")
+	})
+
+	if err := k8sClient.Delete(testCtx(t), card1); err != nil {
+		t.Fatalf("delete claim: %v", err)
+	}
+	strict := fmt.Sprintf(pools.StrictOrderMessage, testPoolB)
+	waitForAssignmentWithin(t, noCapacityRequeue+waitTimeout, young, "the strict-order reason at 2 of 2",
+		func(g *v1alpha1.GPUReservation) bool {
+			c := reservedCondition(g)
+			return OnWaitingList(g) && g.Status.Waiting != nil && g.Status.Waiting.Position == 2 &&
+				c != nil && strings.HasPrefix(c.Message, strict)
+		})
+	assertNoClaim(t, young)
 }
 
 // TestWaitingListNotForQuota: a request over its team's quota while the pool

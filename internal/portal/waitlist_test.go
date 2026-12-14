@@ -246,8 +246,11 @@ func TestNamespacesKeepsTheStrictOrderReason(t *testing.T) {
 		"the reservation waits for it: position 2 in the waiting list for whole cards in pool pool-b (best effort)"
 	s.kube.put(ga)
 	text := textOf(cardOf(t, namespacesBody(t, s), "team-b"))
-	if want := "serves its waiting list in strict order: an older request for 2 whole cards goes first; the reservation waits for it: position 2 in the waiting list (best effort); its time runs while it waits."; !strings.Contains(text, want) {
-		t.Errorf("the facts lack %q:\n%s", want, text)
+	if want := "Pool <script>alert(1)</script> 80 GB serves its waiting list in strict order: an older request for 2 whole cards goes first; the reservation waits for it: position 2 in the waiting list (best effort); its time runs while it waits."; !strings.Contains(text, want) {
+		t.Errorf("the facts lack %q (the GPU type's name in place of the pool's):\n%s", want, text)
+	}
+	if strings.Contains(text, "Pool pool-b") {
+		t.Errorf("the pool's own name is shown, not its GPU type's:\n%s", text)
 	}
 	if strings.Contains(text, "No node has a free whole card") {
 		t.Errorf("a strict-order wait says no card is free:\n%s", text)
@@ -271,7 +274,7 @@ func TestNamespacesKeepsTheOlderTurnReason(t *testing.T) {
 			name: "whole cards",
 			message: "Pool pool-b has free whole cards for an older reservation; the reservation waits for a release: " +
 				"position 2 in the waiting list for whole cards in pool pool-b (best effort)",
-			want:  "has free whole cards for an older reservation; the reservation waits for a release: position 2 in the waiting list (best effort); its time runs while it waits.",
+			want:  "Pool <script>alert(1)</script> 80 GB has free whole cards for an older reservation; the reservation waits for a release: position 2 in the waiting list (best effort); its time runs while it waits.",
 			never: "No node has a free whole card",
 		},
 		{
@@ -279,7 +282,7 @@ func TestNamespacesKeepsTheOlderTurnReason(t *testing.T) {
 			memory: "40Gi",
 			message: "Pool pool-b has a free 40Gi device for an older reservation; the reservation waits for a release: " +
 				"position 2 in the waiting list for 40Gi in pool pool-b (best effort)",
-			want:  "has a free 40 GB device for an older reservation; the reservation waits for a release: position 2 in the waiting list (best effort); its time runs while it waits.",
+			want:  "Pool <script>alert(1)</script> 80 GB has a free 40 GB device for an older reservation; the reservation waits for a release: position 2 in the waiting list (best effort); its time runs while it waits.",
 			never: "slice; your reservation waits for one",
 		},
 	}
@@ -300,6 +303,9 @@ func TestNamespacesKeepsTheOlderTurnReason(t *testing.T) {
 			}
 			if strings.Contains(text, tt.never) {
 				t.Errorf("a wait for an older turn says no room is free (%q):\n%s", tt.never, text)
+			}
+			if strings.Contains(text, "Pool pool-b") {
+				t.Errorf("the pool's own name is shown, not its GPU type's:\n%s", text)
 			}
 		})
 	}
