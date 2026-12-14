@@ -232,3 +232,24 @@ func TestAssignFullAndOffPoolRefused(t *testing.T) {
 		t.Errorf("a full pool switched off: %d (created %d) %s", rec.Code, len(s.kube.created), textOf(mainContent(rec.Body.String())))
 	}
 }
+
+// TestNamespacesKeepsTheStrictOrderReason: a request of one whole card that
+// waits behind an older, larger one in a strict-order pool says what the
+// controller says (the older request goes first), never "No node has a free
+// whole card", which is false while a card is free.
+func TestNamespacesKeepsTheStrictOrderReason(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	ga := waitingAssignment(s, "behind-older", 2, 2)
+	ga.Spec.Memory = nil
+	ga.Status.Conditions[0].Message = "Pool pool-b serves its waiting list in strict order: an older request for 2 whole cards goes first; " +
+		"the reservation waits for it: position 2 in the waiting list for whole cards in pool pool-b (best effort)"
+	s.kube.put(ga)
+	text := textOf(cardOf(t, namespacesBody(t, s), "team-b"))
+	if want := "serves its waiting list in strict order: an older request for 2 whole cards goes first; the reservation waits for it: position 2 in the waiting list (best effort); its time runs while it waits."; !strings.Contains(text, want) {
+		t.Errorf("the facts lack %q:\n%s", want, text)
+	}
+	if strings.Contains(text, "No node has a free whole card") {
+		t.Errorf("a strict-order wait says no card is free:\n%s", text)
+	}
+}

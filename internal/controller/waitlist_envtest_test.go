@@ -306,8 +306,8 @@ func TestWaitingListBoundByTeamQuota(t *testing.T) {
 
 // TestWaitingListCountPerTeam (decision 80): with waitingPerTeam 1, a team
 // without a quota has at most one request on the pool's waiting lists; the
-// second is refused for good (OverWaitingLimit) with a message naming the
-// setting.
+// second is refused for good (OverWaitingLimit) with a message that does not
+// show the settings key.
 func TestWaitingListCountPerTeam(t *testing.T) {
 	fillPoolB40(t, newNamespace(t, true))
 	setWaitingPerTeam(t, "1", 1)
@@ -319,7 +319,7 @@ func TestWaitingListCountPerTeam(t *testing.T) {
 	waitPlace(t, w1, 1, 1)
 	over := createAssignment(t, ns, "wlc-2", time.Hour, onPool(testPoolB, "40Gi"))
 	t.Cleanup(func() { releaseAssignment(t, over) })
-	waitRefused(t, over, v1alpha1.ReasonOverWaitingLimit, "team "+team, "waitingPerTeam 1")
+	waitRefused(t, over, v1alpha1.ReasonOverWaitingLimit, "team "+team, "already has 1 request waiting")
 	stayOnList(t, "the member keeps its place", w1)
 }
 

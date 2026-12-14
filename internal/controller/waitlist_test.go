@@ -24,6 +24,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/inventory"
+	"github.com/fwissem/opengpuaas/internal/quota"
 )
 
 // The waiting list when a pool is full (Part B): the reservations of a pool
@@ -755,5 +756,18 @@ func TestReadyNodes(t *testing.T) {
 	got := r.readyNodes(context.Background(), pool)
 	if len(got) != 1 || !got["ready"] {
 		t.Errorf("ready nodes %v, want only ready", got)
+	}
+}
+
+// TestWaitingLimitRefusalSpeaksPlainly: the refusal shown to a user names the
+// number of requests waiting, never the settings key waitingPerTeam.
+func TestWaitingLimitRefusalSpeaksPlainly(t *testing.T) {
+	v := queueView{Waiters: map[string][]*v1alpha1.GPUReservation{"t": {{}, {}}}}
+	msg := v.overWaitingLimit(&v1alpha1.GPUReservation{}, quota.Request{Team: "t", Pool: "p"}, quota.Limits{}, nil, 2)
+	if strings.Contains(msg, "waitingPerTeam") {
+		t.Errorf("the refusal shows the settings key: %q", msg)
+	}
+	if want := "team t already has 2 requests waiting for pool p"; !strings.Contains(msg, want) {
+		t.Errorf("the refusal lacks %q: %q", want, msg)
 	}
 }

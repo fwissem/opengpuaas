@@ -158,8 +158,12 @@ func (v queueView) overWaitingLimit(ga *v1alpha1.GPUReservation, req quota.Reque
 	}
 	mine := v.Waiters[req.Team]
 	if perTeam > 0 && len(mine) >= perTeam {
-		return fmt.Sprintf("team %s already has as many requests on the waiting lists of pool %s as the administrator allows "+
-			"(waitingPerTeam %d); delete one it no longer needs, then request again", req.Team, req.Pool, perTeam)
+		noun := "requests"
+		if perTeam == 1 {
+			noun = "request"
+		}
+		return fmt.Sprintf("team %s already has %d %s waiting for pool %s, the most it may have; "+
+			"delete one it no longer needs, then request again", req.Team, perTeam, noun, req.Pool)
 	}
 	held := slices.Clone(v.Held[req.Team])
 	for _, m := range mine {
