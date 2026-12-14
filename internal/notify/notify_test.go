@@ -687,12 +687,29 @@ func TestWebhookNeverLogsURLPath(t *testing.T) {
 	newTestNotifier(dir, &logs, &f).deliver(t.Context(), testEvent())
 
 	text := logs.String() + strings.Join(f.list(), "\n")
-	if !strings.Contains(text, "127.0.0.1") {
-		t.Errorf("the logs do not name the host:\n%s", text)
+	if !strings.Contains(logs.String(), "127.0.0.1") {
+		t.Errorf("the logs do not name the host:\n%s", logs.String())
 	}
 	for _, s := range []string{secretPath, secretQuery, secretToken, secretKey, "/hook"} {
 		if strings.Contains(text, s) {
 			t.Errorf("%q leaked:\n%s", s, text)
+		}
+	}
+	// The failure reports become the GPUPool's Warning event, which the
+	// admin guide says carries no address at all (L1): no scheme, host or
+	// port, for an answer, a refused dial or no answer.
+	reports := f.list()
+	for _, kind := range []string{"HTTP 500", "HTTP 404", "HTTP 302", "address is refused", "configuration is refused", "no answer"} {
+		if !slices.ContainsFunc(reports, func(r string) bool { return strings.Contains(r, kind) }) {
+			t.Errorf("no failure report says %q: %v", kind, reports)
+		}
+	}
+	port := r.srv.URL[strings.LastIndexByte(r.srv.URL, ':'):]
+	for _, rep := range reports {
+		for _, s := range []string{"127.0.0.1", "https://", "http://", port, ":1 ", ":1:"} {
+			if strings.Contains(rep, s) {
+				t.Errorf("the failure report names the address (%q): %s", s, rep)
+			}
 		}
 	}
 }

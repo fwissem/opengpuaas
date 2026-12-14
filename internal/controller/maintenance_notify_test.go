@@ -1,13 +1,17 @@
 package controller
 
 import (
+	"context"
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/notify"
 )
 
@@ -52,6 +56,11 @@ func TestMaintenanceEvents(t *testing.T) {
 			"scheduled A node-A 2026-12-21T08:00:00Z 0 [];"}}},
 		{"date passes", []write{{spec(entry("A", d1)), list(st("A", d1, false, 1, "t1")), list(st("A", d1, true, 1, "t1")),
 			"started A node-A 2026-12-20T08:00:00Z 1 [t1];"}}},
+		{"counts fill in, read from a cache behind the last write", []write{
+			{spec(entry("A", d1)), nil, list(st("A", d1, false, 0)), "scheduled A node-A 2026-12-20T08:00:00Z 0 [];"},
+			{spec(entry("A", d1)), nil, list(st("A", d1, false, 1, "t1")), ""},
+			{spec(entry("A", d1)), list(st("A", d1, false, 0)), list(st("A", d1, false, 2, "t1", "t2")), ""},
+		}},
 		{"teams and count change", []write{{spec(entry("A", d1)), list(st("A", d1, false, 1, "t1")), list(st("A", d1, false, 3, "t1", "t2", "t3")), ""}}},
 		{"nothing changes", []write{{spec(entry("A", d1)), list(st("A", d1, true, 1, "t1")), list(st("A", d1, true, 1, "t1")), ""}}},
 		{"entry removed from spec", []write{{nil, list(st("A", d1, false, 2, "t1")), nil,
@@ -96,5 +105,106 @@ func TestMaintenanceEvents(t *testing.T) {
 	m.events("p1", spec(entry("A", d1)), list(st("A", d1, false, 0)), nil)
 	if got := show(m.events("p2", nil, nil, nil)); got != "" {
 		t.Errorf("another pool's away card: %q", got)
+	}
+}
+
+// TestSyncGPUPoolsSendsEachWarningOnce (M2): a reservation on the card in
+// maintenance fills in the counts of status.maintenance pass after pass, and
+// the next pass may read the GPUPool from a cache that has not seen the
+// previous status write yet. The scheduled warning is still sent once, the
+// started one once when the date passes, also around a pass that keeps the
+// stored (stale) status; a new leader (a restart) reads the stored status
+// and sends nothing it already shows.
+func TestSyncGPUPoolsSendsEachWarningOnce(t *testing.T) {
+	ctx := context.Background()
+	const pool, card = "gpu-m2.example.com", "GPU-M2-0"
+	now := time.Now().Truncate(time.Second)
+	from := metav1.NewTime(now.Add(time.Hour))
+	stale := v1alpha1.GPUPool{
+		ObjectMeta: metav1.ObjectMeta{Name: pool, Generation: 2},
+		Spec: v1alpha1.GPUPoolSpec{DeviceClassName: pool, Enabled: true,
+			Maintenance: []v1alpha1.CardMaintenance{{Card: card, From: from}}},
+	}
+	invs := map[string]*inventory.Pool{pool: {Name: pool, Cards: []inventory.Card{{
+		ID: card, Attribute: card, Node: "node-m2", Members: []inventory.Device{{Name: "d0", Pool: "rp-m2"}},
+	}}}}
+	holder := func(name, team string) v1alpha1.GPUReservation {
+		return v1alpha1.GPUReservation{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "ns-" + team},
+			Spec:       v1alpha1.GPUReservationSpec{Pool: pool},
+			Status:     v1alpha1.GPUReservationStatus{Phase: v1alpha1.PhaseReserved, Device: "d0", ResourcePool: "rp-m2", Team: team},
+		}
+	}
+	var sent []string
+	newPublisher := func() (*SizesPublisher, *patchCounter) {
+		w := &patchCounter{}
+		return &SizesPublisher{
+			reader: emptyPools{}, writer: w, pools: []string{pool}, reservationsKnown: true,
+			now:    func() time.Time { return now },
+			notify: func(e notify.Event) { sent = append(sent, fmt.Sprintf("%s %d %s", e.Kind, e.Reservations, e.ID()[:8])) },
+		}, w
+	}
+	pass := func(p *SizesPublisher, gp *v1alpha1.GPUPool, holders ...v1alpha1.GPUReservation) {
+		t.Helper()
+		p.reservations = holders
+		if err := p.syncGPUPools(ctx, []v1alpha1.GPUPool{*gp.DeepCopy()}, invs, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kinds := func() []string {
+		out := make([]string, 0, len(sent))
+		for _, s := range sent {
+			out = append(out, s[:strings.LastIndexByte(s, ' ')])
+		}
+		return out
+	}
+
+	p, w := newPublisher()
+	pass(p, &stale)
+	// The counts fill in; the cache still shows the status before the first write.
+	pass(p, &stale, holder("r1", "t1"))
+	pass(p, &stale, holder("r1", "t1"), holder("r2", "t2"))
+	if w.patches != 3 {
+		t.Fatalf("%d status writes, want 3 (each pass writes, from the stale cache)", w.patches)
+	}
+	if got := kinds(); !slices.Equal(got, []string{"scheduled 0"}) {
+		t.Errorf("warnings sent %v, want one scheduled", sent)
+	}
+
+	// The date passes, still read from the stale cache: one started.
+	now = from.Add(time.Minute)
+	pass(p, &stale, holder("r1", "t1"))
+	pass(p, &stale, holder("r1", "t1"))
+	if got := kinds(); !slices.Equal(got, []string{"scheduled 0", "started 1"}) {
+		t.Errorf("warnings sent %v, want scheduled then one started", sent)
+	}
+
+	// Passes that keep the stored status, here a stale one from before the
+	// date: the pool protected (its inventory empty for a moment, the node
+	// drained for the work), then the reservations not listed. They send
+	// nothing, and the next pass does not send started again.
+	behind := stale.DeepCopy()
+	behind.Status.Maintenance = []v1alpha1.CardMaintenanceStatus{{Card: card, Node: "node-m2", From: from,
+		Reservations: 2, Teams: []string{"t1", "t2"}, Namespaces: []string{"ns-t1", "ns-t2"}}}
+	if err := p.syncGPUPools(ctx, []v1alpha1.GPUPool{*behind.DeepCopy()}, invs, map[string]bool{pool: true}); err != nil {
+		t.Fatal(err)
+	}
+	p.reservationsKnown = false
+	pass(p, behind)
+	p.reservationsKnown = true
+	pass(p, &stale, holder("r1", "t1"))
+	if got := kinds(); !slices.Equal(got, []string{"scheduled 0", "started 1"}) {
+		t.Errorf("warnings sent around passes that keep the stored status %v, want scheduled then one started", sent)
+	}
+
+	// A new leader reads the stored status, which shows the started entry:
+	// nothing is sent again.
+	stored := stale.DeepCopy()
+	stored.Status.Maintenance = []v1alpha1.CardMaintenanceStatus{{Card: card, Node: "node-m2", From: from, Started: true,
+		Reservations: 1, Teams: []string{"t1"}, Namespaces: []string{"ns-t1"}}}
+	p2, _ := newPublisher()
+	pass(p2, stored, holder("r1", "t1"))
+	if got := kinds(); !slices.Equal(got, []string{"scheduled 0", "started 1"}) {
+		t.Errorf("warnings sent after a restart %v, want nothing new", sent)
 	}
 }

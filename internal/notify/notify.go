@@ -153,8 +153,8 @@ func Collectors() []prometheus.Collector {
 }
 
 // FailFunc reports a delivery that failed or was refused (the controller
-// records a Warning event on the GPUPool). reason never holds the url past
-// its host, nor a key.
+// records a Warning event on the GPUPool). reason never names the address
+// (no scheme, host or port), nor a key.
 type FailFunc func(ctx context.Context, e Event, reason string)
 
 // Notifier sends the events of its queue from one goroutine (Start), a
@@ -264,18 +264,23 @@ func (n *Notifier) deliver(ctx context.Context, e Event) string {
 		case err != nil:
 			return n.done(ctx, e, ResultRefused, "the configuration is refused: "+err.Error())
 		}
-		out, reason := n.post(ctx, c, e.ID(), body)
+		out, reason, postErr := n.post(ctx, c, e.ID(), body)
+		// The log names the scheme and host, the Warning event does not.
+		where := []any{"target", c.target()}
+		if postErr != nil {
+			where = append(where, "error", postErr.Error())
+		}
 		switch {
 		case out == outcomeSent:
 			n.log.Info("maintenance warning sent", "event", e.Kind, "pool", e.Pool, "card", e.Card, "target", c.target())
 			return n.done(ctx, e, ResultSent, "")
 		case out == outcomeRefused:
-			return n.done(ctx, e, ResultRefused, reason)
+			return n.done(ctx, e, ResultRefused, reason, where...)
 		case out == outcomeFailed || try == len(n.waits):
-			return n.done(ctx, e, ResultFailed, fmt.Sprintf("%s (try %d)", reason, try+1))
+			return n.done(ctx, e, ResultFailed, fmt.Sprintf("%s (try %d)", reason, try+1), where...)
 		}
-		n.log.Info("maintenance warning not taken, trying again", "event", e.Kind, "pool", e.Pool, "card", e.Card,
-			"target", c.target(), "reason", reason, "in", n.waits[try].String())
+		n.log.Info("maintenance warning not taken, trying again", append([]any{"event", e.Kind, "pool", e.Pool, "card", e.Card,
+			"reason", reason, "in", n.waits[try].String()}, where...)...)
 		t := time.NewTimer(n.waits[try])
 		select {
 		case <-ctx.Done():
@@ -287,14 +292,16 @@ func (n *Notifier) deliver(ctx context.Context, e Event) string {
 }
 
 // done counts the result and reports a failure or refusal, unless ctx ended
-// (the process stops; nothing is reported).
-func (n *Notifier) done(ctx context.Context, e Event, result, reason string) string {
+// (the process stops; nothing is reported). where are key-value pairs for
+// the log line only (the target, the network error).
+func (n *Notifier) done(ctx context.Context, e Event, result, reason string, where ...any) string {
 	if ctx.Err() != nil {
 		return result
 	}
 	deliveries.WithLabelValues(e.Kind, result).Inc()
 	if result == ResultFailed || result == ResultRefused {
-		n.log.Info("maintenance warning not sent", "event", e.Kind, "pool", e.Pool, "card", e.Card, "result", result, "reason", reason)
+		n.log.Info("maintenance warning not sent", append([]any{"event", e.Kind, "pool", e.Pool, "card", e.Card,
+			"result", result, "reason", reason}, where...)...)
 		if n.failed != nil {
 			n.failed(ctx, e, fmt.Sprintf("the %s warning of card %s was %s: %s", e.Kind, e.Card, result, reason))
 		}
