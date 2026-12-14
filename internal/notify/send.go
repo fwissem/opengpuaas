@@ -251,7 +251,7 @@ func (s sender) post(ctx context.Context, c *config, id string, body []byte) (ou
 			return outcomeRefused, "the target address is refused: it resolves to a local or link-local address", err
 		}
 		if ne, ok := errors.AsType[net.Error](err); ok && ne.Timeout() {
-			return outcomeRetry, "no answer within " + requestTimeout.String(), err
+			return outcomeRetry, "no answer (timed out)", err
 		}
 		return outcomeRetry, "no answer: the connection failed (the controller log says why)", err
 	}

@@ -9,7 +9,6 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/inventory"
@@ -109,30 +108,13 @@ func TestMaintenanceEvents(t *testing.T) {
 	}
 }
 
-// statusPatches is a writer whose status patches all succeed, counted.
-type statusPatches struct {
-	client.Client
-	patches int
-}
-
-func (w *statusPatches) Status() client.SubResourceWriter { return countedStatus{w: w} }
-
-type countedStatus struct {
-	client.SubResourceWriter
-	w *statusPatches
-}
-
-func (s countedStatus) Patch(context.Context, client.Object, client.Patch, ...client.SubResourcePatchOption) error {
-	s.w.patches++
-	return nil
-}
-
 // TestSyncGPUPoolsSendsEachWarningOnce (M2): a reservation on the card in
 // maintenance fills in the counts of status.maintenance pass after pass, and
 // the next pass may read the GPUPool from a cache that has not seen the
 // previous status write yet. The scheduled warning is still sent once, the
-// started one once when the date passes; a new leader (a restart) reads the
-// stored status and sends nothing it already shows.
+// started one once when the date passes, also around a pass that keeps the
+// stored (stale) status; a new leader (a restart) reads the stored status
+// and sends nothing it already shows.
 func TestSyncGPUPoolsSendsEachWarningOnce(t *testing.T) {
 	ctx := context.Background()
 	const pool, card = "gpu-m2.example.com", "GPU-M2-0"
@@ -154,8 +136,8 @@ func TestSyncGPUPoolsSendsEachWarningOnce(t *testing.T) {
 		}
 	}
 	var sent []string
-	newPublisher := func() (*SizesPublisher, *statusPatches) {
-		w := &statusPatches{}
+	newPublisher := func() (*SizesPublisher, *patchCounter) {
+		w := &patchCounter{}
 		return &SizesPublisher{
 			reader: emptyPools{}, writer: w, pools: []string{pool}, reservationsKnown: true,
 			now:    func() time.Time { return now },
@@ -195,6 +177,24 @@ func TestSyncGPUPoolsSendsEachWarningOnce(t *testing.T) {
 	pass(p, &stale, holder("r1", "t1"))
 	if got := kinds(); !slices.Equal(got, []string{"scheduled 0", "started 1"}) {
 		t.Errorf("warnings sent %v, want scheduled then one started", sent)
+	}
+
+	// Passes that keep the stored status, here a stale one from before the
+	// date: the pool protected (its inventory empty for a moment, the node
+	// drained for the work), then the reservations not listed. They send
+	// nothing, and the next pass does not send started again.
+	behind := stale.DeepCopy()
+	behind.Status.Maintenance = []v1alpha1.CardMaintenanceStatus{{Card: card, Node: "node-m2", From: from,
+		Reservations: 2, Teams: []string{"t1", "t2"}, Namespaces: []string{"ns-t1", "ns-t2"}}}
+	if err := p.syncGPUPools(ctx, []v1alpha1.GPUPool{*behind.DeepCopy()}, invs, map[string]bool{pool: true}); err != nil {
+		t.Fatal(err)
+	}
+	p.reservationsKnown = false
+	pass(p, behind)
+	p.reservationsKnown = true
+	pass(p, &stale, holder("r1", "t1"))
+	if got := kinds(); !slices.Equal(got, []string{"scheduled 0", "started 1"}) {
+		t.Errorf("warnings sent around passes that keep the stored status %v, want scheduled then one started", sent)
 	}
 
 	// A new leader reads the stored status, which shows the started entry:

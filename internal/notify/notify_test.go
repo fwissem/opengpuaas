@@ -699,8 +699,10 @@ func TestWebhookNeverLogsURLPath(t *testing.T) {
 	// admin guide says carries no address at all (L1): no scheme, host or
 	// port, for an answer, a refused dial or no answer.
 	reports := f.list()
-	if len(reports) != 7 {
-		t.Errorf("%d failure reports, want 7: %v", len(reports), reports)
+	for _, kind := range []string{"HTTP 500", "HTTP 404", "HTTP 302", "address is refused", "configuration is refused", "no answer"} {
+		if !slices.ContainsFunc(reports, func(r string) bool { return strings.Contains(r, kind) }) {
+			t.Errorf("no failure report says %q: %v", kind, reports)
+		}
 	}
 	port := r.srv.URL[strings.LastIndexByte(r.srv.URL, ':'):]
 	for _, rep := range reports {

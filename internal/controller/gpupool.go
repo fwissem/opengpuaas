@@ -281,7 +281,8 @@ func (p *SizesPublisher) syncGPUPools(ctx context.Context, list []v1alpha1.GPUPo
 		// The teams to warn (Part B, maintenance); kept as stored while the
 		// driver has shown nothing yet or the reservations are not known.
 		st.Maintenance = obj.Status.Maintenance
-		if !protected[name] && p.reservationsKnown {
+		computed := !protected[name] && p.reservationsKnown
+		if computed {
 			st.Maintenance = maintenanceStatus(obj, invs[name], p.reservations, p.now())
 		}
 		setting := inventory.ModeUnknown // no source: the condition is left as stored
@@ -295,8 +296,10 @@ func (p *SizesPublisher) syncGPUPools(ctx context.Context, list []v1alpha1.GPUPo
 		}
 		recordPoolInfo(name, st.ReadableName, st.Model)
 		err := p.writePoolStatus(ctx, obj, st)
-		if err == nil {
-			// After the write only: a failed one is computed again.
+		// After the write only (a failed one is computed again), and only for
+		// a computed list: one kept as stored may be the cache's stale copy,
+		// which would reset what the webhook was told (M2 review).
+		if err == nil && computed {
 			p.notifyMaintenance(obj, st.Maintenance)
 		}
 		errs = append(errs, err)
