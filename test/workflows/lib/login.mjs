@@ -17,16 +17,19 @@ async function providerLink(page, idp) {
   return null;
 }
 
-// A route created moments ago may drop its first connection. Retry only that
-// kind of failure, a few times; any other error is raised at once.
-const connectionErrors = /net::ERR_(CONNECTION_CLOSED|CONNECTION_RESET|CONNECTION_REFUSED|EMPTY_RESPONSE)/;
+// The first connection of a run is sometimes dropped for a while: on the lab
+// three tries 2 s apart (about 25 s) all closed, while the next journey, a
+// fresh browser, connected. Keep trying on connection-level errors for a
+// bounded time; any other error is raised at once.
+const connectionErrors = /net::ERR_(CONNECTION_CLOSED|CONNECTION_RESET|CONNECTION_REFUSED|CONNECTION_ABORTED|SOCKET_NOT_CONNECTED|EMPTY_RESPONSE)/;
 
-export async function firstGoto(page, url, { tries = 3, delayMs = 2000 } = {}) {
-  for (let attempt = 1; ; attempt++) {
+export async function firstGoto(page, url, { budgetMs = 90_000, delayMs = 5000 } = {}) {
+  const until = Date.now() + budgetMs;
+  for (;;) {
     try {
       return await page.goto(url, { waitUntil: 'load' });
     } catch (err) {
-      if (attempt >= tries || !connectionErrors.test(String(err && err.message))) throw err;
+      if (Date.now() + delayMs >= until || !connectionErrors.test(String(err && err.message))) throw err;
       await new Promise((r) => setTimeout(r, delayMs));
     }
   }
