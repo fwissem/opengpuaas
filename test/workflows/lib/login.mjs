@@ -17,13 +17,28 @@ async function providerLink(page, idp) {
   return null;
 }
 
+// A route created moments ago may drop its first connection. Retry only that
+// kind of failure, a few times; any other error is raised at once.
+const connectionErrors = /net::ERR_(CONNECTION_CLOSED|CONNECTION_RESET|CONNECTION_REFUSED|EMPTY_RESPONSE)/;
+
+export async function firstGoto(page, url, { tries = 3, delayMs = 2000 } = {}) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await page.goto(url, { waitUntil: 'load' });
+    } catch (err) {
+      if (attempt >= tries || !connectionErrors.test(String(err && err.message))) throw err;
+      await new Promise((r) => setTimeout(r, delayMs));
+    }
+  }
+}
+
 // login signs `user` in on `context` and checks the portal's own answer to
 // /api/v1/me names that user.
 export async function login({ context, base, user, password, idp }) {
   const origin = new URL(base).origin;
   const page = await context.newPage();
   try {
-    await page.goto(`${base}/`, { waitUntil: 'load' });
+    await firstGoto(page, `${base}/`);
     let submitted = false;
     for (let step = 0; step < 8; step++) {
       await page.waitForLoadState('load');
