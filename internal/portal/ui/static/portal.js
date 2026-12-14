@@ -61,6 +61,30 @@
     });
   }
 
+  // A form sent after the login session ended: the oauth-proxy answers it,
+  // not the portal, with a redirect to the OpenShift login on another origin,
+  // and the browser drops the submission under form-action 'self' without a
+  // word. Every form posts to the portal, so a form-action violation means
+  // exactly that. The page says so once, with a fixed link to the home page:
+  // a GET, so the login never leads back to the form's POST.
+  function sessionEnded(e) {
+    if (e.effectiveDirective !== 'form-action' || document.getElementById('session-ended')) return;
+    var box = document.createElement('div');
+    box.id = 'session-ended';
+    box.className = 'alert alert-danger';
+    box.setAttribute('role', 'alert');
+    box.appendChild(document.createTextNode('Your session has ended, so nothing was done. '));
+    var link = document.createElement('a');
+    link.href = '/';
+    link.textContent = 'Sign in again';
+    box.appendChild(link);
+    box.appendChild(document.createTextNode(', then do it again.'));
+    var body = document.querySelector('.pf-v6-c-page__main-body') || document.body;
+    body.insertBefore(box, body.firstChild);
+    link.focus({ preventScroll: true });
+    window.scrollTo(0, 0);
+  }
+
   // Shows each Copy button (hidden in the markup) where the clipboard API
   // exists, and copies the text of the element its data-copy names.
   function copyButtons() {
@@ -351,6 +375,7 @@
     } catch (e) { /* storage off: the browser's own position */ }
   }
 
+  document.addEventListener('securitypolicyviolation', sessionEnded);
   document.addEventListener('DOMContentLoaded', theme);
   document.addEventListener('DOMContentLoaded', toasts);
   document.addEventListener('DOMContentLoaded', menu);

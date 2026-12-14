@@ -690,6 +690,33 @@ func TestPortalScriptWiresTheCopyButtons(t *testing.T) {
 	}
 }
 
+// A form sent once the proxy session has ended reaches the proxy, not the
+// portal: the proxy answers with a redirect to the OpenShift login, another
+// origin, and the browser drops the submission under form-action 'self'
+// without a word (v0.2.0 exploratory test, M3). The script hears the
+// violation and says that the session ended, that nothing was done, and how
+// to sign in again: a fixed link to the portal's home page, a GET, so the
+// login never leads back to a form's POST.
+func TestPortalScriptSaysAnEndedSessionStoppedAForm(t *testing.T) {
+	t.Parallel()
+	src, err := fs.ReadFile(ui.Static(), "portal.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"document.addEventListener('securitypolicyviolation'",
+		"e.effectiveDirective !== 'form-action'",
+		"'Your session has ended, so nothing was done. '",
+		"link.textContent = 'Sign in again'",
+		"link.href = '/'",
+		"setAttribute('role', 'alert')",
+	} {
+		if !strings.Contains(string(src), want) {
+			t.Errorf("portal.js lacks %q", want)
+		}
+	}
+}
+
 // Under 1,200px the side menu opens without script (#sidebar:target); the
 // script makes the Menu link a toggle that says its state and closes the menu
 // on Escape, on a click outside and on Close the menu.

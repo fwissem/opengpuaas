@@ -168,6 +168,19 @@ export const journeys = [
       await w.relogin();
       await w.goto('/inventory', { label: 'open the inventory after the login' });
       await w.see(h1(w), 'Inventory', 'the page after the new login');
+      // A form sent without a session: the proxy's redirect to the login
+      // leaves the origin, which form-action 'self' blocks. The page says the
+      // session ended and nothing was done; its link (a GET) leads to the login.
+      await w.goto('/sign-out', { label: 'open the sign-out page' });
+      await page.context().clearCookies();
+      await w.act('submit Sign out without a session', () => page.getByRole('button', { name: 'Sign out of the portal' }).click(), { scan: false });
+      await w.see(page.locator('[role="alert"]'), /Your session has ended, so nothing was done/, 'the ended session after a form');
+      w.check(new URL(page.url()).pathname === '/sign-out', `the form without a session left the page for ${page.url()}`);
+      await w.act('click Sign in again', () => page.getByRole('link', { name: 'Sign in again' }).click(), { scan: false });
+      await w.until('the login of the cluster after the form', async () => (await page.locator('input[name="password"], a[href*="idp="]').count()) > 0, { timeout: 30_000, every: 500 });
+      await w.relogin();
+      await w.goto('/inventory', { label: 'open the inventory after the second login' });
+      await w.see(h1(w), 'Inventory', 'the page after the second login');
     },
   },
 
