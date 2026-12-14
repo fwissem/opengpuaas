@@ -168,7 +168,7 @@ Static MIG is the supported mode. A cluster administrator cuts each card's layou
 
 - What you see: an image scan of the application image lists six advisories of the Go standard library, all fixed in Go 1.27.5: GO-2026-7037 (media-type parsing, Medium: a portal client can reach it, and the work per request is bounded) and five Low ones, GO-2026-7038, GO-2026-7039, GO-2026-7049, GO-2026-7051 and GO-2026-7052. The base image and every other module are clean.
 - Why: Red Hat has not shipped a `ubi10/go-toolset` with Go 1.27.5 (checked 11 December 2026: the newest is 1.27.4-1796900342). CI and the tests already run on Go 1.27.5.
-- What to do: nothing; no fix in 0.2. The image is rebuilt when the toolset ships.
+- What to do: nothing; no fix in 0.2. The image is rebuilt when the toolset ships. Accepted by the owner for the v0.2.0 tag (13 Dec 2026); the build image digest is bumped as soon as Red Hat ships a go-toolset with Go 1.27.5 (checked 13 Dec 2026: newest is still 1.27.4).
 
 ## Dynamic MIG (Technology Preview): known upstream issues
 
