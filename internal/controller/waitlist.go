@@ -11,6 +11,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/inventory"
+	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/quota"
 	"github.com/fwissem/opengpuaas/internal/reservation"
 )
@@ -122,13 +124,13 @@ func olderTurnMessage(ga *v1alpha1.GPUReservation, pool string) string {
 	if _, whole := ga.Spec.WholeCards(); whole {
 		what = "free whole cards"
 	}
-	return fmt.Sprintf("Pool %s has %s for an older reservation; the reservation waits for a release", pool, what)
+	return fmt.Sprintf("Pool %s has %s"+pools.OlderTurnSuffix, pool, what)
 }
 
 // strictOrderMessage says that pool serves its waiting list in strict order
 // (decision 83) and that an older request for cards whole cards goes first.
 func strictOrderMessage(pool string, cards int32) string {
-	return fmt.Sprintf("Pool %s serves its waiting list in strict order: an older request for %d whole %s goes first; "+
+	return fmt.Sprintf(pools.StrictOrderMessage+"an older request for %d whole %s goes first; "+
 		"the reservation waits for it", pool, cards, cardWord(int(cards)))
 }
 
@@ -158,8 +160,13 @@ func (v queueView) overWaitingLimit(ga *v1alpha1.GPUReservation, req quota.Reque
 	}
 	mine := v.Waiters[req.Team]
 	if perTeam > 0 && len(mine) >= perTeam {
-		return fmt.Sprintf("team %s already has as many requests on the waiting lists of pool %s as the administrator allows "+
-			"(waitingPerTeam %d); delete one it no longer needs, then request again", req.Team, req.Pool, perTeam)
+		// The real count: members keep their places when the limit is lowered.
+		noun := "requests"
+		if len(mine) == 1 {
+			noun = "request"
+		}
+		return fmt.Sprintf("team %s already has %d %s waiting for pool %s and may have at most %d; "+
+			"delete what it no longer needs, then request again", req.Team, len(mine), noun, req.Pool, perTeam)
 	}
 	held := slices.Clone(v.Held[req.Team])
 	for _, m := range mine {
@@ -271,15 +278,20 @@ func (r *GPUReservationReconciler) waitForOlder(ctx context.Context, ga *v1alpha
 	if !fitsNow(pool)(older) {
 		recheck = noCapacityRequeue
 	}
-	// The hold is internal: a member keeps its message while its place is
-	// unchanged, so a release writes its status once, not twice.
-	place := waitingPlace(ga, v.Capacity)
-	if OnWaitingList(ga) && ga.Status.Waiting != nil && *ga.Status.Waiting == place {
-		return recheck
-	}
 	msg := olderTurnMessage(ga, pool.Name)
 	if n, whole := older.Spec.WholeCards(); strict.on && whole {
 		msg = strictOrderMessage(pool.Name, n)
+	}
+	// Written only when the place or the message changes, so a member held
+	// at each look writes nothing; the message follows the current reason
+	// even at the same place (a freed card held back in strict order is not
+	// "no free card").
+	place := waitingPlace(ga, v.Capacity)
+	if OnWaitingList(ga) && ga.Status.Waiting != nil && *ga.Status.Waiting == place {
+		if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved); c != nil &&
+			c.Message == withPlace(msg, waitingText(ga, pool.Name, place)) {
+			return recheck
+		}
 	}
 	r.waitInList(ga, pool.Name, msg, v)
 	return recheck

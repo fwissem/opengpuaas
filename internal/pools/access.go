@@ -51,6 +51,16 @@ const (
 	// at the moment (decision 57), which the portal recognises; the verb is
 	// the pool.
 	NoDeviceNowMessage = "Pool %s has no device of this size online at the moment."
+	// StrictOrderMessage begins the controller's NoCapacity message of a
+	// request that waits behind an older, larger one in a strict-order pool
+	// (decision 83); the verb is the pool. Room may be free, so the portal
+	// keeps the controller's words.
+	StrictOrderMessage = "Pool %s serves its waiting list in strict order: "
+	// OlderTurnSuffix ends the controller's "Pool P has room" part of the
+	// NoCapacity message of a request that waits because the free room is
+	// promised to an older reservation. The portal keeps the controller's
+	// words, as room is free.
+	OlderTurnSuffix = " for an older reservation; the reservation waits for a release"
 )
 
 // LevelFacts are what the texts of a pool closed by the levels name besides
