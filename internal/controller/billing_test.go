@@ -278,9 +278,13 @@ func TestBillingLedgerNotReady(t *testing.T) {
 
 // holdAssignment adds the test's finalizer to ga, so that it stays once the
 // controller lets it go and its last status can be read; let removes it.
+// let is safe while the controller still holds its own finalizer: once the
+// test's is gone it writes nothing, and an object deleted between the read
+// and the write (the controller removed the last finalizer) has nothing left
+// to let go.
 func holdAssignment(t *testing.T, ga *v1alpha1.GPUReservation) (let func()) {
 	t.Helper()
-	update := func(mutate func(*v1alpha1.GPUReservation)) {
+	update := func(mutate func(*v1alpha1.GPUReservation) bool) {
 		ctx := testCtx(t)
 		err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 			cur, err := getAssignment(ctx, ga)
@@ -290,16 +294,18 @@ func holdAssignment(t *testing.T, ga *v1alpha1.GPUReservation) (let func()) {
 			if err != nil {
 				return err
 			}
-			mutate(cur)
-			return adminClient.Update(ctx, cur)
+			if !mutate(cur) {
+				return nil
+			}
+			return client.IgnoreNotFound(adminClient.Update(ctx, cur))
 		})
 		if err != nil {
 			t.Fatalf("update the finalizers of %s: %v", ga.Name, err)
 		}
 	}
-	update(func(g *v1alpha1.GPUReservation) { controllerutil.AddFinalizer(g, testHoldFinalizer) })
+	update(func(g *v1alpha1.GPUReservation) bool { return controllerutil.AddFinalizer(g, testHoldFinalizer) })
 	let = func() {
-		update(func(g *v1alpha1.GPUReservation) { controllerutil.RemoveFinalizer(g, testHoldFinalizer) })
+		update(func(g *v1alpha1.GPUReservation) bool { return controllerutil.RemoveFinalizer(g, testHoldFinalizer) })
 	}
 	t.Cleanup(let)
 	return let
