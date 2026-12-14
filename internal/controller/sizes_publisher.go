@@ -528,12 +528,12 @@ func (p *SizesPublisher) changedSinceLogged(key string, ids []string) bool {
 // maxLoggedIDs bounds the identities one log line lists.
 const maxLoggedIDs = 20
 
-// truncatedList joins the first max ids, followed by how many more there are.
-func truncatedList(ids []string, max int) string {
-	if len(ids) <= max {
+// truncatedList joins the first limit ids, followed by how many more there are.
+func truncatedList(ids []string, limit int) string {
+	if len(ids) <= limit {
 		return strings.Join(ids, ",")
 	}
-	return fmt.Sprintf("%s and %d more", strings.Join(ids[:max], ","), len(ids)-max)
+	return fmt.Sprintf("%s and %d more", strings.Join(ids[:limit], ","), len(ids)-limit)
 }
 
 // inventories builds the inventory of each pool; a pool whose DeviceClass is

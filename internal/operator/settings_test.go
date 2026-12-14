@@ -23,7 +23,7 @@ import (
 )
 
 func TestValidate(t *testing.T) {
-	valid := func() v1alpha1.OpenGPUaaSSpec { return customSpec() }
+	valid := customSpec
 	const domain = "apps.example.com"
 	if err := FromSpec(valid(), Images{}).Validate("opengpuaas-operator", domain); err != nil {
 		t.Fatalf("valid spec refused: %v", err)

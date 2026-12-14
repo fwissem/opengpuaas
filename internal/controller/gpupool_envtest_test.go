@@ -297,7 +297,7 @@ func TestGPUPoolEmptyConfirmRefreshPerPool(t *testing.T) {
 		stopped bool
 	}
 	var refreshes []*armed
-	f.p.armGrace = func(d time.Duration, fn func()) func() {
+	f.p.armGrace = func(d time.Duration, _ func()) func() {
 		a := &armed{after: d}
 		if d == sizesEmptyConfirm {
 			refreshes = append(refreshes, a)

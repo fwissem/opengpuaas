@@ -17,14 +17,14 @@ func pt(mem, util int32) Point {
 }
 
 // checkSeries fails unless every array present has the length of memoryMiB.
-func checkSeries(t *testing.T, s *v1alpha1.UsageSeries, max int) {
+func checkSeries(t *testing.T, s *v1alpha1.UsageSeries, limit int) {
 	t.Helper()
 	if s == nil {
 		return
 	}
 	n := len(s.MemoryMiB)
-	if n > max {
-		t.Fatalf("series holds %d slots, want at most %d", n, max)
+	if n > limit {
+		t.Fatalf("series holds %d slots, want at most %d", n, limit)
 	}
 	for name, col := range map[string][]int32{"util": s.UtilizationPercent, "power": s.PowerWatts, "temp": s.TemperatureCelsius, "state": s.State} {
 		if col != nil && len(col) != n {

@@ -1745,6 +1745,7 @@ func TestQuietConflict(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			key := types.NamespacedName{Namespace: "ns", Name: tt.name}
 			res, err := quietConflict(key, ctrl.Result{}, tt.err)
+			//nolint:errorlint // identity on purpose: the error must come back unchanged, not merely contain wantErr
 			if err != tt.wantErr || res.RequeueAfter != tt.wantReq {
 				t.Errorf("quietConflict = %v, %v; want %v, %v", res, err, tt.wantReq, tt.wantErr)
 			}

@@ -250,7 +250,7 @@ func TestLookup(t *testing.T) {
 }
 
 func TestParseThreshold(t *testing.T) {
-	for in, want := range map[string]time.Duration{"": DefaultThreshold, "4h": 4 * time.Hour, "1m": time.Minute, " 720h ": 720 * time.Hour} {
+	for in, want := range map[string]time.Duration{"": DefaultThreshold, "4h": 4 * time.Hour, "1m": time.Minute, " 720h ": 720 * time.Hour} { //nolint:gocritic // the whitespace is the input under test
 		if got, err := ParseThreshold(in); err != nil || got != want {
 			t.Errorf("ParseThreshold(%q) = %s, %v; want %s", in, got, err, want)
 		}
