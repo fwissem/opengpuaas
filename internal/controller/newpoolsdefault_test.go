@@ -284,9 +284,13 @@ func TestSyncGPUPoolsWaitsForSettings(t *testing.T) {
 }
 
 // TestReadSettingsStoresBeforeNotifying: the reconcile that the keys-changed
-// event triggers reads the new keys, never the stale ones.
+// event triggers reads the new keys, never the stale ones. readSettings sends
+// without waiting, so a receiver not yet parked (a slow runner) misses the
+// event: that pass proves nothing and is run again, never waited on.
 func TestReadSettingsStoresBeforeNotifying(t *testing.T) {
-	for range 200 {
+	const passes, maxMissed = 200, 200
+	missed := 0
+	for done := 0; done < passes; {
 		p := NewTeamPublisher(nil, nil, policyParamsKey)
 		p.reader = &concurrentReader{}
 		p.keysChanged = make(chan event.GenericEvent) // unbuffered: the receiver wakes at the send
@@ -296,10 +300,21 @@ func TestReadSettingsStoresBeforeNotifying(t *testing.T) {
 			_, ok := p.Keys()
 			stale <- !ok
 		}()
-		time.Sleep(time.Millisecond) // the receiver is waiting
+		time.Sleep(time.Millisecond) // most often the receiver is waiting by now
 		p.readSettings(testCtx(t))
-		if <-stale {
-			t.Fatal("the keys-changed event arrived before the new keys were stored")
+		select {
+		case s := <-stale:
+			if s {
+				t.Fatal("the keys-changed event arrived before the new keys were stored")
+			}
+			done++
+		case p.keysChanged <- event.GenericEvent{}:
+			// The receiver still waited, so readSettings' send was dropped:
+			// release the receiver and run the pass again.
+			<-stale
+			if missed++; missed > maxMissed {
+				t.Fatalf("readSettings sent no keys-changed event in %d passes (%d proved)", missed, done)
+			}
 		}
 	}
 }
