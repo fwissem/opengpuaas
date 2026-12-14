@@ -23,6 +23,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/inventory"
+	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/quota"
 	"github.com/fwissem/opengpuaas/internal/reservation"
 )
@@ -122,13 +123,13 @@ func olderTurnMessage(ga *v1alpha1.GPUReservation, pool string) string {
 	if _, whole := ga.Spec.WholeCards(); whole {
 		what = "free whole cards"
 	}
-	return fmt.Sprintf("Pool %s has %s for an older reservation; the reservation waits for a release", pool, what)
+	return fmt.Sprintf("Pool %s has %s"+pools.OlderTurnSuffix, pool, what)
 }
 
 // strictOrderMessage says that pool serves its waiting list in strict order
 // (decision 83) and that an older request for cards whole cards goes first.
 func strictOrderMessage(pool string, cards int32) string {
-	return fmt.Sprintf("Pool %s serves its waiting list in strict order: an older request for %d whole %s goes first; "+
+	return fmt.Sprintf(pools.StrictOrderMessage+"an older request for %d whole %s goes first; "+
 		"the reservation waits for it", pool, cards, cardWord(int(cards)))
 }
 

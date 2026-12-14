@@ -883,12 +883,13 @@ func statusText(v *AssignmentView, releasing bool) string {
 		case strings.HasPrefix(v.Message, fmt.Sprintf(pools.NoDeviceNowMessage, v.Pool)):
 			// Its GPU node down or its cards re-cut (decision 57).
 			s = "GPU type " + v.PoolTitle + " has no device of this size online at the moment. Your reservation keeps its place"
-		case strings.Contains(v.Message, " serves its waiting list in strict order: "):
-			// A card may be free: an older, larger request goes first (docs/user-guide.md).
-			text, _, _ := strings.Cut(v.Message, ": position ")
-			s = text
+		case strings.HasPrefix(v.Message, fmt.Sprintf(pools.StrictOrderMessage, v.Pool)),
+			strings.Contains(v.Message, pools.OlderTurnSuffix):
+			// Room may be free: an older request goes first (docs/user-guide.md).
+			// "No free ..." would be false, so keep the controller's words; the place is added below.
+			s, _, _ = strings.Cut(v.Message, ": position ")
 			if v.PoolTitle != "" {
-				s = replaceName(text, v.Pool, v.PoolTitle)
+				s = replaceName(s, v.Pool, v.PoolTitle)
 			}
 		case v.Cards == 1:
 			s = "No node has a free whole card; your reservation waits for a release"

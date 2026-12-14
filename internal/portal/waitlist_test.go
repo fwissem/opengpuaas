@@ -253,3 +253,54 @@ func TestNamespacesKeepsTheStrictOrderReason(t *testing.T) {
 		t.Errorf("a strict-order wait says no card is free:\n%s", text)
 	}
 }
+
+// TestNamespacesKeepsTheOlderTurnReason: a request that waits because the free
+// room is promised to an older reservation says so, for whole cards and for
+// slices alike, never "No node has a free whole card" or "No free ... slice",
+// which are false while room is free.
+func TestNamespacesKeepsTheOlderTurnReason(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		memory  string
+		message string
+		want    string
+		never   string
+	}{
+		{
+			name: "whole cards",
+			message: "Pool pool-b has free whole cards for an older reservation; the reservation waits for a release: " +
+				"position 2 in the waiting list for whole cards in pool pool-b (best effort)",
+			want:  "has free whole cards for an older reservation; the reservation waits for a release: position 2 in the waiting list (best effort); its time runs while it waits.",
+			never: "No node has a free whole card",
+		},
+		{
+			name:   "slices",
+			memory: "40Gi",
+			message: "Pool pool-b has a free 40Gi device for an older reservation; the reservation waits for a release: " +
+				"position 2 in the waiting list for 40Gi in pool pool-b (best effort)",
+			want:  "has a free 40 GB device for an older reservation; the reservation waits for a release: position 2 in the waiting list (best effort); its time runs while it waits.",
+			never: "slice; your reservation waits for one",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			s := newTestServer(t)
+			ga := waitingAssignment(s, "behind-older", 2, 2)
+			ga.Spec.Memory = nil
+			if tt.memory != "" {
+				ga.Spec.Memory = sliceOf(tt.memory)
+			}
+			ga.Status.Conditions[0].Message = tt.message
+			s.kube.put(ga)
+			text := textOf(cardOf(t, namespacesBody(t, s), "team-b"))
+			if !strings.Contains(text, tt.want) {
+				t.Errorf("the facts lack %q:\n%s", tt.want, text)
+			}
+			if strings.Contains(text, tt.never) {
+				t.Errorf("a wait for an older turn says no room is free (%q):\n%s", tt.never, text)
+			}
+		})
+	}
+}
