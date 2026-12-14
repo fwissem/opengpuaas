@@ -272,3 +272,7 @@ The Low findings of the Go-skill and security reviews of the settings preview (5
 ### Lesson from a flaky test (pull request 82)
 
 Tests that read the process-wide rejection counter right after a Failed status may read it one behind: the event buffer counts after the status write. Wait for the counter (`eventually`) or compare a delta taken after the buffer's flush, never a single read right after the status; check the other `counterValue` users in `internal/controller` for the same shape.
+
+## Lab gates and nightly runs
+
+- **Flaky journey A-renew: the "Reservation renewed." toast can be gone before the check reads it (14 Dec 2026)** [Medium, open, owner decision: no] In the two-lab gate of pull request 249 (a tree that changes no product or test code), journey A-renew failed at "Renew to 48h": the renewal was made (the History shows "Renewed by an administrator" and the new expiry) but the check saw no toast. The portal removes a toast after 8 seconds (`SHOW_MS`, `internal/portal/ui/static/portal.js`) and `toast()` (`test/workflows/lib/portal.mjs`) starts reading only after the click returns, so a slow page under four parallel journeys can miss it. Rerun alone twice on lab2: both passed. Recommendation: let the journey check read the result from the page the action lands on (the flash alert's text, kept in a hidden `data-flash` copy or an `aria-live` log that is not removed), not from a toast with a timer; fix before the next feature merges.
