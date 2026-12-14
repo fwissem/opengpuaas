@@ -88,8 +88,17 @@ func TestEventWordsCoverReasonsFoundInSource(t *testing.T) {
 	for _, v := range stringConsts(t, ".", func(n string) bool { return strings.HasPrefix(n, "reason") }) {
 		reasons = append(reasons, v)
 	}
-	for _, v := range stringConsts(t, "../controller", func(n string) bool { return strings.HasPrefix(n, "event") }) {
+	// Exported ones too (EventMaintenanceWebhookFailed, on a GPUPool), and
+	// every Event constant of the api, whatever line records it.
+	for _, v := range stringConsts(t, "../controller", func(n string) bool {
+		return strings.HasPrefix(n, "event") || strings.HasPrefix(n, "Event")
+	}) {
 		reasons = append(reasons, v)
+	}
+	for n, v := range apiConsts {
+		if strings.HasPrefix(n, "Event") {
+			reasons = append(reasons, v)
+		}
 	}
 	uses := regexp.MustCompile(`v1alpha1\.((?:Reason|Event|PoolReason)\w+)`)
 	files, err := filepath.Glob("../controller/*.go")

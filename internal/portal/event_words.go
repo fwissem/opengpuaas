@@ -96,6 +96,9 @@ var eventSentences = map[string]string{
 	"MaintenanceCleared":     "Maintenance of a card ended",
 	"CardMemoryUnknown":      "The cards' memory is not known, so whole cards are held back",
 
+	// The maintenance webhook, on a GPUPool.
+	"MaintenanceWebhookFailed": "A maintenance warning could not be sent to the webhook",
+
 	// Written by the portal.
 	reasonAdminDeleted:            "Deleted by an administrator",
 	reasonAdminRenewed:            "Renewed by an administrator",
