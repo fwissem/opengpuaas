@@ -999,7 +999,7 @@ func waitForEnforcement(ctx context.Context) (err error) {
 			}
 			select {
 			case <-ctx.Done():
-				return fmt.Errorf("policy %s not enforced, last result: %w", p.policy, err)
+				return fmt.Errorf("policy %s not enforced, last result: %v", p.policy, err)
 			case <-time.After(100 * time.Millisecond):
 			}
 		}

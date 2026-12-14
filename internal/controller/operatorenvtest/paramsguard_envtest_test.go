@@ -33,7 +33,7 @@ func paramsDeleteRefused(err error) error {
 	if err != nil && apierrors.IsForbidden(err) && strings.Contains(err.Error(), "policy parameters cannot be deleted") {
 		return nil
 	}
-	return fmt.Errorf("not refused by %s: %w", paramsGuardPolicy, err)
+	return fmt.Errorf("not refused by %s: %v", paramsGuardPolicy, err)
 }
 
 // breakParamsGuard does what the break-glass of decision 67 says: a

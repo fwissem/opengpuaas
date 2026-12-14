@@ -96,6 +96,11 @@ linters:
       - path: internal/controller/gpureservation_controller\.go
         linters: [staticcheck]
         text: "SA1019: .*GetEventRecorderFor"
+      # status.holdEndedAt is deprecated by decision 86 but still written and
+      # read for one release (downgrade path of decision 78).
+      - path: internal/controller/
+        linters: [staticcheck]
+        text: "SA1019: .*HoldEndedAt is deprecated"
       # Tests build throwaway fixtures: file modes and local paths are not an
       # attack surface, and a test request or listener on loopback needs no
       # cancellation context (httptest.NewRequest has no context variant that
@@ -107,6 +112,11 @@ linters:
       - path: _test\.go
         linters: [gocritic]
         text: "offBy1"
+      # Test poll helpers print the last result, often nil (the write was
+      # accepted): %w would print "%!w(<nil>)" where %v prints "<nil>".
+      - path: _test\.go
+        linters: [errorlint]
+        text: "non-wrapping format verb"
       # These two files send their requests through readBody
       # (test/e2e/portal_test.go), which closes the body but which bodyclose
       # cannot follow. Other e2e files are still checked.

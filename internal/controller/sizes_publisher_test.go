@@ -462,7 +462,7 @@ func updateMemoryRules(ctx context.Context, change func([]any) []any) error {
 		}
 		versions, _, err := unstructured.NestedSlice(crd.Object, "spec", "versions")
 		if err != nil || len(versions) != 1 {
-			return fmt.Errorf("CRD versions: %w (%d)", err, len(versions))
+			return fmt.Errorf("CRD versions: %v (%d)", err, len(versions))
 		}
 		v, ok := versions[0].(map[string]any)
 		if !ok {

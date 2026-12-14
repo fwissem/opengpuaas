@@ -32,7 +32,7 @@ func setPoolRequired(ctx context.Context, required bool, ns string) error {
 		}
 		versions, _, err := unstructured.NestedSlice(crd.Object, "spec", "versions")
 		if err != nil || len(versions) != 1 {
-			return fmt.Errorf("CRD versions: %w (%d)", err, len(versions))
+			return fmt.Errorf("CRD versions: %v (%d)", err, len(versions))
 		}
 		v := versions[0].(map[string]any)
 		path := []string{"schema", "openAPIV3Schema", "properties", "spec", "required"}
@@ -62,7 +62,7 @@ func setPoolRequired(ctx context.Context, required bool, ns string) error {
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("CRD change (pool required: %v) not in force, last result: %w", required, err)
+			return fmt.Errorf("CRD change (pool required: %v) not in force, last result: %v", required, err)
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
