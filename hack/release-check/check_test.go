@@ -131,6 +131,32 @@ func TestCheckFollowUps(t *testing.T) {
 		},
 		{name: "accepted low needs no date", text: mk("Low", "accepted", "")},
 		{
+			name: "accepted medium without a date fails",
+			text: mk("Medium", "accepted", "Accepted by the owner."),
+			want: []string{"accepted Medium item T does not say"},
+		},
+		{
+			name: "accepted medium that is negated fails",
+			text: mk("Medium", "accepted", "Not accepted by the owner yet, 13 Dec 2026."),
+			want: []string{"accepted Medium item T does not say"},
+		},
+		{
+			name: "star bullet is reported",
+			text: "* **T** [Medium, fixed, owner decision: no] x. Recommendation: y.",
+			want: []string{"line 1: item does not match the format"},
+		},
+		{
+			name: "plus bullet is reported",
+			text: "+ **T** [Low, open, owner decision: no] x. Recommendation: y.",
+			want: []string{"line 1: item does not match the format"},
+		},
+		{
+			name: "numbered bullet is reported",
+			text: goodItem + "\n12. **T** [Low, open, owner decision: no] x. Recommendation: y.",
+			want: []string{"line 2: item does not match the format"},
+		},
+		{name: "a star inside prose is not a bullet", text: goodItem + "\nA paragraph with *emphasis* and 3. a number."},
+		{
 			name: "unparsable bullet fails",
 			text: "- **T** [Medium open] no.",
 			want: []string{"line 1: item does not match the format"},
@@ -180,6 +206,24 @@ func TestCheckKnownIssues(t *testing.T) {
 		},
 		{name: "the word medium in prose is not a rating", text: "## A\n\nThe medium of exchange is high up.\n"},
 		{name: "blocker marker fails", text: "## B\n\nBlocker: it stops.\n", want: []string{"section \"B\""}},
+		{name: "severity label fails", text: "## C\n\nSeverity: High.\n", want: []string{"section \"C\""}},
+		{name: "rated in bold fails", text: "## D\n\nThis is rated **Blocker** by the review.\n", want: []string{"section \"D\""}},
+		{name: "rating at the end of a line fails", text: "## E\n\nThe finding is High\nand real.\n", want: []string{"section \"E\""}},
+		{name: "rating in square brackets fails", text: "## F\n\n- [Medium] a gap.\n", want: []string{"section \"F\""}},
+		{name: "rating before a full stop fails", text: "## G\n\nIt is Medium.\n", want: []string{"section \"G\""}},
+		{
+			name: "negated acceptance fails",
+			text: "## H\n\nMedium: x. Not accepted by the owner yet (13 Dec 2026).\n",
+			want: []string{"section \"H\""},
+		},
+		{
+			name: "not yet accepted fails",
+			text: "## I\n\nMedium: x. This is not yet accepted by the owner, 13 Dec 2026.\n",
+			want: []string{"section \"I\""},
+		},
+		{name: "acceptance without a date fails", text: "## J\n\nMedium: x. Accepted by the owner.\n", want: []string{"section \"J\""}},
+		{name: "acceptance with an ISO date passes", text: "## K\n\nMedium: x. Accepted by the owner, 2026-12-13.\n"},
+		{name: "heading inside a code fence does not split", text: "## L\n\nMedium: x.\n\n```sh\n# comment\n```\n\nAccepted by the owner (13 Dec 2026).\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -201,7 +245,35 @@ func TestCheckChangelog(t *testing.T) {
 		text string
 		want []string
 	}{
-		{name: "no known limits section", text: head},
+		{
+			name: "no known limits section fails",
+			text: head,
+			want: []string{"CHANGELOG known limits: no \"Known limits\" section found"},
+		},
+		{
+			name: "heading with a suffix is still the section",
+			text: head + "### Known limits of 0.2.0\n\n- Audit M2: x.\n",
+			want: []string{"entry \"Audit M2: x.\""},
+		},
+		{
+			name: "hash line inside a fenced block does not end the section",
+			text: head + "### Known limits\n\n- Fine.\n\n```sh\n# a comment\n```\n\n- Audit M4: after the fence.\n",
+			want: []string{"entry \"Audit M4: after the fence.\""},
+		},
+		{
+			name: "a fenced known limits heading is not the section",
+			text: head + "```md\n### Known limits\n```\n\n### Known limits\n\n- Fine.\n",
+		},
+		{
+			name: "negated acceptance fails",
+			text: head + "### Known limits\n\n- Audit M5: x, not accepted by the owner yet (13 Dec 2026).\n",
+			want: []string{"entry \"Audit M5"},
+		},
+		{
+			name: "acceptance without a date fails",
+			text: head + "### Known limits\n\n- Audit M6: x, accepted by the owner.\n",
+			want: []string{"entry \"Audit M6"},
+		},
 		{name: "low entries pass", text: head + "### Known limits\n\n- Dynamic MIG is a preview.\n- Idle release is on.\n"},
 		{
 			name: "audit medium without acceptance fails",
@@ -218,7 +290,7 @@ func TestCheckChangelog(t *testing.T) {
 		},
 		{
 			name: "continuation line carries the acceptance",
-			text: head + "### Known limits\n\n- Image on Go 1.27.4 (Medium: x)\n  accepted by the owner for v0.2.0.\n",
+			text: head + "### Known limits\n\n- Image on Go 1.27.4 (Medium: x)\n  accepted by the owner for v0.2.0 (13 Dec 2026).\n",
 		},
 		{
 			name: "entries after the section are not checked",
@@ -388,7 +460,9 @@ func TestCheckTag(t *testing.T) {
 	t.Parallel()
 	const tagSHA = "c000000000000000000000000000000000000003"
 	const tree = "5ee0000000000000000000000000000000000000"
+	const other = "9990000000000000000000000000000000000000"
 	treeOf := "git rev-parse --verify " + tagSHA + "^{tree}"
+	commitOf := "git rev-parse --verify " + tagSHA + "^{commit}"
 	tests := []struct {
 		name         string
 		commit, tree string
@@ -396,20 +470,28 @@ func TestCheckTag(t *testing.T) {
 		want         []string
 	}{
 		{name: "neither flag given", answers: map[string]any{}},
-		{name: "same tree", commit: tagSHA, tree: tree, answers: map[string]any{treeOf: tree + "\n"}},
+		{
+			name: "same tree", commit: tagSHA, tree: tree,
+			answers: map[string]any{commitOf: tagSHA + "\n", treeOf: tree + "\n"},
+		},
 		{
 			name: "different tree", commit: tagSHA, tree: tree,
-			answers: map[string]any{treeOf: "9990000000000000000000000000000000000000\n"},
-			want:    []string{"tag: tree of " + tagSHA + " is 9990000000000000000000000000000000000000, not the gated tree " + tree},
+			answers: map[string]any{commitOf: tagSHA + "\n", treeOf: other + "\n"},
+			want:    []string{"tag: tree of " + tagSHA + " is " + other + ", not the gated tree " + tree},
 		},
 		{
 			name: "commit without a gated tree", commit: tagSHA, answers: map[string]any{},
 			want: []string{"tag: gated tree unknown (-tag-commit given without -gated-tree)"},
 		},
 		{
-			name: "git cannot resolve the commit", commit: tagSHA, tree: tree,
-			answers: map[string]any{treeOf: errors.New("bad object")},
+			name: "git cannot resolve the tree", commit: tagSHA, tree: tree,
+			answers: map[string]any{commitOf: tagSHA + "\n", treeOf: errors.New("bad object")},
 			want:    []string{"tag: tree of " + tagSHA + " unknown: bad object"},
+		},
+		{
+			name: "a tree id is refused as the commit to tag", commit: tree, tree: tree,
+			answers: map[string]any{"git rev-parse --verify " + tree + "^{commit}": errors.New("bad revision")},
+			want:    []string{"tag: -tag-commit " + tree + " is not a commit: bad revision"},
 		},
 		{
 			name: "commit is not a sha", commit: "--output=x", tree: tree, answers: map[string]any{},

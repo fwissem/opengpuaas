@@ -15,14 +15,37 @@ type item struct {
 }
 
 var (
-	itemRe     = regexp.MustCompile(`^- \*\*(.+?)\*\* \[(Blocker|High|Medium|Low), (open|fixed|accepted), owner decision: (yes|no)\] (.+)$`)
-	ratedRe    = regexp.MustCompile(`\bAudit M\d+\b|\b(?:Blocker|High|Medium)\s*[:,)]`)
-	acceptedRe = regexp.MustCompile(`(?i)accepted by the owner`)
-	headingRe  = regexp.MustCompile(`^#{1,6}\s+(.*?)\s*$`)
-	limitsRe   = regexp.MustCompile(`^#{2,6}\s+Known limits\s*$`)
-	commitRe   = regexp.MustCompile(`^[0-9a-f]{7,64}$`)
-	treeRe     = regexp.MustCompile(`^[0-9a-f]{40,64}$`)
+	itemRe = regexp.MustCompile(`^- \*\*(.+?)\*\* \[(Blocker|High|Medium|Low), (open|fixed|accepted), owner decision: (yes|no)\] (.+)$`)
+	// A rating above Low: an audit number, a rating word after a label (severity, rated), before a
+	// closing mark or the end of a line, or inside square brackets. Prose such as "Medium and Low" is not one.
+	ratedRe = regexp.MustCompile(`(?m)\bAudit M\d+\b|(?i:severity|rated|rating)\W{0,4}(?:Blocker|High|Medium)\b|` +
+		`\b(?:Blocker|High|Medium)\b(?:\s*[:,).*\]]|[ \t]*$)|\[[^\]\n]*\b(?:Blocker|High|Medium)\b[^\]\n]*\]`)
+	acceptedRe  = regexp.MustCompile(`(?i)accepted by the owner`)
+	negationRe  = regexp.MustCompile(`(?i)\b(?:not|never|isn't|wasn't)\s+(?:yet\s+)?$`)
+	dateRe      = regexp.MustCompile(`\b\d{1,2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* \d{4}\b|\b\d{4}-\d{2}-\d{2}\b`)
+	otherBullet = regexp.MustCompile(`^(?:\* |\+ |\d+\. )`)
+	headingRe   = regexp.MustCompile(`^#{1,6}\s+(.*?)\s*$`)
+	limitsRe    = regexp.MustCompile(`^#{2,6}\s+Known limits\b`)
+	commitRe    = regexp.MustCompile(`^[0-9a-f]{7,64}$`)
+	treeRe      = regexp.MustCompile(`^[0-9a-f]{40,64}$`)
 )
+
+// accepted reports whether text says the owner accepted it, with a date after the words
+// and no negation ("not yet") before them.
+func accepted(text string) bool {
+	for _, loc := range acceptedRe.FindAllStringIndex(text, -1) {
+		if negationRe.MatchString(text[max(0, loc[0]-15):loc[0]]) {
+			continue
+		}
+		if dateRe.MatchString(text[loc[1]:min(len(text), loc[1]+90)]) {
+			return true
+		}
+	}
+	return false
+}
+
+// needsAcceptance reports whether an entry carries a rating above Low and lacks the owner's dated acceptance.
+func needsAcceptance(entry string) bool { return ratedRe.MatchString(entry) && !accepted(entry) }
 
 // runner runs one command and returns its standard output. The checks that
 // need git or gh take it as a parameter so that tests fake both.
@@ -60,7 +83,13 @@ func short(s string) string {
 // parseFollowUps returns the items of docs/follow-ups.md and one problem for
 // every bullet that does not follow the item format.
 func parseFollowUps(text string) (items []item, problems []string) {
-	entries, starts := bullets(splitLines(text))
+	lines := splitLines(text)
+	for i, l := range lines {
+		if otherBullet.MatchString(l) {
+			problems = append(problems, fmt.Sprintf("line %d: item does not match the format (a bullet starts with \"- \"): %s", i+1, short(l)))
+		}
+	}
+	entries, starts := bullets(lines)
 	for i, entry := range entries {
 		m := itemRe.FindStringSubmatch(entry)
 		switch {
@@ -94,8 +123,8 @@ func checkFollowUps(text string) []string {
 		switch {
 		case it.status == "open":
 			problems = append(problems, fmt.Sprintf("follow-ups: open %s item: %s (line %d)", it.rating, it.title, it.line))
-		case it.status == "accepted" && !acceptedRe.MatchString(byLine[it.line]):
-			problems = append(problems, fmt.Sprintf("follow-ups: accepted %s item %s does not say \"accepted by the owner\" (line %d)",
+		case it.status == "accepted" && !accepted(byLine[it.line]):
+			problems = append(problems, fmt.Sprintf("follow-ups: accepted %s item %s does not say \"accepted by the owner\" with a date (line %d)",
 				it.rating, it.title, it.line))
 		}
 	}
@@ -109,7 +138,7 @@ func checkKnownIssues(text string) []string {
 	title, body, fenced := "", []string{}, false
 	flush := func() {
 		joined := strings.Join(body, "\n")
-		if ratedRe.MatchString(joined) && !acceptedRe.MatchString(joined) {
+		if needsAcceptance(joined) {
 			problems = append(problems, fmt.Sprintf("known-issues: section %q is rated above Low and does not say it is accepted by the owner", title))
 		}
 	}
@@ -131,16 +160,22 @@ func checkKnownIssues(text string) []string {
 // limits" section of CHANGELOG.md.
 func checkChangelog(text string) []string {
 	var section []string
-	in := false
+	in, found, fenced := false, false, false
 	for _, l := range splitLines(text) {
-		if in && strings.HasPrefix(l, "#") {
+		if strings.HasPrefix(l, "```") {
+			fenced = !fenced
+		}
+		if in && !fenced && strings.HasPrefix(l, "#") {
 			break
 		}
 		if in {
 			section = append(section, l)
-		} else if limitsRe.MatchString(l) {
-			in = true
+		} else if !fenced && limitsRe.MatchString(l) {
+			in, found = true, true
 		}
+	}
+	if !found {
+		return []string{"CHANGELOG known limits: no \"Known limits\" section found"}
 	}
 	return limitProblems(section)
 }
@@ -149,7 +184,7 @@ func limitProblems(section []string) []string {
 	var problems []string
 	entries, _ := bullets(section)
 	for _, e := range entries {
-		if ratedRe.MatchString(e) && !acceptedRe.MatchString(e) {
+		if needsAcceptance(e) {
 			problems = append(problems, fmt.Sprintf("CHANGELOG known limits: entry %q is rated above Low and does not say it is accepted by the owner",
 				short(strings.TrimPrefix(e, "- "))))
 		}
@@ -234,12 +269,18 @@ func checkTag(ctx context.Context, run runner, commit, gated string) []string {
 	case !treeRe.MatchString(gated):
 		return []string{fmt.Sprintf("tag: -gated-tree %q is not a tree id", gated)}
 	}
-	tree, err := gitTree(ctx, run, commit)
+	// ^{commit} refuses a tree or blob id, which ^{tree} alone would accept.
+	out, err := run(ctx, "git", "rev-parse", "--verify", commit+"^{commit}")
+	resolved := strings.TrimSpace(out)
+	if err != nil || !commitRe.MatchString(resolved) {
+		return []string{fmt.Sprintf("tag: -tag-commit %s is not a commit: %v", commit, err)}
+	}
+	tree, err := gitTree(ctx, run, resolved)
 	switch {
 	case err != nil:
-		return []string{fmt.Sprintf("tag: tree of %s unknown: %v", commit, err)}
+		return []string{fmt.Sprintf("tag: tree of %s unknown: %v", resolved, err)}
 	case tree != gated:
-		return []string{fmt.Sprintf("tag: tree of %s is %s, not the gated tree %s", commit, tree, gated)}
+		return []string{fmt.Sprintf("tag: tree of %s is %s, not the gated tree %s", resolved, tree, gated)}
 	}
 	return nil
 }

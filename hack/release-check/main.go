@@ -7,7 +7,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -19,7 +18,7 @@ import (
 
 func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr, execRun)
+	code := run(ctx, os.Args[1:], os.Getenv, os.Stdout, os.Stderr, execRun)
 	cancel()
 	os.Exit(code)
 }
@@ -27,7 +26,7 @@ func main() {
 // execRun runs a command and returns its output; a failure carries its stderr.
 func execRun(ctx context.Context, name string, args ...string) (string, error) {
 	var stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, name, args...)
+	cmd := exec.CommandContext(ctx, name, args...) //nolint:gosec // G204: name is "git" or "gh" from this package, args are validated
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
@@ -39,8 +38,10 @@ func execRun(ctx context.Context, name string, args ...string) (string, error) {
 	return string(out), nil
 }
 
-// run returns the exit code: 0 all checks pass, 1 at least one failed, 2 bad flags.
-func run(ctx context.Context, args []string, stdout, stderr io.Writer, rn runner) int {
+// run returns the exit code: 0 all checks pass, 1 at least one failed, 2 bad usage.
+// getenv supplies the defaults of -tag-commit and -gated-tree (TAG_COMMIT, GATED_TREE),
+// so that make passes them without putting them on a shell command line.
+func run(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer, rn runner) int {
 	fs := flag.NewFlagSet("release-check", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	followUps := fs.String("follow-ups", "docs/follow-ups.md", "The follow-ups list.")
@@ -48,9 +49,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, rn runner
 	changelog := fs.String("changelog", "CHANGELOG.md", "The changelog, for its Known limits section.")
 	skipCI := fs.Bool("skip-ci", false, "Do not check CI (offline runs).")
 	devRef := fs.String("dev-ref", "origin/dev", "The ref of the dev head.")
-	tagCommit := fs.String("tag-commit", "", "The commit about to be tagged.")
-	gatedTree := fs.String("gated-tree", "", "The tree id the gates ran on; needed with -tag-commit.")
+	tagCommit := fs.String("tag-commit", getenv("TAG_COMMIT"), "The commit about to be tagged (default: $TAG_COMMIT).")
+	gatedTree := fs.String("gated-tree", getenv("GATED_TREE"), "The tree id the gates ran on, needed with -tag-commit (default: $GATED_TREE).")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "release-check: unexpected argument %q\n", fs.Arg(0))
+		fs.Usage()
 		return 2
 	}
 
@@ -65,18 +71,28 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, rn runner
 	} {
 		b, err := os.ReadFile(doc.path)
 		if err != nil {
-			problems = append(problems, fmt.Sprintf("cannot read %s: %v", doc.path, errors.Unwrap(err)))
+			problems = append(problems, err.Error())
 			continue
 		}
 		problems = append(problems, doc.check(string(b))...)
 	}
-	if !*skipCI {
+	var skipped []string
+	if *skipCI {
+		skipped = append(skipped, "CI check skipped")
+	} else {
 		problems = append(problems, checkCI(ctx, rn, *devRef)...)
+	}
+	if *tagCommit == "" {
+		skipped = append(skipped, "tag tree not checked")
 	}
 	problems = append(problems, checkTag(ctx, rn, *tagCommit, *gatedTree)...)
 
 	if len(problems) == 0 {
-		fmt.Fprintln(stdout, "release-check: OK")
+		if len(skipped) == 0 {
+			fmt.Fprintln(stdout, "release-check: OK")
+		} else {
+			fmt.Fprintf(stdout, "release-check: OK (%s)\n", strings.Join(skipped, "; "))
+		}
 		return 0
 	}
 	for _, p := range problems {

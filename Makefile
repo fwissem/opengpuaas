@@ -129,8 +129,8 @@ endif
 # Gate before a tag, run by a script (hack/release-check): open follow-ups above Low, known limits
 # above Low without the owner's acceptance, CI not green for the dev tree, tag commit not the gated tree.
 .PHONY: release-check
-release-check: ## Gate before a tag. SKIP_CI=1 offline; TAG_COMMIT=<sha> GATED_TREE=<tree id> check the tag commit.
-	go run ./hack/release-check $(if $(SKIP_CI),-skip-ci) $(if $(TAG_COMMIT),-tag-commit "$(TAG_COMMIT)") $(if $(GATED_TREE),-gated-tree "$(GATED_TREE)")
+release-check: ## Gate before a tag. SKIP_CI=1 offline; TAG_COMMIT=<sha> GATED_TREE=<tree id> (read from the environment) check the tag commit.
+	go run ./hack/release-check $(if $(filter 1,$(SKIP_CI)),-skip-ci)
 
 # axe-core over every rendered page in both themes (test/a11y/README.md). It
 # needs node, Playwright (A11Y_NODE_MODULES) and a Chromium-based browser

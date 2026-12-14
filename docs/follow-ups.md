@@ -2,7 +2,7 @@
 
 Item format (parsed by `make release-check`, `hack/release-check`; use it exactly): every item is one bullet, and a description may continue on indented lines.
 `- **<title>** [<Blocker|High|Medium|Low>, <open|fixed|accepted>, owner decision: <yes|no>] <text> Recommendation: <one or two sentences>`
-`accepted` means accepted by the owner, and the text says when ("accepted by the owner, 13 Dec 2026"). An item above Low that is `open` blocks a tag. Other text in this file (headings, paragraphs) is not an item.
+`accepted` means accepted by the owner, and the text says so with the date ("accepted by the owner, 13 Dec 2026"); `make release-check` refuses it otherwise. An item above Low that is `open` blocks a tag. Other text in this file (headings, paragraphs) is not an item.
 
 Known gaps and improvements recorded for after release 0.1.0, and, in the last section, those still open from the reviews of steps 8 to 11 of release 0.2.0. An item fixed before 0.1.0 is removed from this list when its change merges. Some entries below name the 0.1 model (assignments, namespace quotas) and were recorded before 0.2 replaced it. Each entry says where the gap is and what the smallest fix would be. Items that need an owner decision say so. The OLM-specific follow-ups stay in [olm-packaging.md](olm-packaging.md).
 
@@ -115,7 +115,7 @@ No Blocker or High finding remained open. What follows is the Low findings, one 
 - **Pure-function tests of five packages have no `t.Parallel()`** [Low, open, owner decision: no] (`internal/operator`, `internal/pools`, `internal/teams`, `internal/sysns`, `internal/version`, about 90 tests). The note at the top covers only auth, portal, inventory, placement and metricsauth. Recommendation: add it after checking that the render fixtures (`baseSpec`, `baseImages`) are not mutated.
 - **The e2e policy-name list is not checked against the manifests** [Low, open, owner decision: no] (`test/e2e/policies_test.go`, `TestPoliciesTypeChecked`; `internal/controller/suite_test.go`). The 13 names are written in both places; the envtest suite checks its list against `deploy/base/policies`, the e2e test does not, so a new policy goes untested there. Recommendation: read the names from the cluster by label, or add the same count check.
 - **A 5 s per-page bound measured through the Route** [Low, open, owner decision: no] (`test/e2e/portal_load_test.go`). A slow router or a loaded laptop fails it. Recommendation: warn above 5 s and fail at 20 s.
-- **Merged into older entries:** [Low, fixed, owner decision: no] the stale sleep list of the timing-based envtest entry (updated in place, Medium section) and the file-naming entry (see the first test item). Recommendation: None; a cross-reference note only.
+- **Merged into older entries:** [Low, fixed, owner decision: no] the stale sleep list of the timing-based envtest entry (updated in place, in the first list of the 29 Nov 2026 audit above) and the file-naming entry (see the first test item). Recommendation: None; a cross-reference note only.
 
 ### Style, one line per package
 

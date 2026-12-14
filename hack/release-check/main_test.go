@@ -11,6 +11,9 @@ import (
 func writeDocs(t *testing.T, followUps, knownIssues, changelog string) []string {
 	t.Helper()
 	dir := t.TempDir()
+	if changelog == "" {
+		changelog = "### Known limits\n\n- Fine.\n"
+	}
 	files := map[string]string{"follow-ups.md": followUps, "known-issues.md": knownIssues, "CHANGELOG.md": changelog}
 	var args []string
 	for name, body := range files {
@@ -41,6 +44,7 @@ func TestRun(t *testing.T) {
 		known      string
 		changelog  string
 		extra      []string
+		env        map[string]string
 		answers    map[string]any
 		wantCode   int
 		wantOut    string
@@ -48,11 +52,43 @@ func TestRun(t *testing.T) {
 	}{
 		{
 			name: "everything passes offline", followUps: goodItem, extra: []string{"-skip-ci"},
-			wantCode: 0, wantOut: "release-check: OK\n",
+			wantCode: 0, wantOut: "release-check: OK (CI check skipped; tag tree not checked)\n",
 		},
 		{
 			name: "everything passes with a green CI", followUps: goodItem, answers: green,
+			wantCode: 0, wantOut: "release-check: OK (tag tree not checked)\n",
+		},
+		{
+			name: "everything checked prints a bare OK", followUps: goodItem,
+			answers: withAnswers(green, map[string]any{
+				"git rev-parse --verify " + tagSHA + "^{commit}": tagSHA + "\n",
+				"git rev-parse --verify " + tagSHA + "^{tree}":   devTree + "\n",
+			}),
+			extra:    []string{"-tag-commit", tagSHA, "-gated-tree", devTree},
 			wantCode: 0, wantOut: "release-check: OK\n",
+		},
+		{
+			name: "tag commit and tree from the environment", followUps: goodItem,
+			answers: withAnswers(green, map[string]any{
+				"git rev-parse --verify " + tagSHA + "^{commit}": tagSHA + "\n",
+				"git rev-parse --verify " + tagSHA + "^{tree}":   devTree + "\n",
+			}),
+			env:      map[string]string{"TAG_COMMIT": tagSHA, "GATED_TREE": devTree},
+			wantCode: 0, wantOut: "release-check: OK\n",
+		},
+		{
+			name: "tag commit from the environment without a gated tree", followUps: goodItem,
+			extra: []string{"-skip-ci"}, env: map[string]string{"TAG_COMMIT": tagSHA},
+			wantCode: 1, wantErrHas: []string{"gated tree unknown"},
+		},
+		{
+			name: "gated tree alone does not count as a tag check", followUps: goodItem,
+			extra: []string{"-skip-ci", "-gated-tree", devTree}, wantCode: 0,
+			wantOut: "release-check: OK (CI check skipped; tag tree not checked)\n",
+		},
+		{
+			name: "positional argument", followUps: goodItem, extra: []string{"-skip-ci", "stray"},
+			wantCode: 2, wantErrHas: []string{"unexpected argument \"stray\""},
 		},
 		{
 			name: "red CI fails", followUps: goodItem, answers: red,
@@ -69,7 +105,7 @@ func TestRun(t *testing.T) {
 			},
 		},
 		{
-			name: "tag commit without gated tree", followUps: goodItem, extra: []string{"-skip-ci", "-tag-commit", "c000000000000000000000000000000000000003"},
+			name: "tag commit without gated tree", followUps: goodItem, extra: []string{"-skip-ci", "-tag-commit", tagSHA},
 			wantCode: 1, wantErrHas: []string{"gated tree unknown"},
 		},
 		{
@@ -82,7 +118,7 @@ func TestRun(t *testing.T) {
 			t.Parallel()
 			args := append(writeDocs(t, tt.followUps, tt.known, tt.changelog), tt.extra...)
 			var out, errOut bytes.Buffer
-			code := run(t.Context(), args, &out, &errOut, fakeRun(tt.answers))
+			code := run(t.Context(), args, func(k string) string { return tt.env[k] }, &out, &errOut, fakeRun(tt.answers))
 			if code != tt.wantCode {
 				t.Fatalf("exit code = %d, want %d; stdout %q stderr %q", code, tt.wantCode, out.String(), errOut.String())
 			}
@@ -109,8 +145,21 @@ func TestRun(t *testing.T) {
 func TestRunMissingFile(t *testing.T) {
 	t.Parallel()
 	var out, errOut bytes.Buffer
-	code := run(t.Context(), []string{"-skip-ci", "-follow-ups", filepath.Join(t.TempDir(), "none.md")}, &out, &errOut, fakeRun(nil))
-	if code != 1 || !strings.Contains(errOut.String(), "release-check: FAIL: cannot read") {
+	code := run(t.Context(), []string{"-skip-ci", "-follow-ups", filepath.Join(t.TempDir(), "none.md")}, func(string) string { return "" }, &out, &errOut, fakeRun(nil))
+	if code != 1 || !strings.Contains(errOut.String(), "none.md") {
 		t.Errorf("code %d stderr %q", code, errOut.String())
 	}
+}
+
+const tagSHA = "c000000000000000000000000000000000000003"
+
+func withAnswers(base, extra map[string]any) map[string]any {
+	m := map[string]any{}
+	for k, v := range base {
+		m[k] = v
+	}
+	for k, v := range extra {
+		m[k] = v
+	}
+	return m
 }
