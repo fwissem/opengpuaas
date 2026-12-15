@@ -1882,7 +1882,9 @@ func (r *GPUReservationReconciler) recreateClaim(ctx context.Context, ga *v1alph
 	msg := fmt.Sprintf("claim %s is made again: %s", claim.Name, why)
 	logf.FromContext(ctx).Info("claim deleted to be made again under the whole-card marking and card health", "claim", claim.Name,
 		"namespace", claim.Namespace, "reason", why)
-	r.recorder.Event(ga, corev1.EventTypeNormal, eventClaimRecreated, msg)
+	// The claim is gone whatever becomes of the status write: the retry
+	// makes it again but would not record this.
+	r.actionEvent(ga, corev1.EventTypeNormal, eventClaimRecreated, "%s", msg)
 	r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, msg)
 	return nil
 }
