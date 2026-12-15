@@ -375,7 +375,9 @@ func TestExpiredReservationCountsUntilDeleted(t *testing.T) {
 	waitForAssignment(t, expired, "phase Expired", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseExpired
 	})
-	waitOverQuota(t, createAssignment(t, ns, "refused", time.Hour), "it holds 20Gi of 20Gi")
+	// A refusal is judged again at each reconcile, so the refused request
+	// could take the room the deletion frees before "admitted": it goes first.
+	releaseAssignment(t, waitOverQuota(t, createAssignment(t, ns, "refused", time.Hour), "it holds 20Gi of 20Gi"))
 
 	if err := k8sClient.Delete(testCtx(t), expired); err != nil {
 		t.Fatal(err)
