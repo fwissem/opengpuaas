@@ -2,6 +2,10 @@
 
 All notable changes to OpenGPUaaS. Versions follow the OLM bundle version in `hack/bundlegen/release.yaml`.
 
+## 0.3.0 (unreleased)
+
+Development of 0.3 opened.
+
 ## 0.2.1 (unreleased)
 
 Fixes and documentation after the full test of v0.2.0 on 14 Dec 2026. Upgrade from 0.2.0 is the image only: no manifest, CRD, RBAC or policy changes.
