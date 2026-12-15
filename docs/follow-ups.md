@@ -266,3 +266,7 @@ The Low findings of the Go-skill and security reviews of the settings preview (5
 ### Lesson from a flaky test (pull request 82)
 
 Tests that read the process-wide rejection counter right after a Failed status may read it one behind: the event buffer counts after the status write. Wait for the counter (`eventually`) or compare a delta taken after the buffer's flush, never a single read right after the status; check the other `counterValue` users in `internal/controller` for the same shape.
+
+## Nightly runs
+
+- **Nightly gate broken 2026-12-15: lab API down** [High, open, owner decision: no] The gate failed without a test name in 1 of 1 nightly runs on dev abcdef1. Recommendation: fix the gate or the build before the next feature merges.
