@@ -843,6 +843,27 @@ spec:
                       format: int32
                       minimum: 0
                       type: integer
+                    gpuStack:
+                      description: |-
+                        GPUStack is, while the GPU stack switch is on (the setting
+                        switchGPUStack), the step of the node's switch to whole cards or back
+                        (decision 90); absent when the switch is off or has nothing to do.
+                      enum:
+                      - DRAPluginOff
+                      - MIGOff
+                      - DevicePluginOn
+                      - WholeCards
+                      - DevicePluginOff
+                      - MIGRestore
+                      - DRAPluginOn
+                      type: string
+                    gpuStackMessage:
+                      description: |-
+                        GPUStackMessage says why the step does not go on: a step that waits
+                        longer than its bound, MIG Manager's failure, a claim still allocated
+                        on the node, a write refused. Absent while all goes well.
+                      maxLength: 1024
+                      type: string
                     lastEnd:
                       description: |-
                         LastEnd is, while Draining, when the last of them ends; absent when
@@ -2856,6 +2877,7 @@ rules:
   - get
   - list
   - watch
+  - patch
 - apiGroups:
   - ""
   resources:
@@ -3249,6 +3271,7 @@ data:
   protectedDeviceClasses: ""
   reservationCreationsPerHour: "30"
   reservationDurationFrom: Creation
+  switchGPUStack: "false"
   teamLabel: opengpuaas.io/team
   timedDefault.default: 72h
   timedDefault.gold: 72h
@@ -4723,6 +4746,90 @@ metadata:
     app.kubernetes.io/component: admission-policies
     app.kubernetes.io/name: opengpuaas
     app.kubernetes.io/part-of: opengpuaas
+  name: gpu-stack-node-writes
+  namespace: opengpuaas
+spec:
+  failurePolicy: Fail
+  matchConditions:
+  - expression: request.userInfo.username.startsWith("system:serviceaccount:")
+    name: is-a-service-account
+  matchConstraints:
+    resourceRules:
+    - apiGroups:
+      - ""
+      apiVersions:
+      - v1
+      operations:
+      - UPDATE
+      resources:
+      - nodes
+  validations:
+  - expression: '!variables.isController || ("opengpuaas.io/managed" in variables.oldLabels
+      && variables.oldLabels["opengpuaas.io/managed"] == "false") || "opengpuaas.io/gpu-stack"
+      in variables.oldLabels || variables.annotationKey in variables.oldAnnotations'
+    message: the GPU portal controller may write only nodes outside OpenGPUaaS or
+      those its GPU stack switch has marked
+    reason: Forbidden
+  - expression: |-
+      !variables.isController || (variables.newLabels.all(k, k in variables.labelKeys ||
+
+        (k in variables.oldLabels && variables.oldLabels[k] == variables.newLabels[k])) &&
+      variables.oldLabels.all(k, k in variables.labelKeys || k in variables.newLabels))
+    message: the GPU portal controller may change only the labels opengpuaas.io/gpu-stack,
+      nvidia.com/mig.config and nvidia.com/gpu.deploy.device-plugin of a node
+    reason: Forbidden
+  - expression: |-
+      !variables.isController || ((!("opengpuaas.io/gpu-stack" in variables.newLabels) || variables.newLabels["opengpuaas.io/gpu-stack"] == "whole") && (!("nvidia.com/gpu.deploy.device-plugin" in variables.newLabels) ||
+
+        variables.newLabels["nvidia.com/gpu.deploy.device-plugin"] in ["true", "false"] ||
+        ("nvidia.com/gpu.deploy.device-plugin" in variables.oldLabels &&
+          variables.oldLabels["nvidia.com/gpu.deploy.device-plugin"] == variables.newLabels["nvidia.com/gpu.deploy.device-plugin"])))
+    message: the GPU portal controller may set opengpuaas.io/gpu-stack only to whole
+      and nvidia.com/gpu.deploy.device-plugin only to true or false
+    reason: Forbidden
+  - expression: |-
+      !variables.isController || (variables.newAnnotations.all(k, k == variables.annotationKey ||
+
+        (k in variables.oldAnnotations && variables.oldAnnotations[k] == variables.newAnnotations[k])) &&
+      variables.oldAnnotations.all(k, k == variables.annotationKey || k in variables.newAnnotations))
+    message: the GPU portal controller may change only the annotation opengpuaas.io/saved-mig-config
+      of a node
+    reason: Forbidden
+  - expression: '!variables.isController || (object.spec == oldObject.spec && (has(object.metadata.finalizers)
+      ? object.metadata.finalizers : []) == (has(oldObject.metadata.finalizers) ?
+      oldObject.metadata.finalizers : []) && (has(object.metadata.ownerReferences)
+      ? object.metadata.ownerReferences : []) == (has(oldObject.metadata.ownerReferences)
+      ? oldObject.metadata.ownerReferences : []))'
+    message: the GPU portal controller may change nothing of a node but the GPU stack
+      switch's labels and annotation
+    reason: Forbidden
+  variables:
+  - expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
+    name: controllerServiceAccount
+  - expression: request.userInfo.username == variables.controllerServiceAccount
+    name: isController
+  - expression: '["opengpuaas.io/gpu-stack", "nvidia.com/mig.config", "nvidia.com/gpu.deploy.device-plugin"]'
+    name: labelKeys
+  - expression: '"opengpuaas.io/saved-mig-config"'
+    name: annotationKey
+  - expression: 'has(object.metadata.labels) ? object.metadata.labels : {}'
+    name: newLabels
+  - expression: 'has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}'
+    name: oldLabels
+  - expression: 'has(object.metadata.annotations) ? object.metadata.annotations :
+      {}'
+    name: newAnnotations
+  - expression: 'has(oldObject.metadata.annotations) ? oldObject.metadata.annotations
+      : {}'
+    name: oldAnnotations
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: gpupool-write-protection
   namespace: opengpuaas
 spec:
@@ -5523,6 +5630,51 @@ metadata:
     app.kubernetes.io/component: admission-policies
     app.kubernetes.io/name: opengpuaas
     app.kubernetes.io/part-of: opengpuaas
+  name: managed-label-protection
+  namespace: opengpuaas
+spec:
+  failurePolicy: Fail
+  matchConditions:
+  - expression: |-
+      (has(object.metadata.labels) && "opengpuaas.io/managed" in object.metadata.labels) != (has(oldObject.metadata.labels) && "opengpuaas.io/managed" in oldObject.metadata.labels) || (has(object.metadata.labels) && "opengpuaas.io/managed" in object.metadata.labels &&
+
+        object.metadata.labels["opengpuaas.io/managed"] != oldObject.metadata.labels["opengpuaas.io/managed"])
+    name: managed-label-changes
+  matchConstraints:
+    resourceRules:
+    - apiGroups:
+      - ""
+      apiVersions:
+      - v1
+      operations:
+      - UPDATE
+      resources:
+      - nodes
+  validations:
+  - expression: '!variables.isNode'
+    message: 'a node may not add, change or remove its label opengpuaas.io/managed:
+      only an administrator takes a node out of OpenGPUaaS or brings it back'
+    reason: Forbidden
+  - expression: '!variables.isServiceAccount || request.userInfo.username in variables.allowedServiceAccounts'
+    message: 'a ServiceAccount may not add, change or remove the node label opengpuaas.io/managed:
+      only an administrator takes a node out of OpenGPUaaS or brings it back'
+    reason: Forbidden
+  variables:
+  - expression: '[]'
+    name: allowedServiceAccounts
+  - expression: request.userInfo.username.startsWith("system:node:") || (has(request.userInfo.groups)
+      && "system:nodes" in request.userInfo.groups)
+    name: isNode
+  - expression: request.userInfo.username.startsWith("system:serviceaccount:")
+    name: isServiceAccount
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: namespace-label-fence
   namespace: opengpuaas
 spec:
@@ -5881,6 +6033,20 @@ metadata:
     app.kubernetes.io/component: admission-policies
     app.kubernetes.io/name: opengpuaas
     app.kubernetes.io/part-of: opengpuaas
+  name: gpu-stack-node-writes
+  namespace: opengpuaas
+spec:
+  policyName: gpu-stack-node-writes
+  validationActions:
+  - Deny
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: gpupool-write-protection
   namespace: opengpuaas
 spec:
@@ -6062,6 +6228,20 @@ metadata:
   namespace: opengpuaas
 spec:
   policyName: gpuusagerecord-write-protection
+  validationActions:
+  - Deny
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: managed-label-protection
+  namespace: opengpuaas
+spec:
+  policyName: managed-label-protection
   validationActions:
   - Deny
 ---

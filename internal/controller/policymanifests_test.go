@@ -57,6 +57,10 @@ var policySettings = map[string][]string{
 	// Decision 24: the three label keys a portal token may change.
 	"namespace-label-fence": fenceKeys,
 	"unmanaged-node-claims": nil,
+	// Decision 90: the GPU stack switch's node writes, and who may write
+	// opengpuaas.io/managed.
+	"gpu-stack-node-writes":    {"controllerServiceAccount"},
+	"managed-label-protection": {"allowedServiceAccounts"},
 }
 
 // fenceKeys are the literal label keys of namespace-label-fence, each named
@@ -176,6 +180,8 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 		// The GPU Operator device plugin's names, refused in team
 		// namespaces by default (C3-1, decision 55).
 		"devicePluginResourceNames": `["nvidia.com/gpu", "nvidia.com/gpu.shared", "nvidia.com/mig-*"]`,
+		// No ServiceAccount may write opengpuaas.io/managed (decision 90).
+		"allowedServiceAccounts": "[]",
 	}
 	// The values the parameter ConfigMap must have.
 	param := map[string]string{
@@ -196,6 +202,8 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 		// The MIG mode (decision 26): Static, the default, unacknowledged.
 		inventory.ParamMIGMode:                          string(inventory.ModeStatic),
 		inventory.ParamMIGTechnologyPreviewAcknowledged: "false",
+		// The GPU stack switch (decision 90): off, the phases only published.
+		"switchGPUStack": "false", // pools.ParamSwitchGPUStack (pools is a list here)
 		// The service levels of the install: the level key and the three
 		// levels, each 72h by default and 720h at most.
 		teams.ParamLevelLabel: teams.DefaultLevelKey,

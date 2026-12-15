@@ -234,6 +234,10 @@ type OpenGPUaaSSpec struct {
 	// +optional
 	MaintenanceWebhook OpenGPUaaSMaintenanceWebhook `json:"maintenanceWebhook,omitempty"`
 
+	// UnmanagedNodes configures the nodes outside OpenGPUaaS (feature F13).
+	// +optional
+	UnmanagedNodes OpenGPUaaSUnmanagedNodes `json:"unmanagedNodes,omitempty"`
+
 	// Resources override the requests and limits of each component.
 	// +optional
 	Resources OpenGPUaaSResources `json:"resources,omitempty"`
@@ -660,6 +664,22 @@ type OpenGPUaaSMaintenanceWebhook struct {
 	// +kubebuilder:validation:MaxLength=253
 	// +kubebuilder:validation:Pattern=`^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$`
 	Secret string `json:"secret,omitempty"`
+}
+
+// OpenGPUaaSUnmanagedNodes configures the nodes labelled
+// opengpuaas.io/managed=false (F13).
+type OpenGPUaaSUnmanagedNodes struct {
+	// SwitchGPUStack lets the controller switch the GPU stack of such a node
+	// once no reservation is left on it, on the classic route: the DRA
+	// driver's kubelet plugin off (label opengpuaas.io/gpu-stack=whole, which
+	// its DaemonSet's node affinity must exclude), MIG off
+	// (nvidia.com/mig.config=all-disabled, the layout saved) and the device
+	// plugin on; and back, in the reverse order, when the label goes and no
+	// pod uses nvidia.com/gpu there (decision 90). The operator writes it
+	// into the policy parameters (key switchGPUStack), which the controller
+	// reads live. False (the default): the phases are only published.
+	// +optional
+	SwitchGPUStack bool `json:"switchGPUStack,omitempty"`
 }
 
 // OpenGPUaaSResources override the requests and limits per component.

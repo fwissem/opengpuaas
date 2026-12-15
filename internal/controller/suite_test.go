@@ -240,6 +240,8 @@ func run(m *testing.M) int {
 	// Short, so TestPreemptedNodeFlagged waits seconds for the recheck;
 	// written once, before any manager reads it.
 	nodeRecheck = 2 * time.Second
+	// Short, so TestGPUStackSwitch's waits take seconds.
+	gpuStackPoll = time.Second
 
 	// The controller acts as its ServiceAccount, as it does in a cluster, so
 	// its ClusterRole and the controller-restrictions policies apply to it.
@@ -578,6 +580,8 @@ var policyNames = []string{
 	"controller-restrictions-quotas",
 	"namespace-label-fence",
 	"unmanaged-node-claims",
+	"gpu-stack-node-writes",
+	"managed-label-protection",
 }
 
 // policyParamsKey is the ConfigMap of policyParamsName, where the suite's
@@ -826,6 +830,10 @@ func waitForEnforcement(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
+	kubelet, err := impersonatingClient(nodeIdentity)
+	if err != nil {
+		return err
+	}
 	// A pod with the allocation pod's name shape, to evict. The name is
 	// reserved (pod-access-protection): the control-plane stand-in creates it.
 	controlPlane, err := impersonatingClient(kubernetesIdentity)
@@ -1011,6 +1019,12 @@ func waitForEnforcement(ctx context.Context) (err error) {
 			c.Status.Allocation = onNode(c, "other.example.com", outsideNode.Name, "d")
 			return controlPlane.Status().Update(ctx, c, client.DryRunAll)
 		}, unmanagedNodeDenial},
+		{"gpu-stack-node-writes", func(ctx context.Context) error {
+			return patchNodeAs(ctx, controller, outsideNode.Name, map[string]any{"example.com/other": "x"}, nil, client.DryRunAll)
+		}, stackLabelDenial},
+		{"managed-label-protection", func(ctx context.Context) error {
+			return patchNodeAs(ctx, kubelet, outsideNode.Name, map[string]any{v1alpha1.LabelManaged: nil}, nil, client.DryRunAll)
+		}, managedNodeDenial},
 	}
 	if len(probes) != len(policyNames) {
 		return fmt.Errorf("%d probes for %d policies", len(probes), len(policyNames))

@@ -142,6 +142,19 @@ type SizesPublisher struct {
 	// unmanaged are this pass's nodes outside OpenGPUaaS (unmanagedNodes),
 	// nil when unknown, dropped when the pass ends.
 	unmanaged map[string]bool
+	// passSlices are this pass's ResourceSlices, for the GPU stack switch,
+	// dropped when the pass ends.
+	passSlices []resourcev1.ResourceSlice
+	// gpuStackOn gives the setting switchGPUStack (the TeamPublisher's); nil:
+	// off. stackWaits are, by node, the switch's current waits, migWritten
+	// the nodes whose nvidia.com/mig.config the switch wrote and whose
+	// state has not left success since; stopStackPoll stops the refresh
+	// armed while a switch waits (decision 90). Only the publish loop uses
+	// them.
+	gpuStackOn    func() bool
+	stackWaits    map[string]stackWait
+	migWritten    map[string]bool
+	stopStackPoll func()
 	// stopWake stops the one-shot refresh armed at the earliest future
 	// maintenance date (wakeAtMaintenance).
 	stopWake func()
@@ -451,7 +464,8 @@ func (p *SizesPublisher) publish(ctx context.Context) error {
 	var assignments v1alpha1.GPUReservationList
 	// The set is this pass's only: kept until the next one it would be a
 	// second copy of every reservation for nothing (F3).
-	defer func() { p.reservations, p.reservationsKnown, p.unmanaged = nil, false, nil }()
+	defer func() { p.reservations, p.reservationsKnown, p.unmanaged, p.passSlices = nil, false, nil, nil }()
+	p.passSlices = sl
 	listed := p.reader.List(ctx, &assignments)
 	if listed != nil {
 		logf.FromContext(ctx).Error(listed, "list assignments for the queue length metric and status.maintenance")

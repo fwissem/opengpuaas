@@ -103,10 +103,14 @@ rules:
   # metadata only, by name or by that label selector, and caches the
   # metadata of the labelled nodes only; the right itself reads the whole
   # Node (addresses, node info, images, labels, annotations), which RBAC
-  # cannot narrow. No credential is in a Node.
+  # cannot narrow. No credential is in a Node. Patch: the GPU stack switch
+  # of the nodes outside OpenGPUaaS (decision 90), off unless the setting
+  # switchGPUStack is on; RBAC cannot narrow it either, so the policy
+  # gpu-stack-node-writes admits only its three labels and one annotation,
+  # on those nodes only.
   - apiGroups: [""]
     resources: ["nodes"]
-    verbs: ["get", "list", "watch"]
+    verbs: ["get", "list", "watch", "patch"]
   # Record events on assignments, for example when one is flagged as expired,
   # and on a GPU node whose driver publishes no device.
   - apiGroups: [""]

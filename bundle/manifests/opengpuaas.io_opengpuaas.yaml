@@ -896,6 +896,23 @@ spec:
                   refused: the platform sets such labels on every namespace.
                 maxLength: 317
                 type: string
+              unmanagedNodes:
+                description: UnmanagedNodes configures the nodes outside OpenGPUaaS
+                  (feature F13).
+                properties:
+                  switchGPUStack:
+                    description: |-
+                      SwitchGPUStack lets the controller switch the GPU stack of such a node
+                      once no reservation is left on it, on the classic route: the DRA
+                      driver's kubelet plugin off (label opengpuaas.io/gpu-stack=whole, which
+                      its DaemonSet's node affinity must exclude), MIG off
+                      (nvidia.com/mig.config=all-disabled, the layout saved) and the device
+                      plugin on; and back, in the reverse order, when the label goes and no
+                      pod uses nvidia.com/gpu there (decision 90). The operator writes it
+                      into the policy parameters (key switchGPUStack), which the controller
+                      reads live. False (the default): the phases are only published.
+                    type: boolean
+                type: object
             required:
             - pools
             type: object
@@ -1773,6 +1790,23 @@ spec:
                       refused: the platform sets such labels on every namespace.
                     maxLength: 317
                     type: string
+                  unmanagedNodes:
+                    description: UnmanagedNodes configures the nodes outside OpenGPUaaS
+                      (feature F13).
+                    properties:
+                      switchGPUStack:
+                        description: |-
+                          SwitchGPUStack lets the controller switch the GPU stack of such a node
+                          once no reservation is left on it, on the classic route: the DRA
+                          driver's kubelet plugin off (label opengpuaas.io/gpu-stack=whole, which
+                          its DaemonSet's node affinity must exclude), MIG off
+                          (nvidia.com/mig.config=all-disabled, the layout saved) and the device
+                          plugin on; and back, in the reverse order, when the label goes and no
+                          pod uses nvidia.com/gpu there (decision 90). The operator writes it
+                          into the policy parameters (key switchGPUStack), which the controller
+                          reads live. False (the default): the phases are only published.
+                        type: boolean
+                    type: object
                 required:
                 - pools
                 type: object

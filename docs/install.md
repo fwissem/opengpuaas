@@ -134,6 +134,29 @@ oc get gpupools -o custom-columns=POOL:.metadata.name,MODE:.status.migMode,SIZES
 
 A pool whose driver publishes dynamic MIG on a cluster set to Static (or the reverse) carries the condition `MIGModeMismatch` and takes no new reservation until the setting or the driver is aligned; nothing running is stopped.
 
+### Nodes outside OpenGPUaaS: the GPU stack switch (optional, classic route)
+
+A node labelled `opengpuaas.io/managed=false` leaves every pool. With the GPU stack switch on, the controller also turns its cards into whole GPUs for other applications once no reservation is left on it, and back when the label goes (decision 90): DRA kubelet plugin off, MIG off, device plugin on, and the reverse. The switch is off by default; off, nothing is written on any node. Turn it on only on the classic route, after these two steps:
+
+1. **The DRA plugin leaves a switched node.** Install (or upgrade) the NVIDIA DRA driver's kubelet plugin DaemonSet with this node affinity, added to every `nodeSelectorTerms` entry it already has (the terms are ORed, the expressions of one term ANDed), for instance through the Helm chart's kubelet plugin affinity value:
+
+   ```yaml
+   affinity:
+     nodeAffinity:
+       requiredDuringSchedulingIgnoredDuringExecution:
+         nodeSelectorTerms:
+           - matchExpressions:
+               - key: opengpuaas.io/gpu-stack
+                 operator: NotIn
+                 values: [whole]
+               # ... the expressions the chart already sets, in the same term
+   ```
+
+   Check it: `oc -n <driver namespace> get daemonset <the driver's kubelet plugin DaemonSet> -o jsonpath='{.spec.template.spec.affinity}'`. Without it the switch stops at its first step (`gpuStack: DRAPluginOff`, a `GPUStackStuck` event after 10 minutes) and never turns the device plugin on.
+2. **The device plugin follows its node label.** The GPU Operator's device plugin must run where `nvidia.com/gpu.deploy.device-plugin=true` (the ClusterPolicy's `devicePlugin.enabled: true`), with that label set to `false` on the pool nodes and in their MachineSets' node template (decision 55, above): the switch sets it to `true` on a switched node only.
+
+Then turn it on: `spec.unmanagedNodes.switchGPUStack: true` with the operator, or the key `switchGPUStack: "true"` of the parameter ConfigMap `opengpuaas-policy-params` with Kustomize (the example overlay shows the patch). The controller reads it at once; no restart. Follow a node in its pools' status, `oc get gpupools -o jsonpath='{range .items[*].status.unmanagedNodes[*]}{.node} {.phase} {.gpuStack} {.gpuStackMessage}{"\n"}{end}'`, and in its events (`GPUStackSwitch`, `GPUStackStuck`). On a cloud VM that cannot reset a GPU, MIG Manager reboots the node once each way. After the way back the DRA plugin may publish no slice until its pod is restarted ([known-issues.md](known-issues.md#empty-resourceslice-on-a-new-node)): the node's entry then says so after 15 minutes. Only an administrator may write `opengpuaas.io/managed`: the policy `managed-label-protection` refuses it to the node itself and to every ServiceAccount (an overlay may list one in its `allowedServiceAccounts`).
+
 ## Preflight
 
 ```sh
