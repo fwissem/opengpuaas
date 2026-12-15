@@ -62,9 +62,12 @@ make build-operator # build bin/operator
 make e2e       # end-to-end tests against the cluster in KUBECONFIG, on static MIG (E2E_TAGS=e2e)
                # E2E_PARALLEL=4 (default) runs that many t.Parallel() scenarios at once, after the serial ones
 make e2e-dynamic # the whole suite on dynamic MIG (switches the cluster with make sim-mode, then back to static)
+make release-check # gate before a tag (see below); SKIP_CI=1 offline
 ```
 
 While the suite runs, no assignment from outside it (a demo assignment, a leftover) may sit on the simulated second pool `gpu-b.example.com`: it has one card, and the scenarios that need it free fail at once, naming the claim that holds it.
+
+`make release-check` is the gate before a tag. It fails, one line per reason, while an item of [docs/follow-ups.md](docs/follow-ups.md) rated above Low is open, while an entry of [docs/known-issues.md](docs/known-issues.md) or of the CHANGELOG "Known limits" rated above Low does not say it is accepted by the owner, when no completed `verify` run exists for the tree of the `dev` head (that workflow does not run on pushes to `dev`, so the run is found by tree, and a docs-only head needs a `workflow_dispatch` run), or, with `TAG_COMMIT=<sha> GATED_TREE=<tree id>`, when the commit to tag has another tree than the one the gates ran on. `SKIP_CI=1` skips the CI check for an offline run. The checks need `git`, and the CI one needs `gh`; the item format that keeps `docs/follow-ups.md` parseable is written at the top of that file, and a unit test fails when the file stops following it.
 
 `make help` lists all targets. The image repository used by the project is `quay.io/fer_wissem/opengpuaas`.
 

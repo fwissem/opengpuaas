@@ -213,12 +213,19 @@ func consumerPod(ns, name, claim string) *corev1.Pod {
 // client does not read.
 func clientset(t *testing.T) kubernetes.Interface {
 	t.Helper()
+	return clientsetWithTimeout(t, 30*time.Second)
+}
+
+// clientsetWithTimeout is clientset with the given http.Client timeout; 0 means
+// none, which a watch needs (the timeout would end it), bounded by its context.
+func clientsetWithTimeout(t *testing.T, timeout time.Duration) kubernetes.Interface {
+	t.Helper()
 	rules := clientcmd.NewDefaultClientConfigLoadingRules()
 	cfg, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, &clientcmd.ConfigOverrides{}).ClientConfig()
 	if err != nil {
 		t.Fatalf("load kubeconfig: %v", err)
 	}
-	cfg.Timeout = 30 * time.Second
+	cfg.Timeout = timeout
 	cs, err := kubernetes.NewForConfig(cfg)
 	if err != nil {
 		t.Fatalf("build clientset: %v", err)

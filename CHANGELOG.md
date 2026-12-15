@@ -188,9 +188,6 @@ Static MIG is the default; Dynamic MIG is a Technology Preview. Everything below
 - Audit M1, the rest: a "Reclaim now" mark is bounded by the controller's clock plus two minutes, accepted by the owner (13 Dec 2026).
 - The image is built with Go 1.27.4 (one Medium and five Low Go advisories, fixed in 1.27.5): accepted by the owner for v0.2.0 until Red Hat ships the 1.27.5 build image; see docs/known-issues.md.
 - Decisions parked for the owner that affect users, each with a safe default in the code: strict first-in-first-out in whole-card pools (today the oldest request that fits goes first); billing continues while a card is unhealthy; maintenance warnings are shown with a text to copy and are not mailed.
-- Audit M1, the rest: a "Reclaim now" mark dated in the future counts (only an administrator can write the mark).
-- Audit M2: a Lifetime request that is released or expires while pending is not closed with the reason in the trail, and the controller and the portal disagree on approving during the Expired grace (the portal refuses).
-- Audit M3: after a missed close during a billing store outage, a reservation placed again can have the gap billed as held.
 - Idle release is on by default but does nothing until an activity source is set (`--activity-source` is `none` by default).
 - The open Medium and Low findings of the reviews are in [docs/follow-ups.md](docs/follow-ups.md).
 - The known upstream issues of the NVIDIA stack, and the Low findings not fixed in 0.2 with what to do, are in [docs/known-issues.md](docs/known-issues.md).
