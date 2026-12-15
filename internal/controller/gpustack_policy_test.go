@@ -62,8 +62,12 @@ func TestPolicyGPUStackNodeWrites(t *testing.T) {
 
 	controller := clientAs(t, controllerIdentity)
 	dry := client.DryRunAll
-	labels := func(c client.Client, node string, l map[string]any) error { return patchNodeAs(ctx, c, node, l, nil, dry) }
-	notes := func(c client.Client, node string, a map[string]any) error { return patchNodeAs(ctx, c, node, nil, a, dry) }
+	labels := func(c client.Client, node string, l map[string]any) error {
+		return patchNodeAs(ctx, c, node, l, nil, dry)
+	}
+	notes := func(c client.Client, node string, a map[string]any) error {
+		return patchNodeAs(ctx, c, node, nil, a, dry)
+	}
 
 	// Add, change and remove of each key by the controller, on each kind of node it may write.
 	for _, node := range []string{outside, marked, annotated.Name} {
