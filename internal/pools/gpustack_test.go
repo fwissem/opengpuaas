@@ -1,0 +1,305 @@
+package pools
+
+import (
+	"maps"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+)
+
+// stackNode builds the labels and annotations of a node; a value "-" in
+// annotations is the saved layout "" (the node had no nvidia.com/mig.config).
+func stackNode(labels map[string]string, saved string) GPUStackNode {
+	n := GPUStackNode{Labels: labels, Annotations: map[string]string{}}
+	switch saved {
+	case "":
+	case "-":
+		n.Annotations[v1alpha1.AnnotationSavedMIGConfig] = ""
+	default:
+		n.Annotations[v1alpha1.AnnotationSavedMIGConfig] = saved
+	}
+	return n
+}
+
+// moveString renders a move's writes for comparison: key=value, key- for a
+// removal, annotations after "|".
+func moveString(m GPUStackMove) string {
+	render := func(w map[string]*string) string {
+		var out []string
+		for _, k := range slices.Sorted(maps.Keys(w)) {
+			if w[k] == nil {
+				out = append(out, k+"-")
+			} else {
+				out = append(out, k+"="+*w[k])
+			}
+		}
+		return strings.Join(out, ",")
+	}
+	s := render(m.Labels)
+	if len(m.Annotations) > 0 {
+		s += "|" + render(m.Annotations)
+	}
+	return s
+}
+
+const (
+	stack   = v1alpha1.LabelGPUStack
+	mig     = v1alpha1.LabelMIGConfig
+	state   = v1alpha1.LabelMIGConfigState
+	plugin  = v1alpha1.LabelDevicePlugin
+	saveKey = v1alpha1.AnnotationSavedMIGConfig
+)
+
+// TestGPUStackOut walks the switch to whole cards one observation at a time:
+// each step writes, or waits, and never turns the device plugin on while a
+// slice names the node or a claim is allocated there (decision 90).
+func TestGPUStackOut(t *testing.T) {
+	tests := []struct {
+		name        string
+		node        GPUStackNode
+		wantStep    v1alpha1.GPUStackStep
+		wantWrites  string
+		wantWait    bool
+		wantProblem string
+	}{
+		{name: "first step takes the dra plugin off",
+			node:     stackNode(map[string]string{mig: "all-3g.40gb", state: "success", plugin: "false"}, ""),
+			wantStep: v1alpha1.GPUStackDRAPluginOff, wantWrites: stack + "=whole"},
+		{name: "waits while a slice names the node",
+			node:     withSlices(stackNode(map[string]string{stack: "whole", mig: "all-3g.40gb", state: "success"}, "")),
+			wantStep: v1alpha1.GPUStackDRAPluginOff, wantWait: true},
+		{name: "saves the layout and disables mig together",
+			node:     stackNode(map[string]string{stack: "whole", mig: "all-3g.40gb", state: "success"}, ""),
+			wantStep: v1alpha1.GPUStackMIGOff, wantWrites: mig + "=all-disabled|" + saveKey + "=all-3g.40gb"},
+		{name: "a node with no layout saves an empty one",
+			node:     stackNode(map[string]string{stack: "whole"}, ""),
+			wantStep: v1alpha1.GPUStackMIGOff, wantWrites: mig + "=all-disabled|" + saveKey + "="},
+		{name: "a saved layout is never saved again",
+			node:     stackNode(map[string]string{stack: "whole", mig: "all-1g.10gb", state: "success"}, "all-3g.40gb"),
+			wantStep: v1alpha1.GPUStackMIGOff, wantWrites: mig + "=all-disabled"},
+		{name: "waits for mig manager",
+			node:     stackNode(map[string]string{stack: "whole", mig: "all-disabled", state: "pending"}, "all-3g.40gb"),
+			wantStep: v1alpha1.GPUStackMIGOff, wantWait: true},
+		{name: "a success from before the write is not taken",
+			node:     stale(stackNode(map[string]string{stack: "whole", mig: "all-disabled", state: "success"}, "all-3g.40gb")),
+			wantStep: v1alpha1.GPUStackMIGOff, wantWait: true},
+		{name: "mig manager failed stops the switch",
+			node:     stackNode(map[string]string{stack: "whole", mig: "all-disabled", state: "failed"}, "all-3g.40gb"),
+			wantStep: v1alpha1.GPUStackMIGOff, wantWait: true, wantProblem: "MIG Manager"},
+		{name: "device plugin on once mig is off and no slice is left",
+			node:     stackNode(map[string]string{stack: "whole", mig: "all-disabled", state: "success", plugin: "false"}, "all-3g.40gb"),
+			wantStep: v1alpha1.GPUStackDevicePluginOn, wantWrites: plugin + "=true"},
+		{name: "waits until the node advertises whole gpus",
+			node:     stackNode(map[string]string{stack: "whole", mig: "all-disabled", state: "success", plugin: "true"}, "all-3g.40gb"),
+			wantStep: v1alpha1.GPUStackDevicePluginOn, wantWait: true},
+		{name: "done",
+			node:     withGPUs(stackNode(map[string]string{stack: "whole", mig: "all-disabled", state: "success", plugin: "true"}, "all-3g.40gb")),
+			wantStep: v1alpha1.GPUStackWholeCards},
+		{name: "a claim on the node holds the first step",
+			node:     withClaims(stackNode(map[string]string{mig: "all-3g.40gb", state: "success"}, "")),
+			wantStep: v1alpha1.GPUStackDRAPluginOff, wantWait: true, wantProblem: "allocated"},
+		{name: "a claim on the node holds mig off",
+			node:     withClaims(stackNode(map[string]string{stack: "whole", mig: "all-3g.40gb", state: "success"}, "")),
+			wantStep: v1alpha1.GPUStackMIGOff, wantWait: true, wantProblem: "allocated"},
+		{name: "a claim on the node holds the device plugin",
+			node:     withClaims(stackNode(map[string]string{stack: "whole", mig: "all-disabled", state: "success"}, "all-3g.40gb")),
+			wantStep: v1alpha1.GPUStackDevicePluginOn, wantWait: true, wantProblem: "allocated"},
+		{name: "both stacks seen on the node is reported",
+			node:     withGPUs(withSlices(stackNode(map[string]string{stack: "whole", plugin: "true"}, ""))),
+			wantStep: v1alpha1.GPUStackDRAPluginOff, wantWait: true, wantProblem: "both"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := GPUStackOut(tt.node)
+			checkMove(t, got, tt.wantStep, tt.wantWrites, tt.wantWait, tt.wantProblem)
+			if got.Labels[plugin] != nil && *got.Labels[plugin] == "true" && (tt.node.Slices || tt.node.Claims) {
+				t.Errorf("the device plugin turned on while a slice or a claim is on the node")
+			}
+		})
+	}
+}
+
+// TestGPUStackBack walks the switch back: device plugin off, layout
+// restored, DRA plugin back, annotation removed; never the DRA plugin back
+// while the device plugin is on (decision 90).
+func TestGPUStackBack(t *testing.T) {
+	tests := []struct {
+		name        string
+		node        GPUStackNode
+		wantStep    v1alpha1.GPUStackStep
+		wantWrites  string
+		wantWait    bool
+		wantProblem string
+	}{
+		{name: "first the device plugin off",
+			node:     withGPUs(stackNode(map[string]string{stack: "whole", mig: "all-disabled", state: "success", plugin: "true"}, "all-3g.40gb")),
+			wantStep: v1alpha1.GPUStackDevicePluginOff, wantWrites: plugin + "=false"},
+		{name: "waits until no gpu is advertised",
+			node:     withGPUs(stackNode(map[string]string{stack: "whole", mig: "all-disabled", state: "success", plugin: "false"}, "all-3g.40gb")),
+			wantStep: v1alpha1.GPUStackDevicePluginOff, wantWait: true},
+		{name: "restores the saved layout",
+			node:     stackNode(map[string]string{stack: "whole", mig: "all-disabled", state: "success", plugin: "false"}, "all-3g.40gb"),
+			wantStep: v1alpha1.GPUStackMIGRestore, wantWrites: mig + "=all-3g.40gb"},
+		{name: "an empty saved layout removes the label",
+			node:     stackNode(map[string]string{stack: "whole", mig: "all-disabled", state: "success", plugin: "false"}, "-"),
+			wantStep: v1alpha1.GPUStackMIGRestore, wantWrites: mig + "-"},
+		{name: "waits for mig manager",
+			node:     stackNode(map[string]string{stack: "whole", mig: "all-3g.40gb", state: "rebooting", plugin: "false"}, "all-3g.40gb"),
+			wantStep: v1alpha1.GPUStackMIGRestore, wantWait: true},
+		{name: "a success from before the restore is not taken",
+			node:     stale(stackNode(map[string]string{stack: "whole", mig: "all-3g.40gb", state: "success", plugin: "false"}, "all-3g.40gb")),
+			wantStep: v1alpha1.GPUStackMIGRestore, wantWait: true},
+		{name: "mig manager failed stops the way back",
+			node:     stackNode(map[string]string{stack: "whole", mig: "all-3g.40gb", state: "failed", plugin: "false"}, "all-3g.40gb"),
+			wantStep: v1alpha1.GPUStackMIGRestore, wantWait: true, wantProblem: "MIG Manager"},
+		{name: "the dra plugin back",
+			node:     stackNode(map[string]string{stack: "whole", mig: "all-3g.40gb", state: "success", plugin: "false"}, "all-3g.40gb"),
+			wantStep: v1alpha1.GPUStackDRAPluginOn, wantWrites: stack + "-"},
+		{name: "no layout saved: the dra plugin back at once",
+			node:     stackNode(map[string]string{stack: "whole", mig: "all-3g.40gb", state: "success", plugin: "false"}, ""),
+			wantStep: v1alpha1.GPUStackDRAPluginOn, wantWrites: stack + "-"},
+		{name: "waits for the slices",
+			node:     stackNode(map[string]string{mig: "all-3g.40gb", state: "success", plugin: "false"}, "all-3g.40gb"),
+			wantStep: v1alpha1.GPUStackDRAPluginOn, wantWait: true},
+		{name: "slices back: the annotation goes",
+			node:     withSlices(stackNode(map[string]string{mig: "all-3g.40gb", state: "success", plugin: "false"}, "all-3g.40gb")),
+			wantStep: v1alpha1.GPUStackDRAPluginOn, wantWrites: "|" + saveKey + "-"},
+		{name: "nothing left: done",
+			node:     withSlices(stackNode(map[string]string{mig: "all-3g.40gb", state: "success", plugin: "false"}, "")),
+			wantStep: ""},
+		{name: "a node the switch stopped half way out comes back",
+			node:     withSlices(stackNode(map[string]string{stack: "whole", mig: "all-3g.40gb", state: "success"}, "")),
+			wantStep: v1alpha1.GPUStackDRAPluginOn, wantWrites: stack + "-"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := GPUStackBack(tt.node)
+			checkMove(t, got, tt.wantStep, tt.wantWrites, tt.wantWait, tt.wantProblem)
+			if w, ok := got.Labels[stack]; ok && w == nil && (tt.node.Labels[plugin] == "true" || tt.node.DevicePluginGPUs) {
+				t.Errorf("the DRA plugin came back while the device plugin is on")
+			}
+		})
+	}
+}
+
+// TestGPUStackResume: each observation decides alone (a restart resumes
+// from the labels), and a run of the moves applied to a node reaches the
+// end, out and back, in the order of the design.
+func TestGPUStackResume(t *testing.T) {
+	n := stackNode(map[string]string{mig: "all-3g.40gb", state: "success", plugin: "false"}, "")
+	n.Slices = true
+	apply := func(m GPUStackMove) {
+		for k, v := range m.Labels {
+			if v == nil {
+				delete(n.Labels, k)
+			} else {
+				n.Labels[k] = *v
+			}
+		}
+		for k, v := range m.Annotations {
+			if v == nil {
+				delete(n.Annotations, k)
+			} else {
+				n.Annotations[k] = *v
+			}
+		}
+	}
+	var steps []string
+	// The world: the DRA plugin leaves with the label, MIG Manager succeeds,
+	// the device plugin follows its label.
+	world := func() {
+		n.Slices = n.Labels[stack] != "whole"
+		n.DevicePluginGPUs = n.Labels[plugin] == "true"
+		n.Labels[state] = "success"
+	}
+	for range 20 {
+		m := GPUStackOut(n)
+		if m.Problem != "" {
+			t.Fatalf("out: problem %q", m.Problem)
+		}
+		steps = append(steps, string(m.Step)+":"+moveString(m))
+		if m.Step == v1alpha1.GPUStackWholeCards {
+			break
+		}
+		apply(m)
+		world()
+	}
+	for range 20 {
+		m := GPUStackBack(n)
+		if m.Problem != "" {
+			t.Fatalf("back: problem %q", m.Problem)
+		}
+		if m.Step == "" {
+			break
+		}
+		steps = append(steps, string(m.Step)+":"+moveString(m))
+		apply(m)
+		world()
+	}
+	want := []string{
+		"DRAPluginOff:" + stack + "=whole",
+		"MIGOff:" + mig + "=all-disabled|" + saveKey + "=all-3g.40gb",
+		"DevicePluginOn:" + plugin + "=true",
+		"WholeCards:",
+		"DevicePluginOff:" + plugin + "=false",
+		"MIGRestore:" + mig + "=all-3g.40gb",
+		"DRAPluginOn:" + stack + "-",
+		"DRAPluginOn:|" + saveKey + "-",
+	}
+	if strings.Join(steps, "\n") != strings.Join(want, "\n") {
+		t.Errorf("steps:\n%s\nwant:\n%s", strings.Join(steps, "\n"), strings.Join(want, "\n"))
+	}
+	if n.Labels[mig] != "all-3g.40gb" || n.Labels[plugin] != "false" || len(n.Annotations) != 0 || n.Labels[stack] != "" {
+		t.Errorf("node after the way back: labels %v, annotations %v", n.Labels, n.Annotations)
+	}
+}
+
+// TestGPUStackMarked: only a node the switch touched comes back through it.
+func TestGPUStackMarked(t *testing.T) {
+	if Marked(stackNode(map[string]string{plugin: "true"}, "")) {
+		t.Error("a node without the switch's label or annotation is marked")
+	}
+	if !Marked(stackNode(map[string]string{stack: "whole"}, "")) || !Marked(stackNode(nil, "-")) {
+		t.Error("the label or the annotation does not mark the node")
+	}
+}
+
+func TestParseSwitchGPUStack(t *testing.T) {
+	for in, want := range map[string]bool{"": false, "false": false, "true": true} {
+		if got, err := ParseSwitchGPUStack(in); err != nil || got != want {
+			t.Errorf("ParseSwitchGPUStack(%q) = %v, %v; want %v", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"True", "on", "yes"} {
+		if _, err := ParseSwitchGPUStack(in); err == nil {
+			t.Errorf("ParseSwitchGPUStack(%q): no error", in)
+		}
+	}
+}
+
+func checkMove(t *testing.T, got GPUStackMove, step v1alpha1.GPUStackStep, writes string, wait bool, problem string) {
+	t.Helper()
+	if got.Step != step {
+		t.Errorf("step %q, want %q", got.Step, step)
+	}
+	if s := moveString(got); s != writes {
+		t.Errorf("writes %q, want %q", s, writes)
+	}
+	if got.Wait != wait {
+		t.Errorf("wait %v, want %v", got.Wait, wait)
+	}
+	done := got.Step == "" || got.Step == v1alpha1.GPUStackWholeCards
+	if got.Writes() && got.Wait || !got.Writes() && !got.Wait && !done {
+		t.Errorf("a move both waits and writes, or neither before the end: %+v", got)
+	}
+	if (problem == "") != (got.Problem == "") || !strings.Contains(got.Problem, problem) {
+		t.Errorf("problem %q, want one with %q", got.Problem, problem)
+	}
+}
+
+func withSlices(n GPUStackNode) GPUStackNode { n.Slices = true; return n }
+func withClaims(n GPUStackNode) GPUStackNode { n.Claims = true; return n }
+func withGPUs(n GPUStackNode) GPUStackNode   { n.DevicePluginGPUs = true; return n }
+func stale(n GPUStackNode) GPUStackNode      { n.StaleMIGState = true; return n }
