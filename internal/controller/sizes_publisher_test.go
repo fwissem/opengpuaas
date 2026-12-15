@@ -61,10 +61,11 @@ func TestSizesPublisherWatchBoundsInformerWait(t *testing.T) {
 	if ctx.Err() != nil || time.Since(start) > 5*time.Second {
 		t.Errorf("Watch took %s, want about the informer timeout", time.Since(start))
 	}
-	// The other four informers (device classes, claims, assignments, pools)
-	// got their handlers although the first one failed.
-	if got := c.handlers(); len(got) != 4 {
-		t.Errorf("handlers added for %v, want the four informers after the failing one", got)
+	// The other five informers (device classes, claims, assignments, the
+	// metadata of the nodes outside OpenGPUaaS, pools) got their handlers
+	// although the first one failed.
+	if got := c.handlers(); len(got) != 5 {
+		t.Errorf("handlers added for %v, want the five informers after the failing one", got)
 	}
 	// The real cache reports a sync that did not finish as a timeout error.
 	w := informerWatch{cache: c, timeout: 50 * time.Millisecond, resync: time.Minute}
