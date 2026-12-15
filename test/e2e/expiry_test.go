@@ -15,6 +15,7 @@ import (
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -336,6 +337,28 @@ func TestForcedStopCapsGracePeriod(t *testing.T) {
 		return slices.Contains(g.Status.Consumers, pod.Name)
 	})
 
+	// A pod listed as a consumer may not be bound or started yet (the
+	// scheduler writes reservedFor first), and the controller deletes such a
+	// pod at once, with no cap and no ForcedStop (expiry.go, `immediate`).
+	// Reclaim only a pod that runs on a node.
+	poll(t, 3*time.Minute, "the pod Running on a node", func(ctx context.Context) (bool, string) {
+		var p corev1.Pod
+		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), &p); err != nil {
+			return false, err.Error()
+		}
+		return p.Spec.NodeName != "" && p.Status.Phase == corev1.PodRunning, fmt.Sprintf("node %q, phase %s", p.Spec.NodeName, p.Status.Phase)
+	})
+	// Watch from before the Reclaim: the grace period is read from the first
+	// event that carries a deletionTimestamp, so a pod that goes quickly
+	// cannot slip between two polls.
+	wctx, wcancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer wcancel()
+	watcher, err := clientsetWithTimeout(t, 0).CoreV1().Pods(ns).Watch(wctx, metav1.ListOptions{FieldSelector: "metadata.name=" + pod.Name})
+	if err != nil {
+		t.Fatalf("watch the pod: %v", err)
+	}
+	defer watcher.Stop()
+
 	// Reclaim now, as the portal does: the mark, then the delete.
 	var cur v1alpha1.GPUReservation
 	if err := k8sClient.Get(opContext(t), client.ObjectKeyFromObject(ga), &cur); err != nil {
@@ -350,13 +373,29 @@ func TestForcedStopCapsGracePeriod(t *testing.T) {
 	if err := k8sClient.Delete(opContext(t), &cur); err != nil {
 		t.Fatalf("delete the reservation: %v", err)
 	}
-	poll(t, 2*time.Minute, "the pod deleted with the 60 s stop grace period", func(ctx context.Context) (bool, string) {
-		var p corev1.Pod
-		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), &p); err != nil {
-			return false, err.Error()
+	var grace *int64
+	for grace == nil {
+		ev, ok := <-watcher.ResultChan()
+		if !ok {
+			t.Fatal("the pod watch ended before the pod showed a deletionTimestamp")
 		}
-		return p.DeletionGracePeriodSeconds != nil && *p.DeletionGracePeriodSeconds == 60, fmt.Sprint(p.DeletionGracePeriodSeconds)
-	})
+		switch ev.Type {
+		case watch.Error:
+			t.Fatalf("the pod watch failed: %v", apierrors.FromObject(ev.Object))
+		case watch.Deleted:
+			// Gone with no terminating event seen: deleted at once, with no grace.
+			t.Fatal("pod deleted without a grace period: it was gone before any event showed a deletionTimestamp")
+		}
+		if p, isPod := ev.Object.(*corev1.Pod); isPod && p.DeletionTimestamp != nil {
+			grace = p.DeletionGracePeriodSeconds
+			if grace == nil {
+				t.Fatal("the pod is terminating without a deletionGracePeriodSeconds")
+			}
+		}
+	}
+	if *grace != 60 {
+		t.Errorf("the pod was deleted with a grace period of %d s, want the 60 s stop grace period", *grace)
+	}
 	poll(t, 3*time.Minute, "pod, claim and reservation gone", func(ctx context.Context) (bool, string) {
 		perr := k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), &corev1.Pod{})
 		cerr := k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: ga.Status.ClaimName}, &resourcev1.ResourceClaim{})
