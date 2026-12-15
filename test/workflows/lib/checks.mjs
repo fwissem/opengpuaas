@@ -54,10 +54,22 @@ const matches = (want, got) => (want instanceof RegExp ? want.test(got) : got ==
 // TOAST_LOG runs in every document before the page's own script. The portal
 // removes a result alert 8 s after it shows; a slow page can miss that window
 // between a click and the first read. The log keeps the text of each alert
-// element once; act() empties it in place before an action, so a message of an
-// earlier action cannot satisfy the check of a later one.
+// element once and is kept in sessionStorage (same tab), so it survives the
+// portal's live reload, which makes a new document. act() and goto() empty it
+// before they start, so a message of an earlier action cannot satisfy the check
+// of a later one.
 export const TOAST_LOG = () => {
-  const log = (window.__toasts = []);
+  const KEY = '__toasts';
+  let log = [];
+  try {
+    log = JSON.parse(sessionStorage.getItem(KEY) || '[]');
+  } catch { /* storage off: the log lives in this document only */ }
+  window.__toasts = log;
+  const save = () => {
+    try {
+      sessionStorage.setItem(KEY, JSON.stringify(log));
+    } catch { /* storage off */ }
+  };
   const logged = new WeakSet();
   const grab = () => {
     for (const e of document.querySelectorAll('#toasts .pf-v6-c-alert, [data-toast]')) {
@@ -65,6 +77,7 @@ export const TOAST_LOG = () => {
       if (t && !logged.has(e)) {
         logged.add(e);
         log.push(t);
+        save();
       }
     }
   };
@@ -238,6 +251,14 @@ export class Checker {
     this.must(false, `${what}: expected ${want} on the page, saw "${seen.join(' | ').slice(0, 160).replace(/\s+/g, ' ')}"`);
   }
 
+  // clearToasts empties the toast log (memory and sessionStorage) of this tab.
+  async clearToasts() {
+    await this.page.evaluate(() => {
+      if (window.__toasts) window.__toasts.length = 0;
+      try { sessionStorage.removeItem('__toasts'); } catch { /* storage off */ }
+    }).catch(() => {});
+  }
+
   async until(label, fn, { timeout = 120_000, every = 2000 } = {}) {
     this.step = label;
     const deadline = Date.now() + timeout;
@@ -262,6 +283,7 @@ export class Checker {
     this.allowed = new Set(expect);
     this.lastStatus = undefined;
     this.consoleExpected = null;
+    await this.clearToasts();
     await this.page.goto(new URL(p, this.base).href, { waitUntil: 'load' });
     await this.settle();
     if (p === '/namespaces' && expect.length === 0) await this.namespacesReady();
@@ -323,7 +345,7 @@ export class Checker {
     this.consoleExpected = console;
     const before = await this.look();
     const downloads = this.downloads;
-    await this.page.evaluate(() => { if (window.__toasts) window.__toasts.length = 0; }).catch(() => {});
+    await this.clearToasts();
     await fn();
     await this.settle();
     let after = await this.look();
