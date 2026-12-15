@@ -51,6 +51,21 @@ function snapshot([messages]) {
 
 const matches = (want, got) => (want instanceof RegExp ? want.test(got) : got === want);
 
+// TOAST_LOG runs in every document before the page's own script. The portal
+// removes a result alert 8 s after it shows; a slow page can miss that window
+// between a click and the first read. The log keeps each text it ever saw.
+export const TOAST_LOG = () => {
+  const log = (window.__toasts = []);
+  const grab = () => {
+    for (const e of document.querySelectorAll('#toasts .pf-v6-c-alert, [data-toast]')) {
+      const t = (e.textContent || '').replace(/\s+/g, ' ').trim();
+      if (t && !log.includes(t)) log.push(t);
+    }
+  };
+  new MutationObserver(grab).observe(document, { childList: true, subtree: true, characterData: true });
+  document.addEventListener('DOMContentLoaded', grab);
+};
+
 export class Checker {
   constructor({ page, base, axeSource, axeFail, journeyId, outDir, fixtures, relogin }) {
     this.page = page;
@@ -80,6 +95,7 @@ export class Checker {
   }
 
   attach(page) {
+    page.addInitScript(TOAST_LOG).catch(() => {});
     page.on('console', (m) => {
       // A failed resource is reported once, by the status check.
       if (m.type() !== 'error' || /^Failed to load resource/.test(m.text()) || !this.onPortal(page)) return;
@@ -196,6 +212,24 @@ export class Checker {
       await this.page.waitForTimeout(250);
     }
     this.must(false, `${what}: expected ${want} on the page, saw "${text.slice(0, 160).replace(/\s+/g, ' ')}"`);
+  }
+
+  // seeToast is see for the message after a write: it reads the live box and
+  // the log of every message this document showed, so a message that came and
+  // went before the first read is still found.
+  async seeToast(box, want, what, timeout = 10_000) {
+    const deadline = Date.now() + timeout;
+    let seen = [];
+    for (;;) {
+      const live = await box.first().innerText({ timeout: 1000 }).catch(() => '');
+      const logged = await this.page.evaluate(() => window.__toasts ?? []).catch(() => []);
+      seen = [live, ...logged];
+      const hit = seen.find((t) => (want instanceof RegExp ? want.test(t) : t.includes(want)));
+      if (hit !== undefined) return hit;
+      if (Date.now() > deadline) break;
+      await this.page.waitForTimeout(250);
+    }
+    this.must(false, `${what}: expected ${want} on the page, saw "${seen.join(' | ').slice(0, 160).replace(/\s+/g, ' ')}"`);
   }
 
   async until(label, fn, { timeout = 120_000, every = 2000 } = {}) {

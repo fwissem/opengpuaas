@@ -5,7 +5,7 @@
 import { row, toast, toastBox } from '../lib/portal.mjs';
 
 const h1 = (w) => w.page.getByRole('heading', { level: 1 });
-const anyToast = (w) => w.see(toastBox(w), /\S/, 'a message after the write');
+const anyToast = (w) => w.seeToast(toastBox(w), /\S/, 'a message after the write');
 const poolCard = (w, pool) => w.page.locator(`section[id="pool-${pool}"]`);
 
 // openActions opens the row menu of a reservation on Reservations.
