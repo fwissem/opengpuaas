@@ -1821,15 +1821,18 @@ func (r *GPUReservationReconciler) recreateClaim(ctx context.Context, ga *v1alph
 	case err != nil && !apierrors.IsNotFound(err):
 		return fmt.Errorf("delete claim %s to make it again: %w", claim.Name, err)
 	}
+	msg := fmt.Sprintf("claim %s is made again: %s", claim.Name, why)
+	if err == nil {
+		logf.FromContext(ctx).Info("claim deleted to be made again under the whole-card marking and card health", "claim", claim.Name,
+			"namespace", claim.Namespace, "reason", why)
+		// Sent at once, only by the reconcile that deleted the claim: the
+		// retry after a failed status write or pod removal makes the claim
+		// again but would not record this; one that finds it gone did nothing.
+		r.actionEvent(ga, corev1.EventTypeNormal, eventClaimRecreated, "%s", msg)
+	}
 	if _, err := r.removeAllocationPod(ctx, ga); err != nil {
 		return err
 	}
-	msg := fmt.Sprintf("claim %s is made again: %s", claim.Name, why)
-	logf.FromContext(ctx).Info("claim deleted to be made again under the whole-card marking and card health", "claim", claim.Name,
-		"namespace", claim.Namespace, "reason", why)
-	// The claim is gone whatever becomes of the status write: the retry
-	// makes it again but would not record this.
-	r.actionEvent(ga, corev1.EventTypeNormal, eventClaimRecreated, "%s", msg)
 	r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, msg)
 	return nil
 }
