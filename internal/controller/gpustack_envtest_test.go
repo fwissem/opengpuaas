@@ -175,7 +175,7 @@ func TestGPUStackSwitch(t *testing.T) {
 
 	// 1. DRA plugin off; MIG waits while the slices are there.
 	waitNode(t, node, "the DRA plugin taken off", func(n *corev1.Node) bool { return n.Labels[v1alpha1.LabelGPUStack] == v1alpha1.GPUStackWhole })
-	gp = waitGPUPool(t, testPoolB, "waiting for the slices to go", func(gp *v1alpha1.GPUPool) bool {
+	waitGPUPool(t, testPoolB, "waiting for the slices to go", func(gp *v1alpha1.GPUPool) bool {
 		e := stackEntry(gp, node)
 		return e != nil && e.GPUStack == v1alpha1.GPUStackDRAPluginOff && e.GPUStackMessage == ""
 	})
