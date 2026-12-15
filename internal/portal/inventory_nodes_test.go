@@ -188,3 +188,42 @@ func TestInventoryLateWaiterDoesNotBuildAgain(t *testing.T) {
 		}
 	})
 }
+
+// TestInventoryLeavesUnmanagedNodesOut: a node labelled
+// opengpuaas.io/managed=false leaves the pool in the portal too: its card is
+// not shown and its devices count in no size. A failed list of the nodes
+// leaves every node in (the controller's claims and the admission policy
+// still keep reservations off it) and is logged once per build.
+func TestInventoryLeavesUnmanagedNodesOut(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig()
+	cfg.Pools = []string{"pool-a"}
+	r := twoNodes("node-1")
+	r.unmanaged = []string{"node-2"}
+	v, err := NewInventory(r, cfg, quietLog(), newFakeClock().Now).View(context.Background(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := poolNamed(t, v, "pool-a")
+	for _, c := range p.Cards {
+		if c.Attribute == "GPU-N2" {
+			t.Errorf("card GPU-N2 of node-2 is shown: %+v", c)
+		}
+	}
+	if got := sizeOf(t, p.Sizes, "20Gi"); got.Free != 3 || got.Total != 4 {
+		t.Errorf("20Gi = %+v, want free 3 of 4 (node-1 only)", got)
+	}
+
+	r = twoNodes("node-1")
+	r.unmanaged, r.nodesErr = []string{"node-2"}, errors.New("nodes is forbidden")
+	logs := &strings.Builder{}
+	if v, err = NewInventory(r, cfg, slog.New(slog.NewTextHandler(logs, nil)), newFakeClock().Now).View(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	if got := sizeOf(t, poolNamed(t, v, "pool-a").Sizes, "20Gi"); got.Total != 8 {
+		t.Errorf("with the nodes unreadable: 20Gi = %+v, want both nodes (8)", got)
+	}
+	if !strings.Contains(logs.String(), "nodes outside OpenGPUaaS") {
+		t.Errorf("no log line for the unreadable nodes: %q", logs.String())
+	}
+}

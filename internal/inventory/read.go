@@ -4,8 +4,12 @@ import (
 	"context"
 	"fmt"
 
+	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 // Read lists the ResourceSlices and the ResourceClaims through reader and
@@ -30,4 +34,21 @@ func Read(ctx context.Context, reader client.Reader, class *resourcev1.DeviceCla
 		return nil, fmt.Errorf("list resource claims: %w", err)
 	}
 	return Build(ctx, class, driver, slices.Items, claims.Items, opts)
+}
+
+// ReadUnmanagedNodes returns the nodes outside OpenGPUaaS, those labelled
+// v1alpha1.LabelManaged=false (Options.UnmanagedNodes). It lists their
+// metadata only, filtered by the API server, so that the caller needs list
+// on nodes and never receives a node's addresses or status.
+func ReadUnmanagedNodes(ctx context.Context, reader client.Reader) (map[string]bool, error) {
+	list := &metav1.PartialObjectMetadataList{}
+	list.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("NodeList"))
+	if err := reader.List(ctx, list, client.MatchingLabels{v1alpha1.LabelManaged: v1alpha1.LabelManagedFalse}); err != nil {
+		return nil, fmt.Errorf("list the nodes outside OpenGPUaaS: %w", err)
+	}
+	nodes := make(map[string]bool, len(list.Items))
+	for _, n := range list.Items {
+		nodes[n.Name] = true
+	}
+	return nodes, nil
 }

@@ -386,3 +386,30 @@ func TestExcludedMaintenance(t *testing.T) {
 		}
 	}
 }
+
+// TestExcludedUnmanaged: the cards of a node outside OpenGPUaaS
+// (Pool.Unmanaged) are ruled out for every size they offer, so a claim's
+// "any" alternative never lands there; a card without the card attribute
+// cannot be named and is left to the admission policy.
+func TestExcludedUnmanaged(t *testing.T) {
+	t.Parallel()
+	in := plainCard("p/gpu-0", 4, 1)
+	in.Attribute = "GPU-0"
+	out := plainCard("q/gpu-0", 4, 1)
+	out.Attribute, out.Unmanaged = "GPU-9", true
+	unnamed := plainCard("q/gpu-1", 4, 1)
+	unnamed.Unmanaged = true
+	p := &inventory.Pool{Cards: []inventory.Card{in}, Unmanaged: []inventory.Card{out, unnamed}}
+	for _, size := range []string{"20Gi", "80Gi"} {
+		ex := Excluded(p, q(size))
+		if len(ex) != 1 || ex[0].Attribute != "GPU-9" {
+			t.Errorf("%s excluded = %v, want GPU-9 only", size, ex)
+		}
+	}
+	if ex := Excluded(p, q("40Gi")); len(ex) != 0 {
+		t.Errorf("40Gi excluded = %v, want none (no card offers it)", ex)
+	}
+	if got, ok := Choose(p, q("20Gi")); !ok || got.Card.ID != "p/gpu-0" || got.Candidates != 1 {
+		t.Errorf("Choose = %s (%d candidates), %v; want p/gpu-0 alone", got.Card.ID, got.Candidates, ok)
+	}
+}

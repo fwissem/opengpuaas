@@ -97,13 +97,14 @@ rules:
   # Tell whether the node of a reserved device still exists once its
   # resource pool publishes no slice (decision 49), and whether a node whose
   # driver publishes no device carries the GPU Operator's GPU labels
-  # (decision 59). The controller asks for
-  # the metadata only, by name, never cached, so no list and no watch; the
-  # right itself reads the whole Node (addresses, node info, images, labels,
+  # (decision 59). List the nodes labelled opengpuaas.io/managed=false,
+  # which leave every pool (F13). The controller asks for the metadata only,
+  # by name or by that label selector, never cached, so no watch; the right
+  # itself reads the whole Node (addresses, node info, images, labels,
   # annotations), which RBAC cannot narrow. No credential is in a Node.
   - apiGroups: [""]
     resources: ["nodes"]
-    verbs: ["get"]
+    verbs: ["get", "list"]
   # Record events on assignments, for example when one is flagged as expired,
   # and on a GPU node whose driver publishes no device.
   - apiGroups: [""]

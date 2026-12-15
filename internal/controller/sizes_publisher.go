@@ -553,6 +553,8 @@ func (p *SizesPublisher) inventories(ctx context.Context, reserved map[string][]
 	}
 	out := make(map[string]*inventory.Pool, len(p.pools))
 	var errs []error
+	// The nodes outside OpenGPUaaS count in no pool's figures.
+	unmanaged := unmanagedNodes(ctx, p.nodeReader)
 	for _, name := range p.pools {
 		var class resourcev1.DeviceClass
 		if err := p.reader.Get(ctx, client.ObjectKey{Name: name}, &class); err != nil {
@@ -566,6 +568,7 @@ func (p *SizesPublisher) inventories(ctx context.Context, reserved map[string][]
 		opts := p.opts
 		opts.FullCardOnly = poolcatalog.CardSet(reserved[name])
 		opts.Maintenance, opts.MaintenanceEnd = maint[name], p.now()
+		opts.UnmanagedNodes = unmanaged
 		pool, err := inventory.Build(ctx, &class, DriverName(&class), sl.Items, claims.Items, opts)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("inventory of pool %s: %w", name, err))

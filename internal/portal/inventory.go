@@ -398,6 +398,13 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 		poolsKnown = false
 		i.log.Warn("the GPUPools cannot be read; the published sizes and the pools switched off are not known", "error", err)
 	}
+	// The nodes outside OpenGPUaaS leave every pool. Unreadable, every node
+	// stays in: the controller's claims rule their cards out and
+	// unmanaged-node-claims refuses an allocation there.
+	unmanaged, err := inventory.ReadUnmanagedNodes(ctx, i.reader)
+	if err != nil {
+		i.log.Warn("the nodes outside OpenGPUaaS cannot be read; every node is shown in its pools", "error", err)
+	}
 	newDefault, levels := i.catalogSettings(ctx)
 	reserved := pools.ReservedCards(gpuPools.Items, i.pools)
 	maint, now := pools.MaintenanceCards(gpuPools.Items, i.pools), i.now()
@@ -421,6 +428,7 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 		opts.FullCardOnly = pools.CardSet(reserved[name])
 		// A card whose maintenance has started leaves the free counts.
 		opts.Maintenance, opts.MaintenanceEnd = maint[name], now
+		opts.UnmanagedNodes = unmanaged
 		claims := i.claimsOf(name, driver, slicesList.Items, assignments.Items)
 		pool, err := inventory.Build(ctx, &class, driver, slicesList.Items, claims, opts)
 		if err != nil {

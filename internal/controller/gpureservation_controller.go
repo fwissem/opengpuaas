@@ -1222,12 +1222,14 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		// does not offer is refused. Cards reserved for whole-card use offer
 		// only their full size. Cards in maintenance before the request's end
 		// are left out. Whole cards need a card memory to be counted and a
-		// node that holds as many cards.
+		// node that holds as many cards. Nodes outside OpenGPUaaS leave the
+		// pool, and the claim rules their cards out.
 		opts := r.inventoryOptions()
 		if opts.FullCardOnly, opts.Maintenance, err = r.cardSettings(ctx, className); err != nil {
 			return nil, false, 0, err
 		}
 		opts.MaintenanceEnd = maintenanceEnd(ga, r.teamPublisher.Settings().DurationFromReserved, time.Now())
+		opts.UnmanagedNodes = unmanagedNodes(ctx, r.apiReader)
 		pool, err := inventory.Read(ctx, r.client, class, DriverName(class), opts)
 		if err != nil {
 			return nil, false, 0, fmt.Errorf("read the inventory of pool %s: %w", className, err)
@@ -1776,9 +1778,10 @@ func (r *GPUReservationReconciler) verifyClaim(ctx context.Context, ga *v1alpha1
 	}
 	// Not allocated yet: if the whole-card marking changed since the claim
 	// was made so that it could now land on a reserved card, or a card it may
-	// land on turned unhealthy or went into maintenance before the request's
-	// end, make it again. Whole cards are ruled out by health and maintenance
-	// only (the marking does not apply to them).
+	// land on turned unhealthy, went into maintenance before the request's
+	// end or is on a node that left OpenGPUaaS, make it again. Whole cards are
+	// ruled out by health, maintenance and node only (the marking does not
+	// apply to them).
 	size := ga.Spec.SliceSize()
 	if _, whole := ga.Spec.WholeCards(); whole {
 		size = recordedCardMemory(claim)
@@ -1790,9 +1793,10 @@ func (r *GPUReservationReconciler) verifyClaim(ctx context.Context, ga *v1alpha1
 	opts := r.inventoryOptions()
 	opts.FullCardOnly, opts.Maintenance, opts.MaintenanceEnd = reserved, maint,
 		maintenanceEnd(ga, r.teamPublisher.Settings().DurationFromReserved, time.Now())
+	opts.UnmanagedNodes = unmanagedNodes(ctx, r.apiReader)
 	pool, err := inventory.Read(ctx, r.client, class, DriverName(class), opts)
 	switch {
-	case err != nil && len(reserved) == 0 && len(maint) == 0:
+	case err != nil && len(reserved) == 0 && len(maint) == 0 && len(opts.UnmanagedNodes) == 0:
 		// Without a marking or maintenance only health could rule a card
 		// out, and nothing is known while the driver republishes: keep the
 		// claim, as before.

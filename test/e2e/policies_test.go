@@ -65,6 +65,8 @@ var policyNames = []string{
 	"controller-restrictions-assignments",
 	"controller-restrictions-quotas",
 	"namespace-label-fence",
+	// Takes the Nodes labelled opengpuaas.io/managed=false as parameters.
+	"unmanaged-node-claims",
 }
 
 // userClient acts as alice through impersonation.

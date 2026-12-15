@@ -34,6 +34,13 @@ rules:
   - apiGroups: [""]
     resources: ["namespaces"]
     verbs: ["get", "list", "watch"]
+  # Leave out of the pools the nodes labelled opengpuaas.io/managed=false
+  # (F13). The portal lists their metadata only, by that label selector, once
+  # per inventory build; the right itself reads the whole Node, which RBAC
+  # cannot narrow. No credential is in a Node. List only: no get, no watch.
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["list"]
   # Read the GPUTeams: the team's access and quota. The Admin view's Teams
   # page creates a team's object on the first save for it and updates its
   # spec and trail annotation (update, never patch) after the fresh

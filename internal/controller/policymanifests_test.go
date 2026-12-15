@@ -56,6 +56,7 @@ var policySettings = map[string][]string{
 	"controller-restrictions-quotas":      {"controllerServiceAccount"},
 	// Decision 24: the three label keys a portal token may change.
 	"namespace-label-fence": fenceKeys,
+	"unmanaged-node-claims": nil,
 }
 
 // fenceKeys are the literal label keys of namespace-label-fence, each named
@@ -246,9 +247,9 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 					gotKind = o.Spec.ParamKind.Kind
 				}
 				paramKinds := map[string]string{"gpureservation-policy": "ConfigMap", "gpureservation-pool-policy": "GPUPool",
-					"gpureservation-team-policy": "GPUTeam", "gpureservation-ended-claim": "GPUReservation"}
+					"gpureservation-team-policy": "GPUTeam", "gpureservation-ended-claim": "GPUReservation", "unmanaged-node-claims": "Node"}
 				if want := paramKinds[o.Name]; gotKind != want {
-					t.Errorf("policy %s: paramKind %q, want %q; only the three GPUReservation policies and gpureservation-ended-claim take parameters", o.Name, gotKind, want)
+					t.Errorf("policy %s: paramKind %q, want %q; only the three GPUReservation policies, gpureservation-ended-claim and unmanaged-node-claims take parameters", o.Name, gotKind, want)
 				}
 				// The API server fetches a binding's parameters before the
 				// match conditions: a policy that reads them and matches more

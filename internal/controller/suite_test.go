@@ -577,6 +577,7 @@ var policyNames = []string{
 	"controller-restrictions-assignments",
 	"controller-restrictions-quotas",
 	"namespace-label-fence",
+	"unmanaged-node-claims",
 }
 
 // policyParamsKey is the ConfigMap of policyParamsName, where the suite's
@@ -926,6 +927,24 @@ func waitForEnforcement(ctx context.Context) (err error) {
 	if err := adminClient.Status().Update(ctx, ended); err != nil {
 		return fmt.Errorf("expire the probe reservation: %w", err)
 	}
+	// A node outside OpenGPUaaS and a claim of another class carrying the
+	// controller's label (a cluster administrator passes
+	// claim-label-protection's break-glass), whose allocation on the node
+	// unmanaged-node-claims refuses; both deleted on return.
+	outsideNode := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "policy-probe-outside",
+		Labels: map[string]string{v1alpha1.LabelManaged: v1alpha1.LabelManagedFalse}}}
+	outsideClaim := otherClassClaim(on.Name, "probe-outside")
+	outsideClaim.Labels = map[string]string{LabelPartOf: PartOfValue}
+	for _, obj := range []client.Object{outsideNode, outsideClaim} {
+		if err := adminClient.Create(ctx, obj); err != nil {
+			return fmt.Errorf("create the probe %T: %w", obj, err)
+		}
+		defer func() {
+			if derr := adminClient.Delete(context.WithoutCancel(ctx), obj); derr != nil {
+				err = errors.Join(err, fmt.Errorf("delete the probe %T: %w", obj, derr))
+			}
+		}()
+	}
 	// A request on behalf of someone else, from a cluster administrator, not
 	// the portal: refused by gpureservation-static-policy (rule d) alone.
 	onBehalf := plainAssignment(on.Name, "probe-requester", time.Hour)
@@ -987,6 +1006,11 @@ func waitForEnforcement(ctx context.Context) (err error) {
 		{"namespace-label-fence", func(ctx context.Context) error {
 			return patchNamespace(ctx, labeler, off.Name, `{"metadata":{"labels":{"example.com/other":"x"}}}`, client.DryRunAll)
 		}, fenceLabelDenial},
+		{"unmanaged-node-claims", func(ctx context.Context) error {
+			c := outsideClaim.DeepCopy()
+			c.Status.Allocation = onNode(c, "other.example.com", outsideNode.Name, "d")
+			return controlPlane.Status().Update(ctx, c, client.DryRunAll)
+		}, unmanagedNodeDenial},
 	}
 	if len(probes) != len(policyNames) {
 		return fmt.Errorf("%d probes for %d policies", len(probes), len(policyNames))

@@ -5,6 +5,17 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+// LabelManaged is the Node label that takes a whole node out of OpenGPUaaS
+// (feature F13): with the value LabelManagedFalse the node leaves every
+// pool, no reservation is placed on it and the admission policy
+// unmanaged-node-claims refuses an allocation of a pool's claim on it.
+// Absent or any other value: the node is managed. It is the one source of
+// truth; Git or the portal (with the administrator's own token) writes it.
+const (
+	LabelManaged      = "opengpuaas.io/managed"
+	LabelManagedFalse = "false"
+)
+
 // Condition types of a GPUPool.
 const (
 	// PoolConditionDeviceClassFound is true while the pool's DeviceClass exists.

@@ -96,10 +96,13 @@ func exclusionTooLarge(pool *inventory.Pool, size resource.Quantity, driver, att
 // excludedCounts counts the cards a claim of the size rules out
 // (placement.Excluded): those reserved for whole-card use and the unhealthy
 // ones (a card that is both counts as unhealthy). Healthy cards withdrawn
-// for maintenance are maintenanceExcluded's.
+// for maintenance are maintenanceExcluded's; cards of nodes outside
+// OpenGPUaaS count in neither (they leave once the node's GPU stack is
+// switched to whole cards, F13).
 func excludedCounts(pool *inventory.Pool, size resource.Quantity) (reserved, unhealthy int) {
 	for _, c := range placement.Excluded(pool, size) {
 		switch {
+		case c.Unmanaged:
 		case c.Health != inventory.HealthOK:
 			unhealthy++
 		case !c.Withdrawn:
@@ -159,7 +162,7 @@ func unsafeUnderMarking(claim *resourcev1.ResourceClaim, excl *cardExclusion, si
 		preferred := claim.Annotations[AnnotationPreferredCard]
 		for _, c := range excl.Cards {
 			if c.Value == preferred {
-				return fmt.Sprintf("it prefers card %s, now reserved for whole-card use, unhealthy or in maintenance", preferred)
+				return fmt.Sprintf("it prefers card %s, now reserved for whole-card use, unhealthy, in maintenance or outside OpenGPUaaS", preferred)
 			}
 		}
 	}
@@ -174,7 +177,7 @@ func unsafeUnderMarking(claim *resourcev1.ResourceClaim, excl *cardExclusion, si
 		}
 	}
 	if len(missing) > 0 {
-		return fmt.Sprintf("it does not rule out %s, now reserved for whole-card use, unhealthy or in maintenance", truncatedList(missing, maxNamedCards))
+		return fmt.Sprintf("it does not rule out %s, now reserved for whole-card use, unhealthy, in maintenance or outside OpenGPUaaS", truncatedList(missing, maxNamedCards))
 	}
 	return ""
 }

@@ -976,6 +976,9 @@ func TestPortalRole(t *testing.T) {
 		"opengpuaas.io/gpupools": {"get", "list", "watch", "update"},
 		// The portal reads namespaces and writes none (step 5b).
 		"/namespaces": read,
+		// The nodes outside OpenGPUaaS leave the pools (F13): list by label,
+		// metadata only; never get, watch or a write.
+		"/nodes": {"list"},
 		// Admin view, /admin: the history, and the events of admin writes.
 		"/events":                                   {"list", "create"},
 		"authentication.k8s.io/tokenreviews":        {"create"},

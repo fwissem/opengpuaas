@@ -2797,6 +2797,7 @@ rules:
   - nodes
   verbs:
   - get
+  - list
 - apiGroups:
   - ""
   resources:
@@ -2936,6 +2937,12 @@ rules:
   - get
   - list
   - watch
+- apiGroups:
+  - ""
+  resources:
+  - nodes
+  verbs:
+  - list
 - apiGroups:
   - opengpuaas.io
   resources:
@@ -5640,6 +5647,50 @@ spec:
     reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: unmanaged-node-claims
+  namespace: opengpuaas
+spec:
+  failurePolicy: Ignore
+  matchConditions:
+  - expression: has(object.status) && has(object.status.allocation) && !(has(oldObject.status)
+      && has(oldObject.status.allocation))
+    name: allocates
+  matchConstraints:
+    matchPolicy: Equivalent
+    objectSelector:
+      matchLabels:
+        app.kubernetes.io/part-of: opengpuaas
+    resourceRules:
+    - apiGroups:
+      - resource.k8s.io
+      apiVersions:
+      - v1
+      operations:
+      - UPDATE
+      resources:
+      - resourceclaims/status
+  paramKind:
+    apiVersion: v1
+    kind: Node
+  validations:
+  - expression: |-
+      !has(object.status.allocation.nodeSelector) || !object.status.allocation.nodeSelector.nodeSelectorTerms.exists(t,
+
+        has(t.matchFields) && t.matchFields.exists(f,
+          f.key == "metadata.name" && has(f.values) && params.metadata.name in f.values))
+    message: 'the node is outside OpenGPUaaS (label opengpuaas.io/managed=false):
+      no GPU reservation is placed on it'
+    messageExpression: '"node " + params.metadata.name + " is outside OpenGPUaaS (label
+      opengpuaas.io/managed=false): no GPU reservation is placed on it"'
+    reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
   labels:
@@ -5995,6 +6046,25 @@ metadata:
   namespace: opengpuaas
 spec:
   policyName: policy-params-protection
+  validationActions:
+  - Deny
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: unmanaged-node-claims
+  namespace: opengpuaas
+spec:
+  paramRef:
+    parameterNotFoundAction: Allow
+    selector:
+      matchLabels:
+        opengpuaas.io/managed: "false"
+  policyName: unmanaged-node-claims
   validationActions:
   - Deny
 ---
