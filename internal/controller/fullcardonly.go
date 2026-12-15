@@ -96,9 +96,8 @@ func exclusionTooLarge(pool *inventory.Pool, size resource.Quantity, driver, att
 // excludedCounts counts the cards a claim of the size rules out
 // (placement.Excluded): those reserved for whole-card use and the unhealthy
 // ones (a card that is both counts as unhealthy). Healthy cards withdrawn
-// for maintenance are maintenanceExcluded's; cards of nodes outside
-// OpenGPUaaS count in neither (they leave once the node's GPU stack is
-// switched to whole cards, F13).
+// for maintenance are maintenanceExcluded's, cards of nodes outside
+// OpenGPUaaS outsideExcluded's.
 func excludedCounts(pool *inventory.Pool, size resource.Quantity) (reserved, unhealthy int) {
 	for _, c := range placement.Excluded(pool, size) {
 		switch {
@@ -117,7 +116,34 @@ func excludedCounts(pool *inventory.Pool, size resource.Quantity) (reserved, unh
 func maintenanceExcluded(pool *inventory.Pool, size resource.Quantity) int {
 	n := 0
 	for _, c := range placement.Excluded(pool, size) {
-		if c.Health == inventory.HealthOK && c.Withdrawn {
+		if c.Health == inventory.HealthOK && c.Withdrawn && !c.Unmanaged {
+			n++
+		}
+	}
+	return n
+}
+
+// outsideExcluded counts the cards a claim of the size rules out because
+// their node is outside OpenGPUaaS (decision 88), whatever their health.
+func outsideExcluded(pool *inventory.Pool, size resource.Quantity) int {
+	n := 0
+	for _, c := range placement.Excluded(pool, size) {
+		if c.Unmanaged {
+			n++
+		}
+	}
+	return n
+}
+
+// unnamedOutside counts the cards of nodes outside OpenGPUaaS that offer the
+// size but lack the card attribute: a claim cannot rule them out
+// (placement.Excluded names cards by that attribute only), so only the
+// admission policy unmanaged-node-claims, which fails open, would keep a
+// claim off them (security review L1).
+func unnamedOutside(pool *inventory.Pool, size resource.Quantity) int {
+	n := 0
+	for _, c := range pool.Unmanaged {
+		if c.Attribute == "" && c.Offers(size) {
 			n++
 		}
 	}

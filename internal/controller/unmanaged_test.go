@@ -10,13 +10,16 @@ import (
 
 	"github.com/go-logr/logr"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/tools/record"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/inventory"
 )
 
 // TestUnmanagedNodeLeavesThePool (F13): pool b gets two more cards on a
@@ -182,5 +185,84 @@ func TestPublisherKeepsTheLastNodesOutside(t *testing.T) {
 	l.err, l.items = nil, nil
 	if got := p.nodesOutside(ctx); len(got) != 0 {
 		t.Errorf("nodesOutside = %v, want none once the label is gone", got)
+	}
+}
+
+// TestMarkingTooLargeNamesNodesOutside (review L1, E23): the cards of nodes
+// outside OpenGPUaaS that a claim rules out are counted apart, whatever
+// their health, and the message names them instead of blaming the
+// whole-card marking.
+func TestMarkingTooLargeNamesNodesOutside(t *testing.T) {
+	size := []inventory.Size{{Memory: resource.MustParse("20Gi"), Total: 1}}
+	pool := &inventory.Pool{
+		Cards: []inventory.Card{{Attribute: "A", FullCardOnly: true, FullSize: resource.MustParse("80Gi"), Sizes: size}},
+		Unmanaged: []inventory.Card{
+			{Attribute: "X", Unmanaged: true, Sizes: size},
+			{Attribute: "Y", Unmanaged: true, Health: inventory.HealthOffBus, Sizes: size},
+			{Unmanaged: true, Sizes: size}, // no card attribute: unnamedOutside's
+		},
+	}
+	q := resource.MustParse("20Gi")
+	reserved, unhealthy := excludedCounts(pool, q)
+	if away, outside := maintenanceExcluded(pool, q), outsideExcluded(pool, q); reserved != 1 || unhealthy != 0 || away != 0 || outside != 2 {
+		t.Errorf("counts reserved %d, unhealthy %d, maintenance %d, outside %d; want 1, 0, 0, 2", reserved, unhealthy, away, outside)
+	}
+	r := &GPUReservationReconciler{recorder: record.NewFakeRecorder(4)}
+	ga := &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"}}
+	r.markingTooLarge(ga, "p", 0, 0, 0, 2)
+	want := "pool p has too many cards to rule out in one claim selector: 0 reserved for whole-card use, 0 unhealthy, 0 in maintenance " +
+		"and 2 on nodes outside OpenGPUaaS; shorten the whole-card list, have the unhealthy cards repaired, clear maintenance entries " +
+		"or return nodes to OpenGPUaaS"
+	if c := reservedCondition(ga); c == nil || c.Message != want {
+		t.Errorf("condition %+v, want %q", c, want)
+	}
+}
+
+// TestNoDeviceSaysEveryNodeIsOutside (review L1, E23): a pool whose every
+// node left OpenGPUaaS says so, not that the driver publishes no device.
+func TestNoDeviceSaysEveryNodeIsOutside(t *testing.T) {
+	r := &GPUReservationReconciler{recorder: record.NewFakeRecorder(4)}
+	ga := &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"}, Spec: v1alpha1.GPUReservationSpec{Pool: "p"}}
+	r.noDevicePublished(ga, &inventory.Pool{Unmanaged: []inventory.Card{{Unmanaged: true}, {Unmanaged: true}}})
+	want := "pool p: every node of the pool is outside OpenGPUaaS (2 cards on nodes labelled opengpuaas.io/managed=false); " +
+		"the reservation waits until one of them is managed again, and its time runs while it waits"
+	if c := reservedCondition(ga); c == nil || c.Reason != v1alpha1.ReasonNoDevicePublished || c.Message != want {
+		t.Errorf("condition %+v, want NoDevicePublished %q", c, want)
+	}
+	r.noDevicePublished(ga, &inventory.Pool{})
+	if c := reservedCondition(ga); c == nil || c.Message != noDevicePublishedMessage("p") {
+		t.Errorf("condition %+v, want the driver's message when no node is outside", c)
+	}
+}
+
+// TestUnnamedCardOutsideHoldsThePool (security review L1): a card of a node
+// outside OpenGPUaaS whose devices lack the card attribute cannot be ruled
+// out of a claim, which would leave only the admission policy (fail open)
+// between the claim and that node: new placements on the pool wait, saying
+// why, until the card can be named or its node is back.
+func TestUnnamedCardOutsideHoldsThePool(t *testing.T) {
+	size := []inventory.Size{{Memory: resource.MustParse("20Gi"), Total: 1}}
+	pool := &inventory.Pool{Unmanaged: []inventory.Card{
+		{Attribute: "X", Unmanaged: true, Sizes: size}, {Unmanaged: true, Sizes: size}, {Unmanaged: true, Sizes: size},
+	}}
+	if n := unnamedOutside(pool, resource.MustParse("20Gi")); n != 2 {
+		t.Errorf("unnamedOutside 20Gi = %d, want 2", n)
+	}
+	if n := unnamedOutside(pool, resource.MustParse("40Gi")); n != 0 {
+		t.Errorf("unnamedOutside 40Gi = %d, want 0 (no card offers it)", n)
+	}
+	rec := record.NewFakeRecorder(4)
+	r := &GPUReservationReconciler{recorder: rec, cfg: Config{CardAttribute: "uuid"}}
+	ga := &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"}, Spec: v1alpha1.GPUReservationSpec{Pool: "p"}}
+	r.unnamedCardOutside(ga, "p", 2)
+	r.unnamedCardOutside(ga, "p", 2)
+	want := `pool p: 2 cards on nodes outside OpenGPUaaS cannot be ruled out of a new claim, since their devices do not all carry the card attribute "uuid"; ` +
+		"no new reservation is placed on this pool until those nodes are back in OpenGPUaaS or their driver publishes the attribute. " +
+		"Reservations already running are not affected."
+	if c := reservedCondition(ga); c == nil || ga.Status.Phase != v1alpha1.PhasePending || c.Reason != v1alpha1.ReasonUnmanagedCardUnnamed || c.Message != want {
+		t.Errorf("phase %s, condition %+v; want Pending, UnmanagedCardUnnamed %q", ga.Status.Phase, c, want)
+	}
+	if len(rec.Events) != 1 {
+		t.Errorf("%d events for the same hold twice, want one", len(rec.Events))
 	}
 }
