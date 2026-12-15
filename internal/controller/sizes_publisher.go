@@ -153,6 +153,9 @@ type SizesPublisher struct {
 	// checks. recorder writes the Warning events on such nodes.
 	nodeReader client.Reader
 	recorder   record.EventRecorder
+	// outside are the nodes outside OpenGPUaaS last read (nodesOutside),
+	// kept while they cannot be read. Only the publish loop uses it.
+	outside map[string]bool
 	// nodeChecks are, by driver/node, the verdicts on the nodes whose
 	// slices publish no device (flagUnpublishedNodes): kept between
 	// publishes so that a node is read again only when its slices change
@@ -536,6 +539,20 @@ func truncatedList(ids []string, limit int) string {
 	return fmt.Sprintf("%s and %d more", strings.Join(ids[:limit], ","), len(ids)-limit)
 }
 
+// nodesOutside returns the nodes outside OpenGPUaaS (unmanagedNodes). When
+// they cannot be read it logs the error and returns the ones last read
+// (E13: unreadable is not "none"), so that a node outside never comes back
+// into the published figures on an outage.
+func (p *SizesPublisher) nodesOutside(ctx context.Context) map[string]bool {
+	nodes, err := unmanagedNodes(ctx, p.nodeReader)
+	if err != nil {
+		logf.FromContext(ctx).Error(err, "read the nodes outside OpenGPUaaS; the ones last read stay out of the pools' figures")
+		return p.outside
+	}
+	p.outside = nodes
+	return nodes
+}
+
 // inventories builds the inventory of each pool; a pool whose DeviceClass is
 // missing maps to nil. Sizes do not depend on allocations; the claims are
 // read for the free devices of the pool metrics. reserved are the cards
@@ -554,7 +571,7 @@ func (p *SizesPublisher) inventories(ctx context.Context, reserved map[string][]
 	out := make(map[string]*inventory.Pool, len(p.pools))
 	var errs []error
 	// The nodes outside OpenGPUaaS count in no pool's figures.
-	unmanaged := unmanagedNodes(ctx, p.nodeReader)
+	unmanaged := p.nodesOutside(ctx)
 	for _, name := range p.pools {
 		var class resourcev1.DeviceClass
 		if err := p.reader.Get(ctx, client.ObjectKey{Name: name}, &class); err != nil {

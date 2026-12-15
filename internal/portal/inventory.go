@@ -255,6 +255,30 @@ type Inventory struct {
 	attempt time.Time // the last build, successful or not
 	lastErr error     // the error of the last build, nil after a success
 	warned  map[string]bool
+	// outside are the nodes outside OpenGPUaaS last read (nodesOutside);
+	// outsideFailing is set while they cannot be read, so that the failure
+	// is logged once.
+	outside        map[string]bool
+	outsideFailing bool
+}
+
+// nodesOutside returns the nodes outside OpenGPUaaS, which leave every pool
+// (decision 88). Unreadable, the last ones read stay out (E13: unreadable is
+// not "none"); before any was read every node stays in, and the controller's
+// claims and unmanaged-node-claims still keep reservations off them.
+func (i *Inventory) nodesOutside(ctx context.Context) map[string]bool {
+	nodes, _, err := inventory.ReadUnmanagedNodes(ctx, i.reader)
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if err != nil {
+		if !i.outsideFailing {
+			i.outsideFailing = true
+			i.log.Warn("the nodes outside OpenGPUaaS cannot be read; the last ones read stay out of their pools", "error", err)
+		}
+		return i.outside
+	}
+	i.outside, i.outsideFailing = nodes, false
+	return nodes
 }
 
 // NewInventory returns an inventory reader of the pools in cfg, which must
@@ -398,13 +422,7 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 		poolsKnown = false
 		i.log.Warn("the GPUPools cannot be read; the published sizes and the pools switched off are not known", "error", err)
 	}
-	// The nodes outside OpenGPUaaS leave every pool. Unreadable, every node
-	// stays in: the controller's claims rule their cards out and
-	// unmanaged-node-claims refuses an allocation there.
-	unmanaged, err := inventory.ReadUnmanagedNodes(ctx, i.reader)
-	if err != nil {
-		i.log.Warn("the nodes outside OpenGPUaaS cannot be read; every node is shown in its pools", "error", err)
-	}
+	unmanaged := i.nodesOutside(ctx)
 	newDefault, levels := i.catalogSettings(ctx)
 	reserved := pools.ReservedCards(gpuPools.Items, i.pools)
 	maint, now := pools.MaintenanceCards(gpuPools.Items, i.pools), i.now()

@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -11,26 +12,39 @@ import (
 	"github.com/fwissem/opengpuaas/internal/inventory"
 )
 
-// unmanagedForbiddenWarned makes the warning about a refused list of nodes
-// appear once per process.
-var unmanagedForbiddenWarned atomic.Bool
+var (
+	// unmanagedForbiddenWarned makes the warning about a refused list of
+	// nodes appear once per process.
+	unmanagedForbiddenWarned atomic.Bool
+	// unmanagedValueWarned holds the "node=value" pairs of a label value
+	// other than true or false already warned of, once each per process.
+	unmanagedValueWarned sync.Map
+)
 
 // unmanagedNodes returns the nodes outside OpenGPUaaS (feature F13), for
 // inventory.Options.UnmanagedNodes, read through reader: the API reader,
-// uncached, since the ClusterRole lists nodes and does not watch them. With
-// no reader, or when the list fails, it returns none, logged: every node
-// then stays in its pools, and unmanaged-node-claims still refuses an
-// allocation on a node outside OpenGPUaaS.
+// uncached, since the ClusterRole lists nodes and does not watch them. A
+// failed list is counted (metricUnmanagedNodesReadFailures) and returned:
+// unreadable is not "no node outside" (E13), so the caller places nothing
+// on a guess. A list the ClusterRole refuses is a setting to fix, not an
+// outage: it returns none, with a warning once per process; every node then
+// stays in its pools and unmanaged-node-claims still refuses an allocation
+// on a node outside OpenGPUaaS. With no reader it returns none. A label
+// value other than true or false leaves the node managed, with a warning
+// once per node and value.
 //
 // shortcut: the published pool figures (GPUPool status) follow a label
 // change at the next publication (any slice, claim or reservation change, or
 // the resync); placement reads the label on every placement. Watch the
 // nodes when the GPU stack switch (F13, PR 2) needs it.
-func unmanagedNodes(ctx context.Context, reader client.Reader) map[string]bool {
+func unmanagedNodes(ctx context.Context, reader client.Reader) (map[string]bool, error) {
 	if reader == nil {
-		return nil
+		return nil, nil
 	}
-	nodes, err := inventory.ReadUnmanagedNodes(ctx, reader)
+	nodes, other, err := inventory.ReadUnmanagedNodes(ctx, reader)
+	if err != nil {
+		unmanagedNodesReadFailures.Inc()
+	}
 	switch {
 	case apierrors.IsForbidden(err):
 		if unmanagedForbiddenWarned.CompareAndSwap(false, true) {
@@ -38,10 +52,15 @@ func unmanagedNodes(ctx context.Context, reader client.Reader) map[string]bool {
 				"stay in their pools (the admission policy unmanaged-node-claims still refuses an allocation there); "+
 				"grant list on nodes to its ClusterRole", "error", err.Error())
 		}
-		return nil
+		return nil, nil
 	case err != nil:
-		logf.FromContext(ctx).Error(err, "read the nodes outside OpenGPUaaS; every node stays in its pools this time")
-		return nil
+		return nil, err
 	}
-	return nodes
+	for node, value := range other {
+		if _, seen := unmanagedValueWarned.LoadOrStore(node+"="+value, true); !seen {
+			logf.FromContext(ctx).Info("warning: the node's label opengpuaas.io/managed is neither true nor false, so the node stays managed; "+
+				"set it to false to take the node out of OpenGPUaaS, or remove it", "node", node, "value", value)
+		}
+	}
+	return nodes, nil
 }

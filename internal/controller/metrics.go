@@ -115,6 +115,12 @@ const (
 	metricBillingOrphansClosed   = "opengpuaas_billing_orphans_closed_total"
 	metricBillingSplitsExhausted = "opengpuaas_billing_splits_exhausted_total"
 
+	// metricUnmanagedNodesReadFailures counts the failed lists of the nodes
+	// outside OpenGPUaaS (decision 88). Alert on
+	// increase(opengpuaas_unmanaged_nodes_read_failures_total[15m]) > 0:
+	// new placements wait meanwhile.
+	metricUnmanagedNodesReadFailures = "opengpuaas_unmanaged_nodes_read_failures_total"
+
 	// Values of the result label of metricBillingRecordWrites.
 	writeOK       = "ok"
 	writeConflict = "conflict"
@@ -309,6 +315,10 @@ var (
 		Name: metricBillingSplitsExhausted,
 		Help: "Billing records that ran out of intervals: their open interval records no further change of team, organisation, level, kind or price until it closes (SplitsExhausted).",
 	})
+	unmanagedNodesReadFailures = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: metricUnmanagedNodesReadFailures,
+		Help: "Failed lists of the nodes labelled opengpuaas.io/managed=false: new placements wait meanwhile, and the published figures keep the nodes last read.",
+	})
 )
 
 // rejectionReasons are the values of the reason label of metricRequestsRejected.
@@ -332,7 +342,7 @@ func init() {
 		poolNodesWithDevicePluginGPUs,
 		billingHoldNotRecorded, billingStoreUnwritable, billingLedgerReady, billingUpdateErrors,
 		billingRecordWrites, billingWriteFailures, billingRecordsRetired, billingOrphansClosed, billingSplitsExhausted,
-		historyWrites, historyBytes, reconcileConflicts, policyParamsPresent)
+		historyWrites, historyBytes, reconcileConflicts, policyParamsPresent, unmanagedNodesReadFailures)
 	// The maintenance webhook (decision 87), served even when it is off.
 	metrics.Registry.MustRegister(notify.Collectors()...)
 	// Every reason starts at zero, so a rate is defined before the first refusal.

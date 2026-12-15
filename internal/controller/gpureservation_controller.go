@@ -1229,7 +1229,11 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 			return nil, false, 0, err
 		}
 		opts.MaintenanceEnd = maintenanceEnd(ga, r.teamPublisher.Settings().DurationFromReserved, time.Now())
-		opts.UnmanagedNodes = unmanagedNodes(ctx, r.apiReader)
+		// Unreadable nodes are not "none outside" (E13): no claim on a guess,
+		// the reconcile is retried.
+		if opts.UnmanagedNodes, err = unmanagedNodes(ctx, r.apiReader); err != nil {
+			return nil, false, 0, err
+		}
 		pool, err := inventory.Read(ctx, r.client, class, DriverName(class), opts)
 		if err != nil {
 			return nil, false, 0, fmt.Errorf("read the inventory of pool %s: %w", className, err)
@@ -1793,7 +1797,9 @@ func (r *GPUReservationReconciler) verifyClaim(ctx context.Context, ga *v1alpha1
 	opts := r.inventoryOptions()
 	opts.FullCardOnly, opts.Maintenance, opts.MaintenanceEnd = reserved, maint,
 		maintenanceEnd(ga, r.teamPublisher.Settings().DurationFromReserved, time.Now())
-	opts.UnmanagedNodes = unmanagedNodes(ctx, r.apiReader)
+	if opts.UnmanagedNodes, err = unmanagedNodes(ctx, r.apiReader); err != nil {
+		return false, 0, err
+	}
 	pool, err := inventory.Read(ctx, r.client, class, DriverName(class), opts)
 	switch {
 	case err != nil && len(reserved) == 0 && len(maint) == 0 && len(opts.UnmanagedNodes) == 0:
