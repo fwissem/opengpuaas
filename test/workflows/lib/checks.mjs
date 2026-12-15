@@ -53,13 +53,19 @@ const matches = (want, got) => (want instanceof RegExp ? want.test(got) : got ==
 
 // TOAST_LOG runs in every document before the page's own script. The portal
 // removes a result alert 8 s after it shows; a slow page can miss that window
-// between a click and the first read. The log keeps each text it ever saw.
+// between a click and the first read. The log keeps the text of each alert
+// element once; act() empties it in place before an action, so a message of an
+// earlier action cannot satisfy the check of a later one.
 export const TOAST_LOG = () => {
   const log = (window.__toasts = []);
+  const logged = new WeakSet();
   const grab = () => {
     for (const e of document.querySelectorAll('#toasts .pf-v6-c-alert, [data-toast]')) {
       const t = (e.textContent || '').replace(/\s+/g, ' ').trim();
-      if (t && !log.includes(t)) log.push(t);
+      if (t && !logged.has(e)) {
+        logged.add(e);
+        log.push(t);
+      }
     }
   };
   new MutationObserver(grab).observe(document, { childList: true, subtree: true, characterData: true });
@@ -95,7 +101,7 @@ export class Checker {
   }
 
   attach(page) {
-    page.addInitScript(TOAST_LOG).catch(() => {});
+    page.addInitScript(TOAST_LOG).catch((e) => this.note(`the toast log is not installed: ${String(e.message).slice(0, 120)}`));
     page.on('console', (m) => {
       // A failed resource is reported once, by the status check.
       if (m.type() !== 'error' || /^Failed to load resource/.test(m.text()) || !this.onPortal(page)) return;
@@ -317,6 +323,7 @@ export class Checker {
     this.consoleExpected = console;
     const before = await this.look();
     const downloads = this.downloads;
+    await this.page.evaluate(() => { if (window.__toasts) window.__toasts.length = 0; }).catch(() => {});
     await fn();
     await this.settle();
     let after = await this.look();
