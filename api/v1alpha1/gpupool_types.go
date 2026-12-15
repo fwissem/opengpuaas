@@ -230,26 +230,24 @@ type UnmanagedNodeStatus struct {
 	Node string `json:"node"`
 	// Phase: Draining, Unmanaged or Returning.
 	Phase UnmanagedNodePhase `json:"phase"`
-	// Reservations is, while Draining, the number of reservations holding a
-	// device on the node.
+	// Reservations is, while Draining, the number of holders of a device on
+	// the node: reservations holding one, and allocated claims there (one
+	// count per reservation and its claim).
 	// +optional
 	// +kubebuilder:validation:Minimum=0
 	Reservations int32 `json:"reservations,omitempty"`
 	// LastEnd is, while Draining, when the last of them ends; absent when
-	// one never ends (an active Lifetime).
+	// one never ends (an active Lifetime) or has no known end (a claim whose
+	// reservation is gone). It may be past while the last are being
+	// released (Releasing, Expired).
 	// +optional
 	LastEnd *metav1.Time `json:"lastEnd,omitempty"`
 	// GPUPods is, while Returning, the number of pods on the node that
-	// request nvidia.com/gpu (limits or requests, any namespace).
+	// request nvidia.com/gpu (limits or requests, any namespace). Which pods
+	// is not published here: a reader lists them with its own rights.
 	// +optional
 	// +kubebuilder:validation:Minimum=0
 	GPUPods int32 `json:"gpuPods,omitempty"`
-	// Pods are the first of them as namespace/name, sorted, at most 8.
-	// +optional
-	// +listType=atomic
-	// +kubebuilder:validation:MaxItems=8
-	// +kubebuilder:validation:items:MaxLength=317
-	Pods []string `json:"pods,omitempty"`
 }
 
 // CardMaintenanceStatus is a card of spec.maintenance that the pool has,

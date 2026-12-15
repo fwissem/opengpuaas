@@ -14,9 +14,6 @@ import (
 	"github.com/fwissem/opengpuaas/internal/reservation"
 )
 
-// maxReturningPods bounds UnmanagedNodeStatus.Pods (the CRD's MaxItems).
-const maxReturningPods = 8
-
 // NodeFacts are what one pool's status.unmanagedNodes is computed from.
 type NodeFacts struct {
 	// Pool is the pool's name.
@@ -24,8 +21,17 @@ type NodeFacts struct {
 	// Stored is the pool's status.unmanagedNodes as last published.
 	Stored []v1alpha1.UnmanagedNodeStatus
 	// Cards are the pool's cards on nodes outside OpenGPUaaS
-	// (inventory.Pool.Unmanaged); nil without an inventory.
+	// (inventory.Pool.Unmanaged); nil without an inventory. They decide
+	// which nodes the pool lists.
 	Cards []inventory.Card
+	// PoolCards are every pool's cards outside OpenGPUaaS, by pool: a
+	// reservation is found by the card it holds in any pool, so that every
+	// pool counts the same holders on a node (review C2).
+	PoolCards map[string][]inventory.Card
+	// Claims are the allocated claims of the GPU drivers, as namespace/name,
+	// and the node of their devices (E10, E17: a claim may be allocated
+	// before its reservation records a device, or outlive it).
+	Claims map[string]string
 	// Unmanaged are the nodes labelled outside OpenGPUaaS; nil: unknown.
 	Unmanaged map[string]bool
 	// Reservations are every GPUReservation; ReservationsKnown is false when
@@ -38,8 +44,9 @@ type NodeFacts struct {
 }
 
 // UnmanagedNodes computes a pool's status.unmanagedNodes: each node of its
-// cards labelled outside OpenGPUaaS is Draining while reservations hold a
-// device there, else Unmanaged; a published node back to managed is
+// cards labelled outside OpenGPUaaS is Draining while a reservation or a
+// claim holds a device there (draining), else Unmanaged; a published node
+// back to managed is
 // Returning while pods on it request nvidia.com/gpu, and leaves the list
 // once none is left. Unknown or unreadable figures are no evidence (E13):
 // the node keeps its published entry, or gets none yet. A published node
@@ -82,31 +89,54 @@ func UnmanagedNodes(f NodeFacts) ([]v1alpha1.UnmanagedNodeStatus, error) {
 			out = append(out, prev)
 		case len(pods) > 0:
 			out = append(out, v1alpha1.UnmanagedNodeStatus{Node: node, Phase: v1alpha1.NodePhaseReturning,
-				GPUPods: int32(len(pods)), //nolint:gosec // G115: the pods of one node, far below MaxInt32
-				Pods:    slices.Clone(pods[:min(len(pods), maxReturningPods)])})
+				GPUPods: int32(len(pods))}) //nolint:gosec // G115: the pods of one node, far below MaxInt32
 		}
 	}
 	return out, errors.Join(errs...)
 }
 
+// holderKey identifies a holder once whether it is seen as a reservation or
+// as its claim: namespace/claim, or the reservation's own name before it has
+// a claim.
+func holderKey(ga *v1alpha1.GPUReservation) string {
+	if ga.Status.ClaimName != "" {
+		return ga.Namespace + "/" + ga.Status.ClaimName
+	}
+	return "reservation " + ga.Namespace + "/" + ga.Name
+}
+
 // draining is the entry of a node labelled outside: Draining with the
-// reservations holding a device there and when the last ends, Unmanaged
-// when none does.
+// holders of a device there and when the last ends, Unmanaged when none
+// does. A holder is a reservation holding a device there (Reserved,
+// Releasing or Expired; matched by status.node, the resource pool, or the
+// card it holds in any pool), or an allocated claim there, whatever its
+// reservation's phase, or with none left. The rule reads every pool's data,
+// so every pool lists the same holders for the node (review C2).
 func draining(node string, f NodeFacts) v1alpha1.UnmanagedNodeStatus {
 	held := map[string]*v1alpha1.GPUReservation{}
+	byClaim := map[string]*v1alpha1.GPUReservation{}
 	for i := range f.Reservations {
 		ga := &f.Reservations[i]
+		byClaim[holderKey(ga)] = ga
 		if holdsDevice(ga) && (ga.Status.Node == node || ga.Status.ResourcePool == node) {
-			held[ga.Namespace+"/"+ga.Name] = ga
+			held[holderKey(ga)] = ga
 		}
 	}
 	// A reservation that predates status.node is found by the card it holds.
-	for i := range f.Cards {
-		if f.Cards[i].Node != node {
-			continue
+	for pool, cards := range f.PoolCards {
+		for i := range cards {
+			if cards[i].Node != node {
+				continue
+			}
+			for _, ga := range CardHolders(&cards[i], pool, f.Reservations) {
+				held[holderKey(&ga)] = &ga
+			}
 		}
-		for _, ga := range CardHolders(&f.Cards[i], f.Pool, f.Reservations) {
-			held[ga.Namespace+"/"+ga.Name] = &ga
+	}
+	// nil: a claim whose reservation is gone, its end unknown.
+	for claim, on := range f.Claims {
+		if on == node {
+			held[claim] = byClaim[claim]
 		}
 	}
 	if len(held) == 0 {
@@ -115,6 +145,10 @@ func draining(node string, f NodeFacts) v1alpha1.UnmanagedNodeStatus {
 	var last time.Time
 	endless := false
 	for _, ga := range held {
+		if ga == nil {
+			endless = true
+			continue
+		}
 		end, never := reservation.End(ga)
 		endless = endless || never
 		if end.After(last) {

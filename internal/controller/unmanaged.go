@@ -2,10 +2,12 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"sync/atomic"
 
 	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -20,6 +22,42 @@ func unmanagedNodeMetadata() *metav1.PartialObjectMetadata {
 	m := &metav1.PartialObjectMetadata{}
 	m.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Node"))
 	return m
+}
+
+// gpuPodsOn returns the pods on node that request nvidia.com/gpu
+// (inventory.ReadGPUPods); none when the node is gone (E14, review C3): its
+// pods only wait for the pod GC, and a node made again with that name starts
+// afresh.
+func gpuPodsOn(ctx context.Context, reader client.Reader, node string) ([]string, error) {
+	if err := reader.Get(ctx, client.ObjectKey{Name: node}, unmanagedNodeMetadata()); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read node %s: %w", node, err)
+	}
+	return inventory.ReadGPUPods(ctx, reader, node)
+}
+
+// gpuClaimNodes returns the allocated claims with a device of one of
+// drivers, by namespace/name, with the node of that device (nodeOf); a claim
+// whose node is unknown is left out. claims are the controller's cached
+// claims, which keep the status of the pools' classes only: part 3 reads the
+// live claims again before switching a node.
+func gpuClaimNodes(claims []resourcev1.ResourceClaim, slices []resourcev1.ResourceSlice, drivers map[string]bool) map[string]string {
+	out := map[string]string{}
+	for i := range claims {
+		alloc := claims[i].Status.Allocation
+		if alloc == nil {
+			continue
+		}
+		for _, res := range alloc.Devices.Results {
+			if node := nodeOf(slices, res, alloc); drivers[res.Driver] && node != "" {
+				out[claims[i].Namespace+"/"+claims[i].Name] = node
+				break
+			}
+		}
+	}
+	return out
 }
 
 var (

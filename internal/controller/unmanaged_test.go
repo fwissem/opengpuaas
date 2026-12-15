@@ -3,7 +3,9 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -15,7 +17,9 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -139,6 +143,12 @@ func TestUnmanagedNodeRemakesPendingClaim(t *testing.T) {
 	}
 
 	setManaged(t, node, v1alpha1.LabelManagedFalse)
+	// The allocated claim holds the node: Draining, counted once with its
+	// reservation; the pending claim is not allocated (decision 89).
+	waitGPUPool(t, testPoolB, "the node outside published as Draining", func(gp *v1alpha1.GPUPool) bool {
+		e := unmanagedEntry(gp, node)
+		return e != nil && e.Phase == v1alpha1.NodePhaseDraining && e.Reservations == 1
+	})
 	poke(t, pending)
 	poke(t, held)
 	var remade *resourcev1.ResourceClaim
@@ -357,18 +367,12 @@ func TestUnnamedCardOutsideHoldsThePool(t *testing.T) {
 // their own. Labelled opengpuaas.io/managed=false once the pool has
 // settled, the node watch alone publishes it, Unmanaged since no
 // reservation holds a device there. Back to managed while a pod on it
-// requests nvidia.com/gpu, it is Returning with that pod; once the pod is
-// gone it leaves the list at the next publication.
+// requests nvidia.com/gpu, it is Returning with that pod counted (not
+// named: security review S1); once the pod is gone it leaves the list at the
+// next publication. A publication with nothing new writes nothing (E18).
 func TestUnmanagedNodeStatus(t *testing.T) {
 	node, before := extraNodeCards(t, "pool-b-phase", "GPU-B-Z0", "GPU-B-Z1")
-	entry := func(gp *v1alpha1.GPUPool) *v1alpha1.UnmanagedNodeStatus {
-		for i := range gp.Status.UnmanagedNodes {
-			if gp.Status.UnmanagedNodes[i].Node == node {
-				return &gp.Status.UnmanagedNodes[i]
-			}
-		}
-		return nil
-	}
+	entry := func(gp *v1alpha1.GPUPool) *v1alpha1.UnmanagedNodeStatus { return unmanagedEntry(gp, node) }
 	if e := entry(settledGPUPool(t, testPoolB)); e != nil {
 		t.Fatalf("a managed node is published as %+v", *e)
 	}
@@ -379,6 +383,12 @@ func TestUnmanagedNodeStatus(t *testing.T) {
 		e := entry(gp)
 		return e != nil && e.Phase == v1alpha1.NodePhaseUnmanaged && e.Reservations == 0 && gp.Status.Cards == before
 	})
+	// A publication with nothing new writes nothing (E18).
+	settled := settledGPUPool(t, testPoolB)
+	testReconciler.sizesPublisher.Notify()
+	if again := settledGPUPool(t, testPoolB); again.ResourceVersion != settled.ResourceVersion {
+		t.Errorf("a publication with nothing new wrote: resourceVersion %s to %s", settled.ResourceVersion, again.ResourceVersion)
+	}
 
 	ns := newNamespaceWithoutPools(t, false)
 	gpu := corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1")}
@@ -397,8 +407,7 @@ func TestUnmanagedNodeStatus(t *testing.T) {
 	setManaged(t, node, "")
 	waitGPUPool(t, testPoolB, "the node back to managed published as Returning with its pod", func(gp *v1alpha1.GPUPool) bool {
 		e := entry(gp)
-		return e != nil && e.Phase == v1alpha1.NodePhaseReturning && e.GPUPods == 1 &&
-			slices.Equal(e.Pods, []string{ns + "/whole-gpu"})
+		return e != nil && e.Phase == v1alpha1.NodePhaseReturning && e.GPUPods == 1
 	})
 
 	if err := deletePod(); err != nil {
@@ -409,4 +418,211 @@ func TestUnmanagedNodeStatus(t *testing.T) {
 	waitGPUPool(t, testPoolB, "the node with no GPU pod left out of the list", func(gp *v1alpha1.GPUPool) bool {
 		return entry(gp) == nil
 	})
+}
+
+// unmanagedEntry is the status.unmanagedNodes entry of node, nil when none.
+func unmanagedEntry(gp *v1alpha1.GPUPool, node string) *v1alpha1.UnmanagedNodeStatus {
+	for i := range gp.Status.UnmanagedNodes {
+		if gp.Status.UnmanagedNodes[i].Node == node {
+			return &gp.Status.UnmanagedNodes[i]
+		}
+	}
+	return nil
+}
+
+// TestUnmanagedNodeLost (review C3, E14): a node outside OpenGPUaaS that is
+// deleted leaves status.unmanagedNodes, though a pod bound to it that
+// requests nvidia.com/gpu is left behind until the pod GC runs (never in
+// envtest): it is not Returning.
+func TestUnmanagedNodeLost(t *testing.T) {
+	node, _ := extraNodeCards(t, "pool-b-lost", "GPU-B-L0", "GPU-B-L1")
+	setManaged(t, node, v1alpha1.LabelManagedFalse)
+	waitGPUPool(t, testPoolB, "the node outside published as Unmanaged", func(gp *v1alpha1.GPUPool) bool {
+		e := unmanagedEntry(gp, node)
+		return e != nil && e.Phase == v1alpha1.NodePhaseUnmanaged
+	})
+	ns := newNamespaceWithoutPools(t, false)
+	gpu := corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1")}
+	pod := createPod(t, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "left-behind", Namespace: ns},
+		Spec: corev1.PodSpec{NodeName: node, Containers: []corev1.Container{{Name: "c", Image: testImage,
+			Resources: corev1.ResourceRequirements{Limits: gpu}}}}})
+	t.Cleanup(func() {
+		err := adminClient.Delete(context.WithoutCancel(testCtx(t)), pod, client.GracePeriodSeconds(0))
+		if client.IgnoreNotFound(err) != nil {
+			t.Errorf("delete pod %s: %v", pod.Name, err)
+		}
+	})
+	if err := adminClient.Delete(testCtx(t), &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: node}}); err != nil {
+		t.Fatalf("delete node %s: %v", node, err)
+	}
+	// The node watch sees the deletion.
+	waitGPUPool(t, testPoolB, "the deleted node out of the list", func(gp *v1alpha1.GPUPool) bool {
+		return unmanagedEntry(gp, node) == nil
+	})
+}
+
+// nodeAndPods answers a Get of a node with getErr and a list of pods with
+// pods.
+type nodeAndPods struct {
+	client.Reader
+	getErr error
+	pods   []corev1.Pod
+}
+
+func (r *nodeAndPods) Get(context.Context, client.ObjectKey, client.Object, ...client.GetOption) error {
+	return r.getErr
+}
+
+func (r *nodeAndPods) List(_ context.Context, list client.ObjectList, _ ...client.ListOption) error {
+	pl, ok := list.(*corev1.PodList)
+	if !ok {
+		return errors.New("not a pod list")
+	}
+	pl.Items = r.pods
+	return nil
+}
+
+// TestGPUPodsOn (review C3, E14): the GPU pods of a node that exists; none
+// for a node that is gone, whose pods are only left for the pod GC; an
+// unreadable node is an error, not "none".
+func TestGPUPodsOn(t *testing.T) {
+	ctx := context.Background()
+	gpu := corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1")}
+	r := &nodeAndPods{pods: []corev1.Pod{{ObjectMeta: metav1.ObjectMeta{Namespace: "apps", Name: "train"},
+		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Resources: corev1.ResourceRequirements{Limits: gpu}}}}}}}
+	if pods, err := gpuPodsOn(ctx, r, "n1"); err != nil || !slices.Equal(pods, []string{"apps/train"}) {
+		t.Errorf("gpuPodsOn = %v, %v; want apps/train", pods, err)
+	}
+	r.getErr = apierrors.NewNotFound(schema.GroupResource{Resource: "nodes"}, "n1")
+	if pods, err := gpuPodsOn(ctx, r, "n1"); err != nil || len(pods) != 0 {
+		t.Errorf("gpuPodsOn a deleted node = %v, %v; want none", pods, err)
+	}
+	r.getErr = errors.New("connection refused")
+	if _, err := gpuPodsOn(ctx, r, "n1"); err == nil {
+		t.Error("gpuPodsOn an unreadable node: no error")
+	}
+}
+
+// statusPatches records the status patches, as sent.
+type statusPatches struct {
+	client.Client
+	sent []string
+}
+
+func (s *statusPatches) Status() client.SubResourceWriter { return statusPatchWriter{s: s} }
+
+type statusPatchWriter struct {
+	client.SubResourceWriter
+	s *statusPatches
+}
+
+func (w statusPatchWriter) Patch(_ context.Context, obj client.Object, patch client.Patch, _ ...client.SubResourcePatchOption) error {
+	data, err := patch.Data(obj)
+	if err != nil {
+		return err
+	}
+	w.s.sent = append(w.s.sent, string(data))
+	return nil
+}
+
+// TestWritePoolStatusLocksUnmanagedNodes (review C4, E18): a status equal to
+// the stored one is not written; a change of status.unmanagedNodes, the only
+// memory that a node was outside, is written under the optimistic lock, as
+// the applied pricing is; another figure is merged plainly.
+func TestWritePoolStatusLocksUnmanagedNodes(t *testing.T) {
+	ctx := context.Background()
+	obj := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: "p", ResourceVersion: "7"}}
+	obj.Status.UnmanagedNodes = []v1alpha1.UnmanagedNodeStatus{{Node: "n1", Phase: v1alpha1.NodePhaseUnmanaged}}
+	rec := &statusPatches{}
+	p := &SizesPublisher{writer: rec}
+	if err := p.writePoolStatus(ctx, obj, *obj.Status.DeepCopy()); err != nil || len(rec.sent) != 0 {
+		t.Fatalf("an unchanged status: %v, patches %q; want none", err, rec.sent)
+	}
+	cards := *obj.Status.DeepCopy()
+	cards.Cards = 3
+	dropped := *obj.Status.DeepCopy()
+	dropped.UnmanagedNodes = nil
+	draining := *obj.Status.DeepCopy()
+	draining.UnmanagedNodes[0].Phase, draining.UnmanagedNodes[0].Reservations = v1alpha1.NodePhaseDraining, 1
+	for _, c := range []struct {
+		name   string
+		want   v1alpha1.GPUPoolStatus
+		locked bool
+	}{
+		{"another figure", cards, false},
+		{"an entry dropped", dropped, true},
+		{"a phase changed", draining, true},
+	} {
+		rec.sent = nil
+		if err := p.writePoolStatus(ctx, obj, c.want); err != nil || len(rec.sent) != 1 {
+			t.Fatalf("%s: %v, patches %q; want one", c.name, err, rec.sent)
+		}
+		if locked := strings.Contains(rec.sent[0], `"resourceVersion":"7"`); locked != c.locked {
+			t.Errorf("%s: patch %s, under the lock %v, want %v", c.name, rec.sent[0], locked, c.locked)
+		}
+	}
+}
+
+// TestCacheOptionsNodesOutsideOnly (review C6, security S2): the node watch
+// caches the metadata of the nodes labelled opengpuaas.io/managed=false
+// only, never whole Nodes nor the other nodes.
+func TestCacheOptionsNodesOutsideOnly(t *testing.T) {
+	found := false
+	for obj, by := range CacheOptions(types.NamespacedName{}, nil).ByObject {
+		if _, typed := obj.(*corev1.Node); typed {
+			t.Error("whole Nodes are cached")
+		}
+		if obj.GetObjectKind().GroupVersionKind() != corev1.SchemeGroupVersion.WithKind("Node") {
+			continue
+		}
+		found = true
+		if _, meta := obj.(*metav1.PartialObjectMetadata); !meta {
+			t.Errorf("nodes cached as %T, want their metadata only", obj)
+		}
+		outside := labels.Set{v1alpha1.LabelManaged: v1alpha1.LabelManagedFalse}
+		if by.Label == nil || !by.Label.Matches(outside) || by.Label.Matches(labels.Set{}) ||
+			by.Label.Matches(labels.Set{v1alpha1.LabelManaged: "true"}) {
+			t.Errorf("node cache selector %v, want %s only", by.Label, outside)
+		}
+	}
+	if !found {
+		t.Error("no node metadata in the cache options")
+	}
+}
+
+// TestUnmanagedNodeStatusCut (review C6): status.unmanagedNodes holds the
+// first 256 nodes by name (the CRD's MaxItems); the rest are logged.
+func TestUnmanagedNodeStatusCut(t *testing.T) {
+	p := &SizesPublisher{unmanaged: map[string]bool{}, reservationsKnown: true}
+	inv := &inventory.Pool{}
+	for i := range 300 {
+		node := fmt.Sprintf("n%03d", i)
+		p.unmanaged[node] = true
+		inv.Unmanaged = append(inv.Unmanaged, inventory.Card{Node: node, Unmanaged: true})
+	}
+	none := func(string) ([]string, error) { return nil, nil }
+	got := p.unmanagedNodeStatus(context.Background(), &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: "p"}}, inv, none)
+	if len(got) != maxUnmanagedNodes || got[0].Node != "n000" || got[len(got)-1].Node != "n255" {
+		t.Errorf("%d entries, want the %d first by name, n000 to n255", len(got), maxUnmanagedNodes)
+	}
+}
+
+// TestGPUClaimNodes (review C1): the allocated claims of the GPU drivers by
+// namespace/name, with the node of their device; a claim not allocated or
+// of another driver is left out.
+func TestGPUClaimNodes(t *testing.T) {
+	claim := func(name, driver, node string) resourcev1.ResourceClaim {
+		c := resourcev1.ResourceClaim{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: name},
+			Spec: resourcev1.ResourceClaimSpec{Devices: resourcev1.DeviceClaim{Requests: []resourcev1.DeviceRequest{{Name: "gpu"}}}}}
+		if node != "" {
+			c.Status.Allocation = onNode(&c, driver, node, "gpu-0")
+		}
+		return c
+	}
+	got := gpuClaimNodes([]resourcev1.ResourceClaim{
+		claim("on-n1", testDriverB, "n1"), claim("pending", testDriverB, ""), claim("nic", "nic.example.com", "n1"),
+	}, nil, map[string]bool{testDriverB: true})
+	if want := map[string]string{"team-a/on-n1": "n1"}; !maps.Equal(got, want) {
+		t.Errorf("gpuClaimNodes = %v, want %v", got, want)
+	}
 }

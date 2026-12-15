@@ -140,8 +140,12 @@ type SizesPublisher struct {
 	reservations      []v1alpha1.GPUReservation
 	reservationsKnown bool
 	// unmanaged are this pass's nodes outside OpenGPUaaS (unmanagedNodes),
-	// nil when unknown, dropped when the pass ends.
-	unmanaged map[string]bool
+	// nil when unknown; outsideCards every pool's cards on them, by pool;
+	// claimNodes the allocated claims of the pools' drivers and their node
+	// (gpuClaimNodes). All dropped when the pass ends.
+	unmanaged    map[string]bool
+	outsideCards map[string][]inventory.Card
+	claimNodes   map[string]string
 	// stopWake stops the one-shot refresh armed at the earliest future
 	// maintenance date (wakeAtMaintenance).
 	stopWake func()
@@ -454,7 +458,9 @@ func (p *SizesPublisher) publish(ctx context.Context) error {
 	var assignments v1alpha1.GPUReservationList
 	// The set is this pass's only: kept until the next one it would be a
 	// second copy of every reservation for nothing (F3).
-	defer func() { p.reservations, p.reservationsKnown, p.unmanaged = nil, false, nil }()
+	defer func() {
+		p.reservations, p.reservationsKnown, p.unmanaged, p.outsideCards, p.claimNodes = nil, false, nil, nil, nil
+	}()
 	listed := p.reader.List(ctx, &assignments)
 	if listed != nil {
 		logf.FromContext(ctx).Error(listed, "list assignments for the queue length metric and status.maintenance")
@@ -563,6 +569,7 @@ func (p *SizesPublisher) nodesOutside(ctx context.Context) map[string]bool {
 	nodes, err := unmanagedNodes(ctx, p.nodeReader)
 	if err != nil {
 		logf.FromContext(ctx).Error(err, "read the nodes outside OpenGPUaaS; the ones last read stay out of the pools' figures")
+		p.unmanaged = nil
 		return p.outside
 	}
 	p.outside, p.unmanaged = nodes, nodes
@@ -588,6 +595,8 @@ func (p *SizesPublisher) inventories(ctx context.Context, reserved map[string][]
 	var errs []error
 	// The nodes outside OpenGPUaaS count in no pool's figures.
 	unmanaged := p.nodesOutside(ctx)
+	p.outsideCards = map[string][]inventory.Card{}
+	drivers := map[string]bool{}
 	for _, name := range p.pools {
 		var class resourcev1.DeviceClass
 		if err := p.reader.Get(ctx, client.ObjectKey{Name: name}, &class); err != nil {
@@ -602,17 +611,20 @@ func (p *SizesPublisher) inventories(ctx context.Context, reserved map[string][]
 		opts.FullCardOnly = poolcatalog.CardSet(reserved[name])
 		opts.Maintenance, opts.MaintenanceEnd = maint[name], p.now()
 		opts.UnmanagedNodes = unmanaged
+		drivers[DriverName(&class)] = true
 		pool, err := inventory.Build(ctx, &class, DriverName(&class), sl.Items, claims.Items, opts)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("inventory of pool %s: %w", name, err))
 			continue
 		}
 		out[name] = pool
+		p.outsideCards[name] = pool.Unmanaged
 	}
 	// One pool failing must not remove the published sizes of another, nor
 	// publish a partial view: nothing is written until every pool is read.
 	if err := errors.Join(errs...); err != nil {
 		return nil, nil, err
 	}
+	p.claimNodes = gpuClaimNodes(claims.Items, sl.Items, drivers)
 	return out, sl.Items, nil
 }

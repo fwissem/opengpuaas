@@ -241,7 +241,7 @@ func (p *SizesPublisher) syncGPUPools(ctx context.Context, list []v1alpha1.GPUPo
 		if pods, ok := podsOn[node]; ok {
 			return pods, nil
 		}
-		pods, err := inventory.ReadGPUPods(ctx, p.nodeReader, node)
+		pods, err := gpuPodsOn(ctx, p.nodeReader, node)
 		if err == nil {
 			podsOn[node] = pods
 		}
@@ -442,12 +442,13 @@ func parsedWeight(s string) *billing.Weight {
 const maxUnmanagedNodes = 256
 
 // unmanagedNodeStatus is status.unmanagedNodes of obj (F13) from this pass's
-// labels and reservations and the pool's inventory (nil: none); see
-// pools.UnmanagedNodes. A node whose pods cannot be read keeps its phase,
-// logged.
+// labels, reservations, claims and every pool's cards outside, and the
+// pool's inventory (nil: none); see pools.UnmanagedNodes. A node whose pods
+// cannot be read keeps its phase, logged.
 func (p *SizesPublisher) unmanagedNodeStatus(ctx context.Context, obj *v1alpha1.GPUPool, inv *inventory.Pool,
 	gpuPods func(string) ([]string, error)) []v1alpha1.UnmanagedNodeStatus {
 	f := pools.NodeFacts{Pool: obj.Name, Stored: obj.Status.UnmanagedNodes, Unmanaged: p.unmanaged,
+		PoolCards: p.outsideCards, Claims: p.claimNodes,
 		Reservations: p.reservations, ReservationsKnown: p.reservationsKnown, GPUPods: gpuPods}
 	if inv != nil {
 		f.Cards = inv.Unmanaged
@@ -467,7 +468,8 @@ func (p *SizesPublisher) unmanagedNodeStatus(ctx context.Context, obj *v1alpha1.
 // writePoolStatus patches the status of obj to want, unless it already is.
 // A change of the applied pricing is written under the optimistic lock: a
 // run from a cache that has not seen the last write must not move a first
-// sighting later.
+// sighting later. So is a change of status.unmanagedNodes, the only memory
+// that a node was outside (it decides Returning; review C4, E18).
 func (p *SizesPublisher) writePoolStatus(ctx context.Context, obj *v1alpha1.GPUPool, want v1alpha1.GPUPoolStatus) error {
 	if equality.Semantic.DeepEqual(obj.Status, want) {
 		return nil
@@ -475,7 +477,8 @@ func (p *SizesPublisher) writePoolStatus(ctx context.Context, obj *v1alpha1.GPUP
 	upd := obj.DeepCopy()
 	upd.Status = want
 	patch := client.MergeFrom(obj)
-	if !equality.Semantic.DeepEqual(obj.Status.AppliedPricing, want.AppliedPricing) {
+	if !equality.Semantic.DeepEqual(obj.Status.AppliedPricing, want.AppliedPricing) ||
+		!equality.Semantic.DeepEqual(obj.Status.UnmanagedNodes, want.UnmanagedNodes) {
 		patch = client.MergeFromWithOptions(obj, client.MergeFromWithOptimisticLock{})
 	}
 	if err := p.writer.Status().Patch(ctx, upd, patch); err != nil {
