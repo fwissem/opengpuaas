@@ -5,12 +5,3 @@ useDefault = true
 [[allowlists]]
 description = "vendored dependencies"
 paths = ['''^vendor/''']
-
-# Two test fixtures look like keys to the default rule (generic-api-key) but are built for the tests and are not
-# secrets. A pull request scan never reads them again; the full-history scan of a workflow_dispatch run did (14 Dec 2026).
-[[allowlists]]
-description = "test fixtures that are not secrets"
-condition = "AND"
-regexTarget = "line"
-paths = ['''^internal/notify/notify_test\.go$''', '''^internal/pools/preflight_monitoring_test\.go$''']
-regexes = ['''secretQuery\s*=|secretToken\s*=|filepath\.Join\("testdata"''']
