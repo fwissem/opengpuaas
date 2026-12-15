@@ -12,6 +12,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -70,14 +71,17 @@ func onNode(c *resourcev1.ResourceClaim, driver, node, device string) *resourcev
 
 // allocateClaimOn writes, as the scheduler (the suite's control-plane
 // identity), an allocation of the claim on the node; opts may make it a dry
-// run.
+// run. A conflict with a write of the controller is retried (E30), so that
+// the result is the policy's word.
 func allocateClaimOn(ctx context.Context, key client.ObjectKey, node string, opts ...client.SubResourceUpdateOption) error {
-	var c resourcev1.ResourceClaim
-	if err := k8sClient.Get(ctx, key, &c); err != nil {
-		return err
-	}
-	c.Status.Allocation = onNode(&c, testDriver, node, "gpu-0-partition-0")
-	return k8sClient.Status().Update(ctx, &c, opts...)
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		var c resourcev1.ResourceClaim
+		if err := k8sClient.Get(ctx, key, &c); err != nil {
+			return err
+		}
+		c.Status.Allocation = onNode(&c, testDriver, node, "gpu-0-partition-0")
+		return k8sClient.Status().Update(ctx, &c, opts...)
+	})
 }
 
 // TestPolicyUnmanagedNodeClaims (F13): unmanaged-node-claims refuses the
@@ -128,6 +132,15 @@ func TestPolicyUnmanagedNodeClaims(t *testing.T) {
 	updateClaimStatus(t, ga, func(c *resourcev1.ResourceClaim) {
 		c.Status.ReservedFor = append(c.Status.ReservedFor, podEntry("consumer", types.UID("00000000-0000-0000-0000-"+suffix+"0001")))
 	})
+	// Its release, the allocation cleared, is never blocked (review L5).
+	wantAllowed(t, "the release of a claim allocated on the node that left", retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		var c resourcev1.ResourceClaim
+		if err := k8sClient.Get(ctx, key, &c); err != nil {
+			return err
+		}
+		c.Status.ReservedFor, c.Status.Allocation = nil, nil
+		return k8sClient.Status().Update(ctx, &c, client.DryRunAll)
+	}))
 
 	// Back to managed: admitted again.
 	setManaged(t, later.Name, "")

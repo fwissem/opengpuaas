@@ -628,14 +628,20 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 		}
 	}
 
-	mode := detect(current, driver, opts)
+	// The slices of nodes outside OpenGPUaaS decide neither the mode nor the
+	// sharing facts: such a node may publish another layout while its GPU
+	// stack is switched (decision 88).
+	managed := slices.DeleteFunc(slices.Clone(current), func(s *resourcev1.ResourceSlice) bool {
+		return opts.UnmanagedNodes[ptr.Deref(s.Spec.NodeName, "")]
+	})
+	mode := detect(managed, driver, opts)
 	var lay layout = dynamicLayout{driver: driver, opts: opts, counters: counters, totals: totals}
 	if mode == ModeStatic {
 		lay = staticLayout{driver: driver, opts: opts}
 	}
 	p := &Pool{Name: class.Name, Driver: driver, ClassHasConfig: len(class.Spec.Config) > 0, Mode: mode, layout: lay}
 	for _, sd := range devices {
-		if ptr.Deref(sd.dev.AllowMultipleAllocations, false) {
+		if ptr.Deref(sd.dev.AllowMultipleAllocations, false) && !opts.UnmanagedNodes[sd.node] {
 			p.SharedDevices++
 		}
 	}

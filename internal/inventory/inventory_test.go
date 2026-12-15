@@ -794,3 +794,26 @@ func TestBuildUnmanagedNodes(t *testing.T) {
 		t.Errorf("without unmanaged nodes: sizes = %s, unmanaged = %d; want %s, 0", got, len(all.Unmanaged), want)
 	}
 }
+
+// TestBuildUnmanagedNodeLeavesModeAndSharing (decision 88, review L2): a
+// node outside OpenGPUaaS that publishes another layout (dynamic MIG beside a
+// static pool, as while its GPU stack is switched) or a device that allows
+// several allocations changes neither the pool's mode nor its sharing facts.
+func TestBuildUnmanagedNodeLeavesModeAndSharing(t *testing.T) {
+	t.Parallel()
+	outside := onNode(simCards(1, 4), "node-b")
+	outside[1].Spec.Devices[0].AllowMultipleAllocations = ptr.To(true)
+	sl := append(staticCards(), outside...)
+	if p := buildStatic(t, sl, nil, opts); p.Mode != ModeMixed || p.SharedDevices != 1 {
+		t.Fatalf("every node managed: mode %s, shared %d; want Mixed, 1 (the test's premise)", p.Mode, p.SharedDevices)
+	}
+	o := opts
+	o.UnmanagedNodes = map[string]bool{"node-b": true}
+	p := buildStatic(t, sl, nil, o)
+	if p.Mode != ModeStatic || p.SharedDevices != 0 {
+		t.Errorf("node-b outside: mode %s, shared %d; want Static, 0", p.Mode, p.SharedDevices)
+	}
+	if got, want := sizes(p), "20Gi:6/6 40Gi:1/1"; got != want {
+		t.Errorf("sizes = %s, want %s", got, want)
+	}
+}

@@ -477,7 +477,7 @@ func TestMarkingTooLargeNamesMaintenanceCards(t *testing.T) {
 	}
 	r := &GPUReservationReconciler{recorder: record.NewFakeRecorder(4)}
 	ga := &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"}}
-	r.markingTooLarge(ga, "p", 1, 1, 2)
+	r.markingTooLarge(ga, "p", 1, 1, 2, 0)
 	want := "pool p has too many cards to rule out in one claim selector: 1 reserved for whole-card use, 1 unhealthy and 2 in maintenance; " +
 		"shorten the whole-card list, have the unhealthy cards repaired or clear maintenance entries"
 	if c := reservedCondition(ga); c == nil || c.Message != want {
