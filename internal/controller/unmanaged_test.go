@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -22,17 +24,17 @@ import (
 	"github.com/fwissem/opengpuaas/internal/inventory"
 )
 
-// TestUnmanagedNodeLeavesThePool (F13): pool b gets two more cards on a
-// node of their own. Managed, the node adds them to the published figures.
-// Labelled opengpuaas.io/managed=false, it leaves the pool: the published
-// card count drops back, and a new request's claim prefers no card of it
-// and rules both out of its "any" alternative, so that the scheduler cannot
-// place it there.
-func TestUnmanagedNodeLeavesThePool(t *testing.T) {
-	const cardX0, cardX1 = "GPU-B-X0", "GPU-B-X1"
-	node := createNode(t, "pool-b-extra-"+randomSuffix(t), nil).Name
-	before := waitGPUPool(t, testPoolB, "pool b's GPUPool", func(*v1alpha1.GPUPool) bool { return true }).Status.Cards
-	for _, s := range twoCardSlices(testDriverB, testModelB, cardX0, cardX1) {
+// extraNodeCards publishes two cards of pool b, card0 and card1, on a node
+// of their own, created managed, until the test ends, and waits until the
+// GPUPool counts them; it returns the node and the card count before.
+func extraNodeCards(t *testing.T, prefix, card0, card1 string) (node string, before int32) {
+	t.Helper()
+	node = createNode(t, prefix+"-"+randomSuffix(t), nil).Name
+	// Published, then settled: a publication in flight cannot move the count
+	// afterwards (N9).
+	waitGPUPool(t, testPoolB, "pool b's GPUPool", func(*v1alpha1.GPUPool) bool { return true })
+	before = settledGPUPool(t, testPoolB).Status.Cards
+	for _, s := range twoCardSlices(testDriverB, testModelB, card0, card1) {
 		s.Name += "-" + node
 		s.Spec.Pool.Name, s.Spec.NodeName = node, ptr.To(node)
 		if err := adminClient.Create(testCtx(t), s); err != nil {
@@ -49,6 +51,31 @@ func TestUnmanagedNodeLeavesThePool(t *testing.T) {
 	waitGPUPool(t, testPoolB, "the managed node's two cards published", func(gp *v1alpha1.GPUPool) bool {
 		return gp.Status.Cards == before+2
 	})
+	return node, before
+}
+
+// anySelector is the CEL selector of the claim's exact request or of its
+// "any" alternative.
+func anySelector(claim *resourcev1.ResourceClaim) string {
+	req := claim.Spec.Devices.Requests[0]
+	switch {
+	case req.Exactly != nil:
+		return req.Exactly.Selectors[0].CEL.Expression
+	case len(req.FirstAvailable) > 0:
+		return req.FirstAvailable[len(req.FirstAvailable)-1].Selectors[0].CEL.Expression
+	}
+	return ""
+}
+
+// TestUnmanagedNodeLeavesThePool (F13): pool b gets two more cards on a
+// node of their own. Managed, the node adds them to the published figures.
+// Labelled opengpuaas.io/managed=false, it leaves the pool: the published
+// card count drops back, and a new request's claim prefers no card of it
+// and rules both out of its "any" alternative, so that the scheduler cannot
+// place it there.
+func TestUnmanagedNodeLeavesThePool(t *testing.T) {
+	const cardX0, cardX1 = "GPU-B-X0", "GPU-B-X1"
+	node, before := extraNodeCards(t, "pool-b-extra", cardX0, cardX1)
 
 	setManaged(t, node, v1alpha1.LabelManagedFalse)
 	testReconciler.sizesPublisher.Notify()
@@ -67,18 +94,76 @@ func TestUnmanagedNodeLeavesThePool(t *testing.T) {
 	if pref := claim.Annotations[AnnotationPreferredCard]; pref == cardX0 || pref == cardX1 {
 		t.Errorf("the claim prefers card %s, on the node outside OpenGPUaaS", pref)
 	}
-	req := claim.Spec.Devices.Requests[0]
-	sel := ""
-	switch {
-	case req.Exactly != nil:
-		sel = req.Exactly.Selectors[0].CEL.Expression
-	case len(req.FirstAvailable) > 0:
-		sel = req.FirstAvailable[len(req.FirstAvailable)-1].Selectors[0].CEL.Expression
-	}
+	sel := anySelector(claim)
 	for _, card := range []string{cardX0, cardX1} {
 		if !strings.Contains(sel, `"`+card+`"`) {
 			t.Errorf("the claim's selector does not rule out %s of the node outside: %s", card, sel)
 		}
+	}
+}
+
+// TestUnmanagedNodeRemakesPendingClaim (decision 88, review M2): pool b gets
+// two cards on a node of their own, and a reservation is allocated there
+// while it is managed. A second request's claim, made then and not yet
+// allocated, rules neither card out. Once the node is labelled
+// opengpuaas.io/managed=false, the next look at the pending claim makes it
+// again (a new UID) with both cards ruled out; the claim already allocated
+// on the node is kept: its reservation runs to its end.
+func TestUnmanagedNodeRemakesPendingClaim(t *testing.T) {
+	const cardY0, cardY1 = "GPU-B-Y0", "GPU-B-Y1"
+	requirePoolBFree(t)
+	node, _ := extraNodeCards(t, "pool-b-remake", cardY0, cardY1)
+	ns := newNamespace(t, true)
+
+	held := createAssignment(t, ns, "held", time.Hour, onPool(testPoolB, "40Gi"))
+	t.Cleanup(func() { releaseAssignment(t, held) })
+	waitForPod(t, held)
+	updateClaimStatus(t, held, func(c *resourcev1.ResourceClaim) {
+		c.Status.Allocation = onNode(c, testDriverB, node, "gpu-0-partition-0")
+	})
+	heldClaim, err := getClaim(testCtx(t), held)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pending := createAssignment(t, ns, "pending", time.Hour, onPool(testPoolB, "40Gi"))
+	t.Cleanup(func() { releaseAssignment(t, pending) })
+	waitForPod(t, pending)
+	first, err := getClaim(testCtx(t), pending)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sel := anySelector(first); strings.Contains(sel, `"`+cardY0+`"`) || strings.Contains(sel, `"`+cardY1+`"`) {
+		t.Fatalf("the claim made while the node is managed already rules its cards out: %s", sel)
+	}
+
+	setManaged(t, node, v1alpha1.LabelManagedFalse)
+	poke(t, pending)
+	poke(t, held)
+	var remade *resourcev1.ResourceClaim
+	eventually(t, waitTimeout, "the pending claim made again", func(ctx context.Context) (bool, string) {
+		c, err := getClaim(ctx, pending)
+		if err != nil {
+			return false, err.Error()
+		}
+		remade = c
+		return c.UID != first.UID, "same UID " + string(c.UID)
+	})
+	sel := anySelector(remade)
+	for _, card := range []string{cardY0, cardY1} {
+		if !strings.Contains(sel, `"`+card+`"`) {
+			t.Errorf("the claim made again does not rule out %s of the node outside: %s", card, sel)
+		}
+	}
+	if pref := remade.Annotations[AnnotationPreferredCard]; pref == cardY0 || pref == cardY1 {
+		t.Errorf("the claim made again prefers card %s, on the node outside OpenGPUaaS", pref)
+	}
+	waitForEvent(t, pending, corev1.EventTypeNormal, eventClaimRecreated)
+
+	// The claim allocated on the node before it left is the same, allocated.
+	after, err := getClaim(testCtx(t), held)
+	if err != nil || after.UID != heldClaim.UID || after.Status.Allocation == nil {
+		t.Errorf("the allocated claim: %v, UID %s (was %s), allocated %v; want it kept", err, after.UID, heldClaim.UID, after.Status.Allocation != nil)
 	}
 }
 
