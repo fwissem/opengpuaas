@@ -205,6 +205,53 @@ type CardMaintenance struct {
 	From metav1.Time `json:"from"`
 }
 
+// UnmanagedNodePhase is where a node stands in leaving OpenGPUaaS or coming
+// back (F13).
+// +kubebuilder:validation:Enum=Draining;Unmanaged;Returning
+type UnmanagedNodePhase string
+
+const (
+	// NodePhaseDraining: labelled outside, reservations of OpenGPUaaS still
+	// hold a device there; they run to their end.
+	NodePhaseDraining UnmanagedNodePhase = "Draining"
+	// NodePhaseUnmanaged: labelled outside and no reservation left: ready for
+	// the whole-card GPU stack.
+	NodePhaseUnmanaged UnmanagedNodePhase = "Unmanaged"
+	// NodePhaseReturning: back to managed while pods on the node still
+	// request nvidia.com/gpu; the node leaves the list once none is left.
+	NodePhaseReturning UnmanagedNodePhase = "Returning"
+)
+
+// UnmanagedNodeStatus is a node outside OpenGPUaaS, or coming back, and its
+// phase. When a figure cannot be read the phase stays as last published.
+type UnmanagedNodeStatus struct {
+	// Node is the node's name.
+	// +kubebuilder:validation:MaxLength=253
+	Node string `json:"node"`
+	// Phase: Draining, Unmanaged or Returning.
+	Phase UnmanagedNodePhase `json:"phase"`
+	// Reservations is, while Draining, the number of reservations holding a
+	// device on the node.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	Reservations int32 `json:"reservations,omitempty"`
+	// LastEnd is, while Draining, when the last of them ends; absent when
+	// one never ends (an active Lifetime).
+	// +optional
+	LastEnd *metav1.Time `json:"lastEnd,omitempty"`
+	// GPUPods is, while Returning, the number of pods on the node that
+	// request nvidia.com/gpu (limits or requests, any namespace).
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	GPUPods int32 `json:"gpuPods,omitempty"`
+	// Pods are the first of them as namespace/name, sorted, at most 8.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=8
+	// +kubebuilder:validation:items:MaxLength=317
+	Pods []string `json:"pods,omitempty"`
+}
+
 // CardMaintenanceStatus is a card of spec.maintenance that the pool has,
 // with the reservations still running on it then: the teams to warn.
 type CardMaintenanceStatus struct {
@@ -352,6 +399,14 @@ type GPUPoolStatus struct {
 	// +listType=atomic
 	// +kubebuilder:validation:MaxItems=64
 	Maintenance []CardMaintenanceStatus `json:"maintenance,omitempty"`
+
+	// UnmanagedNodes are the nodes of the pool's cards that are outside
+	// OpenGPUaaS (label opengpuaas.io/managed=false, F13) or coming back from
+	// it, sorted by node, with their phase. The controller writes it alone.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=256
+	UnmanagedNodes []UnmanagedNodeStatus `json:"unmanagedNodes,omitempty"`
 
 	// Conditions: DeviceClassFound, SlicesSeen, Listed, SharingSafe,
 	// MIGModeMismatch, PricingApplied, CardsHealthy.

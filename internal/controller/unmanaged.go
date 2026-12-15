@@ -17,15 +17,12 @@ var unmanagedForbiddenWarned atomic.Bool
 
 // unmanagedNodes returns the nodes outside OpenGPUaaS (feature F13), for
 // inventory.Options.UnmanagedNodes, read through reader: the API reader,
-// uncached, since the ClusterRole lists nodes and does not watch them. With
-// no reader, or when the list fails, it returns none, logged: every node
-// then stays in its pools, and unmanaged-node-claims still refuses an
-// allocation on a node outside OpenGPUaaS.
-//
-// shortcut: the published pool figures (GPUPool status) follow a label
-// change at the next publication (any slice, claim or reservation change, or
-// the resync); placement reads the label on every placement. Watch the
-// nodes when the GPU stack switch (F13, PR 2) needs it.
+// uncached, so that placement sees a label change at once (the publisher's
+// node watch only triggers a publication). With no reader, or when the list
+// fails, it returns nil, logged: every node then stays in its pools, and
+// unmanaged-node-claims still refuses an allocation on a node outside
+// OpenGPUaaS. A read that succeeds is never nil, so nil also tells the
+// publisher that the labels are unknown (status.unmanagedNodes is kept).
 func unmanagedNodes(ctx context.Context, reader client.Reader) map[string]bool {
 	if reader == nil {
 		return nil

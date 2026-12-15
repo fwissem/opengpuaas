@@ -3,6 +3,7 @@ package inventory
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
@@ -51,4 +52,42 @@ func ReadUnmanagedNodes(ctx context.Context, reader client.Reader) (map[string]b
 		nodes[n.Name] = true
 	}
 	return nodes, nil
+}
+
+// resourceGPU is the device plugin's whole-GPU resource, which a node outside
+// OpenGPUaaS advertises (F13).
+const resourceGPU corev1.ResourceName = "nvidia.com/gpu"
+
+// ReadGPUPods returns, as sorted namespace/name, the pods on the node that
+// request resourceGPU in a limit or a request of any container, init
+// containers included, and have not finished. The API server selects them by
+// spec.nodeName, so the caller needs list on pods.
+func ReadGPUPods(ctx context.Context, reader client.Reader, node string) ([]string, error) {
+	var list corev1.PodList
+	if err := reader.List(ctx, &list, client.MatchingFields{"spec.nodeName": node}); err != nil {
+		return nil, fmt.Errorf("list the pods on node %s: %w", node, err)
+	}
+	var out []string
+	for i := range list.Items {
+		p := &list.Items[i]
+		if p.Status.Phase != corev1.PodSucceeded && p.Status.Phase != corev1.PodFailed && requestsGPU(p) {
+			out = append(out, p.Namespace+"/"+p.Name)
+		}
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+// requestsGPU reports whether a container of the pod, init containers
+// included, has resourceGPU in its limits or requests.
+func requestsGPU(p *corev1.Pod) bool {
+	for _, c := range slices.Concat(p.Spec.InitContainers, p.Spec.Containers) {
+		if _, ok := c.Resources.Limits[resourceGPU]; ok {
+			return true
+		}
+		if _, ok := c.Resources.Requests[resourceGPU]; ok {
+			return true
+		}
+	}
+	return false
 }
