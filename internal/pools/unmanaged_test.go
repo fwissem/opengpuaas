@@ -42,7 +42,7 @@ func TestUnmanagedNodes(t *testing.T) {
 		{
 			name: "draining with two reservations, the last end published",
 			facts: NodeFacts{Pool: "pool-a", Cards: cards, Unmanaged: map[string]bool{"n1": true},
-				Reservations: []v1alpha1.GPUReservation{held("a", "n1", t2), byCard, held("elsewhere", "n2", t2.Add(time.Hour))},
+				Reservations:      []v1alpha1.GPUReservation{held("a", "n1", t2), byCard, held("elsewhere", "n2", t2.Add(time.Hour))},
 				ReservationsKnown: true, GPUPods: noPods},
 			expected: []v1alpha1.UnmanagedNodeStatus{{Node: "n1", Phase: v1alpha1.NodePhaseDraining,
 				Reservations: 2, LastEnd: &metav1.Time{Time: t2}}},
