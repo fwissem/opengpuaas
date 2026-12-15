@@ -87,4 +87,5 @@ export async function zones(w, scope = w.page.locator('main')) {
 // toast waits for the message the portal shows after a write.
 // The page's script moves the result alert into the toast group.
 export const toastBox = (w) => w.page.locator('#toasts .pf-v6-c-alert, [data-toast]');
-export const toast = (w, text) => w.see(toastBox(w), text, `the message "${text}"`);
+// It reads the page's log of messages too: the alert is gone 8 s after it shows.
+export const toast = (w, text) => w.seeToast(toastBox(w), text, `the message "${text}"`);
