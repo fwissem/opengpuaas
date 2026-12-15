@@ -511,7 +511,7 @@ func MetricNames() []string {
 		metricRequestsRejectedByPool, metricRequestsWaited, metricRequestsWaiting, metricPoolInUsePeak, metricPoolFullSeconds,
 		metricWaitingListLength, metricWaitingListOldest,
 		metricUsageHistoryWrites, metricUsageHistoryBytes, metricReconcileConflicts,
-		metricPolicyParamsPresent,
+		metricPolicyParamsPresent, metricUnmanagedNodesReadFailures,
 		notify.MetricDeliveries, notify.MetricConfigured, notify.MetricQueueLength,
 	}
 }
