@@ -1933,3 +1933,60 @@ func TestDurationFromReservedKeepsExistingStopDate(t *testing.T) {
 			created.Add(time.Hour))
 	}
 }
+
+// remakeClient deletes any object (or answers deleteErr) and finds none: the
+// claim of TestClaimRecreatedSurvivesDroppedWrite and no allocation pod.
+type remakeClient struct {
+	client.Client
+	deleteErr error
+}
+
+func (c remakeClient) Delete(context.Context, client.Object, ...client.DeleteOption) error {
+	return c.deleteErr
+}
+
+func (remakeClient) Get(_ context.Context, key client.ObjectKey, _ client.Object, _ ...client.GetOption) error {
+	return apierrors.NewNotFound(schema.GroupResource{Resource: "pods"}, key.Name)
+}
+
+// TestClaimRecreatedSurvivesDroppedWrite: the claim deleted to be made again
+// is an action already taken, so its ClaimRecreated event is emitted even
+// when the status write of the reconcile fails (a conflict on a status read
+// from a stale cache): the retry makes the claim, not the event, again.
+func TestClaimRecreatedSurvivesDroppedWrite(t *testing.T) {
+	rec := record.NewFakeRecorder(4)
+	buf := &eventBuffer{target: rec}
+	r := &GPUReservationReconciler{client: remakeClient{}, apiReader: remakeClient{}, recorder: buf, events: buf}
+	ga := &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Name: "g", Namespace: "ns"}}
+	claim := &resourcev1.ResourceClaim{ObjectMeta: metav1.ObjectMeta{Name: "gpur-g", Namespace: "ns", UID: "u", ResourceVersion: "1"}}
+	if err := r.recreateClaim(t.Context(), ga, claim, "it does not rule out GPU-A-0"); err != nil {
+		t.Fatal(err)
+	}
+	buf.dropped = true
+	buf.flush(nil)
+	if len(rec.Events) != 1 {
+		t.Fatalf("%d events, want the ClaimRecreated event", len(rec.Events))
+	}
+	if e := <-rec.Events; !strings.Contains(e, eventClaimRecreated+" claim gpur-g is made again") {
+		t.Errorf("event = %q", e)
+	}
+}
+
+// TestClaimRecreatedNotRepeatedWhenAlreadyGone: a reconcile that starts from a
+// cache still holding the deleted claim finds it gone (NotFound); it took no
+// action, so it sends no second ClaimRecreated event (E18).
+func TestClaimRecreatedNotRepeatedWhenAlreadyGone(t *testing.T) {
+	rec := record.NewFakeRecorder(4)
+	buf := &eventBuffer{target: rec}
+	gone := remakeClient{deleteErr: apierrors.NewNotFound(schema.GroupResource{Resource: "resourceclaims"}, "gpur-g")}
+	r := &GPUReservationReconciler{client: gone, apiReader: gone, recorder: buf, events: buf}
+	ga := &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Name: "g", Namespace: "ns"}}
+	claim := &resourcev1.ResourceClaim{ObjectMeta: metav1.ObjectMeta{Name: "gpur-g", Namespace: "ns", UID: "u", ResourceVersion: "1"}}
+	if err := r.recreateClaim(t.Context(), ga, claim, "it does not rule out GPU-A-0"); err != nil {
+		t.Fatal(err)
+	}
+	buf.flush(nil)
+	if len(rec.Events) != 0 {
+		t.Fatalf("%d events, want none: %q", len(rec.Events), <-rec.Events)
+	}
+}
