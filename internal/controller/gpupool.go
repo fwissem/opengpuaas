@@ -235,6 +235,18 @@ func (p *SizesPublisher) syncGPUPools(ctx context.Context, list []v1alpha1.GPUPo
 		have[list[i].Name] = &list[i]
 	}
 	var errs []error
+	// The pods of a node coming back, read once per pass for every pool.
+	podsOn := map[string][]string{}
+	gpuPods := func(node string) ([]string, error) {
+		if pods, ok := podsOn[node]; ok {
+			return pods, nil
+		}
+		pods, err := inventory.ReadGPUPods(ctx, p.nodeReader, node)
+		if err == nil {
+			podsOn[node] = pods
+		}
+		return pods, err
+	}
 	// The setting is read once per pass, and only when a pool is missing.
 	var newDefault, known, read bool
 	for _, name := range p.pools {
@@ -285,6 +297,7 @@ func (p *SizesPublisher) syncGPUPools(ctx context.Context, list []v1alpha1.GPUPo
 		if computed {
 			st.Maintenance = maintenanceStatus(obj, invs[name], p.reservations, p.now())
 		}
+		st.UnmanagedNodes = p.unmanagedNodeStatus(ctx, obj, invs[name], gpuPods)
 		setting := inventory.ModeUnknown // no source: the condition is left as stored
 		if p.migMode != nil {
 			setting = p.migMode()
@@ -423,6 +436,32 @@ func parsedWeight(s string) *billing.Weight {
 		return &w
 	}
 	return nil
+}
+
+// maxUnmanagedNodes bounds status.unmanagedNodes (the CRD's MaxItems).
+const maxUnmanagedNodes = 256
+
+// unmanagedNodeStatus is status.unmanagedNodes of obj (F13) from this pass's
+// labels and reservations and the pool's inventory (nil: none); see
+// pools.UnmanagedNodes. A node whose pods cannot be read keeps its phase,
+// logged.
+func (p *SizesPublisher) unmanagedNodeStatus(ctx context.Context, obj *v1alpha1.GPUPool, inv *inventory.Pool,
+	gpuPods func(string) ([]string, error)) []v1alpha1.UnmanagedNodeStatus {
+	f := pools.NodeFacts{Pool: obj.Name, Stored: obj.Status.UnmanagedNodes, Unmanaged: p.unmanaged,
+		Reservations: p.reservations, ReservationsKnown: p.reservationsKnown, GPUPods: gpuPods}
+	if inv != nil {
+		f.Cards = inv.Unmanaged
+	}
+	out, err := pools.UnmanagedNodes(f)
+	if err != nil {
+		logf.FromContext(ctx).Error(err, "nodes coming back to OpenGPUaaS keep their published phase this time", "pool", obj.Name)
+	}
+	if len(out) > maxUnmanagedNodes {
+		logf.FromContext(ctx).Info("more nodes outside OpenGPUaaS than status.unmanagedNodes holds; the last by name are not published",
+			"pool", obj.Name, "nodes", len(out), "published", maxUnmanagedNodes)
+		out = out[:maxUnmanagedNodes]
+	}
+	return out
 }
 
 // writePoolStatus patches the status of obj to want, unless it already is.

@@ -4,12 +4,22 @@ import (
 	"context"
 	"sync/atomic"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/fwissem/opengpuaas/internal/inventory"
 )
+
+// unmanagedNodeMetadata is the Node metadata the publisher watches, which
+// CacheOptions narrows to the nodes outside OpenGPUaaS.
+func unmanagedNodeMetadata() *metav1.PartialObjectMetadata {
+	m := &metav1.PartialObjectMetadata{}
+	m.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Node"))
+	return m
+}
 
 // unmanagedForbiddenWarned makes the warning about a refused list of nodes
 // appear once per process.

@@ -614,6 +614,63 @@ spec:
                 format: int32
                 minimum: 0
                 type: integer
+              unmanagedNodes:
+                description: |-
+                  UnmanagedNodes are the nodes of the pool's cards that are outside
+                  OpenGPUaaS (label opengpuaas.io/managed=false, F13) or coming back from
+                  it, sorted by node, with their phase. The controller writes it alone.
+                items:
+                  description: |-
+                    UnmanagedNodeStatus is a node outside OpenGPUaaS, or coming back, and its
+                    phase. When a figure cannot be read the phase stays as last published.
+                  properties:
+                    gpuPods:
+                      description: |-
+                        GPUPods is, while Returning, the number of pods on the node that
+                        request nvidia.com/gpu (limits or requests, any namespace).
+                      format: int32
+                      minimum: 0
+                      type: integer
+                    lastEnd:
+                      description: |-
+                        LastEnd is, while Draining, when the last of them ends; absent when
+                        one never ends (an active Lifetime).
+                      format: date-time
+                      type: string
+                    node:
+                      description: Node is the node's name.
+                      maxLength: 253
+                      type: string
+                    phase:
+                      description: 'Phase: Draining, Unmanaged or Returning.'
+                      enum:
+                      - Draining
+                      - Unmanaged
+                      - Returning
+                      type: string
+                    pods:
+                      description: Pods are the first of them as namespace/name, sorted,
+                        at most 8.
+                      items:
+                        maxLength: 317
+                        type: string
+                      maxItems: 8
+                      type: array
+                      x-kubernetes-list-type: atomic
+                    reservations:
+                      description: |-
+                        Reservations is, while Draining, the number of reservations holding a
+                        device on the node.
+                      format: int32
+                      minimum: 0
+                      type: integer
+                  required:
+                  - node
+                  - phase
+                  type: object
+                maxItems: 256
+                type: array
+                x-kubernetes-list-type: atomic
             type: object
         required:
         - spec

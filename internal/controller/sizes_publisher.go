@@ -139,6 +139,9 @@ type SizesPublisher struct {
 	// false when they could not be listed, which keeps the stored list.
 	reservations      []v1alpha1.GPUReservation
 	reservationsKnown bool
+	// unmanaged are this pass's nodes outside OpenGPUaaS (unmanagedNodes),
+	// nil when unknown, dropped when the pass ends.
+	unmanaged map[string]bool
 	// stopWake stops the one-shot refresh armed at the earliest future
 	// maintenance date (wakeAtMaintenance).
 	stopWake func()
@@ -149,8 +152,9 @@ type SizesPublisher struct {
 	notices maintenanceNotices
 	// nodeReader reads a Node by name, uncached: its metadata for the nodes
 	// whose slices publish no device (flagUnpublishedNodes), the whole node
-	// for its allocatable resources (flagDevicePluginNodes); nil: no such
-	// checks. recorder writes the Warning events on such nodes.
+	// for its allocatable resources (flagDevicePluginNodes); and lists the
+	// nodes outside OpenGPUaaS and the pods on a node coming back
+	// (status.unmanagedNodes); nil: no such checks. recorder writes the Warning events on such nodes.
 	nodeReader client.Reader
 	recorder   record.EventRecorder
 	// nodeChecks are, by driver/node, the verdicts on the nodes whose
@@ -226,7 +230,8 @@ func (p *SizesPublisher) watchInformer(ctx context.Context, c cache.Cache, obj c
 }
 
 // Watch makes changes of the ResourceSlices, DeviceClasses, claims,
-// assignments and GPUPools in the cache trigger a publication. The informers
+// assignments, nodes outside OpenGPUaaS and GPUPools in the cache trigger a
+// publication. The informers
 // are those the reconciler watches, except the GPUPool one.
 func (p *SizesPublisher) Watch(ctx context.Context, c cache.Cache) {
 	h := toolscache.ResourceEventHandlerFuncs{
@@ -286,6 +291,16 @@ func (p *SizesPublisher) Watch(ctx context.Context, c cache.Cache) {
 		DeleteFunc: func(any) { p.Notify() },
 	}
 	p.watchInformer(ctx, c, &v1alpha1.GPUReservation{}, assignments)
+	// The nodes outside OpenGPUaaS (F13), metadata only and only those
+	// labelled so (CacheOptions): a node that gets the label is added, one
+	// that loses it is deleted from the informer. Their status heartbeats
+	// are updates that change no label, which publish nothing. Never held
+	// back on sync, as the GPUPool watch below.
+	nodes := toolscache.ResourceEventHandlerFuncs{
+		AddFunc:    func(any) { p.Notify() },
+		DeleteFunc: func(any) { p.Notify() },
+	}
+	p.watchInformer(ctx, c, unmanagedNodeMetadata(), nodes, cache.BlockUntilSynced(false))
 	// The GPUPool watch comes last and never fails the others: the pool
 	// metrics must not depend on the CRD being established or on the right
 	// to read it (Rule 1). Without it the resync still mirrors the pools,
@@ -436,7 +451,7 @@ func (p *SizesPublisher) publish(ctx context.Context) error {
 	var assignments v1alpha1.GPUReservationList
 	// The set is this pass's only: kept until the next one it would be a
 	// second copy of every reservation for nothing (F3).
-	defer func() { p.reservations, p.reservationsKnown = nil, false }()
+	defer func() { p.reservations, p.reservationsKnown, p.unmanaged = nil, false, nil }()
 	listed := p.reader.List(ctx, &assignments)
 	if listed != nil {
 		logf.FromContext(ctx).Error(listed, "list assignments for the queue length metric and status.maintenance")
@@ -555,6 +570,7 @@ func (p *SizesPublisher) inventories(ctx context.Context, reserved map[string][]
 	var errs []error
 	// The nodes outside OpenGPUaaS count in no pool's figures.
 	unmanaged := unmanagedNodes(ctx, p.nodeReader)
+	p.unmanaged = unmanaged
 	for _, name := range p.pools {
 		var class resourcev1.DeviceClass
 		if err := p.reader.Get(ctx, client.ObjectKey{Name: name}, &class); err != nil {

@@ -89,8 +89,8 @@ func GrantedRules() []rbacv1.PolicyRule {
 		// The controller: whether a reserved device's node still exists
 		// (decision 49). The controller and the portal list the nodes
 		// outside OpenGPUaaS (F13), which unmanaged-node-claims also takes
-		// as its parameters.
-		rule("", strs("nodes"), strs("get", "list")),
+		// as its parameters; the controller watches them (decision 89).
+		rule("", strs("nodes"), strs("get", "list", "watch")),
 		// The controller keeps the reservation quota of every namespace with
 		// a team (decision 70): create, which RBAC cannot narrow by name
 		// (controller-restrictions-quotas does), and the rest by that name.
