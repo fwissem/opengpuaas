@@ -292,6 +292,19 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 						t.Errorf("binding %s: paramRef %+v, want a selector, no name or namespace, parameterNotFoundAction Allow", o.Name, ref)
 					}
 				}
+				// unmanaged-node-claims reads the Nodes labelled managed=false
+				// only and admits everything with none: Deny, a name or another
+				// selector would refuse every GPU allocation (review L4).
+				if o.Name == "unmanaged-node-claims" {
+					ref := o.Spec.ParamRef
+					wantSel := map[string]string{v1alpha1.LabelManaged: v1alpha1.LabelManagedFalse}
+					if ref == nil || ref.Name != "" || ref.Namespace != "" || ref.Selector == nil ||
+						!maps.Equal(ref.Selector.MatchLabels, wantSel) || len(ref.Selector.MatchExpressions) != 0 ||
+						ref.ParameterNotFoundAction == nil || *ref.ParameterNotFoundAction != admissionregistrationv1.AllowAction {
+						t.Errorf("binding %s: paramRef %+v, want the selector %v only, no name or namespace, parameterNotFoundAction Allow",
+							o.Name, ref, wantSel)
+					}
+				}
 			case *corev1.ConfigMap:
 				params = o
 				for k := range o.Data {

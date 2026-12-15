@@ -627,7 +627,8 @@ spec:
                     gpuPods:
                       description: |-
                         GPUPods is, while Returning, the number of pods on the node that
-                        request nvidia.com/gpu (limits or requests, any namespace).
+                        request nvidia.com/gpu (limits or requests, any namespace). Which pods
+                        is not published here: a reader lists them with its own rights.
                       format: int32
                       minimum: 0
                       type: integer
@@ -655,7 +656,9 @@ spec:
                     lastEnd:
                       description: |-
                         LastEnd is, while Draining, when the last of them ends; absent when
-                        one never ends (an active Lifetime).
+                        one never ends (an active Lifetime) or has no known end (a claim whose
+                        reservation is gone). It may be past while the last are being
+                        released (Releasing, Expired).
                       format: date-time
                       type: string
                     node:
@@ -669,19 +672,11 @@ spec:
                       - Unmanaged
                       - Returning
                       type: string
-                    pods:
-                      description: Pods are the first of them as namespace/name, sorted,
-                        at most 8.
-                      items:
-                        maxLength: 317
-                        type: string
-                      maxItems: 8
-                      type: array
-                      x-kubernetes-list-type: atomic
                     reservations:
                       description: |-
-                        Reservations is, while Draining, the number of reservations holding a
-                        device on the node.
+                        Reservations is, while Draining, the number of holders of a device on
+                        the node: reservations holding one, and allocated claims there (one
+                        count per reservation and its claim).
                       format: int32
                       minimum: 0
                       type: integer

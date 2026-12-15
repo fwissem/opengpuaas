@@ -124,7 +124,8 @@ func (f *invReader) List(_ context.Context, list client.ObjectList, _ ...client.
 		}
 		l.Items = nil
 		for _, n := range f.unmanaged {
-			l.Items = append(l.Items, metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: n}})
+			l.Items = append(l.Items, metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: n,
+				Labels: map[string]string{v1alpha1.LabelManaged: v1alpha1.LabelManagedFalse}}})
 		}
 	default:
 		return fmt.Errorf("unexpected list of %T", list)

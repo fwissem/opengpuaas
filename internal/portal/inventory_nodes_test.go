@@ -221,9 +221,41 @@ func TestInventoryLeavesUnmanagedNodesOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := sizeOf(t, poolNamed(t, v, "pool-a").Sizes, "20Gi"); got.Total != 8 {
-		t.Errorf("with the nodes unreadable: 20Gi = %+v, want both nodes (8)", got)
+		t.Errorf("with the nodes never read: 20Gi = %+v, want both nodes (8)", got)
 	}
 	if !strings.Contains(logs.String(), "nodes outside OpenGPUaaS") {
 		t.Errorf("no log line for the unreadable nodes: %q", logs.String())
+	}
+}
+
+// TestInventoryKeepsTheLastNodesOutside (E13): once read, the nodes outside
+// OpenGPUaaS stay out of the pools while a later list fails, which is logged
+// once until the nodes are read again.
+func TestInventoryKeepsTheLastNodesOutside(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig()
+	cfg.Pools = []string{"pool-a"}
+	r := twoNodes("node-1")
+	r.unmanaged = []string{"node-2"}
+	logs := &strings.Builder{}
+	inv := NewInventory(r, cfg, slog.New(slog.NewTextHandler(logs, nil)), newFakeClock().Now)
+	if _, err := inv.View(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	r.mu.Lock()
+	r.nodesErr = errors.New("connection refused")
+	r.mu.Unlock()
+	for range 2 {
+		inv.Expire()
+		v, err := inv.View(context.Background(), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := sizeOf(t, poolNamed(t, v, "pool-a").Sizes, "20Gi"); got.Total != 4 {
+			t.Errorf("with the nodes unreadable: 20Gi = %+v, want node-1 only (4): node-2 was read outside", got)
+		}
+	}
+	if n := strings.Count(logs.String(), "cannot be read"); n != 1 {
+		t.Errorf("%d log lines for two failed lists, want one: %q", n, logs.String())
 	}
 }
