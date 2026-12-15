@@ -15,6 +15,7 @@ import (
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -352,7 +353,7 @@ func TestForcedStopCapsGracePeriod(t *testing.T) {
 	// cannot slip between two polls.
 	wctx, wcancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer wcancel()
-	watcher, err := clientset(t).CoreV1().Pods(ns).Watch(wctx, metav1.ListOptions{FieldSelector: "metadata.name=" + pod.Name})
+	watcher, err := clientsetWithTimeout(t, 0).CoreV1().Pods(ns).Watch(wctx, metav1.ListOptions{FieldSelector: "metadata.name=" + pod.Name})
 	if err != nil {
 		t.Fatalf("watch the pod: %v", err)
 	}
@@ -377,6 +378,13 @@ func TestForcedStopCapsGracePeriod(t *testing.T) {
 		ev, ok := <-watcher.ResultChan()
 		if !ok {
 			t.Fatal("the pod watch ended before the pod showed a deletionTimestamp")
+		}
+		switch ev.Type {
+		case watch.Error:
+			t.Fatalf("the pod watch failed: %v", apierrors.FromObject(ev.Object))
+		case watch.Deleted:
+			// Gone with no terminating event seen: deleted at once, with no grace.
+			t.Fatal("pod deleted without a grace period: it was gone before any event showed a deletionTimestamp")
 		}
 		if p, isPod := ev.Object.(*corev1.Pod); isPod && p.DeletionTimestamp != nil {
 			grace = p.DeletionGracePeriodSeconds
