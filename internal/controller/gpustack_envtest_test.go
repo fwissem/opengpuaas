@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
@@ -50,12 +51,16 @@ func setNodeGPUs(t *testing.T, node string, n int) {
 	}
 }
 
-// migManager plays MIG Manager: the state leaves success, then comes back.
+// migManager plays MIG Manager: the state leaves success for a few of the
+// switch's polls (the suite's gpuStackPoll), then comes back.
 func migManager(t *testing.T, node string) {
 	t.Helper()
 	for _, s := range []string{"pending", v1alpha1.MIGConfigStateSuccess} {
 		if err := patchNodeAs(testCtx(t), adminClient, node, map[string]any{v1alpha1.LabelMIGConfigState: s}, nil); err != nil {
 			t.Fatalf("set the MIG state of node %s: %v", node, err)
+		}
+		if s == "pending" {
+			time.Sleep(3 * gpuStackPoll)
 		}
 	}
 }
@@ -92,7 +97,9 @@ func stackEntry(gp *v1alpha1.GPUPool, node string) *v1alpha1.UnmanagedNodeStatus
 // the controller resumes from the labels; the controller writes as its
 // ServiceAccount, through gpu-stack-node-writes.
 func TestGPUStackSwitch(t *testing.T) {
-	ctx := testCtx(t)
+	// The whole walk takes longer than testCtx's 30 seconds.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	t.Cleanup(cancel)
 	node := createNode(t, "pool-b-stack-"+randomSuffix(t), map[string]string{
 		v1alpha1.LabelMIGConfig: "all-3g.40gb", v1alpha1.LabelMIGConfigState: v1alpha1.MIGConfigStateSuccess,
 		v1alpha1.LabelDevicePlugin: "false"}).Name
@@ -236,7 +243,6 @@ func TestGPUStackSwitch(t *testing.T) {
 		_, ok := n.Annotations[v1alpha1.AnnotationSavedMIGConfig]
 		return !ok
 	})
-	waitGPUPool(t, testPoolB, "the node managed again", func(gp *v1alpha1.GPUPool) bool {
-		return stackEntry(gp, node) == nil && gp.Status.Cards == before+2
-	})
+	// Other tests' nodes come and go in pool b: only this node's entry counts.
+	waitGPUPool(t, testPoolB, "the node managed again", func(gp *v1alpha1.GPUPool) bool { return stackEntry(gp, node) == nil })
 }

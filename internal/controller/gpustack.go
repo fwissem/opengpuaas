@@ -58,6 +58,12 @@ var gpuStackHints = map[v1alpha1.GPUStackStep]string{
 // variable for the envtest suite, which shortens it before the manager starts.
 var gpuStackPoll = 15 * time.Second
 
+// migSettle is how long after its own write of nvidia.com/mig.config the
+// switch takes an unchanged nvidia.com/mig.config.state=success as MIG
+// Manager's answer, when it never saw the state leave success. A variable
+// for the envtest suite.
+var migSettle = 2 * time.Minute
+
 // stackWait is a node's wait: its step, since when, and the problem last
 // sent as an event (one event per problem).
 type stackWait struct {
@@ -148,12 +154,17 @@ func (p *SizesPublisher) switchGPUStacks(ctx context.Context, entries, stored ma
 		if n.Annotations == nil {
 			n.Annotations = map[string]string{}
 		}
-		if n.Labels[v1alpha1.LabelMIGConfigState] != v1alpha1.MIGConfigStateSuccess {
+		// A success is MIG Manager's answer once it was seen leaving success
+		// after the controller's write, or once migSettle has passed (a short
+		// pending between two publications is missed). shortcut: after a
+		// restart a success is taken at once; the window is one publication
+		// after a write of the label.
+		written, ok := p.migWritten[node]
+		if ok && (n.Labels[v1alpha1.LabelMIGConfigState] != v1alpha1.MIGConfigStateSuccess || p.now().Sub(written) >= migSettle) {
 			delete(p.migWritten, node)
+			ok = false
 		}
-		// shortcut: after a restart a success written before the restart is
-		// taken; the window is one publication after a write of the label.
-		n.StaleMIGState = p.migWritten[node]
+		n.StaleMIGState = ok
 		var m pools.GPUStackMove
 		if back {
 			if !pools.Marked(n) {
@@ -161,17 +172,20 @@ func (p *SizesPublisher) switchGPUStacks(ctx context.Context, entries, stored ma
 			}
 			m = pools.GPUStackBack(n)
 		} else {
-			if !claimsRead {
-				claimsRead = true
-				var list resourcev1.ResourceClaimList
-				if err := p.reader.List(ctx, &list); err != nil {
-					logf.FromContext(ctx).Error(err, "list the claims for the GPU stack switch; no node is switched this time")
-					return nil
+			// Every claim, read live and only before a write: the cache
+			// holds the controller's own claims only, trimmed.
+			if m = pools.GPUStackOut(n); m.Writes() {
+				if !claimsRead {
+					var list resourcev1.ResourceClaimList
+					if err := p.nodeReader.List(ctx, &list); err != nil {
+						logf.FromContext(ctx).Error(err, "list the claims for the GPU stack switch; no node is switched this time")
+						continue
+					}
+					claimsRead, claims = true, list.Items
 				}
-				claims = list.Items
+				n.Claims = claimsOnNode(claims, p.passSlices, drivers, node)
+				m = pools.GPUStackOut(n)
 			}
-			n.Claims = claimsOnNode(claims, p.passSlices, drivers, node)
-			m = pools.GPUStackOut(n)
 		}
 		problem := m.Problem
 		if m.Writes() {
@@ -180,9 +194,9 @@ func (p *SizesPublisher) switchGPUStacks(ctx context.Context, entries, stored ma
 			} else {
 				if _, ok := m.Labels[v1alpha1.LabelMIGConfig]; ok {
 					if p.migWritten == nil {
-						p.migWritten = map[string]bool{}
+						p.migWritten = map[string]time.Time{}
 					}
-					p.migWritten[node] = true
+					p.migWritten[node] = p.now()
 				}
 				if p.recorder != nil {
 					p.recorder.Event(obj, corev1.EventTypeNormal, eventGPUStackSwitch, stackWriteMessage(m, back))
