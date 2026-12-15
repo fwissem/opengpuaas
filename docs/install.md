@@ -138,7 +138,7 @@ A pool whose driver publishes dynamic MIG on a cluster set to Static (or the rev
 
 A node labelled `opengpuaas.io/managed=false` leaves every pool. With the GPU stack switch on, the controller also turns its cards into whole GPUs for other applications once no reservation is left on it, and back when the label goes (decision 90): DRA kubelet plugin off, MIG off, device plugin on, and the reverse. The switch is off by default; off, nothing is written on any node. Turn it on only on the classic route, after these two steps:
 
-1. **The DRA plugin leaves a switched node.** Install (or upgrade) the NVIDIA DRA driver's kubelet plugin DaemonSet with this node affinity, added to every `nodeSelectorTerms` entry it already has (the terms are ORed, the expressions of one term ANDed), for instance through the Helm chart's kubelet plugin affinity value:
+1. **The DRA plugin leaves a switched node.** Install (or upgrade) the NVIDIA DRA driver's kubelet plugin DaemonSet with this node affinity, added to every `nodeSelectorTerms` entry it already has (the terms are ORed, the expressions of one term ANDed). With the driver's Helm chart this is the value `kubeletPlugin.affinity`, whose default has five terms (one per way of detecting an NVIDIA GPU: three NFD PCI labels, the Tegra CPU vendor, `nvidia.com/gpu.present`): copy them into your values and add the expression to each. One term looks like this:
 
    ```yaml
    affinity:
