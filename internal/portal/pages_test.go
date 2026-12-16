@@ -398,8 +398,9 @@ func TestStatic(t *testing.T) {
 	// The bound keeps the file hand-written and readable; decision 37's
 	// console (two themes from one token block, menu icons and rail, slice
 	// blocks, charts) needs 900; decision 45 (the quota bar's states and the
-	// "New figures" bar) brought it to 956.
-	if !strings.Contains(css, "--pf-") || len(strings.Split(css, "\n")) > 1000 {
+	// "New figures" bar) brought it to 956; decision 91 (the node switch) to
+	// 1010.
+	if !strings.Contains(css, "--pf-") || len(strings.Split(css, "\n")) > 1010 {
 		t.Error("unexpected stylesheet")
 	}
 	for _, bad := range []string{"http://", "https://", "@import", "url("} {

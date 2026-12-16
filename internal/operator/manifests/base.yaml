@@ -2954,6 +2954,19 @@ rules:
   verbs:
   - get
   - patch
+- apiGroups:
+  - ""
+  resources:
+  - nodes
+  verbs:
+  - get
+  - patch
+- apiGroups:
+  - ""
+  resources:
+  - pods
+  verbs:
+  - list
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -5537,9 +5550,10 @@ spec:
       - UPDATE
       resources:
       - namespaces
+      - nodes
   validations:
-  - expression: '!(object.metadata.name in ["default", "openshift"] || object.metadata.name.startsWith("openshift-")
-      || object.metadata.name.startsWith("kube-"))'
+  - expression: variables.isNode || !(object.metadata.name in ["default", "openshift"]
+      || object.metadata.name.startsWith("openshift-") || object.metadata.name.startsWith("kube-"))
     message: a system namespace's labels are not changed from the portal
     reason: Forbidden
   - expression: |-
@@ -5548,6 +5562,13 @@ spec:
         (k in variables.oldLabels && variables.oldLabels[k] == variables.newLabels[k])) &&
       variables.oldLabels.all(k, k in variables.keys || k in variables.newLabels)
     message: only the team, organisation and level labels may change with a portal
+      token
+    messageExpression: 'variables.isNode ? "only the label opengpuaas.io/managed of
+      a node may change with a portal token" : "only the team, organisation and level
+      labels may change with a portal token"'
+  - expression: '!variables.isNode || (has(object.spec) == has(oldObject.spec) &&
+      (!has(object.spec) || object.spec == oldObject.spec))'
+    message: only the label opengpuaas.io/managed of a node may change with a portal
       token
   - expression: |-
       variables.newAnnotations.all(k, k == "opengpuaas.io/trail" ||
@@ -5568,8 +5589,10 @@ spec:
     name: organisationLabel
   - expression: '"opengpuaas.io/level"'
     name: levelLabel
-  - expression: '[variables.teamLabel, variables.organisationLabel, variables.levelLabel].filter(k,
-      k != "")'
+  - expression: request.resource.resource == "nodes"
+    name: isNode
+  - expression: 'variables.isNode ? ["opengpuaas.io/managed"] : [variables.teamLabel,
+      variables.organisationLabel, variables.levelLabel].filter(k, k != "")'
     name: keys
   - expression: 'has(object.metadata.labels) ? object.metadata.labels : {}'
     name: newLabels

@@ -123,6 +123,14 @@ var confirmedByField = map[string]fieldProbe{
 		rec := s.adminPost(t, "/admin/teams/team-a/pools-off", "root", unconfirmed(teamSave("3")), true)
 		return rec, len(s.kube.writes) != 0
 	}},
+	// Both ways change the node's GPU setup (F13): taking it out stops new
+	// reservations there, bringing it back takes its whole GPUs from other
+	// applications.
+	routeAdminNode: {field: fieldConfirm, code: http.StatusOK, mark: `name="confirm" value="yes"`, post: func(t *testing.T) (*httptest.ResponseRecorder, bool) {
+		s, f := newNodeServer(t)
+		rec := s.adminPost(t, "/admin/nodes/node-a/managed", "root", unconfirmed(nodeForm("false", "true")), true)
+		return rec, len(f.made()) != 0
+	}},
 	routeAdminPool: {field: fieldConfirm, code: http.StatusOK, mark: `name="confirm" value="yes"`, post: func(t *testing.T) (*httptest.ResponseRecorder, bool) {
 		s := newWriteServer(t)
 		// The enabled box unchecked: the pool is disabled.

@@ -67,6 +67,9 @@ func ReadUnmanagedNodes(ctx context.Context, reader client.Reader) (outside map[
 // OpenGPUaaS advertises (F13).
 const resourceGPU corev1.ResourceName = "nvidia.com/gpu"
 
+// ResourceGPU is resourceGPU, for the portal's node switch (decision 91).
+const ResourceGPU = resourceGPU
+
 // ReadGPUPods returns, as sorted namespace/name, the pods on the node that
 // request resourceGPU in a limit or a request of any container, init
 // containers included, and have not finished. The API server selects them by
@@ -76,15 +79,21 @@ func ReadGPUPods(ctx context.Context, reader client.Reader, node string) ([]stri
 	if err := reader.List(ctx, &list, client.MatchingFields{"spec.nodeName": node}); err != nil {
 		return nil, fmt.Errorf("list the pods on node %s: %w", node, err)
 	}
+	return GPUPods(list.Items), nil
+}
+
+// GPUPods returns, as sorted namespace/name, the pods of pods that request
+// resourceGPU (ReadGPUPods' rule), for a caller that lists them itself.
+func GPUPods(pods []corev1.Pod) []string {
 	var out []string
-	for i := range list.Items {
-		p := &list.Items[i]
+	for i := range pods {
+		p := &pods[i]
 		if p.Status.Phase != corev1.PodSucceeded && p.Status.Phase != corev1.PodFailed && requestsGPU(p) {
 			out = append(out, p.Namespace+"/"+p.Name)
 		}
 	}
 	slices.Sort(out)
-	return out, nil
+	return out
 }
 
 // requestsGPU reports whether a container of the pod, init containers

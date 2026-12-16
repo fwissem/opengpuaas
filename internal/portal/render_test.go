@@ -309,6 +309,17 @@ func renderPagesToDir(t *testing.T, dir string) {
 	// toast's place loads this file.
 	pages["root settings mig after"] = applied.do(http.MethodGet, "/admin/settings", "root", "Cookie", flashCookie+"=mig-dynamic").Body.String()
 
+	// The node switch (decision 91): a node outside on Pools and cards, the
+	// confirmation of taking one out with a reservation left, and the
+	// refused switch back with the pods that use its whole GPUs.
+	nd, nf := newNodeServer(t)
+	heldOn(nd, "team-b", "held", "node-a", nd.clk.Now().Add(2*time.Hour))
+	outside(nd, "node-b", "pool-b", &v1alpha1.UnmanagedNodeStatus{Node: "node-b", Phase: v1alpha1.NodePhaseUnmanaged})
+	nf.gpus["node-b"], nf.pods["node-b"] = 4, []string{"ml/train-1"}
+	pages["root nodes /admin/pools"] = nd.do(http.MethodGet, routeAdminPools, "root").Body.String()
+	pages["root node off confirm"] = nd.do(http.MethodGet, "/admin/nodes/node-a/managed?managed=false", "root").Body.String()
+	pages["root node back refused"] = nd.do(http.MethodGet, "/admin/nodes/node-b/managed?managed=true", "root").Body.String()
+
 	// The rest of the pages, for the accessibility check (decision 43): the
 	// approvals queue with a request to approve and one held, the Lifetime
 	// rows of a user, a pool with cards in maintenance, the administrator's

@@ -52,7 +52,7 @@ func newAdminServer(t *testing.T) testServer {
 // adminRoutePaths returns a concrete path for every Admin view route of the
 // server's tables, read routes and write routes, with their methods.
 func adminRoutePaths(s testServer) (reads, writes []string) {
-	fill := strings.NewReplacer("{namespace}", "team-b", "{name}", "gpu-x", "{team}", "team-b", "{pool}", "pool-a")
+	fill := strings.NewReplacer("{namespace}", "team-b", "{name}", "gpu-x", "{team}", "team-b", "{pool}", "pool-a", "{node}", "node-a")
 	for p := range s.srv.api {
 		if isAdminPath(p) {
 			reads = append(reads, fill.Replace(p))
@@ -73,7 +73,7 @@ func TestAdminRoutesAreNotFoundForOthers(t *testing.T) {
 	ga := idleAssignment(s, "team-b", "gpu-x")
 	s.kube.put(&v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Namespace: "team-b", Name: "busy"}})
 	reads, writes := adminRoutePaths(s)
-	if len(reads) != 20 || len(writes) != 14 { // 20: the MIG switch page (decision 35), the Overview (decision 38), the home and Teams and namespaces
+	if len(reads) != 21 || len(writes) != 15 { // 21: the MIG switch page (decision 35), the Overview (decision 38), the home, Teams and namespaces, the node switch (decision 91)
 		t.Fatalf("admin routes: reads %v writes %v", reads, writes)
 	}
 	form := url.Values{fieldUID: {string(ga.UID)}, fieldGeneration: {"1"}, fieldDuration: {"2h"}, fieldConfirm: {confirmYes},
@@ -121,6 +121,11 @@ func TestAdminRoutesAreNotFoundForOthers(t *testing.T) {
 	s.sar.mu.Unlock()
 	s.srv.SetInstallObjectClient(&fakeInstall{obj: installObject(v1alpha1.MIGModeStatic, 3, 0)})
 	s.srv.SetClusterVersion((&fakeVersion{version: "v1.36.5"}).get)
+	// The node switch's confirmation needs patch on nodes (admin_nodes_test.go).
+	s.sar.mu.Lock()
+	s.sar.rules = append(s.sar.rules, rule{"group:portal-admins", verbPatch, "", resourceNodes, "", ""})
+	s.sar.mu.Unlock()
+	s.srv.SetNodeClient(&fakeNodes{})
 	for _, p := range reads {
 		if strings.Contains(p, "/assignments/") {
 			p += "?uid=" + string(ga.UID)

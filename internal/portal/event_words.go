@@ -111,6 +111,8 @@ var eventSentences = map[string]string{
 	reasonAdminLifetimeSet:        "Lifetime set by an administrator",
 	reasonAdminNamespaceLabelled:  "Namespace labels changed",
 	reasonAdminMIGModeChanged:     "MIG mode changed",
+	reasonAdminNodeUnmanaged:      "Node taken out of OpenGPUaaS",
+	reasonAdminNodeManaged:        "Node brought back to OpenGPUaaS",
 	reasonPortalRenewed:           "Renewed by its owner",
 	reasonPortalReleased:          "Released by its owner",
 	reasonPortalExtended:          "Extended by its owner",

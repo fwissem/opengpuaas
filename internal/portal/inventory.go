@@ -81,6 +81,9 @@ type InventoryView struct {
 	// (claimsOf: by resource pool and name, or by name alone for one
 	// reserved before status.resourcePool existed); never serialised.
 	allocated map[string]map[[2]string]bool
+	// outside are the nodes outside OpenGPUaaS the build read (decision
+	// 88); never serialised, and never changed.
+	outside map[string]bool
 	// version is a hash of what the view shows (Pools and MarkingKnown,
 	// not GeneratedAt), set once per build for GET /api/v1/version: two
 	// builds of the same cluster give the same version.
@@ -429,7 +432,7 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 	cardMemory := pools.ChargedCardMemories(gpuPools.Items)
 	view := &InventoryView{GeneratedAt: i.now(), MarkingKnown: poolsKnown, Pools: []PoolView{}, held: heldBy(assignments.Items, cardMemory),
 		quotaHeld: quotaHeldBy(assignments.Items, cardMemory), waiters: waitersBy(assignments.Items, cardMemory), poolsKnown: poolsKnown,
-		reservations: assignments.Items, allocated: map[string]map[[2]string]bool{}}
+		reservations: assignments.Items, allocated: map[string]map[[2]string]bool{}, outside: unmanaged}
 	invs := make(map[string]*inventory.Pool, len(i.pools))
 	problems := map[string]string{}
 	for _, name := range i.pools {

@@ -349,6 +349,10 @@ type adminPoolsPage struct {
 	PoolsProblem string
 	// LevelsProblem says that the service levels cannot be read now.
 	LevelsProblem string
+	// Nodes are the GPU nodes with their switch "Managed by OpenGPUaaS"
+	// (decision 91); NodesWhy says why no switch is offered.
+	Nodes    []nodeRow
+	NodesWhy string
 }
 
 func (s *Server) handleAdminPoolsPage(w http.ResponseWriter, r *http.Request) {
@@ -406,6 +410,7 @@ func (s *Server) handleAdminPoolsPage(w http.ResponseWriter, r *http.Request) {
 	// The requests waiting, from the list this page reads anyway (decision 41).
 	s.setApprovalsWaiting(countUndecided(reservations.Items, s.now()))
 	page.Rows = poolRows(inv, objs.Items, reservations.Items, levels, s.now())
+	page.Nodes, page.NodesWhy = s.nodeRows(r, id, inv, objs.Items, reservations.Items)
 	for i := range page.Rows {
 		if j := slices.IndexFunc(objs.Items, func(o v1alpha1.GPUPool) bool { return o.Name == page.Rows[i].Name }); j >= 0 {
 			page.Rows[i].Pricing = pricingOf(&objs.Items[j], s.now())
