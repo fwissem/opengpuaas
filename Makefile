@@ -133,13 +133,14 @@ lint: ## Run golangci-lint (.golangci.yml), including the e2e package in both MI
 # excluded: preflight.sh uses it in three places and is owned elsewhere; drop
 # the exclusion once they are rewritten. A missing ShellCheck fails, it never skips.
 .PHONY: scripts-check
-scripts-check: ## Run bash -n and ShellCheck on scripts/*.sh and hack/*.sh.
+scripts-check: ## Run bash -n and ShellCheck on scripts/*.sh and hack/*.sh, and the envtest-owned tests.
 	@for f in scripts/*.sh hack/*.sh; do bash -n "$$f" || exit 1; done
 	@sc="$(SHELLCHECK)"; [ -x "$$sc" ] || sc="$$(command -v shellcheck)"; \
 	if [ -z "$$sc" ]; then \
 		echo "shellcheck not found: make tools installs it on Linux amd64; elsewhere install it and put it on PATH (apt install shellcheck, brew install shellcheck, winget install koalaman.shellcheck)"; exit 1; \
 	fi; \
 	"$$sc" -S style -e SC2181 scripts/*.sh hack/*.sh
+	@bash hack/envtest-owned-test.sh
 
 # Consistency tests that need no cluster, by package: metric names, policy
 # manifests and parameters, cache and client options, event words, guides,
@@ -217,7 +218,6 @@ test-envtest: ## Run the envtest suite against a local kube-apiserver and etcd.
 ifeq ($(GOOS),windows)
 	@echo "notice: GOOS=windows, running without -race (needs cgo)"
 endif
-	@bash hack/envtest-owned-test.sh
 	KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN)/k8s -p path)" \
 		bash hack/envtest-owned.sh go test $(RACE) -count=1 -timeout 25m ./internal/controller/... ./internal/billing/
 

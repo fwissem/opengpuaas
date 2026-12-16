@@ -24,7 +24,7 @@ osp() { cat "/proc/$1/winpid" 2>/dev/null || echo "$1"; }
 cp "$FAKE" "$TMPDIR/kube-apiserver$EXE"; "$TMPDIR/kube-apiserver$EXE" 600 >/dev/null 2>&1 &
 p=$!; sleep 1; osp $p > "$OUT.own"
 case $1 in
-foreign) "$FAKE" 600 >/dev/null 2>&1 & f=$!; sleep 1; osp $f > "$OUT.foreign"; exit 3 ;;
+foreign) "$FAKE" 600 >/dev/null 2>&1 & f=$!; sleep 1; osp $f > "$OUT.foreign"; echo "$TMPDIR $GOTMPDIR" > "$OUT.env"; exit 3 ;;
 check) sleep 3; kill -0 $p ;;
 # a test binary that hangs (go test leaves one when it is killed)
 hang) cp "$FAKE" "$TMPDIR/job.test$EXE"; echo $$ > "$OUT.job"; exec "$TMPDIR/job.test$EXE" 600 ;;
@@ -37,8 +37,8 @@ check() { # check <name> <command...>
 	local name=$1; shift
 	if "$@"; then echo "ok   $name"; else echo "FAIL $name"; fails=$((fails + 1)); fi
 }
-alive() { [ -n "$(start_of "$1")" ]; } # by operating-system id
-dead() { ! alive "$1"; }
+alive() { [ "$(proc_state "$1" | cut -d" " -f1)" = live ]; } # by operating-system id
+dead() { [ "$(proc_state "$1")" = gone ]; }   # proven gone, a failed check is not "dead"
 empty() { [ -z "$(ls -A "$1")" ]; }
 waitfile() { for _ in $(seq 30); do [ -s "$1" ] && return; sleep 1; done; }
 track() { tracked+=("$1 $(start_of "$1")"); echo "$1"; }
@@ -68,6 +68,8 @@ check "exit code of the command kept (3)" [ "$rc" = 3 ]
 check "own server stopped" dead "$(cat "$work/1.own")"
 check "same-name server outside the run untouched" alive "$(cat "$work/1.foreign")"
 check "own folder removed, lock released" empty "$ENVTEST_RUN_ROOT"
+read -r run_tmp run_gotmp < "$work/1.env"
+check "go builds the test binary in the run folder (GOTMPDIR)" grep -qF "$(basename "$run_tmp")" <<<"$run_gotmp"
 [ "$rc" = 3 ] || printf '     | %s\n' "$out"
 
 # 2. another job's live run is never touched; a stopped job's run is cleaned
@@ -140,6 +142,25 @@ check "killed: its test binary still runs before the next run" alive "$cmd"
 check "killed: the next run stopped its server" dead "$(cat "$work/8.own")"
 check "killed: the next run stopped its test binary" dead "$cmd"
 check "killed: the next run removed its folder and lock" empty "$ENVTEST_RUN_ROOT"
+
+# 9. the owner check itself fails (PowerShell cannot start, access refused): the owner counts as alive
+unk_srv=$(start "$ENVTEST_RUN_ROOT/run.unk"); echo "1 1" > "$ENVTEST_RUN_ROOT/run.unk/owner"
+mkdir "$ENVTEST_RUN_ROOT/lock"; echo "1 1" > "$ENVTEST_RUN_ROOT/lock/owner"
+(
+	proc_state() { echo unknown; }
+	ROOT=$ENVTEST_RUN_ROOT LOCK=$ENVTEST_RUN_ROOT/lock MYREC="2 2" ENVTEST_LOCK_WAIT_SECONDS=0
+	recover >/dev/null 2>&1
+	take_lock >/dev/null 2>&1 && exit 1
+	exit 0
+); rc=$?
+check "failed owner check: the run waits, lock not taken over" [ "$rc:$(cat "$ENVTEST_RUN_ROOT/lock/owner")" = "0:1 1" ]
+check "failed owner check: the run's server alive" alive "$unk_srv"
+check "failed owner check: the run's folder kept" [ -d "$ENVTEST_RUN_ROOT/run.unk" ]
+kill_os "$unk_srv"; sleep 1; rm -rf "$ENVTEST_RUN_ROOT"/run.unk "$ENVTEST_RUN_ROOT/lock"
+
+# 10. the runs live under GOTMPDIR when it is set (a machine that keeps Go's temporary files off the system disk)
+root=$(unset ENVTEST_RUN_ROOT; GOTMPDIR="$work/gotmp" TMPDIR=/elsewhere bash -c ". '$tool'; echo \"\$ROOT\"")
+check "run root follows GOTMPDIR" [ "$root" = "$work/gotmp/opengpuaas-envtest" ]
 
 echo "envtest-owned tests: $fails failed"
 [ "$fails" = 0 ]
