@@ -37,7 +37,8 @@ RACE := -race
 endif
 
 # Dependencies are vendored. Only the tools and vendor targets override this.
-export GOFLAGS := -mod=vendor
+# The caller's other flags stay (GOFLAGS=-p=1 on a machine short of memory).
+export GOFLAGS := $(strip -mod=vendor $(filter-out -mod=%,$(GOFLAGS)))
 
 .DEFAULT_GOAL := help
 
@@ -146,6 +147,8 @@ scripts-check: ## Run bash -n and ShellCheck on scripts/*.sh.
 # controller's TestMain starts no envtest under OPENGPUAAS_NO_ENVTEST=1, so
 # these run in seconds instead of after the whole envtest suite; test-unit and
 # test-envtest still run every test. A listed name that matches no test fails.
+# Without the manager, collectors fed by it serve nothing here: TestMetricNames
+# sees fewer served series than under envtest, which still checks them all.
 FAST_TESTS_CONTROLLER := \
 	TestMetricNames TestMetricsRegistered TestActivitySourceInfoHelp TestPoolInfo \
 	TestPolicyManifestsAgreeWithDeployment TestE2EPolicyListNamesEveryPolicy TestControllerClusterRoleHasNoDeleteCollection \

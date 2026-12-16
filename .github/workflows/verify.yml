@@ -4,9 +4,9 @@ name: verify
 # changes that only touch documentation, none on pushes to dev (the merge gate tests the
 # exact tree that reaches dev and checks its tree hash), none on draft pull requests
 # (work in progress pushed to keep it safe; marking the pull request ready runs it), none
-# on the release pull request from dev (after a merge the merge script runs the dev tree
-# once through workflow_dispatch; the release check asks for that run), and a run on
-# demand through workflow_dispatch.
+# for pull requests into main (the release pull request from dev: after each merge the
+# merge script makes sure one green run checked the dev tree, and the release check reads
+# that run; the push to main runs it again), and a run on demand through workflow_dispatch.
 # The two guides are not only documentation: the portal embeds them (internal/portal/ui/docs),
 # so a change to them runs the checks (the negated patterns, which come last, win).
 on:
@@ -20,6 +20,7 @@ on:
       - "!docs/admin-guide.md"
       - "!internal/portal/ui/docs/**"
   pull_request:
+    branches-ignore: [main]
     types: [opened, synchronize, reopened, ready_for_review]
     paths-ignore:
       - "**.md"
@@ -41,7 +42,7 @@ permissions:
 jobs:
   verify:
     # A skipped run is not a passed run: the merge rules ask for a successful one.
-    if: github.event_name != 'pull_request' || (!github.event.pull_request.draft && github.head_ref != 'dev')
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     # A full run takes about 25 minutes; a hung one stops here instead of using the budget.
     timeout-minutes: 60
