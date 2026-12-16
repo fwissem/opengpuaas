@@ -197,8 +197,8 @@ func gitTree(ctx context.Context, run runner, commit string) (string, error) {
 	return strings.TrimSpace(out), err
 }
 
-// checkCI fails unless the newest completed verify run whose head commit has
-// the tree of the dev head concluded success. The workflow does not run on
+// checkCI fails unless the newest completed, not skipped verify run whose head
+// commit has the tree of the dev head concluded success. The workflow does not run on
 // pushes to dev, so the run is found by tree, not by commit.
 func checkCI(ctx context.Context, run runner, devRef string) []string {
 	if devRef == "" || strings.HasPrefix(devRef, "-") {
@@ -232,7 +232,8 @@ func checkCI(ctx context.Context, run runner, devRef string) []string {
 	}
 	var problems []string
 	for _, r := range runs { // newest first
-		if r.Event != "pull_request" && r.Event != "workflow_dispatch" {
+		// A skipped run (a draft pull request) checked nothing: it is no run.
+		if (r.Event != "pull_request" && r.Event != "workflow_dispatch") || r.Conclusion == "skipped" {
 			continue
 		}
 		if !commitRe.MatchString(r.HeadSHA) {
