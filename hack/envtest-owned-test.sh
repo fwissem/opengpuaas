@@ -14,7 +14,15 @@ export ENVTEST_RUN_ROOT="$work/root" ENVTEST_LOCK_POLL_SECONDS=1 EXE=""
 is_windows && EXE=.exe
 export FAKE="$work/fake/kube-apiserver$EXE"
 mkdir -p "$work/fake" "$ENVTEST_RUN_ROOT"
-cp "$(command -v sleep)" "$FAKE"
+# A copy of sleep keeps its own name only on Windows (Git's sleep.exe): a multi-call coreutils on Linux
+# picks its tool by name and a renamed copy exits at once. On Linux the fake is a script, whose process
+# name is its file name; it waits in 1 s steps so nothing outlives it by more than a second.
+if is_windows; then
+	cp "$(command -v sleep)" "$FAKE"
+else
+	printf '#!/bin/sh\nend=$(($(date +%%s) + $1))\nwhile [ "$(date +%%s)" -lt "$end" ]; do sleep 1; done\n' > "$FAKE"
+	chmod +x "$FAKE"
+fi
 # the fake envtest job: a server inside its run folder (as envtest's etcd and API server), then by mode;
 # OUT.own gets the server's id, OUT.foreign the id of a same-name server outside the folder
 job="$work/job.sh"
