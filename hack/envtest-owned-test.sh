@@ -20,6 +20,7 @@ mkdir -p "$work/fake" "$ENVTEST_RUN_ROOT"
 if is_windows; then
 	cp "$(command -v sleep)" "$FAKE"
 else
+	# shellcheck disable=SC2016 # the script text, expanded when the fake runs
 	printf '#!/bin/sh\nend=$(($(date +%%s) + $1))\nwhile [ "$(date +%%s)" -lt "$end" ]; do sleep 1; done\n' > "$FAKE"
 	chmod +x "$FAKE"
 fi
