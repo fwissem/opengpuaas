@@ -133,13 +133,14 @@ lint: ## Run golangci-lint (.golangci.yml), including the e2e package in both MI
 # excluded: preflight.sh uses it in three places and is owned elsewhere; drop
 # the exclusion once they are rewritten. A missing ShellCheck fails, it never skips.
 .PHONY: scripts-check
-scripts-check: ## Run bash -n and ShellCheck on scripts/*.sh.
-	@for f in scripts/*.sh; do bash -n "$$f" || exit 1; done
+scripts-check: ## Run bash -n and ShellCheck on scripts/*.sh and hack/*.sh, and the envtest-owned tests.
+	@for f in scripts/*.sh hack/*.sh; do bash -n "$$f" || exit 1; done
 	@sc="$(SHELLCHECK)"; [ -x "$$sc" ] || sc="$$(command -v shellcheck)"; \
 	if [ -z "$$sc" ]; then \
 		echo "shellcheck not found: make tools installs it on Linux amd64; elsewhere install it and put it on PATH (apt install shellcheck, brew install shellcheck, winget install koalaman.shellcheck)"; exit 1; \
 	fi; \
-	"$$sc" -S style -e SC2181 scripts/*.sh
+	"$$sc" -S style -e SC2181 scripts/*.sh hack/*.sh
+	@bash hack/envtest-owned-test.sh
 
 # Consistency tests that need no cluster, by package: metric names, policy
 # manifests and parameters, cache and client options, event words, guides,
@@ -218,16 +219,7 @@ ifeq ($(GOOS),windows)
 	@echo "notice: GOOS=windows, running without -race (needs cgo)"
 endif
 	KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN)/k8s -p path)" \
-		go test $(RACE) -count=1 -timeout 25m ./internal/controller/... ./internal/billing/; rc=$$?; $(MAKE) --no-print-directory envtest-cleanup; exit $$rc
-
-# envtest stops its kube-apiserver and etcd with a signal that Windows does not
-# deliver, so every run leaves the two processes behind (118 of them once held
-# 7.6 GB). On Windows, stop the ones started from this checkout's bin/k8s.
-.PHONY: envtest-cleanup
-envtest-cleanup: ## Stop envtest binaries left running (Windows only).
-ifeq ($(GOOS),windows)
-	@powershell -NoProfile -Command 'Get-Process -Name kube-apiserver,etcd -ErrorAction SilentlyContinue | Where-Object { $$_.Path -like "*\bin\k8s\*" } | Stop-Process -Force -ErrorAction SilentlyContinue; exit 0'
-endif
+		bash hack/envtest-owned.sh go test $(RACE) -count=1 -timeout 25m ./internal/controller/... ./internal/billing/
 
 # Build tags of the e2e suite, by the MIG mode of the cluster (decision 26):
 # e2e for static MIG (the default: the simulated driver's base and migMode
