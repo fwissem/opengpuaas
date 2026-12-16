@@ -45,8 +45,33 @@ export GOFLAGS := -mod=vendor
 help: ## Show this help.
 	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-16s %s\n", $$1, $$2}'
 
+# The quick checks (test level L0) come first, the expensive ones after; a
+# failure stops the run. Each check prints its duration on a "timing:" line,
+# also appended to TIMINGS_FILE when it is set (CI: the job summary).
+FAST_CHECKS := fmt-check generate-check vet scripts-check fast-tests lint
+FULL_CHECKS := govulncheck test-unit test-envtest
+
 .PHONY: verify
-verify: fmt-check generate-check vet lint govulncheck test-unit test-envtest scripts-check ## Run every check (needs make tools first).
+verify: ## Run every check (needs make tools first): make fast, then the expensive checks.
+	@$(MAKE) --no-print-directory run-timed CHECKS="$(FAST_CHECKS) $(FULL_CHECKS)"
+
+.PHONY: fast
+fast: ## Run the quick checks (L0) before anything expensive.
+	@$(MAKE) --no-print-directory run-timed CHECKS="$(FAST_CHECKS)"
+
+.PHONY: verify-after-fast
+verify-after-fast: ## Run the expensive checks of make verify, once make fast passed on the same tree (CI).
+	@$(MAKE) --no-print-directory run-timed CHECKS="$(FULL_CHECKS)"
+
+.PHONY: run-timed
+run-timed:
+	@for c in $(CHECKS); do \
+		s=$$(date +%s); \
+		if $(MAKE) --no-print-directory $$c; then r=ok; else r=FAILED; fi; \
+		line="timing: $$c $$r $$(( $$(date +%s) - s ))s"; echo "$$line"; \
+		if [ -n "$(TIMINGS_FILE)" ]; then echo "$$line" >> "$(TIMINGS_FILE)"; fi; \
+		[ $$r = ok ] || exit 1; \
+	done
 
 .PHONY: fmt-check
 fmt-check: ## Fail if gofmt would change any file.
@@ -114,6 +139,50 @@ scripts-check: ## Run bash -n and ShellCheck on scripts/*.sh.
 		echo "shellcheck not found: make tools installs it on Linux amd64; elsewhere install it and put it on PATH (apt install shellcheck, brew install shellcheck, winget install koalaman.shellcheck)"; exit 1; \
 	fi; \
 	"$$sc" -S style -e SC2181 scripts/*.sh
+
+# Consistency tests that need no cluster, by package: metric names, policy
+# manifests and parameters, cache and client options, event words, guides,
+# manifests and rights (the late failures of earlier features). The
+# controller's TestMain starts no envtest under OPENGPUAAS_NO_ENVTEST=1, so
+# these run in seconds instead of after the whole envtest suite; test-unit and
+# test-envtest still run every test. A listed name that matches no test fails.
+FAST_TESTS_CONTROLLER := \
+	TestMetricNames TestMetricsRegistered TestActivitySourceInfoHelp TestPoolInfo \
+	TestPolicyManifestsAgreeWithDeployment TestE2EPolicyListNamesEveryPolicy TestControllerClusterRoleHasNoDeleteCollection \
+	TestPolicyMaxWholeCardsPinned TestPolicyMinimumDurationPinned TestPolicyMinStopGracePinned \
+	TestPolicyGPUPoolCreateNamesEverySpecField TestPolicyRenewalGuardsDuration TestParamsPolicyBindings \
+	TestReservationDeletesReadNoParameter TestDurationRegexOfCRDAndPolicyAgree TestPolicyParamsPresence TestParsePolicyParams \
+	TestCacheTransformReservation TestCacheTransformClaim TestReadChangedPredicate TestClientOptionsKeepHistoriesUncached \
+	TestHistoryStepSetting TestQueuePredicates TestClaimReleasedPredicate TestSizesPublisherWatchBoundsInformerWait \
+	TestMaintenanceEvents TestActionEventsSurviveDroppedWrite
+FAST_TESTS_PORTAL := \
+	TestEventWords TestEventWordsCoverTheWritersReasons TestEventWordsCoverReasonsFoundInSource \
+	TestMetricNamesOfExpressions TestDashboardUsesOnlyProjectMetrics TestAlertsUseOnlyServedMetrics TestAlertRuleNamesItsNamespace \
+	TestGuidesEmbeddedCopyIsCurrent TestGuidesSayWhatShips TestInstallDocsSayWhatShips TestAdminGuideLinksLand \
+	TestEveryDestructiveWriteConfirms \
+	TestBaseShipsNoPublicURL TestPortalDeployment TestProxyDeployment TestProxyHoldsNoRole TestPortalSecurityContext \
+	TestPortalOAuthClient TestPortalServicesAndRoute TestNetworkPolicies TestBaseKustomizationsHaveNoPatches \
+	TestPortalRole TestPortalRoleAdminAdditions TestPoolsLiteralsMatchPolicies TestPoolsArgIndices \
+	TestPortalHasNoResourceQuotaRights TestPortalAdminHasNoNamespaceOrQuotaRights TestPoliciesGuardUserExtra \
+	TestFenceSystemNamespacesMatchRule TestControllerRestrictionsSystemNamespaceMatchesRule \
+	TestPortalHasNoInstallObjectRight TestLabelerRole
+FAST_TESTS_OPERATOR := \
+	TestOperatorHoldsEveryGrantedRight TestGrantedRulesAreGranted TestOperatorRulesAreNarrow TestOwnRulesGolden \
+	TestGPUPoolRights TestGPUTeamRights TestResourceQuotaRights TestRenderHasNoPortalQuotaProtection \
+	TestInstallScriptDeletesTheObsoletePolicies
+
+.PHONY: fast-tests
+fast-tests: ## Run the consistency tests that need no cluster (metrics, policies, cache, events, guides, manifests, rights).
+	@set -e; tmp="$$(mktemp -d)"; trap 'rm -rf "$$tmp"' EXIT; \
+	run() { pkg=$$1; shift; re="^($$(echo "$$@" | tr ' ' '|'))$$"; bin="$$tmp/$$(basename $$pkg).test$(GOEXE)"; \
+		go test -c -o "$$bin" ./$$pkg; \
+		listed="$$(cd $$pkg && OPENGPUAAS_NO_ENVTEST=1 "$$bin" -test.list "$$re" 2>&1)" || { printf '%s\n' "$$listed"; exit 1; }; \
+		for n in "$$@"; do printf '%s\n' "$$listed" | grep -qx "$$n" || { echo "fast-tests: $$n matches no test in $$pkg"; exit 1; }; done; \
+		(cd $$pkg && OPENGPUAAS_NO_ENVTEST=1 "$$bin" -test.count=1 -test.run "$$re") || { echo "FAIL $$pkg"; exit 1; }; \
+		echo "ok   $$pkg ($$# tests)"; }; \
+	run internal/controller $(FAST_TESTS_CONTROLLER); \
+	run internal/portal $(FAST_TESTS_PORTAL); \
+	run internal/operator $(FAST_TESTS_OPERATOR)
 
 .PHONY: govulncheck
 govulncheck: ## Scan dependencies and code for known vulnerabilities.

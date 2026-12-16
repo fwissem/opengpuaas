@@ -1,8 +1,12 @@
 name: verify
 
-# GitHub Actions minutes are rationed (private repository): no run for changes that only
-# touch documentation, none on pushes to dev (the merge gate tests the exact tree that
-# reaches dev and checks its tree hash), and a run on demand through workflow_dispatch.
+# GitHub Actions minutes are rationed (private repository, monthly budget): no run for
+# changes that only touch documentation, none on pushes to dev (the merge gate tests the
+# exact tree that reaches dev and checks its tree hash), none on draft pull requests
+# (work in progress pushed to keep it safe; marking the pull request ready runs it), none
+# on the release pull request from dev (after a merge the merge script runs the dev tree
+# once through workflow_dispatch; the release check asks for that run), and a run on
+# demand through workflow_dispatch.
 # The two guides are not only documentation: the portal embeds them (internal/portal/ui/docs),
 # so a change to them runs the checks (the negated patterns, which come last, win).
 on:
@@ -16,6 +20,7 @@ on:
       - "!docs/admin-guide.md"
       - "!internal/portal/ui/docs/**"
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths-ignore:
       - "**.md"
       - "docs/**"
@@ -35,7 +40,11 @@ permissions:
 
 jobs:
   verify:
+    # A skipped run is not a passed run: the merge rules ask for a successful one.
+    if: github.event_name != 'pull_request' || (!github.event.pull_request.draft && github.head_ref != 'dev')
     runs-on: ubuntu-latest
+    # A full run takes about 25 minutes; a hung one stops here instead of using the budget.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -52,7 +61,12 @@ jobs:
           cache: true
       - run: go version
       - run: make tools
-      - run: make verify
+      # make verify in two steps: the quick checks fail in minutes; each check's
+      # duration goes to the job summary.
+      - name: make fast
+        run: make fast TIMINGS_FILE="$GITHUB_STEP_SUMMARY"
+      - name: make verify-after-fast
+        run: make verify-after-fast TIMINGS_FILE="$GITHUB_STEP_SUMMARY"
       - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

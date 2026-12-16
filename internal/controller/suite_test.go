@@ -161,6 +161,21 @@ func TestMain(m *testing.M) {
 }
 
 func run(m *testing.M) int {
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, resourcev1.AddToScheme, admissionregistrationv1.AddToScheme, v1alpha1.AddToScheme} {
+		if err := add(scheme); err != nil {
+			fmt.Fprintf(os.Stderr, "build scheme: %v\n", err)
+			return 1
+		}
+	}
+	testScheme = scheme
+
+	// make fast-tests runs only the tests that need no cluster (metric names,
+	// policy manifests, cache options): no envtest, no manager. Any other test
+	// run this way fails on the nil clients.
+	if os.Getenv("OPENGPUAAS_NO_ENVTEST") == "1" {
+		return m.Run()
+	}
 	env := &envtest.Environment{
 		BinaryAssetsDirectory: os.Getenv("KUBEBUILDER_ASSETS"),
 		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "deploy", "base", "crd")},
@@ -181,14 +196,7 @@ func run(m *testing.M) int {
 		}
 	}()
 
-	scheme := runtime.NewScheme()
-	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, resourcev1.AddToScheme, admissionregistrationv1.AddToScheme, v1alpha1.AddToScheme} {
-		if err := add(scheme); err != nil {
-			fmt.Fprintf(os.Stderr, "build scheme: %v\n", err)
-			return 1
-		}
-	}
-	testCfg, testScheme = cfg, scheme
+	testCfg = cfg
 	adminClient, err = client.New(cfg, client.Options{Scheme: scheme})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "build client: %v\n", err)
