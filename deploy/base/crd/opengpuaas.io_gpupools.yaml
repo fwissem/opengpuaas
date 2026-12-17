@@ -632,6 +632,27 @@ spec:
                       format: int32
                       minimum: 0
                       type: integer
+                    gpuStack:
+                      description: |-
+                        GPUStack is, while the GPU stack switch is on (the setting
+                        switchGPUStack), the step of the node's switch to whole cards or back
+                        (decision 90); absent when the switch is off or has nothing to do.
+                      enum:
+                      - DRAPluginOff
+                      - MIGOff
+                      - DevicePluginOn
+                      - WholeCards
+                      - DevicePluginOff
+                      - MIGRestore
+                      - DRAPluginOn
+                      type: string
+                    gpuStackMessage:
+                      description: |-
+                        GPUStackMessage says why the step does not go on: a step that waits
+                        longer than its bound, MIG Manager's failure, a claim still allocated
+                        on the node, a write refused. Absent while all goes well.
+                      maxLength: 1024
+                      type: string
                     lastEnd:
                       description: |-
                         LastEnd is, while Draining, when the last of them ends; absent when

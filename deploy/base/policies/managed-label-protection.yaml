@@ -1,0 +1,74 @@
+# Who may take a node out of OpenGPUaaS or bring it back (decision 90, the
+# fix of the security review M1 of F13 part 1). The label
+# opengpuaas.io/managed is the one source of truth (decision 88, D3): with
+# the value false the node leaves every pool, and the GPU stack switch turns
+# its cards into whole GPUs. NodeRestriction stops a kubelet only on the
+# kubernetes.io/, k8s.io/ and node-restriction.kubernetes.io/ keys, so
+# without this policy a node's own kubelet could add or remove this label on
+# its own Node, and so could any platform ServiceAccount allowed to patch
+# nodes (the GPU Operator, NFD, the machine config operator): a node an
+# administrator took out could put itself back into the pools.
+#
+# It refuses any add, change or removal of the label by a node identity (a
+# user name system:node:*, or the group system:nodes) and by every
+# ServiceAccount but those of the literal variable
+# allowedServiceAccounts: empty in deploy/base, since the controller and
+# the operator never write this label; the portal writes it with the
+# administrator's own token, and people and Git (as a person or a pipeline
+# user) write it as they are. A pipeline that writes it as a ServiceAccount
+# needs its user name added there.
+#
+# It matches only Node updates that change this label (the match
+# condition): the kubelet's heartbeats (nodes/status, another resource) and
+# every other label write, the GPU Operator's own included, never meet it.
+# The policy takes no parameters.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: managed-label-protection
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["nodes"]
+  matchConditions:
+    # has() first on each side: a node with no labels at all.
+    - name: managed-label-changes
+      expression: >-
+        (has(object.metadata.labels) && "opengpuaas.io/managed" in object.metadata.labels) !=
+        (has(oldObject.metadata.labels) && "opengpuaas.io/managed" in oldObject.metadata.labels) ||
+        (has(object.metadata.labels) && "opengpuaas.io/managed" in object.metadata.labels &&
+          object.metadata.labels["opengpuaas.io/managed"] != oldObject.metadata.labels["opengpuaas.io/managed"])
+  variables:
+    # Settings: overlays patch this variable (keep it first, the example
+    # overlay addresses it by index).
+    - name: allowedServiceAccounts
+      expression: "[]"
+    - name: isNode
+      expression: >-
+        request.userInfo.username.startsWith("system:node:") ||
+        (has(request.userInfo.groups) && "system:nodes" in request.userInfo.groups)
+    - name: isServiceAccount
+      expression: request.userInfo.username.startsWith("system:serviceaccount:")
+  validations:
+    - expression: "!variables.isNode"
+      message: "a node may not add, change or remove its label opengpuaas.io/managed: only an administrator takes a node out of OpenGPUaaS or brings it back"
+      reason: Forbidden
+    - expression: "!variables.isServiceAccount || request.userInfo.username in variables.allowedServiceAccounts"
+      message: "a ServiceAccount may not add, change or remove the node label opengpuaas.io/managed: only an administrator takes a node out of OpenGPUaaS or brings it back"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: managed-label-protection
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  policyName: managed-label-protection
+  validationActions: ["Deny"]

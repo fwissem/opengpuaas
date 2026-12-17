@@ -89,6 +89,8 @@ var eventSentences = map[string]string{
 	"OldWholeCardKey":        "The team still uses an old whole-card setting",
 	"DevicePluginGPUs":       "A node still advertises GPUs from the old device plugin",
 	"NoDevicesPublished":     "A GPU node publishes no device",
+	"GPUStackSwitch":         "A node outside OpenGPUaaS moved one step towards whole GPUs or back",
+	"GPUStackStuck":          "A node's switch to whole GPUs or back is waiting too long",
 	"BillingSplitsExhausted": "The billing record is full: later changes are not recorded",
 	"BillingRecordOrphaned":  "A billing record lost its reservation",
 	"BillingHoldNotRecorded": "A held reservation could not be written to the billing record",

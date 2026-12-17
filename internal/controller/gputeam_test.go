@@ -886,3 +886,35 @@ func TestReadSettingsDecision85(t *testing.T) {
 		}
 	}
 }
+
+// TestReadSettingsSwitchGPUStack (decision 90): switchGPUStack is read live;
+// absent it is off (only the phases are published); an invalid value keeps
+// the last valid one; a change calls the publisher back.
+func TestReadSettingsSwitchGPUStack(t *testing.T) {
+	if NewTeamPublisher(nil, nil, policyParamsKey).Settings().SwitchGPUStack {
+		t.Error("before any read: the switch is on")
+	}
+	r := &paramsReader{data: map[string]string{teams.ParamTeamLabel: testTeamKey}}
+	p := NewTeamPublisher(nil, nil, policyParamsKey)
+	p.reader = r
+	calls := 0
+	p.settingChanged = func() { calls++ }
+	ctx := testCtx(t)
+	for _, step := range []struct {
+		value     string
+		want      bool
+		wantCalls int
+	}{
+		{"", false, 1}, // the first read
+		{"true", true, 2},
+		{"yes", true, 2},
+		{"true", true, 2},
+		{"false", false, 3},
+	} {
+		r.data[pools.ParamSwitchGPUStack] = step.value
+		p.readSettings(ctx)
+		if got := p.Settings().SwitchGPUStack; got != step.want || calls != step.wantCalls {
+			t.Errorf("%q: switch %v after %d calls, want %v after %d", step.value, got, calls, step.want, step.wantCalls)
+		}
+	}
+}

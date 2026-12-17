@@ -497,3 +497,35 @@ replacements:
 #       - op: replace
 #         path: /spec/variables/0/expression
 #         value: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
+#   # variables[0] controllerServiceAccount (decision 90)
+#   - target:
+#       kind: ValidatingAdmissionPolicy
+#       name: gpu-stack-node-writes
+#     patch: |-
+#       - op: replace
+#         path: /spec/variables/0/expression
+#         value: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
+#   # variables[0] allowedServiceAccounts: the ServiceAccounts that may write
+#   # the node label opengpuaas.io/managed (decision 90); none by default (a
+#   # pipeline that labels nodes as a ServiceAccount, for instance).
+#   - target:
+#       kind: ValidatingAdmissionPolicy
+#       name: managed-label-protection
+#     patch: |-
+#       - op: replace
+#         path: /spec/variables/0/expression
+#         value: '["system:serviceaccount:gitops:node-labeler"]'
+# Example: switch the GPU stack of the nodes outside OpenGPUaaS (decision
+# 90, the classic route only): set the key switchGPUStack of the parameter
+# ConfigMap opengpuaas-policy-params to "true" (deploy/base sets "false").
+# The NVIDIA DRA driver's kubelet plugin DaemonSet must first get the node
+# affinity opengpuaas.io/gpu-stack NotIn [whole] (docs/install.md, "Nodes
+# outside OpenGPUaaS").
+# patches:
+#   - target:
+#       kind: ConfigMap
+#       name: opengpuaas-policy-params
+#     patch: |-
+#       - op: replace
+#         path: /data/switchGPUStack
+#         value: "true"

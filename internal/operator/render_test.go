@@ -151,7 +151,8 @@ func customSpec() v1alpha1.OpenGPUaaSSpec {
 		ExpiryStopDelay:  &metav1.Duration{Duration: 6 * time.Hour},
 		Idle: v1alpha1.OpenGPUaaSIdle{Threshold: &metav1.Duration{Duration: 30 * time.Minute},
 			Release: v1alpha1.IdleReleaseOff, ReleaseDelay: &metav1.Duration{Duration: 6 * time.Hour}},
-		Billing: v1alpha1.OpenGPUaaSBilling{RetentionMonths: ptr(int32(24)), PauseWhileCardUnhealthy: ptr(true)},
+		Billing:        v1alpha1.OpenGPUaaSBilling{RetentionMonths: ptr(int32(24)), PauseWhileCardUnhealthy: ptr(true)},
+		UnmanagedNodes: v1alpha1.OpenGPUaaSUnmanagedNodes{SwitchGPUStack: true},
 		Reservations: v1alpha1.OpenGPUaaSReservations{CreationsPerHour: ptr(int32(5)), MinimumDuration: &metav1.Duration{Duration: 2 * time.Minute},
 			DurationFrom: "Reserved"},
 		Placement: v1alpha1.OpenGPUaaSPlacement{
@@ -317,7 +318,7 @@ func TestRenderAppliesSettings(t *testing.T) {
 		"levelLabel": "example.com/tier", "levels": "bronze,silver", "billingRetentionMonths": "24", "reservationCreationsPerHour": "5",
 		"minimumDuration": "2m", "billingPauseWhileCardUnhealthy": "true", "reservationDurationFrom": "Reserved",
 		"timedDefault.bronze": "1h", "timedMaximum.bronze": "8h", "timedDefault.silver": "72h", "timedMaximum.silver": "720h",
-		"migMode": "Static", "migTechnologyPreviewAcknowledged": "false", "protectedDeviceClasses": ""}
+		"migMode": "Static", "migTechnologyPreviewAcknowledged": "false", "protectedDeviceClasses": "", "switchGPUStack": "true"}
 	if !reflect.DeepEqual(cm.Data, wantCM) {
 		t.Errorf("parameters %v, want %v", cm.Data, wantCM)
 	}
@@ -425,7 +426,7 @@ func TestConfigMapsCarryOnlyOperatorKeys(t *testing.T) {
 		slices.Sort(keys)
 		want := []string{"billingPauseWhileCardUnhealthy", "billingRetentionMonths", "controllerServiceAccount", "idleRelease", "idleReleaseDelay", "idleThreshold",
 			"levelLabel", "levels", "migMode", "migTechnologyPreviewAcknowledged", "minimumDuration", "newPoolsDefault", "organisationLabel", "pools",
-			"portalServiceAccount", "protectedDeviceClasses", "reservationCreationsPerHour", "reservationDurationFrom", "teamLabel",
+			"portalServiceAccount", "protectedDeviceClasses", "reservationCreationsPerHour", "reservationDurationFrom", "switchGPUStack", "teamLabel",
 			"timedDefault.bronze", "timedDefault.silver", "timedMaximum.bronze", "timedMaximum.silver"}
 		if !slices.Equal(keys, want) {
 			t.Errorf("ConfigMap %s applies keys %v, want %v", u.GetName(), keys, want)

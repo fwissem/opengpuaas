@@ -250,6 +250,7 @@ spec:
           - get
           - list
           - watch
+          - patch
         - apiGroups:
           - ""
           resources:
@@ -658,6 +659,7 @@ spec:
           - gpu-claim-template-write-protection
           - gpu-claim-write-protection
           - gpu-extended-resource-protection
+          - gpu-stack-node-writes
           - gpupool-write-protection
           - gpureservation-ended-claim
           - gpureservation-orphan-delete
@@ -668,6 +670,7 @@ spec:
           - gputeam-write-protection
           - gpuusagehistory-write-protection
           - gpuusagerecord-write-protection
+          - managed-label-protection
           - namespace-label-fence
           - pod-access-protection
           - policy-params-protection
@@ -690,6 +693,7 @@ spec:
           - gpu-claim-template-write-protection
           - gpu-claim-write-protection
           - gpu-extended-resource-protection
+          - gpu-stack-node-writes
           - gpupool-write-protection
           - gpureservation-ended-claim
           - gpureservation-orphan-delete
@@ -701,6 +705,7 @@ spec:
           - gputeam-write-protection
           - gpuusagehistory-write-protection
           - gpuusagerecord-write-protection
+          - managed-label-protection
           - namespace-label-fence
           - pod-access-protection
           - policy-params-protection

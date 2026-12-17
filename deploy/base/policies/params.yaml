@@ -17,7 +17,7 @@
 # organisationLabel, newPoolsDefault, idleThreshold, idleRelease,
 # idleReleaseDelay, levels and the levels' durations, migMode,
 # migTechnologyPreviewAcknowledged, stopGracePeriod,
-# billingPauseWhileCardUnhealthy and reservationDurationFrom).
+# billingPauseWhileCardUnhealthy, reservationDurationFrom and switchGPUStack).
 #
 # One optional key is not set here, so that the operator, which owns the keys
 # below, leaves it to the administrator: stopGracePeriod, the longest grace
@@ -63,6 +63,15 @@ data:
   # either way. Read live by the controller, from the next card that turns
   # unhealthy; no policy reads it.
   billingPauseWhileCardUnhealthy: "false"
+  # The GPU stack switch of the nodes outside OpenGPUaaS (decision 90, the
+  # classic route only): "true" lets the controller turn a node labelled
+  # opengpuaas.io/managed=false with no reservation left to whole cards (DRA
+  # kubelet plugin off, MIG off, device plugin on) and back when the label
+  # goes; it needs the DRA driver's kubelet plugin installed with the node
+  # affinity opengpuaas.io/gpu-stack NotIn [whole] (docs/install.md).
+  # "false" (the default) only publishes the nodes' phases in the GPUPools.
+  # Read live by the controller; no policy reads it.
+  switchGPUStack: "false"
   # Where a reservation's duration and its level maximum count from
   # (decision 85): Creation (the default until the next minor release) or
   # Reserved, the first time it holds a GPU, so the time a request waits does

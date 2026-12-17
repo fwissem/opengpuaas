@@ -247,6 +247,17 @@ func (p *SizesPublisher) syncGPUPools(ctx context.Context, list []v1alpha1.GPUPo
 		}
 		return pods, err
 	}
+	// The nodes outside OpenGPUaaS of every pool first: the GPU stack switch
+	// acts on a node only when every pool agrees (decision 90).
+	entries := map[string][]v1alpha1.UnmanagedNodeStatus{}
+	stored := map[string][]v1alpha1.UnmanagedNodeStatus{}
+	for _, name := range p.pools {
+		if obj := have[name]; obj != nil {
+			entries[name] = p.unmanagedNodeStatus(ctx, obj, invs[name], gpuPods)
+			stored[name] = obj.Status.UnmanagedNodes
+		}
+	}
+	stacks := p.switchGPUStacks(ctx, entries, stored, invs, gpuPods)
 	// The setting is read once per pass, and only when a pool is missing.
 	var newDefault, known, read bool
 	for _, name := range p.pools {
@@ -297,7 +308,11 @@ func (p *SizesPublisher) syncGPUPools(ctx context.Context, list []v1alpha1.GPUPo
 		if computed {
 			st.Maintenance = maintenanceStatus(obj, invs[name], p.reservations, p.now())
 		}
-		st.UnmanagedNodes = p.unmanagedNodeStatus(ctx, obj, invs[name], gpuPods)
+		list, ok := entries[name]
+		if !ok { // created in this pass
+			list = p.unmanagedNodeStatus(ctx, obj, invs[name], gpuPods)
+		}
+		st.UnmanagedNodes = withGPUStack(list, obj.Status.UnmanagedNodes, stacks)
 		setting := inventory.ModeUnknown // no source: the condition is left as stored
 		if p.migMode != nil {
 			setting = p.migMode()
