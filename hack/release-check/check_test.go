@@ -404,6 +404,20 @@ func TestCheckCI(t *testing.T) {
 			want:    []string{"CI: no completed verify run of the dev tree " + devTree},
 		},
 		{
+			name: "a skipped run (draft) is passed over, the older green run counts",
+			answers: devAnswers(
+				`[{"databaseId":17,"headSha":"`+devSHA+`","conclusion":"skipped","event":"pull_request"},`+
+					`{"databaseId":9,"headSha":"`+oldSHA+`","conclusion":"success","event":"workflow_dispatch"}]`,
+				map[string]any{treeCmd(oldSHA): devTree + "\n"},
+			),
+		},
+		{
+			name: "only a skipped run is no run",
+			answers: devAnswers(
+				`[{"databaseId":18,"headSha":"`+devSHA+`","conclusion":"skipped","event":"pull_request"}]`, nil),
+			want: []string{"CI: no completed verify run of the dev tree " + devTree},
+		},
+		{
 			name: "cancelled counts as not green",
 			answers: devAnswers(
 				`[{"databaseId":16,"headSha":"`+devSHA+`","conclusion":"cancelled","event":"pull_request"}]`, nil),
