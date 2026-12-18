@@ -146,8 +146,8 @@ func TestPolicySetF13NodeWrites(t *testing.T) {
 	controller := clientAs(t, controllerIdentity)
 	wantAllowed(t, "controller removes the GPU stack label", set(controller, outside, map[string]any{v1alpha1.LabelGPUStack: nil}))
 	wantAllowed(t, "controller changes the MIG layout", set(controller, outside, map[string]any{v1alpha1.LabelMIGConfig: "all-disabled"}))
-	wantDenied(t, "controller brings a node back", set(controller, outside, managed(nil)), "")
-	wantDenied(t, "controller takes a node out", set(controller, inside, managed(v1alpha1.LabelManagedFalse)), "")
+	wantDenied(t, "controller brings a node back", set(controller, outside, managed(nil)), "ValidatingAdmissionPolicy '")
+	wantDenied(t, "controller takes a node out", set(controller, inside, managed(v1alpha1.LabelManagedFalse)), "ValidatingAdmissionPolicy '")
 	wantDenied(t, "controller, another label of a node outside", set(controller, outside, other), byPolicy(stackPolicy))
 	wantDenied(t, "controller, a node inside", set(controller, inside, map[string]any{v1alpha1.LabelGPUStack: v1alpha1.GPUStackWhole}), byPolicy(stackPolicy))
 
