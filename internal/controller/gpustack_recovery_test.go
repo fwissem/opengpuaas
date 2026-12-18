@@ -210,6 +210,56 @@ func TestSwitchGPUStacksNodeReboot(t *testing.T) {
 	}
 }
 
+// TestSwitchGPUStacksWaitBoundObservable (section 10: failure remains
+// observable): a wait that never ends with no failure state of its own (no
+// GPU advertised after a reboot; an empty slice after the way back, E59)
+// says so in the entry with what to check, and one Warning, once past its
+// bound; nothing is written, and the switch goes on once the wait ends.
+func TestSwitchGPUStacksWaitBoundObservable(t *testing.T) {
+	t.Run("out: no GPU advertised", func(t *testing.T) {
+		r := newStackRig(t, map[string]string{v1alpha1.LabelGPUStack: v1alpha1.GPUStackWhole,
+			v1alpha1.LabelMIGConfig: v1alpha1.MIGConfigAllDisabled, v1alpha1.LabelMIGConfigState: v1alpha1.MIGConfigStateSuccess,
+			v1alpha1.LabelDevicePlugin: "true"})
+		r.annotate(v1alpha1.AnnotationSavedMIGConfig, "all-3g.40gb")
+		for _, after := range []time.Duration{0, 11 * time.Minute, time.Hour} {
+			r.clock = r.clock.Add(after)
+			s, _ := r.pass()
+			if over := strings.Contains(s.message, "has waited more than") && strings.Contains(s.message, "advertises no nvidia.com/gpu"); s.step != v1alpha1.GPUStackDevicePluginOn || over != (after > 0) {
+				t.Errorf("%s later: state %+v", after, s)
+			}
+		}
+		if w := r.warnings(); len(w) != 1 || r.writes() != 0 {
+			t.Errorf("warnings %q, writes %v; want one warning and no write", w, r.api.bodies)
+		}
+		r.gpus("nvidia.com/gpu")
+		if s, _ := r.pass(); s.step != v1alpha1.GPUStackWholeCards || s.message != "" {
+			t.Errorf("GPUs advertised: state %+v", s)
+		}
+	})
+	t.Run("back: an empty slice", func(t *testing.T) {
+		r := newStackRig(t, map[string]string{v1alpha1.LabelMIGConfig: "all-3g.40gb",
+			v1alpha1.LabelMIGConfigState: v1alpha1.MIGConfigStateSuccess, v1alpha1.LabelDevicePlugin: "false"})
+		r.annotate(v1alpha1.AnnotationSavedMIGConfig, "all-3g.40gb")
+		r.back(v1alpha1.GPUStackDRAPluginOn)
+		r.slices(true)
+		for _, after := range []time.Duration{0, 16 * time.Minute, time.Hour} {
+			r.clock = r.clock.Add(after)
+			s, _ := r.pass()
+			if over := strings.Contains(s.message, "has waited more than") && strings.Contains(s.message, "kubelet plugin pod"); s.step != v1alpha1.GPUStackDRAPluginOn || !s.back || over != (after > 0) {
+				t.Errorf("%s later: state %+v", after, s)
+			}
+		}
+		if w := r.warnings(); len(w) != 1 || r.writes() != 0 {
+			t.Errorf("warnings %q, writes %v; want one warning and no write", w, r.api.bodies)
+		}
+		r.slices(true, "mig")
+		r.pass()
+		if _, ok := r.api.nodes[stackTestNode].Annotations[v1alpha1.AnnotationSavedMIGConfig]; ok {
+			t.Errorf("MIG devices published: the saved layout stayed: %v", r.api.nodes[stackTestNode].Annotations)
+		}
+	})
+}
+
 // TestSwitchGPUStacksMissingInventoryKeepsStep (section 10: device inventory
 // missing for a while; E13): a pool listing the node without an inventory
 // keeps the node's published step and message and writes nothing; once the
