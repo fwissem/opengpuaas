@@ -47,14 +47,17 @@ help: ## Show this help.
 	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-16s %s\n", $$1, $$2}'
 
 # The quick checks (test level L0) come first, the expensive ones after; a
-# failure stops the run. Each check prints its duration on a "timing:" line,
-# also appended to TIMINGS_FILE when it is set (CI: the job summary).
+# failure of a quick check stops the run; the expensive checks are independent
+# and all run (KEEP_GOING), their failures listed at the end, exit non-zero if
+# any failed; nothing is retried. Each check prints its duration on a "timing:"
+# line, also appended to TIMINGS_FILE when it is set (CI: the job summary).
 FAST_CHECKS := fmt-check generate-check vet scripts-check fast-tests lint
 FULL_CHECKS := govulncheck test-unit test-envtest
 
 .PHONY: verify
 verify: ## Run every check (needs make tools first): make fast, then the expensive checks.
-	@$(MAKE) --no-print-directory run-timed CHECKS="$(FAST_CHECKS) $(FULL_CHECKS)"
+	@$(MAKE) --no-print-directory run-timed CHECKS="$(FAST_CHECKS)" && \
+	$(MAKE) --no-print-directory run-timed CHECKS="$(FULL_CHECKS)" KEEP_GOING=1
 
 .PHONY: fast
 fast: ## Run the quick checks (L0) before anything expensive.
@@ -62,17 +65,18 @@ fast: ## Run the quick checks (L0) before anything expensive.
 
 .PHONY: verify-after-fast
 verify-after-fast: ## Run the expensive checks of make verify, once make fast passed on the same tree (CI).
-	@$(MAKE) --no-print-directory run-timed CHECKS="$(FULL_CHECKS)"
+	@$(MAKE) --no-print-directory run-timed CHECKS="$(FULL_CHECKS)" KEEP_GOING=1
 
 .PHONY: run-timed
 run-timed:
-	@for c in $(CHECKS); do \
+	@failed=""; for c in $(CHECKS); do \
 		s=$$(date +%s); \
 		if $(MAKE) --no-print-directory $$c; then r=ok; else r=FAILED; fi; \
 		line="timing: $$c $$r $$(( $$(date +%s) - s ))s"; echo "$$line"; \
 		if [ -n "$(TIMINGS_FILE)" ]; then echo "$$line" >> "$(TIMINGS_FILE)"; fi; \
-		[ $$r = ok ] || exit 1; \
-	done
+		[ $$r = ok ] || { [ -n "$(KEEP_GOING)" ] || exit 1; failed="$$failed $$c"; }; \
+	done; \
+	[ -z "$$failed" ] || { echo "FAILED checks:$$failed"; exit 1; }
 
 .PHONY: fmt-check
 fmt-check: ## Fail if gofmt would change any file.
@@ -174,6 +178,7 @@ FAST_TESTS_OPERATOR := \
 	TestOperatorHoldsEveryGrantedRight TestGrantedRulesAreGranted TestOperatorRulesAreNarrow TestOwnRulesGolden \
 	TestGPUPoolRights TestGPUTeamRights TestResourceQuotaRights TestRenderHasNoPortalQuotaProtection \
 	TestInstallScriptDeletesTheObsoletePolicies
+FAST_TESTS_RELEASECHECK := TestRepositoryFollowUpsParse
 
 .PHONY: fast-tests
 fast-tests: ## Run the consistency tests that need no cluster (metrics, policies, cache, events, guides, manifests, rights).
@@ -186,7 +191,8 @@ fast-tests: ## Run the consistency tests that need no cluster (metrics, policies
 		echo "ok   $$pkg ($$# tests)"; }; \
 	run internal/controller $(FAST_TESTS_CONTROLLER); \
 	run internal/portal $(FAST_TESTS_PORTAL); \
-	run internal/operator $(FAST_TESTS_OPERATOR)
+	run internal/operator $(FAST_TESTS_OPERATOR); \
+	run hack/release-check $(FAST_TESTS_RELEASECHECK)
 
 .PHONY: govulncheck
 govulncheck: ## Scan dependencies and code for known vulnerabilities.
