@@ -93,7 +93,7 @@ func (s *teamScenario) podRunning(ctx context.Context) (bool, string) {
 		return false, err.Error()
 	}
 	return p.Status.Phase == corev1.PodRunning && p.DeletionTimestamp == nil,
-		fmt.Sprintf("phase=%s deleting=%v conditions=%v", p.Status.Phase, p.DeletionTimestamp != nil, p.Status.Conditions)
+		fmt.Sprintf("phase=%s deleting=%v conditions=%v containers=[%s]", p.Status.Phase, p.DeletionTimestamp != nil, p.Status.Conditions, containerStates(&p))
 }
 
 // lostAccess waits for TeamAccess False with the reason and checks that

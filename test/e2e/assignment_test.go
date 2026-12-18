@@ -265,7 +265,8 @@ func TestAssignmentReservesClaim(t *testing.T) {
 		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), &p); err != nil {
 			return false, err.Error()
 		}
-		return p.Status.Phase == corev1.PodRunning, fmt.Sprintf("phase=%s conditions=%v", p.Status.Phase, p.Status.Conditions)
+		return p.Status.Phase == corev1.PodRunning,
+			fmt.Sprintf("phase=%s conditions=%v containers=[%s]", p.Status.Phase, p.Status.Conditions, containerStates(&p))
 	})
 
 	cs := clientset(t)

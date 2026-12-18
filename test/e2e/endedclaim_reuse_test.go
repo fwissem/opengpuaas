@@ -124,8 +124,9 @@ func endedReuse(t *testing.T, prefix string, end endReservation) {
 	stop, freed := end(t, old)
 	// Checked at once, for the time left before the stop date (an expiry's
 	// is 20 s); past it, the pod may only have been stopped at the stop
-	// date or later, never restarted.
-	if time.Now().Before(stop) {
+	// date or later, never restarted. The stop date is the controller's
+	// clock: running is expected only while surely before it on this one.
+	if time.Now().Add(clockSkew).Before(stop) {
 		checkRunning(t, first, labels)
 	} else {
 		var p corev1.Pod
