@@ -12,10 +12,11 @@
 #
 # Decision 91 (F13 part 4): the same scope gets patch on nodes, for the node
 # switch of Pools and cards, so the policy also fences a node update with
-# such a token: only the label opengpuaas.io/managed may change (and the
-# trail annotation, as on a namespace), never the spec (taints,
-# unschedulable) nor another label. The name dates from decision 24 and is
-# kept, like the role's.
+# such a token: only the label opengpuaas.io/managed may change, never an
+# annotation (a node has no trail: the switch's record is its event, the
+# portal's admin write log and the API server's audit log), the spec
+# (taints, unschedulable) nor another label. The name dates from decision 24
+# and is kept, like the role's.
 #
 # It matches only namespace and node updates whose token carries that scope
 # (the match condition), so every other request, a cluster administrator's
@@ -94,10 +95,14 @@ spec:
         (has(object.spec) == has(oldObject.spec) && (!has(object.spec) || object.spec == oldObject.spec))
       message: "only the label opengpuaas.io/managed of a node may change with a portal token"
     - expression: >-
+        variables.isNode ? variables.newAnnotations == variables.oldAnnotations :
         variables.newAnnotations.all(k, k == "opengpuaas.io/trail" ||
           (k in variables.oldAnnotations && variables.oldAnnotations[k] == variables.newAnnotations[k])) &&
         variables.oldAnnotations.all(k, k == "opengpuaas.io/trail" || k in variables.newAnnotations)
       message: "only the trail annotation may change with a portal token"
+      messageExpression: >-
+        variables.isNode ? "no annotation of a node may change with a portal token" :
+        "only the trail annotation may change with a portal token"
     - expression: >-
         (has(object.metadata.finalizers) ? object.metadata.finalizers : []) ==
         (has(oldObject.metadata.finalizers) ? oldObject.metadata.finalizers : []) &&

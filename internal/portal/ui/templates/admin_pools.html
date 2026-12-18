@@ -50,10 +50,10 @@
         {{if .Phase}}{{with .Outside}}<p>{{.}}</p>{{end}}
         <p><span class="label">{{withLocalTimes .Phase}}</span> <a href="/admin/guide#nodes-outside-opengpuaas">How to use it</a></p>{{end}}
       </div>
-      {{if $why}}<span class="node-switch" role="switch" aria-checked="{{if .Managed}}true{{else}}false{{end}}" aria-disabled="true" aria-describedby="nodes-why">Managed by OpenGPUaaS</span>
+      {{if $why}}<span class="node-switch" role="switch" aria-checked="{{if .Managed}}true{{else}}false{{end}}" aria-disabled="true" aria-describedby="nodes-why" aria-label="Managed by OpenGPUaaS: node {{.Name}}">Managed by OpenGPUaaS</span>
       {{else}}<form method="get" action="/admin/nodes/{{.Name}}/managed" class="inline-form">
         <input type="hidden" name="managed" value="{{if .Managed}}false{{else}}true{{end}}">
-        <button type="submit" class="node-switch" role="switch" aria-checked="{{if .Managed}}true{{else}}false{{end}}">Managed by OpenGPUaaS</button>
+        <button type="submit" class="node-switch" role="switch" aria-checked="{{if .Managed}}true{{else}}false{{end}}" aria-label="Managed by OpenGPUaaS: node {{.Name}}">Managed by OpenGPUaaS</button>
       </form>{{end}}
     </li>
     {{end}}

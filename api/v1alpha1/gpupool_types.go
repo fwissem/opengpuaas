@@ -298,14 +298,17 @@ type UnmanagedNodeStatus struct {
 	// +optional
 	// +kubebuilder:validation:Minimum=0
 	GPUPods int32 `json:"gpuPods,omitempty"`
-	// GPUStack is, while the GPU stack switch is on (the setting
-	// switchGPUStack), the step of the node's switch to whole cards or back
-	// (decision 90); absent when the switch is off or has nothing to do.
+	// GPUStack is the step of the node's switch to whole cards or back (the
+	// setting switchGPUStack, decision 90); for a node the switch touched it
+	// stays, read only, while the switch is off or waits (GPUStackMessage
+	// says why); absent for a node it never touched.
 	// +optional
 	GPUStack GPUStackStep `json:"gpuStack,omitempty"`
 	// GPUStackMessage says why the step does not go on: a step that waits
-	// longer than its bound, MIG Manager's failure, a claim still allocated
-	// on the node, a write refused. Absent while all goes well.
+	// longer than its bound, MIG Manager's failure or silence, a claim still
+	// allocated on the node, a write refused, a step shown read only (the
+	// switch off, pods using nvidia.com/gpu, a pool still Draining), MIG
+	// devices or devices of another layout. Absent while all goes well.
 	// +optional
 	// +kubebuilder:validation:MaxLength=1024
 	GPUStackMessage string `json:"gpuStackMessage,omitempty"`

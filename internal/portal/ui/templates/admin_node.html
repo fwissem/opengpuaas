@@ -8,7 +8,7 @@
 {{/* The rule of 5 Dec 2026: what will happen, and whether it can be undone, before the switch (decision 91). */}}
 <div class="alert alert-warning" role="alert">
   {{range .Effects}}<p>{{withLocalTimes .}}</p>{{end}}
-  {{with .Holders}}<ul class="card-holders" id="node-holders">{{range .}}<li><code class="nowrap">{{.Namespace}}/{{.Name}}</code> <span class="muted">{{withLocalTimes .Ends}}</span> <a href="/admin/assignments/{{.Namespace}}/{{.Name}}/delete">Delete now</a></li>{{end}}</ul>{{end}}
+  {{with .Holders}}<ul class="card-holders" id="node-holders">{{range .}}<li><code class="nowrap">{{.Namespace}}/{{.Name}}</code> <span class="muted">{{withLocalTimes .Ends}}</span> <a href="/admin/assignments/{{.Namespace}}/{{.Name}}/delete?uid={{.UID}}">Delete now</a></li>{{end}}</ul>{{end}}
   <p>{{.Setup}}</p>
   <p>{{.Undo}}</p>
 </div>

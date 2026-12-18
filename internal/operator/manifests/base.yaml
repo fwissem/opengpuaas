@@ -846,9 +846,10 @@ spec:
                       type: integer
                     gpuStack:
                       description: |-
-                        GPUStack is, while the GPU stack switch is on (the setting
-                        switchGPUStack), the step of the node's switch to whole cards or back
-                        (decision 90); absent when the switch is off or has nothing to do.
+                        GPUStack is the step of the node's switch to whole cards or back (the
+                        setting switchGPUStack, decision 90); for a node the switch touched it
+                        stays, read only, while the switch is off or waits (GPUStackMessage
+                        says why); absent for a node it never touched.
                       enum:
                       - DRAPluginOff
                       - MIGOff
@@ -861,8 +862,10 @@ spec:
                     gpuStackMessage:
                       description: |-
                         GPUStackMessage says why the step does not go on: a step that waits
-                        longer than its bound, MIG Manager's failure, a claim still allocated
-                        on the node, a write refused. Absent while all goes well.
+                        longer than its bound, MIG Manager's failure or silence, a claim still
+                        allocated on the node, a write refused, a step shown read only (the
+                        switch off, pods using nvidia.com/gpu, a pool still Draining), MIG
+                        devices or devices of another layout. Absent while all goes well.
                       maxLength: 1024
                       type: string
                     lastEnd:
@@ -5724,11 +5727,13 @@ spec:
     message: only the label opengpuaas.io/managed of a node may change with a portal
       token
   - expression: |-
-      variables.newAnnotations.all(k, k == "opengpuaas.io/trail" ||
+      variables.isNode ? variables.newAnnotations == variables.oldAnnotations : variables.newAnnotations.all(k, k == "opengpuaas.io/trail" ||
 
         (k in variables.oldAnnotations && variables.oldAnnotations[k] == variables.newAnnotations[k])) &&
       variables.oldAnnotations.all(k, k == "opengpuaas.io/trail" || k in variables.newAnnotations)
     message: only the trail annotation may change with a portal token
+    messageExpression: 'variables.isNode ? "no annotation of a node may change with
+      a portal token" : "only the trail annotation may change with a portal token"'
   - expression: '(has(object.metadata.finalizers) ? object.metadata.finalizers : [])
       == (has(oldObject.metadata.finalizers) ? oldObject.metadata.finalizers : [])
       && (has(object.metadata.ownerReferences) ? object.metadata.ownerReferences :

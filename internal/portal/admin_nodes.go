@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -489,8 +490,9 @@ func (s *Server) nodeRows(r *http.Request, id auth.Identity, inv *InventoryView,
 	return rows, why
 }
 
-// nodeHolder is a reservation left on a node, and when it ends in words.
-type nodeHolder struct{ Namespace, Name, Ends string }
+// nodeHolder is a reservation left on a node, and when it ends in words; UID
+// goes on its delete link, as on every other.
+type nodeHolder struct{ Namespace, Name, UID, Ends string }
 
 // nodeSwitchPage is the confirmation of a switch of Node to Off (taken out)
 // or back, drawn from the state From.
@@ -625,7 +627,7 @@ func (s *Server) offPage(page *nodeSwitchPage, row nodeRow, gas []v1alpha1.GPURe
 	}
 	page.Effects = []string{stops}
 	var last time.Time
-	endless := false
+	endless := 0
 	holders := nodeHolders(page.Node, gas)
 	// By end, the endless last, then by namespace and name: the store's
 	// list order is no order.
@@ -643,9 +645,9 @@ func (s *Server) offPage(page *nodeSwitchPage, row nodeRow, gas []v1alpha1.GPURe
 		return cmp.Or(strings.Compare(a.Namespace, b.Namespace), strings.Compare(a.Name, b.Name))
 	})
 	for _, ga := range holders {
-		h := nodeHolder{Namespace: ga.Namespace, Name: ga.Name, Ends: "no end date"}
+		h := nodeHolder{Namespace: ga.Namespace, Name: ga.Name, UID: string(ga.UID), Ends: "no end date"}
 		if end, never := reservation.End(&ga); never {
-			endless = true
+			endless++
 		} else {
 			h.Ends = "ends " + end.UTC().Format(timeFormat)
 			if end.After(last) {
@@ -657,8 +659,11 @@ func (s *Server) offPage(page *nodeSwitchPage, row nodeRow, gas []v1alpha1.GPURe
 	switch {
 	case len(page.Holders) == 0:
 		page.Effects = append(page.Effects, "No reservation runs on it now.")
-	case endless:
+	case endless == 1:
 		page.Effects = append(page.Effects, plural(len(page.Holders), "reservation")+" left run to their end; one has no end date. Delete it below to free the node.")
+	case endless > 1:
+		page.Effects = append(page.Effects, plural(len(page.Holders), "reservation")+" left run to their end; "+strconv.Itoa(endless)+
+			" have no end date. Delete them below to free the node.")
 	default:
 		page.Effects = append(page.Effects, plural(len(page.Holders), "reservation")+" left run to their end; the last ends "+
 			last.UTC().Format(timeFormat)+". Delete one now to free the node sooner.")

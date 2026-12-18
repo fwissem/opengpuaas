@@ -163,6 +163,8 @@ func TestAdminNodesListEachGPUNode(t *testing.T) {
 		`id="node-node-a"`, `id="node-node-b"`,
 		`action="/admin/nodes/node-a/managed"`, `name="managed" value="false"`,
 		`role="switch" aria-checked="true"`, "Managed by OpenGPUaaS",
+		// Each switch names its node, for a screen reader moving by controls.
+		`aria-label="Managed by OpenGPUaaS: node node-a"`, `aria-label="Managed by OpenGPUaaS: node node-b"`,
 		`data-reservations="1"`,
 	} {
 		if !strings.Contains(nodes, want) {
@@ -300,8 +302,10 @@ func TestAdminNodeOffConfirmation(t *testing.T) {
 		"<h1>Take node node-a out of OpenGPUaaS?</h1>",
 		"No new reservation is placed on its 2 cards",
 		"2 reservations left run to their end; the last ends",
-		`href="/admin/assignments/team-b/early/delete"`, "Delete now",
-		`href="/admin/assignments/team-a/late/delete"`,
+		// With the uid, as every other delete link: a reservation deleted and
+		// created again with the same name is refused, not shown.
+		`href="/admin/assignments/team-b/early/delete?uid=`+string(s.kube.get("team-b", "early").UID)+`"`, "Delete now",
+		`href="/admin/assignments/team-a/late/delete?uid=`+string(s.kube.get("team-a", "late").UID)+`"`,
 		"whole cards", "one reboot of the node on some clouds",
 		"It can be undone",
 		`<form method="post" action="/admin/nodes/node-a/managed"`,
@@ -337,6 +341,40 @@ func TestAdminNodeOffHoldersByEnd(t *testing.T) {
 	}
 	wantInOrder(t, "holders", mainContent(rec.Body.String()),
 		"team-a/d-tie", "team-b/c-tie", "team-a/b-late", "team-a/a-forever")
+}
+
+// TestAdminNodeOffEndlessCounted: the confirmation counts the reservations
+// with no end date: one is "it", two or more are counted.
+func TestAdminNodeOffEndlessCounted(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		endless []string
+		want    string
+	}{
+		{name: "one", endless: []string{"forever-a"},
+			want: "1 reservation left run to their end; one has no end date. Delete it below to free the node."},
+		{name: "two", endless: []string{"forever-a", "forever-b"},
+			want: "2 reservations left run to their end; 2 have no end date. Delete them below to free the node."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s, _ := newNodeServer(t)
+			for _, name := range tc.endless {
+				ga := reservedAssignment("team-a", name, s.clk.Now().Add(-time.Hour), s.clk.Now())
+				ga.Status.Node, ga.Status.ResourcePool = "node-a", "node-a"
+				ga.Status.ExpiresAt, ga.Spec.Duration = nil, nil
+				s.kube.put(ga)
+			}
+			rec := s.do("GET", "/admin/nodes/node-a/managed?managed=false", "root")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET: %d %s", rec.Code, rec.Body.String())
+			}
+			if text := textOf(mainContent(rec.Body.String())); !strings.Contains(text, tc.want) {
+				t.Errorf("the confirmation does not say %q: %s", tc.want, text)
+			}
+		})
+	}
 }
 
 // TestAdminNodeOffPatchesWithTheAdminToken: the confirmed switch sends one
