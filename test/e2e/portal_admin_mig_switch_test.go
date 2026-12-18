@@ -141,6 +141,10 @@ func TestPortalSwitchesMIGMode(t *testing.T) {
 			t.Fatalf("GET the confirmation of %s: %d (%v) %.300s", mode, code, err, body)
 		}
 		page := string(body)
+		// The version refusal fails on its own line, so the 4.22 labs' known-failure entry can match exactly this cause.
+		if i := strings.Index(page, "Dynamic MIG needs OpenShift 5.0 or Kubernetes 1.36 or later"); i >= 0 {
+			t.Fatalf("the portal refuses %s on this cluster: %.200s", mode, page[i:])
+		}
 		for _, want := range []string{"This setting is half of the switch", `href="/admin/guide#change-the-mig-mode"`, `id="mig-pools"`} {
 			if !strings.Contains(page, want) {
 				t.Errorf("the confirmation of %s lacks %q", mode, want)
