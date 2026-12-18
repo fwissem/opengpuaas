@@ -195,8 +195,8 @@ func TestBillingTeamMove(t *testing.T) {
 	other := ns + "-moved"
 	labelTeam(t, ns, other)
 	// The split is stamped by the controller's clock, so both bounds come
-	// from the API server's, not this machine's (gate f13int-3: ahead of the
-	// cluster, it put the patch a second after the split): when the team
+	// from the API server's, not this machine's (a lab gate whose runner's
+	// clock ran ahead put the patch a second after the split): when the team
 	// label's manager changed it (the level it also owns is unchanged), and
 	// the record's last write.
 	var moved corev1.Namespace

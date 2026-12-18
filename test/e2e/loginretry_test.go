@@ -22,7 +22,7 @@ import (
 // reset before answering. The gate rewrites the htpasswd secret, so the
 // OAuth server's pods roll while the suite starts, and the router (a
 // passthrough route) can hand a new connection to a pod that is going away:
-// the client reads EOF in the TLS handshake (gate f13int-2, 18 Dec 2026).
+// the client reads EOF in the TLS handshake (a lab gate, 18 Dec 2026).
 // An HTTP status is never a drop: the server answered.
 func connDropped(err error) bool {
 	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
