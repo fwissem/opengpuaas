@@ -59,8 +59,9 @@ var policySettings = map[string][]string{
 	"unmanaged-node-claims": nil,
 	// Decision 90: the GPU stack switch's node writes, and who may write
 	// opengpuaas.io/managed.
-	"gpu-stack-node-writes":    {"controllerServiceAccount"},
-	"managed-label-protection": {"allowedServiceAccounts"},
+	"gpu-stack-node-writes":          {"controllerServiceAccount"},
+	"managed-label-protection":       {"allowedServiceAccounts"},
+	"managed-node-delete-protection": nil,
 }
 
 // fenceKeys are the literal label keys of namespace-label-fence, each named

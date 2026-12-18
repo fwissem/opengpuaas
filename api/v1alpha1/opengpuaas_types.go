@@ -675,7 +675,7 @@ type OpenGPUaaSUnmanagedNodes struct {
 	// its DaemonSet's node affinity must exclude), MIG off
 	// (nvidia.com/mig.config=all-disabled, the layout saved) and the device
 	// plugin on; and back, in the reverse order, when the label goes and no
-	// pod uses nvidia.com/gpu there (decision 90). The operator writes it
+	// pod uses a device-plugin GPU there (decision 90). The operator writes it
 	// into the policy parameters (key switchGPUStack), which the controller
 	// reads live. False (the default): the phases are only published.
 	// +optional

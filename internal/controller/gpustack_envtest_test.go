@@ -233,7 +233,7 @@ func TestGPUStackSwitch(t *testing.T) {
 	waitGPUPool(t, testPoolB, "Returning, the switch back waiting for the pod", func(gp *v1alpha1.GPUPool) bool {
 		e := stackEntry(gp, node)
 		return e != nil && e.Phase == v1alpha1.NodePhaseReturning && e.GPUPods == 1 &&
-			e.GPUStack == v1alpha1.GPUStackDevicePluginOff && strings.Contains(e.GPUStackMessage, "uses nvidia.com/gpu")
+			e.GPUStack == v1alpha1.GPUStackDevicePluginOff && strings.Contains(e.GPUStackMessage, "uses a device-plugin GPU")
 	})
 	for range 3 {
 		testReconciler.sizesPublisher.Notify()

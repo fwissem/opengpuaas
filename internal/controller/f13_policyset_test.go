@@ -23,11 +23,13 @@ import (
 )
 
 // The F13 policies on Node updates: part 3's gpu-stack-node-writes and
-// managed-label-protection, part 4's namespace-label-fence widened to nodes.
+// managed-label-protection, part 4's namespace-label-fence widened to nodes,
+// and managed-node-delete-protection on Node deletions.
 const (
 	stackPolicy   = "gpu-stack-node-writes"
 	managedPolicy = "managed-label-protection"
 	fencePolicy   = "namespace-label-fence"
+	deletePolicy  = "managed-node-delete-protection"
 )
 
 // byPolicy is the part of a denial that names the refusing policy.
@@ -55,12 +57,12 @@ func TestPolicySetF13NodeWrites(t *testing.T) {
 	names := make([]string, 0, len(source))
 	for name, p := range source {
 		names = append(names, name)
-		if slices.Contains([]string{stackPolicy, managedPolicy, fencePolicy}, name) && p.Spec.ParamKind != nil {
+		if slices.Contains([]string{stackPolicy, managedPolicy, fencePolicy, deletePolicy}, name) && p.Spec.ParamKind != nil {
 			t.Errorf("%s reads parameters: a missing ConfigMap would decide node writes", name)
 		}
 	}
 	slices.Sort(names)
-	for _, want := range []string{stackPolicy, managedPolicy, fencePolicy} {
+	for _, want := range []string{stackPolicy, managedPolicy, fencePolicy, deletePolicy} {
 		if _, ok := source[want]; !ok {
 			t.Errorf("deploy/base does not ship %s", want)
 		}
@@ -183,6 +185,14 @@ func TestPolicySetF13NodeWrites(t *testing.T) {
 	}
 	wantAllowed(t, "kubelet's own label", set(kubelet, inside, map[string]any{"example.com/kubelet": "x"}))
 	wantDenied(t, "kubelet brings its node back", set(kubelet, outside, managed(nil)), byPolicy(managedPolicy))
+	// Nor by deleting it to register it again without the label (security
+	// review M1 of the F13 fixes); an administrator still deletes it.
+	deleteNode := func(c client.Client, node string) error {
+		return c.Delete(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: node}}, client.DryRunAll)
+	}
+	wantDenied(t, "kubelet deletes a node outside", deleteNode(kubelet, outside), byPolicy(deletePolicy))
+	wantAllowed(t, "kubelet deletes a node without the label", deleteNode(kubelet, inside))
+	wantAllowed(t, "administrator deletes a node outside", deleteNode(adminClient, outside))
 }
 
 // baseKustomizationPolicies returns the ValidatingAdmissionPolicies the

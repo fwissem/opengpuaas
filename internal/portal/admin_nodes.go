@@ -417,7 +417,7 @@ func nodeHolders(node string, gas []v1alpha1.GPUReservation) []v1alpha1.GPUReser
 }
 
 // nodePhase is where a node stands, in words: leaving, outside, or coming
-// back while pods use its whole GPUs; "" for a managed node.
+// back while pods use its GPUs (any device-plugin name, inventory.GPUPods); "" for a managed node.
 func nodePhase(managed bool, st *v1alpha1.UnmanagedNodeStatus, now time.Time) string {
 	switch {
 	case !managed && st != nil && st.Phase == v1alpha1.NodePhaseDraining:
@@ -676,13 +676,13 @@ func (s *Server) offPage(page *nodeSwitchPage, row nodeRow, gas []v1alpha1.GPURe
 	default:
 		page.Setup = "Whether OpenGPUaaS then changes the node's GPU setup is not known: " + stackUnknownWords + ", so nothing is promised about it."
 	}
-	page.Undo = "It can be undone: bring the node back once no pod uses its whole GPUs."
+	page.Undo = "It can be undone: bring the node back once no pod uses its GPUs."
 	page.Verb = "Take out of OpenGPUaaS"
 }
 
 // backPage fills the confirmation of bringing page's node back under the
 // setting set, from the switch st the controller publishes, or its refusal
-// while pods use its whole GPUs, read with the administrator's token (E13:
+// while pods use its GPUs (any device-plugin name), read with the administrator's token (E13:
 // unreadable is no "none").
 func (s *Server) backPage(ctx context.Context, id auth.Identity, token string, page *nodeSwitchPage, st *v1alpha1.UnmanagedNodeStatus, set gpuStackSetting) {
 	page.Effects = []string{"The node rejoins its pools."}
@@ -711,9 +711,9 @@ func (s *Server) backPage(ctx context.Context, id auth.Identity, token string, p
 	case err != nil:
 		s.log.Warn("reading the pods on a node with the administrator's token failed", "user", id.User, "node", page.Node,
 			"reason", apierrors.ReasonForError(err), "message", apiMessage(err))
-		page.Refusal = "Not possible now: the pods on the node cannot be read with your rights, so whether they use its whole GPUs is not known. Nothing was changed."
+		page.Refusal = "Not possible now: the pods on the node cannot be read with your rights, so whether they use its GPUs is not known. Nothing was changed."
 	case len(pods) > 0:
-		page.Refusal = "Not possible yet: " + plural(len(pods), "pod") + " use the node's whole GPUs. Stop them, then try again. Nothing was changed."
+		page.Refusal = "Not possible yet: " + plural(len(pods), "pod") + " use the node's GPUs. Stop them, then try again. Nothing was changed."
 		page.Pods = pods
 	}
 }

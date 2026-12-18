@@ -671,6 +671,7 @@ spec:
           - gpuusagehistory-write-protection
           - gpuusagerecord-write-protection
           - managed-label-protection
+          - managed-node-delete-protection
           - namespace-label-fence
           - pod-access-protection
           - policy-params-protection
@@ -706,6 +707,7 @@ spec:
           - gpuusagehistory-write-protection
           - gpuusagerecord-write-protection
           - managed-label-protection
+          - managed-node-delete-protection
           - namespace-label-fence
           - pod-access-protection
           - policy-params-protection

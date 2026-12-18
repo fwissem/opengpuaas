@@ -134,6 +134,17 @@ func TestGPUStackOut(t *testing.T) {
 			node: withMIGDevices(withGPUs(stackNode(map[string]string{stack: "whole", mig: "all-disabled", state: "success", plugin: "true"},
 				"all-3g.40gb"))),
 			wantStep: v1alpha1.GPUStackDevicePluginOn, wantWait: true, wantProblem: "nvidia.com/mig-"},
+		// Code review M-1 of the fixes: with the single MIG strategy the
+		// device plugin advertises MIG devices as nvidia.com/gpu; GPU Feature
+		// Discovery names the product ...-MIG-<profile>. Fail toward waiting.
+		{name: "single mig strategy with a mig product: not whole cards",
+			node: withGPUs(stackNode(map[string]string{stack: "whole", mig: "all-disabled", state: "success", plugin: "true",
+				"nvidia.com/mig.strategy": "single", "nvidia.com/gpu.product": "NVIDIA-A100-SXM4-40GB-MIG-3g.20gb"}, "all-3g.40gb")),
+			wantStep: v1alpha1.GPUStackDevicePluginOn, wantWait: true, wantProblem: "nvidia.com/mig.strategy=single"},
+		{name: "single mig strategy with a whole product: whole cards",
+			node: withGPUs(stackNode(map[string]string{stack: "whole", mig: "all-disabled", state: "success", plugin: "true",
+				"nvidia.com/mig.strategy": "single", "nvidia.com/gpu.product": "NVIDIA-A100-SXM4-40GB"}, "all-3g.40gb")),
+			wantStep: v1alpha1.GPUStackWholeCards},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -590,6 +590,7 @@ var policyNames = []string{
 	"unmanaged-node-claims",
 	"gpu-stack-node-writes",
 	"managed-label-protection",
+	"managed-node-delete-protection",
 }
 
 // policyParamsKey is the ConfigMap of policyParamsName, where the suite's
@@ -1033,6 +1034,9 @@ func waitForEnforcement(ctx context.Context) (err error) {
 		{"managed-label-protection", func(ctx context.Context) error {
 			return patchNodeAs(ctx, kubelet, outsideNode.Name, map[string]any{v1alpha1.LabelManaged: nil}, nil, client.DryRunAll)
 		}, managedNodeDenial},
+		{"managed-node-delete-protection", func(ctx context.Context) error {
+			return kubelet.Delete(ctx, outsideNode.DeepCopy(), client.DryRunAll)
+		}, managedDeleteDenial},
 	}
 	if len(probes) != len(policyNames) {
 		return fmt.Errorf("%d probes for %d policies", len(probes), len(policyNames))

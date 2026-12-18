@@ -426,7 +426,7 @@ func regexpFind(t *testing.T, body, pattern string) string {
 }
 
 // TestAdminNodeBackRefusedWhilePodsUseGPUs (decision D2): bringing a node
-// back is refused while pods use its whole GPUs, read live with the
+// back is refused while pods use its GPUs, read live with the
 // administrator's token; the confirmation and the refused write list them.
 func TestAdminNodeBackRefusedWhilePodsUseGPUs(t *testing.T) {
 	t.Parallel()
@@ -439,7 +439,7 @@ func TestAdminNodeBackRefusedWhilePodsUseGPUs(t *testing.T) {
 		t.Fatalf("GET: %d, the form is offered while pods run:\n%s", rec.Code, textOf(body))
 	}
 	wantInOrder(t, "refusal", body, "<h1>Bring node node-b back to OpenGPUaaS?</h1>",
-		"2 pods use the node&#39;s whole GPUs", "ml/train-1", "web/infer-2")
+		"2 pods use the node&#39;s GPUs", "ml/train-1", "web/infer-2")
 	rec = s.adminPost(t, "/admin/nodes/node-b/managed", "root", nodeForm("true", "false"), true)
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "ml/train-1") {
 		t.Errorf("POST: %d, want 409 with the pods:\n%s", rec.Code, textOf(mainContent(rec.Body.String())))

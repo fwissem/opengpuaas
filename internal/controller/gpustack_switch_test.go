@@ -369,6 +369,31 @@ func TestSwitchGPUStacksOffHalfWay(t *testing.T) {
 	}
 }
 
+// TestSwitchGPUStacksHeldShowsProblem (code review L-2 of the fixes, owner
+// decision section 13: "recovery required" stays visible): a node the switch
+// holds, here with the setting off, whose step has a problem (MIG Manager
+// failed) shows the hold and the problem, with no write and no event.
+func TestSwitchGPUStacksHeldShowsProblem(t *testing.T) {
+	r := newStackRig(t, map[string]string{v1alpha1.LabelGPUStack: v1alpha1.GPUStackWhole,
+		v1alpha1.LabelMIGConfig: v1alpha1.MIGConfigAllDisabled, v1alpha1.LabelMIGConfigState: v1alpha1.MIGConfigStateFailed,
+		v1alpha1.LabelDevicePlugin: "false"})
+	r.annotate(v1alpha1.AnnotationSavedMIGConfig, "all-3g.40gb")
+	r.stored = map[string][]v1alpha1.UnmanagedNodeStatus{"pool-a": {{Node: stackTestNode, Phase: v1alpha1.NodePhaseUnmanaged,
+		GPUStack: v1alpha1.GPUStackMIGOff}}}
+	r.on = false
+	s, ok := r.pass()
+	if !ok || s.step != v1alpha1.GPUStackMIGOff || !strings.Contains(s.message, "switchGPUStack") ||
+		!strings.Contains(s.message, "; MIG Manager failed") {
+		t.Errorf("held with MIG Manager failed: state %+v, %v; want the hold and the problem", s, ok)
+	}
+	if r.writes() != 0 {
+		t.Errorf("the switch wrote while off: %v", r.api.bodies)
+	}
+	if w := r.warnings(); len(w) != 0 {
+		t.Errorf("warnings while off: %q", w)
+	}
+}
+
 // TestSwitchGPUStacksBackWaitsForPods (code review M2 and M3, D2): a marked
 // node back to managed with pods using nvidia.com/gpu is not written, and
 // its entry says what it waits for.
@@ -381,7 +406,7 @@ func TestSwitchGPUStacksBackWaitsForPods(t *testing.T) {
 	r.back(v1alpha1.GPUStackWholeCards)
 	r.pods[stackTestNode] = []string{"apps/a", "apps/b"}
 	s, ok := r.pass()
-	if !ok || s.step != v1alpha1.GPUStackDevicePluginOff || !strings.Contains(s.message, "uses nvidia.com/gpu (2 now)") || !s.back {
+	if !ok || s.step != v1alpha1.GPUStackDevicePluginOff || !strings.Contains(s.message, "uses a device-plugin GPU (nvidia.com/gpu, nvidia.com/gpu.shared or nvidia.com/mig-*; 2 now)") || !s.back {
 		t.Errorf("pods on the node: state %+v, %v", s, ok)
 	}
 	if r.writes() != 0 || r.labels()[v1alpha1.LabelDevicePlugin] != "true" {

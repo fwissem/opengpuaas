@@ -139,3 +139,28 @@ func TestReadGPUPods(t *testing.T) {
 		t.Error("on a list error: no error")
 	}
 }
+
+// TestGPUPodsEveryDevicePluginName (security review L1 of the F13 fixes): a
+// pod that asks for any device-plugin GPU name, the shared GPU or a MIG
+// device too, uses the node's device plugin; another name does not.
+func TestGPUPodsEveryDevicePluginName(t *testing.T) {
+	t.Parallel()
+	for name, want := range map[corev1.ResourceName]bool{
+		"nvidia.com/gpu":         true,
+		"nvidia.com/gpu.shared":  true,
+		"nvidia.com/mig-1g.10gb": true,
+		"nvidia.com/mig-3g.40gb": true,
+		"nvidia.com/gpu.example": false,
+		"example.com/gpu":        false,
+	} {
+		t.Run(string(name), func(t *testing.T) {
+			t.Parallel()
+			p := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "a", Name: "p"}, Status: corev1.PodStatus{Phase: corev1.PodRunning},
+				Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "c",
+					Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{name: resource.MustParse("1")}}}}}}
+			if got := len(GPUPods([]corev1.Pod{p})) == 1; got != want {
+				t.Errorf("GPUPods counts a pod asking for %s: %v, want %v", name, got, want)
+			}
+		})
+	}
+}

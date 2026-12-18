@@ -2,6 +2,7 @@ package pools
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/inventory"
@@ -77,7 +78,17 @@ const (
 		"read the MIG Manager pod's log on this node"
 	problemMIGDevices = "the device plugin advertises MIG devices (nvidia.com/mig-*) on this node although nvidia.com/mig.config=all-disabled: " +
 		"MIG is still on; check MIG Manager on the node"
+	problemMIGSingle = "the node's GPUs are MIG devices (nvidia.com/mig.strategy=single and a -MIG- nvidia.com/gpu.product) although nvidia.com/mig.config=all-disabled: " +
+		"MIG is still on, or GPU Feature Discovery has not relabelled the node yet; check MIG Manager on the node (docs/install.md asks for the mixed MIG strategy)"
 )
+
+// migSingleStrategy tells whether the node's labels show MIG devices under
+// the single MIG strategy, where the device plugin advertises them as
+// nvidia.com/gpu: GPU Feature Discovery then names the product
+// <card>-MIG-<profile> (code review M-1 of the F13 fixes: fail toward waiting).
+func migSingleStrategy(l map[string]string) bool {
+	return l["nvidia.com/mig.strategy"] == "single" && strings.Contains(l["nvidia.com/gpu.product"], "-MIG-")
+}
 
 // GPUStackOut is the next step of a node outside OpenGPUaaS with no
 // reservation left towards whole cards: DRA plugin off (label), wait until
@@ -131,6 +142,8 @@ func gpuStackOut(n GPUStackNode) GPUStackMove {
 	case n.MIGDevices:
 		// Whole cards only with evidence (code review H1 of part 3).
 		return GPUStackMove{Step: v1alpha1.GPUStackDevicePluginOn, Wait: true, Problem: problemMIGDevices}
+	case migSingleStrategy(l):
+		return GPUStackMove{Step: v1alpha1.GPUStackDevicePluginOn, Wait: true, Problem: problemMIGSingle}
 	case !n.DevicePluginGPUs:
 		return GPUStackMove{Step: v1alpha1.GPUStackDevicePluginOn, Wait: true}
 	}

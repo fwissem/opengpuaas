@@ -24,7 +24,7 @@ func unmanagedNodeMetadata() *metav1.PartialObjectMetadata {
 	return m
 }
 
-// gpuPodsOn returns the pods on node that request nvidia.com/gpu
+// gpuPodsOn returns the pods on node that request a device-plugin GPU
 // (inventory.ReadGPUPods); none when the node is gone (E14, review C3): its
 // pods only wait for the pod GC, and a node made again with that name starts
 // afresh.

@@ -627,8 +627,9 @@ spec:
                     gpuPods:
                       description: |-
                         GPUPods is, while Returning, the number of pods on the node that
-                        request nvidia.com/gpu (limits or requests, any namespace). Which pods
-                        is not published here: a reader lists them with its own rights.
+                        request a device-plugin GPU: nvidia.com/gpu, nvidia.com/gpu.shared or
+                        nvidia.com/mig-* (limits or requests, any namespace). Which pods is not
+                        published here: a reader lists them with its own rights.
                       format: int32
                       minimum: 0
                       type: integer

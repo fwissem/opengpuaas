@@ -16,11 +16,10 @@ import (
 	"github.com/fwissem/opengpuaas/internal/inventory"
 )
 
-// devicePluginGPUNames are the GPU Operator device plugin's resource names, as
-// the default devicePluginResourceNames of gpu-extended-resource-protection
-// (operator.DefaultDevicePluginResourceNames; a test pins them together): a
-// name ending in * is a prefix.
-var devicePluginGPUNames = []string{"nvidia.com/gpu", "nvidia.com/gpu.shared", "nvidia.com/mig-*"}
+// devicePluginGPUNames are the GPU Operator device plugin's resource names
+// (inventory.DevicePluginGPUNames, which the GPU stack switch's pod count
+// reads too; a test pins them to operator.DefaultDevicePluginResourceNames).
+var devicePluginGPUNames = inventory.DevicePluginGPUNames
 
 // eventDevicePluginGPUs is the Warning event on a pool node that advertises
 // device-plugin GPUs.
@@ -31,13 +30,8 @@ const eventDevicePluginGPUs = "DevicePluginGPUs"
 func devicePluginGPUs(allocatable corev1.ResourceList) []string {
 	var out []string
 	for name, q := range allocatable {
-		n := string(name)
-		listed := slices.ContainsFunc(devicePluginGPUNames, func(p string) bool {
-			prefix, isPrefix := strings.CutSuffix(p, "*")
-			return n == p || (isPrefix && strings.HasPrefix(n, prefix))
-		})
-		if listed && q.Sign() > 0 {
-			out = append(out, n)
+		if inventory.IsDevicePluginGPU(name) && q.Sign() > 0 {
+			out = append(out, string(name))
 		}
 	}
 	slices.Sort(out)

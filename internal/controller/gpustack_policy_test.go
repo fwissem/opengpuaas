@@ -22,6 +22,7 @@ const (
 	stackFieldDenial      = "may change nothing of a node but the GPU stack switch's labels and annotation"
 	managedNodeDenial     = "a node may not add, change or remove its label opengpuaas.io/managed"
 	managedSADenial       = "a ServiceAccount may not add, change or remove the node label opengpuaas.io/managed"
+	managedDeleteDenial   = "a node may not delete a Node labelled opengpuaas.io/managed"
 )
 
 // gpuOperatorIdentity is the GPU Operator's ServiceAccount, which writes its
@@ -189,4 +190,36 @@ func TestPolicyManagedLabelProtection(t *testing.T) {
 	wantAllowed(t, "an administrator changes", set(adminClient, out, "true"))
 	wantAllowed(t, "an administrator removes", set(adminClient, out, nil))
 	wantAllowed(t, "an administrator writes the same value", set(adminClient, out, v1alpha1.LabelManagedFalse))
+}
+
+// TestPolicyManagedNodeDeleteProtection (security review M1 of the F13
+// fixes, E20: the delete route of a trusted label): a node identity may not
+// delete a Node labelled opengpuaas.io/managed, which it would register again
+// without the label, back in every pool; an administrator and a
+// ServiceAccount (the cloud node controller, the machine API, an
+// autoscaler) may, and a node may delete a Node without the label.
+func TestPolicyManagedNodeDeleteProtection(t *testing.T) {
+	ctx := testCtx(t)
+	suffix := randomSuffix(t)
+	out := createNode(t, "delete-out-"+suffix, map[string]string{v1alpha1.LabelManaged: v1alpha1.LabelManagedFalse}).Name
+	in := createNode(t, "delete-in-"+suffix, map[string]string{v1alpha1.LabelManaged: "true"}).Name
+	plain := createNode(t, "delete-plain-"+suffix, map[string]string{"example.com/other": "a"}).Name
+	// kubeletOf is the node's own kubelet.
+	kubeletOf := func(node string) client.Client {
+		return clientAs(t, rest.ImpersonationConfig{UserName: "system:node:" + node, Groups: []string{"system:nodes", "system:masters"}})
+	}
+	del := func(c client.Client, node string) error {
+		return c.Delete(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: node}}, client.DryRunAll)
+	}
+	wantDenied(t, "kubelet deletes its own node outside", del(kubeletOf(out), out), managedDeleteDenial)
+	wantDenied(t, "kubelet deletes its own node labelled managed=true", del(kubeletOf(in), in), managedDeleteDenial)
+	wantDenied(t, "another kubelet deletes a node outside", del(clientAs(t, nodeIdentity), out), managedDeleteDenial)
+	nodesGroup := clientAs(t, rest.ImpersonationConfig{UserName: "node-agent", Groups: []string{"system:nodes", "system:masters"}})
+	wantDenied(t, "the nodes group deletes a node outside", del(nodesGroup, out), managedDeleteDenial)
+	wantAllowed(t, "kubelet deletes its own node without the label", del(kubeletOf(plain), plain))
+	wantAllowed(t, "an administrator deletes a node outside", del(adminClient, out))
+	nodeController := clientAs(t, rest.ImpersonationConfig{UserName: "system:serviceaccount:kube-system:node-controller",
+		Groups: []string{"system:serviceaccounts", "system:serviceaccounts:kube-system", "system:masters"}})
+	wantAllowed(t, "a ServiceAccount deletes a node outside", del(nodeController, out))
+	wantAllowed(t, "a ServiceAccount deletes a node labelled managed=true", del(nodeController, in))
 }

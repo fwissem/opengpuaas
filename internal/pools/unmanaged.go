@@ -38,7 +38,7 @@ type NodeFacts struct {
 	// they could not be listed.
 	Reservations      []v1alpha1.GPUReservation
 	ReservationsKnown bool
-	// GPUPods returns the pods on a node that request nvidia.com/gpu, as
+	// GPUPods returns the pods on a node that request a device-plugin GPU, as
 	// sorted namespace/name.
 	GPUPods func(node string) ([]string, error)
 }
@@ -47,7 +47,7 @@ type NodeFacts struct {
 // cards labelled outside OpenGPUaaS is Draining while a reservation or a
 // claim holds a device there (draining), else Unmanaged; a published node
 // back to managed is
-// Returning while pods on it request nvidia.com/gpu, and leaves the list
+// Returning while pods on it request a device-plugin GPU, and leaves the list
 // once none is left. Unknown or unreadable figures are no evidence (E13):
 // the node keeps its published entry, or gets none yet. A published node
 // stays while labelled, even when its slices are gone (the whole-card stack

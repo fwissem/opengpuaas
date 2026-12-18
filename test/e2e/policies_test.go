@@ -71,6 +71,7 @@ var policyNames = []string{
 	// opengpuaas.io/managed.
 	"gpu-stack-node-writes",
 	"managed-label-protection",
+	"managed-node-delete-protection",
 }
 
 // userClient acts as alice through impersonation.

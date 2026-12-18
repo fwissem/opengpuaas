@@ -839,8 +839,9 @@ spec:
                     gpuPods:
                       description: |-
                         GPUPods is, while Returning, the number of pods on the node that
-                        request nvidia.com/gpu (limits or requests, any namespace). Which pods
-                        is not published here: a reader lists them with its own rights.
+                        request a device-plugin GPU: nvidia.com/gpu, nvidia.com/gpu.shared or
+                        nvidia.com/mig-* (limits or requests, any namespace). Which pods is not
+                        published here: a reader lists them with its own rights.
                       format: int32
                       minimum: 0
                       type: integer
@@ -5687,6 +5688,41 @@ metadata:
     app.kubernetes.io/component: admission-policies
     app.kubernetes.io/name: opengpuaas
     app.kubernetes.io/part-of: opengpuaas
+  name: managed-node-delete-protection
+  namespace: opengpuaas
+spec:
+  failurePolicy: Fail
+  matchConditions:
+  - expression: has(oldObject.metadata.labels) && "opengpuaas.io/managed" in oldObject.metadata.labels
+    name: has-managed-label
+  matchConstraints:
+    resourceRules:
+    - apiGroups:
+      - ""
+      apiVersions:
+      - v1
+      operations:
+      - DELETE
+      resources:
+      - nodes
+  validations:
+  - expression: '!variables.isNode'
+    message: 'a node may not delete a Node labelled opengpuaas.io/managed: registered
+      again without the label it would be back in every pool; an administrator deletes
+      it'
+    reason: Forbidden
+  variables:
+  - expression: request.userInfo.username.startsWith("system:node:") || (has(request.userInfo.groups)
+      && "system:nodes" in request.userInfo.groups)
+    name: isNode
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: namespace-label-fence
   namespace: opengpuaas
 spec:
@@ -6266,6 +6302,20 @@ metadata:
   namespace: opengpuaas
 spec:
   policyName: managed-label-protection
+  validationActions:
+  - Deny
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: managed-node-delete-protection
+  namespace: opengpuaas
+spec:
+  policyName: managed-node-delete-protection
   validationActions:
   - Deny
 ---

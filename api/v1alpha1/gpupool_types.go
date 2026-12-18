@@ -293,8 +293,9 @@ type UnmanagedNodeStatus struct {
 	// +optional
 	LastEnd *metav1.Time `json:"lastEnd,omitempty"`
 	// GPUPods is, while Returning, the number of pods on the node that
-	// request nvidia.com/gpu (limits or requests, any namespace). Which pods
-	// is not published here: a reader lists them with its own rights.
+	// request a device-plugin GPU: nvidia.com/gpu, nvidia.com/gpu.shared or
+	// nvidia.com/mig-* (limits or requests, any namespace). Which pods is not
+	// published here: a reader lists them with its own rights.
 	// +optional
 	// +kubebuilder:validation:Minimum=0
 	GPUPods int32 `json:"gpuPods,omitempty"`

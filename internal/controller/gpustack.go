@@ -91,11 +91,11 @@ type stackState struct {
 // decision 90) on each node of entries (this pass's status.unmanagedNodes
 // by pool) and of stored (the published ones), when the setting
 // switchGPUStack is on: a node every pool publishes Unmanaged goes to whole
-// cards, a node back to managed with no pod using nvidia.com/gpu goes back,
-// if the switch marked it. A marked node it does not write (the setting
-// off, pods still using nvidia.com/gpu, a pool that does not list it
-// Unmanaged) keeps its step, read only, with what it waits for (owner
-// decision, section 13). When the labels, the reservations, a node, its
+// cards, a node back to managed with no pod using a device-plugin GPU goes
+// back, if the switch marked it. A marked node it does not write (the setting
+// off, pods still using a device-plugin GPU, a pool that does not list it
+// Unmanaged) keeps its step, read only, with what it waits for and the
+// step's problem if any (owner decision, section 13). When the labels, the reservations, a node, its
 // pods, the claims or a pool's inventory are unknown, the published step is
 // kept and nothing is written (E13); a node that is gone is dropped (E14).
 // Each write is a merge patch of the Node's labels and annotations only,
@@ -163,7 +163,8 @@ func (p *SizesPublisher) switchGPUStacks(ctx context.Context, entries, stored ma
 				continue
 			}
 			if len(pods) > 0 && hold == "" {
-				hold = fmt.Sprintf("the switch back waits until no pod on the node uses nvidia.com/gpu (%d now)", len(pods))
+				hold = fmt.Sprintf("the switch back waits until no pod on the node uses a device-plugin GPU "+
+					"(nvidia.com/gpu, nvidia.com/gpu.shared or nvidia.com/mig-*; %d now)", len(pods))
 			}
 		} else {
 			if noInventory[node] {
@@ -238,9 +239,14 @@ func (p *SizesPublisher) switchGPUStacks(ctx context.Context, entries, stored ma
 			}
 		}
 		if hold != "" {
-			// Read only: no write, no event, no bound.
+			// Read only: no write, no event, no bound; a problem stays
+			// visible beside the hold (code review L-2 of the F13 fixes).
 			if m.Step != "" {
-				out[node] = stackState{step: m.Step, message: hold, back: back}
+				msg := hold
+				if m.Problem != "" {
+					msg += "; " + m.Problem
+				}
+				out[node] = stackState{step: m.Step, message: msg, back: back}
 			}
 			continue
 		}
