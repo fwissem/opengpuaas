@@ -282,7 +282,9 @@ func TestAdminNodeIdentity(t *testing.T) {
 				f.patchErr = apierrors.NewConflict(schema.GroupResource{Resource: "nodes"}, "node-a", errors.New("Precondition failed: UID in precondition"))
 			}},
 		{name: "API answers not found", uid: "uid-node-a", code: http.StatusNotFound, says: "Node node-a no longer exists. Nothing was changed.",
-			prep: func(f *fakeNodes) { f.patchErr = apierrors.NewNotFound(schema.GroupResource{Resource: "nodes"}, "node-a") }},
+			prep: func(f *fakeNodes) {
+				f.patchErr = apierrors.NewNotFound(schema.GroupResource{Resource: "nodes"}, "node-a")
+			}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
