@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/inventory"
 )
 
 // ParamSwitchGPUStack is the policy parameter of the GPU stack switch (F13
@@ -29,8 +30,17 @@ type GPUStackNode struct {
 	// DevicePluginGPUs: the node advertises nvidia.com/gpu or
 	// nvidia.com/mig-* (allocatable above zero).
 	DevicePluginGPUs bool
-	// Slices: a ResourceSlice of a pool's driver names the node.
+	// MIGDevices: the node advertises nvidia.com/mig-*, so MIG is still on.
+	MIGDevices bool
+	// Slices: a ResourceSlice of a pool's driver names the node, even one
+	// that publishes no device: enough to hold the way out.
 	Slices bool
+	// Published is how those slices publish the node's devices
+	// (inventory.Detect: None for whole GPUs, Static, Dynamic or Mixed for
+	// MIG); ModeUnknown when they publish none (an empty slice after a
+	// reboot, E59) or are still being published. The way back ends only on
+	// devices of the saved layout (owner note of 18 Dec 2026 01:24).
+	Published inventory.Mode
 	// Claims: a ResourceClaim is allocated on a device of the node.
 	Claims bool
 	// StaleMIGState: the controller wrote nvidia.com/mig.config and has not
@@ -60,21 +70,27 @@ func Marked(n GPUStackNode) bool {
 
 const (
 	problemClaims = "a ResourceClaim is still allocated on a device of this node; the switch waits until it is released"
-	problemBoth   = "the device plugin and the DRA kubelet plugin both serve this node's GPUs (double allocation possible); " +
-		"the switch only turns the DRA plugin off"
+	problemBoth   = "the device plugin and the DRA kubelet plugin both serve this node's GPUs (double allocation possible): " +
+		"the switch turns the device plugin off and waits until no slice of a pool's driver names the node; " +
+		"check the node affinity of the DRA driver's kubelet plugin DaemonSet (docs/install.md)"
 	problemMIG = "MIG Manager failed to apply nvidia.com/mig.config (nvidia.com/mig.config.state=failed); " +
 		"read the MIG Manager pod's log on this node"
+	problemMIGDevices = "the device plugin advertises MIG devices (nvidia.com/mig-*) on this node although nvidia.com/mig.config=all-disabled: " +
+		"MIG is still on; check MIG Manager on the node"
 )
 
 // GPUStackOut is the next step of a node outside OpenGPUaaS with no
 // reservation left towards whole cards: DRA plugin off (label), wait until
 // no slice names the node, the layout saved and MIG off, wait for MIG
-// Manager, device plugin on, wait until the node advertises GPUs. It never
-// writes while a claim is allocated on the node, and turns the device
-// plugin on only once no slice names it (the two must never serve one node).
+// Manager, device plugin on, wait until the node advertises whole GPUs and
+// no MIG device. It never writes while a claim is allocated on the node,
+// but to turn the device plugin off, and turns the device plugin on only
+// once no slice names it (the two must never serve one node).
 func GPUStackOut(n GPUStackNode) GPUStackMove {
 	m := gpuStackOut(n)
-	if n.Claims && m.Writes() {
+	// A write with a problem turns the device plugin off: it takes nothing
+	// from a claim, so a claim does not hold it.
+	if n.Claims && m.Writes() && m.Problem == "" {
 		return GPUStackMove{Step: m.Step, Wait: true, Problem: problemClaims}
 	}
 	return m
@@ -87,8 +103,14 @@ func gpuStackOut(n GPUStackNode) GPUStackMove {
 	case l[v1alpha1.LabelGPUStack] != v1alpha1.GPUStackWhole:
 		return GPUStackMove{Step: v1alpha1.GPUStackDRAPluginOff, Labels: set(v1alpha1.LabelGPUStack, v1alpha1.GPUStackWhole)}
 	case n.Slices:
+		// Both seen (the DRA plugin stayed or came back): fail toward one
+		// stack, the device plugin off (code review M1 of part 3).
+		both := l[v1alpha1.LabelDevicePlugin] == "true" || n.DevicePluginGPUs
+		if both && l[v1alpha1.LabelDevicePlugin] != "false" {
+			return GPUStackMove{Step: v1alpha1.GPUStackDRAPluginOff, Labels: set(v1alpha1.LabelDevicePlugin, "false"), Problem: problemBoth}
+		}
 		m := GPUStackMove{Step: v1alpha1.GPUStackDRAPluginOff, Wait: true}
-		if l[v1alpha1.LabelDevicePlugin] == "true" || n.DevicePluginGPUs {
+		if both {
 			m.Problem = problemBoth
 		}
 		return m
@@ -106,6 +128,9 @@ func gpuStackOut(n GPUStackNode) GPUStackMove {
 	case l[v1alpha1.LabelDevicePlugin] != "true":
 		// Here the label is whole and no slice names the node.
 		return GPUStackMove{Step: v1alpha1.GPUStackDevicePluginOn, Labels: set(v1alpha1.LabelDevicePlugin, "true")}
+	case n.MIGDevices:
+		// Whole cards only with evidence (code review H1 of part 3).
+		return GPUStackMove{Step: v1alpha1.GPUStackDevicePluginOn, Wait: true, Problem: problemMIGDevices}
 	case !n.DevicePluginGPUs:
 		return GPUStackMove{Step: v1alpha1.GPUStackDevicePluginOn, Wait: true}
 	}
@@ -138,12 +163,43 @@ func GPUStackBack(n GPUStackNode) GPUStackMove {
 	case l[v1alpha1.LabelGPUStack] == v1alpha1.GPUStackWhole:
 		// Here the device plugin is off and the node advertises no GPU.
 		return GPUStackMove{Step: v1alpha1.GPUStackDRAPluginOn, Labels: map[string]*string{v1alpha1.LabelGPUStack: nil}}
-	case hasSaved && !n.Slices:
+	case hasSaved && (!n.Slices || n.Published == inventory.ModeUnknown):
 		return GPUStackMove{Step: v1alpha1.GPUStackDRAPluginOn, Wait: true}
+	case hasSaved && !layoutPublished(saved, n.Published):
+		// A stale success (after a restart) or a layout MIG Manager did not
+		// restore: the saved layout stays on the node, and the entry says so.
+		return GPUStackMove{Step: v1alpha1.GPUStackDRAPluginOn, Wait: true, Problem: fmt.Sprintf(problemLayout, saved, published(n.Published))}
 	case hasSaved:
 		return GPUStackMove{Step: v1alpha1.GPUStackDRAPluginOn, Annotations: map[string]*string{v1alpha1.AnnotationSavedMIGConfig: nil}}
 	}
 	return GPUStackMove{}
+}
+
+// problemLayout: the saved layout, then what the node publishes.
+const problemLayout = "the node publishes %[2]s while its saved layout is nvidia.com/mig.config=%[1]s: MIG Manager has not restored it; " +
+	"the switch keeps the saved layout (opengpuaas.io/saved-mig-config) and waits; check MIG Manager on the node"
+
+// layoutPublished tells whether the devices published (mode) are of the
+// saved layout: all-disabled is whole GPUs, another layout MIG devices, an
+// empty one (no layout was set) anything. Dynamic MIG fits both: its
+// devices are made on demand. shortcut: the kind of devices only, not their
+// profiles (a layout's profiles are MIG Manager's configuration, not read).
+func layoutPublished(saved string, mode inventory.Mode) bool {
+	switch {
+	case saved == "" || mode == inventory.ModeDynamic:
+		return true
+	case saved == v1alpha1.MIGConfigAllDisabled:
+		return mode == inventory.ModeNone
+	}
+	return mode == inventory.ModeStatic || mode == inventory.ModeMixed
+}
+
+// published says what kind of devices a mode is, in words.
+func published(mode inventory.Mode) string {
+	if mode == inventory.ModeNone {
+		return "whole GPUs only"
+	}
+	return "MIG devices"
 }
 
 func set(k, v string) map[string]*string { return map[string]*string{k: &v} }

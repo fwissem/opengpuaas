@@ -18,10 +18,13 @@
 # user) write it as they are. A pipeline that writes it as a ServiceAccount
 # needs its user name added there.
 #
-# It matches only Node updates that change this label (the match
-# condition): the kubelet's heartbeats (nodes/status, another resource) and
+# It matches the updates of nodes and of nodes/status (the node status
+# strategy keeps the metadata, and a kubelet syncs its labels through it)
+# that change this label (the match condition): the kubelet's heartbeats and
 # every other label write, the GPU Operator's own included, never meet it.
-# The policy takes no parameters.
+# It does not match a create: a node registered with the label only takes
+# itself out, and one registered again without it is a new node. The
+# policy takes no parameters.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -35,7 +38,7 @@ spec:
       - apiGroups: [""]
         apiVersions: ["v1"]
         operations: ["UPDATE"]
-        resources: ["nodes"]
+        resources: ["nodes", "nodes/status"]
   matchConditions:
     # has() first on each side: a node with no labels at all.
     - name: managed-label-changes

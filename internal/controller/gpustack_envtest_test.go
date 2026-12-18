@@ -10,6 +10,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
@@ -214,8 +215,43 @@ func TestGPUStackSwitch(t *testing.T) {
 		return e != nil && e.Phase == v1alpha1.NodePhaseUnmanaged && e.GPUStack == v1alpha1.GPUStackWholeCards
 	})
 
-	// Back: device plugin off, the layout restored, the DRA plugin back.
+	// Back while a pod uses nvidia.com/gpu on the node (D2, code review M3 of
+	// part 3): nothing is written, the entry says what the switch waits for.
+	gpuPod := createPod(t, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "whole-gpu", Namespace: ns},
+		Spec: corev1.PodSpec{NodeName: node, Containers: []corev1.Container{{Name: "c", Image: testImage,
+			Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1")}}}}}})
+	deleteGPUPod := func() error {
+		// On a node with no kubelet, only a deletion without grace ends it.
+		return client.IgnoreNotFound(adminClient.Delete(context.WithoutCancel(ctx), gpuPod, client.GracePeriodSeconds(0)))
+	}
+	t.Cleanup(func() {
+		if err := deleteGPUPod(); err != nil {
+			t.Errorf("delete pod %s: %v", gpuPod.Name, err)
+		}
+	})
 	setManaged(t, node, "")
+	waitGPUPool(t, testPoolB, "Returning, the switch back waiting for the pod", func(gp *v1alpha1.GPUPool) bool {
+		e := stackEntry(gp, node)
+		return e != nil && e.Phase == v1alpha1.NodePhaseReturning && e.GPUPods == 1 &&
+			e.GPUStack == v1alpha1.GPUStackDevicePluginOff && strings.Contains(e.GPUStackMessage, "uses nvidia.com/gpu")
+	})
+	for range 3 {
+		testReconciler.sizesPublisher.Notify()
+		time.Sleep(gpuStackPoll)
+	}
+	if err := adminClient.Get(ctx, client.ObjectKey{Name: node}, &obj); err != nil {
+		t.Fatal(err)
+	}
+	if obj.Labels[v1alpha1.LabelDevicePlugin] != "true" || obj.Labels[v1alpha1.LabelMIGConfig] != v1alpha1.MIGConfigAllDisabled {
+		t.Errorf("the switch back wrote while a pod uses nvidia.com/gpu: %v", obj.Labels)
+	}
+	if err := deleteGPUPod(); err != nil {
+		t.Fatalf("delete pod %s: %v", gpuPod.Name, err)
+	}
+	// Pods are not watched: the resync, here a Notify, publishes it.
+	testReconciler.sizesPublisher.Notify()
+
+	// Back: device plugin off, the layout restored, the DRA plugin back.
 	waitNode(t, node, "the device plugin off", func(n *corev1.Node) bool { return n.Labels[v1alpha1.LabelDevicePlugin] == "false" })
 	waitGPUPool(t, testPoolB, "Returning while the node advertises GPUs", func(gp *v1alpha1.GPUPool) bool {
 		e := stackEntry(gp, node)
@@ -245,4 +281,38 @@ func TestGPUStackSwitch(t *testing.T) {
 	})
 	// Other tests' nodes come and go in pool b: only this node's entry counts.
 	waitGPUPool(t, testPoolB, "the node managed again", func(gp *v1alpha1.GPUPool) bool { return stackEntry(gp, node) == nil })
+}
+
+// TestGPUStackPatchRefusesRecreatedNode (security review L5 of part 3; owner
+// note of 18 Dec 2026 01:24, item 3): a node deleted and made again under
+// its name between the switch's read and its write refuses the write, at the
+// API server, as the controller's ServiceAccount; the same write with the
+// new node's uid goes through.
+func TestGPUStackPatchRefusesRecreatedNode(t *testing.T) {
+	ctx := testCtx(t)
+	name := "stack-recreated-" + randomSuffix(t)
+	outside := map[string]string{v1alpha1.LabelManaged: v1alpha1.LabelManagedFalse, v1alpha1.LabelMIGConfig: "all-3g.40gb"}
+	old := createNode(t, name, outside)
+	if err := adminClient.Delete(ctx, old); err != nil {
+		t.Fatalf("delete node %s: %v", name, err)
+	}
+	again := createNode(t, name, outside)
+	if again.UID == old.UID {
+		t.Fatalf("the node made again kept its uid %s", old.UID)
+	}
+	p := &SizesPublisher{writer: clientAs(t, controllerIdentity)}
+	move := pools.GPUStackMove{Step: v1alpha1.GPUStackDRAPluginOff, Labels: map[string]*string{v1alpha1.LabelGPUStack: ptr.To(v1alpha1.GPUStackWhole)}}
+	if err := p.patchNodeStack(ctx, old, move); err == nil {
+		t.Error("a move computed for the deleted node was written to the node made again")
+	}
+	var got corev1.Node
+	if err := adminClient.Get(ctx, client.ObjectKey{Name: name}, &got); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := got.Labels[v1alpha1.LabelGPUStack]; ok || got.UID != again.UID {
+		t.Errorf("the node made again was changed: uid %s, labels %v", got.UID, got.Labels)
+	}
+	if err := p.patchNodeStack(ctx, again, move); err != nil {
+		t.Errorf("the write with the node's own uid: %v", err)
+	}
 }

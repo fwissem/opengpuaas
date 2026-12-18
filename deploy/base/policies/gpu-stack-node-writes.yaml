@@ -11,6 +11,7 @@
 # before the write). A stolen controller token can therefore only move the
 # GPU stack of such nodes, never take a node in or out of OpenGPUaaS
 # (managed-label-protection refuses that too) nor touch any other node.
+# Limit (security review L6): blind to slices, a stolen token may still turn the device plugin on beside a marked node's DRA plugin.
 #
 # It matches Node updates of ServiceAccounts only (the match condition), and
 # its validations judge only the controller's (a literal variable that

@@ -5658,6 +5658,7 @@ spec:
       - UPDATE
       resources:
       - nodes
+      - nodes/status
   validations:
   - expression: '!variables.isNode'
     message: 'a node may not add, change or remove its label opengpuaas.io/managed:

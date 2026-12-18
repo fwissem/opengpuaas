@@ -149,6 +149,41 @@ func TestPolicyManagedLabelProtection(t *testing.T) {
 		wantDenied(t, name+" removes", set(c, out, nil), "")
 	}
 	wantDenied(t, "GPU Operator removes (its message)", set(gpuOperator, out, nil), managedSADenial)
+	// Through nodes/status too (security review H4 M1 of part 3): the status
+	// strategy keeps the metadata, as a kubelet's own label sync uses it;
+	// its heartbeats stay admitted.
+	statusPatch := func(c client.Client, node string, body map[string]any) error {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		return c.Status().Patch(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: node}}, client.RawPatch(types.MergePatchType, raw), dry)
+	}
+	labelsVia := func(v any) map[string]any {
+		return map[string]any{"metadata": map[string]any{"labels": map[string]any{v1alpha1.LabelManaged: v}}}
+	}
+	wantDenied(t, "kubelet removes through nodes/status", statusPatch(kubelet, out, labelsVia(nil)), managedNodeDenial)
+	wantDenied(t, "kubelet adds through nodes/status", statusPatch(kubelet, in, labelsVia(v1alpha1.LabelManagedFalse)), managedNodeDenial)
+	wantDenied(t, "GPU Operator removes through nodes/status", statusPatch(gpuOperator, out, labelsVia(nil)), managedSADenial)
+	wantAllowed(t, "kubelet heartbeat", statusPatch(kubelet, out, map[string]any{"status": map[string]any{"conditions": []any{
+		map[string]any{"type": "Ready", "status": "True", "reason": "KubeletReady",
+			"lastHeartbeatTime": metav1.Now(), "lastTransitionTime": metav1.Now()}}}}))
+	wantAllowed(t, "an administrator removes through nodes/status", statusPatch(adminClient, out, labelsVia(nil)))
+	// A node registered with the label (owner note of 18 Dec 2026 01:24,
+	// item 4): the policy judges updates only; a create with false only
+	// takes the node out, and one without the label cannot be refused.
+	for _, v := range []string{v1alpha1.LabelManagedFalse, "true"} {
+		reg := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "managed-registered-" + suffix, Labels: map[string]string{v1alpha1.LabelManaged: v}}}
+		wantAllowed(t, "kubelet registers its node with managed="+v, kubelet.Create(ctx, reg, dry))
+	}
+	// Unrelated node operations keep working.
+	cordon := func(c client.Client, node string) error {
+		return c.Patch(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: node}}, client.RawPatch(types.MergePatchType,
+			[]byte(`{"spec":{"unschedulable":true}}`)), dry)
+	}
+	wantAllowed(t, "an administrator cordons a node outside", cordon(adminClient, out))
+	wantAllowed(t, "the GPU Operator cordons a node outside", cordon(gpuOperator, out))
+	wantAllowed(t, "an administrator deletes a node outside", adminClient.Delete(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: out}}, dry))
 	wantAllowed(t, "GPU Operator writes its own label", patchNodeAs(ctx, gpuOperator, out, map[string]any{"nvidia.com/gpu.count": "1"}, nil, dry))
 	wantAllowed(t, "an administrator adds", set(adminClient, in, v1alpha1.LabelManagedFalse))
 	wantAllowed(t, "an administrator changes", set(adminClient, out, "true"))

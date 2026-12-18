@@ -59,10 +59,16 @@ var gpuStackHints = map[v1alpha1.GPUStackStep]string{
 var gpuStackPoll = 15 * time.Second
 
 // migSettle is how long after its own write of nvidia.com/mig.config the
-// switch takes an unchanged nvidia.com/mig.config.state=success as MIG
-// Manager's answer, when it never saw the state leave success. A variable
-// for the envtest suite.
+// switch waits for MIG Manager to take the state off success before the
+// node's entry and a Warning event say MIG Manager has not answered. An
+// unchanged success is never taken as the answer (code review H1 of part 3):
+// the switch goes on once the state was seen leaving success.
 var migSettle = 2 * time.Minute
+
+// gpuStackOffMessage is the entry of a node the switch had touched while the
+// setting is off (owner decision, section 13: paused by configuration).
+const gpuStackOffMessage = "the GPU stack switch is off (the setting switchGPUStack): the node stays as it is and " +
+	"nothing is written until it is turned on again"
 
 // stackWait is a node's wait: its step, since when, and the problem last
 // sent as an event (one event per problem).
@@ -86,68 +92,106 @@ type stackState struct {
 // by pool) and of stored (the published ones), when the setting
 // switchGPUStack is on: a node every pool publishes Unmanaged goes to whole
 // cards, a node back to managed with no pod using nvidia.com/gpu goes back,
-// if the switch marked it. Nothing is done when the labels, the
-// reservations or a node are unknown (E13), and a node that is gone is
-// dropped (E14). Each write is a merge patch of the Node's labels and
-// annotations only, checked by pools.GPUStackOut and GPUStackBack; the
-// policy gpu-stack-node-writes fences them. It returns the state of each
-// node it handled.
+// if the switch marked it. A marked node it does not write (the setting
+// off, pods still using nvidia.com/gpu, a pool that does not list it
+// Unmanaged) keeps its step, read only, with what it waits for (owner
+// decision, section 13). When the labels, the reservations, a node, its
+// pods, the claims or a pool's inventory are unknown, the published step is
+// kept and nothing is written (E13); a node that is gone is dropped (E14).
+// Each write is a merge patch of the Node's labels and annotations only,
+// checked by pools.GPUStackOut and GPUStackBack; the policy
+// gpu-stack-node-writes fences them. It returns the state of each node it
+// handled.
 func (p *SizesPublisher) switchGPUStacks(ctx context.Context, entries, stored map[string][]v1alpha1.UnmanagedNodeStatus,
 	invs map[string]*inventory.Pool, gpuPods func(string) ([]string, error)) map[string]stackState {
-	on := p.gpuStackOn != nil && p.gpuStackOn()
-	if !on || p.unmanaged == nil || !p.reservationsKnown || p.nodeReader == nil || p.writer == nil {
+	if p.nodeReader == nil || p.writer == nil {
 		p.stackWaits = nil
 		return nil
 	}
+	kept := keptStacks(stored, p.unmanaged)
+	if p.unmanaged == nil || !p.reservationsKnown {
+		return kept
+	}
+	on := p.gpuStackOn != nil && p.gpuStackOn()
 	phases := map[string][]v1alpha1.UnmanagedNodePhase{}
-	for _, list := range entries {
+	noInventory := map[string]bool{}
+	for pool, list := range entries {
 		for _, e := range list {
 			phases[e.Node] = append(phases[e.Node], e.Phase)
+			noInventory[e.Node] = noInventory[e.Node] || invs[pool] == nil
 		}
 	}
+	// Off, only the nodes with a published step: nothing else is read.
 	candidates := map[string]bool{}
-	for _, list := range stored {
-		for _, e := range list {
-			candidates[e.Node] = true
+	for node := range kept {
+		candidates[node] = true
+	}
+	if on {
+		for _, list := range stored {
+			for _, e := range list {
+				candidates[e.Node] = true
+			}
 		}
-	}
-	for node := range phases {
-		candidates[node] = true
-	}
-	for _, node := range p.markedNodes(ctx) {
-		candidates[node] = true
+		for node := range phases {
+			candidates[node] = true
+		}
+		for _, node := range p.markedNodes(ctx) {
+			candidates[node] = true
+		}
 	}
 	drivers := poolDrivers(invs)
 	var claims []resourcev1.ResourceClaim
 	claimsRead := false
 	out := map[string]stackState{}
+	keep := func(node string) {
+		if s, ok := kept[node]; ok {
+			out[node] = s
+		}
+	}
 	waits := map[string]stackWait{}
 	for _, node := range slices.Sorted(maps.Keys(candidates)) {
-		var back bool
-		switch {
-		case p.unmanaged[node]:
+		// hold: why the switch only shows the node's step this pass.
+		var hold string
+		if !on {
+			hold = gpuStackOffMessage
+		}
+		back := !p.unmanaged[node]
+		if back {
+			pods, err := gpuPods(node)
+			if err != nil {
+				keep(node)
+				continue
+			}
+			if len(pods) > 0 && hold == "" {
+				hold = fmt.Sprintf("the switch back waits until no pod on the node uses nvidia.com/gpu (%d now)", len(pods))
+			}
+		} else {
+			if noInventory[node] {
+				// A pool's slices and claims are unknown (code review L1).
+				keep(node)
+				continue
+			}
 			// Every pool must agree the node is free (C2 of the part 2 review).
 			ph := phases[node]
-			if len(ph) == 0 || slices.ContainsFunc(ph, func(x v1alpha1.UnmanagedNodePhase) bool { return x != v1alpha1.NodePhaseUnmanaged }) {
-				continue
+			notFree := len(ph) == 0 || slices.ContainsFunc(ph, func(x v1alpha1.UnmanagedNodePhase) bool { return x != v1alpha1.NodePhaseUnmanaged })
+			if hold == "" && notFree {
+				hold = "the switch waits until every pool lists the node Unmanaged (no reservation or claim left on it)"
 			}
-		default:
-			pods, err := gpuPods(node)
-			if err != nil || len(pods) > 0 {
-				continue
-			}
-			back = true
 		}
 		obj := &corev1.Node{}
 		if err := p.nodeReader.Get(ctx, client.ObjectKey{Name: node}, obj); err != nil {
 			if !apierrors.IsNotFound(err) {
 				logf.FromContext(ctx).Error(err, "read a node for the GPU stack switch; it waits for the next publication", "node", node)
+				keep(node)
 			}
 			continue
 		}
+		gpus := devicePluginGPUs(obj.Status.Allocatable)
 		n := pools.GPUStackNode{Labels: obj.Labels, Annotations: obj.Annotations,
-			DevicePluginGPUs: len(devicePluginGPUs(obj.Status.Allocatable)) > 0,
-			Slices:           nodeHasSlices(p.passSlices, drivers, node)}
+			DevicePluginGPUs: len(gpus) > 0,
+			MIGDevices:       slices.ContainsFunc(gpus, func(g string) bool { return strings.HasPrefix(g, "nvidia.com/mig-") }),
+			Slices:           nodeHasSlices(p.passSlices, drivers, node),
+			Published:        nodePublished(p.passSlices, drivers, node, p.opts)}
 		if n.Labels == nil {
 			n.Labels = map[string]string{}
 		}
@@ -155,23 +199,28 @@ func (p *SizesPublisher) switchGPUStacks(ctx context.Context, entries, stored ma
 			n.Annotations = map[string]string{}
 		}
 		// A success is MIG Manager's answer once it was seen leaving success
-		// after the controller's write, or once migSettle has passed (a short
-		// pending between two publications is missed). shortcut: after a
-		// restart a success is taken at once; the window is one publication
-		// after a write of the label.
-		written, ok := p.migWritten[node]
-		if ok && (n.Labels[v1alpha1.LabelMIGConfigState] != v1alpha1.MIGConfigStateSuccess || p.now().Sub(written) >= migSettle) {
+		// after the controller's write; past migSettle the entry says MIG
+		// Manager has not answered. shortcut: after a restart a success is
+		// taken at once (the write is remembered in memory only, owner
+		// decision section 10: no persistent state); on the way out the
+		// device plugin's MIG devices still hold WholeCards.
+		written, awaited := p.migWritten[node]
+		if awaited && n.Labels[v1alpha1.LabelMIGConfigState] != v1alpha1.MIGConfigStateSuccess {
 			delete(p.migWritten, node)
-			ok = false
+			awaited = false
 		}
-		n.StaleMIGState = ok
+		n.StaleMIGState = awaited
+		if (back || hold != "") && !pools.Marked(n) {
+			// A node the switch never touched shows no step.
+			continue
+		}
 		var m pools.GPUStackMove
-		if back {
-			if !pools.Marked(n) {
-				continue
-			}
+		switch {
+		case back:
 			m = pools.GPUStackBack(n)
-		} else {
+		case hold != "":
+			m = pools.GPUStackOut(n)
+		default:
 			// Every claim, read live and only before a write: the cache
 			// holds the controller's own claims only, trimmed.
 			if m = pools.GPUStackOut(n); m.Writes() {
@@ -179,6 +228,7 @@ func (p *SizesPublisher) switchGPUStacks(ctx context.Context, entries, stored ma
 					var list resourcev1.ResourceClaimList
 					if err := p.nodeReader.List(ctx, &list); err != nil {
 						logf.FromContext(ctx).Error(err, "list the claims for the GPU stack switch; no node is switched this time")
+						keep(node)
 						continue
 					}
 					claimsRead, claims = true, list.Items
@@ -187,17 +237,25 @@ func (p *SizesPublisher) switchGPUStacks(ctx context.Context, entries, stored ma
 				m = pools.GPUStackOut(n)
 			}
 		}
+		if hold != "" {
+			// Read only: no write, no event, no bound.
+			if m.Step != "" {
+				out[node] = stackState{step: m.Step, message: hold, back: back}
+			}
+			continue
+		}
 		problem := m.Problem
+		migWait := m.Step == v1alpha1.GPUStackMIGOff || m.Step == v1alpha1.GPUStackMIGRestore
+		if awaited && m.Wait && migWait && problem == "" && p.now().Sub(written) >= migSettle {
+			problem = fmt.Sprintf("MIG Manager has not answered nvidia.com/mig.config=%s within %s of the controller's write "+
+				"(nvidia.com/mig.config.state stayed success): the switch waits; check the MIG Manager pod of this node and its log "+
+				"(restarting it applies the layout again)", n.Labels[v1alpha1.LabelMIGConfig], migSettle)
+		}
 		if m.Writes() {
-			if err := p.patchNodeStack(ctx, node, m); err != nil {
+			if err := p.patchNodeStack(ctx, obj, m); err != nil {
 				problem = "the controller could not write the node: " + err.Error()
 			} else {
-				if _, ok := m.Labels[v1alpha1.LabelMIGConfig]; ok {
-					if p.migWritten == nil {
-						p.migWritten = map[string]time.Time{}
-					}
-					p.migWritten[node] = p.now()
-				}
+				p.noteMIGWrite(node, obj.Labels, m)
 				if p.recorder != nil {
 					p.recorder.Event(obj, corev1.EventTypeNormal, eventGPUStackSwitch, stackWriteMessage(m, back))
 				}
@@ -249,10 +307,54 @@ func (p *SizesPublisher) markedNodes(ctx context.Context) []string {
 	return out
 }
 
+// noteMIGWrite remembers a write of nvidia.com/mig.config that changed its
+// value (labels: the node's before the write), so that the switch waits
+// until MIG Manager takes the state off success. A write of the same value
+// or a removal waits for nothing: MIG Manager answers neither (code review
+// H1(a) of part 3).
+func (p *SizesPublisher) noteMIGWrite(node string, labels map[string]string, m pools.GPUStackMove) {
+	v, wrote := m.Labels[v1alpha1.LabelMIGConfig]
+	if !wrote {
+		return
+	}
+	if cur, had := labels[v1alpha1.LabelMIGConfig]; v == nil || had && cur == *v {
+		delete(p.migWritten, node)
+		return
+	}
+	if p.migWritten == nil {
+		p.migWritten = map[string]time.Time{}
+	}
+	p.migWritten[node] = p.now()
+}
+
+// keptStacks are the published steps, by node, for a pass that cannot
+// compute them (E13). A node is on its way back when it is no longer
+// outside, or, with the labels unknown, when it was published Returning.
+func keptStacks(stored map[string][]v1alpha1.UnmanagedNodeStatus, unmanaged map[string]bool) map[string]stackState {
+	out := map[string]stackState{}
+	for _, list := range stored {
+		for _, e := range list {
+			if e.GPUStack == "" {
+				continue
+			}
+			back := e.Phase == v1alpha1.NodePhaseReturning
+			if unmanaged != nil {
+				back = !unmanaged[e.Node]
+			}
+			out[e.Node] = stackState{step: e.GPUStack, message: e.GPUStackMessage, back: back}
+		}
+	}
+	return out
+}
+
 // patchNodeStack writes the move's labels and annotations with a merge
-// patch (null removes a key): no other field, no read-modify-write.
-func (p *SizesPublisher) patchNodeStack(ctx context.Context, node string, m pools.GPUStackMove) error {
-	meta := map[string]any{}
+// patch (null removes a key): no other field, no read-modify-write. The
+// node's uid in the patch is a precondition (security review L5): a node
+// made again under the same name since the read refuses it, as a uid is
+// immutable.
+func (p *SizesPublisher) patchNodeStack(ctx context.Context, obj *corev1.Node, m pools.GPUStackMove) error {
+	node := obj.Name
+	meta := map[string]any{"uid": obj.UID}
 	if len(m.Labels) > 0 {
 		meta["labels"] = m.Labels
 	}
@@ -296,7 +398,38 @@ func poolDrivers(invs map[string]*inventory.Pool) []string {
 	return out
 }
 
-// nodeHasSlices tells whether a slice of one of the drivers names the node.
+// nodePublished is how the slices of the drivers that name the node publish
+// its devices (inventory.Detect, per driver): ModeUnknown when they publish
+// no device (an empty slice after a reboot, E59) or are still being
+// published; ModeMixed when two drivers disagree.
+func nodePublished(sl []resourcev1.ResourceSlice, drivers []string, node string, opts inventory.Options) inventory.Mode {
+	byDriver := map[string][]resourcev1.ResourceSlice{}
+	devices := map[string]int{}
+	for _, s := range sl {
+		if s.Spec.NodeName != nil && *s.Spec.NodeName == node && slices.Contains(drivers, s.Spec.Driver) {
+			byDriver[s.Spec.Driver] = append(byDriver[s.Spec.Driver], s)
+			devices[s.Spec.Driver] += len(s.Spec.Devices)
+		}
+	}
+	out := inventory.ModeUnknown
+	for driver, own := range byDriver {
+		if devices[driver] == 0 {
+			continue
+		}
+		mode, err := inventory.Detect(own, driver, opts)
+		switch {
+		case err != nil:
+			return inventory.ModeUnknown
+		case out != inventory.ModeUnknown && mode != out:
+			return inventory.ModeMixed
+		}
+		out = mode
+	}
+	return out
+}
+
+// nodeHasSlices tells whether a slice of one of the drivers names the node,
+// even one that publishes no device: enough to hold the way out.
 func nodeHasSlices(sl []resourcev1.ResourceSlice, drivers []string, node string) bool {
 	return slices.ContainsFunc(sl, func(s resourcev1.ResourceSlice) bool {
 		return s.Spec.NodeName != nil && *s.Spec.NodeName == node && slices.Contains(drivers, s.Spec.Driver)

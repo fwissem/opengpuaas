@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/inventory"
 )
 
 // stackNode builds the labels and annotations of a node; a value "-" in
@@ -106,9 +107,33 @@ func TestGPUStackOut(t *testing.T) {
 		{name: "a claim on the node holds the device plugin",
 			node:     withClaims(stackNode(map[string]string{stack: "whole", mig: "all-disabled", state: "success"}, "all-3g.40gb")),
 			wantStep: v1alpha1.GPUStackDevicePluginOn, wantWait: true, wantProblem: "allocated"},
+		// Code review M1 of part 3: both seen fails toward one stack, the
+		// device plugin off, and says so.
 		{name: "both stacks seen on the node is reported",
 			node:     withGPUs(withSlices(stackNode(map[string]string{stack: "whole", plugin: "true"}, ""))),
+			wantStep: v1alpha1.GPUStackDRAPluginOff, wantWrites: plugin + "=false", wantProblem: "both"},
+		{name: "slices come back at whole cards: the device plugin goes off",
+			node: withGPUs(withSlices(stackNode(map[string]string{stack: "whole", mig: "all-disabled", state: "success", plugin: "true"},
+				"all-3g.40gb"))),
+			wantStep: v1alpha1.GPUStackDRAPluginOff, wantWrites: plugin + "=false", wantProblem: "both"},
+		{name: "gpus advertised with no device plugin label while slices are back: the device plugin goes off",
+			node:     withGPUs(withSlices(stackNode(map[string]string{stack: "whole"}, ""))),
+			wantStep: v1alpha1.GPUStackDRAPluginOff, wantWrites: plugin + "=false", wantProblem: "both"},
+		{name: "device plugin label already off while gpus are still advertised: waits",
+			node:     withGPUs(withSlices(stackNode(map[string]string{stack: "whole", plugin: "false"}, ""))),
 			wantStep: v1alpha1.GPUStackDRAPluginOff, wantWait: true, wantProblem: "both"},
+		{name: "a claim does not hold the device plugin off when both are seen",
+			node:     withClaims(withGPUs(withSlices(stackNode(map[string]string{stack: "whole", plugin: "true"}, "")))),
+			wantStep: v1alpha1.GPUStackDRAPluginOff, wantWrites: plugin + "=false", wantProblem: "both"},
+		// Code review H1(c) of part 3: whole cards only with evidence.
+		{name: "mig devices advertised: not whole cards",
+			node: withMIGDevices(stackNode(map[string]string{stack: "whole", mig: "all-disabled", state: "success", plugin: "true"},
+				"all-3g.40gb")),
+			wantStep: v1alpha1.GPUStackDevicePluginOn, wantWait: true, wantProblem: "nvidia.com/mig-"},
+		{name: "whole gpus and mig devices advertised: not whole cards",
+			node: withMIGDevices(withGPUs(stackNode(map[string]string{stack: "whole", mig: "all-disabled", state: "success", plugin: "true"},
+				"all-3g.40gb"))),
+			wantStep: v1alpha1.GPUStackDevicePluginOn, wantWait: true, wantProblem: "nvidia.com/mig-"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -116,6 +141,9 @@ func TestGPUStackOut(t *testing.T) {
 			checkMove(t, got, tt.wantStep, tt.wantWrites, tt.wantWait, tt.wantProblem)
 			if got.Labels[plugin] != nil && *got.Labels[plugin] == "true" && (tt.node.Slices || tt.node.Claims) {
 				t.Errorf("the device plugin turned on while a slice or a claim is on the node")
+			}
+			if got.Step == v1alpha1.GPUStackWholeCards && (!tt.node.DevicePluginGPUs || tt.node.MIGDevices) {
+				t.Errorf("whole cards without whole GPUs advertised, or with MIG devices")
 			}
 		})
 	}
@@ -172,6 +200,28 @@ func TestGPUStackBack(t *testing.T) {
 		{name: "a node the switch stopped half way out comes back",
 			node:     withSlices(stackNode(map[string]string{stack: "whole", mig: "all-3g.40gb", state: "success"}, "")),
 			wantStep: v1alpha1.GPUStackDRAPluginOn, wantWrites: stack + "-"},
+		// Owner note 18 Dec 01:24 (1, 2): the way back ends only on devices
+		// of the saved layout; an empty slice (after a reboot, E59) is none.
+		{name: "an empty slice after the mig restore: waits",
+			node:     withPublished(stackNode(map[string]string{mig: "all-3g.40gb", state: "success", plugin: "false"}, "all-3g.40gb"), inventory.ModeUnknown),
+			wantStep: v1alpha1.GPUStackDRAPluginOn, wantWait: true},
+		{name: "an empty slice after a reboot with no layout saved: waits",
+			node:     withPublished(stackNode(map[string]string{state: "success", plugin: "false"}, "-"), inventory.ModeUnknown),
+			wantStep: v1alpha1.GPUStackDRAPluginOn, wantWait: true},
+		{name: "whole gpus published while the saved layout is mig: waits and says so",
+			node:     withPublished(stackNode(map[string]string{mig: "all-3g.40gb", state: "success", plugin: "false"}, "all-3g.40gb"), inventory.ModeNone),
+			wantStep: v1alpha1.GPUStackDRAPluginOn, wantWait: true, wantProblem: "saved layout"},
+		{name: "mig devices published while the saved layout is all-disabled: waits and says so",
+			node: withPublished(stackNode(map[string]string{mig: "all-disabled", state: "success", plugin: "false"}, "all-disabled"),
+				inventory.ModeStatic),
+			wantStep: v1alpha1.GPUStackDRAPluginOn, wantWait: true, wantProblem: "saved layout"},
+		{name: "whole gpus published for an all-disabled layout: the annotation goes",
+			node: withPublished(stackNode(map[string]string{mig: "all-disabled", state: "success", plugin: "false"}, "all-disabled"),
+				inventory.ModeNone),
+			wantStep: v1alpha1.GPUStackDRAPluginOn, wantWrites: "|" + saveKey + "-"},
+		{name: "dynamic mig published: the annotation goes",
+			node:     withPublished(stackNode(map[string]string{mig: "all-3g.40gb", state: "success", plugin: "false"}, "all-3g.40gb"), inventory.ModeDynamic),
+			wantStep: v1alpha1.GPUStackDRAPluginOn, wantWrites: "|" + saveKey + "-"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -211,6 +261,10 @@ func TestGPUStackResume(t *testing.T) {
 	// the device plugin follows its label.
 	world := func() {
 		n.Slices = n.Labels[stack] != "whole"
+		n.Published = inventory.ModeUnknown
+		if n.Slices {
+			n.Published = inventory.ModeStatic // the layout all-3g.40gb
+		}
 		n.DevicePluginGPUs = n.Labels[plugin] == "true"
 		n.Labels[state] = "success"
 	}
@@ -299,7 +353,24 @@ func checkMove(t *testing.T, got GPUStackMove, step v1alpha1.GPUStackStep, write
 	}
 }
 
-func withSlices(n GPUStackNode) GPUStackNode { n.Slices = true; return n }
+// withSlices: a slice names the node and publishes MIG devices (the
+// fixtures' layout all-3g.40gb).
+func withSlices(n GPUStackNode) GPUStackNode { return withPublished(n, inventory.ModeStatic) }
+
+// withPublished: a slice names the node and its devices are of mode
+// (ModeUnknown: an empty slice).
+func withPublished(n GPUStackNode, mode inventory.Mode) GPUStackNode {
+	n.Slices, n.Published = true, mode
+	return n
+}
+
 func withClaims(n GPUStackNode) GPUStackNode { n.Claims = true; return n }
 func withGPUs(n GPUStackNode) GPUStackNode   { n.DevicePluginGPUs = true; return n }
 func stale(n GPUStackNode) GPUStackNode      { n.StaleMIGState = true; return n }
+
+// withMIGDevices: the node advertises nvidia.com/mig-* (DevicePluginGPUs
+// counts them too).
+func withMIGDevices(n GPUStackNode) GPUStackNode {
+	n.DevicePluginGPUs, n.MIGDevices = true, true
+	return n
+}
