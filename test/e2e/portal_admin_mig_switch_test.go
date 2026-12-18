@@ -465,51 +465,52 @@ func setMIGParams(t *testing.T, mode string) {
 	}
 }
 
-// allPoolsAligned fails unless every GPUPool's driver publishes mode (or
-// whole GPUs only) with MIGModeMismatch False, polling while the drivers
-// settle.
+// simPoolModes is the inventory the scenario runs on, by the mode the
+// simulated drivers are switched to: the pools of the install pool list
+// (deploy/base, --pools and the policy parameter pools) and the mode each
+// pool's driver is then detected at (hack/sim-driver/deploy/overlays; seen
+// on a cluster that serves partitionable devices). Pools A and B carry a
+// static MIG layout and pool C's class selects whole cards; in Dynamic the
+// three drivers publish counters.
+var simPoolModes = map[string]map[string]string{
+	v1alpha1.MIGModeStatic: {
+		"gpu-a.example.com": v1alpha1.MIGModeStatic,
+		secondPool:          v1alpha1.MIGModeStatic,
+		thirdPool:           v1alpha1.MIGModeNone,
+	},
+	v1alpha1.MIGModeDynamic: {
+		"gpu-a.example.com": v1alpha1.MIGModeDynamic,
+		secondPool:          v1alpha1.MIGModeDynamic,
+		thirdPool:           v1alpha1.MIGModeDynamic,
+	},
+}
+
+// allPoolsAligned fails unless every simulated pool is detected at its mode
+// of simPoolModes[mode] with MIGModeMismatch False Aligned, polling while
+// the drivers settle.
 func allPoolsAligned(t *testing.T, mode string) {
 	t.Helper()
-	poll(t, 2*time.Minute, "every GPUPool at "+mode+" (or None) with MIGModeMismatch False", func(ctx context.Context) (bool, string) {
+	poll(t, 2*time.Minute, "every simulated GPUPool at its "+mode+" mode with MIGModeMismatch False", func(ctx context.Context) (bool, string) {
 		var gps v1alpha1.GPUPoolList
 		if err := k8sClient.List(ctx, &gps); err != nil {
 			return false, err.Error()
 		}
-		var seen []string
-		ok := len(gps.Items) > 0
-		for _, gp := range gps.Items {
-			c := meta.FindStatusCondition(gp.Status.Conditions, v1alpha1.ConditionMIGModeMismatch)
-			seen = append(seen, fmt.Sprintf("%s=%s/%v", gp.Name, gp.Status.MIGMode, c))
-			if (gp.Status.MIGMode != mode && gp.Status.MIGMode != v1alpha1.MIGModeNone) || c == nil || c.Status != metav1.ConditionFalse {
-				ok = false
-			}
-		}
-		return ok, strings.Join(seen, " ")
+		return simPoolsState(gps.Items, simPoolModes[mode], "", "")
 	})
 }
 
-// waitMIGHeld waits until every pool whose driver publishes detected holds
-// new reservations with reason: the controller read the new setting.
+// waitMIGHeld waits until every simulated pool detected at detected (the
+// drivers still switched to detected) holds new reservations with reason,
+// and every other one (whole GPUs, which fit either setting) stays False
+// Aligned: the controller read the new setting.
 func waitMIGHeld(t *testing.T, detected, reason string) {
 	t.Helper()
-	poll(t, 2*time.Minute, "every "+detected+" pool held ("+reason+")", func(ctx context.Context) (bool, string) {
+	poll(t, 2*time.Minute, "every simulated "+detected+" GPUPool held ("+reason+")", func(ctx context.Context) (bool, string) {
 		var gps v1alpha1.GPUPoolList
 		if err := k8sClient.List(ctx, &gps); err != nil {
 			return false, err.Error()
 		}
-		held, seen := 0, []string{}
-		for _, gp := range gps.Items {
-			if gp.Status.MIGMode != detected {
-				continue
-			}
-			c := meta.FindStatusCondition(gp.Status.Conditions, v1alpha1.ConditionMIGModeMismatch)
-			seen = append(seen, fmt.Sprintf("%s=%v", gp.Name, c))
-			if c == nil || c.Status != metav1.ConditionTrue || c.Reason != reason {
-				return false, strings.Join(seen, " ")
-			}
-			held++
-		}
-		return held > 0, strings.Join(seen, " ")
+		return simPoolsState(gps.Items, simPoolModes[detected], detected, reason)
 	})
 }
 
