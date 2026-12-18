@@ -39,7 +39,7 @@
 {{/* Decision 91: one switch per GPU node, which writes only its label opengpuaas.io/managed with your own rights, after a confirmation. */}}
 <section class="card" id="nodes">
   <div class="card-title"><h2>Nodes</h2></div>
-  <p class="muted">Every GPU node is in OpenGPUaaS until you take it out. A node taken out leaves its pools, and its GPUs become whole cards for other applications.</p>
+  <p class="muted" id="nodes-intro">{{.NodesIntro}}</p>
   {{$why := .NodesWhy}}{{with $why}}<p class="muted" id="nodes-why">{{.}}</p>{{end}}
   {{if .Nodes}}
   <ul class="node-list">
@@ -47,7 +47,7 @@
     <li class="node-row{{if .Phase}} node-outside{{end}}" id="node-{{.Name}}" data-reservations="{{.Reservations}}">
       <div>
         <p><strong>Node {{.Name}}</strong>{{if not .Phase}}<span class="muted">: {{.Line}}</span>{{end}}</p>
-        {{if .Phase}}<p>{{.Outside}}</p>
+        {{if .Phase}}{{with .Outside}}<p>{{.}}</p>{{end}}
         <p><span class="label">{{withLocalTimes .Phase}}</span> <a href="/admin/guide#nodes-outside-opengpuaas">How to use it</a></p>{{end}}
       </div>
       {{if $why}}<span class="node-switch" role="switch" aria-checked="{{if .Managed}}true{{else}}false{{end}}" aria-disabled="true" aria-describedby="nodes-why">Managed by OpenGPUaaS</span>
