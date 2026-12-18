@@ -71,6 +71,102 @@ func TestSwitchGPUStacksMIGWriteWaitsWhileBusy(t *testing.T) {
 			t.Errorf("MIG Manager answered MIG off: state %+v, labels %v", s, r.labels())
 		}
 	})
+	t.Run("back while MIG Manager reboots the node", func(t *testing.T) {
+		r := migOffWritten(t)
+		r.label(v1alpha1.LabelMIGConfigState, "rebooting")
+		r.pass()
+		r.back(v1alpha1.GPUStackMIGOff)
+		for range 2 {
+			if s, _ := r.pass(); s.step != v1alpha1.GPUStackMIGRestore || r.labels()[v1alpha1.LabelMIGConfig] != v1alpha1.MIGConfigAllDisabled {
+				t.Fatalf("restore written while rebooting: state %+v, labels %v", s, r.labels())
+			}
+		}
+		r.label(v1alpha1.LabelMIGConfigState, v1alpha1.MIGConfigStateSuccess)
+		if r.pass(); r.labels()[v1alpha1.LabelMIGConfig] != "all-3g.40gb" || r.labels()[v1alpha1.LabelGPUStack] != v1alpha1.GPUStackWhole {
+			t.Errorf("settled: labels %v", r.labels())
+		}
+	})
+	t.Run("removal of an empty saved layout while MIG Manager is busy", func(t *testing.T) {
+		r := newStackRig(t, map[string]string{v1alpha1.LabelGPUStack: v1alpha1.GPUStackWhole,
+			v1alpha1.LabelMIGConfig: v1alpha1.MIGConfigAllDisabled, v1alpha1.LabelMIGConfigState: "pending",
+			v1alpha1.LabelDevicePlugin: "false"})
+		r.annotate(v1alpha1.AnnotationSavedMIGConfig, "")
+		r.back(v1alpha1.GPUStackMIGOff)
+		for range 2 {
+			if s, _ := r.pass(); s.step != v1alpha1.GPUStackMIGRestore || r.labels()[v1alpha1.LabelMIGConfig] != v1alpha1.MIGConfigAllDisabled ||
+				!strings.Contains(s.message, "waits until MIG Manager") {
+				t.Fatalf("layout removed while pending: state %+v, labels %v", s, r.labels())
+			}
+		}
+		r.label(v1alpha1.LabelMIGConfigState, v1alpha1.MIGConfigStateSuccess)
+		r.pass()
+		if _, ok := r.labels()[v1alpha1.LabelMIGConfig]; ok {
+			t.Fatalf("settled: the layout was not removed: %v", r.labels())
+		}
+		if s, _ := r.pass(); s.step != v1alpha1.GPUStackDRAPluginOn || r.labels()[v1alpha1.LabelGPUStack] != "" {
+			t.Errorf("after the removal: state %+v, labels %v", s, r.labels())
+		}
+	})
+}
+
+// TestSwitchGPUStacksBackBeforeMIGManagerReacts (security review SH,
+// finding 1): the node comes back right after the way out wrote
+// all-disabled, before MIG Manager posts pending. The restore waits for MIG
+// Manager's answer to that write, so all-disabled's success is never taken
+// for the restore's.
+func TestSwitchGPUStacksBackBeforeMIGManagerReacts(t *testing.T) {
+	r := migOffWritten(t)
+	r.back(v1alpha1.GPUStackMIGOff)
+	if s, _ := r.pass(); s.step != v1alpha1.GPUStackMIGRestore || r.labels()[v1alpha1.LabelMIGConfig] != v1alpha1.MIGConfigAllDisabled {
+		t.Fatalf("restore written before MIG Manager answered the way out: state %+v, labels %v", s, r.labels())
+	}
+	r.label(v1alpha1.LabelMIGConfigState, "pending") // MIG Manager on all-disabled
+	r.pass()
+	r.label(v1alpha1.LabelMIGConfigState, v1alpha1.MIGConfigStateSuccess)
+	r.pass()
+	if r.labels()[v1alpha1.LabelGPUStack] != v1alpha1.GPUStackWhole || r.labels()[v1alpha1.LabelMIGConfig] != "all-3g.40gb" {
+		t.Fatalf("all-disabled's success: labels %v, want the restore written and the DRA plugin still off", r.labels())
+	}
+	r.pass()
+	if r.labels()[v1alpha1.LabelGPUStack] != v1alpha1.GPUStackWhole {
+		t.Fatalf("the DRA plugin came back before MIG Manager answered the restore: %v", r.labels())
+	}
+	r.label(v1alpha1.LabelMIGConfigState, "pending")
+	r.pass()
+	r.label(v1alpha1.LabelMIGConfigState, v1alpha1.MIGConfigStateSuccess)
+	if s, _ := r.pass(); s.step != v1alpha1.GPUStackDRAPluginOn || r.labels()[v1alpha1.LabelGPUStack] != "" {
+		t.Errorf("MIG Manager answered the restore: state %+v, labels %v", s, r.labels())
+	}
+}
+
+// TestSwitchGPUStacksBackAfterMissedPending (code review RH, L2): MIG
+// Manager answered the way out with a pending the switch never saw, or is
+// down; the labels cannot tell. The restore waits for that answer at most
+// migSettle, then is written: the node is not held for ever, and the
+// restore's own answer still brings the DRA plugin back.
+func TestSwitchGPUStacksBackAfterMissedPending(t *testing.T) {
+	r := migOffWritten(t)
+	start := r.clock
+	r.clock = start.Add(30 * time.Second)
+	r.back(v1alpha1.GPUStackMIGOff)
+	if s, _ := r.pass(); s.step != v1alpha1.GPUStackMIGRestore || r.labels()[v1alpha1.LabelMIGConfig] != v1alpha1.MIGConfigAllDisabled ||
+		!strings.Contains(s.message, "waits until MIG Manager") {
+		t.Fatalf("30 s after the way out: state %+v, labels %v", s, r.labels())
+	}
+	r.clock = start.Add(migSettle)
+	if s, _ := r.pass(); s.step != v1alpha1.GPUStackMIGRestore || r.labels()[v1alpha1.LabelMIGConfig] != "all-3g.40gb" {
+		t.Fatalf("held past migSettle: state %+v, labels %v", s, r.labels())
+	}
+	r.pass()
+	if r.labels()[v1alpha1.LabelGPUStack] != v1alpha1.GPUStackWhole {
+		t.Fatalf("the DRA plugin came back on the old success: %v", r.labels())
+	}
+	r.label(v1alpha1.LabelMIGConfigState, "pending")
+	r.pass()
+	r.label(v1alpha1.LabelMIGConfigState, v1alpha1.MIGConfigStateSuccess)
+	if s, _ := r.pass(); s.step != v1alpha1.GPUStackDRAPluginOn || r.labels()[v1alpha1.LabelGPUStack] != "" {
+		t.Errorf("MIG Manager answered the restore: state %+v, labels %v", s, r.labels())
+	}
 }
 
 // TestSwitchGPUStacksRestoreUnanswered (section 10: old success still

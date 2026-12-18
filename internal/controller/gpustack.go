@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -238,11 +239,18 @@ func (p *SizesPublisher) switchGPUStacks(ctx context.Context, entries, stored ma
 				m = pools.GPUStackOut(n)
 			}
 		}
-		// MIG Manager still applying an earlier value: its next success would
-		// answer that one, not a write made now (owner decision W22-F13-
-		// INTEGRATION-01, section 10). The write waits until it settles.
-		if _, mig := m.Labels[v1alpha1.LabelMIGConfig]; mig && migBusy(n.Labels[v1alpha1.LabelMIGConfigState]) {
+		// MIG Manager still applying an earlier value, or not yet answering
+		// the controller's last write: its next success would answer that one,
+		// not a write made now (owner decision W22-F13-INTEGRATION-01, section
+		// 10). The write waits until it settles; for the controller's own
+		// write at most migSettle, as a pending shorter than a publication is
+		// never seen (MIG Manager then already applied it, or applies the
+		// latest value once back).
+		var note string
+		if _, mig := m.Labels[v1alpha1.LabelMIGConfig]; mig &&
+			(migBusy(n.Labels[v1alpha1.LabelMIGConfigState]) || awaited && p.now().Sub(written) < migSettle) {
 			m = pools.GPUStackMove{Step: m.Step, Wait: true}
+			note = "the switch waits until MIG Manager has finished with the previous nvidia.com/mig.config before it writes the next one"
 		}
 		if hold != "" {
 			// Read only: no write, no event, no bound; a problem stays
@@ -288,7 +296,8 @@ func (p *SizesPublisher) switchGPUStacks(ctx context.Context, entries, stored ma
 			waits[node] = w
 		}
 		if m.Step != "" {
-			out[node] = stackState{step: m.Step, message: truncate(problem, 1024), back: back}
+			// A note is no problem: no event (code review RH, L4).
+			out[node] = stackState{step: m.Step, message: truncate(cmp.Or(problem, note), 1024), back: back}
 		}
 	}
 	p.stackWaits = waits
