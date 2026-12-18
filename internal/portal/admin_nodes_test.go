@@ -272,6 +272,28 @@ func TestAdminNodeOffConfirmation(t *testing.T) {
 	}
 }
 
+// TestAdminNodeOffHoldersByEnd: the reservations left are listed by their
+// end, the one without an end last, whatever order the store lists them in;
+// equal ends by namespace and name.
+func TestAdminNodeOffHoldersByEnd(t *testing.T) {
+	t.Parallel()
+	s, _ := newNodeServer(t)
+	at := time.Date(2026, 12, 15, 17, 0, 0, 0, time.UTC)
+	forever := reservedAssignment("team-a", "a-forever", s.clk.Now().Add(-time.Hour), at)
+	forever.Status.Node, forever.Status.ResourcePool = "node-a", "node-a"
+	forever.Status.ExpiresAt, forever.Spec.Duration = nil, nil
+	s.kube.put(forever)
+	heldOn(s, "team-a", "b-late", "node-a", at.Add(2*time.Hour))
+	heldOn(s, "team-b", "c-tie", "node-a", at)
+	heldOn(s, "team-a", "d-tie", "node-a", at)
+	rec := s.do("GET", "/admin/nodes/node-a/managed?managed=false", "root")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET: %d %s", rec.Code, rec.Body.String())
+	}
+	wantInOrder(t, "holders", mainContent(rec.Body.String()),
+		"team-a/d-tie", "team-b/c-tie", "team-a/b-late", "team-a/a-forever")
+}
+
 // TestAdminNodeOffPatchesWithTheAdminToken: the confirmed switch sends one
 // merge patch of the label only, with the administrator's own token, logs
 // one admin write line, records an event on the Node, and shows its result

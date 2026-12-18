@@ -1,6 +1,7 @@
 package portal
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -435,7 +436,23 @@ func (s *Server) offPage(page *nodeSwitchPage, row nodeRow, gas []v1alpha1.GPURe
 	page.Effects = []string{stops}
 	var last time.Time
 	endless := false
-	for _, ga := range nodeHolders(page.Node, gas) {
+	holders := nodeHolders(page.Node, gas)
+	// By end, the endless last, then by namespace and name: the store's
+	// list order is no order.
+	slices.SortFunc(holders, func(a, b v1alpha1.GPUReservation) int {
+		ea, na := reservation.End(&a)
+		eb, nb := reservation.End(&b)
+		switch {
+		case na != nb && na:
+			return 1
+		case na != nb:
+			return -1
+		case !na && !ea.Equal(eb):
+			return ea.Compare(eb)
+		}
+		return cmp.Or(strings.Compare(a.Namespace, b.Namespace), strings.Compare(a.Name, b.Name))
+	})
+	for _, ga := range holders {
 		h := nodeHolder{Namespace: ga.Namespace, Name: ga.Name, Ends: "no end date"}
 		if end, never := reservation.End(&ga); never {
 			endless = true
