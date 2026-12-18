@@ -238,6 +238,12 @@ func (p *SizesPublisher) switchGPUStacks(ctx context.Context, entries, stored ma
 				m = pools.GPUStackOut(n)
 			}
 		}
+		// MIG Manager still applying an earlier value: its next success would
+		// answer that one, not a write made now (owner decision W22-F13-
+		// INTEGRATION-01, section 10). The write waits until it settles.
+		if _, mig := m.Labels[v1alpha1.LabelMIGConfig]; mig && migBusy(n.Labels[v1alpha1.LabelMIGConfigState]) {
+			m = pools.GPUStackMove{Step: m.Step, Wait: true}
+		}
 		if hold != "" {
 			// Read only: no write, no event, no bound; a problem stays
 			// visible beside the hold (code review L-2 of the F13 fixes).
@@ -331,6 +337,12 @@ func (p *SizesPublisher) noteMIGWrite(node string, labels map[string]string, m p
 		p.migWritten = map[string]time.Time{}
 	}
 	p.migWritten[node] = p.now()
+}
+
+// migBusy tells whether MIG Manager is applying a layout (pending,
+// rebooting): a state that is set and neither success nor failed.
+func migBusy(state string) bool {
+	return state != "" && state != v1alpha1.MIGConfigStateSuccess && state != v1alpha1.MIGConfigStateFailed
 }
 
 // keptStacks are the published steps, by node, for a pass that cannot
