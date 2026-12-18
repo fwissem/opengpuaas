@@ -429,8 +429,9 @@ func portalLogin(t *testing.T, host string, tr *http.Transport, oauth oauthServe
 
 	// Start where a user would, at a portal page: the proxy sends the login
 	// back there afterwards. (Starting at /oauth/start would make the proxy
-	// return to /oauth/start, which begins a new login.)
-	resp, err := browser.Get("https://" + host + "/api/v1/me")
+	// return to /oauth/start, which begins a new login.) Retried when the
+	// connection is dropped (connDropped): this GET changes nothing.
+	resp, err := getRetryingDrops(t.Logf, browser, "https://"+host+"/api/v1/me", 4, 10*time.Second)
 	if err != nil {
 		t.Fatalf("open the portal login: %v", err)
 	}
@@ -1037,10 +1038,8 @@ func bindPortalAdmin(t *testing.T) {
 		// still fail (label step, timeout), and the grant must not outlive
 		// the test. Removing an absent subject is a no-op.
 		t.Cleanup(func() {
-			out, err := grantAdminScript(t, "--remove", "--user", adminTestUser)
-			t.Logf("grant-admin.sh --remove --user %s:\n%s", adminTestUser, out)
-			if err != nil {
-				t.Errorf("grant-admin.sh --remove --user %s: %v", adminTestUser, err)
+			if out, err := grantAdminScript(t, "--remove", "--user", adminTestUser); err != nil {
+				t.Errorf("grant-admin.sh --remove --user %s: %v\n%s", adminTestUser, err, out)
 			}
 		})
 	}
