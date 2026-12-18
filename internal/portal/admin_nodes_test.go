@@ -12,17 +12,25 @@ import (
 	"testing"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/pools"
 )
 
 // fakeNodes stands for the API server behind the administrator's own token
 // for the GPU nodes: the whole GPUs a node advertises, the pods that use
 // them, and the label patches, each call recorded with its token.
 type fakeNodes struct {
-	mu       sync.Mutex
-	gpus     map[string]int64
+	mu   sync.Mutex
+	gpus map[string]int64
+	// uids are the nodes' UIDs ("uid-" and the name by default); gone are
+	// nodes deleted (read: NotFound).
+	uids     map[string]types.UID
+	gone     map[string]bool
 	pods     map[string][]string
 	podsErr  error
 	patchErr error
@@ -30,11 +38,18 @@ type fakeNodes struct {
 	patches  []patchCall
 }
 
-func (f *fakeNodes) GPUs(_ context.Context, token, node string) (int64, error) {
+func (f *fakeNodes) Node(_ context.Context, token, node string) (NodeFacts, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.reads = append(f.reads, token)
-	return f.gpus[node], nil
+	if f.gone[node] {
+		return NodeFacts{}, apierrors.NewNotFound(schema.GroupResource{Resource: "nodes"}, node)
+	}
+	uid := f.uids[node]
+	if uid == "" {
+		uid = types.UID("uid-" + node)
+	}
+	return NodeFacts{UID: uid, GPUs: f.gpus[node]}, nil
 }
 
 func (f *fakeNodes) GPUPods(_ context.Context, token, node string) ([]string, error) {
@@ -72,9 +87,28 @@ func newNodeServer(t *testing.T) (testServer, *fakeNodes) {
 	s.sar.mu.Lock()
 	s.sar.rules = append(s.sar.rules, rule{"group:portal-admins", verbPatch, "", resourceNodes, "", ""})
 	s.sar.mu.Unlock()
-	f := &fakeNodes{gpus: map[string]int64{}, pods: map[string][]string{}}
+	f := &fakeNodes{gpus: map[string]int64{}, pods: map[string][]string{}, uids: map[string]types.UID{}, gone: map[string]bool{}}
 	s.srv.SetNodeClient(f)
 	return s, f
+}
+
+// switchStack sets the policy parameter switchGPUStack to v ("" removes it);
+// unreadable makes the policy parameters fail to read.
+func switchStack(s testServer, v string, unreadable bool) {
+	s.kube.mu.Lock()
+	defer s.kube.mu.Unlock()
+	if unreadable {
+		s.kube.paramsFailFrom = 1
+		return
+	}
+	if s.kube.params.Data == nil {
+		s.kube.params.Data = map[string]string{}
+	}
+	if v == "" {
+		delete(s.kube.params.Data, pools.ParamSwitchGPUStack)
+		return
+	}
+	s.kube.params.Data[pools.ParamSwitchGPUStack] = v
 }
 
 // outside labels node opengpuaas.io/managed=false for the inventory and
@@ -147,9 +181,11 @@ func TestAdminNodesListEachGPUNode(t *testing.T) {
 }
 
 // TestAdminNodeOutsideIsAGreyedCard: a node outside OpenGPUaaS is a greyed
-// card "Not managed - N whole GPUs for other applications", N read with the
-// administrator's token (else its cards), with its phase in plain words and
-// a link to the guide; the switch is off and leads back.
+// card with its GPU setup in plain words (switching on here): "Not managed -
+// N whole GPUs for other applications" once the controller publishes
+// WholeCards (W22 section 6), N read with the administrator's token (else
+// its cards); its phase in plain words and a link to the guide; the switch
+// is off and leads back.
 func TestAdminNodeOutsideIsAGreyedCard(t *testing.T) {
 	t.Parallel()
 	end := time.Date(2026, 12, 15, 18, 40, 0, 0, time.UTC)
@@ -158,21 +194,26 @@ func TestAdminNodeOutsideIsAGreyedCard(t *testing.T) {
 		labelled    bool
 		gpus        int64
 		st          *v1alpha1.UnmanagedNodeStatus
-		count       string
+		line        string
 	}{
 		{name: "leaving", labelled: true, phase: "Leaving OpenGPUaaS - 2 reservations left, last ends 15 Dec 18:40 UTC",
-			st: &v1alpha1.UnmanagedNodeStatus{Node: "node-b", Phase: v1alpha1.NodePhaseDraining, Reservations: 2, LastEnd: &metav1.Time{Time: end}}, count: "1 whole GPU"},
+			st:   &v1alpha1.UnmanagedNodeStatus{Node: "node-b", Phase: v1alpha1.NodePhaseDraining, Reservations: 2, LastEnd: &metav1.Time{Time: end}},
+			line: "Its GPU setup changes to whole cards once the last reservation ends."},
 		{name: "leaving without an end", labelled: true, phase: "Leaving OpenGPUaaS - 1 reservation left, with no end date",
-			st: &v1alpha1.UnmanagedNodeStatus{Node: "node-b", Phase: v1alpha1.NodePhaseDraining, Reservations: 1}, count: "1 whole GPU"},
+			st:   &v1alpha1.UnmanagedNodeStatus{Node: "node-b", Phase: v1alpha1.NodePhaseDraining, Reservations: 1},
+			line: "Its GPU setup changes to whole cards once the last reservation ends."},
 		{name: "not managed", labelled: true, gpus: 4, phase: "Not managed",
-			st: &v1alpha1.UnmanagedNodeStatus{Node: "node-b", Phase: v1alpha1.NodePhaseUnmanaged}, count: "4 whole GPUs"},
-		{name: "not published yet", labelled: true, phase: "Not managed", count: "1 whole GPU"},
+			st: &v1alpha1.UnmanagedNodeStatus{Node: "node-b", Phase: v1alpha1.NodePhaseUnmanaged, GPUStack: v1alpha1.GPUStackWholeCards}, line: "Not managed - 4 whole GPUs for other applications"},
+		{name: "whole GPUs unread: its cards", labelled: true, phase: "Not managed",
+			st: &v1alpha1.UnmanagedNodeStatus{Node: "node-b", Phase: v1alpha1.NodePhaseUnmanaged, GPUStack: v1alpha1.GPUStackWholeCards}, line: "Not managed - 1 whole GPU for other applications"},
+		{name: "not published yet", labelled: true, phase: "Not managed", line: "Waiting for OpenGPUaaS to change its GPU setup to whole cards."},
 		{name: "coming back", gpus: 4, phase: "Coming back - waiting for 1 pod to stop",
-			st: &v1alpha1.UnmanagedNodeStatus{Node: "node-b", Phase: v1alpha1.NodePhaseReturning, GPUPods: 1}, count: "4 whole GPUs"},
+			st: &v1alpha1.UnmanagedNodeStatus{Node: "node-b", Phase: v1alpha1.NodePhaseReturning, GPUPods: 1}, line: "Coming back"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			s, f := newNodeServer(t)
+			switchStack(s, "true", false)
 			f.gpus["node-b"] = tt.gpus
 			if tt.labelled {
 				outside(s, "node-b", "pool-b", tt.st)
@@ -184,7 +225,7 @@ func TestAdminNodeOutsideIsAGreyedCard(t *testing.T) {
 				t.Errorf("not greyed: %s", card)
 			}
 			text := textOf(card)
-			for _, want := range []string{"Not managed - " + tt.count + " for other applications", tt.phase, "How to use it"} {
+			for _, want := range []string{tt.line, tt.phase, "How to use it"} {
 				if !strings.Contains(text, want) {
 					t.Errorf("the card does not say %q: %s", want, text)
 				}
@@ -232,17 +273,21 @@ func TestAdminNodeRoutesRefuseNonAdmins(t *testing.T) {
 	}
 }
 
+// nodeForm is a confirmed switch to to from from, drawn with switching GPU
+// setups off (the fixture's parameters have no switchGPUStack) for node-a
+// (the fake's UID uid-node-a).
 func nodeForm(to, from string) url.Values {
-	return url.Values{formManaged: {to}, formFrom: {from}, fieldConfirm: {confirmYes}}
+	return url.Values{formManaged: {to}, formFrom: {from}, fieldConfirm: {confirmYes}, formStack: {"off"}, fieldUID: {"uid-node-a"}}
 }
 
 // TestAdminNodeOffConfirmation: taking a node out asks first, in plain
 // words: what stops, the reservations left with the last end and a link to
 // delete each now, the change to whole cards and the reboot, and that it can
-// be undone. The page writes nothing.
+// be undone (switching GPU setups on). The page writes nothing.
 func TestAdminNodeOffConfirmation(t *testing.T) {
 	t.Parallel()
 	s, f := newNodeServer(t)
+	switchStack(s, "true", false)
 	heldOn(s, "team-b", "early", "node-a", time.Date(2026, 12, 15, 17, 0, 0, 0, time.UTC))
 	heldOn(s, "team-a", "late", "node-a", time.Date(2026, 12, 15, 18, 40, 0, 0, time.UTC))
 	heldOn(s, "team-a", "elsewhere", "node-b", time.Date(2026, 12, 15, 20, 0, 0, 0, time.UTC))
@@ -306,7 +351,7 @@ func TestAdminNodeOffPatchesWithTheAdminToken(t *testing.T) {
 		t.Fatalf("POST: %d to %q: %s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
 	}
 	p := f.made()
-	if len(p) != 1 || p[0].token != tokenRoot || p[0].name != "node-a" || p[0].body != `{"metadata":{"labels":{"opengpuaas.io/managed":"false"}}}` {
+	if len(p) != 1 || p[0].token != tokenRoot || p[0].name != "node-a" || p[0].body != `{"metadata":{"uid":"uid-node-a","labels":{"opengpuaas.io/managed":"false"}}}` {
 		t.Fatalf("patches %+v, want one label patch of node-a with the administrator's token", p)
 	}
 	if n := strings.Count(s.logs.String(), `"msg":"admin write"`); n != 1 ||
@@ -379,19 +424,24 @@ func TestAdminNodeBackRefusedWhilePodsUseGPUs(t *testing.T) {
 }
 
 // TestAdminNodeBackPatches: with no pod on its whole GPUs, the confirmed
-// switch back sets the label to true.
+// switch back sets the label to true, with the node's UID as precondition
+// (a node switched to whole cards, switching on).
 func TestAdminNodeBackPatches(t *testing.T) {
 	t.Parallel()
 	s, f := newNodeServer(t)
-	outside(s, "node-b", "pool-b", &v1alpha1.UnmanagedNodeStatus{Node: "node-b", Phase: v1alpha1.NodePhaseUnmanaged})
+	switchStack(s, "true", false)
+	outside(s, "node-b", "pool-b", &v1alpha1.UnmanagedNodeStatus{Node: "node-b", Phase: v1alpha1.NodePhaseUnmanaged, GPUStack: v1alpha1.GPUStackWholeCards})
 	rec := s.do("GET", "/admin/nodes/node-b/managed?managed=true", "root")
 	wantInOrder(t, "confirmation", mainContent(rec.Body.String()), "<h1>Bring node node-b back to OpenGPUaaS?</h1>",
 		"one reboot of the node on some clouds", "It can be undone", `name="confirm" value="yes"`, "Bring back to OpenGPUaaS</button>")
-	rec = s.adminPost(t, "/admin/nodes/node-b/managed", "root", nodeForm("true", "false"), true)
+	form := nodeForm("true", "false")
+	form.Set(formStack, "on")
+	form.Set(fieldUID, "uid-node-b")
+	rec = s.adminPost(t, "/admin/nodes/node-b/managed", "root", form, true)
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("POST: %d %s", rec.Code, textOf(mainContent(rec.Body.String())))
 	}
-	if p := f.made(); len(p) != 1 || p[0].token != tokenRoot || p[0].body != `{"metadata":{"labels":{"opengpuaas.io/managed":"true"}}}` {
+	if p := f.made(); len(p) != 1 || p[0].token != tokenRoot || p[0].body != `{"metadata":{"uid":"uid-node-b","labels":{"opengpuaas.io/managed":"true"}}}` {
 		t.Errorf("patches %+v, want the label set to true with the administrator's token", p)
 	}
 }

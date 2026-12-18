@@ -489,8 +489,10 @@ var flashTexts = map[string]string{
 	"mig-static":  "MIG mode set to Static. The operator applies it within seconds; the driver's Dynamic MIG setting (an alpha feature gate) is still yours to change.",
 
 	// The node switch of Pools and cards (decision 91).
-	"node-off": "Node taken out of OpenGPUaaS. Its reservations run to their end, then its GPUs become whole cards for other applications.",
-	"node-on":  "Node brought back to OpenGPUaaS. It rejoins its pools once its MIG layout is back.",
+	// What happens to the node's GPU setup depends on the setting
+	// switchGPUStack: its card below says it (W22 section 6).
+	"node-off": "Node taken out of OpenGPUaaS. Its reservations run to their end; its card below shows its GPU setup.",
+	"node-on":  "Node brought back to OpenGPUaaS. Its card below shows when it rejoins its pools.",
 }
 
 // flashLink is the link a toast ends with: where to do what it names.

@@ -3,6 +3,7 @@ package portal
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -23,6 +24,7 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
 	"github.com/fwissem/opengpuaas/internal/inventory"
+	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/reservation"
 )
 
@@ -57,9 +59,161 @@ const (
 // device plugin's nvidia.com/gpu), the pods on it that use them, and the
 // merge patch of its label.
 type NodeClient interface {
-	GPUs(ctx context.Context, token, node string) (int64, error)
+	Node(ctx context.Context, token, node string) (NodeFacts, error)
 	GPUPods(ctx context.Context, token, node string) ([]string, error)
 	Patch(ctx context.Context, token, node string, patch []byte) error
+}
+
+// NodeFacts is what the switch reads of a node: its UID, the identity the
+// confirmation carries to the write (W22 section 11), and the whole GPUs it
+// advertises (the device plugin's nvidia.com/gpu).
+type NodeFacts struct {
+	UID  types.UID
+	GPUs int64
+}
+
+// formStack carries the setting switchGPUStack the confirmation was drawn
+// under: on, off or unknown.
+const formStack = "stack"
+
+// nodeLabelPatch is the merge patch of the label to to. Its metadata.uid is
+// the node the administrator confirmed: the API server refuses the patch on
+// another object of the same name (W22 section 11, proven by
+// TestNodePatchRefusedOnRecreatedNode), while a status change of the same
+// node does not conflict, as a resourceVersion would.
+func nodeLabelPatch(uid types.UID, to string) []byte {
+	type meta struct {
+		UID    types.UID         `json:"uid"`
+		Labels map[string]string `json:"labels"`
+	}
+	b, err := json.Marshal(struct {
+		Metadata meta `json:"metadata"`
+	}{meta{UID: uid, Labels: map[string]string{v1alpha1.LabelManaged: to}}})
+	if err != nil {
+		panic(err) // strings only: cannot fail
+	}
+	return b
+}
+
+// gpuStackSetting is the controller's setting switchGPUStack (decision 90),
+// read from its one source, the policy parameters: on, off, or unknown when
+// they cannot be read or the value is invalid (the controller then keeps a
+// last valid value the portal cannot see).
+type gpuStackSetting string
+
+const (
+	stackOn      gpuStackSetting = "on"
+	stackOff     gpuStackSetting = "off"
+	stackUnknown gpuStackSetting = "unknown"
+)
+
+// stackSettingOf reads switchGPUStack from params, nil when they could not be
+// read.
+func stackSettingOf(params map[string]string) gpuStackSetting {
+	if params == nil {
+		return stackUnknown
+	}
+	on, err := pools.ParseSwitchGPUStack(params[pools.ParamSwitchGPUStack])
+	switch {
+	case err != nil:
+		return stackUnknown
+	case on:
+		return stackOn
+	}
+	return stackOff
+}
+
+// stackSettingFrom is the setting in the policy parameters data, read with
+// err: unknown when the portal reads none (--policy-params empty) or they
+// cannot be read.
+func (s *Server) stackSettingFrom(data map[string]string, err error) gpuStackSetting {
+	if s.cfg.PolicyParams.Name == "" || err != nil {
+		return stackUnknown
+	}
+	if data == nil {
+		data = map[string]string{}
+	}
+	return stackSettingOf(data)
+}
+
+// gpuStackSetting reads the setting now, as the confirmation and the write do.
+func (s *Server) gpuStackSetting(ctx context.Context) gpuStackSetting {
+	data, err := s.readParams(ctx)
+	if err != nil && !apierrors.IsNotFound(err) {
+		s.log.Warn("the policy parameters cannot be read; the node switch promises no GPU setup change", "error", err)
+	}
+	return s.stackSettingFrom(data, err)
+}
+
+// The words of the setting.
+const (
+	stackOffWords     = "switching GPU setups is off in the settings"
+	stackUnknownWords = "the settings cannot be read now"
+)
+
+// stepWords say a step of the GPU stack switch (decision 90) in words.
+var stepWords = map[v1alpha1.GPUStackStep]string{
+	v1alpha1.GPUStackDRAPluginOff:    "switching to whole cards, the DRA driver leaving the node",
+	v1alpha1.GPUStackMIGOff:          "switching to whole cards, MIG being turned off",
+	v1alpha1.GPUStackDevicePluginOn:  "switching to whole cards, the device plugin starting",
+	v1alpha1.GPUStackWholeCards:      "on whole cards",
+	v1alpha1.GPUStackDevicePluginOff: "going back to the pools, the device plugin stopping",
+	v1alpha1.GPUStackMIGRestore:      "going back to the pools, the MIG layout being restored",
+	v1alpha1.GPUStackDRAPluginOn:     "going back to the pools, the DRA driver returning to the node",
+}
+
+func stepText(step v1alpha1.GPUStackStep) string {
+	return cmp.Or(stepWords[step], string(step))
+}
+
+// stackLine says where a node's GPU setup stands (W22 sections 6 and 13):
+// from the step and message the controller publishes and the setting set.
+// Whole GPUs are promised only once the controller publishes WholeCards;
+// gpus are those the node advertises, else its cards (0: not known). A
+// managed node with no step has no line.
+func stackLine(managed bool, st *v1alpha1.UnmanagedNodeStatus, set gpuStackSetting, gpus int64) string {
+	var step v1alpha1.GPUStackStep
+	var msg string
+	if st != nil {
+		step, msg = st.GPUStack, st.GPUStackMessage
+	}
+	switch {
+	case step == v1alpha1.GPUStackWholeCards && msg == "":
+		return outsideLine(gpus)
+	case step != "" && set == stackOff:
+		line := "GPU setup switch paused while " + stepText(step) + ": " + stackOffWords + ", so nothing changes on the node until it is on again."
+		if msg != "" {
+			line += " Last problem: " + msg
+		}
+		return line
+	case step != "" && msg != "":
+		return "GPU setup switch stopped while " + stepText(step) + ": " + msg
+	case step != "" && set == stackUnknown:
+		return "GPU setup: " + stepText(step) + ". Whether it goes on is not known: " + stackUnknownWords + "."
+	case step != "":
+		return "GPU setup: " + stepText(step) + "."
+	case managed:
+		return ""
+	case set == stackOff:
+		return "OpenGPUaaS does not change its GPU setup: " + stackOffWords + "."
+	case set == stackUnknown:
+		return "Whether OpenGPUaaS changes its GPU setup is not known: " + stackUnknownWords + "."
+	case st != nil && st.Phase == v1alpha1.NodePhaseDraining:
+		return "Its GPU setup changes to whole cards once the last reservation ends."
+	}
+	return "Waiting for OpenGPUaaS to change its GPU setup to whole cards."
+}
+
+// nodesIntro is the Nodes section's sentence under the setting set.
+func nodesIntro(set gpuStackSetting) string {
+	const out = "Every GPU node is in OpenGPUaaS until you take it out. A node taken out leaves its pools"
+	switch set {
+	case stackOn:
+		return out + "; once its last reservation ends, OpenGPUaaS switches its GPU setup to whole cards for other applications."
+	case stackOff:
+		return out + ". OpenGPUaaS does not change its GPU setup: " + stackOffWords + "."
+	}
+	return out + ". Whether OpenGPUaaS then changes its GPU setup is not known: " + stackUnknownWords + "."
 }
 
 // UserNodeClient reads and patches through a client made for each call from
@@ -83,19 +237,19 @@ func (c userNodes) client(token string) (corev1client.CoreV1Interface, error) {
 	return cs, nil
 }
 
-func (c userNodes) GPUs(ctx context.Context, token, node string) (int64, error) {
+func (c userNodes) Node(ctx context.Context, token, node string) (NodeFacts, error) {
 	cs, err := c.client(token)
 	if err != nil {
-		return 0, err
+		return NodeFacts{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, patchTimeout)
 	defer cancel()
 	n, err := cs.Nodes().Get(ctx, node, metav1.GetOptions{})
 	if err != nil {
-		return 0, err
+		return NodeFacts{}, err
 	}
 	q := n.Status.Allocatable[inventory.ResourceGPU]
-	return q.Value(), nil
+	return NodeFacts{UID: n.UID, GPUs: q.Value()}, nil
 }
 
 func (c userNodes) GPUPods(ctx context.Context, token, node string) ([]string, error) {
@@ -185,8 +339,9 @@ func managedValue(managed bool) string {
 
 // gpuNodes are the GPU nodes of the listed pools, sorted: those of their
 // cards, managed or outside OpenGPUaaS, and those of their published
-// status.unmanagedNodes (a node outside whose slices are gone).
-func gpuNodes(inv *InventoryView, objs []v1alpha1.GPUPool, listed []string, gas []v1alpha1.GPUReservation, now time.Time) []nodeRow {
+// status.unmanagedNodes (a node outside whose slices are gone); set is the
+// setting switchGPUStack.
+func gpuNodes(inv *InventoryView, objs []v1alpha1.GPUPool, listed []string, gas []v1alpha1.GPUReservation, now time.Time, set gpuStackSetting) []nodeRow {
 	rows := map[string]*nodeRow{}
 	titles := map[string][]string{}
 	row := func(node, title string) *nodeRow {
@@ -233,7 +388,7 @@ func gpuNodes(inv *InventoryView, objs []v1alpha1.GPUPool, listed []string, gas 
 		r.Reservations = len(nodeHolders(node, gas))
 		r.Phase = nodePhase(r.Managed, r.st, now)
 		if r.Phase != "" {
-			r.Outside = outsideLine(int64(r.outsideCards))
+			r.Outside = stackLine(r.Managed, r.st, set, int64(r.outsideCards))
 		}
 		out = append(out, *r)
 	}
@@ -275,8 +430,11 @@ func nodePhase(managed bool, st *v1alpha1.UnmanagedNodeStatus, now time.Time) st
 		return left + ", last ends " + st.LastEnd.UTC().Format(timeFormat)
 	case !managed:
 		return "Not managed"
-	case st != nil && st.Phase == v1alpha1.NodePhaseReturning:
+	case st != nil && st.Phase == v1alpha1.NodePhaseReturning && st.GPUPods > 0:
 		return "Coming back - waiting for " + plural(int(st.GPUPods), "pod") + " to stop"
+	case st != nil && st.Phase == v1alpha1.NodePhaseReturning:
+		// No pod left: the switch back of its GPU setup is not done yet.
+		return "Coming back"
 	}
 	return ""
 }
@@ -290,12 +448,14 @@ func outsideLine(gpus int64) string {
 	return "Not managed - " + plural(int(gpus), "whole GPU") + " for other applications"
 }
 
-// nodeRows fills Pools and cards' nodes for id: the switch is offered when
-// id may patch nodes (the cached review; the confirmation and the write ask
-// afresh), and a node outside counts its whole GPUs as the administrator's
-// token reads them, else its cards. why says why no switch is offered.
-func (s *Server) nodeRows(r *http.Request, id auth.Identity, inv *InventoryView, objs []v1alpha1.GPUPool, gas []v1alpha1.GPUReservation) (rows []nodeRow, why string) {
-	rows = gpuNodes(inv, objs, s.cfg.Pools, gas, s.now())
+// nodeRows fills Pools and cards' nodes for id under the setting set: the
+// switch is offered when id may patch nodes (the cached review; the
+// confirmation and the write ask afresh), and a node the controller switched
+// to whole cards counts them as the administrator's token reads them, else
+// its cards. why says why no switch is offered.
+func (s *Server) nodeRows(r *http.Request, id auth.Identity, inv *InventoryView, objs []v1alpha1.GPUPool, gas []v1alpha1.GPUReservation,
+	set gpuStackSetting) (rows []nodeRow, why string) {
+	rows = gpuNodes(inv, objs, s.cfg.Pools, gas, s.now(), set)
 	ctx := r.Context()
 	if s.nodes == nil {
 		return rows, "Switching nodes is not set up on this portal."
@@ -313,10 +473,11 @@ func (s *Server) nodeRows(r *http.Request, id auth.Identity, inv *InventoryView,
 		return rows, why
 	}
 	for i := range rows {
-		if rows[i].Outside == "" {
+		if st := rows[i].st; st == nil || st.GPUStack != v1alpha1.GPUStackWholeCards || st.GPUStackMessage != "" {
 			continue
 		}
-		gpus, err := s.nodes.GPUs(ctx, token, rows[i].Name)
+		facts, err := s.nodes.Node(ctx, token, rows[i].Name)
+		gpus := facts.GPUs
 		if err != nil {
 			s.log.Warn("reading a node's whole GPUs with the administrator's token failed", "node", rows[i].Name,
 				"reason", apierrors.ReasonForError(err), "message", apiMessage(err))
@@ -346,6 +507,10 @@ type nodeSwitchPage struct {
 	// are the pods that use its whole GPUs.
 	Refusal string
 	Pods    []string
+	// UID is the node confirmed, Stack the setting switchGPUStack the page
+	// was drawn under; the form carries both to the write.
+	UID   types.UID
+	Stack gpuStackSetting
 }
 
 // nodeSwitch checks a switch of the route's node to to ("" on a confirmation
@@ -395,12 +560,32 @@ func (s *Server) nodeSwitch(w http.ResponseWriter, r *http.Request, id auth.Iden
 		s.refuseUnavailable(w, r)
 		return nil, false
 	}
-	rows := gpuNodes(inv, objs.Items, s.cfg.Pools, gas.Items, s.now())
+	set := s.gpuStackSetting(ctx)
+	rows := gpuNodes(inv, objs.Items, s.cfg.Pools, gas.Items, s.now(), set)
 	i := slices.IndexFunc(rows, func(n nodeRow) bool { return n.Name == node })
 	if i < 0 {
 		return refuse(http.StatusNotFound, "No such node", notGPU)
 	}
 	row := rows[i]
+	// The node's identity now, read with the administrator's own token.
+	token, err := s.authn.Token(r)
+	if err != nil {
+		s.refuseAuth(w, r, err)
+		return nil, false
+	}
+	facts, err := s.nodes.Node(ctx, token, node)
+	switch {
+	case apierrors.IsNotFound(err):
+		return refuse(http.StatusNotFound, "No such node", goneText(node))
+	case apierrors.IsForbidden(err):
+		s.log.Info("node switch refused: the administrator may not read the node", "user", id.User, "node", node, "message", apiMessage(err))
+		return refuse(http.StatusForbidden, "Not allowed", "Your rights do not let you read the node, so its switch cannot be confirmed. Nothing was changed.")
+	case err != nil:
+		s.log.Error("reading the node with the administrator's token failed", "user", id.User, "node", node,
+			"reason", apierrors.ReasonForError(err), "message", apiMessage(err))
+		s.refuseUnavailable(w, r)
+		return nil, false
+	}
 	// The label as it is now, not as the cached inventory last read it.
 	outsideNow, _, err := inventory.ReadUnmanagedNodes(ctx, s.inventory.reader)
 	if err != nil {
@@ -412,19 +597,24 @@ func (s *Server) nodeSwitch(w http.ResponseWriter, r *http.Request, id auth.Iden
 	if to == "" {
 		to = managedValue(!row.Managed)
 	}
-	page := &nodeSwitchPage{Node: node, From: row.From(), Off: to == v1alpha1.LabelManagedFalse}
+	page := &nodeSwitchPage{Node: node, From: row.From(), Off: to == v1alpha1.LabelManagedFalse, UID: facts.UID, Stack: set}
 	if page.Off {
-		s.offPage(page, row, gas.Items)
-	} else if err := s.backPage(r, id, page); err != nil {
-		s.refuseAuth(w, r, err)
-		return nil, false
+		s.offPage(page, row, gas.Items, set)
+	} else {
+		s.backPage(ctx, id, token, page, row.st, set)
 	}
 	return page, true
 }
 
-// offPage fills the confirmation of taking row's node out: what stops, the
-// reservations left and the last end, the change to whole cards.
-func (s *Server) offPage(page *nodeSwitchPage, row nodeRow, gas []v1alpha1.GPUReservation) {
+// goneText refuses a switch of a node that no longer exists.
+func goneText(node string) string {
+	return "Node " + shorten(node, 64) + " no longer exists. Nothing was changed."
+}
+
+// offPage fills the confirmation of taking row's node out under the setting
+// set: what stops, the reservations left and the last end, what happens to
+// its GPU setup.
+func (s *Server) offPage(page *nodeSwitchPage, row nodeRow, gas []v1alpha1.GPUReservation, set gpuStackSetting) {
 	stops := "No new reservation is placed on it."
 	if row.Cards > 0 {
 		stops = "No new reservation is placed on its " + plural(row.Cards, "card")
@@ -473,24 +663,45 @@ func (s *Server) offPage(page *nodeSwitchPage, row nodeRow, gas []v1alpha1.GPURe
 		page.Effects = append(page.Effects, plural(len(page.Holders), "reservation")+" left run to their end; the last ends "+
 			last.UTC().Format(timeFormat)+". Delete one now to free the node sooner.")
 	}
-	page.Setup = "Then the node's GPU setup changes to whole cards for other applications (MIG off), which needs one reboot of the node on some clouds."
+	switch set {
+	case stackOn:
+		page.Setup = "Once the last reservation ends, OpenGPUaaS switches the node's GPU setup to whole cards for other applications (MIG off), which needs one reboot of the node on some clouds."
+	case stackOff:
+		page.Setup = "OpenGPUaaS does not change the node's GPU setup: " + stackOffWords + " (switchGPUStack). Its GPU setup stays as it is."
+	default:
+		page.Setup = "Whether OpenGPUaaS then changes the node's GPU setup is not known: " + stackUnknownWords + ", so nothing is promised about it."
+	}
 	page.Undo = "It can be undone: bring the node back once no pod uses its whole GPUs."
 	page.Verb = "Take out of OpenGPUaaS"
 }
 
-// backPage fills the confirmation of bringing page's node back, or its
-// refusal while pods use its whole GPUs, read with the administrator's
-// token (E13: unreadable is no "none"). The error is the token's.
-func (s *Server) backPage(r *http.Request, id auth.Identity, page *nodeSwitchPage) error {
-	page.Effects = []string{"Its whole GPUs stop being offered to other applications: the node's GPU setup goes back to its MIG layout and the node rejoins its pools."}
-	page.Setup = "This needs one reboot of the node on some clouds."
+// backPage fills the confirmation of bringing page's node back under the
+// setting set, from the switch st the controller publishes, or its refusal
+// while pods use its whole GPUs, read with the administrator's token (E13:
+// unreadable is no "none").
+func (s *Server) backPage(ctx context.Context, id auth.Identity, token string, page *nodeSwitchPage, st *v1alpha1.UnmanagedNodeStatus, set gpuStackSetting) {
+	page.Effects = []string{"The node rejoins its pools."}
+	var step v1alpha1.GPUStackStep
+	if st != nil {
+		step = st.GPUStack
+	}
+	switch {
+	case step == "":
+		page.Setup = "OpenGPUaaS has published no change of the node's GPU setup, so none is undone."
+	case set == stackOn:
+		page.Setup = "First OpenGPUaaS puts its GPU setup back to its MIG layout, which needs one reboot of the node on some clouds."
+		if step == v1alpha1.GPUStackWholeCards {
+			page.Setup += " Its whole GPUs stop being offered to other applications."
+		}
+	case set == stackOff:
+		page.Setup = "OpenGPUaaS changed its GPU setup (now " + stepText(step) + ") and " + stackOffWords +
+			": it does not put the MIG layout back, so the node's cards return to the pools only once the setting is on again."
+	default:
+		page.Setup = "OpenGPUaaS changed its GPU setup (now " + stepText(step) + "); whether it puts the MIG layout back is not known: " + stackUnknownWords + "."
+	}
 	page.Undo = "It can be undone: take the node out again."
 	page.Verb = "Bring back to OpenGPUaaS"
-	token, err := s.authn.Token(r)
-	if err != nil {
-		return err
-	}
-	pods, err := s.nodes.GPUPods(r.Context(), token, page.Node)
+	pods, err := s.nodes.GPUPods(ctx, token, page.Node)
 	switch {
 	case err != nil:
 		s.log.Warn("reading the pods on a node with the administrator's token failed", "user", id.User, "node", page.Node,
@@ -500,7 +711,6 @@ func (s *Server) backPage(r *http.Request, id auth.Identity, page *nodeSwitchPag
 		page.Refusal = "Not possible yet: " + plural(len(pods), "pod") + " use the node's whole GPUs. Stop them, then try again. Nothing was changed."
 		page.Pods = pods
 	}
-	return nil
 }
 
 // handleAdminNodeConfirm is GET on the switch's route: the confirmation of
@@ -562,6 +772,16 @@ func (s *Server) handleAdminNodeSwitch(w http.ResponseWriter, r *http.Request, i
 	case page.Refusal != "":
 		s.renderNodeSwitch(w, r, id, http.StatusConflict, page)
 		return
+	case r.PostForm.Get(formStack) != string(page.Stack):
+		// What the confirmation said the switch causes is no longer true.
+		s.log.Info("node switch refused: the GPU stack setting changed since the confirmation", "user", id.User, "node", page.Node,
+			"confirmed", r.PostForm.Get(formStack), "now", string(page.Stack))
+		s.adminRefuse(w, r, id, nodesCard, backNodesText, http.StatusConflict, changedTitle,
+			"The setting for switching GPU setups changed since the confirmation (now "+string(page.Stack)+"). Nothing was changed. Open the switch again to see what it does now.")
+		return
+	case r.PostForm.Get(fieldUID) != string(page.UID):
+		s.refuseRecreated(w, r, id, page.Node)
+		return
 	}
 	// Without its fence a portal token could change any field of the node:
 	// the portal sends nothing then.
@@ -575,8 +795,15 @@ func (s *Server) handleAdminNodeSwitch(w http.ResponseWriter, r *http.Request, i
 		s.refuseAuth(w, r, err)
 		return
 	}
-	body := []byte(`{"metadata":{"labels":{"` + v1alpha1.LabelManaged + `":"` + to + `"}}}`)
-	if !s.adminWritten(w, r, id, s.nodes.Patch(r.Context(), token, page.Node, body), nil, true, nodesCard, backNodesText) {
+	err = s.nodes.Patch(r.Context(), token, page.Node, nodeLabelPatch(page.UID, to))
+	switch {
+	case apierrors.IsNotFound(err):
+		s.adminRefuse(w, r, id, nodesCard, backNodesText, http.StatusNotFound, "No such node", goneText(page.Node))
+		return
+	case uidRefused(err):
+		s.refuseRecreated(w, r, id, page.Node)
+		return
+	case !s.adminWritten(w, r, id, err, nil, true, nodesCard, backNodesText):
 		return
 	}
 	reason, what, flash := reasonAdminNodeManaged, "Node "+page.Node+" brought back to OpenGPUaaS", "node-on"
@@ -584,6 +811,30 @@ func (s *Server) handleAdminNodeSwitch(w http.ResponseWriter, r *http.Request, i
 		reason, what, flash = reasonAdminNodeUnmanaged, "Node "+page.Node+" taken out of OpenGPUaaS", "node-off"
 	}
 	ref := &corev1.ObjectReference{Kind: kindNode, APIVersion: "v1", Name: page.Node}
-	s.adminAudit(r.Context(), id, verbPatch, resourceNodes, "", page.Node, ref, reason, what+" (by "+id.User+")", "from", page.From, "to", to)
+	s.adminAudit(r.Context(), id, verbPatch, resourceNodes, "", page.Node, ref, reason, what+" (by "+id.User+")",
+		"from", page.From, "to", to, "uid", string(page.UID), "gpuStackSetting", string(page.Stack))
 	redirectDone(w, r, nodesCard, flash)
+}
+
+// refuseRecreated refuses a write whose confirmation named another object
+// of the node's name, or none (an old page): the node was deleted and
+// created again meanwhile (W22 section 11).
+func (s *Server) refuseRecreated(w http.ResponseWriter, r *http.Request, id auth.Identity, node string) {
+	s.log.Info("node switch refused: the node is not the one confirmed", "user", id.User, "node", node)
+	s.adminRefuse(w, r, id, nodesCard, backNodesText, http.StatusConflict, changedTitle,
+		"Node "+shorten(node, 64)+" was deleted and created again since the confirmation, or the confirmation is too old. Nothing was changed. Open the switch again to confirm this node.")
+}
+
+// uidRefused: the API server refused the patch for its metadata.uid, the
+// node of that name being another object (a conflict on the precondition,
+// or the UID as an immutable field).
+func uidRefused(err error) bool {
+	if apierrors.IsConflict(err) {
+		return true
+	}
+	var st apierrors.APIStatus
+	if !apierrors.IsInvalid(err) || !errors.As(err, &st) || st.Status().Details == nil {
+		return false
+	}
+	return slices.ContainsFunc(st.Status().Details.Causes, func(c metav1.StatusCause) bool { return c.Field == "metadata.uid" })
 }
