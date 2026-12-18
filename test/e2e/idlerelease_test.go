@@ -359,7 +359,8 @@ func idleReleased(t *testing.T) {
 		cerr := k8sClient.Get(ctx, client.ObjectKey{Namespace: ga.Namespace, Name: ga.Status.ClaimName}, &resourcev1.ResourceClaim{})
 		return apierrors.IsNotFound(gerr) && apierrors.IsNotFound(cerr), fmt.Sprintf("reservation: %v, claim: %v", gerr, cerr)
 	})
-	if early := time.Until(releaseAt); early > 0 {
+	// releaseAt is the controller's clock; this machine's may differ a little.
+	if early := time.Until(releaseAt); early > clockSkew {
 		t.Errorf("released %s before its release date %s", early, releaseAt)
 	}
 	waitForReservationEvent(t, ga, corev1.EventTypeNormal, "IdleReleased", time.Minute)
