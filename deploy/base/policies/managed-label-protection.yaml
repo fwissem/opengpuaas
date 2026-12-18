@@ -23,7 +23,8 @@
 # that change this label (the match condition): the kubelet's heartbeats and
 # every other label write, the GPU Operator's own included, never meet it.
 # It does not match a create: a node registered with the label only takes
-# itself out, and one registered again without it is a new node. The
+# itself out, and one registered again without it is a new node (a node
+# identity may not delete a labelled Node: managed-node-delete-protection). The
 # policy takes no parameters.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy

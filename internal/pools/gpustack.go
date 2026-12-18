@@ -151,7 +151,7 @@ func gpuStackOut(n GPUStackNode) GPUStackMove {
 }
 
 // GPUStackBack is the next step of a node back to managed with no pod
-// using nvidia.com/gpu, whose switch left marks (Marked): device plugin off,
+// using a device-plugin GPU, whose switch left marks (Marked): device plugin off,
 // wait until the node advertises no GPU, the saved layout back, wait for MIG
 // Manager, DRA plugin back (label removed), wait for its slices, annotation
 // removed. Step "" with no write: nothing is left. The DRA plugin comes

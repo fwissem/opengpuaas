@@ -268,7 +268,7 @@ const (
 	// the whole-card GPU stack.
 	NodePhaseUnmanaged UnmanagedNodePhase = "Unmanaged"
 	// NodePhaseReturning: back to managed while pods on the node still
-	// request nvidia.com/gpu; the node leaves the list once none is left.
+	// request a device-plugin GPU; the node leaves the list once none is left.
 	NodePhaseReturning UnmanagedNodePhase = "Returning"
 )
 
@@ -308,7 +308,7 @@ type UnmanagedNodeStatus struct {
 	// GPUStackMessage says why the step does not go on: a step that waits
 	// longer than its bound, MIG Manager's failure or silence, a claim still
 	// allocated on the node, a write refused, a step shown read only (the
-	// switch off, pods using nvidia.com/gpu, a pool still Draining), MIG
+	// switch off, pods using a device-plugin GPU, a pool still Draining), MIG
 	// devices or devices of another layout. Absent while all goes well.
 	// +optional
 	// +kubebuilder:validation:MaxLength=1024

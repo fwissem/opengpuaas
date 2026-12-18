@@ -35,7 +35,7 @@ import (
 // token, as the Namespaces page writes namespace labels (decision 24). The
 // portal's ServiceAccount writes no node. Both ways go through a
 // confirmation page; bringing a node back is refused while pods use its
-// whole GPUs, read live with the administrator's token, never from the
+// device-plugin GPUs, read live with the administrator's token, never from the
 // GPUPool status (decision 89, security review S1).
 const (
 	routeAdminNode = "/admin/nodes/{node}/managed"
@@ -57,7 +57,8 @@ const (
 
 // NodeClient reads the GPU nodes and labels them with token, the
 // administrator's own access token: the whole GPUs a node advertises (the
-// device plugin's nvidia.com/gpu), the pods on it that use them, and the
+// device plugin's nvidia.com/gpu), the pods on it that use a device-plugin
+// GPU (whole, shared or a MIG device), and the
 // merge patch of its label.
 type NodeClient interface {
 	Node(ctx context.Context, token, node string) (NodeFacts, error)
@@ -506,7 +507,7 @@ type nodeSwitchPage struct {
 	Setup, Undo string
 	Verb        string
 	// Refusal replaces the form: why the node cannot come back now; Pods
-	// are the pods that use its whole GPUs.
+	// are the pods that use its device-plugin GPUs.
 	Refusal string
 	Pods    []string
 	// UID is the node confirmed, Stack the setting switchGPUStack the page
@@ -746,7 +747,8 @@ func (s *Server) renderNodeSwitch(w http.ResponseWriter, r *http.Request, id aut
 
 // handleAdminNodeSwitch writes the node's label with the administrator's own
 // token, after the fresh review, the confirmation, the lock on the state
-// the confirmation showed and, to bring it back, no pod on its whole GPUs.
+// the confirmation showed and, to bring it back, no pod on its device-plugin
+// GPUs.
 func (s *Server) handleAdminNodeSwitch(w http.ResponseWriter, r *http.Request, id auth.Identity, fresh FreshChecker) {
 	if !s.allowWrite(w, r, id) {
 		return
