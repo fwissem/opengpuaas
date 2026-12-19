@@ -429,9 +429,9 @@ func portalLogin(t *testing.T, host string, tr *http.Transport, oauth oauthServe
 
 	// Start where a user would, at a portal page: the proxy sends the login
 	// back there afterwards. (Starting at /oauth/start would make the proxy
-	// return to /oauth/start, which begins a new login.) Retried when the
-	// connection is dropped (connDropped): this GET changes nothing.
-	resp, err := getRetryingDrops(t.Logf, browser, "https://"+host+"/api/v1/me", 4, 10*time.Second)
+	// return to /oauth/start, which begins a new login.) The lab gate starts
+	// the suite only once the OAuth server has rolled out and answers a login.
+	resp, err := browser.Get("https://" + host + "/api/v1/me")
 	if err != nil {
 		t.Fatalf("open the portal login: %v", err)
 	}
