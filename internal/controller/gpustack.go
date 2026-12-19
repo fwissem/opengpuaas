@@ -302,14 +302,14 @@ func (p *SizesPublisher) switchGPUStacks(ctx context.Context, entries, stored ma
 		}
 	}
 	p.stackWaits = waits
-	p.recheckStacks(len(waits) > 0 || on && anyBack(out))
+	p.recheckStacks(len(waits) > 0 || (on && anyBack(out)))
 	return out
 }
 
 // recheckStacks arms the next pass of the switch in gpuStackPoll when poll:
 // while a node waits for a step, and while a node going back is held (pods
-// using a device-plugin GPU) or kept (something unknown), as nothing else
-// publishes when its pods end (pods are not watched; E78).
+// using a device-plugin GPU) or kept (something unknown) with a published
+// step, as nothing else publishes when its pods end (pods are not watched).
 func (p *SizesPublisher) recheckStacks(poll bool) {
 	if !poll || p.armGrace == nil {
 		return
