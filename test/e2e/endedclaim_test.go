@@ -225,7 +225,7 @@ func TestEndedReservationReclaim(t *testing.T) {
 	}
 	before := cur.DeepCopy()
 	metav1.SetMetaDataAnnotation(&cur.ObjectMeta, v1alpha1.AnnotationReclaim,
-		fmt.Sprintf(`{"at":%q,"reason":"e2e ended claim"}`, time.Now().UTC().Format(time.RFC3339)))
+		fmt.Sprintf(`{"at":%q,"reason":"e2e ended claim"}`, clusterNow(t).Format(time.RFC3339)))
 	if err := k8sClient.Patch(opContext(t), &cur, client.MergeFrom(before)); err != nil {
 		t.Fatalf("mark the reservation for Reclaim now: %v", err)
 	}

@@ -215,7 +215,7 @@ func workflowExpired(t *testing.T, id workflowIdentity) workflowFixtures {
 	got := waitForAssignment(t, ga, 3*time.Minute, "the short reservation placed", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.ExpiresAt != nil
 	})
-	time.Sleep(time.Until(got.Status.ExpiresAt.Time) + 3*time.Second)
+	time.Sleep(untilCluster(t, got.Status.ExpiresAt.Time) + 3*time.Second)
 	return fx
 }
 
@@ -549,7 +549,7 @@ func workflowUsageRange(t *testing.T, id workflowIdentity) workflowFixtures {
 // a reading.
 func seedHourlyHistory(t *testing.T, ga *v1alpha1.GPUReservation) {
 	t.Helper()
-	end := time.Now().UTC().Truncate(time.Hour).Add(-2 * time.Hour)
+	end := clusterNow(t).Truncate(time.Hour).Add(-2 * time.Hour)
 	coarse := &v1alpha1.UsageSeries{StepSeconds: int32(v1alpha1.HistoryCoarseStep / time.Second), End: metav1.NewTime(end)}
 	for i := range seededHours {
 		coarse.MemoryMiB = append(coarse.MemoryMiB, int32(2048*(i+1)))
