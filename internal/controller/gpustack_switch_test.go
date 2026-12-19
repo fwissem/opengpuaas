@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -415,6 +416,58 @@ func TestSwitchGPUStacksBackWaitsForPods(t *testing.T) {
 	delete(r.pods, stackTestNode)
 	if s, _ := r.pass(); s.step != v1alpha1.GPUStackDevicePluginOff || r.labels()[v1alpha1.LabelDevicePlugin] != "false" {
 		t.Errorf("no pod left: state %+v, labels %v", s, r.labels())
+	}
+}
+
+// TestSwitchGPUStacksBackHeldPolls (E78, decision 90): a marked node going
+// back that the switch holds (pods using a device-plugin GPU) or keeps (its
+// pods, the node or the reservations unknown) re-checks every gpuStackPoll
+// with the switch on, so its step follows soon after the last pod ends; the
+// hold stays read only (no wait, no bound, no event). With the switch off, or
+// for a node the switch never marked, nothing is armed.
+func TestSwitchGPUStacksBackHeldPolls(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(*stackRig)
+		arms  bool
+	}{
+		{"held by pods", func(r *stackRig) { r.pods[stackTestNode] = []string{"apps/a", "apps/b"} }, true},
+		{"held by pods, switch off", func(r *stackRig) { r.pods[stackTestNode] = []string{"apps/a"}; r.on = false }, false},
+		{"pods unreadable", func(r *stackRig) { r.podsErr = errors.New("connection refused") }, true},
+		{"node unreadable", func(r *stackRig) { r.api.getErr = errors.New("connection refused") }, true},
+		{"reservations unknown", func(r *stackRig) { r.p.reservationsKnown = false }, true},
+		{"reservations unknown, switch off", func(r *stackRig) { r.p.reservationsKnown = false; r.on = false }, false},
+		{"never marked", func(r *stackRig) {
+			delete(r.labels(), v1alpha1.LabelGPUStack)
+			delete(r.api.nodes[stackTestNode].Annotations, v1alpha1.AnnotationSavedMIGConfig)
+			r.stored["pool-a"][0].GPUStack = ""
+			r.pods[stackTestNode] = []string{"apps/a"}
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newStackRig(t, map[string]string{v1alpha1.LabelGPUStack: v1alpha1.GPUStackWhole,
+				v1alpha1.LabelMIGConfig: v1alpha1.MIGConfigAllDisabled, v1alpha1.LabelMIGConfigState: v1alpha1.MIGConfigStateSuccess,
+				v1alpha1.LabelDevicePlugin: "true"})
+			r.annotate(v1alpha1.AnnotationSavedMIGConfig, "all-3g.40gb")
+			r.gpus("nvidia.com/gpu")
+			r.back(v1alpha1.GPUStackWholeCards)
+			var arms []time.Duration
+			r.p.armGrace = func(d time.Duration, _ func()) func() {
+				arms = append(arms, d)
+				return func() {}
+			}
+			tc.setup(r)
+			r.pass()
+			if got := slices.Contains(arms, gpuStackPoll); got != tc.arms {
+				t.Errorf("re-check armed %v (arms %v), want %v", got, arms, tc.arms)
+			}
+			if w, ok := r.p.stackWaits[stackTestNode]; ok {
+				t.Errorf("a held or kept node has a wait (a step bound): %+v", w)
+			}
+			if r.writes() != 0 || len(r.events.Events) != 0 {
+				t.Errorf("held or kept: %d writes, %d events; want none", r.writes(), len(r.events.Events))
+			}
+		})
 	}
 }
 

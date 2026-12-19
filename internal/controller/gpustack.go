@@ -110,10 +110,11 @@ func (p *SizesPublisher) switchGPUStacks(ctx context.Context, entries, stored ma
 		return nil
 	}
 	kept := keptStacks(stored, p.unmanaged)
+	on := p.gpuStackOn != nil && p.gpuStackOn()
 	if p.unmanaged == nil || !p.reservationsKnown {
+		p.recheckStacks(on && anyBack(kept))
 		return kept
 	}
-	on := p.gpuStackOn != nil && p.gpuStackOn()
 	phases := map[string][]v1alpha1.UnmanagedNodePhase{}
 	noInventory := map[string]bool{}
 	for pool, list := range entries {
@@ -301,13 +302,32 @@ func (p *SizesPublisher) switchGPUStacks(ctx context.Context, entries, stored ma
 		}
 	}
 	p.stackWaits = waits
-	if len(waits) > 0 && p.armGrace != nil {
-		if p.stopStackPoll != nil {
-			p.stopStackPoll()
-		}
-		p.stopStackPoll = p.armGrace(gpuStackPoll, p.Notify)
-	}
+	p.recheckStacks(len(waits) > 0 || on && anyBack(out))
 	return out
+}
+
+// recheckStacks arms the next pass of the switch in gpuStackPoll when poll:
+// while a node waits for a step, and while a node going back is held (pods
+// using a device-plugin GPU) or kept (something unknown), as nothing else
+// publishes when its pods end (pods are not watched; E78).
+func (p *SizesPublisher) recheckStacks(poll bool) {
+	if !poll || p.armGrace == nil {
+		return
+	}
+	if p.stopStackPoll != nil {
+		p.stopStackPoll()
+	}
+	p.stopStackPoll = p.armGrace(gpuStackPoll, p.Notify)
+}
+
+// anyBack tells whether a node of states is going back to managed.
+func anyBack(states map[string]stackState) bool {
+	for _, s := range states {
+		if s.back {
+			return true
+		}
+	}
+	return false
 }
 
 // markedNodes lists the nodes that carry the label opengpuaas.io/gpu-stack,

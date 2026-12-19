@@ -239,6 +239,9 @@ func TestGPUStackSwitch(t *testing.T) {
 		testReconciler.sizesPublisher.Notify()
 		time.Sleep(gpuStackPoll)
 	}
+	// The last Notify's pass runs within a debounce: wait it out, so that it
+	// cannot publish the pod's end below.
+	time.Sleep(2 * sizesDebounce)
 	if err := adminClient.Get(ctx, client.ObjectKey{Name: node}, &obj); err != nil {
 		t.Fatal(err)
 	}
@@ -248,14 +251,14 @@ func TestGPUStackSwitch(t *testing.T) {
 	if err := deleteGPUPod(); err != nil {
 		t.Fatalf("delete pod %s: %v", gpuPod.Name, err)
 	}
-	// Pods are not watched: the resync, here a Notify, publishes it.
-	testReconciler.sizesPublisher.Notify()
+	// Pods are not watched: the switch's re-check while it holds the node
+	// (gpuStackPoll, E78) publishes the pod's end, with no Notify here.
 
 	// Back: device plugin off, the layout restored, the DRA plugin back.
 	waitNode(t, node, "the device plugin off", func(n *corev1.Node) bool { return n.Labels[v1alpha1.LabelDevicePlugin] == "false" })
 	waitGPUPool(t, testPoolB, "Returning while the node advertises GPUs", func(gp *v1alpha1.GPUPool) bool {
 		e := stackEntry(gp, node)
-		return e != nil && e.Phase == v1alpha1.NodePhaseReturning && e.GPUStack == v1alpha1.GPUStackDevicePluginOff
+		return e != nil && e.Phase == v1alpha1.NodePhaseReturning && e.GPUStack == v1alpha1.GPUStackDevicePluginOff && e.GPUPods == 0
 	})
 	if err := adminClient.Get(ctx, client.ObjectKey{Name: node}, &obj); err != nil {
 		t.Fatal(err)
