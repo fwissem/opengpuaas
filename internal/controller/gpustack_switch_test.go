@@ -220,6 +220,49 @@ func (r *stackRig) pass() (stackState, bool) {
 	return s, ok
 }
 
+// armedPass runs a pass like pass and also tells whether it armed the
+// switch's re-check (gpuStackPoll).
+func (r *stackRig) armedPass() (s stackState, ok, armed bool) {
+	r.t.Helper()
+	var arms []time.Duration
+	r.p.armGrace = func(d time.Duration, _ func()) func() {
+		arms = append(arms, d)
+		return func() {}
+	}
+	s, ok = r.pass()
+	return s, ok, slices.Contains(arms, gpuStackPoll)
+}
+
+// backRig is a node the switch took to whole cards, back to managed: the
+// device plugin still on and advertising a GPU, the layout saved.
+func backRig(t *testing.T) *stackRig {
+	t.Helper()
+	r := newStackRig(t, map[string]string{v1alpha1.LabelGPUStack: v1alpha1.GPUStackWhole,
+		v1alpha1.LabelMIGConfig: v1alpha1.MIGConfigAllDisabled, v1alpha1.LabelMIGConfigState: v1alpha1.MIGConfigStateSuccess,
+		v1alpha1.LabelDevicePlugin: "true"})
+	r.annotate(v1alpha1.AnnotationSavedMIGConfig, "all-3g.40gb")
+	r.gpus("nvidia.com/gpu")
+	r.back(v1alpha1.GPUStackWholeCards)
+	return r
+}
+
+// podsOn sets the node's pods, counted by the rule gpuPodsOn applies
+// (inventory.GPUPods: a terminal pod does not count, a terminating one does).
+func (r *stackRig) podsOn(pods ...corev1.Pod) { r.pods[stackTestNode] = inventory.GPUPods(pods) }
+
+// gpuPod is a pod of the node with a whole GPU of the device plugin, in
+// phase, being deleted or not.
+func gpuPod(name string, phase corev1.PodPhase, deleting bool) corev1.Pod {
+	p := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "apps", Name: name},
+		Spec: corev1.PodSpec{NodeName: stackTestNode, Containers: []corev1.Container{{Name: "c",
+			Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1")}}}}},
+		Status: corev1.PodStatus{Phase: phase}}
+	if deleting {
+		p.DeletionTimestamp = &metav1.Time{Time: time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)}
+	}
+	return p
+}
+
 // writes is the number of patches sent so far.
 func (r *stackRig) writes() int { return len(r.api.bodies) }
 
@@ -423,8 +466,10 @@ func TestSwitchGPUStacksBackWaitsForPods(t *testing.T) {
 // back that the switch holds (pods using a device-plugin GPU) or keeps (its
 // pods, the node or the reservations unknown) re-checks every gpuStackPoll
 // with the switch on, so its step follows soon after the last pod ends; the
-// hold stays read only (no wait, no bound, no event). With the switch off, or
-// for a node the switch never marked, nothing is armed.
+// hold stays read only (no wait, no bound, no event), pass after pass, also
+// past the step's bound (the outside review of step 15, case 1: no repeated
+// warning). With the switch off, or for a node the switch never marked,
+// nothing is armed.
 func TestSwitchGPUStacksBackHeldPolls(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -445,27 +490,145 @@ func TestSwitchGPUStacksBackHeldPolls(t *testing.T) {
 		}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := newStackRig(t, map[string]string{v1alpha1.LabelGPUStack: v1alpha1.GPUStackWhole,
-				v1alpha1.LabelMIGConfig: v1alpha1.MIGConfigAllDisabled, v1alpha1.LabelMIGConfigState: v1alpha1.MIGConfigStateSuccess,
-				v1alpha1.LabelDevicePlugin: "true"})
-			r.annotate(v1alpha1.AnnotationSavedMIGConfig, "all-3g.40gb")
-			r.gpus("nvidia.com/gpu")
-			r.back(v1alpha1.GPUStackWholeCards)
-			var arms []time.Duration
-			r.p.armGrace = func(d time.Duration, _ func()) func() {
-				arms = append(arms, d)
-				return func() {}
-			}
+			r := backRig(t)
 			tc.setup(r)
-			r.pass()
-			if got := slices.Contains(arms, gpuStackPoll); got != tc.arms {
-				t.Errorf("re-check armed %v (arms %v), want %v", got, arms, tc.arms)
-			}
-			if w, ok := r.p.stackWaits[stackTestNode]; ok {
-				t.Errorf("a held or kept node has a wait (a step bound): %+v", w)
+			for pass := 1; pass <= 2; pass++ {
+				if _, _, armed := r.armedPass(); armed != tc.arms {
+					t.Errorf("pass %d: re-check armed %v, want %v", pass, armed, tc.arms)
+				}
+				if w, ok := r.p.stackWaits[stackTestNode]; ok {
+					t.Errorf("pass %d: a held or kept node has a wait (a step bound): %+v", pass, w)
+				}
+				// The next pass comes after the step's bound.
+				r.clock = r.clock.Add(gpuStackBounds[v1alpha1.GPUStackDevicePluginOff] + time.Minute)
 			}
 			if r.writes() != 0 || len(r.events.Events) != 0 {
-				t.Errorf("held or kept: %d writes, %d events; want none", r.writes(), len(r.events.Events))
+				t.Errorf("held or kept for two passes: %d writes, %d events; want none", r.writes(), len(r.events.Events))
+			}
+		})
+	}
+}
+
+// TestSwitchGPUStacksBackPodsEnd (E78; the outside review of step 15, case
+// 2): two GPU pods hold the switch back; one gone, or the other only
+// being deleted (not yet terminal), still holds it, re-checked every
+// gpuStackPoll with no write and no warning; the pass after the last one is
+// gone or terminal (Succeeded, Failed) turns the device plugin off. The
+// passes come 5 minutes apart, so the hold outlasts the step's bound.
+func TestSwitchGPUStacksBackPodsEnd(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		last []corev1.Pod // the node's pods once the last one has ended
+	}{
+		{"the last deleted", nil},
+		{"the last succeeded", []corev1.Pod{gpuPod("b", corev1.PodSucceeded, true)}},
+		{"the last failed", []corev1.Pod{gpuPod("b", corev1.PodFailed, false)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := backRig(t)
+			for _, step := range []struct {
+				what string
+				pods []corev1.Pod
+				want int
+			}{
+				{"two pods", []corev1.Pod{gpuPod("a", corev1.PodRunning, false), gpuPod("b", corev1.PodRunning, false)}, 2},
+				{"one removed", []corev1.Pod{gpuPod("b", corev1.PodRunning, false)}, 1},
+				{"the last terminating", []corev1.Pod{gpuPod("b", corev1.PodRunning, true)}, 1},
+			} {
+				r.podsOn(step.pods...)
+				s, ok, armed := r.armedPass()
+				if !ok || !s.back || s.step != v1alpha1.GPUStackDevicePluginOff || !strings.Contains(s.message, fmt.Sprintf("; %d now)", step.want)) {
+					t.Errorf("%s: state %+v, %v; want held with %d pods", step.what, s, ok, step.want)
+				}
+				if !armed {
+					t.Errorf("%s: the re-check is not armed: nothing would publish the pods' end", step.what)
+				}
+				if r.writes() != 0 || r.labels()[v1alpha1.LabelDevicePlugin] != "true" {
+					t.Errorf("%s: the switch wrote while a pod uses a GPU: %v", step.what, r.api.bodies)
+				}
+				r.clock = r.clock.Add(5 * time.Minute)
+			}
+			r.podsOn(tc.last...)
+			s, _, armed := r.armedPass()
+			if s.step != v1alpha1.GPUStackDevicePluginOff || s.message != "" || r.labels()[v1alpha1.LabelDevicePlugin] != "false" || r.writes() != 1 {
+				t.Errorf("no GPU pod left: state %+v, labels %v, writes %v", s, r.labels(), r.api.bodies)
+			}
+			if !armed {
+				t.Error("no GPU pod left: the device plugin's wait is not re-checked")
+			}
+			if w := r.warnings(); len(w) != 0 {
+				t.Errorf("warnings %q, want none (a hold has no bound)", w)
+			}
+		})
+	}
+}
+
+// TestSwitchGPUStacksBackPodListRecovers (E78; the outside review, case 3): a
+// pod list that fails keeps the published step, writes nothing and re-checks
+// in gpuStackPoll, though pods may be there; the next pass with a working
+// list goes on.
+func TestSwitchGPUStacksBackPodListRecovers(t *testing.T) {
+	r := backRig(t)
+	r.podsOn(gpuPod("a", corev1.PodRunning, false))
+	r.podsErr = errors.New("connection refused")
+	s, ok, armed := r.armedPass()
+	if !ok || s.step != v1alpha1.GPUStackWholeCards || !s.back || r.writes() != 0 {
+		t.Errorf("pods unreadable: state %+v, %v, writes %v; want the published step kept, no write", s, ok, r.api.bodies)
+	}
+	if !armed {
+		t.Error("pods unreadable: the re-check is not armed")
+	}
+	r.podsErr = nil
+	r.podsOn()
+	if s, _, _ := r.armedPass(); s.step != v1alpha1.GPUStackDevicePluginOff || r.labels()[v1alpha1.LabelDevicePlugin] != "false" {
+		t.Errorf("pods readable, none left: state %+v, labels %v", s, r.labels())
+	}
+}
+
+// TestSwitchGPUStacksBackDevicePluginGPUsBlockMIG (the outside review, case 4):
+// once the device plugin is off, a node still advertising a device-plugin GPU
+// (nvidia.com/gpu, nvidia.com/gpu.shared, nvidia.com/mig-*) gets no MIG
+// restore; when it advertises none, the switch back runs to its end, and the
+// pass after it arms no re-check.
+func TestSwitchGPUStacksBackDevicePluginGPUsBlockMIG(t *testing.T) {
+	for _, gpu := range []string{"nvidia.com/gpu", "nvidia.com/gpu.shared", "nvidia.com/mig-1g.10gb"} {
+		t.Run(gpu, func(t *testing.T) {
+			r := backRig(t)
+			r.label(v1alpha1.LabelDevicePlugin, "false")
+			r.gpus(gpu)
+			for range 2 {
+				s, _, armed := r.armedPass()
+				if s.step != v1alpha1.GPUStackDevicePluginOff || r.writes() != 0 || r.labels()[v1alpha1.LabelMIGConfig] != v1alpha1.MIGConfigAllDisabled {
+					t.Fatalf("%s advertised: state %+v, labels %v, writes %v; want no MIG restore", gpu, s, r.labels(), r.api.bodies)
+				}
+				if !armed {
+					t.Errorf("%s advertised: the wait is not re-checked", gpu)
+				}
+			}
+			r.gpus()
+			for _, step := range []struct {
+				what string
+				do   func()
+				want v1alpha1.GPUStackStep
+			}{
+				{"no GPU advertised", func() {}, v1alpha1.GPUStackMIGRestore},
+				{"MIG Manager applying", func() { r.label(v1alpha1.LabelMIGConfigState, "pending") }, v1alpha1.GPUStackMIGRestore},
+				{"MIG Manager done", func() { r.label(v1alpha1.LabelMIGConfigState, v1alpha1.MIGConfigStateSuccess) }, v1alpha1.GPUStackDRAPluginOn},
+				{"the DRA plugin publishing", func() { r.slices(true, "mig") }, v1alpha1.GPUStackDRAPluginOn},
+			} {
+				step.do()
+				if s, _, armed := r.armedPass(); s.step != step.want || !armed {
+					t.Fatalf("%s: state %+v, re-check armed %v; want %s, armed", step.what, s, armed, step.want)
+				}
+			}
+			_, saved := r.api.nodes[stackTestNode].Annotations[v1alpha1.AnnotationSavedMIGConfig]
+			if _, marked := r.labels()[v1alpha1.LabelGPUStack]; marked || saved || r.labels()[v1alpha1.LabelMIGConfig] != "all-3g.40gb" {
+				t.Fatalf("the switch back did not end: labels %v, annotations %v", r.labels(), r.api.nodes[stackTestNode].Annotations)
+			}
+			for pass := 1; pass <= 2; pass++ {
+				if s, ok, armed := r.armedPass(); ok || armed || len(r.p.stackWaits) != 0 {
+					t.Errorf("pass %d after the end: state %+v, %v, re-check armed %v, waits %v; want none", pass, s, ok, armed, r.p.stackWaits)
+				}
 			}
 		})
 	}

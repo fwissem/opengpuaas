@@ -215,24 +215,39 @@ func TestGPUStackSwitch(t *testing.T) {
 		return e != nil && e.Phase == v1alpha1.NodePhaseUnmanaged && e.GPUStack == v1alpha1.GPUStackWholeCards
 	})
 
-	// Back while a pod uses nvidia.com/gpu on the node (D2, code review M3 of
-	// part 3): nothing is written, the entry says what the switch waits for.
-	gpuPod := createPod(t, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "whole-gpu", Namespace: ns},
-		Spec: corev1.PodSpec{NodeName: node, Containers: []corev1.Container{{Name: "c", Image: testImage,
-			Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1")}}}}}})
-	deleteGPUPod := func() error {
+	// Back while two pods use nvidia.com/gpu on the node (D2, code review M3
+	// of part 3): nothing is written, the entry says what the switch waits
+	// for. The second pod's finalizer keeps it terminating once deleted.
+	const holdFinalizer = "opengpuaas.io/test-hold"
+	var gpuPods []*corev1.Pod
+	for _, name := range []string{"whole-gpu", "whole-gpu-2"} {
+		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+			Spec: corev1.PodSpec{NodeName: node, Containers: []corev1.Container{{Name: "c", Image: testImage,
+				Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1")}}}}}}
+		if name == "whole-gpu-2" {
+			pod.Finalizers = []string{holdFinalizer}
+		}
+		gpuPods = append(gpuPods, createPod(t, pod))
+	}
+	deleteGPUPod := func(pod *corev1.Pod) error {
 		// On a node with no kubelet, only a deletion without grace ends it.
-		return client.IgnoreNotFound(adminClient.Delete(context.WithoutCancel(ctx), gpuPod, client.GracePeriodSeconds(0)))
+		return client.IgnoreNotFound(adminClient.Delete(context.WithoutCancel(ctx), pod, client.GracePeriodSeconds(0)))
 	}
 	t.Cleanup(func() {
-		if err := deleteGPUPod(); err != nil {
-			t.Errorf("delete pod %s: %v", gpuPod.Name, err)
+		for _, pod := range gpuPods {
+			drop := client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`))
+			if err := client.IgnoreNotFound(adminClient.Patch(context.WithoutCancel(ctx), pod, drop)); err != nil {
+				t.Errorf("remove the finalizer of pod %s: %v", pod.Name, err)
+			}
+			if err := deleteGPUPod(pod); err != nil {
+				t.Errorf("delete pod %s: %v", pod.Name, err)
+			}
 		}
 	})
 	setManaged(t, node, "")
-	waitGPUPool(t, testPoolB, "Returning, the switch back waiting for the pod", func(gp *v1alpha1.GPUPool) bool {
+	waitGPUPool(t, testPoolB, "Returning, the switch back waiting for the pods", func(gp *v1alpha1.GPUPool) bool {
 		e := stackEntry(gp, node)
-		return e != nil && e.Phase == v1alpha1.NodePhaseReturning && e.GPUPods == 1 &&
+		return e != nil && e.Phase == v1alpha1.NodePhaseReturning && e.GPUPods == 2 &&
 			e.GPUStack == v1alpha1.GPUStackDevicePluginOff && strings.Contains(e.GPUStackMessage, "uses a device-plugin GPU")
 	})
 	for range 3 {
@@ -248,11 +263,39 @@ func TestGPUStackSwitch(t *testing.T) {
 	if obj.Labels[v1alpha1.LabelDevicePlugin] != "true" || obj.Labels[v1alpha1.LabelMIGConfig] != v1alpha1.MIGConfigAllDisabled {
 		t.Errorf("the switch back wrote while a pod uses nvidia.com/gpu: %v", obj.Labels)
 	}
-	if err := deleteGPUPod(); err != nil {
-		t.Fatalf("delete pod %s: %v", gpuPod.Name, err)
+	// One pod gone, the other terminating (not terminal): the switch still
+	// holds the node. Pods are not watched: the switch's re-check while it
+	// holds the node (gpuStackPoll, E78) publishes each change, with no Notify
+	// here (the outside review of step 15, case 2).
+	for _, pod := range gpuPods {
+		if err := deleteGPUPod(pod); err != nil {
+			t.Fatalf("delete pod %s: %v", pod.Name, err)
+		}
 	}
-	// Pods are not watched: the switch's re-check while it holds the node
-	// (gpuStackPoll, E78) publishes the pod's end, with no Notify here.
+	waitGPUPool(t, testPoolB, "one pod left, terminating, holds the switch back", func(gp *v1alpha1.GPUPool) bool {
+		e := stackEntry(gp, node)
+		return e != nil && e.Phase == v1alpha1.NodePhaseReturning && e.GPUPods == 1 &&
+			e.GPUStack == v1alpha1.GPUStackDevicePluginOff && strings.Contains(e.GPUStackMessage, "; 1 now)")
+	})
+	time.Sleep(3 * gpuStackPoll)
+	if err := adminClient.Get(ctx, client.ObjectKey{Name: node}, &obj); err != nil {
+		t.Fatal(err)
+	}
+	if obj.Labels[v1alpha1.LabelDevicePlugin] != "true" {
+		t.Errorf("the switch back wrote while a terminating pod uses nvidia.com/gpu: %v", obj.Labels)
+	}
+	// The last pod reaches a terminal phase, still terminating.
+	last := gpuPods[1]
+	if err := adminClient.Get(ctx, client.ObjectKeyFromObject(last), last); err != nil {
+		t.Fatal(err)
+	}
+	if last.DeletionTimestamp.IsZero() {
+		t.Fatalf("pod %s is not terminating", last.Name)
+	}
+	last.Status.Phase = corev1.PodSucceeded
+	if err := adminClient.Status().Update(ctx, last); err != nil {
+		t.Fatalf("pod %s succeeded: %v", last.Name, err)
+	}
 
 	// Back: device plugin off, the layout restored, the DRA plugin back.
 	waitNode(t, node, "the device plugin off", func(n *corev1.Node) bool { return n.Labels[v1alpha1.LabelDevicePlugin] == "false" })
