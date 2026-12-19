@@ -220,6 +220,8 @@ ifeq ($(GOOS),windows)
 endif
 	KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN)/k8s -p path)" \
 		bash hack/envtest-owned.sh go test $(RACE) -count=1 -timeout 25m ./internal/controller/... ./internal/billing/
+	KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN)/k8s -p path)" \
+		bash hack/envtest-owned.sh go test $(RACE) -count=1 -timeout 10m -tags envtest -run TestNodePatchRefusedOnRecreatedNode ./internal/portal/
 
 # Build tags of the e2e suite, by the MIG mode of the cluster (decision 26):
 # e2e for static MIG (the default: the simulated driver's base and migMode
@@ -243,9 +245,10 @@ e2e: ## Run the whole end-to-end suite against the cluster in KUBECONFIG, on sta
 # <MODE> (only those kinds: the DaemonSets keep the image a private overlay
 # set), the application's migMode in the policy parameters (the live
 # equivalent of deploy/overlays/dev-dynamic), a restart of the three driver
-# DaemonSets, then a wait until every GPUPool's status.migMode is MODE (or
-# None: whole GPUs only) with MIGModeMismatch False. That wait is the guard:
-# the e2e tests never skip on the wrong mode, they fail.
+# DaemonSets, then a wait until every GPUPool of the install pool list (the
+# policy parameter pools) has status.migMode MODE (or None: whole GPUs only)
+# with MIGModeMismatch False, and at least one is at MODE. That wait is the
+# guard: the e2e tests never skip on the wrong mode, they fail.
 SIM_NAMESPACE ?= dra-sim-driver
 APP_NAMESPACE ?= opengpuaas
 SIM_MODE_TIMEOUT ?= 300
@@ -255,6 +258,13 @@ OC ?= oc
 SIM_KINDS_AWK = /^---$$/ { if (keep) printf "---\n%s", doc; doc = ""; keep = 0; next } \
 	{ doc = doc $$0 "\n" } /^kind: (ConfigMap|DeviceClass)$$/ { keep = 1 } \
 	END { if (keep) printf "---\n%s", doc }
+# Reads name=migMode/MIGModeMismatch lines; prints what keeps the pools of
+# the list pools (comma-separated) from mode w: one off w and None, or not
+# False, missing, or none at w. The controller writes no MIG status for a
+# GPUPool outside the list (the labs keep their own install's A100 pool).
+SIM_POOLS_AWK = BEGIN { n = split(pools, p, ","); for (i = 1; i <= n; i++) { gsub(/ /, "", p[i]); if (p[i] != "") need[p[i]] = 1 } } \
+	NF && ($$1 in need) { seen[$$1] = 1; if ($$2 == w) hit = 1; if (($$2 != w && $$2 != "None") || $$3 != "False") print } \
+	END { for (q in need) if (!(q in seen)) print q "=missing"; if (!hit) print "no listed pool at " w }
 .PHONY: sim-mode
 sim-mode: ## Switch the development cluster to MODE=static|dynamic (simulated driver and migMode), and wait for the GPUPools.
 	@case "$(MODE)" in static) want=Static; ack=false ;; dynamic) want=Dynamic; ack=true ;; \
@@ -266,12 +276,13 @@ sim-mode: ## Switch the development cluster to MODE=static|dynamic (simulated dr
 	for d in a b c; do \
 		$(OC) -n $(SIM_NAMESPACE) rollout status ds/dra-sim-driver-$$d --timeout=$(SIM_MODE_TIMEOUT)s || exit 1; \
 	done; \
+	pools="$$($(OC) -n $(APP_NAMESPACE) get configmap opengpuaas-policy-params -o jsonpath='{.data.pools}')" || exit 1; \
 	end=$$(( $$(date +%s) + $(SIM_MODE_TIMEOUT) )); \
 	while :; do \
 		got="$$($(OC) get gpupools.opengpuaas.io -o jsonpath='{range .items[*]}{.metadata.name}={.status.migMode}/{.status.conditions[?(@.type=="MIGModeMismatch")].status}{" "}{end}')"; \
-		bad="$$(printf '%s\n' $$got | awk -F'[=/]' -v w="$$want" 'NF && (($$2 != w && $$2 != "None") || $$3 != "False")')"; \
-		if [ -n "$$got" ] && [ -z "$$bad" ]; then echo "MIG mode $$want: $$got"; break; fi; \
-		if [ "$$(date +%s)" -ge "$$end" ]; then echo "GPUPools not on $$want after $(SIM_MODE_TIMEOUT)s: $$got"; exit 1; fi; \
+		bad="$$(printf '%s\n' $$got | awk -F'[=/]' -v w="$$want" -v pools="$$pools" '$(SIM_POOLS_AWK)')"; \
+		if [ -z "$$bad" ]; then echo "MIG mode $$want: $$got"; break; fi; \
+		if [ "$$(date +%s)" -ge "$$end" ]; then echo "GPUPools not on $$want after $(SIM_MODE_TIMEOUT)s: $$got; pool list $$pools:" $$bad; exit 1; fi; \
 		sleep 5; \
 	done
 

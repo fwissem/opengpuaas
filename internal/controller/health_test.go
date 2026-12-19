@@ -343,7 +343,7 @@ func TestPlaceWholeCardsExcludesUnhealthy(t *testing.T) {
 func TestMarkingTooLargeNamesUnhealthyCards(t *testing.T) {
 	r := &GPUReservationReconciler{recorder: record.NewFakeRecorder(4)}
 	ga := &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"}}
-	r.markingTooLarge(ga, testPoolB, 3, 150, 0)
+	r.markingTooLarge(ga, testPoolB, 3, 150, 0, 0)
 	want := "pool " + testPoolB + " has too many cards to rule out in one claim selector: 3 reserved for whole-card use and 150 unhealthy; " +
 		"shorten the whole-card list or have the unhealthy cards repaired"
 	if c := reservedCondition(ga); c == nil || c.Message != want {

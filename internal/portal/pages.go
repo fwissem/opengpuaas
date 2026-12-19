@@ -63,6 +63,7 @@ type pageData struct {
 	AdminD       *adminTeamPage
 	AdminS       *adminSettingsPage
 	AdminM       *migSwitchPage
+	AdminN       *nodeSwitchPage
 	AdminL       *adminApprovalsPage
 	AdminPast    *adminPastPage
 	AdminO       *adminOverviewPage
@@ -196,7 +197,7 @@ func parsePages(files fs.FS) (map[string]*template.Template, error) {
 	names := []string{
 		"inventory", "namespaces", "assign", "message", "confirm", "confirm_change", "admin", "admin_pools",
 		"admin_teams_namespaces", "admin_team", "admin_settings", "admin_approvals", "relogin", "signout",
-		"help", "billing", "admin_usage", "admin_guide", "admin_past", "admin_settings_mig", "admin_home",
+		"help", "billing", "admin_usage", "admin_guide", "admin_past", "admin_settings_mig", "admin_home", "admin_node",
 	}
 	for _, name := range names {
 		t, err := template.New(name).Funcs(pageFuncs).ParseFS(files, "base.html", name+".html")
@@ -249,10 +250,11 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 
 // inventoryView returns the view, or writes the error response. The page
 // after a save that changed a pool or a team (its flash, round 8) reads
-// fresh: the Approvals row shows the limit just saved, not the cache's.
+// fresh: the Approvals row shows the limit just saved, not the cache's; a
+// node switch, the node's new label.
 func (s *Server) inventoryView(w http.ResponseWriter, r *http.Request) (*InventoryView, bool) {
 	refresh := r.URL.Query().Get("refresh") != ""
-	if c, err := r.Cookie(flashCookie); err == nil && (c.Value == "pool-saved" || c.Value == "team-saved") {
+	if c, err := r.Cookie(flashCookie); err == nil && slices.Contains([]string{"pool-saved", "team-saved", "node-off", "node-on"}, c.Value) {
 		refresh = true
 	}
 	v, err := s.inventory.View(r.Context(), refresh)
@@ -485,6 +487,12 @@ var flashTexts = map[string]string{
 	// The MIG switch of the Settings page.
 	"mig-dynamic": "MIG mode set to Dynamic. The operator applies it within seconds; the driver's Dynamic MIG setting (an alpha feature gate) is still yours to change.",
 	"mig-static":  "MIG mode set to Static. The operator applies it within seconds; the driver's Dynamic MIG setting (an alpha feature gate) is still yours to change.",
+
+	// The node switch of Pools and cards (decision 91).
+	// What happens to the node's GPU setup depends on the setting
+	// switchGPUStack: its card below says it (W22 section 6).
+	"node-off": "Node taken out of OpenGPUaaS. Its reservations run to their end; its card below shows its GPU setup.",
+	"node-on":  "Node brought back to OpenGPUaaS. Its card below shows when it rejoins its pools.",
 }
 
 // flashLink is the link a toast ends with: where to do what it names.
@@ -495,6 +503,7 @@ type flashLink struct{ Href, Text string }
 var flashLinks = map[string]flashLink{
 	"mig-dynamic": {"/admin/guide#change-the-mig-mode", "How to change it"},
 	"mig-static":  {"/admin/guide#change-the-mig-mode", "How to change it"},
+	"node-off":    {guideNodes, "How to use it"},
 }
 
 // redirectDone redirects to the page to after a successful write and has that

@@ -5,6 +5,67 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+// LabelManaged is the Node label that takes a whole node out of OpenGPUaaS
+// (feature F13): with the value LabelManagedFalse the node leaves every
+// pool, no reservation is placed on it and the admission policy
+// unmanaged-node-claims refuses an allocation of a pool's claim on it.
+// Absent or any other value: the node is managed. It is the one source of
+// truth; Git or the portal (with the administrator's own token) writes it.
+const (
+	LabelManaged      = "opengpuaas.io/managed"
+	LabelManagedFalse = "false"
+)
+
+// The Node keys of the GPU stack switch (F13 part 3, decision 90), on the
+// classic route. The controller writes them, and only them, on a node
+// outside OpenGPUaaS or coming back (policy gpu-stack-node-writes).
+const (
+	// LabelGPUStack=GPUStackWhole takes the NVIDIA DRA driver's kubelet
+	// plugin off the node: its DaemonSet is installed with the node affinity
+	// opengpuaas.io/gpu-stack NotIn [whole].
+	LabelGPUStack = "opengpuaas.io/gpu-stack"
+	GPUStackWhole = "whole"
+	// AnnotationSavedMIGConfig holds the node's nvidia.com/mig.config before
+	// the switch ("" when it had none), restored when the node comes back.
+	AnnotationSavedMIGConfig = "opengpuaas.io/saved-mig-config"
+	// The GPU Operator's labels: the MIG layout MIG Manager cuts, its
+	// result, and whether the device plugin runs on the node.
+	LabelMIGConfig        = "nvidia.com/mig.config"
+	LabelMIGConfigState   = "nvidia.com/mig.config.state"
+	LabelDevicePlugin     = "nvidia.com/gpu.deploy.device-plugin"
+	MIGConfigAllDisabled  = "all-disabled"
+	MIGConfigStateSuccess = "success"
+	MIGConfigStateFailed  = "failed"
+)
+
+// GPUStackStep is where the GPU stack switch of a node outside OpenGPUaaS,
+// or coming back, stands (decision 90).
+// +kubebuilder:validation:Enum=DRAPluginOff;MIGOff;DevicePluginOn;WholeCards;DevicePluginOff;MIGRestore;DRAPluginOn
+type GPUStackStep string
+
+const (
+	// GPUStackDRAPluginOff: label opengpuaas.io/gpu-stack=whole, waiting
+	// until no slice of a pool's driver names the node.
+	GPUStackDRAPluginOff GPUStackStep = "DRAPluginOff"
+	// GPUStackMIGOff: nvidia.com/mig.config=all-disabled (the layout saved),
+	// waiting for nvidia.com/mig.config.state=success.
+	GPUStackMIGOff GPUStackStep = "MIGOff"
+	// GPUStackDevicePluginOn: nvidia.com/gpu.deploy.device-plugin=true,
+	// waiting until the node advertises nvidia.com/gpu.
+	GPUStackDevicePluginOn GPUStackStep = "DevicePluginOn"
+	// GPUStackWholeCards: done, the node offers whole cards.
+	GPUStackWholeCards GPUStackStep = "WholeCards"
+	// GPUStackDevicePluginOff: back, the device plugin off, waiting until
+	// the node advertises no nvidia.com/gpu or nvidia.com/mig-*.
+	GPUStackDevicePluginOff GPUStackStep = "DevicePluginOff"
+	// GPUStackMIGRestore: back, the saved layout set again, waiting for
+	// nvidia.com/mig.config.state=success.
+	GPUStackMIGRestore GPUStackStep = "MIGRestore"
+	// GPUStackDRAPluginOn: back, the label opengpuaas.io/gpu-stack removed,
+	// waiting until a slice of a pool's driver names the node again.
+	GPUStackDRAPluginOn GPUStackStep = "DRAPluginOn"
+)
+
 // Condition types of a GPUPool.
 const (
 	// PoolConditionDeviceClassFound is true while the pool's DeviceClass exists.
@@ -194,6 +255,66 @@ type CardMaintenance struct {
 	From metav1.Time `json:"from"`
 }
 
+// UnmanagedNodePhase is where a node stands in leaving OpenGPUaaS or coming
+// back (F13).
+// +kubebuilder:validation:Enum=Draining;Unmanaged;Returning
+type UnmanagedNodePhase string
+
+const (
+	// NodePhaseDraining: labelled outside, reservations of OpenGPUaaS still
+	// hold a device there; they run to their end.
+	NodePhaseDraining UnmanagedNodePhase = "Draining"
+	// NodePhaseUnmanaged: labelled outside and no reservation left: ready for
+	// the whole-card GPU stack.
+	NodePhaseUnmanaged UnmanagedNodePhase = "Unmanaged"
+	// NodePhaseReturning: back to managed while pods on the node still
+	// request a device-plugin GPU; the node leaves the list once none is left.
+	NodePhaseReturning UnmanagedNodePhase = "Returning"
+)
+
+// UnmanagedNodeStatus is a node outside OpenGPUaaS, or coming back, and its
+// phase. When a figure cannot be read the phase stays as last published.
+type UnmanagedNodeStatus struct {
+	// Node is the node's name.
+	// +kubebuilder:validation:MaxLength=253
+	Node string `json:"node"`
+	// Phase: Draining, Unmanaged or Returning.
+	Phase UnmanagedNodePhase `json:"phase"`
+	// Reservations is, while Draining, the number of holders of a device on
+	// the node: reservations holding one, and allocated claims there (one
+	// count per reservation and its claim).
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	Reservations int32 `json:"reservations,omitempty"`
+	// LastEnd is, while Draining, when the last of them ends; absent when
+	// one never ends (an active Lifetime) or has no known end (a claim whose
+	// reservation is gone). It may be past while the last are being
+	// released (Releasing, Expired).
+	// +optional
+	LastEnd *metav1.Time `json:"lastEnd,omitempty"`
+	// GPUPods is, while Returning, the number of pods on the node that
+	// request a device-plugin GPU: nvidia.com/gpu, nvidia.com/gpu.shared or
+	// nvidia.com/mig-* (limits or requests, any namespace). Which pods is not
+	// published here: a reader lists them with its own rights.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	GPUPods int32 `json:"gpuPods,omitempty"`
+	// GPUStack is the step of the node's switch to whole cards or back (the
+	// setting switchGPUStack, decision 90); for a node the switch touched it
+	// stays, read only, while the switch is off or waits (GPUStackMessage
+	// says why); absent for a node it never touched.
+	// +optional
+	GPUStack GPUStackStep `json:"gpuStack,omitempty"`
+	// GPUStackMessage says why the step does not go on: a step that waits
+	// longer than its bound, MIG Manager's failure or silence, a claim still
+	// allocated on the node, a write refused, a step shown read only (the
+	// switch off, pods using a device-plugin GPU, a pool still Draining), MIG
+	// devices or devices of another layout. Absent while all goes well.
+	// +optional
+	// +kubebuilder:validation:MaxLength=1024
+	GPUStackMessage string `json:"gpuStackMessage,omitempty"`
+}
+
 // CardMaintenanceStatus is a card of spec.maintenance that the pool has,
 // with the reservations still running on it then: the teams to warn.
 type CardMaintenanceStatus struct {
@@ -341,6 +462,14 @@ type GPUPoolStatus struct {
 	// +listType=atomic
 	// +kubebuilder:validation:MaxItems=64
 	Maintenance []CardMaintenanceStatus `json:"maintenance,omitempty"`
+
+	// UnmanagedNodes are the nodes of the pool's cards that are outside
+	// OpenGPUaaS (label opengpuaas.io/managed=false, F13) or coming back from
+	// it, sorted by node, with their phase. The controller writes it alone.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=256
+	UnmanagedNodes []UnmanagedNodeStatus `json:"unmanagedNodes,omitempty"`
 
 	// Conditions: DeviceClassFound, SlicesSeen, Listed, SharingSafe,
 	// MIGModeMismatch, PricingApplied, CardsHealthy.

@@ -235,6 +235,29 @@ func (p *SizesPublisher) syncGPUPools(ctx context.Context, list []v1alpha1.GPUPo
 		have[list[i].Name] = &list[i]
 	}
 	var errs []error
+	// The pods of a node coming back, read once per pass for every pool.
+	podsOn := map[string][]string{}
+	gpuPods := func(node string) ([]string, error) {
+		if pods, ok := podsOn[node]; ok {
+			return pods, nil
+		}
+		pods, err := gpuPodsOn(ctx, p.nodeReader, node)
+		if err == nil {
+			podsOn[node] = pods
+		}
+		return pods, err
+	}
+	// The nodes outside OpenGPUaaS of every pool first: the GPU stack switch
+	// acts on a node only when every pool agrees (decision 90).
+	entries := map[string][]v1alpha1.UnmanagedNodeStatus{}
+	stored := map[string][]v1alpha1.UnmanagedNodeStatus{}
+	for _, name := range p.pools {
+		if obj := have[name]; obj != nil {
+			entries[name] = p.unmanagedNodeStatus(ctx, obj, invs[name], gpuPods)
+			stored[name] = obj.Status.UnmanagedNodes
+		}
+	}
+	stacks := p.switchGPUStacks(ctx, entries, stored, invs, gpuPods)
 	// The setting is read once per pass, and only when a pool is missing.
 	var newDefault, known, read bool
 	for _, name := range p.pools {
@@ -285,6 +308,11 @@ func (p *SizesPublisher) syncGPUPools(ctx context.Context, list []v1alpha1.GPUPo
 		if computed {
 			st.Maintenance = maintenanceStatus(obj, invs[name], p.reservations, p.now())
 		}
+		list, ok := entries[name]
+		if !ok { // created in this pass
+			list = p.unmanagedNodeStatus(ctx, obj, invs[name], gpuPods)
+		}
+		st.UnmanagedNodes = withGPUStack(list, obj.Status.UnmanagedNodes, stacks)
 		setting := inventory.ModeUnknown // no source: the condition is left as stored
 		if p.migMode != nil {
 			setting = p.migMode()
@@ -425,10 +453,38 @@ func parsedWeight(s string) *billing.Weight {
 	return nil
 }
 
+// maxUnmanagedNodes bounds status.unmanagedNodes (the CRD's MaxItems).
+const maxUnmanagedNodes = 256
+
+// unmanagedNodeStatus is status.unmanagedNodes of obj (F13) from this pass's
+// labels, reservations, claims and every pool's cards outside, and the
+// pool's inventory (nil: none); see pools.UnmanagedNodes. A node whose pods
+// cannot be read keeps its phase, logged.
+func (p *SizesPublisher) unmanagedNodeStatus(ctx context.Context, obj *v1alpha1.GPUPool, inv *inventory.Pool,
+	gpuPods func(string) ([]string, error)) []v1alpha1.UnmanagedNodeStatus {
+	f := pools.NodeFacts{Pool: obj.Name, Stored: obj.Status.UnmanagedNodes, Unmanaged: p.unmanaged,
+		PoolCards: p.outsideCards, Claims: p.claimNodes,
+		Reservations: p.reservations, ReservationsKnown: p.reservationsKnown, GPUPods: gpuPods}
+	if inv != nil {
+		f.Cards = inv.Unmanaged
+	}
+	out, err := pools.UnmanagedNodes(f)
+	if err != nil {
+		logf.FromContext(ctx).Error(err, "nodes coming back to OpenGPUaaS keep their published phase this time", "pool", obj.Name)
+	}
+	if len(out) > maxUnmanagedNodes {
+		logf.FromContext(ctx).Info("more nodes outside OpenGPUaaS than status.unmanagedNodes holds; the last by name are not published",
+			"pool", obj.Name, "nodes", len(out), "published", maxUnmanagedNodes)
+		out = out[:maxUnmanagedNodes]
+	}
+	return out
+}
+
 // writePoolStatus patches the status of obj to want, unless it already is.
 // A change of the applied pricing is written under the optimistic lock: a
 // run from a cache that has not seen the last write must not move a first
-// sighting later.
+// sighting later. So is a change of status.unmanagedNodes, the only memory
+// that a node was outside (it decides Returning; review C4, E18).
 func (p *SizesPublisher) writePoolStatus(ctx context.Context, obj *v1alpha1.GPUPool, want v1alpha1.GPUPoolStatus) error {
 	if equality.Semantic.DeepEqual(obj.Status, want) {
 		return nil
@@ -436,7 +492,8 @@ func (p *SizesPublisher) writePoolStatus(ctx context.Context, obj *v1alpha1.GPUP
 	upd := obj.DeepCopy()
 	upd.Status = want
 	patch := client.MergeFrom(obj)
-	if !equality.Semantic.DeepEqual(obj.Status.AppliedPricing, want.AppliedPricing) {
+	if !equality.Semantic.DeepEqual(obj.Status.AppliedPricing, want.AppliedPricing) ||
+		!equality.Semantic.DeepEqual(obj.Status.UnmanagedNodes, want.UnmanagedNodes) {
 		patch = client.MergeFromWithOptions(obj, client.MergeFromWithOptimisticLock{})
 	}
 	if err := p.writer.Status().Patch(ctx, upd, patch); err != nil {

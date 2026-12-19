@@ -169,6 +169,9 @@ type Server struct {
 	// installObject reads and writes the OpenGPUaaS with an administrator's
 	// own token (the MIG switch of the Settings page); nil writes nothing.
 	installObject InstallObjectClient
+	// nodes reads and labels the GPU nodes with an administrator's own token
+	// (the node switch of Pools and cards); nil writes nothing.
+	nodes NodeClient
 	// clusterVersion reads the cluster's Kubernetes version (the MIG switch).
 	clusterVersion ClusterVersion
 	now            func() time.Time
@@ -237,6 +240,7 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		routeAdminSettings:        s.handleAdminSettingsPage,
 		routeAdminSettingsPreview: s.handleAdminSettingsPreview,
 		routeAdminSettingsMIG:     s.handleAdminSettingsMIGConfirm,
+		routeAdminNode:            s.handleAdminNodeConfirm,
 		routeAdminApprovals:       s.handleAdminApprovalsPage,
 		routeAdminLifetime:        s.handleAdminLifetimeConfirm,
 		routeAdminNamespaces:      redirectTo(routeAdminTeamsNamespaces + "#namespaces"),
@@ -293,6 +297,10 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		// The Settings page's MIG switch: the OpenGPUaaS's spec.mig, written
 		// with the administrator's own token (decision 35).
 		http.MethodPost + " " + routeAdminSettingsMIG: s.mutatingAdmin(s.handleAdminSettingsMIG),
+		// The node switch of Pools and cards: the node label
+		// opengpuaas.io/managed, written with the administrator's own token
+		// (decision 91).
+		http.MethodPost + " " + routeAdminNode: s.mutatingAdmin(s.handleAdminNodeSwitch),
 	}
 	return s, nil
 }

@@ -147,11 +147,14 @@ type Settings struct {
 	// MaintenanceWebhookSecret is spec.maintenanceWebhook.secret, mounted
 	// into the controller (decision 87); empty: no webhook.
 	MaintenanceWebhookSecret string
-	ControllerResources      *corev1.ResourceRequirements
-	PortalResources          *corev1.ResourceRequirements
-	ProxyResources           *corev1.ResourceRequirements
-	NodeSelector             map[string]string
-	Tolerations              []corev1.Toleration
+	// SwitchGPUStack is spec.unmanagedNodes.switchGPUStack, the params key
+	// switchGPUStack read live by the controller (decision 90).
+	SwitchGPUStack      bool
+	ControllerResources *corev1.ResourceRequirements
+	PortalResources     *corev1.ResourceRequirements
+	ProxyResources      *corev1.ResourceRequirements
+	NodeSelector        map[string]string
+	Tolerations         []corev1.Toleration
 	// AllocationPodTolerationKeys are the taint keys the allocation pod
 	// tolerates: --allocation-pod-tolerations and the policy literal
 	// allocationPodTolerationKeys.
@@ -206,6 +209,7 @@ func FromSpec(spec v1alpha1.OpenGPUaaSSpec, images Images) Settings {
 		SessionSecret:            or(spec.Secrets.Session, DefaultSessionSecret),
 		OAuthClientSecret:        or(spec.Secrets.OAuthClient, DefaultOAuthClientSecret),
 		MaintenanceWebhookSecret: spec.MaintenanceWebhook.Secret,
+		SwitchGPUStack:           spec.UnmanagedNodes.SwitchGPUStack,
 		ControllerResources:      spec.Resources.Controller,
 		PortalResources:          spec.Resources.Portal,
 		ProxyResources:           spec.Resources.Proxy,

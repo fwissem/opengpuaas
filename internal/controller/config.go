@@ -496,6 +496,9 @@ func CacheOptions(params types.NamespacedName, poolNames []string) cache.Options
 		// The reservation quotas only (decision 70): the ClusterRole lists
 		// and watches resourcequotas by that name only.
 		&corev1.ResourceQuota{}: {Field: fields.OneTermEqualSelector("metadata.name", ReservationQuotaName)},
+		// The metadata of the nodes outside OpenGPUaaS only (F13), which the
+		// publisher watches; other Node reads go to the API server.
+		unmanagedNodeMetadata(): {Label: labels.SelectorFromSet(labels.Set{v1alpha1.LabelManaged: v1alpha1.LabelManagedFalse})},
 	}
 	if params.Name != "" {
 		// The one parameter ConfigMap, for the team publisher: the controller's
