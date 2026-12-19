@@ -19,7 +19,7 @@ import (
 // the manager that owns the field at path (managedFields keys such as
 // "f:metadata", "f:labels", "f:<label key>") to any field it owns; false
 // when no manager owns it. A time the controller stamped compares with it:
-// both are cluster clocks, unlike this machine's (gate f13int-3).
+// both are cluster clocks, unlike this machine's.
 func fieldSetAt(obj metav1.Object, path ...string) (time.Time, bool) {
 	for _, e := range obj.GetManagedFields() {
 		var node any

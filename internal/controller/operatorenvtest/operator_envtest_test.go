@@ -1155,11 +1155,13 @@ func testInstall(t *testing.T) {
 	// decision 54's gpureservation-orphan-delete, decision 68's
 	// gpureservation-ended-claim, decision 69's claim-label-protection and
 	// decision 70's controller-restrictions-quotas, decision 79's
-	// gpureservation-static-policy), the write protection and decision 84's
-	// operator-restrictions-secrets; one binding more, decision 79's
+	// gpureservation-static-policy, decision 88's unmanaged-node-claims,
+	// decision 90's gpu-stack-node-writes, managed-label-protection and
+	// managed-node-delete-protection), the write protection and decision
+	// 84's operator-restrictions-secrets; one binding more, decision 79's
 	// gpureservation-policy-updates.
-	if len(vaps.Items) != 24 || len(bindings.Items) != 25 {
-		t.Errorf("%d policies and %d bindings, want 24 policies (22, the write protection and %s) and 25 bindings (one more for gpureservation-policy)", len(vaps.Items), len(bindings.Items), operator.SecretRestrictionPolicy)
+	if len(vaps.Items) != 28 || len(bindings.Items) != 29 {
+		t.Errorf("%d policies and %d bindings, want 28 policies (26, the write protection and %s) and 29 bindings (one more for gpureservation-policy)", len(vaps.Items), len(bindings.Items), operator.SecretRestrictionPolicy)
 	}
 	for _, b := range bindings.Items {
 		if !operator.IsManaged(b.Labels) {

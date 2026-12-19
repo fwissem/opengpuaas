@@ -754,3 +754,66 @@ func TestWholeCardsNeedAWholeDevice(t *testing.T) {
 		t.Errorf("a single sized device: WholeCardMemory = %s, %v; Whole %v", m.String(), ok, single.Cards[0].Whole())
 	}
 }
+
+// TestBuildUnmanagedNodes: a node outside OpenGPUaaS (Options.UnmanagedNodes,
+// the label opengpuaas.io/managed=false) leaves the pool. Its cards are in
+// neither the cards nor the sizes, so the pool's capacity and placement
+// ignore them, and an allocation on it counts nowhere; they are listed apart
+// (Pool.Unmanaged) so that claims can rule them out.
+func TestBuildUnmanagedNodes(t *testing.T) {
+	t.Parallel()
+	sl := append(simCards(2, 4), onNode(simCards(1, 4), "node-b")...)
+	unmanaged := opts
+	unmanaged.UnmanagedNodes = map[string]bool{"node-b": true}
+	p, err := Build(context.Background(), simClass(), driver, sl, append(allocated("gpu-0-partition-0"),
+		allocatedOn("b", driver, "node-b", "gpu-0-partition-1")), unmanaged)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if got, want := sizes(p), "20Gi:7/8 80Gi:1/2"; got != want {
+		t.Errorf("sizes = %s, want %s (node-b left out)", got, want)
+	}
+	var ids []string
+	for _, c := range p.Cards {
+		ids = append(ids, c.ID)
+	}
+	if want := []string{node + "/gpu-0-counters", node + "/gpu-1-counters"}; !slices.Equal(ids, want) {
+		t.Errorf("cards = %v, want %v", ids, want)
+	}
+	if best, most := p.WholeCards(); best != 1 || most != 2 {
+		t.Errorf("WholeCards() = %d, %d, want 1, 2", best, most)
+	}
+	if len(p.Unmanaged) != 1 || p.Unmanaged[0].Node != "node-b" || p.Unmanaged[0].Attribute != "GPU-0" ||
+		!p.Unmanaged[0].Unmanaged || !p.Unmanaged[0].Offers(q("20Gi")) {
+		t.Errorf("unmanaged cards = %+v, want the card GPU-0 of node-b, marked, offering 20Gi", p.Unmanaged)
+	}
+
+	// Every node managed: the pool is the same as without the option.
+	all := build(t, simClass(), sl, nil)
+	if got, want := sizes(all), "20Gi:12/12 80Gi:3/3"; got != want || len(all.Unmanaged) != 0 {
+		t.Errorf("without unmanaged nodes: sizes = %s, unmanaged = %d; want %s, 0", got, len(all.Unmanaged), want)
+	}
+}
+
+// TestBuildUnmanagedNodeLeavesModeAndSharing (decision 88, review L2): a
+// node outside OpenGPUaaS that publishes another layout (dynamic MIG beside a
+// static pool, as while its GPU stack is switched) or a device that allows
+// several allocations changes neither the pool's mode nor its sharing facts.
+func TestBuildUnmanagedNodeLeavesModeAndSharing(t *testing.T) {
+	t.Parallel()
+	outside := onNode(simCards(1, 4), "node-b")
+	outside[1].Spec.Devices[0].AllowMultipleAllocations = ptr.To(true)
+	sl := append(staticCards(), outside...)
+	if p := buildStatic(t, sl, nil, opts); p.Mode != ModeMixed || p.SharedDevices != 1 {
+		t.Fatalf("every node managed: mode %s, shared %d; want Mixed, 1 (the test's premise)", p.Mode, p.SharedDevices)
+	}
+	o := opts
+	o.UnmanagedNodes = map[string]bool{"node-b": true}
+	p := buildStatic(t, sl, nil, o)
+	if p.Mode != ModeStatic || p.SharedDevices != 0 {
+		t.Errorf("node-b outside: mode %s, shared %d; want Static, 0", p.Mode, p.SharedDevices)
+	}
+	if got, want := sizes(p), "20Gi:6/6 40Gi:1/1"; got != want {
+		t.Errorf("sizes = %s, want %s", got, want)
+	}
+}

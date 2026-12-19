@@ -182,6 +182,9 @@ func run(cfg portal.Config, logger *slog.Logger) error {
 	// which needs no right.
 	srv.SetInstallObjectClient(portal.UserInstallObjectClient(restCfg))
 	srv.SetClusterVersion(portal.DiscoveryClusterVersion(restCfg))
+	// And the node switch of Pools and cards (decision 91): the node label,
+	// and the reads of a node's whole GPUs and of the pods that use them.
+	srv.SetNodeClient(portal.UserNodeClient(restCfg))
 
 	var certs, metricsCerts *certwatcher.CertWatcher
 	if cfg.TLSCertFile != "" {

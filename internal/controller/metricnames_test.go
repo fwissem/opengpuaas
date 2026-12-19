@@ -25,7 +25,7 @@ func TestMetricNames(t *testing.T) {
 		billingHoldNotRecorded, billingStoreUnwritable, billingLedgerReady, billingUpdateErrors,
 		billingMetrics, billingRecordWrites, billingWriteFailures, billingRecordsRetired, billingOrphansClosed, billingSplitsExhausted,
 		requestsRejectedByPool, requestsWaited, demandMetrics, waitlistMetrics, historyWrites, historyBytes, reconcileConflicts,
-		policyParamsPresent}
+		policyParamsPresent, unmanagedNodesReadFailures}
 	collectors = append(collectors, notify.Collectors()...)
 	var want []string
 	for _, c := range collectors {

@@ -63,6 +63,10 @@ type invReader struct {
 	lists    int
 	// sliceLists counts the lists of ResourceSlices: one per build.
 	sliceLists int
+	// unmanaged are the nodes labelled opengpuaas.io/managed=false, which
+	// a list of node metadata returns; nodesErr fails that list only.
+	unmanaged []string
+	nodesErr  error
 }
 
 func (f *invReader) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
@@ -114,6 +118,15 @@ func (f *invReader) List(_ context.Context, list client.ObjectList, _ ...client.
 		}
 	case *corev1.NamespaceList:
 		return nil
+	case *metav1.PartialObjectMetadataList:
+		if f.nodesErr != nil {
+			return f.nodesErr
+		}
+		l.Items = nil
+		for _, n := range f.unmanaged {
+			l.Items = append(l.Items, metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: n,
+				Labels: map[string]string{v1alpha1.LabelManaged: v1alpha1.LabelManagedFalse}}})
+		}
 	default:
 		return fmt.Errorf("unexpected list of %T", list)
 	}

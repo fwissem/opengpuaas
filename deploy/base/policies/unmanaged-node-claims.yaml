@@ -1,0 +1,85 @@
+# Nodes outside OpenGPUaaS (feature F13, docs/architecture.md, section 9). A
+# node labelled opengpuaas.io/managed=false has left every pool: the
+# controller places nothing there (its claims rule the node's cards out) and
+# the portal shows none of its cards. This policy is the last line: it
+# refuses the allocation of a GPU claim on such a node, whoever writes it (in
+# practice the scheduler, writing status.allocation).
+#
+# The claims judged are those labelled app.kubernetes.io/part-of=opengpuaas,
+# which only the controller may set (claim-label-protection): the
+# objectSelector does the cheap filtering, so no other claim, and no pod or
+# other object, ever reaches the policy. Only the write that allocates is
+# judged (match condition): the old claim had no allocation, the new one
+# has. Every other write passes, so a claim allocated on a node before the
+# node left keeps working (its consumers come and go while the node drains)
+# and its release is never blocked.
+#
+# The parameters are the Nodes labelled opengpuaas.io/managed=false
+# (paramKind Node, a label selector in the binding): the API server
+# evaluates the policy once per such node, through its own informer, and
+# with none, parameterNotFoundAction Allow admits everything. An allocation
+# names its node in nodeSelector, as Kubernetes writes it for a node-local
+# resource pool (matchFields metadata.name In [node]); an allocation without
+# a node (devices published for several nodes) is not this policy's
+# business.
+#
+# failurePolicy Ignore, as gpureservation-ended-claim: the API server
+# fetches the parameters before the match condition, so with Fail a
+# parameter it cannot read would refuse every status write of every GPU
+# claim (the reservedFor entries of the pods that use them). An error lets
+# the allocation through; the controller's claims still rule the node's
+# cards out. Keep the expressions simple: envtest (Kubernetes 1.36) may miss
+# a type-checking warning the lab's OpenShift (Kubernetes 1.35) reports, so
+# the lab gate must type-check this policy.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: unmanaged-node-claims
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  failurePolicy: Ignore
+  paramKind:
+    apiVersion: v1
+    kind: Node
+  matchConstraints:
+    matchPolicy: Equivalent
+    objectSelector:
+      matchLabels:
+        app.kubernetes.io/part-of: opengpuaas
+    resourceRules:
+      - apiGroups: ["resource.k8s.io"]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["resourceclaims/status"]
+  matchConditions:
+    - name: allocates
+      expression: >-
+        has(object.status) && has(object.status.allocation) &&
+        !(has(oldObject.status) && has(oldObject.status.allocation))
+  validations:
+    - expression: >-
+        !has(object.status.allocation.nodeSelector) ||
+        !object.status.allocation.nodeSelector.nodeSelectorTerms.exists(t,
+          has(t.matchFields) && t.matchFields.exists(f,
+            f.key == "metadata.name" && has(f.values) && params.metadata.name in f.values))
+      message: "the node is outside OpenGPUaaS (label opengpuaas.io/managed=false): no GPU reservation is placed on it"
+      messageExpression: >-
+        "node " + params.metadata.name +
+        " is outside OpenGPUaaS (label opengpuaas.io/managed=false): no GPU reservation is placed on it"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: unmanaged-node-claims
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  policyName: unmanaged-node-claims
+  validationActions: ["Deny"]
+  paramRef:
+    selector:
+      matchLabels:
+        opengpuaas.io/managed: "false"
+    parameterNotFoundAction: Allow

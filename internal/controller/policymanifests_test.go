@@ -56,6 +56,12 @@ var policySettings = map[string][]string{
 	"controller-restrictions-quotas":      {"controllerServiceAccount"},
 	// Decision 24: the three label keys a portal token may change.
 	"namespace-label-fence": fenceKeys,
+	"unmanaged-node-claims": nil,
+	// Decision 90: the GPU stack switch's node writes, and who may write
+	// opengpuaas.io/managed.
+	"gpu-stack-node-writes":          {"controllerServiceAccount"},
+	"managed-label-protection":       {"allowedServiceAccounts"},
+	"managed-node-delete-protection": nil,
 }
 
 // fenceKeys are the literal label keys of namespace-label-fence, each named
@@ -175,6 +181,8 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 		// The GPU Operator device plugin's names, refused in team
 		// namespaces by default (C3-1, decision 55).
 		"devicePluginResourceNames": `["nvidia.com/gpu", "nvidia.com/gpu.shared", "nvidia.com/mig-*"]`,
+		// No ServiceAccount may write opengpuaas.io/managed (decision 90).
+		"allowedServiceAccounts": "[]",
 	}
 	// The values the parameter ConfigMap must have.
 	param := map[string]string{
@@ -195,6 +203,8 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 		// The MIG mode (decision 26): Static, the default, unacknowledged.
 		inventory.ParamMIGMode:                          string(inventory.ModeStatic),
 		inventory.ParamMIGTechnologyPreviewAcknowledged: "false",
+		// The GPU stack switch (decision 90): off, the phases only published.
+		"switchGPUStack": "false", // pools.ParamSwitchGPUStack (pools is a list here)
 		// The service levels of the install: the level key and the three
 		// levels, each 72h by default and 720h at most.
 		teams.ParamLevelLabel: teams.DefaultLevelKey,
@@ -246,9 +256,9 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 					gotKind = o.Spec.ParamKind.Kind
 				}
 				paramKinds := map[string]string{"gpureservation-policy": "ConfigMap", "gpureservation-pool-policy": "GPUPool",
-					"gpureservation-team-policy": "GPUTeam", "gpureservation-ended-claim": "GPUReservation"}
+					"gpureservation-team-policy": "GPUTeam", "gpureservation-ended-claim": "GPUReservation", "unmanaged-node-claims": "Node"}
 				if want := paramKinds[o.Name]; gotKind != want {
-					t.Errorf("policy %s: paramKind %q, want %q; only the three GPUReservation policies and gpureservation-ended-claim take parameters", o.Name, gotKind, want)
+					t.Errorf("policy %s: paramKind %q, want %q; only the three GPUReservation policies, gpureservation-ended-claim and unmanaged-node-claims take parameters", o.Name, gotKind, want)
 				}
 				// The API server fetches a binding's parameters before the
 				// match conditions: a policy that reads them and matches more
@@ -281,6 +291,19 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 					if ref == nil || ref.Namespace != "" || ref.Name != "" || ref.Selector == nil ||
 						ref.ParameterNotFoundAction == nil || *ref.ParameterNotFoundAction != admissionregistrationv1.AllowAction {
 						t.Errorf("binding %s: paramRef %+v, want a selector, no name or namespace, parameterNotFoundAction Allow", o.Name, ref)
+					}
+				}
+				// unmanaged-node-claims reads the Nodes labelled managed=false
+				// only and admits everything with none: Deny, a name or another
+				// selector would refuse every GPU allocation (review L4).
+				if o.Name == "unmanaged-node-claims" {
+					ref := o.Spec.ParamRef
+					wantSel := map[string]string{v1alpha1.LabelManaged: v1alpha1.LabelManagedFalse}
+					if ref == nil || ref.Name != "" || ref.Namespace != "" || ref.Selector == nil ||
+						!maps.Equal(ref.Selector.MatchLabels, wantSel) || len(ref.Selector.MatchExpressions) != 0 ||
+						ref.ParameterNotFoundAction == nil || *ref.ParameterNotFoundAction != admissionregistrationv1.AllowAction {
+						t.Errorf("binding %s: paramRef %+v, want the selector %v only, no name or namespace, parameterNotFoundAction Allow",
+							o.Name, ref, wantSel)
 					}
 				}
 			case *corev1.ConfigMap:

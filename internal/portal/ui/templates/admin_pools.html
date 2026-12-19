@@ -36,6 +36,32 @@
   {{template "emptystate" (emptyState 3 "No GPU pool yet" "A cluster administrator adds the pools with their DeviceClasses; each shows here with its cards." "/admin/guide" "Open the guide")}}
   {{end}}
 </section>
+{{/* Decision 91: one switch per GPU node, which writes only its label opengpuaas.io/managed with your own rights, after a confirmation. */}}
+<section class="card" id="nodes">
+  <div class="card-title"><h2>Nodes</h2></div>
+  <p class="muted" id="nodes-intro">{{.NodesIntro}}</p>
+  {{$why := .NodesWhy}}{{with $why}}<p class="muted" id="nodes-why">{{.}}</p>{{end}}
+  {{if .Nodes}}
+  <ul class="node-list">
+    {{range .Nodes}}
+    <li class="node-row{{if .Phase}} node-outside{{end}}" id="node-{{.Name}}" data-reservations="{{.Reservations}}">
+      <div>
+        <p><strong>Node {{.Name}}</strong>{{if not .Phase}}<span class="muted">: {{.Line}}</span>{{end}}</p>
+        {{if .Phase}}{{with .Outside}}<p>{{.}}</p>{{end}}
+        <p><span class="label">{{withLocalTimes .Phase}}</span> <a href="/admin/guide#nodes-outside-opengpuaas">How to use it</a></p>{{end}}
+      </div>
+      {{if $why}}<span class="node-switch" role="switch" aria-checked="{{if .Managed}}true{{else}}false{{end}}" aria-disabled="true" aria-describedby="nodes-why" aria-label="Managed by OpenGPUaaS: node {{.Name}}">Managed by OpenGPUaaS</span>
+      {{else}}<form method="get" action="/admin/nodes/{{.Name}}/managed" class="inline-form">
+        <input type="hidden" name="managed" value="{{if .Managed}}false{{else}}true{{end}}">
+        <button type="submit" class="node-switch" role="switch" aria-checked="{{if .Managed}}true{{else}}false{{end}}" aria-label="Managed by OpenGPUaaS: node {{.Name}}">Managed by OpenGPUaaS</button>
+      </form>{{end}}
+    </li>
+    {{end}}
+  </ul>
+  {{else}}
+  <p class="muted">No GPU node found yet: the nodes show here once the driver publishes their cards.</p>
+  {{end}}
+</section>
 {{range .Rows}}
 <section class="card" id="pool-{{.Name}}">
   <div class="card-title">

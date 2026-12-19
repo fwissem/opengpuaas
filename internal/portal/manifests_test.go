@@ -976,6 +976,9 @@ func TestPortalRole(t *testing.T) {
 		"opengpuaas.io/gpupools": {"get", "list", "watch", "update"},
 		// The portal reads namespaces and writes none (step 5b).
 		"/namespaces": read,
+		// The nodes outside OpenGPUaaS leave the pools (F13): list by label,
+		// metadata only; never get, watch or a write.
+		"/nodes": {"list"},
 		// Admin view, /admin: the history, and the events of admin writes.
 		"/events":                                   {"list", "create"},
 		"authentication.k8s.io/tokenreviews":        {"create"},
@@ -1392,7 +1395,8 @@ func TestPortalHasNoInstallObjectRight(t *testing.T) {
 
 // TestLabelerRole checks the role scope target of decisions 24 and 35: the
 // ClusterRole opengpuaas-namespace-labeler grants exactly get and patch on
-// namespaces and on the install object OpenGPUaaS named cluster, and no
+// namespaces and on the install object OpenGPUaaS named cluster, and (decision
+// 91) get and patch on nodes and list on pods, and no
 // binding anywhere in deploy/base names it. It is the reference of the scope
 // role:opengpuaas-namespace-labeler:*, which narrows an administrator's own
 // token to what that user may already do; bound to a subject it would be a
@@ -1404,6 +1408,10 @@ func TestLabelerRole(t *testing.T) {
 	want := []rbacv1.PolicyRule{
 		{APIGroups: []string{""}, Resources: []string{"namespaces"}, Verbs: []string{"get", "patch"}},
 		{APIGroups: []string{"opengpuaas.io"}, Resources: []string{"opengpuaas"}, ResourceNames: []string{"cluster"}, Verbs: []string{"get", "patch"}},
+		// The node switch (decision 91): the label, a node's whole GPUs, the
+		// pods that use them.
+		{APIGroups: []string{""}, Resources: []string{"nodes"}, Verbs: []string{"get", "patch"}},
+		{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"list"}},
 	}
 	if role.Kind != "ClusterRole" || role.Name != auth.LabelerRole || role.AggregationRule != nil || !reflect.DeepEqual(role.Rules, want) {
 		t.Errorf("%s %s (aggregation %v) rules %+v, want ClusterRole %s with exactly %+v", role.Kind, role.Name, role.AggregationRule, role.Rules, auth.LabelerRole, want)

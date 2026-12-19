@@ -826,6 +826,83 @@ spec:
                 format: int32
                 minimum: 0
                 type: integer
+              unmanagedNodes:
+                description: |-
+                  UnmanagedNodes are the nodes of the pool's cards that are outside
+                  OpenGPUaaS (label opengpuaas.io/managed=false, F13) or coming back from
+                  it, sorted by node, with their phase. The controller writes it alone.
+                items:
+                  description: |-
+                    UnmanagedNodeStatus is a node outside OpenGPUaaS, or coming back, and its
+                    phase. When a figure cannot be read the phase stays as last published.
+                  properties:
+                    gpuPods:
+                      description: |-
+                        GPUPods is, while Returning, the number of pods on the node that
+                        request a device-plugin GPU: nvidia.com/gpu, nvidia.com/gpu.shared or
+                        nvidia.com/mig-* (limits or requests, any namespace). Which pods is not
+                        published here: a reader lists them with its own rights.
+                      format: int32
+                      minimum: 0
+                      type: integer
+                    gpuStack:
+                      description: |-
+                        GPUStack is the step of the node's switch to whole cards or back (the
+                        setting switchGPUStack, decision 90); for a node the switch touched it
+                        stays, read only, while the switch is off or waits (GPUStackMessage
+                        says why); absent for a node it never touched.
+                      enum:
+                      - DRAPluginOff
+                      - MIGOff
+                      - DevicePluginOn
+                      - WholeCards
+                      - DevicePluginOff
+                      - MIGRestore
+                      - DRAPluginOn
+                      type: string
+                    gpuStackMessage:
+                      description: |-
+                        GPUStackMessage says why the step does not go on: a step that waits
+                        longer than its bound, MIG Manager's failure or silence, a claim still
+                        allocated on the node, a write refused, a step shown read only (the
+                        switch off, pods using a device-plugin GPU, a pool still Draining), MIG
+                        devices or devices of another layout. Absent while all goes well.
+                      maxLength: 1024
+                      type: string
+                    lastEnd:
+                      description: |-
+                        LastEnd is, while Draining, when the last of them ends; absent when
+                        one never ends (an active Lifetime) or has no known end (a claim whose
+                        reservation is gone). It may be past while the last are being
+                        released (Releasing, Expired).
+                      format: date-time
+                      type: string
+                    node:
+                      description: Node is the node's name.
+                      maxLength: 253
+                      type: string
+                    phase:
+                      description: 'Phase: Draining, Unmanaged or Returning.'
+                      enum:
+                      - Draining
+                      - Unmanaged
+                      - Returning
+                      type: string
+                    reservations:
+                      description: |-
+                        Reservations is, while Draining, the number of holders of a device on
+                        the node: reservations holding one, and allocated claims there (one
+                        count per reservation and its claim).
+                      format: int32
+                      minimum: 0
+                      type: integer
+                  required:
+                  - node
+                  - phase
+                  type: object
+                maxItems: 256
+                type: array
+                x-kubernetes-list-type: atomic
             type: object
         required:
         - spec
@@ -2797,6 +2874,9 @@ rules:
   - nodes
   verbs:
   - get
+  - list
+  - watch
+  - patch
 - apiGroups:
   - ""
   resources:
@@ -2900,6 +2980,19 @@ rules:
   verbs:
   - get
   - patch
+- apiGroups:
+  - ""
+  resources:
+  - nodes
+  verbs:
+  - get
+  - patch
+- apiGroups:
+  - ""
+  resources:
+  - pods
+  verbs:
+  - list
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -2936,6 +3029,12 @@ rules:
   - get
   - list
   - watch
+- apiGroups:
+  - ""
+  resources:
+  - nodes
+  verbs:
+  - list
 - apiGroups:
   - opengpuaas.io
   resources:
@@ -3184,6 +3283,7 @@ data:
   protectedDeviceClasses: ""
   reservationCreationsPerHour: "30"
   reservationDurationFrom: Creation
+  switchGPUStack: "false"
   teamLabel: opengpuaas.io/team
   timedDefault.default: 72h
   timedDefault.gold: 72h
@@ -4658,6 +4758,90 @@ metadata:
     app.kubernetes.io/component: admission-policies
     app.kubernetes.io/name: opengpuaas
     app.kubernetes.io/part-of: opengpuaas
+  name: gpu-stack-node-writes
+  namespace: opengpuaas
+spec:
+  failurePolicy: Fail
+  matchConditions:
+  - expression: request.userInfo.username.startsWith("system:serviceaccount:")
+    name: is-a-service-account
+  matchConstraints:
+    resourceRules:
+    - apiGroups:
+      - ""
+      apiVersions:
+      - v1
+      operations:
+      - UPDATE
+      resources:
+      - nodes
+  validations:
+  - expression: '!variables.isController || ("opengpuaas.io/managed" in variables.oldLabels
+      && variables.oldLabels["opengpuaas.io/managed"] == "false") || "opengpuaas.io/gpu-stack"
+      in variables.oldLabels || variables.annotationKey in variables.oldAnnotations'
+    message: the GPU portal controller may write only nodes outside OpenGPUaaS or
+      those its GPU stack switch has marked
+    reason: Forbidden
+  - expression: |-
+      !variables.isController || (variables.newLabels.all(k, k in variables.labelKeys ||
+
+        (k in variables.oldLabels && variables.oldLabels[k] == variables.newLabels[k])) &&
+      variables.oldLabels.all(k, k in variables.labelKeys || k in variables.newLabels))
+    message: the GPU portal controller may change only the labels opengpuaas.io/gpu-stack,
+      nvidia.com/mig.config and nvidia.com/gpu.deploy.device-plugin of a node
+    reason: Forbidden
+  - expression: |-
+      !variables.isController || ((!("opengpuaas.io/gpu-stack" in variables.newLabels) || variables.newLabels["opengpuaas.io/gpu-stack"] == "whole") && (!("nvidia.com/gpu.deploy.device-plugin" in variables.newLabels) ||
+
+        variables.newLabels["nvidia.com/gpu.deploy.device-plugin"] in ["true", "false"] ||
+        ("nvidia.com/gpu.deploy.device-plugin" in variables.oldLabels &&
+          variables.oldLabels["nvidia.com/gpu.deploy.device-plugin"] == variables.newLabels["nvidia.com/gpu.deploy.device-plugin"])))
+    message: the GPU portal controller may set opengpuaas.io/gpu-stack only to whole
+      and nvidia.com/gpu.deploy.device-plugin only to true or false
+    reason: Forbidden
+  - expression: |-
+      !variables.isController || (variables.newAnnotations.all(k, k == variables.annotationKey ||
+
+        (k in variables.oldAnnotations && variables.oldAnnotations[k] == variables.newAnnotations[k])) &&
+      variables.oldAnnotations.all(k, k == variables.annotationKey || k in variables.newAnnotations))
+    message: the GPU portal controller may change only the annotation opengpuaas.io/saved-mig-config
+      of a node
+    reason: Forbidden
+  - expression: '!variables.isController || (object.spec == oldObject.spec && (has(object.metadata.finalizers)
+      ? object.metadata.finalizers : []) == (has(oldObject.metadata.finalizers) ?
+      oldObject.metadata.finalizers : []) && (has(object.metadata.ownerReferences)
+      ? object.metadata.ownerReferences : []) == (has(oldObject.metadata.ownerReferences)
+      ? oldObject.metadata.ownerReferences : []))'
+    message: the GPU portal controller may change nothing of a node but the GPU stack
+      switch's labels and annotation
+    reason: Forbidden
+  variables:
+  - expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
+    name: controllerServiceAccount
+  - expression: request.userInfo.username == variables.controllerServiceAccount
+    name: isController
+  - expression: '["opengpuaas.io/gpu-stack", "nvidia.com/mig.config", "nvidia.com/gpu.deploy.device-plugin"]'
+    name: labelKeys
+  - expression: '"opengpuaas.io/saved-mig-config"'
+    name: annotationKey
+  - expression: 'has(object.metadata.labels) ? object.metadata.labels : {}'
+    name: newLabels
+  - expression: 'has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}'
+    name: oldLabels
+  - expression: 'has(object.metadata.annotations) ? object.metadata.annotations :
+      {}'
+    name: newAnnotations
+  - expression: 'has(oldObject.metadata.annotations) ? oldObject.metadata.annotations
+      : {}'
+    name: oldAnnotations
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: gpupool-write-protection
   namespace: opengpuaas
 spec:
@@ -5458,6 +5642,87 @@ metadata:
     app.kubernetes.io/component: admission-policies
     app.kubernetes.io/name: opengpuaas
     app.kubernetes.io/part-of: opengpuaas
+  name: managed-label-protection
+  namespace: opengpuaas
+spec:
+  failurePolicy: Fail
+  matchConditions:
+  - expression: |-
+      (has(object.metadata.labels) && "opengpuaas.io/managed" in object.metadata.labels) != (has(oldObject.metadata.labels) && "opengpuaas.io/managed" in oldObject.metadata.labels) || (has(object.metadata.labels) && "opengpuaas.io/managed" in object.metadata.labels &&
+
+        object.metadata.labels["opengpuaas.io/managed"] != oldObject.metadata.labels["opengpuaas.io/managed"])
+    name: managed-label-changes
+  matchConstraints:
+    resourceRules:
+    - apiGroups:
+      - ""
+      apiVersions:
+      - v1
+      operations:
+      - UPDATE
+      resources:
+      - nodes
+      - nodes/status
+  validations:
+  - expression: '!variables.isNode'
+    message: 'a node may not add, change or remove its label opengpuaas.io/managed:
+      only an administrator takes a node out of OpenGPUaaS or brings it back'
+    reason: Forbidden
+  - expression: '!variables.isServiceAccount || request.userInfo.username in variables.allowedServiceAccounts'
+    message: 'a ServiceAccount may not add, change or remove the node label opengpuaas.io/managed:
+      only an administrator takes a node out of OpenGPUaaS or brings it back'
+    reason: Forbidden
+  variables:
+  - expression: '[]'
+    name: allowedServiceAccounts
+  - expression: request.userInfo.username.startsWith("system:node:") || (has(request.userInfo.groups)
+      && "system:nodes" in request.userInfo.groups)
+    name: isNode
+  - expression: request.userInfo.username.startsWith("system:serviceaccount:")
+    name: isServiceAccount
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: managed-node-delete-protection
+  namespace: opengpuaas
+spec:
+  failurePolicy: Fail
+  matchConditions:
+  - expression: has(oldObject.metadata.labels) && "opengpuaas.io/managed" in oldObject.metadata.labels
+    name: has-managed-label
+  matchConstraints:
+    resourceRules:
+    - apiGroups:
+      - ""
+      apiVersions:
+      - v1
+      operations:
+      - DELETE
+      resources:
+      - nodes
+  validations:
+  - expression: '!variables.isNode'
+    message: 'a node may not delete a Node labelled opengpuaas.io/managed: registered
+      again without the label it would be back in every pool; an administrator deletes
+      it'
+    reason: Forbidden
+  variables:
+  - expression: request.userInfo.username.startsWith("system:node:") || (has(request.userInfo.groups)
+      && "system:nodes" in request.userInfo.groups)
+    name: isNode
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: namespace-label-fence
   namespace: opengpuaas
 spec:
@@ -5477,9 +5742,10 @@ spec:
       - UPDATE
       resources:
       - namespaces
+      - nodes
   validations:
-  - expression: '!(object.metadata.name in ["default", "openshift"] || object.metadata.name.startsWith("openshift-")
-      || object.metadata.name.startsWith("kube-"))'
+  - expression: variables.isNode || !(object.metadata.name in ["default", "openshift"]
+      || object.metadata.name.startsWith("openshift-") || object.metadata.name.startsWith("kube-"))
     message: a system namespace's labels are not changed from the portal
     reason: Forbidden
   - expression: |-
@@ -5489,12 +5755,21 @@ spec:
       variables.oldLabels.all(k, k in variables.keys || k in variables.newLabels)
     message: only the team, organisation and level labels may change with a portal
       token
+    messageExpression: 'variables.isNode ? "only the label opengpuaas.io/managed of
+      a node may change with a portal token" : "only the team, organisation and level
+      labels may change with a portal token"'
+  - expression: '!variables.isNode || (has(object.spec) == has(oldObject.spec) &&
+      (!has(object.spec) || object.spec == oldObject.spec))'
+    message: only the label opengpuaas.io/managed of a node may change with a portal
+      token
   - expression: |-
-      variables.newAnnotations.all(k, k == "opengpuaas.io/trail" ||
+      variables.isNode ? variables.newAnnotations == variables.oldAnnotations : variables.newAnnotations.all(k, k == "opengpuaas.io/trail" ||
 
         (k in variables.oldAnnotations && variables.oldAnnotations[k] == variables.newAnnotations[k])) &&
       variables.oldAnnotations.all(k, k == "opengpuaas.io/trail" || k in variables.newAnnotations)
     message: only the trail annotation may change with a portal token
+    messageExpression: 'variables.isNode ? "no annotation of a node may change with
+      a portal token" : "only the trail annotation may change with a portal token"'
   - expression: '(has(object.metadata.finalizers) ? object.metadata.finalizers : [])
       == (has(oldObject.metadata.finalizers) ? oldObject.metadata.finalizers : [])
       && (has(object.metadata.ownerReferences) ? object.metadata.ownerReferences :
@@ -5508,8 +5783,10 @@ spec:
     name: organisationLabel
   - expression: '"opengpuaas.io/level"'
     name: levelLabel
-  - expression: '[variables.teamLabel, variables.organisationLabel, variables.levelLabel].filter(k,
-      k != "")'
+  - expression: request.resource.resource == "nodes"
+    name: isNode
+  - expression: 'variables.isNode ? ["opengpuaas.io/managed"] : [variables.teamLabel,
+      variables.organisationLabel, variables.levelLabel].filter(k, k != "")'
     name: keys
   - expression: 'has(object.metadata.labels) ? object.metadata.labels : {}'
     name: newLabels
@@ -5640,6 +5917,50 @@ spec:
     reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: unmanaged-node-claims
+  namespace: opengpuaas
+spec:
+  failurePolicy: Ignore
+  matchConditions:
+  - expression: has(object.status) && has(object.status.allocation) && !(has(oldObject.status)
+      && has(oldObject.status.allocation))
+    name: allocates
+  matchConstraints:
+    matchPolicy: Equivalent
+    objectSelector:
+      matchLabels:
+        app.kubernetes.io/part-of: opengpuaas
+    resourceRules:
+    - apiGroups:
+      - resource.k8s.io
+      apiVersions:
+      - v1
+      operations:
+      - UPDATE
+      resources:
+      - resourceclaims/status
+  paramKind:
+    apiVersion: v1
+    kind: Node
+  validations:
+  - expression: |-
+      !has(object.status.allocation.nodeSelector) || !object.status.allocation.nodeSelector.nodeSelectorTerms.exists(t,
+
+        has(t.matchFields) && t.matchFields.exists(f,
+          f.key == "metadata.name" && has(f.values) && params.metadata.name in f.values))
+    message: 'the node is outside OpenGPUaaS (label opengpuaas.io/managed=false):
+      no GPU reservation is placed on it'
+    messageExpression: '"node " + params.metadata.name + " is outside OpenGPUaaS (label
+      opengpuaas.io/managed=false): no GPU reservation is placed on it"'
+    reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
   labels:
@@ -5762,6 +6083,20 @@ metadata:
   namespace: opengpuaas
 spec:
   policyName: gpu-extended-resource-protection
+  validationActions:
+  - Deny
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: gpu-stack-node-writes
+  namespace: opengpuaas
+spec:
+  policyName: gpu-stack-node-writes
   validationActions:
   - Deny
 ---
@@ -5963,6 +6298,34 @@ metadata:
     app.kubernetes.io/component: admission-policies
     app.kubernetes.io/name: opengpuaas
     app.kubernetes.io/part-of: opengpuaas
+  name: managed-label-protection
+  namespace: opengpuaas
+spec:
+  policyName: managed-label-protection
+  validationActions:
+  - Deny
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: managed-node-delete-protection
+  namespace: opengpuaas
+spec:
+  policyName: managed-node-delete-protection
+  validationActions:
+  - Deny
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: namespace-label-fence
   namespace: opengpuaas
 spec:
@@ -5995,6 +6358,25 @@ metadata:
   namespace: opengpuaas
 spec:
   policyName: policy-params-protection
+  validationActions:
+  - Deny
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: unmanaged-node-claims
+  namespace: opengpuaas
+spec:
+  paramRef:
+    parameterNotFoundAction: Allow
+    selector:
+      matchLabels:
+        opengpuaas.io/managed: "false"
+  policyName: unmanaged-node-claims
   validationActions:
   - Deny
 ---

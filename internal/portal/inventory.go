@@ -81,6 +81,9 @@ type InventoryView struct {
 	// (claimsOf: by resource pool and name, or by name alone for one
 	// reserved before status.resourcePool existed); never serialised.
 	allocated map[string]map[[2]string]bool
+	// outside are the nodes outside OpenGPUaaS the build read (decision
+	// 88); never serialised, and never changed.
+	outside map[string]bool
 	// version is a hash of what the view shows (Pools and MarkingKnown,
 	// not GeneratedAt), set once per build for GET /api/v1/version: two
 	// builds of the same cluster give the same version.
@@ -255,6 +258,30 @@ type Inventory struct {
 	attempt time.Time // the last build, successful or not
 	lastErr error     // the error of the last build, nil after a success
 	warned  map[string]bool
+	// outside are the nodes outside OpenGPUaaS last read (nodesOutside);
+	// outsideFailing is set while they cannot be read, so that the failure
+	// is logged once.
+	outside        map[string]bool
+	outsideFailing bool
+}
+
+// nodesOutside returns the nodes outside OpenGPUaaS, which leave every pool
+// (decision 88). Unreadable, the last ones read stay out (E13: unreadable is
+// not "none"); before any was read every node stays in, and the controller's
+// claims and unmanaged-node-claims still keep reservations off them.
+func (i *Inventory) nodesOutside(ctx context.Context) map[string]bool {
+	nodes, _, err := inventory.ReadUnmanagedNodes(ctx, i.reader)
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if err != nil {
+		if !i.outsideFailing {
+			i.outsideFailing = true
+			i.log.Warn("the nodes outside OpenGPUaaS cannot be read; the last ones read stay out of their pools", "error", err)
+		}
+		return i.outside
+	}
+	i.outside, i.outsideFailing = nodes, false
+	return nodes
 }
 
 // NewInventory returns an inventory reader of the pools in cfg, which must
@@ -398,13 +425,14 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 		poolsKnown = false
 		i.log.Warn("the GPUPools cannot be read; the published sizes and the pools switched off are not known", "error", err)
 	}
+	unmanaged := i.nodesOutside(ctx)
 	newDefault, levels := i.catalogSettings(ctx)
 	reserved := pools.ReservedCards(gpuPools.Items, i.pools)
 	maint, now := pools.MaintenanceCards(gpuPools.Items, i.pools), i.now()
 	cardMemory := pools.ChargedCardMemories(gpuPools.Items)
 	view := &InventoryView{GeneratedAt: i.now(), MarkingKnown: poolsKnown, Pools: []PoolView{}, held: heldBy(assignments.Items, cardMemory),
 		quotaHeld: quotaHeldBy(assignments.Items, cardMemory), waiters: waitersBy(assignments.Items, cardMemory), poolsKnown: poolsKnown,
-		reservations: assignments.Items, allocated: map[string]map[[2]string]bool{}}
+		reservations: assignments.Items, allocated: map[string]map[[2]string]bool{}, outside: unmanaged}
 	invs := make(map[string]*inventory.Pool, len(i.pools))
 	problems := map[string]string{}
 	for _, name := range i.pools {
@@ -421,6 +449,7 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 		opts.FullCardOnly = pools.CardSet(reserved[name])
 		// A card whose maintenance has started leaves the free counts.
 		opts.Maintenance, opts.MaintenanceEnd = maint[name], now
+		opts.UnmanagedNodes = unmanaged
 		claims := i.claimsOf(name, driver, slicesList.Items, assignments.Items)
 		pool, err := inventory.Build(ctx, &class, driver, slicesList.Items, claims, opts)
 		if err != nil {
