@@ -95,21 +95,14 @@ func teamKey(t *testing.T) string {
 	return k
 }
 
-// poll calls cond until it returns true or timeout passes.
+// poll calls cond until it returns true or timeout passes. On timeout it
+// fails with cond's last account and the latest events of the test's
+// namespaces (namespaceEvents), so the failure says why. The timeout is a
+// span of this machine's clock, never compared with a cluster time.
 func poll(t *testing.T, timeout time.Duration, what string, cond func(ctx context.Context) (bool, string)) {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		ok, seen := cond(ctx)
-		cancel()
-		if ok {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s: not reached within %s; last seen: %s", what, timeout, seen)
-		}
-		time.Sleep(pollInterval)
+	if err := waitUntil(timeout, what, cond); err != nil {
+		t.Fatalf("%v%s", err, namespaceEvents(t))
 	}
 }
 
@@ -265,8 +258,7 @@ func TestAssignmentReservesClaim(t *testing.T) {
 		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), &p); err != nil {
 			return false, err.Error()
 		}
-		return p.Status.Phase == corev1.PodRunning,
-			fmt.Sprintf("phase=%s conditions=%v containers=[%s]", p.Status.Phase, p.Status.Conditions, containerStates(&p))
+		return p.Status.Phase == corev1.PodRunning, podSeen(&p)
 	})
 
 	cs := clientset(t)

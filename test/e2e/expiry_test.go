@@ -346,7 +346,7 @@ func TestForcedStopCapsGracePeriod(t *testing.T) {
 		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), &p); err != nil {
 			return false, err.Error()
 		}
-		return p.Spec.NodeName != "" && p.Status.Phase == corev1.PodRunning, fmt.Sprintf("node %q, phase %s", p.Spec.NodeName, p.Status.Phase)
+		return p.Spec.NodeName != "" && p.Status.Phase == corev1.PodRunning, podSeen(&p)
 	})
 	// Watch from before the Reclaim: the grace period is read from the first
 	// event that carries a deletionTimestamp, so a pod that goes quickly

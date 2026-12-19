@@ -72,7 +72,7 @@ func runningPodOf(t *testing.T, ns string, labels map[string]string, exclude typ
 		}
 		var seen []string
 		for _, p := range pods.Items {
-			seen = append(seen, fmt.Sprintf("%s(%s,deleting=%v)", p.Name, p.Status.Phase, p.DeletionTimestamp != nil))
+			seen = append(seen, p.Name+" "+podSeen(&p))
 			if p.UID != exclude && p.DeletionTimestamp == nil && p.Status.Phase == corev1.PodRunning {
 				found = p
 				return true, ""

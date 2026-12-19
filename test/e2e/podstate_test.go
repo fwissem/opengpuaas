@@ -45,6 +45,58 @@ func stateText(st corev1.ContainerState) string {
 	return "no state"
 }
 
+// podSeen is the "last seen" of a pod wait: phase, node, deletion, the
+// conditions not True and the containers' states, so a pod that does not
+// run says why.
+func podSeen(p *corev1.Pod) string {
+	var conds []string
+	for _, c := range p.Status.Conditions {
+		if c.Status != corev1.ConditionTrue {
+			conds = append(conds, fmt.Sprintf("%s=%s %s %q", c.Type, c.Status, c.Reason, c.Message))
+		}
+	}
+	return fmt.Sprintf("phase=%s node=%q deleting=%v conditions=[%s] containers=[%s]",
+		p.Status.Phase, p.Spec.NodeName, p.DeletionTimestamp != nil, strings.Join(conds, "; "), containerStates(p))
+}
+
+// eventAt is when the cluster first saw an event: its eventTime
+// (events.k8s.io), else its first timestamp (client-go's recorder), else
+// its creation.
+func eventAt(e corev1.Event) time.Time {
+	switch {
+	case !e.EventTime.IsZero():
+		return e.EventTime.UTC()
+	case !e.FirstTimestamp.IsZero():
+		return e.FirstTimestamp.UTC()
+	}
+	return e.CreationTimestamp.UTC()
+}
+
+// eventLines is the last limit events by eventAt, oldest first, one line
+// each (time, object, type, reason, message, repeats); "none" without any.
+func eventLines(events []corev1.Event, limit int) string {
+	if len(events) == 0 {
+		return "none"
+	}
+	sorted := slices.Clone(events)
+	slices.SortStableFunc(sorted, func(a, b corev1.Event) int { return eventAt(a).Compare(eventAt(b)) })
+	sorted = sorted[max(0, len(sorted)-limit):]
+	lines := make([]string, 0, len(sorted))
+	for _, e := range sorted {
+		line := fmt.Sprintf("%s %s/%s %s %s: %s", eventAt(e).Format(time.TimeOnly),
+			e.InvolvedObject.Kind, e.InvolvedObject.Name, e.Type, e.Reason, e.Message)
+		n := e.Count
+		if e.Series != nil {
+			n = max(n, e.Series.Count)
+		}
+		if n > 1 {
+			line += fmt.Sprintf(" (x%d)", n)
+		}
+		lines = append(lines, line)
+	}
+	return strings.Join(lines, "\n")
+}
+
 func TestContainerStates(t *testing.T) {
 	started := metav1.NewTime(time.Date(2026, 12, 18, 19, 2, 7, 0, time.UTC))
 	tests := []struct {
@@ -87,5 +139,82 @@ func TestContainerStates(t *testing.T) {
 				t.Errorf("containerStates = %s\nwant %s", got, tt.expected)
 			}
 		})
+	}
+}
+
+func TestPodSeen(t *testing.T) {
+	gone := metav1.NewTime(time.Date(2026, 12, 18, 19, 2, 7, 0, time.UTC))
+	tests := []struct {
+		name     string
+		pod      corev1.Pod
+		expected string
+	}{
+		{name: "new pod", expected: `phase= node="" deleting=false conditions=[] containers=[none reported]`},
+		{
+			name: "unschedulable",
+			pod: corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodPending, Conditions: []corev1.PodCondition{
+				{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: "Unschedulable", Message: "0/3 nodes are available"},
+			}}},
+			expected: `phase=Pending node="" deleting=false conditions=[PodScheduled=False Unschedulable "0/3 nodes are available"] containers=[none reported]`,
+		},
+		{
+			name: "terminating on a node, only the false conditions",
+			pod: corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{DeletionTimestamp: &gone},
+				Spec:       corev1.PodSpec{NodeName: "worker-1"},
+				Status: corev1.PodStatus{Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{
+					{Type: corev1.PodScheduled, Status: corev1.ConditionTrue},
+					{Type: corev1.PodReady, Status: corev1.ConditionFalse, Reason: "ContainersNotReady"},
+				}},
+			},
+			expected: `phase=Running node="worker-1" deleting=true conditions=[Ready=False ContainersNotReady ""] containers=[none reported]`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := podSeen(&tt.pod); got != tt.expected {
+				t.Errorf("podSeen = %s\nwant %s", got, tt.expected)
+			}
+		})
+	}
+}
+
+func TestEventLines(t *testing.T) {
+	at := func(s int) time.Time { return time.Date(2026, 12, 18, 19, 2, s, 0, time.UTC) }
+	ev := func(kind, name, reason string) corev1.Event {
+		return corev1.Event{
+			ObjectMeta:     metav1.ObjectMeta{CreationTimestamp: metav1.NewTime(at(59))},
+			InvolvedObject: corev1.ObjectReference{Kind: kind, Name: name},
+			Type:           corev1.EventTypeWarning, Reason: reason, Message: reason + " message",
+		}
+	}
+	core := ev("Pod", "user", "FailedScheduling") // client-go's recorder: first and last timestamps, a count
+	core.FirstTimestamp, core.LastTimestamp, core.Count = metav1.NewTime(at(3)), metav1.NewTime(at(40)), 4
+	series := ev("GPUReservation", "e2e", "NoCapacity") // events.k8s.io: eventTime and a series
+	series.EventTime = metav1.NewMicroTime(at(1))
+	series.Series = &corev1.EventSeries{Count: 2}
+	bare := ev("ResourceClaim", "c", "Bare") // neither: the creation time
+	old := ev("Pod", "old", "Pulled")
+	old.FirstTimestamp = metav1.NewTime(at(0))
+
+	if got := eventAt(core); !got.Equal(at(3)) {
+		t.Errorf("eventAt(core) = %s, want its first time %s", got, at(3))
+	}
+	if got := eventAt(series); !got.Equal(at(1)) {
+		t.Errorf("eventAt(series) = %s, want its eventTime %s", got, at(1))
+	}
+	if got := eventAt(bare); !got.Equal(at(59)) {
+		t.Errorf("eventAt(bare) = %s, want its creation %s", got, at(59))
+	}
+
+	got := eventLines([]corev1.Event{bare, core, old, series}, 3)
+	want := "19:02:01 GPUReservation/e2e Warning NoCapacity: NoCapacity message (x2)\n" +
+		"19:02:03 Pod/user Warning FailedScheduling: FailedScheduling message (x4)\n" +
+		"19:02:59 ResourceClaim/c Warning Bare: Bare message"
+	if got != want {
+		t.Errorf("eventLines, the last 3 by time:\n%s\nwant\n%s", got, want)
+	}
+	if got := eventLines(nil, 3); got != "none" {
+		t.Errorf("eventLines(nil) = %q, want none", got)
 	}
 }

@@ -102,7 +102,7 @@ func TestPortalAdminReclaimNow(t *testing.T) {
 		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(consumer), &cur); err != nil {
 			return false, err.Error()
 		}
-		return cur.Status.Phase == corev1.PodRunning, string(cur.Status.Phase)
+		return cur.Status.Phase == corev1.PodRunning, podSeen(&cur)
 	})
 	waitForAssignment(t, ga, 3*time.Minute, "the consumer listed", func(g *v1alpha1.GPUReservation) bool {
 		return len(g.Status.Consumers) == 1

@@ -350,7 +350,7 @@ func TestUnhealthyReservedCardKeepsRunning(t *testing.T) {
 		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), &p); err != nil {
 			return false, err.Error()
 		}
-		return p.Status.Phase == corev1.PodRunning && p.DeletionTimestamp == nil, string(p.Status.Phase)
+		return p.Status.Phase == corev1.PodRunning && p.DeletionTimestamp == nil, podSeen(&p)
 	}
 	poll(t, 3*time.Minute, "the pod running", podRunning)
 
