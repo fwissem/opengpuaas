@@ -72,18 +72,32 @@ func eventAt(e corev1.Event) time.Time {
 	return e.CreationTimestamp.UTC()
 }
 
-// eventLines is the last limit events by eventAt, oldest first, one line
-// each (time, object, type, reason, message, repeats); "none" without any.
+// eventLastSeen is when the cluster last saw an event: its last timestamp
+// (client-go's recorder), its series' last observation (events.k8s.io),
+// else when it was first seen (eventAt).
+func eventLastSeen(e corev1.Event) time.Time {
+	switch {
+	case !e.LastTimestamp.IsZero():
+		return e.LastTimestamp.UTC()
+	case e.Series != nil && !e.Series.LastObservedTime.IsZero():
+		return e.Series.LastObservedTime.UTC()
+	}
+	return eventAt(e)
+}
+
+// eventLines is the last limit events by the time last seen, oldest first,
+// one line each (that time, object, type, reason, message, repeats), so an
+// event that keeps repeating is kept; "none" without any.
 func eventLines(events []corev1.Event, limit int) string {
 	if len(events) == 0 {
 		return "none"
 	}
 	sorted := slices.Clone(events)
-	slices.SortStableFunc(sorted, func(a, b corev1.Event) int { return eventAt(a).Compare(eventAt(b)) })
+	slices.SortStableFunc(sorted, func(a, b corev1.Event) int { return eventLastSeen(a).Compare(eventLastSeen(b)) })
 	sorted = sorted[max(0, len(sorted)-limit):]
 	lines := make([]string, 0, len(sorted))
 	for _, e := range sorted {
-		line := fmt.Sprintf("%s %s/%s %s %s: %s", eventAt(e).Format(time.TimeOnly),
+		line := fmt.Sprintf("%s %s/%s %s %s: %s", eventLastSeen(e).Format(time.TimeOnly),
 			e.InvolvedObject.Kind, e.InvolvedObject.Name, e.Type, e.Reason, e.Message)
 		n := e.Count
 		if e.Series != nil {
@@ -190,9 +204,9 @@ func TestEventLines(t *testing.T) {
 	}
 	core := ev("Pod", "user", "FailedScheduling") // client-go's recorder: first and last timestamps, a count
 	core.FirstTimestamp, core.LastTimestamp, core.Count = metav1.NewTime(at(3)), metav1.NewTime(at(40)), 4
-	series := ev("GPUReservation", "e2e", "NoCapacity") // events.k8s.io: eventTime and a series
+	series := ev("GPUReservation", "e2e", "NoCapacity") // events.k8s.io: eventTime and a series, repeating since early on
 	series.EventTime = metav1.NewMicroTime(at(1))
-	series.Series = &corev1.EventSeries{Count: 2}
+	series.Series = &corev1.EventSeries{Count: 2, LastObservedTime: metav1.NewMicroTime(at(50))}
 	bare := ev("ResourceClaim", "c", "Bare") // neither: the creation time
 	old := ev("Pod", "old", "Pulled")
 	old.FirstTimestamp = metav1.NewTime(at(0))
@@ -207,12 +221,27 @@ func TestEventLines(t *testing.T) {
 		t.Errorf("eventAt(bare) = %s, want its creation %s", got, at(59))
 	}
 
-	got := eventLines([]corev1.Event{bare, core, old, series}, 3)
-	want := "19:02:01 GPUReservation/e2e Warning NoCapacity: NoCapacity message (x2)\n" +
-		"19:02:03 Pod/user Warning FailedScheduling: FailedScheduling message (x4)\n" +
+	for _, tt := range []struct {
+		name string
+		e    corev1.Event
+		want time.Time
+	}{
+		{"core: its last timestamp", core, at(40)},
+		{"series: its last observed time", series, at(50)},
+		{"first timestamp only", old, at(0)},
+		{"bare: its creation", bare, at(59)},
+	} {
+		if got := eventLastSeen(tt.e); !got.Equal(tt.want) {
+			t.Errorf("eventLastSeen, %s = %s, want %s", tt.name, got, tt.want)
+		}
+	}
+
+	// The latest by the last time seen: an event repeating since early on is kept.
+	got := eventLines([]corev1.Event{bare, core, old, series}, 2)
+	want := "19:02:50 GPUReservation/e2e Warning NoCapacity: NoCapacity message (x2)\n" +
 		"19:02:59 ResourceClaim/c Warning Bare: Bare message"
 	if got != want {
-		t.Errorf("eventLines, the last 3 by time:\n%s\nwant\n%s", got, want)
+		t.Errorf("eventLines, the last 2 by last seen:\n%s\nwant\n%s", got, want)
 	}
 	if got := eventLines(nil, 3); got != "none" {
 		t.Errorf("eventLines(nil) = %q, want none", got)

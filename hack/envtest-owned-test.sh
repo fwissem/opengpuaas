@@ -31,7 +31,11 @@ job="$work/job.sh"
 cat > "$job" <<'EOF'
 #!/usr/bin/env bash
 . "$TOOL" # os_pid, start_of
-rec() { local w; w=$(os_pid "$1"); echo "$w $(start_of "$w")"; }
+rec() { # as the test's record(): the start time asked up to 3 times
+	local w s i; w=$(os_pid "$1")
+	for i in 1 2 3; do s=$(start_of "$w"); [ -n "$s" ] && break; sleep 1; done
+	echo "$w ${s:-?}"
+}
 cp "$FAKE" "$TMPDIR/kube-apiserver$EXE"; "$TMPDIR/kube-apiserver$EXE" 600 >/dev/null 2>&1 &
 p=$!; sleep 1; rec $p > "$OUT.own"
 case $1 in
@@ -92,7 +96,8 @@ kill_os() { # kill_os <record or os pid>
 finish() {
 	local r
 	cat "$work"/*.own "$work"/*.foreign "$work/tracked" 2>/dev/null | while read -r r; do
-		[ "$(start_of "${r% *}")" = "${r#* }" ] && kill_os "$r"
+		# only a record with a start time, and only while that process still has it
+		[[ ${r#* } =~ ^[0-9]+$ ]] && [ "$(start_of "${r% *}")" = "${r#* }" ] && kill_os "$r"
 	done
 	rm -rf "$work"
 }
