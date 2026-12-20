@@ -21,7 +21,7 @@ import (
 	"github.com/fwissem/opengpuaas/internal/usage"
 )
 
-// The usage charts of My namespaces (decision 38). The portal reads, with
+// The usage charts of My reservations (decision 38). The portal reads, with
 // its own ServiceAccount, the GPUUsageHistory of each reservation the page
 // already shows, so only where the user may list reservations
 // (canListAssignments): one Get each, the first historyGetMax in page order,
@@ -34,7 +34,7 @@ const (
 	historyGetMax = 32
 	// historyGetConcurrency is how many of them are read at once.
 	historyGetConcurrency = 4
-	// queryRange is My namespaces' chart window, one of range24h (the
+	// queryRange is My reservations' chart window, one of range24h (the
 	// default) and range14d, page-wide.
 	queryRange = "range"
 	range24h   = "24h"
@@ -51,7 +51,7 @@ const (
 	maxActivityInterval = 10 * time.Minute
 )
 
-// UsageCharts is what My namespaces draws of a reservation's usage history.
+// UsageCharts is what My reservations draws of a reservation's usage history.
 type UsageCharts struct {
 	// Range is the window shown, range24h or range14d; Asked tells that the
 	// page was loaded with ?range=, from a window link: the History fold

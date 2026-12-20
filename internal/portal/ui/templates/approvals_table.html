@@ -1,0 +1,40 @@
+{{/* The table of the Lifetime requests waiting (decision 41), shared by Approvals and the strip "Waiting for you" on Reservations (F9 Q5 answer B): the rows of .AdminL with the same forms, so the same routes and confirmation pages. Called with the page data. */}}
+{{define "approvalstable"}}{{$csrf := .CSRF}}{{$field := .CSRFField}}{{with .AdminL}}
+  <div class="table-scroll">
+  <table class="table table-compact">
+    <thead><tr><th scope="col">Namespace / name</th><th scope="col">Team</th><th scope="col">Level</th><th scope="col">Pool and slice</th><th scope="col">Requested by</th><th scope="col">Runs as Timed until</th><th scope="col">Lifetime limit</th><th scope="col">Decision</th></tr></thead>
+    <tbody>
+    {{range $i, $r := .Rows}}
+      <tr id="req-{{$r.Namespace}}-{{$r.Name}}">
+        <th scope="row"><span class="nowrap">{{$r.Namespace}}/{{$r.Name}}</span><div><span class="label label-blue">Waiting for approval</span></div></th>
+        <td class="nowrap">{{if $r.Team}}{{$r.Team}}{{else}}<span class="muted">no team</span>{{end}}</td>
+        <td>{{if $r.Level}}<span class="label">{{$r.Level}}</span>{{else}}<span class="muted">no level</span>{{end}}</td>
+        <td>{{$r.PoolTitle}}, <span class="nowrap">{{$r.Memory}}</span></td>
+        <td>{{if $r.Requester}}{{$r.Requester}}{{else}}<span class="muted">(created with oc)</span>{{end}}<br><span class="muted nowrap">on {{template "localtime" $r.Since}}</span></td>
+        <td class="nowrap">{{if $r.Ends}}ends {{template "localtime" $r.Ends}}{{else}}<span class="muted">not set yet</span>{{end}}</td>
+        <td>{{template "lifetimelimit" $r}}</td>
+        <td>
+          <form method="post" action="/admin/approvals/{{$r.Namespace}}/{{$r.Name}}/approve" class="inline-form">
+            <input type="hidden" name="{{$field}}" value="{{$csrf}}">
+            <input type="hidden" name="uid" value="{{$r.UID}}">
+            <input type="hidden" name="resourceVersion" value="{{$r.Version}}">
+            <button type="submit" class="btn btn-primary"{{if $r.Blocked}} disabled aria-describedby="why-{{$i}}"{{end}}>Approve</button>
+            {{if $r.FixLink}}<a class="btn btn-secondary" href="{{$r.FixLink}}">Set a lifetime limit</a>{{end}}
+          </form>
+          {{if $r.Blocked}}<p class="muted" id="why-{{$i}}">{{$r.Blocked}}</p>{{end}}
+          <form method="post" action="/admin/approvals/{{$r.Namespace}}/{{$r.Name}}/refuse" class="inline-form">
+            <input type="hidden" name="{{$field}}" value="{{$csrf}}">
+            <input type="hidden" name="uid" value="{{$r.UID}}">
+            <input type="hidden" name="resourceVersion" value="{{$r.Version}}">
+            <label for="reason-{{$i}}">Reason, the requester reads it; the refusal is final</label>
+            <input type="text" id="reason-{{$i}}" name="reason" size="24" maxlength="200" required>
+            <button type="submit" class="btn btn-danger"{{if $r.Own}} disabled aria-describedby="why-{{$i}}"{{end}}>Refuse</button>
+          </form>
+        </td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+  </div>
+{{end}}{{end}}
+{{define "lifetimelimit"}}{{if .Unknown}}<span class="muted">cannot be read now</span>{{else if .LimitZero}}<span class="label label-orange">limit 0</span>{{else if .Limit}}<progress class="bar" max="100" value="{{.Percent}}">{{.Percent}}%</progress> <span class="muted">{{.Left}} left of {{.Limit}}</span>{{else}}<span class="muted">not known</span>{{end}}{{end}}

@@ -48,7 +48,7 @@ type UsageView struct {
 	// its GPU is used; set only while that release is scheduled.
 	ReleaseAt *time.Time `json:"releaseAt,omitempty"`
 
-	// For My namespaces: the lines under the row, the idle or unknown label
+	// For My reservations: the lines under the row, the idle or unknown label
 	// (LabelClass its colour), the release warning and the Lifetime note.
 	Figures, Use, Activity string `json:"-"`
 	Label, LabelClass      string `json:"-"`

@@ -58,7 +58,7 @@ func backLink(rec *httptest.ResponseRecorder) string {
 func isNotFoundPage(rec *httptest.ResponseRecorder) bool {
 	body := rec.Body.String()
 	return rec.Code == http.StatusNotFound && strings.HasPrefix(rec.Header().Get("Content-Type"), "text/html") &&
-		strings.Contains(body, textNotFound) && strings.Contains(body, `<a href="/inventory">Back to the inventory</a>`)
+		strings.Contains(body, textNotFound) && strings.Contains(body, `<a href="/inventory">Back to Free GPUs</a>`)
 }
 
 // TestRefusalPages drives every refusal of a browser request through the
@@ -446,7 +446,7 @@ func TestMessagePageLook(t *testing.T) {
 				Done:     tt.done,
 				Code:     "kubectl get pods",
 				Back:     routeInventory,
-				BackText: "Back to the inventory",
+				BackText: "Back to Free GPUs",
 			}
 			rec := httptest.NewRecorder()
 			s.srv.renderStatus(
@@ -462,7 +462,7 @@ func TestMessagePageLook(t *testing.T) {
 				`<h1>Done or not</h1>`,
 				tt.alert,
 				`<pre class="snippet" tabindex="0">kubectl get pods</pre>`,
-				`<p><a href="/inventory">Back to the inventory</a></p>`,
+				`<p><a href="/inventory">Back to Free GPUs</a></p>`,
 			)
 		})
 	}

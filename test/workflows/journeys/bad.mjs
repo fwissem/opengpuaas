@@ -47,8 +47,8 @@ export const journeys = [
       await w.see(page.getByRole('heading', { level: 1 }), 'Not allowed', 'the refusal heading');
       await w.see(page.locator('main'), `You are not allowed to do this in namespace ${fx.otherNamespace}.`, 'the refusal text');
 
-      await w.goto('/namespaces', { label: 'open My namespaces' });
-      w.check(!(await page.locator('main').innerText()).includes(fx.otherNamespace), "My namespaces lists another team's namespace");
+      await w.goto('/namespaces', { label: 'open My reservations' });
+      w.check(!(await page.locator('main').innerText()).includes(fx.otherNamespace), "My reservations lists another team's namespace");
 
       // A release link for a namespace of another team: refused or not found.
       await w.goto(`/namespaces/${fx.otherNamespace}/assignments/nothing/release?uid=none`, { label: "open a release link of another team's namespace", expect: [403, 404] });
@@ -100,8 +100,8 @@ export const journeys = [
       await w.act('double click on Assign GPU', () => page.getByRole('button', { name: 'Assign GPU' }).dblclick(), { expect: [409] });
       w.note(`double click on Assign GPU: the last page answered ${w.lastStatus}`);
       await page.waitForTimeout(2000); // the second submit may still be on its way
-      await w.goto('/namespaces', { label: 'open My namespaces' });
-      w.check((await row(w, fx.namespace, fx.reservation).count()) === 1, 'My namespaces does not list exactly one reservation of that name after the double click');
+      await w.goto('/namespaces', { label: 'open My reservations' });
+      w.check((await row(w, fx.namespace, fx.reservation).count()) === 1, 'My reservations does not list exactly one reservation of that name after the double click');
     },
   },
 
@@ -111,7 +111,7 @@ export const journeys = [
     needs: ['namespace', 'reservation'],
     async run(w) {
       const { page, fx } = w;
-      await w.goto('/namespaces', { label: 'open My namespaces' });
+      await w.goto('/namespaces', { label: 'open My reservations' });
       const mine = row(w, fx.namespace, fx.reservation);
       await mine.waitFor();
       const dates = datesOf(mine);
@@ -123,7 +123,7 @@ export const journeys = [
       const extended = await dates.innerText();
 
       await w.act('Back', () => page.goBack(), { effect: false });
-      w.check(new URL(page.url()).pathname === '/namespaces', `Back did not return to My namespaces (at ${new URL(page.url()).pathname})`);
+      w.check(new URL(page.url()).pathname === '/namespaces', `Back did not return to My reservations (at ${new URL(page.url()).pathname})`);
       await w.act('Reload', () => page.reload(), { effect: false });
       w.check((await toastBox(w).count()) === 0, 'the message "Reservation extended." shows again after a reload');
       w.check((await datesOf(mine).innerText()) === extended, 'the reservation changed again after Back and Reload');

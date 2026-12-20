@@ -11,13 +11,13 @@
 {{if eq .Phase "Failed"}}
 <div class="alert alert-danger" role="alert" id="reserved">
   <p>Not reserved: <strong>{{.Name}}</strong>, {{template "reservedwhat" .}} in namespace {{.Namespace}}, was refused{{with .PoolTitle}} in GPU type {{.}}{{end}}.
-  <a href="/namespaces#{{.Anchor}}">See it on My namespaces</a></p>
+  <a href="/namespaces#{{.Anchor}}">See it on My reservations</a></p>
   {{with .StatusText}}<p>{{withLocalTimes (gb .)}}</p>{{end}}
 </div>
 {{else}}
 <div class="alert alert-success" role="status" id="reserved">
-  <p>Reservation requested: <strong>{{.Name}}</strong>, {{template "reservedwhat" .}} in namespace {{.Namespace}}. Its status is on My namespaces.
-  <a href="/namespaces#{{.Anchor}}">See it on My namespaces</a></p>
+  <p>Reservation requested: <strong>{{.Name}}</strong>, {{template "reservedwhat" .}} in namespace {{.Namespace}}. Its status is on My reservations.
+  <a href="/namespaces#{{.Anchor}}">See it on My reservations</a></p>
   {{if $.Assign.Joined}}<p class="muted">That GPU type is full, so it is waiting: it joined the waiting list (best effort); its time runs while it waits.</p>
   {{else}}{{with .StatusText}}<p class="muted">{{withLocalTimes (gb .)}}</p>{{end}}{{end}}
 </div>

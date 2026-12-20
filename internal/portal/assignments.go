@@ -30,7 +30,7 @@ import (
 	"github.com/fwissem/opengpuaas/internal/usage"
 )
 
-// Routes of My namespaces, Assign and their writes.
+// Routes of My reservations, Assign and their writes.
 const (
 	routeNamespacesPage = "/namespaces"
 	routeAssign         = "/assign"
@@ -170,7 +170,7 @@ type AssignmentView struct {
 	Waiting *WaitingView `json:"waiting,omitempty"`
 
 	// For the page only. ResourcePool names the node for a node-local
-	// driver: the Admin page shows it, My namespaces does not.
+	// driver: the Admin page shows it, My reservations does not.
 	PoolTitle    string `json:"-"`
 	ResourcePool string `json:"-"`
 	Anchor       string `json:"-"`
@@ -226,7 +226,7 @@ type AssignmentView struct {
 	// CanLifetime offers Request Lifetime on a Timed reservation, for the
 	// spec the page shows (Generation).
 	CanLifetime bool `json:"-"`
-	// StatusText is the status line of My namespaces (decision 42): the
+	// StatusText is the status line of My reservations (decision 42): the
 	// portal's sentence for a known state, never a reason code; empty for a
 	// Reserved one. Placed tells that it holds its GPU; Placing that it is
 	// being placed or released, a change of seconds; InFlight that it is
@@ -250,27 +250,27 @@ type AssignmentView struct {
 	// ReservedLine is "Reserved <size>, no GPU activity yet" for a placed
 	// reservation whose usage the controller has not published yet.
 	ReservedLine string `json:"-"`
-	// Charts are the usage charts of My namespaces and Spark the sparkline
+	// Charts are the usage charts of My reservations and Spark the sparkline
 	// of its row (usage_history.go); nil and empty when not read.
 	Charts *UsageCharts  `json:"-"`
 	Spark  template.HTML `json:"-"`
-	// Timeline is the status timeline of My namespaces (timelineOf).
+	// Timeline is the status timeline of My reservations (timelineOf).
 	Timeline []TimelineStep `json:"-"`
 	// HeldSince is when the controller last said that it holds its GPU
 	// (condition Reserved True); nil when it did not say.
 	HeldSince *time.Time `json:"-"`
-	// CardLine is line 2 of its card on My namespaces (reservationLine).
+	// CardLine is line 2 of its card on My reservations (reservationLine).
 	CardLine string `json:"-"`
 	// RefusedNote is the grey note of a refused Lifetime request (F15 b): it
 	// stays a normal reservation, until when, and why.
 	RefusedNote string `json:"-"`
 }
 
-// NamespaceView is one of the user's namespaces on My namespaces.
+// NamespaceView is one of the user's namespaces on My reservations.
 type NamespaceView struct {
 	Name     string `json:"name"`
 	Writable bool   `json:"writable"`
-	// NoTeamYet tells that the namespace has no team: My namespaces shows
+	// NoTeamYet tells that the namespace has no team: My reservations shows
 	// it as one quiet row, nothing read about it (decision 44).
 	NoTeamYet bool `json:"noTeam,omitempty"`
 	// Problem is set when the namespace's assignments could not be read.
@@ -281,7 +281,7 @@ type NamespaceView struct {
 	Assignments       []AssignmentView `json:"assignments"`
 	MaxDuration       string           `json:"maxDuration"`
 
-	// Team and Organisation are the namespace's, for My namespaces only (not
+	// Team and Organisation are the namespace's, for My reservations only (not
 	// in the API): the organisation only when the organisation key is set.
 	// NoTeam is the text for a namespace that has none. Teammates are the
 	// team's other namespaces, by name and the GPU they hold, set only for a
@@ -303,7 +303,7 @@ type NamespaceView struct {
 	// lvl is how levelSettings judged it.
 	Level, NoLevel, LevelsProblem string `json:"-"`
 	lvl                           nsLevel
-	// Past is the reservations that ended (history.go), for My namespaces
+	// Past is the reservations that ended (history.go), for My reservations
 	// only; nil when not shown.
 	Past *namespacePast `json:"-"`
 }
@@ -704,7 +704,7 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 	if v.Lifetime {
 		v.CanRenew = false // it never ends (decision 42)
 	}
-	// Extend (My namespaces): whole days, up to the creation plus the level's
+	// Extend (My reservations): whole days, up to the creation plus the level's
 	// maximum; none for an active Lifetime, which never expires. An expired
 	// one needs the days that bring its end past now (ExtendMin) and proposes
 	// those plus the level's default; none when the maximum cannot.
@@ -793,7 +793,7 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 	return v
 }
 
-// reservationLine is line 2 of a reservation's card on My namespaces (F15 a):
+// reservationLine is line 2 of a reservation's card on My reservations (F15 a):
 // the GPU type, the size and "Pool: <display name>" when the pool has one; a
 // pool without one is named by its GPU type already, so the line says it once.
 func reservationLine(v *AssignmentView, cat *pools.Catalog) string {
@@ -972,7 +972,7 @@ func timelineOf(v *AssignmentView, heldSince time.Time) []TimelineStep {
 	return steps
 }
 
-// statusText is the status line of My namespaces: nothing for a Reserved
+// statusText is the status line of My reservations: nothing for a Reserved
 // one (the chips and the device say it), one sentence for a waiting one with
 // the GPU type's display name, "Freeing the GPU" (with the pods that still
 // hold it) for a releasing one, nothing for one not placed yet, else the
@@ -1249,7 +1249,7 @@ spec:
 `
 }
 
-// namespaceReads is what My namespaces reads for the namespaces of one
+// namespaceReads is what My reservations reads for the namespaces of one
 // request, keyed by namespace name.
 type namespaceReads struct {
 	namespaces      map[string]*corev1.Namespace
@@ -1445,7 +1445,7 @@ func (s *Server) userListing(w http.ResponseWriter, r *http.Request, id auth.Ide
 	return l, true
 }
 
-// namespacesPage is the data of My namespaces.
+// namespacesPage is the data of My reservations.
 type namespacesPage struct {
 	Namespaces []NamespaceView
 	// AnyWritable tells whether the user may request a GPU somewhere.
@@ -1475,7 +1475,7 @@ type namespacesPage struct {
 func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 	id, _ := auth.FromContext(r.Context())
 	if !s.namespacesLimiter.allow(id.Key()) {
-		s.log.Info("My namespaces rate limit exceeded", "user", id.User)
+		s.log.Info("My reservations rate limit exceeded", "user", id.User)
 		retry := strconv.Itoa(namespacesReadRetryAfter)
 		w.Header().Set("Retry-After", retry)
 		s.refuse(w, r, refusal{code: http.StatusTooManyRequests, plain: "too many requests", title: "Too many requests",

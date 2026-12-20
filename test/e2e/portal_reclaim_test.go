@@ -60,7 +60,7 @@ func reclaimsCounter(t *testing.T, ns string) func(pool string) float64 {
 // TestPortalAdminReclaimNow: gpu-admin reclaims, through the portal and with
 // a reason, a Reserved reservation whose claim a pod uses. The pod is stopped
 // at once (its stop date would otherwise be the end date plus the grace);
-// while it shuts down, alice's My namespaces says that an administrator
+// while it shuts down, alice's My reservations says that an administrator
 // reclaimed it and why; then the claim and the reservation go, the billing
 // record ends Reclaimed, the events AdminReclaimed, Reclaimed and PodStopped
 // are recorded, opengpuaas_reclaims_total counts it, and a pod of the
@@ -144,7 +144,7 @@ func TestPortalAdminReclaimNow(t *testing.T) {
 	t.Logf("the consumer was stopped %s after the reclaim", time.Since(reclaimed).Round(time.Second))
 
 	// While it shuts down, alice reads why.
-	poll(t, 30*time.Second, "My namespaces says the reservation was reclaimed", func(context.Context) (bool, string) {
+	poll(t, 30*time.Second, "My reservations says the reservation was reclaimed", func(context.Context) (bool, string) {
 		code, _, b, err := portalDo(alice, http.MethodGet, host, "/namespaces", nil)
 		if err != nil {
 			return false, err.Error()

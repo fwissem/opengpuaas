@@ -38,6 +38,9 @@ const (
 	routeAdminLifetime  = "/admin/assignments/{namespace}/{name}/lifetime"
 	// approvalsCap bounds the rows of the queue.
 	approvalsCap = 200
+	// approvalsStripCap bounds the rows of the strip "Waiting for you" on
+	// Reservations (F9 Q5 answer B): the oldest; Approvals lists the others.
+	approvalsStripCap = 5
 	// formReason is the refusal's reason, shown to the requester;
 	// maxReasonChars its longest (the CRD's bound).
 	formReason     = "reason"
@@ -147,14 +150,16 @@ type approvalRow struct {
 	block   blockKind
 }
 
-// adminApprovalsPage is the data of the Approvals page, or of the direct
-// switch's confirmation (Switch set).
+// adminApprovalsPage is the data of the Approvals page, of the direct
+// switch's confirmation (Switch set), or of the strip on Reservations.
 type adminApprovalsPage struct {
 	Rows   []approvalRow
 	Total  int
 	Capped bool
 	Cap    int
 	Switch *approvalRow
+	// Problem says why the strip shows no row although Total wait.
+	Problem string
 }
 
 // lifetimeFacts reads what the rows need once per request: the teams of the
@@ -354,17 +359,7 @@ func (s *Server) handleAdminApprovalsPage(w http.ResponseWriter, r *http.Request
 		s.refuseUnavailable(w, r)
 		return
 	}
-	var waiting []*v1alpha1.GPUReservation
-	now := s.now()
-	for i := range list.Items {
-		if waitingDecision(&list.Items[i], now) {
-			waiting = append(waiting, &list.Items[i])
-		}
-	}
-	// Oldest first: the requests that waited longest.
-	slices.SortFunc(waiting, func(a, b *v1alpha1.GPUReservation) int {
-		return cmp.Or(a.CreationTimestamp.Compare(b.CreationTimestamp.Time), strings.Compare(a.Namespace+"/"+a.Name, b.Namespace+"/"+b.Name))
-	})
+	waiting := waitingQueue(list.Items, s.now())
 	page := &adminApprovalsPage{Total: len(waiting), Cap: approvalsCap, Rows: []approvalRow{}}
 	if len(waiting) > approvalsCap {
 		waiting, page.Capped = waiting[:approvalsCap], true
@@ -383,6 +378,50 @@ func (s *Server) handleAdminApprovalsPage(w http.ResponseWriter, r *http.Request
 	s.setApprovalsWaiting(page.Total)
 	data.AdminL, data.Live = page, s.pageVersion(r, id)
 	s.render(w, r, "admin_approvals", data)
+}
+
+// waitingQueue is the reservations of items whose Lifetime request waits for
+// a decision at now, the oldest first: the requests that waited longest.
+func waitingQueue(items []v1alpha1.GPUReservation, now time.Time) []*v1alpha1.GPUReservation {
+	var waiting []*v1alpha1.GPUReservation
+	for i := range items {
+		if waitingDecision(&items[i], now) {
+			waiting = append(waiting, &items[i])
+		}
+	}
+	slices.SortFunc(waiting, func(a, b *v1alpha1.GPUReservation) int {
+		return cmp.Or(a.CreationTimestamp.Compare(b.CreationTimestamp.Time), strings.Compare(a.Namespace+"/"+a.Name, b.Namespace+"/"+b.Name))
+	})
+	return waiting
+}
+
+// waitingStrip is the strip "Waiting for you" on Reservations (F9 Q5 answer
+// B): the oldest approvalsStripCap requests of items with Approvals' rows and
+// forms, nil when none waits. The rows need the teams and inv (nil: the
+// inventory cannot be read); without them the strip says so and leads to
+// Approvals, and the page still shows the reservations.
+func (s *Server) waitingStrip(ctx context.Context, admin string, items []v1alpha1.GPUReservation, inv *InventoryView) *adminApprovalsPage {
+	waiting := waitingQueue(items, s.now())
+	if len(waiting) == 0 {
+		return nil
+	}
+	page := &adminApprovalsPage{Total: len(waiting), Cap: approvalsStripCap, Rows: []approvalRow{}}
+	if len(waiting) > approvalsStripCap {
+		waiting, page.Capped = waiting[:approvalsStripCap], true
+	}
+	td, err := s.readTeams(ctx)
+	if err != nil {
+		s.log.Warn("reading the teams failed; the strip shows no request", "error", err)
+	}
+	if err != nil || inv == nil {
+		page.Problem = "The requests cannot be shown here now."
+		return page
+	}
+	facts := &lifetimeFacts{td: td, inv: inv, memo: map[string][]poolStanding{}, admin: admin}
+	for _, ga := range waiting {
+		page.Rows = append(page.Rows, facts.row(ga))
+	}
+	return page
 }
 
 // countUndecided counts the Lifetime requests of items that wait for a

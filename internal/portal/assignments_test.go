@@ -23,7 +23,7 @@ import (
 	"github.com/fwissem/opengpuaas/internal/usage"
 )
 
-// assignmentOf returns the block of assignment ns/name on My namespaces.
+// assignmentOf returns the block of assignment ns/name on My reservations.
 func assignmentOf(t *testing.T, body, ns, name string) string {
 	t.Helper()
 	start := strings.Index(body, `<div class="assignment" id="`+ns+"/"+name+`">`)
@@ -154,7 +154,7 @@ func TestNamespacesStatusSentences(t *testing.T) {
 	}
 }
 
-// checkLiveAlternative asserts decision 72 on a My namespaces body drawn
+// checkLiveAlternative asserts decision 72 on a My reservations body drawn
 // while a reservation is in flight or waits: no http-equiv refresh (WCAG
 // 2.2.1, axe meta-refresh), the plain Refresh link on the anchor URL with the
 // sentence that the page does not refresh by itself, the Pause button the
@@ -162,27 +162,27 @@ func TestNamespacesStatusSentences(t *testing.T) {
 func checkLiveAlternative(t *testing.T, body, anchor string) {
 	t.Helper()
 	if strings.Contains(strings.ToLower(body), "http-equiv") {
-		t.Errorf("My namespaces carries an http-equiv header:\n%.600s", body)
+		t.Errorf("My reservations carries an http-equiv header:\n%.600s", body)
 	}
 	if strings.Contains(body, "refreshes every") {
-		t.Error("My namespaces still says it refreshes every N s")
+		t.Error("My reservations still says it refreshes every N s")
 	}
 	if strings.Count(body, "This page does not refresh by itself.") != 1 {
-		t.Errorf("My namespaces does not say once that it does not refresh by itself:\n%.600s", body)
+		t.Errorf("My reservations does not say once that it does not refresh by itself:\n%.600s", body)
 	}
 	link := regexp.MustCompile(`<a href="/namespaces\?live=\d+#` + anchor + `">Refresh</a>`)
 	if len(link.FindAllString(body, -1)) != 1 {
-		t.Errorf("My namespaces lacks the Refresh link on the live URL once:\n%.600s", body)
+		t.Errorf("My reservations lacks the Refresh link on the live URL once:\n%.600s", body)
 	}
 	if strings.Count(body, `<button type="button" class="btn btn-secondary" data-live-pause hidden>Pause updates</button>`) != 1 {
-		t.Error("My namespaces lacks the hidden Pause updates button")
+		t.Error("My reservations lacks the hidden Pause updates button")
 	}
 	if strings.Count(body, `id="live-status" role="status" aria-live="polite"`) != 1 {
-		t.Error("My namespaces lacks the polite live region")
+		t.Error("My reservations lacks the polite live region")
 	}
 }
 
-// quietRow is the row of namespace ns without a team on My namespaces.
+// quietRow is the row of namespace ns without a team on My reservations.
 func quietRow(t *testing.T, body, ns string) string {
 	t.Helper()
 	row := regexp.MustCompile(`(?s)<section class="card card-quiet" id="` + ns + `">.*?</section>`).FindString(body)
@@ -300,7 +300,7 @@ func TestApprovedLifetimeSaysItsEndOnce(t *testing.T) {
 
 // TestNamespacesShowOverCreationLimit (decision 32): the portal adds no check
 // of its own; a reservation the controller refused for the churn limit shows
-// the Failed chip and the condition's message on My namespaces and in the
+// the Failed chip and the condition's message on My reservations and in the
 // API JSON.
 func TestNamespacesShowOverCreationLimit(t *testing.T) {
 	t.Parallel()
@@ -317,7 +317,7 @@ func TestNamespacesShowOverCreationLimit(t *testing.T) {
 	// The message, never the reason code (decision 42).
 	for _, w := range []string{`<span class="label label-red">Failed</span>`, timesMarked(msg)} {
 		if !strings.Contains(block, w) {
-			t.Errorf("My namespaces lacks %q:\n%s", w, block)
+			t.Errorf("My reservations lacks %q:\n%s", w, block)
 		}
 	}
 	rec := s.do("GET", "/api/v1/namespaces/team-b/assignments", "alice")
@@ -392,7 +392,7 @@ func TestRenewProposalKeepsCurrentDuration(t *testing.T) {
 	})
 }
 
-// TestNamespacesPageReadsOncePerRequest: the API calls of My namespaces do
+// TestNamespacesPageReadsOncePerRequest: the API calls of My reservations do
 // not grow with the number of the user's namespaces, and every namespace is
 // still shown with its assignments.
 func TestNamespacesPageReadsOncePerRequest(t *testing.T) {
@@ -709,7 +709,7 @@ func TestAssignReadsPolicyParametersOnce(t *testing.T) {
 
 // TestEndsInChip (step 10a, decision 37): the time left is said with the end
 // date only while Reserved with less than 3 days left ("Ends <date>, in
-// 2 d 4 h" on My namespaces, nothing more in the Admin table), and becomes an
+// 2 d 4 h" on My reservations, nothing more in the Admin table), and becomes an
 // amber chip "in 6 min" on both when less than 25 % of the reservation's own
 // span is left; no "Ends in" chip any more (each fact once); a New
 // or Pending reservation is never "expiring". The API's expiring keeps its
@@ -778,24 +778,24 @@ func TestEndsInChip(t *testing.T) {
 			}
 			row = row[:end]
 			amber := `<span class="label label-yellow">in ` + tt.chip + `</span>`
-			for where, html := range map[string]string{"My namespaces": page, "Admin": row} {
+			for where, html := range map[string]string{"My reservations": page, "Admin": row} {
 				if strings.Contains(html, "expiring") || strings.Contains(html, "Ends in") {
 					t.Errorf("%s shows \"expiring\" or an \"Ends in\" chip", where)
 				}
 			}
-			// Admin keeps its amber chip; My namespaces turns the Ends step
+			// Admin keeps its amber chip; My reservations turns the Ends step
 			// amber and says the time left in it, as a step, not a chip.
 			if tt.soon != strings.Contains(row, amber) {
 				t.Errorf("Admin: the amber chip %s shown %v, want %v", amber, !tt.soon, tt.soon)
 			}
 			if strings.Contains(page, amber) {
-				t.Errorf("My namespaces shows the chip %s, not a step", amber)
+				t.Errorf("My reservations shows the chip %s, not a step", amber)
 			}
 			if warned := strings.Contains(page, "timeline-warn"); warned != tt.soon {
-				t.Errorf("My namespaces turns a step amber: %v, want %v", warned, tt.soon)
+				t.Errorf("My reservations turns a step amber: %v, want %v", warned, tt.soon)
 			}
 			if said := strings.Contains(page, ", in "+tt.chip+"</span>"); said != (tt.chip != "") {
-				t.Errorf("My namespaces says the time left %q: %v", tt.chip, said)
+				t.Errorf("My reservations says the time left %q: %v", tt.chip, said)
 			}
 
 			rec := s.do("GET", "/api/v1/namespaces/team-b/assignments", "alice")
@@ -932,7 +932,7 @@ func TestFailedOffersRequestAgain(t *testing.T) {
 }
 
 // userWords are the words of the administrator's vocabulary that the pages a
-// user acts on do not use: the request form and My namespaces (the wording
+// user acts on do not use: the request form and My reservations (the wording
 // proposal, section 3). Raw names, shown under "Raw name", are not words.
 var userWords = regexp.MustCompile(`(?i)\b(pools?|MIG|levels?|quota|cap|team label)\b`)
 
@@ -941,7 +941,7 @@ var userWords = regexp.MustCompile(`(?i)\b(pools?|MIG|levels?|quota|cap|team lab
 var accessLevel = regexp.MustCompile(`(?i)access level`)
 
 // TestUserPagesUseNoAdminWords: the request form, in every state it shows a
-// pool, and My namespaces say GPU type, access level and limit, never pool, MIG,
+// pool, and My reservations say GPU type, access level and limit, never pool, MIG,
 // level, quota or team label.
 func TestUserPagesUseNoAdminWords(t *testing.T) {
 	t.Parallel()
@@ -1189,7 +1189,7 @@ func TestWholeCardDeviceReadsCard(t *testing.T) {
 	card.Spec.Memory = sliceOf("80Gi")
 	s.kube.put(card)
 	if block := assignmentOf(t, namespacesBody(t, s), "team-b", "whole"); !strings.Contains(block, "<dt>GPU type and slice</dt><dd>SIM-A 80"+nb+"GB, 1 card</dd>") {
-		t.Errorf("My namespaces does not call the device a card:\n%s", block)
+		t.Errorf("My reservations does not call the device a card:\n%s", block)
 	}
 	if row := adminMainRow(t, s.do(http.MethodGet, "/admin", "root").Body.String(), "team-b/whole"); !strings.Contains(row, `<td class="nowrap">SIM-A 80`+nb+`GB, 1 card</td>`) {
 		t.Errorf("Admin does not call the device a card:\n%s", row)
@@ -1481,7 +1481,7 @@ func TestTimelinePerReservation(t *testing.T) {
 // "Add days" form, with line 3 (the dates) and outside the History fold, that
 // posts to the extend route with 1 day proposed and the page's own maximum as
 // its bound. Extending reduces nothing, so one click does it (no
-// confirmation page), and My namespaces then shows the later end in place.
+// confirmation page), and My reservations then shows the later end in place.
 func TestAddDaysOnTheCard(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
@@ -1565,7 +1565,7 @@ func TestEndedIdleRowOffersNoIdleReleaseNorLifetime(t *testing.T) {
 	}
 }
 
-// cardParts splits a reservation's block on My namespaces at its History
+// cardParts splits a reservation's block on My reservations at its History
 // fold: the card itself (the three lines, its notes and actions) and the fold.
 func cardParts(t *testing.T, block string) (card, history string) {
 	t.Helper()

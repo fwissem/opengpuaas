@@ -464,7 +464,7 @@ code, .snippet { font-family: var(--gp-font-mono); font-size: var(--gp-fs-label)
 .table time { white-space: nowrap; }
 .pool-body > div > p.muted { margin-block-end: var(--gp-s1); }
 
-/* A pool on Inventory and Pools (decision 37): one row per card, its name
+/* A pool on Free GPUs and Pools (decision 37): one row per card, its name
    over its slice bar; the figures behind a disclosure. */
 /* Wide screens gain a column of pool cards, never a wider card. */
 .pool-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--gp-gutter); align-items: start; margin-block-end: var(--gp-gutter); }
@@ -694,7 +694,7 @@ input[type="text"][inputmode], .table input[type="text"] { min-width: 11rem; }
 .pf-v6-c-empty-state__footer { margin-block-start: var(--gp-s3); }
 .pf-v6-c-empty-state__actions { display: flex; justify-content: center; gap: var(--gp-s2); }
 
-/* 11. Reservations (My namespaces): one section per reservation, separated
+/* 11. Reservations (My reservations): one section per reservation, separated
    by a hairline (never a box inside the card). */
 .team { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--gp-s3); margin-block: var(--gp-s3); }
 .team > h3 { margin: 0; }

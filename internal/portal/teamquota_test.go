@@ -69,7 +69,7 @@ func setTeamPool(s testServer, change func(*v1alpha1.GPUTeamSpec, *v1alpha1.Team
 	change(spec, &spec.Pools[0])
 }
 
-// cardOf returns the card of namespace ns on My namespaces.
+// cardOf returns the card of namespace ns on My reservations.
 func cardOf(t *testing.T, body, ns string) string {
 	t.Helper()
 	card := regexp.MustCompile(`(?s)<section class="card" id="` + ns + `">.*?</section>`).FindString(body)
@@ -210,7 +210,7 @@ func TestNamespacesShowsNamespaceCap(t *testing.T) {
 func TestQuotaBarStates(t *testing.T) {
 	t.Parallel()
 	s := quotaFixture(t)
-	// The administrator's team page keeps its words; My namespaces says it
+	// The administrator's team page keeps its words; My reservations says it
 	// without "quota" or "pool".
 	const reached = "Quota reached: no new reservation in this pool until the team frees some"
 	const reachedUser = "Limit reached: no new reservation of this GPU type until the team frees some"
@@ -665,7 +665,7 @@ func TestAssignWhenEverySizeIsOverTheQuota(t *testing.T) {
 }
 
 // TestPoolFiguresFailClosedWithoutGPUPools: when the GPUPools cannot be read the
-// catalog would guess "open, default, no limit"; My namespaces shows that the
+// catalog would guess "open, default, no limit"; My reservations shows that the
 // quota cannot be read, and Assign offers no pool (503).
 func TestPoolFiguresFailClosedWithoutGPUPools(t *testing.T) {
 	t.Parallel()
@@ -675,7 +675,7 @@ func TestPoolFiguresFailClosedWithoutGPUPools(t *testing.T) {
 	s.invr.mu.Unlock()
 	body := namespacesBody(t, s)
 	if !strings.Contains(textOf(cardOf(t, body, "team-b")), "limit of the team cannot be read now") || quotaRow(t, body, "team-b", "pool-a") != "" {
-		t.Errorf("My namespaces with the GPUPools unreadable: %s", textOf(cardOf(t, body, "team-b")))
+		t.Errorf("My reservations with the GPUPools unreadable: %s", textOf(cardOf(t, body, "team-b")))
 	}
 	if rec := s.do("GET", "/assign?namespace=team-b", "alice"); rec.Code != http.StatusServiceUnavailable {
 		t.Errorf("GET /assign with the GPUPools unreadable: %d", rec.Code)
@@ -701,7 +701,7 @@ func TestRenewRefusedWhilePoolAccessOrQuotaHoldsIt(t *testing.T) {
 
 // TestNamespacesShowsDeviceNotPublished (decision 26, O4): a reservation whose
 // slice the driver no longer publishes (DevicePublished False) shows the
-// condition's message on My namespaces, offers neither Extend nor Renew but
+// condition's message on My reservations, offers neither Extend nor Renew but
 // keeps Release, and a renewal or an extension POSTed by hand is refused with
 // the same words; True again shows nothing.
 func TestNamespacesShowsDeviceNotPublished(t *testing.T) {
@@ -750,7 +750,7 @@ func TestNamespacesShowsDeviceNotPublished(t *testing.T) {
 
 // TestNamespacesShowsCardUnhealthy (Part B, card health): a reservation whose
 // card the driver reports unhealthy (CardHealthy False) shows the "Card
-// unhealthy" chip and the condition's message on My namespaces, offers
+// unhealthy" chip and the condition's message on My reservations, offers
 // neither Extend nor Renew but keeps Release, and a renewal POSTed by hand
 // is refused with the same words. Gone is said once, by DevicePublished's
 // words; recovered shows nothing.
@@ -996,7 +996,7 @@ func TestAssignPoolsOfMyLevel(t *testing.T) {
 		t.Error("the default pool-a is not offered at level default")
 	}
 	if row := textOf(quotaRow(t, namespacesBody(t, s), "team-b", "pool-b")); !strings.Contains(row, "opens at access level gold") {
-		t.Errorf("My namespaces, pool-b at level default: %s", row)
+		t.Errorf("My reservations, pool-b at level default: %s", row)
 	}
 	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-b", "20Gi", "1h", ""), true)
 	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(textOf(rec.Body.String()), "needs access level gold or higher") || len(s.kube.created) != 0 {
@@ -1028,7 +1028,7 @@ func TestAssignNoLevel(t *testing.T) {
 	}
 }
 
-// TestPortalNoLevelMessage (7k5): My namespaces shows the level badge of a
+// TestPortalNoLevelMessage (7k5): My reservations shows the level badge of a
 // namespace; one with a team and no level shows the plain sentence, no badge
 // and no Assign link.
 func TestPortalNoLevelMessage(t *testing.T) {
@@ -1055,7 +1055,7 @@ func TestPortalNoLevelMessage(t *testing.T) {
 }
 
 // TestLevelsUnreadable (7k5 review, code-review 2, security L5): service
-// level settings that cannot be read are not "no level": My namespaces and
+// level settings that cannot be read are not "no level": My reservations and
 // Assign say they cannot be read now, a write answers 503 and creates
 // nothing, and one log line names the key.
 func TestLevelsUnreadable(t *testing.T) {
@@ -1077,7 +1077,7 @@ func TestLevelsUnreadable(t *testing.T) {
 			s.kube.mu.Unlock()
 			card := textOf(cardOf(t, namespacesBody(t, s), "team-b"))
 			if !strings.Contains(card, textLevelsUnreadable) || strings.Contains(card, "has no access level set yet") {
-				t.Errorf("My namespaces:\n%s", card)
+				t.Errorf("My reservations:\n%s", card)
 			}
 			if n := strings.Count(s.logs.String(), "the service levels cannot be read"); n != 1 || !strings.Contains(s.logs.String(), `"key":"`+tc.key+`"`) {
 				t.Errorf("%d log lines naming the key %s:\n%s", n, tc.key, s.logs.String())

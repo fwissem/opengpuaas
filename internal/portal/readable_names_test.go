@@ -130,16 +130,16 @@ func TestNamespacesPageReadableNames(t *testing.T) {
 	a.Status.ResourcePool = "node-a"
 	s.kube.put(a)
 	body := s.do("GET", "/namespaces", "alice").Body.String()
-	containsAll(t, "My namespaces", body,
+	containsAll(t, "My reservations", body,
 		"SIM-A-80GB #1, 20 GB slice", "SIM-A 80"+nb+"GB",
 		"<details>", "<code>card-0-part-1</code>", "<code>GPU-0</code>",
 		"<dt>Model</dt><dd><code>SIM-A-80GB</code></dd>",
 	)
 	if strings.Contains(body, "node-a") {
-		t.Error("My namespaces names the node")
+		t.Error("My reservations names the node")
 	}
 	if strings.Contains(body, "<code>pool-a</code>") {
-		t.Error("My namespaces shows the DeviceClass (F15 c)")
+		t.Error("My reservations shows the DeviceClass (F15 c)")
 	}
 	var v NamespaceView
 	rec := s.do("GET", "/api/v1/namespaces/team-b/assignments", "alice")
@@ -162,11 +162,11 @@ func TestNamespacesPageReadableDeviceFallback(t *testing.T) {
 	a.Status.Device = "gone-device"
 	s.kube.put(a)
 	body := s.do("GET", "/namespaces", "alice").Body.String()
-	containsAll(t, "My namespaces", body, "Stored name #7, 20 GB slice", "<code>gone-device</code>")
+	containsAll(t, "My reservations", body, "Stored name #7, 20 GB slice", "<code>gone-device</code>")
 	b := reservedAssignment("team-b", "bare", now.Add(-time.Hour), now.Add(23*time.Hour))
 	b.Status.Device = "other-gone-device"
 	s.kube.put(b)
-	containsAll(t, "My namespaces", s.do("GET", "/namespaces", "alice").Body.String(), "<code>other-gone-device</code>", "other-gone-device <span")
+	containsAll(t, "My reservations", s.do("GET", "/namespaces", "alice").Body.String(), "<code>other-gone-device</code>", "other-gone-device <span")
 }
 
 func TestAdminPagesReadableNames(t *testing.T) {

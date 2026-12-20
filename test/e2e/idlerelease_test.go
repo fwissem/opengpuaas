@@ -294,7 +294,7 @@ func releasePages(t *testing.T, ns string) portalPages {
 }
 
 // showRelease checks the pages of step 8b-2 while the release is scheduled:
-// the warning on My namespaces and the Usage cell of the Admin table (each
+// the warning on My reservations and the Usage cell of the Admin table (each
 // time a <time> with the UTC value, decision 33).
 func (p portalPages) showRelease(t *testing.T, ga *v1alpha1.GPUReservation, releaseAt time.Time) {
 	t.Helper()

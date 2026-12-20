@@ -800,7 +800,7 @@ func (s *Server) checkTeam(w http.ResponseWriter, r *http.Request, id auth.Ident
 
 // checkTeamFacts is checkTeam that also returns what it read. A request for
 // a new reservation (requesting) in a namespace without a team is refused
-// with the sentence of its row on My namespaces, 422 (decision 44).
+// with the sentence of its row on My reservations, 422 (decision 44).
 func (s *Server) checkTeamFacts(w http.ResponseWriter, r *http.Request, id auth.Identity, ns string, requesting bool) (*teamFacts, bool) {
 	f := &teamFacts{}
 	f.data, f.dataErr = s.readParams(r.Context())
@@ -1255,10 +1255,10 @@ type assignmentFlow struct {
 	admin bool
 }
 
-// userFlow is the flow of My namespaces for ga.
+// userFlow is the flow of My reservations for ga.
 func userFlow(ga *v1alpha1.GPUReservation) assignmentFlow {
 	return assignmentFlow{
-		back: routeNamespacesPage + "#" + ga.Namespace + "/" + ga.Name, backText: "Back to My namespaces",
+		back: routeNamespacesPage + "#" + ga.Namespace + "/" + ga.Name, backText: "Back to My reservations",
 		action: "/namespaces/" + ga.Namespace + "/assignments/" + ga.Name + "/release", verb: "Release",
 		active: "namespaces",
 	}
@@ -1804,7 +1804,7 @@ func (s *Server) extendAssignment(w http.ResponseWriter, r *http.Request, id aut
 // messagePage is the data of a page that only says something.
 type messagePage struct {
 	Title, Text, Back string
-	// BackText is the text of the link to Back ("Back to My namespaces"
+	// BackText is the text of the link to Back ("Back to My reservations"
 	// when empty).
 	BackText string
 	// Done tells that the page reports a success, not a refusal.

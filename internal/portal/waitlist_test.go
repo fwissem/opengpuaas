@@ -51,7 +51,7 @@ func fillPoolB(s testServer, waiting int) {
 	}
 }
 
-// TestNamespacesShowsWaitingPlace: My namespaces shows a reservation on a
+// TestNamespacesShowsWaitingPlace: My reservations shows a reservation on a
 // waiting list with the chip "Waiting, place 2" (F15 a) and one facts line
 // with its place, best effort, and that its time runs; the API carries
 // status.waiting.

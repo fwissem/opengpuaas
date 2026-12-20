@@ -991,7 +991,7 @@ func TestAssignLifetimeBox(t *testing.T) {
 	}
 	s.kube.put(reservedAssignment("team-b", "timed", s.clk.Now().Add(-time.Hour), s.clk.Now().Add(23*time.Hour)))
 	if block := html.UnescapeString(assignmentOf(t, namespacesBody(t, s), "team-b", "timed")); !strings.Contains(block, "/assignments/timed/lifetime") || !strings.Contains(block, want) {
-		t.Errorf("My namespaces lacks Request Lifetime with the hint %q:\n%s", want, block)
+		t.Errorf("My reservations lacks Request Lifetime with the hint %q:\n%s", want, block)
 	}
 	// A fresh server: the inventory's snapshot is cached.
 	limited := newTestServer(t)
@@ -1301,7 +1301,7 @@ func TestNamespacesPage(t *testing.T) {
 	checkSecurityHeaders(t, rec.Header())
 	body := rec.Body.String()
 	for _, want := range []string{
-		"<title>My namespaces - OpenGPUaaS</title>",
+		"<title>My reservations - OpenGPUaaS</title>",
 		`<section class="card" id="team-b">`, `<section class="card" id="team-c">`,
 		`id="team-b/long"`, "card-0-part-1", "GPU-0", "Ready to use", "<dt>Pods using it</dt><dd>2</dd>",
 		"long-gpu", "resourceClaimName: long-gpu", `<pre class="snippet" id="pod-team-b/long" tabindex="0">`,
@@ -1557,7 +1557,7 @@ func TestReleaseOfAnAssignmentThatGotAPod(t *testing.T) {
 }
 
 // TestExpiredWithoutDeviceNamesNoPods (C3-6, decision 66): a reservation that
-// expired before it held a device never had pods on a claim; My namespaces
+// expired before it held a device never had pods on a claim; My reservations
 // says when it is deleted and nothing about pods or a GPU to free.
 func TestExpiredWithoutDeviceNamesNoPods(t *testing.T) {
 	t.Parallel()
@@ -1723,7 +1723,7 @@ func extendForm(a *v1alpha1.GPUReservation, days string) url.Values {
 	return url.Values{fieldUID: {string(a.UID)}, fieldGeneration: {strconv.FormatInt(a.Generation, 10)}, fieldDays: {days}}
 }
 
-// TestExtendStopsAtMaximum (7k5): My namespaces offers Extend, whole days
+// TestExtendStopsAtMaximum (7k5): My reservations offers Extend, whole days
 // added to the duration, bounded by the creation plus the level's maximum;
 // the server checks again with the policy's words (reservation.Admit), and
 // a stale version is refused.
@@ -1744,7 +1744,7 @@ func TestExtendStopsAtMaximum(t *testing.T) {
 		}
 	}
 	if strings.Contains(block, "/renew") || strings.Contains(block, "in total at level") {
-		t.Errorf("My namespaces still offers Renew or the old bound:\n%s", block)
+		t.Errorf("My reservations still offers Renew or the old bound:\n%s", block)
 	}
 	if block := assignmentOf(t, body, "team-b", "full"); strings.Contains(block, "/extend") || !strings.Contains(block, "At the maximum for access level default (7 days in total).") {
 		t.Errorf("a reservation at the maximum offers Extend or does not say why not:\n%s", block)
@@ -2712,7 +2712,7 @@ func TestConfirmPageLook(t *testing.T) {
 }
 
 // Decision 45: every Release goes through the confirmation page, pods or
-// not. My namespaces offers a link to it and no release form; a POST
+// not. My reservations offers a link to it and no release form; a POST
 // without the confirmation answers with the page, which says what happens,
 // and deletes nothing; the confirmed POST releases.
 func TestReleaseAlwaysConfirms(t *testing.T) {
@@ -2774,7 +2774,7 @@ func TestQuotaRefusalListsAtMostTenNamespaces(t *testing.T) {
 }
 
 // Round 5 of decision 42: a lifetime limit that exists but is full says so
-// on the Reserve form and on My namespaces; neither names the Approvals
+// on the Reserve form and on My reservations; neither names the Approvals
 // page, which a user never sees.
 func TestLifetimeLimitFullIsSaid(t *testing.T) {
 	t.Parallel()
@@ -2789,7 +2789,7 @@ func TestLifetimeLimitFullIsSaid(t *testing.T) {
 		t.Errorf("the form does not say the limit is full:\n%s", textOf(mainContent(form)))
 	}
 	if block := html.UnescapeString(assignmentOf(t, namespacesBody(t, s), "team-b", "timed")); !strings.Contains(block, full) || strings.Contains(block, "Approvals page") {
-		t.Errorf("My namespaces does not say the limit is full:\n%s", block)
+		t.Errorf("My reservations does not say the limit is full:\n%s", block)
 	}
 }
 
@@ -2871,7 +2871,7 @@ func TestAssignDuplicateNameSaysSo(t *testing.T) {
 
 // TestActingOnAReleasedReservationSaysSo (C3-10, decision 60): a Release or
 // an Extend of a reservation gone since the page was opened (released in
-// another tab) says it was already released and leads to My namespaces,
+// another tab) says it was already released and leads to My reservations,
 // not "Not found" and the inventory.
 func TestActingOnAReleasedReservationSaysSo(t *testing.T) {
 	t.Parallel()
@@ -3028,7 +3028,7 @@ func TestAssignMoreOptionsOpenOnAnErrorInAHiddenField(t *testing.T) {
 
 // TestAssignResultInPlace: after a request the user is sent back to the
 // request page, which shows the new reservation at the top: its name, size,
-// namespace, state and a link to it on My namespaces.
+// namespace, state and a link to it on My reservations.
 func TestAssignResultInPlace(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
@@ -3447,7 +3447,7 @@ func TestAssignResultFailedIsAnError(t *testing.T) {
 	if strings.Contains(body, "alert-success") || !strings.Contains(body, `class="alert alert-danger" role="alert" id="reserved"`) {
 		t.Errorf("a Failed reservation is not shown as an error:\n%s", body)
 	}
-	for _, want := range []string{"not reserved", "SIM-A 80 GB", "release one", "See it on My namespaces"} {
+	for _, want := range []string{"not reserved", "SIM-A 80 GB", "release one", "See it on My reservations"} {
 		if !strings.Contains(strings.ToLower(got), strings.ToLower(want)) {
 			t.Errorf("the error lacks %q:\n%s", want, got)
 		}
@@ -3468,8 +3468,8 @@ func TestAssignResultShowsNoGuessedPhase(t *testing.T) {
 	waiting.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionReserved, Status: "False", Reason: v1alpha1.ReasonNoCapacity, Message: "no free device"}}
 	s.kube.put(waiting)
 	body := reservedAlert(s.do("GET", "/assign?namespace=team-b&reserved=mine", "alice").Body.String())
-	if strings.Contains(body, `<span class="label`) || !strings.Contains(textOf(body), "Its status is on My namespaces") {
-		t.Errorf("the alert shows a phase, or does not send the user to My namespaces for it:\n%s", body)
+	if strings.Contains(body, `<span class="label`) || !strings.Contains(textOf(body), "Its status is on My reservations") {
+		t.Errorf("the alert shows a phase, or does not send the user to My reservations for it:\n%s", body)
 	}
 	got := textOf(reservedAlert(s.do("GET", "/assign?namespace=team-b&reserved=queued&joined=yes", "alice").Body.String()))
 	if n := strings.Count(got, "waiting list"); n != 1 {

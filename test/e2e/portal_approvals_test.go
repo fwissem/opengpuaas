@@ -100,7 +100,7 @@ func approvalsForm(t *testing.T, admin *http.Client, host, action string) (htmlF
 // TestPortalApprovesLifetime: gpu-admin approves alice's Lifetime request on
 // the Approvals page; it becomes an active Lifetime with no end date, and its
 // trail names the administrator. A second request is refused with a reason;
-// alice's My namespaces shows the refusal and that it runs as Timed. As
+// alice's My reservations shows the refusal and that it runs as Timed. As
 // alice, the page and its writes are 404.
 func TestPortalApprovesLifetime(t *testing.T) {
 	requireAssignmentAPI(t)
@@ -152,7 +152,7 @@ func TestPortalApprovesLifetime(t *testing.T) {
 	})
 
 	session := portalLogin(t, host, tr, oauth, testUser, password)
-	poll(t, time.Minute, "alice's My namespaces shows the refusal", func(context.Context) (bool, string) {
+	poll(t, time.Minute, "alice's My reservations shows the refusal", func(context.Context) (bool, string) {
 		code, _, b, err := portalDo(session, http.MethodGet, host, "/namespaces", nil)
 		if err != nil {
 			return false, err.Error()

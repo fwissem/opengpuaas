@@ -33,8 +33,8 @@ export const journeys = [
       w.check(/already uses .*(cannot wait|over)/.test(await page.locator('.alert-danger').first().innerText().catch(() => '')), 'the refusal is not an error alert that says the team already uses its limit');
       w.check((await page.locator('.alert-success').filter({ hasText: /Failed/ }).count()) === 0, 'a failed request is shown in the success style', 'F1');
       w.check(!(await plainText(page.locator('main'))).includes(fx.poolSlice), 'the message names the raw pool', 'F1');
-      await w.goto('/namespaces', { label: 'open My namespaces' });
-      w.check((await page.locator(`section[id="${fx.namespace}"] .status .label`).filter({ hasText: /Failed/ }).count()) === 0, 'a Failed reservation stays on My namespaces', 'F1');
+      await w.goto('/namespaces', { label: 'open My reservations' });
+      w.check((await page.locator(`section[id="${fx.namespace}"] .status .label`).filter({ hasText: /Failed/ }).count()) === 0, 'a Failed reservation stays on My reservations', 'F1');
     },
   },
 
@@ -82,7 +82,7 @@ export const journeys = [
     async run(w) {
       const { page, fx } = w;
       for (const field of ['uid', 'generation']) {
-        await w.goto('/namespaces', { label: `open My namespaces (tamper ${field})`, scan: false });
+        await w.goto('/namespaces', { label: `open My reservations (tamper ${field})`, scan: false });
         await addDays(w).evaluate((f, name) => { f.elements.namedItem(name).value = name === 'uid' ? '00000000-0000-4000-8000-000000000000' : '999999'; }, field);
         await w.act(`Add days with a wrong ${field}`, () => addDays(w).getByRole('button', { name: 'Add days' }).click(), { expect: [404, 409] });
         w.check([404, 409].includes(w.lastStatus), `a wrong ${field} answered ${w.lastStatus}, not 409`);
@@ -102,7 +102,7 @@ export const journeys = [
     needs: ['namespace', 'reservation'],
     async run(w) {
       const { page, fx } = w;
-      await w.goto('/namespaces', { label: 'open My namespaces' });
+      await w.goto('/namespaces', { label: 'open My reservations' });
       const mine = row(w, fx.namespace, fx.reservation);
       await w.destructive('Release', () => mine.getByRole('link', { name: /^Release/ }).click(), {
         heading: `Release ${fx.namespace}/${fx.reservation}?`,
@@ -123,8 +123,8 @@ export const journeys = [
     async run(w) {
       const { page, fx } = w;
       const tab2 = await page.context().newPage();
-      await w.goto('/namespaces', { label: 'open My namespaces in tab 1' });
-      await w.onPage(tab2, () => w.goto('/namespaces', { label: 'open My namespaces in tab 2', scan: false }));
+      await w.goto('/namespaces', { label: 'open My reservations in tab 1' });
+      await w.onPage(tab2, () => w.goto('/namespaces', { label: 'open My reservations in tab 2', scan: false }));
       // B12: both tabs add a day; the second form is stale.
       await addDays(w).getByLabel('Days to add').fill('1');
       await w.click(addDays(w).getByRole('button', { name: 'Add days' }), 'tab 1: Add days');
@@ -133,10 +133,10 @@ export const journeys = [
         await w.act('tab 2: Add days with the stale form', () => addDays(w).getByRole('button', { name: 'Add days' }).click(), { expect: [409] });
         w.note(`tab 2 with a stale form answered ${w.lastStatus}`);
         w.check((w.lastStatus ?? 0) < 500, `the stale tab answered ${w.lastStatus}`);
-        await w.goto('/namespaces', { label: 'open My namespaces in tab 2 again', scan: false });
+        await w.goto('/namespaces', { label: 'open My reservations in tab 2 again', scan: false });
       });
       // B11: tab 1 releases, tab 2 adds days to what is gone.
-      await w.goto('/namespaces', { label: 'open My namespaces in tab 1 again', scan: false });
+      await w.goto('/namespaces', { label: 'open My reservations in tab 1 again', scan: false });
       const mine = row(w, fx.namespace, fx.reservation);
       const ask = await w.destructive('Release', () => mine.getByRole('link', { name: /^Release/ }).click(), {
         heading: `Release ${fx.namespace}/${fx.reservation}?`,
@@ -169,7 +169,7 @@ export const journeys = [
       w.check(!/Something went wrong|panic|goroutine|stack/i.test(text), 'the page after the lost session shows an error, not the login');
       await w.relogin();
       await w.goto('/inventory', { label: 'open the inventory after the login' });
-      await w.see(h1(w), 'Inventory', 'the page after the new login');
+      await w.see(h1(w), 'Free GPUs','the page after the new login');
       // A form sent without a session: the proxy's redirect to the login
       // leaves the origin, which form-action 'self' blocks. The page says the
       // session ended; its link (a GET) leads to the login. Chromium logs the
@@ -183,7 +183,7 @@ export const journeys = [
       await w.until('the login of the cluster after the form', async () => (await page.locator('input[name="password"], a[href*="idp="]').count()) > 0, { timeout: 30_000, every: 500 });
       await w.relogin();
       await w.goto('/inventory', { label: 'open the inventory after the second login' });
-      await w.see(h1(w), 'Inventory', 'the page after the second login');
+      await w.see(h1(w), 'Free GPUs','the page after the second login');
     },
   },
 
@@ -216,7 +216,7 @@ export const journeys = [
       }
       await w.goto('/nope', { label: 'open /nope', expect: [404] });
       await w.see(h1(w), 'Not found', 'the heading of a missing page');
-      await w.click(page.getByRole('link', { name: 'Back to the inventory' }), 'Back to the inventory');
+      await w.click(page.getByRole('link', { name: 'Back to Free GPUs' }), 'Back to Free GPUs');
       w.must(new URL(page.url()).pathname === '/inventory', 'the link did not lead to the inventory');
     },
   },
@@ -228,7 +228,7 @@ export const journeys = [
     needs: ['namespace', 'reservation'],
     async run(w) {
       const { page, fx } = w;
-      await w.goto('/namespaces', { label: 'open My namespaces' });
+      await w.goto('/namespaces', { label: 'open My reservations' });
       const form = addDays(w);
       const csrf = await form.locator('input[name="csrf_token"]').inputValue();
       const path = `/namespaces/${fx.namespace}/assignments/${fx.reservation}/extend`;
@@ -265,7 +265,7 @@ export const journeys = [
         await w.goto(path, { label: `open ${path} as a user`, expect: [404] });
         w.check(w.lastStatus === 404, `${path} answered ${w.lastStatus} to a user, not 404`);
         await w.see(h1(w), 'Not found', `the heading of ${path}`);
-        w.check((await page.getByRole('link', { name: 'Back to the inventory' }).count()) === 1, `no link "Back to the inventory" on ${path}`);
+        w.check((await page.getByRole('link', { name: 'Back to Free GPUs' }).count()) === 1, `no link "Back to Free GPUs" on ${path}`);
         w.check((await page.getByRole('heading', { name: 'Administration' }).count()) === 0, `${path} shows the administration menu to a user`);
       }
       const csrf = await page.locator('input[name="csrf_token"]').first().inputValue().catch(() => '');

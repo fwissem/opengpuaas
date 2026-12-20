@@ -63,7 +63,7 @@ func (s levelsSession) page(t *testing.T, path, what string, ok func(body string
 	return body
 }
 
-// card is the namespace's card on My namespaces.
+// card is the namespace's card on My reservations.
 func (s levelsSession) card(body string) string {
 	return regexp.MustCompile(`(?s)<section class="card" id="` + regexp.QuoteMeta(s.mine) + `">.*?</section>`).FindString(body)
 }
@@ -84,7 +84,7 @@ func unlabelNS(t *testing.T, name, key string) {
 }
 
 // TestPortalNoLevelMessage: a namespace of a team without a service level
-// shows the plain sentence and no Assign link on My namespaces, the same
+// shows the plain sentence and no Assign link on My reservations, the same
 // sentence and no pool on Assign, and a request by hand is refused (403)
 // without creating anything.
 func TestPortalNoLevelMessage(t *testing.T) {
@@ -93,7 +93,7 @@ func TestPortalNoLevelMessage(t *testing.T) {
 	unlabelNS(t, s.mine, levelKey)
 	want := "This namespace belongs to team " + s.mine + " but has no access level set yet, so it cannot get GPUs. " +
 		"Ask an administrator to set it; you cannot set it yourself."
-	body := s.page(t, "/namespaces", "My namespaces shows the no-level sentence for "+s.mine, func(b string) bool {
+	body := s.page(t, "/namespaces", "My reservations shows the no-level sentence for "+s.mine, func(b string) bool {
 		return strings.Contains(textOfHTML(s.card(b)), want)
 	})
 	if card := s.card(body); strings.Contains(card, `href="/assign?namespace=`+s.mine+`"`) || strings.Contains(textOfHTML(card), "Access level:") {
@@ -187,7 +187,7 @@ func TestPortalPoolFullMessage(t *testing.T) {
 	assertNoClaim(t, full)
 }
 
-// TestPortalExtendStopsAtMaximum: My namespaces offers Extend in whole days
+// TestPortalExtendStopsAtMaximum: My reservations offers Extend in whole days
 // up to the creation plus the level's maximum (720h at level default); more
 // days are refused with the portal's sentence (decision 42: the days still
 // addable, before admission is asked) and nothing changes; the days left
@@ -198,7 +198,7 @@ func TestPortalExtendStopsAtMaximum(t *testing.T) {
 	createAssignment(t, ga)
 	waitReserved(t, ga)
 	path := "/namespaces/" + s.mine + "/assignments/" + ga.Name + "/extend"
-	body := s.page(t, "/namespaces", "My namespaces offers Extend for "+ga.Name, func(b string) bool {
+	body := s.page(t, "/namespaces", "My reservations offers Extend for "+ga.Name, func(b string) bool {
 		return strings.Contains(b, `action="`+path+`"`)
 	})
 	const bound = "You can add up to 29 more days; the maximum for access level default is 30 days in total."
@@ -225,7 +225,7 @@ func TestPortalExtendStopsAtMaximum(t *testing.T) {
 }
 
 // TestPortalRequestLifetime: Request Lifetime on a Timed reservation writes
-// kind Lifetime and no approval; My namespaces then shows it waiting for an
+// kind Lifetime and no approval; My reservations then shows it waiting for an
 // administrator, running as Timed; the same form again is stale (409).
 func TestPortalRequestLifetime(t *testing.T) {
 	s := newLevelsSession(t, "e2e-portal-lifetime")
@@ -233,7 +233,7 @@ func TestPortalRequestLifetime(t *testing.T) {
 	createAssignment(t, ga)
 	waitReserved(t, ga)
 	path := "/namespaces/" + s.mine + "/assignments/" + ga.Name + "/lifetime"
-	body := s.page(t, "/namespaces", "My namespaces offers Request Lifetime for "+ga.Name, func(b string) bool {
+	body := s.page(t, "/namespaces", "My reservations offers Request Lifetime for "+ga.Name, func(b string) bool {
 		return strings.Contains(b, `action="`+path+`"`)
 	})
 	form := pageForm(t, body, path)
@@ -250,7 +250,7 @@ func TestPortalRequestLifetime(t *testing.T) {
 	if code, _, _, err := portalPost(s.c, s.host, path, form.fields); err != nil || code != http.StatusConflict {
 		t.Errorf("the same form again: %d (%v), want 409", code, err)
 	}
-	s.page(t, "/namespaces", "My namespaces shows the request waiting", func(b string) bool {
+	s.page(t, "/namespaces", "My reservations shows the request waiting", func(b string) bool {
 		text := textOfHTML(s.card(b))
 		return strings.Contains(text, "Waiting for approval, running to its end date") && strings.Contains(text, "Runs as Timed until")
 	})

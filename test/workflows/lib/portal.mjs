@@ -1,14 +1,14 @@
 // Steps several journeys share, written with the visible labels of the pages
 // (internal/portal/ui/templates).
 
-// row is a reservation's block on My namespaces (its id is "namespace/name").
+// row is a reservation's block on My reservations (its id is "namespace/name").
 export const row = (w, ns, name) => w.page.locator(`[id="${ns}/${name}"]`);
 
-// datesOf is line 3 of a reservation's card on My namespaces: from when to
+// datesOf is line 3 of a reservation's card on My reservations: from when to
 // when it holds its GPU (F15 a).
 export const datesOf = (mine) => mine.locator('.card-when');
 
-// openHistory opens a reservation's History fold on My namespaces (F15 a): its
+// openHistory opens a reservation's History fold on My reservations (F15 a): its
 // timeline, usage, facts, Lifetime state and Request Lifetime sit there.
 export async function openHistory(w, mine) {
   const fold = mine.locator('details.history');

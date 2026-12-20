@@ -20,7 +20,7 @@ import (
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
-// The team's standing in the pools, for My namespaces and Assign. One place
+// The team's standing in the pools, for My reservations and Assign. One place
 // computes it: pools.Catalog.TeamPools over teams.Lookup of the GPUTeams for the
 // access and the limits, quota.Usage over the reservations of the inventory's
 // cached snapshot that hold memory (quota.HeldByStatus), filtered to the
@@ -276,7 +276,7 @@ func (p poolStanding) accessText() string {
 	return "not granted to your team"
 }
 
-// userAccessText is accessText in the words of My namespaces: no pool, MIG
+// userAccessText is accessText in the words of My reservations: no pool, MIG
 // or level; the administrator pages keep accessText.
 func (p poolStanding) userAccessText() string {
 	switch {

@@ -372,7 +372,7 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 			v.AccessReason = meta.FindStatusCondition(a.Status.Conditions, v1alpha1.ConditionTeamAccess).Reason
 		}
 		// The panel shows the end date once, as a <time>: the sentences
-		// shared with My namespaces say "its end date" here.
+		// shared with My reservations say "its end date" here.
 		v.Notice, v.ChipNote = withoutDate(v.Notice, v.ExpiresText), withoutDate(v.ChipNote, v.ExpiresText)
 		for i := range v.Holds {
 			v.Holds[i] = withoutDate(v.Holds[i], v.ExpiresText)
@@ -414,6 +414,7 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 	// The requests waiting, from the list this page reads anyway; the badge
 	// and the bell take the count from the cache render fills.
 	page.Tiles = adminTiles(list.Items, s.setApprovalsWaiting(countUndecided(list.Items, s.now())), inv, page.SourceDown != "")
+	data.AdminL = s.waitingStrip(ctx, id.User, list.Items, inv)
 	data.AdminA, data.Live = page, s.pageVersion(r, id)
 	s.render(w, r, "admin", data)
 }
@@ -827,7 +828,7 @@ func adminProblem(ga *v1alpha1.GPUReservation, v *AssignmentView) (word, why str
 }
 
 // withoutDate puts "its end date" in place of the expiry date in a sentence
-// shared with My namespaces: the panel shows the date once, as a <time>.
+// shared with My reservations: the panel shows the date once, as a <time>.
 func withoutDate(s, date string) string {
 	if date == "" {
 		return s

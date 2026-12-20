@@ -15,8 +15,8 @@ export const journeys = [
       const { page, fx } = w;
       await w.goto('/', { label: 'open the portal root' });
       w.must(new URL(page.url()).pathname === '/inventory', 'the root does not land on /inventory');
-      await w.see(page.getByRole('heading', { level: 1 }), 'Inventory', 'the page heading');
-      await w.see(page.locator('nav[aria-label="Main"] [aria-current="page"]'), 'Inventory', 'the current menu entry');
+      await w.see(page.getByRole('heading', { level: 1 }), 'Free GPUs','the page heading');
+      await w.see(page.locator('nav[aria-label="Main"] [aria-current="page"]'), 'Free GPUs','the current menu entry');
       const tiles = await page.locator('.tiles dt').allInnerTexts();
       for (const label of ['Cards', 'Free slices', 'In use', 'My team quota']) {
         w.check(tiles.includes(label), `no tile "${label}" on the inventory (tiles: ${tiles.join(', ')})`);
@@ -29,11 +29,11 @@ export const journeys = [
       w.check(!/ on node /.test(await page.locator('main').innerText()), 'a user sees a node name on the inventory (admin only)');
       await w.click(page.getByRole('link', { name: 'Refresh', exact: true }), 'click Refresh');
       w.must(new URL(page.url()).searchParams.get('refresh') === '1', 'Refresh does not go to /inventory?refresh=1');
-      await w.see(page.getByRole('heading', { level: 1 }), 'Inventory', 'the heading after Refresh');
+      await w.see(page.getByRole('heading', { level: 1 }), 'Free GPUs','the heading after Refresh');
       await zones(w);
       // F7: the quota tile names every team of the user.
       const tile = (await page.locator('.tiles .tile', { hasText: 'My team quota' }).first().innerText()).replace(/\s+/g, ' ');
-      await w.goto('/namespaces', { label: 'open My namespaces for the teams', scan: false });
+      await w.goto('/namespaces', { label: 'open My reservations for the teams', scan: false });
       const teams = (await page.locator('h3').allInnerTexts()).map((t) => t.match(/^GPU limit of team (.+)$/)?.[1]).filter(Boolean);
       const missing = teams.filter((t) => !tile.includes(t));
       w.check(teams.length < 2 || missing.length === 0, `the tile "My team quota" (${tile}) does not name the teams ${missing.join(', ')}`, 'F7');
@@ -57,16 +57,16 @@ export const journeys = [
       w.check(/20\s*GB/.test(alert) && alert.includes(fx.namespace), 'the alert does not name the size and the namespace');
       w.check(!/Waiting/.test(await page.locator('#reserved .label').allInnerTexts().then((t) => t.join(' '))), 'the alert says Waiting on a pool with free slices', 'F2');
       w.check(!(await plainText(page.locator('#reserved'))).includes(fx.poolSlice), 'the alert names the raw pool', 'F1');
-      await w.click(page.getByRole('link', { name: 'See it on My namespaces' }), 'See it on My namespaces');
+      await w.click(page.getByRole('link', { name: 'See it on My reservations' }), 'See it on My reservations');
       const mine = row(w, fx.namespace, fx.reservation);
       await mine.waitFor();
       await w.until('the reservation is Ready to use', async () => {
         if (READY.test(await mine.locator('.status .label').first().innerText().catch(() => ''))) return true;
-        await w.reload('reload My namespaces');
+        await w.reload('reload My reservations');
         return false;
       }, { timeout: 180_000, every: 3000 });
       await zones(w);
-      await w.scan('My namespaces with a reservation');
+      await w.scan('My reservations with a reservation');
     },
   },
 
@@ -84,7 +84,7 @@ export const journeys = [
       const alert = await reservedAlert(w, fx.reservation);
       w.check(/1 whole card/.test(alert), 'the alert does not say "1 whole card"', 'F13');
       w.check(!/Waiting/.test(await page.locator('#reserved .label').allInnerTexts().then((t) => t.join(' '))), 'the alert says Waiting on a pool with free cards', 'F2');
-      await w.click(page.getByRole('link', { name: 'See it on My namespaces' }), 'See it on My namespaces');
+      await w.click(page.getByRole('link', { name: 'See it on My reservations' }), 'See it on My reservations');
       await w.see(row(w, fx.namespace, fx.reservation).locator('.card-line'), /1 whole card/, 'line 2 of the reservation');
       // F10: a whole card that was held bills card-hours.
       await w.goto('/billing', { label: 'open Billing' });
@@ -102,7 +102,7 @@ export const journeys = [
     needs: ['namespace', 'reservation'],
     async run(w) {
       const { page, fx } = w;
-      await w.goto('/namespaces', { label: 'open My namespaces' });
+      await w.goto('/namespaces', { label: 'open My reservations' });
       const mine = row(w, fx.namespace, fx.reservation);
       await mine.waitFor();
       const field = mine.getByLabel('Days to add');
@@ -113,7 +113,7 @@ export const journeys = [
       await w.click(mine.getByRole('button', { name: 'Add days' }), 'Add days');
       await toast(w, 'Reservation extended.');
       await w.until('the dates line shows the new end date', async () => (await dates.innerText()) !== before, { timeout: 60_000, every: 2000 });
-      w.must(new URL(page.url()).pathname === '/namespaces', 'Add days did not return to My namespaces');
+      w.must(new URL(page.url()).pathname === '/namespaces', 'Add days did not return to My reservations');
     },
   },
 
@@ -123,7 +123,7 @@ export const journeys = [
     needs: ['namespace', 'reservation'],
     async run(w) {
       const { page, fx } = w;
-      await w.goto('/namespaces', { label: 'open My namespaces' });
+      await w.goto('/namespaces', { label: 'open My reservations' });
       const mine = row(w, fx.namespace, fx.reservation);
       await mine.waitFor();
       const release = () => mine.getByRole('link', { name: /^Release/ }).click();
@@ -138,16 +138,16 @@ export const journeys = [
         w.check((await page.locator('dl.facts dt').allInnerTexts()).includes(dt), `the confirmation page has no fact "${dt}"`);
       }
       await ask.cancel();
-      w.must(new URL(page.url()).pathname === '/namespaces', 'Cancel did not return to My namespaces');
+      w.must(new URL(page.url()).pathname === '/namespaces', 'Cancel did not return to My reservations');
       await mine.waitFor();
       w.check(READY.test(await mine.locator('.status .label').first().innerText()), 'the reservation changed after Cancel');
       // The button writes.
       ask = await w.destructive('Release', release, opts);
       await ask.confirm();
       await toast(w, 'Reservation released.');
-      await w.until('the reservation is gone from My namespaces', async () => {
+      await w.until('the reservation is gone from My reservations', async () => {
         if ((await mine.count()) === 0) return true;
-        await w.reload('reload My namespaces');
+        await w.reload('reload My reservations');
         return false;
       }, { timeout: 180_000, every: 3000 });
     },

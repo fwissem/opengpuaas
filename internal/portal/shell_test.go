@@ -532,8 +532,9 @@ func TestOnlyPortalScriptIsShippedAndItIsPlain(t *testing.T) {
 // userMenu is the side menu's first list, every signed-in user's pages, in
 // the order it is drawn, with the page data's Active of each.
 var userMenu = []struct{ name, href, active string }{
-	{"Inventory", "/inventory", "inventory"},
-	{"My namespaces", "/namespaces", "namespaces"},
+	// F9 Q3 answer B: the labels changed, the routes did not.
+	{"Free GPUs", "/inventory", "inventory"},
+	{"My reservations", "/namespaces", "namespaces"},
 	{"Reserve a GPU", "/assign", "assign"},
 	{"Billing", "/billing", "billing"},
 	{"Help", "/help", "help"},

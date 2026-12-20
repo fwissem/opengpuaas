@@ -81,7 +81,7 @@ func pageForm(t *testing.T, body, action string) htmlForm {
 }
 
 // TestPortalAssignThroughRoute walks alice, with the edit role on her
-// namespace, through Assign, My namespaces, Extend and Release through the
+// namespace, through Assign, My reservations, Extend and Release through the
 // Route, as a browser without JavaScript: every POST carries the Origin and
 // Referer of the Route's external URL, and the same form without them, or
 // from another origin, is refused.
@@ -192,14 +192,14 @@ func portalAssignScenario(t *testing.T, prefix string, grant func(*testing.T, st
 		t.Errorf("the assignment does not record its requester: spec %+v labels %v annotations %v", reserved.Spec, reserved.Labels, reserved.Annotations)
 	}
 
-	// My namespaces lists it with its device and the claim.
+	// My reservations lists it with its device and the claim.
 	code, _, page, err := portalDo(session, http.MethodGet, host, "/namespaces", nil)
 	if err != nil || code != http.StatusOK {
 		t.Fatalf("GET /namespaces: %d (%v)", code, err)
 	}
 	for _, want := range []string{`id="` + mine + "/" + name + `"`, reserved.Status.Device, reserved.Status.ClaimName} {
 		if !strings.Contains(string(page), want) {
-			t.Errorf("My namespaces lacks %q", want)
+			t.Errorf("My reservations lacks %q", want)
 		}
 	}
 
@@ -231,7 +231,7 @@ func portalAssignScenario(t *testing.T, prefix string, grant func(*testing.T, st
 	releasePath := "/namespaces/" + mine + "/assignments/" + name + "/release"
 	confirmPath := releasePath + "?uid=" + string(reserved.UID)
 	if !strings.Contains(string(page), `href="`+confirmPath+`"`) {
-		t.Fatalf("My namespaces does not link to the release confirmation %s", confirmPath)
+		t.Fatalf("My reservations does not link to the release confirmation %s", confirmPath)
 	}
 	code, _, confirm, err := portalDo(session, http.MethodGet, host, confirmPath, nil)
 	if err != nil || code != http.StatusOK || !strings.Contains(string(confirm), "this cannot be undone") {

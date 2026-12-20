@@ -36,7 +36,7 @@ func waitPlace(t *testing.T, ga *v1alpha1.GPUReservation, position, length int32
 }
 
 // TestPortalWaitingList: with the second pool's two 40Gi devices taken, a
-// user joins its 40Gi waiting list twice through Assign; My namespaces and
+// user joins its 40Gi waiting list twice through Assign; My reservations and
 // the API show positions 1 and 2, the administrator sees Waiting on Admin >
 // Reservations, and the gauge counts two. Releasing a filler reserves the
 // first waiter, not the second, which moves to position 1.
@@ -82,7 +82,7 @@ func TestPortalWaitingList(t *testing.T) {
 	assertNoClaim(t, waiters[0])
 	assertNoClaim(t, waiters[1])
 
-	s.page(t, "/namespaces", "My namespaces shows both places", func(b string) bool {
+	s.page(t, "/namespaces", "My reservations shows both places", func(b string) bool {
 		text := textOfHTML(s.card(b))
 		// The status sentence of decision 42, once per reservation.
 		return strings.Contains(text, "slice; your reservation waits for one: position 1 in the waiting list (best effort); its time runs while it waits.") &&

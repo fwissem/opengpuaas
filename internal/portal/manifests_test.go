@@ -984,7 +984,7 @@ func TestPortalRole(t *testing.T) {
 		"authentication.k8s.io/tokenreviews":        {"create"},
 		"authorization.k8s.io/subjectaccessreviews": {"create"},
 		"opengpuaas.io/gpureservations":             {"get", "list", "watch", "create", "update", "patch", "delete"},
-		// My namespaces reads the usage history of each reservation it shows,
+		// My reservations reads the usage history of each reservation it shows,
 		// by name (decision 38): get only, never list, watch or a write. The
 		// Pools page reads each card's the same way, in the application
 		// namespace.

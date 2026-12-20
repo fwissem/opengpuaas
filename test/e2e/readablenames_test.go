@@ -147,22 +147,22 @@ func TestReadableNamesShownRawReachable(t *testing.T) {
 		t.Fatalf("the inventory API lists no pool %s", poolA)
 	}
 
-	// My namespaces: the readable device; the raw names in the details.
+	// My reservations: the readable device; the raw names in the details.
 	named := regexp.MustCompile(`SIM-A-80GB #(\d+), 20 GB slice`)
 	var n string
-	nsPage := waitPage("/namespaces", "My namespaces names the device of "+ga.Name, "SIM-A-80GB #")
+	nsPage := waitPage("/namespaces", "My reservations names the device of "+ga.Name, "SIM-A-80GB #")
 	if m := named.FindStringSubmatch(nsPage); m != nil {
 		n = m[1]
 	} else {
-		t.Fatalf("My namespaces has no \"SIM-A-80GB #n, 20 GB slice\"")
+		t.Fatalf("My reservations has no \"SIM-A-80GB #n, 20 GB slice\"")
 	}
 	for _, raw := range []string{device, card} {
 		if !strings.Contains(nsPage, "<code>"+raw+"</code>") {
-			t.Errorf("My namespaces lacks the raw name %s in its details", raw)
+			t.Errorf("My reservations lacks the raw name %s in its details", raw)
 		}
 	}
 	if strings.Contains(textOfHTML(nsPage), poolA) {
-		t.Errorf("My namespaces shows the DeviceClass %s", poolA)
+		t.Errorf("My reservations shows the DeviceClass %s", poolA)
 	}
 
 	// oc get gpur: GPU by default, Device with -o wide.
@@ -191,7 +191,7 @@ func TestReadableNamesShownRawReachable(t *testing.T) {
 	// title and in the device name, once the inventory cache has turned over.
 	setPoolSpec(t, poolA, map[string]any{"displayName": "Sim A"})
 	waitPage("/inventory", "the inventory page shows the display name", "Sim A")
-	waitPage("/namespaces", "My namespaces shows the display name in the device name", "Sim A #"+n+", 20 GB slice")
+	waitPage("/namespaces", "My reservations shows the display name in the device name", "Sim A #"+n+", 20 GB slice")
 	var gpuPoolStatus v1alpha1.GPUPool
 	poll(t, time.Minute, "status.readableName follows the display name", func(ctx context.Context) (bool, string) {
 		if err := k8sClient.Get(ctx, client.ObjectKey{Name: poolA}, &gpuPoolStatus); err != nil {

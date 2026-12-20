@@ -397,7 +397,7 @@ const writesDisabledText = "Writes are disabled: the portal does not know its pu
 // authenticated yet (the user routes check the origin first).
 func (s *Server) renderWritesDisabled(w http.ResponseWriter, r *http.Request, id auth.Identity, admin bool) {
 	s.renderStatus(w, r, http.StatusServiceUnavailable, "message", pageData{User: id.User, Admin: admin, Message: &messagePage{
-		Title: "Writes disabled", Text: writesDisabledText, Back: routeInventory, BackText: "Back to the inventory",
+		Title: "Writes disabled", Text: writesDisabledText, Back: routeInventory, BackText: "Back to Free GPUs",
 	}})
 }
 

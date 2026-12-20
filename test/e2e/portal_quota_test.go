@@ -30,7 +30,7 @@ func textOfHTML(fragment string) string {
 
 // TestPortalShowsTeamQuota checks that alice, through the portal, sees what
 // her team may still hold: a team quota of 40Gi on the first pool with 20Gi
-// reserved shows 20Gi remaining on My namespaces and on the Assign form, and
+// reserved shows 20Gi remaining on My reservations and on the Assign form, and
 // the second pool, switched off for her team, is listed but cannot be chosen.
 func TestPortalShowsTeamQuota(t *testing.T) {
 	requireAssignmentAPI(t)
@@ -62,10 +62,10 @@ func TestPortalShowsTeamQuota(t *testing.T) {
 		return textOfHTML(regexp.MustCompile(`(?s)<tr id="quota-` + regexp.QuoteMeta(mine+"-"+pool) + `">.*?</tr>`).FindString(body))
 	}
 
-	// My namespaces, once the access reviews and listings cached before the
+	// My reservations, once the access reviews and listings cached before the
 	// role binding have expired and the portal's snapshot has the assignment.
 	var page string
-	poll(t, 3*time.Minute, "My namespaces shows 20Gi remaining of the team's 40Gi in "+open, func(context.Context) (bool, string) {
+	poll(t, 3*time.Minute, "My reservations shows 20Gi remaining of the team's 40Gi in "+open, func(context.Context) (bool, string) {
 		code, _, b, err := portalDo(session, http.MethodGet, host, "/namespaces", nil)
 		if err != nil {
 			return false, err.Error()
@@ -77,10 +77,10 @@ func TestPortalShowsTeamQuota(t *testing.T) {
 			fmt.Sprintf("status %d, row %q", code, r)
 	})
 	if r := row(page, off); !strings.Contains(r, "switched off for your team") {
-		t.Errorf("the switched-off pool %s on My namespaces: %q", off, r)
+		t.Errorf("the switched-off pool %s on My reservations: %q", off, r)
 	}
 	if !strings.Contains(textOfHTML(page), "GPU limit of team "+team) {
-		t.Errorf("My namespaces does not show the quota of team %s", team)
+		t.Errorf("My reservations does not show the quota of team %s", team)
 	}
 
 	// The Assign form's one list (F9 PR 3): the open pool's rows with what is

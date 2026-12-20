@@ -195,7 +195,7 @@ func workflowFull(t *testing.T, id workflowIdentity) workflowFixtures {
 }
 
 // minGraceForExpired is the least the expiry grace may be for U-extend-expired:
-// the journey signs in and opens My namespaces after the fixture, while the
+// the journey signs in and opens My reservations after the fixture, while the
 // reservation must still be there to be extended.
 const minGraceForExpired = 45 * time.Second
 
@@ -525,7 +525,7 @@ const (
 // workflowIdleWarning is a Timed reservation of alice whose device the
 // simulated source reports at 0 %, with the idle threshold at 1 minute, the
 // release On after idleWarningDelay: it returns when the controller has
-// scheduled the release (the warning of My namespaces), and tells the date.
+// scheduled the release (the warning of My reservations), and tells the date.
 func workflowIdleWarning(t *testing.T, id workflowIdentity) workflowFixtures {
 	t.Helper()
 	requireSimulatedActivity(t)
@@ -548,7 +548,7 @@ func workflowIdleWarning(t *testing.T, id workflowIdentity) workflowFixtures {
 }
 
 // workflowUsageRange is a Timed reservation of alice with a usage history for
-// both windows of My namespaces: the controller's own slots of the simulated
+// both windows of My reservations: the controller's own slots of the simulated
 // 35 % and 9 GiB (the history step is 30 s, requireHistoryStep) for the last
 // 24 hours, and hourly figures seeded as the cluster administrator, who may
 // write a history, for the last 14 days.

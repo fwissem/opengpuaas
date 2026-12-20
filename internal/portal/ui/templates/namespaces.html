@@ -1,8 +1,8 @@
-{{define "title"}}My namespaces - OpenGPUaaS{{end}}
+{{define "title"}}My reservations - OpenGPUaaS{{end}}
 {{define "head"}}<link rel="stylesheet" href="/static/charts.css">{{end}}
 {{define "content"}}
 <div class="page-header">
-  <h1>My namespaces</h1>
+  <h1>My reservations</h1>
   <p class="muted">The GPU reservations, and your team's GPU limit, of the namespaces you can deploy to (or only view).
     {{if .NS.AnyWritable}}<a href="/assign">Assign a GPU to a namespace</a>{{end}}</p>
   {{with .NS.ReviewCap}}<p class="muted">Only the first {{.}} namespaces were checked for a team: a namespace of yours without a team can be missing below.</p>{{end}}

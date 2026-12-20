@@ -285,6 +285,110 @@ func TestAdminApprovalsQueueIsBounded(t *testing.T) {
 	}
 }
 
+// TestAdminReservationsWaitingForYou (F9 Q5 answer B): the Lifetime requests
+// waiting for a decision head the Reservations page in a strip "Waiting for
+// you", above the tiles and whatever the filters, with the forms of Approvals:
+// the same routes and fields, so the same handlers and confirmation pages.
+func TestAdminReservationsWaitingForYou(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	setLifetimeLimit(s, "40Gi")
+	req := waitingLifetimeRequest(s, "team-b", "wanted")
+	idleAssignment(s, "team-b", "timed")
+	decided := waitingLifetimeRequest(s, "team-b", "decided")
+	decided.Spec.Approval = &v1alpha1.Approval{Decision: v1alpha1.DecisionRefused, By: "root", Reason: "no"}
+	s.kube.put(decided)
+	rec := s.do(http.MethodGet, "/admin?namespace=team-a", "root")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /admin: %d %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	wantInOrder(t, "Reservations", mainContent(body),
+		"<h1>Reservations</h1>",
+		`<section class="card" id="waiting-for-you">`, "<h2>Waiting for you</h2>", "1 Lifetime request",
+		`<tr id="req-team-b-wanted">`, `<dl class="tiles">`, `<form method="get" action="/admin" class="filters">`)
+	for _, want := range []string{"40 GB left of 40 GB", "alice"} {
+		if !strings.Contains(textOf(mainContent(body)), want) {
+			t.Errorf("the strip lacks %q", want)
+		}
+	}
+	f := formTo(t, body, "/admin/approvals/team-b/wanted/approve")
+	if f.Fields.Get(fieldUID) != string(req.UID) || f.Fields.Get(formVersion) != req.ResourceVersion || f.Fields.Get(auth.CSRFFieldName) == "" {
+		t.Errorf("the strip's approve form sends %v", f.Fields)
+	}
+	if strings.Contains(f.HTML, "disabled") {
+		t.Errorf("a request that fits cannot be approved from the strip: %s", f.HTML)
+	}
+	refuse := formTo(t, body, "/admin/approvals/team-b/wanted/refuse")
+	if !strings.Contains(refuse.HTML, `name="reason"`) || !strings.Contains(refuse.HTML, "required") || refuse.Fields.Get(fieldUID) != string(req.UID) {
+		t.Errorf("the strip's refuse form differs from Approvals': %s", refuse.HTML)
+	}
+	for _, not := range []string{"timed", "decided"} {
+		if formAction(body, "/admin/approvals/team-b/"+not+"/approve") {
+			t.Errorf("the strip lists %s, which waits for no decision", not)
+		}
+	}
+	// The bell stays (Q5).
+	if !strings.Contains(body, `<a class="bell" id="approvals-bell" href="/admin/approvals">`) {
+		t.Error("no bell on Reservations")
+	}
+}
+
+// TestAdminReservationsNoStripWhenNothingWaits: no request waiting, no strip.
+func TestAdminReservationsNoStripWhenNothingWaits(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	idleAssignment(s, "team-b", "timed")
+	body := s.do(http.MethodGet, "/admin", "root").Body.String()
+	if strings.Contains(body, "waiting-for-you") || strings.Contains(body, "Waiting for you") {
+		t.Errorf("a strip with nothing waiting:\n%s", mainContent(body))
+	}
+}
+
+// TestAdminReservationsStripIsShort: the strip lists the oldest
+// approvalsStripCap requests and leads to Approvals for the others.
+func TestAdminReservationsStripIsShort(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	for i := range approvalsStripCap + 2 {
+		waitingLifetimeRequest(s, "team-b", fmt.Sprintf("req-%03d", i))
+	}
+	body := s.do(http.MethodGet, "/admin", "root").Body.String()
+	if n := strings.Count(body, `/approve"`); n != approvalsStripCap {
+		t.Errorf("%d rows in the strip, want %d", n, approvalsStripCap)
+	}
+	if formAction(body, fmt.Sprintf("/admin/approvals/team-b/req-%03d/approve", approvalsStripCap)) {
+		t.Error("the strip lists a newer request instead of the oldest")
+	}
+	text := textOf(mainContent(body))
+	if want := fmt.Sprintf("%d Lifetime requests", approvalsStripCap+2); !strings.Contains(text, want) {
+		t.Errorf("the strip lacks %q", want)
+	}
+	if !strings.Contains(mainContent(body), `<a href="/admin/approvals">See all requests on Approvals</a>`) {
+		t.Error("a capped strip does not lead to Approvals")
+	}
+}
+
+// TestAdminReservationsStripWhenTeamsAreUnreadable: the strip's rows need
+// the teams; unreadable, the strip says so and leads to Approvals, and the
+// reservations still show.
+func TestAdminReservationsStripWhenTeamsAreUnreadable(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	waitingLifetimeRequest(s, "team-b", "wanted")
+	s.failList(&v1alpha1.GPUTeamList{}, errors.New("the API is down"))
+	rec := s.do(http.MethodGet, "/admin", "root")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /admin with the teams unreadable: %d", rec.Code)
+	}
+	main := mainContent(rec.Body.String())
+	wantInOrder(t, "Reservations", main, "<h2>Waiting for you</h2>", "The requests cannot be shown here now.",
+		`<a href="/admin/approvals">Open Approvals</a>`, `id="team-b/wanted"`)
+	if formAction(rec.Body.String(), "/admin/approvals/team-b/wanted/approve") {
+		t.Error("the strip offers a decision it cannot check")
+	}
+}
+
 func TestAdminApproveWritesTheDecisionAndTheTrailInOneUpdate(t *testing.T) {
 	t.Parallel()
 	s := newAdminServer(t)
