@@ -460,7 +460,7 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 		invs[name] = pool
 		view.allocated[name] = allocatedBy(claims)
 	}
-	view.catalog = pools.NewCatalog(i.pools, gpuPools.Items, invs, pools.CatalogOptions{NewPoolsDefault: newDefault, Levels: levels})
+	view.catalog = pools.NewCatalog(i.pools, gpuPools.Items, invs, pools.CatalogOptions{NewPoolsDefault: newDefault, Levels: levels, NumberUntitled: true})
 	for _, name := range i.pools {
 		p, _ := view.catalog.Pool(name)
 		if p.Inventory == nil {

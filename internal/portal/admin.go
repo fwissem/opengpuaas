@@ -384,6 +384,7 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 		if row.Problem == "Idle" || row.Problem == "Release scheduled" {
 			row.ProblemText = "" // the panel's Usage state says it (round 6)
 		}
+		row.Message = titledText(cat, row.Message)
 		page.Assignments = append(page.Assignments, row)
 	}
 	events, capped, err := s.historyEvents(ctx)
@@ -391,7 +392,12 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 		s.log.Error("listing the assignment events failed", "error", err)
 		page.EventsProblem = "The history cannot be read now."
 	} else {
-		page.Events, page.EventsCapped = events, capped
+		// The cache is shared: the titles go on a copy.
+		page.Events, page.EventsCapped = slices.Clone(events), capped
+		for i := range page.Events {
+			e := &page.Events[i]
+			e.Message, e.Object = titledText(cat, e.Message), titledText(cat, e.Object)
+		}
 	}
 	data, ok := s.adminPage(w, r, id, "assignments")
 	if !ok {

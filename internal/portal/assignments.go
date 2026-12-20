@@ -1585,3 +1585,16 @@ func replaceName(s, name, title string) string {
 	out.WriteString(s)
 	return out.String()
 }
+
+// titledText is s with the DeviceClass name of every listed pool replaced by
+// the pool's title (F15 c): the controller's words name a pool by its object
+// name. s as it is without a catalog.
+func titledText(cat *pools.Catalog, s string) string {
+	if cat == nil {
+		return s
+	}
+	for _, p := range cat.Pools() {
+		s = replaceName(s, p.Name, readableName(p.Title))
+	}
+	return s
+}

@@ -692,8 +692,9 @@ func TestPortalUserThroughRoute(t *testing.T) {
 		var inv struct {
 			MarkingKnown bool `json:"markingKnown"`
 			Pools        []struct {
-				Name  string            `json:"name"`
-				Sizes []json.RawMessage `json:"sizes"`
+				Name    string            `json:"name"`
+				Problem string            `json:"problem"`
+				Sizes   []json.RawMessage `json:"sizes"`
 			} `json:"pools"`
 		}
 		if err := portalJSON(session, host, "/api/v1/inventory", nil, &inv); err != nil {
@@ -702,9 +703,20 @@ func TestPortalUserThroughRoute(t *testing.T) {
 		if !inv.MarkingKnown {
 			t.Error("markingKnown is false: the portal cannot read the policy parameters")
 		}
+		// The page shows every pool the API lists, by its title: one line of
+		// sizes per pool that has its class, and never a DeviceClass (F15 c).
+		shown, want := strings.Count(string(body), `<p class="pool-sizes">`), 0
+		for _, p := range inv.Pools {
+			if p.Problem == "" {
+				want++
+			}
+		}
+		if shown != want {
+			t.Errorf("the inventory page shows %d pools, the API %d with their class", shown, want)
+		}
 		for _, pool := range []string{"gpu-a.example.com", secondPool, thirdPool} {
-			if !strings.Contains(string(body), pool) {
-				t.Errorf("the inventory page does not show pool %s", pool)
+			if strings.Contains(textOfHTML(string(body)), pool) {
+				t.Errorf("the inventory page shows the DeviceClass %s", pool)
 			}
 			found := false
 			for _, p := range inv.Pools {

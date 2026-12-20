@@ -21,10 +21,11 @@ export const journeys = [
       for (const label of ['Cards', 'Free slices', 'In use', 'My team quota']) {
         w.check(tiles.includes(label), `no tile "${label}" on the inventory (tiles: ${tiles.join(', ')})`);
       }
-      const pool = page.locator('details.pool-figures', { hasText: fx.poolSlice }).first();
+      const pool = page.locator('details.pool-figures').first();
       w.must((await pool.count()) === 1, 'the inventory shows no card of the GPU type');
       await w.click(pool.locator('summary'), 'open Driver and raw names');
-      await w.see(pool, fx.poolSlice, 'the raw name under Driver and raw names');
+      // F15 c: a user never reads a DeviceClass, not even in the folds.
+      w.check(!(await page.locator('main').textContent()).includes(fx.poolSlice), 'the inventory names the raw pool (its DeviceClass)');
       w.check(!/ on node /.test(await page.locator('main').innerText()), 'a user sees a node name on the inventory (admin only)');
       await w.click(page.getByRole('link', { name: 'Refresh', exact: true }), 'click Refresh');
       w.must(new URL(page.url()).searchParams.get('refresh') === '1', 'Refresh does not go to /inventory?refresh=1');

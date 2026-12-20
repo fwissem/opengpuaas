@@ -69,7 +69,6 @@
     {{range .Pools}}
       <tr id="quota-{{$ns.Name}}-{{.Pool}}">
         <th scope="row">{{.Title}}
-          <details><summary>Raw name</summary><code>{{.Pool}}</code></details>
           {{if .Cap}}<p class="muted">{{gb .Cap}}</p>{{end}}</th>
         <td><span class="label">{{.Access}}</span></td>
         <td class="num">{{if .Bar}}<progress class="bar{{if or .Over .Full}} bar-over{{else if .Warn}} bar-warn{{end}}" max="100" value="{{.Percent}}">{{.Percent}}%</progress> {{end}}{{gb .Used}}{{if .Full}}<p class="quota-reached">Limit reached: no new reservation of this GPU type until the team frees some</p>{{end}}</td>
@@ -172,7 +171,7 @@
       <dt>GPU type and slice</dt><dd>{{.PoolTitle}}, {{if .Cards}}{{.Cards}} whole card{{if ne .Cards 1}}s{{end}}{{else if .WholeCard}}1 card{{else}}{{gb .Memory}}{{end}}</dd>
       {{if or .ReadableDevice .Device}}<dt>Device</dt><dd>{{if .ReadableDevice}}{{.ReadableDevice}}{{else}}{{.Device}}{{if .Model}} <span class="muted">{{.Model}}</span>{{end}}{{end}}
         <details><summary>Raw names</summary>
-          <dl class="facts"><dt>DeviceClass</dt><dd><code>{{.Pool}}</code></dd>{{if .Device}}<dt>Device</dt><dd><code>{{.Device}}</code></dd>{{end}}{{if .Model}}<dt>Model</dt><dd><code>{{.Model}}</code></dd>{{end}}{{if .Card}}<dt>Card</dt><dd><code>{{.Card}}</code></dd>{{end}}</dl>
+          <dl class="facts">{{if .Device}}<dt>Device</dt><dd><code>{{.Device}}</code></dd>{{end}}{{if .Model}}<dt>Model</dt><dd><code>{{.Model}}</code></dd>{{end}}{{if .Card}}<dt>Card</dt><dd><code>{{.Card}}</code></dd>{{end}}</dl>
         </details></dd>{{end}}
       <dt>Pods using it</dt><dd>{{.Consumers}}</dd>
       <dt>Requested by</dt><dd>{{if .Requester}}{{.Requester}}{{else}}<span class="muted">(created with oc)</span>{{end}}</dd>

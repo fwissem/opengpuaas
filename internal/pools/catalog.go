@@ -22,6 +22,9 @@ type Pool struct {
 	Name string
 	// Title is the name to show (Title).
 	Title string
+	// Numbered tells that Title is the pool's number: it has neither a
+	// display name nor a model (CatalogOptions.NumberUntitled).
+	Numbered bool
 	// Model is the product name shared by every device; empty when they differ.
 	Model string
 	// CardMemory is the whole-card size every card has; zero when they differ.
@@ -86,6 +89,10 @@ type CatalogOptions struct {
 	// Levels are the configured service levels, lowest first: a pool whose
 	// level is not among them opens by grant only.
 	Levels teams.Levels
+	// NumberUntitled titles a pool with neither a display name nor a model
+	// "GPU pool <n>", n its place in the list from 1, so that the portal
+	// never shows a DeviceClass name (F15 c); the controller keeps the name.
+	NumberUntitled bool
 }
 
 // NewCatalog builds the catalog of the listed pools, in list order. objs are
@@ -93,12 +100,16 @@ type CatalogOptions struct {
 // inventories by pool name (a missing or nil one is a missing DeviceClass).
 func NewCatalog(listed []string, objs []v1alpha1.GPUPool, invs map[string]*inventory.Pool, o CatalogOptions) *Catalog {
 	c := &Catalog{pools: make([]Pool, 0, len(listed))}
-	for _, name := range listed {
+	for n, name := range listed {
 		spec := v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: true, Default: o.NewPoolsDefault}
 		if i := slices.IndexFunc(objs, func(o v1alpha1.GPUPool) bool { return o.Name == name }); i >= 0 {
 			spec = objs[i].Spec
 		}
 		p := newPool(name, spec, invs[name])
+		if o.NumberUntitled && spec.DisplayName == "" && p.Model == "" {
+			p.Title, p.Numbered = "GPU pool "+strconv.Itoa(n+1), true
+			p.short = p.Title
+		}
 		p.opensAt = o.Levels.Rank(p.Level) + 1
 		c.pools = append(c.pools, p)
 	}

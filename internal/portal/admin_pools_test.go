@@ -729,8 +729,8 @@ func poolEvent(ns, kind, name, reason string, source string, at time.Time) corev
 // TestAdminHistoryReadsPoolAndTeamEvents: the events of a GPUPool and a
 // GPUTeam live in the default namespace (the API server refuses one of a
 // cluster-scoped object elsewhere), and the history lists them with the
-// assignments' events; a forged one from another source is marked, one
-// in another namespace is not read.
+// assignments' events, a pool by its title (F15 c); a forged one from another
+// source is marked, one in another namespace is not read.
 func TestAdminHistoryReadsPoolAndTeamEvents(t *testing.T) {
 	t.Parallel()
 	s := newWriteServer(t)
@@ -741,7 +741,7 @@ func TestAdminHistoryReadsPoolAndTeamEvents(t *testing.T) {
 		poolEvent("opengpuaas", "GPUPool", "pool-b", "ElsewhereReason", eventComponent, now.Add(2*time.Second)),
 	}
 	body := s.do("GET", "/admin", "root").Body.String()
-	for _, want := range []string{"GPUPool pool-a", "AdminPoolSaved", "GPUTeam team-a", "AdminTeamSaved", "other source"} {
+	for _, want := range []string{"GPUPool SIM-A 80" + nb + "GB", "AdminPoolSaved", "GPUTeam team-a", "AdminTeamSaved", "other source"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the history lacks %q", want)
 		}

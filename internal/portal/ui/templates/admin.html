@@ -75,7 +75,7 @@
 {{if .Lifetime}}<dt>Lifetime</dt><dd>{{withLocalTimes .LifetimeText}}</dd>{{end}}
 {{if .Chip}}<dt>Lifetime request</dt><dd><span class="label{{with .ChipClass}} {{.}}{{end}}">{{.Chip}}</span>{{with .ChipNote}} {{.}}{{end}}</dd>{{end}}
 {{if not .Consumers}}<dt>Reclaim now</dt><dd>Reclaim now is offered on every reservation that pods use; none uses this one: Delete gives its GPU back at once.</dd>{{end}}
-<dt>Raw names</dt><dd>DeviceClass <code>{{.Pool}}</code>{{if .Device}}, device <code>{{.Device}}</code>{{end}}{{if .Card}}, card <code>{{.Card}}</code>{{end}}{{if .ResourcePool}}, node <code>{{.ResourcePool}}</code>{{end}}{{if .ClaimName}}, claim <code>{{.ClaimName}}</code>{{end}}</dd>
+<dt>Raw names</dt><dd><details class="tech"><summary>Show</summary>DeviceClass <code>{{.Pool}}</code>{{if .Device}}, device <code>{{.Device}}</code>{{end}}{{if .Card}}, card <code>{{.Card}}</code>{{end}}{{if .ResourcePool}}, node <code>{{.ResourcePool}}</code>{{end}}{{if .ClaimName}}, claim <code>{{.ClaimName}}</code>{{end}}</details></dd>
 </dl></td></tr>
     {{else}}
       <tr><td colspan="7" class="muted">No reservation matches the filters.</td></tr>

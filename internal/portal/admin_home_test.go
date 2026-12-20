@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -176,6 +177,27 @@ func TestAdminHomeListsWhatNeedsAction(t *testing.T) {
 	// Read only: no form, no write route.
 	if strings.Contains(main, "<form") || strings.Contains(strings.ToLower(main), `method="post"`) {
 		t.Errorf("the home holds a form:\n%s", main)
+	}
+}
+
+// TestAdminHomeAsksToNameAnUntitledPool (F15 c, Q2): a pool with neither a
+// display name nor a card model is "GPU pool <n>", and the home asks to name
+// it; a pool named by its model, or one given a display name, is not listed.
+func TestAdminHomeAsksToNameAnUntitledPool(t *testing.T) {
+	t.Parallel()
+	s := newRealNamesServer(t)
+	words, links := homeRows(s.do(http.MethodGet, "/admin/home", "root").Body.String())
+	i := slices.IndexFunc(words, func(w string) bool { return strings.HasPrefix(w, "1 Pool with no display name") })
+	if i < 0 || !strings.Contains(words[i], "GPU pool 3 has no display name - name it") || links[i] != "/admin/pools" {
+		t.Fatalf("rows %q, links %q: want the untitled pool, linked to the Pools page", words, links)
+	}
+	if strings.Contains(words[i], "SIM-A") {
+		t.Errorf("a pool named by its model is listed: %q", words[i])
+	}
+	setPoolSpec(s, realPoolC, func(sp *v1alpha1.GPUPoolSpec) { sp.DisplayName = "Training" })
+	s.clk.Advance(InventoryCacheTTL + time.Second)
+	if words, _ := homeRows(s.do(http.MethodGet, "/admin/home", "root").Body.String()); slices.ContainsFunc(words, func(w string) bool { return strings.Contains(w, "no display name") }) {
+		t.Errorf("a named pool is still listed: %q", words)
 	}
 }
 
