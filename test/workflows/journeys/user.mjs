@@ -2,7 +2,7 @@
 // U4-U5 (reserve a slice), U6 (a whole card), U9 (add days), U12-U14
 // (release). The user is the persona "team": it edits one namespace that has
 // a team and the level default.
-import { datesOf, openReserveForm, pickOption, plainText, reservedAlert, row, setName, toast, zones } from '../lib/portal.mjs';
+import { datesOf, openReserveForm, pickRow, plainText, reservedAlert, row, setName, toast, zones } from '../lib/portal.mjs';
 
 const READY = /Ready to use/;
 
@@ -47,7 +47,8 @@ export const journeys = [
     async run(w) {
       const { page, fx } = w;
       await openReserveForm(w, { namespace: fx.namespace, pool: fx.poolSlice });
-      await pickOption(w, page.getByLabel('Size', { exact: true }), /^20\s*GB/, 'Size');
+      // One row of the one list: "<GPU> - 20 GB slice - N of M free" (F9 PR 3).
+      await pickRow(w, fx.poolSlice, /20\s*GB slice - \d+ of \d+ free/, 'Size');
       await setName(w, fx.reservation);
       await w.click(page.getByRole('button', { name: 'Assign GPU' }), 'Assign GPU');
       const url = new URL(page.url());
@@ -76,10 +77,8 @@ export const journeys = [
     async run(w) {
       const { page, fx } = w;
       await openReserveForm(w, { namespace: fx.namespace, pool: fx.poolWhole });
-      // The pool offers its card as a size of 80 GB; a pool in whole-card mode has a Cards field.
-      const cards = page.getByLabel('Cards', { exact: true });
-      if (await cards.count()) await pickOption(w, cards, /^1 card/, 'Cards');
-      else await pickOption(w, page.getByLabel('Size', { exact: true }), /^1 card/, 'Size of a whole card');
+      // The pool offers its card as a size of 80 GB, or (whole-card mode) as card counts: either is the row "1 whole card".
+      await pickRow(w, fx.poolWhole, /- 1 whole card -/, 'a whole card');
       await setName(w, fx.reservation);
       await w.click(page.getByRole('button', { name: 'Assign GPU' }), 'Assign GPU');
       const alert = await reservedAlert(w, fx.reservation);

@@ -924,7 +924,7 @@ func TestFailedOffersRequestAgain(t *testing.T) {
 
 	// The form reads every parameter of the link.
 	form := s.do("GET", "/assign?days=3&namespace=team-b&pool=pool-a&size=20Gi", "alice").Body.String()
-	for _, want := range []string{`name="namespace" value="team-b"`, `value="pool-a" checked`, `<option value="20Gi" selected>`} {
+	for _, want := range []string{`name="namespace" value="team-b"`, `<option value="pool-a/20Gi" selected>`, `name="days" value="3"`} {
 		if !strings.Contains(form, want) {
 			t.Errorf("the form opened by Request again lacks %s:\n%s", want, mainContent(form))
 		}

@@ -511,12 +511,3 @@ func (p poolStanding) lifetimeFull() bool {
 	limit, used := p.Access.LifetimeLimit, p.lifetimeUsed()
 	return !limit.IsZero() && used.Cmp(limit) >= 0
 }
-
-// remainingText says what is left of the team's quota in the pool.
-func (p poolStanding) remainingText(team string) string {
-	left, ok := p.remaining()
-	if !ok {
-		return "no limit for team " + team
-	}
-	return "remaining " + left.String() + " of " + p.Access.Limit.String() + " for team " + team
-}

@@ -3,7 +3,7 @@
 // Reload). Each names the status codes it expects; any other 4xx or 5xx
 // fails the journey. The test that starts the journey reads the cluster
 // afterwards: a refused request must have created or changed nothing.
-import { datesOf, openReserveForm, pickOption, row, setName, toast, toastBox } from '../lib/portal.mjs';
+import { datesOf, openReserveForm, pickRow, row, setName, toast, toastBox } from '../lib/portal.mjs';
 
 const REFUSED = [400, 403, 422];
 const postForm = (w) => w.page.locator('form[method="post"][action="/assign"]');
@@ -40,7 +40,7 @@ export const journeys = [
     async run(w) {
       const { page, fx } = w;
       await openReserveForm(w, { namespace: fx.namespace, pool: fx.poolSlice });
-      await pickOption(w, page.getByLabel('Size', { exact: true }), /^20\s*GB/, 'Size');
+      await pickRow(w, fx.poolSlice, /20\s*GB slice/, 'Size');
       await tamper(w, { namespace: fx.otherNamespace });
       await assign(w, 'Assign GPU for a namespace of another team', [403]);
       w.check(w.lastStatus === 403, `the request for another team's namespace answered ${w.lastStatus}, not 403`);
@@ -66,10 +66,11 @@ export const journeys = [
       await openReserveForm(w, { namespace: fx.namespace, pool: fx.poolSlice });
       const form = `/assign?namespace=${encodeURIComponent(fx.namespace)}&pool=${encodeURIComponent(fx.poolSlice)}`;
       const cases = [
-        { label: 'a size the pool does not offer', change: { size: '13Gi' }, says: /offers/ },
+        // A row of the one list is "<pool>/<size>" (F9 PR 3): forge its size, then its pool.
+        { label: 'a size the pool does not offer', change: { pick: `${fx.poolSlice}/13Gi` }, says: /offers/ },
         ...['0', '-1', '99999', 'abc'].map((v) => ({ label: `the duration "${v}"`, change: { __duration: v }, says: /\S/ })),
         { label: 'a name that is not a DNS label', change: { name: 'Bad_Name' }, says: /DNS label/ },
-        { label: 'a GPU type that is not in the list', change: { pool: 'nope.example.com' }, says: /\S/ },
+        { label: 'a GPU type that is not in the list', change: { pick: 'nope.example.com/20Gi' }, says: /\S/ },
       ];
       for (const c of cases) {
         await w.goto(form, { label: `open the request form (${c.label})`, scan: false });
@@ -92,7 +93,7 @@ export const journeys = [
     async run(w) {
       const { page, fx } = w;
       await openReserveForm(w, { namespace: fx.namespace, pool: fx.poolSlice });
-      await pickOption(w, page.getByLabel('Size', { exact: true }), /^20\s*GB/, 'Size');
+      await pickRow(w, fx.poolSlice, /20\s*GB slice/, 'Size');
       await setName(w, fx.reservation);
       // The second submit of the same name may be answered 409 ("You already
       // have a reservation named"); a 5xx never.

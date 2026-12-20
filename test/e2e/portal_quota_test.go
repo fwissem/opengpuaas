@@ -83,22 +83,23 @@ func TestPortalShowsTeamQuota(t *testing.T) {
 		t.Errorf("My namespaces does not show the quota of team %s", team)
 	}
 
-	// The Assign form: the open pool with what is left, the other disabled.
+	// The Assign form's one list (F9 PR 3): the open pool's rows with what is
+	// left as a chip, the other one greyed row offering nothing.
 	code, _, b, err := portalDo(session, http.MethodGet, host, "/assign?namespace="+url.QueryEscape(mine), nil)
 	if err != nil || code != http.StatusOK {
 		t.Fatalf("GET /assign: %d (%v)", code, err)
 	}
 	form := string(b)
-	radio := func(pool string) string {
-		return regexp.MustCompile(`<input type="radio" id="pool-` + regexp.QuoteMeta(pool) + `"[^>]*>`).FindString(form)
+	offered := func(pool string) bool {
+		return regexp.MustCompile(`<option value="` + regexp.QuoteMeta(pool) + `/[^"]+"( selected)?>`).MatchString(form)
 	}
-	if r := radio(open); r == "" || strings.Contains(r, "disabled") {
-		t.Errorf("the open pool %s is not selectable: %q", open, r)
+	if !offered(open) {
+		t.Errorf("the open pool %s is not selectable", open)
 	}
-	if r := radio(off); r == "" || !strings.Contains(r, "disabled") {
-		t.Errorf("the switched-off pool %s is selectable: %q", off, r)
+	if offered(off) || !strings.Contains(textOfHTML(form), " - Switched off for your team") {
+		t.Errorf("the switched-off pool %s is selectable or not greyed; text %.600s", off, textOfHTML(form))
 	}
-	if !strings.Contains(textOfHTML(form), "remaining 20 GB of 40 GB for team "+team) {
+	if !strings.Contains(textOfHTML(form), "20 GB left of 40 GB") {
 		t.Errorf("the Assign form does not show the remaining quota; text %.600s", textOfHTML(form))
 	}
 }

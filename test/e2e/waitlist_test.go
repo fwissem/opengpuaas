@@ -56,16 +56,18 @@ func TestPortalWaitingList(t *testing.T) {
 	for i, name := range []string{"e2e-wl-1", "e2e-wl-2"} {
 		// The page says sizes in GB (decision 37); textOfHTML reads its
 		// no-break space as a space. Who waits ahead, in the words of
-		// decision 42: nobody, then one.
-		want := "40 GB: all in use. Nobody is waiting: a request would be first in the waiting list (best effort); your reservation's time runs while it waits."
+		// decision 42: nobody, then one. The one list names the pool of the
+		// note (F9 PR 3): "40 GB on <its title>: all in use. ...".
+		tail := ": all in use. Nobody is waiting: a request would be first in the waiting list (best effort); your reservation's time runs while it waits."
 		if i > 0 {
-			want = fmt.Sprintf("40 GB: all in use. %d waiting ahead of you: a request joins the waiting list (best effort); your reservation's time runs while it waits.", i)
+			tail = fmt.Sprintf(": all in use. %d waiting ahead of you: a request joins the waiting list (best effort); your reservation's time runs while it waits.", i)
 		}
+		want := regexp.MustCompile(`40 GB on [^:]+` + regexp.QuoteMeta(tail))
 		body := s.page(t, path, "Assign offers to join the 40Gi waiting list", func(b string) bool {
-			return strings.Contains(textOfHTML(b), want)
+			return want.MatchString(textOfHTML(b))
 		})
 		form := pageForm(t, body, "/assign")
-		form.fields.Set("size", "40Gi")
+		form.fields.Set("pick", secondPool+"/40Gi")
 		form.fields.Set("days", "1")
 		form.fields.Set("name", name)
 		if code, _, resp, err := portalPost(s.c, s.host, "/assign", form.fields); err != nil || code != http.StatusSeeOther {

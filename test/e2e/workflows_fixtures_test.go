@@ -293,6 +293,31 @@ func workflowNoAccess(t *testing.T, id workflowIdentity) workflowFixtures {
 	return fx
 }
 
+// workflowOfflinePool takes both cards of the second pool offline (the
+// simulated driver publishes none of their devices, as with its GPU node
+// down): Reserve a GPU shows the pool as one greyed row (F15 d). setSimHealth
+// brings the cards back when the journey ends; the journey runs serially, as
+// every other journey that reads the second pool would see it offline.
+func workflowOfflinePool(t *testing.T, id workflowIdentity) workflowFixtures {
+	t.Helper()
+	waitPoolBFree(t)
+	fx := workflowUser(t, id)
+	fx.PoolSecond = secondPool
+	setSimHealth(t, "0=gone,1=gone")
+	poll(t, 3*time.Minute, secondPool+" publishes no device", func(ctx context.Context) (bool, string) {
+		sl, err := poolBSlices(ctx)
+		if err != nil {
+			return false, err.Error()
+		}
+		devices := 0
+		for _, s := range sl {
+			devices += len(s.Spec.Devices)
+		}
+		return devices == 0, fmt.Sprintf("%d devices published (an image without patch 0004 keeps them: rebuild it with hack/sim-driver/build.sh)", devices)
+	})
+	return fx
+}
+
 // workflowNoTeam adds a namespace of the user without a team.
 func workflowNoTeam(t *testing.T, id workflowIdentity) workflowFixtures {
 	t.Helper()

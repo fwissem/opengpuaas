@@ -19,6 +19,7 @@ import (
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -533,18 +534,19 @@ func TestAssignFormOffersTheTeamsPools(t *testing.T) {
 			t.Errorf("the form offers %s", bad)
 		}
 	}
-	// Both pools are default and open to the team: two to choose, so none
-	// is chosen yet.
+	// Both pools are default and open to the team: the rows of both are
+	// offered in the one list (F9 PR 3).
 	for _, pool := range []string{"pool-a", "pool-b"} {
-		if r := poolRadio(t, body, pool); strings.Contains(r, "disabled") || strings.Contains(r, "checked") {
-			t.Errorf("%s: %s", pool, r)
+		if r := offeredRows(t, body, pool); r == "" || strings.Count(r, " disabled>") == strings.Count(r, "<option") {
+			t.Errorf("%s is not offered: %s", pool, r)
 		}
 	}
 	body = s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
 	// The published sizes, with the inventory's free counts.
 	// 7k5: the duration in days, the level's default (24h) and maximum (168h).
 	// An 80 GB device on an 80 GB card is the whole card (decision 42).
-	for _, want := range []string{`<option value="20Gi" selected>20` + nb + `GB (`, `<option value="80Gi">1 card (80` + nb + `GB) (`, `name="csrf_token" value="`, `action="/assign"`, `name="days" value="1"`, "at most 7 days"} {
+	for _, want := range []string{`<option value="pool-a/20Gi" selected>SIM-A 80` + nb + `GB - 20` + nb + `GB slice - `, `<option value="pool-a/80Gi">SIM-A 80` + nb + `GB - 1 whole card - `,
+		`name="csrf_token" value="`, `action="/assign"`, `name="days" value="1"`, "at most 7 days"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("form lacks %q", want)
 		}
@@ -572,11 +574,12 @@ func TestAssignSizesFromGPUPool(t *testing.T) {
 	s := newTestServer(t)
 	s.invr.gpuPools = []v1alpha1.GPUPool{gpuPool("pool-a", true, "80Gi"), gpuPool("pool-z", true, "10Gi")}
 	body := s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
-	if !strings.Contains(body, `<option value="80Gi" selected>1 card (80`+nb+`GB) (`) || strings.Contains(body, `<option value="20Gi"`) {
+	if !strings.Contains(body, `<option value="pool-a/80Gi" selected>SIM-A 80`+nb+`GB - 1 whole card - `) || strings.Contains(body, `<option value="pool-a/20Gi"`) {
 		t.Errorf("want 80Gi only, from the GPUPool status:\n%s", body)
 	}
-	if strings.Contains(body, "not published yet") {
-		t.Error("the sizes of the GPUPool status are shown as not published")
+	// pool-b has no GPUPool here: only its sizes are said not published.
+	if note := textOf(regexp.MustCompile(`<p class="muted">Sizes not published yet for [^<]*</p>`).FindString(body)); note == "" || strings.Contains(note, "SIM-A") {
+		t.Errorf("the sizes of the GPUPool status are shown as not published: %q", note)
 	}
 	if strings.Contains(body, "pool-z") {
 		t.Error("a GPUPool whose pool is not listed is offered")
@@ -601,8 +604,7 @@ func TestAssignPoolSwitchedOff(t *testing.T) {
 	s.invr.gpuPools = []v1alpha1.GPUPool{gpuPool("pool-a", false, "20Gi", "80Gi"), gpuPool("pool-b", false)}
 	off := "GPU type SIM-A 80" + nb + "GB is switched off by an administrator"
 	body := s.do("GET", "/assign?namespace=team-b", "alice").Body.String()
-	if !strings.Contains(body, `id="pool-pool-a" name="pool" value="pool-a" disabled>`) || !strings.Contains(body, `<span class="label">Switched off</span>`) ||
-		!strings.Contains(body, off) {
+	if !strings.Contains(body, `<li class="muted">SIM-A 80`+nb+`GB - Switched off</li>`) || !strings.Contains(body, off) {
 		t.Errorf("pool-a not marked off:\n%s", body)
 	}
 	if strings.Contains(mainContent(body), `method="post"`) {
@@ -638,11 +640,11 @@ func TestAssignRefusesMismatchedPool(t *testing.T) {
 		Reason: v1alpha1.MIGReasonAligned, Message: "aligned"}}
 	s.invr.gpuPools = []v1alpha1.GPUPool{a, b}
 	body := html.UnescapeString(s.do("GET", "/assign?namespace=team-b", "alice").Body.String())
-	if !strings.Contains(body, `id="pool-pool-a" name="pool" value="pool-a" disabled>`) || !strings.Contains(body, `<span class="label">Closed for now</span>`) ||
+	if !strings.Contains(body, `<option value="" disabled>SIM-A 80`+nb+`GB - Closed for now</option>`) || strings.Contains(body, `<option value="pool-a/`) ||
 		!strings.Contains(body, why) || strings.Contains(mainContent(body), "MIG") {
 		t.Errorf("pool-a not marked closed by the MIG mode:\n%s", mainContent(body))
 	}
-	if strings.Contains(body, `value="pool-b" disabled>`) {
+	if !strings.Contains(body, `<option value="pool-b/`) {
 		t.Errorf("pool-b, aligned, is closed:\n%s", mainContent(body))
 	}
 	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", ""), true)
@@ -700,7 +702,7 @@ func TestAssignSizeIsScreenedBeforeParsing(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
 	body := s.do("GET", "/assign?namespace=team-b&pool=pool-a&size=85.89934592e9", "alice").Body.String()
-	if strings.Contains(body, `<option value="80Gi" selected>`) {
+	if strings.Contains(body, `<option value="pool-a/80Gi" selected>`) {
 		t.Fatal("GET: a size in exponent form was parsed and chose 80Gi")
 	}
 	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "21.47483648e9", "1h", ""), true)
@@ -709,7 +711,7 @@ func TestAssignSizeIsScreenedBeforeParsing(t *testing.T) {
 	}
 	for _, size := range []string{"1e-2000000000", "1e2000000000", "1E-2000000000", strings.Repeat("9", 1000) + "Gi"} {
 		if rec := s.do("GET", "/assign?namespace=team-b&pool=pool-a&size="+url.QueryEscape(size), "alice"); rec.Code != http.StatusOK ||
-			!strings.Contains(rec.Body.String(), `<option value="20Gi" selected>`) {
+			!strings.Contains(rec.Body.String(), `<option value="pool-a/20Gi" selected>`) {
 			t.Errorf("GET size %.20s: %d, want the form with the default size", size, rec.Code)
 		}
 		if rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", size, "1h", ""), true); rec.Code/100 != 4 || len(s.kube.created) != 0 {
@@ -734,7 +736,7 @@ func TestAssignOfferedSizeInExponentForm(t *testing.T) {
 	s := newTestServer(t)
 	s.invr.gpuPools = []v1alpha1.GPUPool{gpuPool("pool-a", true, "4e10")}
 	body := s.do("GET", "/assign?namespace=team-b&pool=pool-a&size=40e9", "alice").Body.String()
-	if !strings.Contains(body, `<option value="40e9" selected>`) || !strings.Contains(mainContent(body), `method="post"`) {
+	if !strings.Contains(body, `<option value="pool-a/40e9" selected>`) || !strings.Contains(mainContent(body), `method="post"`) {
 		t.Errorf("the offered 40e9 is not chosen:\n%s", body)
 	}
 	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "40e9", "1h", ""), true)
@@ -818,18 +820,19 @@ func cardsForm(ns, pool, cards, duration string) url.Values {
 
 // TestAssignWholeCards: on a whole-card pool the form offers a card count
 // from 1 to the most cards one node holds, says how many are free together,
-// and the request writes spec.cards and no spec.memory.
+// and the request writes spec.cards and no spec.memory. On the one list
+// (F9 PR 3) each count is a row of the pool.
 func TestAssignWholeCards(t *testing.T) {
 	t.Parallel()
 	s := wholeCardServer(t)
 	body := mainContent(s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String())
-	for _, want := range []string{`<select id="cards" name="cards">`, `<option value="1" selected>1 card</option>`,
-		`<option value="2">2 cards</option>`, "2 free together on one node now"} {
+	for _, want := range []string{`<option value="pool-a/cards:1" selected>SIM-A 80` + nb + `GB - 1 whole card - 2 free on one node</option>`,
+		`<option value="pool-a/cards:2">SIM-A 80` + nb + `GB - 2 whole cards - 2 free on one node</option>`, "2 free together on one node now"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("form lacks %q:\n%s", want, body)
 		}
 	}
-	if strings.Contains(body, `name="size"`) || strings.Contains(body, `<option value="3"`) {
+	if strings.Contains(body, `<option value="pool-a/80Gi"`) || strings.Contains(body, `<option value="pool-a/cards:3"`) {
 		t.Errorf("a whole-card pool offers a size or more cards than one node holds:\n%s", body)
 	}
 
@@ -864,7 +867,7 @@ func TestAssignWholeCardsQuota(t *testing.T) {
 	s := wholeCardServer(t)
 	setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { q := qty("80Gi"); sp.TeamQuota = &q })
 	body := mainContent(s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String())
-	if !strings.Contains(body, `<option value="2" disabled>2 cards (over your team`) {
+	if !strings.Contains(body, `<option value="pool-a/cards:2" disabled>SIM-A 80`+nb+`GB - 2 whole cards - over your team`) {
 		t.Errorf("two cards over an 80Gi quota not disabled:\n%s", body)
 	}
 	rec := s.postForm(t, routeAssign, "alice", cardsForm("team-b", "pool-a", "2", "1h"), true)
@@ -1129,24 +1132,24 @@ var formControl = regexp.MustCompile(`<form [^>]*>|<input [^>]*>|<select [^>]*>|
 var csrfValue = regexp.MustCompile(`name="csrf_token" value="[^"]*"`)
 
 // TestAssignFormMarkupUnchanged (10e): the layout of the Assign page never
-// changes a form, a field, its attribute order, an option or a button text.
-// The wants are the markup of dev before 10e, byte for byte, except that the
-// one namespace of the user is a hidden field, not a list of one.
+// changes a form, a field, its attribute order, an option or a button text
+// unnoticed. The wants are the markup of the one list (F9 PR 3), byte for
+// byte: the one namespace of the user is a hidden field, each row's value is
+// pool/size or pool/cards:N, its words the GPU, size and free count.
 func TestAssignFormMarkupUnchanged(t *testing.T) {
 	t.Parallel()
 	const (
-		get      = `<form method="get" action="/assign" class="form">`
-		radioA   = `<input type="radio" id="pool-pool-a" name="pool" value="pool-a" checked>`
-		radioB   = `<input type="radio" id="pool-pool-b" name="pool" value="pool-b">`
-		show     = `<button type="submit" class="btn btn-secondary">Show sizes for this GPU type</button>`
 		post     = `<form method="post" action="/assign" class="form">`
 		csrf     = `<input type="hidden" name="csrf_token" value="TOKEN">`
 		hiddenNS = `<input type="hidden" name="namespace" value="team-b">`
-		hiddenA  = `<input type="hidden" name="pool" value="pool-a">`
-		size     = `<select id="size" name="size">`
-		// The option's words in GB (decision 37); its value stays the quantity.
-		size20   = `<option value="20Gi" selected>20` + nb + `GB (3 of 8 free)</option>`
-		size80   = `<option value="80Gi">1 card (80` + nb + `GB) (0 of 2 free)</option>`
+		size     = `<select id="size" name="pick">`
+		a        = `SIM-A 80` + nb + `GB - `
+		b        = `&lt;script&gt;alert(1)&lt;/script&gt; 80` + nb + `GB - `
+		// The rows' words in GB (decision 37); their value stays the quantity.
+		a20      = `<option value="pool-a/20Gi" selected>` + a + `20` + nb + `GB slice - 3 of 8 free</option>`
+		b20      = `<option value="pool-b/20Gi">` + b + `20` + nb + `GB slice - 3 of 4 free</option>`
+		a80      = `<option value="pool-a/80Gi">` + a + `1 whole card - 0 of 2 free</option>`
+		b80      = `<option value="pool-b/80Gi">` + b + `1 whole card - 0 of 1 free</option>`
 		days     = `<input type="number" id="days" name="days" value="1" min="1" max="7" step="1" required>`
 		lifetime = `<input type="checkbox" id="lifetime" name="lifetime" value="yes" aria-describedby="lifetime-note">`
 		name     = `<input type="text" id="name" name="name" value="" size="30" maxlength="63" ` +
@@ -1160,25 +1163,23 @@ func TestAssignFormMarkupUnchanged(t *testing.T) {
 		want  []string
 	}{
 		{name: "sizes in days", path: "/assign?namespace=team-b&pool=pool-a",
-			want: []string{get, hiddenNS, radioA, radioB, show,
-				post, csrf, hiddenNS, hiddenA, size, size20, size80, days, lifetime, name, assign}},
+			want: []string{post, csrf, hiddenNS, size, a20, b20, a80, b80, days, lifetime, name, assign}},
 		{name: "pool switched off", path: "/assign?namespace=team-b", setup: func(s testServer) {
 			s.invr.gpuPools = []v1alpha1.GPUPool{gpuPool("pool-a", false, "20Gi", "80Gi"), gpuPool("pool-b", true, "20Gi")}
-		}, want: []string{get, hiddenNS,
-			`<input type="radio" id="pool-pool-b" name="pool" value="pool-b" checked>`,
-			`<input type="radio" id="pool-pool-a" name="pool" value="pool-a" disabled>`,
-			show, post, csrf, hiddenNS, `<input type="hidden" name="pool" value="pool-b">`, size,
-			`<option value="20Gi" selected>20` + nb + `GB (3 of 4 free)</option>`, days, lifetime, name, assign}},
+		}, want: []string{post, csrf, hiddenNS, size,
+			`<option value="pool-b/20Gi" selected>` + b + `20` + nb + `GB slice - 3 of 4 free</option>`,
+			`<option value="" disabled>SIM-A 80` + nb + `GB - Switched off</option>`, days, lifetime, name, assign}},
 		{name: "whole cards", path: "/assign?namespace=team-b&pool=pool-a", setup: func(s testServer) {
 			s.invr.assignments = nil
 			setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { sp.Mode = v1alpha1.PoolModeWholeCard })
-		}, want: []string{get, hiddenNS, radioA, radioB, show, post, csrf, hiddenNS, hiddenA,
-			`<select id="cards" name="cards">`, `<option value="1" selected>1 card</option>`,
-			`<option value="2">2 cards</option>`, days, lifetime, name, assign}},
+		}, want: []string{post, csrf, hiddenNS, size,
+			`<option value="pool-b/20Gi">` + b + `20` + nb + `GB slice - 4 of 4 free</option>`,
+			`<option value="pool-a/cards:1" selected>` + a + `1 whole card - 2 free on one node</option>`,
+			`<option value="pool-b/80Gi">` + b + `1 whole card - 1 of 1 free</option>`,
+			`<option value="pool-a/cards:2">` + a + `2 whole cards - 2 free on one node</option>`, days, lifetime, name, assign}},
 		{name: "duration under a day", path: "/assign?pool=pool-a", setup: func(s testServer) {
 			s.kube.namespaces["team-b"].Labels[teams.DefaultLevelKey] = "gold"
-		}, want: []string{get, hiddenNS, radioA, radioB, show,
-			post, csrf, hiddenNS, hiddenA, size, size20, size80,
+		}, want: []string{post, csrf, hiddenNS, size, a20, b20, a80, b80,
 			`<input type="text" id="duration" name="duration" value="12h" size="10" maxlength="32" required>`,
 			lifetime, name, assign}},
 	} {
@@ -1198,36 +1199,31 @@ func TestAssignFormMarkupUnchanged(t *testing.T) {
 	}
 }
 
-// TestAssignCardsInSequence (10e): the page is "Reserve a GPU" (decision
-// 33) and its two forms are two cards, numbered in the order they are filled.
+// TestAssignCardsInSequence (10e, F9 PR 3): the page is "Reserve a GPU"
+// (decision 33) and holds one form in one card: the namespace, the one list,
+// the duration, then Assign GPU (Q4 answer A: no step to choose a pool first).
 func TestAssignCardsInSequence(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
 	body := s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
 	wantInOrder(t, "the Assign page", body,
-		`<title>Reserve a GPU - OpenGPUaaS</title>`, `<h1>Reserve a GPU</h1>`,
-		`<h2>1. Namespace and GPU type</h2>`, `method="get" action="/assign"`,
-		`<h2>2. Request</h2>`, `method="post" action="/assign"`)
+		`<title>Reserve a GPU - OpenGPUaaS</title>`, `<h1>Reserve a GPU</h1>`, `<section class="card">`,
+		`Namespace <strong>team-b</strong>`, `method="post" action="/assign"`, `<select id="size" name="pick">`, `id="days"`, ">Assign GPU</button>", "</section>")
+	if n := strings.Count(mainContent(body), "<form "); n != 1 || strings.Contains(body, "<h2>") {
+		t.Errorf("%d forms or a numbered step, want one form:\n%s", n, textOf(mainContent(body)))
+	}
 }
 
-// TestAssignStepsInOneRow (decision 34): the two steps are one row, side by
-// side from 1,200 px; with no pool chosen step 1 is alone in it.
+// TestAssignStepsInOneRow (decision 34, F9 PR 3): no row of steps is left;
+// with only whole-card pools open the one list still shows, their card
+// counts as rows (no step to choose a pool first).
 func TestAssignStepsInOneRow(t *testing.T) {
 	t.Parallel()
-	s := newTestServer(t)
-	body := s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
-	wantInOrder(t, "the Assign page with a pool", body,
-		`<div class="steps-row">`, `<h2>1. Namespace and GPU type</h2>`, `<h2>2. Request</h2>`, "</section>\n</div>", "</main>")
-	// Two open pools and no pool chosen: the size comes first, step 2 shows
-	// (TestAssignSizeFirst). With only whole-card pools open there is no size
-	// to list: step 1 is alone until a pool is chosen.
 	whole := wholeCardServer(t)
 	setPoolSpec(whole, "pool-b", func(sp *v1alpha1.GPUPoolSpec) { sp.Mode = v1alpha1.PoolModeWholeCard })
-	body = whole.do("GET", "/assign", "alice").Body.String()
-	wantInOrder(t, "the Assign page without a pool", body,
-		`<div class="steps-row">`, `<h2>1. Namespace and GPU type</h2>`, "</section>\n</div>", "</main>")
-	if strings.Contains(body, `<h2>2. Request</h2>`) {
-		t.Error("step 2 shows before a pool is chosen")
+	body := whole.do("GET", "/assign", "alice").Body.String()
+	if strings.Contains(body, `<div class="steps-row">`) || !strings.Contains(body, `<option value="pool-a/cards:1"`) || !strings.Contains(body, `<option value="pool-b/cards:1"`) {
+		t.Errorf("only whole-card pools: no one list of their cards:\n%s", textOf(mainContent(body)))
 	}
 }
 
@@ -1238,7 +1234,7 @@ func TestAssignWholeCardsNote(t *testing.T) {
 	t.Parallel()
 	s := wholeCardServer(t)
 	body := mainContent(s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String())
-	if want := "2 free together on one node now; more join the waiting list (0 waiting, best effort); your reservation's time runs while you wait."; !strings.Contains(body, want) {
+	if want := "SIM-A 80 GB: 2 free together on one node now; more join the waiting list (0 waiting, best effort); your reservation's time runs while you wait."; !strings.Contains(textOf(body), want) {
 		t.Errorf("the cards note lacks %q:\n%s", want, textOf(body))
 	}
 }
@@ -2755,7 +2751,7 @@ func TestAssignWholeCardDevices(t *testing.T) {
 	s.invr.slices = staticSlices(true)
 	s.invr.mu.Unlock()
 	body := s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
-	if !strings.Contains(body, `<option value="80Gi" selected>1 card (80`+nb+`GB)`) {
+	if !strings.Contains(body, `<option value="pool-a/80Gi" selected>SIM-A 80`+nb+`GB - 1 whole card - `) {
 		t.Errorf("the Size select does not name the whole card:\n%s", textOf(mainContent(body)))
 	}
 	if !strings.Contains(body, "Request a GPU slice, or a whole card, for one of your namespaces.") {
@@ -2822,16 +2818,18 @@ func TestAssignRefusesAForgedSizeOnTheForm(t *testing.T) {
 	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(body, "Choose a size that GPU type SIM-A 80"+nb+"GB offers: 20"+nb+"GB, 80"+nb+"GB.") || strings.Contains(body, "pool pool-a offers") {
 		t.Errorf("a forged size: %d, the refusal does not name the pool by its display name:\n%s", rec.Code, textOf(mainContent(body)))
 	}
-	for _, want := range []string{`<input type="hidden" name="namespace" value="team-b">`, `<input type="hidden" name="pool" value="pool-a">`, `name="csrf_token"`} {
+	// The one list shows again with a row of the pool posted selected (F9 PR 3).
+	for _, want := range []string{`<input type="hidden" name="namespace" value="team-b">`, `<option value="pool-a/20Gi" selected>`, `name="csrf_token"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the refused form lost %q", want)
 		}
 	}
 }
 
-// TestAssignPoolWithoutSizes (C3-4, decision 58): a pool that publishes no
-// size (its card is offline) offers no form, only one sentence; a post says
-// the same, never "offers: ." with an empty list.
+// TestAssignPoolWithoutSizes (C3-4, decision 58, F15 d): a pool that
+// publishes no size (its card is offline) is one greyed row "offline - no
+// card online"; with no other pool there is no form; a post says why, never
+// "offers: ." with an empty list.
 func TestAssignPoolWithoutSizes(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
@@ -2840,8 +2838,8 @@ func TestAssignPoolWithoutSizes(t *testing.T) {
 	s.invr.gpuPools = nil
 	s.invr.mu.Unlock()
 	body := s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
-	if !strings.Contains(body, "This GPU type has no card online at the moment") || strings.Contains(body, `id="size"`) || strings.Contains(body, "Assign GPU") {
-		t.Errorf("want one sentence and no form:\n%s", textOf(mainContent(body)))
+	if strings.Count(body, " - offline - no card online</li>") != 2 || strings.Contains(body, `id="size"`) || strings.Contains(body, "Assign GPU") {
+		t.Errorf("want two greyed rows and no form:\n%s", textOf(mainContent(body)))
 	}
 	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", ""), true)
 	got := textOf(mainContent(rec.Body.String()))
@@ -2959,41 +2957,28 @@ func TestAssignOneNamespaceIsShownAsText(t *testing.T) {
 	})
 }
 
-// moreOptions is the native disclosure that holds the Assign form's name,
-// Lifetime and pool choice.
+// moreOptions is the native disclosure that holds the Assign form's name and
+// Lifetime.
 const (
 	moreOptions     = `<details class="more-options">`
 	moreOptionsOpen = `<details class="more-options" open>`
 )
 
-// TestAssignMoreOptionsHoldNameLifetimeAndPool: the size and the duration
-// stay in the open; the Lifetime box, the name and (once a pool is chosen)
-// the pool choice are behind one closed <details>, in the form's own order.
+// TestAssignMoreOptionsHoldNameLifetimeAndPool: the one list and the
+// duration stay in the open; only the Lifetime box and the name are behind
+// one closed <details>, in the form's own order (F9 PR 3: no pool choice is
+// left to hide).
 func TestAssignMoreOptionsHoldNameLifetimeAndPool(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
 	body := mainContent(s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String())
-	// Step 1: the pool radios are behind the disclosure, the button after it.
-	wantInOrder(t, "step 1", body, `<h2>1. Namespace and GPU type</h2>`, moreOptions, `<summary>Change GPU type</summary>`,
-		`<fieldset class="field pools">`, `name="pool" value="pool-b"`, `</fieldset>`, `<button type="submit" class="btn btn-secondary">Show sizes for this GPU type</button>`)
-	// Step 2: size and days, then the disclosure with Lifetime and name, then the button.
-	wantInOrder(t, "step 2", body, `<h2>2. Request</h2>`, `id="size"`, `id="days"`, moreOptions, `<summary>More options</summary>`,
+	wantInOrder(t, "the form", body, `id="size"`, `id="days"`, moreOptions, `<summary>More options</summary>`,
 		`id="lifetime"`, `id="name"`, `</details>`, `Assign GPU`)
-	if strings.Contains(body, moreOptionsOpen) {
-		t.Error("a fresh form has its More options open")
+	if strings.Contains(body, moreOptionsOpen) || strings.Count(body, "<details") != 1 {
+		t.Error("a fresh form has its More options open, or another disclosure")
 	}
-	// The team's quota left is text in the open, not in the disclosure.
-	wantInOrder(t, "the quota left", body, `<h2>2. Request</h2>`, `id="size"`, "Team limit: ", moreOptions)
-	// Size first: the pool is a change to make, behind its own disclosure.
-	if body = mainContent(s.do("GET", "/assign", "alice").Body.String()); !strings.Contains(body, `<summary>Change GPU type</summary>`) {
-		t.Errorf("size-first form: the pool choice is not behind Change GPU type:\n%s", body)
-	}
-	// No size to list (whole-card pools only): the pool choice is required, so it is not behind anything.
-	whole := wholeCardServer(t)
-	setPoolSpec(whole, "pool-b", func(sp *v1alpha1.GPUPoolSpec) { sp.Mode = v1alpha1.PoolModeWholeCard })
-	if body = mainContent(whole.do("GET", "/assign", "alice").Body.String()); strings.Contains(body, "more-options") || !strings.Contains(body, `<fieldset class="field pools">`) {
-		t.Errorf("with no pool chosen the pool choice is hidden or the disclosure shown:\n%s", body)
-	}
+	// The team's limit left is one chip row in the open, not in the disclosure.
+	wantInOrder(t, "the limit left", body, `id="size"`, `<p class="team-chips">Your team: `, moreOptions)
 }
 
 // TestAssignMoreOptionsOpenOnAnErrorInAHiddenField: a submitted form that
@@ -3054,7 +3039,7 @@ func TestAssignResultInPlace(t *testing.T) {
 	}
 	body := mainContent(s.do("GET", to, "alice").Body.String())
 	wantInOrder(t, "the request page", body, `<div class="alert alert-success" role="status" id="reserved">`, "my-gpu", "20"+nb+"GB",
-		"team-b", `href="/namespaces#team-b%2fmy-gpu"`, `</div>`, `<h2>1. Namespace and GPU type</h2>`)
+		"team-b", `href="/namespaces#team-b%2fmy-gpu"`, `</div>`, `method="post" action="/assign"`)
 }
 
 // TestAssignResultInPlaceShowsOnlyWhatTheUserMayRead: the GET names a
@@ -3165,11 +3150,11 @@ func TestAssignSizeFirst(t *testing.T) {
 		s := newTestServer(t)
 		poolBPublishes20(s)
 		body := mainContent(s.do("GET", "/assign?namespace=team-b", "alice").Body.String())
-		for _, want := range []string{`<h2>2. Request</h2>`, `<select id="size" name="pick">`,
-			`<option value="pool-a/20Gi" selected>20` + nb + `GB on SIM-A 80` + nb + `GB (5 of 8 free)</option>`,
-			`<option value="pool-b/20Gi">20` + nb + `GB on `, `GB (3 of 4 free)</option>`,
-			// One pool offers 80 GB: no pool is named.
-			`<option value="pool-a/80Gi">1 card (80` + nb + `GB) (0 of 2 free)</option>`} {
+		// Every row names its GPU (F9 PR 3).
+		for _, want := range []string{`<select id="size" name="pick">`,
+			`<option value="pool-a/20Gi" selected>SIM-A 80` + nb + `GB - 20` + nb + `GB slice - 5 of 8 free</option>`,
+			`<option value="pool-b/20Gi">&lt;script&gt;alert(1)&lt;/script&gt; 80` + nb + `GB - 20` + nb + `GB slice - 3 of 4 free</option>`,
+			`<option value="pool-a/80Gi">SIM-A 80` + nb + `GB - 1 whole card - 0 of 2 free</option>`} {
 			if !strings.Contains(body, want) {
 				t.Errorf("the size-first form lacks %q:\n%s", want, body)
 			}
@@ -3208,8 +3193,8 @@ func TestAssignSizeFirst(t *testing.T) {
 		s.invr.mu.Unlock()
 		body := mainContent(s.do("GET", "/assign?namespace=team-b", "alice").Body.String())
 		got := textOf(body)
-		for _, want := range []string{`<option value="pool-a/20Gi" disabled>20` + nb + `GB on SIM-A 80` + nb + `GB (over your team&#39;s remaining limit)</option>`,
-			`GB (0 of 4 free)</option>`} {
+		for _, want := range []string{`<option value="pool-a/20Gi" disabled>SIM-A 80` + nb + `GB - 20` + nb + `GB slice - over your team&#39;s remaining limit</option>`,
+			`GB slice - 0 of 4 free</option>`} {
 			if !strings.Contains(body, want) {
 				t.Errorf("the form lacks %q:\n%s", want, body)
 			}
@@ -3396,74 +3381,33 @@ func TestRefusedWriteKeepsTheInventoryCache(t *testing.T) {
 	}
 }
 
-// TestAssignShowButtonOnlyWhenItChangesSomething: once the sizes are shown, a
-// step 1 submit button outside "Change GPU type" would reload the same page,
-// so it is offered only where it changes something. One namespace: inside
-// Change GPU type, named for the type when one is chosen, else Show sizes.
-// Two or more namespaces: one button outside, serving the list and the type.
-// Before the sizes are shown it is Show sizes; with no GPU type to choose it
-// is Show GPU types for this namespace.
+// TestAssignShowButtonOnlyWhenItChangesSomething: a submit button that would
+// reload the same page is never offered (Show sizes is gone, F9 PR 3).
 func TestAssignShowButtonOnlyWhenItChangesSomething(t *testing.T) {
 	t.Parallel()
-	const (
-		sizes     = `<button type="submit" class="btn btn-secondary">Show sizes</button>`
-		forType   = `<button type="submit" class="btn btn-secondary">Show sizes for this GPU type</button>`
-		typesForN = `<button type="submit" class="btn btn-secondary">Show GPU types for this namespace</button>`
-	)
-	step1 := func(s testServer, path string) string {
+	// F9 PR 3: no button reloads the same page. One namespace: no reload
+	// button at all. Two or more: one, "Use this namespace", beside the list
+	// of namespaces, since the sizes follow the namespace's team and level.
+	const use = `<button type="submit" class="btn btn-secondary">Use this namespace</button>`
+	buttons := func(s testServer, path string) string {
 		body := mainContent(s.do("GET", path, "alice").Body.String())
-		start := strings.Index(body, `<h2>1. Namespace and GPU type</h2>`)
-		if start < 0 {
-			t.Fatalf("%s: no step 1:\n%s", path, body)
-		}
-		body = body[start:]
-		if end := strings.Index(body, `<h2>2. Request</h2>`); end >= 0 {
-			body = body[:end]
-		}
-		return body
+		return strings.Join(regexp.MustCompile(`<button [^>]*>[^<]*</button>`).FindAllString(body, -1), "\n")
 	}
-	t.Run("sizes shown, one namespace: only inside Change GPU type", func(t *testing.T) {
-		t.Parallel()
-		body := step1(newTestServer(t), "/assign?namespace=team-b&pool=pool-a")
-		wantInOrder(t, "step 1", body, `<summary>Change GPU type</summary>`, `</fieldset>`, forType, `</details>`)
-		if n := strings.Count(body, "<button"); n != 1 || strings.Contains(body, sizes) {
-			t.Errorf("%d buttons, a dead Show sizes button remains:\n%s", n, body)
+	for _, path := range []string{"/assign?namespace=team-b&pool=pool-a", "/assign?namespace=team-b", "/assign?namespace=team-b&pool=unknown"} {
+		if got := buttons(newTestServer(t), path); strings.Contains(got, "Show") || strings.Contains(got, use) || !strings.Contains(got, "Assign GPU") {
+			t.Errorf("%s, one namespace: buttons\n%s", path, got)
 		}
-	})
-	t.Run("sizes shown across the open GPU types (none chosen): inside Change GPU type", func(t *testing.T) {
-		t.Parallel()
-		body := step1(newTestServer(t), "/assign?namespace=team-b")
-		wantInOrder(t, "step 1", body, `<summary>Change GPU type</summary>`, `</fieldset>`, sizes, `</details>`)
-		if n := strings.Count(body, "<button"); n != 1 || strings.Contains(body, forType) {
-			t.Errorf("%d buttons:\n%s", n, body)
-		}
-	})
-	t.Run("sizes shown, two namespaces: one button outside, for both", func(t *testing.T) {
-		t.Parallel()
-		s := newTestServer(t)
-		grantAliceTeamA(s)
-		body := step1(s, "/assign?namespace=team-b&pool=pool-a")
-		wantInOrder(t, "step 1", body, `<select id="namespace"`, `<summary>Change GPU type</summary>`, `</fieldset>`, `</details>`, sizes)
-		if n := strings.Count(body, "<button"); n != 1 || strings.Contains(body, forType) {
-			t.Errorf("%d buttons:\n%s", n, body)
-		}
-	})
-	t.Run("a GPU type not chosen yet (a name that is not one of them): Show sizes", func(t *testing.T) {
-		t.Parallel()
-		body := step1(newTestServer(t), "/assign?namespace=team-b&pool=unknown")
-		if !strings.Contains(body, sizes) || strings.Count(body, "<button") != 1 || strings.Contains(body, "Change GPU type") {
-			t.Errorf("want one Show sizes button:\n%s", body)
-		}
-	})
-	t.Run("no GPU type to choose: Show GPU types", func(t *testing.T) {
-		t.Parallel()
-		s := newTestServer(t)
-		delete(s.kube.namespaces["team-b"].Labels, teams.DefaultTeamKey) // no team: no GPU type is offered
-		body := step1(s, "/assign?namespace=team-b")
-		if !strings.Contains(body, typesForN) || strings.Count(body, "<button") != 1 {
-			t.Errorf("want one Show GPU types button:\n%s", body)
-		}
-	})
+	}
+	s := newTestServer(t)
+	grantAliceTeamA(s)
+	if got := buttons(s, "/assign?namespace=team-b&pool=pool-a"); strings.Count(got, use) != 1 || strings.Contains(got, "Show") {
+		t.Errorf("two namespaces: buttons\n%s", got)
+	}
+	s = newTestServer(t)
+	delete(s.kube.namespaces["team-b"].Labels, teams.DefaultTeamKey) // no team: nothing is offered
+	if got := buttons(s, "/assign?namespace=team-b"); strings.Contains(got, "Show") || strings.Contains(got, "Assign GPU") {
+		t.Errorf("no GPU type to choose: buttons\n%s", got)
+	}
 }
 
 // TestReleaseConfirmationWithoutUID (F17): a release link opened without ?uid
@@ -3611,5 +3555,117 @@ func TestParseDaysOneDayMax(t *testing.T) {
 	t.Parallel()
 	if _, err := parseDays("x", 1); err == nil || err.Error() != "enter 1 day" {
 		t.Errorf("parseDays(x, 1) = %v, want \"enter 1 day\"", err)
+	}
+}
+
+// assignAlert is the text of the error alert above the Reserve form, "" when
+// there is none.
+func assignAlert(body string) string {
+	return textOf(regexp.MustCompile(`(?s)<div class="alert alert-danger" role="alert">.*?</div>`).FindString(body))
+}
+
+// sizeList is the one list of the Reserve form: the options of its select.
+func sizeList(t *testing.T, body string) []string {
+	t.Helper()
+	sel := regexp.MustCompile(`(?s)<select id="size" name="pick"[^>]*>(.*?)</select>`).FindStringSubmatch(body)
+	if sel == nil {
+		t.Fatalf("no one list of sizes:\n%s", textOf(mainContent(body)))
+	}
+	return regexp.MustCompile(`<option[^>]*>[^<]*</option>`).FindAllString(sel[1], -1)
+}
+
+// TestReserveFormOneList (F9 PR 3, F15 d, Q4 answer A): one form, one list
+// of every size of every pool the team may use, each row "<GPU> - 20 GB
+// slice - 3 of 7 free" with "Pool: <name>" when the pool has a display name;
+// no "Show sizes" or "Change GPU type". A pool that publishes no size is one
+// greyed row "offline - no card online", disabled and last, never offered
+// then refused. More options holds only Name and Lifetime; the team's limit
+// is one chip row. The sizes are only those the driver publishes (Rule 2).
+func TestReserveFormOneList(t *testing.T) {
+	t.Parallel()
+	s := offlinePoolB(t, false)
+	body := s.do("GET", "/assign?namespace=team-b", "alice").Body.String()
+	for _, gone := range []string{"Show sizes", "Change GPU type", "1. Namespace and GPU type", "2. Request"} {
+		if strings.Contains(body, gone) {
+			t.Errorf("the form still carries %q", gone)
+		}
+	}
+	checkOneList(t, body)
+	more := regexp.MustCompile(`(?s)<details class="more-options"[^>]*>.*?</details>`).FindString(body)
+	if strings.Count(more, `<div class="field">`) != 2 || !strings.Contains(more, `id="lifetime"`) || !strings.Contains(more, `id="name"`) {
+		t.Errorf("More options holds more than Name and Lifetime:\n%s", more)
+	}
+	if !strings.Contains(body, `<p class="team-chips">Your team: <span class="label">SIM-A 80`+nb+`GB `) {
+		t.Errorf("no chip row for the team's limit:\n%s", textOf(mainContent(body)))
+	}
+	// A pick of the offline pool is refused, nothing created.
+	rec := s.postForm(t, routeAssign, "alice", url.Values{fieldNamespace: {"team-b"}, fieldPick: {"pool-b/20Gi"}, fieldDays: {"1"}}, true)
+	if rec.Code != http.StatusUnprocessableEntity || len(s.kube.created) != 0 {
+		t.Errorf("a pick of the offline pool: %d, %d created", rec.Code, len(s.kube.created))
+	}
+	// A link that names a pool and a size selects that row of the one list.
+	body = s.do("GET", "/assign?namespace=team-b&pool=pool-a&size=80Gi", "alice").Body.String()
+	if sel := strings.Join(sizeList(t, body), "\n"); !strings.Contains(sel, `<option value="pool-a/80Gi" selected>`) {
+		t.Errorf("the named size is not selected:\n%s", sel)
+	}
+}
+
+// TestReserveFormOfflineWithPublishedSizes (F15 d): a pool whose GPUPool
+// still lists the sizes it published, with no card online now (its node
+// down), is the greyed offline row all the same: never offered.
+func TestReserveFormOfflineWithPublishedSizes(t *testing.T) {
+	t.Parallel()
+	checkOneList(t, offlinePoolB(t, true).do("GET", "/assign?namespace=team-b", "alice").Body.String())
+}
+
+// offlinePoolB is a test server whose pool-b, displayed "Training", has no
+// card online; published keeps the 20 GB size in its GPUPool status.
+func offlinePoolB(t *testing.T, published bool) testServer {
+	t.Helper()
+	s := newTestServer(t)
+	if published {
+		s.invr.gpuPools = append(s.invr.gpuPools, gpuPool("pool-b", true, "20Gi"))
+	}
+	setPoolSpec(s, "pool-b", func(sp *v1alpha1.GPUPoolSpec) { sp.DisplayName = "Training" })
+	s.invr.mu.Lock()
+	s.invr.slices = slices.DeleteFunc(s.invr.slices, func(sl resourcev1.ResourceSlice) bool { return sl.Spec.Driver == driverB })
+	s.invr.mu.Unlock()
+	return s
+}
+
+// checkOneList checks the one list of offlinePoolB's form: pool-a's rows,
+// smallest first, with their free counts, then pool-b's greyed offline row.
+func checkOneList(t *testing.T, body string) {
+	t.Helper()
+	rows := sizeList(t, body)
+	if len(rows) < 2 {
+		t.Fatalf("want the sizes of pool-a and the offline row, got %q", rows)
+	}
+	if !regexp.MustCompile(`^<option value="pool-a/20Gi"[^>]*>SIM-A 80` + nb + `GB - 20` + nb + `GB slice - \d+ of \d+ free</option>$`).MatchString(rows[0]) {
+		t.Errorf("first row %q, want the smallest size of pool-a with its free count", rows[0])
+	}
+	if last := rows[len(rows)-1]; last != `<option value="" disabled>Training - offline - no card online</option>` {
+		t.Errorf("last row %q, want the greyed offline pool", last)
+	}
+	for _, r := range rows[:len(rows)-1] {
+		if strings.Contains(r, "offline") || strings.Contains(r, "pool-b/") {
+			t.Errorf("the offline pool is offered: %q", r)
+		}
+	}
+}
+
+// TestReserveFormWholeCardRows (F9 PR 3): a whole-card pool is rows of the
+// one list too, one per card count, and its pick reserves whole cards.
+func TestReserveFormWholeCardRows(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { sp.Mode = v1alpha1.PoolModeWholeCard })
+	rows := strings.Join(sizeList(t, s.do("GET", "/assign?namespace=team-b", "alice").Body.String()), "\n")
+	if !regexp.MustCompile(`<option value="pool-a/cards:1"[^>]*>SIM-A 80` + nb + `GB - 1 whole card - `).MatchString(rows) {
+		t.Fatalf("no whole-card row:\n%s", rows)
+	}
+	rec := s.postForm(t, routeAssign, "alice", url.Values{fieldNamespace: {"team-b"}, fieldPick: {"pool-a/cards:1"}, fieldDays: {"1"}}, true)
+	if rec.Code != http.StatusSeeOther || len(s.kube.created) != 1 || s.kube.created[0].Spec.Cards == nil || *s.kube.created[0].Spec.Cards != 1 {
+		t.Fatalf("pick of 1 whole card: %d, created %v\n%s", rec.Code, s.kube.created, textOf(mainContent(rec.Body.String())))
 	}
 }

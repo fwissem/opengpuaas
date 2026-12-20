@@ -799,19 +799,40 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 func reservationLine(v *AssignmentView, cat *pools.Catalog) string {
 	size := gbOf(v.Memory) + " slice"
 	switch {
-	case v.Cards > 1:
-		size = strconv.Itoa(v.Cards) + " whole cards"
-	case v.Cards == 1 || v.WholeCard:
-		size = "1 whole card"
+	case v.Cards > 0:
+		size = cardsWords(v.Cards)
+	case v.WholeCard:
+		size = cardsWords(1)
 	}
-	p, ok := cat.Pool(v.Pool)
+	gpu, named := gpuWords(cat, v.Pool, v.PoolTitle, v.Model)
+	return dashed(gpu, size, named)
+}
+
+// cardsWords is a number of whole cards in words: "1 whole card", "2 whole
+// cards".
+func cardsWords(n int) string {
+	if n == 1 {
+		return "1 whole card"
+	}
+	return strconv.Itoa(n) + " whole cards"
+}
+
+// gpuWords names a pool as line 2 of a reservation and the rows of the
+// Reserve list say it (F15 a, d): gpu is the pool's title when it has no
+// display name (the title then is the GPU type), else the model (the
+// reservation's own, else the pool's); named is "Pool: <display name>", or ""
+// when the title already is the GPU type.
+func gpuWords(cat *pools.Catalog, pool, title, model string) (gpu, named string) {
+	p, ok := cat.Pool(pool)
 	if !ok || p.Numbered || p.Title == pools.Title("", p.Name, p.Model, &p.CardMemory) {
-		return v.PoolTitle + " - " + size
+		return title, ""
 	}
-	if model := cmp.Or(v.Model, p.Model); model != "" {
-		return model + " - " + size + " - Pool: " + v.PoolTitle
-	}
-	return size + " - Pool: " + v.PoolTitle
+	return cmp.Or(model, p.Model), "Pool: " + title
+}
+
+// dashed joins the parts that are not empty with " - ".
+func dashed(parts ...string) string {
+	return strings.Join(slices.DeleteFunc(parts, func(s string) bool { return s == "" }), " - ")
 }
 
 // StatusWord is the one status word of line 1 of the card: the status chip's

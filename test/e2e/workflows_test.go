@@ -345,6 +345,7 @@ func workflowJourneys() []workflowJourney {
 		{id: "U-sign-out", serial: true, setup: none}, // ends a session on purpose
 		{id: "U-no-reload-while-typing", setup: workflowReserved},
 		{id: "U-show-sizes", setup: workflowUser},
+		{id: "U-offline-pool", serial: true, setup: workflowOfflinePool}, // takes the second pool's cards offline
 		{id: "U-idle-warning", serial: true, setup: workflowIdleWarning}, // sets the cluster's idle settings: 1 min threshold, release On
 		{id: "U-usage-range", setup: workflowUsageRange},
 

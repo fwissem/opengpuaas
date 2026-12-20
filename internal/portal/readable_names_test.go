@@ -196,9 +196,8 @@ func TestAssignPageReadableNames(t *testing.T) {
 	s := newTestServer(t)
 	body := s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
 	containsAll(t, "the Assign form", body,
-		`id="pool-pool-a" name="pool" value="pool-a" checked>`, `<label for="pool-pool-a">SIM-A 80`+nb+`GB</label>`,
-		"Namespace team-b, GPU type SIM-A 80"+nb+"GB.")
-	// F15 c: the class name is the radio's value only, never shown.
+		`<option value="pool-a/20Gi" selected>SIM-A 80`+nb+`GB - 20`+nb+`GB slice - `, "Namespace <strong>team-b</strong>")
+	// F15 c: the class name is in the row's value only, never shown.
 	if strings.Contains(body, "<code>pool-a</code>") {
 		t.Error("the Assign form shows the DeviceClass")
 	}

@@ -134,21 +134,20 @@ func TestPortalPoolsOfMyLevel(t *testing.T) {
 	if err := k8sClient.Patch(opCtx(t), gp, client.RawPatch(types.MergePatchType, body)); err != nil {
 		t.Fatalf("open %s at level gold: %v", secondPool, err)
 	}
-	radio := func(form string) string {
-		return regexp.MustCompile(`<input type="radio" id="pool-` + regexp.QuoteMeta(secondPool) + `"[^>]*>`).FindString(form)
+	// The one list (F9 PR 3): a pool's rows are its options pool/size; a
+	// closed pool is one greyed row with its reason, offering nothing.
+	offered := func(form, pool string) bool {
+		return regexp.MustCompile(`<option value="` + regexp.QuoteMeta(pool) + `/[^"]+"( selected)?>`).MatchString(form)
 	}
 	path := "/assign?namespace=" + url.QueryEscape(s.mine)
-	form := s.page(t, path, secondPool+" disabled at level default", func(b string) bool {
-		return strings.Contains(radio(b), "disabled") && strings.Contains(textOfHTML(b), "needs access level gold or higher")
+	form := s.page(t, path, secondPool+" greyed at level default", func(b string) bool {
+		return !offered(b, secondPool) && strings.Contains(textOfHTML(b), "Needs a higher access level") && strings.Contains(textOfHTML(b), "needs access level gold or higher")
 	})
-	if r := regexp.MustCompile(`<input type="radio" id="pool-` + regexp.QuoteMeta(firstPool()) + `"[^>]*>`).FindString(form); r == "" || strings.Contains(r, "disabled") {
-		t.Errorf("the default pool %s is not selectable at level default: %q", firstPool(), r)
+	if !offered(form, firstPool()) {
+		t.Errorf("the default pool %s is not selectable at level default", firstPool())
 	}
 	labelLevel(t, s.mine, "gold")
-	s.page(t, path, secondPool+" selectable at level gold", func(b string) bool {
-		r := radio(b)
-		return r != "" && !strings.Contains(r, "disabled")
-	})
+	s.page(t, path, secondPool+" selectable at level gold", func(b string) bool { return offered(b, secondPool) })
 }
 
 // TestPortalPoolFullMessage: with both 40Gi devices of the second pool taken
@@ -166,11 +165,11 @@ func TestPortalPoolFullMessage(t *testing.T) {
 	}
 	path := "/assign?namespace=" + url.QueryEscape(s.mine) + "&pool=" + url.QueryEscape(secondPool)
 	body := s.page(t, path, "the inventory shows no free 40Gi device of "+secondPool, func(b string) bool {
-		// The option's words in GB (decision 37); its value stays 40Gi.
-		return strings.Contains(textOfHTML(b), "40 GB (0 of 2 free)")
+		// The row's words in GB (decision 37); its value stays pool/40Gi.
+		return strings.Contains(textOfHTML(b), "40 GB slice - 0 of 2 free")
 	})
 	form := pageForm(t, body, "/assign")
-	form.fields.Set("size", "40Gi")
+	form.fields.Set("pick", secondPool+"/40Gi")
 	form.fields.Set("days", "1")
 	form.fields.Set("name", "e2e-full")
 	want := "Pool " + secondPool + " is full, contact the administrator."

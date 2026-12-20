@@ -2,7 +2,7 @@
 // B6, B8, B10-B12, B15-B19 and B23 (B20-B22 are in team.mjs). Each names the
 // statuses it expects; the test that starts the journey reads the cluster
 // afterwards. B-rate-limit records what it sees: the limit may not be reached.
-import { chooseNamespace, openAssign, openReserveForm, pickOption, plainText, row } from '../lib/portal.mjs';
+import { chooseNamespace, openAssign, openReserveForm, pickRow, plainText, row, rowsOf } from '../lib/portal.mjs';
 import { assign, tamper } from './bad.mjs';
 
 const h1 = (w) => w.page.getByRole('heading', { level: 1 });
@@ -19,14 +19,15 @@ export const journeys = [
     needs: ['namespace', 'poolSlice', 'poolSecond', 'reservation'],
     async run(w) {
       const { page, fx } = w;
-      // At its limit the portal refuses the GPU type before it offers a size.
+      // At its limit every row of the GPU type is greyed, and a line under the list says why (F9 PR 3).
       await openReserveForm(w, { namespace: fx.namespace, pool: fx.poolSlice, refusal: true });
-      const refused = await page.locator('.alert-danger').first().innerText().catch(() => '');
-      w.check(/already uses .* may use/.test(refused), `at the limit the form says "${refused.slice(0, 120)}"`);
+      w.check((await rowsOf(w, fx.poolSlice, true).count()) === 0, 'a row of the GPU type at its limit can be chosen');
+      const said = await page.locator('main').innerText();
+      w.check(/already uses .* may use/.test(said), 'at the limit no line under the list says the team already uses its limit');
       w.check((await page.locator('.alert-success').count()) === 0, 'a refusal in the success style', 'F1');
-      // A request the form never offers, sent anyway: another GPU type's form, this one's pool.
+      // A request the form never offers, sent anyway: another GPU type's row, this one's pool.
       await openReserveForm(w, { namespace: fx.namespace, pool: fx.poolSecond });
-      await tamper(w, { pool: fx.poolSlice, size: '20Gi' });
+      await tamper(w, { pick: `${fx.poolSlice}/20Gi` });
       await assign(w, 'Assign GPU over the quota', [403, 409, 422]);
       w.check([403, 409, 422].includes(w.lastStatus), `a request over the quota answered ${w.lastStatus}: not refused`);
       w.check(/already uses .*(cannot wait|over)/.test(await page.locator('.alert-danger').first().innerText().catch(() => '')), 'the refusal is not an error alert that says the team already uses its limit');
@@ -46,11 +47,10 @@ export const journeys = [
       const { page, fx } = w;
       await openAssign(w, fx.namespace);
       await chooseNamespace(w, fx.namespace);
-      const radio = page.locator(`input[name="pool"][value="${fx.poolSecond}"]`);
-      w.must((await radio.count()) === 1, 'the GPU type is not listed at all');
-      w.check(await radio.isDisabled(), 'the radio of a GPU type the team may not use is not disabled');
-      const choice = page.locator(`[id="choice-${fx.poolSecond}"]`);
-      w.check((await choice.locator('.label').count()) > 0, 'a disabled GPU type shows no reason label');
+      // The one list (F9 PR 3): the GPU type offers no row; it is one greyed row that says why.
+      w.check((await rowsOf(w, fx.poolSecond).count()) === 0, 'a GPU type the team may not use offers a size');
+      const greyed = await page.locator('select#size option[value=""][disabled], ul.size-rows li').allInnerTexts();
+      w.check(greyed.some((t) => /switched off for your team/i.test(t)), `no greyed row says the GPU type is switched off for the team (${JSON.stringify(greyed)})`);
     },
   },
 
@@ -195,7 +195,7 @@ export const journeys = [
     async run(w) {
       const { page, fx } = w;
       await openReserveForm(w, { namespace: fx.namespace, pool: fx.poolSlice });
-      await pickOption(w, page.getByLabel('Size', { exact: true }), /^20\s*GB/, 'Size');
+      await pickRow(w, fx.poolSlice, /20\s*GB slice/, 'Size');
       await page.locator('form[method="post"][action="/assign"] input[name="csrf_token"]').evaluate((e) => e.remove());
       await assign(w, 'Assign GPU without the token', [403]);
       w.check(w.lastStatus === 403, `a request without the token answered ${w.lastStatus}, not 403`);

@@ -4,7 +4,7 @@
 // U17 and U18 (Lifetime), U19, U22, U23 and U24 (past reservations and
 // billing), U25 (limit table), U26 (no team yet), U27 (theme), U28 (sign out)
 // and check 8 (no reload while typing), U20 (idle warning) and U21 (usage window).
-import { chooseNamespace, datesOf, openAssign, openHistory, openReserveForm, pickOption, reservedAlert, row, setName, toast } from '../lib/portal.mjs';
+import { chooseNamespace, datesOf, openAssign, openHistory, openReserveForm, pickRow, reservedAlert, row, rowsOf, setName, toast } from '../lib/portal.mjs';
 
 const h1 = (w) => w.page.getByRole('heading', { level: 1 });
 const READY = /Ready to use/;
@@ -25,7 +25,7 @@ export const journeys = [
       await w.see(pool.locator('.pool-free'), /Full/, 'the chip of the full pool');
       w.check(!(await page.locator('main').innerText()).includes(fx.otherNamespace), "the inventory names another team's namespace");
       await openReserveForm(w, { namespace: fx.namespace, pool: fx.poolSlice });
-      await pickOption(w, page.getByLabel('Size', { exact: true }), /^20\s*GB.*\(0 of \d+ free/, 'Size of a full pool');
+      await pickRow(w, fx.poolSlice, /20\s*GB slice - 0 of \d+ free/, 'Size of a full pool');
       await setName(w, fx.reservation);
       await w.click(page.getByRole('button', { name: 'Assign GPU' }), 'Assign GPU on a full pool');
       const alert = await reservedAlert(w, fx.reservation);
@@ -172,7 +172,7 @@ export const journeys = [
       await w.see(mine, /Waiting for approval/, 'the note about the Lifetime request');
 
       await openReserveForm(w, { namespace: fx.namespace, pool: fx.poolSlice });
-      await pickOption(w, page.getByLabel('Size', { exact: true }), /^20\s*GB/, 'Size');
+      await pickRow(w, fx.poolSlice, /20\s*GB slice/, 'Size');
       await setName(w, fx.newReservation);
       const note = await page.locator('#lifetime-note').innerText();
       w.check(note.length < 160 || note.includes('\n'), 'the Lifetime hint is one run-on string for several pools', 'F14');
@@ -367,7 +367,8 @@ export const journeys = [
   },
 
   {
-    // F3: both buttons that show sizes change the page.
+    // F3, F9 PR 3 (Q4 answer A): no button shows sizes any more; the one list holds the rows of
+    // every GPU type at once, the whole-card one and the sliced one, with no click.
     id: 'U-show-sizes',
     persona: 'team',
     needs: ['namespace', 'poolSlice', 'poolWhole'],
@@ -375,18 +376,35 @@ export const journeys = [
       const { page, fx } = w;
       await openAssign(w, fx.namespace);
       await chooseNamespace(w, fx.namespace);
-      const radio = page.locator(`input[name="pool"][value="${fx.poolWhole}"]`);
-      if (!(await radio.isVisible())) await w.click(page.getByText('Change GPU type', { exact: true }), 'open Change GPU type');
-      await radio.check();
-      await w.click(page.getByRole('button', { name: /^Show sizes/ }).first(), 'Show sizes');
-      await w.see(page.locator('main'), /GPU type SIM-C|1 card/, 'the sizes of the chosen GPU type');
-      // With the sizes shown and several namespaces there is one button, outside the disclosure, and it changes something.
-      const buttons = page.locator('form[method="get"][action="/assign"] button[type="submit"]');
-      w.check((await buttons.count()) === 1, `${await buttons.count()} buttons on the first form after the sizes are shown, expected one`, 'F3');
-      await w.click(page.getByText('Change GPU type', { exact: true }), 'open Change GPU type');
-      await page.locator(`input[name="pool"][value="${fx.poolSlice}"]`).check();
-      await w.click(buttons.first(), 'Show sizes of another GPU type');
-      await w.see(page.locator('main'), /GPU type SIM-A|20 GB/, 'the sizes of the other GPU type');
+      w.check((await page.getByRole('button', { name: /^Show / }).count()) === 0, 'a Show sizes button is left', 'F3');
+      w.check((await rowsOf(w, fx.poolWhole, true).count()) > 0, 'the whole-card GPU type offers no row');
+      w.check((await rowsOf(w, fx.poolSlice, true).count()) > 0, 'the sliced GPU type offers no row');
+      await pickRow(w, fx.poolWhole, /- 1 whole card -/, 'a whole card');
+      await pickRow(w, fx.poolSlice, /20\s*GB slice/, 'a 20 GB slice');
+    },
+  },
+
+  {
+    // F15 d: a GPU type with no card online is one greyed row, last, never offered (then refused).
+    id: 'U-offline-pool',
+    persona: 'team',
+    needs: ['namespace', 'poolSecond'],
+    async run(w) {
+      const { page, fx } = w;
+      const offline = page.locator('select#size option[disabled]', { hasText: 'offline - no card online' });
+      await w.until('Reserve a GPU shows the GPU type offline', async () => {
+        await openAssign(w, fx.namespace);
+        await chooseNamespace(w, fx.namespace);
+        return (await offline.count()) === 1;
+      }, { timeout: 120_000, every: 5000 });
+      w.check((await rowsOf(w, fx.poolSecond).count()) === 0, 'the offline GPU type offers a size');
+      w.check((await offline.getAttribute('value')) === '', 'the offline row carries a value a form could send');
+      // Greyed rows come last: no row that can be chosen follows it.
+      const after = await page.locator('select#size option').evaluateAll((os) => {
+        const i = os.findIndex((o) => o.textContent.includes('offline - no card online'));
+        return os.slice(i + 1).filter((o) => !o.disabled).length;
+      });
+      w.check(after === 0, `${after} rows that can be chosen follow the offline row`);
     },
   },
 

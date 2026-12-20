@@ -50,8 +50,8 @@ The sections below explain each step in full.
 ## Reserve a GPU
 
 1. Open [Reserve a GPU](/assign).
-2. Choose the namespace and the pool. A pool your namespace may not use cannot be chosen, and the page says why.
-3. Choose a size; the list shows how many are free. When the administrator set the pool to whole-card mode, choose the number of cards instead: the cards of one request are on one node.
+2. Choose the namespace (when you have several, press **Use this namespace**).
+3. Choose a line of the list, for example "A100 - 20 GB slice - 3 of 7 free - Pool: Training": every size of every pool open to your namespace, with how many are free. A pool in whole-card mode offers one line per number of cards ("2 whole cards"): the cards of one request are on one node. A pool your namespace may not use, or with no card online, is a greyed line at the end that cannot be chosen, and the page says why.
 4. Keep the duration in days the form proposes (3 days unless your administrator set another default), or enter another, up to the maximum the form shows and at least the minimum (10 minutes unless your administrator set another one). This makes a **Timed** reservation: it ends at its end date.
 5. Leave **Request Lifetime** unticked, unless the work must run with no end date (see "Request Lifetime").
 6. Optionally give it a name (lower-case letters, digits and `-`); otherwise one is made for you.

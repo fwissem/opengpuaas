@@ -28,6 +28,7 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
 	"github.com/fwissem/opengpuaas/internal/controller"
+	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/quota"
 	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
@@ -128,8 +129,6 @@ type PoolOption struct {
 	// team or switched off. Reason and Message say which.
 	Reason  string
 	Message string
-	// Remaining says what is left of the team's quota in an open pool.
-	Remaining string
 }
 
 // SizeOption is a size on the Assign form: one the pool's published sizes
@@ -155,13 +154,21 @@ type SizeOption struct {
 	refusal, refusalNoSize string
 	quantity               resource.Quantity
 	published              bool
-	// On the size-first form each option is one pool's size: Pick is its
-	// value (pool/size), PoolTitle the pool, PoolNamed that the label names
-	// it (another open pool offers the same size).
-	Pick      string
-	PoolTitle string
-	PoolNamed bool
+	// On the one list of the form (F9 PR 3) each row is one pool's size or
+	// card count: Pick is its value (pool/size, or pool/cards:N), Label its
+	// words ("A100 - 20 GB slice - 3 of 7 free - Pool: Training"), PoolTitle
+	// the pool. Offline marks a greyed row that cannot be chosen: a pool with
+	// no card online, or closed to the team. pool and cards are the pool and
+	// the card count (0 for a size) the row stands for.
+	Pick, Label string
+	PoolTitle   string
+	Offline     bool
+	pool        string
+	cards       int
 }
+
+// takeable tells whether the row may be chosen.
+func (o SizeOption) takeable() bool { return o.Over == "" && !o.Offline }
 
 // CardsOption is a number of whole cards on the Assign form of a whole-card
 // pool.
@@ -184,8 +191,6 @@ type assignPage struct {
 	Pools      []PoolOption
 	Pool       string
 	PoolTitle  string
-	// QuotaLeft says what is left of the team's quota in the chosen pool.
-	QuotaLeft string
 	// MaintenanceNote says how many cards of the pool are in maintenance and
 	// from when (Part B): the card is not known before placement.
 	MaintenanceNote string
@@ -194,6 +199,9 @@ type assignPage struct {
 	// pool's sizes: the inventory's sizes are offered and the controller
 	// decides.
 	SizesPublished bool
+	// UnpublishedNote names, on the one list, the pools whose sizes are not
+	// published yet.
+	UnpublishedNote string
 	// WholeCard tells that the pool hands out whole cards: Cards replaces
 	// Sizes, and FreeTogether is the most free whole cards on one node.
 	WholeCard    bool
@@ -233,11 +241,12 @@ type assignPage struct {
 	// Reserved is the reservation the user just requested, read back for the
 	// top of the page; nil when none is named or the user may not read it.
 	Reserved *AssignmentView
-	// Cross tells that no pool is chosen and two or more are open: Sizes
-	// lists each open pool's sizes, each option carrying its pool.
-	// WholeCardPools tells that a whole-card pool is open (chosen first,
-	// under Change pool).
-	Cross, WholeCardPools bool
+	// On the page shown, Sizes is the one list of the form (F9 PR 3, Q4
+	// answer A): every size or card count of every pool, each row carrying
+	// its pool. TeamChips say the team's limit left in each open pool,
+	// ClosedNotes why a pool cannot be chosen (closed to the team, or over
+	// its limit).
+	TeamChips, ClosedNotes []string
 	// Joined tells that Reserved joined a waiting list when it was requested.
 	Joined bool
 	// Error is shown above the form, escaped.
@@ -337,6 +346,9 @@ type assignInput struct {
 	// lifetime requests a Lifetime.
 	days     string
 	lifetime bool
+	// checkPool builds the form of the chosen pool alone, the one a write
+	// checks; the page shown is always the one list.
+	checkPool bool
 	// facts are what the fresh team check of a write already read, so that
 	// the form shown again or the request does not read it twice.
 	facts *teamFacts
@@ -446,8 +458,15 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 	for _, pv := range inv.Pools {
 		poolViews[pv.Name] = pv
 	}
-	// With exactly one open pool it is the default; the pools are then listed
-	// open first, then the closed ones, each in list order.
+	// The page shown is the one list of every pool (F9 PR 3); the pool and
+	// size a link names select its row.
+	if !in.checkPool {
+		p.oneList(in, standings, poolViews, s.catalog(ctx))
+		return p, nil
+	}
+	// A write checks the chosen pool alone. With exactly one open pool it is
+	// the default; the pools are listed open first, then the closed ones,
+	// each in list order.
 	var open []string
 	for i := range standings {
 		if standings[i].open() {
@@ -463,29 +482,18 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 			if st.open() != pass {
 				continue
 			}
-			o := PoolOption{Name: st.Access.Pool, Title: st.Title, Access: st.open(), Reason: reasonWord(st.Reason), Message: st.Message}
-			if st.open() {
-				o.Remaining = st.remainingText(p.team)
-				if pv, ok := poolViews[o.Name]; ok && poolFull(pv) {
-					o.Remaining = strings.TrimPrefix(o.Remaining+"; "+joinText(len(pv.waiters)), "; ")
-				}
-			}
-			p.Pools = append(p.Pools, o)
+			p.Pools = append(p.Pools, PoolOption{Name: st.Access.Pool, Title: st.Title, Access: st.open(), Reason: reasonWord(st.Reason), Message: st.Message})
 			if st.Access.Pool == in.pool {
 				p.standing = st
 			}
 		}
-	}
-	// No pool chosen, two or more open: the size comes first and the pool follows.
-	if in.pool == "" && len(open) > 1 && p.sizeFirst(in, standings, poolViews) {
-		return p, nil
 	}
 	for i := range p.Pools {
 		if p.Pools[i].Name != in.pool {
 			continue
 		}
 		p.Pools[i].Selected = true
-		p.Pool, p.PoolTitle, p.QuotaLeft = in.pool, p.Pools[i].Title, p.Pools[i].Remaining
+		p.Pool, p.PoolTitle = in.pool, p.Pools[i].Title
 		if !p.Pools[i].Access {
 			p.Error = p.Pools[i].Message
 			return p, nil
@@ -919,38 +927,36 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 		s.refuseUnavailable(w, r)
 		return
 	}
-	// A refusal of a size-first request shows the size-first form again.
-	var cross *assignPage
-	if page.Cross {
-		cross = page
-	}
-	// show renders the form again: the size-first one when that is what was
-	// posted, with the error msg above it ("" when the error is under its field).
+	// A refusal shows the one list again (the page as built above), with the
+	// error msg above it ("" when the error is under its field).
+	list := page
 	show := func(code int, msg string) {
-		target := page
-		if cross != nil {
-			cross.NameError, cross.SizeError, target = page.NameError, page.SizeError, cross
-		}
-		target.Error = msg
-		s.renderAssignForm(w, r, id, code, target)
+		list.NameError, list.SizeError, list.Error = page.NameError, page.SizeError, msg
+		s.renderAssignForm(w, r, id, code, list)
 	}
 	fail := show
-	// Size first: the pick names pool and size. The pool-first checks below
-	// then run on that pool and size as if they had been posted, so a stale
-	// or forged pick (another team's pool, a size the pool does not publish)
-	// is refused exactly as a forged pool-first request is.
-	if in.pool == "" && (cross != nil || in.pick != "") {
-		pool, size, ok := strings.Cut(in.pick, "/")
-		if !ok || pool == "" || size == "" || strings.Contains(size, "/") {
+	// The pick names the pool and the size or card count. The checks below
+	// then run on that pool alone as if it had been posted, so a stale or
+	// forged pick (another team's pool, an offline pool, a size the pool does
+	// not publish) is refused exactly as a forged pool and size are.
+	if in.pool == "" {
+		pool, rest, ok := strings.Cut(in.pick, "/")
+		if !ok || pool == "" || rest == "" || strings.Contains(rest, "/") {
 			fail(http.StatusUnprocessableEntity, "Choose a size from the list.")
 			return
 		}
-		in.pool, in.size = pool, size
-		if page, err = s.buildAssignPage(ctx, []string{in.namespace}, in); err != nil {
-			s.log.Error("building the Assign form failed", "user", id.User, "namespace", in.namespace, "error", err)
-			s.refuseUnavailable(w, r)
-			return
+		in.pool = pool
+		if n, whole := strings.CutPrefix(rest, "cards:"); whole {
+			in.cards = n
+		} else {
+			in.size = rest
 		}
+	}
+	in.checkPool = true
+	if page, err = s.buildAssignPage(ctx, []string{in.namespace}, in); err != nil {
+		s.log.Error("building the Assign form failed", "user", id.User, "namespace", in.namespace, "error", err)
+		s.refuseUnavailable(w, r)
+		return
 	}
 	if !page.Ready {
 		if page.Error == "" {
@@ -959,10 +965,8 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 		code := http.StatusUnprocessableEntity
 		if page.refused {
 			code = http.StatusConflict
-			// The size-first form shows again: its size is the field refused.
-			if cross != nil {
-				page.SizeError = "Over your team's limit."
-			}
+			// The list's row is the field refused.
+			page.SizeError = "Over your team's limit."
 		}
 		fail(code, page.Error)
 		return
@@ -1845,89 +1849,167 @@ func delayText(d time.Duration) string {
 // selectSize marks the size want names when the team may take it, else the
 // smallest with a free device that it may take, else the smallest it may take.
 func (p *assignPage) selectSize(want func(SizeOption) bool) {
-	if i := slices.IndexFunc(p.Sizes, func(o SizeOption) bool { return o.Over == "" && want(o) }); i >= 0 {
+	if i := slices.IndexFunc(p.Sizes, func(o SizeOption) bool { return o.takeable() && want(o) }); i >= 0 {
 		p.Sizes[i].Selected = true
 		return
 	}
 	for _, needFree := range []bool{true, false} {
-		if i := slices.IndexFunc(p.Sizes, func(o SizeOption) bool { return o.Over == "" && (!needFree || o.Free > 0) }); i >= 0 {
+		if i := slices.IndexFunc(p.Sizes, func(o SizeOption) bool { return o.takeable() && (!needFree || o.Free > 0) }); i >= 0 {
 			p.Sizes[i].Selected = true
 			return
 		}
 	}
 }
 
-// sizeFirst fills the form for a user who chose no pool while two or more are
-// open: each open pool's sizes, each as its own option with that pool's own
-// free count, value pool/size. It runs the pool-dependent part (poolTail)
-// once per open pool, so every pool's access, quota and cap apply as when the
-// pool is chosen first, and its notes (lifetime, maintenance, waiting list)
-// are said per pool. It reports false when no open pool lists a size
-// (whole-card pools only, or no card online): the pool is then chosen first.
-func (p *assignPage) sizeFirst(in assignInput, standings []poolStanding, views map[string]PoolView) bool {
-	var sizes []SizeOption
-	var lifetimes, maintenance, joins, quotas []string
-	published := true
+// offlineWords is the row of a pool that publishes no device (F15 d): greyed,
+// never offered and then refused.
+const offlineWords = "offline - no card online"
+
+// oneList fills the form's one list (F9 PR 3, F15 d, Q4 answer A): every
+// size of every open sliced pool and every card count of every open
+// whole-card pool, smallest first, then the greyed rows of the pools that
+// cannot be chosen now (no card online, cards that differ, closed to the
+// team). The sizes are those the pool publishes (poolSizes, Rule 2). It runs
+// the pool-dependent part (poolTail) once per open pool, so every pool's
+// access, quota and cap apply as when the pool is chosen alone, and its notes
+// (lifetime, maintenance, waiting list, limit) are said per pool. The row a
+// pick, or a pool and size or card count, names is selected.
+func (p *assignPage) oneList(in assignInput, standings []poolStanding, views map[string]PoolView, cat *pools.Catalog) {
+	rows, greyed := []SizeOption{}, []SizeOption{}
+	var lifetimes, maintenance, joins, unpublished []string
 	for i := range standings {
 		st := &standings[i]
+		gpu, named := gpuWords(cat, st.Access.Pool, st.Title, "")
+		row := func(words ...string) string { return dashed(append(append([]string{gpu}, words...), named)...) }
+		// A greyed row names the pool by its title: no size follows it.
+		grey := func(words string) string { return dashed(st.Title, words) }
 		if !st.open() {
+			greyed = append(greyed, SizeOption{Label: grey(reasonWord(st.Reason)), Offline: true, PoolTitle: st.Title, pool: st.Access.Pool})
+			if st.Message != "" {
+				p.ClosedNotes = append(p.ClosedNotes, st.Title+": "+st.Message)
+			}
 			continue
 		}
 		pv := views[st.Access.Pool]
-		if pv.wholeCard {
-			p.WholeCardPools = true
-			continue
-		}
 		sub := *p
 		sub.Pool, sub.PoolTitle, sub.standing = st.Access.Pool, st.Title, st
-		sub.Ready, sub.Error, sub.Sizes, sub.Joins, sub.MaintenanceNote = true, "", []SizeOption{}, nil, ""
+		sub.Ready, sub.Error, sub.Sizes, sub.Cards, sub.Joins, sub.MaintenanceNote = true, "", []SizeOption{}, nil, nil, ""
 		sub.poolTail(in, pv)
-		if len(sub.Sizes) == 0 {
+		offline := SizeOption{Label: grey(offlineWords), Offline: true, PoolTitle: st.Title, pool: st.Access.Pool}
+		switch {
+		case sub.WholeCard && len(sub.Cards) == 0:
+			if pv.cardMemory == nil && pv.perNode > 0 {
+				offline.Label = grey("cards differ in memory")
+			}
+			greyed = append(greyed, offline)
+			continue
+		case !sub.WholeCard && (len(sub.Sizes) == 0 || len(pv.Cards) == 0):
+			// No card online now, even if its GPUPool still lists the sizes
+			// it published: nothing to offer (F15 d).
+			greyed = append(greyed, offline)
 			continue
 		}
-		published = published && sub.SizesPublished
 		prefix := st.Title + ": "
 		lifetimes = append(lifetimes, prefix+sub.LifetimeNote)
 		if sub.MaintenanceNote != "" {
 			maintenance = append(maintenance, prefix+sub.MaintenanceNote)
 		}
+		chip := st.Title + " no limit"
+		if left, ok := st.remaining(); ok {
+			chip = st.Title + " " + gb(left) + " left of " + gb(*st.Access.Limit)
+		}
+		p.TeamChips = append(p.TeamChips, chip)
+		if sub.refused {
+			// Every row of the pool is over the limit: its rows are greyed and
+			// the refusal says why and what to do (decision 42).
+			p.ClosedNotes = append(p.ClosedNotes, sub.Error)
+		}
+		if sub.WholeCard {
+			free := fmt.Sprintf("%d free on one node", sub.FreeTogether)
+			for _, c := range sub.Cards {
+				words := free
+				if c.Over != "" {
+					words = c.Over
+				}
+				o := SizeOption{
+					Label: row(cardsWords(c.Count), words), Pick: fmt.Sprintf("%s/cards:%d", st.Access.Pool, c.Count),
+					PoolTitle: st.Title, Over: c.Over, refusal: c.refusal, refusalNoSize: c.refusalNoSize,
+					quantity: c.memory, pool: st.Access.Pool, cards: c.Count, Known: true,
+				}
+				if c.Count <= sub.FreeTogether {
+					o.Free, o.FreeNow = 1, 1
+				}
+				rows = append(rows, o)
+			}
+			joins = append(joins, fmt.Sprintf("%s: %d free together on one node now; more join the waiting list (%d waiting, best effort); your reservation's time runs while you wait.",
+				st.Title, sub.FreeTogether, sub.CardsWaiting))
+			continue
+		}
+		if !sub.SizesPublished {
+			unpublished = append(unpublished, st.Title)
+		}
 		for _, j := range sub.Joins {
-			// "20Gi: all in use. ..." becomes "20Gi on <pool>: all in use. ...", as the option reads.
+			// "20Gi: all in use. ..." becomes "20Gi on <pool>: all in use. ...", as the row reads.
 			size, rest, _ := strings.Cut(j, ": ")
 			joins = append(joins, size+" on "+st.Title+": "+rest)
 		}
-		if j := slices.IndexFunc(p.Pools, func(o PoolOption) bool { return o.Name == st.Access.Pool }); j >= 0 {
-			quotas = append(quotas, prefix+p.Pools[j].Remaining)
-		}
 		for _, o := range sub.Sizes {
-			o.Selected, o.Pick, o.PoolTitle = false, st.Access.Pool+"/"+o.Memory, st.Title
-			sizes = append(sizes, o)
-		}
-	}
-	if len(sizes) == 0 {
-		return false
-	}
-	// Smallest first, a pool's own order kept within a size.
-	slices.SortStableFunc(sizes, func(a, b SizeOption) int { return a.quantity.Cmp(b.quantity) })
-	for i := range sizes {
-		n := 0
-		for _, o := range sizes {
-			if o.quantity.Cmp(sizes[i].quantity) == 0 {
-				n++
+			size := gbOf(o.Memory) + " slice"
+			if o.WholeCard {
+				size = cardsWords(1)
 			}
+			free := ""
+			switch {
+			case o.Over != "":
+				free = o.Over
+			case o.Known:
+				free = fmt.Sprintf("%d of %d free", o.FreeNow, o.Total)
+				if o.Until != "" {
+					free += ", " + o.Until
+				}
+			}
+			o.Selected, o.Pick, o.PoolTitle, o.pool = false, st.Access.Pool+"/"+o.Memory, st.Title, st.Access.Pool
+			o.Label = row(size, free)
+			rows = append(rows, o)
 		}
-		sizes[i].PoolNamed = n > 1
 	}
-	p.Sizes, p.SizesPublished = sizes, published
-	if !slices.ContainsFunc(sizes, func(o SizeOption) bool { return o.Over == "" }) {
-		p.Ready, p.refused, p.Error, p.Sizes = false, true, sizes[0].refusalNoSize, nil
-		return true
+	// Smallest first, a pool's own order kept within a size; the greyed rows last.
+	slices.SortStableFunc(rows, func(a, b SizeOption) int { return a.quantity.Cmp(b.quantity) })
+	p.Sizes, p.SizesPublished = append(rows, greyed...), len(unpublished) == 0
+	if len(unpublished) > 0 {
+		p.UnpublishedNote = "Sizes not published yet for " + strings.Join(unpublished, ", ") + ": the size is checked when the reservation is created."
 	}
-	p.Ready, p.Cross = true, true
 	p.LifetimeLines = lifetimes
-	p.LifetimeNote, p.MaintenanceNote, p.Joins, p.QuotaLeft = strings.Join(lifetimes, " "), strings.Join(maintenance, " "), joins, strings.Join(quotas, "; ")
-	p.selectSize(func(o SizeOption) bool { return o.Pick == in.pick })
-	return true
+	p.LifetimeNote, p.MaintenanceNote, p.Joins = strings.Join(lifetimes, " "), strings.Join(maintenance, " "), joins
+	if !slices.ContainsFunc(p.Sizes, SizeOption.takeable) {
+		return // nothing to choose: the greyed rows and the notes say why
+	}
+	p.Ready = true
+	// The row named (a pick, or a pool with a size or a card count), else a
+	// row of the pool named with a free device, else one of that pool, else
+	// the default (selectSize).
+	inPool := func(o SizeOption) bool { return in.pool != "" && o.pool == in.pool }
+	for _, want := range []func(SizeOption) bool{
+		func(o SizeOption) bool {
+			switch {
+			case in.pick != "":
+				return o.Pick == in.pick
+			case in.cards != "":
+				return inPool(o) && strconv.Itoa(o.cards) == in.cards
+			case in.size != "":
+				return inPool(o) && o.cards == 0 && o.offers(in.size)
+			}
+			return false
+		},
+		func(o SizeOption) bool { return inPool(o) && o.Free > 0 },
+		inPool,
+	} {
+		if slices.ContainsFunc(p.Sizes, func(o SizeOption) bool { return o.takeable() && want(o) }) {
+			p.selectSize(want)
+			return
+		}
+	}
+	p.selectSize(func(SizeOption) bool { return false })
 }
 
 // refusal is quotaRefusal for the page's standing. The form still refuses; when

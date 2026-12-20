@@ -26,41 +26,44 @@ export async function openAssign(w, namespace) {
   await w.scan('Reserve a GPU');
 }
 
-// openReserveForm walks Reserve a GPU to step "2. Request": the namespace
-// (a choice only when alice may deploy to several), the GPU type radio (the
-// raw name is the radio's value; its label is the readable title) and the
-// button Show sizes. The cluster caches access reviews for a while after a
+// rowsOf are the rows of a pool in the one list of Reserve a GPU (F9 PR 3):
+// the options whose value is "<pool>/<size>" or "<pool>/cards:<n>" (the raw
+// name is in the value only; the words are the readable ones). open: only
+// those that can be chosen.
+export const rowsOf = (w, pool, open = false) => w.page.locator(`select#size option[value^="${pool}/"]${open ? ':not([disabled])' : ''}`);
+
+// openReserveForm opens Reserve a GPU on the namespace (a choice only when
+// alice may deploy to several) and selects the first row of the pool that
+// can be chosen: one form, one list of every size, no step to choose the GPU
+// type first. With refusal the pool's rows are greyed (over the limit) and
+// none is selected. The cluster caches access reviews for a while after a
 // role binding, so it reloads until the namespace is offered.
 export async function openReserveForm(w, { namespace, pool, refusal = false }) {
-  const { page } = w;
   await openAssign(w, namespace);
   await chooseNamespace(w, namespace);
-  const radio = page.locator(`input[name="pool"][value="${pool}"]`);
-  w.must((await radio.count()) === 1, 'Reserve a GPU does not list the GPU type');
-  w.must(await radio.isEnabled(), 'the GPU type is listed but disabled for this user');
-  if (!(await radio.isVisible())) await w.click(page.getByText('Change GPU type', { exact: true }), 'open Change GPU type');
-  await radio.check();
-  // Two buttons: the sizes of the chosen GPU type, or of every type of the namespace.
-  const show = page.getByRole('button', { name: /^Show sizes( for this GPU type)?$/ });
-  await w.click(show.first(), 'Show sizes');
-  if (!refusal) await page.getByRole('heading', { name: '2. Request' }).waitFor();
+  w.must((await rowsOf(w, pool).count()) > 0, 'Reserve a GPU does not list the GPU type');
+  if (refusal) return;
+  const open = rowsOf(w, pool, true);
+  w.must((await open.count()) > 0, 'the GPU type is listed but every row is disabled for this user');
+  await w.page.locator('select#size').selectOption(await open.first().getAttribute('value'));
 }
 
-// chooseNamespace picks the namespace when alice may deploy to several: the GPU
-// types of a namespace show once the first form is sent.
+// pickRow chooses the row of pool in the one list whose words match re.
+export async function pickRow(w, pool, re, what) {
+  const rows = rowsOf(w, pool);
+  const words = await rows.allInnerTexts();
+  const i = words.findIndex((o) => re.test(o.trim()));
+  w.must(i >= 0, `${what}: no row of the GPU type matches ${re} among ${JSON.stringify(words)}`);
+  await w.page.locator('select#size').selectOption(await rows.nth(i).getAttribute('value'));
+}
+
+// chooseNamespace picks the namespace when alice may deploy to several: the
+// list of sizes follows the namespace, so the page loads again.
 export async function chooseNamespace(w, namespace) {
   const { page } = w;
   if (!(await page.locator('select[name="namespace"]').count())) return;
   await page.getByLabel('Namespace', { exact: true }).selectOption(namespace);
-  await w.click(page.getByRole('button', { name: /^Show (GPU types|sizes)/ }).first(), 'show the GPU types of the namespace');
-}
-
-// pickOption chooses the option of a select whose text matches re.
-export async function pickOption(w, select, re, what) {
-  const options = await select.locator('option').allInnerTexts();
-  const i = options.findIndex((o) => re.test(o.trim()));
-  w.must(i >= 0, `${what}: no option matches ${re} among ${JSON.stringify(options)}`);
-  await select.selectOption({ index: i });
+  await w.click(page.getByRole('button', { name: 'Use this namespace' }), 'use the namespace');
 }
 
 // setName fills "Name (optional)", which sits under "More options".

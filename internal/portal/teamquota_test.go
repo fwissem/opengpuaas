@@ -367,48 +367,52 @@ func TestAssignmentsAPIHasNoQuotas(t *testing.T) {
 	}
 }
 
-// poolRadio returns the radio input of pool on the Assign form.
-func poolRadio(t *testing.T, body, pool string) string {
+// offeredRows returns the rows of the Reserve form's one list that offer
+// pool (value pool/...), one option per line; "" when there is none.
+func offeredRows(t *testing.T, body, pool string) string {
 	t.Helper()
-	r := regexp.MustCompile(`<input type="radio" id="pool-` + pool + `"[^>]*>`).FindString(body)
-	if r == "" {
-		t.Fatalf("no radio for %s:\n%s", pool, body)
+	var out []string
+	for _, o := range sizeList(t, body) {
+		if strings.HasPrefix(o, `<option value="`+pool+`/`) {
+			out = append(out, o)
+		}
 	}
-	return r
+	return strings.Join(out, "\n")
 }
 
-// poolChoice returns the text of the choice block of pool on the Assign form.
-func poolChoice(t *testing.T, body, pool string) string {
+// greyRow returns the text of the greyed row of the one list that names the
+// pool of that title (spaces as textOf writes them), "" when there is none.
+func greyRow(t *testing.T, body, title string) string {
 	t.Helper()
-	c := regexp.MustCompile(`(?s)<div class="choice" id="choice-` + pool + `">.*?</div>`).FindString(body)
-	if c == "" {
-		t.Fatalf("no choice for %s:\n%s", pool, body)
+	for _, o := range sizeList(t, body) {
+		if strings.HasPrefix(o, `<option value="" disabled>`) && strings.HasPrefix(textOf(o), title+" - ") {
+			return textOf(o)
+		}
 	}
-	return textOf(c)
+	return ""
 }
 
-// TestAssignListsOpenPoolsFirstWithRemaining: open pools come first with what
-// is left of the team's quota; a closed pool follows, disabled, with its
-// reason.
+// TestAssignListsOpenPoolsFirstWithRemaining: the rows of the open pools come
+// first, and the team's limit left in each is one chip (F9 PR 3); a closed
+// pool follows, one greyed row with its reason, and a line says why.
 func TestAssignListsOpenPoolsFirstWithRemaining(t *testing.T) {
 	t.Parallel()
 	s := quotaFixture(t)
 	setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { sp.Default = false })
 	setPoolSpec(s, "pool-b", func(sp *v1alpha1.GPUPoolSpec) { q := qty("40Gi"); sp.TeamQuota = &q })
 	body := s.do("GET", "/assign?namespace=team-b", "alice").Body.String()
-	if a, b := strings.Index(body, `id="pool-pool-a"`), strings.Index(body, `id="pool-pool-b"`); b < 0 || a < b {
-		t.Fatalf("the open pool-b does not come before the closed pool-a (%d, %d)", b, a)
+	rows := sizeList(t, body)
+	if len(rows) < 2 || !strings.HasPrefix(rows[0], `<option value="pool-b/`) || strings.Contains(rows[0], "disabled") || offeredRows(t, body, "pool-a") != "" {
+		t.Fatalf("the open pool-b does not come first, or the closed pool-a is offered:\n%s", strings.Join(rows, "\n"))
 	}
-	if got := poolChoice(t, body, "pool-b"); !strings.Contains(got, "remaining 40 GB of 40 GB for team team-b") {
-		t.Errorf("pool-b: %s", got)
+	if got := textOf(body); !strings.Contains(got, "Your team: <script>alert(1)</script> 80 GB 40 GB left of 40 GB") {
+		t.Errorf("no chip of what is left in pool-b: %s", got)
 	}
-	if strings.Contains(poolRadio(t, body, "pool-b"), "disabled") {
-		t.Error("the open pool is disabled")
+	if got := greyRow(t, body, "SIM-A 80 GB"); got != "SIM-A 80 GB - Not available to your team" || rows[len(rows)-1] != `<option value="" disabled>SIM-A 80`+nb+`GB - Not available to your team</option>` {
+		t.Errorf("pool-a is not the last row, greyed with its reason: %q", got)
 	}
-	closed := poolChoice(t, body, "pool-a")
-	if !strings.Contains(poolRadio(t, body, "pool-a"), "disabled") || !strings.Contains(closed, "Not available to your team") ||
-		!strings.Contains(closed, "Team team-b has no access to GPU type SIM-A 80 GB") {
-		t.Errorf("pool-a: %s", closed)
+	if !strings.Contains(textOf(body), "SIM-A 80 GB: Team team-b has no access to GPU type SIM-A 80 GB") {
+		t.Errorf("no line says why pool-a is closed: %s", textOf(body))
 	}
 }
 
@@ -438,14 +442,12 @@ func TestAssignClosedPoolsAreDisabledWithTheReason(t *testing.T) {
 			tc.change(s)
 			// textOf folds the no-break space the page writes in a size.
 			text := strings.ReplaceAll(tc.text, nb, " ")
-			body := s.do("GET", "/assign?namespace=team-b", "alice").Body.String()
-			if got := poolChoice(t, body, "pool-a"); !strings.Contains(poolRadio(t, body, "pool-a"), "disabled") ||
-				!strings.Contains(got, tc.reason) || !strings.Contains(got, text) {
-				t.Errorf("pool-a: %s", got)
-			}
-			body = s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
-			if !strings.Contains(textOf(body), text) || strings.Contains(mainContent(body), `method="post"`) {
-				t.Errorf("pool-a chosen:\n%s", textOf(body))
+			// One greyed row with the reason, and a line with the words (F9 PR 3); a link naming the pool offers it no more.
+			for _, path := range []string{"/assign?namespace=team-b", "/assign?namespace=team-b&pool=pool-a"} {
+				body := s.do("GET", path, "alice").Body.String()
+				if got := greyRow(t, body, "SIM-A 80 GB"); got != "SIM-A 80 GB - "+tc.reason || offeredRows(t, body, "pool-a") != "" || !strings.Contains(textOf(body), text) {
+					t.Errorf("%s: pool-a row %q:\n%s", path, got, textOf(body))
+				}
 			}
 			rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", ""), true)
 			if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(textOf(rec.Body.String()), text) || len(s.kube.created) != 0 {
@@ -455,7 +457,7 @@ func TestAssignClosedPoolsAreDisabledWithTheReason(t *testing.T) {
 	}
 }
 
-// sizeOption returns the option of size on the Assign form.
+// sizeOption returns the option of pick (pool/size) on the Assign form.
 func sizeOption(t *testing.T, body, size string) string {
 	t.Helper()
 	o := regexp.MustCompile(`(?s)<option value="` + size + `"[^>]*>.*?</option>`).FindString(body)
@@ -482,11 +484,11 @@ func TestAssignSizesOverTheRemainingQuotaAreDisabled(t *testing.T) {
 	t.Parallel()
 	s := quotaFixture(t) // 20Gi remain of 100Gi
 	body := s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
-	big := sizeOption(t, body, "80Gi")
+	big := sizeOption(t, body, "pool-a/80Gi")
 	if !strings.Contains(big, "disabled") || !strings.Contains(textOf(big), "over your team's remaining limit") {
 		t.Errorf("80Gi: %s", big)
 	}
-	if small := sizeOption(t, body, "20Gi"); strings.Contains(small, "disabled") || !strings.Contains(small, "selected") {
+	if small := sizeOption(t, body, "pool-a/20Gi"); strings.Contains(small, "disabled") || !strings.Contains(small, "selected") {
 		t.Errorf("20Gi: %s", small)
 	}
 	s.teamHolds("team-b2", "extra", "pool-a", "20Gi")
@@ -495,7 +497,7 @@ func TestAssignSizesOverTheRemainingQuotaAreDisabled(t *testing.T) {
 	// Decision 42: the pool's display name, "your portal administrator", and
 	// no size before one is chosen.
 	noSize := "Team team-b already uses 100 GB of the 100 GB it may use in GPU type SIM-A 80 GB (team-b2 80 GB, team-b 20 GB), so this request cannot wait in line: release a reservation, or ask your portal administrator to raise the team's limit, then request again."
-	if strings.Contains(body, `<option value="20Gi"`) || !strings.Contains(textOf(body), noSize) || strings.Contains(textOf(body), "this request of") {
+	if !strings.Contains(sizeOption(t, body, "pool-a/20Gi"), " disabled>") || !strings.Contains(textOf(body), noSize) || strings.Contains(textOf(body), "this request of") {
 		t.Errorf("sizes offered with nothing left, or the refusal is not the portal's: %s", textOf(body))
 	}
 }
@@ -567,8 +569,8 @@ func TestAssignHasNoResourceQuotaRefusal(t *testing.T) {
 	if strings.Contains(body, "ResourceQuota") || strings.Contains(body, "NoPoolAccess") {
 		t.Errorf("the form still speaks of a ResourceQuota:\n%s", body)
 	}
-	if strings.Contains(poolRadio(t, body, "pool-a"), "disabled") || strings.Contains(poolRadio(t, body, "pool-b"), "disabled") {
-		t.Error("a default pool is disabled")
+	if a, b := offeredRows(t, body, "pool-a"), offeredRows(t, body, "pool-b"); a == "" || b == "" {
+		t.Errorf("a default pool is not offered:\n%s\n%s", a, b)
 	}
 }
 
@@ -640,18 +642,20 @@ func TestNamespacesBarWithAZeroLimit(t *testing.T) {
 	}
 }
 
-// TestAssignWhenEverySizeIsOverTheQuota: the page says why no size can be
-// chosen and offers no request form (GET); a POST, which a form with every size
-// disabled submits without a size, gets the controller's refusal and creates
-// nothing.
+// TestAssignWhenEverySizeIsOverTheQuota: the page says why no size of the
+// pool can be chosen and greys every row of it (GET; the one list still
+// offers the other pool, F9 PR 3); a POST that names the pool without a size
+// gets the controller's refusal and creates nothing.
 func TestAssignWhenEverySizeIsOverTheQuota(t *testing.T) {
 	t.Parallel()
 	s := quotaFixture(t)
 	s.teamHolds("team-b2", "extra", "pool-a", "20Gi") // nothing left of 100Gi
 	s.clk.Advance(InventoryCacheTTL)
 	body := s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
-	if !strings.Contains(textOf(body), "it may use in GPU type SIM-A 80 GB") || !strings.Contains(textOf(body), "cannot wait in line") || strings.Contains(mainContent(body), `method="post" action="/assign"`) {
-		t.Errorf("GET: %s", textOf(body))
+	rows := offeredRows(t, body, "pool-a")
+	if !strings.Contains(textOf(body), "it may use in GPU type SIM-A 80 GB") || !strings.Contains(textOf(body), "cannot wait in line") ||
+		rows == "" || strings.Count(rows, " disabled>") != strings.Count(rows, "<option") {
+		t.Errorf("GET: rows of pool-a %s\n%s", rows, textOf(body))
 	}
 	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "", "1h", ""), true)
 	got := textOf(rec.Body.String())
@@ -984,12 +988,12 @@ func TestAssignPoolsOfMyLevel(t *testing.T) {
 	s := quotaFixture(t)
 	levelPool(s)
 	body := s.do("GET", "/assign?namespace=team-b", "alice").Body.String()
-	if got := poolChoice(t, body, "pool-b"); !strings.Contains(poolRadio(t, body, "pool-b"), "disabled") ||
-		!strings.Contains(got, "Needs a higher access level") || !strings.Contains(got, "needs access level gold or higher") {
-		t.Errorf("pool-b at level default: %s", got)
+	if got := greyRow(t, body, "<script>alert(1)</script> 80 GB"); got != "<script>alert(1)</script> 80 GB - Needs a higher access level" ||
+		offeredRows(t, body, "pool-b") != "" || !strings.Contains(textOf(body), "needs access level gold or higher") {
+		t.Errorf("pool-b at level default: %q", got)
 	}
-	if strings.Contains(poolRadio(t, body, "pool-a"), "disabled") {
-		t.Error("the default pool-a is disabled at level default")
+	if offeredRows(t, body, "pool-a") == "" {
+		t.Error("the default pool-a is not offered at level default")
 	}
 	if row := textOf(quotaRow(t, namespacesBody(t, s), "team-b", "pool-b")); !strings.Contains(row, "opens at access level gold") {
 		t.Errorf("My namespaces, pool-b at level default: %s", row)
@@ -1001,8 +1005,8 @@ func TestAssignPoolsOfMyLevel(t *testing.T) {
 
 	setLevel(s, "team-b", "gold")
 	body = s.do("GET", "/assign?namespace=team-b", "alice").Body.String()
-	if strings.Contains(poolRadio(t, body, "pool-b"), "disabled") {
-		t.Errorf("pool-b at level gold: %s", poolChoice(t, body, "pool-b"))
+	if offeredRows(t, body, "pool-b") == "" {
+		t.Errorf("pool-b at level gold is not offered:\n%s", strings.Join(sizeList(t, body), "\n"))
 	}
 }
 

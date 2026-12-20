@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -125,7 +126,8 @@ func portalAssignScenario(t *testing.T, prefix string, grant func(*testing.T, st
 		return code == http.StatusOK && strings.Contains(body, `<input type="hidden" name="namespace" value="`+mine+`">`) && strings.Contains(body, `method="post" action="/assign"`),
 			fmt.Sprintf("status %d", code)
 	})
-	if !strings.Contains(body, `value="`+pool+`" checked>`) {
+	// The one list of every pool (F9 PR 3): the pool the link names has its row selected.
+	if !regexp.MustCompile(`<option value="` + regexp.QuoteMeta(pool) + `/[^"]+" selected>`).MatchString(body) {
 		t.Errorf("pool %s is not offered as chosen", pool)
 	}
 	form := pageForm(t, body, "/assign")
@@ -136,7 +138,7 @@ func portalAssignScenario(t *testing.T, prefix string, grant func(*testing.T, st
 		forged[k] = v
 	}
 	forged.Set(csrfField, "forged")
-	forged.Set("size", "20Gi")
+	forged.Set("pick", pool+"/20Gi")
 	forged.Set("duration", "1h")
 	// The refusal is a page that says why and leads back to the form.
 	code, _, refused, err := portalPost(session, host, "/assign", forged)
@@ -151,7 +153,7 @@ func portalAssignScenario(t *testing.T, prefix string, grant func(*testing.T, st
 
 	// The request, with the token of the form.
 	name := "portal-" + mine[len(mine)-8:]
-	form.fields.Set("size", "20Gi")
+	form.fields.Set("pick", pool+"/20Gi") // the row of the one list (a select: the form reader takes inputs only)
 	form.fields.Set("duration", "1h")
 	form.fields.Set("name", name)
 	ga := &v1alpha1.GPUReservation{}
