@@ -139,7 +139,7 @@ export const journeys = [
       await w.see(mine, /Pods using it\s+[1-9]/, 'the pod that uses the reservation');
       const ask = await w.destructive('Release', () => mine.getByRole('link', { name: /^Release/ }).click(), {
         heading: `Release ${fx.namespace}/${fx.reservation}?`,
-        says: /keep the GPU until they stop/,
+        says: /Pods use this GPU\. They keep it until they stop\./,
         button: 'Release',
       });
       await w.see(page.locator('main'), 'Pods using it', 'the list of pods');
