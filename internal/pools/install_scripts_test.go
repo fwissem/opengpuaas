@@ -1,19 +1,21 @@
 package pools
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
 
-// runScript runs scripts/<name> with args against a stub oc (and a sleep
+// scriptCmd prepares scripts/<name> with args against a stub oc (and a sleep
 // that returns at once) whose every call but kustomize is appended to
-// $STUB_DIR/log. It returns the output, whether the script failed, and the
-// log.
-func runScript(t *testing.T, name, stub string, args ...string) (out string, failed bool, log string) {
+// $STUB_DIR/log; dir is $STUB_DIR.
+func scriptCmd(t *testing.T, name, stub string, args ...string) (cmd *exec.Cmd, dir string) {
 	t.Helper()
 	bash, err := exec.LookPath("bash")
 	if err != nil {
@@ -24,20 +26,91 @@ func runScript(t *testing.T, name, stub string, args ...string) (out string, fai
 		t.Fatalf("kubectl is needed to render the overlay: %v", err)
 	}
 	script, _ := filepath.Abs(filepath.Join("..", "..", "scripts", name))
-	dir := t.TempDir()
+	dir = t.TempDir()
 	oc := "case \"$1\" in kustomize) exec \"$STUB_KUSTOMIZE\" kustomize \"$2\" ;; esac\necho \"$*\" >> \"$STUB_DIR/log\"\n" + stub
 	for file, body := range map[string]string{"oc": oc, "sleep": "exit 0\n"} {
 		if err := os.WriteFile(filepath.Join(dir, file), []byte("#!/bin/bash\n"+body), 0o700); err != nil { //nolint:gosec // an executable stub of the test
 			t.Fatal(err)
 		}
 	}
-	cmd := exec.CommandContext(t.Context(), bash, append([]string{filepath.ToSlash(script)}, args...)...)
+	cmd = exec.CommandContext(t.Context(), bash, append([]string{filepath.ToSlash(script)}, args...)...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "LC_ALL=C", "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"STUB_DIR="+filepath.ToSlash(dir), "STUB_KUSTOMIZE="+filepath.ToSlash(kustomize))
+	return cmd, dir
+}
+
+// runScript runs scripts/<name> as scriptCmd prepares it. It returns the
+// output, whether the script failed, and the log.
+func runScript(t *testing.T, name, stub string, args ...string) (out string, failed bool, log string) {
+	t.Helper()
+	cmd, dir := scriptCmd(t, name, stub, args...)
 	b, err := cmd.CombinedOutput()
 	l, _ := os.ReadFile(filepath.Join(dir, "log"))
 	return strings.ReplaceAll(string(b), "\r\n", "\n"), err != nil, strings.ReplaceAll(string(l), "\r\n", "\n")
+}
+
+// installRun is one run of scripts/install.sh against a stub oc.
+type installRun struct {
+	stdout, stderr string
+	code           int        // the exact exit status
+	log            string     // every oc call but kustomize, one per line
+	applies        [][]string // kind/name of what each oc apply -f - was given, in order
+}
+
+// lastLine is the last line of standard output.
+func (r installRun) lastLine() string {
+	lines := strings.Split(strings.TrimRight(r.stdout, "\n"), "\n")
+	return lines[len(lines)-1]
+}
+
+// runCmd runs a command made by scriptCmd for install.sh; a stub that
+// records applies appends each one to $STUB_DIR/applied after a line
+// "=== apply".
+func runCmd(t *testing.T, cmd *exec.Cmd, dir string) installRun {
+	t.Helper()
+	var stdout, stderr strings.Builder
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	r := installRun{}
+	if err := cmd.Run(); err != nil {
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) {
+			t.Fatalf("install.sh did not run: %v", err)
+		}
+		r.code = exitErr.ExitCode()
+	}
+	l, _ := os.ReadFile(filepath.Join(dir, "log"))
+	a, _ := os.ReadFile(filepath.Join(dir, "applied"))
+	r.stdout = strings.ReplaceAll(stdout.String(), "\r\n", "\n")
+	r.stderr = strings.ReplaceAll(stderr.String(), "\r\n", "\n")
+	r.log = strings.ReplaceAll(string(l), "\r\n", "\n")
+	r.applies = parseApplies(string(a))
+	return r
+}
+
+// runInstall runs scripts/install.sh with args against the stub oc.
+func runInstall(t *testing.T, stub string, args ...string) installRun {
+	t.Helper()
+	cmd, dir := scriptCmd(t, "install.sh", stub, args...)
+	return runCmd(t, cmd, dir)
+}
+
+// parseApplies reads what a stub recorded for each oc apply -f -: the
+// kind/name of every document, apply by apply.
+func parseApplies(recorded string) [][]string {
+	var applies [][]string
+	kindRE, nameRE := regexp.MustCompile(`(?m)^kind: (\S+)`), regexp.MustCompile(`(?m)^  name: (\S+)`)
+	for _, block := range strings.Split(strings.ReplaceAll(recorded, "\r\n", "\n"), "=== apply\n")[1:] {
+		var objs []string
+		for _, doc := range strings.Split(block, "\n---\n") {
+			k, n := kindRE.FindStringSubmatch(doc), nameRE.FindStringSubmatch(doc)
+			if k != nil && n != nil {
+				objs = append(objs, k[1]+"/"+n[1])
+			}
+		}
+		applies = append(applies, objs)
+	}
+	return applies
 }
 
 func exampleOverlay(t *testing.T) string {
@@ -205,19 +278,7 @@ exit 0
 	if err != nil {
 		t.Fatalf("nothing applied: %v", err)
 	}
-	var applies [][]string
-	kindRE, nameRE := regexp.MustCompile(`(?m)^kind: (\S+)`), regexp.MustCompile(`(?m)^  name: (\S+)`)
-	for _, block := range strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "=== apply\n")[1:] {
-		var objs []string
-		for _, doc := range strings.Split(block, "\n---\n") {
-			k, n := kindRE.FindStringSubmatch(doc), nameRE.FindStringSubmatch(doc)
-			if k != nil && n != nil {
-				objs = append(objs, k[1]+"/"+n[1])
-			}
-		}
-		applies = append(applies, objs)
-	}
-	return applies
+	return parseApplies(string(b))
 }
 
 // TestInstallAppliesStaticPolicyFirst (decision 79, review R1): install.sh's
@@ -256,6 +317,354 @@ func TestInstallAppliesStaticPolicyFirst(t *testing.T) {
 	}
 	if first[staticBinding] >= first[trimmed] || first[updates] >= first[trimmed] || first[trimmed] >= first[creates] {
 		t.Errorf("applies %v: want %s and %s, then %s, then %s, each in a later apply", applies, staticBinding, updates, trimmed, creates)
+	}
+}
+
+// cleanCluster is a stub oc for step 1 of install.sh: every apply is
+// accepted and recorded, every CustomResourceDefinition exists unchanged,
+// and every shadow policy is type-checked at once without a warning. A test
+// writes its own cases before it: the first match wins.
+const cleanCluster = `case "$1 $2" in
+"apply -f") { echo "=== apply"; cat; } >> "$STUB_DIR/applied"; exit 0 ;;
+"diff -f") cat >/dev/null; exit 0 ;;
+"get validatingadmissionpolicy") case "$*" in *" -l "*) exit 0 ;; esac; echo '1|1|{}'; exit 0 ;;
+esac
+exit 0
+`
+
+// Stub cases for the type check of the shadows (written before cleanCluster).
+const (
+	// The #202 case: the shadow of controller-restrictions-quotas gets an
+	// expression warning.
+	brokenQuotas = `case "$*" in
+"get validatingadmissionpolicy controller-restrictions-quotas-typecheck -o jsonpath={range"*) echo "spec.validations[0].expression: undefined field 'hard'"; exit 0 ;;
+"get validatingadmissionpolicy controller-restrictions-quotas-typecheck "*) echo '1|1|{"expressionWarnings":[{}]}'; exit 0 ;;
+esac
+`
+	// The API server refuses the shadow of gpu-stack-node-writes at apply.
+	refusedShadow = `case "$1 $2" in
+"apply -f") in="$(cat)"; case "$in" in *-typecheck*)
+  echo 'Error from server (Invalid): error when creating "STDIN": ValidatingAdmissionPolicy.admissionregistration.k8s.io "gpu-stack-node-writes-typecheck" is invalid: spec.validations[0].expression: Invalid value: compilation failed'  >&2
+  touch "$STUB_DIR/refused"; exit 1 ;; esac
+  { echo "=== apply"; printf '%s\n' "$in"; } >> "$STUB_DIR/applied"; exit 0 ;;
+esac
+`
+	// The type check of controller-restrictions-quotas never arrives for
+	// the current generation (one shadow: each round is one oc call each).
+	pendingCheck = `case "$*" in
+"get validatingadmissionpolicy controller-restrictions-quotas-typecheck "*) echo '2|1|{}'; exit 0 ;;
+esac
+`
+)
+
+// checkPass1Only fails the test when install.sh applied anything but
+// CustomResourceDefinitions and <name>-typecheck shadow policies, or when the
+// shadows it applied were not deleted after its last apply. The shadows are
+// applied after the deletion of leftovers, the CRDs before it.
+func checkPass1Only(t *testing.T, r installRun) {
+	t.Helper()
+	for _, objs := range r.applies {
+		for _, o := range objs {
+			if !strings.HasPrefix(o, "CustomResourceDefinition/") && (!strings.HasPrefix(o, "ValidatingAdmissionPolicy/") || !strings.HasSuffix(o, "-typecheck")) {
+				t.Errorf("install.sh applied %s, beyond pass 1 of step 1", o)
+			}
+		}
+	}
+	lastApply, firstDelete, lastDelete := -1, -1, -1
+	for i, l := range strings.Split(r.log, "\n") {
+		if l == "apply -f -" {
+			lastApply = i
+		}
+		if strings.HasPrefix(l, "delete validatingadmissionpolicy -l opengpuaas.io/typecheck-shadow=true") {
+			if firstDelete < 0 {
+				firstDelete = i
+			}
+			lastDelete = i
+		}
+	}
+	if firstDelete >= 0 && lastApply > firstDelete && lastDelete < lastApply {
+		t.Errorf("the shadow policies were not deleted after the last apply:\n%s", r.log)
+	}
+}
+
+// TestInstallTypeCheckStops pins the default path of step 1, pass 1 (decision
+// of 29 Nov 2026; M4 of the F11 design): a shadow policy with an expression
+// warning, a shadow the API server refuses, or a type check that does not
+// arrive within the wait stops install.sh with exit status 1, before anything
+// of pass 2, and the shadows are deleted.
+func TestInstallTypeCheckStops(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ name, stub, want string }{
+		{"warning", brokenQuotas, "ValidatingAdmissionPolicy controller-restrictions-quotas: an expression failed the API server's type check"},
+		{"refused", refusedShadow, "the API server refused a policy"},
+		{"pending", pendingCheck, "the API server did not type-check these shadow policies within 60 s"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel() // each run has its own stub directory
+			r := runInstall(t, c.stub+cleanCluster, "--no-preflight", exampleOverlay(t))
+			if r.code != 1 || !strings.Contains(r.stderr, c.want) {
+				t.Errorf("exit status %d, want 1 and %q:\n%s\n%s", r.code, c.want, r.stdout, r.stderr)
+			}
+			if len(r.applies) == 0 && c.name != "refused" {
+				t.Errorf("no shadow was applied:\n%s", r.log)
+			}
+			checkPass1Only(t, r)
+		})
+	}
+}
+
+// Stub cases for the CustomResourceDefinition widgets.test.opengpuaas.io of
+// the overlay typecheck-extra (written before cleanCluster).
+const (
+	widgetMissing = `case "$*" in
+"get customresourcedefinition widgets.test.opengpuaas.io -o name") echo 'Error from server (NotFound): customresourcedefinitions.apiextensions.k8s.io "widgets.test.opengpuaas.io" not found' >&2; exit 1 ;;
+esac
+`
+	widgetChanged = `case "$1 $2" in
+"diff -f") case "$(cat)" in *"name: widgets.test.opengpuaas.io"*) exit 1 ;; esac; exit 0 ;;
+esac
+`
+	// The API server refuses the CRD at apply (a CEL rule that does not compile).
+	widgetRefused = `case "$1 $2" in
+"apply -f") in="$(cat)"; case "$in" in *"name: widgets.test.opengpuaas.io"*)
+  echo 'The CustomResourceDefinition "widgets.test.opengpuaas.io" is invalid: spec.validation.openAPIV3Schema.properties[spec].x-kubernetes-validations[0].rule: Invalid value: compilation failed' >&2; exit 1 ;; esac
+  { echo "=== apply"; printf '%s\n' "$in"; } >> "$STUB_DIR/applied"; exit 0 ;;
+esac
+`
+	// The API server answers no more once it refused a shadow.
+	apiDownAfterRefusal = `[ -e "$STUB_DIR/refused" ] && case "$*" in "get validatingadmissionpolicy -l"*) echo 'Unable to connect to the server: dial tcp: connection refused' >&2; exit 1 ;; esac
+`
+)
+
+// widgetExplain is what oc explain --recursive prints for the stored
+// version v1 of widgets.test.opengpuaas.io: with spec.node served or not
+// (status.node is served either way).
+func widgetExplain(specNode bool) string {
+	node := ""
+	if specNode {
+		node = "    node\t<string>\n"
+	}
+	return `case "$*" in
+"explain widgets.test.opengpuaas.io --api-version=test.opengpuaas.io/v1 --recursive") cat <<'EOF'
+GROUP:      test.opengpuaas.io
+KIND:       Widget
+VERSION:    v1
+
+DESCRIPTION:
+    A widget.
+FIELDS:
+  apiVersion	<string>
+  kind	<string>
+  metadata	<ObjectMeta>
+    name	<string>
+  spec	<Object>
+` + node + `    parts	<[]Object>
+      size	<integer> -required-
+  status	<Object>
+    node	<string>
+EOF
+exit 0 ;;
+"explain "*) echo 'error: the server does not have this resource or version' >&2; exit 1 ;;
+esac
+`
+}
+
+// TestInstallTypecheckOnly (F11, design 0.3-f11-policy-typecheck revision 2):
+// install.sh --typecheck-only runs pass 1 of step 1 only and ends with a
+// machine-readable line; its exit status says who is at fault: 0 clean, 1 the
+// overlay or the API server's verdict on it, 3 no verdict, 2 usage. It
+// creates a missing CRD, leaves an unchanged one alone, and stops on one that
+// would change unless --apply-crd; after a CRD write it waits until
+// oc explain serves every path of the stored version's spec and status.
+func TestInstallTypecheckOnly(t *testing.T) {
+	t.Parallel()
+	extra, err := filepath.Abs(filepath.Join("testdata", "overlays", "typecheck-extra"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reserved, err := filepath.Abs(filepath.Join("testdata", "overlays", "typecheck-reserved-label"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const widget = "CustomResourceDefinition/widgets.test.opengpuaas.io"
+	example, extraOverlay := exampleOverlay(t), filepath.ToSlash(extra)
+	// The policies of the example overlay, counted apart from install.sh.
+	kubectl, err := exec.LookPath("kubectl")
+	if err != nil {
+		t.Fatalf("kubectl is needed to render the overlay: %v", err)
+	}
+	rendered, err := exec.CommandContext(t.Context(), kubectl, "kustomize", example).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := len(regexp.MustCompile(`(?m)^kind: ValidatingAdmissionPolicy\r?$`).FindAllIndex(rendered, -1))
+	okN, okExtra := "TYPECHECK RESULT=ok N="+strconv.Itoa(n), "TYPECHECK RESULT=ok N="+strconv.Itoa(n+1)
+	for _, c := range []struct {
+		name, stub string
+		args       []string
+		code       int
+		last       string // the exact last line of standard output; "" for none
+		check      func(t *testing.T, r installRun)
+	}{
+		{
+			name: "clean", stub: cleanCluster, args: []string{example}, code: 0, last: okN,
+			check: func(t *testing.T, r installRun) {
+				if !strings.HasPrefix(r.stdout, "--typecheck-only: ") {
+					t.Errorf("the first line does not say what the mode may change:\n%s", r.stdout)
+				}
+				if len(r.applies) != 1 || len(r.applies[0]) != n {
+					t.Errorf("want one apply of the %d shadows (no CRD: all unchanged), got %v", n, r.applies)
+				}
+				if strings.Contains(r.log, "explain ") {
+					t.Errorf("no CRD was written, yet the served schema was read:\n%s", r.log)
+				}
+			},
+		},
+		{
+			name: "warning", stub: brokenQuotas + cleanCluster, args: []string{example}, code: 1,
+			last: "TYPECHECK RESULT=failed POLICIES=controller-restrictions-quotas",
+		},
+		{
+			name: "refused, API reachable", stub: refusedShadow + cleanCluster, args: []string{example}, code: 1,
+			last: "TYPECHECK RESULT=failed POLICIES=gpu-stack-node-writes",
+		},
+		{
+			name: "refused, API gone", stub: apiDownAfterRefusal + refusedShadow + cleanCluster, args: []string{example}, code: 3,
+			last: "TYPECHECK RESULT=noresult WHY=api-unreachable",
+		},
+		{
+			name: "API not reachable", stub: `case "$*" in "get validatingadmissionpolicy -l"*) exit 1 ;; esac` + "\n" + cleanCluster,
+			args: []string{example}, code: 3, last: "TYPECHECK RESULT=noresult WHY=api-unreachable",
+			check: func(t *testing.T, r installRun) {
+				if len(r.applies) != 0 {
+					t.Errorf("applied %v before reaching the API server", r.applies)
+				}
+			},
+		},
+		{
+			name: "pending", stub: pendingCheck + cleanCluster, args: []string{example}, code: 3,
+			last: "TYPECHECK RESULT=noresult WHY=typecheck-timeout",
+		},
+		{
+			name: "leftover deletion fails", stub: `case "$*" in "delete validatingadmissionpolicy -l"*) exit 1 ;; esac` + "\n" + cleanCluster,
+			args: []string{example}, code: 3, last: "TYPECHECK RESULT=noresult WHY=shadow-delete-failed",
+		},
+		{
+			name: "CRD not Established", stub: `case "$1" in wait) exit 1 ;; esac` + "\n" + cleanCluster,
+			args: []string{example}, code: 3, last: "TYPECHECK RESULT=noresult WHY=crd-not-established",
+		},
+		{
+			name: "oc diff error", stub: `case "$1" in diff) cat >/dev/null; exit 2 ;; esac` + "\n" + cleanCluster,
+			args: []string{example}, code: 3, last: "TYPECHECK RESULT=noresult WHY=oc-diff-error",
+			check: func(t *testing.T, r installRun) {
+				if len(r.applies) != 0 {
+					t.Errorf("applied %v after oc diff failed", r.applies)
+				}
+			},
+		},
+		{
+			name: "extra policy, CRD missing", stub: widgetMissing + widgetExplain(true) + cleanCluster, args: []string{extraOverlay}, code: 0,
+			last: okExtra,
+			check: func(t *testing.T, r installRun) {
+				if len(r.applies) != 2 || len(r.applies[0]) != 1 || r.applies[0][0] != widget || !slices.Contains(r.applies[1], "ValidatingAdmissionPolicy/widget-policy-typecheck") {
+					t.Errorf("want the missing CRD alone, then the shadows with widget-policy's, got %v", r.applies)
+				}
+				if !strings.Contains(r.log, "apply -f -\nwait --for=condition=Established --timeout=60s customresourcedefinition/") {
+					t.Errorf("the CRD was not applied with oc apply before the Established wait:\n%s", r.log)
+				}
+			},
+		},
+		{
+			name: "CRD changed", stub: widgetChanged + cleanCluster, args: []string{extraOverlay}, code: 1,
+			last: "TYPECHECK RESULT=crd-changed CRDS=widgets.test.opengpuaas.io",
+			check: func(t *testing.T, r installRun) {
+				if len(r.applies) != 0 || strings.Contains(r.log, "delete ") {
+					t.Errorf("changed the cluster although a CRD would change: %v\n%s", r.applies, r.log)
+				}
+				if !strings.Contains(r.stderr, "widgets.test.opengpuaas.io") || !strings.Contains(r.stderr, "--apply-crd") {
+					t.Errorf("the message does not name the CRD and --apply-crd:\n%s", r.stderr)
+				}
+			},
+		},
+		{
+			name: "CRD changed, --apply-crd", stub: widgetChanged + widgetExplain(true) + cleanCluster, args: []string{"--apply-crd", extraOverlay}, code: 0,
+			last: okExtra,
+			check: func(t *testing.T, r installRun) {
+				if len(r.applies) != 2 || len(r.applies[0]) != 1 || r.applies[0][0] != widget {
+					t.Errorf("want the changed CRD alone, then the shadows, got %v", r.applies)
+				}
+				if !strings.Contains(r.log, "explain widgets.test.opengpuaas.io --api-version=test.opengpuaas.io/v1 --recursive") {
+					t.Errorf("the served schema of the stored version was not read:\n%s", r.log)
+				}
+			},
+		},
+		{
+			// Review N1: status.node is served, spec.node (the new path) is not.
+			name: "schema never served", stub: widgetMissing + widgetExplain(false) + cleanCluster, args: []string{extraOverlay}, code: 3,
+			last: "TYPECHECK RESULT=noresult WHY=schema-not-served",
+			check: func(t *testing.T, r installRun) {
+				if !strings.Contains(r.stderr, "spec.node") {
+					t.Errorf("the message does not name the missing path spec.node:\n%s", r.stderr)
+				}
+				if len(r.applies) != 1 {
+					t.Errorf("want the CRD applied and no shadow, got %v", r.applies)
+				}
+			},
+		},
+		{
+			name: "CRD refused", stub: widgetMissing + widgetRefused + cleanCluster, args: []string{extraOverlay}, code: 1,
+			last: "TYPECHECK RESULT=failed CRDS=widgets.test.opengpuaas.io",
+		},
+		{
+			// Review N3: an overlay the checks refuse is not a verdict on its policies.
+			name: "overlay refused", stub: cleanCluster, args: []string{filepath.ToSlash(reserved)}, code: 1,
+			last: "TYPECHECK RESULT=overlay-refused WHY=reserved-label",
+			check: func(t *testing.T, r installRun) {
+				if r.log != "" {
+					t.Errorf("called oc for an overlay it refuses:\n%s", r.log)
+				}
+			},
+		},
+		{
+			name: "print", stub: cleanCluster, args: []string{"--print", extraOverlay}, code: 0,
+			check: func(t *testing.T, r installRun) {
+				if r.log != "" || strings.Contains(r.stdout, "TYPECHECK") || !strings.Contains(r.stdout, "+ oc get validatingadmissionpolicy -l opengpuaas.io/typecheck-shadow=true -o name") {
+					t.Errorf("--print called oc, gave a result or did not show the probe (log %q):\n%s", r.log, r.stdout)
+				}
+			},
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel() // each run has its own stub directory
+			r := runInstall(t, c.stub, append([]string{"--typecheck-only"}, c.args...)...)
+			if r.code != c.code {
+				t.Errorf("exit status %d, want %d:\n%s\n%s", r.code, c.code, r.stdout, r.stderr)
+			}
+			if c.last != "" && r.lastLine() != c.last {
+				t.Errorf("last line of standard output %q, want %q:\n%s\n%s", r.lastLine(), c.last, r.stdout, r.stderr)
+			}
+			checkPass1Only(t, r)
+			if c.check != nil {
+				c.check(t, r)
+			}
+		})
+	}
+
+	// --apply-crd alone is a usage error.
+	r := runInstall(t, cleanCluster, "--apply-crd", example)
+	if r.code != 2 || !strings.Contains(r.stderr, "--apply-crd needs --typecheck-only") {
+		t.Errorf("--apply-crd alone: exit status %d, want 2 and its reason:\n%s", r.code, r.stderr)
+	}
+
+	// oc not found: no result (exit 3), not a verdict on the overlay.
+	awk, err := exec.LookPath("awk")
+	if err != nil {
+		t.Fatalf("awk is needed: %v", err)
+	}
+	cmd, dir := scriptCmd(t, "install.sh", "", "--typecheck-only", example)
+	cmd.Env = append(cmd.Env, "PATH="+filepath.Dir(awk))
+	if r := runCmd(t, cmd, dir); r.code != 3 || r.lastLine() != "TYPECHECK RESULT=noresult WHY=oc-not-found" {
+		t.Errorf("without oc: exit status %d, last line %q, want 3 and WHY=oc-not-found:\n%s\n%s", r.code, r.lastLine(), r.stdout, r.stderr)
 	}
 }
 
