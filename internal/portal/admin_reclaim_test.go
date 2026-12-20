@@ -180,7 +180,7 @@ func TestAdminReclaimNeedsBothRights(t *testing.T) {
 	}
 }
 
-// TestReclaimedNotice: My namespaces says why a reclaimed reservation is
+// TestReclaimedNotice: My reservations says why a reclaimed reservation is
 // being released, once the controller applied the reclaim (condition
 // Reclaimed); the annotation alone shows nothing.
 func TestReclaimedNotice(t *testing.T) {

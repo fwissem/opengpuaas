@@ -1448,7 +1448,7 @@ func TestAdminEmptyStates(t *testing.T) {
 			name: "reservations: the empty state alone, titled with the words the load test reads",
 			body: emptyBody("/admin"),
 			want: []string{`<h3 class="pf-v6-c-empty-state__title-text">No reservations yet</h3>`,
-				"<p>Reservations appear here when a team reserves a GPU.</p>", `<a class="btn btn-primary" href="/inventory">See the inventory</a>`,
+				"<p>Reservations appear here when a team reserves a GPU.</p>", `<a class="btn btn-primary" href="/inventory">See the free GPUs</a>`,
 				"No event (events are kept for a limited time by the cluster).",
 				`<dt>Reservations</dt><dd class="tile-figure">0</dd><dd class="tile-note">none yet</dd>`},
 			not: []string{"admin-table", "No reservation.</td>"},
@@ -1558,7 +1558,8 @@ func TestAdminNamesLifetimeInThreeStates(t *testing.T) {
 	}
 	for anchor, want := range map[string]string{
 		"team-b/forever": "<dt>Lifetime</dt><dd>approved by boss-admin</dd>",
-		"team-b/refused": `<dt>Lifetime request</dt><dd><span class="label label-red">Lifetime refused: no room</span>`,
+		// F15 b: a refusal is a decision, not an alarm: no red.
+		"team-b/refused": `<dt>Lifetime request</dt><dd><span class="label">Lifetime refused: no room</span>`,
 		"team-b/wanted":  `<dt>Lifetime request</dt><dd><span class="label label-blue">Waiting for approval, running to its end date</span>`,
 	} {
 		if panel := adminPanel(t, body, anchor); !strings.Contains(panel, want) {

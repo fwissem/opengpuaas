@@ -1,7 +1,7 @@
-{{define "title"}}Inventory - OpenGPUaaS{{end}}
+{{define "title"}}Free GPUs - OpenGPUaaS{{end}}
 {{define "content"}}
 <div class="page-header">
-  <h1>Inventory</h1>
+  <h1>Free GPUs</h1>
   <p class="muted">Cards, slice sizes and free capacity of the GPU pools. Built {{template "localtime" .Inv.GeneratedAt}}, at most {{.CacheSeconds}} seconds old.
     <a href="/inventory?refresh=1">Refresh</a></p>
 </div>
@@ -13,17 +13,18 @@
 {{if .Inv.Pools}}<div class="pool-grid">{{end}}
 {{range .Inv.Pools}}
 <section class="card">
-  <div class="card-title">
+  <div class="card-title" id="pool-{{.Name}}">
     <h2>{{.ReadableName}}</h2>
     {{if not .Problem}}<span class="muted">{{.Meta}}</span>
     {{if .FragmentedCards}}<span class="label label-orange">{{.FragmentedCards}} with split free memory</span>{{end}}
     <span class="label{{with .FreeClass}} {{.}}{{end}} pool-free">{{withLocalTimes .Free}}</span>{{end}}
   </div>
   {{if .Problem}}
-  <details>
+  {{/* F15 c: the DeviceClass only for an administrator, in the technical fold. */}}
+  {{if or $.Admin .Model}}<details{{if $.Admin}} class="tech"{{end}}>
     <summary>Raw names</summary>
-    <dl class="facts"><dt>DeviceClass</dt><dd><code>{{.Name}}</code></dd>{{if .Model}}<dt>Model</dt><dd><code>{{.Model}}</code></dd>{{end}}</dl>
-  </details>
+    <dl class="facts">{{if $.Admin}}<dt>DeviceClass</dt><dd><code>{{.Name}}</code></dd>{{end}}{{if .Model}}<dt>Model</dt><dd><code>{{.Model}}</code></dd>{{end}}</dl>
+  </details>{{end}}
   <div class="alert alert-danger" role="status">{{.Problem}}</div>
   {{else}}
   <p class="pool-sizes">{{with .SizesText}}{{.}}{{else}}The pool offers no size.{{end}}</p>
@@ -40,7 +41,7 @@
   <details class="pool-figures">
     <summary>Driver and raw names</summary>
     <p class="muted">{{.VersionsText}}</p>
-    <dl class="facts"><dt>DeviceClass</dt><dd><code>{{.Name}}</code></dd>{{if .Model}}<dt>Model</dt><dd><code>{{.Model}}</code></dd>{{end}}
+    <dl class="facts">{{if .Model}}<dt>Model</dt><dd><code>{{.Model}}</code></dd>{{end}}
       {{range .Cards}}<dt>Card {{.Number}}</dt><dd><code>{{if .Attribute}}{{.Attribute}}{{else}}{{.ID}}{{end}}</code></dd>{{end}}</dl>
   </details>
   {{end}}

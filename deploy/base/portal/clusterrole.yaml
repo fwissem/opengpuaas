@@ -68,7 +68,7 @@ rules:
   - apiGroups: ["opengpuaas.io"]
     resources: ["gpureservations"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-  # My namespaces' usage charts (decision 38): read, by name, the usage
+  # My reservations' usage charts (decision 38): read, by name, the usage
   # history of a reservation the page already shows the user (where an
   # access review lets him list the reservations), at most 32 per page; and
   # (Admin view, Pools page, after the fresh administrator check) the

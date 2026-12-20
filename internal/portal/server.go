@@ -140,7 +140,7 @@ type Server struct {
 	// billingLimiter bounds the billing requests of one identity
 	// (billing.go).
 	billingLimiter *rateLimiter
-	// namespacesLimiter bounds the loads of My namespaces of one identity
+	// namespacesLimiter bounds the loads of My reservations of one identity
 	// (assignments.go).
 	namespacesLimiter *rateLimiter
 	// publicOrigin is the canonical origin of cfg.PublicURL, the only one
@@ -152,7 +152,7 @@ type Server struct {
 	// waiting is the count of the Lifetime requests waiting for a decision,
 	// shown on every administrator page (admin_approvals.go).
 	waiting waitingCount
-	// listings are the cluster-wide lists of My namespaces (assignments.go).
+	// listings are the cluster-wide lists of My reservations (assignments.go).
 	listings listingCache
 	// teamSets are the readers' teams of the Inventory and the pools whose
 	// card nodes they see (readerTeams), kept per identity for the access

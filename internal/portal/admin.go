@@ -360,6 +360,7 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 		cat = inv.catalog
 	}
 	now := s.now()
+	titles := poolTitles(cat)
 	for _, a := range matching {
 		info := infos[a.Namespace]
 		v := s.assignmentView(a, true, info.level, info.timed, now, cat)
@@ -371,7 +372,7 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 			v.AccessReason = meta.FindStatusCondition(a.Status.Conditions, v1alpha1.ConditionTeamAccess).Reason
 		}
 		// The panel shows the end date once, as a <time>: the sentences
-		// shared with My namespaces say "its end date" here.
+		// shared with My reservations say "its end date" here.
 		v.Notice, v.ChipNote = withoutDate(v.Notice, v.ExpiresText), withoutDate(v.ChipNote, v.ExpiresText)
 		for i := range v.Holds {
 			v.Holds[i] = withoutDate(v.Holds[i], v.ExpiresText)
@@ -384,6 +385,9 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 		if row.Problem == "Idle" || row.Problem == "Release scheduled" {
 			row.ProblemText = "" // the panel's Usage state says it (round 6)
 		}
+		// The controller's words, as assignmentView titles its own (F15 c);
+		// the Status line here is the one page that shows the raw message.
+		row.ProblemText, row.Message = titles.of(row.ProblemText), titles.of(row.Message)
 		page.Assignments = append(page.Assignments, row)
 	}
 	events, capped, err := s.historyEvents(ctx)
@@ -391,7 +395,17 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 		s.log.Error("listing the assignment events failed", "error", err)
 		page.EventsProblem = "The history cannot be read now."
 	} else {
-		page.Events, page.EventsCapped = events, capped
+		// The cache is shared: the titles go on a copy.
+		page.Events, page.EventsCapped = slices.Clone(events), capped
+		for i := range page.Events {
+			e := &page.Events[i]
+			e.Message = titles.of(e.Message)
+			// Only a pool's own label: a team or a namespace may share a
+			// pool's name.
+			if name, ok := strings.CutPrefix(e.Object, kindGPUPool+" "); ok {
+				e.Object = kindGPUPool + " " + titles.of(name)
+			}
+		}
 	}
 	data, ok := s.adminPage(w, r, id, "assignments")
 	if !ok {
@@ -400,6 +414,7 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 	// The requests waiting, from the list this page reads anyway; the badge
 	// and the bell take the count from the cache render fills.
 	page.Tiles = adminTiles(list.Items, s.setApprovalsWaiting(countUndecided(list.Items, s.now())), inv, page.SourceDown != "")
+	data.AdminL = s.waitingStrip(ctx, id.User, list.Items, inv)
 	data.AdminA, data.Live = page, s.pageVersion(r, id)
 	s.render(w, r, "admin", data)
 }
@@ -813,7 +828,7 @@ func adminProblem(ga *v1alpha1.GPUReservation, v *AssignmentView) (word, why str
 }
 
 // withoutDate puts "its end date" in place of the expiry date in a sentence
-// shared with My namespaces: the panel shows the date once, as a <time>.
+// shared with My reservations: the panel shows the date once, as a <time>.
 func withoutDate(s, date string) string {
 	if date == "" {
 		return s

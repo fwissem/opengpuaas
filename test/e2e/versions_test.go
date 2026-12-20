@@ -57,23 +57,25 @@ func TestPoolVersionsFromDriver(t *testing.T) {
 		if err != nil || code != http.StatusOK {
 			return false, fmt.Sprintf("GET /inventory: %d, %v", code, err)
 		}
+		// The page shows no DeviceClass to a user (decision 92): its pool
+		// sections are matched by position, the page and the API listing the
+		// pools in the same order, one section each.
 		sections := strings.Split(string(body), `<section class="card">`)
+		if len(sections) != len(api.Pools)+1 {
+			return false, fmt.Sprintf("the inventory page has %d pool sections, the API %d pools", len(sections)-1, len(api.Pools))
+		}
 		for _, want := range poolVersions {
-			found := false
-			for _, p := range api.Pools {
-				if p.Name == want.pool {
-					found = p.DriverVersion == want.driver && p.CUDAVersion == want.cuda
+			at := -1
+			for i, p := range api.Pools {
+				if p.Name == want.pool && p.DriverVersion == want.driver && p.CUDAVersion == want.cuda {
+					at = i
 				}
 			}
-			if !found {
+			if at < 0 {
 				return false, fmt.Sprintf("API pool %s: %+v", want.pool, api.Pools)
 			}
 			line := fmt.Sprintf(`<p class="muted">Driver %s, CUDA %s</p>`, want.driver, want.cuda)
-			shown := false
-			for _, s := range sections {
-				shown = shown || (strings.Contains(s, "<code>"+want.pool+"</code>") && strings.Contains(s, line))
-			}
-			if !shown {
+			if !strings.Contains(sections[at+1], line) {
 				return false, "the inventory page lacks " + line + " for " + want.pool
 			}
 		}

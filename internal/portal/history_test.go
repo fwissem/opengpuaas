@@ -32,7 +32,7 @@ func putRecords(t *testing.T, mem *billing.Memory, rs ...billing.Record) {
 	}
 }
 
-// namespaceSection is the card of namespace ns on My namespaces.
+// namespaceSection is the card of namespace ns on My reservations.
 func namespaceSection(body, ns string) string {
 	return regexp.MustCompile(`(?s)<section class="card" id="` + regexp.QuoteMeta(ns) + `">.*?</section>`).FindString(body)
 }
@@ -143,7 +143,7 @@ func TestNamespacesPastReservations(t *testing.T) {
 	containsAll(t, "team-b", teamB, `<th scope="row"><span class="nowrap">res-b1</span></th>`)
 	for _, gone := range []string{"res-a1", "res-b2", "res-o1", "res-c0", "res-live", "res-moved"} {
 		if strings.Contains(body, gone) {
-			t.Errorf("My namespaces shows %s", gone)
+			t.Errorf("My reservations shows %s", gone)
 		}
 	}
 	if heads := tableHeaders(teamB); len(heads) != 2 || strings.Join(heads[1], ",") != "Name,GPU type and slice,From,To,Ended" {

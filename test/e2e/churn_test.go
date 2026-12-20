@@ -113,7 +113,7 @@ func decidedWithin(t *testing.T, ga *v1alpha1.GPUReservation) {
 }
 
 // TestChurnLimitOcCreate: with the limit at 2, the third "oc create" in a
-// namespace is refused with the message, which alice sees on My namespaces
+// namespace is refused with the message, which alice sees on My reservations
 // and in the API JSON; the refused reservation leaves no billing record.
 func TestChurnLimitOcCreate(t *testing.T) {
 	requireAssignmentAPI(t)
@@ -140,7 +140,7 @@ func TestChurnLimitOcCreate(t *testing.T) {
 	}
 	wantHTML := sentence + `try again after <time datetime="` + retryAt.UTC().Format(time.RFC3339) + `" title="` + retry + `">`
 	session := portalLogin(t, host, tr, oauth, testUser, password)
-	poll(t, 3*time.Minute, "My namespaces shows the refusal", func(context.Context) (bool, string) {
+	poll(t, 3*time.Minute, "My reservations shows the refusal", func(context.Context) (bool, string) {
 		code, _, b, err := portalDo(session, http.MethodGet, host, "/namespaces", nil)
 		if err != nil {
 			return false, err.Error()

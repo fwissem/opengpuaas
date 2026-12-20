@@ -265,7 +265,7 @@
   // input: then a quiet "New figures: reload" bar, once. Nothing while the
   // tab is hidden; the poll stops after a refusal or an error of the server
   // and after 30 minutes without interaction (the page then stays as it is
-  // until the reader comes back and reloads). My namespaces, while a
+  // until the reader comes back and reloads). My reservations, while a
   // reservation is in flight or waits, has a Pause updates button (WCAG 2.2.1,
   // decision 72) and a polite status region that says after a reload that the
   // page was updated. Without script, every page keeps working as before and

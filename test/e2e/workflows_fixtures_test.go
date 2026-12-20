@@ -195,7 +195,7 @@ func workflowFull(t *testing.T, id workflowIdentity) workflowFixtures {
 }
 
 // minGraceForExpired is the least the expiry grace may be for U-extend-expired:
-// the journey signs in and opens My namespaces after the fixture, while the
+// the journey signs in and opens My reservations after the fixture, while the
 // reservation must still be there to be extended.
 const minGraceForExpired = 45 * time.Second
 
@@ -290,6 +290,31 @@ func workflowNoAccess(t *testing.T, id workflowIdentity) workflowFixtures {
 	fx := workflowUser(t, id)
 	fx.PoolSecond = secondPool
 	setTeamPools(t, testTeamOf(t, fx.Namespace), v1alpha1.TeamPool{Pool: secondPool, Access: v1alpha1.PoolAccessOff})
+	return fx
+}
+
+// workflowOfflinePool takes both cards of the second pool offline (the
+// simulated driver publishes none of their devices, as with its GPU node
+// down): Reserve a GPU shows the pool as one greyed row (F15 d). setSimHealth
+// brings the cards back when the journey ends; the journey runs serially, as
+// every other journey that reads the second pool would see it offline.
+func workflowOfflinePool(t *testing.T, id workflowIdentity) workflowFixtures {
+	t.Helper()
+	waitPoolBFree(t)
+	fx := workflowUser(t, id)
+	fx.PoolSecond = secondPool
+	setSimHealth(t, "0=gone,1=gone")
+	poll(t, 3*time.Minute, secondPool+" publishes no device", func(ctx context.Context) (bool, string) {
+		sl, err := poolBSlices(ctx)
+		if err != nil {
+			return false, err.Error()
+		}
+		devices := 0
+		for _, s := range sl {
+			devices += len(s.Spec.Devices)
+		}
+		return devices == 0, fmt.Sprintf("%d devices published (an image without patch 0004 keeps them: rebuild it with hack/sim-driver/build.sh)", devices)
+	})
 	return fx
 }
 
@@ -500,7 +525,7 @@ const (
 // workflowIdleWarning is a Timed reservation of alice whose device the
 // simulated source reports at 0 %, with the idle threshold at 1 minute, the
 // release On after idleWarningDelay: it returns when the controller has
-// scheduled the release (the warning of My namespaces), and tells the date.
+// scheduled the release (the warning of My reservations), and tells the date.
 func workflowIdleWarning(t *testing.T, id workflowIdentity) workflowFixtures {
 	t.Helper()
 	requireSimulatedActivity(t)
@@ -523,7 +548,7 @@ func workflowIdleWarning(t *testing.T, id workflowIdentity) workflowFixtures {
 }
 
 // workflowUsageRange is a Timed reservation of alice with a usage history for
-// both windows of My namespaces: the controller's own slots of the simulated
+// both windows of My reservations: the controller's own slots of the simulated
 // 35 % and 9 GiB (the history step is 30 s, requireHistoryStep) for the last
 // 24 hours, and hourly figures seeded as the cluster administrator, who may
 // write a history, for the last 14 days.

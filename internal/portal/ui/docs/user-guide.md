@@ -1,12 +1,12 @@
 # User guide
 
-This guide is for people who run workloads in an OpenShift namespace, want a GPU for them, and have never used OpenGPUaaS. Each task is a list of steps with the page to open. The portal shows this same text on its Help page. Pool names, sizes and limits below are examples: the Inventory page shows what your cluster offers.
+This guide is for people who run workloads in an OpenShift namespace, want a GPU for them, and have never used OpenGPUaaS. Each task is a list of steps with the page to open. The portal shows this same text on its Help page. Pool names, sizes and limits below are examples: the Free GPUs page shows what your cluster offers.
 
 ## How to get GPU access
 
-1. **Namespace.** A cluster administrator gives your namespace a team (its team label) and a GPU service level (its level label); a namespace without both gets no GPU. You also need the right to create pods in it. A namespace of yours that has no team yet is listed on [My namespaces](/namespaces) with the chip **No team yet** and nothing else (a namespace that lost its team keeps its reservations listed there, with **Release...** only): ask a cluster administrator to give it a team, and it gets its quota table and its **Reserve a GPU** button.
-2. **Pools and quota.** Your team may use the default pools, the pools its level opens and those granted to it, up to the quota set for the team; [My namespaces](/namespaces) shows what is left. A pool switched off for your team is listed but cannot be chosen.
-3. **Request.** On [Reserve a GPU](/assign), choose the namespace, the pool, a slice size (or a number of whole cards) and a duration. See what is free in the [Inventory](/inventory).
+1. **Namespace.** A cluster administrator gives your namespace a team (its team label) and a GPU service level (its level label); a namespace without both gets no GPU. You also need the right to create pods in it. A namespace of yours that has no team yet is listed on [My reservations](/namespaces) with the chip **No team yet** and nothing else (a namespace that lost its team keeps its reservations listed there, with **Release...** only): ask a cluster administrator to give it a team, and it gets its quota table and its **Reserve a GPU** button.
+2. **Pools and quota.** Your team may use the default pools, the pools its level opens and those granted to it, up to the quota set for the team; [My reservations](/namespaces) shows what is left. A pool switched off for your team is listed but cannot be chosen.
+3. **Request.** On [Reserve a GPU](/assign), choose the namespace, the pool, a slice size (or a number of whole cards) and a duration. See what is free on [Free GPUs](/inventory).
 4. **Use.** When the reservation is Reserved, name its claim in your pod (the page shows a snippet with your values):
    ```yaml
    spec:
@@ -19,7 +19,7 @@ This guide is for people who run workloads in an OpenShift namespace, want a GPU
            claims:
              - name: gpu
    ```
-5. **Extend or release.** On [My namespaces](/namespaces), extend by whole days, up to your namespace's service level maximum, or release the GPU when you are done. An expired reservation's pods keep running until the date shown as "Pods stopped on" (a day after the end date unless your administrator set another delay); the reservation itself stays, and can be extended, until its deletion date, shown on the page too, when the GPU goes back to the pool. Until then its slice counts in your team's quota.
+5. **Extend or release.** On [My reservations](/namespaces), extend by whole days, up to your namespace's service level maximum, or release the GPU when you are done. An expired reservation's pods keep running until the date shown as "Pods stopped on" (a day after the end date unless your administrator set another delay); the reservation itself stays, and can be extended, until its deletion date, shown on the page too, when the GPU goes back to the pool. Until then its slice counts in your team's quota.
 6. **Who to ask.** For a namespace's team or level, ask your cluster administrator; for a pool or a quota, ask your portal administrator.
 
 The sections below explain each step in full.
@@ -27,8 +27,8 @@ The sections below explain each step in full.
 ## Find your way in the console
 
 - **Dark by default.** The portal opens in a dark theme. Press **Switch to light theme** in the top bar to switch to light, and **Switch to dark theme** to go back. The choice is kept in this browser only, never on the server. Without JavaScript the pages stay dark.
-- **The menu.** The side menu holds Inventory, My namespaces, Reserve a GPU, Billing and Help, each with its icon. On a wide screen, the menu button at the top left folds the menu to its icons, and this browser remembers it. On a screen narrower than 1,200 pixels, the menu button opens the menu over the page.
-- **Pages update by themselves.** Inventory and My namespaces follow the cluster: when a slice is taken or freed, or one of your reservations changes, the page reloads on its own within about 10 seconds and keeps your place on it, so you never need to press Reload to see the latest figures. While you are typing in a field or have changed a form on the page, nothing reloads under your hands: a small bar at the top says **New figures: reload**, and the link reloads when you are ready. A tab in the background does not refresh until you come back to it, and a page left alone for 30 minutes stops asking until you reload it. While one of your reservations is being placed, released or waiting, My namespaces says so and offers a **Pause updates** button (and **Resume updates**); after a reload it announces, for screen readers, that the reservations were updated. Without JavaScript the pages stay as they are until you reload them, as before, and My namespaces shows a **Refresh** link and says that it does not refresh by itself.
+- **The menu.** The side menu holds Free GPUs, My reservations, Reserve a GPU, Billing and Help, each with its icon. On a wide screen, the menu button at the top left folds the menu to its icons, and this browser remembers it. On a screen narrower than 1,200 pixels, the menu button opens the menu over the page.
+- **Pages update by themselves.** Free GPUs and My reservations follow the cluster: when a slice is taken or freed, or one of your reservations changes, the page reloads on its own within about 10 seconds and keeps your place on it, so you never need to press Reload to see the latest figures. While you are typing in a field or have changed a form on the page, nothing reloads under your hands: a small bar at the top says **New figures: reload**, and the link reloads when you are ready. A tab in the background does not refresh until you come back to it, and a page left alone for 30 minutes stops asking until you reload it. While one of your reservations is being placed, released or waiting, My reservations says so and offers a **Pause updates** button (and **Resume updates**); after a reload it announces, for screen readers, that the reservations were updated. Without JavaScript the pages stay as they are until you reload them, as before, and My reservations shows a **Refresh** link and says that it does not refresh by itself.
 - **Sizes and times.** Sizes read in GB (a GB is 2^30 bytes); `oc` and the API keep their own form, such as `20Gi`. Dates and times are in your browser's time zone, except on the charts, which say UTC.
 
 ## What you get
@@ -40,35 +40,35 @@ The sections below explain each step in full.
 
 ## See what is free and what your team holds
 
-1. Open [Inventory](/inventory). Four tiles open the page: **Cards** (with those unhealthy or in maintenance), **Free slices** (by size), **In use** (the share of card memory held) and **My team quota** (one line for each of your teams, linked to its card on My namespaces, with what it holds of its limit in each GPU type it may use). Without a team, the last tile is the **Largest free slice**.
+1. Open [Free GPUs](/inventory). Four tiles open the page: **Cards** (with those unhealthy or in maintenance), **Free slices** (by size), **In use** (the share of card memory held) and **My team quota** (one line for each of your teams, linked to its card on My reservations, with what it holds of its limit in each GPU type it may use). Without a team, the last tile is the **Largest free slice**.
 2. Each pool card starts with the pool's name, then a grey line such as "2 cards, static MIG, default level" (the cards, the MIG mode and the level that opens the pool), and a chip: "4 slices free" in green, "1 slice free" in amber, "Full" when every device is in use, or "No device" when the pool publishes none (for example while its card is in MIG mode). One line lists the sizes, for example "20 GB slices: 2 of 4 free".
 3. Under it, each card has one line, for example "Card 1: 60 of 80 GB in use, 1 slice free", over a bar of blocks, one per slice, as wide as its size. A free slice is a dashed block, "20 GB free". A slice of your own team is in your team's colour with its name, "20 GB, team-a", and amber with "idle 2 d" while its GPU shows no activity. A slice of any other team is a grey block, "20 GB, in use": you never see another team's name or idleness. An unhealthy card or one in maintenance says so in words. The legend above the pools names the colours.
-4. Open [My namespaces](/namespaces). Each namespace shows its team, its level and its longest duration.
+4. Open [My reservations](/namespaces). Each namespace shows its team, its level and its longest duration.
 5. Under "GPU quota of team", read for each pool what the team uses, its limit and what remains. The bar beside "Team used" is drawn against the limit: plain below 80 %, amber from 80 %, red at 100 % with the words "Quota reached: no new reservation in this pool until the team frees some"; a pool without a limit has no bar. "Lifetime: used of limit" is the part of the quota that reservations with no end date may hold.
 6. Under the team, read the team's other namespaces and the GPU they hold, to see who uses the quota.
 
 ## Reserve a GPU
 
 1. Open [Reserve a GPU](/assign).
-2. Choose the namespace and the pool. A pool your namespace may not use cannot be chosen, and the page says why.
-3. Choose a size; the list shows how many are free. When the administrator set the pool to whole-card mode, choose the number of cards instead: the cards of one request are on one node.
+2. Choose the namespace (when you have several, press **Use this namespace**).
+3. Choose a line of the list, for example "A100 - 20 GB slice - 3 of 7 free - Pool: Training": every size of every pool open to your namespace, with how many are free. When the administrator set the pool to whole-card mode, choose the number of cards instead: it offers one line per number ("2 whole cards"): the cards of one request are on one node. A pool your namespace may not use, or with no card online, is a greyed line at the end that cannot be chosen, and the page says why.
 4. Keep the duration in days the form proposes (3 days unless your administrator set another default), or enter another, up to the maximum the form shows and at least the minimum (10 minutes unless your administrator set another one). This makes a **Timed** reservation: it ends at its end date.
 5. Leave **Request Lifetime** unticked, unless the work must run with no end date (see "Request Lifetime").
 6. Optionally give it a name (lower-case letters, digits and `-`); otherwise one is made for you.
-7. Press **Assign GPU**. My namespaces opens with the new reservation. It shows Pending, then Reserved once a GPU is held for it, usually within seconds.
+7. Press **Assign GPU**. My reservations opens with the new reservation. It shows Pending, then Reserved once a GPU is held for it, usually within seconds.
 
 If the request is refused, the page says why; see "What the messages mean".
 
-**When the pool is full.** If no slice of the size you choose is free (or not that many whole cards on one node), the form says how many reservations already wait for it, and you can still press **Assign GPU**: your reservation joins the waiting list of that pool and size. On My namespaces it shows **Waiting** and its place, for example "position 2, best effort". Among the reservations waiting for the same size, they are placed in the order they were made: yours gets the next free slice of its size once those ahead of it have theirs. In a pool of whole cards, a smaller request can go first when the cards free are too few for an older, larger one, unless the administrator set the pool to strict first come, first served: then your request waits behind an older, larger one even while a card is free, and says "Pool X serves its waiting list in strict order: an older request for N whole cards goes first". The place is best effort: it can move when a reservation made earlier comes back to the list. Your reservation's time runs while you wait (its end date counts from when you made it), so a long wait uses part of its duration. The waiting list is never for quota: a request over your team's quota is refused, not queued, and the form refuses to join a list once your team's reservations and its requests already waiting for that size use its quota.
+**When the pool is full.** If no slice of the size you choose is free (or not that many whole cards on one node), the form says how many reservations already wait for it, and you can still press **Assign GPU**: your reservation joins the waiting list of that pool and size. On My reservations it shows **Waiting** and its place, for example "position 2, best effort". Among the reservations waiting for the same size, they are placed in the order they were made: yours gets the next free slice of its size once those ahead of it have theirs. In a pool of whole cards, a smaller request can go first when the cards free are too few for an older, larger one, unless the administrator set the pool to strict first come, first served: then your request waits behind an older, larger one even while a card is free, and says "Pool X serves its waiting list in strict order: an older request for N whole cards goes first". The place is best effort: it can move when a reservation made earlier comes back to the list. Your reservation's time runs while you wait (its end date counts from when you made it), so a long wait uses part of its duration. The waiting list is never for quota: a request over your team's quota is refused, not queued, and the form refuses to join a list once your team's reservations and its requests already waiting for that size use its quota.
 
 ## Use it in a pod
 
 The reservation holds a claim, a Kubernetes `ResourceClaim` named `gpur-` and the reservation's name. Your pod gets the GPU by naming that claim.
 
-1. Open [My namespaces](/namespaces) and wait until the reservation shows Reserved.
+1. Open [My reservations](/namespaces) and wait until the reservation shows Reserved.
 2. Under "Use it in a pod", press **Copy**. The snippet holds your claim name.
 3. Add the lines to your pod, or to the pod template of your Deployment or Job: the claim under `spec.resourceClaims`, and its name under the container's `resources.claims`.
-4. Create the pod in the same namespace. It starts on the node of the GPU. `oc -n my-namespace get gpur` shows that node in its **Node** column; the portal's API gives it as `node` in `/api/v1/namespaces/<namespace>/assignments`, with each pod that uses the reservation. A user sees the node of his own reservations and, in `/api/v1/inventory`, of the cards of the pools open to his team; the Inventory page does not show nodes.
+4. Create the pod in the same namespace. It starts on the node of the GPU. `oc -n my-namespace get gpur` shows that node in its **Node** column; the portal's API gives it as `node` in `/api/v1/namespaces/<namespace>/assignments`, with each pod that uses the reservation. A user sees the node of his own reservations and, in `/api/v1/inventory`, of the cards of the pools open to his team; the Free GPUs page does not show nodes.
 
 Complete examples, a notebook pod among them, are in [Examples that use your reservation](#examples-that-use-your-reservation).
 
@@ -78,7 +78,7 @@ Pods may come and go: the GPU stays held for the whole reservation. Two pods tha
 
 Three ready-to-use pods for a reservation named `my-gpu` in `my-namespace`: a Jupyter notebook, a vLLM inference server and a Triton inference server. Each names the reservation's claim as the snippet does: under `spec.resourceClaims`, and by that entry's name under the container's `resources.claims`. Replace `my-gpu`, `my-namespace` and every value in `<...>`.
 
-The images are not given: `<your-registry>` is the registry your cluster pulls from, which your administrator names. On a disconnected site an internet registry is not reachable, so the image must be mirrored there first. Pick an image built for a CUDA version no higher than the pool's: the [Inventory](/inventory) shows it under each pool, as "Driver 580.65.6, CUDA 13.0.0". An image built for a newer CUDA may fail to run on the pool's driver.
+The images are not given: `<your-registry>` is the registry your cluster pulls from, which your administrator names. On a disconnected site an internet registry is not reachable, so the image must be mirrored there first. Pick an image built for a CUDA version no higher than the pool's: [Free GPUs](/inventory) shows it under each pool, as "Driver 580.65.6, CUDA 13.0.0". An image built for a newer CUDA may fail to run on the pool's driver.
 
 The vLLM and Triton examples read their models from a `PersistentVolumeClaim` of your namespace, `my-models`, mounted at `/models`: on a disconnected site nothing is downloaded. Fill it once before: for example, run a pod without a GPU that mounts the claim and copy the model files into it with `oc cp`.
 
@@ -172,7 +172,7 @@ A slice holds part of a card's memory: pick a model that fits in the reserved si
 
 ## Extend a reservation
 
-1. Open [My namespaces](/namespaces) and find the reservation.
+1. Open [My reservations](/namespaces) and find the reservation.
 2. Enter the number of days under **Days to add** and press **Extend**.
 
 The end date can move up to the maximum of your namespace's level, counted from when the reservation was made. The "Ends in" chip appears when less than 3 days are left. An expired reservation can still be extended until its deletion date, also after its pods were stopped; you then start them again.
@@ -181,14 +181,14 @@ The end date can move up to the maximum of your namespace's level, counted from 
 
 A **Lifetime** reservation never expires. An administrator must approve it.
 
-1. Ask for it when you reserve (tick **Request Lifetime** on Reserve a GPU), or later on My namespaces (press **Request Lifetime** on a Timed reservation).
+1. Ask for it when you reserve (tick **Request Lifetime** on Reserve a GPU), or later on My reservations (open **History** under a Timed reservation and press **Request Lifetime**).
 2. The reservation shows **Lifetime requested, waiting for an administrator**: the request is awaiting approval. Until an administrator decides, it runs as a Timed reservation to its end date: nothing is lost by waiting.
 3. Once approved, it stops expiring as soon as it fits your team's lifetime limit in the pool. While the limit is full, it keeps running as Timed. Active, it shows the **Lifetime** chip, no duration, and "Expires: never".
 4. If it is refused, it keeps running as Timed to its end date, and the page shows the administrator's reason.
 
 ## Release a reservation
 
-1. Open [My namespaces](/namespaces) and find the reservation.
+1. Open [My reservations](/namespaces) and find the reservation.
 2. Press **Release...**. It opens a page that names the reservation, its namespace, its pool and size, lists the pods that use it, and says what happens: the GPU is freed, the pods using the claim lose it, and this cannot be undone. Press **Release** there, or **Cancel** to go back to the row.
 
 The GPU goes back to the pool as soon as no pod uses it. While pods still use it, the reservation waits until the date shown as "Pods stopped on", 15 minutes after the release unless your administrator set another delay (the Release page gives the date), and the slice stays counted in your team's quota until then. Shortly before that date the reservation gets the warning event `PodsStopSoon`. On that date the platform stops them, each within its own termination grace period but never longer than the limit your administrator sets (10 minutes unless changed), counted from when the pod began to stop. Stop your pods first to release at once.
@@ -207,7 +207,7 @@ What to do:
 
 ## Past reservations
 
-Each namespace on [My namespaces](/namespaces) whose reservations you may see ends with **Past reservations**, collapsed: the reservations of that namespace that ended this month or last month while it belonged to its team now, newest first, at most 20 (as in Billing, a namespace's reservations from another team are not shown). Each row gives the name, the pool and slice, when it started and ended, and how it ended: **Released** (by you, a teammate or an administrator), **Expired**, **Idle** (released for inactivity), **Reclaimed** (by an administrator, "Reclaim now") or **Deleted** (removed without the platform's release). Only a reservation that held a GPU is listed. Older reservations are in the exports of [Billing](/billing), as far back as your administrator keeps the billing records (13 months unless changed).
+Each namespace on [My reservations](/namespaces) whose reservations you may see ends with **Past reservations**, collapsed: the reservations of that namespace that ended this month or last month while it belonged to its team now, newest first, at most 20 (as in Billing, a namespace's reservations from another team are not shown). Each row gives the name, the pool and slice, when it started and ended, and how it ended: **Released** (by you, a teammate or an administrator), **Expired**, **Idle** (released for inactivity), **Reclaimed** (by an administrator, "Reclaim now") or **Deleted** (removed without the platform's release). Only a reservation that held a GPU is listed. Older reservations are in the exports of [Billing](/billing), as far back as your administrator keeps the billing records (13 months unless changed).
 
 ## What your team is billed
 
@@ -230,7 +230,7 @@ A Lifetime reservation is never released for being idle. While the activity cann
 
 ## Read your usage charts
 
-Each reservation that holds a GPU has a **Usage** block on [My namespaces](/namespaces). The portal draws the charts itself, from the history the platform keeps for each reservation. They need no JavaScript.
+Each reservation that holds a GPU has a **Usage** block on [My reservations](/namespaces). The portal draws the charts itself, from the history the platform keeps for each reservation. They need no JavaScript.
 
 1. **GPU memory used**, in GB, against the reserved size, drawn as a line "Reserved 20 GB".
 2. **GPU use**, in percent. The line "Below 1 % counts as no activity" marks what the platform calls idle: time under it counts toward the idle flag.
@@ -250,7 +250,7 @@ Each message names the namespace, the team or the pool it is about.
 - **"has no GPU service level"**: the namespace has a team but no level, or a level the cluster does not know. Ask your cluster administrator to set the level label.
 - **"Pool X is full, contact the administrator."**: no slice of that size, or not that many whole cards on one node, is free now. The reservation waits on the waiting list, and the message ends with its place (see "When the pool is full"). Wait, choose another size or pool, release one of your own reservations, or ask your portal administrator.
 - **"is over its GPU quota"**: your team already holds its quota in that pool. The message gives what the team holds, its limit, the breakdown per namespace and what your request would bring it to. Nothing is queued for quota: release a reservation of the team, or ask your portal administrator to raise the quota, then request again.
-- **"is held by reservations whose device is no longer published"**: your team is over its quota only because of reservations whose GPU is gone (their node was replaced, or the card was re-cut or failed); they still count until they are deleted or expire. The request form still refuses a request over quota while they count. A request that reaches the platform in this state waits, and may go ahead by itself once they no longer hold the quota; no order among waiting requests is promised. Delete your own reservations the message names (on My namespaces they show that their device is no longer published) to free it now; those of other namespaces of the team are only counted, and their owners can delete them.
+- **"is held by reservations whose device is no longer published"**: your team is over its quota only because of reservations whose GPU is gone (their node was replaced, or the card was re-cut or failed); they still count until they are deleted or expire. The request form still refuses a request over quota while they count. A request that reaches the platform in this state waits, and may go ahead by itself once they no longer hold the quota; no order among waiting requests is promised. Delete your own reservations the message names (on My reservations they show that their device is no longer published) to free it now; those of other namespaces of the team are only counted, and their owners can delete them.
 - **"does not offer"**: the size is not one the pool offers. The message lists the sizes and the nearest larger one; choose one of them.
 - **"opens at level"**: the pool needs a higher level than your namespace has. See "Who to ask for a higher level".
 - **"is not open to team"**: the pool is switched off for your team, or not granted to it. Ask your portal administrator.
@@ -260,8 +260,8 @@ Each message names the namespace, the team or the pool it is about.
 
 Your namespace's level, like its team, is a label on the namespace that only a cluster administrator can set.
 
-1. Find your namespace's level on [My namespaces](/namespaces).
-2. Find the pool you need in the [Inventory](/inventory).
+1. Find your namespace's level on [My reservations](/namespaces).
+2. Find the pool you need on [Free GPUs](/inventory).
 3. Ask your cluster administrator to raise the level of the namespace, naming the namespace and the pool. For a pool or a quota of your team, ask your portal administrator.
 
 ## Use `oc` instead of the portal

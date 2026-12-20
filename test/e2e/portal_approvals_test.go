@@ -100,7 +100,7 @@ func approvalsForm(t *testing.T, admin *http.Client, host, action string) (htmlF
 // TestPortalApprovesLifetime: gpu-admin approves alice's Lifetime request on
 // the Approvals page; it becomes an active Lifetime with no end date, and its
 // trail names the administrator. A second request is refused with a reason;
-// alice's My namespaces shows the refusal and that it runs as Timed. As
+// alice's My reservations shows the refusal and that it runs as Timed. As
 // alice, the page and its writes are 404.
 func TestPortalApprovesLifetime(t *testing.T) {
 	requireAssignmentAPI(t)
@@ -152,15 +152,16 @@ func TestPortalApprovesLifetime(t *testing.T) {
 	})
 
 	session := portalLogin(t, host, tr, oauth, testUser, password)
-	poll(t, time.Minute, "alice's My namespaces shows the refusal", func(context.Context) (bool, string) {
+	poll(t, time.Minute, "alice's My reservations shows the refusal", func(context.Context) (bool, string) {
 		code, _, b, err := portalDo(session, http.MethodGet, host, "/namespaces", nil)
 		if err != nil {
 			return false, err.Error()
 		}
-		// The line under the timeline carries the reason; the end date is the
-		// Ends step of a Timed reservation's timeline, not a second sentence.
+		// F15 b: one grey note under the dates carries the reason, never a
+		// red "Lifetime refused"; line 3 of the card keeps the end date.
 		page := string(b)
-		return code == http.StatusOK && strings.Contains(page, "Lifetime refused: no room this quarter") && strings.Contains(page, `Ends</span><span class="timeline-when"><time`),
+		return code == http.StatusOK && strings.Contains(page, "Reason: no room this quarter. To ask again, make a new reservation.") &&
+				!strings.Contains(page, "Lifetime refused") && strings.Contains(page, `<p class="card-when"><time`),
 			fmt.Sprintf("status %d", code)
 	})
 	// The direct switch: gpu-admin makes a Timed reservation of alice's

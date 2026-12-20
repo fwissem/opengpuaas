@@ -199,8 +199,11 @@ func parsePages(files fs.FS) (map[string]*template.Template, error) {
 		"admin_teams_namespaces", "admin_team", "admin_settings", "admin_approvals", "relogin", "signout",
 		"help", "billing", "admin_usage", "admin_guide", "admin_past", "admin_settings_mig", "admin_home", "admin_node",
 	}
+	// The partials a page uses besides base.html: the table of the Lifetime
+	// requests is Approvals' and the strip's on Reservations (F9 Q5).
+	partials := map[string][]string{"admin": {"approvals_table.html"}, "admin_approvals": {"approvals_table.html"}}
 	for _, name := range names {
-		t, err := template.New(name).Funcs(pageFuncs).ParseFS(files, "base.html", name+".html")
+		t, err := template.New(name).Funcs(pageFuncs).ParseFS(files, append([]string{"base.html", name + ".html"}, partials[name]...)...)
 		if err != nil {
 			return nil, fmt.Errorf("parse template %s: %w", name, err)
 		}
@@ -300,7 +303,7 @@ func (s *Server) handleInventoryPage(w http.ResponseWriter, r *http.Request) {
 }
 
 // readerTeams are the teams of the namespaces whose reservations the reader
-// may list, as My namespaces reads them (the cached listing, access reviews
+// may list, as My reservations reads them (the cached listing, access reviews
 // and team labels), sorted, each with one of its namespaces; nil when they
 // cannot be read, and the page then names no team to a user. The answer is
 // kept per identity for the access cache's TTL (SARCacheTTL, at most
@@ -343,7 +346,7 @@ func (s *Server) readerTeams(r *http.Request, id auth.Identity) *readerTeamSet {
 // readerTeamSet is readerTeams' answer.
 type readerTeamSet struct {
 	names []string
-	// ns is a namespace of each team, the anchor of its card on My namespaces.
+	// ns is a namespace of each team, the anchor of its card on My reservations.
 	ns   map[string]string
 	snap *teams.Teams
 	// open are the pools open to the teams of the namespaces the reader may

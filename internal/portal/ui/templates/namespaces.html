@@ -1,8 +1,8 @@
-{{define "title"}}My namespaces - OpenGPUaaS{{end}}
+{{define "title"}}My reservations - OpenGPUaaS{{end}}
 {{define "head"}}<link rel="stylesheet" href="/static/charts.css">{{end}}
 {{define "content"}}
 <div class="page-header">
-  <h1>My namespaces</h1>
+  <h1>My reservations</h1>
   <p class="muted">The GPU reservations, and your team's GPU limit, of the namespaces you can deploy to (or only view).
     {{if .NS.AnyWritable}}<a href="/assign">Assign a GPU to a namespace</a>{{end}}</p>
   {{with .NS.ReviewCap}}<p class="muted">Only the first {{.}} namespaces were checked for a team: a namespace of yours without a team can be missing below.</p>{{end}}
@@ -69,7 +69,6 @@
     {{range .Pools}}
       <tr id="quota-{{$ns.Name}}-{{.Pool}}">
         <th scope="row">{{.Title}}
-          <details><summary>Raw name</summary><code>{{.Pool}}</code></details>
           {{if .Cap}}<p class="muted">{{gb .Cap}}</p>{{end}}</th>
         <td><span class="label">{{.Access}}</span></td>
         <td class="num">{{if .Bar}}<progress class="bar{{if or .Over .Full}} bar-over{{else if .Warn}} bar-warn{{end}}" max="100" value="{{.Percent}}">{{.Percent}}%</progress> {{end}}{{gb .Used}}{{if .Full}}<p class="quota-reached">Limit reached: no new reservation of this GPU type until the team frees some</p>{{end}}</td>
@@ -87,24 +86,20 @@
   <p class="muted">You may not list the GPU reservations of this namespace.</p>
   {{else}}
   {{range .Assignments}}{{$a := .}}{{$drawn := false}}{{with .Charts}}{{if .Memory}}{{$drawn = true}}{{end}}{{end}}
+  {{/* F15 a: the card reads in three lines - the name and ONE status word; the GPU type, size and pool; the dates with the actions. The warnings that announce an end stay in view; the timeline, usage, facts, Lifetime state and Request Lifetime wait in the History fold (no script). */}}
   <div class="assignment" id="{{.Anchor}}">
     <div class="card-title">
       <h4 class="reservation-name">{{.Name}}</h4>
-      <span class="status status-{{.StatusIcon}}"><span class="label{{with .StatusClass}} {{.}}{{end}}">{{.Status}}</span></span>
-      {{if .CardUnhealthy}}<span class="label label-red">Card unhealthy</span>{{end}}
-      {{if and .Maintenance (not .CardUnhealthy)}}<span class="label {{.MaintenanceClass}}">{{withLocalTimes .Maintenance}}</span>{{end}}
-      {{.Spark}}
+      <span class="status status-{{.StatusIcon}}"><span class="label{{with .StatusClass}} {{.}}{{end}}">{{.StatusWord}}</span></span>
     </div>
-    {{/* One timeline replaces the chips of the kind, the Lifetime request, the end, the time left and the idle state, and the waiting text (proposal, section 4): each fact sits in its step or in the line under it. */}}
-    <ol class="timeline" role="list" aria-label="Progress of {{.Name}}">
-      {{range .Timeline}}<li class="{{.Class}}"{{if .Now}} aria-current="step"{{end}}><span class="timeline-name">{{.Name}}</span><span class="timeline-when">{{if .At}}{{template "localtime" .At}}{{end}}{{if .Text}}{{if .At}}, {{end}}{{withLocalTimes .Text}}{{end}}</span>{{with .Detail}}<span class="timeline-detail">{{withLocalTimes .}}</span>{{end}}{{if .Done}}<span class="visually-hidden"> (done)</span>{{end}}</li>
-      {{end}}
-    </ol>
-    {{with .StatusText}}<p class="timeline-note">{{withLocalTimes (gb .)}}</p>{{end}}
-    {{with .Chip}}{{if eq $a.ChipClass "label-red"}}<div class="alert alert-danger" role="status"><strong>{{.}}</strong></div>{{else if eq $a.ChipClass "label-orange"}}<div class="alert alert-warning" role="status"><strong>{{.}}</strong></div>{{else}}<p class="timeline-note"><strong>{{.}}</strong></p>{{end}}{{end}}
-    {{/* The next action, right under the timeline: Add days (Extend), Request again for a failed one, Release. Every release is confirmed first (decision 45). */}}
-    {{with .RequestAgain}}<p class="timeline-note"><a href="{{.}}">Request again</a> <span class="muted">to fill the request form from this one.</span></p>{{end}}
-    {{if or .CanExtend .CanLifetime .CanRelease .ExtendAtMax}}
+    <p class="card-line">{{.CardLine}}{{if .CardUnhealthy}} <span class="label label-red">Card unhealthy</span>{{else if .Maintenance}} <span class="label {{.MaintenanceClass}}">{{withLocalTimes .Maintenance}}</span>{{end}}</p>
+    <p class="card-when">{{.When}}</p>
+    {{with .StatusText}}<p class="card-note">{{withLocalTimes (gb .)}}</p>{{end}}
+    {{/* F15 b: a refused Lifetime is a grey note, never a red alert. */}}
+    {{with .RefusedNote}}<p class="card-note">{{withLocalTimes .}}</p>{{end}}
+    {{/* The actions of line 3: Add days (Extend), Request again for a failed one, Release. Every release is confirmed first (decision 45). */}}
+    {{with .RequestAgain}}<p class="card-note"><a href="{{.}}">Request again</a> <span class="muted">to fill the request form from this one.</span></p>{{end}}
+    {{if or .CanExtend .CanRelease .ExtendAtMax}}
     <div class="actions">
       {{if .CanExtend}}
       <form method="post" action="/namespaces/{{$ns.Name}}/assignments/{{.Name}}/extend" class="inline-form add-days">
@@ -118,15 +113,6 @@
       </form>
       {{else if .ExtendAtMax}}<span class="muted">{{.ExtendAtMax}}</span>
       {{end}}
-      {{if .CanLifetime}}
-      <form method="post" action="/namespaces/{{$ns.Name}}/assignments/{{.Name}}/lifetime" class="inline-form">
-        <input type="hidden" name="{{$field}}" value="{{$csrf}}">
-        <input type="hidden" name="uid" value="{{.UID}}">
-        <input type="hidden" name="generation" value="{{.Generation}}">
-        <button type="submit" class="btn btn-secondary">Request Lifetime</button>
-        <span class="muted">{{with .LifetimeNote}}{{.}}{{else}}never expires once an administrator approves it; runs as Timed until then{{end}}</span>
-      </form>
-      {{end}}
       {{if .CanRelease}}
       <a class="btn btn-danger" href="/namespaces/{{$ns.Name}}/assignments/{{.Name}}/release?uid={{.UID}}">Release…</a>
       {{end}}
@@ -138,7 +124,36 @@
     {{else if .Expired}}<div class="alert alert-warning" role="status">Ending: this reservation's time is over. {{if not .Device}}{{/* Holds no device (status.device empty): no allocated claim, so no pod uses it (C3-6). */}}{{if .DeleteText}}Unless it is renewed, it is deleted on {{template "localtime" .DeleteAfter}}.{{else}}Unless it is renewed, it is deleted when its grace period ends.{{end}}{{else if and .StopEarly .StopPassed}}Its pods were stopped on {{template "localtime" .PodsStopAt}}, and a pod that takes the GPU again is stopped too; unless it is renewed, it is deleted on {{template "localtime" .DeleteAfter}}, and its slice stays counted in the team's quota until then.{{else if .StopEarly}}Unless it is renewed, its pods are stopped on {{template "localtime" .PodsStopAt}} and it is deleted on {{template "localtime" .DeleteAfter}}; its slice stays counted in the team's quota until then. Until the stop the workload keeps running.{{else}}{{if .DeleteText}}Unless it is renewed, its pods are stopped on {{template "localtime" .DeleteAfter}}{{else}}Unless it is renewed, its pods are stopped when its grace period ends{{end}} and the GPU is freed. Until then the workload keeps running.{{end}}{{with .ConsumerPods}} Pods using it: {{range $i, $p := .}}{{if $i}}, {{end}}<code>{{$p.Name}}</code>{{end}}.{{end}}</div>{{end}}
     {{if .Notice}}<div class="alert alert-warning" role="status">{{withLocalTimes (gb .Notice)}}</div>{{end}}
     {{range .Holds}}<div class="alert alert-warning" role="status">{{withLocalTimes (gb .)}}</div>{{end}}
-    {{with .ChipNote}}<div class="alert alert-info" role="status">{{withLocalTimes (gb .)}}</div>{{end}}
+    {{if and .InFlight (not .Freeing)}}<p class="muted">Use it in a pod: shown once the reservation is Ready to use.</p>{{end}}
+    {{if and .Manifest .Placed}}
+    <details>
+      <summary>Use it in a pod</summary>
+      <p class="muted">Reference the claim by name in the pod's resourceClaims:</p>
+      <div class="code-block">
+      <pre class="snippet" id="pod-{{.Anchor}}" tabindex="0">{{.Manifest}}</pre>
+      <button type="button" class="btn btn-link" data-copy="pod-{{.Anchor}}" hidden>Copy</button>
+      </div>
+      <p class="muted"><a href="/help#examples-that-use-your-reservation">More examples</a>: a notebook, vLLM and Triton.</p>
+    </details>
+    {{end}}
+    {{/* Open when the page was loaded by a usage window link, so the charts asked for are in view (review M2); the hidden words name the card for a screen reader (L2). */}}
+    <details class="history"{{with .Charts}}{{if .Asked}} open{{end}}{{end}}><summary>History<span class="visually-hidden"> of {{.Name}}</span></summary>
+    {{.Spark}}
+    <ol class="timeline" role="list" aria-label="Progress of {{.Name}}">
+      {{range .Timeline}}<li class="{{.Class}}"{{if .Now}} aria-current="step"{{end}}><span class="timeline-name">{{.Name}}</span><span class="timeline-when">{{if .At}}{{template "localtime" .At}}{{end}}{{if .Text}}{{if .At}}, {{end}}{{withLocalTimes .Text}}{{end}}</span>{{with .Detail}}<span class="timeline-detail">{{withLocalTimes .}}</span>{{end}}{{if .Done}}<span class="visually-hidden"> (done)</span>{{end}}</li>
+      {{end}}
+    </ol>
+    {{/* The state of a Lifetime request; a refused one is the grey note above. */}}
+    {{if not .RefusedNote}}{{with .Chip}}<p class="timeline-note"><strong>{{.}}</strong></p>{{end}}{{with .ChipNote}}<p class="timeline-note">{{withLocalTimes (gb .)}}</p>{{end}}{{end}}
+    {{if .CanLifetime}}
+    <form method="post" action="/namespaces/{{$ns.Name}}/assignments/{{.Name}}/lifetime" class="inline-form">
+      <input type="hidden" name="{{$field}}" value="{{$csrf}}">
+      <input type="hidden" name="uid" value="{{.UID}}">
+      <input type="hidden" name="generation" value="{{.Generation}}">
+      <button type="submit" class="btn btn-secondary">Request Lifetime</button>
+      <span class="muted">Ask for it to run with no end date.{{with .LifetimeNote}} {{.}}{{end}}</span>
+    </form>
+    {{end}}
     {{$placed := .Placed}}{{if and .Placed (not .Usage)}}<div class="usage"><p>{{gb .ReservedLine}}</p></div>{{end}}
     {{with .Usage}}
     <div class="usage{{if eq .State "Unknown"}} muted{{end}}">
@@ -172,7 +187,7 @@
       <dt>GPU type and slice</dt><dd>{{.PoolTitle}}, {{if .Cards}}{{.Cards}} whole card{{if ne .Cards 1}}s{{end}}{{else if .WholeCard}}1 card{{else}}{{gb .Memory}}{{end}}</dd>
       {{if or .ReadableDevice .Device}}<dt>Device</dt><dd>{{if .ReadableDevice}}{{.ReadableDevice}}{{else}}{{.Device}}{{if .Model}} <span class="muted">{{.Model}}</span>{{end}}{{end}}
         <details><summary>Raw names</summary>
-          <dl class="facts"><dt>DeviceClass</dt><dd><code>{{.Pool}}</code></dd>{{if .Device}}<dt>Device</dt><dd><code>{{.Device}}</code></dd>{{end}}{{if .Model}}<dt>Model</dt><dd><code>{{.Model}}</code></dd>{{end}}{{if .Card}}<dt>Card</dt><dd><code>{{.Card}}</code></dd>{{end}}</dl>
+          <dl class="facts">{{if .Device}}<dt>Device</dt><dd><code>{{.Device}}</code></dd>{{end}}{{if .Model}}<dt>Model</dt><dd><code>{{.Model}}</code></dd>{{end}}{{if .Card}}<dt>Card</dt><dd><code>{{.Card}}</code></dd>{{end}}</dl>
         </details></dd>{{end}}
       <dt>Pods using it</dt><dd>{{.Consumers}}</dd>
       <dt>Requested by</dt><dd>{{if .Requester}}{{.Requester}}{{else}}<span class="muted">(created with oc)</span>{{end}}</dd>
@@ -181,18 +196,7 @@
       {{if .StopNow}}<dt>Pods</dt><dd>being stopped now</dd>{{else if .PodsStopAt}}<dt>Pods stopped on</dt><dd>{{template "localtime" .PodsStopAt}}</dd>{{end}}
       {{if .ClaimName}}<dt>Claim</dt><dd><code>{{.ClaimName}}</code></dd>{{end}}
     </dl>
-    {{if and .InFlight (not .Freeing)}}<p class="muted">Use it in a pod: shown once the reservation is Ready to use.</p>{{end}}
-    {{if and .Manifest .Placed}}
-    <details>
-      <summary>Use it in a pod</summary>
-      <p class="muted">Reference the claim by name in the pod's resourceClaims:</p>
-      <div class="code-block">
-      <pre class="snippet" id="pod-{{.Anchor}}" tabindex="0">{{.Manifest}}</pre>
-      <button type="button" class="btn btn-link" data-copy="pod-{{.Anchor}}" hidden>Copy</button>
-      </div>
-      <p class="muted"><a href="/help#examples-that-use-your-reservation">More examples</a>: a notebook, vLLM and Triton.</p>
     </details>
-    {{end}}
   </div>
   {{else}}
   {{/* The emptystate partial's markup in a div, not a section: the tests (unit and e2e) cut a namespace's card at its first </section>. */}}
