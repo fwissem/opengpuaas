@@ -34,7 +34,7 @@ func TestEmptyStateExplainsWhatToDo(t *testing.T) {
 			`href="/inventory"`,
 			`<a href="/help#how-to-get-gpu-access">How to get GPU access</a>`,
 			`<div class="pf-v6-c-empty-state__icon">`,
-			`<a class="btn btn-primary" href="/inventory">See the inventory</a>`,
+			`<a class="btn btn-primary" href="/inventory">See the free GPUs</a>`,
 		} {
 			if !strings.Contains(body, want) {
 				t.Errorf("GET %s lacks %q", path, want)

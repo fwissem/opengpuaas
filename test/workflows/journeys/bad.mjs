@@ -3,7 +3,7 @@
 // Reload). Each names the status codes it expects; any other 4xx or 5xx
 // fails the journey. The test that starts the journey reads the cluster
 // afterwards: a refused request must have created or changed nothing.
-import { openReserveForm, pickOption, row, setName, toast, toastBox } from '../lib/portal.mjs';
+import { datesOf, openReserveForm, pickRow, row, setName, toast, toastBox } from '../lib/portal.mjs';
 
 const REFUSED = [400, 403, 422];
 const postForm = (w) => w.page.locator('form[method="post"][action="/assign"]');
@@ -40,15 +40,15 @@ export const journeys = [
     async run(w) {
       const { page, fx } = w;
       await openReserveForm(w, { namespace: fx.namespace, pool: fx.poolSlice });
-      await pickOption(w, page.getByLabel('Size', { exact: true }), /^20\s*GB/, 'Size');
+      await pickRow(w, fx.poolSlice, /20\s*GB slice/, 'Size');
       await tamper(w, { namespace: fx.otherNamespace });
       await assign(w, 'Assign GPU for a namespace of another team', [403]);
       w.check(w.lastStatus === 403, `the request for another team's namespace answered ${w.lastStatus}, not 403`);
       await w.see(page.getByRole('heading', { level: 1 }), 'Not allowed', 'the refusal heading');
       await w.see(page.locator('main'), `You are not allowed to do this in namespace ${fx.otherNamespace}.`, 'the refusal text');
 
-      await w.goto('/namespaces', { label: 'open My namespaces' });
-      w.check(!(await page.locator('main').innerText()).includes(fx.otherNamespace), "My namespaces lists another team's namespace");
+      await w.goto('/namespaces', { label: 'open My reservations' });
+      w.check(!(await page.locator('main').innerText()).includes(fx.otherNamespace), "My reservations lists another team's namespace");
 
       // A release link for a namespace of another team: refused or not found.
       await w.goto(`/namespaces/${fx.otherNamespace}/assignments/nothing/release?uid=none`, { label: "open a release link of another team's namespace", expect: [403, 404] });
@@ -66,10 +66,11 @@ export const journeys = [
       await openReserveForm(w, { namespace: fx.namespace, pool: fx.poolSlice });
       const form = `/assign?namespace=${encodeURIComponent(fx.namespace)}&pool=${encodeURIComponent(fx.poolSlice)}`;
       const cases = [
-        { label: 'a size the pool does not offer', change: { size: '13Gi' }, says: /offers/ },
+        // A row of the one list is "<pool>/<size>" (F9 PR 3): forge its size, then its pool.
+        { label: 'a size the pool does not offer', change: { pick: `${fx.poolSlice}/13Gi` }, says: /offers/ },
         ...['0', '-1', '99999', 'abc'].map((v) => ({ label: `the duration "${v}"`, change: { __duration: v }, says: /\S/ })),
         { label: 'a name that is not a DNS label', change: { name: 'Bad_Name' }, says: /DNS label/ },
-        { label: 'a GPU type that is not in the list', change: { pool: 'nope.example.com' }, says: /\S/ },
+        { label: 'a GPU type that is not in the list', change: { pick: 'nope.example.com/20Gi' }, says: /\S/ },
       ];
       for (const c of cases) {
         await w.goto(form, { label: `open the request form (${c.label})`, scan: false });
@@ -92,15 +93,15 @@ export const journeys = [
     async run(w) {
       const { page, fx } = w;
       await openReserveForm(w, { namespace: fx.namespace, pool: fx.poolSlice });
-      await pickOption(w, page.getByLabel('Size', { exact: true }), /^20\s*GB/, 'Size');
+      await pickRow(w, fx.poolSlice, /20\s*GB slice/, 'Size');
       await setName(w, fx.reservation);
       // The second submit of the same name may be answered 409 ("You already
       // have a reservation named"); a 5xx never.
       await w.act('double click on Assign GPU', () => page.getByRole('button', { name: 'Assign GPU' }).dblclick(), { expect: [409] });
       w.note(`double click on Assign GPU: the last page answered ${w.lastStatus}`);
       await page.waitForTimeout(2000); // the second submit may still be on its way
-      await w.goto('/namespaces', { label: 'open My namespaces' });
-      w.check((await row(w, fx.namespace, fx.reservation).count()) === 1, 'My namespaces does not list exactly one reservation of that name after the double click');
+      await w.goto('/namespaces', { label: 'open My reservations' });
+      w.check((await row(w, fx.namespace, fx.reservation).count()) === 1, 'My reservations does not list exactly one reservation of that name after the double click');
     },
   },
 
@@ -110,22 +111,22 @@ export const journeys = [
     needs: ['namespace', 'reservation'],
     async run(w) {
       const { page, fx } = w;
-      await w.goto('/namespaces', { label: 'open My namespaces' });
+      await w.goto('/namespaces', { label: 'open My reservations' });
       const mine = row(w, fx.namespace, fx.reservation);
       await mine.waitFor();
-      const timeline = mine.locator('ol.timeline');
-      const before = await timeline.innerText();
+      const dates = datesOf(mine);
+      const before = await dates.innerText();
       await mine.getByLabel('Days to add').fill('1');
       await w.click(mine.getByRole('button', { name: 'Add days' }), 'Add days');
       await toast(w, 'Reservation extended.');
-      await w.until('the timeline shows the new end date', async () => (await timeline.innerText()) !== before, { timeout: 60_000 });
-      const extended = await timeline.innerText();
+      await w.until('the dates line shows the new end date', async () => (await dates.innerText()) !== before, { timeout: 60_000 });
+      const extended = await dates.innerText();
 
       await w.act('Back', () => page.goBack(), { effect: false });
-      w.check(new URL(page.url()).pathname === '/namespaces', `Back did not return to My namespaces (at ${new URL(page.url()).pathname})`);
+      w.check(new URL(page.url()).pathname === '/namespaces', `Back did not return to My reservations (at ${new URL(page.url()).pathname})`);
       await w.act('Reload', () => page.reload(), { effect: false });
       w.check((await toastBox(w).count()) === 0, 'the message "Reservation extended." shows again after a reload');
-      w.check((await mine.locator('ol.timeline').innerText()) === extended, 'the reservation changed again after Back and Reload');
+      w.check((await datesOf(mine).innerText()) === extended, 'the reservation changed again after Back and Reload');
 
       // The page after a reservation, opened again: read only.
       await w.goto(`/assign?namespace=${encodeURIComponent(fx.namespace)}&reserved=${encodeURIComponent(fx.reservation)}`, { label: 'open /assign with reserved=NAME again' });

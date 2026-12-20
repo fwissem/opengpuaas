@@ -877,7 +877,7 @@ func TestInventoryBadgeSaysFreeUntilMaintenance(t *testing.T) {
 		t.Errorf("the per-size line does not count the slices free until the maintenance apart:\n%s", textOf(mainContent(body)))
 	}
 	form := s.do(http.MethodGet, "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
-	if !regexp.MustCompile(`<option value="[^"]+"[^>]*>[^<]*\(\d+ of \d+ free, \d+ free until 20\d\d-\d\d-\d\d \d\d:\d\d UTC\)</option>`).MatchString(form) {
+	if !regexp.MustCompile(`<option value="[^"]+"[^>]*>[^<]* - \d+ of \d+ free, \d+ free until 20\d\d-\d\d-\d\d \d\d:\d\d UTC</option>`).MatchString(form) {
 		t.Errorf("the form's option does not say free until the maintenance:\n%s", textOf(mainContent(form)))
 	}
 }

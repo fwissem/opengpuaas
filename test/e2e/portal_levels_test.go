@@ -63,7 +63,7 @@ func (s levelsSession) page(t *testing.T, path, what string, ok func(body string
 	return body
 }
 
-// card is the namespace's card on My namespaces.
+// card is the namespace's card on My reservations.
 func (s levelsSession) card(body string) string {
 	return regexp.MustCompile(`(?s)<section class="card" id="` + regexp.QuoteMeta(s.mine) + `">.*?</section>`).FindString(body)
 }
@@ -84,7 +84,7 @@ func unlabelNS(t *testing.T, name, key string) {
 }
 
 // TestPortalNoLevelMessage: a namespace of a team without a service level
-// shows the plain sentence and no Assign link on My namespaces, the same
+// shows the plain sentence and no Assign link on My reservations, the same
 // sentence and no pool on Assign, and a request by hand is refused (403)
 // without creating anything.
 func TestPortalNoLevelMessage(t *testing.T) {
@@ -93,7 +93,7 @@ func TestPortalNoLevelMessage(t *testing.T) {
 	unlabelNS(t, s.mine, levelKey)
 	want := "This namespace belongs to team " + s.mine + " but has no access level set yet, so it cannot get GPUs. " +
 		"Ask an administrator to set it; you cannot set it yourself."
-	body := s.page(t, "/namespaces", "My namespaces shows the no-level sentence for "+s.mine, func(b string) bool {
+	body := s.page(t, "/namespaces", "My reservations shows the no-level sentence for "+s.mine, func(b string) bool {
 		return strings.Contains(textOfHTML(s.card(b)), want)
 	})
 	if card := s.card(body); strings.Contains(card, `href="/assign?namespace=`+s.mine+`"`) || strings.Contains(textOfHTML(card), "Access level:") {
@@ -134,21 +134,20 @@ func TestPortalPoolsOfMyLevel(t *testing.T) {
 	if err := k8sClient.Patch(opCtx(t), gp, client.RawPatch(types.MergePatchType, body)); err != nil {
 		t.Fatalf("open %s at level gold: %v", secondPool, err)
 	}
-	radio := func(form string) string {
-		return regexp.MustCompile(`<input type="radio" id="pool-` + regexp.QuoteMeta(secondPool) + `"[^>]*>`).FindString(form)
+	// The one list (F9 PR 3): a pool's rows are its options pool/size; a
+	// closed pool is one greyed row with its reason, offering nothing.
+	offered := func(form, pool string) bool {
+		return regexp.MustCompile(`<option value="` + regexp.QuoteMeta(pool) + `/[^"]+"( selected)?>`).MatchString(form)
 	}
 	path := "/assign?namespace=" + url.QueryEscape(s.mine)
-	form := s.page(t, path, secondPool+" disabled at level default", func(b string) bool {
-		return strings.Contains(radio(b), "disabled") && strings.Contains(textOfHTML(b), "needs access level gold or higher")
+	form := s.page(t, path, secondPool+" greyed at level default", func(b string) bool {
+		return !offered(b, secondPool) && strings.Contains(textOfHTML(b), "Needs a higher access level") && strings.Contains(textOfHTML(b), "needs access level gold or higher")
 	})
-	if r := regexp.MustCompile(`<input type="radio" id="pool-` + regexp.QuoteMeta(firstPool()) + `"[^>]*>`).FindString(form); r == "" || strings.Contains(r, "disabled") {
-		t.Errorf("the default pool %s is not selectable at level default: %q", firstPool(), r)
+	if !offered(form, firstPool()) {
+		t.Errorf("the default pool %s is not selectable at level default", firstPool())
 	}
 	labelLevel(t, s.mine, "gold")
-	s.page(t, path, secondPool+" selectable at level gold", func(b string) bool {
-		r := radio(b)
-		return r != "" && !strings.Contains(r, "disabled")
-	})
+	s.page(t, path, secondPool+" selectable at level gold", func(b string) bool { return offered(b, secondPool) })
 }
 
 // TestPortalPoolFullMessage: with both 40Gi devices of the second pool taken
@@ -166,11 +165,11 @@ func TestPortalPoolFullMessage(t *testing.T) {
 	}
 	path := "/assign?namespace=" + url.QueryEscape(s.mine) + "&pool=" + url.QueryEscape(secondPool)
 	body := s.page(t, path, "the inventory shows no free 40Gi device of "+secondPool, func(b string) bool {
-		// The option's words in GB (decision 37); its value stays 40Gi.
-		return strings.Contains(textOfHTML(b), "40 GB (0 of 2 free)")
+		// The row's words in GB (decision 37); its value stays pool/40Gi.
+		return strings.Contains(textOfHTML(b), "40 GB slice - 0 of 2 free")
 	})
 	form := pageForm(t, body, "/assign")
-	form.fields.Set("size", "40Gi")
+	form.fields.Set("pick", secondPool+"/40Gi")
 	form.fields.Set("days", "1")
 	form.fields.Set("name", "e2e-full")
 	want := "Pool " + secondPool + " is full, contact the administrator."
@@ -188,7 +187,7 @@ func TestPortalPoolFullMessage(t *testing.T) {
 	assertNoClaim(t, full)
 }
 
-// TestPortalExtendStopsAtMaximum: My namespaces offers Extend in whole days
+// TestPortalExtendStopsAtMaximum: My reservations offers Extend in whole days
 // up to the creation plus the level's maximum (720h at level default); more
 // days are refused with the portal's sentence (decision 42: the days still
 // addable, before admission is asked) and nothing changes; the days left
@@ -199,7 +198,7 @@ func TestPortalExtendStopsAtMaximum(t *testing.T) {
 	createAssignment(t, ga)
 	waitReserved(t, ga)
 	path := "/namespaces/" + s.mine + "/assignments/" + ga.Name + "/extend"
-	body := s.page(t, "/namespaces", "My namespaces offers Extend for "+ga.Name, func(b string) bool {
+	body := s.page(t, "/namespaces", "My reservations offers Extend for "+ga.Name, func(b string) bool {
 		return strings.Contains(b, `action="`+path+`"`)
 	})
 	const bound = "You can add up to 29 more days; the maximum for access level default is 30 days in total."
@@ -226,7 +225,7 @@ func TestPortalExtendStopsAtMaximum(t *testing.T) {
 }
 
 // TestPortalRequestLifetime: Request Lifetime on a Timed reservation writes
-// kind Lifetime and no approval; My namespaces then shows it waiting for an
+// kind Lifetime and no approval; My reservations then shows it waiting for an
 // administrator, running as Timed; the same form again is stale (409).
 func TestPortalRequestLifetime(t *testing.T) {
 	s := newLevelsSession(t, "e2e-portal-lifetime")
@@ -234,7 +233,7 @@ func TestPortalRequestLifetime(t *testing.T) {
 	createAssignment(t, ga)
 	waitReserved(t, ga)
 	path := "/namespaces/" + s.mine + "/assignments/" + ga.Name + "/lifetime"
-	body := s.page(t, "/namespaces", "My namespaces offers Request Lifetime for "+ga.Name, func(b string) bool {
+	body := s.page(t, "/namespaces", "My reservations offers Request Lifetime for "+ga.Name, func(b string) bool {
 		return strings.Contains(b, `action="`+path+`"`)
 	})
 	form := pageForm(t, body, path)
@@ -251,7 +250,7 @@ func TestPortalRequestLifetime(t *testing.T) {
 	if code, _, _, err := portalPost(s.c, s.host, path, form.fields); err != nil || code != http.StatusConflict {
 		t.Errorf("the same form again: %d (%v), want 409", code, err)
 	}
-	s.page(t, "/namespaces", "My namespaces shows the request waiting", func(b string) bool {
+	s.page(t, "/namespaces", "My reservations shows the request waiting", func(b string) bool {
 		text := textOfHTML(s.card(b))
 		return strings.Contains(text, "Waiting for approval, running to its end date") && strings.Contains(text, "Runs as Timed until")
 	})

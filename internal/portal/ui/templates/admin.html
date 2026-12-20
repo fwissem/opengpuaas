@@ -4,6 +4,15 @@
   <h1>Reservations</h1>
   <p class="muted">The GPU reservations of every namespace, with renew and delete, and their history.</p>
 </div>
+{{/* F9 Q5 answer B: the Lifetime requests waiting, before the filters; the forms are Approvals'. */}}{{with .AdminL}}<section class="card" id="waiting-for-you">
+  <div class="card-title">
+    <h2>Waiting for you</h2>
+    <span class="muted">{{.Total}} Lifetime request{{if ne .Total 1}}s{{end}}</span>
+  </div>
+  {{if .Problem}}<p class="muted">{{.Problem}} <a href="/admin/approvals">Open Approvals</a></p>
+  {{else}}{{template "approvalstable" $}}
+  {{if .Capped}}<p class="muted">The {{.Cap}} oldest are shown. <a href="/admin/approvals">See all requests on Approvals</a></p>{{end}}{{end}}
+</section>{{end}}
 {{$csrf := .CSRF}}{{$field := .CSRFField}}
 {{with .AdminA}}{{$key := .TeamLabel}}{{$p := .}}
 {{template "tiles" .Tiles}}
@@ -82,7 +91,7 @@
     {{end}}
     </tbody>
   </table>
-  {{else}}{{template "emptystate" (emptyState 3 "No reservations yet" "Reservations appear here when a team reserves a GPU." "/inventory" "See the inventory")}}{{end}}
+  {{else}}{{template "emptystate" (emptyState 3 "No reservations yet" "Reservations appear here when a team reserves a GPU." "/inventory" "See the free GPUs")}}{{end}}
   {{if .SourceDown}}<p class="muted table-note">No usage reading for any device since {{withLocalTimes .SourceDown}}: usage cannot be measured now; see <a href="/admin/settings">Settings</a>.</p>{{end}}
   <p class="muted table-note">Deleting and expiry: see the administrator guide, <a href="/admin/guide#how-deleting-and-expiry-work">How deleting and expiry work</a>.</p>
   <p class="muted table-note">The reservations that ended: <a href="/admin/past">Past reservations</a>.</p>

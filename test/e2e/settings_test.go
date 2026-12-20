@@ -268,7 +268,7 @@ func TestTeamLabelKeyChange(t *testing.T) {
 	}
 }
 
-// TestTeammatesSeeNameAndAmount: alice edits ns1 of a team; on My namespaces
+// TestTeammatesSeeNameAndAmount: alice edits ns1 of a team; on My reservations
 // she sees ns2 of the team, which she has no role in, by name and the GPU it
 // holds, and not the name of its reservation.
 func TestTeammatesSeeNameAndAmount(t *testing.T) {
@@ -295,15 +295,15 @@ func TestTeammatesSeeNameAndAmount(t *testing.T) {
 	session := portalLogin(t, host, tr, oauth, testUser, password)
 	row := regexp.MustCompile(`<th scope="row">` + two + `</th><td class="num">1 device, 20\x{00a0}GB</td>`)
 	var body string
-	poll(t, 2*time.Minute, "My namespaces shows "+two+" with its amount", func(context.Context) (bool, string) {
+	poll(t, 2*time.Minute, "My reservations shows "+two+" with its amount", func(context.Context) (bool, string) {
 		code, _, b, err := portalDo(session, http.MethodGet, host, "/namespaces", nil)
 		body = string(b)
 		return err == nil && code == http.StatusOK && row.MatchString(body), fmt.Sprintf("status %d %v", code, err)
 	})
 	if strings.Contains(body, secret) {
-		t.Errorf("My namespaces shows the name %s of a reservation in a teammate's namespace", secret)
+		t.Errorf("My reservations shows the name %s of a reservation in a teammate's namespace", secret)
 	}
 	if strings.Contains(body, `id="`+two+`"`) {
-		t.Errorf("My namespaces shows %s as a namespace of alice's", two)
+		t.Errorf("My reservations shows %s as a namespace of alice's", two)
 	}
 }

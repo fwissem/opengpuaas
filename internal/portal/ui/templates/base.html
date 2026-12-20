@@ -34,8 +34,8 @@
 <a class="nav-close" href="#main"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false"><path d="M5 5l10 10M15 5L5 15"/></svg><span>Close the menu</span></a>
 <nav class="pf-v6-c-nav" aria-label="Main">
 <ul class="pf-v6-c-nav__list" role="list">
-<li class="pf-v6-c-nav__item"><a href="/inventory"{{if eq .Active "inventory"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-inventory" aria-hidden="true"></span><span class="nav-label">Inventory</span></a></li>
-<li class="pf-v6-c-nav__item"><a href="/namespaces"{{if eq .Active "namespaces"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-namespaces" aria-hidden="true"></span><span class="nav-label">My namespaces</span></a></li>
+<li class="pf-v6-c-nav__item"><a href="/inventory"{{if eq .Active "inventory"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-inventory" aria-hidden="true"></span><span class="nav-label">Free GPUs</span></a></li>
+<li class="pf-v6-c-nav__item"><a href="/namespaces"{{if eq .Active "namespaces"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-namespaces" aria-hidden="true"></span><span class="nav-label">My reservations</span></a></li>
 <li class="pf-v6-c-nav__item"><a href="/assign"{{if eq .Active "assign"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-assign" aria-hidden="true"></span><span class="nav-label">Reserve a GPU</span></a></li>
 <li class="pf-v6-c-nav__item"><a href="/billing"{{if eq .Active "billing"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-billing" aria-hidden="true"></span><span class="nav-label">Billing</span></a></li>
 <li class="pf-v6-c-nav__item"><a href="/help"{{if eq .Active "help"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-help" aria-hidden="true"></span><span class="nav-label">Help</span></a></li>
@@ -91,9 +91,9 @@
     <div class="pf-v6-c-empty-state__body">
       <p>No namespace you can deploy to has a team yet, so none can get GPUs.</p>
       <p>A cluster administrator must give the namespace a team (its team label).</p>
-      <p>Meanwhile, see which pools and slice sizes the cluster offers in the <a href="/inventory">Inventory</a>. <a href="/help#how-to-get-gpu-access">How to get GPU access</a></p>
+      <p>Meanwhile, see which pools and slice sizes the cluster offers on <a href="/inventory">Free GPUs</a>. <a href="/help#how-to-get-gpu-access">How to get GPU access</a></p>
     </div>
-    <div class="pf-v6-c-empty-state__footer"><div class="pf-v6-c-empty-state__actions"><a class="btn btn-primary" href="/inventory">See the inventory</a></div></div>
+    <div class="pf-v6-c-empty-state__footer"><div class="pf-v6-c-empty-state__actions"><a class="btn btn-primary" href="/inventory">See the free GPUs</a></div></div>
   </div>
 </section>
 {{end}}

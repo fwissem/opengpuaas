@@ -36,7 +36,7 @@ func waitPlace(t *testing.T, ga *v1alpha1.GPUReservation, position, length int32
 }
 
 // TestPortalWaitingList: with the second pool's two 40Gi devices taken, a
-// user joins its 40Gi waiting list twice through Assign; My namespaces and
+// user joins its 40Gi waiting list twice through Assign; My reservations and
 // the API show positions 1 and 2, the administrator sees Waiting on Admin >
 // Reservations, and the gauge counts two. Releasing a filler reserves the
 // first waiter, not the second, which moves to position 1.
@@ -56,16 +56,18 @@ func TestPortalWaitingList(t *testing.T) {
 	for i, name := range []string{"e2e-wl-1", "e2e-wl-2"} {
 		// The page says sizes in GB (decision 37); textOfHTML reads its
 		// no-break space as a space. Who waits ahead, in the words of
-		// decision 42: nobody, then one.
-		want := "40 GB: all in use. Nobody is waiting: a request would be first in the waiting list (best effort); your reservation's time runs while it waits."
+		// decision 42: nobody, then one. The one list names the pool of the
+		// note (F9 PR 3): "40 GB on <its title>: all in use. ...".
+		tail := ": all in use. Nobody is waiting: a request would be first in the waiting list (best effort); your reservation's time runs while it waits."
 		if i > 0 {
-			want = fmt.Sprintf("40 GB: all in use. %d waiting ahead of you: a request joins the waiting list (best effort); your reservation's time runs while it waits.", i)
+			tail = fmt.Sprintf(": all in use. %d waiting ahead of you: a request joins the waiting list (best effort); your reservation's time runs while it waits.", i)
 		}
+		want := regexp.MustCompile(`40 GB on [^:]+` + regexp.QuoteMeta(tail))
 		body := s.page(t, path, "Assign offers to join the 40Gi waiting list", func(b string) bool {
-			return strings.Contains(textOfHTML(b), want)
+			return want.MatchString(textOfHTML(b))
 		})
 		form := pageForm(t, body, "/assign")
-		form.fields.Set("size", "40Gi")
+		form.fields.Set("pick", secondPool+"/40Gi")
 		form.fields.Set("days", "1")
 		form.fields.Set("name", name)
 		if code, _, resp, err := portalPost(s.c, s.host, "/assign", form.fields); err != nil || code != http.StatusSeeOther {
@@ -80,7 +82,7 @@ func TestPortalWaitingList(t *testing.T) {
 	assertNoClaim(t, waiters[0])
 	assertNoClaim(t, waiters[1])
 
-	s.page(t, "/namespaces", "My namespaces shows both places", func(b string) bool {
+	s.page(t, "/namespaces", "My reservations shows both places", func(b string) bool {
 		text := textOfHTML(s.card(b))
 		// The status sentence of decision 42, once per reservation.
 		return strings.Contains(text, "slice; your reservation waits for one: position 1 in the waiting list (best effort); its time runs while it waits.") &&

@@ -49,12 +49,12 @@ func textNoTeam(ns, key string) string {
 	return "Namespace " + ns + " is not part of a team (the namespace label " + key + " names it), so it cannot get GPUs. Ask your cluster administrator to add it to a team."
 }
 
-// textNoTeamYet is the row of a namespace without a team on My namespaces
+// textNoTeamYet is the row of a namespace without a team on My reservations
 // and the refusal of a request for it (decision 44).
 const textNoTeamYet = "This namespace cannot get GPUs yet: ask a cluster administrator to give it a team."
 
 // textNoLevel is what a namespace of team with no GPU service level (no level
-// label, or one the levels do not name) shows on My namespaces and Assign, and
+// label, or one the levels do not name) shows on My reservations and Assign, and
 // the refusal of a write there. It does not name the administrator.
 func textNoLevel(team string) string {
 	return "This namespace belongs to team " + team + " but has no access level set yet, so it cannot get GPUs. Ask an administrator to set it; you cannot set it yourself."
@@ -116,15 +116,15 @@ func (s *Server) refuse(w http.ResponseWriter, r *http.Request, f refusal) {
 // no user and leads to the inventory.
 func (s *Server) refuseNotFound(w http.ResponseWriter, r *http.Request) {
 	s.refuse(w, r, refusal{code: http.StatusNotFound, plain: "not found", title: "Not found", text: textNotFound,
-		back: routeInventory, backText: "Back to the inventory", anonymous: true})
+		back: routeInventory, backText: "Back to Free GPUs", anonymous: true})
 }
 
 // refuseReleased answers 404 for a reservation of a namespace the user may
 // act in that is gone: released in another tab, or never there. It says so
-// and leads to the page that lists the reservations (My namespaces, or the
+// and leads to the page that lists the reservations (My reservations, or the
 // Admin view), not to the inventory.
 func (s *Server) refuseReleased(w http.ResponseWriter, r *http.Request) {
-	back, backText := routeNamespacesPage, "Back to My namespaces"
+	back, backText := routeNamespacesPage, "Back to My reservations"
 	if isAdminPath(r.URL.Path) {
 		back, backText = routeAdmin, "Back to Admin"
 	}
@@ -164,7 +164,7 @@ func (s *Server) refuseNoTeam(w http.ResponseWriter, r *http.Request, ns, key st
 }
 
 // refuseNoTeamYet answers 422 to a request for a GPU in a namespace without
-// a team, with the sentence of its row on My namespaces (decision 44).
+// a team, with the sentence of its row on My reservations (decision 44).
 func (s *Server) refuseNoTeamYet(w http.ResponseWriter, r *http.Request) {
 	s.refuse(w, r, refusal{code: http.StatusUnprocessableEntity, plain: "the namespace has no team", title: "Namespace without a team", text: textNoTeamYet})
 }
@@ -272,7 +272,7 @@ func formPage(r *http.Request) (string, string) {
 		}
 		return routeAssign, "Back to the Assign form"
 	case strings.HasPrefix(p, routeNamespacesPage+"/"):
-		return routeNamespacesPage, "Back to My namespaces"
+		return routeNamespacesPage, "Back to My reservations"
 	case isAdminPath(p):
 		return routeAdmin, "Back to the Admin view"
 	}

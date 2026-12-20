@@ -638,7 +638,7 @@ func (s *Server) withNodes(r *http.Request, id auth.Identity, v *InventoryView) 
 // openPools are the pools open to the teams of the namespaces in list the
 // reader may write, each at its namespace's level (metas, snap: the team
 // labels readerTeams read); nil when they cannot be read. The access to a
-// pool is the team's standing as My namespaces shows it (teamReads, one
+// pool is the team's standing as My reservations shows it (teamReads, one
 // snapshot of the GPUTeams and the inventory).
 func (s *Server) openPools(ctx context.Context, list []Namespace, metas []metav1.ObjectMeta, snap *teams.Teams) map[string]bool {
 	open := map[string]bool{}

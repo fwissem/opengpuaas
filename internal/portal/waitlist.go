@@ -1,9 +1,6 @@
 package portal
 
 import (
-	"fmt"
-	"slices"
-
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -90,22 +87,4 @@ func waitingHoldings(ws []waiter, cards bool, size resource.Quantity) []quota.Ho
 		}
 	}
 	return out
-}
-
-// poolFull tells that a pool has nothing free now: no free device of any
-// size, or no free whole card.
-func poolFull(pv PoolView) bool {
-	if pv.wholeCard {
-		return pv.freeTogether == 0
-	}
-	return len(pv.Sizes) > 0 && !slices.ContainsFunc(pv.Sizes, func(s SizeView) bool { return s.Free > 0 })
-}
-
-// joinText says how many wait on a full pool and that a request joins
-// them; never "0 waiting" (decision 42).
-func joinText(waiting int) string {
-	if waiting == 0 {
-		return "full; nobody is waiting: a request would be first in the waiting list"
-	}
-	return fmt.Sprintf("full; %d waiting ahead of you: a request joins the waiting list", waiting)
 }

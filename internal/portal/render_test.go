@@ -45,7 +45,7 @@ func renderPagesToDir(t *testing.T, dir string) {
 
 	pages := renderedPages(t, s)
 	// Decision 44: mallory may deploy to a namespace without a team, so her
-	// My namespaces is the empty state that names it.
+	// My reservations is the empty state that names it.
 	s.sar.mu.Lock()
 	s.sar.rules = append(s.sar.rules, rule{"mallory", "create", "", "pods", "", "other"})
 	s.sar.mu.Unlock()
@@ -57,7 +57,7 @@ func renderPagesToDir(t *testing.T, dir string) {
 		pages[p.name] = s.do(http.MethodGet, p.path, p.user).Body.String()
 	}
 	// Decisions 41 and 42: Approvals with a request the limit of 0 blocks and
-	// its one-step action, the team form it opens, and My namespaces with an
+	// its one-step action, the team form it opens, and My reservations with an
 	// approved Lifetime beside a reservation no pod uses yet.
 	l0 := newWriteServer(t)
 	waitingLifetimeRequest(l0, "team-b", "wanted")
@@ -166,7 +166,7 @@ func renderPagesToDir(t *testing.T, dir string) {
 	pages["alice lost-team /namespaces"] = lost.do(http.MethodGet, "/namespaces", "alice").Body.String()
 	teamOff := teamAServer(t)
 	pages["root confirm team off"] = teamOff.adminPost(t, "/admin/teams/team-a/enabled", "root", unconfirmed(teamSave("3")), true).Body.String()
-	// Decision 45: the quota bar at 80 % and at 100 %, on My namespaces and
+	// Decision 45: the quota bar at 80 % and at 100 %, on My reservations and
 	// the team's page (the team holds 80Gi of pool-a).
 	for _, limit := range []string{"100Gi", "80Gi"} {
 		q := quotaFixture(t)

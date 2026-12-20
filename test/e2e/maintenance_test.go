@@ -121,7 +121,7 @@ func extendTo(t *testing.T, ga *v1alpha1.GPUReservation, d time.Duration) {
 // TestMaintenanceScheduledWarnsAndBounds (scenarios 1 to 3): a 3-day 40Gi
 // reservation on pool b; through the Admin editor its card goes into
 // maintenance in 2 days. The reservation is told (Scheduled, one event) and
-// keeps running; My namespaces shows the chip and the words and offers no
+// keeps running; My reservations shows the chip and the words and offers no
 // Extend past the date; the Pools page lists the card with the team, the
 // namespace and the end, and the text to copy names the team;
 // status.maintenance carries the team. A new 3-day request does not land on
@@ -177,7 +177,7 @@ func TestMaintenanceScheduledWarnsAndBounds(t *testing.T) {
 	password := userPassword(t)
 	oauth := discoverOAuth(t)
 	session := portalLogin(t, host, ingressTransport(t, host, oauth), oauth, testUser, password)
-	poll(t, 2*time.Minute, "My namespaces shows the maintenance", func(context.Context) (bool, string) {
+	poll(t, 2*time.Minute, "My reservations shows the maintenance", func(context.Context) (bool, string) {
 		code, _, b, err := portalDo(session, http.MethodGet, host, "/namespaces", nil)
 		text := textOfHTML(string(b))
 		// The portal's own sentence (decision 42), the controller's message

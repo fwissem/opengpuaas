@@ -16,6 +16,31 @@ import (
 	"github.com/fwissem/opengpuaas/internal/portal/ui"
 )
 
+// TestUserPageTitles (F9 Q3 answer B): the two renamed pages carry their
+// menu label as title and heading for every role, at the routes they had.
+func TestUserPageTitles(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	for _, user := range []string{"alice", "root"} {
+		for _, page := range []struct{ path, name string }{
+			{"/inventory", "Free GPUs"},
+			{"/namespaces", "My reservations"},
+		} {
+			body := s.do("GET", page.path, user).Body.String()
+			for _, want := range []string{"<title>" + page.name + " - OpenGPUaaS</title>", "<h1>" + page.name + "</h1>"} {
+				if !strings.Contains(body, want) {
+					t.Errorf("%s's %s lacks %q", user, page.path, want)
+				}
+			}
+			for _, old := range []string{"<h1>Inventory</h1>", "<h1>My namespaces</h1>", "My namespaces", ">Inventory<"} {
+				if strings.Contains(body, old) {
+					t.Errorf("%s's %s still has %q", user, page.path, old)
+				}
+			}
+		}
+	}
+}
+
 func TestInventoryPage(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
@@ -33,7 +58,7 @@ func TestInventoryPage(t *testing.T) {
 	checkSecurityHeaders(t, rec.Header())
 	body := rec.Body.String()
 	for _, want := range []string{
-		"<title>Inventory - OpenGPUaaS</title>",
+		"<title>Free GPUs - OpenGPUaaS</title>",
 		`href="/static/portal.css"`,
 		"<h2>SIM-A 80" + nb + "GB</h2>",
 		// No DeviceClass for a user (F15 c): readable_names_test.go.
@@ -56,7 +81,7 @@ func TestInventoryPage(t *testing.T) {
 			`<li class="seg seg-free seg-4" title="40` + nb + `GB free, largest slice 20` + nb + `GB, split"><strong>40` + nb + `GB</strong> free, largest slice 20` + nb + `GB, split</li></ul>`,
 		`<ul class="slicebar" aria-label="Card 1, 80` + nb + `GB: 20` + nb + `GB, in use; 60` + nb + `GB free, largest slice 20` + nb + `GB, split">`,
 		">alice</span>",
-		"My namespaces",
+		"My reservations",
 		"Reserve a GPU",
 	} {
 		if !strings.Contains(body, want) {

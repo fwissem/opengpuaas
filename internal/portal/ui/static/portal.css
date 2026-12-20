@@ -464,7 +464,7 @@ code, .snippet { font-family: var(--gp-font-mono); font-size: var(--gp-fs-label)
 .table time { white-space: nowrap; }
 .pool-body > div > p.muted { margin-block-end: var(--gp-s1); }
 
-/* A pool on Inventory and Pools (decision 37): one row per card, its name
+/* A pool on Free GPUs and Pools (decision 37): one row per card, its name
    over its slice bar; the figures behind a disclosure. */
 /* Wide screens gain a column of pool cards, never a wider card. */
 .pool-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--gp-gutter); align-items: start; margin-block-end: var(--gp-gutter); }
@@ -694,7 +694,7 @@ input[type="text"][inputmode], .table input[type="text"] { min-width: 11rem; }
 .pf-v6-c-empty-state__footer { margin-block-start: var(--gp-s3); }
 .pf-v6-c-empty-state__actions { display: flex; justify-content: center; gap: var(--gp-s2); }
 
-/* 11. Reservations (My namespaces): one section per reservation, separated
+/* 11. Reservations (My reservations): one section per reservation, separated
    by a hairline (never a box inside the card). */
 .team { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--gp-s3); margin-block: var(--gp-s3); }
 .team > h3 { margin: 0; }
@@ -706,8 +706,12 @@ input[type="text"][inputmode], .table input[type="text"] { min-width: 11rem; }
 .usage { margin: var(--gp-s2) 0; max-width: var(--gp-measure); }
 .usage p { margin: 0 0 var(--gp-s1); }
 @media (min-width: 1200px) {
-  .assignment > .facts { grid-template-columns: max-content minmax(0, 1fr) max-content minmax(0, 1fr); }
+  .history > .facts { grid-template-columns: max-content minmax(0, 1fr) max-content minmax(0, 1fr); }
 }
+.card-line, .card-when { margin: 0 0 var(--gp-s1); font-variant-numeric: tabular-nums; }
+.card-note { margin: 0 0 var(--gp-s2); max-width: var(--gp-measure); color: var(--gp-subtle); font-size: var(--gp-fs-label); }
+.ends-soon { color: var(--gp-amber-fg); background: var(--gp-amber-bg); border-radius: var(--gp-radius); padding-inline: var(--gp-s1); }
+details.history { margin-block: var(--gp-s2); }
 
 /* Facts: the horizontal description list. */
 .facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--gp-s1) var(--gp-s4); margin: var(--gp-s2) 0; }
@@ -780,31 +784,13 @@ input[type="radio"], input[type="checkbox"] { accent-color: var(--gp-accent); }
 .btn.btn-link:hover { color: var(--gp-link-hover); background: var(--gp-raised); }
 .btn:disabled { background: var(--pf-t--global--background--color--disabled--default); border-color: transparent; color: var(--pf-t--global--text--color--on-disabled); cursor: not-allowed; opacity: 0.55; transform: none; }
 
-/* Reserve a GPU: step 1 and step 2 side by side from 1,200px. */
-.steps-row { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0 var(--gp-gutter); align-items: start; }
 .form > p.muted:first-of-type { margin: 0 0 var(--gp-s3); }
-/* The disclosure of the Reserve a GPU forms: its fields keep the form's rhythm. */
+/* The disclosure of the Reserve a GPU form: its fields keep the form's rhythm. */
 .form .more-options { margin: var(--gp-s3) 0; }
 .form .more-options[open] > summary { margin-block-end: var(--gp-s2); }
-@media (min-width: 1200px) { .steps-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
-/* The pool radios as selectable rows. */
-.form fieldset.pools .choice {
-  position: relative;
-  display: flex; flex-wrap: wrap; align-items: baseline;
-  gap: 0 var(--gp-s2);
-  margin: 0 0 var(--gp-s2);
-  padding: var(--gp-s2) var(--gp-s3) var(--gp-s2) calc(var(--gp-s3) + 1.5rem);
-  border: 1px solid var(--gp-line-strong); border-radius: var(--gp-radius);
-  transition: background-color var(--gp-dur), border-color var(--gp-dur);
-}
-.form fieldset.pools .choice:hover { background: var(--gp-sunken); }
-.form fieldset.pools .choice:has(> input:checked) { border-color: var(--gp-accent); box-shadow: inset 0 0 0 1px var(--gp-accent); background: var(--gp-select-bg); }
-.form fieldset.pools .choice > input { position: absolute; inset-inline-start: var(--gp-s3); inset-block-start: calc(var(--gp-s2) + 0.2em); margin: 0; }
-.form fieldset.pools .choice > label { flex: 1 0 100%; min-width: 0; font-weight: var(--pf-t--global--font--weight--body--bold); }
-.form fieldset.pools .choice > input:disabled + label { color: var(--pf-t--global--text--color--disabled); }
-.form fieldset.pools .choice > span { font-size: var(--gp-fs-label); }
-.form fieldset.pools .choice > span.muted { flex: 1 1 16rem; }
-.form fieldset.pools .choice > details { order: 1; flex: 1 0 100%; font-size: var(--gp-fs-label); }
+/* Reserve a GPU (F9 PR 3): the team's limit as one row of chips; the greyed rows when nothing can be chosen. */
+.team-chips .label { margin-inline-end: var(--gp-s1); }
+.size-rows { margin: var(--gp-s2) 0; padding-inline-start: var(--gp-s4); }
 .form fieldset.field legend { margin-bottom: var(--gp-s2); }
 .form .field.choice p, .form .field p.muted { margin: var(--gp-s1) 0 0; }
 .form fieldset.field:not(.pools) .choice { display: flex; flex-wrap: wrap; gap: var(--gp-s2); align-items: center; }
@@ -933,7 +919,6 @@ details.advanced > :is(h4, .field):first-of-type { margin-block-start: 0; }
 details.advanced + .actions { margin-block-start: 0; border-block-start: 0; }
 
 /* 18. User pages. */
-.steps-row > :only-child { grid-column: 1 / -1; }
 :is(.assignment, .pf-v6-c-empty-state) + details { margin-block-start: var(--gp-s3); }
 #export > p { max-width: var(--gp-measure); }
 

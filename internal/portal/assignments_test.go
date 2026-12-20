@@ -23,7 +23,7 @@ import (
 	"github.com/fwissem/opengpuaas/internal/usage"
 )
 
-// assignmentOf returns the block of assignment ns/name on My namespaces.
+// assignmentOf returns the block of assignment ns/name on My reservations.
 func assignmentOf(t *testing.T, body, ns, name string) string {
 	t.Helper()
 	start := strings.Index(body, `<div class="assignment" id="`+ns+"/"+name+`">`)
@@ -73,18 +73,20 @@ func TestNamespacesLifetimeChips(t *testing.T) {
 	if strings.Contains(body, "boss-admin") {
 		t.Error("the user view names the administrator")
 	}
-	// Decision 42, now in the timeline (proposal PR 6): the end date is the
-	// Ends step; one line under the timeline says the state of a Lifetime
-	// request; an active Lifetime says "never (Lifetime)" in its Ends step; no
-	// chip about the kind or the end is left.
+	// Decision 42, now in the timeline of the History fold (proposal PR 6,
+	// F15 a): the end date is the Ends step; one line under the timeline says
+	// the state of a Lifetime request; an active Lifetime says "never
+	// (Lifetime)" in its Ends step; no chip about the kind or the end is left.
 	const ends = `Ends</span><span class="timeline-when">`
 	const timed = `<span class="timeline-detail">Timed</span>`
 	for name, tt := range map[string]struct{ want, lack []string }{
 		"timed":     {[]string{ends + until, timed}, []string{`">Lifetime`, "Runs as Timed", `<span class="label">Timed</span>`}},
 		"requested": {[]string{`<strong>Waiting for approval, running to its end date</strong>`, "Runs as Timed until " + until, ends + until, timed}, []string{`<span class="label">Lifetime</span>`, `label-blue">Waiting for approval`}},
 		"active":    {[]string{ends + `never (Lifetime)</span>`}, []string{`<span class="label">Lifetime</span>`, `<dt>Expires</dt>`, timed}},
-		"refused":   {[]string{`<div class="alert alert-danger" role="status"><strong>Lifetime refused: no budget &lt;b&gt;now&lt;/b&gt;</strong>`, ends + until, timed}, []string{`>Lifetime</span>`, "Keeps running as Timed", `role="alert"`, `<span class="label">Timed</span>`}},
-		"waiting":   {[]string{`<div class="alert alert-warning" role="status"><strong>Approved, waiting for room in the team&#39;s lifetime limit</strong>`, "Runs as Timed until " + until, ends + until, timed}, []string{`<span class="label">Lifetime</span>`, `label-orange">Approved`}},
+		// F15 b: a refused request is one grey note on the card, no red alert, no "refused" headline.
+		"refused": {[]string{`<p class="card-note">Kept as a normal 1-day reservation (ends ` + until + `). Reason: no budget &lt;b&gt;now&lt;/b&gt;. To ask again, make a new reservation.</p>`, ends + until, timed},
+			[]string{`>Lifetime</span>`, "Keeps running as Timed", `role="alert"`, `<span class="label">Timed</span>`, "alert-danger", "Lifetime refused"}},
+		"waiting": {[]string{`<p class="timeline-note"><strong>Approved, waiting for room in the team&#39;s lifetime limit</strong>`, "Runs as Timed until " + until, ends + until, timed}, []string{`<span class="label">Lifetime</span>`, `label-orange">Approved`, "alert-warning"}},
 	} {
 		block := assignmentOf(t, body, "team-b", name)
 		for _, w := range tt.want {
@@ -152,7 +154,7 @@ func TestNamespacesStatusSentences(t *testing.T) {
 	}
 }
 
-// checkLiveAlternative asserts decision 72 on a My namespaces body drawn
+// checkLiveAlternative asserts decision 72 on a My reservations body drawn
 // while a reservation is in flight or waits: no http-equiv refresh (WCAG
 // 2.2.1, axe meta-refresh), the plain Refresh link on the anchor URL with the
 // sentence that the page does not refresh by itself, the Pause button the
@@ -160,27 +162,27 @@ func TestNamespacesStatusSentences(t *testing.T) {
 func checkLiveAlternative(t *testing.T, body, anchor string) {
 	t.Helper()
 	if strings.Contains(strings.ToLower(body), "http-equiv") {
-		t.Errorf("My namespaces carries an http-equiv header:\n%.600s", body)
+		t.Errorf("My reservations carries an http-equiv header:\n%.600s", body)
 	}
 	if strings.Contains(body, "refreshes every") {
-		t.Error("My namespaces still says it refreshes every N s")
+		t.Error("My reservations still says it refreshes every N s")
 	}
 	if strings.Count(body, "This page does not refresh by itself.") != 1 {
-		t.Errorf("My namespaces does not say once that it does not refresh by itself:\n%.600s", body)
+		t.Errorf("My reservations does not say once that it does not refresh by itself:\n%.600s", body)
 	}
 	link := regexp.MustCompile(`<a href="/namespaces\?live=\d+#` + anchor + `">Refresh</a>`)
 	if len(link.FindAllString(body, -1)) != 1 {
-		t.Errorf("My namespaces lacks the Refresh link on the live URL once:\n%.600s", body)
+		t.Errorf("My reservations lacks the Refresh link on the live URL once:\n%.600s", body)
 	}
 	if strings.Count(body, `<button type="button" class="btn btn-secondary" data-live-pause hidden>Pause updates</button>`) != 1 {
-		t.Error("My namespaces lacks the hidden Pause updates button")
+		t.Error("My reservations lacks the hidden Pause updates button")
 	}
 	if strings.Count(body, `id="live-status" role="status" aria-live="polite"`) != 1 {
-		t.Error("My namespaces lacks the polite live region")
+		t.Error("My reservations lacks the polite live region")
 	}
 }
 
-// quietRow is the row of namespace ns without a team on My namespaces.
+// quietRow is the row of namespace ns without a team on My reservations.
 func quietRow(t *testing.T, body, ns string) string {
 	t.Helper()
 	row := regexp.MustCompile(`(?s)<section class="card card-quiet" id="` + ns + `">.*?</section>`).FindString(body)
@@ -298,7 +300,7 @@ func TestApprovedLifetimeSaysItsEndOnce(t *testing.T) {
 
 // TestNamespacesShowOverCreationLimit (decision 32): the portal adds no check
 // of its own; a reservation the controller refused for the churn limit shows
-// the Failed chip and the condition's message on My namespaces and in the
+// the Failed chip and the condition's message on My reservations and in the
 // API JSON.
 func TestNamespacesShowOverCreationLimit(t *testing.T) {
 	t.Parallel()
@@ -315,7 +317,7 @@ func TestNamespacesShowOverCreationLimit(t *testing.T) {
 	// The message, never the reason code (decision 42).
 	for _, w := range []string{`<span class="label label-red">Failed</span>`, timesMarked(msg)} {
 		if !strings.Contains(block, w) {
-			t.Errorf("My namespaces lacks %q:\n%s", w, block)
+			t.Errorf("My reservations lacks %q:\n%s", w, block)
 		}
 	}
 	rec := s.do("GET", "/api/v1/namespaces/team-b/assignments", "alice")
@@ -390,7 +392,7 @@ func TestRenewProposalKeepsCurrentDuration(t *testing.T) {
 	})
 }
 
-// TestNamespacesPageReadsOncePerRequest: the API calls of My namespaces do
+// TestNamespacesPageReadsOncePerRequest: the API calls of My reservations do
 // not grow with the number of the user's namespaces, and every namespace is
 // still shown with its assignments.
 func TestNamespacesPageReadsOncePerRequest(t *testing.T) {
@@ -707,7 +709,7 @@ func TestAssignReadsPolicyParametersOnce(t *testing.T) {
 
 // TestEndsInChip (step 10a, decision 37): the time left is said with the end
 // date only while Reserved with less than 3 days left ("Ends <date>, in
-// 2 d 4 h" on My namespaces, nothing more in the Admin table), and becomes an
+// 2 d 4 h" on My reservations, nothing more in the Admin table), and becomes an
 // amber chip "in 6 min" on both when less than 25 % of the reservation's own
 // span is left; no "Ends in" chip any more (each fact once); a New
 // or Pending reservation is never "expiring". The API's expiring keeps its
@@ -776,24 +778,24 @@ func TestEndsInChip(t *testing.T) {
 			}
 			row = row[:end]
 			amber := `<span class="label label-yellow">in ` + tt.chip + `</span>`
-			for where, html := range map[string]string{"My namespaces": page, "Admin": row} {
+			for where, html := range map[string]string{"My reservations": page, "Admin": row} {
 				if strings.Contains(html, "expiring") || strings.Contains(html, "Ends in") {
 					t.Errorf("%s shows \"expiring\" or an \"Ends in\" chip", where)
 				}
 			}
-			// Admin keeps its amber chip; My namespaces turns the Ends step
+			// Admin keeps its amber chip; My reservations turns the Ends step
 			// amber and says the time left in it, as a step, not a chip.
 			if tt.soon != strings.Contains(row, amber) {
 				t.Errorf("Admin: the amber chip %s shown %v, want %v", amber, !tt.soon, tt.soon)
 			}
 			if strings.Contains(page, amber) {
-				t.Errorf("My namespaces shows the chip %s, not a step", amber)
+				t.Errorf("My reservations shows the chip %s, not a step", amber)
 			}
 			if warned := strings.Contains(page, "timeline-warn"); warned != tt.soon {
-				t.Errorf("My namespaces turns a step amber: %v, want %v", warned, tt.soon)
+				t.Errorf("My reservations turns a step amber: %v, want %v", warned, tt.soon)
 			}
 			if said := strings.Contains(page, ", in "+tt.chip+"</span>"); said != (tt.chip != "") {
-				t.Errorf("My namespaces says the time left %q: %v", tt.chip, said)
+				t.Errorf("My reservations says the time left %q: %v", tt.chip, said)
 			}
 
 			rec := s.do("GET", "/api/v1/namespaces/team-b/assignments", "alice")
@@ -922,7 +924,7 @@ func TestFailedOffersRequestAgain(t *testing.T) {
 
 	// The form reads every parameter of the link.
 	form := s.do("GET", "/assign?days=3&namespace=team-b&pool=pool-a&size=20Gi", "alice").Body.String()
-	for _, want := range []string{`name="namespace" value="team-b"`, `value="pool-a" checked`, `<option value="20Gi" selected>`} {
+	for _, want := range []string{`name="namespace" value="team-b"`, `<option value="pool-a/20Gi" selected>`, `name="days" value="3"`} {
 		if !strings.Contains(form, want) {
 			t.Errorf("the form opened by Request again lacks %s:\n%s", want, mainContent(form))
 		}
@@ -930,7 +932,7 @@ func TestFailedOffersRequestAgain(t *testing.T) {
 }
 
 // userWords are the words of the administrator's vocabulary that the pages a
-// user acts on do not use: the request form and My namespaces (the wording
+// user acts on do not use: the request form and My reservations (the wording
 // proposal, section 3). Raw names, shown under "Raw name", are not words.
 var userWords = regexp.MustCompile(`(?i)\b(pools?|MIG|levels?|quota|cap|team label)\b`)
 
@@ -939,7 +941,7 @@ var userWords = regexp.MustCompile(`(?i)\b(pools?|MIG|levels?|quota|cap|team lab
 var accessLevel = regexp.MustCompile(`(?i)access level`)
 
 // TestUserPagesUseNoAdminWords: the request form, in every state it shows a
-// pool, and My namespaces say GPU type, access level and limit, never pool, MIG,
+// pool, and My reservations say GPU type, access level and limit, never pool, MIG,
 // level, quota or team label.
 func TestUserPagesUseNoAdminWords(t *testing.T) {
 	t.Parallel()
@@ -1165,14 +1167,14 @@ func TestExtendSaysWhenLessThanADayIsLeft(t *testing.T) {
 }
 
 // Round 5 of decision 42: a refusal is final; the row says so and offers
-// no new request, while the Ends chip stays.
+// no new request, while its end date stays (line 3 of the card, F15 b).
 func TestNamespacesRefusedLifetimeIsFinal(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
 	s.kube.put(lifetimeRequest(s, "refused", &v1alpha1.Approval{Decision: v1alpha1.DecisionRefused, By: "boss", Reason: "ask again in January"}, v1alpha1.ReasonApprovalRefused))
 	block := assignmentOf(t, namespacesBody(t, s), "team-b", "refused")
-	if !strings.Contains(block, "A refusal is final for this reservation: to ask again, make a new reservation.") ||
-		strings.Contains(block, "/lifetime") || !strings.Contains(block, `Ends</span><span class="timeline-when"><time`) {
+	if !strings.Contains(block, "Reason: ask again in January. To ask again, make a new reservation.") ||
+		strings.Contains(block, "/lifetime") || !regexp.MustCompile(`<p class="card-when"><time[^>]*>[^<]*</time> to <time`).MatchString(block) {
 		t.Errorf("the refused row does not say the refusal is final, offers a request, or lost its end:\n%s", block)
 	}
 }
@@ -1187,7 +1189,7 @@ func TestWholeCardDeviceReadsCard(t *testing.T) {
 	card.Spec.Memory = sliceOf("80Gi")
 	s.kube.put(card)
 	if block := assignmentOf(t, namespacesBody(t, s), "team-b", "whole"); !strings.Contains(block, "<dt>GPU type and slice</dt><dd>SIM-A 80"+nb+"GB, 1 card</dd>") {
-		t.Errorf("My namespaces does not call the device a card:\n%s", block)
+		t.Errorf("My reservations does not call the device a card:\n%s", block)
 	}
 	if row := adminMainRow(t, s.do(http.MethodGet, "/admin", "root").Body.String(), "team-b/whole"); !strings.Contains(row, `<td class="nowrap">SIM-A 80`+nb+`GB, 1 card</td>`) {
 		t.Errorf("Admin does not call the device a card:\n%s", row)
@@ -1379,7 +1381,7 @@ func timelineSteps(t *testing.T, block string) []string {
 	if list == nil {
 		t.Fatalf("no timeline:\n%s", block)
 	}
-	step := regexp.MustCompile(`<li class="timeline-step[^"]*"( aria-current="step")?><span class="timeline-name">([^<]*)</span><span class="timeline-when">(?:<time[^>]*>[^<]*</time>)?(?:, )?([^<]*)</span>`)
+	step := regexp.MustCompile(`<li class="timeline-step[^"]*"( aria-current="step")?><span class="timeline-name">([^<]*)</span><span class="timeline-when">(?:<time[^>]*>[^<]*</time>)?(?:, )?([^<]*)(?:<time[^>]*>[^<]*</time>)?</span>`)
 	var out []string
 	for _, m := range step.FindAllStringSubmatch(list[1], -1) {
 		cur := ""
@@ -1395,7 +1397,9 @@ func timelineSteps(t *testing.T, block string) []string {
 // namespaces shows one ordered timeline, Requested, Waiting, GPU held, Ends,
 // with the current step marked aria-current="step", and the facts the old
 // chips gave (place in the list, time left, Lifetime never ends, the end of a
-// reservation not placed yet) in its steps. No script: an <ol> of text.
+// reservation not placed yet) in its steps. No script: an <ol> of text. The
+// Waiting step shows only while it waits or when it waited (F15 a): "held"
+// waited a minute, the others that hold or held their GPU never said so.
 func TestTimelinePerReservation(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
@@ -1420,25 +1424,28 @@ func TestTimelinePerReservation(t *testing.T) {
 	s.kube.put(lifetimeRequest(s, "forever", &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: "boss-admin"}, v1alpha1.ReasonLifetimeActive))
 	body := namespacesBody(t, s)
 
-	names := []string{"Requested", "Waiting", "GPU held", "Ends"}
+	all := []string{"Requested", "Waiting", "GPU held", "Ends"}
+	noWait := []string{"Requested", "GPU held", "Ends"}
 	tests := []struct {
-		name string
-		now  string // the current step
-		text map[string]string
+		name  string
+		now   string // the current step
+		text  map[string]string
+		steps []string
 	}{
-		{"held", "GPU held", map[string]string{"Ends": "in 23 h"}},
-		{"soon", "GPU held", map[string]string{"Ends": "in 6 min"}},
-		{"queued", "Waiting", map[string]string{"Waiting": "place 2 of 3"}},
-		{"fresh", "Waiting", map[string]string{"Ends": "set once it is placed"}},
-		{"over", "Ends", map[string]string{"Ends": "time is over"}},
-		{"going", "Ends", map[string]string{"Ends": "freeing the GPU"}},
-		{"failed", "Requested", nil},
-		{"forever", "GPU held", map[string]string{"Ends": "never (Lifetime)"}},
+		{"held", "GPU held", map[string]string{"Ends": "in 23 h", "Waiting": "Waited 1 min, started "}, all},
+		{"soon", "GPU held", map[string]string{"Ends": "in 6 min"}, noWait},
+		{"queued", "Waiting", map[string]string{"Waiting": "place 2 of 3"}, all},
+		{"fresh", "Waiting", map[string]string{"Ends": "set once it is placed"}, all},
+		{"over", "Ends", map[string]string{"Ends": "time is over"}, noWait},
+		{"going", "Ends", map[string]string{"Ends": "freeing the GPU"}, noWait},
+		{"failed", "Requested", nil, noWait},
+		{"forever", "GPU held", map[string]string{"Ends": "never (Lifetime)"}, noWait},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			block := assignmentOf(t, body, "team-b", tt.name)
 			steps := timelineSteps(t, block)
+			names := tt.steps
 			if len(steps) != len(names) {
 				t.Fatalf("%d steps, want %d: %v\n%s", len(steps), len(names), steps, block)
 			}
@@ -1461,31 +1468,33 @@ func TestTimelinePerReservation(t *testing.T) {
 		})
 	}
 	// The soon-to-end and the held-since dates; the amber step.
-	if block := assignmentOf(t, body, "team-b", "soon"); !strings.Contains(block, `timeline-warn`) {
+	// Line 3 of the card warns the same (F15 a).
+	if block := assignmentOf(t, body, "team-b", "soon"); !strings.Contains(block, `timeline-warn`) || !strings.Contains(block, `<span class="ends-in ends-soon">in 6 min</span></p>`) {
 		t.Errorf("a reservation with a quarter of its span left is not warned:\n%s", block)
 	}
-	if block := assignmentOf(t, body, "team-b", "held"); strings.Contains(block, `timeline-warn`) || !strings.Contains(block, "timeline-done") {
+	if block := assignmentOf(t, body, "team-b", "held"); strings.Contains(block, `timeline-warn`) || strings.Contains(block, "ends-soon") || !strings.Contains(block, "timeline-done") {
 		t.Errorf("a reservation with time left is warned, or marks no done step:\n%s", block)
 	}
 }
 
-// TestAddDaysInTheTimeline (proposal PR 7): the timeline's action is one small
-// "Add days" form, right under the timeline, that posts to the extend route
-// with 1 day proposed and the page's own maximum as its bound. Extending
-// reduces nothing, so one click does it (no confirmation page), and My
-// namespaces then shows the later end in place.
-func TestAddDaysInTheTimeline(t *testing.T) {
+// TestAddDaysOnTheCard (proposal PR 7, F15 a): the card's action is one small
+// "Add days" form, with line 3 (the dates) and outside the History fold, that
+// posts to the extend route with 1 day proposed and the page's own maximum as
+// its bound. Extending reduces nothing, so one click does it (no
+// confirmation page), and My reservations then shows the later end in place.
+func TestAddDaysOnTheCard(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
 	long := idleAssignment(s, "team-b", "long") // 24h of level default's 168h
 	block := assignmentOf(t, namespacesBody(t, s), "team-b", "long")
-	_, after, ok := strings.Cut(block, "</ol>")
+	card, _ := cardParts(t, block)
+	_, after, ok := strings.Cut(card, `<p class="card-when">`)
 	if !ok {
-		t.Fatalf("no timeline:\n%s", block)
+		t.Fatalf("no line 3:\n%s", card)
 	}
 	form := regexp.MustCompile(`(?s)<form method="post" action="/namespaces/team-b/assignments/long/extend" class="inline-form add-days">.*?</form>`).FindString(after)
 	if form == "" {
-		t.Fatalf("no Add days form under the timeline:\n%s", after)
+		t.Fatalf("no Add days form with line 3:\n%s", after)
 	}
 	for _, want := range []string{`>Days to add</label>`, `name="days" value="1" min="1" max="6"`, `>Add days</button>`, `name="uid"`, `name="generation"`, `name="csrf_token"`} {
 		if !strings.Contains(form, want) {
@@ -1553,5 +1562,143 @@ func TestEndedIdleRowOffersNoIdleReleaseNorLifetime(t *testing.T) {
 	}
 	if !strings.Contains(block, "/assignments/ended/release?uid=") {
 		t.Errorf("an ended reservation's row lost its Release link:\n%s", block)
+	}
+}
+
+// cardParts splits a reservation's block on My reservations at its History
+// fold: the card itself (the three lines, its notes and actions) and the fold.
+func cardParts(t *testing.T, block string) (card, history string) {
+	t.Helper()
+	card, history, ok := strings.Cut(block, `<details class="history"`)
+	// The summary says History, and names the card for a screen reader (review L2).
+	if !ok || !regexp.MustCompile(`^( open)?><summary>History<span class="visually-hidden"> of [^<]+</span></summary>`).MatchString(history) {
+		t.Fatalf("no History fold:\n%s", block)
+	}
+	return card, history
+}
+
+// TestReservationCardThreeLines (F9 PR 2, F15 a and b): a reservation reads
+// in three lines: its name and ONE status word, the GPU type, size and pool,
+// then its dates with the actions Add days and Release. The timeline, the
+// usage, the facts, the Lifetime chips and Request Lifetime sit in one History
+// fold (no script). "Waiting" shows only while it waits, with its place, or
+// when it really waited ("Waited 2 h, started ..."). A refused Lifetime is a
+// small grey note, never a red alert or a "refused" headline.
+func TestReservationCardThreeLines(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	setPoolSpec(s, "pool-b", func(sp *v1alpha1.GPUPoolSpec) { sp.DisplayName = "Training" })
+	now := s.clk.Now()
+	held := reservedAssignment("team-b", "held", now.Add(-time.Hour), now.Add(23*time.Hour))
+	held.Status.Conditions[0].LastTransitionTime = metav1.NewTime(now.Add(-time.Hour))
+	s.kube.put(held)
+	waited := reservedAssignment("team-b", "waited", now.Add(-3*time.Hour), now.Add(21*time.Hour))
+	waited.Status.Conditions[0].LastTransitionTime = metav1.NewTime(now.Add(-time.Hour))
+	s.kube.put(waited)
+	s.kube.put(waitingAssignment(s, "queued", 2, 3))
+	s.kube.put(lifetimeRequest(s, "kept", &v1alpha1.Approval{Decision: v1alpha1.DecisionRefused, By: "boss-admin", Reason: "no budget <b>now</b>"}, v1alpha1.ReasonApprovalRefused))
+	body := namespacesBody(t, s)
+
+	const line2 = `<p class="card-line">`
+	const line3 = `<p class="card-when">`
+	tests := []struct {
+		name string
+		word string   // the one status label of line 1
+		card []string // in the card, outside the fold
+		fold []string // in the History fold
+		lack []string // anywhere in the block
+	}{
+		{
+			name: "held", word: `<span class="label label-green">Ready to use</span>`,
+			card: []string{line2 + "SIM-A 80" + nb + "GB - 20" + nb + "GB slice</p>", line3 + string(localTime(now.Add(-time.Hour))) + " to " + string(localTime(now.Add(23*time.Hour))),
+				`>Add days</button>`, "/assignments/held/release?uid="},
+			fold: []string{`<ol class="timeline"`, ">Request Lifetime</button>", "Ask for it to run with no end date.", "<dt>Pods using it</dt>"},
+			lack: []string{`<span class="timeline-name">Waiting</span>`, "Waited"},
+		},
+		{
+			name: "waited", word: `<span class="label label-green">Ready to use</span>`,
+			card: []string{line3 + string(localTime(now.Add(-time.Hour))) + " to "},
+			fold: []string{`<span class="timeline-name">Waiting</span><span class="timeline-when">Waited 2 h, started ` + string(localTime(now.Add(-time.Hour)))},
+		},
+		{
+			name: "queued", word: `<span class="label label-blue">Waiting, place 2</span>`,
+			// pool-b's model is markup in the fixture: the line escapes it.
+			card: []string{line2 + "&lt;script&gt;alert(1)&lt;/script&gt; - 20" + nb + "GB slice - Pool: Training</p>", "position 2 in the waiting list"},
+			fold: []string{`<li class="timeline-step timeline-current" aria-current="step"><span class="timeline-name">Waiting</span>`},
+		},
+		{
+			name: "kept", word: `<span class="label label-green">Ready to use</span>`,
+			card: []string{`<p class="card-note">Kept as a normal 1-day reservation (ends ` + string(localTime(now.Add(23*time.Hour))) + `). Reason: no budget &lt;b&gt;now&lt;/b&gt;. To ask again, make a new reservation.</p>`},
+			lack: []string{"alert-danger", "label-red", "efused"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			block := assignmentOf(t, body, "team-b", tt.name)
+			card, fold := cardParts(t, block)
+			title := regexp.MustCompile(`(?s)<div class="card-title">.*?</div>`).FindString(card)
+			if !strings.Contains(title, tt.word) || strings.Count(title, `class="label`) != 1 {
+				t.Errorf("line 1 is not the name and the one status word %q:\n%s", tt.word, title)
+			}
+			for _, want := range tt.card {
+				if !strings.Contains(card, want) {
+					t.Errorf("the card lacks %q:\n%s", want, card)
+				}
+			}
+			for _, want := range tt.fold {
+				if !strings.Contains(fold, want) {
+					t.Errorf("the History fold lacks %q:\n%s", want, fold)
+				}
+			}
+			for _, not := range tt.lack {
+				if strings.Contains(block, not) {
+					t.Errorf("the block carries %q:\n%s", not, block)
+				}
+			}
+		})
+	}
+}
+
+// TestRefusedNote: the grey note of a refused Lifetime says the days only
+// for whole days, the end only when it is set, the reason only when given.
+func TestRefusedNote(t *testing.T) {
+	t.Parallel()
+	const again = " To ask again, make a new reservation."
+	tests := []struct {
+		name     string
+		d        *metav1.Duration
+		ends     string
+		reason   string
+		expected string
+	}{
+		{name: "whole days", d: &metav1.Duration{Duration: 3 * day}, ends: "2026-01-04 09:00 UTC", reason: "no room",
+			expected: "Kept as a normal 3-day reservation (ends 2026-01-04 09:00 UTC). Reason: no room." + again},
+		{name: "hours", d: &metav1.Duration{Duration: 36 * time.Hour}, ends: "2026-01-04 09:00 UTC", reason: "no room",
+			expected: "Kept as a normal reservation (ends 2026-01-04 09:00 UTC). Reason: no room." + again},
+		{name: "no end yet, no reason", d: nil, expected: "Kept as a normal reservation." + again},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := refusedNote(tt.d, tt.ends, tt.reason); got != tt.expected {
+				t.Errorf("refusedNote = %q, want %q", got, tt.expected)
+			}
+		})
+	}
+}
+
+// TestCardWhenReleasedBeforeHeld (review L1 of F9 PR 2): a request released
+// before it ever held its GPU reads "Requested <date>" on line 3, never
+// "From <date>", which would say it held one.
+func TestCardWhenReleasedBeforeHeld(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	now := s.clk.Now()
+	ga := reservedAssignment("team-b", "cancelled", now.Add(-time.Hour), now.Add(23*time.Hour))
+	ga.Status = v1alpha1.GPUReservationStatus{Phase: v1alpha1.PhaseReleasing}
+	s.kube.put(ga)
+	card, _ := cardParts(t, assignmentOf(t, namespacesBody(t, s), "team-b", "cancelled"))
+	if want := `<p class="card-when">Requested ` + string(localTime(now.Add(-time.Hour))) + `</p>`; !strings.Contains(card, want) {
+		t.Errorf("line 3 is not %s:\n%s", want, card)
 	}
 }

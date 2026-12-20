@@ -51,15 +51,16 @@ func fillPoolB(s testServer, waiting int) {
 	}
 }
 
-// TestNamespacesShowsWaitingPlace: My namespaces shows a reservation on a
-// waiting list with the chip Waiting and one facts line with its place,
-// best effort, and that its time runs; the API carries status.waiting.
+// TestNamespacesShowsWaitingPlace: My reservations shows a reservation on a
+// waiting list with the chip "Waiting, place 2" (F15 a) and one facts line
+// with its place, best effort, and that its time runs; the API carries
+// status.waiting.
 func TestNamespacesShowsWaitingPlace(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
 	s.kube.put(waitingAssignment(s, "queued-up", 2, 3))
 	card := cardOf(t, namespacesBody(t, s), "team-b")
-	if !strings.Contains(card, `<span class="status status-in-progress"><span class="label label-blue">Waiting</span>`) {
+	if !strings.Contains(card, `<span class="status status-in-progress"><span class="label label-blue">Waiting, place 2</span>`) {
 		t.Errorf("no Waiting chip:\n%s", textOf(card))
 	}
 	if want := "No free 20 GB slice; your reservation waits for one: position 2 in the waiting list (best effort); its time runs while it waits."; !strings.Contains(textOf(card), want) {
@@ -142,13 +143,14 @@ func TestAssignJoinsWaitingList(t *testing.T) {
 	body := textOf(mainContent(s.do("GET", "/assign?namespace=team-b&pool=pool-b", "alice").Body.String()))
 	// Decision 42: the hint says who waits ahead, never "0 waiting" beside
 	// "position 1 of 1".
-	if want := "20 GB: all in use. 2 waiting ahead of you: a request joins the waiting list (best effort); your reservation's time runs while it waits."; !strings.Contains(body, want) {
+	// The one list names the pool of each note (F9 PR 3).
+	if want := "20 GB on <script>alert(1)</script> 80 GB: all in use. 2 waiting ahead of you: a request joins the waiting list (best effort); your reservation's time runs while it waits."; !strings.Contains(body, want) {
 		t.Errorf("the form lacks %q:\n%s", want, body)
 	}
 	alone := newTestServer(t)
 	fillPoolB(alone, 0)
 	if body := textOf(mainContent(alone.do("GET", "/assign?namespace=team-b&pool=pool-b", "alice").Body.String())); !strings.Contains(body,
-		"20 GB: all in use. Nobody is waiting: a request would be first in the waiting list (best effort); your reservation's time runs while it waits.") || strings.Contains(body, "0 waiting") {
+		"20 GB on <script>alert(1)</script> 80 GB: all in use. Nobody is waiting: a request would be first in the waiting list (best effort); your reservation's time runs while it waits.") || strings.Contains(body, "0 waiting") {
 		t.Errorf("the form of a size nobody waits for:\n%s", body)
 	}
 	rec := s.postForm(t, routeAssign, "alice", daysForm("team-b", "pool-b", "20Gi", "1"), true)
@@ -174,7 +176,7 @@ func TestAssignWholeCardsJoinWaitingList(t *testing.T) {
 	s.invr.assignments = append(s.invr.assignments, assignment("held", "pool-a", "node-a", "card-0-full", v1alpha1.PhaseReserved))
 	s.invr.mu.Unlock()
 	body := textOf(mainContent(s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()))
-	if want := "1 free together on one node now; more join the waiting list (0 waiting, best effort); your reservation's time runs while you wait."; !strings.Contains(body, want) {
+	if want := "SIM-A 80 GB: 1 free together on one node now; more join the waiting list (0 waiting, best effort); your reservation's time runs while you wait."; !strings.Contains(body, want) {
 		t.Errorf("the cards note lacks %q:\n%s", want, body)
 	}
 	rec := s.postForm(t, routeAssign, "alice", cardsForm("team-b", "pool-a", "2", "1h"), true)
@@ -221,14 +223,15 @@ func TestAssignJoinBoundedByQuota(t *testing.T) {
 }
 
 // TestAssignFullAndOffPoolRefused: a pool both full and switched off is
-// refused in its own words; nothing is created, nothing joins a list.
+// refused in its own words; nothing is created, nothing joins a list (the
+// refusal says nothing of one; the one list shown again may, for another pool).
 func TestAssignFullAndOffPoolRefused(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
 	fillPoolB(s, 1)
 	s.invr.gpuPools = []v1alpha1.GPUPool{gpuPool("pool-a", true, "20Gi", "80Gi"), gpuPool("pool-b", false, "20Gi")}
 	rec := s.postForm(t, routeAssign, "alice", daysForm("team-b", "pool-b", "20Gi", "1"), true)
-	if rec.Code == http.StatusSeeOther || len(s.kube.created) != 0 || strings.Contains(textOf(mainContent(rec.Body.String())), "waiting list") {
+	if rec.Code == http.StatusSeeOther || len(s.kube.created) != 0 || strings.Contains(assignAlert(rec.Body.String()), "waiting list") {
 		t.Errorf("a full pool switched off: %d (created %d) %s", rec.Code, len(s.kube.created), textOf(mainContent(rec.Body.String())))
 	}
 }
