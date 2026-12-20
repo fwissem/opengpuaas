@@ -448,6 +448,13 @@ esac
   { echo "=== apply"; printf '%s\n' "$in"; } >> "$STUB_DIR/applied"; exit 0 ;;
 esac
 `
+	// The CRD apply fails for a reason that says nothing about the CRD.
+	widgetConflict = `case "$1 $2" in
+"apply -f") in="$(cat)"; case "$in" in *"name: widgets.test.opengpuaas.io"*)
+  echo 'Error from server (Conflict): error when applying patch: Operation cannot be fulfilled on customresourcedefinitions.apiextensions.k8s.io "widgets.test.opengpuaas.io": the object has been modified' >&2; exit 1 ;; esac
+  { echo "=== apply"; printf '%s\n' "$in"; } >> "$STUB_DIR/applied"; exit 0 ;;
+esac
+`
 	// The API server answers no more once it refused a shadow.
 	apiDownAfterRefusal = `[ -e "$STUB_DIR/refused" ] && case "$*" in "get validatingadmissionpolicy -l"*) echo 'Unable to connect to the server: dial tcp: connection refused' >&2; exit 1 ;; esac
 `
@@ -661,6 +668,16 @@ func TestInstallTypecheckOnly(t *testing.T) {
 		{
 			name: "CRD refused", stub: widgetMissing + widgetRefused + cleanCluster, args: []string{extraOverlay}, code: 1,
 			last: "TYPECHECK RESULT=failed CRDS=widgets.test.opengpuaas.io",
+		},
+		{
+			// Review r262-2 N-b: a CRD apply that fails without "is invalid" is no verdict.
+			name: "CRD apply error", stub: widgetMissing + widgetConflict + cleanCluster, args: []string{extraOverlay}, code: 3,
+			last: "TYPECHECK RESULT=noresult WHY=apply-error",
+			check: func(t *testing.T, r installRun) {
+				if len(r.applies) != 0 {
+					t.Errorf("applied %v after the CRD apply failed", r.applies)
+				}
+			},
 		},
 		{
 			// Review N3: an overlay the checks refuse is not a verdict on its policies.

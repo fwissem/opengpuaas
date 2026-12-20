@@ -45,7 +45,10 @@
 #   --apply-crd         with --typecheck-only: update the CRDs that would
 #                       change (the first step of an upgrade), then wait up
 #                       to 60 s until oc explain serves every field of the
-#                       stored version's spec and status, as after a create
+#                       stored version's spec and status, as after a create.
+#                       The running controller, portal and bound policies
+#                       keep their old version until install.sh runs: use it
+#                       on a lab or gate, or right before an install
 #
 # Needs only oc, logged in as a cluster administrator (the install creates
 # cluster-scoped objects).
@@ -157,7 +160,7 @@ fail_with() {
 csv() { printf '%s' "$*" | tr ' ' ','; }
 if [ "$typecheck_only" -eq 1 ]; then
   if [ "$apply_crd" -eq 1 ]; then
-    echo "--typecheck-only: pass 1 of step 1 only, without the preflight. It creates the overlay's missing CustomResourceDefinitions and updates those that differ (--apply-crd); no real policy, binding, Deployment, administrator or secret is written."
+    echo "--typecheck-only: pass 1 of step 1 only, without the preflight. It creates the overlay's missing CustomResourceDefinitions and updates those that differ (--apply-crd); no real policy, binding, Deployment, administrator or secret is written. The running controller, portal and bound policies keep their old version until install.sh runs: use it on a lab or gate, or right before an install."
   else
     echo "--typecheck-only: pass 1 of step 1 only, without the preflight. It creates the overlay's missing CustomResourceDefinitions and stops, changing nothing, if one would change (--apply-crd updates it); no real policy, binding, Deployment, administrator or secret is written."
   fi
@@ -608,8 +611,6 @@ explain_paths() {
 # post-install TestPoliciesTypeChecked as the backstop; upgrade to a direct
 # read of the type checker's schema if a gate shows one of them.
 crd_written=""
-# The schema of each CRD written here, read before anything is written.
-declare -A crd_want=()
 if [ "$typecheck_only" -eq 1 ]; then
   show "oc get validatingadmissionpolicy -l $shadow_label=true -o name   (--typecheck-only: does the API server answer?)"
   if [ "$print_only" -eq 0 ] && ! api_up; then
@@ -659,7 +660,6 @@ if [ -n "$crds" ]; then
           echo "cannot read the stored version, the plural, the group or any field of spec and status of the CustomResourceDefinition $c in the rendered overlay (block style, as Kustomize writes it); nothing was changed." >&2
           fail_with 3 "RESULT=noresult WHY=crd-schema-unreadable"
         fi
-        crd_want[$c]="$want"
       done
       for c in $crd_written; do
         crd_doc "$c"
@@ -692,7 +692,10 @@ if [ -n "$crds" ]; then
   [ "$typecheck_only" -eq 0 ] ||
     show "oc explain <plural> --api-version=<group>/<version> --recursive   (each CRD written here: until it lists every field path of the stored version's spec and status, up to 60 s)"
   for c in $crd_written; do
-    want="${crd_want[$c]}"
+    # The same rendered document as checked before the write gives the same
+    # schema again (no associative array: bash 3 runs this script too).
+    crd_doc "$c"
+    want="$(printf '%s\n' "$one_crd" | crd_schema)"
     read -r plural group version <<<"$want"
     want_paths="$(printf '%s\n' "$want" | sed 1d)"
     i=0
