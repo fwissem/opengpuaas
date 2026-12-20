@@ -341,12 +341,22 @@ const (
 "get validatingadmissionpolicy controller-restrictions-quotas-typecheck "*) echo '1|1|{"expressionWarnings":[{}]}'; exit 0 ;;
 esac
 `
-	// The API server refuses the shadow of gpu-stack-node-writes at apply.
+	// The API server refuses the shadow of gpu-stack-node-writes at apply
+	// (the attempt is recorded: oc applies the other shadows).
 	refusedShadow = `case "$1 $2" in
-"apply -f") in="$(cat)"; case "$in" in *-typecheck*)
+"apply -f") in="$(cat)"; { echo "=== apply"; printf '%s\n' "$in"; } >> "$STUB_DIR/applied"; case "$in" in *-typecheck*)
   echo 'Error from server (Invalid): error when creating "STDIN": ValidatingAdmissionPolicy.admissionregistration.k8s.io "gpu-stack-node-writes-typecheck" is invalid: spec.validations[0].expression: Invalid value: compilation failed'  >&2
   touch "$STUB_DIR/refused"; exit 1 ;; esac
-  { echo "=== apply"; printf '%s\n' "$in"; } >> "$STUB_DIR/applied"; exit 0 ;;
+  exit 0 ;;
+esac
+`
+	// The API server fails the shadow apply for a reason that says nothing
+	// about the policy (it still answers afterwards).
+	internalErrorShadow = `case "$1 $2" in
+"apply -f") in="$(cat)"; { echo "=== apply"; printf '%s\n' "$in"; } >> "$STUB_DIR/applied"; case "$in" in *-typecheck*)
+  echo 'Error from server (InternalError): error when creating "STDIN": Internal error occurred: resource quota evaluation timed out for "gpu-stack-node-writes-typecheck"' >&2
+  exit 1 ;; esac
+  exit 0 ;;
 esac
 `
 	// The type check of controller-restrictions-quotas never arrives for
@@ -358,32 +368,35 @@ esac
 )
 
 // checkPass1Only fails the test when install.sh applied anything but
-// CustomResourceDefinitions and <name>-typecheck shadow policies, or when the
-// shadows it applied were not deleted after its last apply. The shadows are
-// applied after the deletion of leftovers, the CRDs before it.
+// CustomResourceDefinitions and <name>-typecheck shadow policies, or when,
+// having applied shadows (a refused attempt included), it did not delete them
+// by their label after its last apply.
 func checkPass1Only(t *testing.T, r installRun) {
 	t.Helper()
+	shadows := false
 	for _, objs := range r.applies {
 		for _, o := range objs {
-			if !strings.HasPrefix(o, "CustomResourceDefinition/") && (!strings.HasPrefix(o, "ValidatingAdmissionPolicy/") || !strings.HasSuffix(o, "-typecheck")) {
+			isShadow := strings.HasPrefix(o, "ValidatingAdmissionPolicy/") && strings.HasSuffix(o, "-typecheck")
+			shadows = shadows || isShadow
+			if !isShadow && !strings.HasPrefix(o, "CustomResourceDefinition/") {
 				t.Errorf("install.sh applied %s, beyond pass 1 of step 1", o)
 			}
 		}
 	}
-	lastApply, firstDelete, lastDelete := -1, -1, -1
+	if !shadows {
+		return
+	}
+	lastApply, lastDelete := -1, -1
 	for i, l := range strings.Split(r.log, "\n") {
 		if l == "apply -f -" {
 			lastApply = i
 		}
 		if strings.HasPrefix(l, "delete validatingadmissionpolicy -l opengpuaas.io/typecheck-shadow=true") {
-			if firstDelete < 0 {
-				firstDelete = i
-			}
 			lastDelete = i
 		}
 	}
-	if firstDelete >= 0 && lastApply > firstDelete && lastDelete < lastApply {
-		t.Errorf("the shadow policies were not deleted after the last apply:\n%s", r.log)
+	if lastDelete < lastApply {
+		t.Errorf("the shadow policies were not deleted by their label after the last apply:\n%s", r.log)
 	}
 }
 
@@ -405,7 +418,7 @@ func TestInstallTypeCheckStops(t *testing.T) {
 			if r.code != 1 || !strings.Contains(r.stderr, c.want) {
 				t.Errorf("exit status %d, want 1 and %q:\n%s\n%s", r.code, c.want, r.stdout, r.stderr)
 			}
-			if len(r.applies) == 0 && c.name != "refused" {
+			if len(r.applies) == 0 {
 				t.Errorf("no shadow was applied:\n%s", r.log)
 			}
 			checkPass1Only(t, r)
@@ -418,6 +431,10 @@ func TestInstallTypeCheckStops(t *testing.T) {
 const (
 	widgetMissing = `case "$*" in
 "get customresourcedefinition widgets.test.opengpuaas.io -o name") echo 'Error from server (NotFound): customresourcedefinitions.apiextensions.k8s.io "widgets.test.opengpuaas.io" not found' >&2; exit 1 ;;
+esac
+`
+	gadgetMissing = `case "$*" in
+"get customresourcedefinition gadgets.test.opengpuaas.io -o name") echo 'Error from server (NotFound): customresourcedefinitions.apiextensions.k8s.io "gadgets.test.opengpuaas.io" not found' >&2; exit 1 ;;
 esac
 `
 	widgetChanged = `case "$1 $2" in
@@ -436,16 +453,25 @@ esac
 `
 )
 
-// widgetExplain is what oc explain --recursive prints for the stored
-// version v1 of widgets.test.opengpuaas.io: with spec.node served or not
-// (status.node is served either way).
-func widgetExplain(specNode bool) string {
-	node := ""
+// widgetExplain is what oc explain widgets --api-version=test.opengpuaas.io/v1
+// --recursive prints for the stored version v1 of widgets.test.opengpuaas.io:
+// with spec.node served or not (status.node is served either way), indented
+// by unit spaces per level (2 from the OpenAPI v3 renderer, 3 from the v2
+// one). Like the real oc, it refuses <plural>.<group> with --api-version: it
+// reads the group as a field path.
+func widgetExplain(specNode bool, unit int) string {
+	fields := []string{"apiVersion\t<string>", "kind\t<string>", "metadata\t<ObjectMeta>", " name\t<string>", "spec\t<Object>"}
 	if specNode {
-		node = "    node\t<string>\n"
+		fields = append(fields, " node\t<string>")
+	}
+	fields = append(fields, " parts\t<[]Object>", "  size\t<integer> -required-", "status\t<Object>", " node\t<string>")
+	var b strings.Builder
+	for _, f := range fields {
+		depth := len(f) - len(strings.TrimLeft(f, " ")) + 1
+		b.WriteString(strings.Repeat(" ", depth*unit) + strings.TrimLeft(f, " ") + "\n")
 	}
 	return `case "$*" in
-"explain widgets.test.opengpuaas.io --api-version=test.opengpuaas.io/v1 --recursive") cat <<'EOF'
+"explain widgets --api-version=test.opengpuaas.io/v1 --recursive") cat <<'EOF'
 GROUP:      test.opengpuaas.io
 KIND:       Widget
 VERSION:    v1
@@ -453,17 +479,9 @@ VERSION:    v1
 DESCRIPTION:
     A widget.
 FIELDS:
-  apiVersion	<string>
-  kind	<string>
-  metadata	<ObjectMeta>
-    name	<string>
-  spec	<Object>
-` + node + `    parts	<[]Object>
-      size	<integer> -required-
-  status	<Object>
-    node	<string>
-EOF
+` + b.String() + `EOF
 exit 0 ;;
+"explain widgets.test.opengpuaas.io --api-version="*) echo 'error: field "test" does not exist' >&2; exit 1 ;;
 "explain "*) echo 'error: the server does not have this resource or version' >&2; exit 1 ;;
 esac
 `
@@ -483,6 +501,10 @@ func TestInstallTypecheckOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	reserved, err := filepath.Abs(filepath.Join("testdata", "overlays", "typecheck-reserved-label"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	unreadable, err := filepath.Abs(filepath.Join("testdata", "overlays", "typecheck-unreadable-crd"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -518,7 +540,15 @@ func TestInstallTypecheckOnly(t *testing.T) {
 				if strings.Contains(r.log, "explain ") {
 					t.Errorf("no CRD was written, yet the served schema was read:\n%s", r.log)
 				}
+				if strings.Contains(r.stdout, "--no-preflight given") {
+					t.Errorf("names a --no-preflight that was not given:\n%s", r.stdout)
+				}
 			},
+		},
+		{
+			// Review L1: a refusal that says nothing about the policy is no verdict.
+			name: "apply error", stub: internalErrorShadow + cleanCluster, args: []string{example}, code: 3,
+			last: "TYPECHECK RESULT=noresult WHY=apply-error",
 		},
 		{
 			name: "warning", stub: brokenQuotas + cleanCluster, args: []string{example}, code: 1,
@@ -563,7 +593,7 @@ func TestInstallTypecheckOnly(t *testing.T) {
 			},
 		},
 		{
-			name: "extra policy, CRD missing", stub: widgetMissing + widgetExplain(true) + cleanCluster, args: []string{extraOverlay}, code: 0,
+			name: "extra policy, CRD missing", stub: widgetMissing + widgetExplain(true, 2) + cleanCluster, args: []string{extraOverlay}, code: 0,
 			last: okExtra,
 			check: func(t *testing.T, r installRun) {
 				if len(r.applies) != 2 || len(r.applies[0]) != 1 || r.applies[0][0] != widget || !slices.Contains(r.applies[1], "ValidatingAdmissionPolicy/widget-policy-typecheck") {
@@ -587,20 +617,37 @@ func TestInstallTypecheckOnly(t *testing.T) {
 			},
 		},
 		{
-			name: "CRD changed, --apply-crd", stub: widgetChanged + widgetExplain(true) + cleanCluster, args: []string{"--apply-crd", extraOverlay}, code: 0,
+			name: "CRD changed, --apply-crd", stub: widgetChanged + widgetExplain(true, 2) + cleanCluster, args: []string{"--apply-crd", extraOverlay}, code: 0,
 			last: okExtra,
 			check: func(t *testing.T, r installRun) {
 				if len(r.applies) != 2 || len(r.applies[0]) != 1 || r.applies[0][0] != widget {
 					t.Errorf("want the changed CRD alone, then the shadows, got %v", r.applies)
 				}
-				if !strings.Contains(r.log, "explain widgets.test.opengpuaas.io --api-version=test.opengpuaas.io/v1 --recursive") {
+				// Review H1: the bare plural, the group in --api-version (oc reads
+				// <plural>.<group> there as a field path).
+				if !strings.Contains(r.log, "\nexplain widgets --api-version=test.opengpuaas.io/v1 --recursive\n") {
 					t.Errorf("the served schema of the stored version was not read:\n%s", r.log)
 				}
 			},
 		},
 		{
+			// Review L4: the OpenAPI v2 renderer indents 3 spaces per level.
+			name: "explain indents 3", stub: widgetMissing + widgetExplain(true, 3) + cleanCluster, args: []string{extraOverlay}, code: 0,
+			last: okExtra,
+		},
+		{
+			// Review L2 and L3: a CRD whose schema gives no path is not written.
+			name: "CRD schema unreadable", stub: gadgetMissing + cleanCluster, args: []string{filepath.ToSlash(unreadable)}, code: 3,
+			last: "TYPECHECK RESULT=noresult WHY=crd-schema-unreadable",
+			check: func(t *testing.T, r installRun) {
+				if len(r.applies) != 0 {
+					t.Errorf("wrote %v before reading its schema", r.applies)
+				}
+			},
+		},
+		{
 			// Review N1: status.node is served, spec.node (the new path) is not.
-			name: "schema never served", stub: widgetMissing + widgetExplain(false) + cleanCluster, args: []string{extraOverlay}, code: 3,
+			name: "schema never served", stub: widgetMissing + widgetExplain(false, 2) + cleanCluster, args: []string{extraOverlay}, code: 3,
 			last: "TYPECHECK RESULT=noresult WHY=schema-not-served",
 			check: func(t *testing.T, r installRun) {
 				if !strings.Contains(r.stderr, "spec.node") {
@@ -633,6 +680,15 @@ func TestInstallTypecheckOnly(t *testing.T) {
 				}
 			},
 		},
+		{
+			// Review L7: --print gives no TYPECHECK line, even when it stops.
+			name: "print, overlay refused", stub: cleanCluster, args: []string{"--print", filepath.ToSlash(reserved)}, code: 1,
+			check: func(t *testing.T, r installRun) {
+				if strings.Contains(r.stdout, "TYPECHECK") {
+					t.Errorf("--print gave a result line:\n%s", r.stdout)
+				}
+			},
+		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel() // each run has its own stub directory
@@ -650,19 +706,28 @@ func TestInstallTypecheckOnly(t *testing.T) {
 		})
 	}
 
-	// --apply-crd alone is a usage error.
-	r := runInstall(t, cleanCluster, "--apply-crd", example)
-	if r.code != 2 || !strings.Contains(r.stderr, "--apply-crd needs --typecheck-only") {
-		t.Errorf("--apply-crd alone: exit status %d, want 2 and its reason:\n%s", r.code, r.stderr)
+	// Usage errors (exit 2): --apply-crd alone, and arguments the mode would
+	// ignore (review L6), refused before oc is called.
+	for _, args := range [][]string{
+		{"--apply-crd", example},
+		{"--typecheck-only", "--admin-user", "someone", example},
+		{"--typecheck-only", "--admin-group", "some-group", example},
+		{"--typecheck-only", example, "portal.example.invalid"},
+	} {
+		r := runInstall(t, cleanCluster, args...)
+		if r.code != 2 || r.log != "" || !strings.Contains(r.stderr, "usage:") {
+			t.Errorf("%v: exit status %d, want 2 with the usage and no oc call:\n%s", args, r.code, r.stderr)
+		}
+	}
+	if r := runInstall(t, cleanCluster, "--apply-crd", example); !strings.Contains(r.stderr, "--apply-crd needs --typecheck-only") {
+		t.Errorf("--apply-crd alone does not say why:\n%s", r.stderr)
 	}
 
-	// oc not found: no result (exit 3), not a verdict on the overlay.
-	awk, err := exec.LookPath("awk")
-	if err != nil {
-		t.Fatalf("awk is needed: %v", err)
-	}
+	// oc not found: no result (exit 3), not a verdict on the overlay. PATH is
+	// an empty directory (review M2: never a real oc that could reach a
+	// cluster); nothing before the oc check runs an external command.
 	cmd, dir := scriptCmd(t, "install.sh", "", "--typecheck-only", example)
-	cmd.Env = append(cmd.Env, "PATH="+filepath.Dir(awk))
+	cmd.Env = append(cmd.Env, "PATH="+t.TempDir())
 	if r := runCmd(t, cmd, dir); r.code != 3 || r.lastLine() != "TYPECHECK RESULT=noresult WHY=oc-not-found" {
 		t.Errorf("without oc: exit status %d, last line %q, want 3 and WHY=oc-not-found:\n%s\n%s", r.code, r.lastLine(), r.stdout, r.stderr)
 	}

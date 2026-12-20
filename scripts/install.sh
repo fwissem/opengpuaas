@@ -26,12 +26,16 @@
 #                       unless --apply-crd. Meant for the install.sh route:
 #                       on an operator (OLM) install the CRDs carry other
 #                       managers' fields and always read as changed.
+#                       It takes no route host and no administrator.
 #                       Exit status: 0 clean; 1 the overlay or the API
-#                       server's verdict on it (a warning, a refused apply, an
-#                       overlay these checks refuse, a CRD that would change);
-#                       3 no verdict (oc missing, the API server not
-#                       reachable, a wait that ran out); 2 usage. The last
-#                       line of standard output is one of
+#                       server's verdict on it (a warning, an apply refused
+#                       as invalid, an overlay these checks refuse, a CRD
+#                       that would change); 3 no verdict (oc missing, the API
+#                       server not reachable, an apply failing for another
+#                       reason, a wait that ran out); 2 usage; any other
+#                       status (130, 143: interrupted, the shadows deleted)
+#                       is no result either. The last line of standard
+#                       output is one of
 #                         TYPECHECK RESULT=ok N=<policies>
 #                         TYPECHECK RESULT=failed POLICIES=<a,b> | CRDS=<a>
 #                         TYPECHECK RESULT=crd-changed CRDS=<a,b>
@@ -129,16 +133,22 @@ fi
 if [ $# -lt 1 ] || [ $# -gt 2 ] || [ ! -d "$1" ]; then
   usage
 fi
+# --typecheck-only grants nobody and reads no Route: such arguments would be
+# ignored, so they are refused.
+if [ "$typecheck_only" -eq 1 ] && { [ $# -gt 1 ] || [ "${#admin_args[@]}" -gt 0 ]; }; then
+  echo "--typecheck-only takes no route host, --admin-user or --admin-group" >&2
+  usage
+fi
 overlay="$1"
 host_arg="${2:-}"
 
 # fail_with CODE RESULT: stop the run. With --typecheck-only the last line of
-# standard output is "TYPECHECK RESULT" and the exit status CODE (1 a
-# verdict on the overlay, 3 no verdict); otherwise the exit status is 1, as
-# it always was.
+# standard output is "TYPECHECK RESULT" (not with --print, which gives no
+# result) and the exit status CODE (1 a verdict on the overlay, 3 no
+# verdict); otherwise the exit status is 1, as it always was.
 fail_with() {
   if [ "$typecheck_only" -eq 1 ]; then
-    echo "TYPECHECK $2"
+    [ "$print_only" -eq 1 ] || echo "TYPECHECK $2"
     exit "$1"
   fi
   exit 1
@@ -147,9 +157,9 @@ fail_with() {
 csv() { printf '%s' "$*" | tr ' ' ','; }
 if [ "$typecheck_only" -eq 1 ]; then
   if [ "$apply_crd" -eq 1 ]; then
-    echo "--typecheck-only: pass 1 of step 1 only. It creates the overlay's missing CustomResourceDefinitions and updates those that differ (--apply-crd); no real policy, binding, Deployment, administrator or secret is written."
+    echo "--typecheck-only: pass 1 of step 1 only, without the preflight. It creates the overlay's missing CustomResourceDefinitions and updates those that differ (--apply-crd); no real policy, binding, Deployment, administrator or secret is written."
   else
-    echo "--typecheck-only: pass 1 of step 1 only. It creates the overlay's missing CustomResourceDefinitions and stops, changing nothing, if one would change (--apply-crd updates it); no real policy, binding, Deployment, administrator or secret is written."
+    echo "--typecheck-only: pass 1 of step 1 only, without the preflight. It creates the overlay's missing CustomResourceDefinitions and stops, changing nothing, if one would change (--apply-crd updates it); no real policy, binding, Deployment, administrator or secret is written."
   fi
 fi
 
@@ -188,7 +198,9 @@ monitoring="$(printf '%s\n' "$rendered" | awk '/^---$/ {k=0} /^kind: Namespace$/
 
 # 0. The preflight (decision 64).
 preflight="$(dirname "$0")/preflight.sh"
-if [ "$no_preflight" -eq 1 ]; then
+if [ "$typecheck_only" -eq 1 ]; then
+  : # said on the mode's first line
+elif [ "$no_preflight" -eq 1 ]; then
   echo "--no-preflight given: the preflight is not run."
 elif [ "$print_only" -eq 1 ]; then
   show "$preflight --skip-pull-check $overlay   (stop on any FAIL)"
@@ -561,13 +573,15 @@ crd_schema() {
     }'
 }
 # explain_paths reads oc explain --recursive and prints the path of every
-# field under spec and status (two spaces of indent per level).
+# field under spec and status. The indent of the first field is one level:
+# 2 spaces from the OpenAPI v3 renderer, 3 from the v2 one.
 explain_paths() {
   tr -d '\r' | awk '
     /^FIELDS:/ { f = 1; next }
     f && /^ +[^ \t]+[ \t]+</ {
       match($0, /^ */)
-      d = int(RLENGTH / 2)
+      if (unit == 0) unit = RLENGTH
+      d = int(RLENGTH / unit)
       name = substr($0, RLENGTH + 1)
       sub(/[ \t].*/, "", name)
       p[d] = name
@@ -583,11 +597,19 @@ explain_paths() {
 # server-side dry run) finds that it would change; it never updates one
 # unasked. After such a write the type checker can still lag behind the new
 # schema, which the API server publishes after Established: it waits until
-# oc explain serves every field path of the stored version's spec and status
-# (shortcut: oc explain reads the OpenAPI the API server answering it
+# oc explain serves every field path of the stored version's spec and status.
+# shortcut: oc explain reads the OpenAPI the API server answering it
 # publishes, which on a cluster with several API servers may be ahead of the
-# one that type-checks; a lag there fails closed, as no result or a warning).
+# one that type-checks; it compares paths, not types, so a field whose type
+# changes is taken as served at once; and it names the resource by its bare
+# plural with the group in --api-version (oc reads <plural>.<group> there as
+# a field path), so a plural two API groups serve may resolve to the other
+# group's. Each fails closed (a warning or no result) or leaves the
+# post-install TestPoliciesTypeChecked as the backstop; upgrade to a direct
+# read of the type checker's schema if a gate shows one of them.
 crd_written=""
+# The schema of each CRD written here, read before anything is written.
+declare -A crd_want=()
 if [ "$typecheck_only" -eq 1 ]; then
   show "oc get validatingadmissionpolicy -l $shadow_label=true -o name   (--typecheck-only: does the API server answer?)"
   if [ "$print_only" -eq 0 ] && ! api_up; then
@@ -627,10 +649,33 @@ if [ -n "$crds" ]; then
         fail_with 1 "RESULT=crd-changed CRDS=$(csv $crd_changed)"
       fi
       crd_written="$crd_written$crd_changed"
+      # The stored version, plural, group and field paths of each, before
+      # anything is written; a schema with no field path to wait for is
+      # refused (a form crd_schema does not read gives none).
       for c in $crd_written; do
         crd_doc "$c"
-        printf '%s\n' "$one_crd" | oc apply -f - ||
-          { echo "the API server refused the CustomResourceDefinition $c (above); no policy or binding was touched." >&2; verdict 1 "RESULT=failed CRDS=$c"; }
+        want="$(printf '%s\n' "$one_crd" | crd_schema)" || want=""
+        if [ "$(printf '%s\n' "$want" | sed 1d | grep -c .)" -eq 0 ]; then
+          echo "cannot read the stored version, the plural, the group or any field of spec and status of the CustomResourceDefinition $c in the rendered overlay (block style, as Kustomize writes it); nothing was changed." >&2
+          fail_with 3 "RESULT=noresult WHY=crd-schema-unreadable"
+        fi
+        crd_want[$c]="$want"
+      done
+      for c in $crd_written; do
+        crd_doc "$c"
+        { apply_err="$(printf '%s\n' "$one_crd" | oc apply -f - 2>&1 >&3)"; apply_status=$?; } 3>&1
+        [ -z "$apply_err" ] || printf '%s\n' "$apply_err" >&2
+        [ "$apply_status" -eq 0 ] && continue
+        # Only "is invalid" is the API server's verdict on the CRD; any other
+        # failure (a conflict, a timeout, a refused right) gives no result.
+        case "$apply_err" in
+          *"is invalid"*)
+            echo "the API server refused the CustomResourceDefinition $c (above); no policy or binding was touched." >&2
+            verdict 1 "RESULT=failed CRDS=$c"
+            ;;
+        esac
+        echo "could not apply the CustomResourceDefinition $c (above), for a reason that is not about its content; no policy or binding was touched." >&2
+        fail_with 3 "RESULT=noresult WHY=apply-error"
       done
     fi
   else
@@ -645,26 +690,22 @@ if [ -n "$crds" ]; then
       { echo "the CustomResourceDefinition $c is not Established after 60 s. $after_crd Run again." >&2; fail_with 3 "RESULT=noresult WHY=crd-not-established"; }
   done
   [ "$typecheck_only" -eq 0 ] ||
-    show "oc explain <plural>.<group> --api-version=<group>/<version> --recursive   (each CRD written here: until it lists every field path of the stored version's spec and status, up to 60 s)"
+    show "oc explain <plural> --api-version=<group>/<version> --recursive   (each CRD written here: until it lists every field path of the stored version's spec and status, up to 60 s)"
   for c in $crd_written; do
-    crd_doc "$c"
-    if ! want="$(printf '%s\n' "$one_crd" | crd_schema)"; then
-      echo "cannot read the stored version, the plural and the group of the CustomResourceDefinition $c in the rendered overlay. $after_crd" >&2
-      fail_with 3 "RESULT=noresult WHY=crd-schema-unreadable"
-    fi
+    want="${crd_want[$c]}"
     read -r plural group version <<<"$want"
     want_paths="$(printf '%s\n' "$want" | sed 1d)"
     i=0
     while :; do
       unserved="(oc explain failed)"
-      if served="$(oc explain "$plural.$group" --api-version="$group/$version" --recursive 2>/dev/null)"; then
+      if served="$(oc explain "$plural" --api-version="$group/$version" --recursive 2>/dev/null)"; then
         unserved="$( { printf '%s\n' "$served" | explain_paths; echo "=="; printf '%s\n' "$want_paths"; } |
           awk '/^==$/ {e = 1; next} !e {s[$0] = 1; next} $0 != "" && !($0 in s)')"
         [ -z "$unserved" ] && break
       fi
       i=$((i + 1))
       if [ "$i" -ge 30 ]; then
-        echo "the API server does not serve the new schema of the CustomResourceDefinition $c after 60 s: oc explain $plural.$group --api-version=$group/$version --recursive lacks $(printf '%s\n' "$unserved" | head -n 5 | tr '\n' ' ')(the type check would not see it). $after_crd Run again." >&2
+        echo "the API server does not serve the new schema of the CustomResourceDefinition $c after 60 s: oc explain $plural --api-version=$group/$version --recursive lacks $(printf '%s\n' "$unserved" | head -n 5 | tr '\n' ' ')(the type check would not see it). $after_crd Run again." >&2
         fail_with 3 "RESULT=noresult WHY=schema-not-served"
       fi
       sleep 2
@@ -680,13 +721,18 @@ show "oc kustomize $overlay | <only the ValidatingAdmissionPolicy documents, eac
 if [ "$print_only" -eq 0 ]; then
   # Set before the apply: a run interrupted during it deletes what it wrote.
   shadows_applied=1
-  # oc's errors are kept to name the shadows the API server refused.
+  # oc's errors are kept to name the shadows the API server refused: only an
+  # "is invalid" line is its verdict on a policy.
   { apply_err="$(printf '%s\n' "$shadow_stream" | oc apply -f - 2>&1 >&3)"; apply_status=$?; } 3>&1
   [ -z "$apply_err" ] || printf '%s\n' "$apply_err" >&2
   if [ "$apply_status" -ne 0 ]; then
     remove_shadows
+    refused="$(printf '%s\n' "$apply_err" | grep 'is invalid' | grep -o '"[^"]*-typecheck"' | tr -d '"' | sed 's/-typecheck$//' | sort -u)"
+    if [ "$typecheck_only" -eq 1 ] && [ -z "$refused" ]; then
+      echo "could not apply the shadow policies (above), for a reason that is not about their content; the shadow copies were deleted. $after_crd Run again." >&2
+      fail_with 3 "RESULT=noresult WHY=apply-error"
+    fi
     echo "the API server refused a policy (above, under its <name>-typecheck shadow name: an expression that does not parse, or a literal of the wrong type). $after_crd Fix the overlay and run again." >&2
-    refused="$(printf '%s\n' "$apply_err" | grep -o '"[^"]*-typecheck"' | tr -d '"' | sed 's/-typecheck$//' | sort -u)"
     # shellcheck disable=SC2086 # a list of names, split on purpose
     verdict 1 "RESULT=failed POLICIES=$(csv ${refused:-unknown})"
   fi
