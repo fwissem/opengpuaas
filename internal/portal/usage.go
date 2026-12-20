@@ -48,12 +48,16 @@ type UsageView struct {
 	// its GPU is used; set only while that release is scheduled.
 	ReleaseAt *time.Time `json:"releaseAt,omitempty"`
 
-	// For My reservations: the lines under the row, the idle or unknown label
-	// (LabelClass its colour), the release warning and the Lifetime note.
-	Figures, Use, Activity string `json:"-"`
-	Label, LabelClass      string `json:"-"`
-	Banner, ReleaseIn      string `json:"-"`
-	Note                   string `json:"-"`
+	// For My reservations (F9 wording: numbers in chips): Figures the chips
+	// of the reserved size and the peak, Hint the line after them (a smaller
+	// slice that would fit, or no GPU use yet), Use the chips of the GPU use;
+	// Activity the last activity, the idle or unknown label (LabelClass its
+	// colour), the release warning and the Lifetime note.
+	Figures, Use      []string `json:"-"`
+	Hint, Activity    string   `json:"-"`
+	Label, LabelClass string   `json:"-"`
+	Banner, ReleaseIn string   `json:"-"`
+	Note              string   `json:"-"`
 	// For the Admin table's Usage cell and detail panel: the state's words
 	// ("Active", "Idle since", "Release at", "Unknown since", "Not
 	// measured"), its time when it has one, its colour and a note.
@@ -121,7 +125,7 @@ func usageOf(a *v1alpha1.GPUReservation, v *AssignmentView, now time.Time) *Usag
 // portal cannot tell a failing source from one that returns no reading, so
 // it says what it knows (round 5).
 func sourceDownText(t time.Time) string {
-	return "No usage reading for any device since " + t.Format(timeFormat) + "; while usage cannot be measured, nothing is flagged or released."
+	return "No usage reading since " + t.Format(timeFormat) + ". Nothing is released meanwhile."
 }
 
 // sayActivitySourceDown replaces, on every reservation of views whose usage
@@ -165,24 +169,25 @@ func (u *UsageView) figures(a *v1alpha1.GPUReservation, st *v1alpha1.GPUReservat
 	hint := a.Spec.Memory != nil && active && st.SuggestedSize != nil
 	// The peak shows whenever it is known: memory held without compute is
 	// not activity (O3), so only the hint waits for activity (O9).
-	u.Figures = "Reserved " + reserved
+	u.Figures = []string{"Reserved " + reserved}
 	if st.PeakMemory != nil {
 		peak := pools.MemoryLabel(*st.PeakMemory)
-		u.Figures += ", peak " + peak
+		chip := "Peak " + peak
 		u.PeakOfReserved = peak + " / " + reserved
 		if a.Spec.Memory == nil {
-			u.Figures += " across the cards"
+			chip += " across the cards"
 		}
+		u.Figures = append(u.Figures, chip)
 	}
-	if !active {
-		u.Figures += ", no GPU activity yet"
-	}
-	if hint {
-		u.Figures += ": a " + pools.MemoryLabel(*st.SuggestedSize) + " slice would fit"
+	switch {
+	case !active:
+		u.Hint = "No GPU use yet."
+	case hint:
+		u.Hint = "A " + pools.MemoryLabel(*st.SuggestedSize) + " slice would fit."
 	}
 	if st.PeakGPUPercent != nil && st.AverageGPUPercent != nil {
 		peak, avg := strconv.Itoa(int(*st.PeakGPUPercent)), strconv.Itoa(int(*st.AverageGPUPercent))
-		u.Use = "GPU use: peak " + peak + " %, average " + avg + " %"
+		u.Use = []string{"Peak use " + peak + " %", "Average use " + avg + " %"}
 		u.UseShort = avg + " % / " + peak + " %"
 	}
 	switch {
@@ -242,12 +247,12 @@ func (u *UsageView) state(lifetime, ended bool, now time.Time) {
 		return
 	}
 	u.ReleaseIn = spanText(u.ReleaseAt.Sub(now))
-	since := "No GPU activity."
+	since := "No GPU use."
 	if u.IdleSince != nil {
-		since = "No GPU activity since " + u.IdleSince.Format(timeFormat) + "."
+		since = "No GPU use since " + u.IdleSince.Format(timeFormat) + "."
 	}
-	u.Banner = since + " This reservation will be released at " + u.ReleaseAt.Format(timeFormat) +
-		" (in " + u.ReleaseIn + ") unless its GPU is used. You can reserve again afterwards."
+	// The time left is the chip "In <d>" after it (F9 wording M5).
+	u.Banner = since + " Your reservation will be released at " + u.ReleaseAt.Format(timeFormat) + " unless a pod uses the GPU."
 	u.StateNote = u.Label + ", in " + u.ReleaseIn
 	u.StateWord, u.StateAt, u.StateClass = "Release at", u.ReleaseAt, "label-red"
 }
@@ -473,8 +478,7 @@ func expectedRelease(a *AssignmentView, idle usage.Settings, known bool) {
 	if !known || !idle.Release || a.Lifetime || a.Expired || a.Deleting || u == nil || u.State != usageIdle || u.ReleaseAt != nil || u.IdleSince == nil || u.Note != "" {
 		return
 	}
-	u.Note = "Release expected at " + u.IdleSince.Add(idle.Delay()).Format(timeFormat) + " unless its GPU is used; the date is confirmed " +
-		formatDuration(idle.Lead()) + " before."
+	u.Note = "Release expected at " + u.IdleSince.Add(idle.Delay()).Format(timeFormat) + " unless the GPU is used."
 }
 
 // idleSettings reads the idle settings from the policy parameters as the

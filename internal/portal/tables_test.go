@@ -74,8 +74,8 @@ func TestTableHeaders(t *testing.T) {
 	want := map[string][][]string{
 		// The Inventory has no table (decision 37): a line and a bar per card.
 		"alice /inventory": nil,
-		"alice /namespaces": {{"GPU type", "Access", "Team used", "Limit", "Remaining", "Lifetime: used of limit"},
-			{"Name", "GPU type and slice", "From", "To", "Ended"}},
+		"alice /namespaces": {{"Pool", "Team used", "Limit", "Left", "Lifetime used", "Lifetime limit"},
+			{"Name", "GPU", "From", "To", "Ended"}},
 		"alice /billing": {append([]string{"Namespace"}, figures...)},
 		"root /admin": {
 			requests,

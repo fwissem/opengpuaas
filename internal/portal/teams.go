@@ -81,7 +81,7 @@ func accessWithdrawn(ga *v1alpha1.GPUReservation, current string) string {
 	}
 	switch c.Reason {
 	case v1alpha1.ReasonNoTeamLabel:
-		return "no team label"
+		return "the namespace has no team" // F9 wording M39: no label key
 	case v1alpha1.ReasonTeamChanged:
 		if current == "" || current == ga.Status.Team {
 			return "moved from team " + ga.Status.Team + " to another team"

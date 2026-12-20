@@ -106,9 +106,18 @@ func TestInventoryPageReadableNames(t *testing.T) {
 		"<h2>SIM-A 80"+nb+"GB</h2>",
 		"<h2>&lt;script&gt;alert(1)&lt;/script&gt; 80"+nb+"GB</h2>",
 		"<strong>Card 1</strong>", "<strong>Card 2</strong>",
-		// The raw names stay in the page, inside a details element.
-		"<summary>Driver and raw names</summary>", "<code>SIM-A-80GB</code>", "<code>GPU-0</code>", "<code>GPU-1</code>",
+		// The versions stay in a details element (F9 wording F19).
+		"<summary>Driver and CUDA versions</summary>",
 	)
+	// The raw names and the MIG mode are an administrator's only (F15 c, Q2).
+	for _, raw := range []string{"<code>SIM-A-80GB</code>", "<code>GPU-0</code>", "<code>GPU-1</code>", "MIG"} {
+		if strings.Contains(mainContent(body), raw) {
+			t.Errorf("a user's inventory page shows %q", raw)
+		}
+	}
+	admin := newAdminServer(t).do("GET", "/inventory", "root").Body.String()
+	containsAll(t, "an administrator's inventory page", admin,
+		"<summary>Driver and CUDA versions</summary>", "<dt>MIG mode</dt>", "<code>SIM-A-80GB</code>", "<code>GPU-0</code>", "<code>GPU-1</code>")
 	// The journeys find a pool's section by its identity, an attribute the
 	// page does not show (U-full-pool).
 	containsAll(t, "the inventory page", body, `<div class="card-title" id="pool-pool-a">`, `<div class="card-title" id="pool-pool-b">`)

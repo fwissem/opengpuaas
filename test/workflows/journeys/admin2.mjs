@@ -241,7 +241,7 @@ export const journeys = [
       for (const title of ['Capacity and idle memory', 'GB-hours this month', 'Demand', 'Reservations started and ended']) {
         w.check((await page.getByRole('heading', { name: title }).count()) === 1, `no card "${title}"`);
       }
-      await w.see(page.getByRole('heading', { name: /Consumption and cost/ }), 'all teams', 'the report heading');
+      await w.see(page.getByRole('heading', { name: /Usage and cost/ }), 'all teams', 'the report heading');
       w.check(/UTC/.test(await page.locator('main').innerText()), 'the charts do not say UTC');
       await w.click(page.getByRole('button', { name: 'Show report' }), 'Show report');
       await w.act('Export CSV', () => page.getByRole('link', { name: 'Export CSV' }).click(), { scan: false });

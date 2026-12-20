@@ -11,7 +11,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
 	"github.com/fwissem/opengpuaas/internal/auth"
-	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
 // wantRefusalPage checks that rec is the message page of a refusal: code,
@@ -96,7 +95,7 @@ func TestRefusalPages(t *testing.T) {
 			req: func(t *testing.T, s testServer) *httptest.ResponseRecorder {
 				return s.postForm(t, routeAssign, "alice", assignForm("other", "pool-a", "20Gi", "1h", ""), true)
 			}},
-		{name: "assign: namespace gone", code: 403, text: textNoTeam("other", teams.DefaultTeamKey), back: "/assign?namespace=other",
+		{name: "assign: namespace gone", code: 403, text: textNoTeam("other"), back: "/assign?namespace=other",
 			setup: func(s testServer) { delete(s.kube.namespaces, "other") },
 			req: func(t *testing.T, s testServer) *httptest.ResponseRecorder {
 				return s.postForm(t, routeAssign, "alice", assignForm("other", "pool-a", "20Gi", "1h", ""), true)
@@ -178,7 +177,7 @@ func TestRefusalPages(t *testing.T) {
 			req: func(t *testing.T, s testServer) *httptest.ResponseRecorder {
 				return s.postForm(t, "/namespaces/team-b/assignments/gpu-x/release", "alice", releaseForm(s.kube.get("team-b", "gpu-x")), true)
 			}},
-		{name: "renew: no team any more", code: 403, text: textNoTeam("team-b", teams.DefaultTeamKey), back: routeNamespacesPage,
+		{name: "renew: no team any more", code: 403, text: textNoTeam("team-b"), back: routeNamespacesPage,
 			setup: func(s testServer) {
 				idleAssignment(s, "team-b", "gpu-x")
 				s.kube.namespaces["team-b"].Labels = nil
@@ -218,11 +217,11 @@ func TestRefusalPages(t *testing.T) {
 			req: func(t *testing.T, s testServer) *httptest.ResponseRecorder {
 				return s.postForm(t, routeSignOut, "alice", nil, false, "Referer", testPublicURL+"/inventory")
 			}},
-		{name: "page: method not taken", code: 405, text: "This address does not take that kind of request.", back: "/namespaces?x=1",
+		{name: "page: method not taken", code: 405, text: "This link does not work that way. Go back and use the page's buttons.", back: "/namespaces?x=1",
 			req: func(_ *testing.T, s testServer) *httptest.ResponseRecorder {
 				return s.do(http.MethodPut, "/inventory", "alice", "Referer", testPublicURL+"/namespaces?x=1")
 			}},
-		{name: "page: Referer of another site is no way back", code: 405, text: "This address does not take that kind of request.", back: "/",
+		{name: "page: Referer of another site is no way back", code: 405, text: "This link does not work that way.", back: "/",
 			req: func(_ *testing.T, s testServer) *httptest.ResponseRecorder {
 				return s.do(http.MethodPut, "/inventory", "alice", "Referer", "https://evil.example.com/namespaces")
 			}},
@@ -405,7 +404,7 @@ func TestRefusalHelpers(t *testing.T) {
 		{"write failed", func(w http.ResponseWriter, r *http.Request) {
 			s.srv.refuseWriteFailed(w, r, "the quota could not be written", apierrors.NewServiceUnavailable("down"))
 		}, 502, "The change could not be made: the cluster's API is not available.", "the quota could not be written\n"},
-		{"no team", func(w http.ResponseWriter, r *http.Request) { s.srv.refuseNoTeam(w, r, "team-x", "k") }, 403, textNoTeam("team-x", "k"), "forbidden\n"},
+		{"no team", func(w http.ResponseWriter, r *http.Request) { s.srv.refuseNoTeam(w, r, "team-x") }, 403, textNoTeam("team-x"), "forbidden\n"},
 		{"team off", func(w http.ResponseWriter, r *http.Request) { s.srv.refuseTeamDisabled(w, r, "vision") }, 403, textTeamDisabled("vision"), "forbidden\n"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

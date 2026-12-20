@@ -269,11 +269,11 @@ func (h *historyReads) draw(i int, a *AssignmentView, ga *v1alpha1.GPUReservatio
 		c.Power = power.HTML()
 		cols = append(cols, charts.Column{Name: "GPU power draw", Unit: "W", Values: series.PowerWatts})
 	}
-	note := "One row per span of equal readings, in slots of " + spanText(step)
+	note := "One row per run of equal readings, every " + spanText(step)
 	if h.rng == range24h && !hourlyBefore.IsZero() {
-		note += " (hourly figures before " + hourlyBefore.UTC().Format(timeFormat) + ")"
+		note += " (hourly before " + hourlyBefore.UTC().Format(timeFormat) + ")"
 	}
-	note += "; – is no reading."
+	note += ". A dash means no reading."
 	for _, m := range cms {
 		note += " " + m.word + " at " + m.At.UTC().Format(timeFormat) + "."
 	}
@@ -465,7 +465,7 @@ func (h *historyReads) empty(ga *v1alpha1.GPUReservation, spec *v1alpha1.GPUUsag
 			wait = 2 * v1alpha1.HistoryCoarseStep
 		}
 		if h.now.Sub(reservedSince(ga)) > wait {
-			return "Nothing has been measured yet; while usage cannot be measured, nothing is flagged or released."
+			return "Nothing measured yet. Nothing is released meanwhile."
 		}
 		return "No measurements yet. The first is expected within " + spanText(wait) + "."
 	}

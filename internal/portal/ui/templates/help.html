@@ -7,7 +7,6 @@
 </div>
 <section class="card guide">
 {{.Guide.Body}}
-{{with .Help}}{{if .DocsURL}}<p><a href="{{.DocsURL}}">The same guide on the documentation site</a></p>
-{{else}}<p class="muted">This page is <code>docs/user-guide.md</code> of the release.</p>{{end}}{{end}}
+{{with .Help}}{{if .DocsURL}}<p><a href="{{.DocsURL}}">The same guide on the documentation site</a></p>{{end}}{{end}}
 </section>
 {{end}}

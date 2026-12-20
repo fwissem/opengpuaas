@@ -55,16 +55,17 @@ func TestPortalWaitingList(t *testing.T) {
 	var waiters []*v1alpha1.GPUReservation
 	for i, name := range []string{"e2e-wl-1", "e2e-wl-2"} {
 		// The page says sizes in GB (decision 37); textOfHTML reads its
-		// no-break space as a space. Who waits ahead, in the words of
-		// decision 42: nobody, then one. The one list names the pool of the
-		// note (F9 PR 3): "40 GB on <its title>: all in use. ...".
-		tail := ": all in use. Nobody is waiting: a request would be first in the waiting list (best effort); your reservation's time runs while it waits."
+		// no-break space as a space. Who waits, in the words of decision 42:
+		// nobody, then one, on the row of the size (F9 wording R9); the wait
+		// is said once under the list. Whether the time runs meanwhile
+		// follows the cluster's setting (Q3): not checked here.
+		tail := " - 40 GB slice - full - nobody waiting"
 		if i > 0 {
-			tail = fmt.Sprintf(": all in use. %d waiting ahead of you: a request joins the waiting list (best effort); your reservation's time runs while it waits.", i)
+			tail = fmt.Sprintf(" - 40 GB slice - full - %d waiting", i)
 		}
-		want := regexp.MustCompile(`40 GB on [^:]+` + regexp.QuoteMeta(tail))
 		body := s.page(t, path, "Assign offers to join the 40Gi waiting list", func(b string) bool {
-			return want.MatchString(textOfHTML(b))
+			text := textOfHTML(b)
+			return strings.Contains(text, tail) && strings.Contains(text, "Your reservation will wait for a free slice.")
 		})
 		form := pageForm(t, body, "/assign")
 		form.fields.Set("pick", secondPool+"/40Gi")
@@ -84,9 +85,10 @@ func TestPortalWaitingList(t *testing.T) {
 
 	s.page(t, "/namespaces", "My reservations shows both places", func(b string) bool {
 		text := textOfHTML(s.card(b))
-		// The status sentence of decision 42, once per reservation.
-		return strings.Contains(text, "slice; your reservation waits for one: position 1 in the waiting list (best effort); its time runs while it waits.") &&
-			strings.Contains(text, "position 2 in the waiting list (best effort); its time runs while it waits.")
+		// The status sentence of decision 42, once per reservation; the place
+		// is in the status word (F15 a, F9 wording M28).
+		return strings.Count(text, "All 40 GB slices are in use. Your reservation is waiting.") == 2 &&
+			strings.Contains(text, "Waiting, place 1") && strings.Contains(text, "Waiting, place 2")
 	})
 	code, _, raw, err := portalDo(s.c, http.MethodGet, s.host, "/api/v1/namespaces/"+s.mine+"/assignments", nil)
 	if err != nil || code != http.StatusOK {

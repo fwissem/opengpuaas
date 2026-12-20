@@ -92,27 +92,27 @@ func (v *InventoryView) standings(team string, pol teams.Policy, nss []string, r
 			}
 		}
 		p.Used, p.Over, p.By = quota.Usage(p.limits(), p.Held)
-		// The sentences are the page's own, in the user's words: the GPU
-		// type by its display name, who to ask and what to change.
-		gpuType := cmp.Or(p.Title, a.Pool)
+		// The sentences are the page's own, in the user's words, after the
+		// pool's display name ("<pool>: ..."): what closes it and who to ask
+		// (F9 wording R12-R17).
 		switch {
 		case !pol.Enabled:
 			p.Reason, p.Message = v1alpha1.ReasonTeamDisabled, fmt.Sprintf(v1alpha1.TeamDisabledMessage, team)
 		case !pool.Enabled:
-			p.Reason, p.Message = v1alpha1.ReasonPoolDisabled, "GPU type "+gpuType+" is switched off by an administrator"
+			p.Reason, p.Message = v1alpha1.ReasonPoolDisabled, "switched off by an administrator."
 		case a.Why == v1alpha1.UsageAccessSwitchedOff:
-			p.Reason, p.Message = v1alpha1.ReasonSwitchedOff, "GPU type "+gpuType+" is switched off for team "+team+": ask your portal administrator to switch it on"
+			p.Reason, p.Message = v1alpha1.ReasonSwitchedOff, "switched off for your team. Ask an administrator."
 		case a.Why == v1alpha1.UsageAccessNoLevel:
-			p.Reason, p.Message = v1alpha1.ReasonNoLevel, "this namespace has no access level yet: ask your portal administrator to set it"
+			p.Reason, p.Message = v1alpha1.ReasonNoLevel, "this namespace has no access level yet. Ask an administrator."
 		case a.Why == v1alpha1.UsageAccessBelowLevel:
 			p.Reason = v1alpha1.ReasonBelowLevel
-			p.Message = "GPU type " + gpuType + " needs access level " + pool.Level + " or higher, which this namespace does not have: ask your portal administrator to raise it"
+			p.Message = "needs access level " + pool.Level + ". Ask an administrator to raise yours."
 		case !a.Open:
 			p.Reason = v1alpha1.ReasonNotGranted
-			p.Message = "Team " + team + " has no access to GPU type " + gpuType + ": ask your portal administrator to give the team access, or to make it a default type"
+			p.Message = "your team has no access. Ask an administrator."
 		case v.poolMismatch(a.Pool) != "":
 			// The controller holds new placements on it (decision 26).
-			p.Reason, p.Message = v1alpha1.ReasonMIGModeMismatch, "GPU type "+gpuType+" takes no new reservation until an administrator fixes its setup; reservations already running are not affected"
+			p.Reason, p.Message = v1alpha1.ReasonMIGModeMismatch, "closed until an administrator fixes it. Running reservations continue."
 		}
 		out = append(out, p)
 	}
@@ -213,7 +213,8 @@ func (r *teamReads) compute(team string, snap *teams.Teams, rank int) teamStandi
 type TeamPoolView struct {
 	Pool, Title string
 	Open        bool
-	// Access is the access in words; Limit is "no limit" or the limit.
+	// Access says why the pool is closed to the namespace, "" when it is
+	// open (userAccessText); Limit is "no limit" or the limit.
 	Access, Limit string
 	Used          string
 	// Remaining is what is left, "over by X" when the team passed its limit,
@@ -229,12 +230,13 @@ type TeamPoolView struct {
 	Warn, Full bool
 	// Cap says what the namespace holds of its own cap, when it has one.
 	Cap string
-	// Lifetime is the memory of the team's active Lifetime reservations in
-	// the pool and its lifetime limit: "20Gi of 40Gi"; LifetimeZero tells
-	// that the limit is 0, LifetimeFull that it has no room left.
-	Lifetime     string
-	LifetimeZero bool
-	LifetimeFull bool
+	// LifetimeUsed is the memory of the team's active Lifetime reservations
+	// in the pool and LifetimeLimit its lifetime limit ("20Gi", "40Gi");
+	// LifetimeZero tells that the limit is 0, LifetimeFull that it has no
+	// room left.
+	LifetimeUsed, LifetimeLimit string
+	LifetimeZero                bool
+	LifetimeFull                bool
 }
 
 // lifetimeNote is what a Lifetime request meets: the limit is 0 or full
@@ -276,29 +278,29 @@ func (p poolStanding) accessText() string {
 	return "not granted to your team"
 }
 
-// userAccessText is accessText in the words of My reservations: no pool, MIG
-// or level; the administrator pages keep accessText.
+// userAccessText is why the pool is closed to the namespace, in the words of
+// My reservations and of Reserve's grey rows (F9 wording M18): no MIG; ""
+// when it is open. The administrator pages keep accessText.
 func (p poolStanding) userAccessText() string {
 	switch {
 	case p.Reason == v1alpha1.ReasonPoolDisabled:
-		return "switched off"
+		return "Switched off"
 	case p.Reason == v1alpha1.ReasonMIGModeMismatch:
-		return "closed until an administrator fixes its setup"
-	}
-	if p.Reason == v1alpha1.ReasonTeamDisabled {
-		return p.accessText() // "team switched off": no pool, MIG or level in it
+		return "Closed for now"
+	case p.Reason == v1alpha1.ReasonTeamDisabled:
+		return "Team switched off"
 	}
 	switch p.Access.Why {
-	case v1alpha1.UsageAccessDefault:
-		return "open to every team (default)"
-	case v1alpha1.UsageAccessLevel:
-		return "open at this namespace's access level"
+	case v1alpha1.UsageAccessDefault, v1alpha1.UsageAccessGranted, v1alpha1.UsageAccessLevel:
+		return ""
+	case v1alpha1.UsageAccessSwitchedOff:
+		return "Switched off for your team"
 	case v1alpha1.UsageAccessBelowLevel:
-		return "opens at access level " + p.PoolLevel
+		return "Needs level " + p.PoolLevel
 	case v1alpha1.UsageAccessNoLevel:
-		return "no access level yet"
+		return "No access level yet"
 	}
-	return p.accessText()
+	return "Not available to your team"
 }
 
 // view is the standing as the namespace ns shows it.
@@ -335,10 +337,11 @@ func (p poolStanding) view(ns string) TeamPoolView {
 		v.Full = v.Percent >= 100
 		v.Warn = v.Percent >= 80 && !v.Full
 	}
-	v.Lifetime = p.lifetimeText()
+	used := p.lifetimeUsed()
+	v.LifetimeUsed, v.LifetimeLimit = used.String(), p.Access.LifetimeLimit.String()
 	for _, n := range p.By {
 		if n.Namespace == ns && n.Cap != nil {
-			v.Cap = fmt.Sprintf("This namespace holds %s of its limit of %s.", n.Used.String(), n.Cap.String())
+			v.Cap = fmt.Sprintf("This namespace: %s of %s", n.Used.String(), n.Cap.String())
 			v.Over = v.Over || n.Used.Cmp(*n.Cap) > 0
 		}
 	}
@@ -394,26 +397,25 @@ func plainAccessHold(msg string, title func(pool string) string) (sentence strin
 	switch {
 	case belowLevelWords.MatchString(base):
 		m := belowLevelWords.FindStringSubmatch(base)
-		sentence = "GPU type " + title(m[1]) + " needs access level " + m[2] + " or higher; namespace " + m[3] + " has " + m[4] + ": ask your portal administrator to raise it"
+		sentence = "Pool " + title(m[1]) + " needs access level " + m[2] + "; this namespace has " + m[4] + ". Ask an administrator"
 	case noLevelWords.MatchString(base):
-		m := noLevelWords.FindStringSubmatch(base)
-		sentence = "Namespace " + m[1] + " has team " + m[2] + " but no access level yet: ask your portal administrator to set the namespace label " + m[3]
+		sentence = "This namespace has no access level yet. Ask an administrator to set one"
 	case switchedOffWords.MatchString(base):
 		m := switchedOffWords.FindStringSubmatch(base)
-		sentence = "GPU type " + title(m[1]) + " is switched off for team " + m[2] + "; the request waits until your portal administrator switches it on again"
+		sentence = "Pool " + title(m[1]) + " is switched off for your team. It waits until an administrator switches it on"
 	case notGrantedWords.MatchString(base):
 		m := notGrantedWords.FindStringSubmatch(base)
-		sentence = "Team " + m[2] + " has no access to GPU type " + title(m[1]) + "; the request waits until your portal administrator gives the team access or makes it a default type"
+		sentence = "Your team has no access to pool " + title(m[1]) + ". It waits until an administrator gives access"
 	default:
 		return msg, false
 	}
 	if held {
 		if m := renewalPendingWords.FindStringSubmatch(pending); m != nil {
-			pending = "a renewal to " + m[1] + " is applied once the rule allows it"
+			pending = "The new end " + m[1] + " applies once the rule allows it"
 		} else {
-			pending = "renewal pending: " + pending
+			pending = "Renewal pending: " + pending
 		}
-		sentence += "; " + pending
+		sentence += ". " + pending
 	}
 	return sentence, true
 }
@@ -429,17 +431,16 @@ func accessHoldText(msg string, title func(pool string) string) string {
 
 // renewalHolds are the banners of a reservation whose renewal the controller
 // holds back, by the conditions PoolAccess and WithinQuota; expires is the
-// text of its expiry. A request still waiting for its pool never ran and an
-// expired reservation no longer does: the banner says which.
+// text of its expiry. Each says why, then that no days can be added (F9
+// wording; the end date is on line 3 of the card). A request still waiting
+// for its pool never ran, and says what it waits for; an expired reservation
+// says when it ended.
 func renewalHolds(ga *v1alpha1.GPUReservation, expires string, title func(pool string) string) []string {
-	until := "its expiry"
-	if expires != "" {
-		until = expires
-	}
-	lead := "Runs until " + until
+	lead := ""
 	if ga.Status.Phase == v1alpha1.PhaseExpired {
-		lead = "Expired on " + until
+		lead = "Ended " + cmp.Or(expires, "at its expiry") + ". "
 	}
+	const noDays = " You cannot add days."
 	waiting := false
 	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved); c != nil {
 		waiting = ga.Status.Phase == v1alpha1.PhasePending && c.Reason == v1alpha1.ReasonPoolNotOpen
@@ -448,7 +449,7 @@ func renewalHolds(ga *v1alpha1.GPUReservation, expires string, title func(pool s
 	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionPoolAccess); c != nil {
 		switch {
 		case c.Status == metav1.ConditionUnknown:
-			out = append(out, "Renewal held: whether the GPU type is open to the team cannot be checked now.")
+			out = append(out, "Pool access cannot be checked now. You cannot add days until it can.")
 		case c.Status == metav1.ConditionFalse && waiting:
 			// The controller's words name the levels, the namespace and the
 			// label key, which the portal does not read (7k5): said in the
@@ -458,32 +459,44 @@ func renewalHolds(ga *v1alpha1.GPUReservation, expires string, title func(pool s
 			case c.Message != "":
 				out = append(out, accessHoldText(c.Message, title))
 			case c.Reason == v1alpha1.ReasonSwitchedOff:
-				out = append(out, "GPU type "+title(ga.Spec.Pool)+" is switched off for team "+ga.Status.Team+"; the request waits until your portal administrator switches it on again.")
+				out = append(out, "Pool "+title(ga.Spec.Pool)+" is switched off for your team. It waits until an administrator switches it on.")
 			default:
-				out = append(out, "Team "+ga.Status.Team+" has no access to GPU type "+title(ga.Spec.Pool)+"; the request waits until your portal administrator gives the team access or makes it a default type.")
+				out = append(out, "Your team has no access to pool "+title(ga.Spec.Pool)+". It waits until an administrator gives access.")
 			}
 		case c.Status == metav1.ConditionFalse && c.Reason == v1alpha1.ReasonSwitchedOff:
-			out = append(out, lead+", cannot be renewed: the GPU type is switched off for the team.")
+			out = append(out, lead+"The pool is switched off for your team."+noDays)
 		case c.Status == metav1.ConditionFalse:
-			out = append(out, lead+", cannot be renewed: the team has no access to the GPU type.")
+			out = append(out, lead+"Your team has no access to this pool."+noDays)
 		}
 	}
 	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionWithinQuota); c != nil && c.Status == metav1.ConditionFalse {
-		why := "the team is over its limit in the GPU type"
+		why := "Your team is over its limit in this pool."
 		if c.Reason == v1alpha1.ReasonOverNamespaceCap {
-			why = "the namespace is over its limit in the GPU type"
+			why = "This namespace is over its limit in this pool."
 		}
-		out = append(out, lead+", cannot be renewed: "+why+".")
+		out = append(out, lead+why+noDays)
 	}
 	// The slice is gone after a re-cut or a card fault (decision 26, O4).
-	if why := deviceGoneText(ga); why != "" {
-		out = append(out, lead+", cannot be renewed: "+why)
+	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionDevicePublished); c != nil && c.Status == metav1.ConditionFalse {
+		out = append(out, lead+firstUpper(cmp.Or(strings.TrimSuffix(c.Message, "."), "its slice is offline"))+"."+noDays)
 	}
 	// The driver reports the card unhealthy (Part B, card health).
 	if why := cardUnhealthyText(ga); why != "" {
-		out = append(out, lead+", cannot be renewed: "+why)
+		if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionCardHealthy); c != nil && c.Message == "" {
+			why = "its card is unhealthy."
+		}
+		out = append(out, lead+firstUpper(why)+noDays)
 	}
 	return out
+}
+
+// firstUpper is s with its first letter in upper case (ASCII), to start a
+// sentence with the controller's words.
+func firstUpper(s string) string {
+	if s == "" || s[0] < 'a' || s[0] > 'z' {
+		return s
+	}
+	return string(s[0]-'a'+'A') + s[1:]
 }
 
 // lifetimeText is the memory of the team's active Lifetime reservations in

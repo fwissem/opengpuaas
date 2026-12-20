@@ -56,12 +56,12 @@ func TestUsageSaysOneThing(t *testing.T) {
 	put("active", 3*time.Hour, pods, v1alpha1.GPUReservationUsage{LastActivity: at(s, -5*time.Minute), PeakMemory: sliceOf("9Gi")}, metav1.ConditionFalse)
 	body := namespacesBody(t, s)
 	const nothing = "No pod uses this reservation yet, so there is nothing to measure."
-	const stale = "Nothing has been measured yet; while usage cannot be measured, nothing is flagged or released."
+	const stale = "Nothing measured yet. Nothing is released meanwhile."
 	for name, tt := range map[string]struct{ want, lack []string }{
-		"nopod":  {[]string{nothing}, []string{"Usage unknown", "nknown since", "No measurements yet", "Last figures", stale}},
-		"fresh":  {[]string{"No measurements yet. The first is expected within 6 min."}, []string{"Usage unknown", "Last figures", nothing, stale}},
-		"stale":  {[]string{stale}, []string{"expected", "Usage unknown", "Last figures", nothing}},
-		"ran":    {[]string{"Usage unknown since", "Last figures"}, []string{nothing, stale}},
+		"nopod":  {[]string{nothing}, []string{"Usage unknown", "nknown since", "No measurements yet", "Last known figures", stale}},
+		"fresh":  {[]string{"No measurements yet. The first is expected within 6 min."}, []string{"Usage unknown", "Last known figures", nothing, stale}},
+		"stale":  {[]string{stale}, []string{"expected", "Usage unknown", "Last known figures", nothing}},
+		"ran":    {[]string{"Usage unknown since", "Last known figures"}, []string{nothing, stale}},
 		"active": {nil, []string{"Usage unknown", nothing, stale, "No measurements yet"}},
 	} {
 		block := assignmentOf(t, body, "team-b", name)
@@ -122,7 +122,7 @@ func TestUsageSaysWhenTheActivitySourceIsDown(t *testing.T) {
 	s.invr.mu.Unlock()
 	// Round 5: the portal cannot tell a failing source from one without a
 	// reading, so it says what it knows.
-	sentence := "No usage reading for any device since " + since.Format(timeFormat) + "; while usage cannot be measured, nothing is flagged or released."
+	sentence := "No usage reading since " + since.Format(timeFormat) + ". Nothing is released meanwhile."
 	block := assignmentOf(t, namespacesBody(t, s), "team-b", "ran")
 	if strings.Count(block, timesMarked(sentence)) != 1 || strings.Contains(block, "Usage unknown since") || strings.Contains(block, "activity source") {
 		t.Errorf("the reservation does not say once why usage is unknown:\n%s", block)
@@ -211,34 +211,37 @@ func TestNamespacesUsage(t *testing.T) {
 	scheduled, awaiting := usageFixture(s)
 	now := s.clk.Now()
 	when := func(d time.Duration) string { return now.Add(d).UTC().Format(timeFormat) }
+	// F9 wording M5: the time left in a chip after the sentence.
 	banner := func(idleSince time.Duration, releaseAt time.Time, in string) string {
-		return "No GPU activity since " + when(idleSince) + ". This reservation will be released at " + releaseAt.Format(timeFormat) +
-			" (in " + in + ") unless its GPU is used. You can reserve again afterwards."
+		return "No GPU use since " + when(idleSince) + ". Your reservation will be released at " + releaseAt.Format(timeFormat) +
+			` unless a pod uses the GPU. <span class="label">In ` + in + `</span>`
 	}
+	// F9 wording M72, M73: the sizes and the use in chips, the hint after them.
+	const use = `<span class="label">Peak use 35 %</span> <span class="label">Average use 6 %</span>`
 	body := namespacesBody(t, s)
 	never := "Lifetime reservations are never released for inactivity"
 	tests := []struct {
 		name       string
 		want, lack []string
 	}{
-		{name: "active", want: []string{"Reserved 80 GB, peak 9.6 GB: a 20 GB slice would fit", "GPU use: peak 35 %, average 6 %", "last activity 2 h ago"},
+		{name: "active", want: []string{`Reserved 80 GB</span> <span class="label">Peak 9.6 GB</span> A 20 GB slice would fit.`, use, "last activity 2 h ago"},
 			lack: []string{"Idle for", "Usage unknown", "will be released"}},
-		{name: "fresh", want: []string{"Reserved 20 GB, no GPU activity yet"}, lack: []string{"would fit", "Idle for", "last activity"}},
-		{name: "held", want: []string{"Reserved 20 GB, peak 12 GB, no GPU activity yet"}, lack: []string{"would fit", "last activity"}},
+		{name: "fresh", want: []string{`Reserved 20 GB</span> No GPU use yet.`}, lack: []string{"would fit", "Idle for", "last activity"}},
+		{name: "held", want: []string{`Reserved 20 GB</span> <span class="label">Peak 12 GB</span> No GPU use yet.`}, lack: []string{"would fit", "last activity"}},
 		{name: "idle", want: []string{`<span class="timeline-detail">Idle for 6 h</span>`, "last activity 6 h ago"},
 			lack: []string{"will be released", never}},
 		{name: "scheduled", want: []string{`<span class="timeline-detail">Idle for 25 h</span>`,
 			// An amber warning, not a red alert (decision 37): the slice goes back unless used.
 			`<div class="alert alert-warning" role="status">` + banner(-25*time.Hour, scheduled, "23 h") + `</div>`}, lack: []string{never}},
-		{name: "unknown", want: []string{`<span class="timeline-detail">Usage unknown since ` + when(-95*time.Minute) + `</span>`, "GPU use: peak 35 %, average 6 %"},
+		{name: "unknown", want: []string{`<span class="timeline-detail">Usage unknown since ` + when(-95*time.Minute) + `</span>`, use},
 			lack: []string{"Idle for"}},
-		{name: "pending", want: []string{"Waiting for approval", `<span class="timeline-detail">Idle for 25 h</span>`, banner(-25*time.Hour, awaiting, "22 h")},
+		{name: "pending", want: []string{"Lifetime approval pending", `<span class="timeline-detail">Idle for 25 h</span>`, banner(-25*time.Hour, awaiting, "22 h")},
 			lack: []string{never}},
 		{name: "lifetime", want: []string{`<span class="timeline-detail">Idle for 8 h</span>`, never}, lack: []string{"will be released"}},
-		{name: "whole", want: []string{"Reserved 2 whole cards, peak 133 GB across the cards", "GPU use: peak 35 %, average 6 %"},
+		{name: "whole", want: []string{`Reserved 2 whole cards</span> <span class="label">Peak 133 GB across the cards</span>`, use},
 			lack: []string{"would fit"}},
 		// Round 5: the reserved size is said on a placed row even before any figures.
-		{name: "unmeasured", want: []string{"Reserved 20 GB, no GPU activity yet"}, lack: []string{"GPU use", "Idle for", "Usage unknown", "last activity"}},
+		{name: "unmeasured", want: []string{`Reserved 20 GB</span> No GPU use yet.`}, lack: []string{"Peak use", "Idle for", "Usage unknown", "last activity"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -270,7 +273,7 @@ func TestNamespacesUsage(t *testing.T) {
 			}
 		}
 		// The countdown once per warning (L5).
-		if n := strings.Count(top, "(in 23 h)"); n != 1 || strings.Contains(top, "will be released in") {
+		if n := strings.Count(top, ">In 23 h<"); n != 1 || strings.Contains(top, "will be released in") {
 			t.Errorf("the countdown is said %d times:\n%s", n, top)
 		}
 	})

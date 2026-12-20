@@ -82,30 +82,49 @@ func TestReadableNamesShownRawReachable(t *testing.T) {
 	// The page says the size once (decision 37): "SIM-A 80 GB", a no-break
 	// space before GB; the API keeps the computed name.
 	inv := waitPage("/inventory", "the inventory page names pool "+poolA, "SIM-A 80\u00a0GB", "<strong>Card 1</strong>")
-	if !strings.Contains(inv, card) {
-		t.Errorf("the inventory page lost the raw name %s", card)
+	// F9 wording F19, F15 c: the raw names are an administrator's.
+	if strings.Contains(inv, card) {
+		t.Errorf("a user's inventory page shows the raw name %s", card)
 	}
 	if strings.Contains(textOfHTML(inv), poolA) {
 		t.Errorf("the inventory page shows the DeviceClass %s", poolA)
 	}
 	// The reserved slice is in its own card's slice bar as a 20 GB block in
 	// use (named by the reader's team, or "in use"), never with the
-	// reservation's name. The card's number is the one its raw name carries
-	// under "Driver and raw names", in the pool's section.
+	// reservation's name. The card's number is the one the API gives its
+	// attribute, in the pool's section.
 	inUse := regexp.MustCompile(`<li class="seg seg-used seg-\d[^"]*" title="[^"]*"><strong>20\x{00a0}GB</strong>, [^<]+</li>`)
-	cardNumber := regexp.MustCompile(`<dt>Card (\d+)</dt><dd><code>$`)
 	poll(t, 2*time.Minute, "the bar of card "+card+" shows the slice in use", func(context.Context) (bool, string) {
+		var numbers struct {
+			Pools []struct {
+				Name  string `json:"name"`
+				Cards []struct {
+					Attribute string `json:"attribute"`
+					Number    int    `json:"number"`
+				} `json:"cards"`
+			} `json:"pools"`
+		}
+		if err := portalJSON(session, host, "/api/v1/inventory", nil, &numbers); err != nil {
+			return false, err.Error()
+		}
+		n := 0
+		for _, p := range numbers.Pools {
+			for _, c := range p.Cards {
+				if p.Name == poolA && c.Attribute == card {
+					n = c.Number
+				}
+			}
+		}
+		if n == 0 {
+			return false, "no number for card " + card
+		}
 		code, b := get("/inventory")
 		inv = b
-		before, _, _ := strings.Cut(b, "<code>"+card+"</code>")
-		section := before[max(0, strings.LastIndex(before, `<section class="card">`)):]
-		n := cardNumber.FindStringSubmatch(before + "<code>")
-		if n == nil {
-			return false, fmt.Sprintf("status %d, no number for card %s", code, card)
-		}
-		_, bar, _ := strings.Cut(section, `<ul class="slicebar" aria-label="Card `+n[1]+`,`)
+		_, section, _ := strings.Cut(b, `id="pool-`+poolA+`"`)
+		section, _, _ = strings.Cut(section, "</section>")
+		_, bar, _ := strings.Cut(section, fmt.Sprintf(`<ul class="slicebar" aria-label="Card %d,`, n))
 		bar, _, _ = strings.Cut(bar, "</ul>")
-		return code == http.StatusOK && inUse.MatchString(bar), fmt.Sprintf("status %d, bar of card %s:\n%s", code, n[1], bar)
+		return code == http.StatusOK && inUse.MatchString(bar), fmt.Sprintf("status %d, bar of card %d:\n%s", code, n, bar)
 	})
 	if strings.Contains(inv, mine+"/"+ga.Name) {
 		t.Errorf("the inventory page names the holder %s/%s", mine, ga.Name)

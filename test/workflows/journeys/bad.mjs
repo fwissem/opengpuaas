@@ -30,7 +30,7 @@ export async function tamper(w, changes) {
 }
 
 export const assign = (w, label, expect) =>
-  w.act(label, () => postForm(w).getByRole('button', { name: 'Assign GPU' }).click(), { expect });
+  w.act(label, () => postForm(w).getByRole('button', { name: 'Reserve', exact: true }).click(), { expect });
 
 export const journeys = [
   {
@@ -69,7 +69,7 @@ export const journeys = [
         // A row of the one list is "<pool>/<size>" (F9 PR 3): forge its size, then its pool.
         { label: 'a size the pool does not offer', change: { pick: `${fx.poolSlice}/13Gi` }, says: /offers/ },
         ...['0', '-1', '99999', 'abc'].map((v) => ({ label: `the duration "${v}"`, change: { __duration: v }, says: /\S/ })),
-        { label: 'a name that is not a DNS label', change: { name: 'Bad_Name' }, says: /DNS label/ },
+        { label: 'a name that is not a DNS label', change: { name: 'Bad_Name' }, says: /lowercase letters, digits or hyphens/ },
         { label: 'a GPU type that is not in the list', change: { pick: 'nope.example.com/20Gi' }, says: /\S/ },
       ];
       for (const c of cases) {
@@ -97,8 +97,8 @@ export const journeys = [
       await setName(w, fx.reservation);
       // The second submit of the same name may be answered 409 ("You already
       // have a reservation named"); a 5xx never.
-      await w.act('double click on Assign GPU', () => page.getByRole('button', { name: 'Assign GPU' }).dblclick(), { expect: [409] });
-      w.note(`double click on Assign GPU: the last page answered ${w.lastStatus}`);
+      await w.act('double click on Reserve', () => page.getByRole('button', { name: 'Reserve', exact: true }).dblclick(), { expect: [409] });
+      w.note(`double click on Reserve: the last page answered ${w.lastStatus}`);
       await page.waitForTimeout(2000); // the second submit may still be on its way
       await w.goto('/namespaces', { label: 'open My reservations' });
       w.check((await row(w, fx.namespace, fx.reservation).count()) === 1, 'My reservations does not list exactly one reservation of that name after the double click');
@@ -118,19 +118,19 @@ export const journeys = [
       const before = await dates.innerText();
       await mine.getByLabel('Days to add').fill('1');
       await w.click(mine.getByRole('button', { name: 'Add days' }), 'Add days');
-      await toast(w, 'Reservation extended.');
+      await toast(w, 'Days added.');
       await w.until('the dates line shows the new end date', async () => (await dates.innerText()) !== before, { timeout: 60_000 });
       const extended = await dates.innerText();
 
       await w.act('Back', () => page.goBack(), { effect: false });
       w.check(new URL(page.url()).pathname === '/namespaces', `Back did not return to My reservations (at ${new URL(page.url()).pathname})`);
       await w.act('Reload', () => page.reload(), { effect: false });
-      w.check((await toastBox(w).count()) === 0, 'the message "Reservation extended." shows again after a reload');
+      w.check((await toastBox(w).count()) === 0, 'the message "Days added." shows again after a reload');
       w.check((await datesOf(mine).innerText()) === extended, 'the reservation changed again after Back and Reload');
 
       // The page after a reservation, opened again: read only.
       await w.goto(`/assign?namespace=${encodeURIComponent(fx.namespace)}&reserved=${encodeURIComponent(fx.reservation)}`, { label: 'open /assign with reserved=NAME again' });
-      await w.see(page.locator('main'), `Reservation requested: ${fx.reservation}`, 'the alert of a reservation made earlier');
+      await w.see(page.locator('main'), `Reservation ${fx.reservation} requested.`, 'the alert of a reservation made earlier');
     },
   },
 ];

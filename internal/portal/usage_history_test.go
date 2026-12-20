@@ -205,7 +205,7 @@ func TestNamespacesUsageChartsBounded(t *testing.T) {
 	if n := strings.Count(body, `<svg class="sparkline"`); n != historyGetMax {
 		t.Errorf("%d sparklines, want %d", n, historyGetMax)
 	}
-	if n := strings.Count(body, "GPU use: peak 50 %"); n != 8 {
+	if n := strings.Count(body, `<span class="label">Peak use 50 %</span>`); n != 8 {
 		t.Errorf("%d rows past the bound keep their figures, want 8", n)
 	}
 	s.kube.mu.Lock()
@@ -328,7 +328,7 @@ func TestNamespacesUsageChartsShortStep(t *testing.T) {
 		`<svg class="sparkline"`,
 		`<td class="num">1</td><td class="num">20</td></tr>`,
 		`<td class="num">2</td><td class="num">60</td></tr>`,
-		"hourly figures before",
+		"(hourly before ",
 	)
 }
 

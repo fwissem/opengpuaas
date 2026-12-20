@@ -23,18 +23,19 @@ export const journeys = [
       await openReserveForm(w, { namespace: fx.namespace, pool: fx.poolSlice, refusal: true });
       w.check((await rowsOf(w, fx.poolSlice, true).count()) === 0, 'a row of the GPU type at its limit can be chosen');
       const said = await page.locator('main').innerText();
-      w.check(/already uses .* may use/.test(said), 'at the limit no line under the list says the team already uses its limit');
+      // F9 wording R32: "Your team: <used> of <limit> used in <pool>. ..."
+      w.check(/Your team: .* used in /.test(said), 'at the limit no line under the list says what the team uses of its limit');
       w.check((await page.locator('.alert-success').count()) === 0, 'a refusal in the success style', 'F1');
       // A request the form never offers, sent anyway: another GPU type's row, this one's pool.
       await openReserveForm(w, { namespace: fx.namespace, pool: fx.poolSecond });
       await tamper(w, { pick: `${fx.poolSlice}/20Gi` });
       await assign(w, 'Assign GPU over the quota', [403, 409, 422]);
       w.check([403, 409, 422].includes(w.lastStatus), `a request over the quota answered ${w.lastStatus}: not refused`);
-      w.check(/already uses .*(cannot wait|over)/.test(await page.locator('.alert-danger').first().innerText().catch(() => '')), 'the refusal is not an error alert that says the team already uses its limit');
-      w.check((await page.locator('.alert-success').filter({ hasText: /Failed/ }).count()) === 0, 'a failed request is shown in the success style', 'F1');
+      w.check(/(Your team|This namespace): .* used in .*(would go over|No size fits)/.test(await page.locator('.alert-danger').first().innerText().catch(() => '')), 'the refusal is not an error alert that says the team uses its limit');
+      w.check((await page.locator('.alert-success').filter({ hasText: /Failed|Refused|refused/ }).count()) === 0, 'a failed request is shown in the success style', 'F1');
       w.check(!(await plainText(page.locator('main'))).includes(fx.poolSlice), 'the message names the raw pool', 'F1');
       await w.goto('/namespaces', { label: 'open My reservations' });
-      w.check((await page.locator(`section[id="${fx.namespace}"] .status .label`).filter({ hasText: /Failed/ }).count()) === 0, 'a Failed reservation stays on My reservations', 'F1');
+      w.check((await page.locator(`section[id="${fx.namespace}"] .status .label`).filter({ hasText: /Failed|Refused/ }).count()) === 0, 'a Failed or Refused reservation stays on My reservations', 'F1');
     },
   },
 

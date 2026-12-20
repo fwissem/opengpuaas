@@ -367,7 +367,7 @@ func (s *Server) teamQuotaTile(ctx context.Context, mine *readerTeamSet) (tile, 
 	if mine == nil || len(mine.names) == 0 {
 		return tile{}, false
 	}
-	t := tile{Label: "My team quota"}
+	t := tile{Label: "My team's limit"}
 	reads := teamReads{ctx: ctx, s: s}
 	for _, team := range mine.names {
 		st, _, err := reads.standings(team, mine.snap, pools.AnyLevel)
@@ -468,8 +468,8 @@ const flashCookie = "opengpuaas_flash"
 // a toast) after a successful write.
 var flashTexts = map[string]string{
 	"renewed":         "Reservation renewed.",
-	"extended":        "Reservation extended.",
-	"lifetime":        "Lifetime requested: waiting for approval, it runs to its end date meanwhile.",
+	"extended":        "Days added.",
+	"lifetime":        "Lifetime requested. It keeps its end date until an administrator approves.",
 	"released":        "Reservation released.",
 	"reclaimed":       "Reservation reclaimed: its pods are being stopped.",
 	"namespace-saved": "Namespace updated.",

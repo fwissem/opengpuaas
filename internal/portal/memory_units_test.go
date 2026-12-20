@@ -34,12 +34,12 @@ func TestGBTextUsesTheInventoryUnit(t *testing.T) {
 func ptrQty(s string) *resource.Quantity { q := resource.MustParse(s); return &q }
 
 // TestPoolChipNoDeviceIsNotFull: a pool that publishes no device (a card in
-// MIG mode) reads "No device"; "Full" stays for devices all in use.
+// MIG mode) reads "No device detected"; "Full" stays for devices all in use.
 func TestPoolChipNoDeviceIsNotFull(t *testing.T) {
 	t.Parallel()
 	_, free, class, _ := poolWords(pools.Pool{}, PoolView{})
-	if free != "No device" || class != "" {
-		t.Errorf("no device: chip %q class %q, want %q with no alarm class", free, class, "No device")
+	if free != "No device detected" || class != "" {
+		t.Errorf("no device: chip %q class %q, want %q with no alarm class", free, class, "No device detected")
 	}
 	_, free, _, _ = poolWords(pools.Pool{}, PoolView{Sizes: []SizeView{{Memory: "20Gi", Total: 2, Free: 0}}})
 	if free != "Full" {

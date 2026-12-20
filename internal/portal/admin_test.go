@@ -255,7 +255,7 @@ func TestAdminAssignmentsPage(t *testing.T) {
 		`<dd>pods stopped on <time datetime="` + stopAt.UTC().Format(time.RFC3339) + `"`,
 		// The team access of an assignment that lost it, with its end, and the
 		// cluster administrator's command.
-		`<dt>Team access</dt>`, `no team label, until <time datetime="` + gone.Status.ExpiresAt.UTC().Format(time.RFC3339) + `"`,
+		`<dt>Team access</dt>`, `the namespace has no team, until <time datetime="` + gone.Status.ExpiresAt.UTC().Format(time.RFC3339) + `"`,
 		"<code>oc label namespace other " + teams.DefaultTeamKey + "=old-team</code>",
 	} {
 		if !strings.Contains(body, want) {
@@ -418,7 +418,7 @@ func TestAdminRenew(t *testing.T) {
 	// Not in a namespace without a team.
 	s.kube.put(reservedAssignment("other", "gone", now.Add(-time.Hour), now.Add(5*time.Hour)))
 	if rec := s.adminPost(t, "/admin/assignments/other/gone/renew", "root", renewForm(s.kube.get("other", "gone"), "24h"), true); rec.Code != http.StatusForbidden ||
-		!strings.Contains(rec.Body.String(), textNoTeam("other", teams.DefaultTeamKey)) {
+		!strings.Contains(rec.Body.String(), textNoTeam("other")) {
 		t.Errorf("renew in a namespace without a team: %d %s", rec.Code, rec.Body.String())
 	}
 	// Without the exact right, refused although an administrator.
@@ -1000,12 +1000,12 @@ func TestAdminDetailPanel(t *testing.T) {
 			t.Errorf("the row still holds %q", moved)
 		}
 	}
-	containsAll(t, "a Lifetime request's panel", adminPanel(t, body, "team-b/pending"), "Waiting for approval, running to its end date")
+	containsAll(t, "a Lifetime request's panel", adminPanel(t, body, "team-b/pending"), "Lifetime approval pending")
 	containsAll(t, "a scheduled release's panel", adminPanel(t, body, "team-b/scheduled"), "Idle for 25 h, in 23 h")
 
 	panel = adminPanel(t, body, "other/opted-out")
 	containsAll(t, "the panel of a reservation without team access", panel,
-		"<dt>Deleted on / pods stopped on</dt><dd>"+stamp(deleteAfter.Time), "no team label, until "+stamp(gone.Status.ExpiresAt.Time),
+		"<dt>Deleted on / pods stopped on</dt><dd>"+stamp(deleteAfter.Time), "the namespace has no team, until "+stamp(gone.Status.ExpiresAt.Time),
 		`<div class="code-block"><pre class="snippet" id="team-other/opted-out" tabindex="0"><code>oc label namespace other `+teams.DefaultTeamKey+`=old-team</code></pre>`,
 		`<button type="button" class="btn btn-link" data-copy="team-other/opted-out" hidden>Copy</button>`, "<code>node-a</code>")
 	if strings.Contains(adminMainRow(t, body, "other/opted-out"), "oc label") {
@@ -1097,10 +1097,10 @@ func TestAdminStatusCell(t *testing.T) {
 		anchor, text string
 		warning      bool
 	}{
-		{anchor: "team-b/short", text: "Ready to use Over quota", warning: true},
-		{anchor: "team-b/scheduled", text: "Ready to use Release scheduled", warning: true},
-		{anchor: "team-b/idle", text: "Ready to use Idle", warning: true},
-		{anchor: "team-b/active", text: "Ready to use"},
+		{anchor: "team-b/short", text: "Ready Over quota", warning: true},
+		{anchor: "team-b/scheduled", text: "Ready Release scheduled", warning: true},
+		{anchor: "team-b/idle", text: "Ready Idle", warning: true},
+		{anchor: "team-b/active", text: "Ready"},
 	}
 	for _, tt := range tests {
 		c := regexp.MustCompile(`(?s)<td class="status-cell">.*?</td>`).FindString(adminMainRow(t, body, tt.anchor))
@@ -1560,7 +1560,7 @@ func TestAdminNamesLifetimeInThreeStates(t *testing.T) {
 		"team-b/forever": "<dt>Lifetime</dt><dd>approved by boss-admin</dd>",
 		// F15 b: a refusal is a decision, not an alarm: no red.
 		"team-b/refused": `<dt>Lifetime request</dt><dd><span class="label">Lifetime refused: no room</span>`,
-		"team-b/wanted":  `<dt>Lifetime request</dt><dd><span class="label label-blue">Waiting for approval, running to its end date</span>`,
+		"team-b/wanted":  `<dt>Lifetime request</dt><dd><span class="label label-blue">Lifetime approval pending</span>`,
 	} {
 		if panel := adminPanel(t, body, anchor); !strings.Contains(panel, want) {
 			t.Errorf("%s: the panel lacks %q:\n%s", anchor, want, panel)
@@ -1587,8 +1587,8 @@ func TestAdminReleasingRowAndOnceSaidIdle(t *testing.T) {
 	s.kube.put(withUsage(going, v1alpha1.GPUReservationUsage{IdleSince: at(s, -25*time.Hour), ReleaseAt: at(s, 23*time.Hour)}, metav1.ConditionTrue))
 	body := s.do(http.MethodGet, "/admin", "root").Body.String()
 	row := adminMainRow(t, body, "team-b/going")
-	if c := textOf(regexp.MustCompile(`(?s)<td class="status-cell">.*?</td>`).FindString(row)); c != "Freeing the GPU" {
-		t.Errorf("the status cell of a releasing row reads %q, want Freeing the GPU alone", c)
+	if c := textOf(regexp.MustCompile(`(?s)<td class="status-cell">.*?</td>`).FindString(row)); c != "Releasing" {
+		t.Errorf("the status cell of a releasing row reads %q, want Releasing alone", c)
 	}
 	if strings.Contains(row, "Idle") || !strings.Contains(row, `<td class="nowrap"><span class="muted">-</span></td>`) ||
 		!strings.Contains(row, `<td class="nowrap"><span class="muted">(created with oc)</span></td>`) {
@@ -1598,8 +1598,8 @@ func TestAdminReleasingRowAndOnceSaidIdle(t *testing.T) {
 		t.Errorf("the idle fact is said twice in the panel:\n%s", panel)
 	}
 	block := assignmentOf(t, namespacesBody(t, s), "team-b", "going")
-	if !strings.Contains(block, "its pods are being stopped now") || strings.Contains(block, "they are stopped on") || !strings.Contains(block, "<dt>Pods</dt><dd>being stopped now</dd>") ||
-		!strings.Contains(block, `<dt>Requested by</dt><dd><span class="muted">(created with oc)</span></dd>`) {
+	if !strings.Contains(block, "Your pods are stopping. The GPU becomes free once they stop.") || strings.Contains(block, "They are stopped on") || !strings.Contains(block, "<dt>Pods</dt><dd>being stopped now</dd>") ||
+		!strings.Contains(block, `<dt>Requested by</dt><dd><span class="muted">(created outside the portal)</span></dd>`) {
 		t.Errorf("the releasing row does not say the pods are being stopped now:\n%s", block)
 	}
 }
