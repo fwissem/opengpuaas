@@ -13,7 +13,7 @@
 {{if .Inv.Pools}}<div class="pool-grid">{{end}}
 {{range .Inv.Pools}}
 <section class="card">
-  <div class="card-title">
+  <div class="card-title" id="pool-{{.Name}}">
     <h2>{{.ReadableName}}</h2>
     {{if not .Problem}}<span class="muted">{{.Meta}}</span>
     {{if .FragmentedCards}}<span class="label label-orange">{{.FragmentedCards}} with split free memory</span>{{end}}

@@ -109,6 +109,9 @@ func TestInventoryPageReadableNames(t *testing.T) {
 		// The raw names stay in the page, inside a details element.
 		"<summary>Driver and raw names</summary>", "<code>SIM-A-80GB</code>", "<code>GPU-0</code>", "<code>GPU-1</code>",
 	)
+	// The journeys find a pool's section by its identity, an attribute the
+	// page does not show (U-full-pool).
+	containsAll(t, "the inventory page", body, `<div class="card-title" id="pool-pool-a">`, `<div class="card-title" id="pool-pool-b">`)
 	// F15 c: never the DeviceClass for a user, not even in the fold.
 	if strings.Contains(body, "<h2>pool-a</h2>") || strings.Contains(body, "<code>pool-a</code>") || strings.Contains(body, "<code>pool-b</code>") {
 		t.Error("the inventory page shows a raw pool name")
