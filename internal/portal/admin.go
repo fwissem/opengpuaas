@@ -360,6 +360,7 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 		cat = inv.catalog
 	}
 	now := s.now()
+	titles := poolTitles(cat)
 	for _, a := range matching {
 		info := infos[a.Namespace]
 		v := s.assignmentView(a, true, info.level, info.timed, now, cat)
@@ -384,6 +385,9 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 		if row.Problem == "Idle" || row.Problem == "Release scheduled" {
 			row.ProblemText = "" // the panel's Usage state says it (round 6)
 		}
+		// The controller's words, as assignmentView titles its own (F15 c);
+		// the Status line here is the one page that shows the raw message.
+		row.ProblemText, row.Message = titles.of(row.ProblemText), titles.of(row.Message)
 		page.Assignments = append(page.Assignments, row)
 	}
 	events, capped, err := s.historyEvents(ctx)
@@ -391,7 +395,17 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 		s.log.Error("listing the assignment events failed", "error", err)
 		page.EventsProblem = "The history cannot be read now."
 	} else {
-		page.Events, page.EventsCapped = events, capped
+		// The cache is shared: the titles go on a copy.
+		page.Events, page.EventsCapped = slices.Clone(events), capped
+		for i := range page.Events {
+			e := &page.Events[i]
+			e.Message = titles.of(e.Message)
+			// Only a pool's own label: a team or a namespace may share a
+			// pool's name.
+			if name, ok := strings.CutPrefix(e.Object, kindGPUPool+" "); ok {
+				e.Object = kindGPUPool + " " + titles.of(name)
+			}
+		}
 	}
 	data, ok := s.adminPage(w, r, id, "assignments")
 	if !ok {

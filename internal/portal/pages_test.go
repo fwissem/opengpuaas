@@ -36,8 +36,7 @@ func TestInventoryPage(t *testing.T) {
 		"<title>Inventory - OpenGPUaaS</title>",
 		`href="/static/portal.css"`,
 		"<h2>SIM-A 80" + nb + "GB</h2>",
-		"<code>pool-a</code>", // the raw name moved into the details element
-		"<code>pool-b</code>",
+		// No DeviceClass for a user (F15 c): readable_names_test.go.
 		"SIM-A-80GB",
 		"2 cards, dynamic MIG, default level",
 		"<code>GPU-0</code>",

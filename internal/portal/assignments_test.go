@@ -1307,7 +1307,7 @@ func TestRequestAgainOnlyWhereTheFormTakesARequest(t *testing.T) {
 // closed GPU type says the controller's facts in the user's words, with the
 // renewal the controller holds back and the GPU type by its title, in the
 // banner and in the Status line; a message of an unknown shape is shown as the
-// controller wrote it.
+// controller wrote it, its pool by its title (decision 92).
 func TestWaitingRequestKeepsTheRenewalAndAnUnknownShape(t *testing.T) {
 	t.Parallel()
 	const at = "2026-01-02T03:04:05Z"
@@ -1316,7 +1316,7 @@ func TestWaitingRequestKeepsTheRenewalAndAnUnknownShape(t *testing.T) {
 			"; renewal pending: spec.duration asks for an expiry at " + at + ", applied once the rule allows it",
 			"Team team-b has no access to GPU type SIM-A 80 GB; the request waits until your portal administrator gives the team access or makes it a default type; " +
 				"a renewal to 2 Jan 03:04 UTC is applied once the rule allows it."}, // the page writes times as it shows them
-		{"unknown", "pool pool-a has a problem nobody foresaw", "pool pool-a has a problem nobody foresaw"},
+		{"unknown", "pool pool-a has a problem nobody foresaw", "pool SIM-A 80 GB has a problem nobody foresaw"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

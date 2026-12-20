@@ -52,7 +52,6 @@
       <div class="choice" id="choice-{{.Name}}">
         <input type="radio" id="pool-{{.Name}}" name="pool" value="{{.Name}}"{{if .Selected}} checked{{end}}{{if not .Access}} disabled{{end}}>
         <label for="pool-{{.Name}}">{{.Title}}</label>
-        <details><summary>Raw name</summary><code>{{.Name}}</code></details>
         {{if .Access}}<span class="muted">{{gb .Remaining}}</span>
         {{else}}<span class="label">{{.Reason}}</span> <span class="muted">{{.Message}}</span>{{end}}
       </div>

@@ -117,6 +117,21 @@ func inventoryRows(inv *InventoryView) []homeRow {
 		rows = append(rows, homeRow{Count: n, Text: "Pools that cannot be checked", Detail: strings.Join(unchecked, "; "),
 			Href: routeAdminPools, Action: "Open pools"})
 	}
+	// F15 c, Q2: a pool with neither a display name nor a model is only
+	// "GPU pool <n>" on every page until it is named. One with no inventory
+	// (its class missing) is listed above: a name would fix nothing.
+	var untitled []string
+	if inv.catalog != nil {
+		for _, p := range inv.catalog.Pools() {
+			if p.Numbered && p.Inventory != nil {
+				untitled = append(untitled, p.Title+" has no display name - name it")
+			}
+		}
+	}
+	if n := len(untitled); n > 0 {
+		rows = append(rows, homeRow{Count: n, Text: pick(n, "Pool with no display name", "Pools with no display name"),
+			Detail: strings.Join(untitled, "; "), Href: routeAdminPools, Action: "Open pools"})
+	}
 	return rows
 }
 

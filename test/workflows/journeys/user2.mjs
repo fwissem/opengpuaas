@@ -20,7 +20,8 @@ export const journeys = [
     async run(w) {
       const { page, fx } = w;
       await w.goto('/inventory', { label: 'open the inventory' });
-      const pool = page.locator('section.card', { has: page.locator('details.pool-figures', { hasText: fx.poolSlice }) });
+      // The pool by its identity: the page never shows its DeviceClass (decision 92).
+      const pool = page.locator('section.card', { has: page.locator(`[id="pool-${fx.poolSlice}"]`) });
       await w.see(pool.locator('.pool-free'), /Full/, 'the chip of the full pool');
       w.check(!(await page.locator('main').innerText()).includes(fx.otherNamespace), "the inventory names another team's namespace");
       await openReserveForm(w, { namespace: fx.namespace, pool: fx.poolSlice });

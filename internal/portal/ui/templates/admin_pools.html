@@ -22,7 +22,7 @@
     {{range .Rows}}
       <tr>
         <th scope="row"><a href="#pool-{{.Name}}">{{.Title}}</a>
-          <details><summary>Raw names</summary><dl class="facts"><dt>DeviceClass</dt><dd><code>{{.Name}}</code></dd>{{if .Model}}<dt>Model</dt><dd><code>{{.Model}}</code></dd>{{end}}</dl></details></th>
+          <details class="tech"><summary>Raw names</summary><dl class="facts"><dt>DeviceClass</dt><dd><code>{{.Name}}</code></dd>{{if .Model}}<dt>Model</dt><dd><code>{{.Model}}</code></dd>{{end}}</dl></details></th>
         <td>{{if .Default}}<span class="label">Default</span> <span class="muted">open to every team</span>{{else if .Level}}<span class="label">Level {{.Level}}</span> <span class="muted">that level and above</span>{{else}}<span class="label">Not default</span> <span class="muted">granted team by team</span>{{end}}</td>
         <td>{{if .Enabled}}<span class="label label-green">Enabled</span>{{else}}<span class="label">Disabled</span>{{end}}</td>
         <td class="nowrap">{{.QuotaText}}</td>
@@ -283,7 +283,7 @@
   {{else}}
   <p class="muted">This pool has no GPUPool object yet: the controller creates it, the portal never does, so there is nothing to edit.</p>
   {{end}}
-  <h4>Trail of pool {{.Name}}</h4>
+  <h4>Trail of pool {{.Title}}</h4>
   <p class="muted">The last 20 writes of the portal to this pool, kept on its GPUPool object.</p>
   <table class="table table-compact">
     <thead><tr><th scope="col">When</th><th scope="col">Who</th><th scope="col">What</th></tr></thead>
@@ -297,7 +297,7 @@
 {{end}}
 <h2>Card models without a pool</h2>
 <p class="muted">Card models of the pools' drivers that the ResourceSlices list and that no configured pool selects. A pool is a DeviceClass that selects one product name.</p>
-<p>Configured pools: {{range $i, $p := .Pools}}{{if $i}}, {{end}}<code>{{$p}}</code>{{end}}.</p>
+<details class="tech"><summary>Technical details</summary><p>Configured pools: {{range $i, $p := .Pools}}{{if $i}}, {{end}}<code>{{$p}}</code>{{end}}.</p></details>
 <p class="muted">A catch-all pool for every card is out of scope here: each pool selects one model.</p>
 <div class="alert alert-warning" role="status">The portal creates no DeviceClass. A cluster administrator applies the DeviceClass, the --pools of the controller and the portal and the allowlists of the write-protection policies together, so that the new pool is protected from its first second.</div>
 {{if .PoolsProblem}}<div class="alert alert-danger" role="alert">{{.PoolsProblem}}</div>{{end}}
@@ -305,9 +305,11 @@
 <section class="card">
   <div class="card-title">
     <h2>{{if .Model}}{{.Model}}{{else}}<span class="muted">no product name</span>{{end}}</h2>
-    <span class="label">{{.Driver}}</span>
     <span class="muted">{{.Unpooled}} of {{.Devices}} device{{if ne .Devices 1}}s{{end}} in no pool</span>
   </div>
+  {{/* F15 c: the driver and the class names only in the technical fold. */}}
+  <details class="tech"><summary>Technical details</summary>
+  <p>Driver <code>{{.Driver}}</code></p>
   {{if .Reason}}
   <p class="muted">{{.Reason}}{{range .Classes}} <code>{{.}}</code>{{end}}</p>
   {{else}}
@@ -321,6 +323,7 @@
   <p class="muted">Each patch replaces the whole list: the existing pools are those the portal and the controller run with now. The Deployment arg indices are the positions in deploy/base; check them against your overlay.</p>
   {{else}}<p class="muted">No allowlist is shown: see above.</p>{{end}}
   {{end}}
+  </details>
 </section>
 {{else}}
 <p class="muted">Every card model has a pool.</p>

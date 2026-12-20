@@ -1549,7 +1549,7 @@ func (s *Server) checkExtendable(w http.ResponseWriter, r *http.Request, id auth
 		return lv, false
 	}
 	if msg := durationNotAllowedText(ga, lv.name, lv.timed); msg != "" {
-		s.writeRefusedIn(w, r, id, f, http.StatusConflict, words.title, msg)
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, words.title, poolTitles(s.catalog(r.Context())).of(msg))
 		return lv, false
 	}
 	return lv, true
