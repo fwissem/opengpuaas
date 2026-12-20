@@ -739,9 +739,11 @@ func TestAdminHistoryReadsPoolAndTeamEvents(t *testing.T) {
 		poolEvent("default", "GPUPool", "pool-a", "AdminPoolSaved", eventComponent, now),
 		poolEvent("default", "GPUTeam", "team-a", "AdminTeamSaved", "someone", now.Add(time.Second)),
 		poolEvent("opengpuaas", "GPUPool", "pool-b", "ElsewhereReason", eventComponent, now.Add(2*time.Second)),
+		// A team named as a pool keeps its own name.
+		poolEvent("default", "GPUTeam", "pool-a", "AdminTeamSaved", eventComponent, now.Add(3*time.Second)),
 	}
 	body := s.do("GET", "/admin", "root").Body.String()
-	for _, want := range []string{"GPUPool SIM-A 80" + nb + "GB", "AdminPoolSaved", "GPUTeam team-a", "AdminTeamSaved", "other source"} {
+	for _, want := range []string{"GPUPool SIM-A 80" + nb + "GB", "AdminPoolSaved", "GPUTeam team-a", "AdminTeamSaved", "other source", "GPUTeam pool-a"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the history lacks %q", want)
 		}

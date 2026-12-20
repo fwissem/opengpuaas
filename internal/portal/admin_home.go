@@ -118,11 +118,12 @@ func inventoryRows(inv *InventoryView) []homeRow {
 			Href: routeAdminPools, Action: "Open pools"})
 	}
 	// F15 c, Q2: a pool with neither a display name nor a model is only
-	// "GPU pool <n>" on every page until it is named.
+	// "GPU pool <n>" on every page until it is named. One with no inventory
+	// (its class missing) is listed above: a name would fix nothing.
 	var untitled []string
 	if inv.catalog != nil {
 		for _, p := range inv.catalog.Pools() {
-			if p.Numbered {
+			if p.Numbered && p.Inventory != nil {
 				untitled = append(untitled, p.Title+" has no display name - name it")
 			}
 		}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	resourcev1 "k8s.io/api/resource/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
@@ -279,6 +280,31 @@ func newRealNamesServer(t *testing.T) testServer {
 	life := waitingLifetimeRequest(s, "team-b", "forever")
 	life.Spec.Pool = realPoolA
 	s.kube.put(life)
+	// An approved Lifetime held by another rule: the controller's words.
+	approved := lifetimeRequest(s, "approved", &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: "root"}, v1alpha1.ReasonPoolNotOpen)
+	approved.Spec.Pool = realPoolA
+	approved.Status.Conditions[len(approved.Status.Conditions)-1].Message = "approved, but pool " + realPoolA +
+		" is not open to team team-b (no grant): it runs as Timed until its expiry and becomes Lifetime once the rule allows it"
+	s.kube.put(approved)
+	// A request the pool's mode refuses: the controller's words in the
+	// admin Problem.
+	mismatch := reservedAssignment("team-b", "mismatch", now.Add(-time.Hour), now.Add(23*time.Hour))
+	mismatch.Spec.Pool = realPoolB
+	mismatch.Status = v1alpha1.GPUReservationStatus{Phase: v1alpha1.PhasePending, Conditions: []metav1.Condition{{
+		Type: v1alpha1.ConditionReserved, Status: metav1.ConditionFalse, Reason: v1alpha1.ReasonMIGModeMismatch,
+		Message: "pool " + realPoolB + " publishes whole cards, not MIG slices"}}}
+	s.kube.put(mismatch)
+	// A reservation whose device the inventory does not know: the stored
+	// readable device, a duration hold and a maintenance in the
+	// controller's words.
+	stale := reservedAssignment("team-b", "stale", now.Add(-time.Hour), now.Add(23*time.Hour))
+	stale.Spec.Pool, stale.Status.Device, stale.Status.ReadableDevice = realPoolC, "gone-device", realPoolC+" #1, 20 GB slice"
+	stale.Status.Conditions = append(stale.Status.Conditions,
+		metav1.Condition{Type: v1alpha1.ConditionDurationAllowed, Status: metav1.ConditionFalse, Reason: "OverMaximum",
+			Message: "the maximum of pool " + realPoolC + " is lower"},
+		metav1.Condition{Type: v1alpha1.ConditionMaintenance, Status: metav1.ConditionTrue, Reason: v1alpha1.ReasonMaintenanceScheduled,
+			Message: "the card of pool " + realPoolC + " goes into maintenance"})
+	s.kube.put(stale)
 	// The history: the controller's words and a pool's event name the class.
 	s.kube.mu.Lock()
 	s.kube.events = append(s.kube.events,
@@ -372,13 +398,31 @@ func realNamePages(s testServer) []string {
 func TestNoClassNameOnAnyPage(t *testing.T) {
 	t.Parallel()
 	s := newRealNamesServer(t)
+	// The pages that do not answer 200, each for a known reason: a page
+	// that stops answering leaves the scan only by changing this list.
+	notScanned := map[string]int{
+		"/ as alice": 303, "/ as root": 303, // to the inventory
+		// Aliases of other pages.
+		"/admin/billing as root": 303, "/admin/fragmentation as root": 303, "/admin/namespaces as root": 303,
+		"/admin/overview as root": 303, "/admin/teams as root": 303,
+		// Confirmations that need their form or the node's labels.
+		"/admin/nodes/node-a/managed as root": 503, "/admin/settings/mig as root": 400, "/admin/settings/preview as root": 400,
+		// root edits no namespace of team-b.
+		"/namespaces/team-b/assignments/held/release as root": 404, "/namespaces/team-b/assignments/waits/release as root": 404,
+	}
+	scanned := map[string]int{}
 	for _, user := range []string{"alice", "root"} {
 		for _, path := range realNamePages(s) {
 			rec := s.do("GET", path, user)
 			if rec.Code != 200 {
-				t.Logf("%s as %s: %d, not scanned", path, user, rec.Code)
+				// Every Admin route answers 404 to a user.
+				userRefused := user == "alice" && isAdminPath(path) && rec.Code == 404
+				if want, known := notScanned[path+" as "+user]; !userRefused && (!known || rec.Code != want) {
+					t.Errorf("%s as %s: %d, not scanned", path, user, rec.Code)
+				}
 				continue
 			}
+			scanned[user]++
 			body := rec.Body.String()
 			if user == "root" {
 				body = outsideTechFold(body)
@@ -394,5 +438,9 @@ func TestNoClassNameOnAnyPage(t *testing.T) {
 				}
 			}
 		}
+	}
+	t.Logf("pages scanned: %v", scanned)
+	if scanned["alice"] < 12 || scanned["root"] < 25 {
+		t.Errorf("pages scanned %v, want at least 12 as alice and 25 as root", scanned)
 	}
 }

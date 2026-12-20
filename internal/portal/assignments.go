@@ -762,6 +762,15 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 	if releasing || v.Waiting != nil {
 		v.CanExtend, v.CanLifetime = false, false
 	}
+	// F15 c: the controller's words name pools by their class; every
+	// sentence built from them says the title. Last, so that the matching
+	// above reads the controller's own words.
+	titles := poolTitles(cat)
+	v.ReadableDevice, v.Message, v.StatusText = titles.of(v.ReadableDevice), titles.of(v.Message), titles.of(v.StatusText)
+	v.ChipNote, v.MaintenanceHold = titles.of(v.ChipNote), titles.of(v.MaintenanceHold)
+	for i := range v.Holds {
+		v.Holds[i] = titles.of(v.Holds[i])
+	}
 	var heldSince time.Time
 	if c := meta.FindStatusCondition(st.Conditions, v1alpha1.ConditionReserved); c != nil && c.Status == metav1.ConditionTrue {
 		heldSince = c.LastTransitionTime.UTC()
@@ -1586,15 +1595,30 @@ func replaceName(s, name, title string) string {
 	return out.String()
 }
 
-// titledText is s with the DeviceClass name of every listed pool replaced by
-// the pool's title (F15 c): the controller's words name a pool by its object
-// name. s as it is without a catalog.
-func titledText(cat *pools.Catalog, s string) string {
+// poolTitler is the DeviceClass name and the title of every listed pool, read
+// once for several sentences (poolTitles).
+type poolTitler [][2]string
+
+// poolTitles reads the names and titles of cat's pools; none without a
+// catalog.
+func poolTitles(cat *pools.Catalog) poolTitler {
 	if cat == nil {
-		return s
+		return nil
 	}
-	for _, p := range cat.Pools() {
-		s = replaceName(s, p.Name, readableName(p.Title))
+	ps := cat.Pools()
+	t := make(poolTitler, len(ps))
+	for i, p := range ps {
+		t[i] = [2]string{p.Name, readableName(p.Title)}
+	}
+	return t
+}
+
+// of is s with the DeviceClass name of every listed pool replaced by the
+// pool's title (F15 c): the controller's words name a pool by its object
+// name.
+func (t poolTitler) of(s string) string {
+	for _, p := range t {
+		s = replaceName(s, p[0], p[1])
 	}
 	return s
 }

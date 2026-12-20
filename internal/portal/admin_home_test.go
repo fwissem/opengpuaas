@@ -196,8 +196,19 @@ func TestAdminHomeAsksToNameAnUntitledPool(t *testing.T) {
 	}
 	setPoolSpec(s, realPoolC, func(sp *v1alpha1.GPUPoolSpec) { sp.DisplayName = "Training" })
 	s.clk.Advance(InventoryCacheTTL + time.Second)
-	if words, _ := homeRows(s.do(http.MethodGet, "/admin/home", "root").Body.String()); slices.ContainsFunc(words, func(w string) bool { return strings.Contains(w, "no display name") }) {
+	unnamed := func(w string) bool { return strings.Contains(w, "no display name") }
+	if words, _ := homeRows(s.do(http.MethodGet, "/admin/home", "root").Body.String()); slices.ContainsFunc(words, unnamed) {
 		t.Errorf("a named pool is still listed: %q", words)
+	}
+	// A pool whose DeviceClass is missing is "GPU pool 2" too, but naming
+	// it fixes nothing: it is listed as a pool that cannot be checked only.
+	s.invr.mu.Lock()
+	delete(s.invr.classes, realPoolB)
+	s.invr.mu.Unlock()
+	s.clk.Advance(InventoryCacheTTL + time.Second)
+	words, _ = homeRows(s.do(http.MethodGet, "/admin/home", "root").Body.String())
+	if slices.ContainsFunc(words, unnamed) || !slices.ContainsFunc(words, func(w string) bool { return strings.Contains(w, "Pools that cannot be checked GPU pool 2") }) {
+		t.Errorf("a pool with no class: rows %q", words)
 	}
 }
 
