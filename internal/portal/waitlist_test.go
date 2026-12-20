@@ -68,7 +68,8 @@ func TestNamespacesShowsWaitingPlace(t *testing.T) {
 	for _, tc := range []struct{ from, want string }{
 		{"", waits + " Waiting counts towards your reserved time."},
 		{"Creation", waits + " Waiting counts towards your reserved time."},
-		{"Reserved", waits + " Your reserved time starts when your reservation starts."},
+		// Review L2: the same words as the timeline's "set once it gets a GPU".
+		{"Reserved", waits + " Your reserved time starts when it gets a GPU."},
 		{"Sometimes", waits},
 	} {
 		s.kube.mu.Lock()
@@ -138,6 +139,11 @@ func TestAdminShowsWaiting(t *testing.T) {
 	cell := regexp.MustCompile(`(?s)<td class="status-cell">.*?</td>`).FindString(adminMainRow(t, body, "team-b/queued-up"))
 	if got := textOf(cell); got != "Waiting" {
 		t.Errorf("the status cell reads %q, want Waiting alone", got)
+	}
+	// Review L1: the phase filter knows no reason, and its Failed rows read
+	// Refused or Failed: the option names both.
+	if !strings.Contains(body, `<option value="Failed">Refused or failed</option>`) {
+		t.Error("the phase filter does not name Refused or failed")
 	}
 	if !strings.Contains(adminPanel(t, body, "team-b/queued-up"), why) {
 		t.Error("the panel does not say the place in the waiting list")
@@ -328,6 +334,42 @@ func TestNamespacesKeepsTheOlderTurnReason(t *testing.T) {
 			}
 			if strings.Contains(text, "Pool pool-b") {
 				t.Errorf("the pool's own name is shown, not its GPU type's:\n%s", text)
+			}
+		})
+	}
+}
+
+// TestHeldBeforeAndWaitingAgainKeepsItsEnd (review M1): a reservation that
+// held a GPU, lost it and waits again has its end fixed already, whatever
+// reservationDurationFrom says (the controller sets status.reservedAt once,
+// at the first hold): line 3 shows from its first hold to that end, the
+// timeline dates the end, and the note says its time runs while it waits.
+func TestHeldBeforeAndWaitingAgainKeepsItsEnd(t *testing.T) {
+	t.Parallel()
+	for _, from := range []string{"Reserved", "Sometimes"} {
+		t.Run(from, func(t *testing.T) {
+			t.Parallel()
+			s := newTestServer(t)
+			ga := waitingAssignment(s, "again", 1, 1)
+			// The controller set reservedAt at its first hold and keeps it.
+			first := metav1.NewTime(s.clk.Now().Add(-30 * time.Minute))
+			ga.Status.ReservedAt = &first
+			s.kube.put(ga)
+			s.kube.mu.Lock()
+			s.kube.params.Data[reservation.ParamDurationFrom] = from
+			s.kube.mu.Unlock()
+			end := string(localTime(ga.Status.ExpiresAt.UTC()))
+			block := assignmentOf(t, namespacesBody(t, s), "team-b", "again")
+			when := regexp.MustCompile(`(?s)<p class="card-when">.*?</p>`).FindString(block)
+			if want := string(localTime(first.UTC())) + " to " + end; !strings.Contains(when, want) {
+				t.Errorf("line 3 %q, want %q", when, want)
+			}
+			if !strings.Contains(block, `Ends</span><span class="timeline-when">`+end) || strings.Contains(block, "set once it gets a GPU") {
+				t.Errorf("the timeline does not date the fixed end:\n%s", block)
+			}
+			if !strings.Contains(textOf(block), "Your reservation is waiting. Waiting counts towards your reserved time.") ||
+				strings.Contains(block, "starts when it gets a GPU") {
+				t.Errorf("the note does not say the time runs while it waits:\n%s", textOf(block))
 			}
 		})
 	}

@@ -103,6 +103,10 @@ func adminPhaseOptions() []phaseOption {
 	out := make([]phaseOption, len(adminPhases))
 	for i, ph := range adminPhases {
 		word, _, _ := statusChip(v1alpha1.GPUReservationPhase(ph), "", ph == string(v1alpha1.PhaseExpired), false)
+		if ph == string(v1alpha1.PhaseFailed) {
+			// The filter knows no reason; its rows read Refused or Failed (review L1).
+			word = statusRefused + " or " + strings.ToLower(statusFailed)
+		}
 		out[i] = phaseOption{Value: ph, Label: word}
 	}
 	return out

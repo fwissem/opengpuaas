@@ -824,8 +824,9 @@ func TestBillingCardHoursOnlyForWholeCards(t *testing.T) {
 	if strings.Contains(body, `<td class="num">0.000000</td>`) {
 		t.Error("a zero figure reads 0.000000")
 	}
-	// F9 wording B7: a slice the size of a card is not a whole-card reservation.
-	if want := "Whole-card reservations also count in card-hours."; !strings.Contains(body, want) {
+	// F9 wording B7, review M2: the pages call a card-sized slice "1 whole
+	// card", so the legend names the pool, not the reservation.
+	if want := "Reservations in a whole-card pool also count in card-hours; a slice the size of a card counts in GB-hours only."; !strings.Contains(body, want) {
 		t.Errorf("the legend lacks %q", want)
 	}
 }

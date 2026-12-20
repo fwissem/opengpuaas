@@ -1576,6 +1576,18 @@ func TestExpiredWithoutDeviceNamesNoPods(t *testing.T) {
 		strings.Contains(section, "its pods") || strings.Contains(section, "GPU is freed") {
 		t.Errorf("an expired reservation without a device, want %q and no pods:\n%s", want, textOf(section))
 	}
+	// Review L3: where the user cannot add days (team-c, read only), the
+	// alert says who can.
+	viewed := ga.DeepCopy()
+	viewed.Namespace, viewed.UID = "team-c", "00000000-0000-4000-8000-00000000c0c0"
+	s.kube.put(viewed)
+	body = s.do("GET", "/namespaces", "alice").Body.String()
+	section = body[strings.Index(body, `id="team-c/unplaced"`):]
+	section = section[:strings.Index(section, "</dl>")]
+	if want := timesMarked("It is deleted on " + deleteAfter.UTC().Format("2006-01-02 15:04 UTC") + " unless an administrator adds days."); !strings.Contains(section, want) ||
+		strings.Contains(section, "unless you add days") {
+		t.Errorf("a read-only expired reservation, want %q:\n%s", want, textOf(section))
+	}
 }
 
 // TestRefusedForGoodDeletionDate (F3): a reservation refused for good

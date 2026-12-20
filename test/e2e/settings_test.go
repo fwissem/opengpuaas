@@ -304,7 +304,9 @@ func TestTeammatesNotShown(t *testing.T) {
 	if strings.Contains(body, secret) {
 		t.Errorf("My reservations shows the name %s of a reservation in a teammate's namespace", secret)
 	}
-	if strings.Contains(body, two) {
+	// The name as a whole word, so another name that contains it does not
+	// count (review L4).
+	if regexp.MustCompile(`(^|[^a-z0-9-])` + regexp.QuoteMeta(two) + `($|[^a-z0-9-])`).MatchString(body) {
 		t.Errorf("My reservations shows %s, a teammate's namespace alice has no role in", two)
 	}
 }

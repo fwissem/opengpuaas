@@ -268,6 +268,12 @@ type AssignmentView struct {
 	// by the page that shows it; "" when not known. When and WaitingTime
 	// read it.
 	durationFrom string
+	// everHeld tells that it held a GPU before (status.reservedAt, a hold
+	// that ended, or a close not yet billed): its end is fixed and its time
+	// runs whatever durationFrom says (review M1). reservedAt is
+	// status.reservedAt, nil when not set.
+	everHeld   bool
+	reservedAt *time.Time
 	// CardLine is line 2 of its card on My reservations (reservationLine).
 	CardLine string `json:"-"`
 	// RefusedNote is the grey note of a refused Lifetime request (F15 b): it
@@ -467,7 +473,7 @@ func durationFromOf(data map[string]string) string {
 func waitingTimeText(from string) string {
 	switch from {
 	case reservation.DurationFromReserved:
-		return "Your reserved time starts when your reservation starts."
+		return "Your reserved time starts when it gets a GPU."
 	case reservation.DurationFromCreation:
 		return "Waiting counts towards your reserved time."
 	}
@@ -620,6 +626,12 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, timed
 	}
 	if n, whole := a.Spec.WholeCards(); whole {
 		v.Cards = int(n)
+	}
+	//nolint:staticcheck // SA1019: holdEndedAt is still written for one release (decision 86); a hold it dates is a hold.
+	v.everHeld = st.ReservedAt != nil || st.HoldEndedAt != nil || len(st.PendingCloses) > 0
+	if st.ReservedAt != nil {
+		at := st.ReservedAt.UTC()
+		v.reservedAt = &at
 	}
 	devices := st.Devices
 	if len(devices) == 0 {
@@ -883,9 +895,14 @@ func (v *AssignmentView) StatusWord() string {
 // the status holds until then is provisional, so the line says how it is set;
 // while the setting is not known, no end.
 func (v *AssignmentView) When() template.HTML {
+	// From the current hold, else the first one (a reservation waiting again,
+	// whose end counts from it), else the creation.
 	start := v.CreatedAt
-	if v.HeldSince != nil {
+	switch {
+	case v.HeldSince != nil:
 		start = *v.HeldSince
+	case v.reservedAt != nil:
+		start = *v.reservedAt
 	}
 	requested := "Requested " + string(localTime(v.CreatedAt))
 	switch {
@@ -1079,7 +1096,7 @@ func (v *AssignmentView) failedPhase() bool {
 // Reserved), or the setting is not known; status.expiresAt then holds a
 // provisional end that moves at the first hold (decision 85).
 func (v *AssignmentView) endPending() bool {
-	return v.InFlight && v.HeldSince == nil && !v.Freeing && !v.Lifetime && v.Duration != "" &&
+	return v.InFlight && v.HeldSince == nil && !v.everHeld && !v.Freeing && !v.Lifetime && v.Duration != "" &&
 		v.durationFrom != reservation.DurationFromCreation
 }
 
@@ -1109,6 +1126,10 @@ func (v *AssignmentView) setDurationFrom(from string) {
 func (v *AssignmentView) WaitingTime() string {
 	if v.Reason != v1alpha1.ReasonNoCapacity || v.Freeing || v.Deleting {
 		return ""
+	}
+	if v.everHeld {
+		// Its end was fixed at its first hold: the time runs (review M1).
+		return waitingTimeText(reservation.DurationFromCreation)
 	}
 	return waitingTimeText(v.durationFrom)
 }

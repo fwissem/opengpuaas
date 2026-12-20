@@ -95,8 +95,10 @@ func TestPortalNoLevelMessage(t *testing.T) {
 	body := s.page(t, "/namespaces", "My reservations shows the no-level sentence for "+s.mine, func(b string) bool {
 		return strings.Contains(textOfHTML(s.card(b)), want)
 	})
-	if card := s.card(body); strings.Contains(card, `href="/assign?namespace=`+s.mine+`"`) || strings.Contains(textOfHTML(card), "Access level:") {
-		t.Errorf("the card of a namespace without a level offers Assign or shows a level: %.800s", textOfHTML(card))
+	// No level chip exists any more (F9 wording M8): the check is that no
+	// link or button offers to reserve here (Reserve here, Reserve a GPU).
+	if card := s.card(body); strings.Contains(card, `href="/assign?namespace=`+s.mine+`"`) {
+		t.Errorf("the card of a namespace without a level offers to reserve: %.800s", textOfHTML(card))
 	}
 	assign := s.page(t, "/assign?namespace="+url.QueryEscape(s.mine), "Assign shows the no-level sentence", func(b string) bool {
 		return strings.Contains(textOfHTML(b), want)

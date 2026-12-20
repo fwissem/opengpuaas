@@ -1060,7 +1060,7 @@ func TestPortalNoLevelMessage(t *testing.T) {
 	if got := textNoLevel; got != want {
 		t.Errorf("textNoLevel = %q, want %q", got, want)
 	}
-	if !strings.Contains(textOf(card), want) || strings.Contains(card, `href="/assign?namespace=team-b"`) || strings.Contains(textOf(card), "Access level:") {
+	if !strings.Contains(textOf(card), want) || strings.Contains(card, `href="/assign?namespace=team-b"`) {
 		t.Errorf("team-b without a level:\n%s", textOf(card))
 	}
 	// A level the parameters do not name is no level either.

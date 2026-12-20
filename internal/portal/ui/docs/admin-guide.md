@@ -63,7 +63,7 @@ Without a source none of these is shown, and a release already scheduled is with
 
 ### What is billed, and to whom
 
-- What is **reserved** is billed, not what is used: GB-hours for slices (a GB held for an hour), card-hours for whole cards.
+- What is **reserved** is billed, not what is used: GB-hours for slices (a GB held for an hour), and also card-hours for reservations in a whole-card pool (a slice the size of a card counts in GB-hours only).
 - The hours are priced with the pool's price weight in force at the time, in cost units, which are not money.
 - The bill goes to the namespace's team, and to its organisation when the organisation label is set. The GPU activity is shown beside it and never billed.
 
