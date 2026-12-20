@@ -393,6 +393,28 @@ func realNamePages(s testServer) []string {
 		"/admin/assignments/team-b/waits/delete", "/admin/assignments/team-b/held/reclaim")
 }
 
+// TestReservationsAPIKeepsTheControllersWords (decision 92): the pages say a
+// pool's title, the API's message stays the controller's own text, class
+// name included.
+func TestReservationsAPIKeepsTheControllersWords(t *testing.T) {
+	t.Parallel()
+	s := newRealNamesServer(t)
+	var v NamespaceView
+	rec := s.do("GET", "/api/v1/namespaces/team-b/assignments", "alice")
+	if err := json.Unmarshal(rec.Body.Bytes(), &v); err != nil {
+		t.Fatalf("API: %v %s", err, rec.Body.String())
+	}
+	for _, a := range v.Assignments {
+		if a.Name == "waits" {
+			if !strings.Contains(a.Message, "in pool "+realPoolB) {
+				t.Errorf("message %q, want the controller's words with %s", a.Message, realPoolB)
+			}
+			return
+		}
+	}
+	t.Fatalf("no reservation waits in %s", rec.Body.String())
+}
+
 // TestNoClassNameOnAnyPage (F15 c): no user page shows a DeviceClass or a
 // driver name; an admin page shows them only inside its technical fold.
 func TestNoClassNameOnAnyPage(t *testing.T) {

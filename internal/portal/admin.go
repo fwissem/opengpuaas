@@ -385,8 +385,9 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 		if row.Problem == "Idle" || row.Problem == "Release scheduled" {
 			row.ProblemText = "" // the panel's Usage state says it (round 6)
 		}
-		// The controller's words, as assignmentView titles its own (F15 c).
-		row.ProblemText = titles.of(row.ProblemText)
+		// The controller's words, as assignmentView titles its own (F15 c);
+		// the Status line here is the one page that shows the raw message.
+		row.ProblemText, row.Message = titles.of(row.ProblemText), titles.of(row.Message)
 		page.Assignments = append(page.Assignments, row)
 	}
 	events, capped, err := s.historyEvents(ctx)

@@ -764,9 +764,11 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 	}
 	// F15 c: the controller's words name pools by their class; every
 	// sentence built from them says the title. Last, so that the matching
-	// above reads the controller's own words.
+	// above reads the controller's own words. Message stays raw: the API
+	// keeps the controller's text, and the Admin page titles it where it
+	// shows it (decision 92).
 	titles := poolTitles(cat)
-	v.ReadableDevice, v.Message, v.StatusText = titles.of(v.ReadableDevice), titles.of(v.Message), titles.of(v.StatusText)
+	v.ReadableDevice, v.StatusText = titles.of(v.ReadableDevice), titles.of(v.StatusText)
 	v.ChipNote, v.MaintenanceHold = titles.of(v.ChipNote), titles.of(v.MaintenanceHold)
 	for i := range v.Holds {
 		v.Holds[i] = titles.of(v.Holds[i])
