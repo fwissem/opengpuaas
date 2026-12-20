@@ -12,7 +12,8 @@ export const datesOf = (mine) => mine.locator('.card-when');
 // timeline, usage, facts, Lifetime state and Request Lifetime sit there.
 export async function openHistory(w, mine) {
   const fold = mine.locator('details.history');
-  if (!(await fold.evaluate((d) => d.open))) await w.click(fold.locator('summary'), 'open History');
+  // The fold's own summary only: History holds nested folds (Use it in a pod, Raw names).
+  if (!(await fold.evaluate((d) => d.open))) await w.click(fold.locator(':scope > summary'), 'open History');
 }
 
 // openAssign opens Reserve a GPU once it offers the namespace: the cluster
