@@ -92,8 +92,7 @@ func (s *teamScenario) podRunning(ctx context.Context) (bool, string) {
 	if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(s.pod), &p); err != nil {
 		return false, err.Error()
 	}
-	return p.Status.Phase == corev1.PodRunning && p.DeletionTimestamp == nil,
-		fmt.Sprintf("phase=%s deleting=%v conditions=%v containers=[%s]", p.Status.Phase, p.DeletionTimestamp != nil, p.Status.Conditions, containerStates(&p))
+	return p.Status.Phase == corev1.PodRunning && p.DeletionTimestamp == nil, podSeen(&p)
 }
 
 // lostAccess waits for TeamAccess False with the reason and checks that

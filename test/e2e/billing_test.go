@@ -32,10 +32,6 @@ import (
 // are the business of the unit and envtests; these check consistency with
 // the stored times.
 
-// clockSkew is the allowance between this machine's clock and the cluster's
-// where a test compares them; its Windows clock may run unsynchronised.
-const clockSkew = 2 * time.Second
-
 // usageDenial is the refusal of gpuusagerecord-write-protection.
 const usageDenial = "GPU usage records are written only by the GPU portal controller and cluster administrators"
 
@@ -106,9 +102,9 @@ func TestBillingRecordLifecycle(t *testing.T) {
 	// decision 46 the release completes within the second of the delete, so
 	// the bounds come from the cluster where they can: the deletion
 	// timestamp, read right after the delete while the finalizer holds the
-	// reservation. Without it (already gone) and for the upper bound, this
-	// machine's clock with an allowance for its skew from the cluster's.
-	deleted := time.Now().UTC().Truncate(time.Second).Add(-clockSkew)
+	// reservation. Without it (already gone) and for the upper bound, the
+	// API server's clock read before the delete and after the end.
+	deleted := clusterNow(t)
 	if err := k8sClient.Delete(opContext(t), ga); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
@@ -117,7 +113,7 @@ func TestBillingRecordLifecycle(t *testing.T) {
 		deleted = deleting.DeletionTimestamp.Time
 	}
 	rec = waitForRecord(t, ga, "the record ended", func(r billing.Record) bool { return r.Ended() })
-	gone := time.Now().Add(clockSkew)
+	gone := clusterNow(t)
 	if err := k8sClient.Get(opContext(t), client.ObjectKeyFromObject(ga), &v1alpha1.GPUReservation{}); !apierrors.IsNotFound(err) {
 		t.Errorf("the reservation after its record ended: %v, want gone", err)
 	}

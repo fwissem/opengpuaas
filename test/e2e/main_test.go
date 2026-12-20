@@ -9,9 +9,12 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,6 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/discovery"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -32,6 +36,9 @@ import (
 var (
 	k8sClient client.Client
 	discover  discovery.DiscoveryInterface
+	// apiHTTP and apiServer reach the API server for its clock (clusterNow).
+	apiHTTP   *http.Client
+	apiServer string
 )
 
 // Parallel scenarios: a top-level test that calls t.Parallel() (first
@@ -102,6 +109,11 @@ func run(m *testing.M) int {
 	discover, err = discovery.NewDiscoveryClientForConfig(restConfig)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "e2e: build discovery client: %v\n", err)
+		return 1
+	}
+	apiServer = strings.TrimSuffix(restConfig.Host, "/")
+	if apiHTTP, err = rest.HTTPClientFor(restConfig); err != nil {
+		fmt.Fprintf(os.Stderr, "e2e: build the API server's HTTP client: %v\n", err)
 		return 1
 	}
 
@@ -291,6 +303,66 @@ func checkPoolsAtDefaults() error {
 	return nil
 }
 
+// clusterNow is the API server's clock, to the second (serverDate): the
+// clock of object timestamps and managedFields, and the controller's. Tests
+// compare it, never this machine's clock, with a time the cluster wrote
+// (old-error E74: the laptop's clock is not synchronised).
+func clusterNow(t *testing.T) time.Time {
+	t.Helper()
+	now, err := serverDate(opContext(t), apiHTTP, apiServer+"/version")
+	if err != nil {
+		t.Fatalf("read the API server's clock: %v", err)
+	}
+	return now
+}
+
+// untilCluster is the time left until at, a time the cluster wrote, on the
+// cluster's clock (at most a second more than the real time left).
+func untilCluster(t *testing.T, at time.Time) time.Duration {
+	t.Helper()
+	return at.Sub(clusterNow(t))
+}
+
+// testNamespaces holds, by top-level test, the namespaces newTestNamespace
+// made, whose events a wait that times out prints (namespaceEvents).
+var testNamespaces = struct {
+	sync.Mutex
+	byTest map[string][]string
+}{byTest: map[string][]string{}}
+
+func topTest(t *testing.T) string {
+	name, _, _ := strings.Cut(t.Name(), "/")
+	return name
+}
+
+func rememberNamespace(t *testing.T, ns string) {
+	testNamespaces.Lock()
+	defer testNamespaces.Unlock()
+	testNamespaces.byTest[topTest(t)] = append(testNamespaces.byTest[topTest(t)], ns)
+}
+
+// namespaceEvents is the latest events of the test's namespaces, for the
+// failure of a wait: scheduling, kubelet, claim and controller events say
+// why a pod, claim or reservation did not get there. Empty without any.
+func namespaceEvents(t *testing.T) string {
+	testNamespaces.Lock()
+	names := slices.Clone(testNamespaces.byTest[topTest(t)])
+	testNamespaces.Unlock()
+	var b strings.Builder
+	for _, ns := range names {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		var list corev1.EventList
+		err := k8sClient.List(ctx, &list, client.InNamespace(ns))
+		cancel()
+		text := eventLines(list.Items, 20)
+		if err != nil {
+			text = err.Error()
+		}
+		fmt.Fprintf(&b, "\nevents in %s:\n%s", ns, text)
+	}
+	return b.String()
+}
+
 // newTestNamespace creates a uniquely named, labelled namespace and deletes it
 // again, waiting for the deletion to finish, when the test ends.
 func newTestNamespace(t *testing.T, prefix string) string {
@@ -313,6 +385,7 @@ func newTestNamespace(t *testing.T, prefix string) string {
 	if err := k8sClient.Create(ctx, ns); err != nil {
 		t.Fatalf("create namespace %s: %v", ns.Name, err)
 	}
+	rememberNamespace(t, ns.Name)
 
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)

@@ -132,7 +132,8 @@ func queuedThenReserved(t *testing.T, prefix string) (first, second *v1alpha1.GP
 			}
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("%s not Reserved within 3m: phase %q, error %v", second.Name, got.Status.Phase, err)
+			t.Fatalf("%s not Reserved within 3m: phase %q, conditions %v, error %v%s",
+				second.Name, got.Status.Phase, got.Status.Conditions, err, namespaceEvents(t))
 		}
 		time.Sleep(50 * time.Millisecond)
 	}

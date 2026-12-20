@@ -80,20 +80,24 @@ func TestReleaseStopDelay(t *testing.T) {
 	waitForAssignment(t, ga, 3*time.Minute, "the pod listed as a consumer", func(g *v1alpha1.GPUReservation) bool {
 		return slices.Contains(g.Status.Consumers, pod.Name)
 	})
-	released := time.Now()
 	if err := k8sClient.Delete(opContext(t), ga.DeepCopy()); err != nil {
 		t.Fatalf("release the reservation: %v", err)
 	}
 	waiting := waitForAssignment(t, ga, time.Minute, "a published stop date", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.PodsStopAt != nil && condition(g, v1alpha1.ConditionReleased, metav1.ConditionFalse, v1alpha1.ReasonClaimInUse)
 	})
+	if waiting.DeletionTimestamp == nil {
+		t.Fatalf("the released reservation has no deletionTimestamp")
+	}
 	stop := waiting.Status.PodsStopAt.Time
-	// The controller's clock and this one differ a little; the date is the
-	// delay after the release, not the end date plus the grace.
-	if want := released.Add(delay); stop.Before(want.Add(-5*time.Second)) || stop.After(want.Add(30*time.Second)) {
+	// The date is the delay after the release (the API server's deletion
+	// timestamp; the controller's clock sees it a moment later; both to the
+	// second, so one second of rounding between the two nodes), not the end
+	// date plus the grace.
+	if want := waiting.DeletionTimestamp.Add(delay); stop.Before(want.Add(-time.Second)) || stop.After(want.Add(30*time.Second)) {
 		t.Errorf("podsStopAt %s, want about %s (the release plus %s)", stop, want, delay)
 	}
-	poll(t, time.Until(stop)+3*time.Minute, "pod, claim and reservation gone", func(ctx context.Context) (bool, string) {
+	poll(t, untilCluster(t, stop)+3*time.Minute, "pod, claim and reservation gone", func(ctx context.Context) (bool, string) {
 		perr := k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), &corev1.Pod{})
 		cerr := k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: ga.Status.ClaimName}, &resourcev1.ResourceClaim{})
 		gerr := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &v1alpha1.GPUReservation{})
@@ -144,14 +148,14 @@ func TestExpiryStopDelay(t *testing.T) {
 	if !stop.Before(del) {
 		t.Fatalf("podsStopAt %s not before deleteAfter %s", stop, del)
 	}
-	poll(t, time.Until(stop)+time.Minute, "the pod stopped", func(ctx context.Context) (bool, string) {
+	poll(t, untilCluster(t, stop)+time.Minute, "the pod stopped", func(ctx context.Context) (bool, string) {
 		var p corev1.Pod
 		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), &p)
 		return apierrors.IsNotFound(err) || (err == nil && p.DeletionTimestamp != nil), fmt.Sprint(err)
 	})
 	// Before its deletion date the reservation and its claim are still
 	// there: renewable, and counted.
-	if time.Now().Before(del.Add(-5 * time.Second)) {
+	if clusterNow(t).Before(del.Add(-5 * time.Second)) {
 		var cur v1alpha1.GPUReservation
 		if err := k8sClient.Get(opContext(t), client.ObjectKeyFromObject(ga), &cur); err != nil || cur.DeletionTimestamp != nil || cur.Status.Phase != v1alpha1.PhaseExpired {
 			t.Errorf("reservation before its deletion date: %v, deletion %v, phase %s", err, cur.DeletionTimestamp, cur.Status.Phase)
@@ -160,7 +164,7 @@ func TestExpiryStopDelay(t *testing.T) {
 			t.Errorf("claim before the deletion date: %v", err)
 		}
 	}
-	poll(t, time.Until(del)+3*time.Minute, "claim and reservation gone at the deletion date", func(ctx context.Context) (bool, string) {
+	poll(t, untilCluster(t, del)+3*time.Minute, "claim and reservation gone at the deletion date", func(ctx context.Context) (bool, string) {
 		cerr := k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: ga.Status.ClaimName}, &resourcev1.ResourceClaim{})
 		gerr := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &v1alpha1.GPUReservation{})
 		return apierrors.IsNotFound(cerr) && apierrors.IsNotFound(gerr), fmt.Sprintf("claim: %v, reservation: %v", cerr, gerr)
@@ -346,7 +350,7 @@ func TestForcedStopCapsGracePeriod(t *testing.T) {
 		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), &p); err != nil {
 			return false, err.Error()
 		}
-		return p.Spec.NodeName != "" && p.Status.Phase == corev1.PodRunning, fmt.Sprintf("node %q, phase %s", p.Spec.NodeName, p.Status.Phase)
+		return p.Spec.NodeName != "" && p.Status.Phase == corev1.PodRunning, podSeen(&p)
 	})
 	// Watch from before the Reclaim: the grace period is read from the first
 	// event that carries a deletionTimestamp, so a pod that goes quickly
@@ -366,7 +370,7 @@ func TestForcedStopCapsGracePeriod(t *testing.T) {
 	}
 	before := cur.DeepCopy()
 	metav1.SetMetaDataAnnotation(&cur.ObjectMeta, v1alpha1.AnnotationReclaim,
-		fmt.Sprintf(`{"at":%q,"reason":"e2e forced stop"}`, time.Now().UTC().Format(time.RFC3339)))
+		fmt.Sprintf(`{"at":%q,"reason":"e2e forced stop"}`, clusterNow(t).Format(time.RFC3339)))
 	if err := k8sClient.Patch(opContext(t), &cur, client.MergeFrom(before)); err != nil {
 		t.Fatalf("mark the reservation for Reclaim now: %v", err)
 	}
