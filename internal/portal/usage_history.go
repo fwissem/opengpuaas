@@ -53,8 +53,11 @@ const (
 
 // UsageCharts is what My namespaces draws of a reservation's usage history.
 type UsageCharts struct {
-	// Range is the window shown, range24h or range14d.
+	// Range is the window shown, range24h or range14d; Asked tells that the
+	// page was loaded with ?range=, from a window link: the History fold
+	// that holds the charts is then open (review M2 of F9 PR 2).
 	Range string
+	Asked bool
 	// Empty is said instead of the charts: no reading yet (with the time of
 	// the first expected one), not measured, or not readable now.
 	Empty string
@@ -71,17 +74,18 @@ type usageFigure struct {
 	At                 *time.Time
 }
 
-// chartRange is the window ?range= asks for, range24h without one; ok is
-// false for anything but one of the two values.
-func chartRange(r *http.Request) (string, bool) {
+// chartRange is the window ?range= asks for, range24h without one; asked
+// tells that one was given; ok is false for anything but one of the two
+// values.
+func chartRange(r *http.Request) (rng string, asked, ok bool) {
 	v, has := r.URL.Query()[queryRange]
 	if !has {
-		return range24h, true
+		return range24h, false, true
 	}
 	if len(v) == 1 && (v[0] == range24h || v[0] == range14d) {
-		return v[0], true
+		return v[0], true, true
 	}
-	return "", false
+	return "", true, false
 }
 
 // refuseRange answers 400 for a window that is not one of the two.
@@ -94,6 +98,7 @@ func (s *Server) refuseRange(w http.ResponseWriter, r *http.Request) {
 type historyReads struct {
 	s         *Server
 	rng       string
+	asked     bool // ?range= was given (UsageCharts.Asked)
 	now       time.Time
 	threshold time.Duration
 	cat       *pools.Catalog
@@ -113,13 +118,14 @@ type historyRead struct {
 // addCharts sets the charts and the sparkline of the reservations of views
 // that hold a GPU (Reserved or Expired), the first historyGetMax in page
 // order, from the reservations reads holds. params are the policy
-// parameters (the idle threshold), nil when unread.
-func (s *Server) addCharts(ctx context.Context, views []NamespaceView, reads *namespaceReads, rng string, params map[string]string, cat *pools.Catalog) {
+// parameters (the idle threshold), nil when unread; asked tells that the
+// page was loaded with ?range=.
+func (s *Server) addCharts(ctx context.Context, views []NamespaceView, reads *namespaceReads, rng string, asked bool, params map[string]string, cat *pools.Catalog) {
 	threshold, err := usage.ParseThreshold(params[usage.ParamIdleThreshold])
 	if err != nil {
 		threshold = usage.DefaultThreshold
 	}
-	h := historyReads{s: s, rng: rng, now: s.now(), threshold: threshold, cat: cat, notMeasured: notMeasured(reads, s.now())}
+	h := historyReads{s: s, rng: rng, asked: asked, now: s.now(), threshold: threshold, cat: cat, notMeasured: notMeasured(reads, s.now())}
 	var list []*historyRead
 	skipped := 0
 	for i := range views {
@@ -194,7 +200,7 @@ func (h *historyReads) add(i int, r *historyRead) {
 		spec = nil
 	case r.err != nil:
 		h.s.log.Warn("reading a usage history failed; its charts are not shown", "namespace", r.ga.Namespace, "error", r.err)
-		r.a.Charts = &UsageCharts{Range: h.rng, Empty: "The usage history cannot be read now."}
+		r.a.Charts = &UsageCharts{Range: h.rng, Asked: h.asked, Empty: "The usage history cannot be read now."}
 		return
 	case spec.Reservation == nil || spec.Reservation.UID != r.ga.UID:
 		// An earlier reservation's of the same name, not yet collected.
@@ -207,7 +213,7 @@ func (h *historyReads) add(i int, r *historyRead) {
 // page's window, the i-th of the page, and the sparkline of the use of the
 // last 24 hours (none without a reading in them).
 func (h *historyReads) draw(i int, a *AssignmentView, ga *v1alpha1.GPUReservation, spec *v1alpha1.GPUUsageHistorySpec) (*UsageCharts, template.HTML) {
-	c := &UsageCharts{Range: h.rng}
+	c := &UsageCharts{Range: h.rng, Asked: h.asked}
 	if spec == nil {
 		c.Empty = h.empty(ga, nil)
 		return c, ""

@@ -140,6 +140,24 @@ func TestNamespacesUsageRange(t *testing.T) {
 	}
 }
 
+// TestNamespacesUsageRangeOpensHistory (review M2 of F9 PR 2): a usage
+// window link loads the page with the History fold of a card with charts
+// open, so the charts asked for are in view; a plain load keeps it closed.
+func TestNamespacesUsageRangeOpensHistory(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	busyFixture(s)
+	for path, want := range map[string]string{
+		"/namespaces?range=14d": `<details class="history" open>`,
+		"/namespaces?range=24h": `<details class="history" open>`,
+		"/namespaces":           `<details class="history">`,
+	} {
+		if block := assignmentOf(t, s.do(http.MethodGet, path, "alice").Body.String(), "team-b", "busy"); !strings.Contains(block, want) {
+			t.Errorf("%s: the card lacks %s", path, want)
+		}
+	}
+}
+
 // TestNamespacesUsageChartsReadable: the portal reads the history of a
 // reservation the page shows, never one of a namespace the user may not
 // list reservations in, and lists no history.
