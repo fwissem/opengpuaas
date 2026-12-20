@@ -1569,8 +1569,9 @@ func TestEndedIdleRowOffersNoIdleReleaseNorLifetime(t *testing.T) {
 // fold: the card itself (the three lines, its notes and actions) and the fold.
 func cardParts(t *testing.T, block string) (card, history string) {
 	t.Helper()
-	card, history, ok := strings.Cut(block, `<details class="history"><summary>History</summary>`)
-	if !ok {
+	card, history, ok := strings.Cut(block, `<details class="history"`)
+	// The summary says History, and names the card for a screen reader (review L2).
+	if !ok || !regexp.MustCompile(`^( open)?><summary>History<span class="visually-hidden"> of [^<]+</span></summary>`).MatchString(history) {
 		t.Fatalf("no History fold:\n%s", block)
 	}
 	return card, history
@@ -1683,5 +1684,21 @@ func TestRefusedNote(t *testing.T) {
 				t.Errorf("refusedNote = %q, want %q", got, tt.expected)
 			}
 		})
+	}
+}
+
+// TestCardWhenReleasedBeforeHeld (review L1 of F9 PR 2): a request released
+// before it ever held its GPU reads "Requested <date>" on line 3, never
+// "From <date>", which would say it held one.
+func TestCardWhenReleasedBeforeHeld(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	now := s.clk.Now()
+	ga := reservedAssignment("team-b", "cancelled", now.Add(-time.Hour), now.Add(23*time.Hour))
+	ga.Status = v1alpha1.GPUReservationStatus{Phase: v1alpha1.PhaseReleasing}
+	s.kube.put(ga)
+	card, _ := cardParts(t, assignmentOf(t, namespacesBody(t, s), "team-b", "cancelled"))
+	if want := `<p class="card-when">Requested ` + string(localTime(now.Add(-time.Hour))) + `</p>`; !strings.Contains(card, want) {
+		t.Errorf("line 3 is not %s:\n%s", want, card)
 	}
 }

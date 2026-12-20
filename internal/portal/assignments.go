@@ -833,7 +833,8 @@ func (v *AssignmentView) When() template.HTML {
 	}
 	requested := "Requested " + string(localTime(v.CreatedAt))
 	switch {
-	case v.Status == statusFailed:
+	case v.Status == statusFailed, v.Freeing && v.HeldSince == nil:
+		// Never held: "From" would say it held a GPU (review L1).
 		return template.HTML(requested) //nolint:gosec // fixed words and the portal's own <time> markup.
 	case v.Freeing:
 		return "From " + localTime(start)
@@ -1460,7 +1461,7 @@ func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 			text: "Too many loads of this page in a short time. Wait " + retry + " s and try again."})
 		return
 	}
-	rng, ok := chartRange(r)
+	rng, asked, ok := chartRange(r)
 	if !ok {
 		s.refuseRange(w, r)
 		return
@@ -1531,7 +1532,7 @@ func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	sayActivitySourceDown(page.Namespaces, everyReservation)
-	s.addCharts(r.Context(), page.Namespaces, reads, rng, params, cat)
+	s.addCharts(r.Context(), page.Namespaces, reads, rng, asked, params, cat)
 	s.addPast(r.Context(), page.Namespaces, cat, keys)
 	// Without a namespace with a team, the empty state names the others.
 	switch {

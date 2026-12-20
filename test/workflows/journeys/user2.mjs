@@ -167,8 +167,9 @@ export const journeys = [
       await openHistory(w, mine);
       await w.click(mine.getByRole('button', { name: 'Request Lifetime' }), 'Request Lifetime');
       await toast(w, 'Lifetime requested: waiting for approval');
-      w.check((await mine.getByRole('button', { name: 'Request Lifetime' }).count()) === 0, 'the button Request Lifetime stays after the request');
+      // The page loaded again with History closed: open it first, or the count reads hidden elements as none (review M1).
       await openHistory(w, mine);
+      w.check((await mine.getByRole('button', { name: 'Request Lifetime', includeHidden: true }).count()) === 0, 'the button Request Lifetime stays after the request');
       await w.see(mine, /Waiting for approval/, 'the note about the Lifetime request');
 
       await openReserveForm(w, { namespace: fx.namespace, pool: fx.poolSlice });
@@ -426,10 +427,10 @@ export const journeys = [
       const mine = row(w, fx.namespace, fx.reservation);
       const nav = mine.locator('nav.range');
       const link = (name) => nav.getByRole('link', { name });
-      // The charts sit in the History fold (F15 a), closed again on each new page.
+      // The charts sit in the History fold (F15 a): open it on the first page; a window link loads the page
+      // with the fold already open (review M2), which show() proves by reading the charts without opening it.
       await openHistory(w, mine);
       const show = async (range, name, words) => {
-        await openHistory(w, mine);
         w.must(new URL(page.url()).searchParams.get('range') === range || (range === '24h' && !new URL(page.url()).searchParams.has('range')), `the address does not carry range=${range}: ${page.url()}`);
         w.check((await link(name).getAttribute('aria-current')) === 'page', `${name} is not marked as the current window`);
         await w.see(mine.locator('figcaption').first(), words, `the charts of ${name}`);
@@ -437,6 +438,7 @@ export const journeys = [
       await w.see(nav, /Last 24 hours[\s\S]*Last 14 days/, 'the usage window links', 30_000);
       await show('24h', 'Last 24 hours', /last 24 hours \(UTC\)/);
       await w.click(link('Last 14 days'), 'Last 14 days');
+      w.check(await mine.locator('details.history').evaluate((d) => d.open), 'the window link loaded the page with History closed');
       await show('14d', 'Last 14 days', /last 14 days \(UTC\)/);
       w.check((await link('Last 24 hours').getAttribute('aria-current')) === null, 'Last 24 hours is still marked as current on the 14-day window');
       await w.click(link('Last 24 hours'), 'Last 24 hours');

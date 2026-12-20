@@ -136,7 +136,8 @@
       <p class="muted"><a href="/help#examples-that-use-your-reservation">More examples</a>: a notebook, vLLM and Triton.</p>
     </details>
     {{end}}
-    <details class="history"><summary>History</summary>
+    {{/* Open when the page was loaded by a usage window link, so the charts asked for are in view (review M2); the hidden words name the card for a screen reader (L2). */}}
+    <details class="history"{{with .Charts}}{{if .Asked}} open{{end}}{{end}}><summary>History<span class="visually-hidden"> of {{.Name}}</span></summary>
     {{.Spark}}
     <ol class="timeline" role="list" aria-label="Progress of {{.Name}}">
       {{range .Timeline}}<li class="{{.Class}}"{{if .Now}} aria-current="step"{{end}}><span class="timeline-name">{{.Name}}</span><span class="timeline-when">{{if .At}}{{template "localtime" .At}}{{end}}{{if .Text}}{{if .At}}, {{end}}{{withLocalTimes .Text}}{{end}}</span>{{with .Detail}}<span class="timeline-detail">{{withLocalTimes .}}</span>{{end}}{{if .Done}}<span class="visually-hidden"> (done)</span>{{end}}</li>
