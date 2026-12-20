@@ -1558,7 +1558,8 @@ func TestAdminNamesLifetimeInThreeStates(t *testing.T) {
 	}
 	for anchor, want := range map[string]string{
 		"team-b/forever": "<dt>Lifetime</dt><dd>approved by boss-admin</dd>",
-		"team-b/refused": `<dt>Lifetime request</dt><dd><span class="label label-red">Lifetime refused: no room</span>`,
+		// F15 b: a refusal is a decision, not an alarm: no red.
+		"team-b/refused": `<dt>Lifetime request</dt><dd><span class="label">Lifetime refused: no room</span>`,
 		"team-b/wanted":  `<dt>Lifetime request</dt><dd><span class="label label-blue">Waiting for approval, running to its end date</span>`,
 	} {
 		if panel := adminPanel(t, body, anchor); !strings.Contains(panel, want) {

@@ -256,6 +256,14 @@ type AssignmentView struct {
 	Spark  template.HTML `json:"-"`
 	// Timeline is the status timeline of My namespaces (timelineOf).
 	Timeline []TimelineStep `json:"-"`
+	// HeldSince is when the controller last said that it holds its GPU
+	// (condition Reserved True); nil when it did not say.
+	HeldSince *time.Time `json:"-"`
+	// CardLine is line 2 of its card on My namespaces (reservationLine).
+	CardLine string `json:"-"`
+	// RefusedNote is the grey note of a refused Lifetime request (F15 b): it
+	// stays a normal reservation, until when, and why.
+	RefusedNote string `json:"-"`
 }
 
 // NamespaceView is one of the user's namespaces on My namespaces.
@@ -777,8 +785,74 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, level
 	if c := meta.FindStatusCondition(st.Conditions, v1alpha1.ConditionReserved); c != nil && c.Status == metav1.ConditionTrue {
 		heldSince = c.LastTransitionTime.UTC()
 	}
+	if !heldSince.IsZero() {
+		v.HeldSince = &heldSince
+	}
 	v.Timeline = timelineOf(&v, heldSince)
+	v.CardLine = reservationLine(&v, cat)
 	return v
+}
+
+// reservationLine is line 2 of a reservation's card on My namespaces (F15 a):
+// the GPU type, the size and "Pool: <display name>" when the pool has one; a
+// pool without one is named by its GPU type already, so the line says it once.
+func reservationLine(v *AssignmentView, cat *pools.Catalog) string {
+	size := gbOf(v.Memory) + " slice"
+	switch {
+	case v.Cards > 1:
+		size = strconv.Itoa(v.Cards) + " whole cards"
+	case v.Cards == 1 || v.WholeCard:
+		size = "1 whole card"
+	}
+	p, ok := cat.Pool(v.Pool)
+	if !ok || p.Numbered || p.Title == pools.Title("", p.Name, p.Model, &p.CardMemory) {
+		return v.PoolTitle + " - " + size
+	}
+	if model := cmp.Or(v.Model, p.Model); model != "" {
+		return model + " - " + size + " - Pool: " + v.PoolTitle
+	}
+	return size + " - Pool: " + v.PoolTitle
+}
+
+// StatusWord is the one status word of line 1 of the card: the status chip's
+// word, with its place while it waits in a list (F15 a).
+func (v *AssignmentView) StatusWord() string {
+	if v.Status == statusWaiting && v.Waiting != nil && v.Waiting.Position > 0 {
+		return fmt.Sprintf("%s, place %d", v.Status, v.Waiting.Position)
+	}
+	return v.Status
+}
+
+// When is line 3 of the card (F15 a, f): from when to when it holds its GPU,
+// the time left in amber for the last quarter of its span; while it is not
+// placed, when it was requested and how its end is set.
+func (v *AssignmentView) When() template.HTML {
+	start := v.CreatedAt
+	if v.HeldSince != nil {
+		start = *v.HeldSince
+	}
+	requested := "Requested " + string(localTime(v.CreatedAt))
+	switch {
+	case v.Status == statusFailed:
+		return template.HTML(requested) //nolint:gosec // fixed words and the portal's own <time> markup.
+	case v.Freeing:
+		return "From " + localTime(start)
+	case v.Lifetime:
+		return "From " + localTime(start) + ", no end date (Lifetime)"
+	case v.ExpiresAt != nil:
+		s := string(localTime(start)) + " to " + string(localTime(*v.ExpiresAt))
+		if v.EndsIn != "" {
+			class := "ends-in"
+			if v.EndsSoon {
+				class += " ends-soon"
+			}
+			s += ` <span class="` + class + `">in ` + template.HTMLEscapeString(v.EndsIn) + `</span>`
+		}
+		return template.HTML(s) //nolint:gosec // the time left is escaped; the rest is the portal's own markup.
+	case v.InFlight && v.Duration != "":
+		return template.HTML(requested + "; ends " + template.HTMLEscapeString(inDays(v.Duration)) + " after it starts") //nolint:gosec // escaped.
+	}
+	return template.HTML(requested) //nolint:gosec // fixed words and the portal's own <time> markup.
 }
 
 // TimelineStep is one step of a reservation's status timeline on My
@@ -808,10 +882,12 @@ func (s TimelineStep) Class() string {
 	return "timeline-step"
 }
 
-// timelineOf is the status timeline of v: Requested, Waiting, GPU held, Ends.
-// The status word picks the current step; the facts the old chips gave (the
-// place in the waiting list, the time left, Lifetime never ends, idle) sit in
-// the steps. heldSince is the zero time when the controller did not say.
+// timelineOf is the status timeline of v, in the History fold of its card:
+// Requested, Waiting, GPU held, Ends, the Waiting step only while it waits or
+// when it waited a minute or more (F15 a). The status word picks the current
+// step; the facts the old chips gave (the place in the waiting list, the time
+// left, Lifetime never ends, idle) sit in the steps. heldSince is the zero
+// time when the controller did not say.
 func timelineOf(v *AssignmentView, heldSince time.Time) []TimelineStep {
 	created := v.CreatedAt
 	steps := []TimelineStep{{Name: "Requested", At: &created}, {Name: "Waiting"}, {Name: "GPU held"}, {Name: "Ends"}}
@@ -835,10 +911,11 @@ func timelineOf(v *AssignmentView, heldSince time.Time) []TimelineStep {
 	} else if cur == 1 && v.Placing {
 		steps[1].Text = "being placed"
 	}
+	waited := false
 	if cur >= 2 && !heldSince.IsZero() {
 		steps[2].At = &heldSince
 		if wait := heldSince.Sub(v.CreatedAt); wait >= time.Minute {
-			steps[1].Text = "waited " + leftText(wait)
+			steps[1].Text, waited = "Waited "+leftText(wait)+", started "+heldSince.Format(timeFormat), true
 		}
 	}
 	if u := v.Usage; u != nil && u.Label != "" && cur >= 2 {
@@ -865,6 +942,10 @@ func timelineOf(v *AssignmentView, heldSince time.Time) []TimelineStep {
 	// The kind stays on the page: until a Lifetime is active the reservation is Timed, and says so under its end.
 	if !v.Lifetime && v.Status != statusFailed && !v.Freeing {
 		end.Detail = "Timed"
+	}
+	// "Waiting" only while it waits or when it really waited (F15 a).
+	if cur != 1 && !waited {
+		steps = slices.Delete(steps, 1, 2)
 	}
 	return steps
 }
@@ -1086,12 +1167,15 @@ func (v *AssignmentView) lifetimeChip(a *v1alpha1.GPUReservation) {
 		v.Chip, v.ChipClass = chipAwaitingApproval, "label-blue"
 		v.ChipNote, v.EndsSaid = "Runs as Timed until "+until+" unless an administrator approves it.", true
 	case ap.Decision == v1alpha1.DecisionRefused:
-		// Refused, it is a Timed reservation: the chip carries the reason
-		// and the Ends chip the date (decision 42); a decision is final
-		// (decision 25), so the note says how to ask again.
+		// Refused, it is a Timed reservation: the administrator's chip
+		// carries the reason, in no alarm colour; a decision is final
+		// (decision 25), so the note says how to ask again. The user's card
+		// says it in one grey note, never a red "refused" (F15 b).
 		v.Kind = string(v1alpha1.KindTimed)
-		v.Chip, v.ChipClass = "Lifetime refused: "+strings.TrimSuffix(ap.Reason, "."), "label-red"
+		reason := strings.TrimSuffix(ap.Reason, ".")
+		v.Chip, v.ChipClass = "Lifetime refused: "+reason, ""
 		v.ChipNote = "A refusal is final for this reservation: to ask again, make a new reservation."
+		v.RefusedNote = refusedNote(a.Spec.Duration, v.ExpiresText, reason)
 	default:
 		v.Chip, v.ChipClass = "Approved, waiting for room in the team's lifetime limit", "label-orange"
 		v.ChipNote, v.EndsSaid = "Runs as Timed until "+until+"; it becomes Lifetime when the team's lifetime limit in this GPU type has room.", true
@@ -1101,6 +1185,25 @@ func (v *AssignmentView) lifetimeChip(a *v1alpha1.GPUReservation) {
 			v.ChipNote = "Runs as Timed until " + until + ": " + truncateMessage(c.Message)
 		}
 	}
+}
+
+// refusedNote is the grey note of a refused Lifetime request on the user's
+// card (F15 b): "Kept as a normal 3-day reservation (ends <date>). Reason:
+// <the administrator's words>. To ask again, make a new reservation." The
+// days only when the duration is whole days, the end only when it is set.
+func refusedNote(d *metav1.Duration, ends, reason string) string {
+	kept := "Kept as a normal reservation"
+	if d != nil && d.Duration >= day && d.Duration%day == 0 {
+		kept = fmt.Sprintf("Kept as a normal %d-day reservation", d.Duration/day)
+	}
+	if ends != "" {
+		kept += " (ends " + ends + ")"
+	}
+	kept += "."
+	if reason != "" {
+		kept += " Reason: " + reason + "."
+	}
+	return kept + " To ask again, make a new reservation."
 }
 
 // podManifest is the snippet of a Pod that uses the claim: the claim is

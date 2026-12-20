@@ -181,7 +181,7 @@ The end date can move up to the maximum of your namespace's level, counted from 
 
 A **Lifetime** reservation never expires. An administrator must approve it.
 
-1. Ask for it when you reserve (tick **Request Lifetime** on Reserve a GPU), or later on My namespaces (press **Request Lifetime** on a Timed reservation).
+1. Ask for it when you reserve (tick **Request Lifetime** on Reserve a GPU), or later on My namespaces (open **History** under a Timed reservation and press **Request Lifetime**).
 2. The reservation shows **Lifetime requested, waiting for an administrator**: the request is awaiting approval. Until an administrator decides, it runs as a Timed reservation to its end date: nothing is lost by waiting.
 3. Once approved, it stops expiring as soon as it fits your team's lifetime limit in the pool. While the limit is full, it keeps running as Timed. Active, it shows the **Lifetime** chip, no duration, and "Expires: never".
 4. If it is refused, it keeps running as Timed to its end date, and the page shows the administrator's reason.

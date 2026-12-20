@@ -4,11 +4,11 @@
 // U17 and U18 (Lifetime), U19, U22, U23 and U24 (past reservations and
 // billing), U25 (limit table), U26 (no team yet), U27 (theme), U28 (sign out)
 // and check 8 (no reload while typing), U20 (idle warning) and U21 (usage window).
-import { chooseNamespace, openAssign, openReserveForm, pickOption, reservedAlert, row, setName, toast } from '../lib/portal.mjs';
+import { chooseNamespace, datesOf, openAssign, openHistory, openReserveForm, pickOption, reservedAlert, row, setName, toast } from '../lib/portal.mjs';
 
 const h1 = (w) => w.page.getByRole('heading', { level: 1 });
 const READY = /Ready to use/;
-const timelineOf = (w) => row(w, w.fx.namespace, w.fx.reservation).locator('ol.timeline');
+const myDates = (w) => datesOf(row(w, w.fx.namespace, w.fx.reservation));
 
 export const journeys = [
   {
@@ -88,7 +88,7 @@ export const journeys = [
       const field = mine.getByLabel('Days to add');
       const max = Number(await field.getAttribute('max'));
       w.must(max > 0, 'the field Days to add has no max');
-      const before = await timelineOf(w).innerText();
+      const before = await myDates(w).innerText();
       // The browser blocks the value; with its checks off, the portal must too.
       await mine.locator('form.add-days').evaluate((f, v) => {
         f.noValidate = true;
@@ -98,7 +98,7 @@ export const journeys = [
       w.check([400, 403, 409, 422].includes(w.lastStatus), `${max + 1000} days answered ${w.lastStatus}: not refused`);
       await w.see(page.locator('main'), /\S/, 'a message page');
       await w.goto('/namespaces', { label: 'open My namespaces again' });
-      w.check((await timelineOf(w).innerText()) === before, 'the reservation changed although the days were refused');
+      w.check((await myDates(w).innerText()) === before, 'the reservation changed although the days were refused');
     },
   },
 
@@ -134,6 +134,7 @@ export const journeys = [
       const { page, fx } = w;
       await w.goto('/namespaces', { label: 'open My namespaces' });
       const mine = row(w, fx.namespace, fx.reservation);
+      await openHistory(w, mine);
       await w.see(mine, /Pods using it\s+[1-9]/, 'the pod that uses the reservation');
       const ask = await w.destructive('Release', () => mine.getByRole('link', { name: /^Release/ }).click(), {
         heading: `Release ${fx.namespace}/${fx.reservation}?`,
@@ -144,8 +145,9 @@ export const journeys = [
       await w.see(page.locator('ul.pod-list'), fx.pod, 'the pod on the confirmation page');
       await ask.confirm();
       await toast(w, 'Reservation released.');
+      // The warning in view says it ("... they are stopped on <date>" or "... being stopped now").
       await w.until('the row shows when the pods are stopped', async () => {
-        if (/Pods stopped on|being stopped now/.test(await mine.innerText().catch(() => ''))) return true;
+        if (/stopped on|being stopped now/.test(await mine.innerText().catch(() => ''))) return true;
         await w.reload('reload My namespaces');
         return false;
       }, { timeout: 120_000, every: 3000 });
@@ -161,9 +163,12 @@ export const journeys = [
       const { page, fx } = w;
       await w.goto('/namespaces', { label: 'open My namespaces' });
       const mine = row(w, fx.namespace, fx.reservation);
+      // Request Lifetime and the state of a request sit in the History fold (F15 a).
+      await openHistory(w, mine);
       await w.click(mine.getByRole('button', { name: 'Request Lifetime' }), 'Request Lifetime');
       await toast(w, 'Lifetime requested: waiting for approval');
       w.check((await mine.getByRole('button', { name: 'Request Lifetime' }).count()) === 0, 'the button Request Lifetime stays after the request');
+      await openHistory(w, mine);
       await w.see(mine, /Waiting for approval/, 'the note about the Lifetime request');
 
       await openReserveForm(w, { namespace: fx.namespace, pool: fx.poolSlice });
@@ -175,6 +180,7 @@ export const journeys = [
       await w.click(page.getByRole('button', { name: 'Assign GPU' }), 'Assign GPU with Request Lifetime');
       await reservedAlert(w, fx.newReservation);
       await w.click(page.getByRole('link', { name: 'See it on My namespaces' }), 'See it on My namespaces');
+      await openHistory(w, row(w, fx.namespace, fx.newReservation));
       await w.see(row(w, fx.namespace, fx.newReservation), /Waiting for approval/, 'the Lifetime request of the new reservation');
     },
   },
@@ -188,8 +194,8 @@ export const journeys = [
       await w.goto('/namespaces', { label: 'open My namespaces' });
       const mine = row(w, w.fx.namespace, w.fx.reservation);
       await w.see(mine, /in \d+ (min|h)|Ends in/, 'the time left');
-      // More than a quarter of the span is left: the chip is not amber.
-      w.check((await mine.locator('.timeline-warn').count()) === 0, 'the time-left chip is amber with most of the span left');
+      // More than a quarter of the span is left: the time left on the dates line is not amber.
+      w.check((await datesOf(mine).locator('.ends-soon').count()) === 0, 'the time left is amber with most of the span left');
     },
   },
 
@@ -203,9 +209,9 @@ export const journeys = [
       const mine = row(w, w.fx.namespace, w.fx.reservation);
       await w.see(mine, /in \d+ (sec|min|s\b)/, 'the time left');
       // The fixture's span is six minutes: the chip turns amber for the last one and a half. Wait for it.
-      await w.until('the time-left chip turns amber', async () => {
-        if ((await mine.locator('.timeline-warn').count()) > 0) return true;
-        w.must(!/time is over/.test(await mine.innerText()), 'the reservation ended and the time-left chip never turned amber');
+      await w.until('the time left turns amber', async () => {
+        if ((await datesOf(mine).locator('.ends-soon').count()) > 0) return true;
+        w.must(!/time is over/.test(await mine.innerText()), 'the reservation ended and the time left never turned amber');
         await w.reload('reload My namespaces');
         return false;
       }, { timeout: 8 * 60_000, every: 10_000 });
@@ -420,7 +426,10 @@ export const journeys = [
       const mine = row(w, fx.namespace, fx.reservation);
       const nav = mine.locator('nav.range');
       const link = (name) => nav.getByRole('link', { name });
+      // The charts sit in the History fold (F15 a), closed again on each new page.
+      await openHistory(w, mine);
       const show = async (range, name, words) => {
+        await openHistory(w, mine);
         w.must(new URL(page.url()).searchParams.get('range') === range || (range === '24h' && !new URL(page.url()).searchParams.has('range')), `the address does not carry range=${range}: ${page.url()}`);
         w.check((await link(name).getAttribute('aria-current')) === 'page', `${name} is not marked as the current window`);
         await w.see(mine.locator('figcaption').first(), words, `the charts of ${name}`);

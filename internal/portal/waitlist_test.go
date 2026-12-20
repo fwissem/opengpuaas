@@ -52,14 +52,15 @@ func fillPoolB(s testServer, waiting int) {
 }
 
 // TestNamespacesShowsWaitingPlace: My namespaces shows a reservation on a
-// waiting list with the chip Waiting and one facts line with its place,
-// best effort, and that its time runs; the API carries status.waiting.
+// waiting list with the chip "Waiting, place 2" (F15 a) and one facts line
+// with its place, best effort, and that its time runs; the API carries
+// status.waiting.
 func TestNamespacesShowsWaitingPlace(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
 	s.kube.put(waitingAssignment(s, "queued-up", 2, 3))
 	card := cardOf(t, namespacesBody(t, s), "team-b")
-	if !strings.Contains(card, `<span class="status status-in-progress"><span class="label label-blue">Waiting</span>`) {
+	if !strings.Contains(card, `<span class="status status-in-progress"><span class="label label-blue">Waiting, place 2</span>`) {
 		t.Errorf("no Waiting chip:\n%s", textOf(card))
 	}
 	if want := "No free 20 GB slice; your reservation waits for one: position 2 in the waiting list (best effort); its time runs while it waits."; !strings.Contains(textOf(card), want) {

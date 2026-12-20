@@ -157,10 +157,11 @@ func TestPortalApprovesLifetime(t *testing.T) {
 		if err != nil {
 			return false, err.Error()
 		}
-		// The line under the timeline carries the reason; the end date is the
-		// Ends step of a Timed reservation's timeline, not a second sentence.
+		// F15 b: one grey note under the dates carries the reason, never a
+		// red "Lifetime refused"; line 3 of the card keeps the end date.
 		page := string(b)
-		return code == http.StatusOK && strings.Contains(page, "Lifetime refused: no room this quarter") && strings.Contains(page, `Ends</span><span class="timeline-when"><time`),
+		return code == http.StatusOK && strings.Contains(page, "Reason: no room this quarter. To ask again, make a new reservation.") &&
+				!strings.Contains(page, "Lifetime refused") && strings.Contains(page, `<p class="card-when"><time`),
 			fmt.Sprintf("status %d", code)
 	})
 	// The direct switch: gpu-admin makes a Timed reservation of alice's

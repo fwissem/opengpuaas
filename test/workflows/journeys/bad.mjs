@@ -3,7 +3,7 @@
 // Reload). Each names the status codes it expects; any other 4xx or 5xx
 // fails the journey. The test that starts the journey reads the cluster
 // afterwards: a refused request must have created or changed nothing.
-import { openReserveForm, pickOption, row, setName, toast, toastBox } from '../lib/portal.mjs';
+import { datesOf, openReserveForm, pickOption, row, setName, toast, toastBox } from '../lib/portal.mjs';
 
 const REFUSED = [400, 403, 422];
 const postForm = (w) => w.page.locator('form[method="post"][action="/assign"]');
@@ -113,19 +113,19 @@ export const journeys = [
       await w.goto('/namespaces', { label: 'open My namespaces' });
       const mine = row(w, fx.namespace, fx.reservation);
       await mine.waitFor();
-      const timeline = mine.locator('ol.timeline');
-      const before = await timeline.innerText();
+      const dates = datesOf(mine);
+      const before = await dates.innerText();
       await mine.getByLabel('Days to add').fill('1');
       await w.click(mine.getByRole('button', { name: 'Add days' }), 'Add days');
       await toast(w, 'Reservation extended.');
-      await w.until('the timeline shows the new end date', async () => (await timeline.innerText()) !== before, { timeout: 60_000 });
-      const extended = await timeline.innerText();
+      await w.until('the dates line shows the new end date', async () => (await dates.innerText()) !== before, { timeout: 60_000 });
+      const extended = await dates.innerText();
 
       await w.act('Back', () => page.goBack(), { effect: false });
       w.check(new URL(page.url()).pathname === '/namespaces', `Back did not return to My namespaces (at ${new URL(page.url()).pathname})`);
       await w.act('Reload', () => page.reload(), { effect: false });
       w.check((await toastBox(w).count()) === 0, 'the message "Reservation extended." shows again after a reload');
-      w.check((await mine.locator('ol.timeline').innerText()) === extended, 'the reservation changed again after Back and Reload');
+      w.check((await datesOf(mine).innerText()) === extended, 'the reservation changed again after Back and Reload');
 
       // The page after a reservation, opened again: read only.
       await w.goto(`/assign?namespace=${encodeURIComponent(fx.namespace)}&reserved=${encodeURIComponent(fx.reservation)}`, { label: 'open /assign with reserved=NAME again' });

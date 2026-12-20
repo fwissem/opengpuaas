@@ -2,7 +2,7 @@
 // U4-U5 (reserve a slice), U6 (a whole card), U9 (add days), U12-U14
 // (release). The user is the persona "team": it edits one namespace that has
 // a team and the level default.
-import { openReserveForm, pickOption, plainText, reservedAlert, row, setName, toast, zones } from '../lib/portal.mjs';
+import { datesOf, openReserveForm, pickOption, plainText, reservedAlert, row, setName, toast, zones } from '../lib/portal.mjs';
 
 const READY = /Ready to use/;
 
@@ -86,7 +86,7 @@ export const journeys = [
       w.check(/1 whole card/.test(alert), 'the alert does not say "1 whole card"', 'F13');
       w.check(!/Waiting/.test(await page.locator('#reserved .label').allInnerTexts().then((t) => t.join(' '))), 'the alert says Waiting on a pool with free cards', 'F2');
       await w.click(page.getByRole('link', { name: 'See it on My namespaces' }), 'See it on My namespaces');
-      await w.see(row(w, fx.namespace, fx.reservation), /1 card/, 'the facts of the reservation');
+      await w.see(row(w, fx.namespace, fx.reservation).locator('.card-line'), /1 whole card/, 'line 2 of the reservation');
       // F10: a whole card that was held bills card-hours.
       await w.goto('/billing', { label: 'open Billing' });
       const cells = await page.locator('table tfoot tr').first().locator('td').allInnerTexts().catch(() => []);
@@ -108,12 +108,12 @@ export const journeys = [
       await mine.waitFor();
       const field = mine.getByLabel('Days to add');
       w.check((await field.getAttribute('max')) !== null, 'the field Days to add has no max: the bound is not shown to the browser');
-      const timeline = mine.locator('ol.timeline');
-      const before = await timeline.innerText();
+      const dates = datesOf(mine);
+      const before = await dates.innerText();
       await field.fill('1');
       await w.click(mine.getByRole('button', { name: 'Add days' }), 'Add days');
       await toast(w, 'Reservation extended.');
-      await w.until('the timeline shows the new end date', async () => (await timeline.innerText()) !== before, { timeout: 60_000, every: 2000 });
+      await w.until('the dates line shows the new end date', async () => (await dates.innerText()) !== before, { timeout: 60_000, every: 2000 });
       w.must(new URL(page.url()).pathname === '/namespaces', 'Add days did not return to My namespaces');
     },
   },

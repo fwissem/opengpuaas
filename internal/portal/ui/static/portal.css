@@ -706,8 +706,12 @@ input[type="text"][inputmode], .table input[type="text"] { min-width: 11rem; }
 .usage { margin: var(--gp-s2) 0; max-width: var(--gp-measure); }
 .usage p { margin: 0 0 var(--gp-s1); }
 @media (min-width: 1200px) {
-  .assignment > .facts { grid-template-columns: max-content minmax(0, 1fr) max-content minmax(0, 1fr); }
+  .history > .facts { grid-template-columns: max-content minmax(0, 1fr) max-content minmax(0, 1fr); }
 }
+.card-line, .card-when { margin: 0 0 var(--gp-s1); font-variant-numeric: tabular-nums; }
+.card-note { margin: 0 0 var(--gp-s2); max-width: var(--gp-measure); color: var(--gp-subtle); font-size: var(--gp-fs-label); }
+.ends-soon { color: var(--gp-amber-fg); background: var(--gp-amber-bg); border-radius: var(--gp-radius); padding-inline: var(--gp-s1); }
+details.history { margin-block: var(--gp-s2); }
 
 /* Facts: the horizontal description list. */
 .facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--gp-s1) var(--gp-s4); margin: var(--gp-s2) 0; }
