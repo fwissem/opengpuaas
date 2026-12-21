@@ -91,6 +91,64 @@ type helpPage struct {
 	// DocsURL is the link to the same guide on the documentation site
 	// (--docs-url); empty: no link, the page names docs/user-guide.md.
 	DocsURL string
+	Query   string
+	Matches []guideMatch
+}
+
+type guideMatch struct {
+	Topic guideTopic
+	Line  string
+}
+
+// Index the same allowlisted user files as the topic routes, in reading order.
+// Keep plain text for html/template to escape, including example commands.
+var userGuideLines = sync.OnceValue(func() []guideMatch {
+	var lines []guideMatch
+	for _, topic := range userTopics()[routeHelp].Topics {
+		name := "user/" + strings.TrimPrefix(topic.Path, routeHelp+"/") + ".md"
+		src, err := fs.ReadFile(ui.Docs(), name)
+		if err != nil {
+			panic(err) // files are embedded
+		}
+		for _, raw := range strings.Split(string(src), "\n") {
+			line := strings.TrimSpace(raw)
+			if line == "" || strings.HasPrefix(line, "<!--") || strings.HasPrefix(line, "```") {
+				continue
+			}
+			lines = append(lines, guideMatch{Topic: topic, Line: guideLineText(line)})
+		}
+	}
+	return lines
+})
+
+func guideLineText(line string) string {
+	var text strings.Builder
+	line = strings.TrimLeft(line, "# ")
+	for len(line) > 0 {
+		if line[0] == '[' {
+			if label, _, n, ok := cutLink(line); ok {
+				text.WriteString(label)
+				line = line[n:]
+				continue
+			}
+		}
+		text.WriteByte(line[0])
+		line = line[1:]
+	}
+	return strings.NewReplacer("**", "", "`", "").Replace(text.String())
+}
+
+func (h *helpPage) search(query string) {
+	h.Query = strings.TrimSpace(query)
+	if h.Query == "" {
+		return
+	}
+	needle := strings.ToLower(h.Query)
+	for _, match := range userGuideLines() {
+		if strings.Contains(strings.ToLower(match.Line), needle) {
+			h.Matches = append(h.Matches, match)
+		}
+	}
 }
 
 // ParseDocsURL checks --docs-url: empty, or an https URL with a host and
@@ -122,7 +180,11 @@ func (s *Server) handleHelpPage(w http.ResponseWriter, r *http.Request) {
 		s.log.Warn("admin check failed", "user", id.User, "error", err)
 	}
 	docs, _ := ParseDocsURL(s.cfg.DocsURL)
-	s.render(w, r, "help", pageData{User: id.User, Admin: admin, Active: "help", Help: &helpPage{DocsURL: docs}, Guide: userTopics()[r.URL.Path]})
+	help := &helpPage{DocsURL: docs}
+	if r.URL.Path == routeHelp {
+		help.search(r.URL.Query().Get("q"))
+	}
+	s.render(w, r, "help", pageData{User: id.User, Admin: admin, Active: "help", Help: help, Guide: userTopics()[r.URL.Path]})
 }
 
 // handleAdminGuidePage is GET /admin/guide (route has checked the

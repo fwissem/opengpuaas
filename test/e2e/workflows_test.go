@@ -330,6 +330,7 @@ func workflowJourneys() []workflowJourney {
 		{id: "U-release", setup: workflowReserved, verify: reservationGone},
 		{id: "U-full-pool", serial: true, setup: workflowFull}, // fills the first pool and reads "Full" and "0 of N free"
 		{id: "U-use-in-pod", setup: workflowReserved},
+		{id: "U-help-search", setup: none},
 		{id: "U-help", setup: none},
 		{id: "U-add-days-bound", setup: workflowReserved, verify: notExtended},
 		{id: "U-extend-expired", setup: workflowExpired},
