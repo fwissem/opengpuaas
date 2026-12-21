@@ -11,10 +11,59 @@ import (
 var nan = math.NaN()
 
 func sample(mem, util float64) Sample {
-	return Sample{MemoryMiB: mem, Utilization: util, Power: nan, Temperature: nan, State: none}
+	return Sample{MemoryMiB: mem, Utilization: util, Power: nan, Temperature: nan, State: none, XidCode: nan, ECCUncorrected: nan}
 }
 
 const maxSpan = 10 * time.Minute
+
+// errSample is sample with an Xid code and new uncorrected ECC errors.
+func errSample(xid, ecc float64) Sample {
+	s := sample(1, 1)
+	s.XidCode, s.ECCUncorrected = xid, ecc
+	return s
+}
+
+// A slot holds the last Xid code of its polls and the sum of their ECC
+// errors; a poll without one of them changes nothing; 0 is a reading.
+func TestAccumulatorErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		polls    []Sample // one a minute
+		xid, ecc int32
+	}{
+		{"none read", []Sample{errSample(nan, nan)}, none, none},
+		{"no error", []Sample{errSample(0, 0), errSample(0, 0)}, 0, 0},
+		{"the last code, the sum", []Sample{errSample(79, 1), errSample(31, 2), errSample(nan, nan)}, 31, 3},
+		{"above the bounds", []Sample{errSample(1e6, 1e6)}, none, v1alpha1.MaxHistoryECCErrors},
+		{"negative", []Sample{errSample(-5, -5)}, none, none},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := NewAccumulator[string](step, maxSpan)
+			for i, s := range tc.polls {
+				a.Add("c", t0.Add(time.Duration(i+1)*time.Minute), time.Minute, s)
+			}
+			a.Close(t0.Add(step), nil)
+			if p := a.Take()["c"][0].Point; p.XidCode != tc.xid || p.ECCUncorrected != tc.ecc {
+				t.Errorf("xid %d ecc %d, want %d and %d", p.XidCode, p.ECCUncorrected, tc.xid, tc.ecc)
+			}
+		})
+	}
+}
+
+// A poll whose window spans two slots gives its errors to the slot it was
+// made in, once: they are read at the poll, never spread or counted twice. A
+// poll made at a slot's very end belongs to that slot.
+func TestAccumulatorErrorsCountedOnce(t *testing.T) {
+	a := NewAccumulator[string](step, maxSpan)
+	a.Add("c", t0.Add(6*time.Minute), 2*time.Minute, errSample(48, 3))
+	a.Add("c", t0.Add(2*step), 4*time.Minute, errSample(48, 1))
+	a.Close(t0.Add(2*step), nil)
+	got := a.Take()["c"]
+	if len(got) != 2 || got[0].Point.ECCUncorrected != none || got[0].Point.XidCode != none ||
+		got[1].Point.ECCUncorrected != 4 || got[1].Point.XidCode != 48 {
+		t.Fatalf("closed %+v, want nothing in the first slot, 4 errors and code 48 in the second", got)
+	}
+}
 
 // The simulated source's known values (35 % and 9 GiB) give the points 35
 // and 9216 MiB.

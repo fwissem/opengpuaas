@@ -177,6 +177,37 @@ DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO{UUID="GPU-M",GPU_I_ID="3",GPU_I_PROFILE="MIG 2
 	}
 }
 
+// TestSimulatedErrors49AndOlder: the simulated series give the card's last Xid
+// code, under either name of the exporter (the 4.9 one counts), and its
+// counter of uncorrected ECC errors, on every slice; none is NaN, also for
+// the devices "unlisted: idle" stands for.
+func TestSimulatedErrors49AndOlder(t *testing.T) {
+	s := NewSimulated(cmReader{map[string]string{"unlisted": "idle", "series": `
+DCGM_FI_DEV_GPU_UTIL{UUID="GPU-W"} 35
+DCGM_FI_DEV_XID_ERRORS{UUID="GPU-W",err_code="13",err_msg="Graphics Engine Exception"} 13
+DCGM_FI_DEV_XID_ERROR{UUID="GPU-W",err_code="79",err_msg="GPU has fallen off the bus"} 79
+DCGM_FI_DEV_ECC_DBE_AGG_TOTAL{UUID="GPU-W"} 0
+DCGM_FI_PROF_GR_ENGINE_ACTIVE{UUID="GPU-M",GPU_I_ID="1"} 0.2
+DCGM_FI_DEV_XID_ERRORS{UUID="GPU-M",GPU_I_ID="1",GPU_CI_ID="0"} 31
+DCGM_FI_DEV_GPU_UTIL{UUID="GPU-N"} 10
+`}}, simKey)
+	got, err := s.Read(t.Context(), time.Minute)
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	if w := got[Device{UUID: "GPU-W"}]; w.XidCode != 79 || w.ECCUncorrected != 0 {
+		t.Errorf("GPU-W = %+v; want Xid 79 and an ECC counter of 0", w)
+	}
+	if m := got[Device{UUID: "GPU-M", Instance: "1"}]; m.XidCode != 31 || !math.IsNaN(m.ECCUncorrected) {
+		t.Errorf("GPU-M/1 = %+v; want its card's Xid 31 and no ECC counter", m)
+	}
+	for _, d := range []Device{{UUID: "GPU-N"}, {}} {
+		if r, ok := got[d]; !ok || !math.IsNaN(r.XidCode) || !math.IsNaN(r.ECCUncorrected) {
+			t.Errorf("%+v = %+v, %v; want no Xid and no ECC counter", d, r, ok)
+		}
+	}
+}
+
 // TestSimulatedNoFinalNewline: a value written without a final newline (as
 // --from-literal writes it) reads like one with it.
 func TestSimulatedNoFinalNewline(t *testing.T) {

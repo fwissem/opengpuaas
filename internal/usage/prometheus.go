@@ -183,12 +183,13 @@ func (p *Prometheus) Read(ctx context.Context, window time.Duration) (map[Device
 	now := time.Now()
 	var values [5]map[Device]float64
 	profiles := map[Device]map[string]bool{}
+	errs := map[string]map[Device]float64{}
 	for i, q := range queries(p.namespace, window) {
-		if values[i], err = p.query(ctx, token, q, now, profiles); err != nil {
+		if values[i], err = p.query(ctx, token, q, now, profiles, errs); err != nil {
 			return nil, err
 		}
 	}
-	return toReadings(values[0], values[1], values[2], values[3], values[4], profiles, now), nil
+	return toReadings(values[0], values[1], values[2], values[3], values[4], errs, profiles, now), nil
 }
 
 // queries are the peak activity, the mean activity (both percent: the
@@ -200,7 +201,13 @@ func (p *Prometheus) Read(ctx context.Context, window time.Duration) (map[Device
 // the older name only when the newer one has no series for it, so one is
 // never read twice; bytes are turned into MiB. A series the
 // exporter does not give answers an empty vector: no value, not an error.
-// Only the namespace, validated as a DNS label, and the range in seconds
+// The last query also carries the card's error series, as they stand at the
+// evaluation time: over a range, a code replaced by another would still show,
+// as the exporter puts the code in a label too. Of several series of a card
+// (MIG instances, two pods of the exporter in a rollout) the highest value is
+// read, never a sum. An or ignores metric names when it compares series, so
+// the name is copied into labelSeries: without it a card's temperature would
+// hide its errors. Only the namespace, validated as a DNS label, and the range in seconds
 // enter them.
 func queries(namespace string, window time.Duration) [5]string {
 	secs := max(int64((window+time.Second-1)/time.Second), 1) + int64(scrapeSlack/time.Second)
@@ -216,14 +223,18 @@ func queries(namespace string, window time.Duration) [5]string {
 			" or " + series(fn, metricGPUUtil, "")
 	}
 	memory := series("max_over_time", metricFBUsedBytes, " / 1048576") + " or " + series("max_over_time", metricFBUsed, "")
+	errs := fmt.Sprintf(`label_replace(max by (%s, __name__) ({__name__=~"%s|%s|%s",namespace=%q}), %q, "$1", "__name__", "(.+)")`,
+		labelUUID, metricXid, metricXidOld, metricECC, namespace, labelSeries)
 	return [5]string{activity("max_over_time"), activity("avg_over_time"), memory,
 		card("avg_over_time", metricPowerWatts) + " or " + card("avg_over_time", metricPower),
-		card("max_over_time", metricTempCelsius) + " or " + card("max_over_time", metricTemp)}
+		card("max_over_time", metricTempCelsius) + " or " + card("max_over_time", metricTemp) + " or " + errs}
 }
 
 // query runs one instant query at the time at and returns its value per
-// device, adding the MIG profiles it names to profiles.
-func (p *Prometheus) query(ctx context.Context, token, query string, at time.Time, profiles map[Device]map[string]bool) (map[Device]float64, error) {
+// device, adding the MIG profiles it names to profiles and the error series
+// to errs.
+func (p *Prometheus) query(ctx context.Context, token, query string, at time.Time,
+	profiles map[Device]map[string]bool, errs map[string]map[Device]float64) (map[Device]float64, error) {
 	u := *p.endpoint
 	u.RawQuery = url.Values{
 		"query": {query},
@@ -255,7 +266,7 @@ func (p *Prometheus) query(ctx context.Context, token, query string, at time.Tim
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return nil, fmt.Errorf("the activity source answered %s: %q", resp.Status, truncate(body, 256))
 	}
-	return parseVector(body, profiles)
+	return parseVector(body, profiles, errs)
 }
 
 // vector is the answer of an instant query.
@@ -276,8 +287,9 @@ type vector struct {
 // and GPU_I_ID labels, and its GPU_I_PROFILE into profiles. An answer with
 // warnings (a partial answer) is an error. A series without a UUID is left
 // out (it must never read as the zero Device), and so is a value that is not
-// finite; of two series of one device, the higher counts.
-func parseVector(body []byte, profiles map[Device]map[string]bool) (map[Device]float64, error) {
+// finite; of two series of one device, the higher counts. A series named in
+// labelSeries is a card's error series: it goes to errs under that name.
+func parseVector(body []byte, profiles map[Device]map[string]bool, errs map[string]map[Device]float64) (map[Device]float64, error) {
 	var v vector
 	if err := json.Unmarshal(body, &v); err != nil {
 		return nil, fmt.Errorf("decode the answer: %w", err)
@@ -305,9 +317,17 @@ func parseVector(body []byte, profiles map[Device]map[string]bool) (map[Device]f
 		if d.UUID == "" || !finite(f) {
 			continue
 		}
-		addProfile(profiles, d, s.Metric[labelProfile])
-		if old, seen := out[d]; !seen || f > old {
-			out[d] = f
+		into := out
+		if name := s.Metric[labelSeries]; name != "" {
+			if errs[name] == nil {
+				errs[name] = map[Device]float64{}
+			}
+			into = errs[name]
+		} else {
+			addProfile(profiles, d, s.Metric[labelProfile])
+		}
+		if old, seen := into[d]; !seen || f > old {
+			into[d] = f
 		}
 	}
 	return out, nil

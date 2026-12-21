@@ -44,6 +44,10 @@ type Reading struct {
 	// the consumer decides (decision 38: never shown for a slice). Fold
 	// ignores both.
 	PowerWatts, TemperatureC float64
+	// XidCode is the card's last Xid code and ECCUncorrected its lifetime
+	// counter of uncorrected ECC errors, both as the source gives them at At;
+	// NaN when it gives none. The card's, as PowerWatts; Fold ignores both.
+	XidCode, ECCUncorrected float64
 	// Profiles are the MIG profiles the source names for a GPU instance in
 	// the window, as the driver writes them (1g.10gb): one, or more after a
 	// re-cut reused the id; none for a whole card. MatchProfiles reads them.
@@ -83,10 +87,21 @@ const (
 	metricPower       = "DCGM_FI_DEV_POWER_USAGE"
 	metricTempCelsius = "DCGM_FI_DEV_GPU_TEMP_CELSIUS"
 	metricTemp        = "DCGM_FI_DEV_GPU_TEMP"
-	labelUUID         = "UUID"
-	labelInstance     = "GPU_I_ID"
+	// metricXid (4.9) and metricXidOld (before) are the code of the last Xid
+	// error, a gauge and no count: absent until an Xid occurs, per compute
+	// instance on a MIG card. metricECC is the lifetime counter of
+	// uncorrected (double-bit) ECC errors, one name in every release, per
+	// card; the exporter's default list leaves it out.
+	metricXid     = "DCGM_FI_DEV_XID_ERROR"
+	metricXidOld  = "DCGM_FI_DEV_XID_ERRORS"
+	metricECC     = "DCGM_FI_DEV_ECC_DBE_AGG_TOTAL"
+	labelUUID     = "UUID"
+	labelInstance = "GPU_I_ID"
 	// labelProfile is a GPU instance's MIG profile, as "MIG 1g.10gb".
 	labelProfile = "GPU_I_PROFILE"
+	// labelSeries is no label of the exporter: the last query puts the name
+	// of an error series in it.
+	labelSeries = "series"
 )
 
 // profileOf is a GPU_I_PROFILE value as the driver writes the profile:
@@ -311,10 +326,11 @@ func addSaturating(a, b int64) int64 {
 // framebuffer used in MiB. A device has a reading when it has a UUID and
 // both activity values, each a non-negative number (capped at 100); else it
 // is unknown. Its memory is 0 when absent, as bytes, saturating. Power and
-// temperature are by card (the UUID, no instance): NaN when the card has
-// none or the value is not a non-negative number. Its profiles are those of
-// profiles, sorted.
-func toReadings(peak, avg, fbMiB, power, temp map[Device]float64, profiles map[Device]map[string]bool, at time.Time) map[Device]Reading {
+// temperature, and the Xid code and ECC counter of errs (by series name), are
+// by card (the UUID, no instance): NaN when the card has none or the value is
+// not a non-negative number. Its profiles are those of profiles, sorted.
+func toReadings(peak, avg, fbMiB, power, temp map[Device]float64, errs map[string]map[Device]float64,
+	profiles map[Device]map[string]bool, at time.Time) map[Device]Reading {
 	out := make(map[Device]Reading, len(peak))
 	for d, p := range peak {
 		a, ok := avg[d]
@@ -322,8 +338,13 @@ func toReadings(peak, avg, fbMiB, power, temp map[Device]float64, profiles map[D
 			continue
 		}
 		card := Device{UUID: d.UUID}
+		xid := cardValue(errs[metricXid], card)
+		if math.IsNaN(xid) {
+			xid = cardValue(errs[metricXidOld], card)
+		}
 		out[d] = Reading{At: at, PeakPercent: min(p, 100), AvgPercent: min(a, 100), PeakMemory: BytesOfMiB(fbMiB[d]),
 			PowerWatts: cardValue(power, card), TemperatureC: cardValue(temp, card),
+			XidCode: xid, ECCUncorrected: cardValue(errs[metricECC], card),
 			Profiles: slices.Sorted(maps.Keys(profiles[d]))}
 	}
 	return out

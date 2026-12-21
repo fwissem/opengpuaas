@@ -31,12 +31,13 @@ func worstSeries(n int, step time.Duration) *UsageSeries {
 		StepSeconds: int32(step / time.Second), End: metav1.NewTime(time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)),
 		MemoryMiB: worst(n, MaxHistoryMemoryMiB), UtilizationPercent: worst(n, 100), PowerWatts: worst(n, MaxHistoryPowerWatts),
 		TemperatureCelsius: worst(n, MaxHistoryTemperature), State: worst(n, CardStateUnhealthy|CardStateMaintenance),
+		XidCode: worst(n, MaxHistoryXidCode), ECCUncorrected: worst(n, MaxHistoryECCErrors),
 	}
 }
 
 // TestUsageHistoryMaxSize: a full worst-case history, every array at its
-// bound with the widest values, serialises under 20 KiB (the note's bound,
-// docs/architecture.md section 5).
+// bound with the widest values, serialises under 24 KiB (docs/architecture.md
+// section 5): 20 KiB before the Xid and ECC arrays of feature F3.
 func TestUsageHistoryMaxSize(t *testing.T) {
 	h := GPUUsageHistory{
 		TypeMeta:   metav1.TypeMeta{APIVersion: GroupVersion.String(), Kind: "GPUUsageHistory"},
@@ -51,8 +52,8 @@ func TestUsageHistoryMaxSize(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(b) >= 20<<10 {
-		t.Errorf("worst-case GPUUsageHistory is %d bytes, want under 20 KiB", len(b))
+	if len(b) >= 24<<10 {
+		t.Errorf("worst-case GPUUsageHistory is %d bytes, want under 24 KiB", len(b))
 	}
 	t.Logf("worst-case GPUUsageHistory: %d bytes", len(b))
 }
