@@ -1,12 +1,18 @@
-{{define "title"}}Help - OpenGPUaaS{{end}}
+{{define "title"}}{{if eq .Guide.Root .Guide.Path}}Help{{else}}{{.Guide.Title}}{{end}} - OpenGPUaaS{{end}}
 {{define "content"}}
 <div class="page-header">
   <h1>{{.Guide.Title}}</h1>
   <p class="muted">How to get a GPU for your namespace, use it, and give it back.</p>
   {{if .Admin}}<p><a href="/admin/guide">Administrator guide</a></p>{{end}}
 </div>
+<div class="guide-layout">
+{{template "guide-topics" .Guide}}
+<div>
 <section class="card guide">
 {{.Guide.Body}}
 {{with .Help}}{{if .DocsURL}}<p><a href="{{.DocsURL}}">The same guide on the documentation site</a></p>{{end}}{{end}}
 </section>
+{{template "guide-links" .Guide}}
+</div>
+</div>
 {{end}}

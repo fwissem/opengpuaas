@@ -1,0 +1,64 @@
+# Settings
+
+<!-- part 47 -->
+### Idle release of Timed reservations
+
+- A reservation whose GPU shows no activity for the idle threshold (4 hours by default) is flagged **Idle**, for its team and for the administrators.
+- With idle release on (the default), an idle Timed reservation is released after the release delay (48 hours by default). Its users are warned before (the shorter of a day and half the delay). Using the GPU withdraws the release.
+- Lifetime reservations are never released for being idle. While the activity cannot be measured, nothing is flagged or released.
+
+**Without DCGM.** The activity comes from the NVIDIA DCGM exporter. Where it is not running (for example a card in static MIG, where the exporter finds no whole GPU to claim), pools, reservations, quotas, teams, placement, expiry, billing of reserved time and the Administration pages work as usual. What depends on the activity source is everything that measures use:
+
+- the usage figures of a reservation (peak and average use, peak memory, last activity) and the size hint;
+- the Idle condition and the Idle chip;
+- idle release;
+- the usage histories of reservations and cards, and the idle part of the Overview chart "Capacity and idle memory" and its idle share.
+
+Without a source none of these is shown, and a release already scheduled is withdrawn with an event. If the source runs but stops answering, the usage is shown as **Unknown** (Idle condition Unknown, reason SourceUnavailable). **An empty idle chart or a zero idle share means "not measured", not "nothing is idle".** In both cases an idle release never fires: nothing is released for inactivity while the usage is unknown, however long that lasts and however long the reservation has been idle before.
+
+**DCGM on MIG cards.** The platform reads the series of dcgm-exporter 4.9 (GPU Operator 26.7.3: `DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO`, `DCGM_FI_DEV_FB_USED_BYTES`) and those of older exporters. NVIDIA's DRA driver does not say which GPU instance a MIG slice is, so the platform finds it by the slice's profile: a reservation on a slice whose profile is the only one of its kind on its card (on an all-balanced A100: the `3g.40gb` and the `2g.20gb`) is measured; one on a slice whose profile repeats on the card (the two `1g.10gb`) shows usage **Unknown** and is never released as idle. Prefer layouts with each profile once per card where idle release matters. The controller logs once, at info, every reservation whose usage turns unknown and why, and `opengpuaas_activity_devices_unmatched` counts their devices ([known-issues.md](../known-issues.md#the-exporters-49-series-and-mig-slices-without-a-gpu-instance-id)).
+
+<!-- part 150 -->
+### Turn idle release on or off and set its delay
+
+1. Open **Settings** in the Administration menu, card **Idle reservations**. It shows the idle threshold, whether idle release is on, and its delay.
+2. The portal never changes these settings. Copy the command shown under the value to change and have a cluster administrator run it.
+3. The controller reads the new value at once. Turning idle release off withdraws every release already scheduled.
+
+### Change the MIG mode
+
+One MIG mode applies to the whole cluster: **Static** (the default) or **Dynamic**. A switch has two halves: the setting, which you change in the portal, and the NVIDIA driver's own `DynamicMIG` gate, which a cluster administrator changes outside OpenGPUaaS. Until both agree, a pool whose driver publishes the other mode takes no new reservation. Nothing running is stopped.
+
+1. **Before.** Only a cluster administrator who may patch the `OpenGPUaaS` changes the mode in the portal: the portal checks, fresh, that you may patch the `OpenGPUaaS` named `cluster` and escalate ClusterRoles, and writes with your own token. Other administrators see the **MIG mode** card read-only, with the command a cluster administrator runs. On an install without the operator (Kustomize), set `migMode` (and `migTechnologyPreviewAcknowledged`) in the policy parameters of your overlay and apply it instead of step 3. Choose a quiet time: from step 3 to step 5, new reservations on the pools whose driver publishes the other mode wait; reservations already running keep their slices.
+2. **Check the version (Dynamic only).** "Dynamic MIG: Technology Preview, not for production; needs OpenShift 5.0 or Kubernetes 1.36 or later and the driver's alpha DynamicMIG gate". The portal reads the cluster's Kubernetes version (`/version`) and refuses Dynamic below Kubernetes 1.36, or when the version cannot be read. OpenShift 5.0 ships Kubernetes 1.36 and OpenShift 4.22 ships Kubernetes 1.35, so this gives the preflight's answer (check 18). `oc version` shows both.
+3. **Set the mode in the portal.** Open **Settings** in the Administration menu, card **MIG mode**, and press **Switch to Dynamic…** (or **Switch to Static…**), shown with your own rights, when they allow it (patch on the OpenGPUaaS object; otherwise the card gives the command for a cluster administrator). The confirmation page shows the mode set now, what each pool's driver publishes, the active and waiting reservations of each pool, and how many pools will take no new reservations. For Dynamic, tick **I understand Dynamic MIG is a Technology Preview, not for production**. Going back to Static clears the Technology Preview acknowledgment. Press **Switch to Dynamic** (or **Switch to Static**); **Keep Static** (or **Keep Dynamic**) changes nothing.
+   - The portal writes only `spec.mig.mode` and `spec.mig.technologyPreviewAcknowledged` of the `OpenGPUaaS`, and in the same write a trail entry (annotation `opengpuaas.io/trail`: who, when, from, to). It also records the event `AdminMIGModeChanged` and the log line `admin write`.
+   - The operator applies the new mode within seconds. Until it does, the card's headline reads "MIG mode: Static in force (detected: Static); set on the install object (what the operator reads): Dynamic, not applied yet", and its button already follows the install object. If that line stays, the operator is stopped or reports the spec untrusted: read its conditions (`oc get opengpuaas cluster`).
+   - Then each pool whose driver publishes the other mode shows **Mode mismatch** (condition `MIGModeMismatch`), and the card warns "Set and detected differ: …" with the pools that take no new reservation.
+   - The portal refuses the switch while the operator reports the spec untrusted (a cluster administrator reviews it with `oc` first, see the install guide, "Check an existing `OpenGPUaaS`"), and answers "Changed since you looked" when the `OpenGPUaaS` changed after the confirmation page was drawn.
+4. **Change the driver, outside OpenGPUaaS.** A cluster administrator sets the NVIDIA DRA driver's `DynamicMIG` feature gate (on for Dynamic, off for Static) in the driver's own installation (its Helm values, or the GPU Operator's ClusterPolicy, as the driver documents), then restarts the driver's GPU kubelet plugin. With the gate on, the driver deletes the static partitions it did not create. Going back to Static, cut the layout again (install guide, "Cut a static MIG layout") and restart the plugin.
+5. **Check.** Every pool shows the new mode (or `None`, a pool of cards without MIG) and `MISMATCH` `False`:
+
+   ```sh
+   oc get gpupools -o custom-columns='POOL:.metadata.name,MODE:.status.migMode,MISMATCH:.status.conditions[?(@.type=="MIGModeMismatch")].status'
+   ```
+
+   The **MIG mode** card shows no warning, and its list "Switches, newest first" names the last ten switches, who made each and when; the History on Reservations lists them too, as "Install".
+6. **Undo.** The same steps the other way. Going back to Static clears the Technology Preview acknowledgment.
+
+<!-- part 231 -->
+### Where the settings live and who applies them
+
+- **Pools and teams** (quotas, levels of pools, access, price weights) live in the `GPUPool` and `GPUTeam` objects. Administrators change them from the **Pools** and **Teams** pages; each change is recorded in the trail.
+- **Namespace labels** (team, level, organisation) live on the namespaces. Cluster administrators set them, from the **Namespaces** page with their own rights or with `oc`.
+- **Cluster settings** (label keys, service levels and their durations, idle threshold and release, MIG mode) live in the `OpenGPUaaS` object named `cluster`. The **Settings** page shows them and previews a change of label keys; a cluster administrator applies the command it shows. The portal never writes its own configuration, except the MIG mode, which a cluster administrator may also switch from **Settings** with his own rights ([Change the MIG mode](../admin-guide.md#change-the-mig-mode)).
+- **The stop grace period** (`stopGracePeriod`) lives only in the policy parameter ConfigMap; see "Deletion after expiry".
+
+<!-- part 607 -->
+### The policy parameters
+
+`gpureservation-policy` reads the ConfigMap `opengpuaas-policy-params` in the application namespace and refuses every `GPUReservation` create in the cluster while it is missing, a cluster administrator's included (decision 67). Updates then pass it (decision 79): `gpureservation-static-policy`, with no parameters, still judges who removes a finalizer, decides a Lifetime request, sets Reclaim now or changes the requester, and the controller, with the last settings it read, holds any renewal it cannot bound. So the policy `policy-params-protection` refuses its deletion to everyone; only the namespace controller passes, when the whole namespace is deleted. Creating and changing it stays with whoever may update `gpureservation-policy`: the cluster administrator who runs `scripts/install.sh`, and the operator.
+
+- **Watching it.** The controller serves `opengpuaas_policy_params_present` (1 present, 0 missing) and logs an error once when the ConfigMap goes missing. The optional alerts component (`deploy/components/alerts`) fires `OpenGPUaaSPolicyParamsMissing` (critical) on 0 for 5 minutes, and `OpenGPUaaSPolicyParamsUnknown` (warning) when no controller has served the series for 15 minutes, in which case the first alert cannot fire. Preflight check 24 (`scripts/preflight.sh --check policy-params`, no overlay needed, so it serves the operator's install too) fails when, once `gpureservation-policy` is bound, the ConfigMap or the binding of `policy-params-protection` or of `gpureservation-static-policy` is missing, or when the two bindings of `gpureservation-policy` do not read the same ConfigMap, creates with `Deny` and updates with `Allow`, and warns while the break-glass label below is set.
+- **If it is missing.** With the operator, it re-creates the ConfigMap within seconds of its deletion. With the Kustomize route, nothing re-creates it: run `scripts/install.sh <overlay>` again, which re-creates it (its preflight only warns about the missing ConfigMap in that run). The controller deliberately does not re-create it: that would need the right to create any ConfigMap in the namespace, and a stolen controller token could then write the parameters, the identities the policies trust included.
+- **Removing it on purpose (break-glass).** Whoever may change the parameters labels the ConfigMap, then deletes it: `oc -n <namespace> label configmap opengpuaas-policy-params opengpuaas.io/allow-delete=true`, then `oc -n <namespace> delete configmap opengpuaas-policy-params`. The bindings stay, so creates stay refused meanwhile and updates judged by `gpureservation-static-policy`. Remove the label if you change your mind (`opengpuaas.io/allow-delete-`); check 24 warns while it is set. With the operator, stop it first or delete the `OpenGPUaaS` (which uninstalls the application): otherwise it re-creates the ConfigMap at once. The operator has no pause switch, and OLM restores its Deployment as the ClusterServiceVersion describes it, so stopping it means removing its Subscription and ClusterServiceVersion. A re-created ConfigMap holds only the keys the operator owns: keys patched by hand (`reservationsPerNamespace`, `refusedReservationTTL`, `stopGracePeriod`, `waitingPerTeam`) are lost and must be set again.

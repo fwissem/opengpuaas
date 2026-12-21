@@ -71,6 +71,12 @@ export const journeys = [
       await w.goto('/help', { label: 'open Help' });
       w.check(((await h1(w).innerText()) ?? '').trim().length > 0, 'the guide has no heading');
       w.check((await page.getByRole('link', { name: 'Administrator guide' }).count()) === 0, 'a user sees the link "Administrator guide"');
+      await w.click(page.locator('nav[aria-label="Guide topics"] a[href="/help/getting-started"]'), 'open the first guide topic');
+      w.must(new URL(page.url()).pathname === '/help/getting-started', 'the first topic did not open');
+      await w.click(page.locator('a[rel="next"]'), 'read the next topic');
+      w.must(new URL(page.url()).pathname === '/help/reserve-a-gpu', 'the next topic did not open');
+      await w.click(page.locator('a[rel="prev"]'), 'return to the previous topic');
+      w.check(new URL(page.url()).pathname === '/help/getting-started', 'the previous topic did not open');
       await w.goto('/help#examples-that-use-your-reservation', { label: 'open the examples of the guide' });
       const text = await page.locator('main').innerText();
       for (const word of [/notebook/i, /vLLM/, /Triton/, /8888/]) w.check(word.test(text), `the examples lack ${word}`);
