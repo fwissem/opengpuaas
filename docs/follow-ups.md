@@ -8,6 +8,10 @@ Known gaps and improvements recorded for after release 0.1.0, and, in the last s
 
 Source: the independent release audit of 29 Nov 2026 (Medium and Low findings) and the release checks of the same day. The unit tests of `internal/auth`, `internal/portal`, `internal/inventory`, `internal/placement` and `internal/metricsauth` now run in parallel; tests that share a server or a package counter stay serial, each with a `// serial:` comment, and the envtest suites stay serial on their one API server.
 
+## Lifetime decision test, 21 Dec 2026
+
+- **A Lifetime decision form can become stale during fixture setup** [Medium, fixed, owner decision: no] The refusal in TestPortalApprovesLifetime returned HTTP 409 with the changed-object page. Both decisions now wait for the fixture version to settle before opening the form. Each original form is submitted once and must succeed. Recommendation: Preserve conflict rejection and investigate any further changes after the wait.
+
 ## Audit of 29 Nov 2026, first list
 
 
