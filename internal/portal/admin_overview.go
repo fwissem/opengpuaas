@@ -5,7 +5,6 @@ import (
 	"context"
 	"html/template"
 	"math"
-	"math/big"
 	"slices"
 	"strconv"
 	"time"
@@ -42,6 +41,9 @@ const (
 	namedReasons = 2
 	// quotaLabel names the reference marks of the GB-hours chart.
 	quotaLabel = "Quota × hours so far"
+	// Said instead of a chart of the billing records.
+	billingOffText    = "Billing is off on this cluster: there is no record to chart."
+	billingUnreadText = "The billing records cannot be read now."
 )
 
 // chartBlock is a chart and its table, or the sentence said instead; Note
@@ -83,24 +85,32 @@ func (s *Server) overviewPage(ctx context.Context) *adminOverviewPage {
 	page := &adminOverviewPage{}
 	var daily []*v1alpha1.PoolDaily
 	for i, name := range s.cfg.Pools {
-		p := overviewPool{Name: name, Title: cmp.Or(titles[name], name)}
-		h, err := s.poolHistory(ctx, name)
-		switch {
-		case err != nil:
-			p.Capacity.Empty = "The history of this pool cannot be read now."
-		case h == nil:
-			p.Capacity.Empty = noHistory("The first hourly point is expected at", now)
-		default:
-			p.Capacity, p.Idle, p.IdleToday = capacityCharts(strconv.Itoa(i), p.Title, h.Spec.Hourly, now)
-			if h.Spec.Daily != nil {
-				daily = append(daily, h.Spec.Daily)
-			}
+		p, h, _ := s.overviewPool(ctx, i, name, cmp.Or(titles[name], name), now)
+		if h != nil && h.Spec.Daily != nil {
+			daily = append(daily, h.Spec.Daily)
 		}
 		page.Pools = append(page.Pools, p)
 	}
 	page.Refused, page.Wait = demandCharts(daily, now)
 	page.GBHours, page.GBHoursEmpty, page.Started = s.billingCharts(ctx, &reads, titles, now)
 	return page
+}
+
+// overviewPool is the capacity and idle share of the pool name, the i-th of
+// its page, with the history they come from: nil when it has none or, with
+// the error poolHistory logged, when it cannot be read.
+func (s *Server) overviewPool(ctx context.Context, i int, name, title string, now time.Time) (overviewPool, *v1alpha1.GPUPoolHistory, error) {
+	p := overviewPool{Name: name, Title: title}
+	h, err := s.poolHistory(ctx, name)
+	switch {
+	case err != nil:
+		p.Capacity.Empty = "The history of this pool cannot be read now."
+	case h == nil:
+		p.Capacity.Empty = noHistory("The first hourly point is expected at", now)
+	default:
+		p.Capacity, p.Idle, p.IdleToday = capacityCharts(strconv.Itoa(i), title, h.Spec.Hourly, now)
+	}
+	return p, h, err
 }
 
 // poolHistory is the GPUPoolHistory of pool, nil when it has none yet.
@@ -370,8 +380,7 @@ func waitChart(waits [][]int32, first, end, now time.Time) chartBlock {
 // ended per day over the window, from the billing records.
 func (s *Server) billingCharts(ctx context.Context, reads *teamReads, titles map[string]string, now time.Time) ([]chartBlock, string, chartBlock) {
 	if s.billing == nil {
-		const off = "Billing is off on this cluster: there is no record to chart."
-		return nil, off, chartBlock{Empty: off}
+		return nil, billingOffText, chartBlock{Empty: billingOffText}
 	}
 	first, end := overviewWindow(now)
 	cur := billing.MonthOf(now)
@@ -381,8 +390,7 @@ func (s *Server) billingCharts(ctx context.Context, reads *teamReads, titles map
 		rs, err := s.monthRecords(ctx, m)
 		if err != nil {
 			s.log.Error("reading the billing records failed", "month", m.String(), "error", err)
-			const unread = "The billing records cannot be read now."
-			return nil, unread, chartBlock{Empty: unread}
+			return nil, billingUnreadText, chartBlock{Empty: billingUnreadText}
 		}
 		if m == cur {
 			month = rs
@@ -424,43 +432,51 @@ func (s *Server) gbHoursCharts(rs []billing.Record, m billing.Month, reads *team
 		if len(lines) == 0 {
 			continue
 		}
-		slices.SortFunc(lines, func(a, b billing.Line) int {
-			return cmp.Or(b.GBHours().Cmp(a.GBHours()), cmp.Compare(a.Team, b.Team))
-		})
 		title := cmp.Or(titles[pool], pool)
 		c := charts.HBars{ID: "gbhours-" + strconv.Itoa(i), Caption: "GB-hours this month per team, " + title,
 			Title: "GB-hours per team in " + title + ", " + m.String(), Name: "GB-hours", RefLabel: quotaLabel}
 		grid := charts.Grid{Label: "GB-hours in " + title, Columns: []string{"Team", "GB-hours", quotaLabel},
 			Note: template.HTML(template.HTMLEscapeString("The figures of the report above for " + m.String() + //nolint:gosec // escaped
 				"; the quota mark is the team's quota in the pool times the hours since the month began."))}
-		rest, restTeams := new(big.Rat), 0
-		for j, l := range lines {
-			if j >= maxTeamBars-1 && len(lines) > maxTeamBars {
-				rest.Add(rest, l.GBHours())
-				restTeams++
-				continue
+		out = append(out, teamChart(c, grid, lines, func(l billing.Line, bar *charts.Bar) string {
+			limit, ok := teamLimit(reads, l.Team, pool)
+			if !ok {
+				return ""
 			}
-			team := cmp.Or(l.Team, "no team")
-			v, _ := l.GBHours().Float64()
-			bar := charts.Bar{Label: team, Value: v}
-			ref := ""
-			if limit, ok := teamLimit(reads, l.Team, pool); ok {
-				bar.Ref, bar.HasRef = limit*hours, true
-				ref = strconv.FormatFloat(math.Round(bar.Ref*10)/10, 'f', -1, 64)
-			}
-			c.Bars = append(c.Bars, bar)
-			grid.Rows = append(grid.Rows, charts.GridRow{Head: template.HTML(template.HTMLEscapeString(team)), //nolint:gosec // escaped
-				Cells: []string{billing.Decimal(l.GBHours()), ref}})
-		}
-		if restTeams > 0 {
-			v, _ := rest.Float64()
-			label := strconv.Itoa(restTeams) + " other teams"
-			c.Bars = append(c.Bars, charts.Bar{Label: label, Value: v})
-			grid.Rows = append(grid.Rows, charts.GridRow{Head: template.HTML(label), Cells: []string{billing.Decimal(rest), ""}}) //nolint:gosec // digits and words
-		}
-		out = append(out, chartBlock{Chart: c.HTML(), Table: grid.HTML()})
+			bar.Ref, bar.HasRef = limit*hours, true
+			return strconv.FormatFloat(math.Round(bar.Ref*10)/10, 'f', -1, 64)
+		}))
 	}
 	return out, ""
+}
+
+// teamChart draws lines, a pool's teams, the most GB-hours first, into the
+// chart c and its table grid: maxTeamBars bars at most, the teams past them
+// summed in the last. third is a row's cell after the GB-hours, and may mark
+// its bar; the summed row's line has no team.
+func teamChart(c charts.HBars, grid charts.Grid, lines []billing.Line, third func(l billing.Line, bar *charts.Bar) string) chartBlock {
+	slices.SortFunc(lines, func(a, b billing.Line) int {
+		return cmp.Or(b.GBHours().Cmp(a.GBHours()), cmp.Compare(a.Team, b.Team))
+	})
+	add := func(label string, l billing.Line) {
+		v, _ := l.GBHours().Float64()
+		bar := charts.Bar{Label: label, Value: v}
+		cell := third(l, &bar)
+		c.Bars = append(c.Bars, bar)
+		grid.Rows = append(grid.Rows, charts.GridRow{Head: template.HTML(template.HTMLEscapeString(label)), //nolint:gosec // escaped
+			Cells: []string{billing.Decimal(l.GBHours()), cell}})
+	}
+	shown := len(lines)
+	if shown > maxTeamBars {
+		shown = maxTeamBars - 1
+	}
+	for _, l := range lines[:shown] {
+		add(cmp.Or(l.Team, "no team"), l)
+	}
+	if others := lines[shown:]; len(others) > 0 {
+		add(strconv.Itoa(len(others))+" other teams", sumLines(others))
+	}
+	return chartBlock{Chart: c.HTML(), Table: grid.HTML()}
 }
 
 // teamLimit is team's quota in pool, in GB; ok is false without one, or

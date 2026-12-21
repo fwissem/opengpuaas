@@ -1,0 +1,18 @@
+{{define "overviewchart"}}{{/* A chartBlock: its chart, or the sentence said instead. */}}{{if .Empty}}<p class="muted chart-empty">{{withLocalTimes .Empty}}</p>{{else}}{{.Chart}}{{end}}{{end}}
+{{define "poolcapacity"}}{{/* An overviewPool under its title: its capacity and idle share over 30 days, with their tables. */}}{{if .Capacity.Empty}}<p class="muted chart-empty">{{withLocalTimes .Capacity.Empty}}</p>{{else}}
+    {{with .IdleToday}}<p class="overview-figure">{{.}}</p>{{end}}
+    {{with .Capacity.Note}}<p class="muted">{{withLocalTimes .}}</p>{{end}}
+    <div class="chart-pair overview-charts">{{.Capacity.Chart}}{{template "overviewchart" .Idle}}</div>
+    {{.Capacity.Table}}{{.Idle.Table}}
+    {{end}}{{end}}
+{{define "cardovertime"}}{{/* A cardTime: a card's charts over 24 hours or 14 days, on the card's page. */}}<section class="card overview" id="over-time">
+  <div class="card-title"><h2>Over time</h2>
+    <nav class="range" aria-label="Window of the charts">
+      <a {{if eq .Range "24h"}}aria-current="page" {{end}}href="{{.Path}}?range=24h#over-time">Last 24 hours</a>
+      <a {{if eq .Range "14d"}}aria-current="page" {{end}}href="{{.Path}}?range=14d#over-time">Last 14 days</a>
+    </nav>
+  </div>
+  {{if .Words}}<p>{{.Words}}</p>{{end}}
+  {{with .Age}}<p class="muted">{{.}}</p>{{end}}
+  {{with .Charts}}{{if .Empty}}<p class="muted chart-empty">{{withLocalTimes .Empty}}</p>{{else}}<div class="chart-pair overview-charts">{{range .Charts}}{{.}}{{end}}</div>{{.Table}}{{end}}{{end}}
+</section>{{end}}

@@ -251,6 +251,7 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		routeObserve:      s.handleObservePage,
 		routeObserveCards: s.handleObserveCardsPage,
 		routeObserveCard:  s.handleObserveCardPage,
+		routeObserveTime:  s.handleObserveTimePage,
 		// The billing report and its files (decision 16), read only; each
 		// handler checks who may read whose figures (billing.go).
 		routeBilling:                  s.handleBillingPage,

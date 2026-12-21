@@ -227,26 +227,48 @@ func (s *Server) cardChartsOf(ctx context.Context, row *poolAdmin, c CardView, n
 		s.log.Warn("reading a card's usage history failed; its charts are not shown", "pool", row.Name, "error", err)
 		return &cardCharts{Empty: "The usage history of this card cannot be read now."}
 	}
-	return drawCard(row.Name+"-"+strconv.Itoa(c.Number), "card "+strconv.Itoa(c.Number)+" of "+row.Title, c, spec, now)
+	return drawCard(row.Name+"-"+strconv.Itoa(c.Number), "card "+strconv.Itoa(c.Number)+" of "+row.Title, c, spec, range24h, now)
 }
 
-// drawCard is the charts of card c's history (nil: none yet) over the last
-// 24 hours, by the user charts' window rules (lastDay): memory against the
-// card's, GPU use (on a MIG card its busiest slice's), power and
-// temperature where the source gives them, the unhealthy and maintenance
-// slots shaded and the maintenance date marked.
-func drawCard(id, who string, c CardView, spec *v1alpha1.GPUUsageHistorySpec, now time.Time) *cardCharts {
-	from := now.Add(-24 * time.Hour)
+// cardSeries is what the window rng of a card's history is drawn from, and
+// the window's start: the last 24 hours by the user charts' rules (lastDay,
+// with hourlyBefore), or the 14 days of the hourly ring.
+func cardSeries(spec *v1alpha1.GPUUsageHistorySpec, rng string, now time.Time) (series *v1alpha1.UsageSeries, from, hourlyBefore time.Time) {
+	if rng == range14d {
+		return spec.Coarse, now.Add(-14 * day), time.Time{}
+	}
+	series, hourlyBefore = lastDay(spec, now)
+	return series, now.Add(-24 * time.Hour), hourlyBefore
+}
+
+// drawCard is the charts of card c's history (nil: none yet) over the window
+// rng, range24h or range14d (cardSeries): memory against the card's, GPU use
+// (on a MIG card its busiest slice's), power and temperature where the source
+// gives them, the unhealthy and maintenance slots shaded and the maintenance
+// date marked.
+func drawCard(id, who string, c CardView, spec *v1alpha1.GPUUsageHistorySpec, rng string, now time.Time) *cardCharts {
+	words, stamp := "last 24 hours", "15:04 UTC"
+	if rng == range14d {
+		words, stamp = "last 14 days", "2 Jan, 15:04 UTC"
+	}
 	if spec == nil {
+		if rng == range14d {
+			return &cardCharts{Empty: "No measurements yet. The first is expected within " + spanText(2*v1alpha1.HistoryCoarseStep) + "."}
+		}
 		return &cardCharts{Empty: noHistoryYet()}
 	}
-	series, hourlyBefore := lastDay(spec, now)
+	series, from, hourlyBefore := cardSeries(spec, rng, now)
 	if series == nil || !hasReading(series, from, now) {
+		if rng == range14d && spec.Fine != nil && hasReading(spec.Fine, from, now) {
+			return &cardCharts{Empty: firstExpected(now, v1alpha1.HistoryCoarseStep)} // its first hour is not over
+		}
 		if hasAnyReading(spec) {
-			return &cardCharts{Empty: "No measurement in the last 24 hours."}
+			return &cardCharts{Empty: "No measurement in the " + words + "."}
 		}
 		step := v1alpha1.HistoryFineStep
-		if spec.Fine != nil && spec.Fine.StepSeconds > 0 {
+		if rng == range14d {
+			step = v1alpha1.HistoryCoarseStep
+		} else if spec.Fine != nil && spec.Fine.StepSeconds > 0 {
 			step = time.Duration(spec.Fine.StepSeconds) * time.Second
 		}
 		return &cardCharts{Empty: firstExpected(now, step)}
@@ -256,11 +278,11 @@ func drawCard(id, who string, c CardView, spec *v1alpha1.GPUUsageHistorySpec, no
 	spans := stateSpans(series.State, start, step)
 	var marks []charts.Mark
 	if at, err := time.Parse(time.RFC3339, c.Maintenance); err == nil {
-		marks = []charts.Mark{{At: at, Label: "Maintenance from " + at.UTC().Format("15:04 UTC")}}
+		marks = []charts.Mark{{At: at, Label: "Maintenance from " + at.UTC().Format(stamp)}}
 	}
 	total := cardTotal(c.card)
 	totalGB := float64(total.Value()) / (1 << 30)
-	mem := charts.Line{ID: id + "-mem", Caption: "GPU memory used, GB, last 24 hours (UTC)", Title: "GPU memory used on " + who,
+	mem := charts.Line{ID: id + "-mem", Caption: "GPU memory used, GB, " + words + " (UTC)", Title: "GPU memory used on " + who,
 		Name: "GPU memory used", Unit: "GB", Scale: 1024, Top: totalGB, From: from, To: now, Now: now,
 		Data: data(series.MemoryMiB), Marks: marks, Spans: spans}
 	if totalGB > 0 {
@@ -270,7 +292,7 @@ func drawCard(id, who string, c CardView, spec *v1alpha1.GPUUsageHistorySpec, no
 	if !c.card.Whole() {
 		useName = "GPU use, busiest slice"
 	}
-	use := charts.Line{ID: id + "-use", Caption: useName + ", %, last 24 hours (UTC)", Title: useName + " of " + who,
+	use := charts.Line{ID: id + "-use", Caption: useName + ", %, " + words + " (UTC)", Title: useName + " of " + who,
 		Name: useName, Unit: "%", Top: 100, From: from, To: now, Now: now, Data: data(series.UtilizationPercent), Marks: marks, Spans: spans}
 	out := &cardCharts{Charts: []template.HTML{mem.HTML(), use.HTML()}}
 	cols := []charts.Column{
@@ -285,7 +307,7 @@ func drawCard(id, who string, c CardView, spec *v1alpha1.GPUUsageHistorySpec, no
 		if !readingIn(m.values, start, step, from, now) {
 			continue
 		}
-		out.Charts = append(out.Charts, charts.Line{ID: id + "-" + m.key, Caption: m.name + ", " + m.unit + ", last 24 hours (UTC)",
+		out.Charts = append(out.Charts, charts.Line{ID: id + "-" + m.key, Caption: m.name + ", " + m.unit + ", " + words + " (UTC)",
 			Title: m.name + " of " + who, Name: m.name, Unit: m.unit, From: from, To: now, Now: now,
 			Data: data(m.values), Marks: marks, Spans: spans}.HTML())
 		cols = append(cols, charts.Column{Name: m.name, Unit: m.unit, Values: m.values})

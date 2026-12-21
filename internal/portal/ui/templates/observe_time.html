@@ -1,0 +1,33 @@
+{{define "title"}}Over time - OpenGPUaaS{{end}}
+{{define "head"}}<link rel="stylesheet" href="/static/charts.css"><link rel="stylesheet" href="/static/observe.css">{{end}}
+{{define "content"}}
+{{with .ObserveTime}}{{$teams := .Form.Team}}
+<div class="page-header">
+  <h1>Over time</h1>
+  <p class="muted">Each pool over the last 30 days, in UTC days. A card’s last 24 hours and 14 days are on its own page, from <a href="{{.CardsLink}}">Cards</a>. Ages count from {{template "localtime" .Drawn}}, when this page was drawn.</p>
+  {{range .Notes}}<div class="alert alert-warning" role="status">{{.}}</div>
+  {{end}}{{with .Form.Problem}}<div class="alert alert-warning" role="status">{{.}}</div>
+  {{end}}{{if .Off}}<div class="alert alert-warning" role="status">The activity source is off: idle memory is not found, and in the charts what is held now is drawn as active.</div>{{end}}
+</div>
+<nav class="observe-tabs" aria-label="Observe"><a href="{{.OverviewLink}}">Overview</a><a href="{{.CardsLink}}">Cards</a><a href="{{.TimeLink}}" aria-current="page">Over time</a></nav>
+{{template "observefilters" .Form}}
+{{if .Form.Chosen}}<p class="muted">The filters choose the pools. The figures and charts of a pool are those of all its cards{{if $teams}}; its top consumers show {{$teams}} alone{{end}}.</p>{{end}}
+{{range .Pools}}
+<section class="card" id="{{.Anchor}}">
+  <div class="card-title"><h2>{{.Title}}</h2></div>
+  <div class="observe-tiles">{{template "tiles" .Tiles}}</div>
+  {{template "poolcapacity" .}}
+  <h3>Top consumers</h3>
+  {{with .Teams.Note}}<p class="muted">{{.}}</p>{{end}}
+  <div class="chart-pair overview-charts">{{template "overviewchart" .Teams}}</div>
+  {{.Teams.Table}}
+</section>
+{{else}}
+<section class="card">
+  {{if .Form.Chosen}}{{template "emptystate" (emptyState 2 "No pool matches the filters" "Choose another node, model, pool or team." "/admin/observe/time" "Clear the filters")}}
+  {{else}}{{template "emptystate" (emptyState 2 "No pool yet" "Pools appear when the platform offers one." "/admin/pools" "Open pools and cards")}}{{end}}
+</section>
+{{end}}
+{{if or .Previous .Next}}<nav class="pagination observe-pages" aria-label="Pages of pools">{{with .Previous}}<a class="btn btn-secondary" href="{{.}}" rel="prev">Previous pools</a>{{end}}<span class="muted">Pools {{.From}} to {{.To}} of {{.Matching}}</span>{{with .Next}}<a class="btn btn-secondary" href="{{.}}" rel="next">Next pools</a>{{end}}</nav>{{end}}
+{{end}}
+{{end}}
