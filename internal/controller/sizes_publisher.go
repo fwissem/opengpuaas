@@ -417,15 +417,6 @@ func runDebounced(ctx context.Context, what string, trigger <-chan struct{}, res
 func (p *SizesPublisher) publish(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, sizesTimeout)
 	defer cancel()
-	// Only the publisher writes queue lengths. Count persisted reservations
-	// before inventory reads so a broken DeviceClass cannot hide other queues.
-	var assignments v1alpha1.GPUReservationList
-	listed := p.reader.List(ctx, &assignments)
-	if listed == nil {
-		for pool, n := range queueLengths(p.pools, assignments.Items) {
-			recordQueueLength(pool, n)
-		}
-	}
 	var gpuPools v1alpha1.GPUPoolList
 	listErr := p.reader.List(ctx, &gpuPools)
 	if listErr != nil {
@@ -441,7 +432,10 @@ func (p *SizesPublisher) publish(ctx context.Context) error {
 	maint := poolcatalog.MaintenanceCards(gpuPools.Items, p.pools)
 	pools, sl, err := p.inventories(ctx, reserved, maint)
 	if err != nil {
-		return err
+		// A broken DeviceClass need not hide the queues of healthy pools.
+		// Keep the same publication deadline and retry on either failure.
+		_, queueErr := p.publishQueue(ctx)
+		return errors.Join(err, queueErr)
 	}
 	p.flagUnpublishedNodes(ctx, sl, pools)
 	p.flagDevicePluginNodes(ctx, sl, pools)
@@ -486,6 +480,8 @@ func (p *SizesPublisher) publish(ctx context.Context) error {
 		p.passSlices = nil
 	}()
 	p.passSlices = sl
+	// Publish inventory first, even if the reservation read times out.
+	assignments, listed := p.publishQueue(ctx)
 	if listed == nil {
 		p.reservations, p.reservationsKnown = assignments.Items, true
 		sampleDemand(demandFigures.Load(), p.pools, pools, assignments.Items)
@@ -495,13 +491,23 @@ func (p *SizesPublisher) publish(ctx context.Context) error {
 	}
 	// Keep the last gauge on a failed list and retry through runDebounced.
 	// Other pool status work still runs when the GPUPool list succeeded.
-	if listed != nil {
-		listed = fmt.Errorf("list reservations for queue length and status.maintenance: %w", listed)
-	}
 	if listErr != nil {
 		return errors.Join(listed, fmt.Errorf("list GPUPools: %w", listErr))
 	}
 	return errors.Join(listed, p.syncGPUPools(ctx, gpuPools.Items, pools, protected))
+}
+
+// publishQueue is the sole writer of queue lengths. Use one snapshot of
+// persisted reservations for both the gauge and subsequent status work.
+func (p *SizesPublisher) publishQueue(ctx context.Context) (v1alpha1.GPUReservationList, error) {
+	var assignments v1alpha1.GPUReservationList
+	if err := p.reader.List(ctx, &assignments); err != nil {
+		return v1alpha1.GPUReservationList{}, fmt.Errorf("list reservations for queue length and status.maintenance: %w", err)
+	}
+	for pool, n := range queueLengths(p.pools, assignments.Items) {
+		recordQueueLength(pool, n)
+	}
+	return assignments, nil
 }
 
 // emptyUnconfirmed reports whether a pool with an empty inventory keeps its

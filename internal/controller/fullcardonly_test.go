@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	resourcev1 "k8s.io/api/resource/v1"
@@ -815,5 +816,69 @@ func TestRunDebouncedKeepsNotificationDuringPublish(t *testing.T) {
 	case <-started:
 	case <-ctx.Done():
 		t.Fatal("notification during first publication did not start another pass")
+	}
+}
+
+// reservationTimeoutReader waits for the actual reservation List deadline;
+// every independent read observes cancellation just as a real reader would.
+type reservationTimeoutReader struct {
+	poolListFailing
+	reservationErr error
+}
+
+func (r *reservationTimeoutReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return r.poolListFailing.Get(ctx, key, obj, opts...)
+}
+
+func (r *reservationTimeoutReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if _, ok := list.(*v1alpha1.GPUReservationList); ok {
+		<-ctx.Done()
+		r.reservationErr = ctx.Err()
+		return r.reservationErr
+	}
+	return r.poolListFailing.List(ctx, list, opts...)
+}
+
+// serial: publishes registered metrics.
+// A reservation list timing out must preserve its last queue figure while
+// inventory metrics still refresh. Synctest advances the real context timer
+// in virtual time, so this never sleeps for the publication deadline.
+func TestPublishInventoryWhenReservationListTimesOut(t *testing.T) {
+	const pool = "queue-timeout.example.com"
+	recordQueueLength(pool, 2)
+	recordFullCardOnly(pool, 3)
+	t.Cleanup(func() {
+		queueLength.DeleteLabelValues(pool)
+		forgetPool(pool)
+	})
+
+	synctest.Test(t, func(t *testing.T) {
+		reader := &reservationTimeoutReader{
+			poolListFailing: poolListFailing{class: &resourcev1.DeviceClass{ObjectMeta: metav1.ObjectMeta{Name: pool}}},
+		}
+		p := NewSizesPublisher(nil, nil, Config{Pools: []string{pool}})
+		p.reader = reader
+		p.startupGrace = 0
+		p.armGrace = func(time.Duration, func()) func() { return func() {} }
+		p.newPoolsDefault = func(context.Context) (bool, bool) { return false, false }
+		if err := p.publish(context.Background()); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("publish = %v, want the reservation timeout for retry", err)
+		}
+		if !errors.Is(reader.reservationErr, context.DeadlineExceeded) {
+			t.Errorf("reservation read ended with %v, want an actual expired deadline", reader.reservationErr)
+		}
+	})
+
+	if n := fullCardOnlyGauge(t, pool); n != 0 {
+		t.Errorf("inventory gauge = %v, want refreshed value 0 despite the reservation read timeout", n)
+	}
+	if got, present := queueMetricSeries(t, pool); !present || got != 2 {
+		t.Errorf("queue gauge = %v (present %t), want last successful value 2", got, present)
 	}
 }
