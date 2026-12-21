@@ -103,9 +103,17 @@ type guideMatch struct {
 // Index the same allowlisted user files as the topic routes, in reading order.
 // Keep plain text for html/template to escape, including example commands.
 var userGuideLines = sync.OnceValue(func() []guideMatch {
+	return guideLinesFor(userTopics()[routeHelp].Topics, "user", routeHelp)
+})
+
+var adminGuideLines = sync.OnceValue(func() []guideMatch {
+	return guideLinesFor(adminTopics()[routeAdminGuide].Topics, "admin", routeAdminGuide)
+})
+
+func guideLinesFor(topics []guideTopic, folder, root string) []guideMatch {
 	var lines []guideMatch
-	for _, topic := range userTopics()[routeHelp].Topics {
-		name := "user/" + strings.TrimPrefix(topic.Path, routeHelp+"/") + ".md"
+	for _, topic := range topics {
+		name := folder + "/" + strings.TrimPrefix(topic.Path, root+"/") + ".md"
 		src, err := fs.ReadFile(ui.Docs(), name)
 		if err != nil {
 			panic(err) // files are embedded
@@ -119,7 +127,7 @@ var userGuideLines = sync.OnceValue(func() []guideMatch {
 		}
 	}
 	return lines
-})
+}
 
 func guideLineText(line string) string {
 	var text strings.Builder
@@ -138,7 +146,7 @@ func guideLineText(line string) string {
 	return strings.NewReplacer("**", "", "`", "").Replace(text.String())
 }
 
-func (h *helpPage) search(query string) {
+func (h *helpPage) search(query string, lines []guideMatch) {
 	h.Query = strings.TrimSpace(query)
 	if h.Query == "" {
 		return
@@ -148,7 +156,7 @@ func (h *helpPage) search(query string) {
 		terms[word] = struct{}{}
 	}
 nextLine:
-	for _, match := range userGuideLines() {
+	for _, match := range lines {
 		line := strings.ToLower(match.Line)
 		for term := range terms {
 			if !strings.Contains(line, term) {
@@ -190,7 +198,7 @@ func (s *Server) handleHelpPage(w http.ResponseWriter, r *http.Request) {
 	docs, _ := ParseDocsURL(s.cfg.DocsURL)
 	help := &helpPage{DocsURL: docs}
 	if r.URL.Path == routeHelp {
-		help.search(r.URL.Query().Get("q"))
+		help.search(r.URL.Query().Get("q"), userGuideLines())
 	}
 	s.render(w, r, "help", pageData{User: id.User, Admin: admin, Active: "help", Help: help, Guide: userTopics()[r.URL.Path]})
 }
@@ -204,5 +212,9 @@ func (s *Server) handleAdminGuidePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data.Guide = adminTopics()[r.URL.Path]
+	data.Help = &helpPage{}
+	if r.URL.Path == routeAdminGuide {
+		data.Help.search(r.URL.Query().Get("q"), adminGuideLines())
+	}
 	s.render(w, r, "admin_guide", data)
 }
