@@ -32,7 +32,7 @@ func putRecords(t *testing.T, mem *billing.Memory, rs ...billing.Record) {
 	}
 }
 
-// namespaceSection is the card of namespace ns on My namespaces.
+// namespaceSection is the card of namespace ns on My reservations.
 func namespaceSection(body, ns string) string {
 	return regexp.MustCompile(`(?s)<section class="card" id="` + regexp.QuoteMeta(ns) + `">.*?</section>`).FindString(body)
 }
@@ -143,10 +143,10 @@ func TestNamespacesPastReservations(t *testing.T) {
 	containsAll(t, "team-b", teamB, `<th scope="row"><span class="nowrap">res-b1</span></th>`)
 	for _, gone := range []string{"res-a1", "res-b2", "res-o1", "res-c0", "res-live", "res-moved"} {
 		if strings.Contains(body, gone) {
-			t.Errorf("My namespaces shows %s", gone)
+			t.Errorf("My reservations shows %s", gone)
 		}
 	}
-	if heads := tableHeaders(teamB); len(heads) != 2 || strings.Join(heads[1], ",") != "Name,GPU type and slice,From,To,Ended" {
+	if heads := tableHeaders(teamB); len(heads) != 2 || strings.Join(heads[1], ",") != "Name,GPU,From,To,Ended" {
 		t.Errorf("team-b tables %q", heads)
 	}
 	// The API is unchanged.
@@ -213,14 +213,14 @@ func removeRule(rules []rule, gone rule) []rule {
 }
 
 // Decision 42: once reservations of a namespace ended, its empty state says
-// "No reservation is held now."; "No reservations yet" stays for a namespace
-// that never had one.
+// "No reservation now"; "No reservations yet" stays for a namespace that
+// never had one.
 func TestNamespacesEmptyStateAfterReservationsEnded(t *testing.T) {
 	t.Parallel()
 	s, mem := newBillingServer(t) // team-b has records this month, team-c none
 	putRecords(t, mem, pastRecord("n1", "team-b", time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), 1, v1alpha1.UsageEndDeleted))
 	body := s.do("GET", "/namespaces", "alice").Body.String()
-	if teamB := namespaceSection(body, "team-b"); !strings.Contains(teamB, "No reservation is held now.") || strings.Contains(teamB, "No reservations yet") {
+	if teamB := namespaceSection(body, "team-b"); !strings.Contains(teamB, "No reservation now") || strings.Contains(teamB, "No reservations yet") {
 		t.Errorf("team-b, with a past reservation:\n%s", textOf(teamB))
 	}
 	if teamC := namespaceSection(body, "team-c"); !strings.Contains(teamC, "No reservations yet") {
@@ -255,7 +255,7 @@ func TestNamespacesPastReclaimedSaysWhereToAskTheReason(t *testing.T) {
 	s, _ := newBillingServer(t)
 	mem, _ := s.srv.billing.(*billing.Memory)
 	putRecords(t, mem, pastRecord("r9", "team-b", s.clk.Now().Add(-48*time.Hour), 3, v1alpha1.UsageEndReclaimed))
-	if body := namespacesBody(t, s); !strings.Contains(body, `<td>Reclaimed <span class="muted">by an administrator; the reason is not kept after the release, ask a cluster administrator</span></td>`) {
+	if body := namespacesBody(t, s); !strings.Contains(body, `<td>Reclaimed <span class="muted">by an administrator. Ask them for the reason.</span></td>`) {
 		t.Errorf("the past table does not say where the reason was:\n%s", textOf(mainContent(body)))
 	}
 }

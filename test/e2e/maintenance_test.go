@@ -82,10 +82,12 @@ func setMaintenanceOnPage(t *testing.T, admin *http.Client, host, pool, card str
 	})
 }
 
-// nextMinutes is now plus d, rounded up to the next whole minute (the form's
-// precision), in UTC.
-func nextMinutes(d time.Duration) time.Time {
-	return time.Now().Add(d).UTC().Truncate(time.Minute).Add(time.Minute)
+// nextMinutes is the cluster's now plus d, rounded up to the next whole
+// minute (the form's precision), in UTC: the controller starts maintenance
+// by its own clock.
+func nextMinutes(t *testing.T, d time.Duration) time.Time {
+	t.Helper()
+	return clusterNow(t).Add(d).Truncate(time.Minute).Add(time.Minute)
 }
 
 // maintenanceCondition is the reservation's Maintenance condition, nil when none.
@@ -119,7 +121,7 @@ func extendTo(t *testing.T, ga *v1alpha1.GPUReservation, d time.Duration) {
 // TestMaintenanceScheduledWarnsAndBounds (scenarios 1 to 3): a 3-day 40Gi
 // reservation on pool b; through the Admin editor its card goes into
 // maintenance in 2 days. The reservation is told (Scheduled, one event) and
-// keeps running; My namespaces shows the chip and the words and offers no
+// keeps running; My reservations shows the chip and the words and offers no
 // Extend past the date; the Pools page lists the card with the team, the
 // namespace and the end, and the text to copy names the team;
 // status.maintenance carries the team. A new 3-day request does not land on
@@ -142,7 +144,7 @@ func TestMaintenanceScheduledWarnsAndBounds(t *testing.T) {
 	}
 
 	admin, host := portalAdmin(t)
-	from := nextMinutes(48 * time.Hour)
+	from := nextMinutes(t, 48*time.Hour)
 	setMaintenanceOnPage(t, admin, host, secondPool, card, from)
 	got := waitForAssignment(t, long, 2*time.Minute, "Maintenance True (Scheduled)", func(g *v1alpha1.GPUReservation) bool {
 		c := maintenanceCondition(g)
@@ -175,11 +177,11 @@ func TestMaintenanceScheduledWarnsAndBounds(t *testing.T) {
 	password := userPassword(t)
 	oauth := discoverOAuth(t)
 	session := portalLogin(t, host, ingressTransport(t, host, oauth), oauth, testUser, password)
-	poll(t, 2*time.Minute, "My namespaces shows the maintenance", func(context.Context) (bool, string) {
+	poll(t, 2*time.Minute, "My reservations shows the maintenance", func(context.Context) (bool, string) {
 		code, _, b, err := portalDo(session, http.MethodGet, host, "/namespaces", nil)
 		text := textOfHTML(string(b))
 		// The portal's own sentence (decision 42), the controller's message
-		// staying under Raw names.
+		// staying under Technical details.
 		return err == nil && code == http.StatusOK && strings.Contains(text, "Maintenance ") && strings.Contains(text, "goes into maintenance on") &&
 			!strings.Contains(string(b), "/assignments/long/extend"), fmt.Sprintf("GET /namespaces: %d (%v)", code, err)
 	})
@@ -232,7 +234,7 @@ func TestMaintenanceWholeCards(t *testing.T) {
 		t.Fatalf("the first whole card has no status.card: %+v", first.Status)
 	}
 	setPoolSpec(t, wholeCardPool, map[string]any{"maintenance": []map[string]any{
-		{"card": away, "from": time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339)},
+		{"card": away, "from": clusterNow(t).Add(24 * time.Hour).Format(time.RFC3339)},
 	}})
 	ga := cardsAssignment(ns, "one-card", 1)
 	ga.Spec.Duration = &metav1.Duration{Duration: 72 * time.Hour}
@@ -262,9 +264,9 @@ func TestMaintenanceStartsAndClears(t *testing.T) {
 	held := waitReserved(t, ga)
 
 	admin, host := portalAdmin(t)
-	from := nextMinutes(time.Minute)
+	from := nextMinutes(t, time.Minute)
 	setMaintenanceOnPage(t, admin, host, secondPool, held.Status.Card, from)
-	got := waitForAssignment(t, ga, time.Until(from)+2*time.Minute, "Maintenance True (InProgress)", func(g *v1alpha1.GPUReservation) bool {
+	got := waitForAssignment(t, ga, untilCluster(t, from)+2*time.Minute, "Maintenance True (InProgress)", func(g *v1alpha1.GPUReservation) bool {
 		c := maintenanceCondition(g)
 		return c != nil && c.Status == metav1.ConditionTrue && c.Reason == v1alpha1.ReasonMaintenanceInProgress
 	})
@@ -311,7 +313,7 @@ func TestMaintenanceNodeShortcut(t *testing.T) {
 	}
 	admin, host := portalAdmin(t)
 	maintenancePost(t, admin, host, secondPool, "action", "set-maintenance", url.Values{
-		"maintenanceTarget": {"node:" + node}, "maintenanceFrom": {nextMinutes(24 * time.Hour).Format(maintenanceInput)},
+		"maintenanceTarget": {"node:" + node}, "maintenanceFrom": {nextMinutes(t, 24*time.Hour).Format(maintenanceInput)},
 	})
 	var gp v1alpha1.GPUPool
 	if err := k8sClient.Get(opContext(t), client.ObjectKey{Name: secondPool}, &gp); err != nil {

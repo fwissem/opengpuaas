@@ -65,12 +65,12 @@
   <pre class="snippet" tabindex="0">{{.ThresholdPatch}}</pre>
   <h3>{{.Release}}</h3>
   {{if .ReleaseOn}}<p class="muted">An idle Timed reservation is warned a lead before its release (the shorter of 24h and half the delay; the delay is at least the idle threshold). Using its GPU withdraws the release. Lifetime reservations are never released for inactivity; a Lifetime request awaiting approval is Timed until approved.</p>
-  {{else}}<p class="muted">Idle Timed reservations are flagged and shown, never released. Any release already scheduled is withdrawn at once.</p>{{end}}
+  {{else}}<p class="muted">Idle timed reservations are flagged. Automatic idle release is off. Pending idle releases are cancelled immediately.</p>{{end}}
   <pre class="snippet" tabindex="0">{{.ReleasePatch}}</pre>
   {{else}}<p class="muted">The policy parameters cannot be read now, so the idle settings are not shown.</p>{{end}}
   <h3>Activity source: {{withLocalTimes .Source}}</h3>
   <p><span class="label{{with .SourceClass}} {{.}}{{end}}">{{if eq .SourceClass "label-green"}}Available{{else if eq .SourceClass "label-red"}}Unavailable{{else}}Not measured{{end}}</span></p>
-  <p class="muted">The source is set when the controller is installed (its --activity-source flag), not from the portal or the OpenGPUaaS object; the portal judges it from the usage the controller publishes on the reservations that hold a GPU. While usage is unknown, nothing is flagged or released.</p>
+  <p class="muted">The controller installation sets --activity-source. The portal infers it from published usage for reservations holding GPUs. Unknown usage triggers neither idle flags nor idle releases.</p>
 </section>
 {{end}}
 {{with .Creations}}
@@ -83,7 +83,8 @@
   <pre class="snippet" tabindex="0">{{.Patch}}</pre>
   {{with .FromProblem}}<div class="alert alert-warning" role="status">{{.}}</div>{{end}}
   <h3>{{.FromLine}}</h3>
-  <p class="muted">From the creation (the default for now), the time a request waits for a GPU is taken off its duration. From the first reservation, the duration and the level maximum count from when it first holds a GPU; a waiting request still ends at its creation + duration, and a reservation that held before the switch keeps its end date. This becomes the default at the next minor release.</p>
+  <p class="muted"><strong>From creation{{if and (not .FromProblem) (not .FromReserved)}} <span class="label">Active</span>{{end}}</strong> Waiting counts toward duration. <strong>From first reservation{{if and (not .FromProblem) .FromReserved}} <span class="label">Active</span>{{end}}</strong> Duration and level maximum start when the reservation first holds a GPU. While waiting, the deadline remains creation time plus duration. Reservations that already held a GPU keep their end dates.</p>
+  <p class="muted">Default: From creation.</p>
   <pre class="snippet" tabindex="0">{{.FromPatch}}</pre>
   {{else}}<p class="muted">The policy parameters cannot be read now, so the limit on new reservations is not shown.</p>{{end}}
 </section>
@@ -131,14 +132,15 @@
   <pre class="snippet" tabindex="0">{{.Overlay}}</pre>
   {{with .PauseProblem}}<div class="alert alert-warning" role="status">{{.}}</div>{{end}}
   <h3>{{.PauseLine}}</h3>
-  <p class="muted">On, a reservation's billing interval closes when its card turns unhealthy (close reason CardUnhealthy) and a new one opens when the card recovers; the reservation keeps its card and its end date. It applies from the next card that turns unhealthy. Off is the default for now; on becomes the default at the next minor release.</p>
+  <p class="muted"><strong>On</strong> Billing pauses when a card becomes unhealthy and resumes on recovery. <strong>Closure reason</strong> <code>CardUnhealthy</code>. The reservation keeps its card and end date. This applies when a card next becomes unhealthy.</p>
+  <p class="muted">Default: Off.</p>
   <pre class="snippet" tabindex="0">{{.PausePatch}}</pre>
   {{else}}<p class="muted">The policy parameters cannot be read now, so the billing retention is not shown.</p>{{end}}
 </section>
 {{end}}
 <section class="card" id="candidate">
   <div class="card-title"><h2>Preview other keys</h2></div>
-  <p class="muted">Enter the keys you are considering. Nothing is changed: the next page shows the effect and the command a cluster administrator runs. Leave the organisation key empty to keep organisations off.</p>
+  <p class="muted">Preview the effect of new keys and the command for a cluster administrator. Nothing changes yet. Leave the organisation key empty to keep organisations off.</p>
   {{if .Problem}}<div class="alert alert-danger" role="alert">{{.Problem}}</div>{{end}}
   <form method="get" action="/admin/settings/preview" class="form">
     <div class="field">
@@ -189,7 +191,7 @@
 </section>
 <section class="card" id="flagged">
   <div class="card-title"><h2>Reservations that would lose team access</h2><span class="muted">{{.Flagged.Total}}</span></div>
-  <p class="muted">They keep running to their expiry and cannot be renewed (TeamAccess False).</p>
+  <p class="muted">Reservations continue until expiry. Renewal is blocked (TeamAccess False).</p>
   {{if .Flagged.Rows}}
   {{if .Flagged.Capped}}<p class="muted">Showing the first {{.Flagged.Cap}} of {{.Flagged.Total}}.</p>{{end}}
   <table class="table">

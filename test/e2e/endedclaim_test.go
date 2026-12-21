@@ -72,7 +72,7 @@ func runningPodOf(t *testing.T, ns string, labels map[string]string, exclude typ
 		}
 		var seen []string
 		for _, p := range pods.Items {
-			seen = append(seen, fmt.Sprintf("%s(%s,deleting=%v)", p.Name, p.Status.Phase, p.DeletionTimestamp != nil))
+			seen = append(seen, p.Name+" "+podSeen(&p))
 			if p.UID != exclude && p.DeletionTimestamp == nil && p.Status.Phase == corev1.PodRunning {
 				found = p
 				return true, ""
@@ -225,7 +225,7 @@ func TestEndedReservationReclaim(t *testing.T) {
 	}
 	before := cur.DeepCopy()
 	metav1.SetMetaDataAnnotation(&cur.ObjectMeta, v1alpha1.AnnotationReclaim,
-		fmt.Sprintf(`{"at":%q,"reason":"e2e ended claim"}`, time.Now().UTC().Format(time.RFC3339)))
+		fmt.Sprintf(`{"at":%q,"reason":"e2e ended claim"}`, clusterNow(t).Format(time.RFC3339)))
 	if err := k8sClient.Patch(opContext(t), &cur, client.MergeFrom(before)); err != nil {
 		t.Fatalf("mark the reservation for Reclaim now: %v", err)
 	}

@@ -1,0 +1,16 @@
+{{define "guide-topics"}}
+<nav class="card guide-topics" aria-label="Guide topics">
+  <h2 class="toc-title">Topics</h2>
+  <a href="{{.Root}}"{{if eq .Path .Root}} aria-current="location"{{end}}>Complete guide</a>
+  {{range .Topics}}<a href="{{.Path}}"{{if eq $.Path .Path}} aria-current="location"{{end}}>{{.Title}}</a>
+  {{end}}
+</nav>
+{{end}}
+{{define "guide-links"}}
+{{if or .Previous .Next}}
+<nav class="guide-links" aria-label="More guide topics">
+  {{with .Previous}}<a rel="prev" href="{{.Path}}">Previous: {{.Title}}</a>{{end}}
+  {{with .Next}}<a rel="next" href="{{.Path}}">Next: {{.Title}}</a>{{end}}
+</nav>
+{{end}}
+{{end}}

@@ -100,6 +100,36 @@ func TestTitle(t *testing.T) {
 	}
 }
 
+// TestTitleNumberUntitled (F15 c): with NumberUntitled, a pool with neither a
+// display name nor a model is "GPU pool <n>", n its place in the list, and
+// its devices are named so; a display name or a model still wins.
+func TestTitleNumberUntitled(t *testing.T) {
+	const a, b, c = "gpu-a.example.com", "gpu-b.example.com", "gpu-c.example.com"
+	invs := map[string]*inventory.Pool{
+		a: poolOf("SIM-A-80GB", slicedCard("n1", "gpu-0", "u0")),
+		b: poolOf("", slicedCard("n1", "gpu-0", "u0")),
+	}
+	listed := []string{a, b, c}
+	cat := NewCatalog(listed, []v1alpha1.GPUPool{obj(c, "", true)}, invs, CatalogOptions{NumberUntitled: true})
+	want := map[string]string{a: "SIM-A-80GB 80 GB", b: "GPU pool 2", c: "GPU pool 3"}
+	for _, p := range cat.Pools() {
+		if p.Title != want[p.Name] || p.Numbered != (p.Name != a) {
+			t.Errorf("%s: Title = %q, Numbered %v, want %q", p.Name, p.Title, p.Numbered, want[p.Name])
+		}
+	}
+	if got, ok := cat.DeviceName(b, "n1", "gpu-0-p0"); !ok || got != "GPU pool 2 #1, 20 GB slice" {
+		t.Errorf("device of an untitled pool: %q, %v", got, ok)
+	}
+	named := NewCatalog(listed, []v1alpha1.GPUPool{obj(c, "Training", true)}, invs, CatalogOptions{NumberUntitled: true})
+	if p, _ := named.Pool(c); p.Title != "Training" {
+		t.Errorf("the display name wins: %q", p.Title)
+	}
+	// Without the option (the controller), the title stays the class name.
+	if p, _ := NewCatalog(listed, nil, invs, CatalogOptions{}).Pool(b); p.Title != b {
+		t.Errorf("without NumberUntitled: %q", p.Title)
+	}
+}
+
 func TestMissingAndUnlistedObjects(t *testing.T) {
 	const a, b = "gpu-a.example.com", "gpu-b.example.com"
 	inv := map[string]*inventory.Pool{a: poolOf("SIM-A-80GB", slicedCard("n1", "gpu-0", "u0"))}

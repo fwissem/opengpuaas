@@ -16,6 +16,8 @@ on:
       - "**.md"
       - "docs/**"
       - "playgrounds/**"
+      - "!docs/user/**"
+      - "!docs/admin/**"
       - "!docs/user-guide.md"
       - "!docs/admin-guide.md"
       - "!internal/portal/ui/docs/**"
@@ -26,6 +28,8 @@ on:
       - "**.md"
       - "docs/**"
       - "playgrounds/**"
+      - "!docs/user/**"
+      - "!docs/admin/**"
       - "!docs/user-guide.md"
       - "!docs/admin-guide.md"
       - "!internal/portal/ui/docs/**"
@@ -65,9 +69,48 @@ jobs:
       # make verify in two steps: the quick checks fail in minutes; each check's
       # duration goes to the job summary.
       - name: make fast
+        id: fast
         run: make fast TIMINGS_FILE="$GITHUB_STEP_SUMMARY"
+      - name: Portal journeys
+        id: journeys
+        if: ${{ !cancelled() && steps.fast.outcome == 'success' }}
+        timeout-minutes: 15
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          JOURNEYS_BROWSER: /usr/bin/google-chrome
+          JOURNEYS_OUT: ${{ runner.temp }}/journeys
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+        run: |
+          # Checkout includes the PR merge commit and its base. Only a
+          # successful, empty diff may skip this check. Include both sides
+          # of renames and run unconditionally on main and manual runs.
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            if git diff --quiet --no-renames "${BASE_SHA:?}" HEAD -- \
+              cmd/portal internal/portal test/workflows test/e2e; then
+              echo "No portal or e2e changes." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            else
+              status=$?
+              if [ "$status" -ne 1 ]; then exit "$status"; fi
+            fi
+          fi
+          node --version >> "$GITHUB_STEP_SUMMARY"
+          "$JOURNEYS_BROWSER" --version >> "$GITHUB_STEP_SUMMARY"
+          (cd test/workflows && npm ci --ignore-scripts --no-audit --no-fund)
+          make journeys
+      - name: Upload failed journey reports and screenshots
+        if: failure() && steps.journeys.outcome == 'failure'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: journey-failures
+          retention-days: 7
+          path: |
+            ${{ runner.temp }}/journeys/**/workflows-report.json
+            ${{ runner.temp }}/journeys/**/*.png
       - name: make verify-after-fast
+        if: ${{ !cancelled() && steps.fast.outcome == 'success' }}
         run: make verify-after-fast TIMINGS_FILE="$GITHUB_STEP_SUMMARY"
       - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        if: ${{ !cancelled() }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

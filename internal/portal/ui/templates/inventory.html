@@ -1,32 +1,33 @@
-{{define "title"}}Inventory - OpenGPUaaS{{end}}
+{{define "title"}}Free GPUs - OpenGPUaaS{{end}}
 {{define "content"}}
 <div class="page-header">
-  <h1>Inventory</h1>
-  <p class="muted">Cards, slice sizes and free capacity of the GPU pools. Built {{template "localtime" .Inv.GeneratedAt}}, at most {{.CacheSeconds}} seconds old.
+  <h1>Free GPUs</h1>
+  <p class="muted">What is free in each pool. <span class="label">Updated {{template "localtime" .Inv.GeneratedAt}}</span> <span class="label">Up to {{.CacheSeconds}} seconds old</span>
     <a href="/inventory?refresh=1">Refresh</a></p>
 </div>
 {{if not .Inv.MarkingKnown}}
-<div class="alert alert-warning" role="status">Cards reserved for whole-card use cannot be read, so none is shown as reserved.</div>
+<div class="alert alert-warning" role="status">Whole-card reservations cannot be read now, so none shows as held.</div>
 {{end}}
 {{with .InvTiles}}{{template "tiles" .}}{{end}}
 {{with .InvLegend}}<ul class="team-legend" aria-label="Colours of the slice blocks">{{range .}}<li><span class="swatch {{.Class}}"></span>{{.Text}}</li>{{end}}</ul>{{end}}
 {{if .Inv.Pools}}<div class="pool-grid">{{end}}
 {{range .Inv.Pools}}
 <section class="card">
-  <div class="card-title">
+  <div class="card-title" id="pool-{{.Name}}">
     <h2>{{.ReadableName}}</h2>
     {{if not .Problem}}<span class="muted">{{.Meta}}</span>
-    {{if .FragmentedCards}}<span class="label label-orange">{{.FragmentedCards}} with split free memory</span>{{end}}
+    {{if .FragmentedCards}}<span class="label label-orange">{{.FragmentedCards}} card{{if ne .FragmentedCards 1}}s{{end}} with free memory in pieces</span>{{end}}
     <span class="label{{with .FreeClass}} {{.}}{{end}} pool-free">{{withLocalTimes .Free}}</span>{{end}}
   </div>
   {{if .Problem}}
-  <details>
-    <summary>Raw names</summary>
+  {{/* F15 c: the DeviceClass and the raw names only for an administrator, in the technical fold. */}}
+  {{if $.Admin}}<details class="tech">
+    <summary>Technical details</summary>
     <dl class="facts"><dt>DeviceClass</dt><dd><code>{{.Name}}</code></dd>{{if .Model}}<dt>Model</dt><dd><code>{{.Model}}</code></dd>{{end}}</dl>
-  </details>
-  <div class="alert alert-danger" role="status">{{.Problem}}</div>
+  </details>{{end}}
+  <div class="alert alert-danger" role="status">{{if $.Admin}}{{.Problem}}{{else}}{{.UserProblem}}{{end}}</div>
   {{else}}
-  <p class="pool-sizes">{{with .SizesText}}{{.}}{{else}}The pool offers no size.{{end}}</p>
+  <p class="pool-sizes">{{range $i, $c := .SizeChips}}{{if $i}} {{end}}<span class="label">{{$c}}</span>{{else}}No size online.{{end}}</p>
   <ol class="pool-cards">
     {{range .Cards}}
     <li class="pool-card{{if .Health}} card-unhealthy{{else if .Maintenance}} card-maintenance{{end}}"><p class="pool-card-name"><span><strong>Card {{.Number}}</strong>{{if $.Admin}}{{with .NodeName}} on node {{.}}{{end}}{{end}}: {{.Line}}</span>
@@ -34,20 +35,21 @@
       {{if .FullCardOnly}}<span class="label">Whole card only</span>{{end}}</p>{{/* A split card says so in its free block and the pool's chip (decision 37: one fact once). */}}
       {{with .Bar}}{{template "slicebar" .}}{{end}}</li>
     {{else}}
-    <li class="pool-card"><p class="muted">No card found.</p></li>
+    <li class="pool-card"><p class="muted">No card online.</p></li>
     {{end}}
   </ol>
   <details class="pool-figures">
-    <summary>Driver and raw names</summary>
+    <summary>Driver and CUDA versions</summary>
     <p class="muted">{{.VersionsText}}</p>
-    <dl class="facts"><dt>DeviceClass</dt><dd><code>{{.Name}}</code></dd>{{if .Model}}<dt>Model</dt><dd><code>{{.Model}}</code></dd>{{end}}
-      {{range .Cards}}<dt>Card {{.Number}}</dt><dd><code>{{if .Attribute}}{{.Attribute}}{{else}}{{.ID}}{{end}}</code></dd>{{end}}</dl>
+    {{/* F9 wording Q2, F15 c: the MIG mode and the raw names are an administrator's. */}}
+    {{if $.Admin}}<dl class="facts">{{with .MIGMode}}<dt>MIG mode</dt><dd>{{.}}</dd>{{end}}{{if .Model}}<dt>Model</dt><dd><code>{{.Model}}</code></dd>{{end}}
+      {{range .Cards}}<dt>Card {{.Number}}</dt><dd><code>{{if .Attribute}}{{.Attribute}}{{else}}{{.ID}}{{end}}</code></dd>{{end}}</dl>{{end}}
   </details>
   {{end}}
 </section>
 {{else}}
-{{if .Admin}}{{template "emptystate" (emptyState 2 "No GPU pool yet" "An administrator adds the pools; until then there is nothing to reserve." "/admin/pools" "Set up pools")}}
-{{else}}{{template "emptystate" (emptyState 2 "No GPU pool yet" "An administrator adds the pools; until then there is nothing to reserve." "/help" "Read the help")}}{{end}}
+{{if .Admin}}{{template "emptystate" (emptyState 2 "No GPU pool yet" "Nothing to reserve until an administrator adds a pool." "/admin/pools" "Set up pools")}}
+{{else}}{{template "emptystate" (emptyState 2 "No GPU pool yet" "Nothing to reserve until an administrator adds a pool." "/help" "Read the help")}}{{end}}
 {{end}}
 {{if .Inv.Pools}}</div>{{end}}
 {{end}}

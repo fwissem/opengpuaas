@@ -477,7 +477,7 @@ func TestPageCarriesItsVersion(t *testing.T) {
 	body := s.do(http.MethodGet, routeNamespacesPage, "alice").Body.String()
 	m := regexp.MustCompile(`<body data-live="([0-9a-f.]+)">`).FindStringSubmatch(body)
 	if m == nil {
-		t.Fatalf("My namespaces carries no version:\n%s", body[:min(len(body), 1500)])
+		t.Fatalf("My reservations carries no version:\n%s", body[:min(len(body), 1500)])
 	}
 	if v := pollVersion(t, s, "alice"); v.V != m[1] {
 		t.Errorf("the first poll answers %q, the page carried %q: a reload for nothing", v.V, m[1])

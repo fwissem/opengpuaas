@@ -105,7 +105,7 @@ export const journeys = [
         return rows.includes(fx.reservation);
       }, { timeout: 240_000, every: 10_000 });
       // The admin page says where the reason was (the reclaim event, which expires); the user page says whom to ask.
-      w.check(/Reclaimed[\s\S]*?(not kept|ask a cluster administrator|in the reclaim event, and events expire)/.test(rows), 'Past reservations says the reclaim reason was shown while it was released, but it is not kept: it should say where to look or ask', 'F6');
+      w.check(/Reclaimed\s+by an administrator\. The reclaim event recorded the reason\. Events expire\./.test(rows), 'Past reservations must identify the reclaim event and warn that events expire', 'F6');
     },
   },
 
@@ -241,7 +241,7 @@ export const journeys = [
       for (const title of ['Capacity and idle memory', 'GB-hours this month', 'Demand', 'Reservations started and ended']) {
         w.check((await page.getByRole('heading', { name: title }).count()) === 1, `no card "${title}"`);
       }
-      await w.see(page.getByRole('heading', { name: /Consumption and cost/ }), 'all teams', 'the report heading');
+      await w.see(page.getByRole('heading', { name: /Usage and cost/ }), 'all teams', 'the report heading');
       w.check(/UTC/.test(await page.locator('main').innerText()), 'the charts do not say UTC');
       await w.click(page.getByRole('button', { name: 'Show report' }), 'Show report');
       await w.act('Export CSV', () => page.getByRole('link', { name: 'Export CSV' }).click(), { scan: false });
@@ -295,6 +295,12 @@ export const journeys = [
       await w.click(page.getByRole('link', { name: 'Administrator guide' }), 'open the administrator guide');
       w.must(new URL(page.url()).pathname === '/admin/guide', 'the link did not open /admin/guide');
       w.check(((await h1(w).innerText()) ?? '').trim().length > 0, 'the administrator guide has no heading');
+      await w.click(page.locator('nav[aria-label="Guide topics"] a[href="/admin/guide/pools-and-sizes"]'), 'open the first guide topic');
+      w.must(new URL(page.url()).pathname === '/admin/guide/pools-and-sizes', 'the first topic did not open');
+      await w.click(page.locator('a[rel="next"]'), 'read the next topic');
+      w.must(new URL(page.url()).pathname === '/admin/guide/teams', 'the next topic did not open');
+      await w.click(page.locator('a[rel="prev"]'), 'return to the previous topic');
+      w.check(new URL(page.url()).pathname === '/admin/guide/pools-and-sizes', 'the previous topic did not open');
       await w.goto('/admin/guide#how-deleting-and-expiry-work', { label: 'open an anchor of the guide' });
       w.check((await page.locator('[id="how-deleting-and-expiry-work"]').count()) === 1, 'the anchor how-deleting-and-expiry-work is missing');
     },

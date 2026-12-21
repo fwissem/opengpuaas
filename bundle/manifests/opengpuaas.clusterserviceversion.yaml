@@ -248,6 +248,9 @@ spec:
           - nodes
           verbs:
           - get
+          - list
+          - watch
+          - patch
         - apiGroups:
           - ""
           resources:
@@ -656,6 +659,7 @@ spec:
           - gpu-claim-template-write-protection
           - gpu-claim-write-protection
           - gpu-extended-resource-protection
+          - gpu-stack-node-writes
           - gpupool-write-protection
           - gpureservation-ended-claim
           - gpureservation-orphan-delete
@@ -666,9 +670,12 @@ spec:
           - gputeam-write-protection
           - gpuusagehistory-write-protection
           - gpuusagerecord-write-protection
+          - managed-label-protection
+          - managed-node-delete-protection
           - namespace-label-fence
           - pod-access-protection
           - policy-params-protection
+          - unmanaged-node-claims
           resources:
           - validatingadmissionpolicies
           verbs:
@@ -687,6 +694,7 @@ spec:
           - gpu-claim-template-write-protection
           - gpu-claim-write-protection
           - gpu-extended-resource-protection
+          - gpu-stack-node-writes
           - gpupool-write-protection
           - gpureservation-ended-claim
           - gpureservation-orphan-delete
@@ -698,9 +706,12 @@ spec:
           - gputeam-write-protection
           - gpuusagehistory-write-protection
           - gpuusagerecord-write-protection
+          - managed-label-protection
+          - managed-node-delete-protection
           - namespace-label-fence
           - pod-access-protection
           - policy-params-protection
+          - unmanaged-node-claims
           resources:
           - validatingadmissionpolicybindings
           verbs:

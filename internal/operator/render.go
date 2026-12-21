@@ -15,6 +15,7 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/billing"
 	"github.com/fwissem/opengpuaas/internal/inventory"
+	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
 	"github.com/fwissem/opengpuaas/internal/usage"
@@ -392,6 +393,9 @@ func paramsData(s Settings) map[string]any {
 		// The MIG mode (decision 26), read live by the controller.
 		inventory.ParamMIGMode:                          s.MIGMode,
 		inventory.ParamMIGTechnologyPreviewAcknowledged: strconv.FormatBool(s.MIGAcknowledged),
+		// The GPU stack switch of the nodes outside OpenGPUaaS (decision
+		// 90), read live by the controller.
+		pools.ParamSwitchGPUStack: strconv.FormatBool(s.SwitchGPUStack),
 	}
 	for _, l := range s.Levels {
 		t := s.Reservation.Timed[l]

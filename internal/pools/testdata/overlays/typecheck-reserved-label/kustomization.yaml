@@ -1,0 +1,8 @@
+# The example overlay plus a policy that carries the label install.sh
+# reserves for its shadow copies, which it refuses before anything changes
+# (TestInstallTypecheckOnly).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../../../deploy/overlays/example
+  - policy.yaml

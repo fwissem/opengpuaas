@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Tests of hack/envtest-owned.sh with disposable fake servers (copies of sleep named
 # kube-apiserver and job.test): no envtest, no cluster. Run by make scripts-check.
-# Every process is followed by its operating-system id and start time, and the
-# test's own cleanup stops only the processes whose id still has that start time.
+# Every process is followed by its operating-system id and start time (a record
+# "id start", as the tool's owner records), and the test's own cleanup stops only
+# the processes whose id still has that start time.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 tool="$here/envtest-owned.sh"
@@ -10,7 +11,7 @@ tool="$here/envtest-owned.sh"
 . "$tool"
 
 work=$(mktemp -d)
-export ENVTEST_RUN_ROOT="$work/root" ENVTEST_LOCK_POLL_SECONDS=1 EXE=""
+export TOOL="$tool" ENVTEST_RUN_ROOT="$work/root" ENVTEST_LOCK_POLL_SECONDS=1 EXE=""
 is_windows && EXE=.exe
 export FAKE="$work/fake/kube-apiserver$EXE"
 mkdir -p "$work/fake" "$ENVTEST_RUN_ROOT"
@@ -25,49 +26,95 @@ else
 	chmod +x "$FAKE"
 fi
 # the fake envtest job: a server inside its run folder (as envtest's etcd and API server), then by mode;
-# OUT.own gets the server's id, OUT.foreign the id of a same-name server outside the folder
+# OUT.own gets the server's record, OUT.foreign the record of a same-name server outside the folder
 job="$work/job.sh"
 cat > "$job" <<'EOF'
 #!/usr/bin/env bash
-osp() { cat "/proc/$1/winpid" 2>/dev/null || echo "$1"; }
+. "$TOOL" # os_pid, start_of
+rec() { # as the test's record(): the start time asked up to 3 times
+	local w s i; w=$(os_pid "$1")
+	for i in 1 2 3; do s=$(start_of "$w"); [ -n "$s" ] && break; sleep 1; done
+	echo "$w ${s:-?}"
+}
 cp "$FAKE" "$TMPDIR/kube-apiserver$EXE"; "$TMPDIR/kube-apiserver$EXE" 600 >/dev/null 2>&1 &
-p=$!; sleep 1; osp $p > "$OUT.own"
+p=$!; sleep 1; rec $p > "$OUT.own"
 case $1 in
-foreign) "$FAKE" 600 >/dev/null 2>&1 & f=$!; sleep 1; osp $f > "$OUT.foreign"; echo "$TMPDIR $GOTMPDIR" > "$OUT.env"; exit 3 ;;
+foreign) "$FAKE" 600 >/dev/null 2>&1 & f=$!; sleep 1; rec $f > "$OUT.foreign"; echo "$TMPDIR $GOTMPDIR" > "$OUT.env"; exit 3 ;;
 check) sleep 3; kill -0 $p ;;
 # a test binary that hangs (go test leaves one when it is killed)
 hang) cp "$FAKE" "$TMPDIR/job.test$EXE"; echo $$ > "$OUT.job"; exec "$TMPDIR/job.test$EXE" 600 ;;
 esac
 EOF
-tracked=()
 fails=0
 
 check() { # check <name> <command...>
 	local name=$1; shift
 	if "$@"; then echo "ok   $name"; else echo "FAIL $name"; fails=$((fails + 1)); fi
 }
-alive() { [ "$(proc_state "$1" | cut -d" " -f1)" = live ]; } # by operating-system id
-dead() { [ "$(proc_state "$1")" = gone ]; }   # proven gone, a failed check is not "dead"
+# A process is its record, not its id: Windows gives a freed id to a new process within seconds when
+# others start many (a build beside the test), and the id alone then names that process (18 Dec:
+# "stopped job: its server stopped" failed in make verify).
+# record <os pid>: "id start", the start read while the process runs ("?" when it cannot be read)
+record() {
+	local s i
+	for i in 1 2 3; do s=$(start_of "$1"); [ -n "$s" ] && break; sleep 1; done
+	echo "$1 ${s:-?}"
+}
+# state <record>: live, dead (proven: no process has the id, or another process has it) or unknown. An
+# unknown answer (the query raced a process ending, or PowerShell failed) is asked again, never taken
+# for dead.
+state() {
+	local s i
+	[[ ${1#* } =~ ^[0-9]+$ ]] || { echo unknown; return; }
+	for i in 1 2 3; do
+		s=$(proc_state "${1% *}")
+		case $s in
+		"live ${1#* }") echo live; return ;;
+		live* | gone) echo dead; return ;;
+		esac
+		[ "$i" = 3 ] || sleep 1
+	done
+	echo unknown
+}
+alive() { [ "$(state "$1")" = live ]; }
+dead() { [ "$(state "$1")" = dead ]; }
 empty() { [ -z "$(ls -A "$1")" ]; }
 waitfile() { for _ in $(seq 30); do [ -s "$1" ] && return; sleep 1; done; }
-track() { tracked+=("$1 $(start_of "$1")"); echo "$1"; }
-# start <dir>: a fake server whose executable lies in dir (its command line names dir); prints its id
+# track <os pid>: prints its record and keeps it for the cleanup (a file: callers run in subshells)
+track() { record "$1" | tee -a "$work/tracked"; }
+# start <dir>: a fake server whose executable lies in dir (its command line names dir); prints its record
 start() {
 	mkdir -p "$1"; cp "$FAKE" "$1/kube-apiserver$EXE"
 	"$1/kube-apiserver$EXE" 600 >/dev/null 2>&1 &
 	sleep 1; track "$(os_pid $!)"
 }
-# helper: a live unrelated process; prints its id
+# helper: a live unrelated process; prints its record
 helper() { sleep 600 >/dev/null 2>&1 & sleep 1; track "$(os_pid $!)"; }
-record() { echo "$1 $(start_of "$1")"; }
-kill_os() { if is_windows; then taskkill //F //PID "$1" >/dev/null 2>&1; else kill -9 "$1" 2>/dev/null; fi; }
+kill_os() { # kill_os <record or os pid>
+	if is_windows; then taskkill //F //PID "${1%% *}" >/dev/null 2>&1; else kill -9 "${1%% *}" 2>/dev/null; fi
+}
 finish() {
-	local r f
-	for f in "$work"/*.own "$work"/*.foreign; do [ -s "$f" ] && tracked+=("$(cat "$f") $(start_of "$(cat "$f")")"); done
-	for r in "${tracked[@]}"; do [ "${r#* }" != "" ] && [ "$(start_of "${r% *}")" = "${r#* }" ] && kill_os "${r% *}"; done
+	local r
+	cat "$work"/*.own "$work"/*.foreign "$work/tracked" 2>/dev/null | while read -r r; do
+		# only a record with a start time, and only while that process still has it
+		[[ ${r#* } =~ ^[0-9]+$ ]] && [ "$(start_of "${r% *}")" = "${r#* }" ] && kill_os "$r"
+	done
 	rm -rf "$work"
 }
 trap finish EXIT
+
+# 0. the checks follow the record: an id another process has now is the old process stopped, and an
+#    answer that cannot be read is neither stopped nor running
+(
+	proc_state() { echo "live 2"; }
+	dead "7 1" && ! alive "7 1"
+); rc=$?
+check "a reused id: the recorded process counts as stopped" [ "$rc" = 0 ]
+(
+	proc_state() { echo unknown; }
+	! dead "7 1" && ! alive "7 1" && ! dead "7 ?"
+); rc=$?
+check "an unreadable process state: neither stopped nor running" [ "$rc" = 0 ]
 
 # 1. a run stops the servers it started, removes its folder and keeps the command's exit code;
 #    a server of the same name that it did not start stays (old errors E61, E62)
@@ -83,14 +130,14 @@ check "go builds the test binary in the run folder (GOTMPDIR)" grep -qF "$(basen
 
 # 2. another job's live run is never touched; a stopped job's run is cleaned
 live=$(helper)
-mkdir -p "$ENVTEST_RUN_ROOT/run.live"; record "$live" > "$ENVTEST_RUN_ROOT/run.live/owner"
+mkdir -p "$ENVTEST_RUN_ROOT/run.live"; echo "$live" > "$ENVTEST_RUN_ROOT/run.live/owner"
 live_srv=$(start "$ENVTEST_RUN_ROOT/run.live")
-gone=$(helper); gone_rec=$(record "$gone"); kill_os "$gone"
-mkdir -p "$ENVTEST_RUN_ROOT/run.gone"; echo "$gone_rec" > "$ENVTEST_RUN_ROOT/run.gone/owner"
+gone=$(helper); kill_os "$gone"
+mkdir -p "$ENVTEST_RUN_ROOT/run.gone"; echo "$gone" > "$ENVTEST_RUN_ROOT/run.gone/owner"
 gone_srv=$(start "$ENVTEST_RUN_ROOT/run.gone")
 # 3. a reused process id: the record names a live process, but with another start time
 reused=$(helper)
-mkdir -p "$ENVTEST_RUN_ROOT/run.reused"; echo "$reused 12345" > "$ENVTEST_RUN_ROOT/run.reused/owner"
+mkdir -p "$ENVTEST_RUN_ROOT/run.reused"; echo "${reused% *} 12345" > "$ENVTEST_RUN_ROOT/run.reused/owner"
 reused_srv=$(start "$ENVTEST_RUN_ROOT/run.reused")
 # 4. a malformed owner record: nothing stopped, the folder reported
 mkdir -p "$ENVTEST_RUN_ROOT/run.bad"; echo "not a record" > "$ENVTEST_RUN_ROOT/run.bad/owner"
@@ -111,11 +158,11 @@ kill_os "$live_srv"; kill_os "$bad_srv"; sleep 1; rm -rf "$ENVTEST_RUN_ROOT"/run
 
 # 5. locks: a live holder makes a run wait and give up at the limit; a dead or old malformed one is taken over
 holder=$(helper)
-mkdir "$ENVTEST_RUN_ROOT/lock"; record "$holder" > "$ENVTEST_RUN_ROOT/lock/owner"
+mkdir "$ENVTEST_RUN_ROOT/lock"; echo "$holder" > "$ENVTEST_RUN_ROOT/lock/owner"
 ENVTEST_LOCK_WAIT_SECONDS=0 "$tool" touch "$work/ran" >/dev/null 2>&1; rc=$?
 check "live lock: refused at the wait limit" [ "$rc" != 0 ]
 check "live lock: command not run" [ ! -e "$work/ran" ]
-check "live lock: holder's lock kept" [ "$(cat "$ENVTEST_RUN_ROOT/lock/owner")" = "$(record "$holder")" ]
+check "live lock: holder's lock kept" [ "$(cat "$ENVTEST_RUN_ROOT/lock/owner")" = "$holder" ]
 kill_os "$holder"
 check "dead holder: lock taken over, command run" "$tool" touch "$work/ran"
 mkdir "$ENVTEST_RUN_ROOT/lock"; echo garbage > "$ENVTEST_RUN_ROOT/lock/owner"; touch -d '-10 minutes' "$ENVTEST_RUN_ROOT/lock"

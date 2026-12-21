@@ -88,7 +88,7 @@ func TestAdminReclaim(t *testing.T) {
 	s.kube.afterGet = func(stored *v1alpha1.GPUReservation) { stored.ResourceVersion = "99" }
 	s.kube.mu.Unlock()
 	if rec := s.adminPost(t, path, "root", reclaimForm(busy, "urgent job"), true); rec.Code != http.StatusConflict ||
-		!strings.Contains(rec.Body.String(), "changed since you looked") || len(s.kube.patches) != 0 {
+		!strings.Contains(rec.Body.String(), "changed since you opened the page") || len(s.kube.patches) != 0 {
 		t.Errorf("patch conflict: %d, patches %v", rec.Code, s.kube.patches)
 	}
 	// The delete fails: the mark written first is removed again, and the
@@ -180,7 +180,7 @@ func TestAdminReclaimNeedsBothRights(t *testing.T) {
 	}
 }
 
-// TestReclaimedNotice: My namespaces says why a reclaimed reservation is
+// TestReclaimedNotice: My reservations says why a reclaimed reservation is
 // being released, once the controller applied the reclaim (condition
 // Reclaimed); the annotation alone shows nothing.
 func TestReclaimedNotice(t *testing.T) {
@@ -194,13 +194,13 @@ func TestReclaimedNotice(t *testing.T) {
 		t.Fatal(err)
 	}
 	ga.Annotations = map[string]string{v1alpha1.AnnotationReclaim: value}
-	if v := s.srv.assignmentView(ga, true, "", reservation.Timed{}, now, nil); strings.Contains(v.Notice, "Reclaimed") || v.Reclaimed {
+	if v := s.srv.assignmentView(ga, true, reservation.Timed{}, now, nil); strings.Contains(v.Notice, "Reclaimed") || v.Reclaimed {
 		t.Errorf("annotation alone: notice %q", v.Notice)
 	}
 	ga.Status.Conditions = append(ga.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionReclaimed, Status: metav1.ConditionTrue,
 		Reason: v1alpha1.ReasonReclaimed, Message: "Reclaimed now: urgent job"})
-	v := s.srv.assignmentView(ga, true, "", reservation.Timed{}, now, nil)
-	if v.Status != "Freeing the GPU" || v.Notice != "Reclaimed now: urgent job" || !v.Reclaimed {
+	v := s.srv.assignmentView(ga, true, reservation.Timed{}, now, nil)
+	if v.Status != "Releasing" || v.Notice != "Reclaimed now: urgent job" || !v.Reclaimed {
 		t.Errorf("status %q, notice %q", v.Status, v.Notice)
 	}
 }

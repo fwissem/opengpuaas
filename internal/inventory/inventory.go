@@ -64,6 +64,11 @@ type Options struct {
 	// driver and CUDA versions (Pool.DriverVersion, Pool.CUDAVersion).
 	// Empty: DefaultDriverVersionAttribute, DefaultCUDAVersionAttribute.
 	DriverVersionAttribute, CUDAVersionAttribute string
+	// UnmanagedNodes are the nodes outside OpenGPUaaS (label
+	// v1alpha1.LabelManaged=false, ReadUnmanagedNodes). Their devices leave
+	// the pool: they are in neither Pool.Cards nor Pool.Sizes, so neither
+	// capacity nor placement counts them; their cards are in Pool.Unmanaged.
+	UnmanagedNodes map[string]bool
 }
 
 // Device is one device of the pool on its card, with what the choice of a
@@ -172,6 +177,10 @@ type Card struct {
 	// of its devices is free.
 	Maintenance *time.Time
 	Withdrawn   bool
+	// Unmanaged tells that the card's node is outside OpenGPUaaS
+	// (Options.UnmanagedNodes): the card is in Pool.Unmanaged, never in
+	// Pool.Cards.
+	Unmanaged bool
 	// Attribute is the value of the card attribute (Options.CardAttribute)
 	// that every device of the card carries; empty when one lacks it or
 	// they disagree. AttributeInt tells that it is an integer attribute,
@@ -400,6 +409,10 @@ type Pool struct {
 	Sizes []Size
 	// Cards are the cards that hold the pool's devices, sorted by ID.
 	Cards []Card
+	// Unmanaged are the cards the class selects on nodes outside OpenGPUaaS
+	// (Options.UnmanagedNodes), sorted by ID: in no size and no count, kept
+	// only so that a claim can rule them out (placement.Excluded).
+	Unmanaged []Card
 	// ClassHasConfig tells that the DeviceClass carries a device
 	// configuration (time-slicing or MPS, for instance): the sharing policy
 	// (decision 15) allows none on a pool class.
@@ -615,14 +628,20 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 		}
 	}
 
-	mode := detect(current, driver, opts)
+	// The slices of nodes outside OpenGPUaaS decide neither the mode nor the
+	// sharing facts: such a node may publish another layout while its GPU
+	// stack is switched (decision 88).
+	managed := slices.DeleteFunc(slices.Clone(current), func(s *resourcev1.ResourceSlice) bool {
+		return opts.UnmanagedNodes[ptr.Deref(s.Spec.NodeName, "")]
+	})
+	mode := detect(managed, driver, opts)
 	var lay layout = dynamicLayout{driver: driver, opts: opts, counters: counters, totals: totals}
 	if mode == ModeStatic {
 		lay = staticLayout{driver: driver, opts: opts}
 	}
 	p := &Pool{Name: class.Name, Driver: driver, ClassHasConfig: len(class.Spec.Config) > 0, Mode: mode, layout: lay}
 	for _, sd := range devices {
-		if ptr.Deref(sd.dev.AllowMultipleAllocations, false) {
+		if ptr.Deref(sd.dev.AllowMultipleAllocations, false) && !opts.UnmanagedNodes[sd.node] {
 			p.SharedDevices++
 		}
 	}
@@ -635,18 +654,27 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 		if !matches(ctx, compiled, driver, sd.dev) {
 			continue
 		}
-		if m, ok := attribute(sd.dev.Attributes, driver, opts.ProductAttribute); ok && m != "" {
-			models[m] = true
+		// A device of a node outside OpenGPUaaS goes to its card only, and
+		// the card to Pool.Unmanaged: the pool's sizes, model and versions
+		// never see it.
+		poolSizes, unmanaged := sizes, opts.UnmanagedNodes[sd.node]
+		if unmanaged {
+			poolSizes = map[string]*Size{}
 		} else {
-			missingModel = true
+			if m, ok := attribute(sd.dev.Attributes, driver, opts.ProductAttribute); ok && m != "" {
+				models[m] = true
+			} else {
+				missingModel = true
+			}
+			driverVersions.add(sd.dev.Attributes, driver, opts.driverVersionAttribute())
+			cudaVersions.add(sd.dev.Attributes, driver, opts.cudaVersionAttribute())
 		}
-		driverVersions.add(sd.dev.Attributes, driver, opts.driverVersionAttribute())
-		cudaVersions.add(sd.dev.Attributes, driver, opts.cudaVersionAttribute())
 
 		card := lay.card(sd)
 		c, ok := cards[card.ID]
 		if !ok {
 			c = &card
+			c.Unmanaged = unmanaged
 			cards[card.ID] = c
 		}
 		c.Devices = append(c.Devices, sd.dev.Name)
@@ -665,10 +693,10 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 		// device that has it, which keeps that device's format: 40960Mi
 		// shows as 40Gi, 42949672960 stays in bytes.
 		key := sizeKey(mem)
-		s, ok := sizes[key]
+		s, ok := poolSizes[key]
 		if !ok {
 			s = &Size{Memory: mem.DeepCopy()}
-			sizes[key] = s
+			poolSizes[key] = s
 		}
 		if lay.wholeDevice(sd) && (!c.WholeDevice || mem.Cmp(c.wholeSize) > 0) {
 			c.wholeSize, c.WholeDevice = mem.DeepCopy(), true
@@ -699,6 +727,10 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 		slices.SortFunc(c.Members, func(a, b Device) int { return cmp.Compare(a.Name, b.Name) })
 		slices.SortFunc(c.Sizes, func(a, b Size) int { return a.Memory.Cmp(b.Memory) })
 		lay.finish(c)
+		if c.Unmanaged {
+			p.Unmanaged = append(p.Unmanaged, *c)
+			continue
+		}
 		if c.Health != HealthOK {
 			// After finish: the memory figures describe the card as it is.
 			c.markUnhealthy(sizes)
@@ -720,6 +752,7 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 	}
 	slices.SortFunc(p.Sizes, func(a, b Size) int { return a.Memory.Cmp(b.Memory) })
 	slices.SortFunc(p.Cards, func(a, b Card) int { return cmp.Compare(a.ID, b.ID) })
+	slices.SortFunc(p.Unmanaged, func(a, b Card) int { return cmp.Compare(a.ID, b.ID) })
 	return p, nil
 }
 

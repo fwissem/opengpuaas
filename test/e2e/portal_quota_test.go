@@ -30,7 +30,7 @@ func textOfHTML(fragment string) string {
 
 // TestPortalShowsTeamQuota checks that alice, through the portal, sees what
 // her team may still hold: a team quota of 40Gi on the first pool with 20Gi
-// reserved shows 20Gi remaining on My namespaces and on the Assign form, and
+// reserved shows 20Gi remaining on My reservations and on the Assign form, and
 // the second pool, switched off for her team, is listed but cannot be chosen.
 func TestPortalShowsTeamQuota(t *testing.T) {
 	requireAssignmentAPI(t)
@@ -62,10 +62,10 @@ func TestPortalShowsTeamQuota(t *testing.T) {
 		return textOfHTML(regexp.MustCompile(`(?s)<tr id="quota-` + regexp.QuoteMeta(mine+"-"+pool) + `">.*?</tr>`).FindString(body))
 	}
 
-	// My namespaces, once the access reviews and listings cached before the
+	// My reservations, once the access reviews and listings cached before the
 	// role binding have expired and the portal's snapshot has the assignment.
 	var page string
-	poll(t, 3*time.Minute, "My namespaces shows 20Gi remaining of the team's 40Gi in "+open, func(context.Context) (bool, string) {
+	poll(t, 3*time.Minute, "My reservations shows 20Gi remaining of the team's 40Gi in "+open, func(context.Context) (bool, string) {
 		code, _, b, err := portalDo(session, http.MethodGet, host, "/namespaces", nil)
 		if err != nil {
 			return false, err.Error()
@@ -73,32 +73,34 @@ func TestPortalShowsTeamQuota(t *testing.T) {
 		page = string(b)
 		r := row(page, open)
 		// Sizes in GB on the page (decision 37), a no-break space before GB.
-		return code == http.StatusOK && strings.Contains(r, "open to every team (default)") && strings.Contains(textOfHTML(r), "40 GB") && strings.Contains(textOfHTML(r), "20 GB"),
+		// An open pool says no access words; its Left cell is a figure (F9 wording M18).
+		return code == http.StatusOK && !strings.Contains(r, "Switched off") && strings.Contains(textOfHTML(r), "40 GB") && strings.Contains(textOfHTML(r), "20 GB"),
 			fmt.Sprintf("status %d, row %q", code, r)
 	})
-	if r := row(page, off); !strings.Contains(r, "switched off for your team") {
-		t.Errorf("the switched-off pool %s on My namespaces: %q", off, r)
+	if r := row(page, off); !strings.Contains(r, "Switched off for your team") {
+		t.Errorf("the switched-off pool %s on My reservations: %q", off, r)
 	}
-	if !strings.Contains(textOfHTML(page), "GPU limit of team "+team) {
-		t.Errorf("My namespaces does not show the quota of team %s", team)
+	if text := textOfHTML(page); !strings.Contains(text, "Team "+team) || !strings.Contains(text, "Team limit") {
+		t.Errorf("My reservations does not show the quota of team %s", team)
 	}
 
-	// The Assign form: the open pool with what is left, the other disabled.
+	// The Assign form's one list (F9 PR 3): the open pool's rows with what is
+	// left as a chip, the other one greyed row offering nothing.
 	code, _, b, err := portalDo(session, http.MethodGet, host, "/assign?namespace="+url.QueryEscape(mine), nil)
 	if err != nil || code != http.StatusOK {
 		t.Fatalf("GET /assign: %d (%v)", code, err)
 	}
 	form := string(b)
-	radio := func(pool string) string {
-		return regexp.MustCompile(`<input type="radio" id="pool-` + regexp.QuoteMeta(pool) + `"[^>]*>`).FindString(form)
+	offered := func(pool string) bool {
+		return regexp.MustCompile(`<option value="` + regexp.QuoteMeta(pool) + `/[^"]+"( selected)?>`).MatchString(form)
 	}
-	if r := radio(open); r == "" || strings.Contains(r, "disabled") {
-		t.Errorf("the open pool %s is not selectable: %q", open, r)
+	if !offered(open) {
+		t.Errorf("the open pool %s is not selectable", open)
 	}
-	if r := radio(off); r == "" || !strings.Contains(r, "disabled") {
-		t.Errorf("the switched-off pool %s is selectable: %q", off, r)
+	if offered(off) || !strings.Contains(textOfHTML(form), " - Switched off for your team") {
+		t.Errorf("the switched-off pool %s is selectable or not greyed; text %.600s", off, textOfHTML(form))
 	}
-	if !strings.Contains(textOfHTML(form), "remaining 20 GB of 40 GB for team "+team) {
+	if !strings.Contains(textOfHTML(form), "20 GB left of 40 GB") {
 		t.Errorf("the Assign form does not show the remaining quota; text %.600s", textOfHTML(form))
 	}
 }

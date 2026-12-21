@@ -4,6 +4,7 @@
 #
 # Usage: scripts/install.sh [--print] [--no-preflight] [--admin-user NAME]...
 #                           [--admin-group NAME]... <overlay dir> [route host]
+#        scripts/install.sh --typecheck-only [--apply-crd] [--print] <overlay dir>
 #
 #   --print             print the plain oc commands each step runs and run
 #                       nothing that changes the cluster (the overlay is
@@ -15,6 +16,39 @@
 #   route host          the host the Route carries (spec.host), when it is
 #                       known beforehand, instead of reading it from the Route;
 #                       it must be the Route's host either way
+#   --typecheck-only    run pass 1 of step 1 only, without the preflight: the
+#                       API server type-checks the overlay's policies as
+#                       shadow copies bound by nothing, which are deleted
+#                       again; no real policy, binding, Deployment,
+#                       administrator or secret is written. It creates the
+#                       overlay's CustomResourceDefinitions that are missing
+#                       and stops, changing nothing, when one would change,
+#                       unless --apply-crd. Meant for the install.sh route:
+#                       on an operator (OLM) install the CRDs carry other
+#                       managers' fields and always read as changed.
+#                       It takes no route host and no administrator.
+#                       Exit status: 0 clean; 1 the overlay or the API
+#                       server's verdict on it (a warning, an apply refused
+#                       as invalid, an overlay these checks refuse, a CRD
+#                       that would change); 3 no verdict (oc missing, the API
+#                       server not reachable, an apply failing for another
+#                       reason, a wait that ran out); 2 usage; any other
+#                       status (130, 143: interrupted, the shadows deleted)
+#                       is no result either. The last line of standard
+#                       output is one of
+#                         TYPECHECK RESULT=ok N=<policies>
+#                         TYPECHECK RESULT=failed POLICIES=<a,b> | CRDS=<a>
+#                         TYPECHECK RESULT=crd-changed CRDS=<a,b>
+#                         TYPECHECK RESULT=overlay-refused WHY=<why>
+#                         TYPECHECK RESULT=noresult WHY=<why>
+#                       (none with --print)
+#   --apply-crd         with --typecheck-only: update the CRDs that would
+#                       change (the first step of an upgrade), then wait up
+#                       to 60 s until oc explain serves every field of the
+#                       stored version's spec and status, as after a create.
+#                       The running controller, portal and bound policies
+#                       keep their old version until install.sh runs: use it
+#                       on a lab or gate, or right before an install
 #
 # Needs only oc, logged in as a cluster administrator (the install creates
 # cluster-scoped objects).
@@ -71,15 +105,20 @@ set -u
 
 usage() {
   echo "usage: $0 [--print] [--no-preflight] [--admin-user NAME]... [--admin-group NAME]... <overlay dir> [route host]" >&2
+  echo "       $0 --typecheck-only [--apply-crd] [--print] <overlay dir>   (type-check the policies only; may create, with --apply-crd update, the overlay's CustomResourceDefinitions)" >&2
   exit 2
 }
 print_only=0
 no_preflight=0
+typecheck_only=0
+apply_crd=0
 admin_args=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --print) print_only=1; shift ;;
     --no-preflight) no_preflight=1; shift ;;
+    --typecheck-only) typecheck_only=1; no_preflight=1; shift ;;
+    --apply-crd) apply_crd=1; shift ;;
     --admin-user | --admin-group)
       [ $# -ge 2 ] || usage
       admin_args+=("--${1#--admin-}" "$2")
@@ -90,19 +129,50 @@ while [ $# -gt 0 ]; do
     *) break ;;
   esac
 done
+if [ "$apply_crd" -eq 1 ] && [ "$typecheck_only" -eq 0 ]; then
+  echo "--apply-crd needs --typecheck-only" >&2
+  usage
+fi
 if [ $# -lt 1 ] || [ $# -gt 2 ] || [ ! -d "$1" ]; then
+  usage
+fi
+# --typecheck-only grants nobody and reads no Route: such arguments would be
+# ignored, so they are refused.
+if [ "$typecheck_only" -eq 1 ] && { [ $# -gt 1 ] || [ "${#admin_args[@]}" -gt 0 ]; }; then
+  echo "--typecheck-only takes no route host, --admin-user or --admin-group" >&2
   usage
 fi
 overlay="$1"
 host_arg="${2:-}"
 
+# fail_with CODE RESULT: stop the run. With --typecheck-only the last line of
+# standard output is "TYPECHECK RESULT" (not with --print, which gives no
+# result) and the exit status CODE (1 a verdict on the overlay, 3 no
+# verdict); otherwise the exit status is 1, as it always was.
+fail_with() {
+  if [ "$typecheck_only" -eq 1 ]; then
+    [ "$print_only" -eq 1 ] || echo "TYPECHECK $2"
+    exit "$1"
+  fi
+  exit 1
+}
+# csv WORD...: the words joined by commas.
+csv() { printf '%s' "$*" | tr ' ' ','; }
+if [ "$typecheck_only" -eq 1 ]; then
+  if [ "$apply_crd" -eq 1 ]; then
+    echo "--typecheck-only: pass 1 of step 1 only, without the preflight. It creates the overlay's missing CustomResourceDefinitions and updates those that differ (--apply-crd); no real policy, binding, Deployment, administrator or secret is written. The running controller, portal and bound policies keep their old version until install.sh runs: use it on a lab or gate, or right before an install."
+  else
+    echo "--typecheck-only: pass 1 of step 1 only, without the preflight. It creates the overlay's missing CustomResourceDefinitions and stops, changing nothing, if one would change (--apply-crd updates it); no real policy, binding, Deployment, administrator or secret is written."
+  fi
+fi
+
 if ! command -v oc >/dev/null 2>&1; then
   echo "oc not found in PATH" >&2
-  exit 1
+  fail_with 3 "RESULT=noresult WHY=oc-not-found"
 fi
 
 grant_admin="$(dirname "$0")/grant-admin.sh"
-[ -f "$grant_admin" ] || { echo "$grant_admin not found" >&2; exit 1; }
+[ -f "$grant_admin" ] || { echo "$grant_admin not found" >&2; fail_with 3 "RESULT=noresult WHY=grant-admin-not-found"; }
 # Check the administrator names before anything changes (--print reads
 # nothing from the cluster).
 if [ "${#admin_args[@]}" -gt 0 ]; then
@@ -119,11 +189,11 @@ run() {
 # Print text only, for commands that cannot go through run().
 show() { printf '+ %s\n' "$1"; }
 
-rendered="$(oc kustomize "$overlay")" || { echo "overlay does not build" >&2; exit 1; }
+rendered="$(oc kustomize "$overlay")" || { echo "overlay does not build" >&2; fail_with 3 "RESULT=noresult WHY=overlay-render-failed"; }
 ns="$(printf '%s\n' "$rendered" | awk '/^kind: Namespace$/ {k=1; next} k && /^  name:/ {print $2; exit}')"
 if [ -z "$ns" ]; then
   echo "no Namespace in the rendered output" >&2
-  exit 1
+  fail_with 1 "RESULT=overlay-refused WHY=no-namespace"
 fi
 # The monitoring mode (decision 84): user-workload when the overlay has
 # deploy/components/user-workload-monitoring, else the platform monitoring.
@@ -131,7 +201,9 @@ monitoring="$(printf '%s\n' "$rendered" | awk '/^---$/ {k=0} /^kind: Namespace$/
 
 # 0. The preflight (decision 64).
 preflight="$(dirname "$0")/preflight.sh"
-if [ "$no_preflight" -eq 1 ]; then
+if [ "$typecheck_only" -eq 1 ]; then
+  : # said on the mode's first line
+elif [ "$no_preflight" -eq 1 ]; then
   echo "--no-preflight given: the preflight is not run."
 elif [ "$print_only" -eq 1 ]; then
   show "$preflight --skip-pull-check $overlay   (stop on any FAIL)"
@@ -248,15 +320,15 @@ collect() {
   if ! collect_out="$(docs_of "$@")"; then
     printf '%s\n' "$collect_out" | sed -n 's/^DOCS_OF_ERROR /cannot read the rendered overlay: /p' >&2
     echo "nothing was changed. Write the overlay's policies and bindings in block style, as in deploy/base." >&2
-    exit 1
+    fail_with 1 "RESULT=overlay-refused WHY=unreadable-document"
   fi
   printf -v "$collect_var" '%s' "$collect_out"
 }
 # collect() fills these by name with printf -v; declaring them here lets
 # ShellCheck (and a reader) see where they come from.
-policies="" crds="" refs="" real_policy_stream="" shadow_stream="" crd_stream="" policy_stream="" params_policy_stream="" params_binding_stream=""
+policies="" crds="" refs="" real_policy_stream="" shadow_stream="" crd_stream="" policy_stream="" params_policy_stream="" params_binding_stream="" one_crd=""
 collect policies names ValidatingAdmissionPolicy
-[ -n "$policies" ] || { echo "no ValidatingAdmissionPolicy in the rendered output" >&2; exit 1; }
+[ -n "$policies" ] || { echo "no ValidatingAdmissionPolicy in the rendered output" >&2; fail_with 1 "RESULT=overlay-refused WHY=no-policy"; }
 collect crds names CustomResourceDefinition
 collect refs refs ValidatingAdmissionPolicyBinding
 # The shadows are deleted by their label, so no real policy may carry it
@@ -265,7 +337,7 @@ collect real_policy_stream docs ValidatingAdmissionPolicy
 if printf '%s
 ' "$real_policy_stream" | grep -q "$shadow_label"; then
   echo "a ValidatingAdmissionPolicy of the overlay carries the label $shadow_label, which marks the shadow copies this script deletes; nothing was changed. Remove it from the overlay (common labels included)." >&2
-  exit 1
+  fail_with 1 "RESULT=overlay-refused WHY=reserved-label"
 fi
 collect shadow_stream shadow ValidatingAdmissionPolicy
 collect crd_stream docs CustomResourceDefinition
@@ -280,14 +352,14 @@ collect params_binding_stream docs ValidatingAdmissionPolicyBinding
 docs_only=""
 if [ -z "$params_policy_stream" ] || [ -z "$params_binding_stream" ]; then
   echo "the overlay has no ValidatingAdmissionPolicy gpureservation-policy or no binding gpureservation-policy; nothing was changed. Check the overlay." >&2
-  exit 1
+  fail_with 1 "RESULT=overlay-refused WHY=no-gpureservation-policy"
 fi
 # shellcheck disable=SC2086 # $policies is a newline-separated list of object names, split on purpose
 policy_list=" $(printf '%s ' $policies)"
 shadows=""
 for p in $policies; do
   case "$p" in
-    *-typecheck) echo "the overlay has a ValidatingAdmissionPolicy named $p: the suffix -typecheck is reserved for the shadow copies this script creates and deletes; nothing was changed. Rename it." >&2; exit 1 ;;
+    *-typecheck) echo "the overlay has a ValidatingAdmissionPolicy named $p: the suffix -typecheck is reserved for the shadow copies this script creates and deletes; nothing was changed. Rename it." >&2; fail_with 1 "RESULT=overlay-refused WHY=reserved-name" ;;
   esac
   shadows="$shadows $p-typecheck"
 done
@@ -296,7 +368,7 @@ done
 for ref in $refs; do
   case "$policy_list" in
     *" $ref "*) ;;
-    *) echo "a ValidatingAdmissionPolicyBinding of the overlay binds $ref, which is not among the ValidatingAdmissionPolicies type-checked here; nothing was changed. Check the overlay." >&2; exit 1 ;;
+    *) echo "a ValidatingAdmissionPolicyBinding of the overlay binds $ref, which is not among the ValidatingAdmissionPolicies type-checked here; nothing was changed. Check the overlay." >&2; fail_with 1 "RESULT=overlay-refused WHY=unchecked-binding" ;;
   esac
 done
 # The identities and the parameters, on the rendered overlay, whatever
@@ -369,7 +441,7 @@ if [ -n "$identity_errors" ]; then
     printf '%s\n' "$identity_errors" | sed 's/^/    /'
     echo "Nothing was changed. When the namespace is renamed, patch every policy identity literal, the ConfigMap keys controllerServiceAccount and portalServiceAccount, and /spec/paramRef/namespace of both bindings of gpureservation-policy (deploy/overlays/example/kustomization.yaml)."
   } >&2
-  exit 1
+  fail_with 1 "RESULT=overlay-refused WHY=identities"
 fi
 # A second, independent count, without the cluster (a client dry-run would
 # need discovery of every kind in the stream): the rendered text must hold as
@@ -390,7 +462,7 @@ n_shadow_docs="$(count "$shadow_stream" "^kind:[[:space:]]*${q}ValidatingAdmissi
 n_shadow="$(count "$shadow_stream" '^  name: .*-typecheck$')"
 if [ "$n_vap" != "$n_policies" ] || [ "$n_vapb" != "$n_refs" ] || [ "$n_shadow" != "$n_policies" ] || [ "$n_shadow_docs" != "$n_policies" ]; then
   echo "the overlay was not read consistently: the rendered text holds $n_vap policies and $n_vapb bindings, this script read $n_policies policies and $n_refs bindings, and the shadow stream holds $n_shadow_docs policies of which $n_shadow are named <name>-typecheck. Nothing was changed. Write the overlay's policies and bindings in block style with plain kind values, as in deploy/base." >&2
-  exit 1
+  fail_with 1 "RESULT=overlay-refused WHY=count-mismatch"
 fi
 # The partial state an abort after the CRD apply leaves.
 after_crd="The CustomResourceDefinition was applied (on an upgrade its new version is live now); no policy or binding was touched."
@@ -407,32 +479,277 @@ remove_shadows() {
   delete_shadows ||
     echo "warning: could not delete the shadow policies$shadows (bound by nothing, they deny nothing; the next run deletes them)" >&2
 }
+# --typecheck-only gives a verdict (exit 1) only from an API server that
+# answers: after a failed call it asks again (api_up), and without an answer
+# the result is "no result" (exit 3), never a verdict on the overlay.
+api_up() { oc get validatingadmissionpolicy -l "$shadow_label=true" -o name >/dev/null; }
+# verdict CODE RESULT: fail_with CODE RESULT, unless --typecheck-only finds
+# the API server gone.
+verdict() {
+  if [ "$typecheck_only" -eq 1 ] && ! api_up 2>/dev/null; then
+    echo "the API server does not answer any more: no verdict." >&2
+    fail_with 3 "RESULT=noresult WHY=api-unreachable"
+  fi
+  fail_with "$1" "$2"
+}
+# crd_doc NAME: the rendered CustomResourceDefinition NAME into $one_crd.
+crd_doc() {
+  docs_only="CustomResourceDefinition/$1"
+  collect one_crd docs CustomResourceDefinition
+  docs_only=""
+}
+# crd_schema reads one rendered CustomResourceDefinition and prints
+# "<plural> <group> <version>" of its stored version, then the path of every
+# property under spec and status of that version's schema, one per line, as
+# oc explain --recursive nests them (spec, spec.node, spec.parts.size: the
+# fields of an array's items come under the array). It reads Kustomize's
+# output: block style, two spaces per level, sequences not indented under
+# their key; a key with a value on its line (a description, a rule) owns
+# every line indented deeper. It fails without a stored version.
+crd_schema() {
+  tr -d '\r' | awk '
+    function push(ind, name) { top++; sind[top] = ind; sname[top] = name; spath[top] = spath[top - 1] SUBSEP name }
+    # The property path of the key on top of the stack, read from sname[from]
+    # (just under openAPIV3Schema): a property name follows "properties",
+    # "items" adds nothing, any other keyword means the key is no property.
+    function prop(from,   j, p, named) {
+      p = ""
+      for (j = from; j <= top; j++) {
+        named = 0
+        if (sname[j] == "items") continue
+        if (sname[j] != "properties" || j == top) return ""
+        j++
+        p = p (p == "" ? "" : ".") sname[j]
+        named = 1
+      }
+      return named ? p : ""
+    }
+    BEGIN { scalar = -1 }
+    /^---$/ || /^[[:space:]]*(#.*)?$/ { next }
+    {
+      match($0, /^ */)
+      ind = RLENGTH
+      if (scalar >= 0 && ind > scalar) next
+      scalar = -1
+      body = substr($0, ind + 1)
+      item = 0
+      if (body ~ /^- /) {
+        while (top > 0 && sind[top] > ind) top--
+        push(ind + 1, "[" (++items[spath[top]]) "]")
+        body = substr(body, 3)
+        ind += 2
+        item = 1
+      }
+      k = index(body, ": ")
+      if (k == 0 && body ~ /:$/) k = length(body)
+      key = substr(body, 1, k - 1)
+      q = substr(key, 1, 1)
+      if (k > 0 && (q == "\"" || q == "\047")) {
+        if (length(key) < 2 || substr(key, length(key)) != q) k = 0
+        else key = substr(key, 2, length(key) - 2)
+      }
+      if (k == 0) {
+        # A scalar (a list item, or a line of a quoted scalar): what is
+        # deeper belongs to it.
+        scalar = ind - (item ? 2 : 1)
+        next
+      }
+      val = substr(body, k + 2)
+      while (top > 0 && sind[top] >= ind) top--
+      push(ind, key)
+      if (val != "") scalar = ind
+      if (sname[1] != "spec") next
+      if (top == 2 && key == "group") group = val
+      if (top == 3 && sname[2] == "names" && key == "plural") plural = val
+      if (sname[2] != "versions") next
+      if (top == 4 && key == "name") vname[sname[3]] = val
+      if (top == 4 && key == "storage") vstore[sname[3]] = val
+      if (top >= 6 && sname[4] == "schema" && sname[5] == "openAPIV3Schema") {
+        p = prop(6)
+        if (p ~ /^(spec|status)(\.|$)/) paths[sname[3]] = paths[sname[3]] p "\n"
+      }
+    }
+    END {
+      for (v in vname) if (vstore[v] == "true") stored = v
+      if (stored == "" || plural == "" || group == "") exit 1
+      printf "%s %s %s\n%s", plural, group, vname[stored], paths[stored]
+    }'
+}
+# explain_paths reads oc explain --recursive and prints the path of every
+# field under spec and status. The indent of the first field is one level:
+# 2 spaces from the OpenAPI v3 renderer, 3 from the v2 one.
+explain_paths() {
+  tr -d '\r' | awk '
+    /^FIELDS:/ { f = 1; next }
+    f && /^ +[^ \t]+[ \t]+</ {
+      match($0, /^ */)
+      if (unit == 0) unit = RLENGTH
+      d = int(RLENGTH / unit)
+      name = substr($0, RLENGTH + 1)
+      sub(/[ \t].*/, "", name)
+      p[d] = name
+      path = p[1]
+      for (i = 2; i <= d; i++) path = path "." p[i]
+      if (p[1] == "spec" || p[1] == "status") print path
+    }'
+}
 # 1a. The CRD, and wait until it is Established.
+# --typecheck-only first checks that the API server answers, then writes a
+# CRD only when it is missing (with oc apply, so that a later install finds
+# its last-applied configuration) or, with --apply-crd, when oc diff (a
+# server-side dry run) finds that it would change; it never updates one
+# unasked. After such a write the type checker can still lag behind the new
+# schema, which the API server publishes after Established: it waits until
+# oc explain serves every field path of the stored version's spec and status.
+# shortcut: oc explain reads the OpenAPI the API server answering it
+# publishes, which on a cluster with several API servers may be ahead of the
+# one that type-checks; it compares paths, not types, so a field whose type
+# changes is taken as served at once; and it names the resource by its bare
+# plural with the group in --api-version (oc reads <plural>.<group> there as
+# a field path), so a plural two API groups serve may resolve to the other
+# group's. Each fails closed (a warning or no result) or leaves the
+# post-install TestPoliciesTypeChecked as the backstop; upgrade to a direct
+# read of the type checker's schema if a gate shows one of them.
+crd_written=""
+if [ "$typecheck_only" -eq 1 ]; then
+  show "oc get validatingadmissionpolicy -l $shadow_label=true -o name   (--typecheck-only: does the API server answer?)"
+  if [ "$print_only" -eq 0 ] && ! api_up; then
+    echo "the API server does not answer (above); nothing was changed." >&2
+    fail_with 3 "RESULT=noresult WHY=api-unreachable"
+  fi
+fi
 if [ -n "$crds" ]; then
-  show "oc kustomize $overlay | <only the CustomResourceDefinition documents> | oc apply -f -   (pass 1: the CRD first, so that the type check resolves its schema)"
-  if [ "$print_only" -eq 0 ]; then
-    printf '%s\n' "$crd_stream" | oc apply -f - ||
-      { echo "could not apply the CustomResourceDefinition; no policy or binding was touched. Fix it and run again." >&2; exit 1; }
+  if [ "$typecheck_only" -eq 1 ]; then
+    show "oc get customresourcedefinition <name> -o name; oc kustomize $overlay | <that CustomResourceDefinition> | oc diff -f -   (each CRD of the overlay: missing, unchanged or changed)"
+    show "oc kustomize $overlay | <a missing CustomResourceDefinition, or with --apply-crd a changed one> | oc apply -f -   (one at a time; a changed one without --apply-crd stops the run before anything is written)"
+    if [ "$print_only" -eq 0 ]; then
+      crd_changed=""
+      for c in $crds; do
+        crd_doc "$c"
+        if ! get_err="$(oc get customresourcedefinition "$c" -o name 2>&1 >/dev/null)"; then
+          case "$get_err" in
+            *NotFound* | *"not found"*) crd_written="$crd_written $c"; continue ;;
+          esac
+          printf '%s\n' "$get_err" >&2
+          echo "cannot read the CustomResourceDefinition $c; nothing was changed." >&2
+          fail_with 3 "RESULT=noresult WHY=crd-read-failed"
+        fi
+        printf '%s\n' "$one_crd" | oc diff -f - >/dev/null
+        case $? in
+          0) ;;
+          1) crd_changed="$crd_changed $c" ;;
+          *)
+            echo "oc diff could not compare the CustomResourceDefinition $c with the cluster (it needs a diff program on PATH); nothing was changed." >&2
+            fail_with 3 "RESULT=noresult WHY=oc-diff-error"
+            ;;
+        esac
+      done
+      if [ -n "$crd_changed" ] && [ "$apply_crd" -eq 0 ]; then
+        echo "these CustomResourceDefinitions would change:$crd_changed. Nothing was changed. --apply-crd updates them (the first step of an upgrade); oc diff -f <the CRD> shows the change." >&2
+        # shellcheck disable=SC2086 # a list of names, split on purpose
+        fail_with 1 "RESULT=crd-changed CRDS=$(csv $crd_changed)"
+      fi
+      crd_written="$crd_written$crd_changed"
+      # Keep the validated documents and schemas in write order. Re-reading
+      # either after an apply could fail after the cluster has changed.
+      # Numeric indices work on Bash 3.
+      crd_docs=()
+      crd_schemas=()
+      crd_index=0
+      # The stored version, plural, group and field paths of each, before
+      # anything is written; a schema with no field path to wait for is
+      # refused (a form crd_schema does not read gives none).
+      for c in $crd_written; do
+        crd_doc "$c"
+        want="$(printf '%s\n' "$one_crd" | crd_schema)" || want=""
+        if [ "$(printf '%s\n' "$want" | sed 1d | grep -c .)" -eq 0 ]; then
+          echo "cannot read the stored version, the plural, the group or any field of spec and status of the CustomResourceDefinition $c in the rendered overlay (block style, as Kustomize writes it); nothing was changed." >&2
+          fail_with 3 "RESULT=noresult WHY=crd-schema-unreadable"
+        fi
+        crd_docs[crd_index]="$one_crd"
+        crd_schemas[crd_index]="$want"
+        crd_index=$((crd_index + 1))
+      done
+      crd_index=0
+      for c in $crd_written; do
+        one_crd="${crd_docs[crd_index]}"
+        crd_index=$((crd_index + 1))
+        { apply_err="$(printf '%s\n' "$one_crd" | oc apply -f - 2>&1 >&3)"; apply_status=$?; } 3>&1
+        [ -z "$apply_err" ] || printf '%s\n' "$apply_err" >&2
+        [ "$apply_status" -eq 0 ] && continue
+        # Only "is invalid" is the API server's verdict on the CRD; any other
+        # failure (a conflict, a timeout, a refused right) gives no result.
+        case "$apply_err" in
+          *"is invalid"*)
+            echo "the API server refused the CustomResourceDefinition $c (above); no policy or binding was touched." >&2
+            verdict 1 "RESULT=failed CRDS=$c"
+            ;;
+        esac
+        echo "could not apply the CustomResourceDefinition $c (above), for a reason that is not about its content; no policy or binding was touched." >&2
+        fail_with 3 "RESULT=noresult WHY=apply-error"
+      done
+    fi
+  else
+    show "oc kustomize $overlay | <only the CustomResourceDefinition documents> | oc apply -f -   (pass 1: the CRD first, so that the type check resolves its schema)"
+    if [ "$print_only" -eq 0 ]; then
+      printf '%s\n' "$crd_stream" | oc apply -f - ||
+        { echo "could not apply the CustomResourceDefinition; no policy or binding was touched. Fix it and run again." >&2; exit 1; }
+    fi
   fi
   for c in $crds; do
     run oc wait --for=condition=Established --timeout=60s "customresourcedefinition/$c" ||
-      { echo "the CustomResourceDefinition $c is not Established after 60 s. $after_crd Run again." >&2; exit 1; }
+      { echo "the CustomResourceDefinition $c is not Established after 60 s. $after_crd Run again." >&2; fail_with 3 "RESULT=noresult WHY=crd-not-established"; }
+  done
+  [ "$typecheck_only" -eq 0 ] ||
+    show "oc explain <plural> --api-version=<group>/<version> --recursive   (each CRD written here: until it lists every field path of the stored version's spec and status, up to 60 s)"
+  crd_index=0
+  for c in $crd_written; do
+    want="${crd_schemas[crd_index]}"
+    crd_index=$((crd_index + 1))
+    read -r plural group version <<<"$want"
+    want_paths="${want#*$'\n'}"
+    i=0
+    while :; do
+      unserved="(oc explain failed)"
+      if served="$(oc explain "$plural" --api-version="$group/$version" --recursive 2>/dev/null)"; then
+        unserved="$(set -o pipefail
+          { printf '%s\n' "$served" | explain_paths && echo "==" && printf '%s\n' "$want_paths"; } |
+          awk '/^==$/ {e = 1; next} !e {s[$0] = 1; next} $0 != "" && !($0 in s)')" ||
+          unserved="(schema comparison failed)"
+        [ -z "$unserved" ] && break
+      fi
+      i=$((i + 1))
+      if [ "$i" -ge 30 ]; then
+        echo "the API server does not serve the new schema of the CustomResourceDefinition $c after 60 s: oc explain $plural --api-version=$group/$version --recursive lacks $(printf '%s\n' "$unserved" | head -n 5 | tr '\n' ' ')(the type check would not see it). $after_crd Run again." >&2
+        fail_with 3 "RESULT=noresult WHY=schema-not-served"
+      fi
+      sleep 2
+    done
   done
 fi
 # 1b. The shadows, after deleting any left by an aborted earlier run.
 show "oc delete validatingadmissionpolicy -l $shadow_label=true --ignore-not-found; oc delete validatingadmissionpolicy$shadows --ignore-not-found   (leftovers, with the label or left without it by an earlier version of this script)"
 if [ "$print_only" -eq 0 ]; then
-  delete_shadows || { echo "could not delete leftover shadow policies. $after_crd Run again." >&2; exit 1; }
+  delete_shadows || { echo "could not delete leftover shadow policies. $after_crd Run again." >&2; fail_with 3 "RESULT=noresult WHY=shadow-delete-failed"; }
 fi
 show "oc kustomize $overlay | <only the ValidatingAdmissionPolicy documents, each renamed <name>-typecheck and labelled $shadow_label=true> | oc apply -f -   (pass 1: shadow copies, bound by nothing)"
 if [ "$print_only" -eq 0 ]; then
   # Set before the apply: a run interrupted during it deletes what it wrote.
   shadows_applied=1
-  if ! printf '%s
-' "$shadow_stream" | oc apply -f -; then
+  # oc's errors are kept to name the shadows the API server refused: only an
+  # "is invalid" line is its verdict on a policy.
+  { apply_err="$(printf '%s\n' "$shadow_stream" | oc apply -f - 2>&1 >&3)"; apply_status=$?; } 3>&1
+  [ -z "$apply_err" ] || printf '%s\n' "$apply_err" >&2
+  if [ "$apply_status" -ne 0 ]; then
     remove_shadows
+    refused="$(printf '%s\n' "$apply_err" | grep 'is invalid' | grep -o '"[^"]*-typecheck"' | tr -d '"' | sed 's/-typecheck$//' | sort -u)"
+    if [ "$typecheck_only" -eq 1 ] && [ -z "$refused" ]; then
+      echo "could not apply the shadow policies (above), for a reason that is not about their content; the shadow copies were deleted. $after_crd Run again." >&2
+      fail_with 3 "RESULT=noresult WHY=apply-error"
+    fi
     echo "the API server refused a policy (above, under its <name>-typecheck shadow name: an expression that does not parse, or a literal of the wrong type). $after_crd Fix the overlay and run again." >&2
-    exit 1
+    # shellcheck disable=SC2086 # a list of names, split on purpose
+    verdict 1 "RESULT=failed POLICIES=$(csv ${refused:-unknown})"
   fi
 fi
 # One line per shadow: generation|observedGeneration|typeChecking. The type
@@ -483,17 +800,25 @@ if [ "$print_only" -eq 0 ]; then
     done
     remove_shadows
     echo "Most likely a literal patched in the overlay has the wrong type for the field it is compared with (a list where a string is expected, or the reverse: pools and other lists are [\"a\", \"b\"], an identity, an image or a label key is \"...\"), or a patch replaced the wrong variable (they are addressed by index). The shadow copies were deleted. $after_crd Fix the policy's variables in $overlay (docs/install.md, \"The private overlay\") and run again." >&2
-    exit 1
+    broken_names=""
+    for s in $broken; do broken_names="$broken_names ${s%-typecheck}"; done
+    # shellcheck disable=SC2086 # a list of names, split on purpose
+    fail_with 1 "RESULT=failed POLICIES=$(csv $broken_names)"
   fi
   if [ -n "$pending" ]; then
     remove_shadows
     echo "the API server did not type-check these shadow policies within 60 s:$pending (oc get validatingadmissionpolicy <name> -o yaml shows status.observedGeneration and status.typeChecking)." >&2
     [ -z "$last_err" ] || echo "    last oc get error: $last_err" >&2
     echo "The shadow copies were deleted. $after_crd Run again." >&2
-    exit 1
+    verdict 3 "RESULT=noresult WHY=typecheck-timeout"
   fi
   remove_shadows
   echo "the API server type-checked the $(printf '%s\n' "$policies" | wc -l | tr -d ' ') policies (as shadow copies) without warnings"
+fi
+# --typecheck-only ends here, before pass 2.
+if [ "$typecheck_only" -eq 1 ]; then
+  [ "$print_only" -eq 1 ] || echo "TYPECHECK RESULT=ok N=$n_policies"
+  exit 0
 fi
 # Pass 2: the real policies and their bindings first, then the whole
 # rendered overlay (which applies them again, unchanged). Kustomize renders

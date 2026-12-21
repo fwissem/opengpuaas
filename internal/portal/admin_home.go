@@ -57,18 +57,18 @@ func (s *Server) handleAdminHomePage(w http.ResponseWriter, r *http.Request) {
 	page := &adminHomePage{Rows: []homeRow{}}
 	var problems []string
 	if n, known := s.approvalsCount(ctx); !known {
-		problems = append(problems, "The Lifetime requests waiting cannot be counted now.")
+		problems = append(problems, "Lifetime request count unavailable.")
 	} else if n > 0 {
 		page.Rows = append(page.Rows, homeRow{Count: n, Href: routeAdminApprovals, Action: "Review requests",
-			Text: pick(n, "Lifetime request waiting for a decision", "Lifetime requests waiting for a decision")})
+			Text: pick(n, "Lifetime request awaiting a decision", "Lifetime requests awaiting a decision")})
 	}
 	inv, err := s.inventory.View(ctx, false)
 	if err != nil {
 		s.log.Warn("inventory unavailable; the home lists only the Lifetime requests", "error", err)
-		problems = append(problems, "The pools and reservations cannot be read now, so only the Lifetime requests are listed.")
+		problems = append(problems, "Only Lifetime requests are shown. Pools and reservations could not be read.")
 	} else {
 		if !inv.poolsKnown {
-			problems = append(problems, "The pools' settings cannot be read now: the pools may be incompletely checked.")
+			problems = append(problems, "Pool settings unavailable. Some pool checks may be incomplete.")
 		}
 		page.Rows = append(page.Rows, inventoryRows(inv)...)
 		page.Now = homeNow(inv)
@@ -116,6 +116,21 @@ func inventoryRows(inv *InventoryView) []homeRow {
 	if n := len(unchecked); n > 0 {
 		rows = append(rows, homeRow{Count: n, Text: "Pools that cannot be checked", Detail: strings.Join(unchecked, "; "),
 			Href: routeAdminPools, Action: "Open pools"})
+	}
+	// F15 c, Q2: a pool with neither a display name nor a model is only
+	// "GPU pool <n>" on every page until it is named. One with no inventory
+	// (its class missing) is listed above: a name would fix nothing.
+	var untitled []string
+	if inv.catalog != nil {
+		for _, p := range inv.catalog.Pools() {
+			if p.Numbered && p.Inventory != nil {
+				untitled = append(untitled, p.Title+" has no display name - name it")
+			}
+		}
+	}
+	if n := len(untitled); n > 0 {
+		rows = append(rows, homeRow{Count: n, Text: pick(n, "Pool with no display name", "Pools with no display name"),
+			Detail: strings.Join(untitled, "; "), Href: routeAdminPools, Action: "Open pools"})
 	}
 	return rows
 }

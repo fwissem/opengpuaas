@@ -22,8 +22,8 @@
     {{range .Rows}}
       <tr>
         <th scope="row"><a href="#pool-{{.Name}}">{{.Title}}</a>
-          <details><summary>Raw names</summary><dl class="facts"><dt>DeviceClass</dt><dd><code>{{.Name}}</code></dd>{{if .Model}}<dt>Model</dt><dd><code>{{.Model}}</code></dd>{{end}}</dl></details></th>
-        <td>{{if .Default}}<span class="label">Default</span> <span class="muted">open to every team</span>{{else if .Level}}<span class="label">Level {{.Level}}</span> <span class="muted">that level and above</span>{{else}}<span class="label">Not default</span> <span class="muted">granted team by team</span>{{end}}</td>
+          <details class="tech"><summary>Raw names</summary><dl class="facts"><dt>DeviceClass</dt><dd><code>{{.Name}}</code></dd>{{if .Model}}<dt>Model</dt><dd><code>{{.Model}}</code></dd>{{end}}</dl></details></th>
+        <td>{{if .Default}}<span class="label">Default</span> <span class="muted">Open at every access level.</span>{{else if .Level}}<span class="label">Level {{.Level}}</span> <span class="muted">This level and above.</span>{{else}}<span class="label">Grant only</span> <span class="muted">Granted teams only.</span>{{end}}</td>
         <td>{{if .Enabled}}<span class="label label-green">Enabled</span>{{else}}<span class="label">Disabled</span>{{end}}</td>
         <td class="nowrap">{{.QuotaText}}</td>
         <td>{{range $i, $s := .Sizes}}{{if $i}}, {{end}}<span class="nowrap">{{gb $s.Memory}}</span>{{else}}<span class="muted">none published</span>{{end}}</td>
@@ -32,8 +32,35 @@
     {{end}}
     </tbody>
   </table>
+  <p class="muted">The namespace needs an access level. Team restrictions still apply.</p>
   {{else}}
   {{template "emptystate" (emptyState 3 "No GPU pool yet" "A cluster administrator adds the pools with their DeviceClasses; each shows here with its cards." "/admin/guide" "Open the guide")}}
+  {{end}}
+</section>
+{{/* Decision 91: one switch per GPU node, which writes only its label opengpuaas.io/managed with your own rights, after a confirmation. */}}
+<section class="card" id="nodes">
+  <div class="card-title"><h2>Nodes</h2></div>
+  <p class="muted" id="nodes-intro">{{.NodesIntro}}</p>
+  {{$why := .NodesWhy}}{{with $why}}<p class="muted" id="nodes-why">{{.}}</p>{{end}}
+  {{if .Nodes}}
+  <ul class="node-list">
+    {{range .Nodes}}
+    <li class="node-row{{if .Phase}} node-outside{{end}}" id="node-{{.Name}}" data-reservations="{{.Reservations}}">
+      <div>
+        <p><strong>Node {{.Name}}</strong>{{if not .Phase}}<span class="muted">: {{.Line}}</span>{{end}}</p>
+        {{if .Phase}}{{with .Outside}}<p>{{.}}</p>{{end}}
+        <p><span class="label">{{withLocalTimes .Phase}}</span> <a href="/admin/guide#nodes-outside-opengpuaas">How to use it</a></p>{{end}}
+      </div>
+      {{if $why}}<span class="node-switch" role="switch" aria-checked="{{if .Managed}}true{{else}}false{{end}}" aria-disabled="true" aria-describedby="nodes-why" aria-label="Managed by OpenGPUaaS: node {{.Name}}">Managed by OpenGPUaaS</span>
+      {{else}}<form method="get" action="/admin/nodes/{{.Name}}/managed" class="inline-form">
+        <input type="hidden" name="managed" value="{{if .Managed}}false{{else}}true{{end}}">
+        <button type="submit" class="node-switch" role="switch" aria-checked="{{if .Managed}}true{{else}}false{{end}}" aria-label="Managed by OpenGPUaaS: node {{.Name}}">Managed by OpenGPUaaS</button>
+      </form>{{end}}
+    </li>
+    {{end}}
+  </ul>
+  {{else}}
+  <p class="muted">No GPU nodes yet. Nodes appear when the driver publishes their cards.</p>
   {{end}}
 </section>
 {{range .Rows}}
@@ -72,7 +99,7 @@
   {{else if .DynamicMIG}}<p class="muted">In Dynamic MIG the driver cuts slices on demand: a card shows the sizes it can still cut and a whole card appears as a slice of its full size; the figures return to the fixed layout in Static.</p>{{end}}
   {{end}}
   {{if .Exists}}
-  {{if .Changed}}<div class="alert alert-warning" role="status">This pool was changed with oc after the last change made here ({{withLocalTimes .ChangedSince}}): the form shows what is set now.</div>{{end}}
+  {{if .Changed}}<div class="alert alert-warning" role="status">Settings changed after the last portal edit ({{withLocalTimes .ChangedSince}}). Current settings are shown.</div>{{end}}
   {{if .NoLifetime}}<div class="alert alert-warning" role="status" id="nolifetime-{{.Name}}">{{.LifetimeNote}} The field is under "Advanced settings" in the form below.</div>{{end}}
   {{if .BelowLevel}}<div class="alert alert-warning" role="status">{{.BelowLevel}} reservation{{if eq .BelowLevel 1}} on this pool is below the level {{.Level}}: it keeps{{else}}s on this pool are below the level {{.Level}}: they keep{{end}} running and cannot be extended.</div>{{end}}
   <h4>Settings of {{.Title}}</h4>
@@ -83,17 +110,17 @@
     <div class="field">
       <label for="displayName-{{.Name}}">Display name</label>
       <input type="text" id="displayName-{{.Name}}" name="displayName" value="{{.DisplayName}}" size="40" maxlength="64" placeholder="{{.Title}}">
-      <p class="muted">Optional: shown to users instead of the computed name. At most 64 characters.</p>
+      <p class="muted"><strong>Optional display name</strong> 64 characters maximum. Leave blank to use the generated name.</p>
     </div>
     <div class="field choice">
       <input type="checkbox" id="enabled-{{.Name}}" name="enabled" value="on"{{if .Enabled}} checked{{end}}>
       <label for="enabled-{{.Name}}">Pool enabled</label>
-      <p class="muted">Switching a pool off stops no running reservation: new reservations and renewals are refused.</p>
+      <p class="muted">Switching off refuses new reservations and renewals. Running reservations continue.</p>
     </div>
     <div class="field">
       <label for="teamQuota-{{.Name}}">Quota per team (GB of GPU memory)</label>
       <input type="text" inputmode="numeric" id="teamQuota-{{.Name}}" name="teamQuota" value="{{.QuotaField}}" size="8" maxlength="12" placeholder="no limit">
-      <p class="muted">What each team may hold in the pool across all its namespaces, unless its own settings differ. Empty: no limit, the pool's capacity is the only bound. 0: the pool is open and nothing fits. Whole GB, at most 1048576.</p>
+      <p class="muted">Default quota per team across all its namespaces. Team settings can override it. <strong>Blank</strong> Limited only by pool capacity. <strong>Zero</strong> Pool open, nothing fits. <strong>Whole GB</strong> Maximum 1,048,576</p>
     </div>
     <details class="advanced"{{if .AdvancedOpen}} open{{end}}>
     <summary>Advanced settings</summary>
@@ -103,7 +130,7 @@
         {{range .ServiceLevels}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Text}}</option>
         {{end}}
       </select>
-      <p class="muted">Default pool: every namespace with a level may use it. A level: namespaces at that level and above. Grant only: the teams it is granted to on the Teams page. A grant opens a pool whatever the level. Levels are settings of the installation (Settings page).</p>
+      <p class="muted"><strong>Default</strong> Every access level. <strong>Level</strong> Selected level and above. <strong>Grant only</strong> Granted teams. A grant bypasses the pool’s minimum level. Manage grants under Teams and namespaces. See Settings for installed levels. The namespace needs an access level. Team restrictions still apply.</p>
     </div>
     <div class="field">
       <label for="lifetimeLimit-{{.Name}}">Lifetime limit per team (GB of GPU memory)</label>
@@ -125,7 +152,7 @@
       <input type="hidden" name="strictOrderShown" value="on">
       <input type="checkbox" id="strictOrder-{{.Name}}" name="strictOrder" value="on"{{if .StrictOrder}} checked{{end}}>
       <label for="strictOrder-{{.Name}}">Strict first come, first served</label>
-      <p class="muted">The oldest request of the waiting list goes first: smaller requests wait behind it even when they fit, so free cards may stay idle while it waits. Off: the oldest request that fits goes first, and a large request can wait long behind a stream of small ones.</p>
+      <p class="muted"><strong>On</strong> Oldest first. Smaller requests wait even when they fit. Cards may sit idle. <strong>Off</strong> Oldest request that fits first. Repeated small requests can delay larger ones.</p>
     </div>
     {{else}}
     {{$pool := .Name}}{{$problem := .Problem}}
@@ -159,7 +186,7 @@
     {{if .HasInForce}}<dt>effectiveFrom</dt><dd>{{withLocalTimes .EffectiveFrom}}</dd>{{end}}
     <dt>Written by</dt><dd>the controller (status.appliedPricing), read-only here</dd>
   </dl>
-  {{if not .Rows}}<div class="alert alert-warning" role="status">No price entry on this pool. Hours reserved here are reported as unpriced, never as 0, until an entry takes effect.</div>{{end}}
+  {{if not .Rows}}<div class="alert alert-warning" role="status">No price set. Reserved hours appear as unpriced until a price takes effect. Unpriced hours are never reported as zero.</div>{{end}}
   <details class="advanced"{{if .Rows}} open{{end}}>
   <summary>Advanced settings: price entries of {{$p.Title}}</summary>
   {{if .Rows}}
@@ -196,7 +223,7 @@
     {{if $p.WholeCard}}<div class="field">
       <label for="costPerCardHour-{{$p.Name}}">Cost per card-hour (cost units)</label>
       <input type="text" inputmode="decimal" id="costPerCardHour-{{$p.Name}}" name="costPerCardHour" size="12" maxlength="16" placeholder="for example 6.50">
-      <p class="muted">On a whole-card pool this weight is used when set. Set at least one of the two costs.</p>
+      <p class="muted">Whole-card pools use this weight when set. Enter at least one cost.</p>
     </div>{{end}}
     <button type="submit" class="btn btn-secondary">Add price entry</button>
   </form>
@@ -205,7 +232,7 @@
   <details class="advanced"{{if .Maintenance.Rows}} open{{end}}>
   <summary>Advanced settings: maintenance of {{.Title}}</summary>
   <h4 id="maintenance-{{$p.Name}}">Maintenance</h4>
-  <p class="muted">A card in maintenance from a date takes no reservation that would still run then, and no renewal past the date; reservations already running keep running and their teams are told. A reservation ending at the date still holds the card through the expiry grace: the card is free from the date plus that grace. Remove the entry when the work is done.</p>
+  <p class="muted">New reservations and renewals cannot run past the maintenance start. Running reservations continue. Their teams receive a notice. A reservation ending exactly then holds the card through its expiry grace period. Remove the entry after maintenance.</p>
   {{with .Maintenance}}
   {{if .Rows}}
   <table class="table table-compact">
@@ -242,7 +269,7 @@
         {{range .Targets}}<option value="{{.Value}}">{{.Text}}</option>
         {{end}}
       </select>
-      <p class="muted">A node puts each card of this pool on it in maintenance, one entry per card; a card added to the node later is not covered.</p>
+      <p class="muted">Selecting a node schedules each current card in this pool on that node. Cards added later are excluded.</p>
     </div>
     <div class="field">
       <label for="maintenanceFrom-{{$p.Name}}">In maintenance from (UTC; it is now {{.Now}} UTC)</label>
@@ -255,10 +282,10 @@
   {{end}}
   </details>
   {{else}}
-  <p class="muted">This pool has no GPUPool object yet: the controller creates it, the portal never does, so there is nothing to edit.</p>
+  <p class="muted">Editing becomes available when the controller creates the GPUPool object.</p>
   {{end}}
-  <h4>Trail of pool {{.Name}}</h4>
-  <p class="muted">The last 20 writes of the portal to this pool, kept on its GPUPool object.</p>
+  <h4>Trail of pool {{.Title}}</h4>
+  <p class="muted"><strong>Latest portal changes</strong> · Up to 20 · Stored on GPUPool</p>
   <table class="table table-compact">
     <thead><tr><th scope="col">When</th><th scope="col">Who</th><th scope="col">What</th></tr></thead>
     <tbody>
@@ -271,7 +298,7 @@
 {{end}}
 <h2>Card models without a pool</h2>
 <p class="muted">Card models of the pools' drivers that the ResourceSlices list and that no configured pool selects. A pool is a DeviceClass that selects one product name.</p>
-<p>Configured pools: {{range $i, $p := .Pools}}{{if $i}}, {{end}}<code>{{$p}}</code>{{end}}.</p>
+<details class="tech"><summary>Technical details</summary><p>Configured pools: {{range $i, $p := .Pools}}{{if $i}}, {{end}}<code>{{$p}}</code>{{end}}.</p></details>
 <p class="muted">A catch-all pool for every card is out of scope here: each pool selects one model.</p>
 <div class="alert alert-warning" role="status">The portal creates no DeviceClass. A cluster administrator applies the DeviceClass, the --pools of the controller and the portal and the allowlists of the write-protection policies together, so that the new pool is protected from its first second.</div>
 {{if .PoolsProblem}}<div class="alert alert-danger" role="alert">{{.PoolsProblem}}</div>{{end}}
@@ -279,9 +306,11 @@
 <section class="card">
   <div class="card-title">
     <h2>{{if .Model}}{{.Model}}{{else}}<span class="muted">no product name</span>{{end}}</h2>
-    <span class="label">{{.Driver}}</span>
     <span class="muted">{{.Unpooled}} of {{.Devices}} device{{if ne .Devices 1}}s{{end}} in no pool</span>
   </div>
+  {{/* F15 c: the driver and the class names only in the technical fold. */}}
+  <details class="tech"><summary>Technical details</summary>
+  <p>Driver <code>{{.Driver}}</code></p>
   {{if .Reason}}
   <p class="muted">{{.Reason}}{{range .Classes}} <code>{{.}}</code>{{end}}</p>
   {{else}}
@@ -295,6 +324,7 @@
   <p class="muted">Each patch replaces the whole list: the existing pools are those the portal and the controller run with now. The Deployment arg indices are the positions in deploy/base; check them against your overlay.</p>
   {{else}}<p class="muted">No allowlist is shown: see above.</p>{{end}}
   {{end}}
+  </details>
 </section>
 {{else}}
 <p class="muted">Every card model has a pool.</p>

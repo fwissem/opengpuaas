@@ -291,7 +291,7 @@ export class Checker {
     if (scan) await this.scan(label);
   }
 
-  // namespacesReady reloads My namespaces until the namespaces of the fixtures
+  // namespacesReady reloads My reservations until the namespaces of the fixtures
   // (and the reservation, when it exists) show: the portal caches a user's
   // access reviews for a short while after a role is bound.
   async namespacesReady() {

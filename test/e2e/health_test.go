@@ -324,7 +324,7 @@ func TestUnhealthyFreeCardLeavesThePool(t *testing.T) {
 // by a pod, when card 0 reports memory errors: it stays Reserved on the same
 // allocated claim and the pod keeps running; it gets CardHealthy False
 // (MemoryErrors) and one CardUnhealthy event, is counted by the metric, shows
-// the chip on My namespaces, and its renewal is refused. The free 40Gi slice
+// the chip on My reservations, and its renewal is refused. The free 40Gi slice
 // of the same card is not used: a second 40Gi request waits. Once the card is
 // healthy again the condition is True (Recovered), a CardRecovered event
 // says so, and the waiting request is placed.
@@ -350,7 +350,7 @@ func TestUnhealthyReservedCardKeepsRunning(t *testing.T) {
 		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), &p); err != nil {
 			return false, err.Error()
 		}
-		return p.Status.Phase == corev1.PodRunning && p.DeletionTimestamp == nil, string(p.Status.Phase)
+		return p.Status.Phase == corev1.PodRunning && p.DeletionTimestamp == nil, podSeen(&p)
 	}
 	poll(t, 3*time.Minute, "the pod running", podRunning)
 
@@ -384,7 +384,7 @@ func TestUnhealthyReservedCardKeepsRunning(t *testing.T) {
 	oauth := discoverOAuth(t)
 	tr := ingressTransport(t, host, oauth)
 	session := portalLogin(t, host, tr, oauth, testUser, password)
-	poll(t, 2*time.Minute, "My namespaces shows the unhealthy card", func(context.Context) (bool, string) {
+	poll(t, 2*time.Minute, "My reservations shows the unhealthy card", func(context.Context) (bool, string) {
 		code, _, b, err := portalDo(session, http.MethodGet, host, "/namespaces", nil)
 		text := textOfHTML(string(b))
 		return err == nil && code == http.StatusOK && strings.Contains(text, "Card unhealthy") &&

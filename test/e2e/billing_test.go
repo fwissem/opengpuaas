@@ -14,6 +14,7 @@ import (
 	dto "github.com/prometheus/client_model/go"
 	"github.com/prometheus/common/expfmt"
 	"github.com/prometheus/common/model"
+	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -101,10 +102,9 @@ func TestBillingRecordLifecycle(t *testing.T) {
 	// decision 46 the release completes within the second of the delete, so
 	// the bounds come from the cluster where they can: the deletion
 	// timestamp, read right after the delete while the finalizer holds the
-	// reservation. Without it (already gone) and for the upper bound, this
-	// machine's clock with an allowance for its skew from the cluster's.
-	const clockSkew = 2 * time.Second
-	deleted := time.Now().UTC().Truncate(time.Second).Add(-clockSkew)
+	// reservation. Without it (already gone) and for the upper bound, the
+	// API server's clock read before the delete and after the end.
+	deleted := clusterNow(t)
 	if err := k8sClient.Delete(opContext(t), ga); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
@@ -113,7 +113,7 @@ func TestBillingRecordLifecycle(t *testing.T) {
 		deleted = deleting.DeletionTimestamp.Time
 	}
 	rec = waitForRecord(t, ga, "the record ended", func(r billing.Record) bool { return r.Ended() })
-	gone := time.Now().Add(clockSkew)
+	gone := clusterNow(t)
 	if err := k8sClient.Get(opContext(t), client.ObjectKeyFromObject(ga), &v1alpha1.GPUReservation{}); !apierrors.IsNotFound(err) {
 		t.Errorf("the reservation after its record ended: %v, want gone", err)
 	}
@@ -189,13 +189,30 @@ func TestBillingTeamMove(t *testing.T) {
 	waitForRecord(t, ga, "one open interval", func(r billing.Record) bool { return len(r.Intervals) == 1 && r.Intervals[0].Open() })
 	time.Sleep(2 * time.Second) // past the second the interval opened in
 	other := ns + "-moved"
-	patched := time.Now().UTC().Truncate(time.Second)
 	labelTeam(t, ns, other)
+	// The split is stamped by the controller's clock, so both bounds come
+	// from the API server's, not this machine's (a lab gate whose runner's
+	// clock ran ahead put the patch a second after the split): when the team
+	// label's manager changed it (the level it also owns is unchanged), and
+	// the record's last write.
+	var moved corev1.Namespace
+	if err := k8sClient.Get(opContext(t), client.ObjectKey{Name: ns}, &moved); err != nil {
+		t.Fatalf("read namespace %s: %v", ns, err)
+	}
+	patched, ok := fieldSetAt(&moved, "f:metadata", "f:labels", "f:"+teamKey(t))
+	if !ok {
+		t.Fatalf("no manager owns the team label of %s: %+v", ns, moved.ManagedFields)
+	}
 	rec := waitForRecord(t, ga, "two intervals", func(r billing.Record) bool { return len(r.Intervals) == 2 })
+	var stored v1alpha1.GPUUsageRecord
+	if err := k8sClient.Get(opContext(t), client.ObjectKey{Namespace: policyNamespace, Name: string(ga.UID)}, &stored); err != nil {
+		t.Fatalf("read the billing record: %v", err)
+	}
+	written := lastWriteAt(&stored)
 	split := rec.Intervals[1].Start
-	if split.Before(patched) || split.After(time.Now()) || rec.Intervals[0].Team != ns || rec.Intervals[1].Team != other ||
+	if split.Before(patched) || split.After(written) || rec.Intervals[0].Team != ns || rec.Intervals[1].Team != other ||
 		rec.Intervals[0].CloseReason != v1alpha1.UsageCloseTeamChanged {
-		t.Errorf("intervals %+v, want a split from team %s to %s after %s", rec.Intervals, ns, other, patched)
+		t.Errorf("intervals %+v, want a split from team %s to %s between %s and %s", rec.Intervals, ns, other, patched, written)
 	}
 }
 

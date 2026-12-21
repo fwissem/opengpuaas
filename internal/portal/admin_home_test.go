@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -32,10 +33,10 @@ func TestAdminHomeNeverSaysNothingWhenASourceIsUnreadable(t *testing.T) {
 			s.invr.mu.Lock()
 			s.invr.poolsErr = errors.New("etcd is down")
 			s.invr.mu.Unlock()
-		}, "The pools' settings cannot be read now"},
+		}, "Pool settings unavailable. Some pool checks may be incomplete."},
 		{"approvals count unread", func(s testServer) {
 			s.failList(&v1alpha1.GPUReservationList{}, errors.New("the API is down"))
-		}, "The Lifetime requests waiting cannot be counted now"},
+		}, "Lifetime request count unavailable."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -146,7 +147,7 @@ func TestAdminHomeListsWhatNeedsAction(t *testing.T) {
 	}
 	words, links := homeRows(body)
 	wantWords := []string{
-		"1 Lifetime request waiting for a decision Review requests",
+		"1 Lifetime request awaiting a decision Review requests",
 		"1 Full pool with a waiting list",
 		"1 Unhealthy card",
 	}
@@ -176,6 +177,38 @@ func TestAdminHomeListsWhatNeedsAction(t *testing.T) {
 	// Read only: no form, no write route.
 	if strings.Contains(main, "<form") || strings.Contains(strings.ToLower(main), `method="post"`) {
 		t.Errorf("the home holds a form:\n%s", main)
+	}
+}
+
+// TestAdminHomeAsksToNameAnUntitledPool (F15 c, Q2): a pool with neither a
+// display name nor a card model is "GPU pool <n>", and the home asks to name
+// it; a pool named by its model, or one given a display name, is not listed.
+func TestAdminHomeAsksToNameAnUntitledPool(t *testing.T) {
+	t.Parallel()
+	s := newRealNamesServer(t)
+	words, links := homeRows(s.do(http.MethodGet, "/admin/home", "root").Body.String())
+	i := slices.IndexFunc(words, func(w string) bool { return strings.HasPrefix(w, "1 Pool with no display name") })
+	if i < 0 || !strings.Contains(words[i], "GPU pool 3 has no display name - name it") || links[i] != "/admin/pools" {
+		t.Fatalf("rows %q, links %q: want the untitled pool, linked to the Pools page", words, links)
+	}
+	if strings.Contains(words[i], "SIM-A") {
+		t.Errorf("a pool named by its model is listed: %q", words[i])
+	}
+	setPoolSpec(s, realPoolC, func(sp *v1alpha1.GPUPoolSpec) { sp.DisplayName = "Training" })
+	s.clk.Advance(InventoryCacheTTL + time.Second)
+	unnamed := func(w string) bool { return strings.Contains(w, "no display name") }
+	if words, _ := homeRows(s.do(http.MethodGet, "/admin/home", "root").Body.String()); slices.ContainsFunc(words, unnamed) {
+		t.Errorf("a named pool is still listed: %q", words)
+	}
+	// A pool whose DeviceClass is missing is "GPU pool 2" too, but naming
+	// it fixes nothing: it is listed as a pool that cannot be checked only.
+	s.invr.mu.Lock()
+	delete(s.invr.classes, realPoolB)
+	s.invr.mu.Unlock()
+	s.clk.Advance(InventoryCacheTTL + time.Second)
+	words, _ = homeRows(s.do(http.MethodGet, "/admin/home", "root").Body.String())
+	if slices.ContainsFunc(words, unnamed) || !slices.ContainsFunc(words, func(w string) bool { return strings.Contains(w, "Pools that cannot be checked GPU pool 2") }) {
+		t.Errorf("a pool with no class: rows %q", words)
 	}
 }
 

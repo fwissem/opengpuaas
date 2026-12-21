@@ -27,14 +27,14 @@ func TestEmptyStateExplainsWhatToDo(t *testing.T) {
 		body := rec.Body.String()
 		for _, want := range []string{
 			`<section class="pf-v6-c-empty-state">`,
-			`<h2 class="pf-v6-c-empty-state__title-text">No namespace with a team for you</h2>`,
+			`<h2 class="pf-v6-c-empty-state__title-text">None of your namespaces has a team yet</h2>`,
 			`<div class="pf-v6-c-empty-state__body">`,
-			"No namespace you can deploy to has a team yet, so none can get GPUs.",
-			"A cluster administrator must give the namespace a team (its team label).",
+			"Ask a cluster administrator to add your namespace to a team.",
+			"Meanwhile, see what the cluster offers on",
 			`href="/inventory"`,
 			`<a href="/help#how-to-get-gpu-access">How to get GPU access</a>`,
 			`<div class="pf-v6-c-empty-state__icon">`,
-			`<a class="btn btn-primary" href="/inventory">See the inventory</a>`,
+			`<a class="btn btn-primary" href="/inventory">See the free GPUs</a>`,
 		} {
 			if !strings.Contains(body, want) {
 				t.Errorf("GET %s lacks %q", path, want)
@@ -56,7 +56,7 @@ func TestHelpPage(t *testing.T) {
 		}
 		checkSecurityHeaders(t, rec.Header())
 		body := rec.Body.String()
-		for _, want := range []string{"How to get GPU access", "cluster administrator gives your namespace a team", "resourceClaimName", "docs/user-guide.md", `href="/help" aria-current="page"`} {
+		for _, want := range []string{"How to get GPU access", "cluster administrator gives your namespace a team", "resourceClaimName", `href="/help" aria-current="page"`} {
 			if !strings.Contains(body, want) {
 				t.Errorf("%s: /help lacks %q", user, want)
 			}
@@ -64,8 +64,9 @@ func TestHelpPage(t *testing.T) {
 		if strings.Contains(noPortalScript(body), "<script") || regexp.MustCompile(`(?i)\son[a-z]+=`).MatchString(body) {
 			t.Errorf("%s: /help holds script", user)
 		}
-		if strings.Contains(body, helpDocsLink) || !strings.Contains(body, helpFallback) {
-			t.Errorf("%s: a docs link, or no fallback line, without --docs-url", user)
+		// F9 wording H1: no file path under the guide without --docs-url.
+		if strings.Contains(body, helpDocsLink) || strings.Contains(body, helpFallback) || strings.Contains(body, "docs/user-guide.md") {
+			t.Errorf("%s: a docs link, or the file path, without --docs-url", user)
 		}
 		// The Administrator guide is linked from Help for administrators only.
 		if has := strings.Contains(body, `<a href="/admin/guide">Administrator guide</a>`); has != (user == "root") {
@@ -113,7 +114,8 @@ func TestHelpPageSteps(t *testing.T) {
 	}
 }
 
-// helpFallback is the line Help shows under the guide without --docs-url.
+// helpFallback is the line Help showed under the guide without --docs-url,
+// before the F9 wording (H1) removed it.
 const helpFallback = "This page is <code>docs/user-guide.md</code> of the release."
 
 // helpDocsLink is the text of Help's link to --docs-url: the page is the

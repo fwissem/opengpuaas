@@ -268,10 +268,11 @@ func TestTeamLabelKeyChange(t *testing.T) {
 	}
 }
 
-// TestTeammatesSeeNameAndAmount: alice edits ns1 of a team; on My namespaces
-// she sees ns2 of the team, which she has no role in, by name and the GPU it
-// holds, and not the name of its reservation.
-func TestTeammatesSeeNameAndAmount(t *testing.T) {
+// TestTeammatesNotShown (F9 wording, owner Q5: the teammates table is gone):
+// alice edits ns1 of a team; on My reservations its card names the team, and
+// nothing of ns2 of the team, which she has no role in: neither its name nor
+// its reservation.
+func TestTeammatesNotShown(t *testing.T) {
 	requireAssignmentAPI(t)
 	password := userPassword(t)
 	host := portalHost(t)
@@ -293,17 +294,19 @@ func TestTeammatesSeeNameAndAmount(t *testing.T) {
 	})
 
 	session := portalLogin(t, host, tr, oauth, testUser, password)
-	row := regexp.MustCompile(`<th scope="row">` + two + `</th><td class="num">1 device, 20\x{00a0}GB</td>`)
+	chip := `<span class="label">Team ` + team + `</span>`
 	var body string
-	poll(t, 2*time.Minute, "My namespaces shows "+two+" with its amount", func(context.Context) (bool, string) {
+	poll(t, 2*time.Minute, "My reservations names the team of "+one, func(context.Context) (bool, string) {
 		code, _, b, err := portalDo(session, http.MethodGet, host, "/namespaces", nil)
 		body = string(b)
-		return err == nil && code == http.StatusOK && row.MatchString(body), fmt.Sprintf("status %d %v", code, err)
+		return err == nil && code == http.StatusOK && strings.Contains(body, chip), fmt.Sprintf("status %d %v", code, err)
 	})
 	if strings.Contains(body, secret) {
-		t.Errorf("My namespaces shows the name %s of a reservation in a teammate's namespace", secret)
+		t.Errorf("My reservations shows the name %s of a reservation in a teammate's namespace", secret)
 	}
-	if strings.Contains(body, `id="`+two+`"`) {
-		t.Errorf("My namespaces shows %s as a namespace of alice's", two)
+	// The name as a whole word, so another name that contains it does not
+	// count (review L4).
+	if regexp.MustCompile(`(^|[^a-z0-9-])` + regexp.QuoteMeta(two) + `($|[^a-z0-9-])`).MatchString(body) {
+		t.Errorf("My reservations shows %s, a teammate's namespace alice has no role in", two)
 	}
 }

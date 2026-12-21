@@ -6,7 +6,7 @@
 </div>
 {{with .Billing}}
 {{if .NoTeam}}
-{{template "emptystate" (emptyState 2 "No team of yours" "None of the namespaces you can use has a team, so there is no billing report for you. A cluster administrator gives a namespace its team (its team label)." "/help" "Read how to get GPU access")}}
+{{template "emptystate" (emptyState 2 "No team of yours" "None of your namespaces has a team yet. A cluster administrator adds a namespace to a team." "/help" "Read how to get GPU access")}}
 {{else}}
 {{template "billingreport" .}}
 {{end}}

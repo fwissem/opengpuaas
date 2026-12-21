@@ -357,7 +357,8 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	p := NewSizesPublisher(mgr.GetCache(), r.client, r.cfg)
 	p.newPoolsDefault = tp.NewPoolsDefault
 	p.migMode = func() inventory.Mode { return tp.Settings().MIGMode }
-	tp.migModeChanged = p.Notify
+	p.gpuStackOn = func() bool { return tp.Settings().SwitchGPUStack }
+	tp.settingChanged = p.Notify
 	demandFigures.Load().SetNotify(p.Notify)
 	p.history = r.history
 	p.nodeReader, p.recorder = r.apiReader, r.recorder
@@ -1222,12 +1223,18 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		// does not offer is refused. Cards reserved for whole-card use offer
 		// only their full size. Cards in maintenance before the request's end
 		// are left out. Whole cards need a card memory to be counted and a
-		// node that holds as many cards.
+		// node that holds as many cards. Nodes outside OpenGPUaaS leave the
+		// pool, and the claim rules their cards out.
 		opts := r.inventoryOptions()
 		if opts.FullCardOnly, opts.Maintenance, err = r.cardSettings(ctx, className); err != nil {
 			return nil, false, 0, err
 		}
 		opts.MaintenanceEnd = maintenanceEnd(ga, r.teamPublisher.Settings().DurationFromReserved, time.Now())
+		// Unreadable nodes are not "none outside" (E13): no claim on a guess,
+		// the reconcile is retried.
+		if opts.UnmanagedNodes, err = unmanagedNodes(ctx, r.apiReader); err != nil {
+			return nil, false, 0, err
+		}
 		pool, err := inventory.Read(ctx, r.client, class, DriverName(class), opts)
 		if err != nil {
 			return nil, false, 0, fmt.Errorf("read the inventory of pool %s: %w", className, err)
@@ -1262,8 +1269,12 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		case len(pool.Cards) == 0:
 			// No device published at all, so the size cannot be judged: it
 			// waits. Devices without a memory capacity make cards but no
-			// size: those fail UnknownSize below.
-			r.noDevicePublished(ga)
+			// size: those fail UnknownSize below. Every node outside
+			// OpenGPUaaS: no watch sees the label go, so look again.
+			r.noDevicePublished(ga, pool)
+			if len(pool.Unmanaged) > 0 {
+				return nil, false, noCapacityRequeue, nil
+			}
 			return nil, false, 0, nil
 		case !pool.Offers(ga.Spec.SliceSize()):
 			r.unknownSize(ga, pool)
@@ -1392,9 +1403,15 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 			heldBack = true
 			return nil, false, wait, nil
 		}
+		// A card outside OpenGPUaaS the claim cannot name would be left to
+		// the admission policy alone, which fails open: no claim.
+		if n := unnamedOutside(pool, ruledOut); n > 0 {
+			r.unnamedCardOutside(ga, className, n)
+			return nil, false, markingTooLargeRequeue, nil
+		}
 		if _, tooLarge := exclusionTooLarge(pool, ruledOut, DriverName(class), r.cfg.CardAttribute); tooLarge {
 			reserved, unhealthy := excludedCounts(pool, ruledOut)
-			r.markingTooLarge(ga, className, reserved, unhealthy, maintenanceExcluded(pool, ruledOut))
+			r.markingTooLarge(ga, className, reserved, unhealthy, maintenanceExcluded(pool, ruledOut), outsideExcluded(pool, ruledOut))
 			return nil, false, markingTooLargeRequeue, nil
 		}
 		want, preferred := r.place(ctx, ga, class, pool, want)
@@ -1671,8 +1688,15 @@ func noDeviceNowMessage(pool string, size resource.Quantity, published []string)
 // noDevicePublished holds a request whose pool publishes no device at all:
 // Pending with NoDevicePublished, one Warning event and one count when it
 // starts to wait, no claim. The slice watch requeues it (sliceAffects).
-func (r *GPUReservationReconciler) noDevicePublished(ga *v1alpha1.GPUReservation) {
+// When the pool's devices are all on nodes outside OpenGPUaaS the message
+// says so (E23); no watch sees a label change, so ensureClaim requeues it.
+func (r *GPUReservationReconciler) noDevicePublished(ga *v1alpha1.GPUReservation, pool *inventory.Pool) {
 	msg := noDevicePublishedMessage(ga.Spec.Pool)
+	if n := len(pool.Unmanaged); n > 0 {
+		msg = fmt.Sprintf("pool %s: every node of the pool is outside OpenGPUaaS (%s on nodes labelled %s=%s); "+
+			"the reservation waits until one of them is managed again, and its time runs while it waits",
+			ga.Spec.Pool, cardsText(n), v1alpha1.LabelManaged, v1alpha1.LabelManagedFalse)
+	}
 	if reservedReason(ga) != v1alpha1.ReasonNoDevicePublished {
 		r.recorder.Event(ga, corev1.EventTypeWarning, v1alpha1.ReasonNoDevicePublished, msg)
 		r.count(func() { countRejection(ga.Spec.Pool, v1alpha1.ReasonNoDevicePublished) })
@@ -1737,10 +1761,15 @@ func (r *GPUReservationReconciler) waitNoCapacity(ga *v1alpha1.GPUReservation, m
 // markingTooLarge holds back an assignment whose claim selector would have to
 // rule out more cards than fit (exclusionTooLarge): reserved cards reserved
 // for whole-card use and unhealthy unhealthy ones (excludedCounts), away
-// healthy ones in maintenance (maintenanceExcluded).
-func (r *GPUReservationReconciler) markingTooLarge(ga *v1alpha1.GPUReservation, pool string, reserved, unhealthy, away int) {
+// healthy ones in maintenance (maintenanceExcluded), outside those of nodes
+// outside OpenGPUaaS (outsideExcluded).
+func (r *GPUReservationReconciler) markingTooLarge(ga *v1alpha1.GPUReservation, pool string, reserved, unhealthy, away, outside int) {
 	msg := fmt.Sprintf("the whole-card marking of pool %s names too many cards (%d) for one claim selector; reduce the list", pool, reserved)
 	switch {
+	case outside > 0:
+		msg = fmt.Sprintf("pool %s has too many cards to rule out in one claim selector: %d reserved for whole-card use, %d unhealthy, "+
+			"%d in maintenance and %d on nodes outside OpenGPUaaS; shorten the whole-card list, have the unhealthy cards repaired, "+
+			"clear maintenance entries or return nodes to OpenGPUaaS", pool, reserved, unhealthy, away, outside)
 	case away > 0:
 		msg = fmt.Sprintf("pool %s has too many cards to rule out in one claim selector: %d reserved for whole-card use, %d unhealthy and %d in maintenance; "+
 			"shorten the whole-card list, have the unhealthy cards repaired or clear maintenance entries", pool, reserved, unhealthy, away)
@@ -1754,6 +1783,29 @@ func (r *GPUReservationReconciler) markingTooLarge(ga *v1alpha1.GPUReservation, 
 		r.count(func() { countRejection(ga.Spec.Pool, v1alpha1.ReasonMarkingTooLarge) })
 	}
 	r.setPending(ga, v1alpha1.ReasonMarkingTooLarge, msg)
+}
+
+// unnamedCardOutside holds back an assignment whose claim could not rule out
+// n cards of nodes outside OpenGPUaaS that lack the card attribute
+// (unnamedOutside): Pending with UnmanagedCardUnnamed, one Warning event and
+// one count when it starts to wait, no claim.
+func (r *GPUReservationReconciler) unnamedCardOutside(ga *v1alpha1.GPUReservation, pool string, n int) {
+	msg := fmt.Sprintf("pool %s: %s on nodes outside OpenGPUaaS cannot be ruled out of a new claim, since their devices do not all carry "+
+		"the card attribute %q; no new reservation is placed on this pool until those nodes are back in OpenGPUaaS or their driver "+
+		"publishes the attribute. Reservations already running are not affected.", pool, cardsText(n), r.cfg.CardAttribute)
+	if reservedReason(ga) != v1alpha1.ReasonUnmanagedCardUnnamed {
+		r.recorder.Event(ga, corev1.EventTypeWarning, v1alpha1.ReasonUnmanagedCardUnnamed, msg)
+		r.count(func() { countRejection(ga.Spec.Pool, v1alpha1.ReasonUnmanagedCardUnnamed) })
+	}
+	r.setPending(ga, v1alpha1.ReasonUnmanagedCardUnnamed, msg)
+}
+
+// cardsText is "1 card" or "<n> cards".
+func cardsText(n int) string {
+	if n == 1 {
+		return "1 card"
+	}
+	return fmt.Sprintf("%d cards", n)
 }
 
 // verifyClaim checks that an existing claim, not yet reserved by the
@@ -1776,9 +1828,10 @@ func (r *GPUReservationReconciler) verifyClaim(ctx context.Context, ga *v1alpha1
 	}
 	// Not allocated yet: if the whole-card marking changed since the claim
 	// was made so that it could now land on a reserved card, or a card it may
-	// land on turned unhealthy or went into maintenance before the request's
-	// end, make it again. Whole cards are ruled out by health and maintenance
-	// only (the marking does not apply to them).
+	// land on turned unhealthy, went into maintenance before the request's
+	// end or is on a node that left OpenGPUaaS, make it again. Whole cards are
+	// ruled out by health, maintenance and node only (the marking does not
+	// apply to them).
 	size := ga.Spec.SliceSize()
 	if _, whole := ga.Spec.WholeCards(); whole {
 		size = recordedCardMemory(claim)
@@ -1790,9 +1843,12 @@ func (r *GPUReservationReconciler) verifyClaim(ctx context.Context, ga *v1alpha1
 	opts := r.inventoryOptions()
 	opts.FullCardOnly, opts.Maintenance, opts.MaintenanceEnd = reserved, maint,
 		maintenanceEnd(ga, r.teamPublisher.Settings().DurationFromReserved, time.Now())
+	if opts.UnmanagedNodes, err = unmanagedNodes(ctx, r.apiReader); err != nil {
+		return false, 0, err
+	}
 	pool, err := inventory.Read(ctx, r.client, class, DriverName(class), opts)
 	switch {
-	case err != nil && len(reserved) == 0 && len(maint) == 0:
+	case err != nil && len(reserved) == 0 && len(maint) == 0 && len(opts.UnmanagedNodes) == 0:
 		// Without a marking or maintenance only health could rule a card
 		// out, and nothing is known while the driver republishes: keep the
 		// claim, as before.
@@ -1821,13 +1877,18 @@ func (r *GPUReservationReconciler) recreateClaim(ctx context.Context, ga *v1alph
 	case err != nil && !apierrors.IsNotFound(err):
 		return fmt.Errorf("delete claim %s to make it again: %w", claim.Name, err)
 	}
+	msg := fmt.Sprintf("claim %s is made again: %s", claim.Name, why)
+	if err == nil {
+		logf.FromContext(ctx).Info("claim deleted to be made again under the whole-card marking and card health", "claim", claim.Name,
+			"namespace", claim.Namespace, "reason", why)
+		// Sent at once, only by the reconcile that deleted the claim: the
+		// retry after a failed status write or pod removal makes the claim
+		// again but would not record this; one that finds it gone did nothing.
+		r.actionEvent(ga, corev1.EventTypeNormal, eventClaimRecreated, "%s", msg)
+	}
 	if _, err := r.removeAllocationPod(ctx, ga); err != nil {
 		return err
 	}
-	msg := fmt.Sprintf("claim %s is made again: %s", claim.Name, why)
-	logf.FromContext(ctx).Info("claim deleted to be made again under the whole-card marking and card health", "claim", claim.Name,
-		"namespace", claim.Namespace, "reason", why)
-	r.recorder.Event(ga, corev1.EventTypeNormal, eventClaimRecreated, msg)
 	r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, msg)
 	return nil
 }

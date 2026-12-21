@@ -28,12 +28,61 @@ var (
 	adminGuide = sync.OnceValue(func() *guide { return embeddedGuide("admin-guide.md", "guide") })
 )
 
+type guideTopic struct{ Path, Title string }
+
+// Only these embedded pages become routes. No request path enters a file lookup.
+var userTopics = sync.OnceValue(func() map[string]*guide {
+	return guidePagesFor(routeHelp, "user", "help", userGuide(), strings.Fields("getting-started reserve-a-gpu use-it-in-your-pod extend-or-renew release waiting-list quotas-and-costs idle-release faq-and-troubleshooting"))
+})
+var adminTopics = sync.OnceValue(func() map[string]*guide {
+	return guidePagesFor(routeAdminGuide, "admin", "guide", adminGuide(), strings.Fields("pools-and-sizes teams settings health-and-cards operations reference"))
+})
+
+func guidePagesFor(root, folder, prefix string, full *guide, slugs []string) map[string]*guide {
+	pages := map[string]*guide{}
+	topics := make([]guideTopic, len(slugs))
+	for i, slug := range slugs {
+		path := root + "/" + slug
+		page := embeddedGuide(folder+"/"+slug+".md", prefix)
+		topics[i] = guideTopic{Path: path, Title: page.Title}
+		page.Path = path
+		page.Root = root
+		page.Topics = topics
+		if i > 0 {
+			page.Previous = &topics[i-1]
+		}
+		if i+1 < len(topics) {
+			page.Next = &topics[i+1]
+		}
+		pages[path] = page
+	}
+	complete := *full
+	complete.Topics = topics
+	complete.Root = root
+	complete.Path = root
+	pages[root] = &complete
+	return pages
+}
+
 func embeddedGuide(name, prefix string) *guide {
 	src, err := fs.ReadFile(ui.Docs(), name)
 	if err != nil {
 		panic(err) // the file is embedded
 	}
-	g := renderGuide(string(src), prefix)
+	text := string(src)
+	if strings.Contains(name, "/") {
+		// Source topics link up to sibling manuals. The renderer only accepts known guides.
+		lines := strings.Split(text, "\n")
+		for i, line := range lines {
+			if strings.HasPrefix(line, "<!-- part ") {
+				lines[i] = ""
+				continue
+			}
+			lines[i] = strings.ReplaceAll(line, "](../", "](")
+		}
+		text = strings.Join(lines, "\n")
+	}
+	g := renderGuide(text, prefix)
 	return &g
 }
 
@@ -73,7 +122,7 @@ func (s *Server) handleHelpPage(w http.ResponseWriter, r *http.Request) {
 		s.log.Warn("admin check failed", "user", id.User, "error", err)
 	}
 	docs, _ := ParseDocsURL(s.cfg.DocsURL)
-	s.render(w, r, "help", pageData{User: id.User, Admin: admin, Active: "help", Help: &helpPage{DocsURL: docs}, Guide: userGuide()})
+	s.render(w, r, "help", pageData{User: id.User, Admin: admin, Active: "help", Help: &helpPage{DocsURL: docs}, Guide: userTopics()[r.URL.Path]})
 }
 
 // handleAdminGuidePage is GET /admin/guide (route has checked the
@@ -84,6 +133,6 @@ func (s *Server) handleAdminGuidePage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	data.Guide = adminGuide()
+	data.Guide = adminTopics()[r.URL.Path]
 	s.render(w, r, "admin_guide", data)
 }

@@ -21,7 +21,7 @@ import (
 const pastNamespaceCap = 20
 
 // pastRow is a reservation that ended, from its billing record: the history
-// of My namespaces and of the Admin view's Past reservations. It reaches back
+// of My reservations and of the Admin view's Past reservations. It reaches back
 // as far as the billing retention and only to reservations that were held.
 type pastRow struct {
 	// Team is the team billed at its end (recordTeam).
@@ -107,7 +107,7 @@ func pastRows(cat *pools.Catalog, months ...[]billing.Record) []pastRow {
 	return rows
 }
 
-// namespacePast is the Past reservations of a namespace on My namespaces.
+// namespacePast is the Past reservations of a namespace on My reservations.
 type namespacePast struct {
 	Rows    []pastRow
 	Problem string
@@ -149,7 +149,7 @@ func (s *Server) addPast(ctx context.Context, views []NamespaceView, cat *pools.
 	nsTeams := map[string]string{}
 	metas, err := s.namespaces.TeamNamespaces(ctx, keys)
 	if err != nil {
-		s.log.Error("listing the namespaces failed; My namespaces shows no past reservation", "error", err)
+		s.log.Error("listing the namespaces failed; My reservations shows no past reservation", "error", err)
 	} else {
 		snap := teams.Resolve(keys, metas)
 		for _, v := range views {
@@ -166,7 +166,7 @@ func (s *Server) addPast(ctx context.Context, views []NamespaceView, cat *pools.
 			last, err = s.monthRecords(ctx, cur.Prev())
 		}
 		if err != nil {
-			s.log.Error("reading the billing records failed; My namespaces shows no past reservation", "error", err)
+			s.log.Error("reading the billing records failed; My reservations shows no past reservation", "error", err)
 		}
 		byNS = pastByNamespace(cat, nsTeams, this, last)
 	}

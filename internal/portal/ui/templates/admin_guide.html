@@ -1,9 +1,12 @@
-{{define "title"}}Guide - OpenGPUaaS{{end}}
+{{define "title"}}{{if eq .Guide.Root .Guide.Path}}Guide{{else}}{{.Guide.Title}}{{end}} - OpenGPUaaS{{end}}
 {{define "content"}}
 <div class="page-header">
-  <h1>Guide</h1>
-  <p class="muted">{{.Guide.Title}}: how the platform works and how to work with it. The same text is <code>docs/admin-guide.md</code> of the release.</p>
+  <h1>{{if eq .Guide.Root .Guide.Path}}Guide{{else}}{{.Guide.Title}}{{end}}</h1>
+  <p class="muted">{{.Guide.Title}} / How to manage the platform. This guide matches <code>docs/admin-guide.md</code> for this release.</p>
 </div>
+<div class="guide-layout">
+{{template "guide-topics" .Guide}}
+<div>
 <section class="card guide">
   {{with .Guide.Contents}}<nav class="toc" aria-label="Contents of the guide">
     <h2 class="toc-title">Contents</h2>
@@ -13,4 +16,7 @@
   </nav>{{end}}
 {{.Guide.Body}}
 </section>
+{{template "guide-links" .Guide}}
+</div>
+</div>
 {{end}}

@@ -39,11 +39,12 @@ func restarts(p *corev1.Pod) int32 {
 	return n
 }
 
-// keepsRunning checks, until until, that pod runs on unchanged (same UID,
-// not terminating, no restart) and is the only pod with labels.
+// keepsRunning checks, until until (a cluster time) on the cluster's clock,
+// that pod runs on unchanged (same UID, not terminating, no restart) and is
+// the only pod with labels.
 func keepsRunning(t *testing.T, pod corev1.Pod, labels map[string]string, until time.Time) {
 	t.Helper()
-	for time.Now().Before(until) {
+	for clusterNow(t).Before(until) {
 		checkRunning(t, pod, labels)
 		time.Sleep(pollInterval)
 	}
@@ -124,8 +125,10 @@ func endedReuse(t *testing.T, prefix string, end endReservation) {
 	stop, freed := end(t, old)
 	// Checked at once, for the time left before the stop date (an expiry's
 	// is 20 s); past it, the pod may only have been stopped at the stop
-	// date or later, never restarted.
-	if time.Now().Before(stop) {
+	// date or later, never restarted. The stop date is the controller's
+	// clock, compared with the API server's (to the second, so a second is
+	// added): running is expected only while surely before it.
+	if clusterNow(t).Add(time.Second).Before(stop) {
 		checkRunning(t, first, labels)
 	} else {
 		var p corev1.Pod
@@ -146,7 +149,7 @@ func endedReuse(t *testing.T, prefix string, end endReservation) {
 	}
 	// While the old reservation exists every attempt is refused: a floor of
 	// 30 s covers a ReplicaSet backoff on a slow cluster.
-	waitForFailedCreate(t, nsA, labels, old.Name, max(30*time.Second, min(time.Minute, time.Until(freed)-20*time.Second)))
+	waitForFailedCreate(t, nsA, labels, old.Name, max(30*time.Second, min(time.Minute, untilCluster(t, freed)-20*time.Second)))
 
 	// The controller's own work goes on in the namespace while the old
 	// reservation has ended: a reservation made then (on the first pool) is
@@ -167,25 +170,25 @@ func endedReuse(t *testing.T, prefix string, end endReservation) {
 		deleteAssignment(t, ga)
 		meanwhileDone = true
 	}
-	if time.Until(stop) > 45*time.Second {
-		meanwhile(time.Until(stop) - 10*time.Second)
+	if left := untilCluster(t, stop); left > 45*time.Second {
+		meanwhile(left - 10*time.Second)
 	}
 
 	keepsRunning(t, first, labels, stop.Add(-3*time.Second))
-	poll(t, time.Until(stop)+time.Minute, "the Deployment's pod stopped at the stop date", func(ctx context.Context) (bool, string) {
+	poll(t, untilCluster(t, stop)+time.Minute, "the Deployment's pod stopped at the stop date", func(ctx context.Context) (bool, string) {
 		var p corev1.Pod
 		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(&first), &p)
 		return apierrors.IsNotFound(err) || (err == nil && p.DeletionTimestamp != nil), fmt.Sprint(err)
 	})
-	switch {
+	switch left := untilCluster(t, freed); {
 	case meanwhileDone:
-	case time.Until(freed) < 20*time.Second:
+	case left < 20*time.Second:
 		// The release scenario and the envtest cover it.
 		t.Logf("no time left before the deletion date %s for a reservation made meanwhile; not checked here", freed)
 	default:
-		meanwhile(time.Until(freed) - 5*time.Second)
+		meanwhile(left - 5*time.Second)
 	}
-	if left := time.Until(freed); left > 10*time.Second {
+	if left := untilCluster(t, freed); left > 10*time.Second {
 		// An expiry keeps the slice, counted, until the deletion date.
 		if v := metricValue(scrape, namespaceQuotaUsed, used); v <= 0 {
 			t.Errorf("quota usage %v %s before the deletion date, want still counted", v, left)
@@ -194,7 +197,7 @@ func endedReuse(t *testing.T, prefix string, end endReservation) {
 	// Until the old reservation is gone, the Deployment makes no pod; after
 	// it, a pod it makes is admitted and waits for the missing claim.
 	var freedAt time.Time
-	poll(t, time.Until(freed)+3*time.Minute, "the old claim and reservation gone, no pod made meanwhile", func(ctx context.Context) (bool, string) {
+	poll(t, untilCluster(t, freed)+3*time.Minute, "the old claim and reservation gone, no pod made meanwhile", func(ctx context.Context) (bool, string) {
 		var pods corev1.PodList
 		if err := k8sClient.List(ctx, &pods, client.InNamespace(nsA), client.MatchingLabels(labels)); err != nil {
 			return false, err.Error()

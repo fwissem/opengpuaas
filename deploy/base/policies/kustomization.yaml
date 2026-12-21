@@ -10,7 +10,15 @@
 # through when there is none. A fourth, gpureservation-ended-claim, reads the
 # GPUReservation objects of a pod's namespace and matches pod creations: it
 # fails open (failurePolicy Ignore), so it can refuse only a pod that names
-# the claim of an ended reservation. The other policies
+# the claim of an ended reservation. A fifth, unmanaged-node-claims, reads
+# the Nodes labelled opengpuaas.io/managed=false and judges only the
+# allocation of a claim the controller labelled: with no such node it lets
+# everything through, and it never sees another object. Two take no
+# parameters and match Node updates only: gpu-stack-node-writes fences the
+# controller's node writes (the GPU stack switch, decision 90), and
+# managed-label-protection judges only an update that changes the label
+# opengpuaas.io/managed; a third, managed-node-delete-protection, takes no
+# parameters and judges only the deletion of a Node carrying that label. The other policies
 # that match pods, claims and ConfigMaps cluster-wide take no parameters: a
 # missing ConfigMap or a mistyped key, with failurePolicy Fail, would block
 # every pod or claim write in the cluster. Their settings are literal CEL
@@ -46,3 +54,7 @@ resources:
   - controller-restrictions-assignments.yaml
   - controller-restrictions-quotas.yaml
   - namespace-label-fence.yaml
+  - unmanaged-node-claims.yaml
+  - gpu-stack-node-writes.yaml
+  - managed-label-protection.yaml
+  - managed-node-delete-protection.yaml

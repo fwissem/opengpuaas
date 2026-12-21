@@ -9,7 +9,7 @@
 {{if and .NS .NS.Move}}{{with .NS.Move}}
 <section class="card">
   <h2>Move namespace {{.Namespace}} to team {{.Team}}?</h2>
-  <div class="alert alert-warning" role="alert">This moves {{.HeldText}} from team {{if .From}}{{.From}}{{else}}none{{end}} to team {{.Team}}. Nothing running is stopped: the reservations keep running to their end and are flagged as moved, and they cannot be renewed while the namespace is not in the team they started in.{{if .Waiting}} A waiting request is not placed in the new team: it waits until the namespace is back in its team, and its user requests again.{{end}}</div>
+  <div class="alert alert-warning" role="alert">Move namespace {{.Namespace}} from {{if .From}}{{.From}}{{else}}none{{end}} to {{.Team}}. Affected requests and reservations / {{.HeldText}}. Running reservations keep their end dates and are marked as moved. Renewal requires the namespace to return to its original team.{{if .Waiting}} Waiting requests do not transfer. Return the namespace to its original team and request again.{{end}}</div>
   <form method="post" action="/admin/namespaces/{{.Namespace}}" class="form">
     <input type="hidden" name="{{$field}}" value="{{$csrf}}">
     <input type="hidden" name="resourceVersion" value="{{.Version}}">
@@ -69,7 +69,7 @@
         <td class="nowrap">{{if .Level}}{{.Level}}{{else}}<span class="label label-red">No level</span>{{end}}</td>
         <td class="num">{{.Held}}</td>
         <td colspan="3">
-          {{if not .Writable}}<p class="muted" id="ro-{{.Name}}">Team, level and Save are off: your account may not change this namespace; ask a cluster administrator.</p>{{end}}
+          {{if not .Writable}}<p class="muted" id="ro-{{.Name}}">You cannot change this namespace. Ask a cluster administrator.</p>{{end}}
           <form method="post" action="/admin/namespaces/{{.Name}}" class="inline-form">
             <input type="hidden" name="{{$field}}" value="{{$csrf}}">
             <input type="hidden" name="resourceVersion" value="{{.Version}}">

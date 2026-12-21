@@ -1,0 +1,92 @@
+# Pools and sizes
+
+<!-- part 5 -->
+## How the platform works
+
+### Pools, cards and slices
+
+- A **card** is one GPU in a node of the cluster.
+- A **pool** groups every card of one model, whatever node it is on. Users choose a pool, never a node or a card.
+- A **slice** is a part of a card with its own memory, cut by the card's MIG feature (for example 10 GB or 20 GB). Users reserve a slice of a size the pool offers, or, in a pool of cards without MIG, one or more whole cards on one node.
+- The sizes come only from what the GPU driver publishes for the cards. The platform never computes a size or a fit from free memory.
+
+### Static MIG and Dynamic MIG
+
+- **Static MIG** is the default. Each card is cut into a fixed layout of slices outside the product (the administrator's MIG tooling, then a restart of the driver's plugin). A pool offers exactly the sizes that are cut. A slice is free when no reservation holds it. When no slice of the size asked for is free, the user reads "Pool X is full, contact the administrator." with the place on the waiting list
+- **Dynamic MIG**, where the driver cuts slices on demand, is a Technology Preview, not for production.
+- One mode applies to the whole cluster. A cluster administrator switches it from the **Settings** page and changes the driver to match; see [Change the MIG mode](../admin-guide.md#change-the-mig-mode).
+- The Pools page shows each pool's detected mode and each card's fixed layout, slice by slice. When the cards publish another mode than the one set, the pool shows a mode mismatch and new reservations there wait; nothing running is touched.
+
+<!-- part 241 tight -->
+## Pools and sizes
+
+A pool groups every card of one model in the cluster, whatever node it is on. A pool is a `DeviceClass` that selects one product name. Cards with the same model but different memory are different pools.
+
+- The pools are listed in `--pools` of the controller and of the portal (the same comma-separated DeviceClass names) and in the allowlists of the write-protection policies. A `GPUReservation` naming another pool is refused with "pool X is not offered" and the list of pools.
+- The controller creates the `GPUPool` object of each pool. The portal changes its settings on the Pools page and never creates or deletes one.
+- **Adding a pool.** The Pools page lists, under "Card models without a pool", the card models the driver publishes that no pool selects. The portal creates no DeviceClass: a cluster administrator applies the DeviceClass, the `--pools` of the controller and the portal and the allowlists of the write-protection policies together, so that the new pool is protected from its first second (see the install guide).
+- **Removing a pool.** First release its reservations, or let them end: once the write-protection policies no longer list the pool, a namespace editor could change its remaining claims. Then remove the pool from the DeviceClasses and from the lists above together, and run the preflight.
+- Every DeviceClass of the GPU driver must be a pool, a protected class (see "Protected classes"), or be disabled in the driver's installation: the write protection covers only the pools and the protected classes. The controller logs a warning at start for a class that selects a pool driver's devices without being either.
+- Device attributes: `--product-attribute` (default `productName`, recorded in `status.model`), `--card-attribute` (default `parentUUID`, recorded in `status.card`), and for static MIG `--type-attribute` (default `type`: `gpu` for a whole card, `mig` for a slice) and `--parent-attribute` (default `parentUUID`, the card of a slice). The controller and the portal take the same values.
+- **Driver and CUDA versions come from the driver.** Each device's `--driver-version-attribute` (default `driverVersion`) and `--cuda-version-attribute` (default `cudaDriverVersion`), the NVIDIA DRA driver's names, give one value per pool, or "mixed" with the list, in `status.driverVersion` and `status.cudaVersion` of its `GPUPool` and on Free GPUs and Pools; never typed by hand, never used for placement. The controller and the portal take the same values; on an operator install set them in `OpenGPUaaS.spec.attributes.driverVersion` and `.cudaVersion`.
+- **Sizes are never configured.** The controller reads each pool's devices from the driver's `ResourceSlice` objects and writes the sizes the pool offers, smallest first, into the status of its `GPUPool`. It refreshes them when the slices change (at most every 2 seconds) and at least every 10 minutes. Admission refuses a size the pool does not offer, naming the sizes and the nearest larger one.
+
+## Protected classes
+
+Some DeviceClasses belong to the driver or its operator and come back when deleted: the GPU Operator's `gpu.nvidia.com`, `mig.nvidia.com` and `vfio.gpu.nvidia.com`. Each selects every device of one type, all card models together, so none can be a pool (a pool selects one product name). List them as **protected**:
+
+- `OpenGPUaaS.spec.protectedDeviceClasses` with the operator; with Kustomize, the parameter ConfigMap's `protectedDeviceClasses` key and the `protectedDeviceClasses` literal of `gpu-claim-write-protection`, `gpu-claim-template-write-protection` and `gpu-extended-resource-protection` (`deploy/overlays/nvidia-example`). The preflight compares the four (check 15).
+- No user can claim through a protected class: a claim, a claim template or a pod asking it as an extended resource is refused as for a pool. The controller cannot claim through it either, and no page offers it: the Pools page proposes the per-model class instead. A class cannot be both a pool and protected.
+- One exception: a claim or template whose every request asks admin access (`adminAccess: true`), with no device configuration and no constraint, passes for a protected class, so that the GPU Operator's DCGM exporter and validator keep their claims. A pool never has this exception. The GPU Operator re-applies its templates `nvidia-dcgm-exporter-admin` and `nvidia-dra-validator-gpu` (admin access on `gpu.nvidia.com`) at every reconcile: their shape was confirmed on a real cluster, their admission with the class protected is shown by the tests, and the lab re-check with the class protected is pending (real-gpu-test.md, "The GPU Operator's templates after the install").
+- **`gpu.nvidia.com` must be protected, never a pool.** As a pool, every re-apply of those templates is refused and the GPU Operator's `GPUCluster` stops reconciling (`ReconcileFailed`). Listing `mig.nvidia.com` as a pool with `gpu.nvidia.com` and `vfio.gpu.nvidia.com` protected works as an interim shape; one pool per card model is the target (below).
+- Admin-access claims take no device: the DCGM exporter's claim on every GPU does not make a pool look full.
+- **What admin access gives.** Kubernetes allows it only in namespaces labelled `resource.kubernetes.io/admin-access`. There, whoever may create claims, claim templates or pods can claim admin access to every device of a protected class, the GPUs other teams hold included, with no reservation: run work on them, fill their memory so that the holder's job runs out of it, and see the other team's processes, memory and utilisation. Keep the label to the GPU Operator's namespace, and the right to create pods and claims there to cluster administrators. The preflight lists the labelled namespaces (check 21), fails on a project request template that sets the label (check 16), and an identity you acknowledge as a namespace writer (`PREFLIGHT_ACKNOWLEDGED_NAMESPACE_WRITERS`) is thereby trusted with admin access too.
+- What it does not cover: a pod that uses a claim template written before the install. The preflight lists every template and claim of a pool or protected class that is not OpenGPUaaS's (check 20); delete those no platform component needs. A class the driver adds in a later version is reported (preflight, the operator's `PoolsAvailable` condition, the controller's start-up warning) but not covered until you list it.
+- **Removing a stuck claim, template or allocation pod (break-glass).** A claim or template of a pool or protected class, and the controller's allocation pod, are refused to everyone but the controller, cluster administrators included. Whoever may `update` the policy that guards it (`gpu-claim-write-protection` for claims, `gpu-claim-template-write-protection` for templates, `allocation-pod-write-protection` for allocation pods; for example `oc auth can-i update validatingadmissionpolicies.admissionregistration.k8s.io/gpu-claim-write-protection`), which the `cluster-admin` role may (a restricted administrator role may not), can delete a claim or template and remove its finalizers, and delete an allocation pod (`oc -n <namespace> delete pod <name> --force` for one stuck on a dead node). Prefer `oc -n <namespace> delete resourceclaim <name>` (or `resourceclaimtemplate`): the resource-claim controller removes the claim's finalizer once no pod uses it. Remove a stuck finalizer by hand (`oc -n <namespace> patch resourceclaim <name> --type merge -p '{"metadata":{"finalizers":null}}'`) only when the claim's `status.reservedFor` is empty; otherwise delete the pods that use it first. The patch also removes Kubernetes' delete protection: on a claim a running pod still uses, the claim disappears while the pod holds the device, the scheduler sees the device free and may give it to another team. Creating a claim, a template or an allocation pod stays refused, and so does any other change to a claim or template (a label, an annotation or an owner reference, by `oc label`, `oc apply` or a GitOps sync): without its owner reference or project label the controller could no longer release it. A claim that has already lost them (a sync made before this rule, or while a binding was off) is not repaired in place: delete it, delete the pods it lists in `status.reservedFor`, then remove its finalizer as above (only the reservation's own entry is left then, which nobody else removes); or, as the holder of the break-glass, relax the policy for the time of the repair. That right, `update` on these admission policies, is now the break-glass: keep it with cluster administrators, as preflight check 16 assumes (it does not report who holds it; whoever does could disable the policies anyway).
+- **Removing a protected class.** Delete or disable its DeviceClass first. While it exists and could select a pool driver's devices, the operator keeps it in the policies and holds the change (`PoolsAvailable` false, "the protected classes X are being removed"); a class pinned to another driver leaves the policies once the change completes. A newly listed class is applied at once, even while the install is held for another reason.
+
+**From the NVIDIA classes as pools to per-model pools.** An install that made the GPU Operator's classes its pools (one pool `mig.nvidia.com` mixes the slices of every model) moves to one pool per model:
+
+1. Release the reservations on the old pools (`mig.nvidia.com`), or let them end.
+2. Create one DeviceClass per card model: Admin > Pools hands out the manifest under "Card models without a pool".
+3. In one apply, set the pools to the per-model classes and the protected classes to `gpu.nvidia.com,mig.nvidia.com,vfio.gpu.nvidia.com` (operator: `spec.pools` and `spec.protectedDeviceClasses`; Kustomize: every place of both lists), then run the preflight.
+
+The old `GPUPool` objects stay, with `Listed` false; billing records keep the old pool name.
+
+## Whole-card marking
+
+An administrator can reserve cards of a Sliced pool for whole-card use: on the Admin Pools page, tick the cards under "Cards reserved for whole-card use" and save. The page writes the pool's `GPUPool`; with `oc` it is the same field:
+
+```yaml
+spec:
+  wholeCardOnlyCards: [GPU-B-1, GPU-B-2]   # values of the card attribute, at most 64
+```
+
+A marked card offers only its full-card size. It is excluded from the inventory's free counts for smaller sizes, is never a candidate for them, and the `any` alternative of a claim excludes it explicitly so that the scheduler cannot fall back onto it. A request of the full-card size prefers marked cards. Values that match no card are ignored (the page shows them as "not found in the pool" so that they can be unticked).
+
+- Portal administrators and cluster administrators write the field; the change is in the pool's trail. The controller and the portal read it. The controller reads it at once (the `GPUPool` change requeues the pool's reservations); no rollout is needed. A pool in whole-card mode holds none. The old `fullCardOnly.<pool>` keys of the policy parameters are no longer read: a controller that finds one logs an error and records the event `OldWholeCardKey` on the pool's `GPUPool`.
+- A claim that is already allocated is never recreated because the marking changed. A claim still waiting for the scheduler that could now land on a newly marked card is deleted and made again with the current exclusion (event `ClaimRecreated`).
+- A marking that names too many cards for one claim selector is refused: reason `MarkingTooLarge`, event `MarkingTooLarge`, retried every 60 seconds. Shorten the list.
+- The metric `opengpuaas_full_card_only_cards` shows how many marked cards each pool has.
+
+## Packing and position preference
+
+The position preference is **experimental**: off in the base, and its effect on placement cannot be observed on the simulated driver (only the ordering and the fallback are; see the caveat below). Packing itself is on by default and verified end to end.
+
+Settings (controller arguments; defaults in the flag table):
+
+| Setting | Default | Effect |
+|---|---|---|
+| `--packing` | `least-remaining` | Among the cards that can take a request, the claim prefers the one with the least remaining capacity, then any card. `none` leaves the card to the scheduler. |
+| `--position-attribute` | empty (the base sets `partition`) | The device attribute giving a device's position on its card. Empty: no position preference. |
+| `--position-preference` | on when `--position-attribute` is set, otherwise off (the base sets `false`) | A packed claim first prefers, on its preferred card, the free device that leaves the most larger shapes available, then the lowest position. |
+
+Packing is expressed in the claim as an ordered list of alternatives (`position`, `preferred`, `any`). An allocation result names the one used, such as `gpu/preferred`; a result on another card than preferred records the Normal event `PlacementFallback`, and a miss of the position records `PositionFallback`.
+
+Caveat for real GPUs: the position rule is proven on a synthetic overlapping model in unit tests and verified on the simulated driver, whose partitions do not overlap, so only the ordering and the fallback are observable there. Keep `--position-preference` off on real GPUs until the NVIDIA driver's position attribute and the rule have been verified on overlapping MIG placements (see [Re-check on real GPUs](../real-gpu-test.md#7-re-check-on-real-gpus)).
+
+In Static MIG nothing is packed: a slice is a fixed device, and the claim asks for exactly one free slice of the size.
+
+## One placement at a time per pool
+
+`--serialize-per-pool` (default true): a reservation whose claim exists but is not yet reserved holds its pool; later requests of the same pool wait with reason `Queued` (and event `Queued`, with their position; the message names the reservation ahead only when it is in the reader's own namespace; one in another namespace of the same team is "a reservation of namespace <ns> of your team", any other "a reservation of another team", so a team never reads another team's namespace or reservation names; you see the reservation ahead with `oc get gpureservations -A` or on the Admin Reservations page, and the controller log names one that holds the pool too long) in creation order, so each placement sees the previous one. Different pools are independent. A reservation stops holding the pool when its allocation pod is unschedulable or refused, or after `--serialize-timeout` (default 5m), so a pool is never blocked for good. With the setting off, requests are placed at once.

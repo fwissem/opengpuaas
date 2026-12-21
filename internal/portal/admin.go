@@ -102,7 +102,11 @@ type phaseOption struct{ Value, Label string }
 func adminPhaseOptions() []phaseOption {
 	out := make([]phaseOption, len(adminPhases))
 	for i, ph := range adminPhases {
-		word, _, _ := statusChip(v1alpha1.GPUReservationPhase(ph), ph == string(v1alpha1.PhaseExpired), false)
+		word, _, _ := statusChip(v1alpha1.GPUReservationPhase(ph), "", ph == string(v1alpha1.PhaseExpired), false)
+		if ph == string(v1alpha1.PhaseFailed) {
+			// The filter knows no reason; its rows read Refused or Failed (review L1).
+			word = statusRefused + " or " + strings.ToLower(statusFailed)
+		}
 		out[i] = phaseOption{Value: ph, Label: word}
 	}
 	return out
@@ -252,6 +256,7 @@ type adminAssignmentsPage struct {
 	// Sort ("" for none, a leading "-" when reversed).
 	Assignments []reservationRow
 	Sort        string
+	SortLabel   string
 	// Total is the number of assignments before the filters, Matching the
 	// number that match them; Capped tells that rows were left out.
 	Total, Matching int
@@ -287,7 +292,7 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 		TableCap: adminTableCap, EventsRead: eventPageSize, HistorySeconds: int(historyCacheTTL.Seconds())}
 	if ns := q.Get(queryNamespace); ns != "" {
 		if len(validation.IsDNS1123Label(ns)) > 0 {
-			page.Problem = "The namespace filter is not a namespace name; it is ignored."
+			page.Problem = "Invalid namespace name. Namespace filter ignored."
 		} else {
 			page.Namespace = ns
 		}
@@ -296,7 +301,7 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 		if slices.Contains(adminPhases, ph) {
 			page.Phase = ph
 		} else {
-			page.Problem = "The phase filter is not a phase; it is ignored."
+			page.Problem = "Invalid phase. Phase filter ignored."
 		}
 	}
 	column, desc, serr := parseSort(q.Get(querySort))
@@ -306,6 +311,13 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 		page.Problem = strings.TrimSpace(page.Problem + " The sort is not a column; it is ignored.")
 	default:
 		page.Sort = q.Get(querySort)
+		page.SortLabel = map[string]string{
+			sortPeak: "Peak / reserved", sortUse: "GPU use", sortActivity: "Last activity",
+			sortState: "State", sortSuggested: "Suggested size",
+		}[column]
+		if desc {
+			page.SortLabel += " (descending)"
+		}
 	}
 	var list v1alpha1.GPUReservationList
 	if err := s.kube.List(ctx, &list); err != nil {
@@ -360,9 +372,10 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 		cat = inv.catalog
 	}
 	now := s.now()
+	titles := poolTitles(cat)
 	for _, a := range matching {
 		info := infos[a.Namespace]
-		v := s.assignmentView(a, true, info.level, info.timed, now, cat)
+		v := s.assignmentView(a, true, info.timed, now, cat)
 		// An assignment that lost its team access cannot be renewed
 		// (assignmentView); the reason names the namespace's team now.
 		v.CanMakeLifetime = switchable(a, now)
@@ -371,7 +384,7 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 			v.AccessReason = meta.FindStatusCondition(a.Status.Conditions, v1alpha1.ConditionTeamAccess).Reason
 		}
 		// The panel shows the end date once, as a <time>: the sentences
-		// shared with My namespaces say "its end date" here.
+		// shared with My reservations say "its end date" here.
 		v.Notice, v.ChipNote = withoutDate(v.Notice, v.ExpiresText), withoutDate(v.ChipNote, v.ExpiresText)
 		for i := range v.Holds {
 			v.Holds[i] = withoutDate(v.Holds[i], v.ExpiresText)
@@ -380,10 +393,14 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 		v.MaintenanceHold = withoutDate(v.MaintenanceHold, v.ExpiresText)
 		v.Holds = slices.DeleteFunc(v.Holds, func(h string) bool { return h != "" && h == v.MaintenanceHold })
 		row := reservationRow{AssignmentView: v, PoolSlice: poolSlice(a, v.PoolTitle, v.WholeCard), Decide: waitingDecision(a, now)}
+		row.HoldsDevice = holdsDevice(a)
 		row.Problem, row.ProblemText = adminProblem(a, &v)
-		if row.Problem == "Idle" || row.Problem == "Release scheduled" {
+		if row.Problem == "Idle" {
 			row.ProblemText = "" // the panel's Usage state says it (round 6)
 		}
+		// The controller's words, as assignmentView titles its own (F15 c);
+		// the Status line here is the one page that shows the raw message.
+		row.ProblemText, row.Message = titles.of(row.ProblemText), titles.of(row.Message)
 		page.Assignments = append(page.Assignments, row)
 	}
 	events, capped, err := s.historyEvents(ctx)
@@ -391,7 +408,17 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 		s.log.Error("listing the assignment events failed", "error", err)
 		page.EventsProblem = "The history cannot be read now."
 	} else {
-		page.Events, page.EventsCapped = events, capped
+		// The cache is shared: the titles go on a copy.
+		page.Events, page.EventsCapped = slices.Clone(events), capped
+		for i := range page.Events {
+			e := &page.Events[i]
+			e.Message = titles.of(e.Message)
+			// Only a pool's own label: a team or a namespace may share a
+			// pool's name.
+			if name, ok := strings.CutPrefix(e.Object, kindGPUPool+" "); ok {
+				e.Object = kindGPUPool + " " + titles.of(name)
+			}
+		}
 	}
 	data, ok := s.adminPage(w, r, id, "assignments")
 	if !ok {
@@ -400,6 +427,7 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 	// The requests waiting, from the list this page reads anyway; the badge
 	// and the bell take the count from the cache render fills.
 	page.Tiles = adminTiles(list.Items, s.setApprovalsWaiting(countUndecided(list.Items, s.now())), inv, page.SourceDown != "")
+	data.AdminL = s.waitingStrip(ctx, id.User, list.Items, inv)
 	data.AdminA, data.Live = page, s.pageVersion(r, id)
 	s.render(w, r, "admin", data)
 }
@@ -475,9 +503,8 @@ func adminTiles(items []v1alpha1.GPUReservation, waiting int, inv *InventoryView
 
 // adminNamespaceInfo is what the table needs of an assignment's namespace.
 type adminNamespaceInfo struct {
-	team  string // its team now, under the keys in force; "" for none
-	level string // its service level and that level's Timed durations
-	timed reservation.Timed
+	team  string            // its team now, under the keys in force; "" for none
+	timed reservation.Timed // the Timed durations of its service level
 }
 
 // adminNamespaceInfos reads the namespaces of rows once each: a get per
@@ -519,8 +546,7 @@ func (s *Server) adminNamespaceInfos(ctx context.Context, rows []*v1alpha1.GPURe
 		}
 		obj := objs[a.Namespace]
 		var info adminNamespaceInfo
-		lv := levels.of(obj)
-		info.level, info.timed = lv.name, lv.timed
+		info.timed = levels.of(obj).timed
 		if obj != nil {
 			info.team = keys.TeamOf(obj.Labels)
 		}
@@ -726,6 +752,7 @@ type reservationRow struct {
 	// Problem is the warning chip of the worst problem, ProblemText its
 	// explanation in the panel; "" when none.
 	Problem, ProblemText string
+	HoldsDevice          bool
 	// Decide links a Lifetime request waiting for a decision to its row on
 	// the Approvals page.
 	Decide bool
@@ -777,22 +804,28 @@ func adminProblem(ga *v1alpha1.GPUReservation, v *AssignmentView) (word, why str
 	if c := cmp.Or(failing(v1alpha1.ConditionReserved, v1alpha1.ReasonNoLevel), failing(v1alpha1.ConditionPoolAccess, v1alpha1.ReasonNoLevel)); c != nil {
 		return "No level", words(c, "The namespace has no GPU service level")
 	}
+	explain := func(summary, detail string) string {
+		if detail == "" {
+			return summary
+		}
+		return summary + " " + strings.TrimSuffix(detail, ".") + "."
+	}
 	if c := failing(v1alpha1.ConditionCardHealthy); c != nil {
-		return "Card unhealthy", words(c, "The driver reports the reservation's card unhealthy")
+		return "Card unhealthy", explain("The driver reports an unhealthy card.", truncateMessage(c.Message))
 	}
 	if c := meta.FindStatusCondition(conds, v1alpha1.ConditionMaintenance); c != nil && c.Status == metav1.ConditionTrue {
 		if c.Reason == v1alpha1.ReasonMaintenanceInProgress {
-			return "In maintenance", cmp.Or(v.MaintenanceHold, words(c, "Its card is in maintenance and it still runs"))
+			return "In maintenance", explain("Still running on a card under maintenance.", cmp.Or(v.MaintenanceHold, truncateMessage(c.Message)))
 		}
-		return "Maintenance scheduled", cmp.Or(v.MaintenanceHold, words(c, "Its card goes into maintenance before it ends"))
+		return "Maintenance scheduled", explain("Card maintenance starts before this reservation ends.", cmp.Or(v.MaintenanceHold, truncateMessage(c.Message)))
 	}
 	if c := failing(v1alpha1.ConditionReserved, v1alpha1.ReasonMIGModeMismatch, v1alpha1.ReasonPoolModeMismatch); c != nil {
 		return "Mode mismatch", words(c, "The pool's mode and the request disagree")
 	}
 	if c := failing(v1alpha1.ConditionWithinQuota); c != nil {
-		why = "The team is over its quota in the pool: it cannot be renewed."
+		why = "Renewal blocked. The team exceeds its quota in this pool."
 		if c.Reason == v1alpha1.ReasonOverNamespaceCap {
-			why = "The namespace is over its cap in the pool: it cannot be renewed."
+			why = "Renewal blocked. The namespace exceeds its limit in this pool."
 		}
 		return "Over quota", why
 	}
@@ -800,20 +833,20 @@ func adminProblem(ga *v1alpha1.GPUReservation, v *AssignmentView) (word, why str
 	case u == nil, v.Deleting, ga.Status.Phase == v1alpha1.PhaseReleasing:
 		// A releasing reservation is idle no more (round 6).
 	case u.ReleaseIn != "":
-		return "Release scheduled", "No GPU activity: it is released at the date under Usage state unless its GPU is used."
+		return "Release scheduled", "No GPU activity. Using the GPU cancels the release scheduled under Usage state."
 	case u.State == usageIdle:
 		return "Idle", u.Label + "."
 	}
 	if w := v.Waiting; w != nil {
 		// The status chip already reads Waiting (decision 42): the panel
 		// says the place, the cell adds no second word.
-		return "", fmt.Sprintf("Position %d in the waiting list of its pool and size (best effort).", w.Position)
+		return "", fmt.Sprintf("Estimated place in line / %d / This pool and size", w.Position)
 	}
 	return "", ""
 }
 
 // withoutDate puts "its end date" in place of the expiry date in a sentence
-// shared with My namespaces: the panel shows the date once, as a <time>.
+// shared with My reservations: the panel shows the date once, as a <time>.
 func withoutDate(s, date string) string {
 	if date == "" {
 		return s

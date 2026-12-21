@@ -16,6 +16,31 @@ import (
 	"github.com/fwissem/opengpuaas/internal/portal/ui"
 )
 
+// TestUserPageTitles (F9 Q3 answer B): the two renamed pages carry their
+// menu label as title and heading for every role, at the routes they had.
+func TestUserPageTitles(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	for _, user := range []string{"alice", "root"} {
+		for _, page := range []struct{ path, name string }{
+			{"/inventory", "Free GPUs"},
+			{"/namespaces", "My reservations"},
+		} {
+			body := s.do("GET", page.path, user).Body.String()
+			for _, want := range []string{"<title>" + page.name + " - OpenGPUaaS</title>", "<h1>" + page.name + "</h1>"} {
+				if !strings.Contains(body, want) {
+					t.Errorf("%s's %s lacks %q", user, page.path, want)
+				}
+			}
+			for _, old := range []string{"<h1>Inventory</h1>", "<h1>My namespaces</h1>", "My namespaces", ">Inventory<"} {
+				if strings.Contains(body, old) {
+					t.Errorf("%s's %s still has %q", user, page.path, old)
+				}
+			}
+		}
+	}
+}
+
 func TestInventoryPage(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
@@ -33,18 +58,17 @@ func TestInventoryPage(t *testing.T) {
 	checkSecurityHeaders(t, rec.Header())
 	body := rec.Body.String()
 	for _, want := range []string{
-		"<title>Inventory - OpenGPUaaS</title>",
+		"<title>Free GPUs - OpenGPUaaS</title>",
 		`href="/static/portal.css"`,
 		"<h2>SIM-A 80" + nb + "GB</h2>",
-		"<code>pool-a</code>", // the raw name moved into the details element
-		"<code>pool-b</code>",
-		"SIM-A-80GB",
-		"2 cards, dynamic MIG, default level",
-		"<code>GPU-0</code>",
-		"<code>GPU-1</code>",
+		// No DeviceClass, MIG mode or raw name for a user (F15 c, F9 wording):
+		// readable_names_test.go.
+		"2 cards, open at every access level",
+		"What is free in each pool.",
+		`<span class="label">Up to 5 seconds old</span>`,
 		"Whole card only",
 		// Split said by the pool's chip and the free block, not per card.
-		"2 with split free memory",
+		"2 cards with free memory in pieces",
 		// One line of figures per card (decision 37).
 		"<strong>Card 1</strong>: 20 of 80" + nb + "GB in use, 60" + nb + "GB free",
 		"<strong>Card 2</strong>: 40 of 80" + nb + "GB in use, 40" + nb + "GB free",
@@ -57,7 +81,7 @@ func TestInventoryPage(t *testing.T) {
 			`<li class="seg seg-free seg-4" title="40` + nb + `GB free, largest slice 20` + nb + `GB, split"><strong>40` + nb + `GB</strong> free, largest slice 20` + nb + `GB, split</li></ul>`,
 		`<ul class="slicebar" aria-label="Card 1, 80` + nb + `GB: 20` + nb + `GB, in use; 60` + nb + `GB free, largest slice 20` + nb + `GB, split">`,
 		">alice</span>",
-		"My namespaces",
+		"My reservations",
 		"Reserve a GPU",
 	} {
 		if !strings.Contains(body, want) {
@@ -100,7 +124,7 @@ func TestInventoryPageTiles(t *testing.T) {
 		`<div class="tile"><dt>Free slices</dt><dd class="tile-figure">6</dd><dd class="tile-note">20`+nb+`GB ×6</dd></div>`,
 		`<div class="tile"><dt>In use</dt><dd class="tile-figure">33%</dd><dd class="tile-note">80`+nb+`GB of 240`+nb+`GB</dd>`+
 			`<dd class="tile-meter"><progress class="bar" max="100" value="33">33%</progress></dd></div>`,
-		`<div class="tile"><dt>My team quota</dt><dd class="tile-figure">2 teams</dd><dd class="tile-note"><ul class="tile-lines">`+
+		`<div class="tile"><dt>My team&#39;s limit</dt><dd class="tile-figure">2 teams</dd><dd class="tile-note"><ul class="tile-lines">`+
 			`<li><a href="/namespaces#team-team-b">team-b</a>: `,
 		`<li><a href="/namespaces#team-team-c">team-c</a>: `,
 		`</dl>`,
@@ -125,13 +149,14 @@ func TestInventoryPoolCard(t *testing.T) {
 	body := s.do("GET", "/inventory", "alice").Body.String()
 	wantInOrder(t, "the Inventory page", body,
 		`<div class="pool-grid">`, `<section class="card">`,
-		`<h2>SIM-A 80`+nb+`GB</h2>`, `<span class="muted">2 cards, dynamic MIG, default level</span>`, `<span class="label label-green pool-free">3 slices free</span>`,
-		`<p class="pool-sizes">20`+nb+`GB slices: 3 of 8 free. whole cards: 0 of 2 free</p>`, // an 80 GB device of an 80 GB card (round 5)
+		`<h2>SIM-A 80`+nb+`GB</h2>`, `<span class="muted">2 cards, open at every access level</span>`, `<span class="label label-green pool-free">3 slices free</span>`,
+		// One chip per size (F14); an 80 GB device of an 80 GB card (round 5).
+		`<p class="pool-sizes"><span class="label">20`+nb+`GB slice: 3 of 8 free</span> <span class="label">Whole card 80`+nb+`GB: 0 of 2 free</span></p>`,
 		`<ol class="pool-cards">`, `<li class="pool-card"><p class="pool-card-name"><span><strong>Card 1</strong>: `, `<ul class="slicebar"`,
 		`<li class="pool-card"><p class="pool-card-name"><span><strong>Card 2</strong>: `, `<ul class="slicebar"`, `</ol>`,
-		`<details class="pool-figures">`, `<summary>Driver and raw names</summary>`, `<p class="muted">Driver and CUDA versions not published</p>`,
+		`<details class="pool-figures">`, `<summary>Driver and CUDA versions</summary>`, `<p class="muted">Driver and CUDA versions not published</p>`,
 		`<h2>&lt;script&gt;alert(1)&lt;/script&gt; 80`+nb+`GB</h2>`,
-		`<li class="pool-card card-unhealthy"><p class="pool-card-name"><span><strong>Card 1</strong>: takes no reservation`,
+		`<li class="pool-card card-unhealthy"><p class="pool-card-name"><span><strong>Card 1</strong>: not available`,
 		`<span class="label label-red">Unhealthy</span>`, `<li class="seg seg-unhealthy`)
 	for _, gone := range []string{"<h3>Slice sizes</h3>", "<h3>Cards</h3>", "Devices busy", "Largest free"} {
 		if strings.Contains(mainContent(body), gone) {
@@ -154,7 +179,7 @@ func TestInventoryPageNoPool(t *testing.T) {
 		body := s.do("GET", "/inventory", user).Body.String()
 		wantInOrder(t, user+"'s Inventory", body,
 			`<section class="pf-v6-c-empty-state">`, `<h2 class="pf-v6-c-empty-state__title-text">No GPU pool yet</h2>`,
-			`<p>An administrator adds the pools; until then there is nothing to reserve.</p>`, action)
+			`<p>Nothing to reserve until an administrator adds a pool.</p>`, action)
 		if strings.Contains(body, `<dl class="tiles">`) || strings.Contains(body, "No pool is configured.") {
 			t.Errorf("%s's Inventory without a pool shows tiles or the old line", user)
 		}
@@ -398,8 +423,9 @@ func TestStatic(t *testing.T) {
 	// The bound keeps the file hand-written and readable; decision 37's
 	// console (two themes from one token block, menu icons and rail, slice
 	// blocks, charts) needs 900; decision 45 (the quota bar's states and the
-	// "New figures" bar) brought it to 956.
-	if !strings.Contains(css, "--pf-") || len(strings.Split(css, "\n")) > 1000 {
+	// "New figures" bar) brought it to 956; decision 91 (the node switch) to
+	// 1010.
+	if !strings.Contains(css, "--pf-") || len(strings.Split(css, "\n")) > 1010 {
 		t.Error("unexpected stylesheet")
 	}
 	for _, bad := range []string{"http://", "https://", "@import", "url("} {

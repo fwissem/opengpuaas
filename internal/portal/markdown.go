@@ -11,6 +11,9 @@ import (
 // guide is a page rendered from one of the guides embedded in the binary
 // (docs/user-guide.md for Help, docs/admin-guide.md for the Admin Guide).
 type guide struct {
+	Topics         []guideTopic
+	Root, Path     string
+	Previous, Next *guideTopic
 	// Title is the text of the file's first first-level heading.
 	Title string
 	// Contents are the second-level headings, in order.

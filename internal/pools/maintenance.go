@@ -40,12 +40,7 @@ func MaintenanceCards(gps []v1alpha1.GPUPool, names []string) map[string]map[str
 func CardHolders(card *inventory.Card, pool string, gas []v1alpha1.GPUReservation) []v1alpha1.GPUReservation {
 	var out []v1alpha1.GPUReservation
 	for _, ga := range gas {
-		switch ga.Status.Phase {
-		case v1alpha1.PhaseReserved, v1alpha1.PhaseReleasing, v1alpha1.PhaseExpired:
-		default:
-			continue
-		}
-		if ga.Spec.Pool != pool || ga.Status.Device == "" {
+		if ga.Spec.Pool != pool || !holdsDevice(&ga) {
 			continue
 		}
 		devices := ga.Status.Devices
@@ -59,4 +54,14 @@ func CardHolders(card *inventory.Card, pool string, gas []v1alpha1.GPUReservatio
 		}
 	}
 	return out
+}
+
+// holdsDevice reports whether the reservation holds a device: Reserved,
+// Releasing or Expired, with a device published.
+func holdsDevice(ga *v1alpha1.GPUReservation) bool {
+	switch ga.Status.Phase {
+	case v1alpha1.PhaseReserved, v1alpha1.PhaseReleasing, v1alpha1.PhaseExpired:
+		return ga.Status.Device != ""
+	}
+	return false
 }

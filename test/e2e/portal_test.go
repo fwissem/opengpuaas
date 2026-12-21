@@ -429,7 +429,8 @@ func portalLogin(t *testing.T, host string, tr *http.Transport, oauth oauthServe
 
 	// Start where a user would, at a portal page: the proxy sends the login
 	// back there afterwards. (Starting at /oauth/start would make the proxy
-	// return to /oauth/start, which begins a new login.)
+	// return to /oauth/start, which begins a new login.) The lab gate starts
+	// the suite only once the OAuth server has rolled out and answers a login.
 	resp, err := browser.Get("https://" + host + "/api/v1/me")
 	if err != nil {
 		t.Fatalf("open the portal login: %v", err)
@@ -691,8 +692,9 @@ func TestPortalUserThroughRoute(t *testing.T) {
 		var inv struct {
 			MarkingKnown bool `json:"markingKnown"`
 			Pools        []struct {
-				Name  string            `json:"name"`
-				Sizes []json.RawMessage `json:"sizes"`
+				Name    string            `json:"name"`
+				Problem string            `json:"problem"`
+				Sizes   []json.RawMessage `json:"sizes"`
 			} `json:"pools"`
 		}
 		if err := portalJSON(session, host, "/api/v1/inventory", nil, &inv); err != nil {
@@ -701,9 +703,20 @@ func TestPortalUserThroughRoute(t *testing.T) {
 		if !inv.MarkingKnown {
 			t.Error("markingKnown is false: the portal cannot read the policy parameters")
 		}
+		// The page shows every pool the API lists, by its title: one line of
+		// sizes per pool that has its class, and never a DeviceClass (F15 c).
+		shown, want := strings.Count(string(body), `<p class="pool-sizes">`), 0
+		for _, p := range inv.Pools {
+			if p.Problem == "" {
+				want++
+			}
+		}
+		if shown != want {
+			t.Errorf("the inventory page shows %d pools, the API %d with their class", shown, want)
+		}
 		for _, pool := range []string{"gpu-a.example.com", secondPool, thirdPool} {
-			if !strings.Contains(string(body), pool) {
-				t.Errorf("the inventory page does not show pool %s", pool)
+			if strings.Contains(textOfHTML(string(body)), pool) {
+				t.Errorf("the inventory page shows the DeviceClass %s", pool)
 			}
 			found := false
 			for _, p := range inv.Pools {
@@ -1037,10 +1050,8 @@ func bindPortalAdmin(t *testing.T) {
 		// still fail (label step, timeout), and the grant must not outlive
 		// the test. Removing an absent subject is a no-op.
 		t.Cleanup(func() {
-			out, err := grantAdminScript(t, "--remove", "--user", adminTestUser)
-			t.Logf("grant-admin.sh --remove --user %s:\n%s", adminTestUser, out)
-			if err != nil {
-				t.Errorf("grant-admin.sh --remove --user %s: %v", adminTestUser, err)
+			if out, err := grantAdminScript(t, "--remove", "--user", adminTestUser); err != nil {
+				t.Errorf("grant-admin.sh --remove --user %s: %v\n%s", adminTestUser, err, out)
 			}
 		})
 	}

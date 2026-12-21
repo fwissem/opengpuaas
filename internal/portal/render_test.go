@@ -45,7 +45,7 @@ func renderPagesToDir(t *testing.T, dir string) {
 
 	pages := renderedPages(t, s)
 	// Decision 44: mallory may deploy to a namespace without a team, so her
-	// My namespaces is the empty state that names it.
+	// My reservations is the empty state that names it.
 	s.sar.mu.Lock()
 	s.sar.rules = append(s.sar.rules, rule{"mallory", "create", "", "pods", "", "other"})
 	s.sar.mu.Unlock()
@@ -57,7 +57,7 @@ func renderPagesToDir(t *testing.T, dir string) {
 		pages[p.name] = s.do(http.MethodGet, p.path, p.user).Body.String()
 	}
 	// Decisions 41 and 42: Approvals with a request the limit of 0 blocks and
-	// its one-step action, the team form it opens, and My namespaces with an
+	// its one-step action, the team form it opens, and My reservations with an
 	// approved Lifetime beside a reservation no pod uses yet.
 	l0 := newWriteServer(t)
 	waitingLifetimeRequest(l0, "team-b", "wanted")
@@ -166,7 +166,7 @@ func renderPagesToDir(t *testing.T, dir string) {
 	pages["alice lost-team /namespaces"] = lost.do(http.MethodGet, "/namespaces", "alice").Body.String()
 	teamOff := teamAServer(t)
 	pages["root confirm team off"] = teamOff.adminPost(t, "/admin/teams/team-a/enabled", "root", unconfirmed(teamSave("3")), true).Body.String()
-	// Decision 45: the quota bar at 80 % and at 100 %, on My namespaces and
+	// Decision 45: the quota bar at 80 % and at 100 %, on My reservations and
 	// the team's page (the team holds 80Gi of pool-a).
 	for _, limit := range []string{"100Gi", "80Gi"} {
 		q := quotaFixture(t)
@@ -186,8 +186,8 @@ func renderPagesToDir(t *testing.T, dir string) {
 	pages["alice refused size /assign"] = q.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "80Gi", "1h", ""), true).Body.String()
 	pages["alice bad name /assign"] = c.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", "x y"), true).Body.String()
 	pages["alice quota /namespaces"] = q.do(http.MethodGet, "/namespaces", "alice").Body.String()
-	// The wording of the states (proposal 1): Ready to use, Waiting, Ending,
-	// Freeing the GPU, Failed with Request again, a Lifetime request awaiting
+	// The wording of the states (proposal 1, F9 wording): Ready, Waiting,
+	// Ending, Releasing, Refused with Request again, a Lifetime request awaiting
 	// approval; and a refusal page in the user's words.
 	w := newTestServer(t)
 	wNow := w.clk.Now()
@@ -308,6 +308,17 @@ func renderPagesToDir(t *testing.T, dir string) {
 	// With the toast of the switch (round 7): the Playwright check of the
 	// toast's place loads this file.
 	pages["root settings mig after"] = applied.do(http.MethodGet, "/admin/settings", "root", "Cookie", flashCookie+"=mig-dynamic").Body.String()
+
+	// The node switch (decision 91): a node outside on Pools and cards, the
+	// confirmation of taking one out with a reservation left, and the
+	// refused switch back with the pods that use its whole GPUs.
+	nd, nf := newNodeServer(t)
+	heldOn(nd, "team-b", "held", "node-a", nd.clk.Now().Add(2*time.Hour))
+	outside(nd, "node-b", "pool-b", &v1alpha1.UnmanagedNodeStatus{Node: "node-b", Phase: v1alpha1.NodePhaseUnmanaged})
+	nf.gpus["node-b"], nf.pods["node-b"] = 4, []string{"ml/train-1"}
+	pages["root nodes /admin/pools"] = nd.do(http.MethodGet, routeAdminPools, "root").Body.String()
+	pages["root node off confirm"] = nd.do(http.MethodGet, "/admin/nodes/node-a/managed?managed=false", "root").Body.String()
+	pages["root node back refused"] = nd.do(http.MethodGet, "/admin/nodes/node-b/managed?managed=true", "root").Body.String()
 
 	// The rest of the pages, for the accessibility check (decision 43): the
 	// approvals queue with a request to approve and one held, the Lifetime

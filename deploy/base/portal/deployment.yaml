@@ -69,7 +69,7 @@ spec:
             - --user-header=X-Forwarded-User
             # Only tokens minted for the proxy's OAuth client are accepted.
             - --oauth-client=opengpuaas
-            # The pools and device attributes shown by the Inventory page: the
+            # The pools and device attributes shown by the Free GPUs page: the
             # same as the controller's --pools, --product-attribute and
             # --card-attribute (the simulated driver's values; the defaults
             # productName and parentUUID are the NVIDIA driver's). Keep --pools

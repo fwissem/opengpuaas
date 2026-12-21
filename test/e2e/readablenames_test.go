@@ -20,9 +20,9 @@ import (
 
 // TestReadableNamesShownRawReachable reserves a 20Gi slice of gpu-a and reads
 // the names three ways: the portal's pages name the pool and the device the
-// way people say them (model and card memory, card number, size), and keep
-// the raw names (DeviceClass, device, card uuid) in the page and in the
-// inventory API; `oc get gpur` prints the readable device in its GPU column
+// way people say them (model and card memory, card number, size), keep the
+// raw device and card uuid in the page and the DeviceClass in the inventory
+// API only (F15 c); `oc get gpur` prints the readable device in its GPU column
 // and the raw one in the wide Device column; a display name on the GPUPool
 // replaces the computed name on the pages. The cleanup restores the spec.
 func TestReadableNamesShownRawReachable(t *testing.T) {
@@ -75,35 +75,56 @@ func TestReadableNamesShownRawReachable(t *testing.T) {
 		return body
 	}
 
-	// The inventory: the readable pool name and card numbers, the raw pool
-	// name and card uuid in the page, the API keeping name and the card
-	// attribute and adding readableName and number.
+	// The inventory: the readable pool name and card numbers, the card uuid
+	// in the page, never the DeviceClass (F15 c: a user reads no class
+	// name), the API keeping name and the card attribute and adding
+	// readableName and number.
 	// The page says the size once (decision 37): "SIM-A 80 GB", a no-break
 	// space before GB; the API keeps the computed name.
 	inv := waitPage("/inventory", "the inventory page names pool "+poolA, "SIM-A 80\u00a0GB", "<strong>Card 1</strong>")
-	for _, raw := range []string{poolA, card} {
-		if !strings.Contains(inv, raw) {
-			t.Errorf("the inventory page lost the raw name %s", raw)
-		}
+	// F9 wording F19, F15 c: the raw names are an administrator's.
+	if strings.Contains(inv, card) {
+		t.Errorf("a user's inventory page shows the raw name %s", card)
+	}
+	if strings.Contains(textOfHTML(inv), poolA) {
+		t.Errorf("the inventory page shows the DeviceClass %s", poolA)
 	}
 	// The reserved slice is in its own card's slice bar as a 20 GB block in
 	// use (named by the reader's team, or "in use"), never with the
-	// reservation's name. The card's number is the one its raw name carries
-	// under "Driver and raw names", in the pool's section.
+	// reservation's name. The card's number is the one the API gives its
+	// attribute, in the pool's section.
 	inUse := regexp.MustCompile(`<li class="seg seg-used seg-\d[^"]*" title="[^"]*"><strong>20\x{00a0}GB</strong>, [^<]+</li>`)
-	cardNumber := regexp.MustCompile(`<dt>Card (\d+)</dt><dd><code>$`)
 	poll(t, 2*time.Minute, "the bar of card "+card+" shows the slice in use", func(context.Context) (bool, string) {
+		var numbers struct {
+			Pools []struct {
+				Name  string `json:"name"`
+				Cards []struct {
+					Attribute string `json:"attribute"`
+					Number    int    `json:"number"`
+				} `json:"cards"`
+			} `json:"pools"`
+		}
+		if err := portalJSON(session, host, "/api/v1/inventory", nil, &numbers); err != nil {
+			return false, err.Error()
+		}
+		n := 0
+		for _, p := range numbers.Pools {
+			for _, c := range p.Cards {
+				if p.Name == poolA && c.Attribute == card {
+					n = c.Number
+				}
+			}
+		}
+		if n == 0 {
+			return false, "no number for card " + card
+		}
 		code, b := get("/inventory")
 		inv = b
-		before, _, _ := strings.Cut(b, "<code>"+card+"</code>")
-		section := before[max(0, strings.LastIndex(before, `<section class="card">`)):]
-		n := cardNumber.FindStringSubmatch(before + "<code>")
-		if n == nil {
-			return false, fmt.Sprintf("status %d, no number for card %s", code, card)
-		}
-		_, bar, _ := strings.Cut(section, `<ul class="slicebar" aria-label="Card `+n[1]+`,`)
+		_, section, _ := strings.Cut(b, `id="pool-`+poolA+`"`)
+		section, _, _ = strings.Cut(section, "</section>")
+		_, bar, _ := strings.Cut(section, fmt.Sprintf(`<ul class="slicebar" aria-label="Card %d,`, n))
 		bar, _, _ = strings.Cut(bar, "</ul>")
-		return code == http.StatusOK && inUse.MatchString(bar), fmt.Sprintf("status %d, bar of card %s:\n%s", code, n[1], bar)
+		return code == http.StatusOK && inUse.MatchString(bar), fmt.Sprintf("status %d, bar of card %d:\n%s", code, n, bar)
 	})
 	if strings.Contains(inv, mine+"/"+ga.Name) {
 		t.Errorf("the inventory page names the holder %s/%s", mine, ga.Name)
@@ -145,19 +166,22 @@ func TestReadableNamesShownRawReachable(t *testing.T) {
 		t.Fatalf("the inventory API lists no pool %s", poolA)
 	}
 
-	// My namespaces: the readable device; the raw names in the details.
+	// My reservations: the readable device; the raw names in the details.
 	named := regexp.MustCompile(`SIM-A-80GB #(\d+), 20 GB slice`)
 	var n string
-	nsPage := waitPage("/namespaces", "My namespaces names the device of "+ga.Name, "SIM-A-80GB #")
+	nsPage := waitPage("/namespaces", "My reservations names the device of "+ga.Name, "SIM-A-80GB #")
 	if m := named.FindStringSubmatch(nsPage); m != nil {
 		n = m[1]
 	} else {
-		t.Fatalf("My namespaces has no \"SIM-A-80GB #n, 20 GB slice\"")
+		t.Fatalf("My reservations has no \"SIM-A-80GB #n, 20 GB slice\"")
 	}
-	for _, raw := range []string{poolA, device, card} {
+	for _, raw := range []string{device, card} {
 		if !strings.Contains(nsPage, "<code>"+raw+"</code>") {
-			t.Errorf("My namespaces lacks the raw name %s in its details", raw)
+			t.Errorf("My reservations lacks the raw name %s in its details", raw)
 		}
+	}
+	if strings.Contains(textOfHTML(nsPage), poolA) {
+		t.Errorf("My reservations shows the DeviceClass %s", poolA)
 	}
 
 	// oc get gpur: GPU by default, Device with -o wide.
@@ -185,8 +209,8 @@ func TestReadableNamesShownRawReachable(t *testing.T) {
 	// A display name replaces the computed name on the pages, in the pool
 	// title and in the device name, once the inventory cache has turned over.
 	setPoolSpec(t, poolA, map[string]any{"displayName": "Sim A"})
-	waitPage("/inventory", "the inventory page shows the display name", "Sim A", poolA)
-	waitPage("/namespaces", "My namespaces shows the display name in the device name", "Sim A #"+n+", 20 GB slice")
+	waitPage("/inventory", "the inventory page shows the display name", "Sim A")
+	waitPage("/namespaces", "My reservations shows the display name in the device name", "Sim A #"+n+", 20 GB slice")
 	var gpuPoolStatus v1alpha1.GPUPool
 	poll(t, time.Minute, "status.readableName follows the display name", func(ctx context.Context) (bool, string) {
 		if err := k8sClient.Get(ctx, client.ObjectKey{Name: poolA}, &gpuPoolStatus); err != nil {

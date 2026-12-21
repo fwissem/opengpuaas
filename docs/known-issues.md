@@ -198,7 +198,7 @@ Each one is rare, or has a workaround. Nothing here changes the install.
 - **Refused reservations fill the bound.** With a long `refusedReservationTTL`, refused reservations can fill a namespace's `reservationsPerNamespace` bound. Delete them, or raise the setting.
 - **OLM removal leaves quotas.** On the OLM route, removing the operator leaves the `opengpuaas-reservations` quotas. The command to delete them is in [olm-packaging.md](olm-packaging.md).
 - **Waiting requests have no order.** Requests waiting for quota held by flagged reservations have no first-come order. The portal form still refuses such a request; with `oc` it waits.
-- **Signed out page redirects in 1 second.** After signing out, the Signed out page hands over to the login page after 1 second (a meta refresh, which an accessibility checker flags). It has a Continue link; My namespaces no longer refreshes itself.
+- **Signed out page redirects in 1 second.** After signing out, the Signed out page hands over to the login page after 1 second (a meta refresh, which an accessibility checker flags). It has a Continue link; My reservations no longer refreshes itself.
 - **Release record reads Deleted.** A user release record has endReason `Deleted` with interval `Released`. Read the interval.
 - **Benign finalizer error.** After a deletion race the reconciler logs "remove finalizer ... not found". It is harmless; ignore it.
 - **Preflight MIG-mode check may WARN, then PASS.** It can do so right after a plugin restart. Run the check again after a minute.

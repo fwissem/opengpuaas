@@ -17,7 +17,7 @@ import (
 
 // TestPortalPastReservations (step 11g): a reservation held then deleted, as
 // in TestBillingRecordLifecycle, is listed once its record has ended: on
-// alice's My namespaces under Past reservations of its namespace, as
+// alice's My reservations under Past reservations of its namespace, as
 // Released, and on the Admin view's Past reservations filtered by its team.
 func TestPortalPastReservations(t *testing.T) {
 	ns, ga, _ := reservedFor(t, "past")
@@ -37,7 +37,7 @@ func TestPortalPastReservations(t *testing.T) {
 	row := regexp.MustCompile(`<th scope="row"><span class="nowrap">` + regexp.QuoteMeta(ga.Name) + `</span></th>.*?<td>Released</td>`)
 	// Once the access reviews and namespace lists cached before the role
 	// binding have expired, and the month's records are read again.
-	poll(t, 3*time.Minute, "My namespaces lists "+ga.Name+" under Past reservations", func(context.Context) (bool, string) {
+	poll(t, 3*time.Minute, "My reservations lists "+ga.Name+" under Past reservations", func(context.Context) (bool, string) {
 		code, _, b, err := portalDo(alice, http.MethodGet, host, "/namespaces", nil)
 		if err != nil || code != http.StatusOK {
 			return false, fmt.Sprintf("%d (%v)", code, err)

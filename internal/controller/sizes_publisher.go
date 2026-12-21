@@ -139,6 +139,26 @@ type SizesPublisher struct {
 	// false when they could not be listed, which keeps the stored list.
 	reservations      []v1alpha1.GPUReservation
 	reservationsKnown bool
+	// unmanaged are this pass's nodes outside OpenGPUaaS (unmanagedNodes),
+	// nil when unknown; outsideCards every pool's cards on them, by pool;
+	// claimNodes the allocated claims of the pools' drivers and their node
+	// (gpuClaimNodes). All dropped when the pass ends.
+	unmanaged    map[string]bool
+	outsideCards map[string][]inventory.Card
+	claimNodes   map[string]string
+	// passSlices are this pass's ResourceSlices, for the GPU stack switch,
+	// dropped when the pass ends.
+	passSlices []resourcev1.ResourceSlice
+	// gpuStackOn gives the setting switchGPUStack (the TeamPublisher's); nil:
+	// off. stackWaits are, by node, the switch's current waits, migWritten
+	// when the switch wrote a node's nvidia.com/mig.config, kept until the
+	// state is seen leaving success or migSettle passes; stopStackPoll stops
+	// the refresh armed while a switch waits (decision 90). Only the publish
+	// loop uses them.
+	gpuStackOn    func() bool
+	stackWaits    map[string]stackWait
+	migWritten    map[string]time.Time
+	stopStackPoll func()
 	// stopWake stops the one-shot refresh armed at the earliest future
 	// maintenance date (wakeAtMaintenance).
 	stopWake func()
@@ -149,10 +169,14 @@ type SizesPublisher struct {
 	notices maintenanceNotices
 	// nodeReader reads a Node by name, uncached: its metadata for the nodes
 	// whose slices publish no device (flagUnpublishedNodes), the whole node
-	// for its allocatable resources (flagDevicePluginNodes); nil: no such
-	// checks. recorder writes the Warning events on such nodes.
+	// for its allocatable resources (flagDevicePluginNodes); and lists the
+	// nodes outside OpenGPUaaS and the pods on a node coming back
+	// (status.unmanagedNodes); nil: no such checks. recorder writes the Warning events on such nodes.
 	nodeReader client.Reader
 	recorder   record.EventRecorder
+	// outside are the nodes outside OpenGPUaaS last read (nodesOutside),
+	// kept while they cannot be read. Only the publish loop uses it.
+	outside map[string]bool
 	// nodeChecks are, by driver/node, the verdicts on the nodes whose
 	// slices publish no device (flagUnpublishedNodes): kept between
 	// publishes so that a node is read again only when its slices change
@@ -226,7 +250,8 @@ func (p *SizesPublisher) watchInformer(ctx context.Context, c cache.Cache, obj c
 }
 
 // Watch makes changes of the ResourceSlices, DeviceClasses, claims,
-// assignments and GPUPools in the cache trigger a publication. The informers
+// assignments, nodes outside OpenGPUaaS and GPUPools in the cache trigger a
+// publication. The informers
 // are those the reconciler watches, except the GPUPool one.
 func (p *SizesPublisher) Watch(ctx context.Context, c cache.Cache) {
 	h := toolscache.ResourceEventHandlerFuncs{
@@ -286,6 +311,16 @@ func (p *SizesPublisher) Watch(ctx context.Context, c cache.Cache) {
 		DeleteFunc: func(any) { p.Notify() },
 	}
 	p.watchInformer(ctx, c, &v1alpha1.GPUReservation{}, assignments)
+	// The nodes outside OpenGPUaaS (F13), metadata only and only those
+	// labelled so (CacheOptions): a node that gets the label is added, one
+	// that loses it is deleted from the informer. Their status heartbeats
+	// are updates that change no label, which publish nothing. Never held
+	// back on sync, as the GPUPool watch below.
+	nodes := toolscache.ResourceEventHandlerFuncs{
+		AddFunc:    func(any) { p.Notify() },
+		DeleteFunc: func(any) { p.Notify() },
+	}
+	p.watchInformer(ctx, c, unmanagedNodeMetadata(), nodes, cache.BlockUntilSynced(false))
 	// The GPUPool watch comes last and never fails the others: the pool
 	// metrics must not depend on the CRD being established or on the right
 	// to read it (Rule 1). Without it the resync still mirrors the pools,
@@ -436,7 +471,11 @@ func (p *SizesPublisher) publish(ctx context.Context) error {
 	var assignments v1alpha1.GPUReservationList
 	// The set is this pass's only: kept until the next one it would be a
 	// second copy of every reservation for nothing (F3).
-	defer func() { p.reservations, p.reservationsKnown = nil, false }()
+	defer func() {
+		p.reservations, p.reservationsKnown, p.unmanaged, p.outsideCards, p.claimNodes = nil, false, nil, nil, nil
+		p.passSlices = nil
+	}()
+	p.passSlices = sl
 	listed := p.reader.List(ctx, &assignments)
 	if listed != nil {
 		logf.FromContext(ctx).Error(listed, "list assignments for the queue length metric and status.maintenance")
@@ -536,6 +575,22 @@ func truncatedList(ids []string, limit int) string {
 	return fmt.Sprintf("%s and %d more", strings.Join(ids[:limit], ","), len(ids)-limit)
 }
 
+// nodesOutside returns the nodes outside OpenGPUaaS (unmanagedNodes). When
+// they cannot be read it logs the error and returns the ones last read
+// (E13: unreadable is not "none"), so that a node outside never comes back
+// into the published figures on an outage. p.unmanaged gets only a set read
+// this pass: status.unmanagedNodes is kept, not recomputed, on a failed read.
+func (p *SizesPublisher) nodesOutside(ctx context.Context) map[string]bool {
+	nodes, err := unmanagedNodes(ctx, p.nodeReader)
+	if err != nil {
+		logf.FromContext(ctx).Error(err, "read the nodes outside OpenGPUaaS; the ones last read stay out of the pools' figures")
+		p.unmanaged = nil
+		return p.outside
+	}
+	p.outside, p.unmanaged = nodes, nodes
+	return nodes
+}
+
 // inventories builds the inventory of each pool; a pool whose DeviceClass is
 // missing maps to nil. Sizes do not depend on allocations; the claims are
 // read for the free devices of the pool metrics. reserved are the cards
@@ -553,6 +608,10 @@ func (p *SizesPublisher) inventories(ctx context.Context, reserved map[string][]
 	}
 	out := make(map[string]*inventory.Pool, len(p.pools))
 	var errs []error
+	// The nodes outside OpenGPUaaS count in no pool's figures.
+	unmanaged := p.nodesOutside(ctx)
+	p.outsideCards = map[string][]inventory.Card{}
+	drivers := map[string]bool{}
 	for _, name := range p.pools {
 		var class resourcev1.DeviceClass
 		if err := p.reader.Get(ctx, client.ObjectKey{Name: name}, &class); err != nil {
@@ -566,17 +625,21 @@ func (p *SizesPublisher) inventories(ctx context.Context, reserved map[string][]
 		opts := p.opts
 		opts.FullCardOnly = poolcatalog.CardSet(reserved[name])
 		opts.Maintenance, opts.MaintenanceEnd = maint[name], p.now()
+		opts.UnmanagedNodes = unmanaged
+		drivers[DriverName(&class)] = true
 		pool, err := inventory.Build(ctx, &class, DriverName(&class), sl.Items, claims.Items, opts)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("inventory of pool %s: %w", name, err))
 			continue
 		}
 		out[name] = pool
+		p.outsideCards[name] = pool.Unmanaged
 	}
 	// One pool failing must not remove the published sizes of another, nor
 	// publish a partial view: nothing is written until every pool is read.
 	if err := errors.Join(errs...); err != nil {
 		return nil, nil, err
 	}
+	p.claimNodes = gpuClaimNodes(claims.Items, sl.Items, drivers)
 	return out, sl.Items, nil
 }

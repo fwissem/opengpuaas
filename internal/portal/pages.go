@@ -63,6 +63,7 @@ type pageData struct {
 	AdminD       *adminTeamPage
 	AdminS       *adminSettingsPage
 	AdminM       *migSwitchPage
+	AdminN       *nodeSwitchPage
 	AdminL       *adminApprovalsPage
 	AdminPast    *adminPastPage
 	AdminO       *adminOverviewPage
@@ -196,10 +197,13 @@ func parsePages(files fs.FS) (map[string]*template.Template, error) {
 	names := []string{
 		"inventory", "namespaces", "assign", "message", "confirm", "confirm_change", "admin", "admin_pools",
 		"admin_teams_namespaces", "admin_team", "admin_settings", "admin_approvals", "relogin", "signout",
-		"help", "billing", "admin_usage", "admin_guide", "admin_past", "admin_settings_mig", "admin_home",
+		"help", "billing", "admin_usage", "admin_guide", "admin_past", "admin_settings_mig", "admin_home", "admin_node",
 	}
+	// The partials a page uses besides base.html: the table of the Lifetime
+	// requests is Approvals' and the strip's on Reservations (F9 Q5).
+	partials := map[string][]string{"help": {"guide_nav.html"}, "admin_guide": {"guide_nav.html"}, "admin": {"approvals_table.html"}, "admin_approvals": {"approvals_table.html"}}
 	for _, name := range names {
-		t, err := template.New(name).Funcs(pageFuncs).ParseFS(files, "base.html", name+".html")
+		t, err := template.New(name).Funcs(pageFuncs).ParseFS(files, append([]string{"base.html", name + ".html"}, partials[name]...)...)
 		if err != nil {
 			return nil, fmt.Errorf("parse template %s: %w", name, err)
 		}
@@ -249,10 +253,11 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 
 // inventoryView returns the view, or writes the error response. The page
 // after a save that changed a pool or a team (its flash, round 8) reads
-// fresh: the Approvals row shows the limit just saved, not the cache's.
+// fresh: the Approvals row shows the limit just saved, not the cache's; a
+// node switch, the node's new label.
 func (s *Server) inventoryView(w http.ResponseWriter, r *http.Request) (*InventoryView, bool) {
 	refresh := r.URL.Query().Get("refresh") != ""
-	if c, err := r.Cookie(flashCookie); err == nil && (c.Value == "pool-saved" || c.Value == "team-saved") {
+	if c, err := r.Cookie(flashCookie); err == nil && slices.Contains([]string{"pool-saved", "team-saved", "node-off", "node-on"}, c.Value) {
 		refresh = true
 	}
 	v, err := s.inventory.View(r.Context(), refresh)
@@ -298,7 +303,7 @@ func (s *Server) handleInventoryPage(w http.ResponseWriter, r *http.Request) {
 }
 
 // readerTeams are the teams of the namespaces whose reservations the reader
-// may list, as My namespaces reads them (the cached listing, access reviews
+// may list, as My reservations reads them (the cached listing, access reviews
 // and team labels), sorted, each with one of its namespaces; nil when they
 // cannot be read, and the page then names no team to a user. The answer is
 // kept per identity for the access cache's TTL (SARCacheTTL, at most
@@ -341,7 +346,7 @@ func (s *Server) readerTeams(r *http.Request, id auth.Identity) *readerTeamSet {
 // readerTeamSet is readerTeams' answer.
 type readerTeamSet struct {
 	names []string
-	// ns is a namespace of each team, the anchor of its card on My namespaces.
+	// ns is a namespace of each team, the anchor of its card on My reservations.
 	ns   map[string]string
 	snap *teams.Teams
 	// open are the pools open to the teams of the namespaces the reader may
@@ -362,7 +367,7 @@ func (s *Server) teamQuotaTile(ctx context.Context, mine *readerTeamSet) (tile, 
 	if mine == nil || len(mine.names) == 0 {
 		return tile{}, false
 	}
-	t := tile{Label: "My team quota"}
+	t := tile{Label: "My team's limit"}
 	reads := teamReads{ctx: ctx, s: s}
 	for _, team := range mine.names {
 		st, _, err := reads.standings(team, mine.snap, pools.AnyLevel)
@@ -463,8 +468,8 @@ const flashCookie = "opengpuaas_flash"
 // a toast) after a successful write.
 var flashTexts = map[string]string{
 	"renewed":         "Reservation renewed.",
-	"extended":        "Reservation extended.",
-	"lifetime":        "Lifetime requested: waiting for approval, it runs to its end date meanwhile.",
+	"extended":        "Days added.",
+	"lifetime":        "Lifetime requested. It keeps its end date until an administrator approves.",
 	"released":        "Reservation released.",
 	"reclaimed":       "Reservation reclaimed: its pods are being stopped.",
 	"namespace-saved": "Namespace updated.",
@@ -485,6 +490,12 @@ var flashTexts = map[string]string{
 	// The MIG switch of the Settings page.
 	"mig-dynamic": "MIG mode set to Dynamic. The operator applies it within seconds; the driver's Dynamic MIG setting (an alpha feature gate) is still yours to change.",
 	"mig-static":  "MIG mode set to Static. The operator applies it within seconds; the driver's Dynamic MIG setting (an alpha feature gate) is still yours to change.",
+
+	// The node switch of Pools and cards (decision 91).
+	// What happens to the node's GPU setup depends on the setting
+	// switchGPUStack: its card below says it (W22 section 6).
+	"node-off": "Node taken out of OpenGPUaaS. Its reservations run to their end; its card below shows its GPU setup.",
+	"node-on":  "Node brought back to OpenGPUaaS. Its card below shows when it rejoins its pools.",
 }
 
 // flashLink is the link a toast ends with: where to do what it names.
@@ -495,6 +506,7 @@ type flashLink struct{ Href, Text string }
 var flashLinks = map[string]flashLink{
 	"mig-dynamic": {"/admin/guide#change-the-mig-mode", "How to change it"},
 	"mig-static":  {"/admin/guide#change-the-mig-mode", "How to change it"},
+	"node-off":    {guideNodes, "How to use it"},
 }
 
 // redirectDone redirects to the page to after a successful write and has that

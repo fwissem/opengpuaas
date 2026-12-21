@@ -130,7 +130,8 @@ func TestPortalAdminPages(t *testing.T) {
 		t.Fatalf("/admin does not link to the delete confirmation %s", confirmPath)
 	}
 	code, _, confirm, err := portalDo(admin, http.MethodGet, host, confirmPath, nil)
-	if err != nil || code != http.StatusOK || !strings.Contains(string(confirm), "this cannot be undone") {
+	// "...; this cannot be undone." or, with pods, "This cannot be undone." (F9 wording M88).
+	if err != nil || code != http.StatusOK || !strings.Contains(strings.ToLower(string(confirm)), "this cannot be undone") {
 		t.Fatalf("GET %s: %d (%v)", confirmPath, code, err)
 	}
 	del := adminForm(t, string(confirm), deletePath, "confirm", "yes")

@@ -90,13 +90,10 @@ fmt-check: ## Fail if gofmt would change any file.
 generate: guides ## Generate deepcopy code for the API types and copy the guides the portal embeds.
 	$(CONTROLLER_GEN) object paths=./api/v1alpha1/...
 
-# The portal shows docs/user-guide.md and docs/admin-guide.md from copies it
-# embeds (go:embed cannot reach ../../docs); docs/ stays the one source and a
-# unit test fails when a copy differs.
+# Edit docs/user and docs/admin only. Numbered parts preserve the old reading order.
 .PHONY: guides
-guides: ## Copy the user and administrator guides into the portal's embedded files.
-	@mkdir -p internal/portal/ui/docs
-	cp docs/user-guide.md docs/admin-guide.md internal/portal/ui/docs/
+guides: ## Build complete guides and embed all topics from docs/user and docs/admin.
+	bash hack/guides.sh
 
 .PHONY: manifests
 manifests: ## Generate the CRD manifests into deploy/base/crd.
@@ -106,9 +103,9 @@ manifests: ## Generate the CRD manifests into deploy/base/crd.
 # working tree with uncommitted changes (a plain git status check would not).
 .PHONY: generate-check
 generate-check: ## Fail if generated code or CRDs are stale.
-	@before="$$(find api deploy/base/crd internal/portal/ui/docs -type f | sort | xargs cksum)"; \
+	@before="$$(find api deploy/base/crd docs/user-guide.md docs/admin-guide.md internal/portal/ui/docs -type f | sort | xargs cksum)"; \
 	$(MAKE) --no-print-directory generate manifests >/dev/null || { echo "make generate manifests failed"; exit 1; }; \
-	after="$$(find api deploy/base/crd internal/portal/ui/docs -type f | sort | xargs cksum)"; \
+	after="$$(find api deploy/base/crd docs/user-guide.md docs/admin-guide.md internal/portal/ui/docs -type f | sort | xargs cksum)"; \
 	if [ "$$before" != "$$after" ]; then \
 		echo "generated files are stale, run make generate manifests:"; \
 		git status --porcelain -- api deploy/base/crd internal/portal/ui/docs; exit 1; \
@@ -164,7 +161,7 @@ FAST_TESTS_CONTROLLER := \
 	TestHistoryStepSetting TestQueuePredicates TestClaimReleasedPredicate TestSizesPublisherWatchBoundsInformerWait \
 	TestMaintenanceEvents TestActionEventsSurviveDroppedWrite
 FAST_TESTS_PORTAL := \
-	TestEventWords TestEventWordsCoverTheWritersReasons TestEventWordsCoverReasonsFoundInSource \
+	TestJourneyInventory TestEventWords TestEventWordsCoverTheWritersReasons TestEventWordsCoverReasonsFoundInSource \
 	TestMetricNamesOfExpressions TestDashboardUsesOnlyProjectMetrics TestAlertsUseOnlyServedMetrics TestAlertRuleNamesItsNamespace \
 	TestGuidesEmbeddedCopyIsCurrent TestGuidesSayWhatShips TestInstallDocsSayWhatShips TestAdminGuideLinksLand \
 	TestEveryDestructiveWriteConfirms \
@@ -211,9 +208,22 @@ endif
 release-check: ## Gate before a tag. SKIP_CI=1 offline; TAG_COMMIT=<sha> GATED_TREE=<tree id> (read from the environment) check the tag commit.
 	go run ./hack/release-check $(if $(filter 1,$(SKIP_CI)),-skip-ci)
 
+# Run the portal against local test doubles. The browser is supplied by the
+# caller, and the reports stay outside the source tree by default.
+# Include TestJourneysCI and both TestJourney* and TestCIJourney* harness tests.
+.PHONY: journeys
+journeys: ## Run browser journeys and harness checks (needs JOURNEYS_BROWSER and npm ci in test/workflows).
+	@set -eu; \
+	: "$${JOURNEYS_BROWSER:?set JOURNEYS_BROWSER to the browser executable}"; \
+	if [ -z "$${JOURNEYS_OUT:-}" ]; then JOURNEYS_OUT=$$(mktemp -d); fi; \
+	umask 077; mkdir -p -- "$$JOURNEYS_OUT"; \
+	JOURNEYS_OUT=$$(cd -- "$$JOURNEYS_OUT" && pwd); export JOURNEYS_OUT; \
+	echo "Journey reports: $$JOURNEYS_OUT"; \
+	go test -tags journeys -run '^Test(CI)?Journey' -parallel 2 -timeout 15m -count=1 -v ./internal/portal
+
 # axe-core over every rendered page in both themes (test/a11y/README.md). It
 # needs node, Playwright (A11Y_NODE_MODULES) and a Chromium-based browser
-# (A11Y_BROWSER) and skips where one is missing; CI has none of them.
+# (A11Y_BROWSER) and skips where one is missing. CI runs the journey checks above.
 .PHONY: a11y
 a11y: ## Check every portal page for critical and serious accessibility violations (local only).
 	@log=$$(mktemp); go test -count=1 -v -tags a11y -run TestAccessibility ./internal/portal/ > "$$log" 2>&1; status=$$?; \
@@ -226,6 +236,8 @@ ifeq ($(GOOS),windows)
 endif
 	KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN)/k8s -p path)" \
 		bash hack/envtest-owned.sh go test $(RACE) -count=1 -timeout 25m ./internal/controller/... ./internal/billing/
+	KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN)/k8s -p path)" \
+		bash hack/envtest-owned.sh go test $(RACE) -count=1 -timeout 10m -tags envtest -run TestNodePatchRefusedOnRecreatedNode ./internal/portal/
 
 # Build tags of the e2e suite, by the MIG mode of the cluster (decision 26):
 # e2e for static MIG (the default: the simulated driver's base and migMode
@@ -249,9 +261,10 @@ e2e: ## Run the whole end-to-end suite against the cluster in KUBECONFIG, on sta
 # <MODE> (only those kinds: the DaemonSets keep the image a private overlay
 # set), the application's migMode in the policy parameters (the live
 # equivalent of deploy/overlays/dev-dynamic), a restart of the three driver
-# DaemonSets, then a wait until every GPUPool's status.migMode is MODE (or
-# None: whole GPUs only) with MIGModeMismatch False. That wait is the guard:
-# the e2e tests never skip on the wrong mode, they fail.
+# DaemonSets, then a wait until every GPUPool of the install pool list (the
+# policy parameter pools) has status.migMode MODE (or None: whole GPUs only)
+# with MIGModeMismatch False, and at least one is at MODE. That wait is the
+# guard: the e2e tests never skip on the wrong mode, they fail.
 SIM_NAMESPACE ?= dra-sim-driver
 APP_NAMESPACE ?= opengpuaas
 SIM_MODE_TIMEOUT ?= 300
@@ -261,6 +274,13 @@ OC ?= oc
 SIM_KINDS_AWK = /^---$$/ { if (keep) printf "---\n%s", doc; doc = ""; keep = 0; next } \
 	{ doc = doc $$0 "\n" } /^kind: (ConfigMap|DeviceClass)$$/ { keep = 1 } \
 	END { if (keep) printf "---\n%s", doc }
+# Reads name=migMode/MIGModeMismatch lines; prints what keeps the pools of
+# the list pools (comma-separated) from mode w: one off w and None, or not
+# False, missing, or none at w. The controller writes no MIG status for a
+# GPUPool outside the list (the labs keep their own install's A100 pool).
+SIM_POOLS_AWK = BEGIN { n = split(pools, p, ","); for (i = 1; i <= n; i++) { gsub(/ /, "", p[i]); if (p[i] != "") need[p[i]] = 1 } } \
+	NF && ($$1 in need) { seen[$$1] = 1; if ($$2 == w) hit = 1; if (($$2 != w && $$2 != "None") || $$3 != "False") print } \
+	END { for (q in need) if (!(q in seen)) print q "=missing"; if (!hit) print "no listed pool at " w }
 .PHONY: sim-mode
 sim-mode: ## Switch the development cluster to MODE=static|dynamic (simulated driver and migMode), and wait for the GPUPools.
 	@case "$(MODE)" in static) want=Static; ack=false ;; dynamic) want=Dynamic; ack=true ;; \
@@ -272,12 +292,13 @@ sim-mode: ## Switch the development cluster to MODE=static|dynamic (simulated dr
 	for d in a b c; do \
 		$(OC) -n $(SIM_NAMESPACE) rollout status ds/dra-sim-driver-$$d --timeout=$(SIM_MODE_TIMEOUT)s || exit 1; \
 	done; \
+	pools="$$($(OC) -n $(APP_NAMESPACE) get configmap opengpuaas-policy-params -o jsonpath='{.data.pools}')" || exit 1; \
 	end=$$(( $$(date +%s) + $(SIM_MODE_TIMEOUT) )); \
 	while :; do \
 		got="$$($(OC) get gpupools.opengpuaas.io -o jsonpath='{range .items[*]}{.metadata.name}={.status.migMode}/{.status.conditions[?(@.type=="MIGModeMismatch")].status}{" "}{end}')"; \
-		bad="$$(printf '%s\n' $$got | awk -F'[=/]' -v w="$$want" 'NF && (($$2 != w && $$2 != "None") || $$3 != "False")')"; \
-		if [ -n "$$got" ] && [ -z "$$bad" ]; then echo "MIG mode $$want: $$got"; break; fi; \
-		if [ "$$(date +%s)" -ge "$$end" ]; then echo "GPUPools not on $$want after $(SIM_MODE_TIMEOUT)s: $$got"; exit 1; fi; \
+		bad="$$(printf '%s\n' $$got | awk -F'[=/]' -v w="$$want" -v pools="$$pools" '$(SIM_POOLS_AWK)')"; \
+		if [ -z "$$bad" ]; then echo "MIG mode $$want: $$got"; break; fi; \
+		if [ "$$(date +%s)" -ge "$$end" ]; then echo "GPUPools not on $$want after $(SIM_MODE_TIMEOUT)s: $$got; pool list $$pools:" $$bad; exit 1; fi; \
 		sleep 5; \
 	done
 

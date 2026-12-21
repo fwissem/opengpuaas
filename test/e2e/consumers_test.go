@@ -173,7 +173,8 @@ func TestConsumerRestartKeepsDevice(t *testing.T) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("restartCount >= 2 with the first run's log: not reached within 3m; restarts=%d firstRun=%v", restarts, firstRun)
+			t.Fatalf("restartCount >= 2 with the first run's log: not reached within 3m; restarts=%d firstRun=%v; pod %s%s",
+				restarts, firstRun, podSeen(&p), namespaceEvents(t))
 		}
 		time.Sleep(5 * time.Second)
 	}
@@ -250,7 +251,7 @@ func TestDeploymentReplacesPodOnSameClaim(t *testing.T) {
 			}
 			var seen []string
 			for _, p := range pods.Items {
-				seen = append(seen, fmt.Sprintf("%s(%s,%s,deleting=%v)", p.Name, p.UID, p.Status.Phase, p.DeletionTimestamp != nil))
+				seen = append(seen, fmt.Sprintf("%s(%s) %s", p.Name, p.UID, podSeen(&p)))
 				if p.UID == exclude || p.DeletionTimestamp != nil || p.Status.Phase != corev1.PodRunning {
 					continue
 				}

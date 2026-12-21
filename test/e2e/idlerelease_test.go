@@ -188,9 +188,11 @@ func waitScheduled(t *testing.T, ga *v1alpha1.GPUReservation) *v1alpha1.GPUReser
 }
 
 // waitForReservationEvent waits for an event of the reason on the
-// reservation (by UID, so a reservation made again under the name is not it).
-func waitForReservationEvent(t *testing.T, ga *v1alpha1.GPUReservation, eventType, reason string, timeout time.Duration) {
+// reservation (by UID, so a reservation made again under the name is not it)
+// and returns it.
+func waitForReservationEvent(t *testing.T, ga *v1alpha1.GPUReservation, eventType, reason string, timeout time.Duration) corev1.Event {
 	t.Helper()
+	var found corev1.Event
 	poll(t, timeout, eventType+" event "+reason+" on "+ga.Name, func(ctx context.Context) (bool, string) {
 		var list corev1.EventList
 		if err := k8sClient.List(ctx, &list, client.InNamespace(ga.Namespace)); err != nil {
@@ -200,6 +202,7 @@ func waitForReservationEvent(t *testing.T, ga *v1alpha1.GPUReservation, eventTyp
 		for _, e := range list.Items {
 			if e.InvolvedObject.UID == ga.UID {
 				if e.Type == eventType && e.Reason == reason {
+					found = e
 					return true, ""
 				}
 				seen = append(seen, e.Reason)
@@ -207,10 +210,12 @@ func waitForReservationEvent(t *testing.T, ga *v1alpha1.GPUReservation, eventTyp
 		}
 		return false, fmt.Sprintf("events %v", seen)
 	})
+	return found
 }
 
-// staysUnreleased checks, until the time given, that the reservation is
-// still Reserved, not deleted and has no release scheduled.
+// staysUnreleased checks, until the time given (a cluster time) on the
+// cluster's clock, that the reservation is still Reserved, not deleted and
+// has no release scheduled.
 func staysUnreleased(t *testing.T, ga *v1alpha1.GPUReservation, until time.Time) *v1alpha1.GPUReservation {
 	t.Helper()
 	var cur v1alpha1.GPUReservation
@@ -223,7 +228,7 @@ func staysUnreleased(t *testing.T, ga *v1alpha1.GPUReservation, until time.Time)
 			t.Fatalf("%s: phase %s, deletion %v, IdleReleaseScheduled %q; want it Reserved with no release",
 				ga.Name, cur.Status.Phase, cur.DeletionTimestamp, conditionMessage(&cur, v1alpha1.ConditionIdleReleaseScheduled))
 		}
-		if time.Now().After(until) {
+		if clusterNow(t).After(until) {
 			return &cur
 		}
 		time.Sleep(5 * time.Second)
@@ -289,7 +294,7 @@ func releasePages(t *testing.T, ns string) portalPages {
 }
 
 // showRelease checks the pages of step 8b-2 while the release is scheduled:
-// the warning on My namespaces and the Usage cell of the Admin table (each
+// the warning on My reservations and the Usage cell of the Admin table (each
 // time a <time> with the UTC value, decision 33).
 func (p portalPages) showRelease(t *testing.T, ga *v1alpha1.GPUReservation, releaseAt time.Time) {
 	t.Helper()
@@ -301,12 +306,13 @@ func (p portalPages) showRelease(t *testing.T, ga *v1alpha1.GPUReservation, rele
 		path, want string
 	}{
 		// The warning's sentence carries the time to the minute.
-		{p.user, "/namespaces", "This reservation will be released at " + stamp(releaseAt.Truncate(time.Minute))},
+		{p.user, "/namespaces", "Your reservation will be released at " + stamp(releaseAt.Truncate(time.Minute))},
 		{p.admin, "/admin?namespace=" + ga.Namespace, `<span class="label label-red">Release at ` + stamp(releaseAt)},
 	} {
 		// After releaseAt the row shows the expiry instead: a check then
-		// would fail for the wrong reason.
-		left := time.Until(releaseAt)
+		// would fail for the wrong reason. Measured on the cluster's clock,
+		// less the second it rounds down.
+		left := untilCluster(t, releaseAt) - time.Second
 		if left <= 0 {
 			t.Fatalf("the release date %s passed before the portal check of %s", releaseAt, c.path)
 		}
@@ -354,15 +360,16 @@ func idleReleased(t *testing.T) {
 	releaseAt := scheduled.Status.Usage.ReleaseAt.Time
 	pages.showRelease(t, ga, releaseAt)
 
-	poll(t, time.Until(releaseAt)+2*time.Minute, "the reservation and its claim gone", func(ctx context.Context) (bool, string) {
+	poll(t, untilCluster(t, releaseAt)+2*time.Minute, "the reservation and its claim gone", func(ctx context.Context) (bool, string) {
 		gerr := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &v1alpha1.GPUReservation{})
 		cerr := k8sClient.Get(ctx, client.ObjectKey{Namespace: ga.Namespace, Name: ga.Status.ClaimName}, &resourcev1.ResourceClaim{})
 		return apierrors.IsNotFound(gerr) && apierrors.IsNotFound(cerr), fmt.Sprintf("reservation: %v, claim: %v", gerr, cerr)
 	})
-	if early := time.Until(releaseAt); early > 0 {
-		t.Errorf("released %s before its release date %s", early, releaseAt)
+	// Both the release event and releaseAt are the controller's clock.
+	released := waitForReservationEvent(t, ga, corev1.EventTypeNormal, "IdleReleased", time.Minute)
+	if at := eventAt(released); at.Before(releaseAt) {
+		t.Errorf("released at %s, before its release date %s", at, releaseAt)
 	}
-	waitForReservationEvent(t, ga, corev1.EventTypeNormal, "IdleReleased", time.Minute)
 	waitForReservationEvent(t, ga, corev1.EventTypeNormal, "DeletedAfterIdleRelease", time.Minute)
 	poll(t, time.Minute, "the consumer pod stopped", func(ctx context.Context) (bool, string) {
 		var cur corev1.Pod

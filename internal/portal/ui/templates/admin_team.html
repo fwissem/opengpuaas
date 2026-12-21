@@ -7,7 +7,7 @@
   <p class="muted"><a href="/admin/teams-namespaces#teams">All teams</a>. Nothing running is stopped by any switch below: a switched-off team, a lowered quota and a revoked pool flag the existing reservations and refuse only new reservations and renewals.</p>
 </div>
 {{if .Problem}}<div class="alert alert-danger" role="alert">{{.Problem}}</div>{{end}}
-{{if .Changed}}<div class="alert alert-warning" role="status">This team was changed with oc after the last change made here ({{withLocalTimes .ChangedSince}}): the forms show what is set now.</div>{{end}}
+{{if .Changed}}<div class="alert alert-warning" role="status">Settings changed after the last portal edit ({{withLocalTimes .ChangedSince}}). Current settings are shown.</div>{{end}}
 <section class="card" id="team">
   <div class="card-title">
     <h2>Team {{.Team}}</h2>
@@ -36,7 +36,7 @@
 {{if not .Problem}}
 <section class="card" id="pools">
   <div class="card-title"><h2>Pools for this team</h2><span class="muted">quota figures as of {{withLocalTimes .AsOf}}</span></div>
-  {{if not .Enabled}}<div class="alert alert-info" role="status">The team is off: the pool settings below apply again when the team is switched on.</div>{{end}}
+  {{if not .Enabled}}<div class="alert alert-info" role="status">This team is off. Pool settings apply again when you switch it on.</div>{{end}}
   <div class="actions">
     <form method="post" action="/admin/teams/{{.Team}}/pools-off" class="inline-form">
       <input type="hidden" name="{{$field}}" value="{{$csrf}}">
@@ -48,7 +48,7 @@
       <input type="hidden" name="resourceVersion" value="{{$version}}">
       <button type="submit" class="btn btn-secondary">Switch the pools back</button>
     </form>
-    <span class="muted">Writes "switched off" on every listed pool, and removes those values again. It replaces a grant on a pool that is not a default one.</span>
+    <span class="muted">Switching off sets every listed pool to off. Switching back removes those settings. This replaces any grant on a non-default pool. Switching back does not restore overwritten grants.</span>
   </div>
   {{range .Pools}}{{$pool := .}}
   <div class="assignment" id="pool-{{.Pool}}">
@@ -58,9 +58,9 @@
       {{if not .PoolEnabled}}<span class="label label-orange">Pool disabled</span>{{end}}
       <span class="label">{{.Standing.Access}}</span>
     </div>
-    <details><summary>Raw name</summary><code>{{.Pool}}</code></details>
+    <details class="tech"><summary>Raw name</summary><code>{{.Pool}}</code></details>
     <p>Used {{.Standing.Used}} of {{.Standing.Limit}}{{if .Standing.Bar}} <progress class="bar{{if or .Standing.Over .Standing.Full}} bar-over{{else if .Standing.Warn}} bar-warn{{end}}" max="100" value="{{.Standing.Percent}}">{{.Standing.Percent}}%</progress>{{end}}{{if .Standing.Over}} <span class="label label-red">Over quota</span>{{end}}</p>
-    {{if .Standing.Full}}<p class="quota-reached">Quota reached: no new reservation in this pool until the team frees some</p>{{end}}
+    {{if .Standing.Full}}<p class="quota-reached">Quota reached. Free capacity before reserving more in this pool.</p>{{end}}
     <form method="post" action="/admin/teams/{{$team}}/pools/{{.Pool}}" class="form">
       <input type="hidden" name="{{$field}}" value="{{$csrf}}">
       <input type="hidden" name="resourceVersion" value="{{$version}}">
@@ -72,14 +72,14 @@
       <div class="field">
         <label for="quota-{{.Pool}}">Quota override (GB of GPU memory)</label>
         <input type="text" inputmode="numeric" id="quota-{{.Pool}}" name="quota" value="{{.Quota}}" size="8" maxlength="12" placeholder="{{.PoolQuota}}">
-        <p class="muted">Empty uses the pool's quota for every team: {{.PoolQuota}}. A card counts for its full memory. Whole GB, at most 1048576.</p>
+        <p class="muted">Blank / Pool quota per team ({{.PoolQuota}}). Whole card / Full memory. Whole GB / Maximum 1,048,576</p>
       </div>
       <details class="advanced"{{if .AdvancedOpen}} open{{end}}>
       <summary>Advanced settings</summary>
       <div class="field">
         <label for="lifetimeLimit-{{.Pool}}">Lifetime limit override (GB of GPU memory)</label>
         <input type="text" inputmode="numeric" id="lifetimeLimit-{{.Pool}}" name="lifetimeLimit" value="{{.Lifetime}}" size="8" maxlength="12" placeholder="{{.PoolLifetime}}"{{if .Prefill}} autofocus{{end}}>
-        <p class="muted">What the team's active Lifetime reservations may hold in the pool, inside its quota. Empty follows the pool's lifetime limit per team: {{.PoolLifetime}}. Whole GB, at most 1048576.</p>
+        <p class="muted">Active Lifetime reservations count toward the team quota. Blank / Pool Lifetime limit per team ({{.PoolLifetime}}). Whole GB / Maximum 1,048,576</p>
         {{if .Prefill}}<input type="hidden" name="back" value="approvals"><p class="muted">Proposed from Approvals: the size of the request waiting. The save leads back to Approvals.</p>{{end}}
       </div>
       {{if .Caps}}
@@ -88,7 +88,7 @@
         {{range .Caps}}
         <div class="choice"><label for="cap-{{$pool.Pool}}-{{.Namespace}}">{{.Namespace}}</label> <input type="text" inputmode="numeric" id="cap-{{$pool.Pool}}-{{.Namespace}}" name="cap.{{.Namespace}}" value="{{.Value}}" size="8" maxlength="12" placeholder="no cap"></div>
         {{end}}
-        <p class="muted">A cap limits one namespace inside the team; it never raises the team's quota.</p>
+        <p class="muted">A namespace limit cannot increase the team quota.</p>
       </fieldset>
       {{end}}
       </details>
@@ -103,7 +103,7 @@
 {{end}}
 <section class="card" id="trail">
   <div class="card-title"><h2>Trail of team {{.Team}}</h2></div>
-  <p class="muted">Who changed what for this team, and when: the last 20 writes of the portal, kept on the GPUTeam object. The portal's log and the cluster's audit log hold the full record.</p>
+  <p class="muted">Latest portal changes / Up to 20 / Stored on GPUTeam. See the portal and cluster audit logs for the full record.</p>
   <table class="table table-compact">
     <thead><tr><th scope="col">When</th><th scope="col">Who</th><th scope="col">What</th></tr></thead>
     <tbody>

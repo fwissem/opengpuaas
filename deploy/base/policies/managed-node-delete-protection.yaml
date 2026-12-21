@@ -1,0 +1,53 @@
+# Who may delete a Node labelled opengpuaas.io/managed (decision 90, the fix
+# of the security review M1 of the F13 fixes; E20: the delete route of a
+# trusted label). managed-label-protection refuses a node identity any
+# change of the label, but a node may delete its own Node (NodeRestriction
+# and the system:node rules allow it) and register it again without the
+# label: a node an administrator took out would be back in every pool, its
+# GPU stack labels gone. This policy refuses a node identity (a user name
+# system:node:*, or the group system:nodes) the deletion of a Node that
+# carries the label, whatever its value. A Node without the label, and the
+# deletions by administrators and by ServiceAccounts (the cloud node
+# controller, the machine API, an autoscaler), are never judged.
+#
+# A separate policy, not an operation of managed-label-protection: on a
+# DELETE `object` is null, and that policy's condition reads it. Here only
+# `oldObject` is read, guarded with has() (E12); the policy matches Node
+# deletions only and takes no parameters, so it cannot fail closed for
+# anything else.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: managed-node-delete-protection
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["DELETE"]
+        resources: ["nodes"]
+  matchConditions:
+    - name: has-managed-label
+      expression: has(oldObject.metadata.labels) && "opengpuaas.io/managed" in oldObject.metadata.labels
+  variables:
+    - name: isNode
+      expression: >-
+        request.userInfo.username.startsWith("system:node:") ||
+        (has(request.userInfo.groups) && "system:nodes" in request.userInfo.groups)
+  validations:
+    - expression: "!variables.isNode"
+      message: "a node may not delete a Node labelled opengpuaas.io/managed: registered again without the label it would be back in every pool; an administrator deletes it"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: managed-node-delete-protection
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  policyName: managed-node-delete-protection
+  validationActions: ["Deny"]

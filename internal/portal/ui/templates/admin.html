@@ -2,8 +2,17 @@
 {{define "content"}}
 <div class="page-header">
   <h1>Reservations</h1>
-  <p class="muted">The GPU reservations of every namespace, with renew and delete, and their history.</p>
+  <p class="muted">Reservations across all namespaces. Renew or delete a reservation, or check its history.</p>
 </div>
+{{/* F9 Q5 answer B: the Lifetime requests waiting, before the filters; the forms are Approvals'. */}}{{with .AdminL}}<section class="card" id="waiting-for-you">
+  <div class="card-title">
+    <h2>Waiting for you</h2>
+    <span class="muted">{{.Total}} Lifetime request{{if ne .Total 1}}s{{end}}</span>
+  </div>
+  {{if .Problem}}<p class="muted">{{.Problem}} <a href="/admin/approvals">Open Approvals</a></p>
+  {{else}}{{template "approvalstable" $}}
+  {{if .Capped}}<p class="muted">The {{.Cap}} oldest are shown. <a href="/admin/approvals">See all requests on Approvals</a></p>{{end}}{{end}}
+</section>{{end}}
 {{$csrf := .CSRF}}{{$field := .CSRFField}}
 {{with .AdminA}}{{$key := .TeamLabel}}{{$p := .}}
 {{template "tiles" .Tiles}}
@@ -13,7 +22,7 @@
     <h2>Reservations</h2>
     <span class="muted">Showing {{len .Assignments}} of {{.Matching}}{{if ne .Matching .Total}} matching the filters ({{.Total}} in all){{end}}</span>
   </div>
-  {{if .Capped}}<div class="alert alert-warning" role="status">The table shows the first {{.TableCap}} reservations, {{if .Sort}}in the order of the sorted column{{else}}by namespace and name{{end}}: filter by namespace or phase to see the others.</div>{{end}}
+  {{if .Capped}}<div class="alert alert-warning" role="status">First {{.TableCap}} reservations / {{or .SortLabel "namespace and name"}}. Use filters to narrow the list.</div>{{end}}
   <form method="get" action="/admin" class="filters">
     <span class="filter"><label for="filter-namespace">Namespace</label>
     <select id="filter-namespace" name="namespace">
@@ -74,27 +83,27 @@
 {{if and .Notice (or .Reclaimed (not .AccessWithdrawn))}}<p>{{gb .Notice}}</p>{{end}}{{range .Holds}}<p>{{gb .}}</p>{{end}}</dd>
 {{if .Lifetime}}<dt>Lifetime</dt><dd>{{withLocalTimes .LifetimeText}}</dd>{{end}}
 {{if .Chip}}<dt>Lifetime request</dt><dd><span class="label{{with .ChipClass}} {{.}}{{end}}">{{.Chip}}</span>{{with .ChipNote}} {{.}}{{end}}</dd>{{end}}
-{{if not .Consumers}}<dt>Reclaim now</dt><dd>Reclaim now is offered on every reservation that pods use; none uses this one: Delete gives its GPU back at once.</dd>{{end}}
-<dt>Raw names</dt><dd>DeviceClass <code>{{.Pool}}</code>{{if .Device}}, device <code>{{.Device}}</code>{{end}}{{if .Card}}, card <code>{{.Card}}</code>{{end}}{{if .ResourcePool}}, node <code>{{.ResourcePool}}</code>{{end}}{{if .ClaimName}}, claim <code>{{.ClaimName}}</code>{{end}}</dd>
+{{if not .Consumers}}<dt>Reclaim now</dt><dd>No pods use this reservation.{{if and .HoldsDevice .CanRelease}} Delete returns the GPU immediately.{{end}}</dd>{{end}}
+<dt>Technical details</dt><dd><details class="tech"><summary>Show</summary>DeviceClass <code>{{.Pool}}</code>{{if .Device}}, device <code>{{.Device}}</code>{{end}}{{if .Card}}, card <code>{{.Card}}</code>{{end}}{{if .ResourcePool}}, node <code>{{.ResourcePool}}</code>{{end}}{{if .ClaimName}}, claim <code>{{.ClaimName}}</code>{{end}}</details></dd>
 </dl></td></tr>
     {{else}}
       <tr><td colspan="7" class="muted">No reservation matches the filters.</td></tr>
     {{end}}
     </tbody>
   </table>
-  {{else}}{{template "emptystate" (emptyState 3 "No reservations yet" "Reservations appear here when a team reserves a GPU." "/inventory" "See the inventory")}}{{end}}
-  {{if .SourceDown}}<p class="muted table-note">No usage reading for any device since {{withLocalTimes .SourceDown}}: usage cannot be measured now; see <a href="/admin/settings">Settings</a>.</p>{{end}}
-  <p class="muted table-note">Deleting and expiry: see the administrator guide, <a href="/admin/guide#how-deleting-and-expiry-work">How deleting and expiry work</a>.</p>
+  {{else}}{{template "emptystate" (emptyState 3 "No reservations yet" "Reservations appear here when a team reserves a GPU." "/inventory" "See the free GPUs")}}{{end}}
+  {{if .SourceDown}}<p class="muted table-note">No device has reported usage since {{withLocalTimes .SourceDown}}. Usage is unavailable. See <a href="/admin/settings">Settings</a>.</p>{{end}}
+  <p class="muted table-note">See <a href="/admin/guide#how-deleting-and-expiry-work">How deleting and expiry work</a> in the administrator guide.</p>
   <p class="muted table-note">The reservations that ended: <a href="/admin/past">Past reservations</a>.</p>
 </section>
 <section class="card">
   <div class="card-title">
     <h2>History</h2>
-    <span class="muted">The last {{len .Events}} events of GPU reservations, pools and teams, newest first</span>
+    <span class="muted">Latest events{{if not .EventsProblem}} / {{len .Events}}{{end}} / Reservations, pools and teams / Newest first</span>
   </div>
-  <p class="muted">The history is best effort: events expire, and the source is claimed by the writer and can be forged (whoever may create events in a namespace may write one). Rows that do not claim the portal or the controller as their source are marked. The audit record is the portal's log. The history is read at most every {{.HistorySeconds}} seconds.</p>
+  <p class="muted">Events expire. Anyone allowed to create events can falsify their source. We mark events whose claimed source is neither the portal nor the controller. Unmarked events can also be forged. Use the portal log for audits. Minimum time between reads / {{.HistorySeconds}} seconds</p>
   {{if .EventsProblem}}<div class="alert alert-danger" role="status">{{.EventsProblem}}</div>{{end}}
-  {{if .EventsCapped}}<div class="alert alert-warning" role="status">There are more events than the portal reads at once ({{.EventsRead}} of each kind): some may be missing.</div>{{end}}
+  {{if .EventsCapped}}<div class="alert alert-warning" role="status">Some events may be missing. Read limit / {{.EventsRead}} per kind</div>{{end}}
   <table class="table table-compact">
     <thead><tr><th scope="col">When</th><th scope="col">Object</th><th scope="col">Reason</th><th scope="col">Message</th><th scope="col">Source</th></tr></thead>
     <tbody>
@@ -103,7 +112,7 @@
         {{$words := .Reason}}{{if not .Unverified}}{{$words = eventWords .Reason}}{{end}}<td>{{if eq .Type "Warning"}}<span class="label label-orange">{{$words}}</span>{{else}}{{$words}}{{end}}{{if ne $words .Reason}}<details><summary>Raw name</summary><code>{{.Reason}}</code></details>{{end}}</td><td>{{withLocalTimes (gb .Message)}}</td>
         <td>{{if .Source}}<code>{{.Source}}</code>{{else}}<span class="muted">none</span>{{end}}{{if .Unverified}} <span class="label label-orange">other source</span>{{end}}</td></tr>
     {{else}}
-      <tr><td colspan="5" class="muted">No event (events are kept for a limited time by the cluster).</td></tr>
+      {{if not .EventsProblem}}<tr><td colspan="5" class="muted">No event (events are kept for a limited time by the cluster).</td></tr>{{end}}
     {{end}}
     </tbody>
   </table>

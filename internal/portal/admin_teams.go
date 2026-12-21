@@ -401,7 +401,7 @@ func (s *Server) beginTeamWrite(w http.ResponseWriter, r *http.Request, id auth.
 		tw.obj, version = objs[0], objs[0].ResourceVersion
 	default:
 		tw.refuse(http.StatusConflict, "More than one GPUTeam",
-			"More than one GPUTeam names this team: the portal changes none of them. Remove the duplicates with oc.")
+			"Multiple GPUTeam objects name this team. The portal leaves them unchanged. Remove duplicates with oc.")
 		return nil
 	}
 	if r.PostForm.Get(formVersion) != version {
@@ -496,7 +496,7 @@ func (s *Server) handleAdminTeamEnabled(w http.ResponseWriter, r *http.Request, 
 	}
 	if tw.old.Enabled && !tw.spec.Enabled && !tw.confirm("Switch team "+tw.team+" off?", "Switch off",
 		"No new reservation and no renewal for team "+tw.team+" in any pool.",
-		"Its running reservations are flagged and keep running to their end; none is stopped.") {
+		"Running reservations are flagged. They continue until their end dates.") {
 		return
 	}
 	tw.commit(r.Context(), what)

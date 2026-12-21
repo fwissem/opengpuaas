@@ -123,6 +123,14 @@ var confirmedByField = map[string]fieldProbe{
 		rec := s.adminPost(t, "/admin/teams/team-a/pools-off", "root", unconfirmed(teamSave("3")), true)
 		return rec, len(s.kube.writes) != 0
 	}},
+	// Both ways change the node's GPU setup (F13): taking it out stops new
+	// reservations there, bringing it back takes its whole GPUs from other
+	// applications.
+	routeAdminNode: {field: fieldConfirm, code: http.StatusOK, mark: `name="confirm" value="yes"`, post: func(t *testing.T) (*httptest.ResponseRecorder, bool) {
+		s, f := newNodeServer(t)
+		rec := s.adminPost(t, "/admin/nodes/node-a/managed", "root", unconfirmed(nodeForm("false", "true")), true)
+		return rec, len(f.made()) != 0
+	}},
 	routeAdminPool: {field: fieldConfirm, code: http.StatusOK, mark: `name="confirm" value="yes"`, post: func(t *testing.T) (*httptest.ResponseRecorder, bool) {
 		s := newWriteServer(t)
 		// The enabled box unchecked: the pool is disabled.
@@ -203,7 +211,7 @@ func TestConfirmChangeSaysWhatHappensAndCarriesTheForm(t *testing.T) {
 		`<h1>Switch team team-a off?</h1>`,
 		`<div class="alert alert-warning" role="alert">`,
 		"No new reservation and no renewal for team team-a in any pool.",
-		"Its running reservations are flagged and keep running to their end; none is stopped.",
+		"Running reservations are flagged. They continue until their end dates.",
 		undoBySettingBack,
 		`<form method="post" action="/admin/teams/team-a/enabled" class="inline-form confirm-actions">`,
 		`<input type="hidden" name="resourceVersion" value="3">`,
@@ -463,7 +471,7 @@ func TestDeleteWithPodsSaysWhenTheGPUIsFreed(t *testing.T) {
 		{"/namespaces/team-b/assignments/busy/release?uid=" + uid, "alice", ""},
 	} {
 		body := textOf(mainContent(s.do("GET", tc.path, tc.user).Body.String()))
-		if !strings.Contains(body, "keep the GPU until they stop") || !strings.Contains(s.do("GET", tc.path, tc.user).Body.String(), `datetime="`+stop.UTC().Format(time.RFC3339)+`"`) {
+		if !strings.Contains(body, "They keep it until they stop.") || !strings.Contains(body, "This cannot be undone.") || !strings.Contains(s.do("GET", tc.path, tc.user).Body.String(), `datetime="`+stop.UTC().Format(time.RFC3339)+`"`) {
 			t.Errorf("%s: no word on when the GPU is freed (want %s):\n%s", tc.path, stop, body)
 		}
 		raw := s.do("GET", tc.path, tc.user).Body.String()
@@ -518,8 +526,8 @@ func TestReleasePageSaysTheStopDateAndTheQuota(t *testing.T) {
 		raw := s.do("GET", tc.path+"?uid="+uid, tc.user).Body.String()
 		body := textOf(mainContent(raw))
 		if !strings.Contains(raw, `datetime="`+stop.UTC().Format(time.RFC3339)+`"`) ||
-			!strings.Contains(body, "stays counted in the team's quota until then") ||
-			!strings.Contains(body, "if you confirm now, 20 minutes after the release") ||
+			!strings.Contains(body, "It counts in your team's limit until then.") ||
+			!strings.Contains(body, "(20 minutes after the release, if you confirm now)") ||
 			strings.Contains(body, "grace period") || strings.Contains(body, "three days") || strings.Contains(body, "about") || strings.Contains(body, "is the default") {
 			t.Errorf("%s: want the stop date %s from the configured release delay and the quota sentence:\n%s", tc.path, stop, body)
 		}
@@ -546,7 +554,7 @@ func TestReleasePageWithoutDelaySaysAtOnce(t *testing.T) {
 	s.kube.put(reservedAssignment("team-b", "busy", now.Add(-time.Hour), now.Add(5*time.Hour)))
 	uid := string(s.kube.get("team-b", "busy").UID)
 	body := textOf(mainContent(s.do("GET", "/namespaces/team-b/assignments/busy/release?uid="+uid, "alice").Body.String()))
-	if !strings.Contains(body, "stays counted in the team's quota until then") || !strings.Contains(body, "as soon as you confirm") ||
+	if !strings.Contains(body, "It counts in your team's limit until then.") || !strings.Contains(body, "as soon as you confirm") ||
 		strings.Contains(body, "after the release") || strings.Contains(body, "grace period") || strings.Contains(body, "0s") {
 		t.Errorf("a zero delay:\n%s", body)
 	}

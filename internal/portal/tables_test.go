@@ -67,14 +67,18 @@ func TestTableHeaders(t *testing.T) {
 		trail   = []string{"When", "Who", "What"}
 		levels  = []string{"Level, lowest first", "Timed default", "Timed maximum", "Namespaces"}
 		figures = []string{"Reserved GB-hours", "Reserved card-hours", "Used GPU-hours", "Cost units"}
+		// Approvals' table, also the strip "Waiting for you" on Reservations (F9 Q5).
+		requests = []string{"Namespace / name", "Team", "Level", "Pool and slice", "Requested by", "Current end date",
+			"Lifetime limit", "Decision"}
 	)
 	want := map[string][][]string{
 		// The Inventory has no table (decision 37): a line and a bar per card.
 		"alice /inventory": nil,
-		"alice /namespaces": {{"GPU type", "Access", "Team used", "Limit", "Remaining", "Lifetime: used of limit"},
-			{"Name", "GPU type and slice", "From", "To", "Ended"}},
+		"alice /namespaces": {{"Pool", "Team used", "Limit", "Left", "Lifetime used", "Lifetime limit"},
+			{"Name", "GPU", "From", "To", "Ended"}},
 		"alice /billing": {append([]string{"Namespace"}, figures...)},
 		"root /admin": {
+			requests,
 			{"Namespace / name", "Requester", "Pool and slice", "Status", "Usage", "Ends", "Actions"},
 			{"When", "Object", "Reason", "Message", "Source"},
 		},
@@ -87,8 +91,7 @@ func TestTableHeaders(t *testing.T) {
 		"root /admin/settings": {levels},
 		"root preview": {levels, {"Namespace", "Now", "Under these keys"}, {"GPUTeam", "Team", "Namespaces now"},
 			{"Namespace", "Reservation", "Team at admission", "Team under these keys", "Reason"}},
-		"root /admin/approvals": {{"Namespace / name", "Team", "Level", "Pool and slice", "Requested by", "Runs as Timed until",
-			"Lifetime limit", "Decision"}},
+		"root /admin/approvals": {requests},
 
 		"root /admin/usage": {append([]string{"Team"}, figures...), {"Team", "GB-hours", "Quota × hours so far"},
 			{"From", "To", "Started, reservations", "Ended, reservations"}},

@@ -363,6 +363,11 @@ const (
 	// rule out in one claim selector, so no claim is created until an
 	// administrator shortens the list.
 	ReasonMarkingTooLarge = "MarkingTooLarge"
+	// ReasonUnmanagedCardUnnamed means a card of the pool on a node outside
+	// OpenGPUaaS (label opengpuaas.io/managed=false) lacks the card
+	// attribute, so a claim cannot rule it out: no claim is created on the
+	// pool until the card can be named or its node is back (decision 88).
+	ReasonUnmanagedCardUnnamed = "UnmanagedCardUnnamed"
 	// ReasonClaimInUse means pods still use the claim of a deleted assignment.
 	ReasonClaimInUse = "ClaimInUse"
 	// ReasonStopSoon (PodsStopWarning True): the pods still using the claim

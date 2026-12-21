@@ -705,6 +705,26 @@ func TestSettingsShowsDecision85(t *testing.T) {
 				s.kube.params.Data["billingPauseWhileCardUnhealthy"], s.kube.params.Data["reservationDurationFrom"] = tc.pause, tc.from
 			}
 			body := s.do("GET", "/admin/settings", "root").Body.String()
+			rsvn := section(t, body, "reservations")
+			active := ""
+			switch tc.from {
+			case "":
+				active = "From creation"
+			case "Reserved":
+				active = "From first reservation"
+			}
+			for _, label := range []string{"From creation", "From first reservation"} {
+				if strings.Contains(rsvn, label+` <span class="label">Active</span>`) != (label == active) {
+					t.Errorf("incorrect active duration marker for %q", label)
+				}
+			}
+			if !strings.Contains(rsvn, "While waiting, the deadline remains creation time plus duration.") ||
+				!strings.Contains(rsvn, "Reservations that already held a GPU keep their end dates.") ||
+				!strings.Contains(rsvn, "Default: From creation.") ||
+				!strings.Contains(section(t, body, "billing"), "Default: Off.") ||
+				strings.Contains(body, "at the next minor release") {
+				t.Error("duration or billing help misstates deadlines or defaults")
+			}
 			for id, want := range map[string][]string{"billing": tc.wantBilling, "reservations": tc.wantRsvn} {
 				block := section(t, body, id)
 				for _, w := range want {
