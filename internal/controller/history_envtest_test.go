@@ -206,7 +206,8 @@ func TestCardHistoryErrorsStored(t *testing.T) {
 	// this history.
 	k := cardKey{Name: CardHistoryName(historyTestPool, "errors-"+randomSuffix(t)), Pool: historyTestPool, ID: "errors", Node: "node-a"}
 	old := cardHistory(policyParamsKey.Namespace, "")
-	old.Name, old.Spec.Card.ID = k.Name, k.ID
+	// The same subject, pool included: another one's history is started again.
+	old.Name, old.Spec.Card.ID, old.Spec.Pool = k.Name, k.ID, k.Pool
 	old.Spec.Fine = historySeries(v1alpha1.HistoryFinePoints, v1alpha1.HistoryFineStep)
 	old.Spec.Coarse = historySeries(v1alpha1.HistoryCoarsePoints, v1alpha1.HistoryCoarseStep)
 	old.Spec.Fine.End, old.Spec.Coarse.End = metav1.NewTime(hour.Add(-v1alpha1.HistoryFineStep)), metav1.NewTime(hour.Add(-time.Hour))
