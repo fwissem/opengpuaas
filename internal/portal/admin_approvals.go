@@ -50,7 +50,7 @@ const (
 	reasonAdminLifetimeRefused  = "AdminLifetimeRefused"
 	reasonAdminLifetimeSet      = "AdminLifetimeSet"
 	// The texts of the rules every page and write share.
-	endedText    = "The reservation has ended: there is nothing to decide."
+	endedText    = "This reservation has ended. No decision is needed."
 	notTimedText = "It is not a Timed reservation: a Lifetime request is decided on the Approvals page."
 )
 
@@ -96,7 +96,7 @@ func ownText(ga *v1alpha1.GPUReservation) string {
 	if ga.Spec.Requester == "" {
 		return "This reservation names no requester, so the portal cannot tell that you did not request it: a cluster administrator decides with oc."
 	}
-	return "You requested this reservation, so you cannot decide on it. Another administrator decides."
+	return "You requested this reservation. Another administrator must decide."
 }
 
 // blockKind is why a decision cannot be taken now.
@@ -666,7 +666,7 @@ func (s *Server) decideRequest(w http.ResponseWriter, r *http.Request, id auth.I
 	ga := lw.ga
 	switch {
 	case ga.Spec.Approval != nil:
-		lw.refuse(http.StatusConflict, "Decided already", "The request was already decided: a decision is final. Delete the reservation to undo it.")
+		lw.refuse(http.StatusConflict, "A decision has already been made.", "It is final. Undoing it requires deleting the reservation.")
 		return
 	case ga.Spec.Kind != v1alpha1.KindLifetime:
 		lw.refuse(http.StatusConflict, "Not a Lifetime request", "The reservation is not a Lifetime request (its user may have withdrawn it): there is nothing to decide.")

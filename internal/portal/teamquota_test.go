@@ -224,7 +224,7 @@ func TestQuotaBarStates(t *testing.T) {
 	s := quotaFixture(t)
 	// The administrator's team page keeps its words; My reservations says it
 	// without "quota" or "pool".
-	const reached = "Quota reached: no new reservation in this pool until the team frees some"
+	const reached = "Quota reached. Free capacity before reserving more in this pool."
 	const reachedUser = "Limit reached. Release a reservation to reserve more."
 	if row := quotaRow(t, namespacesBody(t, s), "team-b", "pool-b"); strings.Contains(row, "<progress") {
 		t.Errorf("a bar without a limit: %s", row)

@@ -2,14 +2,14 @@
 {{define "content"}}
 <div class="page-header">
   <h1>Approvals</h1>
-  <p class="muted">Lifetime requests wait here for an administrator. Until a request is approved and fits the team's lifetime limit, the reservation runs as Timed to its end date: nothing is lost by waiting.</p>
+  <p class="muted">The end date stays until approval and space within the team’s Lifetime limit.</p>
 </div>
 {{$csrf := .CSRF}}{{$field := .CSRFField}}
 {{with .AdminL}}
 {{with .Switch}}
 <section class="card" id="switch">
   <div class="card-title"><h2>Make {{.Namespace}}/{{.Name}} Lifetime?</h2></div>
-  <div class="alert alert-warning" role="status">A Lifetime reservation never expires and is never released as idle. It counts against the team's lifetime limit in the pool, inside the team quota. The decision is final: to undo it, delete the reservation. It is recorded in the reservation's trail with your name.</div>
+  <div class="alert alert-warning" role="status">Lifetime reservations never expire. Inactivity never releases them. They count toward the pool’s Lifetime limit for this team and its quota. The decision is final. Undoing it requires deleting the reservation. The reservation history records your name.</div>
   {{template "lifetimefacts" .}}
   <form method="post" action="/admin/assignments/{{.Namespace}}/{{.Name}}/lifetime" class="inline-form">
     <input type="hidden" name="{{$field}}" value="{{$csrf}}">
@@ -27,9 +27,9 @@
     <h2>Lifetime requests</h2>
     <span class="muted">{{.Total}} waiting</span>
   </div>
-  {{if .Capped}}<div class="alert alert-warning" role="status">The queue shows the first {{.Cap}} of {{.Total}} requests, the oldest first: decide on these to see the others.</div>{{end}}
+  {{if .Capped}}<div class="alert alert-warning" role="status">Oldest first / {{.Cap}} of {{.Total}}. Decide on these requests to see more.</div>{{end}}
   {{if .Rows}}
-  <p class="muted">Approving makes the reservation never expire once it fits the team's lifetime limit in the pool; it counts inside the team quota. Refusing keeps it running as Timed to its end date, and the requester reads your reason. A decision is final: to undo it, delete the reservation.</p>
+  <p class="muted">Approval removes the end date once the reservation fits the team’s Lifetime limit. It still counts toward the team quota. Refusal keeps the end date. The requester sees your reason. Decisions are final. Undoing a decision requires deleting the reservation.</p>
   {{template "approvalstable" $}}
   {{else}}
   {{template "emptystate" (emptyState 3 "No Lifetime request is waiting" "Requests from the teams wait here for a decision; a Timed reservation can also be made Lifetime directly from the Reservations page." "/admin" "See the reservations")}}

@@ -134,7 +134,12 @@ func TestAdminTeamPageShowsTheFactsAndTheForms(t *testing.T) {
 		t.Fatalf("GET /admin/teams/team-a: %d %s", rec.Code, rec.Body.String())
 	}
 	body := rec.Body.String()
-	for _, want := range []string{"none: the pool defaults apply", "Trail of team team-a", "Switch every pool off", "Switch the pools back", "Use the pool defaults"} {
+	for _, want := range []string{"none: the pool defaults apply", "Trail of team team-a", "Switch every pool off", "Switch the pools back", "Use the pool defaults",
+		"Switching off sets every listed pool to off. Switching back removes those settings. This replaces any grant on a non-default pool. Switching back does not restore overwritten grants.", "Blank / Pool quota per team (", "Whole card / Full memory. Whole GB / Maximum 1,048,576",
+		"Active Lifetime reservations count toward the team quota. Blank / Pool Lifetime limit per team (",
+		"A namespace limit cannot increase the team quota.",
+		"Latest portal changes / Up to 20 / Stored on GPUTeam. See the portal and cluster audit logs for the full record.",
+	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the team page lacks %q", want)
 		}
@@ -185,6 +190,9 @@ func TestAdminTeamPageShowsAnObjectWithItsSettings(t *testing.T) {
 	}
 	if formTo(t, body, "/admin/teams/team-a/enabled").Fields.Get("enabled") != "" {
 		t.Error("the team switch is on for a team that is off")
+	}
+	if !strings.Contains(body, "This team is off. Pool settings apply again when you switch it on.") {
+		t.Error("missing explanation for disabled team")
 	}
 	if !strings.Contains(body, "team-a</code>") {
 		t.Error("the object's name is not shown")
@@ -358,7 +366,7 @@ func TestAdminTeamWithSeveralObjectsIsNotWritten(t *testing.T) {
 	s := newWriteServer(t)
 	s.kube.gpuTeams = []v1alpha1.GPUTeam{teamObject("team-a", "team-a"), teamObject("dup.1234", "team-a")}
 	rec := s.adminPost(t, "/admin/teams/team-a/pools/pool-a", "root", teamSave("3", "access", "on", "quota", "5"), true)
-	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "More than one GPUTeam") {
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "More than one GPUTeam") || !strings.Contains(rec.Body.String(), "Multiple GPUTeam objects name this team. The portal leaves them unchanged. Remove duplicates with oc.") {
 		t.Errorf("two objects for one team: %d %s", rec.Code, rec.Body.String())
 	}
 	if len(s.kube.writes) != 0 {
@@ -585,13 +593,13 @@ func TestAdminTeamShowsAnEditMadeWithOc(t *testing.T) {
 	t.Parallel()
 	s := newWriteServer(t)
 	s.adminPost(t, "/admin/teams/team-a/pools/pool-a", "root", teamSave("", "access", "on", "quota", "40"), true)
-	if strings.Contains(s.do("GET", "/admin/teams/team-a", "root").Body.String(), "changed with oc") {
+	if strings.Contains(s.do("GET", "/admin/teams/team-a", "root").Body.String(), "Settings changed after the last portal edit") {
 		t.Fatal("a team the portal wrote last is shown as changed outside it")
 	}
 	s.kube.mu.Lock()
 	s.kube.gpuTeams[0].Generation++
 	s.kube.mu.Unlock()
-	want := timesMarked("This team was changed with oc after the last change made here (" + s.clk.Now().UTC().Format(timeFormat) + "): the forms show what is set now.")
+	want := timesMarked("Settings changed after the last portal edit (" + s.clk.Now().UTC().Format(timeFormat) + "). Current settings are shown.")
 	if body := s.do("GET", "/admin/teams/team-a", "root").Body.String(); !strings.Contains(body, want) {
 		t.Errorf("the team page lacks %q", want)
 	}

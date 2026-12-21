@@ -128,7 +128,7 @@ func TestPortalWaitingList(t *testing.T) {
 		// Decision 42: Waiting is the status chip (never a second, orange
 		// one); the panel says the place.
 		return waitingChip.MatchString(string(b)) &&
-			strings.Contains(text, "Position 2 in the waiting list of its pool and size (best effort)."), text
+			strings.Contains(text, "Estimated place in line / 2 / This pool and size"), text
 	})
 
 	scrape := controllerScraper(t, s.mine)

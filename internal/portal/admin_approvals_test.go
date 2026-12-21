@@ -97,7 +97,10 @@ func TestAdminApprovalsPageListsTheWaitingRequests(t *testing.T) {
 	}
 	body := rec.Body.String()
 	text := textOf(mainContent(body))
-	for _, want := range []string{"wanted", "Waiting for approval", "team-b", "gold", "alice", "40 GB left of 40 GB"} {
+	for _, want := range []string{"wanted", "Waiting for approval", "team-b", "gold", "alice", "40 GB left of 40 GB",
+		"The end date stays until approval and space within the team’s Lifetime limit.",
+		"Approval removes the end date once the reservation fits the team’s Lifetime limit. It still counts toward the team quota. Refusal keeps the end date. The requester sees your reason. Decisions are final. Undoing a decision requires deleting the reservation.",
+	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the queue lacks %q:\n%s", want, text)
 		}
@@ -280,7 +283,7 @@ func TestAdminApprovalsQueueIsBounded(t *testing.T) {
 	if n := strings.Count(body, `/approve"`); n != approvalsCap {
 		t.Errorf("%d rows, want %d", n, approvalsCap)
 	}
-	if !strings.Contains(body, fmt.Sprintf("The queue shows the first %d of %d requests", approvalsCap, approvalsCap+5)) {
+	if !strings.Contains(body, fmt.Sprintf("Oldest first / %d of %d. Decide on these requests to see more.", approvalsCap, approvalsCap+5)) {
 		t.Error("a capped queue is not reported")
 	}
 }
@@ -510,7 +513,7 @@ func TestAdminDecisionsRefuseTheUnfit(t *testing.T) {
 			ga.Spec.Approval = &v1alpha1.Approval{Decision: v1alpha1.DecisionRefused, By: "other", Reason: "no"}
 			s.kube.put(ga)
 			return decisionForm(s.kube.get(ga.Namespace, ga.Name))
-		}, []string{"approve", "refuse"}, http.StatusConflict, "already decided"},
+		}, []string{"approve", "refuse"}, http.StatusConflict, "It is final. Undoing it requires deleting the reservation."},
 		{"not a Lifetime request", func(s testServer, ga *v1alpha1.GPUReservation) url.Values {
 			ga.Spec.Kind = v1alpha1.KindTimed
 			s.kube.put(ga)
@@ -523,7 +526,7 @@ func TestAdminDecisionsRefuseTheUnfit(t *testing.T) {
 			ga.Spec.Requester = "root"
 			s.kube.put(ga)
 			return decisionForm(s.kube.get(ga.Namespace, ga.Name))
-		}, []string{"approve", "refuse"}, http.StatusForbidden, "You requested this reservation"},
+		}, []string{"approve", "refuse"}, http.StatusForbidden, "You requested this reservation. Another administrator must decide."},
 		{"over the lifetime limit", func(s testServer, ga *v1alpha1.GPUReservation) url.Values {
 			setLifetimeLimit(s, "30Gi")
 			activeLifetime(s, "team-b", "running", "20Gi")
@@ -622,6 +625,9 @@ func TestAdminMakeLifetimeWritesKindAndApprovalTogether(t *testing.T) {
 	confirm := s.do("GET", link, "root")
 	if confirm.Code != http.StatusOK {
 		t.Fatalf("GET %s: %d %s", link, confirm.Code, confirm.Body.String())
+	}
+	if !strings.Contains(confirm.Body.String(), "Lifetime reservations never expire. Inactivity never releases them. They count toward the pool’s Lifetime limit for this team and its quota. The decision is final. Undoing it requires deleting the reservation. The reservation history records your name.") {
+		t.Error("missing Lifetime consequences on the confirmation page")
 	}
 	f := formTo(t, confirm.Body.String(), "/admin/assignments/team-b/plain/lifetime")
 	if f.Fields.Get(fieldUID) != string(ga.UID) || f.Fields.Get(formVersion) != ga.ResourceVersion {
@@ -912,7 +918,7 @@ func TestAdminEndedReservationsAreNotDecided(t *testing.T) {
 			"/admin/assignments/team-b/timed-" + name + "/lifetime": ta,
 		} {
 			rec := s.adminPost(t, p, "root", decisionForm(g, formReason, "a reason"), true)
-			if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "The reservation has ended: there is nothing to decide") {
+			if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "This reservation has ended. No decision is needed.") {
 				t.Errorf("POST %s: %d, want 409 has ended", p, rec.Code)
 			}
 		}

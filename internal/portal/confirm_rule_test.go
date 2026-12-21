@@ -211,7 +211,7 @@ func TestConfirmChangeSaysWhatHappensAndCarriesTheForm(t *testing.T) {
 		`<h1>Switch team team-a off?</h1>`,
 		`<div class="alert alert-warning" role="alert">`,
 		"No new reservation and no renewal for team team-a in any pool.",
-		"Its running reservations are flagged and keep running to their end; none is stopped.",
+		"Running reservations are flagged. They continue until their end dates.",
 		undoBySettingBack,
 		`<form method="post" action="/admin/teams/team-a/enabled" class="inline-form confirm-actions">`,
 		`<input type="hidden" name="resourceVersion" value="3">`,

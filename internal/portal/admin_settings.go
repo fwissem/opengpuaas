@@ -232,6 +232,7 @@ type creationLimitView struct {
 	// From* are where the durations count from (reservationDurationFrom,
 	// decision 85), as the limit.
 	FromProblem, FromLine, FromPatch string
+	FromReserved                     bool
 }
 
 // creationLimit reads the limit from the policy parameters as the controller
@@ -256,6 +257,7 @@ func creationLimit(params map[string]string) creationLimitView {
 	if err != nil {
 		v.FromProblem = err.Error() + ": the controller keeps its last valid value; the line below shows the default."
 	}
+	v.FromReserved = fromReserved
 	from := reservation.DurationFromCreation
 	v.FromLine = "Durations count from the creation"
 	if fromReserved {

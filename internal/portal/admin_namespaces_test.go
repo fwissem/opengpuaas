@@ -302,7 +302,7 @@ func TestAdminNamespacesReadOnlyWithoutPatch(t *testing.T) {
 	s.sar.mu.Unlock()
 	body := s.do("GET", routeAdminTeamsNamespaces, "root").Body.String()
 	row := regexp1(t, body, `(?s)<tr id="ns-team-a">.*?</tr>`)
-	if !strings.Contains(row, "disabled") || !strings.Contains(row, "ask a cluster administrator") {
+	if !strings.Contains(row, "disabled") || !strings.Contains(row, "You cannot change this namespace. Ask a cluster administrator.") {
 		t.Errorf("team-a's form is not disabled, or the row does not say whom to ask, for an administrator who cannot patch namespaces: %s", row)
 	}
 	if !strings.Contains(body, "oc label namespace") {
@@ -511,7 +511,8 @@ func TestAdminNamespaceTeamMoveNeedsConfirmation(t *testing.T) {
 	form := labelForm("1", formTeam, "team-z", formLevel, "default")
 	rec := s.adminPost(t, "/admin/namespaces/team-b", "root", form, true)
 	body := rec.Body.String()
-	if rec.Code != http.StatusOK || !strings.Contains(body, "moves 1 running reservation") || !strings.Contains(body, `name="`+formConfirmMove+`"`) {
+	if rec.Code != http.StatusOK || !strings.Contains(body, "Move namespace team-b from team-b to team-z. Affected requests and reservations / 1 running reservation.") ||
+		!strings.Contains(body, "Renewal requires the namespace to return to its original team.") || strings.Contains(body, "Waiting requests do not transfer.") || !strings.Contains(body, `name="`+formConfirmMove+`"`) {
 		t.Fatalf("unconfirmed move: %d %s", rec.Code, body)
 	}
 	if len(p.made()) != 0 {
@@ -539,7 +540,8 @@ func TestAdminNamespaceTeamMoveCountsWaitingRequests(t *testing.T) {
 	waiting.Status.Phase, waiting.Status.Device, waiting.Status.Consumers = v1alpha1.PhasePending, "", nil
 	s.kube.put(waiting)
 	rec := s.adminPost(t, "/admin/namespaces/team-b", "root", labelForm("1", formTeam, "team-z", formLevel, "default"), true)
-	if body := textOf(mainContent(rec.Body.String())); rec.Code != http.StatusOK || !strings.Contains(body, "moves 1 waiting request from") {
+	if body := textOf(mainContent(rec.Body.String())); rec.Code != http.StatusOK || !strings.Contains(body, "Move namespace team-b from team-b to team-z. Affected requests and reservations / 1 waiting request.") ||
+		!strings.Contains(body, "Waiting requests do not transfer. Return the namespace to its original team and request again.") {
 		t.Fatalf("a move with a waiting request: %d %s", rec.Code, body)
 	}
 	if len(p.made()) != 0 {
@@ -547,7 +549,7 @@ func TestAdminNamespaceTeamMoveCountsWaitingRequests(t *testing.T) {
 	}
 	s.kube.put(reservedAssignment("team-b", "held", now.Add(-time.Hour), now.Add(time.Hour)))
 	rec = s.adminPost(t, "/admin/namespaces/team-b", "root", labelForm("1", formTeam, "team-z", formLevel, "default"), true)
-	if body := textOf(mainContent(rec.Body.String())); !strings.Contains(body, "moves 1 running reservation and 1 waiting request from") {
+	if body := textOf(mainContent(rec.Body.String())); !strings.Contains(body, "Move namespace team-b from team-b to team-z. Affected requests and reservations / 1 running reservation and 1 waiting request.") {
 		t.Errorf("a move with both: %s", body)
 	}
 }
@@ -700,7 +702,7 @@ func TestNamespaceRowsExplainDisabledControls(t *testing.T) {
 	t.Parallel()
 	s := newAdminServer(t) // no patch right on namespaces
 	body := s.do(http.MethodGet, routeAdminTeamsNamespaces, "root").Body.String()
-	if !strings.Contains(body, `<fieldset disabled aria-describedby="ro-team-a">`) || !strings.Contains(body, `<p class="muted" id="ro-team-a">Team, level and Save are off`) ||
+	if !strings.Contains(body, `<fieldset disabled aria-describedby="ro-team-a">`) || !strings.Contains(body, `<p class="muted" id="ro-team-a">You cannot change this namespace. Ask a cluster administrator.`) ||
 		strings.Count(body, `aria-describedby="ro-team-a"`) != 1 {
 		t.Errorf("a namespace row without the patch right does not explain its disabled controls:\n%s", body)
 	}

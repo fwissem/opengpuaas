@@ -68,7 +68,7 @@ func TestTableHeaders(t *testing.T) {
 		levels  = []string{"Level, lowest first", "Timed default", "Timed maximum", "Namespaces"}
 		figures = []string{"Reserved GB-hours", "Reserved card-hours", "Used GPU-hours", "Cost units"}
 		// Approvals' table, also the strip "Waiting for you" on Reservations (F9 Q5).
-		requests = []string{"Namespace / name", "Team", "Level", "Pool and slice", "Requested by", "Runs as Timed until",
+		requests = []string{"Namespace / name", "Team", "Level", "Pool and slice", "Requested by", "Current end date",
 			"Lifetime limit", "Decision"}
 	)
 	want := map[string][][]string{
