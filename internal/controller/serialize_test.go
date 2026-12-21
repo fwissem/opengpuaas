@@ -410,6 +410,11 @@ func queueOnPoolB(t *testing.T, names ...string) []*v1alpha1.GPUReservation {
 // claim prefers card 1, the card with the least remaining capacity: it saw
 // the first's placement.
 func TestQueueSecondWaitsForFirst(t *testing.T) {
+	// The suite's two-second cap can expire before the next publication.
+	// Exercise normal placement here. TestQueueTimeout covers cap expiry.
+	q := testReconciler.queues
+	previous := q.timeoutNs.Swap(int64(DefaultSerializeTimeout))
+	t.Cleanup(func() { q.timeoutNs.Store(previous) })
 	gas := queueOnPoolB(t, "q-1-first", "q-2-second")
 	first, second := gas[0], gas[1]
 	if card := waitClaimed(t, first); card != testCardB {
@@ -419,9 +424,10 @@ func TestQueueSecondWaitsForFirst(t *testing.T) {
 	// The publisher can still be reporting a snapshot from before the
 	// second assignment queued. Wait for the gauge before placing the first.
 	eventually(t, waitTimeout, "queue length 1", func(context.Context) (bool, string) {
-		n := queueLengthValue(t, testPoolB)
-		return n == 1, fmt.Sprint(n)
+		n, present := queueMetricSeries(t, testPoolB)
+		return present && n == 1, fmt.Sprintf("%v (present %t)", n, present)
 	})
+	waitQueued(t, second, first, 1)
 
 	reserveThrough(t, first, "gpu-1-partition-0", SubRequestAny)
 	if card := waitClaimed(t, second); card != testCardB1 {
@@ -431,8 +437,8 @@ func TestQueueSecondWaitsForFirst(t *testing.T) {
 		t.Errorf("%d Queued events, want exactly one", n)
 	}
 	eventually(t, waitTimeout, "queue length 0", func(context.Context) (bool, string) {
-		n := queueLengthValue(t, testPoolB)
-		return n == 0, fmt.Sprint(n)
+		n, present := queueMetricSeries(t, testPoolB)
+		return present && n == 0, fmt.Sprintf("%v (present %t)", n, present)
 	})
 }
 
