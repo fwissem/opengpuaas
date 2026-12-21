@@ -299,8 +299,12 @@ func TestAdminAssignmentsPage(t *testing.T) {
 	if !strings.Contains(body, "No reservation matches the filters.") {
 		t.Errorf("combined filters:\n%s", body)
 	}
+	body = s.do("GET", "/admin?namespace=%3Cscript%3E", "root").Body.String()
+	if !strings.Contains(body, "Invalid namespace name. Namespace filter ignored.") || strings.Contains(body, "<script>") {
+		t.Error("invalid namespace filter lacks a safe explanation")
+	}
 	body = s.do("GET", "/admin?namespace=%3Cscript%3E&phase=Nope", "root").Body.String()
-	if !strings.Contains(body, "The phase filter is not a phase") || !strings.Contains(body, "Showing 4 of 4") || strings.Contains(body, "<script>") {
+	if !strings.Contains(body, "Invalid phase. Phase filter ignored.") || !strings.Contains(body, "Showing 4 of 4") || strings.Contains(body, "<script>") {
 		t.Errorf("bad filters:\n%s", body)
 	}
 
@@ -310,7 +314,10 @@ func TestAdminAssignmentsPage(t *testing.T) {
 	s.kube.eventsErr = fmt.Errorf("forbidden")
 	body = s.do("GET", "/admin", "root").Body.String()
 	if !strings.Contains(body, "The history cannot be read now.") || !strings.Contains(body, "team-a/first") {
-		t.Errorf("events failure:\n%s", body)
+		t.Error("unavailable history must leave reservations visible and report the read failure")
+	}
+	if strings.Contains(body, "Latest events / 0") || strings.Contains(body, "No event (") {
+		t.Error("unavailable history displayed as empty")
 	}
 }
 
@@ -322,7 +329,7 @@ func TestAdminHistoryCapped(t *testing.T) {
 		s.kube.events = append(s.kube.events, assignmentEvent("team-a", "x", "R", "m", now.Add(time.Duration(i)*time.Second)))
 	}
 	body := s.do("GET", "/admin", "root").Body.String()
-	if !strings.Contains(body, "There are more events than the portal reads at once") {
+	if !strings.Contains(body, "Some events may be missing. Read limit /") {
 		t.Error("a capped history is not reported")
 	}
 	if n := strings.Count(body, "<td>team-a/x</td>"); n != historySize {
@@ -746,7 +753,9 @@ func TestAdminHistorySources(t *testing.T) {
 	for _, want := range []string{
 		"<code>opengpuaas-portal</code></td>", "<code>gpureservation-controller</code></td>",
 		`<code>&lt;b&gt;someone&lt;/b&gt;</code> <span class="label label-orange">other source</span>`,
-		"The history is best effort", "the source is claimed by the writer and can be forged", "The audit record is the portal's log.",
+		"Events expire. Anyone allowed to create events can falsify their source.",
+		"We mark events whose claimed source is neither the portal nor the controller.",
+		"Unmarked events can also be forged. Use the portal log for audits.", "Minimum time between reads /",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the history lacks %q", want)
@@ -1036,6 +1045,21 @@ func TestAdminProblem(t *testing.T) {
 		soon     = cond(v1alpha1.ConditionMaintenance, "True", v1alpha1.ReasonMaintenanceScheduled)
 		back     = cond(v1alpha1.ConditionMaintenance, "False", v1alpha1.ReasonMaintenanceCleared)
 	)
+	for _, tc := range []struct {
+		condition metav1.Condition
+		want      string
+	}{
+		{sick, "The driver reports an unhealthy card. " + sick.Message + "."},
+		{away, "Still running on a card under maintenance. " + away.Message + "."},
+		{soon, "Card maintenance starts before this reservation ends. " + soon.Message + "."},
+		{overCap, "Renewal blocked. The team exceeds its quota in this pool."},
+		{cond(v1alpha1.ConditionWithinQuota, "False", v1alpha1.ReasonOverNamespaceCap), "Renewal blocked. The namespace exceeds its limit in this pool."},
+	} {
+		ga := &v1alpha1.GPUReservation{Status: v1alpha1.GPUReservationStatus{Conditions: []metav1.Condition{tc.condition}}}
+		if _, why := adminProblem(ga, &AssignmentView{}); why != tc.want {
+			t.Errorf("wrong explanation for %s", tc.condition.Reason)
+		}
+	}
 	idle := &UsageView{State: usageIdle, Label: "Idle for 6 h"}
 	release := &UsageView{State: usageIdle, Label: "Idle for 25 h", ReleaseIn: "23 h"}
 	tests := []struct {
@@ -1094,6 +1118,9 @@ func TestAdminStatusCell(t *testing.T) {
 		Reason: v1alpha1.ReasonOverQuota, Message: "over"})
 	s.kube.put(withUsage(short, v1alpha1.GPUReservationUsage{IdleSince: at(s, -25*time.Hour), ReleaseAt: at(s, 23*time.Hour)}, metav1.ConditionTrue))
 	body := s.do("GET", "/admin", "root").Body.String()
+	if !strings.Contains(adminPanel(t, body, "team-b/scheduled"), "No GPU activity. Using the GPU cancels the release scheduled under Usage state.") {
+		t.Error("scheduled release lacks cancellation guidance")
+	}
 	tests := []struct {
 		anchor, text string
 		warning      bool
@@ -1135,6 +1162,13 @@ func TestAdminActionsMenu(t *testing.T) {
 	s.kube.put(released)
 	s.kube.put(lifetimeRequest(s, "waiting", nil, v1alpha1.ReasonAwaitingApproval))
 	body := s.do("GET", "/admin", "root").Body.String()
+	for _, name := range []string{"free", "used", "failed"} {
+		panel := adminPanel(t, body, "team-b/"+name)
+		if strings.Contains(panel, "Delete returns the GPU immediately.") != (name == "free") ||
+			strings.Contains(panel, "No pods use this reservation.") != (name != "used") {
+			t.Errorf("incorrect delete guidance for %s", name)
+		}
+	}
 	actions := func(menu, anchor string) []string {
 		var out []string
 		for name, mark := range map[string]string{
@@ -1450,7 +1484,7 @@ func TestAdminEmptyStates(t *testing.T) {
 			body: emptyBody("/admin"),
 			want: []string{`<h3 class="pf-v6-c-empty-state__title-text">No reservations yet</h3>`,
 				"<p>Reservations appear here when a team reserves a GPU.</p>", `<a class="btn btn-primary" href="/inventory">See the free GPUs</a>`,
-				"No event (events are kept for a limited time by the cluster).",
+				"Latest events / 0 /", "No event (events are kept for a limited time by the cluster).",
 				`<dt>Reservations</dt><dd class="tile-figure">0</dd><dd class="tile-note">none yet</dd>`},
 			not: []string{"admin-table", "No reservation.</td>"},
 		},

@@ -112,7 +112,7 @@ func TestAdminPageLoadBounded(t *testing.T) {
 			if !strings.Contains(body, wantShowing) {
 				t.Errorf("the page lacks %q", wantShowing)
 			}
-			capped := strings.Contains(body, fmt.Sprintf("The table shows the first %d reservations", adminTableCap))
+			capped := strings.Contains(body, fmt.Sprintf("First %d reservations", adminTableCap))
 			if capped != (tc.wantTotal > adminTableCap) {
 				t.Errorf("table cap notice shown=%v, want %v", capped, tc.wantTotal > adminTableCap)
 			}
@@ -124,7 +124,7 @@ func TestAdminPageLoadBounded(t *testing.T) {
 				if n := strings.Count(body, "<td>load-"); n != historySize {
 					t.Errorf("history rows %d, want %d", n, historySize)
 				}
-				if !strings.Contains(body, "There are more events than the portal reads at once (500 of each kind)") {
+				if !strings.Contains(body, "Some events may be missing. Read limit / 500 per kind") {
 					t.Error("a capped history is not reported")
 				}
 				// The rows of the history are the newest of the page read.
@@ -160,7 +160,7 @@ func TestAdminPageFiltersPastTheCap(t *testing.T) {
 	body = s.do("GET", "/admin?namespace=team-c", "root").Body.String()
 	if !strings.Contains(body, `>team-c/last</a></th>`) ||
 		!strings.Contains(body, fmt.Sprintf("Showing 1 of 1 matching the filters (%d in all)", adminTableCap+11)) ||
-		strings.Contains(body, "The table shows the first") {
+		strings.Contains(body, fmt.Sprintf("First %d reservations", adminTableCap)) {
 		t.Errorf("filtered table:\n%s", body)
 	}
 }

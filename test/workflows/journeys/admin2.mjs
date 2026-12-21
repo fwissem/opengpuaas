@@ -105,7 +105,7 @@ export const journeys = [
         return rows.includes(fx.reservation);
       }, { timeout: 240_000, every: 10_000 });
       // The admin page says where the reason was (the reclaim event, which expires); the user page says whom to ask.
-      w.check(/Reclaimed[\s\S]*?(not kept|ask a cluster administrator|in the reclaim event, and events expire)/.test(rows), 'Past reservations says the reclaim reason was shown while it was released, but it is not kept: it should say where to look or ask', 'F6');
+      w.check(/Reclaimed\s+by an administrator\. The reclaim event recorded the reason\. Events expire\./.test(rows), 'Past reservations must identify the reclaim event and warn that events expire', 'F6');
     },
   },
 

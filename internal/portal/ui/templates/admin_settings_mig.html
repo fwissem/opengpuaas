@@ -18,10 +18,10 @@
 </section>
 <section class="card" id="mig-effect">
   <div class="card-title"><h2>What the switch does</h2></div>
-  <p>One MIG mode applies to the whole cluster. After the switch, a pool whose driver publishes the other mode gets the mode mismatch condition and takes no new reservation until the driver and the setting agree. Nothing running is stopped: the {{.Active}} active reservations keep their slices.</p>
+  <p>One MIG mode applies across the cluster. Pools with a different driver mode refuse new reservations until the modes match. <strong>Active reservations</strong> {{.Active}}. All keep their slices.</p>
   <div class="alert alert-warning" role="status">This setting is half of the switch. The driver's Dynamic MIG setting (an alpha feature gate) is changed by a cluster administrator outside OpenGPUaaS, and the driver's plugin restarted. Until both agree, the pools above take no new reservation. <a href="/admin/guide#change-the-mig-mode">Change the MIG mode</a></div>
   {{with .Note}}<div class="alert alert-warning" role="status">{{.}}</div>{{end}}
-  {{if eq .To "Static"}}<p>Going back to Static clears the Technology Preview acknowledgment.</p>{{end}}
+  {{if eq .To "Static"}}<p>Switching back to Static clears the Technology Preview acknowledgement.</p>{{end}}
   {{if .Refusal}}
   <div class="alert alert-danger" role="alert" id="mig-refused">{{.Refusal}}</div>
   <div class="actions"><a class="btn btn-secondary" href="/admin/settings#mig">Keep {{.From}}</a></div>

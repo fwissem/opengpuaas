@@ -340,7 +340,7 @@ func TestAdminProblemsAdd(t *testing.T) {
 	s := newAdminServer(t)
 	s.kube.params = nil
 	body := s.do("GET", "/admin?phase=Bogus", "root").Body.String()
-	for _, want := range []string{"The phase filter is not a phase; it is ignored.", "The team label key cannot be read now"} {
+	for _, want := range []string{"Invalid phase. Phase filter ignored.", "The team label key cannot be read now"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the page lacks %q", want)
 		}

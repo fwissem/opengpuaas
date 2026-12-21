@@ -78,7 +78,7 @@ func TestUsageSaysOneThing(t *testing.T) {
 	}
 	admin := s.do(http.MethodGet, "/admin", "root").Body.String()
 	// The panel of a pod-less reservation says why there is no Reclaim now.
-	const reclaim = "Reclaim now is offered on every reservation that pods use; none uses this one: Delete gives its GPU back at once."
+	const reclaim = "No pods use this reservation."
 	for name, tt := range map[string]struct{ want, lack string }{
 		"nopod": {"No pod yet", "Unknown since"}, "fresh": {"No figures yet", "Unknown since"}, "ran": {"Unknown since", "No pod yet"},
 		"active": {"Reclaim now…", reclaim},
@@ -87,14 +87,14 @@ func TestUsageSaysOneThing(t *testing.T) {
 			t.Errorf("the Admin view of %s lacks %q or says %q:\n%s", name, tt.want, tt.lack, rows)
 		}
 	}
-	if rows := adminRows(t, admin, "team-b/nopod"); !strings.Contains(rows, reclaim) || strings.Contains(rows, "Reclaim now…") {
+	if rows := adminRows(t, admin, "team-b/nopod"); !strings.Contains(rows, reclaim) || !strings.Contains(rows, "Delete returns the GPU immediately.") || strings.Contains(rows, "Reclaim now…") {
 		t.Errorf("the Admin view of a pod-less reservation does not explain Reclaim now:\n%s", rows)
 	}
 	// Nothing measured: "unknown", never "never" or a hint (decision 42).
 	if rows := adminRows(t, admin, "team-b/nopod"); !strings.Contains(rows, "<dt>Last activity</dt><dd>unknown</dd>") || !strings.Contains(rows, "<dt>Suggested size</dt><dd>unknown</dd>") {
 		t.Errorf("the Admin panel of an unmeasured reservation claims a measurement:\n%s", rows)
 	}
-	if strings.Contains(admin, "No usage reading for any device") {
+	if strings.Contains(admin, "No device has reported usage") {
 		t.Error("the Admin view says no device has a reading while a reservation is measured")
 	}
 }
@@ -128,7 +128,7 @@ func TestUsageSaysWhenTheActivitySourceIsDown(t *testing.T) {
 		t.Errorf("the reservation does not say once why usage is unknown:\n%s", block)
 	}
 	admin := s.do(http.MethodGet, "/admin", "root").Body.String()
-	note := regexp.MustCompile(`<p class="muted table-note">No usage reading for any device since <time[^<]*</time>: usage cannot be measured now; see <a href="/admin/settings">Settings</a>\.</p>`)
+	note := regexp.MustCompile(`<p class="muted table-note">No device has reported usage since <time[^<]*</time>\. Usage is unavailable\. See <a href="/admin/settings">Settings</a>\.</p>`)
 	if !note.MatchString(admin) {
 		t.Errorf("Admin > Reservations has no line about the readings:\n%s", mainContent(admin))
 	}
@@ -475,14 +475,14 @@ func TestAdminUsageSortBeforeCap(t *testing.T) {
 	if ids := adminRowIDs(byName); len(ids) != adminTableCap || slices.Contains(ids, "team-b/zz-active") {
 		t.Errorf("by name: %d rows, zz-active shown %v", len(ids), slices.Contains(ids, "team-b/zz-active"))
 	}
-	if !strings.Contains(byName, fmt.Sprintf("The table shows the first %d reservations, by namespace and name", adminTableCap)) {
+	if !strings.Contains(byName, fmt.Sprintf("First %d reservations / namespace and name. Use filters to narrow the list.", adminTableCap)) {
 		t.Error("the cap warning does not name the order by name")
 	}
 	sorted := s.do("GET", "/admin?sort=state", "root").Body.String()
 	if ids := adminRowIDs(sorted); len(ids) != adminTableCap || ids[0] != "team-b/zz-active" {
 		t.Errorf("by state: %d rows, first %v", len(ids), ids[:min(len(ids), 1)])
 	}
-	for _, w := range []string{fmt.Sprintf("The table shows the first %d reservations, in the order of the sorted column", adminTableCap),
+	for _, w := range []string{fmt.Sprintf("First %d reservations / State. Use filters to narrow the list.", adminTableCap),
 		`<input type="hidden" name="sort" value="state">`} {
 		if !strings.Contains(sorted, w) {
 			t.Errorf("sorted page lacks %s", w)
@@ -544,7 +544,7 @@ func TestSettingsIdleLines(t *testing.T) {
 			"Automatic release of idle Timed reservations: On, after 48h, warning 24h before", patch(`{"release":"On","releaseDelay":"48h"}`),
 			"Activity source: Not known yet: no reservation holds a GPU"}},
 		{name: "release off", params: map[string]string{usage.ParamIdleThreshold: "1m", usage.ParamIdleRelease: "Off", usage.ParamIdleReleaseDelay: "4m"},
-			want: []string{"Idle after 1m without GPU activity", "Automatic release of idle Timed reservations: Off", patch(`{"release":"Off","releaseDelay":"4m"}`)},
+			want: []string{"Idle after 1m without GPU activity", "Automatic release of idle Timed reservations: Off", "Idle timed reservations are flagged. Automatic idle release is off. Pending idle releases are cancelled immediately.", patch(`{"release":"Off","releaseDelay":"4m"}`)},
 			lack: []string{"warning"}},
 		{name: "delay below the threshold", params: map[string]string{usage.ParamIdleThreshold: "6h", usage.ParamIdleReleaseDelay: "2h"},
 			want: []string{"On, after 6h, warning 3h before"}},
@@ -578,6 +578,9 @@ func TestSettingsIdleLines(t *testing.T) {
 				t.Fatalf("GET: %d", rec.Code)
 			}
 			idle := section(t, rec.Body.String(), "idle")
+			if !strings.Contains(idle, "Unknown usage triggers neither idle flags nor idle releases.") {
+				t.Error("missing the effect of unknown usage on idle policy")
+			}
 			for _, w := range tt.want {
 				if w = timesMarked(w); !strings.Contains(idle, w) {
 					t.Errorf("lacks %q:\n%s", w, idle)

@@ -299,7 +299,7 @@ func TestMIGSwitchConfirmationPage(t *testing.T) {
 		s.kube.params.Data["migMode"], s.kube.params.Data["migTechnologyPreviewAcknowledged"] = "Dynamic", "true"
 		f.set(installObject(v1alpha1.MIGModeDynamic, 3, 0), nil)
 		body := s.do("GET", routeAdminSettingsMIG+"?mode=Static", "root").Body.String()
-		if !strings.Contains(body, "Going back to Static clears the Technology Preview acknowledgment.") || strings.Contains(body, `name="`+formAcknowledge+`"`) {
+		if !strings.Contains(body, "Switching back to Static clears the Technology Preview acknowledgement.") || strings.Contains(body, `name="`+formAcknowledge+`"`) {
 			t.Errorf("the Static confirmation:\n%s", body)
 		}
 		if v.count() != 0 {
@@ -803,7 +803,7 @@ func TestMIGConfirmationAndToastWords(t *testing.T) {
 	body := s.do("GET", routeAdminSettingsMIG+"?mode=Dynamic", "root").Body.String()
 	for _, want := range []string{
 		"The driver's Dynamic MIG setting (an alpha feature gate) is changed by a cluster administrator outside OpenGPUaaS, and the driver's plugin restarted.",
-		"gets the mode mismatch condition",
+		"Pools with a different driver mode refuse new reservations until the modes match.", "All keep their slices.",
 	} {
 		if !strings.Contains(html.UnescapeString(body), want) {
 			t.Errorf("the confirmation lacks %q:\n%s", want, textOf(mainContent(body)))

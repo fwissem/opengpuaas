@@ -61,8 +61,13 @@ func TestAdminPoolsPageShowsTheEditForms(t *testing.T) {
 	}
 	body := rec.Body.String()
 	for _, want := range []string{
-		"New pools are default", `href="/admin/settings"`, "160 GB", "no GPUPool object yet",
+		"New pools are default", `href="/admin/settings"`, "160 GB", "Editing becomes available when the controller creates the GPUPool object.",
 		"Card models without a pool", "Trail of pool",
+		"Team restrictions still apply.", "A grant bypasses the pool’s minimum level.",
+		"Switching off refuses new reservations and renewals. Running reservations continue.",
+		"Limited only by pool capacity.", "Pool open, nothing fits.", "Maximum 1,048,576",
+
+		"A reservation ending exactly then holds the card through its expiry grace period.",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the pools page lacks %q", want)
@@ -145,7 +150,7 @@ func TestAdminPoolsSaveWritesTheSpecAndTheTrail(t *testing.T) {
 	}
 	// The page shows the trail entry and no warning about the oc.
 	body := s.do("GET", "/admin/pools", "root").Body.String()
-	if !strings.Contains(body, "team quota") || strings.Contains(body, "changed with oc") {
+	if !strings.Contains(body, "team quota") || strings.Contains(body, "Settings changed after the last portal edit") {
 		t.Errorf("the page after the save: %s", mainContent(body))
 	}
 }
@@ -246,7 +251,7 @@ func TestAdminPoolSaveStrictOrder(t *testing.T) {
 	}
 	body := s.do("GET", "/admin/pools", "root").Body.String()
 	for _, want := range []string{`<input type="hidden" name="strictOrderShown" value="on">`,
-		`<input type="checkbox" id="strictOrder-pool-a" name="strictOrder" value="on">`, "Strict first come, first served"} {
+		`<input type="checkbox" id="strictOrder-pool-a" name="strictOrder" value="on">`, "Strict first come, first served", "Smaller requests wait even when they fit.", "Repeated small requests can delay larger ones."} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the whole-card pool's form lacks %q", want)
 		}
@@ -701,7 +706,7 @@ func TestAdminPoolsShowAnEditMadeWithOc(t *testing.T) {
 	t.Parallel()
 	s := newWriteServer(t)
 	s.adminPost(t, "/admin/pools/pool-a", "root", poolSave("7", "enabled", "on", "teamQuota", "40"), true)
-	if strings.Contains(s.do("GET", "/admin/pools", "root").Body.String(), "changed with oc") {
+	if strings.Contains(s.do("GET", "/admin/pools", "root").Body.String(), "Settings changed after the last portal edit") {
 		t.Fatal("a pool the portal wrote last is shown as changed outside it")
 	}
 	// An oc edit moves the generation and leaves the trail where it was.
@@ -709,7 +714,7 @@ func TestAdminPoolsShowAnEditMadeWithOc(t *testing.T) {
 	s.kube.gpuPools[0].Generation++
 	s.kube.mu.Unlock()
 	body := s.do("GET", "/admin/pools", "root").Body.String()
-	want := timesMarked("This pool was changed with oc after the last change made here (" + s.clk.Now().UTC().Format(timeFormat) + "): the form shows what is set now.")
+	want := timesMarked("Settings changed after the last portal edit (" + s.clk.Now().UTC().Format(timeFormat) + "). Current settings are shown.")
 	if !strings.Contains(body, want) {
 		t.Errorf("the page lacks %q: %s", want, mainContent(body))
 	}
@@ -1487,7 +1492,7 @@ func TestAdminPoolPriceWarningAndAppliedPricingStayInSight(t *testing.T) {
 	body := s.do("GET", "/admin/pools", "root").Body.String()
 	price := blockWith(t, body, `name="costPerGBHour"`)
 	outside := strings.Replace(body, price, "", 1)
-	for _, want := range []string{"No price entry on this pool", "Applied pricing", `id="pricing-pool-a"`} {
+	for _, want := range []string{"No price set.", "Applied pricing", `id="pricing-pool-a"`} {
 		if !strings.Contains(outside, want) {
 			t.Errorf("%q is hidden in the price disclosure", want)
 		}
@@ -1552,7 +1557,7 @@ func TestAdminPoolWithoutPriceSaysItOnce(t *testing.T) {
 	t.Parallel()
 	s := newWriteServer(t)
 	body := s.do("GET", "/admin/pools", "root").Body.String()
-	pools, said := strings.Count(body, "No price entry on this pool"), strings.Count(body, "reported as unpriced")
+	pools, said := strings.Count(body, "No price set."), strings.Count(body, "Unpriced hours are never reported as zero.")
 	if pools == 0 || said != pools {
 		t.Errorf("%d pools without a price entry, the page says unpriced %d times", pools, said)
 	}
