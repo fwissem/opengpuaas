@@ -640,6 +640,8 @@ func TestAssignRefusesMismatchedPool(t *testing.T) {
 		Reason: v1alpha1.MIGReasonAligned, Message: "aligned"}}
 	s.invr.gpuPools = []v1alpha1.GPUPool{a, b}
 	body := html.UnescapeString(s.do("GET", "/assign?namespace=team-b", "alice").Body.String())
+	// A random hidden CSRF value can contain "MIG".
+	body = csrfValue.ReplaceAllString(body, `name="csrf_token" value="TOKEN"`)
 	if !strings.Contains(body, `<option value="" disabled>SIM-A 80`+nb+`GB - Closed for now</option>`) || strings.Contains(body, `<option value="pool-a/`) ||
 		!strings.Contains(body, why) || strings.Contains(mainContent(body), "MIG") {
 		t.Errorf("pool-a not marked closed by the MIG mode:\n%s", mainContent(body))
