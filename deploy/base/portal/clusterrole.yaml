@@ -36,7 +36,8 @@ rules:
     verbs: ["get", "list", "watch"]
   # Leave out of the pools the nodes labelled opengpuaas.io/managed=false
   # (F13). The portal lists their metadata only, by that label selector, once
-  # per inventory build; the right itself reads the whole Node, which RBAC
+  # per inventory build and, while a node is outside, once per Observe page
+  # (F3: its GPU labels); the right itself reads the whole Node, which RBAC
   # cannot narrow. No credential is in a Node. List only: no get, no watch.
   - apiGroups: [""]
     resources: ["nodes"]
