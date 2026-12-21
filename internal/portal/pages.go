@@ -201,7 +201,7 @@ func parsePages(files fs.FS) (map[string]*template.Template, error) {
 	}
 	// The partials a page uses besides base.html: the table of the Lifetime
 	// requests is Approvals' and the strip's on Reservations (F9 Q5).
-	partials := map[string][]string{"admin": {"approvals_table.html"}, "admin_approvals": {"approvals_table.html"}}
+	partials := map[string][]string{"help": {"guide_nav.html"}, "admin_guide": {"guide_nav.html"}, "admin": {"approvals_table.html"}, "admin_approvals": {"approvals_table.html"}}
 	for _, name := range names {
 		t, err := template.New(name).Funcs(pageFuncs).ParseFS(files, append([]string{"base.html", name + ".html"}, partials[name]...)...)
 		if err != nil {

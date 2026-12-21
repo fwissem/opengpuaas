@@ -870,6 +870,15 @@ input[type="radio"], input[type="checkbox"] { accent-color: var(--gp-accent); }
 /* 15. Guides (Help, Admin Guide): running text at a reading width. */
 .steps { margin: 0 0 var(--gp-s3); padding-inline-start: var(--gp-s5); }
 .steps li + li { margin-block-start: var(--gp-s3); }
+.guide-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--gp-s4); }
+.guide-topics { align-self: start; display: grid; }
+.guide-topics a { padding-block: var(--gp-s2); overflow-wrap: anywhere; }
+.guide-topics [aria-current="location"] { font-weight: 700; }
+.guide-links { display: flex; flex-wrap: wrap; gap: var(--gp-s3); margin-block: var(--gp-s4); }
+.guide-links [rel="next"] { margin-inline-start: auto; }
+@media (min-width: 62rem) {
+  .guide-layout { grid-template-columns: 15rem minmax(0, 1fr); }
+}
 .guide > p, .guide li { max-width: var(--gp-measure); overflow-wrap: anywhere; }
 .guide > p, .guide > ul, .guide > .code-block, .guide > .table-scroll, .guide li .code-block { margin-block: var(--gp-s2) var(--gp-s3); }
 .guide ol.steps, .toc-list { list-style: decimal; }

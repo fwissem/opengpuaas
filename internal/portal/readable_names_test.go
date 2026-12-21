@@ -457,6 +457,20 @@ func TestNoClassNameOnAnyPage(t *testing.T) {
 			}
 			scanned[user]++
 			body := rec.Body.String()
+			// The same oc examples as in the complete manuals legitimately
+			// name DeviceClasses. Keep checking the entire topic shell and
+			// navigation, removing only the exact embedded article once.
+			topic := userTopics()[path]
+			if topic == nil {
+				topic = adminTopics()[path]
+			}
+			if topic != nil {
+				article := string(topic.Body)
+				if article == "" || strings.Count(body, article) != 1 {
+					t.Fatalf("%s as %s: expected exactly one embedded guide article", path, user)
+				}
+				body = strings.Replace(body, article, "", 1)
+			}
 			if user == "root" {
 				body = outsideTechFold(body)
 			}

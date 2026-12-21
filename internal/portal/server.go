@@ -261,6 +261,12 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		routeBillingIntervalsCSV:      s.handleBillingIntervals("csv"),
 		routeBillingIntervalsJSON:     s.handleBillingIntervals("json"),
 	}
+	for path := range userTopics() {
+		s.api[path] = s.handleHelpPage
+	}
+	for path := range adminTopics() {
+		s.api[path] = s.handleAdminGuidePage
+	}
 	// The billing records, read in the application namespace only, from the
 	// API server (kube reads no cache).
 	if ns := cfg.PolicyParams.Namespace; ns != "" {

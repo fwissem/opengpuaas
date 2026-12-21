@@ -73,7 +73,8 @@ func TestAdminRoutesAreNotFoundForOthers(t *testing.T) {
 	ga := idleAssignment(s, "team-b", "gpu-x")
 	s.kube.put(&v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Namespace: "team-b", Name: "busy"}})
 	reads, writes := adminRoutePaths(s)
-	if len(reads) != 21 || len(writes) != 15 { // 21: the MIG switch page (decision 35), the Overview (decision 38), the home, Teams and namespaces, the node switch (decision 91)
+	// The 21 existing reads plus six administrator guide topics.
+	if len(reads) != 27 || len(writes) != 15 {
 		t.Fatalf("admin routes: reads %v writes %v", reads, writes)
 	}
 	form := url.Values{fieldUID: {string(ga.UID)}, fieldGeneration: {"1"}, fieldDuration: {"2h"}, fieldConfirm: {confirmYes},

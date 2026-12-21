@@ -295,6 +295,12 @@ export const journeys = [
       await w.click(page.getByRole('link', { name: 'Administrator guide' }), 'open the administrator guide');
       w.must(new URL(page.url()).pathname === '/admin/guide', 'the link did not open /admin/guide');
       w.check(((await h1(w).innerText()) ?? '').trim().length > 0, 'the administrator guide has no heading');
+      await w.click(page.locator('nav[aria-label="Guide topics"] a[href="/admin/guide/pools-and-sizes"]'), 'open the first guide topic');
+      w.must(new URL(page.url()).pathname === '/admin/guide/pools-and-sizes', 'the first topic did not open');
+      await w.click(page.locator('a[rel="next"]'), 'read the next topic');
+      w.must(new URL(page.url()).pathname === '/admin/guide/teams', 'the next topic did not open');
+      await w.click(page.locator('a[rel="prev"]'), 'return to the previous topic');
+      w.check(new URL(page.url()).pathname === '/admin/guide/pools-and-sizes', 'the previous topic did not open');
       await w.goto('/admin/guide#how-deleting-and-expiry-work', { label: 'open an anchor of the guide' });
       w.check((await page.locator('[id="how-deleting-and-expiry-work"]').count()) === 1, 'the anchor how-deleting-and-expiry-work is missing');
     },

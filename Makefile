@@ -86,13 +86,10 @@ fmt-check: ## Fail if gofmt would change any file.
 generate: guides ## Generate deepcopy code for the API types and copy the guides the portal embeds.
 	$(CONTROLLER_GEN) object paths=./api/v1alpha1/...
 
-# The portal shows docs/user-guide.md and docs/admin-guide.md from copies it
-# embeds (go:embed cannot reach ../../docs); docs/ stays the one source and a
-# unit test fails when a copy differs.
+# Edit docs/user and docs/admin only. Numbered parts preserve the old reading order.
 .PHONY: guides
-guides: ## Copy the user and administrator guides into the portal's embedded files.
-	@mkdir -p internal/portal/ui/docs
-	cp docs/user-guide.md docs/admin-guide.md internal/portal/ui/docs/
+guides: ## Build complete guides and embed all topics from docs/user and docs/admin.
+	bash hack/guides.sh
 
 .PHONY: manifests
 manifests: ## Generate the CRD manifests into deploy/base/crd.
@@ -102,9 +99,9 @@ manifests: ## Generate the CRD manifests into deploy/base/crd.
 # working tree with uncommitted changes (a plain git status check would not).
 .PHONY: generate-check
 generate-check: ## Fail if generated code or CRDs are stale.
-	@before="$$(find api deploy/base/crd internal/portal/ui/docs -type f | sort | xargs cksum)"; \
+	@before="$$(find api deploy/base/crd docs/user-guide.md docs/admin-guide.md internal/portal/ui/docs -type f | sort | xargs cksum)"; \
 	$(MAKE) --no-print-directory generate manifests >/dev/null || { echo "make generate manifests failed"; exit 1; }; \
-	after="$$(find api deploy/base/crd internal/portal/ui/docs -type f | sort | xargs cksum)"; \
+	after="$$(find api deploy/base/crd docs/user-guide.md docs/admin-guide.md internal/portal/ui/docs -type f | sort | xargs cksum)"; \
 	if [ "$$before" != "$$after" ]; then \
 		echo "generated files are stale, run make generate manifests:"; \
 		git status --porcelain -- api deploy/base/crd internal/portal/ui/docs; exit 1; \
