@@ -1,6 +1,6 @@
 # Contributing to OpenGPUaaS
 
-Report vulnerabilities privately through **Security → Report a vulnerability**.
+Report vulnerabilities privately through **Security â†’ Report a vulnerability**.
 Keep credentials, cluster addresses, customer data and unredacted logs out of public issues and pull requests.
 
 Open a focused pull request against `dev`. Include a failing regression test for a fix,
@@ -25,10 +25,12 @@ Only the owner promotes a tested release to `main` and publishes signed artifact
 Keep the existing release checks and owner approval. Before distribution, verify
 each staged image (including the bundle and catalog) by immutable digest.
 Use the approved commit from the release gate and an independently trusted
-public key. Run in a clean checkout with only authorized tag signers trusted.
+image verification key. Obtain the uppercase OpenPGP signing key fingerprint
+(including the specific signing subkey when applicable) from a trusted source
+independent of the tag. Run in a clean checkout with only authorized tag signers trusted.
 
 ```sh
-bash hack/release-evidence.sh "$TAG" "$TAG_COMMIT" "$IMAGE_BY_DIGEST" "$REPOSITORY" "$PUBLIC_KEY"
+bash hack/release-evidence.sh "$TAG" "$TAG_COMMIT" "$IMAGE_BY_DIGEST" "$REPOSITORY" "$PUBLIC_KEY" "$TAG_SIGNER_FINGERPRINT"
 ```
 
 The check requires a signed annotated tag, a matching image signature, hosted

@@ -10,13 +10,15 @@ for tool in git gh cosign trivy; do
 #!/usr/bin/env bash
 echo "$(basename "$0") $*" >> "$LOG"
 if [[ $(basename "$0") == "${FAIL_TOOL:-}" ]]; then exit 1; fi
+if [[ $1 == verify-tag ]]; then echo "[GNUPG:] VALIDSIG ${SIGNER:-$PIN} 2026-01-01" >&2; fi
 if [[ $1 == rev-parse ]]; then echo "$EXPECTED"; fi
 STUB
   chmod +x "$tmp/$tool"
 done
+export PIN=0123456789ABCDEF0123456789ABCDEF01234567
 export EXPECTED=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 image=registry.example.invalid/project/app@sha256:$(printf '%064d' 1)
-check() { bash release-evidence.sh "$1" "$2" "$3" example/project "$tmp/public.pem"; }
+check() { bash release-evidence.sh "$1" "$2" "$3" example/project "$tmp/public.pem" "$PIN"; }
 touch "$tmp/public.pem"
 check v1.2.3 "$EXPECTED" "$image"
 grep -q 'git verify-tag' "$LOG"
@@ -25,6 +27,7 @@ grep -q 'trivy image .*HIGH,CRITICAL' "$LOG"
 grep -q 'gh attestation verify .*--source-digest' "$LOG"
 grep -q 'https://spdx.dev/Document' "$LOG"
 reject() { if "$@" >/dev/null 2>&1; then echo 'unexpected acceptance' >&2; exit 1; fi; }
+SIGNER=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA reject check v1.2.3 "$EXPECTED" "$image"
 reject check v1.2.3 "$EXPECTED" app:latest
 reject check --help "$EXPECTED" "$image"
 reject check v1.2.3 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb "$image"
