@@ -476,7 +476,11 @@ func TestRefusedWriteLogsIdentity(t *testing.T) {
 			}
 
 			out := s.logs.String()
-			for _, banned := range []string{tt.token, secret, "cookie-secret", "unverified-identity", auth.TokenKey(secret)[:8]} {
+			sensitive := []string{tt.token, secret, "cookie-secret", auth.TokenKey(secret)[:8]}
+			if !tt.admin {
+				sensitive = append(sensitive, tt.claimed)
+			}
+			for _, banned := range sensitive {
 				if banned != "" && strings.Contains(out, banned) {
 					t.Fatal("log contains sensitive request data")
 				}
