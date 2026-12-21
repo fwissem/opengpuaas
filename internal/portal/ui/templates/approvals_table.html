@@ -2,7 +2,7 @@
 {{define "approvalstable"}}{{$csrf := .CSRF}}{{$field := .CSRFField}}{{with .AdminL}}
   <div class="table-scroll">
   <table class="table table-compact">
-    <thead><tr><th scope="col">Namespace / name</th><th scope="col">Team</th><th scope="col">Level</th><th scope="col">Pool and slice</th><th scope="col">Requested by</th><th scope="col">Runs as Timed until</th><th scope="col">Lifetime limit</th><th scope="col">Decision</th></tr></thead>
+    <thead><tr><th scope="col">Namespace / name</th><th scope="col">Team</th><th scope="col">Level</th><th scope="col">Pool and slice</th><th scope="col">Requested by</th><th scope="col">Current end date</th><th scope="col">Lifetime limit</th><th scope="col">Decision</th></tr></thead>
     <tbody>
     {{range $i, $r := .Rows}}
       <tr id="req-{{$r.Namespace}}-{{$r.Name}}">

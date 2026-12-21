@@ -2,7 +2,7 @@
 {{define "content"}}
 <div class="page-header">
   <h1>Administration</h1>
-  <p class="muted">What needs your action now, and the figures of the moment. Every other page is in the menu.</p>
+  <p class="muted">Tasks and current figures. Find other pages in the menu.</p>
 </div>
 {{with .AdminH}}
 {{if .Problem}}<div class="alert alert-warning" role="status">{{.Problem}}</div>{{end}}
@@ -11,7 +11,7 @@
   {{if .Rows}}<ul class="home-list" role="list">
   {{range .Rows}}<li class="home-row"><span class="home-count">{{.Count}}</span><span class="home-what">{{.Text}}{{with .Detail}}<span class="home-detail muted">{{.}}</span>{{end}}</span><a class="btn btn-secondary" href="{{.Href}}">{{.Action}}</a></li>
   {{end}}</ul>
-  {{else if .Problem}}<p class="muted">Nothing is listed, but the list may be incomplete: see the notice above.</p>
+  {{else if .Problem}}<p class="muted">No items shown. The list may be incomplete. See the notice above.</p>
   {{else}}<p class="muted">Nothing needs your action.</p>{{end}}
   <p class="home-standing"><a href="/admin/approvals">Lifetime requests (Approvals)</a></p>
 </section>

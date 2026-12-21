@@ -299,13 +299,13 @@ func TestBillingNoOrganisationColumnWithoutTheKey(t *testing.T) {
 		t.Error("alice's page shows an organisation")
 	}
 	// Decision 42: the Admin page says that organisations are on or off.
-	if body := s.do("GET", "/admin/usage", "root").Body.String(); !strings.Contains(body, "What each team and organisation reserved") || strings.Contains(body, "Organisations are off") {
+	if body := s.do("GET", "/admin/usage", "root").Body.String(); !strings.Contains(body, "Monthly reservations and costs by team and organisation from billing records.") || strings.Contains(body, "Organisations are off") {
 		t.Error("the Admin page with the key set does not speak of organisations")
 	}
 	s.kube.mu.Lock()
 	delete(s.kube.params.Data, teams.ParamOrgLabel)
 	s.kube.mu.Unlock()
-	if body := s.do("GET", "/admin/usage", "root").Body.String(); strings.Count(body, "Organisations are off (no organisation label key is set).") != 1 || strings.Contains(body, "team and organisation") {
+	if body := s.do("GET", "/admin/usage", "root").Body.String(); !strings.Contains(body, "Monthly reservations and costs by team from billing records.") || strings.Count(body, "Organisations are off (no organisation label key is set).") != 1 || strings.Contains(body, "team and organisation") {
 		t.Errorf("the Admin page with the key off promises organisations:\n%s", textOf(mainContent(body)))
 	}
 }
