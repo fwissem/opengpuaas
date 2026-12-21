@@ -1,6 +1,6 @@
 # Contributing to OpenGPUaaS
 
-Report vulnerabilities privately through **Security â†’ Report a vulnerability**.
+On the **Security** tab, choose **Report a vulnerability** to report a problem privately.
 Keep credentials, cluster addresses, customer data and unredacted logs out of public issues and pull requests.
 
 Open a focused pull request against `dev`. Include a failing regression test for a fix,
@@ -30,10 +30,11 @@ image verification key. Obtain the uppercase OpenPGP signing key fingerprint
 independent of the tag. Run in a clean checkout with only authorized tag signers trusted.
 
 ```sh
-bash hack/release-evidence.sh "$TAG" "$TAG_COMMIT" "$IMAGE_BY_DIGEST" "$REPOSITORY" "$PUBLIC_KEY" "$TAG_SIGNER_FINGERPRINT"
+bash hack/release-evidence.sh "$TAG" "$TAG_COMMIT" "$IMAGE_BY_DIGEST" "$REPOSITORY" "$PUBLIC_KEY" "$TAG_SIGNER_FINGERPRINT" "$WORKFLOW_FILE"
 ```
 
-The check requires a signed annotated tag, a matching image signature, hosted
+Set `WORKFLOW_FILE` to the approved release workflow filename. Both attestations
+must be issued by that workflow. The check requires a signed annotated tag, a matching image signature, hosted
 build provenance and an SPDX SBOM attestation for the same tag, commit and
 digest. The final scan rejects high and critical vulnerabilities. Install
 Git, Cosign, gh and Trivy from verified distributions. Authenticate for

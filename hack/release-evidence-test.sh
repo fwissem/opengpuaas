@@ -18,13 +18,15 @@ done
 export PIN=0123456789ABCDEF0123456789ABCDEF01234567
 export EXPECTED=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 image=registry.example.invalid/project/app@sha256:$(printf '%064d' 1)
-check() { bash release-evidence.sh "$1" "$2" "$3" example/project "$tmp/public.pem" "$PIN"; }
+check() { bash release-evidence.sh "$1" "$2" "$3" example/project "$tmp/public.pem" "$PIN" release.yml; }
 touch "$tmp/public.pem"
 check v1.2.3 "$EXPECTED" "$image"
 grep -q 'git verify-tag' "$LOG"
-grep -q 'cosign verify ' "$LOG"
+grep -Fq "cosign verify --key $tmp/public.pem $image" "$LOG"
 grep -q 'trivy image .*HIGH,CRITICAL' "$LOG"
 grep -q 'gh attestation verify .*--source-digest' "$LOG"
+grep -q 'gh attestation verify .*--deny-self-hosted-runners' "$LOG"
+grep -Fq -- '--signer-workflow example/project/.github/workflows/release.yml' "$LOG"
 grep -q 'https://spdx.dev/Document' "$LOG"
 reject() { if "$@" >/dev/null 2>&1; then echo 'unexpected acceptance' >&2; exit 1; fi; }
 SIGNER=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA reject check v1.2.3 "$EXPECTED" "$image"
