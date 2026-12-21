@@ -1,0 +1,7 @@
+{
+  "name": "portal-journeys",
+  "private": true,
+  "devDependencies": {
+    "playwright": "1.62.0"
+  }
+}

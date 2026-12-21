@@ -160,7 +160,7 @@ FAST_TESTS_CONTROLLER := \
 	TestHistoryStepSetting TestQueuePredicates TestClaimReleasedPredicate TestSizesPublisherWatchBoundsInformerWait \
 	TestMaintenanceEvents TestActionEventsSurviveDroppedWrite
 FAST_TESTS_PORTAL := \
-	TestEventWords TestEventWordsCoverTheWritersReasons TestEventWordsCoverReasonsFoundInSource \
+	TestJourneyInventory TestEventWords TestEventWordsCoverTheWritersReasons TestEventWordsCoverReasonsFoundInSource \
 	TestMetricNamesOfExpressions TestDashboardUsesOnlyProjectMetrics TestAlertsUseOnlyServedMetrics TestAlertRuleNamesItsNamespace \
 	TestGuidesEmbeddedCopyIsCurrent TestGuidesSayWhatShips TestInstallDocsSayWhatShips TestAdminGuideLinksLand \
 	TestEveryDestructiveWriteConfirms \
@@ -205,9 +205,22 @@ endif
 release-check: ## Gate before a tag. SKIP_CI=1 offline; TAG_COMMIT=<sha> GATED_TREE=<tree id> (read from the environment) check the tag commit.
 	go run ./hack/release-check $(if $(filter 1,$(SKIP_CI)),-skip-ci)
 
+# Run the portal against local test doubles. The browser is supplied by the
+# caller, and the reports stay outside the source tree by default.
+# Include TestJourneysCI and both TestJourney* and TestCIJourney* harness tests.
+.PHONY: journeys
+journeys: ## Run browser journeys and harness checks (needs JOURNEYS_BROWSER and npm ci in test/workflows).
+	@set -eu; \
+	: "$${JOURNEYS_BROWSER:?set JOURNEYS_BROWSER to the browser executable}"; \
+	if [ -z "$${JOURNEYS_OUT:-}" ]; then JOURNEYS_OUT=$$(mktemp -d); fi; \
+	umask 077; mkdir -p -- "$$JOURNEYS_OUT"; \
+	JOURNEYS_OUT=$$(cd -- "$$JOURNEYS_OUT" && pwd); export JOURNEYS_OUT; \
+	echo "Journey reports: $$JOURNEYS_OUT"; \
+	go test -tags journeys -run '^Test(CI)?Journey' -parallel 2 -timeout 15m -count=1 -v ./internal/portal
+
 # axe-core over every rendered page in both themes (test/a11y/README.md). It
 # needs node, Playwright (A11Y_NODE_MODULES) and a Chromium-based browser
-# (A11Y_BROWSER) and skips where one is missing; CI has none of them.
+# (A11Y_BROWSER) and skips where one is missing. CI runs the journey checks above.
 .PHONY: a11y
 a11y: ## Check every portal page for critical and serious accessibility violations (local only).
 	@log=$$(mktemp); go test -count=1 -v -tags a11y -run TestAccessibility ./internal/portal/ > "$$log" 2>&1; status=$$?; \
