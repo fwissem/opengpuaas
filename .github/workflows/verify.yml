@@ -1,34 +1,11 @@
 name: verify
 
-# GitHub Actions minutes are rationed (private repository, monthly budget): no run for
-# changes that only touch documentation, none on pushes to dev (the merge gate tests the
-# exact tree that reaches dev and checks its tree hash), none on draft pull requests
-# (work in progress pushed to keep it safe; marking the pull request ready runs it), none
-# for pull requests into main (the release pull request from dev: after each merge the
-# merge script makes sure one green run checked the dev tree, and the release check reads
-# that run; the push to main runs it again), and a run on demand through workflow_dispatch.
-# The two guides are not only documentation: the portal embeds them (internal/portal/ui/docs),
-# so a change to them runs the checks (the negated patterns, which come last, win).
+# Required checks must run for documentation and release pull requests too.
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - "**.md"
-      - "docs/**"
-      - "playgrounds/**"
-      - "!docs/user-guide.md"
-      - "!docs/admin-guide.md"
-      - "!internal/portal/ui/docs/**"
   pull_request:
-    branches-ignore: [main]
     types: [opened, synchronize, reopened, ready_for_review]
-    paths-ignore:
-      - "**.md"
-      - "docs/**"
-      - "playgrounds/**"
-      - "!docs/user-guide.md"
-      - "!docs/admin-guide.md"
-      - "!internal/portal/ui/docs/**"
   workflow_dispatch:
 
 concurrency:
@@ -40,6 +17,19 @@ permissions:
   pull-requests: read # gitleaks lists the pull request commits
 
 jobs:
+  dependency-review:
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/dependency-review-action@2031cfc080254a8a887f58cffee85186f0e49e48 # v4
+        with:
+          fail-on-severity: high
+          comment-summary-in-pr: never
+
   verify:
     # A skipped run is not a passed run: the merge rules ask for a successful one.
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
@@ -64,6 +54,8 @@ jobs:
       - run: make tools
       # make verify in two steps: the quick checks fail in minutes; each check's
       # duration goes to the job summary.
+      - name: Test release evidence checks with local fixtures
+        run: bash hack/release-evidence-test.sh
       - name: make fast
         id: fast
         run: make fast TIMINGS_FILE="$GITHUB_STEP_SUMMARY"
@@ -109,4 +101,5 @@ jobs:
       - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
         if: ${{ !cancelled() }}
         env:
+          GITLEAKS_ENABLE_UPLOAD_ARTIFACT: "false"
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

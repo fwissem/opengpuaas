@@ -1,0 +1,26 @@
+name: Bug report
+description: Report a reproducible problem using sanitized examples.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Report vulnerabilities privately through Security.
+        Remove credentials, tenant identifiers, cluster addresses and personal data.
+  - type: input
+    id: version
+    attributes:
+      label: Affected version
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Minimal reproduction with synthetic data
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual behavior
+    validations:
+      required: true
