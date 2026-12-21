@@ -723,3 +723,45 @@ func TestGPUPoolSizesBounded(t *testing.T) {
 		t.Errorf("65 sizes in the status: got %v, want the CRD's refusal", err)
 	}
 }
+
+// TestReservationPublicationEvents: the gauge counts persisted Queued status,
+// including changes that previously left the combined waiting predicate true.
+func TestReservationPublicationEvents(t *testing.T) {
+	queued := queueAssignment("queued", "pool-a", 0, v1alpha1.PhasePending, v1alpha1.ReasonQueued)
+	capacity := queueAssignment("queued", "pool-a", 0, v1alpha1.PhasePending, v1alpha1.ReasonNoCapacity)
+	placed := queueAssignment("queued", "pool-a", 0, v1alpha1.PhaseReserved, v1alpha1.ReasonReserved)
+	moved := queued.DeepCopy()
+	moved.Spec.Pool = "pool-b"
+	deleting := queued.DeepCopy()
+	now := metav1.Now()
+	deleting.DeletionTimestamp = &now
+	message := queued.DeepCopy()
+	message.Status.Conditions[0].Message = "new position"
+	for _, tc := range []struct {
+		name      string
+		old, next *v1alpha1.GPUReservation
+		want      bool
+	}{
+		{"enters queue", &placed, &queued, true},
+		{"leaves queue", &queued, &placed, true},
+		{"queued to capacity", &queued, &capacity, true},
+		{"capacity to queued", &capacity, &queued, true},
+		{"pool changes", &queued, moved, true},
+		{"deletion begins", &queued, deleting, true},
+		{"message alone", &queued, message, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &SizesPublisher{trigger: make(chan struct{}, 1)}
+			p.reservationPublicationEvents().OnUpdate(tc.old, tc.next)
+			got := false
+			select {
+			case <-p.trigger:
+				got = true
+			default:
+			}
+			if got != tc.want {
+				t.Errorf("publication notified = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}

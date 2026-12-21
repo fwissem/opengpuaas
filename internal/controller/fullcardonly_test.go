@@ -683,3 +683,137 @@ func TestUnsafeUnderMarkingMessageIsBounded(t *testing.T) {
 		t.Errorf("%d bytes with a 253-character claim name: %q", len(msg), why)
 	}
 }
+
+// queueEdgeReader serves a reservation list independently of one unreadable
+// DeviceClass. Its other lists stay empty.
+type queueEdgeReader struct {
+	poolListFailing
+	reservations   []v1alpha1.GPUReservation
+	unreadablePool string
+}
+
+func (r *queueEdgeReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if class, ok := obj.(*resourcev1.DeviceClass); ok {
+		if key.Name == r.unreadablePool {
+			return context.DeadlineExceeded
+		}
+		*class = resourcev1.DeviceClass{ObjectMeta: metav1.ObjectMeta{Name: key.Name}}
+		return nil
+	}
+	return r.poolListFailing.Get(ctx, key, obj, opts...)
+}
+
+func (r *queueEdgeReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if reservations, ok := list.(*v1alpha1.GPUReservationList); ok {
+		reservations.Items = make([]v1alpha1.GPUReservation, len(r.reservations))
+		for i := range r.reservations {
+			r.reservations[i].DeepCopyInto(&reservations.Items[i])
+		}
+		return nil
+	}
+	return r.poolListFailing.List(ctx, list, opts...)
+}
+
+// queueMetricSeries distinguishes a missing metric series from an actual zero.
+func queueMetricSeries(t *testing.T, pool string) (float64, bool) {
+	t.Helper()
+	for _, m := range gather(t)[metricQueueLength].GetMetric() {
+		if labelValue(m, "pool") == pool {
+			return m.GetGauge().GetValue(), true
+		}
+	}
+	return 0, false
+}
+
+// serial: publishes registered metrics.
+func TestQueueGaugeIndependentOfPoolInventory(t *testing.T) {
+	const poolA = "queue-edge-a.example.com"
+	const poolB = "queue-edge-b.example.com"
+	const unlisted = "queue-edge-unlisted.example.com"
+	for _, pool := range []string{poolA, poolB, unlisted} {
+		t.Cleanup(func() {
+			queueLength.DeleteLabelValues(pool)
+			forgetPool(pool)
+		})
+	}
+	reader := &queueEdgeReader{
+		unreadablePool: poolB,
+		reservations: []v1alpha1.GPUReservation{
+			queueAssignment("first", poolA, 0, v1alpha1.PhasePending, v1alpha1.ReasonQueued),
+			queueAssignment("second", poolB, 1, v1alpha1.PhasePending, v1alpha1.ReasonNoCapacity),
+			queueAssignment("outside", unlisted, 2, v1alpha1.PhasePending, v1alpha1.ReasonQueued),
+		},
+	}
+	p := NewSizesPublisher(nil, nil, Config{Pools: []string{poolA, poolB}})
+	p.reader = reader
+	p.armGrace = func(time.Duration, func()) func() { return func() {} }
+	p.newPoolsDefault = func(context.Context) (bool, bool) { return false, false }
+	ctx := t.Context()
+	check := func(pool string, want float64) {
+		t.Helper()
+		if got, present := queueMetricSeries(t, pool); !present || got != want {
+			t.Errorf("queue gauge for %s = %v (present %t), want %v", pool, got, present, want)
+		}
+	}
+	if err := p.publish(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("publish with one unreadable DeviceClass = %v, want inventory error", err)
+	}
+	check(poolA, 1)
+	check(poolB, 0)
+	if _, present := queueMetricSeries(t, unlisted); present {
+		t.Error("an unconfigured pool has a queue series")
+	}
+	reader.reservations[0] = queueAssignment("first", poolA, 0, v1alpha1.PhasePending, v1alpha1.ReasonNoCapacity)
+	reader.reservations[1] = queueAssignment("second", poolB, 1, v1alpha1.PhasePending, v1alpha1.ReasonQueued)
+	if err := p.publish(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("publish while inventory is still unreadable = %v, want inventory error", err)
+	}
+	check(poolA, 0)
+	check(poolB, 1)
+	reader.unreadablePool = ""
+	reader.reservations[1].DeletionTimestamp = ptr.To(metav1.Now())
+	if err := p.publish(ctx); err != nil {
+		t.Fatalf("publish after inventory recovery = %v", err)
+	}
+	check(poolA, 0)
+	check(poolB, 0)
+}
+
+// A notification received after a pass has begun must drive another pass.
+func TestRunDebouncedKeepsNotificationDuringPublish(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	p := &SizesPublisher{trigger: make(chan struct{}, 1)}
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runDebounced(ctx, "test queue publication", p.trigger, nil, 0, time.Second, func(ctx context.Context) error {
+			started <- struct{}{}
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	p.Notify()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("first publication did not start")
+	}
+	p.Notify()
+	close(release)
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("notification during first publication did not start another pass")
+	}
+}

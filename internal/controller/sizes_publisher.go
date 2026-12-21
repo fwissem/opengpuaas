@@ -288,29 +288,7 @@ func (p *SizesPublisher) Watch(ctx context.Context, c cache.Cache) {
 		DeleteFunc: func(any) { p.Notify() },
 	}
 	p.watchInformer(ctx, c, &resourcev1.ResourceClaim{}, claims)
-	// The queue length metric: an assignment that enters or leaves the
-	// queue refreshes it from the cache, which the gate alone cannot keep
-	// exact (it does not run when a queued assignment goes away). One that
-	// starts or stops waiting for capacity refreshes the demand figures.
-	queued := func(o any) bool {
-		ga, ok := o.(*v1alpha1.GPUReservation)
-		return ok && waitsForPool(ga, v1alpha1.ReasonQueued, v1alpha1.ReasonNoCapacity)
-	}
-	assignments := toolscache.ResourceEventHandlerFuncs{
-		AddFunc: func(o any) {
-			if queued(o) {
-				p.Notify()
-			}
-		},
-		UpdateFunc: func(o, n any) {
-			// The Maintenance condition moves status.maintenance's teams.
-			if queued(o) != queued(n) || maintenanceKey(o) != maintenanceKey(n) {
-				p.Notify()
-			}
-		},
-		DeleteFunc: func(any) { p.Notify() },
-	}
-	p.watchInformer(ctx, c, &v1alpha1.GPUReservation{}, assignments)
+	p.watchInformer(ctx, c, &v1alpha1.GPUReservation{}, p.reservationPublicationEvents())
 	// The nodes outside OpenGPUaaS (F13), metadata only and only those
 	// labelled so (CacheOptions): a node that gets the label is added, one
 	// that loses it is deleted from the informer. Their status heartbeats
@@ -335,6 +313,32 @@ func (p *SizesPublisher) Watch(ctx context.Context, c cache.Cache) {
 		DeleteFunc: func(any) { p.Notify() },
 	}
 	p.watchInformer(ctx, c, &v1alpha1.GPUPool{}, pools, cache.BlockUntilSynced(false))
+}
+
+// reservationPublicationKey identifies the pool and reason of a waiting
+// reservation that contributes to the queue gauge or demand figures.
+func reservationPublicationKey(o any) string {
+	ga, ok := o.(*v1alpha1.GPUReservation)
+	if !ok || !ga.DeletionTimestamp.IsZero() || !waitsForPool(ga, v1alpha1.ReasonQueued, v1alpha1.ReasonNoCapacity) {
+		return ""
+	}
+	return ga.Spec.Pool + "/" + reservedReason(ga)
+}
+
+func (p *SizesPublisher) reservationPublicationEvents() toolscache.ResourceEventHandlerFuncs {
+	return toolscache.ResourceEventHandlerFuncs{
+		AddFunc: func(o any) {
+			if reservationPublicationKey(o) != "" {
+				p.Notify()
+			}
+		},
+		UpdateFunc: func(o, n any) {
+			if reservationPublicationKey(o) != reservationPublicationKey(n) || maintenanceKey(o) != maintenanceKey(n) {
+				p.Notify()
+			}
+		},
+		DeleteFunc: func(any) { p.Notify() },
+	}
 }
 
 // Start runs until ctx ends. It is a manager Runnable and needs leader
@@ -413,6 +417,15 @@ func runDebounced(ctx context.Context, what string, trigger <-chan struct{}, res
 func (p *SizesPublisher) publish(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, sizesTimeout)
 	defer cancel()
+	// Only the publisher writes queue lengths. Count persisted reservations
+	// before inventory reads so a broken DeviceClass cannot hide other queues.
+	var assignments v1alpha1.GPUReservationList
+	listed := p.reader.List(ctx, &assignments)
+	if listed == nil {
+		for pool, n := range queueLengths(p.pools, assignments.Items) {
+			recordQueueLength(pool, n)
+		}
+	}
 	var gpuPools v1alpha1.GPUPoolList
 	listErr := p.reader.List(ctx, &gpuPools)
 	if listErr != nil {
@@ -466,9 +479,6 @@ func (p *SizesPublisher) publish(ctx context.Context) error {
 			p.logUnknownMaintenance(ctx, pool, slices.Sorted(maps.Keys(maint[name])))
 		}
 	}
-	// The queue gauge follows the gate; this refresh corrects it after a
-	// queued assignment went away without passing the gate again.
-	var assignments v1alpha1.GPUReservationList
 	// The set is this pass's only: kept until the next one it would be a
 	// second copy of every reservation for nothing (F3).
 	defer func() {
@@ -476,23 +486,22 @@ func (p *SizesPublisher) publish(ctx context.Context) error {
 		p.passSlices = nil
 	}()
 	p.passSlices = sl
-	listed := p.reader.List(ctx, &assignments)
-	if listed != nil {
-		logf.FromContext(ctx).Error(listed, "list assignments for the queue length metric and status.maintenance")
-	} else {
+	if listed == nil {
 		p.reservations, p.reservationsKnown = assignments.Items, true
-		for pool, n := range queueLengths(p.pools, assignments.Items) {
-			recordQueueLength(pool, n)
-		}
 		sampleDemand(demandFigures.Load(), p.pools, pools, assignments.Items)
 	}
 	if p.history != nil {
 		p.history.sample(p.now(), pools, assignments.Items, listed == nil)
 	}
-	if listErr != nil {
-		return fmt.Errorf("list GPUPools: %w", listErr)
+	// Keep the last gauge on a failed list and retry through runDebounced.
+	// Other pool status work still runs when the GPUPool list succeeded.
+	if listed != nil {
+		listed = fmt.Errorf("list reservations for queue length and status.maintenance: %w", listed)
 	}
-	return p.syncGPUPools(ctx, gpuPools.Items, pools, protected)
+	if listErr != nil {
+		return errors.Join(listed, fmt.Errorf("list GPUPools: %w", listErr))
+	}
+	return errors.Join(listed, p.syncGPUPools(ctx, gpuPools.Items, pools, protected))
 }
 
 // emptyUnconfirmed reports whether a pool with an empty inventory keeps its

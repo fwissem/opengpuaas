@@ -396,11 +396,6 @@ func (r *GPUReservationReconciler) takeTurn(ctx context.Context, ga *v1alpha1.GP
 	// A member of the waiting list keeps its reason, message and place while
 	// the gate holds it: no NoCapacity, Queued, NoCapacity flap per release.
 	waiting := OnWaitingList(ga)
-	queued := v.Queued
-	if d.Wait && !waiting {
-		queued++
-	}
-	recordQueueLength(pool, queued)
 	if !d.Wait {
 		return 0
 	}
