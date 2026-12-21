@@ -332,7 +332,7 @@ func TestBillingPageCapsTheTable(t *testing.T) {
 	if n := strings.Count(body, `<th scope="row">ns-`); n != 200 || strings.Contains(body, "ns-200") {
 		t.Errorf("%d rows of ns-*, want ns-000 to ns-199", n)
 	}
-	if !strings.Contains(body, "Showing 200 of 207 rows.") || !strings.Contains(body, "7 more: export for all.") {
+	if !strings.Contains(body, "Showing 200 of 207 rows.") || !strings.Contains(body, "Export for all rows.") {
 		t.Errorf("no cap line:\n%s", body)
 	}
 	// Above the table, not under 200 rows (decision 42).
@@ -378,10 +378,10 @@ func TestBillingPages(t *testing.T) {
 	for _, want := range []string{
 		`href="/billing" aria-current="page"`, "team-b-ml", "Figures only", ">unpriced<", "not measured",
 		// Decision 42: alice has two teams to choose from; the exports are told apart.
-		"This page shows the figures of your teams.",
-		"Intervals: every reservation's billable periods of your own namespaces. Report of the team: the month's totals per namespace, pool and kind.",
+		"You see the figures of your teams only.",
+		"The team report gives the month's totals per namespace, pool and kind.",
 		"/api/v1/billing/2026-01/teams/team-b/intervals.csv", "/api/v1/billing/2026-01/teams/team-b/report.json",
-		`<option value="team-c"`, timesMarked("As of 2026-01-20 00:00 UTC"), "80.000000 GB-hours have no price weight",
+		`<option value="team-c"`, timesMarked("Running month, as of 2026-01-20 00:00 UTC"), "80.000000 GB-hours have no price yet",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("alice's page lacks %q", want)
@@ -700,7 +700,7 @@ func TestBillingPageChecksBeforeReading(t *testing.T) {
 func TestBillingEmptyMonth(t *testing.T) {
 	t.Parallel()
 	s, _ := newBillingServer(t)
-	const title = `<h3 class="pf-v6-c-empty-state__title-text">Nothing was reserved in this month.</h3>`
+	const title = `<h3 class="pf-v6-c-empty-state__title-text">Nothing reserved this month.</h3>`
 	const reserve = `<a class="btn btn-primary" href="/assign">Reserve a GPU</a>`
 	body := s.do("GET", "/billing?month=2025-12", "alice").Body.String()
 	wantInOrder(t, "alice's empty month", body, `<section class="card" id="report">`, title,
@@ -719,7 +719,7 @@ func TestBillingAdminNeverHasNoTeam(t *testing.T) {
 	t.Parallel()
 	s, _ := newBillingServer(t)
 	body := s.do("GET", "/billing?month=2025-12", "root").Body.String()
-	if strings.Contains(body, "No team of yours") || !strings.Contains(body, "Nothing was reserved in this month.") {
+	if strings.Contains(body, "No team of yours") || !strings.Contains(body, "Nothing reserved this month.") {
 		t.Errorf("root, an empty month:\n%s", body)
 	}
 	body = s.do("GET", "/admin/usage", "root").Body.String()
@@ -792,7 +792,7 @@ func TestBillingPoolTitlesAndTotalFromOneRead(t *testing.T) {
 	if diff := new(big.Rat).Sub(sum, got); diff.Abs(diff).Cmp(big.NewRat(int64(len(rows)), 2_000_000)) > 0 {
 		t.Errorf("the total %s is not the sum of the rows %s", total[1], sum.FloatString(6))
 	}
-	if asOf := "As of " + string(localTime(s.clk.Now())); !strings.Contains(body, asOf) {
+	if asOf := "as of " + string(localTime(s.clk.Now())); !strings.Contains(body, asOf) {
 		t.Errorf("the page is not as of the rows' computation:\n%s", textOf(mainContent(body)))
 	}
 }
@@ -824,7 +824,9 @@ func TestBillingCardHoursOnlyForWholeCards(t *testing.T) {
 	if strings.Contains(body, `<td class="num">0.000000</td>`) {
 		t.Error("a zero figure reads 0.000000")
 	}
-	if want := "Card-hours count the cards of a whole-card pool; a slice, even one the size of a whole card, counts in GB-hours only."; !strings.Contains(body, want) {
+	// F9 wording B7, review M2: the pages call a card-sized slice "1 whole
+	// card", so the legend names the pool, not the reservation.
+	if want := "Reservations in a whole-card pool also count in card-hours; a slice the size of a card counts in GB-hours only."; !strings.Contains(body, want) {
 		t.Errorf("the legend lacks %q", want)
 	}
 }

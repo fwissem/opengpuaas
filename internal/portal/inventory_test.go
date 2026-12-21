@@ -371,18 +371,15 @@ func TestInventoryView(t *testing.T) {
 	}
 }
 
-// TestHeldWholeCards: a reservation of whole cards holds its cards' devices
-// and cards times the charged card memory; without one known, the figures
-// shown count it 0 (the controller decides under its lock).
+// TestHeldWholeCards: a reservation of whole cards counts cards times the
+// charged card memory; without one known, the figures shown count it 0 (the
+// controller decides under its lock).
 func TestHeldWholeCards(t *testing.T) {
 	ga := assignment("two", "pool-a", "node-a", "card-0-full", v1alpha1.PhaseReserved)
 	two := int32(2)
 	ga.Spec.Memory, ga.Spec.Cards, ga.Status.Devices = nil, &two, []string{"card-0-full", "card-1-full"}
 	items := []v1alpha1.GPUReservation{ga}
 	known := map[string]*resource.Quantity{"pool-a": sliceOf("80Gi")}
-	if h := heldBy(items, known)["team-a"]; h.devices != 2 || h.memory != "160Gi" {
-		t.Errorf("heldBy = %+v, want 2 devices and 160Gi", h)
-	}
 	if q := quotaHeldBy(items, known)["pool-a"]; len(q) != 1 || q[0].Memory.String() != "160Gi" {
 		t.Errorf("quotaHeldBy = %+v, want one holding of 160Gi", q)
 	}
@@ -637,7 +634,7 @@ func TestInventoryTiles(t *testing.T) {
 				{Number: 2, Maintenance: "2026-12-09T09:00:00Z", LargestFree: "20Gi", Sizes: []SizeView{{Memory: "20Gi", Total: 4, Free: 2}}},
 			}}}, want: []tile{
 			{Label: "Cards", Figure: "2", Note: "in 1 pool; 1 in maintenance"},
-			{Label: "Free slices", Figure: "1", Note: "20" + nb + "GB ×1; 2 free until 2026-12-09 09:00 UTC (maintenance)"},
+			{Label: "Free slices", Figure: "1", Note: "20" + nb + "GB ×1; 2 go into maintenance 2026-12-09 09:00 UTC"},
 			{Label: "Largest free slice", Figure: "20" + nb + "GB", Note: "SIM-A 80 GB, card 1"},
 		}},
 	}
@@ -782,7 +779,7 @@ func TestInventoryTeamQuotaTile(t *testing.T) {
 	t.Parallel()
 	s := redactionServer(t)
 	user := s.do(http.MethodGet, "/inventory", "alice").Body.String()
-	if !strings.Contains(user, `<dt>My team quota</dt><dd class="tile-figure">2 teams</dd><dd class="tile-note"><ul class="tile-lines"><li><a href="/namespaces#team-team-b">team-b</a>: SIM-A 80`+nb+`GB: 20 / 40`+nb+`GB, `) ||
+	if !strings.Contains(user, `<dt>My team&#39;s limit</dt><dd class="tile-figure">2 teams</dd><dd class="tile-note"><ul class="tile-lines"><li><a href="/namespaces#team-team-b">team-b</a>: SIM-A 80`+nb+`GB: 20 / 40`+nb+`GB, `) ||
 		!strings.Contains(user, `<li><a href="/namespaces#team-team-c">team-c</a>: SIM-A 80`+nb+`GB: 0 / 40`+nb+`GB, `) {
 		t.Errorf("alice has no team quota tile:\n%s", mainContent(user))
 	}
@@ -793,8 +790,9 @@ func TestInventoryTeamQuotaTile(t *testing.T) {
 
 // TestPoolWordsAndCardLine (decision 37, review): a card counts only its
 // free devices, never those held back for whole-card use; a default pool
-// says "default level" whatever level it also names; a whole-card pool
-// counts cards, never slices.
+// says "open at every access level" whatever level it also names, and
+// never the MIG mode (F9 wording); a whole-card pool counts cards, never
+// slices.
 func TestPoolWordsAndCardLine(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -814,9 +812,17 @@ func TestPoolWordsAndCardLine(t *testing.T) {
 		}
 	}
 	meta, free, _, sizes := poolWords(pools.Pool{Default: true, Level: "gold"},
-		PoolView{CardCount: 2, wholeCard: true, Sizes: []SizeView{{Memory: "80Gi", Total: 2, Free: 1}}})
-	if !strings.HasSuffix(meta, "default level") || free != "1 card free" || sizes != "Whole cards of 80"+nb+"GB: 1 of 2 free" {
+		PoolView{CardCount: 2, wholeCard: true, migMode: inventory.ModeStatic, Sizes: []SizeView{{Memory: "80Gi", Total: 2, Free: 1}}})
+	if meta != "2 cards, open at every access level" || free != "1 card free" || !slices.Equal(sizes, []string{"Whole card 80" + nb + "GB: 1 of 2 free"}) {
 		t.Errorf("a default whole-card pool: %q, %q, %q", meta, free, sizes)
+	}
+	for _, tc := range []struct {
+		pool pools.Pool
+		want string
+	}{{pools.Pool{Level: "gold"}, "1 card, from level gold"}, {pools.Pool{}, "1 card, granted teams only"}} {
+		if meta, _, _, _ := poolWords(tc.pool, PoolView{CardCount: 1}); meta != tc.want {
+			t.Errorf("meta of %+v: %q, want %q", tc.pool, meta, tc.want)
+		}
 	}
 	if _, free, _, _ := poolWords(pools.Pool{}, PoolView{wholeCard: true, Sizes: []SizeView{{Memory: "80Gi", Total: 3, Free: 2}}}); free != "2 cards free" {
 		t.Errorf("two free whole cards: %q", free)
@@ -868,12 +874,12 @@ func TestInventoryBadgeSaysFreeUntilMaintenance(t *testing.T) {
 	s.invr.gpuPools[0].Spec.Maintenance = []v1alpha1.CardMaintenance{{Card: "GPU-0", From: metav1.NewTime(from)}}
 	s.invr.mu.Unlock()
 	body := s.do(http.MethodGet, "/inventory", "alice").Body.String()
-	badge := regexp.MustCompile(`pool-free">(\d+) slices? free, (\d+) free until <time[^<]*</time></span>`).FindStringSubmatch(body)
+	badge := regexp.MustCompile(`pool-free">(\d+) slices? free, (\d+) until <time[^<]*</time> \(maintenance\)</span>`).FindStringSubmatch(body)
 	if badge == nil || badge[2] == "0" {
 		t.Errorf("no badge counting the free slices of the card in maintenance apart:\n%s", textOf(mainContent(body)))
 	}
 	// One count everywhere (round 5): the per-size line and the form's option.
-	if !regexp.MustCompile(`pool-sizes">[^<]*of \d+ free, \d+ free until 20\d\d-\d\d-\d\d \d\d:\d\d UTC`).MatchString(body) {
+	if !regexp.MustCompile(`pool-sizes"><span class="label">[^<]*of \d+ free, \d+ free until 20\d\d-\d\d-\d\d \d\d:\d\d UTC`).MatchString(body) {
 		t.Errorf("the per-size line does not count the slices free until the maintenance apart:\n%s", textOf(mainContent(body)))
 	}
 	form := s.do(http.MethodGet, "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()

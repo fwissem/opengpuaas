@@ -91,7 +91,7 @@ var (
 )
 
 // changedMessage answers a write on a version the user did not see.
-const changedMessage = "The reservation changed since you looked at it (it was modified, or released and requested again under the same name). Nothing was done; look at it again."
+const changedMessage = "The reservation changed since you opened the page. Nothing was done. Look at it again."
 
 // generatedNameChars are the characters of a generated name's suffix.
 const generatedNameChars = "abcdefghijklmnopqrstuvwxyz0123456789"
@@ -152,8 +152,11 @@ type SizeOption struct {
 	// refusalNoSize the same without the size, for a page where none was
 	// chosen (quotaRefusal).
 	refusal, refusalNoSize string
-	quantity               resource.Quantity
-	published              bool
+	// fullWords replace the counts of a full size the team may take: "full -
+	// nobody waiting", "full - 3 waiting" (F9 wording R9).
+	fullWords string
+	quantity  resource.Quantity
+	published bool
 	// On the one list of the form (F9 PR 3) each row is one pool's size or
 	// card count: Pick is its value (pool/size, or pool/cards:N), Label its
 	// words ("A100 - 20 GB slice - 3 of 7 free - Pool: Training"), PoolTitle
@@ -207,11 +210,14 @@ type assignPage struct {
 	WholeCard    bool
 	Cards        []CardsOption
 	FreeTogether int
-	// Joins say, for each full size the team may take, that a request
-	// joins its waiting list; CardsWaiting is the length of the list of a
-	// whole-card pool.
+	// Joins say, once, that a request of a full size (or of more whole cards
+	// than are free) waits in line; CardsWaiting is the length of the list
+	// of a whole-card pool. WaitTime says whether a reservation's time runs
+	// while it waits, as the setting reservationDurationFrom has it (F9
+	// wording, Q3); "" when the setting is not known.
 	Joins           []string
 	CardsWaiting    int
+	WaitTime        string
 	Size            string
 	Duration        string
 	MaxDuration     string
@@ -282,48 +288,27 @@ func (p *assignPage) joinFits(ns string, memory resource.Quantity, cards bool, s
 }
 
 // quotaRefusal says why a request is over the quota, in the portal's words
-// (decision 42): the pool by its display name, the figures of the
-// controller's decision, "your portal administrator", and the size only
-// when one is implied (withSize). Another reason keeps the controller's
-// message.
-// quotaListed bounds the namespaces a quota refusal names, as the quota
-// package's own messages do (its maxListed).
-const quotaListed = 10
-
+// (decision 42, F9 wording R32 and R33): what the team or the namespace uses
+// of its limit in the pool (by its display name), then that this request
+// (withSize) or any size (no size implied) does not fit, and what to do.
+// Another reason keeps the controller's message. The controller refuses when
+// what is used plus the request passes the limit, so "has reached its limit"
+// would not always be true.
 func quotaRefusal(d quota.Decision, req quota.Request, poolTitle string, withSize bool) string {
-	further := ""
-	if withSize {
-		after := d.Used.DeepCopy()
-		after.Add(req.Memory)
-		further = " a further " + req.Memory.String() + " would bring it to " + after.String()
-	}
+	used := d.Used.String() + " of " + d.Limit.String() + " used in " + poolTitle + ". "
 	switch d.Reason {
 	case v1alpha1.ReasonOverQuota:
-		var parts []string
-		for _, n := range d.ByNamespace {
-			if !n.Used.IsZero() {
-				parts = append(parts, n.Namespace+" "+n.Used.String())
-			}
+		fits := "No size fits in what is left of your team's limit."
+		if withSize {
+			fits = "This request (" + req.Memory.String() + ") would go over your team's limit."
 		}
-		// At most quotaListed namespaces, as the controller's message.
-		if more := len(parts) - quotaListed; more > 0 {
-			parts = append(parts[:quotaListed], fmt.Sprintf("and %d more", more))
-		}
-		by := ""
-		if len(parts) > 0 {
-			by = " (" + strings.Join(parts, ", ") + ")"
-		}
-		if further != "" {
-			further = " and" + further
-		}
-		return "Team " + req.Team + " already uses " + d.Used.String() + " of the " + d.Limit.String() + " it may use in GPU type " + poolTitle + by + further +
-			", so this request cannot wait in line: release a reservation, or ask your portal administrator to raise the team's limit, then request again."
+		return "Your team: " + used + fits + " Release a reservation or ask an administrator for more."
 	case v1alpha1.ReasonOverNamespaceCap:
-		if further != "" {
-			further = ";" + further
+		fits := "No size fits in what is left of this namespace's limit."
+		if withSize {
+			fits = "This request (" + req.Memory.String() + ") would go over this namespace's limit."
 		}
-		return "Namespace " + req.Namespace + " may use at most " + d.Limit.String() + " in GPU type " + poolTitle + " (set for team " + req.Team + ") and already uses " + d.Used.String() + further +
-			": release one of its reservations, or ask your portal administrator to raise the namespace's limit."
+		return "This namespace: " + used + fits + " Release a reservation or ask an administrator for more."
 	}
 	return d.Message(req)
 }
@@ -331,9 +316,9 @@ func quotaRefusal(d quota.Decision, req quota.Request, poolTitle string, withSiz
 // overText says why a size is over the team's quota.
 func overText(reason string) string {
 	if reason == v1alpha1.ReasonOverNamespaceCap {
-		return "over this namespace's limit"
+		return "over the namespace limit"
 	}
-	return "over your team's remaining limit"
+	return "over your team's limit"
 }
 
 // assignInput is what a request names.
@@ -411,6 +396,7 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 	}
 	lv := levels.of(nsObj)
 	p.level, p.timed = lv.name, lv.timed
+	p.WaitTime = waitingTimeText(lv.from)
 	p.MaxDuration = limitText(p.timed.Maximum)
 	p.DefaultDuration = limitText(p.timed.Default)
 	if p.Duration == "" {
@@ -428,7 +414,7 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 		p.team = keys.TeamOf(nsObj.Labels)
 	}
 	if p.team == "" {
-		p.Error = textNoTeam(in.namespace, keys.Team)
+		p.Error = textNoTeam(in.namespace)
 		return p, nil
 	}
 	switch {
@@ -436,7 +422,7 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 		p.Error = textLevelsUnreadable
 		return p, nil
 	case lv.none():
-		p.Error = textNoLevel(p.team)
+		p.Error = textNoLevel
 		return p, nil
 	}
 	rank := lv.rank
@@ -495,13 +481,14 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 		p.Pools[i].Selected = true
 		p.Pool, p.PoolTitle = in.pool, p.Pools[i].Title
 		if !p.Pools[i].Access {
-			p.Error = p.Pools[i].Message
+			// "<pool>: <why>", as the form's closed notes say it.
+			p.Error = p.Pools[i].Title + ": " + p.Pools[i].Message
 			return p, nil
 		}
 		p.Ready = true
 	}
 	if in.pool != "" && p.Pool == "" {
-		p.Error = "Choose one of the GPU types listed."
+		p.Error = "Choose a size from the list."
 	}
 	if !p.Ready {
 		return p, nil
@@ -515,7 +502,9 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 // and which size is selected. It is the whole of the pool-dependent part of
 // the form, so that the size-first form can run it once per open pool.
 func (p *assignPage) poolTail(in assignInput, pv PoolView) {
-	p.LifetimeNote = "never expires once an administrator approves it; runs as Timed until then; the team's lifetime limit in this GPU type: " + p.standing.lifetimeText()
+	// The meaning is said once on the form (assign.html); per pool, the
+	// team's Lifetime use of its limit, or why a request would wait.
+	p.LifetimeNote = "Lifetime: " + p.standing.lifetimeText()
 	switch {
 	case p.standing.Access.LifetimeLimit.IsZero():
 		// A limit of 0: what happens to the request (decision 42), never "0 of 0".
@@ -533,7 +522,7 @@ func (p *assignPage) poolTail(in assignInput, pv PoolView) {
 	// A pool that publishes no size has no card online (a node down or being
 	// re-cut): no form, one sentence, never a Size list with nothing in it.
 	if len(p.Sizes) == 0 {
-		p.Ready, p.Error = false, fmt.Sprintf("This GPU type has no card online at the moment; choose another, or come back when %s has a card again.", p.PoolTitle)
+		p.Ready, p.Error = false, fmt.Sprintf("Pool %s has no card online. Choose another pool.", p.PoolTitle)
 		return
 	}
 	for i := range p.Sizes {
@@ -543,13 +532,15 @@ func (p *assignPage) poolTail(in assignInput, pv PoolView) {
 			p.Sizes[i].refusal, p.Sizes[i].refusalNoSize = p.refusal(d, req, true), p.refusal(d, req, false)
 		}
 		if o := p.Sizes[i]; o.Over == "" && o.Known && o.Free == 0 {
-			// Who waits ahead (decision 42): never "0 waiting" beside "position 1 of 1".
-			n := countWaiting(pv.waiters, false, o.quantity)
-			ahead := "Nobody is waiting: a request would be first in the waiting list (best effort)"
-			if n > 0 {
-				ahead = fmt.Sprintf("%d waiting ahead of you: a request joins the waiting list (best effort)", n)
+			// Who waits ahead (decision 42), on the row (F9 wording R9):
+			// never "0 waiting" beside "position 1 of 1". The pool may
+			// serve in strict order or not, which this page does not know:
+			// no promise of an order.
+			p.Sizes[i].fullWords = "full - nobody waiting"
+			if n := countWaiting(pv.waiters, false, o.quantity); n > 0 {
+				p.Sizes[i].fullWords = fmt.Sprintf("full - %d waiting", n)
 			}
-			p.Joins = append(p.Joins, o.Memory+": all in use. "+ahead+"; your reservation's time runs while it waits.")
+			p.Joins = []string{"Your reservation will wait for a free slice."}
 		}
 	}
 	// No size the team may take: no request form, and the page says why:
@@ -574,10 +565,10 @@ func (p *assignPage) wholeCards(in assignInput, pv PoolView) {
 	p.WholeCard, p.FreeTogether = true, pv.freeTogether
 	switch {
 	case pv.cardMemory == nil:
-		p.Ready, p.Error = false, fmt.Sprintf("The cards of GPU type %s differ in memory: whole cards cannot be requested until they agree.", p.PoolTitle)
+		p.Ready, p.Error = false, fmt.Sprintf("Pool %s: its cards differ in memory, so no whole card can be reserved.", p.PoolTitle)
 		return
 	case pv.perNode == 0:
-		p.Ready, p.Error = false, fmt.Sprintf("GPU type %s publishes no card on a single node: whole cards cannot be requested.", p.PoolTitle)
+		p.Ready, p.Error = false, fmt.Sprintf("Pool %s has no whole card online.", p.PoolTitle)
 		return
 	}
 	for n := 1; n <= min(v1alpha1.MaxWholeCards, pv.perNode); n++ {
@@ -637,7 +628,7 @@ func poolSizes(pv PoolView) ([]SizeOption, bool) {
 				out[i].Free, out[i].Total, out[i].Known = sv.Free, sv.Total, true
 				// A device on a card in maintenance is free until its date
 				// (round 5): counted apart in the option, free all the same.
-				held, until := maintenanceFree(pv.Cards, sv.Memory)
+				held, until := maintenanceFree(pv.Cards, sv.Memory, "%d free until %s")
 				out[i].FreeNow, out[i].Until = sv.Free-held, strings.Join(until, ", ")
 			}
 		}
@@ -783,7 +774,7 @@ func (s *Server) checkNamespaceFacts(w http.ResponseWriter, r *http.Request, id 
 	case lv.none():
 		team := f.keys.TeamOf(f.ns.Labels)
 		s.log.Info("write refused: the namespace has no service level", "path", r.URL.Path, "user", id.User, "namespace", ns, "team", team)
-		s.refuseNoLevel(w, r, team)
+		s.refuseNoLevel(w, r)
 		return nil, false
 	}
 	return f, true
@@ -812,7 +803,7 @@ func (s *Server) checkTeamFacts(w http.ResponseWriter, r *http.Request, id auth.
 	}
 	if err := s.kube.Get(r.Context(), client.ObjectKey{Name: ns}, &f.ns); err != nil {
 		if apierrors.IsNotFound(err) {
-			s.refuseNoTeam(w, r, ns, f.keys.Team)
+			s.refuseNoTeam(w, r, ns)
 			return nil, false
 		}
 		s.log.Error("reading a namespace failed", "namespace", ns, "error", err)
@@ -825,7 +816,7 @@ func (s *Server) checkTeamFacts(w http.ResponseWriter, r *http.Request, id auth.
 		if requesting {
 			s.refuseNoTeamYet(w, r)
 		} else {
-			s.refuseNoTeam(w, r, ns, f.keys.Team)
+			s.refuseNoTeam(w, r, ns)
 		}
 		return nil, false
 	}
@@ -890,8 +881,8 @@ func reservationQuotaRefusal(msg string) (string, bool) {
 		if m := quotaLimited.FindStringSubmatch(msg); m != nil {
 			bound = " (" + m[1] + ")"
 		}
-		return "This namespace already holds as many GPU reservations as its quota allows" + bound +
-			". Delete the ones it no longer needs, then try again. Ended reservations and refused ones are deleted by themselves, the refused ones after the refused-reservation retention the administrator set (refusedReservationTTL); delete refused reservations yourself to make room now.", true
+		return "This namespace holds the most reservations it may" + bound +
+			". Release one, then try again. Refused ones go by themselves later; delete them to make room now.", true
 	case strings.Contains(msg, "status unknown for quota: "):
 		return "The reservation limit of this namespace is being set up; try again in a few seconds.", true
 	}
@@ -960,7 +951,7 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 	}
 	if !page.Ready {
 		if page.Error == "" {
-			page.Error = "Choose a GPU type."
+			page.Error = "Choose a size from the list."
 		}
 		code := http.StatusUnprocessableEntity
 		if page.refused {
@@ -980,7 +971,7 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 		n, _ := strconv.Atoi(in.cards)
 		i := slices.IndexFunc(page.Cards, func(o CardsOption) bool { return o.Count == n })
 		if i < 0 {
-			fail(http.StatusUnprocessableEntity, fmt.Sprintf("Choose 1 to %d whole cards on GPU type %s.", len(page.Cards), page.PoolTitle))
+			fail(http.StatusUnprocessableEntity, fmt.Sprintf("Choose 1 to %d whole cards in pool %s.", len(page.Cards), page.PoolTitle))
 			return
 		}
 		if page.Cards[i].Over != "" {
@@ -1010,7 +1001,7 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 			for _, o := range page.Sizes {
 				names = append(names, gbOf(o.Memory))
 			}
-			fail(http.StatusUnprocessableEntity, fmt.Sprintf("Choose a size that GPU type %s offers: %s.", page.PoolTitle, strings.Join(names, ", ")))
+			fail(http.StatusUnprocessableEntity, fmt.Sprintf("Pool %s offers only: %s.", page.PoolTitle, strings.Join(names, ", ")))
 			return
 		}
 		if size.Over != "" {
@@ -1037,11 +1028,11 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 	}
 	// The minimum duration (decision 66), the policy's and the controller's.
 	if d < page.timed.Minimum {
-		fail(http.StatusUnprocessableEntity, fmt.Sprintf("Duration: %s is less than the minimum of %s.", daysText(d), daysText(page.timed.Minimum)))
+		fail(http.StatusUnprocessableEntity, fmt.Sprintf("Too short: at least %s.", daysText(page.timed.Minimum)))
 		return
 	}
 	if overMaximum(page.level, page.timed, d) != "" {
-		fail(http.StatusUnprocessableEntity, fmt.Sprintf("Duration: %s is more than the %s your access level allows.", daysText(d), daysText(page.timed.Maximum)))
+		fail(http.StatusUnprocessableEntity, fmt.Sprintf("Too long: your level allows at most %s.", daysText(page.timed.Maximum)))
 		return
 	}
 	name := in.name
@@ -1052,7 +1043,7 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 			return
 		}
 	} else if bad := validation.IsDNS1123Label(name); len(bad) > 0 {
-		page.NameError = "The name must be a DNS label: at most 63 lower-case letters, digits and '-', starting and ending with a letter or digit."
+		page.NameError = "Use lowercase letters, digits or hyphens. Start and end with a letter or digit. 63 characters maximum."
 		show(http.StatusUnprocessableEntity, "")
 		return
 	}
@@ -1124,7 +1115,8 @@ func (s *Server) reservedView(r *http.Request, id auth.Identity, writable []stri
 		return nil
 	}
 	lv := s.levelOf(ctx, ns)
-	v := s.assignmentView(&ga, true, lv.name, lv.timed, s.now(), s.catalog(ctx))
+	v := s.assignmentView(&ga, true, lv.timed, s.now(), s.catalog(ctx))
+	v.setDurationFrom(lv.from)
 	return &v
 }
 
@@ -1487,13 +1479,19 @@ func (s *Server) handleRenew(w http.ResponseWriter, r *http.Request, id auth.Ide
 	s.renewAssignment(w, r, id, userFlow(ga), ga)
 }
 
+// formOutOfDate refuses a form that does not name the version of the
+// reservation it was made for.
+const formOutOfDate = "The form is out of date. Open the page again."
+
 // renewal names a change of the duration in a refusal: a Renew (the duration
-// from creation) or an Extend (days added).
-type renewal struct{ title, verb, noun string }
+// from creation, an administrator's) or an Extend (days added, the user's
+// "Add days"): the title of the refusal, what cannot be done and why there
+// is nothing to do for an active Lifetime.
+type renewal struct{ title, verb, cannot, nothing string }
 
 var (
-	renewWords  = renewal{title: "Renewal refused", verb: "renew", noun: "a renewal"}
-	extendWords = renewal{title: "Extension refused", verb: "extend", noun: "an extension"}
+	renewWords  = renewal{title: "Renewal refused", verb: "renew", cannot: "It cannot be renewed", nothing: "There is nothing to renew."}
+	extendWords = renewal{title: "Days not added", verb: "extend", cannot: "You cannot add days", nothing: "There are no days to add."}
 )
 
 // checkChangeable answers, and returns false, when the duration of ga, read
@@ -1504,7 +1502,7 @@ var (
 func (s *Server) checkChangeable(w http.ResponseWriter, r *http.Request, id auth.Identity, f assignmentFlow, ga *v1alpha1.GPUReservation, words renewal) bool {
 	uid, gen := r.PostFormValue(fieldUID), r.PostFormValue(fieldGeneration)
 	if !uidPattern.MatchString(uid) || !generationPattern.MatchString(gen) {
-		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, words.title, "The form does not say which version of the reservation to "+words.verb+"; open the page again.")
+		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, words.title, formOutOfDate)
 		return false
 	}
 	// The object and the spec the page showed; the controller's status
@@ -1518,14 +1516,15 @@ func (s *Server) checkChangeable(w http.ResponseWriter, r *http.Request, id auth
 		s.writeRefusedIn(w, r, id, f, http.StatusConflict, words.title, "The reservation is being released.")
 		return false
 	case ga.Status.Phase == v1alpha1.PhaseFailed:
-		s.writeRefusedIn(w, r, id, f, http.StatusConflict, words.title, "The reservation was refused; "+words.noun+" would change nothing. Release it and request a new one.")
+		// Refused or failed (a name conflict): it never got a GPU.
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, words.title, "This reservation never got a GPU. Release it and reserve again.")
 		return false
 	}
 	// An assignment that lost its team access cannot be renewed: it ends at
 	// its expiry (admission refuses too).
 	if why := accessWithdrawn(ga, ""); why != "" {
 		s.writeRefusedIn(w, r, id, f, http.StatusConflict, words.title,
-			"Reservation "+ga.Namespace+"/"+ga.Name+" lost its GPU access ("+why+"): it cannot be "+words.verb+"ed and ends at its expiry.")
+			ga.Name+" lost its GPU access ("+why+"). "+words.cannot+"; it ends on its date.")
 		return false
 	}
 	// Nor one the pool's access or the team's quota holds back (the
@@ -1544,7 +1543,7 @@ func (s *Server) checkChangeable(w http.ResponseWriter, r *http.Request, id auth
 // (durationNotAllowedText, 409). It returns the namespace's level.
 func (s *Server) checkExtendable(w http.ResponseWriter, r *http.Request, id auth.Identity, f assignmentFlow, ga *v1alpha1.GPUReservation, words renewal) (nsLevel, bool) {
 	if reservation.LifetimeActive(ga) {
-		s.writeRefusedIn(w, r, id, f, http.StatusConflict, words.title, "This reservation is an active Lifetime: it never expires, so there is nothing to "+words.verb+".")
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, words.title, "A Lifetime reservation never ends. "+words.nothing)
 		return nsLevel{}, false
 	}
 	lv := s.levelOf(r.Context(), ga.Namespace)
@@ -1552,7 +1551,7 @@ func (s *Server) checkExtendable(w http.ResponseWriter, r *http.Request, id auth
 		s.refuseLevelsUnreadable(w, r)
 		return lv, false
 	}
-	if msg := durationNotAllowedText(ga, lv.name, lv.timed); msg != "" {
+	if msg := durationNotAllowedText(ga, lv.timed); msg != "" {
 		s.writeRefusedIn(w, r, id, f, http.StatusConflict, words.title, poolTitles(s.catalog(r.Context())).of(msg))
 		return lv, false
 	}
@@ -1687,10 +1686,11 @@ func (s *Server) handleLifetime(w http.ResponseWriter, r *http.Request, id auth.
 // and nothing else; spec.approval is an administrator's. Until approved it
 // runs as Timed with its duration.
 func (s *Server) requestLifetime(w http.ResponseWriter, r *http.Request, id auth.Identity, f assignmentFlow, ga *v1alpha1.GPUReservation) {
-	const title = "Lifetime request refused"
+	// "Refused" is the administrator's answer to a request (F9 wording M95).
+	const title = "Lifetime not requested"
 	uid, gen := r.PostFormValue(fieldUID), r.PostFormValue(fieldGeneration)
 	if !uidPattern.MatchString(uid) || !generationPattern.MatchString(gen) {
-		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, title, "The form does not say which version of the reservation the request is for; open the page again.")
+		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, title, formOutOfDate)
 		return
 	}
 	// The object and the spec the page showed; the controller's status
@@ -1704,7 +1704,7 @@ func (s *Server) requestLifetime(w http.ResponseWriter, r *http.Request, id auth
 		s.writeRefusedIn(w, r, id, f, http.StatusConflict, title, "The reservation is being released.")
 		return
 	case ga.Status.Phase == v1alpha1.PhaseFailed:
-		s.writeRefusedIn(w, r, id, f, http.StatusConflict, title, "The reservation was refused. Release it and request a new one.")
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, title, "This reservation never got a GPU. Release it and reserve again.")
 		return
 	case ga.Spec.Kind == v1alpha1.KindLifetime || ga.Spec.Approval != nil:
 		s.writeRefusedIn(w, r, id, f, http.StatusConflict, title, "A Lifetime is already requested for this reservation.")
@@ -1764,7 +1764,7 @@ func (s *Server) extendAssignment(w http.ResponseWriter, r *http.Request, id aut
 		return
 	}
 	if ga.Spec.Duration == nil {
-		s.writeRefusedIn(w, r, id, f, http.StatusConflict, extendWords.title, "The reservation has no duration to extend.")
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, extendWords.title, "This reservation has no end date to move.")
 		return
 	}
 	d := ga.Spec.Duration.Duration + time.Duration(days)*day
@@ -1773,8 +1773,8 @@ func (s *Server) extendAssignment(w http.ResponseWriter, r *http.Request, id aut
 	// namespace not read): admission decides.
 	if lv.judged && lv.timed.Maximum > 0 && d > lv.timed.Maximum {
 		left := int((lv.timed.Maximum - ga.Spec.Duration.Duration) / day)
-		msg := fmt.Sprintf("You can add up to %d more %s; the maximum for access level %s is %s in total.", left, dayWord(left), lv.name, daysText(lv.timed.Maximum))
-		if atMax := extendAtMax(ga.Spec.Duration.Duration, lv.timed.Maximum, lv.name); atMax != "" {
+		msg := fmt.Sprintf("You can add at most %d more %s (%s maximum in total).", left, dayWord(left), daysText(lv.timed.Maximum))
+		if atMax := extendAtMax(ga.Spec.Duration.Duration, lv.timed.Maximum); atMax != "" {
 			msg = atMax
 		}
 		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, extendWords.title, msg)
@@ -1790,7 +1790,7 @@ func (s *Server) extendAssignment(w http.ResponseWriter, r *http.Request, id aut
 	// was extended while it stays expired.
 	if need := daysToReach(reservation.DurationAnchor(ga).Add(ga.Spec.Duration.Duration), s.now()); days < need {
 		s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, extendWords.title,
-			fmt.Sprintf("Even with %d more %s it would have ended already: add at least %s.", days, dayWord(days), daysText(time.Duration(need)*day)))
+			fmt.Sprintf("Adding %d %s is not enough. Add at least %s.", days, dayWord(days), daysText(time.Duration(need)*day)))
 		return
 	}
 	if !s.patchDuration(w, r, id, f, ga, d, extendWords) {
@@ -1826,8 +1826,8 @@ type renewRetry struct {
 // lifetimeFullText the hint of a limit without room (round 5). Neither
 // names the Approvals page, which a user never sees.
 const (
-	lifetimeZeroText = "The team's lifetime limit in this GPU type is 0: the request waits until a limit is set; an administrator can set it in one step."
-	lifetimeFullText = "The team's lifetime limit in this GPU type is full: approved, the reservation keeps running as Timed until the limit is raised; an administrator can set it in one step."
+	lifetimeZeroText = "Your team has no Lifetime room in this pool yet. An administrator can add it."
+	lifetimeFullText = "Your team's Lifetime limit here is full. Once approved, it waits for room."
 )
 
 // delayText is a stop delay in words, "" for none (the controller then
@@ -1863,7 +1863,7 @@ func (p *assignPage) selectSize(want func(SizeOption) bool) {
 
 // offlineWords is the row of a pool that publishes no device (F15 d): greyed,
 // never offered and then refused.
-const offlineWords = "offline - no card online"
+const offlineWords = "offline"
 
 // oneList fills the form's one list (F9 PR 3, F15 d, Q4 answer A): every
 // size of every open sliced pool and every card count of every open
@@ -1910,13 +1910,18 @@ func (p *assignPage) oneList(in assignInput, standings []poolStanding, views map
 			continue
 		}
 		prefix := st.Title + ": "
-		lifetimes = append(lifetimes, prefix+sub.LifetimeNote)
+		if strings.HasPrefix(sub.LifetimeNote, "Lifetime: ") {
+			lifetimes = append(lifetimes, st.Title+" "+sub.LifetimeNote) // "<pool> Lifetime: 0 of 80 GB"
+		} else {
+			lifetimes = append(lifetimes, prefix+sub.LifetimeNote)
+		}
 		if sub.MaintenanceNote != "" {
 			maintenance = append(maintenance, prefix+sub.MaintenanceNote)
 		}
-		chip := st.Title + " no limit"
+		// The team's limit in the pool, what each number is (F9 wording R21).
+		chip := "Your team in " + st.Title + ": no limit"
 		if left, ok := st.remaining(); ok {
-			chip = st.Title + " " + gb(left) + " left of " + gb(*st.Access.Limit)
+			chip = "Your team in " + st.Title + ": " + gb(left) + " left of " + gb(*st.Access.Limit)
 		}
 		p.TeamChips = append(p.TeamChips, chip)
 		if sub.refused {
@@ -1928,8 +1933,11 @@ func (p *assignPage) oneList(in assignInput, standings []poolStanding, views map
 			free := fmt.Sprintf("%d free on one node", sub.FreeTogether)
 			for _, c := range sub.Cards {
 				words := free
-				if c.Over != "" {
+				switch {
+				case c.Over != "":
 					words = c.Over
+				case c.Count > sub.FreeTogether:
+					words += fmt.Sprintf(" - %d waiting", sub.CardsWaiting)
 				}
 				o := SizeOption{
 					Label: row(cardsWords(c.Count), words), Pick: fmt.Sprintf("%s/cards:%d", st.Access.Pool, c.Count),
@@ -1941,18 +1949,13 @@ func (p *assignPage) oneList(in assignInput, standings []poolStanding, views map
 				}
 				rows = append(rows, o)
 			}
-			joins = append(joins, fmt.Sprintf("%s: %d free together on one node now; more join the waiting list (%d waiting, best effort); your reservation's time runs while you wait.",
-				st.Title, sub.FreeTogether, sub.CardsWaiting))
+			joins = append(joins, "More cards than are free wait in line.")
 			continue
 		}
 		if !sub.SizesPublished {
 			unpublished = append(unpublished, st.Title)
 		}
-		for _, j := range sub.Joins {
-			// "20Gi: all in use. ..." becomes "20Gi on <pool>: all in use. ...", as the row reads.
-			size, rest, _ := strings.Cut(j, ": ")
-			joins = append(joins, size+" on "+st.Title+": "+rest)
-		}
+		joins = append(joins, sub.Joins...)
 		for _, o := range sub.Sizes {
 			size := gbOf(o.Memory) + " slice"
 			if o.WholeCard {
@@ -1962,6 +1965,8 @@ func (p *assignPage) oneList(in assignInput, standings []poolStanding, views map
 			switch {
 			case o.Over != "":
 				free = o.Over
+			case o.fullWords != "":
+				free = o.fullWords
 			case o.Known:
 				free = fmt.Sprintf("%d of %d free", o.FreeNow, o.Total)
 				if o.Until != "" {
@@ -1977,7 +1982,13 @@ func (p *assignPage) oneList(in assignInput, standings []poolStanding, views map
 	slices.SortStableFunc(rows, func(a, b SizeOption) int { return a.quantity.Cmp(b.quantity) })
 	p.Sizes, p.SizesPublished = append(rows, greyed...), len(unpublished) == 0
 	if len(unpublished) > 0 {
-		p.UnpublishedNote = "Sizes not published yet for " + strings.Join(unpublished, ", ") + ": the size is checked when the reservation is created."
+		p.UnpublishedNote = "Sizes of " + strings.Join(unpublished, ", ") + " are not known yet. They are checked when you reserve."
+	}
+	// Each wait said once, then whether the time runs meanwhile (Q3).
+	slices.Sort(joins)
+	joins = slices.Compact(joins)
+	if len(joins) > 0 && p.WaitTime != "" {
+		joins = append(joins, p.WaitTime)
 	}
 	p.LifetimeLines = lifetimes
 	p.LifetimeNote, p.MaintenanceNote, p.Joins = strings.Join(lifetimes, " "), strings.Join(maintenance, " "), joins
@@ -2018,8 +2029,8 @@ func (p *assignPage) oneList(in assignInput, standings []poolStanding, views map
 func (p *assignPage) refusal(d quota.Decision, req quota.Request, withSize bool) string {
 	s := quotaRefusal(d, req, p.PoolTitle, withSize)
 	if _, flagged := quota.UnpublishedWait(d, req, p.standing.limits(), p.standing.Held); flagged {
-		s += " Part of it is held by reservations flagged as having no device published (their node is gone, " +
-			"or a re-cut or a card fault); they count until they are deleted or expire, and deleting them frees the quota."
+		// Their node gone, a re-cut or a card fault: "slice offline" fits all three.
+		s += " Some of it is held by reservations whose slice is offline. Delete them to free it."
 	}
 	return s
 }

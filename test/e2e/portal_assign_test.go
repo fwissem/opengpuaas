@@ -234,7 +234,8 @@ func portalAssignScenario(t *testing.T, prefix string, grant func(*testing.T, st
 		t.Fatalf("My reservations does not link to the release confirmation %s", confirmPath)
 	}
 	code, _, confirm, err := portalDo(session, http.MethodGet, host, confirmPath, nil)
-	if err != nil || code != http.StatusOK || !strings.Contains(string(confirm), "this cannot be undone") {
+	// "...; this cannot be undone." or, with pods, "This cannot be undone." (F9 wording M88).
+	if err != nil || code != http.StatusOK || !strings.Contains(strings.ToLower(string(confirm)), "this cannot be undone") {
 		t.Fatalf("GET %s: %d (%v)", confirmPath, code, err)
 	}
 	release := pageForm(t, string(confirm), releasePath)

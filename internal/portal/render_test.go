@@ -186,8 +186,8 @@ func renderPagesToDir(t *testing.T, dir string) {
 	pages["alice refused size /assign"] = q.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "80Gi", "1h", ""), true).Body.String()
 	pages["alice bad name /assign"] = c.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", "x y"), true).Body.String()
 	pages["alice quota /namespaces"] = q.do(http.MethodGet, "/namespaces", "alice").Body.String()
-	// The wording of the states (proposal 1): Ready to use, Waiting, Ending,
-	// Freeing the GPU, Failed with Request again, a Lifetime request awaiting
+	// The wording of the states (proposal 1, F9 wording): Ready, Waiting,
+	// Ending, Releasing, Refused with Request again, a Lifetime request awaiting
 	// approval; and a refusal page in the user's words.
 	w := newTestServer(t)
 	wNow := w.clk.Now()

@@ -73,13 +73,14 @@ func TestPortalShowsTeamQuota(t *testing.T) {
 		page = string(b)
 		r := row(page, open)
 		// Sizes in GB on the page (decision 37), a no-break space before GB.
-		return code == http.StatusOK && strings.Contains(r, "open to every team (default)") && strings.Contains(textOfHTML(r), "40 GB") && strings.Contains(textOfHTML(r), "20 GB"),
+		// An open pool says no access words; its Left cell is a figure (F9 wording M18).
+		return code == http.StatusOK && !strings.Contains(r, "Switched off") && strings.Contains(textOfHTML(r), "40 GB") && strings.Contains(textOfHTML(r), "20 GB"),
 			fmt.Sprintf("status %d, row %q", code, r)
 	})
-	if r := row(page, off); !strings.Contains(r, "switched off for your team") {
+	if r := row(page, off); !strings.Contains(r, "Switched off for your team") {
 		t.Errorf("the switched-off pool %s on My reservations: %q", off, r)
 	}
-	if !strings.Contains(textOfHTML(page), "GPU limit of team "+team) {
+	if text := textOfHTML(page); !strings.Contains(text, "Team "+team) || !strings.Contains(text, "Team limit") {
 		t.Errorf("My reservations does not show the quota of team %s", team)
 	}
 

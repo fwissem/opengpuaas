@@ -59,9 +59,6 @@ type InventoryView struct {
 	Pools        []PoolView `json:"pools"`
 	// catalog names the pools and their devices; never serialised.
 	catalog *pools.Catalog
-	// held is the GPU each namespace holds, from the reservations the build
-	// listed (heldBy); never serialised.
-	held map[string]holding
 	// quotaHeld are the holdings that count against a team's quota, by pool
 	// (quota.HeldByStatus); never serialised, and never changed: copy a
 	// Quantity before using it.
@@ -142,10 +139,11 @@ type PoolView struct {
 	// Assign form only.
 	waiters []waiter
 	// The Inventory page's words (decision 37), not part of the API: Meta
-	// is "2 cards, static MIG, default level", Free and FreeClass the chip
-	// of its free slices ("4 slices free", "1 slice free", "Full"), SizesText
-	// one line of its sizes ("20 GB slices: 4 of 8 free").
-	Meta, Free, FreeClass, SizesText string `json:"-"`
+	// is "2 cards, open at every access level", Free and FreeClass the chip
+	// of its free slices ("4 slices free", "1 slice free", "Full"),
+	// SizeChips one chip per size ("20 GB slice: 4 of 8 free").
+	Meta, Free, FreeClass string   `json:"-"`
+	SizeChips             []string `json:"-"`
 }
 
 // SizeView is one size and its counts.
@@ -430,7 +428,7 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 	reserved := pools.ReservedCards(gpuPools.Items, i.pools)
 	maint, now := pools.MaintenanceCards(gpuPools.Items, i.pools), i.now()
 	cardMemory := pools.ChargedCardMemories(gpuPools.Items)
-	view := &InventoryView{GeneratedAt: i.now(), MarkingKnown: poolsKnown, Pools: []PoolView{}, held: heldBy(assignments.Items, cardMemory),
+	view := &InventoryView{GeneratedAt: i.now(), MarkingKnown: poolsKnown, Pools: []PoolView{},
 		quotaHeld: quotaHeldBy(assignments.Items, cardMemory), waiters: waitersBy(assignments.Items, cardMemory), poolsKnown: poolsKnown,
 		reservations: assignments.Items, allocated: map[string]map[[2]string]bool{}, outside: unmanaged}
 	invs := make(map[string]*inventory.Pool, len(i.pools))
@@ -439,7 +437,7 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 		var class resourcev1.DeviceClass
 		if err := i.reader.Get(ctx, client.ObjectKey{Name: name}, &class); err != nil {
 			if apierrors.IsNotFound(err) {
-				problems[name] = "The device class does not exist."
+				problems[name] = problemNoClass
 				continue
 			}
 			return nil, fmt.Errorf("get device class %s: %w", name, err)
@@ -454,7 +452,7 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 		pool, err := inventory.Build(ctx, &class, driver, slicesList.Items, claims, opts)
 		if err != nil {
 			i.log.Warn("inventory of a pool failed", "pool", name, "error", err)
-			problems[name] = "The pool's device class cannot be evaluated."
+			problems[name] = problemClassUnreadable
 			continue
 		}
 		invs[name] = pool
@@ -602,8 +600,33 @@ func poolView(cp pools.Pool) PoolView {
 		c.Line = cardLine(c, v.migMode, v.wholeCard)
 		v.Cards = append(v.Cards, c)
 	}
-	v.Meta, v.Free, v.FreeClass, v.SizesText = poolWords(cp, v)
+	v.Meta, v.Free, v.FreeClass, v.SizeChips = poolWords(cp, v)
 	return v
+}
+
+// The problems of a pool that cannot be shown, as the API and the
+// administrator read them.
+const (
+	problemNoClass         = "The device class does not exist."
+	problemClassUnreadable = "The pool's device class cannot be evaluated."
+)
+
+// UserProblem is Problem in a user's words (F9 wording, F11 and F12): no
+// class name.
+func (v PoolView) UserProblem() string {
+	switch v.Problem {
+	case problemNoClass:
+		return "This pool is not set up yet."
+	case problemClassUnreadable:
+		return "This pool cannot be read now."
+	}
+	return v.Problem
+}
+
+// MIGMode is how the pool's driver publishes, in words, for the
+// administrator's technical fold only (F9 wording, Q2): "static MIG".
+func (v PoolView) MIGMode() string {
+	return migWords[v.migMode]
 }
 
 // withNodes is the reader's copy of v: the cards of the pools open to the
@@ -667,25 +690,24 @@ func (s *Server) openPools(ctx context.Context, list []Namespace, metas []metav1
 }
 
 // poolWords are the words of a pool's card on the Inventory page (decision
-// 37): its meta line ("2 cards, static MIG, default level"), the chip of
-// its free slices ("4 slices free" green, "1 slice free" amber, "Full"
-// grey) and one line of its sizes, all from what the driver publishes.
-func poolWords(cp pools.Pool, v PoolView) (meta, free, freeClass, sizes string) {
+// 37): its meta line ("2 cards, open at every access level": the MIG mode is
+// an administrator's, F9 wording Q2), the chip of its free slices ("4 slices
+// free" green, "1 slice free" amber, "Full" grey) and one chip per size,
+// all from what the driver publishes.
+func poolWords(cp pools.Pool, v PoolView) (meta, free, freeClass string, sizes []string) {
 	parts := []string{plural(v.CardCount, "card")}
-	if mode := migWords[v.migMode]; mode != "" {
-		parts = append(parts, mode)
-	}
-	// A default pool opens to every level, whatever level it also names.
+	// A default pool opens to every level, whatever level it also names; a
+	// team can still be switched off from it, so never "every team".
 	switch {
 	case cp.Default:
-		parts = append(parts, "default level")
+		parts = append(parts, "open at every access level")
 	case cp.Level != "":
-		parts = append(parts, "level "+cp.Level)
+		parts = append(parts, "from level "+cp.Level)
 	default:
-		parts = append(parts, "grant only")
+		parts = append(parts, "granted teams only")
 	}
 	// A sized device that is a whole card by the catalog's rule (round 5)
-	// reads "whole cards"; the chip counts cards when every size is one.
+	// reads "Whole card"; the chip counts cards when every size is one.
 	wholeSize := func(memory string) bool {
 		return slices.ContainsFunc(v.Cards, func(c CardView) bool { return c.card != nil && c.card.Whole() && c.FullSize == memory })
 	}
@@ -693,18 +715,16 @@ func poolWords(cp pools.Pool, v PoolView) (meta, free, freeClass, sizes string) 
 	lines := make([]string, 0, len(v.Sizes))
 	for _, s := range v.Sizes {
 		n += s.Free
-		what := gbOf(s.Memory) + " slices"
+		what := gbOf(s.Memory) + " slice"
 		switch {
-		case v.wholeCard:
-			what = "Whole cards of " + gbOf(s.Memory)
-		case wholeSize(s.Memory):
-			what = "whole cards"
+		case v.wholeCard, wholeSize(s.Memory):
+			what = "Whole card " + gbOf(s.Memory)
 		default:
 			allWhole = false
 		}
 		// The free devices of a card in maintenance are counted apart
 		// (decision 42): free until the card's date.
-		held, until := maintenanceFree(v.Cards, s.Memory)
+		held, until := maintenanceFree(v.Cards, s.Memory, "%d free until %s")
 		line := fmt.Sprintf("%s: %d of %d free", what, s.Free-held, s.Total)
 		if held > 0 {
 			line += ", " + strings.Join(until, ", ")
@@ -714,11 +734,11 @@ func poolWords(cp pools.Pool, v PoolView) (meta, free, freeClass, sizes string) 
 	if v.wholeCard || allWhole {
 		unit = "card"
 	}
-	held, until := maintenanceFree(v.Cards, "")
+	held, until := maintenanceFree(v.Cards, "", "%d until %s (maintenance)")
 	n -= held
 	switch {
 	case len(v.Sizes) == 0 && held == 0:
-		free, freeClass = "No device", "" // nothing published (a card in MIG mode): not "Full"
+		free, freeClass = "No device detected", "" // nothing published (a card in MIG mode): not "Full"
 	case n == 0 && held == 0:
 		free, freeClass = "Full", ""
 	case n == 1:
@@ -731,13 +751,13 @@ func poolWords(cp pools.Pool, v PoolView) (meta, free, freeClass, sizes string) 
 	if len(until) > 0 {
 		free += ", " + strings.Join(until, ", ")
 	}
-	return strings.Join(parts, ", "), free, freeClass, strings.Join(lines, ". ")
+	return strings.Join(parts, ", "), free, freeClass, lines
 }
 
 // maintenanceFree counts the free devices of the cards in maintenance, of
-// one size or of every size (""), and words them by date, earliest first:
-// "1 free until 2026-12-09 09:00 UTC".
-func maintenanceFree(cards []CardView, size string) (n int, words []string) {
+// one size or of every size (""), and words them by date, earliest first,
+// in format (the count, then the date): "1 free until 2026-12-09 09:00 UTC".
+func maintenanceFree(cards []CardView, size, format string) (n int, words []string) {
 	by := map[string]int{}
 	for _, c := range cards {
 		if c.Maintenance == "" {
@@ -759,7 +779,7 @@ func maintenanceFree(cards []CardView, size string) (n int, words []string) {
 		if t, err := time.Parse(time.RFC3339, at); err == nil {
 			when = t.UTC().Format(timeFormat)
 		}
-		words = append(words, fmt.Sprintf("%d free until %s", by[at], when))
+		words = append(words, fmt.Sprintf(format, by[at], when))
 	}
 	return n, words
 }
@@ -773,14 +793,14 @@ var migWords = map[inventory.Mode]string{
 }
 
 // cardLine is a card's figures in words, after its name (decision 37): "60
-// of 80 GB in use, 1 slice free", "full", "takes no reservation" for an
-// unhealthy card. The memory part needs the card's memory figure; the free
-// part counts the free devices, never those held back for whole-card use
-// (Static MIG; a whole-card pool counts cards), or says the free memory
-// (Dynamic MIG, whose devices overlap).
+// of 80 GB in use, 1 slice free", "full", "not available" for an
+// unhealthy card (it takes no reservation). The memory part needs the card's
+// memory figure; the free part counts the free devices, never those held
+// back for whole-card use (Static MIG; a whole-card pool counts cards), or
+// says the free memory (Dynamic MIG, whose devices overlap).
 func cardLine(c CardView, mode inventory.Mode, wholeCard bool) string {
 	if c.Health != "" {
-		return "takes no reservation"
+		return "not available"
 	}
 	var parts []string
 	if c.TotalMemory != "" {
@@ -869,7 +889,7 @@ func inventoryTiles(v *InventoryView) []tile {
 		}
 		// The devices of a card in maintenance are free only until its
 		// date (decision 42): counted apart, never the largest.
-		n, until := maintenanceFree(p.Cards, "")
+		n, until := maintenanceFree(p.Cards, "", "%d go into maintenance %s")
 		held += n
 		untilWords = append(untilWords, until...)
 		for _, c := range p.Cards {
@@ -903,7 +923,7 @@ func inventoryTiles(v *InventoryView) []tile {
 	}
 	note := strings.Join(freeNote, ", ")
 	if held > 0 {
-		note += "; " + strings.Join(untilWords, ", ") + " (maintenance)"
+		note += "; " + strings.Join(untilWords, ", ")
 	}
 	tiles := []tile{
 		cardsTile(v),
@@ -1012,44 +1032,6 @@ func cardView(c *inventory.Card) CardView {
 		v.Fragmented = m.Fragmented
 	}
 	return v
-}
-
-// holding is the GPU a namespace holds: the reservations that hold a device
-// and their total memory.
-type holding struct {
-	devices int
-	// memory is the total as text: the view is shared, and a Quantity caches
-	// its text on the first String call.
-	memory string
-}
-
-// heldBy sums, per namespace, the reservations that hold a device: their
-// devices (every whole card) and memory (quota.MemoryOf, cardMemory by pool).
-func heldBy(items []v1alpha1.GPUReservation, cardMemory map[string]*resource.Quantity) map[string]holding {
-	type sum struct {
-		devices int
-		memory  resource.Quantity
-	}
-	sums := map[string]*sum{}
-	for i := range items {
-		a := &items[i]
-		if !holdsDevice(a) {
-			continue
-		}
-		s := sums[a.Namespace]
-		if s == nil {
-			s = &sum{}
-			sums[a.Namespace] = s
-		}
-		s.devices += max(1, len(a.Status.Devices))
-		m, _ := quota.MemoryOf(a, cardMemory[a.Spec.Pool])
-		s.memory.Add(m)
-	}
-	held := make(map[string]holding, len(sums))
-	for ns, s := range sums {
-		held[ns] = holding{devices: s.devices, memory: s.memory.String()}
-	}
-	return held
 }
 
 // quotaHeldBy lists, by pool, the memory the reservations hold that counts

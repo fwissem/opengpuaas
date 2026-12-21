@@ -31,8 +31,8 @@ const (
 	textInternal     = "Something went wrong on the portal. Try again; if it keeps happening, tell an administrator."
 	textStale        = "This page was open too long, or your session changed. Reload the page and try again."
 	textTooMany      = "Too many changes in a short time. Wait a minute and try again."
-	textMethod       = "This address does not take that kind of request. Go back and use the page's own links and buttons."
-	textSignInAgain  = "Your session could not be used for this. Reload the page to sign in again, then try again."
+	textMethod       = "This link does not work that way. Go back and use the page's buttons."
+	textSignInAgain  = "Your session could not be used. Reload the page to sign in again."
 	textNoNamespace  = "The form names no namespace. Go back, choose one and try again."
 	textBadNamespace = "That is not a valid namespace name. Go back, choose a namespace from the list and try again."
 	textWriteFailEnd = ". Try again; if it keeps happening, tell an administrator."
@@ -45,29 +45,28 @@ func textNotAllowed(ns string) string {
 
 // textNoTeam is the refusal of a write in a namespace without a team: the
 // team label key is absent or empty there (or the namespace does not exist).
-func textNoTeam(ns, key string) string {
-	return "Namespace " + ns + " is not part of a team (the namespace label " + key + " names it), so it cannot get GPUs. Ask your cluster administrator to add it to a team."
+// It does not name the key: the cluster administrator knows it.
+func textNoTeam(ns string) string {
+	return "Namespace " + ns + " has no team, so it cannot get GPUs. Ask a cluster administrator to add it to a team."
 }
 
 // textNoTeamYet is the row of a namespace without a team on My reservations
 // and the refusal of a request for it (decision 44).
-const textNoTeamYet = "This namespace cannot get GPUs yet: ask a cluster administrator to give it a team."
+const textNoTeamYet = "This namespace has no team yet. Ask a cluster administrator to add it to one."
 
-// textNoLevel is what a namespace of team with no GPU service level (no level
+// textNoLevel is what a namespace of a team with no GPU service level (no level
 // label, or one the levels do not name) shows on My reservations and Assign, and
 // the refusal of a write there. It does not name the administrator.
-func textNoLevel(team string) string {
-	return "This namespace belongs to team " + team + " but has no access level set yet, so it cannot get GPUs. Ask an administrator to set it; you cannot set it yourself."
-}
+const textNoLevel = "This namespace has no access level yet, so it cannot get GPUs. Ask an administrator to set one."
 
 // textLevelsUnreadable is what the pages show, and a write's refusal (503),
 // while the service level settings of the policy parameters cannot be read.
-const textLevelsUnreadable = "The access level settings cannot be read now, so no GPU can be requested or changed. Try again in a moment; if it keeps happening, tell an administrator."
+const textLevelsUnreadable = "Access levels cannot be read now, so nothing can be reserved or changed. Try again in a moment."
 
 // textTeamDisabled is the refusal of a new assignment or a renewal in a team
 // an administrator switched off.
 func textTeamDisabled(team string) string {
-	return "Team " + team + " is switched off by an administrator: it takes no new GPU and no renewal. Ask an administrator to switch it on."
+	return "An administrator switched team " + team + " off. It cannot reserve or add days until it is back on."
 }
 
 // isAPIPath tells whether r is under /api/, whose refusals stay plain.
@@ -159,8 +158,8 @@ func (s *Server) refuseNotAllowed(w http.ResponseWriter, r *http.Request, ns str
 }
 
 // refuseNoTeam answers 403 for a write in a namespace without a team.
-func (s *Server) refuseNoTeam(w http.ResponseWriter, r *http.Request, ns, key string) {
-	s.refuse(w, r, refusal{code: http.StatusForbidden, plain: "forbidden", title: "Namespace without a team", text: textNoTeam(ns, key)})
+func (s *Server) refuseNoTeam(w http.ResponseWriter, r *http.Request, ns string) {
+	s.refuse(w, r, refusal{code: http.StatusForbidden, plain: "forbidden", title: "Namespace without a team", text: textNoTeam(ns)})
 }
 
 // refuseNoTeamYet answers 422 to a request for a GPU in a namespace without
@@ -171,14 +170,14 @@ func (s *Server) refuseNoTeamYet(w http.ResponseWriter, r *http.Request) {
 
 // refuseNoLevel answers 403 for a user's write in a namespace of team
 // without a service level.
-func (s *Server) refuseNoLevel(w http.ResponseWriter, r *http.Request, team string) {
-	s.refuse(w, r, refusal{code: http.StatusForbidden, plain: "forbidden", title: "No access level yet", text: textNoLevel(team)})
+func (s *Server) refuseNoLevel(w http.ResponseWriter, r *http.Request) {
+	s.refuse(w, r, refusal{code: http.StatusForbidden, plain: "forbidden", title: "No access level yet", text: textNoLevel})
 }
 
 // refuseLevelsUnreadable answers 503 for a user's write while the service
 // level settings cannot be read (levelSettingsOf logged why).
 func (s *Server) refuseLevelsUnreadable(w http.ResponseWriter, r *http.Request) {
-	s.refuse(w, r, refusal{code: http.StatusServiceUnavailable, plain: "service unavailable", title: "Access level settings unreadable", text: textLevelsUnreadable})
+	s.refuse(w, r, refusal{code: http.StatusServiceUnavailable, plain: "service unavailable", title: "Access levels cannot be read", text: textLevelsUnreadable})
 }
 
 // refuseTeamDisabled answers 403 for a new assignment or a renewal in a team
@@ -268,9 +267,9 @@ func formPage(r *http.Request) (string, string) {
 		// The namespace of the form, when already read (formPage parses no
 		// body) and a valid name.
 		if ns := strings.TrimSpace(r.PostForm.Get(fieldNamespace)); ns != "" && len(validation.IsDNS1123Label(ns)) == 0 {
-			return routeAssign + "?" + url.Values{fieldNamespace: {ns}}.Encode(), "Back to the Assign form"
+			return routeAssign + "?" + url.Values{fieldNamespace: {ns}}.Encode(), "Back to Reserve a GPU"
 		}
-		return routeAssign, "Back to the Assign form"
+		return routeAssign, "Back to Reserve a GPU"
 	case strings.HasPrefix(p, routeNamespacesPage+"/"):
 		return routeNamespacesPage, "Back to My reservations"
 	case isAdminPath(p):

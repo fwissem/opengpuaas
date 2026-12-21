@@ -137,10 +137,10 @@ func TestReleaseWithoutTeam(t *testing.T) {
 // team and say who acts.
 func TestRefusalTexts(t *testing.T) {
 	t.Parallel()
-	if got, want := textNoTeam("lab", "example.com/team"), "Namespace lab is not part of a team (the namespace label example.com/team names it), so it cannot get GPUs. Ask your cluster administrator to add it to a team."; got != want {
+	if got, want := textNoTeam("lab"), "Namespace lab has no team, so it cannot get GPUs. Ask a cluster administrator to add it to a team."; got != want {
 		t.Errorf("textNoTeam = %q, want %q", got, want)
 	}
-	if got, want := textTeamDisabled("vision"), "Team vision is switched off by an administrator: it takes no new GPU and no renewal. Ask an administrator to switch it on."; got != want {
+	if got, want := textTeamDisabled("vision"), "An administrator switched team vision off. It cannot reserve or add days until it is back on."; got != want {
 		t.Errorf("textTeamDisabled = %q, want %q", got, want)
 	}
 }
@@ -385,7 +385,7 @@ func TestTeamAccessUnknownNotice(t *testing.T) {
 		Reason: v1alpha1.ReasonSettingsUnreadable, Message: "unreadable"})
 	s.kube.put(held)
 	body := s.do("GET", "/namespaces", "alice").Body.String()
-	if !strings.Contains(body, "team access cannot be checked now; renewal held") {
+	if !strings.Contains(body, "Team access cannot be checked now. You cannot add days until it can.") {
 		t.Error("no notice for a team access that cannot be checked")
 	}
 	if strings.Contains(body, `action="/namespaces/team-b/assignments/held/extend"`) {

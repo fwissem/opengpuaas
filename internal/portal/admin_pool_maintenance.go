@@ -367,10 +367,9 @@ func maintenanceNote(cards []CardView) string {
 	case n == 0:
 		return ""
 	case n == 1:
-		return "1 card of this GPU type is in maintenance from " + first + ": a reservation that would still run then is placed on another card or waits."
+		return "1 card in maintenance from " + first + ". Longer reservations use another card or wait."
 	}
-	return fmt.Sprintf("%d cards of this GPU type are in maintenance, the first from %s: a reservation that would still run then is placed on another card or waits.",
-		n, first)
+	return fmt.Sprintf("%d cards in maintenance, the first from %s. Longer reservations use another card or wait.", n, first)
 }
 
 // withMaintenance returns a copy of cards whose Maintenance chip follows

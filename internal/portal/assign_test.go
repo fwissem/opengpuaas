@@ -546,7 +546,7 @@ func TestAssignFormOffersTheTeamsPools(t *testing.T) {
 	// 7k5: the duration in days, the level's default (24h) and maximum (168h).
 	// An 80 GB device on an 80 GB card is the whole card (decision 42).
 	for _, want := range []string{`<option value="pool-a/20Gi" selected>SIM-A 80` + nb + `GB - 20` + nb + `GB slice - `, `<option value="pool-a/80Gi">SIM-A 80` + nb + `GB - 1 whole card - `,
-		`name="csrf_token" value="`, `action="/assign"`, `name="days" value="1"`, "at most 7 days"} {
+		`name="csrf_token" value="`, `action="/assign"`, `name="days" value="1"`, `<span class="label">1-7 days</span>`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("form lacks %q", want)
 		}
@@ -578,14 +578,14 @@ func TestAssignSizesFromGPUPool(t *testing.T) {
 		t.Errorf("want 80Gi only, from the GPUPool status:\n%s", body)
 	}
 	// pool-b has no GPUPool here: only its sizes are said not published.
-	if note := textOf(regexp.MustCompile(`<p class="muted">Sizes not published yet for [^<]*</p>`).FindString(body)); note == "" || strings.Contains(note, "SIM-A") {
+	if note := textOf(regexp.MustCompile(`<p class="muted">Sizes of [^<]* are not known yet[^<]*</p>`).FindString(body)); note == "" || strings.Contains(note, "SIM-A") {
 		t.Errorf("the sizes of the GPUPool status are shown as not published: %q", note)
 	}
 	if strings.Contains(body, "pool-z") {
 		t.Error("a GPUPool whose pool is not listed is offered")
 	}
 	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", ""), true)
-	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "offers: 80"+nb+"GB.") || strings.Contains(rec.Body.String(), "pool pool-a offers") {
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "offers only: 80"+nb+"GB.") || strings.Contains(rec.Body.String(), "pool pool-a offers") {
 		t.Errorf("20Gi on pool-a: %d\n%s", rec.Code, rec.Body.String())
 	}
 	if n := len(s.kube.created); n != 0 {
@@ -602,7 +602,7 @@ func TestAssignPoolSwitchedOff(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
 	s.invr.gpuPools = []v1alpha1.GPUPool{gpuPool("pool-a", false, "20Gi", "80Gi"), gpuPool("pool-b", false)}
-	off := "GPU type SIM-A 80" + nb + "GB is switched off by an administrator"
+	off := "SIM-A 80" + nb + "GB: switched off by an administrator."
 	body := s.do("GET", "/assign?namespace=team-b", "alice").Body.String()
 	if !strings.Contains(body, `<li class="muted">SIM-A 80`+nb+`GB - Switched off</li>`) || !strings.Contains(body, off) {
 		t.Errorf("pool-a not marked off:\n%s", body)
@@ -615,7 +615,7 @@ func TestAssignPoolSwitchedOff(t *testing.T) {
 		t.Errorf("request on pool-a: %d\n%s", rec.Code, rec.Body.String())
 	}
 	rec = s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-b", "20Gi", "1h", ""), true)
-	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "80"+nb+"GB is switched off by an administrator") {
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "80"+nb+"GB: switched off by an administrator.") {
 		t.Errorf("request on pool-b, switched off: %d\n%s", rec.Code, rec.Body.String())
 	}
 	if n := len(s.kube.created); n != 0 {
@@ -631,7 +631,7 @@ func TestAssignPoolSwitchedOff(t *testing.T) {
 // open, and a condition that is False closes nothing.
 func TestAssignRefusesMismatchedPool(t *testing.T) {
 	t.Parallel()
-	const why = "GPU type SIM-A 80" + nb + "GB takes no new reservation until an administrator fixes its setup; reservations already running are not affected"
+	const why = "SIM-A 80" + nb + "GB: closed until an administrator fixes it. Running reservations continue."
 	s := newTestServer(t)
 	a, b := gpuPool("pool-a", true, "20Gi", "80Gi"), gpuPool("pool-b", true, "20Gi", "80Gi")
 	a.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionMIGModeMismatch, Status: metav1.ConditionTrue,
@@ -780,12 +780,12 @@ func TestAssignRefusals(t *testing.T) {
 		"no CSRF token":                                {assignForm("team-b", "pool-a", "20Gi", "1h", ""), false, nil, 403, textStale},
 		"foreign Origin":                               {assignForm("team-b", "pool-a", "20Gi", "1h", ""), true, []string{"Origin", "https://evil.example.com"}, 403, textStale},
 		"cross-site fetch":                             {assignForm("team-b", "pool-a", "20Gi", "1h", ""), true, []string{"Sec-Fetch-Site", "cross-site"}, 403, textStale},
-		"pool not offered":                             {assignForm("team-b", "pool-z", "20Gi", "1h", ""), true, nil, 422, "Choose one of the GPU types listed."},
-		"size not published":                           {assignForm("team-b", "pool-a", "40Gi", "1h", ""), true, nil, 422, "Choose a size that GPU type SIM-A 80" + nb + "GB offers: 20" + nb + "GB, 80" + nb + "GB."},
-		"duration above the maximum":                   {assignForm("team-b", "pool-a", "20Gi", "200h", ""), true, nil, 422, "Duration: 200h is more than the 7 days your access level allows."},
-		"duration below the minimum":                   {assignForm("team-b", "pool-a", "20Gi", "5m", ""), true, nil, 422, "Duration: 5m is less than the minimum of 10m."},
+		"pool not offered":                             {assignForm("team-b", "pool-z", "20Gi", "1h", ""), true, nil, 422, "Choose a size from the list."},
+		"size not published":                           {assignForm("team-b", "pool-a", "40Gi", "1h", ""), true, nil, 422, "Pool SIM-A 80" + nb + "GB offers only: 20" + nb + "GB, 80" + nb + "GB."},
+		"duration above the maximum":                   {assignForm("team-b", "pool-a", "20Gi", "200h", ""), true, nil, 422, "Too long: your level allows at most 7 days."},
+		"duration below the minimum":                   {assignForm("team-b", "pool-a", "20Gi", "5m", ""), true, nil, 422, "Too short: at least 10m."},
 		"bad duration":                                 {assignForm("team-b", "pool-a", "20Gi", "soon", ""), true, nil, 422, "enter a positive duration"},
-		"bad name":                                     {assignForm("team-b", "pool-a", "20Gi", "1h", "My_GPU"), true, nil, 422, "must be a DNS label"},
+		"bad name":                                     {assignForm("team-b", "pool-a", "20Gi", "1h", "My_GPU"), true, nil, 422, "Use lowercase letters, digits or hyphens."},
 		"hostile name":                                 {assignForm("team-b", "pool-a", "20Gi", "1h", "<script>x</script>"), true, nil, 422, `value="&lt;script&gt;x&lt;/script&gt;"`},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -829,7 +829,7 @@ func TestAssignWholeCards(t *testing.T) {
 	s := wholeCardServer(t)
 	body := mainContent(s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String())
 	for _, want := range []string{`<option value="pool-a/cards:1" selected>SIM-A 80` + nb + `GB - 1 whole card - 2 free on one node</option>`,
-		`<option value="pool-a/cards:2">SIM-A 80` + nb + `GB - 2 whole cards - 2 free on one node</option>`, "2 free together on one node now"} {
+		`<option value="pool-a/cards:2">SIM-A 80` + nb + `GB - 2 whole cards - 2 free on one node</option>`, "More cards than are free wait in line."} {
 		if !strings.Contains(body, want) {
 			t.Errorf("form lacks %q:\n%s", want, body)
 		}
@@ -848,7 +848,7 @@ func TestAssignWholeCards(t *testing.T) {
 	for _, bad := range []url.Values{cardsForm("team-b", "pool-a", "3", "1h"), cardsForm("team-b", "pool-a", "0", "1h"),
 		cardsForm("team-b", "pool-a", "two", "1h"), assignForm("team-b", "pool-a", "80Gi", "1h", "")} {
 		rec := s.postForm(t, routeAssign, "alice", bad, true)
-		if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "Choose 1 to 2 whole cards on GPU type SIM-A 80"+nb+"GB.") {
+		if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "Choose 1 to 2 whole cards in pool SIM-A 80"+nb+"GB.") {
 			t.Errorf("POST %v: %d %s", bad, rec.Code, rec.Body.String())
 		}
 	}
@@ -888,7 +888,7 @@ func TestAssignWholeCardsPoolFull(t *testing.T) {
 	s.invr.mu.Lock()
 	s.invr.assignments = append(s.invr.assignments, assignment("held", "pool-a", "node-a", "card-0-full", v1alpha1.PhaseReserved))
 	s.invr.mu.Unlock()
-	if body := mainContent(s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()); !strings.Contains(body, "1 free together on one node now") {
+	if body := mainContent(s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()); !strings.Contains(body, "1 free on one node") {
 		t.Fatalf("one card held, the form does not say 1 free:\n%s", body)
 	}
 	rec := s.postForm(t, routeAssign, "alice", cardsForm("team-b", "pool-a", "2", "1h"), true)
@@ -928,7 +928,7 @@ func TestAssignLevelMaximum(t *testing.T) {
 		t.Errorf("the level's maximum is not applied:\n%s", body)
 	}
 	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "13h", ""), true)
-	if rec.Code != 422 || !strings.Contains(rec.Body.String(), "Duration: 13h is more than the 12h your access level allows.") {
+	if rec.Code != 422 || !strings.Contains(rec.Body.String(), "Too long: your level allows at most 12h.") {
 		t.Fatalf("13h in a 12h level: %d %s", rec.Code, rec.Body.String())
 	}
 }
@@ -948,7 +948,7 @@ func TestAssignDaysFromTheLevel(t *testing.T) {
 	s.kube.params.Data["timedDefault.default"], s.kube.params.Data["timedMaximum.default"] = "72h", "720h"
 	s.kube.mu.Unlock()
 	body := s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
-	for _, want := range []string{`name="days" value="3" min="1" max="30"`, "the default is 3 days; at most 30 days"} {
+	for _, want := range []string{`name="days" value="3" min="1" max="30"`, `<span class="label">1-30 days</span> <span class="label">Default 3 days</span>`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the form lacks %q:\n%s", want, textOf(mainContent(body)))
 		}
@@ -960,7 +960,7 @@ func TestAssignDaysFromTheLevel(t *testing.T) {
 	}{
 		"zero":         {"0", 422, "Duration: enter a whole number of days from 1 to 30."},
 		"not a number": {"3d", 422, "Duration: enter a whole number of days from 1 to 30."},
-		"over":         {"31", 422, "Duration: 31 days is more than the 30 days your access level allows."},
+		"over":         {"31", 422, "Too long: your level allows at most 30 days."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			// serial: one server, checked after the rows
@@ -987,7 +987,7 @@ func TestAssignLifetimeBox(t *testing.T) {
 	s := newTestServer(t)
 	body := textOf(mainContent(s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()))
 	// Decision 42: with a limit of 0 the hint says what happens to the request.
-	want := "The team's lifetime limit in this GPU type is 0: the request waits until a limit is set; an administrator can set it in one step."
+	want := "Your team has no Lifetime room in this pool yet. An administrator can add it."
 	if !strings.Contains(body, "Request Lifetime") || !strings.Contains(body, want) || strings.Contains(body, "none allowed") {
 		t.Errorf("the form lacks the Lifetime box %q:\n%s", want, body)
 	}
@@ -998,7 +998,7 @@ func TestAssignLifetimeBox(t *testing.T) {
 	// A fresh server: the inventory's snapshot is cached.
 	limited := newTestServer(t)
 	setPoolSpec(limited, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { q := qty("40Gi"); sp.LifetimeLimit = &q })
-	if body := textOf(mainContent(limited.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String())); !strings.Contains(body, "lifetime limit in this GPU type: 0 of 40 GB") ||
+	if body := textOf(mainContent(limited.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String())); !strings.Contains(body, "SIM-A 80 GB Lifetime: 0 of 40 GB") ||
 		strings.Contains(body, "must choose one") {
 		t.Errorf("with a limit of 40Gi:\n%s", body)
 	}
@@ -1099,11 +1099,11 @@ func TestAssignQuotaRefusalReadable(t *testing.T) {
 		"over the bound": {
 			"exceeded quota: opengpuaas-reservations, requested: count/gpureservations.opengpuaas.io=1, " +
 				"used: count/gpureservations.opengpuaas.io=130, limited: count/gpureservations.opengpuaas.io=130",
-			"This namespace already holds as many GPU reservations as its quota allows (130). Delete the ones it no longer needs, then try again. Ended reservations and refused ones are deleted by themselves, the refused ones after the refused-reservation retention the administrator set (refusedReservationTTL); delete refused reservations yourself to make room now.",
+			"This namespace holds the most reservations it may (130). Release one, then try again. Refused ones go by themselves later; delete them to make room now.",
 		},
 		"another quota, other figures": {
 			"exceeded quota: site-objects, requested: count/gpureservations.opengpuaas.io=1, used: count/gpureservations.opengpuaas.io=5, limited: count/gpureservations.opengpuaas.io=5",
-			"This namespace already holds as many GPU reservations as its quota allows (5).",
+			"This namespace holds the most reservations it may (5).",
 		},
 		"quota being set up": {
 			"status unknown for quota: opengpuaas-reservations, resources: count/gpureservations.opengpuaas.io",
@@ -1148,15 +1148,16 @@ func TestAssignFormMarkupUnchanged(t *testing.T) {
 		a        = `SIM-A 80` + nb + `GB - `
 		b        = `&lt;script&gt;alert(1)&lt;/script&gt; 80` + nb + `GB - `
 		// The rows' words in GB (decision 37); their value stays the quantity.
-		a20      = `<option value="pool-a/20Gi" selected>` + a + `20` + nb + `GB slice - 3 of 8 free</option>`
-		b20      = `<option value="pool-b/20Gi">` + b + `20` + nb + `GB slice - 3 of 4 free</option>`
-		a80      = `<option value="pool-a/80Gi">` + a + `1 whole card - 0 of 2 free</option>`
-		b80      = `<option value="pool-b/80Gi">` + b + `1 whole card - 0 of 1 free</option>`
+		a20 = `<option value="pool-a/20Gi" selected>` + a + `20` + nb + `GB slice - 3 of 8 free</option>`
+		b20 = `<option value="pool-b/20Gi">` + b + `20` + nb + `GB slice - 3 of 4 free</option>`
+		// A full size says who waits (F9 wording R9).
+		a80      = `<option value="pool-a/80Gi">` + a + `1 whole card - full - nobody waiting</option>`
+		b80      = `<option value="pool-b/80Gi">` + b + `1 whole card - full - nobody waiting</option>`
 		days     = `<input type="number" id="days" name="days" value="1" min="1" max="7" step="1" required>`
 		lifetime = `<input type="checkbox" id="lifetime" name="lifetime" value="yes" aria-describedby="lifetime-note">`
 		name     = `<input type="text" id="name" name="name" value="" size="30" maxlength="63" ` +
 			`pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?">`
-		assign = `<button type="submit" class="btn btn-primary">Assign GPU</button>`
+		assign = `<button type="submit" class="btn btn-primary">Reserve</button>`
 	)
 	for _, tt := range []struct {
 		name  string
@@ -1203,14 +1204,14 @@ func TestAssignFormMarkupUnchanged(t *testing.T) {
 
 // TestAssignCardsInSequence (10e, F9 PR 3): the page is "Reserve a GPU"
 // (decision 33) and holds one form in one card: the namespace, the one list,
-// the duration, then Assign GPU (Q4 answer A: no step to choose a pool first).
+// the duration, then Reserve (Q4 answer A: no step to choose a pool first).
 func TestAssignCardsInSequence(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
 	body := s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
 	wantInOrder(t, "the Assign page", body,
 		`<title>Reserve a GPU - OpenGPUaaS</title>`, `<h1>Reserve a GPU</h1>`, `<section class="card">`,
-		`Namespace <strong>team-b</strong>`, `method="post" action="/assign"`, `<select id="size" name="pick">`, `id="days"`, ">Assign GPU</button>", "</section>")
+		`Namespace <strong>team-b</strong>`, `method="post" action="/assign"`, `<select id="size" name="pick">`, `id="days"`, ">Reserve</button>", "</section>")
 	if n := strings.Count(mainContent(body), "<form "); n != 1 || strings.Contains(body, "<h2>") {
 		t.Errorf("%d forms or a numbered step, want one form:\n%s", n, textOf(mainContent(body)))
 	}
@@ -1236,7 +1237,7 @@ func TestAssignWholeCardsNote(t *testing.T) {
 	t.Parallel()
 	s := wholeCardServer(t)
 	body := mainContent(s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String())
-	if want := "SIM-A 80 GB: 2 free together on one node now; more join the waiting list (0 waiting, best effort); your reservation's time runs while you wait."; !strings.Contains(textOf(body), want) {
+	if want := "More cards than are free wait in line. Waiting counts towards your reserved time."; !strings.Contains(textOf(body), want) {
 		t.Errorf("the cards note lacks %q:\n%s", want, textOf(body))
 	}
 }
@@ -1305,28 +1306,28 @@ func TestNamespacesPage(t *testing.T) {
 	for _, want := range []string{
 		"<title>My reservations - OpenGPUaaS</title>",
 		`<section class="card" id="team-b">`, `<section class="card" id="team-c">`,
-		`id="team-b/long"`, "card-0-part-1", "GPU-0", "Ready to use", "<dt>Pods using it</dt><dd>2</dd>",
+		`id="team-b/long"`, "card-0-part-1", "GPU-0", ">Ready<", "<dt>Pods using it</dt><dd>2</dd>",
 		"long-gpu", "resourceClaimName: long-gpu", `<pre class="snippet" id="pod-team-b/long" tabindex="0">`,
 		// soon has a third of its span left: the normal tone; long too. The
 		// time left follows the end date (decision 37).
 		`</time>, in 30 min</span>`, `</time>, in 23 h</span>`, `<span class="status status-error-circle-o"><span class="label label-red">Ending</span></span>`,
-		"Unless it is renewed, its pods are stopped on " + deleteAfter.UTC().Format("2006-01-02 15:04 UTC") +
-			" and the GPU is freed",
-		"<dt>Will be deleted on</dt><dd>" + deleteAfter.UTC().Format("2006-01-02 15:04 UTC") + "</dd>",
-		"Unless they stop first, they are stopped on " + stopAt.UTC().Format("2006-01-02 15:04 UTC"),
+		"Your reservation has ended. Pods can keep running until " + deleteAfter.UTC().Format("2006-01-02 15:04 UTC") +
+			". Add days to extend access.",
+		"<dt>Deleted on</dt><dd>" + deleteAfter.UTC().Format("2006-01-02 15:04 UTC") + "</dd>",
+		"They are stopped on " + stopAt.UTC().Format("2006-01-02 15:04 UTC") + " if still running.",
 		"<dt>Pods stopped on</dt><dd>" + stopAt.UTC().Format("2006-01-02 15:04 UTC") + "</dd>",
-		// A renewal cancels the stop too (review of #191).
-		"Unless it is renewed, its pods are stopped on " + endingStop.UTC().Format("2006-01-02 15:04 UTC") + " and it is deleted on " +
-			endingDelete.UTC().Format("2006-01-02 15:04 UTC") + "; its slice stays counted in the team's quota until then.",
-		"Its pods were stopped on " + stoppedAt.UTC().Format("2006-01-02 15:04 UTC") + ", and a pod that takes the GPU again is stopped too; unless it is renewed, it is deleted on " +
-			endingDelete.UTC().Format("2006-01-02 15:04 UTC") + ", and its slice stays counted in the team's quota until then.",
+		// Adding days cancels the stop too (review of #191).
+		"Pods can keep running until " + endingStop.UTC().Format("2006-01-02 15:04 UTC") + ". It is deleted on " +
+			endingDelete.UTC().Format("2006-01-02 15:04 UTC") + " unless you add days. It counts in your team's limit until then.",
+		"Its pods were stopped on " + stoppedAt.UTC().Format("2006-01-02 15:04 UTC") + ". It is deleted on " +
+			endingDelete.UTC().Format("2006-01-02 15:04 UTC") + " unless you add days. It counts in your team's limit until then.",
 		"<dt>Pods stopped on</dt><dd>" + endingStop.UTC().Format("2006-01-02 15:04 UTC") + "</dd>",
 		`href="/namespaces/team-b/assignments/long/release?uid=` + string(s.kube.get("team-b", "long").UID) + `"`,
 		`action="/namespaces/team-b/assignments/long/extend"`, `name="generation" value="1"`,
 		`href="/namespaces/team-b/assignments/idle/release?uid=` + string(s.kube.get("team-b", "idle").UID) + `"`,
 		`action="/namespaces/team-b/assignments/old/extend"`,
-		"GPU access withdrawn: no team label; runs until " + idle.Status.ExpiresAt.UTC().Format("2006-01-02 15:04 UTC") + ", cannot be renewed",
-		"pool-a", "open to every team (default)",
+		"GPU access withdrawn: the namespace has no team. It ends " + idle.Status.ExpiresAt.UTC().Format("2006-01-02 15:04 UTC") + "; you cannot add days.",
+		"pool-a", `id="quota-team-b-pool-a"`,
 		`name="csrf_token" value="`,
 		`href="/namespaces" aria-current="page"`,
 	} {
@@ -1504,7 +1505,7 @@ func TestReleaseOfAnotherVersion(t *testing.T) {
 		t.Fatal("the fixture did not make a new object")
 	}
 	rec := s.postForm(t, "/namespaces/team-b/assignments/long/release", "alice", releaseForm(seen), true)
-	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "changed since you looked") {
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "changed since you opened the page") {
 		t.Fatalf("release of the old version: %d %s", rec.Code, rec.Body.String())
 	}
 	if len(s.kube.deleted) != 0 || s.kube.get("team-b", "long") == nil {
@@ -1519,7 +1520,7 @@ func TestReleaseOfAnotherVersion(t *testing.T) {
 	}
 	s.kube.mu.Unlock()
 	rec = s.postForm(t, "/namespaces/team-b/assignments/long/release", "alice", releaseForm(current), true)
-	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "changed since you looked") {
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "changed since you opened the page") {
 		t.Fatalf("release recreated under the handler: %d %s", rec.Code, rec.Body.String())
 	}
 	if len(s.kube.deleted) != 0 || s.kube.get("team-b", "long") == nil {
@@ -1573,9 +1574,21 @@ func TestExpiredWithoutDeviceNamesNoPods(t *testing.T) {
 	body := s.do("GET", "/namespaces", "alice").Body.String()
 	section := body[strings.Index(body, `id="team-b/unplaced"`):]
 	section = section[:strings.Index(section, "</dl>")]
-	if want := timesMarked("Unless it is renewed, it is deleted on " + deleteAfter.UTC().Format("2006-01-02 15:04 UTC") + "."); !strings.Contains(section, want) ||
+	if want := timesMarked("It is deleted on " + deleteAfter.UTC().Format("2006-01-02 15:04 UTC") + " unless you add days."); !strings.Contains(section, want) ||
 		strings.Contains(section, "its pods") || strings.Contains(section, "GPU is freed") {
 		t.Errorf("an expired reservation without a device, want %q and no pods:\n%s", want, textOf(section))
+	}
+	// Review L3: where the user cannot add days (team-c, read only), the
+	// alert says who can.
+	viewed := ga.DeepCopy()
+	viewed.Namespace, viewed.UID = "team-c", "00000000-0000-4000-8000-00000000c0c0"
+	s.kube.put(viewed)
+	body = s.do("GET", "/namespaces", "alice").Body.String()
+	section = body[strings.Index(body, `id="team-c/unplaced"`):]
+	section = section[:strings.Index(section, "</dl>")]
+	if want := timesMarked("It is deleted on " + deleteAfter.UTC().Format("2006-01-02 15:04 UTC") + " unless an administrator adds days."); !strings.Contains(section, want) ||
+		strings.Contains(section, "unless you add days") {
+		t.Errorf("a read-only expired reservation, want %q:\n%s", want, textOf(section))
 	}
 }
 
@@ -1593,7 +1606,7 @@ func TestRefusedForGoodDeletionDate(t *testing.T) {
 		Consumers: []string{"pod-1"}, // as a confirmation is asked only while pods use it
 		Conditions: []metav1.Condition{{Type: v1alpha1.ConditionReserved, Status: "False", Reason: v1alpha1.ReasonOverStock,
 			Message: "namespace team-b holds 100 GPU reservations"}}}
-	v := s.srv.assignmentView(refused, true, "", reservation.Timed{}, now, nil)
+	v := s.srv.assignmentView(refused, true, reservation.Timed{}, now, nil)
 	if v.DeleteAfter == nil || !v.DeleteAfter.Equal(at.UTC()) || v.DeleteText == "" || v.StopText != "" {
 		t.Errorf("view: deleteAfter %v, deleteText %q, stopText %q; want the deletion date", v.DeleteAfter, v.DeleteText, v.StopText)
 	}
@@ -1622,7 +1635,7 @@ func TestReleaseConfirmation(t *testing.T) {
 	// It says when the pods are stopped: the release delay after the
 	// release, not the end date plus the grace (decision 65).
 	stop := controller.ReleaseStopAt(busy, controller.DefaultReleaseStopDelay, now)
-	if want := timesMarked("on " + stop.UTC().Format("2006-01-02 15:04 UTC") + " if you confirm now, 15 minutes after the release"); !strings.Contains(body, want) ||
+	if want := timesMarked("Pods still running on " + stop.UTC().Format("2006-01-02 15:04 UTC") + " (15 minutes after the release, if you confirm now) are stopped then."); !strings.Contains(body, want) ||
 		strings.Contains(body, "does not stop them") || strings.Contains(body, "grace period") {
 		t.Errorf("confirmation lacks %q: %s", want, body)
 	}
@@ -1635,7 +1648,7 @@ func TestReleaseConfirmation(t *testing.T) {
 	s.kube.put(expired)
 	expired = s.kube.get("team-b", "expired")
 	rec = s.do("GET", "/namespaces/team-b/assignments/expired/release?uid="+string(expired.UID), "alice")
-	if want := timesMarked("stopped then, each with its own time to shut down: on " + podsStopAt.UTC().Format("2006-01-02 15:04 UTC") + ", the stop date already set for this reservation"); rec.Code != 200 || !strings.Contains(rec.Body.String(), want) {
+	if want := timesMarked("Pods still running on " + podsStopAt.UTC().Format("2006-01-02 15:04 UTC") + " are stopped then."); rec.Code != 200 || !strings.Contains(rec.Body.String(), want) {
 		t.Errorf("confirmation of an expired assignment: %d, lacks %q", rec.Code, want)
 	}
 	if rec := s.do("GET", "/namespaces/team-b/assignments/busy/release?uid=00000000-0000-4000-8000-999999999999", "alice"); rec.Code != http.StatusConflict {
@@ -1739,8 +1752,10 @@ func TestExtendStopsAtMaximum(t *testing.T) {
 	body := namespacesBody(t, s)
 	block := assignmentOf(t, body, "team-b", "long")
 	// Decision 42: the days still addable, in days.
-	const left = "You can add up to 6 more days; the maximum for access level default is 7 days in total."
-	for _, want := range []string{`action="/namespaces/team-b/assignments/long/extend"`, `name="days"`, `max="6"`, left} {
+	// F9 wording M55: what is left and the maximum, in chips.
+	const left = "You can add at most 6 more days (7 days maximum in total)."
+	for _, want := range []string{`action="/namespaces/team-b/assignments/long/extend"`, `name="days"`, `max="6"`,
+		`<span class="label">Up to 6 more days</span> <span class="label">7 days maximum in total</span>`} {
 		if !strings.Contains(block, want) {
 			t.Errorf("the Extend form lacks %q:\n%s", want, block)
 		}
@@ -1748,7 +1763,7 @@ func TestExtendStopsAtMaximum(t *testing.T) {
 	if strings.Contains(block, "/renew") || strings.Contains(block, "in total at level") {
 		t.Errorf("My reservations still offers Renew or the old bound:\n%s", block)
 	}
-	if block := assignmentOf(t, body, "team-b", "full"); strings.Contains(block, "/extend") || !strings.Contains(block, "At the maximum for access level default (7 days in total).") {
+	if block := assignmentOf(t, body, "team-b", "full"); strings.Contains(block, "/extend") || !strings.Contains(block, "At the maximum: 7 days.") {
 		t.Errorf("a reservation at the maximum offers Extend or does not say why not:\n%s", block)
 	}
 	path := "/namespaces/team-b/assignments/long/extend"
@@ -1760,7 +1775,7 @@ func TestExtendStopsAtMaximum(t *testing.T) {
 		"zero days":       {extendForm(long, "0"), 422, "enter a whole number of days, at least 1."},
 		"not a number":    {extendForm(long, "two"), 422, "enter a whole number of days, at least 1."},
 		"past the bound":  {extendForm(long, "7"), 422, left},
-		"no version":      {url.Values{fieldDays: {"1"}}, 422, "open the page again"},
+		"no version":      {url.Values{fieldDays: {"1"}}, 422, formOutOfDate},
 		"stale version":   {extendForm(&v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{UID: long.UID, Generation: 9}}, "1"), 409, changedMessage},
 		"read-only space": {extendForm(long, "1"), 403, "not allowed"},
 	} {
@@ -1824,8 +1839,8 @@ func TestExtendBoundedByMaintenance(t *testing.T) {
 	date := from.UTC().Format("2006-01-02 15:04 UTC")
 	body := namespacesBody(t, s)
 	block := assignmentOf(t, body, "team-b", "long")
-	sentence := timesMarked("Card SIM-A-80GB #1 goes into maintenance on " + date + ", after this reservation ends; it cannot be extended past that date.")
-	for _, want := range []string{`max="2"`, timesMarked("You can add up to 2 more days: the card goes into maintenance on " + date + "."),
+	sentence := timesMarked("Card SIM-A-80GB #1 goes into maintenance on " + date + ". Days cannot go past that date.")
+	for _, want := range []string{`max="2"`, timesMarked("Up to 2 more days (maintenance " + date + ")"),
 		`<span class="label label-yellow">Maintenance scheduled</span>`, sentence} {
 		if strings.Count(block, want) != 1 {
 			t.Errorf("the reservation does not carry once %q:\n%s", want, block)
@@ -1836,8 +1851,7 @@ func TestExtendBoundedByMaintenance(t *testing.T) {
 			t.Errorf("the reservation carries %q:\n%s", not, block)
 		}
 	}
-	runs := timesMarked("Card SIM-A-80GB #1 goes into maintenance on " + date + ", and the reservation runs until " +
-		past.Status.ExpiresAt.UTC().Format("2006-01-02 15:04 UTC") + ": release it before then or reserve again on another card.")
+	runs := timesMarked("Card SIM-A-80GB #1 goes into maintenance on " + date + ". Release it before then.")
 	if block := assignmentOf(t, body, "team-b", "past"); strings.Count(block, runs) != 1 {
 		t.Errorf("a reservation running past the date lacks %q:\n%s", runs, block)
 	}
@@ -1891,11 +1905,11 @@ func TestAssignShowsMaintenanceNote(t *testing.T) {
 	s.invr.gpuPools[0].Spec.Maintenance = []v1alpha1.CardMaintenance{{Card: "GPU-0", From: metav1.NewTime(from)}}
 	s.invr.mu.Unlock()
 	body := s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
-	if want := timesMarked("1 card of this GPU type is in maintenance from " + from.Format(time.RFC3339)); !strings.Contains(body, want) {
+	if want := timesMarked("1 card in maintenance from " + from.Format(time.RFC3339)); !strings.Contains(body, want) {
 		t.Errorf("the Assign page lacks %q", want)
 	}
 	if got := maintenanceNote([]CardView{{Maintenance: "2027-01-02T00:00:00Z"}, {Maintenance: "2027-01-01T00:00:00Z"}, {}}); !strings.HasPrefix(got,
-		"2 cards of this GPU type are in maintenance, the first from 2027-01-01T00:00:00Z") {
+		"2 cards in maintenance, the first from 2027-01-01T00:00:00Z. Longer reservations use another card or wait.") {
 		t.Errorf("note %q", got)
 	}
 }
@@ -1924,7 +1938,7 @@ func TestExtendExpired(t *testing.T) {
 	}
 	path := "/namespaces/team-b/assignments/late/extend"
 	rec := s.postForm(t, path, "alice", extendForm(s.kube.get("team-b", "late"), "1"), true)
-	if want := "Even with 1 more day it would have ended already: add at least 2 days."; rec.Code != http.StatusUnprocessableEntity ||
+	if want := "Adding 1 day is not enough. Add at least 2 days."; rec.Code != http.StatusUnprocessableEntity ||
 		!strings.Contains(textOf(rec.Body.String()), want) || len(s.kube.patches) != 0 {
 		t.Errorf("(b) 1 day: %d %s (patches %d)", rec.Code, textOf(rec.Body.String()), len(s.kube.patches))
 	}
@@ -2030,7 +2044,7 @@ func TestControllerWordsEscaped(t *testing.T) {
 		Reason: v1alpha1.ReasonMaximumLowered, Message: "lowered <img src=x>"})
 	s.kube.put(lowered)
 	body := namespacesBody(t, s)
-	for _, want := range []string{"Approved, not active yet", "approved: &lt;script&gt;alert(1)&lt;/script&gt;", "lowered &lt;img src=x&gt;"} {
+	for _, want := range []string{"Lifetime approved: not active yet", "approved: &lt;script&gt;alert(1)&lt;/script&gt;", "lowered &lt;img src=x&gt;"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the page lacks %q", want)
 		}
@@ -2195,7 +2209,7 @@ func TestRenewOfAnotherVersion(t *testing.T) {
 	changed.Spec.Duration = &metav1.Duration{Duration: 30 * time.Hour}
 	s.kube.put(changed)
 	rec := s.postForm(t, "/namespaces/team-b/assignments/long/renew", "alice", renewForm(seen, "48h"), true)
-	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "changed since you looked") {
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "changed since you opened the page") {
 		t.Fatalf("renewal of the old generation: %d %s", rec.Code, rec.Body.String())
 	}
 	// Another object under the name.
@@ -2213,7 +2227,7 @@ func TestRenewOfAnotherVersion(t *testing.T) {
 	}
 	s.kube.mu.Unlock()
 	rec = s.postForm(t, "/namespaces/team-b/assignments/long/renew", "alice", renewForm(current, "48h"), true)
-	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "changed since you looked") {
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "changed since you opened the page") {
 		t.Fatalf("renewal changed under the handler: %d %s", rec.Code, rec.Body.String())
 	}
 	if len(s.kube.patches) != 0 || s.kube.get("team-b", "long").Spec.Duration.Duration != 20*time.Hour {
@@ -2312,8 +2326,8 @@ func TestAssignmentListNeedsListRight(t *testing.T) {
 	idleAssignment(s, "team-b", "secret-one")
 	s.sar.revoke(rule{"group:team-b-devs", "list", auth.APIGroup, "gpureservations", "", "team-b"})
 	body := s.do("GET", "/namespaces", "alice").Body.String()
-	if strings.Contains(body, "secret-one") || !strings.Contains(body, "You may not list the GPU reservations of this namespace") ||
-		!strings.Contains(body, "open to every team (default)") {
+	if strings.Contains(body, "secret-one") || !strings.Contains(body, "You cannot see the reservations of this namespace") ||
+		!strings.Contains(body, `id="quota-team-b"`) {
 		t.Fatalf("page:\n%s", body)
 	}
 	rec := s.do("GET", "/api/v1/namespaces/team-b/assignments", "alice")
@@ -2474,10 +2488,10 @@ func teammateFixture(t *testing.T) testServer {
 	return s
 }
 
-// TestTeammatesSeeNameAndAmount: where alice may deploy (team-b) the page
-// shows the team's other namespaces by name and the GPU they hold, and
-// nothing else of their reservations.
-func TestTeammatesSeeNameAndAmount(t *testing.T) {
+// TestTeamChipWithoutTeammates (F9 wording, Q5): where alice may deploy
+// (team-b) the card names its team in one chip; the team's other namespaces
+// and their reservations are not on the page.
+func TestTeamChipWithoutTeammates(t *testing.T) {
 	t.Parallel()
 	s := teammateFixture(t)
 	rec := s.do("GET", "/namespaces", "alice")
@@ -2485,25 +2499,19 @@ func TestTeammatesSeeNameAndAmount(t *testing.T) {
 		t.Fatalf("GET /namespaces: %d", rec.Code)
 	}
 	body := rec.Body.String()
-	mates := teammatesOf(t, body, "team-b")
-	for _, want := range []string{"team-b2", "2 devices", "60" + nb + "GB", "team-b3", "0 devices"} {
-		if !strings.Contains(mates, want) {
-			t.Errorf("the team view lacks %q: %s", want, mates)
-		}
+	if card := cardOf(t, body, "team-b"); !strings.Contains(card, `<span class="label">Team team-b</span>`) || !strings.Contains(card, `<h3 id="team-team-b">Team limit</h3>`) {
+		t.Errorf("team-b's card lacks its team chip or its limit:\n%s", textOf(card))
 	}
-	if !strings.Contains(mates, "team-b") || strings.Contains(mates, "team-a") {
-		t.Errorf("the team view is not team-b's: %s", mates)
-	}
-	for _, secret := range []string{"secret-job-1", "secret-job-2", "waiting-job", "carol"} {
-		if strings.Contains(body, secret) {
-			t.Errorf("the page shows %q of a teammate's namespace", secret)
+	for _, hidden := range []string{"team-b2", "team-b3", "secret-job-1", "secret-job-2", "waiting-job", "carol", `class="team"`} {
+		if strings.Contains(body, hidden) {
+			t.Errorf("the page shows %q of the team's other namespaces", hidden)
 		}
 	}
 }
 
-// TestTeammatesOnlyForWritableNamespaces: a namespace the user may only view
+// TestTeamChipOnlyForWritableNamespaces: a namespace the user may only view
 // shows its own reservations, and no view of its team.
-func TestTeammatesOnlyForWritableNamespaces(t *testing.T) {
+func TestTeamChipOnlyForWritableNamespaces(t *testing.T) {
 	t.Parallel()
 	s := teammateFixture(t)
 	body := s.do("GET", "/namespaces", "alice").Body.String()
@@ -2512,21 +2520,19 @@ func TestTeammatesOnlyForWritableNamespaces(t *testing.T) {
 			t.Errorf("the read-only namespace team-c shows %q", hidden)
 		}
 	}
-	if section := teammatesOf(t, body, "team-c"); section != "" {
-		t.Errorf("a team view in a read-only namespace: %s", section)
+	if card := cardOf(t, body, "team-c"); strings.Contains(card, "Team team-c") || strings.Contains(card, "Team limit") {
+		t.Errorf("a team view in a read-only namespace: %s", textOf(card))
 	}
 }
 
-// TestTeammatesOrganisation: the organisation shows beside the team only
-// when the organisation key is set, and never otherwise.
-func TestTeammatesOrganisation(t *testing.T) {
+// TestNamespacesNameNoOrganisation (F9 wording M11): the card names the team
+// only, never its organisation, with the organisation key on or off.
+func TestNamespacesNameNoOrganisation(t *testing.T) {
 	t.Parallel()
 	s := teammateFixture(t)
 	if body := strings.ToLower(s.do("GET", "/namespaces", "alice").Body.String()); strings.Contains(body, "organisation") {
 		t.Error("the page mentions organisations while the key is off")
 	}
-	// The key on: team-b carries an organisation (also where the key is off,
-	// the label is not read).
 	s.kube.mu.Lock()
 	s.kube.params.Data[teams.ParamOrgLabel] = divisionKey
 	s.kube.mu.Unlock()
@@ -2542,24 +2548,24 @@ func TestTeammatesOrganisation(t *testing.T) {
 	// The keys and labels are read again once the access cache has expired.
 	s.clk.Advance(s.srv.cfg.SARCacheTTL)
 	body := s.do("GET", "/namespaces", "alice").Body.String()
-	if !strings.Contains(teammatesOf(t, body, "team-b"), "acme") {
-		t.Errorf("the organisation is not shown beside the team: %s", teammatesOf(t, body, "team-b"))
+	if card := cardOf(t, body, "team-b"); strings.Contains(card, "acme") || !strings.Contains(card, "Team team-b") {
+		t.Errorf("the card names the organisation, or not the team: %s", textOf(card))
 	}
 }
 
-// TestTeammatesReadsPerPage: the teammates view reads nothing the page does
-// not already read. The team keys and the labelled namespaces come from the
-// listing's caches, the GPU held from the inventory's cached reservations: no
-// cluster-wide reservation list and no namespace list of the portal's own, at
-// most one namespace list, and one parameters read beyond the listing's.
-func TestTeammatesReadsPerPage(t *testing.T) {
+// TestTeamViewReadsPerPage: the team view reads nothing the page does not
+// already read. The team keys and the labelled namespaces come from the
+// listing's caches: no cluster-wide reservation list and no namespace list of
+// the portal's own, at most one namespace list, and one parameters read
+// beyond the listing's.
+func TestTeamViewReadsPerPage(t *testing.T) {
 	t.Parallel()
 	s := teammateFixture(t)
 	reader := s.srv.namespaces.reader.(*fakeReader)
 	for _, page := range []string{"first", "second"} {
 		lists0, params0 := reader.lists, s.kube.paramGets
-		if rec := s.do("GET", "/namespaces", "alice"); rec.Code != http.StatusOK || !strings.Contains(teammatesOf(t, rec.Body.String(), "team-b"), "team-b2") {
-			t.Fatalf("%s page: %d, no teammates", page, rec.Code)
+		if rec := s.do("GET", "/namespaces", "alice"); rec.Code != http.StatusOK || !strings.Contains(cardOf(t, rec.Body.String(), "team-b"), "Team team-b") {
+			t.Fatalf("%s page: %d, no team", page, rec.Code)
 		}
 		lists, params := reader.lists-lists0, s.kube.paramGets-params0
 		wantParams := 2 // the listing's keys, then the page's own read
@@ -2581,42 +2587,10 @@ func TestTeammatesReadsPerPage(t *testing.T) {
 	}
 }
 
-// TestTeammatesAllOnThePage: a user who writes in every namespace of the
-// team is told the team's other namespaces are on the page, not that the team
-// has none.
-func TestTeammatesAllOnThePage(t *testing.T) {
-	t.Parallel()
-	s := newTestServer(t)
-	labelNamespace(s, "team-b2", teams.DefaultTeamKey, "team-b")
-	reader := s.srv.namespaces.reader.(*fakeReader)
-	reader.namespaces = append(reader.namespaces, namespace("team-b2", teamed("team-b")))
-	s.sar.mu.Lock()
-	s.sar.rules = append(s.sar.rules, rule{"alice", "create", "", "pods", "", "team-b2"})
-	s.sar.mu.Unlock()
-	body := s.do("GET", "/namespaces", "alice").Body.String()
-	for _, ns := range []string{"team-b", "team-b2"} {
-		mates := teammatesOf(t, body, ns)
-		if !strings.Contains(mates, "other namespaces are on this page") || strings.Contains(mates, "no other namespace") {
-			t.Errorf("%s: the team view is wrong: %s", ns, mates)
-		}
-	}
-}
-
-// teammatesOf returns the team block of the namespace card ns, or "" when
-// it has none.
-func teammatesOf(t *testing.T, body, ns string) string {
-	t.Helper()
-	card := regexp.MustCompile(`(?s)<section class="card" id="` + ns + `">.*?</section>`).FindString(body)
-	if card == "" {
-		t.Fatalf("no card for %s", ns)
-	}
-	return html.UnescapeString(regexp.MustCompile(`(?s)<div class="team" .*?</div>`).FindString(card))
-}
-
 // TestAddTeamsFailures: what addTeams does when a read fails. The
-// namespace list unreadable: the views stay as they were. The GPU held
-// unreadable (the inventory cannot be built): the team shows with a fixed
-// sentence in place of the teammates, and the page still renders.
+// namespace list unreadable: the views stay as they were. The inventory
+// unreadable: the team shows with a fixed sentence in place of its limit,
+// and the page still renders.
 func TestAddTeamsFailures(t *testing.T) {
 	t.Parallel()
 	boom := errors.New("the API server is down")
@@ -2630,14 +2604,14 @@ func TestAddTeamsFailures(t *testing.T) {
 		reader.mu.Unlock()
 		views := writable()
 		s.srv.addTeams(context.Background(), views, teams.Keys{Team: teams.DefaultTeamKey})
-		if views[0].Team != "" || views[0].Teammates != nil || views[0].TeammatesProblem != "" {
+		if views[0].Team != "" || views[0].Pools != nil || views[0].PoolsProblem != "" {
 			t.Errorf("the view changed with the namespace list failing: %+v", views[0])
 		}
 		if !strings.Contains(s.logs.String(), "listing the namespaces failed") {
 			t.Errorf("no warning logged: %s", s.logs.String())
 		}
 	})
-	t.Run("holdings fail", func(t *testing.T) {
+	t.Run("inventory fails", func(t *testing.T) {
 		t.Parallel()
 		s := teammateFixture(t)
 		s.invr.mu.Lock()
@@ -2646,12 +2620,12 @@ func TestAddTeamsFailures(t *testing.T) {
 		views := writable()
 		s.srv.addTeams(context.Background(), views, teams.Keys{Team: teams.DefaultTeamKey})
 		v := views[0]
-		if v.Team != "team-b" || len(v.Teammates) != 0 || !strings.Contains(v.TeammatesProblem, "cannot be read now") {
-			t.Errorf("the team view with the holdings failing: %+v", v)
+		if v.Team != "team-b" || len(v.Pools) != 0 || !strings.Contains(v.PoolsProblem, "cannot be read now") {
+			t.Errorf("the team view with the inventory failing: %+v", v)
 		}
 		body := s.do("GET", "/namespaces", "alice").Body.String()
-		if mates := teammatesOf(t, body, "team-b"); !strings.Contains(mates, "cannot be read now") || strings.Contains(mates, "team-b2") {
-			t.Errorf("the page with the holdings failing: %s", mates)
+		if card := textOf(cardOf(t, body, "team-b")); !strings.Contains(card, "The limit of the team cannot be read now.") || strings.Contains(card, "team-b2") {
+			t.Errorf("the page with the inventory failing: %s", card)
 		}
 	})
 }
@@ -2678,11 +2652,14 @@ func TestTeamViewUsesTheListingsKey(t *testing.T) {
 		t.Fatalf("second page: %d", rec.Code)
 	}
 	body := rec.Body.String()
-	if strings.Contains(body, "has no team") || strings.Contains(body, "is not part of a team") {
-		t.Error("the page says a namespace the listing found has no team")
+	// "other" has no team in the fixture and says so; the listing's own do not.
+	for _, ns := range []string{"team-b"} {
+		if card := textOf(cardOf(t, body, ns)); strings.Contains(card, "has no team") || strings.Contains(card, "No team yet") {
+			t.Errorf("the page says %s, which the listing found, has no team: %s", ns, card)
+		}
 	}
-	if mates := teammatesOf(t, body, "team-b"); !strings.Contains(mates, "team-b2") {
-		t.Errorf("the team view is not resolved under the listing's key: %s", mates)
+	if card := cardOf(t, body, "team-b"); !strings.Contains(card, `<span class="label">Team team-b</span>`) {
+		t.Errorf("the team view is not resolved under the listing's key: %s", textOf(card))
 	}
 }
 
@@ -2704,7 +2681,7 @@ func TestConfirmPageLook(t *testing.T) {
 		`<h1>Release team-b/busy?</h1>`,
 		`<dt>Namespace</dt><dd>team-b</dd>`, `<dt>Pool and slice</dt><dd>`, `GB slice</dd>`,
 		`<div class="alert alert-warning" role="alert">Pods use this GPU`,
-		"this cannot be undone",
+		"This cannot be undone.",
 		`<h2>Pods using it</h2>`,
 		`<ul class="pod-list"><li><code>pod-1</code></li>`,
 		`<form method="post" action="/namespaces/team-b/assignments/busy/release" class="inline-form confirm-actions">`,
@@ -2756,22 +2733,28 @@ func TestAssignWholeCardDevices(t *testing.T) {
 	if !strings.Contains(body, `<option value="pool-a/80Gi" selected>SIM-A 80`+nb+`GB - 1 whole card - `) {
 		t.Errorf("the Size select does not name the whole card:\n%s", textOf(mainContent(body)))
 	}
-	if !strings.Contains(body, "Request a GPU slice, or a whole card, for one of your namespaces.") {
-		t.Error("the page does not say a slice or a whole card")
+	// F9 wording R1: no subtitle; the rows say a slice or a whole card.
+	if strings.Contains(body, "Request a GPU slice, or a whole card, for one of your namespaces.") || !strings.Contains(body, "20"+nb+"GB slice") {
+		t.Error("the page keeps its subtitle, or does not say a slice")
 	}
 }
 
-// Security review of decision 42: a quota refusal names at most ten
-// namespaces, as the controller's message, then "and N more".
-func TestQuotaRefusalListsAtMostTenNamespaces(t *testing.T) {
+// Security review of decision 42 (a quota refusal named at most ten
+// namespaces), F9 wording R32: the refusal now names none, only what the
+// team uses of its limit and what to do.
+func TestQuotaRefusalNamesNoNamespace(t *testing.T) {
 	t.Parallel()
 	d := quota.Decision{Reason: v1alpha1.ReasonOverQuota, Used: resource.MustParse("240Gi"), Limit: resource.MustParse("200Gi")}
 	for i := range 12 {
 		d.ByNamespace = append(d.ByNamespace, quota.NamespaceUse{Namespace: fmt.Sprintf("ns-%02d", i), Used: resource.MustParse("20Gi")})
 	}
-	got := quotaRefusal(d, quota.Request{Team: "team-a", Pool: "pool-a", Namespace: "ns-00", Memory: resource.MustParse("20Gi")}, "SIM-A", false)
-	if !strings.Contains(got, "ns-09 20Gi, and 2 more)") || strings.Contains(got, "ns-10") {
-		t.Errorf("the refusal does not stop at ten namespaces:\n%s", got)
+	req := quota.Request{Team: "team-a", Pool: "pool-a", Namespace: "ns-00", Memory: resource.MustParse("20Gi")}
+	got := quotaRefusal(d, req, "SIM-A", false)
+	if want := "Your team: 240Gi of 200Gi used in SIM-A. No size fits in what is left of your team's limit. Release a reservation or ask an administrator for more."; got != want || strings.Contains(got, "ns-") {
+		t.Errorf("quotaRefusal = %q, want %q", got, want)
+	}
+	if got := quotaRefusal(d, req, "SIM-A", true); !strings.Contains(got, "This request (20Gi) would go over your team's limit.") {
+		t.Errorf("with a size: %q", got)
 	}
 }
 
@@ -2785,7 +2768,7 @@ func TestLifetimeLimitFullIsSaid(t *testing.T) {
 	activeLifetime(s, "team-b", "running", "20Gi")
 	now := s.clk.Now()
 	s.kube.put(reservedAssignment("team-b", "timed", now.Add(-time.Hour), now.Add(23*time.Hour)))
-	const full = "The team's lifetime limit in this GPU type is full: approved, the reservation keeps running as Timed until the limit is raised; an administrator can set it in one step."
+	const full = "Your team's Lifetime limit here is full. Once approved, it waits for room."
 	form := html.UnescapeString(s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String())
 	if !strings.Contains(form, full) || strings.Contains(form, "Approvals page") {
 		t.Errorf("the form does not say the limit is full:\n%s", textOf(mainContent(form)))
@@ -2817,7 +2800,7 @@ func TestAssignRefusesAForgedSizeOnTheForm(t *testing.T) {
 	s := newTestServer(t)
 	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "7Gi", "2h", "my-gpu"), true)
 	body := rec.Body.String()
-	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(body, "Choose a size that GPU type SIM-A 80"+nb+"GB offers: 20"+nb+"GB, 80"+nb+"GB.") || strings.Contains(body, "pool pool-a offers") {
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(body, "Pool SIM-A 80"+nb+"GB offers only: 20"+nb+"GB, 80"+nb+"GB.") || strings.Contains(body, "pool pool-a offers") {
 		t.Errorf("a forged size: %d, the refusal does not name the pool by its display name:\n%s", rec.Code, textOf(mainContent(body)))
 	}
 	// The one list shows again with a row of the pool posted selected (F9 PR 3).
@@ -2840,12 +2823,12 @@ func TestAssignPoolWithoutSizes(t *testing.T) {
 	s.invr.gpuPools = nil
 	s.invr.mu.Unlock()
 	body := s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()
-	if strings.Count(body, " - offline - no card online</li>") != 2 || strings.Contains(body, `id="size"`) || strings.Contains(body, "Assign GPU") {
+	if strings.Count(body, " - offline</li>") != 2 || strings.Contains(body, `id="size"`) || strings.Contains(body, ">Reserve</button>") {
 		t.Errorf("want two greyed rows and no form:\n%s", textOf(mainContent(body)))
 	}
 	rec := s.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", ""), true)
 	got := textOf(mainContent(rec.Body.String()))
-	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(got, "This GPU type has no card online at the moment") || strings.Contains(got, "offers: .") {
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(got, "has no card online. Choose another pool.") || strings.Contains(got, "offers only: .") {
 		t.Errorf("post to a pool without sizes: %d\n%s", rec.Code, got)
 	}
 	if n := len(s.kube.created); n != 0 {
@@ -2975,12 +2958,12 @@ func TestAssignMoreOptionsHoldNameLifetimeAndPool(t *testing.T) {
 	s := newTestServer(t)
 	body := mainContent(s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String())
 	wantInOrder(t, "the form", body, `id="size"`, `id="days"`, moreOptions, `<summary>More options</summary>`,
-		`id="lifetime"`, `id="name"`, `</details>`, `Assign GPU`)
+		`id="lifetime"`, `id="name"`, `</details>`, `>Reserve</button>`)
 	if strings.Contains(body, moreOptionsOpen) || strings.Count(body, "<details") != 1 {
 		t.Error("a fresh form has its More options open, or another disclosure")
 	}
 	// The team's limit left is one chip row in the open, not in the disclosure.
-	wantInOrder(t, "the limit left", body, `id="size"`, `<p class="team-chips">Your team: `, moreOptions)
+	wantInOrder(t, "the limit left", body, `id="size"`, `<p class="team-chips"><span class="label">Your team in `, moreOptions)
 }
 
 // TestAssignMoreOptionsOpenOnAnErrorInAHiddenField: a submitted form that
@@ -2996,7 +2979,7 @@ func TestAssignMoreOptionsOpenOnAnErrorInAHiddenField(t *testing.T) {
 		wantOpen bool
 		wantText string
 	}{
-		{"invalid name", func() url.Values { return assignForm("team-b", "pool-a", "20Gi", "1h", "x y") }, 422, true, "The name must be a DNS label: at most 63"},
+		{"invalid name", func() url.Values { return assignForm("team-b", "pool-a", "20Gi", "1h", "x y") }, 422, true, "Use lowercase letters, digits or hyphens. Start and end with a letter or digit. 63 characters maximum."},
 		{"name taken", func() url.Values { return assignForm("team-b", "pool-a", "20Gi", "1h", "held") }, 409, true, "You already have a reservation named held in team-b; choose another name."},
 		{"lifetime ticked, size refused", func() url.Values {
 			f := assignForm("team-b", "pool-a", "99Gi", "1h", "")
@@ -3040,8 +3023,9 @@ func TestAssignResultInPlace(t *testing.T) {
 		t.Fatalf("POST /assign: %d Location %q", rec.Code, rec.Header().Get("Location"))
 	}
 	body := mainContent(s.do("GET", to, "alice").Body.String())
-	wantInOrder(t, "the request page", body, `<div class="alert alert-success" role="status" id="reserved">`, "my-gpu", "20"+nb+"GB",
-		"team-b", `href="/namespaces#team-b%2fmy-gpu"`, `</div>`, `method="post" action="/assign"`)
+	// F9 wording R3: "Reservation <name> requested." and the link to it.
+	wantInOrder(t, "the request page", body, `<div class="alert alert-success" role="status" id="reserved">`, "Reservation <strong>my-gpu</strong> requested.",
+		`href="/namespaces#team-b%2fmy-gpu"`, `</div>`, `method="post" action="/assign"`)
 }
 
 // TestAssignResultInPlaceShowsOnlyWhatTheUserMayRead: the GET names a
@@ -3101,7 +3085,7 @@ func landedOnRequest(rec *httptest.ResponseRecorder) (joined, ok bool) {
 }
 
 // TestAssignResultSaysItOnce: the request page announces a new reservation
-// in one alert, which starts "Reservation requested:"; one that joined the
+// in one alert, which starts "Reservation <name> requested."; one that joined the
 // waiting list says so there, in words that never promise a position below.
 func TestAssignResultSaysItOnce(t *testing.T) {
 	t.Parallel()
@@ -3119,13 +3103,13 @@ func TestAssignResultSaysItOnce(t *testing.T) {
 			rec := s.do("GET", "/assign?"+tt.query, "alice")
 			body := mainContent(rec.Body.String())
 			got := textOf(body)
-			if n := strings.Count(got, "Reservation requested"); n != 1 || !strings.Contains(body, `role="status" id="reserved">`+"\n  <p>Reservation requested: <strong>mine</strong>") {
+			if n := strings.Count(got, "Reservation mine requested."); n != 1 || !strings.Contains(body, `role="status" id="reserved">`+"\n  <p>Reservation <strong>mine</strong> requested.") {
 				t.Errorf("the announcement shows %d times or does not lead the alert:\n%s", n, body)
 			}
 			if flashAlert.MatchString(body) {
 				t.Error("a flash toast repeats the alert")
 			}
-			wait := "joined the waiting list (best effort); its time runs while it waits"
+			wait := "The pool is full, so it waits in line. Waiting counts towards your reserved time."
 			if strings.Contains(got, wait) != tt.wantWait {
 				t.Errorf("waiting sentence shown = %v, want %v:\n%s", !tt.wantWait, tt.wantWait, got)
 			}
@@ -3156,7 +3140,7 @@ func TestAssignSizeFirst(t *testing.T) {
 		for _, want := range []string{`<select id="size" name="pick">`,
 			`<option value="pool-a/20Gi" selected>SIM-A 80` + nb + `GB - 20` + nb + `GB slice - 5 of 8 free</option>`,
 			`<option value="pool-b/20Gi">&lt;script&gt;alert(1)&lt;/script&gt; 80` + nb + `GB - 20` + nb + `GB slice - 3 of 4 free</option>`,
-			`<option value="pool-a/80Gi">SIM-A 80` + nb + `GB - 1 whole card - 0 of 2 free</option>`} {
+			`<option value="pool-a/80Gi">SIM-A 80` + nb + `GB - 1 whole card - full - nobody waiting</option>`} {
 			if !strings.Contains(body, want) {
 				t.Errorf("the size-first form lacks %q:\n%s", want, body)
 			}
@@ -3195,16 +3179,17 @@ func TestAssignSizeFirst(t *testing.T) {
 		s.invr.mu.Unlock()
 		body := mainContent(s.do("GET", "/assign?namespace=team-b", "alice").Body.String())
 		got := textOf(body)
-		for _, want := range []string{`<option value="pool-a/20Gi" disabled>SIM-A 80` + nb + `GB - 20` + nb + `GB slice - over your team&#39;s remaining limit</option>`,
-			`GB slice - 0 of 4 free</option>`} {
+		for _, want := range []string{`<option value="pool-a/20Gi" disabled>SIM-A 80` + nb + `GB - 20` + nb + `GB slice - over your team&#39;s limit</option>`,
+			`GB slice - full - nobody waiting</option>`} {
 			if !strings.Contains(body, want) {
 				t.Errorf("the form lacks %q:\n%s", want, body)
 			}
 		}
-		// The waiting-list sentence is said for the pool it is about, and the
-		// full pool's option is the one selected: pool-a may not be taken.
-		if !strings.Contains(got, "20 GB on <script>alert(1)</script> 80 GB: all in use. Nobody is waiting") || strings.Contains(got, "80 GB: 20 GB:") {
-			t.Errorf("no waiting-list sentence prefixed with the pool:\n%s", got)
+		// The full pool's row says who waits; the wait is said once under
+		// the list (F9 wording R9); the full pool's option is the one
+		// selected: pool-a may not be taken.
+		if strings.Count(got, "Your reservation will wait for a free slice.") != 1 || strings.Contains(got, "80 GB: 20 GB:") {
+			t.Errorf("no waiting sentence, or more than one:\n%s", got)
 		}
 		if strings.Contains(body, `<option value="pool-a/20Gi" selected`) {
 			t.Error("the pool over quota is selected")
@@ -3289,13 +3274,13 @@ func TestAssignSizeFirstNotesNameTheirPool(t *testing.T) {
 	for _, want := range []string{
 		"SIM-A 80 GB: " + lifetimeZeroText,
 		"<script>alert(1)</script> 80 GB: " + lifetimeZeroText,
-		"SIM-A 80 GB: 1 card of this GPU type is in maintenance from",
+		"SIM-A 80 GB: 1 card in maintenance from",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("the size-first form lacks %q:\n%s", want, got)
 		}
 	}
-	if strings.Contains(got, "<script>alert(1)</script> 80 GB: 1 card of this GPU type is in maintenance") {
+	if strings.Contains(got, "<script>alert(1)</script> 80 GB: 1 card in maintenance") {
 		t.Error("the maintenance of pool-a is said for pool-b")
 	}
 	idleAssignment(s, "team-b", "held")
@@ -3341,10 +3326,10 @@ func TestQuotaRefusalNamesFlaggedReservations(t *testing.T) {
 				t.Fatal("the case needs a refusal")
 			}
 			got := c.p.refusal(d, req, false)
-			if !strings.Contains(got, "cannot wait in line") {
+			if !strings.Contains(got, "Release a reservation or ask an administrator for more.") {
 				t.Errorf("the refusal is no longer a refusal: %s", got)
 			}
-			if has := strings.Contains(got, "no device published"); has != c.flagged {
+			if has := strings.Contains(got, "whose slice is offline"); has != c.flagged {
 				t.Errorf("flagged sentence present %v, want %v:\n%s", has, c.flagged, got)
 			}
 		})
@@ -3396,7 +3381,7 @@ func TestAssignShowButtonOnlyWhenItChangesSomething(t *testing.T) {
 		return strings.Join(regexp.MustCompile(`<button [^>]*>[^<]*</button>`).FindAllString(body, -1), "\n")
 	}
 	for _, path := range []string{"/assign?namespace=team-b&pool=pool-a", "/assign?namespace=team-b", "/assign?namespace=team-b&pool=unknown"} {
-		if got := buttons(newTestServer(t), path); strings.Contains(got, "Show") || strings.Contains(got, use) || !strings.Contains(got, "Assign GPU") {
+		if got := buttons(newTestServer(t), path); strings.Contains(got, "Show") || strings.Contains(got, use) || !strings.Contains(got, ">Reserve<") {
 			t.Errorf("%s, one namespace: buttons\n%s", path, got)
 		}
 	}
@@ -3407,7 +3392,7 @@ func TestAssignShowButtonOnlyWhenItChangesSomething(t *testing.T) {
 	}
 	s = newTestServer(t)
 	delete(s.kube.namespaces["team-b"].Labels, teams.DefaultTeamKey) // no team: nothing is offered
-	if got := buttons(s, "/assign?namespace=team-b"); strings.Contains(got, "Show") || strings.Contains(got, "Assign GPU") {
+	if got := buttons(s, "/assign?namespace=team-b"); strings.Contains(got, "Show") || strings.Contains(got, ">Reserve<") {
 		t.Errorf("no GPU type to choose: buttons\n%s", got)
 	}
 }
@@ -3449,7 +3434,7 @@ func TestAssignResultFailedIsAnError(t *testing.T) {
 	if strings.Contains(body, "alert-success") || !strings.Contains(body, `class="alert alert-danger" role="alert" id="reserved"`) {
 		t.Errorf("a Failed reservation is not shown as an error:\n%s", body)
 	}
-	for _, want := range []string{"not reserved", "SIM-A 80 GB", "release one", "See it on My reservations"} {
+	for _, want := range []string{"refused was refused.", "SIM-A 80 GB", "release one", "See it on My reservations"} {
 		if !strings.Contains(strings.ToLower(got), strings.ToLower(want)) {
 			t.Errorf("the error lacks %q:\n%s", want, got)
 		}
@@ -3470,16 +3455,18 @@ func TestAssignResultShowsNoGuessedPhase(t *testing.T) {
 	waiting.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionReserved, Status: "False", Reason: v1alpha1.ReasonNoCapacity, Message: "no free device"}}
 	s.kube.put(waiting)
 	body := reservedAlert(s.do("GET", "/assign?namespace=team-b&reserved=mine", "alice").Body.String())
-	if strings.Contains(body, `<span class="label`) || !strings.Contains(textOf(body), "Its status is on My reservations") {
+	if strings.Contains(body, `<span class="label`) || !strings.Contains(textOf(body), "See it on My reservations") {
 		t.Errorf("the alert shows a phase, or does not send the user to My reservations for it:\n%s", body)
 	}
 	got := textOf(reservedAlert(s.do("GET", "/assign?namespace=team-b&reserved=queued&joined=yes", "alice").Body.String()))
-	if n := strings.Count(got, "waiting list"); n != 1 {
+	if n := strings.Count(got, "waits in line"); n != 1 {
 		t.Errorf("the waiting-list alert says it %d times, want once:\n%s", n, got)
 	}
 }
 
-// F13: a request for a device that is a whole card is announced as a card.
+// F13: a request for a device that is a whole card is never announced by its
+// memory; F9 wording R3: the announcement names the reservation only, its
+// size is on My reservations.
 func TestAssignResultNamesAWholeCard(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
@@ -3487,7 +3474,7 @@ func TestAssignResultNamesAWholeCard(t *testing.T) {
 	card.Spec.Memory = sliceOf("80Gi")
 	s.kube.put(card)
 	got := textOf(reservedAlert(s.do("GET", "/assign?namespace=team-b&reserved=card", "alice").Body.String()))
-	if !strings.Contains(got, "1 whole card") || strings.Contains(got, "80 GB") {
+	if !strings.Contains(got, "Reservation card requested.") || strings.Contains(got, "80 GB") {
 		t.Errorf("a whole card is announced by its memory:\n%s", got)
 	}
 }
@@ -3597,7 +3584,7 @@ func TestReserveFormOneList(t *testing.T) {
 	if strings.Count(more, `<div class="field">`) != 2 || !strings.Contains(more, `id="lifetime"`) || !strings.Contains(more, `id="name"`) {
 		t.Errorf("More options holds more than Name and Lifetime:\n%s", more)
 	}
-	if !strings.Contains(body, `<p class="team-chips">Your team: <span class="label">SIM-A 80`+nb+`GB `) {
+	if !strings.Contains(body, `<p class="team-chips"><span class="label">Your team in SIM-A 80`+nb+`GB: `) {
 		t.Errorf("no chip row for the team's limit:\n%s", textOf(mainContent(body)))
 	}
 	// A pick of the offline pool is refused, nothing created.
@@ -3646,7 +3633,7 @@ func checkOneList(t *testing.T, body string) {
 	if !regexp.MustCompile(`^<option value="pool-a/20Gi"[^>]*>SIM-A 80` + nb + `GB - 20` + nb + `GB slice - \d+ of \d+ free</option>$`).MatchString(rows[0]) {
 		t.Errorf("first row %q, want the smallest size of pool-a with its free count", rows[0])
 	}
-	if last := rows[len(rows)-1]; last != `<option value="" disabled>Training - offline - no card online</option>` {
+	if last := rows[len(rows)-1]; last != `<option value="" disabled>Training - offline</option>` {
 		t.Errorf("last row %q, want the greyed offline pool", last)
 	}
 	for _, r := range rows[:len(rows)-1] {

@@ -152,7 +152,7 @@ func TestResultOfAnActionIsShownOnceAsAnAlert(t *testing.T) {
 	page := httptest.NewRecorder()
 	s.handler.ServeHTTP(page, r)
 	body := page.Body.String()
-	if !flashAlert.MatchString(body) || !strings.Contains(body, "Reservation extended.") {
+	if !flashAlert.MatchString(body) || !strings.Contains(body, "Days added.") {
 		t.Errorf("no result alert after the action:\n%s", body)
 	}
 	cleared := false
@@ -886,7 +886,7 @@ func TestRefusedAssignKeepsTheAdministratorShell(t *testing.T) {
 	s.sar.rules = append(s.sar.rules, rule{"root", "create", "", "pods", "", "team-b"}, rule{"root", "create", auth.APIGroup, "gpureservations", "", "team-b"})
 	s.sar.mu.Unlock()
 	body := s.postForm(t, routeAssign, "root", assignForm("team-b", "pool-a", "20480Mi", "2h", "x y"), true).Body.String()
-	if !strings.Contains(body, "The name must be") {
+	if !strings.Contains(body, "Use lowercase letters, digits or hyphens.") {
 		t.Fatalf("not the refused form:\n%s", mainContent(body))
 	}
 	if adminGroup.FindStringSubmatch(body) == nil || !strings.Contains(body, `<span class="label">Admin</span>`) {

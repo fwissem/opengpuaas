@@ -91,13 +91,14 @@ func TestPortalNoLevelMessage(t *testing.T) {
 	s := newLevelsSession(t, "e2e-portal-nolevel")
 	levelKey, _ := paramValue(t, "levelLabel")
 	unlabelNS(t, s.mine, levelKey)
-	want := "This namespace belongs to team " + s.mine + " but has no access level set yet, so it cannot get GPUs. " +
-		"Ask an administrator to set it; you cannot set it yourself."
+	want := "This namespace has no access level yet, so it cannot get GPUs. Ask an administrator to set one."
 	body := s.page(t, "/namespaces", "My reservations shows the no-level sentence for "+s.mine, func(b string) bool {
 		return strings.Contains(textOfHTML(s.card(b)), want)
 	})
-	if card := s.card(body); strings.Contains(card, `href="/assign?namespace=`+s.mine+`"`) || strings.Contains(textOfHTML(card), "Access level:") {
-		t.Errorf("the card of a namespace without a level offers Assign or shows a level: %.800s", textOfHTML(card))
+	// No level chip exists any more (F9 wording M8): the check is that no
+	// link or button offers to reserve here (Reserve here, Reserve a GPU).
+	if card := s.card(body); strings.Contains(card, `href="/assign?namespace=`+s.mine+`"`) {
+		t.Errorf("the card of a namespace without a level offers to reserve: %.800s", textOfHTML(card))
 	}
 	assign := s.page(t, "/assign?namespace="+url.QueryEscape(s.mine), "Assign shows the no-level sentence", func(b string) bool {
 		return strings.Contains(textOfHTML(b), want)
@@ -141,7 +142,7 @@ func TestPortalPoolsOfMyLevel(t *testing.T) {
 	}
 	path := "/assign?namespace=" + url.QueryEscape(s.mine)
 	form := s.page(t, path, secondPool+" greyed at level default", func(b string) bool {
-		return !offered(b, secondPool) && strings.Contains(textOfHTML(b), "Needs a higher access level") && strings.Contains(textOfHTML(b), "needs access level gold or higher")
+		return !offered(b, secondPool) && strings.Contains(textOfHTML(b), "Needs a higher access level") && strings.Contains(textOfHTML(b), "needs access level gold. Ask an administrator to raise yours.")
 	})
 	if !offered(form, firstPool()) {
 		t.Errorf("the default pool %s is not selectable at level default", firstPool())
@@ -155,6 +156,8 @@ func TestPortalPoolsOfMyLevel(t *testing.T) {
 // refused (409, O14) but created (Part B decision 1): it joins the waiting
 // list, and its NoCapacity message begins with exactly "Pool X is full,
 // contact the administrator.".
+var fullRow40 = regexp.MustCompile(`40 GB slice - full - (nobody|[1-9][0-9]*) waiting\b`)
+
 func TestPortalPoolFullMessage(t *testing.T) {
 	s := newLevelsSession(t, "e2e-portal-poolfull")
 	waitPoolBFree(t)
@@ -166,7 +169,8 @@ func TestPortalPoolFullMessage(t *testing.T) {
 	path := "/assign?namespace=" + url.QueryEscape(s.mine) + "&pool=" + url.QueryEscape(secondPool)
 	body := s.page(t, path, "the inventory shows no free 40Gi device of "+secondPool, func(b string) bool {
 		// The row's words in GB (decision 37); its value stays pool/40Gi.
-		return strings.Contains(textOfHTML(b), "40 GB slice - 0 of 2 free")
+		// A full size names who waits instead of "0 of 2 free" (F9 R9).
+		return fullRow40.MatchString(textOfHTML(b))
 	})
 	form := pageForm(t, body, "/assign")
 	form.fields.Set("pick", secondPool+"/40Gi")
@@ -201,8 +205,9 @@ func TestPortalExtendStopsAtMaximum(t *testing.T) {
 	body := s.page(t, "/namespaces", "My reservations offers Extend for "+ga.Name, func(b string) bool {
 		return strings.Contains(b, `action="`+path+`"`)
 	})
-	const bound = "You can add up to 29 more days; the maximum for access level default is 30 days in total."
-	if !strings.Contains(textOfHTML(s.card(body)), bound) || !strings.Contains(s.card(body), `max="29"`) {
+	// F9 wording M55, M94: the form's chips, and the refusal's sentence.
+	const chips, bound = "Up to 29 more days 30 days maximum in total", "You can add at most 29 more days (30 days maximum in total)."
+	if !strings.Contains(textOfHTML(s.card(body)), chips) || !strings.Contains(s.card(body), `max="29"`) {
 		t.Errorf("the Extend form does not stop at the maximum: %.800s", textOfHTML(s.card(body)))
 	}
 	form := pageForm(t, body, path)
@@ -252,6 +257,6 @@ func TestPortalRequestLifetime(t *testing.T) {
 	}
 	s.page(t, "/namespaces", "My reservations shows the request waiting", func(b string) bool {
 		text := textOfHTML(s.card(b))
-		return strings.Contains(text, "Waiting for approval, running to its end date") && strings.Contains(text, "Runs as Timed until")
+		return strings.Contains(text, "Lifetime approval pending") && strings.Contains(text, "Your timed reservation ends ")
 	})
 }

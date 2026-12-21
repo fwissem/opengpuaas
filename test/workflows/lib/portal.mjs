@@ -12,7 +12,7 @@ export const datesOf = (mine) => mine.locator('.card-when');
 // timeline, usage, facts, Lifetime state and Request Lifetime sit there.
 export async function openHistory(w, mine) {
   const fold = mine.locator('details.history');
-  // The fold's own summary only: History holds nested folds (Use it in a pod, Raw names).
+  // The fold's own summary only: History holds nested folds (Use it in a pod, Technical details).
   if (!(await fold.evaluate((d) => d.open))) await w.click(fold.locator(':scope > summary'), 'open History');
 }
 
@@ -74,11 +74,11 @@ export async function setName(w, name) {
   await field.fill(name);
 }
 
-// reservedAlert reads the alert "Reservation requested: NAME, ..." that
-// follows the request.
+// reservedAlert reads the alert "Reservation NAME requested." that follows
+// the request.
 export async function reservedAlert(w, name) {
   const alert = w.page.locator('#reserved');
-  await w.see(alert, `Reservation requested: ${name}`, 'the alert after Assign GPU', 20_000);
+  await w.see(alert, `Reservation ${name} requested.`, 'the alert after Reserve', 20_000);
   return alert.innerText();
 }
 

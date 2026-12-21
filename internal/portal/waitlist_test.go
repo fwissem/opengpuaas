@@ -52,9 +52,10 @@ func fillPoolB(s testServer, waiting int) {
 }
 
 // TestNamespacesShowsWaitingPlace: My reservations shows a reservation on a
-// waiting list with the chip "Waiting, place 2" (F15 a) and one facts line
-// with its place, best effort, and that its time runs; the API carries
-// status.waiting.
+// waiting list with the chip "Waiting, place 2" (F15 a) and one note saying
+// why it waits and, as the setting reservationDurationFrom has it, whether
+// its time runs while it waits (F9 wording Q3: nothing when the setting is
+// not valid); the API carries status.waiting.
 func TestNamespacesShowsWaitingPlace(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
@@ -63,8 +64,24 @@ func TestNamespacesShowsWaitingPlace(t *testing.T) {
 	if !strings.Contains(card, `<span class="status status-in-progress"><span class="label label-blue">Waiting, place 2</span>`) {
 		t.Errorf("no Waiting chip:\n%s", textOf(card))
 	}
-	if want := "No free 20 GB slice; your reservation waits for one: position 2 in the waiting list (best effort); its time runs while it waits."; !strings.Contains(textOf(card), want) {
-		t.Errorf("the facts lack %q:\n%s", want, textOf(card))
+	const waits = "All 20 GB slices are in use. Your reservation is waiting."
+	for _, tc := range []struct{ from, want string }{
+		{"", waits + " Waiting counts towards your reserved time."},
+		{"Creation", waits + " Waiting counts towards your reserved time."},
+		// Review L2: the same words as the timeline's "set once it gets a GPU".
+		{"Reserved", waits + " Your reserved time starts when it gets a GPU."},
+		{"Sometimes", waits},
+	} {
+		s.kube.mu.Lock()
+		s.kube.params.Data[reservation.ParamDurationFrom] = tc.from
+		s.kube.mu.Unlock()
+		card := textOf(cardOf(t, namespacesBody(t, s), "team-b"))
+		if !strings.Contains(card, tc.want) {
+			t.Errorf("durationFrom %q: the note lacks %q:\n%s", tc.from, tc.want, card)
+		}
+		if tc.from == "Sometimes" && (strings.Contains(card, "reserved time") || strings.Contains(card, "time runs")) {
+			t.Errorf("an invalid durationFrom still states a rule:\n%s", card)
+		}
 	}
 
 	rec := s.do("GET", "/api/v1/namespaces/team-b/assignments", "alice")
@@ -80,7 +97,7 @@ func TestNamespacesShowsWaitingPlace(t *testing.T) {
 	// status says.
 	reserved := reservedAssignment("team-b", "placed", s.clk.Now().Add(-time.Hour), s.clk.Now().Add(time.Hour))
 	reserved.Status.Waiting = &v1alpha1.GPUReservationWaiting{Position: 1, Length: 1}
-	v := s.srv.assignmentView(reserved, true, "default", reservation.Timed{}, s.clk.Now(), nil)
+	v := s.srv.assignmentView(reserved, true, reservation.Timed{}, s.clk.Now(), nil)
 	if v.Waiting != nil || v.Status == "Waiting" {
 		t.Errorf("a reserved reservation shows a place: %+v %q", v.Waiting, v.Status)
 	}
@@ -97,7 +114,7 @@ func TestNamespacesShowsPlaceKeptWhileNoDevice(t *testing.T) {
 		"the reservation keeps its place: position 2 in the waiting list for 20Gi in pool pool-b (best effort)"
 	s.kube.put(ga)
 	text := textOf(cardOf(t, namespacesBody(t, s), "team-b"))
-	if want := "has no device of this size online at the moment. Your reservation keeps its place: position 2 in the waiting list (best effort); its time runs while it waits."; !strings.Contains(text, want) {
+	if want := "Nothing of this size is online in pool <script>alert(1)</script> 80 GB. It keeps its place in line. Waiting counts towards your reserved time."; !strings.Contains(text, want) {
 		t.Errorf("the facts lack %q:\n%s", want, text)
 	}
 	if strings.Contains(text, "is full") {
@@ -112,7 +129,7 @@ func TestAdminShowsWaiting(t *testing.T) {
 	t.Parallel()
 	s := newAdminServer(t)
 	ga := waitingAssignment(s, "queued-up", 2, 3)
-	v := s.srv.assignmentView(ga, true, "default", reservation.Timed{}, s.clk.Now(), nil)
+	v := s.srv.assignmentView(ga, true, reservation.Timed{}, s.clk.Now(), nil)
 	word, why := adminProblem(ga, &v)
 	if want := "Position 2 in the waiting list of its pool and size (best effort)."; word != "" || why != want {
 		t.Errorf("adminProblem = %q, %q; want no chip word, %q", word, why, want)
@@ -122,6 +139,11 @@ func TestAdminShowsWaiting(t *testing.T) {
 	cell := regexp.MustCompile(`(?s)<td class="status-cell">.*?</td>`).FindString(adminMainRow(t, body, "team-b/queued-up"))
 	if got := textOf(cell); got != "Waiting" {
 		t.Errorf("the status cell reads %q, want Waiting alone", got)
+	}
+	// Review L1: the phase filter knows no reason, and its Failed rows read
+	// Refused or Failed: the option names both.
+	if !strings.Contains(body, `<option value="Failed">Refused or failed</option>`) {
+		t.Error("the phase filter does not name Refused or failed")
 	}
 	if !strings.Contains(adminPanel(t, body, "team-b/queued-up"), why) {
 		t.Error("the panel does not say the place in the waiting list")
@@ -141,16 +163,19 @@ func TestAssignJoinsWaitingList(t *testing.T) {
 	s := newTestServer(t)
 	fillPoolB(s, 2)
 	body := textOf(mainContent(s.do("GET", "/assign?namespace=team-b&pool=pool-b", "alice").Body.String()))
-	// Decision 42: the hint says who waits ahead, never "0 waiting" beside
-	// "position 1 of 1".
-	// The one list names the pool of each note (F9 PR 3).
-	if want := "20 GB on <script>alert(1)</script> 80 GB: all in use. 2 waiting ahead of you: a request joins the waiting list (best effort); your reservation's time runs while it waits."; !strings.Contains(body, want) {
+	// Decision 42: the row says who waits, never "0 waiting" beside
+	// "position 1 of 1"; the wait and whether its time runs are said once
+	// under the list (F9 wording R9, Q3), with no promise of an order.
+	if want := "<script>alert(1)</script> 80 GB - 20 GB slice - full - 2 waiting"; !strings.Contains(body, want) {
 		t.Errorf("the form lacks %q:\n%s", want, body)
+	}
+	if want := "Your reservation will wait for a free slice. Waiting counts towards your reserved time."; !strings.Contains(body, want) || strings.Contains(body, "order") {
+		t.Errorf("the form lacks %q, or promises an order:\n%s", want, body)
 	}
 	alone := newTestServer(t)
 	fillPoolB(alone, 0)
 	if body := textOf(mainContent(alone.do("GET", "/assign?namespace=team-b&pool=pool-b", "alice").Body.String())); !strings.Contains(body,
-		"20 GB on <script>alert(1)</script> 80 GB: all in use. Nobody is waiting: a request would be first in the waiting list (best effort); your reservation's time runs while it waits.") || strings.Contains(body, "0 waiting") {
+		"<script>alert(1)</script> 80 GB - 20 GB slice - full - nobody waiting") || strings.Contains(body, "0 waiting") {
 		t.Errorf("the form of a size nobody waits for:\n%s", body)
 	}
 	rec := s.postForm(t, routeAssign, "alice", daysForm("team-b", "pool-b", "20Gi", "1"), true)
@@ -176,7 +201,7 @@ func TestAssignWholeCardsJoinWaitingList(t *testing.T) {
 	s.invr.assignments = append(s.invr.assignments, assignment("held", "pool-a", "node-a", "card-0-full", v1alpha1.PhaseReserved))
 	s.invr.mu.Unlock()
 	body := textOf(mainContent(s.do("GET", "/assign?namespace=team-b&pool=pool-a", "alice").Body.String()))
-	if want := "SIM-A 80 GB: 1 free together on one node now; more join the waiting list (0 waiting, best effort); your reservation's time runs while you wait."; !strings.Contains(body, want) {
+	if want := "SIM-A 80 GB - 2 whole cards - 1 free on one node - 0 waiting"; !strings.Contains(body, want) || !strings.Contains(body, "More cards than are free wait in line.") {
 		t.Errorf("the cards note lacks %q:\n%s", want, body)
 	}
 	rec := s.postForm(t, routeAssign, "alice", cardsForm("team-b", "pool-a", "2", "1h"), true)
@@ -249,13 +274,13 @@ func TestNamespacesKeepsTheStrictOrderReason(t *testing.T) {
 		"the reservation waits for it: position 2 in the waiting list for whole cards in pool pool-b (best effort)"
 	s.kube.put(ga)
 	text := textOf(cardOf(t, namespacesBody(t, s), "team-b"))
-	if want := "Pool <script>alert(1)</script> 80 GB serves its waiting list in strict order: an older request for 2 whole cards goes first; the reservation waits for it: position 2 in the waiting list (best effort); its time runs while it waits."; !strings.Contains(text, want) {
+	if want := "Pool <script>alert(1)</script> 80 GB serves its waiting list in strict order: an older request for 2 whole cards goes first; the reservation waits for it. Waiting counts towards your reserved time."; !strings.Contains(text, want) {
 		t.Errorf("the facts lack %q (the GPU type's name in place of the pool's):\n%s", want, text)
 	}
 	if strings.Contains(text, "Pool pool-b") {
 		t.Errorf("the pool's own name is shown, not its GPU type's:\n%s", text)
 	}
-	if strings.Contains(text, "No node has a free whole card") {
+	if strings.Contains(text, "No whole card is free") {
 		t.Errorf("a strict-order wait says no card is free:\n%s", text)
 	}
 }
@@ -277,16 +302,16 @@ func TestNamespacesKeepsTheOlderTurnReason(t *testing.T) {
 			name: "whole cards",
 			message: "Pool pool-b has free whole cards for an older reservation; the reservation waits for a release: " +
 				"position 2 in the waiting list for whole cards in pool pool-b (best effort)",
-			want:  "Pool <script>alert(1)</script> 80 GB has free whole cards for an older reservation; the reservation waits for a release: position 2 in the waiting list (best effort); its time runs while it waits.",
-			never: "No node has a free whole card",
+			want:  "Pool <script>alert(1)</script> 80 GB has free whole cards for an older reservation; the reservation waits for a release. Waiting counts towards your reserved time.",
+			never: "No whole card is free",
 		},
 		{
 			name:   "slices",
 			memory: "40Gi",
 			message: "Pool pool-b has a free 40Gi device for an older reservation; the reservation waits for a release: " +
 				"position 2 in the waiting list for 40Gi in pool pool-b (best effort)",
-			want:  "Pool <script>alert(1)</script> 80 GB has a free 40 GB device for an older reservation; the reservation waits for a release: position 2 in the waiting list (best effort); its time runs while it waits.",
-			never: "slice; your reservation waits for one",
+			want:  "Pool <script>alert(1)</script> 80 GB has a free 40 GB device for an older reservation; the reservation waits for a release. Waiting counts towards your reserved time.",
+			never: "All 40 GB slices are in use",
 		},
 	}
 	for _, tt := range tests {
@@ -311,5 +336,80 @@ func TestNamespacesKeepsTheOlderTurnReason(t *testing.T) {
 				t.Errorf("the pool's own name is shown, not its GPU type's:\n%s", text)
 			}
 		})
+	}
+}
+
+// TestHeldBeforeAndWaitingAgainKeepsItsEnd (review M1): a reservation that
+// held a GPU, lost it and waits again has its end fixed already, whatever
+// reservationDurationFrom says (the controller sets status.reservedAt once,
+// at the first hold): line 3 shows from its first hold to that end, the
+// timeline dates the end, and the note says its time runs while it waits.
+func TestHeldBeforeAndWaitingAgainKeepsItsEnd(t *testing.T) {
+	t.Parallel()
+	for _, from := range []string{"Reserved", "Sometimes"} {
+		t.Run(from, func(t *testing.T) {
+			t.Parallel()
+			s := newTestServer(t)
+			ga := waitingAssignment(s, "again", 1, 1)
+			// The controller set reservedAt at its first hold and keeps it.
+			first := metav1.NewTime(s.clk.Now().Add(-30 * time.Minute))
+			ga.Status.ReservedAt = &first
+			s.kube.put(ga)
+			s.kube.mu.Lock()
+			s.kube.params.Data[reservation.ParamDurationFrom] = from
+			s.kube.mu.Unlock()
+			end := string(localTime(ga.Status.ExpiresAt.UTC()))
+			block := assignmentOf(t, namespacesBody(t, s), "team-b", "again")
+			when := regexp.MustCompile(`(?s)<p class="card-when">.*?</p>`).FindString(block)
+			if want := string(localTime(first.UTC())) + " to " + end; !strings.Contains(when, want) {
+				t.Errorf("line 3 %q, want %q", when, want)
+			}
+			if !strings.Contains(block, `Ends</span><span class="timeline-when">`+end) || strings.Contains(block, "set once it gets a GPU") {
+				t.Errorf("the timeline does not date the fixed end:\n%s", block)
+			}
+			if !strings.Contains(textOf(block), "Your reservation is waiting. Waiting counts towards your reserved time.") ||
+				strings.Contains(block, "starts when it gets a GPU") {
+				t.Errorf("the note does not say the time runs while it waits:\n%s", textOf(block))
+			}
+		})
+	}
+}
+
+// TestWaitingCardEndFollowsDurationFrom (F9 wording M24, Q3): a
+// reservation not placed yet shows its end as the setting
+// reservationDurationFrom has it: the end already set when the duration
+// counts from the creation; "Ends 1 day after it starts" and no date on the
+// timeline when it counts from the first hold (status.expiresAt is then
+// provisional); no end at all while the setting cannot be read.
+func TestWaitingCardEndFollowsDurationFrom(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	ga := waitingAssignment(s, "queued-up", 1, 1)
+	s.kube.put(ga)
+	end := string(localTime(ga.Status.ExpiresAt.UTC()))
+	requested := "Requested " + string(localTime(ga.CreationTimestamp.UTC()))
+	const endsStep = `Ends</span><span class="timeline-when">`
+	for _, tc := range []struct {
+		from, when, step string
+		dated            bool
+	}{
+		{"Creation", " to " + end, endsStep + end, true},
+		{"Reserved", requested + ". Ends 1 day after it starts.", endsStep + "set once it gets a GPU</span>", false},
+		{"Sometimes", requested + ".</p>", endsStep + "</span>", false},
+	} {
+		s.kube.mu.Lock()
+		s.kube.params.Data[reservation.ParamDurationFrom] = tc.from
+		s.kube.mu.Unlock()
+		block := assignmentOf(t, namespacesBody(t, s), "team-b", "queued-up")
+		when := regexp.MustCompile(`(?s)<p class="card-when">.*?</p>`).FindString(block)
+		if !strings.Contains(when, tc.when) {
+			t.Errorf("durationFrom %s: line 3 %q, want %q", tc.from, when, tc.when)
+		}
+		if !strings.Contains(block, tc.step) {
+			t.Errorf("durationFrom %s: the Ends step lacks %q:\n%s", tc.from, tc.step, block)
+		}
+		if has := strings.Contains(when, end); has != tc.dated {
+			t.Errorf("durationFrom %s: line 3 shows the provisional end %v, want %v: %q", tc.from, has, tc.dated, when)
+		}
 	}
 }

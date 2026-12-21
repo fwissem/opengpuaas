@@ -306,7 +306,7 @@ func (p portalPages) showRelease(t *testing.T, ga *v1alpha1.GPUReservation, rele
 		path, want string
 	}{
 		// The warning's sentence carries the time to the minute.
-		{p.user, "/namespaces", "This reservation will be released at " + stamp(releaseAt.Truncate(time.Minute))},
+		{p.user, "/namespaces", "Your reservation will be released at " + stamp(releaseAt.Truncate(time.Minute))},
 		{p.admin, "/admin?namespace=" + ga.Namespace, `<span class="label label-red">Release at ` + stamp(releaseAt)},
 	} {
 		// After releaseAt the row shows the expiry instead: a check then

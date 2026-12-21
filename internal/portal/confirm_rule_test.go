@@ -471,7 +471,7 @@ func TestDeleteWithPodsSaysWhenTheGPUIsFreed(t *testing.T) {
 		{"/namespaces/team-b/assignments/busy/release?uid=" + uid, "alice", ""},
 	} {
 		body := textOf(mainContent(s.do("GET", tc.path, tc.user).Body.String()))
-		if !strings.Contains(body, "keep the GPU until they stop") || !strings.Contains(s.do("GET", tc.path, tc.user).Body.String(), `datetime="`+stop.UTC().Format(time.RFC3339)+`"`) {
+		if !strings.Contains(body, "They keep it until they stop.") || !strings.Contains(body, "This cannot be undone.") || !strings.Contains(s.do("GET", tc.path, tc.user).Body.String(), `datetime="`+stop.UTC().Format(time.RFC3339)+`"`) {
 			t.Errorf("%s: no word on when the GPU is freed (want %s):\n%s", tc.path, stop, body)
 		}
 		raw := s.do("GET", tc.path, tc.user).Body.String()
@@ -526,8 +526,8 @@ func TestReleasePageSaysTheStopDateAndTheQuota(t *testing.T) {
 		raw := s.do("GET", tc.path+"?uid="+uid, tc.user).Body.String()
 		body := textOf(mainContent(raw))
 		if !strings.Contains(raw, `datetime="`+stop.UTC().Format(time.RFC3339)+`"`) ||
-			!strings.Contains(body, "stays counted in the team's quota until then") ||
-			!strings.Contains(body, "if you confirm now, 20 minutes after the release") ||
+			!strings.Contains(body, "It counts in your team's limit until then.") ||
+			!strings.Contains(body, "(20 minutes after the release, if you confirm now)") ||
 			strings.Contains(body, "grace period") || strings.Contains(body, "three days") || strings.Contains(body, "about") || strings.Contains(body, "is the default") {
 			t.Errorf("%s: want the stop date %s from the configured release delay and the quota sentence:\n%s", tc.path, stop, body)
 		}
@@ -554,7 +554,7 @@ func TestReleasePageWithoutDelaySaysAtOnce(t *testing.T) {
 	s.kube.put(reservedAssignment("team-b", "busy", now.Add(-time.Hour), now.Add(5*time.Hour)))
 	uid := string(s.kube.get("team-b", "busy").UID)
 	body := textOf(mainContent(s.do("GET", "/namespaces/team-b/assignments/busy/release?uid="+uid, "alice").Body.String()))
-	if !strings.Contains(body, "stays counted in the team's quota until then") || !strings.Contains(body, "as soon as you confirm") ||
+	if !strings.Contains(body, "It counts in your team's limit until then.") || !strings.Contains(body, "as soon as you confirm") ||
 		strings.Contains(body, "after the release") || strings.Contains(body, "grace period") || strings.Contains(body, "0s") {
 		t.Errorf("a zero delay:\n%s", body)
 	}

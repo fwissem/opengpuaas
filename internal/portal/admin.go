@@ -102,7 +102,11 @@ type phaseOption struct{ Value, Label string }
 func adminPhaseOptions() []phaseOption {
 	out := make([]phaseOption, len(adminPhases))
 	for i, ph := range adminPhases {
-		word, _, _ := statusChip(v1alpha1.GPUReservationPhase(ph), ph == string(v1alpha1.PhaseExpired), false)
+		word, _, _ := statusChip(v1alpha1.GPUReservationPhase(ph), "", ph == string(v1alpha1.PhaseExpired), false)
+		if ph == string(v1alpha1.PhaseFailed) {
+			// The filter knows no reason; its rows read Refused or Failed (review L1).
+			word = statusRefused + " or " + strings.ToLower(statusFailed)
+		}
 		out[i] = phaseOption{Value: ph, Label: word}
 	}
 	return out
@@ -363,7 +367,7 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 	titles := poolTitles(cat)
 	for _, a := range matching {
 		info := infos[a.Namespace]
-		v := s.assignmentView(a, true, info.level, info.timed, now, cat)
+		v := s.assignmentView(a, true, info.timed, now, cat)
 		// An assignment that lost its team access cannot be renewed
 		// (assignmentView); the reason names the namespace's team now.
 		v.CanMakeLifetime = switchable(a, now)
@@ -490,9 +494,8 @@ func adminTiles(items []v1alpha1.GPUReservation, waiting int, inv *InventoryView
 
 // adminNamespaceInfo is what the table needs of an assignment's namespace.
 type adminNamespaceInfo struct {
-	team  string // its team now, under the keys in force; "" for none
-	level string // its service level and that level's Timed durations
-	timed reservation.Timed
+	team  string            // its team now, under the keys in force; "" for none
+	timed reservation.Timed // the Timed durations of its service level
 }
 
 // adminNamespaceInfos reads the namespaces of rows once each: a get per
@@ -534,8 +537,7 @@ func (s *Server) adminNamespaceInfos(ctx context.Context, rows []*v1alpha1.GPURe
 		}
 		obj := objs[a.Namespace]
 		var info adminNamespaceInfo
-		lv := levels.of(obj)
-		info.level, info.timed = lv.name, lv.timed
+		info.timed = levels.of(obj).timed
 		if obj != nil {
 			info.team = keys.TeamOf(obj.Labels)
 		}

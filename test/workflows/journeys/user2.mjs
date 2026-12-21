@@ -7,7 +7,7 @@
 import { chooseNamespace, datesOf, openAssign, openHistory, openReserveForm, pickRow, reservedAlert, row, rowsOf, setName, toast } from '../lib/portal.mjs';
 
 const h1 = (w) => w.page.getByRole('heading', { level: 1 });
-const READY = /Ready to use/;
+const READY = /^Ready$/;
 const myDates = (w) => datesOf(row(w, w.fx.namespace, w.fx.reservation));
 
 export const journeys = [
@@ -25,16 +25,17 @@ export const journeys = [
       await w.see(pool.locator('.pool-free'), /Full/, 'the chip of the full pool');
       w.check(!(await page.locator('main').innerText()).includes(fx.otherNamespace), "the inventory names another team's namespace");
       await openReserveForm(w, { namespace: fx.namespace, pool: fx.poolSlice });
-      await pickRow(w, fx.poolSlice, /20\s*GB slice - 0 of \d+ free/, 'Size of a full pool');
+      // F9 wording R9: a full size's row says who waits.
+      await pickRow(w, fx.poolSlice, /20\s*GB slice - full - /, 'Size of a full pool');
       await setName(w, fx.reservation);
-      await w.click(page.getByRole('button', { name: 'Assign GPU' }), 'Assign GPU on a full pool');
+      await w.click(page.getByRole('button', { name: 'Reserve', exact: true }), 'Reserve on a full pool');
       const alert = await reservedAlert(w, fx.reservation);
-      w.check(/waiting list/.test(alert), 'the alert does not say the request joined the waiting list');
-      w.check((alert.match(/waiting list/gi) ?? []).length <= 1, 'the alert says the same thing twice', 'F12');
+      w.check(/waits in line/.test(alert), 'the alert does not say the request waits in line');
+      w.check((alert.match(/waits in line/gi) ?? []).length <= 1, 'the alert says the same thing twice', 'F12');
       await w.click(page.getByRole('link', { name: 'See it on My reservations' }), 'See it on My reservations');
       const mine = row(w, fx.namespace, fx.reservation);
-      await w.see(mine.locator('.status .label'), /Waiting/, 'the status of the waiting reservation');
-      await w.see(mine, /position \d+/, 'the place on the waiting list');
+      // The place is in the status word (F15 a): "Waiting, place N".
+      await w.see(mine.locator('.status .label'), /Waiting, place \d+/, 'the status and place of the waiting reservation');
     },
   },
 
@@ -111,12 +112,12 @@ export const journeys = [
       const { page, fx } = w;
       await w.goto('/namespaces', { label: 'open My reservations' });
       const mine = row(w, fx.namespace, fx.reservation);
-      await w.see(mine, /Ending: this reservation's time is over/, 'the alert of an expired reservation');
+      await w.see(mine, /Your reservation has ended\./, 'the alert of an expired reservation');
       await mine.getByLabel('Days to add').fill('1');
       await w.click(mine.getByRole('button', { name: 'Add days' }), 'Add days to an expired reservation');
-      await toast(w, 'Reservation extended.');
-      await w.until('the reservation is Ready to use again', async () => {
-        const gone = !/time is over/.test(await mine.innerText().catch(() => 'time is over'));
+      await toast(w, 'Days added.');
+      await w.until('the reservation is Ready again', async () => {
+        const gone = !/has ended/.test(await mine.innerText().catch(() => 'has ended'));
         if (gone && READY.test(await mine.locator('.status .label').first().innerText().catch(() => ''))) return true;
         await w.reload('reload My reservations');
         return false;
@@ -138,7 +139,7 @@ export const journeys = [
       await w.see(mine, /Pods using it\s+[1-9]/, 'the pod that uses the reservation');
       const ask = await w.destructive('Release', () => mine.getByRole('link', { name: /^Release/ }).click(), {
         heading: `Release ${fx.namespace}/${fx.reservation}?`,
-        says: /keep the GPU until they stop/,
+        says: /Pods use this GPU\. They keep it until they stop\./,
         button: 'Release',
       });
       await w.see(page.locator('main'), 'Pods using it', 'the list of pods');
@@ -166,11 +167,11 @@ export const journeys = [
       // Request Lifetime and the state of a request sit in the History fold (F15 a).
       await openHistory(w, mine);
       await w.click(mine.getByRole('button', { name: 'Request Lifetime' }), 'Request Lifetime');
-      await toast(w, 'Lifetime requested: waiting for approval');
+      await toast(w, 'Lifetime requested. It keeps its end date until an administrator approves.');
       // The page loaded again with History closed: open it first, or the count reads hidden elements as none (review M1).
       await openHistory(w, mine);
       w.check((await mine.getByRole('button', { name: 'Request Lifetime', includeHidden: true }).count()) === 0, 'the button Request Lifetime stays after the request');
-      await w.see(mine, /Waiting for approval/, 'the note about the Lifetime request');
+      await w.see(mine, /Lifetime approval pending/, 'the note about the Lifetime request');
 
       await openReserveForm(w, { namespace: fx.namespace, pool: fx.poolSlice });
       await pickRow(w, fx.poolSlice, /20\s*GB slice/, 'Size');
@@ -178,11 +179,11 @@ export const journeys = [
       const note = await page.locator('#lifetime-note').innerText();
       w.check(note.length < 160 || note.includes('\n'), 'the Lifetime hint is one run-on string for several pools', 'F14');
       await w.click(page.getByLabel('Request Lifetime', { exact: true }), 'tick Request Lifetime');
-      await w.click(page.getByRole('button', { name: 'Assign GPU' }), 'Assign GPU with Request Lifetime');
+      await w.click(page.getByRole('button', { name: 'Reserve', exact: true }), 'Reserve with Request Lifetime');
       await reservedAlert(w, fx.newReservation);
       await w.click(page.getByRole('link', { name: 'See it on My reservations' }), 'See it on My reservations');
       await openHistory(w, row(w, fx.namespace, fx.newReservation));
-      await w.see(row(w, fx.namespace, fx.newReservation), /Waiting for approval/, 'the Lifetime request of the new reservation');
+      await w.see(row(w, fx.namespace, fx.newReservation), /Lifetime approval pending/, 'the Lifetime request of the new reservation');
     },
   },
 
@@ -212,13 +213,13 @@ export const journeys = [
       // The fixture's span is six minutes: the chip turns amber for the last one and a half. Wait for it.
       await w.until('the time left turns amber', async () => {
         if ((await datesOf(mine).locator('.ends-soon').count()) > 0) return true;
-        w.must(!/time is over/.test(await mine.innerText()), 'the reservation ended and the time left never turned amber');
+        w.must(!/Your reservation has ended/.test(await mine.innerText()), 'the reservation ended and the time left never turned amber');
         await w.reload('reload My reservations');
         return false;
       }, { timeout: 8 * 60_000, every: 10_000 });
       // Then the end itself, so that the run goes through expiry (the spec of the test then checks the deletion and the reuse).
       await w.until('the row says its time is over', async () => {
-        if (/Ending: this reservation's time is over/.test(await mine.innerText().catch(() => ''))) return true;
+        if (/Your reservation has ended\./.test(await mine.innerText().catch(() => ''))) return true;
         await w.reload('reload My reservations');
         return false;
       }, { timeout: 4 * 60_000, every: 10_000 });
@@ -235,7 +236,7 @@ export const journeys = [
       const card = page.locator(`section[id="${fx.namespace}"]`);
       await w.click(card.locator('summary', { hasText: 'Past reservations' }), 'open Past reservations');
       const panel = card.locator('details', { has: page.locator('summary', { hasText: 'Past reservations' }) });
-      await w.see(panel, /No reservation of this namespace ended this month or last month\.|From/, 'the past reservations');
+      await w.see(panel, /None ended this month or last month\.|From/, 'the past reservations');
     },
   },
 
@@ -253,7 +254,7 @@ export const journeys = [
       await w.click(page.getByRole('button', { name: 'Show report' }), 'Show report');
       const q = new URL(page.url()).searchParams;
       w.check(q.has('month') && q.get('group') === groups[groups.length - 1], 'the report URL lacks the month or the group');
-      await w.see(page.getByRole('heading', { level: 2 }).first(), /Consumption and cost/, 'the report heading');
+      await w.see(page.getByRole('heading', { level: 2 }).first(), /Usage and cost/, 'the report heading');
       await w.act('Export CSV', () => page.getByRole('link', { name: 'Export CSV' }).click(), { scan: false });
       await w.act('Export JSON', () => page.getByRole('link', { name: 'Export JSON' }).click(), { scan: false });
     },
@@ -267,15 +268,18 @@ export const journeys = [
     async run(w) {
       const { page, fx } = w;
       await w.goto('/namespaces', { label: 'open My reservations' });
-      await w.see(page.getByRole('heading', { name: `GPU limit of team ${fx.team}` }), /GPU limit of team/, 'the limit heading');
+      // F9 wording M11, M14: the team in a chip of the card, the table under "Team limit".
+      const card = page.locator(`section[id="${fx.namespace}"]`);
+      await w.see(card.locator('.card-title'), `Team ${fx.team}`, 'the team chip');
+      await w.see(card.getByRole('heading', { name: 'Team limit' }), 'Team limit', 'the limit heading');
       const table = page.locator(`table[id="quota-${fx.namespace}"]`);
       const heads = await table.locator('thead th').allInnerTexts();
-      for (const col of ['GPU type', 'Access', 'Team used', 'Limit', 'Remaining', 'Lifetime: used of limit']) {
+      for (const col of ['Pool', 'Team used', 'Limit', 'Left', 'Lifetime used', 'Lifetime limit']) {
         w.check(heads.includes(col), `the limit table has no column "${col}"`);
       }
       // The controller fills the team's figures a moment after the limit is set.
       await w.until('the limit table says the limit is reached', async () => {
-        if ((await table.innerText()).includes('Limit reached: no new reservation of this GPU type until the team frees some')) return true;
+        if ((await table.innerText()).includes('Limit reached. Release a reservation to reserve more.')) return true;
         await w.reload('reload My reservations');
         return false;
       }, { timeout: 90_000, every: 3000 });
@@ -292,7 +296,7 @@ export const journeys = [
       await w.goto('/namespaces', { label: 'open My reservations' });
       const card = page.locator(`section[id="${fx.noTeamNamespace}"]`);
       await w.see(card, 'No team yet', 'the chip of a namespace without a team');
-      await w.see(card, 'This namespace cannot get GPUs yet: ask a cluster administrator to give it a team.', 'the explanation');
+      await w.see(card, 'This namespace has no team yet. Ask a cluster administrator to add it to one.', 'the explanation');
       w.check((await card.locator('table').count()) === 0, 'a namespace without a team shows a limit table');
       w.check((await card.getByRole('link', { name: 'Reserve a GPU' }).count()) === 0, 'a namespace without a team offers Reserve a GPU');
     },
@@ -392,7 +396,8 @@ export const journeys = [
     needs: ['namespace', 'poolSecond'],
     async run(w) {
       const { page, fx } = w;
-      const offline = page.locator('select#size option[disabled]', { hasText: 'offline - no card online' });
+      // F9 wording R11: the row reads "<pool> - offline".
+      const offline = page.locator('select#size option[disabled]', { hasText: / - offline$/ });
       await w.until('Reserve a GPU shows the GPU type offline', async () => {
         await openAssign(w, fx.namespace);
         await chooseNamespace(w, fx.namespace);
@@ -402,7 +407,7 @@ export const journeys = [
       w.check((await offline.getAttribute('value')) === '', 'the offline row carries a value a form could send');
       // Greyed rows come last: no row that can be chosen follows it.
       const after = await page.locator('select#size option').evaluateAll((os) => {
-        const i = os.findIndex((o) => o.textContent.includes('offline - no card online'));
+        const i = os.findIndex((o) => / - offline$/.test(o.textContent));
         return os.slice(i + 1).filter((o) => !o.disabled).length;
       });
       w.check(after === 0, `${after} rows that can be chosen follow the offline row`);
@@ -419,10 +424,11 @@ export const journeys = [
       const { fx } = w;
       await w.goto('/namespaces', { label: 'open My reservations' });
       const mine = row(w, fx.namespace, fx.reservation);
-      const banner = mine.locator('.alert-warning', { hasText: 'unless its GPU is used' });
+      const banner = mine.locator('.alert-warning', { hasText: 'unless a pod uses the GPU' });
+      // F9 wording M5: the time left in a chip "In <d>" after the sentence.
       await w.see(
         banner,
-        /No GPU activity since [\s\S]+ This reservation will be released at [\s\S]+ \(in [\s\S]+\) unless its GPU is used\. You can reserve again afterwards\./,
+        /No GPU use since [\s\S]+ Your reservation will be released at [\s\S]+ unless a pod uses the GPU\.\s*In \S/,
         'the idle warning',
         30_000,
       );

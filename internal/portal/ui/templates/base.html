@@ -87,20 +87,19 @@
 <section class="pf-v6-c-empty-state">
   <div class="pf-v6-c-empty-state__content">
     {{template "emptyicon"}}
-    <h2 class="pf-v6-c-empty-state__title-text">No namespace with a team for you{{with .}}: {{.}}{{end}}</h2>
+    <h2 class="pf-v6-c-empty-state__title-text">None of your namespaces has a team yet{{with .}}: {{.}}{{end}}</h2>
     <div class="pf-v6-c-empty-state__body">
-      <p>No namespace you can deploy to has a team yet, so none can get GPUs.</p>
-      <p>A cluster administrator must give the namespace a team (its team label).</p>
-      <p>Meanwhile, see which pools and slice sizes the cluster offers on <a href="/inventory">Free GPUs</a>. <a href="/help#how-to-get-gpu-access">How to get GPU access</a></p>
+      <p>Ask a cluster administrator to add your namespace to a team.</p>
+      <p>Meanwhile, see what the cluster offers on <a href="/inventory">Free GPUs</a>. <a href="/help#how-to-get-gpu-access">How to get GPU access</a></p>
     </div>
     <div class="pf-v6-c-empty-state__footer"><div class="pf-v6-c-empty-state__actions"><a class="btn btn-primary" href="/inventory">See the free GPUs</a></div></div>
   </div>
 </section>
 {{end}}
 {{define "billingreport"}}
-<div class="alert alert-info" role="status">{{if .Admin}}{{if .OrgOn}}Organisation totals and other teams are for administrators.{{else}}Organisations are off (no organisation label key is set).{{end}} A team sees its own figures only, with one row per namespace.{{else}}{{if gt (len .Teams) 1}}This page shows the figures of your teams.{{else}}This page shows the figures of {{with .Team}}team {{.}}{{else}}one team{{end}} only.{{end}} Other teams are for administrators.{{if .AdminLink}} Every team: <a href="/admin/usage?month={{.Month}}">the Admin view's billing report</a>.{{end}}{{end}}</div>
+<div class="alert alert-info" role="status">{{if .Admin}}{{if .OrgOn}}Organisation totals and other teams are for administrators.{{else}}Organisations are off (no organisation label key is set).{{end}} A team sees its own figures only, with one row per namespace.{{else}}{{if gt (len .Teams) 1}}You see the figures of your teams only.{{else}}You see the figures of {{with .Team}}team {{.}}{{else}}one team{{end}} only.{{end}}{{if .AdminLink}} Every team: <a href="/admin/usage?month={{.Month}}">the Admin view's billing report</a>.{{end}}{{end}}</div>
 <section class="card" id="report">
-  <div class="card-title"><h2>{{if .Admin}}Consumption and cost, all teams{{else}}Consumption and cost{{with .Team}}, team {{.}}{{end}}{{end}}</h2><span class="muted">{{.Month}} (UTC)</span></div>
+  <div class="card-title"><h2>{{if .Admin}}Usage and cost, all teams{{else}}Usage and cost{{with .Team}}, team {{.}}{{end}}{{end}}</h2><span class="muted">{{.Month}} (UTC)</span></div>
   <form method="get" action="{{if .Admin}}/admin/usage{{else}}/billing{{end}}" class="filters">
     {{if not .Admin}}<label for="billing-team">Team</label>
     <select id="billing-team" name="team">{{range .Teams}}<option value="{{.}}"{{if eq . $.Team}} selected{{end}}>{{.}}</option>{{end}}</select>{{end}}
@@ -111,42 +110,45 @@
     <button type="submit" class="btn btn-secondary">Show report</button>
   </form>
   <dl class="facts">
-    <dt>Status</dt><dd>{{if .Current}}<span class="label label-blue">As of {{template "localtime" .AsOf}}</span> <span class="muted">the month is still running: the figures grow</span>{{else}}<span class="label label-green">Month closed</span> <span class="muted">the figures no longer change</span>{{end}}</dd>
-    <dt>Reserved</dt><dd>What is billed. A GB-hour is a GB (2<sup>30</sup> bytes) held for an hour. Card-hours count the cards of a whole-card pool; a slice, even one the size of a whole card, counts in GB-hours only.</dd>
-    <dt>Used</dt><dd>GPU-hours of activity, best effort, from GPU monitoring: "not measured" when any part of the hours has no measurement. Never billed.</dd>
-    <dt>Cost units</dt><dd>Reserved hours times the price weight of the pool at that time. Cost units are not money. Figures to 6 decimals, rounded half to even.</dd>
+    <dt>Status</dt><dd>{{if .Current}}<span class="label label-blue">Running month, as of {{template "localtime" .AsOf}}</span>{{else}}<span class="label label-green">Month closed</span>{{end}}</dd>
+    {{/* F9 wording B7-B9, Q6: one short line per term; the fine print (GB of 2^30 bytes, 6 decimals rounded half to even, RFC 3339) is in the Help guide. */}}
+    <dt>Reserved</dt><dd>What is billed. One GB-hour means holding 1 GB of GPU memory for one hour. Reservations in a whole-card pool also count in card-hours; a slice the size of a card counts in GB-hours only. Reserved GPU memory is billed, even when the GPU is idle.</dd>
+    <dt>Used</dt><dd>Hours the GPU was active. Never billed. "Not measured" when readings are missing.</dd>
+    <dt>Cost units</dt><dd>Reserved hours times the pool's price weight. Not money.</dd>
   </dl>
   {{if .Lines}}
-  {{if .More}}<div class="alert alert-info" role="status">Showing {{len .Lines}} of {{.Count}} rows. {{.More}} more: export for all. The total counts every row, shown or not.</div>{{end}}
+  {{if .More}}<div class="alert alert-info" role="status">Showing {{len .Lines}} of {{.Count}} rows. Export for all rows. The total counts every row.</div>{{end}}
   <div class="table-scroll">
   <table class="table table-compact">
     <thead><tr><th scope="col">{{.KeyTitle}}</th>{{if .OrgColumn}}<th scope="col">Organisation</th>{{end}}{{if .TeamColumn}}<th scope="col">Team</th>{{end}}<th scope="col" class="num">Reserved GB-hours</th><th scope="col" class="num">Reserved card-hours</th><th scope="col" class="num">Used GPU-hours</th><th scope="col" class="num">Cost units</th></tr></thead>
     <tbody>
-    {{range .Lines}}<tr><th scope="row">{{.Key}}{{if .FiguresOnly}} <span class="label" title="A teammate's namespace: its figures, but its intervals are not in your export">Figures only</span>{{end}}</th>{{if $.OrgColumn}}<td class="nowrap">{{.Organisation}}</td>{{end}}{{if $.TeamColumn}}<td class="nowrap">{{.Team}}</td>{{end}}{{template "billingfigures" .}}</tr>
+    {{range .Lines}}<tr><th scope="row">{{.Key}}{{if .FiguresOnly}} <span class="label" title="A teammate's namespace: not in your export.">Figures only</span>{{end}}</th>{{if $.OrgColumn}}<td class="nowrap">{{.Organisation}}</td>{{end}}{{if $.TeamColumn}}<td class="nowrap">{{.Team}}</td>{{end}}{{template "billingfigures" .}}</tr>
     {{end}}
     </tbody>
     {{with .Total}}<tfoot><tr><th scope="row"{{if gt $.KeyColumns 1}} colspan="{{$.KeyColumns}}"{{end}}>{{if $.Admin}}Total, all teams{{else}}Total, team {{$.Team}}{{end}}</th>{{template "billingfigures" .}}</tr></tfoot>{{end}}
   </table>
   </div>
-  {{else if .Admin}}{{template "emptystate" (emptyState 3 "Nothing was reserved in this month." "Pick another month above, or reserve a GPU.")}}
-  {{else}}{{template "emptystate" (emptyState 3 "Nothing was reserved in this month." "Pick another month above, or reserve a GPU." "/assign" "Reserve a GPU")}}{{end}}
-  {{if .Unpriced}}<div class="alert alert-warning" role="status">{{.Unpriced}} GB-hours have no price weight. They are shown as unpriced, never as 0, and are not part of the cost units.{{if .Admin}} Set a price weight on the pool (<a href="/admin/pools">Pools</a> page) so that later hours are priced.{{end}}</div>{{end}}
+  {{else if .Admin}}{{template "emptystate" (emptyState 3 "Nothing reserved this month." "Pick another month above, or reserve a GPU.")}}
+  {{else}}{{template "emptystate" (emptyState 3 "Nothing reserved this month." "Pick another month above, or reserve a GPU." "/assign" "Reserve a GPU")}}{{end}}
+  {{if .Unpriced}}<div class="alert alert-warning" role="status">{{.Unpriced}} GB-hours have no price yet. They are not in the cost units.{{if .Admin}} Set a price weight on the pool (<a href="/admin/pools">Pools</a> page) so that later hours are priced.{{end}}</div>{{end}}
 </section>
 {{if or .Admin .Team}}
 <section class="card" id="export">
   <div class="card-title"><h2>Export</h2><span class="muted">{{if .Admin}}every interval of the month, as files for a billing system{{else}}the intervals of your own namespaces{{end}}</span></div>
-  {{if not .Admin}}<p class="muted">Intervals: every reservation's billable periods of your own namespaces. Report of the team: the month's totals per namespace, pool and kind.</p>{{end}}
+  {{if not .Admin}}<p class="muted">The team report gives the month's totals per namespace, pool and kind.</p>{{end}}
   <div class="actions">
     <a class="btn btn-secondary" href="{{.Base}}/intervals.csv" download>Export CSV</a>
     <a class="btn btn-secondary" href="{{.Base}}/intervals.json" download>Export JSON</a>
   </div>
-  <p class="muted">One row per billable interval, times in UTC (RFC 3339), 6 decimals, and the weight each row was priced at. A file holds at most 50 000 rows: beyond that the answer is "narrow it to one team".{{if not .Admin}} Your file holds only the namespaces where you may list reservations.{{end}}</p>
-  {{if .Admin}}<p class="muted">Report per team: <code>{{.Base}}/teams/{team}/report.csv</code> and <code>report.json</code>; per organisation: <code>{{.Base}}/organisations</code> (not found while no organisation key is set).</p>
-  {{else}}<p>Report of the team: <a href="{{.Base}}/report.csv" download>CSV</a>, <a href="{{.Base}}/report.json" download>JSON</a>.</p>{{end}}
+  {{/* F9 wording B16: the user's note is short; the administrator's keeps its fine print (the admin-page list comes later). */}}
+  {{if .Admin}}<p class="muted">One row per billable interval, times in UTC (RFC 3339), 6 decimals, and the weight each row was priced at. A file holds at most 50 000 rows: beyond that the answer is "narrow it to one team".</p>
+  <p class="muted">Report per team: <code>{{.Base}}/teams/{team}/report.csv</code> and <code>report.json</code>; per organisation: <code>{{.Base}}/organisations</code> (not found while no organisation key is set).</p>
+  {{else}}<p class="muted">One row per billed period, times in UTC. At most 50 000 rows per file. Only namespaces whose reservations you can see.</p>
+  <p>Team report: <a href="{{.Base}}/report.csv" download>CSV</a>, <a href="{{.Base}}/report.json" download>JSON</a>.</p>{{end}}
 </section>
 {{end}}
 {{end}}
-{{define "billingfigures"}}<td class="num">{{.GBHours}}</td><td class="num">{{if .CardHours}}{{.CardHours}}{{else}}<span class="muted">none</span>{{end}}</td><td class="num">{{if .Used}}{{.Used}}{{else}}<span class="muted">not measured</span>{{end}}</td><td class="num">{{if .Cost}}{{.Cost}}{{if .Unpriced}}<br><span class="label label-yellow">partly unpriced</span> <span class="muted">{{.Unpriced}} GB-hours unpriced</span>{{end}}{{else}}<span class="label label-yellow" title="No price weight in force for these hours: they are not zero, they are not priced">unpriced</span>{{end}}</td>{{end}}
+{{define "billingfigures"}}<td class="num">{{.GBHours}}</td><td class="num">{{if .CardHours}}{{.CardHours}}{{else}}<span class="muted">none</span>{{end}}</td><td class="num">{{if .Used}}{{.Used}}{{else}}<span class="muted">not measured</span>{{end}}</td><td class="num">{{if .Cost}}{{.Cost}}{{if .Unpriced}}<br><span class="label label-yellow">partly unpriced</span> <span class="muted">{{.Unpriced}} GB-hours unpriced</span>{{end}}{{else}}<span class="label label-yellow" title="No price set for these hours. They are not zero.">unpriced</span>{{end}}</td>{{end}}
 {{define "slicebar"}}{{/* A card's slice bar (a *cardBar): the size and state in words in every segment, one line, the whole words in its title; its width a class; the holder's team colour, seg-idle or seg-other as classes after them. */}}{{if .Segments}}<ul class="slicebar" aria-label="{{.Label}}">{{range .Segments}}<li class="seg seg-{{.State}} seg-{{.Units}}{{with .Class}} {{.}}{{end}}" title="{{.Words}}"><strong>{{.Size}}</strong>{{.Text}}</li>{{end}}</ul>{{end}}{{if .FreeUnknown}}<p class="muted bar-note">free memory unknown</p>{{end}}{{end}}
 {{define "localtime"}}{{/* An absolute time (a time.Time or *time.Time, not nil) in UTC; portal.js localTimes() writes it in the reader's zone (decision 33). */}}{{localTime .}}{{end}}
-{{define "endedcell"}}{{/* How a past reservation ended. Nothing keeps a reclaim's reason after the release: the record has none, the reservation is gone, events expire. */}}{{if eq . "Reclaimed"}}Reclaimed <span class="muted">by an administrator; the reason is not kept after the release, ask a cluster administrator</span>{{else}}{{.}}{{end}}{{end}}
+{{define "endedcell"}}{{/* How a past reservation ended. Nothing keeps a reclaim's reason after the release: the record has none, the reservation is gone, events expire. */}}{{if eq . "Reclaimed"}}Reclaimed <span class="muted">by an administrator. Ask them for the reason.</span>{{else}}{{.}}{{end}}{{end}}
