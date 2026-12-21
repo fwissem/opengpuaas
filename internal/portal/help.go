@@ -143,11 +143,19 @@ func (h *helpPage) search(query string) {
 	if h.Query == "" {
 		return
 	}
-	needle := strings.ToLower(h.Query)
+	terms := make(map[string]struct{})
+	for _, word := range strings.Fields(strings.ToLower(h.Query)) {
+		terms[word] = struct{}{}
+	}
+nextLine:
 	for _, match := range userGuideLines() {
-		if strings.Contains(strings.ToLower(match.Line), needle) {
-			h.Matches = append(h.Matches, match)
+		line := strings.ToLower(match.Line)
+		for term := range terms {
+			if !strings.Contains(line, term) {
+				continue nextLine
+			}
 		}
+		h.Matches = append(h.Matches, match)
 	}
 }
 

@@ -33,6 +33,19 @@ func TestGuideSearch(t *testing.T) {
 	if !strings.Contains(hit, topic) || !strings.Contains(hit, context) {
 		t.Error("expected a topic link and matching text beyond the query")
 	}
+	if body := search("team namespace"); !strings.Contains(body, topic) || !strings.Contains(body, context) {
+		t.Error("expected a matching line containing both words in either order")
+	}
+	for _, query := range []string{"team quota", "  QuOtA\t TEAM  ", "team team quota"} {
+		body := search(query)
+		if !strings.Contains(body, `href="/help/faq-and-troubleshooting`) ||
+			!strings.Contains(body, "already holds its quota") {
+			t.Errorf("search %q must return the quota explanation", query)
+		}
+	}
+	if !strings.Contains(search("team unmatched-query-94285"), "No matching lines") {
+		t.Error("a single matching word must not be enough")
+	}
 	miss := search("unmatched-query-94285")
 	if strings.Contains(miss, context) || !strings.Contains(miss, "No matching lines") {
 		t.Error("unmatched search still includes the namespace instructions")
