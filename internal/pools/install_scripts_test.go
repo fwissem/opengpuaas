@@ -723,6 +723,37 @@ func TestInstallTypecheckOnly(t *testing.T) {
 		})
 	}
 
+	// Neither a partial schema re-read nor a failed comparison may let
+	// shadows through when spec.node is missing from the served schema.
+	for _, fault := range []struct{ name, command, condition, output, diagnostic string }{
+		{"partial schema after apply", "awk", "${FUNCNAME[1]-} == crd_schema", "widgets test.opengpuaas.io v1\\nstatus.node", "spec.node"},
+		{"failed path producer", "printf", `-n ${want_paths-} && ${2-} == "$want_paths"`, "", "schema comparison failed"},
+		{"failed path comparison", "awk", `$1 == *'!($0 in s)'*`, "", "schema comparison failed"},
+	} {
+		t.Run(fault.name, func(t *testing.T) {
+			cmd, dir := scriptCmd(t, "install.sh", widgetMissing+widgetExplain(false, 2)+cleanCluster, "--typecheck-only", extraOverlay)
+			hook := filepath.Join(dir, "fault.sh")
+			body := fault.command + `() {
+  if [[ -s "$STUB_DIR/applied" && ` + fault.condition + ` ]]; then
+    [[ ${FUNCNAME[0]} != awk ]] || cat >/dev/null
+    builtin printf '` + fault.output + `'
+    return 1
+  fi
+  command ` + fault.command + ` "$@"
+}
+`
+			if err := os.WriteFile(hook, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cmd.Env = append(cmd.Env, "BASH_ENV="+filepath.ToSlash(hook))
+			r := runCmd(t, cmd, dir)
+			if r.code != 3 || r.lastLine() != "TYPECHECK RESULT=noresult WHY=schema-not-served" ||
+				!strings.Contains(r.stderr, fault.diagnostic) || len(r.applies) != 1 || !slices.Equal(r.applies[0], []string{widget}) {
+				t.Errorf("missing spec.node must stop before shadows: exit %d, last line %q, applies %v", r.code, r.lastLine(), r.applies)
+			}
+		})
+	}
+
 	// Usage errors (exit 2): --apply-crd alone, and arguments the mode would
 	// ignore (review L6), refused before oc is called.
 	for _, args := range [][]string{

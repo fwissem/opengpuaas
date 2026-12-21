@@ -650,6 +650,12 @@ if [ -n "$crds" ]; then
         fail_with 1 "RESULT=crd-changed CRDS=$(csv $crd_changed)"
       fi
       crd_written="$crd_written$crd_changed"
+      # Keep the validated documents and schemas in write order. Re-reading
+      # either after an apply could fail after the cluster has changed.
+      # Numeric indices work on Bash 3.
+      crd_docs=()
+      crd_schemas=()
+      crd_index=0
       # The stored version, plural, group and field paths of each, before
       # anything is written; a schema with no field path to wait for is
       # refused (a form crd_schema does not read gives none).
@@ -660,9 +666,14 @@ if [ -n "$crds" ]; then
           echo "cannot read the stored version, the plural, the group or any field of spec and status of the CustomResourceDefinition $c in the rendered overlay (block style, as Kustomize writes it); nothing was changed." >&2
           fail_with 3 "RESULT=noresult WHY=crd-schema-unreadable"
         fi
+        crd_docs[crd_index]="$one_crd"
+        crd_schemas[crd_index]="$want"
+        crd_index=$((crd_index + 1))
       done
+      crd_index=0
       for c in $crd_written; do
-        crd_doc "$c"
+        one_crd="${crd_docs[crd_index]}"
+        crd_index=$((crd_index + 1))
         { apply_err="$(printf '%s\n' "$one_crd" | oc apply -f - 2>&1 >&3)"; apply_status=$?; } 3>&1
         [ -z "$apply_err" ] || printf '%s\n' "$apply_err" >&2
         [ "$apply_status" -eq 0 ] && continue
@@ -691,19 +702,20 @@ if [ -n "$crds" ]; then
   done
   [ "$typecheck_only" -eq 0 ] ||
     show "oc explain <plural> --api-version=<group>/<version> --recursive   (each CRD written here: until it lists every field path of the stored version's spec and status, up to 60 s)"
+  crd_index=0
   for c in $crd_written; do
-    # The same rendered document as checked before the write gives the same
-    # schema again (no associative array: bash 3 runs this script too).
-    crd_doc "$c"
-    want="$(printf '%s\n' "$one_crd" | crd_schema)"
+    want="${crd_schemas[crd_index]}"
+    crd_index=$((crd_index + 1))
     read -r plural group version <<<"$want"
-    want_paths="$(printf '%s\n' "$want" | sed 1d)"
+    want_paths="${want#*$'\n'}"
     i=0
     while :; do
       unserved="(oc explain failed)"
       if served="$(oc explain "$plural" --api-version="$group/$version" --recursive 2>/dev/null)"; then
-        unserved="$( { printf '%s\n' "$served" | explain_paths; echo "=="; printf '%s\n' "$want_paths"; } |
-          awk '/^==$/ {e = 1; next} !e {s[$0] = 1; next} $0 != "" && !($0 in s)')"
+        unserved="$(set -o pipefail
+          { printf '%s\n' "$served" | explain_paths && echo "==" && printf '%s\n' "$want_paths"; } |
+          awk '/^==$/ {e = 1; next} !e {s[$0] = 1; next} $0 != "" && !($0 in s)')" ||
+          unserved="(schema comparison failed)"
         [ -z "$unserved" ] && break
       fi
       i=$((i + 1))
