@@ -134,7 +134,7 @@ lint: ## Run golangci-lint (.golangci.yml), including the e2e package in both MI
 # excluded: preflight.sh uses it in three places and is owned elsewhere; drop
 # the exclusion once they are rewritten. A missing ShellCheck fails, it never skips.
 .PHONY: scripts-check
-scripts-check: ## Run bash -n and ShellCheck on scripts/*.sh and hack/*.sh, and the envtest-owned tests.
+scripts-check: ## Run bash -n and ShellCheck on scripts/*.sh and hack/*.sh, and the envtest-owned and run-timed tests.
 	@for f in scripts/*.sh hack/*.sh; do bash -n "$$f" || exit 1; done
 	@sc="$(SHELLCHECK)"; [ -x "$$sc" ] || sc="$$(command -v shellcheck)"; \
 	if [ -z "$$sc" ]; then \
@@ -142,6 +142,7 @@ scripts-check: ## Run bash -n and ShellCheck on scripts/*.sh and hack/*.sh, and 
 	fi; \
 	"$$sc" -S style -e SC2181 scripts/*.sh hack/*.sh
 	@bash hack/envtest-owned-test.sh
+	@bash hack/run-timed-test.sh
 
 # Consistency tests that need no cluster, by package: metric names, policy
 # manifests and parameters, cache and client options, event words, guides,
