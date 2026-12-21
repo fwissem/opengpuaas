@@ -189,9 +189,20 @@ The suite applies these on every page it opens and after every action. They are 
 
 ## 4. How to run
 
-The suite lives in `test/workflows`: Node (ESM), Playwright and a Chromium-based browser, as `test/a11y` (axe-core is the file `test/a11y/axe.min.js`). Playwright is not vendored and not committed: install it in a folder of your own (`npm install playwright` in `test/a11y`, which `.gitignore` keeps out, or anywhere) and pass that `node_modules`.
+The suite lives in `test/workflows`: Node (ESM), Playwright and a Chromium-based browser, as `test/a11y` (axe-core is the file `test/a11y/axe.min.js`). The repository pins Playwright in `test/workflows/package-lock.json`. The package is installed only for tests. The lab runner also accepts a separate `node_modules` directory.
 
-**Journeys written** (65; one module per group in `test/workflows/journeys`; a journey is `{ id, persona, needs, run }`, `needs` names the fixtures it reads; `skip` (unused now) would end a journey as skipped with its reason; `isolated` gives it a browser context of its own). The IDs of section 2 they cover:
+**In CI.** For ready pull requests that change the portal or end-to-end tests, the verify job runs browser journeys after `make fast`. Each journey uses the portal handlers over local HTTPS with a fresh in-memory API and a test login. No cluster or real credentials are needed. The inventory in `internal/portal/journeys_list_test.go` accounts for every journey. The lab still runs all 66, including the 11 that need live services or controller behaviour.
+
+To run the CI suite locally with a Chromium-based browser already installed, start at the repository root and set `JOURNEYS_BROWSER` to the browser executable.
+
+```sh
+(cd test/workflows && PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci --ignore-scripts --no-audit --no-fund)
+JOURNEYS_BROWSER=/usr/bin/google-chrome make journeys
+```
+
+The target prints the report directory. A missing report, a skipped journey or a failed check fails the run. On failure, GitHub keeps reports and screenshots for seven days in the `journey-failures` artifact. Use the journey ID and failing step to reproduce the problem locally.
+
+**Journeys written** (66; one module per group in `test/workflows/journeys`; a journey is `{ id, persona, needs, run }`, `needs` names the fixtures it reads; `skip` (unused now) would end a journey as skipped with its reason; `isolated` gives it a browser context of its own). The IDs of section 2 they cover:
 
 | Module | Journeys (catalogue IDs) |
 |---|---|
