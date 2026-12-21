@@ -40,11 +40,11 @@ func TestAdminPast(t *testing.T) {
 	if got := fmt.Sprint(tableHeaders(body)); got != fmt.Sprint([][]string{{"Namespace / name", "Team", "Pool and slice", "From", "To", "Ended", "Duration"}}) {
 		t.Errorf("headers %s", got)
 	}
-	// The record carries no reason: the row says where to ask.
-	containsAll(t, "the page", body, "Showing 4 of 4", `<td>Reclaimed <span class="muted">by an administrator; the reason was in the reclaim event, and events expire</span></td>`, "<td>5 h</td>", "<td>Released</td>",
+	// The record carries no reason: the row identifies the expiring event.
+	containsAll(t, "the page", body, "Showing 4 of 4", `<td>Reclaimed <span class="muted">by an administrator. The reclaim event recorded the reason. Events expire.</span></td>`, "<td>5 h</td>", "<td>Released</td>",
 		`<input type="text" id="past-namespace" name="namespace" list="past-namespaces"`, `<datalist id="past-namespaces">`,
 		`<time datetime="2026-01-12T05:00:00Z"`, `<option value="2024-12">`, `<a href="/admin" aria-current="page" class="pf-v6-c-nav__link pf-m-current">`,
-		"13 months")
+		"Retention / 13 months.", "The team filter uses the team billed at the end.")
 	if got := strings.Join(pastNames(body), ","); got != "res-r1,res-b2,res-a1,res-b1" {
 		t.Errorf("rows %s, want newest end first", got)
 	}

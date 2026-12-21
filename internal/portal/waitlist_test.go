@@ -131,7 +131,7 @@ func TestAdminShowsWaiting(t *testing.T) {
 	ga := waitingAssignment(s, "queued-up", 2, 3)
 	v := s.srv.assignmentView(ga, true, reservation.Timed{}, s.clk.Now(), nil)
 	word, why := adminProblem(ga, &v)
-	if want := "Position 2 in the waiting list of its pool and size (best effort)."; word != "" || why != want {
+	if want := "Estimated place in line / 2 / This pool and size"; word != "" || why != want {
 		t.Errorf("adminProblem = %q, %q; want no chip word, %q", word, why, want)
 	}
 	s.kube.put(ga)

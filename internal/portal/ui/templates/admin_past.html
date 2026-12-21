@@ -10,8 +10,8 @@
     <h2>Past reservations</h2>
     <span class="muted">Showing {{len .Rows}} of {{.Matching}}</span>
   </div>
-  <p class="muted">The reservations with a billing record in {{.Month}} (UTC) that have ended, newest end first. The records are kept {{.RetentionMonths}} months (the billing retention), and only a reservation that held a GPU has one. <a href="/admin">Back to the reservations</a>; every interval of the month: <a href="/admin/usage?month={{.Month}}">Billing</a>. The team is the one billed when the reservation ended, and the team filter matches it.</p>
-  {{if gt .Matching (len .Rows)}}<div class="alert alert-warning" role="status">The table shows the first {{.TableCap}} reservations: filter to see the others.</div>{{end}}
+  <p class="muted">Ended reservations with a billing record in {{.Month}} UTC. Latest end first. Only reservations that held a GPU have records. Retention / {{.RetentionMonths}} months. The team filter uses the team billed at the end. <a href="/admin">Back to Reservations</a> / <a href="/admin/usage?month={{.Month}}">Billing for all intervals</a></p>
+  {{if gt .Matching (len .Rows)}}<div class="alert alert-warning" role="status">First {{.TableCap}} reservations. Filter to see others.</div>{{end}}
   <form method="get" action="/admin/past" class="filters">
     <span class="filter"><label for="past-month">Month</label>
     <select id="past-month" name="month">{{range .Months}}<option value="{{.}}"{{if eq . $p.Month}} selected{{end}}>{{.}}</option>{{end}}</select></span>
@@ -30,7 +30,7 @@
     <thead><tr><th scope="col">Namespace / name</th><th scope="col">Team</th><th scope="col">Pool and slice</th><th scope="col" class="pf-v6-c-table__sort{{if $p.SortState "from"}} pf-m-selected{{end}}"{{with $p.SortState "from"}} aria-sort="{{.}}"{{end}}><a class="pf-v6-c-table__button" href="{{$p.SortURL "from"}}"><span class="pf-v6-c-table__text">From</span><span class="pf-v6-c-table__sort-indicator" aria-hidden="true"></span></a></th><th scope="col">To</th><th scope="col">Ended</th><th scope="col">Duration</th></tr></thead>
     <tbody>
     {{range .Rows}}
-<tr><th scope="row"><span class="nowrap">{{.Namespace}}/{{.Name}}</span></th><td class="nowrap">{{.Team}}</td><td class="nowrap">{{.PoolSize}}</td><td>{{template "localtime" .From}}</td><td>{{template "localtime" .To}}</td><td>{{if eq .Ended "Reclaimed"}}Reclaimed <span class="muted">by an administrator; the reason was in the reclaim event, and events expire</span>{{else}}{{.Ended}}{{end}}</td><td>{{.Duration}}</td></tr>
+<tr><th scope="row"><span class="nowrap">{{.Namespace}}/{{.Name}}</span></th><td class="nowrap">{{.Team}}</td><td class="nowrap">{{.PoolSize}}</td><td>{{template "localtime" .From}}</td><td>{{template "localtime" .To}}</td><td>{{if eq .Ended "Reclaimed"}}Reclaimed <span class="muted">by an administrator. The reclaim event recorded the reason. Events expire.</span>{{else}}{{.Ended}}{{end}}</td><td>{{.Duration}}</td></tr>
     {{else}}
       <tr><td colspan="7" class="muted">No reservation matches the filters.</td></tr>
     {{end}}

@@ -33,10 +33,10 @@ func TestAdminHomeNeverSaysNothingWhenASourceIsUnreadable(t *testing.T) {
 			s.invr.mu.Lock()
 			s.invr.poolsErr = errors.New("etcd is down")
 			s.invr.mu.Unlock()
-		}, "The pools' settings cannot be read now"},
+		}, "Pool settings unavailable. Some pool checks may be incomplete."},
 		{"approvals count unread", func(s testServer) {
 			s.failList(&v1alpha1.GPUReservationList{}, errors.New("the API is down"))
-		}, "The Lifetime requests waiting cannot be counted now"},
+		}, "Lifetime request count unavailable."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -147,7 +147,7 @@ func TestAdminHomeListsWhatNeedsAction(t *testing.T) {
 	}
 	words, links := homeRows(body)
 	wantWords := []string{
-		"1 Lifetime request waiting for a decision Review requests",
+		"1 Lifetime request awaiting a decision Review requests",
 		"1 Full pool with a waiting list",
 		"1 Unhealthy card",
 	}
