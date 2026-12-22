@@ -42,6 +42,9 @@ type clockAPI struct {
 	// noRecords: the billing records cannot be written. noNamespace and
 	// noPool: these cannot be read.
 	noRecords, noNamespace, noPool bool
+	// stop: the controller stops right after its next status write. stopped:
+	// it did, and writes nothing more in this step.
+	stop, stopped bool
 }
 
 func (a *clockAPI) stamp(o client.Object, manager, subresource, fields string) {
@@ -93,7 +96,7 @@ func (a *clockAPI) Create(ctx context.Context, obj client.Object, _ ...client.Cr
 }
 
 func (a *clockAPI) Update(_ context.Context, obj client.Object, _ ...client.UpdateOption) error {
-	if a.noRecords {
+	if a.noRecords || a.stopped {
 		return errors.New("injected store failure")
 	}
 	o, ok := obj.(*v1alpha1.GPUUsageRecord)
@@ -120,12 +123,16 @@ type clockAPIStatus struct {
 }
 
 func (s clockAPIStatus) Patch(_ context.Context, obj client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
+	if s.a.stopped {
+		return errors.New("the controller stopped")
+	}
 	o, ok := obj.(*v1alpha1.GPUReservation)
 	if !ok || o.ResourceVersion != s.a.ga.ResourceVersion {
 		return apierrors.NewConflict(schema.GroupResource{}, obj.GetName(), errors.New("changed"))
 	}
 	s.a.stamp(o, "controller", "status", `{"f:status":{}}`)
 	s.a.ga = o.DeepCopy()
+	s.a.stop, s.a.stopped = false, s.a.stop
 	return nil
 }
 
@@ -191,9 +198,13 @@ func (p *billedPath) step(phase int, d time.Duration, change func(ga *v1alpha1.G
 		ctx := context.Background()
 		r := *p.r
 		buf := &eventBuffer{target: p.r.recorder}
-		r.events, r.began = buf, time.Now()
+		r.events = buf
+		defer func() { p.api.stopped = false }()
 		ga := p.api.ga.DeepCopy()
 		ga.ManagedFields = nil // as the cache
+		if err := r.dateHolds(ctx, ga); err != nil {
+			p.t.Fatal(err)
+		}
 		orig := ga.DeepCopy()
 		r.trimPending(ctx, ga)
 		if change != nil {
@@ -274,6 +285,10 @@ func (p *billedPath) end(phase int, d time.Duration) {
 	p.run(phase, func() {
 		ctx := context.Background()
 		ga := p.api.ga.DeepCopy()
+		ga.ManagedFields = nil
+		if err := p.r.dateHolds(ctx, ga); err != nil {
+			p.t.Fatal(err)
+		}
 		p.r.trimPending(ctx, ga)
 		if err := p.r.endBilling(ctx, ga); err != nil {
 			p.t.Fatal(err)
@@ -439,6 +454,34 @@ var paths = []struct {
 		p.release(after, 6*time.Hour)
 		p.end(after, 100*time.Hour)
 	}},
+	{"unhealthy card in the second it was given", func(p *billedPath) {
+		p.give(atStart, 0)
+		p.health(atStart, 0, "memoryErrors", cardWhole, true)
+		p.release(atEnd, 8*time.Hour)
+		p.end(after, time.Minute)
+	}},
+	{"unhealthy and well again in the second it was given", func(p *billedPath) {
+		p.give(atStart, 0)
+		p.health(atStart, 0, "memoryErrors", cardWhole, true)
+		p.health(atStart, 0, "", cardWhole, true)
+		p.release(atEnd, 8*time.Hour)
+		p.end(after, time.Minute)
+	}},
+	{"well again and unhealthy in one second", func(p *billedPath) {
+		p.give(atStart, 0)
+		p.health(atStart, time.Hour, "memoryErrors", cardWhole, true)
+		p.health(atStart, time.Hour, "", cardWhole, true)
+		p.health(atStart, 0, "memoryErrors", cardWhole, true)
+		p.release(atEnd, 8*time.Hour)
+		p.end(after, time.Minute)
+	}},
+	{"new price in the second of the start and of the end", func(p *billedPath) {
+		p.give(atStart, 0)
+		p.price(atStart, 0)
+		p.price(atEnd, 2*time.Hour)
+		p.release(atEnd, 0)
+		p.end(after, time.Minute)
+	}},
 	{"new price, GPU lost, given again", func(p *billedPath) {
 		p.give(atStart, 0)
 		p.price(atEnd, 2*time.Hour)
@@ -540,6 +583,42 @@ var paths = []struct {
 		p.release(after, 9*time.Hour)
 		p.end(after, time.Minute)
 	}},
+	{"stopped as the GPU was given, to a claim that had waited", func(p *billedPath) {
+		p.waited, p.api.stop = 20*time.Hour, true
+		p.give(atStart, 0)
+		p.step(atEnd, time.Hour, nil)
+		p.release(atEnd, time.Hour)
+		p.end(after, time.Minute)
+	}},
+	{"stopped as the card was well again", func(p *billedPath) {
+		p.give(atStart, 0)
+		p.health(atStart, 2*time.Hour, "memoryErrors", cardWhole, true)
+		p.api.stop = true
+		p.health(atEnd, 5*time.Hour, "", cardWhole, true)
+		p.release(after, 4*time.Hour)
+		p.end(after, time.Minute)
+	}},
+	{"stopped as the GPU was lost, for 9 hours", func(p *billedPath) {
+		p.give(atStart, 0)
+		p.api.stop = true
+		p.lose(atEnd, 2*time.Hour)
+		p.give(after, 9*time.Hour)
+		p.release(after, 9*time.Hour)
+		p.end(after, time.Minute)
+	}},
+	{"stopped at the release, for 9 hours", func(p *billedPath) {
+		p.give(atStart, 0)
+		p.api.stop = true
+		p.release(atEnd, 2*time.Hour)
+		p.end(after, 9*time.Hour)
+	}},
+	{"stopped as the card failed, for 9 hours", func(p *billedPath) {
+		p.give(atStart, 0)
+		p.api.stop = true
+		p.health(atEnd, 2*time.Hour, "memoryErrors", cardWhole, true)
+		p.release(after, 9*time.Hour)
+		p.end(after, time.Minute)
+	}},
 	{"the list of ended holds full", func(p *billedPath) {
 		p.give(atStart, 0)
 		p.step(atEnd, 2*time.Hour, func(ga *v1alpha1.GPUReservation) {
@@ -581,6 +660,13 @@ var clocks = []struct {
 	{"3 hours behind from the end", [3]time.Duration{0, -3 * time.Hour, -3 * time.Hour}},
 	{"1 hour behind at the end, then right", [3]time.Duration{0, -time.Hour, 0}},
 	{"3 hours behind at the start, then right", [3]time.Duration{-3 * time.Hour, 0, 0}},
+	// Set back by exactly what had passed: two times fall in the same second.
+	{"the end in the second of the start", [3]time.Duration{0, -2 * time.Hour, 0}},
+	{"the end in the second of the start, the clock stays", [3]time.Duration{0, -2 * time.Hour, -2 * time.Hour}},
+	{"the next start in the second of the last end", [3]time.Duration{0, 0, -20 * time.Minute}},
+	{"the recovery in the second of the pause", [3]time.Duration{0, 0, -5 * time.Hour}},
+	{"the recovery in the second of the start", [3]time.Duration{0, 0, -7 * time.Hour}},
+	{"the start in the second of a claim that waited", [3]time.Duration{-20 * time.Hour, 0, 0}},
 	{"40 days ahead at the end, then right", [3]time.Duration{0, 960 * time.Hour, 0}},
 	{"40 days behind at the end, then right", [3]time.Duration{0, -960 * time.Hour, 0}},
 }
@@ -588,7 +674,7 @@ var clocks = []struct {
 // silentlyMissing is in how many of the cases too few hours are charged and
 // nothing says so (the guide does): the clock went back during a hold, by less
 // than the hold lasted. Too few, never too many.
-const silentlyMissing = 48
+const silentlyMissing = 127
 
 // TestBilledPaths: each way a billed hour begins and ends, with each wrong
 // clock, through the controller's own steps. Never more is charged than was
@@ -643,7 +729,7 @@ func TestBilledPaths(t *testing.T) {
 					}
 				}
 				margin := float64(2*len(p.held)) / 12
-				small := clock.off[atEnd].Abs() < 5*time.Minute && clock.off[atStart].Abs() < 5*time.Minute
+				small := !slices.ContainsFunc(clock.off[:], func(d time.Duration) bool { return d.Abs() >= 5*time.Minute })
 				silent := charged < held-margin && !flagged && !p.warned()
 				switch {
 				case small && (math.Abs(charged-held) > 0.001 || flagged):
