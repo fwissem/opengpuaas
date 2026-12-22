@@ -87,6 +87,19 @@ spec:
                   Coarse is the last 14 days (336 slots) by the hour, each the roll-up
                   of the fine slots of its hour.
                 properties:
+                  eccUncorrected:
+                    description: |-
+                      ECCUncorrected is the number of uncorrected (double-bit) ECC errors
+                      the card's counter gained in the slot, 9999 for more. No reading when
+                      the monitoring does not collect the counter. Cards only.
+                    items:
+                      format: int32
+                      maximum: 9999
+                      minimum: -1
+                      type: integer
+                    maxItems: 336
+                    type: array
+                    x-kubernetes-list-type: atomic
                   end:
                     description: End is the start of the newest slot, UTC, a multiple
                       of the step.
@@ -157,6 +170,21 @@ spec:
                     maxItems: 336
                     type: array
                     x-kubernetes-list-type: atomic
+                  xidCode:
+                    description: |-
+                      XidCode is the last Xid error code read for the card in the slot: a
+                      code, not a count. It stays while the monitoring keeps reporting it, so
+                      equal codes in a row are one report. 0 means the monitoring reports no
+                      error, and never replaces a code read before it in the slot; a card
+                      without any Xid has 0 or no reading, as its exporter does. Cards only.
+                    items:
+                      format: int32
+                      maximum: 9999
+                      minimum: -1
+                      type: integer
+                    maxItems: 336
+                    type: array
+                    x-kubernetes-list-type: atomic
                 required:
                 - end
                 - memoryMiB
@@ -168,10 +196,25 @@ spec:
                   rule: size(self.utilizationPercent) == size(self.memoryMiB) && (!has(self.powerWatts)
                     || size(self.powerWatts) == size(self.memoryMiB)) && (!has(self.temperatureCelsius)
                     || size(self.temperatureCelsius) == size(self.memoryMiB)) && (!has(self.state)
-                    || size(self.state) == size(self.memoryMiB))
+                    || size(self.state) == size(self.memoryMiB)) && (!has(self.xidCode)
+                    || size(self.xidCode) == size(self.memoryMiB)) && (!has(self.eccUncorrected)
+                    || size(self.eccUncorrected) == size(self.memoryMiB))
               fine:
                 description: Fine is the last 24 hours (288 slots) at the fine step.
                 properties:
+                  eccUncorrected:
+                    description: |-
+                      ECCUncorrected is the number of uncorrected (double-bit) ECC errors
+                      the card's counter gained in the slot, 9999 for more. No reading when
+                      the monitoring does not collect the counter. Cards only.
+                    items:
+                      format: int32
+                      maximum: 9999
+                      minimum: -1
+                      type: integer
+                    maxItems: 336
+                    type: array
+                    x-kubernetes-list-type: atomic
                   end:
                     description: End is the start of the newest slot, UTC, a multiple
                       of the step.
@@ -242,6 +285,21 @@ spec:
                     maxItems: 336
                     type: array
                     x-kubernetes-list-type: atomic
+                  xidCode:
+                    description: |-
+                      XidCode is the last Xid error code read for the card in the slot: a
+                      code, not a count. It stays while the monitoring keeps reporting it, so
+                      equal codes in a row are one report. 0 means the monitoring reports no
+                      error, and never replaces a code read before it in the slot; a card
+                      without any Xid has 0 or no reading, as its exporter does. Cards only.
+                    items:
+                      format: int32
+                      maximum: 9999
+                      minimum: -1
+                      type: integer
+                    maxItems: 336
+                    type: array
+                    x-kubernetes-list-type: atomic
                 required:
                 - end
                 - memoryMiB
@@ -253,7 +311,9 @@ spec:
                   rule: size(self.utilizationPercent) == size(self.memoryMiB) && (!has(self.powerWatts)
                     || size(self.powerWatts) == size(self.memoryMiB)) && (!has(self.temperatureCelsius)
                     || size(self.temperatureCelsius) == size(self.memoryMiB)) && (!has(self.state)
-                    || size(self.state) == size(self.memoryMiB))
+                    || size(self.state) == size(self.memoryMiB)) && (!has(self.xidCode)
+                    || size(self.xidCode) == size(self.memoryMiB)) && (!has(self.eccUncorrected)
+                    || size(self.eccUncorrected) == size(self.memoryMiB))
               pool:
                 description: Pool is the subject's pool.
                 maxLength: 253

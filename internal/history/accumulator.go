@@ -15,10 +15,13 @@ const MaxPending = 2
 
 // Sample is what one poll read for a subject over its window: memory in
 // MiB, utilisation in percent, power in watts and temperature in degrees
-// Celsius (NaN: none), and a card's state (NoReading: none).
+// Celsius (NaN: none), and a card's state (NoReading: none). XidCode is the
+// card's last Xid code at the end of the window and ECCUncorrected the
+// uncorrected ECC errors new in it (NaN: none).
 type Sample struct {
 	MemoryMiB, Utilization, Power, Temperature float64
 	State                                      int32
+	XidCode, ECCUncorrected                    float64
 }
 
 // Closed is a slot that ended, with its point.
@@ -49,7 +52,9 @@ func NewAccumulator[K comparable](step, maxSpan time.Duration) *Accumulator[K] {
 // Add folds a sample covering the window before now into each slot it
 // overlaps, weighted by the time it covers there. A slot that ended before
 // a later one is touched is closed. A sample older than the key's open slot
-// is ignored. It returns the points dropped by the bound.
+// is ignored. The errors go to the last slot alone, the one the poll was made
+// in: they are read at the poll, and must not count twice. It returns the
+// points dropped by the bound.
 func (a *Accumulator[K]) Add(k K, now time.Time, window time.Duration, s Sample) int {
 	now = now.UTC()
 	from := now.Add(-window)
@@ -74,10 +79,13 @@ func (a *Accumulator[K]) Add(k K, now time.Time, window time.Duration, s Sample)
 			cur = nil
 		}
 		if cur == nil {
-			cur = &slotSum{slot: slot, state: none}
+			cur = &slotSum{slot: slot, state: none, xid: none, ecc: none}
 			a.open[k] = cur
 		}
 		cur.add(s, secs)
+		if !slot.Add(a.step).Before(now) {
+			cur.addErrors(s)
+		}
 	}
 	return dropped
 }
@@ -138,14 +146,15 @@ func (a *Accumulator[K]) Requeue(k K, pts []Closed) int {
 }
 
 // slotSum is one open slot: the highest memory and temperature, the
-// time-weighted sums of utilisation and power, every state seen.
+// time-weighted sums of utilisation and power, every state seen, the last Xid
+// code and the sum of the ECC errors.
 type slotSum struct {
 	slot             time.Time
 	mem, temp        float64
 	memOK, tempOK    bool
 	util, utilSecs   float64
 	power, powerSecs float64
-	state            int32
+	state, xid, ecc  int32
 }
 
 func (s *slotSum) add(x Sample, secs float64) {
@@ -167,6 +176,40 @@ func (s *slotSum) add(x Sample, secs float64) {
 	}
 }
 
+func (s *slotSum) addErrors(x Sample) {
+	switch {
+	case x.XidCode > float64(v1alpha1.MaxHistoryXidCode):
+		s.xid = none // a code the CRD cannot hold is no reading, never another code
+	case x.XidCode >= 0: // false for NaN
+		s.xid = lastXid(s.xid, int32(x.XidCode))
+	}
+	if x.ECCUncorrected >= 0 {
+		s.ecc = sumErrors(s.ecc, clamp(x.ECCUncorrected, v1alpha1.MaxHistoryECCErrors))
+	}
+}
+
+// lastXid is the Xid code kept after the code before, then next: next, unless
+// it is no reading or a 0 after a code. 0 is "no error": some exporters give
+// it from the start and after a restart, where others give no series, and it
+// must not erase the error seen before it.
+func lastXid(before, next int32) int32 {
+	if next > 0 || before == none {
+		return next
+	}
+	return before
+}
+
+// sumErrors adds two error counts, at most the bound; no reading adds none.
+func sumErrors(a, b int32) int32 {
+	switch {
+	case a == none:
+		return b
+	case b == none:
+		return a
+	}
+	return min(a+b, v1alpha1.MaxHistoryECCErrors)
+}
+
 func (s *slotSum) point() Point {
 	p := NoPoint
 	if s.memOK {
@@ -181,7 +224,7 @@ func (s *slotSum) point() Point {
 	if s.tempOK {
 		p.Temperature = clamp(s.temp, v1alpha1.MaxHistoryTemperature)
 	}
-	p.State = s.state
+	p.State, p.XidCode, p.ECCUncorrected = s.state, s.xid, s.ecc
 	return p
 }
 

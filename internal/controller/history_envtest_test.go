@@ -189,7 +189,58 @@ func TestForgetAbsentCardKeepsMovedCard(t *testing.T) {
 }
 
 func memSample(mib float64) history.Sample {
-	return history.Sample{MemoryMiB: mib, Utilization: 35, Power: math.NaN(), Temperature: math.NaN(), State: v1alpha1.NoReading}
+	return history.Sample{MemoryMiB: mib, Utilization: 35, Power: math.NaN(), Temperature: math.NaN(), State: v1alpha1.NoReading,
+		XidCode: math.NaN(), ECCUncorrected: math.NaN()}
+}
+
+// TestCardHistoryErrorsStored: the controller adds the Xid code and the ECC
+// errors to a full card history stored before the arrays existed: its past is
+// kept, the new arrays start with the first reading, both rings stay bounded,
+// and the CRD and the write policy accept the write.
+func TestCardHistoryErrorsStored(t *testing.T) {
+	ctx := testCtx(t)
+	hour := time.Now().UTC().Truncate(time.Hour).Add(-2 * time.Hour)
+	now := hour
+	w := testWriter(t, testPools, &now)
+	// A pool the suite's controller does not list: its writer never touches
+	// this history.
+	k := cardKey{Name: CardHistoryName(historyTestPool, "errors-"+randomSuffix(t)), Pool: historyTestPool, ID: "errors", Node: "node-a"}
+	old := cardHistory(policyParamsKey.Namespace, "")
+	// The same subject, pool included: another one's history is started again.
+	old.Name, old.Spec.Card.ID, old.Spec.Pool = k.Name, k.ID, k.Pool
+	old.Spec.Fine = historySeries(v1alpha1.HistoryFinePoints, v1alpha1.HistoryFineStep)
+	old.Spec.Coarse = historySeries(v1alpha1.HistoryCoarsePoints, v1alpha1.HistoryCoarseStep)
+	old.Spec.Fine.End, old.Spec.Coarse.End = metav1.NewTime(hour.Add(-v1alpha1.HistoryFineStep)), metav1.NewTime(hour.Add(-time.Hour))
+	if err := adminClient.Create(ctx, old); err != nil {
+		t.Fatalf("a history without the arrays is refused: %v", err)
+	}
+	t.Cleanup(func() { _ = adminClient.Delete(testCtx(t), old) })
+	var pts []history.Closed
+	for i := range 12 {
+		p := history.Point{MemoryMiB: 5, Utilization: 5, Power: -1, Temperature: -1, State: 0, XidCode: -1, ECCUncorrected: 0}
+		if i == 11 {
+			p.XidCode, p.ECCUncorrected = 79, 2
+		}
+		pts = append(pts, history.Closed{Slot: hour.Add(time.Duration(i) * v1alpha1.HistoryFineStep), Point: p})
+	}
+	if !w.writeCard(ctx, k, pts) {
+		t.Fatal("the controller could not write the card's history")
+	}
+	h := getHistory(t, client.ObjectKeyFromObject(old))
+	f, c := h.Spec.Fine, h.Spec.Coarse
+	if len(f.XidCode) != v1alpha1.HistoryFinePoints || len(f.ECCUncorrected) != v1alpha1.HistoryFinePoints ||
+		len(c.XidCode) != v1alpha1.HistoryCoarsePoints || len(c.ECCUncorrected) != v1alpha1.HistoryCoarsePoints {
+		t.Fatalf("lengths %d %d %d %d, want full bounded rings", len(f.XidCode), len(f.ECCUncorrected), len(c.XidCode), len(c.ECCUncorrected))
+	}
+	if !slices.Equal(f.XidCode[285:], []int32{-1, -1, 79}) || !slices.Equal(f.ECCUncorrected[274:278], []int32{-1, -1, 0, 0}) || f.ECCUncorrected[287] != 2 {
+		t.Errorf("fine xid %v ecc %v", f.XidCode[270:], f.ECCUncorrected[270:])
+	}
+	if !slices.Equal(c.XidCode[334:], []int32{-1, 79}) || !slices.Equal(c.ECCUncorrected[334:], []int32{-1, 2}) {
+		t.Errorf("coarse xid %v ecc %v, want 79 and 2 in the last hour only", c.XidCode[330:], c.ECCUncorrected[330:])
+	}
+	if f.MemoryMiB[0] != 1 || f.MemoryMiB[275] != 1 || f.MemoryMiB[276] != 5 || c.MemoryMiB[334] != 1 {
+		t.Error("the past of the old history changed")
+	}
 }
 
 func getHistory(t *testing.T, key client.ObjectKey) *v1alpha1.GPUUsageHistory {
