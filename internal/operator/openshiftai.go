@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -228,8 +229,8 @@ func WebhookRestriction(id Identity, config *unstructured.Unstructured) ([]*unst
 // absence, version or schemas must never hold the application (M7 of the
 // design's review).
 //
-// On, once the application is ready: the fence of the operator's own right;
-// the policies and their type check; the helper; the webhook, once the helper
+// On or off: the fence of the operator's own right. On, once the application
+// is ready: the policies and their type check; the helper; the webhook, once the helper
 // runs; and the policies' bindings last, so that a helper that never starts
 // refuses nobody's workload. OpenShift AI missing or too
 // old, or a policy that does not type-check, removes the option: bound, such
@@ -270,36 +271,19 @@ func (r *Reconciler) openShiftAI(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s
 		}
 		return report(metav1.ConditionFalse, reason, msg+"; nothing of the option is installed", nil)
 	}
-
-	if !s.OpenShiftAI {
-		if r.openShiftAIRemoved && meta.FindStatusCondition(cr.Status.Conditions, typ) == nil {
-			return res
-		}
-		if err := r.removeOpenShiftAI(ctx, s); err != nil {
-			return report(metav1.ConditionFalse, "RemoveFailed", "the option is off, but its objects could not all be removed", err)
-		}
-		meta.RemoveStatusCondition(&cr.Status.Conditions, typ)
-		r.openShiftAIRemoved = true
-		return res
+	unexpected := func(foreign []string) ctrl.Result {
+		return report(metav1.ConditionFalse, "UnexpectedObjects", "these objects have the option's names and were not made by the operator (label "+ManagedByLabel+"): "+
+			strings.Join(foreign, ", ")+": delete them, or turn the option off", nil)
 	}
-	r.openShiftAIRemoved = false
-	if !meta.IsStatusConditionTrue(cr.Status.Conditions, ConditionReady) {
-		// What an earlier pass installed stays as it is, its condition too.
-		if meta.FindStatusCondition(cr.Status.Conditions, typ) == nil {
-			return report(metav1.ConditionFalse, "WaitingForApplication", "the option is installed once the application is ready", nil)
+	apply := func(objs ...*unstructured.Unstructured) error {
+		for _, u := range objs {
+			if err := r.Kube.Apply(ctx, u); err != nil {
+				return fmt.Errorf("%s %s: %w", u.GetKind(), u.GetName(), err)
+			}
 		}
-		return res
+		return nil
 	}
 
-	found, reason, msg, err := r.findOpenShiftAI(ctx)
-	if err != nil {
-		return report(metav1.ConditionUnknown, "DetectionFailed", "cannot tell whether OpenShift AI is installed, so the option is left as it is", err)
-	}
-	if reason != "" {
-		return removed(reason, msg)
-	}
-
-	s.OpenShiftAI = true
 	objs, err := openShiftAIObjects(s)
 	if err != nil {
 		return failed("cannot render the option", err)
@@ -325,25 +309,72 @@ func (r *Reconciler) openShiftAI(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s
 	if err != nil {
 		return failed("cannot render the fence of the operator's webhook right", err)
 	}
-	foreign, err := r.foreignObjects(ctx, slices.Concat(fence, objs, typeCheckCopies(policies)))
+	// The fence on every pass, the option on or off: the operator holds the
+	// right it narrows at all times.
+	foreign, err := r.foreignObjects(ctx, fence)
+	if err == nil && len(foreign) == 0 {
+		err = apply(fence...)
+	}
+
+	if !s.OpenShiftAI {
+		if err == nil && len(foreign) == 0 && r.openShiftAIRemoved && meta.FindStatusCondition(cr.Status.Conditions, typ) == nil {
+			return res
+		}
+		fenceErr := err // the removal does not wait for the fence
+		if err := r.removeOpenShiftAI(ctx, s); err != nil {
+			return report(metav1.ConditionFalse, "RemoveFailed", "the option is off, but its objects could not all be removed", err)
+		}
+		left := &unstructured.Unstructured{}
+		left.SetGroupVersionKind(webhook.GroupVersionKind())
+		if err := r.Kube.Get(ctx, client.ObjectKeyFromObject(webhook), left); err == nil && webhookNamespace(left) == s.Namespace {
+			return report(metav1.ConditionFalse, "WebhookLeft", "the option is off, but the webhook configuration "+webhook.GetName()+" calls "+s.Namespace+
+				" and does not carry the operator's label ("+ManagedByLabel+"), so it was not deleted: check who made it, then delete it", nil)
+		} else if err != nil && !apierrors.IsNotFound(err) {
+			return failed("cannot read the webhook configuration", err)
+		}
+		if fenceErr != nil {
+			return failed("the fence of the operator's webhook right is not applied", fenceErr)
+		}
+		if len(foreign) > 0 {
+			return unexpected(foreign)
+		}
+		meta.RemoveStatusCondition(&cr.Status.Conditions, typ)
+		r.openShiftAIRemoved = true
+		return res
+	}
+	r.openShiftAIRemoved = false
+	if err != nil {
+		return failed("the fence of the operator's webhook right is not applied", err)
+	}
+	if len(foreign) > 0 {
+		return unexpected(foreign)
+	}
+	if !meta.IsStatusConditionTrue(cr.Status.Conditions, ConditionReady) {
+		// What an earlier pass installed stays as it is, its condition too.
+		if meta.FindStatusCondition(cr.Status.Conditions, typ) == nil {
+			return report(metav1.ConditionFalse, "WaitingForApplication", "the option is installed once the application is ready", nil)
+		}
+		return res
+	}
+
+	found, reason, msg, err := r.findOpenShiftAI(ctx)
+	if err != nil {
+		return report(metav1.ConditionUnknown, "DetectionFailed", "cannot tell whether OpenShift AI is installed, so the option is left as it is", err)
+	}
+	if reason != "" {
+		return removed(reason, msg)
+	}
+
+	foreign, err = r.foreignObjects(ctx, slices.Concat(objs, typeCheckCopies(policies)))
 	if err != nil {
 		return failed("cannot read what is installed", err)
 	}
 	if len(foreign) > 0 {
-		return report(metav1.ConditionFalse, "UnexpectedObjects", "these objects have the option's names and were not made by the operator (label "+ManagedByLabel+"): "+
-			strings.Join(foreign, ", ")+": delete them, or turn the option off", nil)
+		return unexpected(foreign)
 	}
 	changed, err := r.changedPolicies(ctx, policies)
 	if err != nil {
 		return failed("cannot read the policies", err)
-	}
-	apply := func(objs ...*unstructured.Unstructured) error {
-		for _, u := range objs {
-			if err := r.Kube.Apply(ctx, u); err != nil {
-				return fmt.Errorf("%s %s: %w", u.GetKind(), u.GetName(), err)
-			}
-		}
-		return nil
 	}
 	namesOf := func(objs []*unstructured.Unstructured) []string {
 		var names []string
@@ -351,9 +382,6 @@ func (r *Reconciler) openShiftAI(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s
 			names = append(names, u.GetName())
 		}
 		return names
-	}
-	if err := apply(fence...); err != nil {
-		return failed("the fence of the operator's webhook right is not applied", err)
 	}
 	// A bound policy is in force as soon as it is written: a new text is
 	// type-checked as a copy bound by nothing, the old text in force
@@ -407,6 +435,11 @@ func (r *Reconciler) openShiftAI(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s
 	var d appsv1.Deployment
 	if err := r.Kube.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: OpenShiftAIName}, &d); err != nil {
 		return failed("cannot read the helper's Deployment", err)
+	}
+	if slices.ContainsFunc(d.Status.Conditions, func(c appsv1.DeploymentCondition) bool {
+		return c.Type == appsv1.DeploymentProgressing && c.Status == corev1.ConditionFalse
+	}) {
+		return report(metav1.ConditionFalse, "HelperNotRunning", "the rollout of "+OpenShiftAIName+" does not go on: see its pods (oc -n "+s.Namespace+" describe deployment "+OpenShiftAIName+")", nil)
 	}
 	if !DeploymentRolledOut(&d) {
 		return report(metav1.ConditionFalse, "RollingOut", "waiting for the rollout of "+OpenShiftAIName+"; on a first install, a reservation's hardware profile gives no GPU until then", nil)
@@ -523,39 +556,72 @@ func (r *Reconciler) removeOpenShiftAI(ctx context.Context, s Settings) error {
 	return r.deleteLive(ctx, live)
 }
 
+// webhookNamespace is the namespace of the service a webhook configuration
+// calls first, "" for a URL.
+func webhookNamespace(u *unstructured.Unstructured) string {
+	hooks, _, _ := unstructured.NestedSlice(u.Object, "webhooks")
+	if len(hooks) == 0 {
+		return ""
+	}
+	h, _ := hooks[0].(map[string]any)
+	ns, _, _ := unstructured.NestedString(h, "clientConfig", "service", "namespace")
+	return ns
+}
+
+const dataScienceClusterGroup = "datasciencecluster.opendatahub.io"
+
+// Discovery asks the API server which kinds it serves now. The client's own
+// mapping keeps a kind it has seen once, also after OpenShift AI is gone.
+type Discovery interface {
+	ServerGroups() (*metav1.APIGroupList, error)
+	ServerResourcesForGroupVersion(groupVersion string) (*metav1.APIResourceList, error)
+}
+
 // findOpenShiftAI returns the version of the OpenShift AI of the cluster, or
 // why the option cannot serve it (reason and msg). An error means that it
 // could not be told. It asks the API server which kinds it serves, which
 // needs no right, and lists the DataScienceClusters, which carry the
 // version.
 func (r *Reconciler) findOpenShiftAI(ctx context.Context) (found, reason, msg string, err error) {
-	served := func(group, kind string, versions ...string) (schema.GroupVersionKind, bool, error) {
-		m, err := r.Client.RESTMapper().RESTMapping(schema.GroupKind{Group: group, Kind: kind}, versions...)
-		if meta.IsNoMatchError(err) {
-			return schema.GroupVersionKind{}, false, nil
+	served := func(gv, kind string) (bool, error) {
+		list, err := r.Discovery.ServerResourcesForGroupVersion(gv)
+		if apierrors.IsNotFound(err) {
+			return false, nil
 		}
 		if err != nil {
-			return schema.GroupVersionKind{}, false, err
+			return false, fmt.Errorf("ask for the kinds of %s: %w", gv, err)
 		}
-		return m.GroupVersionKind, true, nil
+		return slices.ContainsFunc(list.APIResources, func(a metav1.APIResource) bool { return a.Kind == kind }), nil
 	}
-	_, notebooks, err := served("kubeflow.org", "Notebook", "v1")
+	notebooks, err := served("kubeflow.org/v1", "Notebook")
 	if err != nil {
 		return "", "", "", err
 	}
-	_, servers, err := served("serving.kserve.io", "InferenceService", "v1beta1")
+	servers, err := served("serving.kserve.io/v1beta1", "InferenceService")
 	if err != nil {
 		return "", "", "", err
 	}
-	gvk, dsc, err := served("datasciencecluster.opendatahub.io", "DataScienceCluster")
+	groups, err := r.Discovery.ServerGroups()
 	if err != nil {
-		return "", "", "", err
+		return "", "", "", fmt.Errorf("ask for the API groups: %w", err)
+	}
+	var gv schema.GroupVersion
+	for _, g := range groups.Groups {
+		if g.Name == dataScienceClusterGroup {
+			gv = schema.GroupVersion{Group: g.Name, Version: g.PreferredVersion.Version}
+		}
+	}
+	dsc := false
+	if gv.Version != "" {
+		if dsc, err = served(gv.String(), "DataScienceCluster"); err != nil {
+			return "", "", "", err
+		}
 	}
 	if !dsc || (!notebooks && !servers) {
 		return "", ReasonOpenShiftAINotFound, "the cluster has no OpenShift AI with workbenches or model servers", nil
 	}
 	list := &unstructured.UnstructuredList{}
-	list.SetGroupVersionKind(gvk.GroupVersion().WithKind(gvk.Kind + "List"))
+	list.SetGroupVersionKind(gv.WithKind("DataScienceClusterList"))
 	if err := r.Kube.List(ctx, list); err != nil {
 		return "", "", "", fmt.Errorf("list the DataScienceClusters: %w", err)
 	}

@@ -42,6 +42,10 @@ func main() {
 	}
 }
 
+// drain leaves the cluster time to stop sending requests to a pod that ends;
+// with the requests' own end it fits helper.yaml's grace period.
+const drain = 5 * time.Second
+
 // run serves until ctx ends.
 func run(ctx context.Context, args []string, logs io.Writer, config func() (*rest.Config, error)) error {
 	flags := flag.NewFlagSet("attach", flag.ContinueOnError)
@@ -79,15 +83,17 @@ func run(ctx context.Context, args []string, logs io.Writer, config func() (*res
 		Webhook: attach.NewHandler(attach.FromCluster(reader, attach.ReadTimeout), log, registry),
 		Metrics: guard.Wrap(promhttp.HandlerFor(registry, promhttp.HandlerOpts{})),
 		Log:     log,
+		Drain:   drain,
 	})
 }
 
 // newReader returns an uncached client that knows GPUReservation alone: with
-// its mapping given, no request waits for the API server's discovery, and
-// with its own rate limit none waits behind the client's default of 5 a second.
+// its mapping given, no request waits for the API server's discovery. It has
+// no rate of its own: a request that waited for its turn there would hold a
+// slot of every team's, and the handler already bounds what runs at once.
 func newReader(cfg *rest.Config) (client.Reader, error) {
 	cfg = rest.CopyConfig(cfg)
-	cfg.QPS, cfg.Burst = 50, 100
+	cfg.QPS = -1
 	scheme := runtime.NewScheme()
 	if err := v1alpha1.AddToScheme(scheme); err != nil {
 		return nil, err

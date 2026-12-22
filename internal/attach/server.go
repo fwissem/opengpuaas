@@ -28,6 +28,9 @@ type Options struct {
 	CertDir          string
 	Webhook, Metrics http.Handler
 	Log              *slog.Logger
+	// Drain is how long the ports stay open once ctx has ended: the cluster
+	// still sends requests to a pod that stops until every node knows.
+	Drain time.Duration
 
 	// For the tests: how often the certificate is read again (10 s when 0),
 	// and the addresses once every port is open.
@@ -76,7 +79,7 @@ func Serve(ctx context.Context, o Options) error {
 
 	// A watcher that stops would leave the ports on a certificate that runs
 	// out: the program ends instead, and the restart loads the current one.
-	watchCtx, stopWatch := context.WithCancel(ctx)
+	watchCtx, stopWatch := context.WithCancel(context.WithoutCancel(ctx))
 	defer stopWatch()
 	ended := make(chan error, len(servers)+1)
 	go func() {
@@ -101,6 +104,11 @@ func Serve(ctx context.Context, o Options) error {
 	case err := <-ended:
 		errs = append(errs, err)
 	case <-ctx.Done():
+		select {
+		case err := <-ended:
+			errs = append(errs, err)
+		case <-time.After(o.Drain):
+		}
 	}
 	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
 	defer cancel()

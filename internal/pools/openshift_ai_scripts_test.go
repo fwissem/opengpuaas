@@ -63,10 +63,12 @@ func deletions(log string) []string {
 }
 
 // openShiftAIStub is fullRunStub with OpenShift AI: the kinds it serves
-// ($STUB_OA_KINDS) and the version its DataScienceCluster reports.
+// ($STUB_OA_KINDS), the version its DataScienceCluster reports, and the
+// objects with the option's names that are there ($STUB_LIVE).
 const openShiftAIStub = `case "$*" in
-"api-resources --api-group="*) for k in $STUB_OA_KINDS; do case "$k" in *".${2#--api-group=}") echo "$k" ;; esac; done; exit 0 ;;
+"api-resources --api-group="*) [ "$STUB_OA_KINDS" = unreadable ] && { echo 'error: You must be logged in to the server' >&2; exit 1; }; for k in $STUB_OA_KINDS; do case "$k" in *".${2#--api-group=}") echo "$k" ;; esac; done; exit 0 ;;
 "get datascienceclusters.datasciencecluster.opendatahub.io -o jsonpath="*) printf '%s' "$STUB_OA_VERSION"; exit 0 ;;
+*" get "*"-o go-template="*"part-of"*) printf '%s' "$STUB_LIVE"; exit 0 ;;
 esac
 ` + fullRunStub
 
@@ -96,18 +98,25 @@ func TestPreflightOpenShiftAI(t *testing.T) {
 	for name, c := range map[string]struct {
 		overlay, kinds, version string
 		want                    []string
+		live                    string
 	}{
-		"3.6":                    {"openshift-ai", both, "3.6.0", []string{found, agrees}},
-		"3.5, workbenches alone": {"openshift-ai", "notebooks.kubeflow.org", "3.5.2", []string{found, agrees}},
-		"3.10":                   {"openshift-ai", both, "3.10.0", []string{found, agrees}},
-		"4.0":                    {"openshift-ai", both, "4.0.0", []string{"PASS  OpenShift AI option: OpenShift AI 4.0.0"}},
-		"3.4":                    {"openshift-ai", both, "3.4.1", []string{old + "3.4.1"}},
-		"2.25":                   {"openshift-ai", both, "2.25.0", []string{old + "2.25.0"}},
-		"no OpenShift AI":        {"openshift-ai", "", "", []string{missing}},
-		"no version":             {"openshift-ai", both, "", []string{unread}},
-		"renamed, not replaced":  {"openshift-ai-renamed", both, "3.6.0", []string{wrong, "gpu-x", "example.com/squad"}},
-		"without its webhook":    {"openshift-ai-partial", both, "3.6.0", []string{"FAIL  OpenShift AI option: the overlay has only a part", "MutatingWebhookConfiguration/opengpuaas-openshift-ai"}},
-		"without the option":     {"", both, "3.6.0", nil},
+		"kinds unreadable":       {"openshift-ai", "unreadable", "3.6.0", []string{"FAIL  OpenShift AI option: the kinds the cluster serves cannot be read"}, ""},
+		"installed already":      {"openshift-ai", both, "3.6.0", []string{found, agrees}, liveOption(optionHook, "opengpuaas", "openshift-ai", "", "opengpuaas")},
+		"a name taken":           {"openshift-ai", both, "3.6.0", []string{"FAIL  OpenShift AI option: its names are taken", optionPolicy}, liveOption(optionPolicy, "", "", "", "")},
+		"the operator has it":    {"openshift-ai", both, "3.6.0", []string{"FAIL  OpenShift AI option: its names are taken", "the operator"}, liveOption(optionHook, "opengpuaas", "openshift-ai", "opengpuaas-operator", "opengpuaas")},
+		"another namespace's":    {"openshift-ai", both, "3.6.0", []string{"FAIL  OpenShift AI option: its names are taken", "gpu-y"}, liveOption(optionHook, "opengpuaas", "openshift-ai", "", "gpu-y")},
+		"off, somebody else's":   {"", both, "3.6.0", nil, liveOption(optionPolicy, "", "", "", "")},
+		"3.6":                    {"openshift-ai", both, "3.6.0", []string{found, agrees}, ""},
+		"3.5, workbenches alone": {"openshift-ai", "notebooks.kubeflow.org", "3.5.2", []string{found, agrees}, ""},
+		"3.10":                   {"openshift-ai", both, "3.10.0", []string{found, agrees}, ""},
+		"4.0":                    {"openshift-ai", both, "4.0.0", []string{"PASS  OpenShift AI option: OpenShift AI 4.0.0"}, ""},
+		"3.4":                    {"openshift-ai", both, "3.4.1", []string{old + "3.4.1"}, ""},
+		"2.25":                   {"openshift-ai", both, "2.25.0", []string{old + "2.25.0"}, ""},
+		"no OpenShift AI":        {"openshift-ai", "", "", []string{missing}, ""},
+		"no version":             {"openshift-ai", both, "", []string{unread}, ""},
+		"renamed, not replaced":  {"openshift-ai-renamed", both, "3.6.0", []string{wrong, "gpu-x", "example.com/squad"}, ""},
+		"without its webhook":    {"openshift-ai-partial", both, "3.6.0", []string{"FAIL  OpenShift AI option: the overlay has only a part", "MutatingWebhookConfiguration/opengpuaas-openshift-ai"}, ""},
+		"without the option":     {"", both, "3.6.0", nil, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -129,7 +138,7 @@ func TestPreflightOpenShiftAI(t *testing.T) {
 			cmd.Dir = dir
 			cmd.Env = append(os.Environ(), "LC_ALL=C", "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"),
 				"STUB_DIR="+filepath.ToSlash(dir), "STUB_KUSTOMIZE="+filepath.ToSlash(kustomize), "STUB_UNKNOWN=0",
-				"PREFLIGHT_MIG_SETTLE_SECONDS=0", "STUB_OA_KINDS="+c.kinds, "STUB_OA_VERSION="+c.version)
+				"PREFLIGHT_MIG_SETTLE_SECONDS=0", "STUB_OA_KINDS="+c.kinds, "STUB_OA_VERSION="+c.version, "STUB_LIVE="+c.live)
 			b, _ := cmd.CombinedOutput() // other checks fail against the stub by design
 			var lines []string
 			for line := range strings.SplitSeq(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n") {

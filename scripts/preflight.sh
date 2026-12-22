@@ -954,7 +954,9 @@ check_device_plugin() { # drivers: the pool drivers, comma-separated, empty for 
 #     looks at no namespace at all.
 #  c. the option is there whole: bindings without the webhook refuse every
 #     workload of a reservation, a webhook without its policies hides that a
-#     GPU was not attached.
+#     GPU was not attached;
+#  d. no object has one of the option's names but this install's own: an
+#     install would take it over (install.sh refuses it too).
 check_openshift_ai() {
   [ -n "$rendered" ] || return 0 # reported by check 5
   # shellcheck source=scripts/openshift-ai.sh
@@ -991,7 +993,18 @@ check_openshift_ai() {
   else
     pass "OpenShift AI option: its objects name the overlay's namespace and team label"
   fi
-  oa_kinds="$(oc api-resources --api-group=kubeflow.org -o name 2>/dev/null; oc api-resources --api-group=serving.kserve.io -o name 2>/dev/null)"
+  oa_ns="$(printf '%s\n' "$rendered" | awk '/^kind: Namespace$/ {k=1; next} k && /^  name:/ {print $2; exit}' | tr -d '\r')"
+  if ! oa_look "$oa_ns" 2>/dev/null; then
+    fail "OpenShift AI option: cannot read whether its names are free (are you logged in as a cluster administrator?)"
+  else
+    oa_names_taken="$(oa_taken "$oa_ns")"
+    [ -z "$oa_names_taken" ] || fail "OpenShift AI option: its names are taken: $oa_names_taken. An install would take these objects over: delete what is not needed, or remove deploy/components/openshift-ai from the overlay"
+  fi
+  # A question that fails is not "absent".
+  if ! oa_kinds="$(oc api-resources --api-group=kubeflow.org -o name 2>/dev/null && oc api-resources --api-group=serving.kserve.io -o name 2>/dev/null)"; then
+    fail "OpenShift AI option: the kinds the cluster serves cannot be read (oc api-resources): try again"
+    return 0
+  fi
   if ! printf '%s\n' "$oa_kinds" | tr -d '\r' | grep -Eq '^(notebooks\.kubeflow\.org|inferenceservices\.serving\.kserve\.io)$'; then
     fail "OpenShift AI option: the cluster has no OpenShift AI with workbenches or model servers: install it first, or remove deploy/components/openshift-ai from the overlay"
     return 0

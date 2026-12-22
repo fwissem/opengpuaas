@@ -117,6 +117,9 @@ spec:
         - --cert-dir=/etc/attach/tls
         command:
         - /usr/local/bin/attach
+        env:
+        - name: GOMEMLIMIT
+          value: 320MiB
         image: example.invalid/opengpuaas:latest
         imagePullPolicy: IfNotPresent
         livenessProbe:
@@ -162,7 +165,7 @@ spec:
           name: tls
           readOnly: true
       serviceAccountName: opengpuaas-openshift-ai
-      terminationGracePeriodSeconds: 10
+      terminationGracePeriodSeconds: 20
       volumes:
       - name: tls
         secret:

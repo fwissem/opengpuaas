@@ -67,6 +67,31 @@ oa_docs() {
 # shellcheck disable=SC2016 # a Go template, no shell variable
 oa_template='{{range .items}}{{.kind}}/{{.metadata.name}}|{{with .metadata.labels}}{{index . "app.kubernetes.io/part-of"}}|{{index . "app.kubernetes.io/component"}}|{{index . "app.kubernetes.io/managed-by"}}{{else}}||{{end}}|{{with .webhooks}}{{with (index . 0).clientConfig.service}}{{.namespace}}{{end}}{{end}}{{with .subjects}}{{(index . 0).namespace}}{{end}}{{"\n"}}{{end}}'
 
+# oa_look NAMESPACE: the live objects with the option's names into oa_live,
+# as oa_template prints them.
+oa_look() {
+  oa_args="$(printf '%s\n' "$oa_objects" | grep -v '^ServiceMonitor/')"
+  # shellcheck disable=SC2086 # a list of kind/name, split on purpose
+  oa_live="$(oc -n "$1" get $oa_args --ignore-not-found -o go-template="$oa_template")" ||
+    { echo "could not look for the objects of the OpenShift AI option" >&2; return 1; }
+  # Apart: a cluster without the monitoring stack does not know the kind.
+  oa_live="$oa_live
+$(oc -n "$1" get servicemonitors -l app.kubernetes.io/component=openshift-ai -o go-template="$oa_template" 2>/dev/null)"
+  oa_live="$(printf '%s\n' "$oa_live" | tr -d '\r' | grep -F '/' || true)"
+}
+
+# oa_taken NAMESPACE: after oa_look, the objects that an install of the
+# option in this namespace would take over: somebody else's, the operator's,
+# another namespace's. Nothing when the names are free or this install's own.
+oa_taken() {
+  printf '%s\n' "$oa_live" | awk -F'|' -v ns="$1" '
+    $1 == "" {next}
+    {serves = ($5 == "<no value>") ? "" : $5}
+    $4 == "opengpuaas-operator" {print $1 " (the operator installed it: OpenGPUaaS, spec.openshiftAI.enabled)"; next}
+    $2 != "opengpuaas" || $3 != "openshift-ai" {print $1 " (without the labels of the option)"; next}
+    serves != "" && serves != ns {print $1 " (of the install in the namespace " serves ")"}' | tr '\n' ';' | sed 's/;$//; s/;/; /g'
+}
+
 # oa_remove NAMESPACE: delete what an install of the option left, for an
 # overlay without it and for an uninstall. Only what is there, carries the
 # product's labels, is not the operator's, and serves this namespace; the
@@ -78,14 +103,7 @@ oa_template='{{range .items}}{{.kind}}/{{.metadata.name}}|{{with .metadata.label
 # before; the deletion is by name.
 oa_remove() {
   oa_ns="$1"
-  oa_args="$(printf '%s\n' "$oa_objects" | grep -v '^ServiceMonitor/')"
-  # shellcheck disable=SC2086 # a list of kind/name, split on purpose
-  oa_live="$(oc -n "$oa_ns" get $oa_args --ignore-not-found -o go-template="$oa_template")" ||
-    { echo "could not look for the objects of the OpenShift AI option" >&2; return 1; }
-  # Apart: a cluster without the monitoring stack does not know the kind.
-  oa_live="$oa_live
-$(oc -n "$oa_ns" get servicemonitors -l app.kubernetes.io/component=openshift-ai -o go-template="$oa_template" 2>/dev/null)"
-  oa_live="$(printf '%s\n' "$oa_live" | tr -d '\r' | grep -F '/' || true)"
+  oa_look "$oa_ns" || return 1
   [ -n "$oa_live" ] || { echo "The OpenShift AI option is not installed."; return 0; }
   oa_other="$(printf '%s\n' "$oa_live" | awk -F'|' -v ns="$oa_ns" '$2 == "opengpuaas" && $5 != "" && $5 != "<no value>" && $5 != ns {print $5; exit}')"
   if [ -n "$oa_other" ]; then

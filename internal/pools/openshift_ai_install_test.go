@@ -188,4 +188,17 @@ func TestInstallOpenShiftAI(t *testing.T) {
 	if r.code == 0 || len(r.applies) > 0 || !strings.Contains(r.stderr, optionHook) {
 		t.Errorf("a part of the option: exit %d, applied %v\n%s", r.code, r.applies, r.stderr)
 	}
+
+	// oc apply would take an object of the same name over: refused, also
+	// without the preflight, before anything is written.
+	for name, live := range map[string]string{
+		"somebody else's policy": liveOption(optionPolicy, "", "", "", ""),
+		"the operator's option":  liveOption(optionHook, "opengpuaas", "openshift-ai", "opengpuaas-operator", "opengpuaas"),
+		"another namespace's":    liveOption(optionHook, "opengpuaas", "openshift-ai", "", "gpu-y"),
+	} {
+		t.Setenv("STUB_LIVE", live)
+		if r := runInstall(t, optionStub, "--no-preflight", testOverlay(t, "openshift-ai")); r.code == 0 || len(r.applies) > 0 || !strings.Contains(r.stderr, "are taken") {
+			t.Errorf("%s: exit %d, applied %v\n%s", name, r.code, r.applies, r.stderr)
+		}
+	}
 }

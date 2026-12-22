@@ -224,11 +224,22 @@ func TestOpenShiftAIOption(t *testing.T) {
 	for _, name := range vendorCRDs {
 		crds = append(crds, crdObject(name))
 	}
+	// See the type check below.
+	var probes []*unstructured.Unstructured
+	for _, u := range option {
+		if u.GetKind() == "ValidatingAdmissionPolicy" {
+			p := u.DeepCopy()
+			p.SetName(u.GetName() + "-probe")
+			unstructured.RemoveNestedField(p.Object, "spec", "variables")
+			unstructured.RemoveNestedField(p.Object, "spec", "matchConditions")
+			probes = append(probes, p)
+		}
+	}
 	leftover := false
-	for _, u := range slices.Concat(crds, option, []*unstructured.Unstructured{crdObject("datascienceclusters.datasciencecluster.opendatahub.io")}) {
+	for _, u := range slices.Concat(crds, option, probes, []*unstructured.Unstructured{crdObject("datascienceclusters.datasciencecluster.opendatahub.io")}) {
 		leftover = liveFixture(t, u) || leftover
 	}
-	all := slices.Concat(option, crds) // the kinds go last, with every object of theirs
+	all := slices.Concat(option, probes, crds) // the kinds go last, with every object of theirs
 	if leftover {
 		t.Log("an interrupted run left its objects: deleting them first")
 		removeFixtures(t, all)
@@ -284,6 +295,30 @@ func TestOpenShiftAIOption(t *testing.T) {
 			}
 		}
 	}
+	// The API server skips a kind whose schema it cannot read yet, without a
+	// word: a policy with a field no kind has, one for each kind, must first
+	// get its warning. It is judged again only when it changes.
+	for i, u := range probes {
+		n := 0
+		poll(t, 2*time.Minute, "the type check reads the schema behind "+u.GetName(), func(ctx context.Context) (bool, string) {
+			live := &unstructured.Unstructured{}
+			live.SetGroupVersionKind(u.GroupVersionKind())
+			if n > 0 {
+				if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(u), live); err != nil {
+					return false, err.Error()
+				}
+				if done, warnings := operator.TypeCheckResult(live); !done || len(warnings) > 0 {
+					return done, fmt.Sprintf("checked %v, warnings %v", done, warnings)
+				}
+			}
+			n++
+			if err := unstructured.SetNestedSlice(probes[i].Object, []any{map[string]any{"expression": fmt.Sprintf(`object.noSuchField == "%d"`, n)}}, "spec", "validations"); err != nil {
+				return false, err.Error()
+			}
+			return false, fmt.Sprintf("no warning; sent again (%d): %v", n, kube.Apply(ctx, probes[i]))
+		})
+	}
+	removeFixtures(t, probes)
 	step("ValidatingAdmissionPolicy")
 	poll(t, 2*time.Minute, "the policies type-checked without a warning", func(ctx context.Context) (bool, string) {
 		for _, u := range option {
@@ -328,11 +363,13 @@ func TestOpenShiftAIOption(t *testing.T) {
 	})
 
 	// Two teams, each with a reservation marked for OpenShift AI.
-	reserve := func(prefix string) (ns, profile string) {
+	// The claim, and so the profile, is named after the reservation alone: two
+	// teams with the same reservation name would have the same profile name.
+	reserve := func(team string) (ns, profile string) {
 		t.Helper()
-		ns = newTestNamespace(t, prefix)
+		ns = newTestNamespace(t, "ai-"+team)
 		joinTeam(t, ns)
-		ga := newAssignment(ns, "ai")
+		ga := newAssignment(ns, "gpu-of-"+team)
 		ga.Spec.OpenShiftAI = true
 		createAssignment(t, ga)
 		got := waitForAssignment(t, ga, 3*time.Minute, "reserved", func(g *v1alpha1.GPUReservation) bool {
@@ -340,8 +377,11 @@ func TestOpenShiftAIOption(t *testing.T) {
 		})
 		return ns, got.Status.ClaimName
 	}
-	red, redProfile := reserve("ai-red")
-	blue, blueProfile := reserve("ai-blue")
+	red, redProfile := reserve("red")
+	blue, blueProfile := reserve("blue")
+	if redProfile == blueProfile {
+		t.Fatalf("both teams have the profile %s: the scenario would prove nothing", redProfile)
+	}
 
 	create := func(u *unstructured.Unstructured) error {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -390,7 +430,7 @@ func TestOpenShiftAIOption(t *testing.T) {
 		if !strings.Contains(err.Error(), words) {
 			t.Errorf("%s: refused with %v, want %q", what, err, words)
 		}
-		if strings.Contains(err.Error(), "ai-blue") {
+		if strings.Contains(err.Error(), blue) {
 			t.Errorf("%s: the refusal names the other team's namespace: %v", what, err)
 		}
 	}

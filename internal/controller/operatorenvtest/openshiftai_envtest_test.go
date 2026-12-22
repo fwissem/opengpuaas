@@ -121,6 +121,22 @@ func testOpenShiftAI(t *testing.T) {
 			t.Errorf("%s: Ready %+v", when, c)
 		}
 	}
+	// The option was never on: the operator's right is narrowed all the same.
+	eventually(t, "the operator creates a webhook configuration with the option never on", func() error {
+		url := "https://elsewhere.example.com/"
+		none, ignore := admissionregistrationv1.SideEffectClassNone, admissionregistrationv1.Ignore
+		err := opClient.Create(ctx, &admissionregistrationv1.MutatingWebhookConfiguration{
+			ObjectMeta: metav1.ObjectMeta{Name: "another"},
+			Webhooks: []admissionregistrationv1.MutatingWebhook{{
+				Name: "secrets.example.com", AdmissionReviewVersions: []string{"v1"}, SideEffects: &none, FailurePolicy: &ignore,
+				ClientConfig: admissionregistrationv1.WebhookClientConfig{URL: &url},
+			}},
+		}, client.DryRunAll)
+		if !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), "may write only the webhook configuration") {
+			return fmt.Errorf("answered %v", err)
+		}
+		return nil
+	})
 	setOption(t, true)
 	if c := condition(t, operator.ConditionFor(operator.PartOpenShiftAI)); c == nil || c.Reason != operator.ReasonOpenShiftAINotFound {
 		t.Errorf("without a DataScienceCluster: %+v", c)
@@ -159,6 +175,39 @@ func testOpenShiftAI(t *testing.T) {
 
 	testWebhookRestriction(t)
 	testPolicyChangeHasNoGap(t)
+
+	// OpenShift AI goes while the operator runs: noticed without a restart.
+	crd := unstr("apiextensions.k8s.io/v1", "CustomResourceDefinition")
+	key := client.ObjectKey{Name: "datascienceclusters.datasciencecluster.opendatahub.io"}
+	if err := admin.Get(ctx, key, crd); err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.Delete(ctx, crd.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	eventuallyWithin(t, time.Minute, "the option removed once OpenShift AI is gone", func() error {
+		reconcile(t)
+		if c := condition(t, operator.ConditionFor(operator.PartOpenShiftAI)); c == nil || c.Reason != operator.ReasonOpenShiftAINotFound {
+			return fmt.Errorf("OpenShiftAIReady %+v", c)
+		}
+		return nil
+	})
+	if got := optionObjects(t); len(got) > 0 {
+		t.Errorf("left once OpenShift AI is gone: %v", got)
+	}
+	ready("without OpenShift AI again")
+	crd.SetResourceVersion("")
+	crd.SetUID("")
+	delete(crd.Object, "status")
+	eventuallyWithin(t, time.Minute, "OpenShift AI back", func() error {
+		if err := admin.Create(ctx, crd.DeepCopy()); err != nil && !apierrors.IsAlreadyExists(err) {
+			return err
+		}
+		again := dsc.DeepCopy()
+		again.SetResourceVersion("")
+		again.SetUID("")
+		return admin.Create(ctx, again)
+	})
 
 	setOption(t, false)
 	if got := optionObjects(t); len(got) > 0 || condition(t, operator.ConditionFor(operator.PartOpenShiftAI)) != nil {

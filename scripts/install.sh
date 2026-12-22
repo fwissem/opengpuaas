@@ -218,6 +218,16 @@ case "$option_state" in
     echo "the overlay has only a part of the OpenShift AI option; missing:${option_state#partial}. Nothing was changed. Include deploy/components/openshift-ai whole, or not at all." >&2
     fail_with 1 "RESULT=overlay-refused WHY=openshift-ai-incomplete" ;;
 esac
+# oc apply would take over an object that has one of the option's names, and
+# an uninstall then delete it.
+if [ "$openshift_ai" -eq 1 ] && [ "$typecheck_only" -eq 0 ] && [ "$print_only" -eq 0 ]; then
+  oa_look "$ns" || exit 1
+  option_taken="$(oa_taken "$ns")"
+  if [ -n "$option_taken" ]; then
+    echo "names of the OpenShift AI option are taken: $option_taken. Nothing was changed. Delete what is not needed, or remove deploy/components/openshift-ai from the overlay." >&2
+    exit 1
+  fi
+fi
 
 # 0. The preflight (decision 64).
 preflight="$(dirname "$0")/preflight.sh"

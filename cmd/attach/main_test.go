@@ -1,10 +1,16 @@
 package main
 
 import (
+	"context"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -20,6 +26,80 @@ func TestRunRefusesBadArguments(t *testing.T) {
 		if err := run(t.Context(), args, io.Discard, config); err == nil {
 			t.Errorf("run(%q) succeeded", args)
 		}
+	}
+}
+
+// addresses hands over the ports of the log line "serving".
+type addresses chan string
+
+func (a addresses) Write(line []byte) (int, error) {
+	var l struct{ Msg, Metrics string }
+	if json.Unmarshal(line, &l) == nil && l.Msg == "serving" {
+		a <- l.Metrics
+	}
+	return len(line), nil
+}
+
+// TestMetricsNeedAToken: the program itself refuses /metrics without a token,
+// and with one asks the API server, which knows none here.
+func TestMetricsNeedAToken(t *testing.T) {
+	t.Parallel()
+	asked := make(chan string, 10)
+	api := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked <- r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"apiVersion":"authentication.k8s.io/v1","kind":"TokenReview","status":{"authenticated":false}}`)
+	}))
+	defer api.Close()
+	// Its certificate serves the program too.
+	pair := api.TLS.Certificates[0]
+	key, err := x509.MarshalPKCS8PrivateKey(pair.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	for name, block := range map[string]*pem.Block{"tls.crt": {Type: "CERTIFICATE", Bytes: pair.Certificate[0]}, "tls.key": {Type: "PRIVATE KEY", Bytes: key}} {
+		if err := os.WriteFile(filepath.Join(dir, name), pem.EncodeToMemory(block), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	logs, ended := make(addresses, 1), make(chan error, 1)
+	go func() {
+		ended <- run(ctx, []string{"--cert-dir=" + dir, "--webhook-bind-address=127.0.0.1:0", "--metrics-bind-address=127.0.0.1:0", "--health-probe-bind-address=127.0.0.1:0"},
+			logs, func() (*rest.Config, error) {
+				return &rest.Config{Host: api.URL, TLSClientConfig: rest.TLSClientConfig{Insecure: true}}, nil
+			})
+	}()
+	var addr string
+	select {
+	case addr = <-logs:
+	case err := <-ended:
+		t.Fatalf("ended: %v", err)
+	}
+	for _, token := range []string{"", "unknown"} {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+addr+"/metrics", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		res, err := api.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = res.Body.Close()
+		if res.StatusCode != http.StatusUnauthorized {
+			t.Errorf("token %q: status %d, want 401", token, res.StatusCode)
+		}
+	}
+	if len(asked) != 1 || <-asked != "/apis/authentication.k8s.io/v1/tokenreviews" {
+		t.Error("the token was not reviewed by the API server, once")
+	}
+	cancel()
+	if err := <-ended; err != nil {
+		t.Errorf("run: %v", err)
 	}
 }
 

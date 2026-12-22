@@ -106,7 +106,8 @@ spec:
       serviceAccountName: opengpuaas-openshift-ai
       # The helper reads the reservations with this token, so it is mounted.
       automountServiceAccountToken: true
-      terminationGracePeriodSeconds: 10
+      # 5 s during which the cluster still sends requests, 5 s for the last.
+      terminationGracePeriodSeconds: 20
       affinity:
         podAntiAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:
@@ -128,6 +129,9 @@ spec:
             - --metrics-bind-address=:8444
             - --health-probe-bind-address=:8081
             - --cert-dir=/etc/attach/tls
+          env:
+            - name: GOMEMLIMIT
+              value: 320MiB
           ports:
             - name: webhook
               containerPort: 8443
@@ -153,7 +157,9 @@ spec:
             requests:
               cpu: 10m
               memory: 32Mi
-            # Eight requests of 4 MiB decoded at once, the most it takes.
+            # Eight requests at once, each of at most 4 MiB and 20000 values,
+            # hold under 128 MiB (TestMemoryOfHostileObjects); GOMEMLIMIT
+            # keeps what the collector has not freed yet under the limit.
             limits:
               cpu: 500m
               memory: 384Mi

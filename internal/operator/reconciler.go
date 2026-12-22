@@ -120,6 +120,8 @@ type Reconciler struct {
 	Client client.Client
 	// Kube applies and reads the application's objects.
 	Kube Kube
+	// Discovery tells whether OpenShift AI is there (findOpenShiftAI).
+	Discovery Discovery
 	// Images are the default images.
 	Images Images
 	// OperatorNamespace is the operator's own namespace; with

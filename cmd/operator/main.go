@@ -13,6 +13,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/discovery"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -98,9 +99,15 @@ func main() {
 		logger.Error("unable to read the operator's ServiceAccount, whose UID the write protection of the OpenGPUaaS admits", "serviceAccount", operator.OperatorServiceAccountName, "error", err)
 		os.Exit(1)
 	}
+	kinds, err := discovery.NewDiscoveryClientForConfig(mgr.GetConfig())
+	if err != nil {
+		logger.Error("unable to create the discovery client", "error", err)
+		os.Exit(1)
+	}
 	r := &operator.Reconciler{
 		Client:            mgr.GetClient(),
 		Kube:              kube,
+		Discovery:         kinds,
 		Images:            images,
 		OperatorNamespace: ns,
 		OperatorUID:       string(sa.UID),

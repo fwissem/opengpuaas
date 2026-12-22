@@ -18,6 +18,8 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"sync"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	admissionv1 "k8s.io/api/admission/v1"
@@ -34,8 +36,20 @@ const (
 	// maxBody bounds a request: an object the API server stores has at most
 	// 1.5 MiB, and an update carries two.
 	maxBody = 4 << 20
-	// maxAtOnce bounds the requests decoded at once, and so the memory.
+	// maxValues bounds the values of a request, far above any workload's: the
+	// memory a JSON text takes once decoded follows their number, up to a
+	// hundred times its size, not its length.
+	maxValues = 20_000
+	// maxAtOnce bounds the requests decoded at once, and with maxBody and
+	// maxValues the memory (helper.yaml, TestMemoryOfHostileObjects).
 	maxAtOnce = 8
+	// maxPerNamespace leaves room for the others: the helper serves every
+	// team.
+	maxPerNamespace = maxAtOnce / 2
+	// answerTimeout ends a request from its arrival on, its wait for a slot
+	// included: the API server gives up after the webhook's timeout, 3 s, and
+	// a server sees that only once it has read the body.
+	answerTimeout = 2500 * time.Millisecond
 )
 
 // Reservations reads, live, the reservations of one namespace that hold the
@@ -81,6 +95,10 @@ type Handler struct {
 	log          *slog.Logger
 	requests     *prometheus.CounterVec
 	slots        chan struct{}
+	timeout      time.Duration
+
+	mu         sync.Mutex
+	namespaces map[string]int // the requests of each being answered
 }
 
 // NewHandler returns a Handler and registers its metric.
@@ -92,7 +110,9 @@ func NewHandler(reservations Reservations, log *slog.Logger, registry prometheus
 			Name: "opengpuaas_openshift_ai_requests_total",
 			Help: "Writes of OpenShift AI workloads the helper was asked about, by outcome (patched, allowed, refused, failed) and, for a refusal, its reason. Failed: no answer was given, the admission policies decided.",
 		}, []string{"outcome", "reason"}),
-		slots: make(chan struct{}, maxAtOnce),
+		slots:      make(chan struct{}, maxAtOnce),
+		timeout:    answerTimeout,
+		namespaces: map[string]int{},
 	}
 	registry.MustRegister(h.requests)
 	// Every series from the start, so that a first refusal shows as an
@@ -141,11 +161,17 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request) (*admissionv1.Ad
 	if r.Method != http.MethodPost {
 		return nil, &requestError{http.StatusMethodNotAllowed, "only POST"}
 	}
+	ctx, cancel := context.WithTimeout(r.Context(), h.timeout)
+	defer cancel()
+	busy := &requestError{http.StatusServiceUnavailable, "too many requests at once"}
 	select {
 	case h.slots <- struct{}{}:
 		defer func() { <-h.slots }()
-	case <-r.Context().Done():
-		return nil, &requestError{http.StatusServiceUnavailable, "too many requests at once"}
+	case <-ctx.Done():
+		return nil, busy
+	}
+	if ctx.Err() != nil { // both were ready
+		return nil, busy
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
 	if err != nil {
@@ -154,12 +180,57 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request) (*admissionv1.Ad
 		}
 		return nil, badRequest("the request cannot be read")
 	}
+	if tooManyValues(body) {
+		return nil, &requestError{http.StatusRequestEntityTooLarge, "the request has too many values"}
+	}
 	var review admissionv1.AdmissionReview
 	// The decoder's error may quote the body: it is not kept.
 	if json.Unmarshal(body, &review) != nil || review.Request == nil {
 		return nil, badRequest("not an AdmissionReview request")
 	}
-	return h.answer(r.Context(), review.Request)
+	leave, ok := h.enter(review.Request.Namespace)
+	if !ok {
+		return nil, &requestError{http.StatusServiceUnavailable, "too many requests of this namespace at once"}
+	}
+	defer leave()
+	return h.answer(ctx, review.Request)
+}
+
+// enter counts a request of the namespace until leave is called; false when
+// the namespace has its share already.
+func (h *Handler) enter(namespace string) (leave func(), ok bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.namespaces[namespace] >= maxPerNamespace {
+		return nil, false
+	}
+	h.namespaces[namespace]++
+	return func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.namespaces[namespace]--; h.namespaces[namespace] == 0 {
+			delete(h.namespaces, namespace)
+		}
+	}, true
+}
+
+// tooManyValues counts the objects, lists and further elements of a JSON
+// text without decoding it; signs inside a string do not count.
+func tooManyValues(text []byte) bool {
+	n, inString := 0, false
+	for i := 0; i < len(text); i++ {
+		switch c := text[i]; {
+		case inString && c == '\\':
+			i++
+		case c == '"':
+			inString = !inString
+		case !inString && (c == '{' || c == '[' || c == ','):
+			if n++; n > maxValues {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // answer decides one write. An error means no answer.

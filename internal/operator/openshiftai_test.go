@@ -150,8 +150,9 @@ type aiKube struct {
 	applyErr map[string]error
 	dsc      []string // status.release.version of each DataScienceCluster
 	listErr  error
-	noReady  bool // the helper's Deployment does not roll out
-	noCA     bool // the service CA has not written the caBundle
+	applied  func() // after each apply of the Deployment
+	noReady  bool   // the helper's Deployment does not roll out
+	noCA     bool   // the service CA has not written the caBundle
 }
 
 func newAIKube() *aiKube {
@@ -192,6 +193,9 @@ func (k *aiKube) Apply(ctx context.Context, u *unstructured.Unstructured) error 
 		}
 		live.Object["status"] = map[string]any{"observedGeneration": observed, "typeChecking": tc}
 	case "Deployment":
+		if k.applied != nil {
+			k.applied()
+		}
 		if !k.noReady {
 			live.Object["status"] = map[string]any{"observedGeneration": live.GetGeneration(), "replicas": int64(2), "updatedReplicas": int64(2), "availableReplicas": int64(2)}
 		}
@@ -249,30 +253,37 @@ func (k *aiKube) optional() []string {
 	return out
 }
 
-// mapperClient serves the kinds a cluster has.
-type mapperClient struct {
-	client.Client
-	mapper meta.RESTMapper
+// servedKinds is the discovery of a cluster that serves these kinds.
+type servedKinds []schema.GroupVersionKind
+
+func kindsServed(kinds ...schema.GroupVersionKind) Discovery { return servedKinds(kinds) }
+
+func (s servedKinds) ServerGroups() (*metav1.APIGroupList, error) {
+	list := &metav1.APIGroupList{}
+	for _, k := range s {
+		v := metav1.GroupVersionForDiscovery{GroupVersion: k.GroupVersion().String(), Version: k.Version}
+		list.Groups = append(list.Groups, metav1.APIGroup{Name: k.Group, Versions: []metav1.GroupVersionForDiscovery{v}, PreferredVersion: v})
+	}
+	return list, nil
 }
 
-func (c mapperClient) RESTMapper() meta.RESTMapper { return c.mapper }
+func (s servedKinds) ServerResourcesForGroupVersion(gv string) (*metav1.APIResourceList, error) {
+	for _, k := range s {
+		if k.GroupVersion().String() == gv {
+			return &metav1.APIResourceList{APIResources: []metav1.APIResource{{Name: "x/status", Kind: k.Kind}, {Name: "x", Kind: k.Kind}}}, nil
+		}
+	}
+	return nil, apierrors.NewNotFound(schema.GroupResource{}, gv)
+}
 
-type brokenMapper struct{ meta.RESTMapper }
+type brokenDiscovery struct{}
 
-func (brokenMapper) RESTMapping(schema.GroupKind, ...string) (*meta.RESTMapping, error) {
+func (brokenDiscovery) ServerGroups() (*metav1.APIGroupList, error) {
 	return nil, errors.New("the discovery failed")
 }
 
-func kindsServed(kinds ...schema.GroupVersionKind) meta.RESTMapper {
-	var preferred []schema.GroupVersion
-	for _, k := range kinds {
-		preferred = append(preferred, k.GroupVersion())
-	}
-	m := meta.NewDefaultRESTMapper(preferred)
-	for _, k := range kinds {
-		m.Add(k, meta.RESTScopeNamespace)
-	}
-	return m
+func (brokenDiscovery) ServerResourcesForGroupVersion(string) (*metav1.APIResourceList, error) {
+	return nil, errors.New("the discovery failed")
 }
 
 var (
@@ -281,8 +292,8 @@ var (
 	dscGVK      = schema.GroupVersionKind{Group: "datasciencecluster.opendatahub.io", Version: "v2", Kind: "DataScienceCluster"}
 )
 
-func aiReconciler(k *aiKube, mapper meta.RESTMapper) *Reconciler {
-	return &Reconciler{Client: mapperClient{mapper: mapper}, Kube: k, OperatorNamespace: "opengpuaas-operator", OperatorUID: testID.UID, TypeCheckWait: time.Millisecond}
+func aiReconciler(k *aiKube, discovery Discovery) *Reconciler {
+	return &Reconciler{Discovery: discovery, Kube: k, OperatorNamespace: "opengpuaas-operator", OperatorUID: testID.UID, TypeCheckWait: time.Millisecond}
 }
 
 func readyCR() *v1alpha1.OpenGPUaaS {
@@ -334,8 +345,9 @@ func TestOpenShiftAIStageOnAndOff(t *testing.T) {
 	if left := k.optional(); len(left) > 0 {
 		t.Errorf("left after the option went off: %v", left)
 	}
-	if k.order[0] != "-MutatingWebhookConfiguration/"+OpenShiftAIName || !strings.HasPrefix(k.order[1], "-ValidatingAdmissionPolicyBinding/") {
-		t.Errorf("order off %v, want the webhook, then the bindings", k.order)
+	gone := slices.DeleteFunc(slices.Clone(k.order), func(s string) bool { return strings.HasPrefix(s, "+") }) // but for the fence
+	if gone[0] != "-MutatingWebhookConfiguration/"+OpenShiftAIName || !strings.HasPrefix(gone[1], "-ValidatingAdmissionPolicyBinding/") {
+		t.Errorf("order off %v, want the webhook, then the bindings", gone)
 	}
 	// Nothing to look for on the next pass.
 	k.objs["MutatingWebhookConfiguration/"+OpenShiftAIName] = mustRender(t, optionOn(customSpec())).Find("MutatingWebhookConfiguration", OpenShiftAIName)
@@ -357,7 +369,7 @@ func TestOpenShiftAIStageOnAndOff(t *testing.T) {
 func TestOpenShiftAINotUsable(t *testing.T) {
 	all := kindsServed(notebookGVK, isvcGVK, dscGVK)
 	for name, tc := range map[string]struct {
-		mapper meta.RESTMapper
+		mapper Discovery
 		change func(*aiKube)
 		reason string
 	}{
@@ -394,10 +406,10 @@ func TestOpenShiftAINotUsable(t *testing.T) {
 func TestOpenShiftAIUnknownKeeps(t *testing.T) {
 	all := kindsServed(notebookGVK, isvcGVK, dscGVK)
 	for name, tc := range map[string]struct {
-		mapper meta.RESTMapper
+		mapper Discovery
 		change func(*aiKube)
 	}{
-		"discovery fails":           {brokenMapper{}, func(*aiKube) {}},
+		"discovery fails":           {brokenDiscovery{}, func(*aiKube) {}},
 		"the list is refused":       {all, func(k *aiKube) { k.listErr = apierrors.NewForbidden(schema.GroupResource{}, "", nil) }},
 		"the list answers notfound": {all, func(k *aiKube) { k.listErr = apierrors.NewNotFound(schema.GroupResource{}, "") }},
 		"no version yet":            {all, func(k *aiKube) { k.dsc = []string{""} }},
@@ -463,8 +475,68 @@ func TestOpenShiftAIWaits(t *testing.T) {
 	r := aiReconciler(k, all)
 	r.openShiftAI(context.Background(), cr, FromSpec(optionOn(customSpec()), Images{}), ctrl.Result{})
 	c := meta.FindStatusCondition(cr.Status.Conditions, ConditionFor(PartOpenShiftAI))
-	if c == nil || c.Reason != "WaitingForApplication" || len(k.order) > 0 {
-		t.Errorf("before the application is ready: %+v, writes %v", c, k.order)
+	if c == nil || c.Reason != "WaitingForApplication" || len(k.optional()) > 0 {
+		t.Errorf("before the application is ready: %+v, %v", c, k.optional())
+	}
+
+	// A helper that never starts is looked at less often.
+	k = newAIKube()
+	k.noReady = true
+	r, cr = aiReconciler(k, all), readyCR()
+	runOption(t, r, cr, true)
+	stuck := func() {
+		_ = unstructured.SetNestedSlice(k.objs["Deployment/"+OpenShiftAIName].Object, []any{map[string]any{"type": "Progressing", "status": "False", "reason": "ProgressDeadlineExceeded"}}, "status", "conditions")
+	}
+	stuck()
+	k.applied = stuck // what the API server keeps of the status
+	if res, c := runOption(t, r, cr, true); c.Reason != "HelperNotRunning" || res.RequeueAfter != waitAssignment {
+		t.Errorf("a rollout that does not progress: %+v, %+v", c, res)
+	}
+}
+
+// TestOpenShiftAIFenceIsAlwaysThere: the operator holds the right to create
+// webhook configurations also while the option is off or was never on, so its
+// fence is applied on every pass, and put back when somebody deletes it.
+func TestOpenShiftAIFenceIsAlwaysThere(t *testing.T) {
+	k := newAIKube()
+	r, cr := aiReconciler(k, kindsServed()), readyCR()
+	has := func() bool {
+		return k.objs["ValidatingAdmissionPolicy/"+WebhookRestrictionPolicy] != nil && k.objs["ValidatingAdmissionPolicyBinding/"+WebhookRestrictionPolicy] != nil
+	}
+	for range 2 {
+		if _, c := runOption(t, r, cr, false); c != nil || !has() || len(k.optional()) > 0 {
+			t.Errorf("off: %+v, fence %v, %v", c, has(), k.optional())
+		}
+		delete(k.objs, "ValidatingAdmissionPolicy/"+WebhookRestrictionPolicy)
+		delete(k.objs, "ValidatingAdmissionPolicyBinding/"+WebhookRestrictionPolicy)
+	}
+	k.applyErr = map[string]error{"ValidatingAdmissionPolicy/" + WebhookRestrictionPolicy: errors.New("no")}
+	if _, c := runOption(t, r, cr, false); c == nil || c.Reason != "ApplyFailed" {
+		t.Errorf("off, the fence refused: %+v", c)
+	}
+	k.applyErr = nil
+	if _, c := runOption(t, r, cr, false); c != nil || !has() {
+		t.Errorf("off, the fence applied again: %+v", c)
+	}
+}
+
+// TestOpenShiftAIOffNamesAWebhookItLeaves: a webhook configuration that calls
+// this namespace without the operator's label is not the operator's to
+// delete; the condition says that it stays.
+func TestOpenShiftAIOffNamesAWebhookItLeaves(t *testing.T) {
+	k := newAIKube()
+	r, cr := aiReconciler(k, kindsServed(notebookGVK, isvcGVK, dscGVK)), readyCR()
+	runOption(t, r, cr, true)
+	hook := k.objs["MutatingWebhookConfiguration/"+OpenShiftAIName]
+	hook.SetLabels(nil)
+	for range 2 {
+		if _, c := runOption(t, r, cr, false); c == nil || c.Status != metav1.ConditionFalse || c.Reason != "WebhookLeft" || !strings.Contains(c.Message, OpenShiftAIName) {
+			t.Errorf("condition %+v", c)
+		}
+	}
+	delete(k.objs, "MutatingWebhookConfiguration/"+OpenShiftAIName)
+	if _, c := runOption(t, r, cr, false); c != nil || len(k.optional()) > 0 {
+		t.Errorf("once it is deleted: %+v, %v", c, k.optional())
 	}
 }
 
@@ -571,7 +643,7 @@ func TestOpenShiftAIForeignObjects(t *testing.T) {
 		if c == nil || c.Status != metav1.ConditionFalse || c.Reason != "UnexpectedObjects" || !strings.Contains(c.Message, kind+"/"+OpenShiftAIName) {
 			t.Errorf("%s: condition %+v", kind, c)
 		}
-		if len(k.order) > 0 {
+		if n := len(k.optional()); n != 1 {
 			t.Errorf("%s: writes %v", kind, k.order)
 		}
 	}

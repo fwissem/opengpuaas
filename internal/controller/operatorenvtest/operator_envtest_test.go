@@ -39,6 +39,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
@@ -289,8 +290,13 @@ func setup(cfg *rest.Config) error {
 		return fmt.Errorf("the operator reads its own ServiceAccount: %w", err)
 	}
 	ctrl.SetLogger(logr.Discard())
+	kinds, err := discovery.NewDiscoveryClientForConfig(opCfg)
+	if err != nil {
+		return err
+	}
 	rec = &operator.Reconciler{
 		Client:            opClient,
+		Discovery:         kinds,
 		Kube:              operator.NewKube(opClient, opClient),
 		Images:            operator.Images{Application: digestApp, OAuthProxy: digestProxy},
 		OperatorNamespace: operatorNS,
@@ -1163,10 +1169,11 @@ func testInstall(t *testing.T) {
 	// gpureservation-static-policy, decision 88's unmanaged-node-claims,
 	// decision 90's gpu-stack-node-writes, managed-label-protection and
 	// managed-node-delete-protection), the write protection and decision
-	// 84's operator-restrictions-secrets; one binding more, decision 79's
-	// gpureservation-policy-updates.
-	if len(vaps.Items) != 28 || len(bindings.Items) != 29 {
-		t.Errorf("%d policies and %d bindings, want 28 policies (26, the write protection and %s) and 29 bindings (one more for gpureservation-policy)", len(vaps.Items), len(bindings.Items), operator.SecretRestrictionPolicy)
+	// 84's operator-restrictions-secrets and decision 101's
+	// operator-restrictions-webhook, there with the OpenShift AI option off
+	// too; one binding more, decision 79's gpureservation-policy-updates.
+	if len(vaps.Items) != 29 || len(bindings.Items) != 30 {
+		t.Errorf("%d policies and %d bindings, want 29 policies (26, the write protection, %s and %s) and 30 bindings (one more for gpureservation-policy)", len(vaps.Items), len(bindings.Items), operator.SecretRestrictionPolicy, operator.WebhookRestrictionPolicy)
 	}
 	for _, b := range bindings.Items {
 		if !operator.IsManaged(b.Labels) {

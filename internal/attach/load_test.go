@@ -1,0 +1,226 @@
+package attach
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	admissionv1 "k8s.io/api/admission/v1"
+
+	"github.com/fwissem/opengpuaas/internal/openshiftai"
+)
+
+// blockedReads is a cluster whose reads of the reservations of some
+// namespaces last until released.
+type blockedReads struct {
+	mu      sync.Mutex
+	asked   []string
+	blocked []string
+	reading chan struct{} // one for each read that waits
+	release chan struct{}
+}
+
+func newBlockedReads(namespaces ...string) *blockedReads {
+	return &blockedReads{blocked: namespaces, reading: make(chan struct{}, 100), release: make(chan struct{})}
+}
+
+func (b *blockedReads) list(ctx context.Context, namespace, _ string) ([]openshiftai.Reservation, error) {
+	b.mu.Lock()
+	b.asked = append(b.asked, namespace)
+	b.mu.Unlock()
+	if slices.Contains(b.blocked, namespace) {
+		b.reading <- struct{}{}
+		select {
+		case <-b.release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return []openshiftai.Reservation{usable}, nil
+}
+
+func (b *blockedReads) count() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.asked)
+}
+
+func bodyOf(t *testing.T, namespace, object string) string {
+	t.Helper()
+	req := notebookRequest(object, "")
+	req.Namespace = namespace
+	body, err := json.Marshal(admissionv1.AdmissionReview{Request: req})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(body)
+}
+
+// TestOneNamespaceLeavesRoom: the helper serves every team. The requests of
+// one namespace take a part of the slots; the next one is not answered, so
+// that the policies decide, and another namespace is served meanwhile.
+func TestOneNamespaceLeavesRoom(t *testing.T) {
+	t.Parallel()
+	b := newBlockedReads("a")
+	h := newHarness()
+	h.handler.reservations = b.list
+	var wg sync.WaitGroup
+	for range maxPerNamespace {
+		wg.Go(func() { h.post(t, bodyOf(t, "a", notebook("gpur-x", false))) })
+	}
+	for range maxPerNamespace {
+		<-b.reading
+	}
+	if rec := h.post(t, bodyOf(t, "a", notebook("gpur-x", false))); rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("one request too many of a namespace: status %d, want 503", rec.Code)
+	}
+	if rec := h.post(t, bodyOf(t, "b", notebook("gpur-x", false))); rec.Code != http.StatusOK {
+		t.Errorf("another namespace meanwhile: status %d %s", rec.Code, rec.Body)
+	}
+	close(b.release)
+	wg.Wait()
+	if rec := h.post(t, bodyOf(t, "a", notebook("gpur-x", false))); rec.Code != http.StatusOK {
+		t.Errorf("the namespace afterwards: status %d", rec.Code)
+	}
+}
+
+// TestRequestsEndInTime: the API server gives up after the webhook's timeout,
+// and a server learns of it only once it has read the body: a request that
+// waited too long for its turn ends by its own deadline, without a read for
+// a caller that is gone.
+func TestRequestsEndInTime(t *testing.T) {
+	t.Parallel()
+	namespaces := []string{"n0", "n1", "n2", "n3", "n4", "n5", "n6", "n7"}
+	b := newBlockedReads(namespaces...)
+	h := newHarness()
+	h.handler.reservations = b.list
+	var wg sync.WaitGroup
+	for i := range maxAtOnce {
+		wg.Go(func() { h.post(t, bodyOf(t, namespaces[i%len(namespaces)], notebook("gpur-x", false))) })
+	}
+	for range maxAtOnce {
+		<-b.reading
+	}
+	h.handler.timeout = 50 * time.Millisecond // of the requests from now on
+	begin := time.Now()
+	if rec := h.post(t, bodyOf(t, "late", notebook("gpur-x", false))); rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("a request without a slot: status %d, want 503", rec.Code)
+	}
+	if took := time.Since(begin); took > 5*time.Second {
+		t.Errorf("it waited %s", took)
+	}
+	close(b.release)
+	wg.Wait()
+	if n := b.count(); n != maxAtOnce {
+		t.Errorf("%d reads, want %d: none for the request that had ended", n, maxAtOnce)
+	}
+	if answerTimeout >= 3*time.Second || ReadTimeout >= answerTimeout {
+		t.Errorf("a read of %s in an answer of %s in the webhook's 3 s", ReadTimeout, answerTimeout)
+	}
+}
+
+// TestMemoryOfHostileObjects: small JSON can decode to many times its size,
+// and the API server sends an object to its webhooks before it validates it.
+// An object of more values than any workload has gets no answer, before it is
+// decoded; as many as may be decoded at once, each the worst that passes,
+// stay far under the memory limit of helper.yaml.
+func TestMemoryOfHostileObjects(t *testing.T) {
+	object := func(values int, value string) string {
+		return strings.Replace(notebook("gpur-x", false), `"spec":{`, `"spec":{"tolerations":[`+strings.TrimSuffix(strings.Repeat(value+",", values), ",")+`],`, 1)
+	}
+	h := newHarness(usable)
+	if rec := h.post(t, bodyOf(t, "a", object(900_000, "{}"))); rec.Code != http.StatusRequestEntityTooLarge {
+		t.Errorf("900000 empty objects: status %d, want 413", rec.Code)
+	}
+	// A comma in a text is no value.
+	if rec := h.post(t, bodyOf(t, "a", object(1, `"`+strings.Repeat(`,{[\"`, maxValues)+`"`))); rec.Code != http.StatusOK {
+		t.Errorf("a long text: status %d %s", rec.Code, rec.Body)
+	}
+
+	// {"a":{}} is two maps for three counted signs, the costliest JSON.
+	body := bodyOf(t, "n", object(maxValues/3-50, `{"a":{}}`))
+	namespaces := []string{"n0", "n1", "n2", "n3", "n4", "n5", "n6", "n7"}
+	b := newBlockedReads(namespaces...)
+	h.handler.reservations = b.list
+	heap := func() uint64 {
+		var m runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&m)
+		return m.HeapAlloc
+	}
+	before := heap()
+	var wg sync.WaitGroup
+	for i := range maxAtOnce {
+		own := strings.Replace(body, `"namespace":"n"`, `"namespace":"`+namespaces[i%len(namespaces)]+`"`, 1)
+		wg.Go(func() {
+			if rec := h.post(t, own); rec.Code != http.StatusOK {
+				t.Errorf("the most that passes: status %d %s", rec.Code, rec.Body)
+			}
+		})
+	}
+	for range maxAtOnce {
+		select {
+		case <-b.reading:
+		case <-time.After(30 * time.Second):
+			t.Fatal("not all are decoded")
+		}
+	}
+	used := heap() - before
+	close(b.release)
+	wg.Wait()
+	t.Logf("%d requests hold %d MiB", maxAtOnce, used>>20)
+	if used > 128<<20 {
+		t.Errorf("%d requests hold %d MiB, want under 128 of the 384 of the container", maxAtOnce, used>>20)
+	}
+}
+
+// TestDecodeUsesTheRequestsNamespace: a profile that names the request's
+// namespace is one of its own whatever namespace the object says.
+func TestDecodeUsesTheRequestsNamespace(t *testing.T) {
+	t.Parallel()
+	h := newHarness(usable)
+	object := strings.Replace(notebook("gpur-x", false), `"namespace":"a"`, `"namespace":"b"`, 1)
+	object = strings.Replace(object, `"`+openshiftai.ProfileNameAnnotation+`"`, `"`+openshiftai.ProfileNamespaceAnnotation+`":"a","`+openshiftai.ProfileNameAnnotation+`"`, 1)
+	if !strings.Contains(object, openshiftai.ProfileNamespaceAnnotation) || !strings.Contains(object, `"namespace":"b"`) {
+		t.Fatal("the object is not the one meant")
+	}
+	if got := answer(t, h.review(t, notebookRequest(object, ""))); !got.Allowed || len(got.Patch) == 0 {
+		t.Errorf("allowed %t, %v", got.Allowed, got.Result)
+	}
+}
+
+// TestServeDrains: once told to stop, the webhook answers for a while: the
+// cluster still sends it requests until every node knows that it goes.
+func TestServeDrains(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	writeCertificate(t, dir, 1)
+	ctx, cancel := context.WithCancel(t.Context())
+	addrs, ended := make(chan []string, 1), make(chan error, 1)
+	go func() {
+		ended <- Serve(ctx, Options{
+			WebhookAddr: "127.0.0.1:0", MetricsAddr: "127.0.0.1:0", ProbeAddr: "127.0.0.1:0", CertDir: dir,
+			Webhook: say("webhook"), Metrics: say(""), Log: slog.New(slog.DiscardHandler), Drain: time.Second, listening: func(a []string) { addrs <- a },
+		})
+	}()
+	addr := (<-addrs)[0]
+	cancel()
+	time.Sleep(100 * time.Millisecond)
+	if status, body, _, err := get(t, insecure(), "https://"+addr+Path); err != nil || status != http.StatusOK || body != "webhook" {
+		t.Errorf("just after the stop: %d %q, %v", status, body, err)
+	}
+	if err := <-ended; err != nil {
+		t.Error(err)
+	}
+	if _, _, _, err := get(t, insecure(), "https://"+addr+Path); err == nil || errors.Is(err, context.Canceled) {
+		t.Errorf("after the end: %v, want no server", err)
+	}
+}
