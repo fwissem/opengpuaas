@@ -25,8 +25,10 @@
 #    removed;
 #  - the NetworkPolicies admit the user-workload Prometheus pods instead of
 #    the platform ones;
-#  - the PrometheusRule, when present, is evaluated by the user-workload
-#    Prometheus (every expression reads the product's own series).
+#  - the PrometheusRule opengpuaas, when present, is evaluated by the
+#    user-workload Prometheus (every expression reads series of the product's
+#    own scrape); opengpuaas-login reads the platform's kube-state-metrics, so
+#    it is left to the Thanos Ruler.
 # The activity source (deploy/components/activity-prometheus) is unchanged:
 # it reads the GPU operator's series through the Thanos querier, which fronts
 # both stacks. Each test op checks the base's value before a replace, so a

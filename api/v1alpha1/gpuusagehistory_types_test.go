@@ -77,7 +77,8 @@ func TestPoolHistoryMaxSize(t *testing.T) {
 		Spec: GPUPoolHistorySpec{
 			Hourly: &PoolHourly{StepSeconds: 3600, End: d.End,
 				CapacityMiB: worst(PoolHistoryHours, MaxPoolMemoryMiB), HeldMiB: worst(PoolHistoryHours, MaxPoolMemoryMiB),
-				IdleMiB: worst(PoolHistoryHours, MaxPoolMemoryMiB), UnavailableMiB: worst(PoolHistoryHours, MaxPoolMemoryMiB)},
+				IdleMiB: worst(PoolHistoryHours, MaxPoolMemoryMiB), UnavailableMiB: worst(PoolHistoryHours, MaxPoolMemoryMiB),
+				Unmeasured: &PoolUnmeasured{End: d.End, MemoryMiB: worst(PoolHistoryHours, MaxPoolMemoryMiB)}},
 			Daily: d,
 		},
 	}
