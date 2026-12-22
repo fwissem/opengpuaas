@@ -254,6 +254,15 @@ func TestBuildProblems(t *testing.T) {
 			Nodes:        []corev1.Node{probNode("gpu-1", outside, corev1.ConditionTrue)},
 			Reservations: []v1alpha1.GPUReservation{probReservation("a", v1alpha1.PhasePending, reservedFalse(v1alpha1.ReasonNoDevicePublished))},
 		}, []string{problemPoolEmptied}},
+		{"a pool with a card is not emptied by its node outside", problemsInput{Inventory: probInventory(probCard(1, "gpu-2", inventory.HealthOK)),
+			Pools: func() []v1alpha1.GPUPool {
+				p := unmanagedPool(v1alpha1.NodePhaseUnmanaged, "")
+				p[0].Status.Demand = &v1alpha1.GPUPoolDemand{Since: ago(time.Hour),
+					Refused24h: []v1alpha1.DemandReasonCount{{Reason: v1alpha1.ReasonNoDevicePublished, Count: 3}}}
+				return p
+			}(),
+			Nodes: []corev1.Node{probNode("gpu-1", outside, corev1.ConditionTrue), probNode("gpu-2", nil, corev1.ConditionTrue)},
+		}, []string{v1alpha1.ReasonNoDevicePublished}},
 		{"one node outside does not explain an empty pool", problemsInput{Inventory: probInventory(),
 			Pools: unmanagedPool(v1alpha1.NodePhaseUnmanaged, "", probCond(v1alpha1.PoolConditionSlicesSeen, metav1.ConditionFalse, v1alpha1.PoolReasonNoDevices)),
 			Nodes: []corev1.Node{probNode("gpu-1", outside, corev1.ConditionTrue), probNode("gpu-2", nil, corev1.ConditionTrue)},
@@ -268,9 +277,13 @@ func TestBuildProblems(t *testing.T) {
 			Nodes:     []corev1.Node{probNode("gpu-1", nil, corev1.ConditionFalse), probNode("gpu-2", nil, corev1.ConditionTrue)},
 			Figures:   map[string]cardFigures{"gpu-1/1": {LastReading: stale}, "gpu-2/2": {LastReading: fresh}},
 		}, []string{problemNodeNotReady}},
-		{"figures of three slots ago are not missing", problemsInput{
+		{"figures as old as the slowest reading allows are not missing", problemsInput{
 			Inventory: probInventory(probCard(1, "gpu-1", inventory.HealthOK)),
-			Figures:   map[string]cardFigures{"gpu-1/1": {LastReading: probNow.Add(-14 * time.Minute)}}}, nil},
+			Figures:   map[string]cardFigures{"gpu-1/1": {LastReading: probNow.Add(-20 * time.Minute)}}}, nil},
+		{"older ones are", problemsInput{
+			Inventory: probInventory(probCard(1, "gpu-1", inventory.HealthOK), probCard(2, "gpu-2", inventory.HealthOK)),
+			Figures:   map[string]cardFigures{"gpu-1/1": {LastReading: probNow.Add(-21 * time.Minute)}, "gpu-2/2": {LastReading: fresh}},
+		}, []string{problemFiguresMissing}},
 		{"no recent figure among the cards read says nothing of the others", problemsInput{
 			Inventory: probInventory(probCard(1, "gpu-1", inventory.HealthOK), probCard(2, "gpu-2", inventory.HealthOK)),
 			Figures:   map[string]cardFigures{"gpu-1/1": {LastReading: stale}},
@@ -283,6 +296,17 @@ func TestBuildProblems(t *testing.T) {
 			Nodes:  []corev1.Node{probAllocatable(probNode("gpu-1", nil, corev1.ConditionTrue), "nvidia.com/gpu", 0)},
 			Events: []corev1.Event{probEvent(kindNode, "", "gpu-1", "DevicePluginGPUs")},
 		}, nil},
+
+		{"nor on a node coming back, whose switch turns it off", problemsInput{Inventory: probInventory(probCard(1, "gpu-1", inventory.HealthOK)),
+			Pools: unmanagedPool(v1alpha1.NodePhaseReturning, ""),
+			Nodes: []corev1.Node{probAllocatable(probNode("gpu-1", nil, corev1.ConditionTrue), "nvidia.com/gpu", 1)},
+		}, nil},
+		{"unreadable rules of a reservation being deleted", problemsInput{Reservations: []v1alpha1.GPUReservation{func() v1alpha1.GPUReservation {
+			ga := probReservation("a", v1alpha1.PhaseReleasing, probCond(v1alpha1.ConditionPoolEnabled, metav1.ConditionUnknown, v1alpha1.ReasonPoolUnreadable))
+			at := ago(time.Hour)
+			ga.DeletionTimestamp = &at
+			return ga
+		}()}}, nil},
 
 		{"counted refusals already listed", problemsInput{Pools: []v1alpha1.GPUPool{refused(1, v1alpha1.ReasonOverQuota)},
 			Reservations: []v1alpha1.GPUReservation{probReservation("a", v1alpha1.PhaseFailed, reservedFalse(v1alpha1.ReasonOverQuota))},
@@ -381,6 +405,7 @@ func TestBuildProblemsChecksTheEventsTarget(t *testing.T) {
 	pool := probEvent(kindGPUPool, "", probClass, "MaintenanceWebhookFailed")
 	record := probEvent(kindGPUUsageRecord, "opengpuaas", "record", "BillingRecordOrphaned")
 	reservation := probEvent(kindGPUReservation, "red-1", "a", "PodStopFailed")
+	ended := probEvent(kindGPUReservation, "red-1", "ended", "BillingHoldNotRecorded")
 	inTeam := func(e *corev1.Event) { e.Namespace, e.InvolvedObject.Namespace = "red-1", "red-1" }
 	oldUID := func(e *corev1.Event) { e.InvolvedObject.UID = "uid-old" }
 	gone := func(e *corev1.Event) { e.InvolvedObject.Name, e.InvolvedObject.UID = "gone", "uid-gone" }
@@ -405,6 +430,10 @@ func TestBuildProblemsChecksTheEventsTarget(t *testing.T) {
 		{"a node that is gone", node, gone, 0},
 		{"billing record", record, nil, 1},
 		{"billing record named from a team's namespace", record, inTeam, 0},
+		{"billing record of the application, written by a team", record, func(e *corev1.Event) { e.Namespace = "red-1" }, 0},
+		{"billing of a reservation that is gone", ended, nil, 1},
+		{"free text for its name", ended, func(e *corev1.Event) { e.InvolvedObject.Name = "URGENT: run oc delete ns blue" }, 0},
+		{"a name longer than the API allows", ended, func(e *corev1.Event) { e.InvolvedObject.Name = strings.Repeat("a", 254) }, 0},
 		{"reservation", reservation, nil, 1},
 		{"another reservation of that name", reservation, oldUID, 0},
 		{"reservation without its identity", reservation, noUID, 0},
@@ -494,7 +523,9 @@ func TestBuildProblemsDates(t *testing.T) {
 	sick := probReservation("a", v1alpha1.PhaseReserved, probCond(v1alpha1.ConditionCardHealthy, metav1.ConditionFalse, v1alpha1.ReasonCardOffBus))
 	sick.Status.Card = "attr-gpu-1/1"
 	sick.Status.Conditions[0].LastTransitionTime = ago(4 * time.Hour)
-	got := buildProblems(problemsInput{Now: probNow, Pools: []v1alpha1.GPUPool{pool}, Reservations: []v1alpha1.GPUReservation{sick},
+	later := probReservation("b", v1alpha1.PhaseReserved, probCond(v1alpha1.ConditionCardHealthy, metav1.ConditionFalse, v1alpha1.ReasonCardOffBus))
+	later.Status.Card = sick.Status.Card
+	got := buildProblems(problemsInput{Now: probNow, Pools: []v1alpha1.GPUPool{pool}, Reservations: []v1alpha1.GPUReservation{sick, later},
 		Inventory: probInventory(probCard(1, "gpu-1", inventory.HealthOffBus), probCard(2, "gpu-1", inventory.HealthMemoryErrors)),
 		Nodes:     []corev1.Node{probNode("gpu-1", nil, corev1.ConditionTrue)}, Events: []corev1.Event{again, first}})
 	want := map[string]time.Time{"DevicePluginGPUs": probNow.Add(-3 * time.Hour), "OffBus": probNow.Add(-4 * time.Hour),
@@ -507,6 +538,57 @@ func TestBuildProblemsDates(t *testing.T) {
 	}
 	if len(got.Rows) != len(want) {
 		t.Errorf("rows %q", probReasons(got))
+	}
+}
+
+// TestBuildProblemsDateOfANodesRow: a problem the node shows has no date of
+// its own; the controller's event gives it.
+func TestBuildProblemsDateOfANodesRow(t *testing.T) {
+	t.Parallel()
+	got := buildProblems(problemsInput{Now: probNow, Inventory: probInventory(probCard(1, "gpu-1", inventory.HealthOK)),
+		Nodes:  []corev1.Node{probAllocatable(probNode("gpu-1", nil, corev1.ConditionTrue), "nvidia.com/gpu", 1)},
+		Events: []corev1.Event{probEvent(kindNode, "", "gpu-1", "DevicePluginGPUs")}})
+	if len(got.Rows) != 1 || !got.Rows[0].Since.Equal(probNow.Add(-20*time.Minute)) || got.Rows[0].FromEvent {
+		t.Errorf("rows %+v", got.Rows)
+	}
+}
+
+// TestCardFiguresOf: every date of a card's figures is the start of a slot of the
+// same series, so that the error the newest slot still shows is listed.
+func TestCardFiguresOf(t *testing.T) {
+	t.Parallel()
+	const no = v1alpha1.NoReading
+	series := func(memory, util, temperature []int32) *v1alpha1.UsageSeries {
+		return &v1alpha1.UsageSeries{StepSeconds: 300, End: metav1.NewTime(probNow.Add(-5 * time.Minute)),
+			MemoryMiB: memory, UtilizationPercent: util, TemperatureCelsius: temperature}
+	}
+	slot := func(before int) time.Time { return probNow.Add(-time.Duration(1+before) * 5 * time.Minute) }
+	for _, tc := range []struct {
+		name     string
+		fine     *v1alpha1.UsageSeries
+		xid, ecc []int32
+		want     cardFigures
+	}{
+		{"no series", nil, nil, nil, cardFigures{}},
+		{"no reading", series([]int32{no, no}, []int32{no, no}, nil), nil, nil, cardFigures{}},
+		{"no error arrays", series([]int32{1, 0}, []int32{0, 0}, nil), nil, nil, cardFigures{LastReading: slot(0)}},
+		{"figures that stopped", series([]int32{no, 5, no}, []int32{3, no, no}, nil), nil, nil, cardFigures{LastReading: slot(1)}},
+		{"a card that only gives its temperature", series([]int32{no, no}, []int32{no, no}, []int32{40, 41}), nil, nil, cardFigures{LastReading: slot(0)}},
+		{"errors", series([]int32{1, 1, 1}, []int32{0, 0, 0}, nil), []int32{no, 79, 79}, []int32{0, 2, 1},
+			cardFigures{LastReading: slot(0), Xid: 79, XidSince: slot(1), XidSeen: slot(0), ECC: 3, ECCSince: slot(1)}},
+	} {
+		got := cardFiguresOf(tc.fine, tc.xid, tc.ecc)
+		if got != tc.want {
+			t.Errorf("%s\n got %+v\nwant %+v", tc.name, got, tc.want)
+		}
+		if tc.name != "errors" {
+			continue
+		}
+		list := buildProblems(problemsInput{Now: probNow, Inventory: probInventory(probCard(1, "gpu-1", inventory.HealthOK)),
+			Figures: map[string]cardFigures{"gpu-1/1": got}})
+		if r := probReasons(list); !slices.Contains(r, problemXidReported) {
+			t.Errorf("the Xid the newest slot shows is not listed: %q", r)
+		}
 	}
 }
 
@@ -532,17 +614,17 @@ func TestBuildProblemsOnASharedNode(t *testing.T) {
 		Cards: []CardView{probCard(2, "gpu-1", inventory.HealthOK)}})
 	in := problemsInput{Now: probNow, Inventory: inv, Nodes: []corev1.Node{probNode("gpu-1", nil, corev1.ConditionFalse)}}
 	for _, tc := range []struct {
-		filter observeFilter
+		filter fleetFilter
 		want   int
 	}{
-		{observeFilter{}, 1},
-		{observeFilter{Pool: probClass}, 1},
-		{observeFilter{Pool: other}, 1},
-		{observeFilter{Model: "A100"}, 1},
-		{observeFilter{Model: "L40S", Node: "gpu-1"}, 1},
-		{observeFilter{Pool: probClass, Model: "L40S"}, 0},
-		{observeFilter{Pool: "gpu-c.example.com"}, 0},
-		{observeFilter{Model: "H100"}, 0},
+		{fleetFilter{}, 1},
+		{fleetFilter{Pool: probClass}, 1},
+		{fleetFilter{Pool: other}, 1},
+		{fleetFilter{Model: "A100"}, 1},
+		{fleetFilter{Model: "L40S", Node: "gpu-1"}, 1},
+		{fleetFilter{Pool: probClass, Model: "L40S"}, 0},
+		{fleetFilter{Pool: "gpu-c.example.com"}, 0},
+		{fleetFilter{Model: "H100"}, 0},
 	} {
 		in.Filter = tc.filter
 		got := buildProblems(in)
@@ -724,16 +806,16 @@ func TestBuildProblemsFilter(t *testing.T) {
 	all := v1alpha1.ReasonSourceUnavailable
 	for _, tc := range []struct {
 		name   string
-		filter observeFilter
+		filter fleetFilter
 		want   []string
 	}{
-		{"none", observeFilter{}, []string{"MemoryErrors", "OffBus", "OverQuota", all}},
-		{"node", observeFilter{Node: "gpu-2"}, []string{"MemoryErrors", all}},
-		{"pool", observeFilter{Pool: probClass}, []string{"MemoryErrors", "OffBus", "OverQuota", all}},
-		{"another pool", observeFilter{Pool: "x"}, []string{all}},
-		{"model", observeFilter{Model: "A100"}, []string{"MemoryErrors", "OffBus", "OverQuota", all}},
-		{"team", observeFilter{Team: "red"}, []string{"OverQuota", all}},
-		{"team and node", observeFilter{Team: "red", Node: "gpu-1"}, []string{all}},
+		{"none", fleetFilter{}, []string{"MemoryErrors", "OffBus", "OverQuota", all}},
+		{"node", fleetFilter{Node: "gpu-2"}, []string{"MemoryErrors", all}},
+		{"pool", fleetFilter{Pool: probClass}, []string{"MemoryErrors", "OffBus", "OverQuota", all}},
+		{"another pool", fleetFilter{Pool: "x"}, []string{all}},
+		{"model", fleetFilter{Model: "A100"}, []string{"MemoryErrors", "OffBus", "OverQuota", all}},
+		{"team", fleetFilter{Team: "red"}, []string{"OverQuota", all}},
+		{"team and node", fleetFilter{Team: "red", Node: "gpu-1"}, []string{all}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

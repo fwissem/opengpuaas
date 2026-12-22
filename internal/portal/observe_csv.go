@@ -28,9 +28,9 @@ const (
 	csvNoDataColumn = "no_data_reason"
 )
 
-// observeFilter are the filters of the Observe pages; "" is no filter. Pool
-// is the pool's object name.
-type observeFilter struct{ Node, Model, Pool, Team string }
+// fleetFilter are the filters of the Observe pages; "" is no filter. Pool is
+// the pool's object name.
+type fleetFilter struct{ Node, Model, Pool, Team string }
 
 // csvCell is a cell: its value, or why there is none.
 type csvCell struct{ value, missing string }
@@ -128,7 +128,7 @@ const observeTableProblems observeTable = "problems"
 // administrator and the filters: one line, whose values the log's handler
 // quotes and which hold no control character. The caller has checked that id
 // is an administrator.
-func (s *Server) sendObserveCSV(w http.ResponseWriter, r *http.Request, id auth.Identity, table observeTable, f observeFilter,
+func (s *Server) sendObserveCSV(w http.ResponseWriter, r *http.Request, id auth.Identity, table observeTable, f fleetFilter,
 	columns []string, rows [][]csvCell) {
 	var file bytes.Buffer
 	if err := writeObserveCSV(&file, columns, rows); err != nil {

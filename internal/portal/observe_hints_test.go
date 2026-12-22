@@ -130,7 +130,7 @@ func TestXidHints(t *testing.T) {
 	}
 	// The codes whose action in NVIDIA's catalog is a reset of the card or a
 	// call to support (read 22 Dec 2026), and 154, which announces an action.
-	for _, code := range []int32{46, 48, 54, 62, 64, 74, 79, 95, 110, 119, 120, 136, 140, 143, 154, 155, 156, 158, 173, 182} {
+	for _, code := range []int32{46, 48, 54, 62, 64, 74, 79, 95, 110, 119, 120, 136, 140, 143, 154, 155, 156, 158, 160, 167, 169, 173, 175, 179, 182, 184} {
 		if h := xidHint(code); h.Level != levelError || h.Fix == general.Fix {
 			t.Errorf("Xid %d is serious: %+v", code, h)
 		}
@@ -142,7 +142,7 @@ func TestXidHints(t *testing.T) {
 func TestRiskyHintsNameTheReservations(t *testing.T) {
 	t.Parallel()
 	risky := regexp.MustCompile(`(?i)restart the node|\breset\b|apply the layout|cut a card|change (the driver|a node)|the driver one MIG mode|` +
-		`shared devices in|(remove|delete) (it|the pool)\b|\bstop (it|every|the)\b|delete every`)
+		`shared devices in|\bdrain\b|\breboot\b|(remove|delete) (it|the pool|the object)\b|\bstop (it|every|the)\b|delete every`)
 	found := 0
 	check := func(name, fix string) {
 		if !risky.MatchString(fix) {

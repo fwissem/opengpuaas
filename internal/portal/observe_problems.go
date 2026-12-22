@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/controller"
@@ -25,9 +26,10 @@ import (
 const (
 	// maxProblems bounds the list of a page.
 	maxProblems = 200
-	// figuresStale is how old a card's newest reading may be before its
-	// figures count as missing: three slots of the history.
-	figuresStale = 3 * v1alpha1.HistoryFineStep
+	// figuresStale is how old the start of a card's newest slot with a reading
+	// may be before its figures count as missing: that slot and the one being
+	// filled, the longest activity interval and the writer's delay.
+	figuresStale = 2*v1alpha1.HistoryFineStep + maxActivityInterval + historyWriteLag
 	// labelGPUPresent is GPU feature discovery's label of a node with GPUs.
 	labelGPUPresent = "nvidia.com/gpu.present"
 	// kindGPUUsageRecord is the involvedObject.kind of a billing record's events.
@@ -37,15 +39,16 @@ const (
 )
 
 // cardFigures is what a card's usage history says, for the Problems list.
+// cardFiguresOf fills it: each of its times is the START of a slot.
 type cardFigures struct {
-	// LastReading is the newest slot with a memory or utilisation reading;
-	// zero: none in the history. A healthy card reports no Xid: that array
-	// says nothing about missing figures.
+	// LastReading is the newest slot with a memory, utilisation, power or
+	// temperature reading; zero: none in the history. A healthy card reports
+	// no Xid: that array says nothing about missing figures.
 	LastReading time.Time
-	// Xid is the code of the last Xid, XidSince the start of its report and
-	// XidSeen the newest slot that shows it (lastXid, on the ring LastReading
-	// comes from); 0: none reported, or no data. A code that a newer reading
-	// no longer shows is over: the card was reset or its node restarted.
+	// Xid is the code of the last Xid, XidSince the slot its report began in
+	// and XidSeen the newest slot that shows it (lastXid); 0: none reported,
+	// or no data. A code that a newer reading no longer shows is over: the
+	// card was reset or its node restarted.
 	Xid               int32
 	XidSince, XidSeen time.Time
 	// ECC is the number of uncorrected memory errors of the last 24 hours and
@@ -53,6 +56,32 @@ type cardFigures struct {
 	// not collected.
 	ECC      int64
 	ECCSince time.Time
+}
+
+// cardFiguresOf reads a card's figures from the fine ring of its history and that
+// ring's Xid codes and uncorrected memory errors (nil when it has none). It is
+// the one way to fill cardFigures: its dates are compared with each other.
+func cardFiguresOf(fine *v1alpha1.UsageSeries, xid, ecc []int32) cardFigures {
+	var f cardFigures
+	if fine == nil {
+		return f
+	}
+	end, step := fine.End.Time, time.Duration(fine.StepSeconds)*time.Second
+	// A card cut into slices may give its temperature and power only.
+	for _, values := range [][]int32{fine.MemoryMiB, fine.UtilizationPercent, fine.PowerWatts, fine.TemperatureCelsius} {
+		for i := len(values) - 1; i >= 0; i-- {
+			if values[i] == v1alpha1.NoReading {
+				continue
+			}
+			if at := slotTime(i, len(values), end, step); at.After(f.LastReading) {
+				f.LastReading = at
+			}
+			break
+		}
+	}
+	f.Xid, f.XidSince, f.XidSeen = lastXid(xid, end, step)
+	f.ECC, f.ECCSince = eccErrors(ecc, end, step)
+	return f
 }
 
 // slotTime is the start of slot i of n slots, the newest at end.
@@ -116,7 +145,7 @@ type problemsInput struct {
 	// Figures are, by inventory card ID, those of the cards whose history was
 	// read.
 	Figures map[string]cardFigures
-	Filter  observeFilter
+	Filter  fleetFilter
 	// Limit bounds the rows; 0: maxProblems.
 	Limit int
 }
@@ -299,8 +328,15 @@ func newProblemFinder(in problemsInput) *problemFinder {
 	without := slices.ContainsFunc(in.Nodes, func(n corev1.Node) bool {
 		return !f.outside[n.Name] && f.isGPUNode(&n) && len(f.nodePools[n.Name]) == 0
 	})
+	hasCard := map[string]bool{}
+	for _, names := range f.nodePools {
+		for _, name := range names {
+			hasCard[name] = true
+		}
+	}
 	for i := range in.Pools {
-		f.emptied[in.Pools[i].Name] = !without && slices.ContainsFunc(in.Pools[i].Status.UnmanagedNodes,
+		p := &in.Pools[i]
+		f.emptied[p.Name] = !without && !hasCard[p.Name] && p.Status.Cards == 0 && slices.ContainsFunc(p.Status.UnmanagedNodes,
 			func(n v1alpha1.UnmanagedNodeStatus) bool { return f.outside[n.Node] })
 	}
 	return f
@@ -374,8 +410,8 @@ func (f *problemFinder) addHint(p problem, reason string, h problemHint) {
 	}
 	p.Since = p.Since.UTC()
 	if i, listed := f.seen[key]; listed {
-		// The same problem again: it began with the first.
-		if !p.Since.IsZero() && p.Since.Before(f.rows[i].Since) {
+		// The same problem again: it began with the first, as far as known.
+		if was := f.rows[i].Since; !p.Since.IsZero() && (was.IsZero() || p.Since.Before(was)) {
 			f.rows[i].Since = p.Since
 		}
 		return
@@ -746,7 +782,10 @@ func controllerWarnings(in problemsInput) []*corev1.Event {
 		case kindGPUPool:
 			ok = isOurs && isClusterScoped && isCurrent
 		case kindGPUReservation:
-			ok = isOurs && o.Namespace != "" && e.Namespace == o.Namespace && (isCurrent || h.Told == byEventAfterEnd)
+			// One that is gone cannot be checked, and the API server takes any
+			// text for its name: it is shown only if it can be a name.
+			mayBeGone := h.Told == byEventAfterEnd && len(validation.IsDNS1123Subdomain(o.Name)) == 0
+			ok = isOurs && o.Namespace != "" && e.Namespace == o.Namespace && (isCurrent || mayBeGone)
 		case kindGPUUsageRecord:
 			// The controller names the record without its UID.
 			ok = isOurs && in.AppNamespace != "" && o.Namespace == in.AppNamespace && e.Namespace == o.Namespace

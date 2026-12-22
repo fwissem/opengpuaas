@@ -91,7 +91,7 @@ var problemHints = map[string]problemHint{
 	v1alpha1.PoolReasonCardsUnhealthy: {Level: levelError, What: eventSentences[v1alpha1.EventCardUnhealthy],
 		Fix: "Open the pool on Pools and cards to see which card and why. The card takes no new reservation until it is healthy."},
 	v1alpha1.ReasonDeviceNotPublished: {Level: levelWarning,
-		Fix: "Once the node's card layout is back, restart the GPU driver's plugin pod on it. If the slice stays away, the card was cut again: ask the team to reserve again."},
+		Fix: "Put any unhealthy card of the node in maintenance first, then restart the GPU driver's plugin pod on it once its card layout is back. If the slice stays away, ask the team to reserve again."},
 	problemXidReported: {Level: levelWarning, What: "Last GPU error reported",
 		Fix: "Look up the code and its action in NVIDIA's Xid list: it can come from the program, the driver or the card."},
 	problemMemoryErrors: {Level: levelError, What: "Memory errors that the card could not correct, in the last 24 hours",
@@ -205,7 +205,7 @@ var problemHints = map[string]problemHint{
 	v1alpha1.ReasonUnschedulable: {Level: levelError,
 		Fix: "Check that the pool's GPU nodes are ready and accept pods."},
 	v1alpha1.ReasonNameConflict: {Level: levelWarning,
-		Fix: "Ask the team to delete the object of that name, or to reserve again under another name."},
+		Fix: "Ask the team to reserve again under another name. The object of that name may belong to a running reservation: delete it only if nothing uses it."},
 	v1alpha1.ReasonPodRejected: {Level: levelWarning,
 		Fix: "The namespace's own limits refuse the small pod that takes the GPU. Check its quota and its limit range."},
 	v1alpha1.ReasonMarkingTooLarge: {Level: levelError,
@@ -376,8 +376,14 @@ var xidHints = map[int32]problemHint{
 	155: {Level: levelError, Fix: xidReset},
 	156: {Level: levelError, Fix: xidReset},
 	158: {Level: levelError, Fix: xidReset},
+	160: {Level: levelError, Fix: xidReset},
+	167: {Level: levelError, Fix: xidReset},
+	169: {Level: levelError, Fix: xidReset},
 	173: {Level: levelError, Fix: xidSupport},
+	175: {Level: levelError, Fix: xidReset},
+	179: {Level: levelError, Fix: xidReset},
 	182: {Level: levelError, Fix: xidSupport},
+	184: {Level: levelError, Fix: xidReset},
 }
 
 // xidHint is the hint of the last Xid code a card reported: the code, never a
