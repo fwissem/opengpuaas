@@ -28,10 +28,6 @@ const (
 	csvNoDataColumn = "no_data_reason"
 )
 
-// fleetFilter are the filters of the Observe pages; "" is no filter. Pool is
-// the pool's object name.
-type fleetFilter struct{ Node, Model, Pool, Team string }
-
 // csvCell is a cell: its value, or why there is none.
 type csvCell struct{ value, missing string }
 
@@ -128,7 +124,7 @@ const observeTableProblems observeTable = "problems"
 // administrator and the filters: one line, whose values the log's handler
 // quotes and which hold no control character. The caller has checked that id
 // is an administrator.
-func (s *Server) sendObserveCSV(w http.ResponseWriter, r *http.Request, id auth.Identity, table observeTable, f fleetFilter,
+func (s *Server) sendObserveCSV(w http.ResponseWriter, r *http.Request, id auth.Identity, table observeTable, f observeFilter,
 	columns []string, rows [][]csvCell) {
 	var file bytes.Buffer
 	if err := writeObserveCSV(&file, columns, rows); err != nil {
@@ -136,7 +132,7 @@ func (s *Server) sendObserveCSV(w http.ResponseWriter, r *http.Request, id auth.
 		s.refuseInternal(w, r)
 		return
 	}
-	s.log.Info("admin CSV download", "admin", id.User, "table", string(table), "rows", len(rows),
+	s.log.Info("admin CSV download", "admin", id.User, "table", string(table), "path", cleanText(r.URL.Path, maxFilterChars), "rows", len(rows),
 		"filterNode", cleanText(f.Node, maxFilterChars), "filterModel", cleanText(f.Model, maxFilterChars),
 		"filterPool", cleanText(f.Pool, maxFilterChars), "filterTeam", cleanText(f.Team, maxFilterChars))
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
