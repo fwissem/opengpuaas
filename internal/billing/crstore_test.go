@@ -451,7 +451,8 @@ func TestCRStoreTimesOfTheAPIServer(t *testing.T) {
 	}
 	time.Sleep(1100 * time.Millisecond)
 	obj := &v1alpha1.GPUUsageRecord{ObjectMeta: metav1.ObjectMeta{Namespace: s.Namespace, Name: "times"}}
-	if err := c.Patch(ctx, obj, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"labels":{"seen":"true"}}}`))); err != nil {
+	if err := c.Patch(ctx, obj, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"labels":{"seen":"true"}}}`)),
+		client.FieldOwner("an-administrator")); err != nil {
 		t.Fatal(err)
 	}
 	got, _, err := s.Get(ctx, "times")
@@ -467,7 +468,8 @@ func TestCRStoreTimesOfTheAPIServer(t *testing.T) {
 		t.Errorf("rows %+v, want one, not charged", rows)
 	}
 
-	// Restored from a backup: the object as saved, created again.
+	// Restored from a backup, the object as saved, created again: the restore
+	// is its last write (a known limit of decision 103); its creation stays.
 	saved := &v1alpha1.GPUUsageRecord{}
 	if err := c.Get(ctx, client.ObjectKeyFromObject(obj), saved); err != nil {
 		t.Fatal(err)
@@ -481,8 +483,7 @@ func TestCRStoreTimesOfTheAPIServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	restored, _, err := s.Get(ctx, "times")
-	t.Logf("restored with its managedFields: written %s, before %s (err %v)", restored.Written, last.Written, err)
-	if err != nil || !restored.Created.Equal(r.Created) {
-		t.Errorf("restored: created %s, want %s", restored.Created, r.Created)
+	if err != nil || !restored.Created.Equal(r.Created) || !restored.Written.After(last.Written) {
+		t.Errorf("restored: created %s, want %s; written %s, want after %s (err %v)", restored.Created, r.Created, restored.Written, last.Written, err)
 	}
 }

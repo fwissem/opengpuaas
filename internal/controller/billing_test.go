@@ -179,7 +179,7 @@ func TestBillingReservedThenDeleted(t *testing.T) {
 				t.Errorf("open interval %+v, want from %s for team %s", iv, start, ns)
 			}
 			if rec.Namespace != ns || rec.Name != ga.Name || rec.Pool != testDeviceClass || rec.Memory != 20<<30 || rec.Cards != 0 ||
-				rec.QuotaTeam != ns || rec.Model != testModelA {
+				rec.QuotaTeam != ns || rec.Model != testModelA || !rec.Created.Equal(ga.CreationTimestamp.Time) {
 				t.Errorf("record %+v", rec)
 			}
 
