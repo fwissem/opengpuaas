@@ -28,6 +28,9 @@
    card states their trays (red unhealthy, amber maintenance). */
 .chart .area-unavailable { fill: var(--gp-gray-edge); }
 .chart-legend .key-unavailable { background: var(--gp-gray-edge); }
+/* Held without data (nobody measured it): the held colour, pale, in a dashed edge; a gap has neither. */
+.chart .area-unmeasured { fill: color-mix(in srgb, var(--gp-chart-held) 35%, var(--gp-card)); stroke: var(--gp-chart-held); stroke-dasharray: 3 2; }
+.chart-legend .key-unmeasured { background: color-mix(in srgb, var(--gp-chart-held) 35%, var(--gp-card)); border: 1px dashed var(--gp-chart-held); }
 /* A second and third series of one unit: dashed, then dotted. */
 .chart .line-2, .chart .line-3 { fill: none; stroke: var(--gp-chart-held); stroke-width: 2; stroke-linejoin: round; }
 .chart .line-2 { stroke-dasharray: 6 4; }

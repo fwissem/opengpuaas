@@ -1,6 +1,5 @@
 {{define "title"}}Usage and billing - OpenGPUaaS{{end}}
 {{define "head"}}<link rel="stylesheet" href="/static/charts.css">{{end}}
-{{define "overviewchart"}}{{if .Empty}}<p class="muted chart-empty">{{withLocalTimes .Empty}}</p>{{else}}{{.Chart}}{{end}}{{end}}
 {{define "content"}}
 <div class="page-header">
   <h1>Usage and billing</h1>
@@ -15,12 +14,7 @@
   {{range .Pools}}
   <div class="overview-pool">
     <h3>{{.Title}}</h3>
-    {{if .Capacity.Empty}}<p class="muted chart-empty">{{withLocalTimes .Capacity.Empty}}</p>{{else}}
-    {{with .IdleToday}}<p class="overview-figure">{{.}}</p>{{end}}
-    {{with .Capacity.Note}}<p class="muted">{{withLocalTimes .}}</p>{{end}}
-    <div class="chart-pair overview-charts">{{.Capacity.Chart}}{{template "overviewchart" .Idle}}</div>
-    {{.Capacity.Table}}{{.Idle.Table}}
-    {{end}}
+    {{template "poolcapacity" .}}
   </div>
   {{end}}
 </section>

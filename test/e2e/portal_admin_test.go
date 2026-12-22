@@ -221,6 +221,10 @@ func TestPortalAdminPages(t *testing.T) {
 		!strings.Contains(string(b), "<h1>Problems</h1>") || strings.Contains(string(b), "cannot be read now") {
 		t.Errorf("GET /admin/observe/problems as the administrator: %d (%v), want the list with nothing unread", code, err)
 	}
+	if code, _, b, err := portalDo(admin, http.MethodGet, host, "/admin/observe/time", nil); err != nil || code != http.StatusOK ||
+		!strings.Contains(string(b), "<h1>Over time</h1>") || strings.Contains(string(b), "cannot be read now") {
+		t.Errorf("GET /admin/observe/time as the administrator: %d (%v), want the pools with nothing unread", code, err)
+	}
 	for _, p := range []string{"/admin/observe/models.csv", "/admin/observe/cards.csv", "/admin/observe/problems.csv", cardPage + "/slices.csv", cardPage + "/events.csv"} {
 		code, hdr, b, err := portalDo(admin, http.MethodGet, host, p, nil)
 		if err != nil || code != http.StatusOK || hdr.Get("Content-Type") != "text/csv; charset=utf-8" || len(b) == 0 {
@@ -238,7 +242,7 @@ func TestPortalAdminPages(t *testing.T) {
 
 	// As alice, every Admin view route is 404, read and write.
 	session := portalLogin(t, host, tr, oauth, testUser, password)
-	for _, p := range []string{"/admin", "/admin/home", "/admin/fragmentation", "/admin/overview", "/admin/billing", "/admin/usage", "/admin/observe", "/admin/observe/cards", cardPage, "/admin/observe/problems", "/admin/observe/cards.csv", "/admin/observe/problems.csv", cardPage + "/events.csv", "/admin/pools", "/admin/teams", "/admin/teams-namespaces", "/admin/namespaces", "/admin/teams/" + url.PathEscape(testTeamOf(t, mine)), "/admin/settings", "/admin/guide",
+	for _, p := range []string{"/admin", "/admin/home", "/admin/fragmentation", "/admin/overview", "/admin/billing", "/admin/usage", "/admin/observe", "/admin/observe/cards", cardPage, "/admin/observe/problems", "/admin/observe/time", "/admin/observe/cards.csv", "/admin/observe/problems.csv", cardPage + "/events.csv", "/admin/pools", "/admin/teams", "/admin/teams-namespaces", "/admin/namespaces", "/admin/teams/" + url.PathEscape(testTeamOf(t, mine)), "/admin/settings", "/admin/guide",
 		"/admin/assignments/" + fresh + "/" + there.Name + "/delete?uid=x"} {
 		if code, _, _, err := portalDo(session, http.MethodGet, host, p, nil); err != nil || code != http.StatusNotFound {
 			t.Errorf("GET %s as %s: %d (%v), want 404", p, testUser, code, err)

@@ -285,6 +285,8 @@ func renderPagesToDir(t *testing.T, dir string) {
 	pages["alice charts 30s /namespaces"] = q30.do(http.MethodGet, "/namespaces", "alice").Body.String()
 
 	renderObservePages(t, pages)
+	renderObserveTimePages(t, pages)
+	renderObserveCardTimePages(t, pages)
 
 	// The MIG switch (decision 35): the card read-only (no escalate), with
 	// the switch, and after a switch the operator applied while the drivers

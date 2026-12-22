@@ -253,11 +253,13 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		routeAdminGuide:           s.handleAdminGuidePage,
 		// Past reservations, from the billing records (admin_past.go).
 		routeAdminPast: s.handleAdminPastPage,
-		// Observe (F3): the fleet, its cards, one card and the problems, read only.
+		// Observe (F3): the fleet, its cards, one card, the problems and the pools
+		// over time, read only.
 		routeObserve:         s.handleObservePage,
 		routeObserveCards:    s.handleObserveCardsPage,
 		routeObserveCard:     s.handleObserveCardPage,
 		routeObserveProblems: s.handleObserveProblemsPage,
+		routeObserveTime:     s.handleObserveTimePage,
 		// Their tables as CSV files (observe_files.go).
 		routeObserveModelsCSV:   s.handleObserveFile(observeTableModels),
 		routeObserveOutsideCSV:  s.handleObserveFile(observeTableOutside),

@@ -241,7 +241,7 @@ func TestObserveProblemsTableIsCut(t *testing.T) {
 func TestObserveMenuAndOldAddress(t *testing.T) {
 	t.Parallel()
 	s := observeServer(t)
-	for _, p := range []string{"/admin/observe", "/admin/observe/cards", problemsPath, cardPath(t, s, "pool-a", 0)} {
+	for _, p := range []string{"/admin/observe", "/admin/observe/cards", problemsPath, routeObserveTime, cardPath(t, s, "pool-a", 0)} {
 		body := s.do(http.MethodGet, p, "root").Body.String()
 		if !strings.Contains(body, currentEntry("/admin/observe", "observe", "Observe")) {
 			t.Errorf("Observe is not the current entry of %s", p)
@@ -251,7 +251,7 @@ func TestObserveMenuAndOldAddress(t *testing.T) {
 		for _, a := range regexp.MustCompile(`>([^<]+)</a>`).FindAllStringSubmatch(nav, -1) {
 			tabs = append(tabs, a[1])
 		}
-		if !slices.Equal(tabs, []string{"Overview", "Cards", "Problems"}) {
+		if !slices.Equal(tabs, []string{"Overview", "Cards", "Problems", "Over time"}) {
 			t.Errorf("the tabs of %s: %q", p, tabs)
 		}
 	}

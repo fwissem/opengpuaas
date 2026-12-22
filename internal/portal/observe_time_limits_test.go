@@ -1,0 +1,206 @@
+package portal
+
+import (
+	"errors"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/billing"
+)
+
+// putPoolHours stores h as the only pool history, pool-a's.
+func putPoolHours(s testServer, h *v1alpha1.PoolHourly) {
+	s.kube.poolHistories = map[string]*v1alpha1.GPUPoolHistory{"pool-a": {ObjectMeta: metav1.ObjectMeta{Name: "pool-a"}, Spec: v1alpha1.GPUPoolHistorySpec{Hourly: h}}}
+}
+
+// timeSection is what a pool's section says, its tables aside.
+func timeSection(t *testing.T, body, id string) string {
+	t.Helper()
+	return textOf(regexp.MustCompile(`(?s)<details.*?</details>`).ReplaceAllString(section(t, body, id), " "))
+}
+
+// TestHeldIn: the reservations that hold a GPU of the pool and could have been
+// measured. One that waits holds nothing; one being released is on its way
+// out; one that the controller may not have polled yet is no evidence.
+func TestHeldIn(t *testing.T) {
+	t.Parallel()
+	now := billingNow
+	hold := func(idle metav1.ConditionStatus, change func(*v1alpha1.GPUReservation)) v1alpha1.GPUReservation {
+		a := observedHold("team-a", "r", "pool-a", "node-a", "gpu-0", "20Gi", now, idle)
+		if change != nil {
+			change(&a)
+		}
+		return a
+	}
+	reservedAgo := func(d time.Duration) func(*v1alpha1.GPUReservation) {
+		return func(a *v1alpha1.GPUReservation) {
+			a.Status.Conditions[0].LastTransitionTime = metav1.NewTime(now.Add(-d))
+		}
+	}
+	for _, tt := range []struct {
+		name string
+		a    v1alpha1.GPUReservation
+		want heldNow
+	}{
+		{"active", hold(metav1.ConditionFalse, nil), heldNow{Total: 1, Measured: 1}},
+		{"idle", hold(metav1.ConditionTrue, nil), heldNow{Total: 1, Measured: 1}},
+		{"readings lost", hold(metav1.ConditionUnknown, nil), heldNow{Total: 1}},
+		{"never measured", hold("", nil), heldNow{Total: 1}},
+		{"expired, not measured", hold("", func(a *v1alpha1.GPUReservation) { a.Status.Phase = v1alpha1.PhaseExpired }), heldNow{Total: 1}},
+		{"another pool", hold("", func(a *v1alpha1.GPUReservation) { a.Spec.Pool = "pool-b" }), heldNow{}},
+		{"waiting, holds nothing", hold("", func(a *v1alpha1.GPUReservation) {
+			a.Status = v1alpha1.GPUReservationStatus{Phase: v1alpha1.PhasePending}
+		}), heldNow{}},
+		{"being released", hold(metav1.ConditionUnknown, func(a *v1alpha1.GPUReservation) { a.Status.Phase = v1alpha1.PhaseReleasing }), heldNow{}},
+		{"20 seconds old", hold("", reservedAgo(20*time.Second)), heldNow{}},
+		{"young and measured", hold(metav1.ConditionFalse, reservedAgo(time.Minute)), heldNow{Total: 1, Measured: 1}},
+		{"past the longest interval", hold("", reservedAgo(maxActivityInterval+time.Second)), heldNow{Total: 1}},
+	} {
+		if got := heldIn("pool-a", []v1alpha1.GPUReservation{tt.a}, false, now); got != tt.want {
+			t.Errorf("%s: %+v, want %+v", tt.name, got, tt.want)
+		}
+	}
+}
+
+// TestObserveTimeNoChartNoLine: the line about reservations not measured now
+// goes with the chart: a pool without one does not have it.
+func TestObserveTimeNoChartNoLine(t *testing.T) {
+	t.Parallel()
+	s := observeServer(t) // team-c holds pool-b's card, unmeasured; no history
+	if got := timeSection(t, observe(t, s, routeObserveTime), "pool-1"); strings.Contains(got, "held here now") {
+		t.Errorf("no chart, and yet: %s", got)
+	}
+}
+
+// TestObserveTimeGapIsNotNothing: hours that were not recorded are said to be
+// that, never that nothing was held, in the tiles and beside the charts.
+func TestObserveTimeGapIsNotNothing(t *testing.T) {
+	t.Parallel()
+	s := timeServer(t)
+	now := s.clk.Now()
+	h := poolHours(now, 2, 81920, 0, 0)
+	h.End = metav1.NewTime(now.Add(-72 * time.Hour))
+	putPoolHours(s, h)
+	first := timeSection(t, observe(t, s, routeObserveTime), "pool-0")
+	containsAll(t, "two hours", first, "nothing was held in the 2 h recorded", "Nothing was held in the hours recorded.", "No hour was recorded in the last 24 hours.")
+	if strings.Contains(first, "held in the last 30 days") {
+		t.Errorf("a gap is said to be nothing held: %s", first)
+	}
+
+	// The tiles and the charts start on the same day.
+	h = poolHours(now, 5, 81920, 40960, 0)
+	h.End = metav1.NewTime(now.Add(-29*day - 2*time.Hour))
+	putPoolHours(s, h)
+	body := observe(t, s, routeObserveTime)
+	containsAll(t, "before the window", timeSection(t, body, "pool-0"), "no hour recorded in the last 30 days", "No hour was recorded in the last 30 days.")
+	if strings.Contains(section(t, body, "pool-0"), `id="capacity-0-t"`) {
+		t.Error("an empty frame is drawn")
+	}
+}
+
+// TestCardOverTimeHourlyMeans: an hour's mean hides a few minutes of work, so
+// the 14 days speak of hours by their mean, never of no activity.
+func TestCardOverTimeHourlyMeans(t *testing.T) {
+	t.Parallel()
+	now := billingNow
+	use := repeat(288, 0)
+	for i := 0; i < len(use); i += 12 {
+		use[i] = 5
+	}
+	fine := usageSeries(now.Add(-5*time.Minute), 5*time.Minute, repeat(288, 1024), use)
+	h := cardHistoryRead{spec: &v1alpha1.GPUUsageHistorySpec{Fine: fine, Coarse: usageSeries(now.Add(-time.Hour), time.Hour, repeat(24, 1024), repeat(24, 0))}}
+	long := cardTimeText(cardOverTime(timeCard(t, true), h, range14d, now))
+	containsAll(t, "14 days", long, "100 % of the hours had a mean under 1 %, which can hide short work.")
+	if strings.Contains(long, "no GPU activity") {
+		t.Error("hours of short work are called no activity")
+	}
+	containsAll(t, "24 hours", cardTimeText(cardOverTime(timeCard(t, true), h, range24h, now)), "no GPU activity (under 1 %) in 92 % of that time.")
+
+	// The age is the window's own; a source gone off keeps the older charts.
+	h = cardHistoryRead{off: true, spec: &v1alpha1.GPUUsageHistorySpec{Fine: fine, Coarse: usageSeries(now.Add(-4*time.Hour), time.Hour, repeat(24, 1024), repeat(24, 0))}}
+	if got := cardOverTime(timeCard(t, true), h, range14d, now); got.Age != "Newest reading 3 h ago." || len(got.Charts.Charts) != 2 {
+		t.Errorf("age %q, %d charts", got.Age, len(got.Charts.Charts))
+	}
+}
+
+// TestObserveTimeTeams: each pool has its own teams' hours; a team is escaped,
+// "no team" is one; every team of the window can be chosen; hours in a pool no
+// longer offered are said; the age is that of the oldest count.
+func TestObserveTimeTeams(t *testing.T) {
+	t.Parallel()
+	s := timeServer(t)
+	mem, _ := s.srv.billing.(*billing.Memory)
+	start := time.Date(2026, 1, 11, 0, 0, 0, 0, time.UTC)
+	other, gone := billed("p1", "ns", "team-d", 10, start, 3, nil), billed("p2", "ns", "team-e", 10, start, 3, nil)
+	other.Pool, gone.Pool = "pool-b", "pool-gone"
+	putRecords(t, mem, other, gone, billed("p3", "ns", `<img src=x>`, 1, start, 1, nil), billed("p4", "ns", "", 2, start, 1, nil))
+	body := observe(t, s, routeObserveTime)
+	rowsOf := func(id string) string {
+		_, after, _ := strings.Cut(body, `id="`+id+`"`)
+		raw, _, _ := strings.Cut(after, "</section>")
+		var out []string
+		for _, r := range tableRows(t, raw, "Share of the pool")[1:] {
+			out = append(out, strings.ReplaceAll(strings.Join(r, "|"), nbsp, " "))
+		}
+		return strings.Join(out, "; ")
+	}
+	const want = "team-c|240.000000|57 %; team-b|100.000000|24 %; team-a|80.000000|19 %; no team|2.000000|under 1 %; <img src=x>|1.000000|under 1 %"
+	if got := rowsOf("pool-0"); got != want {
+		t.Errorf("pool-a: %s", got)
+	}
+	if got := rowsOf("pool-1"); got != "team-d|30.000000|100 %" {
+		t.Errorf("pool-b: %s", got)
+	}
+	if strings.Contains(body, "<img") {
+		t.Error("a team name is not escaped")
+	}
+	containsAll(t, "the page", body, `<option value="team-c">`, `<option value="team-d">`, "The hours of 1 pool no longer offered are not on this page")
+
+	// The past month's count is kept for ten minutes, this month's for one.
+	s.clk.Advance(5 * time.Minute)
+	containsAll(t, "a cached month", observe(t, s, routeObserveTime), "counted 5 min ago")
+
+	s.srv.billing = nil
+	off := observe(t, s, routeObserveTime+"?team=team-c")
+	if strings.Contains(off, "show team-c alone") {
+		t.Error("the page speaks of lines it does not have")
+	}
+	containsAll(t, "billing off", off, "Without the billing records the team filter cannot narrow the pools.")
+}
+
+// TestObserveTimeRequest: the model chooses pools, a bad page number is said,
+// a note about the cards only where they choose, and a history that cannot be
+// read is not one that does not exist yet.
+func TestObserveTimeRequest(t *testing.T) {
+	t.Parallel()
+	s := observeServer(t)
+	pools := func(body string) int { return strings.Count(body, `<section class="card" id="pool-`) }
+	if n := pools(observe(t, s, routeObserveTime+"?model=SIM-A-80GB")); n != 1 {
+		t.Errorf("%d pools of the model, want 1", n)
+	}
+	if body := observe(t, s, routeObserveTime+"?page=x"); pools(body) != 2 || !strings.Contains(body, "The page number is not valid and is ignored.") {
+		t.Error("a page number that is none is not said")
+	}
+	s.kube.poolHistoryErr = errors.New("the API is down")
+	body := observe(t, s, routeObserveTime)
+	containsAll(t, "unread", body, "the history cannot be read now", "The history of this pool cannot be read now.")
+	if strings.Contains(body, "no history yet") {
+		t.Error("a history that cannot be read is called none")
+	}
+
+	s = observeServer(t)
+	delete(s.invr.classes, "pool-b")
+	const note = "is not in these figures"
+	if strings.Contains(observe(t, s, routeObserveTime), note) || !strings.Contains(observe(t, s, routeObserveTime+"?node=node-a"), note) {
+		t.Error("the note about cards that cannot be shown belongs to the node and model filters")
+	}
+
+	s = observeServer(t)
+	outside(s, "node-c", "pool-b", &v1alpha1.UnmanagedNodeStatus{Node: "node-c", Phase: v1alpha1.NodePhaseUnmanaged})
+	containsAll(t, "a node outside", observe(t, s, routeObserveTime+"?node=node-c"), "A node outside OpenGPUaaS is in no pool")
+}
