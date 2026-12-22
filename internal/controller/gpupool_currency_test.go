@@ -3,10 +3,14 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/billing"
@@ -116,39 +120,123 @@ func TestAppliedPricingWaitsForTheCurrency(t *testing.T) {
 	}
 }
 
-// TestCurrencyOfTheSite: the currency is read apart from the team keys; not
-// read and none are two answers, and a value that is no currency never counts
-// as none.
+// TestCurrencyOfTheSite: a new price takes the currency that the API server
+// has now. One that cannot be read, or that is none, is not "no currency".
 func TestCurrencyOfTheSite(t *testing.T) {
-	r := &paramsReader{data: map[string]string{teams.ParamTeamLabel: "not a key!", billing.ParamCurrency: "euro"}}
-	p := NewTeamPublisher(nil, nil, policyParamsKey)
-	p.reader = r
-	published := 0
-	p.settingChanged = func() { published++ }
-	ctx := testCtx(t)
+	r := &paramsReader{data: map[string]string{}}
+	currency := liveCurrency(r, policyParamsKey)
 	for i, step := range []struct {
 		value, want string
 		known       bool
 	}{
 		{"euro", "", false},
 		{"EUR", "EUR", true},
-		{"usd", "EUR", true},
+		{"usd", "", false}, // not the last valid one: the price would keep it
 		{"", "", true},
 		{"USD", "USD", true},
 	} {
 		r.data[billing.ParamCurrency] = step.value
-		if got, known := p.Currency(ctx); got != step.want || known != step.known {
+		if got, known := currency(testCtx(t)); got != step.want || known != step.known {
 			t.Errorf("step %d, %q: %q, known %v; want %q, %v", i, step.value, got, known, step.want, step.known)
 		}
 	}
-	if published != 1 {
-		t.Errorf("the pools were published %d times for the currency, want once, when it was first read", published)
+	r.data = nil
+	if got, known := currency(testCtx(t)); known {
+		t.Errorf("without its ConfigMap: %q is known", got)
 	}
-	if got, known := NewTeamPublisher(nil, nil, policyParamsKey).currencyRead(); known {
-		t.Errorf("before any read: %q is known", got)
+	if got, known := liveCurrency(r, types.NamespacedName{})(context.Background()); got != "" || !known {
+		t.Errorf("an installation without parameters: %q, known %v; want cost units", got, known)
 	}
-	var none TeamPublisher
-	if got, known := none.Currency(context.Background()); got != "" || !known {
-		t.Errorf("without parameters: %q, known %v; want cost units", got, known)
+}
+
+// TestPublisherReadsTheLiveCurrency: the publisher of a manager asks the API
+// server, not its cache, which can be behind a change; and once for a pass.
+func TestPublisherReadsTheLiveCurrency(t *testing.T) {
+	live := &countedParams{paramsReader: paramsReader{data: map[string]string{billing.ParamCurrency: "USD"}}}
+	tp := NewTeamPublisher(nil, nil, policyParamsKey)
+	tp.reader = &paramsReader{data: map[string]string{billing.ParamCurrency: "EUR"}} // the cache, behind
+	r := &GPUReservationReconciler{apiReader: live, teamPublisher: tp}
+	now := time.Date(2026, time.December, 3, 10, 0, 0, 0, time.UTC)
+	s := &poolServer{pool: gpuPool("pool-x", "", 3)}
+	s.pool.ResourceVersion = "7"
+	s.pool.Spec.Pricing = []v1alpha1.PriceWeight{
+		{From: metav1.NewTime(now.Add(-time.Hour)), CostPerGBHour: "1"}, {From: metav1.NewTime(now.Add(time.Hour)), CostPerGBHour: "2"}}
+	p := r.newSizesPublisher(nil)
+	p.writer, p.now = s, func() time.Time { return now }
+	if err := s.pass(p); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range s.pool.Status.AppliedPricing {
+		if a.Currency != "USD" {
+			t.Errorf("the price %s is in %q, want USD", a.CostPerGBHour, a.Currency)
+		}
+	}
+	if len(s.pool.Status.AppliedPricing) != 2 || live.reads != 1 {
+		t.Errorf("%d prices after %d reads, want 2 after one", len(s.pool.Status.AppliedPricing), live.reads)
+	}
+	if err := s.pass(p); err != nil || live.reads != 1 {
+		t.Errorf("a pass without a new price: %v, %d reads, want none more", err, live.reads)
+	}
+}
+
+type countedParams struct {
+	paramsReader
+	reads int
+}
+
+func (c *countedParams) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	c.reads++
+	return c.paramsReader.Get(ctx, key, obj, opts...)
+}
+
+// TestWaitingPricesAreSaid: a price that waits for the currency is not
+// reported as applied, and the publisher comes back for it by itself.
+func TestWaitingPricesAreSaid(t *testing.T) {
+	now := time.Date(2026, time.December, 3, 10, 0, 0, 0, time.UTC)
+	known := false
+	s := &poolServer{pool: gpuPool("pool-x", "", 3)}
+	s.pool.ResourceVersion = "7"
+	s.pool.Spec.Pricing = []v1alpha1.PriceWeight{{From: metav1.NewTime(now.Add(-time.Hour)), CostPerGBHour: "1"}}
+	p := &SizesPublisher{writer: s, now: func() time.Time { return now }, currency: func(context.Context) (string, bool) { return "EUR", known }}
+	said := func() string {
+		c := meta.FindStatusCondition(s.pool.Status.Conditions, v1alpha1.PoolConditionPricingApplied)
+		if c == nil {
+			return "nothing"
+		}
+		return string(c.Status) + " " + c.Reason
+	}
+	if err := s.pass(p); !errors.Is(err, errPricesWait) {
+		t.Errorf("the pass: %v, want an error, so that it is tried again", err)
+	}
+	if got := said(); got != "False "+v1alpha1.PoolReasonCurrencyUnread || len(s.pool.Status.AppliedPricing) != 0 {
+		t.Errorf("while the price waits: %s, applied %v", got, s.pool.Status.AppliedPricing)
+	}
+	known = true
+	if err := s.pass(p); err != nil {
+		t.Error(err)
+	}
+	if got := said(); got != "True "+v1alpha1.PoolReasonPricingApplied || len(s.pool.Status.AppliedPricing) != 1 {
+		t.Errorf("once it is read: %s, applied %v", got, s.pool.Status.AppliedPricing)
+	}
+}
+
+// TestCurrencyChangePublishesThePools: a change of the parameter wakes the
+// prices that wait for a valid one, valid team keys or not.
+func TestCurrencyChangePublishesThePools(t *testing.T) {
+	for _, key := range []string{"not a key!", testTeamKey} {
+		r := &paramsReader{data: map[string]string{teams.ParamTeamLabel: key}}
+		p := NewTeamPublisher(nil, nil, policyParamsKey)
+		p.reader = r
+		published := 0
+		p.settingChanged = func() { published++ }
+		for i, step := range []struct {
+			value string
+			want  int
+		}{{"euro", 1}, {"euro", 1}, {"EUR", 2}, {"EUR", 2}, {"", 3}} {
+			r.data[billing.ParamCurrency] = step.value
+			if p.readSettings(testCtx(t)); published != step.want {
+				t.Errorf("team key %q, step %d, %q: the pools were published %d times, want %d", key, i, step.value, published, step.want)
+			}
+		}
 	}
 }

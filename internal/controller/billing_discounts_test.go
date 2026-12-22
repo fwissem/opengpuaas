@@ -119,9 +119,8 @@ func percentFrom(percent string, from time.Time) v1alpha1.TeamDiscount {
 	return v1alpha1.TeamDiscount{From: metav1.NewTime(from), Percent: percent}
 }
 
-// passOf is one pass of a publisher at now over the team as the server has
-// it, or as cached shows it.
-func passOf(s *teamServer, p *TeamPublisher, cached *v1alpha1.GPUTeam) error {
+// passOf is one pass of a publisher over the team as cached shows it.
+func passOf(p *TeamPublisher, cached *v1alpha1.GPUTeam) error {
 	return p.writeTeamStatus(context.Background(), cached.DeepCopy(), *cached.Status.DeepCopy())
 }
 
@@ -169,7 +168,7 @@ func TestAppliedDiscounts(t *testing.T) {
 		if step.spec != nil {
 			s.teams["red"].Spec.Discounts = step.spec
 		}
-		if err := passOf(s, p, s.teams["red"]); err != nil {
+		if err := passOf(p, s.teams["red"]); err != nil {
 			t.Fatalf("%s: %v", step.name, err)
 		}
 		gt := s.teams["red"]
@@ -182,12 +181,12 @@ func TestAppliedDiscounts(t *testing.T) {
 		}
 		patches := s.patches
 		now = now.Add(time.Minute)
-		if err := passOf(s, p, gt); err != nil || s.patches != patches {
+		if err := passOf(p, gt); err != nil || s.patches != patches {
 			t.Errorf("%s: the next pass writes again (err %v)", step.name, err)
 		}
 	}
 	plain := newTeamServer(discountedTeam("blue"))
-	if err := passOf(plain, discountPublisher(plain, &now), plain.teams["blue"]); err != nil || plain.patches != 0 {
+	if err := passOf(discountPublisher(plain, &now), plain.teams["blue"]); err != nil || plain.patches != 0 {
 		t.Errorf("a team without a discount: %d writes, %v", plain.patches, err)
 	}
 }
@@ -212,12 +211,12 @@ func TestDiscountWritesShareThePriceLock(t *testing.T) {
 			t.Errorf("a discount is written with the optimistic lock %v, and a live read could run %v", locked, free())
 		}
 	}
-	if err := passOf(s, p, stale); err != nil || !free() {
+	if err := passOf(p, stale); err != nil || !free() {
 		t.Fatalf("err %v, lock free %v", err, free())
 	}
 	first := s.teams["red"].Status.AppliedDiscounts[0].EffectiveFrom
 	now = now.Add(time.Hour)
-	if err := passOf(s, p, stale); !apierrors.IsConflict(err) {
+	if err := passOf(p, stale); !apierrors.IsConflict(err) {
 		t.Errorf("a pass from a stale cache: %v, want a conflict", err)
 	}
 	if got := s.teams["red"].Status.AppliedDiscounts[0].EffectiveFrom; !got.Equal(&first) {
@@ -245,7 +244,7 @@ func TestDiscountDatesNeverGoBack(t *testing.T) {
 		now := date.Add(-time.Hour)
 		s := newTeamServer(discountedTeam("red", percentFrom("10", date)))
 		p := discountPublisher(s, &now)
-		if err := passOf(s, p, s.teams["red"]); err != nil {
+		if err := passOf(p, s.teams["red"]); err != nil {
 			t.Fatal(err)
 		}
 		switch known {
@@ -260,7 +259,7 @@ func TestDiscountDatesNeverGoBack(t *testing.T) {
 		}
 		now = date.Add(-time.Second)
 		s.teams["red"].Spec.Discounts[0].Percent = "90"
-		if err := passOf(s, p, s.teams["red"]); err != nil {
+		if err := passOf(p, s.teams["red"]); err != nil {
 			t.Fatal(err)
 		}
 		want := "10"
@@ -345,7 +344,7 @@ func TestLiveDiscountsWaitForAnUncertainWrite(t *testing.T) {
 		p := discountPublisher(s, &now)
 		r := &GPUReservationReconciler{sizesPublisher: p.prices, apiReader: s}
 		s.answer = tc.answer
-		if err := passOf(s, p, s.teams["red"]); err == nil {
+		if err := passOf(p, s.teams["red"]); err == nil {
 			t.Fatalf("%s: the write succeeded", name)
 		}
 		if _, err := r.livePrices(context.Background(), "pool-x", now, "red"); errors.Is(err, errPricesUnread) != tc.waits {

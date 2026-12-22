@@ -361,6 +361,9 @@ type namespaceReader struct {
 
 func (c namespaceReader) Get(_ context.Context, _ client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
 	ns, ok := obj.(*corev1.Namespace)
+	if _, team := obj.(*v1alpha1.GPUTeam); team { // no team has a GPUTeam
+		return apierrors.NewNotFound(v1alpha1.GroupVersion.WithResource("gputeams").GroupResource(), "red")
+	}
 	if !ok {
 		return errors.New("only the namespace is read")
 	}
