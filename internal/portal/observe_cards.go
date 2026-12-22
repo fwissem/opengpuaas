@@ -55,9 +55,7 @@ type cardRow struct {
 	Figures figures
 	Sliced  bool
 	Errors  errorWords
-	// Xid is the code of the last Xid while it is shown and XidFix what to do
-	// about it; 0 and "" without one.
-	Xid    int32
+	// XidFix is what to do about the last Xid, "" without one.
 	XidFix string
 	// Changed is when the card's health or maintenance last changed.
 	Changed reading
@@ -152,17 +150,36 @@ func cardRowOf(c fleetCard, spec *v1alpha1.GPUUsageHistorySpec, err error, off b
 		return r
 	}
 	r.Figures, r.Changed = readingsOf(spec, off, now), cardChange(spec, c.state(), now)
-	if r.Figures.Why != "" { // nothing current: an old code is not today's
-		r.Errors.Xid.Why, r.Errors.ECC.Why = r.Figures.Why, r.Figures.Why
-		return r
-	}
-	start, step := seriesStart(spec.Fine)
-	codes := spec.Fine.XidCode
-	r.Errors = cardErrors(errorColumns{Xid: codes, ECC: spec.Fine.ECCUncorrected, Memory: spec.Fine.MemoryMiB, Start: start, Step: step}, now)
-	if n := len(codes); n > 0 && codes[n-1] > 0 {
-		r.Xid, r.XidFix = codes[n-1], xidHint(codes[n-1]).Fix
+	r.Errors = errorsOf(spec, r.Figures.Why, now)
+	if r.Errors.Code > 0 {
+		r.XidFix = xidHint(r.Errors.Code).Fix
 	}
 	return r
+}
+
+// errorsOf are the errors of a card's history; why says why it has no current
+// figure, "" with one. The errors have a slot of their own: a card that fell
+// off the bus reports its Xid and nothing else, and that is of today. An old
+// code is not.
+func errorsOf(spec *v1alpha1.GPUUsageHistorySpec, why string, now time.Time) errorWords {
+	none := errorWords{Xid: reading{Why: why}, ECC: reading{Why: why}}
+	if spec == nil || spec.Fine == nil || spec.Fine.StepSeconds <= 0 {
+		return none
+	}
+	start, step := seriesStart(spec.Fine)
+	c := errorColumns{Xid: spec.Fine.XidCode, ECC: spec.Fine.ECCUncorrected, Memory: spec.Fine.MemoryMiB, Start: start, Step: step}
+	if why != "" {
+		last := c.lastSlot()
+		closed := start.Add(time.Duration(last+1) * step)
+		if _, figures := lastReading(spec.Fine); last < 0 || !closed.After(figures) {
+			return none // no error was read since the figures stopped
+		}
+		if now.Sub(closed) > staleAfter(spec.Fine) {
+			why = "last read " + agoText(now, closed)
+			return errorWords{Xid: reading{Why: why}, ECC: reading{Why: why}}
+		}
+	}
+	return cardErrors(c, now)
 }
 
 // holders are the reservations on the card, each once, in its devices' order.
@@ -372,8 +389,11 @@ func cardTiles(r *cardRow) []tile {
 	if !r.Sliced {
 		out = append(out, t("Compute", r.Figures.Compute), t("Memory used", r.Figures.Memory))
 	}
-	return append(out, t("Temperature", r.Figures.Temperature), t("Power draw", r.Figures.Power),
-		tile{Label: "Errors", Figure: cmp.Or(r.Errors.Xid.Value, "no data"), Note: r.Errors.Xid.Why + r.Errors.Seen}) // one or the other
+	last := tile{Label: "Errors", Figure: cmp.Or(r.Errors.Xid.Value, "no data"), Note: r.Errors.Xid.Why + r.Errors.Seen} // one or the other
+	if r.Errors.Xid.Value == noXid {
+		last.Figure, last.Note = "none", noXid
+	}
+	return append(out, t("Temperature", r.Figures.Temperature), t("Power draw", r.Figures.Power), last)
 }
 
 // sliceRows are the slices of r. A slice's memory and use are those of the
@@ -438,24 +458,21 @@ func (s *Server) sliceRows(ctx context.Context, r *cardRow, holders []*v1alpha1.
 // event of an earlier reservation of the same name, or of another namespace's,
 // is left out.
 func (s *Server) cardEvents(ctx context.Context, holders []*v1alpha1.GPUReservation) (out []eventView, capped bool, err error) {
-	// One list at a time, each made its newest few views before the next: an
-	// event's texts have no bound at the API, and eventViewOf cuts them.
+	// One reservation at a time, its events made the newest few views before the
+	// next: eventViewOf cuts their texts.
 	for _, a := range holders {
-		var list corev1.EventList
-		if err := s.kube.List(ctx, &list, client.InNamespace(a.Namespace), client.Limit(cardEventLimit),
-			client.MatchingFields{"involvedObject.kind": kindGPUReservation, "involvedObject.name": a.Name}); err != nil {
-			return nil, false, err
-		}
-		capped = capped || list.Continue != ""
-		for i := range list.Items {
-			e := &list.Items[i]
+		more, err := s.eachEvent(ctx, cardEventLimit, func(e *corev1.Event) {
 			if e.InvolvedObject.Namespace != a.Namespace || e.InvolvedObject.Name != a.Name || (e.InvolvedObject.UID != "" && e.InvolvedObject.UID != a.UID) {
-				continue
+				return
 			}
 			if v, ok := eventViewOf(e, kindGPUReservation); ok {
 				out = append(out, v)
 			}
+		}, client.InNamespace(a.Namespace), client.MatchingFields{"involvedObject.kind": kindGPUReservation, "involvedObject.name": a.Name})
+		if err != nil {
+			return nil, false, err
 		}
+		capped = capped || more
 		out = newestEvents(out)
 	}
 	return out, capped, nil

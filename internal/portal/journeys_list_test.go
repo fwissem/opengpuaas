@@ -75,7 +75,7 @@ func firstJourneyCases() map[string]journeyCase {
 		putErrors(t, s, "pool-a", 0, 3, 79)
 		outside(s, "node-c", "pool-b", &v1alpha1.UnmanagedNodeStatus{Node: "node-c", Phase: v1alpha1.NodePhaseUnmanaged})
 		s.srv.inventory.Expire()
-		fx["problem"], fx["nodeOutside"] = "Xid 79", "node-c"
+		fx["problem"], fx["card"], fx["nodeOutside"] = "Xid 79", cardPath(t, s, "pool-a", 0), "node-c"
 	}}
 	cases["A-reservations"] = journeyCase{seed: func(_ *testing.T, s testServer, fx map[string]string) { seedJourneyReservation(s, fx) }}
 	cases["B-double-click"] = journeyCase{verify: func(t *testing.T, s testServer, fx map[string]string) {

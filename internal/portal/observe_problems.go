@@ -162,11 +162,13 @@ type problem struct {
 	Team, Namespace, Reservation string
 	// Since is when it began; zero: not known.
 	Since time.Time
-	// Count is a number of errors or of requests; 0: no count.
+	// Count is a number of errors, requests or billing records; 0: no count.
 	Count int64
 	// FromEvent tells that only an event says so: whoever may create events
 	// in the namespace can write one.
 	FromEvent bool
+	// Billing tells that it is of a billing record: whose is not known.
+	Billing bool
 	// poolName is the pool's object name, for the filter only.
 	poolName string
 }
@@ -276,6 +278,10 @@ type problemFinder struct {
 	unread int
 	// refused counts the rows of refused requests, by pool and reason.
 	refused map[[2]string]int64
+	// teamCards are the cards the filter's team holds something on, by pool and
+	// the row's words for the card; teamNodes the nodes it holds a GPU of.
+	teamCards map[[2]string]bool
+	teamNodes map[string]bool
 }
 
 func newProblemFinder(in problemsInput) *problemFinder {
@@ -285,6 +291,7 @@ func newProblemFinder(in problemsInput) *problemFinder {
 		outside: map[string]bool{}, returning: map[string]bool{}, waiting: map[string]bool{},
 		notReady: map[string]bool{}, pluginOff: map[string]bool{}, emptied: map[string]bool{}, nodePools: map[string][]string{},
 		sick: map[[2]string]bool{}, refused: map[[2]string]int64{},
+		teamCards: map[[2]string]bool{}, teamNodes: map[string]bool{},
 	}
 	title := func(name, readable, display string) {
 		switch {
@@ -346,7 +353,32 @@ func newProblemFinder(in problemsInput) *problemFinder {
 		f.emptied[p.Name] = noCard && !without && len(out) > 0 &&
 			!slices.ContainsFunc(out, func(st v1alpha1.UnmanagedNodeStatus) bool { return !labelledOutside(st) })
 	}
+	f.heldByTeam(in.Filter.Team)
 	return f
+}
+
+// heldByTeam notes the cards and nodes team holds a GPU of, as the other
+// Observe pages choose them; also a node whose devices are gone.
+func (f *problemFinder) heldByTeam(team string) {
+	if team == "" {
+		return
+	}
+	for i := range f.in.Reservations {
+		if ga := &f.in.Reservations[i]; ga.Status.Team == team && ga.Status.Node != "" && holdsDevice(ga) {
+			f.teamNodes[ga.Status.Node] = true
+		}
+	}
+	holders := holdersOf(f.in.Reservations)
+	f.eachCard(func(pool string, c *CardView, row problem) {
+		if c.card == nil {
+			return
+		}
+		for i := range c.card.Members {
+			if ga := holders.of(pool, c.Attribute, &c.card.Members[i]); ga != nil && ga.Status.Team == team {
+				f.teamCards[[2]string{pool, row.Card}], f.teamNodes[c.node] = true, true
+			}
+		}
+	})
 }
 
 func (f *problemFinder) isGPUNode(n *corev1.Node) bool {
@@ -377,14 +409,15 @@ func (f *problemFinder) onNode(node string) problem {
 }
 
 // matches tells whether the page's filter keeps p: a row of a node is in each
-// pool of its cards. A problem of no node, pool or team in particular (the
-// source of every figure) concerns them all.
+// pool of its cards, and a team's are those of its reservations, of the cards it
+// holds something on and of their nodes. A problem of no node, pool or team in
+// particular (the source of every figure, a billing record) concerns them all.
 func (f *problemFinder) matches(p problem) bool {
 	want := f.in.Filter
 	if p.Node == "" && p.poolName == "" && p.Namespace == "" {
 		return true
 	}
-	if want.Node != "" && want.Node != p.Node || want.Team != "" && want.Team != p.Team {
+	if want.Node != "" && want.Node != p.Node || want.Team != "" && !f.ofTeam(p) {
 		return false
 	}
 	if want.Pool == "" && want.Model == "" {
@@ -397,6 +430,17 @@ func (f *problemFinder) matches(p problem) bool {
 	return slices.ContainsFunc(in, func(name string) bool {
 		return (want.Pool == "" || want.Pool == name) && (want.Model == "" || sameModel(want.Model, f.models[name]))
 	})
+}
+
+// ofTeam tells that p concerns the filter's team.
+func (f *problemFinder) ofTeam(p problem) bool {
+	switch {
+	case p.Namespace != "":
+		return p.Team == f.in.Filter.Team
+	case p.Card != "":
+		return f.teamCards[[2]string{p.poolName, p.Card}]
+	}
+	return f.teamNodes[p.Node] // false for a pool's own row
 }
 
 func ofReservation(ga *v1alpha1.GPUReservation) problem {
@@ -811,6 +855,7 @@ func (f *problemFinder) events() {
 	for i := range f.in.Reservations {
 		reservations[f.in.Reservations[i].UID] = &f.in.Reservations[i]
 	}
+	records := map[string]map[string]bool{} // the billing records of a reason
 	for _, e := range f.warnings {
 		var row problem
 		switch o := e.InvolvedObject; o.Kind {
@@ -826,10 +871,22 @@ func (f *problemFinder) events() {
 				continue
 			}
 			row = f.onNode(o.Name)
+		case kindGPUUsageRecord:
+			// Its name is an identifier that says nothing to a reader: one row
+			// for all, with their number.
+			row.Billing = true
+			if records[e.Reason] == nil {
+				records[e.Reason] = map[string]bool{}
+			}
+			records[e.Reason][o.Name] = true
 		}
-		// A billing record's name is an identifier that says nothing to a reader.
 		row.Since, row.FromEvent = eventStart(e), true
 		f.add(row, e.Reason)
+	}
+	for i := range f.rows {
+		if p := &f.rows[i]; p.Billing {
+			p.Count = int64(len(records[p.Reason]))
+		}
 	}
 }
 

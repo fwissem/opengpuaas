@@ -27,7 +27,7 @@
     {{range .}}<tr><th scope="row">{{.Name}}</th><td class="nowrap" data-label="GPUs">{{if .GPUs}}{{.GPUs}}{{else}}<span class="muted">not known</span>{{end}}</td><td class="nowrap" data-label="Model">{{if .Model}}{{.Model}}{{else}}<span class="muted">not known</span>{{end}}</td>
       <td data-label="State"><span class="label">{{withLocalTimes .Phase}}</span>{{with .Outside}} <span class="muted">{{.}}</span>{{end}}</td>
       <td data-label="Reservations left">{{range .Left}}<div><code>{{.}}</code></div>{{else}}<span class="muted">none</span>{{end}}</td>
-      <td data-label="Figures">{{if .Counted}}<span class="muted">counted in the figures above</span>{{else if .LeftOut}}<span class="muted">not in the figures: the filters leave its cards out</span>{{else}}{{template "nodata" "not measured outside OpenGPUaaS"}}{{end}}</td></tr>
+      <td data-label="Figures">{{if or .Counted .LeftOut}}<span class="muted">{{.FiguresText}}</span>{{else}}{{template "nodata" .FiguresText}}{{end}}</td></tr>
     {{end}}
     </tbody>
   </table>

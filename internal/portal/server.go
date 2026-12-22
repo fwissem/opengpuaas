@@ -149,6 +149,9 @@ type Server struct {
 	publicOrigin string
 	// history is the cache of the Admin view's history (admin.go).
 	history historyCache
+	// eventTurn is held by the one event list the Observe pages read at a time
+	// (observe_events.go).
+	eventTurn chan struct{}
 	// waiting is the count of the Lifetime requests waiting for a decision,
 	// shown on every administrator page (admin_approvals.go).
 	waiting waitingCount
@@ -198,7 +201,7 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		return nil, err
 	}
 	s := &Server{cfg: cfg, authn: authn, checker: checker, namespaces: namespaces, csrf: csrf, inventory: inv, kube: markingKube{Kube: kube},
-		now: time.Now, pages: pages, static: ui.Static(), log: log}
+		now: time.Now, pages: pages, static: ui.Static(), log: log, eventTurn: make(chan struct{}, 1)}
 	// One reader of the team label keys: a finder made without keys lists
 	// by the server's.
 	if namespaces != nil && namespaces.keys == nil {

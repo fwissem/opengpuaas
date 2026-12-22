@@ -163,13 +163,20 @@ func TestCardErrors(t *testing.T) {
 		{"nothing at all", errorColumns{}, errorWords{Xid: reading{Why: "not in the last reading"}, ECC: reading{Why: "not in the last reading"}}},
 		// The same code in a run of slots is one report still shown.
 		{"one report", errorColumns{Memory: mem, Xid: []int32{none, 79, 79, 79}, ECC: []int32{0, 0, 0, 0}},
-			errorWords{Xid: reading{Value: "last error: 79"}, Seen: "first seen 15 min ago", ECC: reading{Value: "0 uncorrected memory errors in 20 min"}}},
+			errorWords{Code: 79, Xid: reading{Value: "last error: 79"}, Seen: "first seen 15 min ago", ECC: reading{Value: "0 uncorrected memory errors in 20 min"}}},
 		{"another code", errorColumns{Memory: mem, Xid: []int32{79, 79, 79, 48}, ECC: []int32{none, 1, 0, 2}},
-			errorWords{Xid: reading{Value: "last error: 48"}, Seen: "first seen 5 min ago", ECC: reading{Value: "3 uncorrected memory errors in 20 min"}}},
+			errorWords{Code: 48, Xid: reading{Value: "last error: 48"}, Seen: "first seen 5 min ago", ECC: reading{Value: "3 uncorrected memory errors in 20 min"}}},
 		{"older than the history", errorColumns{Memory: mem, Xid: []int32{79, 79, 79, 79}, ECC: []int32{none, none, 1, none}},
-			errorWords{Xid: reading{Value: "last error: 79"}, Seen: "first seen more than 20 min ago", ECC: reading{Value: "1 uncorrected memory error in 20 min"}}},
+			errorWords{Code: 79, Xid: reading{Value: "last error: 79"}, Seen: "first seen more than 20 min ago", ECC: reading{Value: "1 uncorrected memory error in 20 min"}}},
 		{"the bound means at least", errorColumns{Memory: mem, ECC: []int32{0, 9999, 0, 2}},
 			errorWords{Xid: reading{Value: "no Xid reported"}, ECC: reading{Value: "at least 10001 uncorrected memory errors in 20 min"}}},
+		// A card off the bus: the errors alone, then a slot with nothing at all.
+		{"errors without figures", errorColumns{Memory: []int32{10, none, none, none}, Xid: []int32{none, 79, 79, none}},
+			errorWords{Code: 79, Xid: reading{Value: "last error: 79"}, Seen: "first seen 15 min ago", ECC: notCollected}},
+		{"0 without figures", errorColumns{Memory: []int32{10, none, none, none}, Xid: []int32{0, 0, 0, 0}},
+			errorWords{Xid: reading{Value: "no Xid reported"}, ECC: notCollected}},
+		{"the counter alone, after a code", errorColumns{Memory: []int32{10, 10, none, none}, Xid: []int32{79, 79, none, none}, ECC: []int32{0, 0, 0, 0}},
+			errorWords{Xid: reading{Why: "not in the last reading"}, ECC: reading{Value: "0 uncorrected memory errors in 20 min"}}},
 		{"short columns", errorColumns{Memory: mem, Xid: []int32{79}, ECC: []int32{}}, errorWords{Xid: reading{Value: "no Xid reported"}, ECC: notCollected}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

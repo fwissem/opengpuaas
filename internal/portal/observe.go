@@ -159,16 +159,38 @@ type errorColumns struct {
 	Step             time.Duration
 }
 
-// errorWords are a card's errors in words; Seen is when its last Xid code was
-// first seen, "" without one.
+// lastSlot is the newest slot with an error reading or a memory reading, -1
+// without one. A card off the bus gives its errors alone.
+func (c errorColumns) lastSlot() int {
+	i := max(len(c.Memory), len(c.Xid), len(c.ECC)) - 1
+	for i >= 0 && slotAt(c.Memory, i) == v1alpha1.NoReading && slotAt(c.Xid, i) == v1alpha1.NoReading && slotAt(c.ECC, i) == v1alpha1.NoReading {
+		i--
+	}
+	return i
+}
+
+// slotAt is slot i of a column that may be shorter, or absent.
+func slotAt(v []int32, i int) int32 {
+	if i < 0 || i >= len(v) {
+		return v1alpha1.NoReading
+	}
+	return v[i]
+}
+
+// errorWords are a card's errors in words; Code is the last Xid while it is
+// shown, 0 without one, and Seen when it was first seen.
 type errorWords struct {
+	Code int32
 	Xid  reading
 	Seen string
 	ECC  reading
 }
 
-// maxSlotErrors is the most ECC errors a slot holds: it then means "at least".
-const maxSlotErrors = 9999
+const (
+	// maxSlotErrors is the most ECC errors a slot holds: it then means "at least".
+	maxSlotErrors = 9999
+	noXid         = "no Xid reported"
+)
 
 // cardErrors is the one place that words a card's errors, always the card's
 // and never a slice's. The source's Xid is the code of the last error, kept
@@ -177,17 +199,11 @@ const maxSlotErrors = 9999
 // A healthy card has no Xid series: with its other figures there, that is "no
 // Xid reported" and nothing is missing. Some exporters write 0 for no error.
 func cardErrors(c errorColumns, now time.Time) errorWords {
-	last := len(c.Memory) - 1
-	at := func(v []int32, i int) int32 {
-		if i < 0 || i >= len(v) {
-			return v1alpha1.NoReading
-		}
-		return v[i]
-	}
+	last := c.lastSlot()
 	var out errorWords
-	switch code := at(c.Xid, last); {
+	switch code := slotAt(c.Xid, last); {
 	case code > 0:
-		out.Xid.Value = "last error: " + strconv.Itoa(int(code))
+		out.Code, out.Xid.Value = code, "last error: "+strconv.Itoa(int(code))
 		first := last
 		for first > 0 && c.Xid[first-1] == code {
 			first--
@@ -197,10 +213,10 @@ func cardErrors(c errorColumns, now time.Time) errorWords {
 		} else {
 			out.Seen = "first seen " + agoText(now, now.Add(-age))
 		}
-	case at(c.Memory, last) == v1alpha1.NoReading:
+	case code == v1alpha1.NoReading && slotAt(c.Memory, last) == v1alpha1.NoReading:
 		out.Xid.Why = whyNotInLast
 	default:
-		out.Xid.Value = "no Xid reported"
+		out.Xid.Value = noXid
 	}
 	sum, seen, atLeast := 0, false, ""
 	for _, n := range c.ECC {
@@ -299,6 +315,17 @@ type outsideNode struct {
 	// Left are the reservations still on it.
 	Left  []string
 	teams []string
+}
+
+// FiguresText says where its cards are in the figures of the page.
+func (n *outsideNode) FiguresText() string {
+	switch {
+	case n.Counted:
+		return "its cards are in the figures"
+	case n.LeftOut:
+		return "not in the figures: the filters leave its cards out"
+	}
+	return "not measured outside OpenGPUaaS"
 }
 
 // fleet is what the Observe pages show, as of the inventory build at.

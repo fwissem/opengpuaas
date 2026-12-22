@@ -583,7 +583,7 @@ func workflowCardProblem(t *testing.T, id workflowIdentity) workflowFixtures {
 	waitForCardErrors(t, key, "the newest slot with Xid 79", func(f *v1alpha1.UsageSeries) bool {
 		return len(f.XidCode) > 0 && f.XidCode[len(f.XidCode)-1] == 79
 	})
-	fx.Problem = "Xid 79"
+	fx.Problem, fx.Card = "Xid 79", "/admin/observe/cards/"+key.Name
 	return fx
 }
 

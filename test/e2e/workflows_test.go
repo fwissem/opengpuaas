@@ -92,6 +92,7 @@ type workflowFixtures struct {
 
 	ReleaseAt string `json:"releaseAt,omitempty"` // the date the controller scheduled the idle release for, RFC 3339 UTC to the minute
 	Problem   string `json:"problem,omitempty"`   // the text of a problem a card has on Observe
+	Card      string `json:"card,omitempty"`      // the address of that card's page
 
 	id workflowIdentity // who runs the journey; unexported, so never in the fixtures file
 }

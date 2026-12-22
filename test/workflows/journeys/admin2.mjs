@@ -251,10 +251,11 @@ export const journeys = [
 
   {
     // A25, A26 and A27: the fleet, a problem with what to do, its card, the filter and the file.
-    // fx.problem is the text of a problem a card has; fx.nodeOutside, when given, a node outside OpenGPUaaS.
+    // fx.problem is the text of a problem the card at the address fx.card has: another card may have the same one.
+    // fx.nodeOutside, when given, is a node outside OpenGPUaaS.
     id: 'A-observe',
     persona: 'admin',
-    needs: ['problem'],
+    needs: ['problem', 'card'],
     async run(w) {
       const { page, fx } = w;
       const tab = (name) => page.getByRole('navigation', { name: 'Observe' }).getByRole('link', { name, exact: true });
@@ -268,7 +269,7 @@ export const journeys = [
 
       await w.click(tab('Problems'), 'open the Problems');
       await w.see(h1(w), 'Problems', 'the page heading');
-      const problem = () => page.locator('#problems tbody tr', { hasText: fx.problem }).first();
+      const problem = () => page.locator('#problems tbody tr', { hasText: fx.problem, has: page.locator(`a[href="${fx.card}"]`) });
       await w.see(problem(), fx.problem, 'the problem of the card');
       const fix = await problem().locator('td[data-label="What to do"]').innerText();
       w.check(fix.trim().length > 20, `the problem says nothing to do: "${fix}"`);
@@ -283,7 +284,7 @@ export const journeys = [
       w.check(new URL(await link.getAttribute('href'), w.base).searchParams.get('node') === node, 'the file has not the filter of the page');
       await w.act('Download CSV', () => link.click(), { scan: false });
 
-      await w.click(problem().locator('td[data-label="Where"] a').first(), 'open the card of the problem');
+      await w.click(problem().locator(`a[href="${fx.card}"]`), 'open the card of the problem');
       await w.see(h1(w), /^Card \d+, /, 'the heading of the card');
       await w.see(page.locator('main'), /last error: \d+/, 'the error of the card');
     },

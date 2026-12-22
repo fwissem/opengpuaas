@@ -12,6 +12,8 @@
 
 /* Five numbers on one line; a card in slices has three. */
 .observe-tiles .tiles { grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); }
+/* "last error: 79" is words: it takes two lines rather than leave its tile. */
+.observe-tiles .tile-figure { white-space: normal; }
 
 /* A card per row: the slice bar keeps its words, the figures one line. */
 .observe-cards td:has(.slicebar) { min-width: 18rem; }

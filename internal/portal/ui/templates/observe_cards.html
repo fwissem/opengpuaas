@@ -19,12 +19,13 @@
     <tr id="{{.Key}}"{{if .Health}} class="card-unhealthy"{{else if .Withdrawn}} class="card-maintenance"{{end}}>
       <th scope="row"><a href="{{.Path}}">Card {{.Number}}</a><div class="muted">{{.Title}}</div><div class="muted">{{with .NodeName}}{{.}}{{else}}no single node{{end}}</div><div class="muted">{{.Model}}</div></th>
       <td data-label="Layout and holders">{{with .Bar}}{{template "slicebar" .}}{{else}}<span class="muted">layout not known</span>{{end}}<p class="observe-holders">{{range .Holders}}<code>{{.}}</code> {{else}}<span class="muted">nobody</span>{{end}}{{if .More}}<span class="muted">and {{.More}} more</span>{{end}}</p></td>
-      {{if .Figures.Why}}<td colspan="6" data-label="Figures and errors">{{template "nodata" .Figures.Why}}</td>
+      {{$errors := or .Errors.Xid.Value .Errors.ECC.Value}}{{if and .Figures.Why (not $errors)}}<td colspan="6" data-label="Figures and errors">{{template "nodata" .Figures.Why}}</td>
+      {{else}}{{if .Figures.Why}}<td colspan="5" data-label="Figures">{{template "nodata" .Figures.Why}}</td>
       {{else}}<td data-label="Compute">{{template "figure" .Figures.Compute}}{{if and .Sliced .Figures.Compute.Value}} <div class="muted">busiest slice</div>{{end}}</td>
       <td data-label="Memory used">{{template "figure" .Figures.Memory}}{{if and .Sliced .Figures.Memory.Value}} <div class="muted">all slices</div>{{end}}</td>
       <td data-label="Temperature">{{template "figure" .Figures.Temperature}}</td>
       <td data-label="Power">{{template "figure" .Figures.Power}}</td>
-      <td data-label="Read">{{.Figures.Age}}</td>
+      <td data-label="Read">{{.Figures.Age}}</td>{{end}}
       <td data-label="Errors">{{template "figure" .Errors.Xid}}{{with .Errors.Seen}} <div class="muted">{{.}}</div>{{end}}{{with .Errors.ECC.Value}} <div class="muted">{{.}}</div>{{end}}</td>{{end}}
       <td data-label="Health">{{template "cardhealth" .}} <div class="muted">{{if .Changed.Value}}{{.Changed.Value}}{{else}}last change: no data{{end}}</div></td>
     </tr>

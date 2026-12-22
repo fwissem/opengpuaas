@@ -20,8 +20,8 @@
     {{range .Rows}}
     <tr>
       <th scope="row"><span class="label {{if eq .Level.String "Error"}}label-red{{else}}label-orange{{end}}">{{.Level}}</span> {{.What}}{{with .Counted}} <span class="muted">({{.}})</span>{{end}}<details class="tech"><summary>Raw name</summary><code>{{.Reason}}</code></details></th>
-      <td data-label="Where">{{if .Card}}<div>{{if .CardPath}}<a href="{{.CardPath}}">{{.Card}}</a>{{else}}{{.Card}}{{end}}</div>{{end}}{{with .Node}}<div>node {{.}}</div>{{end}}{{with .Pool}}<div>{{.}}</div>{{end}}{{if .Reservation}}<div>reservation <a href="/admin?namespace={{.Namespace}}">{{.Namespace}}/{{.Reservation}}</a></div>{{end}}{{with .Team}}<div>team {{.}}</div>{{end}}{{if not (or .Card .Node .Pool .Reservation)}}<span class="muted">the whole fleet</span>{{end}}</td>
-      <td data-label="Since">{{with .Began}}{{template "localtime" .}}{{else}}<span class="muted">not known</span>{{end}}{{if and .FromEvent .Reservation}} <div class="muted">from an event</div>{{end}}</td>
+      <td data-label="Where">{{if .Card}}<div>{{if .CardPath}}<a href="{{.CardPath}}">{{.Card}}</a>{{else}}{{.Card}}{{end}}</div>{{end}}{{with .Node}}<div>node {{.}}</div>{{end}}{{with .Pool}}<div>{{.}}</div>{{end}}{{if .Reservation}}<div>reservation <a href="/admin?namespace={{.Namespace}}">{{.Namespace}}/{{.Reservation}}</a></div>{{end}}{{with .Team}}<div>team {{.}}</div>{{end}}{{if .Billing}}a billing record{{else if not (or .Card .Node .Pool .Reservation)}}<span class="muted">the whole fleet</span>{{end}}</td>
+      <td data-label="Since">{{with .Began}}{{template "localtime" .}}{{else}}<span class="muted">not known</span>{{end}}{{if .FromEvent}} <div class="muted">from an event</div>{{end}}</td>
       <td data-label="What to do">{{.Fix}}</td>
     </tr>
     {{end}}

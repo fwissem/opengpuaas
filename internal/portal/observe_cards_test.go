@@ -226,7 +226,7 @@ func TestObserveCardPage(t *testing.T) {
 	path := cardPath(t, s, "pool-a", 0)
 	body := strings.ReplaceAll(observe(t, s, path), nbsp, " ")
 	containsAll(t, "the card page", body, "<h1>Card 1, SIM-A 80 GB</h1>", "node-a", `href="/admin/observe/cards"`)
-	wantTiles(t, body, map[string]string{"Temperature": "62 °C", "Power draw": "300 W", "Errors": "no Xid reported"})
+	wantTiles(t, body, map[string]string{"Temperature": "62 °C", "Power draw": "300 W", "Errors": "none"})
 	if got := tileFigures(body); got["Compute"] != "" || got["Memory used"] != "" {
 		t.Errorf("a MIG card shows a card-level figure: %v", got)
 	}
@@ -400,6 +400,9 @@ func renderObservePages(t *testing.T, pages map[string]string) {
 	p.kube.nodes = append(p.kube.nodes, wholeNode("gpu-node-with-a-long-name-17", corev1.ConditionTrue, now))
 	pages["root observe problems"] = p.do(http.MethodGet, problemsPath, "root").Body.String()
 	pages["root observe card xid"] = p.do(http.MethodGet, cardPath(t, p, "pool-a", 0), "root").Body.String()
+	bus := offTheBus(t, 3*time.Minute)
+	pages["root observe card off bus"] = bus.do(http.MethodGet, cardPath(t, bus, "pool-a", 0), "root").Body.String()
+	pages["root observe cards off bus"] = bus.do(http.MethodGet, "/admin/observe/cards", "root").Body.String()
 	p.kube.eventsErr = errors.New("the API is down")
 	pages["root observe problems in part"] = p.do(http.MethodGet, problemsPath+"?node=node-b", "root").Body.String()
 }

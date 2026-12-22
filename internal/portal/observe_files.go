@@ -135,7 +135,7 @@ func modelsCSV(models []fleetModel) (columns []string, rows [][]csvCell) {
 }
 
 func outsideCSV(nodes []outsideNode) (columns []string, rows [][]csvCell) {
-	columns = []string{"node", "gpus", "model", "state", "reservations_left"}
+	columns = []string{"node", "gpus", "model", "state", "reservations_left", "figures"}
 	known := func(s string) csvCell {
 		if s == "" {
 			return csvNoData("")
@@ -145,7 +145,7 @@ func outsideCSV(nodes []outsideNode) (columns []string, rows [][]csvCell) {
 	for i := range nodes {
 		n := &nodes[i]
 		rows = append(rows, []csvCell{csvText(n.Name), known(n.GPUs), known(n.Model), csvText(strings.TrimSpace(n.Phase + " " + n.Outside)),
-			csvText(strings.Join(n.Left, ", "))})
+			csvText(strings.Join(n.Left, ", ")), csvText(n.FiguresText())})
 	}
 	return columns, rows
 }
@@ -161,8 +161,8 @@ func cardsCSV(cards []cardRow) (columns []string, rows [][]csvCell) {
 		}
 		xid := csvText("none")
 		switch {
-		case c.Xid > 0:
-			xid = csvNumber(c.Xid)
+		case c.Errors.Code > 0:
+			xid = csvNumber(c.Errors.Code)
 		case c.Errors.Xid.Value == "":
 			xid = csvNoData(c.Errors.Xid.Why)
 		}
@@ -178,6 +178,8 @@ func cardsCSV(cards []cardRow) (columns []string, rows [][]csvCell) {
 			health = "Unhealthy: " + c.Health
 		case c.Withdrawn():
 			health = "In maintenance"
+		case c.Maintenance != "":
+			health = "Healthy, maintenance from " + c.Maintenance
 		}
 		f := &c.Figures
 		rows = append(rows, []csvCell{csvText("Card " + strconv.Itoa(c.Number)), csvText(c.NodeName()), csvText(c.Title), csvText(c.Model), csvYesNo(c.Sliced),

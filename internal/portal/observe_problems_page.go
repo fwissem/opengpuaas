@@ -3,6 +3,7 @@ package portal
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"strconv"
 	"sync"
@@ -23,13 +24,11 @@ import (
 
 const (
 	routeObserveProblems = "/admin/observe/problems"
-	// problemPageSize is how many nodes or events one call reads: an event's
-	// texts have no bound at the API, so only one page is held whole.
-	problemPageSize = 100
-	// maxProblemEvents bounds the events read of one kind, maxProblemNodes the
-	// nodes.
-	maxProblemEvents = 5 * problemPageSize
-	maxProblemNodes  = 10 * problemPageSize
+	// nodePageSize is how many nodes one call reads, maxProblemNodes the bound
+	// of all; maxProblemEvents bounds the events read of one kind (eachEvent).
+	nodePageSize     = 100
+	maxProblemNodes  = 10 * nodePageSize
+	maxProblemEvents = 500
 	// maxObjectName is the longest name of an object.
 	maxObjectName = 253
 )
@@ -50,11 +49,14 @@ type problemRow struct {
 	CardPath string
 }
 
-// Counted is the row's number of errors or requests in words, "" without one.
+// Counted is the row's number of errors, requests or billing records in words,
+// "" without one.
 func (r problemRow) Counted() string {
 	switch {
 	case r.Count == 0:
 		return ""
+	case r.Billing:
+		return plural(int(r.Count), "record")
 	case r.problem.Reason == problemMemoryErrors:
 		return plural(int(r.Count), "error")
 	}
@@ -98,7 +100,7 @@ func (s *Server) problems(ctx context.Context, f *fleet, cards []fleetCard, filt
 		wg.Go(func() { events[i], notes[i] = s.controllerEvents(ctx, src.kind, src.namespace, src.what) })
 	}
 	wg.Go(func() { in.Nodes, notes[len(sources)] = s.wholeNodes(ctx) })
-	wg.Go(func() { in.Figures, notes[len(sources)+1] = s.cardFigures(ctx, read) })
+	wg.Go(func() { in.Figures, notes[len(sources)+1] = s.figuresToJudge(ctx, f.cards, read) })
 	wg.Wait()
 	for _, e := range events {
 		in.Events = append(in.Events, e...)
@@ -124,6 +126,34 @@ func (s *Server) problems(ctx context.Context, f *fleet, cards []fleetCard, filt
 		p.Rows = append(p.Rows, problemRow{problem: row, CardPath: paths[[2]string{row.poolName, row.Card}]})
 	}
 	return p
+}
+
+// figuresToJudge are the figures of the cards chosen of all. When none of them
+// has a recent one, others are read too, observeCardsPerPage in all at most:
+// that a card gives none is a problem where others do, and nothing where the
+// cluster measures none.
+func (s *Server) figuresToJudge(ctx context.Context, all, chosen []fleetCard) (map[string]cardFigures, string) {
+	figures, note := s.cardFigures(ctx, chosen)
+	if len(chosen) == 0 || note != "" {
+		return figures, note
+	}
+	for _, f := range figures {
+		if s.now().Sub(f.LastReading) <= figuresStale {
+			return figures, ""
+		}
+	}
+	var others []fleetCard
+	for i := range all {
+		if len(chosen)+len(others) == observeCardsPerPage {
+			break
+		}
+		if _, read := figures[all[i].card.ID]; !read {
+			others = append(others, all[i])
+		}
+	}
+	more, note := s.cardFigures(ctx, others)
+	maps.Copy(figures, more)
+	return figures, note
 }
 
 // cardFigures are the figures of cards by inventory ID, without those whose
@@ -160,7 +190,7 @@ func (s *Server) cardFigures(ctx context.Context, cards []fleetCard) (figures ma
 func (s *Server) wholeNodes(ctx context.Context) (nodes []corev1.Node, note string) {
 	for next := ""; ; {
 		var list corev1.NodeList // of its own: a decoder keeps what a page leaves out
-		if err := s.kube.List(ctx, &list, client.Limit(problemPageSize), client.Continue(next)); err != nil {
+		if err := s.kube.List(ctx, &list, client.Limit(nodePageSize), client.Continue(next)); err != nil {
 			s.log.Error("listing the nodes failed; their problems are not shown", "read", len(nodes), "error", err)
 			return nil, "The nodes cannot be read now: their problems are missing."
 		}
@@ -183,34 +213,26 @@ func (s *Server) wholeNodes(ctx context.Context) (nodes []corev1.Node, note stri
 // on the objects of kind, in namespace ("" for all), without their texts.
 // buildProblems checks the claim against the objects.
 func (s *Server) controllerEvents(ctx context.Context, kind, namespace, what string) (events []corev1.Event, note string) {
-	for next, read := "", 0; ; {
-		var list corev1.EventList
-		if err := s.kube.List(ctx, &list, client.InNamespace(namespace), client.Limit(problemPageSize), client.Continue(next),
-			client.MatchingFields{"involvedObject.kind": kind, "type": corev1.EventTypeWarning, "source": controller.ControllerName}); err != nil {
-			s.log.Error("listing the controller's warnings failed; some problems are not shown", "kind", kind, "read", read, "error", err)
-			return events, "The events of the " + what + " cannot be read now: some of their problems are missing."
+	more, err := s.eachEvent(ctx, maxProblemEvents, func(e *corev1.Event) {
+		o := e.InvolvedObject
+		if max(len(e.Reason), len(e.ReportingController), len(e.Source.Component), len(o.Name), len(o.Namespace), len(o.APIVersion), len(o.UID)) > maxObjectName {
+			return // the controller writes none like it
 		}
-		read += len(list.Items)
-		for i := range list.Items {
-			e := &list.Items[i]
-			o := e.InvolvedObject
-			if max(len(e.Reason), len(e.ReportingController), len(e.Source.Component), len(o.Name), len(o.Namespace), len(o.APIVersion), len(o.UID)) > maxObjectName {
-				continue // the controller writes none like it
-			}
-			events = append(events, corev1.Event{
-				ObjectMeta:     metav1.ObjectMeta{Namespace: e.Namespace, CreationTimestamp: e.CreationTimestamp},
-				InvolvedObject: corev1.ObjectReference{Kind: o.Kind, APIVersion: o.APIVersion, Namespace: o.Namespace, Name: o.Name, UID: o.UID},
-				Type:           e.Type, Reason: e.Reason, ReportingController: e.ReportingController, Source: corev1.EventSource{Component: e.Source.Component},
-				FirstTimestamp: e.FirstTimestamp, LastTimestamp: e.LastTimestamp, EventTime: e.EventTime,
-			})
-		}
-		switch next = list.Continue; {
-		case next == "":
-			return events, ""
-		case read >= maxProblemEvents:
-			return events, "The cluster holds more than " + strconv.Itoa(maxProblemEvents) + " warnings on the " + what + ": some of their problems may be missing."
-		}
+		events = append(events, corev1.Event{
+			ObjectMeta:     metav1.ObjectMeta{Namespace: e.Namespace, CreationTimestamp: e.CreationTimestamp},
+			InvolvedObject: corev1.ObjectReference{Kind: o.Kind, APIVersion: o.APIVersion, Namespace: o.Namespace, Name: o.Name, UID: o.UID},
+			Type:           e.Type, Reason: e.Reason, ReportingController: e.ReportingController, Source: corev1.EventSource{Component: e.Source.Component},
+			FirstTimestamp: e.FirstTimestamp, LastTimestamp: e.LastTimestamp, EventTime: e.EventTime,
+		})
+	}, client.InNamespace(namespace), client.MatchingFields{"involvedObject.kind": kind, "type": corev1.EventTypeWarning, "source": controller.ControllerName})
+	switch {
+	case err != nil:
+		s.log.Error("listing the controller's warnings failed; some problems are not shown", "kind", kind, "error", err)
+		return events, "The events of the " + what + " cannot be read now: some of their problems are missing."
+	case more:
+		return events, "The cluster holds more than " + strconv.Itoa(maxProblemEvents) + " warnings on the " + what + ": some of their problems may be missing."
 	}
+	return events, ""
 }
 
 // Began is when the problem began, nil when that is not known.

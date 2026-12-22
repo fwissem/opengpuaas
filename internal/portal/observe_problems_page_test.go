@@ -113,7 +113,7 @@ func TestObserveProblemsPage(t *testing.T) {
 func TestObserveProblemsFilters(t *testing.T) {
 	t.Parallel()
 	s := problemsServer(t)
-	for query, want := range map[string]int{"node=node-a": 3, "node=node-b": 1, "team=team-d": 1, "pool=pool-b": 1, "pool=pool-a&team=team-a": 1, "node=node-z": 0} {
+	for query, want := range map[string]int{"node=node-a": 3, "node=node-b": 1, "team=team-d": 1, "pool=pool-b": 1, "pool=pool-a&team=team-a": 3, "node=node-z": 0} {
 		if rows := problemRows(observe(t, s, problemsPath+"?"+query)); len(rows) != want {
 			t.Errorf("?%s: %d rows, want %d: %q", query, len(rows), want, rows)
 		}
@@ -193,7 +193,7 @@ func TestObserveProblemsReadsAreBounded(t *testing.T) {
 		source, _ := o.FieldSelector.RequiresExactMatch("source")
 		typ, _ := o.FieldSelector.RequiresExactMatch("type")
 		kinds[kind] = o.Namespace
-		if source != controller.ControllerName || typ != corev1.EventTypeWarning || o.Limit != problemPageSize {
+		if source != controller.ControllerName || typ != corev1.EventTypeWarning || o.Limit != 10 {
 			t.Errorf("a list of events of %s by %q %q, %d at once", kind, source, typ, o.Limit)
 		}
 	}
@@ -213,6 +213,7 @@ func TestObserveProblemsPastTheHistories(t *testing.T) {
 	if n := len(s.kube.historyGets); n != observeCardsPerPage {
 		t.Errorf("%d histories read, want %d", n, observeCardsPerPage)
 	}
+	putFigures(t, s, "pool-a", 8, 3*time.Minute, 1024, 1, 1, 1) // the first card of node-001
 	if strings.Contains(observe(t, s, problemsPath+"?node=node-001"), "are not read") {
 		t.Error("the cards of one node are within the bound")
 	}
