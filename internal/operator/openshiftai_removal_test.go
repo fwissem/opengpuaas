@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -20,6 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/openshiftai/removaltest"
 )
 
 // removalKube is an aiKube with the application's namespace, for the
@@ -63,203 +65,222 @@ func (k *removalKube) Delete(ctx context.Context, obj client.Object, opts ...cli
 	return k.aiKube.Delete(ctx, obj, opts...)
 }
 
-// removalCell is one state an object of the option can be in, and what
-// becomes of it.
-type removalCell struct {
-	name   string
-	change func(u *unstructured.Unstructured)
-	want   verdict
-}
+func objectKey(u *unstructured.Unstructured) string { return u.GetKind() + "/" + u.GetName() }
 
-func unlabelled(u *unstructured.Unstructured) { u.SetLabels(nil) }
-
-// removalCells are the states of an object of the kind. A kind that is not
-// here fails the test: whose its objects are must be decided first.
-func removalCells(t *testing.T, kind string) []removalCell {
+// setState gives a rendered object of the option a state of the table.
+func setState(t *testing.T, u *unstructured.Unstructured, s removaltest.State) {
 	t.Helper()
-	set := func(field string, items ...map[string]any) func(*unstructured.Unstructured) {
-		return func(u *unstructured.Unstructured) {
-			old, _, _ := unstructured.NestedSlice(u.Object, field)
-			var list []any
-			for _, item := range items {
-				next := item
-				if field == "webhooks" {
-					next = runtime.DeepCopyJSONValue(old[0]).(map[string]any)
-					next["clientConfig"] = item
-				}
-				list = append(list, next)
+	if !s.Ours {
+		u.SetLabels(nil)
+	}
+	set := func(value any, path ...string) {
+		if err := unstructured.SetNestedField(u.Object, value, path...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var items []any
+	for _, target := range s.Targets {
+		ns := map[string]string{"here": "gpu-apps", "else": "elsewhere"}[target]
+		switch u.GetKind() {
+		case "MutatingWebhookConfiguration":
+			hooks, _, _ := unstructured.NestedSlice(u.Object, "webhooks")
+			hook := runtime.DeepCopyJSONValue(hooks[0]).(map[string]any)
+			switch target {
+			case "?":
+				hook["clientConfig"] = map[string]any{"url": "https://x.example.com/"}
+			case "?service":
+				hook["clientConfig"] = map[string]any{"service": map[string]any{"name": "s"}}
+			default:
+				hook["clientConfig"] = service(ns)
 			}
-			if err := unstructured.SetNestedSlice(u.Object, list, field); err != nil {
-				t.Fatal(err)
+			items = append(items, hook)
+		case "ClusterRoleBinding":
+			subject := map[string]any{"kind": "Group", "name": "s"}
+			if ns != "" {
+				subject = map[string]any{"kind": "ServiceAccount", "name": "s", "namespace": ns}
 			}
+			items = append(items, subject)
+		default:
+			t.Fatalf("%s has no targets", objectKey(u))
 		}
 	}
-	// Each combination of targets, with and without our label; alone is what
-	// becomes of an object that serves another namespace only.
-	combined := func(field string, alone verdict, here, elsewhere, unclear map[string]any) []removalCell {
-		var cells []removalCell
-		for _, c := range []struct {
-			name          string
-			items         []map[string]any
-			ours, foreign verdict
-		}{
-			{"here", []map[string]any{here}, verdictRemove, verdictHold},
-			{"here twice", []map[string]any{here, here}, verdictRemove, verdictHold},
-			{"elsewhere", []map[string]any{elsewhere}, alone, alone},
-			{"here and elsewhere", []map[string]any{here, elsewhere}, verdictHold, verdictHold},
-			{"elsewhere and here", []map[string]any{elsewhere, here}, verdictHold, verdictHold},
-			{"here and unclear", []map[string]any{here, unclear}, verdictHold, verdictHold},
-			{"unclear", []map[string]any{unclear}, verdictHold, verdictHold},
-			{"unclear and elsewhere", []map[string]any{unclear, elsewhere}, verdictHold, verdictHold},
-		} {
-			change := set(field, c.items...)
-			cells = append(cells,
-				removalCell{"our label, " + c.name, change, c.ours},
-				removalCell{"no label, " + c.name, func(u *unstructured.Unstructured) { change(u); unlabelled(u) }, c.foreign})
-		}
-		return cells
+	if len(items) > 0 {
+		set(items, map[string]string{"MutatingWebhookConfiguration": "webhooks", "ClusterRoleBinding": "subjects"}[u.GetKind()])
 	}
-	other := func(foreign verdict, path ...string) []removalCell {
-		change := func(u *unstructured.Unstructured) {
-			if err := unstructured.SetNestedField(u.Object, "somebody-elses", path...); err != nil {
-				t.Fatal(err)
-			}
-		}
-		return []removalCell{
-			{"our label, of another " + path[0], change, verdictHold},
-			{"no label, of another " + path[0], func(u *unstructured.Unstructured) { change(u); unlabelled(u) }, foreign},
-		}
+	if s.Bound == "" {
+		return
 	}
-	plain := []removalCell{
-		{"our label", func(*unstructured.Unstructured) {}, verdictRemove},
-		{"no label", unlabelled, verdictLeave},
-	}
-	subject := func(kind, ns string) map[string]any {
-		s := map[string]any{"kind": kind, "name": "s"}
-		if ns != "" {
-			s["namespace"] = ns
-		}
-		return s
-	}
-	switch kind {
-	case "MutatingWebhookConfiguration":
-		cells := combined("webhooks", verdictLeave, service("gpu-apps"), service("elsewhere"), map[string]any{"url": "https://x.example.com/"})
-		return append(cells, removalCell{"our label, a service of no namespace", set("webhooks", map[string]any{"service": map[string]any{"name": "s"}}), verdictHold})
+	switch u.GetKind() {
 	case "ClusterRoleBinding":
-		// Held also for a subject elsewhere, which has its rights from our role.
-		return append(combined("subjects", verdictHold, subject("ServiceAccount", "gpu-apps"), subject("ServiceAccount", "elsewhere"), subject("Group", "")),
-			other(verdictHold, "roleRef", "name")...) // its subject is ours
+		set(s.Bound, "roleRef", "name")
 	case "ValidatingAdmissionPolicyBinding":
-		plain[1].want = verdictHold // it binds our policy
-		return append(plain, other(verdictLeave, "spec", "policyName")...)
-	case "ValidatingAdmissionPolicy", "ClusterRole", // named by bindings, naming nothing
-		"ServiceAccount", "Service", "Deployment", "NetworkPolicy", "ServiceMonitor": // in the application's namespace
-		return plain
+		set(s.Bound, "spec", "policyName")
+	default:
+		t.Fatalf("%s binds nothing", objectKey(u))
 	}
-	t.Fatalf("no cells for the kind %s: decide whose its objects are", kind)
-	return nil
 }
 
-// TestOptionRemovalCells: every object that the removal of the option can
-// delete, in every state of ownership, in every way the option goes: turned
-// off, uninstalled, and uninstalled with the namespace going or gone. What is
-// held keeps everything while there is something to keep; once the namespace
-// goes it is named and stays, and the rest goes.
-func TestOptionRemovalCells(t *testing.T) {
+// TestOptionRemovalTable: what the removal of the option does, by whose its
+// objects are (removaltest/removal.txt, which the scripts' test reads too), in
+// every way the option goes: turned off, uninstalled, and uninstalled with the
+// namespace going or gone.
+func TestOptionRemovalTable(t *testing.T) {
 	spec := optionOn(customSpec())
 	option := mustRender(t, spec)[PartOpenShiftAI]
 	option = append(option, typeCheckCopies(option)[0])
-	for _, subject := range option {
-		t.Run(subject.GetKind()+"/"+subject.GetName(), func(t *testing.T) {
+	cases, err := removaltest.Cases()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Every object, and every two kinds, are in the table; the objects in the
+	// application's namespace, which name nothing, count as one kind.
+	class := func(object string) string {
+		kind, _, _ := strings.Cut(object, "/")
+		if clusterScoped[kind] {
+			return kind
+		}
+		return "Namespaced"
+	}
+	singles, pairs := map[string]bool{}, map[[2]string]bool{}
+	for _, c := range cases {
+		if len(c.Objects) == 1 {
+			singles[c.Objects[0]] = true
+			continue
+		}
+		a, b := class(c.Objects[0]), class(c.Objects[1])
+		pairs[[2]string{a, b}], pairs[[2]string{b, a}] = true, true
+	}
+	for i, u := range option {
+		if !singles[u.GetKind()] {
+			t.Errorf("removal.txt has no single for the kind %s: decide whose its objects are", u.GetKind())
+		}
+		for _, v := range option[i+1:] {
+			if a, b := class(objectKey(u)), class(objectKey(v)); !pairs[[2]string{a, b}] {
+				t.Errorf("removal.txt has no pair of the kinds %s and %s", a, b)
+			}
+		}
+	}
+
+	for _, c := range cases {
+		subjects := [][]string{c.Objects}
+		ways := []string{"off", "gone"}
+		if len(c.Objects) == 1 {
+			subjects, ways = nil, []string{"off", "uninstall", "going", "gone"}
+			for _, u := range option {
+				if u.GetKind() == c.Objects[0] {
+					subjects = append(subjects, []string{objectKey(u)})
+				}
+			}
+		}
+		t.Run(c.Name, func(t *testing.T) {
 			t.Parallel()
-			testRemovalCells(t, spec, option, subject)
+			for _, objects := range subjects {
+				for _, way := range ways {
+					testRemoval(t, spec, option, c, objects, way)
+				}
+			}
 		})
 	}
 }
 
-// testRemovalCells is one row of the table: every state of the object
-// subject, with the others of the option as they were installed.
-func testRemovalCells(t *testing.T, spec v1alpha1.OpenGPUaaSSpec, option []*unstructured.Unstructured, subject *unstructured.Unstructured) {
-	key := func(u *unstructured.Unstructured) string { return u.GetKind() + "/" + u.GetName() }
-	for _, cell := range removalCells(t, subject.GetKind()) {
-		for _, way := range []string{"off", "uninstall", "going", "gone"} {
-			name := key(subject) + ", " + cell.name + ", " + way
-			k := &removalKube{aiKube: newAIKube(), namespace: &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
-				Name: "gpu-apps", UID: "ns", Labels: map[string]string{ManagedByLabel: ManagedByValue}, Annotations: map[string]string{InstallMarkerAnnotation: testCRUID},
-			}}}
-			for _, u := range option {
-				live := u.DeepCopy()
-				live.SetUID("uid")
-				live.SetResourceVersion("1")
-				if key(u) == key(subject) {
-					cell.change(live)
-				}
-				k.objs[key(u)] = live
-			}
-			all := len(k.objs)
-			var logged strings.Builder
-			ctx := logr.NewContext(context.Background(), logr.FromSlogHandler(slog.NewTextHandler(&logged, nil)))
-			r := &Reconciler{Client: &crClient{}, Kube: k}
+// testRemoval is one case of the table, for these objects and one way in which
+// the option goes.
+func testRemoval(t *testing.T, spec v1alpha1.OpenGPUaaSSpec, option []*unstructured.Unstructured, c removaltest.Case, objects []string, way string) {
+	t.Helper()
+	k := &removalKube{aiKube: newAIKube(), namespace: &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+		Name: "gpu-apps", UID: "ns", Labels: map[string]string{ManagedByLabel: ManagedByValue}, Annotations: map[string]string{InstallMarkerAnnotation: testCRUID},
+	}}}
+	found := 0
+	for _, u := range option {
+		live := u.DeepCopy()
+		live.SetUID("uid")
+		live.SetResourceVersion("1")
+		if i := slices.Index(objects, objectKey(u)); i >= 0 {
+			setState(t, live, c.States[i])
+			found++
+		}
+		k.objs[objectKey(u)] = live
+	}
+	if found != len(objects) {
+		t.Fatalf("the option has not all of %v", objects)
+	}
+	all := slices.Sorted(maps.Keys(k.objs))
+	var logged strings.Builder
+	ctx := logr.NewContext(context.Background(), logr.FromSlogHandler(slog.NewTextHandler(&logged, nil)))
+	r := &Reconciler{Client: &crClient{}, Kube: k}
 
-			held := "" // what the condition says while everything is kept
-			if way == "off" {
-				var err error
-				if held, err = r.removeOpenShiftAI(ctx, FromSpec(spec, Images{})); err != nil {
-					t.Fatalf("%s: %v", name, err)
-				}
-			} else {
-				now := metav1.Now()
-				switch way {
-				case "going":
-					k.namespace.DeletionTimestamp = &now
-				case "gone":
-					k.namespace = nil
-				}
-				cr := deletingCR()
-				for pass := 0; ; pass++ {
-					_, err := r.uninstall(ctx, cr)
-					if errors.Is(err, errFinalizerRemoved) {
-						break
-					}
-					if err != nil || pass > 3 {
-						t.Fatalf("%s: pass %d: %v", name, pass, err)
-					}
-					if c := meta.FindStatusCondition(cr.Status.Conditions, ConditionDeleting); c.Reason == ReasonObjectsLeft {
-						held = c.Message
-						break
-					}
-					if k.namespace != nil && k.namespace.DeletionTimestamp != nil {
-						k.namespace = nil // Kubernetes ends its deletion
-					}
-				}
+	held := "" // what the condition says while everything is kept
+	if way == "off" {
+		var err error
+		if held, err = r.removeOpenShiftAI(ctx, FromSpec(spec, Images{})); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		now := metav1.Now()
+		switch way {
+		case "going":
+			k.namespace.DeletionTimestamp = &now
+		case "gone":
+			k.namespace = nil
+		}
+		cr := deletingCR()
+		for pass := 0; ; pass++ {
+			_, err := r.uninstall(ctx, cr)
+			if errors.Is(err, errFinalizerRemoved) {
+				break
 			}
+			if err != nil || pass > 3 {
+				t.Fatalf("%v, %s: pass %d: %v", objects, way, pass, err)
+			}
+			if c := meta.FindStatusCondition(cr.Status.Conditions, ConditionDeleting); c.Reason == ReasonObjectsLeft {
+				held = c.Message
+				break
+			}
+			if k.namespace != nil && k.namespace.DeletionTimestamp != nil {
+				k.namespace = nil // Kubernetes ends its deletion
+			}
+		}
+	}
 
-			keeps := cell.want == verdictHold && (way == "off" || way == "uninstall")
-			if keeps != (held != "") || (keeps && !strings.Contains(held, key(subject))) {
-				t.Errorf("%s: held %q, want held: %v", name, held, keeps)
-			}
-			if keeps {
-				if len(k.objs) != all || k.namespace == nil || k.namespace.DeletionTimestamp != nil {
-					t.Errorf("%s: something was deleted: %v", name, k.order)
-				}
-				continue
-			}
-			var left []string
-			for name, u := range k.objs {
-				if way == "off" || clusterScoped[u.GetKind()] { // the others go with the namespace
-					left = append(left, name)
-				}
-			}
-			var want []string
-			if cell.want != verdictRemove && (way == "off" || clusterScoped[subject.GetKind()]) {
-				want = []string{key(subject)}
-			}
-			if !slices.Equal(left, want) {
-				t.Errorf("%s: left %v, want %v", name, left, want)
-			}
-			if len(want) > 0 && !strings.Contains(logged.String(), key(subject)) {
-				t.Errorf("%s: what stays is not named:\n%s", name, logged.String())
-			}
+	stops := len(c.Want.Holds) > 0 && (way == "off" || way == "uninstall")
+	if stops != (held != "") {
+		t.Errorf("%v, %s: held %q, want held: %v", objects, way, held, stops)
+	}
+	if stops && (k.namespace == nil || k.namespace.DeletionTimestamp != nil) {
+		t.Errorf("%v, %s: held, and the namespace goes", objects, way)
+	}
+	// Once the uninstall is through, the namespace takes the others with it.
+	there := func(keys []string) []string {
+		return slices.DeleteFunc(keys, func(key string) bool {
+			kind, _, _ := strings.Cut(key, "/")
+			return way != "off" && !stops && !clusterScoped[kind]
+		})
+	}
+	var named []string
+	for _, i := range c.Want.Holds {
+		named = append(named, objects[i])
+	}
+	if !stops { // stopped, it names what holds; else, all that stays
+		for _, i := range c.Want.Stays {
+			named = append(named, objects[i])
+		}
+	}
+	named = there(named)
+	want := slices.Sorted(slices.Values(named))
+	if stops {
+		want = there(all)
+	}
+	if left := there(slices.Sorted(maps.Keys(k.objs))); !slices.Equal(left, want) {
+		t.Errorf("%v, %s: left %v, want %v", objects, way, left, want)
+	}
+	said := logged.String()
+	if stops {
+		said = held
+	}
+	for _, key := range named {
+		if !strings.Contains(said, key) {
+			t.Errorf("%v, %s: %s stays and is not named:\n%s", objects, way, key, said)
 		}
 	}
 }
@@ -272,16 +293,12 @@ func TestOptionRemovalLeavesAnotherInstall(t *testing.T) {
 	k := &removalKube{aiKube: newAIKube()}
 	for _, u := range mustRender(t, spec)[PartOpenShiftAI] {
 		live := u.DeepCopy()
-		live.SetLabels(nil)
-		switch u.GetKind() {
-		case "MutatingWebhookConfiguration":
-			hooks, _, _ := unstructured.NestedSlice(live.Object, "webhooks")
-			hooks[0].(map[string]any)["clientConfig"] = service("elsewhere")
-			_ = unstructured.SetNestedSlice(live.Object, hooks, "webhooks")
-		case "ClusterRoleBinding":
-			_ = unstructured.SetNestedSlice(live.Object, []any{map[string]any{"kind": "ServiceAccount", "name": "s", "namespace": "elsewhere"}}, "subjects")
+		s := removaltest.State{}
+		if kind := u.GetKind(); kind == "MutatingWebhookConfiguration" || kind == "ClusterRoleBinding" {
+			s.Targets = []string{"else"}
 		}
-		k.objs[u.GetKind()+"/"+u.GetName()] = live
+		setState(t, live, s)
+		k.objs[objectKey(u)] = live
 	}
 	all := len(k.objs)
 	r := &Reconciler{Client: &crClient{}, Kube: k}
@@ -294,12 +311,8 @@ func TestOptionRemovalLeavesAnotherInstall(t *testing.T) {
 // binds the role, or the policy, of its own name.
 func TestOptionBindingsNameTheirOwn(t *testing.T) {
 	for _, u := range mustRender(t, optionOn(baseSpec()))[PartOpenShiftAI] {
-		path := map[string][]string{"ClusterRoleBinding": {"roleRef", "name"}, "ValidatingAdmissionPolicyBinding": {"spec", "policyName"}}[u.GetKind()]
-		if path == nil {
-			continue
-		}
-		if of, _, _ := unstructured.NestedString(u.Object, path...); of != u.GetName() {
-			t.Errorf("%s %s binds %q: judge would hold it", u.GetKind(), u.GetName(), of)
+		if of := binds(u); of != "" && !strings.HasSuffix(of, "/"+u.GetName()) {
+			t.Errorf("%s binds %q: judge would hold it", objectKey(u), of)
 		}
 	}
 }

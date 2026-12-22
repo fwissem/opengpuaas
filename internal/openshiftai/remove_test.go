@@ -173,10 +173,13 @@ func TestScriptsRemoveOnlyOurs(t *testing.T) {
 	labels := binding.Labels
 	binding.Spec.PolicyName = "somebody-elses"
 	update(binding)
-	stops("a binding of another policy", "ValidatingAdmissionPolicyBinding/openshift-ai-workbenches ((another-policy))")
-	binding.Spec.PolicyName, binding.Labels = binding.Name, nil
-	update(binding)
-	stops("a binding without our labels", "ValidatingAdmissionPolicyBinding/openshift-ai-workbenches binds the role, or the policy")
+	stops("a binding of another policy", "ValidatingAdmissionPolicyBinding/openshift-ai-workbenches (binds ValidatingAdmissionPolicy/somebody-elses)")
+	binding.Labels = nil
+	for _, policy := range []string{"openshift-ai-model-servers", binding.Name} {
+		binding.Spec.PolicyName = policy
+		update(binding)
+		stops("a binding without our labels", "ValidatingAdmissionPolicyBinding/openshift-ai-workbenches binds ValidatingAdmissionPolicy/"+policy)
+	}
 	binding.Labels = labels
 	update(binding)
 
