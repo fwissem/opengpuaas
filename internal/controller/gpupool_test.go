@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math/big"
 	"slices"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/billing"
@@ -515,6 +517,108 @@ func TestAppliedPricingDropsTheOldestWhenFull(t *testing.T) {
 	want = append(want, next.From.UTC())
 	if !slices.EqualFunc(got, want, func(a v1alpha1.AppliedPriceWeight, from time.Time) bool { return a.From.Time.Equal(from) }) {
 		t.Errorf("%d entries %+v, want all but the second", len(got), got)
+	}
+}
+
+// poolStatusWriter gives each GPUPool status written to on.
+type poolStatusWriter struct {
+	client.Client
+	on func(*v1alpha1.GPUPool)
+}
+
+func (w poolStatusWriter) Status() client.SubResourceWriter { return poolStatusPatch{on: w.on} }
+
+type poolStatusPatch struct {
+	client.SubResourceWriter
+	on func(*v1alpha1.GPUPool)
+}
+
+func (w poolStatusPatch) Patch(_ context.Context, obj client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
+	pool, ok := obj.(*v1alpha1.GPUPool)
+	if !ok {
+		return errors.New("not a GPUPool")
+	}
+	w.on(pool)
+	return nil
+}
+
+// TestScheduledPriceInForceSurvivesAClockSetBack: a price scheduled for a
+// date took effect then and a billing record took it; the clock is then set
+// back before that date and the entry is edited, or removed. The price stays
+// as the record has it, so a hold written late costs the same. Without such
+// a record the entry is still in the future, and follows the spec.
+func TestScheduledPriceInForceSurvivesAClockSetBack(t *testing.T) {
+	date := time.Date(2026, time.December, 3, 10, 0, 0, 0, time.UTC)
+	entry := func(gb string, from time.Time) v1alpha1.AppliedPriceWeight {
+		return v1alpha1.AppliedPriceWeight{PriceWeight: v1alpha1.PriceWeight{From: metav1.NewTime(from), CostPerGBHour: gb}, EffectiveFrom: metav1.NewTime(from)}
+	}
+	older, scheduled, edited := entry("1", date.Add(-time.Hour)), entry("2", date), entry("9", date)
+	for _, tc := range []struct {
+		name string
+		spec []v1alpha1.PriceWeight
+		// gb is the price at the date once the record took it, and with no record.
+		gb, unbilled string
+	}{
+		{"edited", []v1alpha1.PriceWeight{older.PriceWeight, edited.PriceWeight}, "2", "9"},
+		{"removed", []v1alpha1.PriceWeight{older.PriceWeight}, "2", "1"},
+	} {
+		for _, billed := range []bool{true, false} {
+			obj := gpuPool("pool-x", "", 3)
+			obj.Spec.Pricing = tc.spec
+			obj.Status.AppliedPricing = []v1alpha1.AppliedPriceWeight{older, scheduled}
+			var got *billing.Tariff
+			ledger := &billing.Ledger{}
+			if billed {
+				ledger.Set(billing.Record{UID: "u", Pool: "pool-x", Intervals: []billing.Interval{{Attrs: billing.Attrs{Weights: billing.Weights{From: date}}, Start: date}}})
+			}
+			p := &SizesPublisher{now: func() time.Time { return date.Add(-time.Second) }, lastPrice: ledger.LastPrice,
+				writer: poolStatusWriter{on: func(w *v1alpha1.GPUPool) { got = billing.NewTariff(w.Status.AppliedPricing) }}}
+			if err := p.writePricedStatus(context.Background(), obj, listedStatus(obj, nil)); err != nil || got == nil {
+				t.Fatalf("%s: written %v, %v", tc.name, got != nil, err)
+			}
+			want := tc.unbilled
+			if billed {
+				want = tc.gb
+			}
+			if w, _ := got.At(date.Add(time.Minute)); w.PerGBHour == nil || w.PerGBHour.String() != want {
+				t.Errorf("%s, billed %v: price %v from %s, want %s", tc.name, billed, w.PerGBHour, w.From, want)
+			}
+		}
+	}
+}
+
+// TestLivePricesNeverReadInsideAPriceWrite: a first sighting is given its
+// time and written under the lock that the read before a billing write
+// shares, so that such a read never falls between the two.
+func TestLivePricesNeverReadInsideAPriceWrite(t *testing.T) {
+	now := time.Date(2026, time.December, 3, 10, 0, 0, 0, time.UTC)
+	p := &SizesPublisher{}
+	free := func() bool {
+		if !p.pricing.TryRLock() {
+			return false
+		}
+		p.pricing.RUnlock()
+		return true
+	}
+	dated, written := false, false
+	p.now = func() time.Time { dated = !free(); return now }
+	p.writer = poolStatusWriter{on: func(*v1alpha1.GPUPool) { written = !free() }}
+	obj := gpuPool("pool-x", "", 3)
+	obj.Spec.Pricing = []v1alpha1.PriceWeight{{From: metav1.NewTime(now.Add(-time.Hour)), CostPerGBHour: "1"}}
+	if err := p.writePricedStatus(context.Background(), obj, listedStatus(obj, nil)); err != nil || !dated || !written {
+		t.Errorf("locked when dated %v, when written %v (err %v), want both", dated, written, err)
+	}
+	read := false
+	r := &GPUReservationReconciler{sizesPublisher: p, apiReader: &poolView{get: func(*v1alpha1.GPUPool) error {
+		if p.pricing.TryLock() {
+			p.pricing.Unlock()
+			t.Error("a live read does not hold the lock")
+		}
+		read = true
+		return nil
+	}}}
+	if _, err := r.livePrices(context.Background(), "pool-x"); err != nil || !read || !free() {
+		t.Errorf("read %v, lock free after %v (err %v)", read, free(), err)
 	}
 }
 

@@ -299,7 +299,6 @@ func (p *SizesPublisher) syncGPUPools(ctx context.Context, list []v1alpha1.GPUPo
 			want = protectedStatus
 		}
 		st := want(obj, invs[name])
-		applyPricing(obj, &st, p.now())
 		// The teams to warn (Part B, maintenance); kept as stored while the
 		// driver has shown nothing yet or the reservations are not known.
 		st.Maintenance = obj.Status.Maintenance
@@ -322,7 +321,7 @@ func (p *SizesPublisher) syncGPUPools(ctx context.Context, list []v1alpha1.GPUPo
 			st.Demand = demandFigures.Load().Status(name)
 		}
 		recordPoolInfo(name, st.ReadableName, st.Model)
-		err := p.writePoolStatus(ctx, obj, st)
+		err := p.writePricedStatus(ctx, obj, st)
 		// After the write only (a failed one is computed again), and only for
 		// a computed list: one kept as stored may be the cache's stale copy,
 		// which would reset what the webhook was told (M2 review).
@@ -333,12 +332,28 @@ func (p *SizesPublisher) syncGPUPools(ctx context.Context, list []v1alpha1.GPUPo
 	}
 	for name, obj := range have {
 		if !slices.Contains(p.pools, name) {
-			st := unlistedStatus(obj)
-			applyPricing(obj, &st, p.now())
-			errs = append(errs, p.writePoolStatus(ctx, obj, st))
+			errs = append(errs, p.writePricedStatus(ctx, obj, unlistedStatus(obj)))
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// writePricedStatus is writePoolStatus of want with the applied prices seen
+// now. The lock is held from the time given to a first sighting until it is
+// written, so that no billing record closes an hour in between at the old
+// price (livePrices). A price that a billing record took is in force
+// whatever the clock says now: one set back must not let an edit change it.
+func (p *SizesPublisher) writePricedStatus(ctx context.Context, obj *v1alpha1.GPUPool, want v1alpha1.GPUPoolStatus) error {
+	p.pricing.Lock()
+	defer p.pricing.Unlock()
+	now := p.now()
+	if p.lastPrice != nil {
+		if at := p.lastPrice(obj.Name); at.After(now) {
+			now = at
+		}
+	}
+	applyPricing(obj, &want, now)
+	return p.writePoolStatus(ctx, obj, want)
 }
 
 // applyPricing sets st.appliedPricing from obj's spec.pricing and the stored

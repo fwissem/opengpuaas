@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	resourcev1 "k8s.io/api/resource/v1"
@@ -84,6 +85,13 @@ type SizesPublisher struct {
 	writer client.Client
 	cache  cache.Cache
 	pools  []string
+	// pricing is held for writing while the applied prices of a pool are
+	// dated and written, for reading while a billing record reads them from
+	// the API server (writePricedStatus, livePrices). lastPrice is when the
+	// latest price that a billing record of the pool took came into force;
+	// nil: no billing.
+	pricing   sync.RWMutex
+	lastPrice func(pool string) time.Time
 	// history receives the cards and the pool figures of each publish (the
 	// usage histories, decision 38); nil: none.
 	history *historyWriter
