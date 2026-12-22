@@ -16,6 +16,7 @@ import (
 
 	"k8s.io/client-go/rest"
 
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/attach"
 )
 
@@ -26,6 +27,30 @@ func TestRunRefusesBadArguments(t *testing.T) {
 		if err := run(t.Context(), args, io.Discard, config); err == nil {
 			t.Errorf("run(%q) succeeded", args)
 		}
+	}
+}
+
+// TestReaderHasNoRate: client-go's default, ten requests and then five a
+// second, would hold everybody's slots for the reads of one team.
+func TestReaderHasNoRate(t *testing.T) {
+	t.Parallel()
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"apiVersion":"opengpuaas.io/v1alpha1","kind":"GPUReservationList","metadata":{},"items":[]}`)
+	}))
+	defer api.Close()
+	reader, err := newReader(&rest.Config{Host: api.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	begin := time.Now()
+	for range 60 { // ten seconds at the default rate
+		if err := reader.List(t.Context(), &v1alpha1.GPUReservationList{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if took := time.Since(begin); took > 5*time.Second {
+		t.Errorf("60 reads took %s", took)
 	}
 }
 

@@ -22,7 +22,12 @@ const (
 // rollout and at the certificate.
 const optionStub = `case "$*" in
 "get customresourcedefinition "*) echo 'Error from server (NotFound): not found' >&2; exit 1 ;;
-*" get servicemonitors "*) echo 'error: the server does not have a resource type "servicemonitors"' >&2; exit 1 ;;
+*" get servicemonitors.monitoring.coreos.com "*"--field-selector metadata.name=opengpuaas-openshift-ai "*)
+  case "${STUB_MONITOR:-}" in
+  "") echo "error: the server doesn't have a resource type \"servicemonitors\"" >&2; exit 1 ;;
+  unreadable) echo 'Error from server (Forbidden): servicemonitors.monitoring.coreos.com is forbidden' >&2; exit 1 ;;
+  *) printf '%s\n' "$STUB_MONITOR" ;;
+  esac ;;
 *" get "*"-o go-template="*"part-of"*) printf '%s' "$STUB_LIVE" ;;
 *" delete $STUB_FAIL "*) echo 'Error from server (InternalError)' >&2; exit 1 ;;
 "apply -f -") { echo "=== apply"; cat; } >> "$STUB_DIR/applied" ;;
@@ -44,7 +49,7 @@ exit 0
 `
 
 // liveOption is a line of the scripts' question about an object: its labels
-// and the namespace it serves.
+// and the namespaces it serves, one for each webhook or subject.
 func liveOption(object, partOf, component, manager, ns string) string {
 	return strings.Join([]string{object, partOf, component, manager, ns}, "|") + "\n"
 }
@@ -87,6 +92,13 @@ func TestUninstallRemovesOpenShiftAI(t *testing.T) {
 			exampleOverlay(t), ours(optionPolicy, "") + ours(optionGrant, "opengpuaas") + liveOption(optionHook, "", "", "", "opengpuaas"),
 			"none", nil, true, "without the product's labels",
 		},
+		"its second webhook serves this namespace": {
+			exampleOverlay(t), ours(optionPolicy, "") + liveOption(optionHook, "", "", "", "other opengpuaas "), "none", nil, true, "without the product's labels",
+		},
+		// The option is another install's, and somebody's webhook calls us.
+		"another namespace's, and a webhook on this one": {
+			exampleOverlay(t), ours(optionGrant, "gpu-x") + liveOption(optionHook, "", "", "", "opengpuaas"), "none", nil, true, "without the product's labels",
+		},
 		"the webhook does not go": {exampleOverlay(t), installed, optionHook, []string{optionHook}, true, "was not touched"},
 		"a binding does not go":   {exampleOverlay(t), installed, optionBinding, []string{optionHook, optionBinding}, true, "was not touched"},
 	} {
@@ -112,6 +124,31 @@ func TestUninstallRemovesOpenShiftAI(t *testing.T) {
 				t.Errorf("%d other deletions, failed %v: %v", n, c.failed, deletions(log))
 			}
 		})
+	}
+
+	// The monitoring object, asked for by its name: ours goes, somebody
+	// else's stays, and an answer that is an error stops before anything goes.
+	const monitor = "ServiceMonitor/opengpuaas-openshift-ai"
+	for name, c := range map[string]struct {
+		live   string
+		want   []string
+		failed bool
+		says   string
+	}{
+		"ours":            {strings.TrimSpace(ours(monitor, "")), []string{optionHook, optionBinding, optionPolicy, optionGrant, monitor}, false, ""},
+		"somebody else's": {strings.TrimSpace(liveOption(monitor, "", "", "", "")), all, false, monitor + " has a name"},
+		"unreadable":      {"unreadable", nil, true, "is forbidden"},
+	} {
+		t.Setenv("STUB_LIVE", installed)
+		t.Setenv("STUB_FAIL", "none")
+		t.Setenv("STUB_MONITOR", c.live)
+		out, failed, log := runScript(t, "uninstall.sh", optionStub, "--yes", testOverlay(t, "openshift-ai"))
+		got := slices.DeleteFunc(deletions(log), func(o string) bool {
+			return !slices.ContainsFunc(list, func(l string) bool { return strings.EqualFold(l, o) })
+		})
+		if failed != c.failed || !strings.Contains(out, c.says) || !slices.Equal(got, c.want) {
+			t.Errorf("monitoring object %s: failed %v, deleted %v, want %v and %q:\n%s", name, failed, got, c.want, c.says, out)
+		}
 	}
 }
 
@@ -210,6 +247,15 @@ func TestInstallOpenShiftAI(t *testing.T) {
 		t.Setenv("STUB_LIVE", live)
 		if r := runInstall(t, optionStub, "--no-preflight", testOverlay(t, "openshift-ai")); r.code == 0 || len(r.applies) > 0 || !strings.Contains(r.stderr, "are taken") {
 			t.Errorf("%s: exit %d, applied %v\n%s", name, r.code, r.applies, r.stderr)
+		}
+	}
+	t.Setenv("STUB_LIVE", "")
+	for monitor, says := range map[string]string{
+		strings.TrimSpace(liveOption("ServiceMonitor/opengpuaas-openshift-ai", "", "", "", "")): "are taken", "unreadable": "is forbidden",
+	} {
+		t.Setenv("STUB_MONITOR", monitor)
+		if r := runInstall(t, optionStub, "--no-preflight", testOverlay(t, "openshift-ai")); r.code == 0 || len(r.applies) > 0 || !strings.Contains(r.stderr, says) {
+			t.Errorf("the monitoring object %q: exit %d, applied %v\n%s", monitor, r.code, r.applies, r.stderr)
 		}
 	}
 }

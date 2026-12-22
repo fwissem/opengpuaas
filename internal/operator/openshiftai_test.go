@@ -520,23 +520,108 @@ func TestOpenShiftAIFenceIsAlwaysThere(t *testing.T) {
 	}
 }
 
-// TestOpenShiftAIOffNamesAWebhookItLeaves: a webhook configuration that calls
-// this namespace without the operator's label is not the operator's to
-// delete; the condition says that it stays.
-func TestOpenShiftAIOffNamesAWebhookItLeaves(t *testing.T) {
+// secondWebhook gives the configuration a first webhook that calls another
+// service: what calls ours may be any of them.
+func secondWebhook(t *testing.T, u *unstructured.Unstructured) {
+	t.Helper()
+	hooks, _, _ := unstructured.NestedSlice(u.Object, "webhooks")
+	other := runtime.DeepCopyJSONValue(hooks[0]).(map[string]any)
+	if err := unstructured.SetNestedField(other, "elsewhere", "clientConfig", "service", "namespace"); err != nil {
+		t.Fatal(err)
+	}
+	if err := unstructured.SetNestedSlice(u.Object, []any{other, hooks[0]}, "webhooks"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestOpenShiftAIOffKeepsWhatAWebhookCalls: a webhook configuration that
+// calls the helper without the operator's label is not the operator's to
+// delete, and with the helper gone it could fail every write it asks for. So
+// nothing is removed, whatever turns the option off, until it is gone.
+func TestOpenShiftAIOffKeepsWhatAWebhookCalls(t *testing.T) {
+	all := kindsServed(notebookGVK, isvcGVK, dscGVK)
+	for name, tc := range map[string]struct {
+		on     bool
+		kinds  Discovery
+		second bool
+		reason string // once it is deleted
+	}{
+		"off":                {false, all, false, ""},
+		"off, a second hook": {false, all, true, ""},
+		"no OpenShift AI":    {true, kindsServed(), false, ReasonOpenShiftAINotFound},
+	} {
+		k := newAIKube()
+		r, cr := aiReconciler(k, all), readyCR()
+		runOption(t, r, cr, true)
+		hook := k.objs["MutatingWebhookConfiguration/"+OpenShiftAIName]
+		hook.SetLabels(nil)
+		if tc.second {
+			secondWebhook(t, hook)
+		}
+		r.Discovery = tc.kinds
+		for range 2 {
+			if _, c := runOption(t, r, cr, tc.on); c == nil || c.Status != metav1.ConditionFalse || c.Reason != ReasonWebhookLeft || !strings.Contains(c.Message, OpenShiftAIName) {
+				t.Errorf("%s: condition %+v", name, c)
+			}
+			if n := len(k.optional()); n != 15 {
+				t.Errorf("%s: %d objects left, want all 15", name, n)
+			}
+		}
+		delete(k.objs, "MutatingWebhookConfiguration/"+OpenShiftAIName)
+		_, c := runOption(t, r, cr, tc.on)
+		reason := ""
+		if c != nil {
+			reason = c.Reason
+		}
+		if reason != tc.reason || len(k.optional()) > 0 {
+			t.Errorf("%s: once it is deleted: %q, %v", name, reason, k.optional())
+		}
+	}
+
+	// One that calls another namespace is somebody else's business.
 	k := newAIKube()
-	r, cr := aiReconciler(k, kindsServed(notebookGVK, isvcGVK, dscGVK)), readyCR()
+	r, cr := aiReconciler(k, all), readyCR()
 	runOption(t, r, cr, true)
 	hook := k.objs["MutatingWebhookConfiguration/"+OpenShiftAIName]
 	hook.SetLabels(nil)
-	for range 2 {
-		if _, c := runOption(t, r, cr, false); c == nil || c.Status != metav1.ConditionFalse || c.Reason != "WebhookLeft" || !strings.Contains(c.Message, OpenShiftAIName) {
-			t.Errorf("condition %+v", c)
-		}
+	hooks, _, _ := unstructured.NestedSlice(hook.Object, "webhooks")
+	_ = unstructured.SetNestedField(hooks[0].(map[string]any), "elsewhere", "clientConfig", "service", "namespace")
+	_ = unstructured.SetNestedSlice(hook.Object, hooks, "webhooks")
+	if _, c := runOption(t, r, cr, false); c != nil || len(k.optional()) != 1 {
+		t.Errorf("a webhook of another namespace: %+v, %v", c, k.optional())
 	}
-	delete(k.objs, "MutatingWebhookConfiguration/"+OpenShiftAIName)
-	if _, c := runOption(t, r, cr, false); c != nil || len(k.optional()) > 0 {
-		t.Errorf("once it is deleted: %+v, %v", c, k.optional())
+}
+
+// TestUninstallKeepsWhatAWebhookCalls: the same before the uninstall, which
+// takes the namespace of the service with it.
+func TestUninstallKeepsWhatAWebhookCalls(t *testing.T) {
+	objs := installed("gpu-apps")
+	objs["MutatingWebhookConfiguration/"+OpenShiftAIName] = false // without the label
+	kube := &fakeKube{objects: objs, webhookCalls: []string{"elsewhere", "gpu-apps"}}
+	r, cr := &Reconciler{Client: &crClient{}, Kube: kube}, deletingCR()
+	res, err := r.uninstall(context.Background(), cr)
+	c := meta.FindStatusCondition(cr.Status.Conditions, ConditionDeleting)
+	if err != nil || res.RequeueAfter == 0 || len(kube.deleted) > 0 || c == nil || c.Reason != ReasonWebhookLeft || !strings.Contains(c.Message, OpenShiftAIName) {
+		t.Fatalf("%v, %+v, deleted %v, condition %+v", err, res, kube.deleted, c)
+	}
+	kube.webhookCalls = []string{"elsewhere"}
+	if _, err := r.uninstall(context.Background(), deletingCR()); err != nil && !errors.Is(err, errFinalizerRemoved) || len(kube.deleted) == 0 {
+		t.Errorf("a webhook of another namespace: %v, deleted %v", err, kube.deleted)
+	}
+}
+
+// TestOpenShiftAIForeignCopies: an object with the name of a policy's copy
+// that the operator did not make is no more taken over than the policy's.
+func TestOpenShiftAIForeignCopies(t *testing.T) {
+	const name = "openshift-ai-model-servers" + typeCheckSuffix
+	k := newAIKube()
+	foreign := &unstructured.Unstructured{Object: map[string]any{}}
+	foreign.SetGroupVersionKind(vapGVK)
+	foreign.SetName(name)
+	k.objs["ValidatingAdmissionPolicy/"+name] = foreign
+	_, c := runOption(t, aiReconciler(k, kindsServed(notebookGVK, isvcGVK, dscGVK)), readyCR(), true)
+	if c == nil || c.Reason != "UnexpectedObjects" || !strings.Contains(c.Message, name) || len(k.optional()) != 1 {
+		t.Errorf("condition %+v, %v", c, k.optional())
 	}
 }
 

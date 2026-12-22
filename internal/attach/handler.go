@@ -11,6 +11,7 @@
 package attach
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -46,6 +47,9 @@ const (
 	// maxPerNamespace leaves room for the others: the helper serves every
 	// team.
 	maxPerNamespace = maxAtOnce / 2
+	// maxHead is what is read of a request before its turn: enough for its
+	// namespace, which the API server writes before the object.
+	maxHead = 4 << 10
 	// answerTimeout ends a request from its arrival on, its wait for a slot
 	// included: the API server gives up after the webhook's timeout, 3 s, and
 	// a server sees that only once it has read the body.
@@ -98,7 +102,13 @@ type Handler struct {
 	timeout      time.Duration
 
 	mu         sync.Mutex
-	namespaces map[string]int // the requests of each being answered
+	namespaces map[string]*share // of the namespaces with a request
+}
+
+// share is a namespace's part of the slots.
+type share struct {
+	places   chan struct{}
+	requests int // those that hold a place or wait for one
 }
 
 // NewHandler returns a Handler and registers its metric.
@@ -112,7 +122,7 @@ func NewHandler(reservations Reservations, log *slog.Logger, registry prometheus
 		}, []string{"outcome", "reason"}),
 		slots:      make(chan struct{}, maxAtOnce),
 		timeout:    answerTimeout,
-		namespaces: map[string]int{},
+		namespaces: map[string]*share{},
 	}
 	registry.MustRegister(h.requests)
 	// Every series from the start, so that a first refusal shows as an
@@ -163,6 +173,24 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request) (*admissionv1.Ad
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), h.timeout)
 	defer cancel()
+	// The namespace's place first, then one of everybody's, and only then the
+	// object, whose reading and decoding is what a request costs: the large
+	// writes of one namespace, however many, wait here unread. Each has a
+	// connection of its own (Serve: HTTP/1.1 only), so what is unread holds
+	// up nobody else's request.
+	limited := http.MaxBytesReader(w, r.Body, maxBody)
+	head := make([]byte, maxHead)
+	n, err := io.ReadFull(limited, head)
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil, badRequest("the request cannot be read")
+	}
+	head = head[:n]
+	namespace := namespaceOf(head)
+	leave, ok := h.enter(ctx, namespace)
+	if !ok {
+		return nil, &requestError{http.StatusServiceUnavailable, "too many requests of this namespace at once"}
+	}
+	defer leave()
 	busy := &requestError{http.StatusServiceUnavailable, "too many requests at once"}
 	select {
 	case h.slots <- struct{}{}:
@@ -173,7 +201,7 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request) (*admissionv1.Ad
 	if ctx.Err() != nil { // both were ready
 		return nil, busy
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
+	body, err := io.ReadAll(io.MultiReader(bytes.NewReader(head), limited))
 	if err != nil {
 		if e := (*http.MaxBytesError)(nil); errors.As(err, &e) {
 			return nil, &requestError{http.StatusRequestEntityTooLarge, "the request is too large"}
@@ -188,30 +216,69 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request) (*admissionv1.Ad
 	if json.Unmarshal(body, &review) != nil || review.Request == nil {
 		return nil, badRequest("not an AdmissionReview request")
 	}
-	leave, ok := h.enter(review.Request.Namespace)
-	if !ok {
-		return nil, &requestError{http.StatusServiceUnavailable, "too many requests of this namespace at once"}
+	if namespace != "" && namespace != review.Request.Namespace {
+		return nil, badRequest("the request names two namespaces")
 	}
-	defer leave()
 	return h.answer(ctx, review.Request)
 }
 
-// enter counts a request of the namespace until leave is called; false when
-// the namespace has its share already.
-func (h *Handler) enter(namespace string) (leave func(), ok bool) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.namespaces[namespace] >= maxPerNamespace {
-		return nil, false
+// namespaceOf returns request.namespace of the AdmissionReview that starts
+// with head, "" when it does not come before the object: such requests, which
+// the API server does not make, share the places of one namespace.
+func namespaceOf(head []byte) string {
+	d := json.NewDecoder(bytes.NewReader(head))
+	// into enters the object at the decoder's place and stops after the key.
+	into := func(key string) bool {
+		if t, err := d.Token(); err != nil || t != json.Delim('{') {
+			return false
+		}
+		for d.More() {
+			t, err := d.Token()
+			if err != nil {
+				return false
+			}
+			if t == key {
+				return true
+			}
+			var skipped json.RawMessage
+			if t == "object" || t == "oldObject" || d.Decode(&skipped) != nil {
+				return false
+			}
+		}
+		return false
 	}
-	h.namespaces[namespace]++
-	return func() {
+	var namespace string
+	if !into("request") || !into("namespace") || d.Decode(&namespace) != nil {
+		return ""
+	}
+	return namespace
+}
+
+// enter waits for one of the namespace's places, held until leave is called;
+// false when ctx ends first.
+func (h *Handler) enter(ctx context.Context, namespace string) (leave func(), ok bool) {
+	h.mu.Lock()
+	s := h.namespaces[namespace]
+	if s == nil {
+		s = &share{places: make(chan struct{}, maxPerNamespace)}
+		h.namespaces[namespace] = s
+	}
+	s.requests++
+	h.mu.Unlock()
+	forget := func() {
 		h.mu.Lock()
 		defer h.mu.Unlock()
-		if h.namespaces[namespace]--; h.namespaces[namespace] == 0 {
+		if s.requests--; s.requests == 0 {
 			delete(h.namespaces, namespace)
 		}
-	}, true
+	}
+	select {
+	case s.places <- struct{}{}:
+		return func() { <-s.places; forget() }, true
+	case <-ctx.Done():
+		forget()
+		return nil, false
+	}
 }
 
 // tooManyValues counts the objects, lists and further elements of a JSON

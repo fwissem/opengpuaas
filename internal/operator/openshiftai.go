@@ -40,6 +40,9 @@ const (
 const (
 	ReasonOpenShiftAINotFound = "OpenShiftAINotFound"
 	ReasonOpenShiftAITooOld   = "OpenShiftAITooOld"
+	// ReasonWebhookLeft, of the Deleting condition too: somebody else's
+	// webhook configuration calls the helper, which stays until it is gone.
+	ReasonWebhookLeft = "WebhookLeft"
 )
 
 // openShiftAIMinimum is the first OpenShift AI whose workbenches and model
@@ -266,6 +269,11 @@ func (r *Reconciler) openShiftAI(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s
 		return report(metav1.ConditionFalse, "ApplyFailed", what, err)
 	}
 	removed := func(reason, msg string) ctrl.Result {
+		if left, err := r.foreignWebhook(ctx, s.Namespace); err != nil {
+			return report(metav1.ConditionFalse, "RemoveFailed", msg+"; nothing was removed", err)
+		} else if left != "" {
+			return report(metav1.ConditionFalse, ReasonWebhookLeft, msg+"; "+left, nil)
+		}
 		if err := r.removeOpenShiftAI(ctx, s); err != nil {
 			return report(metav1.ConditionFalse, "RemoveFailed", msg+"; the option's objects could not all be removed", err)
 		}
@@ -321,16 +329,13 @@ func (r *Reconciler) openShiftAI(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s
 			return res
 		}
 		fenceErr := err // the removal does not wait for the fence
+		if left, err := r.foreignWebhook(ctx, s.Namespace); err != nil {
+			return report(metav1.ConditionFalse, "RemoveFailed", "the option is off, but nothing was removed", err)
+		} else if left != "" {
+			return report(metav1.ConditionFalse, ReasonWebhookLeft, "the option is off, but "+left, nil)
+		}
 		if err := r.removeOpenShiftAI(ctx, s); err != nil {
 			return report(metav1.ConditionFalse, "RemoveFailed", "the option is off, but its objects could not all be removed", err)
-		}
-		left := &unstructured.Unstructured{}
-		left.SetGroupVersionKind(webhook.GroupVersionKind())
-		if err := r.Kube.Get(ctx, client.ObjectKeyFromObject(webhook), left); err == nil && webhookNamespace(left) == s.Namespace {
-			return report(metav1.ConditionFalse, "WebhookLeft", "the option is off, but the webhook configuration "+webhook.GetName()+" calls "+s.Namespace+
-				" and does not carry the operator's label ("+ManagedByLabel+"), so it was not deleted: check who made it, then delete it", nil)
-		} else if err != nil && !apierrors.IsNotFound(err) {
-			return failed("cannot read the webhook configuration", err)
 		}
 		if fenceErr != nil {
 			return failed("the fence of the operator's webhook right is not applied", fenceErr)
@@ -556,16 +561,32 @@ func (r *Reconciler) removeOpenShiftAI(ctx context.Context, s Settings) error {
 	return r.deleteLive(ctx, live)
 }
 
-// webhookNamespace is the namespace of the service a webhook configuration
-// calls first, "" for a URL.
-func webhookNamespace(u *unstructured.Unstructured) string {
-	hooks, _, _ := unstructured.NestedSlice(u.Object, "webhooks")
-	if len(hooks) == 0 {
-		return ""
+// foreignWebhook says that a webhook configuration with the option's name
+// calls a service of the namespace, by any of its webhooks, and is not the
+// operator's to delete; "" when there is none. It is asked before anything
+// is removed: with its service gone, it could fail every write it asks for.
+// Configurations of other names are not looked for, which would take a right
+// to list them all.
+func (r *Reconciler) foreignWebhook(ctx context.Context, namespace string) (string, error) {
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(schema.GroupVersionKind{Group: "admissionregistration.k8s.io", Version: "v1", Kind: "MutatingWebhookConfiguration"})
+	err := r.Kube.Get(ctx, client.ObjectKey{Name: OpenShiftAIName}, u)
+	if apierrors.IsNotFound(err) {
+		return "", nil
 	}
-	h, _ := hooks[0].(map[string]any)
-	ns, _, _ := unstructured.NestedString(h, "clientConfig", "service", "namespace")
-	return ns
+	if err != nil {
+		return "", fmt.Errorf("read the webhook configuration %s: %w", OpenShiftAIName, err)
+	}
+	hooks, _, _ := unstructured.NestedSlice(u.Object, "webhooks")
+	if IsManaged(u.GetLabels()) || !slices.ContainsFunc(hooks, func(h any) bool {
+		m, _ := h.(map[string]any)
+		ns, _, _ := unstructured.NestedString(m, "clientConfig", "service", "namespace")
+		return ns == namespace
+	}) {
+		return "", nil
+	}
+	return "the webhook configuration " + OpenShiftAIName + " calls the namespace " + namespace + " and does not carry the operator's label (" + ManagedByLabel +
+		"): check who made it, then delete it; until then nothing that it may call is removed", nil
 }
 
 const dataScienceClusterGroup = "datasciencecluster.opendatahub.io"
