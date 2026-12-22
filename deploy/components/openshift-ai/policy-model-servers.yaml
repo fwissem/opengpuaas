@@ -105,6 +105,14 @@ spec:
           (variables.oldHasModel ? variables.oldModelUses.exists(u, u.name == e.name) :
            variables.oldContainers.exists(c, c.name == "kserve-container" &&
              has(c.resources) && has(c.resources.claims) && c.resources.claims.exists(u, u.name == e.name))))
+    # Any container that uses our entry, the init containers included.
+    - name: usesOurEntry
+      expression: >-
+        variables.modelUses.exists(u, u.name == "opengpuaas") ||
+        variables.containers.exists(c, has(c.resources) && has(c.resources.claims) && c.resources.claims.exists(u, u.name == "opengpuaas")) ||
+        (has(object.spec) && has(object.spec.predictor) && has(object.spec.predictor.initContainers) &&
+          object.spec.predictor.initContainers.exists(c,
+            has(c.resources) && has(c.resources.claims) && c.resources.claims.exists(u, u.name == "opengpuaas")))
   validations:
     - expression: >-
         !(variables.changed && variables.profile.startsWith("gpur-") && !variables.ours)
@@ -117,9 +125,13 @@ spec:
         administrator, or choose another hardware profile
       reason: Forbidden
     - expression: >-
-        !(variables.isUpdate && variables.changed && variables.oldOurs && variables.claims.exists(e,
-          e.name == "opengpuaas" && has(e.resourceClaimName) && e.resourceClaimName.startsWith("gpur-") &&
-          !(variables.ours && e.resourceClaimName == variables.profile)))
+        !(variables.isUpdate && variables.changed && variables.oldOurs && (
+          variables.claims.exists(e,
+            e.name == "opengpuaas" && has(e.resourceClaimName) && e.resourceClaimName.startsWith("gpur-") &&
+            !(variables.ours && e.resourceClaimName == variables.profile)) ||
+          (variables.usesOurEntry && !variables.claims.exists(e, e.name == "opengpuaas") &&
+            variables.oldClaims.exists(e,
+              e.name == "opengpuaas" && has(e.resourceClaimName) && e.resourceClaimName.startsWith("gpur-")))))
       message: >-
         the GPU of the former hardware profile could not be removed: try again in a minute; if it goes on, ask your
         administrator

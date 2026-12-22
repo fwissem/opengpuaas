@@ -287,10 +287,14 @@ spec:
       profile'
     reason: Forbidden
   - expression: |-
-      !(variables.isUpdate && variables.changed && variables.oldOurs && variables.claims.exists(e,
+      !(variables.isUpdate && variables.changed && variables.oldOurs && (
 
-        e.name == "opengpuaas" && has(e.resourceClaimName) && e.resourceClaimName.startsWith("gpur-") &&
-        !(variables.ours && e.resourceClaimName == variables.profile)))
+        variables.claims.exists(e,
+          e.name == "opengpuaas" && has(e.resourceClaimName) && e.resourceClaimName.startsWith("gpur-") &&
+          !(variables.ours && e.resourceClaimName == variables.profile)) ||
+        (variables.usesOurEntry && !variables.claims.exists(e, e.name == "opengpuaas") &&
+          variables.oldClaims.exists(e,
+            e.name == "opengpuaas" && has(e.resourceClaimName) && e.resourceClaimName.startsWith("gpur-")))))
     message: 'the GPU of the former hardware profile could not be removed: try again
       in a minute; if it goes on, ask your administrator'
     reason: Forbidden
@@ -368,6 +372,12 @@ spec:
          variables.oldContainers.exists(c, c.name == "kserve-container" &&
            has(c.resources) && has(c.resources.claims) && c.resources.claims.exists(u, u.name == e.name))))
     name: wasComplete
+  - expression: |-
+      variables.modelUses.exists(u, u.name == "opengpuaas") || variables.containers.exists(c, has(c.resources) && has(c.resources.claims) && c.resources.claims.exists(u, u.name == "opengpuaas")) || (has(object.spec) && has(object.spec.predictor) && has(object.spec.predictor.initContainers) &&
+
+        object.spec.predictor.initContainers.exists(c,
+          has(c.resources) && has(c.resources.claims) && c.resources.claims.exists(u, u.name == "opengpuaas")))
+    name: usesOurEntry
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
@@ -413,10 +423,14 @@ spec:
       profile'
     reason: Forbidden
   - expression: |-
-      !(variables.isUpdate && variables.changed && variables.oldOurs && variables.claims.exists(e,
+      !(variables.isUpdate && variables.changed && variables.oldOurs && (
 
-        e.name == "opengpuaas" && has(e.resourceClaimName) && e.resourceClaimName.startsWith("gpur-") &&
-        !(variables.ours && e.resourceClaimName == variables.profile)))
+        variables.claims.exists(e,
+          e.name == "opengpuaas" && has(e.resourceClaimName) && e.resourceClaimName.startsWith("gpur-") &&
+          !(variables.ours && e.resourceClaimName == variables.profile)) ||
+        (variables.usesOurEntry && !variables.claims.exists(e, e.name == "opengpuaas") &&
+          variables.oldClaims.exists(e,
+            e.name == "opengpuaas" && has(e.resourceClaimName) && e.resourceClaimName.startsWith("gpur-")))))
     message: 'the GPU of the former hardware profile could not be removed: try again
       in a minute; if it goes on, ask your administrator'
     reason: Forbidden
@@ -483,6 +497,12 @@ spec:
           (size(variables.oldContainers) == 1 || c.name == oldObject.metadata.name) &&
           has(c.resources) && has(c.resources.claims) && c.resources.claims.exists(u, u.name == e.name)))
     name: wasComplete
+  - expression: |-
+      variables.containers.exists(c, has(c.resources) && has(c.resources.claims) && c.resources.claims.exists(u, u.name == "opengpuaas")) || (has(object.spec) && has(object.spec.template) && has(object.spec.template.spec) && has(object.spec.template.spec.initContainers) &&
+
+        object.spec.template.spec.initContainers.exists(c,
+          has(c.resources) && has(c.resources.claims) && c.resources.claims.exists(u, u.name == "opengpuaas")))
+    name: usesOurEntry
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

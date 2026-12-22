@@ -38,8 +38,9 @@ const (
 	maxAtOnce = 8
 )
 
-// Reservations reads the reservations of one namespace, live.
-type Reservations func(ctx context.Context, namespace string) ([]openshiftai.Reservation, error)
+// Reservations reads, live, the reservations of one namespace that hold the
+// named claim.
+type Reservations func(ctx context.Context, namespace, claim string) ([]openshiftai.Reservation, error)
 
 // words are what a user reads for a refusal, in the OpenShift AI dashboard or
 // from oc. They name nothing the user wrote and no other project, and promise
@@ -184,7 +185,8 @@ func (h *Handler) answer(ctx context.Context, req *admissionv1.AdmissionRequest)
 	// another profile. They pass also while the reservations cannot be read.
 	decision := openshiftai.Decide(in, nil)
 	if decision.Refusal == openshiftai.NoReservation {
-		reservations, err := h.reservations(ctx, req.Namespace)
+		// The profile has the name of the reservation's claim.
+		reservations, err := h.reservations(ctx, req.Namespace, object.GetAnnotations()[openshiftai.ProfileNameAnnotation])
 		if err != nil {
 			return nil, fmt.Errorf("list the reservations of namespace %s: %w", req.Namespace, err)
 		}

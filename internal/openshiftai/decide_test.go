@@ -6,6 +6,7 @@ import (
 	"math/rand/v2"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -803,6 +804,15 @@ func policyRefuses(create bool, o, old view) bool {
 				return true
 			}
 		}
+		// Our entry is gone from the pod, a container still uses it: no pod
+		// could start.
+		if old.hasOurEntry() && !o.hasEntry(EntryName) {
+			for _, uses := range o.uses {
+				if slices.Contains(uses, EntryName) {
+					return true
+				}
+			}
+		}
 	}
 	return false
 }
@@ -843,6 +853,32 @@ var policyCases = []policyCase{
 	{
 		name: "from x to y, as Decide leaves it", new: workloadSpec{profile: "gpur-y", claims: []string{"opengpuaas=gpur-y"}, containers: []string{"wb: opengpuaas"}},
 		old: &completeWorkload,
+	},
+	{name: "leave, the use left in the workbench", new: workloadSpec{profile: "small-cpu", containers: []string{"wb: opengpuaas"}}, old: &completeWorkload, want: true},
+	{name: "leave, the use left in a sidecar", new: workloadSpec{containers: []string{"wb:", "proxy: opengpuaas"}}, old: &completeWorkload, want: true},
+	{name: "leave, the use left in an init container", new: workloadSpec{profile: "small-cpu", containers: []string{"init: opengpuaas", "wb:"}}, old: &completeWorkload, want: true},
+	{
+		name: "from x to y with an own entry, the use of ours left", old: &completeWorkload, want: true,
+		new: workloadSpec{profile: "gpur-y", claims: []string{"gpu=gpur-y"}, containers: []string{"wb: gpu opengpuaas"}},
+	},
+	{
+		name: "model server leaves, the use left in the model", want: true,
+		new: workloadSpec{kind: "InferenceService", profile: "small-cpu", containers: []string{"model: opengpuaas"}},
+		old: &workloadSpec{kind: "InferenceService", profile: "gpur-x", claims: []string{"opengpuaas=gpur-x"}, containers: []string{"model: opengpuaas"}},
+	},
+	{
+		name: "model server leaves, the use left in a sidecar", want: true,
+		new: workloadSpec{kind: "InferenceService", profile: "small-cpu", containers: []string{"proxy: opengpuaas", "model:"}},
+		old: &workloadSpec{kind: "InferenceService", profile: "gpur-x", claims: []string{"opengpuaas=gpur-x"}, containers: []string{"proxy:", "model: opengpuaas"}},
+	},
+	{name: "leave, nothing of ours left", new: workloadSpec{profile: "small-cpu", containers: []string{"wb:"}}, old: &completeWorkload},
+	{
+		name: "leave, our entry replaced by the user's of that name", old: &completeWorkload,
+		new: workloadSpec{profile: "small-cpu", claims: []string{"opengpuaas=net-1"}, containers: []string{"wb: opengpuaas"}},
+	},
+	{
+		name: "the use left, the profile unchanged and incomplete before", new: workloadSpec{profile: "gpur-x", containers: []string{"wb: opengpuaas"}},
+		old: &workloadSpec{profile: "gpur-x", containers: []string{"wb: opengpuaas"}},
 	},
 }
 

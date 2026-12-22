@@ -3,6 +3,8 @@ package operator
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -246,7 +248,7 @@ func (r *Reconciler) openShiftAI(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s
 		})
 		wait := waitAssignment
 		switch reason {
-		case ReasonTypeCheckPending, "WaitingForCertificate":
+		case ReasonTypeCheckPending, "WaitingForCertificate", "PolicyChanging":
 			wait = waitShort
 		case "RollingOut":
 			wait = waitRollout
@@ -301,14 +303,6 @@ func (r *Reconciler) openShiftAI(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s
 	if err != nil {
 		return failed("cannot render the option", err)
 	}
-	foreign, err := r.foreignObjects(ctx, objs)
-	if err != nil {
-		return failed("cannot read what is installed", err)
-	}
-	if len(foreign) > 0 {
-		return report(metav1.ConditionFalse, "UnexpectedObjects", "these objects have the option's names and were not made by the operator (label "+ManagedByLabel+"): "+
-			strings.Join(foreign, ", ")+": delete them, or turn the option off", nil)
-	}
 	var policies, bindings, helper []*unstructured.Unstructured
 	var webhook *unstructured.Unstructured
 	for _, u := range objs {
@@ -330,7 +324,22 @@ func (r *Reconciler) openShiftAI(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s
 	if err != nil {
 		return failed("cannot render the fence of the operator's webhook right", err)
 	}
-	apply := func(objs ...*unstructured.Unstructured) error {
+	foreign, err := r.foreignObjects(ctx, slices.Concat(fence, objs))
+	if err != nil {
+		return failed("cannot read what is installed", err)
+	}
+	if len(foreign) > 0 {
+		return report(metav1.ConditionFalse, "UnexpectedObjects", "these objects have the option's names and were not made by the operator (label "+ManagedByLabel+"): "+
+			strings.Join(foreign, ", ")+": delete them, or turn the option off", nil)
+	}
+	unbound, err := r.unbindChanged(ctx, policies, bindings)
+	if err != nil {
+		return failed("cannot take the policies out of force before changing them", err)
+	}
+	if unbound {
+		return report(metav1.ConditionFalse, "PolicyChanging", "the policies change with this version of the operator: they are out of force until the API server has type-checked them", nil)
+	}
+	apply :=func(objs ...*unstructured.Unstructured) error {
 		for _, u := range objs {
 			if err := r.Kube.Apply(ctx, u); err != nil {
 				return fmt.Errorf("%s %s: %w", u.GetKind(), u.GetName(), err)
@@ -379,6 +388,46 @@ func (r *Reconciler) openShiftAI(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s
 		}
 	}
 	return report(metav1.ConditionTrue, "Installed", "OpenShift AI "+found+": the helper, its webhook and the policies are installed", nil)
+}
+
+// policyContentAnnotation, on the option's policies, is a digest of the spec
+// the operator wrote: the live one, which the API server completes with
+// defaults, does not compare with the rendered one.
+const policyContentAnnotation = "opengpuaas.io/content"
+
+// unbindChanged marks each policy with the digest of its content and, when
+// one of them is live and bound with another content, deletes the bindings.
+// A bound policy is in force as soon as it is written, before the API server
+// has type-checked it, and one that fails refuses every write it matches. It
+// returns true after a deletion: the new text waits for the next pass, when
+// no API server judges by the old binding any more. Meanwhile the helper
+// still attaches the GPUs; only its failures go unnoticed.
+func (r *Reconciler) unbindChanged(ctx context.Context, policies, bindings []*unstructured.Unstructured) (bool, error) {
+	changed := false
+	for _, u := range policies {
+		spec, err := json.Marshal(u.Object["spec"])
+		if err != nil {
+			return false, err
+		}
+		content := fmt.Sprintf("%x", sha256.Sum256(spec))
+		u.SetAnnotations(map[string]string{policyContentAnnotation: content})
+		live, err := r.getPolicy(ctx, u.GetName())
+		switch {
+		case apierrors.IsNotFound(err):
+		case err != nil:
+			return false, err
+		case live.GetAnnotations()[policyContentAnnotation] != content:
+			changed = true
+		}
+	}
+	if !changed {
+		return false, nil
+	}
+	live, err := r.liveManaged(ctx, bindings)
+	if err != nil || len(live) == 0 {
+		return false, err
+	}
+	return true, r.deleteLive(ctx, live)
 }
 
 // foreignObjects returns kind/name of the live objects among objs that do

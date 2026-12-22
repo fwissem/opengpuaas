@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os/exec"
@@ -141,8 +142,9 @@ func TestRenderOpenShiftAISettings(t *testing.T) {
 type aiKube struct {
 	memKube
 	order    []string
-	warn     string // the policy whose type check has a warning
-	pending  string // the policy not type-checked yet
+	unsafe   []string // the policies changed while bound: in force before their type check
+	warn     string   // the policy whose type check has a warning
+	pending  string   // the policy not type-checked yet
 	applyErr map[string]error
 	dsc      []string // status.release.version of each DataScienceCluster
 	listErr  error
@@ -158,6 +160,10 @@ func (k *aiKube) Apply(ctx context.Context, u *unstructured.Unstructured) error 
 	key := u.GetKind() + "/" + u.GetName()
 	if err := k.applyErr[key]; err != nil {
 		return err
+	}
+	if old := k.objs[key]; u.GetKind() == "ValidatingAdmissionPolicy" && u.GetName() != WebhookRestrictionPolicy && old != nil &&
+		k.objs["ValidatingAdmissionPolicyBinding/"+u.GetName()] != nil && !reflect.DeepEqual(old.Object["spec"], u.Object["spec"]) {
+		k.unsafe = append(k.unsafe, u.GetName())
 	}
 	if err := k.memKube.Apply(ctx, u); err != nil {
 		return err
@@ -458,6 +464,50 @@ func TestOpenShiftAIWaits(t *testing.T) {
 	}
 }
 
+// TestOpenShiftAIChangedPolicyIsNeverBoundUnchecked: a new version of the
+// operator changes the policies of an option that is on. A bound policy is in
+// force as soon as it is written, and one that does not fit refuses every
+// write of the workloads it matches, a stop included: the bindings go first,
+// a pass before the new text, and come back once it type-checks.
+func TestOpenShiftAIChangedPolicyIsNeverBoundUnchecked(t *testing.T) {
+	const binding = "ValidatingAdmissionPolicyBinding/openshift-ai-workbenches"
+	shipped := openShiftAIYAML
+	defer func() { openShiftAIYAML = shipped }()
+	for name, tc := range map[string]struct {
+		change func(*aiKube)
+		status metav1.ConditionStatus
+		bound  bool
+		left   int
+	}{
+		"fits":    {func(*aiKube) {}, metav1.ConditionTrue, true, 15},
+		"pending": {func(k *aiKube) { k.pending = "openshift-ai-workbenches" }, metav1.ConditionFalse, false, 12},
+		"warning": {func(k *aiKube) { k.warn = "openshift-ai-workbenches" }, metav1.ConditionFalse, false, 0},
+	} {
+		openShiftAIYAML = shipped
+		k := newAIKube()
+		r, cr := aiReconciler(k, kindsServed(notebookGVK, isvcGVK, dscGVK)), readyCR()
+		runOption(t, r, cr, true)
+		// The same policies again: nothing is unbound.
+		k.order = nil
+		if _, c := runOption(t, r, cr, true); c.Status != metav1.ConditionTrue || slices.Contains(k.order, "-"+binding) {
+			t.Fatalf("%s: unchanged, yet %+v, %v", name, c, k.order)
+		}
+		openShiftAIYAML = bytes.ReplaceAll(shipped, []byte("variables.wasComplete"), []byte("(variables.wasComplete)"))
+		tc.change(k)
+		res, c := runOption(t, r, cr, true)
+		if k.objs[binding] != nil || c.Reason != "PolicyChanging" || res.RequeueAfter > waitShort {
+			t.Errorf("%s: the first pass: bound %v, %+v, %+v", name, k.objs[binding] != nil, c, res)
+		}
+		_, c = runOption(t, r, cr, true)
+		if bound := k.objs[binding] != nil; bound != tc.bound || c.Status != tc.status || len(k.optional()) != tc.left {
+			t.Errorf("%s: the second pass: bound %v, %d objects, %+v", name, bound, len(k.optional()), c)
+		}
+		if len(k.unsafe) > 0 {
+			t.Errorf("%s: changed while bound: %v", name, k.unsafe)
+		}
+	}
+}
+
 // TestOpenShiftAIForeignObjects: an object with a name of the option that the
 // operator did not make is not taken over, server-side apply keeping
 // whatever else it holds: the option waits, names it and writes nothing.
@@ -474,6 +524,15 @@ func TestOpenShiftAIForeignObjects(t *testing.T) {
 		if len(k.order) > 0 {
 			t.Errorf("%s: writes %v", kind, k.order)
 		}
+	}
+	// The fence's name too.
+	k := newAIKube()
+	fence := &unstructured.Unstructured{Object: map[string]any{}}
+	fence.SetGroupVersionKind(vapGVK)
+	fence.SetName(WebhookRestrictionPolicy)
+	k.objs["ValidatingAdmissionPolicy/"+WebhookRestrictionPolicy] = fence
+	if _, c := runOption(t, aiReconciler(k, kindsServed(notebookGVK, isvcGVK, dscGVK)), readyCR(), true); c == nil || c.Reason != "UnexpectedObjects" || len(k.order) > 0 {
+		t.Errorf("a foreign policy with the fence's name: %+v, writes %v", c, k.order)
 	}
 }
 

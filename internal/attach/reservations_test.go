@@ -20,18 +20,21 @@ type lister struct {
 	items     []v1alpha1.GPUReservation
 	err       error
 	hang      bool
+	more      string // the answer is only a part of the list
 	namespace string
+	options   client.ListOptions
 }
 
 func (l *lister) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
 	o := client.ListOptions{}
 	o.ApplyOptions(opts)
-	l.namespace = o.Namespace
+	l.namespace, l.options = o.Namespace, o
 	if l.hang {
 		<-ctx.Done()
 		return ctx.Err()
 	}
-	list.(*v1alpha1.GPUReservationList).Items = l.items
+	out := list.(*v1alpha1.GPUReservationList)
+	out.Items, out.Continue = l.items, l.more
 	return l.err
 }
 
@@ -64,9 +67,12 @@ func TestFromCluster(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			l := &lister{items: []v1alpha1.GPUReservation{tt.item}}
-			got, err := FromCluster(l, time.Minute)(t.Context(), "a")
+			got, err := FromCluster(l, time.Minute)(t.Context(), "a", "gpur-x")
 			if err != nil || !reflect.DeepEqual(got, []openshiftai.Reservation{tt.want}) || l.namespace != "a" {
 				t.Errorf("got %+v, %v from namespace %q, want %+v from a", got, err, l.namespace, tt.want)
+			}
+			if s := l.options.FieldSelector; s == nil || s.String() != "status.claimName=gpur-x" || l.options.Limit != maxPerClaim {
+				t.Errorf("asked with the selector %v and the limit %d", s, l.options.Limit)
 			}
 		})
 	}
@@ -74,16 +80,23 @@ func TestFromCluster(t *testing.T) {
 
 func TestFromClusterFails(t *testing.T) {
 	t.Parallel()
-	if got, err := FromCluster(&lister{err: errors.New("no")}, time.Minute)(t.Context(), "a"); err == nil || got != nil {
+	if got, err := FromCluster(&lister{err: errors.New("no")}, time.Minute)(t.Context(), "a", "gpur-x"); err == nil || got != nil {
 		t.Errorf("a failed list: %v, %v, want an error", got, err)
 	}
 	// Late: ended by its own deadline, not by the caller's.
-	if _, err := FromCluster(&lister{hang: true}, time.Millisecond)(t.Context(), "a"); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := FromCluster(&lister{hang: true}, time.Millisecond)(t.Context(), "a", "gpur-x"); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("a late list: %v, want its deadline", err)
 	}
-	// No namespace would list them all.
-	l := &lister{items: []v1alpha1.GPUReservation{reservation(true, v1alpha1.PhaseReserved)}}
-	if _, err := FromCluster(l, time.Minute)(t.Context(), ""); err == nil {
-		t.Error("listed every namespace")
+	l := &lister{items: []v1alpha1.GPUReservation{reservation(true, v1alpha1.PhaseReserved)}, more: "next"}
+	// A part of the list is no answer, whatever it holds.
+	if got, err := FromCluster(l, time.Minute)(t.Context(), "a", "gpur-x"); err == nil || got != nil {
+		t.Errorf("a part of the list: %v, %v, want an error", got, err)
+	}
+	// Without a namespace or a claim it would list them all.
+	l.more = ""
+	for _, of := range [][2]string{{"", "gpur-x"}, {"a", ""}} {
+		if _, err := FromCluster(l, time.Minute)(t.Context(), of[0], of[1]); err == nil {
+			t.Errorf("listed with the namespace and claim %q", of)
+		}
 	}
 }

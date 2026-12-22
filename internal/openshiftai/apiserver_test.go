@@ -18,6 +18,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,15 +28,18 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/yaml"
 
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/attach"
 	"github.com/fwissem/opengpuaas/internal/openshiftai"
 )
@@ -50,13 +54,16 @@ const (
 	teamLabel = "opengpuaas.io/team"
 )
 
-var kube client.Client
+var (
+	kube       client.Client
+	restConfig *rest.Config
+)
 
 func TestMain(m *testing.M) {
 	os.Exit(func() int {
 		env := &envtest.Environment{
 			BinaryAssetsDirectory: os.Getenv("KUBEBUILDER_ASSETS"),
-			CRDDirectoryPaths:     []string{filepath.Join("testdata", "crd")},
+			CRDDirectoryPaths:     []string{filepath.Join("testdata", "crd"), filepath.Join("..", "..", "deploy", "base", "crd")},
 			ErrorIfCRDPathMissing: true,
 		}
 		cfg, err := env.Start()
@@ -66,6 +73,11 @@ func TestMain(m *testing.M) {
 		}
 		defer func() { _ = env.Stop() }()
 		cfg.QPS, cfg.Burst = 200, 400
+		restConfig = cfg
+		if err := v1alpha1.AddToScheme(clientgoscheme.Scheme); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
 		if kube, err = client.New(cfg, client.Options{Scheme: clientgoscheme.Scheme}); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			return 1
@@ -248,7 +260,7 @@ type helper struct {
 func newHelper(t *testing.T) *helper {
 	t.Helper()
 	h := &helper{reservations: map[string][]openshiftai.Reservation{}}
-	handler := attach.NewHandler(func(_ context.Context, ns string) ([]openshiftai.Reservation, error) {
+	handler := attach.NewHandler(func(_ context.Context, ns, _ string) ([]openshiftai.Reservation, error) {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		return h.reservations[ns], nil
@@ -631,5 +643,76 @@ func TestLifeOfAWorkbench(t *testing.T) {
 	patch("the finalizer off", `{"metadata":{"finalizers":null}}`)
 	if err := kube.Get(ctx, client.ObjectKeyFromObject(wb), wb); !apierrors.IsNotFound(err) {
 		t.Errorf("the workbench is still there: %v", err)
+	}
+}
+
+// counted counts the bytes of the answers of the API server.
+type counted struct {
+	next http.RoundTripper
+	read *atomic.Int64
+}
+
+func (c counted) RoundTrip(r *http.Request) (*http.Response, error) {
+	res, err := c.next.RoundTrip(r)
+	if err == nil {
+		res.Body = struct {
+			io.Reader
+			io.Closer
+		}{io.TeeReader(res.Body, countWriter{c.read}), res.Body}
+	}
+	return res, err
+}
+
+type countWriter struct{ n *atomic.Int64 }
+
+func (w countWriter) Write(p []byte) (int, error) { w.n.Add(int64(len(p))); return len(p), nil }
+
+// TestReadDoesNotGrowWithTheNamespace: the helper reads the reservation of
+// the claim alone, whatever else the namespace's users keep there: a full
+// list of large objects, by several requests at once, would take the memory
+// of a helper that serves every team.
+func TestReadDoesNotGrowWithTheNamespace(t *testing.T) {
+	ctx := t.Context()
+	if err := namespace(ctx, "crowded", true); err != nil {
+		t.Fatal(err)
+	}
+	size := resource.MustParse("10Gi")
+	large := strings.Repeat("x", 200<<10) // near the most annotations hold
+	const others = 30
+	for i := range others + 1 {
+		r := &v1alpha1.GPUReservation{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "crowded", Name: fmt.Sprintf("r%d", i), Annotations: map[string]string{"example.com/note": large}},
+			Spec: v1alpha1.GPUReservationSpec{
+				Pool: "gpu-a.example.com", Memory: &size, Duration: &metav1.Duration{Duration: time.Hour}, OpenShiftAI: true,
+			},
+		}
+		if i == others {
+			r.Annotations = nil
+		}
+		if err := kube.Create(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+		r.Status.ClaimName, r.Status.Phase = "gpur-"+r.Name, v1alpha1.PhaseReserved
+		if err := kube.Status().Update(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var read atomic.Int64
+	cfg := rest.CopyConfig(restConfig)
+	cfg.WrapTransport = func(next http.RoundTripper) http.RoundTripper { return counted{next, &read} }
+	reader, err := client.New(cfg, client.Options{Scheme: clientgoscheme.Scheme, Mapper: kube.RESTMapper()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := attach.FromCluster(reader, attach.ReadTimeout)
+	got, err := list(ctx, "crowded", fmt.Sprintf("gpur-r%d", others))
+	if err != nil || len(got) != 1 || !got[0].Marked || !got[0].Reserved {
+		t.Errorf("read %+v, %v, want the one reservation of the claim", got, err)
+	}
+	if n := read.Load(); n == 0 || n > 20<<10 {
+		t.Errorf("read %d bytes for one reservation among %d MiB of others", n, others*len(large)>>20)
+	}
+	if got, err := list(ctx, "crowded", "gpur-nobody"); err != nil || len(got) != 0 {
+		t.Errorf("a claim nobody holds: %+v, %v", got, err)
 	}
 }

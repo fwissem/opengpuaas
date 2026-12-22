@@ -19,7 +19,9 @@
 #  3. a workload that leaves such a profile and keeps our entry (opengpuaas)
 #     of another claim: OpenShift AI keeps claims it does not know, so the
 #     workload would hold the GPU under a profile without one. The claim of
-#     the new profile is no leftover: the helper has just put it there.
+#     the new profile is no leftover: the helper has just put it there. The
+#     same when our entry is gone from the pod and a container still uses it:
+#     no pod could start.
 # Whether the reservation exists, is marked or has ended is not judged here:
 # the policies read nothing but the request, so nothing can be missing.
 #
@@ -127,6 +129,13 @@ spec:
           variables.oldContainers.exists(c,
             (size(variables.oldContainers) == 1 || c.name == oldObject.metadata.name) &&
             has(c.resources) && has(c.resources.claims) && c.resources.claims.exists(u, u.name == e.name)))
+    # Any container that uses our entry, the init containers included.
+    - name: usesOurEntry
+      expression: >-
+        variables.containers.exists(c, has(c.resources) && has(c.resources.claims) && c.resources.claims.exists(u, u.name == "opengpuaas")) ||
+        (has(object.spec) && has(object.spec.template) && has(object.spec.template.spec) && has(object.spec.template.spec.initContainers) &&
+          object.spec.template.spec.initContainers.exists(c,
+            has(c.resources) && has(c.resources.claims) && c.resources.claims.exists(u, u.name == "opengpuaas")))
   validations:
     - expression: >-
         !(variables.changed && variables.profile.startsWith("gpur-") && !variables.ours)
@@ -139,9 +148,13 @@ spec:
         administrator, or choose another hardware profile
       reason: Forbidden
     - expression: >-
-        !(variables.isUpdate && variables.changed && variables.oldOurs && variables.claims.exists(e,
-          e.name == "opengpuaas" && has(e.resourceClaimName) && e.resourceClaimName.startsWith("gpur-") &&
-          !(variables.ours && e.resourceClaimName == variables.profile)))
+        !(variables.isUpdate && variables.changed && variables.oldOurs && (
+          variables.claims.exists(e,
+            e.name == "opengpuaas" && has(e.resourceClaimName) && e.resourceClaimName.startsWith("gpur-") &&
+            !(variables.ours && e.resourceClaimName == variables.profile)) ||
+          (variables.usesOurEntry && !variables.claims.exists(e, e.name == "opengpuaas") &&
+            variables.oldClaims.exists(e,
+              e.name == "opengpuaas" && has(e.resourceClaimName) && e.resourceClaimName.startsWith("gpur-")))))
       message: >-
         the GPU of the former hardware profile could not be removed: try again in a minute; if it goes on, ask your
         administrator

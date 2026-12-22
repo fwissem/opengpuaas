@@ -1529,6 +1529,8 @@ spec:
         required:
         - spec
         type: object
+    selectableFields:
+    - jsonPath: .status.claimName
     served: true
     storage: true
     subresources:

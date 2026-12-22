@@ -62,15 +62,15 @@ func modelRequest(object string) *admissionv1.AdmissionRequest {
 }
 
 // reads is a fake of the cluster: the reservations of namespace a, or an
-// error, and the namespaces asked for.
+// error, and the namespaces and claims asked for.
 type reads struct {
-	reservations []openshiftai.Reservation
-	err          error
-	asked        []string
+	reservations  []openshiftai.Reservation
+	err           error
+	asked, claims []string
 }
 
-func (r *reads) list(_ context.Context, namespace string) ([]openshiftai.Reservation, error) {
-	r.asked = append(r.asked, namespace)
+func (r *reads) list(_ context.Context, namespace, claim string) ([]openshiftai.Reservation, error) {
+	r.asked, r.claims = append(r.asked, namespace), append(r.claims, claim)
 	if namespace != "a" {
 		return nil, r.err
 	}
@@ -225,8 +225,8 @@ func TestHandlerNamespace(t *testing.T) {
 	if got := answer(t, h.review(t, req)); !got.Allowed || len(got.Patch) == 0 {
 		t.Errorf("object naming namespace b, request of a: %v", got.Result)
 	}
-	if len(h.asked) != 1 || h.asked[0] != "a" {
-		t.Errorf("read the reservations of %v, want a", h.asked)
+	if len(h.asked) != 1 || h.asked[0] != "a" || h.claims[0] != "gpur-x" {
+		t.Errorf("read the reservations of %v with the claims %v, want a and gpur-x", h.asked, h.claims)
 	}
 	h = newHarness(usable)
 	req = notebookRequest(notebook("gpur-x", false), "")

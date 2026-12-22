@@ -837,6 +837,7 @@ type GPUReservationUsage struct {
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName=gpur
+// +kubebuilder:selectablefield:JSONPath=`.status.claimName`
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
 // +kubebuilder:printcolumn:name="Team",type=string,JSONPath=`.status.team`
 // +kubebuilder:printcolumn:name="Kind",type=string,JSONPath=`.spec.kind`
