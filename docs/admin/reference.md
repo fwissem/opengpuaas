@@ -102,7 +102,7 @@ The controller serves `/metrics` over HTTPS on `--metrics-bind-address` (`:8443`
 | `opengpuaas_billing_namespace_reserved_gb_hours` | GiB-hours of the month by namespace (a namespace that has a team now). |
 | `opengpuaas_billing_namespace_cost_units` | Cost units of the month by namespace. Prices in a currency have no series by namespace: this one ends when they replace the cost units; the report has the amounts. |
 | `opengpuaas_billing_open_intervals` | Billing records with an open interval, per pool. |
-| `opengpuaas_billing_not_charged_intervals` | Billed intervals of the month with more hours than the reservation can have held: not charged, in no other figure. The alert `OpenGPUaaSBillNotCharged` fires for a day after each new one; see "A bill with more hours than possible". |
+| `opengpuaas_billing_not_charged_intervals` | Billed intervals of the month with more hours than the reservation can have held, or with their hours missing (an end before the start): not charged, in no other figure. The alert `OpenGPUaaSBillNotCharged` fires for a day after each new one; see "A bill with more hours than possible". |
 | `opengpuaas_billing_clock_difference_seconds` | How far the controller's clock was ahead of the API server's at the last write of a billing record (negative: behind). The alert `OpenGPUaaSBillingClockWrong` fires above 60 either way; from 300 bills are set aside. No series before the first write. |
 | `opengpuaas_billing_records` | `GPUUsageRecord` objects by state (`open`, `ended`); counted at most every 30 s. |
 | `opengpuaas_billing_record_writes_total` | Writes of a billing record by result: `ok`, `conflict`, `error`. |

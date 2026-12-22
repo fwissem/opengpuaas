@@ -110,8 +110,9 @@ type GPUUsageRecordSpec struct {
 	Intervals []UsageInterval `json:"intervals"`
 
 	// Overruns are the closed intervals that end after the write that closed
-	// them, by the API server's clock: the controller's clock was wrong. They
-	// are not charged, and an entry never goes.
+	// them, by the API server's clock, and those with a wrong end: the
+	// controller's clock was wrong. They are not charged, and an entry never
+	// goes.
 	// +optional
 	// +listType=map
 	// +listMapKey=start
@@ -166,6 +167,11 @@ type UsageInterval struct {
 	// server's clock: nothing was held before. Absent: not known.
 	// +optional
 	ClaimCreated *metav1.Time `json:"claimCreated,omitempty"`
+	// WrongEnd is true when the end stored for the hold was before Start: the
+	// controller's clock changed in between. End is then Start, and the hours
+	// really held since are not in the bill.
+	// +optional
+	WrongEnd bool `json:"wrongEnd,omitempty"`
 
 	// Team, Organisation (absent when the organisation key is off) and Level
 	// are the namespace's labels as the controller saw them.

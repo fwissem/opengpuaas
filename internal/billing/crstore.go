@@ -27,7 +27,8 @@ const (
 	// LabelEndMonth is EndMonthOpen until the record has its end reason,
 	// then the month of its last interval's end, or of the write before when
 	// that is later (a clock behind). The start month is at most the month of
-	// that write (a clock ahead).
+	// that write, of the first hold's claim and of the kept findings (a clock
+	// ahead).
 	LabelEndMonth = "billing.opengpuaas.io/end-month"
 	EndMonthOpen  = "open"
 )
@@ -274,14 +275,20 @@ func (s *CRStore) toObject(r Record) *v1alpha1.GPUUsageRecord {
 	if !r.Created.IsZero() {
 		obj.Spec.Reservation.Created = &metav1.Time{Time: r.Created}
 	}
-	// The labels cover the month of the stored write too, which the API server
-	// dated: under the months of a wrong clock alone the report of the month
-	// the record was held in would not read it.
+	// The labels cover the times the API server dated too: under the months of
+	// a wrong clock alone the reports of the months the record was held in
+	// would not read it.
 	obj.Labels = map[string]string{LabelEndMonth: EndMonthOpen}
 	if n := len(r.Intervals); n > 0 {
 		start := r.Intervals[0].Start
-		if !r.Written.IsZero() && r.Written.Before(start) {
-			start = r.Written
+		dated := []time.Time{r.Written, r.Intervals[0].ClaimCreated}
+		for _, o := range r.Overruns {
+			dated = append(dated, o.PossibleEnd)
+		}
+		for _, at := range dated {
+			if !at.IsZero() && at.Before(start) {
+				start = at
+			}
 		}
 		obj.Labels[LabelStartMonth] = MonthOf(start).String()
 		if r.Ended() {
@@ -302,6 +309,7 @@ func toInterval(iv Interval) v1alpha1.UsageInterval {
 	if !iv.ClaimCreated.IsZero() {
 		out.ClaimCreated = &metav1.Time{Time: iv.ClaimCreated}
 	}
+	out.WrongEnd = iv.WrongEnd
 	if w := iv.Weights; w.PerGBHour != nil || w.PerCardHour != nil {
 		out.CostPerGBHour, out.CostPerCardHour = weightString(w.PerGBHour), weightString(w.PerCardHour)
 		out.PriceFrom, out.Currency = &metav1.Time{Time: w.From}, w.Currency
@@ -342,6 +350,7 @@ func toRecord(obj *v1alpha1.GPUUsageRecord) (Record, error) {
 		if in.ClaimCreated != nil {
 			iv.ClaimCreated = in.ClaimCreated.UTC()
 		}
+		iv.WrongEnd = in.WrongEnd
 		var errs []error
 		iv.Weights.Currency = in.Currency
 		iv.Weights.PerGBHour, errs = parseOptional(in.CostPerGBHour, errs)

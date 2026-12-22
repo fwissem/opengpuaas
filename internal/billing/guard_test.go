@@ -2,6 +2,7 @@ package billing
 
 import (
 	"math"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -251,6 +252,49 @@ func TestGuardHoldOverWhileTheNextRuns(t *testing.T) {
 	c.see(30*h, 0, c.deleted(20*h))
 	c.want("two holds and a price", 0, 31*h, 2+6, 9+1, 2)
 
+	// Two losses in an outage, the last first in the list: both dated 2 hours
+	// late, both judged, and the same look again writes nothing.
+	c = newClocks(t, 0, 0)
+	c.r.Cards = 2
+	c.see(0, 0, c.hold(0))
+	two := both(c, 80*time.Minute, 3*h+25*time.Minute, hold(3*h+10*time.Minute, 3*h+20*time.Minute, v1alpha1.UsageCloseAllocationLost),
+		hold(0, 3*h, v1alpha1.UsageCloseAllocationLost))
+	c.see(85*time.Minute, 2*h, two)
+	stored := clone(c.r)
+	c.see(86*time.Minute, 2*h, two)
+	if len(c.r.Intervals) != 3 || !reflect.DeepEqual(c.r, stored) {
+		t.Fatalf("two losses: %+v, then %+v", stored, c.r)
+	}
+	c.see(9*h, 0, c.lost(3*h+25*time.Minute, 9*h))
+	c.see(20*h, 0, c.deleted(9*h))
+	c.want("two losses in an outage", 0, 21*h, 9-41./12, 3+1./6, 17./12)
+	for _, row := range Rows([]Record{c.r}, MonthOf(t0), t0.Add(day))[:2] {
+		if !row.Impossible || row.Seconds != 0 || row.Cost.Sign() != 0 || row.UsedGPUSeconds != nil {
+			t.Errorf("two losses, charged: %+v", row)
+		}
+	}
+	if l := Figures([]Record{c.r}, MonthOf(t0), t0.Add(day), nil); len(l) != 1 || l[0].NotCharged != 2 ||
+		l[0].CardSeconds.Int64() != 2*(9*3600-205*60) || l[0].NotChargedCardSeconds.Int64() != 2*190*60 {
+		t.Errorf("two losses, figures %+v", l)
+	}
+
+	// A new team or level while held, dated in the future, then a loss and the
+	// next hold in one write: both parts of the hold are judged.
+	for _, split := range []func(*Attrs){func(a *Attrs) { a.Team = "blue" }, func(a *Attrs) { a.Level = "low" }} {
+		c = newClocks(t, 0, 0)
+		c.see(0, 0, c.hold(0))
+		o := c.hold(0)
+		o.Now, o.Attrs, o.AttrsKnown, o.Tariff = t0.Add(7*h), redAttrs(), true, c.tariff
+		split(&o.Attrs)
+		c.r, _ = Next(c.r, o)
+		c.r.Written = t0.Add(h)
+		c.want("split, still held", 0, 90*time.Minute, 1.5, 0, 0)
+		c.see(2*h, 6*h, both(c, 2*h, 9*h, hold(0, 8*h, v1alpha1.UsageCloseAllocationLost)))
+		c.see(20*h, 0, c.lost(9*h, 20*h))
+		c.see(30*h, 0, c.deleted(20*h))
+		c.want("split, lost and held again", 0, 31*h, 11, 8, 2)
+	}
+
 	// The split itself is in the future of the write: the pieces before the
 	// close of the same hold are over with it.
 	c = newClocks(t, 0, 0)
@@ -295,8 +339,19 @@ func TestGuardKeepsRightHoldsBeforeTheNext(t *testing.T) {
 		}
 	}
 
-	// After an outage of the store the write comes days late.
+	// Two short holds in an outage, the clock right: the gaps are not billed.
 	c := newClocks(t, 0, 0)
+	c.see(0, 0, c.hold(0))
+	o := next(c, 9*h, 9*h, 6*h, 7*h)
+	o.PendingCloses = append(o.PendingCloses, Hold{Start: t0, End: t0.Add(5 * h), Reason: v1alpha1.UsageCloseAllocationLost})
+	c.see(day, 0, o)
+	c.want("two holds in an outage, the next running", 0, day, 5+1+15, 0, 0)
+	c.see(30*h, 0, c.lost(9*h, 30*h))
+	c.see(30*h, 0, c.deleted(30*h))
+	c.want("two holds in an outage", 0, 40*h, 5+1+21, 0, 0)
+
+	// After an outage of the store the write comes days late.
+	c = newClocks(t, 0, 0)
 	c.see(0, 0, c.hold(0))
 	c.see(5*day, 0, next(c, 11*h, 11*h, 0, 10*h))
 	c.want("after an outage, running", 0, 5*day, 10+109, 0, 0)
@@ -317,6 +372,107 @@ func TestGuardKeepsRightHoldsBeforeTheNext(t *testing.T) {
 	c.see(8*day, 0, c.lost(11*h, 8*day))
 	c.see(9*day, 0, c.deleted(8*day))
 	c.want("split in the future, it ran that long", 0, 10*day, 10+181, 0, 0)
+}
+
+// TestGuardEndBeforeStart: a hold whose stored end is before its start (the
+// clock changed in between) ends at once, not when the reservation is deleted
+// days later; its hours are missing from the bill and the record says so, in
+// each month it can have held.
+func TestGuardEndBeforeStart(t *testing.T) {
+	const h = time.Hour
+	marked := func(c *clocks, what string, want bool) {
+		t.Helper()
+		if got := c.r.Intervals[len(c.r.Intervals)-1].WrongEnd; got != want || c.r.Impossible() != want {
+			t.Errorf("%s: wrong end %v, wrong dates %v, want %v", what, got, c.r.Impossible(), want)
+		}
+	}
+
+	c := newClocks(t, 0, 0) // held 50 hours, the clock 107 hours behind at the end
+	c.see(0, 0, c.hold(0))
+	c.see(50*h, -107*h, c.lost(0, -57*h))
+	c.want("lost with the clock behind", 0, 60*h, 0, 0, 50)
+	c.see(185*h, 0, c.deleted(-57*h))
+	c.want("lost with the clock behind, deleted later", 0, 200*h, 0, 0, 50)
+	marked(c, "lost with the clock behind", true)
+	c.r.Written = time.Time{}
+	c.want("the same, restored", 0, 200*h, 0, 0, 50)
+
+	c = newClocks(t, 0, 0) // held 98 hours, the clock 175 hours ahead at the start
+	c.see(0, 175*h, c.hold(175*h))
+	c.see(98*h, 0, c.lost(175*h, 98*h))
+	c.see(320*h, 0, c.deleted(98*h))
+	c.want("given with the clock ahead", 0, 330*h, 0, 0, 98)
+
+	c = newClocks(t, 0, 0) // December is billed, then the end is dated before it all
+	c.see(0, 0, c.hold(0))
+	c.want("December before", 0, 31*day, decHours, 0, 0)
+	o := c.lost(0, -day)
+	o.Ending, o.EndReason = true, v1alpha1.UsageEndDeleted
+	c.see(35*day, -36*day, o)
+	c.want("deleted with the clock behind, December", 0, 36*day, 0, 0, decHours)
+	c.want("deleted with the clock behind, January", 1, 36*day, 0, 0, 35*24-decHours)
+	marked(c, "deleted with the clock behind", true)
+	c.r.Written = time.Time{} // restored: closed in its last write, so nothing says until when
+	for n, want := range []int{1, 0} {
+		m := MonthOf(MonthOf(t0).Start().AddDate(0, n, 0))
+		if rows := Rows([]Record{c.r}, m, t0.Add(36*day)); len(rows) != want || want == 1 && (!rows[0].WrongEnd || rows[0].NotChecked) {
+			t.Errorf("restored, %s: rows %+v, want %d with a wrong end", m, rows, want)
+		}
+	}
+
+	c = newClocks(t, 0, 0) // no pending close (the list was full)
+	c.see(0, 0, c.hold(0))
+	c.see(185*h, 0, c.deleted(-57*h))
+	c.want("no pending close", 0, 200*h, 0, 0, 185)
+	c = newClocks(t, 0, 0)
+	c.see(0, 0, c.hold(0))
+	c.see(30*h, 0, Observation{HeldSince: t0.Add(-57 * h), Released: true})
+	c.want("not deleted: maybe an old look at the reservation", 0, 30*h, 30, 0, 0)
+
+	c = newClocks(t, 0, 0) // split at 20 hours, held 50, the end dated 10
+	c.see(0, 0, c.hold(0))
+	c.price(20 * h)
+	c.see(20*h, 0, c.hold(0))
+	c.see(50*h, -40*h, c.lost(0, 10*h))
+	c.see(80*h, 0, c.deleted(10*h))
+	c.want("the end before the last split", 0, 90*h, 20, 0, 30)
+
+	c = newClocks(t, 0, 0) // a hold given and lost while the store was down
+	c.see(0, 0, c.hold(0))
+	c.see(10*h, 0, c.lost(0, 10*h))
+	c.see(40*h, 0, c.lost(12*h, 11*h))
+	c.see(80*h, 0, c.deleted(11*h))
+	c.want("never open in the record", 0, 90*h, 10, 0, 30)
+
+	c = newClocks(t, 0, 0) // right dates: held less than a second
+	c.see(0, 0, c.hold(0))
+	c.see(0, 0, c.lost(0, 0))
+	c.see(h, 0, c.deleted(0))
+	c.want("less than a second", 0, 2*h, 0, 0, 0)
+	marked(c, "less than a second", false)
+}
+
+// TestGuardMargin: 5 minutes and nothing more, at both ends, to the second.
+func TestGuardMargin(t *testing.T) {
+	for _, tc := range []struct {
+		start, end time.Duration
+		aside      bool
+	}{
+		{0, 3*time.Hour + 5*time.Minute, false},
+		{0, 3*time.Hour + 5*time.Minute + time.Second, true},
+		{-5 * time.Minute, 3 * time.Hour, false},
+		{-5*time.Minute - time.Second, 3 * time.Hour, true},
+	} {
+		c := newClocks(t, -day, 0)
+		c.see(0, tc.start, c.hold(tc.start))
+		c.see(3*time.Hour, tc.end-3*time.Hour, c.lost(tc.start, tc.end))
+		for _, what := range []string{"closed", "deleted later"} {
+			if got := c.r.Impossible(); got != tc.aside || len(c.r.Overruns) > 0 && !tc.aside {
+				t.Errorf("%s to %s, %s: set aside %v, want %v (%+v)", tc.start, tc.end, what, got, tc.aside, c.r.Overruns)
+			}
+			c.see(9*time.Hour, 0, c.deleted(tc.end))
+		}
+	}
 }
 
 // TestGuardShowsAndKeepsFarRecords: 3 hours recorded two years away are in
@@ -379,6 +535,18 @@ func TestCRStoreLabelsFollowTheAPIServer(t *testing.T) {
 		c.see(3*time.Hour, tc.off, c.deleted(3*time.Hour+tc.off))
 		if got := (&CRStore{}).toObject(c.r).Labels; got[LabelStartMonth] != tc.start || got[LabelEndMonth] != tc.end {
 			t.Errorf("off by %s: labels %v, want %s and %s", tc.off, got, tc.start, tc.end)
+		}
+	}
+	// Held in November and dated December, then a hold in December: the last
+	// write is of December, the kept finding or the claim says November.
+	nov, dec := t0.AddDate(0, 0, -6), t0.AddDate(0, 0, 21)
+	for what, r := range map[string]Record{
+		"finding": {Overruns: []Overrun{{Start: dec, PossibleEnd: nov}}, Intervals: []Interval{{Start: dec, End: dec.Add(time.Hour)}}},
+		"claim":   {Intervals: []Interval{{Start: dec, End: dec.Add(time.Hour), ClaimCreated: nov}}},
+	} {
+		r.Written, r.EndReason = t0, v1alpha1.UsageEndDeleted
+		if got := (&CRStore{}).toObject(r).Labels; got[LabelStartMonth] != "2026-11" || got[LabelEndMonth] != "2026-12" {
+			t.Errorf("%s: labels %v, want November to December", what, got)
 		}
 	}
 	if ms := pastMonths(MonthOf(t0)); len(ms) != MaxRetentionMonths || ms[0] != "2026-11" || slices.Contains(ms, "2026-12") {

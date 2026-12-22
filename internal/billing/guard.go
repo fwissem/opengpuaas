@@ -59,10 +59,10 @@ func outside(start, end, from, to time.Time) bool {
 }
 
 // Impossible tells whether an interval of r says more hours than the
-// reservation can have held: the record's dates are wrong.
+// reservation can have held, or has a wrong end: the record's dates are wrong.
 func (r Record) Impossible() bool {
 	for i, iv := range r.Intervals {
-		if from, to := r.window(i); !iv.Open() && outside(iv.Start, iv.End, from, to) {
+		if from, to := r.window(i); !iv.Open() && (iv.WrongEnd || outside(iv.Start, iv.End, from, to)) {
 			return true
 		}
 	}
@@ -89,12 +89,17 @@ func (r Record) possible(i int, m Month, end time.Time) time.Duration {
 	return max(clampTime(to, m.Start(), m.End()).Sub(clampTime(from, m.Start(), m.End())), 0)
 }
 
-// strayIn tells whether interval i lies wholly outside its window, and m is
-// the month it was held in: its own times are of another month, where nobody
-// looks for it.
+// strayIn tells whether m shows interval i though its own times have no hour
+// there. One with a wrong end has none at all: it is in each month it can
+// have been held in, or the month of its start when nothing says them. One
+// that lies wholly outside its window is in the month it was held in: its own
+// times are of another month, where nobody looks for it.
 func (r Record) strayIn(i int, m Month) bool {
 	iv := r.Intervals[i]
 	from, to := r.window(i)
+	if iv.WrongEnd {
+		return r.possible(i, m, iv.End) > 0 || to.IsZero() && m == MonthOf(iv.Start)
+	}
 	if iv.Open() || !iv.End.After(iv.Start) || !outside(iv.Start, iv.End, from, to) {
 		return false
 	}
@@ -114,7 +119,7 @@ func (r Record) strayIn(i int, m Month) bool {
 func (r *Record) keepOverruns(stored Record) {
 	r.Overruns = slices.Clone(r.Overruns)
 	for i, iv := range stored.Intervals {
-		if _, to := stored.window(i); !to.IsZero() && iv.End.After(to.Add(clockMargin)) && !slices.ContainsFunc(r.Overruns, func(o Overrun) bool { return o.Start.Equal(iv.Start) }) {
+		if _, to := stored.window(i); !to.IsZero() && (iv.WrongEnd || iv.End.After(to.Add(clockMargin))) && !slices.ContainsFunc(r.Overruns, func(o Overrun) bool { return o.Start.Equal(iv.Start) }) {
 			r.Overruns = append(r.Overruns, Overrun{Start: iv.Start, PossibleEnd: to})
 		}
 	}

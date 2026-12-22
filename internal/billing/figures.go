@@ -126,6 +126,10 @@ type Row struct {
 	// with all it recorded.
 	Impossible         bool
 	Recorded, Possible int64
+	// WrongEnd: it is Impossible for the other reason, an end before its
+	// start. Its hours are missing: Recorded is 0, and it is in each month
+	// that can have some.
+	WrongEnd bool
 	// NotChecked: the record ended and the API server's time of its last
 	// write is gone (a restore), so nothing tells whether its hours can be
 	// right. They are charged.
@@ -158,7 +162,7 @@ func Rows(rs []Record, m Month, now time.Time) []Row {
 			if stray { // shown whole, with its own times, in the month it was held in
 				start, end, secs = iv.Start, iv.End, int64(iv.End.Sub(iv.Start)/time.Second)
 			}
-			if secs <= 0 {
+			if secs <= 0 && !stray { // a wrong end leaves no hour, and is shown
 				continue
 			}
 			row := Row{
@@ -172,6 +176,9 @@ func Rows(rs []Record, m Month, now time.Time) []Row {
 				row.End = end
 			}
 			switch {
+			case iv.WrongEnd:
+				row.Impossible, row.WrongEnd, row.Possible = true, true, int64(r.possible(i, m, end)/time.Second)
+				row.UsedGPUSeconds = nil
 			case outside(start, end, from, to): // the part in m only: a right month stays right
 				row.Impossible, row.Recorded = true, secs
 				row.Possible = min(secs, int64(r.possible(i, m, end)/time.Second))

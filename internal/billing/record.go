@@ -40,6 +40,10 @@ type Interval struct {
 	// ClaimCreated is when the claim of its hold was created, by the API
 	// server's clock: the hold cannot have started before. Zero: not known.
 	ClaimCreated time.Time
+	// WrongEnd: the end stored for its hold is before Start (the controller's
+	// clock changed meanwhile), so it ends at Start and the hours really held
+	// since are not known.
+	WrongEnd bool
 	// GPUSecondsAtStart and GPUSecondsAtEnd are the activity counter at the
 	// two ends; nil: not measured. A split dated in the past (kind, weights)
 	// carries the counter read when it is written, so the activity up to then
@@ -70,12 +74,13 @@ type Record struct {
 	// known.
 	Created, Written time.Time
 	// Overruns are the closed intervals found to end after the write that
-	// closed them. A later write moves Written, so the finding is kept.
+	// closed them, and those with a wrong end. A later write moves Written, so
+	// the finding is kept.
 	Overruns []Overrun
 }
 
 // Overrun is the interval that started at Start and ran to PossibleEnd at
-// most, although it says later.
+// most, whatever it says.
 type Overrun struct{ Start, PossibleEnd time.Time }
 
 // Ended tells whether the record has its end reason: nothing changes it any
@@ -228,10 +233,13 @@ func (r *Record) closeHolds(o Observation) bool {
 // closes as a missed close (decision 78); then h, not in the record yet,
 // opens and closes at once. h is skipped when a later hold owns the open
 // interval or the record already has a later start: it is written already,
-// or stale. blocked is true when h must open and the attributes are unknown.
+// or stale. An end before the start (a clock that changed in between) is an
+// end all the same: left out, the interval would stay open until the
+// reservation goes. blocked is true when h must open and the attributes are
+// unknown.
 func (r *Record) closeHold(h Hold, holds []Hold, o Observation) (changed, blocked bool) {
 	start, end := toSecond(h.Start), toSecond(h.End)
-	if start.IsZero() || end.Before(start) {
+	if start.IsZero() || end.IsZero() {
 		return false, false // not a hold
 	}
 	if i := r.open(); i >= 0 {
@@ -241,7 +249,7 @@ func (r *Record) closeHold(h Hold, holds []Hold, o Observation) (changed, blocke
 		case owner.After(start):
 			return false, false
 		case owner.Equal(start):
-			r.closeAt(clampTime(end, iv.Start, end), h.Reason, o)
+			r.closeAt(end, h.Reason, o)
 			return true, false
 		}
 		missed := o
@@ -438,14 +446,20 @@ func (r *Record) splitAt(changes []change, hi time.Time, gpuSeconds *int64) bool
 
 // closeAt ends the open interval at end, for reason unless it already has
 // one (SplitsExhausted), split first at each price that took effect before:
-// a closed interval is final, so no later write could price those hours.
+// a closed interval is final, so no later write could price those hours. An
+// end before its start is a wrong one (WrongEnd): it ends at its start.
 func (r *Record) closeAt(end time.Time, reason v1alpha1.UsageCloseReason, o Observation) {
+	start := r.Intervals[len(r.Intervals)-1].Start
+	wrong := end.Before(start)
+	if wrong {
+		end = start
+	}
 	r.splitAt(priceChanges(o.Tariff, r.Intervals[len(r.Intervals)-1].Weights, end), end, o.GPUSeconds)
 	iv := &r.Intervals[len(r.Intervals)-1]
 	if iv.CloseReason == "" {
 		iv.CloseReason = reason
 	}
-	iv.End, iv.GPUSecondsAtEnd = end, o.GPUSeconds
+	iv.End, iv.WrongEnd, iv.GPUSecondsAtEnd = end, wrong, o.GPUSeconds
 }
 
 // clampTime is t within [lo, hi]; lo wins when hi is before it.
@@ -460,16 +474,18 @@ func clampTime(t, lo, hi time.Time) time.Time {
 }
 
 // close ends the open interval at the stored end. Without a usable stored
-// end (none, or one before the start: a stale observation) it waits, unless
-// the record is ending: then the interval closes at now.
+// end (none, or one before the start: maybe a stale observation) it waits,
+// unless the record is ending: then the interval closes at the stored end, a
+// wrong one too, or at now when none is stored.
 func (r *Record) close(i int, o Observation, now time.Time) bool {
 	iv := &r.Intervals[i]
 	end := toSecond(o.HeldSince)
-	if o.Holding || end.IsZero() || end.Before(iv.Start) {
-		if !o.Ending {
-			return false
-		}
-		end = clampTime(now, iv.Start, now)
+	none := o.Holding || end.IsZero()
+	if !o.Ending && (none || end.Before(iv.Start)) {
+		return false
+	}
+	if none {
+		end = now
 	}
 	// An earlier end the controller kept (a later hold ended in the same
 	// outage): the hold of this interval ended there; the later one is not

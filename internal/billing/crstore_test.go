@@ -579,13 +579,25 @@ func TestCRStoreKeepsTheOverrun(t *testing.T) {
 	check("applied unchanged", get())
 	check("restored", restore(t, s, c, "overrun"))
 
+	// An end before the start is stored as wrong, and stays so.
+	w := newRecord()
+	w.UID, w.Created = "wrong-end", claim
+	w = put(w, Observation{Now: began, Holding: true, HeldSince: began, ClaimCreated: claim})
+	early := began.Add(-day)
+	w = put(w, Observation{Now: early, HeldSince: early, Released: true,
+		PendingCloses: []Hold{{Start: began, End: early, Reason: v1alpha1.UsageCloseReleased}}})
+	put(w, Observation{Now: began, HeldSince: early, Released: true, Ending: true, EndReason: v1alpha1.UsageEndDeleted})
+	w, _, err := s.Get(ctx, "wrong-end")
+	if err != nil || !w.Intervals[0].WrongEnd || !w.Intervals[0].End.Equal(began) || len(w.Overruns) != 1 {
+		t.Errorf("a wrong end: %+v (err %v), want it kept, 0 hours", w, err)
+	}
+
 	// The mark is as final as the interval, while the record is open too.
 	r = newRecord()
 	r.UID = "open"
 	r.Intervals = []Interval{{Attrs: redAttrs(), Start: began, End: wrong, CloseReason: v1alpha1.UsageCloseReleased}}
 	r.Overruns = []Overrun{{Start: began, PossibleEnd: closed}}
-	r, err := s.Put(ctx, r)
-	if err != nil {
+	if r, err = s.Put(ctx, r); err != nil {
 		t.Fatal(err)
 	}
 	for what, overruns := range map[string][]Overrun{"removed": nil, "changed": {{Start: began, PossibleEnd: wrong}}} {

@@ -2496,6 +2496,12 @@ spec:
                         are the namespace's labels as the controller saw them.
                       maxLength: 63
                       type: string
+                    wrongEnd:
+                      description: |-
+                        WrongEnd is true when the end stored for the hold was before Start: the
+                        controller's clock changed in between. End is then Start, and the hours
+                        really held since are not in the bill.
+                      type: boolean
                   required:
                   - kind
                   - start
@@ -2543,8 +2549,9 @@ spec:
               overruns:
                 description: |-
                   Overruns are the closed intervals that end after the write that closed
-                  them, by the API server's clock: the controller's clock was wrong. They
-                  are not charged, and an entry never goes.
+                  them, by the API server's clock, and those with a wrong end: the
+                  controller's clock was wrong. They are not charged, and an entry never
+                  goes.
                 items:
                   description: UsageOverrun is a closed interval that cannot have
                     run to its end.
