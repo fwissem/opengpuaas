@@ -1,0 +1,570 @@
+# Every warning, refusal, confirmation, form and field of the portal's templates.
+# Written by safeguards_test.go, not by hand. A line that goes away or changes
+# is a safeguard that goes away or changes: say why in the pull request.
+# template | kind | condition | closed fold | text
+admin.html | action | if .CanRelease | in &#8942; | /admin/assignments/{{.Namespace}}/{{.Name}}/delete?uid={{.UID}}: Delete…
+admin.html | action | if .Consumers | in &#8942; | /admin/assignments/{{.Namespace}}/{{.Name}}/reclaim?uid={{.UID}}: Reclaim now…
+admin.html | button | else if and $key .Team (or (eq .AccessReason "NoTeamLabel") (eq .AccessReason "TeamChanged")) | - | : button hidden: Copy
+admin.html | button | if .CanRenew | in &#8942; | post /admin/assignments/{{.Namespace}}/{{.Name}}/renew: button: Renew
+admin.html | button | with .AdminA | - | get /admin: button: Filter
+admin.html | field | if .CanRenew | in &#8942; | post /admin/assignments/{{.Namespace}}/{{.Name}}/renew: input name="duration" type="text" value="{{.RenewDefault}}" maxlength="32" required
+admin.html | field | if .CanRenew | in &#8942; | post /admin/assignments/{{.Namespace}}/{{.Name}}/renew: input name="generation" type="hidden" value="{{.Generation}}"
+admin.html | field | if .CanRenew | in &#8942; | post /admin/assignments/{{.Namespace}}/{{.Name}}/renew: input name="uid" type="hidden" value="{{.UID}}"
+admin.html | field | if .CanRenew | in &#8942; | post /admin/assignments/{{.Namespace}}/{{.Name}}/renew: input name="{{$field}}" type="hidden" value="{{$csrf}}"
+admin.html | field | with .AdminA | - | get /admin: select name="namespace"
+admin.html | field | with .AdminA | - | get /admin: select name="phase"
+admin.html | field | with .Sort | - | get /admin: input name="sort" type="hidden" value="{{.}}"
+admin.html | form | if .CanRenew | in &#8942; | post /admin/assignments/{{.Namespace}}/{{.Name}}/renew
+admin.html | form | with .AdminA | - | get /admin
+admin.html | label | if .CanRenew | in &#8942; | New duration from creation:
+admin.html | label | with .AdminA | - | Namespace
+admin.html | label | with .AdminA | - | Phase
+admin.html | note | - | - | Reservations across all namespaces. Renew or delete a reservation, or check its history.
+admin.html | note | else if .DeleteText | - | {{if .StopEarly}}pods stopped on {{template "localtime" .PodsStopAt}}, deleted on {{end}}{{template "localtime" .DeleteAfter}}
+admin.html | note | else of else if .ExpiresAt | - | not set yet
+admin.html | note | else of with .Usage | - | Not measured
+admin.html | note | if .CanRelease | in &#8942; | Delete…
+admin.html | note | if .Chip | - | {{.Chip}}{{with .ChipNote}} {{.}}{{end}}
+admin.html | note | if .Consumers | in &#8942; | Reclaim now…
+admin.html | note | if .Decide | in &#8942; | Approve or refuse…
+admin.html | note | if .Problem | - | {{.Problem}} Open Approvals
+admin.html | note | if .SourceDown | - | No device has reported usage since {{withLocalTimes .SourceDown}}. Usage is unavailable. See Settings.
+admin.html | note | if .StopText | - | pods stopped on {{template "localtime" .PodsStopAt}}
+admin.html | note | if .Total | - | {{if .AccessWithdrawn}}{{.AccessWithdrawn}}, until {{if .ExpiresAt}}{{template "localtime" .ExpiresAt}}{{else}}its expiry{{end}} {{if eq .AccessReason "TeamDisabled"}}To give it back, an administrator switches the GPUTeam of team {{.Team}} on.{{else if and $key .Team (or (eq .AccessReason "NoTeamLabel") (eq .AccessReason "TeamChanged"))}}To give it back, a cluster administrator runs: oc label namespace {{.Namespace}} {{$key}}={{.Team}} Copy{{end}}{{else if .Team}}{{.Team}}{{else}}-{{end}} {{if and .Notice (or .Reclaimed (not .AccessWithdrawn))}}{{gb .Notice}}{{end}}{{range .Holds}}{{gb .}}{{end}}
+admin.html | note | if not .Consumers | - | No pods use this reservation.{{if and .HoldsDevice .CanRelease}} Delete returns the GPU immediately.{{end}}
+admin.html | note | with .AdminA | - | Events expire. Anyone allowed to create events can falsify their source. We mark events whose claimed source is neither the portal nor the controller. Unmarked events can also be forged. Use the portal log for audits. Minimum time between reads / {{.HistorySeconds}} seconds
+admin.html | note | with .AdminA | - | Latest events{{if not .EventsProblem}} / {{len .Events}}{{end}} / Reservations, pools and teams / Newest first
+admin.html | note | with .AdminA | - | See How deleting and expiry work in the administrator guide.
+admin.html | note | with .Usage | - | {{.StateWord}}{{with .StateAt}} {{template "localtime" .}}{{end}}{{with .StateNote}}; {{.}}{{end}}
+admin.html | part | else of if .Problem | - | approvalstable
+admin.html | part | with .AdminA | - | tiles
+admin.html | warning | if .Capped | - | First {{.TableCap}} reservations / {{or .SortLabel "namespace and name"}}. Use filters to narrow the list.
+admin.html | warning | if .EventsCapped | - | Some events may be missing. Read limit / {{.EventsRead}} per kind and 5 seconds
+admin.html | warning | if .EventsProblem | - | {{.EventsProblem}}
+admin.html | warning | if .Problem | - | {{.Problem}}
+admin_approvals.html | button | with .Switch | - | post /admin/assignments/{{.Namespace}}/{{.Name}}/lifetime: button {{if .Blocked}} disabled {{end}}: Make Lifetime
+admin_approvals.html | field | with .Switch | - | post /admin/assignments/{{.Namespace}}/{{.Name}}/lifetime: input name="resourceVersion" type="hidden" value="{{.Version}}"
+admin_approvals.html | field | with .Switch | - | post /admin/assignments/{{.Namespace}}/{{.Name}}/lifetime: input name="uid" type="hidden" value="{{.UID}}"
+admin_approvals.html | field | with .Switch | - | post /admin/assignments/{{.Namespace}}/{{.Name}}/lifetime: input name="{{$field}}" type="hidden" value="{{$csrf}}"
+admin_approvals.html | form | with .Switch | - | post /admin/assignments/{{.Namespace}}/{{.Name}}/lifetime
+admin_approvals.html | note | - | - | The end date stays until approval and space within the team’s Lifetime limit.
+admin_approvals.html | note | - | - | {{if .Ends}}{{template "localtime" .Ends}}{{else}}not set yet{{end}}
+admin_approvals.html | note | if .Blocked | - | {{.Blocked}}
+admin_approvals.html | note | if .Rows | - | Approval removes the end date once the reservation fits the team’s Lifetime limit. It still counts toward the team quota. Refusal keeps the end date. The requester sees your reason. Decisions are final. Undoing a decision requires deleting the reservation.
+admin_approvals.html | part | - | - | lifetimelimit
+admin_approvals.html | part | if .Rows | - | approvalstable
+admin_approvals.html | part | with .Switch | - | lifetimefacts
+admin_approvals.html | warning | if .Capped | - | Oldest first / {{.Cap}} of {{.Total}}. Decide on these requests to see more.
+admin_approvals.html | warning | with .Switch | - | Lifetime reservations never expire. Inactivity never releases them. They count toward the pool’s Lifetime limit for this team and its quota. The decision is final. Undoing it requires deleting the reservation. The reservation history records your name.
+admin_guide.html | button | if eq .Guide.Root .Guide.Path | - | get /admin/guide: button: Search
+admin_guide.html | field | if eq .Guide.Root .Guide.Path | - | get /admin/guide: input name="q" type="search" value="{{.Help.Query}}"
+admin_guide.html | form | if eq .Guide.Root .Guide.Path | - | get /admin/guide
+admin_guide.html | label | if eq .Guide.Root .Guide.Path | - | Search the administrator guide
+admin_guide.html | note | - | - | {{.Guide.Title}} / How to manage the platform. This guide matches docs/admin-guide.md for this release.
+admin_home.html | note | else if .Problem | - | No items shown. The list may be incomplete. See the notice above.
+admin_home.html | warning | if .Problem | - | {{.Problem}}
+admin_node.html | button | else of if .Refusal | - | post /admin/nodes/{{.Node}}/managed: button: {{.Verb}}
+admin_node.html | field | else of if .Refusal | - | post /admin/nodes/{{.Node}}/managed: input name="confirm" type="hidden" value="yes"
+admin_node.html | field | else of if .Refusal | - | post /admin/nodes/{{.Node}}/managed: input name="from" type="hidden" value="{{.From}}"
+admin_node.html | field | else of if .Refusal | - | post /admin/nodes/{{.Node}}/managed: input name="managed" type="hidden" value="{{if .Off}}false{{else}}true{{end}}"
+admin_node.html | field | else of if .Refusal | - | post /admin/nodes/{{.Node}}/managed: input name="stack" type="hidden" value="{{.Stack}}"
+admin_node.html | field | else of if .Refusal | - | post /admin/nodes/{{.Node}}/managed: input name="uid" type="hidden" value="{{.UID}}"
+admin_node.html | field | else of if .Refusal | - | post /admin/nodes/{{.Node}}/managed: input name="{{$.CSRFField}}" type="hidden" value="{{$.CSRF}}"
+admin_node.html | form | else of if .Refusal | - | post /admin/nodes/{{.Node}}/managed
+admin_node.html | note | with .AdminN | - | {{if .Off}}Take node {{.Node}} out of OpenGPUaaS?{{else}}Bring node {{.Node}} back to OpenGPUaaS?{{end}}
+admin_node.html | warning | if .Refusal | - | {{.Refusal}} {{with .Pods}}{{range .}}{{.}}{{end}}{{end}}
+admin_node.html | warning | with .AdminN | - | {{range .Effects}}{{withLocalTimes .}}{{end}} {{with .Holders}}{{range .}}{{.Namespace}}/{{.Name}} {{withLocalTimes .Ends}} Delete now{{end}}{{end}} {{.Setup}} {{.Undo}}
+admin_past.html | button | with .AdminPast | - | get /admin/past: button: Filter
+admin_past.html | field | with .AdminPast | - | get /admin/past: input name="namespace" type="text" value="{{$p.Namespace}}" maxlength="63"
+admin_past.html | field | with .AdminPast | - | get /admin/past: select name="month"
+admin_past.html | field | with .AdminPast | - | get /admin/past: select name="pool"
+admin_past.html | field | with .AdminPast | - | get /admin/past: select name="team"
+admin_past.html | field | with .Sort | - | get /admin/past: input name="sort" type="hidden" value="{{.}}"
+admin_past.html | form | with .AdminPast | - | get /admin/past
+admin_past.html | label | with .AdminPast | - | Month
+admin_past.html | label | with .AdminPast | - | Namespace
+admin_past.html | label | with .AdminPast | - | Pool
+admin_past.html | label | with .AdminPast | - | Team
+admin_past.html | note | if eq .Ended "Reclaimed" | - | by an administrator. The reclaim event recorded the reason. Events expire.
+admin_past.html | note | with .AdminPast | - | Ended reservations with a billing record in {{.Month}} UTC. Latest end first. Only reservations that held a GPU have records. Retention / {{.RetentionMonths}} months. The team filter uses the team billed at the end. Back to Reservations / Billing for all intervals
+admin_past.html | warning | if gt .Matching (len .Rows) | - | First {{.TableCap}} reservations. Filter to see others.
+admin_pools.html | button | else of if $why | - | get /admin/nodes/{{.Name}}/managed: button: Managed by OpenGPUaaS
+admin_pools.html | button | if .Exists | - | post /admin/pools/{{.Name}}: button: Save {{.Title}}
+admin_pools.html | button | if .Removable | in Advanced settings: price entries of {{$p.Title}} {{if .Rows}} open{{end}} | post /admin/pools/{{$p.Name}}: button: Remove
+admin_pools.html | button | if .Rows | in Advanced settings: maintenance of {{.Title}} {{if .Maintenance.Rows}} open{{end}} | : button hidden: Copy
+admin_pools.html | button | if .Rows | in Advanced settings: maintenance of {{.Title}} {{if .Maintenance.Rows}} open{{end}} | post /admin/pools/{{$p.Name}}: button: Clear
+admin_pools.html | button | if .Targets | in Advanced settings: maintenance of {{.Title}} {{if .Maintenance.Rows}} open{{end}} | post /admin/pools/{{$p.Name}}: button: Put in maintenance
+admin_pools.html | button | with .Pricing | in Advanced settings: price entries of {{$p.Title}} {{if .Rows}} open{{end}} | post /admin/pools/{{$p.Name}}: button: Add price entry
+admin_pools.html | field | else of if $problem | in Advanced settings {{if .AdvancedOpen}} open{{end}} | post /admin/pools/{{.Name}}: input name="wholeCardOnlyShown" type="hidden" value="1"
+admin_pools.html | field | else of if $why | - | get /admin/nodes/{{.Name}}/managed: input name="managed" type="hidden" value="{{if .Managed}}false{{else}}true{{end}}"
+admin_pools.html | field | else of if .WholeCard | in Advanced settings {{if .AdvancedOpen}} open{{end}} | post /admin/pools/{{.Name}}: input name="wholeCardOnly" type="checkbox" value="{{$b.Value}}" {{if $b.Checked}} checked{{end}}{{if or $problem $b.Reason}} disabled{{end}}
+admin_pools.html | field | if $p.WholeCard | in Advanced settings: price entries of {{$p.Title}} {{if .Rows}} open{{end}} | post /admin/pools/{{$p.Name}}: input name="costPerCardHour" type="text" maxlength="16"
+admin_pools.html | field | if .Exists | - | post /admin/pools/{{.Name}}: input name="displayName" type="text" value="{{.DisplayName}}" maxlength="64"
+admin_pools.html | field | if .Exists | - | post /admin/pools/{{.Name}}: input name="enabled" type="checkbox" value="on" {{if .Enabled}} checked{{end}}
+admin_pools.html | field | if .Exists | - | post /admin/pools/{{.Name}}: input name="generation" type="hidden" value="{{.Generation}}"
+admin_pools.html | field | if .Exists | - | post /admin/pools/{{.Name}}: input name="resourceVersion" type="hidden" value="{{.Version}}"
+admin_pools.html | field | if .Exists | - | post /admin/pools/{{.Name}}: input name="teamQuota" type="text" value="{{.QuotaField}}" maxlength="12"
+admin_pools.html | field | if .Exists | - | post /admin/pools/{{.Name}}: input name="{{$field}}" type="hidden" value="{{$csrf}}"
+admin_pools.html | field | if .Exists | in Advanced settings {{if .AdvancedOpen}} open{{end}} | post /admin/pools/{{.Name}}: input name="lifetimeLimit" type="text" value="{{.LifetimeField}}" maxlength="12" {{if .NoLifetime}} {{end}}{{if .Prefill}} autofocus{{end}}
+admin_pools.html | field | if .Exists | in Advanced settings {{if .AdvancedOpen}} open{{end}} | post /admin/pools/{{.Name}}: select name="mode"
+admin_pools.html | field | if .Exists | in Advanced settings {{if .AdvancedOpen}} open{{end}} | post /admin/pools/{{.Name}}: select name="serviceLevel"
+admin_pools.html | field | if .Prefill | in Advanced settings {{if .AdvancedOpen}} open{{end}} | post /admin/pools/{{.Name}}: input name="back" type="hidden" value="approvals"
+admin_pools.html | field | if .Removable | in Advanced settings: price entries of {{$p.Title}} {{if .Rows}} open{{end}} | post /admin/pools/{{$p.Name}}: input name="action" type="hidden" value="remove-price"
+admin_pools.html | field | if .Removable | in Advanced settings: price entries of {{$p.Title}} {{if .Rows}} open{{end}} | post /admin/pools/{{$p.Name}}: input name="generation" type="hidden" value="{{$p.Generation}}"
+admin_pools.html | field | if .Removable | in Advanced settings: price entries of {{$p.Title}} {{if .Rows}} open{{end}} | post /admin/pools/{{$p.Name}}: input name="generation" type="hidden" value="{{$p.Generation}}"
+admin_pools.html | field | if .Removable | in Advanced settings: price entries of {{$p.Title}} {{if .Rows}} open{{end}} | post /admin/pools/{{$p.Name}}: input name="removePriceFrom" type="hidden" value="{{.Value}}"
+admin_pools.html | field | if .Removable | in Advanced settings: price entries of {{$p.Title}} {{if .Rows}} open{{end}} | post /admin/pools/{{$p.Name}}: input name="resourceVersion" type="hidden" value="{{$p.Version}}"
+admin_pools.html | field | if .Removable | in Advanced settings: price entries of {{$p.Title}} {{if .Rows}} open{{end}} | post /admin/pools/{{$p.Name}}: input name="{{$field}}" type="hidden" value="{{$csrf}}"
+admin_pools.html | field | if .Rows | in Advanced settings: maintenance of {{.Title}} {{if .Maintenance.Rows}} open{{end}} | post /admin/pools/{{$p.Name}}: input name="action" type="hidden" value="clear-maintenance"
+admin_pools.html | field | if .Rows | in Advanced settings: maintenance of {{.Title}} {{if .Maintenance.Rows}} open{{end}} | post /admin/pools/{{$p.Name}}: input name="generation" type="hidden" value="{{$p.Generation}}"
+admin_pools.html | field | if .Rows | in Advanced settings: maintenance of {{.Title}} {{if .Maintenance.Rows}} open{{end}} | post /admin/pools/{{$p.Name}}: input name="generation" type="hidden" value="{{$p.Generation}}"
+admin_pools.html | field | if .Rows | in Advanced settings: maintenance of {{.Title}} {{if .Maintenance.Rows}} open{{end}} | post /admin/pools/{{$p.Name}}: input name="maintenanceCard" type="hidden" value="{{.Card}}"
+admin_pools.html | field | if .Rows | in Advanced settings: maintenance of {{.Title}} {{if .Maintenance.Rows}} open{{end}} | post /admin/pools/{{$p.Name}}: input name="resourceVersion" type="hidden" value="{{$p.Version}}"
+admin_pools.html | field | if .Rows | in Advanced settings: maintenance of {{.Title}} {{if .Maintenance.Rows}} open{{end}} | post /admin/pools/{{$p.Name}}: input name="{{$field}}" type="hidden" value="{{$csrf}}"
+admin_pools.html | field | if .Targets | in Advanced settings: maintenance of {{.Title}} {{if .Maintenance.Rows}} open{{end}} | post /admin/pools/{{$p.Name}}: input name="action" type="hidden" value="set-maintenance"
+admin_pools.html | field | if .Targets | in Advanced settings: maintenance of {{.Title}} {{if .Maintenance.Rows}} open{{end}} | post /admin/pools/{{$p.Name}}: input name="generation" type="hidden" value="{{$p.Generation}}"
+admin_pools.html | field | if .Targets | in Advanced settings: maintenance of {{.Title}} {{if .Maintenance.Rows}} open{{end}} | post /admin/pools/{{$p.Name}}: input name="maintenanceFrom" type="datetime-local" value="{{.Min}}" min="{{.Min}}" step="60" required
+admin_pools.html | field | if .Targets | in Advanced settings: maintenance of {{.Title}} {{if .Maintenance.Rows}} open{{end}} | post /admin/pools/{{$p.Name}}: input name="resourceVersion" type="hidden" value="{{$p.Version}}"
+admin_pools.html | field | if .Targets | in Advanced settings: maintenance of {{.Title}} {{if .Maintenance.Rows}} open{{end}} | post /admin/pools/{{$p.Name}}: input name="{{$field}}" type="hidden" value="{{$csrf}}"
+admin_pools.html | field | if .Targets | in Advanced settings: maintenance of {{.Title}} {{if .Maintenance.Rows}} open{{end}} | post /admin/pools/{{$p.Name}}: select name="maintenanceTarget"
+admin_pools.html | field | if .WholeCard | in Advanced settings {{if .AdvancedOpen}} open{{end}} | post /admin/pools/{{.Name}}: input name="strictOrder" type="checkbox" value="on" {{if .StrictOrder}} checked{{end}}
+admin_pools.html | field | if .WholeCard | in Advanced settings {{if .AdvancedOpen}} open{{end}} | post /admin/pools/{{.Name}}: input name="strictOrderShown" type="hidden" value="on"
+admin_pools.html | field | with .Pricing | in Advanced settings: price entries of {{$p.Title}} {{if .Rows}} open{{end}} | post /admin/pools/{{$p.Name}}: input name="action" type="hidden" value="add-price"
+admin_pools.html | field | with .Pricing | in Advanced settings: price entries of {{$p.Title}} {{if .Rows}} open{{end}} | post /admin/pools/{{$p.Name}}: input name="costPerGBHour" type="text" maxlength="16"
+admin_pools.html | field | with .Pricing | in Advanced settings: price entries of {{$p.Title}} {{if .Rows}} open{{end}} | post /admin/pools/{{$p.Name}}: input name="generation" type="hidden" value="{{$p.Generation}}"
+admin_pools.html | field | with .Pricing | in Advanced settings: price entries of {{$p.Title}} {{if .Rows}} open{{end}} | post /admin/pools/{{$p.Name}}: input name="priceFrom" type="date" value="{{.Tomorrow}}" min="{{.Tomorrow}}" required
+admin_pools.html | field | with .Pricing | in Advanced settings: price entries of {{$p.Title}} {{if .Rows}} open{{end}} | post /admin/pools/{{$p.Name}}: input name="resourceVersion" type="hidden" value="{{$p.Version}}"
+admin_pools.html | field | with .Pricing | in Advanced settings: price entries of {{$p.Title}} {{if .Rows}} open{{end}} | post /admin/pools/{{$p.Name}}: input name="{{$field}}" type="hidden" value="{{$csrf}}"
+admin_pools.html | form | else of if $why | - | get /admin/nodes/{{.Name}}/managed
+admin_pools.html | form | if .Exists | - | post /admin/pools/{{.Name}}
+admin_pools.html | form | if .Removable | in Advanced settings: price entries of {{$p.Title}} {{if .Rows}} open{{end}} | post /admin/pools/{{$p.Name}}
+admin_pools.html | form | if .Rows | in Advanced settings: maintenance of {{.Title}} {{if .Maintenance.Rows}} open{{end}} | post /admin/pools/{{$p.Name}}
+admin_pools.html | form | if .Targets | in Advanced settings: maintenance of {{.Title}} {{if .Maintenance.Rows}} open{{end}} | post /admin/pools/{{$p.Name}}
+admin_pools.html | form | with .Pricing | in Advanced settings: price entries of {{$p.Title}} {{if .Rows}} open{{end}} | post /admin/pools/{{$p.Name}}
+admin_pools.html | label | else of if .WholeCard | in Advanced settings {{if .AdvancedOpen}} open{{end}} | {{if $b.Missing}}{{if not $problem}}not found in the pool{{end}}{{else}}Card {{$b.Number}}{{end}} {{$b.Value}}{{if $b.Reason}} {{$b.Reason}}{{end}}
+admin_pools.html | label | if $p.WholeCard | in Advanced settings: price entries of {{$p.Title}} {{if .Rows}} open{{end}} | Cost per card-hour (cost units)
+admin_pools.html | label | if .Exists | - | Display name
+admin_pools.html | label | if .Exists | - | Pool enabled
+admin_pools.html | label | if .Exists | - | Quota per team (GB of GPU memory)
+admin_pools.html | label | if .Exists | in Advanced settings {{if .AdvancedOpen}} open{{end}} | Lifetime limit per team (GB of GPU memory)
+admin_pools.html | label | if .Exists | in Advanced settings {{if .AdvancedOpen}} open{{end}} | Mode
+admin_pools.html | label | if .Exists | in Advanced settings {{if .AdvancedOpen}} open{{end}} | Service level
+admin_pools.html | label | if .Targets | in Advanced settings: maintenance of {{.Title}} {{if .Maintenance.Rows}} open{{end}} | Card or node
+admin_pools.html | label | if .Targets | in Advanced settings: maintenance of {{.Title}} {{if .Maintenance.Rows}} open{{end}} | In maintenance from (UTC; it is now {{.Now}} UTC)
+admin_pools.html | label | if .WholeCard | in Advanced settings {{if .AdvancedOpen}} open{{end}} | Strict first come, first served
+admin_pools.html | label | with .Pricing | in Advanced settings: price entries of {{$p.Title}} {{if .Rows}} open{{end}} | Cost per GB-hour (cost units)
+admin_pools.html | label | with .Pricing | in Advanced settings: price entries of {{$p.Title}} {{if .Rows}} open{{end}} | Starts at 00:00 UTC on
+admin_pools.html | note | - | - | The GPU pools of the cluster: who may use them, and how much. A pool is a DeviceClass that selects one product name; its sizes always come from the driver. The controller creates a pool's object, the portal changes its settings and never creates or deletes one.
+admin_pools.html | note | else if .Applied | in Advanced settings: price entries of {{$p.Title}} {{if .Rows}} open{{end}} | kept: a change never rewrites the past
+admin_pools.html | note | else of else if .Level | - | Grant only
+admin_pools.html | note | else of else if .Level | - | Granted teams only.
+admin_pools.html | note | else of if .Default | - | Not a default pool
+admin_pools.html | note | else of if .Enabled | - | Disabled
+admin_pools.html | note | else of if .PerCard | in Advanced settings: price entries of {{$p.Title}} {{if .Rows}} open{{end}} | not set
+admin_pools.html | note | else of if .PerGB | in Advanced settings: price entries of {{$p.Title}} {{if .Rows}} open{{end}} | not set
+admin_pools.html | note | else of if .Problem | - | Card {{.Number}}{{with .NodeName}} on node {{.}}{{end}}: {{.Line}}; {{.BusyDevices}} of {{.TotalDevices}} device{{if ne .TotalDevices 1}}s{{end}} in use{{range .Sizes}}{{if .Held}}, {{.Held}} of {{gb .Memory}} held back{{end}}{{end}} {{if .Health}}Unhealthy: {{.Health}}{{else if .Maintenance}}Maintenance from {{withLocalTimes .Maintenance}}{{end}}{{if .FullCardOnly}} Whole card only{{end}}{{if $frag.PartlyUsed}} Partly used{{end}} Raw names{{if .Attribute}}{{.Attribute}}{{else}}{{.ID}}{{end}} {{with index $row.Layouts $i}}{{with .Bar}}{{template "slicebar" .}}{{end}}{{end}} {{with $frag.Holders}}{{range .}}{{.Namespace}}/{{.Name}} {{gb .Memory}} on {{.ReadableDevice}}, {{if .Consumers}}{{.Consumers}} pod{{if ne .Consumers 1}}s{{end}}{{else}}no pod{{end}} Raw names{{.Device}}{{end}}{{end}} {{with index $row.CardCharts $i}}{{if .Empty}}{{withLocalTimes .Empty}}{{else}}{{range .Charts}}{{.}}{{end}}{{with .Note}}{{.}}{{end}}{{.Table}}{{end}}{{end}}
+admin_pools.html | note | else of if .Targets | in Advanced settings: maintenance of {{.Title}} {{if .Maintenance.Rows}} open{{end}} | No card of this pool carries the card attribute, so none can be put in maintenance from the page.
+admin_pools.html | note | else of if .WholeCard | in Advanced settings {{if .AdvancedOpen}} open{{end}} | A reserved card takes only requests of its full size: smaller requests never land on it. Reservations that run keep their devices.
+admin_pools.html | note | if $problem | in Advanced settings {{if .AdvancedOpen}} open{{end}} | The cards of this pool cannot be shown now: {{$problem}} The values listed on the pool are shown as they are, and the list is kept as it is.
+admin_pools.html | note | if .Exists | - | Default quota per team across all its namespaces. Team settings can override it. Blank Limited only by pool capacity. Zero Pool open, nothing fits. Whole GB Maximum 1,048,576
+admin_pools.html | note | if .Exists | - | Every hour is priced at the weight in force at that hour. A new entry applies from 00:00 UTC of its day; hours already counted keep the weight they had, so a change never rewrites the past. The product computes cost units, never money.
+admin_pools.html | note | if .Exists | - | Switching off refuses new reservations and renewals. Running reservations continue.
+admin_pools.html | note | if .Exists | in Advanced settings {{if .AdvancedOpen}} open{{end}} | Default Every access level. Level Selected level and above. Grant only Granted teams. A grant bypasses the pool’s minimum level. Manage grants under Teams and namespaces. See Settings for installed levels. The namespace needs an access level. Team restrictions still apply.
+admin_pools.html | note | if .Exists | in Advanced settings {{if .AdvancedOpen}} open{{end}} | What each team's active Lifetime reservations may hold in the pool, inside its quota, unless its own settings differ. Empty means 0. Whole GB, at most 1048576.
+admin_pools.html | note | if .Exists | in Advanced settings {{if .AdvancedOpen}} open{{end}} | {{.Holding}} reservation{{if eq .Holding 1}} on this pool keeps its devices{{else}}s on this pool keep their devices{{end}}; new requests follow the new mode.
+admin_pools.html | note | if .Exists | in Advanced settings: maintenance of {{.Title}} {{if .Maintenance.Rows}} open{{end}} | New reservations and renewals cannot run past the maintenance start. Running reservations continue. Their teams receive a notice. A reservation ending exactly then holds the card through its expiry grace period. Remove the entry after maintenance.
+admin_pools.html | note | if .Missing | in Advanced settings: maintenance of {{.Title}} {{if .Maintenance.Rows}} open{{end}} | not found in the pool
+admin_pools.html | note | if .PartlyUsed | - | {{.PartlyUsed}} partly used card{{if ne .PartlyUsed 1}}s{{end}} Reservations hold devices of these cards, which keeps them from being empty.
+admin_pools.html | note | if .Prefill | in Advanced settings {{if .AdvancedOpen}} open{{end}} | Proposed from Approvals: the size of the request waiting. This limit applies to every team in the pool without an override of its own. The save leads back to Approvals.
+admin_pools.html | note | if .Rows | in Advanced settings: maintenance of {{.Title}} {{if .Maintenance.Rows}} open{{end}} | {{.Name}}, team {{if .Team}}{{.Team}}{{else}}none{{end}}, {{withLocalTimes .Ends}}{{if .AfterStart}} ends after maintenance starts{{end}}
+admin_pools.html | note | if .Started | in Advanced settings: maintenance of {{.Title}} {{if .Maintenance.Rows}} open{{end}} | In maintenance
+admin_pools.html | note | if .Targets | in Advanced settings: maintenance of {{.Title}} {{if .Maintenance.Rows}} open{{end}} | A date and time in UTC, to the minute, in the future. A card already in maintenance moves to the new date. The browser shows the date in its own order (month/day/year in most).
+admin_pools.html | note | if .WholeCard | in Advanced settings {{if .AdvancedOpen}} open{{end}} | A whole-card pool hands out whole cards only: no card is reserved.
+admin_pools.html | note | if and (not $p.WholeCard) .PerCard | in Advanced settings: price entries of {{$p.Title}} {{if .Rows}} open{{end}} | {{.PerCard}} per card-hour: does not apply to sliced hours
+admin_pools.html | note | if not $problem | in Advanced settings {{if .AdvancedOpen}} open{{end}} | not found in the pool
+admin_pools.html | note | if not .Enabled | - | Disabled
+admin_pools.html | note | with .Pricing | - | the controller (status.appliedPricing), read-only here
+admin_pools.html | note | with .Pricing | - | {{if .HasInForce}}{{if .InForcePerGB}}{{.InForcePerGB}} cost units per GB-hour{{end}}{{if and .InForcePerGB .InForcePerCard}}; {{end}}{{if .InForcePerCard}}{{.InForcePerCard}} cost units per card-hour{{end}}{{if and $p.WholeCard .InForcePerCard .InForcePerGB}} (the card weight is used on a whole-card pool){{end}}{{if and (not $p.WholeCard) .InForcePerCard}} card-hour weight: does not apply to sliced hours{{end}}{{else}}none{{if .Rows}}: hours reserved here are reported as unpriced{{end}}{{end}}
+admin_pools.html | note | with .Pricing | in Advanced settings: price entries of {{$p.Title}} {{if .Rows}} open{{end}} | A later day than today ({{.Today}} UTC) only. The entry takes effect exactly at midnight UTC. The browser shows the date in its own order (month/day/year in most).
+admin_pools.html | note | with .Pricing | in Advanced settings: price entries of {{$p.Title}} {{if .Rows}} open{{end}} | {{if $p.WholeCard}}Used on a whole-card pool only when no card weight is set.{{else}}Up to 9 digits and 6 decimals. Cost units are not money.{{end}}
+admin_pools.html | warning | if .BelowLevel | - | {{.BelowLevel}} reservation{{if eq .BelowLevel 1}} on this pool is below the level {{.Level}}: it keeps{{else}}s on this pool are below the level {{.Level}}: they keep{{end}} running and cannot be extended.
+admin_pools.html | warning | if .Changed | - | Settings changed after the last portal edit ({{withLocalTimes .ChangedSince}}). Current settings are shown.
+admin_pools.html | warning | if .LevelsProblem | - | {{.LevelsProblem}}
+admin_pools.html | warning | if .MIGMismatch | - | {{.MIGMismatch}}
+admin_pools.html | warning | if .NoLifetime | - | {{.LifetimeNote}} The field is under "Advanced settings" in the form below.
+admin_pools.html | warning | if .PoolsProblem | - | {{.PoolsProblem}}
+admin_pools.html | warning | if .Problem | - | {{.Problem}}
+admin_pools.html | warning | if .SharingAlert | - | Sharing is not safe in pool {{.Title}}: {{.SharingAlert}}. Slices shared between teams must be MIG slices only; see the preflight check 17 and the sharing policy in the architecture document.
+admin_pools.html | warning | if not .Enabled | - | Pool {{.Title}} is disabled. Its running reservations are not stopped; new reservations and renewals on it are refused for every team.
+admin_pools.html | warning | if not .Rows | - | No price set. Reserved hours appear as unpriced until a price takes effect. Unpriced hours are never reported as zero.
+admin_pools.html | warning | with .AdminP | - | Reservation {{.Holder}}: {{withLocalTimes .Message}}
+admin_pools.html | warning | with .AdminP | - | The portal creates no DeviceClass. A cluster administrator applies the DeviceClass, the --pools of the controller and the portal and the allowlists of the write-protection policies together, so that the new pool is protected from its first second.
+admin_pools.html | warning | with .AdminP | - | {{if .NewPoolsKnown}}New pools are {{if .NewPoolsDefault}}default{{else}}not default{{end}}. {{if .NewPoolsDefault}}A pool the controller detects on the cluster starts open to every team.{{else}}A pool the controller detects on the cluster starts closed: no team can use it until it is granted on the Teams page.{{end}}{{else}}Whether new pools are default cannot be read now.{{end}} This is a setting of the installation: see the Settings page.
+admin_settings.html | button | with .AdminS | - | get /admin/settings/preview: button: Preview
+admin_settings.html | field | with .AdminS | - | get /admin/settings/preview: input name="level" type="text" value="{{.CandLevel}}" maxlength="317"
+admin_settings.html | field | with .AdminS | - | get /admin/settings/preview: input name="org" type="text" value="{{.CandOrg}}" maxlength="317"
+admin_settings.html | field | with .AdminS | - | get /admin/settings/preview: input name="team" type="text" value="{{.CandTeam}}" maxlength="317" required
+admin_settings.html | form | with .AdminS | - | get /admin/settings/preview
+admin_settings.html | label | with .AdminS | - | Level label key
+admin_settings.html | label | with .AdminS | - | Organisation label key
+admin_settings.html | label | with .AdminS | - | Team label key
+admin_settings.html | note | - | - | The team label key and the organisation label key in force, and what other keys would change. A cluster administrator applies a change; the MIG mode can be switched here on an operator install, by an administrator who may patch the install object; on a Kustomize install the mode is set in the overlay.
+admin_settings.html | note | else of if .CanSwitch | - | Read-only
+admin_settings.html | note | else of if .Known | - | The policy parameters cannot be read now, so the MIG mode in force is not shown (detected: {{.Detected}}).
+admin_settings.html | note | else of if .Known | - | The policy parameters cannot be read now, so the billing retention is not shown.
+admin_settings.html | note | else of if .Known | - | The policy parameters cannot be read now, so the idle settings are not shown.
+admin_settings.html | note | else of if .Known | - | The policy parameters cannot be read now, so the limit on new reservations is not shown.
+admin_settings.html | note | else of if .LevelsProblem | - | A lower maximum applies to new requests and extensions only.
+admin_settings.html | note | else of if .LevelsProblem | - | The portal never writes these settings: a cluster administrator edits the command below and runs it. The list replaces the whole list.
+admin_settings.html | note | else of if .NewPoolsKnown | - | The policy parameters cannot be read now, so the setting is not shown; a missing value means that new pools are default.
+admin_settings.html | note | else of if .ReleaseOn | - | Idle timed reservations are flagged. Automatic idle release is off. Pending idle releases are cancelled immediately.
+admin_settings.html | note | if .Known | - | From creation{{if and (not .FromProblem) (not .FromReserved)}} Active{{end}} Waiting counts toward duration. From first reservation{{if and (not .FromProblem) .FromReserved}} Active{{end}} Duration and level maximum start when the reservation first holds a GPU. While waiting, the deadline remains creation time plus duration. Reservations that already held a GPU keep their end dates.
+admin_settings.html | note | if .Known | - | On Billing pauses when a card becomes unhealthy and resumes on recovery. Closure reason CardUnhealthy. The reservation keeps its card and end date. This applies when a card next becomes unhealthy.
+admin_settings.html | note | if .Known | - | Once a day the controller deletes each record whose last interval ended before that; a record still open is never deleted. Lowering the value deletes the older records at the next daily run, and that cannot be undone: export them first. Allowed: 2 to 120 months; 13 is the default.
+admin_settings.html | note | if .Known | - | The controller refuses a namespace's reservation over this limit, however it is created (the portal or oc); deleting reservations does not lower the count. Allowed: 0 (no limit) to 1000.
+admin_settings.html | note | if .Known | - | The portal never writes this setting: an administrator changes it on the OpenGPUaaS object. The lines below set the value in force, the starting point of a change.
+admin_settings.html | note | if .NewPoolsKnown | - | {{if .NewPoolsDefault}}New pools are default a pool the controller detects starts open to every team{{else}}New pools are not default a pool the controller detects starts closed until it is granted to a team{{end}}
+admin_settings.html | note | if .ReleaseOn | - | An idle Timed reservation is warned a lead before its release (the shorter of 24h and half the delay; the delay is at least the idle threshold). Using its GPU withdraws the release. Lifetime reservations are never released for inactivity; a Lifetime request awaiting approval is Timed until approved.
+admin_settings.html | note | if .Requested | - | MIG mode: {{.Mode}} in force (detected: {{.Detected}}); set on the install object (what the operator reads): {{.Requested}}, not applied yet
+admin_settings.html | note | if .Trail | - | Switches, newest first:
+admin_settings.html | note | if and .Known (not .CanSwitch) | - | The switch is shown to a portal administrator who may also patch the OpenGPUaaS object (checked with your own identity); you may not, so the command below is for a cluster administrator.
+admin_settings.html | note | with .AdminS | - | A namespace's level opens the pools of that level and of every lower one; the first level opens the default pools. A namespace without a configured level has no GPU access. A pool's level and lifetime limit on the Pools page.
+admin_settings.html | note | with .AdminS | - | Preview the effect of new keys and the command for a cluster administrator. Nothing changes yet. Leave the organisation key empty to keep organisations off.
+admin_settings.html | note | with .AdminS | - | The portal never writes its own configuration: a cluster administrator changes this setting. It applies to pools the controller creates from now on; the Pools page changes a pool that exists.
+admin_settings.html | note | with .AdminS | - | {{.WithoutTeam}}{{if .System}} (plus {{.System}} system namespace{{if ne .System 1}}s{{end}}, never listed){{end}}
+admin_settings.html | note | with .Creations | - | Read-only
+admin_settings.html | note | with .Idle | - | Read-only
+admin_settings.html | note | with .Idle | - | The controller installation sets --activity-source. The portal infers it from published usage for reservations holding GPUs. Unknown usage triggers neither idle flags nor idle releases.
+admin_settings.html | note | with .MIG | - | The controller detects from what the driver publishes how each pool cuts its capacity; a pool whose driver disagrees with the mode in force takes no new reservation (the mode mismatch condition) and nothing running stops. Static is the supported mode: the slice layout is fixed and an administrator changes it outside the portal (the administrator's MIG tooling, then a restart of the driver's plugin).
+admin_settings.html | note | with .Preview | - | {{.WithoutTeam}}{{if .System}} (plus {{.System}} system namespace{{if ne .System 1}}s{{end}}, never listed){{end}}
+admin_settings.html | note | with .Retention | - | Read-only
+admin_settings.html | warning | if .LevelsProblem | - | {{.LevelsProblem}}
+admin_settings.html | warning | if .Problem | - | {{.Problem}}
+admin_settings.html | warning | with .FromProblem | - | {{.}}
+admin_settings.html | warning | with .MIG | - | {{.}}
+admin_settings.html | warning | with .Note | - | {{.}}
+admin_settings.html | warning | with .PauseProblem | - | {{.}}
+admin_settings.html | warning | with .Preview | - | The portal applies nothing. A cluster administrator applies this change; the controller then recomputes every team and nothing running is stopped.
+admin_settings.html | warning | with .Problem | - | {{.}}
+admin_settings.html | warning | with .Problem | - | {{.}}
+admin_settings.html | warning | with .Problem | - | {{.}}
+admin_settings.html | warning | with .Problem | - | {{.}}
+admin_settings.html | warning | with .Waiting | - | Set and detected differ: the pools {{range $i, $p := .}}{{if $i}}, {{end}}{{$p}}{{end}} take no new reservation. What remains: change the driver's Dynamic MIG setting (an alpha feature gate) and restart the driver's plugin (outside OpenGPUaaS), see Change the MIG mode in the guide.
+admin_settings_mig.html | button | else of if eq .To "Dynamic" | - | post /admin/settings/mig: button: Switch to Static
+admin_settings_mig.html | button | if eq .To "Dynamic" | - | post /admin/settings/mig: button: Switch to Dynamic
+admin_settings_mig.html | field | else of if .Refusal | - | post /admin/settings/mig: input name="from" type="hidden" value="{{.From}}"
+admin_settings_mig.html | field | else of if .Refusal | - | post /admin/settings/mig: input name="mode" type="hidden" value="{{.To}}"
+admin_settings_mig.html | field | else of if .Refusal | - | post /admin/settings/mig: input name="resourceVersion" type="hidden" value="{{.Version}}"
+admin_settings_mig.html | field | else of if .Refusal | - | post /admin/settings/mig: input name="{{$.CSRFField}}" type="hidden" value="{{$.CSRF}}"
+admin_settings_mig.html | field | if eq .To "Dynamic" | - | post /admin/settings/mig: input name="acknowledge" type="checkbox" value="yes" required
+admin_settings_mig.html | form | else of if .Refusal | - | post /admin/settings/mig
+admin_settings_mig.html | label | if eq .To "Dynamic" | - | I understand Dynamic MIG is a Technology Preview, not for production
+admin_settings_mig.html | note | else of if .Mismatch | - | Aligned
+admin_settings_mig.html | note | if .Mismatch | - | Mode mismatch
+admin_settings_mig.html | note | if .Pools | - | {{.Detected}}
+admin_settings_mig.html | note | if eq .To "Static" | - | Switching back to Static clears the Technology Preview acknowledgement.
+admin_settings_mig.html | note | with .AdminM | - | One MIG mode applies across the cluster. Pools with a different driver mode refuse new reservations until the modes match. Active reservations {{.Active}}. All keep their slices.
+admin_settings_mig.html | note | with .AdminM | - | Pools
+admin_settings_mig.html | note | with .AdminM | - | Switch the MIG mode to {{.To}}?
+admin_settings_mig.html | note | with .AdminM | - | The mode set now: {{.From}}. What each pool's driver publishes is below.
+admin_settings_mig.html | note | with .AdminM | - | What the switch does
+admin_settings_mig.html | part | with .AdminM | - | tiles
+admin_settings_mig.html | warning | if .Refusal | - | {{.Refusal}}
+admin_settings_mig.html | warning | with .AdminM | - | This setting is half of the switch. The driver's Dynamic MIG setting (an alpha feature gate) is changed by a cluster administrator outside OpenGPUaaS, and the driver's plugin restarted. Until both agree, the pools above take no new reservation. Change the MIG mode
+admin_settings_mig.html | warning | with .Note | - | {{.}}
+admin_team.html | button | if not .Problem | - | post /admin/teams/{{$team}}/pools/{{.Pool}}: button formaction="/admin/teams/{{$team}}/pools/{{.Pool}}/reset" {{if not .HasEntry}} disabled{{end}}: Use the pool defaults
+admin_team.html | button | if not .Problem | - | post /admin/teams/{{$team}}/pools/{{.Pool}}: button: Save {{.Title}}
+admin_team.html | button | if not .Problem | - | post /admin/teams/{{.Team}}/enabled: button: Save
+admin_team.html | button | if not .Problem | - | post /admin/teams/{{.Team}}/pools-off: button: Switch every pool off
+admin_team.html | button | if not .Problem | - | post /admin/teams/{{.Team}}/pools-on: button: Switch the pools back
+admin_team.html | field | if .Caps | in Advanced settings {{if .AdvancedOpen}} open{{end}} | post /admin/teams/{{$team}}/pools/{{.Pool}}: input name="cap.{{.Namespace}}" type="text" value="{{.Value}}" maxlength="12"
+admin_team.html | field | if .Prefill | in Advanced settings {{if .AdvancedOpen}} open{{end}} | post /admin/teams/{{$team}}/pools/{{.Pool}}: input name="back" type="hidden" value="approvals"
+admin_team.html | field | if not .Problem | - | post /admin/teams/{{$team}}/pools/{{.Pool}}: input name="access" type="checkbox" value="on" {{if .Open}} checked{{end}}
+admin_team.html | field | if not .Problem | - | post /admin/teams/{{$team}}/pools/{{.Pool}}: input name="poolDefault" type="hidden" value="{{.Default}}"
+admin_team.html | field | if not .Problem | - | post /admin/teams/{{$team}}/pools/{{.Pool}}: input name="quota" type="text" value="{{.Quota}}" maxlength="12"
+admin_team.html | field | if not .Problem | - | post /admin/teams/{{$team}}/pools/{{.Pool}}: input name="resourceVersion" type="hidden" value="{{$version}}"
+admin_team.html | field | if not .Problem | - | post /admin/teams/{{$team}}/pools/{{.Pool}}: input name="{{$field}}" type="hidden" value="{{$csrf}}"
+admin_team.html | field | if not .Problem | - | post /admin/teams/{{.Team}}/enabled: input name="enabled" type="checkbox" value="on" {{if .Enabled}} checked{{end}}
+admin_team.html | field | if not .Problem | - | post /admin/teams/{{.Team}}/enabled: input name="resourceVersion" type="hidden" value="{{$version}}"
+admin_team.html | field | if not .Problem | - | post /admin/teams/{{.Team}}/enabled: input name="{{$field}}" type="hidden" value="{{$csrf}}"
+admin_team.html | field | if not .Problem | - | post /admin/teams/{{.Team}}/pools-off: input name="resourceVersion" type="hidden" value="{{$version}}"
+admin_team.html | field | if not .Problem | - | post /admin/teams/{{.Team}}/pools-off: input name="{{$field}}" type="hidden" value="{{$csrf}}"
+admin_team.html | field | if not .Problem | - | post /admin/teams/{{.Team}}/pools-on: input name="resourceVersion" type="hidden" value="{{$version}}"
+admin_team.html | field | if not .Problem | - | post /admin/teams/{{.Team}}/pools-on: input name="{{$field}}" type="hidden" value="{{$csrf}}"
+admin_team.html | field | if not .Problem | in Advanced settings {{if .AdvancedOpen}} open{{end}} | post /admin/teams/{{$team}}/pools/{{.Pool}}: input name="lifetimeLimit" type="text" value="{{.Lifetime}}" maxlength="12" {{if .Prefill}} autofocus{{end}}
+admin_team.html | form | if not .Problem | - | post /admin/teams/{{$team}}/pools/{{.Pool}}
+admin_team.html | form | if not .Problem | - | post /admin/teams/{{.Team}}/enabled
+admin_team.html | form | if not .Problem | - | post /admin/teams/{{.Team}}/pools-off
+admin_team.html | form | if not .Problem | - | post /admin/teams/{{.Team}}/pools-on
+admin_team.html | label | if .Caps | in Advanced settings {{if .AdvancedOpen}} open{{end}} | {{.Namespace}}
+admin_team.html | label | if not .Problem | - | GPU for team {{.Team}}
+admin_team.html | label | if not .Problem | - | Quota override (GB of GPU memory)
+admin_team.html | label | if not .Problem | - | {{if .Default}}Open for this team (a default pool: on unless switched off here){{else}}Granted to this team (not a default pool: off unless granted here){{end}}
+admin_team.html | label | if not .Problem | in Advanced settings {{if .AdvancedOpen}} open{{end}} | Lifetime limit override (GB of GPU memory)
+admin_team.html | note | else of if .Default | - | Not a default pool
+admin_team.html | note | if .Caps | in Advanced settings {{if .AdvancedOpen}} open{{end}} | A namespace limit cannot increase the team quota.
+admin_team.html | note | if not .PoolEnabled | - | Pool disabled
+admin_team.html | note | if not .Problem | - | Blank / Pool quota per team ({{.PoolQuota}}). Whole card / Full memory. Whole GB / Maximum 1,048,576
+admin_team.html | note | if not .Problem | - | Off: no new reservation and no renewal for the team. Running reservations are flagged and keep running to their end.
+admin_team.html | note | if not .Problem | - | Switching off sets every listed pool to off. Switching back removes those settings. This replaces any grant on a non-default pool. Switching back does not restore overwritten grants.
+admin_team.html | note | if not .Problem | - | Used {{.Standing.Used}} of {{.Standing.Limit}}{{if .Standing.Bar}} {{.Standing.Percent}}%{{end}}{{if .Standing.Over}} Over quota{{end}}
+admin_team.html | note | if not .Problem | - | quota figures as of {{withLocalTimes .AsOf}}
+admin_team.html | note | if not .Problem | in Advanced settings {{if .AdvancedOpen}} open{{end}} | Active Lifetime reservations count toward the team quota. Blank / Pool Lifetime limit per team ({{.PoolLifetime}}). Whole GB / Maximum 1,048,576
+admin_team.html | note | with .AdminD | - | All teams. Nothing running is stopped by any switch below: a switched-off team, a lowered quota and a revoked pool flag the existing reservations and refuse only new reservations and renewals.
+admin_team.html | warning | if .Changed | - | Settings changed after the last portal edit ({{withLocalTimes .ChangedSince}}). Current settings are shown.
+admin_team.html | warning | if .Problem | - | {{.Problem}}
+admin_team.html | warning | if .Standing.Full | - | Quota reached. Free capacity before reserving more in this pool.
+admin_team.html | warning | if not .Enabled | - | This team is off. Pool settings apply again when you switch it on.
+admin_teams_namespaces.html | button | if .Groups | - | post /admin/namespaces/{{.Name}}: button: Save
+admin_teams_namespaces.html | button | with .NS.Move | - | post /admin/namespaces/{{.Namespace}}: button: Save
+admin_teams_namespaces.html | field | if $page.OrgKey | - | post /admin/namespaces/{{.Name}}: input name="organisation" type="text" value="{{.Org}}" maxlength="63"
+admin_teams_namespaces.html | field | if .Groups | - | post /admin/namespaces/{{.Name}}: input name="resourceVersion" type="hidden" value="{{.Version}}"
+admin_teams_namespaces.html | field | if .Groups | - | post /admin/namespaces/{{.Name}}: input name="team" type="text" value="{{.Team}}" maxlength="63" {{if .Team}} required {{else}} {{end}}
+admin_teams_namespaces.html | field | if .Groups | - | post /admin/namespaces/{{.Name}}: input name="{{$field}}" type="hidden" value="{{$csrf}}"
+admin_teams_namespaces.html | field | if .Groups | - | post /admin/namespaces/{{.Name}}: select name="level"
+admin_teams_namespaces.html | field | if .OrgSent | - | post /admin/namespaces/{{.Namespace}}: input name="organisation" type="hidden" value="{{.Org}}"
+admin_teams_namespaces.html | field | with .NS.Move | - | post /admin/namespaces/{{.Namespace}}: input name="confirmMove" type="checkbox" value="yes" required
+admin_teams_namespaces.html | field | with .NS.Move | - | post /admin/namespaces/{{.Namespace}}: input name="level" type="hidden" value="{{.Level}}"
+admin_teams_namespaces.html | field | with .NS.Move | - | post /admin/namespaces/{{.Namespace}}: input name="resourceVersion" type="hidden" value="{{.Version}}"
+admin_teams_namespaces.html | field | with .NS.Move | - | post /admin/namespaces/{{.Namespace}}: input name="team" type="hidden" value="{{.Team}}"
+admin_teams_namespaces.html | field | with .NS.Move | - | post /admin/namespaces/{{.Namespace}}: input name="{{$field}}" type="hidden" value="{{$csrf}}"
+admin_teams_namespaces.html | form | if .Groups | - | post /admin/namespaces/{{.Name}}
+admin_teams_namespaces.html | form | with .NS.Move | - | post /admin/namespaces/{{.Namespace}}
+admin_teams_namespaces.html | label | if $page.OrgKey | - | Organisation of {{.Name}}
+admin_teams_namespaces.html | label | if .Groups | - | Level of {{.Name}}{{if .Level}} (removal with oc){{end}}
+admin_teams_namespaces.html | label | if .Groups | - | Team of {{.Name}}
+admin_teams_namespaces.html | label | with .NS.Move | - | I have read this and want to move the reservations
+admin_teams_namespaces.html | note | - | - | Which teams may use which GPU pools and how much of each, with the namespaces of every team, their GPU service level and what they hold. A team is every namespace with the same value of the team label; labels are set by cluster administrators, never by this product. A namespace without a team label has no GPU access.{{with .AdminTN}}{{with .NS}}{{if not .OrgKey}} Organisations are off (no organisation label key is set).{{end}}{{end}}{{end}}
+admin_teams_namespaces.html | note | else of with .Team | - | : {{.Note}}
+admin_teams_namespaces.html | note | if .Groups | - | {{with .Teams}}{{.Rows.Total}} teams; quota figures as of {{withLocalTimes .AsOf}}; the controller decides, this page can trail it by a moment{{end}}{{with .NS}}{{if $tn.Teams}}; {{end}}{{.Rows.Total}} namespaces; system namespaces are not listed{{end}}
+admin_teams_namespaces.html | note | if .NS | - | The portal sets or changes a team and a level. To remove a team or a level, a cluster administrator uses oc (oc label namespace NAME KEY-).
+admin_teams_namespaces.html | note | if .Off | - | Switched off
+admin_teams_namespaces.html | note | if .Over | - | Over quota
+admin_teams_namespaces.html | note | if and (not .Off) (not .Over) (not .NoObject) | - | Within quota
+admin_teams_namespaces.html | note | if not .Writable | - | You cannot change this namespace. Ask a cluster administrator.
+admin_teams_namespaces.html | warning | else if not .CanWrite | - | You can see the labels but not change them: changing a namespace's labels needs the right to change namespaces (patch), which a cluster administrator has. A cluster administrator runs, for example: oc label namespace NAME {{.TeamKey}}=TEAM {{.LevelKey}}=LEVEL --overwrite
+admin_teams_namespaces.html | warning | if .FenceMissing | - | The admission policy {{.Fence}} or its binding cannot be read, so the portal changes no label: without it, a token with the portal's scope would not be limited to the team, organisation and level labels. A cluster administrator restores it (it ships with the application; preflight check 16 reports it missing).
+admin_teams_namespaces.html | warning | if .Full | - | Quota reached: no new reservation in this pool until the team frees some
+admin_teams_namespaces.html | warning | with .NS.Move | - | Move namespace {{.Namespace}} from {{if .From}}{{.From}}{{else}}none{{end}} to {{.Team}}. Affected requests and reservations / {{.HeldText}}. Running reservations keep their end dates and are marked as moved. Renewal requires the namespace to return to its original team.{{if .Waiting}} Waiting requests do not transfer. Return the namespace to its original team and request again.{{end}}
+admin_teams_namespaces.html | warning | with .Teams | - | {{.}}
+admin_usage.html | note | with .AdminO | - | Daily refusals and wait times for successful reservations by pool. See Pools and cards for the last 24 hours.
+admin_usage.html | note | with .AdminO | - | Hourly memory by pool Held, idle, unavailable and free. See Pools and cards for slices.
+admin_usage.html | note | with .AdminO | - | Memory reserved against each team’s quota for elapsed hours this month. See the full report above.
+admin_usage.html | part | with .Billing | - | billingreport
+approvals_table.html | button | with .AdminL | - | post /admin/approvals/{{$r.Namespace}}/{{$r.Name}}/approve: button {{if $r.Blocked}} disabled {{end}}: Approve
+approvals_table.html | button | with .AdminL | - | post /admin/approvals/{{$r.Namespace}}/{{$r.Name}}/refuse: button {{if $r.Own}} disabled {{end}}: Refuse
+approvals_table.html | field | with .AdminL | - | post /admin/approvals/{{$r.Namespace}}/{{$r.Name}}/approve: input name="resourceVersion" type="hidden" value="{{$r.Version}}"
+approvals_table.html | field | with .AdminL | - | post /admin/approvals/{{$r.Namespace}}/{{$r.Name}}/approve: input name="uid" type="hidden" value="{{$r.UID}}"
+approvals_table.html | field | with .AdminL | - | post /admin/approvals/{{$r.Namespace}}/{{$r.Name}}/approve: input name="{{$field}}" type="hidden" value="{{$csrf}}"
+approvals_table.html | field | with .AdminL | - | post /admin/approvals/{{$r.Namespace}}/{{$r.Name}}/refuse: input name="reason" type="text" maxlength="200" required
+approvals_table.html | field | with .AdminL | - | post /admin/approvals/{{$r.Namespace}}/{{$r.Name}}/refuse: input name="resourceVersion" type="hidden" value="{{$r.Version}}"
+approvals_table.html | field | with .AdminL | - | post /admin/approvals/{{$r.Namespace}}/{{$r.Name}}/refuse: input name="uid" type="hidden" value="{{$r.UID}}"
+approvals_table.html | field | with .AdminL | - | post /admin/approvals/{{$r.Namespace}}/{{$r.Name}}/refuse: input name="{{$field}}" type="hidden" value="{{$csrf}}"
+approvals_table.html | form | with .AdminL | - | post /admin/approvals/{{$r.Namespace}}/{{$r.Name}}/approve
+approvals_table.html | form | with .AdminL | - | post /admin/approvals/{{$r.Namespace}}/{{$r.Name}}/refuse
+approvals_table.html | label | with .AdminL | - | Reason, the requester reads it; the refusal is final
+approvals_table.html | note | else if .LimitZero | - | limit 0
+approvals_table.html | note | else of else if .Limit | - | not known
+approvals_table.html | note | else of if $r.Ends | - | not set yet
+approvals_table.html | note | if $r.Blocked | - | {{$r.Blocked}}
+approvals_table.html | note | if .Unknown | - | cannot be read now
+approvals_table.html | part | with .AdminL | - | lifetimelimit
+assign.html | button | else of if eq (len .Namespaces) 1 | - | get /assign: button: Use this namespace
+assign.html | button | if .Ready | - | post /assign: button: Reserve
+assign.html | field | else of if .ByDays | - | post /assign: input name="duration" type="text" value="{{.Duration}}" maxlength="32" required
+assign.html | field | else of if eq (len .Namespaces) 1 | - | get /assign: select name="namespace"
+assign.html | field | if .ByDays | - | post /assign: input name="days" type="number" value="{{.Days}}" min="1" max="{{.DaysMax}}" step="1" required
+assign.html | field | if .Ready | - | post /assign: input name="namespace" type="hidden" value="{{.Namespace}}"
+assign.html | field | if .Ready | - | post /assign: input name="{{$.CSRFField}}" type="hidden" value="{{$.CSRF}}"
+assign.html | field | if .Ready | - | post /assign: select name="pick" {{if .SizeError}} {{end}}
+assign.html | field | if .Ready | in More options {{if or .NameError .Name .Lifetime}} open{{end}} | post /assign: input name="lifetime" type="checkbox" value="yes" {{if .Lifetime}} checked{{end}}
+assign.html | field | if .Ready | in More options {{if or .NameError .Name .Lifetime}} open{{end}} | post /assign: input name="name" type="text" value="{{.Name}}" maxlength="63" pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?" {{if .NameError}} {{end}}
+assign.html | form | else of if eq (len .Namespaces) 1 | - | get /assign
+assign.html | form | if .Ready | - | post /assign
+assign.html | label | else of if .ByDays | - | Duration
+assign.html | label | else of if eq (len .Namespaces) 1 | - | Namespace
+assign.html | label | if .ByDays | - | Days
+assign.html | label | if .Ready | - | Size
+assign.html | label | if .Ready | in More options {{if or .NameError .Name .Lifetime}} open{{end}} | Name (optional)
+assign.html | label | if .Ready | in More options {{if or .NameError .Name .Lifetime}} open{{end}} | Request Lifetime
+assign.html | note | an empty list | in More options {{if or .NameError .Name .Lifetime}} open{{end}} | {{gb .LifetimeNote}}
+assign.html | warning | else of if eq .Phase "Failed" | - | Reservation {{.Name}} requested. See it on My reservations {{if $.Assign.Joined}}The pool is full, so it waits in line.{{with $.Assign.WaitTime}} {{.}}{{end}} {{else}}{{with .StatusText}}{{withLocalTimes (gb .)}}{{with $.Assign.Reserved.WaitingTime}} {{.}}{{end}}{{end}}{{end}}
+assign.html | warning | if .Error | - | {{gb .Error}}
+assign.html | warning | if .MaintenanceNote | - | {{withLocalTimes .MaintenanceNote}}
+assign.html | warning | if eq .Phase "Failed" | - | {{.Name}} {{if eq .Status "Refused"}}was refused{{else}}failed{{end}}. See it on My reservations {{with .StatusText}}{{withLocalTimes (gb .)}}{{end}}
+base.html | button | - | - | get {{if .Admin}}/admin/usage{{else}}/billing{{end}}: button: Show report
+base.html | button | if .User | - | : button hidden: Switch to light theme
+base.html | field | - | - | get {{if .Admin}}/admin/usage{{else}}/billing{{end}}: select name="group"
+base.html | field | - | - | get {{if .Admin}}/admin/usage{{else}}/billing{{end}}: select name="month"
+base.html | field | if not .Admin | - | get {{if .Admin}}/admin/usage{{else}}/billing{{end}}: select name="team"
+base.html | form | - | - | get {{if .Admin}}/admin/usage{{else}}/billing{{end}}
+base.html | label | - | - | Group by
+base.html | label | - | - | Month
+base.html | label | if not .Admin | - | Team
+base.html | note | - | - | Hours the GPU was active. Never billed. "Not measured" when readings are missing.
+base.html | note | - | - | Reserved hours times the pool's price weight. Not money.
+base.html | note | - | - | What is billed. One GB-hour means holding 1 GB of GPU memory for one hour. Reservations in a whole-card pool also count in card-hours; a slice the size of a card counts in GB-hours only. Reserved GPU memory is billed, even when the GPU is idle.
+base.html | note | else of if .Admin | - | One row per billed period, times in UTC. At most 50 000 rows per file. Only namespaces whose reservations you can see.
+base.html | note | else of if .Used | - | not measured
+base.html | note | if .Admin | - | Report per team: {{.Base}}/teams/{team}/report.csv and report.json; per organisation: {{.Base}}/organisations (not found while no organisation key is set).
+base.html | note | if .FiguresOnly | - | Figures only
+base.html | note | if or .Note .Link.Href | - | {{withLocalTimes .Note}}{{with .Link}}{{if .Href}} {{.Text}}{{end}}{{end}}
+base.html | part | if .Lines | - | billingfigures
+base.html | part | with .Total | - | billingfigures
+base.html | warning | - | - | {{if .Admin}}{{if .OrgOn}}Organisation totals and other teams are for administrators.{{else}}Organisations are off (no organisation label key is set).{{end}} A team sees its own figures only, with one row per namespace.{{else}}{{if gt (len .Teams) 1}}You see the figures of your teams only.{{else}}You see the figures of {{with .Team}}team {{.}}{{else}}one team{{end}} only.{{end}}{{if .AdminLink}} Every team: the Admin view's billing report.{{end}}{{end}}
+base.html | warning | if .Flash | - | {{if .FlashInfo}}{{else}}{{end}} {{if .FlashInfo}}Info{{else}}Success{{end}} alert: {{.Flash}}{{with .FlashLink}}{{if .Href}} {{.Text}}{{end}}{{end}}
+base.html | warning | if .More | - | Showing {{len .Lines}} of {{.Count}} rows. Export for all rows. The total counts every row.
+base.html | warning | if .Unpriced | - | {{.Unpriced}} GB-hours have no price yet. They are not in the cost units.{{if .Admin}} Set a price weight on the pool (Pools page) so that later hours are priced.{{end}}
+base.html | warning | if .WritesDisabled | - | {{.WritesDisabled}}
+billing.html | part | else of if .NoTeam | - | billingreport
+confirm.html | button | with .Confirm | - | post {{.Action}}: button: {{.Verb}}
+confirm.html | field | if .Reclaim | - | post {{.Action}}: input name="reason" type="text" maxlength="200" required
+confirm.html | field | with .Confirm | - | post {{.Action}}: input name="confirm" type="hidden" value="yes"
+confirm.html | field | with .Confirm | - | post {{.Action}}: input name="pods" type="hidden" value="{{.Pods}}"
+confirm.html | field | with .Confirm | - | post {{.Action}}: input name="resourceVersion" type="hidden" value="{{.Version}}"
+confirm.html | field | with .Confirm | - | post {{.Action}}: input name="uid" type="hidden" value="{{.UID}}"
+confirm.html | field | with .Confirm | - | post {{.Action}}: input name="{{$.CSRFField}}" type="hidden" value="{{$.CSRF}}"
+confirm.html | form | with .Confirm | - | post {{.Action}}
+confirm.html | label | if .Reclaim | - | Reason
+confirm.html | note | else of if .Consumers | - | No pod uses it now.
+confirm.html | note | if .Consumers | - | Pods using it
+confirm.html | note | if .Consumers | - | {{.}}
+confirm.html | note | if .Device | - | {{.Device}}
+confirm.html | note | with .Confirm | - | {{.Namespace}}
+confirm.html | note | with .Confirm | - | {{.Name}}
+confirm.html | note | with .Confirm | - | {{.Verb}} {{.Namespace}}/{{.Name}}?
+confirm.html | note | with .Confirm | - | {{gb .PoolSlice}}
+confirm.html | warning | else if .Consumers | - | Pods use this GPU. They keep it until they stop. {{if .StopSet}}Pods still running on {{template "localtime" .StopAt}} are stopped then.{{else if not .Delay}}Pods still running are stopped as soon as you confirm.{{else if .StopAt}}Pods still running on {{template "localtime" .StopAt}} ({{.Delay}} after the release, if you confirm now) are stopped then.{{else}}Pods still running {{.Delay}} after the release are stopped then.{{end}} It counts in your team's limit until then. This cannot be undone.{{if $.Admin}} To free the GPU at once, use Reclaim now instead: it stops the pods now.{{end}}
+confirm.html | warning | else of else if .Consumers | - | {{if .Device}}The GPU is freed at once{{else}}The reservation is deleted{{end}}; this cannot be undone.
+confirm.html | warning | if .Reclaim | - | The pods listed are stopped now, each with its own time to shut down, and the GPU goes back to the pool. The reservation and its claim are deleted; this cannot be undone. Pods that do not use this reservation are not touched. The reason is shown to the namespace's users.
+confirm_change.html | button | with .Change | - | post {{.Action}}: button: {{.Verb}}
+confirm_change.html | field | with .Change | - | post {{.Action}}: input name="confirm" type="hidden" value="yes"
+confirm_change.html | field | with .Change | - | post {{.Action}}: input name="{{$.CSRFField}}" type="hidden" value="{{$.CSRF}}"
+confirm_change.html | field | with .Change | - | post {{.Action}}: input name="{{$name}}" type="hidden" value="{{.}}"
+confirm_change.html | form | with .Change | - | post {{.Action}}
+confirm_change.html | note | with .Change | - | {{.Title}}
+confirm_change.html | warning | with .Change | - | {{range .Effects}}{{withLocalTimes .}}{{end}} {{withLocalTimes .Undo}}
+help.html | button | - | - | get /help: button: Search
+help.html | field | - | - | get /help: input name="q" type="search" value="{{.Help.Query}}"
+help.html | form | - | - | get /help
+help.html | label | - | - | Search the user guide
+inventory.html | note | else of if .Problem | - | Card {{.Number}}{{if $.Admin}}{{with .NodeName}} on node {{.}}{{end}}{{end}}: {{.Line}} {{if .Health}}Unhealthy{{else if .Maintenance}}Maintenance from {{withLocalTimes .Maintenance}}{{end}} {{if .FullCardOnly}}Whole card only{{end}} {{with .Bar}}{{template "slicebar" .}}{{end}}
+inventory.html | part | with .InvTiles | - | tiles
+inventory.html | warning | if .Problem | - | {{if $.Admin}}{{.Problem}}{{else}}{{.UserProblem}}{{end}}
+inventory.html | warning | if not .Inv.MarkingKnown | - | Whole-card reservations cannot be read now, so none shows as held.
+message.html | button | with .Message.Retry | - | post {{.Action}}: button: Renew
+message.html | field | with .Message.Retry | - | post {{.Action}}: input name="duration" type="text" value="{{.Value}}" maxlength="32" required autofocus
+message.html | field | with .Message.Retry | - | post {{.Action}}: input name="generation" type="hidden" value="{{.Generation}}"
+message.html | field | with .Message.Retry | - | post {{.Action}}: input name="uid" type="hidden" value="{{.UID}}"
+message.html | field | with .Message.Retry | - | post {{.Action}}: input name="{{$.CSRFField}}" type="hidden" value="{{$.CSRF}}"
+message.html | form | with .Message.Retry | - | post {{.Action}}
+message.html | label | with .Message.Retry | - | New duration from creation
+message.html | note | - | - | {{.Message.Title}}
+message.html | note | - | - | {{if .Message.BackText}}{{.Message.BackText}}{{else}}Back to My reservations{{end}}
+message.html | note | with .Message.Retry | - | Your value needs a unit: add a unit, for example 5 days or 24h.
+message.html | warning | - | - | {{withLocalTimes .Message.Text}}
+namespaces.html | action | if .CanRelease | - | /namespaces/{{$ns.Name}}/assignments/{{.Name}}/release?uid={{.UID}}: Release…
+namespaces.html | action | if .CanRelease | - | /namespaces/{{$ns.Name}}/assignments/{{.Name}}/release?uid={{.UID}}: Release…
+namespaces.html | button | if .CanExtend | - | post /namespaces/{{$ns.Name}}/assignments/{{.Name}}/extend: button: Add days
+namespaces.html | button | if .CanLifetime | in History of {{.Name}} {{with .Charts}}{{if .Asked}} open{{end}}{{end}} | post /namespaces/{{$ns.Name}}/assignments/{{.Name}}/lifetime: button: Request Lifetime
+namespaces.html | button | if and .Manifest .Placed | in Use it in a pod | : button hidden: Copy
+namespaces.html | button | if or .NS.Placing .NS.Waiting | - | : button data-live-pause hidden: Pause updates
+namespaces.html | field | if .CanExtend | - | post /namespaces/{{$ns.Name}}/assignments/{{.Name}}/extend: input name="days" type="number" value="{{.ExtendDefault}}" min="{{.ExtendMin}}" max="{{.ExtendMax}}" step="1" required
+namespaces.html | field | if .CanExtend | - | post /namespaces/{{$ns.Name}}/assignments/{{.Name}}/extend: input name="generation" type="hidden" value="{{.Generation}}"
+namespaces.html | field | if .CanExtend | - | post /namespaces/{{$ns.Name}}/assignments/{{.Name}}/extend: input name="uid" type="hidden" value="{{.UID}}"
+namespaces.html | field | if .CanExtend | - | post /namespaces/{{$ns.Name}}/assignments/{{.Name}}/extend: input name="{{$field}}" type="hidden" value="{{$csrf}}"
+namespaces.html | field | if .CanLifetime | in History of {{.Name}} {{with .Charts}}{{if .Asked}} open{{end}}{{end}} | post /namespaces/{{$ns.Name}}/assignments/{{.Name}}/lifetime: input name="generation" type="hidden" value="{{.Generation}}"
+namespaces.html | field | if .CanLifetime | in History of {{.Name}} {{with .Charts}}{{if .Asked}} open{{end}}{{end}} | post /namespaces/{{$ns.Name}}/assignments/{{.Name}}/lifetime: input name="uid" type="hidden" value="{{.UID}}"
+namespaces.html | field | if .CanLifetime | in History of {{.Name}} {{with .Charts}}{{if .Asked}} open{{end}}{{end}} | post /namespaces/{{$ns.Name}}/assignments/{{.Name}}/lifetime: input name="{{$field}}" type="hidden" value="{{$csrf}}"
+namespaces.html | form | if .CanExtend | - | post /namespaces/{{$ns.Name}}/assignments/{{.Name}}/extend
+namespaces.html | form | if .CanLifetime | in History of {{.Name}} {{with .Charts}}{{if .Asked}} open{{end}}{{end}} | post /namespaces/{{$ns.Name}}/assignments/{{.Name}}/lifetime
+namespaces.html | label | if .CanExtend | - | Days to add
+namespaces.html | note | else if .NoTeam | - | {{.NoTeam}}
+namespaces.html | note | else of if .Empty | in History of {{.Name}} {{with .Charts}}{{if .Asked}} open{{end}}{{end}} | {{if .At}}{{template "localtime" .At}}{{else}}{{.Value}}{{with .Note}} {{.}}{{end}}{{end}}
+namespaces.html | note | else of if .Writable | - | Read only
+namespaces.html | note | if .Assignments | - | Its old reservations keep their end date. You cannot add days to them.
+namespaces.html | note | if .Assignments | - | {{.Name}} {{.Status}}{{if .CanRelease}} Release…{{end}}
+namespaces.html | note | if .AssignmentsHidden | - | You cannot see the reservations of this namespace.
+namespaces.html | note | if .Note | in History of {{.Name}} {{with .Charts}}{{if .Asked}} open{{end}}{{end}} | {{withLocalTimes .Note}}
+namespaces.html | note | if .PoolsProblem | - | {{.PoolsProblem}}
+namespaces.html | note | if .Problem | in Past reservations | {{.Problem}}
+namespaces.html | note | if .StopNow | in History of {{.Name}} {{with .Charts}}{{if .Asked}} open{{end}}{{end}} | being stopped now
+namespaces.html | note | if and (eq .State "Unknown") .Label | in History of {{.Name}} {{with .Charts}}{{if .Asked}} open{{end}}{{end}} | Last known figures. Nothing is released while usage is unknown.
+namespaces.html | note | if or .NS.Placing .NS.Waiting | - | This page does not refresh by itself. {{if .NS.Placing}}A reservation is being placed or released.{{else}}A reservation waits.{{end}} Refresh Pause updates
+namespaces.html | note | with .NS.ReviewCap | - | Only {{.}} namespaces were checked. One without a team may be missing.
+namespaces.html | warning | - | - | {{.Namespace}}/{{.Name}}: {{withLocalTimes .Usage.Banner}}{{with .Usage.ReleaseIn}} In {{.}}{{end}}
+namespaces.html | warning | else if .Expired | - | Your reservation has ended. {{if not .Device}}{{if .DeleteText}}It is deleted on {{template "localtime" .DeleteAfter}} {{template "unlessdays" .}}.{{else}}It is deleted when its grace period ends {{template "unlessdays" .}}.{{end}}{{else if and .StopEarly .StopPassed}}Its pods were stopped on {{template "localtime" .PodsStopAt}}. It is deleted on {{template "localtime" .DeleteAfter}} {{template "unlessdays" .}}. It counts in your team's limit until then.{{else if .StopEarly}}Pods can keep running until {{template "localtime" .PodsStopAt}}. It is deleted on {{template "localtime" .DeleteAfter}} {{template "unlessdays" .}}. It counts in your team's limit until then.{{else}}{{if .DeleteText}}Pods can keep running until {{template "localtime" .DeleteAfter}}.{{else}}Pods can keep running until its grace period ends.{{end}}{{if .CanExtend}} Add days to extend access.{{else}} An administrator can add days.{{end}}{{end}}{{with .ConsumerPods}} Pods using it: {{range $i, $p := .}}{{if $i}}, {{end}}{{$p.Name}}{{end}}.{{end}}
+namespaces.html | warning | else if .StopText | - | Pods still use the GPU. They are stopped on {{template "localtime" .PodsStopAt}} if still running. The GPU becomes free once they stop.
+namespaces.html | warning | else of if .AssignmentsHidden | - | {{withLocalTimes (gb .)}}
+namespaces.html | warning | if .Banner | - | {{withLocalTimes .Banner}}{{with .ReleaseIn}} In {{.}}{{end}}
+namespaces.html | warning | if .Full | - | Limit reached. Release a reservation to reserve more.
+namespaces.html | warning | if .Notice | - | {{withLocalTimes (gb .Notice)}}
+namespaces.html | warning | if .Problem | - | {{.Problem}}
+namespaces.html | warning | if .StopNow | - | Your pods are stopping. The GPU becomes free once they stop.
+namespaces.html | warning | with .LevelsProblem | - | {{.}}
+namespaces.html | warning | with .NoLevel | - | {{.}}
+namespaces.html | warning | with .RefusedNote | - | {{withLocalTimes .}}
+namespaces.html | warning | with .RequestAgain | - | Request again
+namespaces.html | warning | with .StatusText | - | {{withLocalTimes (gb .)}}{{with $a.WaitingTime}} {{.}}{{end}}
+observe.html | part | with .Observe | - | observefilters
+observe.html | part | with .Observe | - | observehead
+observe.html | part | with .Observe | - | outsidenodes
+observe.html | part | with .Observe | - | tiles
+observe_card.html | note | else if .Events | - | Events expire. Whoever may create events in a namespace can write one.
+observe_card.html | note | else of else if .EventsCapped | - | No event. The cluster keeps events for a limited time.
+observe_card.html | note | with .Uncut | - | {{.}} not cut yet: the driver cuts slices on demand.
+observe_card.html | part | with .Card | - | cardhealth
+observe_card.html | part | with .Card | - | tiles
+observe_card.html | part | with .Observe | - | observehead
+observe_card.html | warning | if .EventsProblem | - | {{.EventsProblem}}
+observe_card.html | warning | if .Health | - | The driver reports this card unhealthy: {{.Health}}. It takes no new reservation.
+observe_card.html | warning | with .EventsCapped | - | {{.}}
+observe_cards.html | note | else of with .Bar | - | layout not known
+observe_cards.html | note | if .Rows | - | {{range .Holders}}{{.}} {{else}}nobody{{end}}{{if .More}}and {{.More}} more{{end}}
+observe_cards.html | part | if .Rows | - | cardhealth
+observe_cards.html | part | with .Observe | - | observefilters
+observe_cards.html | part | with .Observe | - | observehead
+observe_cards.html | part | with .Observe | - | outsidenodes
+observe_parts.html | button | - | - | get {{.Action}}: button: Filter
+observe_parts.html | field | - | - | get {{.Action}}: select name="model"
+observe_parts.html | field | - | - | get {{.Action}}: select name="node"
+observe_parts.html | field | - | - | get {{.Action}}: select name="pool"
+observe_parts.html | field | - | - | get {{.Action}}: select name="team"
+observe_parts.html | form | - | - | get {{.Action}}
+observe_parts.html | label | - | - | Model
+observe_parts.html | label | - | - | Node
+observe_parts.html | label | - | - | Pool
+observe_parts.html | label | - | - | Team
+observe_parts.html | note | else if .Withdrawn | - | In maintenance
+observe_parts.html | note | else of if .GPUs | - | not known
+observe_parts.html | note | else of if .Model | - | not known
+observe_parts.html | note | if .Maintenance | - | Maintenance from {{withLocalTimes .Maintenance}}
+observe_parts.html | note | with .Outside | - | Not counted in the figures of the pools, unless the line says so.
+observe_parts.html | warning | - | - | {{.}}
+observe_parts.html | warning | with .Form.Problem | - | {{.}}
+observe_problems.html | note | else of with .Began | - | not known
+observe_problems.html | note | if gt .Total 1 | - | worst first; what only an event of a team says comes last
+observe_problems.html | part | with .Observe | - | observefilters
+observe_problems.html | part | with .Observe | - | observehead
+observe_problems.html | warning | with .Missing | - | {{range .}}{{.}}{{end}}
+observe_time.html | note | if .Form.Chosen | - | The filters choose the pools. The figures and charts of a pool are those of all its cards{{if and $teams (not .NoRecords)}}; its top consumers show {{$teams}} alone{{end}}.{{if and $teams .NoRecords}} Without the billing records the team filter cannot narrow the pools.{{end}}
+observe_time.html | note | with .ObserveTime | - | These are shares of memory, not of compute. Held memory is found idle once its reservation has shown no GPU activity for the idle threshold, with readings all along, so the real idle share can be higher. “Not found idle” is no proof of use.
+observe_time.html | part | with .ObserveTime | - | observefilters
+observe_time.html | part | with .ObserveTime | - | tiles
+observe_time.html | warning | if .Gone | - | The hours of {{.Gone}} pool{{if ne .Gone 1}}s{{end}} no longer offered are not on this page. Usage and billing has them.
+observe_time.html | warning | if .Off | - | The activity source is off now: what is held has no data until it is back.
+observe_time.html | warning | with .Form.Problem | - | {{.}}
+observe_time.html | warning | with .ObserveTime | - | {{.}}
+relogin.html | note | - | - | Sign in again
+relogin.html | note | - | - | Sign in again
+relogin.html | note | - | - | {{template "logo"}}
+relogin.html | warning | - | - | Your OpenShift session could not be used for this portal (it may belong to an earlier installation or have expired).
+signout.html | button | else of if .SignOut.Done | - | post /sign-out: button: Sign out of the portal
+signout.html | field | else of if .SignOut.Done | - | post /sign-out: input name="{{.CSRFField}}" type="hidden" value="{{.CSRF}}"
+signout.html | form | else of if .SignOut.Done | - | post /sign-out
+signout.html | note | else of if .SignOut.Done | - | Sign out
+signout.html | note | if .SignOut.Done | - | Continue
+signout.html | note | if .SignOut.Done | - | On a shared computer, close the browser when you are done.
+signout.html | note | if .SignOut.Done | - | Signed out
+signout.html | note | if .SignOut.Done | - | You are signed out of the portal and are being signed out of the cluster's login; press Continue if nothing happens.
+signout.html | note | if .SignOut.Done | - | {{template "logo"}}

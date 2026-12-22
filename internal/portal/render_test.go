@@ -34,10 +34,15 @@ func TestRenderPagesToDir(t *testing.T) {
 	renderPagesToDir(t, dir)
 }
 
-// renderPagesToDir writes every page the tests know into dir, each in both
-// themes, with the static files beside them; the accessibility check
-// (a11y_test.go) runs over the same files.
+// renderPagesToDir writes every page the tests know into dir; the
+// accessibility check (a11y_test.go) runs over the same files.
 func renderPagesToDir(t *testing.T, dir string) {
+	t.Helper()
+	writePages(t, dir, everyPage(t))
+}
+
+// everyPage renders every page the tests know, by name.
+func everyPage(t *testing.T) map[string]string {
 	t.Helper()
 	s := newWriteServer(t)
 	setLifetimeLimit(s, "40Gi")
@@ -116,7 +121,7 @@ func renderPagesToDir(t *testing.T, dir string) {
 	// The Admin home with one row of each kind, and with none.
 	home := newWriteServer(t)
 	putHomeItems(home)
-	pages["root admin home"] = home.do(http.MethodGet, routeAdminHome, "root").Body.String()
+	pages["root home items"] = home.do(http.MethodGet, routeAdminHome, "root").Body.String()
 	// And with a notice: the count of Lifetime requests cannot be read.
 	blind := newWriteServer(t)
 	blind.failList(&v1alpha1.GPUReservationList{}, errors.New("the API is down"))
@@ -374,7 +379,13 @@ func renderPagesToDir(t *testing.T, dir string) {
 	off := newTestServerPublicURL(t, "")
 	pages["alice writes off /inventory"] = off.do(http.MethodGet, routeInventory, "alice").Body.String()
 	pages["alice writes off refused"] = off.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", ""), true).Body.String()
+	return pages
+}
 
+// writePages writes the pages into dir, each in both themes, with the static
+// files beside them.
+func writePages(t *testing.T, dir string, pages map[string]string) {
+	t.Helper()
 	if err := os.RemoveAll(filepath.Join(dir, "static")); err != nil {
 		t.Fatal(err)
 	}
@@ -388,7 +399,12 @@ func renderPagesToDir(t *testing.T, dir string) {
 	// Each page twice: dark, as served, and light, as the switch leaves it
 	// (the root without pf-v6-theme-dark; portal.js keeps what it finds).
 	light := strings.NewReplacer(`<html lang="en" class="pf-v6-theme-dark">`, `<html lang="en">`)
+	names := map[string]string{}
 	for name, body := range pages {
+		if other, taken := names[file.Replace(name)]; taken {
+			t.Fatalf("the pages %q and %q have one file name", name, other)
+		}
+		names[file.Replace(name)] = name
 		for suffix, html := range map[string]string{"-dark": local.Replace(body), "-light": light.Replace(local.Replace(body))} {
 			path := filepath.Join(dir, file.Replace(name)+suffix+".html")
 			if err := os.WriteFile(path, []byte(html), 0o600); err != nil {

@@ -77,22 +77,28 @@ func checkCIJourneyReport(id string, data []byte, runErr error) error {
 	}
 }
 
-func runCIJourney(t *testing.T, id, url, password string, fixtures map[string]string) error {
-	t.Helper()
-	browser, err := exec.LookPath(os.Getenv("JOURNEYS_BROWSER"))
-	if err != nil {
-		return errors.New("JOURNEYS_BROWSER must point to an executable browser")
+// journeyTools finds the browser, node and the folder that holds Playwright.
+func journeyTools() (browser, node, modules string, err error) {
+	if browser, err = exec.LookPath(os.Getenv("JOURNEYS_BROWSER")); err != nil {
+		return "", "", "", errors.New("JOURNEYS_BROWSER must point to an executable browser")
 	}
-	node, err := exec.LookPath("node")
-	if err != nil {
-		return errors.New("node executable missing")
+	if node, err = exec.LookPath("node"); err != nil {
+		return "", "", "", errors.New("node executable missing")
 	}
-	modules, err := filepath.Abs("../../test/workflows/node_modules")
-	if err != nil {
-		return errors.New("cannot locate workflow modules")
+	if modules, err = filepath.Abs("../../test/workflows/node_modules"); err != nil {
+		return "", "", "", errors.New("cannot locate workflow modules")
 	}
 	if _, err := os.Stat(filepath.Join(modules, "playwright", "package.json")); err != nil {
-		return errors.New("playwright missing from test/workflows/node_modules")
+		return "", "", "", errors.New("playwright missing from test/workflows/node_modules")
+	}
+	return browser, node, modules, nil
+}
+
+func runCIJourney(t *testing.T, id, url, password string, fixtures map[string]string) error {
+	t.Helper()
+	browser, node, modules, err := journeyTools()
+	if err != nil {
+		return err
 	}
 	dir := t.TempDir()
 	file := filepath.Join(dir, "fixtures.json")
