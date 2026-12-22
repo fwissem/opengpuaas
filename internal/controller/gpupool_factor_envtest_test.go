@@ -67,7 +67,7 @@ func billingLevelFactor(t *testing.T, store billing.Store) {
 		LevelFactors: factors(testLevel, "1.5", other, "2")})
 	waitForRecord(t, store, ga, "split at the price", intervals(2, true))
 	nextSecond()
-	labelNamespace(t, ns, map[string]string{testLevelLabel: other})
+	labelNamespace(t, ns, map[string]string{testTeamLabel: ns, testLevelLabel: other})
 	rec := waitForRecord(t, store, ga, "split at the level", intervals(3, true))
 	for i, want := range []string{"none", "1.5", "2"} {
 		got := "none"
