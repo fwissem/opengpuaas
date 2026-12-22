@@ -29,7 +29,7 @@ func TestBillingNotChecked(t *testing.T) {
 	s, mem := newBillingServer(t)
 	s.srv.billing = restoredRecords{mem}
 	admin := s.do("GET", "/admin/usage?month=2026-01", "root").Body.String()
-	if !strings.Contains(admin, "3 bills cannot be checked") || strings.Contains(admin, "more hours than the reservation") {
+	if !strings.Contains(admin, "3 bills cannot be checked") || strings.Contains(admin, "cannot be right") {
 		t.Error("the administrators' report does not say that 3 bills cannot be checked, or sets some aside")
 	}
 	if team := s.do("GET", "/billing?team=team-b", "alice").Body.String(); strings.Contains(team, "cannot be checked") {
@@ -38,6 +38,33 @@ func TestBillingNotChecked(t *testing.T) {
 	csv := s.do("GET", "/api/v1/billing/2026-01/intervals.csv", "root").Body.String()
 	if strings.Count(csv, "not_checked") != 3 || !strings.Contains(csv, "20.000000") {
 		t.Errorf("the export does not mark the 3 charged bills:\n%s", csv)
+	}
+}
+
+// TestBillingHoursMissing: a hold whose end was dated before its start has no
+// hour in the bill, and the report, the files and Past reservations say so.
+func TestBillingHoursMissing(t *testing.T) {
+	t.Parallel()
+	s, mem := newBillingServer(t)
+	half := billing.Weight(500_000)
+	start := time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC)
+	bad := billed("bad1", "team-b", "team-b", 20, start, 0, &half)
+	bad.Created, bad.Written, bad.Intervals[0].WrongEnd = start, start.Add(50*time.Hour), true
+	if _, err := mem.Put(t.Context(), bad); err != nil {
+		t.Fatal(err)
+	}
+	admin := s.do("GET", "/admin/usage?month=2026-01", "root").Body.String()
+	for _, want := range []string{"1 bill has hours that cannot be right.", "res-bad1", "Hours missing", `<td class="num">0.000000</td><td class="num">50.000000</td>`} {
+		if !strings.Contains(admin, want) {
+			t.Errorf("the administrators' report lacks %q", want)
+		}
+	}
+	csv := s.do("GET", "/api/v1/billing/2026-01/intervals.csv", "root").Body.String()
+	if !strings.Contains(csv, "wrong_dates,0.000000,50.000000") {
+		t.Errorf("the export does not mark it:\n%s", csv)
+	}
+	if past := s.do("GET", "/admin/past?month=2026-01", "root").Body.String(); strings.Count(past, "Wrong dates") != 1 {
+		t.Error("Past reservations does not mark it")
 	}
 }
 
@@ -57,7 +84,7 @@ func TestBillingNotCharged(t *testing.T) {
 	inMonth := "648.000000" // 5 to 31 January
 
 	admin := s.do("GET", "/admin/usage", "root").Body.String()
-	for _, want := range []string{"1 bill has more hours than the reservation can have held.", "res-bad1", "Not charged", "Do not add up the possible hours of one reservation",
+	for _, want := range []string{"1 bill has hours that cannot be right.", "res-bad1", "Not charged", "do not add them up", "BillingHoldNotRecorded",
 		`<td class="num">` + inMonth + `</td><td class="num">3.000000</td>`, "12960.000000 GB-hours recorded"} {
 		if !strings.Contains(admin, want) {
 			t.Errorf("the administrators' report lacks %q", want)
@@ -67,7 +94,7 @@ func TestBillingNotCharged(t *testing.T) {
 	if !strings.Contains(team, "An administrator checks this.") || strings.Contains(team, "res-bad1") || !strings.Contains(team, "12960.000000 GB-hours recorded") {
 		t.Error("the team's report does not say what is set aside, or names the reservation")
 	}
-	if other := s.do("GET", "/billing?team=team-c", "alice").Body.String(); strings.Contains(other, "more hours than the reservation") {
+	if other := s.do("GET", "/billing?team=team-c", "alice").Body.String(); strings.Contains(other, "cannot be right") {
 		t.Error("another team's report shows it")
 	}
 

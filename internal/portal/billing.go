@@ -600,6 +600,8 @@ type notChargedView struct {
 	Namespace, Reservation, Team string
 	Start, End                   time.Time // End zero: still open
 	Recorded, Possible           string
+	// Missing: its end is before its start, so its hours are not recorded.
+	Missing bool
 }
 
 func (s *Server) handleBillingPage(w http.ResponseWriter, r *http.Request) {
@@ -755,7 +757,7 @@ func notCharged(rows []billing.Row) []notChargedView {
 	for _, r := range rows {
 		if r.Impossible && len(out) < adminTableCap {
 			out = append(out, notChargedView{Namespace: r.Namespace, Reservation: r.Reservation, Team: r.Team, Start: r.Start, End: r.End,
-				Recorded: hours(r.Recorded), Possible: hours(r.Possible)})
+				Recorded: hours(r.Recorded), Possible: hours(r.Possible), Missing: r.WrongEnd})
 		}
 	}
 	return out

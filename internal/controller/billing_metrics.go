@@ -100,7 +100,7 @@ var (
 		"GPUUsageRecord objects in the application namespace: not ended yet (state=open, the reservation lives) and ended (kept until the retention). Their sum is every record. Counted at most every 30 s.",
 		[]string{"state"}, nil)
 	billingNotChargedDesc = prometheus.NewDesc(metricBillingNotCharged,
-		"Billed intervals of the month with more hours than the reservation can have held, by the API server's clock (the controller's clock was wrong). They are in no other figure and are not charged: an administrator settles them (Usage and billing page). Alert above 0. Month: the current and the previous one (UTC).",
+		"Billed intervals of the month with more hours than the reservation can have held, by the API server's clock, or with an end before their start (the controller's clock was wrong). They are in no other figure and are not charged: an administrator settles them (Usage and billing page). Alert above 0. Month: the current and the previous one (UTC).",
 		[]string{"month"}, nil)
 
 	billingMetrics = &billingCollector{now: time.Now}

@@ -69,6 +69,9 @@ func (e Export) rowCells(r Row) []cell {
 	switch {
 	case r.Impossible:
 		flag, recorded, possible = FlagImpossibleHours, big.NewRat(r.Recorded, 3600), big.NewRat(r.Possible, 3600)
+		if r.WrongEnd {
+			flag = FlagWrongDates
+		}
 	case r.NotChecked:
 		flag = FlagNotChecked
 	}
@@ -107,9 +110,11 @@ func (e Export) rowCells(r Row) []cell {
 }
 
 // The values of the flag column: more hours than the reservation can have
-// held, not charged; hours that nothing can check any more, charged.
+// held, not charged; an end before the start, so that the hours held are
+// missing; hours that nothing can check any more, charged.
 const (
 	FlagImpossibleHours = "impossible_hours"
+	FlagWrongDates      = "wrong_dates"
 	FlagNotChecked      = "not_checked"
 )
 
