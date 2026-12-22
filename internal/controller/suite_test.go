@@ -305,8 +305,8 @@ func startManager(cfg *rest.Config, scheme *runtime.Scheme) (func() error, error
 		PolicyParams:       policyParamsKey,
 		UnschedulableAfter: time.Second,
 		SerializePerPool:   true,
-		// Short, so TestQueueTimeout waits seconds, not five minutes; the
-		// other queue tests hold a pool for well under a second.
+		// Short so TestQueueTimeout waits seconds. The publication test
+		// temporarily restores the production default for its own requests.
 		SerializeTimeout: 2 * time.Second,
 		// The position attribute is set, the preference off: the packing
 		// tests see the two alternatives of before, the position tests turn
