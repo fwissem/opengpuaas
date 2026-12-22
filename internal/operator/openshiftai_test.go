@@ -438,7 +438,7 @@ func TestOpenShiftAINotUsable(t *testing.T) {
 		"no DataScienceCluster":     {all, func(k *aiKube) { k.dsc = nil }, ReasonOpenShiftAINotFound},
 		"neither kind is installed": {kindsServed(profileGVK, dscGVK), nil, ReasonOpenShiftAINotFound},
 		"no hardware profiles":      {kindsServed(notebookGVK, isvcGVK, dscGVK), nil, ReasonOpenShiftAINotFound},
-		"too old":                 {all, func(k *aiKube) { k.dsc = []string{"3.4.2"} }, ReasonOpenShiftAITooOld},
+		"too old":                   {all, func(k *aiKube) { k.dsc = []string{"3.4.2"} }, ReasonOpenShiftAITooOld},
 		"2.x with a high minor":     {all, func(k *aiKube) { k.dsc = []string{"2.25.0"} }, ReasonOpenShiftAITooOld},
 		"a policy has a warning":    {all, func(k *aiKube) { k.warn = "openshift-ai-workbenches" }, ReasonExpressionError},
 	} {

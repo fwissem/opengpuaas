@@ -1262,6 +1262,13 @@ if [ "$openshift_ai" -eq 1 ]; then
     oa_docs bindings "$rendered" | oc apply -f - ||
       { echo "could not apply the policy bindings of the OpenShift AI option: a workload the helper could not complete is not refused. Run again." >&2; exit 1; }
   fi
+  # Last of all what offers the reservations' hardware profiles to users: the
+  # controller's right to write them (decision 102).
+  show "oc kustomize $overlay | <the ClusterRoleBinding opengpuaas-controller-openshift-ai> | oc apply -f -"
+  if [ "$print_only" -eq 0 ]; then
+    oa_docs right "$rendered" | oc apply -f - ||
+      { echo "could not give the controller its right on the hardware profiles, so OpenShift AI does not offer those of the reservations. Run again." >&2; exit 1; }
+  fi
 fi
 
 # ---------------------------------------------------------------- step 8

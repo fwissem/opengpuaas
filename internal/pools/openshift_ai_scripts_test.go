@@ -32,8 +32,8 @@ func optionList(t *testing.T) []string {
 		k, n := regexp.MustCompile(`(?m)^kind: (\S+)`).FindStringSubmatch(doc), regexp.MustCompile(`(?m)^  name: (\S+)`).FindStringSubmatch(doc)
 		objs = append(objs, strings.ToLower(k[1])+"/"+n[1])
 	}
-	if len(objs) != 15 {
-		t.Fatalf("the component renders %d objects, want 15: %v", len(objs), objs)
+	if len(objs) != 19 {
+		t.Fatalf("the component renders %d objects, want 19: %v", len(objs), objs)
 	}
 	return objs
 }
@@ -114,9 +114,12 @@ func TestPreflightOpenShiftAI(t *testing.T) {
 		"2.25":                   {"openshift-ai", both, "2.25.0", []string{old + "2.25.0"}, ""},
 		"no OpenShift AI":        {"openshift-ai", "", "", []string{missing}, ""},
 		"no version":             {"openshift-ai", both, "", []string{unread}, ""},
-		"renamed, not replaced":  {"openshift-ai-renamed", both, "3.6.0", []string{wrong, "gpu-x", "example.com/squad"}, ""},
-		"without its webhook":    {"openshift-ai-partial", both, "3.6.0", []string{"FAIL  OpenShift AI option: the overlay has only a part", "MutatingWebhookConfiguration/opengpuaas-openshift-ai"}, ""},
-		"without the option":     {"", both, "3.6.0", nil, ""},
+		"renamed, not replaced": {"openshift-ai-renamed", both, "3.6.0", []string{
+			wrong, "gpu-x", "example.com/squad", "the right on the hardware profiles to a controller in the namespace opengpuaas",
+			"judges the hardware profiles of system:serviceaccount:opengpuaas:", "make hardware profiles by the label opengpuaas.io/team",
+		}, ""},
+		"without its webhook": {"openshift-ai-partial", both, "3.6.0", []string{"FAIL  OpenShift AI option: the overlay has only a part", "MutatingWebhookConfiguration/opengpuaas-openshift-ai"}, ""},
+		"without the option":  {"", both, "3.6.0", nil, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
