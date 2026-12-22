@@ -206,6 +206,21 @@ func TestScriptsRemoveOnlyOurs(t *testing.T) {
 	stops("a binding for a group too", "ClusterRoleBinding/opengpuaas-openshift-ai (opengpuaas (Group))")
 	grant.Subjects[1] = rbacv1.Subject{Kind: "ServiceAccount", Name: "second", Namespace: "opengpuaas"}
 	update(grant)
+	// A binding that binds another policy than its own, and one of ours whose
+	// labels somebody took off: our policy would go from under it.
+	binding := &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}
+	if err := kube.Get(ctx, client.ObjectKey{Name: "openshift-ai-workbenches"}, binding); err != nil {
+		t.Fatal(err)
+	}
+	labels := binding.Labels
+	binding.Spec.PolicyName = "somebody-elses"
+	update(binding)
+	stops("a binding of another policy", "ValidatingAdmissionPolicyBinding/openshift-ai-workbenches ((another-policy))")
+	binding.Spec.PolicyName, binding.Labels = binding.Name, nil
+	update(binding)
+	stops("a binding without our labels", "ValidatingAdmissionPolicyBinding/openshift-ai-workbenches binds the role, or the policy")
+	binding.Labels = labels
+	update(binding)
 
 	out := remove("opengpuaas")
 	if got := <-during; got != "webhook <nil>, status <nil>" {
@@ -220,8 +235,8 @@ func TestScriptsRemoveOnlyOurs(t *testing.T) {
 	if !strings.Contains(out, "Service/opengpuaas-openshift-ai has a name of the OpenShift AI option but not its labels") {
 		t.Errorf("the Service that stays is not named:\n%s", out)
 	}
-	webhook, right, binding := strings.Index(out, "delete MutatingWebhookConfiguration/"), strings.Index(out, "delete ClusterRoleBinding/opengpuaas-controller-openshift-ai"), strings.Index(out, "delete ValidatingAdmissionPolicyBinding/")
-	if webhook < 0 || right < webhook || binding < right {
+	webhook, right, bindings := strings.Index(out, "delete MutatingWebhookConfiguration/"), strings.Index(out, "delete ClusterRoleBinding/opengpuaas-controller-openshift-ai"), strings.Index(out, "delete ValidatingAdmissionPolicyBinding/")
+	if webhook < 0 || right < webhook || bindings < right {
 		t.Errorf("want the webhook configuration, the controller's right, then the policies' bindings:\n%s", out)
 	}
 	if err := kube.Delete(ctx, objs[indexOf(objs, "Service")].DeepCopy()); err != nil {
