@@ -261,7 +261,7 @@ func TestHandlerBadRequests(t *testing.T) {
 	if rec := h.post(t, "{"); rec.Code != http.StatusBadRequest {
 		t.Errorf("no JSON: status %d, want 400", rec.Code)
 	}
-	if rec := h.post(t, `"`+strings.Repeat("x", maxBody)+`"`); rec.Code != http.StatusRequestEntityTooLarge {
+	if rec := h.post(t, `{"request":{"namespace":"a","x":"`+strings.Repeat("x", maxBody)+`"}}`); rec.Code != http.StatusRequestEntityTooLarge {
 		t.Errorf("a body over the limit: status %d, want 413", rec.Code)
 	}
 	rec := httptest.NewRecorder()
@@ -282,7 +282,7 @@ func TestHandlerBusy(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	rec := httptest.NewRecorder()
-	h.handler.ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodPost, Path, strings.NewReader("{}")))
+	h.handler.ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodPost, Path, strings.NewReader(`{"request":{"namespace":"a"}}`)))
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Errorf("status %d, want 503", rec.Code)
 	}
