@@ -8,9 +8,11 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -61,7 +63,14 @@ func TestOpenShiftAIProfilesGoFirst(t *testing.T) {
 				t.Errorf("%s, %s: %d objects, want %d; profiles on %v", name, when, n, optionObjects, k.profilesOn())
 			}
 		}
-		waits("the controller may not have read the switch yet", ReasonDisablingProfiles, "")
+		// Nobody asks whether a profile is offered before none can be any more:
+		// no reservation names one here, and still nothing goes.
+		k.behind = 2
+		waits("the API server does not know the closed fence yet", ReasonDisablingProfiles, "does not refuse new offers")
+		waits("nor now", ReasonDisablingProfiles, "does not refuse new offers")
+		k.unasked = apierrors.NewForbidden(schema.GroupResource{Resource: "hardwareprofiles"}, "opengpuaas-switch-probe", errors.New("no right"))
+		waits("another refusal proves nothing", "RemoveFailed", "no right")
+		k.unasked = nil
 		k.named = 2
 		waits("two profiles", ReasonDisablingProfiles, "2 ")
 		waits("still two profiles", ReasonDisablingProfiles, "2 ")
@@ -73,14 +82,21 @@ func TestOpenShiftAIProfilesGoFirst(t *testing.T) {
 		}
 	}
 
-	// On again before the last profile went: nothing was removed, all is on.
+	// On again before the last profile went: nothing was removed, all is on,
+	// and the fence is open again.
 	k := newAIKube()
 	r, cr := aiReconciler(k, all), readyCR()
 	onePass(r, cr, true)
 	k.named = 1
 	onePass(r, cr, false)
+	if err := k.TryCreate(context.Background(), hwprofile.Probe()); err == nil {
+		t.Error("the fence was not closed")
+	}
 	if _, c := onePass(r, cr, true); c.Status != metav1.ConditionTrue || !k.profilesOn() {
 		t.Errorf("on again: %+v, profiles on %v", c, k.profilesOn())
+	}
+	if err := k.TryCreate(context.Background(), hwprofile.Probe()); err != nil {
+		t.Errorf("on again, and the fence is closed: %v", err)
 	}
 
 	// A policy in force that no longer fits.
@@ -100,6 +116,30 @@ func TestOpenShiftAIProfilesGoFirst(t *testing.T) {
 	k.named = 0
 	if _, c := onePass(r, cr, true); c.Reason != ReasonExpressionError || len(k.optional()) > 0 {
 		t.Errorf("a policy that does not fit, no profile left: %+v, %v", c, k.optional())
+	}
+
+	// A profile that another API server let through turns up during the
+	// removal: the controller keeps its right, and takes it back.
+	k = newAIKube()
+	r, cr = aiReconciler(k, all), readyCR()
+	onePass(r, cr, true)
+	k.late = 1
+	for range 2 {
+		if _, c := onePass(r, cr, false); c.Reason != ReasonDisablingProfiles || !strings.HasPrefix(c.Message, "the option is off; 1 ") {
+			t.Errorf("a profile that turned up: %+v", c)
+		}
+		if left := k.optional(); !slices.Equal(left, want) {
+			t.Errorf("a profile that turned up: left %v, want the controller's right and its fence", left)
+		}
+	}
+	k.named = 0
+	if _, c := onePass(r, cr, false); c.Reason != "" || len(k.optional()) > 0 {
+		t.Errorf("once it is disabled: %+v, %v", c, k.optional())
+	}
+	// The right went before the fence that narrows it.
+	right, fence := slices.Index(k.order, "-ClusterRoleBinding/"+profileRole), slices.Index(k.order, "-ValidatingAdmissionPolicyBinding/"+profileFence)
+	if right < 0 || fence < right {
+		t.Errorf("the order of the removal: %v", k.order)
 	}
 }
 

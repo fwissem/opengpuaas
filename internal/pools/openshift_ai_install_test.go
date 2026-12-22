@@ -14,6 +14,7 @@ const (
 	optionPolicy  = "ValidatingAdmissionPolicy/openshift-ai-workbenches"
 	optionGrant   = "ClusterRoleBinding/opengpuaas-openshift-ai"
 	optionRight   = "ClusterRoleBinding/opengpuaas-controller-openshift-ai"
+	optionFence   = "ValidatingAdmissionPolicy/controller-restrictions-profiles"
 )
 
 // optionStub is a cluster that holds $STUB_LIVE of the option, where the
@@ -21,12 +22,24 @@ const (
 // $STUB_ROLLOUT; the service CA's certificate is there as $STUB_CA says; the
 // Route is admitted. What is applied is recorded, with a mark at the helper's
 // rollout and at the certificate. Once the profiles are switched off, the
-// reservations name theirs for $STUB_OFFERED more questions.
+// reservations name theirs for $STUB_OFFERED more questions. Once the policy is
+// closed the API server refuses an offer after $STUB_BEHIND more questions.
+// $STUB_LOST are the profiles offered that no reservation names; with
+// $STUB_LATE one is named once the webhook is deleted.
 const optionStub = `case "$*" in
 *" patch configmap opengpuaas-policy-params "*'"openShiftAIProfiles":"false"'*) [ "$STUB_FAIL" = switch ] && exit 1; echo off > "$STUB_DIR/off" ;;
+"patch validatingadmissionpolicy controller-restrictions-profiles "*'"mayOffer"'*) [ "$STUB_FAIL" = close ] && exit 1; echo x > "$STUB_DIR/closed" ;;
+*" create --dry-run=server -f -")
+  cat > /dev/null
+  [ -f "$STUB_DIR/closed" ] || exit 0
+  echo x >> "$STUB_DIR/probed"
+  [ "$(wc -l < "$STUB_DIR/probed")" -gt "${STUB_BEHIND:-0}" ] || exit 0
+  echo 'Error from server (Forbidden): the hardware profiles of reservations are switched off: none may be offered' >&2; exit 1 ;;
+"get hardwareprofiles.infrastructure.opendatahub.io -A "*) printf '%s' "${STUB_LOST:-}" ;;
 "get gpureservations.opengpuaas.io -A -o go-template="*openshiftAIProfile*)
   [ -f "$STUB_DIR/off" ] || { echo gpur-a; exit 0; }
   [ "$STUB_FAIL" = reservations ] && exit 1
+  [ -z "${STUB_LATE:-}" ] || [ ! -f "$STUB_DIR/unhooked" ] || { echo gpur-late; exit 0; }
   echo x >> "$STUB_DIR/asked"
   [ "$(wc -l < "$STUB_DIR/asked")" -gt "${STUB_OFFERED:-0}" ] || printf 'gpur-a\ngpur-b\n' ;;
 "get customresourcedefinition "*) echo 'Error from server (NotFound): not found' >&2; exit 1 ;;
@@ -38,6 +51,7 @@ const optionStub = `case "$*" in
   esac ;;
 *" get "*"-o go-template="*"part-of"*) printf '%s' "$STUB_LIVE" ;;
 *" delete $STUB_FAIL "*) echo 'Error from server (InternalError)' >&2; exit 1 ;;
+*" delete MutatingWebhookConfiguration/"*) echo x > "$STUB_DIR/unhooked" ;;
 "apply -f -") { echo "=== apply"; cat; } >> "$STUB_DIR/applied" ;;
 "get validatingadmissionpolicy "*) echo '1|1|{}' ;;
 *" rollout status deployment/opengpuaas-openshift-ai "*) echo "=== rollout" >> "$STUB_DIR/applied"; exit "${STUB_ROLLOUT:-0}" ;;
@@ -74,6 +88,9 @@ func TestUninstallRemovesOpenShiftAI(t *testing.T) {
 	}
 	installed := ours(optionPolicy, "") + ours(optionGrant, "opengpuaas") + ours(optionRight, "opengpuaas") + ours(optionBinding, "") + ours(optionHook, "opengpuaas")
 	all := []string{optionHook, optionGrant, optionRight, optionBinding, optionPolicy}
+	// With the policy that narrows the controller's right, which the removal
+	// closes first.
+	fenced, allFenced := installed+ours(optionFence, ""), append(slices.Clone(all), optionFence)
 	list := optionList(t)
 	for name, c := range map[string]struct {
 		overlay, live, fail string
@@ -147,11 +164,20 @@ func TestUninstallRemovesOpenShiftAI(t *testing.T) {
 		"profiles for good":       {exampleOverlay(t), installed, "none", nil, true, "2 hardware profile(s) of reservations are still offered"},
 		"the switch is refused":   {exampleOverlay(t), installed, "switch", nil, true, "could not switch the hardware profiles off"},
 		"the reservations unread": {exampleOverlay(t), installed, "reservations", nil, true, "could not read the reservations"},
+		// Nobody asks for profiles before the API server refuses a new one.
+		"the API server learns late":      {exampleOverlay(t), fenced, "none", allFenced, false, ""},
+		"the API server never refuses":    {exampleOverlay(t), fenced, "none", nil, true, "does not refuse new offers of hardware profiles yet"},
+		"the policy does not close":       {exampleOverlay(t), fenced, "close", nil, true, "could not close the policy"},
+		"a profile that nobody names":     {exampleOverlay(t), fenced, "none", nil, true, "no reservation names any more (team-a/gpur-x)"},
+		"a profile turns up, then no end": {exampleOverlay(t), fenced, "none", []string{optionHook}, true, "only the webhook configuration was removed"},
 		"no right, no profile": {exampleOverlay(t), strings.Replace(installed, ours(optionRight, "opengpuaas"), "", 1), "switch",
 			[]string{optionHook, optionGrant, optionBinding, optionPolicy}, false, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("STUB_OFFERED", map[string]string{"profiles for a while": "3", "profiles for good": "1000"}[name])
+			t.Setenv("STUB_BEHIND", map[string]string{"the API server learns late": "3", "the API server never refuses": "1000"}[name])
+			t.Setenv("STUB_LOST", map[string]string{"a profile that nobody names": "team-a/gpur-x\n"}[name])
+			t.Setenv("STUB_LATE", map[string]string{"a profile turns up, then no end": "yes"}[name])
 			t.Setenv("STUB_LIVE", c.live)
 			t.Setenv("STUB_FAIL", c.fail)
 			out, failed, log := runScript(t, "uninstall.sh", optionStub, "--yes", c.overlay)

@@ -18,6 +18,11 @@ oc() {
   case "$*" in
   "kustomize "*) kubectl kustomize "$2" ;;
   *" get servicemonitors.monitoring.coreos.com "*) grep '^ServiceMonitor/' "$cell.live" || true ;;
+  *" patch configmap opengpuaas-policy-params "*) # gone with the namespace
+    case "$cell" in *-true) echo 'Error from server (NotFound): configmaps "opengpuaas-policy-params" not found' >&2; return 1 ;; esac ;;
+  "patch validatingadmissionpolicy controller-restrictions-profiles "*) ;;
+  "-n default create --dry-run=server -f -") echo 'the hardware profiles of reservations are switched off: none may be offered' >&2; return 1 ;;
+  "get gpureservations.opengpuaas.io -A "* | "get hardwareprofiles.infrastructure.opendatahub.io -A "*) ;;
   *" get "*) grep -v '^ServiceMonitor/' "$cell.live" || true ;;
   *" delete "*) echo "$4" >> "$cell.deleted" ;;
   *) echo "unexpected: $*" >&2; return 1 ;;

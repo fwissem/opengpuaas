@@ -2,6 +2,7 @@ package operatorenvtest
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -17,9 +18,11 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/hwprofile"
 	"github.com/fwissem/opengpuaas/internal/operator"
 )
 
@@ -272,7 +275,147 @@ func testOpenShiftAI(t *testing.T) {
 	}
 	ready("with the option off again")
 
+	testLateWriter(t, tenant.Name)
+
 	installOption(t)
+}
+
+// scanKube calls late once, right after a list of the reservations.
+type scanKube struct {
+	operator.Kube
+	late func()
+}
+
+func (k *scanKube) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	err := k.Kube.List(ctx, list, opts...)
+	if _, ok := list.(*v1alpha1.GPUReservationList); ok && k.late != nil {
+		late := k.late
+		k.late = nil
+		late()
+	}
+	return err
+}
+
+// testLateWriter: the option goes off while a controller that has not read the
+// new setting makes a reservation's profile, with the controller's own code
+// and identity, in the moment that hurts: right after the operator looked for
+// profiles and found none. However it ends, no profile is offered once the
+// helper is gone. The second case is a write of before that arrived late,
+// which no reservation names.
+func testLateWriter(t *testing.T, namespace string) {
+	cfg := rest.CopyConfig(restCfg)
+	cfg.Impersonate = rest.ImpersonationConfig{UserName: "system:serviceaccount:" + appNS + ":opengpuaas-controller",
+		Groups: []string{"system:serviceaccounts", "system:serviceaccounts:" + appNS, "system:authenticated"}}
+	controller, err := client.New(cfg, client.Options{Scheme: admin.Scheme()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	size := resource.MustParse("10Gi")
+	reserved := func(name string) *v1alpha1.GPUReservation {
+		t.Helper()
+		r := &v1alpha1.GPUReservation{
+			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
+			Spec:       v1alpha1.GPUReservationSpec{Pool: poolA, Memory: &size, Duration: &metav1.Duration{Duration: time.Hour}, OpenShiftAI: true},
+		}
+		if err := admin.Create(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+		r.Status.Phase, r.Status.ClaimName = v1alpha1.PhaseReserved, "gpur-"+name
+		if err := admin.Status().Update(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	yes, no := true, false
+	keep := func(r *v1alpha1.GPUReservation, on bool) error { // one pass of the controller, its status stored
+		_, err := hwprofile.Keep(ctx, controller, r, r.Status.OpenShiftAIProfile, hwprofile.Offer{On: on, PoolOpen: &yes, Kueue: &no}, nil)
+		return errors.Join(err, admin.Status().Update(ctx, r))
+	}
+	offered := func(r *v1alpha1.GPUReservation) bool {
+		t.Helper()
+		u := unstr("infrastructure.opendatahub.io/v1", "HardwareProfile")
+		return exists(t, u, client.ObjectKey{Namespace: namespace, Name: r.Status.ClaimName}) && u.GetAnnotations()[hwprofile.DisabledAnnotation] != "true"
+	}
+	// off turns the option off and reconciles until it is gone, with what else
+	// happens after each pass; at no moment is a profile offered without help.
+	off := func(what string, r *v1alpha1.GPUReservation, after func()) {
+		t.Helper()
+		setOption(t, false)
+		for range 200 {
+			helped := exists(t, &admissionregistrationv1.MutatingWebhookConfiguration{}, client.ObjectKey{Name: operator.OpenShiftAIName})
+			if offered(r) && !helped {
+				t.Fatalf("%s: OpenShift AI offers %s, and no helper attaches its GPU", what, r.Status.ClaimName)
+			}
+			if condition(t, operator.ConditionFor(operator.PartOpenShiftAI)) == nil {
+				if got := optionObjects(t); len(got) > 0 {
+					t.Errorf("%s: left %v", what, got)
+				}
+				return
+			}
+			after()
+			time.Sleep(50 * time.Millisecond)
+			reconcile(t)
+		}
+		t.Fatalf("%s: the option never went: %+v", what, condition(t, operator.ConditionFor(operator.PartOpenShiftAI)))
+	}
+	kube := rec.Kube
+	defer func() { rec.Kube = kube }()
+
+	installOption(t)
+	late := reserved("late")
+	wrote := false
+	rec.Kube = &scanKube{Kube: kube, late: func() {
+		wrote = true
+		first := keep(late, true) // the name goes into the status
+		t.Logf("the late writer: %v, %v", first, keep(late, true))
+	}}
+	off("written after the scan", late, func() {
+		if wrote { // by now it has read the setting
+			_ = keep(late, false)
+		}
+	})
+	if !wrote {
+		t.Error("the late writer never wrote")
+	}
+	rec.Kube = kube
+	if err := admin.Delete(ctx, late); err != nil {
+		t.Fatal(err)
+	}
+
+	installOption(t)
+	lost := reserved("lost")
+	for range 2 {
+		if err := keep(lost, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lost.Status.OpenShiftAIProfile = ""
+	if err := admin.Status().Update(ctx, lost); err != nil {
+		t.Fatal(err)
+	}
+	passes := 0
+	off("offered, and no reservation names it", lost, func() {
+		c := condition(t, operator.ConditionFor(operator.PartOpenShiftAI))
+		if passes++; passes < 20 || !offered(lost) {
+			return
+		}
+		if c.Reason != operator.ReasonDisablingProfiles || !strings.Contains(c.Message, namespace+"/gpur-lost") {
+			t.Errorf("a profile that nobody names: %+v", c)
+		}
+		u := unstr("infrastructure.opendatahub.io/v1", "HardwareProfile")
+		if err := admin.Get(ctx, client.ObjectKey{Namespace: namespace, Name: "gpur-lost"}, u); err != nil {
+			t.Fatal(err)
+		}
+		a := u.GetAnnotations()
+		a[hwprofile.DisabledAnnotation] = "true"
+		u.SetAnnotations(a)
+		if err := admin.Update(ctx, u); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if err := admin.Delete(ctx, lost); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // testPolicyChangeHasNoGap: while the operator replaces the policies of an

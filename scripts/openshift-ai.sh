@@ -156,28 +156,77 @@ oa_judge() {
     }'
 }
 
-# oa_withdraw NAMESPACE: switch the reservations' hardware profiles off and
-# wait until the controller has disabled the last one: a profile that
-# OpenShift AI still offers once the helper is gone starts workloads without a
-# GPU, in silence. A reservation names its profile in its status until it is
-# disabled. Up to two minutes; then nothing may be removed.
+# oa_withdraw NAMESPACE: take the reservations' hardware profiles out of
+# OpenShift AI: one that it still offers once the helper is gone starts
+# workloads without a GPU, in silence. The controller is told by the switch,
+# but may not have read it yet, and an old one may still run: so the policy
+# that narrows its right is closed too (mayOffer, the variable of index 3), and
+# oa_none_offered asks until the API server refuses an offer.
 oa_withdraw() {
   printf '+ oc -n %s patch configmap opengpuaas-policy-params --type merge -p {"data":{"openShiftAIProfiles":"false"}}\n' "$1"
-  oc -n "$1" patch configmap opengpuaas-policy-params --type merge -p '{"data":{"openShiftAIProfiles":"false"}}' </dev/null ||
-    { echo "could not switch the hardware profiles off" >&2; return 1; }
+  if ! oa_answer="$(oc -n "$1" patch configmap opengpuaas-policy-params --type merge -p '{"data":{"openShiftAIProfiles":"false"}}' 2>&1 </dev/null)"; then
+    case "$oa_answer" in
+      *"(NotFound)"*) ;; # it went with the namespace, and the controller too
+      *) echo "could not switch the hardware profiles off: $oa_answer" >&2; return 1 ;;
+    esac
+  fi
+  if [ "$oa_fenced" = yes ]; then
+    oa_close='[{"op":"test","path":"/spec/variables/3/name","value":"mayOffer"},{"op":"replace","path":"/spec/variables/3/expression","value":"false"}]'
+    printf '+ oc patch validatingadmissionpolicy controller-restrictions-profiles --type json -p %s\n' "$oa_close"
+    oc patch validatingadmissionpolicy controller-restrictions-profiles --type json -p "$oa_close" </dev/null ||
+      { echo "could not close the policy controller-restrictions-profiles, so the controller could still offer a hardware profile: run install.sh with the overlay that has the option, then this again" >&2; return 1; }
+  fi
+  oa_none_offered "$1"
+}
+
+# oa_offers NAMESPACE: what still speaks against "OpenShift AI offers no
+# hardware profile of a reservation, and none can be offered", into oa_left;
+# empty when it holds. First whether the API server refuses an offer already,
+# by a dry run of the profile that the policy knows by its name; whatever is
+# offered was then written before, and the look at the reservations, which name
+# their profile until it is disabled, and at the profiles finds it.
+oa_offers() {
+  oa_left=""
+  if [ "$oa_fenced" = yes ]; then
+    if oa_answer="$(printf '%s' '{"apiVersion":"infrastructure.opendatahub.io/v1","kind":"HardwareProfile","metadata":{"name":"opengpuaas-switch-probe"},"spec":{"identifiers":[{"displayName":"CPU","identifier":"cpu","resourceType":"CPU","minCount":1,"defaultCount":1}]}}' |
+      oc -n default create --dry-run=server -f - 2>&1)"; then
+      oa_left="the API server does not refuse new offers of hardware profiles yet"
+      return 0
+    fi
+    case "$oa_answer" in
+      *"are switched off: none may be offered"*) ;;
+      *"no matches for kind"*) ;; # OpenShift AI is gone, and every profile with it
+      *) echo "could not ask whether a hardware profile can still be offered: $oa_answer" >&2; return 1 ;;
+    esac
+  fi
+  # shellcheck disable=SC2016 # a Go template, no shell variable
+  oa_named="$(oc get gpureservations.opengpuaas.io -A -o go-template='{{range .items}}{{with .status}}{{with .openshiftAIProfile}}{{.}}{{"\n"}}{{end}}{{end}}{{end}}' </dev/null)" ||
+    { echo "could not read the reservations" >&2; return 1; }
+  if [ -n "$oa_named" ]; then
+    oa_left="$(printf '%s\n' "$oa_named" | grep -c .) hardware profile(s) of reservations are still offered: the controller disables them, so check that it runs (oc -n $1 logs deployment/opengpuaas-controller; the condition OpenShiftAIReady of the reservations)"
+    return 0
+  fi
+  # shellcheck disable=SC2016 # a Go template, no shell variable
+  if ! oa_lost="$(oc get hardwareprofiles.infrastructure.opendatahub.io -A -l app.kubernetes.io/part-of=opengpuaas -o go-template='{{range .items}}{{$off := ""}}{{with .metadata.annotations}}{{with index . "opendatahub.io/disabled"}}{{$off = .}}{{end}}{{end}}{{if ne $off "true"}}{{.metadata.namespace}}/{{.metadata.name}}{{"\n"}}{{end}}{{end}}' 2>&1 </dev/null)"; then
+    case "$oa_lost" in
+      *"have a resource type"* | *"could not find the requested resource"*) oa_lost="" ;; # the kind is gone
+      *) echo "could not read the hardware profiles: $oa_lost" >&2; return 1 ;;
+    esac
+  fi
+  [ -z "$oa_lost" ] || oa_left="OpenShift AI offers hardware profiles that no reservation names any more ($(printf '%s\n' "$oa_lost" | tr -d '\r' | tr '\n' ' ' | sed 's/ $//')): set the annotation opendatahub.io/disabled=\"true\" on them"
+}
+
+# oa_none_offered NAMESPACE: wait until oa_offers finds nothing, up to two
+# minutes; then nothing more may be removed.
+oa_none_offered() {
   echo "Waiting until OpenShift AI offers no hardware profile of a reservation any more, up to 2 minutes."
   oa_i=0
   while :; do
-    sleep 5 # first of all: the controller reads the switch
-    # shellcheck disable=SC2016 # a Go template, no shell variable
-    oa_offered="$(oc get gpureservations.opengpuaas.io -A -o go-template='{{range .items}}{{with .status}}{{with .openshiftAIProfile}}{{.}}{{"\n"}}{{end}}{{end}}{{end}}' </dev/null)" ||
-      { echo "could not read the reservations" >&2; return 1; }
-    [ -n "$oa_offered" ] || return 0
+    oa_offers "$1" || return 1
+    [ -n "$oa_left" ] || return 0
     oa_i=$((oa_i + 1))
-    if [ "$oa_i" -ge 24 ]; then
-      echo "$(printf '%s\n' "$oa_offered" | grep -c .) hardware profile(s) of reservations are still offered: the controller disables them, so check that it runs (oc -n $1 logs deployment/opengpuaas-controller; the condition OpenShiftAIReady of the reservations), then run this again" >&2
-      return 1
-    fi
+    [ "$oa_i" -lt 24 ] || { echo "$oa_left, then run this again" >&2; return 1; }
+    sleep 5
   done
 }
 
@@ -245,16 +294,25 @@ EOO
 # then four steps, each only once the one before is done: the webhook
 # configuration, the bindings of the rights, those of the policies, the rest,
 # so that no policy asks for what no helper does and no right outlives the
-# policy that narrows it. The labels are read once, just before; the deletion
-# is by name.
+# policy that narrows it. Between the first two it looks for profiles again:
+# an API server of several may have learned of the closed policy later than the
+# one that was asked, and with its right the controller still takes back what
+# that one let through. The labels are read once, just before; the deletion is
+# by name.
 oa_remove() {
   oa_find "$1" || return 1
   # Without its right the controller offers no profile (a removal that stopped
-  # half way has withdrawn them).
-  case " $oa_ours " in *" $oa_right "*)
-    oa_withdraw "$oa_ns" || { echo "nothing of the OpenShift AI option was removed" >&2; return 1; } ;;
-  esac
+  # half way has withdrawn them). A policy that is not ours any more is not
+  # ours to close: then the look alone decides.
+  oa_controller=no oa_fenced=no
+  case " $oa_ours " in *" $oa_right "*) oa_controller=yes ;; esac
+  case " $oa_ours " in *" ValidatingAdmissionPolicy/controller-restrictions-profiles "*) oa_fenced=yes ;; esac
+  [ "$oa_controller" = no ] || oa_withdraw "$oa_ns" ||
+    { echo "nothing of the OpenShift AI option was removed" >&2; return 1; }
   for oa_step in MutatingWebhookConfiguration ClusterRoleBinding ValidatingAdmissionPolicyBinding ""; do
+    if [ "$oa_step" = ClusterRoleBinding ] && [ "$oa_controller" = yes ]; then
+      oa_none_offered "$oa_ns" || { echo "of the OpenShift AI option only the webhook configuration was removed" >&2; return 1; }
+    fi
     for oa_o in $oa_ours; do
       case "$oa_o" in
         MutatingWebhookConfiguration/* | ClusterRoleBinding/* | ValidatingAdmissionPolicyBinding/*) [ "${oa_o%%/*}" = "$oa_step" ] || continue ;;

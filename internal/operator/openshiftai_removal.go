@@ -13,6 +13,9 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/hwprofile"
 )
 
 // The removal of the OpenShift AI option asks one question of every object
@@ -178,9 +181,12 @@ func (r *Reconciler) judgeOption(ctx context.Context, objs []*unstructured.Unstr
 // (WebhookRestriction); the helper's certificate Secret goes with its
 // Service, its owner.
 //
-// The hardware profiles go first: while OpenShift AI still offers one, offered
-// says so and nothing is deleted. anyway deletes the rest all the same, but
-// for the controller's right and its fence, which take the profiles back.
+// The hardware profiles go first: while OpenShift AI offers one, or may be
+// told to, offered says so and nothing is deleted. anyway deletes the rest all
+// the same, but for the controller's right and its fence, which take the
+// profiles back. These two go last in any case, after a second look: an API
+// server of several may have learned of the closed fence later than the one
+// that was asked, and what it let through is then still taken back.
 func (r *Reconciler) removeOpenShiftAI(ctx context.Context, s Settings, anyway bool) (held, offered string, err error) {
 	objs, err := openShiftAIObjects(s)
 	if err != nil {
@@ -193,11 +199,15 @@ func (r *Reconciler) removeOpenShiftAI(ctx context.Context, s Settings, anyway b
 	if len(found.hold) > 0 {
 		return strings.Join(found.hold, "; ") + objectsLeft, "", nil
 	}
-	if offered, err = r.withdrawProfiles(ctx, s); err != nil || (offered != "" && !anyway) {
+	if offered, err = r.withdrawProfiles(ctx, s, objs, found); err != nil || (offered != "" && !anyway) {
 		return "", offered, err
 	}
-	if offered != "" {
-		found.remove = slices.DeleteFunc(found.remove, ofProfiles)
+	// Again: the fence is not the object that was judged any more.
+	if found, err = r.judgeOption(ctx, objs, s.Namespace); err != nil {
+		return "", "", err
+	}
+	if len(found.hold) > 0 {
+		return strings.Join(found.hold, "; ") + objectsLeft, "", nil
 	}
 	for _, why := range found.leave {
 		ctrl.LoggerFrom(ctx).Info("the OpenShift AI option is removed; left in place: " + why)
@@ -210,7 +220,125 @@ func (r *Reconciler) removeOpenShiftAI(ctx context.Context, s Settings, anyway b
 		return slices.Index(kinds, "Namespace") // the uninstall removes it with the namespace
 	}
 	slices.SortStableFunc(found.remove, func(a, b *unstructured.Unstructured) int { return cmp.Compare(place(a), place(b)) })
-	return "", offered, r.deleteLive(ctx, found.remove)
+	var last []*unstructured.Unstructured
+	for _, u := range found.remove {
+		if ofProfiles(u) {
+			last = append(last, u)
+		}
+	}
+	if err := r.deleteLive(ctx, slices.DeleteFunc(found.remove, ofProfiles)); err != nil {
+		return "", "", err
+	}
+	if offered == "" {
+		offered, err = r.offeredProfiles(ctx)
+	}
+	if err != nil || offered != "" {
+		return "", offered, err
+	}
+	return "", "", r.deleteLive(ctx, last)
+}
+
+// withdrawProfiles takes the hardware profiles out of OpenShift AI, and says
+// what is left to wait for; "" when none is offered and none can be. The
+// controller is told by the switch, but may not have read it yet, and an old
+// one may still run: so the fence of its right is closed too, and the API
+// server asked, by a dry run, until it refuses an offer. Whatever is offered
+// was then written before, and a look at the reservations finds it.
+func (r *Reconciler) withdrawProfiles(ctx context.Context, s Settings, objs []*unstructured.Unstructured, found optionRemoval) (string, error) {
+	if err := r.switchProfiles(ctx, s, false); err != nil {
+		return "", fmt.Errorf("switch the hardware profiles off: %w", err)
+	}
+	fence := slices.DeleteFunc(slices.Clone(objs), func(u *unstructured.Unstructured) bool { return u.GetName() != profileFence })
+	foreign, err := r.foreignObjects(ctx, fence)
+	if err != nil {
+		return "", err
+	}
+	// Without its right the controller offers nothing. A fence that is not
+	// ours any more is not ours to close: then the look alone decides.
+	if len(foreign) == 0 && slices.ContainsFunc(found.remove, func(u *unstructured.Unstructured) bool {
+		return u.GetKind() == "ClusterRoleBinding" && u.GetName() == profileRole
+	}) {
+		if err := r.closeFence(ctx, fence); err != nil {
+			return "", err
+		}
+		switch err := r.Kube.TryCreate(ctx, hwprofile.Probe()); {
+		case apierrors.IsForbidden(err) && strings.Contains(err.Error(), hwprofile.OffRefusal):
+		case apierrors.IsNotFound(err) || meta.IsNoMatchError(err): // the kind is gone, and every profile with it
+		case err != nil:
+			return "", fmt.Errorf("ask whether a hardware profile can still be offered: %w", err)
+		default:
+			return "the API server does not refuse new offers of hardware profiles yet", nil
+		}
+	}
+	return r.offeredProfiles(ctx)
+}
+
+// closeFence writes the fence of the controller's right so that it admits no
+// offer of a profile, and puts it back when somebody deleted it. An install
+// opens it again: its text is then another one than the rendered.
+func (r *Reconciler) closeFence(ctx context.Context, fence []*unstructured.Unstructured) error {
+	for _, u := range fence {
+		if u.GetKind() == "ValidatingAdmissionPolicy" {
+			u = u.DeepCopy()
+			vars, _, _ := unstructured.NestedSlice(u.Object, "spec", "variables")
+			i := slices.IndexFunc(vars, func(v any) bool { return v.(map[string]any)["name"] == "mayOffer" })
+			if i < 0 {
+				return fmt.Errorf("%s has no variable mayOffer", profileFence)
+			}
+			vars[i].(map[string]any)["expression"] = "false"
+			if err := unstructured.SetNestedSlice(u.Object, vars, "spec", "variables"); err != nil {
+				return err
+			}
+		}
+		if err := r.Kube.Apply(ctx, u); err != nil {
+			return fmt.Errorf("close %s %s: %w", u.GetKind(), u.GetName(), err)
+		}
+	}
+	return nil
+}
+
+// offeredProfiles says which hardware profiles OpenShift AI still offers, ""
+// for none. A reservation names its profile in its status until the controller
+// has disabled it (hwprofile.Keep). One that is offered and not named was
+// written by a request that arrived after the controller had given it up: only
+// an administrator takes it back.
+func (r *Reconciler) offeredProfiles(ctx context.Context) (string, error) {
+	var list v1alpha1.GPUReservationList
+	if err := r.Kube.List(ctx, &list); err != nil {
+		return "", fmt.Errorf("list the reservations: %w", err)
+	}
+	named := 0
+	var lost []string
+	for i := range list.Items {
+		ga := &list.Items[i]
+		if ga.Status.OpenShiftAIProfile != "" {
+			named++
+			continue
+		}
+		if !ga.Spec.OpenShiftAI || ga.Status.ClaimName == "" {
+			continue
+		}
+		live := &unstructured.Unstructured{}
+		live.SetGroupVersionKind(hwprofile.GroupVersionKind)
+		err := r.Kube.Get(ctx, client.ObjectKey{Namespace: ga.Namespace, Name: ga.Status.ClaimName}, live)
+		switch {
+		case apierrors.IsNotFound(err) || meta.IsNoMatchError(err):
+		case err != nil:
+			return "", fmt.Errorf("get the hardware profile %s/%s: %w", ga.Namespace, ga.Status.ClaimName, err)
+		case hwprofile.Offered(live, ga):
+			lost = append(lost, ga.Namespace+"/"+ga.Status.ClaimName)
+		}
+	}
+	var out []string
+	if named > 0 {
+		out = append(out, fmt.Sprintf("%d hardware profiles are still to be taken out of OpenShift AI: when the number stays, "+
+			"see the condition %s of the reservations and the controller's log", named, v1alpha1.ConditionOpenShiftAIReady))
+	}
+	if len(lost) > 0 {
+		out = append(out, "OpenShift AI offers hardware profiles that no reservation names any more: set the annotation "+
+			hwprofile.DisabledAnnotation+`="true" on `+strings.Join(lost, ", "))
+	}
+	return strings.Join(out, "; "), nil
 }
 
 // ofProfiles tells the controller's right on the hardware profiles and its

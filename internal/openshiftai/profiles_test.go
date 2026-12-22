@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -186,6 +187,57 @@ func TestControllerProfiles(t *testing.T) {
 		if err := pass(r, true); err != nil {
 			t.Fatalf("enable: %v", err)
 		}
+	}
+	disabled("false")
+
+	// The policy closed, as a removal of the option does first: whoever asks
+	// with the probe reads it, a cluster administrator too; the controller
+	// offers nothing any more, and disables as before; everybody else's
+	// profiles are none of its business.
+	mayOffer := func(value string) {
+		t.Helper()
+		if err := kube.Patch(ctx, &admissionregistrationv1.ValidatingAdmissionPolicy{ObjectMeta: metav1.ObjectMeta{Name: "controller-restrictions-profiles"}},
+			client.RawPatch("application/json-patch+json", []byte(`[{"op":"test","path":"/spec/variables/3/name","value":"mayOffer"},`+
+				`{"op":"replace","path":"/spec/variables/3/expression","value":"`+value+`"}]`))); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			err := kube.Create(wait, hwprofile.Probe(), client.DryRunAll)
+			if value == "true" && err == nil || value == "false" && apierrors.IsForbidden(err) && strings.Contains(err.Error(), hwprofile.OffRefusal) {
+				return
+			}
+			if wait.Err() != nil {
+				t.Fatalf("mayOffer %s: the probe is answered %v", value, err)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	mayOffer("true")
+	mayOffer("false")
+	other := reserved("other")
+	if err := pass(other, true); err != nil { // its name, no profile yet
+		t.Fatal(err)
+	}
+	if err := pass(other, true); !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), hwprofile.OffRefusal) {
+		t.Errorf("a new offer with the policy closed: %v", err)
+	}
+	if err := pass(r, false); err != nil {
+		t.Errorf("disable with the policy closed: %v", err)
+	}
+	disabled("true")
+	_ = pass(r, true)
+	if err := pass(r, true); !apierrors.IsForbidden(err) {
+		t.Errorf("an offer again with the policy closed: %v", err)
+	}
+	disabled("true")
+	for who, c := range map[string]client.Client{"a ServiceAccount": someone, "an administrator": kube} {
+		if err := c.Create(ctx, bad.DeepCopy(), client.DryRunAll); err != nil {
+			t.Errorf("the profile of %s with the policy closed: %v", who, err)
+		}
+	}
+	mayOffer("true")
+	if err := pass(r, true); err != nil {
+		t.Errorf("an offer with the policy open again: %v", err)
 	}
 	disabled("false")
 

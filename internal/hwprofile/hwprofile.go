@@ -143,6 +143,28 @@ func ours(live *unstructured.Unstructured, r *v1alpha1.GPUReservation) bool {
 	return owner != nil && owner.UID == r.UID && live.GetLabels()[partOfLabel] == partOf
 }
 
+// OffRefusal is how the policy controller-restrictions-profiles refuses to
+// offer a profile while the option is being removed.
+const OffRefusal = "the hardware profiles of reservations are switched off: none may be offered"
+
+// Probe returns the profile that whoever removes the option sends as a dry
+// run, to learn whether the API server refuses new offers already. The policy
+// knows it by its name, in any namespace: default is always there.
+func Probe() *unstructured.Unstructured {
+	u := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"identifiers": []any{
+		map[string]any{"displayName": "CPU", "identifier": "cpu", "resourceType": "CPU", "minCount": int64(1), "defaultCount": int64(1)},
+	}}}}
+	u.SetGroupVersionKind(GroupVersionKind)
+	u.SetNamespace("default")
+	u.SetName("opengpuaas-switch-probe")
+	return u
+}
+
+// Offered tells whether the live profile was made for r and is not disabled.
+func Offered(live *unstructured.Unstructured, r *v1alpha1.GPUReservation) bool {
+	return ours(live, r) && live.GetAnnotations()[DisabledAnnotation] != "true"
+}
+
 // Keep brings the profile of r in line with r, its status of this pass
 // included, and writes r's status.openshiftAIProfile and condition
 // OpenShiftAIReady, of which it is the only writer. stored is

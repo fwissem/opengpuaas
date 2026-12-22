@@ -14,7 +14,15 @@
 #     the spec as it was is not judged by it: a profile must be disabled
 #     whatever it holds, also with a toleration that is no longer, or not
 #     yet, in this policy.
-# Nobody else's write is refused. A stolen controller token could still
+#  5. offered (not disabled) only while the variable mayOffer is true. The
+#     removal of the option closes it first and rests on it: a controller that
+#     has not read the option's switch yet, or an old one that still runs, can
+#     offer nothing from then on. An API server learns of the change a moment
+#     later, so whoever removes the option asks with a dry run of the profile
+#     opengpuaas-switch-probe, which this rule judges whoever sends it, until
+#     it is refused; only then does "no reservation has a profile" mean that
+#     none will.
+# Nobody else's write is refused, but for the probe's. A stolen controller token could still
 # change or disable the profiles the controller itself keeps.
 #
 # spec is read as dyn: the claim template (dra) is not in the schema of
@@ -41,8 +49,10 @@ spec:
         operations: ["CREATE", "UPDATE"]
         resources: ["hardwareprofiles"]
   matchConditions:
-    - name: is-a-service-account
-      expression: request.userInfo.username.startsWith("system:serviceaccount:")
+    - name: is-a-service-account-or-the-probe
+      expression: >-
+        request.userInfo.username.startsWith("system:serviceaccount:") ||
+        (has(object.metadata.name) && object.metadata.name == "opengpuaas-switch-probe")
   variables:
     # Settings: the operator sets these variables, an overlay patches them
     # (keep them first, the example overlay addresses them by index).
@@ -52,8 +62,18 @@ spec:
       expression: '"opengpuaas.io/team"'
     - name: allocationPodTolerationKeys
       expression: "[]"
+    # No setting: the removal of the option writes "false" here (the operator,
+    # and scripts/openshift-ai.sh by the index 3), an install "true" again.
+    - name: mayOffer
+      expression: "true"
     - name: isController
       expression: request.userInfo.username == variables.controllerServiceAccount
+    - name: isProbe
+      expression: has(object.metadata.name) && object.metadata.name == "opengpuaas-switch-probe"
+    - name: disabled
+      expression: >-
+        has(object.metadata.annotations) && "opendatahub.io/disabled" in object.metadata.annotations &&
+        object.metadata.annotations["opendatahub.io/disabled"] == "true"
     - name: teamed
       expression: >-
         has(namespaceObject.metadata.labels) &&
@@ -72,6 +92,11 @@ spec:
     - name: tolerations
       expression: "has(variables.node.tolerations) ? variables.node.tolerations : dyn([])"
   validations:
+    # First: whoever asks for the state of the switch reads this message
+    # (hwprofile.OffRefusal).
+    - expression: "!(variables.isController || variables.isProbe) || variables.disabled || variables.mayOffer"
+      message: "the hardware profiles of reservations are switched off: none may be offered"
+      reason: Forbidden
     - expression: >-
         !variables.isController || (has(object.metadata.name) && object.metadata.name.startsWith("gpur-"))
       message: "the GPU portal controller may write only the hardware profiles of reservations, named gpur-..."

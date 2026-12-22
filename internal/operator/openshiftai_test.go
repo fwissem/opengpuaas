@@ -176,6 +176,32 @@ type aiKube struct {
 	noCA     bool   // the service CA has not written the caBundle
 	named    int    // the reservations whose status names a profile
 	noCount  error  // the answer to a list of the reservations
+	behind   int    // the questions the API server answers before it knows the closed fence
+	unasked  error  // the answer to a question, when it is another failure
+	late     int    // the profiles that turn up once the webhook is deleted
+}
+
+// TryCreate answers the probe as the live fence does.
+func (k *aiKube) TryCreate(_ context.Context, obj client.Object) error {
+	if k.unasked != nil {
+		return k.unasked
+	}
+	fence := k.objs["ValidatingAdmissionPolicy/"+profileFence]
+	if fence == nil || k.objs["ValidatingAdmissionPolicyBinding/"+profileFence] == nil {
+		return nil
+	}
+	vars, _, _ := unstructured.NestedSlice(fence.Object, "spec", "variables")
+	if !slices.ContainsFunc(vars, func(v any) bool {
+		m := v.(map[string]any)
+		return m["name"] == "mayOffer" && m["expression"] == "false"
+	}) {
+		return nil
+	}
+	if k.behind > 0 {
+		k.behind--
+		return nil
+	}
+	return apierrors.NewForbidden(schema.GroupResource{Resource: "hardwareprofiles"}, obj.GetName(), errors.New(hwprofile.OffRefusal))
 }
 
 // profilesOn is what the controller reads in the parameter ConfigMap.
@@ -263,6 +289,9 @@ func (k *aiKube) Delete(_ context.Context, obj client.Object, _ ...client.Delete
 	key := obj.GetObjectKind().GroupVersionKind().Kind + "/" + obj.GetName()
 	delete(k.objs, key)
 	k.order = append(k.order, "-"+key)
+	if key == "MutatingWebhookConfiguration/"+OpenShiftAIName {
+		k.named, k.late = k.named+k.late, 0
+	}
 	return nil
 }
 
@@ -405,9 +434,9 @@ func TestOpenShiftAIStageOnAndOff(t *testing.T) {
 		t.Errorf("left after the option went off: %v", left)
 	}
 	gone := slices.DeleteFunc(slices.Clone(k.order), func(s string) bool { return strings.HasPrefix(s, "+") }) // but for the fence
-	fenceGone := slices.IndexFunc(gone, func(s string) bool { return strings.HasPrefix(s, "-ValidatingAdmissionPolicyBinding/") })
-	if gone[0] != "-MutatingWebhookConfiguration/"+OpenShiftAIName || fenceGone != 3 || !slices.Contains(gone[:3], "-ClusterRoleBinding/"+profileRole) {
-		t.Errorf("order off %v, want the webhook, the controller's right, then the bindings", gone)
+	end := []string{"-ClusterRoleBinding/" + profileRole, "-ValidatingAdmissionPolicyBinding/" + profileFence, "-ValidatingAdmissionPolicy/" + profileFence, "-ClusterRole/" + profileRole}
+	if gone[0] != "-MutatingWebhookConfiguration/"+OpenShiftAIName || !slices.Equal(gone[len(gone)-4:], end) {
+		t.Errorf("order off %v, want the webhook first, the controller's right and then its fence last", gone)
 	}
 	// Nothing to look for on the next pass.
 	k.objs["MutatingWebhookConfiguration/"+OpenShiftAIName] = mustRender(t, optionOn(customSpec())).Find("MutatingWebhookConfiguration", OpenShiftAIName)

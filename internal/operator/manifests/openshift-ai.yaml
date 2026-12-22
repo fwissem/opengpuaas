@@ -218,8 +218,9 @@ metadata:
 spec:
   failurePolicy: Fail
   matchConditions:
-  - expression: request.userInfo.username.startsWith("system:serviceaccount:")
-    name: is-a-service-account
+  - expression: request.userInfo.username.startsWith("system:serviceaccount:") ||
+      (has(object.metadata.name) && object.metadata.name == "opengpuaas-switch-probe")
+    name: is-a-service-account-or-the-probe
   matchConstraints:
     matchPolicy: Equivalent
     resourceRules:
@@ -233,6 +234,11 @@ spec:
       resources:
       - hardwareprofiles
   validations:
+  - expression: '!(variables.isController || variables.isProbe) || variables.disabled
+      || variables.mayOffer'
+    message: 'the hardware profiles of reservations are switched off: none may be
+      offered'
+    reason: Forbidden
   - expression: '!variables.isController || (has(object.metadata.name) && object.metadata.name.startsWith("gpur-"))'
     message: the GPU portal controller may write only the hardware profiles of reservations,
       named gpur-...
@@ -284,8 +290,15 @@ spec:
     name: teamLabel
   - expression: '[]'
     name: allocationPodTolerationKeys
+  - expression: "true"
+    name: mayOffer
   - expression: request.userInfo.username == variables.controllerServiceAccount
     name: isController
+  - expression: has(object.metadata.name) && object.metadata.name == "opengpuaas-switch-probe"
+    name: isProbe
+  - expression: has(object.metadata.annotations) && "opendatahub.io/disabled" in object.metadata.annotations
+      && object.metadata.annotations["opendatahub.io/disabled"] == "true"
+    name: disabled
   - expression: has(namespaceObject.metadata.labels) && variables.teamLabel in namespaceObject.metadata.labels
       && namespaceObject.metadata.labels[variables.teamLabel] != ""
     name: teamed

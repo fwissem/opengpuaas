@@ -495,7 +495,7 @@ func (r *Reconciler) openShiftAI(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s
 	if err := apply(rights...); err != nil {
 		return failed("the controller has no right on the hardware profiles", err)
 	}
-	if _, err := r.switchProfiles(ctx, s, true); err != nil {
+	if err := r.switchProfiles(ctx, s, true); err != nil {
 		return failed("the hardware profiles are not switched on", err)
 	}
 	return report(metav1.ConditionTrue, "Installed", "OpenShift AI "+found+": the helper, its webhook and the policies are installed", nil)
@@ -529,48 +529,18 @@ func (r *Reconciler) profilesSwitched(ctx context.Context, namespace string) (bo
 }
 
 // switchProfiles sets the switch of the hardware profiles, which the
-// controller follows, and tells whether it changed.
-func (r *Reconciler) switchProfiles(ctx context.Context, s Settings, on bool) (bool, error) {
+// controller follows.
+func (r *Reconciler) switchProfiles(ctx context.Context, s Settings, on bool) error {
 	was, err := r.profilesSwitched(ctx, s.Namespace)
 	if err != nil || was == on {
-		return false, err
+		return err
 	}
 	s.OpenShiftAI, s.OpenShiftAIProfiles = false, on
 	application, err := Render(s)
 	if err != nil {
-		return false, err
+		return err
 	}
-	return true, r.Kube.Apply(ctx, application.Find("ConfigMap", PolicyParamsConfigMap))
-}
-
-// withdrawProfiles switches the hardware profiles off and says what is left
-// to wait for, "" when OpenShift AI offers none of them any more: a
-// reservation names its profile in its status until the controller has
-// disabled it (hwprofile.Keep). The pass that moves the switch always waits:
-// the controller has not read it yet.
-func (r *Reconciler) withdrawProfiles(ctx context.Context, s Settings) (string, error) {
-	switched, err := r.switchProfiles(ctx, s, false)
-	if err != nil {
-		return "", err
-	}
-	if switched {
-		return "the controller takes the hardware profiles out of OpenShift AI first", nil
-	}
-	var list v1alpha1.GPUReservationList
-	if err := r.Kube.List(ctx, &list); err != nil {
-		return "", fmt.Errorf("list the reservations: %w", err)
-	}
-	n := 0
-	for i := range list.Items {
-		if list.Items[i].Status.OpenShiftAIProfile != "" {
-			n++
-		}
-	}
-	if n == 0 {
-		return "", nil
-	}
-	return fmt.Sprintf("%d hardware profiles are still to be taken out of OpenShift AI: when the number stays, "+
-		"see the condition %s of the reservations and the controller's log", n, v1alpha1.ConditionOpenShiftAIReady), nil
+	return r.Kube.Apply(ctx, application.Find("ConfigMap", PolicyParamsConfigMap))
 }
 
 // policyContentAnnotation, on the option's policies, is a digest of the spec
