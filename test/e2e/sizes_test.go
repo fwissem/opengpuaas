@@ -209,6 +209,11 @@ func setPoolSpec(t *testing.T, pool string, spec map[string]any) {
 			if gp.Spec.StrictOrder {
 				restore[k] = true
 			}
+		case "openshiftAI":
+			restore[k] = nil
+			if gp.Spec.OpenShiftAI {
+				restore[k] = true
+			}
 		case "teamQuota":
 			restore[k] = nil
 			if gp.Spec.TeamQuota != nil {

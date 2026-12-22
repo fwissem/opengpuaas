@@ -15,6 +15,7 @@ import (
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -221,6 +222,8 @@ func claimOf(t *testing.T, wb *unstructured.Unstructured) string {
 //
 //   - the hardware profile of each marked reservation appears by itself, is
 //     disabled when the mark goes and enabled when it is back;
+//   - a pool takes no mark until it is opened; taken out, its profiles are
+//     disabled, new work is refused and the running pod keeps its GPU;
 //   - two teams: each workload that names its own reservation's profile gets
 //     its claim; one that names the other team's is refused, in either form;
 //   - the helper at zero replicas: a new workbench of a reservation is
@@ -382,12 +385,29 @@ func TestOpenShiftAIOption(t *testing.T) {
 	// Two teams, each with a reservation marked for OpenShift AI.
 	// The claim, and so the profile, is named after the reservation alone: two
 	// teams with the same reservation name would have the same profile name.
+	// No pool is open to OpenShift AI by itself: the mark is refused until an
+	// administrator opens it. The API server learns of a pool a moment later.
+	const notOpen = "is not open to OpenShift AI: ask your administrator, or leave spec.openshiftAI out"
+	markable := func(ga *v1alpha1.GPUReservation, want bool) {
+		t.Helper()
+		poll(t, time.Minute, fmt.Sprintf("a mark in pool %s admitted: %v (dry run)", ga.Spec.Pool, want), func(ctx context.Context) (bool, string) {
+			err := k8sClient.Create(ctx, ga.DeepCopy(), client.DryRunAll)
+			return want && err == nil || !want && err != nil && strings.Contains(err.Error(), "pool "+ga.Spec.Pool+" "+notOpen), fmt.Sprint(err)
+		})
+	}
+	opened := false
 	reserve := func(team string) (ns, profile string) {
 		t.Helper()
 		ns = newTestNamespace(t, "ai-"+team)
 		joinTeam(t, ns)
 		ga := newAssignment(ns, "gpu-of-"+team)
 		ga.Spec.OpenShiftAI = true
+		if !opened {
+			markable(ga, false)
+			setPoolSpec(t, ga.Spec.Pool, map[string]any{"openshiftAI": true})
+			opened = true
+		}
+		markable(ga, true)
 		createAssignment(t, ga)
 		got := waitForAssignment(t, ga, 3*time.Minute, "reserved", func(g *v1alpha1.GPUReservation) bool {
 			return g.Status.Phase == v1alpha1.PhaseReserved && g.Status.ClaimName != ""
@@ -542,6 +562,35 @@ func TestOpenShiftAIOption(t *testing.T) {
 		})
 	})
 
+	// The pool taken out while the workbench runs: OpenShift AI no longer
+	// offers its reservations, new work with them is refused, and the running
+	// pod keeps its GPU. Opened again, everything is back.
+	setPoolSpec(t, firstPool(), map[string]any{"openshiftAI": false})
+	for ns, name := range map[string]string{red: "gpu-of-red", blue: "gpu-of-blue"} {
+		poll(t, time.Minute, "no profile of "+ns+" offered in a pool taken out", func(ctx context.Context) (bool, string) {
+			var ga v1alpha1.GPUReservation
+			err := k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &ga)
+			c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionOpenShiftAIReady)
+			is, there, seen := offered(ns, ga.Status.ClaimName)
+			return err == nil && ga.Status.Phase == v1alpha1.PhaseReserved && c != nil && c.Reason == v1alpha1.ReasonProfilePoolNotOpen && !is && there,
+				fmt.Sprintf("%v, phase %s, condition %+v, %s", err, ga.Status.Phase, c, seen)
+		})
+	}
+	refused("a new workbench in a pool taken out", workbench(t, red, "taken-out", redProfile, ""), "does not offer this GPU reservation now")
+	if err := k8sClient.Patch(opContext(t), wb, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"example.com/edited":"yes"}}}`))); err != nil {
+		t.Errorf("the running workbench cannot be edited in a pool taken out: %v", err)
+	}
+	if err := k8sClient.Get(opContext(t), client.ObjectKeyFromObject(pod), pod); err != nil || pod.Status.Phase != corev1.PodRunning || pod.DeletionTimestamp != nil {
+		t.Errorf("the running pod did not keep its GPU when the pool was taken out: %v, %s", err, podSeen(pod))
+	}
+	setPoolSpec(t, firstPool(), map[string]any{"openshiftAI": true})
+	for ns, profile := range map[string]string{red: redProfile, blue: blueProfile} {
+		poll(t, time.Minute, "the profile of "+ns+" offered in the pool opened again", func(context.Context) (bool, string) {
+			is, _, seen := offered(ns, profile)
+			return is, seen
+		})
+	}
+
 	// The helper gone.
 	scale := func(n int) {
 		t.Helper()
@@ -592,4 +641,47 @@ func TestOpenShiftAIOption(t *testing.T) {
 	if a := wb.GetAnnotations(); a["kubeflow-resource-stopped"] == "" {
 		t.Errorf("the stop is not stored: %v", slices.Collect(maps.Keys(a)))
 	}
+
+	// Nothing of the option is left: no object of its kinds with its label, by
+	// whatever name, no copy of a policy, no certificate of the helper, no
+	// right of the controller. removeFixtures looked for them by name.
+	for _, u := range option {
+		list := &unstructured.UnstructuredList{}
+		list.SetGroupVersionKind(u.GroupVersionKind().GroupVersion().WithKind(u.GetKind() + "List"))
+		if err := k8sClient.List(opContext(t), list, client.MatchingLabels{"app.kubernetes.io/component": "openshift-ai"}); err != nil || len(list.Items) > 0 {
+			t.Errorf("%s with the option's label: %d left, %v", u.GetKind(), len(list.Items), err)
+		}
+		if u.GetKind() == "ValidatingAdmissionPolicy" {
+			c := &unstructured.Unstructured{}
+			c.SetGroupVersionKind(u.GroupVersionKind())
+			if err := k8sClient.Get(opContext(t), client.ObjectKey{Name: u.GetName() + "-typecheck"}, c); !apierrors.IsNotFound(err) {
+				t.Errorf("the copy of %s: %v, want none", u.GetName(), err)
+			}
+		}
+	}
+	poll(t, time.Minute, "the helper's certificate gone with its Service", func(ctx context.Context) (bool, string) {
+		err := k8sClient.Get(ctx, client.ObjectKey{Namespace: policyNamespace, Name: operator.OpenShiftAIName + "-tls"}, &corev1.Secret{})
+		return apierrors.IsNotFound(err), fmt.Sprint(err)
+	})
+	for _, verb := range []string{"create", "update"} {
+		sar := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{User: controllerUser,
+			ResourceAttributes: &authorizationv1.ResourceAttributes{Namespace: red, Verb: verb, Group: hwprofile.GroupVersionKind.Group, Resource: "hardwareprofiles"}}}
+		if err := k8sClient.Create(opContext(t), sar); err != nil || sar.Status.Allowed {
+			t.Errorf("the controller may still %s hardware profiles: %v, %+v", verb, err, sar.Status)
+		}
+	}
+	// What the guide names as left: a mark says that the option is off, and the
+	// disabled profile goes with its reservation.
+	last := &v1alpha1.GPUReservation{}
+	if err := k8sClient.Get(opContext(t), client.ObjectKey{Namespace: blue, Name: "gpu-of-blue"}, last); err != nil {
+		t.Fatal(err)
+	}
+	if c := meta.FindStatusCondition(last.Status.Conditions, v1alpha1.ConditionOpenShiftAIReady); c == nil || c.Reason != v1alpha1.ReasonOptionOff {
+		t.Errorf("a marked reservation with the option off says %+v", c)
+	}
+	deleteAssignment(t, last)
+	poll(t, 2*time.Minute, "the disabled profile gone with its reservation", func(context.Context) (bool, string) {
+		_, there, seen := offered(blue, blueProfile)
+		return !there, seen
+	})
 }

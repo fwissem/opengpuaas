@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -11,11 +13,10 @@ import (
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	networkingv1 "k8s.io/api/networking/v1"
-	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -34,33 +35,39 @@ func setOption(t *testing.T, on bool) {
 }
 
 // optionObjects returns which of the option's objects exist, by kind and
-// name, the fence apart.
+// name, the fence apart: those of the component as the operator renders it, so
+// that a new one cannot be forgotten, the copies of its policies, and whatever
+// else of these kinds carries the option's label, in any namespace.
 func optionObjects(t *testing.T) []string {
 	t.Helper()
-	const name = operator.OpenShiftAIName
-	var out []string
-	look := func(what string, obj client.Object, key client.ObjectKey) {
-		if exists(t, obj, key) {
-			out = append(out, what+"/"+key.Name)
+	spec := v1alpha1.OpenGPUaaSSpec{Namespace: appNS, Pools: []string{poolA}}
+	spec.OpenShiftAI.Enabled = true
+	rendered, err := operator.Render(operator.FromSpec(spec, operator.Images{Application: digestApp, OAuthProxy: digestProxy}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]bool{}
+	for _, u := range rendered[operator.PartOpenShiftAI] {
+		names := []string{u.GetName()}
+		if u.GetKind() == "ValidatingAdmissionPolicy" {
+			names = append(names, u.GetName()+"-typecheck")
+		}
+		for _, name := range names {
+			if exists(t, unstr(u.GetAPIVersion(), u.GetKind()), client.ObjectKey{Namespace: u.GetNamespace(), Name: name}) {
+				found[u.GetKind()+"/"+name] = true
+			}
+		}
+		labelled := &unstructured.UnstructuredList{}
+		labelled.SetAPIVersion(u.GetAPIVersion())
+		labelled.SetKind(u.GetKind() + "List")
+		if err := admin.List(ctx, labelled, client.MatchingLabels{"app.kubernetes.io/component": "openshift-ai"}); err != nil {
+			t.Fatal(err)
+		}
+		for i := range labelled.Items {
+			found[u.GetKind()+"/"+labelled.Items[i].GetName()] = true
 		}
 	}
-	look("MutatingWebhookConfiguration", &admissionregistrationv1.MutatingWebhookConfiguration{}, client.ObjectKey{Name: name})
-	for _, p := range []string{"openshift-ai-workbenches", "openshift-ai-model-servers", "openshift-ai-llm-services", "controller-restrictions-profiles"} {
-		look("ValidatingAdmissionPolicy", &admissionregistrationv1.ValidatingAdmissionPolicy{}, client.ObjectKey{Name: p})
-		look("ValidatingAdmissionPolicyBinding", &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}, client.ObjectKey{Name: p})
-	}
-	for _, r := range []string{name, "opengpuaas-controller-openshift-ai"} {
-		look("ClusterRole", &rbacv1.ClusterRole{}, client.ObjectKey{Name: r})
-		look("ClusterRoleBinding", &rbacv1.ClusterRoleBinding{}, client.ObjectKey{Name: r})
-	}
-	in := func(n string) client.ObjectKey { return client.ObjectKey{Namespace: appNS, Name: n} }
-	look("ServiceAccount", &corev1.ServiceAccount{}, in(name))
-	look("Service", &corev1.Service{}, in(name))
-	look("Deployment", &appsv1.Deployment{}, in(name))
-	look("NetworkPolicy", &networkingv1.NetworkPolicy{}, in(name))
-	look("NetworkPolicy", &networkingv1.NetworkPolicy{}, in(name+"-metrics"))
-	look("ServiceMonitor", unstr("monitoring.coreos.com/v1", "ServiceMonitor"), in(name))
-	return out
+	return slices.Sorted(maps.Keys(found))
 }
 
 // installOption turns the option on and does what the cluster would: the
