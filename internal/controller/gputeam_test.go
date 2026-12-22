@@ -887,6 +887,40 @@ func TestReadSettingsDecision85(t *testing.T) {
 	}
 }
 
+// TestReadSettingsOpenShiftAIProfiles (decision 102): openShiftAIProfiles is
+// read live, absent it is off, an invalid value keeps the last valid one, and
+// a change has every reservation looked at again: its profile is enabled or
+// disabled then, not at the next event.
+func TestReadSettingsOpenShiftAIProfiles(t *testing.T) {
+	r := &paramsReader{data: map[string]string{teams.ParamTeamLabel: testTeamKey}}
+	p := NewTeamPublisher(nil, nil, policyParamsKey)
+	p.reader = r
+	ctx := testCtx(t)
+	for i, step := range []struct {
+		value      string
+		want, wake bool
+	}{
+		{"", false, true}, // the first read of the keys
+		{"", false, false},
+		{"true", true, true},
+		{"yes", true, false},
+		{"true", true, false},
+		{"false", false, true},
+	} {
+		r.data[hwprofile.ParamProfiles] = step.value
+		p.readSettings(ctx)
+		wake := false
+		select {
+		case <-p.keysChanged:
+			wake = true
+		default:
+		}
+		if got := p.Settings().OpenShiftAIProfiles; got != step.want || wake != step.wake {
+			t.Errorf("step %d, %q: on %v, reservations looked at %v, want %v and %v", i, step.value, got, wake, step.want, step.wake)
+		}
+	}
+}
+
 // TestReadSettingsSwitchGPUStack (decision 90): switchGPUStack is read live;
 // absent it is off (only the phases are published); an invalid value keeps
 // the last valid one; a change calls the publisher back.

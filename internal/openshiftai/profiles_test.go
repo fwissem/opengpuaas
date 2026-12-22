@@ -83,6 +83,16 @@ func TestControllerProfiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, u := range docs {
+		if u.GetKind() == "ValidatingAdmissionPolicy" {
+			vars, _, _ := unstructured.NestedSlice(u.Object, "spec", "variables")
+			if v := vars[2].(map[string]any); v["name"] != "allocationPodTolerationKeys" {
+				t.Fatalf("the third variable is %v", v["name"])
+			}
+			vars[2].(map[string]any)["expression"] = `["nvidia.com/gpu"]`
+			if err := unstructured.SetNestedSlice(u.Object, vars, "spec", "variables"); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if err := kube.Create(ctx, u); err != nil {
 			t.Fatalf("%s: %v", u.GetKind(), err)
 		}

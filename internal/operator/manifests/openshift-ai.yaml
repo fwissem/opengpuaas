@@ -282,7 +282,7 @@ spec:
     name: controllerServiceAccount
   - expression: '"opengpuaas.io/team"'
     name: teamLabel
-  - expression: '["nvidia.com/gpu"]'
+  - expression: '[]'
     name: allocationPodTolerationKeys
   - expression: request.userInfo.username == variables.controllerServiceAccount
     name: isController

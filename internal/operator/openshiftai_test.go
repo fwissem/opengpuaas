@@ -15,6 +15,8 @@ import (
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -25,7 +27,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/hwprofile"
 )
+
+// optionObjects is how many objects the option has.
+const optionObjects = 19
 
 // optionOn is spec with the OpenShift AI option on.
 func optionOn(spec v1alpha1.OpenGPUaaSSpec) v1alpha1.OpenGPUaaSSpec {
@@ -67,8 +73,8 @@ func TestRenderOpenShiftAIOff(t *testing.T) {
 		if n := len(off[PartOpenShiftAI]); n > 0 {
 			t.Errorf("%s: %d objects of the option rendered while it is off", name, n)
 		}
-		if n := len(on[PartOpenShiftAI]); n != 15 {
-			t.Errorf("%s: %d objects of the option, want 15", name, n)
+		if n := len(on[PartOpenShiftAI]); n != optionObjects {
+			t.Errorf("%s: %d objects of the option, want %d", name, n, optionObjects)
 		}
 		delete(on, PartOpenShiftAI)
 		delete(off, PartOpenShiftAI)
@@ -110,13 +116,28 @@ func TestRenderOpenShiftAISettings(t *testing.T) {
 	}
 	bindings := 0
 	for _, u := range r[PartOpenShiftAI] {
-		if u.GetKind() == "ValidatingAdmissionPolicyBinding" {
+		// The fence of the controller's writes has no selector: it judges
+		// the controller in every namespace.
+		if u.GetKind() == "ValidatingAdmissionPolicyBinding" && u.GetName() != profileFence {
 			bindings++
 			team(u.GetName(), decode[admissionregistrationv1.ValidatingAdmissionPolicyBinding](t, u).Spec.MatchResources.NamespaceSelector)
 		}
 	}
 	if bindings != 3 {
 		t.Errorf("%d bindings, want 3", bindings)
+	}
+	settings := map[string]string{
+		"controllerServiceAccount":    `"system:serviceaccount:gpu-apps:opengpuaas-controller"`,
+		"teamLabel":                   `"example.com/squad"`,
+		"allocationPodTolerationKeys": celList(FromSpec(spec, Images{}).AllocationPodTolerationKeys),
+	}
+	for _, v := range decode[admissionregistrationv1.ValidatingAdmissionPolicy](t, r.Find("ValidatingAdmissionPolicy", profileFence)).Spec.Variables[:3] {
+		if want := settings[v.Name]; v.Expression != want || want == "" {
+			t.Errorf("the fence's variable %s is %s, want %s", v.Name, v.Expression, want)
+		}
+	}
+	if s := decode[rbacv1.ClusterRoleBinding](t, r.Find("ClusterRoleBinding", profileRole)).Subjects; len(s) != 1 || s[0].Namespace != "gpu-apps" || s[0].Name != ControllerSA {
+		t.Errorf("the right on the profiles is bound to %+v", s)
 	}
 	d := decode[appsv1.Deployment](t, r.Find("Deployment", OpenShiftAIName))
 	if pod := d.Spec.Template.Spec; pod.Containers[0].Image != digestA || len(pod.Tolerations) != 1 || len(pod.NodeSelector) != 1 {
@@ -153,6 +174,18 @@ type aiKube struct {
 	applied  func() // after each apply of the Deployment
 	noReady  bool   // the helper's Deployment does not roll out
 	noCA     bool   // the service CA has not written the caBundle
+	named    int    // the reservations whose status names a profile
+	noCount  error  // the answer to a list of the reservations
+}
+
+// profilesOn is what the controller reads in the parameter ConfigMap.
+func (k *aiKube) profilesOn() bool {
+	u := k.objs["ConfigMap/"+PolicyParamsConfigMap]
+	if u == nil {
+		return false
+	}
+	v, _, _ := unstructured.NestedString(u.Object, "data", hwprofile.ParamProfiles)
+	return v == "true"
 }
 
 func newAIKube() *aiKube {
@@ -210,15 +243,20 @@ func (k *aiKube) Apply(ctx context.Context, u *unstructured.Unstructured) error 
 }
 
 func (k *aiKube) Get(ctx context.Context, key client.ObjectKey, obj client.Object) error {
-	d, ok := obj.(*appsv1.Deployment)
-	if !ok {
+	kind := ""
+	switch obj.(type) {
+	case *appsv1.Deployment:
+		kind = "Deployment"
+	case *corev1.ConfigMap:
+		kind = "ConfigMap"
+	default:
 		return k.memKube.Get(ctx, key, obj)
 	}
-	live, ok := k.objs["Deployment/"+key.Name]
+	live, ok := k.objs[kind+"/"+key.Name]
 	if !ok {
 		return apierrors.NewNotFound(schema.GroupResource{}, key.Name)
 	}
-	return runtime.DefaultUnstructuredConverter.FromUnstructured(live.Object, d)
+	return runtime.DefaultUnstructuredConverter.FromUnstructured(live.Object, obj)
 }
 
 func (k *aiKube) Delete(_ context.Context, obj client.Object, _ ...client.DeleteOption) error {
@@ -229,6 +267,13 @@ func (k *aiKube) Delete(_ context.Context, obj client.Object, _ ...client.Delete
 }
 
 func (k *aiKube) List(_ context.Context, list client.ObjectList, _ ...client.ListOption) error {
+	if l, ok := list.(*v1alpha1.GPUReservationList); ok {
+		l.Items = make([]v1alpha1.GPUReservation, k.named+1)
+		for i := range k.named {
+			l.Items[i].Status.OpenShiftAIProfile = "gpur-x"
+		}
+		return k.noCount
+	}
 	if k.listErr != nil {
 		return k.listErr
 	}
@@ -241,11 +286,12 @@ func (k *aiKube) List(_ context.Context, list client.ObjectList, _ ...client.Lis
 	return nil
 }
 
-// optional are the option's objects the kube holds, but for the fence.
+// optional are the option's objects the kube holds, but for the operator's
+// own fence and the parameters.
 func (k *aiKube) optional() []string {
 	var out []string
 	for key := range k.objs {
-		if !strings.HasSuffix(key, "/"+WebhookRestrictionPolicy) {
+		if !strings.HasSuffix(key, "/"+WebhookRestrictionPolicy) && !strings.HasPrefix(key, "ConfigMap/") {
 			out = append(out, key)
 		}
 	}
@@ -289,6 +335,7 @@ func (brokenDiscovery) ServerResourcesForGroupVersion(string) (*metav1.APIResour
 var (
 	notebookGVK = schema.GroupVersionKind{Group: "kubeflow.org", Version: "v1", Kind: "Notebook"}
 	isvcGVK     = schema.GroupVersionKind{Group: "serving.kserve.io", Version: "v1beta1", Kind: "InferenceService"}
+	profileGVK  = hwprofile.GroupVersionKind
 	dscGVK      = schema.GroupVersionKind{Group: "datasciencecluster.opendatahub.io", Version: "v2", Kind: "DataScienceCluster"}
 )
 
@@ -306,7 +353,13 @@ func runOption(t *testing.T, r *Reconciler, cr *v1alpha1.OpenGPUaaS, on bool) (c
 	t.Helper()
 	spec := customSpec()
 	spec.OpenShiftAI.Enabled = on
+	was := r.Kube.(*aiKube).profilesOn()
 	res := r.openShiftAI(context.Background(), cr, FromSpec(spec, Images{}), ctrl.Result{RequeueAfter: resyncPeriod})
+	if was && !r.Kube.(*aiKube).profilesOn() {
+		// The pass that switches the profiles off removes nothing yet
+		// (TestOpenShiftAIProfilesGoFirst).
+		res = r.openShiftAI(context.Background(), cr, FromSpec(spec, Images{}), ctrl.Result{RequeueAfter: resyncPeriod})
+	}
 	if c := meta.FindStatusCondition(cr.Status.Conditions, ConditionReady); c == nil || c.Status != metav1.ConditionTrue {
 		t.Errorf("the option changed Ready: %+v", c)
 	}
@@ -318,7 +371,7 @@ func runOption(t *testing.T, r *Reconciler, cr *v1alpha1.OpenGPUaaS, on bool) (c
 // nothing of the option is left but the fence, and the condition goes.
 func TestOpenShiftAIStageOnAndOff(t *testing.T) {
 	k := newAIKube()
-	r := aiReconciler(k, kindsServed(notebookGVK, isvcGVK, dscGVK))
+	r := aiReconciler(k, kindsServed(notebookGVK, isvcGVK, profileGVK, dscGVK))
 	cr := readyCR()
 	res, c := runOption(t, r, cr, true)
 	if c == nil || c.Status != metav1.ConditionTrue || res.RequeueAfter != resyncPeriod {
@@ -327,15 +380,21 @@ func TestOpenShiftAIStageOnAndOff(t *testing.T) {
 	if want := []string{"+ValidatingAdmissionPolicy/" + WebhookRestrictionPolicy, "+ValidatingAdmissionPolicyBinding/" + WebhookRestrictionPolicy}; !slices.Equal(k.order[:2], want) {
 		t.Errorf("the first writes are %v, want the fence", k.order[:2])
 	}
-	// What makes a workload depend on the helper comes last: the webhook,
-	// then the three bindings.
-	last := k.order[len(k.order)-4:]
+	// What makes a workload depend on the helper comes last: the webhook and
+	// the four bindings; then what offers the profiles to users: the
+	// controller's right and the switch.
+	last := k.order[len(k.order)-8:]
 	if last[0] != "+MutatingWebhookConfiguration/"+OpenShiftAIName ||
-		slices.ContainsFunc(last[1:], func(s string) bool { return !strings.HasPrefix(s, "+ValidatingAdmissionPolicyBinding/openshift-ai-") }) {
-		t.Errorf("the last writes are %v, want the webhook, then the bindings", last)
+		slices.ContainsFunc(last[1:5], func(s string) bool { return !strings.HasPrefix(s, "+ValidatingAdmissionPolicyBinding/") }) ||
+		!slices.Equal(last[5:], []string{"+ClusterRole/" + profileRole, "+ClusterRoleBinding/" + profileRole, "+ConfigMap/" + PolicyParamsConfigMap}) {
+		t.Errorf("the last writes are %v, want the webhook, the bindings, the right, the switch", last)
 	}
-	if n := len(k.optional()); n != 15 {
-		t.Errorf("%d objects, want 15: %v", n, k.optional())
+	if n := len(k.optional()); n != optionObjects || !k.profilesOn() {
+		t.Errorf("%d objects, want %d, profiles on %v: %v", n, optionObjects, k.profilesOn(), k.optional())
+	}
+	k.order = nil
+	if runOption(t, r, cr, true); slices.Contains(k.order, "+ConfigMap/"+PolicyParamsConfigMap) {
+		t.Error("every pass writes the parameters again")
 	}
 
 	k.order = nil
@@ -346,8 +405,9 @@ func TestOpenShiftAIStageOnAndOff(t *testing.T) {
 		t.Errorf("left after the option went off: %v", left)
 	}
 	gone := slices.DeleteFunc(slices.Clone(k.order), func(s string) bool { return strings.HasPrefix(s, "+") }) // but for the fence
-	if gone[0] != "-MutatingWebhookConfiguration/"+OpenShiftAIName || !strings.HasPrefix(gone[1], "-ValidatingAdmissionPolicyBinding/") {
-		t.Errorf("order off %v, want the webhook, then the bindings", gone)
+	fenceGone := slices.IndexFunc(gone, func(s string) bool { return strings.HasPrefix(s, "-ValidatingAdmissionPolicyBinding/") })
+	if gone[0] != "-MutatingWebhookConfiguration/"+OpenShiftAIName || fenceGone != 3 || !slices.Contains(gone[:3], "-ClusterRoleBinding/"+profileRole) {
+		t.Errorf("order off %v, want the webhook, the controller's right, then the bindings", gone)
 	}
 	// Nothing to look for on the next pass.
 	k.objs["MutatingWebhookConfiguration/"+OpenShiftAIName] = mustRender(t, optionOn(customSpec())).Find("MutatingWebhookConfiguration", OpenShiftAIName)
@@ -367,7 +427,7 @@ func TestOpenShiftAIStageOnAndOff(t *testing.T) {
 // does not type-check, removes the option and says why; the application
 // stays Ready.
 func TestOpenShiftAINotUsable(t *testing.T) {
-	all := kindsServed(notebookGVK, isvcGVK, dscGVK)
+	all := kindsServed(notebookGVK, isvcGVK, profileGVK, dscGVK)
 	for name, tc := range map[string]struct {
 		mapper Discovery
 		change func(*aiKube)
@@ -376,8 +436,9 @@ func TestOpenShiftAINotUsable(t *testing.T) {
 		"no OpenShift AI":           {kindsServed(), nil, ReasonOpenShiftAINotFound},
 		"the kinds of another kit":  {kindsServed(notebookGVK, isvcGVK), nil, ReasonOpenShiftAINotFound},
 		"no DataScienceCluster":     {all, func(k *aiKube) { k.dsc = nil }, ReasonOpenShiftAINotFound},
-		"neither kind is installed": {kindsServed(dscGVK), nil, ReasonOpenShiftAINotFound},
-		"too old":                   {all, func(k *aiKube) { k.dsc = []string{"3.4.2"} }, ReasonOpenShiftAITooOld},
+		"neither kind is installed": {kindsServed(profileGVK, dscGVK), nil, ReasonOpenShiftAINotFound},
+		"no hardware profiles":      {kindsServed(notebookGVK, isvcGVK, dscGVK), nil, ReasonOpenShiftAINotFound},
+		"too old":                 {all, func(k *aiKube) { k.dsc = []string{"3.4.2"} }, ReasonOpenShiftAITooOld},
 		"2.x with a high minor":     {all, func(k *aiKube) { k.dsc = []string{"2.25.0"} }, ReasonOpenShiftAITooOld},
 		"a policy has a warning":    {all, func(k *aiKube) { k.warn = "openshift-ai-workbenches" }, ReasonExpressionError},
 	} {
@@ -404,7 +465,7 @@ func TestOpenShiftAINotUsable(t *testing.T) {
 // TestOpenShiftAIUnknownKeeps: an answer that cannot be read is no answer:
 // what is installed stays (E13), and nothing is installed on it.
 func TestOpenShiftAIUnknownKeeps(t *testing.T) {
-	all := kindsServed(notebookGVK, isvcGVK, dscGVK)
+	all := kindsServed(notebookGVK, isvcGVK, profileGVK, dscGVK)
 	for name, tc := range map[string]struct {
 		mapper Discovery
 		change func(*aiKube)
@@ -420,7 +481,7 @@ func TestOpenShiftAIUnknownKeeps(t *testing.T) {
 			cr := readyCR()
 			want := 0
 			if installed {
-				want = 15
+				want = optionObjects
 				runOption(t, aiReconciler(k, all), cr, true)
 			}
 			tc.change(k)
@@ -428,8 +489,8 @@ func TestOpenShiftAIUnknownKeeps(t *testing.T) {
 			if c == nil || c.Status != metav1.ConditionUnknown || res.RequeueAfter >= resyncPeriod {
 				t.Errorf("%s (installed %v): condition %+v, %+v", name, installed, c, res)
 			}
-			if n := len(k.optional()); n != want {
-				t.Errorf("%s (installed %v): %d objects, want %d", name, installed, n, want)
+			if n := len(k.optional()); n != want || k.profilesOn() != installed {
+				t.Errorf("%s (installed %v): %d objects, want %d; profiles on %v", name, installed, n, want, k.profilesOn())
 			}
 		}
 	}
@@ -440,7 +501,7 @@ func TestOpenShiftAIUnknownKeeps(t *testing.T) {
 // application that is not ready yet is waited for, and an apply that fails is
 // reported on the option alone.
 func TestOpenShiftAIWaits(t *testing.T) {
-	all := kindsServed(notebookGVK, isvcGVK, dscGVK)
+	all := kindsServed(notebookGVK, isvcGVK, profileGVK, dscGVK)
 	for name, tc := range map[string]struct {
 		change  func(*aiKube)
 		reason  string
@@ -463,9 +524,12 @@ func TestOpenShiftAIWaits(t *testing.T) {
 			t.Errorf("%s: condition %+v, %+v", name, c, res)
 		}
 		for _, w := range k.optional() {
-			if strings.HasPrefix(w, "ValidatingAdmissionPolicyBinding/") || (tc.without != "" && strings.HasPrefix(w, tc.without+"/")) {
-				t.Errorf("%s: %s written: no policy binds before the helper serves", name, w)
+			if strings.HasPrefix(w, "ValidatingAdmissionPolicyBinding/") || strings.HasSuffix(w, "/"+profileRole) || (tc.without != "" && strings.HasPrefix(w, tc.without+"/")) {
+				t.Errorf("%s: %s written: no policy binds, and the controller has no right, before the helper serves", name, w)
 			}
+		}
+		if k.profilesOn() {
+			t.Errorf("%s: the profiles are offered before the helper serves", name)
 		}
 	}
 
@@ -525,7 +589,7 @@ func TestOpenShiftAIFenceIsAlwaysThere(t *testing.T) {
 // delete; the condition says that it stays.
 func TestOpenShiftAIOffNamesAWebhookItLeaves(t *testing.T) {
 	k := newAIKube()
-	r, cr := aiReconciler(k, kindsServed(notebookGVK, isvcGVK, dscGVK)), readyCR()
+	r, cr := aiReconciler(k, kindsServed(notebookGVK, isvcGVK, profileGVK, dscGVK)), readyCR()
 	runOption(t, r, cr, true)
 	hook := k.objs["MutatingWebhookConfiguration/"+OpenShiftAIName]
 	hook.SetLabels(nil)
@@ -564,7 +628,7 @@ func TestOpenShiftAIPoliciesChangeWithoutAGap(t *testing.T) {
 			what := fmt.Sprintf("%s (policy deleted: %v)", answer, deleted)
 			openShiftAIYAML = shipped
 			k := newAIKube()
-			r, cr := aiReconciler(k, kindsServed(notebookGVK, isvcGVK, dscGVK)), readyCR()
+			r, cr := aiReconciler(k, kindsServed(notebookGVK, isvcGVK, profileGVK, dscGVK)), readyCR()
 			runOption(t, r, cr, true)
 			k.checked, k.order = nil, nil
 			before := k.optional()
@@ -614,7 +678,7 @@ func TestOpenShiftAIPoliciesChangeWithoutAGap(t *testing.T) {
 	// Off while a copy waits, and removed with the application: no copy stays.
 	openShiftAIYAML = shipped
 	k := newAIKube()
-	r, cr := aiReconciler(k, kindsServed(notebookGVK, isvcGVK, dscGVK)), readyCR()
+	r, cr := aiReconciler(k, kindsServed(notebookGVK, isvcGVK, profileGVK, dscGVK)), readyCR()
 	k.pending = name
 	runOption(t, r, cr, true)
 	if k.objs["ValidatingAdmissionPolicy/"+name+"-typecheck"] == nil {
@@ -639,7 +703,7 @@ func TestOpenShiftAIForeignObjects(t *testing.T) {
 		foreign := mustRender(t, optionOn(customSpec())).Find(kind, OpenShiftAIName)
 		foreign.SetLabels(nil)
 		k.objs[kind+"/"+OpenShiftAIName] = foreign
-		_, c := runOption(t, aiReconciler(k, kindsServed(notebookGVK, isvcGVK, dscGVK)), readyCR(), true)
+		_, c := runOption(t, aiReconciler(k, kindsServed(notebookGVK, isvcGVK, profileGVK, dscGVK)), readyCR(), true)
 		if c == nil || c.Status != metav1.ConditionFalse || c.Reason != "UnexpectedObjects" || !strings.Contains(c.Message, kind+"/"+OpenShiftAIName) {
 			t.Errorf("%s: condition %+v", kind, c)
 		}
@@ -653,7 +717,7 @@ func TestOpenShiftAIForeignObjects(t *testing.T) {
 	fence.SetGroupVersionKind(vapGVK)
 	fence.SetName(WebhookRestrictionPolicy)
 	k.objs["ValidatingAdmissionPolicy/"+WebhookRestrictionPolicy] = fence
-	if _, c := runOption(t, aiReconciler(k, kindsServed(notebookGVK, isvcGVK, dscGVK)), readyCR(), true); c == nil || c.Reason != "UnexpectedObjects" || len(k.order) > 0 {
+	if _, c := runOption(t, aiReconciler(k, kindsServed(notebookGVK, isvcGVK, profileGVK, dscGVK)), readyCR(), true); c == nil || c.Reason != "UnexpectedObjects" || len(k.order) > 0 {
 		t.Errorf("a foreign policy with the fence's name: %+v, writes %v", c, k.order)
 	}
 }

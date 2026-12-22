@@ -205,6 +205,8 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 		inventory.ParamMIGTechnologyPreviewAcknowledged: "false",
 		// The GPU stack switch (decision 90): off, the phases only published.
 		"switchGPUStack": "false", // pools.ParamSwitchGPUStack (pools is a list here)
+		// The OpenShift AI option's profiles (decision 102): off without it.
+		hwprofile.ParamProfiles: "false",
 		// The service levels of the install: the level key and the three
 		// levels, each 72h by default and 720h at most.
 		teams.ParamLevelLabel: teams.DefaultLevelKey,

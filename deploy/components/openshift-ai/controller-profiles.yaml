@@ -48,7 +48,7 @@ spec:
     - name: teamLabel
       expression: '"opengpuaas.io/team"'
     - name: allocationPodTolerationKeys
-      expression: '["nvidia.com/gpu"]'
+      expression: "[]"
     - name: isController
       expression: request.userInfo.username == variables.controllerServiceAccount
     - name: teamed

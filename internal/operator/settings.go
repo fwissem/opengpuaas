@@ -152,7 +152,11 @@ type Settings struct {
 	SwitchGPUStack bool
 	// OpenShiftAI is spec.openshiftAI.enabled (decision 101): the render
 	// then holds the option's objects (PartOpenShiftAI).
-	OpenShiftAI         bool
+	OpenShiftAI bool
+	// OpenShiftAIProfiles is the params key openShiftAIProfiles, read live
+	// by the controller (decision 102). It is no setting of the spec: the
+	// option's stage moves it (switchProfiles).
+	OpenShiftAIProfiles bool
 	ControllerResources *corev1.ResourceRequirements
 	PortalResources     *corev1.ResourceRequirements
 	ProxyResources      *corev1.ResourceRequirements
