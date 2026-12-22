@@ -65,12 +65,14 @@ const (
 	eventTimeout = 10 * time.Second
 	// historySize is the number of events the history shows.
 	historySize = 50
-	// eventPageSize bounds the events read for the history: one list call
-	// of at most this many, so the page costs one bounded API call however
-	// busy the cluster is. Events live for an hour or a few by default, so
-	// the bound is reached only on a very busy cluster, and the page then
-	// says so.
-	eventPageSize = 500
+	// maxHistoryEvents bounds the events read of one kind for the history,
+	// ten at a time (eachEvent), and historyReadTime the time that takes, so
+	// that the page's cost is bounded however busy the cluster is, or however
+	// long the events a team writes. Events live for an hour or a few by
+	// default, so a bound is reached only on a very busy cluster, and the page
+	// then says so.
+	maxHistoryEvents = 500
+	historyReadTime  = 5 * time.Second
 	// maxEventField bounds the texts kept of an event besides its message,
 	// the longest an object's name has: the API bounds none of them.
 	maxEventField = 253
@@ -292,7 +294,7 @@ func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	q := r.URL.Query()
 	page := &adminAssignmentsPage{Phases: adminPhaseOptions(), Assignments: []reservationRow{}, Events: []eventView{},
-		TableCap: adminTableCap, EventsRead: eventPageSize, HistorySeconds: int(historyCacheTTL.Seconds())}
+		TableCap: adminTableCap, EventsRead: maxHistoryEvents, HistorySeconds: int(historyCacheTTL.Seconds())}
 	if ns := q.Get(queryNamespace); ns != "" {
 		if len(validation.IsDNS1123Label(ns)) > 0 {
 			page.Problem = "Invalid namespace name. Namespace filter ignored."
@@ -560,39 +562,62 @@ func (s *Server) adminNamespaceInfos(ctx context.Context, rows []*v1alpha1.GPURe
 
 // historyCache holds the last history read, shared by the administrators'
 // requests (each passes its own fresh admin check first): a burst of loads
-// of /admin costs one list call, and a cold cache is filled by one request
-// at a time.
+// of /admin costs one read, and a cold cache is filled by one request at a
+// time, the one that holds turn. mu guards the rest and is never held during
+// a call.
 type historyCache struct {
+	turn   chan struct{}
 	mu     sync.Mutex
 	at     time.Time
 	valid  bool
 	events []eventView
 	capped bool
+	drops  int // how often it was dropped
 }
 
 // dropHistory forgets the cached history, after the portal recorded an
-// event, so the next page shows it.
+// event, so the next page shows it. It does not wait for a read under way,
+// whose result is then not kept.
 func (s *Server) dropHistory() {
 	s.history.mu.Lock()
 	s.history.valid = false
+	s.history.drops++
 	s.history.mu.Unlock()
+}
+
+// cached is the history while it is young enough, and how often it was
+// dropped so far.
+func (c *historyCache) cached(now time.Time) (events []eventView, capped, ok bool, drops int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.events, c.capped, c.valid && !now.Before(c.at) && now.Sub(c.at) < historyCacheTTL, c.drops
 }
 
 // historyEvents returns the last historySize events of GPUReservations (in
 // every namespace), GPUPools and GPUTeams (in the default namespace), newest
-// first, and whether more were left unread of any kind: one list call of at
-// most eventPageSize events per kind, reused for historyCacheTTL. A failed
-// read is not cached.
-func (s *Server) historyEvents(ctx context.Context) ([]eventView, bool, error) {
+// first, and whether more were left unread of any kind: maxHistoryEvents of
+// each at most, reused for historyCacheTTL. Past historyTime, its wait for
+// another load's read included, it is what was read until then. A failed read
+// is not cached.
+func (s *Server) historyEvents(request context.Context) ([]eventView, bool, error) {
+	ctx, cancel := context.WithTimeout(request, s.historyTime)
+	defer cancel()
 	c := &s.history
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if now := s.now(); c.valid && !now.Before(c.at) && now.Sub(c.at) < historyCacheTTL {
-		return c.events, c.capped, nil
+	select {
+	case c.turn <- struct{}{}:
+		defer func() { <-c.turn }()
+	case <-ctx.Done():
+	}
+	if err := ctx.Err(); err != nil { // also when both were ready
+		return nil, false, err
+	}
+	events, capped, ok, drops := c.cached(s.now())
+	if ok {
+		return events, capped, nil
 	}
 	// The assignments' events in every namespace, and those of the Pools and
 	// Teams writes, which live in the default namespace (GPUPool and GPUTeam
-	// are cluster-scoped); one bounded call each. Whoever may create events
+	// are cluster-scoped). Whoever may create events
 	// there may write one that names any object: the row shows the source the
 	// writer claims and marks a source that is neither the portal nor the
 	// controller, which is a hint, not proof (the writer chooses the source).
@@ -602,7 +627,8 @@ func (s *Server) historyEvents(ctx context.Context) ([]eventView, bool, error) {
 		{kindGPUTeam, metav1.NamespaceDefault},
 		{kindOpenGPUaaS, metav1.NamespaceDefault},
 	}
-	// The lists run together: the page waits for the slowest, not for their sum.
+	// The kinds take turns, a page of events each: a flood of one, which a
+	// team can write, does not keep the others from being read.
 	type result struct {
 		views  []eventView
 		capped bool
@@ -611,38 +637,40 @@ func (s *Server) historyEvents(ctx context.Context) ([]eventView, bool, error) {
 	var g errgroup.Group
 	for n, src := range sources {
 		g.Go(func() error {
-			opts := []client.ListOption{client.MatchingFields{"involvedObject.kind": src.kind}, client.Limit(eventPageSize)}
-			if src.ns != "" {
-				opts = append(opts, client.InNamespace(src.ns))
-			}
-			var list corev1.EventList
-			if err := s.kube.List(ctx, &list, opts...); err != nil {
-				return err
-			}
-			results[n].capped = list.Continue != ""
-			for i := range list.Items {
-				if v, ok := eventViewOf(&list.Items[i], src.kind); ok {
-					results[n].views = append(results[n].views, v)
+			r := &results[n]
+			var err error
+			r.capped, err = s.eachEvent(ctx, maxHistoryEvents, func(e *corev1.Event) {
+				if v, ok := eventViewOf(e, src.kind); ok {
+					r.views = append(r.views, v)
 				}
+			}, client.MatchingFields{"involvedObject.kind": src.kind}, client.InNamespace(src.ns))
+			if err != nil && ctx.Err() != nil && request.Err() == nil {
+				r.capped = true // the time is over: what was read counts
+				return nil
 			}
-			return nil
+			return err
 		})
 	}
 	if err := g.Wait(); err != nil {
 		return nil, false, err
 	}
 	var out []eventView
-	capped := false
+	capped = false
 	for _, r := range results {
 		out = append(out, r.views...)
 		capped = capped || r.capped
+	}
+	if err := ctx.Err(); err != nil && len(out) == 0 {
+		return nil, false, err // nothing in time is no empty history
 	}
 	slices.SortStableFunc(out, func(a, b eventView) int { return b.When.Compare(a.When) })
 	if len(out) > historySize {
 		out = slices.Clip(out[:historySize])
 	}
-	c.at, c.valid, c.events, c.capped = s.now(), true, out, capped
-	return out, c.capped, nil
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.at, c.valid, c.events, c.capped = s.now(), c.drops == drops, out, capped
+	return out, capped, nil
 }
 
 // adminAssignmentTarget reads the assignment an administrator's write names,

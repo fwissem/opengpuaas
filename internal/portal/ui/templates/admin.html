@@ -103,7 +103,7 @@
   </div>
   <p class="muted">Events expire. Anyone allowed to create events can falsify their source. We mark events whose claimed source is neither the portal nor the controller. Unmarked events can also be forged. Use the portal log for audits. Minimum time between reads / {{.HistorySeconds}} seconds</p>
   {{if .EventsProblem}}<div class="alert alert-danger" role="status">{{.EventsProblem}}</div>{{end}}
-  {{if .EventsCapped}}<div class="alert alert-warning" role="status">Some events may be missing. Read limit / {{.EventsRead}} per kind</div>{{end}}
+  {{if .EventsCapped}}<div class="alert alert-warning" role="status">Some events may be missing. Read limit / {{.EventsRead}} per kind and 5 seconds</div>{{end}}
   <table class="table table-compact">
     <thead><tr><th scope="col">When</th><th scope="col">Object</th><th scope="col">Reason</th><th scope="col">Message</th><th scope="col">Source</th></tr></thead>
     <tbody>
