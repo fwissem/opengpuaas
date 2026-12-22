@@ -263,10 +263,13 @@ type problemFinder struct {
 	// emptied are the pools that have no card because their nodes were taken
 	// out on purpose.
 	emptied map[string]bool
-	// cardsRead are the pools whose cards the inventory shows.
-	cardsRead map[string]bool
-	// nodePools are, by node, the pools of its cards.
+	// cardsRead are the pools whose cards the inventory shows, hasCard those
+	// that have one.
+	cardsRead, hasCard map[string]bool
+	// nodePools are, by node, the pools of its cards. A card whose slice names
+	// no single node is in none; nodeless tells that there is one.
 	nodePools map[string][]string
+	nodeless  bool
 	// sick are the unhealthy cards of the inventory, by pool and attribute.
 	sick map[[2]string]bool
 	// unread counts the cards whose figures were not read.
@@ -277,7 +280,7 @@ type problemFinder struct {
 
 func newProblemFinder(in problemsInput) *problemFinder {
 	f := &problemFinder{
-		in: in, seen: map[problemKey]int{}, warnings: controllerWarnings(in), cardsRead: map[string]bool{},
+		in: in, seen: map[problemKey]int{}, warnings: controllerWarnings(in), cardsRead: map[string]bool{}, hasCard: map[string]bool{},
 		titles: map[string]string{}, models: map[string]string{},
 		outside: map[string]bool{}, returning: map[string]bool{}, waiting: map[string]bool{},
 		notReady: map[string]bool{}, pluginOff: map[string]bool{}, emptied: map[string]bool{}, nodePools: map[string][]string{},
@@ -294,8 +297,9 @@ func newProblemFinder(in problemsInput) *problemFinder {
 	if in.Inventory != nil {
 		for _, p := range in.Inventory.Pools {
 			title(p.Name, p.ReadableName, "")
-			f.models[p.Name], f.cardsRead[p.Name] = p.Model, p.Problem == ""
+			f.models[p.Name], f.cardsRead[p.Name], f.hasCard[p.Name] = p.Model, p.Problem == "", len(p.Cards) > 0
 			for _, c := range p.Cards {
+				f.nodeless = f.nodeless || c.node == ""
 				if c.node != "" && !slices.Contains(f.nodePools[c.node], p.Name) {
 					f.nodePools[c.node] = append(f.nodePools[c.node], p.Name)
 				}
@@ -328,12 +332,6 @@ func newProblemFinder(in problemsInput) *problemFinder {
 	without := slices.ContainsFunc(in.Nodes, func(n corev1.Node) bool {
 		return !f.outside[n.Name] && f.isGPUNode(&n) && len(f.nodePools[n.Name]) == 0
 	})
-	hasCard := map[string]bool{}
-	for _, names := range f.nodePools {
-		for _, name := range names {
-			hasCard[name] = true
-		}
-	}
 	// Said only when all that was read agrees: the pool's cards were read and it
 	// has none, and each node its status names is labelled outside.
 	labelledOutside := func(st v1alpha1.UnmanagedNodeStatus) bool {
@@ -343,7 +341,7 @@ func newProblemFinder(in problemsInput) *problemFinder {
 	}
 	for i := range in.Pools {
 		p := &in.Pools[i]
-		noCard := f.cardsRead[p.Name] && !hasCard[p.Name] && p.Status.Cards == 0
+		noCard := f.cardsRead[p.Name] && !f.hasCard[p.Name] && p.Status.Cards == 0
 		out := p.Status.UnmanagedNodes
 		f.emptied[p.Name] = noCard && !without && len(out) > 0 &&
 			!slices.ContainsFunc(out, func(st v1alpha1.UnmanagedNodeStatus) bool { return !labelledOutside(st) })
@@ -613,9 +611,9 @@ func (f *problemFinder) nodes() {
 			unpublished[e.InvolvedObject.Name] = true
 		}
 	}
-	// Pools that cannot be read hide their cards: no node is then said to
-	// have none.
-	cardsKnown := f.in.Inventory != nil &&
+	// Pools that cannot be read hide their cards, and a card that names no
+	// single node may be any node's: no node is then said to have none.
+	cardsKnown := f.in.Inventory != nil && !f.nodeless &&
 		!slices.ContainsFunc(f.in.Inventory.Pools, func(p PoolView) bool { return p.Problem != "" })
 	for i := range f.in.Nodes {
 		n := &f.in.Nodes[i]
