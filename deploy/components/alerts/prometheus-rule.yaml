@@ -110,3 +110,26 @@ spec:
           annotations:
             summary: A node of driver {{ $labels.driver }} advertises device-plugin GPUs
             description: A node holding cards of the pools of driver {{ $labels.driver }} also advertises nvidia.com/gpu, nvidia.com/gpu.shared or nvidia.com/mig-* through a device plugin, so a pod of a namespace with no team can take a card there outside any reservation. The Warning event DevicePluginGPUs names the node; switch the device plugin off on it.
+        # 9. No controller answers the scrape: stopped, scaled to 0, refused, or
+        # never started (absent), or down for most of the last 10 minutes
+        # (a crash loop that answers now and then). Five minutes let a rollout,
+        # a leader change and an uninstall pass. up is Prometheus' own series;
+        # its job is the name of the metrics Service. A stopped monitoring
+        # stack evaluates no rule, so no alert here can report that.
+        - alert: OpenGPUaaSControllerDown
+          expr: absent(up{job="opengpuaas-controller-metrics"} == 1) or max(avg_over_time(up{job="opengpuaas-controller-metrics"}[10m])) < 0.5
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: The OpenGPUaaS controller is down
+            description: New reservations wait, and releases, renewals and expiry are not carried out; running pods keep their GPU. First run "oc -n <application namespace> get pods -l app.kubernetes.io/component=controller"; if the pod restarts, read its log with "oc logs --previous"; if it is ready, monitoring cannot read it, so see Observe, Targets in the console.
+        # 10. The same for the portal.
+        - alert: OpenGPUaaSPortalDown
+          expr: absent(up{job="opengpuaas-portal-metrics"} == 1) or max(avg_over_time(up{job="opengpuaas-portal-metrics"}[10m])) < 0.5
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: The OpenGPUaaS portal is down
+            description: Users cannot open the portal to reserve, renew or release a GPU; reservations and running pods are not affected. First run "oc -n <application namespace> get pods -l app.kubernetes.io/component=portal"; if the pod restarts, read its log with "oc logs --previous"; if it is ready, monitoring cannot read it, so see Observe, Targets in the console.

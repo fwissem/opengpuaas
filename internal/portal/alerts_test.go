@@ -24,11 +24,13 @@ var (
 		"opengpuaas_waiting_list_oldest_seconds":        {"pool", "size"},
 		"opengpuaas_cards_unhealthy":                    {"pool", "reason"},
 		"opengpuaas_pool_nodes_with_device_plugin_gpus": {"driver"},
+		"up": {"job"}, // written by Prometheus for each target it scrapes
 	}
 	// alertLabelValues are keyed by metric and label.
 	alertLabelValues = map[string]map[string][]string{
 		"opengpuaas_usage_history_writes_total":    {"result": {"written", "skipped", "conflict", "failed", "dropped", "capped"}},
 		"opengpuaas_portal_signouts_refused_total": {"reason": {"user", "list", "other"}},
+		"up": {"job": scrapeJobs},
 	}
 	alertSelector = regexp.MustCompile(`([A-Za-z_:][A-Za-z0-9_:]*)\{([^}]*)\}`)
 	alertMatcher  = regexp.MustCompile(`([A-Za-z_][A-Za-z0-9_]*)\s*(?:=~|!~|!=|=)\s*"([^"]*)"`)
@@ -72,10 +74,12 @@ func checkAlertLabels(t *testing.T, alert, expr string, names []string) {
 // no alert watches a name that never exists. The component lists the file and
 // the alerts are the five the administrator guide names, one for a fence nobody reports,
 // two for the parameter ConfigMap (decision 67): missing, and nobody reports it,
-// and one for a pool node that advertises device-plugin GPUs (decision 69).
+// one for a pool node that advertises device-plugin GPUs (decision 69), and one
+// each for a stopped controller and a stopped portal, which read up, the series
+// Prometheus itself writes for the project's two scrape jobs.
 func TestAlertsUseOnlyServedMetrics(t *testing.T) {
 	// serial: gathers the package counters
-	allowed := registeredNames(t)
+	allowed := append(registeredNames(t), "up")
 	dir := filepath.Join("..", "..", "deploy", "components", "alerts")
 	data, err := os.ReadFile(filepath.Join(dir, "prometheus-rule.yaml"))
 	if err != nil {
@@ -115,7 +119,8 @@ func TestAlertsUseOnlyServedMetrics(t *testing.T) {
 		}
 	}
 	want := []string{"OpenGPUaaSLabelFenceMissing", "OpenGPUaaSHistoryWritesFailed", "OpenGPUaaSSignOutListFull", "OpenGPUaaSWaitingListStuck", "OpenGPUaaSCardUnhealthy", "OpenGPUaaSLabelFenceUnknown",
-		"OpenGPUaaSPolicyParamsMissing", "OpenGPUaaSPolicyParamsUnknown", "OpenGPUaaSDevicePluginGPUsOnPoolNode"}
+		"OpenGPUaaSPolicyParamsMissing", "OpenGPUaaSPolicyParamsUnknown", "OpenGPUaaSDevicePluginGPUsOnPoolNode",
+		"OpenGPUaaSControllerDown", "OpenGPUaaSPortalDown"}
 	if !slices.Equal(alerts, want) {
 		t.Errorf("alerts = %v, want %v, in this order (the kustomization's patch example counts on it)", alerts, want)
 	}
@@ -128,6 +133,61 @@ func TestAlertsUseOnlyServedMetrics(t *testing.T) {
 	}
 	if err := yaml.Unmarshal(kust, &k); err != nil || !slices.Equal(k.Resources, []string{"prometheus-rule.yaml"}) {
 		t.Errorf("component resources = %v (%v), want the rule file", k.Resources, err)
+	}
+}
+
+// TestStoppedAlerts pins the alerts on a stopped controller and portal. The
+// first half of the expression is true while no target of the component
+// answers (stopped, scaled to 0, refused, never started); the second keeps the
+// alert up while a crash loop answers a scrape now and then. Five minutes let
+// a rollout, a leader change and an uninstall pass. The numbers come from
+// evaluating the expression with the Prometheus engine on synthetic series of
+// each case (the engine is no dependency of this module): evaluate it again
+// before changing them.
+func TestStoppedAlerts(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile(filepath.Join("..", "..", "deploy", "components", "alerts", "prometheus-rule.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	type alertRule struct {
+		Alert       string            `json:"alert"`
+		Expr        string            `json:"expr"`
+		For         string            `json:"for"`
+		Labels      map[string]string `json:"labels"`
+		Annotations map[string]string `json:"annotations"`
+	}
+	var rule struct {
+		Spec struct {
+			Groups []struct {
+				Rules []alertRule `json:"rules"`
+			} `json:"groups"`
+		} `json:"spec"`
+	}
+	if err := yaml.Unmarshal(data, &rule); err != nil {
+		t.Fatal(err)
+	}
+	rules := map[string]alertRule{}
+	for _, g := range rule.Spec.Groups {
+		for _, r := range g.Rules {
+			rules[r.Alert] = r
+		}
+	}
+	for alert, component := range map[string]string{
+		"OpenGPUaaSControllerDown": "controller",
+		"OpenGPUaaSPortalDown":     "portal",
+	} {
+		r := rules[alert]
+		// Without a jobLabel the job is the name of the metrics Service.
+		job := "opengpuaas-" + component + "-metrics"
+		want := `absent(up{job="` + job + `"} == 1) or max(avg_over_time(up{job="` + job + `"}[10m])) < 0.5`
+		if r.Expr != want || r.For != "5m" || r.Labels["severity"] != "critical" {
+			t.Errorf("%s: expr %q for %q severity %q, want %q for 5m, critical", alert, r.Expr, r.For, r.Labels["severity"], want)
+		}
+		firstStep := "get pods -l app.kubernetes.io/component=" + component
+		if !strings.Contains(r.Annotations["description"], firstStep) {
+			t.Errorf("%s: the description %q does not give the first step %q", alert, r.Annotations["description"], firstStep)
+		}
 	}
 }
 

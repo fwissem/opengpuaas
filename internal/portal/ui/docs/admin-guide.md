@@ -558,6 +558,24 @@ oc whoami -t | sed 's/^/Authorization: Bearer /' |
     https://opengpuaas-portal-metrics.opengpuaas.svc:8444/metrics
 ```
 
+### When the controller or the portal stops
+
+The optional alerts component (`deploy/components/alerts`) fires a critical alert when nothing has answered the scrape for 5 minutes: the process is stopped, scaled to 0, crash looping, never started, or refuses the scrape. A crash loop that still answers for a while after each restart takes longer, 10 minutes or more. A rollout, a leader change and an uninstall do not fire it.
+
+- **`OpenGPUaaSControllerDown`.** New reservations wait, and releases, renewals and expiry are not carried out. Running pods keep their GPU.
+- **`OpenGPUaaSPortalDown`.** Users cannot open the portal. Reservations and running pods are not affected.
+
+What to do first, with `portal` instead of `controller` for the portal:
+
+```sh
+oc -n opengpuaas get pods -l app.kubernetes.io/component=controller
+oc -n opengpuaas logs deployment/opengpuaas-controller --previous
+```
+
+No pod: check the Deployment's replicas and events. A pod that restarts: the second command shows why it stopped. A pod that is ready: monitoring cannot read it; see Observe, Targets in the console and [Scraping and access](#scraping-and-access).
+
+These alerts need a working monitoring stack. If Prometheus or Alertmanager itself is stopped, no alert arrives; watch the monitoring stack with the cluster's own alerts. Without the alerts component, or while nothing scrapes the application, use the commands above. If you remove the ServiceMonitors, remove the component's PrometheusRule too, or both alerts fire.
+
 ## Events and log lines
 
 Both binaries log JSON to stderr. Collect it with the cluster's log pipeline for a lasting history; the application keeps no database of its own besides the billing records.
