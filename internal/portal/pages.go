@@ -68,6 +68,7 @@ type pageData struct {
 	AdminPast    *adminPastPage
 	AdminO       *adminOverviewPage
 	AdminH       *adminHomePage
+	Observe      *observePage
 	// ApprovalsWaiting is the count of the Lifetime requests waiting for a
 	// decision, the badge of the Approvals tab.
 	ApprovalsWaiting int
@@ -198,10 +199,12 @@ func parsePages(files fs.FS) (map[string]*template.Template, error) {
 		"inventory", "namespaces", "assign", "message", "confirm", "confirm_change", "admin", "admin_pools",
 		"admin_teams_namespaces", "admin_team", "admin_settings", "admin_approvals", "relogin", "signout",
 		"help", "billing", "admin_usage", "admin_guide", "admin_past", "admin_settings_mig", "admin_home", "admin_node",
+		"observe", "observe_cards", "observe_card",
 	}
 	// The partials a page uses besides base.html: the table of the Lifetime
 	// requests is Approvals' and the strip's on Reservations (F9 Q5).
-	partials := map[string][]string{"help": {"guide_nav.html"}, "admin_guide": {"guide_nav.html"}, "admin": {"approvals_table.html"}, "admin_approvals": {"approvals_table.html"}}
+	partials := map[string][]string{"help": {"guide_nav.html"}, "admin_guide": {"guide_nav.html"}, "admin": {"approvals_table.html"}, "admin_approvals": {"approvals_table.html"},
+		"observe": {"observe_parts.html"}, "observe_cards": {"observe_parts.html"}, "observe_card": {"observe_parts.html"}}
 	for _, name := range names {
 		t, err := template.New(name).Funcs(pageFuncs).ParseFS(files, append([]string{"base.html", name + ".html"}, partials[name]...)...)
 		if err != nil {
