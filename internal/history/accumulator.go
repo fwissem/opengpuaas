@@ -177,15 +177,26 @@ func (s *slotSum) add(x Sample, secs float64) {
 }
 
 func (s *slotSum) addErrors(x Sample) {
-	if x.XidCode >= 0 { // false for NaN
+	switch {
+	case x.XidCode > float64(v1alpha1.MaxHistoryXidCode):
 		s.xid = none // a code the CRD cannot hold is no reading, never another code
-		if x.XidCode <= float64(v1alpha1.MaxHistoryXidCode) {
-			s.xid = int32(x.XidCode)
-		}
+	case x.XidCode >= 0: // false for NaN
+		s.xid = lastXid(s.xid, int32(x.XidCode))
 	}
 	if x.ECCUncorrected >= 0 {
 		s.ecc = sumErrors(s.ecc, clamp(x.ECCUncorrected, v1alpha1.MaxHistoryECCErrors))
 	}
+}
+
+// lastXid is the Xid code kept after the code before, then next: next, unless
+// it is no reading or a 0 after a code. 0 is "no error": some exporters give
+// it from the start and after a restart, where others give no series, and it
+// must not erase the error seen before it.
+func lastXid(before, next int32) int32 {
+	if next > 0 || before == none {
+		return next
+	}
+	return before
 }
 
 // sumErrors adds two error counts, at most the bound; no reading adds none.

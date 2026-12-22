@@ -2081,10 +2081,11 @@ spec:
                     x-kubernetes-list-type: atomic
                   xidCode:
                     description: |-
-                      XidCode is the code of the last Xid error the monitoring reported for
-                      the card, as of the slot's last poll: a code, not a count. It stays
-                      while the monitoring keeps reporting it, so equal codes in a row are
-                      one report; a card without any Xid has no reading. Cards only.
+                      XidCode is the last Xid error code read for the card in the slot: a
+                      code, not a count. It stays while the monitoring keeps reporting it, so
+                      equal codes in a row are one report. 0 means the monitoring reports no
+                      error, and never replaces a code read before it in the slot; a card
+                      without any Xid has 0 or no reading, as its exporter does. Cards only.
                     items:
                       format: int32
                       maximum: 9999
@@ -2195,10 +2196,11 @@ spec:
                     x-kubernetes-list-type: atomic
                   xidCode:
                     description: |-
-                      XidCode is the code of the last Xid error the monitoring reported for
-                      the card, as of the slot's last poll: a code, not a count. It stays
-                      while the monitoring keeps reporting it, so equal codes in a row are
-                      one report; a card without any Xid has no reading. Cards only.
+                      XidCode is the last Xid error code read for the card in the slot: a
+                      code, not a count. It stays while the monitoring keeps reporting it, so
+                      equal codes in a row are one report. 0 means the monitoring reports no
+                      error, and never replaces a code read before it in the slot; a card
+                      without any Xid has 0 or no reading, as its exporter does. Cards only.
                     items:
                       format: int32
                       maximum: 9999

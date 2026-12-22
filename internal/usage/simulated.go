@@ -68,7 +68,8 @@ func (s *Simulated) Read(ctx context.Context, _ time.Duration) (map[Device]Readi
 // when absent; its profiles those of its GPU_I_PROFILE labels. Of a device
 // given under both a dcgm-exporter 4.9 name and the older one, the 4.9
 // series counts, as in the Prometheus source's queries. Other series are
-// ignored; of a series given twice, the last value counts.
+// ignored; of a series given twice, the last value counts, but of a card's
+// error series the highest.
 func parseSeries(text string, at time.Time) (map[Device]Reading, error) {
 	// The parser needs a final newline, which --from-literal does not write.
 	if text != "" && !strings.HasSuffix(text, "\n") {
@@ -108,6 +109,10 @@ func parseSeries(text string, at time.Time) (map[Device]Reading, error) {
 			switch name {
 			case metricPowerWatts, metricPower, metricTempCelsius, metricTemp, metricXid, metricXidOld, metricECC:
 				d.Instance, profile = "", "" // the card's
+			}
+			switch name {
+			case metricXid, metricXidOld, metricECC:
+				v = max(v, values[name][d]) // the highest of the card, as the query reads it
 			}
 			if d.UUID != "" {
 				values[name][d] = v

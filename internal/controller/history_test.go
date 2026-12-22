@@ -120,8 +120,8 @@ func TestCardErrorsObserved(t *testing.T) {
 		{"a MIG card counts once", true, []poll{{"A", false, 31, 5}, {"A", false, 31, 7}}, []int32{31, 31}, []int32{-1, 2}},
 		{"an outage loses none", false, []poll{{"A", false, nan, 5}, {"A", true, nan, nan}, {"A", false, nan, nan}, {"A", false, nan, 8}},
 			[]int32{-1, -1, -1, -1}, []int32{-1, -1, -1, 3}},
-		{"a counter restarted", false, []poll{{"A", false, 79, 5}, {"A", false, nan, 0}, {"A", false, nan, 1}, {"A", false, nan, 4}},
-			[]int32{79, -1, -1, -1}, []int32{-1, 0, 1, 3}},
+		{"a counter restarted", false, []poll{{"A", false, 79, 5}, {"A", false, nan, 2}, {"A", false, nan, 2}, {"A", false, nan, 4}},
+			[]int32{79, -1, -1, -1}, []int32{-1, 2, 0, 2}},
 		{"another card in the place", false, []poll{{"A", false, nan, 5}, {"B", false, nan, 90}, {"B", false, nan, 91}},
 			[]int32{-1, -1, -1}, []int32{-1, -1, 1}},
 	} {
@@ -221,6 +221,23 @@ func TestCardSamples(t *testing.T) {
 	}
 	if s, ok := byName["broken"]; !ok || s.State != v1alpha1.CardStateUnhealthy || !math.IsNaN(s.MemoryMiB) {
 		t.Errorf("an unhealthy card without a reading: %+v, %v; want its state alone", s, ok)
+	}
+
+	// A reading of errors without activity: the errors alone, also of a card
+	// in service; no memory or use of 0. With "unlisted: idle" beside it, the
+	// figures come from there.
+	nan := math.NaN()
+	readings[usage.Device{UUID: "GPU-Q"}] = usage.Reading{PeakPercent: nan, AvgPercent: nan, PowerWatts: nan, TemperatureC: nan, XidCode: 79, ECCUncorrected: 3}
+	quiet, _ := card("quiet", "gpu-2", 0)
+	s, ok := cardSamples(cards, readings, idx, attrs)[quiet]
+	if !ok || s.XidCode != 79 || s.ECCUncorrected != 3 || !math.IsNaN(s.MemoryMiB) || !math.IsNaN(s.Utilization) {
+		t.Errorf("a card with errors and no activity: %+v, %v; want Xid 79, counter 3 and no other figure", s, ok)
+	}
+	idle := reading(0, 0, nan, nan)
+	idle.XidCode, idle.ECCUncorrected = nan, nan
+	readings[usage.Device{}] = idle
+	if s := cardSamples(cards, readings, idx, attrs)[quiet]; s.XidCode != 79 || s.MemoryMiB != 0 || s.Utilization != 0 {
+		t.Errorf("a card with errors, unlisted idle: %+v; want Xid 79, no memory and 0 %%", s)
 	}
 }
 

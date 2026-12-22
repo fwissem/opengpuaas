@@ -34,7 +34,8 @@ func TestAccumulatorErrors(t *testing.T) {
 		{"none read", []Sample{errSample(nan, nan)}, none, none},
 		{"no error", []Sample{errSample(0, 0), errSample(0, 0)}, 0, 0},
 		{"the last code, the sum", []Sample{errSample(79, 1), errSample(31, 2), errSample(nan, nan)}, 31, 3},
-		{"above the bounds", []Sample{errSample(1e6, 1e6)}, none, v1alpha1.MaxHistoryECCErrors},
+		{"a 0 after a code does not erase it", []Sample{errSample(0, nan), errSample(79, nan), errSample(0, nan)}, 79, none},
+		{"above the bounds", []Sample{errSample(79, 1), errSample(1e6, 1e6)}, none, v1alpha1.MaxHistoryECCErrors},
 		{"negative", []Sample{errSample(-5, -5)}, none, none},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -91,6 +91,7 @@ func TestCoarseErrors(t *testing.T) {
 		{"no reading", nil, nil, -1, -1},
 		{"no error is 0", []int32{0, 0}, []int32{0, 0}, 0, 0},
 		{"the last code, the sum", []int32{79, 31, -1}, []int32{1, -1, 2}, 31, 3},
+		{"a 0 after a code does not erase it", []int32{0, 0, 79, 0, 0}, nil, 79, -1},
 		{"the sum at the bound", nil, []int32{9999, 9999}, -1, v1alpha1.MaxHistoryECCErrors},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

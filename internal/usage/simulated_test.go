@@ -208,6 +208,28 @@ DCGM_FI_DEV_GPU_UTIL{UUID="GPU-N"} 10
 	}
 }
 
+// TestSimulatedErrorsOfSeveralInstances: of the error series of one card (a
+// MIG card has an Xid per instance) the highest counts, in any order, as in
+// the Prometheus source's query.
+func TestSimulatedErrorsOfSeveralInstances(t *testing.T) {
+	const (
+		activity = "DCGM_FI_PROF_GR_ENGINE_ACTIVE{UUID=\"GPU-M\",GPU_I_ID=\"1\"} 0.2\n"
+		low      = "DCGM_FI_DEV_XID_ERROR{UUID=\"GPU-M\",GPU_I_ID=\"1\"} 31\nDCGM_FI_DEV_ECC_DBE_AGG_TOTAL{UUID=\"GPU-M\",pod=\"a\"} 2\n"
+		high     = "DCGM_FI_DEV_XID_ERROR{UUID=\"GPU-M\",GPU_I_ID=\"2\"} 43\nDCGM_FI_DEV_ECC_DBE_AGG_TOTAL{UUID=\"GPU-M\",pod=\"b\"} 3\n"
+	)
+	for name, series := range map[string]string{"highest last": activity + low + high, "highest first": activity + high + low} {
+		t.Run(name, func(t *testing.T) {
+			got, err := NewSimulated(cmReader{map[string]string{"series": series}}, simKey).Read(t.Context(), time.Minute)
+			if err != nil {
+				t.Fatalf("Read: %v", err)
+			}
+			if r := got[Device{UUID: "GPU-M", Instance: "1"}]; r.XidCode != 43 || r.ECCUncorrected != 3 {
+				t.Errorf("GPU-M/1 = %+v; want the highest, Xid 43 and counter 3", r)
+			}
+		})
+	}
+}
+
 // TestSimulatedNoFinalNewline: a value written without a final newline (as
 // --from-literal writes it) reads like one with it.
 func TestSimulatedNoFinalNewline(t *testing.T) {

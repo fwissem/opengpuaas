@@ -196,18 +196,44 @@ func TestPrometheusCardErrors(t *testing.T) {
 		}
 	}
 	if len(got) != 5 {
-		t.Errorf("%d readings, want five: an error series alone makes no reading", len(got))
+		t.Errorf("%d readings, want the five devices", len(got))
 	}
 }
 
-// TestPrometheusCardErrorsAlone: a card with an Xid but no activity stays
-// unknown, never idle.
+// TestPrometheusCardErrorsAlone: a card that shows an error but no activity (a
+// GPU fallen off the bus) keeps its error, in a reading without activity: a
+// reservation of the card stays unknown, never idle. A card whose slice has
+// activity gets no such reading beside it.
 func TestPrometheusCardErrorsAlone(t *testing.T) {
-	q := allQueries(vectorBody(), vectorBody(), vectorBody())
-	q.bodies[wantTempQuery] = vectorBody(sample(`{"UUID":"GPU-A","series":"DCGM_FI_DEV_XID_ERROR"}`, "79"))
+	slice := vectorBody(sample(`{"UUID":"GPU-M","GPU_I_ID":"1"}`, "5"))
+	q := allQueries(slice, slice, vectorBody())
+	q.bodies[wantTempQuery] = vectorBody(
+		sample(`{"UUID":"GPU-A"}`, "60"), // a temperature alone still makes no reading
+		sample(`{"UUID":"GPU-X","series":"DCGM_FI_DEV_XID_ERRORS"}`, "79"),
+		sample(`{"UUID":"GPU-E","series":"DCGM_FI_DEV_ECC_DBE_AGG_TOTAL"}`, "3"),
+		sample(`{"UUID":"GPU-M","series":"DCGM_FI_DEV_XID_ERROR"}`, "31"),
+	)
 	p, _ := newTestPrometheus(t, q)
-	if got, err := p.Read(t.Context(), 90*time.Second); err != nil || len(got) != 0 {
-		t.Errorf("Read = %v, %v; want no reading", got, err)
+	got, err := p.Read(t.Context(), 90*time.Second)
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	x, e := got[Device{UUID: "GPU-X"}], got[Device{UUID: "GPU-E"}]
+	if len(got) != 3 || x.XidCode != 79 || e.ECCUncorrected != 3 || got[Device{UUID: "GPU-M", Instance: "1"}].XidCode != 31 {
+		t.Errorf("readings %+v; want GPU-X with 79, GPU-E with 3 and the slice of GPU-M with 31, nothing else", got)
+	}
+	for _, uuid := range []string{"GPU-X", "GPU-E"} {
+		if got[Device{UUID: uuid}].HasActivity() {
+			t.Errorf("%s has an activity, want none", uuid)
+		}
+		if rs, ok := Lookup(got, []Device{{UUID: uuid}}); ok {
+			t.Errorf("Lookup of %s = %+v; want unknown", uuid, rs)
+		}
+	}
+	// "unlisted: idle" still stands for a card without activity.
+	got[Device{}] = reading(0, 0, 0)
+	if rs, ok := Lookup(got, []Device{{UUID: "GPU-X"}}); !ok || !rs[0].HasActivity() {
+		t.Errorf("Lookup with a reading for every other device = %+v, %v; want that one", rs, ok)
 	}
 }
 

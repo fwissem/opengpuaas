@@ -497,7 +497,8 @@ func (w *historyWriter) observe(now time.Time, window time.Duration, measured ma
 // last poll that read it; NaN when it was not read (the last value is kept,
 // so an outage loses none) and at its first reading, which is the baseline:
 // errors older than this process, or made while no controller ran, are not
-// counted. A counter lower than before was restarted: it counts from 0.
+// counted, and those of a slot not yet written are lost with the process. A
+// counter lower than before was restarted: it counts from 0.
 func (w *historyWriter) newECCErrors(k cardKey, uuid string, count float64) float64 {
 	if math.IsNaN(count) {
 		return count
@@ -662,8 +663,9 @@ func reservationSample(rs []usage.Reading, devs []usage.Device) history.Sample {
 // utilisation of a whole card counts any work running, and a weight by size
 // would need a size the readings do not give (the Pools page says "busiest
 // slice"); its power, temperature, Xid code and ECC counter (the counter as
-// read: observe makes it new errors), the card's own; its state. A card without any
-// reading has a sample only when it is not in service, for its state.
+// read: observe makes it new errors), the card's own; its state. A reading
+// without activity gives the errors alone. A card without any reading has a
+// sample only when it is not in service, for its state.
 func cardSamples(cards map[cardKey]cardRef, readings map[usage.Device]usage.Reading, devices usage.DeviceIndex, attrs usage.Attributes) map[cardKey]history.Sample {
 	byUUID := map[string][]usage.Reading{}
 	whole := map[string]usage.Reading{}
@@ -685,12 +687,12 @@ func cardSamples(cards map[cardKey]cardRef, readings map[usage.Device]usage.Read
 		// name, and the card's figure takes every slice read for the UUID.
 		uuid, ok := devices.CardUUID(c.driver, c.resourcePool, c.device, attrs)
 		var rs []usage.Reading
-		if ok {
-			if r, isWhole := whole[uuid]; isWhole {
-				rs = []usage.Reading{r}
-			} else {
-				rs = byUUID[uuid]
-			}
+		card, isWhole := whole[uuid] // a card not named has no UUID, so none
+		errorsAlone := isWhole && !card.HasActivity()
+		if isWhole && !errorsAlone {
+			rs = []usage.Reading{card}
+		} else {
+			rs = byUUID[uuid]
 		}
 		if len(rs) == 0 {
 			if r, all := readings[usage.Device{}]; all && ok {
@@ -707,7 +709,11 @@ func cardSamples(cards map[cardKey]cardRef, readings map[usage.Device]usage.Read
 			s.MemoryMiB, s.Utilization = float64(mem)/mib, util
 			s.Power, s.Temperature = rs[0].PowerWatts, rs[0].TemperatureC
 			s.XidCode, s.ECCUncorrected = rs[0].XidCode, rs[0].ECCUncorrected
-		} else if c.state == v1alpha1.CardStateOK {
+		}
+		switch {
+		case errorsAlone:
+			s.XidCode, s.ECCUncorrected = card.XidCode, card.ECCUncorrected
+		case len(rs) == 0 && c.state == v1alpha1.CardStateOK:
 			continue
 		}
 		out[k] = s

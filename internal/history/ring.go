@@ -210,10 +210,7 @@ func (a *aggregate) add(v []int32) {
 	if v[4] != none {
 		a.state, a.stateN = a.state|v[4], a.stateN+1
 	}
-	if v[5] != none {
-		a.xid = v[5]
-	}
-	a.ecc = sumErrors(a.ecc, v[6])
+	a.xid, a.ecc = lastXid(a.xid, v[5]), sumErrors(a.ecc, v[6])
 }
 
 func (a *aggregate) point() Point {

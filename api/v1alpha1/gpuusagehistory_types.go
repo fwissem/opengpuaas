@@ -30,8 +30,8 @@ const (
 	MaxHistoryMemoryMiB   int32 = 16777215
 	MaxHistoryPowerWatts  int32 = 10000
 	MaxHistoryTemperature int32 = 150
-	// MaxHistoryXidCode is above every Xid code NVIDIA documents (172 in
-	// 2026); a value above it is no reading, never another code.
+	// MaxHistoryXidCode is far above the Xid codes NVIDIA documents; a value
+	// above it is no reading, never another code.
 	MaxHistoryXidCode int32 = 9999
 	// MaxHistoryECCErrors means at least so many errors.
 	MaxHistoryECCErrors int32 = 9999
@@ -157,10 +157,11 @@ type UsageSeries struct {
 	// +kubebuilder:validation:items:Maximum=3
 	State []int32 `json:"state,omitempty"`
 
-	// XidCode is the code of the last Xid error the monitoring reported for
-	// the card, as of the slot's last poll: a code, not a count. It stays
-	// while the monitoring keeps reporting it, so equal codes in a row are
-	// one report; a card without any Xid has no reading. Cards only.
+	// XidCode is the last Xid error code read for the card in the slot: a
+	// code, not a count. It stays while the monitoring keeps reporting it, so
+	// equal codes in a row are one report. 0 means the monitoring reports no
+	// error, and never replaces a code read before it in the slot; a card
+	// without any Xid has 0 or no reading, as its exporter does. Cards only.
 	// +optional
 	// +listType=atomic
 	// +kubebuilder:validation:MaxItems=336
