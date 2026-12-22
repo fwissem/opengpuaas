@@ -1,0 +1,26 @@
+# Observe
+
+<!-- part 121 -->
+### Observe the fleet and solve its problems
+
+Open **Observe** in the Administration menu. Its pages only read: nothing on them changes a card or a reservation. Choose a node, a model, a pool or a team and press **Filter** to narrow any of them.
+
+- **Overview**: how many slices and whole cards are free, reserved, in use and idle, how many cards are unhealthy, then the cards of each model.
+- **Cards**: one row per card, 64 a page: who holds it, its compute, memory, temperature and power with their age, its errors and its health. Press the card's name for its slices, its driver and the recent events of its reservations.
+- **Problems**: what is wrong now, the worst first, each with its place, since when, and what to do. A team's filter keeps its reservations, the cards it holds something on and their nodes.
+
+To solve a problem:
+
+1. Open **Problems** and start with the first row.
+2. Read **What to do**. Before a step that stops work on a card, press the card's name and warn the teams that hold it.
+3. Load the page again after the repair. A problem read from the state of the cluster leaves the list when that state is good again. One marked "from an event" leaves it when the cluster drops the event, after some hours.
+
+How to read the figures:
+
+- "no data" is never zero: the reason stands beside it. A card whose last reading is older than about 15 minutes shows only when it was last read. A card that fell off the bus still reports its last error: the page then shows the error alone.
+- "last error: 79" is the code of the last Xid error the card reported, not a number of errors. The code can stay after the repair, until the card is reset or the node restarts.
+- Uncorrected memory errors need the counter `DCGM_FI_DEV_ECC_DBE_AGG_TOTAL` in the metrics of the DCGM exporter. Without it the card's own page says "not collected", and the Cards page leaves them out.
+- Nodes outside OpenGPUaaS have their own table. They are not in the figures, unless their line says so.
+- A line above the table names what could not be read. The list is then not complete.
+
+**Download CSV** above a table gives its rows with the same filters: the cards of the page shown, and at most 2,000 problems. The last lines of the file say what is missing from it. The portal's log keeps who downloaded which table, with the filters.

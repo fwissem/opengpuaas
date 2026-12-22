@@ -152,7 +152,7 @@ func TestPortalAdminPages(t *testing.T) {
 	// The old pages lead to where their content is now (the client reports
 	// redirects, it does not follow them).
 	for old, want := range map[string]string{
-		"/admin/fragmentation":         "/admin/pools",
+		"/admin/fragmentation":         "/admin/observe/cards",
 		"/admin/overview":              "/admin/usage#capacity",
 		"/admin/billing":               "/admin/usage#report",
 		"/admin/billing?month=2026-01": "/admin/usage?month=2026-01#report",
@@ -214,6 +214,19 @@ func TestPortalAdminPages(t *testing.T) {
 	if code, _, b, err := portalDo(admin, http.MethodGet, host, cardPage, nil); err != nil || code != http.StatusOK || !strings.Contains(string(b), "Driver and health") {
 		t.Errorf("GET %s as the administrator: %d (%v), want the card's page", cardPage, code, err)
 	}
+	// The Problems page reads everything it needs with the portal's own
+	// rights (what it cannot read is a line above the table), and each table
+	// is a file.
+	if code, _, b, err := portalDo(admin, http.MethodGet, host, "/admin/observe/problems", nil); err != nil || code != http.StatusOK ||
+		!strings.Contains(string(b), "<h1>Problems</h1>") || strings.Contains(string(b), "cannot be read now") {
+		t.Errorf("GET /admin/observe/problems as the administrator: %d (%v), want the list with nothing unread", code, err)
+	}
+	for _, p := range []string{"/admin/observe/models.csv", "/admin/observe/cards.csv", "/admin/observe/problems.csv", cardPage + "/slices.csv", cardPage + "/events.csv"} {
+		code, hdr, b, err := portalDo(admin, http.MethodGet, host, p, nil)
+		if err != nil || code != http.StatusOK || hdr.Get("Content-Type") != "text/csv; charset=utf-8" || len(b) == 0 {
+			t.Errorf("GET %s as the administrator: %d %q, %d bytes (%v), want a CSV file", p, code, hdr.Get("Content-Type"), len(b), err)
+		}
+	}
 	// Settings writes nothing: no form posts anywhere on it.
 	if code, _, settings, err := portalDo(admin, http.MethodGet, host, "/admin/settings", nil); err == nil && code == http.StatusOK {
 		for _, f := range parseForms(string(settings)) {
@@ -225,7 +238,7 @@ func TestPortalAdminPages(t *testing.T) {
 
 	// As alice, every Admin view route is 404, read and write.
 	session := portalLogin(t, host, tr, oauth, testUser, password)
-	for _, p := range []string{"/admin", "/admin/home", "/admin/fragmentation", "/admin/overview", "/admin/billing", "/admin/usage", "/admin/observe", "/admin/observe/cards", cardPage, "/admin/pools", "/admin/teams", "/admin/teams-namespaces", "/admin/namespaces", "/admin/teams/" + url.PathEscape(testTeamOf(t, mine)), "/admin/settings", "/admin/guide",
+	for _, p := range []string{"/admin", "/admin/home", "/admin/fragmentation", "/admin/overview", "/admin/billing", "/admin/usage", "/admin/observe", "/admin/observe/cards", cardPage, "/admin/observe/problems", "/admin/observe/cards.csv", "/admin/observe/problems.csv", cardPage + "/events.csv", "/admin/pools", "/admin/teams", "/admin/teams-namespaces", "/admin/namespaces", "/admin/teams/" + url.PathEscape(testTeamOf(t, mine)), "/admin/settings", "/admin/guide",
 		"/admin/assignments/" + fresh + "/" + there.Name + "/delete?uid=x"} {
 		if code, _, _, err := portalDo(session, http.MethodGet, host, p, nil); err != nil || code != http.StatusNotFound {
 			t.Errorf("GET %s as %s: %d (%v), want 404", p, testUser, code, err)

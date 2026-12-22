@@ -37,8 +37,10 @@ rules:
   # Leave out of the pools the nodes labelled opengpuaas.io/managed=false
   # (F13). The portal lists their metadata only, by that label selector, once
   # per inventory build and, while a node is outside, once per Observe page
-  # (F3: its GPU labels); the right itself reads the whole Node, which RBAC
-  # cannot narrow. No credential is in a Node. List only: no get, no watch.
+  # (F3: its GPU labels). The Problems page of Observe lists whole nodes, in
+  # pages of 100, for an administrator: it needs their Ready condition and
+  # the GPUs they advertise. RBAC cannot narrow the right to either. No
+  # credential is in a Node. List only: no get, no watch.
   - apiGroups: [""]
     resources: ["nodes"]
     verbs: ["list"]
@@ -91,9 +93,11 @@ rules:
   # events of GPUReservations in every namespace, and those of GPUPools and
   # GPUTeams (in the default namespace, where events of cluster-scoped objects
   # live), for the history, and on the Observe page of one card those of the
-  # reservations on it; and create the Normal events that record an
-  # administrator's write on the object written. Core events only; no update
-  # or delete.
+  # reservations on it. The Observe page Problems lists the controller's
+  # warnings on GPUReservations, GPUPools, Nodes (in the default namespace) and
+  # billing records (in the application's). And create the Normal events that
+  # record an administrator's write on the object written. Core events only; no
+  # update or delete.
   - apiGroups: [""]
     resources: ["events"]
     verbs: ["list", "create"]

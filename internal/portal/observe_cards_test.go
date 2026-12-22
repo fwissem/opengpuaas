@@ -68,7 +68,7 @@ func TestObserveCards(t *testing.T) {
 
 	sliced := cardRowHTML(t, body, cardPath(t, s, "pool-a", 0))
 	containsAll(t, "the MIG card", sliced, ">Card 1</a>", "node-a", "SIM-A-80GB", `<ul class="slicebar"`, "team-a/train", "team-b/notebook",
-		"73 %", "busiest slice", "30 GB", "all slices", "62 °C", "300 W", "3 min ago", "Healthy", "no data", "not recorded yet")
+		"73 %", "busiest slice", "30 GB", "all slices", "62 °C", "300 W", "3 min ago", "Healthy", "no Xid reported")
 	stale := cardRowHTML(t, body, cardPath(t, s, "pool-b", 0))
 	containsAll(t, "the stale card", stale, "no data", "last read 40 min ago", "team-c/whole")
 	for _, old := range []string{"91 %", "401 W", "71 °C", "79.2 GB"} {
@@ -79,6 +79,46 @@ func TestObserveCards(t *testing.T) {
 	containsAll(t, "the card without a history", cardRowHTML(t, body, cardPath(t, s, "pool-a", 1)), "no data", "no measurement yet", "nobody")
 	if strings.Contains(cardRowHTML(t, body, cardPath(t, s, "pool-a", 1)), "0 %") {
 		t.Error("a missing figure reads 0")
+	}
+}
+
+// putErrors gives the stored history of a card its error columns: code in its
+// newest slots, and an uncorrected memory error in each of them.
+func putErrors(t *testing.T, s testServer, pool string, i, newest int, code int32) {
+	t.Helper()
+	f := s.kube.histories["opengpuaas/"+controller.CardHistoryName(pool, poolCards(t, s, pool)[i].card.ID)].Spec.Fine
+	n := len(f.MemoryMiB)
+	f.XidCode, f.ECCUncorrected = repeat(n, v1alpha1.NoReading), repeat(n, 0)
+	for at := n - newest; at < n; at++ {
+		f.XidCode[at], f.ECCUncorrected[at] = code, 1
+	}
+}
+
+// TestObserveCardErrors: the errors of the card's history, on the Cards page
+// and on the card's own with what to do: the code of the last Xid, never a
+// number of them, and the count of the memory errors. A code 0 is no error,
+// and a history without the counter says it is not collected.
+func TestObserveCardErrors(t *testing.T) {
+	t.Parallel()
+	s := observeServer(t)
+	putFigures(t, s, "pool-a", 0, 3*time.Minute, 30720, 73, 300, 62)
+	putErrors(t, s, "pool-a", 0, 3, 79)
+	putFigures(t, s, "pool-a", 1, 3*time.Minute, 0, 0, 60, 30)
+	putErrors(t, s, "pool-a", 1, 12, 0)
+	putFigures(t, s, "pool-b", 0, 3*time.Minute, 40960, 88, 410, 70)
+
+	body := observe(t, s, "/admin/observe/cards")
+	containsAll(t, "the card with an Xid", cardRowHTML(t, body, cardPath(t, s, "pool-a", 0)),
+		"last error: 79", "first seen 18 min ago", "3 uncorrected memory errors in 1 h")
+	containsAll(t, "the exporter that writes 0", cardRowHTML(t, body, cardPath(t, s, "pool-a", 1)), "no Xid reported")
+	containsAll(t, "the card's page", observe(t, s, cardPath(t, s, "pool-a", 0)),
+		"last error: 79, first seen 18 min ago", "The node lost contact with the card.", "3 uncorrected memory errors in 1 h")
+	containsAll(t, "a history without the columns", observe(t, s, cardPath(t, s, "pool-b", 0)),
+		"no Xid reported", "not collected (the exporter does not publish DCGM_FI_DEV_ECC_DBE_AGG_TOTAL)")
+	for _, p := range []string{cardPath(t, s, "pool-a", 1), cardPath(t, s, "pool-b", 0)} {
+		if b := observe(t, s, p); strings.Contains(b, "Xid 0") || strings.Contains(b, "error: 0") || strings.Contains(b, "Xid list") {
+			t.Errorf("%s speaks of an error that is none", p)
+		}
 	}
 }
 
@@ -186,7 +226,7 @@ func TestObserveCardPage(t *testing.T) {
 	path := cardPath(t, s, "pool-a", 0)
 	body := strings.ReplaceAll(observe(t, s, path), nbsp, " ")
 	containsAll(t, "the card page", body, "<h1>Card 1, SIM-A 80 GB</h1>", "node-a", `href="/admin/observe/cards"`)
-	wantTiles(t, body, map[string]string{"Temperature": "62 °C", "Power draw": "300 W", "Errors": "no data"})
+	wantTiles(t, body, map[string]string{"Temperature": "62 °C", "Power draw": "300 W", "Errors": "none"})
 	if got := tileFigures(body); got["Compute"] != "" || got["Memory used"] != "" {
 		t.Errorf("a MIG card shows a card-level figure: %v", got)
 	}
@@ -238,7 +278,8 @@ func TestObserveCardNotFound(t *testing.T) {
 // TestObserveLoadBounded: the API calls of each page do not grow with the
 // cards or the reservations: at most 64 histories, by name, never a list of
 // them; the lists are the pools, the labels of the nodes when one is outside,
-// and on a card's page the events of its holders.
+// on a card's page the events of its holders, and on Problems the nodes and
+// the controller's warnings.
 func TestObserveLoadBounded(t *testing.T) {
 	t.Parallel()
 	s := manyCards(t, 512)
@@ -252,7 +293,10 @@ func TestObserveLoadBounded(t *testing.T) {
 		{"/admin/observe", 2, 1, 0, 64},
 		{"/admin/observe/cards", 2, 1, 64, 256},
 		{"/admin/observe/cards?team=load-team-400", 2, 1, 1, 128},
-		{card, 3, 1, 1, 64}, // a whole card: its own history only
+		{card, 3, 1, 1, 64},           // a whole card: its own history only
+		{problemsPath, 7, 1, 64, 256}, // the nodes and four kinds of events besides
+		{"/admin/observe/cards.csv", 2, 1, 64, 64},
+		{"/admin/observe/problems.csv", 7, 1, 64, 64},
 	} {
 		lists0, gets0 := s.kube.apiCalls()
 		histories0 := len(s.kube.historyGets)
@@ -282,7 +326,8 @@ func TestObserveLoadBounded(t *testing.T) {
 func TestObserveRefusedToOthers(t *testing.T) {
 	t.Parallel()
 	s := observeServer(t)
-	paths := []string{"/admin/observe", "/admin/observe/cards", cardPath(t, s, "pool-a", 0)}
+	paths := []string{"/admin/observe", "/admin/observe/cards", cardPath(t, s, "pool-a", 0), problemsPath,
+		"/admin/observe/cards.csv", "/admin/observe/problems.csv", cardPath(t, s, "pool-a", 0) + "/slices.csv"}
 	lists0, gets0 := s.kube.apiCalls()
 	for _, p := range paths {
 		for _, user := range []string{"alice", "mallory"} {
@@ -348,6 +393,18 @@ func renderObservePages(t *testing.T, pages map[string]string) {
 	pages["root observe overview"] = s.do(http.MethodGet, "/admin/observe", "root").Body.String()
 	pages["root observe cards"] = s.do(http.MethodGet, "/admin/observe/cards", "root").Body.String()
 	pages["root observe no match"] = s.do(http.MethodGet, "/admin/observe/cards?team=team-z", "root").Body.String()
+
+	putFigures(t, s, "pool-a", 1, 3*time.Minute, 0, 0, 60, 30)
+	pages["root observe problems none"] = s.do(http.MethodGet, problemsPath, "root").Body.String()
+	p := problemsServer(t)
+	p.kube.nodes = append(p.kube.nodes, wholeNode("gpu-node-with-a-long-name-17", corev1.ConditionTrue, now))
+	pages["root observe problems"] = p.do(http.MethodGet, problemsPath, "root").Body.String()
+	pages["root observe card xid"] = p.do(http.MethodGet, cardPath(t, p, "pool-a", 0), "root").Body.String()
+	bus := offTheBus(t, 3*time.Minute)
+	pages["root observe card off bus"] = bus.do(http.MethodGet, cardPath(t, bus, "pool-a", 0), "root").Body.String()
+	pages["root observe cards off bus"] = bus.do(http.MethodGet, "/admin/observe/cards", "root").Body.String()
+	p.kube.eventsErr = errors.New("the API is down")
+	pages["root observe problems in part"] = p.do(http.MethodGet, problemsPath+"?node=node-b", "root").Body.String()
 }
 
 // TestObserveStylesheet: the Observe rules under the floor of charts.css: a
@@ -367,7 +424,7 @@ func TestObserveStylesheet(t *testing.T) {
 		t.Errorf("a colour outside the tokens (%q), or no rule", m)
 	}
 	const link = `<link rel="stylesheet" href="/static/observe.css">`
-	for p, want := range map[string]bool{"/admin/observe": true, "/admin/observe/cards": true, cardPath(t, s, "pool-a", 0): true, "/admin/pools": false} {
+	for p, want := range map[string]bool{"/admin/observe": true, "/admin/observe/cards": true, cardPath(t, s, "pool-a", 0): true, problemsPath: true, "/admin/pools": false} {
 		if got := strings.Contains(s.do(http.MethodGet, p, "root").Body.String(), link); got != want {
 			t.Errorf("%s links observe.css: %v, want %v", p, got, want)
 		}

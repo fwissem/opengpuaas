@@ -628,6 +628,17 @@ func TestBuildProblemsStatusBeforeEvents(t *testing.T) {
 	}
 }
 
+// TestBuildProblemsFilterModelAsALabel: a node's label writes a model with
+// dashes; the filter chosen from it finds the pool's problems.
+func TestBuildProblemsFilterModelAsALabel(t *testing.T) {
+	t.Parallel()
+	inv := probInventory(probCard(1, "gpu-1", inventory.HealthOffBus))
+	inv.Pools[0].Model = "NVIDIA A100 80GB"
+	if got := buildProblems(problemsInput{Now: probNow, Inventory: inv, Filter: observeFilter{Model: "NVIDIA-A100-80GB"}}); got.Total != 1 {
+		t.Errorf("%d problems, want 1", got.Total)
+	}
+}
+
 // TestBuildProblemsOnASharedNode: a node with cards of two pools names both,
 // and the filter of either pool or model keeps its problem (review of #281, 3).
 func TestBuildProblemsOnASharedNode(t *testing.T) {
@@ -638,17 +649,17 @@ func TestBuildProblemsOnASharedNode(t *testing.T) {
 		Cards: []CardView{probCard(2, "gpu-1", inventory.HealthOK)}})
 	in := problemsInput{Now: probNow, Inventory: inv, Nodes: []corev1.Node{probNode("gpu-1", nil, corev1.ConditionFalse)}}
 	for _, tc := range []struct {
-		filter fleetFilter
+		filter observeFilter
 		want   int
 	}{
-		{fleetFilter{}, 1},
-		{fleetFilter{Pool: probClass}, 1},
-		{fleetFilter{Pool: other}, 1},
-		{fleetFilter{Model: "A100"}, 1},
-		{fleetFilter{Model: "L40S", Node: "gpu-1"}, 1},
-		{fleetFilter{Pool: probClass, Model: "L40S"}, 0},
-		{fleetFilter{Pool: "gpu-c.example.com"}, 0},
-		{fleetFilter{Model: "H100"}, 0},
+		{observeFilter{}, 1},
+		{observeFilter{Pool: probClass}, 1},
+		{observeFilter{Pool: other}, 1},
+		{observeFilter{Model: "A100"}, 1},
+		{observeFilter{Model: "L40S", Node: "gpu-1"}, 1},
+		{observeFilter{Pool: probClass, Model: "L40S"}, 0},
+		{observeFilter{Pool: "gpu-c.example.com"}, 0},
+		{observeFilter{Model: "H100"}, 0},
 	} {
 		in.Filter = tc.filter
 		got := buildProblems(in)
@@ -656,7 +667,7 @@ func TestBuildProblemsOnASharedNode(t *testing.T) {
 			t.Errorf("filter %+v: %d problems, want %d", tc.filter, got.Total, tc.want)
 			continue
 		}
-		if tc.want == 1 && (got.Rows[0].Pool != "A100 80 GB, L40S 48 GB" || got.Rows[0].Model != "A100, L40S") {
+		if tc.want == 1 && (strings.ReplaceAll(got.Rows[0].Pool, nbsp, " ") != "A100 80 GB, L40S 48 GB" || got.Rows[0].Model != "A100, L40S") {
 			t.Errorf("pool %q, model %q", got.Rows[0].Pool, got.Rows[0].Model)
 		}
 	}
@@ -701,7 +712,7 @@ func TestBuildProblemsSaysWhereAndSince(t *testing.T) {
 			t.Errorf("%s is missing from %q", want.Reason, probReasons(got))
 			continue
 		}
-		p.What, p.Fix, p.Level, p.poolName = "", "", 0, ""
+		p.What, p.Fix, p.Level, p.poolName, p.Pool = "", "", 0, "", strings.ReplaceAll(p.Pool, nbsp, " ")
 		if p != want {
 			t.Errorf("%s\n got %+v\nwant %+v", want.Reason, p, want)
 		}
@@ -830,16 +841,17 @@ func TestBuildProblemsFilter(t *testing.T) {
 	all := v1alpha1.ReasonSourceUnavailable
 	for _, tc := range []struct {
 		name   string
-		filter fleetFilter
+		filter observeFilter
 		want   []string
 	}{
-		{"none", fleetFilter{}, []string{"MemoryErrors", "OffBus", "OverQuota", all}},
-		{"node", fleetFilter{Node: "gpu-2"}, []string{"MemoryErrors", all}},
-		{"pool", fleetFilter{Pool: probClass}, []string{"MemoryErrors", "OffBus", "OverQuota", all}},
-		{"another pool", fleetFilter{Pool: "x"}, []string{all}},
-		{"model", fleetFilter{Model: "A100"}, []string{"MemoryErrors", "OffBus", "OverQuota", all}},
-		{"team", fleetFilter{Team: "red"}, []string{"OverQuota", all}},
-		{"team and node", fleetFilter{Team: "red", Node: "gpu-1"}, []string{all}},
+		{"none", observeFilter{}, []string{"MemoryErrors", "OffBus", "OverQuota", all}},
+		{"node", observeFilter{Node: "gpu-2"}, []string{"MemoryErrors", all}},
+		{"pool", observeFilter{Pool: probClass}, []string{"MemoryErrors", "OffBus", "OverQuota", all}},
+		{"another pool", observeFilter{Pool: "x"}, []string{all}},
+		{"another model", observeFilter{Model: "H100"}, []string{all}},
+		{"model", observeFilter{Model: "A100"}, []string{"MemoryErrors", "OffBus", "OverQuota", all}},
+		{"team", observeFilter{Team: "red"}, []string{"OverQuota", all}},
+		{"team and node", observeFilter{Team: "red", Node: "gpu-1"}, []string{all}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
