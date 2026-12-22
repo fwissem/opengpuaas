@@ -115,6 +115,8 @@ type fakeKube struct {
 	// names of their Gets, in order.
 	poolHistories   map[string]*v1alpha1.GPUPoolHistory
 	poolHistoryGets []string
+	// nodeLabels are the nodes a list of node metadata returns, by name.
+	nodeLabels map[string]map[string]string
 }
 
 // getHistory is Get for a usage history: the pause outside the lock (the
@@ -320,10 +322,18 @@ func (k *fakeKube) List(ctx context.Context, list client.ObjectList, opts ...cli
 			l.Items = append(l.Items, *n.DeepCopy())
 		}
 	case *metav1.PartialObjectMetadataList:
+		l.Items = nil
+		if l.GroupVersionKind().Kind == "NodeList" {
+			for n, labels := range k.nodeLabels {
+				if o.LabelSelector == nil || o.LabelSelector.Matches(labelSet(labels)) {
+					l.Items = append(l.Items, metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: n, Labels: labels}})
+				}
+			}
+			return nil
+		}
 		if l.GroupVersionKind().Kind != "NamespaceList" {
 			return fmt.Errorf("unexpected metadata list of %s", l.GroupVersionKind())
 		}
-		l.Items = nil
 		for _, n := range k.namespaces {
 			if o.LabelSelector == nil || o.LabelSelector.Matches(labelSet(n.Labels)) {
 				l.Items = append(l.Items, metav1.PartialObjectMetadata{ObjectMeta: *n.ObjectMeta.DeepCopy()})

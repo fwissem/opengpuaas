@@ -1,6 +1,7 @@
 package portal
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"go/ast"
@@ -49,10 +50,20 @@ func newAdminServer(t *testing.T) testServer {
 	return s
 }
 
+// firstCardKey is the address of the first card of the inventory, for the
+// Observe page of one card.
+func firstCardKey(s testServer) string {
+	v, err := s.srv.inventory.View(context.Background(), false)
+	if err != nil {
+		return ""
+	}
+	return cardKeyOf(v.Pools[0].Name, v.Pools[0].Cards[0].card)
+}
+
 // adminRoutePaths returns a concrete path for every Admin view route of the
 // server's tables, read routes and write routes, with their methods.
 func adminRoutePaths(s testServer) (reads, writes []string) {
-	fill := strings.NewReplacer("{namespace}", "team-b", "{name}", "gpu-x", "{team}", "team-b", "{pool}", "pool-a", "{node}", "node-a")
+	fill := strings.NewReplacer("{namespace}", "team-b", "{name}", "gpu-x", "{team}", "team-b", "{pool}", "pool-a", "{node}", "node-a", "{card}", firstCardKey(s))
 	for p := range s.srv.api {
 		if isAdminPath(p) {
 			reads = append(reads, fill.Replace(p))
@@ -73,8 +84,9 @@ func TestAdminRoutesAreNotFoundForOthers(t *testing.T) {
 	ga := idleAssignment(s, "team-b", "gpu-x")
 	s.kube.put(&v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Namespace: "team-b", Name: "busy"}})
 	reads, writes := adminRoutePaths(s)
-	// The 21 existing reads plus six administrator guide topics.
-	if len(reads) != 27 || len(writes) != 15 {
+	// The 21 existing reads, six administrator guide topics and the three
+	// Observe pages.
+	if len(reads) != 30 || len(writes) != 15 {
 		t.Fatalf("admin routes: reads %v writes %v", reads, writes)
 	}
 	form := url.Values{fieldUID: {string(ga.UID)}, fieldGeneration: {"1"}, fieldDuration: {"2h"}, fieldConfirm: {confirmYes},

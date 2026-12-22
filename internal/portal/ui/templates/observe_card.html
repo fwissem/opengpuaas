@@ -1,0 +1,66 @@
+{{define "title"}}Card - OpenGPUaaS{{end}}
+{{define "head"}}<link rel="stylesheet" href="/static/observe.css">{{end}}
+{{define "content"}}
+{{with .Observe}}{{$tiles := .Tiles}}{{$read := .Read}}
+<div class="page-header">
+  {{with .Card}}<h1>Card {{.Number}}, {{.Title}}</h1>
+  <p class="muted">{{with .NodeName}}On node {{.}}{{else}}On no single node{{end}}. {{.Model}}. <a href="/admin/observe/cards">All cards</a></p>{{end}}
+  {{template "observehead" .}}
+</div>
+{{with .Card}}
+{{if .Health}}<div class="alert alert-danger" role="status">The driver reports this card unhealthy: {{.Health}}. It takes no new reservation.</div>{{end}}
+<div class="observe-tiles">{{template "tiles" $tiles}}</div>
+<section class="card{{if .Health}} card-unhealthy{{else if .Withdrawn}} card-maintenance{{end}}" id="slices">
+  <div class="card-title"><h2>{{if .Sliced}}Slices{{else}}Reservation{{end}}</h2></div>
+  {{with .Bar}}{{template "slicebar" .}}{{end}}
+  {{if .Slices}}<div class="table-scroll">
+  <table class="table table-compact observe-cards">
+    <thead><tr><th scope="col">{{if .Sliced}}Slice{{else}}Card{{end}}</th><th scope="col">State</th><th scope="col">Team</th><th scope="col">Namespace</th><th scope="col">Reservation</th><th scope="col">Compute</th><th scope="col">Memory used</th><th scope="col">Read</th></tr></thead>
+    <tbody>
+    {{range .Slices}}<tr><th scope="row">{{.Size}}</th><td data-label="State">{{if eq .State "Idle"}}<span class="label label-yellow">Idle</span>{{else}}{{.State}}{{end}}</td>
+      {{if .Name}}<td data-label="Team">{{if .Team}}{{.Team}}{{else}}<span class="muted">none</span>{{end}}</td><td data-label="Namespace">{{.Namespace}}</td><td data-label="Reservation"><a href="/admin?namespace={{.Namespace}}">{{.Name}}</a></td>
+      {{else}}<td colspan="3" data-label="Reservation"><span class="muted">none</span></td>{{end}}
+      {{if .Figures.Why}}<td colspan="3" data-label="Figures">{{template "nodata" .Figures.Why}}</td>
+      {{else}}<td data-label="Compute">{{template "figure" .Figures.Compute}}</td><td data-label="Memory used">{{template "figure" .Figures.Memory}}</td><td data-label="Read">{{.Figures.Age}}</td>{{end}}</tr>
+    {{end}}
+    </tbody>
+  </table>
+  </div>{{end}}
+  {{with .Uncut}}<p class="muted">{{.}} not cut yet: the driver cuts slices on demand.</p>{{end}}
+</section>
+<section class="card" id="driver">
+  <div class="card-title"><h2>Driver and health</h2></div>
+  <dl class="facts">
+    <dt>Driver plugin</dt><dd>Publishing {{.Devices}} for this card, read {{$read}}</dd>
+    <dt>Driver version</dt><dd>{{if .Driver}}{{.Driver}}{{else}}{{template "nodata" "the driver does not publish it"}}{{end}}</dd>
+    <dt>CUDA version</dt><dd>{{if .CUDA}}{{.CUDA}}{{else}}{{template "nodata" "the driver does not publish it"}}{{end}}</dd>
+    {{with .MIG}}<dt>MIG mode</dt><dd>{{.}}</dd>{{end}}
+    <dt>Health</dt><dd>{{template "cardhealth" .}}</dd>
+    <dt>Last change</dt><dd>{{template "figure" .Changed}}</dd>
+    <dt>Last Xid error</dt><dd>{{template "figure" .Errors.Xid}}{{with .Errors.Seen}}, {{.}}{{end}}</dd>
+    <dt>Memory errors (ECC)</dt><dd>{{template "figure" .Errors.ECC}}</dd>
+  </dl>
+  {{with .Attribute}}<details class="tech"><summary>Raw names</summary><dl class="facts"><dt>Card</dt><dd><code>{{.}}</code></dd></dl></details>{{end}}
+</section>
+<section class="card" id="events">
+  <div class="card-title"><h2>Recent events</h2><span class="muted">of the reservations on this card, newest first</span></div>
+  {{if .EventsCapped}}<div class="alert alert-warning" role="status">Some events may be missing: only the first 100 of each reservation are read.</div>{{end}}
+  {{if .EventsProblem}}<div class="alert alert-danger" role="status">{{.EventsProblem}}</div>
+  {{else if .Events}}
+  <div class="table-scroll">
+  <table class="table table-compact observe-cards">
+    <thead><tr><th scope="col">When</th><th scope="col">Reservation</th><th scope="col">What</th><th scope="col">Details</th></tr></thead>
+    <tbody>
+    {{range .Events}}<tr><td data-label="When">{{template "localtime" .When}}{{if gt .Count 1}} <span class="muted">({{.Count}} times)</span>{{end}}</td><td data-label="Reservation">{{.Object}}</td>
+      {{$words := .Reason}}{{if not .Unverified}}{{$words = eventWords .Reason}}{{end}}<td data-label="What">{{if eq .Type "Warning"}}<span class="label label-orange">{{$words}}</span>{{else}}{{$words}}{{end}}{{if .Unverified}} <span class="label label-orange">other source</span>{{end}}</td><td data-label="Details">{{withLocalTimes (gb .Message)}}</td></tr>
+    {{end}}
+    </tbody>
+  </table>
+  </div>
+  <p class="muted table-note">Events expire. Whoever may create events in a namespace can write one.</p>
+  {{else if .EventsCapped}}<p class="muted">None of the events read is of these reservations.</p>
+  {{else}}<p class="muted">No event. The cluster keeps events for a limited time.</p>{{end}}
+</section>
+{{end}}
+{{end}}
+{{end}}
