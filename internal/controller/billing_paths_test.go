@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -45,6 +44,7 @@ type clockAPI struct {
 	// stop: the controller stops right after its next status write. stopped:
 	// it did, and writes nothing more in this step.
 	stop, stopped bool
+	dates         string // of the answers: a mode of TestBilledPaths
 }
 
 func (a *clockAPI) stamp(o client.Object, manager, subresource, fields string) {
@@ -136,6 +136,17 @@ func (s clockAPIStatus) Patch(_ context.Context, obj client.Object, _ client.Pat
 	return nil
 }
 
+// What the turns are dated by: the answers of the API server, answers without
+// a date, always or in one phase, or this node's clock alone, unmarked, so that only the guard stands.
+const (
+	dated        = "dated"
+	undated      = "undated"
+	undatedStart = "undated start"
+	undatedEnd   = "undated end"
+	undatedAfter = "undated after"
+	guardOnly    = "guard only"
+)
+
 // The three phases of a path: until the first end of a hold, that end, and
 // what comes after it.
 const (
@@ -147,13 +158,14 @@ const (
 // billedPath runs a reservation through the controller's own steps, and keeps
 // when its GPU was really held and billed for.
 type billedPath struct {
-	t      *testing.T
-	api    *clockAPI
-	r      *GPUReservationReconciler
-	clock  [3]time.Duration // how far the controller's clock is ahead, by phase
-	held   [][3]time.Time   // from, to (zero: going on) and the creation of the claim
-	waited time.Duration    // how long before a GPU is given its claim is made
-	events chan string
+	t        *testing.T
+	api      *clockAPI
+	r        *GPUReservationReconciler
+	clock    [3]time.Duration // how far the controller's clock is ahead, by phase
+	held     [][3]time.Time   // from, to (zero: going on) and the creation of the claim
+	waited   time.Duration    // how long before a GPU is given its claim is made
+	events   chan string
+	unlisted bool // an end did not fit in the list: hours can be missing
 }
 
 func newBilledPath(t *testing.T, clock [3]time.Duration) *billedPath {
@@ -186,6 +198,16 @@ func (p *billedPath) run(phase int, f func()) {
 	target := p.api.now.Add(p.clock[phase])
 	synctest.Test(p.t, func(*testing.T) {
 		time.Sleep(time.Until(target))
+		p.r.serverTime = func(context.Context, client.ObjectKey) (time.Time, error) {
+			if d := p.api.dates; d == undated || d == [...]string{undatedStart, undatedEnd, undatedAfter}[phase] {
+				return time.Time{}, nil
+			}
+			return p.api.now.Truncate(time.Second), nil
+		}
+		if p.api.dates == guardOnly {
+			p.r.serverTime = nil
+		}
+		p.r.clock = p.r.newTurnClock(context.Background(), client.ObjectKey{})
 		f()
 	})
 }
@@ -199,12 +221,16 @@ func (p *billedPath) step(phase int, d time.Duration, change func(ga *v1alpha1.G
 		r := *p.r
 		buf := &eventBuffer{target: p.r.recorder}
 		r.events = buf
-		defer func() { p.api.stopped = false }()
+		defer func() {
+			if p.api.stopped { // and before it starts again, a user of the namespace resets the metadata
+				p.api.ga.ManagedFields = nil
+				p.api.version++
+				p.api.ga.ResourceVersion = strconv.Itoa(p.api.version)
+			}
+			p.api.stopped = false
+		}()
 		ga := p.api.ga.DeepCopy()
 		ga.ManagedFields = nil // as the cache
-		if err := r.dateHolds(ctx, ga); err != nil {
-			p.t.Fatal(err)
-		}
 		orig := ga.DeepCopy()
 		r.trimPending(ctx, ga)
 		if change != nil {
@@ -229,7 +255,7 @@ func (p *billedPath) give(phase int, d time.Duration) {
 	p.step(phase, d, func(ga *v1alpha1.GPUReservation) {
 		ga.Status.ClaimCreated = &metav1.Time{Time: p.api.now.Add(-p.waited).Truncate(time.Second)}
 		ga.Status.Device, ga.Status.Card, ga.Status.Model = "d", "GPU-0", "SIM"
-		setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonReserved, "reserved")
+		p.r.turn(ga, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonReserved, "reserved")
 	})
 	p.hold()
 }
@@ -252,7 +278,7 @@ func (p *billedPath) release(phase int, d time.Duration) {
 	p.t.Helper()
 	p.step(phase, d, func(ga *v1alpha1.GPUReservation) {
 		p.r.billBeforeRelease(context.Background(), ga)
-		setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonWaitingForClaimDeletion, "released")
+		p.r.turn(ga, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonWaitingForClaimDeletion, "released")
 	})
 	if n := len(p.held) - 1; p.held[n][1].IsZero() {
 		p.stop()
@@ -286,9 +312,6 @@ func (p *billedPath) end(phase int, d time.Duration) {
 		ctx := context.Background()
 		ga := p.api.ga.DeepCopy()
 		ga.ManagedFields = nil
-		if err := p.r.dateHolds(ctx, ga); err != nil {
-			p.t.Fatal(err)
-		}
 		p.r.trimPending(ctx, ga)
 		if err := p.r.endBilling(ctx, ga); err != nil {
 			p.t.Fatal(err)
@@ -327,7 +350,7 @@ var paths = []struct {
 		p.give(atStart, 0)
 		p.release(atEnd, 2*time.Hour)
 		p.step(after, time.Hour, func(ga *v1alpha1.GPUReservation) {
-			setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonClaimInUse, "used again")
+			p.r.turn(ga, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonClaimInUse, "used again")
 		})
 		p.hold()
 		p.release(after, 9*time.Hour)
@@ -503,7 +526,7 @@ var paths = []struct {
 		p.give(atStart, 0)
 		p.api.ga.Spec.Kind, p.api.ga.Spec.Approval = v1alpha1.KindLifetime, &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved}
 		p.step(atEnd, 2*time.Hour, func(ga *v1alpha1.GPUReservation) {
-			setCondition(ga, v1alpha1.ConditionLifetime, metav1.ConditionTrue, v1alpha1.ReasonLifetimeActive, "active")
+			p.r.turn(ga, v1alpha1.ConditionLifetime, metav1.ConditionTrue, v1alpha1.ReasonLifetimeActive, "active")
 		})
 		p.step(after, time.Hour, nil)
 		p.release(after, 6*time.Hour)
@@ -598,6 +621,15 @@ var paths = []struct {
 		p.release(after, 4*time.Hour)
 		p.end(after, time.Minute)
 	}},
+	{"stopped as the card was well again, at the edge of a month", func(p *billedPath) {
+		p.api.now = time.Date(2027, time.March, 31, 18, 0, 0, 0, time.UTC)
+		p.give(atStart, 0)
+		p.health(atStart, 2*time.Hour, "memoryErrors", cardWhole, true)
+		p.api.stop = true
+		p.health(atEnd, 4*time.Hour, "", cardWhole, true)
+		p.release(after, 2*time.Hour)
+		p.end(after, time.Minute)
+	}},
 	{"stopped as the GPU was lost, for 9 hours", func(p *billedPath) {
 		p.give(atStart, 0)
 		p.api.stop = true
@@ -620,6 +652,7 @@ var paths = []struct {
 		p.end(after, time.Minute)
 	}},
 	{"the list of ended holds full", func(p *billedPath) {
+		p.unlisted = true
 		p.give(atStart, 0)
 		p.step(atEnd, 2*time.Hour, func(ga *v1alpha1.GPUReservation) {
 			old := metav1.NewTime(p.api.now.Add(-24 * time.Hour))
@@ -671,86 +704,93 @@ var clocks = []struct {
 	{"40 days behind at the end, then right", [3]time.Duration{0, -960 * time.Hour, 0}},
 }
 
-// silentlyMissing is in how many of the cases too few hours are charged and
-// nothing says so (the guide does): the clock went back during a hold, by less
-// than the hold lasted. Too few, never too many.
-const silentlyMissing = 127
+// guardAlone is in how many cases of TestBilledPaths the guard of the record
+// alone charges too much without a flag: nothing in the record contradicts a
+// start inside its claim's own wait, a recovery dated too early, or a late end
+// recorded after that time. The time of the turns is what stops them, or its
+// mark when it is not known (decision 103).
+const guardAlone = 28
 
-// TestBilledPaths: each way a billed hour begins and ends, with each wrong
-// clock, through the controller's own steps. Never more is charged than was
-// held and 5 minutes at each end. What is missing is flagged, or announced by
-// a Warning, except in silentlyMissing cases. With a clock that is right, or 4
-// minutes off, the charge is what was held, and nothing is flagged.
+// TestBilledPaths: each way a billed hour begins and ends, with each clock of
+// the controller, through its own steps. While the API server's answers have a
+// date the charge is what was held, to the second of the clock's rounding,
+// whatever the controller's clock says, and every charged row lies within one
+// stretch that was held: hours too many of one must not hide behind hours
+// missing of another. Nothing is flagged then: the guard had nothing to do.
+// Without a date, and only then, hours can be withheld, marked: never one too
+// many.
 func TestBilledPaths(t *testing.T) {
-	missing := 0
-	defer func() {
-		if missing != silentlyMissing {
-			t.Errorf("hours are missing in silence in %d cases, want the %d known ones", missing, silentlyMissing)
-		}
-	}()
-	for _, path := range paths {
-		for _, clock := range clocks {
-			t.Run(path.name+"/"+clock.name, func(t *testing.T) {
-				p := newBilledPath(t, clock.off)
-				path.run(p)
-				held := 0.0
-				for _, h := range p.held {
-					held += h[1].Sub(h[0]).Hours()
-				}
-				if p.api.record == nil {
-					t.Fatal("no billing record")
-				}
-				rec, _, err := p.r.backend().store.Get(t.Context(), "u")
-				if err != nil {
-					t.Fatal(err)
-				}
-				now, flagged := p.api.now.Add(90*24*time.Hour), false
-				charged := 0.0
-				for m := (billing.Month{Year: 2026, Month: time.October}); !m.Start().After(now); m = billing.MonthOf(m.End()) {
-					for _, row := range billing.Rows([]billing.Record{rec}, m, now) {
-						charged += float64(row.Seconds) / 3600
-						flagged = flagged || row.Impossible
+	unflagged := 0
+	for _, dates := range []string{dated, undated, undatedStart, undatedEnd, undatedAfter, guardOnly} {
+		for _, path := range paths {
+			for _, clock := range clocks {
+				t.Run(fmt.Sprintf("%s/%s/%s", dates, path.name, clock.name), func(t *testing.T) {
+					p := newBilledPath(t, clock.off)
+					p.api.dates = dates
+					path.run(p)
+					if charged, held, flagged := checkBilledPath(t, p); dates == guardOnly && charged > held && !flagged {
+						unflagged++
 					}
-				}
-				// Each claim apart too: hours too many of one hold must not
-				// hide behind hours missing of another.
-				byClaim := map[time.Time]float64{}
-				for _, h := range p.held {
-					byClaim[h[2]] += h[1].Sub(h[0]).Hours() + 2./12
-				}
-				for _, row := range billing.Rows([]billing.Record{rec}, billing.Month{Year: 2027, Month: time.March}, now) {
-					if i := slices.IndexFunc(rec.Intervals, func(iv billing.Interval) bool { return iv.Start.Equal(row.Start) }); i >= 0 {
-						byClaim[rec.Intervals[i].ClaimCreated] -= float64(row.Seconds) / 3600
-					}
-				}
-				for claim, left := range byClaim {
-					if left < 0 {
-						t.Errorf("OVERCHARGED: the hold of the claim of %s by %.2f h", claim.Format("01-02 15:04"), -left)
-					}
-				}
-				margin := float64(2*len(p.held)) / 12
-				small := !slices.ContainsFunc(clock.off[:], func(d time.Duration) bool { return d.Abs() >= 5*time.Minute })
-				silent := charged < held-margin && !flagged && !p.warned()
-				switch {
-				case small && (math.Abs(charged-held) > 0.001 || flagged):
-					t.Errorf("charged %.3f h, held %.3f, flagged %v: want exactly what was held", charged, held, flagged)
-				case charged > held+margin:
-					t.Errorf("OVERCHARGED: %.2f h, held %.2f (flagged %v)", charged, held, flagged)
-				case silent && clock.off[atEnd] >= clock.off[atStart] && clock.off[after] >= clock.off[atEnd]:
-					t.Errorf("MISSING IN SILENCE: %.2f h, held %.2f, though the clock never went back", charged, held)
-				case silent:
-					missing++
-				}
-				if t.Failed() || testing.Verbose() {
-					for _, iv := range rec.Intervals {
-						t.Logf("%s to %s, claim %s, %s, wrong end %v", iv.Start.Format("01-02 15:04"), iv.End.Format("01-02 15:04"),
-							iv.ClaimCreated.Format("01-02 15:04"), iv.CloseReason, iv.WrongEnd)
-					}
-					t.Logf("held %.2f, charged %.2f, flagged %v, overruns %v", held, charged, flagged, rec.Overruns)
-				}
-			})
+				})
+			}
 		}
 	}
+	if unflagged != guardAlone {
+		t.Errorf("the guard alone: %d cases too much without a flag, want %d", unflagged, guardAlone)
+	}
+}
+
+// checkBilledPath returns the hours charged and held, the latter with the
+// rounding of its ends. guardOnly is counted, not judged.
+func checkBilledPath(t *testing.T, p *billedPath) (charged, held float64, flagged bool) {
+	t.Helper()
+	for _, h := range p.held {
+		held += h[1].Sub(h[0]).Hours()
+	}
+	if p.api.record == nil {
+		t.Fatal("no billing record")
+	}
+	rec, _, err := p.r.backend().store.Get(t.Context(), "u")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Both ends of a stretch are up to a second early: the header has no
+	// fractions. A clock within a minute of the right one is used as it is.
+	// Without a date a part that a price closed before the end is not marked:
+	// the comparison alone judges it, with its 5 minutes.
+	early, rounding := clockTolerance+2*time.Second, float64(2*len(p.held)+2)/3600
+	if p.api.dates != dated {
+		early, rounding = 5*time.Minute, rounding+5./60
+	}
+	now := p.api.now.Add(90 * 24 * time.Hour)
+	for m := (billing.Month{Year: 2026, Month: time.October}); !m.Start().After(now); m = billing.MonthOf(m.End()) {
+		for _, row := range billing.Rows([]billing.Record{rec}, m, now) {
+			charged += float64(row.Seconds) / 3600
+			flagged = flagged || row.Impossible
+			if p.api.dates != guardOnly && row.Seconds > 0 && !slices.ContainsFunc(p.held, func(h [3]time.Time) bool {
+				return !row.Start.Before(h[0].Add(-early)) && !row.End.After(h[1].Add(early))
+			}) {
+				t.Errorf("OVERCHARGED: %s to %s, in no stretch that was held", row.Start.Format("01-02 15:04:05"), row.End.Format("01-02 15:04:05"))
+			}
+		}
+	}
+	switch {
+	case p.api.dates == guardOnly:
+	case charged > held+rounding:
+		t.Errorf("OVERCHARGED: %.3f h, held %.3f (flagged %v)", charged, held, flagged)
+	case p.api.dates == dated && !p.unlisted && (charged < held-rounding || flagged):
+		t.Errorf("charged %.3f h, held %.3f, flagged %v: want what was held", charged, held, flagged)
+	case charged < held-rounding && !flagged && !p.warned():
+		t.Errorf("MISSING IN SILENCE: %.3f h, held %.3f", charged, held)
+	}
+	if t.Failed() || testing.Verbose() {
+		for _, iv := range rec.Intervals {
+			t.Logf("%s to %s, claim %s, %s, wrong end %v, undated %v", iv.Start.Format("01-02 15:04:05"), iv.End.Format("01-02 15:04:05"),
+				iv.ClaimCreated.Format("01-02 15:04"), iv.CloseReason, iv.WrongEnd, iv.Undated)
+		}
+		t.Logf("held %.3f, charged %.3f, flagged %v, overruns %v", held, charged, flagged, rec.Overruns)
+	}
+	return charged, held + rounding, flagged
 }
 
 // warned tells whether a hold was announced as missing.

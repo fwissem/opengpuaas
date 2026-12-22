@@ -39,9 +39,9 @@ type Interval struct {
 	// ClaimCreated is when the claim of its hold was created, by the API
 	// server's clock: the hold cannot have started before. Zero: not known.
 	ClaimCreated time.Time
-	// HeldFrom is the earliest it can have begun, by the API server's clock;
-	// zero: nothing says that the controller's clock was behind.
-	HeldFrom time.Time
+	// Undated: nothing said that the clock was right when its hold began or
+	// ended. It is not charged.
+	Undated bool
 	// WrongEnd: the end stored for its hold is before Start, or after the next
 	// hold's start (the controller's clock changed meanwhile), so it ends at
 	// that start and the hours really held are not known.
@@ -111,9 +111,11 @@ type Observation struct {
 	Holding   bool
 	HeldSince time.Time
 	// ClaimCreated is when the claim of the current hold was created; zero:
-	// not known. HeldFrom is the earliest the hold can have begun, when the
-	// clock was seen behind at its start.
-	ClaimCreated, HeldFrom time.Time
+	// not known.
+	ClaimCreated time.Time
+	// Undated is status.undated: nothing said that the clock was right when the
+	// hold began, or ended when Holding is false.
+	Undated bool
 	// HoldEndedAt is status.holdEndedAt: when Reserved last turned False (a
 	// controller before decision 86 kept an earlier end the record had not
 	// closed). It survives a new hold, so a close the record missed and that
@@ -174,11 +176,9 @@ func (o Observation) Latest() time.Time {
 type Hold struct {
 	Start, End time.Time
 	Reason     v1alpha1.UsageCloseReason
-	// ClaimCreated is when its claim was created and StoredAt when its end was
-	// stored on the reservation or later, both by the API server's clock: a
-	// record written days later still knows when the hold can have been. Zero:
-	// not known. HeldFrom is as in Observation.
-	ClaimCreated, StoredAt, HeldFrom time.Time
+	// ClaimCreated and Undated are as in Observation.
+	ClaimCreated time.Time
+	Undated      bool
 }
 
 // Settled tells whether the record needs nothing more from the pending
@@ -263,8 +263,8 @@ func (r *Record) closeHold(h Hold, o Observation) (changed, blocked bool) {
 	}
 	i := r.open()
 	if i >= 0 && r.owns(start, i) {
+		r.undate(h.Undated)
 		r.closeAt(end, h.Reason, o)
-		r.judge(h.StoredAt)
 		return true, false
 	}
 	if r.past(start, h.ClaimCreated) || i >= 0 && o.Holding && r.owns(o.HeldSince, i) {
@@ -284,10 +284,16 @@ func (r *Record) closeHold(h Hold, o Observation) (changed, blocked bool) {
 	}
 	a := o.Attrs
 	a.Weights, _ = o.Tariff.At(start)
-	r.Intervals = append(r.Intervals, Interval{Attrs: a, Start: start, ClaimCreated: h.ClaimCreated, HeldFrom: h.HeldFrom, GPUSecondsAtStart: o.GPUSeconds})
+	r.Intervals = append(r.Intervals, Interval{Attrs: a, Start: start, ClaimCreated: h.ClaimCreated, Undated: h.Undated, GPUSecondsAtStart: o.GPUSeconds})
 	r.closeAt(end, h.Reason, o)
-	r.judge(h.StoredAt)
 	return true, false
+}
+
+// undate marks the open interval when undated, before it closes: a price can
+// split it then (closeAt), and each part has the mark.
+func (r *Record) undate(undated bool) {
+	last := &r.Intervals[len(r.Intervals)-1]
+	last.Undated = last.Undated || undated
 }
 
 // firstOf is the first interval of the hold of interval i: those before it
@@ -405,7 +411,7 @@ func (r *Record) start(o Observation) bool {
 	}
 	a := o.Attrs
 	a.Weights, _ = o.Tariff.At(at)
-	r.Intervals = append(r.Intervals, Interval{Attrs: a, Start: at, ClaimCreated: o.ClaimCreated, HeldFrom: o.HeldFrom, GPUSecondsAtStart: o.GPUSeconds})
+	r.Intervals = append(r.Intervals, Interval{Attrs: a, Start: at, ClaimCreated: o.ClaimCreated, Undated: o.Undated, GPUSecondsAtStart: o.GPUSeconds})
 	return true
 }
 
@@ -487,7 +493,7 @@ func (r *Record) splitAt(changes []change, hi time.Time, gpuSeconds *int64) bool
 			last.CloseReason = v1alpha1.UsageCloseSplitsExhausted
 			return true
 		}
-		nextIv := Interval{Attrs: last.Attrs, Start: at, ClaimCreated: last.ClaimCreated, HeldFrom: last.HeldFrom, GPUSecondsAtStart: gpuSeconds}
+		nextIv := Interval{Attrs: last.Attrs, Start: at, ClaimCreated: last.ClaimCreated, Undated: last.Undated, GPUSecondsAtStart: gpuSeconds}
 		c.apply(&nextIv.Attrs)
 		last.End, last.CloseReason, last.GPUSecondsAtEnd = at, c.reason, gpuSeconds
 		r.Intervals = append(r.Intervals, nextIv)
@@ -556,6 +562,7 @@ func (r *Record) close(i int, o Observation, now time.Time) bool {
 	case o.Released || o.Ending:
 		reason = v1alpha1.UsageCloseReleased
 	}
+	r.undate(o.Undated)
 	r.closeAt(end, reason, o)
 	return true
 }

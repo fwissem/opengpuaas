@@ -1619,13 +1619,9 @@ func TestBillingPendingClosesBound(t *testing.T) {
 	if err != nil || len(g.Status.PendingCloses) != v1alpha1.MaxPendingCloses {
 		t.Fatalf("pending closes %v %d, want %d", err, len(g.Status.PendingCloses), v1alpha1.MaxPendingCloses)
 	}
-	// The API server dates each one (decision 103): its claim, and its end
-	// once the record could not take it.
-	waitForAssignment(t, ga, "every ended hold dated by the API server", func(g *v1alpha1.GPUReservation) bool {
-		return !slices.ContainsFunc(g.Status.PendingCloses, func(p v1alpha1.PendingClose) bool {
-			return p.ClaimCreated == nil || p.StoredAt == nil || p.StoredAt.Before(p.ClaimCreated) || p.StoredAt.After(time.Now().Add(time.Second))
-		})
-	})
+	if slices.ContainsFunc(g.Status.PendingCloses, func(p v1alpha1.PendingClose) bool { return p.ClaimCreated == nil || p.Undated }) {
+		t.Errorf("pending closes %+v, want each with its claim and none undated", g.Status.PendingCloses)
+	}
 	waitForEvent(t, ga, corev1.EventTypeWarning, eventBillingHoldNotRecorded)
 	faulty.failPuts.Store(false)
 	var rec billing.Record

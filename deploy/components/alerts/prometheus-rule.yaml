@@ -147,7 +147,7 @@ spec:
             severity: warning
           annotations:
             summary: The clock of the controller's node differs from the API server's by {{ $value | humanizeDuration }}
-            description: Billing takes its hours from this clock. Correct the time synchronisation of the controller's node now; above 5 minutes the wrong bills are set aside and not charged. The alert clears at the next billing write after the repair.
+            description: Expiry dates and new prices follow this clock; bills then take the API server's time. Correct the time synchronisation of the controller's node, or of the control plane, now. The alert clears at the next billing write after the repair.
         # 12. A bill was set aside in the last day: more hours than the
         # reservation can have held (decision 103). The gauge keeps its value
         # for the month, so the alert is on its rise, not on its value.
