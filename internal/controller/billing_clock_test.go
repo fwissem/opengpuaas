@@ -169,16 +169,22 @@ func TestPauseKeepsRightHours(t *testing.T) {
 	}
 }
 
-// TestFaultInTheFirstSecond: a fault in the second of the start pauses
-// nothing, as before (decision 85).
+// TestFaultInTheFirstSecond: a fault that turns in the second of the start
+// pauses the hold: after a wrong clock it can be hours later. A card that was
+// unhealthy already, dated in that second, pauses nothing.
 func TestFaultInTheFirstSecond(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		h := newSickHold(t, time.Now())
-		h.health("memoryErrors")
-		if held, _, paused := billedHold(h.ga); !held || paused || h.ga.Status.BillingPausedAt != nil || len(h.ga.Status.PendingCloses) != 0 {
-			t.Errorf("held %v, paused %v, status %+v", held, paused, h.ga.Status)
-		}
-	})
+	for _, turned := range []bool{true, false} {
+		synctest.Test(t, func(t *testing.T) {
+			h := newSickHold(t, time.Now())
+			if !turned {
+				h.set(v1alpha1.ConditionCardHealthy, metav1.ConditionFalse, v1alpha1.ReasonCardMemoryErrors, time.Now())
+			}
+			h.health("memoryErrors")
+			if held, _, paused := billedHold(h.ga); held == turned || paused != turned || len(h.ga.Status.PendingCloses) > 0 != turned {
+				t.Errorf("turned %v: held %v, paused %v, status %+v", turned, held, paused, h.ga.Status)
+			}
+		})
+	}
 }
 
 // TestDatePending: the time of the API server is stored only for an end the

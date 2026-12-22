@@ -7,17 +7,22 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/billing"
+	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
 // teamServer holds GPUTeams as the API server does: a status patch lands on
@@ -30,6 +35,8 @@ type teamServer struct {
 	// onPatch is called before a status patch.
 	onPatch func(locked bool)
 	patches int
+	// unread fails every read of a GPUTeam.
+	unread error
 }
 
 func newTeamServer(teams ...*v1alpha1.GPUTeam) *teamServer {
@@ -44,6 +51,9 @@ func newTeamServer(teams ...*v1alpha1.GPUTeam) *teamServer {
 func (s *teamServer) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
 	switch o := obj.(type) {
 	case *v1alpha1.GPUTeam:
+		if s.unread != nil {
+			return s.unread
+		}
 		gt, ok := s.teams[key.Name]
 		if !ok {
 			return apierrors.NewNotFound(v1alpha1.GroupVersion.WithResource("gputeams").GroupResource(), key.Name)
@@ -119,9 +129,8 @@ func percentFrom(percent string, from time.Time) v1alpha1.TeamDiscount {
 	return v1alpha1.TeamDiscount{From: metav1.NewTime(from), Percent: percent}
 }
 
-// passOf is one pass of a publisher at now over the team as the server has
-// it, or as cached shows it.
-func passOf(s *teamServer, p *TeamPublisher, cached *v1alpha1.GPUTeam) error {
+// passOf is one pass of a publisher over the team as cached shows it.
+func passOf(p *TeamPublisher, cached *v1alpha1.GPUTeam) error {
 	return p.writeTeamStatus(context.Background(), cached.DeepCopy(), *cached.Status.DeepCopy())
 }
 
@@ -169,7 +178,7 @@ func TestAppliedDiscounts(t *testing.T) {
 		if step.spec != nil {
 			s.teams["red"].Spec.Discounts = step.spec
 		}
-		if err := passOf(s, p, s.teams["red"]); err != nil {
+		if err := passOf(p, s.teams["red"]); err != nil {
 			t.Fatalf("%s: %v", step.name, err)
 		}
 		gt := s.teams["red"]
@@ -182,12 +191,12 @@ func TestAppliedDiscounts(t *testing.T) {
 		}
 		patches := s.patches
 		now = now.Add(time.Minute)
-		if err := passOf(s, p, gt); err != nil || s.patches != patches {
+		if err := passOf(p, gt); err != nil || s.patches != patches {
 			t.Errorf("%s: the next pass writes again (err %v)", step.name, err)
 		}
 	}
 	plain := newTeamServer(discountedTeam("blue"))
-	if err := passOf(plain, discountPublisher(plain, &now), plain.teams["blue"]); err != nil || plain.patches != 0 {
+	if err := passOf(discountPublisher(plain, &now), plain.teams["blue"]); err != nil || plain.patches != 0 {
 		t.Errorf("a team without a discount: %d writes, %v", plain.patches, err)
 	}
 }
@@ -212,12 +221,12 @@ func TestDiscountWritesShareThePriceLock(t *testing.T) {
 			t.Errorf("a discount is written with the optimistic lock %v, and a live read could run %v", locked, free())
 		}
 	}
-	if err := passOf(s, p, stale); err != nil || !free() {
+	if err := passOf(p, stale); err != nil || !free() {
 		t.Fatalf("err %v, lock free %v", err, free())
 	}
 	first := s.teams["red"].Status.AppliedDiscounts[0].EffectiveFrom
 	now = now.Add(time.Hour)
-	if err := passOf(s, p, stale); !apierrors.IsConflict(err) {
+	if err := passOf(p, stale); !apierrors.IsConflict(err) {
 		t.Errorf("a pass from a stale cache: %v, want a conflict", err)
 	}
 	if got := s.teams["red"].Status.AppliedDiscounts[0].EffectiveFrom; !got.Equal(&first) {
@@ -245,7 +254,7 @@ func TestDiscountDatesNeverGoBack(t *testing.T) {
 		now := date.Add(-time.Hour)
 		s := newTeamServer(discountedTeam("red", percentFrom("10", date)))
 		p := discountPublisher(s, &now)
-		if err := passOf(s, p, s.teams["red"]); err != nil {
+		if err := passOf(p, s.teams["red"]); err != nil {
 			t.Fatal(err)
 		}
 		switch known {
@@ -260,7 +269,7 @@ func TestDiscountDatesNeverGoBack(t *testing.T) {
 		}
 		now = date.Add(-time.Second)
 		s.teams["red"].Spec.Discounts[0].Percent = "90"
-		if err := passOf(s, p, s.teams["red"]); err != nil {
+		if err := passOf(p, s.teams["red"]); err != nil {
 			t.Fatal(err)
 		}
 		want := "10"
@@ -345,7 +354,7 @@ func TestLiveDiscountsWaitForAnUncertainWrite(t *testing.T) {
 		p := discountPublisher(s, &now)
 		r := &GPUReservationReconciler{sizesPublisher: p.prices, apiReader: s}
 		s.answer = tc.answer
-		if err := passOf(s, p, s.teams["red"]); err == nil {
+		if err := passOf(p, s.teams["red"]); err == nil {
 			t.Fatalf("%s: the write succeeded", name)
 		}
 		if _, err := r.livePrices(context.Background(), "pool-x", now, "red"); errors.Is(err, errPricesUnread) != tc.waits {
@@ -356,6 +365,91 @@ func TestLiveDiscountsWaitForAnUncertainWrite(t *testing.T) {
 			t.Errorf("%s: another version still waits: %v", name, err)
 		}
 	}
+}
+
+// TestBillingWritesAtTheLiveDiscounts: a hold that ended half an hour ago is
+// written, by each path that closes one, with the discount that the API server
+// shows since an hour ago, while the cache shows none. When it cannot be read
+// nothing is written: a closed interval is final, and "not read" is not "none".
+func TestBillingWritesAtTheLiveDiscounts(t *testing.T) {
+	ctx := testCtx(t)
+	base := time.Now().UTC().Truncate(time.Second)
+	at := base.Add
+	start, date, end := at(-3*time.Hour), at(-time.Hour), at(-30*time.Minute)
+	one := billing.Weight(1_000_000)
+	price := v1alpha1.AppliedPriceWeight{PriceWeight: v1alpha1.PriceWeight{From: metav1.NewTime(start), CostPerGBHour: "1"}, EffectiveFrom: metav1.NewTime(start)}
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{testTeamKey: "red"}}}
+	for path, finish := range map[string]func(*GPUReservationReconciler, *v1alpha1.GPUReservation) error{
+		"release": func(r *GPUReservationReconciler, ga *v1alpha1.GPUReservation) error {
+			_, err := r.bill(ctx, ga, ns)
+			return err
+		},
+		"finalizer": func(r *GPUReservationReconciler, ga *v1alpha1.GPUReservation) error { return r.endBilling(ctx, ga) },
+		"keeper": func(r *GPUReservationReconciler, _ *v1alpha1.GPUReservation) error {
+			(&billingKeeper{r: r, now: func() time.Time { return end }}).run(ctx)
+			return nil
+		},
+	} {
+		for _, unread := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, unread %v", path, unread), func(t *testing.T) {
+				store, ledger := &billing.Memory{}, &billing.Ledger{}
+				rec, err := store.Put(ctx, billing.Record{UID: types.UID("u-" + randomSuffix(t)), Namespace: "ns-gone", Name: "gone", Pool: "pool-x", Memory: 1 << 30,
+					Intervals: []billing.Interval{{Start: start, Attrs: billing.Attrs{Team: "red", Kind: v1alpha1.KindTimed, Weights: billing.Weights{PerGBHour: &one, From: start}}}}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := ledger.Rebuild(ctx, store, base); err != nil {
+					t.Fatal(err)
+				}
+				known := discountedTeam("red")
+				known.Status.AppliedDiscounts = []v1alpha1.AppliedTeamDiscount{{TeamDiscount: percentFrom("50", date), EffectiveFrom: metav1.NewTime(date)}}
+				live := newTeamServer(known)
+				if unread {
+					live.unread = errors.New("injected read failure")
+				}
+				tp := NewTeamPublisher(nil, nil, policyParamsKey)
+				tp.settings.Store(&Settings{Keys: teams.Keys{Team: testTeamKey}})
+				buf := &eventBuffer{}
+				r := &GPUReservationReconciler{client: &poolView{Client: goneReader{newTeamServer(discountedTeam("red"))}, get: pricedPool(price)},
+					apiReader: &poolView{Client: goneReader{live}, get: pricedPool(price)}, sizesPublisher: &SizesPublisher{}, teamPublisher: tp,
+					recorder: buf, events: buf, billing: &atomic.Pointer[billingBackend]{}}
+				r.billing.Store(&billingBackend{store: store, ledger: ledger})
+				ga := &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{UID: rec.UID, Namespace: rec.Namespace, Name: rec.Name},
+					Spec: v1alpha1.GPUReservationSpec{Pool: "pool-x", Memory: sliceOf("1Gi")}}
+				ga.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionReserved, Status: metav1.ConditionFalse,
+					Reason: v1alpha1.ReasonWaitingForClaimDeletion, LastTransitionTime: metav1.NewTime(end)}}
+				ga.Status.PendingCloses = []v1alpha1.PendingClose{{Start: metav1.NewTime(start), End: metav1.NewTime(end), Reason: string(v1alpha1.UsageCloseReleased)}}
+				if err := finish(r, ga); path != "keeper" && errors.Is(err, errPricesUnread) != unread {
+					t.Fatalf("err %v, want the discounts unread %v", err, unread)
+				}
+				got, _, err := store.Get(ctx, rec.UID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if unread {
+					if len(got.Intervals) != 1 || !got.Intervals[0].Open() {
+						t.Errorf("written without the discounts: %+v", got.Intervals)
+					}
+					return
+				}
+				wantPercents(t, got, "", "50")
+				if len(got.Intervals) == 2 && (!got.Intervals[0].End.Equal(date) || !got.Intervals[1].End.Equal(end)) {
+					t.Errorf("intervals %+v, want the discount from %s to %s", got.Intervals, date, end)
+				}
+			})
+		}
+	}
+}
+
+// goneReader is a server where no reservation and no namespace is left.
+type goneReader struct{ *teamServer }
+
+func (g goneReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	switch obj.(type) {
+	case *v1alpha1.GPUReservation, *corev1.Namespace, *resourcev1.ResourceClaim:
+		return apierrors.NewNotFound(v1alpha1.GroupVersion.WithResource("gone").GroupResource(), key.Name)
+	}
+	return g.teamServer.Get(ctx, key, obj, opts...)
 }
 
 // TestDiscountsChangedPredicate: the records wake for a discount, for a

@@ -137,6 +137,8 @@ var problemHints = map[string]problemHint{
 		Fix: "Put the old price back, and add the new one from a later date."},
 	v1alpha1.PoolReasonPriceOfUnknownLevel: {Level: levelWarning, What: "A price has a factor for a service level that does not exist",
 		Fix: "Correct the name of the level: in the price if it is not in force yet, else in a new price from a later date."},
+	v1alpha1.PoolReasonCurrencyUnread: {Level: levelError, What: "New prices wait: the currency is not known",
+		Fix: "Set the currency of the installation to three capital letters, or to nothing for cost units. The hours until then keep the price before."},
 	problemPoolNotShown: {Level: levelError, What: "The pool cannot be read",
 		Fix: "Check the pool's device class: it is missing, or its card selection is not valid."},
 	v1alpha1.MIGReasonSettingStatic: {Level: levelError, What: eventSentences[v1alpha1.ReasonMIGModeMismatch],

@@ -397,7 +397,7 @@
     {
       "type": "table",
       "title": "Top 20 namespaces by cost units",
-      "description": "Namespaces that have a team now. A deleted namespace has no series; the portal's report keeps its figures. The platform Prometheus stores the metric's namespace label as exported_namespace.",
+      "description": "Cost units only: prices in a currency have no figure by namespace, so this table is empty once they replace the cost units; the portal's report has the amounts. Namespaces that have a team now. A deleted namespace has no series; the portal's report keeps its figures. The platform Prometheus stores the metric's namespace label as exported_namespace.",
       "id": 7,
       "datasource": {
         "type": "prometheus",
@@ -437,7 +437,7 @@
     {
       "type": "stat",
       "title": "Unpriced GB-hours",
-      "description": "GiB-hours of the month that had no price weight: they are not part of the cost units and are never counted as 0. Should be 0: set a price weight on the pool (Pools page of the portal).",
+      "description": "GiB-hours of the month that had no price weight: they are in no cost or amount and are never counted as 0. Should be 0: set a price weight on the pool (Pools page of the portal).",
       "id": 8,
       "datasource": {
         "type": "prometheus",

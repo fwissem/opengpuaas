@@ -13,21 +13,6 @@ import (
 	"github.com/fwissem/opengpuaas/internal/billing"
 )
 
-// setCurrency writes the currency of the site into the parameters and waits
-// until the controller has read it; the end of the test restores none.
-func setCurrency(t *testing.T, currency string) {
-	t.Helper()
-	read := func(want string) {
-		eventually(t, waitTimeout, "the controller reads the currency "+want, func(context.Context) (bool, string) {
-			got, known := testReconciler.teamPublisher.currencyRead()
-			return known && got == want, got
-		})
-	}
-	t.Cleanup(func() { read("") }) // runs after setParamKey's restore
-	setParamKey(t, billing.ParamCurrency, currency)
-	read(currency)
-}
-
 // TestBillingCurrency: a price takes the currency set when it is added, the
 // open interval splits at it, and another currency later changes neither.
 func TestBillingCurrency(t *testing.T) { forEachStore(t, billingCurrency) }
@@ -35,13 +20,13 @@ func TestBillingCurrency(t *testing.T) { forEachStore(t, billingCurrency) }
 func billingCurrency(t *testing.T, store billing.Store) {
 	ga := reserve(t, createAssignment(t, newNamespace(t, true), "money", time.Hour))
 	waitForRecord(t, store, ga, "one open interval", intervals(1, true))
-	setCurrency(t, "EUR")
+	setParamKey(t, billing.ParamCurrency, "EUR")
 	nextSecond()
 	first := v1alpha1.PriceWeight{From: metav1.NewTime(time.Now().Add(-time.Hour)), CostPerGBHour: "0.1"}
 	setPricing(t, testDeviceClass, first)
 	waitForRecord(t, store, ga, "split at the price in EUR", intervals(2, true))
 
-	setCurrency(t, "USD")
+	setParamKey(t, billing.ParamCurrency, "USD") // the price added at once is in USD, whatever the cache shows
 	nextSecond()
 	second := v1alpha1.PriceWeight{From: metav1.NewTime(time.Now().Add(-time.Minute)), CostPerGBHour: "0.1"}
 	updatePool(t, testDeviceClass, func(p *v1alpha1.GPUPool) { p.Spec.Pricing = []v1alpha1.PriceWeight{first, second} })
