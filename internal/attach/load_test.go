@@ -165,8 +165,8 @@ func TestBurstOfOneNamespace(t *testing.T) {
 
 // TestNamespaceBeforeTheObject: the namespace that decides whose turn it is
 // is read from the start of the request, and is the request's. A request that
-// names it later is served all the same, in a share such requests have
-// together.
+// names it later gets no answer: a share of its own for such requests would
+// give their author a second one.
 func TestNamespaceBeforeTheObject(t *testing.T) {
 	t.Parallel()
 	body := bodyOf(t, "a", notebook("gpur-x", false))
@@ -194,10 +194,24 @@ func TestNamespaceBeforeTheObject(t *testing.T) {
 	if rec := h.post(t, strings.Replace(body, `"namespace":"a"`, `"namespace":"b","namespace":"a"`, 1)); rec.Code != http.StatusBadRequest {
 		t.Errorf("two namespaces: status %d, want 400", rec.Code)
 	}
+	// Hidden behind the object, or by a name that no object can have but that
+	// its author chooses: no answer, before it takes anybody's place.
 	late := strings.Replace(body, `"namespace":"a",`, "", 1)
 	late = strings.TrimSuffix(strings.TrimSpace(late), "}}") + `,"namespace":"a"}}`
-	if rec := h.post(t, late); rec.Code != http.StatusOK {
-		t.Errorf("the namespace at the end: status %d %s", rec.Code, rec.Body)
+	named := notebookRequest(notebook("gpur-x", false), "")
+	named.Name = strings.Repeat("n", 5000)
+	text, err = json.Marshal(admissionv1.AdmissionReview{Request: named})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.handler.timeout = time.Second
+	for range cap(h.handler.slots) {
+		h.handler.slots <- struct{}{}
+	}
+	for what, hidden := range map[string]string{"after the object": late, "after a name of 5000 letters": string(text)} {
+		if rec := h.post(t, hidden); rec.Code != http.StatusBadRequest {
+			t.Errorf("the namespace %s: status %d, want 400 at once", what, rec.Code)
+		}
 	}
 }
 

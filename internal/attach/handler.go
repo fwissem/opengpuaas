@@ -186,6 +186,9 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request) (*admissionv1.Ad
 	}
 	head = head[:n]
 	namespace := namespaceOf(head)
+	if namespace == "" {
+		return nil, badRequest("the request does not start with its namespace")
+	}
 	leave, ok := h.enter(ctx, namespace)
 	if !ok {
 		return nil, &requestError{http.StatusServiceUnavailable, "too many requests of this namespace at once"}
@@ -216,15 +219,15 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request) (*admissionv1.Ad
 	if json.Unmarshal(body, &review) != nil || review.Request == nil {
 		return nil, badRequest("not an AdmissionReview request")
 	}
-	if namespace != "" && namespace != review.Request.Namespace {
+	if namespace != review.Request.Namespace {
 		return nil, badRequest("the request names two namespaces")
 	}
 	return h.answer(ctx, review.Request)
 }
 
 // namespaceOf returns request.namespace of the AdmissionReview that starts
-// with head, "" when it does not come before the object: such requests, which
-// the API server does not make, share the places of one namespace.
+// with head, "" when it does not come before the object or not within head:
+// only a name far longer than any object's puts it there.
 func namespaceOf(head []byte) string {
 	d := json.NewDecoder(bytes.NewReader(head))
 	// into enters the object at the decoder's place and stops after the key.
