@@ -568,12 +568,15 @@ func parseDuration(s string) (time.Duration, error) {
 	return d, nil
 }
 
-func truncateMessage(s string) string {
-	if len(s) <= maxMessageLength {
+func truncateMessage(s string) string { return truncateText(s, maxMessageLength) }
+
+// truncateText is s cut to limit bytes.
+func truncateText(s string, limit int) string {
+	if len(s) <= limit {
 		return s
 	}
 	// Cut on a rune boundary.
-	cut := maxMessageLength
+	cut := limit
 	for cut > 0 && !utf8Start(s[cut]) {
 		cut--
 	}

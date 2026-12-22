@@ -13,7 +13,7 @@
 <section class="card{{if .Health}} card-unhealthy{{else if .Withdrawn}} card-maintenance{{end}}" id="slices">
   <div class="card-title"><h2>{{if .Sliced}}Slices{{else}}Reservation{{end}}</h2></div>
   {{with .Bar}}{{template "slicebar" .}}{{end}}
-  <div class="table-scroll">
+  {{if .Slices}}<div class="table-scroll">
   <table class="table table-compact observe-cards">
     <thead><tr><th scope="col">{{if .Sliced}}Slice{{else}}Card{{end}}</th><th scope="col">State</th><th scope="col">Team</th><th scope="col">Namespace</th><th scope="col">Reservation</th><th scope="col">Compute</th><th scope="col">Memory used</th><th scope="col">Read</th></tr></thead>
     <tbody>
@@ -25,7 +25,7 @@
     {{end}}
     </tbody>
   </table>
-  </div>
+  </div>{{end}}
   {{with .Uncut}}<p class="muted">{{.}} not cut yet: the driver cuts slices on demand.</p>{{end}}
 </section>
 <section class="card" id="driver">
@@ -46,7 +46,7 @@
   <div class="card-title"><h2>Recent events</h2><span class="muted">of the reservations on this card, newest first</span></div>
   {{if .EventsProblem}}<div class="alert alert-danger" role="status">{{.EventsProblem}}</div>
   {{else if .Events}}
-  {{if .EventsCapped}}<div class="alert alert-warning" role="status">Some events may be missing: a reservation here has more than one read holds.</div>{{end}}
+  {{if .EventsCapped}}<div class="alert alert-warning" role="status">Some events may be missing: only the first 100 of each reservation are read.</div>{{end}}
   <div class="table-scroll">
   <table class="table table-compact observe-cards">
     <thead><tr><th scope="col">When</th><th scope="col">Reservation</th><th scope="col">What</th><th scope="col">Details</th></tr></thead>

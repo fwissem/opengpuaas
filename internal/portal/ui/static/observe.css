@@ -2,6 +2,9 @@
    Every colour and size is a token of portal.css section 1; no colour, font,
    file or import of its own (observe_test.go). */
 
+/* A note keeps its distance from the line above it. */
+.page-header > .alert { margin-block-start: var(--gp-s3); }
+
 /* The pages of Observe, side by side under the title. */
 .observe-tabs { display: flex; gap: var(--gp-s4); margin: 0 0 var(--gp-s3); border-block-end: 1px solid var(--gp-line); }
 .observe-tabs a { padding: var(--gp-s2) 0; border-block-end: 3px solid transparent; }

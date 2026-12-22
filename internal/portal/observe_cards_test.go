@@ -68,7 +68,7 @@ func TestObserveCards(t *testing.T) {
 
 	sliced := cardRowHTML(t, body, cardPath(t, s, "pool-a", 0))
 	containsAll(t, "the MIG card", sliced, ">Card 1</a>", "node-a", "SIM-A-80GB", `<ul class="slicebar"`, "team-a/train", "team-b/notebook",
-		"73 %", "busiest slice", "30 GB", "all slices", "62 °C", "300 W", "3 min ago", "Healthy", "no data", "not kept yet")
+		"73 %", "busiest slice", "30 GB", "all slices", "62 °C", "300 W", "3 min ago", "Healthy", "no data", "not recorded yet")
 	stale := cardRowHTML(t, body, cardPath(t, s, "pool-b", 0))
 	containsAll(t, "the stale card", stale, "no data", "last read 40 min ago", "team-c/whole")
 	for _, old := range []string{"91 %", "401 W", "71 °C", "79.2 GB"} {

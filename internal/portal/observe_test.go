@@ -115,6 +115,8 @@ func TestReadingsOf(t *testing.T) {
 		{name: "no history", why: "no measurement yet"},
 		{name: "empty history", spec: &v1alpha1.GPUUsageHistorySpec{Fine: &v1alpha1.UsageSeries{}}, why: "no measurement yet"},
 		{name: "one late slot is still current", spec: slot(14*time.Minute, 1024, 1, 1, 1), age: "14 min ago", compute: "1 %", memory: "1 GB", temp: "1 °C", power: "1 W"},
+		{name: "at the limit", spec: slot(15*time.Minute+30*time.Second, 1024, 1, 1, 1), age: "15 min ago", compute: "1 %", memory: "1 GB", temp: "1 °C", power: "1 W"},
+		{name: "past the limit", spec: slot(15*time.Minute+31*time.Second, 1024, 1, 1, 1), why: "last read 15 min ago"},
 		{name: "stale", spec: slot(40*time.Minute, 30720, 73, 300, 62), why: "last read 40 min ago"},
 		{name: "only hourly figures", spec: noSlot, why: "last read 2 h ago"},
 		{name: "gap in the last slot", spec: slot(time.Minute, -1, -1, -1, 50), age: "1 min ago", temp: "50 °C",
@@ -152,7 +154,7 @@ func TestCardErrors(t *testing.T) {
 		in   errorColumns
 		want errorWords
 	}{
-		{"not kept yet", errorColumns{Memory: mem}, errorWords{Xid: reading{Why: "not kept yet"}, ECC: reading{Why: "not kept yet"}}},
+		{"not recorded yet", errorColumns{Memory: mem}, errorWords{Xid: reading{Why: "not recorded yet"}, ECC: reading{Why: "not recorded yet"}}},
 		{"no series", errorColumns{Kept: true, Memory: mem}, errorWords{Xid: reading{Value: "no Xid reported"}, ECC: notCollected}},
 		{"no reading in a measured slot", errorColumns{Kept: true, Memory: mem, Xid: []int32{none, none, none, none}},
 			errorWords{Xid: reading{Value: "no Xid reported"}, ECC: notCollected}},
