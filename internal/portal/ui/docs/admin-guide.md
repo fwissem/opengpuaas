@@ -449,6 +449,44 @@ The pages, in the Administration group of the side menu (the bell in the top bar
 - **Approvals**: the Lifetime requests waiting for a decision; a request the team's lifetime limit of 0 blocks offers **Set a lifetime limit**, the form of the team or of the pool with the request's size proposed.
 - **Guide**: this guide.
 
+### The same from the portal, the API and Git
+
+Every action of the portal but signing out is a write of one Kubernetes object, so `oc`, another client of the API or a Git tool can do the same. The same admission policies and the same controller judge the write. Three things are only in the portal: its confirmation pages, its event and log line for each action, and the marks it leaves on the object: the trail `opengpuaas.io/trail` (after a change made otherwise the page says "Settings changed after the last portal edit"), the label `app.kubernetes.io/managed-by`, the annotation `opengpuaas.io/requested-by` and the field `spec.requester`.
+
+What a Git tool applies, change in Git: the tool can undo a change made in the portal. To delete from Git, remove the object's file, with pruning on.
+
+| In the portal | With `oc` or from Git | What is not the same |
+|---|---|---|
+| Add days | `GPUReservation`: `spec.duration` | The field is the whole duration since the start, not the days added. |
+| Add or remove a price entry | `GPUPool`: `spec.pricing` | (1) |
+| Approve a Lifetime request | `GPUReservation`: `spec.approval` | (2) |
+| Delete a reservation | `GPUReservation`: delete it | - |
+| Make a reservation Lifetime | `GPUReservation`: `spec.kind`, `spec.approval` | (2) |
+| Put a card in maintenance, or clear it | `GPUPool`: `spec.maintenance` | (1) |
+| Reclaim now | `GPUReservation`: `metadata.annotations[opengpuaas.io/reclaim]`, then delete it | Not possible from Git: the annotation counts for 10 minutes only and the deletion must follow it. With `oc`, a cluster administrator only (see "Reclaim a reservation now"). |
+| Refuse a Lifetime request | `GPUReservation`: `spec.approval` | (2) |
+| Release a reservation | `GPUReservation`: delete it | - |
+| Renew a reservation from an old link | `GPUReservation`: `spec.duration` | - |
+| Renew or shorten a reservation | `GPUReservation`: `spec.duration` | - |
+| Request Lifetime | `GPUReservation`: `spec.kind` | - |
+| Reserve a GPU | `GPUReservation`: create it with `spec.pool`, `spec.memory`, `spec.cards`, `spec.duration`, `spec.kind` | Without `spec.requester`, which must be the name of who writes it, the portal shows "(created with oc)" and offers no decision on its Lifetime request. |
+| Save a pool's settings | `GPUPool`: `spec.displayName`, `spec.enabled`, `spec.default`, `spec.level`, `spec.teamQuota`, `spec.lifetimeLimit`, `spec.mode`, `spec.strictOrder`, `spec.wholeCardOnlyCards` | (1) |
+| Set a namespace's team and level | `Namespace`: `metadata.labels[opengpuaas.io/team]`, `metadata.labels[opengpuaas.io/level]` | The label keys are those of Settings. Without the portal nobody is shown the reservations that a move to another team touches. |
+| Set a team's access, quota, lifetime limit and namespace caps in a pool | `GPUTeam`: `spec.pools[].pool`, `spec.pools[].access`, `spec.pools[].quota`, `spec.pools[].lifetimeLimit`, `spec.pools[].namespaceCaps` | (1) |
+| Sign out | none | Ends the browser's session in the portal. It changes no object, so there is nothing to do in its place. |
+| Switch a team on or off | `GPUTeam`: `spec.enabled` | (1) |
+| Switch every pool off for a team | `GPUTeam`: `spec.pools[].pool`, `spec.pools[].access` | (1) One entry for each pool there is now: a pool added later is not in it. |
+| Switch the MIG mode | `OpenGPUaaS`: `spec.mig.mode`, `spec.mig.technologyPreviewAcknowledged` | Only where the operator installs the application. An install with Kustomize has no such object: there the mode is a value of the overlay, and the portal cannot switch it. |
+| Switch the pools back on for a team | `GPUTeam`: `spec.pools[].access` | (1) |
+| Take a node out of OpenGPUaaS, or bring it back | `Node`: `metadata.labels[opengpuaas.io/managed]` | A ServiceAccount is refused, so a Git tool that applies with one cannot do it until a cluster administrator lists that account in the policy `managed-label-protection`; the operator has no setting for that. |
+| The first save of a team | `GPUTeam`: create it with `spec.team`, `spec.enabled` | (1) The object has the team's name. |
+| Use the pool's own settings for a team | `GPUTeam`: `spec.pools` | (1) The team's entry of the pool is removed. |
+
+1. The portal writes it for a portal administrator. With `oc` or from Git it takes a cluster administrator: the role `opengpuaas-admin` only reads pools and teams.
+2. With `oc` or from Git it takes a cluster administrator, and `spec.approval.by` must be the name of who writes it: a decision from Git carries the name of the Git tool's account. The portal lets nobody decide his own request; otherwise nothing stops a cluster administrator from doing so.
+
+The other way round, the portal does not create or delete a pool, does not delete a team's settings, and shows most settings of the application without changing them (**Settings** gives the commands).
+
 ## Metrics
 
 The platform Prometheus (`prometheus-k8s` in `openshift-monitoring`) scrapes both components every 30 seconds; the metrics are in the console under Observe, Metrics. How it is wired is in [Scraping and access](#scraping-and-access) below. Every metric carries its meaning in its `# HELP` line on `/metrics`. The alerts named below (among them label fence missing, history writes failed, sign-out list full, oldest waiting reservation, card unhealthy, and [the controller, the portal or the login stopped](#when-the-controller-the-portal-or-the-login-stops)) ship as two `PrometheusRule`s, the optional component `deploy/components/alerts`: include it from your overlay, and patch a threshold there (its `kustomization.yaml` shows how). The operator does not install it.
