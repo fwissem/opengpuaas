@@ -290,7 +290,7 @@ func TestAdminAssignmentsPage(t *testing.T) {
 	}
 	sawSelector := false
 	for _, o := range s.kube.listOpts {
-		if o.FieldSelector != nil && o.FieldSelector.String() == "involvedObject.kind=GPUReservation" && o.Limit == eventPageSize {
+		if o.FieldSelector != nil && o.FieldSelector.String() == "involvedObject.kind=GPUReservation" && o.Limit == eventPageHeld {
 			sawSelector = true
 		}
 	}
@@ -337,7 +337,7 @@ func TestAdminHistoryCapped(t *testing.T) {
 	t.Parallel()
 	s := newAdminServer(t)
 	now := s.clk.Now()
-	for i := range eventPageSize + 1 {
+	for i := range maxHistoryEvents + 1 {
 		s.kube.events = append(s.kube.events, assignmentEvent("team-a", "x", "R", "m", now.Add(time.Duration(i)*time.Second)))
 	}
 	body := s.do("GET", "/admin", "root").Body.String()
