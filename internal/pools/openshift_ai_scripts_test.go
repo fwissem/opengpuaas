@@ -63,10 +63,12 @@ func deletions(log string) []string {
 }
 
 // openShiftAIStub is fullRunStub with OpenShift AI: the kinds it serves
-// ($STUB_OA_KINDS), the version its DataScienceCluster reports, and the
-// objects with the option's names that are there ($STUB_LIVE).
+// ($STUB_OA_KINDS; with "broken" among them, an API of another product does
+// not answer, which oc reports after what it found), the version its
+// DataScienceCluster reports, and the objects with the option's names that are
+// there ($STUB_LIVE).
 const openShiftAIStub = `case "$*" in
-"api-resources --api-group="*) [ "$STUB_OA_KINDS" = unreadable ] && { echo 'error: You must be logged in to the server' >&2; exit 1; }; for k in $STUB_OA_KINDS; do case "$k" in *".${2#--api-group=}") echo "$k" ;; esac; done; exit 0 ;;
+"api-resources --api-group="*) [ "$STUB_OA_KINDS" = unreadable ] && { echo 'error: You must be logged in to the server' >&2; exit 1; }; for k in $STUB_OA_KINDS; do case "$k" in *".${2#--api-group=}") echo "$k" ;; esac; done; case " $STUB_OA_KINDS " in *" broken "*) echo 'error: unable to retrieve the complete list of server APIs: metrics.example.com/v1' >&2; exit 1 ;; esac; exit 0 ;;
 "get datascienceclusters.datasciencecluster.opendatahub.io -o jsonpath="*) printf '%s' "$STUB_OA_VERSION"; exit 0 ;;
 *" get "*"-o go-template="*"part-of"*) printf '%s' "$STUB_LIVE"; exit 0 ;;
 esac
@@ -101,6 +103,9 @@ func TestPreflightOpenShiftAI(t *testing.T) {
 		live                    string
 	}{
 		"kinds unreadable":       {"openshift-ai", "unreadable", "3.6.0", []string{"FAIL  OpenShift AI option: the kinds the cluster serves cannot be read"}, ""},
+		"another API is broken":  {"openshift-ai", both + " broken", "3.6.0", []string{found, agrees}, ""},
+		"broken, one kind":       {"openshift-ai", "inferenceservices.serving.kserve.io broken", "3.6.0", []string{found, agrees}, ""},
+		"broken, no kind seen":   {"openshift-ai", "broken", "3.6.0", []string{"FAIL  OpenShift AI option: the kinds the cluster serves cannot be read"}, ""},
 		"installed already":      {"openshift-ai", both, "3.6.0", []string{found, agrees}, liveOption(optionHook, "opengpuaas", "openshift-ai", "", "opengpuaas")},
 		"a name taken":           {"openshift-ai", both, "3.6.0", []string{"FAIL  OpenShift AI option: its names are taken", optionPolicy}, liveOption(optionPolicy, "", "", "", "")},
 		"the operator has it":    {"openshift-ai", both, "3.6.0", []string{"FAIL  OpenShift AI option: its names are taken", "the operator"}, liveOption(optionHook, "opengpuaas", "openshift-ai", "opengpuaas-operator", "opengpuaas")},

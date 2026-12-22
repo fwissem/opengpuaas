@@ -135,6 +135,17 @@ func TestInstallOpenShiftAI(t *testing.T) {
 			t.Errorf("%s: waits for the helper without the option", name)
 		}
 	}
+	// What the removal would stop on is said before the first write: stopped
+	// there, the install would be half done.
+	for name, live := range map[string]string{
+		"the operator's":         liveOption(optionHook, "opengpuaas", "openshift-ai", "opengpuaas-operator", "opengpuaas"),
+		"serves this, no labels": liveOption(optionHook, "", "", "", "opengpuaas"),
+	} {
+		t.Setenv("STUB_LIVE", live)
+		if r := runInstall(t, optionStub, "--no-preflight", exampleOverlay(t)); r.code == 0 || len(r.applies) > 0 || len(deletions(r.log)) > 0 || !strings.Contains(r.stderr, optionHook) {
+			t.Errorf("off, %s: exit %d, applied %v\n%s", name, r.code, r.applies, r.stderr)
+		}
+	}
 
 	t.Setenv("STUB_LIVE", "")
 	for name, c := range map[string]struct {

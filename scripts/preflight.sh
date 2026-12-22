@@ -1000,12 +1000,18 @@ check_openshift_ai() {
     oa_names_taken="$(oa_taken "$oa_ns")"
     [ -z "$oa_names_taken" ] || fail "OpenShift AI option: its names are taken: $oa_names_taken. An install would take these objects over: delete what is not needed, or remove deploy/components/openshift-ai from the overlay"
   fi
-  # A question that fails is not "absent".
-  if ! oa_kinds="$(oc api-resources --api-group=kubeflow.org -o name 2>/dev/null && oc api-resources --api-group=serving.kserve.io -o name 2>/dev/null)"; then
-    fail "OpenShift AI option: the kinds the cluster serves cannot be read (oc api-resources): try again"
-    return 0
-  fi
+  # A question that fails is not "absent"; nor is it "unreadable" when the
+  # kind is in the answer: oc fails as soon as any API of the cluster, another
+  # product's too, does not answer, and still prints what it found.
+  oa_unread=0
+  oa_kinds="$(oc api-resources --api-group=kubeflow.org -o name 2>/dev/null)" || oa_unread=1
+  oa_kinds="$oa_kinds
+$(oc api-resources --api-group=serving.kserve.io -o name 2>/dev/null)" || oa_unread=1
   if ! printf '%s\n' "$oa_kinds" | tr -d '\r' | grep -Eq '^(notebooks\.kubeflow\.org|inferenceservices\.serving\.kserve\.io)$'; then
+    if [ "$oa_unread" -eq 1 ]; then
+      fail "OpenShift AI option: the kinds the cluster serves cannot be read (oc api-resources): see which API does not answer (oc get apiservices), then try again"
+      return 0
+    fi
     fail "OpenShift AI option: the cluster has no OpenShift AI with workbenches or model servers: install it first, or remove deploy/components/openshift-ai from the overlay"
     return 0
   fi

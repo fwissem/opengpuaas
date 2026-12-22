@@ -228,6 +228,11 @@ if [ "$openshift_ai" -eq 1 ] && [ "$typecheck_only" -eq 0 ] && [ "$print_only" -
     exit 1
   fi
 fi
+# Off: what oa_remove (step 1) would stop on is said now, before the first
+# write, not halfway.
+if [ "$openshift_ai" -eq 0 ] && [ "$typecheck_only" -eq 0 ] && [ "$print_only" -eq 0 ]; then
+  oa_find "$ns" >/dev/null || { echo "Nothing was changed. The overlay has no OpenShift AI option, and install.sh removes what an earlier install of it left: fix the error above, then run it again." >&2; exit 1; }
+fi
 
 # 0. The preflight (decision 64).
 preflight="$(dirname "$0")/preflight.sh"
