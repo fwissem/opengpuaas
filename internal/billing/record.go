@@ -65,7 +65,7 @@ type Record struct {
 	Version         string // the store's version; "": not stored yet
 	// Created is when the reservation was created and Written the last write
 	// of the record's intervals, both by the API server's clock, never the
-	// controller's: what the hours are checked against (checked). Zero: not
+	// controller's: what the hours are checked against (window). Zero: not
 	// known.
 	Created, Written time.Time
 	// Overruns are the closed intervals found to end after the write that
