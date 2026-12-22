@@ -9,6 +9,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/controller"
@@ -89,6 +90,22 @@ func TestObserveProblemsOfATeam(t *testing.T) {
 				t.Errorf("%s: no row has %q: %q", team, w, rows)
 			}
 		}
+	}
+}
+
+// TestObserveProblemsOfATeamWithoutANode: a card whose slice names no single
+// node does not make every row without a node its team's.
+func TestObserveProblemsOfATeamWithoutANode(t *testing.T) {
+	t.Parallel()
+	s := observeServer(t)
+	last := &s.invr.slices[len(s.invr.slices)-1].Spec // node-b's, held by team-c
+	last.NodeName, last.AllNodes = nil, ptr.To(true)
+	s.kube.gpuPools[0].Status.Conditions = []metav1.Condition{{Type: v1alpha1.PoolConditionListed, Status: metav1.ConditionFalse, Reason: "NotListed"}}
+	if rows := problemRows(observe(t, s, problemsPath)); len(rows) != 1 {
+		t.Fatalf("%q, want the pool's row alone", rows)
+	}
+	if rows := problemRows(observe(t, s, problemsPath+"?team=team-c")); len(rows) != 0 {
+		t.Errorf("team-c gets the row of another pool: %q", rows)
 	}
 }
 

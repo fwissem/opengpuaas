@@ -153,6 +153,14 @@ func TestErrorsOfWithoutFigures(t *testing.T) {
 			t.Errorf("%s: %+v, want %+v", name, got, want)
 		}
 	}
+	// The counter goes on long after the code: it is not today's.
+	long := usageSeries(now.Add(-6*time.Minute), 5*time.Minute, repeat(12, none), repeat(12, none))
+	long.XidCode, long.ECCUncorrected = repeat(12, none), repeat(12, 0)
+	long.XidCode[2] = 79
+	want := errorWords{Xid: reading{Why: whyNotInLast}, ECC: reading{Value: "0 uncorrected memory errors in 1 h"}}
+	if got := errorsOf(&v1alpha1.GPUUsageHistorySpec{Fine: long}, "the figures' reason", now); got != want {
+		t.Errorf("the counter alone: %+v, want %+v", got, want)
+	}
 }
 
 // TestObserveFileNotesAreGuarded: a note may begin with the name an

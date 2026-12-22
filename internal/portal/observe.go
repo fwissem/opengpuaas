@@ -199,9 +199,14 @@ const (
 // A healthy card has no Xid series: with its other figures there, that is "no
 // Xid reported" and nothing is missing. Some exporters write 0 for no error.
 func cardErrors(c errorColumns, now time.Time) errorWords {
-	last := c.lastSlot()
+	// The ECC counter says nothing of the code: a slot with it alone is passed
+	// over, as on Problems, but not for longer than a figure is current.
+	last := errorColumns{Xid: c.Xid, Memory: c.Memory}.lastSlot()
+	old := now.Sub(c.Start.Add(time.Duration(last+1)*c.Step)) > c.Step+maxActivityInterval+historyWriteLag
 	var out errorWords
 	switch code := slotAt(c.Xid, last); {
+	case old:
+		out.Xid.Why = whyNotInLast
 	case code > 0:
 		out.Code, out.Xid.Value = code, "last error: "+strconv.Itoa(int(code))
 		first := last

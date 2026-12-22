@@ -175,8 +175,9 @@ func TestCardErrors(t *testing.T) {
 			errorWords{Code: 79, Xid: reading{Value: "last error: 79"}, Seen: "first seen 15 min ago", ECC: notCollected}},
 		{"0 without figures", errorColumns{Memory: []int32{10, none, none, none}, Xid: []int32{0, 0, 0, 0}},
 			errorWords{Xid: reading{Value: "no Xid reported"}, ECC: notCollected}},
-		{"the counter alone, after a code", errorColumns{Memory: []int32{10, 10, none, none}, Xid: []int32{79, 79, none, none}, ECC: []int32{0, 0, 0, 0}},
-			errorWords{Xid: reading{Why: "not in the last reading"}, ECC: reading{Value: "0 uncorrected memory errors in 20 min"}}},
+		// The counter says nothing of the code: as on Problems, the last one stands.
+		{"the counter alone, after a code", errorColumns{Memory: []int32{10, 10, none, none}, Xid: []int32{none, 79, none, none}, ECC: []int32{0, 0, 0, 0}},
+			errorWords{Code: 79, Xid: reading{Value: "last error: 79"}, Seen: "first seen 15 min ago", ECC: reading{Value: "0 uncorrected memory errors in 20 min"}}},
 		{"short columns", errorColumns{Memory: mem, Xid: []int32{79}, ECC: []int32{}}, errorWords{Xid: reading{Value: "no Xid reported"}, ECC: notCollected}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

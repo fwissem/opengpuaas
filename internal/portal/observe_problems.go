@@ -403,7 +403,10 @@ func (f *problemFinder) heldByTeam(team string) {
 		}
 		for i := range c.card.Members {
 			if ga := holders.of(pool, c.Attribute, &c.card.Members[i]); ga != nil && ga.Status.Team == team {
-				f.teamCards[[2]string{pool, row.Card}], f.teamNodes[c.node] = true, true
+				f.teamCards[[2]string{pool, row.Card}] = true
+				if c.node != "" { // a pool's own row has no node either
+					f.teamNodes[c.node] = true
+				}
 			}
 		}
 	})
