@@ -5,6 +5,25 @@
   <p class="muted">The team label key and the organisation label key in force, and what other keys would change. A cluster administrator applies a change; the MIG mode can be switched here on an operator install, by an administrator who may patch the install object; on a Kustomize install the mode is set in the overlay.</p>
 </div>
 {{with .AdminS}}
+<section class="card" id="notifications">
+  <div class="card-title"><h2>Notifications</h2></div>
+  {{with .Notifications}}
+  <p>{{if .Set}}Webhook set (reference only).{{else}}Webhook not set. Notices stay in the portal.{{end}}</p>
+  <p>Expiry warning: {{.Hours}} {{if eq .Hours 1}}hour{{else}}hours{{end}} before the reservation ends. Change this in the install configuration.</p>
+  <p>Last recorded test: {{.Result}}. Past results do not verify the current configuration.</p>
+  <form method="post" action="/admin/settings/notifications/confirm">
+    <input type="hidden" name="{{$.CSRFField}}" value="{{$.CSRF}}">
+    <input type="hidden" name="resourceVersion" value="{{.Version}}">
+    <fieldset><legend>Reservation notices</legend>
+      {{range .Choices}}<label><input type="checkbox" name="events" value="{{.Name}}"{{if .On}} checked{{end}}> {{.Label}}</label>{{end}}
+    </fieldset>
+    <p>Webhook delivery requires a signing key. Changing the selection can trigger a test notification.</p>
+    <button class="btn" type="submit">Review changes</button>
+  </form>
+  {{else}}
+  <p>Read-only. A cluster administrator with access to the trusted operator install can review and change notification settings here.</p>
+  {{end}}
+</section>
 <section class="card" id="keys">
   <div class="card-title"><h2>Keys in force</h2></div>
   <dl class="facts">

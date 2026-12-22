@@ -640,6 +640,14 @@ type GPUReservationStatus struct {
 	// +kubebuilder:validation:MaxLength=128
 	ReadableDevice string `json:"readableDevice,omitempty"`
 
+	// Notified holds up to eight local notice markers, oldest
+	// first. The served marker, latest idle stretch and current stop markers
+	// survive eviction. A marker records its cause, not a webhook delivery result.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=8
+	Notified []string `json:"notified,omitempty"`
+
 	// ExpiresAt is when the assignment ends.
 	// +optional
 	ExpiresAt *metav1.Time `json:"expiresAt,omitempty"`

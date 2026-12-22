@@ -70,24 +70,30 @@ func (c *config) target() string { return c.url.Scheme + "://" + c.url.Host }
 // wrong refuses the whole configuration: never unsigned, never the system
 // roots in place of a CA given.
 func readConfig(dir string) (*config, error) {
-	read := func(key string) ([]byte, bool, error) {
-		f, err := os.Open(filepath.Join(dir, key)) //nolint:gosec // G304: dir is the administrator's --maintenance-webhook-dir, key one of four constants
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, false, nil
-		}
-		if err != nil {
-			return nil, false, fmt.Errorf("read %s: %w", key, err)
-		}
-		defer f.Close()
-		b, err := io.ReadAll(io.LimitReader(f, maxFile+1))
-		if err != nil {
-			return nil, false, fmt.Errorf("read %s: %w", key, err)
-		}
-		if len(b) > maxFile {
-			return nil, false, fmt.Errorf("%s is larger than %d KiB", key, maxFile>>10)
-		}
-		return b, true, nil
+	return parseConfig(func(key string) ([]byte, bool, error) { return readConfigKey(dir, key) })
+}
+
+func readConfigKey(dir, key string) ([]byte, bool, error) {
+	f, err := os.Open(filepath.Join(dir, key)) //nolint:gosec // G304: dir is the administrator's --maintenance-webhook-dir, key one of four constants
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, false, nil
 	}
+	if err != nil {
+		return nil, false, fmt.Errorf("read %s: %w", key, err)
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, maxFile+1))
+	if err != nil {
+		return nil, false, fmt.Errorf("read %s: %w", key, err)
+	}
+	if len(b) > maxFile {
+		return nil, false, fmt.Errorf("%s is larger than %d KiB", key, maxFile>>10)
+	}
+	return b, true, nil
+}
+
+// parseConfig also validates an immutable snapshot for a test notice.
+func parseConfig(read func(string) ([]byte, bool, error)) (*config, error) {
 	raw, ok, err := read(keyURL)
 	if err != nil {
 		return nil, err

@@ -544,6 +544,31 @@ spec:
                     type: array
                     x-kubernetes-list-type: atomic
                 type: object
+              notifications:
+                description: Notifications enables reservation notices independently
+                  of maintenance.
+                properties:
+                  events:
+                    description: Events defaults to an empty set. Maintenance notices
+                      are unaffected.
+                    items:
+                      enum:
+                      - expiry_soon
+                      - stop_time
+                      - request_served
+                      - idle_warning
+                      type: string
+                    maxItems: 4
+                    type: array
+                    x-kubernetes-list-type: set
+                  expiryNoticeHours:
+                    description: ExpiryNoticeHours is the lead time for expiry_soon.
+                      Defaults to 24.
+                    format: int32
+                    maximum: 168
+                    minimum: 1
+                    type: integer
+                type: object
               organisationLabel:
                 description: |-
                   OrganisationLabel is the optional namespace label key that groups
@@ -1436,6 +1461,31 @@ spec:
                           type: object
                         type: array
                         x-kubernetes-list-type: atomic
+                    type: object
+                  notifications:
+                    description: Notifications enables reservation notices independently
+                      of maintenance.
+                    properties:
+                      events:
+                        description: Events defaults to an empty set. Maintenance
+                          notices are unaffected.
+                        items:
+                          enum:
+                          - expiry_soon
+                          - stop_time
+                          - request_served
+                          - idle_warning
+                          type: string
+                        maxItems: 4
+                        type: array
+                        x-kubernetes-list-type: set
+                      expiryNoticeHours:
+                        description: ExpiryNoticeHours is the lead time for expiry_soon.
+                          Defaults to 24.
+                        format: int32
+                        maximum: 168
+                        minimum: 1
+                        type: integer
                     type: object
                   organisationLabel:
                     description: |-

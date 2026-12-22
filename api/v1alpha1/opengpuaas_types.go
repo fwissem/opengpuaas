@@ -234,6 +234,10 @@ type OpenGPUaaSSpec struct {
 	// +optional
 	MaintenanceWebhook OpenGPUaaSMaintenanceWebhook `json:"maintenanceWebhook,omitempty"`
 
+	// Notifications enables reservation notices independently of maintenance.
+	// +optional
+	Notifications OpenGPUaaSNotifications `json:"notifications,omitempty"`
+
 	// UnmanagedNodes configures the nodes outside OpenGPUaaS (feature F13).
 	// +optional
 	UnmanagedNodes OpenGPUaaSUnmanagedNodes `json:"unmanagedNodes,omitempty"`
@@ -647,6 +651,23 @@ type OpenGPUaaSSecrets struct {
 	// +kubebuilder:validation:MaxLength=253
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
 	OAuthClient string `json:"oauthClient,omitempty"`
+}
+
+// OpenGPUaaSNotifications selects reservation notices. With no webhook the
+// notices remain local. Webhook delivery requires a signing key.
+type OpenGPUaaSNotifications struct {
+	// Events defaults to an empty set. Maintenance notices are unaffected.
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=4
+	// +kubebuilder:validation:items:Enum=expiry_soon;stop_time;request_served;idle_warning
+	Events []string `json:"events,omitempty"`
+
+	// ExpiryNoticeHours is the lead time for expiry_soon. Defaults to 24.
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=168
+	ExpiryNoticeHours *int32 `json:"expiryNoticeHours,omitempty"`
 }
 
 // OpenGPUaaSMaintenanceWebhook names the Secret of the maintenance webhook,

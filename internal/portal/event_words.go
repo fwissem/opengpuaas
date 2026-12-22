@@ -101,6 +101,7 @@ var eventSentences = map[string]string{
 
 	// The maintenance webhook, on a GPUPool.
 	"MaintenanceWebhookFailed": "A maintenance warning could not be sent to the webhook",
+	"ReservationWebhookFailed": "A reservation notice could not be sent to the webhook",
 
 	// Written by the portal.
 	reasonAdminDeleted:            "Deleted by an administrator",
@@ -112,6 +113,9 @@ var eventSentences = map[string]string{
 	reasonAdminLifetimeRefused:    "Lifetime refused by an administrator",
 	reasonAdminLifetimeSet:        "Lifetime set by an administrator",
 	reasonAdminNamespaceLabelled:  "Namespace labels changed",
+	reasonAdminNoticeChanged:      "Reservation notification settings changed",
+	"NotificationTestSucceeded":   "The test notification was delivered",
+	"NotificationTestFailed":      "The test notification could not be delivered",
 	reasonAdminMIGModeChanged:     "MIG mode changed",
 	reasonAdminNodeUnmanaged:      "Node taken out of OpenGPUaaS",
 	reasonAdminNodeManaged:        "Node brought back to OpenGPUaaS",

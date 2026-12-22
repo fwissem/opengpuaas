@@ -13,6 +13,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
@@ -24,8 +25,8 @@ import (
 )
 
 // Routes of the Settings page. Both are GET and change nothing: a cluster
-// administrator applies the change the preview ends with. The one setting the
-// portal writes is the MIG mode, and only with the administrator's own token
+// administrator applies the change the preview ends with. The portal writes MIG mode and
+// notification selections, and only with the administrator's own token
 // (admin_settings_mig.go, decision 35).
 const (
 	routeAdminSettings        = "/admin/settings"
@@ -87,6 +88,7 @@ type settingsPreview struct {
 
 // adminSettingsPage is the data of the Settings page and its preview.
 type adminSettingsPage struct {
+	Notifications *noticeCard
 	// TeamKey and OrgKey are the keys in force; OrgKey is "" when
 	// organisations are off.
 	TeamKey, OrgKey string
@@ -420,21 +422,22 @@ func (s *Server) newPoolsSetting(params map[string]string, page *adminSettingsPa
 // or writes the error response.
 func (s *Server) settingsNamespaces(
 	w http.ResponseWriter, r *http.Request,
-) (teams.Keys, map[string]string, []metav1.ObjectMeta, bool) {
-	params, perr := s.readParams(r.Context())
+) (teams.Keys, map[string]string, []metav1.ObjectMeta, types.UID, bool) {
+	cm, perr := s.readPolicyMap(r.Context())
+	params := cm.Data
 	keys, err := s.keysOf(params, perr)
 	if err != nil {
 		s.log.Error("the team label keys cannot be read", "error", err)
 		s.refuseUnavailable(w, r)
-		return teams.Keys{}, nil, nil, false
+		return teams.Keys{}, nil, nil, "", false
 	}
 	list := namespaceMetadata()
 	if err := s.kube.List(r.Context(), list); err != nil {
 		s.log.Error("listing the namespaces failed", "error", err)
 		s.refuseUnavailable(w, r)
-		return teams.Keys{}, nil, nil, false
+		return teams.Keys{}, nil, nil, "", false
 	}
-	return keys, s.paramsOrNil(params, perr), objectMetas(list.Items), true
+	return keys, s.paramsOrNil(params, perr), objectMetas(list.Items), cm.UID, true
 }
 
 // countTeams counts the teams and the namespaces with and without a team of
@@ -455,7 +458,7 @@ func countTeams(snap *teams.Teams, metas []metav1.ObjectMeta) (names, with, with
 
 func (s *Server) handleAdminSettingsPage(w http.ResponseWriter, r *http.Request) {
 	id, _ := auth.FromContext(r.Context())
-	keys, params, metas, ok := s.settingsNamespaces(w, r)
+	keys, params, metas, uid, ok := s.settingsNamespaces(w, r)
 	if !ok {
 		return
 	}
@@ -464,7 +467,8 @@ func (s *Server) handleAdminSettingsPage(w http.ResponseWriter, r *http.Request)
 	fillLevelsSetting(keys, params, metas, page)
 	s.idleSetting(r.Context(), params, page)
 	s.migSetting(params, s.migPools(r.Context()), page)
-	s.migSwitch(r, id, &page.MIG)
+	obj := s.migSwitch(r, id, &page.MIG)
+	page.Notifications = s.notificationSettings(r.Context(), obj, uid)
 	page.Creations = creationLimit(params)
 	retentionSetting(params, page)
 	s.renderSettings(w, r, id, http.StatusOK, page)
@@ -492,7 +496,7 @@ func (s *Server) handleAdminSettingsPreview(w http.ResponseWriter, r *http.Reque
 	id, _ := auth.FromContext(r.Context())
 	q := r.URL.Query()
 	team, org := q.Get("team"), q.Get("org")
-	keys, params, metas, ok := s.settingsNamespaces(w, r)
+	keys, params, metas, uid, ok := s.settingsNamespaces(w, r)
 	if !ok {
 		return
 	}
@@ -507,7 +511,8 @@ func (s *Server) handleAdminSettingsPreview(w http.ResponseWriter, r *http.Reque
 	fillLevelsSetting(keys, params, metas, page)
 	s.idleSetting(r.Context(), params, page)
 	s.migSetting(params, s.migPools(r.Context()), page)
-	s.migSwitch(r, id, &page.MIG)
+	obj := s.migSwitch(r, id, &page.MIG)
+	page.Notifications = s.notificationSettings(r.Context(), obj, uid)
 	page.Creations = creationLimit(params)
 	retentionSetting(params, page)
 	page.CandTeam, page.CandOrg, page.CandLevel = team, org, level

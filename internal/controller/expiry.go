@@ -264,10 +264,11 @@ func (r *GPUReservationReconciler) expiryStop(ctx context.Context, ga *v1alpha1.
 	}
 	wait := r.warnBeforeStop(ga, min(r.expiryStopDelay(), r.expiryGrace()), now)
 	if d := at.Sub(now); d > 0 {
-		if wait > 0 {
-			return min(wait, d)
-		}
-		return d
+		timer := newRequeue()
+		timer.at(d)
+		timer.at(wait)
+		timer.at(recordExpiryNotice(&ga.Status, r.teamPublisher.Settings(), now))
+		return timer.after
 	}
 	if !stored.Equal(at) {
 		return publishedRequeue
@@ -286,6 +287,7 @@ func (r *GPUReservationReconciler) expiryStop(ctx context.Context, ga *v1alpha1.
 	if fresh.UID != ga.UID || fresh.ResourceVersion != ga.ResourceVersion {
 		return conflictRequeue
 	}
+	recordExpiryNotice(&ga.Status, r.teamPublisher.Settings(), now)
 	res, _, _ := r.stopConsumers(ctx, ga, claim, "", ga.Status.Consumers, at.Time)
 	return res.RequeueAfter
 }

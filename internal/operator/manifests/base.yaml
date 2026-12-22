@@ -1330,6 +1330,16 @@ spec:
                   data. Absent when the driver names no single node.
                 maxLength: 253
                 type: string
+              notified:
+                description: |-
+                  Notified holds up to eight local notice markers, oldest
+                  first. The served marker, latest idle stretch and current stop markers
+                  survive eviction. A marker records its cause, not a webhook delivery result.
+                items:
+                  type: string
+                maxItems: 8
+                type: array
+                x-kubernetes-list-type: atomic
               observedGeneration:
                 description: ObservedGeneration is the generation the status was computed
                   from.

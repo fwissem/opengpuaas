@@ -1,7 +1,5 @@
-// Package notify posts the maintenance warnings of the GPUPools to a webhook
-// an administrator sets (decision 87): one minimal, signed JSON per change of
-// a card's maintenance, from a bounded queue that the publisher never waits
-// on. Delivery is at most once; the Pools page stays the source of truth.
+// Package notify posts maintenance warnings and signed reservation notices
+// to the administrator's webhook. Publishers never wait on the bounded queue.
 package notify
 
 import (
@@ -43,20 +41,32 @@ const (
 	maxBody = 16 << 10
 )
 
-// Event is one change of a card's maintenance. It carries team names and a
-// count only: no namespace, reservation, user, price or usage.
+// Event describes maintenance or a reservation notice. For a reservation,
+// Pool is the display name and From is the instant of the cause.
+// Never marshal Event directly. Each wire format has its own allowlist.
 type Event struct {
 	Kind             string
 	Pool, Card, Node string
 	From             time.Time
 	Reservations     int32
 	Teams            []string
+
+	// Reservation notices only. Cause is a private stable reservation UID
+	// plus its persisted notice marker. Never log or send it.
+	Team  string
+	Cause string `json:"-"`
+	// PoolRef is the GPUPool object name for local failure attribution only.
+	PoolRef string `json:"-"`
+	// PolicyUID pins this queued notice to its original installation.
+	PolicyUID string `json:"-"`
 }
 
-// ID is the delivery id: the same for the same change (pool, card, date,
-// event), so that a receiver drops a repeat (retries and a stale cache
-// re-sending the change).
+// ID is stable across retries. Keep the 0.2 maintenance hash unchanged.
 func (e Event) ID() string {
+	if !e.maintenance() {
+		sum := sha256.Sum256([]byte("reservation\x00" + e.Kind + "\x00" + e.Cause))
+		return hex.EncodeToString(sum[:])
+	}
 	sum := sha256.Sum256([]byte(e.Pool + "/" + e.Card + "/" + e.From.UTC().Format(time.RFC3339) + "/" + e.Kind))
 	return hex.EncodeToString(sum[:])
 }
@@ -75,8 +85,15 @@ type payload struct {
 	Text         string   `json:"text"`
 }
 
-// body is the JSON posted for e; the id is inside it, so it is signed.
+func (e Event) maintenance() bool {
+	return e.Team == "" && e.Cause == "" && e.PoolRef == "" && (e.Kind == EventScheduled || e.Kind == EventStarted || e.Kind == EventCleared)
+}
+
+// body includes the delivery ID in the signed bytes.
 func (e Event) body() ([]byte, error) {
+	if !e.maintenance() {
+		return e.reservationBody()
+	}
 	teams := e.Teams
 	if teams == nil {
 		teams = []string{}
@@ -119,6 +136,16 @@ func (e Event) text() string {
 	return card + " goes into maintenance on " + from + "; " + held + " then."
 }
 
+// Only these event names may reach the sender or become metric labels.
+func (e Event) supported() bool {
+	switch e.Kind {
+	case "expiry_soon", "stop_time", "request_served", "idle_warning":
+		return true
+	default:
+		return e.maintenance()
+	}
+}
+
 // The metrics, registered by the controller (Collectors).
 var (
 	deliveries = prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -154,7 +181,8 @@ func Collectors() []prometheus.Collector {
 
 // FailFunc reports a delivery that failed or was refused (the controller
 // records a Warning event on the GPUPool). reason never names the address
-// (no scheme, host or port), nor a key.
+// (no scheme, host or port), nor a key. For reservation notices the callback
+// receives only Kind and the local GPUPool object name in Pool.
 type FailFunc func(ctx context.Context, e Event, reason string)
 
 // Notifier sends the events of its queue from one goroutine (Start), a
@@ -169,6 +197,12 @@ type Notifier struct {
 	// state is the last configuration state logged, so each change is
 	// logged once. Only the worker uses it.
 	state string
+
+	reservationCheck func(context.Context, string, string) bool
+
+	// Optional worker-only test hooks. Without both, keep the 0.2 refresh.
+	testHooks TestHooks
+	lastProbe *probeIdentity
 	sender
 }
 
@@ -184,12 +218,21 @@ func New(dir string, log logr.Logger, failed FailFunc) *Notifier {
 	}
 }
 
+// SetReservationCheck installs the live policy check before the worker starts.
+// Only reservation notices need it. Missing authorization suppresses delivery.
+func (n *Notifier) SetReservationCheck(check func(ctx context.Context, uid, kind string) bool) {
+	n.reservationCheck = check
+}
+
 // NeedLeaderElection makes the notifier run on the leader only, with the
 // sizes publisher that enqueues.
 func (n *Notifier) NeedLeaderElection() bool { return true }
 
 // Enqueue adds e to the queue and never waits: a full queue drops it.
 func (n *Notifier) Enqueue(e Event) {
+	if !e.supported() {
+		return
+	}
 	select {
 	case n.queue <- e:
 	default:
@@ -218,8 +261,12 @@ func (n *Notifier) Start(ctx context.Context) error {
 }
 
 // refresh reads the Secret for the configured gauge and the log line.
-func (n *Notifier) refresh(context.Context) {
-	_, _ = n.load()
+func (n *Notifier) refresh(ctx context.Context) {
+	if n.testHooks.Events == nil || n.testHooks.Begin == nil {
+		_, _ = n.load()
+		return
+	}
+	n.refreshProbe(ctx)
 }
 
 // load reads the configuration, sets the gauge and logs a change of state.
@@ -249,9 +296,12 @@ func (n *Notifier) load() (*config, error) {
 }
 
 // deliver sends e: up to 4 tries for a retryable failure, waits apart; it
-// returns the result, counted (but not-configured) and, when failed or
+// returns the delivery result, counted (but not-configured) and, when failed or
 // refused, reported once.
 func (n *Notifier) deliver(ctx context.Context, e Event) string {
+	if !e.supported() {
+		return ResultRefused
+	}
 	body, err := e.body()
 	if err != nil {
 		return n.done(ctx, e, ResultRefused, fmt.Sprintf("cannot encode the warning: %v", err))
@@ -262,25 +312,48 @@ func (n *Notifier) deliver(ctx context.Context, e Event) string {
 		case errors.Is(err, errNotConfigured):
 			return ResultNotConfigured
 		case err != nil:
+			if !e.maintenance() {
+				return n.done(ctx, e, ResultRefused, "invalid webhook configuration")
+			}
 			return n.done(ctx, e, ResultRefused, "the configuration is refused: "+err.Error())
+		// The key may disappear between attempts. Never fall back to unsigned delivery.
+		case !e.maintenance() && len(c.hmacKey) < minHMACKey:
+			return n.done(ctx, e, ResultRefused, "reservation notifications require a signing key")
+		}
+		// Opt-out and policy replacement apply to queued notices and retries.
+		if !e.maintenance() && (e.PolicyUID == "" || n.reservationCheck == nil || !n.reservationCheck(ctx, e.PolicyUID, e.Kind) || ctx.Err() != nil) {
+			return ResultNotConfigured
 		}
 		out, reason, postErr := n.post(ctx, c, e.ID(), body)
 		// The log names the scheme and host, the Warning event does not.
 		where := []any{"target", c.target()}
-		if postErr != nil {
+		if !e.maintenance() {
+			// A transport error may contain request data. Only fixed categories
+			// and numeric HTTP statuses from post are safe for diagnostics.
+			where = nil
+			if postErr != nil && out != outcomeRefused {
+				reason = "webhook connection failed"
+			}
+		} else if postErr != nil {
 			where = append(where, "error", postErr.Error())
 		}
 		switch {
 		case out == outcomeSent:
-			n.log.Info("maintenance warning sent", "event", e.Kind, "pool", e.Pool, "card", e.Card, "target", c.target())
+			if e.maintenance() {
+				n.log.Info("maintenance warning sent", "event", e.Kind, "pool", e.Pool, "card", e.Card, "target", c.target())
+			}
 			return n.done(ctx, e, ResultSent, "")
 		case out == outcomeRefused:
 			return n.done(ctx, e, ResultRefused, reason, where...)
 		case out == outcomeFailed || try == len(n.waits):
 			return n.done(ctx, e, ResultFailed, fmt.Sprintf("%s (try %d)", reason, try+1), where...)
 		}
-		n.log.Info("maintenance warning not taken, trying again", append([]any{"event", e.Kind, "pool", e.Pool, "card", e.Card,
-			"reason", reason, "in", n.waits[try].String()}, where...)...)
+		if e.maintenance() {
+			n.log.Info("maintenance warning not taken, trying again", append([]any{"event", e.Kind, "pool", e.Pool, "card", e.Card,
+				"reason", reason, "in", n.waits[try].String()}, where...)...)
+		} else {
+			n.log.Info("retrying reservation notice", "event", e.Kind, "reason", reason, "in", n.waits[try].String())
+		}
 		t := time.NewTimer(n.waits[try])
 		select {
 		case <-ctx.Done():
@@ -299,6 +372,13 @@ func (n *Notifier) done(ctx context.Context, e Event, result, reason string, whe
 		return result
 	}
 	deliveries.WithLabelValues(e.Kind, result).Inc()
+	if !e.maintenance() {
+		n.log.Info("reservation notice delivery", "event", e.Kind, "result", result, "reason", reason)
+		if n.failed != nil && (result == ResultFailed || result == ResultRefused) {
+			n.failed(ctx, Event{Kind: e.Kind, Pool: e.PoolRef}, fmt.Sprintf("the %s notice was %s: %s", e.Kind, result, reason))
+		}
+		return result
+	}
 	if result == ResultFailed || result == ResultRefused {
 		n.log.Info("maintenance warning not sent", append([]any{"event", e.Kind, "pool", e.Pool, "card", e.Card,
 			"result", result, "reason", reason}, where...)...)

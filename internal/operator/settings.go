@@ -26,6 +26,7 @@ import (
 // (TestRenderBaseSettingsReproducesBase keeps them equal to the base). Most
 // are also the defaults of the OpenGPUaaS CRD.
 const (
+	DefaultExpiryNoticeHours  = 24
 	DefaultNamespace          = "opengpuaas"
 	DefaultTeamLabel          = teams.DefaultTeamKey
 	DefaultLevelLabel         = teams.DefaultLevelKey
@@ -147,6 +148,10 @@ type Settings struct {
 	// MaintenanceWebhookSecret is spec.maintenanceWebhook.secret, mounted
 	// into the controller (decision 87); empty: no webhook.
 	MaintenanceWebhookSecret string
+
+	// NotificationEvents and ExpiryNoticeHours select reservation notices.
+	NotificationEvents []string
+	ExpiryNoticeHours  int32
 	// SwitchGPUStack is spec.unmanagedNodes.switchGPUStack, the params key
 	// switchGPUStack read live by the controller (decision 90).
 	SwitchGPUStack      bool
@@ -209,6 +214,8 @@ func FromSpec(spec v1alpha1.OpenGPUaaSSpec, images Images) Settings {
 		SessionSecret:            or(spec.Secrets.Session, DefaultSessionSecret),
 		OAuthClientSecret:        or(spec.Secrets.OAuthClient, DefaultOAuthClientSecret),
 		MaintenanceWebhookSecret: spec.MaintenanceWebhook.Secret,
+		NotificationEvents:       slices.Clone(spec.Notifications.Events),
+		ExpiryNoticeHours:        DefaultExpiryNoticeHours,
 		SwitchGPUStack:           spec.UnmanagedNodes.SwitchGPUStack,
 		ControllerResources:      spec.Resources.Controller,
 		PortalResources:          spec.Resources.Portal,
@@ -276,6 +283,11 @@ func FromSpec(spec v1alpha1.OpenGPUaaSSpec, images Images) Settings {
 	if spec.Reservations.CreationsPerHour != nil {
 		s.CreationsPerHour = *spec.Reservations.CreationsPerHour
 	}
+	if h := spec.Notifications.ExpiryNoticeHours; h != nil {
+		s.ExpiryNoticeHours = *h
+	}
+	// A reordered set must not trigger a configuration change.
+	slices.Sort(s.NotificationEvents)
 	s.PauseWhileCardUnhealthy = spec.Billing.PauseWhileCardUnhealthy == nil || *spec.Billing.PauseWhileCardUnhealthy
 	s.DurationFrom = cmp.Or(spec.Reservations.DurationFrom, reservation.DurationFromReserved)
 	// Unset: the shorter of 10m and the smallest level maximum, as the
@@ -495,6 +507,19 @@ func (s Settings) Validate(operatorNamespace, ingressDomain string) error {
 	for name, v := range map[string]string{"secrets.session": s.SessionSecret, "secrets.oauthClient": s.OAuthClientSecret} {
 		if msgs := validation.IsDNS1123Subdomain(v); len(msgs) > 0 {
 			add("%s %q: %s", name, v, strings.Join(msgs, "; "))
+		}
+	}
+	if s.ExpiryNoticeHours < 1 || s.ExpiryNoticeHours > 168 {
+		add("notifications.expiryNoticeHours must be between 1 and 168")
+	}
+	for i, event := range s.NotificationEvents {
+		switch event {
+		case "expiry_soon", "stop_time", "request_served", "idle_warning":
+		default:
+			add("notifications.events contains an unknown event %q", event)
+		}
+		if slices.Contains(s.NotificationEvents[:i], event) {
+			add("notifications.events lists %q twice", event)
 		}
 	}
 	if v := s.MaintenanceWebhookSecret; v != "" {

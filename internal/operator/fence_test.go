@@ -154,7 +154,7 @@ func policyVariables(t *testing.T) (map[string]string, string) {
 func TestWriteProtectionPortalTokenBranch(t *testing.T) {
 	vars, validation := policyVariables(t)
 	const decision19 = `variables.isClusterAdmin || (variables.isOperator && (variables.subResource == "status" || (variables.subResource == "" && request.operation == "UPDATE" && object.spec == oldObject.spec)))`
-	want := `variables.isPortalToken ? (variables.subResource == "" && request.operation == "UPDATE" && variables.trusted && variables.migOnly && ` +
+	want := `variables.isPortalToken ? (variables.subResource == "" && request.operation == "UPDATE" && variables.trusted && (variables.migOnly || (variables.isClusterAdmin && variables.eventsOnly)) && ` +
 		`authorizer.group("opengpuaas.io").resource("opengpuaas").name("cluster").check("patch").allowed()) : (` + decision19 + `)`
 	if validation != want {
 		t.Errorf("validation\n%s\nwant\n%s", validation, want)
@@ -175,9 +175,14 @@ func TestWriteProtectionPortalTokenBranch(t *testing.T) {
 		`variables.newAnnotations.all(k, k == "opengpuaas.io/trail" || (k in variables.oldAnnotations && variables.oldAnnotations[k] == variables.newAnnotations[k]))`,
 		`variables.oldAnnotations.all(k, k == "opengpuaas.io/trail" || k in variables.newAnnotations)`,
 	} {
-		if !strings.Contains(migOnly, want) {
-			t.Errorf("migOnly lacks %s", want)
+		for _, branch := range []string{"migOnly", "eventsOnly"} {
+			if !strings.Contains(vars[branch], want) {
+				t.Errorf("%s lacks %s", branch, want)
+			}
 		}
+	}
+	if !strings.Contains(vars["eventsOnly"], `object.metadata.name == "cluster"`) {
+		t.Error("event toggles must be restricted to the singleton")
 	}
 	if strings.Contains(migOnly, "spec.mig") {
 		t.Errorf("migOnly compares spec.mig: %s", migOnly)
@@ -185,7 +190,7 @@ func TestWriteProtectionPortalTokenBranch(t *testing.T) {
 }
 
 // TestWriteProtectionMIGOnlyCoversEverySpecField: every field of
-// OpenGPUaaSSpec but mig is compared in migOnly, so a field added later
+// OpenGPUaaSSpec except the one writable by each branch is compared, so a field added later
 // cannot be written with a portal token unnoticed; and spec.mig holds only
 // the two fields the portal writes.
 func TestWriteProtectionMIGOnlyCoversEverySpecField(t *testing.T) {
@@ -204,17 +209,19 @@ func TestWriteProtectionMIGOnlyCoversEverySpecField(t *testing.T) {
 		t.Fatalf("OpenGPUaaSSpec fields %v", spec)
 	}
 	for _, f := range spec {
-		if f == "mig" {
-			continue
-		}
 		// CEL escapes a property named like a reserved word.
 		if f == "namespace" {
 			f = "__namespace__"
 		}
 		want := fmt.Sprintf("has(object.spec.%[1]s) == has(oldObject.spec.%[1]s) && (!has(object.spec.%[1]s) || object.spec.%[1]s == oldObject.spec.%[1]s)", f)
-		if !strings.Contains(vars["migOnly"], want) {
-			t.Errorf("migOnly does not compare spec.%s", f)
+		for branch, except := range map[string]string{"migOnly": "mig", "eventsOnly": "notifications"} {
+			if f != except && !strings.Contains(vars[branch], want) {
+				t.Errorf("%s does not compare spec.%s", branch, f)
+			}
 		}
+	}
+	if fields := tags(v1alpha1.OpenGPUaaSNotifications{}); !slices.Equal(fields, []string{"events", "expiryNoticeHours"}) {
+		t.Errorf("notification fields %v: review the scoped branch before adding fields", fields)
 	}
 	if mig := tags(v1alpha1.OpenGPUaaSMIG{}); !slices.Equal(mig, []string{"mode", "technologyPreviewAcknowledged"}) {
 		t.Errorf("OpenGPUaaSMIG fields %v: the portal's switch writes mode and technologyPreviewAcknowledged only; review the scoped branch", mig)
