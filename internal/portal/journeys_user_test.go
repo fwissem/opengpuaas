@@ -20,6 +20,7 @@ func userJourneyCases() map[string]journeyCase {
 		"U-release":                {seed: reserved, verify: verifyJourneyReleased},
 		"U-full-pool":              {seed: seedJourneyFullPool},
 		"U-use-in-pod":             {seed: reserved},
+		"U-help-search":            {},
 		"U-help":                   {},
 		"U-add-days-bound":         {seed: reserved, verify: verifyJourneyHours(1)},
 		"U-lifetime-request":       {seed: reserved},

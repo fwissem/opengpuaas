@@ -84,6 +84,29 @@ export const journeys = [
   },
 
   {
+    id: 'U-help-search',
+    persona: 'team',
+    needs: [],
+    async run(w) {
+      const { page } = w;
+      await w.goto('/help', { label: 'open the guide search' });
+      const field = page.locator('main input[name="q"]');
+      const query = 'cluster administrator gives your namespace a team';
+      await field.fill(query);
+      await w.click(page.locator('main form').filter({ has: page.locator('input[name="q"]') }).getByRole('button'), 'search the user guide');
+      const result = new URL(page.url());
+      w.must(result.pathname === '/help' && result.searchParams.get('q') === query, 'guide search did not preserve the query in the URL');
+      const row = page.getByRole('listitem').filter({ hasText: 'its team label' });
+      const topic = row.locator('a[href^="/help/getting-started"]');
+      w.must((await topic.count()) === 1, 'expected a matching line with a link to Getting started');
+      w.check((await page.locator('a[href^="/admin/guide"]').count()) === 0, 'guide search links to an administrator topic');
+      await w.click(topic, 'open the matching guide topic');
+      w.must(new URL(page.url()).pathname === '/help/getting-started', 'the result opened a different topic');
+      await w.see(page.locator('main'), /cluster administrator gives your namespace a team/, 'the matching guide text');
+    },
+  },
+
+  {
     // U10: Add days with more days than the field allows.
     id: 'U-add-days-bound',
     persona: 'team',
