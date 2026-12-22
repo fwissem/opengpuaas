@@ -2,6 +2,7 @@
 {{range .Notes}}<div class="alert alert-warning" role="status">{{.}}</div>
 {{end}}{{with .Form.Problem}}<div class="alert alert-warning" role="status">{{.}}</div>
 {{end}}{{end}}
+{{define "observetabs"}}<nav class="observe-tabs" aria-label="Observe">{{range .Tabs}}<a href="{{.Href}}"{{if .Current}} aria-current="page"{{end}}>{{.Text}}</a>{{end}}</nav>{{end}}
 {{define "observefilters"}}{{$f := .}}<form method="get" action="{{.Action}}" class="filters">
     <span class="filter"><label for="observe-node">Node</label>
     <select id="observe-node" name="node"><option value="">All</option>{{range .Nodes}}<option value="{{.}}"{{if eq . $f.Node}} selected{{end}}>{{.}}</option>{{end}}</select></span>
@@ -14,9 +15,9 @@
     <button type="submit" class="btn btn-secondary">Filter</button>
     {{if .Chosen}}<a href="{{.Action}}">Clear the filters</a>{{end}}
   </form>{{end}}
-{{define "outsidenodes"}}{{/* F13: the nodes outside OpenGPUaaS, in none of the figures. */}}{{with .Outside}}
+{{define "outsidenodes"}}{{/* F13: the nodes outside OpenGPUaaS, in none of the figures. */}}{{$file := .OutsideFile}}{{with .Outside}}
 <section class="card" id="outside">
-  <div class="card-title"><h2>Nodes outside OpenGPUaaS</h2></div>
+  <div class="card-title"><h2>Nodes outside OpenGPUaaS</h2><a href="{{$file}}" download aria-label="Download CSV of the nodes outside OpenGPUaaS">Download CSV</a></div>
   <p class="muted">Not counted in the figures of the pools, unless the line says so.</p>
   <div class="table-scroll">
   <table class="table table-compact observe-cards">
@@ -25,7 +26,7 @@
     {{range .}}<tr><th scope="row">{{.Name}}</th><td class="nowrap" data-label="GPUs">{{if .GPUs}}{{.GPUs}}{{else}}<span class="muted">not known</span>{{end}}</td><td class="nowrap" data-label="Model">{{if .Model}}{{.Model}}{{else}}<span class="muted">not known</span>{{end}}</td>
       <td data-label="State"><span class="label">{{withLocalTimes .Phase}}</span>{{with .Outside}} <span class="muted">{{.}}</span>{{end}}</td>
       <td data-label="Reservations left">{{range .Left}}<div><code>{{.}}</code></div>{{else}}<span class="muted">none</span>{{end}}</td>
-      <td data-label="Figures">{{if .Counted}}<span class="muted">counted in the figures above</span>{{else if .LeftOut}}<span class="muted">not in the figures: the filters leave its cards out</span>{{else}}{{template "nodata" "not measured outside OpenGPUaaS"}}{{end}}</td></tr>
+      <td data-label="Figures">{{if or .Counted .LeftOut}}<span class="muted">{{.FiguresText}}</span>{{else}}{{template "nodata" .FiguresText}}{{end}}</td></tr>
     {{end}}
     </tbody>
   </table>

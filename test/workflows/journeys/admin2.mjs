@@ -1,6 +1,6 @@
 // Administrator journeys, second part (docs/test-workflows.md section 2.3):
 // A4-A8 (reservation actions), A9 (past), A12-A16 (pools), A17-A18 (usage),
-// A19-A21 (settings), A22 (guide), A24 (inventory). A23 is in T-approve.
+// A19-A21 (settings), A22 (guide), A24 (inventory), A25-A28 (Observe). A23 is in T-approve.
 // Nothing here confirms a MIG switch.
 import { row, toast, toastBox } from '../lib/portal.mjs';
 
@@ -246,12 +246,58 @@ export const journeys = [
       await w.click(page.getByRole('button', { name: 'Show report' }), 'Show report');
       await w.act('Export CSV', () => page.getByRole('link', { name: 'Export CSV' }).click(), { scan: false });
       await w.act('Export JSON', () => page.getByRole('link', { name: 'Export JSON' }).click(), { scan: false });
-      // The Observe pages have no menu entry yet: by their address, then from page to page.
-      await w.goto('/admin/observe', { label: 'open the Fleet overview' });
+    },
+  },
+
+  {
+    // A25 to A28: the fleet, the pools over time, a problem with what to do, its card, the filter and the file.
+    // fx.problem is the text of a problem the card at the address fx.card has: another card may have the same one.
+    // fx.nodeOutside, when given, is a node outside OpenGPUaaS; fx.refusedTeam a team that holds nothing and has a refused request.
+    id: 'A-observe',
+    persona: 'admin',
+    needs: ['problem', 'card'],
+    async run(w) {
+      const { page, fx } = w;
+      const tab = (name) => page.getByRole('navigation', { name: 'Observe' }).getByRole('link', { name, exact: true });
+      await w.goto('/admin/fragmentation', { label: 'open the old address /admin/fragmentation' });
+      w.must(new URL(page.url()).pathname === '/admin/observe/cards', `/admin/fragmentation led to ${new URL(page.url()).pathname}, not /admin/observe/cards`);
+      await w.see(h1(w), 'Cards', 'the page heading');
+
+      await w.click(page.locator('nav[aria-label="Main"]').getByRole('link', { name: 'Observe', exact: true }), 'open Observe from the menu');
       await w.see(h1(w), 'Fleet overview', 'the page heading');
-      await w.click(page.getByRole('navigation', { name: 'Observe' }).getByRole('link', { name: 'Cards' }), 'open the Cards');
-      await w.click(page.locator('#cards th a').first(), 'open the first card');
+      if (fx.nodeOutside) await w.see(page.locator('#outside'), fx.nodeOutside, 'the node outside OpenGPUaaS');
+
+      await w.click(tab('Over time'), 'open Over time');
+      await w.see(h1(w), 'Over time', 'the page heading');
+      await w.see(page.locator('#pool-0'), 'Hours recorded', 'the figures of the first pool');
+
+      await w.click(tab('Problems'), 'open the Problems');
+      await w.see(h1(w), 'Problems', 'the page heading');
+      const problem = () => page.locator('#problems tbody tr', { hasText: fx.problem, has: page.locator(`a[href="${fx.card}"]`) });
+      await w.see(problem(), fx.problem, 'the problem of the card');
+      const fix = await problem().locator('td[data-label="What to do"]').innerText();
+      w.check(fix.trim().length > 20, `the problem says nothing to do: "${fix}"`);
+      const node = (await problem().locator('td[data-label="Where"]').innerText()).match(/node (\S+)/)?.[1];
+      w.must(node, 'the problem names no node');
+
+      if (fx.refusedTeam) {
+        await page.getByLabel('Team', { exact: true }).selectOption(fx.refusedTeam);
+        await w.click(page.getByRole('button', { name: 'Filter', exact: true }), 'Filter on a team that holds nothing');
+        await w.see(page.locator('#problems tbody tr'), `team ${fx.refusedTeam}`, 'the refused request of the team');
+        await w.click(page.getByRole('link', { name: 'Clear the filters' }), 'Clear the filters');
+      }
+
+      await page.getByLabel('Node', { exact: true }).selectOption(node);
+      await w.click(page.getByRole('button', { name: 'Filter', exact: true }), 'Filter on the node');
+      w.check(new URL(page.url()).searchParams.get('node') === node, 'the filter is not in the URL');
+      await w.see(problem(), fx.problem, 'the problem after the filter');
+      const link = page.locator('#problems').getByRole('link', { name: 'Download CSV' });
+      w.check(new URL(await link.getAttribute('href'), w.base).searchParams.get('node') === node, 'the file has not the filter of the page');
+      await w.act('Download CSV', () => link.click(), { scan: false });
+
+      await w.click(problem().locator(`a[href="${fx.card}"]`), 'open the card of the problem');
       await w.see(h1(w), /^Card \d+, /, 'the heading of the card');
+      await w.see(page.locator('main'), /last error: \d+/, 'the error of the card');
     },
   },
 

@@ -113,7 +113,7 @@ func TestObserveNodeComingBack(t *testing.T) {
 	published(s, "pool-b", &v1alpha1.UnmanagedNodeStatus{Node: "node-b", Phase: v1alpha1.NodePhaseReturning, GPUPods: 2})
 	wantTiles(t, observe(t, s, "/admin/observe"), map[string]string{"Reserved": "3"})
 	out := section(t, s.do(http.MethodGet, "/admin/observe", "root").Body.String(), "outside")
-	containsAll(t, "the node", out, "Coming back - waiting for 2 pods to stop", "1 GPU", "counted in the figures above")
+	containsAll(t, "the node", out, "Coming back - waiting for 2 pods to stop", "1 GPU", "its cards are in the figures")
 	if strings.Contains(out, "not known") || strings.Contains(out, "not measured outside") {
 		t.Error("a node whose cards are counted reads as not known")
 	}
@@ -127,8 +127,8 @@ func TestObserveNodeComingBack(t *testing.T) {
 	wantTiles(t, page, map[string]string{"Reserved": "0"})
 	out = section(t, page, "outside")
 	containsAll(t, "the node, its cards filtered out", out, "node-b", "1 GPU", "not in the figures: the filters leave its cards out")
-	if strings.Contains(out, "counted in the figures above") {
-		t.Error("cards the filters leave out are said to be counted")
+	if strings.Contains(out, "its cards are in the figures") || strings.Contains(out, "no data: not in the figures") {
+		t.Error("cards the filters leave out are said to be counted, or to give no data")
 	}
 }
 

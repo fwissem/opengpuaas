@@ -11,7 +11,7 @@
   {{end}}{{if .Off}}<div class="alert alert-warning" role="status">The activity source is off now: what is held has no data until it is back.</div>{{end}}
   {{if .Gone}}<div class="alert alert-warning" role="status">The hours of {{.Gone}} pool{{if ne .Gone 1}}s{{end}} no longer offered are not on this page. <a href="/admin/usage">Usage and billing</a> has them.</div>{{end}}
 </div>
-<nav class="observe-tabs" aria-label="Observe"><a href="{{.OverviewLink}}">Overview</a><a href="{{.CardsLink}}">Cards</a><a href="{{.TimeLink}}" aria-current="page">Over time</a></nav>
+{{template "observetabs" .}}
 {{template "observefilters" .Form}}
 {{if .Form.Chosen}}<p class="muted">The filters choose the pools. The figures and charts of a pool are those of all its cards{{if and $teams (not .NoRecords)}}; its top consumers show {{$teams}} alone{{end}}.{{if and $teams .NoRecords}} Without the billing records the team filter cannot narrow the pools.{{end}}</p>{{end}}
 {{range .Pools}}

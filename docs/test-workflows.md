@@ -10,7 +10,7 @@ A line that starts with **GAP** marks a difference between the guides (`docs/use
 |---|---|---|---|
 | Team user | `alice` | A namespace with a team label and the level `default`, and an `edit` binding for alice in it (e2e helpers `newTestNamespace`, `labelTeam`, `grantEdit`). | Free GPUs, My reservations, Reserve a GPU, Billing, Help. `/admin/*` answers 404. |
 | Team admin | none | Does not exist. See GAP-1. | - |
-| Administrator | `gpu-admin` | The binding `opengpuaas-admin` (`scripts/grant-admin.sh`, e2e helper `bindPortalAdmin`). This is a portal administrator, not a cluster administrator. | The menu group **Administration**: Home, Reservations, Teams and namespaces, Pools and cards, Usage and billing, Settings; plus Approvals (by the bell or Home). |
+| Administrator | `gpu-admin` | The binding `opengpuaas-admin` (`scripts/grant-admin.sh`, e2e helper `bindPortalAdmin`). This is a portal administrator, not a cluster administrator. | The menu group **Administration**: Home, Reservations, Teams and namespaces, Pools and cards, Observe, Usage and billing, Settings; plus Approvals (by the bell or Home). |
 | Administrator who may switch the MIG mode | `gpu-admin` plus a cluster role | Rights to patch the `OpenGPUaaS` named `cluster` and to escalate ClusterRoles (the e2e test `TestPortalSwitchesMIGMode` binds them for its duration). Without them the MIG card is read only. | The button **Switch to Dynamic…** or **Switch to Static…** on Settings. |
 
 Both users log in through the OAuth login form of the cluster (the suite reuses the login helper idea of `test/e2e/portal_test.go`). The password comes from the environment, never from this file.
@@ -49,7 +49,7 @@ Time-dependent states are made by the fixtures through the API where that is pos
 | `minimumDuration` (policy parameters) | 1 s | `TestMain` (`setSuiteMinimumDuration`), for the whole run | at the end of the run |
 | `idleThreshold`, `idleReleaseDelay`, `idleRelease` | 1 min, 6 min (so the warning comes 3 min before the release), On | the fixture of `U-idle-warning` (`setParam`) | when that subtest ends |
 | `--expiry-grace`, `--release-stop-delay`, `--expiry-stop-delay` | 1 min, 1 min, 20 s | the controller arguments of the lab gate overlay, not the suite; the fixtures read them and fail naming the flag when they are too long | not changed by the suite |
-| the simulated activity source (`opengpuaas-sim-activity`) and `--usage-history-step=30s` | a device at 0 % (`U-idle-warning`) or 35 % and 9 GiB (`U-usage-range`) | the fixtures (`setSimDevice`), the `sim-activity` component of the overlay | the ConfigMap is restored when the last test that drives a device ends |
+| the simulated activity source (`opengpuaas-sim-activity`) and `--usage-history-step=30s` | a device at 0 % (`U-idle-warning`) or 35 % and 9 GiB (`U-usage-range`, and `A-observe` with Xid 79) | the fixtures (`setSimDevice`), the `sim-activity` component of the overlay | the ConfigMap is restored when the last test that drives a device ends |
 
 The two usage journeys run as follows. `U-idle-warning` (U20, about 5 minutes): the fixture reserves, makes the device idle and waits until the controller has scheduled the release; the journey then reads the warning on My reservations, checks its wording and that the date it names is the scheduled one, and that the reservation is still Ready to use. `U-usage-range` (U21, about 2 minutes): the fixture has the controller write real 30-second slots of the simulated usage and, as the cluster administrator, seeds three hourly figures (the controller rolls up an hour only when it is complete, which a run cannot wait for); the journey clicks **Last 14 days** and **Last 24 hours** and checks the address, the current-window mark and the chart captions each time.
 
@@ -141,6 +141,10 @@ GAP-1: neither guide nor portal has a team admin. A team has no role of its own:
 | A22 | `/admin/guide` | Open the link **Administrator guide** on `/help`. | Heading from the admin guide; anchors such as `#how-deleting-and-expiry-work` work. | no | none |
 | A23 | any admin page | Create a Lifetime request as alice, wait. | The bell with the count and the text " Lifetime request(s) waiting" shows on every page within about 10 seconds; it goes at zero. | no | R-lifetime-req |
 | A24 | `/inventory` | Read as admin. | Card lines add "on node N"; pool empty state links **Set up pools** when there are none. | no | pools |
+| A25 | `/admin/fragmentation` | Open the old address, then **Observe** in the menu. | 303 to `/admin/observe/cards`; heading **Fleet overview**; a node outside OpenGPUaaS, when there is one, has its line in "Nodes outside OpenGPUaaS". | no | none |
+| A26 | `/admin/observe/problems` | Open the tab **Problems**; read the row of a card with Xid 79; choose its node, click **Filter**; click **Download CSV**. | The row says what to do; the URL and the address of the file carry `node`; a file downloads. | no | a card that reports Xid 79 |
+| A27 | `/admin/observe/problems` | Click the card of the problem. | Heading "Card N, ..."; the text "last error: 79". | no | as A26 |
+| A28 | `/admin/observe/time` | Open the tab **Over time**. | Heading **Over time**; each pool has "Found idle" and "Hours recorded", or "no data" with the reason. | no | none |
 
 **Break-glass.** The guide describes removing a stuck claim, allocation pod or finalizer with `oc` only. The portal has no page for it, so the suite has no journey. See GAP-6.
 
@@ -191,7 +195,7 @@ The suite applies these on every page it opens and after every action. They are 
 
 The suite lives in `test/workflows`: Node (ESM), Playwright and a Chromium-based browser, as `test/a11y` (axe-core is the file `test/a11y/axe.min.js`). The repository pins Playwright in `test/workflows/package-lock.json`. The package is installed only for tests. The lab runner also accepts a separate `node_modules` directory.
 
-**In CI.** For ready pull requests that change the portal or end-to-end tests, the verify job runs browser journeys after `make fast`. Each journey uses the portal handlers over local HTTPS with a fresh in-memory API and a test login. No cluster or real credentials are needed. The inventory in `internal/portal/journeys_list_test.go` accounts for every journey. The lab still runs all 66, including the 11 that need live services or controller behaviour.
+**In CI.** For ready pull requests that change the portal or end-to-end tests, the verify job runs browser journeys after `make fast`. Each journey uses the portal handlers over local HTTPS with a fresh in-memory API and a test login. No cluster or real credentials are needed. The inventory in `internal/portal/journeys_list_test.go` accounts for every journey. The lab still runs all 67, including the 11 that need live services or controller behaviour.
 
 To run the CI suite locally with a Chromium-based browser already installed, start at the repository root and set `JOURNEYS_BROWSER` to the browser executable.
 
@@ -202,14 +206,14 @@ JOURNEYS_BROWSER=/usr/bin/google-chrome make journeys
 
 The target prints the report directory. A missing report, a skipped journey or a failed check fails the run. On failure, GitHub keeps reports and screenshots for seven days in the `journey-failures` artifact. Use the journey ID and failing step to reproduce the problem locally.
 
-**Journeys written** (66; one module per group in `test/workflows/journeys`; a journey is `{ id, persona, needs, run }`, `needs` names the fixtures it reads; `skip` (unused now) would end a journey as skipped with its reason; `isolated` gives it a browser context of its own). The IDs of section 2 they cover:
+**Journeys written** (67; one module per group in `test/workflows/journeys`; a journey is `{ id, persona, needs, run }`, `needs` names the fixtures it reads; `skip` (unused now) would end a journey as skipped with its reason; `isolated` gives it a browser context of its own). The IDs of section 2 they cover:
 
 | Module | Journeys (catalogue IDs) |
 |---|---|
 | `user.mjs` | `U-inventory` (U1, U2), `U-reserve-slice` (U4, U5), `U-reserve-whole-card` (U6), `U-add-days` (U9), `U-release` (U12-U14) |
 | `user2.mjs` | `U-full-pool` (U3, U16), `U-use-in-pod` (U7), `U-help-search` (F9), `U-help` (U8, U29), `U-add-days-bound` (U10), `U-extend-expired` (U11), `U-release-with-pods` (U15), `U-lifetime-request` (U17, U18), `U-ending-soon` and `U-ending-amber` (U19), `U-past-reservations` (U22), `U-billing` (U23, U24), `U-limit-table` (U25), `U-no-team` (U26), `U-theme` (U27), `U-sign-out` (U28), `U-no-reload-while-typing` (check 8), `U-idle-warning` (U20), `U-usage-range` (U21), `U-show-sizes` (F3), `U-offline-pool` (U30) |
 | `admin.mjs` | `A-home` (A1), `A-reservations` (A2, A3), `A-pools-and-cards` (A11), `A-teams-namespaces` (A10) |
-| `admin2.mjs` | `A-renew` (A4, A5), `A-delete` (A6), `A-reclaim` (A7), `A-make-lifetime` (A8), `A-past` (A9), `A-pool-settings` (A12, A13), `A-price` (A14), `A-maintenance` (A15, A16), `A-usage` (A17, A18), `A-settings` (A19-A21), `A-guide` (A22), `A-inventory` (A24) |
+| `admin2.mjs` | `A-renew` (A4, A5), `A-delete` (A6), `A-reclaim` (A7), `A-make-lifetime` (A8), `A-past` (A9), `A-pool-settings` (A12, A13), `A-price` (A14), `A-maintenance` (A15, A16), `A-usage` (A17, A18), `A-observe` (A25-A28), `A-settings` (A19-A21), `A-guide` (A22), `A-inventory` (A24) |
 | `team.mjs` | `T-approve-lifetime` (T1, A23), `T-approve-needs-limit` (T2), `T-refuse-lifetime` (T3), `T-team-quota` (T5, T6, T9), `T-team-switches` (T7, T8), `T-namespace-labels` (T10-T12), `B-own-request` (B20), `B-approve-stale` (B21), `B-team-quota-invalid` (B22) |
 | `bad.mjs` | `B-other-team-namespace` (B4, B7), `B-invalid-values` (B3), `B-double-click` (B9), `B-back-reload` (B13, B14) |
 | `bad2.mjs` | `B-over-quota` (B1), `B-no-access` (B2), `B-no-team-no-level` (B5, B6), `B-stale-forms` (B8), `B-release-twice` (B10), `B-two-tabs` (B11, B12), `B-session-expiry` (B15), `B-csrf` (B16), `B-not-found` (B17), `B-rate-limit` (B18), `B-admin-routes` (T4, B19), `B-reclaim-no-reason` (B23) |
