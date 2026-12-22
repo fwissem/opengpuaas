@@ -3,6 +3,8 @@ package billing
 import (
 	"slices"
 	"time"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 // The guard against hours nobody held (decision 103). An interval's own times
@@ -18,9 +20,10 @@ const clockMargin = 5 * time.Minute
 
 // window is the time in which interval i can have been held, by the API
 // server's clock: from the later creation, of the reservation or of the
-// hold's claim, until the write that closed it. to is zero while nothing says
-// it: an interval of a record still open may have ended later than any write.
-// A zero from is not known.
+// hold's claim, until the write that showed its hold over. to is zero while
+// nothing says it: the reservation goes on with the hold of an interval that
+// a change of price or label closed, maybe past that wrong time. A zero from
+// is not known.
 func (r Record) window(i int) (from, to time.Time) {
 	iv := r.Intervals[i]
 	from = later(r.Created, iv.ClaimCreated)
@@ -29,10 +32,25 @@ func (r Record) window(i int) (from, to time.Time) {
 			return from, o.PossibleEnd
 		}
 	}
-	if r.open() < 0 {
+	if r.over(i) {
 		to = r.Written
 	}
 	return from, to
+}
+
+// over tells whether the hold of interval i has ended: no interval is open,
+// or one from i on closed for another reason than a split of a hold that
+// goes on. The next hold can be open in the same write (a release or a loss
+// written late).
+func (r Record) over(i int) bool {
+	return r.open() < 0 || slices.ContainsFunc(r.Intervals[i:], func(iv Interval) bool {
+		switch iv.CloseReason {
+		case "", v1alpha1.UsageCloseTeamChanged, v1alpha1.UsageCloseOrganisationChanged, v1alpha1.UsageCloseLevelChanged,
+			v1alpha1.UsageCloseKindChanged, v1alpha1.UsageClosePriceChanged:
+			return false
+		}
+		return !iv.Open() // SplitsExhausted is on an open interval too
+	})
 }
 
 // outside tells whether [start, end) is not within [from, to].
@@ -91,15 +109,12 @@ func (r Record) strayIn(i int, m Month) bool {
 
 // keepOverruns adds to r the intervals of stored, the record as the API server
 // has it, that end after it was written: the write to come moves that time.
-// While an interval is open nothing is judged, since the reservation may
-// really run past the wrong time.
+// Only those of a hold that is over: another may really run past the wrong
+// time.
 func (r *Record) keepOverruns(stored Record) {
-	if stored.Version == "" || stored.Written.IsZero() || stored.open() >= 0 {
-		return
-	}
 	r.Overruns = slices.Clone(r.Overruns)
 	for i, iv := range stored.Intervals {
-		if _, to := stored.window(i); iv.End.After(to.Add(clockMargin)) && !slices.ContainsFunc(r.Overruns, func(o Overrun) bool { return o.Start.Equal(iv.Start) }) {
+		if _, to := stored.window(i); !to.IsZero() && iv.End.After(to.Add(clockMargin)) && !slices.ContainsFunc(r.Overruns, func(o Overrun) bool { return o.Start.Equal(iv.Start) }) {
 			r.Overruns = append(r.Overruns, Overrun{Start: iv.Start, PossibleEnd: to})
 		}
 	}

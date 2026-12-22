@@ -57,7 +57,7 @@ func TestBillingNotCharged(t *testing.T) {
 	inMonth := "648.000000" // 5 to 31 January
 
 	admin := s.do("GET", "/admin/usage", "root").Body.String()
-	for _, want := range []string{"1 bill has more hours than the reservation can have held.", "res-bad1", "Not charged",
+	for _, want := range []string{"1 bill has more hours than the reservation can have held.", "res-bad1", "Not charged", "Do not add up the possible hours of one reservation",
 		`<td class="num">` + inMonth + `</td><td class="num">3.000000</td>`, "12960.000000 GB-hours recorded"} {
 		if !strings.Contains(admin, want) {
 			t.Errorf("the administrators' report lacks %q", want)
