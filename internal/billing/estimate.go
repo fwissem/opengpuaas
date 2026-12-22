@@ -47,7 +47,8 @@ type Estimate struct {
 
 // Estimate is what h costs from from to to, both to the second, when it is
 // held all that time with the attributes a: what the bill will say, as long
-// as no price, label or discount changes.
+// as no price, label or discount changes. t must hold the discounts of the
+// team (SetTeam): without them it is the full price, and nothing says so.
 func (t *Tariff) Estimate(h Holding, a Attrs, from, to time.Time) Estimate {
 	var e Estimate
 	at, to := toSecond(from), toSecond(to)
@@ -74,7 +75,8 @@ func hourly(h Holding, w Weights) *big.Rat {
 }
 
 // Day is what a day of h costs at the price in force at the instant at,
-// whatever comes later: a Lifetime has no end to estimate up to.
+// whatever comes later: a Lifetime has no end to estimate up to. It needs the
+// discounts of the team as Estimate does.
 func (t *Tariff) Day(h Holding, a Attrs, at time.Time) Costs {
 	var c Costs
 	w, _ := t.At(at, a)
@@ -112,11 +114,14 @@ func CostSoFar(r Record, team string, now time.Time) SoFar {
 	if len(r.Intervals) == 0 {
 		return s
 	}
+	// A closed interval with a wrong date can be in no month from its start to
+	// now; one that still runs is told by its row alone. Every amount comes from
+	// Rows, which charges no hour that cannot be right.
 	s.SetAside = r.Impossible()
-	// Every amount comes from Rows, which charges no hour that cannot be right.
 	for m := MonthOf(r.Intervals[0].Start); m.Start().Before(now); m = MonthOf(m.End()) {
 		for _, row := range Rows([]Record{r}, m, now) {
 			s.addRow(row)
+			s.SetAside = s.SetAside || row.Impossible
 		}
 	}
 	return s

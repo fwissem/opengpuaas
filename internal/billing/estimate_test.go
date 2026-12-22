@@ -150,6 +150,12 @@ func TestCostSoFar(t *testing.T) {
 	flagged := record(open("blue", 0, "EUR"), late)
 	flagged.Intervals[0] = closed(flagged.Intervals[0], 2, v1alpha1.UsageClosePriceChanged)
 	flagged.Written = h(3)
+	early := record(open("blue", 0, "EUR")) // still running, dated before the reservation was made
+	early.Created = h(1)
+	ahead := record(closed(open("blue", 24*40, "EUR"), 24*40+1, v1alpha1.UsageCloseReleased)) // the clock was 40 days ahead
+	ahead.Written = h(1)
+	moved := record(red, open("blue", 2, "EUR")) // the first team's hours cannot be right
+	moved.Overruns = []Overrun{{Start: h(0), PossibleEnd: h(0.5)}}
 	for _, tc := range []struct {
 		name     string
 		r        Record
@@ -169,6 +175,9 @@ func TestCostSoFar(t *testing.T) {
 		{"back in its first team: from the return", record(red, closed(open("blue", 2, "EUR"), 3, v1alpha1.UsageCloseTeamChanged), open("red", 3, "EUR")), "red",
 			map[string]string{"EUR": "10"}, 0, 3, false},
 		{"hours set aside", flagged, "blue", map[string]string{"EUR": "20"}, 0, -1, true},
+		{"hours set aside while it runs", early, "blue", map[string]string{"EUR": "0"}, 0, -1, true},
+		{"hours set aside, dated in a month to come", ahead, "blue", map[string]string{}, 0, -1, true},
+		{"the old team's hours set aside are not told", moved, "blue", map[string]string{"EUR": "20"}, 0, 2, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			want := map[string]*big.Rat{}
