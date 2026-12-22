@@ -1,9 +1,9 @@
 package portal
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -12,12 +12,18 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/yaml"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/teams"
@@ -49,12 +55,15 @@ type parityEntry struct {
 	posts []parityPost
 }
 
-// parityPost sends a form and returns the answer, with the objects before and
-// after it.
-type parityPost func(t *testing.T) (rec *httptest.ResponseRecorder, before, after parityObjects)
+// parityPost sends a form and returns the answer, with the writes made for it.
+type parityPost func(t *testing.T) (*httptest.ResponseRecorder, []parityWrite)
 
-// parityObjects are the API's objects as JSON, by kind and name.
-type parityObjects map[string]any
+// parityWrite is one call that writes, in the order made: its verb, its object
+// as "Kind/name" and that object as JSON before and after it (nil: not there).
+type parityWrite struct {
+	verb, target  string
+	before, after any
+}
 
 // The differences several entries share: the entry holds the number, and the
 // guide the texts (parityNotes) under the table.
@@ -64,9 +73,9 @@ const (
 )
 
 var parityNotes = []string{
-	"The portal writes it for a portal administrator. With `oc` or from Git it takes a cluster administrator: the role `opengpuaas-admin` only reads pools and teams.",
+	"The portal writes it for a portal administrator. With `oc` or from Git it takes the right to write `gpupools` or `gputeams`, which the role `opengpuaas-admin` does not hold. A cluster administrator can give that right, and no more, to the Git tool's account.",
 	"With `oc` or from Git it takes a cluster administrator, and `spec.approval.by` must be the name of who writes it: a decision from Git carries the name of the Git tool's account. " +
-		"The portal lets nobody decide his own request; otherwise nothing stops a cluster administrator from doing so.",
+		"The portal lets nobody decide his own request, and refuses one that cannot take effect now (no room in the lifetime limit, a card in maintenance). No policy does.",
 }
 
 // portalAdds are what the portal writes beside the fields of an entry, each
@@ -86,7 +95,7 @@ func parityEntries() map[string][]parityEntry {
 		return s
 	}
 	onReservation := func(route, user string, form func(*v1alpha1.GPUReservation) url.Values) parityPost {
-		return func(t *testing.T) (*httptest.ResponseRecorder, parityObjects, parityObjects) {
+		return func(t *testing.T) (*httptest.ResponseRecorder, []parityWrite) {
 			s := newAdminServer(t)
 			now := s.clk.Now()
 			s.kube.put(reservedAssignment("team-b", "one", now.Add(-5*time.Hour), now.Add(19*time.Hour)))
@@ -94,7 +103,7 @@ func parityEntries() map[string][]parityEntry {
 		}
 	}
 	onRequest := func(route string, kv ...string) parityPost {
-		return func(t *testing.T) (*httptest.ResponseRecorder, parityObjects, parityObjects) {
+		return func(t *testing.T) (*httptest.ResponseRecorder, []parityWrite) {
 			s := newWriteServer(t)
 			setLifetimeLimit(s, "400Gi")
 			ga := waitingLifetimeRequest(s, "team-b", "one")
@@ -107,7 +116,7 @@ func parityEntries() map[string][]parityEntry {
 		}
 	}
 	onPool := func(change func(*v1alpha1.GPUPoolSpec), form url.Values) parityPost {
-		return func(t *testing.T) (*httptest.ResponseRecorder, parityObjects, parityObjects) {
+		return func(t *testing.T) (*httptest.ResponseRecorder, []parityWrite) {
 			s := gold(t)
 			if change != nil {
 				change(&s.kube.gpuPools[0].Spec)
@@ -117,7 +126,7 @@ func parityEntries() map[string][]parityEntry {
 		}
 	}
 	onTeam := func(path string, change func(*v1alpha1.GPUTeamSpec), form url.Values) parityPost {
-		return func(t *testing.T) (*httptest.ResponseRecorder, parityObjects, parityObjects) {
+		return func(t *testing.T) (*httptest.ResponseRecorder, []parityWrite) {
 			s := teamAServer(t)
 			if change != nil {
 				change(&s.kube.gpuTeams[0].Spec)
@@ -125,7 +134,7 @@ func parityEntries() map[string][]parityEntry {
 			return s.parity(t, "/admin/teams/team-a/"+path, "root", form)
 		}
 	}
-	firstSave := func(t *testing.T) (*httptest.ResponseRecorder, parityObjects, parityObjects) {
+	firstSave := func(t *testing.T) (*httptest.ResponseRecorder, []parityWrite) {
 		s := newWriteServer(t)
 		return s.parity(t, "/admin/teams/team-a/enabled", "root", teamSave(""))
 	}
@@ -142,15 +151,16 @@ func parityEntries() map[string][]parityEntry {
 	return map[string][]parityEntry{
 		routeAssign: {{Action: "Reserve a GPU", Object: "GPUReservation", Create: true,
 			Fields: []string{"spec.pool", "spec.memory", "spec.cards", "spec.duration", "spec.kind"},
-			Gap:    "Without `spec.requester`, which must be the name of who writes it, the portal shows \"(created with oc)\" and offers no decision on its Lifetime request.",
+			Gap: "While its file is in Git, the tool makes the reservation again, for a new full duration, each time it has ended or was released, deleted or reclaimed: remove the file first. " +
+				"`spec.requester` must be the name of who writes it, or be left out: the portal then shows \"(created with oc)\" and offers no decision on its Lifetime request.",
 			posts: []parityPost{
-				func(t *testing.T) (*httptest.ResponseRecorder, parityObjects, parityObjects) {
+				func(t *testing.T) (*httptest.ResponseRecorder, []parityWrite) {
 					s := newTestServer(t)
 					form := assignForm("team-b", "pool-a", "20Gi", "8h", "new")
 					form.Set(fieldLifetime, confirmYes)
 					return s.parity(t, routeAssign, "alice", form)
 				},
-				func(t *testing.T) (*httptest.ResponseRecorder, parityObjects, parityObjects) {
+				func(t *testing.T) (*httptest.ResponseRecorder, []parityWrite) {
 					return wholeCardServer(t).parity(t, routeAssign, "alice", cardsForm("team-b", "pool-a", "2", "8h"))
 				},
 			}}},
@@ -160,17 +170,12 @@ func parityEntries() map[string][]parityEntry {
 			posts: []parityPost{onReservation(routeAdminDelete, "root", releaseForm)}}},
 		routeAdminReclaim: {{Action: "Reclaim now", Object: "GPUReservation", Delete: true, Fields: []string{"metadata.annotations[" + v1alpha1.AnnotationReclaim + "]"},
 			Gap: "Not possible from Git: the annotation counts for 10 minutes only and the deletion must follow it. With `oc`, a cluster administrator only (see \"Reclaim a reservation now\").",
-			posts: []parityPost{func(t *testing.T) (*httptest.ResponseRecorder, parityObjects, parityObjects) {
+			posts: []parityPost{func(t *testing.T) (*httptest.ResponseRecorder, []parityWrite) {
 				s := newAdminServer(t)
 				now := s.clk.Now()
 				s.kube.put(reservedAssignment("team-b", "one", now.Add(-time.Hour), now.Add(time.Hour)))
-				rec, before, after := s.parity(t, parityPath(routeAdminReclaim), "root",
+				return s.parity(t, parityPath(routeAdminReclaim), "root",
 					url.Values{fieldUID: {string(s.kube.get("team-b", "one").UID)}, formReason: {"needed elsewhere"}, fieldConfirm: {confirmYes}})
-				var made []patchCall // the reservation is gone: its patch tells the annotation
-				for _, body := range s.kube.patches {
-					made = append(made, patchCall{name: "one", body: body})
-				}
-				return rec, before, after.patched(t, "GPUReservation", made)
 			}}}},
 		routeRenew: {{Action: "Renew a reservation from an old link", Object: "GPUReservation", Fields: []string{"spec.duration"},
 			posts: []parityPost{onReservation(routeRenew, "alice", func(ga *v1alpha1.GPUReservation) url.Values { return renewForm(ga, "48h") })}}},
@@ -216,7 +221,7 @@ func parityEntries() map[string][]parityEntry {
 		routeAdminTeamEnabled: {
 			{Action: "Switch a team on or off", Object: "GPUTeam", Fields: []string{"spec.enabled"}, Gap: gapClusterAdmin,
 				posts: []parityPost{onTeam("enabled", nil, teamSave("3"))}},
-			{Action: "The first save of a team", Object: "GPUTeam", Create: true, Fields: []string{"spec.team", "spec.enabled"}, Gap: gapClusterAdmin + " The object has the team's name.",
+			{Action: "The first save of a team", Object: "GPUTeam", Create: true, Fields: []string{"spec.team", "spec.enabled"}, Gap: gapClusterAdmin + " The object has the team's name; when that is no valid object name, a name of your choice with a dot in it.",
 				posts: []parityPost{firstSave}},
 		},
 		routeAdminTeamPool: {{Action: "Set a team's access, quota, lifetime limit and namespace caps in a pool", Object: "GPUTeam", Gap: gapClusterAdmin,
@@ -235,28 +240,30 @@ func parityEntries() map[string][]parityEntry {
 		routeAdminNamespace: {{Action: "Set a namespace's team and level", Object: "Namespace",
 			Fields: []string{"metadata.labels[" + teams.DefaultTeamKey + "]", "metadata.labels[" + teams.DefaultLevelKey + "]"},
 			Gap:    "The label keys are those of Settings. Without the portal nobody is shown the reservations that a move to another team touches.",
-			posts: []parityPost{func(t *testing.T) (*httptest.ResponseRecorder, parityObjects, parityObjects) {
+			posts: []parityPost{func(t *testing.T) (*httptest.ResponseRecorder, []parityWrite) {
 				s, p := newLabelServer(t)
-				rec, before, after := s.parity(t, "/admin/namespaces/team-b", "root", labelForm("1", formTeam, "team-z", formLevel, "gold"))
-				return rec, before, after.patched(t, "Namespace", p.made())
+				rec, writes := s.parity(t, "/admin/namespaces/team-b", "root", labelForm("1", formTeam, "team-z", formLevel, "gold"))
+				return rec, append(writes, patchesOf(t, "Namespace", p.made())...)
 			}}}},
 		routeAdminNode: {{Action: "Take a node out of OpenGPUaaS, or bring it back", Object: "Node", Fields: []string{"metadata.labels[" + v1alpha1.LabelManaged + "]"},
-			Gap: "A ServiceAccount is refused, so a Git tool that applies with one cannot do it until a cluster administrator lists that account in the policy `managed-label-protection`; the operator has no setting for that.",
-			posts: []parityPost{func(t *testing.T) (*httptest.ResponseRecorder, parityObjects, parityObjects) {
+			Gap: "The portal does not bring a node back while pods use its GPUs, or when it cannot read them. No policy checks that: look for such pods first. A ServiceAccount is refused, so a Git tool that applies with one cannot do it until a cluster administrator lists that account in the policy `managed-label-protection`; the operator has no setting for that.",
+			posts: []parityPost{func(t *testing.T) (*httptest.ResponseRecorder, []parityWrite) {
 				s, f := newNodeServer(t)
-				rec, before, after := s.parity(t, "/admin/nodes/node-a/managed", "root", nodeForm("false", "true"))
-				return rec, before, after.patched(t, "Node", f.made())
+				rec, writes := s.parity(t, "/admin/nodes/node-a/managed", "root", nodeForm("false", "true"))
+				return rec, append(writes, patchesOf(t, "Node", f.made())...)
 			}}}},
 		routeAdminSettingsMIG: {{Action: "Switch the MIG mode", Object: "OpenGPUaaS", Fields: []string{"spec.mig.mode", "spec.mig.technologyPreviewAcknowledged"},
-			Gap: "Only where the operator installs the application. An install with Kustomize has no such object: there the mode is a value of the overlay, and the portal cannot switch it.",
-			posts: []parityPost{func(t *testing.T) (*httptest.ResponseRecorder, parityObjects, parityObjects) {
+			Gap: "The portal refuses Dynamic before Kubernetes 1.36: without it, check the version first. Only where the operator installs the application. An install with Kustomize has no such object: there the mode is a value of the overlay, and the portal cannot switch it.",
+			posts: []parityPost{func(t *testing.T) (*httptest.ResponseRecorder, []parityWrite) {
 				s, f, _ := newMIGServer(t)
-				rec, before, after := s.parity(t, routeAdminSettingsMIG, "root", migForm("Dynamic", "Static", "7", true))
-				f.mu.Lock()
-				defer f.mu.Unlock()
-				return rec, before, after.patched(t, "OpenGPUaaS", f.patches)
+				rec, writes := s.parity(t, routeAdminSettingsMIG, "root", migForm("Dynamic", "Static", "7", true))
+				_, patches := f.calls()
+				return rec, append(writes, patchesOf(t, "OpenGPUaaS", patches)...)
 			}}}},
-		routeSignOut: {{Action: "Sign out", Gap: "Ends the browser's session in the portal. It changes no object, so there is nothing to do in its place."}},
+		routeSignOut: {{Action: "Sign out", Gap: "Ends the browser's session in the portal. It changes no object, so there is nothing to do in its place.",
+			posts: []parityPost{func(t *testing.T) (*httptest.ResponseRecorder, []parityWrite) {
+				return newTestServer(t).parity(t, routeSignOut, "alice", url.Values{})
+			}}}},
 	}
 }
 
@@ -271,56 +278,109 @@ func parityPath(route string) string {
 	return strings.NewReplacer("{namespace}", "team-b", "{name}", "one").Replace(route)
 }
 
-// parity posts form to path as user and returns the answer with the objects of
-// the fake API before and after it.
-func (s testServer) parity(t *testing.T, path, user string, form url.Values) (*httptest.ResponseRecorder, parityObjects, parityObjects) {
+// parity posts form to path as user and returns the answer with every write
+// the portal made for it with its own client. The writes made with the
+// administrator's token go through clients of their own (patchesOf).
+func (s testServer) parity(t *testing.T, path, user string, form url.Values) (*httptest.ResponseRecorder, []parityWrite) {
 	t.Helper()
-	before := s.parityObjects(t)
+	k := &parityKube{Kube: s.srv.kube, t: t, fake: s.kube}
+	s.srv.kube = k
 	var rec *httptest.ResponseRecorder
 	if user == "root" {
 		rec = s.adminPost(t, path, user, form, true)
 	} else {
 		rec = s.postForm(t, path, user, form, true)
 	}
-	return rec, before, s.parityObjects(t)
+	return rec, k.writes
 }
 
-func (s testServer) parityObjects(t *testing.T) parityObjects {
+// parityKube records every write, of any kind and also a refused one, but the
+// event that tells the action.
+type parityKube struct {
+	Kube
+	t      *testing.T
+	fake   *fakeKube
+	mu     sync.Mutex
+	writes []parityWrite
+}
+
+func (k *parityKube) record(verb string, obj client.Object, do func() error) error {
+	if _, ok := obj.(*corev1.Event); ok {
+		return do()
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	name := strings.TrimPrefix(obj.GetNamespace()+"/"+obj.GetName(), "/")
+	w := parityWrite{verb: verb, target: reflect.TypeOf(obj).Elem().Name() + "/" + name, before: k.stored(obj)}
+	err := do()
+	w.after = k.stored(obj)
+	k.writes = append(k.writes, w)
+	return err
+}
+
+// stored is the fake's object of obj's kind and name as JSON, nil without one
+// or for a kind it does not hold.
+func (k *parityKube) stored(obj client.Object) any {
+	k.fake.mu.Lock()
+	defer k.fake.mu.Unlock()
+	var found client.Object
+	switch obj.(type) {
+	case *v1alpha1.GPUReservation:
+		if ga := k.fake.assignments[obj.GetNamespace()+"/"+obj.GetName()]; ga != nil {
+			found = ga
+		}
+	case *v1alpha1.GPUPool:
+		for i := range k.fake.gpuPools {
+			if k.fake.gpuPools[i].Name == obj.GetName() {
+				found = &k.fake.gpuPools[i]
+			}
+		}
+	case *v1alpha1.GPUTeam:
+		for i := range k.fake.gpuTeams {
+			if k.fake.gpuTeams[i].Name == obj.GetName() {
+				found = &k.fake.gpuTeams[i]
+			}
+		}
+	}
+	if found == nil {
+		return nil
+	}
+	u, err := runtime.DefaultUnstructuredConverter.ToUnstructured(found)
+	if err != nil {
+		k.t.Error(err)
+	}
+	return u
+}
+
+func (k *parityKube) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+	return k.record("create", obj, func() error { return k.Kube.Create(ctx, obj, opts...) })
+}
+
+func (k *parityKube) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
+	return k.record("delete", obj, func() error { return k.Kube.Delete(ctx, obj, opts...) })
+}
+
+func (k *parityKube) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+	return k.record("patch", obj, func() error { return k.Kube.Patch(ctx, obj, patch, opts...) })
+}
+
+func (k *parityKube) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
+	return k.record("update", obj, func() error { return k.Kube.Update(ctx, obj, opts...) })
+}
+
+// patchesOf are the patches made of a kind the fake API does not hold, one
+// write each: what a patch sets is what it changes.
+func patchesOf(t *testing.T, kind string, calls []patchCall) []parityWrite {
 	t.Helper()
-	out := parityObjects{}
-	add := func(key string, obj any) {
-		u, err := runtime.DefaultUnstructuredConverter.ToUnstructured(obj)
-		if err != nil {
+	var out []parityWrite
+	for _, c := range calls {
+		w := parityWrite{verb: "patch", target: kind + "/" + c.name}
+		if err := json.Unmarshal([]byte(c.body), &w.after); err != nil {
 			t.Fatal(err)
 		}
-		out[key] = u
-	}
-	s.kube.mu.Lock()
-	defer s.kube.mu.Unlock()
-	for key, ga := range s.kube.assignments {
-		add("GPUReservation/"+key, ga)
-	}
-	for i := range s.kube.gpuPools {
-		add("GPUPool/"+s.kube.gpuPools[i].Name, &s.kube.gpuPools[i])
-	}
-	for i := range s.kube.gpuTeams {
-		add("GPUTeam/"+s.kube.gpuTeams[i].Name, &s.kube.gpuTeams[i])
+		out = append(out, w)
 	}
 	return out
-}
-
-// patched is o with the patches made of a kind the fake API does not hold:
-// what a patch sets is what it changes.
-func (o parityObjects) patched(t *testing.T, kind string, calls []patchCall) parityObjects {
-	t.Helper()
-	for _, c := range calls {
-		var body any
-		if err := json.Unmarshal([]byte(c.body), &body); err != nil {
-			t.Fatal(err)
-		}
-		o["patch "+kind+"/"+c.name] = body
-	}
-	return o
 }
 
 // parityIgnored are what every write of an object moves, and the status, which
@@ -350,41 +410,26 @@ func parityLeaves(path string, v any, out map[string][]string) {
 	}
 }
 
-// parityWrites are what changed from before to after, each as "Kind field",
-// "Kind created" or "Kind deleted".
-func parityWrites(before, after parityObjects) []string {
-	seen := map[string]bool{}
-	for key := range maps.Keys(mergeKeys(before, after)) {
-		was, had := before[key]
-		is, has := after[key]
-		kind, _, _ := strings.Cut(strings.TrimPrefix(key, "patch "), "/")
-		switch {
-		case !has:
-			seen[kind+" deleted"] = true
-			continue
-		case !had && !strings.HasPrefix(key, "patch "):
-			seen[kind+" created"] = true
-		}
-		old, now := map[string][]string{}, map[string][]string{}
-		parityLeaves("", was, old)
-		parityLeaves("", is, now)
-		for path := range mergeKeys(old, now) {
-			if !slices.Equal(old[path], now[path]) {
-				seen[kind+" "+path] = true
-			}
+// fields are the paths w changed, none for a deletion.
+func (w parityWrite) fields() []string {
+	if w.verb == "delete" {
+		return nil
+	}
+	old, now := map[string][]string{}, map[string][]string{}
+	parityLeaves("", w.before, old)
+	parityLeaves("", w.after, now)
+	var out []string
+	for path := range now {
+		if !slices.Equal(old[path], now[path]) {
+			out = append(out, path)
 		}
 	}
-	return slices.Sorted(maps.Keys(seen))
-}
-
-func mergeKeys[V any](a, b map[string]V) map[string]bool {
-	out := map[string]bool{}
-	for k := range a {
-		out[k] = true
+	for path := range old {
+		if _, kept := now[path]; !kept {
+			out = append(out, path)
+		}
 	}
-	for k := range b {
-		out[k] = true
-	}
+	slices.Sort(out)
 	return out
 }
 
@@ -394,56 +439,191 @@ func within(path, field string) bool {
 	return ok && (rest == "" || rest[0] == '.' || rest[0] == '[')
 }
 
-// check compares what the entry's posts wrote with what it names.
+// check sends the entry's forms and holds what they wrote to what it names.
 func (e parityEntry) check(t *testing.T) {
 	t.Helper()
+	want := http.StatusSeeOther
 	if e.Object == "" {
-		if e.Gap == "" || len(e.posts) > 0 {
-			t.Errorf("%q names no object: it needs the reason, and no form", e.Action)
-		}
-		return
+		want = http.StatusOK // a page, for there is nothing to go back to
 	}
-	wrote := map[string]bool{}
+	var forms [][]parityWrite
 	for i, post := range e.posts {
-		rec, before, after := post(t)
-		if rec.Code != http.StatusSeeOther {
-			t.Fatalf("%q, form %d: %d, want 303:\n%s", e.Action, i, rec.Code, textOf(mainContent(rec.Body.String())))
+		rec, writes := post(t)
+		if rec.Code != want {
+			t.Fatalf("%q, form %d: %d, want %d:\n%s", e.Action, i, rec.Code, want, textOf(mainContent(rec.Body.String())))
 		}
-		for _, w := range parityWrites(before, after) {
-			wrote[w] = true
-		}
+		forms = append(forms, writes)
+	}
+	for _, p := range e.problems(forms) {
+		t.Errorf("%q %s", e.Action, p)
+	}
+}
+
+// problems are where the writes of the entry's forms are not what it names:
+// each form writes one object, once, or marks it and then deletes it.
+func (e parityEntry) problems(forms [][]parityWrite) []string {
+	var out []string
+	say := func(format string, args ...any) { out = append(out, fmt.Sprintf(format, args...)) }
+	var verbs []string // "": a change, by an update or a patch
+	switch {
+	case len(forms) == 0:
+		say("has no form")
+	case e.Object == "" && e.Gap == "":
+		say("names no object and gives no reason")
+	case e.Object == "":
+	case e.Create:
+		verbs = []string{"create"}
+	case e.Delete && len(e.Fields) > 0:
+		verbs = []string{"", "delete"}
+	case e.Delete:
+		verbs = []string{"delete"}
+	default:
+		verbs = []string{""}
 	}
 	named := map[string]bool{}
+	for i, writes := range forms {
+		if len(writes) != len(verbs) {
+			say("form %d makes %d writes, want %d", i, len(writes), len(verbs))
+		}
+		for j, w := range writes {
+			kind, _, _ := strings.Cut(w.target, "/")
+			if kind != e.Object || w.target != writes[0].target {
+				say("form %d writes %s, want one %s", i, w.target, e.Object)
+				continue
+			}
+			if j < len(verbs) && w.verb != verbs[j] && (verbs[j] != "" || w.verb == "create" || w.verb == "delete") {
+				say("form %d: write %d is a %s, which the entry does not say", i, j, w.verb)
+			}
+			for _, path := range w.fields() {
+				if portalAdds[path] != "" {
+					continue
+				}
+				f := slices.IndexFunc(e.Fields, func(f string) bool { return within(path, f) })
+				if f < 0 {
+					say("form %d writes %s of the %s, which the entry does not name", i, path, kind)
+					continue
+				}
+				named[e.Fields[f]] = true
+			}
+		}
+	}
 	for _, f := range e.Fields {
-		named[f] = false
-	}
-	for w := range wrote {
-		kind, what, _ := strings.Cut(w, " ")
-		if kind != e.Object {
-			t.Errorf("%q wrote a %s (%s) and names %s", e.Action, kind, what, e.Object)
-			continue
-		}
-		switch {
-		case what == "created" || what == "deleted":
-			continue
-		case portalAdds[what] != "":
-			continue
-		}
-		i := slices.IndexFunc(e.Fields, func(f string) bool { return within(what, f) })
-		if i < 0 {
-			t.Errorf("%q wrote %s of the %s, which the entry does not name", e.Action, what, kind)
-			continue
-		}
-		named[e.Fields[i]] = true
-	}
-	for f, seen := range named {
-		if !seen {
-			t.Errorf("%q names %s, and its forms do not change it", e.Action, f)
+		if !named[f] {
+			say("names %s, and its forms do not change it", f)
 		}
 	}
-	if wrote[e.Object+" created"] != e.Create || wrote[e.Object+" deleted"] != e.Delete {
-		t.Errorf("%q: created %v and deleted %v, the entry says %v and %v", e.Action, wrote[e.Object+" created"], wrote[e.Object+" deleted"], e.Create, e.Delete)
+	return out
+}
+
+// TestParitySeesEveryWrite: a write the entry does not name is seen, also when
+// it touches the same fields of another object, or is undone by the next one.
+func TestParitySeesEveryWrite(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	k := &parityKube{Kube: s.srv.kube, t: t, fake: s.kube}
+	save := func(pool string, change func(*v1alpha1.GPUPoolSpec)) {
+		p := s.kube.pool(pool).DeepCopy()
+		change(&p.Spec)
+		if err := k.Update(t.Context(), p); err != nil {
+			t.Fatal(err)
+		}
 	}
+	rename := func(to string) func(*v1alpha1.GPUPoolSpec) {
+		return func(sp *v1alpha1.GPUPoolSpec) { sp.DisplayName = to }
+	}
+	strict := func(sp *v1alpha1.GPUPoolSpec) { sp.StrictOrder = !sp.StrictOrder }
+	entry := parityEntry{Action: "Rename a pool", Object: "GPUPool", Fields: []string{"spec.displayName"}}
+	for name, tt := range map[string]struct {
+		do   func()
+		want string // "": no problem
+	}{
+		"the named write":             {func() { save("pool-a", rename("one")) }, ""},
+		"a second object, same field": {func() { save("pool-a", rename("two")); save("pool-b", rename("two")) }, "writes GPUPool/pool-b"},
+		"an earlier write, undone":    {func() { save("pool-a", strict); save("pool-a", strict); save("pool-a", rename("three")) }, "writes spec.strictOrder"},
+		"the same write twice":        {func() { save("pool-a", rename("four")); save("pool-a", rename("five")) }, "makes 2 writes"},
+		"another kind": {func() {
+			save("pool-a", rename("six"))
+			_ = k.Create(t.Context(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "more"}}) // the fake refuses it
+		}, "writes ConfigMap/team-a/more"},
+	} {
+		k.writes = nil
+		tt.do()
+		got := strings.Join(entry.problems([][]parityWrite{k.writes}), "\n")
+		if (tt.want == "") != (got == "") || !strings.Contains(got, tt.want) {
+			t.Errorf("%s: %q, want %q", name, got, tt.want)
+		}
+	}
+
+	// Two patches of one node are two writes: the later one hides nothing.
+	node := parityEntry{Action: "Take a node out", Object: "Node", Fields: []string{"metadata.labels[a]"}}
+	two := patchesOf(t, "Node", []patchCall{{name: "n", body: `{"spec":{"unschedulable":true}}`}, {name: "n", body: `{"metadata":{"labels":{"a":"b"}}}`}})
+	if got := strings.Join(node.problems([][]parityWrite{two}), "\n"); !strings.Contains(got, "writes spec.unschedulable") {
+		t.Errorf("an earlier patch: %q", got)
+	}
+}
+
+// TestParityGapsAreTheRules: what the guide says of rights and policies is what
+// deploy/base ships. A change there changes the notes too.
+func TestParityGapsAreTheRules(t *testing.T) {
+	t.Parallel()
+	var role rbacv1.ClusterRole
+	decodeOne(t, "rbac/opengpuaas-admin.yaml", &role)
+	for _, resource := range []string{"gpupools", "gputeams"} {
+		for _, r := range role.Rules {
+			if slices.Contains(r.Resources, resource) || slices.Contains(r.Resources, "*") {
+				if !slices.Equal(r.Verbs, []string{"get", "list", "watch"}) {
+					t.Errorf("opengpuaas-admin may %v %s: note (1) says that it only reads them", r.Verbs, resource)
+				}
+			}
+		}
+	}
+	for file, want := range map[string][]string{
+		// (1) The right to write is enough: these bind the controller, the
+		// portal and the status alone.
+		"gpupool-write-protection": {
+			`!variables.isStatus || variables.isController || authorizer.group("rbac.authorization.k8s.io").resource("clusterroles").check("escalate").allowed()`,
+			"!variables.isController || ", "!variables.isPortal || "},
+		"gputeam-write-protection": {"!variables.isPortal || "},
+		// A ServiceAccount may not set the node's label.
+		"managed-label-protection": {"!variables.isNode", "!variables.isServiceAccount || request.userInfo.username in variables.allowedServiceAccounts"},
+	} {
+		got := policyRules(t, file)
+		if len(got) != len(want) {
+			t.Errorf("%s has %d rules, want %d: do the guide's notes still hold?", file, len(got), len(want))
+			continue
+		}
+		for i := range want {
+			if !strings.HasPrefix(got[i], want[i]) {
+				t.Errorf("%s: rule %d is %q, want %q first", file, i, got[i], want[i])
+			}
+		}
+	}
+	// (2), the requester and the reclaim mark.
+	static := policyRules(t, "gpureservation-static-policy")
+	for _, want := range []string{
+		"!variables.approvalChanged || variables.isClusterAdmin || (!variables.isCreate && variables.isPortal)",
+		"!variables.approvalChanged || variables.isPortal || !has(object.spec.approval) || object.spec.approval.by == request.userInfo.username",
+		`!variables.isCreate || variables.requester == "" || variables.isPortal || variables.requester == request.userInfo.username`,
+		"!variables.reclaimSet || (!variables.isCreate && variables.isPortal) || variables.isClusterAdmin",
+	} {
+		if !slices.Contains(static, want) {
+			t.Errorf("gpureservation-static-policy no longer has the rule %q, which the guide tells", want)
+		}
+	}
+}
+
+// policyRules are the expressions of a policy of deploy/base, each on one line.
+func policyRules(t *testing.T, name string) []string {
+	t.Helper()
+	var policy admissionregistrationv1.ValidatingAdmissionPolicy
+	if err := yaml.UnmarshalStrict(manifestDocs(t, "policies/"+name+".yaml")[0], &policy); err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, v := range policy.Spec.Validations {
+		out = append(out, strings.Join(strings.Fields(v.Expression), " "))
+	}
+	return out
 }
 
 // TestEveryWriteHasTheSameInTheAPI holds every POST route of the router to the
@@ -515,6 +695,7 @@ func parityTable() string {
 				for i, f := range e.Fields {
 					fields += map[bool]string{true: "`", false: ", `"}[i == 0] + f + "`"
 				}
+				fields = strings.Replace(fields, "`spec.memory`, `spec.cards`", "`spec.memory` or `spec.cards`", 1) // the API refuses both
 				switch what = "`" + e.Object + "`: "; {
 				case e.Create:
 					what += "create it with " + fields

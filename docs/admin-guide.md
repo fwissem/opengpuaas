@@ -463,9 +463,18 @@ The pages, in the Administration group of the side menu (the bell in the top bar
 
 ### The same from the portal, the API and Git
 
-Every action of the portal but signing out is a write of one Kubernetes object, so `oc`, another client of the API or a Git tool can do the same. The same admission policies and the same controller judge the write. Three things are only in the portal: its confirmation pages, its event and log line for each action, and the marks it leaves on the object: the trail `opengpuaas.io/trail` (after a change made otherwise the page says "Settings changed after the last portal edit"), the label `app.kubernetes.io/managed-by`, the annotation `opengpuaas.io/requested-by` and the field `spec.requester`.
+Every action of the portal but signing out writes one Kubernetes object, once (**Reclaim now** marks it, then deletes it), so `oc`, another client of the API or a Git tool can make the same write. The same admission policies and the same controller judge it. Without the portal you do not have:
 
-What a Git tool applies, change in Git: the tool can undo a change made in the portal. To delete from Git, remove the object's file, with pruning on.
+- its confirmation pages, and its event and log line for each action;
+- its own checks: it refuses some writes that the policies accept. The last column names those to make yourself;
+- the marks it sets by itself: the trail `opengpuaas.io/trail` (after a change made otherwise the page says "Settings changed after the last portal edit"), the label `app.kubernetes.io/managed-by`, the annotation `opengpuaas.io/requested-by` and the field `spec.requester`, which you may set to your own name.
+
+With a Git tool that keeps the cluster in step with its files:
+
+- What the tool applies, change in Git: it can undo a change made in the portal.
+- To delete, remove the object's file, with pruning on.
+- **A reservation whose file stays in Git does not end for good.** The controller deletes it at the end, and the tool makes it again with a new full duration. The same follows **Release**, **Delete** and **Reclaim now** in the portal. Remove the file first.
+- When an administrator makes a reservation Lifetime in the portal, change `spec.kind` in its file too: the kind is final after the decision, and the API refuses to set it back.
 
 | In the portal | With `oc` or from Git | What is not the same |
 |---|---|---|
@@ -481,21 +490,21 @@ What a Git tool applies, change in Git: the tool can undo a change made in the p
 | Renew a reservation from an old link | `GPUReservation`: `spec.duration` | - |
 | Renew or shorten a reservation | `GPUReservation`: `spec.duration` | - |
 | Request Lifetime | `GPUReservation`: `spec.kind` | - |
-| Reserve a GPU | `GPUReservation`: create it with `spec.pool`, `spec.memory`, `spec.cards`, `spec.duration`, `spec.kind` | Without `spec.requester`, which must be the name of who writes it, the portal shows "(created with oc)" and offers no decision on its Lifetime request. |
+| Reserve a GPU | `GPUReservation`: create it with `spec.pool`, `spec.memory` or `spec.cards`, `spec.duration`, `spec.kind` | While its file is in Git, the tool makes the reservation again, for a new full duration, each time it has ended or was released, deleted or reclaimed: remove the file first. `spec.requester` must be the name of who writes it, or be left out: the portal then shows "(created with oc)" and offers no decision on its Lifetime request. |
 | Save a pool's settings | `GPUPool`: `spec.displayName`, `spec.enabled`, `spec.default`, `spec.level`, `spec.teamQuota`, `spec.lifetimeLimit`, `spec.mode`, `spec.strictOrder`, `spec.wholeCardOnlyCards` | (1) |
 | Set a namespace's team and level | `Namespace`: `metadata.labels[opengpuaas.io/team]`, `metadata.labels[opengpuaas.io/level]` | The label keys are those of Settings. Without the portal nobody is shown the reservations that a move to another team touches. |
 | Set a team's access, quota, lifetime limit and namespace caps in a pool | `GPUTeam`: `spec.pools[].pool`, `spec.pools[].access`, `spec.pools[].quota`, `spec.pools[].lifetimeLimit`, `spec.pools[].namespaceCaps` | (1) |
 | Sign out | none | Ends the browser's session in the portal. It changes no object, so there is nothing to do in its place. |
 | Switch a team on or off | `GPUTeam`: `spec.enabled` | (1) |
 | Switch every pool off for a team | `GPUTeam`: `spec.pools[].pool`, `spec.pools[].access` | (1) One entry for each pool there is now: a pool added later is not in it. |
-| Switch the MIG mode | `OpenGPUaaS`: `spec.mig.mode`, `spec.mig.technologyPreviewAcknowledged` | Only where the operator installs the application. An install with Kustomize has no such object: there the mode is a value of the overlay, and the portal cannot switch it. |
+| Switch the MIG mode | `OpenGPUaaS`: `spec.mig.mode`, `spec.mig.technologyPreviewAcknowledged` | The portal refuses Dynamic before Kubernetes 1.36: without it, check the version first. Only where the operator installs the application. An install with Kustomize has no such object: there the mode is a value of the overlay, and the portal cannot switch it. |
 | Switch the pools back on for a team | `GPUTeam`: `spec.pools[].access` | (1) |
-| Take a node out of OpenGPUaaS, or bring it back | `Node`: `metadata.labels[opengpuaas.io/managed]` | A ServiceAccount is refused, so a Git tool that applies with one cannot do it until a cluster administrator lists that account in the policy `managed-label-protection`; the operator has no setting for that. |
-| The first save of a team | `GPUTeam`: create it with `spec.team`, `spec.enabled` | (1) The object has the team's name. |
+| Take a node out of OpenGPUaaS, or bring it back | `Node`: `metadata.labels[opengpuaas.io/managed]` | The portal does not bring a node back while pods use its GPUs, or when it cannot read them. No policy checks that: look for such pods first. A ServiceAccount is refused, so a Git tool that applies with one cannot do it until a cluster administrator lists that account in the policy `managed-label-protection`; the operator has no setting for that. |
+| The first save of a team | `GPUTeam`: create it with `spec.team`, `spec.enabled` | (1) The object has the team's name; when that is no valid object name, a name of your choice with a dot in it. |
 | Use the pool's own settings for a team | `GPUTeam`: `spec.pools` | (1) The team's entry of the pool is removed. |
 
-1. The portal writes it for a portal administrator. With `oc` or from Git it takes a cluster administrator: the role `opengpuaas-admin` only reads pools and teams.
-2. With `oc` or from Git it takes a cluster administrator, and `spec.approval.by` must be the name of who writes it: a decision from Git carries the name of the Git tool's account. The portal lets nobody decide his own request; otherwise nothing stops a cluster administrator from doing so.
+1. The portal writes it for a portal administrator. With `oc` or from Git it takes the right to write `gpupools` or `gputeams`, which the role `opengpuaas-admin` does not hold. A cluster administrator can give that right, and no more, to the Git tool's account.
+2. With `oc` or from Git it takes a cluster administrator, and `spec.approval.by` must be the name of who writes it: a decision from Git carries the name of the Git tool's account. The portal lets nobody decide his own request, and refuses one that cannot take effect now (no room in the lifetime limit, a card in maintenance). No policy does.
 
 The other way round, the portal does not create or delete a pool, does not delete a team's settings, and shows most settings of the application without changing them (**Settings** gives the commands).
 
