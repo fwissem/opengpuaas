@@ -284,6 +284,8 @@ func renderPagesToDir(t *testing.T, dir string) {
 		usageSeries(q30Now.Add(-time.Hour), time.Hour, wave(336, 9000, 3000, 5, 0), wave(336, 30, 15, 5, 0)))
 	pages["alice charts 30s /namespaces"] = q30.do(http.MethodGet, "/namespaces", "alice").Body.String()
 
+	renderObservePages(t, pages)
+
 	// The MIG switch (decision 35): the card read-only (no escalate), with
 	// the switch, and after a switch the operator applied while the drivers
 	// still publish static MIG; the confirmation to Dynamic, its box ticked,

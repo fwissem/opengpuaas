@@ -386,7 +386,7 @@ func visibleText(body string) string {
 // filled with the fixture's objects, and the pages a pool or a reservation
 // opens.
 func realNamePages(s testServer) []string {
-	fill := strings.NewReplacer("{namespace}", "team-b", "{name}", "held", "{team}", "team-b", "{pool}", realPoolA, "{node}", "node-a")
+	fill := strings.NewReplacer("{namespace}", "team-b", "{name}", "held", "{team}", "team-b", "{pool}", realPoolA, "{node}", "node-a", "{card}", firstCardKey(s))
 	var paths []string
 	for p := range s.srv.api {
 		// The guides are the reference for oc and the installation, where a
