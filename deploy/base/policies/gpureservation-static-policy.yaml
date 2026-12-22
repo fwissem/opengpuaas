@@ -139,8 +139,9 @@ spec:
         "spec.requester must be your own user name (" + request.userInfo.username + ") or be left empty, not " +
         variables.requester
       reason: Forbidden
-    # (d) On UPDATE, only the portal may change the requester.
-    - expression: "variables.isCreate || variables.isPortal || variables.requester == variables.oldRequester"
+    # (d) On UPDATE, nobody changes the requester, the portal included: it
+    # names the user when it creates the reservation, and (f3) relies on it.
+    - expression: "variables.isCreate || variables.requester == variables.oldRequester"
       message: "spec.requester cannot be changed"
       messageExpression: >-
         "spec.requester cannot be changed: keep it as \"" + variables.oldRequester + "\""
@@ -222,9 +223,9 @@ spec:
     # (f3) Nobody decides his own request, neither to approve nor to refuse
     # it: the administrator named (f2) is not the requester. Who creates a
     # reservation requests it, so none is created decided. One that names no
-    # requester may be the administrator's own, and rule (d) lets nobody but
-    # the portal fill the name in later: it is decided by nobody. The texts
-    # are the portal's (internal/portal/admin_approvals.go, ownText).
+    # requester may be the administrator's own, and rule (d) lets nobody fill
+    # the name in later: it is decided by nobody. The texts are the portal's
+    # (internal/portal/admin_approvals.go, ownText).
     - expression: >-
         !variables.approvalChanged || !has(object.spec.approval) ||
         (!variables.isCreate && variables.requester != "" && variables.requester != object.spec.approval.by)

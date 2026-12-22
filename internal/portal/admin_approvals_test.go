@@ -832,6 +832,15 @@ func TestOwnRequestWordsAreThePolicys(t *testing.T) {
 			t.Errorf("the policy does not say %q", text)
 		}
 	}
+	// The table "The same from the portal, the API and Git" is written in
+	// another change and says so until the two meet.
+	guide, err := os.ReadFile("../../docs/admin/reference.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(guide), "The portal lets nobody decide his own request") {
+		t.Error("docs/admin/reference.md says that only the portal refuses a decision on one's own request: the policy does too (rule f3)")
+	}
 }
 
 // endExpired makes ga Expired with the deletion date deleteAfter and the

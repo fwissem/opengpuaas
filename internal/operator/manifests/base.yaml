@@ -5376,8 +5376,7 @@ spec:
     messageExpression: '"spec.requester must be your own user name (" + request.userInfo.username
       + ") or be left empty, not " + variables.requester'
     reason: Forbidden
-  - expression: variables.isCreate || variables.isPortal || variables.requester ==
-      variables.oldRequester
+  - expression: variables.isCreate || variables.requester == variables.oldRequester
     message: spec.requester cannot be changed
     messageExpression: '"spec.requester cannot be changed: keep it as \"" + variables.oldRequester
       + "\""'

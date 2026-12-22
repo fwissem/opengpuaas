@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -2693,18 +2694,24 @@ func TestPolicyNobodyDecidesHisOwnRequest(t *testing.T) {
 		}
 	}
 
-	// The requester cannot be moved out of the way, before or with the decision.
-	own := plainAssignment(ns, "boss-lifetime", time.Hour)
-	nameless := plainAssignment(ns, "boss-nameless-lifetime", time.Hour)
-	for what, ga := range map[string]*v1alpha1.GPUReservation{"his own": own, "a nameless": nameless} {
-		for _, requester := range []string{"alice", ""} {
-			if ga == nameless && requester == "" {
-				continue
-			}
-			wantDenied(t, fmt.Sprintf("the requester of %s request set to %q with the approval", what, requester),
-				updateAs(ctx, admins[boss], ga, func(g *v1alpha1.GPUReservation) {
-					g.Spec.Requester, g.Spec.Approval = requester, approve(boss)
-				}, dry), "spec.requester cannot be changed")
+	// The requester cannot be moved out of the way, before or with the
+	// decision, by whoever may decide (rule d). The controller never writes
+	// the spec (controller-restrictions-assignments).
+	writers := map[string]client.Client{"the administrator": admins[boss], "the portal": portal}
+	for _, tc := range []struct{ name, from, to string }{
+		{"boss-lifetime", boss, "alice"},
+		{"boss-lifetime", boss, ""},
+		{"boss-nameless-lifetime", "", "alice"},
+		{"boss-nameless-lifetime", "", boss},
+	} {
+		ga := plainAssignment(ns, tc.name, time.Hour)
+		want := fmt.Sprintf("spec.requester cannot be changed: keep it as %q", tc.from)
+		for who, c := range writers {
+			what := fmt.Sprintf("the requester changed from %q to %q by %s", tc.from, tc.to, who)
+			wantDenied(t, what, updateAs(ctx, c, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Requester = tc.to }, dry), want)
+			wantDenied(t, what+", with the approval", updateAs(ctx, c, ga, func(g *v1alpha1.GPUReservation) {
+				g.Spec.Requester, g.Spec.Approval = tc.to, approve(boss)
+			}, dry), want)
 		}
 	}
 	for requester, want := range map[string]string{"": ownRequestDenial, boss: ownRequestDenial, "alice": "spec.requester must be your own user name"} {
@@ -2720,9 +2727,58 @@ func TestPolicyNobodyDecidesHisOwnRequest(t *testing.T) {
 	wantReleasable(t, alice, req)
 }
 
+// TestPolicyPortalWritesOnAReservation: with the requester frozen for the
+// portal too (rule d), each write the portal makes on a reservation it created
+// for alice, and on one that names no requester, still passes: the whole
+// object sent back with the change and the trail, or a merge patch.
+func TestPolicyPortalWritesOnAReservation(t *testing.T) {
+	ctx := testCtx(t)
+	portal := clientAs(t, portalIdentity)
+	ns := policyNamespace(t, true, nil)
+	mark := func(g *v1alpha1.GPUReservation, key, value string) {
+		metav1.SetMetaDataAnnotation(&g.ObjectMeta, key, value)
+	}
+	trail := func(g *v1alpha1.GPUReservation) { mark(g, "opengpuaas.io/trail", `[{"by":"boss","what":"x"}]`) }
+	decide := func(a v1alpha1.Approval) func(*v1alpha1.GPUReservation) {
+		return func(g *v1alpha1.GPUReservation) {
+			g.Spec.Kind, g.Spec.Approval = v1alpha1.KindLifetime, &a
+			trail(g)
+		}
+	}
+	for _, requester := range []string{"alice", ""} {
+		ga := plainAssignment(ns, "portal-"+cmp.Or(requester, "nameless"), time.Hour)
+		ga.Spec.Requester = requester
+		createWithFinalizer(t, portal, ga)
+		writes := map[string]func(*v1alpha1.GPUReservation){
+			"the trail":        trail,
+			"renew":            func(g *v1alpha1.GPUReservation) { g.Spec.Duration.Duration = 2 * time.Hour },
+			"shorten":          func(g *v1alpha1.GPUReservation) { g.Spec.Duration.Duration = 30 * time.Minute },
+			"request Lifetime": func(g *v1alpha1.GPUReservation) { g.Spec.Kind = v1alpha1.KindLifetime },
+			"mark for Reclaim now": func(g *v1alpha1.GPUReservation) {
+				mark(g, v1alpha1.AnnotationReclaim, time.Now().UTC().Format(time.RFC3339))
+			},
+		}
+		if requester != "" {
+			writes["approve, or Make Lifetime"] = decide(v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: "boss"})
+			writes["refuse"] = decide(v1alpha1.Approval{Decision: v1alpha1.DecisionRefused, By: "boss", Reason: "no"})
+		}
+		for what, change := range writes {
+			wantAllowed(t, fmt.Sprintf("%s, requester %q", what, requester), updateAs(ctx, portal, ga, change, client.DryRunAll))
+			cur, err := getAssignment(ctx, ga)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := cur.DeepCopy()
+			change(cur)
+			wantAllowed(t, fmt.Sprintf("%s as a patch, requester %q", what, requester),
+				portal.Patch(ctx, cur, client.MergeFrom(before), client.DryRunAll))
+		}
+	}
+}
+
 // TestPolicyOwnDecisionTakenBefore: rule (f3) judges a decision when it is
-// written. A reservation its own requester approved before the rule was there
-// keeps its decision, is renewed, shortened and released.
+// written. A reservation its own requester, named or not, approved before the
+// rule was there keeps its decision, is renewed and released.
 func TestPolicyOwnDecisionTakenBefore(t *testing.T) {
 	ctx := testCtx(t)
 	alice := clientAs(t, aliceIdentity)
@@ -2738,25 +2794,30 @@ func TestPolicyOwnDecisionTakenBefore(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	decided := func(name string) *v1alpha1.GPUReservation {
+	decided := func(name, requester string) *v1alpha1.GPUReservation {
 		ga := plainAssignment(ns, name, time.Hour)
-		ga.Spec.Kind, ga.Spec.Approval = v1alpha1.KindLifetime, &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: "alice"}
+		ga.Spec.Kind, ga.Spec.Requester = v1alpha1.KindLifetime, requester
+		ga.Spec.Approval = &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: "alice"}
 		return ga
 	}
 	label("off")
-	ga := decided("before")
-	eventually(t, waitTimeout, "created without the policies", func(ctx context.Context) (bool, string) {
-		err := alice.Create(ctx, ga)
-		return err == nil, fmt.Sprint(err)
-	})
+	before := []*v1alpha1.GPUReservation{decided("before-named", "alice"), decided("before-nameless", "")}
+	for _, ga := range before {
+		eventually(t, waitTimeout, ga.Name+" created without the policies", func(ctx context.Context) (bool, string) {
+			err := alice.Create(ctx, ga)
+			return err == nil, fmt.Sprint(err)
+		})
+	}
 	label("true")
 	eventually(t, waitTimeout, "the policies back", func(ctx context.Context) (bool, string) {
-		err := alice.Create(ctx, decided("after"), client.DryRunAll)
+		err := alice.Create(ctx, decided("after", "alice"), client.DryRunAll)
 		return apierrors.IsForbidden(err), fmt.Sprint(err)
 	})
-	wantAllowed(t, "renewed", updateAs(ctx, alice, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration.Duration = 2 * time.Hour }))
-	wantAllowed(t, "metadata changed", updateAs(ctx, alice, ga, func(g *v1alpha1.GPUReservation) { g.Labels = map[string]string{"a": "b"} }))
-	wantReleasable(t, alice, ga)
+	for _, ga := range before {
+		wantAllowed(t, ga.Name+" renewed", updateAs(ctx, alice, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration.Duration = 2 * time.Hour }))
+		wantAllowed(t, ga.Name+" relabelled", updateAs(ctx, alice, ga, func(g *v1alpha1.GPUReservation) { g.Labels = map[string]string{"a": "b"} }))
+		wantReleasable(t, alice, ga)
+	}
 }
 
 func TestPolicyGPUReservationUpdate(t *testing.T) {
@@ -2774,7 +2835,8 @@ func TestPolicyGPUReservationUpdate(t *testing.T) {
 		g.Spec.Duration.Duration = testMaximum + time.Hour
 	}), "exceeds the maximum of level default (720h")
 	wantAllowed(t, "renewal within the maximum", updateAs(ctx, alice, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration.Duration = 2 * time.Hour }))
-	wantAllowed(t, "requester change by the portal", updateAs(ctx, portal, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Requester = "bob" }))
+	wantDenied(t, "requester change by the portal", updateAs(ctx, portal, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Requester = "bob" }),
+		`spec.requester cannot be changed: keep it as "alice"`)
 }
 
 // TestPolicyGPUReservationAfterTeamLabelRemoved: once the namespace has lost
