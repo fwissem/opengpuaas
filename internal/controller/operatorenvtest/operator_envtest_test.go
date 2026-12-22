@@ -92,6 +92,7 @@ func run(m *testing.M) int {
 		CRDDirectoryPaths: []string{
 			filepath.Join("..", "..", "..", "deploy", "base", "crd"),
 			"testdata",
+			filepath.Join("..", "..", "openshiftai", "testdata", "crd"),
 		},
 		ErrorIfCRDPathMissing: true,
 	}
@@ -731,6 +732,7 @@ func TestOperatorLifecycle(t *testing.T) {
 		{"toleration keys reach the controller and the policy together", testTolerationKeysChange},
 		{"user workload monitoring removes the platform label and back", testUserWorkloadMonitoring},
 		{"the operator may create only the scraper's token Secret", testOperatorSecretRestriction},
+		{"the OpenShift AI option on, held to its content, off and on again", testOpenShiftAI},
 		{"pool change applies arguments, ConfigMap and policies together", testPoolChange},
 		{"deletion refused while a GPUReservation exists", testDeleteRefused},
 		{"deletion in order", testDeleteInOrder},
@@ -1108,6 +1110,9 @@ func testInstall(t *testing.T) {
 		t.Fatalf("not Ready: %+v", cr.Status.Conditions)
 	}
 	for _, p := range operator.InstallOrder {
+		if p == operator.PartOpenShiftAI { // off (testOpenShiftAI)
+			continue
+		}
 		if c := meta.FindStatusCondition(cr.Status.Conditions, operator.ConditionFor(p)); c == nil || c.Status != metav1.ConditionTrue {
 			t.Errorf("%s: %+v", p, c)
 		}
@@ -1462,8 +1467,12 @@ func testDeleteInOrder(t *testing.T) {
 		left = append(left, b.Name)
 	}
 	slices.Sort(left)
-	if want := []string{operator.WriteProtectionPolicy, operator.SecretRestrictionPolicy}; !slices.Equal(left, want) {
+	if want := []string{operator.WriteProtectionPolicy, operator.SecretRestrictionPolicy, operator.WebhookRestrictionPolicy}; !slices.Equal(left, want) {
 		t.Errorf("policy bindings left %v, want only %v", left, want)
+	}
+	// testOpenShiftAI left the option on.
+	if exists(t, &admissionregistrationv1.MutatingWebhookConfiguration{}, client.ObjectKey{Name: operator.OpenShiftAIName}) {
+		t.Error("the webhook configuration is left while the namespace goes")
 	}
 	for _, name := range []string{"opengpuaas-controller", "opengpuaas-portal", "opengpuaas-metrics-reader"} {
 		if exists(t, &rbacv1.ClusterRoleBinding{}, client.ObjectKey{Name: name}) {
@@ -1498,6 +1507,12 @@ func testDeleteInOrder(t *testing.T) {
 	}
 	if exists(t, &admissionregistrationv1.ValidatingAdmissionPolicy{}, client.ObjectKey{Name: "gpu-claim-write-protection"}) {
 		t.Error("policy left")
+	}
+	for _, o := range optionObjects(t) {
+		// envtest has no namespace controller to delete the namespaced ones.
+		if !strings.HasPrefix(o, "Service") && !strings.HasPrefix(o, "Deployment/") && !strings.HasPrefix(o, "NetworkPolicy/") {
+			t.Errorf("%s of the OpenShift AI option left", o)
+		}
 	}
 	for _, name := range []string{"opengpuaas-controller", "opengpuaas-admin"} {
 		if exists(t, &rbacv1.ClusterRole{}, client.ObjectKey{Name: name}) {

@@ -120,8 +120,13 @@ func GrantedRules() []rbacv1.PolicyRule {
 // OwnRules are the rights the operator needs for its own work, which no
 // rendered role grants. Create cannot be narrowed by name in RBAC; get,
 // patch and delete are, where the names are fixed.
+//
+// The names are those of a render with the OpenShift AI option on: OLM grants
+// the rights once, whatever the setting says later.
 func OwnRules() ([]rbacv1.PolicyRule, error) {
-	r, err := Render(FromSpec(baseSpec(), Images{}))
+	spec := baseSpec()
+	spec.OpenShiftAI.Enabled = true
+	r, err := Render(FromSpec(spec, Images{}))
 	if err != nil {
 		return nil, err
 	}
@@ -244,6 +249,21 @@ func OwnRules() ([]rbacv1.PolicyRule, error) {
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "delete"), slices.Clone(obsoletePolicies)...),
 		rule("oauth.openshift.io", strs("oauthclients"), strs("create")),
 		rule("oauth.openshift.io", strs("oauthclients"), strs("get", "patch", "delete"), names("OAuthClient")...),
+		// The OpenShift AI option (decision 101). RBAC cannot narrow create by
+		// name: operator-restrictions-webhook, applied and type-checked before
+		// the first use of it, admits this one configuration with its exact
+		// content from the operator (WebhookRestriction).
+		rule("admissionregistration.k8s.io", strs("mutatingwebhookconfigurations"), strs("create")),
+		rule("admissionregistration.k8s.io", strs("mutatingwebhookconfigurations"), strs("get", "patch", "delete"), names("MutatingWebhookConfiguration")...),
+		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "patch"), WebhookRestrictionPolicy),
+		// Whether OpenShift AI is installed, and its version.
+		rule("datasciencecluster.opendatahub.io", strs("datascienceclusters"), strs("list")),
+		// The option's namespaced objects, deleted when it goes off (the
+		// others above are only ever deleted with the namespace).
+		rule("", strs("serviceaccounts", "services"), strs("delete"), OpenShiftAIName),
+		rule("apps", strs("deployments"), strs("delete"), OpenShiftAIName),
+		rule("networking.k8s.io", strs("networkpolicies"), strs("get", "delete"), OpenShiftAIName, OpenShiftAIName+"-metrics"),
+		rule("monitoring.coreos.com", strs("servicemonitors"), strs("get", "delete"), OpenShiftAIName),
 	}, nil
 }
 

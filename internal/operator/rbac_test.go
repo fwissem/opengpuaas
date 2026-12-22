@@ -15,12 +15,12 @@ import (
 // creates.
 func grantedRules(t *testing.T) map[string][]rbacv1.PolicyRule {
 	t.Helper()
-	r, err := Render(FromSpec(customSpec(), Images{}))
+	r, err := Render(FromSpec(optionOn(customSpec()), Images{}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	out := map[string][]rbacv1.PolicyRule{}
-	for _, u := range r[PartRBAC] {
+	for _, u := range append(r[PartRBAC], r[PartOpenShiftAI]...) {
 		switch u.GetKind() {
 		case "ClusterRole":
 			out["ClusterRole/"+u.GetName()] = decode[rbacv1.ClusterRole](t, u).Rules
@@ -184,7 +184,7 @@ func grantedVerb(r rbacv1.PolicyRule) bool {
 func TestOwnRulesGolden(t *testing.T) {
 	policies := strs("allocation-pod-write-protection", "claim-label-protection", "controller-restrictions-assignments", "controller-restrictions-claims", "controller-restrictions-pods",
 		"controller-restrictions-quotas", "gpu-claim-template-write-protection", "gpu-claim-write-protection", "gpu-extended-resource-protection", "gpu-stack-node-writes", "gpupool-write-protection", "gpureservation-ended-claim", "gpureservation-orphan-delete", "gpureservation-policy", "gpureservation-pool-policy", "gpureservation-static-policy", "gpureservation-team-policy", "gputeam-write-protection",
-		"gpuusagehistory-write-protection", "gpuusagerecord-write-protection", "managed-label-protection", "managed-node-delete-protection", "namespace-label-fence", "pod-access-protection", "policy-params-protection",
+		"gpuusagehistory-write-protection", "gpuusagerecord-write-protection", "managed-label-protection", "managed-node-delete-protection", "namespace-label-fence", "openshift-ai-llm-services", "openshift-ai-model-servers", "openshift-ai-workbenches", "pod-access-protection", "policy-params-protection",
 		"unmanaged-node-claims")
 	// The bindings: one per policy, and the second of gpureservation-policy (decision 79).
 	bindings := append(slices.Clone(policies), "gpureservation-policy-updates")
@@ -196,13 +196,13 @@ func TestOwnRulesGolden(t *testing.T) {
 		rule("", strs("namespaces", "serviceaccounts", "services", "configmaps"), strs("create")),
 		rule("", strs("namespaces"), strs("delete"), "opengpuaas"),
 		rule("", strs("namespaces"), strs("patch")),
-		rule("", strs("serviceaccounts"), strs("get", "patch"), "opengpuaas-controller", "opengpuaas-metrics-scraper", "opengpuaas-portal", "opengpuaas-proxy"),
+		rule("", strs("serviceaccounts"), strs("get", "patch"), "opengpuaas-controller", "opengpuaas-metrics-scraper", "opengpuaas-openshift-ai", "opengpuaas-portal", "opengpuaas-proxy"),
 		// Decision 84: the user workload monitoring mode and its switch.
 		rule("", strs("secrets"), strs("create")),
 		rule("", strs("secrets"), strs("delete"), "opengpuaas-metrics-scraper-token"),
 		rule("", strs("serviceaccounts"), strs("delete"), "opengpuaas-metrics-scraper"),
 		rule("rbac.authorization.k8s.io", strs("roles", "rolebindings"), strs("delete"), "prometheus-k8s"),
-		rule("", strs("services"), strs("patch"), "opengpuaas", "opengpuaas-controller-metrics", "opengpuaas-portal", "opengpuaas-portal-metrics"),
+		rule("", strs("services"), strs("patch"), "opengpuaas", "opengpuaas-controller-metrics", "opengpuaas-openshift-ai", "opengpuaas-portal", "opengpuaas-portal-metrics"),
 		rule("", strs("configmaps"), strs("patch"), "opengpuaas-policy-params", "opengpuaas-portal-config"),
 		rule("", strs("configmaps"), strs("get")),
 		rule("", strs("secrets"), strs("get"), "opengpuaas-portal-oauth-client"),
@@ -215,19 +215,19 @@ func TestOwnRulesGolden(t *testing.T) {
 		rule("authorization.k8s.io", strs("selfsubjectaccessreviews"), strs("create")),
 		rule("config.openshift.io", strs("ingresses"), strs("get"), "cluster"),
 		rule("apps", strs("deployments"), strs("create")),
-		rule("apps", strs("deployments"), strs("get", "patch"), "opengpuaas-controller", "opengpuaas-portal", "opengpuaas-proxy"),
+		rule("apps", strs("deployments"), strs("get", "patch"), "opengpuaas-controller", "opengpuaas-openshift-ai", "opengpuaas-portal", "opengpuaas-proxy"),
 		rule("networking.k8s.io", strs("networkpolicies"), strs("create")),
-		rule("networking.k8s.io", strs("networkpolicies"), strs("patch"), "opengpuaas-controller-metrics", "opengpuaas-default-deny", "opengpuaas-portal", "opengpuaas-portal-metrics", "opengpuaas-proxy"),
+		rule("networking.k8s.io", strs("networkpolicies"), strs("patch"), "opengpuaas-controller-metrics", "opengpuaas-default-deny", "opengpuaas-openshift-ai", "opengpuaas-openshift-ai-metrics", "opengpuaas-portal", "opengpuaas-portal-metrics", "opengpuaas-proxy"),
 		rule("monitoring.coreos.com", strs("servicemonitors"), strs("create")),
-		rule("monitoring.coreos.com", strs("servicemonitors"), strs("patch"), "opengpuaas-controller", "opengpuaas-portal"),
+		rule("monitoring.coreos.com", strs("servicemonitors"), strs("patch"), "opengpuaas-controller", "opengpuaas-openshift-ai", "opengpuaas-portal"),
 		rule("route.openshift.io", strs("routes"), strs("create")),
 		rule("route.openshift.io", strs("routes"), strs("get", "patch"), "opengpuaas"),
 		rule("route.openshift.io", strs("routes/custom-host"), strs("create", "update")),
 		rule("rbac.authorization.k8s.io", strs("roles", "rolebindings", "clusterroles", "clusterrolebindings"), strs("create")),
 		rule("rbac.authorization.k8s.io", strs("roles"), strs("patch"), "opengpuaas-controller-billing", "opengpuaas-controller-leader-election", "opengpuaas-controller-policy-params", "opengpuaas-portal-billing", "opengpuaas-portal-params", "prometheus-k8s"),
 		rule("rbac.authorization.k8s.io", strs("rolebindings"), strs("patch"), "opengpuaas-controller-billing", "opengpuaas-controller-leader-election", "opengpuaas-controller-policy-params", "opengpuaas-portal-billing", "opengpuaas-portal-params", "prometheus-k8s"),
-		rule("rbac.authorization.k8s.io", strs("clusterroles"), strs("get", "patch", "delete"), "opengpuaas-admin", "opengpuaas-controller", "opengpuaas-gpureservations-edit", "opengpuaas-gpureservations-view", "opengpuaas-metrics-reader", "opengpuaas-namespace-labeler", "opengpuaas-portal"),
-		rule("rbac.authorization.k8s.io", strs("clusterrolebindings"), strs("get", "patch", "delete"), "opengpuaas-admins", "opengpuaas-controller", "opengpuaas-metrics-reader", "opengpuaas-portal"),
+		rule("rbac.authorization.k8s.io", strs("clusterroles"), strs("get", "patch", "delete"), "opengpuaas-admin", "opengpuaas-controller", "opengpuaas-gpureservations-edit", "opengpuaas-gpureservations-view", "opengpuaas-metrics-reader", "opengpuaas-namespace-labeler", "opengpuaas-openshift-ai", "opengpuaas-portal"),
+		rule("rbac.authorization.k8s.io", strs("clusterrolebindings"), strs("get", "patch", "delete"), "opengpuaas-admins", "opengpuaas-controller", "opengpuaas-metrics-reader", "opengpuaas-openshift-ai", "opengpuaas-portal"),
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("create")),
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies"), strs("get", "patch", "delete"), policies...),
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicybindings"), strs("get", "patch", "delete"), bindings...),
@@ -237,6 +237,15 @@ func TestOwnRulesGolden(t *testing.T) {
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "delete"), "portal-namespace-protection", "portal-quota-protection"),
 		rule("oauth.openshift.io", strs("oauthclients"), strs("create")),
 		rule("oauth.openshift.io", strs("oauthclients"), strs("get", "patch", "delete"), "opengpuaas"),
+		// Decision 101: the OpenShift AI option.
+		rule("admissionregistration.k8s.io", strs("mutatingwebhookconfigurations"), strs("create")),
+		rule("admissionregistration.k8s.io", strs("mutatingwebhookconfigurations"), strs("get", "patch", "delete"), "opengpuaas-openshift-ai"),
+		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "patch"), "operator-restrictions-webhook"),
+		rule("datasciencecluster.opendatahub.io", strs("datascienceclusters"), strs("list")),
+		rule("", strs("serviceaccounts", "services"), strs("delete"), "opengpuaas-openshift-ai"),
+		rule("apps", strs("deployments"), strs("delete"), "opengpuaas-openshift-ai"),
+		rule("networking.k8s.io", strs("networkpolicies"), strs("get", "delete"), "opengpuaas-openshift-ai", "opengpuaas-openshift-ai-metrics"),
+		rule("monitoring.coreos.com", strs("servicemonitors"), strs("get", "delete"), "opengpuaas-openshift-ai"),
 	}
 	got, err := OwnRules()
 	if err != nil {

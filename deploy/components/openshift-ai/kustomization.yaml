@@ -4,8 +4,10 @@
 # operator route applies the same objects from
 # OpenGPUaaS.spec.openshiftAI.enabled.
 #
-# Needs OpenShift AI 3.6 (its kinds Notebook, InferenceService and
-# LLMInferenceService); the preflight checks it. An overlay includes it after
+# Needs OpenShift AI 3.5 or later (its kinds Notebook, InferenceService and
+# LLMInferenceService; written and tested for 3.6); the preflight checks it.
+# scripts/uninstall.sh reads this component to remove these objects, also from
+# an overlay that no longer includes it. An overlay includes it after
 # deploy/base, and before the component user-workload-monitoring when it has
 # both:
 #   components:

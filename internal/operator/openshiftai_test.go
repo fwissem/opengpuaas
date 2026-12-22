@@ -1,0 +1,489 @@
+package operator
+
+import (
+	"context"
+	"errors"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	appsv1 "k8s.io/api/apps/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+)
+
+// optionOn is spec with the OpenShift AI option on.
+func optionOn(spec v1alpha1.OpenGPUaaSSpec) v1alpha1.OpenGPUaaSSpec {
+	spec.OpenShiftAI.Enabled = true
+	return spec
+}
+
+func mustRender(t *testing.T, spec v1alpha1.OpenGPUaaSSpec) Rendered {
+	t.Helper()
+	r, err := Render(FromSpec(spec, Images{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// TestEmbeddedOpenShiftAIIsCurrent: as TestEmbeddedBaseIsCurrent, for the
+// option's component.
+func TestEmbeddedOpenShiftAIIsCurrent(t *testing.T) {
+	tool := "kubectl"
+	if _, err := exec.LookPath(tool); err != nil {
+		tool = "oc"
+	}
+	out, err := exec.Command(tool, "kustomize", filepath.Join("..", "..", "deploy", "components", "openshift-ai")).Output()
+	if err != nil {
+		t.Fatalf("%s kustomize deploy/components/openshift-ai (neither kubectl nor oc on PATH?): %v", tool, err)
+	}
+	norm := func(b []byte) string { return strings.ReplaceAll(string(b), "\r\n", "\n") }
+	if norm(out) != norm(openShiftAIYAML) {
+		t.Fatal("internal/operator/manifests/openshift-ai.yaml is stale: run make operator-manifests")
+	}
+}
+
+// TestRenderOpenShiftAIOff: the option adds its own part and changes
+// nothing else; off, no object of it is rendered.
+func TestRenderOpenShiftAIOff(t *testing.T) {
+	for name, spec := range map[string]v1alpha1.OpenGPUaaSSpec{"base": baseSpec(), "custom": customSpec()} {
+		off, on := mustRender(t, spec), mustRender(t, optionOn(spec))
+		if n := len(off[PartOpenShiftAI]); n > 0 {
+			t.Errorf("%s: %d objects of the option rendered while it is off", name, n)
+		}
+		if n := len(on[PartOpenShiftAI]); n != 15 {
+			t.Errorf("%s: %d objects of the option, want 15", name, n)
+		}
+		delete(on, PartOpenShiftAI)
+		delete(off, PartOpenShiftAI)
+		if !reflect.DeepEqual(on, off) {
+			t.Errorf("%s: the option changes objects outside its part", name)
+		}
+	}
+}
+
+// TestRenderOpenShiftAISettings: the namespace, the team label, the image,
+// the node placement and the monitoring mode reach every object that
+// carries them.
+func TestRenderOpenShiftAISettings(t *testing.T) {
+	spec := optionOn(customSpec())
+	r := mustRender(t, spec)
+	for _, u := range r[PartOpenShiftAI] {
+		if !IsManaged(u.GetLabels()) {
+			t.Errorf("%s %s lacks the operator's label", u.GetKind(), u.GetName())
+		}
+		if ns := u.GetNamespace(); (clusterScoped[u.GetKind()] && ns != "") || (!clusterScoped[u.GetKind()] && ns != "gpu-apps") {
+			t.Errorf("%s %s has the namespace %q", u.GetKind(), u.GetName(), ns)
+		}
+	}
+	team := func(what string, sel *metav1.LabelSelector) {
+		t.Helper()
+		if sel == nil || len(sel.MatchExpressions) != 2 || len(sel.MatchLabels) > 0 {
+			t.Fatalf("%s: selector %+v", what, sel)
+		}
+		for _, e := range sel.MatchExpressions {
+			if e.Key != "example.com/squad" {
+				t.Errorf("%s selects by %s, want the team label of the spec", what, e.Key)
+			}
+		}
+	}
+	mwc := decode[admissionregistrationv1.MutatingWebhookConfiguration](t, r.Find("MutatingWebhookConfiguration", OpenShiftAIName))
+	team("the webhook", mwc.Webhooks[0].NamespaceSelector)
+	if svc := mwc.Webhooks[0].ClientConfig.Service; svc == nil || svc.Namespace != "gpu-apps" {
+		t.Errorf("webhook service %+v", svc)
+	}
+	bindings := 0
+	for _, u := range r[PartOpenShiftAI] {
+		if u.GetKind() == "ValidatingAdmissionPolicyBinding" {
+			bindings++
+			team(u.GetName(), decode[admissionregistrationv1.ValidatingAdmissionPolicyBinding](t, u).Spec.MatchResources.NamespaceSelector)
+		}
+	}
+	if bindings != 3 {
+		t.Errorf("%d bindings, want 3", bindings)
+	}
+	d := decode[appsv1.Deployment](t, r.Find("Deployment", OpenShiftAIName))
+	if pod := d.Spec.Template.Spec; pod.Containers[0].Image != digestA || len(pod.Tolerations) != 1 || len(pod.NodeSelector) != 1 {
+		t.Errorf("helper image %s, tolerations %v, node selector %v", pod.Containers[0].Image, pod.Tolerations, pod.NodeSelector)
+	}
+	name := func(r Rendered) string {
+		eps, _, _ := unstructured.NestedSlice(r.Find("ServiceMonitor", OpenShiftAIName).Object, "spec", "endpoints")
+		s, _, _ := unstructured.NestedString(eps[0].(map[string]any), "tlsConfig", "serverName")
+		return s
+	}
+	if got := name(r); got != OpenShiftAIName+".gpu-apps.svc" {
+		t.Errorf("serverName %s", got)
+	}
+	spec.Monitoring.Mode = v1alpha1.MonitoringUserWorkload
+	r = mustRender(t, spec)
+	eps, _, _ := unstructured.NestedSlice(r.Find("ServiceMonitor", OpenShiftAIName).Object, "spec", "endpoints")
+	if _, ok := eps[0].(map[string]any)["authorization"]; !ok {
+		t.Error("the ServiceMonitor sends no token in the user workload mode")
+	}
+}
+
+// aiKube is a memKube that deletes, records the order of the writes,
+// type-checks what it holds, and lists what the test gives.
+type aiKube struct {
+	memKube
+	order    []string
+	warn     string // the policy whose type check has a warning
+	pending  string // the policy not type-checked yet
+	applyErr map[string]error
+	dsc      []string // status.release.version of each DataScienceCluster
+	listErr  error
+	noReady  bool // the helper's Deployment does not roll out
+	noCA     bool // the service CA has not written the caBundle
+}
+
+func newAIKube() *aiKube {
+	return &aiKube{memKube: memKube{objs: map[string]*unstructured.Unstructured{}}, dsc: []string{"3.6.0"}}
+}
+
+func (k *aiKube) Apply(ctx context.Context, u *unstructured.Unstructured) error {
+	key := u.GetKind() + "/" + u.GetName()
+	if err := k.applyErr[key]; err != nil {
+		return err
+	}
+	if err := k.memKube.Apply(ctx, u); err != nil {
+		return err
+	}
+	k.order = append(k.order, "+"+key)
+	live := k.objs[key]
+	switch u.GetKind() {
+	case "ValidatingAdmissionPolicy":
+		tc := map[string]any{}
+		if u.GetName() == k.warn {
+			tc["expressionWarnings"] = []any{map[string]any{"fieldRef": "spec.validations[0].expression", "warning": "undefined field 'claims'"}}
+		}
+		observed := live.GetGeneration()
+		if u.GetName() == k.pending {
+			observed--
+		}
+		live.Object["status"] = map[string]any{"observedGeneration": observed, "typeChecking": tc}
+	case "Deployment":
+		if !k.noReady {
+			live.Object["status"] = map[string]any{"observedGeneration": live.GetGeneration(), "replicas": int64(2), "updatedReplicas": int64(2), "availableReplicas": int64(2)}
+		}
+	case "MutatingWebhookConfiguration":
+		if !k.noCA {
+			hooks, _, _ := unstructured.NestedSlice(live.Object, "webhooks")
+			_ = unstructured.SetNestedField(hooks[0].(map[string]any), "Y2E=", "clientConfig", "caBundle")
+			_ = unstructured.SetNestedSlice(live.Object, hooks, "webhooks")
+		}
+	}
+	return nil
+}
+
+func (k *aiKube) Get(ctx context.Context, key client.ObjectKey, obj client.Object) error {
+	d, ok := obj.(*appsv1.Deployment)
+	if !ok {
+		return k.memKube.Get(ctx, key, obj)
+	}
+	live, ok := k.objs["Deployment/"+key.Name]
+	if !ok {
+		return apierrors.NewNotFound(schema.GroupResource{}, key.Name)
+	}
+	return runtime.DefaultUnstructuredConverter.FromUnstructured(live.Object, d)
+}
+
+func (k *aiKube) Delete(_ context.Context, obj client.Object, _ ...client.DeleteOption) error {
+	key := obj.GetObjectKind().GroupVersionKind().Kind + "/" + obj.GetName()
+	delete(k.objs, key)
+	k.order = append(k.order, "-"+key)
+	return nil
+}
+
+func (k *aiKube) List(_ context.Context, list client.ObjectList, _ ...client.ListOption) error {
+	if k.listErr != nil {
+		return k.listErr
+	}
+	l := list.(*unstructured.UnstructuredList)
+	for _, v := range k.dsc {
+		u := unstructured.Unstructured{Object: map[string]any{}}
+		_ = unstructured.SetNestedField(u.Object, v, "status", "release", "version")
+		l.Items = append(l.Items, u)
+	}
+	return nil
+}
+
+// optional are the option's objects the kube holds, but for the fence.
+func (k *aiKube) optional() []string {
+	var out []string
+	for key := range k.objs {
+		if !strings.HasSuffix(key, "/"+WebhookRestrictionPolicy) {
+			out = append(out, key)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// mapperClient serves the kinds a cluster has.
+type mapperClient struct {
+	client.Client
+	mapper meta.RESTMapper
+}
+
+func (c mapperClient) RESTMapper() meta.RESTMapper { return c.mapper }
+
+type brokenMapper struct{ meta.RESTMapper }
+
+func (brokenMapper) RESTMapping(schema.GroupKind, ...string) (*meta.RESTMapping, error) {
+	return nil, errors.New("the discovery failed")
+}
+
+func kindsServed(kinds ...schema.GroupVersionKind) meta.RESTMapper {
+	var preferred []schema.GroupVersion
+	for _, k := range kinds {
+		preferred = append(preferred, k.GroupVersion())
+	}
+	m := meta.NewDefaultRESTMapper(preferred)
+	for _, k := range kinds {
+		m.Add(k, meta.RESTScopeNamespace)
+	}
+	return m
+}
+
+var (
+	notebookGVK = schema.GroupVersionKind{Group: "kubeflow.org", Version: "v1", Kind: "Notebook"}
+	isvcGVK     = schema.GroupVersionKind{Group: "serving.kserve.io", Version: "v1beta1", Kind: "InferenceService"}
+	dscGVK      = schema.GroupVersionKind{Group: "datasciencecluster.opendatahub.io", Version: "v2", Kind: "DataScienceCluster"}
+)
+
+func aiReconciler(k *aiKube, mapper meta.RESTMapper) *Reconciler {
+	return &Reconciler{Client: mapperClient{mapper: mapper}, Kube: k, OperatorNamespace: "opengpuaas-operator", OperatorUID: testID.UID, TypeCheckWait: time.Millisecond}
+}
+
+func readyCR() *v1alpha1.OpenGPUaaS {
+	cr := &v1alpha1.OpenGPUaaS{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.OpenGPUaaSName, UID: testCRUID, Generation: 1}}
+	setCondition(cr, ConditionReady, true, "Ready", "")
+	return cr
+}
+
+func runOption(t *testing.T, r *Reconciler, cr *v1alpha1.OpenGPUaaS, on bool) (ctrl.Result, *metav1.Condition) {
+	t.Helper()
+	spec := customSpec()
+	spec.OpenShiftAI.Enabled = on
+	res := r.openShiftAI(context.Background(), cr, FromSpec(spec, Images{}), ctrl.Result{RequeueAfter: resyncPeriod})
+	if c := meta.FindStatusCondition(cr.Status.Conditions, ConditionReady); c == nil || c.Status != metav1.ConditionTrue {
+		t.Errorf("the option changed Ready: %+v", c)
+	}
+	return res, meta.FindStatusCondition(cr.Status.Conditions, ConditionFor(PartOpenShiftAI))
+}
+
+// TestOpenShiftAIStageOnAndOff: on, the fence comes first and the webhook
+// last, no binding before its policy; off, the webhook goes first and
+// nothing of the option is left but the fence, and the condition goes.
+func TestOpenShiftAIStageOnAndOff(t *testing.T) {
+	k := newAIKube()
+	r := aiReconciler(k, kindsServed(notebookGVK, isvcGVK, dscGVK))
+	cr := readyCR()
+	res, c := runOption(t, r, cr, true)
+	if c == nil || c.Status != metav1.ConditionTrue || res.RequeueAfter != resyncPeriod {
+		t.Fatalf("condition %+v, %+v", c, res)
+	}
+	if want := []string{"+ValidatingAdmissionPolicy/" + WebhookRestrictionPolicy, "+ValidatingAdmissionPolicyBinding/" + WebhookRestrictionPolicy}; !slices.Equal(k.order[:2], want) {
+		t.Errorf("the first writes are %v, want the fence", k.order[:2])
+	}
+	if last := k.order[len(k.order)-1]; last != "+MutatingWebhookConfiguration/"+OpenShiftAIName {
+		t.Errorf("the last write is %s, want the webhook", last)
+	}
+	firstBinding := slices.IndexFunc(k.order[2:], func(s string) bool { return strings.HasPrefix(s, "+ValidatingAdmissionPolicyBinding/") })
+	lastPolicy := 0
+	for i, s := range k.order[2:] {
+		if strings.HasPrefix(s, "+ValidatingAdmissionPolicy/") {
+			lastPolicy = i
+		}
+	}
+	if firstBinding < lastPolicy {
+		t.Errorf("a binding is written before the last policy: %v", k.order)
+	}
+	if n := len(k.optional()); n != 15 {
+		t.Errorf("%d objects, want 15: %v", n, k.optional())
+	}
+
+	k.order = nil
+	if _, c := runOption(t, r, cr, false); c != nil {
+		t.Errorf("condition %+v once off", c)
+	}
+	if left := k.optional(); len(left) > 0 {
+		t.Errorf("left after the option went off: %v", left)
+	}
+	if k.order[0] != "-MutatingWebhookConfiguration/"+OpenShiftAIName || !strings.HasPrefix(k.order[1], "-ValidatingAdmissionPolicyBinding/") {
+		t.Errorf("order off %v, want the webhook, then the bindings", k.order)
+	}
+	// Nothing to look for on the next pass.
+	k.objs["MutatingWebhookConfiguration/"+OpenShiftAIName] = mustRender(t, optionOn(customSpec())).Find("MutatingWebhookConfiguration", OpenShiftAIName)
+	runOption(t, r, cr, false)
+	if len(k.optional()) != 1 {
+		t.Error("the removal runs on every pass while the option is off")
+	}
+	// A new process looks once: the option may have gone off while the
+	// operator was down.
+	runOption(t, aiReconciler(k, kindsServed()), readyCR(), false)
+	if left := k.optional(); len(left) > 0 {
+		t.Errorf("left after a restart with the option off: %v", left)
+	}
+}
+
+// TestOpenShiftAINotUsable: OpenShift AI missing or too old, or a policy that
+// does not type-check, removes the option and says why; the application
+// stays Ready.
+func TestOpenShiftAINotUsable(t *testing.T) {
+	all := kindsServed(notebookGVK, isvcGVK, dscGVK)
+	for name, tc := range map[string]struct {
+		mapper meta.RESTMapper
+		change func(*aiKube)
+		reason string
+	}{
+		"no OpenShift AI":           {kindsServed(), nil, ReasonOpenShiftAINotFound},
+		"the kinds of another kit":  {kindsServed(notebookGVK, isvcGVK), nil, ReasonOpenShiftAINotFound},
+		"no DataScienceCluster":     {all, func(k *aiKube) { k.dsc = nil }, ReasonOpenShiftAINotFound},
+		"neither kind is installed": {kindsServed(dscGVK), nil, ReasonOpenShiftAINotFound},
+		"too old":                   {all, func(k *aiKube) { k.dsc = []string{"3.4.2"} }, ReasonOpenShiftAITooOld},
+		"2.x with a high minor":     {all, func(k *aiKube) { k.dsc = []string{"2.25.0"} }, ReasonOpenShiftAITooOld},
+		"a policy has a warning":    {all, func(k *aiKube) { k.warn = "openshift-ai-workbenches" }, ReasonExpressionError},
+	} {
+		t.Run(name, func(t *testing.T) {
+			k := newAIKube()
+			cr := readyCR()
+			if _, c := runOption(t, aiReconciler(k, all), cr, true); c == nil || c.Status != metav1.ConditionTrue {
+				t.Fatalf("not installed first: %+v", c)
+			}
+			if tc.change != nil {
+				tc.change(k)
+			}
+			_, c := runOption(t, aiReconciler(k, tc.mapper), cr, true)
+			if c == nil || c.Status != metav1.ConditionFalse || c.Reason != tc.reason {
+				t.Errorf("condition %+v, want %s", c, tc.reason)
+			}
+			if left := k.optional(); len(left) > 0 {
+				t.Errorf("left %v", left)
+			}
+		})
+	}
+}
+
+// TestOpenShiftAIUnknownKeeps: an answer that cannot be read is no answer:
+// what is installed stays (E13), and nothing is installed on it.
+func TestOpenShiftAIUnknownKeeps(t *testing.T) {
+	all := kindsServed(notebookGVK, isvcGVK, dscGVK)
+	for name, tc := range map[string]struct {
+		mapper meta.RESTMapper
+		change func(*aiKube)
+	}{
+		"discovery fails":           {brokenMapper{}, func(*aiKube) {}},
+		"the list is refused":       {all, func(k *aiKube) { k.listErr = apierrors.NewForbidden(schema.GroupResource{}, "", nil) }},
+		"the list answers notfound": {all, func(k *aiKube) { k.listErr = apierrors.NewNotFound(schema.GroupResource{}, "") }},
+		"no version yet":            {all, func(k *aiKube) { k.dsc = []string{""} }},
+		"a version that is none":    {all, func(k *aiKube) { k.dsc = []string{"latest"} }},
+	} {
+		for _, installed := range []bool{true, false} {
+			k := newAIKube()
+			cr := readyCR()
+			want := 0
+			if installed {
+				want = 15
+				runOption(t, aiReconciler(k, all), cr, true)
+			}
+			tc.change(k)
+			res, c := runOption(t, aiReconciler(k, tc.mapper), cr, true)
+			if c == nil || c.Status != metav1.ConditionUnknown || res.RequeueAfter >= resyncPeriod {
+				t.Errorf("%s (installed %v): condition %+v, %+v", name, installed, c, res)
+			}
+			if n := len(k.optional()); n != want {
+				t.Errorf("%s (installed %v): %d objects, want %d", name, installed, n, want)
+			}
+		}
+	}
+}
+
+// TestOpenShiftAIWaits: no binding before the type check, no webhook before
+// the helper runs, not Ready before the service CA wrote the certificate; an
+// application that is not ready yet is waited for, and an apply that fails is
+// reported on the option alone.
+func TestOpenShiftAIWaits(t *testing.T) {
+	all := kindsServed(notebookGVK, isvcGVK, dscGVK)
+	for name, tc := range map[string]struct {
+		change  func(*aiKube)
+		reason  string
+		without string // a kind that must not be written
+	}{
+		"type check pending":    {func(k *aiKube) { k.pending = "openshift-ai-model-servers" }, ReasonTypeCheckPending, "ValidatingAdmissionPolicyBinding"},
+		"helper not rolled out": {func(k *aiKube) { k.noReady = true }, "RollingOut", "MutatingWebhookConfiguration"},
+		"no certificate yet":    {func(k *aiKube) { k.noCA = true }, "WaitingForCertificate", ""},
+		"the fence is refused": {func(k *aiKube) {
+			k.applyErr = map[string]error{"ValidatingAdmissionPolicy/" + WebhookRestrictionPolicy: errors.New("no")}
+		}, "ApplyFailed", "MutatingWebhookConfiguration"},
+		"the webhook is refused": {func(k *aiKube) {
+			k.applyErr = map[string]error{"MutatingWebhookConfiguration/" + OpenShiftAIName: errors.New("no")}
+		}, "ApplyFailed", "MutatingWebhookConfiguration"},
+	} {
+		k := newAIKube()
+		tc.change(k)
+		res, c := runOption(t, aiReconciler(k, all), readyCR(), true)
+		if c == nil || c.Status != metav1.ConditionFalse || c.Reason != tc.reason || res.RequeueAfter >= resyncPeriod {
+			t.Errorf("%s: condition %+v, %+v", name, c, res)
+		}
+		for _, w := range k.optional() {
+			if tc.without != "" && strings.HasPrefix(w, tc.without+"/") {
+				t.Errorf("%s: %s written", name, w)
+			}
+		}
+	}
+
+	k := newAIKube()
+	cr := readyCR()
+	notReady(cr, "RollingOut", "")
+	r := aiReconciler(k, all)
+	r.openShiftAI(context.Background(), cr, FromSpec(optionOn(customSpec()), Images{}), ctrl.Result{})
+	c := meta.FindStatusCondition(cr.Status.Conditions, ConditionFor(PartOpenShiftAI))
+	if c == nil || c.Reason != "WaitingForApplication" || len(k.order) > 0 {
+		t.Errorf("before the application is ready: %+v, writes %v", c, k.order)
+	}
+}
+
+// TestUninstallFindsTheOption: uninstall removes the option's objects
+// whatever the spec says now, the webhook before anything else, so that no
+// configuration is left that points at a helper that is gone.
+func TestUninstallFindsTheOption(t *testing.T) {
+	objs := map[string]bool{}
+	spec := optionOn(baseSpec())
+	spec.Namespace = "gpu-apps"
+	for _, part := range mustRender(t, spec) {
+		for _, u := range part {
+			if clusterScoped[u.GetKind()] {
+				objs[u.GetKind()+"/"+u.GetName()] = true
+			}
+		}
+	}
+	kube := &fakeKube{objects: objs}
+	r := &Reconciler{Client: &crClient{}, Kube: kube}
+	if _, err := r.uninstall(context.Background(), deletingCR()); err != nil && !errors.Is(err, errFinalizerRemoved) {
+		t.Fatal(err)
+	}
+	if _, err := r.uninstall(context.Background(), deletingCR()); !errors.Is(err, errFinalizerRemoved) {
+		t.Fatal(err)
+	}
+	if len(kube.objects) > 0 {
+		t.Errorf("left after the uninstall: %v", kube.objects)
+	}
+	if len(kube.deleted) == 0 || kube.deleted[0] != "MutatingWebhookConfiguration/"+OpenShiftAIName {
+		t.Errorf("deleted %v, want the webhook configuration first", kube.deleted)
+	}
+}

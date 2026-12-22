@@ -33,7 +33,9 @@ const (
 )
 
 // UninstallSteps lists the kinds removed by each step, in order
-// (docs/architecture.md, section 9): first the bindings, so that nobody
+// (docs/architecture.md, section 9): first the webhook configuration of the
+// OpenShift AI option, so that the API server stops calling a service that
+// goes with the namespace; then the bindings, so that nobody
 // who recreates the namespace and the ServiceAccounts inherits the
 // controller's rights and exemptions; then the namespace with everything in
 // it, Secrets included; then the remaining cluster-scoped objects. The CRD
@@ -43,6 +45,7 @@ const (
 // reservation's goes with its reservation, a card's with the application
 // namespace, a pool's with its GPUPool, and all of them with their CRDs.
 var UninstallSteps = [][]string{
+	{"MutatingWebhookConfiguration"},
 	{"ValidatingAdmissionPolicyBinding", "ClusterRoleBinding"},
 	{"Namespace"},
 	{"ValidatingAdmissionPolicy", "OAuthClient", "ClusterRole"},
@@ -74,8 +77,11 @@ func (r *Reconciler) uninstall(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (ct
 		return r.removeFinalizer(ctx, cr)
 	}
 
+	// With the OpenShift AI option, whatever the spec says now: it may have
+	// gone off a moment ago, with its objects still there.
 	spec := baseSpec()
 	spec.Namespace = ns
+	spec.OpenShiftAI.Enabled = true
 	rendered, err := Render(FromSpec(spec, Images{}))
 	if err != nil {
 		return ctrl.Result{}, err
@@ -140,13 +146,14 @@ func (r *Reconciler) uninstall(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (ct
 		}
 	}
 
-	// 1. Policy bindings and ClusterRoleBindings.
-	bindings, err := r.liveManaged(ctx, objectsOf(UninstallSteps[0]...))
+	// 1. The webhook configuration, then the policy bindings and the
+	// ClusterRoleBindings.
+	bindings, err := r.liveManaged(ctx, append(objectsOf(UninstallSteps[0]...), objectsOf(UninstallSteps[1]...)...))
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	if len(bindings) > 0 {
-		setCondition(cr, ConditionDeleting, false, ReasonRemovingBindings, "removing the policy bindings and ClusterRoleBindings")
+		setCondition(cr, ConditionDeleting, false, ReasonRemovingBindings, "removing the webhook configuration, the policy bindings and the ClusterRoleBindings")
 		if err := r.deleteLive(ctx, bindings); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -176,7 +183,7 @@ func (r *Reconciler) uninstall(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (ct
 
 	// 3. The remaining cluster-scoped objects.
 	setCondition(cr, ConditionDeleting, false, ReasonRemovingCluster, "removing the policies, the OAuthClient and the ClusterRoles")
-	rest, err := r.liveManaged(ctx, objectsOf(UninstallSteps[2]...))
+	rest, err := r.liveManaged(ctx, objectsOf(UninstallSteps[3]...))
 	if err != nil {
 		return ctrl.Result{}, err
 	}

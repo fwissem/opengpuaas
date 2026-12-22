@@ -2,8 +2,9 @@
 # the label openshift.io/cluster-monitoring=true is reserved for platform
 # namespaces, and an application is scraped by the user-workload Prometheus
 # (openshift-user-workload-monitoring). An overlay includes it after
-# deploy/base, and after the alerts component when it has it (so the
-# PrometheusRule gets its label):
+# deploy/base, and after the alerts and the openshift-ai components when it
+# has them (so the PrometheusRule gets its label, and the option's
+# ServiceMonitor and NetworkPolicy are changed too):
 #   components:
 #     - ../../components/alerts                     (the path from your overlay)
 #     - ../../components/user-workload-monitoring
@@ -85,7 +86,7 @@ patches:
             namespace: opengpuaas
   - target:
       kind: ServiceMonitor
-      name: opengpuaas-(controller|portal)
+      name: opengpuaas-(controller|portal|openshift-ai)
     patch: |-
       - op: remove
         path: /spec/endpoints/0/bearerTokenFile
@@ -98,7 +99,7 @@ patches:
             key: token
   - target:
       kind: NetworkPolicy
-      name: opengpuaas-(controller|portal)-metrics
+      name: opengpuaas-(controller|portal|openshift-ai)-metrics
     patch: |-
       - op: test
         path: /spec/ingress/0/from/0/namespaceSelector/matchLabels/kubernetes.io~1metadata.name
