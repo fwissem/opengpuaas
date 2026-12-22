@@ -124,6 +124,16 @@ type GPUReservationSpec struct {
 	// cluster administrators set it. It cannot change once set.
 	// +optional
 	Approval *Approval `json:"approval,omitempty"`
+
+	// OpenShiftAI marks the reservation for OpenShift AI: a workbench or a
+	// model server of this namespace whose hardware profile has the name of
+	// the reservation's claim (status.claimName) gets its GPU. It has an
+	// effect only while an administrator has switched the OpenShift AI option
+	// on. It may change at any time; clearing it stops new use only, and is
+	// no access control: work that has the claim keeps it until it names
+	// another hardware profile or the reservation ends.
+	// +optional
+	OpenShiftAI bool `json:"openshiftAI,omitempty"`
 }
 
 // WholeCards reports whether the reservation asks for whole cards (no

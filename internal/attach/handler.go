@@ -1,0 +1,237 @@
+// Package attach serves the helper of the OpenShift AI option
+// (docs/architecture.md, decision 101): the mutating admission webhook that
+// adds a reservation's claim to a workbench or a model server. What it
+// answers is openshiftai.Decide's; this package reads the request, reads the
+// reservations when the decision needs them, and writes the answer.
+//
+// The webhook's failure policy is Ignore, which covers failed calls only: a
+// valid answer that denies always blocks the write. So whatever goes wrong
+// here is an HTTP error, never a denial, and the admission policies of the
+// option decide in its place.
+package attach
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+
+	"github.com/prometheus/client_golang/prometheus"
+	admissionv1 "k8s.io/api/admission/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/utils/ptr"
+
+	"github.com/fwissem/opengpuaas/internal/openshiftai"
+)
+
+const (
+	// Path is where the webhook is served.
+	Path = "/attach"
+	// maxBody bounds a request: an object the API server stores has at most
+	// 1.5 MiB, and an update carries two.
+	maxBody = 4 << 20
+	// maxAtOnce bounds the requests decoded at once, and so the memory.
+	maxAtOnce = 8
+)
+
+// Reservations reads the reservations of one namespace, live.
+type Reservations func(ctx context.Context, namespace string) ([]openshiftai.Reservation, error)
+
+// words are what a user reads for a refusal, in the OpenShift AI dashboard or
+// from oc. They name nothing the user wrote and no other project, and promise
+// no card: a reservation that holds none may be waiting or may have failed.
+var words = map[openshiftai.Refusal]string{
+	openshiftai.NoReservation:  "this hardware profile has no GPU reservation in this project: choose another hardware profile, or reserve a GPU in the GPU portal",
+	openshiftai.NotMarked:      "the GPU reservation of this hardware profile is not marked for OpenShift AI: mark it in the GPU portal, or choose another hardware profile",
+	openshiftai.NotReserved:    "the GPU reservation of this hardware profile holds no GPU: see its state in the GPU portal, or choose another hardware profile",
+	openshiftai.Ended:          "the GPU reservation of this hardware profile has ended: choose another hardware profile",
+	openshiftai.OtherNamespace: "this hardware profile belongs to another project: choose a hardware profile of this project",
+	openshiftai.NoTargetContainer: "it is not clear which container needs the GPU: a workbench needs one container, or one with the workbench's name; " +
+		"a model server needs spec.predictor.model, or a container named kserve-container",
+	openshiftai.EntryNameTaken:   "the claim entry " + openshiftai.EntryName + " of this workload already names something else: rename that entry",
+	openshiftai.UnsupportedShape: "a GPU reservation does not serve a model server on several nodes or with a canary: remove spec.predictor.workerSpec and spec.canary, or choose another hardware profile",
+}
+
+// outcomes of a request, the label outcome of the metric.
+const (
+	outcomePatched = "patched" // the claim was added or removed
+	outcomeAllowed = "allowed" // nothing to change
+	outcomeRefused = "refused" // with a reason
+	outcomeFailed  = "failed"  // no answer: the policies decide
+)
+
+// kinds are the resources the webhook is registered for, and their kinds.
+var kinds = map[metav1.GroupVersionResource]metav1.GroupVersionKind{
+	{Group: "kubeflow.org", Version: "v1", Resource: "notebooks"}: {
+		Group: "kubeflow.org", Version: "v1", Kind: "Notebook",
+	},
+	{Group: "serving.kserve.io", Version: "v1beta1", Resource: "inferenceservices"}: {
+		Group: "serving.kserve.io", Version: "v1beta1", Kind: "InferenceService",
+	},
+}
+
+// Handler answers the AdmissionReviews of the webhook.
+type Handler struct {
+	reservations Reservations
+	log          *slog.Logger
+	requests     *prometheus.CounterVec
+	slots        chan struct{}
+}
+
+// NewHandler returns a Handler and registers its metric.
+func NewHandler(reservations Reservations, log *slog.Logger, registry prometheus.Registerer) *Handler {
+	h := &Handler{
+		reservations: reservations,
+		log:          log,
+		requests: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "opengpuaas_openshift_ai_requests_total",
+			Help: "Writes of OpenShift AI workloads the helper was asked about, by outcome (patched, allowed, refused, failed) and, for a refusal, its reason. Failed: no answer was given, the admission policies decided.",
+		}, []string{"outcome", "reason"}),
+		slots: make(chan struct{}, maxAtOnce),
+	}
+	registry.MustRegister(h.requests)
+	// Every series from the start, so that a first refusal shows as an
+	// increase.
+	for _, outcome := range []string{outcomePatched, outcomeAllowed, outcomeFailed} {
+		h.requests.WithLabelValues(outcome, "")
+	}
+	for refusal := range words {
+		h.requests.WithLabelValues(outcomeRefused, string(refusal))
+	}
+	return h
+}
+
+// requestError is a request that gets no answer, with its HTTP status.
+type requestError struct {
+	status int
+	reason string
+}
+
+func (e *requestError) Error() string { return e.reason }
+
+func badRequest(reason string) error { return &requestError{http.StatusBadRequest, reason} }
+
+func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	response, err := h.serve(w, r)
+	if err != nil {
+		h.requests.WithLabelValues(outcomeFailed, "").Inc()
+		status, reason := http.StatusInternalServerError, "the GPU reservations cannot be read"
+		if e := (*requestError)(nil); errors.As(err, &e) {
+			status, reason = e.status, e.reason
+		}
+		h.log.ErrorContext(r.Context(), "no answer given, the admission policies decide", "status", status, "error", err)
+		http.Error(w, reason, status)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(admissionv1.AdmissionReview{
+		TypeMeta: metav1.TypeMeta{APIVersion: admissionv1.SchemeGroupVersion.String(), Kind: "AdmissionReview"},
+		Response: response,
+	}); err != nil {
+		h.log.WarnContext(r.Context(), "could not write the answer", "error", err)
+	}
+}
+
+func (h *Handler) serve(w http.ResponseWriter, r *http.Request) (*admissionv1.AdmissionResponse, error) {
+	if r.Method != http.MethodPost {
+		return nil, &requestError{http.StatusMethodNotAllowed, "only POST"}
+	}
+	select {
+	case h.slots <- struct{}{}:
+		defer func() { <-h.slots }()
+	case <-r.Context().Done():
+		return nil, &requestError{http.StatusServiceUnavailable, "too many requests at once"}
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
+	if err != nil {
+		if e := (*http.MaxBytesError)(nil); errors.As(err, &e) {
+			return nil, &requestError{http.StatusRequestEntityTooLarge, "the request is too large"}
+		}
+		return nil, badRequest("the request cannot be read")
+	}
+	var review admissionv1.AdmissionReview
+	// The decoder's error may quote the body: it is not kept.
+	if json.Unmarshal(body, &review) != nil || review.Request == nil {
+		return nil, badRequest("not an AdmissionReview request")
+	}
+	return h.answer(r.Context(), review.Request)
+}
+
+// answer decides one write. An error means no answer.
+func (h *Handler) answer(ctx context.Context, req *admissionv1.AdmissionRequest) (*admissionv1.AdmissionResponse, error) {
+	kind, ok := kinds[req.Resource]
+	if !ok || req.SubResource != "" || req.Kind != kind || req.Namespace == "" {
+		return nil, badRequest("not a resource of this webhook")
+	}
+	if req.Operation != admissionv1.Create && req.Operation != admissionv1.Update {
+		return h.allow(ctx, req, nil)
+	}
+	object, err := decode(req.Object.Raw, kind, req.Namespace)
+	if err != nil {
+		return nil, err
+	}
+	in := openshiftai.Request{Operation: req.Operation, Object: object}
+	if req.Operation == admissionv1.Update {
+		if in.OldObject, err = decode(req.OldObject.Raw, kind, req.Namespace); err != nil {
+			return nil, err
+		}
+	}
+	// Most writes need no reservation: a stop, an edit that keeps the claim,
+	// another profile. They pass also while the reservations cannot be read.
+	decision := openshiftai.Decide(in, nil)
+	if decision.Refusal == openshiftai.NoReservation {
+		reservations, err := h.reservations(ctx, req.Namespace)
+		if err != nil {
+			return nil, fmt.Errorf("list the reservations of namespace %s: %w", req.Namespace, err)
+		}
+		decision = openshiftai.Decide(in, reservations)
+	}
+	if decision.Refusal != "" {
+		h.record(ctx, req, outcomeRefused, string(decision.Refusal))
+		return &admissionv1.AdmissionResponse{UID: req.UID, Result: &metav1.Status{
+			Status: metav1.StatusFailure, Code: http.StatusForbidden, Reason: metav1.StatusReasonForbidden,
+			Message: words[decision.Refusal],
+		}}, nil
+	}
+	return h.allow(ctx, req, decision.Patch)
+}
+
+func (h *Handler) allow(ctx context.Context, req *admissionv1.AdmissionRequest, patch []openshiftai.PatchOp) (*admissionv1.AdmissionResponse, error) {
+	response := &admissionv1.AdmissionResponse{UID: req.UID, Allowed: true}
+	if len(patch) == 0 {
+		h.record(ctx, req, outcomeAllowed, "")
+		return response, nil
+	}
+	data, err := json.Marshal(patch)
+	if err != nil {
+		return nil, fmt.Errorf("encode the patch: %w", err)
+	}
+	response.Patch, response.PatchType = data, ptr.To(admissionv1.PatchTypeJSONPatch)
+	h.record(ctx, req, outcomePatched, "")
+	return response, nil
+}
+
+// record counts and logs a decision: who and what, never the object.
+func (h *Handler) record(ctx context.Context, req *admissionv1.AdmissionRequest, outcome, reason string) {
+	h.requests.WithLabelValues(outcome, reason).Inc()
+	h.log.InfoContext(ctx, "decided", "outcome", outcome, "reason", reason, "operation", req.Operation,
+		"kind", req.Kind.Kind, "namespace", req.Namespace, "name", req.Name, "dryRun", ptr.Deref(req.DryRun, false))
+}
+
+// decode reads an object of the request. Its namespace is the request's: the
+// decision compares the profile's namespace with it.
+func decode(raw []byte, kind metav1.GroupVersionKind, namespace string) (*unstructured.Unstructured, error) {
+	o := &unstructured.Unstructured{}
+	if json.Unmarshal(raw, &o.Object) != nil || o.Object == nil {
+		return nil, badRequest("the request has no object")
+	}
+	if gvk := o.GroupVersionKind(); gvk.Group != kind.Group || gvk.Version != kind.Version || gvk.Kind != kind.Kind {
+		return nil, badRequest("the object is of another kind than the request")
+	}
+	o.SetNamespace(namespace)
+	return o, nil
+}
