@@ -18,7 +18,7 @@ func TestGuideTopics(t *testing.T) {
 		slugs      []string
 	}{
 		{"/help", "alice", strings.Fields("getting-started reserve-a-gpu use-it-in-your-pod extend-or-renew release waiting-list quotas-and-costs idle-release faq-and-troubleshooting")},
-		{"/admin/guide", "root", strings.Fields("pools-and-sizes teams settings health-and-cards observe operations reference")},
+		{"/admin/guide", "root", strings.Fields("pools-and-sizes teams settings health-and-cards observe operations backup-and-restore reference")},
 	} {
 		folder := "user"
 		if tc.user == "root" {
