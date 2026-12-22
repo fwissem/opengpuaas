@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -1497,8 +1498,9 @@ func TestBilledHold(t *testing.T) {
 		{"setting off: a recovery changes nothing", []metav1.Condition{reserved, healthy}, nil, true, start, false},
 		{"paused", []metav1.Condition{reserved, sick}, at(paused), false, paused, true},
 		{"held again from the recovery", []metav1.Condition{reserved, healthy}, at(paused), true, recovered, true},
-		{"a pause of a past hold", []metav1.Condition{cond(v1alpha1.ConditionReserved, metav1.ConditionTrue,
-			v1alpha1.ReasonReserved, end), sick}, at(paused), true, end, false},
+		{"a pause dated before the start: the clock went back", []metav1.Condition{cond(v1alpha1.ConditionReserved, metav1.ConditionTrue,
+			v1alpha1.ReasonReserved, end), sick}, at(paused), false, paused, true},
+		{"a recovery dated before the pause", []metav1.Condition{reserved, healthy}, at(end), true, recovered, true},
 		{"a pause in the second of the start is not this hold's", []metav1.Condition{reserved, sick}, at(start), true, start, false},
 		{"released", []metav1.Condition{released, sick}, at(paused), false, end, false},
 	} {
@@ -1536,6 +1538,14 @@ func TestSetConditionAfterPause(t *testing.T) {
 	want := []v1alpha1.PendingClose{{Start: recovered, End: ended, Reason: string(v1alpha1.UsageCloseReleased)}}
 	if !equality.Semantic.DeepEqual(ga.Status.PendingCloses, want) || !ga.Status.HoldEndedAt.Equal(&ended) {
 		t.Errorf("held again: pendingCloses %+v, holdEndedAt %v; want %+v and %v", ga.Status.PendingCloses, ga.Status.HoldEndedAt, want, ended)
+	}
+	// The pause is the last hold's: the next one starts without it.
+	if ga.Status.BillingPausedAt == nil {
+		t.Error("the pause went with the end of its hold")
+	}
+	setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonReserved, "given again")
+	if held, _, afterPause := billedHold(ga); !held || afterPause || ga.Status.BillingPausedAt != nil {
+		t.Errorf("the next hold: held %v, after a pause %v, pausedAt %v", held, afterPause, ga.Status.BillingPausedAt)
 	}
 }
 
@@ -1610,6 +1620,13 @@ func TestBillingPendingClosesBound(t *testing.T) {
 	if err != nil || len(g.Status.PendingCloses) != v1alpha1.MaxPendingCloses {
 		t.Fatalf("pending closes %v %d, want %d", err, len(g.Status.PendingCloses), v1alpha1.MaxPendingCloses)
 	}
+	// The API server dates each one (decision 103): its claim, and its end
+	// once the record could not take it.
+	waitForAssignment(t, ga, "every ended hold dated by the API server", func(g *v1alpha1.GPUReservation) bool {
+		return !slices.ContainsFunc(g.Status.PendingCloses, func(p v1alpha1.PendingClose) bool {
+			return p.ClaimCreated == nil || p.StoredAt == nil || p.StoredAt.Before(p.ClaimCreated) || p.StoredAt.After(time.Now().Add(time.Second))
+		})
+	})
 	waitForEvent(t, ga, corev1.EventTypeWarning, eventBillingHoldNotRecorded)
 	faulty.failPuts.Store(false)
 	var rec billing.Record

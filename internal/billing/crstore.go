@@ -279,9 +279,12 @@ func (s *CRStore) toObject(r Record) *v1alpha1.GPUUsageRecord {
 	// a wrong clock alone the reports of the months the record was held in
 	// would not read it.
 	obj.Labels = map[string]string{LabelEndMonth: EndMonthOpen}
-	if n := len(r.Intervals); n > 0 {
+	if len(r.Intervals) > 0 {
 		start := r.Intervals[0].Start
-		dated := []time.Time{r.Written, r.Intervals[0].ClaimCreated}
+		dated := []time.Time{r.Written}
+		for _, iv := range r.Intervals {
+			dated = append(dated, iv.Start, iv.ClaimCreated)
+		}
 		for _, o := range r.Overruns {
 			dated = append(dated, o.PossibleEnd)
 		}
@@ -308,6 +311,9 @@ func toInterval(iv Interval) v1alpha1.UsageInterval {
 	}
 	if !iv.ClaimCreated.IsZero() {
 		out.ClaimCreated = &metav1.Time{Time: iv.ClaimCreated}
+	}
+	if !iv.HeldFrom.IsZero() {
+		out.HeldFrom = &metav1.Time{Time: iv.HeldFrom}
 	}
 	out.WrongEnd = iv.WrongEnd
 	if w := iv.Weights; w.PerGBHour != nil || w.PerCardHour != nil {
@@ -355,6 +361,9 @@ func toRecord(obj *v1alpha1.GPUUsageRecord) (Record, error) {
 		}
 		if in.ClaimCreated != nil {
 			iv.ClaimCreated = in.ClaimCreated.UTC()
+		}
+		if in.HeldFrom != nil {
+			iv.HeldFrom = in.HeldFrom.UTC()
 		}
 		iv.WrongEnd = in.WrongEnd
 		var errs []error
