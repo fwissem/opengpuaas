@@ -326,8 +326,9 @@ func (p *SizesPublisher) syncGPUPools(ctx context.Context, list []v1alpha1.GPUPo
 		err := p.writePricedStatus(ctx, obj, st)
 		// After the write only (a failed one is computed again), and only for
 		// a computed list: one kept as stored may be the cache's stale copy,
-		// which would reset what the webhook was told (M2 review).
-		if err == nil && computed {
+		// which would reset what the webhook was told (M2 review). A price that
+		// waits does not concern it: the status is written.
+		if (err == nil || errors.Is(err, errPricesWait)) && computed {
 			p.notifyMaintenance(obj, st.Maintenance)
 		}
 		errs = append(errs, err)
@@ -365,14 +366,14 @@ func (p *SizesPublisher) writePricedStatus(ctx context.Context, obj *v1alpha1.GP
 	if err != nil && !refused(err) && !equality.Semantic.DeepEqual(obj.Status.AppliedPricing, want.AppliedPricing) {
 		p.uncertain(obj.Name, obj.ResourceVersion)
 	}
-	if waits > 0 { // no event says when a failed read would work: the publisher tries again
-		err = errors.Join(err, fmt.Errorf("%w: pool %s, %d of them", errPricesWait, obj.Name, waits))
+	if err == nil && waits > 0 { // no event says when a failed read would work: the publisher tries again
+		return fmt.Errorf("%w: pool %s, %d of them", errPricesWait, obj.Name, waits)
 	}
 	return err
 }
 
-// errPricesWait is a pass that applied everything but prices whose currency is
-// not known.
+// errPricesWait is a status that was written, with everything but the prices
+// whose currency is not known.
 var errPricesWait = errors.New("new prices wait for the currency")
 
 // datingTime is the time a first sighting of a price, or of a discount, gets
