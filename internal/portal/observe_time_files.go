@@ -129,32 +129,27 @@ func daysCSV(shown []timePool, now time.Time) (columns []string, rows [][]csvCel
 		if p == nil {
 			p = &hourFigures{}
 		}
-		var byReason map[string][]int32
-		var waits [][]int32
-		var counted [overviewDays]bool
-		if h.Spec.Daily != nil {
-			byReason, waits, counted = demandDays(h.Spec.Daily, now)
-		}
+		demand := demandDays(h, now)
 		for d := range overviewDays {
 			idle, most, whyIdle, whyMost := p.days[d].percents()
 			row := []csvCell{csvText(shown[k].title), csvTime(first.Add(time.Duration(d)*day), ""),
 				csvReading([]int32{idle}, 0, 1, whyIdle), csvReading([]int32{most}, 0, 1, whyMost)}
-			if !counted[d] {
-				const why = "not counted yet"
+			if !demand.counted[d] {
+				const why = "not counted"
 				rows = append(rows, append(row, csvNoData(why), csvText(""), csvNoData(why), csvNoData(why)))
 				continue
 			}
 			var refused, reserved int64
 			reasons := map[string]int64{}
-			for reason, n := range byReason {
+			for reason, n := range demand.byReason {
 				reasons[reason] = int64(n[d])
 				refused += int64(n[d])
 			}
-			for _, n := range waits[d] {
+			for _, n := range demand.waits[d] {
 				reserved += int64(n)
 			}
 			wait := csvNoData("no request was reserved")
-			if m, ok := history.MedianWait(waits[d]); ok {
+			if m, ok := history.MedianWait(demand.waits[d]); ok {
 				wait = csvTenths(float64(seconds32(m)) / 60)
 			}
 			rows = append(rows, append(row, csvNumber(refused), csvText(reasonsText(reasons)), wait, csvNumber(reserved)))

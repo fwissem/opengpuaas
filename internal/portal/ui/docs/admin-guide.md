@@ -216,7 +216,7 @@ One MIG mode applies to the whole cluster: **Static** (the default) or **Dynamic
 On **Over time**, for each pool:
 
 1. **Capacity** and the **idle share**. A stacked area of the memory held, not found idle; held and idle; held, no data (nobody measured its use); unavailable (the free memory of unhealthy cards and cards in maintenance) and free, hour by hour. "Not found idle" is no proof of use: memory is found idle only after the idle threshold without activity. Beside it, the share of the held memory found idle per day, and a sentence for the last 24 hours. Where a part had no data, a dashed line adds that part, and the sentence gives an estimate with the part that was found idle. "–" is a day without a share, not 0 %. Source: the pool's history. The cards are on the **Pools and cards** page.
-2. **Demand**. The requests refused per day, by reason (the two most frequent by name, the others together), and the median wait from request to reserved per day. Source: the pool's daily counts. Its last 24 hours are on **Pools**.
+2. **Demand**. The requests refused per day, by reason (the two most frequent by name, the others together), and the median wait from request to reserved per day. A day of which the controller recorded no hour reads "not counted", not 0. Source: the pool's daily counts. Its last 24 hours are on **Pools**.
 3. **Top consumers**. The teams by the GB-hours they reserved in these 30 days, from the billing records.
 
 On **Usage and billing**, under the report:

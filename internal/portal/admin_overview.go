@@ -103,7 +103,7 @@ func drawPool(i int, name, title string, h *v1alpha1.GPUPoolHistory, unread bool
 		p.Refused, p.Wait = demandCharts(id, title, nil, now)
 	default:
 		p.Capacity, p.Idle, p.IdleToday = capacityCharts(id, title, h.Spec.Hourly, now)
-		p.Refused, p.Wait = demandCharts(id, title, h.Spec.Daily, now)
+		p.Refused, p.Wait = demandCharts(id, title, h, now)
 	}
 	return p
 }
@@ -369,59 +369,101 @@ func capacityCharts(id, title string, h *v1alpha1.PoolHourly, now time.Time) (ca
 }
 
 // demandCharts are the refusals per day by reason and the median wait per
-// day over the window, from a pool's daily counts d, nil when it has none.
-func demandCharts(id, title string, d *v1alpha1.PoolDaily, now time.Time) (refused, wait chartBlock) {
-	if d == nil {
+// day over the window, from a pool's history h, nil when it has none.
+func demandCharts(id, title string, h *v1alpha1.GPUPoolHistory, now time.Time) (refused, wait chartBlock) {
+	d := demandDays(h, now)
+	if !slices.Contains(d.counted[:], true) {
 		// Said once for the two charts.
 		return chartBlock{Empty: noHistory("The counts of a day are stored with the next hourly point, expected at", now)}, chartBlock{}
 	}
-	first, end := overviewWindow(now)
-	byReason, waits, _ := demandDays(d, now)
-	return refusalChart(id, title, byReason, first), waitChart(id, title, waits, first, end, now)
+	return refusalChart(id, title, d, now), waitChart(id, title, d, now)
 }
 
-// demandDays are the counts d of each day of the window: the refusals by
-// reason, the reserved by their wait, and whether the day was counted.
-func demandDays(d *v1alpha1.PoolDaily, now time.Time) (byReason map[string][]int32, waits [][]int32, counted [overviewDays]bool) {
-	first, end := overviewWindow(now)
-	// index is the window's day of slot i of n counts ending at d.End.
-	index := func(i, n int) (int, bool) {
-		t := d.End.UTC().Add(-time.Duration(n-1-i) * day)
-		k, ok := int(t.Sub(first)/day), !t.Before(first) && t.Before(end)
-		if ok {
-			counted[k] = true
+// poolDemand is the demand of a pool on each day of the window: the refusals
+// by reason, the reserved by their wait, and whether the day was counted.
+type poolDemand struct {
+	byReason map[string][]int32
+	waits    [][]int32
+	counted  [overviewDays]bool
+}
+
+// missing is how many days before today were not counted.
+func (d *poolDemand) missing() (n int) {
+	for _, ok := range d.counted[:overviewDays-1] {
+		if !ok {
+			n++
 		}
-		return k, ok
 	}
-	byReason = map[string][]int32{}
-	waits = make([][]int32, overviewDays)
-	for k := range waits {
-		waits[k] = make([]int32, len(v1alpha1.WaitBucketSeconds)+1)
+	return n
+}
+
+// span names the days a chart without a count speaks of.
+func (d *poolDemand) span() string {
+	if d.missing() == 0 {
+		return "the last 30 days"
+	}
+	n := 0
+	for _, ok := range d.counted {
+		if ok {
+			n++
+		}
+	}
+	return "the " + plural(n, "day") + " counted"
+}
+
+// demandDays reads the demand of h, nil for none. A day nobody asked in is not
+// stored, so the hours, stored by the same write, tell a quiet day from one
+// that was not counted: it has an hour recorded, or else a count.
+func demandDays(h *v1alpha1.GPUPoolHistory, now time.Time) *poolDemand {
+	out := &poolDemand{byReason: map[string][]int32{}, waits: make([][]int32, overviewDays)}
+	for k := range out.waits {
+		out.waits[k] = make([]int32, len(v1alpha1.WaitBucketSeconds)+1)
+	}
+	if h == nil {
+		return out
+	}
+	if hours := hourFiguresOf(h.Spec.Hourly, now); hours != nil {
+		for k, s := range hours.days {
+			out.counted[k] = s.counted > 0 || s.over
+		}
+	}
+	d := h.Spec.Daily
+	if d == nil {
+		return out
+	}
+	first, end := overviewWindow(now)
+	// add adds the count n of slot i of size, which ends at d.End, to a day.
+	add := func(to func(k int) *int32, i, size int, n int32) {
+		t := d.End.UTC().Add(-time.Duration(size-1-i) * day)
+		if n <= 0 || t.Before(first) || !t.Before(end) {
+			return
+		}
+		k := int(t.Sub(first) / day)
+		*to(k) += n
+		out.counted[k] = true
 	}
 	for _, r := range d.Refused {
-		if byReason[r.Reason] == nil {
-			byReason[r.Reason] = make([]int32, overviewDays)
+		if out.byReason[r.Reason] == nil {
+			out.byReason[r.Reason] = make([]int32, overviewDays)
 		}
 		for i, n := range r.Counts {
-			if k, ok := index(i, len(r.Counts)); ok {
-				byReason[r.Reason][k] += n
-			}
+			add(func(k int) *int32 { return &out.byReason[r.Reason][k] }, i, len(r.Counts), n)
 		}
 	}
-	for b, c := range d.Waits {
+	for b, c := range d.Waits[:min(len(d.Waits), len(v1alpha1.WaitBucketSeconds)+1)] {
 		for i, n := range c.Counts {
-			if k, ok := index(i, len(c.Counts)); ok && b < len(waits[k]) {
-				waits[k][b] += n
-			}
+			add(func(k int) *int32 { return &out.waits[k][b] }, i, len(c.Counts), n)
 		}
 	}
-	return byReason, waits, counted
+	return out
 }
 
 // refusalChart is the refusals per day as stacked bars: every reason when
 // there are namedReasons+1 at most, else the namedReasons most frequent and
-// the others together.
-func refusalChart(id, title string, byReason map[string][]int32, first time.Time) chartBlock {
+// the others together. A day not counted has no bar, and its row says so.
+func refusalChart(id, title string, d *poolDemand, now time.Time) chartBlock {
+	first, _ := overviewWindow(now)
+	byReason := d.byReason
 	total := func(v []int32) (n int64) {
 		for _, c := range v {
 			n += int64(c)
@@ -435,7 +477,7 @@ func refusalChart(id, title string, byReason map[string][]int32, first time.Time
 		}
 	}
 	if len(reasons) == 0 {
-		return chartBlock{Empty: "No request was refused in the last 30 days."}
+		return chartBlock{Empty: "No request was refused in " + d.span() + "."}
 	}
 	slices.SortFunc(reasons, func(a, b string) int {
 		return cmp.Or(cmp.Compare(total(byReason[b]), total(byReason[a])), cmp.Compare(a, b))
@@ -462,14 +504,29 @@ func refusalChart(id, title string, byReason map[string][]int32, first time.Time
 	for k := range overviewDays {
 		row := charts.GridRow{Head: localTime(first.Add(time.Duration(k) * day))}
 		sum := int32(0)
+		cell := func(n int32) {
+			text := "not counted"
+			if d.counted[k] {
+				text = strconv.Itoa(int(n))
+			}
+			row.Cells = append(row.Cells, text)
+		}
 		for _, b := range bands {
-			row.Cells = append(row.Cells, strconv.Itoa(int(b.Values[k])))
+			cell(b.Values[k])
 			sum += b.Values[k]
 		}
-		row.Cells = append(row.Cells, strconv.Itoa(int(sum)))
+		cell(sum)
 		grid.Rows = append(grid.Rows, row)
 	}
-	return chartBlock{
+	note := ""
+	switch n := d.missing(); n {
+	case 0:
+	case 1:
+		note = "1 of these days was not counted: it has no bar, which is not 0."
+	default:
+		note = strconv.Itoa(n) + " of these days were not counted: they have no bar, which is not 0."
+	}
+	return chartBlock{Note: note,
 		Chart: charts.Bars{ID: "refused-" + id, Caption: "Requests refused per day, by reason (UTC days)",
 			Title: "Requests refused per day in " + title + ", by reason", Unit: "requests", Start: first, Step: day, Bands: bands}.HTML(),
 		Table: grid.HTML(),
@@ -484,10 +541,15 @@ func seconds32(d time.Duration) int32 {
 
 // waitChart is the median wait from request to reserved per day, from the
 // day's wait buckets, interpolated inside its bucket.
-func waitChart(id, title string, waits [][]int32, first, end, now time.Time) chartBlock {
-	medians, reserved := noReadings(overviewDays), make([]int32, overviewDays)
+func waitChart(id, title string, d *poolDemand, now time.Time) chartBlock {
+	first, end := overviewWindow(now)
+	medians, reserved := noReadings(overviewDays), noReadings(overviewDays)
 	waited := false
-	for k, b := range waits {
+	for k, b := range d.waits {
+		if !d.counted[k] {
+			continue
+		}
+		reserved[k] = 0
 		for _, n := range b {
 			reserved[k] += n
 		}
@@ -496,7 +558,7 @@ func waitChart(id, title string, waits [][]int32, first, end, now time.Time) cha
 		}
 	}
 	if !waited {
-		return chartBlock{Empty: "No request was reserved in the last 30 days."}
+		return chartBlock{Empty: "No request was reserved in " + d.span() + "."}
 	}
 	return chartBlock{
 		Chart: charts.Line{ID: "wait-" + id, Caption: "Median wait before reserved, min, last 30 days (UTC days)",
@@ -505,7 +567,7 @@ func waitChart(id, title string, waits [][]int32, first, end, now time.Time) cha
 		Table: charts.Table{Label: "waits of " + title, Start: first, Step: day, From: first, To: end, Time: localTime, Columns: []charts.Column{
 			{Name: "Median wait", Unit: "min", Scale: 60, Values: medians},
 			{Name: "Reserved", Unit: "requests", Values: reserved},
-		}, Note: "The median is interpolated inside its bucket of the waiting-time histogram; – is a day without a request reserved."}.HTML(),
+		}, Note: "The median is interpolated inside its bucket of the waiting-time histogram; – is a day without a request reserved, and under Reserved a day that was not counted."}.HTML(),
 	}
 }
 

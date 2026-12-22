@@ -27,7 +27,7 @@
   {{if or .NoData .Unmeasured}}<p class="muted">{{.NoData}} {{.Unmeasured}}</p>{{end}}
   {{template "poolcapacity" .}}
   <h3>Demand</h3>
-  <p class="muted">Requests refused and the wait of those that got a GPU, of every team. The last 24 hours of a pool are on <a href="/admin/pools">Pools and cards</a>.</p>
+  <p class="muted">Requests refused and the wait of those that got a GPU, of every team. The last 24 hours of a pool are on <a href="/admin/pools">Pools and cards</a>.{{with .Refused.Note}} {{.}}{{end}}</p>
   <div class="chart-pair overview-charts">{{template "overviewchart" .Refused}}{{template "overviewchart" .Wait}}</div>
   {{.Refused.Table}}{{.Wait.Table}}
   <h3>Top consumers</h3>

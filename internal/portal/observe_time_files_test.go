@@ -43,7 +43,7 @@ func TestObserveTimeFiles(t *testing.T) {
 		"requests_refused": "8", "refused_by_reason": "OverQuota 4, PoolNotOpen 2, BelowLevel 1, TooManyCards 1", "median_wait_minutes": "0.8", "requests_reserved": "4"})
 	wantCells(t, "the second day", days[1], map[string]string{"requests_refused": "4", "median_wait_minutes": "", "requests_reserved": "0", "no_data_reason": "median_wait_minutes: no request was reserved"})
 	wantCells(t, "today", days[29], map[string]string{"found_idle_percent": "", "requests_refused": "", "requests_reserved": ""})
-	containsAll(t, "today", days[29]["no_data_reason"], "found_idle_percent: no hour recorded", "requests_refused: not counted yet")
+	containsAll(t, "today", days[29]["no_data_reason"], "found_idle_percent: no hour recorded", "requests_refused: not counted;")
 
 	teams := observeFile(t, s, timeFiles+"teams.csv")
 	if len(teams) != 3 {
@@ -102,6 +102,56 @@ func TestObserveTimeFilesSayWhy(t *testing.T) {
 	}
 	if got := observeFile(t, s, timeFiles+"teams.csv"); len(got) != 1 || got[0]["pool"] != billingUnreadText {
 		t.Errorf("the teams of unread records: %v", got)
+	}
+}
+
+// TestDemandOfADayNotCounted: a day of which no hour was recorded is not
+// counted, never 0, on the page and in its file; one the history recorded and
+// that nobody asked in is 0, also after the last count and with no count ever.
+func TestDemandOfADayNotCounted(t *testing.T) {
+	t.Parallel()
+	s := timeServer(t)
+	now := s.clk.Now() // 20 January, 00:00
+	waits := make([]v1alpha1.PoolDayCounts, len(v1alpha1.WaitBucketSeconds)+1)
+	for b := range waits {
+		waits[b].Counts = []int32{0, 0}
+	}
+	waits[5].Counts[0] = 3
+	hist := &s.kube.poolHistories["pool-a"].Spec
+	hist.Hourly = poolHours(now, 72, 81920, 40960, 0)
+	hist.Daily = &v1alpha1.PoolDaily{End: metav1.NewTime(now.Add(-2 * day)), Waits: waits,
+		Refused: []v1alpha1.PoolReasonDays{{Reason: v1alpha1.ReasonOverQuota, Counts: []int32{1, 0}}}}
+	const none = "not counted"
+	const note = "26 of these days were not counted: they have no bar, which is not 0."
+	page := func() string { return section(t, observe(t, s, routeObserveTime), "pool-0") }
+	first := page()
+	containsAll(t, "the page", first, note)
+	rows := tableRows(t, first, "Requests refused per UTC day")
+	for i, want := range map[int]string{26: none + "|" + none, 27: "1|1", 28: "0|0", 29: "0|0", 30: none + "|" + none} {
+		if got := strings.Join(rows[i][1:], "|"); got != want {
+			t.Errorf("refusals, row %d: %s, want %s", i, got, want)
+		}
+	}
+	var reserved []string
+	for _, r := range tableRows(t, first, "Median wait, min")[1:] {
+		reserved = append(reserved, r[3])
+	}
+	if got := strings.Join(reserved, " "); got != "– 3 0 –" {
+		t.Errorf("reserved %q, want – before the history, 3, 0 and – today", got)
+	}
+	days := observeFile(t, s, timeFiles+"days.csv?pool=pool-a")
+	wantCells(t, "before the history", days[25], map[string]string{"requests_refused": "", "requests_reserved": ""})
+	wantCells(t, "a quiet day", days[28], map[string]string{"requests_refused": "0", "requests_reserved": "0"})
+
+	hist.Daily = nil
+	first = page()
+	containsAll(t, "never asked", first, "No request was refused in the 3 days counted.", "No request was reserved in the 3 days counted.")
+	if strings.Contains(first, "The counts of a day are stored") {
+		t.Error("a pool nobody asked is said to have no history")
+	}
+	hist.Hourly, hist.Daily = poolHours(now, 720, 81920, 40960, 0), poolDaily(now)
+	if strings.Contains(page(), "not counted: they") {
+		t.Error("a full history is said to lack days")
 	}
 }
 
