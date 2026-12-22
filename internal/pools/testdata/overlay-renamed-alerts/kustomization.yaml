@@ -1,0 +1,13 @@
+# Test fixture: the example overlay with the alerts, in another namespace, with
+# the example's own alerts-namespace.yaml. Read by internal/portal's
+# TestStoppedAlerts. It covers the alerts only: a real rename needs the other
+# patches of the example overlay too.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: gpu-app
+resources:
+  - ../../../../deploy/overlays/example
+components:
+  - ../../../../deploy/components/alerts
+replacements:
+  - path: ../../../../deploy/overlays/example/alerts-namespace.yaml

@@ -422,7 +422,7 @@ The pages, in the Administration group of the side menu (the bell in the top bar
 
 ## Metrics
 
-The platform Prometheus (`prometheus-k8s` in `openshift-monitoring`) scrapes both components every 30 seconds; the metrics are in the console under Observe, Metrics. How it is wired is in [Scraping and access](#scraping-and-access) below. Every metric carries its meaning in its `# HELP` line on `/metrics`. The alerts named below (label fence missing, history writes failed, sign-out list full, oldest waiting reservation, card unhealthy) ship as one `PrometheusRule`, the optional component `deploy/components/alerts`: include it from your overlay, and patch a threshold there (its `kustomization.yaml` shows how). The operator does not install it.
+The platform Prometheus (`prometheus-k8s` in `openshift-monitoring`) scrapes both components every 30 seconds; the metrics are in the console under Observe, Metrics. How it is wired is in [Scraping and access](#scraping-and-access) below. Every metric carries its meaning in its `# HELP` line on `/metrics`. The alerts named below (among them label fence missing, history writes failed, sign-out list full, oldest waiting reservation, card unhealthy, and [the controller, the portal or the login stopped](#when-the-controller-the-portal-or-the-login-stops)) ship as two `PrometheusRule`s, the optional component `deploy/components/alerts`: include it from your overlay, and patch a threshold there (its `kustomization.yaml` shows how). The operator does not install it.
 
 The controller serves `/metrics` over HTTPS on `--metrics-bind-address` (`:8443`; the Service `opengpuaas-controller-metrics`). Besides the standard controller-runtime and Go metrics, all of the controller's own:
 
@@ -558,23 +558,36 @@ oc whoami -t | sed 's/^/Authorization: Bearer /' |
     https://opengpuaas-portal-metrics.opengpuaas.svc:8444/metrics
 ```
 
-### When the controller or the portal stops
+### When the controller, the portal or the login stops
 
-The optional alerts component (`deploy/components/alerts`) fires a critical alert when nothing has answered the scrape for 5 minutes: the process is stopped, scaled to 0, crash looping, never started, or refuses the scrape. A crash loop that still answers for a while after each restart takes longer, 10 minutes or more. A rollout, a leader change and an uninstall do not fire it.
+The optional alerts component (`deploy/components/alerts`) has one critical alert for each:
 
 - **`OpenGPUaaSControllerDown`.** New reservations wait, and releases, renewals and expiry are not carried out. Running pods keep their GPU.
 - **`OpenGPUaaSPortalDown`.** Users cannot open the portal. Reservations and running pods are not affected.
+- **`OpenGPUaaSLoginDown`.** Users cannot sign in: the login proxy, the only way into the portal, has no ready pod. Reservations and running pods are not affected.
 
-What to do first, with `portal` instead of `controller` for the portal:
+What to do first, here for the controller (for the portal write `portal`, for the login `proxy`):
 
 ```sh
 oc -n opengpuaas get pods -l app.kubernetes.io/component=controller
 oc -n opengpuaas logs deployment/opengpuaas-controller --previous
 ```
 
-No pod: check the Deployment's replicas and events. A pod that restarts: the second command shows why it stopped. A pod that is ready: monitoring cannot read it; see Observe, Targets in the console and [Scraping and access](#scraping-and-access).
+No pod: check the Deployment's replicas and events. A pod that restarts: the second command shows why it stopped. A pod of the controller or the portal that is ready: monitoring cannot read it; see Observe, Targets in the console and [Scraping and access](#scraping-and-access).
 
-These alerts need a working monitoring stack. If Prometheus or Alertmanager itself is stopped, no alert arrives; watch the monitoring stack with the cluster's own alerts. Without the alerts component, or while nothing scrapes the application, use the commands above. If you remove the ServiceMonitors, remove the component's PrometheusRule too, or both alerts fire.
+When they fire and clear:
+
+- They fire after 5 minutes without an answer: stopped, scaled to 0, never started, or a refused scrape. A shorter interruption, such as a normal rollout or a leader change, does not fire them. A longer one does, planned or not: a slow rollout, a node that is down, an uninstall that takes over 5 minutes.
+- A crash loop that answers for a while after each restart fires later, 10 minutes or more, and may clear and return. If the process runs for several minutes between two crashes, the alert may not fire at all.
+- After the repair they clear within about a minute when a new pod answers, and within about 5 minutes when the same pod recovered. The login alert takes up to 5 minutes in both cases.
+
+What they do not see:
+
+- A stopped monitoring stack. If Prometheus or Alertmanager is down, no alert arrives; watch the monitoring stack with the cluster's own alerts.
+- An application without the alerts component, or a cluster where monitoring does not evaluate its rules. Use the commands above.
+- A deleted Deployment of the login proxy. Its alert counts ready pods with the platform's kube-state-metrics and is silent without them.
+
+If you remove the ServiceMonitors, remove the component's two PrometheusRules too, or the controller and portal alerts fire. If the application namespace is renamed, include `alerts-namespace.yaml` of the example overlay, or all three alerts are wrong.
 
 ## Events and log lines
 

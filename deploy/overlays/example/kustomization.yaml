@@ -26,6 +26,9 @@ images:
 # images: (Kustomize applies a kustomization's images: before its
 # replacements, and the base's own transformations before both).
 replacements:
+  # Namespace rename with the alerts component: without this line the alerts on
+  # a stopped controller, portal and login proxy fire although all is well.
+  # - path: alerts-namespace.yaml
   - source:
       kind: Deployment
       name: opengpuaas-controller
