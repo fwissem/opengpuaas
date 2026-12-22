@@ -144,6 +144,15 @@ func (r *Reconciler) uninstall(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (ct
 			notReady(cr, ReasonBillingRecordsExist, msg)
 			return ctrl.Result{RequeueAfter: waitAssignment}, nil
 		}
+		left, err := r.foreignWebhook(ctx, ns)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if left != "" {
+			setCondition(cr, ConditionDeleting, false, ReasonWebhookLeft, left)
+			notReady(cr, ReasonWebhookLeft, left)
+			return ctrl.Result{RequeueAfter: waitAssignment}, nil
+		}
 	}
 
 	// 1. The webhook configuration, then the policy bindings and the

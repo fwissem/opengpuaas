@@ -1,9 +1,11 @@
 package billing
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,6 +15,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -118,6 +121,190 @@ func TestCRStoreListSkipsUnreadable(t *testing.T) {
 	}
 }
 
+// labelled is a reader that holds objects and, as the API server, returns
+// those whose labels the selector of the list matches, all in one page. read
+// is what the last List returned.
+type labelled struct {
+	client.Reader
+	items []v1alpha1.GPUUsageRecord
+	read  []string
+}
+
+func (l *labelled) List(_ context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	var o client.ListOptions
+	o.ApplyOptions(opts)
+	out := list.(*v1alpha1.GPUUsageRecordList)
+	l.read = nil
+	for i := range l.items {
+		if o.LabelSelector.Matches(labels.Set(l.items[i].Labels)) {
+			out.Items = append(out.Items, l.items[i])
+			l.read = append(l.read, l.items[i].Name)
+		}
+	}
+	return nil
+}
+
+// monthStart is the first instant of a month of 2026.
+func monthStart(m time.Month) time.Time { return time.Date(2026, m, 1, 0, 0, 0, 0, time.UTC) }
+
+// labelledStore is a CRStore, at the clock of t0 (December 2026), whose
+// reader holds rs as the store writes them.
+func labelledStore(rs []Record) (*CRStore, *labelled) {
+	reader := &labelled{}
+	s := &CRStore{Reader: reader, Namespace: "opengpuaas", Now: func() time.Time { return t0 }}
+	for _, r := range rs {
+		r.Version = "1"
+		reader.items = append(reader.items, *s.toObject(r))
+	}
+	return s, reader
+}
+
+// TestCRStoreListReadsNoLaterRecord: the list of a month asks the API server
+// for no record that ended before the month or started after it, and returns
+// every record with an interval in the month, the edges included. A record
+// without the start label is still read: q decides.
+func TestCRStoreListReadsNoLaterRecord(t *testing.T) {
+	sep, oct, nov, dec := monthStart(time.September), monthStart(time.October), monthStart(time.November), monthStart(time.December)
+	notEnded := func(uid string, start, end time.Time) Record {
+		return closedRecord(uid, "ns-a", gi, 0, redAttrs(), start, end)
+	}
+	ended := func(uid string, start, end time.Time) Record {
+		r := notEnded(uid, start, end)
+		r.EndReason = v1alpha1.UsageEndDeleted
+		return r
+	}
+	s, reader := labelledStore([]Record{
+		ended("a-before", sep, sep.Add(time.Hour)),
+		ended("b-ends-at-the-start", sep, oct),
+		ended("c-ends-a-second-in", sep, oct.Add(time.Second)),
+		ended("d-inside", oct.Add(time.Hour), oct.Add(2*time.Hour)),
+		ended("e-whole-month", oct, nov),
+		ended("f-starts-in-the-last-second", nov.Add(-time.Second), nov.Add(time.Hour)),
+		ended("g-around", sep, dec.Add(time.Hour)),
+		notEnded("h-open-since-before", sep, time.Time{}),
+		notEnded("i-open-since-the-month", oct.Add(time.Hour), time.Time{}),
+		notEnded("j-closed-not-ended", oct, oct.Add(time.Hour)),
+		ended("k-starts-at-the-end", nov, nov.Add(time.Hour)),
+		notEnded("l-open-since-later", nov.Add(time.Hour), time.Time{}),
+		notEnded("m-open-since-this-month", dec.Add(time.Hour), time.Time{}),
+		ended("n-this-month", dec, dec.Add(time.Hour)),
+		ended("o-no-start-label", oct, oct.Add(time.Hour)),
+		ended("p-no-start-label-later", dec, dec.Add(time.Hour)),
+	})
+	for i := range reader.items {
+		if o := &reader.items[i]; o.Name == "o-no-start-label" || o.Name == "p-no-start-label-later" {
+			delete(o.Labels, LabelStartMonth)
+		}
+	}
+	for _, tc := range []struct {
+		name          string
+		month         Month
+		want, readToo []string
+	}{
+		{
+			name: "an old month", month: MonthOf(oct),
+			want: []string{"c-ends-a-second-in", "d-inside", "e-whole-month", "f-starts-in-the-last-second", "g-around",
+				"h-open-since-before", "i-open-since-the-month", "j-closed-not-ended", "o-no-start-label"},
+			// Ended at the month's first instant; no start label to tell it is later.
+			readToo: []string{"b-ends-at-the-start", "p-no-start-label-later"},
+		},
+		{
+			name: "the current month", month: MonthOf(dec),
+			want: []string{"g-around", "h-open-since-before", "i-open-since-the-month", "l-open-since-later",
+				"m-open-since-this-month", "n-this-month", "p-no-start-label-later"},
+			readToo: []string{"j-closed-not-ended"}, // not ended: open for the store
+		},
+		{
+			// The caller's clock may be ahead of the store's at a month's turn.
+			name: "a month to come", month: MonthOf(dec.AddDate(0, 1, 0)),
+			want:    []string{"h-open-since-before", "i-open-since-the-month", "l-open-since-later", "m-open-since-this-month"},
+			readToo: []string{"j-closed-not-ended"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := s.List(context.Background(), Query{Month: &tc.month})
+			if err != nil || !slices.Equal(uids(got), tc.want) {
+				t.Errorf("List = %v, %v; want %v", uids(got), err, tc.want)
+			}
+			read := slices.Sorted(slices.Values(reader.read))
+			if want := slices.Sorted(slices.Values(slices.Concat(tc.want, tc.readToo))); !slices.Equal(read, want) {
+				t.Errorf("read from the API server %v, want %v", read, want)
+			}
+		})
+	}
+}
+
+// TestCRStoreMonthFilesAreComplete: for random records and every month of a
+// year, the CSV, the JSON and the totals of the store's list are those of
+// every record: the selectors leave out nothing that is billed.
+func TestCRStoreMonthFilesAreComplete(t *testing.T) {
+	const seed = 20261222
+	rnd := rand.New(rand.NewPCG(seed, seed)) //nolint:gosec // G404: test data, the seed is in the failure
+	first := monthStart(time.January)
+	span := int64(t0.Sub(first) / time.Second)
+	// An instant from January to t0; one in four at the turn of a month.
+	instant := func() time.Time {
+		at := first.Add(time.Duration(rnd.Int64N(span)) * time.Second)
+		if rnd.IntN(4) == 0 {
+			at = MonthOf(at).Start().Add(time.Duration(rnd.IntN(3)-1) * time.Second)
+		}
+		return at
+	}
+	w := Weight(123_456)
+	all := make([]Record, 0, 2000)
+	for i := range cap(all) {
+		at := instant()
+		r := closedRecord(fmt.Sprintf("r-%04d", i), fmt.Sprintf("ns-%d", i%7), int64(1+i%3)*10*gi, int32(i%2), redAttrs(), at, at)
+		r.Intervals = nil
+		for n := 1 + rnd.IntN(4); n > 0 && !at.After(t0); n-- {
+			a := redAttrs()
+			a.Team = fmt.Sprintf("team-%d", rnd.IntN(5))
+			if rnd.IntN(3) > 0 {
+				a.Weights = Weights{PerGBHour: &w, From: at}
+			}
+			// Held for up to 60 days, then a gap of up to 20.
+			end := at.Add(time.Duration(1+rnd.IntN(60*86400)) * time.Second)
+			r.Intervals = append(r.Intervals, Interval{Attrs: a, Start: at, End: end, CloseReason: v1alpha1.UsageCloseReleased})
+			at = end.Add(time.Duration(rnd.IntN(20*86400)) * time.Second)
+		}
+		switch last := &r.Intervals[len(r.Intervals)-1]; {
+		case last.End.After(t0) || rnd.IntN(10) == 0:
+			last.End, last.CloseReason = time.Time{}, "" // open
+		case rnd.IntN(10) > 0:
+			r.EndReason = v1alpha1.UsageEndDeleted // else closed, not ended
+		}
+		all = append(all, r)
+	}
+	s, reader := labelledStore(all)
+	files := func(rs []Record, m Month) string {
+		var b bytes.Buffer
+		e := Export{Month: m, GeneratedAt: t0, WithOrganisation: true}
+		rows, lines := Rows(rs, m, t0), Figures(rs, m, t0, nil)
+		if err := errors.Join(e.WriteCSV(&b, rows), e.WriteJSON(&b, rows), e.WriteLinesCSV(&b, lines), e.WriteLinesJSON(&b, lines)); err != nil {
+			t.Fatal(err)
+		}
+		return b.String()
+	}
+	for m := MonthOf(first); !m.Start().After(t0); m = MonthOf(m.End()) {
+		got, err := s.List(context.Background(), Query{Month: &m})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) == 0 || files(got, m) != files(all, m) {
+			t.Errorf("%s: the files of the %d listed records are not those of all %d (seed %d)", m, len(got), len(all), seed)
+		}
+		later := 0
+		for _, r := range all {
+			if !r.Intervals[0].Start.Before(m.End()) {
+				later++
+			}
+		}
+		if read := len(reader.read); read > len(all)-later {
+			t.Errorf("%s: %d records read, though %d of all %d start later", m, read, later, len(all))
+		}
+	}
+}
+
 func uids(rs []Record) []string {
 	var out []string
 	for _, r := range rs {
@@ -187,13 +374,24 @@ func TestCRStoreListSelectsAndPages(t *testing.T) {
 			t.Fatalf("put %s: %v", r.UID, err)
 		}
 	}
-	nov2026, dec2026 := MonthOf(nov), MonthOf(t0)
+	// A record without the start label is still found: NotIn matches an
+	// absent label on the API server.
+	var unlabelled v1alpha1.GPUUsageRecord
+	if err := c.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: "c-closed"}, &unlabelled); err != nil {
+		t.Fatal(err)
+	}
+	delete(unlabelled.Labels, LabelStartMonth)
+	if err := c.Update(ctx, &unlabelled); err != nil {
+		t.Fatal(err)
+	}
+	oct2026, nov2026, dec2026 := MonthOf(oct), MonthOf(nov), MonthOf(t0)
 	for _, tc := range []struct {
 		name string
 		q    Query
 		want []string
 	}{
 		{"every record", Query{}, []string{"a-oct", "b-nov", "c-closed", "d-lifetime", "e-dec"}},
+		{"october", Query{Month: &oct2026}, []string{"a-oct", "c-closed", "d-lifetime"}},
 		{"november", Query{Month: &nov2026}, []string{"b-nov", "d-lifetime"}},
 		{"december", Query{Month: &dec2026}, []string{"d-lifetime", "e-dec"}},
 		{"not ended", Query{NotEnded: true}, []string{"c-closed", "d-lifetime"}},

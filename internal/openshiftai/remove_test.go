@@ -22,6 +22,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/hwprofile"
+	"github.com/fwissem/opengpuaas/internal/openshiftai"
 )
 
 // TestScriptsRemoveOnlyOurs runs what install.sh and uninstall.sh share to
@@ -185,6 +186,32 @@ func TestScriptsRemoveOnlyOurs(t *testing.T) {
 	}
 	if out := remove("opengpuaas"); !strings.Contains(out, "is not installed") {
 		t.Errorf("with nothing left:\n%s", out)
+	}
+
+	// The option off, then another profile: nobody is left to take the claim
+	// out, so the workbench keeps the GPU until its reservation ends, as
+	// docs/install.md says; with the option on, the change frees it
+	// (TestLifeOfAWorkbench).
+	wb := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "kubeflow.org/v1", "kind": "Notebook",
+		"spec": map[string]any{"template": map[string]any{"spec": map[string]any{
+			"resourceClaims": []any{map[string]any{"name": openshiftai.EntryName, "resourceClaimName": "gpur-x"}},
+			"containers":     []any{map[string]any{"name": "wb", "resources": map[string]any{"claims": []any{map[string]any{"name": openshiftai.EntryName}}}}},
+		}}},
+	}}
+	wb.SetNamespace("ready")
+	wb.SetName("wb")
+	wb.SetAnnotations(map[string]string{openshiftai.ProfileNameAnnotation: "gpur-x"})
+	if err := kube.Create(ctx, wb); err != nil {
+		t.Fatal(err)
+	}
+	wb.SetAnnotations(map[string]string{openshiftai.ProfileNameAnnotation: "default-profile"})
+	if err := kube.Update(ctx, wb); err != nil {
+		t.Fatalf("another profile once the option is off: %v", err)
+	}
+	claims, _, _ := unstructured.NestedSlice(wb.Object, "spec", "template", "spec", "resourceClaims")
+	if len(claims) != 1 {
+		t.Errorf("the workbench's claims %v, want its reservation's: if something frees it now, correct docs/install.md", claims)
 	}
 }
 

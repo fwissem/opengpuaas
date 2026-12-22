@@ -113,9 +113,10 @@ type fakeKube struct {
 	historyInFlight    int
 	historyMaxInFlight int
 	// poolHistories are the pool histories by name; poolHistoryGets the
-	// names of their Gets, in order.
+	// names of their Gets, in order; poolHistoryErr fails them.
 	poolHistories   map[string]*v1alpha1.GPUPoolHistory
 	poolHistoryGets []string
+	poolHistoryErr  error
 	// nodeLabels are the nodes a list of node metadata returns, by name.
 	nodeLabels map[string]map[string]string
 	// nodes are the whole nodes a list of nodes returns, in pages of o.Limit.
@@ -291,6 +292,9 @@ func (k *fakeKube) Get(_ context.Context, key client.ObjectKey, obj client.Objec
 		}
 	case *v1alpha1.GPUPoolHistory:
 		k.poolHistoryGets = append(k.poolHistoryGets, key.Name)
+		if k.poolHistoryErr != nil {
+			return k.poolHistoryErr
+		}
 		h, ok := k.poolHistories[key.Name]
 		if !ok || key.Namespace != "" {
 			return apierrors.NewNotFound(schema.GroupResource{Group: v1alpha1.GroupVersion.Group, Resource: "gpupoolhistories"}, key.Name)

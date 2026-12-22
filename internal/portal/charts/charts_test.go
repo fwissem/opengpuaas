@@ -52,7 +52,7 @@ var knownClasses = map[string]bool{
 	"ahead": true, "sparkline": true, "spark": true,
 	"chart-table": true, "table": true, "table-compact": true, "num": true, "muted": true,
 	// The administrator charts (decision 38, pull request (c)).
-	"area-held": true, "area-idle": true, "area-free": true, "area-unavailable": true,
+	"area-held": true, "area-idle": true, "area-free": true, "area-unavailable": true, "area-unmeasured": true, "key-unmeasured": true,
 	"key-held": true, "key-idle": true, "key-free": true, "key-unavailable": true,
 	"series-1": true, "series-2": true, "series-3": true, "key-series-1": true, "key-series-2": true, "key-series-3": true,
 	"line-2": true, "line-3": true, "key-line-2": true, "key-line-3": true,
