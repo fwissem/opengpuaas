@@ -970,7 +970,7 @@ func pricedPool(prices ...v1alpha1.AppliedPriceWeight) func(*v1alpha1.GPUPool) e
 func TestBillingWritesAtTheLivePrices(t *testing.T) {
 	ctx := testCtx(t)
 	base := time.Now().UTC().Truncate(time.Second)
-	at := func(d time.Duration) time.Time { return base.Add(d) }
+	at := base.Add
 	applied := func(gb string, from time.Time) v1alpha1.AppliedPriceWeight {
 		return v1alpha1.AppliedPriceWeight{PriceWeight: v1alpha1.PriceWeight{From: metav1.NewTime(from), CostPerGBHour: gb}, EffectiveFrom: metav1.NewTime(from)}
 	}
