@@ -298,9 +298,9 @@ type outsideNode struct {
 	// GPUs is what the node has, "" when neither the driver nor the node's
 	// labels say it.
 	GPUs, Model string
-	// Counted tells that the cards of a node coming back are published again,
-	// and so in the figures.
-	Counted bool
+	// Counted tells that cards of a node coming back are published again and in
+	// the figures of the page; LeftOut that the filters leave all of them out.
+	Counted, LeftOut bool
 	// Left are the reservations still on it.
 	Left  []string
 	teams []string
@@ -466,7 +466,6 @@ func (s *Server) outsideNodes(ctx context.Context, inv *InventoryView) (out []ou
 		}
 		r.Outside = strings.TrimPrefix(r.Outside, r.Phase+" - ") // the chip says the phase
 		n := outsideNode{nodeRow: r, Model: cmp.Or(seen[r.Name], labels[r.Name][labelGPUProduct])}
-		n.Counted = r.Managed && r.Cards > 0
 		count := r.outsideCards + r.Cards // one or the other: a node is outside or not
 		if count == 0 {
 			count, _ = strconv.Atoi(labels[r.Name][labelGPUCount]) // 0 when it is not a number: not known
@@ -651,6 +650,11 @@ func (s *Server) observed(w http.ResponseWriter, r *http.Request, action string)
 		}
 	}
 	p.Matching = len(chosen)
+	for i := range p.Outside {
+		n := &p.Outside[i]
+		n.Counted = slices.ContainsFunc(chosen, func(c fleetCard) bool { return c.node == n.Name })
+		n.LeftOut = n.Managed && n.Cards > 0 && !n.Counted
+	}
 	return p, f, chosen, true
 }
 

@@ -117,6 +117,19 @@ func TestObserveNodeComingBack(t *testing.T) {
 	if strings.Contains(out, "not known") || strings.Contains(out, "not measured outside") {
 		t.Error("a node whose cards are counted reads as not known")
 	}
+	// The team chosen holds only a device of the node that is published no
+	// more: the node is on its line, and none of its cards is in the figures.
+	s = observeServer(t)
+	published(s, "pool-b", &v1alpha1.UnmanagedNodeStatus{Node: "node-b", Phase: v1alpha1.NodePhaseReturning})
+	s.invr.assignments = append(s.invr.assignments,
+		observedHold("team-z", "gone", "pool-b", "node-b", "gpu-9", "80Gi", s.clk.Now(), metav1.ConditionFalse))
+	page := s.do(http.MethodGet, "/admin/observe?team=team-z", "root").Body.String()
+	wantTiles(t, page, map[string]string{"Reserved": "0"})
+	out = section(t, page, "outside")
+	containsAll(t, "the node, its cards filtered out", out, "node-b", "1 GPU", "not in the figures: the filters leave its cards out")
+	if strings.Contains(out, "counted in the figures above") {
+		t.Error("cards the filters leave out are said to be counted")
+	}
 }
 
 // TestObserveWords: the smaller cases of the words beside the numbers.
