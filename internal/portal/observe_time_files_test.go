@@ -114,13 +114,13 @@ func TestDemandOfADayNotCounted(t *testing.T) {
 	now := s.clk.Now() // 20 January, 00:00
 	waits := make([]v1alpha1.PoolDayCounts, len(v1alpha1.WaitBucketSeconds)+1)
 	for b := range waits {
-		waits[b].Counts = []int32{0, 0}
+		waits[b].Counts = []int32{0, 0, 0} // 16 January is stored as 0, without an hour
 	}
-	waits[5].Counts[0] = 3
+	waits[5].Counts[1] = 3
 	hist := &s.kube.poolHistories["pool-a"].Spec
 	hist.Hourly = poolHours(now, 72, 81920, 40960, 0)
 	hist.Daily = &v1alpha1.PoolDaily{End: metav1.NewTime(now.Add(-2 * day)), Waits: waits,
-		Refused: []v1alpha1.PoolReasonDays{{Reason: v1alpha1.ReasonOverQuota, Counts: []int32{1, 0}}}}
+		Refused: []v1alpha1.PoolReasonDays{{Reason: v1alpha1.ReasonOverQuota, Counts: []int32{0, 1, 0}}}}
 	const none = "not counted"
 	const note = "26 of these days were not counted: they have no bar, which is not 0."
 	page := func() string { return section(t, observe(t, s, routeObserveTime), "pool-0") }
