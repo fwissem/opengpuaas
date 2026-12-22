@@ -124,19 +124,13 @@ oa_withdraw() {
   done
 }
 
-# oa_remove NAMESPACE: delete what an install of the option left, for an
-# overlay without it and for an uninstall. Only what is there, carries the
-# product's labels, is not the operator's, and serves this namespace; the
-# rest is named and left in place, so a cluster that never had the option
-# loses nothing. It stops before the first deletion when an object that
-# serves this namespace is not ours to delete. The hardware profiles first
-# (oa_withdraw), then four steps, each only once the one before is done: the
-# webhook configuration, the bindings of the rights, those of the policies,
-# the rest, so that no policy asks for what no helper does and no right
-# outlives the policy that narrows it. The labels are read once, just before;
-# the deletion is by name.
-oa_remove() {
-  oa_ns="$1"
+# oa_find NAMESPACE: what oa_remove may delete, into oa_ours: only what is
+# there, carries the product's labels, is not the operator's, and serves this
+# namespace; the rest is named and left in place, so a cluster that never had
+# the option loses nothing. It fails when an object that serves this namespace
+# is not ours to delete: install.sh asks before its first write.
+oa_find() {
+  oa_ns="$1" oa_ours=""
   oa_look "$oa_ns" || return 1
   [ -n "$oa_live" ] || { echo "The OpenShift AI option is not installed."; return 0; }
   oa_other="$(printf '%s\n' "$oa_live" | awk -F'|' -v ns="$oa_ns" '$2 == "opengpuaas" && $5 != "" && $5 != "<no value>" && $5 != ns {print $5; exit}')"
@@ -144,7 +138,7 @@ oa_remove() {
     echo "WARNING: the OpenShift AI option on this cluster serves the namespace $oa_other, not $oa_ns: left in place" >&2
     return 0
   fi
-  oa_ours="" oa_stop=0
+  oa_stop=0
   while IFS='|' read -r oa_o oa_part oa_component oa_manager oa_serves; do
     printf '%s\n' "$oa_objects" | grep -qxF "$oa_o" || continue
     if [ "$oa_manager" = opengpuaas-operator ]; then
@@ -161,9 +155,21 @@ oa_remove() {
   done <<EOO
 $oa_live
 EOO
-  # Left in place, these would go on calling, or granting rights to, what is
-  # removed below.
+  # Left in place, these would go on calling, or granting rights to, what
+  # oa_remove deletes.
   [ "$oa_stop" -eq 0 ] || { echo "nothing of the OpenShift AI option was removed" >&2; return 1; }
+}
+
+# oa_remove NAMESPACE: delete what an install of the option left (oa_find),
+# for an overlay without it and for an uninstall; nothing when one of the
+# objects is not ours to delete. The hardware profiles first (oa_withdraw),
+# then four steps, each only once the one before is done: the webhook
+# configuration, the bindings of the rights, those of the policies, the rest,
+# so that no policy asks for what no helper does and no right outlives the
+# policy that narrows it. The labels are read once, just before; the deletion
+# is by name.
+oa_remove() {
+  oa_find "$1" || return 1
   # Without its right the controller offers no profile (a removal that stopped
   # half way has withdrawn them).
   case " $oa_ours " in *" $oa_right "*)
