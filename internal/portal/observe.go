@@ -590,11 +590,19 @@ type observePage struct {
 	Matching, From, To int
 	Rows               []cardRow
 	Previous, Next     string
+	// File is the address of these rows as a file.
+	File string
 	// Card is the card of its own page.
 	Card *cardDetail
 	// Problems is the list of the Problems page.
 	Problems *problemsPage
 }
+
+// ModelsFile, OutsideFile and ProblemsFile are the addresses of those tables
+// as files, with the filters of this page.
+func (p *observePage) ModelsFile() string   { return p.Form.address(routeObserveModelsCSV, 1) }
+func (p *observePage) OutsideFile() string  { return p.Form.address(routeObserveOutsideCSV, 1) }
+func (p *observePage) ProblemsFile() string { return p.Form.address(routeObserveProblemsCSV, 1) }
 
 // observeTab is a page of Observe in the row of links under the title.
 type observeTab struct {

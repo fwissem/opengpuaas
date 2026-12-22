@@ -40,6 +40,8 @@ type problemsPage struct {
 	Total int
 	// Missing says what the list may lack, a sentence each.
 	Missing []string
+	// list is what Rows are made from, for the file.
+	list problemList
 }
 
 // problemRow is a problem with the address of its card, "" without one.
@@ -112,7 +114,7 @@ func (s *Server) problems(ctx context.Context, f *fleet, cards []fleetCard, filt
 	}
 
 	list := buildProblems(in)
-	p.Total = list.Total
+	p.list, p.Total = list, list.Total
 	paths := make(map[[2]string]string, len(f.cards))
 	for i := range f.cards {
 		c := &f.cards[i]

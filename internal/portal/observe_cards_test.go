@@ -295,6 +295,8 @@ func TestObserveLoadBounded(t *testing.T) {
 		{"/admin/observe/cards?team=load-team-400", 2, 1, 1, 128},
 		{card, 3, 1, 1, 64},           // a whole card: its own history only
 		{problemsPath, 7, 1, 64, 256}, // the nodes and four kinds of events besides
+		{"/admin/observe/cards.csv", 2, 1, 64, 64},
+		{"/admin/observe/problems.csv", 7, 1, 64, 64},
 	} {
 		lists0, gets0 := s.kube.apiCalls()
 		histories0 := len(s.kube.historyGets)
@@ -324,7 +326,8 @@ func TestObserveLoadBounded(t *testing.T) {
 func TestObserveRefusedToOthers(t *testing.T) {
 	t.Parallel()
 	s := observeServer(t)
-	paths := []string{"/admin/observe", "/admin/observe/cards", cardPath(t, s, "pool-a", 0), problemsPath}
+	paths := []string{"/admin/observe", "/admin/observe/cards", cardPath(t, s, "pool-a", 0), problemsPath,
+		"/admin/observe/cards.csv", "/admin/observe/problems.csv", cardPath(t, s, "pool-a", 0) + "/slices.csv"}
 	lists0, gets0 := s.kube.apiCalls()
 	for _, p := range paths {
 		for _, user := range []string{"alice", "mallory"} {

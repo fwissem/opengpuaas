@@ -10,7 +10,7 @@
 {{template "observefilters" .Form}}
 <div class="observe-tiles">{{template "tiles" .Tiles}}</div>
 <section class="card" id="models">
-  <div class="card-title"><h2>Cards by model</h2></div>
+  <div class="card-title"><h2>Cards by model</h2>{{if .Models}}{{template "csvlink" .ModelsFile}}{{end}}</div>
   {{if .Models}}
   <div class="table-scroll">
   <table class="table table-compact observe-cards">

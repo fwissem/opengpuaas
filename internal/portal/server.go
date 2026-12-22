@@ -252,6 +252,13 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		routeObserveCards:    s.handleObserveCardsPage,
 		routeObserveCard:     s.handleObserveCardPage,
 		routeObserveProblems: s.handleObserveProblemsPage,
+		// Their tables as CSV files (observe_files.go).
+		routeObserveModelsCSV:   s.handleObserveFile(observeTableModels),
+		routeObserveOutsideCSV:  s.handleObserveFile(observeTableOutside),
+		routeObserveCardsCSV:    s.handleObserveFile(observeTableCards),
+		routeObserveProblemsCSV: s.handleObserveFile(observeTableProblems),
+		routeObserveSlicesCSV:   s.handleObserveFile(observeTableSlices),
+		routeObserveEventsCSV:   s.handleObserveFile(observeTableEvents),
 		// The billing report and its files (decision 16), read only; each
 		// handler checks who may read whose figures (billing.go).
 		routeBilling:                  s.handleBillingPage,

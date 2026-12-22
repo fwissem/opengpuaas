@@ -132,7 +132,7 @@ func (s *Server) sendObserveCSV(w http.ResponseWriter, r *http.Request, id auth.
 		s.refuseInternal(w, r)
 		return
 	}
-	s.log.Info("admin CSV download", "admin", id.User, "table", string(table), "rows", len(rows),
+	s.log.Info("admin CSV download", "admin", id.User, "table", string(table), "path", cleanText(r.URL.Path, maxFilterChars), "rows", len(rows),
 		"filterNode", cleanText(f.Node, maxFilterChars), "filterModel", cleanText(f.Model, maxFilterChars),
 		"filterPool", cleanText(f.Pool, maxFilterChars), "filterTeam", cleanText(f.Team, maxFilterChars))
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
