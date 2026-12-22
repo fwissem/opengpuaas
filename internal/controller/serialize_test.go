@@ -410,15 +410,24 @@ func queueOnPoolB(t *testing.T, names ...string) []*v1alpha1.GPUReservation {
 // claim prefers card 1, the card with the least remaining capacity: it saw
 // the first's placement.
 func TestQueueSecondWaitsForFirst(t *testing.T) {
+	// The suite's two-second cap can expire before the next publication.
+	// Exercise normal placement here. TestQueueTimeout covers cap expiry.
+	q := testReconciler.queues
+	previous := q.timeoutNs.Swap(int64(DefaultSerializeTimeout))
+	t.Cleanup(func() { q.timeoutNs.Store(previous) })
 	gas := queueOnPoolB(t, "q-1-first", "q-2-second")
 	first, second := gas[0], gas[1]
 	if card := waitClaimed(t, first); card != testCardB {
 		t.Fatalf("first claim prefers %q, want %q on an empty pool", card, testCardB)
 	}
 	waitQueued(t, second, first, 1)
-	if n := queueLengthValue(t, testPoolB); n != 1 {
-		t.Errorf("%s{pool=%s} = %v, want 1", metricQueueLength, testPoolB, n)
-	}
+	// The publisher can still be reporting a snapshot from before the
+	// second assignment queued. Wait for the gauge before placing the first.
+	eventually(t, waitTimeout, "queue length 1", func(context.Context) (bool, string) {
+		n, present := queueMetricSeries(t, testPoolB)
+		return present && n == 1, fmt.Sprintf("%v (present %t)", n, present)
+	})
+	waitQueued(t, second, first, 1)
 
 	reserveThrough(t, first, "gpu-1-partition-0", SubRequestAny)
 	if card := waitClaimed(t, second); card != testCardB1 {
@@ -428,8 +437,8 @@ func TestQueueSecondWaitsForFirst(t *testing.T) {
 		t.Errorf("%d Queued events, want exactly one", n)
 	}
 	eventually(t, waitTimeout, "queue length 0", func(context.Context) (bool, string) {
-		n := queueLengthValue(t, testPoolB)
-		return n == 0, fmt.Sprint(n)
+		n, present := queueMetricSeries(t, testPoolB)
+		return present && n == 0, fmt.Sprintf("%v (present %t)", n, present)
 	})
 }
 
@@ -853,5 +862,105 @@ func TestTakeTurnQueuedMessageVisibility(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+type queueSnapshotReader struct {
+	poolListFailing
+	reservations       []v1alpha1.GPUReservation
+	afterSnapshot      func()
+	reservationListErr error
+}
+
+func (r *queueSnapshotReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	reservations, ok := list.(*v1alpha1.GPUReservationList)
+	if !ok {
+		return r.poolListFailing.List(ctx, list, opts...)
+	}
+	if r.reservationListErr != nil {
+		return r.reservationListErr
+	}
+	reservations.Items = make([]v1alpha1.GPUReservation, len(r.reservations))
+	for i := range r.reservations {
+		r.reservations[i].DeepCopyInto(&reservations.Items[i])
+	}
+	if after := r.afterSnapshot; after != nil {
+		r.afterSnapshot = nil
+		after()
+	}
+	return nil
+}
+
+// serial: writes the registered metrics.
+func TestQueuePublisherCountsPersistedQueue(t *testing.T) {
+	const pool = "queue-snapshot.example.com"
+	t.Cleanup(func() {
+		queueLength.DeleteLabelValues(pool)
+		forgetPool(pool)
+	})
+	first := queueAssignment("first", pool, 0, v1alpha1.PhasePending, v1alpha1.ReasonWaitingForAllocation)
+	second := queueAssignment("second", pool, 1, v1alpha1.PhasePending, "")
+	reader := &queueSnapshotReader{
+		poolListFailing: poolListFailing{class: &resourcev1.DeviceClass{ObjectMeta: metav1.ObjectMeta{Name: pool}}},
+		reservations:    []v1alpha1.GPUReservation{first, second},
+	}
+	p := NewSizesPublisher(nil, nil, Config{Pools: []string{pool}})
+	p.reader = reader
+	p.armGrace = func(time.Duration, func()) func() { return func() {} }
+	p.newPoolsDefault = func(context.Context) (bool, bool) { return false, false }
+	r := &GPUReservationReconciler{
+		queues:   newPoolQueues(true, 0),
+		recorder: record.NewFakeRecorder(4),
+	}
+	ctx := context.Background()
+	if err := p.publish(ctx); err != nil {
+		t.Fatalf("initial publish: %v", err)
+	}
+	if n := queueLengthValue(t, pool); n != 0 {
+		t.Fatalf("initial queue length = %v, want 0", n)
+	}
+	reader.afterSnapshot = func() {
+		// The publisher already copied the old reservation list. A gate turn
+		// sees the first waiting for allocation and queues the second.
+		q := r.queues.pool(pool)
+		q.mu.Lock()
+		defer q.mu.Unlock()
+		if delay := r.takeTurn(ctx, &second, pool, queueView{InFlight: []*v1alpha1.GPUReservation{&first}}); delay <= 0 {
+			t.Fatal("second reservation should wait for the first")
+		}
+		if reservedReason(&second) != v1alpha1.ReasonQueued {
+			t.Fatal("second reservation did not enter the queue")
+		}
+		if n := queueLengthValue(t, pool); n != 0 {
+			t.Errorf("gate changed queue length before publication = %v, want 0", n)
+		}
+		reader.reservations[1] = second
+	}
+	if err := p.publish(ctx); err != nil {
+		t.Fatalf("overlapping publish: %v", err)
+	}
+	if n := queueLengthValue(t, pool); n != 0 {
+		t.Errorf("queue length after old snapshot = %v, want 0", n)
+	}
+	if err := p.publish(ctx); err != nil {
+		t.Fatalf("fresh publish: %v", err)
+	}
+	if n := queueLengthValue(t, pool); n != 1 {
+		t.Errorf("queue length after fresh publication = %v, want 1", n)
+	}
+	reader.reservationListErr = context.DeadlineExceeded
+	if err := p.publish(ctx); err == nil {
+		t.Error("failed reservation list must request retry")
+	}
+	if n := queueLengthValue(t, pool); n != 1 {
+		t.Errorf("queue length after failed reservation list = %v, want 1 kept", n)
+	}
+	reader.reservationListErr = nil
+	reader.reservations = reader.reservations[:1]
+	if err := p.publish(ctx); err != nil {
+		t.Fatalf("publish after queue disappears: %v", err)
+	}
+	if n := queueLengthValue(t, pool); n != 0 {
+		t.Errorf("queue length after queue disappears = %v, want 0", n)
 	}
 }

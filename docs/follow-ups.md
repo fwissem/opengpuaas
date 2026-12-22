@@ -8,6 +8,10 @@ Known gaps and improvements recorded for after release 0.1.0, and, in the last s
 
 Source: the independent release audit of 29 Nov 2026 (Medium and Low findings) and the release checks of the same day. The unit tests of `internal/auth`, `internal/portal`, `internal/inventory`, `internal/placement` and `internal/metricsauth` now run in parallel; tests that share a server or a package counter stay serial, each with a `// serial:` comment, and the envtest suites stay serial on their one API server.
 
+## Queue metric check, 21 Dec 2026
+
+- **Queue length after a reservation starts waiting** [Medium, fixed, owner decision: no] The gate and publisher independently wrote the queue metric, so an older snapshot could overwrite a newer count. The publisher now derives the gauge from cached reservation status and refreshes on queue membership, pool and deletion changes. A failed list preserves the previous gauge and is retried. Recommendation: Keep both existing queue-count checks bounded by the test timeout.
+
 ## Audit of 29 Nov 2026, first list
 
 
