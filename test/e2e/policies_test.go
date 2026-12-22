@@ -80,9 +80,9 @@ func userClient(t *testing.T) client.Client {
 	return clientAs(t, testUser)
 }
 
-// clientAs acts as user through impersonation by the kubeconfig user, as
-// oc --as does.
-func clientAs(t *testing.T, user string) client.Client {
+// clientAs acts as user, in groups, through impersonation by the kubeconfig
+// user, as oc --as --as-group does.
+func clientAs(t *testing.T, user string, groups ...string) client.Client {
 	t.Helper()
 	rules := clientcmd.NewDefaultClientConfigLoadingRules()
 	cfg, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, &clientcmd.ConfigOverrides{}).ClientConfig()
@@ -90,7 +90,7 @@ func clientAs(t *testing.T, user string) client.Client {
 		t.Fatalf("load kubeconfig: %v", err)
 	}
 	cfg.Timeout = 30 * time.Second
-	cfg.Impersonate = rest.ImpersonationConfig{UserName: user}
+	cfg.Impersonate = rest.ImpersonationConfig{UserName: user, Groups: groups}
 	c, err := client.New(cfg, client.Options{Scheme: k8sClient.Scheme()})
 	if err != nil {
 		t.Fatalf("build client for %s: %v", user, err)

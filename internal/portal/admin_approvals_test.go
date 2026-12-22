@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"regexp"
 	"strings"
 	"sync"
@@ -806,12 +807,30 @@ func TestAdminDecisionsRefuseAnEmptyRequester(t *testing.T) {
 		"/admin/approvals/team-b/anon/approve": req, "/admin/approvals/team-b/anon/refuse": req,
 		"/admin/assignments/team-b/plain/lifetime": timed,
 	} {
-		if rec := s.adminPost(t, p, "root", decisionForm(ga, formReason, "a reason"), true); rec.Code != http.StatusForbidden {
-			t.Errorf("POST %s: %d, want 403", p, rec.Code)
+		if rec := s.adminPost(t, p, "root", decisionForm(ga, formReason, "a reason"), true); rec.Code != http.StatusForbidden ||
+			!strings.Contains(rec.Body.String(), "or with spec.requester set to the user name of who creates it") {
+			t.Errorf("POST %s: %d, want 403 with the way forward", p, rec.Code)
 		}
 	}
 	if len(s.kube.writes) != 0 {
 		t.Errorf("written: %v", s.kube.writes)
+	}
+}
+
+// TestOwnRequestWordsAreThePolicys: an administrator reads the same sentence
+// on the portal and with oc, where gpureservation-static-policy (rule f3)
+// refuses a decision on his own request or on one that names no requester.
+func TestOwnRequestWordsAreThePolicys(t *testing.T) {
+	t.Parallel()
+	policy, err := os.ReadFile("../../deploy/base/policies/gpureservation-static-policy.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, requester := range []string{"", "root"} {
+		text := ownText(&v1alpha1.GPUReservation{Spec: v1alpha1.GPUReservationSpec{Requester: requester}})
+		if !strings.Contains(string(policy), `"`+text+`"`) {
+			t.Errorf("the policy does not say %q", text)
+		}
 	}
 }
 

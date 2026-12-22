@@ -2569,16 +2569,18 @@ func createWithFinalizer(t *testing.T, c client.Client, ga *v1alpha1.GPUReservat
 	})
 }
 
-// The refusals of the approval fence of gpureservation-policy (f, f2).
+// The refusals of the approval fence of gpureservation-static-policy (f, f2, f3).
 const (
 	approvalFenceDenial = "only an administrator approves or refuses a Lifetime request, through the portal"
 	approverDenial      = "spec.approval.by must be your own user name"
+	ownRequestDenial    = "You requested this reservation. Another administrator must decide."
+	noRequesterDenial   = "This reservation names no requester, so it may be your own request."
 )
 
-// TestPolicyApprovalFence: only the portal (on update) and cluster
-// administrators (on create and update, naming themselves) set spec.approval;
-// the user may request and withdraw a Lifetime before a decision; the CRD
-// keeps the decision final, the kind frozen after it and approval off Timed.
+// TestPolicyApprovalFence: only the portal and cluster administrators (naming
+// themselves) set spec.approval, on update; the user may request and withdraw
+// a Lifetime before a decision; the CRD keeps the decision final, the kind
+// frozen after it and approval off Timed.
 func TestPolicyApprovalFence(t *testing.T) {
 	ctx := testCtx(t)
 	alice := clientAs(t, aliceIdentity)
@@ -2596,10 +2598,10 @@ func TestPolicyApprovalFence(t *testing.T) {
 	}
 	dry := client.DryRunAll
 
-	// CREATE: a cluster administrator only, naming himself.
+	// CREATE: nobody, since who creates the reservation requests it.
 	wantDenied(t, "alice creates an approved Lifetime", alice.Create(ctx, lifetime("c1", approval("alice")), dry), approvalFenceDenial)
 	wantDenied(t, "the portal creates an approved Lifetime", portal.Create(ctx, lifetime("c2", approval("admin")), dry), approvalFenceDenial)
-	wantAllowed(t, "a cluster administrator creates an approved Lifetime", admin.Create(ctx, lifetime("c3", approval(adminUser)), dry))
+	wantDenied(t, "a cluster administrator creates an approved Lifetime", admin.Create(ctx, lifetime("c3", approval(adminUser)), dry), ownRequestDenial)
 	wantDenied(t, "a cluster administrator names another approver", admin.Create(ctx, lifetime("c4", approval("someone")), dry), approverDenial)
 	approvedTimed := plainAssignment(ns, "c5", time.Hour)
 	approvedTimed.Spec.Approval = approval(adminUser)
@@ -2607,6 +2609,7 @@ func TestPolicyApprovalFence(t *testing.T) {
 
 	// UPDATE of a request: alice may withdraw and request again, not decide.
 	ga := lifetime("req", nil)
+	ga.Spec.Requester = "alice"
 	createWithFinalizer(t, alice, ga)
 	wantAllowed(t, "alice withdraws the request", updateAs(ctx, alice, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Kind = v1alpha1.KindTimed }))
 	wantAllowed(t, "alice requests Lifetime again", updateAs(ctx, alice, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Kind = v1alpha1.KindLifetime }))
@@ -2623,6 +2626,137 @@ func TestPolicyApprovalFence(t *testing.T) {
 		Decision: v1alpha1.DecisionRefused, By: adminUser, Reason: "changed my mind"}), dry), "an approval decision is final")
 	wantDenied(t, "alice changes the kind after the decision", updateAs(ctx, alice, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Kind = v1alpha1.KindTimed }, dry),
 		"the kind cannot change after an administrator decided")
+}
+
+// TestPolicyNobodyDecidesHisOwnRequest: rule (f3). Whoever requested a
+// reservation neither approves nor refuses it, as a person, as the account of
+// a Git tool or through the portal, and a reservation that names no requester
+// is decided by nobody. Another administrator decides; everything else on
+// such a reservation stays as it was.
+func TestPolicyNobodyDecidesHisOwnRequest(t *testing.T) {
+	ctx := testCtx(t)
+	alice, portal := clientAs(t, aliceIdentity), clientAs(t, portalIdentity)
+	const boss, other, gitTool = "envtest-boss", "envtest-other-admin", "system:serviceaccount:gitops:tool"
+	masters := func(user string) client.Client {
+		return clientAs(t, rest.ImpersonationConfig{UserName: user, Groups: []string{"system:masters"}})
+	}
+	admins := map[string]client.Client{boss: masters(boss), other: masters(other), gitTool: masters(gitTool)}
+	ns := policyNamespace(t, true, nil)
+	dry := client.DryRunAll
+	approve := func(by string) *v1alpha1.Approval {
+		return &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: by}
+	}
+	refuse := func(by string) *v1alpha1.Approval {
+		return &v1alpha1.Approval{Decision: v1alpha1.DecisionRefused, By: by, Reason: "no"}
+	}
+	// decide writes a and the kind it needs: on a Timed reservation this is
+	// the portal's Make Lifetime.
+	decide := func(a *v1alpha1.Approval) func(*v1alpha1.GPUReservation) {
+		return func(g *v1alpha1.GPUReservation) { g.Spec.Kind, g.Spec.Approval = v1alpha1.KindLifetime, a }
+	}
+	create := func(c client.Client, name, requester string, kind v1alpha1.ReservationKind) *v1alpha1.GPUReservation {
+		ga := plainAssignment(ns, name, time.Hour)
+		ga.Spec.Kind, ga.Spec.Requester = kind, requester
+		createWithFinalizer(t, c, ga)
+		return ga
+	}
+
+	for _, kind := range []v1alpha1.ReservationKind{v1alpha1.KindLifetime, v1alpha1.KindTimed} {
+		suffix := "-" + strings.ToLower(string(kind))
+		for _, tc := range []struct {
+			name, creator, requester, want string
+		}{
+			{"boss", boss, boss, ownRequestDenial},
+			{"boss-nameless", boss, "", noRequesterDenial},
+			{"git", gitTool, gitTool, ownRequestDenial},
+			{"git-nameless", gitTool, "", noRequesterDenial},
+		} {
+			ga := create(admins[tc.creator], tc.name+suffix, tc.requester, kind)
+			for _, a := range []*v1alpha1.Approval{approve(tc.creator), refuse(tc.creator)} {
+				what := fmt.Sprintf("%s, %s by its creator", ga.Name, a.Decision)
+				wantDenied(t, what, updateAs(ctx, admins[tc.creator], ga, decide(a), dry), tc.want)
+				wantDenied(t, what+" through the portal", updateAs(ctx, portal, ga, decide(a), dry), tc.want)
+			}
+			// Another administrator decides a named request only.
+			for _, a := range []*v1alpha1.Approval{approve(other), refuse(other)} {
+				what := fmt.Sprintf("%s, %s by another administrator", ga.Name, a.Decision)
+				direct := updateAs(ctx, admins[other], ga, decide(a), dry)
+				byPortal := updateAs(ctx, portal, ga, decide(a), dry)
+				if tc.requester == "" {
+					wantDenied(t, what, direct, noRequesterDenial)
+					wantDenied(t, what+" through the portal", byPortal, noRequesterDenial)
+					continue
+				}
+				wantAllowed(t, what, direct)
+				wantAllowed(t, what+" through the portal", byPortal)
+			}
+		}
+	}
+
+	// The requester cannot be moved out of the way, before or with the decision.
+	own := plainAssignment(ns, "boss-lifetime", time.Hour)
+	nameless := plainAssignment(ns, "boss-nameless-lifetime", time.Hour)
+	for what, ga := range map[string]*v1alpha1.GPUReservation{"his own": own, "a nameless": nameless} {
+		for _, requester := range []string{"alice", ""} {
+			if ga == nameless && requester == "" {
+				continue
+			}
+			wantDenied(t, fmt.Sprintf("the requester of %s request set to %q with the approval", what, requester),
+				updateAs(ctx, admins[boss], ga, func(g *v1alpha1.GPUReservation) {
+					g.Spec.Requester, g.Spec.Approval = requester, approve(boss)
+				}, dry), "spec.requester cannot be changed")
+		}
+	}
+	for requester, want := range map[string]string{"": ownRequestDenial, boss: ownRequestDenial, "alice": "spec.requester must be your own user name"} {
+		ga := plainAssignment(ns, "decided-at-once", time.Hour)
+		ga.Spec.Kind, ga.Spec.Requester, ga.Spec.Approval = v1alpha1.KindLifetime, requester, approve(boss)
+		wantDenied(t, fmt.Sprintf("created approved with the requester %q", requester), admins[boss].Create(ctx, ga, dry), want)
+	}
+
+	// A user's nameless request is made, changed and withdrawn as before.
+	req := create(alice, "alice-nameless", "", v1alpha1.KindLifetime)
+	wantAllowed(t, "a nameless request shortened", updateAs(ctx, alice, req, func(g *v1alpha1.GPUReservation) { g.Spec.Duration.Duration = 30 * time.Minute }))
+	wantAllowed(t, "a nameless request withdrawn", updateAs(ctx, alice, req, func(g *v1alpha1.GPUReservation) { g.Spec.Kind = v1alpha1.KindTimed }))
+	wantReleasable(t, alice, req)
+}
+
+// TestPolicyOwnDecisionTakenBefore: rule (f3) judges a decision when it is
+// written. A reservation its own requester approved before the rule was there
+// keeps its decision, is renewed, shortened and released.
+func TestPolicyOwnDecisionTakenBefore(t *testing.T) {
+	ctx := testCtx(t)
+	alice := clientAs(t, aliceIdentity)
+	ns := policyNamespace(t, true, nil)
+	label := func(value string) {
+		t.Helper()
+		var obj corev1.Namespace
+		if err := adminClient.Get(ctx, client.ObjectKey{Name: ns}, &obj); err != nil {
+			t.Fatal(err)
+		}
+		obj.Labels[policyTestLabel] = value
+		if err := adminClient.Update(ctx, &obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	decided := func(name string) *v1alpha1.GPUReservation {
+		ga := plainAssignment(ns, name, time.Hour)
+		ga.Spec.Kind, ga.Spec.Approval = v1alpha1.KindLifetime, &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: "alice"}
+		return ga
+	}
+	label("off")
+	ga := decided("before")
+	eventually(t, waitTimeout, "created without the policies", func(ctx context.Context) (bool, string) {
+		err := alice.Create(ctx, ga)
+		return err == nil, fmt.Sprint(err)
+	})
+	label("true")
+	eventually(t, waitTimeout, "the policies back", func(ctx context.Context) (bool, string) {
+		err := alice.Create(ctx, decided("after"), client.DryRunAll)
+		return apierrors.IsForbidden(err), fmt.Sprint(err)
+	})
+	wantAllowed(t, "renewed", updateAs(ctx, alice, ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration.Duration = 2 * time.Hour }))
+	wantAllowed(t, "metadata changed", updateAs(ctx, alice, ga, func(g *v1alpha1.GPUReservation) { g.Labels = map[string]string{"a": "b"} }))
+	wantReleasable(t, alice, ga)
 }
 
 func TestPolicyGPUReservationUpdate(t *testing.T) {
@@ -2706,7 +2840,7 @@ func TestPolicyNoLevel(t *testing.T) {
 	ga := plainAssignment(ns, "level-removed", time.Hour)
 	createWithFinalizer(t, alice, ga)
 	lifetime := plainAssignment(ns, "lifetime-request", time.Hour)
-	lifetime.Spec.Kind = v1alpha1.KindLifetime
+	lifetime.Spec.Kind, lifetime.Spec.Requester = v1alpha1.KindLifetime, "alice"
 	createWithFinalizer(t, alice, lifetime)
 	setLevel(t, ns, "")
 	eventually(t, waitTimeout, "extension refused after the level went", func(ctx context.Context) (bool, string) {

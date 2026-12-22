@@ -5420,6 +5420,14 @@ spec:
     messageExpression: '"spec.approval.by must be your own user name (" + request.userInfo.username
       + ")"'
     reason: Forbidden
+  - expression: '!variables.approvalChanged || !has(object.spec.approval) || (!variables.isCreate
+      && variables.requester != "" && variables.requester != object.spec.approval.by)'
+    message: You requested this reservation. Another administrator must decide.
+    messageExpression: '!variables.isCreate && variables.requester == "" ? "This reservation
+      names no requester, so it may be your own request. Make it again in the portal,
+      or with spec.requester set to the user name of who creates it, then an administrator
+      decides." : "You requested this reservation. Another administrator must decide."'
+    reason: Forbidden
   - expression: '!variables.reclaimSet || (!variables.isCreate && variables.isPortal)
       || variables.isClusterAdmin'
     message: the annotation opengpuaas.io/reclaim is set by an administrator through
