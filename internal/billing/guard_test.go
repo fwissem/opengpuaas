@@ -452,6 +452,105 @@ func TestGuardEndBeforeStart(t *testing.T) {
 	marked(c, "less than a second", false)
 }
 
+// TestGuardKnowsHoldsWithoutTheirDates: which hold is meant comes from its
+// start and its claim, when a clock that changed swapped the dates of two.
+func TestGuardKnowsHoldsWithoutTheirDates(t *testing.T) {
+	const h = time.Hour
+	at := t0.Add
+	look := func(o Observation) Observation {
+		o.Now, o.Attrs, o.AttrsKnown, o.Tariff = at(20*h), redAttrs(), true, &Tariff{}
+		return o
+	}
+	ended := func(claim, start, end time.Duration) Hold {
+		return Hold{Start: at(start), End: at(end), Reason: v1alpha1.UsageCloseAllocationLost, ClaimCreated: at(claim)}
+	}
+	open := func(claim, start time.Duration) Record {
+		r, _ := next(t, newRecord(), look(Observation{Holding: true, HeldSince: at(start), ClaimCreated: at(claim)}))
+		return r
+	}
+	spans := func(what string, r Record, want ...time.Duration) {
+		t.Helper()
+		var got []time.Duration
+		for _, iv := range r.Intervals {
+			got = append(got, iv.Start.Sub(t0))
+			if !iv.Open() {
+				got = append(got, iv.End.Sub(t0))
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: %v, want %v", what, got, want)
+		}
+	}
+
+	// The first of two holds never recorded was dated 3 hours ahead: it
+	// starts and ends within the second.
+	r, _ := next(t, newRecord(), look(Observation{HeldSince: at(6 * h), PendingCloses: []Hold{ended(2*h, 90*time.Minute+h, 6*h), ended(0, 3*h, 5*h)}}))
+	spans("by claim", r, 3*h, 5*h, 150*time.Minute, 6*h)
+	// Two stretches of one claim, the open one dated after the next.
+	r, _ = next(t, open(0, 3*h), look(Observation{HeldSince: at(6 * h), PendingCloses: []Hold{ended(0, h, 2*h), ended(0, 3*h, 5*h)}}))
+	spans("the open one first", r, 3*h, 5*h, h, 2*h)
+	// An ended stretch the record missed does not close the one going on.
+	r, changed := next(t, open(0, 3*h), look(Observation{Holding: true, HeldSince: at(3 * h), ClaimCreated: t0, PendingCloses: []Hold{ended(0, h, 2*h)}}))
+	if spans("the hold goes on", r, 3*h); changed {
+		t.Error("the hold goes on: written")
+	}
+	// A hold of a newer claim is a new one, though dated before; the end of the
+	// last one lies after its start, so that one's hours are missing.
+	r, _ = next(t, r, look(Observation{Holding: true, HeldSince: at(h), ClaimCreated: at(5 * h), HoldEndedAt: at(4 * h)}))
+	if spans("the next hold, dated before", r, 3*h, 3*h, h); !r.Intervals[0].WrongEnd {
+		t.Error("the next hold, dated before: the missing hours are not marked")
+	}
+}
+
+// TestGuardMissedClose: an end that was never listed is wrong when it is
+// stored and lies outside the hold; none stored, or one of a listed later
+// hold, says nothing against the hours.
+func TestGuardMissedClose(t *testing.T) {
+	const h = time.Hour
+	for _, tc := range []struct {
+		name  string
+		ended time.Duration // 0: none stored
+		later []Hold
+		wrong bool
+	}{
+		{"none stored", 0, nil, false},
+		{"stored right", 2 * h, nil, false},
+		{"before the start", -h, nil, true},
+		{"after the next start", 9 * h, nil, true},
+		{"of a listed later hold", 6 * h, []Hold{{Start: t0.Add(5 * h), End: t0.Add(6 * h), Reason: v1alpha1.UsageCloseReleased}}, false},
+	} {
+		o := Observation{Now: t0.Add(8 * h), Holding: tc.later == nil, HeldSince: t0.Add(5 * h), PendingCloses: tc.later, Attrs: redAttrs(), AttrsKnown: true}
+		if tc.later != nil {
+			o.HeldSince = t0.Add(6 * h)
+		}
+		if tc.ended != 0 {
+			o.HoldEndedAt = t0.Add(tc.ended)
+		}
+		r, _ := next(t, opened(t), o)
+		if len(r.Intervals) != 2 || r.Intervals[0].Open() || r.Intervals[0].WrongEnd != tc.wrong {
+			t.Errorf("%s: %+v, want the first closed, wrong end %v", tc.name, r.Intervals, tc.wrong)
+		}
+		if row := Rows([]Record{r}, MonthOf(t0), t0.Add(8*h))[0]; (row.Seconds == 0) != tc.wrong || row.Impossible != tc.wrong {
+			t.Errorf("%s: %+v, want charged %v", tc.name, row, !tc.wrong)
+		}
+	}
+}
+
+// TestGuardPossibleAfterAWrongEnd: the hours possible of a stretch begin when
+// the one before was over, not at the later end it says.
+func TestGuardPossibleAfterAWrongEnd(t *testing.T) {
+	const h = time.Hour
+	r := newRecord()
+	r.Created, r.Written, r.EndReason = t0, t0.Add(5*h), v1alpha1.UsageEndDeleted
+	r.Overruns = []Overrun{{Start: t0, PossibleEnd: t0.Add(h)}}
+	r.Intervals = []Interval{{Attrs: redAttrs(), Start: t0, End: t0.Add(10 * h), CloseReason: v1alpha1.UsageCloseCardUnhealthy},
+		{Attrs: redAttrs(), Start: t0.Add(12 * h), End: t0.Add(20 * h), CloseReason: v1alpha1.UsageCloseReleased}}
+	rows := Rows([]Record{r}, MonthOf(t0), t0.Add(day))
+	if len(rows) != 2 || rows[0].Possible != 3600 || rows[1].Possible != 4*3600 {
+		t.Errorf("possible %d s and %d s, want 1 and 4 hours", rows[0].Possible, rows[len(rows)-1].Possible)
+	}
+}
+
 // TestGuardMargin: 5 minutes and nothing more, at both ends, to the second.
 func TestGuardMargin(t *testing.T) {
 	for _, tc := range []struct {

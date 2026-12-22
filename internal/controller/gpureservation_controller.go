@@ -141,6 +141,8 @@ type GPUReservationReconciler struct {
 	wakes    *wakeSet
 	wakeNext chan event.GenericEvent
 	wake     *wakeTurn
+	// began is when the reconcile of this copy began (dateStart).
+	began time.Time
 	// position is --position-preference, resolved by Config.Validate; a
 	// pointer so the per-reconcile copies share it (setPositionPreference).
 	position *atomic.Bool
@@ -667,7 +669,7 @@ func sliceDevicesChanged(o, n *resourcev1.ResourceSliceSpec) bool {
 func (r *GPUReservationReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	buf := &eventBuffer{target: r.recorder}
 	rr := *r
-	rr.recorder, rr.events = buf, buf
+	rr.recorder, rr.events, rr.began = buf, buf, time.Now()
 	rr.wake = &wakeTurn{woken: r.wakes.take(req.NamespacedName)}
 	res, err := rr.reconcile(ctx, req)
 	rr.passWake(ctx)
@@ -909,7 +911,14 @@ func (r *GPUReservationReconciler) finish(ctx context.Context, orig, ga *v1alpha
 	}
 	if equality.Semantic.DeepEqual(orig.Status, ga.Status) {
 		r.events.committed = true
+		if err != nil {
+			r.datePending(ctx, ga) // the caller stops at err: no billing follows
+		}
 		return res, err
+	}
+	started := stretchStarted(orig, ga)
+	if started {
+		ga.Status.HeldFrom = nil // the last stretch's
 	}
 	// The optimistic lock makes a reconcile that started from a stale cache
 	// fail instead of writing, and repeating, what another one has written.
@@ -921,11 +930,17 @@ func (r *GPUReservationReconciler) finish(ctx context.Context, orig, ga *v1alpha
 		return ctrl.Result{}, errors.Join(err, fmt.Errorf("patch status: %w", perr))
 	}
 	r.events.committed = true
+	if started {
+		r.dateStart(ctx, ga)
+	}
 	if endNotKept(orig, ga) && r.backend() != nil {
 		r.holdNotRecorded(ctx, ga, holdPendingFull)
 	}
 	if orig.Status.Phase != ga.Status.Phase {
 		logStateChange(ctx, ga)
+	}
+	if err != nil {
+		r.datePending(ctx, ga)
 	}
 	return res, err
 }
@@ -1063,8 +1078,11 @@ func setCondition(ga *v1alpha1.GPUReservation, condType string, status metav1.Co
 		}
 		if held && len(ga.Status.PendingCloses) < v1alpha1.MaxPendingCloses {
 			ga.Status.PendingCloses = append(ga.Status.PendingCloses,
-				v1alpha1.PendingClose{Start: since, End: ended, Reason: string(closeReason)})
+				v1alpha1.PendingClose{Start: since, End: ended, Reason: string(closeReason), ClaimCreated: ga.Status.ClaimCreated, HeldFrom: ga.Status.HeldFrom})
 		}
+	}
+	if condType == v1alpha1.ConditionReserved && status == metav1.ConditionTrue && !reserved {
+		ga.Status.BillingPausedAt = nil // the last hold's; one still there is this hold's
 	}
 	return changed
 }
@@ -2067,6 +2085,9 @@ func (r *GPUReservationReconciler) reserve(ctx context.Context, ga *v1alpha1.GPU
 	st.Phase = v1alpha1.PhaseReserved
 	msg := fmt.Sprintf("claim %s is reserved, device %s", claim.Name, st.Device)
 	prevReserved := meta.IsStatusConditionTrue(st.Conditions, v1alpha1.ConditionReserved)
+	if !prevReserved {
+		st.ClaimCreated = claim.CreationTimestamp.DeepCopy()
+	}
 	if setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonReserved, msg) {
 		r.recorder.Event(ga, corev1.EventTypeNormal, eventReserved, msg)
 	}
