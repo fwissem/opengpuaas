@@ -24,6 +24,10 @@ func TestObserveTeamFilterCountsTheTeam(t *testing.T) {
 	wantTiles(t, body, map[string]string{"Free": "1", "Reserved": "1", "In use": "1", "Idle": "0"})
 	containsAll(t, "the tiles", body, "on the cards of team-a", "held by team-a")
 	wantTiles(t, observe(t, s, "/admin/observe?team=team-b"), map[string]string{"Reserved": "1", "In use": "0", "Idle": "1"})
+	// A slice held by nobody known is not the team's.
+	s = observeServer(t)
+	s.invr.assignments[1].Status.ResourcePool = ""
+	wantTiles(t, observe(t, s, "/admin/observe?team=team-a"), map[string]string{"Reserved": "1", "In use": "1"})
 }
 
 // TestObserveFreeBeforeMaintenance: a free slice of a card with a maintenance
@@ -53,6 +57,11 @@ func TestObservePoolsClosed(t *testing.T) {
 	s := observeServer(t)
 	s.invr.gpuPools = []v1alpha1.GPUPool{gpuPool("pool-a", false, "20Gi")}
 	containsAll(t, "switched off", observe(t, s, "/admin/observe"), "SIM-A 80"+nbsp+"GB is switched off: its free slices take no new reservation.")
+	// The note is that pool's: it is not on the figures of another.
+	if strings.Contains(observe(t, s, "/admin/observe?pool=pool-b"), "is switched off") {
+		t.Error("the note of a pool is shown with another pool chosen")
+	}
+	containsAll(t, "its own filter", observe(t, s, "/admin/observe?pool=pool-a"), "is switched off")
 
 	s = observeServer(t)
 	gp := gpuPool("pool-a", true, "20Gi")
@@ -73,11 +82,21 @@ func TestObserveLostDevices(t *testing.T) {
 	s := observeServer(t)
 	s.invr.slices[0].Spec.Devices = s.invr.slices[0].Spec.Devices[1:]
 	containsAll(t, "a slice gone", observe(t, s, "/admin/observe"),
-		"1 reservation holds a GPU the driver no longer publishes, and is not in these figures.")
+		"In the whole cluster, 1 reservation holds a GPU the driver no longer publishes: it is not in these figures.")
 	s = observeServer(t)
 	s.invr.slices = s.invr.slices[1:]
 	containsAll(t, "a node gone", observe(t, s, "/admin/observe"),
-		"2 reservations hold a GPU the driver no longer publishes, and are not in these figures.")
+		"In the whole cluster, 2 reservations hold a GPU the driver no longer publishes: it is not in these figures.")
+	// One card of a reservation of two is gone, the other still counts.
+	s = newWriteServer(t)
+	s.invr.slices = staticSlices(true)
+	s.invr.slices[0].Spec.Devices = s.invr.slices[0].Spec.Devices[:1]
+	two := observedHold("team-a", "pair", "pool-a", "node-a", "gpu-0", "80Gi", s.clk.Now(), metav1.ConditionFalse)
+	two.Status.Devices = []string{"gpu-0", "gpu-1"}
+	s.invr.assignments = []v1alpha1.GPUReservation{two}
+	body := observe(t, s, "/admin/observe")
+	wantTiles(t, body, map[string]string{"Reserved": "1"})
+	containsAll(t, "a card of two gone", body, "1 reservation holds a GPU the driver no longer publishes")
 	// A node that left on purpose is no loss.
 	s = observeServer(t)
 	outside(s, "node-b", "pool-b", &v1alpha1.UnmanagedNodeStatus{Node: "node-b", Phase: v1alpha1.NodePhaseDraining, Reservations: 1})
@@ -149,6 +168,12 @@ func TestObserveOnDemandCounts(t *testing.T) {
 	body = strings.ReplaceAll(observe(t, s, "/admin/observe"), nbsp, " ")
 	wantTiles(t, body, map[string]string{"Free": "2"})
 	containsAll(t, "both kinds", body, "and 80 GB to cut on demand")
+	// A maintenance date and a team are said here too.
+	s = newWriteServer(t)
+	s.invr.gpuPools[0].Spec.Maintenance = []v1alpha1.CardMaintenance{{Card: "GPU-0", From: metav1.NewTime(s.clk.Now().Add(time.Hour))}}
+	s.invr.assignments[0].Status.Team = "team-a"
+	body = strings.ReplaceAll(observe(t, s, "/admin/observe?team=team-a"), nbsp, " ")
+	containsAll(t, "maintenance on demand", body, "to cut on demand on the cards of team-a", "60 GB of it on cards with a maintenance date")
 }
 
 // TestObserveHolders: who holds a device: every card of a reservation of
@@ -175,9 +200,26 @@ func TestObserveHolders(t *testing.T) {
 	containsAll(t, "no card named", observe(t, s, cardPath(t, s, "pool-a", 0)), "its reservation does not name this card")
 }
 
+// TestObserveHeldBack: a driver that publishes several devices on a card with
+// neither counters nor a MIG type: on a card kept for whole-card use the
+// smaller ones are held back, and the rows and the number say what the bar
+// says.
+func TestObserveHeldBack(t *testing.T) {
+	t.Parallel()
+	s := observeServer(t)
+	s.invr.slices[0].Spec.Devices = []resourcev1.Device{dev("SIM-A-80GB", "p-0", "20Gi", "GPU-0"),
+		dev("SIM-A-80GB", "p-1", "20Gi", "GPU-0"), dev("SIM-A-80GB", "p-2", "80Gi", "GPU-0")}
+	s.invr.assignments = nil
+	s.invr.gpuPools = []v1alpha1.GPUPool{reserving(gpuPool("pool-a", true, "20Gi", "80Gi"), "GPU-0")}
+	containsAll(t, "the tile", observe(t, s, "/admin/observe"), "2 held back for whole cards")
+	slices := slicesOf(t, s, cardPath(t, s, "pool-a", 0))
+	if bar, rows := strings.Count(slices, "held for a whole card</li>"), strings.Count(slices, "Held back for a whole card"); bar != 2 || rows != 2 {
+		t.Errorf("the bar holds back %d devices, the rows %d, want 2 and 2", bar, rows)
+	}
+}
+
 // TestObserveKeptWhole: the memory still to cut on a card kept for whole-card
-// use takes no slice, and the page says how much that is. The marking never
-// applies to fixed slices (decision 26).
+// use takes no slice, and the page says how much that is.
 func TestObserveKeptWhole(t *testing.T) {
 	t.Parallel()
 	s := newWriteServer(t) // card GPU-1 is kept, 40 GB of it free

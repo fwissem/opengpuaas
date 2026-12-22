@@ -71,6 +71,9 @@ const (
 	// the bound is reached only on a very busy cluster, and the page then
 	// says so.
 	eventPageSize = 500
+	// maxEventField bounds the texts kept of an event besides its message,
+	// the longest an object's name has: the API bounds none of them.
+	maxEventField = 253
 	// historyCacheTTL is how long the history read is reused, for every
 	// administrator (each still passes the fresh admin check first); an
 	// event the portal records drops it at once.
@@ -727,18 +730,19 @@ func eventViewOf(e *corev1.Event, kind string) (eventView, bool) {
 	if source == "" {
 		source = e.Source.Component
 	}
-	label := e.InvolvedObject.Namespace + "/" + e.InvolvedObject.Name
+	name := truncateText(e.InvolvedObject.Name, maxEventField)
+	label := e.InvolvedObject.Namespace + "/" + name
 	switch kind {
 	case kindOpenGPUaaS:
 		label = "Install"
 	case kindGPUPool, kindGPUTeam:
-		label = kind + " " + e.InvolvedObject.Name
+		label = kind + " " + name
 	}
 	return eventView{
-		Type: e.Type, Reason: e.Reason, Message: truncateMessage(e.Message),
-		Namespace: e.InvolvedObject.Namespace, Name: e.InvolvedObject.Name, Object: label,
+		Type: truncateText(e.Type, maxEventField), Reason: truncateText(e.Reason, maxEventField), Message: truncateMessage(e.Message),
+		Namespace: e.InvolvedObject.Namespace, Name: name, Object: label,
 		When: when.UTC(), Count: max(e.Count, 1),
-		Source: source, Unverified: source != eventComponent && source != controller.ControllerName,
+		Source: truncateText(source, maxEventField), Unverified: source != eventComponent && source != controller.ControllerName,
 	}, true
 }
 

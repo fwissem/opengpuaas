@@ -282,11 +282,13 @@ func (c *fleetCard) onDemand() bool {
 
 // sliced tells that the card's figures are its slices': a card cut on demand
 // is one unless it is held whole, though the driver could still give it whole.
+// Where the pool's class leaves out the whole GPU, the card's full size is only
+// its largest slice and the card is never held whole.
 func (c *fleetCard) sliced() bool {
 	if !c.onDemand() {
 		return !c.card.Whole()
 	}
-	return !slices.ContainsFunc(c.slices, func(d fleetSlice) bool { return d.held && c.card.IsFullSize(d.device.Memory) })
+	return !c.card.Whole() || !slices.ContainsFunc(c.slices, func(d fleetSlice) bool { return d.held && c.card.IsFullSize(d.device.Memory) })
 }
 
 // outsideNode is a node outside OpenGPUaaS, leaving it or coming back: in no
@@ -309,11 +311,28 @@ type fleet struct {
 	at      time.Time
 	cards   []fleetCard
 	outside []outsideNode
-	// notes say what is missing from the figures.
-	notes []string
+	// notes say what is missing from the figures, or what they do not mean.
+	notes []fleetNote
 	// off tells that nothing on the cluster is measured.
 	off    bool
 	titles poolTitler
+}
+
+// fleetNote is a note on the figures: of a pool, or of every pool ("").
+type fleetNote struct{ pool, text string }
+
+// note adds a note of pool ("" for every pool).
+func (f *fleet) note(pool, text string) { f.notes = append(f.notes, fleetNote{pool: pool, text: text}) }
+
+// notesOf are the notes on the figures of pool, every note without one.
+func (f *fleet) notesOf(pool string) []string {
+	var out []string
+	for _, n := range f.notes {
+		if pool == "" || n.pool == "" || n.pool == pool {
+			out = append(out, n.text)
+		}
+	}
+	return out
 }
 
 // readFleet is the fleet of inv, with the nodes outside OpenGPUaaS.
@@ -321,66 +340,62 @@ func (s *Server) readFleet(ctx context.Context, inv *InventoryView) *fleet {
 	f := &fleet{at: inv.GeneratedAt, titles: poolTitles(inv.catalog),
 		off: notMeasured(&namespaceReads{reservations: map[string][]v1alpha1.GPUReservation{"": inv.reservations}}, s.now())}
 	if !inv.poolsKnown {
-		f.notes = append(f.notes, "The settings of the pools cannot be read now: maintenance and cards kept for whole-card use are not in these figures.")
+		f.note("", "The settings of the pools cannot be read now: maintenance and cards kept for whole-card use are not in these figures.")
 	}
 	holders := holdersOf(inv.reservations)
-	shown, found := map[string]bool{}, map[*v1alpha1.GPUReservation]bool{}
+	shown, found := map[string]bool{}, map[*v1alpha1.GPUReservation]int{}
 	for i := range inv.Pools {
 		pv := &inv.Pools[i]
 		title := readableName(pv.ReadableName)
 		if pv.Problem != "" {
 			problem := strings.TrimPrefix(strings.TrimPrefix(pv.Problem, "The pool's "), "The ")
-			f.notes = append(f.notes, title+" is not in these figures: its "+problem)
+			f.note(pv.Name, title+" is not in these figures: its "+problem)
 			continue
 		}
 		shown[pv.Name] = true
 		if cp, ok := inv.catalog.Pool(pv.Name); ok && !cp.Enabled {
-			f.notes = append(f.notes, title+" is switched off: its free slices take no new reservation.")
+			f.note(pv.Name, title+" is switched off: its free slices take no new reservation.")
 		} else if pv.migMismatch != "" {
-			f.notes = append(f.notes, title+" is closed to new reservations: its driver is not in the MIG mode set for it.")
+			f.note(pv.Name, title+" is closed to new reservations: its driver is not in the MIG mode set for it.")
 		}
 		for _, c := range pv.Cards {
 			fc := fleetCard{CardView: c, Key: cardKeyOf(pv.Name, c.card), Pool: pv.Name, Title: title, Model: pv.Model, pool: pv, mode: pv.migMode}
 			for j := range c.card.Members {
 				d := &c.card.Members[j]
 				by := holders.of(pv.Name, c.Attribute, d)
-				found[by] = true
+				found[by]++
 				fc.slices = append(fc.slices, fleetSlice{device: d, by: by, held: by != nil || inv.allocated[pv.Name][[2]string{d.Pool, d.Name}]})
 			}
 			f.cards = append(f.cards, fc)
 		}
 	}
-	if note := lostNote(inv, shown, found); note != "" {
-		f.notes = append(f.notes, note)
+	if n := lostHolders(inv, shown, found); n > 0 {
+		f.note("", "In the whole cluster, "+plural(n, "reservation")+" "+map[bool]string{true: "holds", false: "hold"}[n == 1]+
+			" a GPU the driver no longer publishes: it is not in these figures.")
 	}
 	outside, note := s.outsideNodes(ctx, inv)
 	f.outside = outside
 	if note != "" {
-		f.notes = append(f.notes, note)
+		f.note("", note)
 	}
 	return f
 }
 
-// lostNote says how many reservations hold a device of a pool shown that no
-// card found there has, "" for none: the driver no longer publishes it. One on
-// a node outside OpenGPUaaS is on that node's line, and one that records no
-// resource pool cannot be told.
-func lostNote(inv *InventoryView, shown map[string]bool, found map[*v1alpha1.GPUReservation]bool) string {
+// lostHolders counts the reservations holding a device of a pool shown that no
+// card there has, one of several cards included (found counts the devices seen
+// of each): the driver no longer publishes it. One on a node outside
+// OpenGPUaaS is on that node's line, and one that records no resource pool
+// cannot be told.
+func lostHolders(inv *InventoryView, shown map[string]bool, found map[*v1alpha1.GPUReservation]int) int {
 	n := 0
 	for i := range inv.reservations {
 		a := &inv.reservations[i]
-		if holdsDevice(a) && shown[a.Spec.Pool] && !found[a] && a.Status.ResourcePool != "" &&
+		if holdsDevice(a) && shown[a.Spec.Pool] && found[a] < max(len(a.Status.Devices), 1) && a.Status.ResourcePool != "" &&
 			!inv.outside[a.Status.Node] && !inv.outside[a.Status.ResourcePool] {
 			n++
 		}
 	}
-	switch n {
-	case 0:
-		return ""
-	case 1:
-		return "1 reservation holds a GPU the driver no longer publishes, and is not in these figures."
-	}
-	return strconv.Itoa(n) + " reservations hold a GPU the driver no longer publishes, and are not in these figures."
+	return n
 }
 
 // holderIndex finds the reservation that holds a device, by pool, resource
@@ -597,8 +612,9 @@ func (s *Server) observed(w http.ResponseWriter, r *http.Request, action string)
 		return nil, nil, nil, false
 	}
 	f := s.readFleet(r.Context(), inv)
-	p := &observePage{Read: agoText(s.now(), f.at), Drawn: s.now(), Notes: f.notes, Form: observeForm{Action: action}}
+	p := &observePage{Read: agoText(s.now(), f.at), Drawn: s.now(), Form: observeForm{Action: action}}
 	p.Form.observeFilter, p.Form.Problem = s.readObserveFilter(r.URL.Query())
+	p.Notes = f.notesOf(p.Form.Pool)
 	titles := map[string]string{}
 	for i := range f.cards {
 		c := &f.cards[i]
@@ -687,8 +703,8 @@ func useOf(a *v1alpha1.GPUReservation) string {
 // measured there is no number. With a team, cards are those it holds something
 // on: Reserved, In use and Idle count its slices alone.
 func fleetTiles(cards []fleetCard, off bool, team string) []tile {
-	var free, lost, reserved, active, idle, unhealthy, maintenance int
-	var uncut, kept resource.Quantity // on demand; kept, the part on cards for whole-card use only
+	var free, back, lost, reserved, active, idle, unhealthy, maintenance int
+	var uncut, kept, dated resource.Quantity // on demand; of it, on cards for whole-card use only, and with a maintenance date
 	var fixed []CardView
 	for i := range cards {
 		c := &cards[i]
@@ -703,12 +719,15 @@ func fleetTiles(cards []fleetCard, off bool, team string) []tile {
 				if c.FullCardOnly {
 					kept.Add(m.Free)
 				}
+				if c.Maintenance != "" {
+					dated.Add(m.Free)
+				}
 			}
 		}
 		if !c.onDemand() {
 			fixed = append(fixed, c.CardView)
 			for _, size := range c.Sizes {
-				free += size.Free
+				free, back = free+size.Free, back+size.Held
 			}
 		}
 		for _, d := range c.slices {
@@ -739,12 +758,18 @@ func fleetTiles(cards []fleetCard, off bool, team string) []tile {
 	freeTile := tile{Label: "Free", Figure: strconv.Itoa(free - soon), Note: "slices and whole cards" + where}
 	switch {
 	case len(fixed) == 0 && len(cards) > 0:
-		freeTile.Figure, freeTile.Note = gb(uncut), "to cut on demand"
+		freeTile.Figure, freeTile.Note = gb(uncut), "to cut on demand"+where
 	case uncut.Sign() > 0:
 		freeTile.Note += ", and " + gb(uncut) + " to cut on demand"
 	}
 	for _, note := range until {
 		freeTile.Note += "; " + note
+	}
+	if back > 0 {
+		freeTile.Note += "; " + strconv.Itoa(back) + " held back for whole cards"
+	}
+	if dated.Sign() > 0 {
+		freeTile.Note += "; " + gb(dated) + " of it on cards with a maintenance date"
 	}
 	if kept.Sign() > 0 {
 		freeTile.Note += "; " + gb(kept) + " of it on cards kept for whole-card use"

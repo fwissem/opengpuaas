@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	resourcev1 "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -59,6 +60,68 @@ func TestObserveDynamicCard(t *testing.T) {
 	}
 }
 
+// TestObservePartialDynamicCard: when the pool's class leaves out the whole
+// GPU, the card's full size is only its largest slice: held, that slice is
+// still a slice, and its neighbour never shows the card's figures.
+func TestObservePartialDynamicCard(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	now := s.clk.Now()
+	s.invr.slices = partitionedCards(driverA, "node-a", "SIM-A-80GB", 1)
+	largest := &s.invr.slices[1].Spec.Devices[4]
+	largest.Capacity["memory"] = resourcev1.DeviceCapacity{Value: qty("40Gi")}
+	largest.ConsumesCounters[0].Counters = counters("40Gi", 2)
+	a := observedHold("team-a", "train", "pool-a", "node-a", "card-0-full", "40Gi", now, metav1.ConditionFalse)
+	b := observedHold("team-b", "notebook", "pool-a", "node-a", "card-0-part-1", "20Gi", now, metav1.ConditionTrue)
+	s.invr.assignments = []v1alpha1.GPUReservation{a, b}
+	putFigures(t, s, "pool-a", 0, 3*time.Minute, 30720, 73, 300, 62)
+	putSliceFigures(s, a, 18432, 71)
+	putSliceFigures(s, b, 12288, 0)
+	slices := slicesOf(t, s, cardPath(t, s, "pool-a", 0))
+	containsAll(t, "the slices", slices, "<h2>Slices</h2>", "71 %", "18 GB", "0 %", "12 GB")
+	if strings.Contains(slices, "73 %") || strings.Contains(slices, "30 GB") {
+		t.Error("a slice shows the card's figures")
+	}
+}
+
+// TestObserveMaintenanceStarted: a maintenance that started since the newest
+// slot is a change of the card's state, as a fault is.
+func TestObserveMaintenanceStarted(t *testing.T) {
+	t.Parallel()
+	s := observeServer(t)
+	gp := gpuPool("pool-a", true, "20Gi")
+	gp.Spec.Maintenance = []v1alpha1.CardMaintenance{{Card: "GPU-1", From: metav1.NewTime(s.clk.Now().Add(-time.Minute))}}
+	s.invr.gpuPools = []v1alpha1.GPUPool{gp}
+	putFigures(t, s, "pool-a", 1, 4*time.Minute, 1024, 1, 1, 1)
+	containsAll(t, "the row", cardRowHTML(t, observe(t, s, "/admin/observe/cards"), cardPath(t, s, "pool-a", 1)),
+		"In maintenance", "changed in the last 9 min")
+}
+
+// TestEventViewBounded: every text of an event a page keeps is cut, not its
+// message alone: the API bounds none of them, and whoever may create events
+// writes them. The source is judged before it is cut.
+func TestEventViewBounded(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("é", 100<<10)
+	e := assignmentEvent("team-a", long, long, long, time.Unix(0, 0))
+	e.Type, e.Source.Component = long, controller.ControllerName+long
+	v, ok := eventViewOf(&e, kindGPUReservation)
+	if !ok || !v.Unverified {
+		t.Fatalf("view %v, unverified %v: want a view of another source", ok, v.Unverified)
+	}
+	for name, text := range map[string]string{"type": v.Type, "reason": v.Reason, "message": v.Message, "name": v.Name, "object": v.Object, "source": v.Source} {
+		if len(text) > maxMessageLength+len("...") || !utf8.ValidString(text) {
+			t.Errorf("the %s keeps %d bytes, valid %v", name, len(text), utf8.ValidString(text))
+		}
+	}
+	// What the cluster writes itself is kept whole.
+	e = assignmentEvent("team-a", "train", "IdleReleaseScheduled", "m", time.Unix(0, 0))
+	e.Type, e.Source.Component = "Warning", controller.ControllerName
+	if v, _ := eventViewOf(&e, kindGPUReservation); v.Unverified || v.Reason != e.Reason || v.Type != e.Type || v.Source != controller.ControllerName || v.Object != "team-a/train" {
+		t.Errorf("an ordinary event is changed: %+v", v)
+	}
+}
+
 // TestObserveLastChange: the last change never contradicts the health beside
 // it: a card that turned since the last slot changed since then, a history
 // that stopped claims nothing, and the hourly slots reach past the fine ones.
@@ -73,7 +136,7 @@ func TestObserveLastChange(t *testing.T) {
 	h.Spec.Coarse = usageSeries(s.clk.Now().Add(-2*time.Hour), time.Hour, repeat(6, 1), repeat(6, 1))
 	h.Spec.Coarse.State = []int32{0, 0, 1, 1, 0, 0}
 	body := observe(t, s, "/admin/observe/cards")
-	containsAll(t, "just turned unhealthy", cardRowHTML(t, body, cardPath(t, s, "pool-b", 0)), "Unhealthy: ", "changed in the last 4 min")
+	containsAll(t, "just turned unhealthy", cardRowHTML(t, body, cardPath(t, s, "pool-b", 0)), "Unhealthy: ", "changed in the last 9 min") // the slot's five minutes and the four since
 	stopped := cardRowHTML(t, body, cardPath(t, s, "pool-a", 0))
 	containsAll(t, "a history that stopped", stopped, "last change: no data")
 	if strings.Contains(stopped, "no change in") {

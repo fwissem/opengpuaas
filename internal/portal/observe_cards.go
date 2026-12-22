@@ -13,7 +13,6 @@ import (
 	"sync"
 	"time"
 
-	"golang.org/x/sync/errgroup"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -176,8 +175,8 @@ func (c *fleetCard) state() int32 {
 
 // cardChange says when the state in a card's history (healthy, unhealthy, in
 // maintenance) last changed: over the 24 hours of fine slots, then the 14
-// days of hourly ones. A card whose state is another one live changed since
-// the newest slot; a history that stopped says nothing.
+// days of hourly ones. A card whose state is another one live changed in the
+// newest slot, which may hold both, or since; a history that stopped says nothing.
 func cardChange(spec *v1alpha1.GPUUsageHistorySpec, live int32, now time.Time) reading {
 	if spec == nil {
 		return reading{Why: whyNotYet}
@@ -196,7 +195,7 @@ func cardChange(spec *v1alpha1.GPUUsageHistorySpec, live int32, now time.Time) r
 			if state == v1alpha1.NoReading {
 				switch closed := at.Add(step); {
 				case series.State[i] != live:
-					return reading{Value: "changed in the last " + spanText(max(now.Sub(closed), time.Minute))}
+					return reading{Value: "changed in the last " + spanText(now.Sub(at))}
 				case now.Sub(closed) > staleAfter(series):
 					return reading{Why: "last read " + agoText(now, closed)}
 				}
@@ -269,7 +268,7 @@ type cardDetail struct {
 // sliceRow is a slice of a card, or the card itself, and who holds it.
 type sliceRow struct {
 	Size string
-	// State is Free, Not available, or how its reservation uses it,
+	// State is Free, Held back, Not available, or how its reservation uses it,
 	// Expired and Being released before that.
 	State, Team, Namespace, Name string
 	Figures                      figures
@@ -393,6 +392,8 @@ func (s *Server) sliceRows(ctx context.Context, r *cardRow, holders []*v1alpha1.
 			continue // a size the card can still be cut to, not a slice
 		case r.Health != "" || r.card.Withdrawn:
 			row.State = "Not available"
+		case r.FullCardOnly && !r.card.IsFullSize(d.device.Memory):
+			row.State = "Held back for a whole card"
 		}
 		out = append(out, row)
 	}
@@ -403,34 +404,27 @@ func (s *Server) sliceRows(ctx context.Context, r *cardRow, holders []*v1alpha1.
 // list each in its namespace; capped tells that the cluster holds more. An
 // event of an earlier reservation of the same name is left out.
 func (s *Server) cardEvents(ctx context.Context, holders []*v1alpha1.GPUReservation) (out []eventView, capped bool, err error) {
-	// Each list becomes its newest few views at once, their messages cut
-	// (eventViewOf), so the lists are never all held.
-	views, more := make([][]eventView, len(holders)), make([]bool, len(holders))
-	var g errgroup.Group
-	g.SetLimit(cardHistoryFetchers)
-	for i, a := range holders {
-		g.Go(func() error {
-			var list corev1.EventList
-			err := s.kube.List(ctx, &list, client.InNamespace(a.Namespace), client.Limit(cardEventLimit),
-				client.MatchingFields{"involvedObject.kind": kindGPUReservation, "involvedObject.name": a.Name})
-			more[i] = list.Continue != ""
-			for j := range list.Items {
-				e := &list.Items[j]
-				if e.InvolvedObject.Name != a.Name || (e.InvolvedObject.UID != "" && e.InvolvedObject.UID != a.UID) {
-					continue
-				}
-				if v, ok := eventViewOf(e, kindGPUReservation); ok {
-					views[i] = append(views[i], v)
-				}
+	// One list at a time, each made its newest few views before the next: an
+	// event's texts have no bound at the API, and eventViewOf cuts them.
+	for _, a := range holders {
+		var list corev1.EventList
+		if err := s.kube.List(ctx, &list, client.InNamespace(a.Namespace), client.Limit(cardEventLimit),
+			client.MatchingFields{"involvedObject.kind": kindGPUReservation, "involvedObject.name": a.Name}); err != nil {
+			return nil, false, err
+		}
+		capped = capped || list.Continue != ""
+		for i := range list.Items {
+			e := &list.Items[i]
+			if e.InvolvedObject.Name != a.Name || (e.InvolvedObject.UID != "" && e.InvolvedObject.UID != a.UID) {
+				continue
 			}
-			views[i] = newestEvents(views[i])
-			return err
-		})
+			if v, ok := eventViewOf(e, kindGPUReservation); ok {
+				out = append(out, v)
+			}
+		}
+		out = newestEvents(out)
 	}
-	if err := g.Wait(); err != nil {
-		return nil, false, err
-	}
-	return newestEvents(slices.Concat(views...)), slices.Contains(more, true), nil
+	return out, capped, nil
 }
 
 // newestEvents are the maxCardEvents newest of events, newest first, in a
