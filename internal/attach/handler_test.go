@@ -131,7 +131,8 @@ func answer(t *testing.T, rec *httptest.ResponseRecorder) *admissionv1.Admission
 }
 
 var (
-	usable = openshiftai.Reservation{ClaimName: "gpur-x", Marked: true, Reserved: true}
+	usable = openshiftai.Reservation{ClaimName: "gpur-x", Marked: true, Reserved: true, Offered: true}
+	hidden = openshiftai.Reservation{ClaimName: "gpur-x", Marked: true, Reserved: true}
 	ended  = openshiftai.Reservation{ClaimName: "gpur-x", Marked: true, Deleted: true}
 )
 
@@ -155,6 +156,7 @@ func TestHandlerAnswers(t *testing.T) {
 		{name: "model server", req: modelRequest(modelServer("gpur-x")), reservation: usable, patched: true, outcome: "patched", reads: 1},
 		{name: "dry run", req: dryRun, reservation: usable, patched: true, outcome: "patched", reads: 1},
 		{name: "ended", req: notebookRequest(notebook("gpur-x", false), ""), reservation: ended, words: "has ended", outcome: "refused", reason: "Ended", reads: 1},
+		{name: "not offered", req: notebookRequest(notebook("gpur-x", false), ""), reservation: hidden, words: "OpenShift AI does not offer this GPU reservation now: its page in the GPU portal says why", outcome: "refused", reason: "NotOffered", reads: 1},
 		{name: "no reservation", req: notebookRequest(notebook("gpur-z", false), ""), reservation: usable, words: "no GPU reservation in this project", outcome: "refused", reason: "NoReservation", reads: 1},
 		{name: "complete: nothing read", req: notebookRequest(notebook("gpur-x", true), notebook("gpur-x", true)), outcome: "allowed"},
 		{name: "leaving our profile: nothing read", req: notebookRequest(notebook("small", true), notebook("gpur-x", true)), patched: true, outcome: "patched"},
@@ -293,7 +295,7 @@ func TestHandlerBusy(t *testing.T) {
 func TestRefusalWords(t *testing.T) {
 	t.Parallel()
 	for _, r := range []openshiftai.Refusal{
-		openshiftai.NoReservation, openshiftai.NotMarked, openshiftai.NotReserved, openshiftai.Ended,
+		openshiftai.NoReservation, openshiftai.NotMarked, openshiftai.NotReserved, openshiftai.NotOffered, openshiftai.Ended,
 		openshiftai.OtherNamespace, openshiftai.NoTargetContainer, openshiftai.EntryNameTaken, openshiftai.UnsupportedShape,
 	} {
 		text, ok := words[r]
@@ -304,7 +306,7 @@ func TestRefusalWords(t *testing.T) {
 			t.Errorf("%s promises a card: %q", r, text)
 		}
 	}
-	if len(words) != 8 {
-		t.Errorf("%d refusals have words, want 8", len(words))
+	if len(words) != 9 {
+		t.Errorf("%d refusals have words, want 9", len(words))
 	}
 }

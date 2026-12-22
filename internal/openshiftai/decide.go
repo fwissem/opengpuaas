@@ -54,6 +54,10 @@ type Reservation struct {
 	ClaimName string // status.claimName
 	Marked    bool   // the reservation is marked for OpenShift AI
 	Reserved  bool   // the phase is Reserved
+	// Offered: OpenShift AI offers the reservation's hardware profile, as the
+	// controller last said. A write of its may be late, so Marked, Reserved and
+	// Deleted are judged all the same.
+	Offered bool
 	// Deleted: the reservation has ended. It has a deletion date, or its phase
 	// is Expired or Releasing.
 	Deleted bool
@@ -83,6 +87,7 @@ const (
 	NoReservation     Refusal = "NoReservation"     // no reservation of that name in this namespace
 	NotMarked         Refusal = "NotMarked"         // not marked for OpenShift AI
 	NotReserved       Refusal = "NotReserved"       // no card yet
+	NotOffered        Refusal = "NotOffered"        // OpenShift AI does not offer it now: the option off, its pool not open
 	Ended             Refusal = "Ended"             // released or expired
 	OtherNamespace    Refusal = "OtherNamespace"    // the profile belongs to another namespace
 	NoTargetContainer Refusal = "NoTargetContainer" // which container needs the GPU is not clear
@@ -162,6 +167,8 @@ func unusable(reservations []Reservation, claim string) Refusal {
 			refusal = NotMarked
 		case !r.Reserved:
 			refusal = NotReserved
+		case !r.Offered:
+			refusal = NotOffered
 		default:
 			return ""
 		}

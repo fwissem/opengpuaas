@@ -28,6 +28,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -282,6 +283,15 @@ func (h *helper) set(ns string, r []openshiftai.Reservation) {
 	h.reservations[ns] = r
 }
 
+// usable returns reservations that give their claims to new workloads.
+func usable(claims ...string) []openshiftai.Reservation {
+	out := make([]openshiftai.Reservation, 0, len(claims))
+	for _, c := range claims {
+		out = append(out, openshiftai.Reservation{ClaimName: c, Marked: true, Reserved: true, Offered: true})
+	}
+	return out
+}
+
 func (h *helper) count() int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -487,7 +497,7 @@ func TestVendorWebhooks(t *testing.T) {
 					Namespace:    fmt.Sprintf("v%d", i),
 					Old:          workload(t, "already complete", ""),
 					New:          workload(t, "already complete", ""),
-					Reservations: []openshiftai.Reservation{{ClaimName: "gpur-x", Marked: true, Reserved: true}, {ClaimName: "gpur-y", Marked: true, Reserved: true}},
+					Reservations: usable("gpur-x", "gpur-y"),
 				}
 				w.New.SetAnnotations(map[string]string{openshiftai.ProfileNameAnnotation: "gpur-y"})
 				h.set("vendor-"+w.Namespace, w.Reservations)
@@ -588,7 +598,7 @@ func TestNeverInTheWay(t *testing.T) {
 	for i, spec := range []any{nil, map[string]any{}, map[string]any{"template": map[string]any{"spec": map[string]any{"resourceClaims": []any{}, "containers": []any{}}}}} {
 		o := bare(fmt.Sprintf("ours-%d", i), spec)
 		o.SetAnnotations(map[string]string{openshiftai.ProfileNameAnnotation: "gpur-x"})
-		h.set("team", []openshiftai.Reservation{{ClaimName: "gpur-x", Marked: true, Reserved: true}})
+		h.set("team", usable("gpur-x"))
 		if err := kube.Create(ctx, o); !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), "which container needs the GPU") {
 			t.Errorf("our profile on an empty workload: %v", err)
 		}
@@ -605,7 +615,7 @@ func TestLifeOfAWorkbench(t *testing.T) {
 	if err := namespace(ctx, "life", true); err != nil {
 		t.Fatal(err)
 	}
-	h.set("life", []openshiftai.Reservation{{ClaimName: "gpur-x", Marked: true, Reserved: true}})
+	h.set("life", usable("gpur-x"))
 
 	// Made through an older version of the API: judged and completed as v1.
 	older := workload(t, "marked and reserved", "life")
@@ -694,6 +704,10 @@ func TestReadDoesNotGrowWithTheNamespace(t *testing.T) {
 			t.Fatal(err)
 		}
 		r.Status.ClaimName, r.Status.Phase = "gpur-"+r.Name, v1alpha1.PhaseReserved
+		r.Status.OpenShiftAIProfile = r.Status.ClaimName
+		meta.SetStatusCondition(&r.Status.Conditions, metav1.Condition{
+			Type: v1alpha1.ConditionOpenShiftAIReady, Status: metav1.ConditionTrue, Reason: v1alpha1.ReasonProfileReady,
+		})
 		if err := kube.Status().Update(ctx, r); err != nil {
 			t.Fatal(err)
 		}
@@ -707,7 +721,7 @@ func TestReadDoesNotGrowWithTheNamespace(t *testing.T) {
 	}
 	list := attach.FromCluster(reader, attach.ReadTimeout)
 	got, err := list(ctx, "crowded", fmt.Sprintf("gpur-r%d", others))
-	if err != nil || len(got) != 1 || !got[0].Marked || !got[0].Reserved {
+	if err != nil || len(got) != 1 || got[0] != usable(fmt.Sprintf("gpur-r%d", others))[0] {
 		t.Errorf("read %+v, %v, want the one reservation of the claim", got, err)
 	}
 	if n := read.Load(); n == 0 || n > 20<<10 {

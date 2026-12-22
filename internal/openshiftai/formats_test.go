@@ -55,7 +55,7 @@ func TestStoredFormats(t *testing.T) {
 				t.Fatal(err)
 			}
 			d := openshiftai.Decide(openshiftai.Request{Operation: admissionv1.Create, Object: o},
-				[]openshiftai.Reservation{{ClaimName: "gpur-x", Marked: true, Reserved: true}})
+				[]openshiftai.Reservation{{ClaimName: "gpur-x", Marked: true, Reserved: true, Offered: true}})
 			got, err := json.Marshal(d.Patch)
 			if err != nil {
 				t.Fatal(err)

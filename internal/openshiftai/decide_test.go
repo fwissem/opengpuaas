@@ -117,9 +117,11 @@ func set(value any, path ...string) func(map[string]any) {
 }
 
 var (
-	reservedX = Reservation{ClaimName: "gpur-x", Marked: true, Reserved: true}
-	reservedY = Reservation{ClaimName: "gpur-y", Marked: true, Reserved: true}
-	unmarkedX = Reservation{ClaimName: "gpur-x", Reserved: true}
+	reservedX = Reservation{ClaimName: "gpur-x", Marked: true, Reserved: true, Offered: true}
+	reservedY = Reservation{ClaimName: "gpur-y", Marked: true, Reserved: true, Offered: true}
+	// The mark went a moment ago: the profile is still named as offered.
+	unmarkedX = Reservation{ClaimName: "gpur-x", Reserved: true, Offered: true}
+	hiddenX   = Reservation{ClaimName: "gpur-x", Marked: true, Reserved: true}
 )
 
 type decideCase struct {
@@ -395,6 +397,21 @@ var decideCases = []decideCase{
 		reservations: []Reservation{{ClaimName: "gpur-x", Marked: true}}, refusal: NotReserved,
 	},
 	{
+		name: "not offered: the option off, or the pool not open", new: workloadSpec{profile: "gpur-x", containers: []string{"wb:"}},
+		reservations: []Reservation{hiddenX}, refusal: NotOffered,
+	},
+	{
+		name:         "not offered, moved there from another profile",
+		new:          workloadSpec{profile: "gpur-x", containers: []string{"wb:"}},
+		old:          &workloadSpec{profile: "small-cpu", containers: []string{"wb:"}},
+		reservations: []Reservation{hiddenX}, refusal: NotOffered,
+	},
+	{
+		name: "not offered, the claim written by hand: the offer is no lock", new: workloadSpec{profile: "gpur-x", claims: []string{"gpu=gpur-x"}, containers: []string{"wb: gpu"}},
+		reservations: []Reservation{hiddenX},
+		wantClaims:   []string{"gpu=gpur-x"}, wantContainers: []string{"wb: gpu"},
+	},
+	{
 		name: "expired: ended, never 'still waiting'", new: workloadSpec{profile: "gpur-x", containers: []string{"wb:"}},
 		reservations: []Reservation{{ClaimName: "gpur-x", Marked: true, Deleted: true}}, refusal: Ended,
 	},
@@ -474,6 +491,26 @@ var decideCases = []decideCase{
 		new:          workloadSpec{profile: "gpur-x", claims: []string{"opengpuaas=gpur-x"}, containers: []string{"wb:"}},
 		old:          &workloadSpec{profile: "gpur-x", claims: []string{"opengpuaas=gpur-x"}, containers: []string{"wb: opengpuaas"}},
 		reservations: []Reservation{unmarkedX}, refusal: NotMarked,
+	},
+	{
+		name:         "no longer offered, then stopped, started or edited with its claim",
+		new:          workloadSpec{profile: "gpur-x", claims: []string{"opengpuaas=gpur-x"}, containers: []string{"wb: opengpuaas"}, edit: set("changed", "metadata", "annotations", "example.com/kept")},
+		old:          &workloadSpec{profile: "gpur-x", claims: []string{"opengpuaas=gpur-x"}, containers: []string{"wb: opengpuaas"}},
+		reservations: []Reservation{hiddenX},
+		wantClaims:   []string{"opengpuaas=gpur-x"}, wantContainers: []string{"wb: opengpuaas"},
+	},
+	{
+		name:         "no longer offered, then edited in the dashboard, which drops the container part",
+		new:          workloadSpec{profile: "gpur-x", claims: []string{"opengpuaas=gpur-x"}, containers: []string{"wb:"}},
+		old:          &workloadSpec{profile: "gpur-x", claims: []string{"opengpuaas=gpur-x"}, containers: []string{"wb: opengpuaas"}},
+		reservations: []Reservation{hiddenX}, refusal: NotOffered,
+	},
+	{
+		name:           "no longer offered, then another profile: the GPU is free",
+		new:            workloadSpec{profile: "small-cpu", claims: []string{"opengpuaas=gpur-x"}, containers: []string{"wb: opengpuaas"}},
+		old:            &workloadSpec{profile: "gpur-x", claims: []string{"opengpuaas=gpur-x"}, containers: []string{"wb: opengpuaas"}},
+		reservations:   []Reservation{hiddenX},
+		wantContainers: []string{"wb:"},
 	},
 	{
 		name:         "ended, then stopped",
@@ -1126,7 +1163,7 @@ func generated(data []byte) (Request, []Reservation) {
 	var reservations []Reservation
 	for _, claim := range []string{"gpur-x", "gpur-y"} {
 		if state := pick(12); state > 0 {
-			reservations = append(reservations, Reservation{ClaimName: claim, Marked: state != 1, Reserved: state != 2, Deleted: state == 3})
+			reservations = append(reservations, Reservation{ClaimName: claim, Marked: state != 1, Reserved: state != 2, Deleted: state == 3, Offered: state != 4})
 		}
 	}
 	return req, reservations
@@ -1155,7 +1192,7 @@ func TestDecideGenerated(t *testing.T) {
 			patched++
 		}
 	}
-	for _, refusal := range []Refusal{"", NoReservation, NotMarked, NotReserved, Ended, OtherNamespace, NoTargetContainer, EntryNameTaken, UnsupportedShape} {
+	for _, refusal := range []Refusal{"", NoReservation, NotMarked, NotReserved, NotOffered, Ended, OtherNamespace, NoTargetContainer, EntryNameTaken, UnsupportedShape} {
 		if seen[refusal] == 0 {
 			t.Errorf("no generated request answers %q", refusal)
 		}
