@@ -1502,6 +1502,21 @@ func TestAdminPoolPriceWarningAndAppliedPricingStayInSight(t *testing.T) {
 	}
 }
 
+// TestPricingOfComparesToTheSecond: the status stores an entry's date in
+// whole seconds, the spec as it was written; it is the same entry.
+func TestPricingOfComparesToTheSecond(t *testing.T) {
+	t.Parallel()
+	from := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
+	pool := &v1alpha1.GPUPool{}
+	pool.Spec.Pricing = []v1alpha1.PriceWeight{{From: metav1.NewTime(from.Add(500 * time.Millisecond)), CostPerGBHour: "0.4"}}
+	pool.Status.AppliedPricing = []v1alpha1.AppliedPriceWeight{{PriceWeight: v1alpha1.PriceWeight{From: metav1.NewTime(from), CostPerGBHour: "0.4"},
+		EffectiveFrom: metav1.NewTime(from)}}
+	p := pricingOf(pool, from.Add(time.Hour))
+	if len(p.Rows) != 1 || !p.Rows[0].Applied || p.Rows[0].State != "Applied, in force" {
+		t.Errorf("rows %+v, want the entry applied and in force", p.Rows)
+	}
+}
+
 // TestAdminPoolNoLifetimeAlertNamesTheHiddenField: the lifetime limit field
 // is in Advanced settings, which stay closed at the default; the alert that
 // asks for a limit says where the field is.

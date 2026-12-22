@@ -415,6 +415,7 @@ spec:
                         From is when the maintenance starts, RFC 3339; the portal offers a
                         UTC date and time to the minute, in the future.
                       format: date-time
+                      pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$
                       type: string
                   required:
                   - card
@@ -464,6 +465,7 @@ spec:
                         From is when the weight applies, RFC 3339 UTC; the portal offers only
                         midnight UTC of a later day.
                       format: date-time
+                      pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$
                       type: string
                   required:
                   - from
@@ -568,6 +570,7 @@ spec:
                         From is when the weight applies, RFC 3339 UTC; the portal offers only
                         midnight UTC of a later day.
                       format: date-time
+                      pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$
                       type: string
                   required:
                   - effectiveFrom

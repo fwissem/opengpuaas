@@ -1262,10 +1262,11 @@ func priceDay(t time.Time) string {
 }
 
 // effective tells whether the controller applied the entry dated from and
-// it is in force at or before now.
+// it is in force at or before now. Dates are compared to the second, as the
+// status stores them.
 func effective(applied []v1alpha1.AppliedPriceWeight, from, now time.Time) bool {
 	return slices.ContainsFunc(applied, func(a v1alpha1.AppliedPriceWeight) bool {
-		return a.From.Time.Equal(from) && !a.EffectiveFrom.After(now)
+		return a.From.Time.Equal(from.Truncate(time.Second)) && !a.EffectiveFrom.After(now)
 	})
 }
 
@@ -1292,7 +1293,7 @@ func pricingOf(o *v1alpha1.GPUPool, now time.Time) poolPricing {
 		row := priceRow{From: priceDay(e.From.Time), Value: e.From.UTC().Format(time.RFC3339), PerGB: e.CostPerGBHour, PerCard: e.CostPerCardHour}
 		row.Applied = effective(o.Status.AppliedPricing, e.From.Time, now)
 		switch {
-		case row.Applied && in != nil && in.From.Equal(&e.From):
+		case row.Applied && in != nil && in.From.Time.Equal(e.From.Truncate(time.Second)):
 			row.State = "Applied, in force"
 		case row.Applied:
 			row.State = "Applied"

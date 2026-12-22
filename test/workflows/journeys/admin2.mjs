@@ -1,6 +1,6 @@
 // Administrator journeys, second part (docs/test-workflows.md section 2.3):
 // A4-A8 (reservation actions), A9 (past), A12-A16 (pools), A17-A18 (usage),
-// A19-A21 (settings), A22 (guide), A24 (inventory), A25-A27 (Observe). A23 is in T-approve.
+// A19-A21 (settings), A22 (guide), A24 (inventory), A25-A28 (Observe). A23 is in T-approve.
 // Nothing here confirms a MIG switch.
 import { row, toast, toastBox } from '../lib/portal.mjs';
 
@@ -250,7 +250,7 @@ export const journeys = [
   },
 
   {
-    // A25, A26 and A27: the fleet, a problem with what to do, its card, the filter and the file.
+    // A25 to A28: the fleet, the pools over time, a problem with what to do, its card, the filter and the file.
     // fx.problem is the text of a problem the card at the address fx.card has: another card may have the same one.
     // fx.nodeOutside, when given, is a node outside OpenGPUaaS; fx.refusedTeam a team that holds nothing and has a refused request.
     id: 'A-observe',
@@ -266,6 +266,10 @@ export const journeys = [
       await w.click(page.locator('nav[aria-label="Main"]').getByRole('link', { name: 'Observe', exact: true }), 'open Observe from the menu');
       await w.see(h1(w), 'Fleet overview', 'the page heading');
       if (fx.nodeOutside) await w.see(page.locator('#outside'), fx.nodeOutside, 'the node outside OpenGPUaaS');
+
+      await w.click(tab('Over time'), 'open Over time');
+      await w.see(h1(w), 'Over time', 'the page heading');
+      await w.see(page.locator('#pool-0'), 'Hours recorded', 'the figures of the first pool');
 
       await w.click(tab('Problems'), 'open the Problems');
       await w.see(h1(w), 'Problems', 'the page heading');
