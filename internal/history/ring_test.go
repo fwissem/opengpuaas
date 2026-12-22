@@ -13,7 +13,7 @@ var t0 = time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
 const step = v1alpha1.HistoryFineStep
 
 func pt(mem, util int32) Point {
-	return Point{MemoryMiB: mem, Utilization: util, Power: -1, Temperature: -1, State: -1}
+	return Point{MemoryMiB: mem, Utilization: util, Power: -1, Temperature: -1, State: -1, XidCode: -1, ECCUncorrected: -1}
 }
 
 // checkSeries fails unless every array present has the length of memoryMiB.
@@ -26,10 +26,95 @@ func checkSeries(t *testing.T, s *v1alpha1.UsageSeries, limit int) {
 	if n > limit {
 		t.Fatalf("series holds %d slots, want at most %d", n, limit)
 	}
-	for name, col := range map[string][]int32{"util": s.UtilizationPercent, "power": s.PowerWatts, "temp": s.TemperatureCelsius, "state": s.State} {
+	for name, col := range map[string][]int32{"util": s.UtilizationPercent, "power": s.PowerWatts, "temp": s.TemperatureCelsius, "state": s.State,
+		"xid": s.XidCode, "ecc": s.ECCUncorrected} {
 		if col != nil && len(col) != n {
 			t.Fatalf("%s holds %d slots, memory %d", name, len(col), n)
 		}
+	}
+}
+
+// errPt is pt with an Xid code and new uncorrected ECC errors.
+func errPt(xid, ecc int32) Point {
+	p := pt(1, 1)
+	p.XidCode, p.ECCUncorrected = xid, ecc
+	return p
+}
+
+// TestRingErrorsOfAnOldHistory: a full history stored before the Xid and ECC
+// arrays existed keeps its past; the arrays start at -1 with the first
+// reading, 0 is a reading, and both rings stay bounded.
+func TestRingErrorsOfAnOldHistory(t *testing.T) {
+	var h v1alpha1.GPUUsageHistorySpec
+	last := t0.Add(400 * time.Hour)
+	for slot := t0; slot.Before(last); slot = slot.Add(step) {
+		Put(&h, step, slot, pt(7, 7))
+	}
+	if h.Fine.XidCode != nil || h.Fine.ECCUncorrected != nil || h.Coarse.XidCode != nil || h.Coarse.ECCUncorrected != nil {
+		t.Fatal("an error array without any reading is present, want absent")
+	}
+	past := h.DeepCopy()
+	// The next hour: no Xid and no ECC error until its last slot.
+	for i := range 12 {
+		p := errPt(-1, 0)
+		if i == 11 {
+			p = errPt(79, 2)
+		}
+		Put(&h, step, last.Add(time.Duration(i)*step), p)
+	}
+	checkSeries(t, h.Fine, v1alpha1.HistoryFinePoints)
+	checkSeries(t, h.Coarse, v1alpha1.HistoryCoarsePoints)
+	if !slices.Equal(h.Fine.MemoryMiB[:276], past.Fine.MemoryMiB[12:]) || !slices.Equal(h.Coarse.MemoryMiB[:335], past.Coarse.MemoryMiB[1:]) {
+		t.Error("the past of the old history changed")
+	}
+	if n := len(h.Fine.XidCode); n != v1alpha1.HistoryFinePoints || h.Fine.XidCode[n-1] != 79 || h.Fine.XidCode[n-2] != -1 {
+		t.Errorf("fine xid %v, want 288 slots of -1 but the last, 79", h.Fine.XidCode)
+	}
+	if n := len(h.Fine.ECCUncorrected); n != v1alpha1.HistoryFinePoints || h.Fine.ECCUncorrected[n-1] != 2 ||
+		h.Fine.ECCUncorrected[n-2] != 0 || h.Fine.ECCUncorrected[n-13] != -1 {
+		t.Errorf("fine ecc %v, want -1 before the upgrade, then 0, then 2", h.Fine.ECCUncorrected)
+	}
+	if n := len(h.Coarse.XidCode); n != v1alpha1.HistoryCoarsePoints || h.Coarse.XidCode[n-1] != 79 || h.Coarse.XidCode[0] != -1 ||
+		h.Coarse.ECCUncorrected[n-1] != 2 || h.Coarse.ECCUncorrected[0] != -1 {
+		t.Errorf("coarse xid %v ecc %v, want -1 but the last hour, 79 and 2", h.Coarse.XidCode, h.Coarse.ECCUncorrected)
+	}
+}
+
+// TestCoarseErrors: an hour holds the last Xid code read in it (not the
+// highest) and the sum of its ECC errors, at most the bound; -1 without any.
+func TestCoarseErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		xid, ecc         []int32 // the hour's first slots; -1 after them
+		wantXid, wantECC int32
+	}{
+		{"no reading", nil, nil, -1, -1},
+		{"no error is 0", []int32{0, 0}, []int32{0, 0}, 0, 0},
+		{"the last code, the sum", []int32{79, 31, -1}, []int32{1, -1, 2}, 31, 3},
+		{"a 0 after a code does not erase it", []int32{0, 0, 79, 0, 0}, nil, 79, -1},
+		{"the sum at the bound", nil, []int32{9999, 9999}, -1, v1alpha1.MaxHistoryECCErrors},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var h v1alpha1.GPUUsageHistorySpec
+			at := func(col []int32, i int) int32 {
+				if i < len(col) {
+					return col[i]
+				}
+				return -1
+			}
+			for i := range 12 {
+				Put(&h, step, t0.Add(time.Duration(i)*step), errPt(at(tc.xid, i), at(tc.ecc, i)))
+			}
+			got := []int32{-1, -1}
+			for i, col := range [][]int32{h.Coarse.XidCode, h.Coarse.ECCUncorrected} {
+				if col != nil {
+					got[i] = col[0]
+				}
+			}
+			if !slices.Equal(got, []int32{tc.wantXid, tc.wantECC}) {
+				t.Errorf("hour: xid and ecc %v, want %d and %d", got, tc.wantXid, tc.wantECC)
+			}
+		})
 	}
 }
 

@@ -30,6 +30,11 @@ const (
 	MaxHistoryMemoryMiB   int32 = 16777215
 	MaxHistoryPowerWatts  int32 = 10000
 	MaxHistoryTemperature int32 = 150
+	// MaxHistoryXidCode is far above the Xid codes NVIDIA documents; a value
+	// above it is no reading, never another code.
+	MaxHistoryXidCode int32 = 9999
+	// MaxHistoryECCErrors means at least so many errors.
+	MaxHistoryECCErrors int32 = 9999
 )
 
 // The states of a card's slot (UsageSeries.state), as bits: both is 3.
@@ -99,8 +104,8 @@ type HistoryCardRef struct {
 // UsageSeries is a columnar ring: slot i of n is at end - (n-1-i) * step, -1
 // is no reading, and every array present has the same length. An array is
 // absent when the source never gave the value (power and temperature on a
-// slice; state on a reservation).
-// +kubebuilder:validation:XValidation:rule="size(self.utilizationPercent) == size(self.memoryMiB) && (!has(self.powerWatts) || size(self.powerWatts) == size(self.memoryMiB)) && (!has(self.temperatureCelsius) || size(self.temperatureCelsius) == size(self.memoryMiB)) && (!has(self.state) || size(self.state) == size(self.memoryMiB))",message="every array of a series has the same length"
+// slice; state, Xid and ECC on a reservation).
+// +kubebuilder:validation:XValidation:rule="size(self.utilizationPercent) == size(self.memoryMiB) && (!has(self.powerWatts) || size(self.powerWatts) == size(self.memoryMiB)) && (!has(self.temperatureCelsius) || size(self.temperatureCelsius) == size(self.memoryMiB)) && (!has(self.state) || size(self.state) == size(self.memoryMiB)) && (!has(self.xidCode) || size(self.xidCode) == size(self.memoryMiB)) && (!has(self.eccUncorrected) || size(self.eccUncorrected) == size(self.memoryMiB))",message="every array of a series has the same length"
 type UsageSeries struct {
 	// StepSeconds is the time between two slots.
 	// +kubebuilder:validation:Minimum=30
@@ -151,6 +156,28 @@ type UsageSeries struct {
 	// +kubebuilder:validation:items:Minimum=-1
 	// +kubebuilder:validation:items:Maximum=3
 	State []int32 `json:"state,omitempty"`
+
+	// XidCode is the last Xid error code read for the card in the slot: a
+	// code, not a count. It stays while the monitoring keeps reporting it, so
+	// equal codes in a row are one report. 0 means the monitoring reports no
+	// error, and never replaces a code read before it in the slot; a card
+	// without any Xid has 0 or no reading, as its exporter does. Cards only.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=336
+	// +kubebuilder:validation:items:Minimum=-1
+	// +kubebuilder:validation:items:Maximum=9999
+	XidCode []int32 `json:"xidCode,omitempty"`
+
+	// ECCUncorrected is the number of uncorrected (double-bit) ECC errors
+	// the card's counter gained in the slot, 9999 for more. No reading when
+	// the monitoring does not collect the counter. Cards only.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=336
+	// +kubebuilder:validation:items:Minimum=-1
+	// +kubebuilder:validation:items:Maximum=9999
+	ECCUncorrected []int32 `json:"eccUncorrected,omitempty"`
 }
 
 // GPUUsageHistory is the bounded usage history of one reservation or one
