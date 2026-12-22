@@ -334,10 +334,19 @@ func newProblemFinder(in problemsInput) *problemFinder {
 			hasCard[name] = true
 		}
 	}
+	// Said only when all that was read agrees: the pool's cards were read and it
+	// has none, and each node its status names is labelled outside.
+	labelledOutside := func(st v1alpha1.UnmanagedNodeStatus) bool {
+		return slices.ContainsFunc(in.Nodes, func(n corev1.Node) bool {
+			return n.Name == st.Node && n.Labels[v1alpha1.LabelManaged] == v1alpha1.LabelManagedFalse
+		})
+	}
 	for i := range in.Pools {
 		p := &in.Pools[i]
-		f.emptied[p.Name] = !without && !hasCard[p.Name] && p.Status.Cards == 0 && slices.ContainsFunc(p.Status.UnmanagedNodes,
-			func(n v1alpha1.UnmanagedNodeStatus) bool { return f.outside[n.Node] })
+		noCard := f.cardsRead[p.Name] && !hasCard[p.Name] && p.Status.Cards == 0
+		out := p.Status.UnmanagedNodes
+		f.emptied[p.Name] = noCard && !without && len(out) > 0 &&
+			!slices.ContainsFunc(out, func(st v1alpha1.UnmanagedNodeStatus) bool { return !labelledOutside(st) })
 	}
 	return f
 }

@@ -109,6 +109,9 @@ func TestBuildProblems(t *testing.T) {
 		p.Status.UnmanagedNodes = []v1alpha1.UnmanagedNodeStatus{{Node: "gpu-1", Phase: phase, GPUStackMessage: msg}}
 		return []v1alpha1.GPUPool{p}
 	}
+	emptyPool := func() []v1alpha1.GPUPool {
+		return unmanagedPool(v1alpha1.NodePhaseUnmanaged, "", probCond(v1alpha1.PoolConditionSlicesSeen, metav1.ConditionFalse, v1alpha1.PoolReasonNoDevices))
+	}
 	refused := func(n int32, reason string) v1alpha1.GPUPool {
 		p := probPool()
 		p.Status.Demand = &v1alpha1.GPUPoolDemand{Since: ago(3 * time.Hour), Refused24h: []v1alpha1.DemandReasonCount{{Reason: reason, Count: n}}}
@@ -263,6 +266,21 @@ func TestBuildProblems(t *testing.T) {
 			}(),
 			Nodes: []corev1.Node{probNode("gpu-1", outside, corev1.ConditionTrue), probNode("gpu-2", nil, corev1.ConditionTrue)},
 		}, []string{v1alpha1.ReasonNoDevicePublished}},
+		{"nodes outside with the inventory unread keep the warning", problemsInput{Pools: emptyPool(),
+			Nodes: []corev1.Node{probNode("gpu-1", outside, corev1.ConditionTrue)}}, []string{v1alpha1.PoolReasonNoDevices}},
+		{"nodes outside with the nodes unread keep the warning", problemsInput{Pools: emptyPool(), Inventory: probInventory()},
+			[]string{v1alpha1.PoolReasonNoDevices}},
+		{"one of the pool's nodes is not known to be outside", problemsInput{Inventory: probInventory(),
+			Pools: func() []v1alpha1.GPUPool {
+				p := emptyPool()
+				p[0].Status.UnmanagedNodes = append(p[0].Status.UnmanagedNodes, v1alpha1.UnmanagedNodeStatus{Node: "gpu-9", Phase: v1alpha1.NodePhaseUnmanaged})
+				return p
+			}(),
+			Nodes: []corev1.Node{probNode("gpu-1", outside, corev1.ConditionTrue)}}, []string{v1alpha1.PoolReasonNoDevices}},
+		{"a status that says no card while a managed node serves one", problemsInput{Pools: emptyPool(),
+			Inventory: probInventory(probCard(1, "gpu-2", inventory.HealthOK)),
+			Nodes:     []corev1.Node{probNode("gpu-1", outside, corev1.ConditionTrue), probNode("gpu-2", nil, corev1.ConditionTrue)},
+		}, []string{v1alpha1.PoolReasonNoDevices}},
 		{"one node outside does not explain an empty pool", problemsInput{Inventory: probInventory(),
 			Pools: unmanagedPool(v1alpha1.NodePhaseUnmanaged, "", probCond(v1alpha1.PoolConditionSlicesSeen, metav1.ConditionFalse, v1alpha1.PoolReasonNoDevices)),
 			Nodes: []corev1.Node{probNode("gpu-1", outside, corev1.ConditionTrue), probNode("gpu-2", nil, corev1.ConditionTrue)},
