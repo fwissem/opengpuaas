@@ -46,7 +46,10 @@ type Request struct {
 }
 
 // Reservation is what the decision needs of a GPUReservation. The caller
-// passes those of the workload's own namespace only, read live.
+// passes those of the workload's own namespace only, read live. A reservation
+// not admitted yet has no claim name, so it reads as NoReservation, and a
+// Failed one that has a claim name as NotReserved: the caller's words must
+// not promise a card for either.
 type Reservation struct {
 	ClaimName string // status.claimName
 	Marked    bool   // the reservation is marked for OpenShift AI
@@ -102,18 +105,20 @@ func Decide(req Request, reservations []Reservation) Decision {
 	}
 	profile := profileOf(req.Object)
 	var old profileRef
-	changed, wasComplete := true, false
+	changed, wasComplete, hadEntry := true, false, false
 	if req.Operation == admissionv1.Update && req.OldObject != nil {
 		old = profileOf(req.OldObject)
 		changed = profile != old
-		oldWorkload, ok := readWorkload(req.OldObject)
-		wasComplete = ok && oldWorkload.complete(old.name)
+		if oldWorkload, ok := readWorkload(req.OldObject); ok {
+			wasComplete = oldWorkload.complete(old.name)
+			hadEntry = slices.ContainsFunc(oldWorkload.claims.items, isOurEntry)
+		}
 	}
 
 	// 2. The workload leaves our profile: OpenShift AI keeps our entry, so
 	// only this removal frees the GPU. The new profile's own claim stays.
 	if changed && old.ours() {
-		w.removeEntry(profile.claim())
+		w.removeEntry(profile.claim(), hadEntry)
 	}
 	// 3. Not a profile of ours.
 	if !profile.ours() {
@@ -177,7 +182,7 @@ func profileOf(o *unstructured.Unstructured) profileRef {
 		namespace: text(field(o.Object, "metadata", "annotations", ProfileNamespaceAnnotation)),
 		home:      home,
 	}
-	if p.namespace == "" || p.name == "" {
+	if p.namespace == "" {
 		p.namespace = home
 	}
 	return p
@@ -263,20 +268,29 @@ func readWorkload(o *unstructured.Unstructured) (*workload, bool) {
 }
 
 // complete tells whether the target container uses an entry that names the
-// claim.
+// claim. The lists come unchecked from the request, so each is read once.
 func (w *workload) complete(claim string) bool {
-	return w.target >= 0 && slices.ContainsFunc(w.claims.items, func(e any) bool {
-		return claimOf(e) == claim && nameOf(e) != "" && w.containers[w.target].uses.has(nameOf(e))
+	if w.target < 0 {
+		return false
+	}
+	used := map[string]bool{}
+	for _, use := range w.containers[w.target].uses.items {
+		used[nameOf(use)] = true
+	}
+	return slices.ContainsFunc(w.claims.items, func(e any) bool {
+		return claimOf(e) == claim && nameOf(e) != "" && used[nameOf(e)]
 	})
 }
 
 // removeEntry removes our entry, but for the one that names keep, from the
-// pod and from every container.
-func (w *workload) removeEntry(keep string) {
-	w.claims.remove(func(e any) bool {
-		return nameOf(e) == EntryName && strings.HasPrefix(claimOf(e), ProfilePrefix) && claimOf(e) != keep
-	})
-	if len(w.claims.items) == len(w.claims.was) || w.claims.has(EntryName) {
+// pod and from every container. hadEntry tells that the stored object had it:
+// an edit may have dropped the pod's part and left the containers', which no
+// pod can start with. An entry of that name that stays keeps its uses.
+func (w *workload) removeEntry(keep string, hadEntry bool) {
+	before := len(w.claims.items)
+	w.claims.remove(func(e any) bool { return isOurEntry(e) && claimOf(e) != keep })
+	removed := len(w.claims.items) < before
+	if (!removed && !hadEntry) || w.claims.has(EntryName) {
 		return
 	}
 	for i := range w.containers {
@@ -294,7 +308,7 @@ func (w *workload) attach(claim string) Refusal {
 		return NoTargetContainer
 	}
 	// An entry of an older profile that was never removed.
-	w.removeEntry(claim)
+	w.removeEntry(claim, false)
 	entry := EntryName
 	i := slices.IndexFunc(w.claims.items, func(e any) bool { return claimOf(e) == claim && nameOf(e) != "" })
 	switch {
@@ -305,7 +319,10 @@ func (w *workload) attach(claim string) Refusal {
 	default:
 		w.claims.add(map[string]any{"name": EntryName, "resourceClaimName": claim})
 	}
-	w.containers[w.target].uses.add(map[string]any{"name": entry})
+	// The use may have survived an edit that dropped the entry.
+	if uses := &w.containers[w.target].uses; !uses.has(entry) {
+		uses.add(map[string]any{"name": entry})
+	}
 	return ""
 }
 
@@ -389,6 +406,11 @@ func (r *reader) container(c map[string]any, path string) container {
 	resources := r.object(c, "resources")
 	path += "/resources"
 	return container{name: text(c["name"]), path: path, hasResources: resources != nil, uses: r.entries(resources, "claims", path)}
+}
+
+// isOurEntry tells whether an entry of the pod is the one attach adds.
+func isOurEntry(e any) bool {
+	return nameOf(e) == EntryName && strings.HasPrefix(claimOf(e), ProfilePrefix)
 }
 
 func nameOf(entry any) string { return textOf(entry, "name") }

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	admissionv1 "k8s.io/api/admission/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -264,6 +265,44 @@ var decideCases = []decideCase{
 		wantContainers: []string{"main:"},
 	},
 
+	// Only the container part of the claim survives an edit.
+	{
+		name:       "the pod part dropped, same profile: no second use",
+		new:        workloadSpec{profile: "gpur-x", containers: []string{"wb: opengpuaas"}},
+		old:        &workloadSpec{profile: "gpur-x", claims: []string{"opengpuaas=gpur-x"}, containers: []string{"wb: opengpuaas"}},
+		wantClaims: []string{"opengpuaas=gpur-x"}, wantContainers: []string{"wb: opengpuaas"},
+	},
+	{
+		name:         "the pod part dropped, to another reservation: no second use, none left in the sidecar",
+		new:          workloadSpec{profile: "gpur-y", containers: []string{"wb: nic opengpuaas", "proxy: opengpuaas"}, claims: []string{"nic=net-1"}},
+		old:          &workloadSpec{profile: "gpur-x", containers: []string{"wb: nic opengpuaas", "proxy: opengpuaas"}, claims: []string{"nic=net-1", "opengpuaas=gpur-x"}},
+		reservations: []Reservation{reservedX, reservedY},
+		wantClaims:   []string{"nic=net-1", "opengpuaas=gpur-y"}, wantContainers: []string{"wb: nic opengpuaas", "proxy:"},
+	},
+	{
+		name:           "the pod part dropped, to a CPU profile: no use left",
+		new:            workloadSpec{profile: "small-cpu", containers: []string{"init: opengpuaas", "wb: opengpuaas", "proxy: opengpuaas"}},
+		old:            &workloadSpec{profile: "gpur-x", claims: []string{"opengpuaas=gpur-x"}, containers: []string{"init: opengpuaas", "wb: opengpuaas", "proxy: opengpuaas"}},
+		wantContainers: []string{"init:", "wb:", "proxy:"},
+	},
+	{
+		name:       "our entry replaced by the user's claim of the same name, to a CPU profile: his use is kept",
+		new:        workloadSpec{profile: "small-cpu", claims: []string{"opengpuaas=net-1"}, containers: []string{"wb: opengpuaas"}},
+		old:        &workloadSpec{profile: "gpur-x", claims: []string{"opengpuaas=gpur-x"}, containers: []string{"wb: opengpuaas"}},
+		wantClaims: []string{"opengpuaas=net-1"}, wantContainers: []string{"wb: opengpuaas"},
+	},
+	{
+		name:           "a use that was never ours is not touched",
+		new:            workloadSpec{profile: "small-cpu", containers: []string{"wb: opengpuaas"}},
+		old:            &workloadSpec{profile: "gpur-x", claims: []string{"opengpuaas=net-1"}, containers: []string{"wb: opengpuaas"}},
+		wantContainers: []string{"wb: opengpuaas"},
+	},
+	{
+		name:       "a new workload that already has the use",
+		new:        workloadSpec{profile: "gpur-x", containers: []string{"wb: opengpuaas"}},
+		wantClaims: []string{"opengpuaas=gpur-x"}, wantContainers: []string{"wb: opengpuaas"},
+	},
+
 	// Change of profile.
 	{
 		name:           "between two reservations, the container part dropped",
@@ -371,6 +410,19 @@ var decideCases = []decideCase{
 		reservations: []Reservation{}, refusal: NoReservation,
 	},
 	{
+		name: "a longer claim name is another reservation", new: workloadSpec{profile: "gpur-x", containers: []string{"wb:"}},
+		reservations: []Reservation{{ClaimName: "gpur-xy", Marked: true, Reserved: true}}, refusal: NoReservation,
+	},
+	{
+		name: "a shorter claim name is another reservation", new: workloadSpec{profile: "gpur-xy", containers: []string{"wb:"}},
+		refusal: NoReservation,
+	},
+	{
+		name: "a usable reservation counts in any place of the list", new: workloadSpec{profile: "gpur-x", containers: []string{"wb:"}},
+		reservations: []Reservation{unmarkedX, reservedX},
+		wantClaims:   []string{"opengpuaas=gpur-x"}, wantContainers: []string{"wb: opengpuaas"},
+	},
+	{
 		name: "a reservation without a claim never matches", new: workloadSpec{profile: "gpur-", containers: []string{"wb:"}},
 		reservations: []Reservation{{Marked: true, Reserved: true}}, refusal: NoReservation,
 	},
@@ -455,6 +507,27 @@ var decideCases = []decideCase{
 		new:          workloadSpec{profile: "small-cpu", claims: []string{"gpu=gpur-x"}, containers: []string{"wb: gpu"}},
 		reservations: []Reservation{unmarkedX},
 		wantClaims:   []string{"gpu=gpur-x"}, wantContainers: []string{"wb: gpu"},
+	},
+	{
+		name:       "a new workload with our entry written by hand under another profile",
+		new:        workloadSpec{profile: "small-cpu", claims: []string{"opengpuaas=gpur-x"}, containers: []string{"wb: opengpuaas"}},
+		wantClaims: []string{"opengpuaas=gpur-x"}, wantContainers: []string{"wb: opengpuaas"},
+	},
+	{
+		name:       "same profile: a background write never removes a second entry",
+		new:        workloadSpec{profile: "gpur-x", claims: []string{"opengpuaas=gpur-y", "gpu=gpur-x"}, containers: []string{"wb: opengpuaas gpu"}},
+		old:        &workloadSpec{profile: "gpur-x", claims: []string{"opengpuaas=gpur-y", "gpu=gpur-x"}, containers: []string{"wb: opengpuaas gpu"}},
+		wantClaims: []string{"opengpuaas=gpur-y", "gpu=gpur-x"}, wantContainers: []string{"wb: opengpuaas gpu"},
+	},
+	{
+		name:           "a Notebook of another API group",
+		new:            workloadSpec{profile: "gpur-x", containers: []string{"wb:"}, edit: set("example.com/v1", "apiVersion")},
+		wantContainers: []string{"wb:"},
+	},
+	{
+		name:           "an InferenceService of another API group",
+		new:            workloadSpec{kind: "InferenceService", profile: "gpur-x", containers: []string{"model:"}, edit: set("example.com/v1beta1", "apiVersion")},
+		wantContainers: []string{"model:"},
 	},
 	{
 		name:       "no profile, a claim no container uses",
@@ -558,6 +631,30 @@ func TestDecideNullAndMissing(t *testing.T) {
 	}
 }
 
+// TestDecideLargeObject: the lists reach the helper before the API server's
+// schema has refused them, so the cost must grow with their length, not with
+// its square. 50,000 entries take well under a second then, and minutes when
+// every entry reads every use; the limit is only there to end the test.
+func TestDecideLargeObject(t *testing.T) {
+	t.Parallel()
+	const n = 50000
+	spec := workloadSpec{profile: "gpur-x", containers: []string{"wb:" + strings.Repeat(" b", n)}}
+	for range n {
+		spec.claims = append(spec.claims, "a=gpur-x")
+	}
+	req := Request{Operation: admissionv1.Update, Object: spec.object(), OldObject: spec.object()}
+	done := make(chan Decision, 1)
+	go func() { done <- Decide(req, []Reservation{reservedX}) }()
+	select {
+	case got := <-done:
+		if got.Refusal != "" || got.Patch != nil {
+			t.Errorf("refusal %q and %d operations, want nothing: it was incomplete before", got.Refusal, len(got.Patch))
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("still running after 30 s")
+	}
+}
+
 // view is what the admission policy reads of an object. It is written apart
 // from Decide on purpose, as its check.
 type view struct {
@@ -569,8 +666,8 @@ type view struct {
 	names                 []string
 }
 
-// read returns the view of an object, false when a field has a type that the
-// API server would refuse.
+// read returns the view of an object, false for a kind of another API group
+// and when a field has a type that the API server would refuse.
 func read(o *unstructured.Unstructured) (v view, ok bool) {
 	defer func() {
 		if recover() != nil {
@@ -604,6 +701,10 @@ func read(o *unstructured.Unstructured) (v view, ok bool) {
 	}
 	if v.profileNS == "" {
 		v.profileNS = v.namespace
+	}
+	group, _, _ := strings.Cut(text(o.Object["apiVersion"]), "/")
+	if want := map[string]string{"Notebook": "kubeflow.org"}[v.kind]; group != want && (want != "" || group != "serving.kserve.io") {
+		return v, false // a kind the policy does not match
 	}
 	spec := object(o.Object["spec"])
 	pod := object(spec["predictor"])
@@ -796,9 +897,53 @@ func checkProperties(t *testing.T, req Request, reservations []Reservation) {
 	if ok && !storedOK {
 		t.Errorf("the patch breaks the object: %v", got.Patch)
 	}
-	if ok && oldOK && o.kind != "LLMInferenceService" && policyRefuses(create, stored, old) {
+	if !ok || !oldOK || o.kind == "LLMInferenceService" {
+		return
+	}
+	if policyRefuses(create, stored, old) {
 		t.Errorf("the policy refuses what Decide completed: %v, was %v", stored, old)
 	}
+	// Kubernetes refuses a pod with two uses of one entry, or a use without
+	// its entry: Decide adds no first and leaves no second behind.
+	leaves := !create && !o.deleting && old.ours() && (o.profile != old.profile || o.profileNS != old.profileNS) && old.hasOurEntry()
+	for name, uses := range stored.uses {
+		for _, entry := range uses {
+			if n := count(uses, entry); n > max(1, count(o.uses[name], entry)) {
+				t.Errorf("container %s uses entry %q %d times: %v, was %v", name, entry, n, stored, o)
+			}
+			if leaves && entry == EntryName && !stored.hasEntry(EntryName) {
+				t.Errorf("container %s still uses our removed entry: %v, was %v", name, stored, old)
+			}
+		}
+	}
+}
+
+func count(uses []string, entry string) int {
+	n := 0
+	for _, u := range uses {
+		if u == entry {
+			n++
+		}
+	}
+	return n
+}
+
+func (v view) hasEntry(name string) bool {
+	for _, c := range v.claims {
+		if c[0] == name {
+			return true
+		}
+	}
+	return false
+}
+
+func (v view) hasOurEntry() bool {
+	for _, c := range v.claims {
+		if c[0] == "opengpuaas" && strings.HasPrefix(c[1], "gpur-") {
+			return true
+		}
+	}
+	return false
 }
 
 // applyPatch applies the two operations Decide uses, on a copy.
