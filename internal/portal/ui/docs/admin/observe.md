@@ -8,7 +8,7 @@ Open **Observe** in the Administration menu. Its pages only read: nothing on the
 - **Overview**: how many slices and whole cards are free, reserved, in use and idle, how many cards are unhealthy, then the cards of each model.
 - **Cards**: one row per card, 64 a page: who holds it, its compute, memory, temperature and power with their age, its errors and its health. Press the card's name for its slices, its driver and the recent events of its reservations.
 - **Problems**: what is wrong now, the worst first, each with its place, since when, and what to do. A team's filter keeps its reservations, the cards it holds something on and their nodes.
-- **Over time**: for each pool, the last 30 UTC days with today: the memory held and found idle, and the teams that reserved the most GB-hours. Four pools a page. The filters choose the pools; the figures are always those of the whole pool, and a team's filter shows that team alone among the consumers. A card's last 24 hours and 14 days are on the card's own page.
+- **Over time**: for each pool, the last 30 UTC days with today: the memory held and found idle, the requests refused and the wait, and the teams that reserved the most GB-hours. Four pools a page. The filters choose the pools; the figures are always those of the whole pool, and a team's filter shows that team alone among the consumers. A card's last 24 hours and 14 days are on the card's own page.
 
 To solve a problem:
 

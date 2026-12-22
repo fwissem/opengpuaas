@@ -37,14 +37,20 @@ Use it when a GPU must come back at once, for example from a namespace that lost
 3. Press **Export CSV** or **Export JSON** for every billable interval of the month, for a billing system. Each interval names the node of its GPU (column `node`, last). The node of a reservation is also in `oc get gpureservation -A` (column Node), and on the Free GPUs and Pools pages each card reads "Card 1 on node" and the node, for administrators only. A month still running shows "As of" and its figures grow; a closed month no longer changes.
 4. Hours without a price weight are shown as unpriced, never as zero: set a price weight on the **Pools** page so that later hours are priced.
 
-### Read the Overview
+### Read the charts of the pools
 
-The charts of **Usage and billing**, under its report, show the last 30 days of every pool on one page. The portal draws each chart itself: no JavaScript, no monitoring system. Days and hours are UTC. Each chart has a **Show … as table** with the same figures.
+**Observe**, **Over time** shows the last 30 days of each pool; **Usage and billing** has two more charts under its report. The old Overview address leads to **Over time**. The portal draws each chart itself: no JavaScript, no monitoring system. Days and hours are UTC. Each chart has a **Show … as table** with the same figures.
 
-1. **Capacity and idle memory**, per pool. A stacked area of the memory held, not found idle; held and idle; held, no data (nobody measured its use); unavailable (the free memory of unhealthy cards and cards in maintenance) and free, hour by hour. "Not found idle" is no proof of use: memory is found idle only after the idle threshold without activity. Beside it, the share of the held memory found idle per day, and a sentence for the last 24 hours. Where a part had no data, a dashed line adds that part, and the sentence gives an estimate with the part that was found idle. "–" is a day without a share, not 0 %. Source: the pool's history. The cards are on the **Pools and cards** page.
-2. **GB-hours this month**, per pool. A bar per team, with a mark at the team's quota times the hours since the month began. The figures are those of the report at the top of **Usage and billing**, from the billing records; at most 12 teams by name, the others together. The full report is at the top of the same page.
-3. **Demand**. The requests refused per day, by reason (the two most frequent by name, the others together), and the median wait from request to reserved per day. Source: the pools' daily counts. Each pool's last 24 hours are on **Pools**.
-4. **Reservations started and ended** per day, from the billing records: a reservation starts when it first holds a GPU and ends when its record is closed. The reservations themselves are on **Reservations**.
+On **Over time**, for each pool:
+
+1. **Capacity** and the **idle share**. A stacked area of the memory held, not found idle; held and idle; held, no data (nobody measured its use); unavailable (the free memory of unhealthy cards and cards in maintenance) and free, hour by hour. "Not found idle" is no proof of use: memory is found idle only after the idle threshold without activity. Beside it, the share of the held memory found idle per day, and a sentence for the last 24 hours. Where a part had no data, a dashed line adds that part, and the sentence gives an estimate with the part that was found idle. "–" is a day without a share, not 0 %. Source: the pool's history. The cards are on the **Pools and cards** page.
+2. **Demand**. The requests refused per day, by reason (the two most frequent by name, the others together), and the median wait from request to reserved per day. Source: the pool's daily counts. Its last 24 hours are on **Pools**.
+3. **Top consumers**. The teams by the GB-hours they reserved in these 30 days, from the billing records.
+
+On **Usage and billing**, under the report:
+
+1. **GB-hours this month**, per pool. A bar per team, with a mark at the team's quota times the hours since the month began. The figures are those of the report at the top of the page, from the billing records; at most 12 teams by name, the others together.
+2. **Reservations started and ended** per day, from the billing records: a reservation starts when it first holds a GPU and ends when its record is closed. The reservations themselves are on **Reservations**.
 
 A chart with nothing to show says why, for example "No history yet. The first hourly point is expected at" and a time, "No request was refused in the last 30 days.", "Billing is off on this cluster: there is no record to chart." or "The history of this pool cannot be read now."
 

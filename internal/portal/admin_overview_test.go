@@ -106,9 +106,9 @@ func tableRows(t *testing.T, body, marker string) [][]string {
 func TestAdminOverviewCapacity(t *testing.T) {
 	t.Parallel()
 	s := overviewServer(t)
-	rec := s.do(http.MethodGet, routeAdminUsage, "root")
+	rec := s.do(http.MethodGet, routeObserveTime, "root")
 	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /admin/overview: %d", rec.Code)
+		t.Fatalf("GET %s: %d", routeObserveTime, rec.Code)
 	}
 	body := rec.Body.String()
 	containsAll(t, "the page", html.UnescapeString(body),
@@ -158,11 +158,14 @@ func TestAdminOverviewCapacity(t *testing.T) {
 
 // TestAdminOverviewDemand (decision 38 (3)): the refusals per day by reason
 // are the pool histories' counts, the two most frequent reasons named and
-// the others together; the median wait per day is the buckets' median.
+// the others together; the median wait per day is the buckets' median. Each
+// pool of Over time has its own, from the history its page reads.
 func TestAdminOverviewDemand(t *testing.T) {
 	t.Parallel()
 	s := overviewServer(t)
-	body := s.do(http.MethodGet, routeAdminUsage, "root").Body.String()
+	page := s.do(http.MethodGet, routeObserveTime, "root").Body.String()
+	body := section(t, page, "pool-0")
+	containsAll(t, "a pool without a history", section(t, page, "pool-1"), "The counts of a day are stored with the next hourly point")
 	now := s.clk.Now()
 	d := poolDaily(now)
 	first := now.UTC().Truncate(day).Add(-(overviewDays - 1) * day)
@@ -255,10 +258,9 @@ func TestAdminOverviewEveryChartHasItsTable(t *testing.T) {
 	s := overviewServer(t)
 	body := s.do(http.MethodGet, routeAdminUsage, "root").Body.String()
 	charts, tables := strings.Count(body, `<figure class="chart">`), strings.Count(body, `<details class="chart-table">`)
-	// pool-a's capacity and idle share, its GB-hours, the refusals, the
-	// waits, the reservations started and ended.
-	if charts != 6 || tables != charts {
-		t.Errorf("%d charts and %d tables, want 6 each", charts, tables)
+	// pool-a's GB-hours, the reservations started and ended.
+	if charts != 2 || tables != charts {
+		t.Errorf("%d charts and %d tables, want 2 each", charts, tables)
 	}
 	if strings.Contains(mainContent(body), "<script") {
 		t.Error("the Overview has a script")
@@ -270,7 +272,7 @@ func TestAdminOverviewEveryChartHasItsTable(t *testing.T) {
 func TestAdminOverviewEmpty(t *testing.T) {
 	t.Parallel()
 	s := newAdminServer(t)
-	body := s.do(http.MethodGet, routeAdminUsage, "root").Body.String()
+	body := s.do(http.MethodGet, routeAdminUsage, "root").Body.String() + s.do(http.MethodGet, routeObserveTime, "root").Body.String()
 	next := string(localTime(s.clk.Now().Truncate(time.Hour).Add(time.Hour)))
 	containsAll(t, "the page", body,
 		"No history yet. The first hourly point is expected at "+next+".",
@@ -304,15 +306,15 @@ func TestAdminOverviewIsAdministratorsOnly(t *testing.T) {
 	}
 }
 
-// TestAdminOverviewReadBounds: one Get of each listed pool's history, no
-// usage history, no list of histories, and the billing months of the window.
+// TestAdminOverviewReadBounds: no history of a pool or of a use, no list of
+// histories, and the billing months of the window.
 func TestAdminOverviewReadBounds(t *testing.T) {
 	t.Parallel()
 	s := overviewServer(t)
 	lists0 := len(s.kube.listOpts)
 	s.do(http.MethodGet, routeAdminUsage, "root")
-	if got := strings.Join(s.kube.poolHistoryGets, ","); got != "pool-a,pool-b" {
-		t.Errorf("pool history gets %q, want one per listed pool", got)
+	if got := s.kube.poolHistoryGets; len(got) != 0 {
+		t.Errorf("pool history gets %q", got)
 	}
 	if len(s.kube.historyGets) != 0 {
 		t.Errorf("usage history gets %q", s.kube.historyGets)
@@ -341,7 +343,7 @@ func TestAdminOverviewHistorySinceAndFullTeamNames(t *testing.T) {
 	since := h.End.UTC().Add(-47 * time.Hour)
 	mem, _ := s.srv.billing.(*billing.Memory)
 	putRecords(t, mem, billed("z1", "ns-z", "history-restart-long-team-name-x", 20, time.Date(2026, 1, 12, 0, 0, 0, 0, time.UTC), 1, nil))
-	body := s.do(http.MethodGet, routeAdminUsage, "root").Body.String()
+	body := s.do(http.MethodGet, routeAdminUsage, "root").Body.String() + s.do(http.MethodGet, routeObserveTime, "root").Body.String()
 	if want := timesMarked("History since " + since.Format(timeFormat) + ": the earlier days of the chart are empty."); !strings.Contains(body, want) {
 		t.Errorf("the capacity chart does not say %q:\n%s", want, textOf(mainContent(body)))
 	}
@@ -364,8 +366,8 @@ func TestAdminOverviewDoesNotCallAGapAYoungHistory(t *testing.T) {
 	for i := 48; i < n-48; i++ {
 		h.CapacityMiB[i], h.HeldMiB[i], h.IdleMiB[i], h.UnavailableMiB[i] = -1, -1, -1, -1
 	}
-	body := s.do(http.MethodGet, routeAdminUsage, "root").Body.String()
-	if strings.Contains(body, "History since") {
+	body := s.do(http.MethodGet, routeObserveTime, "root").Body.String()
+	if !strings.Contains(body, `id="capacity-0-t"`) || strings.Contains(body, "History since") {
 		t.Errorf("a gap is called a young history:\n%s", textOf(mainContent(body)))
 	}
 }
@@ -375,7 +377,7 @@ func TestAdminOverviewDoesNotCallAGapAYoungHistory(t *testing.T) {
 // the same day at the same place.
 func TestAdminOverviewPairedChartsShareTheirRange(t *testing.T) {
 	t.Parallel()
-	body := overviewServer(t).do(http.MethodGet, routeAdminUsage, "root").Body.String()
+	body := overviewServer(t).do(http.MethodGet, routeObserveTime, "root").Body.String()
 	window := func(id string) string {
 		m := regexp.MustCompile(`<desc id="` + id + `-[^"]*-d">[^<]*?(\d+ \w+, \d\d:\d\d UTC to \d+ \w+, \d\d:\d\d UTC)`).FindStringSubmatch(body)
 		if m == nil {
@@ -393,7 +395,7 @@ func TestAdminOverviewPairedChartsShareTheirRange(t *testing.T) {
 // of the same slots the chart's description counts.
 func TestAdminOverviewCapacityTableCoversTheChartsSpan(t *testing.T) {
 	t.Parallel()
-	body := overviewServer(t).do(http.MethodGet, routeAdminUsage, "root").Body.String()
+	body := overviewServer(t).do(http.MethodGet, routeObserveTime, "root").Body.String()
 	m := regexp.MustCompile(`<desc id="capacity-[^"]*-d">[^<]*?(\d+ \w+), 00:00 UTC to`).FindStringSubmatch(body)
 	if m == nil {
 		t.Fatal("no capacity chart window in its description")

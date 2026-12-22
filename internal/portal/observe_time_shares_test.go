@@ -2,7 +2,6 @@ package portal
 
 import (
 	"io/fs"
-	"net/http"
 	"os"
 	"slices"
 	"strings"
@@ -49,15 +48,14 @@ func TestCardOverTimeHourlyBackfill(t *testing.T) {
 	}
 }
 
-// bothPages are the text of the first pool on Over time and that of the
-// capacity charts on Usage and billing, and the first as it was served.
-func bothPages(t *testing.T, h *v1alpha1.PoolHourly) (pages map[string]string, raw string) {
+// firstPool is the first pool on Over time with the hours h: its text, and as
+// it was served.
+func firstPool(t *testing.T, h *v1alpha1.PoolHourly) (text, raw string) {
 	t.Helper()
 	s := observeServer(t)
 	putPoolHours(s, h)
 	raw = section(t, observe(t, s, routeObserveTime), "pool-0")
-	usage := section(t, s.do(http.MethodGet, routeAdminUsage, "root").Body.String(), "capacity")
-	return map[string]string{"Over time": textOf(raw), "Usage and billing": textOf(usage)}, raw
+	return textOf(raw), raw
 }
 
 // TestIdleShareOverCapacity: the day's share and the last day's leave out and
@@ -91,18 +89,16 @@ func TestIdleShareOverCapacity(t *testing.T) {
 		{"all hours over", poolHours(now, 24, 81920, 102400, 102400), "no data", none, "", lostRow, true},
 		{"over, then nothing held", then(0), "no data", none, "", lostRow, true},
 	} {
-		pages, raw := bothPages(t, tt.h)
+		text, raw := firstPool(t, tt.h)
 		wantTiles(t, raw, map[string]string{"Found idle": tt.tile})
-		for page, text := range pages {
-			containsAll(t, tt.name+", "+page, text, tt.last)
-			if strings.Contains(text, left) != tt.left {
-				t.Errorf("%s, %s: the hours left out are said: %v, want %v", tt.name, page, !tt.left, tt.left)
-			}
-			if tt.day == "" {
-				containsAll(t, tt.name+", "+page, text, noChart)
-				if strings.Contains(text, "Nothing was held") {
-					t.Errorf("%s, %s: nothing is said to be held", tt.name, page)
-				}
+		containsAll(t, tt.name, text, tt.last)
+		if strings.Contains(text, left) != tt.left {
+			t.Errorf("%s: the hours left out are said: %v, want %v", tt.name, !tt.left, tt.left)
+		}
+		if tt.day == "" {
+			containsAll(t, tt.name, text, noChart)
+			if strings.Contains(text, "Nothing was held") {
+				t.Errorf("%s: nothing is said to be held", tt.name)
 			}
 		}
 		if tt.day != "" && !slices.ContainsFunc(tableRows(t, raw, "Found idle, %"), func(r []string) bool { return r[2] == tt.day }) {
@@ -114,9 +110,9 @@ func TestIdleShareOverCapacity(t *testing.T) {
 	}
 }
 
-// TestOlderHoursOnBothPages: wherever the charts are, hours that do not say
-// what was measured are said to give only the least of the idle share.
-func TestOlderHoursOnBothPages(t *testing.T) {
+// TestOlderHours: hours that do not say what was measured are said to give only
+// the least of the idle share.
+func TestOlderHours(t *testing.T) {
 	t.Parallel()
 	now := newFakeClock().Now()
 	const older = "Older hours do not say whether the GPU was measured, so an idle share over them is only the least it can be."
@@ -130,14 +126,12 @@ func TestOlderHoursOnBothPages(t *testing.T) {
 		{"all measured", poolHours(now, 48, 81920, 40960, 10240), 0},
 		{"older, nothing held", oldPoolHours(now, 48, 81920, 0, 0), 0},
 	} {
-		pages, _ := bothPages(t, tt.h)
-		for page, text := range pages {
-			if n := strings.Count(text, older); n != tt.want {
-				t.Errorf("%s, %s: said %d times, want %d", tt.name, page, n, tt.want)
-			}
-			if strings.Contains(text, "Found idle or without data") {
-				t.Errorf("%s, %s: a most that is not known", tt.name, page)
-			}
+		text, _ := firstPool(t, tt.h)
+		if n := strings.Count(text, older); n != tt.want {
+			t.Errorf("%s: said %d times, want %d", tt.name, n, tt.want)
+		}
+		if strings.Contains(text, "Found idle or without data") {
+			t.Errorf("%s: a most that is not known", tt.name)
 		}
 	}
 }
@@ -185,11 +179,8 @@ func TestIdleShareRangeIsAnEstimate(t *testing.T) {
 			"The idle share of the memory held in the last 24 hours is estimated at about 20 %: a little of it had no data."},
 		{"all measured", 0, "Found idle", "of the memory held in the 24 h recorded", "20 % of the memory held in the last 24 hours was found idle."},
 	} {
-		pages, _ := bothPages(t, withUnmeasured(oldPoolHours(now, 24, 81920, 40960, 8192), 24, 24, tt.without))
-		for page, text := range pages {
-			containsAll(t, tt.name+", "+page, text, tt.last)
-		}
-		containsAll(t, tt.name, pages["Over time"], tt.label, tt.note)
+		text, _ := firstPool(t, withUnmeasured(oldPoolHours(now, 24, 81920, 40960, 8192), 24, 24, tt.without))
+		containsAll(t, tt.name, text, tt.last, tt.label, tt.note)
 	}
 }
 

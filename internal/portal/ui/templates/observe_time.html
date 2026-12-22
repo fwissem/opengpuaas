@@ -20,6 +20,9 @@
   <div class="observe-tiles">{{template "tiles" .Tiles}}</div>
   {{if or .NoData .Unmeasured}}<p class="muted">{{.NoData}} {{.Unmeasured}}</p>{{end}}
   {{template "poolcapacity" .}}
+  <h3>Demand</h3>
+  <div class="chart-pair overview-charts">{{template "overviewchart" .Refused}}{{template "overviewchart" .Wait}}</div>
+  {{.Refused.Table}}{{.Wait.Table}}
   <h3>Top consumers</h3>
   {{with .Teams.Note}}<p class="muted">{{.}}</p>{{end}}
   <div class="chart-pair overview-charts">{{template "overviewchart" .Teams}}</div>

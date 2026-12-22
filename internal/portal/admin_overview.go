@@ -21,13 +21,13 @@ import (
 	"github.com/fwissem/opengpuaas/internal/portal/charts"
 )
 
-// The administrator's Overview (decision 38, charts 1 to 5): capacity and
-// idle share per pool from its GPUPoolHistory, refusals and waits per day
-// from the same histories, GB-hours per team and the reservations started
-// and ended per day from the billing records. The portal reads, with its
-// own ServiceAccount, one GPUPoolHistory per pool of its list (a Get each,
-// never a list), and the billing months through the bounded month reads of
-// the Billing page. Administrators only (route checks the fresh
+// The administrator's charts of decision 38 (1 to 5). On Observe, Over time:
+// capacity and idle share per pool from its GPUPoolHistory, refusals and waits
+// per day from the same history. On Usage and billing: GB-hours per team and
+// the reservations started and ended per day from the billing records. The
+// portal reads, with its own ServiceAccount, one GPUPoolHistory per pool of
+// the page (a Get each, never a list), and the billing months through the
+// bounded month reads of the Billing page. Administrators only (route checks the fresh
 // administrator check); drawn on the server, nothing needs a script.
 
 const (
@@ -54,26 +54,27 @@ type chartBlock struct {
 	Empty, Note  string
 }
 
-// overviewPool is a pool's capacity and idle share.
+// overviewPool is a pool's capacity and idle share, and its demand: the
+// requests refused and the wait.
 type overviewPool struct {
 	Name, Title    string
 	Capacity, Idle chartBlock
+	Refused, Wait  chartBlock
 	// IdleToday is the idle share of the last 24 hours in words.
 	IdleToday string
 }
 
-// adminOverviewPage is the data of the Overview.
+// adminOverviewPage is the data of the charts of Usage and billing.
 type adminOverviewPage struct {
-	Pools []overviewPool
 	// GBHours are the pools' GB-hours charts of the month; GBHoursEmpty is
 	// said when there are none.
-	GBHours                []chartBlock
-	GBHoursEmpty           string
-	Refused, Wait, Started chartBlock
+	GBHours      []chartBlock
+	GBHoursEmpty string
+	Started      chartBlock
 }
 
-// overviewPage is the charts of the Usage and billing page: the capacity and
-// idle share, the GB-hours, the demand and the reservations started and ended.
+// overviewPage is the charts of the Usage and billing page: the GB-hours and
+// the reservations started and ended.
 func (s *Server) overviewPage(ctx context.Context) *adminOverviewPage {
 	now := s.now()
 	reads := teamReads{ctx: ctx, s: s}
@@ -84,32 +85,27 @@ func (s *Server) overviewPage(ctx context.Context) *adminOverviewPage {
 		}
 	}
 	page := &adminOverviewPage{}
-	var daily []*v1alpha1.PoolDaily
-	for i, name := range s.cfg.Pools {
-		p, h, _ := s.overviewPool(ctx, i, name, cmp.Or(titles[name], name), now)
-		if h != nil && h.Spec.Daily != nil {
-			daily = append(daily, h.Spec.Daily)
-		}
-		page.Pools = append(page.Pools, p)
-	}
-	page.Refused, page.Wait = demandCharts(daily, now)
 	page.GBHours, page.GBHoursEmpty, page.Started = s.billingCharts(ctx, &reads, titles, now)
 	return page
 }
 
-// overviewPool is the capacity and idle share of the pool name, the i-th of
+// overviewPool is the capacity, idle share and demand of the pool name, the i-th of
 // its page, with the history they come from: nil when it has none or, with
 // the error poolHistory logged, when it cannot be read.
 func (s *Server) overviewPool(ctx context.Context, i int, name, title string, now time.Time) (overviewPool, *v1alpha1.GPUPoolHistory, error) {
 	p := overviewPool{Name: name, Title: title}
 	h, err := s.poolHistory(ctx, name)
+	id := strconv.Itoa(i)
 	switch {
 	case err != nil:
 		p.Capacity.Empty = "The history of this pool cannot be read now."
+		p.Refused.Empty = p.Capacity.Empty
 	case h == nil:
 		p.Capacity.Empty = noHistory("The first hourly point is expected at", now)
+		p.Refused, p.Wait = demandCharts(id, title, nil, now)
 	default:
-		p.Capacity, p.Idle, p.IdleToday = capacityCharts(strconv.Itoa(i), title, h.Spec.Hourly, now)
+		p.Capacity, p.Idle, p.IdleToday = capacityCharts(id, title, h.Spec.Hourly, now)
+		p.Refused, p.Wait = demandCharts(id, title, h.Spec.Daily, now)
 	}
 	return p, h, err
 }
@@ -339,15 +335,15 @@ func capacityCharts(id, title string, h *v1alpha1.PoolHourly, now time.Time) (ca
 }
 
 // demandCharts are the refusals per day by reason and the median wait per
-// day over the window, summed over the pools' daily counts.
-func demandCharts(daily []*v1alpha1.PoolDaily, now time.Time) (refused, wait chartBlock) {
-	if len(daily) == 0 {
+// day over the window, from a pool's daily counts d, nil when it has none.
+func demandCharts(id, title string, d *v1alpha1.PoolDaily, now time.Time) (refused, wait chartBlock) {
+	if d == nil {
 		// Said once for the two charts.
 		return chartBlock{Empty: noHistory("The counts of a day are stored with the next hourly point, expected at", now)}, chartBlock{}
 	}
 	first, end := overviewWindow(now)
 	// index is the window's day of slot i of n counts ending at d.End.
-	index := func(d *v1alpha1.PoolDaily, i, n int) (int, bool) {
+	index := func(i, n int) (int, bool) {
 		t := d.End.UTC().Add(-time.Duration(n-1-i) * day)
 		return int(t.Sub(first) / day), !t.Before(first) && t.Before(end)
 	}
@@ -356,32 +352,30 @@ func demandCharts(daily []*v1alpha1.PoolDaily, now time.Time) (refused, wait cha
 	for k := range waits {
 		waits[k] = make([]int32, len(v1alpha1.WaitBucketSeconds)+1)
 	}
-	for _, d := range daily {
-		for _, r := range d.Refused {
-			if byReason[r.Reason] == nil {
-				byReason[r.Reason] = make([]int32, overviewDays)
-			}
-			for i, n := range r.Counts {
-				if k, ok := index(d, i, len(r.Counts)); ok {
-					byReason[r.Reason][k] += n
-				}
-			}
+	for _, r := range d.Refused {
+		if byReason[r.Reason] == nil {
+			byReason[r.Reason] = make([]int32, overviewDays)
 		}
-		for b, c := range d.Waits {
-			for i, n := range c.Counts {
-				if k, ok := index(d, i, len(c.Counts)); ok && b < len(waits[k]) {
-					waits[k][b] += n
-				}
+		for i, n := range r.Counts {
+			if k, ok := index(i, len(r.Counts)); ok {
+				byReason[r.Reason][k] += n
 			}
 		}
 	}
-	return refusalChart(byReason, first), waitChart(waits, first, end, now)
+	for b, c := range d.Waits {
+		for i, n := range c.Counts {
+			if k, ok := index(i, len(c.Counts)); ok && b < len(waits[k]) {
+				waits[k][b] += n
+			}
+		}
+	}
+	return refusalChart(id, title, byReason, first), waitChart(id, title, waits, first, end, now)
 }
 
 // refusalChart is the refusals per day as stacked bars: every reason when
 // there are namedReasons+1 at most, else the namedReasons most frequent and
 // the others together.
-func refusalChart(byReason map[string][]int32, first time.Time) chartBlock {
+func refusalChart(id, title string, byReason map[string][]int32, first time.Time) chartBlock {
 	total := func(v []int32) (n int64) {
 		for _, c := range v {
 			n += int64(c)
@@ -414,7 +408,7 @@ func refusalChart(byReason map[string][]int32, first time.Time) chartBlock {
 		}
 		bands = append(bands, charts.Band{Name: r, Class: "series-" + strconv.Itoa(i+1), Values: byReason[r]})
 	}
-	grid := charts.Grid{Label: "refusals", Columns: []string{"Day"}, Note: "Requests refused per UTC day, from the pools' histories."}
+	grid := charts.Grid{Label: "refusals of " + title, Columns: []string{"Day"}, Note: "Requests refused per UTC day, from the pool's history."}
 	for _, b := range bands {
 		grid.Columns = append(grid.Columns, b.Name)
 	}
@@ -430,8 +424,8 @@ func refusalChart(byReason map[string][]int32, first time.Time) chartBlock {
 		grid.Rows = append(grid.Rows, row)
 	}
 	return chartBlock{
-		Chart: charts.Bars{ID: "refused", Caption: "Requests refused per day, by reason (UTC days)",
-			Title: "Requests refused per day in every pool, by reason", Unit: "requests", Start: first, Step: day, Bands: bands}.HTML(),
+		Chart: charts.Bars{ID: "refused-" + id, Caption: "Requests refused per day, by reason (UTC days)",
+			Title: "Requests refused per day in " + title + ", by reason", Unit: "requests", Start: first, Step: day, Bands: bands}.HTML(),
 		Table: grid.HTML(),
 	}
 }
@@ -444,7 +438,7 @@ func seconds32(d time.Duration) int32 {
 
 // waitChart is the median wait from request to reserved per day, from the
 // day's wait buckets, interpolated inside its bucket.
-func waitChart(waits [][]int32, first, end, now time.Time) chartBlock {
+func waitChart(id, title string, waits [][]int32, first, end, now time.Time) chartBlock {
 	medians, reserved := noReadings(overviewDays), make([]int32, overviewDays)
 	waited := false
 	for k, b := range waits {
@@ -459,10 +453,10 @@ func waitChart(waits [][]int32, first, end, now time.Time) chartBlock {
 		return chartBlock{Empty: "No request was reserved in the last 30 days."}
 	}
 	return chartBlock{
-		Chart: charts.Line{ID: "wait", Caption: "Median wait before reserved, min, last 30 days (UTC days)",
-			Title: "Median wait from request to reserved per day, every pool", Name: "Median wait (to the bucket)", Unit: "min", Scale: 60,
+		Chart: charts.Line{ID: "wait-" + id, Caption: "Median wait before reserved, min, last 30 days (UTC days)",
+			Title: "Median wait from request to reserved per day in " + title, Name: "Median wait (to the bucket)", Unit: "min", Scale: 60,
 			From: first, To: end, Now: now, Data: charts.Series{Start: first, Step: day, Values: medians}}.HTML(),
-		Table: charts.Table{Label: "waits", Start: first, Step: day, From: first, To: end, Time: localTime, Columns: []charts.Column{
+		Table: charts.Table{Label: "waits of " + title, Start: first, Step: day, From: first, To: end, Time: localTime, Columns: []charts.Column{
 			{Name: "Median wait", Unit: "min", Scale: 60, Values: medians},
 			{Name: "Reserved", Unit: "requests", Values: reserved},
 		}, Note: "The median is interpolated inside its bucket of the waiting-time histogram; – is a day without a request reserved."}.HTML(),

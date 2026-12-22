@@ -153,7 +153,7 @@ func TestPortalAdminPages(t *testing.T) {
 	// redirects, it does not follow them).
 	for old, want := range map[string]string{
 		"/admin/fragmentation":         "/admin/observe/cards",
-		"/admin/overview":              "/admin/usage#capacity",
+		"/admin/overview":              "/admin/observe/time",
 		"/admin/billing":               "/admin/usage#report",
 		"/admin/billing?month=2026-01": "/admin/usage?month=2026-01#report",
 		"/admin/teams":                 "/admin/teams-namespaces#teams",

@@ -55,7 +55,7 @@ This guide is for the administrators of OpenGPUaaS: the people who decide who ge
 - the usage figures of a reservation (peak and average use, peak memory, last activity) and the size hint;
 - the Idle condition and the Idle chip;
 - idle release;
-- the usage histories of reservations and cards, and the idle part of the Overview chart "Capacity and idle memory" and its idle share.
+- the usage histories of reservations and cards, and the idle part of the capacity chart of each pool (Observe, Over time) and its idle share.
 
 Without a source none of these is shown, and a release already scheduled is withdrawn with an event. If the source runs but stops answering, the usage is shown as **Unknown** (Idle condition Unknown, reason SourceUnavailable). In the charts of a pool, the memory held meanwhile is **no data**: it has its own band, "Held, no data", and there is no idle share when over half of what was held has none. An empty chart, "no data" or "–" never means that nothing was idle. **0 % is a measurement**: in the hours counted, no memory was found idle, which takes the idle threshold without activity. Hours recorded by an older version do not say what was measured, and the page says so. Without a source, and while it does not answer, an idle release never fires: nothing is released for inactivity while the usage is unknown, however long that lasts and however long the reservation has been idle before.
 
@@ -145,7 +145,7 @@ Open **Observe** in the Administration menu. Its pages only read: nothing on the
 - **Overview**: how many slices and whole cards are free, reserved, in use and idle, how many cards are unhealthy, then the cards of each model.
 - **Cards**: one row per card, 64 a page: who holds it, its compute, memory, temperature and power with their age, its errors and its health. Press the card's name for its slices, its driver and the recent events of its reservations.
 - **Problems**: what is wrong now, the worst first, each with its place, since when, and what to do. A team's filter keeps its reservations, the cards it holds something on and their nodes.
-- **Over time**: for each pool, the last 30 UTC days with today: the memory held and found idle, and the teams that reserved the most GB-hours. Four pools a page. The filters choose the pools; the figures are always those of the whole pool, and a team's filter shows that team alone among the consumers. A card's last 24 hours and 14 days are on the card's own page.
+- **Over time**: for each pool, the last 30 UTC days with today: the memory held and found idle, the requests refused and the wait, and the teams that reserved the most GB-hours. Four pools a page. The filters choose the pools; the figures are always those of the whole pool, and a team's filter shows that team alone among the consumers. A card's last 24 hours and 14 days are on the card's own page.
 
 To solve a problem:
 
@@ -209,14 +209,20 @@ One MIG mode applies to the whole cluster: **Static** (the default) or **Dynamic
 3. Press **Export CSV** or **Export JSON** for every billable interval of the month, for a billing system. Each interval names the node of its GPU (column `node`, last). The node of a reservation is also in `oc get gpureservation -A` (column Node), and on the Free GPUs and Pools pages each card reads "Card 1 on node" and the node, for administrators only. A month still running shows "As of" and its figures grow; a closed month no longer changes.
 4. Hours without a price weight are shown as unpriced, never as zero: set a price weight on the **Pools** page so that later hours are priced.
 
-### Read the Overview
+### Read the charts of the pools
 
-The charts of **Usage and billing**, under its report, show the last 30 days of every pool on one page. The portal draws each chart itself: no JavaScript, no monitoring system. Days and hours are UTC. Each chart has a **Show … as table** with the same figures.
+**Observe**, **Over time** shows the last 30 days of each pool; **Usage and billing** has two more charts under its report. The old Overview address leads to **Over time**. The portal draws each chart itself: no JavaScript, no monitoring system. Days and hours are UTC. Each chart has a **Show … as table** with the same figures.
 
-1. **Capacity and idle memory**, per pool. A stacked area of the memory held, not found idle; held and idle; held, no data (nobody measured its use); unavailable (the free memory of unhealthy cards and cards in maintenance) and free, hour by hour. "Not found idle" is no proof of use: memory is found idle only after the idle threshold without activity. Beside it, the share of the held memory found idle per day, and a sentence for the last 24 hours. Where a part had no data, a dashed line adds that part, and the sentence gives an estimate with the part that was found idle. "–" is a day without a share, not 0 %. Source: the pool's history. The cards are on the **Pools and cards** page.
-2. **GB-hours this month**, per pool. A bar per team, with a mark at the team's quota times the hours since the month began. The figures are those of the report at the top of **Usage and billing**, from the billing records; at most 12 teams by name, the others together. The full report is at the top of the same page.
-3. **Demand**. The requests refused per day, by reason (the two most frequent by name, the others together), and the median wait from request to reserved per day. Source: the pools' daily counts. Each pool's last 24 hours are on **Pools**.
-4. **Reservations started and ended** per day, from the billing records: a reservation starts when it first holds a GPU and ends when its record is closed. The reservations themselves are on **Reservations**.
+On **Over time**, for each pool:
+
+1. **Capacity** and the **idle share**. A stacked area of the memory held, not found idle; held and idle; held, no data (nobody measured its use); unavailable (the free memory of unhealthy cards and cards in maintenance) and free, hour by hour. "Not found idle" is no proof of use: memory is found idle only after the idle threshold without activity. Beside it, the share of the held memory found idle per day, and a sentence for the last 24 hours. Where a part had no data, a dashed line adds that part, and the sentence gives an estimate with the part that was found idle. "–" is a day without a share, not 0 %. Source: the pool's history. The cards are on the **Pools and cards** page.
+2. **Demand**. The requests refused per day, by reason (the two most frequent by name, the others together), and the median wait from request to reserved per day. Source: the pool's daily counts. Its last 24 hours are on **Pools**.
+3. **Top consumers**. The teams by the GB-hours they reserved in these 30 days, from the billing records.
+
+On **Usage and billing**, under the report:
+
+1. **GB-hours this month**, per pool. A bar per team, with a mark at the team's quota times the hours since the month began. The figures are those of the report at the top of the page, from the billing records; at most 12 teams by name, the others together.
+2. **Reservations started and ended** per day, from the billing records: a reservation starts when it first holds a GPU and ends when its record is closed. The reservations themselves are on **Reservations**.
 
 A chart with nothing to show says why, for example "No history yet. The first hourly point is expected at" and a time, "No request was refused in the last 30 days.", "Billing is off on this cluster: there is no record to chart." or "The history of this pool cannot be read now."
 
@@ -438,13 +444,13 @@ Only holders of the `opengpuaas-admin` role see these pages. A fresh install has
 
 The pages, in the Administration group of the side menu (the bell in the top bar shows the number of requests waiting on every page; Approvals is opened from Home, the bell and Reservations):
 
-- **Usage and billing**: each team's and organisation's monthly consumption and cost units with the exports, and under them the charts of the last 30 days: capacity and idle memory per pool, GB-hours per team this month, demand, and reservations started and ended (see "Read the Overview").
+- **Usage and billing**: each team's and organisation's monthly consumption and cost units with the exports, and under them two charts: GB-hours per team this month, and reservations started and ended over the last 30 days (see "Read the charts of the pools").
 - **Reservations**: on top, while Lifetime requests wait, **Waiting for you** lists the oldest five with Approvals' buttons (Approve, Refuse, Set a lifetime limit) and leads to Approvals for the others. Below, every reservation of every namespace, at most the first 200 matching the filters, with a detail panel per row and an Actions menu (Renew, Make Lifetime, Approve or Refuse a waiting request, Delete, Reclaim now). Each write carries the identity of the reservation the page showed; if it changed meanwhile, the portal answers "Changed since you looked" and writes nothing. The **History** below the table shows the 50 most recent events about reservations, newest first; it is best effort (events expire, and whoever may create events in a namespace may write one), and a row whose source is neither the controller nor the portal is marked. A link under the table opens **Past reservations** (`/admin/past`), the reservations that ended, from the billing records.
 - **Requester**: the Reservations, Approvals and My reservations pages show who asked for a reservation. The portal records the requester only for reservations made through the portal; a reservation created with `oc apply` or another API client has none, and the pages show "(created with oc)" in its place. This is not a fault. The portal does not infer the requester from the API request, because that would need an admission webhook or policy of its own. For such a reservation the Kubernetes audit log names who created it, and the decisions of an administrator (Approve, Refuse) are not offered on a reservation with no requester. Make Lifetime is not offered on it either: it grants a Lifetime, so it is a decision too, and with no requester the portal cannot tell that you did not request the reservation yourself. A cluster administrator decides on such a reservation with `oc`.
 - **Teams and namespaces**: every team with its use per pool and its warnings, and under it its namespaces with their organisation and level; a save changes the labels with the administrator's own token, so it needs the right to patch namespaces.
 - **Team page** (opened from a team's row on Teams and namespaces): it sets its access, quota and lifetime overrides per pool, switches the team on or off, and shows its trail.
 - **Pools and cards**: each pool's mode, cards (each with its node, its charts of the last 24 hours, its free slices and the reservations that hold it), service level, quota and lifetime limit per team, price weights, whole-card marking and trail, and the card models without a pool.
-- **Observe**: the fleet overview, one row per card with its figures and errors, each card's own page, the problems with what to do, and each pool over the last 30 days; read only, with filters and a CSV file per table (see "Observe the fleet and solve its problems").
+- **Observe**: the fleet overview, one row per card with its figures and errors, each card's own page, the problems with what to do, and each pool over the last 30 days (capacity, idle memory, demand, top consumers); read only, with filters and a CSV file per table (see "Observe the fleet and solve its problems").
 - **Settings**: the label keys, service levels, idle settings, MIG mode and billing retention in force, read only, with a preview of other label keys and the commands a cluster administrator runs; a cluster administrator may switch the MIG mode there with his own token.
 - **Approvals**: the Lifetime requests waiting for a decision; a request the team's lifetime limit of 0 blocks offers **Set a lifetime limit**, the form of the team or of the pool with the request's size proposed.
 - **Guide**: this guide.

@@ -3,21 +3,11 @@
 {{define "content"}}
 <div class="page-header">
   <h1>Usage and billing</h1>
-  <p class="muted">Monthly reservations and costs by team{{if .Billing.OrgOn}} and organisation{{end}} from billing records. Pool capacity, usage and demand from pool histories and billing records · Last 30 days. All dates and hours use UTC.</p>
+  <p class="muted">Monthly reservations and costs by team{{if .Billing.OrgOn}} and organisation{{end}} from billing records. The capacity, idle memory and demand of each pool are in Observe, under <a href="/admin/observe/time">Over time</a>. All dates and hours use UTC.</p>
   {{/* The requests waiting (decision 42), with the bell. */}}{{if .ApprovalsWaiting}}<p><a href="/admin/approvals">{{.ApprovalsWaiting}} Lifetime request{{if ne .ApprovalsWaiting 1}}s{{end}} waiting</a></p>{{end}}
 </div>
 {{with .Billing}}{{template "billingreport" .}}{{end}}
 {{with .AdminO}}
-<section class="card overview" id="capacity">
-  <div class="card-title"><h2>Capacity and idle memory</h2></div>
-  <p class="muted"><strong>Hourly memory by pool</strong> Held, idle, unavailable and free. See <a href="/admin/pools">Pools and cards</a> for slices.</p>
-  {{range .Pools}}
-  <div class="overview-pool">
-    <h3>{{.Title}}</h3>
-    {{template "poolcapacity" .}}
-  </div>
-  {{end}}
-</section>
 <section class="card overview" id="gb-hours">
   <div class="card-title"><h2>GB-hours this month</h2></div>
   <p class="muted">Memory reserved against each team’s quota for elapsed hours this month. See the <a href="#report">full report above</a>.</p>
@@ -25,12 +15,6 @@
   <div class="chart-pair overview-charts">{{range .GBHours}}{{.Chart}}{{end}}</div>
   {{range .GBHours}}{{.Table}}{{end}}
   {{end}}
-</section>
-<section class="card overview" id="demand">
-  <div class="card-title"><h2>Demand</h2></div>
-  <p class="muted">Daily refusals and wait times for successful reservations by pool. See <a href="/admin/pools">Pools and cards</a> for the last 24 hours.</p>
-  <div class="chart-pair overview-charts">{{template "overviewchart" .Refused}}{{template "overviewchart" .Wait}}</div>
-  {{.Refused.Table}}{{.Wait.Table}}
 </section>
 <section class="card overview" id="started">
   <div class="card-title"><h2>Reservations started and ended</h2></div>
