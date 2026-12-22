@@ -1839,9 +1839,22 @@ func billingKeeperRun(t *testing.T, m billing.Store) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// The API server dates these writes today, and the retention counts
+		// from the write when it is later: the records are of other months.
+		obj := &v1alpha1.GPUUsageRecord{}
+		err = testReconciler.apiReader.Get(ctx, client.ObjectKey{Namespace: "opengpuaas", Name: string(r.UID)}, obj)
+		if err == nil { // the CR store
+			obj.ManagedFields = []metav1.ManagedFieldsEntry{{}}
+			if err := testReconciler.client.Update(ctx, obj); err != nil {
+				t.Fatal(err)
+			}
+			if stored, _, err = m.Get(ctx, r.UID); err != nil || !stored.Written.IsZero() {
+				t.Fatalf("written %s, want not known (err %v)", stored.Written, err)
+			}
+		}
 		ledger.Set(stored)
 	}
-	k := &billingKeeper{r: testReconciler, now: func() time.Time { return now }}
+	k :=&billingKeeper{r: testReconciler, now: func() time.Time { return now }}
 	k.run(ctx)
 
 	if _, found, _ := m.Get(ctx, id("past")); found {
