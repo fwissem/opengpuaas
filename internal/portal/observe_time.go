@@ -157,9 +157,19 @@ func idleShare(held, idle, unmeasured int64, unsaid bool) string {
 	case unsaid:
 		return "at least " + shareText(float64(idle), float64(held))
 	case unmeasured > 0:
-		return shareRange(idle, idle+unmeasured, held)
+		return shareRange(idle, min(idle+unmeasured, held), held) // each mean is rounded alone
 	}
 	return shareText(float64(idle), float64(held))
+}
+
+// noDataShare is the part of the memory held that has no data: the least it was
+// over hours that do not say (unsaid).
+func noDataShare(held, unmeasured int64, unsaid bool) string {
+	share := shareText(float64(unmeasured), float64(held))
+	if unsaid {
+		return "At least " + share
+	}
+	return share
 }
 
 // timePage is the data of the page of the pools over time.
@@ -359,15 +369,12 @@ func sumHours(h *v1alpha1.PoolHourly, now time.Time) hourSums {
 	return s
 }
 
-// noData says how much of the memory held has no data, "" for none. A missing
-// reading restarts the controller's idle clock, so the hours after it miss idle
-// memory too: a range does not cover that, and the sentence says so.
+// noData says how much of the memory held has no data, "" for none.
 func (s hourSums) noData() string {
 	if s.unmeasured == 0 {
 		return ""
 	}
-	return shareText(float64(s.unmeasured), float64(s.held)) + " of the memory held in these hours has no data. " +
-		"After an outage of the measurement, idle memory is found again only after the idle threshold, so the idle share can be higher still."
+	return noDataShare(s.held, s.unmeasured, s.unsaid > 0) + " of the memory held in these hours has no data."
 }
 
 // poolTiles are the figures of a pool's window: the memory held and not found
@@ -378,7 +385,7 @@ func (s hourSums) noData() string {
 // is the most it can be and the second the least.
 func poolTiles(h *v1alpha1.PoolHourly, why string, now time.Time) []tile {
 	const noData = "no data"
-	out := []tile{{Label: "Held, not found idle", Figure: noData}, {Label: "Idle share", Figure: noData}, {Label: "Hours recorded", Figure: noData}}
+	out := []tile{{Label: "Held, not found idle", Figure: noData}, {Label: "Found idle", Figure: noData}, {Label: "Hours recorded", Figure: noData}}
 	s := sumHours(h, now)
 	switch {
 	case why != "":
@@ -431,8 +438,8 @@ func poolTiles(h *v1alpha1.PoolHourly, why string, now time.Time) []tile {
 	switch {
 	case s.held == 0:
 		out[1].Note = "nothing was held in the " + hours
-	case s.idle == 0 && s.unsaid == s.held-s.unmeasured: // "at least 0 %" of hours that do not say is no figure
-		out[1].Note = "not known before unmeasured hours were recorded"
+	case s.idle == 0 && s.unsaid > 0: // "at least 0 %" says nothing
+		out[1].Note = "older hours do not say if the GPU was measured"
 	default:
 		out[1].Figure, out[1].Note = idleShare(s.held, s.idle, s.unmeasured, s.unsaid > 0), "of the memory held in the "+hours
 	}

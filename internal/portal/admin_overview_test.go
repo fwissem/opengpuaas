@@ -120,7 +120,7 @@ func TestAdminOverviewCapacity(t *testing.T) {
 		// 29 UTC days to the 20th, 00:00: the chart starts at the first UTC day, like the idle share beside it.
 		"No reading in 24 of 696 slots.",
 		`<figcaption>Idle share of held memory, %, last 30 days (UTC days)</figcaption>`,
-		"25 % of the memory held in the last 24 hours was idle.",
+		"25 % of the memory held in the last 24 hours was found idle.",
 		`href="/admin/pools"`,
 	)
 	rows := tableRows(t, body, "Held, not found idle, GB")

@@ -40,7 +40,7 @@ func oldPoolHours(now time.Time, n int, capacity, held, idle int32) *v1alpha1.Po
 
 // TestPoolTiles: the figures of the window from the hours recorded alone, and
 // how many they are. Held memory nobody measured is in neither share; in the
-// hours that do not say, it counts as active, so the shares are limits.
+// hours that do not say, it was recorded as not found idle: the shares are limits.
 func TestPoolTiles(t *testing.T) {
 	t.Parallel()
 	now := billingNow
@@ -81,6 +81,7 @@ func TestPoolTiles(t *testing.T) {
 		over      = "more was held than the cards had in every hour recorded"
 		newest    = "of 696 h; newest closed just now"
 		most      = "over half of the held memory has no data"
+		unsaid    = "older hours do not say if the GPU was measured"
 	)
 	mean := func(d string) string { return "of the pool's memory, mean of the " + d + " recorded" }
 	of := func(d string) string { return "of the memory held in the " + d + " recorded" }
@@ -122,9 +123,9 @@ func TestPoolTiles(t *testing.T) {
 
 		// Hours before the column do not say what was measured: limits.
 		{"before the column", old(48, 81920, 40960, 10240), "", "at most 38 %", mean("48 h"), "at least 25 %", of("48 h"), "48 h", newest},
-		{"before the column, never idle", old(48, 81920, 40960, 0), "", "at most 50 %", mean("48 h"), none, "not known before unmeasured hours were recorded", "48 h", newest},
+		{"before the column, never idle", old(48, 81920, 40960, 0), "", "at most 50 %", mean("48 h"), none, unsaid, "48 h", newest},
 		{"partly before the column", withUnmeasured(old(48, 81920, 40960, 10240), 24, 0, 0), "", "at most 38 %", mean("48 h"), "at least 25 %", of("48 h"), "48 h", newest},
-		{"partly before, never idle", withUnmeasured(old(48, 81920, 40960, 0), 24, 0, 0), "", "at most 50 %", mean("48 h"), "at least 0 %", of("48 h"), "48 h", newest},
+		{"partly before, never idle", withUnmeasured(old(48, 81920, 40960, 0), 24, 0, 0), "", "at most 50 %", mean("48 h"), none, unsaid, "48 h", newest},
 		{"partly before, partly without data", withUnmeasured(old(48, 81920, 40960, 10240), 24, 24, 10240), "", "at most 38 %", mean("48 h"), "at least 25 %", of("48 h"), "48 h", newest},
 		{"an older controller since", behind, "", "at most 38 %", mean("48 h"), "at least 25 %", of("48 h"), "48 h", newest},
 		{"nothing held before the column", quiet, "", "19 %", mean("48 h"), "25 %", of("48 h"), "48 h", newest},
@@ -132,7 +133,7 @@ func TestPoolTiles(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			got := poolTiles(tt.h, tt.why, now)
-			want := []tile{{Label: "Held, not found idle", Figure: tt.use, Note: tt.useNote}, {Label: "Idle share", Figure: tt.idle, Note: tt.idleNote},
+			want := []tile{{Label: "Held, not found idle", Figure: tt.use, Note: tt.useNote}, {Label: "Found idle", Figure: tt.idle, Note: tt.idleNote},
 				{Label: "Hours recorded", Figure: tt.span, Note: tt.spanNote}}
 			if g, w := strings.ReplaceAll(fmt.Sprintf("%+v", got), nbsp, " "), fmt.Sprintf("%+v", want); g != w {
 				t.Errorf("got  %s\nwant %s", g, w)
@@ -189,12 +190,32 @@ func outages(now time.Time, period int) *v1alpha1.PoolHourly {
 	return h
 }
 
+// TestIdleShare: the upper end is cut at all that was held, since each mean is
+// rounded alone, and nothing held has no share.
+func TestIdleShare(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		held, idle, unmeasured int64
+		unsaid                 bool
+		want                   string
+	}{
+		{0, 0, 0, false, ""}, {0, 0, 0, true, ""}, {100, 60, 41, false, "60 % to 100 %"}, {100, 40, 50, false, "40 % to 90 %"},
+		{100, 40, 51, false, ""}, {100, 40, 0, false, "40 %"}, {100, 40, 10, true, "at least 40 %"},
+	} {
+		if got := strings.ReplaceAll(idleShare(tt.held, tt.idle, tt.unmeasured, tt.unsaid), nbsp, " "); got != tt.want {
+			t.Errorf("%+v: %q", tt, got)
+		}
+	}
+}
+
 // TestPoolTilesRepeatedOutages (review of PR 283, second probe): after each
 // outage idle memory is not found for hours, so no figure is plain while the
-// window holds one, and the page says that the idle share can be higher still.
+// window holds one, and both pages that show the charts say that the idle share
+// can be higher still. That it can be higher at all is always said.
 func TestPoolTilesRepeatedOutages(t *testing.T) {
 	t.Parallel()
 	const after = "After an outage of the measurement, idle memory is found again only after the idle threshold, so the idle share can be higher still."
+	const always = "so the real idle share can be higher."
 	for _, tt := range []struct {
 		period                 int
 		notIdle, idle, without string
@@ -207,16 +228,34 @@ func TestPoolTilesRepeatedOutages(t *testing.T) {
 		s := observeServer(t)
 		putPoolHours(s, outages(s.clk.Now(), tt.period))
 		body := observe(t, s, routeObserveTime)
-		wantTiles(t, section(t, body, "pool-0"), map[string]string{"Held, not found idle": tt.notIdle, "Idle share": tt.idle})
+		wantTiles(t, section(t, body, "pool-0"), map[string]string{"Held, not found idle": tt.notIdle, "Found idle": tt.idle})
 		first := timeSection(t, body, "pool-0")
+		usage := section(t, s.do(http.MethodGet, routeAdminUsage, "root").Body.String(), "capacity")
+		containsAll(t, "Over time", textOf(body), always)
+		containsAll(t, "Usage and billing", textOf(usage), always)
 		if tt.without == "" {
-			if strings.Contains(first, "no data.") || strings.Contains(first, after) {
+			if strings.Contains(first, "no data.") || strings.Contains(first, after) || strings.Contains(usage, after) {
 				t.Errorf("without an outage: %s", first)
 			}
 			continue
 		}
-		containsAll(t, fmt.Sprintf("every %d h", tt.period), first, tt.without+" of the memory held in these hours has no data. "+after)
+		containsAll(t, fmt.Sprintf("every %d h", tt.period), first, tt.without+" of the memory held in these hours has no data.")
+		if strings.Count(first, after) != 1 || strings.Count(usage, after) != 1 {
+			t.Errorf("every %d h: the sentence is there %d and %d times, want once on each page", tt.period, strings.Count(first, after), strings.Count(usage, after))
+		}
+		if strings.Contains(usage, "At most") || strings.Contains(usage, "at most that much.") {
+			t.Error("the upper share is said as a fact")
+		}
 	}
+}
+
+// TestObserveTimeNoDataInAnUpgradedWindow: where older hours do not say, the
+// part without data is the least it was.
+func TestObserveTimeNoDataInAnUpgradedWindow(t *testing.T) {
+	t.Parallel()
+	s := observeServer(t)
+	putPoolHours(s, withUnmeasured(oldPoolHours(s.clk.Now(), 48, 81920, 40960, 10240), 24, 24, 20480))
+	containsAll(t, "the page", timeSection(t, observe(t, s, routeObserveTime), "pool-0"), "At least 25 % of the memory held in these hours has no data.")
 }
 
 // TestObserveTimeUnmeasured: memory without data makes a range or no share, is
@@ -241,16 +280,16 @@ func TestObserveTimeUnmeasured(t *testing.T) {
 		wants []string
 		bad   []string
 	}{
-		{"during an outage", lost, withUnmeasured(halfIdle(now), 48, 24, 40960), map[string]string{"Held, not found idle": "0 % to 25 %", "Idle share": "50 % to 100 %"},
+		{"during an outage", lost, withUnmeasured(halfIdle(now), 48, 24, 40960), map[string]string{"Held, not found idle": "0 % to 25 %", "Found idle": "50 % to 100 %"},
 			[]string{"50 % of the memory held in these hours has no data.", "2 of 2 reservations held here now are not measured.",
-				"100 % of the memory held in the last 24 hours has no data.", "Held, no data"}, []string{before, "at most", "at least", "of the memory held in the last 24 hours was idle"}},
-		{"after an outage", observeServer(t), withUnmeasured(halfIdle(now), 48, 12, 10240), map[string]string{"Held, not found idle": "22 % to 25 %", "Idle share": "50 % to 56 %"},
-			[]string{"6 % of the memory held in these hours has no data.", "0 % to 13 % of the memory held in the last 24 hours was idle."}, []string{before, "at most", "not measured."}},
-		{"all measured", observeServer(t), poolHours(now, 696, 81920, 40960, 10240), map[string]string{"Held, not found idle": "38 %", "Idle share": "25 %"},
-			[]string{"25 % of the memory held in the last 24 hours was idle."}, []string{before, "At least", "has no data"}},
-		{"before the column", observeServer(t), oldPoolHours(now, 696, 81920, 40960, 10240), map[string]string{"Held, not found idle": "at most 38 %", "Idle share": "at least 25 %"},
-			[]string{"At least 25 % of the memory held in the last 24 hours was idle."}, []string{"Held, no data", "has no data"}},
-		{"before the column, never idle", observeServer(t), oldPoolHours(now, 696, 81920, 40960, 0), map[string]string{"Held, not found idle": "at most 50 %", "Idle share": "no data"},
+				"100 % of the memory held in the last 24 hours has no data.", "Held, no data"}, []string{before, "at most", "at least", "of the memory held in the last 24 hours was found idle"}},
+		{"after an outage", observeServer(t), withUnmeasured(halfIdle(now), 48, 12, 10240), map[string]string{"Held, not found idle": "22 % to 25 %", "Found idle": "50 % to 56 %"},
+			[]string{"6 % of the memory held in these hours has no data.", "0 % to 13 % of the memory held in the last 24 hours was found idle."}, []string{before, "at most", "not measured."}},
+		{"all measured", observeServer(t), poolHours(now, 696, 81920, 40960, 10240), map[string]string{"Held, not found idle": "38 %", "Found idle": "25 %"},
+			[]string{"25 % of the memory held in the last 24 hours was found idle."}, []string{before, "At least", "has no data"}},
+		{"before the column", observeServer(t), oldPoolHours(now, 696, 81920, 40960, 10240), map[string]string{"Held, not found idle": "at most 38 %", "Found idle": "at least 25 %"},
+			[]string{"At least 25 % of the memory held in the last 24 hours was found idle."}, []string{"Held, no data", "has no data"}},
+		{"before the column, never idle", observeServer(t), oldPoolHours(now, 696, 81920, 40960, 0), map[string]string{"Held, not found idle": "at most 50 %", "Found idle": "no data"},
 			[]string{"No idle memory was recorded in the last 24 hours."}, []string{"0 % of the memory held"}},
 	} {
 		putPoolHours(tt.s, tt.h)
@@ -314,14 +353,15 @@ func TestCapacityChartUnmeasured(t *testing.T) {
 	if got := strings.Join(days, "|"); got != "–-–|25-–|25-25|25-50|–-–" {
 		t.Errorf("idle share of the days %q", got)
 	}
-	containsAll(t, "the idle chart", string(idle.Chart), `<path class="line-2"`, "At most, with the memory that has no data")
+	containsAll(t, "the idle chart", string(idle.Chart), `<path class="line-2"`, "Found idle or without data")
+	containsAll(t, "the idle table", string(idle.Table), "at most that much, leaving out the hours just after an outage")
 	if today != "100 % of the memory held in the last 24 hours has no data." {
 		t.Errorf("the last day: %q", today)
 	}
 
 	// A history without the column keeps its chart as it was.
 	plain, share, _ := capacityCharts("0", "p", oldPoolHours(now, 72, 81920, 40960, 10240), now)
-	if s := string(plain.Chart + plain.Table + share.Chart + share.Table); strings.Contains(s, "no data") || strings.Contains(s, "unmeasured") || strings.Contains(s, "At most") {
+	if s := string(plain.Chart + plain.Table + share.Chart + share.Table); strings.Contains(s, "no data") || strings.Contains(s, "unmeasured") || strings.Contains(s, "without data") {
 		t.Error("a band of a figure the history does not have")
 	}
 }

@@ -1,6 +1,7 @@
 {{define "overviewchart"}}{{/* A chartBlock: its chart, or the sentence said instead. */}}{{if .Empty}}<p class="muted chart-empty">{{withLocalTimes .Empty}}</p>{{else}}{{.Chart}}{{end}}{{end}}
 {{define "poolcapacity"}}{{/* An overviewPool under its title: its capacity and idle share over 30 days, with their tables. */}}{{if .Capacity.Empty}}<p class="muted chart-empty">{{withLocalTimes .Capacity.Empty}}</p>{{else}}
     {{with .IdleToday}}<p class="overview-figure">{{.}}</p>{{end}}
+    {{with .Idle.Note}}<p class="muted">{{.}}</p>{{end}}
     {{with .Capacity.Note}}<p class="muted">{{withLocalTimes .}}</p>{{end}}
     <div class="chart-pair overview-charts">{{.Capacity.Chart}}{{template "overviewchart" .Idle}}</div>
     {{.Capacity.Table}}{{.Idle.Table}}

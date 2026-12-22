@@ -191,7 +191,7 @@ func TestObserveTimePools(t *testing.T) {
 	s := timeServer(t)
 	page := s.do(http.MethodGet, routeObserveTime, "root").Body.String()
 	first := strings.ReplaceAll(section(t, page, "pool-0"), nbsp, " ")
-	wantTiles(t, first, map[string]string{"Held, not found idle": "26 %", "Idle share": "33 %", "Hours recorded": "672 h"})
+	wantTiles(t, first, map[string]string{"Held, not found idle": "26 %", "Found idle": "33 %", "Hours recorded": "672 h"})
 	containsAll(t, "pool-a", first, "of 696 h", "newest closed just now", "Show capacity of SIM-A 80 GB as table", "Show idle share of SIM-A 80 GB as table", "Show top consumers of SIM-A 80 GB as table", "Capacity, GB, last 30 days (UTC)", "Idle share of held memory, %, last 30 days (UTC days)",
 		"GB-hours reserved per team, last 30 days (UTC days)", "counted just now", "Top consumers")
 	containsAll(t, "the capacity table", first, "An hour can show more held than capacity")
@@ -206,7 +206,7 @@ func TestObserveTimePools(t *testing.T) {
 
 	// A pool without a history has no figure, and no 0.
 	second := strings.ReplaceAll(section(t, page, "pool-1"), nbsp, " ")
-	wantTiles(t, second, map[string]string{"Held, not found idle": "no data", "Idle share": "no data", "Hours recorded": "no data"})
+	wantTiles(t, second, map[string]string{"Held, not found idle": "no data", "Found idle": "no data", "Hours recorded": "no data"})
 	containsAll(t, "pool-b", second, "No history yet. The first hourly point is expected at", "No team reserved this pool in the last 30 days.")
 	if strings.Contains(second, "0 %") {
 		t.Error("a missing figure reads 0")
@@ -262,7 +262,7 @@ func TestObserveTimeSaysWhatItLacks(t *testing.T) {
 	s.kube.poolHistories = map[string]*v1alpha1.GPUPoolHistory{"pool-a": {Spec: v1alpha1.GPUPoolHistorySpec{Hourly: poolHourly(s.clk.Now())}}}
 	body = observe(t, s, routeObserveTime)
 	// The history is from before the column: its shares are limits.
-	wantTiles(t, section(t, body, "pool-0"), map[string]string{"Held, not found idle": "at most 26 %", "Idle share": "at least 33 %"})
+	wantTiles(t, section(t, body, "pool-0"), map[string]string{"Held, not found idle": "at most 26 %", "Found idle": "at least 33 %"})
 	containsAll(t, "source off", body, "The activity source is off now: what is held has no data until it is back.")
 }
 
