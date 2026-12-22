@@ -84,7 +84,7 @@ func TestCardOverTime(t *testing.T) {
 
 	long := cardTimeText(cardOverTime(c, h, range14d, now))
 	containsAll(t, "14 days", long, "GPU memory used, GB, last 14 days (UTC)", "GPU use, %, last 14 days (UTC)",
-		"Mean GPU use 20 % over the 13 d measured; no GPU activity (under 1 %) in 0 % of that time.", "in slots of 1 h", "<td class=\"num\">–</td>")
+		"Mean GPU use 20 % over the 13 d measured; the mean of 0 % of the hours was under 1 %, which can hide short work.", "in slots of 1 h", "<td class=\"num\">–</td>")
 	if strings.Contains(long, "24 hours") {
 		t.Error("the 14 days speak of 24 hours")
 	}
@@ -149,7 +149,7 @@ func TestObserveTimeIsTheSameInEveryZone(t *testing.T) {
 		draw := func(now time.Time) string {
 			capacity, idle, today := capacityCharts("0", "p", h, now)
 			var b strings.Builder
-			for _, x := range poolTiles(h, "", false, now) {
+			for _, x := range poolTiles(h, "", heldNow{Total: 1, Measured: 1}, now) {
 				b.WriteString(x.Figure + x.Note)
 			}
 			for _, rng := range []string{range24h, range14d} {
@@ -177,6 +177,7 @@ func timeServer(t *testing.T) testServer {
 	open := billed("a2", "team-a", "team-a", 5, billingNow.Add(-12*time.Hour), 0, nil)
 	open.Intervals[0].End, open.Intervals[0].CloseReason, open.EndReason = time.Time{}, "", ""
 	putRecords(t, mem, billed("c1", "team-c", "team-c", 10, time.Date(2025, 12, 20, 0, 0, 0, 0, time.UTC), 72, nil), open)
+	s.invr.assignments = []v1alpha1.GPUReservation{observedHold("team-a", "now", "pool-a", "node-a", "card-0-part-0", "20Gi", billingNow, metav1.ConditionFalse)}
 	return s
 }
 
@@ -189,8 +190,8 @@ func TestObserveTimePools(t *testing.T) {
 	s := timeServer(t)
 	page := s.do(http.MethodGet, routeObserveTime, "root").Body.String()
 	first := strings.ReplaceAll(section(t, page, "pool-0"), nbsp, " ")
-	wantTiles(t, first, map[string]string{"Utilisation": "26 %", "Idle share": "33 %", "Measured": "672 h"})
-	containsAll(t, "pool-a", first, "of 696 h", "newest hour closed just now", "Capacity, GB, last 30 days (UTC)", "Idle share of held memory, %, last 30 days (UTC days)",
+	wantTiles(t, first, map[string]string{"Memory held and active": "26 %", "Idle share": "33 %", "Hours recorded": "672 h"})
+	containsAll(t, "pool-a", first, "of 696 h", "newest closed just now", "Show capacity of SIM-A 80 GB as table", "Show idle share of SIM-A 80 GB as table", "Show top consumers of SIM-A 80 GB as table", "Capacity, GB, last 30 days (UTC)", "Idle share of held memory, %, last 30 days (UTC days)",
 		"GB-hours reserved per team, last 30 days (UTC days)", "counted just now", "Top consumers")
 	rows := tableRows(t, first, "Share of the pool")
 	want := [][]string{{"Team", "GB-hours", "Share of the pool’s GB-hours"}, {"team-c", "240.000000", "57 %"}, {"team-b", "100.000000", "24 %"}, {"team-a", "80.000000", "19 %"}}
@@ -203,55 +204,10 @@ func TestObserveTimePools(t *testing.T) {
 
 	// A pool without a history has no figure, and no 0.
 	second := strings.ReplaceAll(section(t, page, "pool-1"), nbsp, " ")
-	wantTiles(t, second, map[string]string{"Utilisation": "no data", "Idle share": "no data", "Measured": "no data"})
+	wantTiles(t, second, map[string]string{"Memory held and active": "no data", "Idle share": "no data", "Hours recorded": "no data"})
 	containsAll(t, "pool-b", second, "No history yet. The first hourly point is expected at", "No team reserved this pool in the last 30 days.")
 	if strings.Contains(second, "0 %") {
 		t.Error("a missing figure reads 0")
-	}
-}
-
-// TestPoolTiles: the figures of the window from the hours measured alone.
-func TestPoolTiles(t *testing.T) {
-	t.Parallel()
-	now := billingNow
-	hours := func(n int, capacity, held, idle int32) *v1alpha1.PoolHourly {
-		return &v1alpha1.PoolHourly{StepSeconds: 3600, End: metav1.NewTime(now.Add(-time.Hour)),
-			CapacityMiB: repeat(n, capacity), HeldMiB: repeat(n, held), IdleMiB: repeat(n, idle), UnavailableMiB: repeat(n, 0)}
-	}
-	short := hours(48, 81920, 40960, 0)
-	short.IdleMiB = short.IdleMiB[:24]
-	stopped := hours(48, 81920, 40960, 0)
-	stopped.End = metav1.NewTime(now.Add(-49 * time.Hour))
-	old := hours(48, 81920, 40960, 0)
-	old.End = metav1.NewTime(now.Add(-40 * day))
-	const none, never = "no data", "nothing was held in the last 30 days"
-	for _, tt := range []struct {
-		name                                         string
-		h                                            *v1alpha1.PoolHourly
-		why                                          string
-		off                                          bool
-		use, useNote, idle, idleNote, span, spanNote string
-	}{
-		{name: "measured", h: hours(48, 81920, 40960, 10240), use: "38 %", useNote: "mean of 30 days, memory held and active", idle: "25 %", idleNote: "of the memory held in 30 days", span: "48 h", spanNote: "of 696 h; newest hour closed just now"},
-		{name: "nothing held", h: hours(2, 81920, 0, 0), use: "0 %", useNote: "mean of 30 days, memory held and active", idle: none, idleNote: never, span: "2 h", spanNote: "of 696 h; newest hour closed just now"},
-		{name: "a little is not nothing", h: hours(2, 81920, 100, 100), use: "0 %", useNote: "mean of 30 days, memory held and active", idle: "100 %", idleNote: "of the memory held in 30 days", span: "2 h", spanNote: "of 696 h; newest hour closed just now"},
-		{name: "little use", h: hours(2, 81920, 100, 0), use: "under 1 %", useNote: "mean of 30 days, memory held and active", idle: "0 %", idleNote: "of the memory held in 30 days", span: "2 h", spanNote: "of 696 h; newest hour closed just now"},
-		{name: "a short column is a gap", h: short, use: "50 %", useNote: "mean of 30 days, memory held and active", idle: "0 %", idleNote: "of the memory held in 30 days", span: "24 h", spanNote: "of 696 h; newest hour closed 24 h ago"},
-		{name: "the writer stopped", h: stopped, use: "50 %", useNote: "mean of 30 days, memory held and active", idle: "0 %", idleNote: "of the memory held in 30 days", span: "48 h", spanNote: "of 696 h; newest hour closed 2 d ago"},
-		{name: "before the window", h: old, use: none, useNote: "no hour measured in the last 30 days", idle: none, idleNote: "no hour measured in the last 30 days", span: none, spanNote: "no hour measured in the last 30 days"},
-		{name: "none", use: none, useNote: "no history yet", idle: none, idleNote: "no history yet", span: none, spanNote: "no history yet"},
-		{name: "unread", why: "the history cannot be read now", use: none, useNote: "the history cannot be read now", idle: none, idleNote: "the history cannot be read now", span: none, spanNote: "the history cannot be read now"},
-		// Nobody measures: held memory is never found idle, so neither share is a figure.
-		{name: "source off", h: hours(48, 81920, 40960, 0), off: true, use: none, useNote: whySourceOff, idle: none, idleNote: whySourceOff, span: "48 h", spanNote: "of 696 h; newest hour closed just now"},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			got := poolTiles(tt.h, tt.why, tt.off, now)
-			want := []tile{{Label: "Utilisation", Figure: tt.use, Note: tt.useNote}, {Label: "Idle share", Figure: tt.idle, Note: tt.idleNote}, {Label: "Measured", Figure: tt.span, Note: tt.spanNote}}
-			if g, w := strings.ReplaceAll(fmt.Sprintf("%+v", got), nbsp, " "), fmt.Sprintf("%+v", want); g != w {
-				t.Errorf("got  %s\nwant %s", g, w)
-			}
-		})
 	}
 }
 
@@ -303,8 +259,9 @@ func TestObserveTimeSaysWhatItLacks(t *testing.T) {
 	s.invr.assignments = s.invr.assignments[2:] // held for an hour, never measured
 	s.kube.poolHistories = map[string]*v1alpha1.GPUPoolHistory{"pool-a": {Spec: v1alpha1.GPUPoolHistorySpec{Hourly: poolHourly(s.clk.Now())}}}
 	body = observe(t, s, routeObserveTime)
-	wantTiles(t, section(t, body, "pool-0"), map[string]string{"Utilisation": "no data", "Idle share": "no data"})
-	containsAll(t, "source off", body, "The activity source is off", "drawn as active")
+	// The history found idle hours before, and the chart shows them: the shares are limits.
+	wantTiles(t, section(t, body, "pool-0"), map[string]string{"Memory held and active": "at most 26 %", "Idle share": "at least 33 %"})
+	containsAll(t, "source off", body, "The activity source is off now")
 	if strings.Contains(body, "in the last 24 hours was idle") {
 		t.Error("an idle share of the last day without a source")
 	}

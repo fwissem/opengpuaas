@@ -4,18 +4,21 @@
 {{with .ObserveTime}}{{$teams := .Form.Team}}
 <div class="page-header">
   <h1>Over time</h1>
-  <p class="muted">Each pool over the last 30 days, in UTC days. A card’s last 24 hours and 14 days are on its own page, from <a href="{{.CardsLink}}">Cards</a>. Ages count from {{template "localtime" .Drawn}}, when this page was drawn.</p>
+  <p class="muted">Each pool’s use over the last 30 UTC days, today included. A card’s last 24 hours and 14 days are on its own page, from <a href="{{.CardsLink}}">Cards</a>. Ages count from {{template "localtime" .Drawn}}, when this page was drawn.</p>
+  <p class="muted">These are shares of memory, not of compute. Held memory counts as active until its reservation has shown no GPU activity for the idle time set. Memory that nobody measured is recorded as active too, and the history does not tell those hours.</p>
   {{range .Notes}}<div class="alert alert-warning" role="status">{{.}}</div>
   {{end}}{{with .Form.Problem}}<div class="alert alert-warning" role="status">{{.}}</div>
-  {{end}}{{if .Off}}<div class="alert alert-warning" role="status">The activity source is off: idle memory is not found, and in the charts what is held now is drawn as active.</div>{{end}}
+  {{end}}{{if .Off}}<div class="alert alert-warning" role="status">The activity source is off now: since it stopped, held memory is recorded as active, so an idle share is the least it can be.</div>{{end}}
+  {{if .Gone}}<div class="alert alert-warning" role="status">The hours of {{.Gone}} pool{{if ne .Gone 1}}s{{end}} no longer offered are not on this page. <a href="/admin/usage">Usage and billing</a> has them.</div>{{end}}
 </div>
 <nav class="observe-tabs" aria-label="Observe"><a href="{{.OverviewLink}}">Overview</a><a href="{{.CardsLink}}">Cards</a><a href="{{.TimeLink}}" aria-current="page">Over time</a></nav>
 {{template "observefilters" .Form}}
-{{if .Form.Chosen}}<p class="muted">The filters choose the pools. The figures and charts of a pool are those of all its cards{{if $teams}}; its top consumers show {{$teams}} alone{{end}}.</p>{{end}}
+{{if .Form.Chosen}}<p class="muted">The filters choose the pools. The figures and charts of a pool are those of all its cards{{if and $teams (not .NoRecords)}}; its top consumers show {{$teams}} alone{{end}}.{{if and $teams .NoRecords}} Without the billing records the team chooses no pool.{{end}}</p>{{end}}
 {{range .Pools}}
 <section class="card" id="{{.Anchor}}">
   <div class="card-title"><h2>{{.Title}}</h2></div>
   <div class="observe-tiles">{{template "tiles" .Tiles}}</div>
+  {{with .Unmeasured}}<p class="muted">{{.}}</p>{{end}}
   {{template "poolcapacity" .}}
   <h3>Top consumers</h3>
   {{with .Teams.Note}}<p class="muted">{{.}}</p>{{end}}
@@ -24,7 +27,8 @@
 </section>
 {{else}}
 <section class="card">
-  {{if .Form.Chosen}}{{template "emptystate" (emptyState 2 "No pool matches the filters" "Choose another node, model, pool or team." "/admin/observe/time" "Clear the filters")}}
+  {{if and .Form.Chosen .Outside}}{{template "emptystate" (emptyState 2 "No pool matches the filters" "A node outside OpenGPUaaS is in no pool, so it has no history here." "/admin/observe/time" "Clear the filters")}}
+  {{else if .Form.Chosen}}{{template "emptystate" (emptyState 2 "No pool matches the filters" "Choose another node, model, pool or team." "/admin/observe/time" "Clear the filters")}}
   {{else}}{{template "emptystate" (emptyState 2 "No pool yet" "Pools appear when the platform offers one." "/admin/pools" "Open pools and cards")}}{{end}}
 </section>
 {{end}}

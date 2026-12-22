@@ -89,7 +89,8 @@ func cardOverTime(c *fleetCard, h cardHistoryRead, rng string, now time.Time) *c
 
 // useWords are the mean use of series over [from, now) and the share of the
 // time without activity, both of the slots with a reading alone; "" without
-// one. sliced: the use is that of the card's busiest slice.
+// one. sliced: the use is that of the card's busiest slice. An hour's mean
+// hides a few minutes of work, so of hours only their mean is said.
 func useWords(series *v1alpha1.UsageSeries, sliced bool, from, now time.Time) string {
 	start, step := seriesStart(series)
 	var n, sum, still int
@@ -110,8 +111,12 @@ func useWords(series *v1alpha1.UsageSeries, sliced bool, from, now time.Time) st
 	if sliced {
 		what = "Mean GPU use of the busiest slice "
 	}
-	return what + shareText(float64(sum), float64(100*n)) + " over the " + spanText(time.Duration(n)*step) +
-		" measured; no GPU activity (under 1" + nbsp + "%) in " + shareText(float64(still), float64(n)) + " of that time."
+	what += shareText(float64(sum), float64(100*n)) + " over the " + spanText(time.Duration(n)*step) + " measured; "
+	share := shareText(float64(still), float64(n))
+	if step >= v1alpha1.HistoryCoarseStep {
+		return what + "the mean of " + share + " of the hours was under 1" + nbsp + "%, which can hide short work."
+	}
+	return what + "no GPU activity (under 1" + nbsp + "%) in " + share + " of that time."
 }
 
 // shareText is part of total in percent; a little is never rounded to 0.
@@ -127,8 +132,11 @@ func shareText(part, total float64) string {
 type timePage struct {
 	*observePage
 	Pools []poolTime
-	// Off tells that nothing on the cluster is measured now.
-	Off bool
+	// Off tells that nothing on the cluster is measured now; NoRecords that
+	// the billing records are off or unread, so there are no lines of teams.
+	Off, NoRecords bool
+	// Gone is how many pools of the records are no longer offered.
+	Gone int
 }
 
 // poolTime is a pool over 30 days: its figures, its capacity and idle share,
@@ -138,7 +146,49 @@ type poolTime struct {
 	// Anchor is the id of its section.
 	Anchor string
 	Tiles  []tile
-	Teams  chartBlock
+	// Unmeasured says how many reservations held now are not measured.
+	Unmeasured string
+	Teams      chartBlock
+}
+
+// heldNow are the reservations that hold a GPU of a pool now, and how many of
+// them are measured: found active or idle. Off tells that nothing on the
+// cluster is.
+type heldNow struct {
+	Total, Measured int
+	Off             bool
+}
+
+// heldIn counts the reservations that hold a GPU of pool.
+func heldIn(pool string, reservations []v1alpha1.GPUReservation, off bool) heldNow {
+	n := heldNow{Off: off}
+	for i := range reservations {
+		a := &reservations[i]
+		if a.Spec.Pool != pool || !holdsDevice(a) {
+			continue
+		}
+		n.Total++
+		if useOf(a) != useUnknown {
+			n.Measured++
+		}
+	}
+	return n
+}
+
+// doubt says why the idle memory of a history (idle: it has some) may be less
+// than there was, "" when nothing says so. The controller finds a reservation
+// idle only from its readings, so what nobody measures is recorded as active;
+// the history does not tell those hours.
+func (n heldNow) doubt(idle bool) string {
+	switch {
+	case n.Off:
+		return whySourceOff
+	case n.Measured < n.Total:
+		return strconv.Itoa(n.Total-n.Measured) + " of " + plural(n.Total, "reservation") + " held now not measured"
+	case n.Total == 0 && !idle:
+		return "no sign that what was held was measured"
+	}
+	return ""
 }
 
 // TimeLink is the page of the pools over time with the filters of this one.
@@ -152,11 +202,27 @@ func (s *Server) handleObserveTimePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now, ctx := p.Drawn, r.Context()
-	page := &timePage{observePage: p, Off: f.off}
+	inv, err := s.inventory.View(ctx, false) // the cached one observed read
+	if err != nil {
+		s.log.Error("inventory failed", "error", err)
+		s.refuseUnavailable(w, r)
+		return
+	}
 	if p.Form.Node == "" && p.Form.Model == "" {
 		p.Notes = nil // they are about the cards, which choose no pool here
 	}
 	teams := s.teamHours(ctx, now)
+	page := &timePage{observePage: p, Off: f.off, NoRecords: teams.why != ""}
+	for pool, lines := range teams.lines {
+		if !slices.Contains(s.cfg.Pools, pool) {
+			page.Gone++
+			continue
+		}
+		for _, l := range lines {
+			p.Form.Teams = append(p.Form.Teams, l.Team)
+		}
+	}
+	p.Form.Teams = filterOptions(p.Form.Teams, p.Form.Team)
 	chosen := timePools(s.cfg.Pools, f, p.Form.observeFilter, teams)
 	at, valid := pageNumber(r.URL.Query())
 	if !valid {
@@ -173,15 +239,21 @@ func (s *Server) handleObserveTimePage(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			why = "the history cannot be read now"
 		}
-		if f.off {
-			op.IdleToday = "" // nothing held can be found idle
-		}
 		var hourly *v1alpha1.PoolHourly
 		if h != nil {
 			hourly = h.Spec.Hourly
 		}
-		page.Pools = append(page.Pools, poolTime{overviewPool: op, Anchor: "pool-" + strconv.Itoa(i),
-			Tiles: poolTiles(hourly, why, f.off, now), Teams: teams.chart(strconv.Itoa(i), name, op.Title, p.Form.Team, now)})
+		held := heldIn(name, inv.reservations, f.off)
+		pt := poolTime{overviewPool: op, Anchor: "pool-" + strconv.Itoa(i), Tiles: poolTiles(hourly, why, held, now),
+			Teams: teams.chart(strconv.Itoa(i), name, op.Title, p.Form.Team, now)}
+		if held.doubt(sumHours(hourly, now).idle > 0) != "" {
+			pt.IdleToday = "" // a share of what is known, not a figure
+		}
+		if n := held.Total - held.Measured; n > 0 {
+			pt.Unmeasured = strconv.Itoa(n) + " of " + plural(held.Total, "reservation") + " held here now " +
+				map[bool]string{true: "is not measured: its memory is", false: "are not measured: their memory is"}[n == 1] + " drawn as active."
+		}
+		page.Pools = append(page.Pools, pt)
 	}
 	if at > 1 {
 		p.Previous = p.Form.address(routeObserveTime, at-1)
@@ -217,57 +289,91 @@ func timePools(names []string, f *fleet, q observeFilter, teams teamHours) []int
 	return out
 }
 
-// poolTiles are the figures of a pool's window: the utilisation (the memory
-// held and active, of the capacity) and the idle share (of the memory held),
-// over the hours measured alone, and how many those are. why says that the
-// history cannot be read. off: nobody measures, so what is held is never
-// found idle and neither share is a figure.
-func poolTiles(h *v1alpha1.PoolHourly, why string, off bool, now time.Time) []tile {
-	const (
-		utilisation, idleShare, measured = "Utilisation", "Idle share", "Measured"
-		noData                           = "no data"
-	)
-	none := func(why string) []tile {
-		return []tile{{Label: utilisation, Figure: noData, Note: why}, {Label: idleShare, Figure: noData, Note: why}, {Label: measured, Figure: noData, Note: why}}
-	}
-	if why != "" {
-		return none(why)
-	}
-	if h == nil || h.StepSeconds <= 0 || len(h.CapacityMiB) == 0 {
-		return none("no history yet")
+// hourSums are the sums of a pool's history over the window of its charts:
+// memory in MiB over the time recorded, the time over left out because more
+// memory was held than the cards had (a reservation outlives the cards of a
+// lost node, and such an hour has no share), and when the newest hour closed.
+type hourSums struct {
+	capacity, held, idle int64
+	recorded, over       time.Duration
+	closed               time.Time
+}
+
+func sumHours(h *v1alpha1.PoolHourly, now time.Time) hourSums {
+	var s hourSums
+	if h == nil || h.StepSeconds <= 0 {
+		return s
 	}
 	first, _ := overviewWindow(now)
 	step, n := time.Duration(h.StepSeconds)*time.Second, len(h.CapacityMiB)
-	var capacity, held, idle int64
-	var hours int
-	var closed time.Time
 	for i := range min(n, len(h.HeldMiB), len(h.IdleMiB)) {
-		at := h.End.Add(-time.Duration(n-1-i) * step)
-		if h.CapacityMiB[i] == charts.NoReading || h.HeldMiB[i] == charts.NoReading || h.IdleMiB[i] == charts.NoReading ||
-			at.Before(first) || !at.Before(now) {
+		c, held, idle, at := h.CapacityMiB[i], h.HeldMiB[i], h.IdleMiB[i], h.End.Add(-time.Duration(n-1-i)*step)
+		if c == charts.NoReading || held == charts.NoReading || idle == charts.NoReading || at.Before(first) || !at.Before(now) {
 			continue
 		}
-		capacity, held, idle = capacity+int64(h.CapacityMiB[i]), held+int64(h.HeldMiB[i]), idle+int64(h.IdleMiB[i])
-		hours, closed = hours+1, at.Add(step)
+		s.closed = at.Add(step)
+		if held > c {
+			s.over += step
+			continue
+		}
+		s.capacity, s.held, s.idle, s.recorded = s.capacity+int64(c), s.held+int64(held), s.idle+int64(idle), s.recorded+step
 	}
-	if hours == 0 {
-		return none("no hour measured in the last 30 days")
+	return s
+}
+
+// poolTiles are the figures of a pool's window: the memory held and active, of
+// the capacity, and the idle share, of the memory held, over the hours
+// recorded alone, and how many those are. why says that the history cannot be
+// read. Where held memory may not have been measured (heldNow.doubt) the first
+// is the most it can be and the second the least, or no figure.
+func poolTiles(h *v1alpha1.PoolHourly, why string, held heldNow, now time.Time) []tile {
+	const noData = "no data"
+	out := []tile{{Label: "Memory held and active", Figure: noData}, {Label: "Idle share", Figure: noData}, {Label: "Hours recorded", Figure: noData}}
+	s := sumHours(h, now)
+	switch {
+	case why != "":
+	case h == nil || len(h.CapacityMiB) == 0:
+		why = "no history yet"
+	case s.recorded == 0 && s.over > 0:
+		why = "in every hour recorded more memory was held than the cards had"
+	case s.recorded == 0:
+		why = "no hour recorded in the last 30 days"
 	}
-	hoursText := func(d time.Duration) string { return strconv.Itoa(int(d/time.Hour)) + nbsp + "h" }
-	out := []tile{
-		{Label: utilisation, Figure: noData, Note: "the pool had no card"},
-		{Label: idleShare, Figure: noData, Note: "nothing was held in the last 30 days"},
-		{Label: measured, Figure: hoursText(time.Duration(hours) * step), Note: "of " + hoursText(now.Sub(first)) + "; newest hour closed " + agoText(now, closed)},
-	}
-	if off {
-		out[0].Note, out[1].Note = whySourceOff, whySourceOff
+	if why != "" {
+		out[0].Note, out[1].Note, out[2].Note = why, why, why
 		return out
 	}
-	if capacity > 0 {
-		out[0].Figure, out[0].Note = shareText(float64(held-idle), float64(capacity)), "mean of 30 days, memory held and active"
+	text := func(d time.Duration) string {
+		if d < time.Hour {
+			return spanText(d)
+		}
+		return strconv.Itoa(int(d/time.Hour)) + nbsp + "h"
 	}
-	if held > 0 {
-		out[1].Figure, out[1].Note = shareText(float64(idle), float64(held)), "of the memory held in 30 days"
+	first, _ := overviewWindow(now)
+	recorded := text(s.recorded)
+	out[2].Figure, out[2].Note = recorded, "of "+text(now.Sub(first))+"; newest closed "+agoText(now, s.closed)
+	if s.over > 0 {
+		out[2].Note += "; " + text(s.over) + " left out, with more held than the cards had"
+	}
+	doubt, most, least, because := "", "", "", ""
+	if s.held > 0 {
+		doubt = held.doubt(s.idle > 0)
+	}
+	if doubt != "" {
+		most, least, because = "at most ", "at least ", "; "+doubt
+	}
+	out[0].Note = "the pool had no card"
+	if s.capacity > 0 {
+		out[0].Figure = most + shareText(float64(s.held-s.idle), float64(s.capacity))
+		out[0].Note = "of the pool's memory, mean of the " + recorded + " recorded" + because
+	}
+	switch {
+	case s.held == 0:
+		out[1].Note = "nothing was held in the " + recorded + " recorded"
+	case doubt != "" && s.idle == 0:
+		out[1].Note = doubt // "at least 0 %" says nothing
+	default:
+		out[1].Figure, out[1].Note = least+shareText(float64(s.idle), float64(s.held)), "of the memory held in the "+recorded+" recorded"+because
 	}
 	return out
 }
@@ -339,8 +445,8 @@ func (t teamHours) chart(id, pool, title, team string, now time.Time) chartBlock
 	}
 	b := teamChart(charts.HBars{ID: "teams-" + id, Caption: "GB-hours reserved per team, last 30 days (UTC days)",
 		Title: "GB-hours reserved per team in " + title + ", last 30 days", Name: "GB-hours"},
-		charts.Grid{Label: "top consumers", Columns: []string{"Team", "GB-hours", "Share of the pool’s GB-hours"},
-			Note: "The memory reserved times the hours it was held, used or not, from the billing records."},
+		charts.Grid{Label: "top consumers of " + title, Columns: []string{"Team", "GB-hours", "Share of the pool’s GB-hours"},
+			Note: "The memory reserved times the hours billing counts, used or not: without those paused for an unhealthy card, where that is set."},
 		lines, func(l billing.Line, _ *charts.Bar) string {
 			v, _ := l.GBHours().Float64()
 			return shareText(v, total)
