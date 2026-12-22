@@ -96,6 +96,7 @@ func TestControllerProfiles(t *testing.T) {
 		if err := kube.Create(ctx, u); err != nil {
 			t.Fatalf("%s: %v", u.GetKind(), err)
 		}
+		t.Cleanup(func() { _ = kube.Delete(context.Background(), u) })
 	}
 	// The other ServiceAccount has the same right, and no policy judges it.
 	if err := kube.Create(ctx, &rbacv1.ClusterRoleBinding{

@@ -4,16 +4,24 @@ package openshiftai_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/hwprofile"
 )
 
 // TestScriptsRemoveOnlyOurs runs what install.sh and uninstall.sh share to
@@ -68,7 +76,7 @@ func TestScriptsRemoveOnlyOurs(t *testing.T) {
 		t.Fatal(err)
 	}
 	var objs, policies []*unstructured.Unstructured
-	for _, file := range []string{"policy-workbenches.yaml", "policy-model-servers.yaml", "policy-llm-services.yaml", "helper.yaml", "webhook.yaml"} {
+	for _, file := range []string{"policy-workbenches.yaml", "policy-model-servers.yaml", "policy-llm-services.yaml", "helper.yaml", "webhook.yaml", "controller-profiles.yaml"} {
 		docs, err := documents(file)
 		if err != nil {
 			t.Fatal(err)
@@ -112,22 +120,65 @@ func TestScriptsRemoveOnlyOurs(t *testing.T) {
 		}
 		return out
 	}
-	if n := len(left()); n != 14 {
-		t.Fatalf("%d objects before, want 14", n)
+	if n := len(left()); n != 18 {
+		t.Fatalf("%d objects before, want 18", n)
 	}
 
-	if out := remove("gpu-x"); !strings.Contains(out, "serves the namespace opengpuaas") || len(left()) != 14 {
+	if out := remove("gpu-x"); !strings.Contains(out, "serves the namespace opengpuaas") || len(left()) != 18 {
 		t.Errorf("for another namespace: %d objects left\n%s", len(left()), out)
 	}
+
+	// A reservation whose profile is offered, and the controller's part: some
+	// time after the switch is off, the profile is disabled and its name goes.
+	params := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "opengpuaas", Name: "opengpuaas-policy-params"},
+		Data: map[string]string{hwprofile.ParamProfiles: "true", "teamLabel": teamLabel}}
+	if err := kube.Create(ctx, params); err != nil {
+		t.Fatal(err)
+	}
+	size := resource.MustParse("20Gi")
+	offered := &v1alpha1.GPUReservation{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "opengpuaas", Name: "offered"},
+		Spec:       v1alpha1.GPUReservationSpec{Pool: "gpu-a.example.com", Memory: &size, Duration: &metav1.Duration{Duration: time.Hour}, OpenShiftAI: true},
+	}
+	if err := kube.Create(ctx, offered); err != nil {
+		t.Fatal(err)
+	}
+	offered.Status.OpenShiftAIProfile = "gpur-offered"
+	if err := kube.Status().Update(ctx, offered); err != nil {
+		t.Fatal(err)
+	}
+	during := make(chan string, 1)
+	go func() {
+		for ctx.Err() == nil {
+			time.Sleep(100 * time.Millisecond)
+			if err := kube.Get(ctx, client.ObjectKeyFromObject(params), params); err != nil || params.Data[hwprofile.ParamProfiles] != "false" {
+				continue
+			}
+			time.Sleep(6 * time.Second) // one question of the script is answered with the profile
+			live := objs[indexOf(objs, "MutatingWebhookConfiguration")].DeepCopy()
+			err := kube.Get(ctx, client.ObjectKeyFromObject(live), live)
+			offered.Status.OpenShiftAIProfile = ""
+			during <- fmt.Sprintf("webhook %v, status %v", err, kube.Status().Update(ctx, offered))
+			return
+		}
+		during <- "the switch never went off"
+	}()
 	out := remove("opengpuaas")
+	if got := <-during; got != "webhook <nil>, status <nil>" {
+		t.Errorf("while a profile was offered: %s", got)
+	}
+	if params.Data["teamLabel"] != teamLabel {
+		t.Errorf("the other parameters changed: %v", params.Data)
+	}
 	if got := left(); len(got) != 1 || got[0] != "Service/opengpuaas-openshift-ai" {
 		t.Errorf("left %v, want only the Service that is not ours\n%s", got, out)
 	}
 	if !strings.Contains(out, "Service/opengpuaas-openshift-ai has a name of the OpenShift AI option but not its labels") {
 		t.Errorf("the Service that stays is not named:\n%s", out)
 	}
-	if hook, binding := strings.Index(out, "delete MutatingWebhookConfiguration/"), strings.Index(out, "delete ValidatingAdmissionPolicyBinding/"); hook < 0 || binding < hook {
-		t.Errorf("the webhook configuration does not go first:\n%s", out)
+	hook, right, binding := strings.Index(out, "delete MutatingWebhookConfiguration/"), strings.Index(out, "delete ClusterRoleBinding/opengpuaas-controller-openshift-ai"), strings.Index(out, "delete ValidatingAdmissionPolicyBinding/")
+	if hook < 0 || right < hook || binding < right {
+		t.Errorf("want the webhook configuration, the controller's right, then the policies' bindings:\n%s", out)
 	}
 	if err := kube.Delete(ctx, objs[indexOf(objs, "Service")].DeepCopy()); err != nil {
 		t.Fatal(err)

@@ -26,6 +26,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/hwprofile"
 	"github.com/fwissem/opengpuaas/internal/openshiftai"
 	"github.com/fwissem/opengpuaas/internal/operator"
 )
@@ -36,7 +37,11 @@ import (
 // interrupted; what does not is never touched.
 const fixtureLabel = "opengpuaas.io/test-fixture"
 
-var vendorCRDs = []string{"notebooks.kubeflow.org", "inferenceservices.serving.kserve.io", "llminferenceservices.serving.kserve.io"}
+var vendorCRDs = []string{"notebooks.kubeflow.org", "inferenceservices.serving.kserve.io", "llminferenceservices.serving.kserve.io", "hardwareprofiles.infrastructure.opendatahub.io"}
+
+// controllerRight names the ClusterRole, and its binding, of the controller
+// on the hardware profiles.
+const controllerRight = "opengpuaas-controller-openshift-ai"
 
 func crdObject(name string) *unstructured.Unstructured {
 	u := &unstructured.Unstructured{}
@@ -58,6 +63,13 @@ func openShiftAIOption(t *testing.T) []*unstructured.Unstructured {
 	spec := v1alpha1.OpenGPUaaSSpec{Namespace: policyNamespace, TeamLabel: teamKey(t), Pools: []string{firstPool()}}
 	spec.OpenShiftAI.Enabled = true
 	spec.Images.Application = pod.Containers[0].Image
+	for _, c := range pod.Containers {
+		for _, a := range c.Args {
+			if keys, ok := strings.CutPrefix(a, "--allocation-pod-tolerations="); ok && keys != "" {
+				spec.AllocationPod.TolerationKeys = strings.Split(keys, ",")
+			}
+		}
+	}
 	spec.NodePlacement = v1alpha1.OpenGPUaaSNodePlacement{NodeSelector: pod.NodeSelector, Tolerations: pod.Tolerations}
 	r, err := operator.Render(operator.FromSpec(spec, operator.Images{}))
 	if err != nil {
@@ -135,17 +147,20 @@ func removeFixtures(t *testing.T, objs []*unstructured.Unstructured) {
 	}
 }
 
-// removalOrder puts the webhook configuration first, then the bindings, then
-// the rest, as the operator and the scripts remove the option.
+// removalOrder puts the webhook configuration first, then the bindings of the
+// rights, those of the policies, then the rest, as the operator and the
+// scripts remove the option.
 func removalOrder(objs []*unstructured.Unstructured) []*unstructured.Unstructured {
 	rank := func(u *unstructured.Unstructured) int {
 		switch u.GetKind() {
 		case "MutatingWebhookConfiguration":
 			return 0
-		case "ValidatingAdmissionPolicyBinding":
+		case "ClusterRoleBinding":
 			return 1
+		case "ValidatingAdmissionPolicyBinding":
+			return 2
 		}
-		return 2
+		return 3
 	}
 	out := slices.Clone(objs)
 	slices.SortStableFunc(out, func(a, b *unstructured.Unstructured) int { return rank(a) - rank(b) })
@@ -204,6 +219,8 @@ func claimOf(t *testing.T, wb *unstructured.Unstructured) string {
 // the network rule between the API server and the helper, and a pod made from
 // a completed workbench that gets the GPU.
 //
+//   - the hardware profile of each marked reservation appears by itself, is
+//     disabled when the mark goes and enabled when it is back;
 //   - two teams: each workload that names its own reservation's profile gets
 //     its claim; one that names the other team's is refused, in either form;
 //   - the helper at zero replicas: a new workbench of a reservation is
@@ -290,7 +307,7 @@ func TestOpenShiftAIOption(t *testing.T) {
 	step := func(kinds ...string) {
 		t.Helper()
 		for _, u := range option {
-			if slices.Contains(kinds, u.GetKind()) {
+			if slices.Contains(kinds, u.GetKind()) && u.GetName() != controllerRight {
 				apply(u)
 			}
 		}
@@ -382,6 +399,49 @@ func TestOpenShiftAIOption(t *testing.T) {
 	if redProfile == blueProfile {
 		t.Fatalf("both teams have the profile %s: the scenario would prove nothing", redProfile)
 	}
+
+	// The profiles by themselves (decision 102): the controller's right, then
+	// the switch, as an install does it last.
+	offered := func(ns, profile string) (is, there bool, seen string) {
+		u := &unstructured.Unstructured{}
+		u.SetGroupVersionKind(hwprofile.GroupVersionKind)
+		err := k8sClient.Get(opContext(t), client.ObjectKey{Namespace: ns, Name: profile}, u)
+		return err == nil && u.GetAnnotations()[hwprofile.DisabledAnnotation] == "false", err == nil, fmt.Sprintf("%v, annotations %v", err, u.GetAnnotations())
+	}
+	mark := func(on bool) {
+		t.Helper()
+		ga := &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Namespace: blue, Name: "gpu-of-blue"}}
+		if err := k8sClient.Patch(opContext(t), ga, client.RawPatch(types.MergePatchType, fmt.Appendf(nil, `{"spec":{"openshiftAI":%v}}`, on))); err != nil {
+			t.Fatalf("mark the reservation %v: %v", on, err)
+		}
+	}
+	if _, there, seen := offered(red, redProfile); there {
+		t.Fatalf("a profile before the controller has its right: %s", seen)
+	}
+	for _, kind := range []string{"ClusterRole", "ClusterRoleBinding"} {
+		for _, u := range option {
+			if u.GetKind() == kind && u.GetName() == controllerRight {
+				apply(u)
+			}
+		}
+	}
+	setParam(t, hwprofile.ParamProfiles, "true")
+	for ns, profile := range map[string]string{red: redProfile, blue: blueProfile} {
+		poll(t, 2*time.Minute, "the profile of "+ns+" by itself", func(context.Context) (bool, string) {
+			is, _, seen := offered(ns, profile)
+			return is, seen
+		})
+	}
+	mark(false)
+	poll(t, time.Minute, "the profile disabled, and still there, once the reservation is no longer marked", func(context.Context) (bool, string) {
+		is, there, seen := offered(blue, blueProfile)
+		return !is && there, seen
+	})
+	mark(true)
+	poll(t, time.Minute, "the profile enabled again", func(context.Context) (bool, string) {
+		is, _, seen := offered(blue, blueProfile)
+		return is, seen
+	})
 
 	create := func(u *unstructured.Unstructured) error {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -506,7 +566,16 @@ func TestOpenShiftAIOption(t *testing.T) {
 	scale(2)
 	ready(2)
 
-	// The option off.
+	// The option off: the profiles first.
+	setParam(t, hwprofile.ParamProfiles, "false")
+	for ns, name := range map[string]string{red: "gpu-of-red", blue: "gpu-of-blue"} {
+		poll(t, 2*time.Minute, "no profile of "+ns+" offered", func(ctx context.Context) (bool, string) {
+			var ga v1alpha1.GPUReservation
+			err := k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &ga)
+			is, there, seen := offered(ns, ga.Status.ClaimName)
+			return err == nil && ga.Status.OpenShiftAIProfile == "" && !is && there, fmt.Sprintf("%v, status %q, %s", err, ga.Status.OpenShiftAIProfile, seen)
+		})
+	}
 	removeFixtures(t, option)
 	poll(t, time.Minute, "a workbench of a reservation left alone once the option is off (dry run)", func(ctx context.Context) (bool, string) {
 		probe := workbench(t, red, "probe", redProfile, "")
