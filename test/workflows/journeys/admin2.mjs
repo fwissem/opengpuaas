@@ -246,6 +246,12 @@ export const journeys = [
       await w.click(page.getByRole('button', { name: 'Show report' }), 'Show report');
       await w.act('Export CSV', () => page.getByRole('link', { name: 'Export CSV' }).click(), { scan: false });
       await w.act('Export JSON', () => page.getByRole('link', { name: 'Export JSON' }).click(), { scan: false });
+      // The Observe pages have no menu entry yet: by their address, then from page to page.
+      await w.goto('/admin/observe', { label: 'open the Fleet overview' });
+      await w.see(h1(w), 'Fleet overview', 'the page heading');
+      await w.click(page.getByRole('navigation', { name: 'Observe' }).getByRole('link', { name: 'Cards' }), 'open the Cards');
+      await w.click(page.locator('#cards th a').first(), 'open the first card');
+      await w.see(h1(w), /^Card \d+, /, 'the heading of the card');
     },
   },
 
