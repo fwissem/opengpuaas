@@ -96,6 +96,20 @@ func TestGuardKeepsRightHours(t *testing.T) {
 		c.see(20*day, off, c.lost(off, 20*day+off))
 		c.see(20*day, off, c.deleted(20*day+off))
 		c.want("20 days, the clock off by "+off.String(), 0, 21*day, 480, 0, 0)
+		if len(c.r.Overruns) != 0 {
+			t.Errorf("the clock off by %s: overruns %+v", off, c.r.Overruns)
+		}
+	}
+
+	// Restored between its close and its end: when it closed is not known.
+	restored := newClocks(t, 0, 0)
+	restored.see(0, 0, restored.hold(0))
+	restored.see(day, 0, restored.lost(0, day))
+	restored.r.Written = time.Time{}
+	restored.see(2*day, 0, restored.deleted(day))
+	restored.want("restored, then deleted", 0, 3*day, 24, 0, 0)
+	if len(restored.r.Overruns) != 0 {
+		t.Errorf("restored: overruns %+v", restored.r.Overruns)
 	}
 
 	// The clock 30 days ahead for one price change on the 13th.
@@ -145,6 +159,11 @@ func TestGuardSetsAsideWrongHours(t *testing.T) {
 	c := ahead(60 * day)
 	c.want("the same, its reservation deleted after 60 days", 0, 61*day, 0, decHours, 3)
 	c.want("the same, January", 1, 61*day, 0, 721-decHours, 0)
+	c.r.Cards = 2
+	dec := Figures([]Record{c.r}, MonthOf(t0), t0.Add(61*day), nil)
+	if len(dec) != 1 || dec[0].CardSeconds.Sign() != 0 || dec[0].NotChargedCardSeconds.Int64() != int64(2*3600*decHours) {
+		t.Errorf("two cards: %+v, want their hours set aside", dec)
+	}
 	c.r.Written = time.Time{}
 	c.want("the same, restored from a backup", 0, 61*day, 0, decHours, 3)
 
