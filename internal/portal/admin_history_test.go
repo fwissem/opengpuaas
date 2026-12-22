@@ -144,6 +144,28 @@ func TestAdminHistoryWaitEndsWithTheRequest(t *testing.T) {
 	}
 }
 
+// TestAdminHistoryOfAnEndedRequestIsNotKept: when the browser goes away in the
+// middle of a read, what was read is not the history of the others.
+func TestAdminHistoryOfAnEndedRequestIsNotKept(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	for i := range 200 {
+		s.kube.events = append(s.kube.events, assignmentEvent("team-a", "x", fmt.Sprintf("Reason%03d", i), "m", s.clk.Now()))
+	}
+	k := &slowEvents{Kube: s.srv.kube}
+	k.let.Store(8)
+	s.srv.kube = k
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if events, _, err := s.srv.historyEvents(ctx); err == nil {
+		t.Errorf("an ended request got %d events", len(events))
+	}
+	k.let.Store(1000)
+	if _, capped, err := s.srv.historyEvents(t.Context()); err != nil || capped {
+		t.Errorf("the next load: in part %v, %v; want the whole history", capped, err)
+	}
+}
+
 // TestAdminHistoryDroppedDuringARead: an administrator's write does not wait
 // for a read of the history, and what that read found, which may lack the
 // write's event, is not kept.
