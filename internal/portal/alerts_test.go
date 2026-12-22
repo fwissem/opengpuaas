@@ -214,6 +214,9 @@ func TestStoppedAlerts(t *testing.T) {
 				{"OpenGPUaaSControllerDown", "controller", scraped(overlay.namespace, "controller")},
 				{"OpenGPUaaSPortalDown", "portal", scraped(overlay.namespace, "portal")},
 				{"OpenGPUaaSLoginDown", "proxy", available(overlay.namespace, "proxy")},
+				// Without the OpenShift AI option there is no such Deployment,
+				// so no series: the alert stays silent.
+				{"OpenGPUaaSOpenShiftAIHelperDown", "openshift-ai", available(overlay.namespace, "openshift-ai")},
 			} {
 				r := rules[w.alert]
 				if r["expr"] != w.expr || r["for"] != "5m" || nested(r, "labels", "severity") != "critical" {
