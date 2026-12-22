@@ -1,0 +1,42 @@
+{{define "title"}}Cards - OpenGPUaaS{{end}}
+{{define "head"}}<link rel="stylesheet" href="/static/observe.css">{{end}}
+{{define "content"}}
+{{with .Observe}}
+<div class="page-header">
+  <h1>Cards</h1>
+  {{template "observehead" .}}
+</div>
+<nav class="observe-tabs" aria-label="Observe"><a href="{{.OverviewLink}}">Overview</a><a href="{{.CardsLink}}" aria-current="page">Cards</a></nav>
+{{template "observefilters" .Form}}
+<section class="card" id="cards">
+  {{if .Rows}}
+  <div class="card-title"><h2>Cards {{.From}} to {{.To}} of {{.Matching}}</h2></div>
+  <div class="table-scroll">
+  <table class="table table-compact observe-cards">
+    <thead><tr><th scope="col">Card</th><th scope="col">Layout and holders</th><th scope="col">Compute</th><th scope="col">Memory used</th><th scope="col">Temperature</th><th scope="col">Power</th><th scope="col">Read</th><th scope="col">Errors</th><th scope="col">Health</th></tr></thead>
+    <tbody>
+    {{range .Rows}}
+    <tr id="{{.Key}}"{{if .Health}} class="card-unhealthy"{{else if .Withdrawn}} class="card-maintenance"{{end}}>
+      <th scope="row"><a href="{{.Path}}">Card {{.Number}}</a><div class="muted">{{.Title}}</div><div class="muted">{{with .NodeName}}{{.}}{{else}}no single node{{end}}</div><div class="muted">{{.Model}}</div></th>
+      <td data-label="Layout and holders">{{with .Bar}}{{template "slicebar" .}}{{else}}<span class="muted">layout not known</span>{{end}}<p class="observe-holders">{{range .Holders}}<code>{{.}}</code> {{else}}<span class="muted">nobody</span>{{end}}{{if .More}}<span class="muted">and {{.More}} more</span>{{end}}</p></td>
+      {{if .Figures.Why}}<td colspan="6" data-label="Figures and errors">{{template "nodata" .Figures.Why}}</td>
+      {{else}}<td data-label="Compute">{{template "figure" .Figures.Compute}}{{if and .Sliced .Figures.Compute.Value}} <div class="muted">busiest slice</div>{{end}}</td>
+      <td data-label="Memory used">{{template "figure" .Figures.Memory}}{{if and .Sliced .Figures.Memory.Value}} <div class="muted">all slices</div>{{end}}</td>
+      <td data-label="Temperature">{{template "figure" .Figures.Temperature}}</td>
+      <td data-label="Power">{{template "figure" .Figures.Power}}</td>
+      <td data-label="Read">{{.Figures.Age}}</td>
+      <td data-label="Errors">{{template "figure" .Errors.Xid}}{{with .Errors.Seen}} <div class="muted">{{.}}</div>{{end}}{{with .Errors.ECC.Value}} <div class="muted">{{.}}</div>{{end}}</td>{{end}}
+      <td data-label="Health">{{template "cardhealth" .}} <div class="muted">{{if .Changed.Value}}{{.Changed.Value}}{{else}}last change: no data{{end}}</div></td>
+    </tr>
+    {{end}}
+    </tbody>
+  </table>
+  </div>
+  {{if or .Previous .Next}}<nav class="pagination observe-pages" aria-label="Pages of cards">{{with .Previous}}<a class="btn btn-secondary" href="{{.}}" rel="prev">Previous cards</a>{{end}}{{with .Next}}<a class="btn btn-secondary" href="{{.}}" rel="next">Next cards</a>{{end}}</nav>{{end}}
+  {{else if and .Form.Chosen .Outside}}{{template "emptystate" (emptyState 2 "No card of a pool matches the filters" "The matching nodes outside OpenGPUaaS are below." "/admin/observe/cards" "Clear the filters")}}
+  {{else if .Form.Chosen}}{{template "emptystate" (emptyState 2 "No card matches the filters" "Choose another node, model, pool or team." "/admin/observe/cards" "Clear the filters")}}
+  {{else}}{{template "emptystate" (emptyState 2 "No card yet" "Cards appear when the driver publishes them for a pool." "/admin/pools" "Open pools and cards")}}{{end}}
+</section>
+{{template "outsidenodes" .}}
+{{end}}
+{{end}}

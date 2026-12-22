@@ -14,9 +14,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"sigs.k8s.io/controller-runtime/pkg/client"
-
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/controller"
 	"github.com/fwissem/opengpuaas/internal/pools"
@@ -213,7 +210,7 @@ func (s *Server) addCardCharts(ctx context.Context, rows []poolAdmin) {
 			sem <- struct{}{}
 			wg.Go(func() {
 				defer func() { <-sem }()
-				row.CardCharts[j] = s.cardChartsOf(ctx, ns, row, c, now)
+				row.CardCharts[j] = s.cardChartsOf(ctx, row, c, now)
 			})
 		}
 	}
@@ -223,20 +220,12 @@ func (s *Server) addCardCharts(ctx context.Context, rows []poolAdmin) {
 	}
 }
 
-// cardChartsOf reads card c's history in ns, by the controller's name, and
-// draws it; a history of another pool is not the card's.
-func (s *Server) cardChartsOf(ctx context.Context, ns string, row *poolAdmin, c CardView, now time.Time) *cardCharts {
-	var h v1alpha1.GPUUsageHistory
-	err := s.kube.Get(ctx, client.ObjectKey{Namespace: ns, Name: controller.CardHistoryName(row.Name, c.card.ID)}, &h)
-	spec := &h.Spec
-	switch {
-	case apierrors.IsNotFound(err):
-		spec = nil
-	case err != nil:
+// cardChartsOf reads card c's history (cardHistory) and draws it.
+func (s *Server) cardChartsOf(ctx context.Context, row *poolAdmin, c CardView, now time.Time) *cardCharts {
+	spec, err := s.cardHistory(ctx, row.Name, c.card.ID)
+	if err != nil {
 		s.log.Warn("reading a card's usage history failed; its charts are not shown", "pool", row.Name, "error", err)
 		return &cardCharts{Empty: "The usage history of this card cannot be read now."}
-	case h.Spec.Card == nil || h.Spec.Pool != row.Name:
-		spec = nil // another pool's
 	}
 	return drawCard(row.Name+"-"+strconv.Itoa(c.Number), "card "+strconv.Itoa(c.Number)+" of "+row.Title, c, spec, now)
 }
