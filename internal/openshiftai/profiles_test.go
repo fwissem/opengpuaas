@@ -17,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -61,8 +62,10 @@ func TestControllerProfiles(t *testing.T) {
 		r.Status.Phase, r.Status.ClaimName = v1alpha1.PhaseReserved, "gpur-"+name
 		return r
 	}
+	keys := []string{"nvidia.com/gpu"}
 	pass := func(r *v1alpha1.GPUReservation, on bool) error {
-		_, err := hwprofile.Keep(ctx, controller, r, r.Status.OpenShiftAIProfile, on, []string{"nvidia.com/gpu"})
+		_, err := hwprofile.Keep(ctx, controller, r, r.Status.OpenShiftAIProfile,
+			hwprofile.Offer{On: on, PoolOpen: ptr.To(true), Kueue: ptr.To(false)}, keys)
 		return err
 	}
 	r := reserved("one")
@@ -155,6 +158,30 @@ func TestControllerProfiles(t *testing.T) {
 		t.Fatalf("disable: %v", err)
 	}
 	disabled("true")
+	for range 2 {
+		if err := pass(r, true); err != nil {
+			t.Fatalf("enable: %v", err)
+		}
+	}
+	disabled("false")
+
+	// The allocation pod gets another toleration: the controller restarts with
+	// it before the policy knows it. The repair is refused until then, the
+	// profile stays offered, and it can be disabled all the same: with the
+	// option turned off in the same change, the policy never learns the key.
+	keys = append(keys, "example.com/new")
+	if err := pass(r, true); !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), "tolerations of the allocation pod") {
+		t.Errorf("a toleration the policy does not know: %v, want refused", err)
+	}
+	if !meta.IsStatusConditionTrue(r.Status.Conditions, v1alpha1.ConditionOpenShiftAIReady) {
+		t.Errorf("a refused repair took the offer back: %+v", r.Status.Conditions)
+	}
+	disabled("false")
+	if err := pass(r, false); err != nil {
+		t.Errorf("disable with a toleration the policy does not know: %v", err)
+	}
+	disabled("true")
+	keys = keys[:1]
 	for range 2 {
 		if err := pass(r, true); err != nil {
 			t.Fatalf("enable: %v", err)

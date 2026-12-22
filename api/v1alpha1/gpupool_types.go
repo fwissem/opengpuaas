@@ -221,6 +221,15 @@ type GPUPoolSpec struct {
 	// +listMapKey=from
 	// +kubebuilder:validation:MaxItems=32
 	Pricing []PriceWeight `json:"pricing,omitempty"`
+
+	// OpenShiftAI opens the pool to OpenShift AI: while the OpenShift AI option
+	// is on, a reservation of the pool may be marked for it (its
+	// spec.openshiftAI) and OpenShift AI offers its hardware profile. Absent or
+	// false: a mark is refused and nothing is offered, the option on or off. It
+	// is an offer, not a lock: any pod may use a reservation's claim. Taken
+	// back, running work keeps its GPU until its reservation ends.
+	// +optional
+	OpenShiftAI bool `json:"openshiftAI,omitempty"`
 }
 
 // PriceWeight prices an hour of the pool from From, in cost units: the

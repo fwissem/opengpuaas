@@ -10,7 +10,10 @@
 #  3. on an update, a profile that was the same reservation's before: never
 #     one that an administrator made;
 #  4. CPU and memory, and the tolerations of the allocation pod: no device
-#     count, claim template, queue or node selector.
+#     count, claim template, queue or node selector. An update that leaves
+#     the spec as it was is not judged by it: a profile must be disabled
+#     whatever it holds, also with a toleration that is no longer, or not
+#     yet, in this policy.
 # Nobody else's write is refused. A stolen controller token could still
 # change or disable the profiles the controller itself keeps.
 #
@@ -95,7 +98,8 @@ spec:
       message: "the GPU portal controller may change only a hardware profile it made for the same reservation"
       reason: Forbidden
     - expression: >-
-        !variables.isController || (
+        !variables.isController ||
+        (request.operation == "UPDATE" && variables.spec == dyn(oldObject.spec)) || (
           variables.spec.all(k, k in ["identifiers", "scheduling"]) &&
           size(variables.identifiers) == 2 &&
           variables.identifiers.exists_one(i, i.identifier == "cpu") &&

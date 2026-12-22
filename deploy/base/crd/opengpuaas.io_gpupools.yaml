@@ -202,6 +202,15 @@ spec:
                 - Sliced
                 - WholeCard
                 type: string
+              openshiftAI:
+                description: |-
+                  OpenShiftAI opens the pool to OpenShift AI: while the OpenShift AI option
+                  is on, a reservation of the pool may be marked for it (its
+                  spec.openshiftAI) and OpenShift AI offers its hardware profile. Absent or
+                  false: a mark is refused and nothing is offered, the option on or off. It
+                  is an offer, not a lock: any pod may use a reservation's claim. Taken
+                  back, running work keeps its GPU until its reservation ends.
+                type: boolean
               pricing:
                 description: |-
                   Pricing are the pool's weights, each from its date. An hour is priced

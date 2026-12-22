@@ -129,9 +129,10 @@ type GPUReservationSpec struct {
 	// model server of this namespace whose hardware profile has the name of
 	// the reservation's claim (status.claimName) gets its GPU. It has an
 	// effect only while an administrator has switched the OpenShift AI option
-	// on. It may change at any time; clearing it stops new use only, and is
-	// no access control: work that has the claim keeps it until it names
-	// another hardware profile or the reservation ends.
+	// on. It can be set only in a pool that is open to OpenShift AI (GPUPool
+	// spec.openshiftAI), and cleared at any time; clearing it stops new use
+	// only, and is no access control: work that has the claim keeps it until
+	// it names another hardware profile or the reservation ends.
 	// +optional
 	OpenShiftAI bool `json:"openshiftAI,omitempty"`
 }
@@ -298,6 +299,13 @@ const (
 	ReasonProfileEnded = "ReservationEnded"
 	// ReasonOptionOff: the OpenShift AI option is off, or not installed yet.
 	ReasonOptionOff = "OptionOff"
+	// ReasonProfilePoolNotOpen: the reservation's pool is not open to OpenShift
+	// AI (GPUPool spec.openshiftAI), or has no GPUPool. Of this condition; the
+	// same word on condition Reserved is about the team (ReasonPoolNotOpen).
+	ReasonProfilePoolNotOpen = "PoolNotOpen"
+	// ReasonKueueProject: Kueue manages the project, and OpenShift AI then
+	// lists the hardware profiles of queues only.
+	ReasonKueueProject = "KueueProject"
 	// ReasonNotMarked: the mark is gone, but the profile could not be disabled
 	// yet. Once it is, the condition goes.
 	ReasonNotMarked = "NotMarked"

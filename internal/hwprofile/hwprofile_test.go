@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -95,9 +96,14 @@ func condition(r *v1alpha1.GPUReservation) (metav1.ConditionStatus, string) {
 	return c.Status, c.Reason
 }
 
-// pass is one reconcile: the status it read back is the one it changes.
+// pass is one reconcile, in an open pool and a project without Kueue: the
+// status it read back is the one it changes.
 func pass(c *cluster, r *v1alpha1.GPUReservation, on bool) (time.Duration, error) {
-	return Keep(context.Background(), c, r, r.Status.OpenShiftAIProfile, on, []string{"nvidia.com/gpu"})
+	return passWith(c, r, Offer{On: on, PoolOpen: ptr.To(true), Kueue: ptr.To(false)})
+}
+
+func passWith(c *cluster, r *v1alpha1.GPUReservation, offer Offer) (time.Duration, error) {
+	return Keep(context.Background(), c, r, r.Status.OpenShiftAIProfile, offer, []string{"nvidia.com/gpu"})
 }
 
 func want(t *testing.T, what string, r *v1alpha1.GPUReservation, status metav1.ConditionStatus, reason, profile string) {
@@ -209,6 +215,127 @@ func TestNotReservedYet(t *testing.T) {
 	want(t, "pending", r, metav1.ConditionFalse, v1alpha1.ReasonProfileNotReserved, "")
 	if c.reads+c.writes != 0 {
 		t.Error("a pending reservation touches the vendor's kind")
+	}
+}
+
+// TestPoolAndProject: a pool that is not open, or a project of Kueue, takes the
+// profile away as an unmark does, with its own reason, and gives it back.
+func TestPoolAndProject(t *testing.T) {
+	yes, no := ptr.To(true), ptr.To(false)
+	good := Offer{On: true, PoolOpen: yes, Kueue: no}
+	const name = "gpur-training"
+	for _, tt := range []struct {
+		what   string
+		offer  Offer
+		reason string
+	}{
+		{"pool not open", Offer{On: true, PoolOpen: no, Kueue: no}, v1alpha1.ReasonProfilePoolNotOpen},
+		{"pool not open, project unread", Offer{On: true, PoolOpen: no}, v1alpha1.ReasonProfilePoolNotOpen},
+		{"Kueue", Offer{On: true, PoolOpen: yes, Kueue: yes}, v1alpha1.ReasonKueueProject},
+		{"Kueue, pool unread", Offer{On: true, Kueue: yes}, v1alpha1.ReasonKueueProject},
+		{"both", Offer{On: true, PoolOpen: no, Kueue: yes}, v1alpha1.ReasonProfilePoolNotOpen},
+		{"option off, pool open", Offer{PoolOpen: yes, Kueue: no}, v1alpha1.ReasonOptionOff},
+		{"option off, nothing read", Offer{}, v1alpha1.ReasonOptionOff},
+		{"option off, pool not open", Offer{PoolOpen: no, Kueue: no}, v1alpha1.ReasonOptionOff},
+	} {
+		t.Run(tt.what, func(t *testing.T) {
+			// From the start: OpenShift AI's kind is never touched.
+			c, r := newCluster(), reservation()
+			r.Status.Phase, r.Status.ClaimName = v1alpha1.PhasePending, ""
+			if _, err := passWith(c, r, tt.offer); err != nil {
+				t.Fatal(err)
+			}
+			want(t, "while it waits", r, metav1.ConditionFalse, tt.reason, "")
+			r.Status.Phase, r.Status.ClaimName = v1alpha1.PhaseReserved, name
+			for range 2 {
+				if wait, err := passWith(c, r, tt.offer); err != nil || wait != 0 {
+					t.Fatalf("wait %v, error %v", wait, err)
+				}
+			}
+			want(t, "from the start", r, metav1.ConditionFalse, tt.reason, "")
+			if c.reads+c.writes != 0 {
+				t.Errorf("%d reads, %d writes", c.reads, c.writes)
+			}
+
+			for range 2 {
+				if _, err := passWith(c, r, good); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want(t, "opened", r, metav1.ConditionTrue, v1alpha1.ReasonProfileReady, name)
+
+			// Taken out, and OpenShift AI refuses the write.
+			c.fail = errors.New("no")
+			if wait, err := passWith(c, r, tt.offer); err == nil || wait <= 0 {
+				t.Errorf("wait %v, error %v: want both", wait, err)
+			}
+			want(t, "taken out, not disabled yet", r, metav1.ConditionFalse, tt.reason, name)
+			c.fail = nil
+			if _, err := passWith(c, r, tt.offer); err != nil {
+				t.Fatal(err)
+			}
+			want(t, "taken out", r, metav1.ConditionFalse, tt.reason, "")
+			if c.enabled(name) || len(c.objs) != 1 {
+				t.Errorf("enabled %v, %d profiles: want one, disabled", c.enabled(name), len(c.objs))
+			}
+
+			// Expired there, then renewed: still nothing.
+			r.Status.Phase = v1alpha1.PhaseExpired
+			if _, err := passWith(c, r, tt.offer); err != nil {
+				t.Fatal(err)
+			}
+			want(t, "expired", r, metav1.ConditionFalse, v1alpha1.ReasonProfileEnded, "")
+			r.Status.Phase = v1alpha1.PhaseReserved
+			if _, err := passWith(c, r, tt.offer); err != nil {
+				t.Fatal(err)
+			}
+			want(t, "renewed", r, metav1.ConditionFalse, tt.reason, "")
+
+			for range 2 {
+				if _, err := passWith(c, r, good); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want(t, "opened again", r, metav1.ConditionTrue, v1alpha1.ReasonProfileReady, name)
+			if !c.enabled(name) {
+				t.Error("opened again: the profile is still disabled")
+			}
+		})
+	}
+}
+
+// TestUnreadChangesNothing: a pool or a namespace that cannot be read leaves
+// profile, status and condition as they are, and is looked at again.
+func TestUnreadChangesNothing(t *testing.T) {
+	for what, offer := range map[string]Offer{
+		"pool": {On: true, Kueue: ptr.To(false)}, "namespace": {On: true, PoolOpen: ptr.To(true)}, "both": {On: true},
+	} {
+		c, r := newCluster(), reservation()
+		if wait, err := passWith(c, r, offer); err != nil || wait <= 0 {
+			t.Errorf("%s: wait %v, error %v: want to look again", what, wait, err)
+		}
+		want(t, what+", at first", r, "", "", "")
+		for range 2 {
+			if _, err := pass(c, r, true); err != nil {
+				t.Fatal(err)
+			}
+		}
+		before, reads, writes := r.DeepCopy(), c.reads, c.writes
+		if wait, err := passWith(c, r, offer); err != nil || wait <= 0 {
+			t.Errorf("%s: wait %v, error %v: want to look again", what, wait, err)
+		}
+		if !reflect.DeepEqual(before, r) || !c.enabled("gpur-training") || c.reads != reads || c.writes != writes {
+			t.Errorf("%s: changed something: %+v", what, r.Status)
+		}
+		// What is known without it still counts.
+		r.Spec.OpenShiftAI = false
+		if _, err := passWith(c, r, offer); err != nil {
+			t.Fatal(err)
+		}
+		want(t, what+", unmarked", r, "", "", "")
+		if c.enabled("gpur-training") {
+			t.Errorf("%s: unmarked, and still offered", what)
+		}
 	}
 }
 
@@ -393,6 +520,35 @@ func TestDisableFails(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestDisableTouchesNothingElse: what the policy no longer admits, a toleration
+// it does not know or a field somebody added, must not keep a profile offered.
+func TestDisableTouchesNothingElse(t *testing.T) {
+	c, r := newCluster(), reservation()
+	for range 2 {
+		if _, err := pass(c, r, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	key := types.NamespacedName{Namespace: "team", Name: "gpur-training"}
+	spec := map[string]any{"identifiers": []any{map[string]any{"identifier": "example.com/x"}}}
+	c.objs[key].Object["spec"] = spec
+	want := c.objs[key].DeepCopy()
+	a := want.GetAnnotations()
+	a[DisabledAnnotation] = "true"
+	want.SetAnnotations(a)
+	if _, err := pass(c, r, false); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(c.objs[key].Object, want.Object) {
+		t.Errorf("disabled as\n%v\nwant\n%v", c.objs[key].Object, want.Object)
+	}
+	before := c.writes
+	r.Status.OpenShiftAIProfile = "gpur-training" // the status of that pass was lost
+	if _, err := pass(c, r, false); err != nil || c.writes != before {
+		t.Errorf("a disabled profile written again: %v", err)
 	}
 }
 

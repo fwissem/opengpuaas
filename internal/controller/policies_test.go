@@ -3382,7 +3382,7 @@ func TestViewAndAdminRoles(t *testing.T) {
 // gpupool-write-protection.
 const (
 	gpupoolStatusDenial = "the status of a GPUPool is written only by the GPU portal controller and cluster administrators"
-	gpupoolCreateDenial = "the GPU portal controller may create a GPUPool only for a pool it offers, switched on, without a display name, team quota, level, lifetime limit, whole-card-only cards, maintenance, pricing, owner or finalizer"
+	gpupoolCreateDenial = "the GPU portal controller may create a GPUPool only for a pool it offers, switched on, without a display name, team quota, level, lifetime limit, whole-card-only cards, maintenance, pricing, OpenShift AI, owner or finalizer"
 )
 
 // TestPolicyGPUPoolWrites: admission reads GPUPool.status (sizes) and
@@ -3435,6 +3435,10 @@ func TestPolicyGPUPoolWrites(t *testing.T) {
 	strict := newPool(testPoolB, true, "")
 	strict.Spec.StrictOrder = true
 	wantDeniedWith(t, "controller creates a GPUPool in strict order", controller.Create(ctx, strict, dry), gpupoolCreateDenial)
+	// Only an administrator opens a pool to OpenShift AI.
+	open := newPool(testPoolB, true, "")
+	open.Spec.OpenShiftAI = true
+	wantDeniedWith(t, "controller creates a GPUPool open to OpenShift AI", controller.Create(ctx, open, dry), gpupoolCreateDenial)
 	quota := newPool(testPoolB, true, "")
 	quota.Spec.TeamQuota = resource.NewQuantity(0, resource.BinarySI)
 	wantDeniedWith(t, "controller creates a GPUPool with a team quota", controller.Create(ctx, quota, dry), gpupoolCreateDenial)

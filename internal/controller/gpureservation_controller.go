@@ -707,7 +707,7 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 		// reservation at the latest.
 		var profileWait time.Duration
 		if orig.Status.OpenShiftAIProfile != "" {
-			profileWait = r.keepProfile(ctx, orig, &ga)
+			profileWait = r.keepProfile(ctx, orig, &ga, nil)
 		}
 		res, done, err := r.release(ctx, &ga)
 		if done {
@@ -884,7 +884,7 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	r.applyPoolState(&ga, poolOn, poolErr, pending)
 	r.applyPoolRules(&ga, rules, pending)
 	r.applyUsage(ctx, &ga)
-	if wait := r.keepProfile(ctx, orig, &ga); wait > 0 && (res.RequeueAfter == 0 || wait < res.RequeueAfter) {
+	if wait := r.keepProfile(ctx, orig, &ga, ns); wait > 0 && (res.RequeueAfter == 0 || wait < res.RequeueAfter) {
 		res.RequeueAfter = wait
 	}
 	err = errors.Join(err, poolErr, rules.err, lifeErr, maintErr)
@@ -918,15 +918,37 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 // (hwprofile.Keep) and returns when to look again. Its failure is told on the
 // reservation and logged, and is no failure of the reconcile: OpenShift AI is
 // another product. While the settings were never read nothing changes, or a
-// parameter ConfigMap unreadable at a start would disable every profile.
-func (r *GPUReservationReconciler) keepProfile(ctx context.Context, orig, ga *v1alpha1.GPUReservation) time.Duration {
+// parameter ConfigMap unreadable at a start would disable every profile. ns is
+// the reservation's namespace, nil when it was not read.
+func (r *GPUReservationReconciler) keepProfile(ctx context.Context, orig, ga *v1alpha1.GPUReservation, ns *corev1.Namespace) time.Duration {
 	s, known := r.teamPublisher.inForce()
 	if !known {
 		return 0
 	}
-	wait, err := hwprofile.Keep(ctx, r.client, ga, orig.Status.OpenShiftAIProfile, s.OpenShiftAIProfiles, r.cfg.AllocationPodTolerationKeys)
+	offer := hwprofile.Offer{On: s.OpenShiftAIProfiles}
+	if ns != nil {
+		offer.Kueue = ptr.To(ns.Labels[hwprofile.KueueLabel] == "true")
+	}
+	if ga.Spec.OpenShiftAI {
+		var pool v1alpha1.GPUPool
+		switch err := r.client.Get(ctx, client.ObjectKey{Name: ga.Spec.Pool}, &pool); {
+		case err == nil:
+			offer.PoolOpen = ptr.To(pool.Spec.OpenShiftAI)
+		case apierrors.IsNotFound(err) || meta.IsNoMatchError(err):
+			offer.PoolOpen = ptr.To(false) // unlike spec.enabled: here off is the safe side
+		default:
+			logf.FromContext(ctx).Error(err, "read the GPUPool; the OpenShift AI hardware profile stays as it is", "pool", ga.Spec.Pool)
+		}
+	}
+	wait, err := hwprofile.Keep(ctx, r.client, ga, orig.Status.OpenShiftAIProfile, offer, r.cfg.AllocationPodTolerationKeys)
 	if err != nil {
 		logf.FromContext(ctx).Error(err, "OpenShift AI hardware profile; retrying", "retryIn", wait.String())
+	}
+	was := meta.FindStatusCondition(orig.Status.Conditions, v1alpha1.ConditionOpenShiftAIReady)
+	is := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionOpenShiftAIReady)
+	// Once, not at every look at the name.
+	if is != nil && is.Reason == v1alpha1.ReasonProfileNameTaken && (was == nil || was.Reason != is.Reason) {
+		r.recorder.Event(ga, corev1.EventTypeWarning, v1alpha1.ReasonProfileNameTaken, is.Message)
 	}
 	return wait
 }

@@ -79,6 +79,26 @@ type Client interface {
 	Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error
 }
 
+// KueueLabel, "true" on a namespace, tells that Kueue manages it: OpenShift
+// AI's dashboard then lists the hardware profiles of queues only, so ours
+// would be offered to nobody. (OpenShift AI 3.6, odh-dashboard,
+// packages/hardware-profiles/shared/kueueUtils.ts; its operator adds the label
+// to a namespace that has only the older one, kueue-managed.)
+const KueueLabel = "kueue.openshift.io/managed"
+
+// Offer is what decides, besides the reservation itself, whether OpenShift AI
+// offers its profile. An answer that could not be read is nil: it changes
+// nothing.
+type Offer struct {
+	// On: the option is on.
+	On bool
+	// PoolOpen: the reservation's pool is open to OpenShift AI (GPUPool
+	// spec.openshiftAI). A pool without an object is not.
+	PoolOpen *bool
+	// Kueue: Kueue manages the reservation's namespace (KueueLabel).
+	Kueue *bool
+}
+
 var errNameTaken = errors.New("the profile was not made for this reservation")
 
 // profileOf returns the profile named name of the reservation r. It asks for
@@ -126,8 +146,8 @@ func ours(live *unstructured.Unstructured, r *v1alpha1.GPUReservation) bool {
 // Keep brings the profile of r in line with r, its status of this pass
 // included, and writes r's status.openshiftAIProfile and condition
 // OpenShiftAIReady, of which it is the only writer. stored is
-// status.openshiftAIProfile as it was read from the API server, on whether
-// the option is on. It returns when to look again (0: with the next change).
+// status.openshiftAIProfile as it was read from the API server. It returns
+// when to look again (0: with the next change).
 //
 // The name goes into the status one pass before the profile is enabled, and
 // out of it after the profile is disabled, so that whoever finds no name in
@@ -136,7 +156,7 @@ func ours(live *unstructured.Unstructured, r *v1alpha1.GPUReservation) bool {
 // condition may not: the helper (internal/attach) believes both. It turns
 // False with the pass that finds the reason, whether or not the profile could
 // be disabled.
-func Keep(ctx context.Context, c Client, r *v1alpha1.GPUReservation, stored string, on bool, tolerationKeys []string) (time.Duration, error) {
+func Keep(ctx context.Context, c Client, r *v1alpha1.GPUReservation, stored string, offer Offer, tolerationKeys []string) (time.Duration, error) {
 	name, st := r.Status.ClaimName, &r.Status
 	report := func(status metav1.ConditionStatus, reason, msg string) {
 		meta.SetStatusCondition(&st.Conditions, metav1.Condition{
@@ -149,10 +169,17 @@ func Keep(ctx context.Context, c Client, r *v1alpha1.GPUReservation, stored stri
 		why, msg = v1alpha1.ReasonNotMarked, "the reservation is no longer marked for OpenShift AI"
 	case !r.DeletionTimestamp.IsZero() || st.Phase == v1alpha1.PhaseExpired || st.Phase == v1alpha1.PhaseReleasing:
 		why, msg = v1alpha1.ReasonProfileEnded, "the reservation has ended: OpenShift AI no longer offers its hardware profile"
-	case !on:
+	case !offer.On:
 		why, msg = v1alpha1.ReasonOptionOff, "the OpenShift AI option is off or not installed yet: ask your administrator"
+	case offer.PoolOpen != nil && !*offer.PoolOpen:
+		why, msg = v1alpha1.ReasonProfilePoolNotOpen, "pool "+r.Spec.Pool+" is not open to OpenShift AI: ask your administrator"
+	case offer.Kueue != nil && *offer.Kueue:
+		why, msg = v1alpha1.ReasonKueueProject, "Kueue manages this project, and OpenShift AI then lists only the hardware profiles of its queues: "+
+			"use the GPU in a pod, or reserve it in a project without Kueue"
 	case st.Phase != v1alpha1.PhaseReserved || name == "":
 		why, msg = v1alpha1.ReasonProfileNotReserved, "OpenShift AI offers the hardware profile once the reservation has its GPU"
+	case offer.PoolOpen == nil || offer.Kueue == nil:
+		return retry, nil // unreadable is not "no"
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -227,16 +254,19 @@ func write(ctx context.Context, c Client, r *v1alpha1.GPUReservation, name strin
 	// Labels and annotations of others stay; the spec and the owner are
 	// ours alone.
 	next := live.DeepCopy()
-	labels, annotations := live.GetLabels(), live.GetAnnotations()
+	annotations := live.GetAnnotations()
 	if annotations == nil {
 		annotations = map[string]string{}
 	}
-	maps.Copy(labels, want.GetLabels())
-	maps.Copy(annotations, want.GetAnnotations())
-	next.SetLabels(labels)
+	if enabled {
+		maps.Copy(annotations, want.GetAnnotations())
+		next.SetOwnerReferences(want.GetOwnerReferences())
+		next.Object["spec"] = want.Object["spec"]
+	} else {
+		// Nothing else: the policy must not find a reason to keep it offered.
+		annotations[DisabledAnnotation] = "true"
+	}
 	next.SetAnnotations(annotations)
-	next.SetOwnerReferences(want.GetOwnerReferences())
-	next.Object["spec"] = want.Object["spec"]
 	if reflect.DeepEqual(next.Object, live.Object) {
 		return nil
 	}

@@ -264,7 +264,7 @@ spec:
       for the same reservation
     reason: Forbidden
   - expression: |-
-      !variables.isController || (
+      !variables.isController || (request.operation == "UPDATE" && variables.spec == dyn(oldObject.spec)) || (
 
         variables.spec.all(k, k in ["identifiers", "scheduling"]) &&
         size(variables.identifiers) == 2 &&
