@@ -1,0 +1,677 @@
+package controller
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/record"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/billing"
+	"github.com/fwissem/opengpuaas/internal/teams"
+)
+
+// clockAPI is the API server of one reservation, with its own clock, now: the
+// right one. The controller's is the clock of the synctest bubble a step runs
+// in, so it can be set forward and back between two steps.
+type clockAPI struct {
+	client.Client // nil: a call it does not serve panics
+	now           time.Time
+	version       int
+	ga            *v1alpha1.GPUReservation // nil: gone
+	ns            *corev1.Namespace
+	pool          *v1alpha1.GPUPool
+	record        *v1alpha1.GPUUsageRecord
+	// noRecords: the billing records cannot be written. noNamespace and
+	// noPool: these cannot be read.
+	noRecords, noNamespace, noPool bool
+}
+
+func (a *clockAPI) stamp(o client.Object, manager, subresource, fields string) {
+	a.version++
+	o.SetResourceVersion(strconv.Itoa(a.version))
+	at := metav1.NewTime(a.now.Truncate(time.Second))
+	o.SetManagedFields([]metav1.ManagedFieldsEntry{{Manager: manager, Operation: metav1.ManagedFieldsOperationUpdate, Subresource: subresource,
+		Time: &at, FieldsV1: metav1.NewFieldsV1(fields)}})
+}
+
+func (a *clockAPI) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+	missing := apierrors.NewNotFound(schema.GroupResource{}, key.Name)
+	switch o := obj.(type) {
+	case *v1alpha1.GPUReservation:
+		if a.ga == nil {
+			return missing
+		}
+		a.ga.DeepCopyInto(o)
+	case *corev1.Namespace:
+		if a.noNamespace {
+			return errors.New("injected namespace failure")
+		}
+		a.ns.DeepCopyInto(o)
+	case *v1alpha1.GPUPool:
+		if a.noPool {
+			return errors.New("injected pool failure")
+		}
+		a.pool.DeepCopyInto(o)
+	case *v1alpha1.GPUUsageRecord:
+		if a.record == nil {
+			return missing
+		}
+		a.record.DeepCopyInto(o)
+	default:
+		return missing
+	}
+	return nil
+}
+
+func (a *clockAPI) List(_ context.Context, list client.ObjectList, _ ...client.ListOption) error {
+	if l, ok := list.(*v1alpha1.GPUUsageRecordList); ok && a.record != nil {
+		l.Items = []v1alpha1.GPUUsageRecord{*a.record.DeepCopy()}
+	}
+	return nil
+}
+
+func (a *clockAPI) Create(ctx context.Context, obj client.Object, _ ...client.CreateOption) error {
+	return a.Update(ctx, obj)
+}
+
+func (a *clockAPI) Update(_ context.Context, obj client.Object, _ ...client.UpdateOption) error {
+	if a.noRecords {
+		return errors.New("injected store failure")
+	}
+	o, ok := obj.(*v1alpha1.GPUUsageRecord)
+	if !ok {
+		return errors.New("not a billing record")
+	}
+	starts := map[string]bool{}
+	for _, iv := range o.Spec.Intervals { // the key of the list, as the CRD has it
+		if starts[iv.Start.UTC().String()] {
+			return fmt.Errorf("two intervals start at %s", iv.Start)
+		}
+		starts[iv.Start.UTC().String()] = true
+	}
+	a.stamp(o, billing.FieldManager, "", `{"f:spec":{"f:intervals":{}}}`)
+	a.record = o.DeepCopy()
+	return nil
+}
+
+func (a *clockAPI) Status() client.SubResourceWriter { return clockAPIStatus{a: a} }
+
+type clockAPIStatus struct {
+	client.SubResourceWriter
+	a *clockAPI
+}
+
+func (s clockAPIStatus) Patch(_ context.Context, obj client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
+	o, ok := obj.(*v1alpha1.GPUReservation)
+	if !ok || o.ResourceVersion != s.a.ga.ResourceVersion {
+		return apierrors.NewConflict(schema.GroupResource{}, obj.GetName(), errors.New("changed"))
+	}
+	s.a.stamp(o, "controller", "status", `{"f:status":{}}`)
+	s.a.ga = o.DeepCopy()
+	return nil
+}
+
+// The three phases of a path: until the first end of a hold, that end, and
+// what comes after it.
+const (
+	atStart = iota
+	atEnd
+	after
+)
+
+// billedPath runs a reservation through the controller's own steps, and keeps
+// when its GPU was really held and billed for.
+type billedPath struct {
+	t      *testing.T
+	api    *clockAPI
+	r      *GPUReservationReconciler
+	clock  [3]time.Duration // how far the controller's clock is ahead, by phase
+	held   [][3]time.Time   // from, to (zero: going on) and the creation of the claim
+	waited time.Duration    // how long before a GPU is given its claim is made
+	events chan string
+}
+
+func newBilledPath(t *testing.T, clock [3]time.Duration) *billedPath {
+	t.Helper()
+	start := time.Date(2027, time.March, 10, 8, 0, 0, 0, time.UTC)
+	ga := &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Name: "r", Namespace: "ns", UID: "u", CreationTimestamp: metav1.NewTime(start.Add(-48 * time.Hour))},
+		Spec: v1alpha1.GPUReservationSpec{Pool: "pool-x", Memory: sliceOf("20Gi"), Kind: v1alpha1.KindTimed}}
+	api := &clockAPI{now: start, ga: ga,
+		ns: &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns", Labels: map[string]string{teams.DefaultTeamKey: "red", teams.DefaultLevelKey: "low"}}},
+		pool: &v1alpha1.GPUPool{Status: v1alpha1.GPUPoolStatus{AppliedPricing: []v1alpha1.AppliedPriceWeight{
+			{PriceWeight: v1alpha1.PriceWeight{CostPerGBHour: "1"}, EffectiveFrom: metav1.NewTime(start.AddDate(-1, 0, 0))}}}}}
+	api.stamp(ga, "kubectl", "", "{}")
+	tp := NewTeamPublisher(nil, nil, types.NamespacedName{})
+	rec := record.NewFakeRecorder(1000)
+	p := &billedPath{t: t, api: api, clock: clock, events: rec.Events, r: &GPUReservationReconciler{client: api, apiReader: api, recorder: rec, teamPublisher: tp,
+		sizesPublisher: &SizesPublisher{}, billing: &atomic.Pointer[billingBackend]{}}}
+	p.pause(true)
+	p.r.billing.Store(&billingBackend{store: &billing.CRStore{Reader: api, Writer: api, Namespace: "opengpuaas", Now: time.Now}, ledger: &billing.Ledger{}})
+	return p
+}
+
+// pause is the setting billingPauseWhileCardUnhealthy.
+func (p *billedPath) pause(on bool) {
+	p.r.teamPublisher.settings.Store(&Settings{Keys: teams.Keys{Team: teams.DefaultTeamKey, Level: teams.DefaultLevelKey}, PauseWhileCardUnhealthy: on,
+		RetentionMonths: billing.DefaultRetentionMonths})
+}
+
+// run runs f at the controller's clock of the phase.
+func (p *billedPath) run(phase int, f func()) {
+	target := p.api.now.Add(p.clock[phase])
+	synctest.Test(p.t, func(*testing.T) {
+		time.Sleep(time.Until(target))
+		f()
+	})
+}
+
+// step is one reconcile d later, that finds what change says.
+func (p *billedPath) step(phase int, d time.Duration, change func(ga *v1alpha1.GPUReservation)) {
+	p.t.Helper()
+	p.api.now = p.api.now.Add(d)
+	p.run(phase, func() {
+		ctx := context.Background()
+		r := *p.r
+		buf := &eventBuffer{target: p.r.recorder}
+		r.events, r.began = buf, time.Now()
+		ga := p.api.ga.DeepCopy()
+		ga.ManagedFields = nil // as the cache
+		orig := ga.DeepCopy()
+		r.trimPending(ctx, ga)
+		if change != nil {
+			change(ga)
+		}
+		var unread error
+		if p.api.noPool { // the reconcile stores the status and stops at the error
+			unread = errors.New("injected pool failure")
+		}
+		if _, err := r.finish(ctx, orig, ga, ctrl.Result{}, unread); unread != nil || r.events.dropped {
+			return
+		} else if err != nil {
+			p.t.Fatal(err)
+		}
+		r.billOrRetry(ctx, ga, r.namespaceOrNil(ctx, ga.Namespace))
+	})
+}
+
+// give gives the reservation a GPU, through a new claim.
+func (p *billedPath) give(phase int, d time.Duration) {
+	p.t.Helper()
+	p.step(phase, d, func(ga *v1alpha1.GPUReservation) {
+		ga.Status.ClaimCreated = &metav1.Time{Time: p.api.now.Add(-p.waited).Truncate(time.Second)}
+		ga.Status.Device, ga.Status.Card, ga.Status.Model = "d", "GPU-0", "SIM"
+		setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonReserved, "reserved")
+	})
+	p.hold()
+}
+
+func (p *billedPath) hold() {
+	p.held = append(p.held, [3]time.Time{p.api.now, {}, p.api.ga.Status.ClaimCreated.UTC()})
+}
+
+func (p *billedPath) stop() { p.held[len(p.held)-1][1] = p.api.now }
+
+// lose loses the allocation.
+func (p *billedPath) lose(phase int, d time.Duration) {
+	p.t.Helper()
+	p.step(phase, d, func(ga *v1alpha1.GPUReservation) { p.r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, "lost") })
+	p.stop()
+}
+
+// release publishes the end of the hold, as the release does.
+func (p *billedPath) release(phase int, d time.Duration) {
+	p.t.Helper()
+	p.step(phase, d, func(ga *v1alpha1.GPUReservation) {
+		p.r.billBeforeRelease(context.Background(), ga)
+		setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonWaitingForClaimDeletion, "released")
+	})
+	if n := len(p.held) - 1; p.held[n][1].IsZero() {
+		p.stop()
+	}
+}
+
+// health reads the card: taint "" is healthy. billed: the billing stops and
+// starts with it.
+func (p *billedPath) health(phase int, d time.Duration, taint string, layout int, billed bool) {
+	p.t.Helper()
+	p.step(phase, d, func(ga *v1alpha1.GPUReservation) {
+		claim := &resourcev1.ResourceClaim{Status: resourcev1.ResourceClaimStatus{Allocation: &resourcev1.AllocationResult{
+			Devices: resourcev1.DeviceAllocationResult{Results: []resourcev1.DeviceRequestAllocationResult{{Driver: "a", Pool: "n1", Device: "gpu-0-p1"}}},
+		}}}
+		p.r.applyCardHealth(ga, claim, healthSlices(taint, layout), false)
+	})
+	switch sick := taint != "" || layout == cardOffBus; {
+	case !billed:
+	case sick:
+		p.stop()
+	default:
+		p.hold()
+	}
+}
+
+// end is the last step of a deletion: the record ends, the finalizer goes.
+func (p *billedPath) end(phase int, d time.Duration) {
+	p.t.Helper()
+	p.api.now = p.api.now.Add(d)
+	p.run(phase, func() {
+		ctx := context.Background()
+		ga := p.api.ga.DeepCopy()
+		p.r.trimPending(ctx, ga)
+		if err := p.r.endBilling(ctx, ga); err != nil {
+			p.t.Fatal(err)
+		}
+	})
+	p.api.ga = nil
+}
+
+// price is a new price of the pool from the controller's now.
+func (p *billedPath) price(phase int, d time.Duration) {
+	p.t.Helper()
+	p.step(phase, d, func(*v1alpha1.GPUReservation) {
+		p.api.pool.Status.AppliedPricing = append(p.api.pool.Status.AppliedPricing, v1alpha1.AppliedPriceWeight{
+			PriceWeight: v1alpha1.PriceWeight{CostPerGBHour: strconv.Itoa(len(p.api.pool.Status.AppliedPricing) + 1)}, EffectiveFrom: metav1.Now()})
+	})
+}
+
+// paths are the ways a billed hour begins and ends. A GPU is given at the
+// start; every other time is since the step before.
+var paths = []struct {
+	name string
+	run  func(p *billedPath)
+}{
+	{"released", func(p *billedPath) {
+		p.give(atStart, 0)
+		p.release(atEnd, 2*time.Hour)
+		p.end(after, time.Minute)
+	}},
+	{"released, pods keep it 9 hours more", func(p *billedPath) {
+		p.give(atStart, 0)
+		p.step(atEnd, 2*time.Hour, nil)
+		p.release(after, 9*time.Hour)
+		p.end(after, time.Minute)
+	}},
+	{"used again by pods after the release", func(p *billedPath) {
+		p.give(atStart, 0)
+		p.release(atEnd, 2*time.Hour)
+		p.step(after, time.Hour, func(ga *v1alpha1.GPUReservation) {
+			setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonClaimInUse, "used again")
+		})
+		p.hold()
+		p.release(after, 9*time.Hour)
+		p.end(after, time.Minute)
+	}},
+	{"GPU lost, deleted 5 days later", func(p *billedPath) {
+		p.give(atStart, 0)
+		p.lose(atEnd, 2*time.Hour)
+		p.step(after, time.Hour, nil)
+		p.end(after, 120*time.Hour)
+	}},
+	{"GPU lost and given again", func(p *billedPath) {
+		p.give(atStart, 0)
+		p.lose(atEnd, 2*time.Hour)
+		p.give(after, 20*time.Minute)
+		p.release(after, 9*time.Hour)
+		p.end(after, time.Minute)
+	}},
+	{"GPU lost twice", func(p *billedPath) {
+		p.give(atStart, 0)
+		p.lose(atEnd, 2*time.Hour)
+		p.give(after, 20*time.Minute)
+		p.lose(after, 3*time.Hour)
+		p.give(after, 20*time.Minute)
+		p.release(after, 9*time.Hour)
+		p.end(after, time.Minute)
+	}},
+	{"unhealthy card", func(p *billedPath) {
+		p.give(atStart, 0)
+		p.health(atEnd, 2*time.Hour, "memoryErrors", cardWhole, true)
+		p.health(after, time.Hour, "memoryErrors", cardWhole, false)
+		p.release(after, 8*time.Hour)
+		p.end(after, time.Minute)
+	}},
+	{"card off the bus", func(p *billedPath) {
+		p.give(atStart, 0)
+		p.health(atEnd, 2*time.Hour, "", cardOffBus, true)
+		p.release(after, 8*time.Hour)
+		p.end(after, time.Minute)
+	}},
+	{"unhealthy card, recovered", func(p *billedPath) {
+		p.give(atStart, 0)
+		p.health(atEnd, 2*time.Hour, "memoryErrors", cardWhole, true)
+		p.health(after, 5*time.Hour, "", cardWhole, true)
+		p.release(after, 4*time.Hour)
+		p.end(after, time.Minute)
+	}},
+	{"unhealthy card, the clock wrong at the recovery", func(p *billedPath) {
+		p.give(atStart, 0)
+		p.health(atStart, 2*time.Hour, "memoryErrors", cardWhole, true)
+		p.health(atEnd, 5*time.Hour, "", cardWhole, true)
+		p.release(after, 4*time.Hour)
+		p.end(after, time.Minute)
+	}},
+	{"given to a claim that had waited", func(p *billedPath) {
+		p.waited = 20 * time.Hour
+		p.give(atStart, 0)
+		p.release(atEnd, 9*time.Hour)
+		p.end(after, time.Minute)
+	}},
+	{"given to a claim that had waited, new prices", func(p *billedPath) {
+		p.waited = 20 * time.Hour
+		p.give(atStart, 0)
+		p.price(atStart, time.Hour)
+		p.release(atEnd, 9*time.Hour)
+		p.end(after, time.Minute)
+	}},
+	{"given to a claim that had waited, records not writable", func(p *billedPath) {
+		p.give(atStart, 0)
+		p.lose(atStart, time.Hour)
+		p.waited = 20 * time.Hour
+		p.api.now = p.api.now.Add(21 * time.Hour)
+		p.api.noRecords = true
+		p.give(atStart, 0)
+		p.release(atEnd, 9*time.Hour)
+		p.step(after, time.Hour, nil)
+		p.api.noRecords = false
+		p.end(after, 20*time.Hour)
+	}},
+	{"unhealthy card twice", func(p *billedPath) {
+		p.give(atStart, 0)
+		p.health(atStart, time.Hour, "memoryErrors", cardWhole, true)
+		p.health(atStart, time.Hour, "", cardWhole, true)
+		p.health(atEnd, 2*time.Hour, "memoryErrors", cardWhole, true)
+		p.release(after, 9*time.Hour)
+		p.end(after, time.Minute)
+	}},
+	{"unhealthy card, then lost and given again", func(p *billedPath) {
+		p.give(atStart, 0)
+		p.health(atEnd, 2*time.Hour, "memoryErrors", cardWhole, true)
+		p.step(after, time.Hour, func(ga *v1alpha1.GPUReservation) { p.r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, "lost") })
+		p.give(after, 20*time.Minute)
+		p.release(after, 9*time.Hour)
+		p.end(after, time.Minute)
+	}},
+	{"given with a card already unhealthy", func(p *billedPath) { // billed, as before: the fault is older than the hold
+		p.give(atStart, 0)
+		p.health(atStart, time.Hour, "memoryErrors", cardWhole, true)
+		p.step(atStart, time.Hour, func(ga *v1alpha1.GPUReservation) { p.r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, "lost") })
+		p.give(atEnd, 20*time.Minute)
+		p.health(after, time.Hour, "memoryErrors", cardWhole, false)
+		p.release(after, 9*time.Hour)
+		p.end(after, time.Minute)
+	}},
+	{"unhealthy card, the pause off", func(p *billedPath) {
+		p.pause(false)
+		p.give(atStart, 0)
+		p.health(atEnd, 2*time.Hour, "memoryErrors", cardWhole, false)
+		p.release(after, 8*time.Hour)
+		p.end(after, time.Minute)
+	}},
+	{"the pause switched off during a fault", func(p *billedPath) {
+		p.give(atStart, 0)
+		p.health(atEnd, 2*time.Hour, "memoryErrors", cardWhole, true)
+		p.pause(false)
+		p.health(after, time.Hour, "memoryErrors", cardWhole, false)
+		p.release(after, 8*time.Hour)
+		p.end(after, time.Minute)
+	}},
+	{"new price", func(p *billedPath) {
+		p.give(atStart, 0)
+		p.price(atEnd, 2*time.Hour)
+		p.step(after, time.Minute, nil)
+		p.release(after, 6*time.Hour)
+		p.end(after, 100*time.Hour)
+	}},
+	{"new price, GPU lost, given again", func(p *billedPath) {
+		p.give(atStart, 0)
+		p.price(atEnd, 2*time.Hour)
+		p.lose(after, time.Hour)
+		p.give(after, 20*time.Minute)
+		p.release(after, 9*time.Hour)
+		p.end(after, time.Minute)
+	}},
+	{"new team, then new level", func(p *billedPath) {
+		p.give(atStart, 0)
+		p.api.ns.Labels = map[string]string{teams.DefaultTeamKey: "blue", teams.DefaultLevelKey: "low"}
+		p.step(atEnd, 2*time.Hour, nil)
+		p.api.ns.Labels = map[string]string{teams.DefaultTeamKey: "blue", teams.DefaultLevelKey: "high"}
+		p.step(after, time.Hour, nil)
+		p.release(after, 6*time.Hour)
+		p.end(after, time.Minute)
+	}},
+	{"Lifetime approved", func(p *billedPath) {
+		p.give(atStart, 0)
+		p.api.ga.Spec.Kind, p.api.ga.Spec.Approval = v1alpha1.KindLifetime, &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved}
+		p.step(atEnd, 2*time.Hour, func(ga *v1alpha1.GPUReservation) {
+			setCondition(ga, v1alpha1.ConditionLifetime, metav1.ConditionTrue, v1alpha1.ReasonLifetimeActive, "active")
+		})
+		p.step(after, time.Hour, nil)
+		p.release(after, 6*time.Hour)
+		p.end(after, time.Minute)
+	}},
+	{"whole cards, GPU lost", func(p *billedPath) {
+		n, m := int32(2), *sliceOf("80Gi")
+		p.api.ga.Spec.Memory, p.api.ga.Spec.Cards, p.api.pool.Status.CardMemory = nil, &n, &m
+		p.give(atStart, 0)
+		p.lose(atEnd, 2*time.Hour)
+		p.end(after, 120*time.Hour)
+	}},
+	{"records not writable from the end on", func(p *billedPath) {
+		p.give(atStart, 0)
+		p.api.noRecords = true
+		p.lose(atEnd, 2*time.Hour)
+		p.step(after, time.Hour, nil)
+		p.api.noRecords = false
+		p.end(after, 120*time.Hour)
+	}},
+	{"records not writable for a whole hold", func(p *billedPath) {
+		p.give(atStart, 0)
+		p.lose(atStart, time.Hour)
+		p.api.noRecords = true
+		p.give(atStart, time.Hour)
+		p.lose(atEnd, 2*time.Hour)
+		p.step(after, time.Hour, nil)
+		p.give(after, 20*time.Minute)
+		p.step(after, 20*time.Hour, nil)
+		p.api.noRecords = false
+		p.step(after, time.Minute, nil)
+		p.release(after, 9*time.Hour)
+		p.end(after, time.Minute)
+	}},
+	{"namespace not readable while given", func(p *billedPath) {
+		p.give(atStart, 0)
+		p.lose(atStart, time.Hour)
+		p.api.noNamespace = true
+		p.give(atStart, time.Hour)
+		p.lose(atEnd, 2*time.Hour)
+		p.give(after, 20*time.Minute)
+		p.api.noNamespace = false
+		p.step(after, 20*time.Hour, nil)
+		p.release(after, time.Hour)
+		p.end(after, time.Minute)
+	}},
+	{"pool not readable at the end", func(p *billedPath) {
+		p.give(atStart, 0)
+		p.api.noPool = true
+		p.lose(atEnd, 2*time.Hour)
+		p.step(after, time.Hour, nil)
+		p.api.noPool = false
+		p.end(after, 120*time.Hour)
+	}},
+	{"ledger rebuilt at a restart", func(p *billedPath) {
+		p.give(atStart, 0)
+		p.run(atStart, func() {
+			ledger := &billing.Ledger{}
+			if err := ledger.Rebuild(context.Background(), p.r.backend().store, time.Now()); err != nil {
+				p.t.Fatal(err)
+			}
+			p.r.billing.Store(&billingBackend{store: p.r.backend().store, ledger: ledger})
+		})
+		p.lose(atEnd, 2*time.Hour)
+		p.give(after, 20*time.Minute)
+		p.release(after, 9*time.Hour)
+		p.end(after, time.Minute)
+	}},
+	{"restart between the end and the record", func(p *billedPath) {
+		p.give(atStart, 0)
+		bill := p.r.billing
+		p.r.billing = nil // the end is stored, and the controller stops
+		p.step(atEnd, 2*time.Hour, func(ga *v1alpha1.GPUReservation) { p.r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, "lost") })
+		p.stop()
+		p.r.billing = bill
+		p.give(after, 20*time.Minute)
+		p.release(after, 9*time.Hour)
+		p.end(after, time.Minute)
+	}},
+	{"the list of ended holds full", func(p *billedPath) {
+		p.give(atStart, 0)
+		p.step(atEnd, 2*time.Hour, func(ga *v1alpha1.GPUReservation) {
+			old := metav1.NewTime(p.api.now.Add(-24 * time.Hour))
+			for range v1alpha1.MaxPendingCloses {
+				ga.Status.PendingCloses = append(ga.Status.PendingCloses, v1alpha1.PendingClose{Start: old, End: old, ClaimCreated: &old})
+			}
+			p.r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, "lost")
+		})
+		p.stop()
+		p.give(after, 20*time.Minute)
+		p.release(after, 9*time.Hour)
+		p.end(after, time.Minute)
+	}},
+	{"gone without its release", func(p *billedPath) { // an orphan: its end is when it was found
+		p.give(atStart, 0)
+		p.api.now = p.api.now.Add(2 * time.Hour)
+		p.api.ga = nil
+		p.run(atEnd, func() { (&billingKeeper{r: p.r, now: time.Now}).run(context.Background()) })
+		p.stop()
+	}},
+}
+
+// clocks are how the controller's clock can be wrong: how far ahead it is at
+// the start, at the first end and after it.
+var clocks = []struct {
+	name string
+	off  [3]time.Duration
+}{
+	{"right", [3]time.Duration{}},
+	{"4 minutes ahead", [3]time.Duration{4 * time.Minute, 4 * time.Minute, 4 * time.Minute}},
+	{"4 minutes behind", [3]time.Duration{-4 * time.Minute, -4 * time.Minute, -4 * time.Minute}},
+	{"3 hours ahead at the start, then right", [3]time.Duration{3 * time.Hour, 0, 0}},
+	{"3 hours ahead at the start, right after the end", [3]time.Duration{3 * time.Hour, 3 * time.Hour, 0}},
+	{"3 hours ahead always", [3]time.Duration{3 * time.Hour, 3 * time.Hour, 3 * time.Hour}},
+	{"3 hours ahead at the end, then right", [3]time.Duration{0, 3 * time.Hour, 0}},
+	{"3 hours ahead from the end", [3]time.Duration{0, 3 * time.Hour, 3 * time.Hour}},
+	{"3 hours behind at the end, then right", [3]time.Duration{0, -3 * time.Hour, 0}},
+	{"3 hours behind from the end", [3]time.Duration{0, -3 * time.Hour, -3 * time.Hour}},
+	{"1 hour behind at the end, then right", [3]time.Duration{0, -time.Hour, 0}},
+	{"3 hours behind at the start, then right", [3]time.Duration{-3 * time.Hour, 0, 0}},
+	{"40 days ahead at the end, then right", [3]time.Duration{0, 960 * time.Hour, 0}},
+	{"40 days behind at the end, then right", [3]time.Duration{0, -960 * time.Hour, 0}},
+}
+
+// silentlyMissing is in how many of the cases too few hours are charged and
+// nothing says so (the guide does): the clock went back during a hold, by less
+// than the hold lasted. Too few, never too many.
+const silentlyMissing = 48
+
+// TestBilledPaths: each way a billed hour begins and ends, with each wrong
+// clock, through the controller's own steps. Never more is charged than was
+// held and 5 minutes at each end. What is missing is flagged, or announced by
+// a Warning, except in silentlyMissing cases. With a clock that is right, or 4
+// minutes off, the charge is what was held, and nothing is flagged.
+func TestBilledPaths(t *testing.T) {
+	missing := 0
+	defer func() {
+		if missing != silentlyMissing {
+			t.Errorf("hours are missing in silence in %d cases, want the %d known ones", missing, silentlyMissing)
+		}
+	}()
+	for _, path := range paths {
+		for _, clock := range clocks {
+			t.Run(path.name+"/"+clock.name, func(t *testing.T) {
+				p := newBilledPath(t, clock.off)
+				path.run(p)
+				held := 0.0
+				for _, h := range p.held {
+					held += h[1].Sub(h[0]).Hours()
+				}
+				if p.api.record == nil {
+					t.Fatal("no billing record")
+				}
+				rec, _, err := p.r.backend().store.Get(t.Context(), "u")
+				if err != nil {
+					t.Fatal(err)
+				}
+				now, flagged := p.api.now.Add(90*24*time.Hour), false
+				charged := 0.0
+				for m := (billing.Month{Year: 2026, Month: time.October}); !m.Start().After(now); m = billing.MonthOf(m.End()) {
+					for _, row := range billing.Rows([]billing.Record{rec}, m, now) {
+						charged += float64(row.Seconds) / 3600
+						flagged = flagged || row.Impossible
+					}
+				}
+				// Each claim apart too: hours too many of one hold must not
+				// hide behind hours missing of another.
+				byClaim := map[time.Time]float64{}
+				for _, h := range p.held {
+					byClaim[h[2]] += h[1].Sub(h[0]).Hours() + 2./12
+				}
+				for _, row := range billing.Rows([]billing.Record{rec}, billing.Month{Year: 2027, Month: time.March}, now) {
+					if i := slices.IndexFunc(rec.Intervals, func(iv billing.Interval) bool { return iv.Start.Equal(row.Start) }); i >= 0 {
+						byClaim[rec.Intervals[i].ClaimCreated] -= float64(row.Seconds) / 3600
+					}
+				}
+				for claim, left := range byClaim {
+					if left < 0 {
+						t.Errorf("OVERCHARGED: the hold of the claim of %s by %.2f h", claim.Format("01-02 15:04"), -left)
+					}
+				}
+				margin := float64(2*len(p.held)) / 12
+				small := clock.off[atEnd].Abs() < 5*time.Minute && clock.off[atStart].Abs() < 5*time.Minute
+				silent := charged < held-margin && !flagged && !p.warned()
+				switch {
+				case small && (math.Abs(charged-held) > 0.001 || flagged):
+					t.Errorf("charged %.3f h, held %.3f, flagged %v: want exactly what was held", charged, held, flagged)
+				case charged > held+margin:
+					t.Errorf("OVERCHARGED: %.2f h, held %.2f (flagged %v)", charged, held, flagged)
+				case silent && clock.off[atEnd] >= clock.off[atStart] && clock.off[after] >= clock.off[atEnd]:
+					t.Errorf("MISSING IN SILENCE: %.2f h, held %.2f, though the clock never went back", charged, held)
+				case silent:
+					missing++
+				}
+				if t.Failed() || testing.Verbose() {
+					for _, iv := range rec.Intervals {
+						t.Logf("%s to %s, claim %s, %s, wrong end %v", iv.Start.Format("01-02 15:04"), iv.End.Format("01-02 15:04"),
+							iv.ClaimCreated.Format("01-02 15:04"), iv.CloseReason, iv.WrongEnd)
+					}
+					t.Logf("held %.2f, charged %.2f, flagged %v, overruns %v", held, charged, flagged, rec.Overruns)
+				}
+			})
+		}
+	}
+}
+
+// warned tells whether a hold was announced as missing.
+func (p *billedPath) warned() bool {
+	var all []string
+	for len(p.events) > 0 {
+		all = append(all, <-p.events)
+	}
+	return slices.ContainsFunc(all, func(e string) bool { return strings.Contains(e, eventBillingHoldNotRecorded) })
+}

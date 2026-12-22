@@ -144,8 +144,9 @@ func Rows(rs []Record, m Month, now time.Time) []Row {
 			}
 			switch {
 			case iv.WrongEnd:
-				row.Impossible, row.WrongEnd, row.Possible = true, true, int64(r.possible(i, m, end)/time.Second)
-				row.UsedGPUSeconds = nil
+				row.Impossible, row.WrongEnd, row.Recorded = true, secs == 0, secs
+				row.Possible = int64(r.possible(i, m, end) / time.Second)
+				row.Seconds, row.Cost, row.UsedGPUSeconds = 0, cost(r, iv, 0), nil
 			case outside(start, end, from, to): // the part in m only: a right month stays right
 				row.Impossible, row.Recorded = true, secs
 				row.Possible = min(secs, int64(r.possible(i, m, end)/time.Second))
