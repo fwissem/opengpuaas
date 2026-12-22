@@ -290,7 +290,7 @@ func TestObserveTimeUnmeasured(t *testing.T) {
 		{"before the column", observeServer(t), oldPoolHours(now, 696, 81920, 40960, 10240), map[string]string{"Held, not found idle": "at most 38 %", "Found idle": "at least 25 %"},
 			[]string{"At least 25 % of the memory held in the last 24 hours was found idle."}, []string{"Held, no data", "has no data"}},
 		{"before the column, never idle", observeServer(t), oldPoolHours(now, 696, 81920, 40960, 0), map[string]string{"Held, not found idle": "at most 50 %", "Found idle": "no data"},
-			[]string{"No idle memory was recorded in the last 24 hours."}, []string{"0 % of the memory held"}},
+			[]string{"No idle memory was found in the last 24 hours."}, []string{"0 % of the memory held"}},
 	} {
 		putPoolHours(tt.s, tt.h)
 		body := observe(t, tt.s, routeObserveTime)
@@ -344,7 +344,7 @@ func TestCapacityChartUnmeasured(t *testing.T) {
 	if got, want := strings.Join(cells, "; "), "80|30|10|–|0|40; 80|30|10|0|0|40; 80|20|10|10|0|40; 80|0|0|40|0|40"; got != want {
 		t.Errorf("rows %q, want %q", got, want)
 	}
-	shares := tableRows(t, string(idle.Table), "Idle share, %")
+	shares := tableRows(t, string(idle.Table), "Found idle, %")
 	var days []string
 	for _, r := range shares[1:] {
 		days = append(days, strings.Join(r[2:], "-"))

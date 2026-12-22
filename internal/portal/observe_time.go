@@ -82,8 +82,8 @@ func cardOverTime(c *fleetCard, h cardHistoryRead, rng string, now time.Time) *c
 		}
 	}
 	if t.Charts.Empty == "" {
-		series, from, _ := cardSeries(h.spec, rng, now)
-		t.Words = useWords(series, c.sliced(), from, now)
+		series, from, hourlyBefore := cardSeries(h.spec, rng, now)
+		t.Words = useWords(series, c.sliced(), from, hourlyBefore, now)
 	}
 	return t
 }
@@ -91,10 +91,11 @@ func cardOverTime(c *fleetCard, h cardHistoryRead, rng string, now time.Time) *c
 // useWords are the mean use of series over [from, now) and the share of the
 // time without activity, both of the slots with a reading alone; "" without
 // one. sliced: the use is that of the card's busiest slice. An hour's mean
-// hides a few minutes of work, so of hours only their mean is said.
-func useWords(series *v1alpha1.UsageSeries, sliced bool, from, now time.Time) string {
+// hides a few minutes of work, so of hours only their mean is said, also where
+// they fill the slots before hourlyBefore (cardSeries).
+func useWords(series *v1alpha1.UsageSeries, sliced bool, from, hourlyBefore, now time.Time) string {
 	start, step := seriesStart(series)
-	var n, sum, still int
+	var n, sum, still, hourly int
 	for i, v := range series.UtilizationPercent {
 		at := start.Add(time.Duration(i) * step)
 		if v == v1alpha1.NoReading || !at.Add(step).After(from) || !at.Before(now) {
@@ -103,6 +104,9 @@ func useWords(series *v1alpha1.UsageSeries, sliced bool, from, now time.Time) st
 		n, sum = n+1, sum+int(v)
 		if v < usage.ActivePercent {
 			still++
+		}
+		if at.Before(hourlyBefore) {
+			hourly++
 		}
 	}
 	if n == 0 {
@@ -114,12 +118,17 @@ func useWords(series *v1alpha1.UsageSeries, sliced bool, from, now time.Time) st
 	}
 	what += shareText(float64(sum), float64(100*n)) + " over the " + spanText(time.Duration(n)*step) + " measured; "
 	share := shareText(float64(still), float64(n))
-	if step >= v1alpha1.HistoryCoarseStep {
-		what += share + " of the hours had a mean under 1" + nbsp + "%"
-		if still > 0 {
-			what += ", which can hide short work"
-		}
-		return what + "."
+	hides := ""
+	if still > 0 {
+		hides = ", which can hide short work"
+	}
+	switch low := "a mean under 1" + nbsp + "%"; {
+	case step >= v1alpha1.HistoryCoarseStep:
+		return what + share + " of the hours had " + low + hides + "."
+	case hourly == n:
+		return what + low + " in " + share + " of that time" + hides + "; the figures are hourly means."
+	case hourly > 0:
+		return what + low + " in " + share + " of that time" + hides + "; the figures before " + hourlyBefore.UTC().Format("15:04 UTC") + " are hourly means."
 	}
 	return what + "no GPU activity (under 1" + nbsp + "%) in " + share + " of that time."
 }
@@ -179,9 +188,6 @@ type timePage struct {
 	// Off tells that nothing on the cluster is measured now; NoRecords that
 	// the billing records are off or unread, so there are no lines of teams.
 	Off, NoRecords bool
-	// Unsaid tells that a pool here has hours that do not say whether what was
-	// held was measured (hourSums.unsaid).
-	Unsaid bool
 	// Gone is how many pools of the records are no longer offered.
 	Gone int
 }
@@ -204,10 +210,11 @@ type poolTime struct {
 type heldNow struct{ Total, Measured int }
 
 // heldIn counts the reservations that hold a GPU of pool. One being released is
-// left out, and one without a reading that is younger than the longest activity
-// interval, which the controller may not have polled yet: neither tells that
-// readings are missing, and the pool's history counts neither as unmeasured.
-func heldIn(pool string, reservations []v1alpha1.GPUReservation, now time.Time) heldNow {
+// left out, and, unless there is no source to poll (off), one without a reading
+// that is younger than the longest activity interval, which the controller may
+// not have polled yet: neither tells that readings are missing, and the pool's
+// history counts neither as unmeasured.
+func heldIn(pool string, reservations []v1alpha1.GPUReservation, off bool, now time.Time) heldNow {
 	var n heldNow
 	for i := range reservations {
 		a := &reservations[i]
@@ -217,7 +224,7 @@ func heldIn(pool string, reservations []v1alpha1.GPUReservation, now time.Time) 
 		switch {
 		case useOf(a) != useUnknown:
 			n.Total, n.Measured = n.Total+1, n.Measured+1
-		case now.Sub(reservedSince(a)) > maxActivityInterval:
+		case off || now.Sub(reservedSince(a)) > maxActivityInterval:
 			n.Total++
 		}
 	}
@@ -256,6 +263,10 @@ func (s *Server) handleObserveTimePage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	p.Form.Teams = filterOptions(p.Form.Teams, p.Form.Team)
+	p.Form.Pools = nil // every pool has a section here, with or without a card
+	for _, name := range slices.Sorted(slices.Values(s.cfg.Pools)) {
+		p.Form.Pools = append(p.Form.Pools, billingOption{Value: name, Text: f.titles.of(name)})
+	}
 	chosen := timePools(s.cfg.Pools, f, p.Form.observeFilter, teams)
 	at, valid := pageNumber(r.URL.Query())
 	if !valid {
@@ -276,10 +287,8 @@ func (s *Server) handleObserveTimePage(w http.ResponseWriter, r *http.Request) {
 		if h != nil {
 			hourly = h.Spec.Hourly
 		}
-		held := heldIn(name, inv.reservations, now)
-		sums := sumHours(hourly, now)
-		page.Unsaid = page.Unsaid || sums.unsaid > 0
-		pt := poolTime{overviewPool: op, Anchor: "pool-" + strconv.Itoa(i), Tiles: poolTiles(hourly, why, now), NoData: sums.noData(),
+		held := heldIn(name, inv.reservations, f.off, now)
+		pt := poolTime{overviewPool: op, Anchor: "pool-" + strconv.Itoa(i), Tiles: poolTiles(hourly, why, now), NoData: sumHours(hourly, now).noData(),
 			Teams: teams.chart(strconv.Itoa(i), name, op.Title, p.Form.Team, now)}
 		if n := held.Total - held.Measured; n > 0 && op.Capacity.Empty == "" {
 			pt.Unmeasured = strconv.Itoa(n) + " of " + plural(held.Total, "reservation") + " held here now " +
@@ -339,6 +348,19 @@ type hourSums struct {
 // twice for a moment.
 const overHeld = 100
 
+// countedHour is what an hour counts in the shares of a pool, on every page:
+// its memory held, cut at the capacity c, and of that the idle and what is
+// known to have no data, since each mean is rounded alone. ok is false for an
+// hour that has no share: clearly more was held than the cards had.
+func countedHour(c, held, idle, unmeasured int32) (h, i, u int32, ok bool) {
+	if held-c > c/overHeld {
+		return 0, 0, 0, false
+	}
+	h = min(held, c)
+	i = min(idle, h)
+	return h, i, min(max(unmeasured, 0), h-i), true
+}
+
 func sumHours(h *v1alpha1.PoolHourly, now time.Time) hourSums {
 	var s hourSums
 	if h == nil || h.StepSeconds <= 0 {
@@ -353,17 +375,15 @@ func sumHours(h *v1alpha1.PoolHourly, now time.Time) hourSums {
 			continue
 		}
 		s.closed = at.Add(step)
-		if held-c > c/overHeld {
+		held, idle, without, ok := countedHour(c, held, idle, unmeasured[i])
+		if !ok {
 			s.over += step
 			continue
 		}
-		held = min(held, c)
-		idle = min(idle, held)
 		s.capacity, s.held, s.idle, s.counted = s.capacity+int64(c), s.held+int64(held), s.idle+int64(idle), s.counted+step
-		if u := unmeasured[i]; u == charts.NoReading {
+		s.unmeasured += int64(without)
+		if unmeasured[i] == charts.NoReading {
 			s.unsaid += int64(held)
-		} else {
-			s.unmeasured += int64(min(u, held-idle)) // each mean is rounded alone
 		}
 	}
 	return s

@@ -61,7 +61,7 @@ func TestHeldIn(t *testing.T) {
 		{"young and measured", hold(metav1.ConditionFalse, reservedAgo(time.Minute)), heldNow{Total: 1, Measured: 1}},
 		{"past the longest interval", hold("", reservedAgo(maxActivityInterval+time.Second)), heldNow{Total: 1}},
 	} {
-		if got := heldIn("pool-a", []v1alpha1.GPUReservation{tt.a}, now); got != tt.want {
+		if got := heldIn("pool-a", []v1alpha1.GPUReservation{tt.a}, false, now); got != tt.want {
 			t.Errorf("%s: %+v, want %+v", tt.name, got, tt.want)
 		}
 	}
@@ -170,7 +170,7 @@ func TestObserveTimeTeams(t *testing.T) {
 	if strings.Contains(off, "show team-c alone") {
 		t.Error("the page speaks of lines it does not have")
 	}
-	containsAll(t, "billing off", off, "Without the billing records the team chooses no pool")
+	containsAll(t, "billing off", off, "Without the billing records the team filter cannot narrow the pools.")
 }
 
 // TestObserveTimeRequest: the model chooses pools, a bad page number is said,

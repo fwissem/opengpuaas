@@ -144,7 +144,7 @@ func TestAdminOverviewCapacity(t *testing.T) {
 		}
 	}
 	// The idle share, day by day: 10 of 20 GB, then 10 of 40.
-	idle := tableRows(t, body, "Idle share, %")
+	idle := tableRows(t, body, "Found idle, %")
 	var shares []string
 	for _, r := range idle[1:] {
 		shares = append(shares, r[2])
