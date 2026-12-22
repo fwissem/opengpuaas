@@ -123,6 +123,21 @@ func (l *Ledger) Open() map[string]int {
 	return out
 }
 
+// LastPrice is when the latest price that a record of the pool took came
+// into force; zero: none did. It proves that this time was reached, even
+// when the clock was set back since.
+func (l *Ledger) LastPrice(pool string) time.Time {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	var last time.Time
+	for _, r := range l.records {
+		if n := len(r.Intervals); r.Pool == pool && n > 0 && r.Intervals[n-1].Weights.From.After(last) {
+			last = r.Intervals[n-1].Weights.From
+		}
+	}
+	return last
+}
+
 // Set stores a copy of r, as written to the store.
 func (l *Ledger) Set(r Record) {
 	l.mu.Lock()

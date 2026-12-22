@@ -25,21 +25,11 @@ type Weights struct {
 	From                   time.Time
 }
 
-func (w Weights) equal(o Weights) bool {
-	same := func(a, b *Weight) bool { return a == nil && b == nil || a != nil && b != nil && *a == *b }
-	return same(w.PerGBHour, o.PerGBHour) && same(w.PerCardHour, o.PerCardHour) && w.From.Equal(o.From)
-}
-
 // Attrs are what an interval is billed as; a change of any of them splits it.
 type Attrs struct {
 	Team, Organisation, Level string
 	Kind                      v1alpha1.ReservationKind
 	Weights                   Weights
-}
-
-func sameAttrs(a, b Attrs) bool {
-	return a.Team == b.Team && a.Organisation == b.Organisation && a.Level == b.Level && a.Kind == b.Kind &&
-		a.Weights.equal(b.Weights)
 }
 
 // Interval is one stretch of a record with fixed attributes.
@@ -110,9 +100,14 @@ type Observation struct {
 	// (WaitingForClaimDeletion), false when the allocation was lost.
 	Released bool
 	// Attrs are the attributes now; AttrsKnown is false while the namespace
-	// or the keys cannot be read: then nothing opens or splits.
+	// or the keys cannot be read: then nothing opens, and only a new price
+	// splits. Their Weights are not read: the prices are the Tariff's.
 	Attrs      Attrs
 	AttrsKnown bool
+	// Tariff are the prices of the reservation's pool, empty when it does not
+	// exist. Nil: they could not be read, and Next writes nothing, since an
+	// interval closed at a wrong price stays wrong.
+	Tariff *Tariff
 	// KindSince is the LastTransitionTime of the Lifetime condition while a
 	// Lifetime is active: its turn to True, where the activation splits.
 	// Zero: the split is at Now, as when a Lifetime runs as Timed again (no
@@ -136,13 +131,22 @@ type Observation struct {
 	Unhealthy bool
 }
 
-// Hold is a hold that ended, [Start, End), from status.pendingCloses.
+// Latest is the latest time o knows of: when it was seen, or a stored time of
+// a hold when the clock was set back since. Next takes no price later.
+func (o Observation) Latest() time.Time {
+	times := []time.Time{o.Now, o.HeldSince, o.HoldEndedAt}
+	for _, h := range o.PendingCloses {
+		times = append(times, h.Start, h.End)
+	}
+	return slices.MaxFunc(times, time.Time.Compare)
+}
+
+// Hold is a hold that ended, [Start, End), from status.pendingCloses. One the
+// record never opened is written with the attributes observed when it is
+// written and the prices of its own hours.
 type Hold struct {
 	Start, End time.Time
 	Reason     v1alpha1.UsageCloseReason
-	// Weights are those in force at Start: a hold the record never opened
-	// is written with them and the attributes observed when it is written.
-	Weights Weights
 }
 
 // Settled tells whether the record needs nothing more from the pending
@@ -154,7 +158,7 @@ func Settled(r Record, o Observation, h Hold) bool {
 	}
 	c := r
 	c.Intervals = slices.Clone(r.Intervals)
-	o.AttrsKnown = true // whether a hold is settled does not depend on them
+	o.AttrsKnown, o.Tariff = true, &Tariff{} // whether a hold is settled does not depend on them
 	changed, _ := c.closeHold(h, sortedHolds(o.PendingCloses), o)
 	return !changed
 }
@@ -168,6 +172,7 @@ func Blocked(r Record, o Observation) bool {
 	}
 	c := r
 	c.Intervals = slices.Clone(r.Intervals)
+	o.Tariff = &Tariff{} // as in Settled
 	holds := sortedHolds(o.PendingCloses)
 	for _, h := range holds {
 		if _, blocked := c.closeHold(h, holds, o); blocked {
@@ -217,10 +222,7 @@ func (r *Record) closeHold(h Hold, holds []Hold, o Observation) (changed, blocke
 		case owner.After(start):
 			return false, false
 		case owner.Equal(start):
-			iv.End, iv.GPUSecondsAtEnd = clampTime(end, iv.Start, end), o.GPUSeconds
-			if iv.CloseReason == "" {
-				iv.CloseReason = h.Reason
-			}
+			r.closeAt(clampTime(end, iv.Start, end), h.Reason, o)
 			return true, false
 		}
 		missed := o
@@ -236,10 +238,9 @@ func (r *Record) closeHold(h Hold, holds []Hold, o Observation) (changed, blocke
 		return changed, true
 	}
 	a := o.Attrs
-	a.Weights = h.Weights
-	a.Weights.From = toSecond(a.Weights.From)
-	r.Intervals = append(r.Intervals, Interval{Attrs: a, Start: start, End: end, CloseReason: h.Reason,
-		GPUSecondsAtStart: o.GPUSeconds, GPUSecondsAtEnd: o.GPUSeconds})
+	a.Weights, _ = o.Tariff.At(start)
+	r.Intervals = append(r.Intervals, Interval{Attrs: a, Start: start, GPUSecondsAtStart: o.GPUSeconds})
+	r.closeAt(end, h.Reason, o)
 	return true, false
 }
 
@@ -269,12 +270,13 @@ func ownerStart(at time.Time, holds []Hold, o Observation) time.Time {
 // pending closes are written first, in start order (decision 86). A hold
 // whose stored start is after the open interval's is a new one: the open
 // interval closes at HoldEndedAt (decision 78) and the new one opens.
+// Whatever opens, splits or closes, each hour is written at the price of
+// that hour, however late the write is.
 // Instants are taken to the second, as the record stores them.
 func Next(r Record, o Observation) (next Record, changed bool) {
-	if r.Ended() {
+	if r.Ended() || o.Tariff == nil {
 		return r, false
 	}
-	o.Attrs.Weights.From = toSecond(o.Attrs.Weights.From)
 	o.KindSince = toSecond(o.KindSince)
 	next = r
 	next.Intervals = slices.Clone(r.Intervals)
@@ -290,12 +292,14 @@ func Next(r Record, o Observation) (next Record, changed bool) {
 		next.closeMissed(i, o)
 		next.start(o)
 		ch = true
-	case i >= 0:
-		ch = next.split(i, o, now)
-	case o.Holding && !o.Ending:
+	case i < 0 && o.Holding && !o.Ending:
 		ch = next.start(o)
 	}
 	changed = changed || ch
+	if i := next.open(); i >= 0 && o.Holding && !o.Ending {
+		// A hold just opened too: at the prices since its start.
+		changed = next.split(i, o, now) || changed
+	}
 	if o.Ending && o.EndReason != "" && next.open() < 0 {
 		next.EndReason = o.EndReason
 		changed = true
@@ -323,7 +327,9 @@ func (r *Record) start(o Observation) bool {
 	if n := len(r.Intervals); n > 0 && (!at.After(r.Intervals[n-1].Start) || at.Before(r.Intervals[n-1].End)) {
 		return false // a stale observation of a stretch already recorded
 	}
-	r.Intervals = append(r.Intervals, Interval{Attrs: o.Attrs, Start: at, GPUSecondsAtStart: o.GPUSeconds})
+	a := o.Attrs
+	a.Weights, _ = o.Tariff.At(at)
+	r.Intervals = append(r.Intervals, Interval{Attrs: a, Start: at, GPUSecondsAtStart: o.GPUSeconds})
 	return true
 }
 
@@ -334,13 +340,18 @@ type change struct {
 	apply  func(*Attrs)
 }
 
-// split closes the open interval and opens the next at each change, in
-// time order. An instant is never before the open interval's start nor
-// after now; a change at the start changes the open interval in place.
+// split brings the open interval up to now: it closes and the next opens at
+// each change of an attribute and at each price since its own. The price it
+// has stands until a later one, so a stale read of the pool or a clock
+// behind never takes a price back. A pool that is gone has no stored time:
+// its hours are unpriced from now.
 func (r *Record) split(i int, o Observation, now time.Time) bool {
 	cur, want := r.Intervals[i].Attrs, o.Attrs
-	if !o.AttrsKnown || sameAttrs(cur, want) || r.Intervals[i].CloseReason == v1alpha1.UsageCloseSplitsExhausted {
-		return false
+	if !o.AttrsKnown {
+		if cur.Kind != want.Kind {
+			return false // it waits for the attributes, and a price after it with it: splits are in time order
+		}
+		want = cur
 	}
 	atOrNow := func(t time.Time) time.Time {
 		if t.IsZero() {
@@ -358,12 +369,35 @@ func (r *Record) split(i int, o Observation, now time.Time) bool {
 	add(cur.Organisation != want.Organisation, now, v1alpha1.UsageCloseOrganisationChanged, func(a *Attrs) { a.Organisation = want.Organisation })
 	add(cur.Level != want.Level, now, v1alpha1.UsageCloseLevelChanged, func(a *Attrs) { a.Level = want.Level })
 	add(cur.Kind != want.Kind, atOrNow(o.KindSince), v1alpha1.UsageCloseKindChanged, func(a *Attrs) { a.Kind = want.Kind })
-	add(!cur.Weights.equal(want.Weights), atOrNow(want.Weights.From), v1alpha1.UsageClosePriceChanged, func(a *Attrs) { a.Weights = want.Weights })
+	prices := priceChanges(o.Tariff, cur.Weights, now.Add(time.Second)) // one effective now counts
+	known, _ := o.Tariff.At(cur.Weights.From)
+	add(len(prices) == 0 && !cur.Weights.From.IsZero() && known.From.IsZero(), now, v1alpha1.UsageClosePriceChanged,
+		func(a *Attrs) { a.Weights = Weights{} })
+	changes = append(changes, prices...)
 	slices.SortStableFunc(changes, func(a, b change) int { return a.at.Compare(b.at) })
+	return r.splitAt(changes, now, o.GPUSeconds)
+}
 
+// priceChanges are the prices of t later than w and before to, as changes.
+func priceChanges(t *Tariff, w Weights, to time.Time) []change {
+	var changes []change
+	for _, p := range t.After(w, to) {
+		changes = append(changes, change{at: p.From, reason: v1alpha1.UsageClosePriceChanged, apply: func(a *Attrs) { a.Weights = p }})
+	}
+	return changes
+}
+
+// splitAt closes the open interval and opens the next at each of changes,
+// which are in time order. An instant is never before the open interval's
+// start nor after hi; a change at the start changes the open interval in
+// place. It tells whether the record changed.
+func (r *Record) splitAt(changes []change, hi time.Time, gpuSeconds *int64) bool {
+	if len(changes) == 0 || r.Intervals[len(r.Intervals)-1].CloseReason == v1alpha1.UsageCloseSplitsExhausted {
+		return false
+	}
 	for _, c := range changes {
 		last := &r.Intervals[len(r.Intervals)-1]
-		at := clampTime(c.at, last.Start, now)
+		at := clampTime(c.at, last.Start, hi)
 		if !at.After(last.Start) {
 			c.apply(&last.Attrs)
 			continue
@@ -372,12 +406,24 @@ func (r *Record) split(i int, o Observation, now time.Time) bool {
 			last.CloseReason = v1alpha1.UsageCloseSplitsExhausted
 			return true
 		}
-		nextIv := Interval{Attrs: last.Attrs, Start: at, GPUSecondsAtStart: o.GPUSeconds}
+		nextIv := Interval{Attrs: last.Attrs, Start: at, GPUSecondsAtStart: gpuSeconds}
 		c.apply(&nextIv.Attrs)
-		last.End, last.CloseReason, last.GPUSecondsAtEnd = at, c.reason, o.GPUSeconds
+		last.End, last.CloseReason, last.GPUSecondsAtEnd = at, c.reason, gpuSeconds
 		r.Intervals = append(r.Intervals, nextIv)
 	}
 	return true
+}
+
+// closeAt ends the open interval at end, for reason unless it already has
+// one (SplitsExhausted), split first at each price that took effect before:
+// a closed interval is final, so no later write could price those hours.
+func (r *Record) closeAt(end time.Time, reason v1alpha1.UsageCloseReason, o Observation) {
+	r.splitAt(priceChanges(o.Tariff, r.Intervals[len(r.Intervals)-1].Weights, end), end, o.GPUSeconds)
+	iv := &r.Intervals[len(r.Intervals)-1]
+	if iv.CloseReason == "" {
+		iv.CloseReason = reason
+	}
+	iv.End, iv.GPUSecondsAtEnd = end, o.GPUSeconds
 }
 
 // clampTime is t within [lo, hi]; lo wins when hi is before it.
@@ -411,21 +457,17 @@ func (r *Record) close(i int, o Observation, now time.Time) bool {
 	if missed {
 		end = earlier
 	}
-	if iv.CloseReason == "" {
-		switch {
-		case o.Unhealthy && end.Equal(earlier):
-			iv.CloseReason = v1alpha1.UsageCloseCardUnhealthy
-		case missed:
-			iv.CloseReason = v1alpha1.UsageCloseAllocationLost
-		case o.EndReason == v1alpha1.UsageEndOrphaned:
-			iv.CloseReason = v1alpha1.UsageCloseOrphaned
-		case o.Released || o.Ending:
-			iv.CloseReason = v1alpha1.UsageCloseReleased
-		default:
-			iv.CloseReason = v1alpha1.UsageCloseAllocationLost
-		}
+	reason := v1alpha1.UsageCloseAllocationLost
+	switch {
+	case o.Unhealthy && end.Equal(earlier):
+		reason = v1alpha1.UsageCloseCardUnhealthy
+	case missed: // lost
+	case o.EndReason == v1alpha1.UsageEndOrphaned:
+		reason = v1alpha1.UsageCloseOrphaned
+	case o.Released || o.Ending:
+		reason = v1alpha1.UsageCloseReleased
 	}
-	iv.End, iv.GPUSecondsAtEnd = end, o.GPUSeconds
+	r.closeAt(end, reason, o)
 	return true
 }
 
@@ -439,17 +481,14 @@ func (r *Record) closeMissed(i int, o Observation) {
 		// latest the hold can have ended; dropping it all would lose held time.
 		end = start
 	}
-	if iv.CloseReason == "" {
-		switch {
-		case o.Unhealthy && end.Equal(toSecond(o.HoldEndedAt)):
-			iv.CloseReason = v1alpha1.UsageCloseCardUnhealthy
-		case o.Retaken:
-			iv.CloseReason = v1alpha1.UsageCloseReleased
-		default:
-			iv.CloseReason = v1alpha1.UsageCloseAllocationLost
-		}
+	reason := v1alpha1.UsageCloseAllocationLost
+	switch {
+	case o.Unhealthy && end.Equal(toSecond(o.HoldEndedAt)):
+		reason = v1alpha1.UsageCloseCardUnhealthy
+	case o.Retaken:
+		reason = v1alpha1.UsageCloseReleased
 	}
-	iv.End, iv.GPUSecondsAtEnd = end, o.GPUSeconds
+	r.closeAt(end, reason, o)
 }
 
 // Query selects records: those with an interval in Month (open ones
