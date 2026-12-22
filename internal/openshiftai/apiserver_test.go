@@ -57,6 +57,7 @@ const (
 var (
 	kube       client.Client
 	restConfig *rest.Config
+	testEnv    *envtest.Environment
 )
 
 func TestMain(m *testing.M) {
@@ -73,7 +74,7 @@ func TestMain(m *testing.M) {
 		}
 		defer func() { _ = env.Stop() }()
 		cfg.QPS, cfg.Burst = 200, 400
-		restConfig = cfg
+		restConfig, testEnv = cfg, env
 		if err := v1alpha1.AddToScheme(clientgoscheme.Scheme); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			return 1

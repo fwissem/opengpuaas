@@ -229,8 +229,9 @@ func WebhookRestriction(id Identity, config *unstructured.Unstructured) ([]*unst
 // design's review).
 //
 // On, once the application is ready: the fence of the operator's own right;
-// the policies, their type check and only then their bindings; the helper;
-// and the webhook last, once the helper runs. OpenShift AI missing or too
+// the policies and their type check; the helper; the webhook, once the helper
+// runs; and the policies' bindings last, so that a helper that never starts
+// refuses nobody's workload. OpenShift AI missing or too
 // old, or a policy that does not type-check, removes the option: bound, such
 // a policy could refuse every write of a workbench. An answer that cannot
 // be read changes nothing.
@@ -339,7 +340,7 @@ func (r *Reconciler) openShiftAI(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s
 	if unbound {
 		return report(metav1.ConditionFalse, "PolicyChanging", "the policies change with this version of the operator: they are out of force until the API server has type-checked them", nil)
 	}
-	apply :=func(objs ...*unstructured.Unstructured) error {
+	apply := func(objs ...*unstructured.Unstructured) error {
 		for _, u := range objs {
 			if err := r.Kube.Apply(ctx, u); err != nil {
 				return fmt.Errorf("%s %s: %w", u.GetKind(), u.GetName(), err)
@@ -363,7 +364,7 @@ func (r *Reconciler) openShiftAI(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s
 	case len(pending) > 0:
 		return report(metav1.ConditionFalse, ReasonTypeCheckPending, "the API server has not type-checked "+strings.Join(pending, ", ")+" yet", nil)
 	}
-	if err := apply(append(bindings, helper...)...); err != nil {
+	if err := apply(helper...); err != nil {
 		return failed("the helper is not all applied", err)
 	}
 	var d appsv1.Deployment
@@ -371,7 +372,7 @@ func (r *Reconciler) openShiftAI(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s
 		return failed("cannot read the helper's Deployment", err)
 	}
 	if !DeploymentRolledOut(&d) {
-		return report(metav1.ConditionFalse, "RollingOut", "waiting for the rollout of "+OpenShiftAIName+"; until then a workbench or a model server cannot take a reservation's hardware profile", nil)
+		return report(metav1.ConditionFalse, "RollingOut", "waiting for the rollout of "+OpenShiftAIName+"; on a first install, a reservation's hardware profile gives no GPU until then", nil)
 	}
 	if err := apply(webhook); err != nil {
 		return failed("the webhook is not applied", err)
@@ -386,6 +387,9 @@ func (r *Reconciler) openShiftAI(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s
 		if ca, _, _ := unstructured.NestedString(h.(map[string]any), "clientConfig", "caBundle"); ca == "" {
 			return report(metav1.ConditionFalse, "WaitingForCertificate", "the service CA has not written the caBundle of the webhook configuration yet, so the API server cannot call the helper", nil)
 		}
+	}
+	if err := apply(bindings...); err != nil {
+		return failed("the policies are not all bound", err)
 	}
 	return report(metav1.ConditionTrue, "Installed", "OpenShift AI "+found+": the helper, its webhook and the policies are installed", nil)
 }

@@ -62,88 +62,6 @@ func deletions(log string) []string {
 	return out
 }
 
-// TestUninstallRemovesOpenShiftAI: uninstall.sh removes the option's
-// cluster-scoped objects, the webhook configuration before anything else,
-// also from an overlay that no longer includes the option; the namespaced
-// ones go with the namespace.
-func TestUninstallRemovesOpenShiftAI(t *testing.T) {
-	stub := `case "$*" in
-"get customresourcedefinition "*) echo 'Error from server (NotFound): not found' >&2; exit 1 ;;
-esac
-exit 0
-`
-	for name, overlay := range map[string]string{"with the option": testOverlay(t, "openshift-ai"), "without it": exampleOverlay(t)} {
-		out, failed, log := runScript(t, "uninstall.sh", stub, "--yes", overlay)
-		if failed {
-			t.Fatalf("%s: uninstall.sh failed:\n%s", name, out)
-		}
-		got := deletions(log)
-		if len(got) == 0 || got[0] != "mutatingwebhookconfiguration/opengpuaas-openshift-ai" {
-			t.Errorf("%s: the first deletion is not the webhook configuration: %v", name, got)
-		}
-		for _, o := range optionList(t) {
-			kind, _, _ := strings.Cut(o, "/")
-			clusterScoped := kind == "mutatingwebhookconfiguration" || strings.HasPrefix(kind, "validatingadmissionpolicy") || strings.HasPrefix(kind, "clusterrole")
-			if clusterScoped && !slices.Contains(got, o) {
-				t.Errorf("%s: %s is not deleted", name, o)
-			}
-		}
-		seen := map[string]bool{}
-		for _, o := range got {
-			if seen[o] {
-				t.Errorf("%s: %s is deleted twice", name, o)
-			}
-			seen[o] = true
-		}
-	}
-}
-
-// TestInstallOpenShiftAI: install.sh with an overlay without the option
-// removes every object an earlier install of the option left, the webhook
-// first and each binding before its policy (oc apply does not prune); with
-// the option it removes none of them, and waits for the helper and its
-// certificate as for the other Deployments.
-func TestInstallOpenShiftAI(t *testing.T) {
-	list := optionList(t)
-	out, failed, _ := runScript(t, "install.sh", "exit 1\n", "--print", exampleOverlay(t))
-	if failed {
-		t.Fatalf("install.sh --print failed:\n%s", out)
-	}
-	var got []string
-	for _, o := range deletions(out) {
-		if slices.Contains(list, o) {
-			got = append(got, o)
-		}
-	}
-	for _, o := range list {
-		if !slices.Contains(got, o) {
-			t.Errorf("without the option, install.sh does not delete %s", o)
-		}
-	}
-	if len(got) == 0 || got[0] != "mutatingwebhookconfiguration/opengpuaas-openshift-ai" {
-		t.Errorf("the first deletion is not the webhook configuration: %v", got)
-	}
-	for _, p := range []string{"openshift-ai-workbenches", "openshift-ai-model-servers", "openshift-ai-llm-services"} {
-		if b, v := slices.Index(got, "validatingadmissionpolicybinding/"+p), slices.Index(got, "validatingadmissionpolicy/"+p); b > v {
-			t.Errorf("the policy %s goes before its binding: %v", p, got)
-		}
-	}
-	const rollout, cert = "rollout status deployment/opengpuaas-openshift-ai", "opengpuaas-openshift-ai-tls"
-	if strings.Contains(out, rollout) || strings.Contains(out, cert) {
-		t.Errorf("without the option, install.sh waits for the helper:\n%s", out)
-	}
-
-	out, failed, _ = runScript(t, "install.sh", "exit 1\n", "--print", testOverlay(t, "openshift-ai"))
-	if failed || !strings.Contains(out, rollout) || !strings.Contains(out, cert) {
-		t.Errorf("with the option (failed %v): no wait for the helper or its certificate:\n%s", failed, out)
-	}
-	for _, o := range deletions(out) {
-		if slices.Contains(list, o) {
-			t.Errorf("with the option, install.sh deletes %s", o)
-		}
-	}
-}
-
 // openShiftAIStub is fullRunStub with OpenShift AI: the kinds it serves
 // ($STUB_OA_KINDS) and the version its DataScienceCluster reports.
 const openShiftAIStub = `case "$*" in
@@ -188,6 +106,7 @@ func TestPreflightOpenShiftAI(t *testing.T) {
 		"no OpenShift AI":        {"openshift-ai", "", "", []string{missing}},
 		"no version":             {"openshift-ai", both, "", []string{unread}},
 		"renamed, not replaced":  {"openshift-ai-renamed", both, "3.6.0", []string{wrong, "gpu-x", "example.com/squad"}},
+		"without its webhook":    {"openshift-ai-partial", both, "3.6.0", []string{"FAIL  OpenShift AI option: the overlay has only a part", "MutatingWebhookConfiguration/opengpuaas-openshift-ai"}},
 		"without the option":     {"", both, "3.6.0", nil},
 	} {
 		t.Run(name, func(t *testing.T) {

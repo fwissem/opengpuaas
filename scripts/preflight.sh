@@ -952,8 +952,22 @@ check_device_plugin() { # drivers: the pool drivers, comma-separated, empty for 
 #     Kustomize does not carry into them: with another namespace the API
 #     server calls a service that is not there, with another key the option
 #     looks at no namespace at all.
+#  c. the option is there whole: bindings without the webhook refuse every
+#     workload of a reservation, a webhook without its policies hides that a
+#     GPU was not attached.
 check_openshift_ai() {
-  oa_names="$(printf '%s\n' "$rendered" | tr -d '\r' | awk '
+  [ -n "$rendered" ] || return 0 # reported by check 5
+  # shellcheck source=scripts/openshift-ai.sh
+  . "$(dirname "$0")/openshift-ai.sh"
+  oa_load || { fail "OpenShift AI option: deploy/components/openshift-ai does not build: run this script from its repository"; return 0; }
+  oa_overlay="$(oa_state "$rendered")"
+  case "$oa_overlay" in
+    off) return 0 ;;
+    partial*)
+      fail "OpenShift AI option: the overlay has only a part of it; missing:${oa_overlay#partial}. Include deploy/components/openshift-ai whole, or not at all"
+      return 0 ;;
+  esac
+  oa_read="$(printf '%s\n' "$rendered" | tr -d '\r' | awk '
     /^---$/ { kind = ""; name = ""; next }
     /^kind: / { kind = $2 }
     /^  name: / { name = $2 }
@@ -961,18 +975,17 @@ check_openshift_ai() {
     /^kind: Namespace$/ { isns = 1; next }
     isns && /^  name: / { ns = $2; isns = 0 }
     kind == "MutatingWebhookConfiguration" && /^      namespace: / { sn = $2 }
-    (kind == "MutatingWebhookConfiguration" || kind == "ValidatingAdmissionPolicyBinding") && /^ *- key: / { key[$3] = 1 }
+    (kind == "MutatingWebhookConfiguration" || (kind == "ValidatingAdmissionPolicyBinding" && name ~ /^openshift-ai-/)) && /^ *- key: / { key[$3] = 1; keyed[kind "/" name] = 1 }
     kind == "ServiceMonitor" && /serverName: opengpuaas-openshift-ai\./ { split($2, p, "."); mn = p[2] }
     END {
       gsub(/["\047]/, "", team)
-      if (sn == "") exit
-      if (sn != ns) print "calls its webhook in the namespace " sn ", not " ns
-      if (mn != ns) print "scrapes the helper in the namespace " mn ", not " ns
+      if (sn != ns) print "calls its webhook in the namespace " (sn == "" ? "(none: no service)" : sn) ", not " ns
+      if (mn != "" && mn != ns) print "scrapes the helper in the namespace " mn ", not " ns
       for (k in key) { q = k; gsub(/["\047]/, "", q); if (q != team) print "selects the namespaces by the label " q ", not " team }
-      print "read"
+      for (k in keyed) keyn++
+      if (keyn != 4) print "selects no namespaces by the label " team " in the webhook configuration or in a policy binding"
     }')"
-  [ -n "$oa_names" ] || return 0
-  oa_bad="$(printf '%s\n' "$oa_names" | sed '/^read$/d' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
+  oa_bad="$(printf '%s\n' "$oa_read" | tr '\n' ';' | sed 's/;*$//; s/;/; /g')"
   if [ -n "$oa_bad" ]; then
     fail "OpenShift AI option: the overlay $oa_bad. Add the option's replacements of deploy/overlays/example to your overlay"
   else

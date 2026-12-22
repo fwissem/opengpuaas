@@ -273,6 +273,28 @@ Check the scrape within a few minutes of the install, in the console (Observe, T
 
 An example Grafana dashboard built on the project's metrics is in `deploy/monitoring/grafana`. The install does not apply it; its README says how to import it into a Grafana of your own.
 
+## OpenShift AI (install option)
+
+Off by default. With it, a workbench or a model server of OpenShift AI that names a reservation's hardware profile gets the GPU of that reservation. It needs OpenShift AI 3.5 or later with workbenches or model servers, and namespaces with a team; it was written and tested for 3.6. An `LLMInferenceService` is not served. How it works is in [architecture.md](architecture.md), section 9.
+
+**Turn it on.**
+
+- *With Kustomize:* add `../../components/openshift-ai` to `components:` of your overlay, before `user-workload-monitoring` if you have it. With another namespace or another team label key, also add the replacements that `deploy/overlays/example/kustomization.yaml` comments under "the OpenShift AI option". Check the overlay and the cluster, then install:
+
+  ```sh
+  scripts/preflight.sh --check openshift-ai <overlay dir>
+  scripts/install.sh <overlay dir>
+  ```
+
+  `install.sh` applies the webhook and the policy bindings last, once the helper runs. If the helper does not start, the rest of the application is installed and no workload is refused: fix the cause and run it again. An overlay with only a part of the option is refused.
+- *With the operator:* set `spec.openshiftAI.enabled: true` in the `OpenGPUaaS` (`oc patch opengpuaas cluster --type=merge -p '{"spec":{"openshiftAI":{"enabled":true}}}'`). The condition `OpenShiftAIReady` says what it waits for, or why it is not installed: OpenShift AI not found, too old, or changed in a way this version does not fit. `Ready` does not depend on it.
+
+**Check it.** `oc -n opengpuaas rollout status deployment/opengpuaas-openshift-ai`, and with the operator `oc get opengpuaas cluster -o jsonpath='{.status.conditions[?(@.type=="OpenShiftAIReady")].message}'`.
+
+**After an upgrade of OpenShift AI,** turn the option off and on again: the API server checks the policies against OpenShift AI's kinds only when it receives them.
+
+**Turn it off.** Set the field to `false`, or remove the component from the overlay and run `install.sh` again. The webhook goes first, then the policies' bindings, then the rest. Nothing that runs is stopped: a workbench or a model server that has a GPU **keeps it until its reservation ends**, also after a change of its hardware profile, because nothing is left to take the claim out. To free the GPU earlier, release the reservation, or remove the entry `opengpuaas` from the workload's `resourceClaims` and from its containers. With the operator, one policy stays, `operator-restrictions-webhook`, which limits the operator alone ("Changes, upgrade, removal").
+
 ## Usage and idle release (activity source)
 
 The default activity source is `none`: the usage figures show "usage unknown" and idle release never fires ([known-issues.md](known-issues.md)). To read the usage of real cards, add the component `deploy/components/activity-prometheus` to your overlay after `deploy/base` (the path from your overlay, like the monitoring components above). It sets the controller argument `--activity-source=prometheus` and grants the controller's ServiceAccount the right to read pod metrics in `nvidia-gpu-operator` (a Role and RoleBinding there; the controller reads the DCGM exporter's series through the Thanos querier). Without that Role every read fails (403) and the usage stays unknown. For an exporter in another namespace, or another querier, see the header of the component's `kustomization.yaml`. With the operator, set `spec.activity.source: prometheus` and apply `activity-prometheus.yaml` by hand, as that header says. Preflight check 19 runs when the overlay sets the source: it checks the exporter's namespace, the controller's right to read and that framebuffer series exist (the last only a warning). [real-gpu-test.md](real-gpu-test.md), sections 5.7 and 7.5, give the test on real cards.
@@ -370,6 +392,8 @@ scripts/uninstall.sh [--yes] [--force] [--discard-billing-records] <overlay dir>
 ```
 
 Use the overlay the install was made from, at the same version: it removes only the objects named in the rendered overlay, so an overlay of another version leaves behind what the installed version created and the overlay does not name (delete those by hand). It removes the objects named in the rendered overlay, and the ClusterRoleBinding `opengpuaas-admins` that the install and `scripts/grant-admin.sh` manage (it is not in the overlay). It lists any other ClusterRoleBinding to `opengpuaas-admin` and leaves it: a later install would recreate the role and so grant it again to their subjects, so delete those by hand if that is not wanted. It stops while any `GPUReservation` exists, because deleting the CRD would delete them before the controller releases their claims. List them with `oc get gpureservations.opengpuaas.io -A`, delete them and let the controller release them, or pass `--force` to continue anyway. It also stops when it cannot look them up (an API error or a missing right is not "none left"), unless `--force`. It also stops while billing records (`GPUUsageRecord`) exist and asks for `--discard-billing-records`: the namespace takes the records with it, for good, so export them first (the admin guide, "Read the usage and the billing report, and export it"). Without `--yes` it asks you to type the namespace name.
+
+What an install of the OpenShift AI option in this namespace left is removed first, also when the overlay no longer includes it; an object of the same name that is not the product's is named and left.
 
 The order matters for the controller's identity. The policy bindings and ClusterRoleBindings (`opengpuaas-admins` included) go first, then the namespace (with everything in it, the two Secrets included), then the remaining cluster-scoped objects (policies, OAuthClient, ClusterRoles, CRD). Nobody can then recreate the namespace and ServiceAccount and inherit the controller's rights and exemptions. Claims left behind are deleted by an administrator, since users cannot delete them while the policies exist.
 

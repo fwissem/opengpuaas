@@ -1,0 +1,117 @@
+# shellcheck shell=bash
+# openshift-ai.sh - what install.sh, uninstall.sh and preflight.sh share about
+# the OpenShift AI option (deploy/components/openshift-ai, decision 101).
+# Sourced, never run. The component is the one list of the option's objects.
+
+# oa_names TEXT: "Kind/name" of every document of rendered YAML.
+oa_names() {
+  printf '%s\n' "$1" | tr -d '\r' | awk '
+    /^kind:/ {k = $2; m = 0; next}
+    /^metadata:/ {m = 1; next}
+    m && /^  name:/ {print k "/" $2; m = 0}'
+}
+
+# oa_load: the option's objects into oa_objects; fails when the component
+# does not build.
+oa_objects=""
+oa_load() {
+  oa_yaml="$(oc kustomize "$(dirname "${BASH_SOURCE[0]}")/../deploy/components/openshift-ai")" || return 1
+  oa_objects="$(oa_names "$oa_yaml")"
+  [ -n "$oa_objects" ]
+}
+
+# oa_state RENDERED: the option in a rendered overlay: "off", "on", or
+# "partial <the objects that are missing>". One object is enough to not be
+# off: bindings without the webhook refuse every workload of a reservation.
+# The metrics objects may be left out, on a cluster without monitoring.
+oa_state() {
+  oa_have="$(oa_names "$1")"
+  oa_n=0 oa_miss=""
+  for oa_o in $oa_objects; do
+    if printf '%s\n' "$oa_have" | grep -qxF "$oa_o"; then
+      oa_n=$((oa_n + 1))
+    else
+      case "$oa_o" in ServiceMonitor/* | NetworkPolicy/*-metrics) ;; *) oa_miss="$oa_miss $oa_o" ;; esac
+    fi
+  done
+  if [ "$oa_n" -eq 0 ]; then echo off
+  elif [ -n "$oa_miss" ]; then echo "partial$oa_miss"
+  else echo on; fi
+}
+
+# oa_docs MODE RENDERED: the documents that only take effect last, the
+# option's policy bindings and its webhook configuration (MODE bindings,
+# webhook), or every other document of the overlay (MODE rest).
+oa_docs() {
+  # shellcheck disable=SC2086 # a list of kind/name, split on purpose
+  printf '%s\n' "$2" | tr -d '\r' | awk -v mode="$1" -v objects=" $(printf '%s ' $oa_objects)" '
+    function flush(   i, what) {
+      what = "rest"
+      if (index(objects, " " kind "/" name " ") > 0) {
+        if (kind == "ValidatingAdmissionPolicyBinding") what = "bindings"
+        if (kind == "MutatingWebhookConfiguration") what = "webhook"
+      }
+      if (n > 0 && what == mode) { print "---"; for (i = 1; i <= n; i++) print line[i] }
+      n = 0; kind = ""; name = ""; m = 0
+    }
+    /^---$/ {flush(); next}
+    {line[++n] = $0}
+    /^kind:/ {kind = $2; m = 0; next}
+    /^metadata:/ {m = 1; next}
+    m && name == "" && /^  name:/ {name = $2; m = 0}
+    END {flush()}'
+}
+
+# Live objects as "Kind/name|part-of|component|managed-by|namespace", the
+# last for the two cluster-scoped kinds that say which install they serve.
+# shellcheck disable=SC2016 # a Go template, no shell variable
+oa_template='{{range .items}}{{.kind}}/{{.metadata.name}}|{{with .metadata.labels}}{{index . "app.kubernetes.io/part-of"}}|{{index . "app.kubernetes.io/component"}}|{{index . "app.kubernetes.io/managed-by"}}{{else}}||{{end}}|{{with .webhooks}}{{with (index . 0).clientConfig.service}}{{.namespace}}{{end}}{{end}}{{with .subjects}}{{(index . 0).namespace}}{{end}}{{"\n"}}{{end}}'
+
+# oa_remove NAMESPACE: delete what an install of the option left, for an
+# overlay without it and for an uninstall. Only what is there, carries the
+# product's labels, is not the operator's, and serves this namespace; the
+# rest is named and left in place, so a cluster that never had the option
+# loses nothing. Three steps, each only once the one before is done: the
+# webhook configuration, the bindings, the rest, so that no policy asks for
+# what no helper does.
+oa_remove() {
+  oa_ns="$1"
+  oa_args="$(printf '%s\n' "$oa_objects" | grep -v '^ServiceMonitor/')"
+  # shellcheck disable=SC2086 # a list of kind/name, split on purpose
+  oa_live="$(oc -n "$oa_ns" get $oa_args --ignore-not-found -o go-template="$oa_template")" ||
+    { echo "could not look for the objects of the OpenShift AI option" >&2; return 1; }
+  # Apart: a cluster without the monitoring stack does not know the kind.
+  oa_live="$oa_live
+$(oc -n "$oa_ns" get servicemonitors -l app.kubernetes.io/component=openshift-ai -o go-template="$oa_template" 2>/dev/null)"
+  oa_live="$(printf '%s\n' "$oa_live" | tr -d '\r' | grep -F '/' || true)"
+  [ -n "$oa_live" ] || { echo "The OpenShift AI option is not installed."; return 0; }
+  oa_other="$(printf '%s\n' "$oa_live" | awk -F'|' -v ns="$oa_ns" '$2 == "opengpuaas" && $5 != "" && $5 != "<no value>" && $5 != ns {print $5; exit}')"
+  if [ -n "$oa_other" ]; then
+    echo "WARNING: the OpenShift AI option on this cluster serves the namespace $oa_other, not $oa_ns: left in place" >&2
+    return 0
+  fi
+  oa_ours=""
+  while IFS='|' read -r oa_o oa_part oa_component oa_manager _; do
+    printf '%s\n' "$oa_objects" | grep -qxF "$oa_o" || continue
+    if [ "$oa_part" != opengpuaas ] || [ "$oa_component" != openshift-ai ]; then
+      echo "WARNING: $oa_o has a name of the OpenShift AI option but not its labels: somebody else's, left in place" >&2
+    elif [ "$oa_manager" = opengpuaas-operator ]; then
+      echo "WARNING: $oa_o was installed by the operator: left in place, turn the option off there (OpenGPUaaS, spec.openshiftAI.enabled)" >&2
+    else
+      oa_ours="$oa_ours $oa_o"
+    fi
+  done <<EOO
+$oa_live
+EOO
+  for oa_step in MutatingWebhookConfiguration ValidatingAdmissionPolicyBinding ""; do
+    for oa_o in $oa_ours; do
+      case "$oa_o" in
+        MutatingWebhookConfiguration/* | ValidatingAdmissionPolicyBinding/*) [ "${oa_o%%/*}" = "$oa_step" ] || continue ;;
+        *) [ -z "$oa_step" ] || continue ;;
+      esac
+      printf '+ oc -n %s delete %s --ignore-not-found\n' "$oa_ns" "$oa_o"
+      oc -n "$oa_ns" delete "$oa_o" --ignore-not-found </dev/null ||
+        { echo "could not delete $oa_o of the OpenShift AI option; what comes after it was not touched" >&2; return 1; }
+    done
+  done
+}

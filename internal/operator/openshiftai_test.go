@@ -306,18 +306,12 @@ func TestOpenShiftAIStageOnAndOff(t *testing.T) {
 	if want := []string{"+ValidatingAdmissionPolicy/" + WebhookRestrictionPolicy, "+ValidatingAdmissionPolicyBinding/" + WebhookRestrictionPolicy}; !slices.Equal(k.order[:2], want) {
 		t.Errorf("the first writes are %v, want the fence", k.order[:2])
 	}
-	if last := k.order[len(k.order)-1]; last != "+MutatingWebhookConfiguration/"+OpenShiftAIName {
-		t.Errorf("the last write is %s, want the webhook", last)
-	}
-	firstBinding := slices.IndexFunc(k.order[2:], func(s string) bool { return strings.HasPrefix(s, "+ValidatingAdmissionPolicyBinding/") })
-	lastPolicy := 0
-	for i, s := range k.order[2:] {
-		if strings.HasPrefix(s, "+ValidatingAdmissionPolicy/") {
-			lastPolicy = i
-		}
-	}
-	if firstBinding < lastPolicy {
-		t.Errorf("a binding is written before the last policy: %v", k.order)
+	// What makes a workload depend on the helper comes last: the webhook,
+	// then the three bindings.
+	last := k.order[len(k.order)-4:]
+	if last[0] != "+MutatingWebhookConfiguration/"+OpenShiftAIName ||
+		slices.ContainsFunc(last[1:], func(s string) bool { return !strings.HasPrefix(s, "+ValidatingAdmissionPolicyBinding/openshift-ai-") }) {
+		t.Errorf("the last writes are %v, want the webhook, then the bindings", last)
 	}
 	if n := len(k.optional()); n != 15 {
 		t.Errorf("%d objects, want 15: %v", n, k.optional())
@@ -430,7 +424,7 @@ func TestOpenShiftAIWaits(t *testing.T) {
 		reason  string
 		without string // a kind that must not be written
 	}{
-		"type check pending":    {func(k *aiKube) { k.pending = "openshift-ai-model-servers" }, ReasonTypeCheckPending, "ValidatingAdmissionPolicyBinding"},
+		"type check pending":    {func(k *aiKube) { k.pending = "openshift-ai-model-servers" }, ReasonTypeCheckPending, "Deployment"},
 		"helper not rolled out": {func(k *aiKube) { k.noReady = true }, "RollingOut", "MutatingWebhookConfiguration"},
 		"no certificate yet":    {func(k *aiKube) { k.noCA = true }, "WaitingForCertificate", ""},
 		"the fence is refused": {func(k *aiKube) {
@@ -447,8 +441,8 @@ func TestOpenShiftAIWaits(t *testing.T) {
 			t.Errorf("%s: condition %+v, %+v", name, c, res)
 		}
 		for _, w := range k.optional() {
-			if tc.without != "" && strings.HasPrefix(w, tc.without+"/") {
-				t.Errorf("%s: %s written", name, w)
+			if strings.HasPrefix(w, "ValidatingAdmissionPolicyBinding/") || (tc.without != "" && strings.HasPrefix(w, tc.without+"/")) {
+				t.Errorf("%s: %s written: no policy binds before the helper serves", name, w)
 			}
 		}
 	}

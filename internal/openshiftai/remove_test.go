@@ -1,0 +1,147 @@
+//go:build envtest
+
+package openshiftai_test
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
+)
+
+// TestScriptsRemoveOnlyOurs runs what install.sh and uninstall.sh share to
+// remove the option (scripts/openshift-ai.sh) with a real client against
+// the API server, which knows no ServiceMonitor: the stubs of the scripts'
+// own tests cannot show that the question asked of the cluster is answered
+// as the script reads it.
+func TestScriptsRemoveOnlyOurs(t *testing.T) {
+	ctx := t.Context()
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kubectl, err := exec.LookPath("kubectl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	user, err := testEnv.AddUser(envtest.User{Name: "script", Groups: []string{"system:masters"}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config, err := user.KubeConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	for name, body := range map[string]string{
+		"kubeconfig": string(config),
+		"oc":         "#!/bin/bash\nexec \"$KUBECTL\" \"$@\"\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o700); err != nil { //nolint:gosec // the test's own client and its configuration
+			t.Fatal(err)
+		}
+	}
+	script, err := filepath.Abs(filepath.Join("..", "..", "scripts", "openshift-ai.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	remove := func(ns string) string {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, bash, "-c", `set -u; . "$1"; oa_load && oa_remove "$2"`, "remove", filepath.ToSlash(script), ns)
+		cmd.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"),
+			"KUBECTL="+filepath.ToSlash(kubectl), "KUBECONFIG="+filepath.Join(dir, "kubeconfig"))
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("remove: %v\n%s", err, out)
+		}
+		return string(out)
+	}
+
+	if err := namespace(ctx, "opengpuaas", false); err != nil {
+		t.Fatal(err)
+	}
+	var objs, policies []*unstructured.Unstructured
+	for _, file := range []string{"policy-workbenches.yaml", "policy-model-servers.yaml", "policy-llm-services.yaml", "helper.yaml", "webhook.yaml"} {
+		docs, err := documents(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, u := range docs {
+			switch {
+			case strings.HasPrefix(file, "policy-"): // there since TestMain
+				policies = append(policies, u)
+			case u.GetKind() == "ServiceMonitor":
+				continue
+			default:
+				if u.GetKind() == "Service" {
+					u.SetLabels(map[string]string{"app": "somebody-elses"})
+				}
+				if err := kube.Create(ctx, u.DeepCopy()); err != nil {
+					t.Fatalf("%s %s: %v", u.GetKind(), u.GetName(), err)
+				}
+			}
+			objs = append(objs, u)
+		}
+	}
+	t.Cleanup(func() {
+		for _, u := range policies {
+			if err := kube.Create(context.Background(), u); err != nil && !apierrors.IsAlreadyExists(err) {
+				t.Errorf("put %s %s back: %v", u.GetKind(), u.GetName(), err)
+			}
+		}
+	})
+	left := func() []string {
+		t.Helper()
+		var out []string
+		for _, u := range objs {
+			live := &unstructured.Unstructured{}
+			live.SetGroupVersionKind(u.GroupVersionKind())
+			err := kube.Get(ctx, client.ObjectKeyFromObject(u), live)
+			if err == nil && live.GetDeletionTimestamp() == nil {
+				out = append(out, u.GetKind()+"/"+u.GetName())
+			} else if err != nil && !apierrors.IsNotFound(err) {
+				t.Fatal(err)
+			}
+		}
+		return out
+	}
+	if n := len(left()); n != 14 {
+		t.Fatalf("%d objects before, want 14", n)
+	}
+
+	if out := remove("gpu-x"); !strings.Contains(out, "serves the namespace opengpuaas") || len(left()) != 14 {
+		t.Errorf("for another namespace: %d objects left\n%s", len(left()), out)
+	}
+	out := remove("opengpuaas")
+	if got := left(); len(got) != 1 || got[0] != "Service/opengpuaas-openshift-ai" {
+		t.Errorf("left %v, want only the Service that is not ours\n%s", got, out)
+	}
+	if !strings.Contains(out, "Service/opengpuaas-openshift-ai has a name of the OpenShift AI option but not its labels") {
+		t.Errorf("the Service that stays is not named:\n%s", out)
+	}
+	if hook, binding := strings.Index(out, "delete MutatingWebhookConfiguration/"), strings.Index(out, "delete ValidatingAdmissionPolicyBinding/"); hook < 0 || binding < hook {
+		t.Errorf("the webhook configuration does not go first:\n%s", out)
+	}
+	if err := kube.Delete(ctx, objs[indexOf(objs, "Service")].DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	if out := remove("opengpuaas"); !strings.Contains(out, "is not installed") {
+		t.Errorf("with nothing left:\n%s", out)
+	}
+}
+
+func indexOf(objs []*unstructured.Unstructured, kind string) int {
+	for i, u := range objs {
+		if u.GetKind() == kind {
+			return i
+		}
+	}
+	return -1
+}
