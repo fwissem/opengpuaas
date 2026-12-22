@@ -249,7 +249,7 @@ func (r *Reconciler) openShiftAI(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s
 		})
 		wait := waitAssignment
 		switch reason {
-		case ReasonTypeCheckPending, "WaitingForCertificate", "PolicyChanging":
+		case ReasonTypeCheckPending, "WaitingForCertificate":
 			wait = waitShort
 		case "RollingOut":
 			wait = waitRollout
@@ -325,7 +325,7 @@ func (r *Reconciler) openShiftAI(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s
 	if err != nil {
 		return failed("cannot render the fence of the operator's webhook right", err)
 	}
-	foreign, err := r.foreignObjects(ctx, slices.Concat(fence, objs))
+	foreign, err := r.foreignObjects(ctx, slices.Concat(fence, objs, typeCheckCopies(policies)))
 	if err != nil {
 		return failed("cannot read what is installed", err)
 	}
@@ -333,12 +333,9 @@ func (r *Reconciler) openShiftAI(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s
 		return report(metav1.ConditionFalse, "UnexpectedObjects", "these objects have the option's names and were not made by the operator (label "+ManagedByLabel+"): "+
 			strings.Join(foreign, ", ")+": delete them, or turn the option off", nil)
 	}
-	unbound, err := r.unbindChanged(ctx, policies, bindings)
+	changed, err := r.changedPolicies(ctx, policies)
 	if err != nil {
-		return failed("cannot take the policies out of force before changing them", err)
-	}
-	if unbound {
-		return report(metav1.ConditionFalse, "PolicyChanging", "the policies change with this version of the operator: they are out of force until the API server has type-checked them", nil)
+		return failed("cannot read the policies", err)
 	}
 	apply := func(objs ...*unstructured.Unstructured) error {
 		for _, u := range objs {
@@ -348,14 +345,54 @@ func (r *Reconciler) openShiftAI(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s
 		}
 		return nil
 	}
-	if err := apply(append(fence, policies...)...); err != nil {
+	namesOf := func(objs []*unstructured.Unstructured) []string {
+		var names []string
+		for _, u := range objs {
+			names = append(names, u.GetName())
+		}
+		return names
+	}
+	if err := apply(fence...); err != nil {
+		return failed("the fence of the operator's webhook right is not applied", err)
+	}
+	// A bound policy is in force as soon as it is written: a new text is
+	// type-checked as a copy bound by nothing, the old text in force
+	// meanwhile, and written only once it fits (as scripts/install.sh does).
+	if len(changed) > 0 {
+		copies := typeCheckCopies(changed)
+		if err := apply(copies...); err != nil {
+			return failed("the policies are not all sent to their type check", err)
+		}
+		pending, warnings, err := r.typeCheck(ctx, namesOf(copies))
+		if err != nil {
+			return failed("cannot read the policies' type check", err)
+		}
+		if len(pending) > 0 && len(warnings) == 0 {
+			return report(metav1.ConditionFalse, ReasonTypeCheckPending, "the API server has not type-checked "+strings.Join(pending, ", ")+" yet; the policies in force, if any, stay as they are", nil)
+		}
+		live, err := r.liveManaged(ctx, copies)
+		if err == nil {
+			err = r.deleteLive(ctx, live)
+		}
+		if err != nil {
+			return failed("cannot delete the copies of the policies", err)
+		}
+		if len(warnings) > 0 {
+			msg := fmt.Sprintf("OpenShift AI %s: %s: this version of the operator does not fit it", found, warnings[0])
+			bound, err := r.liveManaged(ctx, bindings)
+			if err != nil {
+				return failed("cannot read the policies' bindings", err)
+			}
+			if len(bound) == 0 {
+				return removed(ReasonExpressionError, msg)
+			}
+			return report(metav1.ConditionFalse, ReasonExpressionError, msg+"; the option stays as the earlier version installed it", nil)
+		}
+	}
+	if err := apply(policies...); err != nil {
 		return failed("the policies are not all applied", err)
 	}
-	names := []string{WebhookRestrictionPolicy}
-	for _, u := range policies {
-		names = append(names, u.GetName())
-	}
-	pending, warnings, err := r.typeCheck(ctx, names)
+	pending, warnings, err := r.typeCheck(ctx, append(namesOf(policies), WebhookRestrictionPolicy))
 	switch {
 	case err != nil:
 		return failed("cannot read the policies' type check", err)
@@ -399,39 +436,45 @@ func (r *Reconciler) openShiftAI(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s
 // defaults, does not compare with the rendered one.
 const policyContentAnnotation = "opengpuaas.io/content"
 
-// unbindChanged marks each policy with the digest of its content and, when
-// one of them is live and bound with another content, deletes the bindings.
-// A bound policy is in force as soon as it is written, before the API server
-// has type-checked it, and one that fails refuses every write it matches. It
-// returns true after a deletion: the new text waits for the next pass, when
-// no API server judges by the old binding any more. Meanwhile the helper
-// still attaches the GPUs; only its failures go unnoticed.
-func (r *Reconciler) unbindChanged(ctx context.Context, policies, bindings []*unstructured.Unstructured) (bool, error) {
-	changed := false
+// typeCheckSuffix ends the name of a policy's copy. The names are fixed, not
+// versioned: the operator's rights list each name it may delete.
+const typeCheckSuffix = "-typecheck"
+
+// changedPolicies marks each policy with the digest of its content and
+// returns those whose live policy is missing or holds another content.
+func (r *Reconciler) changedPolicies(ctx context.Context, policies []*unstructured.Unstructured) ([]*unstructured.Unstructured, error) {
+	var changed []*unstructured.Unstructured
 	for _, u := range policies {
 		spec, err := json.Marshal(u.Object["spec"])
 		if err != nil {
-			return false, err
+			return nil, err
 		}
 		content := fmt.Sprintf("%x", sha256.Sum256(spec))
 		u.SetAnnotations(map[string]string{policyContentAnnotation: content})
 		live, err := r.getPolicy(ctx, u.GetName())
-		switch {
-		case apierrors.IsNotFound(err):
-		case err != nil:
-			return false, err
-		case live.GetAnnotations()[policyContentAnnotation] != content:
-			changed = true
+		if err != nil && !apierrors.IsNotFound(err) {
+			return nil, err
+		}
+		if err != nil || live.GetAnnotations()[policyContentAnnotation] != content {
+			changed = append(changed, u)
 		}
 	}
-	if !changed {
-		return false, nil
+	return changed, nil
+}
+
+// typeCheckCopies returns the copies of the ValidatingAdmissionPolicies among
+// objs, which no binding names.
+func typeCheckCopies(objs []*unstructured.Unstructured) []*unstructured.Unstructured {
+	var copies []*unstructured.Unstructured
+	for _, u := range objs {
+		if u.GetKind() == "ValidatingAdmissionPolicy" {
+			c := u.DeepCopy()
+			c.SetName(u.GetName() + typeCheckSuffix)
+			c.SetAnnotations(nil)
+			copies = append(copies, c)
+		}
 	}
-	live, err := r.liveManaged(ctx, bindings)
-	if err != nil || len(live) == 0 {
-		return false, err
-	}
-	return true, r.deleteLive(ctx, live)
+	return copies
 }
 
 // foreignObjects returns kind/name of the live objects among objs that do
@@ -464,6 +507,7 @@ func (r *Reconciler) removeOpenShiftAI(ctx context.Context, s Settings) error {
 	if err != nil {
 		return err
 	}
+	objs = append(objs, typeCheckCopies(objs)...)
 	kinds := slices.Concat(UninstallSteps...)
 	place := func(u *unstructured.Unstructured) int {
 		if i := slices.Index(kinds, u.GetKind()); i >= 0 {

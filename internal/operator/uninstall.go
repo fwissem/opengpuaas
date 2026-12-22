@@ -183,7 +183,7 @@ func (r *Reconciler) uninstall(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (ct
 
 	// 3. The remaining cluster-scoped objects.
 	setCondition(cr, ConditionDeleting, false, ReasonRemovingCluster, "removing the policies, the OAuthClient and the ClusterRoles")
-	rest, err := r.liveManaged(ctx, objectsOf(UninstallSteps[3]...))
+	rest, err := r.liveManaged(ctx, append(objectsOf(UninstallSteps[3]...), typeCheckCopies(rendered[PartOpenShiftAI])...))
 	if err != nil {
 		return ctrl.Result{}, err
 	}

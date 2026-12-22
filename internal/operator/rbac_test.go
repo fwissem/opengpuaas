@@ -241,6 +241,7 @@ func TestOwnRulesGolden(t *testing.T) {
 		rule("admissionregistration.k8s.io", strs("mutatingwebhookconfigurations"), strs("create")),
 		rule("admissionregistration.k8s.io", strs("mutatingwebhookconfigurations"), strs("get", "patch", "delete"), "opengpuaas-openshift-ai"),
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "patch"), "operator-restrictions-webhook"),
+		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies"), strs("get", "patch", "delete"), "openshift-ai-llm-services-typecheck", "openshift-ai-model-servers-typecheck", "openshift-ai-workbenches-typecheck"),
 		rule("datasciencecluster.opendatahub.io", strs("datascienceclusters"), strs("list")),
 		rule("", strs("serviceaccounts", "services"), strs("delete"), "opengpuaas-openshift-ai"),
 		rule("apps", strs("deployments"), strs("delete"), "opengpuaas-openshift-ai"),

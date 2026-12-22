@@ -155,7 +155,10 @@ del() {
 }
 
 echo; echo "== 1. Webhook configuration, policy bindings and ClusterRoleBindings"
-oa_remove "$ns" || rc=1
+# Nothing else goes while something of the option stays: it would call a
+# service, or grant a right to a ServiceAccount, of the namespace removed
+# below.
+oa_remove "$ns" || { echo "Uninstall stopped: nothing after the OpenShift AI option was removed. Fix the error above and run it again." >&2; exit 1; }
 del ValidatingAdmissionPolicyBinding
 del ClusterRoleBinding
 # The portal administrators' binding (grant-admin.sh), with the other

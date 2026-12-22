@@ -1227,23 +1227,30 @@ if [ "$failed" -ne 0 ]; then
   exit 1
 fi
 if [ "$openshift_ai" -eq 1 ]; then
-  # The helper runs, with its certificate: now what makes workloads depend on
-  # it. A failure at either step leaves no workload refused for good: run
-  # again, or remove the component and run again.
+  # The helper runs: now what makes workloads depend on it, the webhook, then,
+  # once the service CA has written the certificate the API server calls the
+  # helper with, the policy bindings. A failure on a first install leaves no
+  # workload refused; bindings of an earlier install stay as they are.
   show "oc kustomize $overlay | <the webhook configuration of the OpenShift AI option> | oc apply -f -"
+  show "oc get mutatingwebhookconfiguration opengpuaas-openshift-ai -o jsonpath='{.webhooks[0].clientConfig.caBundle}' | wc -c   (until not 0, up to 60 s)"
   show "oc kustomize $overlay | <the policy bindings of the OpenShift AI option> | oc apply -f -"
   if [ "$print_only" -eq 0 ]; then
     oa_docs webhook "$rendered" | oc apply -f - ||
-      { echo "could not apply the webhook configuration of the OpenShift AI option; its policies are not bound" >&2; exit 1; }
+      { echo "could not apply the webhook configuration of the OpenShift AI option, so its policies are not bound (bindings of an earlier install stay). Run again." >&2; exit 1; }
+    i=0
+    while :; do
+      ca_error=""
+      ca="$(oc get mutatingwebhookconfiguration opengpuaas-openshift-ai -o jsonpath='{.webhooks[0].clientConfig.caBundle}')" || { ca_error=" (it cannot be read: the error above)"; ca=""; }
+      [ -z "$ca" ] || break
+      i=$((i + 1))
+      if [ "$i" -ge 30 ]; then
+        echo "the webhook configuration opengpuaas-openshift-ai has no caBundle after 60 s$ca_error, so the API server cannot call the helper, and the policies of the OpenShift AI option are not bound (bindings of an earlier install stay). OpenShift's service CA operator writes the caBundle: check it (oc get clusteroperator service-ca), then run install.sh again. The rest of the application is installed." >&2
+        exit 1
+      fi
+      sleep 2
+    done
     oa_docs bindings "$rendered" | oc apply -f - ||
       { echo "could not apply the policy bindings of the OpenShift AI option: a workload the helper could not complete is not refused. Run again." >&2; exit 1; }
-  fi
-  # The API server calls the helper only once the service CA has written the
-  # certificate; until then the policies refuse a workload of a reservation.
-  show "oc get mutatingwebhookconfiguration opengpuaas-openshift-ai -o jsonpath='{.webhooks[0].clientConfig.caBundle}' | wc -c   (must not be 0)"
-  if [ "$print_only" -eq 0 ] &&
-    [ "$(oc get mutatingwebhookconfiguration opengpuaas-openshift-ai -o jsonpath='{.webhooks[0].clientConfig.caBundle}' 2>/dev/null | wc -c | tr -d ' ')" -eq 0 ]; then
-    echo "WARNING: the webhook configuration opengpuaas-openshift-ai has no caBundle yet: OpenShift's service CA operator writes it; until it does, a workbench or a model server cannot take a reservation's hardware profile" >&2
   fi
 fi
 

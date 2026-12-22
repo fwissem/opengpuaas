@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os/exec"
 	"path/filepath"
 	"reflect"
@@ -142,7 +143,8 @@ func TestRenderOpenShiftAISettings(t *testing.T) {
 type aiKube struct {
 	memKube
 	order    []string
-	unsafe   []string // the policies changed while bound: in force before their type check
+	checked  []string // the policy texts type-checked as an unbound copy
+	unsafe   []string // the policies written while bound with a text that was not
 	warn     string   // the policy whose type check has a warning
 	pending  string   // the policy not type-checked yet
 	applyErr map[string]error
@@ -161,9 +163,17 @@ func (k *aiKube) Apply(ctx context.Context, u *unstructured.Unstructured) error 
 	if err := k.applyErr[key]; err != nil {
 		return err
 	}
-	if old := k.objs[key]; u.GetKind() == "ValidatingAdmissionPolicy" && u.GetName() != WebhookRestrictionPolicy && old != nil &&
-		k.objs["ValidatingAdmissionPolicyBinding/"+u.GetName()] != nil && !reflect.DeepEqual(old.Object["spec"], u.Object["spec"]) {
-		k.unsafe = append(k.unsafe, u.GetName())
+	policy, isCopy := strings.CutSuffix(u.GetName(), "-typecheck")
+	if u.GetKind() == "ValidatingAdmissionPolicy" && u.GetName() != WebhookRestrictionPolicy {
+		spec := fmt.Sprint(u.Object["spec"])
+		old := k.objs[key]
+		switch {
+		case isCopy && policy != k.warn && policy != k.pending:
+			k.checked = append(k.checked, spec)
+		case !isCopy && k.objs["ValidatingAdmissionPolicyBinding/"+policy] != nil && !slices.Contains(k.checked, spec) &&
+			(old == nil || !reflect.DeepEqual(old.Object["spec"], u.Object["spec"])):
+			k.unsafe = append(k.unsafe, policy)
+		}
 	}
 	if err := k.memKube.Apply(ctx, u); err != nil {
 		return err
@@ -173,11 +183,11 @@ func (k *aiKube) Apply(ctx context.Context, u *unstructured.Unstructured) error 
 	switch u.GetKind() {
 	case "ValidatingAdmissionPolicy":
 		tc := map[string]any{}
-		if u.GetName() == k.warn {
+		if policy == k.warn {
 			tc["expressionWarnings"] = []any{map[string]any{"fieldRef": "spec.validations[0].expression", "warning": "undefined field 'claims'"}}
 		}
 		observed := live.GetGeneration()
-		if u.GetName() == k.pending {
+		if policy == k.pending {
 			observed--
 		}
 		live.Object["status"] = map[string]any{"observedGeneration": observed, "typeChecking": tc}
@@ -458,47 +468,93 @@ func TestOpenShiftAIWaits(t *testing.T) {
 	}
 }
 
-// TestOpenShiftAIChangedPolicyIsNeverBoundUnchecked: a new version of the
-// operator changes the policies of an option that is on. A bound policy is in
-// force as soon as it is written, and one that does not fit refuses every
-// write of the workloads it matches, a stop included: the bindings go first,
-// a pass before the new text, and come back once it type-checks.
-func TestOpenShiftAIChangedPolicyIsNeverBoundUnchecked(t *testing.T) {
-	const binding = "ValidatingAdmissionPolicyBinding/openshift-ai-workbenches"
+// TestOpenShiftAIPoliciesChangeWithoutAGap: a new version of the operator
+// changes the policies of an option that is on, or somebody deleted one and
+// left its binding. A bound policy is in force as soon as it is written, and
+// one that does not fit refuses every write of the workloads it matches, a
+// stop included; without a binding, a workload the helper could not complete
+// passes in silence. So the new text is type-checked as an unbound copy
+// while the old one stays in force, and written only once it fits.
+func TestOpenShiftAIPoliciesChangeWithoutAGap(t *testing.T) {
+	const name = "openshift-ai-workbenches"
 	shipped := openShiftAIYAML
 	defer func() { openShiftAIYAML = shipped }()
-	for name, tc := range map[string]struct {
-		change func(*aiKube)
-		status metav1.ConditionStatus
-		bound  bool
-		left   int
-	}{
-		"fits":    {func(*aiKube) {}, metav1.ConditionTrue, true, 15},
-		"pending": {func(k *aiKube) { k.pending = "openshift-ai-workbenches" }, metav1.ConditionFalse, false, 12},
-		"warning": {func(k *aiKube) { k.warn = "openshift-ai-workbenches" }, metav1.ConditionFalse, false, 0},
-	} {
-		openShiftAIYAML = shipped
-		k := newAIKube()
-		r, cr := aiReconciler(k, kindsServed(notebookGVK, isvcGVK, dscGVK)), readyCR()
-		runOption(t, r, cr, true)
-		// The same policies again: nothing is unbound.
-		k.order = nil
-		if _, c := runOption(t, r, cr, true); c.Status != metav1.ConditionTrue || slices.Contains(k.order, "-"+binding) {
-			t.Fatalf("%s: unchanged, yet %+v, %v", name, c, k.order)
+	revised := bytes.ReplaceAll(shipped, []byte("variables.wasComplete"), []byte("(variables.wasComplete)"))
+	for _, deleted := range []bool{false, true} {
+		for answer, tc := range map[string]struct {
+			change func(*aiKube)
+			reason string
+		}{
+			"fits":    {func(*aiKube) {}, "Installed"},
+			"pending": {func(k *aiKube) { k.pending = name }, ReasonTypeCheckPending},
+			"warning": {func(k *aiKube) { k.warn = name }, ReasonExpressionError},
+		} {
+			what := fmt.Sprintf("%s (policy deleted: %v)", answer, deleted)
+			openShiftAIYAML = shipped
+			k := newAIKube()
+			r, cr := aiReconciler(k, kindsServed(notebookGVK, isvcGVK, dscGVK)), readyCR()
+			runOption(t, r, cr, true)
+			k.checked, k.order = nil, nil
+			before := k.optional()
+			// The same policies again: no copy is made.
+			if _, c := runOption(t, r, cr, true); c.Status != metav1.ConditionTrue || len(k.checked) > 0 {
+				t.Fatalf("%s: unchanged, yet %+v, %d copies", what, c, len(k.checked))
+			}
+			old := fmt.Sprint(k.objs["ValidatingAdmissionPolicy/"+name].Object["spec"])
+			if deleted {
+				delete(k.objs, "ValidatingAdmissionPolicy/"+name)
+				old = ""
+			} else {
+				openShiftAIYAML = revised
+			}
+			k.order = nil
+			tc.change(k)
+			for range 2 { // the answer does not wear off
+				_, c := runOption(t, r, cr, true)
+				if c.Reason != tc.reason {
+					t.Errorf("%s: condition %+v, want %s", what, c, tc.reason)
+				}
+				live := ""
+				if p := k.objs["ValidatingAdmissionPolicy/"+name]; p != nil {
+					live = fmt.Sprint(p.Object["spec"])
+				}
+				if fits := answer == "fits"; fits == (live == old) {
+					t.Errorf("%s: the live policy changed: %v, want %v", what, live != old, fits)
+				}
+			}
+			if slices.ContainsFunc(k.order, func(s string) bool { return strings.HasPrefix(s, "-ValidatingAdmissionPolicyBinding/") }) {
+				t.Errorf("%s: a binding went: %v", what, k.order)
+			}
+			if len(k.unsafe) > 0 {
+				t.Errorf("%s: in force before the type check: %v", what, k.unsafe)
+			}
+			if answer == "fits" && !slices.Equal(k.optional(), before) {
+				t.Errorf("%s: left %v, want %v", what, k.optional(), before)
+			}
+			// It fits later.
+			k.pending, k.warn = "", ""
+			if _, c := runOption(t, r, cr, true); c.Status != metav1.ConditionTrue || !slices.Equal(k.optional(), before) || len(k.unsafe) > 0 {
+				t.Errorf("%s: once it fits: %+v, %v, unsafe %v", what, c, k.optional(), k.unsafe)
+			}
 		}
-		openShiftAIYAML = bytes.ReplaceAll(shipped, []byte("variables.wasComplete"), []byte("(variables.wasComplete)"))
-		tc.change(k)
-		res, c := runOption(t, r, cr, true)
-		if k.objs[binding] != nil || c.Reason != "PolicyChanging" || res.RequeueAfter > waitShort {
-			t.Errorf("%s: the first pass: bound %v, %+v, %+v", name, k.objs[binding] != nil, c, res)
-		}
-		_, c = runOption(t, r, cr, true)
-		if bound := k.objs[binding] != nil; bound != tc.bound || c.Status != tc.status || len(k.optional()) != tc.left {
-			t.Errorf("%s: the second pass: bound %v, %d objects, %+v", name, bound, len(k.optional()), c)
-		}
-		if len(k.unsafe) > 0 {
-			t.Errorf("%s: changed while bound: %v", name, k.unsafe)
-		}
+	}
+
+	// Off while a copy waits, and removed with the application: no copy stays.
+	openShiftAIYAML = shipped
+	k := newAIKube()
+	r, cr := aiReconciler(k, kindsServed(notebookGVK, isvcGVK, dscGVK)), readyCR()
+	k.pending = name
+	runOption(t, r, cr, true)
+	if k.objs["ValidatingAdmissionPolicy/"+name+"-typecheck"] == nil {
+		t.Fatal("no copy waits for its type check")
+	}
+	runOption(t, r, cr, false)
+	if left := k.optional(); len(left) > 0 {
+		t.Errorf("left once off: %v", left)
+	}
+	kube := &fakeKube{objects: map[string]bool{"ValidatingAdmissionPolicy/" + name + "-typecheck": true}}
+	if _, err := (&Reconciler{Client: &crClient{}, Kube: kube}).uninstall(context.Background(), deletingCR()); !errors.Is(err, errFinalizerRemoved) || len(kube.objects) > 0 {
+		t.Errorf("uninstall: %v, left %v", err, kube.objects)
 	}
 }
 

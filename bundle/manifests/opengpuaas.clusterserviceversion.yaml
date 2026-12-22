@@ -813,6 +813,18 @@ spec:
           - get
           - patch
         - apiGroups:
+          - admissionregistration.k8s.io
+          resourceNames:
+          - openshift-ai-llm-services-typecheck
+          - openshift-ai-model-servers-typecheck
+          - openshift-ai-workbenches-typecheck
+          resources:
+          - validatingadmissionpolicies
+          verbs:
+          - get
+          - patch
+          - delete
+        - apiGroups:
           - datasciencecluster.opendatahub.io
           resources:
           - datascienceclusters

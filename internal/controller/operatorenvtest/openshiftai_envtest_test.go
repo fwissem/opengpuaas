@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
@@ -157,6 +158,7 @@ func testOpenShiftAI(t *testing.T) {
 	ready("with the option on")
 
 	testWebhookRestriction(t)
+	testPolicyChangeHasNoGap(t)
 
 	setOption(t, false)
 	if got := optionObjects(t); len(got) > 0 || condition(t, operator.ConditionFor(operator.PartOpenShiftAI)) != nil {
@@ -165,6 +167,89 @@ func testOpenShiftAI(t *testing.T) {
 	ready("with the option off again")
 
 	installOption(t)
+}
+
+// testPolicyChangeHasNoGap: while the operator replaces the policies of an
+// earlier version, a workload only they refuse (the helper never sees an
+// LLMInferenceService) is refused at every moment, on the real API server.
+func testPolicyChangeHasNoGap(t *testing.T) {
+	const name = "openshift-ai-llm-services"
+	team := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ai-team", Labels: map[string]string{operator.DefaultTeamLabel: "ai-team"}}}
+	if err := admin.Create(ctx, team); err != nil {
+		t.Fatal(err)
+	}
+	send := func() error {
+		u := unstr("serving.kserve.io/v1alpha2", "LLMInferenceService")
+		u.SetNamespace(team.Name)
+		u.SetName("probe")
+		u.SetAnnotations(map[string]string{"opendatahub.io/hardware-profile-name": "gpur-x"})
+		u.Object["spec"] = map[string]any{}
+		return admin.Create(ctx, u, client.DryRunAll)
+	}
+	refused := func() error {
+		if err := send(); !apierrors.IsForbidden(err) {
+			return fmt.Errorf("not refused: %v", err)
+		}
+		return nil
+	}
+	eventually(t, "the policy refuses the workload", refused)
+
+	// What an earlier version of the operator left: another text, its digest.
+	const earlier = "an earlier version's words"
+	key := client.ObjectKey{Name: name}
+	var policy admissionregistrationv1.ValidatingAdmissionPolicy
+	if err := admin.Get(ctx, key, &policy); err != nil {
+		t.Fatal(err)
+	}
+	for i := range policy.Spec.Validations {
+		policy.Spec.Validations[i].Message = earlier
+	}
+	policy.Annotations["opengpuaas.io/content"] = "earlier"
+	if err := admin.Update(ctx, &policy); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the earlier text in force", func() error {
+		if err := send(); err == nil || !strings.Contains(err.Error(), earlier) {
+			return fmt.Errorf("answered %v", err)
+		}
+		return nil
+	})
+
+	stop, done := make(chan struct{}), make(chan error, 1)
+	sent := 0
+	go func() {
+		for {
+			select {
+			case <-stop:
+				done <- nil
+				return
+			default:
+			}
+			sent++
+			if err := refused(); err != nil {
+				done <- err
+				return
+			}
+		}
+	}()
+	eventuallyWithin(t, 30*time.Second, "the new text in force", func() error {
+		reconcile(t)
+		if err := send(); err == nil || strings.Contains(err.Error(), earlier) {
+			return fmt.Errorf("answered %v", err)
+		}
+		return nil
+	})
+	close(stop)
+	if err := <-done; err != nil {
+		t.Errorf("while the policy was replaced, write %d: %v", sent, err)
+	}
+	t.Logf("%d writes refused while the policy was replaced", sent)
+	if c := condition(t, operator.ConditionFor(operator.PartOpenShiftAI)); c == nil || c.Status != metav1.ConditionTrue {
+		t.Errorf("OpenShiftAIReady %+v", c)
+	}
+	if exists(t, &admissionregistrationv1.ValidatingAdmissionPolicy{}, client.ObjectKey{Name: name + "-typecheck"}) {
+		t.Error("the copy for the type check is left")
+	}
 }
 
 // testWebhookRestriction: with a rule on the name alone, the operator could

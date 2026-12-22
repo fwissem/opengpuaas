@@ -135,6 +135,11 @@ func OwnRules() ([]rbacv1.PolicyRule, error) {
 		slices.Sort(n)
 		return slices.Compact(n)
 	}
+	var copies []string
+	for _, u := range typeCheckCopies(r[PartOpenShiftAI]) {
+		copies = append(copies, u.GetName())
+	}
+	slices.Sort(copies)
 	return []rbacv1.PolicyRule{
 		// Its configuration: list and watch for the cache, get for direct
 		// reads, update to add and remove its finalizer, and its status.
@@ -256,6 +261,9 @@ func OwnRules() ([]rbacv1.PolicyRule, error) {
 		rule("admissionregistration.k8s.io", strs("mutatingwebhookconfigurations"), strs("create")),
 		rule("admissionregistration.k8s.io", strs("mutatingwebhookconfigurations"), strs("get", "patch", "delete"), names("MutatingWebhookConfiguration")...),
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "patch"), WebhookRestrictionPolicy),
+		// The copies of the option's policies that are type-checked before a
+		// bound policy is written, then deleted.
+		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies"), strs("get", "patch", "delete"), copies...),
 		// Whether OpenShift AI is installed, and its version.
 		rule("datasciencecluster.opendatahub.io", strs("datascienceclusters"), strs("list")),
 		// The option's namespaced objects, deleted when it goes off (the

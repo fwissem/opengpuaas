@@ -17,8 +17,9 @@ const (
 
 // optionStub is a cluster that holds $STUB_LIVE of the option, where the
 // deletion of $STUB_FAIL fails and the helper's rollout ends with
-// $STUB_ROLLOUT; the Route is admitted. What is applied is recorded, with a
-// mark at the helper's rollout.
+// $STUB_ROLLOUT; the service CA's certificate is there as $STUB_CA says; the
+// Route is admitted. What is applied is recorded, with a mark at the helper's
+// rollout and at the certificate.
 const optionStub = `case "$*" in
 "get customresourcedefinition "*) echo 'Error from server (NotFound): not found' >&2; exit 1 ;;
 *" get servicemonitors "*) echo 'error: the server does not have a resource type "servicemonitors"' >&2; exit 1 ;;
@@ -27,6 +28,14 @@ const optionStub = `case "$*" in
 "apply -f -") { echo "=== apply"; cat; } >> "$STUB_DIR/applied" ;;
 "get validatingadmissionpolicy "*) echo '1|1|{}' ;;
 *" rollout status deployment/opengpuaas-openshift-ai "*) echo "=== rollout" >> "$STUB_DIR/applied"; exit "${STUB_ROLLOUT:-0}" ;;
+"get mutatingwebhookconfiguration opengpuaas-openshift-ai -o jsonpath="*caBundle*)
+  echo x >> "$STUB_DIR/ca"
+  case "$STUB_CA" in
+  never) ;;
+  unreadable) echo 'Error from server (InternalError)' >&2; exit 1 ;;
+  late) [ "$(wc -l < "$STUB_DIR/ca")" -ge 3 ] && { echo "=== certificate" >> "$STUB_DIR/applied"; printf 'Y2E='; } ;;
+  *) echo "=== certificate" >> "$STUB_DIR/applied"; printf 'Y2E=' ;;
+  esac ;;
 *" get secret "*".data.client_secret"*) printf 'bm90LWEtc2VjcmV0' ;; # not-a-secret
 *" get route opengpuaas -o jsonpath={.spec.host}") printf 'gpu.apps.example.com' ;;
 *" get route opengpuaas -o jsonpath="*routerName*) printf 'default|gpu.apps.example.com|True|\n' ;;
@@ -70,8 +79,14 @@ func TestUninstallRemovesOpenShiftAI(t *testing.T) {
 			exampleOverlay(t), liveOption(optionPolicy, "", "", "", "") + ours(optionHook, "opengpuaas"),
 			"none", []string{optionHook}, false, "somebody else's",
 		},
-		"another namespace's":     {exampleOverlay(t), strings.ReplaceAll(installed, "|opengpuaas\n", "|gpu-x\n"), "none", nil, false, "serves the namespace gpu-x"},
-		"the operator's":          {exampleOverlay(t), strings.ReplaceAll(installed, "<no value>", "opengpuaas-operator"), "none", nil, false, "installed by the operator"},
+		"another namespace's": {exampleOverlay(t), strings.ReplaceAll(installed, "|opengpuaas\n", "|gpu-x\n"), "none", nil, false, "serves the namespace gpu-x"},
+		// Left in place they would call a service that goes with the
+		// namespace: nothing is removed at all.
+		"the operator's": {exampleOverlay(t), strings.ReplaceAll(installed, "<no value>", "opengpuaas-operator"), "none", nil, true, "installed by the operator"},
+		"serves this namespace without our labels": {
+			exampleOverlay(t), ours(optionPolicy, "") + ours(optionGrant, "opengpuaas") + liveOption(optionHook, "", "", "", "opengpuaas"),
+			"none", nil, true, "without the product's labels",
+		},
 		"the webhook does not go": {exampleOverlay(t), installed, optionHook, []string{optionHook}, true, "was not touched"},
 		"a binding does not go":   {exampleOverlay(t), installed, optionBinding, []string{optionHook, optionBinding}, true, "was not touched"},
 	} {
@@ -90,6 +105,11 @@ func TestUninstallRemovesOpenShiftAI(t *testing.T) {
 			}
 			if !slices.Equal(got, c.want) {
 				t.Errorf("deleted %v, want %v", got, c.want)
+			}
+			// A failed removal ends the uninstall there: the namespace, the
+			// roles and the CRDs are what the objects left depend on.
+			if n := len(deletions(log)) - len(got); (n == 0) != c.failed {
+				t.Errorf("%d other deletions, failed %v: %v", n, c.failed, deletions(log))
 			}
 		})
 	}
@@ -117,8 +137,18 @@ func TestInstallOpenShiftAI(t *testing.T) {
 	}
 
 	t.Setenv("STUB_LIVE", "")
-	for name, code := range map[string]string{"the helper starts": "0", "it does not": "1"} {
-		t.Setenv("STUB_ROLLOUT", code)
+	for name, c := range map[string]struct {
+		rollout, ca string
+		late        int // what is applied after the rollout: the webhook, the bindings
+	}{
+		"the helper starts":           {"0", "now", 2},
+		"it does not":                 {"1", "now", 0},
+		"the certificate is late":     {"0", "late", 2},
+		"no certificate":              {"0", "never", 1},
+		"the certificate is not read": {"0", "unreadable", 1},
+	} {
+		t.Setenv("STUB_ROLLOUT", c.rollout)
+		t.Setenv("STUB_CA", c.ca)
 		cmd, dir := scriptCmd(t, "install.sh", optionStub, "--no-preflight", testOverlay(t, "openshift-ai"))
 		r := runCmd(t, cmd, dir)
 		recorded, err := os.ReadFile(filepath.Join(dir, "applied"))
@@ -136,14 +166,21 @@ func TestInstallOpenShiftAI(t *testing.T) {
 		if has(early, optionHook) || has(early, optionBinding) || !has(early, optionPolicy) || !has(early, "Deployment/opengpuaas-openshift-ai") {
 			t.Errorf("%s: applied before the rollout: %v", name, early)
 		}
-		if code == "1" {
-			if len(late) > 0 || r.code == 0 {
-				t.Errorf("%s: applied %v, exit %d", name, late, r.code)
-			}
+		if len(late) != c.late || (r.code == 0) != (c.late == 2) {
+			t.Errorf("%s: applied after the rollout %v, exit %d, want %d\n%s", name, late, r.code, c.late, r.stderr)
 			continue
 		}
-		if len(late) != 2 || !slices.Equal(late[0], []string{optionHook}) || !slices.Contains(late[1], optionBinding) || len(late[1]) != 3 || r.code != 0 {
-			t.Errorf("%s: applied after the rollout %v, exit %d, want the webhook, then the three bindings\n%s", name, late, r.code, r.stderr)
+		if c.late > 0 && !slices.Equal(late[0], []string{optionHook}) {
+			t.Errorf("%s: %v applied first, want the webhook", name, late[0])
+		}
+		if c.late == 2 {
+			_, last, certified := strings.Cut(after, "=== certificate\n")
+			if bound := parseApplies(last); !certified || len(bound) != 1 || len(bound[0]) != 3 || !slices.Contains(bound[0], optionBinding) {
+				t.Errorf("%s: applied once the certificate is there: %v, want the three bindings", name, bound)
+			}
+		}
+		if c.late == 1 && !strings.Contains(r.stderr, "are not bound") {
+			t.Errorf("%s: does not say that the policies are not bound:\n%s", name, r.stderr)
 		}
 	}
 

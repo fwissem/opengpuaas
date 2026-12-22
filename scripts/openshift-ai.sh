@@ -71,9 +71,11 @@ oa_template='{{range .items}}{{.kind}}/{{.metadata.name}}|{{with .metadata.label
 # overlay without it and for an uninstall. Only what is there, carries the
 # product's labels, is not the operator's, and serves this namespace; the
 # rest is named and left in place, so a cluster that never had the option
-# loses nothing. Three steps, each only once the one before is done: the
-# webhook configuration, the bindings, the rest, so that no policy asks for
-# what no helper does.
+# loses nothing. It stops before the first deletion when an object that
+# serves this namespace is not ours to delete. Three steps, each only once the
+# one before is done: the webhook configuration, the bindings, the rest, so
+# that no policy asks for what no helper does. The labels are read once, just
+# before; the deletion is by name.
 oa_remove() {
   oa_ns="$1"
   oa_args="$(printf '%s\n' "$oa_objects" | grep -v '^ServiceMonitor/')"
@@ -90,19 +92,26 @@ $(oc -n "$oa_ns" get servicemonitors -l app.kubernetes.io/component=openshift-ai
     echo "WARNING: the OpenShift AI option on this cluster serves the namespace $oa_other, not $oa_ns: left in place" >&2
     return 0
   fi
-  oa_ours=""
-  while IFS='|' read -r oa_o oa_part oa_component oa_manager _; do
+  oa_ours="" oa_stop=0
+  while IFS='|' read -r oa_o oa_part oa_component oa_manager oa_serves; do
     printf '%s\n' "$oa_objects" | grep -qxF "$oa_o" || continue
-    if [ "$oa_part" != opengpuaas ] || [ "$oa_component" != openshift-ai ]; then
-      echo "WARNING: $oa_o has a name of the OpenShift AI option but not its labels: somebody else's, left in place" >&2
-    elif [ "$oa_manager" = opengpuaas-operator ]; then
-      echo "WARNING: $oa_o was installed by the operator: left in place, turn the option off there (OpenGPUaaS, spec.openshiftAI.enabled)" >&2
-    else
+    if [ "$oa_manager" = opengpuaas-operator ]; then
+      echo "ERROR: $oa_o was installed by the operator: turn the option off there (OpenGPUaaS, spec.openshiftAI.enabled)" >&2
+      oa_stop=1
+    elif [ "$oa_part" = opengpuaas ] && [ "$oa_component" = openshift-ai ]; then
       oa_ours="$oa_ours $oa_o"
+    elif [ "$oa_serves" = "$oa_ns" ]; then
+      echo "ERROR: $oa_o serves the namespace $oa_ns, without the product's labels: check who made it, then delete it or label it app.kubernetes.io/part-of=opengpuaas and app.kubernetes.io/component=openshift-ai" >&2
+      oa_stop=1
+    else
+      echo "WARNING: $oa_o has a name of the OpenShift AI option but not its labels: somebody else's, left in place" >&2
     fi
   done <<EOO
 $oa_live
 EOO
+  # Left in place, these would go on calling, or granting rights to, what is
+  # removed below.
+  [ "$oa_stop" -eq 0 ] || { echo "nothing of the OpenShift AI option was removed" >&2; return 1; }
   for oa_step in MutatingWebhookConfiguration ValidatingAdmissionPolicyBinding ""; do
     for oa_o in $oa_ours; do
       case "$oa_o" in
