@@ -147,7 +147,7 @@ func writeCSV[T any](w io.Writer, header []cell, cellsOf func(T) []cell, items [
 		for _, c := range cells {
 			v := c.value
 			if c.kind == textCell {
-				v = guard(v)
+				v = GuardCell(v)
 			}
 			values = append(values, v)
 		}
@@ -178,8 +178,9 @@ func writeJSON[T any](w io.Writer, e Export, cellsOf func(T) []cell, items []T) 
 	}{e.Month.String(), rfc3339(e.GeneratedAt), rows})
 }
 
-// guard keeps a spreadsheet from reading a text cell as a formula.
-func guard(s string) string {
+// GuardCell keeps a spreadsheet from reading a text cell of a CSV file as a
+// formula. Every CSV the product writes uses it.
+func GuardCell(s string) string {
 	if s != "" && strings.ContainsRune("=+-@\t\r", rune(s[0])) {
 		return "'" + s
 	}

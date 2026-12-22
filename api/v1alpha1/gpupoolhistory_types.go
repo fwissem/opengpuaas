@@ -78,10 +78,11 @@ type PoolHourly struct {
 }
 
 // PoolUnmeasured is the memory held by reservations whose use nobody measured
-// (their Idle condition is Unknown or absent), never also in IdleMiB. One
-// reserved for less than the longest activity interval or being released is
-// not counted. It is a ring at the step of its PoolHourly but with its own
-// end and length: a controller that does not know it leaves it behind, and
+// (their Idle condition is Unknown or absent), never also in IdleMiB. A
+// reservation of several cards counts whole when one of them has no reading.
+// One being released is not counted, nor, when the controller has an activity
+// source, one reserved for 10 minutes or less. It is a ring at the step of its
+// PoolHourly but with its own end and length: a controller that does not know it leaves it behind, and
 // its hours keep their time. An hour it does not hold, or -1, is not known,
 // never 0.
 type PoolUnmeasured struct {
