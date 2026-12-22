@@ -119,15 +119,24 @@ func TestLineAddKeepsCurrenciesApart(t *testing.T) {
 // TestImpossibleHoursCostNothingInMoney: a flagged interval is charged 0 in
 // its currency: neither unpriced nor what it recorded.
 func TestImpossibleHoursCostNothingInMoney(t *testing.T) {
-	r := moneyRecords(t)[0]
-	r.Overruns = []Overrun{{Start: t0, PossibleEnd: t0.Add(10 * time.Minute)}}
-	row := Rows([]Record{r}, MonthOf(t0), t0.Add(time.Hour))[0]
-	l := one(t, []Record{r}, MonthOf(t0), t0.Add(time.Hour))
-	if !row.Impossible || row.Amount == nil || row.Amount.Sign() != 0 || row.Cost != nil {
-		t.Errorf("row %+v", row)
-	}
-	if !equalRat(l.Amounts["EUR"], new(big.Rat)) || l.UnpricedByteSeconds.Sign() != 0 || l.NotCharged != 1 {
-		t.Errorf("line %+v", l)
+	for name, spoil := range map[string]func(*Record){
+		"more hours than it can have held": func(r *Record) {
+			r.Overruns = []Overrun{{Start: t0, PossibleEnd: t0.Add(10 * time.Minute)}}
+		},
+		"a wrong end after its start": func(r *Record) { r.Intervals[0].WrongEnd = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := moneyRecords(t)[0]
+			spoil(&r)
+			row := Rows([]Record{r}, MonthOf(t0), t0.Add(time.Hour))[0]
+			l := one(t, []Record{r}, MonthOf(t0), t0.Add(time.Hour))
+			if !row.Impossible || row.Recorded == 0 || row.Amount == nil || row.Amount.Sign() != 0 || row.Cost != nil {
+				t.Errorf("row %+v", row)
+			}
+			if !equalRat(l.Amounts["EUR"], new(big.Rat)) || l.UnpricedByteSeconds.Sign() != 0 || l.NotCharged != 1 {
+				t.Errorf("line %+v", l)
+			}
+		})
 	}
 }
 

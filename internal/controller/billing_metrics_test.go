@@ -12,10 +12,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 	corev1 "k8s.io/api/core/v1"
-	resourcev1 "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/billing"
@@ -287,49 +285,6 @@ func TestClockDifference(t *testing.T) {
 	ms := gather(t)[metricBillingClockDifference].GetMetric()
 	if len(ms) != 1 || ms[0].GetGauge().GetValue() < 3500 || ms[0].GetGauge().GetValue() > 3700 {
 		t.Errorf("the clock an hour ahead: %v", ms)
-	}
-}
-
-// claimReader reads one claim.
-type claimReader struct {
-	client.Client
-	claim *resourcev1.ResourceClaim
-	err   error
-}
-
-func (c claimReader) Get(_ context.Context, _ client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
-	if c.err == nil {
-		c.claim.DeepCopyInto(obj.(*resourcev1.ResourceClaim))
-	}
-	return c.err
-}
-
-// TestClaimCreated: only the claim that holds the reservation's GPU dates its
-// hold. One made anew after a loss is younger than the hold: with it, right
-// hours would be set aside.
-func TestClaimCreated(t *testing.T) {
-	ga := &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Name: "g", Namespace: "ns", UID: "u"}}
-	own := metav1.OwnerReference{UID: "u", Controller: new(true)}
-	other := metav1.OwnerReference{UID: "another", Controller: new(true)}
-	held := &resourcev1.AllocationResult{}
-	for _, tc := range []struct {
-		name  string
-		owner metav1.OwnerReference
-		alloc *resourcev1.AllocationResult
-		err   error
-		want  time.Time
-	}{
-		{"it holds the GPU", own, held, nil, billTestNow},
-		{"made anew, nothing allocated", own, nil, nil, time.Time{}},
-		{"of another reservation", other, held, nil, time.Time{}},
-		{"unread", own, held, errors.New("injected read failure"), time.Time{}},
-	} {
-		claim := &resourcev1.ResourceClaim{ObjectMeta: metav1.ObjectMeta{CreationTimestamp: metav1.NewTime(billTestNow),
-			OwnerReferences: []metav1.OwnerReference{tc.owner}}, Status: resourcev1.ResourceClaimStatus{Allocation: tc.alloc}}
-		r := &GPUReservationReconciler{client: claimReader{claim: claim, err: tc.err}}
-		if got := r.claimCreated(t.Context(), ga); !got.Equal(tc.want) {
-			t.Errorf("%s: %s, want %s", tc.name, got, tc.want)
-		}
 	}
 }
 

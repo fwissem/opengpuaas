@@ -41,7 +41,7 @@ Use it when a GPU must come back at once, for example from a namespace that lost
 
 When the clock of the controller's node is wrong, a bill can have hours that nobody held. The product compares each interval with times that come from the API server: a reservation held nothing before it was created and had its GPU claim, nor after its bill was closed. The part of a month that is more than 5 minutes outside is **not charged**: its hours and cost are 0 in every figure, chart, metric and file. While a hold goes on, its hours count up to now and nothing is set aside for a price or label change dated too late. A hold that ended is checked at once, also when the reservation already has a GPU again.
 
-The opposite happens too: the clock changed during a hold, and its end is dated before its start. Such a hold ends at its start with 0 hours, and its real hours are **missing** from the bill, also from a month you have already billed. It has the same warning, with "Hours missing", in every month it can have been held in.
+The opposite happens too: the clock changed during a hold, and its end, or the pause of the billing for an unhealthy card, is dated before its start. Such a hold ends at its start with 0 hours, and its real hours are **missing** from the bill, also from a month you have already billed. It has the same warning, with "Hours missing", in every month it can have been held in.
 
 1. The alert `OpenGPUaaSBillingClockWrong` warns when the two clocks differ by more than a minute, before bills are set aside. Correct the time of the controller's node at once. It is measured each time a bill is written, so it also clears at the next one.
 2. **Usage and billing** shows a warning with each interval set aside, the hours recorded and the most hours possible. The alert `OpenGPUaaSBillNotCharged` fires for a day after each new one; the metric `opengpuaas_billing_not_charged_intervals` counts them. The team sees only how many hours are set aside.
@@ -51,10 +51,9 @@ The opposite happens too: the clock changed during a hold, and its end is dated 
 The other months and intervals of the reservation are charged as usual. What the check does not see:
 
 - A clock less than 5 minutes wrong: up to 5 minutes too many can be charged on each side of an interval.
-- A bill written long after the GPU was given or given back, because of an outage, when its extra hours end before that writing.
-- Too few hours, when the clock was behind at the end of a hold but the end is still after the start. Nothing marks them, and **the report of a month you have already billed can then show fewer hours**. When `OpenGPUaaSBillingClockWrong` has fired with a clock behind, compare the export of the months concerned with the one you billed from.
+- An end that is too late, when two things happen together: the controller stops within seconds of storing it, and starts again only after that wrong time. An outage of the billing records alone is covered: the end is then dated on the reservation (`status.pendingCloses[].storedAt`).
+- Too few hours, when the clock went back during a hold, by less than the hold lasted: it was ahead at the start or behind at the end. Nothing marks them, and **the report of a month you have already billed can then show fewer hours**. When `OpenGPUaaSBillingClockWrong` has fired with a clock behind, compare the export of the months concerned with the one you billed from.
 - Bills restored from a backup: the time they were closed is lost. The page counts them and the column `flag` says `not_checked`; they are charged as recorded. A bill stays set aside only when the finding was kept in the record (`spec.overruns`), which happens at the first write after the wrong end. A warning on the page alone, for a bill closed in its last write, does not survive a restore: export the month before you restore. "Hours missing" does survive, but its possible hours can then be 0, which means not known.
-- Hours that are missing. When a hold ended with a wrong, later time and the same reservation gets a GPU again before that time, the new hold is not in its bill. The Warning `BillingHoldNotRecorded` says so when that GPU is given back; bill it in your billing system.
 - The metrics use the controller's own clock: while it is ahead they can miss what the page shows.
 
 ### Rare cases where a price can be wrong or late

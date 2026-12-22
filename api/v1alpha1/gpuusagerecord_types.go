@@ -98,7 +98,8 @@ type GPUUsageRecordSpec struct {
 	// +kubebuilder:validation:MaxLength=63
 	QuotaTeam string `json:"quotaTeam,omitempty"`
 
-	// Intervals are the stretches billed, oldest first. A closed interval
+	// Intervals are the stretches billed, in the order held (their dates can
+	// say otherwise when the controller's clock changed). A closed interval
 	// never changes and none is ever removed. A record exists only once the
 	// reservation has held a GPU, so it has at least one.
 	// +listType=map
@@ -130,8 +131,8 @@ type GPUUsageRecordSpec struct {
 type UsageOverrun struct {
 	// Start is the start of the interval.
 	Start metav1.Time `json:"start"`
-	// PossibleEnd is the latest it can have ended: when the record was
-	// written, by the API server's clock.
+	// PossibleEnd is the latest it can have ended: when its end was stored, on
+	// the record or before on the reservation, by the API server's clock.
 	PossibleEnd metav1.Time `json:"possibleEnd"`
 }
 
@@ -167,9 +168,14 @@ type UsageInterval struct {
 	// server's clock: nothing was held before. Absent: not known.
 	// +optional
 	ClaimCreated *metav1.Time `json:"claimCreated,omitempty"`
-	// WrongEnd is true when the end stored for the hold was before Start: the
-	// controller's clock changed in between. End is then Start, and the hours
-	// really held since are not in the bill.
+	// HeldFrom is the earliest the hold can have begun, by the API server's
+	// clock (status.heldFrom of the reservation). Absent: the controller's
+	// clock was not seen behind.
+	// +optional
+	HeldFrom *metav1.Time `json:"heldFrom,omitempty"`
+	// WrongEnd is true when the end stored for the hold was before Start, or
+	// after the start of the next hold: the controller's clock changed in
+	// between. End is then that start, and the interval is not charged.
 	// +optional
 	WrongEnd bool `json:"wrongEnd,omitempty"`
 

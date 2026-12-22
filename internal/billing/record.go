@@ -42,9 +42,12 @@ type Interval struct {
 	// ClaimCreated is when the claim of its hold was created, by the API
 	// server's clock: the hold cannot have started before. Zero: not known.
 	ClaimCreated time.Time
-	// WrongEnd: the end stored for its hold is before Start (the controller's
-	// clock changed meanwhile), so it ends at Start and the hours really held
-	// since are not known.
+	// HeldFrom is the earliest it can have begun, by the API server's clock;
+	// zero: nothing says that the controller's clock was behind.
+	HeldFrom time.Time
+	// WrongEnd: the end stored for its hold is before Start, or after the next
+	// hold's start (the controller's clock changed meanwhile), so it ends at
+	// that start and the hours really held are not known.
 	WrongEnd bool
 	// GPUSecondsAtStart and GPUSecondsAtEnd are the activity counter at the
 	// two ends; nil: not measured. A split dated in the past (kind, weights)
@@ -111,8 +114,9 @@ type Observation struct {
 	Holding   bool
 	HeldSince time.Time
 	// ClaimCreated is when the claim of the current hold was created; zero:
-	// not known.
-	ClaimCreated time.Time
+	// not known. HeldFrom is the earliest the hold can have begun, when the
+	// clock was seen behind at its start.
+	ClaimCreated, HeldFrom time.Time
 	// HoldEndedAt is status.holdEndedAt: when Reserved last turned False (a
 	// controller before decision 86 kept an earlier end the record had not
 	// closed). It survives a new hold, so a close the record missed and that
@@ -173,6 +177,11 @@ func (o Observation) Latest() time.Time {
 type Hold struct {
 	Start, End time.Time
 	Reason     v1alpha1.UsageCloseReason
+	// ClaimCreated is when its claim was created and StoredAt when its end was
+	// stored on the reservation or later, both by the API server's clock: a
+	// record written days later still knows when the hold can have been. Zero:
+	// not known. HeldFrom is as in Observation.
+	ClaimCreated, StoredAt, HeldFrom time.Time
 }
 
 // Settled tells whether the record needs nothing more from the pending
@@ -185,7 +194,7 @@ func Settled(r Record, o Observation, h Hold) bool {
 	c := r
 	c.Intervals = slices.Clone(r.Intervals)
 	o.AttrsKnown, o.Tariff = true, &Tariff{} // whether a hold is settled does not depend on them
-	changed, _ := c.closeHold(h, sortedHolds(o.PendingCloses), o)
+	changed, _ := c.closeHold(h, o)
 	return !changed
 }
 
@@ -199,29 +208,41 @@ func Blocked(r Record, o Observation) bool {
 	c := r
 	c.Intervals = slices.Clone(r.Intervals)
 	o.Tariff = &Tariff{} // as in Settled
-	holds := sortedHolds(o.PendingCloses)
-	for _, h := range holds {
-		if _, blocked := c.closeHold(h, holds, o); blocked {
+	for _, h := range c.sortedHolds(o.PendingCloses) {
+		if _, blocked := c.closeHold(h, o); blocked {
 			return true
 		}
 	}
 	return false
 }
 
-// sortedHolds is hs in start order.
-func sortedHolds(hs []Hold) []Hold {
+// sortedHolds is hs in the order they were held: the one that owns the open
+// interval, then by claim, then by start. The API server dates the claims, so
+// a clock that changed between two holds does not swap them.
+func (r Record) sortedHolds(hs []Hold) []Hold {
 	hs = slices.Clone(hs)
-	slices.SortStableFunc(hs, func(a, b Hold) int { return a.Start.Compare(b.Start) })
+	slices.SortStableFunc(hs, func(a, b Hold) int {
+		switch i := r.open(); {
+		case i < 0:
+		case r.owns(a.Start, i):
+			return -1
+		case r.owns(b.Start, i):
+			return 1
+		}
+		if !a.ClaimCreated.IsZero() && !b.ClaimCreated.IsZero() && !a.ClaimCreated.Equal(b.ClaimCreated) {
+			return a.ClaimCreated.Compare(b.ClaimCreated)
+		}
+		return a.Start.Compare(b.Start)
+	})
 	return hs
 }
 
-// closeHolds writes the pending holds in start order, and stops at one it
-// cannot open yet (the attributes unknown), so that none is skipped.
+// closeHolds writes the pending holds in the order they were held, and stops
+// at one it cannot open yet (the attributes unknown), so that none is skipped.
 func (r *Record) closeHolds(o Observation) bool {
-	holds := sortedHolds(o.PendingCloses)
 	changed := false
-	for _, h := range holds {
-		ch, blocked := r.closeHold(h, holds, o)
+	for _, h := range r.sortedHolds(o.PendingCloses) {
+		ch, blocked := r.closeHold(h, o)
 		changed = changed || ch
 		if blocked {
 			break
@@ -233,60 +254,85 @@ func (r *Record) closeHolds(o Observation) bool {
 // closeHold writes the pending hold h: the open interval, when h owns it,
 // closes at h's end; an open interval of an earlier hold not in the list
 // closes as a missed close (decision 78); then h, not in the record yet,
-// opens and closes at once. h is skipped when a later hold owns the open
-// interval or the record already has a later start: it is written already,
-// or stale. An end before the start (a clock that changed in between) is an
-// end all the same: left out, the interval would stay open until the
-// reservation goes. blocked is true when h must open and the attributes are
-// unknown.
-func (r *Record) closeHold(h Hold, holds []Hold, o Observation) (changed, blocked bool) {
+// opens and closes at once. h is skipped when the record has it already, or
+// when it is older than what the record shows (past). An end before the start
+// (a clock that changed in between) is an end all the same: left out, the
+// interval would stay open until the reservation goes. blocked is true when h
+// must open and the attributes are unknown.
+func (r *Record) closeHold(h Hold, o Observation) (changed, blocked bool) {
 	start, end := toSecond(h.Start), toSecond(h.End)
 	if start.IsZero() || end.IsZero() {
 		return false, false // not a hold
 	}
-	if i := r.open(); i >= 0 {
-		iv := &r.Intervals[i]
-		owner := ownerStart(iv.Start, holds, o)
-		switch {
-		case owner.After(start):
-			return false, false
-		case owner.Equal(start):
-			r.closeAt(end, h.Reason, o)
-			return true, false
-		}
+	i := r.open()
+	if i >= 0 && r.owns(start, i) {
+		r.closeAt(end, h.Reason, o)
+		r.judge(h.StoredAt)
+		return true, false
+	}
+	if r.past(start, h.ClaimCreated) || i >= 0 && o.Holding && r.owns(o.HeldSince, i) {
+		return false, false
+	}
+	if i >= 0 {
 		missed := o
 		missed.HeldSince, missed.Retaken = start, false
 		r.closeMissed(i, missed)
 		changed = true
 	}
-	n := len(r.Intervals)
-	if n > 0 && (!start.After(r.Intervals[n-1].Start) || start.Before(r.Intervals[n-1].End)) || n >= MaxIntervals {
-		return changed, false // stale, or the record is full: not recorded
+	if len(r.Intervals) >= MaxIntervals {
+		return changed, false // the record is full: not recorded
 	}
 	if !o.AttrsKnown {
 		return changed, true
 	}
 	a := o.Attrs
 	a.Weights, _ = o.Tariff.At(start, a)
-	r.Intervals = append(r.Intervals, Interval{Attrs: a, Start: start, GPUSecondsAtStart: o.GPUSeconds})
+	r.Intervals = append(r.Intervals, Interval{Attrs: a, Start: start, ClaimCreated: h.ClaimCreated, HeldFrom: h.HeldFrom, GPUSecondsAtStart: o.GPUSeconds})
 	r.closeAt(end, h.Reason, o)
+	r.judge(h.StoredAt)
 	return true, false
 }
 
-// ownerStart is the start of the hold an interval opened at belongs to: the
-// latest start, among the pending holds and the current one, not after at.
-// Zero: none, an earlier hold not in the list.
-func ownerStart(at time.Time, holds []Hold, o Observation) time.Time {
-	var owner time.Time
-	for _, h := range holds {
-		if s := toSecond(h.Start); !s.After(at) && s.After(owner) {
-			owner = s
-		}
+// firstOf is the first interval of the hold of interval i: those before it
+// that a change of a hold that went on closed belong to it.
+func (r Record) firstOf(i int) int {
+	for i > 0 && isSplit(r.Intervals[i-1].CloseReason) {
+		i--
 	}
-	if s := toSecond(o.HeldSince); o.Holding && !s.After(at) && s.After(owner) {
-		owner = s
+	return i
+}
+
+// owns tells whether the hold that started at start is that of interval i. A
+// hold is known by its stored start, never by the order of two dates: they
+// can come from two different clocks.
+func (r Record) owns(start time.Time, i int) bool {
+	return r.Intervals[r.firstOf(i)].Start.Equal(toSecond(start))
+}
+
+// HoldOpen tells whether the record shows the hold that started at start, and
+// shows it going on.
+func (r Record) HoldOpen(start time.Time) bool {
+	i := r.open()
+	return i >= 0 && r.owns(start, i)
+}
+
+// past tells whether the record has a hold that started at start, or shows a
+// later one: an old look at the reservation. One whose claim is not older than
+// the last one's is new, whatever its dates say (the same claim: a stretch
+// after a pause); else the recorded dates tell.
+func (r Record) past(start, claim time.Time) bool {
+	n := len(r.Intervals)
+	if n == 0 {
+		return false
 	}
-	return owner
+	if slices.ContainsFunc(r.Intervals, func(iv Interval) bool { return iv.Start.Equal(start) }) {
+		return true
+	}
+	last := r.Intervals[n-1]
+	if !claim.IsZero() && !last.ClaimCreated.IsZero() && !claim.Before(last.ClaimCreated) {
+		return false
+	}
+	return start.Before(last.Start) || start.Before(last.End)
 }
 
 // Next is the record after observing o. It is pure and idempotent: Next of
@@ -296,9 +342,10 @@ func ownerStart(at time.Time, holds []Hold, o Observation) time.Time {
 // at o.Now. A closed interval never changes, and an ended record not at all.
 // A record without an interval is never written: a reservation that never
 // held a GPU has no record. A hold on a Full record is not recorded. The
-// pending closes are written first, in start order (decision 86). A hold
-// whose stored start is after the open interval's is a new one: the open
-// interval closes at HoldEndedAt (decision 78) and the new one opens.
+// pending closes are written first, in the order they were held (decision
+// 86). A hold the record does not have is a new one, whatever its dates,
+// unless its claim is older (past): the open interval closes at HoldEndedAt
+// (decision 78) and the new one opens.
 // Whatever opens, splits or closes, each hour is written at the price of
 // that hour, however late the write is.
 // Instants are taken to the second, as the record stores them.
@@ -315,9 +362,9 @@ func Next(r Record, o Observation) (next Record, changed bool) {
 	switch i := next.open(); {
 	case i >= 0 && (!o.Holding || o.Ending):
 		ch = next.close(i, o, now)
-	case i >= 0 && toSecond(o.HeldSince).After(next.Intervals[i].Start):
-		// A hold that started after the open interval: the earlier one
-		// ended (allocation lost) and its close was missed.
+	case i >= 0 && !next.owns(o.HeldSince, i) && !next.past(toSecond(o.HeldSince), o.ClaimCreated):
+		// A later hold than the open interval's: the earlier one ended
+		// (allocation lost) and its close was missed.
 		next.closeMissed(i, o)
 		next.start(o)
 		ch = true
@@ -356,12 +403,12 @@ func (r *Record) start(o Observation) bool {
 	if !o.AttrsKnown || at.IsZero() || len(r.Intervals) >= MaxIntervals {
 		return false
 	}
-	if n := len(r.Intervals); n > 0 && (!at.After(r.Intervals[n-1].Start) || at.Before(r.Intervals[n-1].End)) {
+	if r.past(at, o.ClaimCreated) {
 		return false // a stale observation of a stretch already recorded
 	}
 	a := o.Attrs
 	a.Weights, _ = o.Tariff.At(at, a)
-	r.Intervals = append(r.Intervals, Interval{Attrs: a, Start: at, ClaimCreated: o.ClaimCreated, GPUSecondsAtStart: o.GPUSeconds})
+	r.Intervals = append(r.Intervals, Interval{Attrs: a, Start: at, ClaimCreated: o.ClaimCreated, HeldFrom: o.HeldFrom, GPUSecondsAtStart: o.GPUSeconds})
 	return true
 }
 
@@ -425,6 +472,11 @@ func (r *Record) splitAt(changes []change, hi time.Time, gpuSeconds *int64) bool
 	for _, c := range changes {
 		last := &r.Intervals[len(r.Intervals)-1]
 		at := clampTime(c.at, last.Start, hi)
+		// The start is the key of an interval. After a wrong clock another
+		// hold can have been split at the same price: a second before, then.
+		for at.After(last.Start) && slices.ContainsFunc(r.Intervals, func(iv Interval) bool { return iv.Start.Equal(at) }) {
+			at = at.Add(-time.Second)
+		}
 		if !at.After(last.Start) {
 			c.apply(&last.Attrs)
 			continue
@@ -433,7 +485,7 @@ func (r *Record) splitAt(changes []change, hi time.Time, gpuSeconds *int64) bool
 			last.CloseReason = v1alpha1.UsageCloseSplitsExhausted
 			return true
 		}
-		nextIv := Interval{Attrs: last.Attrs, Start: at, ClaimCreated: last.ClaimCreated, GPUSecondsAtStart: gpuSeconds}
+		nextIv := Interval{Attrs: last.Attrs, Start: at, ClaimCreated: last.ClaimCreated, HeldFrom: last.HeldFrom, GPUSecondsAtStart: gpuSeconds}
 		c.apply(&nextIv.Attrs)
 		last.End, last.CloseReason, last.GPUSecondsAtEnd = at, c.reason, gpuSeconds
 		r.Intervals = append(r.Intervals, nextIv)
@@ -511,9 +563,13 @@ func (r *Record) close(i int, o Observation, now time.Time) bool {
 func (r *Record) closeMissed(i int, o Observation) {
 	iv := &r.Intervals[i]
 	start, end := toSecond(o.HeldSince), toSecond(o.HoldEndedAt)
-	if end.Before(iv.Start) || end.After(start) {
-		// No usable stored end (none, from before the field, or skewed): the
-		// latest the hold can have ended; dropping it all would lose held time.
+	unusable := end.Before(iv.Start) || end.After(start)
+	// With no pending close the stored end is this hold's own: only a wrong
+	// clock dates it outside.
+	wrong := unusable && !end.IsZero() && len(o.PendingCloses) == 0
+	if unusable {
+		// No usable stored end: the latest the hold can have ended; dropping
+		// it all would lose held time.
 		end = start
 	}
 	reason := v1alpha1.UsageCloseAllocationLost
@@ -524,6 +580,8 @@ func (r *Record) closeMissed(i int, o Observation) {
 		reason = v1alpha1.UsageCloseReleased
 	}
 	r.closeAt(end, reason, o)
+	last := &r.Intervals[len(r.Intervals)-1]
+	last.WrongEnd = last.WrongEnd || wrong
 }
 
 // Query selects records: those with an interval in Month (open ones

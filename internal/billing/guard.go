@@ -20,13 +20,13 @@ const clockMargin = 5 * time.Minute
 
 // window is the time in which interval i can have been held, by the API
 // server's clock: from the later creation, of the reservation or of the
-// hold's claim, until the write that showed its hold over. to is zero while
+// hold's claim, or the start as the API server dated it (HeldFrom), until the write that showed its hold over. to is zero while
 // nothing says it: the reservation goes on with the hold of an interval that
 // a change of price or label closed, maybe past that wrong time. A zero from
 // is not known.
 func (r Record) window(i int) (from, to time.Time) {
 	iv := r.Intervals[i]
-	from = later(r.Created, iv.ClaimCreated)
+	from = later(later(r.Created, iv.ClaimCreated), iv.HeldFrom)
 	for _, o := range r.Overruns {
 		if o.Start.Equal(iv.Start) {
 			return from, o.PossibleEnd
@@ -44,13 +44,18 @@ func (r Record) window(i int) (from, to time.Time) {
 // written late).
 func (r Record) over(i int) bool {
 	return r.open() < 0 || slices.ContainsFunc(r.Intervals[i:], func(iv Interval) bool {
-		switch iv.CloseReason {
-		case "", v1alpha1.UsageCloseTeamChanged, v1alpha1.UsageCloseOrganisationChanged, v1alpha1.UsageCloseLevelChanged,
-			v1alpha1.UsageCloseKindChanged, v1alpha1.UsageClosePriceChanged:
-			return false
-		}
-		return !iv.Open() // SplitsExhausted is on an open interval too
+		return !iv.Open() && iv.CloseReason != "" && !isSplit(iv.CloseReason) // SplitsExhausted is on an open interval too
 	})
+}
+
+// isSplit tells whether a change of a hold that goes on closed an interval.
+func isSplit(reason v1alpha1.UsageCloseReason) bool {
+	switch reason {
+	case v1alpha1.UsageCloseTeamChanged, v1alpha1.UsageCloseOrganisationChanged, v1alpha1.UsageCloseLevelChanged,
+		v1alpha1.UsageCloseKindChanged, v1alpha1.UsageClosePriceChanged:
+		return true
+	}
+	return false
 }
 
 // outside tells whether [start, end) is not within [from, to].
@@ -83,8 +88,12 @@ func (r Record) possible(i int, m Month, end time.Time) time.Duration {
 	default:
 		to = end
 	}
-	if i > 0 {
-		from = later(from, r.Intervals[i-1].End) // the hours before belong to that one
+	if i > 0 { // the hours before belong to that one, at most until its hold was over
+		prev := r.Intervals[i-1].End
+		if _, over := r.window(i - 1); !isSplit(r.Intervals[i-1].CloseReason) && !over.IsZero() && over.Before(prev) {
+			prev = over
+		}
+		from = later(from, prev)
 	}
 	return max(clampTime(to, m.Start(), m.End()).Sub(clampTime(from, m.Start(), m.End())), 0)
 }
@@ -117,21 +126,39 @@ func (r Record) strayIn(i int, m Month) bool {
 // Only those of a hold that is over: another may really run past the wrong
 // time.
 func (r *Record) keepOverruns(stored Record) {
-	r.Overruns = slices.Clone(r.Overruns)
 	for i, iv := range stored.Intervals {
-		if _, to := stored.window(i); !to.IsZero() && (iv.WrongEnd || iv.End.After(to.Add(clockMargin))) && !slices.ContainsFunc(r.Overruns, func(o Overrun) bool { return o.Start.Equal(iv.Start) }) {
-			r.Overruns = append(r.Overruns, Overrun{Start: iv.Start, PossibleEnd: to})
-		}
+		_, to := stored.window(i)
+		r.keepOverrun(iv, to)
 	}
 }
 
-// lastSeen is the later of the end of the record's last interval and its last
+// judge keeps the overruns of the hold just closed, when the API server says
+// that its end was stored by the time at: the write to come can be days later.
+func (r *Record) judge(at time.Time) {
+	last := len(r.Intervals) - 1
+	for _, iv := range r.Intervals[r.firstOf(last):] {
+		r.keepOverrun(iv, toSecond(at))
+	}
+}
+
+// keepOverrun adds iv to the overruns when it cannot have run to its end, and
+// to at most; a zero to is not known.
+func (r *Record) keepOverrun(iv Interval, to time.Time) {
+	if to.IsZero() || !iv.WrongEnd && !iv.End.After(to.Add(clockMargin)) ||
+		slices.ContainsFunc(r.Overruns, func(o Overrun) bool { return o.Start.Equal(iv.Start) }) {
+		return
+	}
+	r.Overruns = append(slices.Clone(r.Overruns), Overrun{Start: iv.Start, PossibleEnd: to})
+}
+
+// lastSeen is the latest of the ends of the record's intervals and its last
 // write: what the retention counts from.
 func (r Record) lastSeen() time.Time {
-	if n := len(r.Intervals); n > 0 {
-		return later(r.Intervals[n-1].End, r.Written)
+	last := r.Written
+	for _, iv := range r.Intervals {
+		last = later(last, iv.End)
 	}
-	return r.Written
+	return last
 }
 
 func later(a, b time.Time) time.Time {
