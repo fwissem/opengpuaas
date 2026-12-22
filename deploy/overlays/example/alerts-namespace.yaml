@@ -2,32 +2,33 @@
 # new namespace into the alerts on a stopped controller, portal and login proxy,
 # which watch only their own namespace. Kustomize does not rewrite an
 # expression; without this the controller and portal alerts fire although all
-# is well, and the login alert never fires. Include it under replacements: of kustomization.yaml ("- path: alerts-namespace.yaml").
+# is well, and the login alert never fires. Include it under replacements: of
+# kustomization.yaml ("- path: alerts-namespace.yaml").
 # Each expression names the namespace three times: parts 1, 5 and 9 between the
 # double quotes.
-- source:
-    kind: PrometheusRule
-    name: opengpuaas
-    fieldPath: metadata.namespace
-  targets:
-    - select: &rules {kind: PrometheusRule, name: opengpuaas}
-      fieldPaths: &scraped
-        - spec.groups.[name=opengpuaas].rules.[alert=OpenGPUaaSControllerDown].expr
-        - spec.groups.[name=opengpuaas].rules.[alert=OpenGPUaaSPortalDown].expr
-      options: {delimiter: '"', index: 1}
-    - select: *rules
-      fieldPaths: *scraped
-      options: {delimiter: '"', index: 5}
-    - select: *rules
-      fieldPaths: *scraped
-      options: {delimiter: '"', index: 9}
-    - select: &loginRule {kind: PrometheusRule, name: opengpuaas-login}
-      fieldPaths: &login
-        - spec.groups.[name=opengpuaas-login].rules.[alert=OpenGPUaaSLoginDown].expr
-      options: {delimiter: '"', index: 1}
-    - select: *loginRule
-      fieldPaths: *login
-      options: {delimiter: '"', index: 5}
-    - select: *loginRule
-      fieldPaths: *login
-      options: {delimiter: '"', index: 9}
+source:
+  kind: PrometheusRule
+  name: opengpuaas
+  fieldPath: metadata.namespace
+targets:
+  - select: &rules {kind: PrometheusRule, name: opengpuaas}
+    fieldPaths: &scraped
+      - spec.groups.[name=opengpuaas].rules.[alert=OpenGPUaaSControllerDown].expr
+      - spec.groups.[name=opengpuaas].rules.[alert=OpenGPUaaSPortalDown].expr
+    options: {delimiter: '"', index: 1}
+  - select: *rules
+    fieldPaths: *scraped
+    options: {delimiter: '"', index: 5}
+  - select: *rules
+    fieldPaths: *scraped
+    options: {delimiter: '"', index: 9}
+  - select: &loginRule {kind: PrometheusRule, name: opengpuaas-login}
+    fieldPaths: &login
+      - spec.groups.[name=opengpuaas-login].rules.[alert=OpenGPUaaSLoginDown].expr
+    options: {delimiter: '"', index: 1}
+  - select: *loginRule
+    fieldPaths: *login
+    options: {delimiter: '"', index: 5}
+  - select: *loginRule
+    fieldPaths: *login
+    options: {delimiter: '"', index: 9}

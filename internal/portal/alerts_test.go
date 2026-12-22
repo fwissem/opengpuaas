@@ -1,6 +1,7 @@
 package portal
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -137,7 +138,8 @@ func TestAlertsUseOnlyServedMetrics(t *testing.T) {
 }
 
 // renamedAlertsOverlay is the example overlay with the alerts in another
-// namespace, which includes the example's alerts-namespace.yaml.
+// namespace. It holds a copy of the example's alerts-namespace.yaml, since
+// Kustomize reads no file outside an overlay's own folder.
 var renamedAlertsOverlay = filepath.Join("..", "pools", "testdata", "overlay-renamed-alerts")
 
 // TestStoppedAlerts pins the alerts on a stopped controller, portal and login
@@ -153,6 +155,17 @@ var renamedAlertsOverlay = filepath.Join("..", "pools", "testdata", "overlay-ren
 func TestStoppedAlerts(t *testing.T) {
 	t.Parallel()
 	const evaluator = "openshift.io/prometheus-rule-evaluation-scope"
+	shipped, err := os.ReadFile(filepath.Join("..", "..", "deploy", "overlays", "example", "alerts-namespace.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tested, err := os.ReadFile(filepath.Join(renamedAlertsOverlay, "alerts-namespace.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(shipped, tested) {
+		t.Errorf("%s/alerts-namespace.yaml differs from the example overlay's: copy it again", renamedAlertsOverlay)
+	}
 	scraped := func(ns, component string) string {
 		// Without a jobLabel the job is the name of the metrics Service.
 		s := `up{namespace="` + ns + `",job="opengpuaas-` + component + `-metrics"}`

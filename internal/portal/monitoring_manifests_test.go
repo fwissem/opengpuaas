@@ -486,8 +486,7 @@ func renderOverlay(t *testing.T, dir string) []map[string]any {
 	if tool == "" {
 		t.Fatal("neither kubectl nor oc on PATH: the overlay cannot be rendered")
 	}
-	// A test overlay includes a file of the example overlay, outside its own folder.
-	out, err := exec.Command(tool, "kustomize", "--load-restrictor=LoadRestrictionsNone", dir).CombinedOutput()
+	out, err := exec.Command(tool, "kustomize", dir).CombinedOutput()
 	if err != nil {
 		t.Fatalf("kustomize %s: %v: %s", dir, err, out)
 	}
