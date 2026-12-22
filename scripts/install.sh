@@ -228,11 +228,6 @@ if [ "$openshift_ai" -eq 1 ] && [ "$typecheck_only" -eq 0 ] && [ "$print_only" -
     exit 1
   fi
 fi
-# Off: what oa_remove (step 1) would stop on is said now, before the first
-# write, not halfway.
-if [ "$openshift_ai" -eq 0 ] && [ "$typecheck_only" -eq 0 ] && [ "$print_only" -eq 0 ]; then
-  oa_find "$ns" >/dev/null || { echo "Nothing was changed. The overlay has no OpenShift AI option, and install.sh removes what an earlier install of it left: fix the error above, then run it again." >&2; exit 1; }
-fi
 
 # 0. The preflight (decision 64).
 preflight="$(dirname "$0")/preflight.sh"
@@ -499,6 +494,11 @@ n_shadow="$(count "$shadow_stream" '^  name: .*-typecheck$')"
 if [ "$n_vap" != "$n_policies" ] || [ "$n_vapb" != "$n_refs" ] || [ "$n_shadow" != "$n_policies" ] || [ "$n_shadow_docs" != "$n_policies" ]; then
   echo "the overlay was not read consistently: the rendered text holds $n_vap policies and $n_vapb bindings, this script read $n_policies policies and $n_refs bindings, and the shadow stream holds $n_shadow_docs policies of which $n_shadow are named <name>-typecheck. Nothing was changed. Write the overlay's policies and bindings in block style with plain kind values, as in deploy/base." >&2
   fail_with 1 "RESULT=overlay-refused WHY=count-mismatch"
+fi
+# The OpenShift AI option, off: what its removal below (oa_remove) would stop
+# on is said now, before the first write, not halfway.
+if [ "$openshift_ai" -eq 0 ] && [ "$typecheck_only" -eq 0 ] && [ "$print_only" -eq 0 ]; then
+  oa_find "$ns" >/dev/null || { echo "Nothing was changed. The overlay has no OpenShift AI option, and install.sh removes what an earlier install of it left: fix the error above, then run it again." >&2; exit 1; }
 fi
 # The partial state an abort after the CRD apply leaves.
 after_crd="The CustomResourceDefinition was applied (on an upgrade its new version is live now); no policy or binding was touched."
