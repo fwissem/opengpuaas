@@ -140,6 +140,11 @@ func PutHourly(h **v1alpha1.PoolHourly, step time.Duration, slot time.Time, v [5
 	}
 	slot = slot.UTC().Truncate(step)
 	changed := r.put(step, v1alpha1.PoolHistoryHours, slot, v[:4])
+	// The unmeasured memory is part of the held memory of the same sample: an
+	// hour that keeps another sample's stays not known.
+	if stored, _ := r.at(step, slot); !slices.Equal(stored, v[:4]) {
+		return changed
+	}
 	if (*h).Unmeasured == nil {
 		(*h).Unmeasured = &v1alpha1.PoolUnmeasured{MemoryMiB: []int32{}}
 	}
@@ -165,6 +170,9 @@ func UnmeasuredHours(h *v1alpha1.PoolHourly) []int32 {
 		return out
 	}
 	step := time.Duration(h.StepSeconds) * time.Second
+	if h.End.Sub(h.Unmeasured.End.Time)%step != 0 {
+		return out // not on the same hours: a value would land on a neighbour
+	}
 	r := unmeasuredRing(h.Unmeasured)
 	for i := range out {
 		if v, ok := r.at(step, h.End.Add(-time.Duration(n-1-i)*step)); ok {

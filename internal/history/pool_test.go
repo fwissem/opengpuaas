@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
@@ -53,7 +55,7 @@ func TestPutHourlyBounded(t *testing.T) {
 // memory: it neither sees nor touches it.
 func putUnaware(h *v1alpha1.PoolHourly, slot time.Time) {
 	r := ring{end: &h.End, cols: []*[]int32{&h.CapacityMiB, &h.HeldMiB, &h.IdleMiB, &h.UnavailableMiB}, optional: make([]bool, 4)}
-	r.put(hour, v1alpha1.PoolHistoryHours, slot, []int32{80, 40, 0, 0})
+	r.put(time.Duration(h.StepSeconds)*time.Second, v1alpha1.PoolHistoryHours, slot, []int32{80, 40, 0, 0})
 }
 
 // TestUnmeasuredHours: an hour nobody recorded the unmeasured memory of reads
@@ -101,6 +103,61 @@ func TestUnmeasuredHours(t *testing.T) {
 	}
 	if got := UnmeasuredHours(nil); len(got) != 0 {
 		t.Errorf("no history: %v", got)
+	}
+}
+
+// TestPutHourlyKeepsThePair: the unmeasured memory is stored only with the held
+// memory of its own sample, so it never exceeds what the hour says was held: a
+// late sample adds nothing to an hour stored without it, nor to one before the
+// ring.
+func TestPutHourlyKeepsThePair(t *testing.T) {
+	h := &v1alpha1.PoolHourly{StepSeconds: 3600}
+	putUnaware(h, t0) // 40 held
+	late := [5]int32{80, 80, 0, 0, 80}
+	for _, slot := range []time.Time{t0, t0.Add(-hour)} {
+		if PutHourly(&h, hour, slot, late) {
+			t.Errorf("the sample of %v changed the history", slot)
+		}
+	}
+	if got := UnmeasuredHours(h); !slices.Equal(h.HeldMiB, []int32{40}) || !slices.Equal(got, []int32{-1}) || h.Unmeasured != nil {
+		t.Errorf("held %v, unmeasured %v (%+v); want 40 held and nothing known", h.HeldMiB, got, h.Unmeasured)
+	}
+	// The same sample again gives the hour its figure, once.
+	same := [5]int32{80, 40, 0, 0, 30}
+	again := h.DeepCopy()
+	if !PutHourly(&again, hour, t0, same) || PutHourly(&again, hour, t0, same) || !slices.Equal(UnmeasuredHours(again), []int32{30}) {
+		t.Errorf("the hour's own sample: unmeasured %v, want 30 stored once", UnmeasuredHours(again))
+	}
+	// An end off the hours of the others tells no hour.
+	again.Unmeasured.End = metav1.NewTime(t0.Add(50 * time.Minute))
+	putUnaware(again, t0.Add(hour))
+	if got := UnmeasuredHours(again); !slices.Equal(got, []int32{-1, -1}) {
+		t.Errorf("an end off the hours: unmeasured %v, want -1 -1", got)
+	}
+	// An hour the ring filled as a gap takes the whole sample.
+	putUnaware(h, t0.Add(2*hour))
+	if !PutHourly(&h, hour, t0.Add(hour), late) || !slices.Equal(h.HeldMiB, []int32{40, 80, 40}) || !slices.Equal(UnmeasuredHours(h), []int32{-1, 80, -1}) {
+		t.Errorf("a gap filled: held %v, unmeasured %v", h.HeldMiB, UnmeasuredHours(h))
+	}
+}
+
+// TestUnmeasuredHoursOfAnotherStep: the hours of a pool are 6 minutes long on a
+// development cluster, and a change of step starts every column again.
+func TestUnmeasuredHoursOfAnotherStep(t *testing.T) {
+	const short = 6 * time.Minute
+	var h *v1alpha1.PoolHourly
+	PutHourly(&h, hour, t0, [5]int32{80, 40, 0, 0, 9})
+	for i, v := range []int32{1, 2, 3} {
+		PutHourly(&h, short, t0.Add(hour+time.Duration(i)*short), [5]int32{80, 40, 0, 0, v})
+	}
+	if got := UnmeasuredHours(h); h.StepSeconds != 360 || !slices.Equal(got, []int32{1, 2, 3}) || !slices.Equal(h.Unmeasured.MemoryMiB, got) {
+		t.Errorf("step %d s, unmeasured %v (%+v), want 1 2 3 alone", h.StepSeconds, got, h.Unmeasured)
+	}
+	// The ends now differ by less than an hour.
+	putUnaware(h, t0.Add(hour+3*short))
+	putUnaware(h, t0.Add(hour+4*short))
+	if got := UnmeasuredHours(h); !slices.Equal(got, []int32{1, 2, 3, -1, -1}) {
+		t.Errorf("after an unaware writer: %v, want 1 2 3 -1 -1", got)
 	}
 }
 
