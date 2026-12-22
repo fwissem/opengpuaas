@@ -149,6 +149,21 @@ func TestGPUPoolHistoryCreate(t *testing.T) {
 			}
 		}, "Too many"},
 		{"unequal lengths", func(h *v1alpha1.GPUPoolHistory) { h.Spec.Hourly.IdleMiB = hours(1) }, "same length"},
+		{"unmeasured memory, at the bounds", func(h *v1alpha1.GPUPoolHistory) {
+			h.Spec.Hourly.Unmeasured = &v1alpha1.PoolUnmeasured{End: recordT0, MemoryMiB: append(hours(717), -1, 0, v1alpha1.MaxPoolMemoryMiB)}
+		}, ""},
+		{"unmeasured memory of fewer hours, ending before", func(h *v1alpha1.GPUPoolHistory) {
+			h.Spec.Hourly.Unmeasured = &v1alpha1.PoolUnmeasured{End: metav1.NewTime(recordT0.Add(-time.Hour)), MemoryMiB: hours(3)}
+		}, ""},
+		{"721 unmeasured hours", func(h *v1alpha1.GPUPoolHistory) {
+			h.Spec.Hourly.Unmeasured = &v1alpha1.PoolUnmeasured{End: recordT0, MemoryMiB: hours(v1alpha1.PoolHistoryHours + 1)}
+		}, "Too many"},
+		{"an unmeasured memory below -1", func(h *v1alpha1.GPUPoolHistory) {
+			h.Spec.Hourly.Unmeasured = &v1alpha1.PoolUnmeasured{End: recordT0, MemoryMiB: []int32{-2}}
+		}, "should be greater than or equal to -1"},
+		{"an unmeasured memory above the bound", func(h *v1alpha1.GPUPoolHistory) {
+			h.Spec.Hourly.Unmeasured = &v1alpha1.PoolUnmeasured{End: recordT0, MemoryMiB: []int32{v1alpha1.MaxPoolMemoryMiB + 1}}
+		}, "should be less than or equal to 268435455"},
 		{"31 days", func(h *v1alpha1.GPUPoolHistory) {
 			h.Spec.Daily.Refused[0].Counts = hours(v1alpha1.PoolHistoryDays + 1)
 		}, "Too many"},

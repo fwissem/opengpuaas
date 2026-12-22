@@ -14,14 +14,14 @@ import (
 
 const day = 24 * time.Hour
 
-// PoolValues are a pool's capacity, held, idle and unavailable memory, in
-// MiB, as GPUPoolHistory.spec.hourly keeps them.
-type PoolValues [4]float64
+// PoolValues are a pool's capacity, held, idle, unavailable and unmeasured
+// memory, in MiB, as GPUPoolHistory.spec.hourly keeps them.
+type PoolValues [5]float64
 
 // PoolPoint is a pool's hour that ended.
 type PoolPoint struct {
 	Slot   time.Time
-	Values [4]int32
+	Values [5]int32
 }
 
 // PoolSampler turns the sizes publisher's samples into hourly time-weighted
@@ -128,7 +128,7 @@ func (s *PoolSampler) Requeue(pool string, pts []PoolPoint) {
 }
 
 // PutHourly stores an hour in the pool's hourly ring, as Put does a slot.
-func PutHourly(h **v1alpha1.PoolHourly, step time.Duration, slot time.Time, v [4]int32) bool {
+func PutHourly(h **v1alpha1.PoolHourly, step time.Duration, slot time.Time, v [5]int32) bool {
 	secs := int32(step / time.Second) //nolint:gosec // G115: a pool step is at most an hour
 	if *h == nil || (*h).StepSeconds != secs {
 		*h = &v1alpha1.PoolHourly{StepSeconds: secs, CapacityMiB: []int32{}, HeldMiB: []int32{}, IdleMiB: []int32{}, UnavailableMiB: []int32{}}
@@ -138,7 +138,39 @@ func PutHourly(h **v1alpha1.PoolHourly, step time.Duration, slot time.Time, v [4
 		cols:     []*[]int32{&(*h).CapacityMiB, &(*h).HeldMiB, &(*h).IdleMiB, &(*h).UnavailableMiB},
 		optional: []bool{false, false, false, false},
 	}
-	return r.put(step, v1alpha1.PoolHistoryHours, slot.UTC().Truncate(step), v[:])
+	slot = slot.UTC().Truncate(step)
+	changed := r.put(step, v1alpha1.PoolHistoryHours, slot, v[:4])
+	if (*h).Unmeasured == nil {
+		(*h).Unmeasured = &v1alpha1.PoolUnmeasured{MemoryMiB: []int32{}}
+	}
+	return unmeasuredRing((*h).Unmeasured).put(step, v1alpha1.PoolHistoryHours, slot, v[4:]) || changed
+}
+
+func unmeasuredRing(u *v1alpha1.PoolUnmeasured) ring {
+	return ring{end: &u.End, cols: []*[]int32{&u.MemoryMiB}, optional: []bool{false}}
+}
+
+// UnmeasuredHours is the unmeasured memory of each hour of h, one value per
+// entry of h.CapacityMiB; NoReading where it is not known: the hour has no
+// sample, or was written before the figure was kept or by a controller that
+// does not know it. It aligns the two rings, whose ends can differ.
+func UnmeasuredHours(h *v1alpha1.PoolHourly) []int32 {
+	if h == nil {
+		return nil
+	}
+	n := len(h.CapacityMiB)
+	out := fill(n)
+	if h.Unmeasured == nil || h.StepSeconds <= 0 {
+		return out
+	}
+	step := time.Duration(h.StepSeconds) * time.Second
+	r := unmeasuredRing(h.Unmeasured)
+	for i := range out {
+		if v, ok := r.at(step, h.End.Add(-time.Duration(n-1-i)*step)); ok {
+			out[i] = v[0]
+		}
+	}
+	return out
 }
 
 // DayDelta is what a pool counted on one UTC day since the last write.

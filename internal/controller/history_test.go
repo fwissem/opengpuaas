@@ -307,9 +307,67 @@ func TestPoolValues(t *testing.T) {
 	other.Spec.Pool = testPoolB
 	pending := held("pending", "40Gi", false)
 	pending.Status.Phase, pending.Status.Device = v1alpha1.PhasePending, ""
-	v := poolValues(p, []v1alpha1.GPUReservation{held("a", "20Gi", false), held("b", "20Gi", true), other, pending})
-	if want := (history.PoolValues{240 * 1024, 40 * 1024, 20 * 1024, 140 * 1024}); v != want {
-		t.Errorf("pool values %v, want %v (capacity, held, idle, unavailable in MiB)", v, want)
+	active := held("a", "20Gi", false)
+	active.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionIdle, Status: metav1.ConditionFalse}}
+	v := poolValues(p, []v1alpha1.GPUReservation{active, held("b", "20Gi", true), other, pending}, time.Now())
+	if want := (history.PoolValues{240 * 1024, 40 * 1024, 20 * 1024, 140 * 1024, 0}); v != want {
+		t.Errorf("pool values %v, want %v (capacity, held, idle, unavailable, unmeasured in MiB)", v, want)
+	}
+}
+
+// TestPoolValuesUnmeasured: held memory counts as unmeasured only when a
+// reading is missing that the controller should have had: not for a
+// reservation it may not have polled yet, nor for one being released, which it
+// stops measuring. All stay held, and none is idle as well.
+func TestPoolValuesUnmeasured(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	const size = 20 * 1024
+	idle := func(s metav1.ConditionStatus) *metav1.Condition {
+		return &metav1.Condition{Type: v1alpha1.ConditionIdle, Status: s}
+	}
+	deleted := metav1.NewTime(now)
+	for _, tc := range []struct {
+		name            string
+		phase           v1alpha1.GPUReservationPhase
+		since           time.Duration // reserved for
+		idle            *metav1.Condition
+		deleted         *metav1.Time
+		noDevice        bool
+		held, idleMiB   float64
+		unmeasuredValue float64
+	}{
+		{name: "active", phase: v1alpha1.PhaseReserved, since: time.Hour, idle: idle(metav1.ConditionFalse), held: size},
+		{name: "idle", phase: v1alpha1.PhaseReserved, since: time.Hour, idle: idle(metav1.ConditionTrue), held: size, idleMiB: size},
+		{name: "readings lost", phase: v1alpha1.PhaseReserved, since: time.Hour, idle: idle(metav1.ConditionUnknown), held: size, unmeasuredValue: size},
+		{name: "never measured, as without a source", phase: v1alpha1.PhaseReserved, since: time.Hour, held: size, unmeasuredValue: size},
+		{name: "expired, readings lost", phase: v1alpha1.PhaseExpired, since: time.Hour, idle: idle(metav1.ConditionUnknown), held: size, unmeasuredValue: size},
+		{name: "just started, not polled yet", phase: v1alpha1.PhaseReserved, since: time.Minute, held: size},
+		{name: "just started, no reading yet", phase: v1alpha1.PhaseReserved, since: MaxActivityInterval, idle: idle(metav1.ConditionUnknown), held: size},
+		{name: "just past the longest interval", phase: v1alpha1.PhaseReserved, since: MaxActivityInterval + time.Second, held: size, unmeasuredValue: size},
+		{name: "being released", phase: v1alpha1.PhaseReleasing, since: time.Hour, held: size},
+		{name: "being deleted", phase: v1alpha1.PhaseReserved, since: time.Hour, deleted: &deleted, held: size},
+		{name: "waiting without a device", phase: v1alpha1.PhasePending, since: time.Hour, noDevice: true},
+		{name: "reserved without a device yet", phase: v1alpha1.PhaseReserved, since: time.Hour, noDevice: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ga := v1alpha1.GPUReservation{
+				// Created long before: the time since it was reserved counts.
+				ObjectMeta: metav1.ObjectMeta{Name: "r", CreationTimestamp: metav1.NewTime(now.Add(-24 * time.Hour)), DeletionTimestamp: tc.deleted},
+				Spec:       v1alpha1.GPUReservationSpec{Pool: testDeviceClass, Memory: ptr.To(resource.MustParse("20Gi"))},
+				Status: v1alpha1.GPUReservationStatus{Phase: tc.phase, Device: "d", Conditions: []metav1.Condition{
+					{Type: v1alpha1.ConditionReserved, Status: metav1.ConditionTrue, LastTransitionTime: metav1.NewTime(now.Add(-tc.since))}}},
+			}
+			if tc.noDevice {
+				ga.Status.Device = ""
+			}
+			if tc.idle != nil {
+				ga.Status.Conditions = append(ga.Status.Conditions, *tc.idle)
+			}
+			v := poolValues(&inventory.Pool{Name: testDeviceClass}, []v1alpha1.GPUReservation{ga}, now)
+			if want := (history.PoolValues{0, tc.held, tc.idleMiB, 0, tc.unmeasuredValue}); v != want {
+				t.Errorf("pool values %v, want %v (capacity, held, idle, unavailable, unmeasured in MiB)", v, want)
+			}
+		})
 	}
 }
 

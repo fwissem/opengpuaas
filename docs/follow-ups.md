@@ -340,7 +340,7 @@ Tests that read the process-wide rejection counter right after a Failed status m
 ## 0.3: Observe (F3)
 
 - **ECC errors are kept only where the exporter publishes the counter** [Low, open, owner decision: yes] Decision 98. The exporter's default metric list leaves out every ECC field, so on a standard GPU Operator install the card history has no ECC reading, and Observe must say "not collected". An administrator adds `DCGM_FI_DEV_ECC_DBE_AGG_TOTAL` to the exporter's metrics (the GPU Operator's `dcgmExporter.config`). Only uncorrected errors are kept, as the ones that need an action. Recommendation: Keep it so in 0.3 and give the exporter step in the administrator guide; do not change the exporter's configuration from the product.
-- **The administrator guide gives the old size of a usage history** [Low, open, owner decision: no] docs/admin/operations.md ("about 17 KiB") and docs/admin/reference.md ("about 18 KiB") predate the two error arrays of decision 98: at worst it is now under 24 KiB. Recommendation: Correct both, and run `make guides`, with the documentation of the 0.3 milestone.
+- **The administrator guide gives the old size of a usage history** [Low, open, owner decision: no] docs/admin/operations.md ("about 17 KiB") and docs/admin/reference.md ("about 18 KiB") predate the two error arrays of decision 98: at worst it is now under 24 KiB. The same page of operations.md gives 42 KiB for a pool history, now 49 KiB, and does not name its unmeasured memory (held with no reading of its use). Recommendation: Correct them, and run `make guides`, with the documentation of the 0.3 milestone.
 
 ## 0.3: portal simplification (F9, F15)
 
