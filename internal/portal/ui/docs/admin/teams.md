@@ -68,7 +68,7 @@
 <!-- part 314 -->
 ## Durations
 
-- Each service level has a **Timed default**, which the Assign page proposes, and a **Timed maximum**, counted from the creation of the reservation: by default 72h and 720h for every level. They live in the `OpenGPUaaS` object; the Settings page shows them with the command a cluster administrator runs to change them.
+- Each service level has a **Timed default**, which the Assign page proposes, and a **Timed maximum**. The defaults are 72h and 720h for every level. In 0.3, the duration and maximum count by default from the first GPU hold (`Reserved`). While a request waits, its deadline is creation time plus duration. With `Creation` selected, or if the policy parameter map lacks `reservationDurationFrom`, waiting counts toward the duration and maximum. Changing the setting keeps the end dates of reservations that already held a GPU. The Settings page shows the level limits from the `OpenGPUaaS` object and the command a cluster administrator runs to change them.
 - Admission refuses a request or an extension beyond the maximum of the namespace's level. A namespace without a configured level gets no GPU.
 - Lowering a maximum keeps the end date of every running reservation; it applies to new requests and extensions. A reservation whose end date is now beyond the maximum keeps it and cannot be extended.
 - A Lifetime reservation, once active, has no end date.

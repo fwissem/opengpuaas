@@ -26,11 +26,11 @@ export const journeys = [
     async run(w) {
       const { fx } = w;
       let mine = await openActions(w, fx.namespace, fx.reservation);
-      await mine.getByLabel(/New duration from creation/).fill('48h');
+      await mine.getByLabel(/New total duration/).fill('48h');
       await w.click(mine.getByRole('button', { name: 'Renew' }), 'Renew to 48h');
       await toast(w, 'Reservation renewed.');
       mine = await openActions(w, fx.namespace, fx.reservation);
-      await mine.getByLabel(/New duration from creation/).fill('2h');
+      await mine.getByLabel(/New total duration/).fill('2h');
       const ask = await w.destructive('Shorten', () => mine.getByRole('button', { name: 'Renew' }).click(), {
         heading: `Shorten reservation ${fx.namespace}/${fx.reservation}?`,
         says: /undone/,
@@ -38,7 +38,7 @@ export const journeys = [
       });
       await ask.cancel();
       mine = await openActions(w, fx.namespace, fx.reservation);
-      await mine.getByLabel(/New duration from creation/).fill('2h');
+      await mine.getByLabel(/New total duration/).fill('2h');
       const again = await w.destructive('Shorten', () => mine.getByRole('button', { name: 'Renew' }).click(), {
         heading: `Shorten reservation ${fx.namespace}/${fx.reservation}?`,
         says: /undone/,
@@ -48,7 +48,7 @@ export const journeys = [
       await anyToast(w);
       // F22: a plain number of days is a duration, as on the user form.
       mine = await openActions(w, fx.namespace, fx.reservation);
-      await mine.getByLabel(/New duration from creation/).fill('1');
+      await mine.getByLabel(/New total duration/).fill('1');
       await w.act('Renew to "1"', () => mine.getByRole('button', { name: 'Renew' }).click(), { expect: [400, 422] });
       w.check([400, 422].includes(w.lastStatus), `a bare "1" answered ${w.lastStatus}: it is still refused`);
       const shown = w.page.locator('form input[name="duration"]');

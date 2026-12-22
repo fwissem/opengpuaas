@@ -17,6 +17,34 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
+// heldDurationAnchor finds the expected start independently of the expiry,
+// on a freshly Reserved Timed reservation, using the installed policy and
+// the controller's first Reserved condition. Capture it before changing duration.
+func heldDurationAnchor(t *testing.T, ga *v1alpha1.GPUReservation) time.Time {
+	t.Helper()
+	mode, _ := paramValue(t, "reservationDurationFrom")
+	switch mode {
+	case "", "Creation":
+		if ga.Status.ReservedAt != nil {
+			t.Fatalf("reservation %s has a first-hold duration anchor with mode %q", ga.Name, mode)
+		}
+		return ga.CreationTimestamp.Time
+	case "Reserved":
+		for _, c := range ga.Status.Conditions {
+			if c.Type == v1alpha1.ConditionReserved && c.Status == metav1.ConditionTrue {
+				if ga.Status.ReservedAt == nil || !ga.Status.ReservedAt.Equal(&c.LastTransitionTime) || c.LastTransitionTime.Before(&ga.CreationTimestamp) {
+					t.Fatalf("reservation %s: reservedAt %v, first Reserved condition %v, creation %v", ga.Name, ga.Status.ReservedAt, c.LastTransitionTime, ga.CreationTimestamp)
+				}
+				return c.LastTransitionTime.Time
+			}
+		}
+		t.Fatalf("reservation %s has no True Reserved condition", ga.Name)
+	default:
+		t.Fatalf("unexpected reservationDurationFrom %q", mode)
+	}
+	return time.Time{} // unreachable after Fatalf
+}
+
 // setTimed sets the Timed default and maximum of level default, the default
 // first so that the controller never reads a default above the maximum;
 // setParam restores both when the test ends.
@@ -64,8 +92,8 @@ func timedReservation(t *testing.T, prefix string, d time.Duration) (client.Clie
 		t.Fatalf("create a %s reservation as %s: %v", d, testUser, err)
 	}
 	t.Cleanup(func() { deleteAssignment(t, ga) })
-	got := waitForAssignment(t, ga, 2*time.Minute, "an end date", func(g *v1alpha1.GPUReservation) bool {
-		return g.Status.ExpiresAt != nil && condition(g, v1alpha1.ConditionDurationAllowed, metav1.ConditionTrue, v1alpha1.ReasonWithinMaximum)
+	got := waitForAssignment(t, ga, 2*time.Minute, "Reserved with an end date", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.Phase == v1alpha1.PhaseReserved && g.Status.ExpiresAt != nil && condition(g, v1alpha1.ConditionDurationAllowed, metav1.ConditionTrue, v1alpha1.ReasonWithinMaximum)
 	})
 	return alice, ga, got
 }
@@ -81,8 +109,8 @@ func TestTimedExtensionStopsAtMaximum(t *testing.T) {
 	if err := setDuration(opCtx(t), alice, ga, 4*time.Hour); err != nil {
 		t.Fatalf("extend to 4h: %v", err)
 	}
-	want := first.CreationTimestamp.Add(4 * time.Hour)
-	waitForAssignment(t, ga, time.Minute, "the end date at creation + 4h", func(g *v1alpha1.GPUReservation) bool {
+	want := heldDurationAnchor(t, first).Add(4 * time.Hour)
+	waitForAssignment(t, ga, time.Minute, "the end date at the duration start + 4h", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.ExpiresAt != nil && g.Status.ExpiresAt.Time.Equal(want)
 	})
 	waitDenied(t, "an extension to 5h", func(ctx context.Context) error {
@@ -110,7 +138,7 @@ func TestLevelMaximumLoweredKeepsEndDate(t *testing.T) {
 	if err := setDuration(opCtx(t), alice, ga, 3*time.Hour); err != nil {
 		t.Fatalf("a shortening to 3h above the lowered maximum: %v", err)
 	}
-	want := first.CreationTimestamp.Add(3 * time.Hour)
+	want := heldDurationAnchor(t, first).Add(3 * time.Hour)
 	waitForAssignment(t, ga, time.Minute, "the shortening applied", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.ExpiresAt != nil && g.Status.ExpiresAt.Time.Equal(want)
 	})

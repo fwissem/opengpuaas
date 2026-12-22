@@ -131,8 +131,8 @@ func TestMIGModeMismatchHoldsNewReservations(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		want := before.CreationTimestamp.Add(2 * time.Hour)
-		got := waitForAssignment(t, running, "renewed to creation + 2h", func(g *v1alpha1.GPUReservation) bool {
+		want := heldDurationAnchor(t, before).Add(2 * time.Hour)
+		got := waitForAssignment(t, running, "renewed to first hold + 2h", func(g *v1alpha1.GPUReservation) bool {
 			return g.Status.ExpiresAt != nil && g.Status.ExpiresAt.Time.Equal(want)
 		})
 		if got.Status.Phase != v1alpha1.PhaseReserved || got.Status.Device != before.Status.Device {

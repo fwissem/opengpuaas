@@ -1,6 +1,15 @@
 # Settings
 
 <!-- part 47 -->
+
+### Billing and reservation durations
+
+A fresh 0.3 installation defaults to billing pause on and duration from the first GPU hold (`Reserved`). A cluster administrator can choose other settings with `spec.billing.pauseWhileCardUnhealthy: false` or `spec.reservations.durationFrom: Creation`. For a manifest installation, the equivalent policy parameters are `billingPauseWhileCardUnhealthy: "false"` and `reservationDurationFrom: Creation`. If a policy parameter map omits these keys, the fallback is billing pause off and duration from creation.
+
+For a Timed request that has never held a GPU, the deadline while waiting is creation time plus duration. Under Reserved, the first hold starts the duration and level maximum, subject to maintenance limits. A reservation that already held a GPU keeps its end date when the setting changes. Settings shows the parameter values and commands when available; invalid values are flagged and the displayed fallback may differ from the controller's last valid value.
+
+Billing normally pauses when a held card becomes unhealthy with the setting on and resumes when healthy. Turning the setting off affects holds that have not already paused. A hold that has paused resumes on recovery and can pause again on a later fault even if the setting is off. See Card health for the first-second exception.
+
 ### Idle release of Timed reservations
 
 - A reservation whose GPU shows no activity for the idle threshold (4 hours by default) is flagged **Idle**, for its team and for the administrators.

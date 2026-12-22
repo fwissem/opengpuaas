@@ -15,7 +15,7 @@ Usage and billing, Reservations, Pools and cards and Approvals, like Free GPUs a
 
 1. Open **Reservations** in the Administration menu. Filter by namespace or phase if needed.
 2. Open a row's detail panel for its device, pods, usage and dates.
-3. Open the row's **Actions** menu. To renew, enter the **Duration from creation** and press **Renew**. To give the GPU back, choose **Delete...**: a page names the reservation, its namespace, pool and size, lists the pods that use it and says what happens (the GPU is freed, the pods using the claim lose it, this cannot be undone); press **Delete** there, or **Cancel**.
+3. Open the row's **Actions** menu. To renew, enter the **New total duration** and press **Renew**. To give the GPU back, choose **Delete...**: a page names the reservation, its namespace, pool and size, lists the pods that use it and says what happens (the GPU is freed, the pods using the claim lose it, this cannot be undone); press **Delete** there, or **Cancel**.
 4. A deleted reservation whose pods still run waits until the date shown as "pods stopped on"; then its pods are stopped and the GPU goes back to the pool.
 
 <!-- part 140 tight -->
@@ -108,7 +108,7 @@ This is what the Reservations page of the Administration menu refers to under it
 
 - **Deleting a reservation** gives its GPU back to the pool. While no pod uses it, it goes at once. While pods still use it, the reservation waits until a stop date, shown in its detail panel as "pods stopped on": the moment of the delete plus the release stop delay (15 minutes unless it was set to another length at install time, from none to 30 days), or an earlier stop date the reservation already had. Its slice stays counted in the team's quota until then. On that date the platform stops those pods, each within its own termination grace period, and then gives the GPU back.
 - **An expired reservation** is deleted on the date shown in its detail panel under "Deleted on". The pods that still use it are stopped earlier, on the "pods stopped on" date shown there too (a day after its end date unless set otherwise, at the latest the deletion date); until its deletion date it stays renewable and counted in the team's quota. Both dates are set when it expires and are never moved earlier. On the deletion date the platform gives the GPU back.
-- **Renewing** sets the duration counted from the creation of the reservation, within its namespace's maximum.
+- **Renewing** sets a new total duration within the namespace's maximum. Count from the first GPU hold if the reservation recorded one as its duration start, otherwise from creation. Renewal does not restart the clock.
 - **A reservation that lost its team access** (its namespace has no team label any more, moved to another team, or its team is switched off) cannot be renewed and runs until its end date. Nothing is stopped. Its detail panel says what gives access back.
 - **The usage figures** are what the platform publishes on each reservation, at most every 5 minutes; the portal queries no monitoring system. The Usage header sorts the table by the peak over the reserved size (again to reverse); reservations without the figure come last. The table can also be sorted by GPU use, last activity, usage state (Active, Idle with the longest first, Release at with the soonest first, Unknown) or suggested size with the `sort` parameter of the page's address (`use`, `activity`, `state`, `suggested`; a leading `-` reverses).
 

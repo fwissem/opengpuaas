@@ -2,6 +2,13 @@
 
 All notable changes to OpenGPUaaS. Versions follow the OLM bundle version in `hack/bundlegen/release.yaml`.
 
+## 0.3.0 (unreleased)
+
+Version 0.3 is for fresh install only.
+
+- Billing now pauses by default when a held card becomes unhealthy and resumes on recovery. A reservation keeps its end date during a pause. Timed durations and level limits now count from the first GPU hold by default. A request still waiting expires at creation plus its duration. Existing holds keep their end dates.
+- To set the initial billing pause to Off and count waiting time, set `spec.billing.pauseWhileCardUnhealthy: false` and `spec.reservations.durationFrom: Creation`. For a manifest install, set `billingPauseWhileCardUnhealthy: "false"` and `reservationDurationFrom: Creation` in the policy parameters.
+
 ## 0.2.1 (unreleased)
 
 Fixes and documentation after the full test of v0.2.0 on 14 Dec 2026. Upgrade from 0.2.0 is the image only: no manifest, CRD, RBAC or policy changes.

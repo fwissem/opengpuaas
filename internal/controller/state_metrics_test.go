@@ -659,7 +659,7 @@ func TestTimeToReservedObservedOnce(t *testing.T) {
 	}
 	waitForAssignment(t, ga, "renewed", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.ObservedGeneration == g.Generation && g.Status.ExpiresAt != nil &&
-			g.Status.ExpiresAt.Time.Equal(reserved.CreationTimestamp.Add(2*time.Hour))
+			g.Status.ExpiresAt.Time.Equal(heldDurationAnchor(t, reserved).Add(2*time.Hour))
 	})
 
 	// A restarted controller: a reconciler with nothing in memory.
