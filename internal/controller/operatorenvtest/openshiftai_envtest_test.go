@@ -14,9 +14,11 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/operator"
 )
 
@@ -43,12 +45,14 @@ func optionObjects(t *testing.T) []string {
 		}
 	}
 	look("MutatingWebhookConfiguration", &admissionregistrationv1.MutatingWebhookConfiguration{}, client.ObjectKey{Name: name})
-	for _, p := range []string{"openshift-ai-workbenches", "openshift-ai-model-servers", "openshift-ai-llm-services"} {
+	for _, p := range []string{"openshift-ai-workbenches", "openshift-ai-model-servers", "openshift-ai-llm-services", "controller-restrictions-profiles"} {
 		look("ValidatingAdmissionPolicy", &admissionregistrationv1.ValidatingAdmissionPolicy{}, client.ObjectKey{Name: p})
 		look("ValidatingAdmissionPolicyBinding", &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}, client.ObjectKey{Name: p})
 	}
-	look("ClusterRole", &rbacv1.ClusterRole{}, client.ObjectKey{Name: name})
-	look("ClusterRoleBinding", &rbacv1.ClusterRoleBinding{}, client.ObjectKey{Name: name})
+	for _, r := range []string{name, "opengpuaas-controller-openshift-ai"} {
+		look("ClusterRole", &rbacv1.ClusterRole{}, client.ObjectKey{Name: r})
+		look("ClusterRoleBinding", &rbacv1.ClusterRoleBinding{}, client.ObjectKey{Name: r})
+	}
 	in := func(n string) client.ObjectKey { return client.ObjectKey{Namespace: appNS, Name: n} }
 	look("ServiceAccount", &corev1.ServiceAccount{}, in(name))
 	look("Service", &corev1.Service{}, in(name))
@@ -69,6 +73,9 @@ func installOption(t *testing.T) {
 	}
 	if exists(t, &admissionregistrationv1.MutatingWebhookConfiguration{}, client.ObjectKey{Name: operator.OpenShiftAIName}) {
 		t.Fatal("the webhook was written before the helper runs")
+	}
+	if params(t)["openShiftAIProfiles"] != "false" {
+		t.Fatal("the hardware profiles are switched on before the helper runs")
 	}
 	var d appsv1.Deployment
 	if err := admin.Get(ctx, client.ObjectKey{Namespace: appNS, Name: operator.OpenShiftAIName}, &d); err != nil {
@@ -95,6 +102,10 @@ func installOption(t *testing.T) {
 	reconcile(t)
 	if c := condition(t, operator.ConditionFor(operator.PartOpenShiftAI)); c == nil || c.Status != metav1.ConditionTrue {
 		t.Fatalf("OpenShiftAIReady %+v", c)
+	}
+	reconcile(t) // the application is applied again: the switch stays
+	if params(t)["openShiftAIProfiles"] != "true" {
+		t.Fatal("the hardware profiles are not switched on, or a pass switched them off again")
 	}
 	if err := admin.Get(ctx, client.ObjectKey{Name: operator.OpenShiftAIName}, &live); err != nil {
 		t.Fatal(err)
@@ -168,8 +179,8 @@ func testOpenShiftAI(t *testing.T) {
 	}
 
 	installOption(t)
-	if got := optionObjects(t); len(got) != 15 {
-		t.Errorf("%d objects of the option, want 15: %v", len(got), got)
+	if got := optionObjects(t); len(got) != 19 {
+		t.Errorf("%d objects of the option, want 19: %v", len(got), got)
 	}
 	ready("with the option on")
 
@@ -209,7 +220,46 @@ func testOpenShiftAI(t *testing.T) {
 		return admin.Create(ctx, again)
 	})
 
+	// Off with a reservation whose profile is still offered (no controller
+	// runs here): everything stays until its status no longer names it.
+	installOption(t)
+	tenant := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ai-profiles",
+		Labels: map[string]string{operator.DefaultTeamLabel: "ai-profiles", operator.DefaultLevelLabel: "default"}}}
+	if err := admin.Create(ctx, tenant); err != nil {
+		t.Fatal(err)
+	}
+	size := resource.MustParse("10Gi")
+	offered := &v1alpha1.GPUReservation{
+		ObjectMeta: metav1.ObjectMeta{Namespace: tenant.Name, Name: "a1"},
+		Spec:       v1alpha1.GPUReservationSpec{Pool: poolA, Memory: &size, Duration: &metav1.Duration{Duration: time.Hour}, OpenShiftAI: true},
+	}
+	if err := admin.Create(ctx, offered); err != nil {
+		t.Fatal(err)
+	}
+	names := func(profile string) {
+		t.Helper()
+		offered.Status.OpenShiftAIProfile = profile
+		if err := admin.Status().Update(ctx, offered); err != nil {
+			t.Fatal(err)
+		}
+	}
+	names("gpur-a1")
 	setOption(t, false)
+	for range 2 {
+		reconcile(t)
+		if c := condition(t, operator.ConditionFor(operator.PartOpenShiftAI)); c == nil || c.Reason != operator.ReasonDisablingProfiles {
+			t.Errorf("OpenShiftAIReady %+v, want it to wait for the profile", c)
+		}
+		if got := optionObjects(t); len(got) != 19 || params(t)["openShiftAIProfiles"] != "false" {
+			t.Errorf("%d objects of the option, want all 19; switch %q", len(got), params(t)["openShiftAIProfiles"])
+		}
+	}
+	ready("while the profiles are disabled")
+	names("")
+	if err := admin.Delete(ctx, offered); err != nil {
+		t.Fatal(err)
+	}
+	reconcile(t)
 	if got := optionObjects(t); len(got) > 0 || condition(t, operator.ConditionFor(operator.PartOpenShiftAI)) != nil {
 		t.Errorf("left once the option is off: %v", got)
 	}
