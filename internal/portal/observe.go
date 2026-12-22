@@ -348,6 +348,9 @@ type fleet struct {
 	outside []outsideNode
 	// notes say what is missing from the figures, or what they do not mean.
 	notes []fleetNote
+	// limitNote says how many cards get no usage history, "" when all do. It is
+	// about figures of cards: the pools over time count every card.
+	limitNote string
 	// off tells that nothing on the cluster is measured.
 	off    bool
 	titles poolTitler
@@ -415,8 +418,12 @@ func (s *Server) readFleet(ctx context.Context, inv *InventoryView) *fleet {
 		}
 	}
 	if n := measurable - controller.MaxCardHistories; n > 0 && !f.off && s.cfg.PolicyParams.Namespace != "" {
-		f.note("", "This cluster has "+plural(measurable, "card")+". The controller keeps the usage history of "+strconv.Itoa(controller.MaxCardHistories)+
-			" at most, so the figures and the errors of the other "+strconv.Itoa(n)+" are not known.")
+		others := "the other one gets"
+		if n > 1 {
+			others = "the other " + strconv.Itoa(n) + " get"
+		}
+		f.limitNote = "The pools have " + plural(measurable, "card") + ". The controller keeps the usage history of " +
+			strconv.Itoa(controller.MaxCardHistories) + " at most: " + others + " no new figures or errors."
 	}
 	if n := lostHolders(inv, shown, found); n > 0 {
 		f.note("", "In the whole cluster, "+plural(n, "reservation")+" "+map[bool]string{true: "holds", false: "hold"}[n == 1]+
@@ -706,6 +713,9 @@ func (s *Server) observed(w http.ResponseWriter, r *http.Request, action string)
 	p := &observePage{Read: agoText(s.now(), f.at), Drawn: s.now(), Form: observeForm{Action: action}}
 	p.Form.observeFilter, p.Form.Problem = s.readObserveFilter(r.URL.Query(), f.pools)
 	p.Notes = f.notesOf(p.Form.Pool)
+	if f.limitNote != "" && action != routeObserveTime {
+		p.Notes = append(p.Notes, f.limitNote)
+	}
 	titles := map[string]string{}
 	for i := range f.cards {
 		c := &f.cards[i]

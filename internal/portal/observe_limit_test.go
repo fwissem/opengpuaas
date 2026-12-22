@@ -3,12 +3,14 @@ package portal
 import (
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/controller"
@@ -36,7 +38,7 @@ func pastLimitServer(t *testing.T) (s testServer, path string) {
 }
 
 const (
-	limitNote = "This cluster has 515 cards. The controller keeps the usage history of 512 at most, so the figures and the errors of the other 3 are not known."
+	limitNote = "The pools have 515 cards. The controller keeps the usage history of 512 at most: the other 3 get no new figures or errors."
 	limitWhy  = "past the 512 cards that have a usage history"
 )
 
@@ -55,6 +57,20 @@ func TestObserveSaysTheCardLimit(t *testing.T) {
 		if n := strings.Count(s.do(http.MethodGet, p, "root").Body.String(), "keeps the usage history of 512 at most"); n != 1 {
 			t.Errorf("%s says it %d times, want once", p, n)
 		}
+	}
+	// The figures of the pools over time count every card, whatever the filter.
+	for _, q := range []string{"", "?pool=pool-a", "?node=node-000", "?model=SIM-A-80GB"} {
+		if strings.Contains(observe(t, s, "/admin/observe/time"+q), "usage history of 512") {
+			t.Errorf("Over time%s speaks of the limit", q)
+		}
+	}
+	one := manyCards(t, controller.MaxCardHistories+1)
+	containsAll(t, "one card too many", observe(t, one, "/admin/observe"),
+		"The pools have 513 cards. The controller keeps the usage history of 512 at most: the other one gets no new figures or errors.")
+	// Without a namespace the portal reads no history at all, and says that.
+	one.srv.cfg.PolicyParams = types.NamespacedName{}
+	if strings.Contains(observe(t, one, "/admin/observe"), "usage history of 512") {
+		t.Error("the page speaks of the limit where the portal reads no history")
 	}
 	within := manyCards(t, controller.MaxCardHistories)
 	for _, p := range []string{"/admin/observe", problemsPath} {
@@ -152,4 +168,45 @@ func TestObserveProblemsPastTheLimit(t *testing.T) {
 		}
 	}
 	containsAll(t, "the error", strings.Join(problemRows(observe(t, s, problemsPath+"?node="+node)), "\n"), "Xid 79")
+
+	// So does one with memory errors alone, and one whose readings all stopped
+	// a while ago: one row for each error, and none for the missing figures.
+	h.XidCode = repeat(len(h.XidCode), v1alpha1.NoReading)
+	rows := problemRows(observe(t, s, problemsPath+"?node="+node))
+	if len(rows) != 1 || !strings.Contains(rows[0], "8 errors") {
+		t.Errorf("memory errors alone: %q, want their row alone", rows)
+	}
+	putFigures(t, s, "pool-a", lost, 50*time.Minute, 1024, 1, 1, 1)
+	putErrors(t, s, "pool-a", lost, 8, 79)
+	rows = problemRows(observe(t, s, problemsPath+"?node="+node))
+	if all := strings.Join(rows, "\n"); len(rows) != 2 || !strings.Contains(all, "8 errors") || !strings.Contains(all, "Xid 79") {
+		t.Errorf("errors read 50 min ago: %q, want the two errors alone", rows)
+	}
+	// Its history no longer moves, so the 24 hours of the row are counted from now.
+	putFigures(t, s, "pool-a", lost, 23*time.Hour+30*time.Minute, 1024, 1, 1, 1)
+	putErrors(t, s, "pool-a", lost, 12, 0)
+	rows = problemRows(observe(t, s, problemsPath+"?node="+node))
+	if len(rows) != 1 || !regexp.MustCompile(`\b[5-7] errors`).MatchString(rows[0]) {
+		t.Errorf("12 errors, half of them older than 24 hours: %q, want the others alone", rows)
+	}
+}
+
+// TestCardLimitCountsAsTheController: a card without a device has no history
+// and takes no place among those that do (historyWriter.sample).
+func TestCardLimitCountsAsTheController(t *testing.T) {
+	t.Parallel()
+	s := manyCards(t, controller.MaxCardHistories+1)
+	cards := poolCards(t, s, "pool-a")
+	last := len(cards) - 1
+	inv, err := s.srv.inventory.View(t.Context(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := s.srv.readFleet(t.Context(), inv); !f.cards[last].pastLimit || f.cards[last-1].pastLimit {
+		t.Fatal("the last card, and it alone, is past the limit")
+	}
+	inv.Pools[0].Cards[0].card.Members = nil
+	if f := s.srv.readFleet(t.Context(), inv); f.cards[0].pastLimit || f.cards[last].pastLimit {
+		t.Error("a card without a device took a place")
+	}
 }

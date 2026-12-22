@@ -111,12 +111,6 @@ func (s *Server) problems(ctx context.Context, f *fleet, cards []fleetCard, filt
 	wg.Wait()
 	in.NodesUnread = notes[len(sources)] != ""
 	p.PastLimit = slices.ContainsFunc(cards, func(c fleetCard) bool { return c.pastLimit })
-	for i := range f.cards {
-		c := &f.cards[i]
-		if fig, ok := in.Figures[c.card.ID]; ok && c.pastLimit && in.Now.Sub(fig.LastReading) > figuresStale && in.Now.Sub(fig.XidSeen) > figuresStale {
-			delete(in.Figures, c.card.ID) // not read, as far as the list goes: no fault of the exporter
-		}
-	}
 	for _, e := range events {
 		in.Events = append(in.Events, e...)
 	}
@@ -180,8 +174,15 @@ func (s *Server) cardFigures(ctx context.Context, cards []fleetCard) (figures ma
 	s.eachCardHistory(ctx, cards, func(i int, spec *v1alpha1.GPUUsageHistorySpec, err error) {
 		var fig cardFigures
 		if spec != nil && spec.Fine != nil {
-			fig = cardFiguresOf(spec.Fine, spec.Fine.XidCode, spec.Fine.ECCUncorrected)
+			// A history that is no longer written keeps its slots: only the
+			// memory errors of the last 24 hours count.
+			ecc, step := spec.Fine.ECCUncorrected, time.Duration(spec.Fine.StepSeconds)*time.Second
+			for len(ecc) > 0 && s.now().Sub(slotTime(0, len(ecc), spec.Fine.End.Time, step)) > 24*time.Hour+step {
+				ecc = ecc[1:]
+			}
+			fig = cardFiguresOf(spec.Fine, spec.Fine.XidCode, ecc)
 		}
+		fig.PastLimit = cards[i].pastLimit
 		mu.Lock()
 		defer mu.Unlock()
 		if err != nil {
