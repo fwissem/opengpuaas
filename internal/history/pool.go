@@ -143,7 +143,8 @@ func PutHourly(h **v1alpha1.PoolHourly, step time.Duration, slot time.Time, v [5
 	if (*h).Unmeasured == nil {
 		(*h).Unmeasured = &v1alpha1.PoolUnmeasured{MemoryMiB: []int32{}}
 	}
-	return unmeasuredRing((*h).Unmeasured).put(step, v1alpha1.PoolHistoryHours, slot, v[4:]) || changed
+	// A clone: gosec takes the length of v[4:] for that of every put (G602).
+	return unmeasuredRing((*h).Unmeasured).put(step, v1alpha1.PoolHistoryHours, slot, slices.Clone(v[4:])) || changed
 }
 
 func unmeasuredRing(u *v1alpha1.PoolUnmeasured) ring {
