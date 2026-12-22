@@ -703,6 +703,8 @@ func TestReadDoesNotGrowWithTheNamespace(t *testing.T) {
 		if err := kube.Create(ctx, r); err != nil {
 			t.Fatal(err)
 		}
+		// The scripts' removal waits for every reservation that names a profile.
+		t.Cleanup(func() { _ = kube.Delete(context.Background(), r) })
 		r.Status.ClaimName, r.Status.Phase = "gpur-"+r.Name, v1alpha1.PhaseReserved
 		r.Status.OpenShiftAIProfile = r.Status.ClaimName
 		meta.SetStatusCondition(&r.Status.Conditions, metav1.Condition{
