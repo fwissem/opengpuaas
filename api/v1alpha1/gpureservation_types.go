@@ -685,7 +685,7 @@ type GPUReservationStatus struct {
 	// PendingCloses are the holds that ended (condition Reserved turned from
 	// True) and that the billing record may not show yet. Each is added in
 	// the status write that ends its hold and dropped once the record shows
-	// it. The record writes them in start order when its store answers, so
+	// it. The record writes them in the order held when its store answers, so
 	// every hold of a store outage is billed and the time between two holds
 	// is not (decision 86). At most 16 (MaxPendingCloses): a later end is not
 	// kept, and a BillingHoldNotRecorded Warning (reason pending_full) says
@@ -699,11 +699,24 @@ type GPUReservationStatus struct {
 	// card turned unhealthy (condition CardHealthy False, billing setting
 	// billingPauseWhileCardUnhealthy, decision 85): its interval closed there
 	// (close reason CardUnhealthy) and the next opens when CardHealthy turns
-	// True. It belongs to the current hold only when after the last turn of
-	// condition Reserved to True; an earlier value is a past hold's. Absent
-	// while no hold paused.
+	// True. It belongs to the current or last hold, whatever its date says (the
+	// controller's clock can change during a hold): it goes when condition
+	// Reserved turns True. Absent while that hold never paused.
 	// +optional
 	BillingPausedAt *metav1.Time `json:"billingPausedAt,omitempty"`
+
+	// ClaimCreated is when the claim of the current or last hold was created,
+	// by the API server's clock: the hold started after it, whatever the
+	// controller's clock says (decision 103).
+	// +optional
+	ClaimCreated *metav1.Time `json:"claimCreated,omitempty"`
+
+	// HeldFrom is the earliest the billed hold can have begun (the turn of
+	// condition Reserved to True, or the card's recovery after a pause), by
+	// the API server's clock. It is set only when the controller's clock was
+	// more than a minute behind at that turn, which is then dated too early.
+	// +optional
+	HeldFrom *metav1.Time `json:"heldFrom,omitempty"`
 
 	// Consumers lists the pods currently using the claim.
 	// +optional
@@ -756,6 +769,17 @@ type PendingClose struct {
 	// Released, AllocationLost or CardUnhealthy.
 	// +kubebuilder:validation:MaxLength=64
 	Reason string `json:"reason"`
+	// ClaimCreated is the creation of the hold's claim (status.claimCreated),
+	// and HeldFrom the earliest the hold can have begun (status.heldFrom).
+	// +optional
+	ClaimCreated *metav1.Time `json:"claimCreated,omitempty"`
+	// +optional
+	HeldFrom *metav1.Time `json:"heldFrom,omitempty"`
+	// StoredAt is a time of the API server's clock at which the end was
+	// stored: the hold was over by then. It is set only while the billing
+	// record cannot be written.
+	// +optional
+	StoredAt *metav1.Time `json:"storedAt,omitempty"`
 }
 
 // GPUReservationWaiting is a place in a waiting list: Position 1 is the next
