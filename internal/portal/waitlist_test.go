@@ -10,6 +10,7 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/pools"
@@ -118,6 +119,31 @@ func TestWaitingSentenceOfEachSize(t *testing.T) {
 		if got := strings.ReplaceAll(statusText(&v, false), nb, " "); got != want+" Your reservation is waiting." {
 			t.Errorf("%+v: %q, want %q", v.Memory, got, want)
 		}
+	}
+}
+
+// TestLifetimeThatWaitsAgainNamesNoDates (review of PR 300): an active
+// Lifetime that lost its GPU has no dates and no reserved time to run: its
+// card says neither, for a full pool or one with no GPU online.
+func TestLifetimeThatWaitsAgainNamesNoDates(t *testing.T) {
+	t.Parallel()
+	for reason, want := range map[string]string{
+		v1alpha1.ReasonNoCapacity:        "No 20 GB slice is free. Your reservation is waiting.",
+		v1alpha1.ReasonNoDevicePublished: "is available now. Your reservation is waiting.",
+	} {
+		t.Run(reason, func(t *testing.T) {
+			t.Parallel()
+			s := newTestServer(t)
+			ga := lifetimeRequest(s, "lost", &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: "admin"}, v1alpha1.ReasonLifetimeActive)
+			ga.Status.Phase, ga.Status.Device, ga.Status.Consumers = v1alpha1.PhasePending, "", nil
+			ga.Status.ReservedAt = ptr.To(metav1.NewTime(s.clk.Now().Add(-time.Hour)))
+			ga.Status.Conditions[0].Status, ga.Status.Conditions[0].Reason = metav1.ConditionFalse, reason
+			s.kube.put(ga)
+			text := textOf(assignmentOf(t, namespacesBody(t, s), "team-b", "lost"))
+			if !strings.Contains(text, want) || strings.Contains(text, "your dates") || strings.Contains(text, "reserved time") {
+				t.Errorf("want %q, no dates and no reserved time:\n%s", want, text)
+			}
+		})
 	}
 }
 

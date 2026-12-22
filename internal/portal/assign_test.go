@@ -1633,6 +1633,7 @@ func TestExpiredWithoutDeviceNamesNoPods(t *testing.T) {
 // reservation says that an administrator can add days only when his renewal
 // would be accepted. The same limits bind him: a namespace moved to another
 // team, a pool switched off, a team over its limit, the maximum duration.
+// Whoever reads the card, the user who may only read too, sees the cause.
 func TestEndedReservationPromisesOnlyWhatIsAccepted(t *testing.T) {
 	t.Parallel()
 	condition := func(kind, reason string) func(*v1alpha1.GPUReservation) {
@@ -1640,20 +1641,31 @@ func TestEndedReservationPromisesOnlyWhatIsAccepted(t *testing.T) {
 			g.Status.Conditions = append(g.Status.Conditions, metav1.Condition{Type: kind, Status: metav1.ConditionFalse, Reason: reason})
 		}
 	}
+	lasted := func(d time.Duration, endedBefore time.Duration) func(*v1alpha1.GPUReservation) {
+		return func(g *v1alpha1.GPUReservation) {
+			g.Status.ExpiresAt = ptr.To(metav1.NewTime(g.Status.ExpiresAt.Add(-endedBefore)))
+			g.CreationTimestamp = metav1.NewTime(g.Status.ExpiresAt.Add(-d))
+			g.Spec.Duration.Duration = d
+		}
+	}
 	for _, tt := range []struct {
 		name, ns string
 		change   func(*v1alpha1.GPUReservation)
-		promise  bool
+		cause    string // "": an administrator can add days
 	}{
-		{"read only for the user", "team-c", func(*v1alpha1.GPUReservation) {}, true},
-		{"moved to another team", "team-b", condition(v1alpha1.ConditionTeamAccess, v1alpha1.ReasonTeamChanged), false},
-		{"pool switched off", "team-b", condition(v1alpha1.ConditionPoolAccess, v1alpha1.ReasonSwitchedOff), false},
-		{"team over its limit", "team-b", condition(v1alpha1.ConditionWithinQuota, v1alpha1.ReasonOverQuota), false},
-		{"pool switched off, read only", "team-c", condition(v1alpha1.ConditionPoolAccess, v1alpha1.ReasonSwitchedOff), false},
-		{"at the maximum", "team-b", func(g *v1alpha1.GPUReservation) {
-			g.CreationTimestamp = metav1.NewTime(g.Status.ExpiresAt.Add(-30 * day))
-			g.Spec.Duration.Duration = 30 * day
-		}, false},
+		{"read only for the user", "team-c", func(*v1alpha1.GPUReservation) {}, ""},
+		{"moved to another team", "team-b", condition(v1alpha1.ConditionTeamAccess, v1alpha1.ReasonTeamChanged), "GPU access withdrawn"},
+		{"pool switched off", "team-b", condition(v1alpha1.ConditionPoolAccess, v1alpha1.ReasonSwitchedOff), "The pool is switched off for your team."},
+		{"team over its limit", "team-b", condition(v1alpha1.ConditionWithinQuota, v1alpha1.ReasonOverQuota), "Your team is over its limit in this pool."},
+		{"pool switched off, read only", "team-c", condition(v1alpha1.ConditionPoolAccess, v1alpha1.ReasonSwitchedOff), "The pool is switched off for your team."},
+		// The level default allows 7 days.
+		{"at the maximum", "team-b", lasted(7*day, 0), "At the maximum: 7 days."},
+		{"at the maximum, read only", "team-c", lasted(7*day, 0), "At the maximum: 7 days."},
+		{"above a lowered maximum, read only", "team-c", lasted(8*day, 0), "Your level's maximum was lowered."},
+		{"ended too long ago", "team-b", lasted(5*day, 2*day), "The maximum of 7 days is over."},
+		// 10 hours of the 7 days are left: no whole day fits.
+		{"hours of the maximum left", "team-b", lasted(5*day+2*time.Hour, 36*time.Hour), "Less than a day left to add (maximum 7 days)."},
+		{"ended too long ago, read only", "team-c", lasted(5*day, 2*day), "The maximum of 7 days is over."},
 	} {
 		for _, device := range []string{"card-0-part-1", ""} { // two sentences: with a GPU held, and without
 			t.Run(tt.name+", device "+strconv.Quote(device), func(t *testing.T) {
@@ -1670,8 +1682,11 @@ func TestEndedReservationPromisesOnlyWhatIsAccepted(t *testing.T) {
 				if !strings.Contains(text, "Your reservation has ended.") || strings.Contains(text, "unless you add days") || strings.Contains(text, "Add days to extend") {
 					t.Fatalf("not the case meant:\n%s", text)
 				}
-				if got := strings.Contains(text, "an administrator adds days") || strings.Contains(text, "An administrator can add days"); got != tt.promise {
-					t.Errorf("promises days from an administrator: %v, want %v:\n%s", got, tt.promise, text)
+				if got := strings.Contains(text, "an administrator adds days") || strings.Contains(text, "An administrator can add days"); got != (tt.cause == "") {
+					t.Errorf("promises days from an administrator: %v, want %v:\n%s", got, tt.cause == "", text)
+				}
+				if !strings.Contains(text, tt.cause) {
+					t.Errorf("the card does not say why no days can be added, %q:\n%s", tt.cause, text)
 				}
 				if strings.Contains(block, "</time> .") || strings.Contains(block, "ends .") {
 					t.Errorf("a space before a full stop:\n%s", text)

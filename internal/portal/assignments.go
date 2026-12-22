@@ -243,8 +243,8 @@ type AssignmentView struct {
 	Placed     bool   `json:"-"`
 	Placing    bool   `json:"-"`
 	InFlight   bool   `json:"-"`
-	// ExtendAtMax says why Extend is not offered: the duration is at the
-	// level's maximum.
+	// ExtendAtMax says why no days can be added: the duration is at the
+	// level's maximum, or even that maximum is over.
 	ExtendAtMax string `json:"-"`
 	// MaintenanceHold is the sentence of a card in maintenance, one of Holds.
 	MaintenanceHold string `json:"-"`
@@ -541,9 +541,13 @@ func extendAtMax(current, maximum time.Duration) string {
 	case current >= maximum:
 		return "At the maximum: " + daysText(maximum) + "."
 	case (maximum-current)/day < 1:
-		return "Less than a day left to add (maximum " + daysText(maximum) + ")."
+		return lessThanADayText(maximum)
 	}
 	return ""
+}
+
+func lessThanADayText(maximum time.Duration) string {
+	return "Less than a day left to add (maximum " + daysText(maximum) + ")."
 }
 
 // daysTyped matches a duration typed in days, as the forms propose it.
@@ -765,8 +769,14 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, timed
 		// The days still addable, in days (decision 42).
 		v.ExtendBound = fmt.Sprintf("Up to %d more %s", v.ExtendMax, dayWord(v.ExtendMax))
 		v.ExtendTotal = daysText(timed.Maximum) + " maximum in total"
-		if writable {
-			v.ExtendAtMax = extendAtMax(current, timed.Maximum)
+		v.ExtendAtMax = extendAtMax(current, timed.Maximum)
+		need := daysToReach(anchor.Add(current), now)
+		switch {
+		case v.ExtendAtMax != "" || need <= v.ExtendMax:
+		case anchor.Add(timed.Maximum).After(now):
+			v.ExtendAtMax = lessThanADayText(timed.Maximum)
+		default:
+			v.ExtendAtMax = "The maximum of " + daysText(timed.Maximum) + " is over."
 		}
 		// The card's maintenance date, when it comes first: the controller
 		// ends any renewal there.
@@ -776,7 +786,6 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, timed
 				v.ExtendBound = fmt.Sprintf("Up to %d more %s (maintenance %s)", v.ExtendMax, dayWord(v.ExtendMax), v.MaintenanceFrom)
 			}
 		}
-		need := daysToReach(anchor.Add(current), now)
 		v.ExtendMin, v.ExtendDefault = max(need, 1), 1
 		if need > 0 {
 			v.ExtendDefault = min(need+max(int(timed.Default/day), 1), v.ExtendMax)
@@ -1055,7 +1064,11 @@ func statusText(v *AssignmentView, releasing bool) string {
 		// slices of other sizes: never "the pool is full".
 		// Nor "in use": a free slice can be on a card in maintenance or
 		// unhealthy, be held back for whole cards, or fit shorter dates.
-		s := "No slice is free for your dates. Your reservation is waiting."
+		dates := " for your dates"
+		if v.Lifetime {
+			dates = "" // it lost its GPU and has no end date
+		}
+		s := "No slice is free" + dates + ". Your reservation is waiting."
 		switch {
 		case strings.HasPrefix(v.Message, fmt.Sprintf(pools.NoDeviceNowMessage, v.Pool)):
 			// Its GPU node down or its cards re-cut (decision 57): other
@@ -1071,11 +1084,11 @@ func statusText(v *AssignmentView, releasing bool) string {
 			}
 			s += "."
 		case v.Cards == 1:
-			s = "No whole card is free for your dates. Your reservation is waiting."
+			s = "No whole card is free" + dates + ". Your reservation is waiting."
 		case v.Cards > 1:
-			s = fmt.Sprintf("No node has %d whole cards free for your dates. Your reservation is waiting.", v.Cards)
+			s = fmt.Sprintf("No node has %d whole cards free%s. Your reservation is waiting.", v.Cards, dates)
 		case v.Memory != "":
-			s = "No " + gbOf(v.Memory) + " slice is free for your dates. Your reservation is waiting."
+			s = "No " + gbOf(v.Memory) + " slice is free" + dates + ". Your reservation is waiting."
 		}
 		return s
 	case v.Reason == v1alpha1.ReasonNoDevicePublished:
@@ -1138,10 +1151,10 @@ func (v *AssignmentView) setDurationFrom(from string) {
 
 // WaitingTime says, after the note of a reservation that waits for room,
 // whether its time runs meanwhile, as the setting reservationDurationFrom
-// has it (F9 wording Q3); "" for any other reservation, or while the setting
-// is not known.
+// has it (F9 wording Q3); "" for any other reservation, an active Lifetime
+// (it has no reserved time), or while the setting is not known.
 func (v *AssignmentView) WaitingTime() string {
-	if v.Reason != v1alpha1.ReasonNoCapacity && v.Reason != v1alpha1.ReasonNoDevicePublished || v.Freeing || v.Deleting {
+	if v.Reason != v1alpha1.ReasonNoCapacity && v.Reason != v1alpha1.ReasonNoDevicePublished || v.Freeing || v.Deleting || v.Lifetime {
 		return ""
 	}
 	if v.everHeld {
