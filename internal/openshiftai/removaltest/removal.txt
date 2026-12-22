@@ -4,8 +4,9 @@
 # neither can answer otherwise. An object of the option that no "single" names,
 # or a pair of kinds that no "pair" names, fails the operator's test.
 #
-# "single" is one object in each state, for every object of these kinds; "pair"
-# is two objects, the first by row, the second by column. The other objects of
+# "single" is one object in each state, for every object of these kinds, or for
+# the one it names, which its kind's section then leaves out; "pair" is two
+# objects, the first by row, the second by column. The other objects of
 # the option are as they were installed, ours for this namespace.
 #
 # A state is WHO[:TARGET[+TARGET]][>BOUND]
@@ -80,6 +81,25 @@ single ValidatingAdmissionPolicyBinding
 single ValidatingAdmissionPolicy ClusterRole ServiceAccount Service Deployment NetworkPolicy ServiceMonitor
   ours                               0
   theirs                             1
+
+# The fence of the controller's right on the hardware profiles: the removal
+# closes it before it looks for profiles. One that is not ours cannot be closed,
+# so while the right is ours nothing goes.
+single ValidatingAdmissionPolicyBinding/controller-restrictions-profiles
+  ours                               0
+  theirs                             !1
+  ours>unrelated                     !1
+  theirs>unrelated                   !1
+
+single ValidatingAdmissionPolicy/controller-restrictions-profiles
+  ours                               0
+  theirs                             !1
+
+pair ClusterRoleBinding/opengpuaas-controller-openshift-ai ValidatingAdmissionPolicy/controller-restrictions-profiles
+                         ours  theirs
+  ours:here              0     !2
+  theirs:here            !1    !1+2
+  theirs:else>unrelated  1     12
 
 pair MutatingWebhookConfiguration/opengpuaas-openshift-ai ClusterRoleBinding/opengpuaas-openshift-ai
                     ours:here  theirs:here  ours:else  theirs:else  ours:here+else  theirs:here+else  ours:?  theirs:?  ours:here>unrelated  theirs:else>unrelated
@@ -270,3 +290,55 @@ pair Service/opengpuaas-openshift-ai Deployment/opengpuaas-openshift-ai
           ours  theirs
   ours    0     2
   theirs  1     12
+
+# "install" is the other way round: what an install of the option does with a
+# binding that is there already, the first object by row, when the role or the
+# policy, the second object, is there or missing. Everything else is as
+# installed. A binding whose role or policy is missing does nothing, until the
+# install writes that again.
+#   go      it installs
+#   repair  the operator installs, and writes the binding over; the script
+#           refuses
+#   refuse  nothing is installed, and the binding is named
+
+install ClusterRoleBinding/opengpuaas-openshift-ai ClusterRole/opengpuaas-openshift-ai
+                    there   missing
+  ours:here         go      go
+  ours:here+here    go      go
+  ours:else         repair  refuse
+  ours:here+else    repair  refuse
+  ours:?            repair  refuse
+  ours:here+?       repair  refuse
+  theirs:here       refuse  refuse
+  theirs:else       refuse  refuse
+  theirs:here+else  refuse  refuse
+  theirs:?          refuse  refuse
+
+install ClusterRoleBinding/opengpuaas-controller-openshift-ai ClusterRole/opengpuaas-controller-openshift-ai
+                    there   missing
+  ours:here         go      go
+  ours:here+else    repair  refuse
+  ours:?            repair  refuse
+  theirs:here       refuse  refuse
+
+install ValidatingAdmissionPolicyBinding/controller-restrictions-profiles ValidatingAdmissionPolicy/controller-restrictions-profiles
+                    there   missing
+  ours              go      go
+  ours>unrelated    repair  repair
+  theirs            refuse  refuse
+
+install ValidatingAdmissionPolicyBinding/openshift-ai-workbenches ValidatingAdmissionPolicy/openshift-ai-workbenches
+                                     there   missing
+  ours                               go      go
+  ours>unrelated                     repair  repair
+  ours>openshift-ai-model-servers    repair  repair
+  theirs                             refuse  refuse
+  theirs>openshift-ai-model-servers  refuse  refuse
+
+install ValidatingAdmissionPolicyBinding/openshift-ai-workbenches ValidatingAdmissionPolicy/openshift-ai-model-servers
+                                     there   missing
+  ours                               go      go
+  ours>unrelated                     repair  repair
+  ours>openshift-ai-model-servers    repair  refuse
+  theirs                             refuse  refuse
+  theirs>openshift-ai-model-servers  refuse  refuse

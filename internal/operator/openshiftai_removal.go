@@ -175,6 +175,45 @@ func (r *Reconciler) judgeOption(ctx context.Context, objs []*unstructured.Unstr
 	return out, nil
 }
 
+// revivedBindings says which live bindings of the option, by the rendered
+// objects objs, are not ours alone (judge) and bind one of objs that is
+// missing: an install that writes it gives them their effect back, until it
+// reaches the binding, or for good when it stops before. A binding cannot be
+// written first: the API server refuses one to a role that is not there.
+// While what it binds is there, the install writes such a binding over.
+func (r *Reconciler) revivedBindings(ctx context.Context, objs []*unstructured.Unstructured, namespace string) ([]string, error) {
+	live := map[string]*unstructured.Unstructured{} // nil: missing
+	for _, u := range objs {
+		if binds(u) == "" && u.GetKind() != "ClusterRole" && u.GetKind() != "ValidatingAdmissionPolicy" {
+			continue
+		}
+		l := &unstructured.Unstructured{}
+		l.SetGroupVersionKind(u.GroupVersionKind())
+		err := r.Kube.Get(ctx, client.ObjectKeyFromObject(u), l)
+		if apierrors.IsNotFound(err) {
+			l = nil
+		} else if err != nil {
+			return nil, fmt.Errorf("get %s %s: %w", u.GetKind(), u.GetName(), err)
+		}
+		live[u.GetKind()+"/"+u.GetName()] = l
+	}
+	var out []string
+	for _, u := range objs {
+		l := live[u.GetKind()+"/"+u.GetName()]
+		if l == nil {
+			continue
+		}
+		bound := binds(l)
+		if there, rendered := live[bound]; !rendered || there != nil {
+			continue
+		}
+		if v, why := judge(l, namespace); v != verdictRemove {
+			out = append(out, why+" ("+bound+", which it binds, is missing)")
+		}
+	}
+	return out, nil
+}
+
 // removeOpenShiftAI deletes the option's objects that are ours, in the order
 // of UninstallSteps: the webhook, the bindings, then the rest, so that at no
 // moment a policy asks for what no helper does. It deletes nothing, and says
