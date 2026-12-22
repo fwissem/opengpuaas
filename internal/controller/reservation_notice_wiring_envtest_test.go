@@ -152,6 +152,9 @@ func checkReservationNotice(t *testing.T, got notify.Event, ga *v1alpha1.GPURese
 // Actual signed TLS/retry is covered within notify, and live ConfigMap
 // changes between retry attempts by TestReservationNoticeRetryLiveOptOutEnvtest.
 func TestReservationWebhookWaitingAndLiveOptOut(t *testing.T) {
+	if os.Getenv("USE_EXISTING_CLUSTER") != "" || testCfg == nil {
+		t.Fatal("requires the local envtest API server")
+	}
 	const poolLabel = "Notice test pool"
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(notify.Collectors()...)
@@ -188,12 +191,20 @@ func TestReservationWebhookWaitingAndLiveOptOut(t *testing.T) {
 	})
 
 	ns1, ns2 := newNamespace(t, true), newNamespace(t, true)
+	// Creation timestamps can have the same second. Keep two distinct teams
+	// but arrange the namespace tie-break so the first waiter stays ahead.
+	if ns2 < ns1 {
+		ns1, ns2 = ns2, ns1
+	}
 	free := fillPoolB40(t, ns1)
 	first := createAssignment(t, ns1, "notice-served-first", time.Hour, onPool(testPoolB, "40Gi"))
 	t.Cleanup(func() { releaseAssignment(t, first) })
 	waitPlace(t, first, 1, 1)
 	second := createAssignment(t, ns2, "notice-served-retry", 72*time.Hour, onPool(testPoolB, "40Gi"))
 	t.Cleanup(func() { releaseAssignment(t, second) })
+	if !queueBefore(first, second) {
+		t.Fatal("test reservation creation and namespace order disagree")
+	}
 	waitPlace(t, second, 2, 2)
 
 	free()
