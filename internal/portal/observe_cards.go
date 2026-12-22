@@ -411,7 +411,8 @@ func (s *Server) sliceRows(ctx context.Context, r *cardRow, holders []*v1alpha1.
 
 // cardEvents are the newest events of the reservations holders, one bounded
 // list each in its namespace; capped tells that the cluster holds more. An
-// event of an earlier reservation of the same name is left out.
+// event of an earlier reservation of the same name, or of another namespace's,
+// is left out.
 func (s *Server) cardEvents(ctx context.Context, holders []*v1alpha1.GPUReservation) (out []eventView, capped bool, err error) {
 	// One list at a time, each made its newest few views before the next: an
 	// event's texts have no bound at the API, and eventViewOf cuts them.
@@ -424,7 +425,7 @@ func (s *Server) cardEvents(ctx context.Context, holders []*v1alpha1.GPUReservat
 		capped = capped || list.Continue != ""
 		for i := range list.Items {
 			e := &list.Items[i]
-			if e.InvolvedObject.Name != a.Name || (e.InvolvedObject.UID != "" && e.InvolvedObject.UID != a.UID) {
+			if e.InvolvedObject.Namespace != a.Namespace || e.InvolvedObject.Name != a.Name || (e.InvolvedObject.UID != "" && e.InvolvedObject.UID != a.UID) {
 				continue
 			}
 			if v, ok := eventViewOf(e, kindGPUReservation); ok {

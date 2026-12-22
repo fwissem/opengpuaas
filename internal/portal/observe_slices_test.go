@@ -122,6 +122,64 @@ func TestEventViewBounded(t *testing.T) {
 	}
 }
 
+// TestEventViewWhereItIsWritten: whoever may create events in a namespace may
+// write one that names an object of another, or a pool given that namespace:
+// an event is one of its object only where the controller writes it, the
+// object's namespace, the default one for a cluster-scoped object.
+func TestEventViewWhereItIsWritten(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name, kind, event, object string
+		want                      bool
+	}{
+		{"a reservation in its namespace", kindGPUReservation, "team-a", "team-a", true},
+		{"a reservation of another namespace", kindGPUReservation, "team-b", "team-a", false},
+		{"a reservation without a namespace", kindGPUReservation, "team-a", "", false},
+		{"a long namespace", kindGPUReservation, "team-a", strings.Repeat("a", 100<<10), false},
+		{"a pool in the default namespace", kindGPUPool, metav1.NamespaceDefault, "", true},
+		{"a pool in a team's namespace", kindGPUPool, "team-a", "", false},
+		{"a pool given a namespace", kindGPUPool, "team-a", "team-a", false},
+		{"a pool given the default namespace", kindGPUPool, metav1.NamespaceDefault, metav1.NamespaceDefault, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			e := assignmentEvent(tt.event, "x", "Reserved", "m", time.Unix(0, 0))
+			e.InvolvedObject.Kind, e.InvolvedObject.Namespace = tt.kind, tt.object
+			if _, ok := eventViewOf(&e, tt.kind); ok != tt.want {
+				t.Errorf("shown %v, want %v", ok, tt.want)
+			}
+		})
+	}
+}
+
+// TestForeignEventsAreNotShown: such an event is on neither page that shows
+// events, whatever source it claims.
+func TestForeignEventsAreNotShown(t *testing.T) {
+	t.Parallel()
+	s := observeServer(t)
+	now := s.clk.Now()
+	own := assignmentEvent("team-a", "train", "OwnReason", "m", now)
+	other := assignmentEvent("team-a", "train", "OtherObject", "m", now) // in team-a, of a reservation of team-c
+	other.InvolvedObject.Namespace = "team-c"
+	other.Source.Component = controller.ControllerName
+	other.InvolvedObject.UID = s.invr.assignments[0].UID
+	elsewhere := assignmentEvent("team-c", "train", "OtherPlace", "m", now) // in team-c, of the reservation of team-a
+	elsewhere.InvolvedObject.Namespace = "team-a"
+	elsewhere.Source.Component = controller.ControllerName
+	s.kube.events = append(s.kube.events, own, other, elsewhere)
+	for _, p := range []string{"/admin", cardPath(t, s, "pool-a", 0)} {
+		body := observe(t, s, p)
+		if !strings.Contains(body, "OwnReason") {
+			t.Errorf("%s lacks the event of its reservation", p)
+		}
+		for _, foreign := range []string{"OtherObject", "OtherPlace"} {
+			if strings.Contains(body, foreign) {
+				t.Errorf("%s shows %s", p, foreign)
+			}
+		}
+	}
+}
+
 // TestObserveLastChange: the last change never contradicts the health beside
 // it: a card that turned since the last slot changed since then, a history
 // that stopped claims nothing, and the hourly slots reach past the fine ones.
