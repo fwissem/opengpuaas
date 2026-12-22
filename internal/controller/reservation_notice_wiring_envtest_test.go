@@ -2,14 +2,6 @@ package controller
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
-	"encoding/pem"
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -32,7 +25,7 @@ import (
 // startReservationNoticeManager replaces the suite manager only for this
 // serial test. Supplying the real Secret directory to SetupWithManager makes
 // both the reservation queue and its worker come from the production wiring.
-func startReservationNoticeManager(t *testing.T, dir string) {
+func startReservationNoticeManager(t *testing.T, dir string) *reservationNoticeCapture {
 	t.Helper()
 	cfg := testReconciler.cfg
 	cfg.MaintenanceWebhookDir = dir
@@ -60,6 +53,14 @@ func startReservationNoticeManager(t *testing.T, dir string) {
 	if err := r.SetupWithManager(mgr); err != nil {
 		t.Fatal(err)
 	}
+	// Observe the producer boundary and forward to the actual worker from
+	// SetupWithManager. A missing connection must fail before any replacement.
+	worker, ok := r.reservationNotices.(*notify.Notifier)
+	if !ok || worker == nil {
+		t.Fatal("SetupWithManager did not wire the reservation notifier")
+	}
+	capture := &reservationNoticeCapture{worker: worker}
+	r.reservationNotices = capture
 	r.teamPublisher.noReservationQuota = true
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -70,132 +71,102 @@ func startReservationNoticeManager(t *testing.T, dir string) {
 	if !mgr.GetCache().WaitForCacheSync(syncCtx) {
 		t.Fatal("notice manager cache did not sync")
 	}
+	return capture
 }
 
-// reservationWebhookCall keeps only contract fields and whether the receiver
-// verified the signature. Never log the body or signing key.
-type reservationWebhookCall struct {
-	Version string `json:"version"`
-	ID      string `json:"id"`
-	Event   string `json:"event"`
-	Team    string `json:"team"`
-	Pool    string `json:"pool"`
-	When    string `json:"when"`
-	Count   int    `json:"count"`
-	valid   bool
+// reservationNoticeCapture records the actual controller-produced events
+// before forwarding them to the production notifier. It never logs causes.
+type reservationNoticeCapture struct {
+	mu     sync.Mutex
+	events []notify.Event
+	worker *notify.Notifier
 }
 
-type reservationWebhookReceiver struct {
-	mu          sync.Mutex
-	calls       []reservationWebhookCall
-	served      int
-	secondEnded bool
-	release     chan struct{}
-	once        sync.Once
+func (c *reservationNoticeCapture) Enqueue(e notify.Event) {
+	c.mu.Lock()
+	c.events = append(c.events, e)
+	c.mu.Unlock()
+	c.worker.Enqueue(e)
 }
 
-func (r *reservationWebhookReceiver) unblock() {
-	r.once.Do(func() { close(r.release) })
+func (c *reservationNoticeCapture) snapshot() []notify.Event {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.events)
 }
 
-func (r *reservationWebhookReceiver) snapshot() ([]reservationWebhookCall, bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return slices.Clone(r.calls), r.secondEnded
-}
-
-func (r *reservationWebhookReceiver) handler(key string) http.HandlerFunc {
-	return func(w http.ResponseWriter, req *http.Request) {
-		body, readErr := io.ReadAll(io.LimitReader(req.Body, 64<<10))
-		var call reservationWebhookCall
-		decodeErr := json.Unmarshal(body, &call)
-		if decodeErr == nil && !slices.Contains([]string{"request_served", "expiry_soon", "stop_time", "idle_warning"}, call.Event) {
-			// The same transport can legitimately send maintenance notices.
-			w.WriteHeader(http.StatusNoContent)
-			return
+// noticeCounter reads only the notifier's own metrics to avoid unrelated
+// collectors while the test waits for the real worker.
+func noticeCounter(t *testing.T, reg *prometheus.Registry, event, result string) float64 {
+	t.Helper()
+	families, err := reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, family := range families {
+		if family.GetName() != notify.MetricDeliveries {
+			continue
 		}
-		stamp, digest, separated := strings.Cut(req.Header.Get("X-OpenGPUaaS-Signature"), ",v1=")
-		seconds, prefix := strings.CutPrefix(stamp, "t=")
-		_, timeErr := strconv.ParseInt(seconds, 10, 64)
-		given, hexErr := hex.DecodeString(digest)
-		mac := hmac.New(sha256.New, []byte(key))
-		mac.Write([]byte(seconds + "."))
-		mac.Write(body)
-		call.valid = readErr == nil && decodeErr == nil && separated && prefix && timeErr == nil && hexErr == nil &&
-			hmac.Equal(given, mac.Sum(nil)) && req.Method == http.MethodPost && call.ID != "" && req.Header.Get("X-OpenGPUaaS-Delivery") == call.ID
-		r.mu.Lock()
-		r.calls = append(r.calls, call)
-		second := false
-		if call.Event == "request_served" {
-			r.served++
-			second = r.served == 2
-		}
-		r.mu.Unlock()
-		if !call.valid {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		if second {
-			// A retryable response only after the test has withdrawn its
-			// opt-in in the real ConfigMap. The next attempt must read that.
-			select {
-			case <-r.release:
-				r.mu.Lock()
-				r.secondEnded = true
-				r.mu.Unlock()
-				w.WriteHeader(http.StatusServiceUnavailable)
-			case <-req.Context().Done():
+		for _, metric := range family.GetMetric() {
+			var eventLabel, resultLabel string
+			for _, label := range metric.GetLabel() {
+				switch label.GetName() {
+				case "event":
+					eventLabel = label.GetValue()
+				case "result":
+					resultLabel = label.GetValue()
+				}
 			}
-			return
+			if eventLabel == event && resultLabel == result {
+				return metric.GetCounter().GetValue()
+			}
 		}
-		w.WriteHeader(http.StatusNoContent)
 	}
+	return 0
 }
 
-func waitWebhookCalls(t *testing.T, r *reservationWebhookReceiver, n int, timeout time.Duration) []reservationWebhookCall {
+func waitNoticeRefusals(t *testing.T, reg *prometheus.Registry, event string, want float64) {
 	t.Helper()
-	eventually(t, timeout, "received reservation webhook calls", func(context.Context) (bool, string) {
-		got, _ := r.snapshot()
-		return len(got) >= n, strconv.Itoa(len(got))
+	eventually(t, waitTimeout, "real notifier refused loopback delivery", func(context.Context) (bool, string) {
+		count := noticeCounter(t, reg, event, notify.ResultRefused)
+		return count >= want, strconv.FormatFloat(count, 'f', 0, 64)
 	})
-	got, _ := r.snapshot()
-	if len(got) != n {
-		t.Fatalf("received %d reservation calls, want exactly %d", len(got), n)
+	if noticeCounter(t, reg, event, notify.ResultRefused) != want {
+		t.Fatal("unexpected number of delivery refusals")
 	}
-	return got
 }
 
-func checkReservationWebhookCall(t *testing.T, got reservationWebhookCall, ga *v1alpha1.GPUReservation, marker, kind, team, pool string, at time.Time) {
+func checkReservationNotice(t *testing.T, got notify.Event, ga *v1alpha1.GPUReservation, marker, kind, team, pool string, at time.Time) {
 	t.Helper()
-	id := (notify.Event{Kind: kind, Cause: string(ga.UID) + "\x00" + marker}).ID()
-	if !got.valid || got.Version != "v1" || got.ID != id || got.Event != kind || got.Team != team || got.Pool != pool ||
-		got.When != at.UTC().Format(time.RFC3339) || got.Count != 1 {
-		t.Fatal("unexpected reservation notice contract, signature, routing or persisted cause")
+	cause := string(ga.UID) + "\x00" + marker
+	if got.Kind != kind || got.Cause != cause || got.ID() != (notify.Event{Kind: kind, Cause: cause}).ID() ||
+		got.Team != team || got.Pool != pool || got.PoolRef != testPoolB ||
+		got.PolicyUID == "" || got.PolicyUID != testReconciler.teamPublisher.Settings().notificationPolicyUID || !got.From.Equal(at) {
+		t.Fatal("unexpected reservation notice routing, time, policy or persisted cause")
 	}
 }
 
 // TestReservationWebhookWaitingAndLiveOptOut exercises the real manager,
-// policy ConfigMap, allocation/queue transition, persisted marker, notifier
-// worker, TLS and signed HTTP. A retry in flight is withdrawn by live opt-out,
-// then a third served reservation produces only an expiry notice. That later
-// notice is a same-queue barrier, rather than a sleep to claim absence.
+// ConfigMap, allocation/queue transition, persisted marker and worker. The
+// loopback destination deliberately has no listener and must be refused.
+// Actual signed TLS/retry is covered within notify, and live ConfigMap
+// changes between retry attempts by TestReservationNoticeRetryLiveOptOutEnvtest.
 func TestReservationWebhookWaitingAndLiveOptOut(t *testing.T) {
 	const poolLabel = "Notice test pool"
-	key := strings.Repeat("a", 32) // synthetic fixture, not a cluster Secret
-	receiver := &reservationWebhookReceiver{release: make(chan struct{})}
-	defer receiver.unblock()
-	server := httptest.NewTLSServer(receiver.handler(key))
-	t.Cleanup(server.Close)
+	reg := prometheus.NewRegistry()
+	reg.MustRegister(notify.Collectors()...)
+	servedBefore := noticeCounter(t, reg, "request_served", notify.ResultRefused)
+	expiryBefore := noticeCounter(t, reg, "expiry_soon", notify.ResultRefused)
 	dir := t.TempDir()
-	for name, data := range map[string][]byte{
-		"url": []byte(server.URL), "hmac_key": []byte(key),
-		"ca.crt": pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}),
+	for name, value := range map[string]string{
+		"url":      "https://127.0.0.1:1",
+		"hmac_key": strings.Repeat("a", 32),
 	} {
-		if err := os.WriteFile(filepath.Join(dir, name), data, 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(value), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	startReservationNoticeManager(t, dir)
+	capture := startReservationNoticeManager(t, dir)
 	setReadSetting(t, "notificationEvents", "request_served", func(s Settings) bool {
 		return slices.Equal(s.NotificationEvents, []string{"request_served"})
 	}, true, false)
@@ -230,25 +201,32 @@ func TestReservationWebhookWaitingAndLiveOptOut(t *testing.T) {
 	firstReserved := waitForAssignment(t, first, "served marker persisted", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved && slices.Equal(g.Status.Notified, []string{"served"})
 	})
-	calls := waitWebhookCalls(t, receiver, 1, waitTimeout)
-	checkReservationWebhookCall(t, calls[0], firstReserved, "served", "request_served", ns1, poolLabel, transition(t, firstReserved, v1alpha1.ConditionReserved))
+	waitNoticeRefusals(t, reg, "request_served", servedBefore+1)
+	calls := capture.snapshot()
+	if len(calls) != 1 {
+		t.Fatalf("queued %d notices, want 1", len(calls))
+	}
+	checkReservationNotice(t, calls[0], firstReserved, "served", "request_served", ns1, poolLabel, transition(t, firstReserved, v1alpha1.ConditionReserved))
 
 	releaseAssignment(t, first)
 	reserveOn(t, second, "gpu-0-partition-0")
 	secondReserved := waitForAssignment(t, second, "second served marker persisted", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved && slices.Equal(g.Status.Notified, []string{"served"})
 	})
-	calls = waitWebhookCalls(t, receiver, 2, waitTimeout)
-	checkReservationWebhookCall(t, calls[1], secondReserved, "served", "request_served", ns2, poolLabel, transition(t, secondReserved, v1alpha1.ConditionReserved))
+	waitNoticeRefusals(t, reg, "request_served", servedBefore+2)
+	calls = capture.snapshot()
+	if len(calls) != 2 {
+		t.Fatalf("queued %d notices, want 2", len(calls))
+	}
+	checkReservationNotice(t, calls[1], secondReserved, "served", "request_served", ns2, poolLabel, transition(t, secondReserved, v1alpha1.ConditionReserved))
 	if secondReserved.Status.ExpiresAt == nil || time.Until(secondReserved.Status.ExpiresAt.Time) <= 24*time.Hour {
 		t.Fatal("second reservation needs an expiry outside the notice window")
 	}
-	// The retryable response is still withheld. Withdraw request_served in
-	// the authoritative API before letting the worker receive the failure.
+	// Withdraw request_served in the authoritative API.
 	if err := patchParams(testCtx(t), adminClient, map[string]any{"notificationEvents": "expiry_soon"}); err != nil {
 		t.Fatal(err)
 	}
-	receiver.unblock()
+
 	eventually(t, waitTimeout, "controller reads live opt-out", func(context.Context) (bool, string) {
 		return slices.Equal(testReconciler.teamPublisher.Settings().NotificationEvents, []string{"expiry_soon"}), "waiting for notification settings"
 	})
@@ -263,10 +241,14 @@ func TestReservationWebhookWaitingAndLiveOptOut(t *testing.T) {
 		return g.Status.Phase == v1alpha1.PhaseReserved && g.Status.ExpiresAt != nil &&
 			slices.Equal(g.Status.Notified, []string{"expiry_soon@" + g.Status.ExpiresAt.UTC().Format(time.RFC3339)})
 	})
-	calls = waitWebhookCalls(t, receiver, 3, 2*waitTimeout)
+	waitNoticeRefusals(t, reg, "expiry_soon", expiryBefore+1)
+	calls = capture.snapshot()
+	if len(calls) != 3 {
+		t.Fatalf("queued %d notices, want 3", len(calls))
+	}
 	marker := "expiry_soon@" + thirdReserved.Status.ExpiresAt.UTC().Format(time.RFC3339)
-	checkReservationWebhookCall(t, calls[2], thirdReserved, marker, "expiry_soon", ns3, poolLabel, thirdReserved.Status.ExpiresAt.Time)
-	if _, responded := receiver.snapshot(); !responded {
-		t.Fatal("retryable response was not sent after the explicit opt-out")
+	checkReservationNotice(t, calls[2], thirdReserved, marker, "expiry_soon", ns3, poolLabel, thirdReserved.Status.ExpiresAt.Time)
+	if noticeCounter(t, reg, "request_served", notify.ResultRefused) != servedBefore+2 {
+		t.Fatal("the opted-out reservation caused a served delivery")
 	}
 }

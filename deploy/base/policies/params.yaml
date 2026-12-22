@@ -50,6 +50,13 @@ data:
   # itself releases nothing. The controller reads it live, and only when it
   # runs with an activity source (--activity-source); no policy reads it.
   idleThreshold: 4h
+  # Reservation webhook notices (off by default). Choose distinct events,
+  # comma-separated without spaces: expiry_soon,stop_time,request_served,idle_warning.
+  # An empty string switches all off. Webhook delivery requires a signing key.
+  # The expiry warning is 1 to 168 hours before expiry (24 by default).
+  # The controller reads both keys live; no policy reads them.
+  # notificationEvents: ""
+  # expiryNoticeHours: "24"
   # How many months a billing record (GPUUsageRecord) is kept after the month
   # of its last interval, from 2 to 120; the record of a reservation that
   # still holds GPUs is never deleted. A lower value deletes the older

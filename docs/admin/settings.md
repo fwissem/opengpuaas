@@ -78,4 +78,17 @@ Settings shows the reservation notification choices, the expiry warning time and
 
 An administrator with access to the trusted operator install can review changes. Review changes opens a confirmation page for turning notices on or off. Webhook delivery requires a signing key. The portal shows only whether the webhook is set and never displays its URL.
 
+With a Kustomize install, the portal shows read-only instructions. Set the following keys in the `data` of the `opengpuaas-policy-params` ConfigMap in your overlay's patch, then apply the overlay:
+
+```yaml
+notificationEvents: "expiry_soon,stop_time,request_served,idle_warning"
+expiryNoticeHours: "24"
+```
+
+Choose only the events you want, comma-separated without spaces or duplicates. An empty string switches all off. The expiry warning can be set from 1 to 168 hours before expiry (24 by default). With the operator, the corresponding keys in the trusted install configuration are `spec.notifications.events` (a list of those event names) and `spec.notifications.expiryNoticeHours` (an integer). The controller reads the settings live.
+
+Use the webhook Secret and install configuration described in [Maintenance warnings by webhook](../admin-guide.md#maintenance-warnings-by-webhook). Reservation and test notices require a signing key. Keep it private and configure receivers to verify `X-OpenGPUaaS-Signature` as described there before acting on a message.
+
+Reservation notices are JSON (`Content-Type: application/json`). The fields are `version` (`v1`), `id` (opaque delivery identifier), `event` (one of the four names above), `team` and `pool` (exact routing names), `when` (RFC 3339 UTC), `count` (1) and `text` (a plain sentence). The timestamp means expiry, stop time, the time a waiting request received its GPU, or the start of the idle period, respectively. Route by the exact `team` value and display `text` as plain text. No namespace, reservation name, user, price, card or node is included in reservation notices. Test notices contain only `version`, `id`, `event` (`test`) and `text`. The maintenance payload keeps its separate format. `X-OpenGPUaaS-Delivery` repeats `id`; keep ids 15 minutes and drop repeats. The portal remains the source of truth.
+
 The last recorded test notice is historical and does not verify the current configuration. A changed configuration can trigger a test notice. The controller records the current configuration before sending, so a restart or leader change does not repeat the attempt for the same configuration. A crash can lose the notice. Turning off all events is silent and clears the marker when observed. Enabling events again after that observation can trigger a new test notice. Changes between polls may be missed.

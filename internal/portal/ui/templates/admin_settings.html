@@ -22,6 +22,10 @@
   </form>
   {{else}}
   <p>Read-only. A cluster administrator with access to the trusted operator install can review and change notification settings here.</p>
+  <h3>Kustomize install</h3>
+  <p class="muted">For a Kustomize install, set these keys in the data of the policy parameters ConfigMap in your overlay's patch, then apply the overlay. Choose the events you want, comma-separated without spaces; use an empty string to switch all off. The expiry warning is 1 to 168 hours before expiry (24 by default). Webhook delivery requires a signing key.</p>
+  <pre class="snippet" tabindex="0">notificationEvents: "expiry_soon,stop_time,request_served,idle_warning"
+expiryNoticeHours: "24"</pre>
   {{end}}
 </section>
 <section class="card" id="keys">
