@@ -206,8 +206,15 @@ func TestScriptsRemoveOnlyOurs(t *testing.T) {
 		t.Fatal(err)
 	}
 	wb.SetAnnotations(map[string]string{openshiftai.ProfileNameAnnotation: "default-profile"})
-	if err := kube.Update(ctx, wb); err != nil {
-		t.Fatalf("another profile once the option is off: %v", err)
+	// The API server goes on applying a deleted policy for a moment.
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(50 * time.Millisecond) {
+		err := kube.Update(ctx, wb)
+		if err == nil {
+			break
+		}
+		if !apierrors.IsForbidden(err) || time.Now().After(deadline) {
+			t.Fatalf("another profile once the option is off: %v", err)
+		}
 	}
 	claims, _, _ := unstructured.NestedSlice(wb.Object, "spec", "template", "spec", "resourceClaims")
 	if len(claims) != 1 {
