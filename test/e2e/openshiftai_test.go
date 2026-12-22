@@ -1,0 +1,486 @@
+//go:build e2e && !dynamic
+
+package e2e
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/yaml"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/openshiftai"
+	"github.com/fwissem/opengpuaas/internal/operator"
+)
+
+// fixtureLabel marks every cluster-wide object the OpenShift AI scenario
+// makes: the stand-ins of the vendor's kinds and the option itself. What
+// carries it is the scenario's to delete, also when an earlier run was
+// interrupted; what does not is never touched.
+const fixtureLabel = "opengpuaas.io/test-fixture"
+
+var vendorCRDs = []string{"notebooks.kubeflow.org", "inferenceservices.serving.kserve.io", "llminferenceservices.serving.kserve.io"}
+
+func crdObject(name string) *unstructured.Unstructured {
+	u := &unstructured.Unstructured{}
+	u.SetAPIVersion("apiextensions.k8s.io/v1")
+	u.SetKind("CustomResourceDefinition")
+	u.SetName(name)
+	return u
+}
+
+// openShiftAIOption is the option as the operator renders it for this
+// cluster: its namespace, its team label and the image it runs.
+func openShiftAIOption(t *testing.T) []*unstructured.Unstructured {
+	t.Helper()
+	var dep appsv1.Deployment
+	if err := k8sClient.Get(opContext(t), client.ObjectKey{Namespace: policyNamespace, Name: controllerDeployment}, &dep); err != nil {
+		t.Fatalf("read the controller Deployment: %v", err)
+	}
+	pod := dep.Spec.Template.Spec
+	spec := v1alpha1.OpenGPUaaSSpec{Namespace: policyNamespace, TeamLabel: teamKey(t), Pools: []string{firstPool()}}
+	spec.OpenShiftAI.Enabled = true
+	spec.Images.Application = pod.Containers[0].Image
+	spec.NodePlacement = v1alpha1.OpenGPUaaSNodePlacement{NodeSelector: pod.NodeSelector, Tolerations: pod.Tolerations}
+	r, err := operator.Render(operator.FromSpec(spec, operator.Images{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	objs := r[operator.PartOpenShiftAI]
+	for _, u := range objs {
+		labels := u.GetLabels()
+		// Not the operator's: it would remove them, the option being off.
+		delete(labels, operator.ManagedByLabel)
+		labels[fixtureLabel] = "true"
+		u.SetLabels(labels)
+		if u.GetKind() == "Deployment" && len(pod.ImagePullSecrets) > 0 {
+			var secrets []any
+			for _, s := range pod.ImagePullSecrets {
+				secrets = append(secrets, map[string]any{"name": s.Name})
+			}
+			if err := unstructured.SetNestedSlice(u.Object, secrets, "spec", "template", "spec", "imagePullSecrets"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	return objs
+}
+
+// liveFixture reads the live object of u: whether it exists, and fails the
+// test when it exists without the fixture's label, before anything is made.
+func liveFixture(t *testing.T, u *unstructured.Unstructured) bool {
+	t.Helper()
+	live := &unstructured.Unstructured{}
+	live.SetGroupVersionKind(u.GroupVersionKind())
+	err := k8sClient.Get(opContext(t), client.ObjectKeyFromObject(u), live)
+	switch {
+	case apierrors.IsNotFound(err) || meta.IsNoMatchError(err):
+		return false
+	case err != nil:
+		t.Fatalf("read %s %s: %v", u.GetKind(), u.GetName(), err)
+	case live.GetLabels()[fixtureLabel] != "true":
+		t.Fatalf("this cluster has its own %s %s: the scenario brings stand-ins of OpenShift AI's kinds and its own copy of the option, and does not run where the real ones are (nothing was changed)",
+			u.GetKind(), u.GetName())
+	}
+	return true
+}
+
+// removeFixtures deletes objs that carry the fixture's label, in the order
+// given, and waits until they are gone. It never fails the run early: it is
+// the clean-up.
+func removeFixtures(t *testing.T, objs []*unstructured.Unstructured) {
+	t.Helper()
+	for _, u := range objs {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		live := &unstructured.Unstructured{}
+		live.SetGroupVersionKind(u.GroupVersionKind())
+		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(u), live)
+		if err == nil && live.GetLabels()[fixtureLabel] == "true" {
+			err = k8sClient.Delete(ctx, live, client.PropagationPolicy(metav1.DeletePropagationBackground))
+		}
+		cancel()
+		if err != nil && !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err) {
+			t.Errorf("COULD NOT DELETE %s %s: %v", u.GetKind(), u.GetName(), err)
+		}
+	}
+	if err := waitUntil(2*time.Minute, "the scenario's cluster-wide objects gone", func(ctx context.Context) (bool, string) {
+		var left []string
+		for _, u := range objs {
+			live := &unstructured.Unstructured{}
+			live.SetGroupVersionKind(u.GroupVersionKind())
+			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(u), live); !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err) {
+				left = append(left, u.GetKind()+"/"+u.GetName())
+			}
+		}
+		return len(left) == 0, fmt.Sprint(left)
+	}); err != nil {
+		t.Error(err)
+	}
+}
+
+// removalOrder puts the webhook configuration first, then the bindings, then
+// the rest, as the operator and the scripts remove the option.
+func removalOrder(objs []*unstructured.Unstructured) []*unstructured.Unstructured {
+	rank := func(u *unstructured.Unstructured) int {
+		switch u.GetKind() {
+		case "MutatingWebhookConfiguration":
+			return 0
+		case "ValidatingAdmissionPolicyBinding":
+			return 1
+		}
+		return 2
+	}
+	out := slices.Clone(objs)
+	slices.SortStableFunc(out, func(a, b *unstructured.Unstructured) int { return rank(a) - rank(b) })
+	return out
+}
+
+// workbench is a Notebook as OpenShift AI's dashboard makes one, around the
+// container of consumerPod.
+func workbench(t *testing.T, ns, name, profile, profileNamespace string) *unstructured.Unstructured {
+	t.Helper()
+	pod := consumerPod(ns, name, "")
+	pod.Spec.ResourceClaims = nil
+	pod.Spec.Containers[0].Name = name
+	pod.Spec.Containers[0].Resources.Claims = nil
+	spec, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&pod.Spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "kubeflow.org/v1", "kind": "Notebook",
+		"spec": map[string]any{"template": map[string]any{"spec": spec}},
+	}}
+	u.SetNamespace(ns)
+	u.SetName(name)
+	annotations := map[string]string{}
+	if profile != "" {
+		annotations[openshiftai.ProfileNameAnnotation] = profile
+	}
+	if profileNamespace != "" {
+		annotations[openshiftai.ProfileNamespaceAnnotation] = profileNamespace
+	}
+	u.SetAnnotations(annotations)
+	return u
+}
+
+// claimOf returns the claim a workbench's container uses, "" for none.
+func claimOf(t *testing.T, wb *unstructured.Unstructured) string {
+	t.Helper()
+	raw, _, _ := unstructured.NestedMap(wb.Object, "spec", "template", "spec")
+	var spec corev1.PodSpec
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(raw, &spec); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range spec.ResourceClaims {
+		if c.ResourceClaimName != nil && slices.ContainsFunc(spec.Containers[0].Resources.Claims, func(u corev1.ResourceClaim) bool { return u.Name == c.Name }) {
+			return *c.ResourceClaimName
+		}
+	}
+	return ""
+}
+
+// TestOpenShiftAIOption runs the OpenShift AI option (decision 101) on a
+// cluster without OpenShift AI, against stand-ins of its kinds: what only a
+// real cluster shows, the API server's type check of the policies, the
+// helper's image under its security context, the service CA's certificate,
+// the network rule between the API server and the helper, and a pod made from
+// a completed workbench that gets the GPU.
+//
+//   - two teams: each workload that names its own reservation's profile gets
+//     its claim; one that names the other team's is refused, in either form;
+//   - the helper at zero replicas: a new workbench of a reservation is
+//     refused, one that runs can still be stopped, and one without a
+//     reservation is never held back;
+//   - the option removed: nothing of it is left, nothing is refused any more,
+//     and the running pod kept its GPU all along.
+//
+// It refuses to run on a cluster with the real OpenShift AI, or with the
+// option installed (liveFixture). A run interrupted at any point leaves
+// objects with fixtureLabel only; the next run deletes them first. The
+// user namespaces are those of newTestNamespace. Five to eight minutes, the
+// first scrape of the metrics included.
+func TestOpenShiftAIOption(t *testing.T) {
+	requireAssignmentAPI(t)
+	option := removalOrder(openShiftAIOption(t))
+	var crds []*unstructured.Unstructured
+	for _, name := range vendorCRDs {
+		crds = append(crds, crdObject(name))
+	}
+	leftover := false
+	for _, u := range slices.Concat(crds, option, []*unstructured.Unstructured{crdObject("datascienceclusters.datasciencecluster.opendatahub.io")}) {
+		leftover = liveFixture(t, u) || leftover
+	}
+	all := slices.Concat(option, crds) // the kinds go last, with every object of theirs
+	if leftover {
+		t.Log("an interrupted run left its objects: deleting them first")
+		removeFixtures(t, all)
+	}
+	t.Cleanup(func() { removeFixtures(t, all) })
+
+	kube := operator.NewKube(k8sClient, k8sClient)
+	apply := func(u *unstructured.Unstructured) {
+		t.Helper()
+		if err := kube.Apply(opContext(t), u); err != nil {
+			t.Fatalf("apply %s %s: %v", u.GetKind(), u.GetName(), err)
+		}
+	}
+	files, err := filepath.Glob(filepath.Join("..", "..", "internal", "openshiftai", "testdata", "crd", "*.yaml"))
+	if err != nil || len(files) != len(vendorCRDs) {
+		t.Fatalf("the stand-ins: %v, %v", files, err)
+	}
+	for _, f := range files {
+		data, err := os.ReadFile(f) //nolint:gosec // G304: a file of this repository
+		if err != nil {
+			t.Fatal(err)
+		}
+		u := &unstructured.Unstructured{}
+		if err := yaml.Unmarshal(data, &u.Object); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(vendorCRDs, u.GetName()) || u.GetLabels()[fixtureLabel] != "true" {
+			t.Fatalf("%s: %s is not one of the stand-ins, or lacks the label %s", f, u.GetName(), fixtureLabel)
+		}
+		apply(u)
+	}
+	for _, name := range vendorCRDs {
+		poll(t, time.Minute, "the stand-in "+name+" served", func(ctx context.Context) (bool, string) {
+			live := crdObject(name)
+			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(live), live); err != nil {
+				return false, err.Error()
+			}
+			conds, _, _ := unstructured.NestedSlice(live.Object, "status", "conditions")
+			return slices.ContainsFunc(conds, func(c any) bool {
+				m := c.(map[string]any)
+				return m["type"] == "Established" && m["status"] == "True"
+			}), fmt.Sprint(conds)
+		})
+	}
+
+	// The policies first, unbound, until the API server has type-checked
+	// them, as the operator does; then the rest, the webhook last.
+	step := func(kinds ...string) {
+		t.Helper()
+		for _, u := range option {
+			if slices.Contains(kinds, u.GetKind()) {
+				apply(u)
+			}
+		}
+	}
+	step("ValidatingAdmissionPolicy")
+	poll(t, 2*time.Minute, "the policies type-checked without a warning", func(ctx context.Context) (bool, string) {
+		for _, u := range option {
+			if u.GetKind() != "ValidatingAdmissionPolicy" {
+				continue
+			}
+			live := &unstructured.Unstructured{}
+			live.SetGroupVersionKind(u.GroupVersionKind())
+			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(u), live); err != nil {
+				return false, err.Error()
+			}
+			done, warnings := operator.TypeCheckResult(live)
+			if !done || len(warnings) > 0 {
+				return false, fmt.Sprintf("%s: checked %v, warnings %v", u.GetName(), done, warnings)
+			}
+		}
+		return true, ""
+	})
+	step("ServiceAccount", "ClusterRole", "ClusterRoleBinding", "Service", "NetworkPolicy", "ServiceMonitor", "Deployment")
+	helper := client.ObjectKey{Namespace: policyNamespace, Name: operator.OpenShiftAIName}
+	ready := func(replicas int32) {
+		t.Helper()
+		poll(t, 3*time.Minute, fmt.Sprintf("the helper at %d replicas", replicas), func(ctx context.Context) (bool, string) {
+			var d appsv1.Deployment
+			if err := k8sClient.Get(ctx, helper, &d); err != nil {
+				return false, err.Error()
+			}
+			return *d.Spec.Replicas == replicas && operator.DeploymentRolledOut(&d), fmt.Sprintf("%+v", d.Status)
+		})
+	}
+	ready(2)
+	step("ValidatingAdmissionPolicyBinding", "MutatingWebhookConfiguration")
+	poll(t, time.Minute, "the service CA's certificate in the webhook configuration", func(ctx context.Context) (bool, string) {
+		live := &unstructured.Unstructured{}
+		live.SetGroupVersionKind(option[0].GroupVersionKind())
+		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(option[0]), live); err != nil {
+			return false, err.Error()
+		}
+		hooks, _, _ := unstructured.NestedSlice(live.Object, "webhooks")
+		ca, _, _ := unstructured.NestedString(hooks[0].(map[string]any), "clientConfig", "caBundle")
+		return ca != "", "no caBundle"
+	})
+
+	// Two teams, each with a reservation marked for OpenShift AI.
+	reserve := func(prefix string) (ns, profile string) {
+		t.Helper()
+		ns = newTestNamespace(t, prefix)
+		joinTeam(t, ns)
+		ga := newAssignment(ns, "ai")
+		ga.Spec.OpenShiftAI = true
+		createAssignment(t, ga)
+		got := waitForAssignment(t, ga, 3*time.Minute, "reserved", func(g *v1alpha1.GPUReservation) bool {
+			return g.Status.Phase == v1alpha1.PhaseReserved && g.Status.ClaimName != ""
+		})
+		return ns, got.Status.ClaimName
+	}
+	red, redProfile := reserve("ai-red")
+	blue, blueProfile := reserve("ai-blue")
+
+	create := func(u *unstructured.Unstructured) error {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		return k8sClient.Create(ctx, u)
+	}
+	// The API server learns of a webhook and of a binding a moment later.
+	poll(t, time.Minute, "a workbench completed by the helper (dry run)", func(ctx context.Context) (bool, string) {
+		probe := workbench(t, red, "probe", redProfile, "")
+		err := k8sClient.Create(ctx, probe, client.DryRunAll)
+		if err != nil {
+			return false, err.Error()
+		}
+		got := claimOf(t, probe)
+		return got == redProfile, "claim " + got
+	})
+	wb := workbench(t, red, "wb", redProfile, red)
+	if err := create(wb); err != nil {
+		t.Fatalf("a workbench of the team's own reservation: %v", err)
+	}
+	if got := claimOf(t, wb); got != redProfile {
+		t.Fatalf("the workbench uses the claim %q, want %s", got, redProfile)
+	}
+	server := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "serving.kserve.io/v1beta1", "kind": "InferenceService",
+		"spec": map[string]any{"predictor": map[string]any{"model": map[string]any{"modelFormat": map[string]any{"name": "vllm"}}}},
+	}}
+	server.SetNamespace(blue)
+	server.SetName("model")
+	server.SetAnnotations(map[string]string{openshiftai.ProfileNameAnnotation: blueProfile})
+	if err := create(server); err != nil {
+		t.Fatalf("a model server of the team's own reservation: %v", err)
+	}
+	if raw, _ := json.Marshal(server.Object["spec"]); !strings.Contains(string(raw), `"resourceClaimName":"`+blueProfile+`"`) {
+		t.Errorf("the model server has no claim: %s", raw)
+	}
+
+	// The other team's reservation, named as one's own and as theirs.
+	refused := func(what string, u *unstructured.Unstructured, words string) {
+		t.Helper()
+		err := create(u)
+		if !apierrors.IsForbidden(err) && !apierrors.IsInvalid(err) {
+			t.Errorf("%s: %v, want a refusal", what, err)
+			return
+		}
+		if !strings.Contains(err.Error(), words) {
+			t.Errorf("%s: refused with %v, want %q", what, err, words)
+		}
+		if strings.Contains(err.Error(), "ai-blue") {
+			t.Errorf("%s: the refusal names the other team's namespace: %v", what, err)
+		}
+	}
+	refused("the other team's profile name in one's own namespace", workbench(t, red, "theirs-as-ours", blueProfile, ""), "has no GPU reservation in this project")
+	refused("the other team's profile", workbench(t, red, "theirs", blueProfile, blue), "belongs to another project")
+	if err := create(workbench(t, red, "plain", "", "")); err != nil {
+		t.Errorf("a workbench without a profile: %v", err)
+	}
+
+	// OpenShift AI's controller makes the pod from the workbench; here the
+	// test does, and it gets the GPU.
+	raw, _, _ := unstructured.NestedMap(wb.Object, "spec", "template", "spec")
+	pod := consumerPod(red, "wb-0", redProfile)
+	pod.Spec = corev1.PodSpec{}
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(raw, &pod.Spec); err != nil {
+		t.Fatal(err)
+	}
+	if err := k8sClient.Create(opContext(t), pod); err != nil {
+		t.Fatalf("create the workbench's pod: %v", err)
+	}
+	poll(t, 3*time.Minute, "the workbench's pod Running", func(ctx context.Context) (bool, string) {
+		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), pod); err != nil {
+			return false, err.Error()
+		}
+		return pod.Status.Phase == corev1.PodRunning, podSeen(pod)
+	})
+	cs := clientset(t)
+	poll(t, time.Minute, "the workbench's log shows its GPU", func(ctx context.Context) (bool, string) {
+		out, err := cs.CoreV1().Pods(red).GetLogs(pod.Name, &corev1.PodLogOptions{}).DoRaw(ctx)
+		return err == nil && strings.Contains(string(out), "GPU_DEVICE_"), fmt.Sprintf("%v %s", err, out)
+	})
+
+	// A subtest: it skips where the platform monitoring is out of reach.
+	t.Run("the helper's metrics are scraped", func(t *testing.T) {
+		query := fmt.Sprintf(`up{namespace=%q,job=%q}`, policyNamespace, operator.OpenShiftAIName)
+		ask := thanosQuery(t, query)
+		poll(t, metricsWait, query+" = 1 for both replicas", func(context.Context) (bool, string) {
+			r, err := ask()
+			if err != nil {
+				return false, err.Error()
+			}
+			up := 0
+			for _, s := range r.Data.Result {
+				if len(s.Value) == 2 && s.Value[1] == "1" {
+					up++
+				}
+			}
+			return up == 2, fmt.Sprintf("%d of %d targets up", up, len(r.Data.Result))
+		})
+	})
+
+	// The helper gone.
+	scale := func(n int) {
+		t.Helper()
+		d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: helper.Namespace, Name: helper.Name}}
+		if err := k8sClient.Patch(opContext(t), d, client.RawPatch(types.MergePatchType, fmt.Appendf(nil, `{"spec":{"replicas":%d}}`, n))); err != nil {
+			t.Fatalf("scale the helper to %d: %v", n, err)
+		}
+	}
+	scale(0)
+	poll(t, 2*time.Minute, "no helper pod left", func(ctx context.Context) (bool, string) {
+		var pods corev1.PodList
+		err := k8sClient.List(ctx, &pods, client.InNamespace(policyNamespace), client.MatchingLabels{"app.kubernetes.io/component": "openshift-ai"})
+		return err == nil && len(pods.Items) == 0, fmt.Sprintf("%v, %d pods", err, len(pods.Items))
+	})
+	refused("a new workbench without the helper", workbench(t, red, "late", redProfile, ""), "could not be attached")
+	if err := create(workbench(t, red, "plain-late", "", "")); err != nil {
+		t.Errorf("a workbench without a profile, without the helper: %v", err)
+	}
+	if err := k8sClient.Patch(opContext(t), wb, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"kubeflow-resource-stopped":"now"}}}`))); err != nil {
+		t.Errorf("a running workbench cannot be stopped without the helper: %v", err)
+	}
+	scale(2)
+	ready(2)
+
+	// The option off.
+	removeFixtures(t, option)
+	poll(t, time.Minute, "a workbench of a reservation left alone once the option is off (dry run)", func(ctx context.Context) (bool, string) {
+		probe := workbench(t, red, "probe", redProfile, "")
+		err := k8sClient.Create(ctx, probe, client.DryRunAll)
+		return err == nil && claimOf(t, probe) == "", fmt.Sprintf("%v, claim %q", err, claimOf(t, probe))
+	})
+	uid := pod.UID
+	if err := k8sClient.Get(opContext(t), client.ObjectKeyFromObject(pod), pod); err != nil || pod.UID != uid || pod.Status.Phase != corev1.PodRunning || pod.DeletionTimestamp != nil {
+		t.Errorf("the running pod did not keep its GPU when the option went off: %v, %s", err, podSeen(pod))
+	}
+	if err := k8sClient.Get(opContext(t), client.ObjectKeyFromObject(wb), wb); err != nil || claimOf(t, wb) != redProfile {
+		t.Errorf("the workbench lost its claim when the option went off: %v", err)
+	}
+	if a := wb.GetAnnotations(); a["kubeflow-resource-stopped"] == "" {
+		t.Errorf("the stop is not stored: %v", slices.Collect(maps.Keys(a)))
+	}
+}
