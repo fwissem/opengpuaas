@@ -125,6 +125,11 @@ type UsageReservationRef struct {
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=36
 	UID types.UID `json:"uid"`
+	// Created is the reservation's creation, by the API server's clock: it
+	// held nothing before. An interval that starts well before is not
+	// charged.
+	// +optional
+	Created *metav1.Time `json:"created,omitempty"`
 }
 
 // UsageInterval is one stretch with fixed attributes. A closed interval never

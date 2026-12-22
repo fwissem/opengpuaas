@@ -709,7 +709,7 @@ func endReason(ga *v1alpha1.GPUReservation) v1alpha1.UsageEndReason {
 func (r *GPUReservationReconciler) newRecord(ctx context.Context, ga *v1alpha1.GPUReservation) billing.Record {
 	rec := billing.Record{
 		UID: ga.UID, Namespace: ga.Namespace, Name: ga.Name, Pool: ga.Spec.Pool,
-		Model: ga.Status.Model, Node: ga.Status.Node, QuotaTeam: ga.Status.Team,
+		Model: ga.Status.Model, Node: ga.Status.Node, QuotaTeam: ga.Status.Team, Created: ga.CreationTimestamp.UTC(),
 	}
 	n, whole := ga.Spec.WholeCards()
 	if !whole {

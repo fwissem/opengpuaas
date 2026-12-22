@@ -33,6 +33,39 @@ type Line struct {
 	UnpricedByteSeconds *big.Int
 	UsedGPUSeconds      int64 // best effort
 	UsedMeasured        bool  // every interval of the line was measured
+	// NotCharged counts the intervals with impossible hours, which are in no
+	// figure above, and NotChargedByteSeconds is what they recorded.
+	NotCharged            int
+	NotChargedByteSeconds *big.Int
+}
+
+// NewLine is a line of k with nothing in it.
+func NewLine(k Key) Line {
+	return Line{Key: k, ByteSeconds: new(big.Int), CardSeconds: new(big.Int), UnpricedByteSeconds: new(big.Int),
+		UsedMeasured: true, NotChargedByteSeconds: new(big.Int)}
+}
+
+// Add adds the figures of o to l, made by NewLine.
+func (l *Line) Add(o Line) {
+	l.ByteSeconds.Add(l.ByteSeconds, o.ByteSeconds)
+	l.CardSeconds.Add(l.CardSeconds, o.CardSeconds)
+	l.UnpricedByteSeconds.Add(l.UnpricedByteSeconds, o.UnpricedByteSeconds)
+	switch {
+	case o.Cost == nil:
+	case l.Cost == nil:
+		l.Cost = new(big.Rat).Set(o.Cost)
+	default:
+		l.Cost.Add(l.Cost, o.Cost)
+	}
+	l.UsedGPUSeconds += o.UsedGPUSeconds
+	l.UsedMeasured = l.UsedMeasured && o.UsedMeasured
+	l.NotCharged += o.NotCharged
+	l.NotChargedByteSeconds.Add(l.NotChargedByteSeconds, o.NotChargedByteSeconds)
+}
+
+// NotChargedGBHours are the GiB-hours recorded by the intervals not charged.
+func (l Line) NotChargedGBHours() *big.Rat {
+	return new(big.Rat).SetFrac(l.NotChargedByteSeconds, byteSecPerGB)
 }
 
 // GBHours are the reserved GiB-hours.
@@ -61,6 +94,11 @@ type Row struct {
 	CloseReason    v1alpha1.UsageCloseReason
 	EndReason      v1alpha1.UsageEndReason
 	Estimated      bool // the end is the time an orphan was found
+	// Impossible: the interval has more hours than the reservation can have
+	// held (canHaveHeld). It is not charged: Seconds is 0, Recorded what the
+	// interval says and Possible the most it can have been, both in the month.
+	Impossible         bool
+	Recorded, Possible int64
 }
 
 // Rows are the intervals of rs that overlap m, clipped to it, open ones up to
@@ -82,10 +120,34 @@ func Rows(rs []Record, m Month, now time.Time) []Row {
 			if !iv.Open() || end.Equal(m.End()) { // an open interval ends in the row only at the month's end
 				row.End = end
 			}
+			if from, to := r.canHaveHeld(now); iv.Start.Before(from.Add(-clockMargin)) || !to.IsZero() && iv.End.After(to.Add(clockMargin)) {
+				if to.IsZero() {
+					to = end
+				}
+				held := clampTime(end, start, to).Sub(clampTime(from, start, end))
+				row.Impossible, row.Recorded, row.Possible = true, secs, max(int64(held/time.Second), 0)
+				row.Seconds, row.Cost, row.UsedGPUSeconds = 0, cost(r, iv, 0), nil
+			}
 			rows = append(rows, row)
 		}
 	}
 	return rows
+}
+
+// clockMargin is how far the controller's clock may be from the API server's
+// before an interval is impossible: more than a synchronised cluster shows,
+// and at most that long is charged too much.
+const clockMargin = 5 * time.Minute
+
+// canHaveHeld is the time in which the reservation of r can have held its
+// GPU, by the API server's clock: from its creation until the last write of
+// its intervals, or now while one is open. An interval's own times come from
+// the controller's clock, which can be wrong. A zero time is not known.
+func (r Record) canHaveHeld(now time.Time) (from, to time.Time) {
+	if r.open() >= 0 && now.After(r.Written) {
+		return r.Created, now
+	}
+	return r.Created, r.Written
 }
 
 // Figures sums the records over m, open intervals up to now, grouped by
@@ -102,7 +164,8 @@ func Figures(rs []Record, m Month, now time.Time, group func(Key) Key) []Line {
 		}
 		l := byKey[k]
 		if l == nil {
-			l = &Line{Key: k, ByteSeconds: new(big.Int), CardSeconds: new(big.Int), UnpricedByteSeconds: new(big.Int), UsedMeasured: true}
+			n := NewLine(k)
+			l = &n
 			byKey[k] = l
 		}
 		secs := big.NewInt(row.Seconds)
@@ -117,9 +180,13 @@ func Figures(rs []Record, m Month, now time.Time, group func(Key) Key) []Line {
 		default:
 			l.Cost.Add(l.Cost, row.Cost)
 		}
-		if row.UsedGPUSeconds == nil {
+		switch {
+		case row.Impossible:
+			l.NotCharged++
+			l.NotChargedByteSeconds.Add(l.NotChargedByteSeconds, new(big.Int).Mul(big.NewInt(row.Memory), big.NewInt(row.Recorded)))
+		case row.UsedGPUSeconds == nil:
 			l.UsedMeasured = false
-		} else {
+		default:
 			l.UsedGPUSeconds += *row.UsedGPUSeconds
 		}
 	}

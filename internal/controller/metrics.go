@@ -505,7 +505,7 @@ func MetricNames() []string {
 		metricBillingHoldNotRecorded, metricBillingStoreUnwritable, metricBillingLedgerReady, metricBillingUpdateErrors,
 		metricBillingReservedGBHours, metricBillingReservedCardHours, metricBillingCostUnits, metricBillingUnpricedGBHours,
 		metricBillingUsedGPUHours, metricBillingNamespaceGBHours, metricBillingNamespaceCost, metricBillingOpenIntervals,
-		metricBillingRecords,
+		metricBillingRecords, metricBillingNotCharged,
 		metricBillingRecordWrites, metricBillingWriteFailures, metricBillingRecordsRetired, metricBillingOrphansClosed,
 		metricBillingSplitsExhausted,
 		metricRequestsRejectedByPool, metricRequestsWaited, metricRequestsWaiting, metricPoolInUsePeak, metricPoolFullSeconds,

@@ -101,6 +101,7 @@ The controller serves `/metrics` over HTTPS on `--metrics-bind-address` (`:8443`
 | `opengpuaas_billing_namespace_reserved_gb_hours` | GiB-hours of the month by namespace (a namespace that has a team now). |
 | `opengpuaas_billing_namespace_cost_units` | Cost units of the month by namespace. |
 | `opengpuaas_billing_open_intervals` | Billing records with an open interval, per pool. |
+| `opengpuaas_billing_not_charged_intervals` | Billed intervals of the month with more hours than the reservation can have held: not charged, in no other figure. Alert above 0; see "A bill with more hours than possible". |
 | `opengpuaas_billing_records` | `GPUUsageRecord` objects by state (`open`, `ended`); counted at most every 30 s. |
 | `opengpuaas_billing_record_writes_total` | Writes of a billing record by result: `ok`, `conflict`, `error`. |
 | `opengpuaas_billing_store_write_failures_total` | Failed writes of a billing record by operation (`create`, `update`, `delete`). |

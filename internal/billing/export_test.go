@@ -54,7 +54,7 @@ func exportRows(t *testing.T) []Row {
 
 const intervalsHeader = "month,namespace,reservation,reservation_uid,pool,model,kind,level,team,organisation,start,end,hours," +
 	"memory_bytes,cards,gb_hours,card_hours,cost_per_gb_hour,cost_per_card_hour,price_from,cost_units,used_gpu_hours," +
-	"close_reason,end_reason,estimated,node"
+	"close_reason,end_reason,estimated,node,flag,recorded_hours,possible_hours"
 
 func TestWriteCSV(t *testing.T) {
 	var buf bytes.Buffer
@@ -78,7 +78,7 @@ func TestWriteCSV(t *testing.T) {
 	}
 	want := []string{"2026-12", "ns-a", "r-uid-1", "uid-1", "gpu-a", "SIM-A", "Timed", "default", "red", "north",
 		"2026-12-03T10:00:00Z", "2026-12-03T11:00:00Z", "1.000000", "21474836480", "0", "20.000000", "0.000000",
-		"0.500000", "", "2026-12-03T09:00:00Z", "10.000000", "", "Released", "Deleted", "false", "worker-gpu-1"}
+		"0.500000", "", "2026-12-03T09:00:00Z", "10.000000", "", "Released", "Deleted", "false", "worker-gpu-1", "", "", ""}
 	if got := strings.Join(recs[1], "|"); got != strings.Join(want, "|") {
 		t.Errorf("closed row\n%s\nwant\n%s", got, strings.Join(want, "|"))
 	}
@@ -176,8 +176,8 @@ func TestWriteLines(t *testing.T) {
 	if err := e.WriteLinesCSV(&buf, lines); err != nil {
 		t.Fatal(err)
 	}
-	wantCSV := "month,team,namespace,pool,model,kind,level,gb_hours,card_hours,cost_units,unpriced_gb_hours,used_gpu_hours,used_measured\r\n" +
-		"2026-12,red,,,,,,40.000000,0.000000,10.000000,20.000000,,false\r\n"
+	wantCSV := "month,team,namespace,pool,model,kind,level,gb_hours,card_hours,cost_units,unpriced_gb_hours,used_gpu_hours,used_measured,not_charged_gb_hours\r\n" +
+		"2026-12,red,,,,,,40.000000,0.000000,10.000000,20.000000,,false,0.000000\r\n"
 	if buf.String() != wantCSV {
 		t.Errorf("lines CSV\n%q\nwant\n%q", buf.String(), wantCSV)
 	}

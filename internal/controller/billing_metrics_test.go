@@ -143,6 +143,8 @@ func TestBillingCollectorSeries(t *testing.T) {
 			"opengpuaas_billing_cost_units{" + novL + "}=10",
 			"opengpuaas_billing_namespace_cost_units{month=2026-11,namespace=bill-red,pool=" + billTestPoolA + "}=10",
 			"opengpuaas_billing_namespace_reserved_gb_hours{month=2026-11,namespace=bill-red,pool=" + billTestPoolA + "}=20",
+			"opengpuaas_billing_not_charged_intervals{month=2026-11}=0",
+			"opengpuaas_billing_not_charged_intervals{month=2026-12}=0",
 			"opengpuaas_billing_open_intervals{pool=" + billTestPoolA + "}=0",
 			"opengpuaas_billing_open_intervals{pool=" + billTestPoolB + "}=1",
 			"opengpuaas_billing_records{state=ended}=2",
@@ -409,5 +411,38 @@ func TestBillingRecordsCountCached(t *testing.T) {
 	now = now.Add(2 * time.Second)
 	if open(); calls != 2 {
 		t.Errorf("after %s: %d counts, want 2", recordsCountEvery, calls)
+	}
+}
+
+// TestBillingNotChargedMetric: an interval with impossible hours is in no
+// figure; the gauge of its month counts it.
+func TestBillingNotChargedMetric(t *testing.T) {
+	ledger := &billing.Ledger{}
+	if err := ledger.Rebuild(context.Background(), &billing.Memory{}, billTestNow); err != nil {
+		t.Fatal(err)
+	}
+	start := billing.MonthOf(billTestNow).Start()
+	half := billing.Weight(500_000)
+	ledger.Set(billing.Record{UID: "bad", Namespace: "bill-red", Name: "bad", Pool: billTestPoolA, Model: "SIM-A", Memory: 20 << 30,
+		EndReason: v1alpha1.UsageEndDeleted, Created: start, Written: start.Add(3 * time.Hour),
+		Intervals: []billing.Interval{{Attrs: billing.Attrs{Team: "red", Kind: v1alpha1.KindTimed, Weights: billing.Weights{PerGBHour: &half, From: start}},
+			Start: start, End: start.Add(721 * time.Hour), CloseReason: v1alpha1.UsageClosePriceChanged}}})
+	families, err := billingRegistry(t, billTestSource(ledger, true), billTestNow).Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	month := billing.MonthOf(billTestNow).String()
+	got := map[string]float64{}
+	for _, f := range families {
+		for _, m := range f.GetMetric() {
+			for _, l := range m.GetLabel() {
+				if l.GetName() == "month" && l.GetValue() == month {
+					got[f.GetName()] += m.GetGauge().GetValue()
+				}
+			}
+		}
+	}
+	if got[metricBillingNotCharged] != 1 || got[metricBillingReservedGBHours] != 0 || got[metricBillingCostUnits] != 0 || got[metricBillingNamespaceGBHours] != 0 {
+		t.Errorf("figures of the month %v, want one interval not charged and nothing reserved", got)
 	}
 }

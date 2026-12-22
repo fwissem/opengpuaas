@@ -60,6 +60,11 @@ type Record struct {
 	Intervals       []Interval
 	EndReason       v1alpha1.UsageEndReason
 	Version         string // the store's version; "": not stored yet
+	// Created is when the reservation was created and Written the last write
+	// of the record's intervals, both by the API server's clock, never the
+	// controller's: what the hours are checked against (canHaveHeld). Zero:
+	// not known.
+	Created, Written time.Time
 }
 
 // Ended tells whether the record has its end reason: nothing changes it any

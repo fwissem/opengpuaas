@@ -423,3 +423,66 @@ func TestCRStoreListSelectsAndPages(t *testing.T) {
 		t.Error("the deleted record is still there")
 	}
 }
+
+// TestCRStoreTimesOfTheAPIServer: a record carries its reservation's
+// creation, and the time the API server took the last write of its
+// intervals, from a write, a read and a list alike; a change of the labels
+// alone does not move it. Impossible hours are found again after a read, in
+// the report of the month of the write although they end in a later month.
+func TestCRStoreTimesOfTheAPIServer(t *testing.T) {
+	ctx := context.Background()
+	c := envClient(t)
+	s := storeIn(t, c, 0)
+	began := time.Now().UTC().Truncate(time.Second)
+	s.Now = func() time.Time { return began }
+	r := newRecord()
+	r.UID, r.Created = "times", began.Add(-time.Minute)
+	r.Intervals = []Interval{{Attrs: redAttrs(), Start: began.Add(-30 * time.Second)}}
+	first, err := s.Put(ctx, r)
+	if err != nil || first.Written.Before(began) {
+		t.Fatalf("created: written %s, want from %s (err %v)", first.Written, began, err)
+	}
+	time.Sleep(1100 * time.Millisecond) // the API server's times are in seconds
+	first.Intervals[0].End, first.Intervals[0].CloseReason = began.AddDate(0, 2, 0), v1alpha1.UsageClosePriceChanged
+	first.EndReason = v1alpha1.UsageEndDeleted
+	last, err := s.Put(ctx, first)
+	if err != nil || !last.Written.After(first.Written) || last.Written.After(time.Now()) {
+		t.Fatalf("updated: written %s, before %s (err %v)", last.Written, first.Written, err)
+	}
+	time.Sleep(1100 * time.Millisecond)
+	obj := &v1alpha1.GPUUsageRecord{ObjectMeta: metav1.ObjectMeta{Namespace: s.Namespace, Name: "times"}}
+	if err := c.Patch(ctx, obj, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"labels":{"seen":"true"}}}`))); err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := s.Get(ctx, "times")
+	if err != nil || !got.Written.Equal(last.Written) || !got.Created.Equal(r.Created) {
+		t.Errorf("read: written %s created %s, want %s and %s (err %v)", got.Written, got.Created, last.Written, r.Created, err)
+	}
+	month := MonthOf(began)
+	listed, err := s.List(ctx, Query{Month: &month})
+	if err != nil || len(listed) != 1 {
+		t.Fatalf("the report of %s reads %d records, want the one that ends in a later month (err %v)", month, len(listed), err)
+	}
+	if rows := Rows(listed, month, began.Add(time.Hour)); len(rows) != 1 || !rows[0].Impossible || rows[0].Seconds != 0 {
+		t.Errorf("rows %+v, want one, not charged", rows)
+	}
+
+	// Restored from a backup: the object as saved, created again.
+	saved := &v1alpha1.GPUUsageRecord{}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(obj), saved); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Delete(ctx, saved.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(1100 * time.Millisecond)
+	saved.ResourceVersion, saved.UID = "", ""
+	if err := c.Create(ctx, saved); err != nil {
+		t.Fatal(err)
+	}
+	restored, _, err := s.Get(ctx, "times")
+	t.Logf("restored with its managedFields: written %s, before %s (err %v)", restored.Written, last.Written, err)
+	if err != nil || !restored.Created.Equal(r.Created) {
+		t.Errorf("restored: created %s, want %s", restored.Created, r.Created)
+	}
+}

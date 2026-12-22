@@ -1,6 +1,7 @@
 package billing
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -83,8 +84,21 @@ func (s *CRStore) Put(ctx context.Context, r Record) (Record, error) {
 		return Record{}, fmt.Errorf("write billing record %s: %w", r.UID, err)
 	}
 	r = clone(r)
-	r.Version = obj.ResourceVersion
+	r.Version, r.Written = obj.ResourceVersion, lastWrite(obj)
 	return r, nil
+}
+
+// lastWrite is when the intervals of obj were last written, by the API
+// server's clock (its managedFields); zero when it does not say. A change of
+// the labels alone does not count.
+func lastWrite(obj *v1alpha1.GPUUsageRecord) time.Time {
+	var last time.Time
+	for _, f := range obj.ManagedFields {
+		if f.Time != nil && f.FieldsV1 != nil && f.Time.After(last) && bytes.Contains(f.FieldsV1.Raw, []byte(`"f:intervals"`)) {
+			last = f.Time.UTC()
+		}
+	}
+	return last
 }
 
 // List reads the records q selects, in pages, with label selectors that
@@ -240,8 +254,13 @@ func (s *CRStore) toObject(r Record) *v1alpha1.GPUUsageRecord {
 	for _, iv := range r.Intervals {
 		obj.Spec.Intervals = append(obj.Spec.Intervals, toInterval(iv))
 		if r.Ended() && !iv.End.IsZero() {
-			end = MonthOf(iv.End).String()
+			// An end in a month to come is wrong (impossible hours): under it
+			// no report of today would read the record, nor show it.
+			end = min(MonthOf(iv.End).String(), MonthOf(s.now()).String())
 		}
+	}
+	if !r.Created.IsZero() {
+		obj.Spec.Reservation.Created = &metav1.Time{Time: r.Created}
 	}
 	obj.Labels = map[string]string{LabelEndMonth: end}
 	if len(r.Intervals) > 0 {
@@ -278,7 +297,10 @@ func toRecord(obj *v1alpha1.GPUUsageRecord) (Record, error) {
 	r := Record{
 		UID: sp.Reservation.UID, Namespace: sp.Reservation.Namespace, Name: sp.Reservation.Name,
 		Pool: sp.Pool, Model: sp.Model, Node: sp.Node, Memory: sp.Memory.Value(), Cards: sp.Cards, QuotaTeam: sp.QuotaTeam,
-		EndReason: sp.EndReason, Version: obj.ResourceVersion,
+		EndReason: sp.EndReason, Version: obj.ResourceVersion, Written: lastWrite(obj),
+	}
+	if c := sp.Reservation.Created; c != nil {
+		r.Created = c.UTC()
 	}
 	for _, in := range sp.Intervals {
 		iv := Interval{

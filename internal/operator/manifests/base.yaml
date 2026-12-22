@@ -2532,6 +2532,13 @@ spec:
               reservation:
                 description: Reservation is the reservation the record bills.
                 properties:
+                  created:
+                    description: |-
+                      Created is the reservation's creation, by the API server's clock: it
+                      held nothing before. An interval that starts well before is not
+                      charged.
+                    format: date-time
+                    type: string
                   name:
                     maxLength: 253
                     minLength: 1
