@@ -49,6 +49,9 @@ func (s *Server) handleObserveTimeFile(table observeTable) http.HandlerFunc {
 			if teams.why != "" {
 				notes = append(notes, teams.why)
 			}
+			if page.Gone > 0 {
+				notes = append(notes, "The hours of "+plural(page.Gone, "pool")+" no longer offered are not in this file")
+			}
 		case observeTableHours:
 			columns, rows = hoursCSV(shown, page.Drawn)
 		case observeTableDays:
@@ -59,8 +62,10 @@ func (s *Server) handleObserveTimeFile(table observeTable) http.HandlerFunc {
 				switch t := &shown[i]; {
 				case t.unread:
 					notes = append(notes, t.title+": "+historyUnread)
-				case t.history == nil:
-					notes = append(notes, t.title+": no history yet")
+				case t.history == nil || table == observeTableHours: // a day without an hour says so itself
+					if why := hoursMissing(t.hourly(), page.Drawn); why != "" {
+						notes = append(notes, t.title+": "+why)
+					}
 				}
 			}
 			if page.Off {
@@ -81,6 +86,19 @@ func (s *Server) handleObserveTimeFile(table observeTable) http.HandlerFunc {
 // csvTenths is a figure v rounded as the charts' tables round it.
 func csvTenths(v float64) csvCell {
 	return csvCell{value: strconv.FormatFloat(math.Round(v*10)/10, 'f', -1, 64)}
+}
+
+// csvShare is a share p in percent to a tenth, or to its first digit when it
+// is smaller: a little is never 0.
+func csvShare(p float64) csvCell {
+	digits := 1
+	for scale := 10.0; p > 0 && digits < 12 && math.Round(p*scale) == 0; scale *= 10 {
+		digits++
+	}
+	if digits == 1 {
+		return csvTenths(p)
+	}
+	return csvCell{value: strconv.FormatFloat(p, 'f', digits, 64)}
 }
 
 // csvReading is the slot i of v over scale; missing says why it has none.
@@ -116,9 +134,10 @@ func hoursCSV(shown []timePool, now time.Time) (columns []string, rows [][]csvCe
 	return columns, rows
 }
 
-// daysCSV is the idle share and the demand of each pool, one row a UTC day.
+// daysCSV is the idle share and the demand of each pool, one row a UTC day,
+// with how many of its hours were counted.
 func daysCSV(shown []timePool, now time.Time) (columns []string, rows [][]csvCell) {
-	columns = []string{"pool", "day", "found_idle_percent", "found_idle_or_no_data_percent", "requests_refused", "refused_by_reason", "median_wait_minutes", "requests_reserved"}
+	columns = []string{"pool", "day", "found_idle_percent", "found_idle_or_no_data_percent", "hours_counted", "requests_refused", "refused_by_reason", "median_wait_minutes", "requests_reserved"}
 	first, _ := overviewWindow(now)
 	for k := range shown {
 		h := shown[k].history
@@ -133,7 +152,7 @@ func daysCSV(shown []timePool, now time.Time) (columns []string, rows [][]csvCel
 		for d := range overviewDays {
 			idle, most, whyIdle, whyMost := p.days[d].percents()
 			row := []csvCell{csvText(shown[k].title), csvTime(first.Add(time.Duration(d)*day), ""),
-				csvReading([]int32{idle}, 0, 1, whyIdle), csvReading([]int32{most}, 0, 1, whyMost)}
+				csvReading([]int32{idle}, 0, 1, whyIdle), csvReading([]int32{most}, 0, 1, whyMost), csvTenths(demand.recorded[d].Hours())}
 			if !demand.counted[d] {
 				const why = "not counted"
 				rows = append(rows, append(row, csvNoData(why), csvText(""), csvNoData(why), csvNoData(why)))
@@ -178,7 +197,7 @@ func teamsCSV(shown []timePool, teams teamHours, team string) (columns []string,
 			}
 			if total > 0 {
 				v, _ := l.GBHours().Float64()
-				share = csvTenths(100 * v / total)
+				share = csvShare(100 * v / total)
 			}
 			rows = append(rows, []csvCell{csvText(shown[k].title), name, {value: billing.Decimal(l.GBHours())}, share})
 		}

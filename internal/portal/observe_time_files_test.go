@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/billing"
 	"github.com/fwissem/opengpuaas/internal/controller"
 )
 
@@ -121,37 +123,116 @@ func TestDemandOfADayNotCounted(t *testing.T) {
 	hist.Hourly = poolHours(now, 72, 81920, 40960, 0)
 	hist.Daily = &v1alpha1.PoolDaily{End: metav1.NewTime(now.Add(-2 * day)), Waits: waits,
 		Refused: []v1alpha1.PoolReasonDays{{Reason: v1alpha1.ReasonOverQuota, Counts: []int32{0, 1, 0}}}}
+	// 18 January has one hour alone, which held more than the cards had.
+	for i := 24; i < 48; i++ {
+		if i != 30 {
+			hist.Hourly.CapacityMiB[i] = -1
+		}
+	}
+	hist.Hourly.CapacityMiB[30] = 1024
 	const none = "not counted"
-	const note = "26 of these days were not counted: they have no bar, which is not 0."
 	page := func() string { return section(t, observe(t, s, routeObserveTime), "pool-0") }
 	first := page()
-	containsAll(t, "the page", first, note)
+	containsAll(t, "the page", textOf(first), "Only 49 h of the 696 h so far were counted: the others are not known, not 0.")
 	rows := tableRows(t, first, "Requests refused per UTC day")
-	for i, want := range map[int]string{26: none + "|" + none, 27: "1|1", 28: "0|0", 29: "0|0", 30: none + "|" + none} {
+	if got := strings.Join(rows[0], "|"); got != "Day|OverQuota|Total|Hours counted of 24" {
+		t.Errorf("columns %q", got)
+	}
+	for i, want := range map[int]string{26: none + "|" + none + "|0", 27: "1|1|24", 28: "0|0|1", 29: "0|0|24", 30: none + "|" + none + "|0"} {
 		if got := strings.Join(rows[i][1:], "|"); got != want {
 			t.Errorf("refusals, row %d: %s, want %s", i, got, want)
 		}
 	}
 	var reserved []string
 	for _, r := range tableRows(t, first, "Median wait, min")[1:] {
-		reserved = append(reserved, r[3])
+		reserved = append(reserved, r[3]+"/"+r[4])
 	}
-	if got := strings.Join(reserved, " "); got != "– 3 0 –" {
-		t.Errorf("reserved %q, want – before the history, 3, 0 and – today", got)
+	if got := strings.Join(reserved, " "); got != "–/0 3/24 0/1 0/24 –/0" {
+		t.Errorf("reserved with the hours counted %q", got)
 	}
 	days := observeFile(t, s, timeFiles+"days.csv?pool=pool-a")
-	wantCells(t, "before the history", days[25], map[string]string{"requests_refused": "", "requests_reserved": ""})
-	wantCells(t, "a quiet day", days[28], map[string]string{"requests_refused": "0", "requests_reserved": "0"})
+	wantCells(t, "before the history", days[25], map[string]string{"hours_counted": "0", "requests_refused": "", "requests_reserved": ""})
+	wantCells(t, "a day of one hour", days[27], map[string]string{"hours_counted": "1", "requests_refused": "0", "requests_reserved": "0"})
+	wantCells(t, "a quiet day", days[28], map[string]string{"hours_counted": "24", "requests_refused": "0", "requests_reserved": "0"})
 
 	hist.Daily = nil
 	first = page()
-	containsAll(t, "never asked", first, "No request was refused in the 3 days counted.", "No request was reserved in the 3 days counted.")
+	containsAll(t, "never asked", textOf(first), "No request was refused in the 49 h counted of the last 30 days.", "No request was reserved in the 49 h counted of the last 30 days.")
 	if strings.Contains(first, "The counts of a day are stored") {
 		t.Error("a pool nobody asked is said to have no history")
 	}
-	hist.Hourly, hist.Daily = poolHours(now, 720, 81920, 40960, 0), poolDaily(now)
-	if strings.Contains(page(), "not counted: they") {
-		t.Error("a full history is said to lack days")
+	// Every hour that closed was counted; today has none yet, and is not said to be 0.
+	hist.Hourly = poolHours(now, 720, 81920, 40960, 0)
+	containsAll(t, "today not counted", textOf(page()), "No request was refused in the 696 h counted of the last 30 days.")
+	hist.Daily = poolDaily(now)
+	first = page()
+	if strings.Contains(first, "so far were counted") {
+		t.Error("a full history is said to lack hours")
+	}
+	if today := tableRows(t, first, "Requests refused per UTC day")[30]; today[1] != none || today[len(today)-1] != "0" {
+		t.Errorf("today: %q", today)
+	}
+
+	// Hours older than the window, and a history without hours.
+	hist.Daily, hist.Hourly.End = nil, metav1.NewTime(now.Add(-40*day))
+	if n := strings.Count(page(), "No hour was recorded in the last 30 days."); n != 2 {
+		t.Errorf("old hours: said %d times, want under the capacity and the demand", n)
+	}
+	for _, tt := range []struct {
+		h    *v1alpha1.PoolHourly
+		want string
+	}{{hist.Hourly, "SIM-A 80 GB: no hour recorded in the last 30 days"}, {nil, "SIM-A 80 GB: no history yet"}} {
+		hist.Hourly = tt.h
+		if got := observeFile(t, s, timeFiles+"hours.csv?pool=pool-a"); len(got) != 1 || got[0]["pool"] != tt.want {
+			t.Errorf("hours.csv without an hour: %v, want %q", got, tt.want)
+		}
+	}
+}
+
+// TestObserveTimeFilesOfABadDay: a small share is never 0; a pool no longer
+// offered, a source that is off, a card in slices and its states are said.
+func TestObserveTimeFilesOfABadDay(t *testing.T) {
+	t.Parallel()
+	s := timeServer(t)
+	mem, _ := s.srv.billing.(*billing.Memory)
+	start := time.Date(2026, 1, 11, 0, 0, 0, 0, time.UTC)
+	big, gone := billed("x1", "ns", "team-big", 400000, start, 10, nil), billed("x2", "ns", "team-e", 10, start, 3, nil)
+	gone.Pool = "pool-gone"
+	putRecords(t, mem, big, gone)
+	teams := observeFile(t, s, timeFiles+"teams.csv")
+	for _, r := range teams[:len(teams)-1] {
+		if v, err := strconv.ParseFloat(r["share_percent"], 64); err != nil || v <= 0 {
+			t.Errorf("%s with %s GB-hours has a share of %q", r["team"], r["gb_hours"], r["share_percent"])
+		}
+	}
+	if last := teams[len(teams)-1]["pool"]; last != "The hours of 1 pool no longer offered are not in this file" {
+		t.Errorf("the last line %q", last)
+	}
+
+	s = observeServer(t)
+	s.invr.assignments = s.invr.assignments[2:] // held for an hour, never measured
+	putPoolHours(s, poolHours(s.clk.Now(), 24, 81920, 40960, 0))
+	hours := observeFile(t, s, timeFiles+"hours.csv")
+	if last := hours[len(hours)-1]["pool"]; !strings.HasPrefix(last, "The activity source is off now") {
+		t.Errorf("the last line with the source off: %q", last)
+	}
+
+	s = observeServer(t)
+	f := usageSeries(s.clk.Now().Add(-5*time.Minute), 5*time.Minute, repeat(4, 1024), repeat(4, 10))
+	f.State = []int32{0, v1alpha1.CardStateUnhealthy, v1alpha1.CardStateMaintenance, v1alpha1.CardStateUnhealthy | v1alpha1.CardStateMaintenance}
+	putCardHistory(t, s, "pool-a", poolCards(t, s, "pool-a")[0], f)
+	use := observeFile(t, s, cardPath(t, s, "pool-a", 0)+"/usage.csv")
+	var states []string
+	for _, r := range use {
+		if r["state"] != "" {
+			states = append(states, r["state"])
+		}
+	}
+	if got := strings.Join(states, "|"); got != "healthy|unhealthy|in maintenance|unhealthy, in maintenance" {
+		t.Errorf("states %q", got)
+	}
+	if last := use[len(use)-1]["from"]; last != "The compute is that of the card's busiest slice" {
+		t.Errorf("the last line of a card in slices: %q", last)
 	}
 }
 

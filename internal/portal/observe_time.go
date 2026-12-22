@@ -526,18 +526,13 @@ func poolTiles(h *v1alpha1.PoolHourly, why string, now time.Time) []tile {
 	case h == nil || len(h.CapacityMiB) == 0:
 		why = "no history yet"
 	case s.counted+s.over == 0:
-		why = "no hour recorded in the last 30 days"
+		why = noRecentHour
 	}
 	if why != "" {
 		out[0].Note, out[1].Note, out[2].Note = why, why, why
 		return out
 	}
-	text := func(d time.Duration) string {
-		if d < time.Hour {
-			return spanText(d)
-		}
-		return strconv.Itoa(int(d/time.Hour)) + nbsp + "h"
-	}
+	text := hoursText
 	first, _ := overviewWindow(now)
 	const over = "left out, with more held than the cards had"
 	hours := text(s.counted) + " recorded" // that the shares are of

@@ -12,6 +12,7 @@
 
 /* The files of Over time, on one line where there is room. */
 .observe-files { display: flex; flex-wrap: wrap; gap: var(--gp-s1) var(--gp-s4); margin: 0 0 var(--gp-s3); padding: 0; list-style: none; }
+.observe-files a { white-space: nowrap; }
 
 /* Five numbers on one line; a card in slices has three. */
 .observe-tiles .tiles { grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); }

@@ -372,6 +372,7 @@ Tests that read the process-wide rejection counter right after a Failed status m
 - **The charts' axis text is small on a phone** [Low, open, owner decision: no] Review L9 of Observe over time. At 390 px a chart shrinks with its text, to about 8 px; the table beside it has every figure. It is so on every page with charts. Recommendation: a narrower viewBox with fewer ticks under 600 px, in internal/portal/charts.
 - **Over time reloads in full when a reservation changes** [Low, open, owner decision: no] Review L10 of Observe over time. The live check reloads the page, up to 1.2 MB with four full pools, unless a table is open; the portal does not compress. Recommendation: no live check on this page, whose figures move by the hour.
 - **Over time has no rate limit on the billing months** [Low, open, owner decision: no] Security review S1 of Observe over time. `/admin/usage` limits them per identity; here they are cached and for administrators only. Recommendation: the one limiter recommended above for the card pages.
+- **"Refused" also counts requests that wait** [Low, open, owner decision: no] Review L3 of the move to Over time. The controller counts the requests refused or held back; one held back for want of a device (NoDevicePublished) is said to be refused, on Over time and on Pools and cards, and the reasons are the raw names there. Recommendation: "refused or held back" and the plain words of Problems, in both pages at once.
 
 ## 0.3: Observe problems and CSV (F3)
 

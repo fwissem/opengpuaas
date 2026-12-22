@@ -190,12 +190,12 @@ func TestAdminOverviewDemand(t *testing.T) {
 	)
 	// The table of the refusals: a row per day, the same counts.
 	rows := tableRows(t, body, "Requests refused per UTC day")
-	if strings.Join(rows[0], "|") != "Day|"+v1alpha1.ReasonOverQuota+"|"+v1alpha1.ReasonPoolNotOpen+"|Other reasons|Total" || len(rows) != overviewDays+1 {
+	if strings.Join(rows[0], "|") != "Day|"+v1alpha1.ReasonOverQuota+"|"+v1alpha1.ReasonPoolNotOpen+"|Other reasons|Total|Hours counted of 24" || len(rows) != overviewDays+1 {
 		t.Fatalf("refusals table %q", rows)
 	}
 	sum := 0
 	for _, r := range rows[1:] {
-		n, _ := strconv.Atoi(r[len(r)-1])
+		n, _ := strconv.Atoi(r[len(r)-2])
 		sum += n
 	}
 	if sum != total {
