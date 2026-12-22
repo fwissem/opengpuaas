@@ -14,6 +14,7 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
 	"github.com/fwissem/opengpuaas/internal/billing"
+	"github.com/fwissem/opengpuaas/internal/history"
 	"github.com/fwissem/opengpuaas/internal/portal/charts"
 	"github.com/fwissem/opengpuaas/internal/usage"
 )
@@ -132,6 +133,35 @@ func shareText(part, total float64) string {
 	return strconv.Itoa(int(math.Round(p))) + nbsp + "%"
 }
 
+// shareRange is what lies between low and high parts of total in percent, never
+// one plain figure.
+func shareRange(low, high, total int64) string {
+	from, to := shareText(float64(low), float64(total)), shareText(float64(high), float64(total))
+	if from == to {
+		return "about " + from
+	}
+	return from + " to " + to
+}
+
+// mostlyNoData tells that too much of the memory held has no data to give a
+// share: more than half.
+func mostlyNoData(held, unmeasured int64) bool { return 2*unmeasured > held }
+
+// idleShare is the idle share of the memory held: plain when all of it has
+// data, else from the idle to the idle and all without data, and only the least
+// it is over hours that do not say (unsaid). "" is no share.
+func idleShare(held, idle, unmeasured int64, unsaid bool) string {
+	switch {
+	case held == 0 || mostlyNoData(held, unmeasured):
+		return ""
+	case unsaid:
+		return "at least " + shareText(float64(idle), float64(held))
+	case unmeasured > 0:
+		return shareRange(idle, idle+unmeasured, held)
+	}
+	return shareText(float64(idle), float64(held))
+}
+
 // timePage is the data of the page of the pools over time.
 type timePage struct {
 	*observePage
@@ -139,6 +169,9 @@ type timePage struct {
 	// Off tells that nothing on the cluster is measured now; NoRecords that
 	// the billing records are off or unread, so there are no lines of teams.
 	Off, NoRecords bool
+	// Unsaid tells that a pool here has hours that do not say whether what was
+	// held was measured (hourSums.unsaid).
+	Unsaid bool
 	// Gone is how many pools of the records are no longer offered.
 	Gone int
 }
@@ -150,26 +183,22 @@ type poolTime struct {
 	// Anchor is the id of its section.
 	Anchor string
 	Tiles  []tile
-	// Unmeasured says how many reservations held now are not measured, over
-	// the chart that draws them as active.
-	Unmeasured string
-	Teams      chartBlock
+	// NoData says how much of the memory held has no data; Unmeasured how
+	// many reservations held now are not measured, where there is a chart.
+	NoData, Unmeasured string
+	Teams              chartBlock
 }
 
 // heldNow are the reservations that hold a GPU of a pool now, and how many of
-// them are measured: found active or idle. Off tells that nothing on the
-// cluster is.
-type heldNow struct {
-	Total, Measured int
-	Off             bool
-}
+// them are measured: found active or idle.
+type heldNow struct{ Total, Measured int }
 
 // heldIn counts the reservations that hold a GPU of pool. One being released is
 // left out, and one without a reading that is younger than the longest activity
-// interval, which the controller may not have polled yet (as in notMeasured):
-// neither tells that readings are missing.
-func heldIn(pool string, reservations []v1alpha1.GPUReservation, off bool, now time.Time) heldNow {
-	n := heldNow{Off: off}
+// interval, which the controller may not have polled yet: neither tells that
+// readings are missing, and the pool's history counts neither as unmeasured.
+func heldIn(pool string, reservations []v1alpha1.GPUReservation, now time.Time) heldNow {
+	var n heldNow
 	for i := range reservations {
 		a := &reservations[i]
 		if a.Spec.Pool != pool || !holdsDevice(a) || a.Status.Phase == v1alpha1.PhaseReleasing {
@@ -183,22 +212,6 @@ func heldIn(pool string, reservations []v1alpha1.GPUReservation, off bool, now t
 		}
 	}
 	return n
-}
-
-// doubt says why the idle memory of a history (idle: it has some) may be less
-// than there was, "" when nothing says so. The controller finds a reservation
-// idle only from its readings, so what nobody measures is recorded as active;
-// the history does not tell those hours.
-func (n heldNow) doubt(idle bool) string {
-	switch {
-	case n.Off:
-		return whySourceOff
-	case n.Measured < n.Total:
-		return "not all measured now" // the line above the chart says how many
-	case n.Total == 0 && !idle:
-		return "no sign that what was held was measured"
-	}
-	return ""
 }
 
 // TimeLink is the page of the pools over time with the filters of this one.
@@ -253,15 +266,14 @@ func (s *Server) handleObserveTimePage(w http.ResponseWriter, r *http.Request) {
 		if h != nil {
 			hourly = h.Spec.Hourly
 		}
-		held := heldIn(name, inv.reservations, f.off, now)
-		pt := poolTime{overviewPool: op, Anchor: "pool-" + strconv.Itoa(i), Tiles: poolTiles(hourly, why, held, now),
+		held := heldIn(name, inv.reservations, now)
+		sums := sumHours(hourly, now)
+		page.Unsaid = page.Unsaid || sums.unsaid > 0
+		pt := poolTime{overviewPool: op, Anchor: "pool-" + strconv.Itoa(i), Tiles: poolTiles(hourly, why, now), NoData: sums.noData(),
 			Teams: teams.chart(strconv.Itoa(i), name, op.Title, p.Form.Team, now)}
-		if held.doubt(sumHours(hourly, now).idle > 0) != "" {
-			pt.IdleToday = "" // a share of what is known, not a figure
-		}
 		if n := held.Total - held.Measured; n > 0 && op.Capacity.Empty == "" {
 			pt.Unmeasured = strconv.Itoa(n) + " of " + plural(held.Total, "reservation") + " held here now " +
-				map[bool]string{true: "is not measured: its memory is", false: "are not measured: their memory is"}[n == 1] + " drawn as active."
+				map[bool]string{true: "is", false: "are"}[n == 1] + " not measured."
 		}
 		page.Pools = append(page.Pools, pt)
 	}
@@ -303,10 +315,13 @@ func timePools(names []string, f *fleet, q observeFilter, teams teamHours) []int
 // memory in MiB over the time counted, the time over left out because clearly
 // more memory was held than the cards had (a reservation outlives the cards of
 // a lost node, and such an hour has no share), and when the newest hour closed.
+// unmeasured is the part of held that has no data. unsaid is the memory held in
+// hours that do not say (recorded before the history kept it, or by an older
+// controller): there what was not found idle may have had no data either.
 type hourSums struct {
-	capacity, held, idle int64
-	counted, over        time.Duration
-	closed               time.Time
+	capacity, held, idle, unmeasured, unsaid int64
+	counted, over                            time.Duration
+	closed                                   time.Time
 }
 
 // overHeld is the part of the capacity, 1 in overHeld, by which an hour may
@@ -321,6 +336,7 @@ func sumHours(h *v1alpha1.PoolHourly, now time.Time) hourSums {
 	}
 	first, _ := overviewWindow(now)
 	step, n := time.Duration(h.StepSeconds)*time.Second, len(h.CapacityMiB)
+	unmeasured := history.UnmeasuredHours(h)
 	for i := range min(n, len(h.HeldMiB), len(h.IdleMiB)) {
 		c, held, idle, at := h.CapacityMiB[i], h.HeldMiB[i], h.IdleMiB[i], h.End.Add(-time.Duration(n-1-i)*step)
 		if c == charts.NoReading || held == charts.NoReading || idle == charts.NoReading || at.Before(first) || !at.Before(now) {
@@ -332,17 +348,35 @@ func sumHours(h *v1alpha1.PoolHourly, now time.Time) hourSums {
 			continue
 		}
 		held = min(held, c)
-		s.capacity, s.held, s.idle, s.counted = s.capacity+int64(c), s.held+int64(held), s.idle+int64(min(idle, held)), s.counted+step
+		idle = min(idle, held)
+		s.capacity, s.held, s.idle, s.counted = s.capacity+int64(c), s.held+int64(held), s.idle+int64(idle), s.counted+step
+		if u := unmeasured[i]; u == charts.NoReading {
+			s.unsaid += int64(held)
+		} else {
+			s.unmeasured += int64(min(u, held-idle)) // each mean is rounded alone
+		}
 	}
 	return s
+}
+
+// noData says how much of the memory held has no data, "" for none. A missing
+// reading restarts the controller's idle clock, so the hours after it miss idle
+// memory too: a range does not cover that, and the sentence says so.
+func (s hourSums) noData() string {
+	if s.unmeasured == 0 {
+		return ""
+	}
+	return shareText(float64(s.unmeasured), float64(s.held)) + " of the memory held in these hours has no data. " +
+		"After an outage of the measurement, idle memory is found again only after the idle threshold, so the idle share can be higher still."
 }
 
 // poolTiles are the figures of a pool's window: the memory held and not found
 // idle, of the capacity, and the idle share, of the memory held, over the hours
 // recorded alone, and how many those are. why says that the history cannot be
-// read. Where held memory may not have been measured (heldNow.doubt) the first
-// is the most it can be and the second the least, or no figure.
-func poolTiles(h *v1alpha1.PoolHourly, why string, held heldNow, now time.Time) []tile {
+// read. Memory without data makes both a range, and no figure when it is over
+// half of what was held. Over hours that do not say (hourSums.unsaid) the first
+// is the most it can be and the second the least.
+func poolTiles(h *v1alpha1.PoolHourly, why string, now time.Time) []tile {
 	const noData = "no data"
 	out := []tile{{Label: "Held, not found idle", Figure: noData}, {Label: "Idle share", Figure: noData}, {Label: "Hours recorded", Figure: noData}}
 	s := sumHours(h, now)
@@ -376,25 +410,31 @@ func poolTiles(h *v1alpha1.PoolHourly, why string, held heldNow, now time.Time) 
 		hours = text(s.counted) + " counted"
 		out[2].Note += "; " + text(s.over) + " of them " + over
 	}
-	doubt, most, least, because := "", "", "", ""
-	if s.held > 0 {
-		doubt = held.doubt(s.idle > 0)
-	}
-	if doubt != "" {
-		most, least, because = "at most ", "at least ", "; "+doubt
+	if mostlyNoData(s.held, s.unmeasured) {
+		out[0].Note = "over half of the held memory has no data"
+		out[1].Note = out[0].Note
+		return out
 	}
 	out[0].Note = "the pool had no card"
 	if s.capacity > 0 {
-		out[0].Figure = most + shareText(float64(s.held-s.idle), float64(s.capacity))
-		out[0].Note = "of the pool's memory, mean of the " + hours + because
+		notIdle := s.held - s.idle
+		out[0].Note = "of the pool's memory, mean of the " + hours
+		switch most := shareText(float64(notIdle), float64(s.capacity)); {
+		case s.unsaid > 0:
+			out[0].Figure = "at most " + most
+		case s.unmeasured > 0:
+			out[0].Figure = shareRange(notIdle-s.unmeasured, notIdle, s.capacity)
+		default:
+			out[0].Figure = most
+		}
 	}
 	switch {
 	case s.held == 0:
 		out[1].Note = "nothing was held in the " + hours
-	case doubt != "" && s.idle == 0:
-		out[1].Note = doubt // "at least 0 %" says nothing
+	case s.idle == 0 && s.unsaid == s.held-s.unmeasured: // "at least 0 %" of hours that do not say is no figure
+		out[1].Note = "not known before unmeasured hours were recorded"
 	default:
-		out[1].Figure, out[1].Note = least+shareText(float64(s.idle), float64(s.held)), "of the memory held in the "+hours+because
+		out[1].Figure, out[1].Note = idleShare(s.held, s.idle, s.unmeasured, s.unsaid > 0), "of the memory held in the "+hours
 	}
 	return out
 }

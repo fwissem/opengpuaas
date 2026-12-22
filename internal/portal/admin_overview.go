@@ -7,6 +7,7 @@ import (
 	"math"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -141,9 +142,12 @@ func overviewWindow(now time.Time) (first, end time.Time) {
 }
 
 // capacityCharts are a pool's capacity over 30 days as a stacked area of
-// held and active, held and idle, unavailable and free memory (they sum to
-// the capacity), its idle share per day, and the idle share of the last
-// 24 hours in words.
+// held and not found idle, held and idle, held without data (where the history
+// keeps it), unavailable and free memory (they sum to the capacity), its idle
+// share per day, and the idle share of the last 24 hours in words. Memory
+// without data makes a share a range (idleShare), and over hours that do not
+// say what had none (history.UnmeasuredHours) it is the least it was. What was
+// not found idle is never called active: that is not known.
 func capacityCharts(id, title string, h *v1alpha1.PoolHourly, now time.Time) (capacity, idle chartBlock, today string) {
 	if h == nil || len(h.CapacityMiB) == 0 || h.StepSeconds <= 0 {
 		capacity.Empty = noHistory("The first hourly point is expected at", now)
@@ -158,14 +162,23 @@ func capacityCharts(id, title string, h *v1alpha1.PoolHourly, now time.Time) (ca
 		}
 		return v[i]
 	}
-	active, idleMiB, unavailable, free, capMiB := noReadings(n), noReadings(n), noReadings(n), noReadings(n), noReadings(n)
+	notIdle, idleMiB, unavailable, free, capMiB := noReadings(n), noReadings(n), noReadings(n), noReadings(n), noReadings(n)
 	readings := false
 	var firstReading time.Time
 	before := false // a reading older than the window: a gap is not a young history
 	first, end := overviewWindow(now)
-	var heldDay, idleDay [overviewDays]int64
-	var held24, idle24 int64
-	recorded24 := false
+	unmeasured, unmeasuredMiB := history.UnmeasuredHours(h), noReadings(n)
+	kept := false // the window has an hour that says what had no data
+	type sums struct {
+		held, idle, unmeasured int64
+		recorded, unsaid       bool
+	}
+	add := func(s *sums, held, idle, without int32, said bool) {
+		s.held, s.idle, s.unmeasured = s.held+int64(held), s.idle+int64(idle), s.unmeasured+int64(without)
+		s.recorded, s.unsaid = true, s.unsaid || held > 0 && !said
+	}
+	var days [overviewDays]sums
+	var last sums // the last 24 hours
 	for i := range n {
 		c, hd, idl, u := at(h.CapacityMiB, i), at(h.HeldMiB, i), at(h.IdleMiB, i), at(h.UnavailableMiB, i)
 		if c == charts.NoReading || hd == charts.NoReading || idl == charts.NoReading || u == charts.NoReading {
@@ -173,8 +186,11 @@ func capacityCharts(id, title string, h *v1alpha1.PoolHourly, now time.Time) (ca
 		}
 		// shortcut: free is clamped at 0 should an hour hold more than its
 		// cards (cards gone mid-hour); the bands then pass the capacity.
-		capMiB[i], active[i], idleMiB[i], unavailable[i], free[i] = c, hd-idl, idl, u, max(c-hd-u, 0)
+		m := min(max(unmeasured[i], 0), hd-idl) // each mean is rounded alone
+		capMiB[i], notIdle[i], idleMiB[i], unmeasuredMiB[i], unavailable[i], free[i] = c, hd-idl-m, idl, m, u, max(c-hd-u, 0)
 		t := start.Add(time.Duration(i) * step)
+		said := unmeasured[i] != charts.NoReading
+		kept = kept || said && !t.Before(first)
 		if t.Before(first) {
 			before = true
 		}
@@ -185,13 +201,10 @@ func capacityCharts(id, title string, h *v1alpha1.PoolHourly, now time.Time) (ca
 			readings = true
 		}
 		if d := int(t.Sub(first) / day); !t.Before(first) && t.Before(end) {
-			heldDay[d] += int64(hd)
-			idleDay[d] += int64(idl)
+			add(&days[d], hd, idl, m, said)
 		}
 		if !t.Before(now.Add(-24*time.Hour)) && t.Before(now) {
-			held24 += int64(hd)
-			idle24 += int64(idl)
-			recorded24 = true
+			add(&last, hd, idl, m, said)
 		}
 	}
 	switch {
@@ -209,45 +222,82 @@ func capacityCharts(id, title string, h *v1alpha1.PoolHourly, now time.Time) (ca
 		capacity.Note = "History since " + firstReading.UTC().Format(timeFormat) + ": the earlier days of the chart are empty."
 	}
 	bands := []charts.Band{
-		{Name: "Held and active", Class: "area-held", Values: active},
+		{Name: "Held, not found idle", Class: "area-held", Values: notIdle},
 		{Name: "Held and idle", Class: "area-idle", Values: idleMiB},
-		{Name: "Unavailable", Class: "area-unavailable", Values: unavailable},
-		{Name: "Free", Class: "area-free", Values: free},
 	}
+	const withoutData = "Held, no data"
+	parts := "held and not found idle, held and idle"
+	if kept {
+		bands = append(bands, charts.Band{Name: withoutData, Class: "area-unmeasured", Values: unmeasuredMiB})
+		parts += ", held without data"
+	}
+	bands = append(bands, charts.Band{Name: "Unavailable", Class: "area-unavailable", Values: unavailable},
+		charts.Band{Name: "Free", Class: "area-free", Values: free})
 	capacity.Chart = charts.Area{ID: "capacity-" + id, Caption: "Capacity, GB, last 30 days (UTC)",
-		Title: "Memory of " + title + ": held and active, held and idle, unavailable and free", Unit: "GB", Scale: 1024,
+		Title: "Memory of " + title + ": " + parts + ", unavailable and free", Unit: "GB", Scale: 1024,
 		// The window of the idle-share chart beside it (UTC days), so one tick is one day in both.
 		From: first, To: end, Start: start, Step: step, Bands: bands}.HTML()
 	cols := []charts.Column{{Name: "Capacity", Unit: "GB", Scale: 1024, Values: capMiB}}
 	for _, b := range bands {
+		if b.Name == withoutData {
+			b.Values = unmeasured // "–" where the history does not say
+		}
 		cols = append(cols, charts.Column{Name: b.Name, Unit: "GB", Scale: 1024, Values: b.Values})
 	}
+	note := ""
+	if kept {
+		note = " Held, no data: nobody measured its use; – there is an hour that does not say."
+	}
 	capacity.Table = charts.Table{Label: "capacity of " + title, Start: start, Step: step, From: first, To: end, Columns: cols, Time: localTime,
-		Note: "One row per span of equal hours, each the mean of its hour; – is an hour without a sample. Unavailable is the free memory of unhealthy cards and cards in maintenance; free is the capacity less the held and the unavailable memory. An hour can show more held than capacity: a reservation outlives the cards of a lost node."}.HTML()
+		Note: withLocalTimes("One row per span of equal hours, each the mean of its hour; – is an hour without a sample. Unavailable is the free memory of unhealthy cards and cards in maintenance; free is the capacity less the held and the unavailable memory. An hour can show more held than capacity: a reservation outlives the cards of a lost node." + note)}.HTML()
 
-	shares := noReadings(overviewDays)
-	held := false
-	for d := range overviewDays {
-		if heldDay[d] > 0 {
-			shares[d], held = int32(math.Round(100*float64(idleDay[d])/float64(heldDay[d]))), true
+	// A day's share is its idle memory over the held; most adds what had no
+	// data, where the day says what had none.
+	shares, most := noReadings(overviewDays), noReadings(overviewDays)
+	held, drawn, without := false, false, false
+	percent := func(part, total int64) int32 { return int32(math.Round(100 * float64(part) / float64(total))) }
+	for d, s := range days {
+		held = held || s.held > 0
+		if s.held == 0 || mostlyNoData(s.held, s.unmeasured) {
+			continue
+		}
+		shares[d], drawn = percent(s.idle, s.held), true
+		if !s.unsaid {
+			most[d], without = percent(s.idle+s.unmeasured, s.held), without || s.unmeasured > 0
 		}
 	}
-	if !held {
-		idle.Empty = "Nothing was held in the hours recorded."
-	} else {
-		idle.Chart = charts.Line{ID: "idle-" + id, Caption: "Idle share of held memory, %, last 30 days (UTC days)",
-			Title: "Idle share of the memory held in " + title + ", per day", Name: "Idle share of each day", Unit: "%", Top: 100,
-			From: first, To: end, Now: now, Data: charts.Series{Start: first, Step: day, Values: shares}}.HTML()
-		idle.Table = charts.Table{Label: "idle share of " + title, Start: first, Step: day, From: first, To: end, Time: localTime,
-			Columns: []charts.Column{{Name: "Idle share", Unit: "%", Values: shares}},
-			Note:    "The idle memory over the held memory of each UTC day, hour by hour; – is a day with nothing held or no sample."}.HTML()
-	}
-	today = "Nothing was held in the last 24 hours."
 	switch {
-	case !recorded24:
+	case !held:
+		idle.Empty = "Nothing was held in the hours recorded."
+	case !drawn:
+		idle.Empty = "Over half of the memory held on each day has no data."
+	default:
+		line := charts.Line{ID: "idle-" + id, Caption: "Idle share of held memory, %, last 30 days (UTC days)",
+			Title: "Idle share of the memory held in " + title + ", per day", Name: "Idle share of each day", Unit: "%", Top: 100,
+			From: first, To: end, Now: now, Data: charts.Series{Start: first, Step: day, Values: shares}}
+		cols := []charts.Column{{Name: "Idle share", Unit: "%", Values: shares}}
+		note := "The memory found idle over the held memory of each UTC day, hour by hour; – is a day with nothing held or no sample."
+		if without {
+			line.Name = "Idle share of each day, at least"
+			line.Extra = []charts.Named{{Name: "At most, with the memory that has no data", Data: charts.Series{Start: first, Step: day, Values: most}}}
+			cols = append(cols, charts.Column{Name: "At most", Unit: "%", Values: most})
+			note += " Memory without data may have been idle: the share is at most that much. A day has no share when over half of what it held has no data, and no most when an hour does not say."
+		}
+		idle.Chart = line.HTML()
+		idle.Table = charts.Table{Label: "idle share of " + title, Start: first, Step: day, From: first, To: end, Time: localTime, Columns: cols, Note: withLocalTimes(note)}.HTML()
+	}
+	const inLastDay = " of the memory held in the last 24 hours "
+	switch share := strings.ReplaceAll(idleShare(last.held, last.idle, last.unmeasured, last.unsaid), nbsp, " "); {
+	case !last.recorded:
 		today = "No hour was recorded in the last 24 hours."
-	case held24 > 0:
-		today = strconv.Itoa(int(math.Round(100*float64(idle24)/float64(held24)))) + " % of the memory held in the last 24 hours was idle."
+	case last.held == 0:
+		today = "Nothing was held in the last 24 hours."
+	case share == "":
+		today = strings.ReplaceAll(shareText(float64(last.unmeasured), float64(last.held)), nbsp, " ") + inLastDay + "has no data."
+	case last.unsaid && last.idle == 0:
+		today = "No idle memory was recorded in the last 24 hours."
+	default:
+		today = strings.ToUpper(share[:1]) + share[1:] + inLastDay + "was idle."
 	}
 	return capacity, idle, today
 }

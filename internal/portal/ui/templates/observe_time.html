@@ -5,10 +5,10 @@
 <div class="page-header">
   <h1>Over time</h1>
   <p class="muted">Each pool’s use over the last 30 UTC days, today included. A card’s last 24 hours and 14 days are on its own page, from <a href="{{.CardsLink}}">Cards</a>. Ages count from {{template "localtime" .Drawn}}, when this page was drawn.</p>
-  <p class="muted">These are shares of memory, not of compute. Held memory counts as active until its reservation has shown no GPU activity for the idle time set. Hours when the GPU was not measured also count as active. This page cannot tell which hours those were, so the real idle share can be higher.</p>
+  <p class="muted">These are shares of memory, not of compute. Held memory is found idle once its reservation has shown no GPU activity for the idle threshold, so “not found idle” is no proof of use.{{if .Unsaid}} Older hours do not say whether the GPU was measured, so an idle share over them is only the least it can be.{{end}}</p>
   {{range .Notes}}<div class="alert alert-warning" role="status">{{.}}</div>
   {{end}}{{with .Form.Problem}}<div class="alert alert-warning" role="status">{{.}}</div>
-  {{end}}{{if .Off}}<div class="alert alert-warning" role="status">The activity source is off now: since it stopped, held memory is recorded as active, so an idle share is the least it can be.</div>{{end}}
+  {{end}}{{if .Off}}<div class="alert alert-warning" role="status">The activity source is off now: what is held has no data until it is back.</div>{{end}}
   {{if .Gone}}<div class="alert alert-warning" role="status">The hours of {{.Gone}} pool{{if ne .Gone 1}}s{{end}} no longer offered are not on this page. <a href="/admin/usage">Usage and billing</a> has them.</div>{{end}}
 </div>
 <nav class="observe-tabs" aria-label="Observe"><a href="{{.OverviewLink}}">Overview</a><a href="{{.CardsLink}}">Cards</a><a href="{{.TimeLink}}" aria-current="page">Over time</a></nav>
@@ -18,7 +18,7 @@
 <section class="card" id="{{.Anchor}}">
   <div class="card-title"><h2>{{.Title}}</h2></div>
   <div class="observe-tiles">{{template "tiles" .Tiles}}</div>
-  {{with .Unmeasured}}<p class="muted">{{.}}</p>{{end}}
+  {{if or .NoData .Unmeasured}}<p class="muted">{{.NoData}} {{.Unmeasured}}</p>{{end}}
   {{template "poolcapacity" .}}
   <h3>Top consumers</h3>
   {{with .Teams.Note}}<p class="muted">{{.}}</p>{{end}}

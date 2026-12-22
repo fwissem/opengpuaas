@@ -2,7 +2,6 @@ package portal
 
 import (
 	"errors"
-	"fmt"
 	"regexp"
 	"strings"
 	"testing"
@@ -14,93 +13,6 @@ import (
 	"github.com/fwissem/opengpuaas/internal/billing"
 )
 
-// poolHours are n hours of a pool up to now, all alike.
-func poolHours(now time.Time, n int, capacity, held, idle int32) *v1alpha1.PoolHourly {
-	return &v1alpha1.PoolHourly{StepSeconds: 3600, End: metav1.NewTime(now.Add(-time.Hour)),
-		CapacityMiB: repeat(n, capacity), HeldMiB: repeat(n, held), IdleMiB: repeat(n, idle), UnavailableMiB: repeat(n, 0)}
-}
-
-// TestPoolTiles: the figures of the window from the hours recorded alone, and
-// how many they are. Held memory nobody measured is recorded as active, so
-// where that can be, the shares are limits, or not a figure.
-func TestPoolTiles(t *testing.T) {
-	t.Parallel()
-	now := billingNow
-	hours := func(n int, capacity, held, idle int32) *v1alpha1.PoolHourly {
-		return poolHours(now, n, capacity, held, idle)
-	}
-	short := hours(48, 81920, 40960, 0)
-	short.IdleMiB = short.IdleMiB[:24]
-	stopped := hours(48, 81920, 40960, 0)
-	stopped.End = metav1.NewTime(now.Add(-49 * time.Hour))
-	old := hours(48, 81920, 40960, 0)
-	old.End = metav1.NewTime(now.Add(-40 * day))
-	gap := hours(4, 81920, 40960, 10240)
-	gap.IdleMiB[1] = -1
-	lost := hours(4, 81920, 40960, 10240)
-	lost.CapacityMiB[2], lost.CapacityMiB[3] = 10240, 0 // a node lost, then the last one: held memory stays
-	fast := hours(9, 81920, 40960, 10240)
-	fast.StepSeconds, fast.End = 360, metav1.NewTime(now.Add(-6*time.Minute))
-	measured := heldNow{Total: 2, Measured: 2}
-	const (
-		none      = "no data"
-		noHour    = "no hour recorded in the last 30 days"
-		noHistory = "no history yet"
-		unread    = "the history cannot be read now"
-		over      = "more was held than the cards had in every hour recorded"
-		partly    = "not all measured now"
-		newest    = "of 696 h; newest closed just now"
-		noSign    = "no sign that what was held was measured"
-	)
-	mean := func(d string) string { return "of the pool's memory, mean of the " + d + " recorded" }
-	of := func(d string) string { return "of the memory held in the " + d + " recorded" }
-	for _, tt := range []struct {
-		name                                         string
-		h                                            *v1alpha1.PoolHourly
-		why                                          string
-		held                                         heldNow
-		use, useNote, idle, idleNote, span, spanNote string
-	}{
-		{"recorded", hours(48, 81920, 40960, 10240), "", measured, "38 %", mean("48 h"), "25 %", of("48 h"), "48 h", newest},
-		{"nothing held", hours(2, 81920, 0, 0), "", measured, "0 %", mean("2 h"), none, "nothing was held in the 2 h recorded", "2 h", newest},
-		{"all idle", hours(2, 81920, 100, 100), "", measured, "0 %", mean("2 h"), "100 %", of("2 h"), "2 h", newest},
-		{"little use", hours(2, 81920, 100, 0), "", measured, "under 1 %", mean("2 h"), "0 %", of("2 h"), "2 h", newest},
-		{"a short column is a gap", short, "", measured, "50 %", mean("24 h"), "0 %", of("24 h"), "24 h", "of 696 h; newest closed 24 h ago"},
-		{"a gap in the idle column", gap, "", measured, "38 %", mean("3 h"), "25 %", of("3 h"), "3 h", newest},
-		{"the writer stopped", stopped, "", measured, "50 %", mean("48 h"), "0 %", of("48 h"), "48 h", "of 696 h; newest closed 2 d ago"},
-		{"steps under an hour", fast, "", measured, "38 %", mean("54 min"), "25 %", of("54 min"), "54 min", newest},
-		{"before the window", old, "", measured, none, noHour, none, noHour, none, noHour},
-		{"no card, nothing held", hours(2, 0, 0, 0), "", measured, none, "the pool had no card", none, "nothing was held in the 2 h recorded", "2 h", newest},
-		{"none", nil, "", measured, none, noHistory, none, noHistory, none, noHistory},
-		{"unread", nil, unread, measured, none, unread, none, unread, none, unread},
-		// Held memory outlives a lost node's cards: such an hour has no share.
-		{"cards lost", lost, "", measured, "38 %", "of the pool's memory, mean of the 2 h counted", "25 %", "of the memory held in the 2 h counted", "4 h",
-			newest + "; 2 h of them left out, with more held than the cards had"},
-		{"only with cards lost", hours(3, 10240, 40960, 0), "", measured, none, over, none, over, "3 h", newest + "; all left out, with more held than the cards had"},
-		// A slice that changes hands can be held twice for a moment: the hour is a full one.
-		{"a little over the capacity", hours(3, 10000, 10100, 0), "", measured, "100 %", mean("3 h"), "0 %", of("3 h"), "3 h", newest},
-		{"a little over, all idle", hours(3, 10000, 10100, 10100), "", measured, "0 %", mean("3 h"), "100 %", of("3 h"), "3 h", newest},
-		{"clearly over the capacity", hours(3, 81920, 84000, 0), "", measured, none, over, none, over, "3 h", newest + "; all left out, with more held than the cards had"},
-		// What nobody measures is never found idle.
-		{"source lost", hours(48, 81920, 40960, 0), "", heldNow{Total: 2}, "at most 50 %", mean("48 h") + "; " + partly, none, partly, "48 h", newest},
-		{"one not measured, idle found before", hours(48, 81920, 40960, 10240), "", heldNow{Total: 3, Measured: 2}, "at most 38 %", mean("48 h") + "; " + partly,
-			"at least 25 %", of("48 h") + "; " + partly, "48 h", newest},
-		{"nothing held now, no idle hour ever", hours(48, 81920, 40960, 0), "", heldNow{}, "at most 50 %", mean("48 h") + "; " + noSign, none, noSign, "48 h", newest},
-		{"nothing held now, idle found before", hours(48, 81920, 40960, 10240), "", heldNow{}, "38 %", mean("48 h"), "25 %", of("48 h"), "48 h", newest},
-		{"nothing held, now or before", hours(48, 81920, 0, 0), "", heldNow{}, "0 %", mean("48 h"), none, "nothing was held in the 48 h recorded", "48 h", newest},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			got := poolTiles(tt.h, tt.why, tt.held, now)
-			want := []tile{{Label: "Held, not found idle", Figure: tt.use, Note: tt.useNote}, {Label: "Idle share", Figure: tt.idle, Note: tt.idleNote},
-				{Label: "Hours recorded", Figure: tt.span, Note: tt.spanNote}}
-			if g, w := strings.ReplaceAll(fmt.Sprintf("%+v", got), nbsp, " "), fmt.Sprintf("%+v", want); g != w {
-				t.Errorf("got  %s\nwant %s", g, w)
-			}
-		})
-	}
-}
-
 // putPoolHours stores h as the only pool history, pool-a's.
 func putPoolHours(s testServer, h *v1alpha1.PoolHourly) {
 	s.kube.poolHistories = map[string]*v1alpha1.GPUPoolHistory{"pool-a": {ObjectMeta: metav1.ObjectMeta{Name: "pool-a"}, Spec: v1alpha1.GPUPoolHistorySpec{Hourly: h}}}
@@ -110,52 +22,6 @@ func putPoolHours(s testServer, h *v1alpha1.PoolHourly) {
 func timeSection(t *testing.T, body, id string) string {
 	t.Helper()
 	return textOf(regexp.MustCompile(`(?s)<details.*?</details>`).ReplaceAllString(section(t, body, id), " "))
-}
-
-// TestObserveTimeUnmeasuredIsNotActive: when the readings stop, the controller
-// finds nothing idle and records held memory as active. The page then gives
-// limits or no figure, says how many reservations are not measured, and agrees
-// with the chart beside it; the rule itself is always on the page.
-func TestObserveTimeUnmeasuredIsNotActive(t *testing.T) {
-	t.Parallel()
-	const rule = "Hours when the GPU was not measured also count as active. This page cannot tell which hours those were, so the real idle share can be higher."
-	lost := func() testServer {
-		s := observeServer(t)
-		for i := range s.invr.assignments {
-			a := &s.invr.assignments[i]
-			a.Status.Conditions = a.Status.Conditions[:1]
-			withUsage(a, v1alpha1.GPUReservationUsage{}, metav1.ConditionUnknown)
-		}
-		return s
-	}
-	empty := observeServer(t)
-	empty.invr.assignments = nil
-	for _, tt := range []struct {
-		name  string
-		s     testServer
-		idle  int32
-		tiles map[string]string
-		wants []string
-	}{
-		{"every reading lost", lost(), 0, map[string]string{"Held, not found idle": "at most 50 %", "Idle share": "no data"},
-			[]string{"2 of 2 reservations held here now are not measured: their memory is drawn as active."}},
-		{"lost after idle hours", lost(), 10240, map[string]string{"Held, not found idle": "at most 38 %", "Idle share": "at least 25 %"},
-			[]string{"2 of 2 reservations held here now are not measured"}},
-		{"nothing held now", empty, 0, map[string]string{"Held, not found idle": "at most 50 %", "Idle share": "no data"},
-			[]string{"no sign that what was held was measured"}},
-		{"measured", observeServer(t), 10240, map[string]string{"Held, not found idle": "38 %", "Idle share": "25 %"},
-			[]string{"25 % of the memory held in the last 24 hours was idle."}},
-	} {
-		putPoolHours(tt.s, poolHours(tt.s.clk.Now(), 696, 81920, 40960, tt.idle))
-		body := observe(t, tt.s, routeObserveTime)
-		first := timeSection(t, body, "pool-0")
-		wantTiles(t, section(t, body, "pool-0"), tt.tiles)
-		containsAll(t, tt.name, first, tt.wants...)
-		containsAll(t, tt.name, body, rule)
-		if tt.name != "measured" && strings.Contains(first, "in the last 24 hours was idle") {
-			t.Errorf("%s: an idle share of the last day", tt.name)
-		}
-	}
 }
 
 // TestHeldIn: the reservations that hold a GPU of the pool and could have been
@@ -195,18 +61,18 @@ func TestHeldIn(t *testing.T) {
 		{"young and measured", hold(metav1.ConditionFalse, reservedAgo(time.Minute)), heldNow{Total: 1, Measured: 1}},
 		{"past the longest interval", hold("", reservedAgo(maxActivityInterval+time.Second)), heldNow{Total: 1}},
 	} {
-		if got := heldIn("pool-a", []v1alpha1.GPUReservation{tt.a}, false, now); got != tt.want {
+		if got := heldIn("pool-a", []v1alpha1.GPUReservation{tt.a}, now); got != tt.want {
 			t.Errorf("%s: %+v, want %+v", tt.name, got, tt.want)
 		}
 	}
 }
 
-// TestObserveTimeNothingDrawnAsActive: the line about unmeasured reservations
-// is about the chart: a pool without one does not have it.
-func TestObserveTimeNothingDrawnAsActive(t *testing.T) {
+// TestObserveTimeNoChartNoLine: the line about reservations not measured now
+// goes with the chart: a pool without one does not have it.
+func TestObserveTimeNoChartNoLine(t *testing.T) {
 	t.Parallel()
 	s := observeServer(t) // team-c holds pool-b's card, unmeasured; no history
-	if got := timeSection(t, observe(t, s, routeObserveTime), "pool-1"); strings.Contains(got, "drawn as active") {
+	if got := timeSection(t, observe(t, s, routeObserveTime), "pool-1"); strings.Contains(got, "held here now") {
 		t.Errorf("no chart, and yet: %s", got)
 	}
 }

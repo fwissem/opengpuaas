@@ -149,7 +149,7 @@ func TestObserveTimeIsTheSameInEveryZone(t *testing.T) {
 		draw := func(now time.Time) string {
 			capacity, idle, today := capacityCharts("0", "p", h, now)
 			var b strings.Builder
-			for _, x := range poolTiles(h, "", heldNow{Total: 1, Measured: 1}, now) {
+			for _, x := range poolTiles(h, "", now) {
 				b.WriteString(x.Figure + x.Note)
 			}
 			for _, rng := range []string{range24h, range14d} {
@@ -166,10 +166,11 @@ func TestObserveTimeIsTheSameInEveryZone(t *testing.T) {
 // timeServer is overviewServer (120 GB-hours of pool-a on 10 January, 20 of
 // team-a and 100 of team-b) with a reservation of team-c that ended 24 hours
 // into the window (240 GB-hours of it count) and one of team-a that holds
-// 5 GB for 12 hours now.
+// 5 GB for 12 hours now; all that pool-a's history holds was measured.
 func timeServer(t *testing.T) testServer {
 	t.Helper()
 	s := overviewServer(t)
+	allMeasured(s.kube.poolHistories["pool-a"].Spec.Hourly)
 	mem, ok := s.srv.billing.(*billing.Memory)
 	if !ok {
 		t.Fatal("no billing records in memory")
@@ -260,12 +261,9 @@ func TestObserveTimeSaysWhatItLacks(t *testing.T) {
 	s.invr.assignments = s.invr.assignments[2:] // held for an hour, never measured
 	s.kube.poolHistories = map[string]*v1alpha1.GPUPoolHistory{"pool-a": {Spec: v1alpha1.GPUPoolHistorySpec{Hourly: poolHourly(s.clk.Now())}}}
 	body = observe(t, s, routeObserveTime)
-	// The history found idle hours before, and the chart shows them: the shares are limits.
+	// The history is from before the column: its shares are limits.
 	wantTiles(t, section(t, body, "pool-0"), map[string]string{"Held, not found idle": "at most 26 %", "Idle share": "at least 33 %"})
-	containsAll(t, "source off", body, "The activity source is off now")
-	if strings.Contains(body, "in the last 24 hours was idle") {
-		t.Error("an idle share of the last day without a source")
-	}
+	containsAll(t, "source off", body, "The activity source is off now: what is held has no data until it is back.")
 }
 
 // failingBilling is a store of billing records that cannot be read.
@@ -284,6 +282,10 @@ func manyPools(t *testing.T, n int) testServer {
 	for i := range h.HeldMiB {
 		k := int32(i)
 		h.CapacityMiB[i], h.HeldMiB[i], h.IdleMiB[i], h.UnavailableMiB[i] = 81920000+97*k, 40960000+1031*(k%7), 1024000+577*(k%5), 81920+113*(k%11)
+	}
+	allMeasured(h)
+	for i := range h.Unmeasured.MemoryMiB {
+		h.Unmeasured.MemoryMiB[i] = 512000 + 391*int32(i%13)
 	}
 	s.srv.cfg.Pools = nil
 	for i := range n {
@@ -392,7 +394,7 @@ func renderObserveTimePages(t *testing.T, pages map[string]string) {
 			hourly.IdleMiB[i] = int32(2048 * (i / 36 % 6))
 		}
 	}
-	s.kube.poolHistories["pool-a"].Spec.Hourly = hourly
+	s.kube.poolHistories["pool-a"].Spec.Hourly = allMeasured(hourly)
 	mem, _ := s.srv.billing.(*billing.Memory)
 	putRecords(t, mem, billed("l1", "ns", "team-long-name-research", 20, time.Date(2026, 1, 12, 0, 0, 0, 0, time.UTC), 9, nil))
 	pages["root observe time"] = s.do(http.MethodGet, routeObserveTime, "root").Body.String()
@@ -403,4 +405,5 @@ func renderObserveTimePages(t *testing.T, pages map[string]string) {
 	off.kube.poolHistories = map[string]*v1alpha1.GPUPoolHistory{"pool-a": {Spec: v1alpha1.GPUPoolHistorySpec{Hourly: poolHourly(off.clk.Now())}}}
 	pages["root observe time off"] = off.do(http.MethodGet, routeObserveTime, "root").Body.String()
 	pages["root observe time pages"] = manyPools(t, 2*observePoolsPerPage).do(http.MethodGet, routeObserveTime, "root").Body.String()
+	renderObserveUnmeasuredPage(t, pages)
 }
