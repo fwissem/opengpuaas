@@ -39,6 +39,7 @@ import (
 	"github.com/fwissem/opengpuaas/internal/billing"
 	"github.com/fwissem/opengpuaas/internal/churn"
 	"github.com/fwissem/opengpuaas/internal/history"
+	"github.com/fwissem/opengpuaas/internal/hwprofile"
 	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/notify"
 	"github.com/fwissem/opengpuaas/internal/placement"
@@ -700,9 +701,19 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 		}
 		orig := ga.DeepCopy()
 		r.trimPending(ctx, &ga)
+		// Before the release, which ends with the reservation gone. A failure
+		// is retried and never holds the release: the profile goes with the
+		// reservation at the latest.
+		var profileWait time.Duration
+		if orig.Status.OpenShiftAIProfile != "" {
+			profileWait = r.keepProfile(ctx, orig, &ga)
+		}
 		res, done, err := r.release(ctx, &ga)
 		if done {
 			return res, err
+		}
+		if profileWait > 0 && (res.RequeueAfter == 0 || profileWait < res.RequeueAfter) {
+			res.RequeueAfter = profileWait
 		}
 		if res, err = r.finish(ctx, orig, &ga, res, err); err != nil || r.events.dropped {
 			return res, err
@@ -872,6 +883,9 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	r.applyPoolState(&ga, poolOn, poolErr, pending)
 	r.applyPoolRules(&ga, rules, pending)
 	r.applyUsage(ctx, &ga)
+	if wait := r.keepProfile(ctx, orig, &ga); wait > 0 && (res.RequeueAfter == 0 || wait < res.RequeueAfter) {
+		res.RequeueAfter = wait
+	}
 	err = errors.Join(err, poolErr, rules.err, lifeErr, maintErr)
 	res, err = r.finish(ctx, orig, &ga, res, err)
 	if life.activated && !r.events.committed {
@@ -897,6 +911,23 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 		res.RequeueAfter = d
 	}
 	return res, err
+}
+
+// keepProfile keeps the OpenShift AI hardware profile of the reservation
+// (hwprofile.Keep) and returns when to look again. Its failure is told on the
+// reservation and logged, and is no failure of the reconcile: OpenShift AI is
+// another product. While the settings were never read nothing changes, or a
+// parameter ConfigMap unreadable at a start would disable every profile.
+func (r *GPUReservationReconciler) keepProfile(ctx context.Context, orig, ga *v1alpha1.GPUReservation) time.Duration {
+	s, known := r.teamPublisher.inForce()
+	if !known {
+		return 0
+	}
+	wait, err := hwprofile.Keep(ctx, r.client, ga, orig.Status.OpenShiftAIProfile, s.OpenShiftAIProfiles, r.cfg.AllocationPodTolerationKeys)
+	if err != nil {
+		logf.FromContext(ctx).Error(err, "OpenShift AI hardware profile; retrying", "retryIn", wait.String())
+	}
+	return wait
 }
 
 // finish writes the status if it changed and logs phase changes.
