@@ -84,12 +84,13 @@ func TestMixedReservationNoticeRetention(t *testing.T) {
 	const served = "served"
 	const idle = "idle@2026-12-19T10:00:00Z"
 	const expiry = "expiry_soon@2026-12-23T10:00:00Z"
-	const stopped = "stop_time@2026-12-23T10:00:00Z"
+	const stopped = "stop_time@2026-12-24T10:00:00Z"
 	at := metav1.NewTime(time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC))
+	stop := metav1.NewTime(at.Add(24 * time.Hour))
 	s := Settings{NotificationEvents: []string{"expiry_soon", "stop_time"}, ExpiryNoticeHours: 1}
 	// The latest idle cause stays protected even through a measurement gap.
 	st := v1alpha1.GPUReservationStatus{
-		Phase: v1alpha1.PhaseExpired, PodsStopAt: &at,
+		Phase: v1alpha1.PhaseReserved, ExpiresAt: &at,
 		Notified: []string{served, idle, "expiry_soon@2026-12-20T10:00:00Z", "stop_time@2026-12-20T10:00:00Z",
 			"expiry_soon@2026-12-21T10:00:00Z", "stop_time@2026-12-21T10:00:00Z",
 			"expiry_soon@2026-12-22T10:00:00Z", "stop_time@2026-12-22T10:00:00Z"},
@@ -97,7 +98,8 @@ func TestMixedReservationNoticeRetention(t *testing.T) {
 	want := []string{served, idle, "expiry_soon@2026-12-21T10:00:00Z", "stop_time@2026-12-21T10:00:00Z",
 		"expiry_soon@2026-12-22T10:00:00Z", "stop_time@2026-12-22T10:00:00Z", expiry, stopped}
 	recordExpiryNotice(&st, s, at.Add(-time.Hour))
-	recordExpiryNotice(&st, s, at.Time)
+	st.Phase, st.PodsStopAt = v1alpha1.PhaseExpired, &stop
+	recordStopNotice(&st, s, stop.Time)
 	if !slices.Equal(st.Notified, want) {
 		t.Fatalf("oldest inactive markers must leave first, got %v", st.Notified)
 	}
@@ -110,7 +112,7 @@ func TestMixedReservationNoticeRetention(t *testing.T) {
 		}
 	}
 	unchanged := slices.Clone(st.Notified)
-	recordExpiryNotice(&st, s, at.Time)
+	recordStopNotice(&st, s, stop.Time)
 	if !slices.Equal(st.Notified, unchanged) {
 		t.Error("replay changed marker order or contents")
 	}

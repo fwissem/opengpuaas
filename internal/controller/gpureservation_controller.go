@@ -888,6 +888,9 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	r.applyPoolState(&ga, poolOn, poolErr, pending)
 	r.applyPoolRules(&ga, rules, pending)
 	r.applyUsage(ctx, &ga)
+	if wait := recordExpiryNotice(&ga.Status, settings, time.Now()); wait > 0 && (res.RequeueAfter == 0 || wait < res.RequeueAfter) {
+		res.RequeueAfter = wait
+	}
 	recordReservationTransitions(orig, &ga, settings)
 	err = errors.Join(err, poolErr, rules.err, lifeErr, maintErr)
 	res, err = r.finish(ctx, orig, &ga, res, err)

@@ -15,20 +15,20 @@ import (
 )
 
 // dueReservationNotice returns the marker to persist before enqueueing a
-// notice for the effective pod stop time. A renewal changes the marker.
+// timing notice for its supplied date. A changed date changes the marker.
 // The caller supplies the validated lead time and the stored markers.
-func dueReservationNotice(now time.Time, stop *metav1.Time, lead time.Duration, enabled, notified []string) string {
-	if stop == nil || len(enabled) == 0 || now.Before(stop.Add(-lead)) {
+func dueReservationNotice(now time.Time, at *metav1.Time, lead time.Duration, enabled, notified []string) string {
+	if at == nil || len(enabled) == 0 || now.Before(at.Add(-lead)) {
 		return ""
 	}
 	event := "expiry_soon"
-	if !now.Before(stop.Time) {
+	if !now.Before(at.Time) {
 		event = "stop_time"
 	}
 	if !slices.Contains(enabled, event) {
 		return ""
 	}
-	marker := event + "@" + stop.UTC().Format(time.RFC3339)
+	marker := event + "@" + at.UTC().Format(time.RFC3339)
 	if slices.Contains(notified, marker) {
 		return ""
 	}
@@ -70,21 +70,30 @@ func parseNotificationEvents(raw string) ([]string, error) {
 	return events, nil
 }
 
-// recordExpiryNotice updates only local status. The reconciler persists the
-// marker with the same optimistic lock as the stop date. Call at or after
-// the stop only once the existing consumer and renewal guards have passed.
+// recordExpiryNotice warns before the reservation's actual expiry while it
+// still holds its GPU. The marker is persisted with the updated expiry date;
+// renewal therefore schedules its own warning, independent of pod stop time.
 func recordExpiryNotice(st *v1alpha1.GPUReservationStatus, s Settings, now time.Time) time.Duration {
-	at := st.PodsStopAt
-	if at == nil || st.Phase != v1alpha1.PhaseExpired || len(s.NotificationEvents) == 0 {
+	at := st.ExpiresAt
+	if at == nil || st.Phase != v1alpha1.PhaseReserved || !now.Before(at.Time) || !slices.Contains(s.NotificationEvents, "expiry_soon") {
 		return 0
 	}
 	lead := time.Duration(s.ExpiryNoticeHours) * time.Hour
-	if wait := at.Sub(now) - lead; wait > 0 && slices.Contains(s.NotificationEvents, "expiry_soon") {
+	if wait := at.Sub(now) - lead; wait > 0 {
 		return wait
 	}
-	key := dueReservationNotice(now, at, lead, s.NotificationEvents, st.Notified)
-	rememberReservationNotice(st, key)
+	rememberReservationNotice(st, dueReservationNotice(now, at, lead, s.NotificationEvents, st.Notified))
 	return 0
+}
+
+// recordStopNotice uses the separately published pod stop time. Call at or
+// after the stop only once the existing consumer and renewal guards passed.
+func recordStopNotice(st *v1alpha1.GPUReservationStatus, s Settings, now time.Time) {
+	at := st.PodsStopAt
+	if at == nil || st.Phase != v1alpha1.PhaseExpired || now.Before(at.Time) {
+		return
+	}
+	rememberReservationNotice(st, dueReservationNotice(now, at, 0, s.NotificationEvents, st.Notified))
 }
 
 // recordReservationTransitions shares the optimistic status write with the
@@ -120,10 +129,11 @@ func rememberReservationNotice(st *v1alpha1.GPUReservationStatus, key string) {
 	}
 	// Only the latest occurrence of a protected marker needs a slot.
 	keep := map[string]int{"served": -1}
+	if st.ExpiresAt != nil {
+		keep["expiry_soon@"+st.ExpiresAt.UTC().Format(time.RFC3339)] = -1
+	}
 	if st.PodsStopAt != nil {
-		at := st.PodsStopAt.UTC().Format(time.RFC3339)
-		keep["expiry_soon@"+at] = -1
-		keep["stop_time@"+at] = -1
+		keep["stop_time@"+st.PodsStopAt.UTC().Format(time.RFC3339)] = -1
 	}
 	latestIdle := -1
 	for i, old := range st.Notified {

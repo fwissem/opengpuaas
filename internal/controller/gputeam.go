@@ -160,7 +160,7 @@ type Settings struct {
 	// (reservationDurationFrom Reserved): decision 85, both off until the first settings read.
 	PauseWhileCardUnhealthy, DurationFromReserved bool
 	// NotificationEvents is the immutable set of opted-in reservation
-	// notices. ExpiryNoticeHours is the lead before the pod stop time.
+	// notices. ExpiryNoticeHours is the lead before the reservation expires.
 	NotificationEvents []string
 	// notificationPolicyUID pins test notices to this settings snapshot.
 	notificationPolicyUID string

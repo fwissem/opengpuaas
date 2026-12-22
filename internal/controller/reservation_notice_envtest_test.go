@@ -47,7 +47,7 @@ func TestReservationNoticeMarkerSchema(t *testing.T) {
 }
 
 // Exercise the running controller and persisted API status without a webhook.
-// The usual 24-hour stop delay leaves ample time to inspect the marker.
+// The reservation is shortened into the notice window while still Reserved.
 func TestReservationNoticePersistsAcrossReconcile(t *testing.T) {
 	setReadSetting(t, "expiryNoticeHours", "48", func(s Settings) bool {
 		return s.ExpiryNoticeHours == 48
@@ -60,24 +60,24 @@ func TestReservationNoticePersistsAcrossReconcile(t *testing.T) {
 	reserve(t, ga)
 	ctx := testCtx(t)
 	if err := updateAssignment(ctx, ga, func(g *v1alpha1.GPUReservation) {
-		g.Spec.Duration = &metav1.Duration{Duration: time.Second}
+		g.Spec.Duration = &metav1.Duration{Duration: 24 * time.Hour}
 	}); err != nil {
 		t.Fatal(err)
 	}
-	expired := waitForAssignment(t, ga, "published pod stop time and local notice", func(g *v1alpha1.GPUReservation) bool {
-		return g.Status.Phase == v1alpha1.PhaseExpired && g.Status.PodsStopAt != nil && len(g.Status.Notified) != 0
+	reserved := waitForAssignment(t, ga, "reserved before expiry and local notice", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.Phase == v1alpha1.PhaseReserved && g.Status.ExpiresAt != nil && g.Status.PodsStopAt == nil && len(g.Status.Notified) != 0
 	})
-	want := "expiry_soon@" + expired.Status.PodsStopAt.UTC().Format(time.RFC3339)
+	want := "expiry_soon@" + reserved.Status.ExpiresAt.UTC().Format(time.RFC3339)
 	check := func(g *v1alpha1.GPUReservation) {
 		t.Helper()
 		if !slices.Equal(g.Status.Notified, []string{want}) {
-			t.Fatalf("want exactly one marker for the published stop time, got %d markers", len(g.Status.Notified))
+			t.Fatalf("want exactly one marker for the actual expiry, got %d markers", len(g.Status.Notified))
 		}
 	}
-	check(expired)
+	check(reserved)
 
 	// A new reconciler has no per-reservation memory. Only the API record
-	// can tell it this stop time has already produced a notice.
+	// can tell it this expiry has already produced a notice.
 	cfg := testReconciler.cfg
 	fresh := &GPUReservationReconciler{
 		client:        testReconciler.client,
