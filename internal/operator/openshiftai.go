@@ -113,8 +113,11 @@ func setWebhook(u *unstructured.Unstructured, s Settings) error {
 // was applied.
 func WebhookRestriction(id Identity, config *unstructured.Unstructured) ([]*unstructured.Unstructured, error) {
 	hooks, _, err := unstructured.NestedSlice(config.Object, "webhooks")
-	if err != nil || len(hooks) != 1 {
-		return nil, fmt.Errorf("the webhook configuration has %d webhooks, want 1 (%v)", len(hooks), err)
+	if err != nil {
+		return nil, err
+	}
+	if len(hooks) != 1 {
+		return nil, fmt.Errorf("the webhook configuration has %d webhooks, want 1", len(hooks))
 	}
 	h := hooks[0].(map[string]any)
 	str := func(m map[string]any, path ...string) string {
