@@ -35,6 +35,7 @@
   .observe-tiles .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   /* The odd tile out has the line: "last error: 79" is wider than half of it. */
   .observe-tiles .tiles > :last-child:nth-child(odd) { grid-column: 1 / -1; }
+  .card > .observe-tiles .tiles { grid-template-columns: minmax(0, 1fr); }
   .observe-cards, .observe-cards tbody, .observe-cards tr, .observe-cards th[scope="row"], .observe-cards td { display: block; }
   .observe-cards thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .observe-cards tr { padding-block: var(--gp-s3); border-block-end: 1px solid var(--gp-line-strong); }

@@ -668,7 +668,8 @@ type observeTab struct {
 // Tabs are the pages of Observe, with the filters of this one. A card's page
 // is none of them.
 func (p *observePage) Tabs() []observeTab {
-	tabs := []observeTab{{Text: "Overview", Href: routeObserve}, {Text: "Cards", Href: routeObserveCards}, {Text: "Problems", Href: routeObserveProblems}}
+	tabs := []observeTab{{Text: "Overview", Href: routeObserve}, {Text: "Cards", Href: routeObserveCards}, {Text: "Problems", Href: routeObserveProblems},
+		{Text: "Over time", Href: routeObserveTime}}
 	for i := range tabs {
 		t := &tabs[i]
 		t.Current = t.Href == p.Form.Action && p.Card == nil
