@@ -95,13 +95,22 @@ func (s *CRStore) List(ctx context.Context, q Query) ([]Record, error) {
 	case q.NotEnded:
 		sel = sel.Add(mustRequirement(LabelEndMonth, selection.Equals, EndMonthOpen))
 	case q.Month != nil:
-		// Not ended, or ended in the month or later.
-		months := []string{EndMonthOpen}
+		// Not ended, or ended in the month or later; and not started after
+		// it, so that an old month does not read every record since. A record
+		// without the start label is read too: NotIn matches an absent label.
+		ends := []string{EndMonthOpen}
+		var later []string
 		now := MonthOf(s.now())
 		for m := *q.Month; !m.Start().After(now.Start()); m = MonthOf(m.End()) {
-			months = append(months, m.String())
+			ends = append(ends, m.String())
+			if m != *q.Month {
+				later = append(later, m.String())
+			}
 		}
-		sel = sel.Add(mustRequirement(LabelEndMonth, selection.In, months...))
+		sel = sel.Add(mustRequirement(LabelEndMonth, selection.In, ends...))
+		if len(later) > 0 {
+			sel = sel.Add(mustRequirement(LabelStartMonth, selection.NotIn, later...))
+		}
 	case q.EndedBefore != nil:
 		sel = sel.Add(mustRequirement(LabelEndMonth, selection.NotEquals, EndMonthOpen))
 	}
