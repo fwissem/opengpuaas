@@ -114,8 +114,8 @@ func TestCSVFormulaGuard(t *testing.T) {
 		{"equals inside", "a=b", "a=b"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := guard(tc.in); got != tc.want {
-				t.Errorf("guard(%q) = %q, want %q", tc.in, got, tc.want)
+			if got := GuardCell(tc.in); got != tc.want {
+				t.Errorf("GuardCell(%q) = %q, want %q", tc.in, got, tc.want)
 			}
 		})
 	}
