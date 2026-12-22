@@ -713,10 +713,24 @@ func (s *Server) userEvent(ctx context.Context, ga *v1alpha1.GPUReservation, rea
 }
 
 // eventViewOf is the row of event e for the history of kind, false when e is
-// not an event of that kind of this API.
+// not an event of that kind of this API. Whoever may create events in a
+// namespace may write one that names the controller, and the API server
+// accepts there one whose object is of another namespace, or a pool given that
+// namespace. So an event must be where the controller writes it: the object's
+// namespace, the default one for a cluster-scoped object.
 func eventViewOf(e *corev1.Event, kind string) (eventView, bool) {
 	ours := strings.HasPrefix(e.InvolvedObject.APIVersion, v1alpha1.GroupVersion.Group+"/")
 	if e.InvolvedObject.Kind != kind || !ours {
+		return eventView{}, false
+	}
+	home := e.InvolvedObject.Namespace
+	if kind != kindGPUReservation { // cluster-scoped
+		home = eventNamespace(&e.InvolvedObject)
+		if home != metav1.NamespaceDefault {
+			return eventView{}, false
+		}
+	}
+	if e.Namespace != home {
 		return eventView{}, false
 	}
 	when := e.LastTimestamp.Time
