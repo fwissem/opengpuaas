@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
@@ -19,8 +18,10 @@ import (
 )
 
 // The removal of the OpenShift AI option asks one question of every object
-// that it may delete, whose is it, and has one place for the answer: judge.
-// scripts/openshift-ai.sh has the other, oa_judge, with the same answers.
+// that it may delete, whose is it, and has one place for the answer: judge
+// for an object, judgeOption for all of them together. The scripts have the
+// other, oa_judge (scripts/openshift-ai.sh). One table holds both to the same
+// answers: internal/openshiftai/removaltest/removal.txt.
 
 // verdict is what the removal does with an object.
 type verdict int
@@ -41,7 +42,10 @@ const (
 // alone. The label says who made it; its targets, who depends on it: the
 // service of every webhook, every subject, and the role or policy a binding
 // binds, which has its own name in what we ship. An administrator can have
-// changed each of them since.
+// changed each of them since. An object with our label that serves another
+// namespace alone was changed too: a cluster has one install by the operator,
+// in one namespace. It is held, as the policies and the role that would go
+// may be what it needs there.
 func judge(u *unstructured.Unstructured, namespace string) (verdict, string) {
 	here, elsewhere, unclear := false, false, false
 	target := func(ns string) {
@@ -79,13 +83,13 @@ func judge(u *unstructured.Unstructured, namespace string) (verdict, string) {
 		return verdictHold, name + " names a target without a namespace, such as a URL or a group, so it cannot be told whether it serves the namespace " + namespace +
 			": check who made it, then delete or correct it"
 	case ours && renamed:
-		return verdictHold, name + " carries the operator's label and binds something of another name: check who changed it, then delete or correct it"
+		return verdictHold, name + " carries the operator's label and binds " + bound + ": check who changed it, then delete or correct it"
+	case ours && elsewhere:
+		return verdictHold, name + " carries the operator's label and serves another namespace than " + namespace + ": check who changed it, then delete or correct it"
 	case !ours && here:
 		return verdictHold, name + " serves the namespace " + namespace + " and does not carry the operator's label (" + ManagedByLabel + "): check who made it, then delete it"
 	case !ours:
 		return verdictLeave, name + " has a name of the OpenShift AI option and not the operator's label (" + ManagedByLabel + "): somebody else's"
-	case elsewhere:
-		return verdictLeave, name + " serves another namespace"
 	}
 	return verdictRemove, ""
 }
@@ -135,11 +139,12 @@ const objectsLeft = "; until then nothing of the option is removed"
 
 // judgeOption judges the live objects of the option's rendered ones, objs,
 // and of the copies of its policies. A binding that would be left is held
-// when what it binds is ours: it would lose it.
+// when what it binds goes: it would lose it.
 func (r *Reconciler) judgeOption(ctx context.Context, objs []*unstructured.Unstructured, namespace string) (optionRemoval, error) {
 	var out optionRemoval
-	ours := map[string]bool{}
-	left := map[string]string{} // by what it binds
+	type left struct{ binds, why string }
+	var leave []left
+	goes := map[string]bool{}
 	for _, u := range slices.Concat(objs, typeCheckCopies(objs)) {
 		live := &unstructured.Unstructured{}
 		live.SetGroupVersionKind(u.GroupVersionKind())
@@ -153,22 +158,18 @@ func (r *Reconciler) judgeOption(ctx context.Context, objs []*unstructured.Unstr
 		switch v, why := judge(live, namespace); v {
 		case verdictRemove:
 			out.remove = append(out.remove, live)
-			ours[live.GetKind()+"/"+live.GetName()] = true
+			goes[live.GetKind()+"/"+live.GetName()] = true
 		case verdictLeave:
-			if bound := binds(live); bound != "" {
-				left[bound] = why
-				continue
-			}
-			out.leave = append(out.leave, why)
+			leave = append(leave, left{binds(live), why})
 		case verdictHold:
 			out.hold = append(out.hold, why)
 		}
 	}
-	for _, bound := range slices.Sorted(maps.Keys(left)) {
-		if ours[bound] {
-			out.hold = append(out.hold, left[bound]+", but it binds "+bound+", which is removed with the option: check who made it, then delete it")
+	for _, l := range leave {
+		if goes[l.binds] {
+			out.hold = append(out.hold, l.why+", but it binds "+l.binds+", which is removed with the option: check who made it, then delete it")
 		} else {
-			out.leave = append(out.leave, left[bound])
+			out.leave = append(out.leave, l.why)
 		}
 	}
 	return out, nil

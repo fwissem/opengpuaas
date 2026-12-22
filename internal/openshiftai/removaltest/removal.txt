@@ -1,0 +1,272 @@
+# What the removal of the OpenShift AI option does with each of its objects, by
+# whose it is: the one table for the operator (judge, internal/operator) and for
+# the scripts (oa_judge, scripts/openshift-ai.sh). The tests of both read it, so
+# neither can answer otherwise. An object of the option that no "single" names,
+# or a pair of kinds that no "pair" names, fails the operator's test.
+#
+# "single" is one object in each state, for every object of these kinds; "pair"
+# is two objects, the first by row, the second by column. The other objects of
+# the option are as they were installed, ours for this namespace.
+#
+# A state is WHO[:TARGET[+TARGET]][>BOUND]
+#   WHO     ours (the installer's labels) or theirs (without them)
+#   TARGET  of each webhook, or each subject: here (this namespace), else
+#           (another one), ? (a URL, or a group, so that it cannot be told),
+#           ?service (a service without a namespace)
+#   BOUND   the role or the policy that a binding binds, when it is not the one
+#           of the binding's own name; "unrelated" is no object of the option
+#
+# An answer is
+#   0       everything goes
+#   1 2 12  the first, the second, both objects stay and are named; the rest goes
+#   !1 ...  nothing goes until somebody has looked at these objects, which are
+#           named. The operator does not wait once the namespace is going or
+#           gone: they stay, named, and the rest goes
+#   !1+2    the same, and then the second object, somebody else's, stays too
+#   !12*    the same for the operator, which has one install in a cluster. For
+#           the script, the option is another install's: nothing goes, and the
+#           removal does not wait. No two objects make this case any more: the
+#           third that says which install it serves, the binding of the
+#           controller's right, is here in every pair
+
+single MutatingWebhookConfiguration
+  ours:here                          0
+  theirs:here                        !1
+  ours:else                          !1
+  theirs:else                        1
+  ours:here+else                     !1
+  theirs:here+else                   !1
+  ours:?                             !1
+  theirs:?                           !1
+  ours:here+here                     0
+  theirs:here+here                   !1
+  ours:else+here                     !1
+  theirs:else+here                   !1
+  ours:here+?                        !1
+  theirs:here+?                      !1
+  ours:?+else                        !1
+  theirs:?+else                      !1
+  ours:?service                      !1
+  theirs:?service                    !1
+
+single ClusterRoleBinding
+  ours:here                          0
+  theirs:here                        !1
+  ours:else                          !1
+  theirs:else                        !1
+  ours:here+else                     !1
+  theirs:here+else                   !1
+  ours:?                             !1
+  theirs:?                           !1
+  ours:here+here                     0
+  theirs:here+here                   !1
+  ours:else+here                     !1
+  theirs:else+here                   !1
+  ours:here+?                        !1
+  theirs:here+?                      !1
+  ours:?+else                        !1
+  theirs:?+else                      !1
+  ours:here>unrelated                !1
+  theirs:here>unrelated              !1
+  ours:else>unrelated                !1
+  theirs:else>unrelated              1
+
+single ValidatingAdmissionPolicyBinding
+  ours                               0
+  theirs                             !1
+  ours>unrelated                     !1
+  theirs>unrelated                   1
+
+single ValidatingAdmissionPolicy ClusterRole ServiceAccount Service Deployment NetworkPolicy ServiceMonitor
+  ours                               0
+  theirs                             1
+
+pair MutatingWebhookConfiguration/opengpuaas-openshift-ai ClusterRoleBinding/opengpuaas-openshift-ai
+                    ours:here  theirs:here  ours:else  theirs:else  ours:here+else  theirs:here+else  ours:?  theirs:?  ours:here>unrelated  theirs:else>unrelated
+  ours:here         0          !2           !2         !2           !2              !2                !2      !2        !2                   2
+  theirs:here       !1         !12          !12        !12          !12             !12               !12     !12       !12                  !1+2
+  ours:else         !1         !12          !12        !12          !12             !12               !12     !12       !12                  !1+2
+  theirs:else       1          !2+1         !2+1       !2+1         !2+1            !2+1              !2+1    !2+1      !2+1                 12
+  ours:here+else    !1         !12          !12        !12          !12             !12               !12     !12       !12                  !1+2
+  theirs:here+else  !1         !12          !12        !12          !12             !12               !12     !12       !12                  !1+2
+  ours:?            !1         !12          !12        !12          !12             !12               !12     !12       !12                  !1+2
+  theirs:?          !1         !12          !12        !12          !12             !12               !12     !12       !12                  !1+2
+
+pair MutatingWebhookConfiguration/opengpuaas-openshift-ai ValidatingAdmissionPolicyBinding/openshift-ai-workbenches
+                    ours  theirs  ours>unrelated  theirs>unrelated  ours>openshift-ai-model-servers  theirs>openshift-ai-model-servers
+  ours:here         0     !2      !2              2                 !2                               !2
+  theirs:here       !1    !12     !12             !1+2              !12                              !12
+  ours:else         !1    !12     !12             !1+2              !12                              !12
+  theirs:else       1     !2+1    !2+1            12                !2+1                             !2+1
+  ours:here+else    !1    !12     !12             !1+2              !12                              !12
+  theirs:here+else  !1    !12     !12             !1+2              !12                              !12
+  ours:?            !1    !12     !12             !1+2              !12                              !12
+  theirs:?          !1    !12     !12             !1+2              !12                              !12
+
+pair MutatingWebhookConfiguration/opengpuaas-openshift-ai ValidatingAdmissionPolicy/openshift-ai-workbenches
+                    ours  theirs
+  ours:here         0     2
+  theirs:here       !1    !1+2
+  ours:else         !1    !1+2
+  theirs:else       1     12
+  ours:here+else    !1    !1+2
+  theirs:here+else  !1    !1+2
+  ours:?            !1    !1+2
+  theirs:?          !1    !1+2
+
+pair MutatingWebhookConfiguration/opengpuaas-openshift-ai ClusterRole/opengpuaas-openshift-ai
+                    ours  theirs
+  ours:here         0     2
+  theirs:here       !1    !1+2
+  ours:else         !1    !1+2
+  theirs:else       1     12
+  ours:here+else    !1    !1+2
+  theirs:here+else  !1    !1+2
+  ours:?            !1    !1+2
+  theirs:?          !1    !1+2
+
+pair MutatingWebhookConfiguration/opengpuaas-openshift-ai Service/opengpuaas-openshift-ai
+                    ours  theirs
+  ours:here         0     2
+  theirs:here       !1    !1+2
+  ours:else         !1    !1+2
+  theirs:else       1     12
+  ours:here+else    !1    !1+2
+  theirs:here+else  !1    !1+2
+  ours:?            !1    !1+2
+  theirs:?          !1    !1+2
+
+pair ClusterRoleBinding/opengpuaas-openshift-ai ValidatingAdmissionPolicyBinding/openshift-ai-workbenches
+                         ours  theirs  ours>unrelated  theirs>unrelated  ours>openshift-ai-model-servers  theirs>openshift-ai-model-servers
+  ours:here              0     !2      !2              2                 !2                               !2
+  theirs:here            !1    !12     !12             !1+2              !12                              !12
+  ours:else              !1    !12     !12             !1+2              !12                              !12
+  theirs:else            !1    !12     !12             !1+2              !12                              !12
+  ours:here+else         !1    !12     !12             !1+2              !12                              !12
+  theirs:here+else       !1    !12     !12             !1+2              !12                              !12
+  ours:?                 !1    !12     !12             !1+2              !12                              !12
+  theirs:?               !1    !12     !12             !1+2              !12                              !12
+  ours:here>unrelated    !1    !12     !12             !1+2              !12                              !12
+  theirs:else>unrelated  1     !2+1    !2+1            12                !2+1                             !2+1
+
+pair ClusterRoleBinding/opengpuaas-openshift-ai ValidatingAdmissionPolicy/openshift-ai-workbenches
+                         ours  theirs
+  ours:here              0     2
+  theirs:here            !1    !1+2
+  ours:else              !1    !1+2
+  theirs:else            !1    !1+2
+  ours:here+else         !1    !1+2
+  theirs:here+else       !1    !1+2
+  ours:?                 !1    !1+2
+  theirs:?               !1    !1+2
+  ours:here>unrelated    !1    !1+2
+  theirs:else>unrelated  1     12
+
+pair ClusterRoleBinding/opengpuaas-openshift-ai ClusterRole/opengpuaas-openshift-ai
+                         ours  theirs
+  ours:here              0     2
+  theirs:here            !1    !1+2
+  ours:else              !1    !1+2
+  theirs:else            !1    12
+  ours:here+else         !1    !1+2
+  theirs:here+else       !1    !1+2
+  ours:?                 !1    !1+2
+  theirs:?               !1    !1+2
+  ours:here>unrelated    !1    !1+2
+  theirs:else>unrelated  1     12
+
+pair ClusterRoleBinding/opengpuaas-openshift-ai Service/opengpuaas-openshift-ai
+                         ours  theirs
+  ours:here              0     2
+  theirs:here            !1    !1+2
+  ours:else              !1    !1+2
+  theirs:else            !1    !1+2
+  ours:here+else         !1    !1+2
+  theirs:here+else       !1    !1+2
+  ours:?                 !1    !1+2
+  theirs:?               !1    !1+2
+  ours:here>unrelated    !1    !1+2
+  theirs:else>unrelated  1     12
+
+pair ValidatingAdmissionPolicyBinding/openshift-ai-workbenches ValidatingAdmissionPolicyBinding/openshift-ai-model-servers
+                                     ours  theirs  ours>unrelated  theirs>unrelated  ours>openshift-ai-workbenches  theirs>openshift-ai-workbenches
+  ours                               0     !2      !2              2                 !2                             !2
+  theirs                             !1    !12     !12             !1+2              !12                            !12
+  ours>unrelated                     !1    !12     !12             !1+2              !12                            !12
+  theirs>unrelated                   1     !2+1    !2+1            12                !2+1                           !2+1
+  ours>openshift-ai-model-servers    !1    !12     !12             !1+2              !12                            !12
+  theirs>openshift-ai-model-servers  !1    !12     !12             !1+2              !12                            !12
+
+pair ValidatingAdmissionPolicyBinding/openshift-ai-workbenches ValidatingAdmissionPolicy/openshift-ai-workbenches
+                                     ours  theirs
+  ours                               0     2
+  theirs                             !1    12
+  ours>unrelated                     !1    !1+2
+  theirs>unrelated                   1     12
+  ours>openshift-ai-model-servers    !1    !1+2
+  theirs>openshift-ai-model-servers  !1    !1+2
+
+pair ValidatingAdmissionPolicyBinding/openshift-ai-workbenches ValidatingAdmissionPolicy/openshift-ai-model-servers
+                                     ours  theirs
+  ours                               0     2
+  theirs                             !1    !1+2
+  ours>unrelated                     !1    !1+2
+  theirs>unrelated                   1     12
+  ours>openshift-ai-model-servers    !1    !1+2
+  theirs>openshift-ai-model-servers  !1    12
+
+pair ValidatingAdmissionPolicyBinding/openshift-ai-workbenches ClusterRole/opengpuaas-openshift-ai
+                                     ours  theirs
+  ours                               0     2
+  theirs                             !1    !1+2
+  ours>unrelated                     !1    !1+2
+  theirs>unrelated                   1     12
+  ours>openshift-ai-model-servers    !1    !1+2
+  theirs>openshift-ai-model-servers  !1    !1+2
+
+pair ValidatingAdmissionPolicyBinding/openshift-ai-workbenches Service/opengpuaas-openshift-ai
+                                     ours  theirs
+  ours                               0     2
+  theirs                             !1    !1+2
+  ours>unrelated                     !1    !1+2
+  theirs>unrelated                   1     12
+  ours>openshift-ai-model-servers    !1    !1+2
+  theirs>openshift-ai-model-servers  !1    !1+2
+
+pair ValidatingAdmissionPolicy/openshift-ai-workbenches ValidatingAdmissionPolicy/openshift-ai-model-servers
+          ours  theirs
+  ours    0     2
+  theirs  1     12
+
+pair ValidatingAdmissionPolicy/openshift-ai-workbenches ClusterRole/opengpuaas-openshift-ai
+          ours  theirs
+  ours    0     2
+  theirs  1     12
+
+pair ValidatingAdmissionPolicy/openshift-ai-workbenches Service/opengpuaas-openshift-ai
+          ours  theirs
+  ours    0     2
+  theirs  1     12
+
+pair ClusterRoleBinding/opengpuaas-openshift-ai ClusterRoleBinding/opengpuaas-controller-openshift-ai
+                         ours:here  theirs:here  ours:else  theirs:else  theirs:else>unrelated
+  ours:here              0          !2           !2         !2           2
+  theirs:here            !1         !12          !12        !12          !1+2
+  ours:else              !1         !12          !12        !12          !1+2
+  theirs:else            !1         !12          !12        !12          !1+2
+  theirs:else>unrelated  1          !2+1         !2+1       !2+1         12
+
+pair ClusterRole/opengpuaas-openshift-ai ClusterRole/opengpuaas-controller-openshift-ai
+          ours  theirs
+  ours    0     2
+  theirs  1     12
+
+pair ClusterRole/opengpuaas-openshift-ai Service/opengpuaas-openshift-ai
+          ours  theirs
+  ours    0     2
+  theirs  1     12
+
+pair Service/opengpuaas-openshift-ai Deployment/opengpuaas-openshift-ai
+          ours  theirs
+  ours    0     2
+  theirs  1     12

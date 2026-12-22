@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/fwissem/opengpuaas/internal/openshiftai/removaltest"
 )
 
 // removalStub runs oa_remove for each cell, a file NAME.live in $1 with what
@@ -18,8 +20,8 @@ oc() {
   case "$*" in
   "kustomize "*) kubectl kustomize "$2" ;;
   *" get servicemonitors.monitoring.coreos.com "*) grep '^ServiceMonitor/' "$cell.live" || true ;;
-  *" patch configmap opengpuaas-policy-params "*) # gone with the namespace
-    case "$cell" in *-true) echo 'Error from server (NotFound): configmaps "opengpuaas-policy-params" not found' >&2; return 1 ;; esac ;;
+  *" patch configmap opengpuaas-policy-params "*) # as with the namespace gone, which changes no answer
+    echo 'Error from server (NotFound): configmaps "opengpuaas-policy-params" not found' >&2; return 1 ;;
   "patch validatingadmissionpolicy controller-restrictions-profiles "*) ;;
   "-n default create --dry-run=server -f -") echo 'the hardware profiles of reservations are switched off: none may be offered' >&2; return 1 ;;
   "get gpureservations.opengpuaas.io -A "* | "get hardwareprofiles.infrastructure.opendatahub.io -A "*) ;;
@@ -38,138 +40,127 @@ for live in "$1"/*.live; do
 done
 `
 
-// TestScriptRemovalCells: the table of TestOptionRemovalCells (package
-// operator) for the script: every object that oa_remove can delete, in every
-// state of ownership. An uninstall and an install without the option ask the
-// same function. With the namespace gone only the cluster-scoped objects
-// answer, and the answers are the same: here an administrator is there to
-// look at what is held.
-func TestScriptRemovalCells(t *testing.T) {
-	const (
-		remove = "remove" // it goes, with everything
-		leave  = "leave"  // it stays, named; the rest goes
-		hold   = "hold"   // everything stays, and it is named
-	)
-	type cell struct {
-		name                  string
-		partOf, component, by string
-		targets, want         string
+// liveState is the line of the scripts' question about an object of the
+// option in a state of the table.
+func liveState(object string, s removaltest.State) string {
+	kind, name, _ := strings.Cut(object, "/")
+	partOf, component := "", ""
+	if s.Ours {
+		partOf, component = "opengpuaas", "openshift-ai"
 	}
-	const partOf, component = "opengpuaas", "openshift-ai"
-	labels := func(name, targets, ours, foreign string) []cell {
-		return []cell{
-			{"our labels, " + name, partOf, component, "<no value>", targets, ours},
-			{"no label, " + name, "", "", "", targets, foreign},
-			{"one label, " + name, partOf, "<no value>", "", targets, foreign},
+	unclear := "(url)"
+	if kind == "ClusterRoleBinding" {
+		unclear = "(Group)"
+	}
+	var targets []string
+	for _, target := range s.Targets {
+		targets = append(targets, map[string]string{"here": "gpu-apps", "else": "elsewhere", "?": unclear, "?service": "(no-namespace)"}[target])
+	}
+	bound := map[string]string{"ClusterRoleBinding": "ClusterRole/", "ValidatingAdmissionPolicyBinding": "ValidatingAdmissionPolicy/"}[kind]
+	if bound != "" {
+		if s.Bound != "" {
+			name = s.Bound
 		}
+		bound += name
 	}
-	// alone is what becomes of an unlabelled object that serves another
-	// namespace only; a labelled one is another install's beside ours.
-	combined := func(alone string) []cell {
-		return slices.Concat(
-			labels("here", "gpu-apps ", remove, hold),
-			labels("here twice", "gpu-apps gpu-apps ", remove, hold),
-			labels("elsewhere", "elsewhere ", hold, alone),
-			labels("here and elsewhere", "gpu-apps elsewhere ", hold, hold),
-			labels("elsewhere and here", "elsewhere gpu-apps ", hold, hold),
-			labels("here and unclear", "gpu-apps (unclear) ", hold, hold),
-			labels("unclear", "(unclear) ", hold, hold),
-			labels("unclear and elsewhere", "(unclear) elsewhere ", hold, hold))
-	}
-	cells := func(kind string) []cell {
-		serves := ""
-		var out []cell
-		switch kind {
-		case "MutatingWebhookConfiguration":
-			serves, out = "gpu-apps ", combined(leave)
-		case "ClusterRoleBinding": // a subject elsewhere has its rights from our role
-			serves, out = "gpu-apps ", slices.Concat(combined(hold),
-				labels("here, of another role", "gpu-apps (another-role) ", hold, hold),
-				labels("elsewhere, of another role", "elsewhere (another-role) ", hold, leave))
-		case "ValidatingAdmissionPolicyBinding":
-			out = slices.Concat(labels("of our policy", "", remove, hold), labels("of another policy", "(another-policy) ", hold, leave))
-		case "ValidatingAdmissionPolicy", "ClusterRole", "ServiceAccount", "Service", "Deployment", "NetworkPolicy", "ServiceMonitor":
-			out = labels("", "", remove, leave)
-		default:
-			t.Fatalf("no cells for the kind %s: decide whose its objects are", kind)
-		}
-		return append(out, cell{"the operator's", partOf, component, "opengpuaas-operator", serves, hold})
-	}
+	return strings.Join([]string{object, partOf, component, "<no value>", strings.Join(targets, " "), bound}, "|") + "\n"
+}
 
+// TestScriptRemovalTable: what oa_remove does, by whose the option's objects
+// are, is what the operator does (removaltest/removal.txt, which the
+// operator's test reads too), but for another install's option, which only the
+// script can meet. An uninstall and an install without the option
+// ask the same function. With the namespace gone the answers are the same: here
+// an administrator is there to look at what is held.
+func TestScriptRemovalTable(t *testing.T) {
+	cases, err := removaltest.Cases()
+	if err != nil {
+		t.Fatal(err)
+	}
 	yaml, err := exec.CommandContext(t.Context(), "kubectl", "kustomize", filepath.Join("..", "..", "deploy", "components", "openshift-ai")).Output()
 	if err != nil {
 		t.Fatal(err)
 	}
-	var option []string
-	for _, o := range parseApplies("=== apply\n" + strings.ReplaceAll(string(yaml), "\r\n", "\n")) {
-		option = append(option, o...)
-	}
+	option := slices.Concat(parseApplies("=== apply\n" + string(yaml))...)
 	if len(option) != len(optionList(t)) {
 		t.Fatalf("the option's objects: %v", option)
 	}
-	for _, subject := range option {
-		t.Run(subject, func(t *testing.T) {
+	type cell struct {
+		removaltest.Case
+		objects []string
+	}
+	var cells []cell
+	for _, c := range cases {
+		if len(c.Objects) == 2 {
+			cells = append(cells, cell{c, c.Objects})
+			continue
+		}
+		for _, o := range option {
+			if strings.HasPrefix(o, c.Objects[0]+"/") {
+				cells = append(cells, cell{c, []string{o}})
+			}
+		}
+	}
+	number := 0
+	for part := range slices.Chunk(cells, 40) {
+		number++
+		t.Run(fmt.Sprintf("part %d", number), func(t *testing.T) {
 			t.Parallel()
 			dir := t.TempDir()
-			kind, _, _ := strings.Cut(subject, "/")
-			path := func(i int, gone bool) string { return filepath.Join(dir, fmt.Sprintf("%02d-%v", i, gone)) }
-			live := map[string][]string{} // the objects that answer
-			table := cells(kind)
-			for i, c := range table {
-				for _, gone := range []bool{false, true} {
-					var text strings.Builder
-					for _, o := range option {
-						k, _, _ := strings.Cut(o, "/")
-						clusterScoped := slices.Contains([]string{"MutatingWebhookConfiguration", "ClusterRoleBinding", "ClusterRole", "ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding"}, k)
-						if gone && !clusterScoped {
-							continue
-						}
-						serves := ""
-						if k == "MutatingWebhookConfiguration" || k == "ClusterRoleBinding" {
-							serves = "gpu-apps "
-						}
-						if o == subject {
-							text.WriteString(liveOption(o, c.partOf, c.component, c.by, c.targets))
-						} else {
-							text.WriteString(liveOption(o, partOf, component, "<no value>", serves))
-						}
-						live[path(i, gone)] = append(live[path(i, gone)], o)
+			path := func(i int) string { return filepath.Join(dir, fmt.Sprintf("%02d", i)) }
+			for i, c := range part {
+				var live strings.Builder
+				for _, o := range option {
+					state := removaltest.State{Ours: true}
+					if kind, _, _ := strings.Cut(o, "/"); kind == "MutatingWebhookConfiguration" || kind == "ClusterRoleBinding" {
+						state.Targets = []string{"here"}
 					}
-					if gone && !slices.Contains(live[path(i, gone)], subject) {
-						continue // it went with the namespace
+					if j := slices.Index(c.objects, o); j >= 0 {
+						state = c.States[j]
 					}
-					if err := os.WriteFile(path(i, gone)+".live", []byte(text.String()), 0o600); err != nil {
-						t.Fatal(err)
-					}
+					live.WriteString(liveState(o, state))
+				}
+				if err := os.WriteFile(path(i)+".live", []byte(live.String()), 0o600); err != nil {
+					t.Fatal(err)
 				}
 			}
 			if out, err := exec.CommandContext(t.Context(), "bash", "-c", removalStub, "cells", filepath.ToSlash(dir)).CombinedOutput(); err != nil {
 				t.Fatalf("%v\n%s", err, out)
 			}
-			for i, c := range table {
-				for _, gone := range []bool{false, true} {
-					out, err := os.ReadFile(path(i, gone) + ".out")
-					if os.IsNotExist(err) && gone {
-						continue
+			for i, c := range part {
+				out, err := os.ReadFile(path(i) + ".out")
+				if err != nil {
+					t.Fatal(err)
+				}
+				deleted, err := os.ReadFile(path(i) + ".deleted")
+				if err != nil {
+					t.Fatal(err)
+				}
+				stops := len(c.Want.Holds) > 0 && !c.Want.Another
+				named := c.Want.Stays
+				switch {
+				case stops:
+					named = c.Want.Holds
+				case c.Want.Another: // it names the other namespace
+					named = nil
+				}
+				var unnamed, stays []string
+				for _, j := range named {
+					stays = append(stays, c.objects[j])
+					if !strings.Contains(string(out), c.objects[j]) {
+						unnamed = append(unnamed, c.objects[j])
 					}
-					deleted, err2 := os.ReadFile(path(i, gone) + ".deleted")
-					if err != nil || err2 != nil {
-						t.Fatal(err, err2)
-					}
-					want := slices.Clone(live[path(i, gone)])
-					switch c.want {
-					case leave:
-						want = slices.DeleteFunc(want, func(o string) bool { return o == subject })
-					case hold:
-						want = nil
-					}
-					got := strings.Fields(string(deleted))
-					slices.Sort(got)
-					slices.Sort(want)
-					failed := !strings.HasSuffix(strings.TrimSpace(string(out)), "exit 0")
-					if !slices.Equal(got, want) || failed != (c.want == hold) || !strings.Contains(string(out), subject) {
-						t.Errorf("%s, namespace gone %v: want %s; failed %v, deleted %v\n%s", c.name, gone, c.want, failed, got, out)
-					}
+				}
+				want := slices.DeleteFunc(slices.Clone(option), func(o string) bool { return slices.Contains(stays, o) })
+				if stops || c.Want.Another {
+					want = nil
+				}
+				got := strings.Fields(string(deleted))
+				slices.Sort(got)
+				slices.Sort(want)
+				failed := !strings.HasSuffix(strings.TrimSpace(string(out)), "exit 0")
+				if !slices.Equal(got, want) || failed != stops || len(unnamed) > 0 {
+					t.Errorf("%s: failed %v, want %v; deleted %v, want %v; not named %v\n%s", c.Name, failed, stops, got, want, unnamed, out)
 				}
 			}
 		})
