@@ -356,11 +356,7 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// The GPUPool of each pool, whose status sizes gpureservation-pool-policy
 	// reads to refuse an unknown size at admission, and the pool metrics,
 	// refreshed on the same triggers.
-	p := NewSizesPublisher(mgr.GetCache(), r.client, r.cfg)
-	p.newPoolsDefault = tp.NewPoolsDefault
-	p.currency = tp.Currency
-	p.migMode = func() inventory.Mode { return tp.Settings().MIGMode }
-	p.gpuStackOn = func() bool { return tp.Settings().SwitchGPUStack }
+	p := r.newSizesPublisher(mgr.GetCache())
 	tp.settingChanged = p.Notify
 	demandFigures.Load().SetNotify(p.Notify)
 	p.history = r.history

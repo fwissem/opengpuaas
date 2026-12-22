@@ -363,11 +363,9 @@ func (p *SizesPublisher) writePricedStatus(ctx context.Context, obj *v1alpha1.GP
 	}
 	currency := func() (string, bool) { return "", true }
 	if p.currency != nil {
-		currency = func() (string, bool) { return p.currency(ctx) }
+		currency = sync.OnceValues(func() (string, bool) { return p.currency(ctx) })
 	}
-	if waits := applyPricing(obj, &want, now, currency); waits > 0 {
-		logf.FromContext(ctx).Info("new prices wait until the currency is read from the policy parameters", "pool", obj.Name, "prices", waits)
-	}
+	waits := applyPricing(obj, &want, now, currency)
 	err := p.writePoolStatus(ctx, obj, want)
 	if err != nil && !refused(err) && !equality.Semantic.DeepEqual(obj.Status.AppliedPricing, want.AppliedPricing) {
 		if p.unsettled == nil {
@@ -375,8 +373,15 @@ func (p *SizesPublisher) writePricedStatus(ctx context.Context, obj *v1alpha1.GP
 		}
 		p.unsettled[obj.Name] = obj.ResourceVersion // never removed: the pool does not come back to that version
 	}
+	if waits > 0 { // no event says when a failed read would work: the publisher tries again
+		err = errors.Join(err, fmt.Errorf("%w: pool %s, %d of them", errPricesWait, obj.Name, waits))
+	}
 	return err
 }
+
+// errPricesWait is a pass that applied everything but prices whose currency is
+// not known.
+var errPricesWait = errors.New("new prices wait for the currency")
 
 // refused tells whether err is the API server's answer that it did not do
 // what was asked (a 4xx status). Any other error, a timeout, a lost
@@ -499,6 +504,11 @@ func applyPricing(obj *v1alpha1.GPUPool, st *v1alpha1.GPUPoolStatus, now time.Ti
 		"spec.pricing edits or removes a weight already in force; the change is ignored, the past keeps its price: "+
 			"restore the entry, and add one with a later date for a new price",
 		obj.Generation)
+	if waits > 0 {
+		c = poolCondition(v1alpha1.PoolConditionPricingApplied, false, "", v1alpha1.PoolReasonCurrencyUnread,
+			fmt.Sprintf("%d new or edited weights of spec.pricing wait: billingCurrency cannot be read from the policy parameters, or is no currency; "+
+				"the hours until then keep the price before", waits), obj.Generation)
+	}
 	conds := slices.DeleteFunc(slices.Clone(st.Conditions), func(c metav1.Condition) bool { return c.Type == v1alpha1.PoolConditionPricingApplied })
 	if old := meta.FindStatusCondition(obj.Status.Conditions, v1alpha1.PoolConditionPricingApplied); old != nil {
 		conds = append(conds, *old) // keeps its transition time while unchanged

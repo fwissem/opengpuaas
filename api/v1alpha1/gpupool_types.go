@@ -103,6 +103,7 @@ const (
 	PoolReasonSharedDevices        = "SharedDevices"
 	PoolReasonPricingApplied       = "PricingApplied"
 	PoolReasonAppliedWeightChanged = "AppliedWeightChanged"
+	PoolReasonCurrencyUnread       = "CurrencyUnread"
 	PoolReasonCardsHealthy         = "Healthy"
 	PoolReasonCardsUnhealthy       = "Unhealthy"
 )
