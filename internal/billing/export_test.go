@@ -42,7 +42,7 @@ func exportRows(t *testing.T) []Row {
 	priced := redAttrs()
 	priced.Weights = Weights{PerGBHour: weight(t, "0.5"), From: t0.Add(-time.Hour)}
 	closed := closedRecord("uid-1", "ns-a", 20*gi, 0, priced, t0, t0.Add(time.Hour))
-	closed.EndReason = v1alpha1.UsageEndDeleted
+	closed.EndReason, closed.Written = v1alpha1.UsageEndDeleted, t0.Add(time.Hour)
 	closed.Node = "worker-gpu-1"
 	odd := Attrs{Team: "+team", Organisation: "@org", Level: "-1", Kind: v1alpha1.KindLifetime}
 	open := closedRecord("uid-2", "ns-b", gi, 0, odd, t0, time.Time{})
@@ -176,8 +176,8 @@ func TestWriteLines(t *testing.T) {
 	if err := e.WriteLinesCSV(&buf, lines); err != nil {
 		t.Fatal(err)
 	}
-	wantCSV := "month,team,namespace,pool,model,kind,level,gb_hours,card_hours,cost_units,unpriced_gb_hours,used_gpu_hours,used_measured,not_charged_gb_hours\r\n" +
-		"2026-12,red,,,,,,40.000000,0.000000,10.000000,20.000000,,false,0.000000\r\n"
+	wantCSV := "month,team,namespace,pool,model,kind,level,gb_hours,card_hours,cost_units,unpriced_gb_hours,used_gpu_hours,used_measured,not_charged_gb_hours,not_charged_card_hours\r\n" +
+		"2026-12,red,,,,,,40.000000,0.000000,10.000000,20.000000,,false,0.000000,0.000000\r\n"
 	if buf.String() != wantCSV {
 		t.Errorf("lines CSV\n%q\nwant\n%q", buf.String(), wantCSV)
 	}

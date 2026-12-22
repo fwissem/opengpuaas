@@ -36,6 +36,9 @@ type Attrs struct {
 type Interval struct {
 	Attrs
 	Start, End time.Time // End zero: open
+	// ClaimCreated is when the claim of its hold was created, by the API
+	// server's clock: the hold cannot have started before. Zero: not known.
+	ClaimCreated time.Time
 	// GPUSecondsAtStart and GPUSecondsAtEnd are the activity counter at the
 	// two ends; nil: not measured. A split dated in the past (kind, weights)
 	// carries the counter read when it is written, so the activity up to then
@@ -62,10 +65,17 @@ type Record struct {
 	Version         string // the store's version; "": not stored yet
 	// Created is when the reservation was created and Written the last write
 	// of the record's intervals, both by the API server's clock, never the
-	// controller's: what the hours are checked against (canHaveHeld). Zero:
-	// not known.
+	// controller's: what the hours are checked against (checked). Zero: not
+	// known.
 	Created, Written time.Time
+	// Overruns are the closed intervals found to end after the write that
+	// closed them. A later write moves Written, so the finding is kept.
+	Overruns []Overrun
 }
+
+// Overrun is the interval that started at Start and ran to PossibleEnd at
+// most, although it says later.
+type Overrun struct{ Start, PossibleEnd time.Time }
 
 // Ended tells whether the record has its end reason: nothing changes it any
 // more.
@@ -92,6 +102,9 @@ type Observation struct {
 	// LastTransitionTime: the start, or the end when Holding is false.
 	Holding   bool
 	HeldSince time.Time
+	// ClaimCreated is when the claim of the current hold was created; zero:
+	// not known.
+	ClaimCreated time.Time
 	// HoldEndedAt is status.holdEndedAt: when Reserved last turned False (a
 	// controller before decision 86 kept an earlier end the record had not
 	// closed). It survives a new hold, so a close the record missed and that
@@ -312,6 +325,9 @@ func Next(r Record, o Observation) (next Record, changed bool) {
 	if len(next.Intervals) == 0 {
 		return r, false
 	}
+	if changed {
+		next.keepOverruns(r)
+	}
 	return next, changed
 }
 
@@ -334,7 +350,7 @@ func (r *Record) start(o Observation) bool {
 	}
 	a := o.Attrs
 	a.Weights, _ = o.Tariff.At(at)
-	r.Intervals = append(r.Intervals, Interval{Attrs: a, Start: at, GPUSecondsAtStart: o.GPUSeconds})
+	r.Intervals = append(r.Intervals, Interval{Attrs: a, Start: at, ClaimCreated: o.ClaimCreated, GPUSecondsAtStart: o.GPUSeconds})
 	return true
 }
 
@@ -411,7 +427,7 @@ func (r *Record) splitAt(changes []change, hi time.Time, gpuSeconds *int64) bool
 			last.CloseReason = v1alpha1.UsageCloseSplitsExhausted
 			return true
 		}
-		nextIv := Interval{Attrs: last.Attrs, Start: at, GPUSecondsAtStart: gpuSeconds}
+		nextIv := Interval{Attrs: last.Attrs, Start: at, ClaimCreated: last.ClaimCreated, GPUSecondsAtStart: gpuSeconds}
 		c.apply(&nextIv.Attrs)
 		last.End, last.CloseReason, last.GPUSecondsAtEnd = at, c.reason, gpuSeconds
 		r.Intervals = append(r.Intervals, nextIv)
@@ -497,8 +513,9 @@ func (r *Record) closeMissed(i int, o Observation) {
 }
 
 // Query selects records: those with an interval in Month (open ones
-// included), and those that ended with their last interval before the
-// start of EndedBefore. A nil field selects everything.
+// included, and one with impossible hours held in Month, whatever its own
+// times), and those that ended with their last interval and their last write
+// before the start of EndedBefore. A nil field selects everything.
 type Query struct {
 	Month       *Month
 	EndedBefore *Month
@@ -511,18 +528,20 @@ func (q Query) matches(r Record) bool {
 	if q.NotEnded && r.Ended() {
 		return false
 	}
-	if q.Month != nil && !slices.ContainsFunc(r.Intervals, func(iv Interval) bool {
-		return iv.Start.Before(q.Month.End()) && (iv.Open() || iv.End.After(q.Month.Start()))
-	}) {
+	if q.Month != nil && !r.in(*q.Month) {
 		return false
 	}
-	if q.EndedBefore != nil {
-		n := len(r.Intervals)
-		if !r.Ended() || n > 0 && !r.Intervals[n-1].End.Before(q.EndedBefore.Start()) {
-			return false
+	return q.EndedBefore == nil || r.Ended() && r.lastSeen().Before(q.EndedBefore.Start())
+}
+
+// in tells whether the report of m reads r.
+func (r Record) in(m Month) bool {
+	for i, iv := range r.Intervals {
+		if iv.Start.Before(m.End()) && (iv.Open() || iv.End.After(m.Start())) || r.strayIn(i, m) {
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 // Store keeps the records. The controller is its only writer.

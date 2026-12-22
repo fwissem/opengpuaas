@@ -242,7 +242,7 @@ func TestBillingCSVHeaderAndFormulaGuard(t *testing.T) {
 	}
 	rec = s.do("GET", "/api/v1/billing/2026-01/teams/team-b/report.csv", "alice")
 	if rec.Code != http.StatusOK ||
-		!strings.HasPrefix(rec.Body.String(), "month,team,namespace,pool,model,kind,level,gb_hours,card_hours,cost_units,unpriced_gb_hours,used_gpu_hours,used_measured,not_charged_gb_hours\r\n") ||
+		!strings.HasPrefix(rec.Body.String(), "month,team,namespace,pool,model,kind,level,gb_hours,card_hours,cost_units,unpriced_gb_hours,used_gpu_hours,used_measured,not_charged_gb_hours,not_charged_card_hours\r\n") ||
 		rec.Header().Get("Content-Disposition") != `attachment; filename="opengpuaas-billing-2026-01-team-b-report.csv"` {
 		t.Errorf("report: %d %v\n%s", rec.Code, rec.Header(), rec.Body.String())
 	}

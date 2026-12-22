@@ -629,6 +629,7 @@ func (r *GPUReservationReconciler) applyBilling(ctx context.Context, be *billing
 			return rec, fmt.Errorf("write the billing record of %s/%s: %w", ga.Namespace, ga.Name, err)
 		}
 		o.Tariff = live
+		o.ClaimCreated = r.claimCreated(ctx, ga)
 	}
 	out, err := billing.Apply(ctx, be.store, rec, o)
 	if errors.Is(err, billing.ErrGone) {
@@ -670,6 +671,19 @@ func (r *GPUReservationReconciler) applyBilling(ctx context.Context, be *billing
 				"until this hold ends", len(out.Intervals))
 	}
 	return out, nil
+}
+
+// claimCreated is when the claim of ga's hold was created, by the API
+// server's clock (decision 103): a reservation can wait days for it. Zero
+// when the claim cannot be read or holds nothing, as one made anew after a
+// loss, which is not the hold's.
+func (r *GPUReservationReconciler) claimCreated(ctx context.Context, ga *v1alpha1.GPUReservation) time.Time {
+	var claim resourcev1.ResourceClaim
+	if err := r.client.Get(ctx, client.ObjectKey{Namespace: ga.Namespace, Name: ClaimName(ga.Name)}, &claim); err != nil ||
+		claim.Status.Allocation == nil || !metav1.IsControlledBy(&claim, ga) {
+		return time.Time{}
+	}
+	return claim.CreationTimestamp.UTC()
 }
 
 // exhausted tells whether the record's last interval ran out of splits.

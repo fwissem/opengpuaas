@@ -66,8 +66,11 @@ func (e Export) rowCells(r Row) []cell {
 	// what it recorded apart.
 	var flag string
 	var recorded, possible *big.Rat
-	if r.Impossible {
+	switch {
+	case r.Impossible:
 		flag, recorded, possible = FlagImpossibleHours, big.NewRat(r.Recorded, 3600), big.NewRat(r.Possible, 3600)
+	case r.NotChecked:
+		flag = FlagNotChecked
 	}
 	return e.withoutOrganisation([]cell{
 		{"month", e.Month.String(), textCell},
@@ -103,9 +106,12 @@ func (e Export) rowCells(r Row) []cell {
 	})
 }
 
-// FlagImpossibleHours is the flag column of an interval with more hours than
-// its reservation can have held: it is not charged.
-const FlagImpossibleHours = "impossible_hours"
+// The values of the flag column: more hours than the reservation can have
+// held, not charged; hours that nothing can check any more, charged.
+const (
+	FlagImpossibleHours = "impossible_hours"
+	FlagNotChecked      = "not_checked"
+)
 
 func (e Export) lineCells(l Line) []cell {
 	var used *big.Rat
@@ -128,6 +134,7 @@ func (e Export) lineCells(l Line) []cell {
 		{"used_gpu_hours", decimal(used), numberCell},
 		{"used_measured", strconv.FormatBool(l.UsedMeasured), flagCell},
 		{"not_charged_gb_hours", decimal(l.NotChargedGBHours()), numberCell},
+		{"not_charged_card_hours", decimal(new(big.Rat).SetFrac(l.NotChargedCardSeconds, secondsPerH)), numberCell},
 	})
 }
 

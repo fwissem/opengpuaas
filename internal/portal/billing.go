@@ -580,6 +580,9 @@ type billingPage struct {
 	NotCharged        int
 	NotChargedGBHours string
 	NotChargedRows    []notChargedView
+	// NotChecked counts the intervals nothing can check, for administrators:
+	// they are in the figures.
+	NotChecked int
 	// OrgOn tells the Admin view that the organisation key is set.
 	OrgOn bool
 	// Base is the API path of the files of the page.
@@ -721,9 +724,14 @@ func (s *Server) billingPage(w http.ResponseWriter, r *http.Request, adminView b
 		}
 		if page.NotCharged = total.NotCharged; page.NotCharged > 0 {
 			page.NotChargedGBHours = billing.Decimal(total.NotChargedGBHours())
-			if adminView {
-				rows, _ := s.billingRows(m, rs, now)
-				page.NotChargedRows = notCharged(rows)
+		}
+		if adminView {
+			rows, _ := s.billingRows(m, rs, now)
+			page.NotChargedRows = notCharged(rows)
+			for _, r := range rows {
+				if r.NotChecked {
+					page.NotChecked++
+				}
 			}
 		}
 	}

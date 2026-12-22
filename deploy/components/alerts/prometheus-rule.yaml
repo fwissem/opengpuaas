@@ -137,3 +137,24 @@ spec:
           annotations:
             summary: The OpenGPUaaS portal is down
             description: Users cannot open the portal to reserve, renew or release a GPU; reservations and running pods are not affected. First run "oc -n <application namespace> get pods -l app.kubernetes.io/component=portal"; if the pod restarts, "oc -n <application namespace> logs deployment/opengpuaas-portal --previous" says why; if it is ready, monitoring cannot read it, so see Observe, Targets in the console.
+        # 11. The clock of the controller's node is over a minute away from
+        # the API server's, measured at each write of a billing record
+        # (decision 103): from 5 minutes, bills are set aside. After the repair
+        # it clears at the next such write.
+        - alert: OpenGPUaaSBillingClockWrong
+          expr: max(abs(opengpuaas_billing_clock_difference_seconds)) > 60
+          labels:
+            severity: warning
+          annotations:
+            summary: The clock of the controller's node differs from the API server's by {{ $value | humanizeDuration }}
+            description: Billing takes its hours from this clock. Correct the time synchronisation of the controller's node now; above 5 minutes the wrong bills are set aside and not charged. The alert clears at the next billing write after the repair.
+        # 12. A bill was set aside in the last day: more hours than the
+        # reservation can have held (decision 103). The gauge keeps its value
+        # for the month, so the alert is on its rise, not on its value.
+        - alert: OpenGPUaaSBillNotCharged
+          expr: max by (month) (opengpuaas_billing_not_charged_intervals) > (max by (month) (opengpuaas_billing_not_charged_intervals offset 1d) or max by (month) (opengpuaas_billing_not_charged_intervals) * 0)
+          labels:
+            severity: warning
+          annotations:
+            summary: Bills of {{ $labels.month }} have more hours than possible and are not charged
+            description: The clock of the controller's node was wrong when they were written. The Usage and billing page names them; the administrator guide, "A bill with more hours than possible", says how to bill the right hours. This alert ends by itself a day after the last new one.

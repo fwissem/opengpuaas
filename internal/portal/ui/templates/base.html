@@ -141,6 +141,7 @@
     </tbody>
   </table>
   </div>{{end}}{{end}}
+  {{if .NotChecked}}<div class="alert alert-info" role="status" id="not-checked">{{.NotChecked}} {{if eq .NotChecked 1}}bill{{else}}bills{{end}} cannot be checked for impossible hours, for example after a restore from a backup. {{if eq .NotChecked 1}}It is{{else}}They are{{end}} charged as recorded; the export marks {{if eq .NotChecked 1}}it{{else}}them{{end}} not_checked.</div>{{end}}
   {{if .Unpriced}}<div class="alert alert-warning" role="status">{{.Unpriced}} GB-hours have no price yet. They are not in the cost units.{{if .Admin}} Set a price weight on the pool (<a href="/admin/pools">Pools</a> page) so that later hours are priced.{{end}}</div>{{end}}
 </section>
 {{if or .Admin .Team}}

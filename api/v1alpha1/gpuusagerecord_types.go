@@ -57,6 +57,7 @@ const (
 // +kubebuilder:validation:XValidation:rule="!has(self.endReason) || self.intervals.all(i, has(i.end))",message="an ended record has no open interval"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.endReason) || self == oldSelf",message="an ended record is final"
 // +kubebuilder:validation:XValidation:rule="has(self.model) == has(oldSelf.model) && (!has(self.model) || self.model == oldSelf.model) && has(self.cards) == has(oldSelf.cards) && (!has(self.cards) || self.cards == oldSelf.cards) && has(self.quotaTeam) == has(oldSelf.quotaTeam) && (!has(self.quotaTeam) || self.quotaTeam == oldSelf.quotaTeam)",message="model, cards and quotaTeam are immutable"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.overruns) || has(self.overruns)",message="an overrun is never removed"
 // +kubebuilder:validation:XValidation:rule="has(self.node) == has(oldSelf.node) && (!has(self.node) || self.node == oldSelf.node)",message="node is immutable"
 type GPUUsageRecordSpec struct {
 	// Reservation is the reservation the record bills.
@@ -108,9 +109,29 @@ type GPUUsageRecordSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self.filter(i, !has(i.end)).size() <= 1",message="at most one open interval"
 	Intervals []UsageInterval `json:"intervals"`
 
+	// Overruns are the closed intervals that end after the write that closed
+	// them, by the API server's clock: the controller's clock was wrong. They
+	// are not charged, and an entry never goes.
+	// +optional
+	// +listType=map
+	// +listMapKey=start
+	// +kubebuilder:validation:MaxItems=128
+	// +kubebuilder:validation:XValidation:rule="oldSelf.all(o, self.exists(n, n.start == o.start))",message="an overrun is never removed"
+	Overruns []UsageOverrun `json:"overruns,omitempty"`
+
 	// EndReason is how the reservation ended; absent while it exists.
 	// +optional
 	EndReason UsageEndReason `json:"endReason,omitempty"`
+}
+
+// UsageOverrun is a closed interval that cannot have run to its end.
+// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="an overrun is final"
+type UsageOverrun struct {
+	// Start is the start of the interval.
+	Start metav1.Time `json:"start"`
+	// PossibleEnd is the latest it can have ended: when the record was
+	// written, by the API server's clock.
+	PossibleEnd metav1.Time `json:"possibleEnd"`
 }
 
 // UsageReservationRef names the reservation of a record.
@@ -141,6 +162,10 @@ type UsageInterval struct {
 	// End is absent while the interval is open.
 	// +optional
 	End *metav1.Time `json:"end,omitempty"`
+	// ClaimCreated is the creation of the hold's ResourceClaim, by the API
+	// server's clock: nothing was held before. Absent: not known.
+	// +optional
+	ClaimCreated *metav1.Time `json:"claimCreated,omitempty"`
 
 	// Team, Organisation (absent when the organisation key is off) and Level
 	// are the namespace's labels as the controller saw them.

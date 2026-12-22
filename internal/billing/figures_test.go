@@ -199,10 +199,10 @@ func TestImpossibleHours(t *testing.T) {
 		charged, flagged   float64 // hours in the months of the report
 		recorded, possible float64 // of the flagged interval
 	}{
-		{name: "3 hours billed as 721, the clock 30 days ahead at a price change", created: hour(-0.01), written: hour(3), end: ended, now: 1000,
+		{name: "3 hours billed as 721, the clock 30 days ahead at a price change", created: hour(0), written: hour(3), end: ended, now: 1000,
 			intervals: []Interval{iv(0, 721), iv(721, 721)}, flagged: 721, recorded: 721, possible: 3},
-		{name: "the same, still running", created: hour(-0.01), written: hour(1), now: 2,
-			intervals: []Interval{iv(0, 721), iv(721, 0)}, flagged: 721, recorded: 721, possible: 2},
+		{name: "the same, still running: up to now", created: hour(0), written: hour(1), now: 2,
+			intervals: []Interval{iv(0, 721), iv(721, 0)}, charged: 2},
 		{name: "it did run past the wrong time", created: hour(-0.01), written: hour(730), end: ended, now: 1000,
 			intervals: []Interval{iv(0, 721), iv(721, 730)}, charged: 730},
 		{name: "the clock behind at the start", created: hour(0), written: hour(3), end: ended, now: 10,

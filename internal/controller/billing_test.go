@@ -182,6 +182,11 @@ func TestBillingReservedThenDeleted(t *testing.T) {
 				rec.QuotaTeam != ns || rec.Model != testModelA || !rec.Created.Equal(ga.CreationTimestamp.Time) {
 				t.Errorf("record %+v", rec)
 			}
+			var claim resourcev1.ResourceClaim
+			if err := k8sClient.Get(testCtx(t), client.ObjectKey{Namespace: ns, Name: ClaimName(ga.Name)}, &claim); err != nil ||
+				!iv.ClaimCreated.Equal(claim.CreationTimestamp.Time) {
+				t.Errorf("claim created %s in the record, %s in the cluster (err %v)", iv.ClaimCreated, claim.CreationTimestamp, err)
+			}
 
 			updateClaim(t, ga, func(c *resourcev1.ResourceClaim) { controllerutil.AddFinalizer(c, testHoldFinalizer) })
 			if err := k8sClient.Delete(testCtx(t), ga); err != nil {

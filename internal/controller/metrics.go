@@ -85,6 +85,7 @@ const (
 	metricBillingStoreUnwritable = "opengpuaas_billing_store_unwritable"
 	metricBillingLedgerReady     = "opengpuaas_billing_ledger_ready"
 	metricBillingUpdateErrors    = "opengpuaas_billing_update_errors_total"
+	metricBillingClockDifference = "opengpuaas_billing_clock_difference_seconds"
 
 	// Values of the result label of metricActivityPolls.
 	pollOK          = "ok"
@@ -287,6 +288,11 @@ var (
 		Name: metricBillingStoreUnwritable,
 		Help: "1 after a failed write or read of a billing record (the records are not being kept up to date), 0 after a successful write.",
 	}, nil)
+	// Without labels too, served from the first write of a record.
+	billingClockDifference = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: metricBillingClockDifference,
+		Help: "How far the controller's clock was ahead of the API server's at the last write of a billing record, in seconds (negative: behind; 0: within that write). From 300 on, bills are set aside as impossible. Alert on abs() > 60.",
+	}, nil)
 	billingUpdateErrors = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: metricBillingUpdateErrors,
 		Help: "Reconciles whose billing record could not be brought up to date (a failed read or write, prices that cannot be read, or a conflict twice), retried at 15 s, or with a growing delay once the GPU is freed and only the finalizer waits.",
@@ -340,7 +346,7 @@ func init() {
 		cardsUnhealthy, cardHealthTransitions, cardsInMaintenance,
 		activitySourceUp, activitySourceInfo, activityPolls, activityPollDuration, activityDevicesUnmatched, nodesWithoutDevices,
 		poolNodesWithDevicePluginGPUs,
-		billingHoldNotRecorded, billingStoreUnwritable, billingLedgerReady, billingUpdateErrors,
+		billingHoldNotRecorded, billingStoreUnwritable, billingLedgerReady, billingUpdateErrors, billingClockDifference,
 		billingRecordWrites, billingWriteFailures, billingRecordsRetired, billingOrphansClosed, billingSplitsExhausted,
 		historyWrites, historyBytes, reconcileConflicts, policyParamsPresent, unmanagedNodesReadFailures)
 	// The maintenance webhook (decision 87), served even when it is off.
@@ -502,7 +508,7 @@ func MetricNames() []string {
 		metricActivitySourceUp, metricActivitySourceInfo, metricActivityPolls, metricActivityDevicesUnmatched, metricNodesWithoutDevices,
 		metricPoolNodesWithDevicePluginGPUs,
 		metricActivityPollDuration + "_bucket", metricActivityPollDuration + "_sum", metricActivityPollDuration + "_count",
-		metricBillingHoldNotRecorded, metricBillingStoreUnwritable, metricBillingLedgerReady, metricBillingUpdateErrors,
+		metricBillingHoldNotRecorded, metricBillingStoreUnwritable, metricBillingLedgerReady, metricBillingUpdateErrors, metricBillingClockDifference,
 		metricBillingReservedGBHours, metricBillingReservedCardHours, metricBillingCostUnits, metricBillingUnpricedGBHours,
 		metricBillingUsedGPUHours, metricBillingNamespaceGBHours, metricBillingNamespaceCost, metricBillingOpenIntervals,
 		metricBillingRecords, metricBillingNotCharged,
@@ -527,12 +533,30 @@ func initBillingMetrics() {
 	}
 }
 
-// countedStore counts the writes of the billing records it passes on.
+// clockDifference is how far this clock is ahead of the API server's, which
+// dated a write written (to the second) that this clock saw go at before and
+// answered at after: 0 when that fits, so that a slow answer is no difference.
+func clockDifference(before, after, written time.Time) time.Duration {
+	switch {
+	case written.Add(time.Second).Before(before):
+		return before.Sub(written.Add(time.Second))
+	case written.After(after):
+		return after.Sub(written)
+	}
+	return 0
+}
+
+// countedStore counts the writes of the billing records it passes on, and
+// compares the clocks at each (decision 103).
 type countedStore struct{ billing.Store }
 
 // Put implements billing.Store.
 func (s countedStore) Put(ctx context.Context, r billing.Record) (billing.Record, error) {
+	before := time.Now()
 	out, err := s.Store.Put(ctx, r)
+	if err == nil && !out.Written.IsZero() {
+		billingClockDifference.WithLabelValues().Set(clockDifference(before, time.Now(), out.Written).Seconds())
+	}
 	op := opUpdate
 	if r.Version == "" {
 		op = opCreate

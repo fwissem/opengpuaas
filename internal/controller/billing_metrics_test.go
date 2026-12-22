@@ -257,6 +257,36 @@ func (*brokenStore) Delete(context.Context, billing.Record) error {
 	return errors.New("injected delete failure")
 }
 
+// TestClockDifference: the clocks are compared at a write, whatever the
+// answer takes; a write the API server did not date changes nothing.
+func TestClockDifference(t *testing.T) {
+	sent := billTestNow.Add(300 * time.Millisecond)
+	for _, tc := range []struct {
+		name    string
+		took    time.Duration
+		written time.Time
+		want    time.Duration
+	}{
+		{"the same second", time.Millisecond, billTestNow, 0},
+		{"a slow answer", 9 * time.Second, billTestNow.Add(5 * time.Second), 0},
+		{"ahead", time.Second, billTestNow.Add(-91 * time.Second), 90*time.Second + 300*time.Millisecond},
+		{"behind", 700 * time.Millisecond, billTestNow.Add(121 * time.Second), -120 * time.Second},
+	} {
+		if got := clockDifference(sent, sent.Add(tc.took), tc.written); got != tc.want {
+			t.Errorf("%s: %s, want %s", tc.name, got, tc.want)
+		}
+	}
+	rec := billTestRecords(t)[0]
+	rec.Written = time.Now().Add(-time.Hour)
+	if _, err := (countedStore{Store: &billing.Memory{}}).Put(t.Context(), rec); err != nil {
+		t.Fatal(err)
+	}
+	ms := gather(t)[metricBillingClockDifference].GetMetric()
+	if len(ms) != 1 || ms[0].GetGauge().GetValue() < 3500 || ms[0].GetGauge().GetValue() > 3700 {
+		t.Errorf("the clock an hour ahead: %v", ms)
+	}
+}
+
 // TestCountedStore: each write of a record is counted by result, and each
 // failed write (a conflict is not one) by operation.
 func TestCountedStore(t *testing.T) {

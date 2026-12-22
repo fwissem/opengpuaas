@@ -1,6 +1,7 @@
 package portal
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"testing"
@@ -8,6 +9,37 @@ import (
 
 	"github.com/fwissem/opengpuaas/internal/billing"
 )
+
+// restoredRecords are records restored from a backup: the API server's times
+// of their writes are gone.
+type restoredRecords struct{ *billing.Memory }
+
+func (m restoredRecords) List(ctx context.Context, q billing.Query) ([]billing.Record, error) {
+	rs, err := m.Memory.List(ctx, q)
+	for i := range rs {
+		rs[i].Written = time.Time{}
+	}
+	return rs, err
+}
+
+// TestBillingNotChecked: bills that nothing can check stay charged, and the
+// administrators' report says how many; a team's does not.
+func TestBillingNotChecked(t *testing.T) {
+	t.Parallel()
+	s, mem := newBillingServer(t)
+	s.srv.billing = restoredRecords{mem}
+	admin := s.do("GET", "/admin/usage?month=2026-01", "root").Body.String()
+	if !strings.Contains(admin, "3 bills cannot be checked") || strings.Contains(admin, "more hours than the reservation") {
+		t.Error("the administrators' report does not say that 3 bills cannot be checked, or sets some aside")
+	}
+	if team := s.do("GET", "/billing?team=team-b", "alice").Body.String(); strings.Contains(team, "cannot be checked") {
+		t.Error("the team's report says it")
+	}
+	csv := s.do("GET", "/api/v1/billing/2026-01/intervals.csv", "root").Body.String()
+	if strings.Count(csv, "not_checked") != 3 || !strings.Contains(csv, "20.000000") {
+		t.Errorf("the export does not mark the 3 charged bills:\n%s", csv)
+	}
+}
 
 // TestBillingNotCharged: 3 hours recorded as 721 by a clock that was ahead
 // are in no figure; the administrators' report names the reservation, the
@@ -18,7 +50,7 @@ func TestBillingNotCharged(t *testing.T) {
 	half := billing.Weight(500_000)
 	start := time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC)
 	bad := billed("bad1", "team-b", "team-b", 20, start, 721, &half)
-	bad.Created, bad.Written = start.Add(-time.Minute), start.Add(3*time.Hour)
+	bad.Created, bad.Written = start, start.Add(3*time.Hour)
 	if _, err := mem.Put(t.Context(), bad); err != nil {
 		t.Fatal(err)
 	}
@@ -37,6 +69,13 @@ func TestBillingNotCharged(t *testing.T) {
 	}
 	if other := s.do("GET", "/billing?team=team-c", "alice").Body.String(); strings.Contains(other, "more hours than the reservation") {
 		t.Error("another team's report shows it")
+	}
+
+	if strings.Contains(admin, "cannot be checked") {
+		t.Error("the report says that bills cannot be checked")
+	}
+	if past := s.do("GET", "/admin/past?month=2026-01", "root").Body.String(); strings.Count(past, "Wrong dates") != 1 {
+		t.Errorf("Past reservations marks %d with wrong dates, want 1", strings.Count(past, "Wrong dates"))
 	}
 
 	rec := s.do("GET", "/api/v1/billing/2026-01/intervals.json", "root")

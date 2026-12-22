@@ -34,15 +34,16 @@ type Line struct {
 	UsedGPUSeconds      int64 // best effort
 	UsedMeasured        bool  // every interval of the line was measured
 	// NotCharged counts the intervals with impossible hours, which are in no
-	// figure above, and NotChargedByteSeconds is what they recorded.
-	NotCharged            int
-	NotChargedByteSeconds *big.Int
+	// figure above; NotChargedByteSeconds and NotChargedCardSeconds are what
+	// they recorded.
+	NotCharged                                   int
+	NotChargedByteSeconds, NotChargedCardSeconds *big.Int
 }
 
 // NewLine is a line of k with nothing in it.
 func NewLine(k Key) Line {
 	return Line{Key: k, ByteSeconds: new(big.Int), CardSeconds: new(big.Int), UnpricedByteSeconds: new(big.Int),
-		UsedMeasured: true, NotChargedByteSeconds: new(big.Int)}
+		UsedMeasured: true, NotChargedByteSeconds: new(big.Int), NotChargedCardSeconds: new(big.Int)}
 }
 
 // Add adds the figures of o to l, made by NewLine.
@@ -61,6 +62,7 @@ func (l *Line) Add(o Line) {
 	l.UsedMeasured = l.UsedMeasured && o.UsedMeasured
 	l.NotCharged += o.NotCharged
 	l.NotChargedByteSeconds.Add(l.NotChargedByteSeconds, o.NotChargedByteSeconds)
+	l.NotChargedCardSeconds.Add(l.NotChargedCardSeconds, o.NotChargedCardSeconds)
 }
 
 // NotChargedGBHours are the GiB-hours recorded by the intervals not charged.
@@ -95,10 +97,16 @@ type Row struct {
 	EndReason      v1alpha1.UsageEndReason
 	Estimated      bool // the end is the time an orphan was found
 	// Impossible: the interval has more hours than the reservation can have
-	// held (canHaveHeld). It is not charged: Seconds is 0, Recorded what the
+	// held (window). It is not charged: Seconds is 0, Recorded what the
 	// interval says and Possible the most it can have been, both in the month.
+	// One dated wholly in another month is also in the month it was held in,
+	// with all it recorded.
 	Impossible         bool
 	Recorded, Possible int64
+	// NotChecked: the record ended and the API server's time of its last
+	// write is gone (a restore), so nothing tells whether its hours can be
+	// right. They are charged.
+	NotChecked bool
 }
 
 // Rows are the intervals of rs that overlap m, clipped to it, open ones up to
@@ -106,8 +114,18 @@ type Row struct {
 func Rows(rs []Record, m Month, now time.Time) []Row {
 	var rows []Row
 	for _, r := range rs {
-		for _, iv := range r.Intervals {
+		for i, iv := range r.Intervals {
+			from, to := r.window(i)
+			if to.IsZero() && r.open() >= 0 && iv.End.After(later(now, r.Written)) {
+				// Closed at a time to come, and the reservation goes on: up to
+				// now, as an open one.
+				iv.End, iv.CloseReason = time.Time{}, ""
+			}
 			start, end, secs := clip(iv, m, now)
+			stray := secs <= 0 && r.strayIn(i, m)
+			if stray { // shown whole, with its own times, in the month it was held in
+				start, end, secs = iv.Start, iv.End, int64(iv.End.Sub(iv.Start)/time.Second)
+			}
 			if secs <= 0 {
 				continue
 			}
@@ -120,34 +138,18 @@ func Rows(rs []Record, m Month, now time.Time) []Row {
 			if !iv.Open() || end.Equal(m.End()) { // an open interval ends in the row only at the month's end
 				row.End = end
 			}
-			if from, to := r.canHaveHeld(now); iv.Start.Before(from.Add(-clockMargin)) || !to.IsZero() && iv.End.After(to.Add(clockMargin)) {
-				if to.IsZero() {
-					to = end
-				}
-				held := clampTime(end, start, to).Sub(clampTime(from, start, end))
-				row.Impossible, row.Recorded, row.Possible = true, secs, max(int64(held/time.Second), 0)
+			switch {
+			case outside(start, end, from, to): // the part in m only: a right month stays right
+				row.Impossible, row.Recorded = true, secs
+				row.Possible = min(secs, int64(r.possible(i, m, end)/time.Second))
 				row.Seconds, row.Cost, row.UsedGPUSeconds = 0, cost(r, iv, 0), nil
+			case r.Ended() && to.IsZero():
+				row.NotChecked = true
 			}
 			rows = append(rows, row)
 		}
 	}
 	return rows
-}
-
-// clockMargin is how far the controller's clock may be from the API server's
-// before an interval is impossible: more than a synchronised cluster shows,
-// and at most that long is charged too much.
-const clockMargin = 5 * time.Minute
-
-// canHaveHeld is the time in which the reservation of r can have held its
-// GPU, by the API server's clock: from its creation until the last write of
-// its intervals, or now while one is open. An interval's own times come from
-// the controller's clock, which can be wrong. A zero time is not known.
-func (r Record) canHaveHeld(now time.Time) (from, to time.Time) {
-	if r.open() >= 0 && now.After(r.Written) {
-		return r.Created, now
-	}
-	return r.Created, r.Written
 }
 
 // Figures sums the records over m, open intervals up to now, grouped by
@@ -184,6 +186,7 @@ func Figures(rs []Record, m Month, now time.Time, group func(Key) Key) []Line {
 		case row.Impossible:
 			l.NotCharged++
 			l.NotChargedByteSeconds.Add(l.NotChargedByteSeconds, new(big.Int).Mul(big.NewInt(row.Memory), big.NewInt(row.Recorded)))
+			l.NotChargedCardSeconds.Add(l.NotChargedCardSeconds, new(big.Int).Mul(big.NewInt(int64(row.Cards)), big.NewInt(row.Recorded)))
 		case row.UsedGPUSeconds == nil:
 			l.UsedMeasured = false
 		default:

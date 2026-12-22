@@ -45,6 +45,9 @@ func (m *Memory) Put(_ context.Context, r Record) (Record, error) {
 	m.version++
 	r = clone(r)
 	r.Version = strconv.Itoa(m.version)
+	if n := len(r.Intervals); r.Written.IsZero() && n > 0 {
+		r.Written = r.Intervals[n-1].End // written in time, unless the test says when
+	}
 	m.records[r.UID] = r
 	return clone(r), nil
 }
@@ -98,7 +101,7 @@ func (m *Memory) Count(context.Context) (open, ended int, err error) {
 // clone copies the record's intervals and the weights they point to, so
 // that no caller shares them.
 func clone(r Record) Record {
-	r.Intervals = slices.Clone(r.Intervals)
+	r.Intervals, r.Overruns = slices.Clone(r.Intervals), slices.Clone(r.Overruns)
 	for i := range r.Intervals {
 		w := &r.Intervals[i].Weights
 		w.PerGBHour, w.PerCardHour = clonePtr(w.PerGBHour), clonePtr(w.PerCardHour)
