@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/billing"
 )
@@ -68,8 +70,14 @@ func firstJourneyCases() map[string]journeyCase {
 		start := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
 		putRecords(t, mem, billed("past", fx["namespace"], fx["team"], 20, start, 1, nil))
 	}}
-	// A card with Xid 79 and a node outside OpenGPUaaS.
+	// A card with Xid 79, a node outside OpenGPUaaS, and a refused request of a
+	// team that holds nothing.
 	cases["A-observe"] = journeyCase{seed: func(t *testing.T, s testServer, fx map[string]string) {
+		refused := assignment("big", "pool-a", "", "", v1alpha1.PhaseFailed)
+		refused.Namespace, refused.Status.Team = "team-d", "team-d"
+		refused.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionReserved, Status: metav1.ConditionFalse, Reason: v1alpha1.ReasonOverQuota}}
+		s.invr.assignments = append(s.invr.assignments, refused)
+		fx["refusedTeam"] = "team-d"
 		s.kube.gpuPools = []v1alpha1.GPUPool{poolObject("pool-a"), poolObject("pool-b")}
 		putFigures(t, s, "pool-a", 0, 3*time.Minute, 30720, 73, 300, 62)
 		putErrors(t, s, "pool-a", 0, 3, 79)

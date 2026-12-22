@@ -12,7 +12,7 @@
 {{with .Missing}}<div class="alert alert-warning" role="status">{{range .}}<div>{{.}}</div>{{end}}</div>{{end}}
 <section class="card" id="problems">
   {{if .Rows}}
-  <div class="card-title"><h2>{{if lt (len .Rows) .Total}}The first {{len .Rows}} of {{.Total}} problems{{else}}{{.Total}} problem{{if ne .Total 1}}s{{end}}{{end}}</h2>{{if gt .Total 1}}<span class="muted">worst first; what only an event of a team says comes last</span>{{end}}{{template "csvlink" $file}}</div>
+  <div class="card-title"><h2>{{if lt (len .Rows) .Total}}The first {{len .Rows}} of {{.Total}} problems{{else}}{{.Total}} problem{{if ne .Total 1}}s{{end}}{{end}}</h2>{{if gt .Total 1}}<span class="muted">worst first; what only an event of a team says comes last</span>{{end}}<a href="{{$file}}" download aria-label="Download CSV of the problems">Download CSV</a></div>
   <div class="table-scroll">
   <table class="table table-compact observe-cards">
     <thead><tr><th scope="col">Problem</th><th scope="col">Where</th><th scope="col">Since</th><th scope="col">What to do</th></tr></thead>
@@ -28,6 +28,7 @@
     </tbody>
   </table>
   </div>
+  {{else if and $form.Chosen .Missing}}{{template "emptystate" (emptyState 2 "No matching problem in what could be read" "The lines above say what is missing." "/admin/observe/problems" "Clear the filters")}}
   {{else if $form.Chosen}}{{template "emptystate" (emptyState 2 "No problem matches the filters" "Choose another node, model, pool or team." "/admin/observe/problems" "Clear the filters")}}
   {{else if .Missing}}{{template "emptystate" (emptyState 2 "No problem in what could be read" "The lines above say what is missing. Load the page again in a moment.")}}
   {{else}}{{template "emptystate" (emptyState 2 "No problem found" "The nodes, the cards, the pools and the reservations show none.")}}{{end}}

@@ -12,7 +12,7 @@
 {{if .Health}}<div class="alert alert-danger" role="status">The driver reports this card unhealthy: {{.Health}}. It takes no new reservation.</div>{{end}}
 <div class="observe-tiles">{{template "tiles" $tiles}}</div>
 <section class="card{{if .Health}} card-unhealthy{{else if .Withdrawn}} card-maintenance{{end}}" id="slices">
-  <div class="card-title"><h2>{{if .Sliced}}Slices{{else}}Reservation{{end}}</h2>{{if .Slices}}{{template "csvlink" (print .Path "/slices.csv")}}{{end}}</div>
+  <div class="card-title"><h2>{{if .Sliced}}Slices{{else}}Reservation{{end}}</h2>{{if .Slices}}<a href="{{.Path}}/slices.csv" download aria-label="Download CSV of the {{if .Sliced}}slices{{else}}reservation{{end}}">Download CSV</a>{{end}}</div>
   {{with .Bar}}{{template "slicebar" .}}{{end}}
   {{if .Slices}}<div class="table-scroll">
   <table class="table table-compact observe-cards">
@@ -44,7 +44,7 @@
   {{with .Attribute}}<details class="tech"><summary>Raw names</summary><dl class="facts"><dt>Card</dt><dd><code>{{.}}</code></dd></dl></details>{{end}}
 </section>
 <section class="card" id="events">
-  <div class="card-title"><h2>Recent events</h2><span class="muted">of the reservations on this card, newest first</span>{{if .Events}}{{template "csvlink" (print .Path "/events.csv")}}{{end}}</div>
+  <div class="card-title"><h2>Recent events</h2><span class="muted">of the reservations on this card, newest first</span>{{if .Events}}<a href="{{.Path}}/events.csv" download aria-label="Download CSV of the recent events">Download CSV</a>{{end}}</div>
   {{with .EventsCapped}}<div class="alert alert-warning" role="status">{{.}}</div>{{end}}
   {{if .EventsProblem}}<div class="alert alert-danger" role="status">{{.EventsProblem}}</div>
   {{else if .Events}}

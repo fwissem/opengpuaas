@@ -17,7 +17,7 @@ const eventPageHeld = 10
 // list events: a page of them at a time in the whole portal, dropped before the
 // next, so do must copy what it keeps.
 func (s *Server) eachEvent(ctx context.Context, limit int, do func(*corev1.Event), opts ...client.ListOption) (more bool, err error) {
-	next := ""
+	next, read := "", 0
 	page := func() (int, error) {
 		select {
 		case s.eventTurn <- struct{}{}:
@@ -25,8 +25,9 @@ func (s *Server) eachEvent(ctx context.Context, limit int, do func(*corev1.Event
 		case <-ctx.Done():
 			return 0, ctx.Err()
 		}
-		var list corev1.EventList // of its own: a decoder keeps what a page leaves out
-		if err := s.kube.List(ctx, &list, append([]client.ListOption{client.Limit(eventPageHeld), client.Continue(next)}, opts...)...); err != nil {
+		var list corev1.EventList                                   // of its own: a decoder keeps what a page leaves out
+		size := client.Limit(int64(min(eventPageHeld, limit-read))) // pages may be shorter than asked
+		if err := s.kube.List(ctx, &list, append([]client.ListOption{size, client.Continue(next)}, opts...)...); err != nil {
 			return 0, err
 		}
 		for i := range list.Items {
@@ -35,7 +36,7 @@ func (s *Server) eachEvent(ctx context.Context, limit int, do func(*corev1.Event
 		next = list.Continue
 		return len(list.Items), nil
 	}
-	for read := 0; ; {
+	for {
 		n, err := page()
 		if err != nil {
 			return false, err

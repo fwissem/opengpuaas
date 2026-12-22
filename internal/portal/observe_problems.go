@@ -134,9 +134,10 @@ type problemsInput struct {
 	AppNamespace string
 	Inventory    *InventoryView
 	Pools        []v1alpha1.GPUPool
-	// Nodes are the cluster's nodes: their labels, and their conditions when
-	// read whole.
-	Nodes []corev1.Node
+	// Nodes are the cluster's nodes as slimNode keeps them. NodesUnread tells
+	// that they are not all: nothing is then concluded from one that is absent.
+	Nodes       []corev1.Node
+	NodesUnread bool
 	// Reservations are all of them: they also tell the state of the activity
 	// source (sourceDownSince).
 	Reservations []v1alpha1.GPUReservation
@@ -180,6 +181,31 @@ type problemList struct {
 	// Unread is the number of cards whose figures were not read: the list
 	// cannot say that theirs are missing, nor what errors they reported.
 	Unread int
+	// Places are those of every problem found, before the filter.
+	Places problemPlaces
+}
+
+// problemPlaces are the nodes, models, teams and pools (title by name) that
+// problems name: what a filter can choose, though no card may show it.
+type problemPlaces struct {
+	Nodes, Models, Teams []string
+	Pools                map[string]string
+}
+
+func (f *problemFinder) places() problemPlaces {
+	out := problemPlaces{Pools: map[string]string{}}
+	for i := range f.rows {
+		p := &f.rows[i]
+		out.Nodes, out.Teams = append(out.Nodes, p.Node), append(out.Teams, p.Team)
+		in := f.nodePools[p.Node]
+		if p.poolName != "" {
+			in = []string{p.poolName}
+		}
+		for _, name := range in {
+			out.Pools[name], out.Models = cmp.Or(f.titles[name], untitledPool), append(out.Models, f.models[name])
+		}
+	}
+	return out
 }
 
 // buildProblems lists the problems: errors first, at each level the fleet's
@@ -197,9 +223,10 @@ func buildProblems(in problemsInput) problemList {
 	f.refusals()
 	f.events()
 
+	places := f.places()
 	rows := slices.DeleteFunc(f.rows, func(p problem) bool { return !f.matches(p) })
 	slices.SortFunc(rows, compareProblems)
-	list := problemList{Rows: rows, Total: len(rows), Unread: f.unread}
+	list := problemList{Rows: rows, Total: len(rows), Unread: f.unread, Places: places}
 	if limit := cmp.Or(in.Limit, maxProblems); len(rows) > limit {
 		// Many requests may wait for one cause: the fleet's rows stay.
 		slices.SortStableFunc(rows, func(a, b problem) int { return cmp.Compare(a.party(), b.party()) })
@@ -335,8 +362,9 @@ func newProblemFinder(in problemsInput) *problemFinder {
 			delete(f.outside, n.Name)
 		}
 	}
-	// A GPU node in OpenGPUaaS without a card in a pool may be what empties one.
-	without := slices.ContainsFunc(in.Nodes, func(n corev1.Node) bool {
+	// A GPU node in OpenGPUaaS without a card in a pool may be what empties one,
+	// also one that was not read.
+	without := in.NodesUnread || slices.ContainsFunc(in.Nodes, func(n corev1.Node) bool {
 		return !f.outside[n.Name] && f.isGPUNode(&n) && len(f.nodePools[n.Name]) == 0
 	})
 	// Said only when all that was read agrees: the pool's cards were read and it

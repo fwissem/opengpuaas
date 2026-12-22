@@ -10,7 +10,7 @@
 {{template "observefilters" .Form}}
 <section class="card" id="cards">
   {{if .Rows}}
-  <div class="card-title"><h2>Cards {{.From}} to {{.To}} of {{.Matching}}</h2>{{template "csvlink" .File}}</div>
+  <div class="card-title"><h2>Cards {{.From}} to {{.To}} of {{.Matching}}</h2><a href="{{.File}}" download aria-label="Download CSV of the cards">Download CSV</a></div>
   <div class="table-scroll">
   <table class="table table-compact observe-cards">
     <thead><tr><th scope="col">Card</th><th scope="col">Layout and holders</th><th scope="col">Compute</th><th scope="col">Memory used</th><th scope="col">Temperature</th><th scope="col">Power</th><th scope="col">Read</th><th scope="col">Errors</th><th scope="col">Health</th></tr></thead>

@@ -10,11 +10,13 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/controller"
+	"github.com/fwissem/opengpuaas/internal/inventory"
 )
 
 // The Problems page of Observe (F3): the reads of buildProblems and the list.
@@ -70,6 +72,7 @@ func (s *Server) handleObserveProblemsPage(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	p.Problems = s.problems(r.Context(), f, cards, p.Form.observeFilter, maxProblems)
+	p.Form.offer(p.Problems.list.Places)
 	s.renderObserve(w, r, "observe_problems", p)
 }
 
@@ -102,6 +105,7 @@ func (s *Server) problems(ctx context.Context, f *fleet, cards []fleetCard, filt
 	wg.Go(func() { in.Nodes, notes[len(sources)] = s.wholeNodes(ctx) })
 	wg.Go(func() { in.Figures, notes[len(sources)+1] = s.figuresToJudge(ctx, f.cards, read) })
 	wg.Wait()
+	in.NodesUnread = notes[len(sources)] != ""
 	for _, e := range events {
 		in.Events = append(in.Events, e...)
 	}
@@ -185,20 +189,48 @@ func (s *Server) cardFigures(ctx context.Context, cards []fleetCard) (figures ma
 	return figures, ""
 }
 
-// wholeNodes are the cluster's nodes with what a problem needs of them: their
-// identity, labels, conditions and allocatable resources.
+// slimNode is what a problem needs of n and nothing else: its identity, the
+// three labels buildProblems reads, whether it is ready and since when, and its
+// device-plugin GPUs.
+func slimNode(n *corev1.Node) corev1.Node {
+	slim := corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: n.Name, UID: n.UID, Labels: map[string]string{}}}
+	for _, name := range []string{labelGPUPresent, v1alpha1.LabelManaged, v1alpha1.LabelMIGConfigState} {
+		if v, ok := n.Labels[name]; ok {
+			slim.Labels[name] = v
+		}
+	}
+	for _, c := range n.Status.Conditions {
+		if c.Type == corev1.NodeReady {
+			slim.Status.Conditions = []corev1.NodeCondition{{Type: c.Type, Status: c.Status, LastTransitionTime: c.LastTransitionTime}}
+		}
+	}
+	if len(n.Status.Allocatable) == 0 {
+		return slim
+	}
+	slim.Status.Allocatable = corev1.ResourceList{}
+	for name, count := range n.Status.Allocatable {
+		if inventory.IsDevicePluginGPU(name) {
+			slim.Status.Allocatable[name] = count
+		}
+	}
+	if len(slim.Status.Allocatable) == 0 {
+		// None: said as 0, for an empty list means that they were not read.
+		slim.Status.Allocatable["nvidia.com/gpu"] = resource.Quantity{}
+	}
+	return slim
+}
+
+// wholeNodes are the cluster's nodes, read whole and kept as slimNode has them,
+// maxProblemNodes at most; note says what is missing.
 func (s *Server) wholeNodes(ctx context.Context) (nodes []corev1.Node, note string) {
 	for next := ""; ; {
 		var list corev1.NodeList // of its own: a decoder keeps what a page leaves out
-		if err := s.kube.List(ctx, &list, client.Limit(nodePageSize), client.Continue(next)); err != nil {
+		if err := s.kube.List(ctx, &list, client.Limit(int64(min(nodePageSize, maxProblemNodes-len(nodes)))), client.Continue(next)); err != nil {
 			s.log.Error("listing the nodes failed; their problems are not shown", "read", len(nodes), "error", err)
 			return nil, "The nodes cannot be read now: their problems are missing."
 		}
 		for i := range list.Items {
-			n := &list.Items[i]
-			slim := corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: n.Name, UID: n.UID, Labels: n.Labels}}
-			slim.Status.Conditions, slim.Status.Allocatable = n.Status.Conditions, n.Status.Allocatable
-			nodes = append(nodes, slim)
+			nodes = append(nodes, slimNode(&list.Items[i]))
 		}
 		switch next = list.Continue; {
 		case next == "":

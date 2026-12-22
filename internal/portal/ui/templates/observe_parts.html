@@ -3,7 +3,6 @@
 {{end}}{{with .Form.Problem}}<div class="alert alert-warning" role="status">{{.}}</div>
 {{end}}{{end}}
 {{define "observetabs"}}<nav class="observe-tabs" aria-label="Observe">{{range .Tabs}}<a href="{{.Href}}"{{if .Current}} aria-current="page"{{end}}>{{.Text}}</a>{{end}}</nav>{{end}}
-{{define "csvlink"}}{{/* The address of a table as a file. The heading before it names the table. */}}<a href="{{.}}" download>Download CSV</a>{{end}}
 {{define "observefilters"}}{{$f := .}}<form method="get" action="{{.Action}}" class="filters">
     <span class="filter"><label for="observe-node">Node</label>
     <select id="observe-node" name="node"><option value="">All</option>{{range .Nodes}}<option value="{{.}}"{{if eq . $f.Node}} selected{{end}}>{{.}}</option>{{end}}</select></span>
@@ -18,7 +17,7 @@
   </form>{{end}}
 {{define "outsidenodes"}}{{/* F13: the nodes outside OpenGPUaaS, in none of the figures. */}}{{$file := .OutsideFile}}{{with .Outside}}
 <section class="card" id="outside">
-  <div class="card-title"><h2>Nodes outside OpenGPUaaS</h2>{{template "csvlink" $file}}</div>
+  <div class="card-title"><h2>Nodes outside OpenGPUaaS</h2><a href="{{$file}}" download aria-label="Download CSV of the nodes outside OpenGPUaaS">Download CSV</a></div>
   <p class="muted">Not counted in the figures of the pools, unless the line says so.</p>
   <div class="table-scroll">
   <table class="table table-compact observe-cards">

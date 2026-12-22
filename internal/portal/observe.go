@@ -526,9 +526,13 @@ func (s *Server) nodeLabels(ctx context.Context) map[string]map[string]string {
 // observeFilter are the filters of the Observe pages; "" is no filter.
 type observeFilter struct{ Node, Model, Pool, Team string }
 
-// readObserveFilter reads the filters of q. A value no node, model, listed
-// pool or team can have is ignored, and problem says so without repeating it.
-func (s *Server) readObserveFilter(q url.Values) (f observeFilter, problem string) {
+// readObserveFilter reads the filters of q. A value no node, model, pool
+// (listed, or one of objs) or team can have is ignored, and problem says so
+// without repeating it.
+func (s *Server) readObserveFilter(q url.Values, objs []v1alpha1.GPUPool) (f observeFilter, problem string) {
+	poolOK := func(v string) bool {
+		return slices.Contains(s.cfg.Pools, v) || slices.ContainsFunc(objs, func(p v1alpha1.GPUPool) bool { return p.Name == v })
+	}
 	modelOK := func(v string) bool {
 		return utf8.ValidString(v) && utf8.RuneCountInString(v) <= maxModelChars && !strings.ContainsFunc(v, invisibleRune)
 	}
@@ -539,7 +543,7 @@ func (s *Server) readObserveFilter(q url.Values) (f observeFilter, problem strin
 	}{
 		{queryNode, &f.Node, func(v string) bool { return len(validation.IsDNS1123Subdomain(v)) == 0 }},
 		{queryModel, &f.Model, modelOK},
-		{queryPool, &f.Pool, func(v string) bool { return slices.Contains(s.cfg.Pools, v) }},
+		{queryPool, &f.Pool, poolOK},
 		{queryTeam, &f.Team, func(v string) bool { return len(validation.IsValidLabelValue(v)) == 0 }},
 	} {
 		switch v := q.Get(x.name); {
@@ -595,6 +599,25 @@ type observeForm struct {
 	Nodes, Models, Teams []string
 	Pools                []billingOption
 	Problem              string
+}
+
+// offer adds more to what can be chosen, each once and in order.
+func (f *observeForm) offer(more problemPlaces) {
+	f.Nodes, f.Teams = filterOptions(append(f.Nodes, more.Nodes...), f.Node), filterOptions(append(f.Teams, more.Teams...), f.Team)
+	for _, model := range more.Models {
+		if !slices.ContainsFunc(f.Models, func(m string) bool { return sameModel(m, model) }) {
+			f.Models = append(f.Models, model)
+		}
+	}
+	f.Models = filterOptions(f.Models, f.Model)
+	for name, title := range more.Pools {
+		if i := slices.IndexFunc(f.Pools, func(o billingOption) bool { return o.Value == name }); i < 0 {
+			f.Pools = append(f.Pools, billingOption{Value: name, Text: title})
+		} else if f.Pools[i].Text == untitledPool {
+			f.Pools[i].Text = title // the pool's object may know better
+		}
+	}
+	slices.SortFunc(f.Pools, func(a, b billingOption) int { return cmp.Compare(a.Value, b.Value) })
 }
 
 // Chosen tells that a filter is set.
@@ -658,7 +681,7 @@ func (s *Server) observed(w http.ResponseWriter, r *http.Request, action string)
 	}
 	f := s.readFleet(r.Context(), inv)
 	p := &observePage{Read: agoText(s.now(), f.at), Drawn: s.now(), Form: observeForm{Action: action}}
-	p.Form.observeFilter, p.Form.Problem = s.readObserveFilter(r.URL.Query())
+	p.Form.observeFilter, p.Form.Problem = s.readObserveFilter(r.URL.Query(), f.pools)
 	p.Notes = f.notesOf(p.Form.Pool)
 	titles := map[string]string{}
 	for i := range f.cards {
@@ -681,14 +704,13 @@ func (s *Server) observed(w http.ResponseWriter, r *http.Request, action string)
 			p.Outside = append(p.Outside, *n)
 		}
 	}
-	p.Form.Nodes, p.Form.Models = filterOptions(p.Form.Nodes, p.Form.Node), filterOptions(p.Form.Models, p.Form.Model)
-	p.Form.Teams = filterOptions(p.Form.Teams, p.Form.Team)
 	if p.Form.Pool != "" && titles[p.Form.Pool] == "" { // a pool that shows no card
-		titles[p.Form.Pool] = readableName(poolTitle(inv.catalog, p.Form.Pool))
+		titles[p.Form.Pool] = untitledPool // never its class
+		if cp, ok := inv.catalog.Pool(p.Form.Pool); ok {
+			titles[p.Form.Pool] = readableName(cp.Title)
+		}
 	}
-	for _, name := range slices.Sorted(maps.Keys(titles)) {
-		p.Form.Pools = append(p.Form.Pools, billingOption{Value: name, Text: titles[name]})
-	}
+	p.Form.offer(problemPlaces{Pools: titles})
 	var chosen []fleetCard
 	for i := range f.cards {
 		if p.Form.has(&f.cards[i]) {

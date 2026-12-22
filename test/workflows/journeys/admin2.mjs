@@ -252,7 +252,7 @@ export const journeys = [
   {
     // A25, A26 and A27: the fleet, a problem with what to do, its card, the filter and the file.
     // fx.problem is the text of a problem the card at the address fx.card has: another card may have the same one.
-    // fx.nodeOutside, when given, is a node outside OpenGPUaaS.
+    // fx.nodeOutside, when given, is a node outside OpenGPUaaS; fx.refusedTeam a team that holds nothing and has a refused request.
     id: 'A-observe',
     persona: 'admin',
     needs: ['problem', 'card'],
@@ -275,6 +275,13 @@ export const journeys = [
       w.check(fix.trim().length > 20, `the problem says nothing to do: "${fix}"`);
       const node = (await problem().locator('td[data-label="Where"]').innerText()).match(/node (\S+)/)?.[1];
       w.must(node, 'the problem names no node');
+
+      if (fx.refusedTeam) {
+        await page.getByLabel('Team', { exact: true }).selectOption(fx.refusedTeam);
+        await w.click(page.getByRole('button', { name: 'Filter', exact: true }), 'Filter on a team that holds nothing');
+        await w.see(page.locator('#problems tbody tr'), `team ${fx.refusedTeam}`, 'the refused request of the team');
+        await w.click(page.getByRole('link', { name: 'Clear the filters' }), 'Clear the filters');
+      }
 
       await page.getByLabel('Node', { exact: true }).selectOption(node);
       await w.click(page.getByRole('button', { name: 'Filter', exact: true }), 'Filter on the node');

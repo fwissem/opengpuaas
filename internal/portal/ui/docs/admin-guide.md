@@ -156,12 +156,11 @@ How to read the figures:
 
 - "no data" is never zero: the reason stands beside it. A card whose last reading is older than about 15 minutes shows only when it was last read. A card that fell off the bus still reports its last error: the page then shows the error alone.
 - "last error: 79" is the code of the last Xid error the card reported, not a number of errors. The code can stay after the repair, until the card is reset or the node restarts.
-- Uncorrected memory errors need the counter `DCGM_FI_DEV_ECC_DBE_AGG_TOTAL` in the metrics of the DCGM exporter. Without it the page says "not collected".
+- Uncorrected memory errors need the counter `DCGM_FI_DEV_ECC_DBE_AGG_TOTAL` in the metrics of the DCGM exporter. Without it the card's own page says "not collected", and the Cards page leaves them out.
 - Nodes outside OpenGPUaaS have their own table. They are not in the figures, unless their line says so.
 - A line above the table names what could not be read. The list is then not complete.
 
 **Download CSV** above a table gives its rows with the same filters: the cards of the page shown, and at most 2,000 problems. The last lines of the file say what is missing from it. The portal's log keeps who downloaded which table, with the filters.
-
 ### Reclaim a reservation now
 
 Use it when a GPU must come back at once, for example from a namespace that lost its GPU access. It is the only way an administrator stops running pods.

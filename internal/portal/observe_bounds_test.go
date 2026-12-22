@@ -92,18 +92,35 @@ func TestObserveEventsWaitEnds(t *testing.T) {
 func TestWholeNodesAreTrimmed(t *testing.T) {
 	t.Parallel()
 	s := observeServer(t)
-	labels := map[string]string{labelGPUPresent: labelTrue}
-	conditions := []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}
-	allocatable := corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("2")}
+	kept := map[string]string{labelGPUPresent: labelTrue, v1alpha1.LabelManaged: v1alpha1.LabelManagedFalse, v1alpha1.LabelMIGConfigState: "failed"}
+	labels := map[string]string{"kubernetes.io/hostname": "h", "example.com/owner": "o"}
+	for k, v := range kept {
+		labels[k] = v
+	}
+	since := metav1.NewTime(s.clk.Now())
+	allocatable := corev1.ResourceList{"cpu": resource.MustParse("8"), "nvidia.com/gpu": resource.MustParse("2"), "example.com/x": resource.MustParse("1")}
 	s.kube.nodes = []corev1.Node{{
 		ObjectMeta: metav1.ObjectMeta{Name: "node-a", UID: types.UID("u"), Labels: labels, Annotations: map[string]string{"a": "b"},
 			ManagedFields: []metav1.ManagedFieldsEntry{{Manager: "m"}}},
 		Spec: corev1.NodeSpec{ProviderID: "p", Taints: []corev1.Taint{{Key: "k"}}},
-		Status: corev1.NodeStatus{Conditions: conditions, Allocatable: allocatable, Capacity: allocatable,
+		Status: corev1.NodeStatus{Allocatable: allocatable, Capacity: allocatable,
+			Conditions: []corev1.NodeCondition{{Type: corev1.NodeDiskPressure, Status: corev1.ConditionFalse},
+				{Type: corev1.NodeReady, Status: corev1.ConditionTrue, Reason: "r", Message: "m", LastHeartbeatTime: since, LastTransitionTime: since}},
 			Addresses: []corev1.NodeAddress{{Type: corev1.NodeHostName, Address: "a"}}, Images: []corev1.ContainerImage{{SizeBytes: 1}}, NodeInfo: corev1.NodeSystemInfo{KernelVersion: "k"}},
+	}, {
+		// Without a device-plugin GPU: that its resources were read is kept.
+		ObjectMeta: metav1.ObjectMeta{Name: "node-b"}, Status: corev1.NodeStatus{Allocatable: corev1.ResourceList{"cpu": resource.MustParse("8")}},
+	}, {
+		ObjectMeta: metav1.ObjectMeta{Name: "node-c"},
 	}}
 	got, note := s.srv.wholeNodes(t.Context())
-	want := []corev1.Node{{ObjectMeta: metav1.ObjectMeta{Name: "node-a", UID: "u", Labels: labels}, Status: corev1.NodeStatus{Conditions: conditions, Allocatable: allocatable}}}
+	want := []corev1.Node{
+		{ObjectMeta: metav1.ObjectMeta{Name: "node-a", UID: "u", Labels: kept}, Status: corev1.NodeStatus{
+			Conditions:  []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue, LastTransitionTime: since}},
+			Allocatable: corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("2")}}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "node-b", Labels: map[string]string{}}, Status: corev1.NodeStatus{Allocatable: corev1.ResourceList{"nvidia.com/gpu": {}}}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "node-c", Labels: map[string]string{}}},
+	}
 	if note != "" || !reflect.DeepEqual(got, want) {
 		t.Errorf("note %q, kept\n%+v\nwant\n%+v", note, got, want)
 	}
