@@ -13,6 +13,7 @@ import (
 
 	"k8s.io/utils/ptr"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -135,6 +136,50 @@ func TestObserveFilesSayWhatIsMissing(t *testing.T) {
 	}
 	if rec := s.do(http.MethodGet, "/admin/observe/cards/card-0000000000000000/slices.csv", "root"); rec.Code != http.StatusNotFound {
 		t.Errorf("a card that is not there: %d", rec.Code)
+	}
+}
+
+// TestObserveFilesOfABadDay: the file says what the page says of a card that
+// is unhealthy or in maintenance, of an event another source wrote, and of
+// events that could not all be read.
+func TestObserveFilesOfABadDay(t *testing.T) {
+	t.Parallel()
+	s := observeServer(t)
+	taintDevices(s.invr, driverB, "Lost", "gpu-0")
+	gp := gpuPool("pool-a", true, "20Gi")
+	gp.Spec.Maintenance = []v1alpha1.CardMaintenance{{Card: "GPU-1", From: metav1.NewTime(s.clk.Now().Add(-time.Minute))}}
+	s.invr.gpuPools = []v1alpha1.GPUPool{gp}
+	cards := observeFile(t, s, "/admin/observe/cards.csv")
+	wantCells(t, "the card in maintenance", cards[1], map[string]string{"health": "In maintenance"})
+	if h := cards[2]["health"]; !strings.HasPrefix(h, "Unhealthy: ") {
+		t.Errorf("the lost card's health is %q", h)
+	}
+
+	foreign := assignmentEvent("team-a", "train", "PodStopFailed", "m", s.clk.Now())
+	foreign.Source.Component = "somebody"
+	s.kube.events = append(s.kube.events, foreign)
+	events := cardPath(t, s, "pool-a", 0) + "/events.csv"
+	wantCells(t, "another source's event", observeFile(t, s, events)[0], map[string]string{"what": "PodStopFailed", "other_source": "yes"})
+	s.kube.eventsErr = errors.New("the API is down")
+	wantCells(t, "events unread", observeFile(t, s, events)[0], map[string]string{"when": "The events cannot be read now."})
+
+	c := crowdedCard(t, 1, 150)
+	lines := observeFile(t, c, cardPath(t, c, "pool-a", 0)+"/events.csv")
+	if last := lines[len(lines)-1]["when"]; !strings.Contains(last, "Some events may be missing") {
+		t.Errorf("the last line of a list cut short: %q", last)
+	}
+}
+
+// TestObserveProblemsFileHoldsMoreThanThePage: the page shows 200 problems,
+// its file 2000.
+func TestObserveProblemsFileHoldsMoreThanThePage(t *testing.T) {
+	t.Parallel()
+	s := observeServer(t)
+	for i := range maxProblems + 5 {
+		s.kube.nodes = append(s.kube.nodes, wholeNode(fmt.Sprintf("down-%03d", i), corev1.ConditionUnknown, s.clk.Now()))
+	}
+	if lines := observeFile(t, s, "/admin/observe/problems.csv"); len(lines) != maxProblems+5 {
+		t.Errorf("%d lines, want %d problems and no note", len(lines), maxProblems+5)
 	}
 }
 

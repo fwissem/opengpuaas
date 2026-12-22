@@ -144,6 +144,7 @@ func TestObserveProblemsNone(t *testing.T) {
 		"events": {func(s testServer) { s.kube.eventsErr = down }, "The events of the reservations cannot be read now"},
 		"histories": {func(s testServer) { s.kube.historyErr = down },
 			"The usage history of 3 cards cannot be read now: their errors and missing figures are not known."},
+		"no application namespace": {func(s testServer) { s.srv.cfg.PolicyParams.Namespace = "" }, "The portal reads no usage history"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
