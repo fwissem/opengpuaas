@@ -240,8 +240,17 @@ func heldIn(pool string, reservations []v1alpha1.GPUReservation, off bool, now t
 	return n
 }
 
-// TimeLink is the page of the pools over time with the filters of this one.
-func (p *observePage) TimeLink() string { return p.Form.address(routeObserveTime, 1) }
+// CardsLink is the Cards page with the filters of this one.
+func (p *timePage) CardsLink() string { return p.Form.address(routeObserveCards, 1) }
+
+// timeTitle is the title of the pool name; one whose only name is its class is
+// said to have none, as on the other pages of Observe.
+func (f *fleet) timeTitle(name string) string {
+	if title := f.titles.of(name); title != name {
+		return title
+	}
+	return untitledPool
+}
 
 // handleObserveTimePage serves the pools over 30 days, observePoolsPerPage a
 // page.
@@ -251,31 +260,25 @@ func (s *Server) handleObserveTimePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now, ctx := p.Drawn, r.Context()
-	inv, err := s.inventory.View(ctx, false) // the cached one observed read
-	if err != nil {
-		s.log.Error("inventory failed", "error", err)
-		s.refuseUnavailable(w, r)
-		return
-	}
 	if p.Form.Node == "" && p.Form.Model == "" {
 		p.Notes = nil // they are about the cards, which choose no pool here
 	}
 	teams := s.teamHours(ctx, now)
 	page := &timePage{observePage: p, Off: f.off, NoRecords: teams.why != ""}
+	more := problemPlaces{Pools: map[string]string{}} // every pool has a section here, with or without a card
+	for _, name := range s.cfg.Pools {
+		more.Pools[name] = f.timeTitle(name)
+	}
 	for pool, lines := range teams.lines {
 		if !slices.Contains(s.cfg.Pools, pool) {
 			page.Gone++
 			continue
 		}
 		for _, l := range lines {
-			p.Form.Teams = append(p.Form.Teams, l.Team)
+			more.Teams = append(more.Teams, l.Team)
 		}
 	}
-	p.Form.Teams = filterOptions(p.Form.Teams, p.Form.Team)
-	p.Form.Pools = nil // every pool has a section here, with or without a card
-	for _, name := range slices.Sorted(slices.Values(s.cfg.Pools)) {
-		p.Form.Pools = append(p.Form.Pools, billingOption{Value: name, Text: f.titles.of(name)})
-	}
+	p.Form.offer(more)
 	chosen := timePools(s.cfg.Pools, f, p.Form.observeFilter, teams)
 	at, valid := pageNumber(r.URL.Query())
 	if !valid {
@@ -287,7 +290,7 @@ func (s *Server) handleObserveTimePage(w http.ResponseWriter, r *http.Request) {
 	p.To = min(at*observePoolsPerPage, len(chosen))
 	for _, i := range chosen[p.From-1 : p.To] {
 		name := s.cfg.Pools[i]
-		op, h, err := s.overviewPool(ctx, i, name, f.titles.of(name), now)
+		op, h, err := s.overviewPool(ctx, i, name, f.timeTitle(name), now)
 		why := ""
 		if err != nil {
 			why = "the history cannot be read now"
@@ -296,7 +299,7 @@ func (s *Server) handleObserveTimePage(w http.ResponseWriter, r *http.Request) {
 		if h != nil {
 			hourly = h.Spec.Hourly
 		}
-		held := heldIn(name, inv.reservations, f.off, now)
+		held := heldIn(name, f.inv.reservations, f.off, now)
 		pt := poolTime{overviewPool: op, Anchor: "pool-" + strconv.Itoa(i), Tiles: poolTiles(hourly, why, now), NoData: sumHours(hourly, now).noData(),
 			Teams: teams.chart(strconv.Itoa(i), name, op.Title, p.Form.Team, now)}
 		if n := held.Total - held.Measured; n > 0 && op.Capacity.Empty == "" {

@@ -148,7 +148,7 @@ func TestSendObserveCSV(t *testing.T) {
 			ts.srv.log = slog.New(handler(&logs))
 			rec := httptest.NewRecorder()
 			ts.srv.sendObserveCSV(rec, httptest.NewRequest(http.MethodGet, "/x", nil), auth.Identity{User: "root"}, observeTableProblems,
-				fleetFilter{Node: forged, Model: strings.Repeat("m", 5000), Pool: "gpu-a", Team: "red"},
+				observeFilter{Node: forged, Model: strings.Repeat("m", 5000), Pool: "gpu-a", Team: "red"},
 				[]string{"node"}, [][]csvCell{{csvText("gpu-1")}})
 			if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "text/csv; charset=utf-8" ||
 				!strings.HasPrefix(rec.Header().Get("Content-Disposition"), `attachment; filename="opengpuaas-problems-`) ||
@@ -189,7 +189,7 @@ func TestSendObserveCSVCleansEveryFilter(t *testing.T) {
 	ts := newTestServer(t)
 	raw := "a\n" + rightToLeft + strings.Repeat("b", 1000)
 	ts.srv.sendObserveCSV(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/x", nil), auth.Identity{User: "root"},
-		observeTableProblems, fleetFilter{Node: raw, Model: raw, Pool: raw, Team: raw}, []string{"node"}, nil)
+		observeTableProblems, observeFilter{Node: raw, Model: raw, Pool: raw, Team: raw}, []string{"node"}, nil)
 	var line map[string]any
 	if err := json.Unmarshal(ts.logs.Bytes(), &line); err != nil {
 		t.Fatal(err)
@@ -209,7 +209,7 @@ func TestSendObserveCSVBadRow(t *testing.T) {
 	ts := newTestServer(t)
 	rec := httptest.NewRecorder()
 	ts.srv.sendObserveCSV(rec, httptest.NewRequest(http.MethodGet, "/x", nil), auth.Identity{User: "root"}, observeTableProblems,
-		fleetFilter{}, []string{"a", "b"}, [][]csvCell{{csvText("x")}})
+		observeFilter{}, []string{"a", "b"}, [][]csvCell{{csvText("x")}})
 	if rec.Code != http.StatusInternalServerError || strings.Contains(ts.logs.String(), "admin CSV download") {
 		t.Errorf("answer %d, log %q", rec.Code, ts.logs.String())
 	}

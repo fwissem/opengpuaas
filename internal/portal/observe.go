@@ -62,7 +62,6 @@ const (
 	whyNotInLast    = "not in the last reading"
 	whyNoSensor     = "the source gives none"
 	whyNotNow       = "not measured now"
-	whyNotKept      = "not recorded yet"
 	whyNoHolder     = "no reservation, nothing to measure"
 	whyNotCollected = "not collected (the exporter does not publish DCGM_FI_DEV_ECC_DBE_AGG_TOTAL)"
 )
@@ -153,46 +152,63 @@ func lastReading(s *v1alpha1.UsageSeries) (int, time.Time) {
 
 // errorColumns are the error columns of a card's fine slots, the first
 // starting at Start: Xid the last code the source gave, ECC the uncorrected
-// memory errors new in the slot. Kept tells that the history keeps them.
+// memory errors new in the slot.
 type errorColumns struct {
-	Kept             bool
 	Xid, ECC, Memory []int32
 	Start            time.Time
 	Step             time.Duration
 }
 
-// errorWords are a card's errors in words; Seen is when its last Xid code was
-// first seen, "" without one.
+// lastSlot is the newest slot with an error reading or a memory reading, -1
+// without one. A card off the bus gives its errors alone.
+func (c errorColumns) lastSlot() int {
+	i := max(len(c.Memory), len(c.Xid), len(c.ECC)) - 1
+	for i >= 0 && slotAt(c.Memory, i) == v1alpha1.NoReading && slotAt(c.Xid, i) == v1alpha1.NoReading && slotAt(c.ECC, i) == v1alpha1.NoReading {
+		i--
+	}
+	return i
+}
+
+// slotAt is slot i of a column that may be shorter, or absent.
+func slotAt(v []int32, i int) int32 {
+	if i < 0 || i >= len(v) {
+		return v1alpha1.NoReading
+	}
+	return v[i]
+}
+
+// errorWords are a card's errors in words; Code is the last Xid while it is
+// shown, 0 without one, and Seen when it was first seen.
 type errorWords struct {
+	Code int32
 	Xid  reading
 	Seen string
 	ECC  reading
 }
 
-// maxSlotErrors is the most ECC errors a slot holds: it then means "at least".
-const maxSlotErrors = 9999
+const (
+	// maxSlotErrors is the most ECC errors a slot holds: it then means "at least".
+	maxSlotErrors = 9999
+	noXid         = "no Xid reported"
+)
 
 // cardErrors is the one place that words a card's errors, always the card's
 // and never a slice's. The source's Xid is the code of the last error, kept
 // after it happened: it gives no number of errors, so the words name the code
 // (owner, 21 Dec 2026), and equal codes in a row are one report still shown.
 // A healthy card has no Xid series: with its other figures there, that is "no
-// Xid reported" and nothing is missing.
+// Xid reported" and nothing is missing. Some exporters write 0 for no error.
 func cardErrors(c errorColumns, now time.Time) errorWords {
-	if !c.Kept {
-		return errorWords{Xid: reading{Why: whyNotKept}, ECC: reading{Why: whyNotKept}}
-	}
-	last := len(c.Memory) - 1
-	at := func(v []int32, i int) int32 {
-		if i < 0 || i >= len(v) {
-			return v1alpha1.NoReading
-		}
-		return v[i]
-	}
+	// The ECC counter says nothing of the code: a slot with it alone is passed
+	// over, as on Problems, but not for longer than a figure is current.
+	last := errorColumns{Xid: c.Xid, Memory: c.Memory}.lastSlot()
+	old := now.Sub(c.Start.Add(time.Duration(last+1)*c.Step)) > c.Step+maxActivityInterval+historyWriteLag
 	var out errorWords
-	switch code := at(c.Xid, last); {
+	switch code := slotAt(c.Xid, last); {
+	case old:
+		out.Xid.Why = whyNotInLast
 	case code > 0:
-		out.Xid.Value = "last error: " + strconv.Itoa(int(code))
+		out.Code, out.Xid.Value = code, "last error: "+strconv.Itoa(int(code))
 		first := last
 		for first > 0 && c.Xid[first-1] == code {
 			first--
@@ -202,10 +218,10 @@ func cardErrors(c errorColumns, now time.Time) errorWords {
 		} else {
 			out.Seen = "first seen " + agoText(now, now.Add(-age))
 		}
-	case at(c.Memory, last) == v1alpha1.NoReading:
+	case code == v1alpha1.NoReading && slotAt(c.Memory, last) == v1alpha1.NoReading:
 		out.Xid.Why = whyNotInLast
 	default:
-		out.Xid.Value = "no Xid reported"
+		out.Xid.Value = noXid
 	}
 	sum, seen, atLeast := 0, false, ""
 	for _, n := range c.ECC {
@@ -306,6 +322,17 @@ type outsideNode struct {
 	teams []string
 }
 
+// FiguresText says where its cards are in the figures of the page.
+func (n *outsideNode) FiguresText() string {
+	switch {
+	case n.Counted:
+		return "its cards are in the figures"
+	case n.LeftOut:
+		return "not in the figures: the filters leave its cards out"
+	}
+	return "not measured outside OpenGPUaaS"
+}
+
 // fleet is what the Observe pages show, as of the inventory build at.
 type fleet struct {
 	at      time.Time
@@ -316,6 +343,11 @@ type fleet struct {
 	// off tells that nothing on the cluster is measured.
 	off    bool
 	titles poolTitler
+	// inv is the inventory it is drawn from, shared and never changed; pools
+	// the GPUPools as they are now, poolsUnread that they could not be read.
+	inv         *InventoryView
+	pools       []v1alpha1.GPUPool
+	poolsUnread bool
 }
 
 // fleetNote is a note on the figures: of a pool, or of every pool ("").
@@ -337,7 +369,7 @@ func (f *fleet) notesOf(pool string) []string {
 
 // readFleet is the fleet of inv, with the nodes outside OpenGPUaaS.
 func (s *Server) readFleet(ctx context.Context, inv *InventoryView) *fleet {
-	f := &fleet{at: inv.GeneratedAt, titles: poolTitles(inv.catalog),
+	f := &fleet{at: inv.GeneratedAt, inv: inv, titles: poolTitles(inv.catalog),
 		off: notMeasured(&namespaceReads{reservations: map[string][]v1alpha1.GPUReservation{"": inv.reservations}}, s.now())}
 	if !inv.poolsKnown {
 		f.note("", "The settings of the pools cannot be read now: maintenance and cards kept for whole-card use are not in these figures.")
@@ -373,11 +405,14 @@ func (s *Server) readFleet(ctx context.Context, inv *InventoryView) *fleet {
 		f.note("", "In the whole cluster, "+plural(n, "reservation")+" "+map[bool]string{true: "holds", false: "hold"}[n == 1]+
 			" a GPU the driver no longer publishes: it is not in these figures.")
 	}
-	outside, note := s.outsideNodes(ctx, inv)
-	f.outside = outside
-	if note != "" {
-		f.note("", note)
+	var objs v1alpha1.GPUPoolList
+	if err := s.kube.List(ctx, &objs); err != nil {
+		s.log.Error("listing the GPUPools failed; where the nodes outside OpenGPUaaS stand is not shown", "error", err)
+		f.poolsUnread = true
+		f.note("", "Where the nodes outside OpenGPUaaS stand cannot be read now.")
 	}
+	f.pools = objs.Items
+	f.outside = s.outsideNodes(ctx, inv, f.pools)
 	return f
 }
 
@@ -433,20 +468,14 @@ func (x holderIndex) of(pool, card string, d *inventory.Device) *v1alpha1.GPURes
 }
 
 // outsideNodes are the GPU nodes outside OpenGPUaaS, those leaving it and
-// those coming back, with what the driver or the node's labels say they have;
-// note says that where they stand is not known. Without such a node, one list
-// of the GPUPools and nothing else is read.
-func (s *Server) outsideNodes(ctx context.Context, inv *InventoryView) (out []outsideNode, note string) {
-	var objs v1alpha1.GPUPoolList
-	if err := s.kube.List(ctx, &objs); err != nil {
-		s.log.Error("listing the GPUPools failed; where the nodes outside OpenGPUaaS stand is not shown", "error", err)
-		note = "Where the nodes outside OpenGPUaaS stand cannot be read now."
-	}
-	published := slices.ContainsFunc(objs.Items, func(p v1alpha1.GPUPool) bool {
+// those coming back, with what the driver or the node's labels say they have.
+// Without such a node nothing is read.
+func (s *Server) outsideNodes(ctx context.Context, inv *InventoryView, pools []v1alpha1.GPUPool) (out []outsideNode) {
+	published := slices.ContainsFunc(pools, func(p v1alpha1.GPUPool) bool {
 		return slices.Contains(s.cfg.Pools, p.Name) && len(p.Status.UnmanagedNodes) > 0
 	})
 	if len(inv.outside) == 0 && !published {
-		return nil, note
+		return nil
 	}
 	labels := s.nodeLabels(ctx)
 	seen := map[string]string{} // node: the model of its cards the driver still publishes
@@ -460,7 +489,7 @@ func (s *Server) outsideNodes(ctx context.Context, inv *InventoryView) (out []ou
 			}
 		}
 	}
-	for _, r := range gpuNodes(inv, objs.Items, s.cfg.Pools, inv.reservations, s.now(), s.gpuStackSetting(ctx)) {
+	for _, r := range gpuNodes(inv, pools, s.cfg.Pools, inv.reservations, s.now(), s.gpuStackSetting(ctx)) {
 		if r.Phase == "" {
 			continue
 		}
@@ -479,7 +508,7 @@ func (s *Server) outsideNodes(ctx context.Context, inv *InventoryView) (out []ou
 		slices.Sort(n.Left)
 		out = append(out, n)
 	}
-	return out, note
+	return out
 }
 
 // nodeLabels are the labels of the nodes that carry opengpuaas.io/managed, by
@@ -502,9 +531,13 @@ func (s *Server) nodeLabels(ctx context.Context) map[string]map[string]string {
 // observeFilter are the filters of the Observe pages; "" is no filter.
 type observeFilter struct{ Node, Model, Pool, Team string }
 
-// readObserveFilter reads the filters of q. A value no node, model, listed
-// pool or team can have is ignored, and problem says so without repeating it.
-func (s *Server) readObserveFilter(q url.Values) (f observeFilter, problem string) {
+// readObserveFilter reads the filters of q. A value no node, model, pool
+// (listed, or one of objs) or team can have is ignored, and problem says so
+// without repeating it.
+func (s *Server) readObserveFilter(q url.Values, objs []v1alpha1.GPUPool) (f observeFilter, problem string) {
+	poolOK := func(v string) bool {
+		return slices.Contains(s.cfg.Pools, v) || slices.ContainsFunc(objs, func(p v1alpha1.GPUPool) bool { return p.Name == v })
+	}
 	modelOK := func(v string) bool {
 		return utf8.ValidString(v) && utf8.RuneCountInString(v) <= maxModelChars && !strings.ContainsFunc(v, invisibleRune)
 	}
@@ -515,7 +548,7 @@ func (s *Server) readObserveFilter(q url.Values) (f observeFilter, problem strin
 	}{
 		{queryNode, &f.Node, func(v string) bool { return len(validation.IsDNS1123Subdomain(v)) == 0 }},
 		{queryModel, &f.Model, modelOK},
-		{queryPool, &f.Pool, func(v string) bool { return slices.Contains(s.cfg.Pools, v) }},
+		{queryPool, &f.Pool, poolOK},
 		{queryTeam, &f.Team, func(v string) bool { return len(validation.IsValidLabelValue(v)) == 0 }},
 	} {
 		switch v := q.Get(x.name); {
@@ -573,6 +606,25 @@ type observeForm struct {
 	Problem              string
 }
 
+// offer adds more to what can be chosen, each once and in order.
+func (f *observeForm) offer(more problemPlaces) {
+	f.Nodes, f.Teams = filterOptions(append(f.Nodes, more.Nodes...), f.Node), filterOptions(append(f.Teams, more.Teams...), f.Team)
+	for _, model := range more.Models {
+		if !slices.ContainsFunc(f.Models, func(m string) bool { return sameModel(m, model) }) {
+			f.Models = append(f.Models, model)
+		}
+	}
+	f.Models = filterOptions(f.Models, f.Model)
+	for name, title := range more.Pools {
+		if i := slices.IndexFunc(f.Pools, func(o billingOption) bool { return o.Value == name }); i < 0 {
+			f.Pools = append(f.Pools, billingOption{Value: name, Text: title})
+		} else if f.Pools[i].Text == untitledPool {
+			f.Pools[i].Text = title // the pool's object may know better
+		}
+	}
+	slices.SortFunc(f.Pools, func(a, b billingOption) int { return cmp.Compare(a.Value, b.Value) })
+}
+
 // Chosen tells that a filter is set.
 func (f *observeForm) Chosen() bool { return f.observeFilter != observeFilter{} }
 
@@ -593,15 +645,38 @@ type observePage struct {
 	Matching, From, To int
 	Rows               []cardRow
 	Previous, Next     string
+	// File is the address of these rows as a file.
+	File string
 	// Card is the card of its own page.
 	Card *cardDetail
+	// Problems is the list of the Problems page.
+	Problems *problemsPage
 }
 
-// CardsLink is the Cards page with the filters of this one.
-func (p *observePage) CardsLink() string { return p.Form.address(routeObserveCards, 1) }
+// ModelsFile, OutsideFile and ProblemsFile are the addresses of those tables
+// as files, with the filters of this page.
+func (p *observePage) ModelsFile() string   { return p.Form.address(routeObserveModelsCSV, 1) }
+func (p *observePage) OutsideFile() string  { return p.Form.address(routeObserveOutsideCSV, 1) }
+func (p *observePage) ProblemsFile() string { return p.Form.address(routeObserveProblemsCSV, 1) }
 
-// OverviewLink is the Overview with the filters of this page.
-func (p *observePage) OverviewLink() string { return p.Form.address(routeObserve, 1) }
+// observeTab is a page of Observe in the row of links under the title.
+type observeTab struct {
+	Text, Href string
+	Current    bool
+}
+
+// Tabs are the pages of Observe, with the filters of this one. A card's page
+// is none of them.
+func (p *observePage) Tabs() []observeTab {
+	tabs := []observeTab{{Text: "Overview", Href: routeObserve}, {Text: "Cards", Href: routeObserveCards}, {Text: "Problems", Href: routeObserveProblems},
+		{Text: "Over time", Href: routeObserveTime}}
+	for i := range tabs {
+		t := &tabs[i]
+		t.Current = t.Href == p.Form.Action && p.Card == nil
+		t.Href = p.Form.address(t.Href, 1)
+	}
+	return tabs
+}
 
 // observed reads the fleet and the filters of the request for the page at
 // action, and returns the cards chosen; false when it answered the request.
@@ -612,7 +687,7 @@ func (s *Server) observed(w http.ResponseWriter, r *http.Request, action string)
 	}
 	f := s.readFleet(r.Context(), inv)
 	p := &observePage{Read: agoText(s.now(), f.at), Drawn: s.now(), Form: observeForm{Action: action}}
-	p.Form.observeFilter, p.Form.Problem = s.readObserveFilter(r.URL.Query())
+	p.Form.observeFilter, p.Form.Problem = s.readObserveFilter(r.URL.Query(), f.pools)
 	p.Notes = f.notesOf(p.Form.Pool)
 	titles := map[string]string{}
 	for i := range f.cards {
@@ -635,14 +710,13 @@ func (s *Server) observed(w http.ResponseWriter, r *http.Request, action string)
 			p.Outside = append(p.Outside, *n)
 		}
 	}
-	p.Form.Nodes, p.Form.Models = filterOptions(p.Form.Nodes, p.Form.Node), filterOptions(p.Form.Models, p.Form.Model)
-	p.Form.Teams = filterOptions(p.Form.Teams, p.Form.Team)
 	if p.Form.Pool != "" && titles[p.Form.Pool] == "" { // a pool that shows no card
-		titles[p.Form.Pool] = readableName(poolTitle(inv.catalog, p.Form.Pool))
+		titles[p.Form.Pool] = untitledPool // never its class
+		if cp, ok := inv.catalog.Pool(p.Form.Pool); ok {
+			titles[p.Form.Pool] = readableName(cp.Title)
+		}
 	}
-	for _, name := range slices.Sorted(maps.Keys(titles)) {
-		p.Form.Pools = append(p.Form.Pools, billingOption{Value: name, Text: titles[name]})
-	}
+	p.Form.offer(problemPlaces{Pools: titles})
 	var chosen []fleetCard
 	for i := range f.cards {
 		if p.Form.has(&f.cards[i]) {

@@ -341,6 +341,7 @@ code, .snippet { font-family: var(--gp-font-mono); font-size: var(--gp-fs-label)
 .nav-icon-reservations { --gp-icon: "\f03a"; }   /* list */
 .nav-icon-teams { --gp-icon: "\f0c0"; }          /* users */
 .nav-icon-pools { --gp-icon: "\f233"; }          /* server */
+.nav-icon-observe { --gp-icon: "\f21e"; }        /* heartbeat */
 .nav-icon-settings { --gp-icon: "\f013"; }       /* cog */
 .nav-icon-bell { --gp-icon: "\f0f3"; }           /* bell: the masthead's count of requests waiting */
 .nav-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
