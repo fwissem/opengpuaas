@@ -27,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -1625,6 +1626,58 @@ func TestExpiredWithoutDeviceNamesNoPods(t *testing.T) {
 	if want := timesMarked("It is deleted on " + deleteAfter.UTC().Format("2006-01-02 15:04 UTC") + " unless an administrator adds days."); !strings.Contains(section, want) ||
 		strings.Contains(section, "unless you add days") {
 		t.Errorf("a read-only expired reservation, want %q:\n%s", want, textOf(section))
+	}
+}
+
+// TestEndedReservationPromisesOnlyWhatIsAccepted (review P266-1): an ended
+// reservation says that an administrator can add days only when his renewal
+// would be accepted. The same limits bind him: a namespace moved to another
+// team, a pool switched off, a team over its limit, the maximum duration.
+func TestEndedReservationPromisesOnlyWhatIsAccepted(t *testing.T) {
+	t.Parallel()
+	condition := func(kind, reason string) func(*v1alpha1.GPUReservation) {
+		return func(g *v1alpha1.GPUReservation) {
+			g.Status.Conditions = append(g.Status.Conditions, metav1.Condition{Type: kind, Status: metav1.ConditionFalse, Reason: reason})
+		}
+	}
+	for _, tt := range []struct {
+		name, ns string
+		change   func(*v1alpha1.GPUReservation)
+		promise  bool
+	}{
+		{"read only for the user", "team-c", func(*v1alpha1.GPUReservation) {}, true},
+		{"moved to another team", "team-b", condition(v1alpha1.ConditionTeamAccess, v1alpha1.ReasonTeamChanged), false},
+		{"pool switched off", "team-b", condition(v1alpha1.ConditionPoolAccess, v1alpha1.ReasonSwitchedOff), false},
+		{"team over its limit", "team-b", condition(v1alpha1.ConditionWithinQuota, v1alpha1.ReasonOverQuota), false},
+		{"pool switched off, read only", "team-c", condition(v1alpha1.ConditionPoolAccess, v1alpha1.ReasonSwitchedOff), false},
+		{"at the maximum", "team-b", func(g *v1alpha1.GPUReservation) {
+			g.CreationTimestamp = metav1.NewTime(g.Status.ExpiresAt.Add(-30 * day))
+			g.Spec.Duration.Duration = 30 * day
+		}, false},
+	} {
+		for _, device := range []string{"card-0-part-1", ""} { // two sentences: with a GPU held, and without
+			t.Run(tt.name+", device "+strconv.Quote(device), func(t *testing.T) {
+				t.Parallel()
+				s := newTestServer(t)
+				now := s.clk.Now()
+				ga := reservedAssignment(tt.ns, "ended", now.Add(-time.Hour), now.Add(-time.Minute))
+				ga.Status.Phase, ga.Status.Device, ga.Status.Consumers = v1alpha1.PhaseExpired, device, nil
+				ga.Status.DeleteAfter = ptr.To(metav1.NewTime(now.Add(71 * time.Hour)))
+				tt.change(ga)
+				s.kube.put(ga)
+				block := assignmentOf(t, namespacesBody(t, s), tt.ns, "ended")
+				text := textOf(block)
+				if !strings.Contains(text, "Your reservation has ended.") || strings.Contains(text, "unless you add days") || strings.Contains(text, "Add days to extend") {
+					t.Fatalf("not the case meant:\n%s", text)
+				}
+				if got := strings.Contains(text, "an administrator adds days") || strings.Contains(text, "An administrator can add days"); got != tt.promise {
+					t.Errorf("promises days from an administrator: %v, want %v:\n%s", got, tt.promise, text)
+				}
+				if strings.Contains(block, "</time> .") || strings.Contains(block, "ends .") {
+					t.Errorf("a space before a full stop:\n%s", text)
+				}
+			})
+		}
 	}
 }
 

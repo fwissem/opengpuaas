@@ -224,7 +224,11 @@ type AssignmentView struct {
 	// CanExtend offers Extend: ExtendMin to ExtendMax whole days, proposing
 	// ExtendDefault, with two chips: ExtendBound ("Up to 4 more days") and
 	// ExtendTotal ("30 days maximum in total").
-	CanExtend                           bool   `json:"-"`
+	CanExtend bool `json:"-"`
+	// AdminCanExtend tells that days can still be added, by the user or, when
+	// he may only read the reservation, by an administrator: the same limits
+	// bind both.
+	AdminCanExtend                      bool   `json:"-"`
 	ExtendMin, ExtendMax, ExtendDefault int    `json:"-"`
 	ExtendBound, ExtendTotal            string `json:"-"`
 	// CanLifetime offers Request Lifetime on a Timed reservation, for the
@@ -712,7 +716,8 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, timed
 	// A refused assignment is never admitted, so a renewal changes nothing;
 	// an expired one may be renewed (the flag is cleared). The duration holds
 	// below come after: the Admin view's Renew may still shorten (decision 20).
-	v.CanRenew = writable && !v.Deleting && st.Phase != v1alpha1.PhaseFailed && renewableByTeam(a) && len(v.Holds) == 0
+	renewable := !v.Deleting && st.Phase != v1alpha1.PhaseFailed && renewableByTeam(a) && len(v.Holds) == 0
+	v.CanRenew = writable && renewable
 	durationHeld := durationNotAllowedText(a, timed)
 	if durationHeld != "" {
 		v.Holds = append(v.Holds, durationHeld)
@@ -755,12 +760,14 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, timed
 	// maximum; none for an active Lifetime, which never expires. An expired
 	// one needs the days that bring its end past now (ExtendMin) and proposes
 	// those plus the level's default; none when the maximum cannot.
-	if v.CanRenew && durationHeld == "" && !v.Lifetime && timed.Maximum > 0 && current > 0 {
+	if renewable && durationHeld == "" && !v.Lifetime && timed.Maximum > 0 && current > 0 {
 		v.ExtendMax = int((timed.Maximum - current) / day)
 		// The days still addable, in days (decision 42).
 		v.ExtendBound = fmt.Sprintf("Up to %d more %s", v.ExtendMax, dayWord(v.ExtendMax))
 		v.ExtendTotal = daysText(timed.Maximum) + " maximum in total"
-		v.ExtendAtMax = extendAtMax(current, timed.Maximum)
+		if writable {
+			v.ExtendAtMax = extendAtMax(current, timed.Maximum)
+		}
 		// The card's maintenance date, when it comes first: the controller
 		// ends any renewal there.
 		if inMaintenance {
@@ -774,7 +781,8 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, timed
 		if need > 0 {
 			v.ExtendDefault = min(need+max(int(timed.Default/day), 1), v.ExtendMax)
 		}
-		v.CanExtend = v.ExtendMin <= v.ExtendMax
+		v.AdminCanExtend = v.ExtendMin <= v.ExtendMax
+		v.CanExtend = writable && v.AdminCanExtend
 	}
 	// Request Lifetime: a Timed reservation at a configured level, whose
 	// slice the driver still publishes (O8).
@@ -1045,7 +1053,9 @@ func statusText(v *AssignmentView, releasing bool) string {
 	case v.Reason == v1alpha1.ReasonNoCapacity:
 		// Only the size asked for is taken, and the pool may have free
 		// slices of other sizes: never "the pool is full".
-		s := "No slice is free. Your reservation is waiting."
+		// Nor "in use": a free slice can be on a card in maintenance or
+		// unhealthy, be held back for whole cards, or fit shorter dates.
+		s := "No slice is free for your dates. Your reservation is waiting."
 		switch {
 		case strings.HasPrefix(v.Message, fmt.Sprintf(pools.NoDeviceNowMessage, v.Pool)):
 			// Its GPU node down or its cards re-cut (decision 57): other
@@ -1061,13 +1071,17 @@ func statusText(v *AssignmentView, releasing bool) string {
 			}
 			s += "."
 		case v.Cards == 1:
-			s = "No whole card is free. Your reservation is waiting."
+			s = "No whole card is free for your dates. Your reservation is waiting."
 		case v.Cards > 1:
-			s = fmt.Sprintf("No node has %d whole cards free. Your reservation is waiting.", v.Cards)
+			s = fmt.Sprintf("No node has %d whole cards free for your dates. Your reservation is waiting.", v.Cards)
 		case v.Memory != "":
-			s = "All " + gbOf(v.Memory) + " slices are in use. Your reservation is waiting."
+			s = "No " + gbOf(v.Memory) + " slice is free for your dates. Your reservation is waiting."
 		}
 		return s
+	case v.Reason == v1alpha1.ReasonNoDevicePublished:
+		// Its GPU nodes are down or outside OpenGPUaaS: the controller names
+		// the class or a node label, for administrators.
+		return "No GPU of pool " + v.PoolTitle + " is available now. Your reservation is waiting."
 	case v.Reason == v1alpha1.ReasonPoolNotOpen && v.Message != "":
 		// The controller's words name the pool, the levels and the label;
 		// a shape the portal does not know stays as it is.
@@ -1127,7 +1141,7 @@ func (v *AssignmentView) setDurationFrom(from string) {
 // has it (F9 wording Q3); "" for any other reservation, or while the setting
 // is not known.
 func (v *AssignmentView) WaitingTime() string {
-	if v.Reason != v1alpha1.ReasonNoCapacity || v.Freeing || v.Deleting {
+	if v.Reason != v1alpha1.ReasonNoCapacity && v.Reason != v1alpha1.ReasonNoDevicePublished || v.Freeing || v.Deleting {
 		return ""
 	}
 	if v.everHeld {
