@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -90,6 +92,9 @@ func (r *Reconciler) uninstall(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (ct
 		var out []*unstructured.Unstructured
 		for _, kind := range kinds {
 			for _, p := range InstallOrder {
+				if p == PartOpenShiftAI { // judged one by one (option, below)
+					continue
+				}
 				for _, u := range rendered[p] {
 					if u.GetKind() == kind {
 						out = append(out, u)
@@ -144,21 +149,23 @@ func (r *Reconciler) uninstall(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (ct
 			notReady(cr, ReasonBillingRecordsExist, msg)
 			return ctrl.Result{RequeueAfter: waitAssignment}, nil
 		}
-		left, err := r.foreignWebhook(ctx, ns)
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-		if left != "" {
-			setCondition(cr, ConditionDeleting, false, ReasonWebhookLeft, left+webhookWaits)
-			notReady(cr, ReasonWebhookLeft, left+webhookWaits)
-			return ctrl.Result{RequeueAfter: waitAssignment}, nil
-		}
-	} else if left, err := r.foreignWebhook(ctx, ns); err != nil {
-		// The namespace is gone or going: nothing is left to keep for a
-		// foreign webhook, so it is named and not waited for.
-		log.Error(err, "cannot tell whether a webhook configuration of somebody else still calls the namespace", "namespace", ns)
-	} else if left != "" {
-		log.Info("the namespace of its service is gone, or going: "+left, "namespace", ns)
+	}
+	// The objects of the OpenShift AI option, judged before anything goes, on
+	// every pass. Held, they hold the uninstall while there is something to
+	// keep; with the namespace gone or going there is not: they are named,
+	// not waited for, and stay.
+	option, err := r.judgeOption(ctx, rendered[PartOpenShiftAI], ns)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if len(option.hold) > 0 && !nsGone && current.DeletionTimestamp.IsZero() {
+		msg := strings.Join(option.hold, "; ") + objectsLeft
+		setCondition(cr, ConditionDeleting, false, ReasonObjectsLeft, msg)
+		notReady(cr, ReasonObjectsLeft, msg)
+		return ctrl.Result{RequeueAfter: waitAssignment}, nil
+	}
+	for _, why := range slices.Concat(option.hold, option.leave) {
+		log.Info("left in place by the uninstall: "+why, "namespace", ns)
 	}
 
 	// 1. The webhook configuration, then the policy bindings and the
@@ -167,6 +174,7 @@ func (r *Reconciler) uninstall(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (ct
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	bindings = slices.Concat(option.of(UninstallSteps[0]...), bindings, option.of(UninstallSteps[1]...))
 	if len(bindings) > 0 {
 		setCondition(cr, ConditionDeleting, false, ReasonRemovingBindings, "removing the webhook configuration, the policy bindings and the ClusterRoleBindings")
 		if err := r.deleteLive(ctx, bindings); err != nil {
@@ -198,11 +206,11 @@ func (r *Reconciler) uninstall(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (ct
 
 	// 3. The remaining cluster-scoped objects.
 	setCondition(cr, ConditionDeleting, false, ReasonRemovingCluster, "removing the policies, the OAuthClient and the ClusterRoles")
-	rest, err := r.liveManaged(ctx, append(objectsOf(UninstallSteps[3]...), typeCheckCopies(rendered[PartOpenShiftAI])...))
+	rest, err := r.liveManaged(ctx, objectsOf(UninstallSteps[3]...))
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := r.deleteLive(ctx, rest); err != nil {
+	if err := r.deleteLive(ctx, append(rest, option.of(UninstallSteps[3]...)...)); err != nil {
 		return ctrl.Result{}, err
 	}
 	log.Info("application removed", "namespace", ns)

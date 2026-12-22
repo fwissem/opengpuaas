@@ -164,6 +164,21 @@ func TestScriptsRemoveOnlyOurs(t *testing.T) {
 	stops("a binding for a group too", "ClusterRoleBinding/opengpuaas-openshift-ai (opengpuaas (Group))")
 	grant.Subjects[1] = rbacv1.Subject{Kind: "ServiceAccount", Name: "second", Namespace: "opengpuaas"}
 	update(grant)
+	// A binding that binds another policy than its own, and one of ours whose
+	// labels somebody took off: our policy would go from under it.
+	binding := &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}
+	if err := kube.Get(ctx, client.ObjectKey{Name: "openshift-ai-workbenches"}, binding); err != nil {
+		t.Fatal(err)
+	}
+	labels := binding.Labels
+	binding.Spec.PolicyName = "somebody-elses"
+	update(binding)
+	stops("a binding of another policy", "ValidatingAdmissionPolicyBinding/openshift-ai-workbenches ((another-policy))")
+	binding.Spec.PolicyName, binding.Labels = binding.Name, nil
+	update(binding)
+	stops("a binding without our labels", "ValidatingAdmissionPolicyBinding/openshift-ai-workbenches binds the role, or the policy")
+	binding.Labels = labels
+	update(binding)
 
 	out := remove("opengpuaas")
 	if got := left(); len(got) != 1 || got[0] != "Service/opengpuaas-openshift-ai" {

@@ -66,9 +66,11 @@ oa_docs() {
 # for the two cluster-scoped kinds that say which install they serve: the
 # namespace of each webhook's service, or of each subject. A target that names
 # no namespace is there too, in brackets, which no namespace can have: (url),
-# without the address, (no-namespace), or the kind of a subject, (Group).
+# without the address, (no-namespace), or the kind of a subject, (Group). So is
+# what a binding binds when it has not the binding's own name, as in all that
+# we ship: (another-role), (another-policy).
 # shellcheck disable=SC2016 # a Go template, no shell variable
-oa_template='{{range .items}}{{.kind}}/{{.metadata.name}}|{{with .metadata.labels}}{{index . "app.kubernetes.io/part-of"}}|{{index . "app.kubernetes.io/component"}}|{{index . "app.kubernetes.io/managed-by"}}{{else}}||{{end}}|{{range .webhooks}}{{with .clientConfig.service}}{{if .namespace}}{{.namespace}}{{else}}(no-namespace){{end}}{{else}}(url){{end}} {{end}}{{range .subjects}}{{if .namespace}}{{.namespace}}{{else}}({{.kind}}){{end}} {{end}}{{"\n"}}{{end}}'
+oa_template='{{range .items}}{{.kind}}/{{.metadata.name}}|{{with .metadata.labels}}{{index . "app.kubernetes.io/part-of"}}|{{index . "app.kubernetes.io/component"}}|{{index . "app.kubernetes.io/managed-by"}}{{else}}||{{end}}|{{range .webhooks}}{{with .clientConfig.service}}{{if .namespace}}{{.namespace}}{{else}}(no-namespace){{end}}{{else}}(url){{end}} {{end}}{{range .subjects}}{{if .namespace}}{{.namespace}}{{else}}({{.kind}}){{end}} {{end}}{{if .roleRef}}{{if ne .roleRef.name .metadata.name}}(another-role) {{end}}{{end}}{{if eq .kind "ValidatingAdmissionPolicyBinding"}}{{if ne .spec.policyName .metadata.name}}(another-policy) {{end}}{{end}}{{"\n"}}{{end}}'
 
 # oa_look NAMESPACE: the live objects with the option's names into oa_live,
 # as oa_template prints them, each target once: an object with two webhooks,
@@ -97,68 +99,108 @@ $oa_found"
      print $1 "|" $2 "|" $3 "|" $4 "|" t}')"
 }
 
-# oa_taken NAMESPACE: after oa_look, the objects that an install of the
-# option in this namespace would take over: somebody else's, the operator's,
-# another namespace's. Nothing when the names are free or this install's own.
-oa_taken() {
+# oa_judge NAMESPACE: after oa_look, whose each object is, for an install in
+# this namespace, as "verdict|Kind/name|targets": the one place that decides
+# (the operator's is judge, internal/operator). The labels say who made it,
+# the targets who depends on it.
+#   ours      both labels, and nothing but this namespace, or no target
+#   foreign   not the labels, and it needs nothing of ours
+#   operator  the operator's
+#   other     the labels, for another namespace: another install's
+#   mixed     this namespace and something else, in one object or, with
+#             another install's, in several
+#   unclear   a target without a namespace, or a binding with our labels that
+#             binds what is not ours
+#   here      not the labels, but it serves this namespace
+#   bound     not the labels, but it binds a role or a policy that is ours
+oa_judge() {
   printf '%s\n' "$oa_live" | awk -F'|' -v ns="$1" '
     $1 == "" {next}
-    {n = split($5, s, " "); elsewhere = 0; for (i = 1; i <= n; i++) if (s[i] != ns) elsewhere = 1}
-    $4 =="opengpuaas-operator" {print $1 " (the operator installed it: OpenGPUaaS, spec.openshiftAI.enabled)"; next}
-    $2 != "opengpuaas" || $3 != "openshift-ai" {print $1 " (without the labels of the option)"; next}
-    elsewhere {print $1 " (it serves " $5 ")"}' | tr '\n' ';' | sed 's/;$//; s/;/; /g'
+    {
+      n = split($5, s, " "); here = 0; other = 0; unclear = 0; rebound = 0
+      for (i = 1; i <= n; i++) {
+        if (s[i] == ns) here = 1
+        else if (s[i] ~ /^\(another-/) rebound = 1
+        else if (s[i] ~ /^\(/) unclear = 1
+        else other = 1
+      }
+      ours = $2 == "opengpuaas" && $3 == "openshift-ai"
+      if (here && (other || unclear)) v = "mixed"
+      else if (unclear || (ours && rebound)) v = "unclear"
+      else if (ours && other) v = "other"
+      else if ($4 == "opengpuaas-operator") v = "operator"
+      else if (ours) v = "ours"
+      else if (here) v = "here"
+      else v = "foreign"
+      name[++rows] = $1; targets[rows] = $5; verdict[rows] = v; serves[rows] = here
+      if (here) anyhere = 1
+      if (v == "other") anyother = 1
+      if (v == "ours") mine[$1] = 1
+      binds[rows] = ""
+      if (!rebound && sub(/^ClusterRoleBinding\//, "ClusterRole/", $1)) binds[rows] = $1
+      if (!rebound && sub(/^ValidatingAdmissionPolicyBinding\//, "ValidatingAdmissionPolicy/", $1)) binds[rows] = $1
+    }
+    END {
+      for (i = 1; i <= rows; i++) {
+        if (anyhere && anyother && (serves[i] || verdict[i] == "other")) verdict[i] = "mixed"
+        if (verdict[i] == "foreign" && binds[i] in mine) verdict[i] = "bound"
+        print verdict[i] "|" name[i] "|" targets[i]
+      }
+    }'
 }
 
-# oa_find NAMESPACE: what oa_remove may delete, into oa_ours: only what is
-# there, carries the product's labels, is not the operator's, and serves this
-# namespace; the rest is named and left in place, so a cluster that never had
-# the option loses nothing. It fails when an object that serves this namespace
-# is not ours to delete, and, whatever the labels, when the objects serve this
-# namespace and another one, together or one by one: to delete them would break
-# the other, to leave them would break with this one. It also fails when a
-# target names no namespace, a URL for one: that may be this install's helper,
-# and nobody can tell. install.sh asks before its first write.
+# oa_taken NAMESPACE: after oa_look, the objects that an install of the
+# option in this namespace would take over: all that are not its own
+# (oa_judge). Nothing when the names are free or this install's own.
+oa_taken() {
+  oa_judge "$1" | awk -F'|' '
+    $1 == "ours" {next}
+    $1 == "operator" {print $2 " (the operator installed it: OpenGPUaaS, spec.openshiftAI.enabled)"; next}
+    $1 == "foreign" || $1 == "here" || $1 == "bound" {print $2 " (without the labels of the option)"; next}
+    {print $2 " (it serves " $3 ")"}' | tr '\n' ';' | sed 's/;$//; s/;/; /g'
+}
+
+# oa_find NAMESPACE: what oa_remove may delete, into oa_ours: this install's
+# own (oa_judge). Somebody else's, and another install's, are named and left
+# in place, so a cluster that never had the option loses nothing. It fails,
+# and nothing is removed, when somebody else depends on what would go, when an
+# object that would stay depends on it, or when neither can be told.
+# install.sh asks before its first write.
 oa_find() {
   oa_ns="$1" oa_ours=""
   oa_look "$oa_ns" || return 1
   [ -n "$oa_live" ] || { echo "The OpenShift AI option is not installed."; return 0; }
-  oa_mixed="$(printf '%s\n' "$oa_live" | awk -F'|' -v ns="$oa_ns" '
-    {n = split($5, s, " "); h = 0; e = 0; for (i = 1; i <= n; i++) if (s[i] == ns) h = 1; else e = 1}
-    h {here = 1}
-    e && (h || $2 == "opengpuaas") {elsewhere = 1}
-    h || e {list = list (list == "" ? "" : ", ") $1 " (" $5 ")"}
-    END {if (here && elsewhere) print list}')"
+  oa_verdicts="$(oa_judge "$oa_ns")"
+  # The objects of one verdict, with their targets.
+  oa_said() { printf '%s\n' "$oa_verdicts" | awk -F'|' -v v="$1" '$1 == v {list = list (list == "" ? "" : ", ") $2 " (" $3 ")"} END {print list}'; }
+  oa_mixed="$(oa_said mixed)"
   if [ -n "$oa_mixed" ]; then
     echo "ERROR: objects of the OpenShift AI option serve the namespace $oa_ns and something else: $oa_mixed. Check who made them, then delete, or correct, what is not of this install; nothing of the OpenShift AI option was removed" >&2
     return 1
   fi
-  oa_unclear="$(printf '%s\n' "$oa_live" | awk -F'|' '$5 ~ /\(/ {list = list (list == "" ? "" : ", ") $1 " " $5} END {print list}')"
+  oa_unclear="$(oa_said unclear)"
   if [ -n "$oa_unclear" ]; then
     echo "ERROR: it cannot be told whose these objects with names of the OpenShift AI option are, and whether they call or serve the namespace $oa_ns: $oa_unclear. Check who made them, then delete, or correct, them; nothing of the OpenShift AI option was removed" >&2
     return 1
   fi
-  # From here on an object serves this namespace alone, others, or none.
-  oa_other="$(printf '%s\n' "$oa_live" | awk -F'|' -v ns="$oa_ns" '$2 == "opengpuaas" && $5 != "" && $5 != ns {split($5, s, " "); print s[1]; exit}')"
+  oa_other="$(printf '%s\n' "$oa_verdicts" | awk -F'|' '$1 == "other" {split($3, s, " "); print s[1]; exit}')"
   if [ -n "$oa_other" ]; then
     echo "WARNING: the OpenShift AI option on this cluster serves the namespace $oa_other, not $oa_ns: left in place" >&2
     return 0
   fi
   oa_stop=0
-  while IFS='|' read -r oa_o oa_part oa_component oa_manager oa_serves; do
-    printf '%s\n' "$oa_objects" | grep -qxF "$oa_o" || continue
-    if [ "$oa_manager" = opengpuaas-operator ]; then
-      echo "ERROR: $oa_o was installed by the operator: turn the option off there (OpenGPUaaS, spec.openshiftAI.enabled)" >&2
-      oa_stop=1
-    elif [ "$oa_part" = opengpuaas ] && [ "$oa_component" = openshift-ai ]; then
-      oa_ours="$oa_ours $oa_o"
-    elif [ "$oa_serves" = "$oa_ns" ]; then
-      echo "ERROR: $oa_o serves the namespace $oa_ns, without the product's labels: check who made it, then delete it or label it app.kubernetes.io/part-of=opengpuaas and app.kubernetes.io/component=openshift-ai" >&2
-      oa_stop=1
-    else
-      echo "WARNING: $oa_o has a name of the OpenShift AI option but not its labels: somebody else's, left in place" >&2
-    fi
+  oa_relabel="check who made it, then delete it or label it app.kubernetes.io/part-of=opengpuaas and app.kubernetes.io/component=openshift-ai"
+  while IFS='|' read -r oa_verdict oa_o _; do
+    case "$oa_verdict" in
+      ours) oa_ours="$oa_ours $oa_o" ;;
+      foreign) echo "WARNING: $oa_o has a name of the OpenShift AI option but not its labels: somebody else's, left in place" >&2 ;;
+      operator) echo "ERROR: $oa_o was installed by the operator: turn the option off there (OpenGPUaaS, spec.openshiftAI.enabled)" >&2; oa_stop=1 ;;
+      here) echo "ERROR: $oa_o serves the namespace $oa_ns, without the product's labels: $oa_relabel" >&2; oa_stop=1 ;;
+      bound) echo "ERROR: $oa_o binds the role, or the policy, of its name, which goes with the OpenShift AI option, without the product's labels: $oa_relabel" >&2; oa_stop=1 ;;
+      *) echo "ERROR: $oa_o: it cannot be told whose it is" >&2; oa_stop=1 ;;
+    esac
   done <<EOO
-$oa_live
+$oa_verdicts
 EOO
   # Left in place, these would go on calling, or granting rights to, what
   # oa_remove deletes.

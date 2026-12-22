@@ -1,7 +1,6 @@
 package operator
 
 import (
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -40,9 +39,9 @@ const (
 const (
 	ReasonOpenShiftAINotFound = "OpenShiftAINotFound"
 	ReasonOpenShiftAITooOld   = "OpenShiftAITooOld"
-	// ReasonWebhookLeft, of the Deleting condition too: somebody else's
-	// webhook configuration calls the helper, which stays until it is gone.
-	ReasonWebhookLeft = "WebhookLeft"
+	// ReasonObjectsLeft, of the Deleting condition too: the option is not
+	// removed while one of its objects is not ours alone (judge).
+	ReasonObjectsLeft = "ObjectsLeft"
 )
 
 // openShiftAIMinimum is the first OpenShift AI whose workbenches and model
@@ -269,13 +268,10 @@ func (r *Reconciler) openShiftAI(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s
 		return report(metav1.ConditionFalse, "ApplyFailed", what, err)
 	}
 	removed := func(reason, msg string) ctrl.Result {
-		if left, err := r.foreignWebhook(ctx, s.Namespace); err != nil {
-			return report(metav1.ConditionFalse, "RemoveFailed", msg+"; nothing was removed", err)
-		} else if left != "" {
-			return report(metav1.ConditionFalse, ReasonWebhookLeft, msg+"; "+left+webhookWaits, nil)
-		}
-		if err := r.removeOpenShiftAI(ctx, s); err != nil {
+		if held, err := r.removeOpenShiftAI(ctx, s); err != nil {
 			return report(metav1.ConditionFalse, "RemoveFailed", msg+"; the option's objects could not all be removed", err)
+		} else if held != "" {
+			return report(metav1.ConditionFalse, ReasonObjectsLeft, msg+"; "+held, nil)
 		}
 		return report(metav1.ConditionFalse, reason, msg+"; nothing of the option is installed", nil)
 	}
@@ -329,13 +325,10 @@ func (r *Reconciler) openShiftAI(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s
 			return res
 		}
 		fenceErr := err // the removal does not wait for the fence
-		if left, err := r.foreignWebhook(ctx, s.Namespace); err != nil {
-			return report(metav1.ConditionFalse, "RemoveFailed", "the option is off, but nothing was removed", err)
-		} else if left != "" {
-			return report(metav1.ConditionFalse, ReasonWebhookLeft, "the option is off, but "+left+webhookWaits, nil)
-		}
-		if err := r.removeOpenShiftAI(ctx, s); err != nil {
+		if held, err := r.removeOpenShiftAI(ctx, s); err != nil {
 			return report(metav1.ConditionFalse, "RemoveFailed", "the option is off, but its objects could not all be removed", err)
+		} else if held != "" {
+			return report(metav1.ConditionFalse, ReasonObjectsLeft, "the option is off, but "+held, nil)
 		}
 		if fenceErr != nil {
 			return failed("the fence of the operator's webhook right is not applied", fenceErr)
@@ -533,79 +526,6 @@ func (r *Reconciler) foreignObjects(ctx context.Context, objs []*unstructured.Un
 		}
 	}
 	return out, nil
-}
-
-// removeOpenShiftAI deletes the option's objects that carry the operator's
-// label, in the order of UninstallSteps: the webhook, the bindings, then the
-// rest, so that at no moment a policy asks for what no helper does. The
-// fence stays (WebhookRestriction); the helper's certificate Secret goes
-// with its Service, its owner.
-func (r *Reconciler) removeOpenShiftAI(ctx context.Context, s Settings) error {
-	objs, err := openShiftAIObjects(s)
-	if err != nil {
-		return err
-	}
-	objs = append(objs, typeCheckCopies(objs)...)
-	kinds := slices.Concat(UninstallSteps...)
-	place := func(u *unstructured.Unstructured) int {
-		if i := slices.Index(kinds, u.GetKind()); i >= 0 {
-			return i
-		}
-		return slices.Index(kinds, "Namespace") // the uninstall removes it with the namespace
-	}
-	slices.SortStableFunc(objs, func(a, b *unstructured.Unstructured) int { return cmp.Compare(place(a), place(b)) })
-	live, err := r.liveManaged(ctx, objs)
-	if err != nil {
-		return err
-	}
-	return r.deleteLive(ctx, live)
-}
-
-// webhookWaits ends what foreignWebhook says, where it holds a removal.
-const webhookWaits = "; until then nothing that it may call is removed"
-
-// foreignWebhook says that a webhook configuration with the option's name
-// calls a service of the namespace, by any of its webhooks, and is not the
-// operator's to delete: it lacks its label, or has a webhook that calls
-// something else, too; or that it cannot be told; "" when there is none. It
-// is asked before anything
-// is removed: with its service gone, it could fail every write it asks for.
-// Configurations of other names are not looked for, which would take a right
-// to list them all.
-func (r *Reconciler) foreignWebhook(ctx context.Context, namespace string) (string, error) {
-	u := &unstructured.Unstructured{}
-	u.SetGroupVersionKind(schema.GroupVersionKind{Group: "admissionregistration.k8s.io", Version: "v1", Kind: "MutatingWebhookConfiguration"})
-	err := r.Kube.Get(ctx, client.ObjectKey{Name: OpenShiftAIName}, u)
-	if apierrors.IsNotFound(err) {
-		return "", nil
-	}
-	if err != nil {
-		return "", fmt.Errorf("read the webhook configuration %s: %w", OpenShiftAIName, err)
-	}
-	hooks, _, _ := unstructured.NestedSlice(u.Object, "webhooks")
-	here, elsewhere, unclear := false, false, false
-	for _, h := range hooks {
-		m, _ := h.(map[string]any)
-		switch ns, _, _ := unstructured.NestedString(m, "clientConfig", "service", "namespace"); ns {
-		case namespace:
-			here = true
-		case "": // a URL, which can hold the helper's address
-			unclear = true
-		default:
-			elsewhere = true
-		}
-	}
-	switch managed := IsManaged(u.GetLabels()); {
-	case here && !managed:
-		return "the webhook configuration " + OpenShiftAIName + " calls the namespace " + namespace + " and does not carry the operator's label (" + ManagedByLabel +
-			"): check who made it, then delete it", nil
-	case unclear:
-		return "the webhook configuration " + OpenShiftAIName + " has a webhook with a URL, or a service without a namespace, so it cannot be told whether it calls the namespace " + namespace +
-			": check who made it, then delete or correct it", nil
-	case here && elsewhere:
-		return "the webhook configuration " + OpenShiftAIName + " calls the namespace " + namespace + " and also something else: check who added the other webhook, then take it out", nil
-	}
-	return "", nil
 }
 
 const dataScienceClusterGroup = "datasciencecluster.opendatahub.io"
