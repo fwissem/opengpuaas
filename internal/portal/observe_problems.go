@@ -4,14 +4,17 @@ import (
 	"cmp"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/controller"
+	"github.com/fwissem/opengpuaas/internal/inventory"
 )
 
 // The Problems list of Observe (F3): what is wrong in the fleet, where, since
@@ -39,12 +42,15 @@ type cardFigures struct {
 	// zero: none in the history. A healthy card reports no Xid: that array
 	// says nothing about missing figures.
 	LastReading time.Time
-	// Xid is the code of the last Xid and XidSince the start of its report
-	// (lastXid); 0: none reported, or no data.
-	Xid      int32
-	XidSince time.Time
-	// ECC is the number of uncorrected memory errors and ECCSince the slot of
-	// the first (eccErrors); 0: none, or not collected.
+	// Xid is the code of the last Xid, XidSince the start of its report and
+	// XidSeen the newest slot that shows it (lastXid, on the ring LastReading
+	// comes from); 0: none reported, or no data. A code that a newer reading
+	// no longer shows is over: the card was reset or its node restarted.
+	Xid               int32
+	XidSince, XidSeen time.Time
+	// ECC is the number of uncorrected memory errors of the last 24 hours and
+	// ECCSince the slot of the first (eccErrors on the fine ring); 0: none, or
+	// not collected.
 	ECC      int64
 	ECCSince time.Time
 }
@@ -55,23 +61,24 @@ func slotTime(i, n int, end time.Time, step time.Duration) time.Time {
 }
 
 // lastXid reads the Xid codes of a history's series (v1alpha1.UsageSeries,
-// end and step its own): the code of the newest reading and when its report
-// began. The monitoring keeps showing the last code, so the same code in
-// consecutive slots is one report; a report in the oldest slot may be older
-// than the series. 0 when none was reported since.
-func lastXid(codes []int32, end time.Time, step time.Duration) (code int32, since time.Time) {
+// end and step its own): the code of the newest reading, when its report
+// began and the newest slot that shows it. The monitoring keeps showing the
+// last code, so the same code in consecutive slots is one report; a report in
+// the oldest slot may be older than the series. 0 when none was reported
+// since: some exporters write 0 for no error.
+func lastXid(codes []int32, end time.Time, step time.Duration) (code int32, since, seen time.Time) {
 	i := len(codes) - 1
 	for i >= 0 && codes[i] == v1alpha1.NoReading {
 		i--
 	}
 	if i < 0 || codes[i] == 0 {
-		return 0, time.Time{}
+		return 0, time.Time{}, time.Time{}
 	}
-	code = codes[i]
+	code, seen = codes[i], slotTime(i, len(codes), end, step)
 	for i > 0 && codes[i-1] == code {
 		i--
 	}
-	return code, slotTime(i, len(codes), end, step)
+	return code, slotTime(i, len(codes), end, step), seen
 }
 
 // eccErrors sums the uncorrected memory errors of a history's series and
@@ -92,9 +99,12 @@ func eccErrors(counts []int32, end time.Time, step time.Duration) (sum int64, si
 // problemsInput is what the Problems list is computed from. What was not read
 // is left empty: nothing is then said about it.
 type problemsInput struct {
-	Now       time.Time
-	Inventory *InventoryView
-	Pools     []v1alpha1.GPUPool
+	Now time.Time
+	// AppNamespace is the application's namespace, where the billing records
+	// and their events live.
+	AppNamespace string
+	Inventory    *InventoryView
+	Pools        []v1alpha1.GPUPool
 	// Nodes are the cluster's nodes: their labels, and their conditions when
 	// read whole.
 	Nodes []corev1.Node
@@ -136,29 +146,48 @@ type problem struct {
 type problemList struct {
 	Rows  []problem
 	Total int
+	// Unread is the number of cards whose figures were not read: the list
+	// cannot say that theirs are missing, nor what errors they reported.
+	Unread int
 }
 
-// buildProblems lists the problems: errors first, then what the status proves
-// before what only an event says, then the newest. Events on reservations come
-// last whatever their level: a team can write them, and must not push a
-// problem of the fleet out of the bounded list.
+// buildProblems lists the problems: errors first, at each level the fleet's
+// before those of reservations and what the status proves before what only an
+// event says, then the newest. Events on reservations come last whatever
+// their level: a team can write them. The bound keeps the fleet's rows before
+// any reservation's, so that nothing a team writes or asks for hides one.
 func buildProblems(in problemsInput) problemList {
 	f := newProblemFinder(in)
 	f.pools()
 	f.cards()
-	f.figures()
 	f.nodes()
+	f.figures()
 	f.reservations()
 	f.refusals()
 	f.events()
 
-	rows := slices.DeleteFunc(f.rows, func(p problem) bool { return !in.Filter.matches(p) })
+	rows := slices.DeleteFunc(f.rows, func(p problem) bool { return !f.matches(p) })
 	slices.SortFunc(rows, compareProblems)
-	list := problemList{Rows: rows, Total: len(rows)}
+	list := problemList{Rows: rows, Total: len(rows), Unread: f.unread}
 	if limit := cmp.Or(in.Limit, maxProblems); len(rows) > limit {
+		// Many requests may wait for one cause: the fleet's rows stay.
+		slices.SortStableFunc(rows, func(a, b problem) int { return cmp.Compare(a.party(), b.party()) })
 		list.Rows = slices.Clip(rows[:limit])
+		slices.SortFunc(list.Rows, compareProblems)
 	}
 	return list
+}
+
+// party tells whom a row is about, the fleet first: 0 the fleet, 1 a
+// reservation, 2 a reservation by an event, which its team can write.
+func (p problem) party() int {
+	switch {
+	case p.Namespace == "":
+		return 0
+	case !p.FromEvent:
+		return 1
+	}
+	return 2
 }
 
 func compareProblems(a, b problem) int {
@@ -169,8 +198,9 @@ func compareProblems(a, b problem) int {
 		return 0
 	}
 	return cmp.Or(
-		cmp.Compare(rank(a.FromEvent && a.Namespace != ""), rank(b.FromEvent && b.Namespace != "")),
+		cmp.Compare(rank(a.party() == 2), rank(b.party() == 2)),
 		cmp.Compare(b.Level, a.Level),
+		cmp.Compare(a.party(), b.party()),
 		cmp.Compare(rank(a.FromEvent), rank(b.FromEvent)),
 		b.Since.Compare(a.Since),
 		cmp.Compare(a.Node, b.Node),
@@ -183,16 +213,6 @@ func compareProblems(a, b problem) int {
 	)
 }
 
-// matches tells whether the filter keeps p. A problem of no node, pool or
-// team in particular (the source of every figure) concerns them all.
-func (f observeFilter) matches(p problem) bool {
-	if p.Node == "" && p.poolName == "" && p.Namespace == "" {
-		return true
-	}
-	return (f.Node == "" || f.Node == p.Node) && (f.Model == "" || f.Model == p.Model) &&
-		(f.Pool == "" || f.Pool == p.poolName) && (f.Team == "" || f.Team == p.Team)
-}
-
 // problemKey is what makes two rows the same problem.
 type problemKey struct{ reason, node, card, pool, namespace, name string }
 
@@ -201,29 +221,37 @@ type problemFinder struct {
 	in   problemsInput
 	rows []problem
 	seen map[problemKey]int // the row's index
+	// warnings are the events that count (controllerWarnings).
+	warnings []*corev1.Event
 	// titles and models are those of the pools, by name.
 	titles, models map[string]string
 	// outside are the nodes outside OpenGPUaaS, never said to be broken;
 	// returning those coming back; waiting those whose switch says it waits.
 	outside, returning, waiting map[string]bool
-	// notReady are the GPU nodes that are not ready, which says it all.
-	notReady map[string]bool
+	// notReady are the GPU nodes that are not ready, which says it all;
+	// pluginOff those read that offer no device-plugin GPU.
+	notReady, pluginOff map[string]bool
+	// emptied are the pools that have no card because their nodes were taken
+	// out on purpose.
+	emptied map[string]bool
 	// cardsRead are the pools whose cards the inventory shows.
 	cardsRead map[string]bool
 	// nodePools are, by node, the pools of its cards.
 	nodePools map[string][]string
 	// sick are the unhealthy cards of the inventory, by pool and attribute.
 	sick map[[2]string]bool
+	// unread counts the cards whose figures were not read.
+	unread int
 	// refused counts the rows of refused requests, by pool and reason.
 	refused map[[2]string]int64
 }
 
 func newProblemFinder(in problemsInput) *problemFinder {
 	f := &problemFinder{
-		in: in, seen: map[problemKey]int{}, cardsRead: map[string]bool{},
+		in: in, seen: map[problemKey]int{}, warnings: controllerWarnings(in), cardsRead: map[string]bool{},
 		titles: map[string]string{}, models: map[string]string{},
 		outside: map[string]bool{}, returning: map[string]bool{}, waiting: map[string]bool{},
-		notReady: map[string]bool{}, nodePools: map[string][]string{},
+		notReady: map[string]bool{}, pluginOff: map[string]bool{}, emptied: map[string]bool{}, nodePools: map[string][]string{},
 		sick: map[[2]string]bool{}, refused: map[[2]string]int64{},
 	}
 	title := func(name, readable, display string) {
@@ -263,12 +291,23 @@ func newProblemFinder(in problemsInput) *problemFinder {
 		n := &in.Nodes[i]
 		if n.Labels[v1alpha1.LabelManaged] == v1alpha1.LabelManagedFalse {
 			f.outside[n.Name] = true
-			delete(f.returning, n.Name)
 		} else {
 			delete(f.outside, n.Name)
 		}
 	}
+	// A GPU node in OpenGPUaaS without a card in a pool may be what empties one.
+	without := slices.ContainsFunc(in.Nodes, func(n corev1.Node) bool {
+		return !f.outside[n.Name] && f.isGPUNode(&n) && len(f.nodePools[n.Name]) == 0
+	})
+	for i := range in.Pools {
+		f.emptied[in.Pools[i].Name] = !without && slices.ContainsFunc(in.Pools[i].Status.UnmanagedNodes,
+			func(n v1alpha1.UnmanagedNodeStatus) bool { return f.outside[n.Node] })
+	}
 	return f
+}
+
+func (f *problemFinder) isGPUNode(n *corev1.Node) bool {
+	return n.Labels[labelGPUPresent] == labelTrue || n.Labels[v1alpha1.LabelMIGConfigState] != "" || len(f.nodePools[n.Name]) > 0
 }
 
 // inPool completes a row of the pool name.
@@ -279,13 +318,42 @@ func (f *problemFinder) inPool(p problem, name string) problem {
 	return p
 }
 
-// onNode is a row of a node, in the pool of its cards when they have one.
+// onNode is a row of a node, with every pool and model of its cards.
 func (f *problemFinder) onNode(node string) problem {
-	p := problem{Node: node}
-	if in := f.nodePools[node]; len(in) == 1 {
-		p = f.inPool(p, in[0])
+	var titles, models []string
+	for _, name := range f.nodePools[node] {
+		p := f.inPool(problem{}, name)
+		if !slices.Contains(titles, p.Pool) {
+			titles = append(titles, p.Pool)
+		}
+		if p.Model != "" && !slices.Contains(models, p.Model) {
+			models = append(models, p.Model)
+		}
 	}
-	return p
+	return problem{Node: node, Pool: strings.Join(titles, ", "), Model: strings.Join(models, ", ")}
+}
+
+// matches tells whether the page's filter keeps p: a row of a node is in each
+// pool of its cards. A problem of no node, pool or team in particular (the
+// source of every figure) concerns them all.
+func (f *problemFinder) matches(p problem) bool {
+	want := f.in.Filter
+	if p.Node == "" && p.poolName == "" && p.Namespace == "" {
+		return true
+	}
+	if want.Node != "" && want.Node != p.Node || want.Team != "" && want.Team != p.Team {
+		return false
+	}
+	if want.Pool == "" && want.Model == "" {
+		return true
+	}
+	in := f.nodePools[p.Node]
+	if p.poolName != "" {
+		in = []string{p.poolName}
+	}
+	return slices.ContainsFunc(in, func(name string) bool {
+		return (want.Pool == "" || want.Pool == name) && (want.Model == "" || want.Model == f.models[name])
+	})
 }
 
 func ofReservation(ga *v1alpha1.GPUReservation) problem {
@@ -331,8 +399,6 @@ func (f *problemFinder) pools() {
 				alone = typ
 			}
 		}
-		// A pool whose nodes were taken out has no card on purpose.
-		emptied := slices.ContainsFunc(p.Status.UnmanagedNodes, func(n v1alpha1.UnmanagedNodeStatus) bool { return f.outside[n.Node] })
 		for _, c := range conds {
 			bad := metav1.ConditionFalse
 			if c.Type == v1alpha1.ConditionMIGModeMismatch {
@@ -341,7 +407,7 @@ func (f *problemFinder) pools() {
 			switch {
 			case c.Status != bad, alone != "" && c.Type != alone:
 				continue
-			case c.Type == v1alpha1.PoolConditionSlicesSeen && emptied:
+			case c.Type == v1alpha1.PoolConditionSlicesSeen && f.emptied[p.Name]:
 				continue
 			case c.Type == v1alpha1.PoolConditionCardsHealthy && f.cardsRead[p.Name]:
 				continue // cards names them one by one
@@ -377,36 +443,36 @@ func (f *problemFinder) eachCard(do func(pool string, c *CardView, row problem))
 
 // cards lists the unhealthy cards and the errors they reported.
 func (f *problemFinder) cards() {
-	sick := map[string]int{}
-	f.eachCard(func(pool string, c *CardView, _ problem) {
-		if c.Health != "" {
-			sick[pool]++
-			f.sick[[2]string{pool, c.Attribute}] = true
+	// The controller dates a card's health on the reservations that hold it
+	// only: the pool's date may be another card's.
+	since := map[[2]string]time.Time{}
+	for i := range f.in.Reservations {
+		ga := &f.in.Reservations[i]
+		c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionCardHealthy)
+		if c == nil || c.Status != metav1.ConditionFalse || ga.Status.Card == "" {
+			continue
 		}
-	})
-	since := map[string]time.Time{}
-	for i := range f.in.Pools {
-		// The pool's date is the card's when only one is unhealthy.
-		c := meta.FindStatusCondition(f.in.Pools[i].Status.Conditions, v1alpha1.PoolConditionCardsHealthy)
-		if name := f.in.Pools[i].Name; sick[name] == 1 && c != nil && c.Status == metav1.ConditionFalse {
-			since[name] = c.LastTransitionTime.Time
+		card := [2]string{ga.Spec.Pool, ga.Status.Card}
+		if at, dated := since[card]; !dated || c.LastTransitionTime.Time.Before(at) {
+			since[card] = c.LastTransitionTime.Time
 		}
 	}
 	f.eachCard(func(pool string, c *CardView, row problem) {
 		if c.Health != "" {
+			f.sick[[2]string{pool, c.Attribute}] = true
 			reason := v1alpha1.PoolReasonCardsUnhealthy
 			if c.card != nil && c.card.Health != "" {
 				reason = string(c.card.Health)
 			}
 			unhealthy := row
-			unhealthy.Since = since[pool]
+			unhealthy.Since = since[[2]string{pool, c.Attribute}]
 			f.add(unhealthy, reason)
 		}
 		if c.card == nil {
 			return
 		}
 		fig := f.in.Figures[c.card.ID]
-		if fig.Xid > 0 {
+		if fig.Xid > 0 && !fig.XidSeen.Before(fig.LastReading) {
 			xid := row
 			xid.Since = fig.XidSince
 			f.addHint(xid, problemXidReported, xidHint(fig.Xid))
@@ -420,27 +486,35 @@ func (f *problemFinder) cards() {
 }
 
 // figures lists the missing usage figures: once for all when no card has a
-// recent one, else by node, or by card on a node that has some. Without any
-// sign that figures ever came, the activity source is off by choice.
+// recent one (every card was read, or the reservations tell it), else by
+// node, or by card on a node that has some or was read in part. Without any
+// sign that figures ever came, the activity source is off by choice. A node
+// that is not ready has none, and says so already.
 func (f *problemFinder) figures() {
 	type nodeFigures struct {
-		stale []problem
-		fresh int
+		stale         []problem
+		fresh, unread int
 	}
 	byNode := map[string]*nodeFigures{}
 	anyFresh, newest := false, time.Time{}
 	f.eachCard(func(_ string, c *CardView, row problem) {
-		if c.card == nil {
-			return
-		}
-		fig, read := f.in.Figures[c.card.ID]
-		if !read {
+		if f.notReady[c.node] {
 			return
 		}
 		n := byNode[c.node]
 		if n == nil {
 			n = &nodeFigures{}
 			byNode[c.node] = n
+		}
+		var fig cardFigures
+		read := false
+		if c.card != nil {
+			fig, read = f.in.Figures[c.card.ID]
+		}
+		if !read {
+			n.unread++
+			f.unread++
+			return
 		}
 		if fig.LastReading.After(newest) {
 			newest = fig.LastReading
@@ -455,16 +529,22 @@ func (f *problemFinder) figures() {
 	})
 	if !anyFresh {
 		since, down := sourceDownSince(f.in.Reservations)
-		if down || !newest.IsZero() {
+		switch {
+		case down, !newest.IsZero() && f.unread == 0:
 			if since.IsZero() {
 				since = newest
 			}
 			f.add(problem{Since: since}, v1alpha1.ReasonSourceUnavailable)
+			return
+		case newest.IsZero():
+			return
 		}
-		return
 	}
 	for node, n := range byNode {
-		if n.fresh > 0 || node == "" {
+		if len(n.stale) == 0 {
+			continue
+		}
+		if n.fresh > 0 || n.unread > 0 || node == "" {
 			for _, row := range n.stale {
 				f.add(row, problemFiguresMissing)
 			}
@@ -483,8 +563,8 @@ func (f *problemFinder) figures() {
 // nodes lists what is wrong with the GPU nodes in OpenGPUaaS.
 func (f *problemFinder) nodes() {
 	unpublished := map[string]bool{}
-	for i := range f.in.Events {
-		if e := &f.in.Events[i]; e.InvolvedObject.Kind == kindNode && e.Reason == "NoDevicesPublished" {
+	for _, e := range f.warnings {
+		if e.InvolvedObject.Kind == kindNode && e.Reason == "NoDevicesPublished" {
 			unpublished[e.InvolvedObject.Name] = true
 		}
 	}
@@ -496,8 +576,7 @@ func (f *problemFinder) nodes() {
 		n := &f.in.Nodes[i]
 		migState := n.Labels[v1alpha1.LabelMIGConfigState]
 		inPool := len(f.nodePools[n.Name]) > 0
-		isGPUNode := n.Labels[labelGPUPresent] == labelTrue || migState != "" || inPool
-		if f.outside[n.Name] || !isGPUNode {
+		if f.outside[n.Name] || !f.isGPUNode(n) {
 			continue
 		}
 		row := f.onNode(n.Name)
@@ -506,6 +585,14 @@ func (f *problemFinder) nodes() {
 			row.Since = since
 			f.add(row, problemNodeNotReady)
 			continue
+		}
+		// The controller's event says it once; the node says it as long as it lasts.
+		if len(n.Status.Allocatable) > 0 && inPool && !f.returning[n.Name] {
+			if offersDevicePluginGPU(n) {
+				f.add(row, "DevicePluginGPUs")
+			} else {
+				f.pluginOff[n.Name] = true
+			}
 		}
 		// Any other state than these two is a layout being applied.
 		settled := migState == "" || migState == v1alpha1.MIGConfigStateSuccess
@@ -520,6 +607,15 @@ func (f *problemFinder) nodes() {
 			f.add(row, problemNodeWithoutCards)
 		}
 	}
+}
+
+func offersDevicePluginGPU(n *corev1.Node) bool {
+	for name, count := range n.Status.Allocatable {
+		if inventory.IsDevicePluginGPU(name) && count.Sign() > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // nodeNotReady tells that the node's Ready condition is not True, and since
@@ -539,11 +635,11 @@ func nodeNotReady(n *corev1.Node) (time.Time, bool) {
 func (f *problemFinder) reservations() {
 	for i := range f.in.Reservations {
 		ga := &f.in.Reservations[i]
-		types := []string{v1alpha1.ConditionReserved, v1alpha1.ConditionCardHealthy, v1alpha1.ConditionDevicePublished}
+		told := []string{v1alpha1.ConditionReserved, v1alpha1.ConditionCardHealthy, v1alpha1.ConditionDevicePublished}
 		if ga.DeletionTimestamp != nil {
-			types = []string{v1alpha1.ConditionReleased}
+			told = []string{v1alpha1.ConditionReleased}
 		}
-		for _, typ := range types {
+		for _, typ := range told {
 			c := meta.FindStatusCondition(ga.Status.Conditions, typ)
 			if c == nil || c.Status == metav1.ConditionTrue {
 				continue
@@ -558,12 +654,31 @@ func (f *problemFinder) reservations() {
 			}
 			row := f.inPool(ofReservation(ga), ga.Spec.Pool)
 			row.Since = c.LastTransitionTime.Time
-			f.add(row, c.Reason)
+			f.add(row, f.requestReason(ga.Spec.Pool, c.Reason))
 			if typ == v1alpha1.ConditionReserved {
 				f.refused[[2]string{ga.Spec.Pool, c.Reason}]++
 			}
 		}
+		if ga.DeletionTimestamp != nil {
+			continue
+		}
+		// What the controller cannot read holds every renewal of the pool: one
+		// row for the pool.
+		for _, typ := range []string{v1alpha1.ConditionPoolEnabled, v1alpha1.ConditionPoolAccess, v1alpha1.ConditionTeamAccess} {
+			if c := meta.FindStatusCondition(ga.Status.Conditions, typ); c != nil && c.Status == metav1.ConditionUnknown {
+				f.add(f.inPool(problem{Since: c.LastTransitionTime.Time}, ga.Spec.Pool), c.Reason)
+			}
+		}
 	}
+}
+
+// requestReason is the reason of a request held back in the pool: that no
+// device is published has another cause when its nodes were taken out.
+func (f *problemFinder) requestReason(pool, reason string) string {
+	if reason == v1alpha1.ReasonNoDevicePublished && f.emptied[pool] {
+		return problemPoolEmptied
+	}
+	return reason
 }
 
 // refusals lists the requests the controller counted as refused or held back
@@ -584,56 +699,89 @@ func (f *problemFinder) refusals() {
 			if int64(r.Count) <= f.refused[[2]string{p.Name, r.Reason}] {
 				continue
 			}
+			reason := f.requestReason(p.Name, r.Reason)
 			row := f.inPool(problem{Since: since, Count: int64(r.Count)}, p.Name)
-			row.What = "Requests refused or held back in the last 24 hours: " + hintFor(r.Reason).What
-			f.add(row, r.Reason)
+			row.What = "Requests refused or held back in the last 24 hours: " + hintFor(reason).What
+			f.add(row, reason)
 		}
 	}
 }
 
-// events lists the controller's warnings that no status tells, while they are
-// still true as far as what was read can say. An event's message is never
-// shown: whoever may create events in a namespace may write one that names
-// the controller, and only on an object of that namespace.
-func (f *problemFinder) events() {
-	reservations := make(map[[2]string]*v1alpha1.GPUReservation, len(f.in.Reservations))
-	for i := range f.in.Reservations {
-		ga := &f.in.Reservations[i]
-		reservations[[2]string{ga.Namespace, ga.Name}] = ga
+// controllerWarnings are the events that count: warnings of the controller
+// that no status tells, on an object as it is now. Whoever may create events
+// in a namespace may write one that names the controller, and the API server
+// accepts there one whose object is a node or a pool given that namespace. So
+// an event must be where the controller writes it (the object's namespace,
+// the default one for a cluster-scoped object) and carry the object's UID; on
+// a reservation it remains a team's word.
+func controllerWarnings(in problemsInput) []*corev1.Event {
+	type object struct{ kind, namespace, name string }
+	current := map[object]types.UID{}
+	for i := range in.Nodes {
+		current[object{kindNode, "", in.Nodes[i].Name}] = in.Nodes[i].UID
 	}
-	for i := range f.in.Events {
-		e := &f.in.Events[i]
-		h := hintFor(e.Reason)
+	for i := range in.Pools {
+		current[object{kindGPUPool, "", in.Pools[i].Name}] = in.Pools[i].UID
+	}
+	for i := range in.Reservations {
+		ga := &in.Reservations[i]
+		current[object{kindGPUReservation, ga.Namespace, ga.Name}] = ga.UID
+	}
+	var out []*corev1.Event
+	for i := range in.Events {
+		e := &in.Events[i]
+		h, o := hintFor(e.Reason), e.InvolvedObject
 		if e.Type != corev1.EventTypeWarning || cmp.Or(e.ReportingController, e.Source.Component) != controller.ControllerName ||
 			h == notProblem || h.Told == byStatus {
 			continue
 		}
+		uid := current[object{o.Kind, o.Namespace, o.Name}]
+		isCurrent := uid != "" && uid == o.UID
+		isOurs := strings.HasPrefix(o.APIVersion, v1alpha1.GroupVersion.Group+"/")
+		isClusterScoped := o.Namespace == "" && e.Namespace == metav1.NamespaceDefault
+		ok := false
+		switch o.Kind {
+		case kindNode:
+			ok = o.APIVersion == corev1.SchemeGroupVersion.String() && isClusterScoped && isCurrent
+		case kindGPUPool:
+			ok = isOurs && isClusterScoped && isCurrent
+		case kindGPUReservation:
+			ok = isOurs && o.Namespace != "" && e.Namespace == o.Namespace && (isCurrent || h.Told == byEventAfterEnd)
+		case kindGPUUsageRecord:
+			// The controller names the record without its UID.
+			ok = isOurs && in.AppNamespace != "" && o.Namespace == in.AppNamespace && e.Namespace == o.Namespace
+		}
+		if ok {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// events lists the controller's warnings while they are still true as far as
+// what was read can say. An event's message is never shown.
+func (f *problemFinder) events() {
+	reservations := make(map[types.UID]*v1alpha1.GPUReservation, len(f.in.Reservations))
+	for i := range f.in.Reservations {
+		reservations[f.in.Reservations[i].UID] = &f.in.Reservations[i]
+	}
+	for _, e := range f.warnings {
 		var row problem
 		switch o := e.InvolvedObject; o.Kind {
 		case kindGPUReservation:
 			row = problem{Namespace: o.Namespace, Reservation: o.Name}
-			ga := reservations[[2]string{o.Namespace, o.Name}]
-			switch {
-			case ga != nil && (o.UID == "" || o.UID == ga.UID):
+			if ga := reservations[o.UID]; ga != nil && ga.Namespace == o.Namespace && ga.Name == o.Name {
 				row = f.inPool(ofReservation(ga), ga.Spec.Pool)
-			case h.Told != byEventAfterEnd:
-				continue
 			}
 		case kindGPUPool:
-			if !slices.ContainsFunc(f.in.Pools, func(p v1alpha1.GPUPool) bool { return p.Name == o.Name }) {
-				continue
-			}
 			row = f.inPool(row, o.Name)
 		case kindNode:
 			if f.nodeEventOver(o.Name, e.Reason) {
 				continue
 			}
 			row = f.onNode(o.Name)
-		case kindGPUUsageRecord:
-			// Its name is an identifier that says nothing to a reader.
-		default:
-			continue
 		}
+		// A billing record's name is an identifier that says nothing to a reader.
 		row.Since, row.FromEvent = eventStart(e), true
 		f.add(row, e.Reason)
 	}
@@ -647,12 +795,10 @@ func (f *problemFinder) nodeEventOver(node, reason string) bool {
 		return true
 	case reason == "GPUStackStuck":
 		return !f.waiting[node]
-	case f.outside[node]:
-		return true
-	case reason == "NoDevicesPublished" && len(f.nodePools[node]) > 0:
+	case f.outside[node], reason == "DevicePluginGPUs" && f.pluginOff[node]:
 		return true
 	}
-	return len(f.in.Nodes) > 0 && !slices.ContainsFunc(f.in.Nodes, func(n corev1.Node) bool { return n.Name == node })
+	return reason == "NoDevicesPublished" && len(f.nodePools[node]) > 0
 }
 
 // eventStart is when the event was first seen.

@@ -2,6 +2,7 @@ package portal
 
 import (
 	"maps"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -127,8 +128,58 @@ func TestXidHints(t *testing.T) {
 	if app := xidHint(31); app.Level != levelWarning || !strings.Contains(app.Fix, "program") {
 		t.Errorf("Xid 31 comes from the program most often: %+v", app)
 	}
-	if off := xidHint(79); off.Level != levelError {
-		t.Errorf("Xid 79: %+v", off)
+	// The codes whose action in NVIDIA's catalog is a reset of the card or a
+	// call to support (read 22 Dec 2026), and 154, which announces an action.
+	for _, code := range []int32{46, 48, 54, 62, 64, 74, 79, 95, 110, 119, 120, 136, 140, 143, 154, 155, 156, 158, 173, 182} {
+		if h := xidHint(code); h.Level != levelError || h.Fix == general.Fix {
+			t.Errorf("Xid %d is serious: %+v", code, h)
+		}
+	}
+}
+
+// TestRiskyHintsNameTheReservations: a hint that asks for something that can
+// stop a team's work or delete its slice says what of the reservations.
+func TestRiskyHintsNameTheReservations(t *testing.T) {
+	t.Parallel()
+	risky := regexp.MustCompile(`(?i)restart the node|\breset\b|apply the layout|cut a card|change (the driver|a node)|the driver one MIG mode|` +
+		`shared devices in|(remove|delete) (it|the pool)\b|\bstop (it|every|the)\b|delete every`)
+	found := 0
+	check := func(name, fix string) {
+		if !risky.MatchString(fix) {
+			return
+		}
+		found++
+		if !strings.Contains(fix, "reservation") {
+			t.Errorf("%s: %q does not say what of the reservations", name, fix)
+		}
+	}
+	for reason, h := range problemHints {
+		check(reason, h.Fix)
+	}
+	for code, h := range xidHints {
+		check("Xid "+strconv.Itoa(int(code)), h.Fix)
+	}
+	if found < 20 {
+		t.Errorf("only %d risky hints found: the pattern no longer fits the words", found)
+	}
+}
+
+// TestProblemLevels pins the reasons that stop a team or lose its work.
+func TestProblemLevels(t *testing.T) {
+	t.Parallel()
+	for _, reason := range []string{"MemoryErrors", "OffBus", "Other", "Gone", "Unhealthy", "SourceUnavailable", "NoDevicesPublished",
+		"DeviceClassNotFound", "NoDevices", "SharedDevices", "DriverConfig", "Mixed", "SettingStatic", "SettingDynamic", "NoDevicePublished",
+		"Unschedulable", "MarkingTooLarge", "UnmanagedCardUnnamed", "CardMemoryUnknown", "MIGModeMismatch", "SettingsUnreadable",
+		"TeamUnreadable", "PoolUnreadable", "AccessUnreadable", "ClaimOrphaned", "PodStopFailed", "BillingHoldNotRecorded",
+		problemMemoryErrors, problemMIGLayoutFailed, problemNodeNotReady, problemPoolNotShown} {
+		if h := hintFor(reason); h.Level != levelError {
+			t.Errorf("%s is %q, want an error", reason, h.Level)
+		}
+	}
+	for _, reason := range []string{"OverQuota", "NoTeamLabel", "DevicePluginGPUs", problemXidReported, problemFiguresMissing, problemPoolEmptied} {
+		if h := hintFor(reason); h.Level != levelWarning {
+			t.Errorf("%s is %q, want a warning", reason, h.Level)
+		}
 	}
 }
 

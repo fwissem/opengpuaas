@@ -38,7 +38,12 @@ type csvCell struct{ value, missing string }
 // csvText is a text cell, on one line and guarded against formulas; empty
 // text is an empty cell with nothing to explain.
 func csvText(s string) csvCell {
-	return csvCell{value: billing.GuardCell(cleanText(s, maxCSVTextChars))}
+	s = cleanText(s, maxCSVTextChars)
+	if strings.IndexAny(s, "＝＋－＠") == 0 {
+		// Some spreadsheets read the full-width signs = + - @ as the plain ones.
+		return csvCell{value: "'" + s}
+	}
+	return csvCell{value: billing.GuardCell(s)}
 }
 
 // csvTime is a time with its zone; missing says why when t is zero.
@@ -72,13 +77,14 @@ func writeObserveCSV(w io.Writer, columns []string, rows [][]csvCell) error {
 		}
 		record := make([]string, 0, len(row)+1)
 		var missing []string
-		for i, c := range row {
+		for i, column := range columns {
+			c := row[i]
 			record = append(record, c.value)
 			if c.missing != "" {
-				missing = append(missing, columns[i]+": "+c.missing)
+				missing = append(missing, column+": "+c.missing)
 			}
 		}
-		record = append(record, billing.GuardCell(cleanText(strings.Join(missing, "; "), maxCSVTextChars)))
+		record = append(record, csvText(strings.Join(missing, "; ")).value)
 		if err := cw.Write(record); err != nil {
 			return err
 		}

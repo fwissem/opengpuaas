@@ -50,6 +50,33 @@ func TestWriteObserveCSV(t *testing.T) {
 	}
 }
 
+func TestCSVText(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, in, want string }{
+		{"plain", "a=b", "a=b"},
+		{"the billing guard", "-1", "'-1"},
+		{"a full-width sign", "＝1+1", "'＝1+1"},
+		{"a full-width at", "＠SUM(A1)", "'＠SUM(A1)"},
+		{"too long", strings.Repeat("é", 5000), strings.Repeat("é", maxCSVTextChars)},
+	} {
+		if got := csvText(tc.in).value; got != tc.want {
+			t.Errorf("%s: %.40q (%d bytes), want %.40q", tc.name, got, len(got), tc.want)
+		}
+	}
+}
+
+// TestWriteObserveCSVGuardsTheReason: the added column is a text like another.
+func TestWriteObserveCSVGuardsTheReason(t *testing.T) {
+	t.Parallel()
+	var buf bytes.Buffer
+	if err := writeObserveCSV(&buf, []string{"=a"}, [][]csvCell{{csvNoData("x\ny")}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := buf.String(); got != "=a,no_data_reason\r\n,'=a: x y\r\n" {
+		t.Errorf("file %q", got)
+	}
+}
+
 func TestWriteObserveCSVRefusesAShortRow(t *testing.T) {
 	t.Parallel()
 	var buf bytes.Buffer
@@ -153,6 +180,25 @@ func TestSendObserveCSV(t *testing.T) {
 				t.Errorf("filterNode %q", node)
 			}
 		})
+	}
+}
+
+// TestSendObserveCSVCleansEveryFilter: no filter goes to the log as sent.
+func TestSendObserveCSVCleansEveryFilter(t *testing.T) {
+	t.Parallel()
+	ts := newTestServer(t)
+	raw := "a\n" + rightToLeft + strings.Repeat("b", 1000)
+	ts.srv.sendObserveCSV(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/x", nil), auth.Identity{User: "root"},
+		observeTableProblems, observeFilter{Node: raw, Model: raw, Pool: raw, Team: raw}, []string{"node"}, nil)
+	var line map[string]any
+	if err := json.Unmarshal(ts.logs.Bytes(), &line); err != nil {
+		t.Fatal(err)
+	}
+	want := "a " + strings.Repeat("b", maxFilterChars-2)
+	for _, key := range []string{"filterNode", "filterModel", "filterPool", "filterTeam"} {
+		if line[key] != want {
+			t.Errorf("%s = %.60q", key, line[key])
+		}
 	}
 }
 

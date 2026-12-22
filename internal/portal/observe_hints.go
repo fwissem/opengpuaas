@@ -68,6 +68,7 @@ const (
 	problemNodeWithoutCards = "NodeWithoutCards"
 	problemNodeReturning    = "NodeReturning"
 	problemPoolNotShown     = "PoolNotShown"
+	problemPoolEmptied      = "PoolEmptied"
 )
 
 // maxRawReasonChars bounds an unknown reason, which an event's writer chooses.
@@ -81,7 +82,7 @@ const restartPlugin = "Check that the node is up, then restart the GPU driver's 
 var problemHints = map[string]problemHint{
 	// Cards.
 	v1alpha1.ReasonCardMemoryErrors: {Level: levelError,
-		Fix: "Tell the teams that use the card, then put it in maintenance on Pools and cards. It needs a reset or a replacement."},
+		Fix: "Tell the teams that use the card, then put it in maintenance on Pools and cards. Reset or replace it once its reservations have ended."},
 	v1alpha1.ReasonCardOffBus: {Level: levelError,
 		Fix: "The node no longer sees the card. Restart the node once its reservations can stop. If the card does not come back, have it replaced."},
 	v1alpha1.ReasonCardOther: {Level: levelError,
@@ -90,10 +91,10 @@ var problemHints = map[string]problemHint{
 	v1alpha1.PoolReasonCardsUnhealthy: {Level: levelError, What: eventSentences[v1alpha1.EventCardUnhealthy],
 		Fix: "Open the pool on Pools and cards to see which card and why. The card takes no new reservation until it is healthy."},
 	v1alpha1.ReasonDeviceNotPublished: {Level: levelWarning,
-		Fix: "The card was cut again or its node restarted. Check the card's sizes. If the slice does not come back, ask the team to reserve again."},
+		Fix: "Once the node's card layout is back, restart the GPU driver's plugin pod on it. If the slice stays away, the card was cut again: ask the team to reserve again."},
 	problemXidReported: {Level: levelWarning, What: "Last GPU error reported",
-		Fix: "Look up the code in NVIDIA's Xid list: it can come from the program, the driver or the card. Act on the card only if it comes back."},
-	problemMemoryErrors: {Level: levelError, What: "Memory errors that the card could not correct",
+		Fix: "Look up the code and its action in NVIDIA's Xid list: it can come from the program, the driver or the card."},
+	problemMemoryErrors: {Level: levelError, What: "Memory errors that the card could not correct, in the last 24 hours",
 		Fix: "The program using that memory may have failed. If it happens again, put the card in maintenance and have it checked."},
 
 	// Usage figures.
@@ -106,13 +107,13 @@ var problemHints = map[string]problemHint{
 	problemNodeNotReady: {Level: levelError, What: "The node is not ready",
 		Fix: "Check the node in the cluster's console: it is down, restarting or cut off from the network."},
 	problemMIGLayoutFailed: {Level: levelError, What: "MIG Manager could not apply the card layout",
-		Fix: "Read the log of the MIG Manager pod on the node. A program still using the card is the usual cause: stop it, then apply the layout again."},
+		Fix: "Read the log of the MIG Manager pod on the node. Wait until no reservation uses the node's cards, then apply the layout again: it cuts their slices anew."},
 	problemNodeWithoutCards: {Level: levelWarning, What: "No card of this node is in a pool",
-		Fix: "If its card model has a pool, restart the GPU driver's plugin pod on the node. If not, create a pool for the model."},
+		Fix: "If its card model has a pool, restart the GPU driver's plugin pod on the node. If not, create a pool for the model, or take the node out of OpenGPUaaS."},
 	problemNodeReturning: {Level: levelWarning, What: "A node coming back to OpenGPUaaS is not in its pools yet",
 		Fix: "Open the nodes on Pools and cards: the node's line says what it waits for."},
 	"NoDevicesPublished": {Level: levelError, Told: byEvent,
-		Fix: "Restart the GPU driver's plugin pod on the node. It often started before the cards were ready, after a node restart."},
+		Fix: "Once the node's card layout is back, restart the GPU driver's plugin pod on it. After a node restart, the pod often starts too early."},
 	"DevicePluginGPUs": {Level: levelWarning, Told: byEvent,
 		Fix: "Switch the old device plugin off on the node: with it, a pod can take a card without a reservation."},
 	"GPUStackStuck": {Level: levelWarning, Told: byEvent,
@@ -121,25 +122,27 @@ var problemHints = map[string]problemHint{
 
 	// Pools.
 	v1alpha1.PoolReasonDeviceClassNotFound: {Level: levelError, What: "The pool's device class is missing from the cluster",
-		Fix: "Create the device class again as the installation guide says, or remove the pool from the installation's pool list."},
+		Fix: "Create the device class again as the installation guide says. To drop the pool instead, end its reservations first, then take it off the installation's pool list."},
 	v1alpha1.PoolReasonNoDevices: {Level: levelError, What: "The pool has no card",
 		Fix: "Check that the pool's GPU nodes are up, then restart the GPU driver's plugin pod on a node that shows no card."},
 	v1alpha1.PoolReasonNotInPoolList: {Level: levelWarning, What: "The pool is not in the installation's pool list, so it is ignored",
-		Fix: "Add the pool to the installation's pool list, or delete it."},
+		Fix: "Add the pool to the installation's pool list. To drop it instead, end its reservations first, then delete it."},
+	problemPoolEmptied: {Level: levelWarning, What: "Every node of the pool is outside OpenGPUaaS",
+		Fix: "Bring a node back on Pools and cards, or ask the team to choose another pool."},
 	v1alpha1.PoolReasonDriverConfig: {Level: levelError, What: "The pool shares cards without MIG",
 		Fix: "Remove time-slicing or MPS from the pool's device class: only MIG slices keep teams apart."},
 	v1alpha1.PoolReasonSharedDevices: {Level: levelError, What: "The driver may give one card or slice to several teams",
-		Fix: "Turn off shared devices in the GPU driver: only MIG slices keep teams apart."},
+		Fix: "Turn off shared devices in the GPU driver once no reservation uses its cards: only MIG slices keep teams apart."},
 	v1alpha1.PoolReasonAppliedWeightChanged: {Level: levelWarning, What: "A price already in force was edited, and the change is ignored",
 		Fix: "Put the old price back, and add the new one from a later date."},
 	problemPoolNotShown: {Level: levelError, What: "The pool cannot be read",
 		Fix: "Check the pool's device class: it is missing, or its card selection is not valid."},
 	v1alpha1.MIGReasonSettingStatic: {Level: levelError, What: eventSentences[v1alpha1.ReasonMIGModeMismatch],
-		Fix: "The setting is Static and the driver cuts slices on demand. Change one of them. The pool takes no new reservation until they match."},
+		Fix: "The setting is Static, the driver cuts slices on demand. Change the driver only once no reservation uses its cards, or set Dynamic in Settings. No new reservation until they match."},
 	v1alpha1.MIGReasonSettingDynamic: {Level: levelError, What: eventSentences[v1alpha1.ReasonMIGModeMismatch],
-		Fix: "The setting is Dynamic and the driver offers fixed slices. Change one of them. The pool takes no new reservation until they match."},
+		Fix: "The setting is Dynamic, the driver offers fixed slices. Set Static in Settings. Change the driver instead only once no reservation uses its cards: it deletes the fixed slices."},
 	v1alpha1.MIGReasonMixed: {Level: levelError, What: "The pool's driver offers fixed and on-demand slices at once",
-		Fix: "Set one MIG mode for the driver on every node of the pool. The pool takes no new reservation until then."},
+		Fix: "Give the driver one MIG mode on every node. Change a node only once its reservations have ended: its slices can be deleted. The pool takes no new reservation until then."},
 	"OldWholeCardKey": {Level: levelWarning, Told: byEvent, What: "An old whole-card setting is ignored",
 		Fix: "Mark the pool's cards for whole-card use on Pools and cards, then remove the old setting."},
 	v1alpha1.PoolReasonDeviceClassFound: notProblem,
@@ -192,7 +195,7 @@ var problemHints = map[string]problemHint{
 	v1alpha1.ReasonUnknownPool: {Level: levelWarning, What: "The request names a pool that does not exist",
 		Fix: "Ask the team to choose a pool of the list. If the pool should exist, add it to the installation's pool list."},
 	v1alpha1.ReasonUnknownSize: {Level: levelWarning, What: "The pool does not offer the size asked for",
-		Fix: "Ask the team to choose a size the pool offers, or cut a card to offer it."},
+		Fix: "Ask the team to choose a size the pool offers, or cut a card that holds no reservation to offer it."},
 	v1alpha1.ReasonTooManyCards: {Level: levelWarning, What: "No node holds as many cards as asked for",
 		Fix: "Ask the team for fewer cards: the cards of one request are on one node."},
 	v1alpha1.ReasonPoolModeMismatch: {Level: levelWarning, What: "The request does not match how the pool gives its cards",
@@ -206,13 +209,13 @@ var problemHints = map[string]problemHint{
 	v1alpha1.ReasonPodRejected: {Level: levelWarning,
 		Fix: "The namespace's own limits refuse the small pod that takes the GPU. Check its quota and its limit range."},
 	v1alpha1.ReasonMarkingTooLarge: {Level: levelError,
-		Fix: "Mark fewer cards of the pool for whole-card use on Pools and cards. The pool takes no new reservation until then."},
+		Fix: "Too many cards are left out: marked for whole-card use, unhealthy, in maintenance or on a node outside. Bring some back on Pools and cards. New requests wait until then."},
 	v1alpha1.ReasonUnmanagedCardUnnamed: {Level: levelError,
 		Fix: "The driver gives no identifier for that card. Bring its node back, or make the driver publish it. New requests wait until then."},
 	v1alpha1.ReasonCardMemoryUnknown: {Level: levelError,
 		Fix: "The pool's cards differ in memory. Put each card model in its own pool."},
 	v1alpha1.ReasonMIGModeMismatch: {Level: levelError,
-		Fix: "Set the same MIG mode in Settings and in the GPU driver. New requests wait until then."},
+		Fix: "Set in Settings the mode the driver uses. Change the driver instead only once no reservation uses its cards. New requests wait until they match."},
 	v1alpha1.ReasonSettingsUnreadable: {Level: levelError, What: "The controller cannot read the team settings",
 		Fix: "Check that the installation's settings exist and are valid. New requests wait until then."},
 	v1alpha1.ReasonTeamUnreadable: {Level: levelError, What: "The controller cannot read the team",
@@ -338,26 +341,43 @@ func hintFor(reason string) problemHint {
 const (
 	xidProgram  = "This code comes most often from the program that was running. Ask the team to check its job first."
 	xidFirmware = "The GPU's firmware stopped answering the driver. Restart the node once its reservations can stop. If it comes back, update the driver."
-	xidMemory   = "The card found a memory error it could not correct. Put it in maintenance on Pools and cards and have it checked."
+	xidMemory   = "The card found a memory error it could not correct. Put it in maintenance on Pools and cards, and reset it once its reservations have ended."
+	xidReset    = "The card needs a reset. Put it in maintenance on Pools and cards, then restart the node once its reservations can stop. If it comes back, ask the vendor's support."
+	xidSupport  = "NVIDIA asks to contact support for this code. Put the card in maintenance on Pools and cards meanwhile."
 )
 
 // xidHints are the codes that point somewhere more precise than the general
-// hint of problemXidReported, after NVIDIA's public Xid list.
+// hint of problemXidReported, after the actions of NVIDIA's Xid catalog
+// (docs.nvidia.com/deploy/xid-errors, read 22 Dec 2026).
 var xidHints = map[int32]problemHint{
 	13: {Level: levelWarning, Fix: xidProgram},
 	31: {Level: levelWarning, Fix: xidProgram},
 	43: {Level: levelWarning, Fix: xidProgram},
 	45: {Level: levelWarning, Fix: "The driver ended a program's work on the GPU, often after another error or when a pod is stopped. Ask the team to check its job first."},
+	46: {Level: levelError, Fix: xidReset},
 	48: {Level: levelError, Fix: xidMemory},
-	63: {Level: levelWarning, Fix: "The card set a bad part of its memory aside. The repair ends with the card's next reset: plan one in a maintenance."},
-	64: {Level: levelError, Fix: "The card could not set a bad part of its memory aside. Put it in maintenance on Pools and cards and have it replaced."},
+	54: {Level: levelError, Fix: xidSupport},
+	62: {Level: levelError, Fix: xidReset},
+	63: {Level: levelWarning, Fix: "The card set a bad part of its memory aside. The repair ends with its next reset: plan one for when its reservations have ended."},
+	64: {Level: levelError, Fix: xidReset},
 	74: {Level: levelError, Fix: "The link between two cards had an error. Work on several cards may fail: check the link with the vendor's tools."},
 	79: {Level: levelError, Fix: "The node lost contact with the card. Restart the node once its reservations can stop. If it comes back, have the card and its power checked."},
 	94: {Level: levelWarning, Fix: "A memory error ended one program and touched no other. If it comes back, put the card in maintenance and have it checked."},
 	95: {Level: levelError, Fix: "A memory error may have touched every program on the card. Restart the node once its reservations can stop, and have the card checked."},
 
+	110: {Level: levelError, Fix: xidReset},
 	119: {Level: levelError, Fix: xidFirmware},
 	120: {Level: levelError, Fix: xidFirmware},
+	136: {Level: levelError, Fix: xidReset},
+	140: {Level: levelError, Fix: xidReset},
+	143: {Level: levelError, Fix: xidReset},
+	// It comes after another code and can hide it: never less than an error.
+	154: {Level: levelError, Fix: "The driver asks for an action on the card, often after another error. The driver's log on the node names both. Put the card in maintenance on Pools and cards meanwhile."},
+	155: {Level: levelError, Fix: xidReset},
+	156: {Level: levelError, Fix: xidReset},
+	158: {Level: levelError, Fix: xidReset},
+	173: {Level: levelError, Fix: xidSupport},
+	182: {Level: levelError, Fix: xidSupport},
 }
 
 // xidHint is the hint of the last Xid code a card reported: the code, never a
