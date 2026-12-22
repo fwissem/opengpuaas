@@ -135,16 +135,27 @@ func (r *GPUReservationReconciler) backend() *billingBackend {
 	return r.billing.Load()
 }
 
-// observe is the reservation as stored, seen at now, and its pool's applied
-// pricing. ns is the namespace as read by the reconcile, nil when it could
-// not be: then nothing opens or splits (AttrsKnown false), as while the keys
-// are unknown, the namespace has no team or the pool cannot be read. A pool
-// that does not exist has no weights: an open interval splits to unpriced.
+// tariff is the applied prices of a pool, for its billing records. A pool
+// that does not exist has none: its hours are unpriced. A failed read is an
+// error, never taken for a pool without prices.
+func (r *GPUReservationReconciler) tariff(ctx context.Context, name string) (*billing.Tariff, error) {
+	var pool v1alpha1.GPUPool
+	if err := r.client.Get(ctx, client.ObjectKey{Name: name}, &pool); client.IgnoreNotFound(err) != nil {
+		return nil, fmt.Errorf("read the prices of pool %s: %w", name, err)
+	}
+	return billing.NewTariff(pool.Status.AppliedPricing), nil
+}
+
+// observe is the reservation as stored, seen at now. ns is the namespace as
+// read by the reconcile, nil when it could not be: then nothing opens and no
+// label splits (AttrsKnown false), as while the keys are unknown or the
+// namespace has no team. When the prices cannot be read the error says so
+// and the record takes nothing from the observation (its Tariff is nil).
 // A Lifetime that is no longer active splits back to Timed at now (no time
 // is stored for that turn).
 func (r *GPUReservationReconciler) observe(ctx context.Context, ga *v1alpha1.GPUReservation, ns *corev1.Namespace,
-	now time.Time) (billing.Observation, []v1alpha1.AppliedPriceWeight) {
-	o := billing.Observation{Now: now, Attrs: billing.Attrs{Kind: v1alpha1.KindTimed}}
+	now time.Time) (billing.Observation, error) {
+	o := billing.Observation{Now: now, Attrs: billing.Attrs{Kind: v1alpha1.KindTimed}, PendingCloses: pendingHolds(ga)}
 	held, since, afterPause := billedHold(ga)
 	o.Holding, o.HeldSince = held, since.Time
 	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved); c != nil {
@@ -172,18 +183,10 @@ func (r *GPUReservationReconciler) observe(ctx context.Context, ga *v1alpha1.GPU
 		o.Attrs.Team = s.Keys.TeamOf(ns.Labels)
 		o.Attrs.Organisation, o.Attrs.Level = s.Keys.OrgOf(ns.Labels), s.levelOf(ns.Labels)
 	}
-	var pool v1alpha1.GPUPool
-	err := r.client.Get(ctx, client.ObjectKey{Name: ga.Spec.Pool}, &pool)
-	if err != nil && !apierrors.IsNotFound(err) {
-		logf.FromContext(ctx).Error(err, "read the pool's pricing for the billing record; the record is not split meanwhile",
-			"pool", ga.Spec.Pool)
-		o.PendingCloses = pendingHolds(ga, nil) // closed, not opened: the attributes are unknown
-		return o, nil
-	}
-	o.PendingCloses = pendingHolds(ga, pool.Status.AppliedPricing)
-	o.Attrs.Weights, _ = weightsAt(pool.Status.AppliedPricing, now)
 	o.AttrsKnown = o.Attrs.Team != ""
-	return o, pool.Status.AppliedPricing
+	var err error
+	o.Tariff, err = r.tariff(ctx, ga.Spec.Pool)
+	return o, err
 }
 
 // billedHold is the hold the billing record follows: condition Reserved
@@ -241,7 +244,9 @@ func pauseBilling(ga *v1alpha1.GPUReservation, on, held bool, since metav1.Time,
 
 // bill brings the reservation's record up to date from its stored status.
 // It is called once the status is written (or needed no write). It returns
-// when to look again: at the pool's next weight.
+// when to look again: at the pool's next price, or after billingRetry when
+// the prices could not be read (the record waits for them, no event says
+// when they can be).
 func (r *GPUReservationReconciler) bill(ctx context.Context, ga *v1alpha1.GPUReservation,
 	ns *corev1.Namespace) (time.Duration, error) {
 	be := r.backend()
@@ -249,9 +254,13 @@ func (r *GPUReservationReconciler) bill(ctx context.Context, ga *v1alpha1.GPURes
 		return 0, nil
 	}
 	now := time.Now()
-	o, applied := r.observe(ctx, ga, ns, now)
 	var wait time.Duration
-	if _, next := weightsAt(applied, now); !next.IsZero() {
+	o, err := r.observe(ctx, ga, ns, now)
+	if err != nil {
+		logf.FromContext(ctx).Error(err, "the billing record waits for the prices of its pool", "assignment", ga.Name,
+			"namespace", ga.Namespace, "retryIn", billingRetry.String())
+		wait = billingRetry
+	} else if _, next := o.Tariff.At(now); !next.IsZero() {
 		wait = next.Sub(now)
 	}
 	rec, found, err := be.record(ctx, ga.UID)
@@ -266,7 +275,7 @@ func (r *GPUReservationReconciler) bill(ctx context.Context, ga *v1alpha1.GPURes
 		}
 	}
 	if rec.Version == "" && o.Holding {
-		if rec, err = r.openRecord(ctx, be, ga, o, applied); err != nil || rec.Version == "" {
+		if rec, err = r.openRecord(ctx, be, ga, o); err != nil || rec.Version == "" {
 			return wait, err
 		}
 		if rec, err = r.applyBilling(ctx, be, ga, rec, o); err != nil {
@@ -298,18 +307,17 @@ func (r *GPUReservationReconciler) billOrRetry(ctx context.Context, ga *v1alpha1
 }
 
 // openRecord writes the new record of the reservation, opened at the stored
-// start with the weights in force then (a later weight splits it). Nothing
-// is written (Version stays "") while the attributes are not known, or the
-// memory held is not: whole cards whose card memory is unknown.
+// start. Nothing is written (Version stays "") while the attributes or the
+// prices are not known, or the memory held is not: whole cards whose card
+// memory is unknown.
 func (r *GPUReservationReconciler) openRecord(ctx context.Context, be *billingBackend, ga *v1alpha1.GPUReservation,
-	o billing.Observation, applied []v1alpha1.AppliedPriceWeight) (billing.Record, error) {
+	o billing.Observation) (billing.Record, error) {
 	rec := r.newRecord(ctx, ga)
 	if rec.Memory == 0 {
 		return rec, nil
 	}
 	open := o
 	open.Ending, open.EndReason = false, ""
-	open.Attrs.Weights, _ = weightsAt(applied, o.HeldSince)
 	return r.applyBilling(ctx, be, ga, rec, open)
 }
 
@@ -424,7 +432,7 @@ func (r *GPUReservationReconciler) trimPending(ctx context.Context, ga *v1alpha1
 	if err != nil {
 		return
 	}
-	o := billing.Observation{PendingCloses: pendingHolds(ga, nil)}
+	o := billing.Observation{PendingCloses: pendingHolds(ga)}
 	held, since, _ := billedHold(ga)
 	o.Holding, o.HeldSince = held, since.Time
 	if !found {
@@ -442,14 +450,11 @@ func (r *GPUReservationReconciler) trimPending(ctx context.Context, ga *v1alpha1
 	ga.Status.PendingCloses = keep
 }
 
-// pendingHolds is status.pendingCloses for the billing record, each with
-// the weights of applied in force at its start.
-func pendingHolds(ga *v1alpha1.GPUReservation, applied []v1alpha1.AppliedPriceWeight) []billing.Hold {
+// pendingHolds is status.pendingCloses for the billing record.
+func pendingHolds(ga *v1alpha1.GPUReservation) []billing.Hold {
 	holds := make([]billing.Hold, 0, len(ga.Status.PendingCloses))
 	for _, p := range ga.Status.PendingCloses {
-		w, _ := weightsAt(applied, p.Start.Time)
-		holds = append(holds, billing.Hold{Start: p.Start.Time, End: p.End.Time,
-			Reason: v1alpha1.UsageCloseReason(p.Reason), Weights: w})
+		holds = append(holds, billing.Hold{Start: p.Start.Time, End: p.End.Time, Reason: v1alpha1.UsageCloseReason(p.Reason)})
 	}
 	return holds
 }
@@ -516,15 +521,16 @@ func (r *GPUReservationReconciler) namespaceOrNil(ctx context.Context, name stri
 
 // endBilling closes the reservation's record at the stored end and sets its
 // end reason. It is called before the finalizer goes, once the GPU is
-// released: an error keeps the finalizer. A reservation that never held a
-// GPU has nothing to write.
+// released: an error keeps the finalizer. An ended record never changes, so
+// it waits for the prices when they cannot be read. A reservation that never
+// held a GPU has nothing to write.
 func (r *GPUReservationReconciler) endBilling(ctx context.Context, ga *v1alpha1.GPUReservation) error {
 	be := r.backend()
 	if be == nil {
 		return nil
 	}
 	// The namespace is only needed to open a record never written.
-	o, applied := r.observe(ctx, ga, r.namespaceOrNil(ctx, ga.Namespace), time.Now())
+	o, priceErr := r.observe(ctx, ga, r.namespaceOrNil(ctx, ga.Namespace), time.Now())
 	o.Ending, o.EndReason = true, endReason(ga)
 	rec, found, err := be.record(ctx, ga.UID)
 	if err == nil && !found && be.ledger.Ready() {
@@ -533,17 +539,20 @@ func (r *GPUReservationReconciler) endBilling(ctx context.Context, ga *v1alpha1.
 	if err != nil {
 		return fmt.Errorf("read the billing record of %s/%s: %w", ga.Namespace, ga.Name, err)
 	}
-	if !found {
-		if !o.Holding {
-			// A published release already said so (billBeforeRelease): one
-			// Warning per hold.
-			if heldAGPU(ga) && !o.Released {
-				r.holdNotRecorded(ctx, ga, holdNoRecord)
-			}
-			return nil
+	if !found && !o.Holding {
+		// A published release already said so (billBeforeRelease): one
+		// Warning per hold.
+		if heldAGPU(ga) && !o.Released {
+			r.holdNotRecorded(ctx, ga, holdNoRecord)
 		}
+		return nil
+	}
+	if priceErr != nil && !rec.Ended() {
+		return fmt.Errorf("end the billing record of %s/%s: %w", ga.Namespace, ga.Name, priceErr)
+	}
+	if !found {
 		// Held but never recorded: open at the stored start, then close.
-		if rec, err = r.openRecord(ctx, be, ga, o, applied); err != nil {
+		if rec, err = r.openRecord(ctx, be, ga, o); err != nil {
 			return err
 		}
 		if rec.Version == "" {
@@ -773,6 +782,11 @@ func (k *billingKeeper) run(ctx context.Context) {
 			continue // its reservation lives, or cannot be read: not an orphan
 		}
 		orphaned := billing.Observation{Now: now, Ending: true, EndReason: v1alpha1.UsageEndOrphaned}
+		if orphaned.Tariff, err = k.r.tariff(ctx, rec.Pool); err != nil {
+			log.Error(err, "an orphaned billing record stays open until the next run", "record", rec.UID)
+			failed++
+			continue
+		}
 		closed, err := billing.Apply(ctx, be.store, rec, orphaned)
 		if err != nil {
 			log.Error(err, "close an orphaned billing record", "record", rec.UID)

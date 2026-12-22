@@ -2,6 +2,8 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
+	"math/big"
 	"slices"
 	"strings"
 	"testing"
@@ -14,6 +16,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/billing"
 	"github.com/fwissem/opengpuaas/internal/inventory"
 )
 
@@ -376,13 +379,34 @@ func TestAppliedPricing(t *testing.T) {
 			wantStatus: metav1.ConditionFalse,
 		},
 		{
-			name: "a removed effective entry goes once a later one is in force",
+			// Until decision 99 it was dropped, and an hour of its time
+			// written late lost its price.
+			name: "a removed effective entry stays once a later one is in force: it prices the hours it was in force",
 			spec: []v1alpha1.PriceWeight{pw(at(-48*time.Hour), "0.7")},
 			stored: []v1alpha1.AppliedPriceWeight{
 				applied(at(-72*time.Hour), "0.5", at(-3*time.Hour)),
 				applied(at(-48*time.Hour), "0.7", at(-time.Hour)),
 			},
-			want:       []v1alpha1.AppliedPriceWeight{applied(at(-48*time.Hour), "0.7", at(-time.Hour))},
+			want: []v1alpha1.AppliedPriceWeight{
+				applied(at(-72*time.Hour), "0.5", at(-3*time.Hour)),
+				applied(at(-48*time.Hour), "0.7", at(-time.Hour)),
+			},
+			wantStatus: metav1.ConditionTrue,
+		},
+		{
+			name:   "a clock behind the first sighting does not move it",
+			spec:   []v1alpha1.PriceWeight{pw(at(-48*time.Hour), "0.5")},
+			stored: []v1alpha1.AppliedPriceWeight{applied(at(-48*time.Hour), "0.5", at(5*time.Second))},
+			want:   []v1alpha1.AppliedPriceWeight{applied(at(-48*time.Hour), "0.5", at(5*time.Second))}, wantStatus: metav1.ConditionTrue,
+		},
+		{
+			name:   "an entry first seen in the second of the last price, or by a clock behind it, takes effect after it",
+			spec:   []v1alpha1.PriceWeight{pw(at(-48*time.Hour), "0.5"), pw(at(-24*time.Hour), "0.7")},
+			stored: []v1alpha1.AppliedPriceWeight{applied(at(-48*time.Hour), "0.5", at(5*time.Second))},
+			want: []v1alpha1.AppliedPriceWeight{
+				applied(at(-48*time.Hour), "0.5", at(5*time.Second)),
+				applied(at(-24*time.Hour), "0.7", at(6*time.Second)),
+			},
 			wantStatus: metav1.ConditionTrue,
 		},
 		{
@@ -433,29 +457,98 @@ func TestAppliedPricingKeepsEveryEntryOfTheSpec(t *testing.T) {
 	}
 }
 
-// TestWeightsAt: the weights in force at t are those of the applied entry
-// with the latest effectiveFrom not after t; next is the first one after t.
-func TestWeightsAt(t *testing.T) {
+// applyPass is one pass of the publisher over obj at now, the status stored
+// and read back as the API server does it (times in whole seconds).
+func applyPass(t *testing.T, obj *v1alpha1.GPUPool, now time.Time) {
+	t.Helper()
+	st := listedStatus(obj, nil)
+	applyPricing(obj, &st, now)
+	raw, err := json.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	obj.Status = v1alpha1.GPUPoolStatus{}
+	if err := json.Unmarshal(raw, &obj.Status); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestAppliedPricingFractionOfASecond: a price dated with a fraction of a
+// second is one entry, first seen once: later passes change nothing.
+func TestAppliedPricingFractionOfASecond(t *testing.T) {
 	now := time.Date(2026, time.December, 3, 10, 0, 0, 0, time.UTC)
-	entry := func(d time.Duration, gb, card string) v1alpha1.AppliedPriceWeight {
-		return v1alpha1.AppliedPriceWeight{
-			PriceWeight:   v1alpha1.PriceWeight{From: metav1.NewTime(now.Add(d)), CostPerGBHour: gb, CostPerCardHour: card},
-			EffectiveFrom: metav1.NewTime(now.Add(d)),
+	for _, from := range []time.Time{now.Add(-500 * time.Millisecond), now.Add(time.Minute + 500*time.Millisecond)} {
+		obj := gpuPool("pool-x", "", 3)
+		obj.Spec.Pricing = []v1alpha1.PriceWeight{{From: metav1.NewTime(from), CostPerGBHour: "1"}}
+		applyPass(t, obj, now)
+		first := obj.Status.DeepCopy()
+		for i := range 3 {
+			applyPass(t, obj, now.Add(time.Duration(i+1)*10*time.Minute))
+		}
+		if len(first.AppliedPricing) != 1 || !equality.Semantic.DeepEqual(obj.Status, *first) {
+			t.Errorf("from %s: applied %+v, then %+v", from.Format(time.RFC3339Nano), first.AppliedPricing, obj.Status.AppliedPricing)
 		}
 	}
-	applied := []v1alpha1.AppliedPriceWeight{entry(-time.Hour, "0.5", ""), entry(-2*time.Hour, "0.25", "3"), entry(time.Hour, "1", "")}
-	w, next := weightsAt(applied, now)
-	if w.PerGBHour == nil || w.PerGBHour.String() != "0.5" || w.PerCardHour != nil || !w.From.Equal(now.Add(-time.Hour)) {
-		t.Errorf("weights now = %+v", w)
+}
+
+// TestAppliedPricingDropsTheOldestWhenFull: the status keeps at most
+// maxAppliedPricing entries; the superseded ones no longer in the spec go,
+// the oldest first, never one of the spec nor the one in force.
+func TestAppliedPricingDropsTheOldestWhenFull(t *testing.T) {
+	now := time.Date(2026, time.December, 3, 10, 0, 0, 0, time.UTC)
+	entry := func(i int) v1alpha1.AppliedPriceWeight { // in force from i hours after a start in the past
+		from := metav1.NewTime(now.Add(time.Duration(i-100) * time.Hour))
+		return v1alpha1.AppliedPriceWeight{PriceWeight: v1alpha1.PriceWeight{From: from, CostPerGBHour: "1"}, EffectiveFrom: from}
 	}
-	if !next.Equal(now.Add(time.Hour)) {
-		t.Errorf("next = %s, want %s", next, now.Add(time.Hour))
+	obj := gpuPool("pool-x", "", 3)
+	for i := range maxAppliedPricing {
+		obj.Status.AppliedPricing = append(obj.Status.AppliedPricing, entry(i))
 	}
-	w, _ = weightsAt(applied, now.Add(-90*time.Minute))
-	if w.PerCardHour == nil || w.PerCardHour.String() != "3" {
-		t.Errorf("weights 90 min ago = %+v", w)
+	next := v1alpha1.PriceWeight{From: metav1.NewTime(now.Add(time.Hour)), CostPerGBHour: "2"}
+	obj.Spec.Pricing = []v1alpha1.PriceWeight{entry(0).PriceWeight, next}
+	applyPass(t, obj, now)
+	got := obj.Status.AppliedPricing
+	want := []time.Time{entry(0).From.UTC()}
+	for i := 2; i < maxAppliedPricing; i++ {
+		want = append(want, entry(i).From.UTC())
 	}
-	if w, next := weightsAt(applied, now.Add(-3*time.Hour)); w.PerGBHour != nil || !next.Equal(now.Add(-2*time.Hour)) {
-		t.Errorf("before every entry: %+v, next %s", w, next)
+	want = append(want, next.From.UTC())
+	if !slices.EqualFunc(got, want, func(a v1alpha1.AppliedPriceWeight, from time.Time) bool { return a.From.Time.Equal(from) }) {
+		t.Errorf("%d entries %+v, want all but the second", len(got), got)
+	}
+}
+
+// TestRemovedPricesStillPriceTheirHours: prices 1, 2 from the first hour and
+// 3 from the second; an administrator removes the old ones after three hours
+// while the billing store is down. Written after five hours, the record
+// prices each hour as it was.
+func TestRemovedPricesStillPriceTheirHours(t *testing.T) {
+	start := time.Date(2026, time.December, 3, 10, 0, 0, 0, time.UTC)
+	hour := func(n int) time.Time { return start.Add(time.Duration(n) * time.Hour) }
+	obj := gpuPool("pool-x", "", 3)
+	for i, gb := range []string{"1", "2", "3"} {
+		obj.Spec.Pricing = append(obj.Spec.Pricing, v1alpha1.PriceWeight{From: metav1.NewTime(hour(i)), CostPerGBHour: gb})
+	}
+	seen := func(now time.Time) billing.Observation {
+		applyPass(t, obj, now)
+		return billing.Observation{Now: now, Holding: true, HeldSince: start, AttrsKnown: true, Tariff: billing.NewTariff(obj.Status.AppliedPricing),
+			Attrs: billing.Attrs{Team: "red", Level: testLevel, Kind: v1alpha1.KindTimed}}
+	}
+	rec, _ := billing.Next(billing.Record{UID: "u", Memory: 20 << 30}, seen(start))
+	obj.Spec.Pricing = obj.Spec.Pricing[2:]
+	seen(hour(3))
+	ending := seen(hour(5))
+	ending.Ending, ending.EndReason = true, v1alpha1.UsageEndDeleted
+	rec, _ = billing.Next(rec, ending)
+
+	sum := new(big.Rat)
+	for _, row := range billing.Rows([]billing.Record{rec}, billing.MonthOf(start), hour(5)) {
+		if row.Cost == nil {
+			t.Fatalf("an unpriced interval: %+v", rec.Intervals)
+		}
+		sum.Add(sum, row.Cost)
+	}
+	if want := big.NewRat(20*(1+2+3+3+3), 1); sum.Cmp(want) != 0 {
+		t.Errorf("cost %s, want %s: %+v", sum.FloatString(2), want.FloatString(2), rec.Intervals)
 	}
 }

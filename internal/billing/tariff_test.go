@@ -1,0 +1,371 @@
+package billing
+
+import (
+	"fmt"
+	"math/big"
+	"math/rand/v2"
+	"reflect"
+	"slices"
+	"testing"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+)
+
+// TestTariffAt: the price in force at t is that of the applied entry with
+// the latest effectiveFrom not after t; next is the first one after t.
+func TestTariffAt(t *testing.T) {
+	now := t0
+	entry := func(d time.Duration, gb, card string) v1alpha1.AppliedPriceWeight {
+		return v1alpha1.AppliedPriceWeight{
+			PriceWeight:   v1alpha1.PriceWeight{From: metav1.NewTime(now.Add(d)), CostPerGBHour: gb, CostPerCardHour: card},
+			EffectiveFrom: metav1.NewTime(now.Add(d)),
+		}
+	}
+	tariff := NewTariff([]v1alpha1.AppliedPriceWeight{entry(-time.Hour, "0.5", ""), entry(-2*time.Hour, "0.25", "3"), entry(time.Hour, "1", "")})
+	w, next := tariff.At(now)
+	if w.PerGBHour == nil || w.PerGBHour.String() != "0.5" || w.PerCardHour != nil || !w.From.Equal(now.Add(-time.Hour)) {
+		t.Errorf("weights now = %+v", w)
+	}
+	if !next.Equal(now.Add(time.Hour)) {
+		t.Errorf("next = %s, want %s", next, now.Add(time.Hour))
+	}
+	w, _ = tariff.At(now.Add(-90 * time.Minute))
+	if w.PerCardHour == nil || w.PerCardHour.String() != "3" {
+		t.Errorf("weights 90 min ago = %+v", w)
+	}
+	if w, next := tariff.At(now.Add(-3 * time.Hour)); w.PerGBHour != nil || !next.Equal(now.Add(-2*time.Hour)) {
+		t.Errorf("before every entry: %+v, next %s", w, next)
+	}
+	if w, next := (&Tariff{}).At(now); w != (Weights{}) || !next.IsZero() {
+		t.Errorf("no price: %+v, next %s", w, next)
+	}
+}
+
+// totalCost is the cost of the closed intervals of r, and their hours
+// without a price.
+func totalCost(r Record) (sum *big.Rat, unpriced time.Duration) {
+	sum = new(big.Rat)
+	for _, iv := range r.Intervals {
+		if iv.Open() {
+			continue
+		}
+		d := iv.End.Sub(iv.Start)
+		if c := cost(r, iv, int64(d/time.Second)); c != nil {
+			sum.Add(sum, c)
+		} else {
+			unpriced += d
+		}
+	}
+	return sum, unpriced
+}
+
+// TestNextPricesEachHour: each held hour costs the price of that hour,
+// however late the record is written. In each case the store answers at the
+// opening and at the end only; hours are counted from t0.
+func TestNextPricesEachHour(t *testing.T) {
+	h := func(n float64) time.Time { return t0.Add(time.Duration(n * float64(time.Hour))) }
+	ended := func(now, end float64, prices ...v1alpha1.AppliedPriceWeight) Observation {
+		return Observation{Now: h(now), HeldSince: h(end), HoldEndedAt: h(end), Released: true, Attrs: redAttrs(), AttrsKnown: true,
+			Tariff: NewTariff(prices)}
+	}
+	for _, tc := range []struct {
+		name   string
+		memory int64
+		prices []v1alpha1.AppliedPriceWeight
+		late   Observation // the one observation after the opening
+		want   string
+	}{
+		{
+			name: "two price dates pass while the store is down", memory: 10,
+			prices: []v1alpha1.AppliedPriceWeight{applied("1", h(-1)), applied("2", h(1)), applied("3", h(2))},
+			late:   holding(h(0), h(3), redAttrs()), want: "60",
+		},
+		{
+			name: "a hold starts again, then the price changes, before the store answers", memory: 10,
+			prices: []v1alpha1.AppliedPriceWeight{applied("1", h(-1)), applied("3", h(2))},
+			late: func() Observation {
+				o := holding(h(1.5), h(3), redAttrs())
+				o.PendingCloses = []Hold{{Start: h(0), End: h(1), Reason: v1alpha1.UsageCloseCardUnhealthy}}
+				return o
+			}(), want: "45",
+		},
+		{
+			name: "a price change and the release in one outage", memory: 10,
+			prices: []v1alpha1.AppliedPriceWeight{applied("1", h(-1)), applied("3", h(1))},
+			late: func() Observation {
+				o := ended(3, 2)
+				o.PendingCloses = []Hold{{Start: h(0), End: h(2), Reason: v1alpha1.UsageCloseReleased}}
+				return o
+			}(), want: "40",
+		},
+		{
+			name: "a hold the record never opened, across a price date", memory: 10,
+			prices: []v1alpha1.AppliedPriceWeight{applied("1", h(-1)), applied("3", h(3))},
+			late: func() Observation {
+				o := ended(5, 4)
+				o.PendingCloses = []Hold{{Start: h(0), End: h(1), Reason: v1alpha1.UsageCloseAllocationLost},
+					{Start: h(2), End: h(4), Reason: v1alpha1.UsageCloseReleased}}
+				return o
+			}(), want: "50",
+		},
+		{
+			name: "a missed close, found when a later hold runs", memory: 10,
+			prices: []v1alpha1.AppliedPriceWeight{applied("1", h(-1)), applied("3", h(1))},
+			late: func() Observation {
+				o := holding(h(3), h(3), redAttrs())
+				o.HoldEndedAt = h(2)
+				return o
+			}(), want: "40",
+		},
+		{
+			name: "an orphan closed when it is found", memory: 20,
+			prices: []v1alpha1.AppliedPriceWeight{applied("1", h(-1)), applied("3", h(1))},
+			late:   Observation{Now: h(4), Ending: true, EndReason: v1alpha1.UsageEndOrphaned}, want: "200",
+		},
+		{
+			name: "the last close while the namespace cannot be read", memory: 20,
+			prices: []v1alpha1.AppliedPriceWeight{applied("1", h(-1)), applied("3", h(1))},
+			late: Observation{Now: h(4), HeldSince: h(3), HoldEndedAt: h(3), Released: true, Ending: true,
+				EndReason: v1alpha1.UsageEndDeleted}, want: "140",
+		},
+		{
+			name: "a price dated at the end prices nothing", memory: 10,
+			prices: []v1alpha1.AppliedPriceWeight{applied("1", h(-1)), applied("3", h(2))},
+			late:   ended(3, 2), want: "20",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRecord()
+			r.Memory = tc.memory * gi
+			r, _ = next(t, r, holding(h(0), h(0), redAttrs(), tc.prices...))
+			o := tc.late
+			o.Tariff = NewTariff(tc.prices)
+			r, _ = next(t, r, o)
+			if n := len(r.Intervals); r.Intervals[n-1].Open() { // end the running hold now
+				r, _ = next(t, r, Observation{Now: o.Now, HeldSince: o.Now, Released: true, Tariff: o.Tariff})
+			}
+			if got, unpriced := totalCost(r); got.Cmp(rat(t, tc.want)) != 0 || unpriced != 0 {
+				t.Errorf("cost %s with %s unpriced, want %s: %+v", got.FloatString(2), unpriced, tc.want, r.Intervals)
+			}
+			for i, iv := range r.Intervals {
+				if !iv.End.After(iv.Start) && iv.CloseReason == v1alpha1.UsageClosePriceChanged || i > 0 && iv.Start.Before(r.Intervals[i-1].End) {
+					t.Errorf("interval %d %+v", i, iv)
+				}
+			}
+		})
+	}
+}
+
+// TestNextPriceEdges: what the prices do to an open interval besides a new
+// price in time order.
+func TestNextPriceEdges(t *testing.T) {
+	hour := func(n int) time.Time { return t0.Add(time.Duration(n) * time.Hour) }
+	price1 := applied("1", hour(-1))
+	open := func(t *testing.T, prices ...v1alpha1.AppliedPriceWeight) Record {
+		t.Helper()
+		r, _ := next(t, newRecord(), holding(t0, t0, redAttrs(), prices...))
+		return r
+	}
+	t.Run("prices not read: nothing opens, splits, closes or ends", func(t *testing.T) {
+		unread := holding(t0, hour(3), redAttrs())
+		unread.Attrs.Team, unread.Tariff = "blue", nil
+		if r, changed := Next(newRecord(), unread); changed || len(r.Intervals) != 0 {
+			t.Errorf("opened %+v", r.Intervals)
+		}
+		r := open(t, applied("1", hour(-1)))
+		ending := Observation{Now: hour(3), HeldSince: hour(2), Released: true, Ending: true, EndReason: v1alpha1.UsageEndDeleted,
+			PendingCloses: []Hold{{Start: t0, End: hour(2), Reason: v1alpha1.UsageCloseReleased}}}
+		for name, o := range map[string]Observation{"split": unread, "end": ending} {
+			if got, changed := Next(r, o); changed || !reflect.DeepEqual(got, r) {
+				t.Errorf("%s: %+v", name, got)
+			}
+		}
+		if Settled(r, ending, ending.PendingCloses[0]) {
+			t.Error("the end of the hold is settled before the record shows it")
+		}
+	})
+	t.Run("a price dated in the second it is seen, or in the second of the end", func(t *testing.T) {
+		prices := []v1alpha1.AppliedPriceWeight{price1, applied("2", hour(1))}
+		r, _ := next(t, open(t, prices...), holding(t0, hour(1), redAttrs(), prices...))
+		if len(r.Intervals) != 2 || !r.Intervals[1].Start.Equal(hour(1)) || gbPrice(r.Intervals[1]) != "2" {
+			t.Errorf("seen: %+v, want the new price from its second", r.Intervals)
+		}
+		r, _ = next(t, open(t, prices...), Observation{Now: hour(2), HeldSince: hour(1), Released: true, Tariff: NewTariff(prices)})
+		if len(r.Intervals) != 1 || !r.Intervals[0].End.Equal(hour(1)) || r.Intervals[0].CloseReason != v1alpha1.UsageCloseReleased {
+			t.Errorf("ended: %+v, want one interval, Released", r.Intervals)
+		}
+	})
+	t.Run("a price never goes back", func(t *testing.T) {
+		r := open(t, applied("1", hour(-2)), applied("2", hour(-1)))
+		// A stale read of the pool, and a clock behind the price in force.
+		stale := holding(t0, hour(1), redAttrs(), applied("1", hour(-2)))
+		behind := holding(t0, hour(-2), redAttrs(), applied("2", hour(-1)))
+		for name, o := range map[string]Observation{"stale": stale, "behind": behind} {
+			if got, changed := next(t, r, o); changed || gbPrice(got.Intervals[0]) != "2" {
+				t.Errorf("%s: %+v", name, got.Intervals)
+			}
+		}
+	})
+	t.Run("the pool is gone: unpriced from now, never before", func(t *testing.T) {
+		for name, prices := range map[string][]v1alpha1.AppliedPriceWeight{
+			"no pool": nil, "made again with a later price": {applied("5", hour(4))},
+		} {
+			r, _ := next(t, open(t, applied("1", hour(-1))), holding(t0, hour(2), redAttrs(), prices...))
+			if len(r.Intervals) != 2 || !r.Intervals[0].End.Equal(hour(2)) || gbPrice(r.Intervals[0]) != "1" || gbPrice(r.Intervals[1]) != "none" {
+				t.Errorf("%s: %+v", name, r.Intervals)
+			}
+		}
+	})
+	t.Run("a new price splits while the namespace cannot be read", func(t *testing.T) {
+		prices := []v1alpha1.AppliedPriceWeight{applied("1", hour(-1)), applied("3", hour(1))}
+		o := holding(t0, hour(2), Attrs{Kind: v1alpha1.KindTimed}, prices...)
+		o.AttrsKnown = false
+		r, _ := next(t, open(t, prices...), o)
+		if len(r.Intervals) != 2 || !r.Intervals[1].Start.Equal(hour(1)) || r.Intervals[1].Team != "red" || gbPrice(r.Intervals[1]) != "3" {
+			t.Errorf("intervals %+v", r.Intervals)
+		}
+		// A Lifetime activated before the price waits for the namespace, as
+		// without prices, and the price with it: both keep their own time.
+		o.Attrs.Kind, o.KindSince = v1alpha1.KindLifetime, t0.Add(30*time.Minute)
+		if got, changed := next(t, open(t, prices...), o); changed {
+			t.Errorf("split before the activation is known: %+v", got.Intervals)
+		}
+		o.Attrs, o.AttrsKnown = redAttrs(), true
+		o.Attrs.Kind = v1alpha1.KindLifetime
+		r, _ = next(t, open(t, prices...), o)
+		if len(r.Intervals) != 3 || !r.Intervals[1].Start.Equal(o.KindSince) || !r.Intervals[2].Start.Equal(hour(1)) {
+			t.Errorf("intervals %+v", r.Intervals)
+		}
+	})
+	t.Run("a record short of room keeps its price to the end", func(t *testing.T) {
+		r := newRecord()
+		for i := range MaxIntervals - 3 {
+			s := t0.Add(-time.Duration(MaxIntervals-i) * time.Minute)
+			r.Intervals = append(r.Intervals, Interval{Attrs: redAttrs(), Start: s, End: s.Add(30 * time.Second),
+				CloseReason: v1alpha1.UsageCloseAllocationLost})
+		}
+		r, _ = next(t, r, holding(t0, t0, redAttrs()))
+		prices := []v1alpha1.AppliedPriceWeight{applied("1", hour(1)), applied("2", hour(2)), applied("3", hour(3))}
+		r, _ = next(t, r, Observation{Now: hour(5), HeldSince: hour(4), Released: true, Tariff: NewTariff(prices)})
+		last := r.Intervals[len(r.Intervals)-1]
+		if len(r.Intervals) != MaxIntervals-1 || gbPrice(last) != "1" || !last.End.Equal(hour(4)) || last.CloseReason != v1alpha1.UsageCloseSplitsExhausted {
+			t.Errorf("%d intervals, last %+v", len(r.Intervals), last)
+		}
+	})
+}
+
+// priceWorld is a reservation in a pool with dated prices: a random history
+// in whole hours from t0, whose cost is known apart from the record.
+type priceWorld struct {
+	prices  []v1alpha1.AppliedPriceWeight
+	holds   [][2]int // [start, end), at most to end
+	answers []bool   // by hour: the store takes a write
+	nsKnown []bool   // by hour: the namespace is read
+	end     int
+}
+
+func (w priceWorld) hour(n int) time.Time { return t0.Add(time.Duration(n) * time.Hour) }
+
+func randomPriceWorld(rng *rand.Rand) priceWorld {
+	w := priceWorld{end: 24}
+	at := -4 + rng.IntN(8) // hours before the first price are unpriced
+	for range 1 + rng.IntN(6) {
+		w.prices = append(w.prices, applied(fmt.Sprint(1+rng.IntN(9)), w.hour(at)))
+		at += 1 + rng.IntN(7)
+	}
+	for range w.end {
+		w.answers = append(w.answers, rng.IntN(4) == 0)
+		w.nsKnown = append(w.nsKnown, rng.IntN(4) != 0)
+	}
+	for x := rng.IntN(3); x < 20; {
+		h := [2]int{x, min(x+1+rng.IntN(9), w.end)}
+		w.holds = append(w.holds, h)
+		x = h[1] + 1 + rng.IntN(3)
+	}
+	return w
+}
+
+// observe is the reservation at hour now, with the ends of pending.
+func (w priceWorld) observe(now int, pending []Hold) Observation {
+	o := Observation{Now: w.hour(now), Attrs: redAttrs(), AttrsKnown: now == w.end || w.nsKnown[now], Tariff: NewTariff(w.prices), PendingCloses: pending}
+	for _, h := range w.holds {
+		if h[0] <= now {
+			o.Holding, o.HeldSince = h[1] > now, w.hour(h[0])
+		}
+		if h[1] <= now {
+			o.HeldSince, o.HoldEndedAt = w.hour(h[1]), w.hour(h[1])
+		}
+	}
+	if now == w.end {
+		o.Ending, o.EndReason = true, v1alpha1.UsageEndDeleted
+	}
+	return o
+}
+
+// record is the record the controller would leave: written when the store
+// answers, and at the end.
+func (w priceWorld) record(t *testing.T) Record {
+	t.Helper()
+	r := newRecord()
+	var pending []Hold
+	for now := 0; now <= w.end; now++ {
+		for _, h := range w.holds {
+			if h[1] == now {
+				pending = append(pending, Hold{Start: w.hour(h[0]), End: w.hour(now), Reason: v1alpha1.UsageCloseAllocationLost})
+			}
+		}
+		if now < w.end && !w.answers[now] {
+			continue
+		}
+		o := w.observe(now, pending)
+		n, _ := next(t, r, o)
+		for i, iv := range r.Intervals {
+			if !iv.Open() && !reflect.DeepEqual(iv, n.Intervals[i]) {
+				t.Fatalf("hour %d rewrites the closed interval %+v as %+v", now, iv, n.Intervals[i])
+			}
+		}
+		r = n
+		pending = slices.DeleteFunc(slices.Clone(pending), func(h Hold) bool { return Settled(r, o, h) })
+	}
+	return r
+}
+
+// cost is the cost by definition, and the held hours without a price.
+func (w priceWorld) cost() (sum *big.Rat, unpriced time.Duration) {
+	sum = new(big.Rat)
+	for _, h := range w.holds {
+		for x := h[0]; x < h[1]; x++ {
+			var gb *Weight
+			for _, p := range w.prices { // in time order
+				if !p.EffectiveFrom.After(w.hour(x)) {
+					gb = parsedWeight(p.CostPerGBHour)
+				}
+			}
+			if gb == nil {
+				unpriced += time.Hour
+				continue
+			}
+			sum.Add(sum, new(big.Rat).SetFrac64(20*int64(*gb), weightScale))
+		}
+	}
+	return sum, unpriced
+}
+
+// TestNextPricesRandomWorlds: whatever the holds, the prices and the hours
+// the store or the namespace could not be read, the record costs what each
+// held hour cost, its closed intervals never change and an observation seen
+// twice writes once.
+func TestNextPricesRandomWorlds(t *testing.T) {
+	for seed := range uint64(3000) {
+		w := randomPriceWorld(rand.New(rand.NewPCG(seed, 1))) //nolint:gosec // G404: a reproducible test world, no secret
+		r := w.record(t)
+		got, unpriced := totalCost(r)
+		if want, free := w.cost(); got.Cmp(want) != 0 || unpriced != free || !r.Ended() {
+			t.Fatalf("seed %d: cost %s with %s unpriced, want %s with %s: %+v\n%+v", seed, got.FloatString(2), unpriced,
+				want.FloatString(2), free, w, r.Intervals)
+		}
+	}
+}

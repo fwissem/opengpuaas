@@ -17,7 +17,6 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
-	"github.com/fwissem/opengpuaas/internal/billing"
 	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/pools"
 )
@@ -346,69 +345,67 @@ func (p *SizesPublisher) syncGPUPools(ctx context.Context, list []v1alpha1.GPUPo
 // applied entries, seen at now, and the PricingApplied condition (only for a
 // pool that has or had pricing). An entry is effective from the later of its
 // date and the time it is first seen here, so that a change never rewrites
-// the past. Until then a spec edit or removal applies to it; from then on it
-// is frozen: a spec edit is ignored and the condition is False. An effective
-// entry removed from the spec stays while it is the one in force (the
-// removal is ignored, the condition False) and goes once a later one is in
-// force: no hour from then on is priced at it, and each interval keeps a
-// copy of the weights it was priced at. The applied list therefore holds at
-// most one entry more than the spec (spec.pricing's MaxItems), and an entry
-// still in the spec is never dropped, so it never comes back as a first
-// sighting.
+// the past, and always after the last price applied, whatever this clock
+// says. Until then a spec edit or removal applies to it; from then on it is
+// frozen: a spec edit is ignored and the condition is False, as is the
+// removal of the entry in force. An entry superseded since stays too: an
+// hour of its time may still be written late (an outage of the controller or
+// of the billing store). When the status is full the superseded entries no
+// longer in the spec go, the oldest first; an entry still in the spec is
+// never dropped, so it never comes back as a first sighting. Dates are
+// compared to the second, as the status stores them.
 func applyPricing(obj *v1alpha1.GPUPool, st *v1alpha1.GPUPoolStatus, now time.Time) {
-	now = now.UTC().Truncate(time.Second)
+	now = toSecond(now)
 	inSpec := func(a v1alpha1.AppliedPriceWeight) int {
-		return slices.IndexFunc(obj.Spec.Pricing, func(p v1alpha1.PriceWeight) bool { return p.From.Equal(&a.From) })
+		return slices.IndexFunc(obj.Spec.Pricing, func(p v1alpha1.PriceWeight) bool { return toSecond(p.From.Time).Equal(toSecond(a.From.Time)) })
 	}
-	// The effective entry in force now: the latest effectiveFrom, then from.
-	notBefore := func(a, b v1alpha1.AppliedPriceWeight) bool {
-		if c := a.EffectiveFrom.Compare(b.EffectiveFrom.Time); c != 0 {
-			return c > 0
-		}
-		return a.From.Compare(b.From.Time) >= 0
-	}
-	var inForce *v1alpha1.AppliedPriceWeight
-	for i, a := range obj.Status.AppliedPricing {
-		if !a.EffectiveFrom.After(now) && (inForce == nil || notBefore(a, *inForce)) {
-			inForce = &obj.Status.AppliedPricing[i]
-		}
+	byTime := func(a, b v1alpha1.AppliedPriceWeight) int {
+		return cmp.Or(a.EffectiveFrom.Compare(b.EffectiveFrom.Time), a.From.Compare(b.From.Time))
 	}
 	var out []v1alpha1.AppliedPriceWeight
-	ignored := false
-	for i, a := range obj.Status.AppliedPricing {
-		if a.EffectiveFrom.After(now) {
-			continue // not in force yet: it follows the spec below
+	for _, a := range obj.Status.AppliedPricing {
+		// Effective later than its date: a first sighting, which happened
+		// even if this clock is behind the one that stored it.
+		if !a.EffectiveFrom.After(now) || a.EffectiveFrom.After(toSecond(a.From.Time)) {
+			out = append(out, a)
+		} // else not in force yet: it follows the spec below
+	}
+	first, ignored := now, false // first: the earliest a price seen now takes effect
+	var inForce v1alpha1.AppliedPriceWeight
+	if len(out) > 0 {
+		inForce = slices.MaxFunc(out, byTime)
+		if after := inForce.EffectiveFrom.Add(time.Second).UTC(); after.After(first) {
+			first = after
 		}
-		j := inSpec(a)
-		switch {
-		case j >= 0:
-			if obj.Spec.Pricing[j].CostPerGBHour != a.CostPerGBHour || obj.Spec.Pricing[j].CostPerCardHour != a.CostPerCardHour {
-				ignored = true
-			}
-		case &obj.Status.AppliedPricing[i] == inForce:
-			ignored = true
-		default:
-			continue // removed and superseded: it prices no hour any more
+	}
+	superseded := func(a v1alpha1.AppliedPriceWeight) bool { return inSpec(a) < 0 && byTime(a, inForce) < 0 }
+	for _, a := range out {
+		if j := inSpec(a); j >= 0 {
+			ignored = ignored || obj.Spec.Pricing[j].CostPerGBHour != a.CostPerGBHour || obj.Spec.Pricing[j].CostPerCardHour != a.CostPerCardHour
+		} else {
+			ignored = ignored || !superseded(a)
 		}
-		out = append(out, a)
 	}
 	for _, p := range obj.Spec.Pricing {
-		if slices.ContainsFunc(out, func(a v1alpha1.AppliedPriceWeight) bool { return a.From.Equal(&p.From) }) {
+		p.From = metav1.NewTime(toSecond(p.From.Time))
+		if slices.ContainsFunc(out, func(a v1alpha1.AppliedPriceWeight) bool { return toSecond(a.From.Time).Equal(p.From.Time) }) {
 			continue
 		}
-		eff := p.From.UTC()
-		if eff.Before(now) {
-			eff = now // first seen now: never before
+		eff := p.From.Time
+		if eff.Before(first) {
+			eff = first
 		}
 		out = append(out, v1alpha1.AppliedPriceWeight{PriceWeight: p, EffectiveFrom: metav1.NewTime(eff)})
 	}
-	slices.SortStableFunc(out, func(a, b v1alpha1.AppliedPriceWeight) int {
-		if c := a.EffectiveFrom.Compare(b.EffectiveFrom.Time); c != 0 {
-			return c
+	slices.SortStableFunc(out, byTime)
+	excess := len(out) - maxAppliedPricing
+	st.AppliedPricing = slices.DeleteFunc(out, func(a v1alpha1.AppliedPriceWeight) bool {
+		drop := excess > 0 && superseded(a)
+		if drop {
+			excess--
 		}
-		return a.From.Compare(b.From.Time)
+		return drop
 	})
-	st.AppliedPricing = out
 	if len(out) == 0 && len(obj.Spec.Pricing) == 0 {
 		return
 	}
@@ -425,33 +422,8 @@ func applyPricing(obj *v1alpha1.GPUPool, st *v1alpha1.GPUPoolStatus, now time.Ti
 	st.Conditions = conds
 }
 
-// weightsAt is the weights in force at t, from the applied entries: those
-// of the entry with the latest effectiveFrom not after t (none: unpriced),
-// and the next effectiveFrom after t (zero: none).
-func weightsAt(applied []v1alpha1.AppliedPriceWeight, t time.Time) (billing.Weights, time.Time) {
-	var w billing.Weights
-	var next time.Time
-	for _, a := range applied {
-		eff := a.EffectiveFrom.UTC()
-		switch {
-		case eff.After(t):
-			if next.IsZero() || eff.Before(next) {
-				next = eff
-			}
-		case w.From.IsZero() || !eff.Before(w.From):
-			w = billing.Weights{From: eff, PerGBHour: parsedWeight(a.CostPerGBHour), PerCardHour: parsedWeight(a.CostPerCardHour)}
-		}
-	}
-	return w, next
-}
-
-// parsedWeight is a weight of the CRD's pattern, nil when absent.
-func parsedWeight(s string) *billing.Weight {
-	if w, err := billing.ParseWeight(s); err == nil {
-		return &w
-	}
-	return nil
-}
+// maxAppliedPricing bounds status.appliedPricing (the CRD's MaxItems).
+const maxAppliedPricing = 64
 
 // maxUnmanagedNodes bounds status.unmanagedNodes (the CRD's MaxItems).
 const maxUnmanagedNodes = 256
