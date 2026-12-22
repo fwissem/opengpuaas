@@ -562,22 +562,35 @@ func (s *Server) adminNamespaceInfos(ctx context.Context, rows []*v1alpha1.GPURe
 
 // historyCache holds the last history read, shared by the administrators'
 // requests (each passes its own fresh admin check first): a burst of loads
-// of /admin costs one list call, and a cold cache is filled by one request
-// at a time.
+// of /admin costs one read, and a cold cache is filled by one request at a
+// time, the one that holds turn. mu guards the rest and is never held during
+// a call.
 type historyCache struct {
+	turn   chan struct{}
 	mu     sync.Mutex
 	at     time.Time
 	valid  bool
 	events []eventView
 	capped bool
+	drops  int // how often it was dropped
 }
 
 // dropHistory forgets the cached history, after the portal recorded an
-// event, so the next page shows it.
+// event, so the next page shows it. It does not wait for a read under way,
+// whose result is then not kept.
 func (s *Server) dropHistory() {
 	s.history.mu.Lock()
 	s.history.valid = false
+	s.history.drops++
 	s.history.mu.Unlock()
+}
+
+// cached is the history while it is young enough, and how often it was
+// dropped so far.
+func (c *historyCache) cached(now time.Time) (events []eventView, capped, ok bool, drops int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.events, c.capped, c.valid && !now.Before(c.at) && now.Sub(c.at) < historyCacheTTL, c.drops
 }
 
 // historyEvents returns the last historySize events of GPUReservations (in
@@ -590,10 +603,17 @@ func (s *Server) historyEvents(request context.Context) ([]eventView, bool, erro
 	ctx, cancel := context.WithTimeout(request, s.historyTime)
 	defer cancel()
 	c := &s.history
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if now := s.now(); c.valid && !now.Before(c.at) && now.Sub(c.at) < historyCacheTTL {
-		return c.events, c.capped, nil
+	select {
+	case c.turn <- struct{}{}:
+		defer func() { <-c.turn }()
+	case <-ctx.Done():
+	}
+	if err := ctx.Err(); err != nil { // also when both were ready
+		return nil, false, err
+	}
+	events, capped, ok, drops := c.cached(s.now())
+	if ok {
+		return events, capped, nil
 	}
 	// The assignments' events in every namespace, and those of the Pools and
 	// Teams writes, which live in the default namespace (GPUPool and GPUTeam
@@ -635,7 +655,7 @@ func (s *Server) historyEvents(request context.Context) ([]eventView, bool, erro
 		return nil, false, err
 	}
 	var out []eventView
-	capped := false
+	capped = false
 	for _, r := range results {
 		out = append(out, r.views...)
 		capped = capped || r.capped
@@ -647,8 +667,10 @@ func (s *Server) historyEvents(request context.Context) ([]eventView, bool, erro
 	if len(out) > historySize {
 		out = slices.Clip(out[:historySize])
 	}
-	c.at, c.valid, c.events, c.capped = s.now(), true, out, capped
-	return out, c.capped, nil
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.at, c.valid, c.events, c.capped = s.now(), c.drops == drops, out, capped
+	return out, capped, nil
 }
 
 // adminAssignmentTarget reads the assignment an administrator's write names,

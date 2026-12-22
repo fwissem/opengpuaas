@@ -2,6 +2,7 @@ package portal
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -85,4 +86,95 @@ func TestAdminHistoryTakesItsTimeOnly(t *testing.T) {
 	s.clk.Advance(historyCacheTTL)
 	k.let.Store(0)
 	containsAll(t, "nothing read", s.do(http.MethodGet, "/admin", "root").Body.String(), "team-a/first", "The history cannot be read now.")
+}
+
+// heldEvents holds the lists of events until open is closed, and says on
+// started that one is held.
+type heldEvents struct {
+	Kube
+	started, open chan struct{}
+	lists         atomic.Int32
+}
+
+func (k *heldEvents) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if _, ok := list.(*corev1.EventList); ok {
+		if k.lists.Add(1) == 1 {
+			close(k.started)
+		}
+		<-k.open
+	}
+	return k.Kube.List(ctx, list, opts...)
+}
+
+// TestAdminHistoryWaitEndsWithTheRequest: a load that waits for another's read
+// of the history gives up when its own request ends, and a request that ended
+// gets nothing, not even from the cache.
+func TestAdminHistoryWaitEndsWithTheRequest(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	k := &heldEvents{Kube: s.srv.kube, started: make(chan struct{}), open: make(chan struct{})}
+	s.srv.kube = k
+	first := make(chan error, 1)
+	go func() {
+		_, _, err := s.srv.historyEvents(t.Context())
+		first <- err
+	}()
+	<-k.started
+	ctx, cancel := context.WithCancel(t.Context())
+	second := make(chan error, 1)
+	go func() {
+		_, _, err := s.srv.historyEvents(ctx)
+		second <- err
+	}()
+	cancel()
+	select {
+	case err := <-second:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("the waiting load: %v, want its cancellation", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("the waiting load outlives its request")
+	}
+	close(k.open)
+	if err := <-first; err != nil {
+		t.Fatalf("the first load: %v", err)
+	}
+	if _, _, err := s.srv.historyEvents(ctx); !errors.Is(err, context.Canceled) {
+		t.Errorf("an ended request got the cached history (%v)", err)
+	}
+}
+
+// TestAdminHistoryDroppedDuringARead: an administrator's write does not wait
+// for a read of the history, and what that read found, which may lack the
+// write's event, is not kept.
+func TestAdminHistoryDroppedDuringARead(t *testing.T) {
+	t.Parallel()
+	s := newAdminServer(t)
+	k := &heldEvents{Kube: s.srv.kube, started: make(chan struct{}), open: make(chan struct{})}
+	s.srv.kube = k
+	read := make(chan error, 1)
+	go func() {
+		_, _, err := s.srv.historyEvents(t.Context())
+		read <- err
+	}()
+	<-k.started
+	dropped := make(chan struct{})
+	go func() {
+		s.srv.dropHistory()
+		close(dropped)
+	}()
+	select {
+	case <-dropped:
+	case <-time.After(2 * time.Second):
+		t.Error("the write waits for the read")
+	}
+	close(k.open)
+	if err := <-read; err != nil {
+		t.Fatal(err)
+	}
+	<-dropped
+	lists := k.lists.Load()
+	if _, _, err := s.srv.historyEvents(t.Context()); err != nil || k.lists.Load() == lists {
+		t.Errorf("the history of before the write was kept (%v)", err)
+	}
 }

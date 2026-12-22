@@ -203,7 +203,8 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		return nil, err
 	}
 	s := &Server{cfg: cfg, authn: authn, checker: checker, namespaces: namespaces, csrf: csrf, inventory: inv, kube: markingKube{Kube: kube},
-		now: time.Now, pages: pages, static: ui.Static(), log: log, eventTurn: make(chan struct{}, 1), historyTime: historyReadTime}
+		now: time.Now, pages: pages, static: ui.Static(), log: log, eventTurn: make(chan struct{}, 1),
+		history: historyCache{turn: make(chan struct{}, 1)}, historyTime: historyReadTime}
 	// One reader of the team label keys: a finder made without keys lists
 	// by the server's.
 	if namespaces != nil && namespaces.keys == nil {
