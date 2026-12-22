@@ -718,6 +718,13 @@ type GPUReservationStatus struct {
 	// +optional
 	HeldFrom *metav1.Time `json:"heldFrom,omitempty"`
 
+	// StartUndated is true from the status write that begins a billed hold
+	// until the next one: the API server's date of that write is still there
+	// to check the start with, also after a restart of the controller. It
+	// means nothing once the billing record shows the hold.
+	// +optional
+	StartUndated bool `json:"startUndated,omitempty"`
+
 	// Consumers lists the pods currently using the claim.
 	// +optional
 	// +listType=set

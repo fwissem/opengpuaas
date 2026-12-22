@@ -66,7 +66,6 @@ The opposite happens too: the clock changed during a hold, and its end, or the p
 The other months and intervals of the reservation are charged as usual. What the check does not see:
 
 - A clock less than 5 minutes wrong: up to 5 minutes too many can be charged on each side of an interval.
-- An end that is too late, when two things happen together: the controller stops within seconds of storing it, and starts again only after that wrong time. An outage of the billing records alone is covered: the end is then dated on the reservation (`status.pendingCloses[].storedAt`).
 - Too few hours, when the clock went back during a hold, by less than the hold lasted: it was ahead at the start or behind at the end. Nothing marks them, and **the report of a month you have already billed can then show fewer hours**. When `OpenGPUaaSBillingClockWrong` has fired with a clock behind, compare the export of the months concerned with the one you billed from.
 - Bills restored from a backup: the time they were closed is lost. The page counts them and the column `flag` says `not_checked`; they are charged as recorded. A bill stays set aside only when the finding was kept in the record (`spec.overruns`), which happens at the first write after the wrong end. A warning on the page alone, for a bill closed in its last write, does not survive a restore: export the month before you restore. "Hours missing" does survive, but its possible hours can then be 0, which means not known.
 - The metrics use the controller's own clock: while it is ahead they can miss what the page shows.

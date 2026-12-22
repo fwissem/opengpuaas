@@ -1498,7 +1498,9 @@ func TestBilledHold(t *testing.T) {
 		{"a pause dated before the start: the clock went back", []metav1.Condition{cond(v1alpha1.ConditionReserved, metav1.ConditionTrue,
 			v1alpha1.ReasonReserved, end), sick}, at(paused), false, paused, true},
 		{"a recovery dated before the pause", []metav1.Condition{reserved, healthy}, at(end), true, recovered, true},
-		{"a pause in the second of the start is not this hold's", []metav1.Condition{reserved, sick}, at(start), true, start, false},
+		{"a pause in the second of the start", []metav1.Condition{reserved, sick}, at(start), false, start, true},
+		{"a recovery in the second of the start: a second later, a stretch of its own", []metav1.Condition{reserved,
+			cond(v1alpha1.ConditionCardHealthy, metav1.ConditionTrue, v1alpha1.ReasonCardRecovered, start)}, at(start), true, start.Add(time.Second), true},
 		{"released", []metav1.Condition{released, sick}, at(paused), false, end, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

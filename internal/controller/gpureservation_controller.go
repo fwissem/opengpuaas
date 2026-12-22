@@ -141,8 +141,6 @@ type GPUReservationReconciler struct {
 	wakes    *wakeSet
 	wakeNext chan event.GenericEvent
 	wake     *wakeTurn
-	// began is when the reconcile of this copy began (dateStart).
-	began time.Time
 	// position is --position-preference, resolved by Config.Validate; a
 	// pointer so the per-reconcile copies share it (setPositionPreference).
 	position *atomic.Bool
@@ -665,7 +663,7 @@ func sliceDevicesChanged(o, n *resourcev1.ResourceSliceSpec) bool {
 func (r *GPUReservationReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	buf := &eventBuffer{target: r.recorder}
 	rr := *r
-	rr.recorder, rr.events, rr.began = buf, buf, time.Now()
+	rr.recorder, rr.events = buf, buf
 	rr.wake = &wakeTurn{woken: r.wakes.take(req.NamespacedName)}
 	res, err := rr.reconcile(ctx, req)
 	rr.passWake(ctx)
@@ -689,10 +687,18 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	}
 	r.wake.saw(&ga)
 
+	if !ga.DeletionTimestamp.IsZero() && !controllerutil.ContainsFinalizer(&ga, Finalizer) {
+		return ctrl.Result{}, nil
+	}
+	// Before anything is written: a controller that stopped right after a turn
+	// of the hold left its date in the last status write only.
+	switch err := r.dateHolds(ctx, &ga); {
+	case apierrors.IsConflict(err):
+		return ctrl.Result{RequeueAfter: conflictRequeue}, nil
+	case err != nil:
+		return ctrl.Result{}, err
+	}
 	if !ga.DeletionTimestamp.IsZero() {
-		if !controllerutil.ContainsFinalizer(&ga, Finalizer) {
-			return ctrl.Result{}, nil
-		}
 		// Being deleted, it holds no room in the lifetime limit any more
 		// (lifetimeHoldings), nor through an activation recorded here.
 		if reservation.LifetimeActive(&ga) {
@@ -908,7 +914,7 @@ func (r *GPUReservationReconciler) finish(ctx context.Context, orig, ga *v1alpha
 	if equality.Semantic.DeepEqual(orig.Status, ga.Status) {
 		r.events.committed = true
 		if err != nil {
-			r.datePending(ctx, ga) // the caller stops at err: no billing follows
+			logUndated(ctx, r.dateHolds(ctx, ga)) // the caller stops at err: no billing follows
 		}
 		return res, err
 	}
@@ -916,6 +922,7 @@ func (r *GPUReservationReconciler) finish(ctx context.Context, orig, ga *v1alpha
 	if started {
 		ga.Status.HeldFrom = nil // the last stretch's
 	}
+	ga.Status.StartUndated = started && r.backend() != nil
 	// The optimistic lock makes a reconcile that started from a stale cache
 	// fail instead of writing, and repeating, what another one has written.
 	if perr := r.client.Status().Patch(ctx, ga, client.MergeFromWithOptions(orig, client.MergeFromWithOptimisticLock{})); perr != nil {
@@ -926,8 +933,11 @@ func (r *GPUReservationReconciler) finish(ctx context.Context, orig, ga *v1alpha
 		return ctrl.Result{}, errors.Join(err, fmt.Errorf("patch status: %w", perr))
 	}
 	r.events.committed = true
-	if started {
-		r.dateStart(ctx, ga)
+	if at := statusWritten(ga); ga.Status.StartUndated && at != nil {
+		// Before the record opens, so that it has the date too.
+		if before := ga.DeepCopy(); dateStart(ga, at.Time) {
+			logUndated(ctx, r.storeDates(ctx, before, ga))
+		}
 	}
 	if endNotKept(orig, ga) && r.backend() != nil {
 		r.holdNotRecorded(ctx, ga, holdPendingFull)
@@ -936,7 +946,7 @@ func (r *GPUReservationReconciler) finish(ctx context.Context, orig, ga *v1alpha
 		logStateChange(ctx, ga)
 	}
 	if err != nil {
-		r.datePending(ctx, ga)
+		logUndated(ctx, r.dateHolds(ctx, ga))
 	}
 	return res, err
 }
