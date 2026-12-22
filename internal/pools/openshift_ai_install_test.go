@@ -121,7 +121,7 @@ func TestUninstallRemovesOpenShiftAI(t *testing.T) {
 		// Two webhooks, or two subjects, of this namespace are not another's.
 		"labelled, this namespace twice": {
 			exampleOverlay(t), ours(optionPolicy, "") + ours(optionGrant, "opengpuaas opengpuaas ") + ours(optionBinding, "") + ours(optionHook, "opengpuaas opengpuaas "),
-			"none", all, false, "",
+			"none", []string{optionHook, optionGrant, optionBinding, optionPolicy}, false, "",
 		},
 		"not labelled, this namespace twice": {
 			exampleOverlay(t), ours(optionPolicy, "") + liveOption(optionHook, "", "", "", "opengpuaas opengpuaas "), "none", nil, true, "without the product's labels",
@@ -184,7 +184,7 @@ func TestUninstallRemovesOpenShiftAI(t *testing.T) {
 		failed bool
 		says   string
 	}{
-		"ours":            {strings.TrimSpace(ours(monitor, "")), []string{optionHook, optionBinding, optionPolicy, optionGrant, monitor}, false, ""},
+		"ours":            {strings.TrimSpace(ours(monitor, "")), append(slices.Clone(all), monitor), false, ""},
 		"somebody else's": {strings.TrimSpace(liveOption(monitor, "", "", "", "")), all, false, monitor + " has a name"},
 		"unreadable":      {"unreadable", nil, true, "is forbidden"},
 	} {
