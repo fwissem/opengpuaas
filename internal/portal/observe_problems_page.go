@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -41,6 +42,9 @@ type problemsPage struct {
 	Total int
 	// Missing says what the list may lack, a sentence each.
 	Missing []string
+	// PastLimit tells that some of the cards chosen have no usage history
+	// (fleetCard.pastLimit), which a note over the list says.
+	PastLimit bool
 	// list is what Rows are made from, for the file.
 	list problemList
 }
@@ -106,6 +110,13 @@ func (s *Server) problems(ctx context.Context, f *fleet, cards []fleetCard, filt
 	wg.Go(func() { in.Figures, notes[len(sources)+1] = s.figuresToJudge(ctx, f.cards, read) })
 	wg.Wait()
 	in.NodesUnread = notes[len(sources)] != ""
+	p.PastLimit = slices.ContainsFunc(cards, func(c fleetCard) bool { return c.pastLimit })
+	for i := range f.cards {
+		c := &f.cards[i]
+		if fig, ok := in.Figures[c.card.ID]; ok && c.pastLimit && in.Now.Sub(fig.LastReading) > figuresStale && in.Now.Sub(fig.XidSeen) > figuresStale {
+			delete(in.Figures, c.card.ID) // not read, as far as the list goes: no fault of the exporter
+		}
+	}
 	for _, e := range events {
 		in.Events = append(in.Events, e...)
 	}

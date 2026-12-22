@@ -22,6 +22,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/controller"
 	"github.com/fwissem/opengpuaas/internal/inventory"
 )
 
@@ -65,6 +66,10 @@ const (
 	whyNoHolder     = "no reservation, nothing to measure"
 	whyNotCollected = "not collected (the exporter does not publish DCGM_FI_DEV_ECC_DBE_AGG_TOTAL)"
 )
+
+// whyPastLimit is the reason of a card past those whose usage history the
+// controller keeps.
+var whyPastLimit = "past the " + strconv.Itoa(controller.MaxCardHistories) + " cards that have a usage history"
 
 // reading is a figure as a page shows it: its value and unit, or why there is
 // none. A missing figure is never written as 0.
@@ -285,6 +290,9 @@ type fleetCard struct {
 	pool               *PoolView
 	mode               inventory.Mode
 	slices             []fleetSlice
+	// pastLimit tells that the controller keeps no usage history of it: more
+	// than controller.MaxCardHistories cards come before it, by the same order.
+	pastLimit bool
 }
 
 // Path is the address of the card's page.
@@ -376,6 +384,7 @@ func (s *Server) readFleet(ctx context.Context, inv *InventoryView) *fleet {
 	}
 	holders := holdersOf(inv.reservations)
 	shown, found := map[string]bool{}, map[*v1alpha1.GPUReservation]int{}
+	measurable := 0 // as the controller counts them (historyWriter.sample)
 	for i := range inv.Pools {
 		pv := &inv.Pools[i]
 		title := readableName(pv.ReadableName)
@@ -398,8 +407,16 @@ func (s *Server) readFleet(ctx context.Context, inv *InventoryView) *fleet {
 				found[by]++
 				fc.slices = append(fc.slices, fleetSlice{device: d, by: by, held: by != nil || inv.allocated[pv.Name][[2]string{d.Pool, d.Name}]})
 			}
+			if len(fc.slices) > 0 {
+				measurable++
+				fc.pastLimit = measurable > controller.MaxCardHistories
+			}
 			f.cards = append(f.cards, fc)
 		}
+	}
+	if n := measurable - controller.MaxCardHistories; n > 0 && !f.off && s.cfg.PolicyParams.Namespace != "" {
+		f.note("", "This cluster has "+plural(measurable, "card")+". The controller keeps the usage history of "+strconv.Itoa(controller.MaxCardHistories)+
+			" at most, so the figures and the errors of the other "+strconv.Itoa(n)+" are not known.")
 	}
 	if n := lostHolders(inv, shown, found); n > 0 {
 		f.note("", "In the whole cluster, "+plural(n, "reservation")+" "+map[bool]string{true: "holds", false: "hold"}[n == 1]+
