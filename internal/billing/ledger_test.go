@@ -179,6 +179,25 @@ func TestLedgerOpen(t *testing.T) {
 	}
 }
 
+// TestLedgerLastPrice: the latest price of the pool's records, by pool.
+func TestLedgerLastPrice(t *testing.T) {
+	var l Ledger
+	if got := l.LastPrice("gpu-a"); !got.IsZero() {
+		t.Errorf("empty ledger: %s", got)
+	}
+	for uid, from := range map[types.UID]time.Time{"a": t0.Add(-time.Hour), "b": t0, "c": t0.Add(-2 * time.Hour), "unpriced": {}} {
+		r := opened(t)
+		r.UID, r.Intervals[0].Weights.From = uid, from
+		l.Set(r)
+	}
+	other := opened(t)
+	other.UID, other.Pool, other.Intervals[0].Weights.From = "other", "gpu-b", t0.Add(time.Hour)
+	l.Set(other)
+	if got := l.LastPrice("gpu-a"); !got.Equal(t0) {
+		t.Errorf("last price %s, want %s", got, t0)
+	}
+}
+
 func TestLedgerRebuildFails(t *testing.T) {
 	var l Ledger
 	if err := l.Rebuild(context.Background(), &failingStore{}, t0); err == nil || l.Ready() {

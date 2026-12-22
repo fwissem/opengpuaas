@@ -387,6 +387,7 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		store := &billing.CRStore{Reader: r.apiReader, Writer: r.client, Namespace: ns}
 		ledger := &billing.Ledger{}
 		r.billing.Store(&billingBackend{store: countedStore{Store: store}, ledger: ledger})
+		p.lastPrice = ledger.LastPrice
 		initBillingMetrics()
 		// The billing figures, read from the leader's ledger at scrape time.
 		billingMetrics.setSource(&billingSource{
@@ -2714,6 +2715,7 @@ func (r *GPUReservationReconciler) release(ctx context.Context, ga *v1alpha1.GPU
 	// The billing record is closed first; until it is stored the finalizer
 	// stays (the GPU is already released).
 	if err := r.endBilling(ctx, ga); err != nil {
+		billingUpdateErrors.Inc()
 		return ctrl.Result{}, false, err
 	}
 	before := ga.DeepCopy()
