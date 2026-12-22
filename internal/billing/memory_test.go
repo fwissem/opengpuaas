@@ -180,7 +180,7 @@ func TestApply(t *testing.T) {
 		t.Fatal(err)
 	}
 	closeAt := t0.Add(time.Hour)
-	closed, err := Apply(ctx, &m, created, Observation{Now: closeAt, HeldSince: closeAt, Released: true})
+	closed, err := Apply(ctx, &m, created, Observation{Now: closeAt, HeldSince: closeAt, Released: true, Tariff: &Tariff{}})
 	if err != nil || len(closed.Intervals) != 2 || !closed.Intervals[0].End.Equal(t0.Add(30*time.Minute)) || !closed.Intervals[1].End.Equal(closeAt) {
 		t.Fatalf("close: %+v, %v", closed, err)
 	}
@@ -208,7 +208,7 @@ func (s *racingStore) Get(ctx context.Context, uid types.UID) (Record, bool, err
 func TestApplyGivesUp(t *testing.T) {
 	ctx := context.Background()
 	closeAt := t0.Add(time.Hour)
-	closing := Observation{Now: closeAt, HeldSince: closeAt, Released: true}
+	closing := Observation{Now: closeAt, HeldSince: closeAt, Released: true, Tariff: &Tariff{}}
 	for _, tc := range []struct {
 		name     string
 		vanished bool

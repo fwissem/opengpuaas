@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -232,6 +234,44 @@ func TestGPUUsageRecordEndReasonIsFinal(t *testing.T) {
 	wantRuleRefused(t, updateRecord(t, ctx, r.Name, func(r *v1alpha1.GPUUsageRecord) {
 		r.Spec.Intervals = append(r.Spec.Intervals, usageInterval(3*time.Hour, nil))
 	}), "an ended record has no open interval")
+}
+
+// TestGPUPoolDatesAreReadable: a date of spec.pricing or spec.maintenance
+// that the API server takes, the controller reads. One it cannot read (the
+// date-time format alone allows a lower-case t or z) would stop every read
+// of the pool, and with it the billing records and the finalizers.
+func TestGPUPoolDatesAreReadable(t *testing.T) {
+	ctx := testCtx(t)
+	for field, entry := range map[string]map[string]any{
+		"pricing": {"costPerGBHour": "0.5"}, "maintenance": {"card": "GPU-0"},
+	} {
+		for date, ok := range map[string]bool{
+			"2030-12-23T00:00:00Z": true, "2030-12-23T01:02:03.5Z": true, "2030-12-23T01:02:03+05:30": true, "2030-12-23T23:59:59-23:59": true,
+			"2030-12-23t00:00:00Z": false, "2030-12-23T00:00:00z": false, "2030-12-23t00:00:00z": false, "2030-12-23 00:00:00Z": false,
+			"2030-12-23T24:00:00Z": false, "2030-12-23T00:00:60Z": false, "2030-02-30T00:00:00Z": false, "2030-12-23T00:00:00+24:00": false,
+			"2030-12-23T00:00:00": false, "2030-12-23": false,
+		} {
+			t.Run(field+" "+date, func(t *testing.T) {
+				name := fmt.Sprintf("gpu-date-%d.example.com", time.Now().UnixNano())
+				item := maps.Clone(entry)
+				item["from"] = date
+				gp := &unstructured.Unstructured{Object: map[string]any{
+					"spec": map[string]any{"deviceClassName": name, "enabled": true, field: []any{item}}}}
+				gp.SetGroupVersionKind(v1alpha1.GroupVersion.WithKind("GPUPool"))
+				gp.SetName(name)
+				err := adminClient.Create(ctx, gp)
+				if err == nil {
+					defer func() { _ = adminClient.Delete(context.WithoutCancel(ctx), gp) }()
+					if rerr := adminClient.Get(ctx, client.ObjectKey{Name: name}, &v1alpha1.GPUPool{}); rerr != nil {
+						t.Errorf("taken, and not readable: %v", rerr)
+					}
+				}
+				if ok != (err == nil) || err != nil && !apierrors.IsInvalid(err) {
+					t.Errorf("create: %v, want taken %v", err, ok)
+				}
+			})
+		}
+	}
 }
 
 func TestGPUPoolPricing(t *testing.T) {

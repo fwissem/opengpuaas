@@ -289,7 +289,7 @@ var (
 	}, nil)
 	billingUpdateErrors = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: metricBillingUpdateErrors,
-		Help: "Reconciles whose billing record could not be brought up to date (a failed read or write, or a conflict twice), retried at 15 s.",
+		Help: "Reconciles whose billing record could not be brought up to date (a failed read or write, prices that cannot be read, or a conflict twice), retried at 15 s, or with a growing delay once the GPU is freed and only the finalizer waits.",
 	})
 	billingLedgerReady = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: metricBillingLedgerReady,
