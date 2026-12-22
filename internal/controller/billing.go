@@ -183,7 +183,7 @@ func (r *GPUReservationReconciler) livePrices(ctx context.Context, name string, 
 		return nil, fmt.Errorf("%w: pool %s: their last write got no answer and may still arrive, until the pool changes", errPricesUnread, name)
 	}
 	tariff := billing.NewTariff(pool.Status.AppliedPricing)
-	inForce, _ := tariff.At(latest)
+	inForce, _ := tariff.At(latest, billing.Attrs{})
 	p.took.note(name, inForce.From)
 	return tariff, nil
 }
@@ -307,7 +307,7 @@ func (r *GPUReservationReconciler) bill(ctx context.Context, ga *v1alpha1.GPURes
 		logf.FromContext(ctx).Error(err, "the billing record waits for the prices of its pool", "assignment", ga.Name,
 			"namespace", ga.Namespace, "retryIn", billingRetry.String())
 		wait = billingRetry
-	} else if _, next := o.Tariff.At(now); !next.IsZero() {
+	} else if _, next := o.Tariff.At(now, o.Attrs); !next.IsZero() {
 		wait = next.Sub(now)
 	}
 	rec, found, err := be.record(ctx, ga.UID)

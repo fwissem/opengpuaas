@@ -24,6 +24,7 @@ import (
 	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/notify"
 	poolcatalog "github.com/fwissem/opengpuaas/internal/pools"
+	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
 // The sizes each pool offers are published in the status of the pool's
@@ -99,6 +100,9 @@ type SizesPublisher struct {
 	// currency gives the currency a price seen now gets (the TeamPublisher's);
 	// known false: not read yet, and a new price waits. Nil: cost units.
 	currency func(context.Context) (currency string, known bool)
+	// levels gives the configured service levels (the TeamPublisher's), which
+	// the factors of the prices name; nil, or none: not known.
+	levels func() teams.Levels
 	// history receives the cards and the pool figures of each publish (the
 	// usage histories, decision 38); nil: none.
 	history *historyWriter

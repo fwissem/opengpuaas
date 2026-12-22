@@ -15,6 +15,7 @@ import (
 func TestBillingMoney(t *testing.T) {
 	t.Parallel()
 	files := []string{"/teams/team-b/report.csv", "/teams/team-b/intervals.csv", "/intervals.csv"}
+	// header is the first line of a file, without the administrators' column.
 	header := func(s testServer, file string) string {
 		t.Helper()
 		rec := s.do("GET", "/api/v1/billing/2026-01"+file, "root")
@@ -22,7 +23,7 @@ func TestBillingMoney(t *testing.T) {
 			t.Fatalf("%s: %d", file, rec.Code)
 		}
 		line, _, _ := strings.Cut(rec.Body.String(), "\r\n")
-		return line
+		return strings.TrimSuffix(line, ",level_factor")
 	}
 
 	s, _ := newBillingServer(t)
@@ -67,5 +68,36 @@ func TestBillingMoney(t *testing.T) {
 	}
 	if code := s.do("GET", "/api/v1/billing/2026-01/teams/team-b/report.csv", "mallory").Code; code != http.StatusNotFound {
 		t.Errorf("mallory reads team-b's amounts: %d, want 404", code)
+	}
+}
+
+// TestBillingEffectivePrice: a user's file has what an hour costs him; the
+// list price and the factor that changes it are for administrators.
+func TestBillingEffectivePrice(t *testing.T) {
+	t.Parallel()
+	s, mem := newBillingServer(t)
+	tenth, half := billing.Weight(100_000), billing.Weight(500_000)
+	r := billed("f1", "team-b", "team-b", 20, time.Date(2026, 1, 11, 0, 0, 0, 0, time.UTC), 1, &tenth)
+	r.Intervals[0].Weights.Factor = &half
+	if _, err := mem.Put(t.Context(), r); err != nil {
+		t.Fatal(err)
+	}
+	const path = "/api/v1/billing/2026-01/teams/team-b/intervals.json"
+	row := func(user string) map[string]any {
+		t.Helper()
+		for _, row := range decodeBilling(t, s.do("GET", path, user).Body.String()).Rows {
+			if row["reservation"] == "res-f1" {
+				return row
+			}
+		}
+		t.Fatalf("%s: no row of the reservation", user)
+		return nil
+	}
+	alice, root := row("alice"), row("root")
+	if _, told := alice["level_factor"]; told || alice["cost_per_gb_hour"] != 0.05 || alice["cost_units"] != 1.0 {
+		t.Errorf("alice's row %v, want the price with its factor, and no factor", alice)
+	}
+	if root["level_factor"] != 0.5 || root["cost_per_gb_hour"] != 0.1 || root["cost_units"] != 1.0 {
+		t.Errorf("the administrator's row %v, want the list price and the factor", root)
 	}
 }

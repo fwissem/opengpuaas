@@ -26,21 +26,21 @@ func TestTariffAt(t *testing.T) {
 		}
 	}
 	tariff := NewTariff([]v1alpha1.AppliedPriceWeight{entry(-time.Hour, "0.5", ""), entry(-2*time.Hour, "0.25", "3"), entry(time.Hour, "1", "")})
-	w, next := tariff.At(now)
+	w, next := tariff.At(now, redAttrs())
 	if w.PerGBHour == nil || w.PerGBHour.String() != "0.5" || w.PerCardHour != nil || !w.From.Equal(now.Add(-time.Hour)) {
 		t.Errorf("weights now = %+v", w)
 	}
 	if !next.Equal(now.Add(time.Hour)) {
 		t.Errorf("next = %s, want %s", next, now.Add(time.Hour))
 	}
-	w, _ = tariff.At(now.Add(-90 * time.Minute))
+	w, _ = tariff.At(now.Add(-90*time.Minute), redAttrs())
 	if w.PerCardHour == nil || w.PerCardHour.String() != "3" {
 		t.Errorf("weights 90 min ago = %+v", w)
 	}
-	if w, next := tariff.At(now.Add(-3 * time.Hour)); w.PerGBHour != nil || !next.Equal(now.Add(-2*time.Hour)) {
+	if w, next := tariff.At(now.Add(-3*time.Hour), redAttrs()); w.PerGBHour != nil || !next.Equal(now.Add(-2*time.Hour)) {
 		t.Errorf("before every entry: %+v, next %s", w, next)
 	}
-	if w, next := (&Tariff{}).At(now); w != (Weights{}) || !next.IsZero() {
+	if w, next := (&Tariff{}).At(now, redAttrs()); w != (Weights{}) || !next.IsZero() {
 		t.Errorf("no price: %+v, next %s", w, next)
 	}
 }
@@ -265,6 +265,7 @@ type priceWorld struct {
 	holds   [][2]int // [start, end), at most to end
 	answers []bool   // by hour: the store takes a write
 	nsKnown []bool   // by hour: the namespace is read
+	levels  []string // by hour, the end included: the level of the namespace
 	end     int
 }
 
@@ -274,8 +275,20 @@ func randomPriceWorld(rng *rand.Rand) priceWorld {
 	w := priceWorld{end: 24}
 	at := -4 + rng.IntN(8) // hours before the first price are unpriced
 	for range 1 + rng.IntN(6) {
-		w.prices = append(w.prices, in([]string{"", "EUR", "USD"}[rng.IntN(3)], fmt.Sprint(1+rng.IntN(9)), w.hour(at)))
+		p := in([]string{"", "EUR", "USD"}[rng.IntN(3)], fmt.Sprint(1+rng.IntN(9)), w.hour(at))
+		for _, level := range []string{"default", "gold"} {
+			if f := rng.IntN(5); f < 4 {
+				p = withFactor(p, level, []string{"0", "0.5", "1", "3"}[f])
+			}
+		}
+		w.prices = append(w.prices, p)
 		at += 1 + rng.IntN(7)
+	}
+	for level := rng.IntN(3); len(w.levels) <= w.end; {
+		w.levels = append(w.levels, []string{"default", "gold", ""}[level])
+		if rng.IntN(8) == 0 {
+			level = rng.IntN(3)
+		}
 	}
 	for range w.end {
 		w.answers = append(w.answers, rng.IntN(4) == 0)
@@ -291,7 +304,10 @@ func randomPriceWorld(rng *rand.Rand) priceWorld {
 
 // observe is the reservation at hour now, with the ends of pending.
 func (w priceWorld) observe(now int, pending []Hold) Observation {
-	o := Observation{Now: w.hour(now), Attrs: redAttrs(), AttrsKnown: now == w.end || w.nsKnown[now], Tariff: NewTariff(w.prices), PendingCloses: pending}
+	o := Observation{Now: w.hour(now), AttrsKnown: now == w.end || w.nsKnown[now], Tariff: NewTariff(w.prices), PendingCloses: pending}
+	if o.Attrs = (Attrs{Kind: v1alpha1.KindTimed}); o.AttrsKnown {
+		o.Attrs = levelAttrs(w.levels[now])
+	}
 	for _, h := range w.holds {
 		if h[0] <= now {
 			o.Holding, o.HeldSince = h[1] > now, w.hour(h[0])
@@ -328,10 +344,33 @@ func (w priceWorld) record(t *testing.T) Record {
 				t.Fatalf("hour %d rewrites the closed interval %+v as %+v", now, iv, n.Intervals[i])
 			}
 		}
-		r = n
+		r = stored(t, n)
+		if !reflect.DeepEqual(r.Intervals, n.Intervals) {
+			t.Fatalf("hour %d: read back %+v, want %+v", now, r.Intervals, n.Intervals)
+		}
+		if _, changed := Next(r, o); changed {
+			t.Fatalf("hour %d: the record read back is written again: %+v", now, r.Intervals)
+		}
 		pending = slices.DeleteFunc(slices.Clone(pending), func(h Hold) bool { return Settled(r, o, h) })
 	}
 	return r
+}
+
+// seen is the hour whose labels hour x of a hold from start is billed with:
+// the last one at which they were written, or the first one after when the
+// hold was not in the record yet. Labels have no stored time of their own.
+func (w priceWorld) seen(start, x int) int {
+	written := func(k int) bool { return k == w.end || w.answers[k] && w.nsKnown[k] }
+	for k := x; k >= start; k-- {
+		if written(k) {
+			return k
+		}
+	}
+	for k := x + 1; ; k++ {
+		if written(k) {
+			return k
+		}
+	}
 }
 
 // cost is the cost by definition, by currency, and the held hours without a
@@ -340,21 +379,28 @@ func (w priceWorld) cost() (sums map[string]*big.Rat, unpriced time.Duration) {
 	sums = map[string]*big.Rat{}
 	for _, h := range w.holds {
 		for x := h[0]; x < h[1]; x++ {
-			var gb *Weight
-			currency := ""
+			amount, currency := new(big.Rat), ""
 			for _, p := range w.prices { // in time order
-				if !p.EffectiveFrom.After(w.hour(x)) {
-					gb, currency = parsedWeight(p.CostPerGBHour), p.Currency
+				if p.EffectiveFrom.After(w.hour(x)) {
+					continue
+				}
+				amount.SetString(p.CostPerGBHour)
+				currency = p.Currency
+				for _, f := range p.LevelFactors {
+					if f.Level == w.levels[w.seen(h[0], x)] {
+						factor, _ := new(big.Rat).SetString(f.Factor)
+						amount.Mul(amount, factor)
+					}
 				}
 			}
-			if gb == nil {
+			if w.prices[0].EffectiveFrom.After(w.hour(x)) {
 				unpriced += time.Hour
 				continue
 			}
 			if sums[currency] == nil {
 				sums[currency] = new(big.Rat)
 			}
-			sums[currency].Add(sums[currency], new(big.Rat).SetFrac64(20*int64(*gb), weightScale))
+			sums[currency].Add(sums[currency], amount.Mul(amount, big.NewRat(20, 1)))
 		}
 	}
 	return sums, unpriced

@@ -58,6 +58,18 @@ func TestStoredRecordKeepsItsRate(t *testing.T) {
 	for _, iv := range got.Intervals {
 		units = append(units, iv.Weights.Currency)
 	}
+	// A line of defence against a rate the store would lose: every field set.
+	full := r
+	full.Intervals = []Interval{{Attrs: redAttrs(), Start: t0}}
+	full.Intervals[0].Weights = Weights{PerGBHour: weight(t, "1"), PerCardHour: weight(t, "2"), From: t0, Currency: "EUR", Factor: weight(t, "1.5")}
+	for i, v := 0, reflect.ValueOf(full.Intervals[0].Weights); i < v.NumField(); i++ {
+		if v.Field(i).IsZero() {
+			t.Errorf("the test does not set %s of the rate", v.Type().Field(i).Name)
+		}
+	}
+	if got := stored(t, full); !reflect.DeepEqual(got.Intervals, full.Intervals) {
+		t.Errorf("read back %+v\nwant %+v", got.Intervals, full.Intervals)
+	}
 	if !slices.Equal(units, []string{"", "EUR", "USD"}) {
 		t.Errorf("currencies %q", units)
 	}

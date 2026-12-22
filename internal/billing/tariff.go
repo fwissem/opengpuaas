@@ -11,44 +11,73 @@ import (
 // controller applied them, the superseded ones included, oldest first and to
 // the second. The zero value has no price: every hour is unpriced.
 type Tariff struct {
-	prices []Weights
+	prices []tariffPrice
+}
+
+// tariffPrice is a price and its factors by level; its Weights have none.
+type tariffPrice struct {
+	Weights
+	factors map[string]Weight
+}
+
+// of are the weights of p for a level. A factor of 1 is none, as it is
+// stored.
+func (p tariffPrice) of(level string) Weights {
+	w := p.Weights
+	if f, ok := p.factors[level]; ok && f != weightScale {
+		w.Factor = &f
+	}
+	return w
 }
 
 // NewTariff is the tariff of a pool's status.appliedPricing. Of two prices
 // effective in the same second the later in the list counts.
 func NewTariff(applied []v1alpha1.AppliedPriceWeight) *Tariff {
-	t := &Tariff{prices: make([]Weights, 0, len(applied))}
+	t := &Tariff{prices: make([]tariffPrice, 0, len(applied))}
 	for _, a := range applied {
-		t.prices = append(t.prices, Weights{From: toSecond(a.EffectiveFrom.Time), Currency: a.Currency,
-			PerGBHour: parsedWeight(a.CostPerGBHour), PerCardHour: parsedWeight(a.CostPerCardHour)})
+		p := tariffPrice{Weights: Weights{From: toSecond(a.EffectiveFrom.Time), Currency: a.Currency,
+			PerGBHour: parsedWeight(a.CostPerGBHour), PerCardHour: parsedWeight(a.CostPerCardHour)}}
+		for _, l := range a.LevelFactors {
+			if f, err := ParseFactor(l.Factor); err == nil {
+				if p.factors == nil {
+					p.factors = make(map[string]Weight, len(a.LevelFactors))
+				}
+				p.factors[l.Level] = f
+			}
+		}
+		t.prices = append(t.prices, p)
 	}
-	slices.SortStableFunc(t.prices, func(a, b Weights) int { return a.From.Compare(b.From) })
+	slices.SortStableFunc(t.prices, func(a, b tariffPrice) int { return a.From.Compare(b.From) })
 	return t
 }
 
-// At is the price in force at the instant at (none: unpriced) and when the
-// next one takes effect (zero: none is known).
-func (t *Tariff) At(at time.Time) (w Weights, next time.Time) {
+// At is the price in force at the instant at for an interval with the
+// attributes a (none: unpriced) and when the next one takes effect (zero:
+// none is known).
+func (t *Tariff) At(at time.Time, a Attrs) (w Weights, next time.Time) {
 	for _, p := range t.prices {
 		if p.From.After(at) {
 			return w, p.From
 		}
-		w = p
+		w = p.of(a.Level)
 	}
 	return w, time.Time{}
 }
 
-// After are the prices that took effect after w did and before to, in time
-// order. Of an interval still open, w is the price it has, never one looked
-// up again at its start: that would price again hours already counted.
-func (t *Tariff) After(w Weights, to time.Time) []Weights {
-	var later []Weights
+// changesAfter are the prices that took effect after the one of an interval
+// with the attributes a and before to, in time order, as changes of it. The
+// price it has is never looked up again at its start: that would price again
+// hours already counted. Each takes the factor of the level the interval has
+// by then.
+func (t *Tariff) changesAfter(a Attrs, to time.Time) []change {
+	var changes []change
 	for _, p := range t.prices {
-		if p.From.After(w.From) && p.From.Before(to) {
-			later = append(later, p)
+		if p.From.After(a.Weights.From) && p.From.Before(to) {
+			changes = append(changes, change{at: p.From, reason: v1alpha1.UsageClosePriceChanged,
+				apply: func(a *Attrs) { a.Weights = p.of(a.Level) }})
 		}
 	}
-	return later
+	return changes
 }
 
 // parsedWeight is a weight of the CRD's pattern, nil when absent.

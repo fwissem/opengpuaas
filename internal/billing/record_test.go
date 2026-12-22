@@ -135,7 +135,7 @@ func TestNextSplits(t *testing.T) {
 			o := holding(t0, now.Add(400*time.Millisecond), redAttrs())
 			tc.change(&o)
 			want := o.Attrs
-			want.Weights, _ = o.Tariff.At(now)
+			want.Weights, _ = o.Tariff.At(now, o.Attrs)
 			r, changed := next(t, opened(t), o)
 			if !changed || len(r.Intervals) != 2 {
 				t.Fatalf("changed %v, intervals %+v", changed, r.Intervals)

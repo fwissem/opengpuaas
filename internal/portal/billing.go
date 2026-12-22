@@ -327,16 +327,17 @@ func retentionOf(params map[string]string) (months int, problem string) {
 	return n, ""
 }
 
-// billingExport is the writer of the files of m, with the columns of the money
-// when the site has a currency (parameters that cannot be read: when the file
-// holds an amount).
-func (s *Server) billingExport(ctx context.Context, m billing.Month, withOrg bool) billing.Export {
+// billingExport is the writer of the files of m for c: the organisation, the
+// list prices and what changes them are for administrators only. The columns
+// of the money are there when the site has a currency (parameters that cannot
+// be read: when the file holds an amount).
+func (s *Server) billingExport(ctx context.Context, c billingCaller, m billing.Month) billing.Export {
 	params, err := s.readParams(ctx)
 	if err != nil {
 		s.log.Warn("the policy parameters cannot be read: the currency of the site is not known", "error", err)
 	}
 	currency, err := billing.ParseCurrency(params[billing.ParamCurrency])
-	return billing.Export{Month: m, WithOrganisation: withOrg, Currency: err == nil && currency != ""}
+	return billing.Export{Month: m, WithOrganisation: c.admin && c.org, Currency: err == nil && currency != "", Admin: c.admin}
 }
 
 // billingMonths are the current month and the oldest within retention: the
@@ -439,7 +440,7 @@ func (s *Server) handleBillingTeam(f billingFile) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		e := s.billingExport(r.Context(), m, c.admin && c.org)
+		e := s.billingExport(r.Context(), c, m)
 		file := "opengpuaas-billing-" + m.String() + "-" + team
 		if f.intervals {
 			var allowed map[string]bool
@@ -504,7 +505,7 @@ func (s *Server) handleBillingOrganisations(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	lines, at := s.billingFigures(m, rs, s.now(), grouping{group: groupOrganisation})
-	e := s.billingExport(r.Context(), m, true)
+	e := s.billingExport(r.Context(), c, m)
 	e.GeneratedAt = at
 	s.sendBilling(w, r, len(lines), "", func(out io.Writer) error { return e.WriteLinesJSON(out, lines) })
 }
@@ -518,7 +519,7 @@ func (s *Server) handleBillingIntervals(ext string) http.HandlerFunc {
 			return
 		}
 		rows, at := s.billingRows(m, rs, s.now())
-		e := s.billingExport(r.Context(), m, c.org)
+		e := s.billingExport(r.Context(), c, m)
 		e.GeneratedAt = at
 		s.sendBilling(w, r, len(rows), "opengpuaas-billing-"+m.String()+"-intervals."+ext, func(out io.Writer) error {
 			if ext == "csv" {

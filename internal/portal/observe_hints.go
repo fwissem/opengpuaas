@@ -135,6 +135,8 @@ var problemHints = map[string]problemHint{
 		Fix: "Turn off shared devices in the GPU driver once no reservation uses its cards: only MIG slices keep teams apart."},
 	v1alpha1.PoolReasonAppliedWeightChanged: {Level: levelWarning, What: "A price already in force was edited, and the change is ignored",
 		Fix: "Put the old price back, and add the new one from a later date."},
+	v1alpha1.PoolReasonPriceOfUnknownLevel: {Level: levelWarning, What: "A price has a factor for a service level that does not exist",
+		Fix: "Correct the name of the level: in the price if it is not in force yet, else in a new price from a later date."},
 	problemPoolNotShown: {Level: levelError, What: "The pool cannot be read",
 		Fix: "Check the pool's device class: it is missing, or its card selection is not valid."},
 	v1alpha1.MIGReasonSettingStatic: {Level: levelError, What: eventSentences[v1alpha1.ReasonMIGModeMismatch],

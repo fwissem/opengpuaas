@@ -118,7 +118,7 @@ func TestLivePricesWaitForAnUncertainPriceWrite(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s, landed %v: still waiting: %v", name, lands, err)
 			}
-			if w, _ := tariff.At(now); w.PerGBHour == nil || w.PerGBHour.String() != "3" {
+			if w, _ := tariff.At(now, billing.Attrs{}); w.PerGBHour == nil || w.PerGBHour.String() != "3" {
 				t.Errorf("%s, landed %v: price %+v, want 3", name, lands, w)
 			}
 		}
@@ -234,7 +234,7 @@ func TestScheduledPriceStaysOnceReadForARecord(t *testing.T) {
 				if err := s.pass(p); err != nil {
 					t.Error(err)
 				}
-				if w, _ := billing.NewTariff(s.pool.Status.AppliedPricing).At(date.Add(time.Minute)); w.PerGBHour == nil || w.PerGBHour.String() != "2" {
+				if w, _ := billing.NewTariff(s.pool.Status.AppliedPricing).At(date.Add(time.Minute), billing.Attrs{}); w.PerGBHour == nil || w.PerGBHour.String() != "2" {
 					t.Errorf("%s, answer lost %v, pass %d: price %v, want 2 kept", name, lost, passes, w.PerGBHour)
 				}
 			}
@@ -274,7 +274,7 @@ func TestFuturePriceFollowsTheSpecAfterARead(t *testing.T) {
 		if err := s.pass(p); err != nil {
 			t.Fatal(err)
 		}
-		if w, _ := billing.NewTariff(s.pool.Status.AppliedPricing).At(date); w.PerGBHour == nil || w.PerGBHour.String() != want {
+		if w, _ := billing.NewTariff(s.pool.Status.AppliedPricing).At(date, billing.Attrs{}); w.PerGBHour == nil || w.PerGBHour.String() != want {
 			t.Errorf("price at the date %v, want %s as the spec says", w.PerGBHour, want)
 		}
 	}
@@ -302,7 +302,7 @@ func TestRepairAfterAClockAhead(t *testing.T) {
 		}
 	}
 	price := func() string {
-		w, _ := billing.NewTariff(s.pool.Status.AppliedPricing).At(clock)
+		w, _ := billing.NewTariff(s.pool.Status.AppliedPricing).At(clock, billing.Attrs{})
 		if w.PerGBHour == nil {
 			return "none"
 		}

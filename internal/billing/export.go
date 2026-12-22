@@ -23,12 +23,19 @@ import (
 // currency keeps the file it had. A report line with amounts in several
 // currencies is one row for each, and its other figures are on the first
 // only, so that every column can be added up.
+//
+// An administrator's interval has the list price and, in a last column, the
+// factor of its level: all new columns come together, as soon as one is
+// needed. A user's has what an hour costs him, all included, and no column
+// tells that something is.
 type Export struct {
 	Month            Month
 	GeneratedAt      time.Time // JSON only
 	WithOrganisation bool
 	// Currency tells that the site has a currency.
 	Currency bool
+	// Admin: the reader is an administrator.
+	Admin bool
 }
 
 // WriteCSV writes the interval rows as CSV.
@@ -57,7 +64,9 @@ func (e Export) WriteLinesJSON(w io.Writer, lines []Line) error {
 
 // forRows is e with the columns that rows need.
 func (e Export) forRows(rows []Row) Export {
-	e.Currency = e.Currency || slices.ContainsFunc(rows, func(r Row) bool { return r.Weights.Currency != "" })
+	e.Currency = e.Currency || slices.ContainsFunc(rows, func(r Row) bool {
+		return r.Weights.Currency != "" || e.Admin && r.Weights.Factor != nil
+	})
 	return e
 }
 
@@ -133,6 +142,15 @@ func (e Export) rowCells(r Row) []cell {
 	case r.NotChecked:
 		flag = FlagNotChecked
 	}
+	w := r.Weights
+	perGB, perCard := weightCell(w.PerGBHour), weightCell(w.PerCardHour)
+	last := e.money(w.Currency, r.Amount)
+	if e.Admin && e.Currency {
+		last = append(last, cell{"level_factor", weightCell(w.Factor), numberCell})
+	}
+	if !e.Admin {
+		perGB, perCard = w.effectiveCell(w.PerGBHour), w.effectiveCell(w.PerCardHour)
+	}
 	return e.withoutOrganisation(append([]cell{
 		{"month", e.Month.String(), textCell},
 		{"namespace", r.Namespace, textCell},
@@ -151,9 +169,9 @@ func (e Export) rowCells(r Row) []cell {
 		{"cards", strconv.FormatInt(int64(r.Cards), 10), numberCell},
 		{"gb_hours", decimal(l.GBHours()), numberCell},
 		{"card_hours", decimal(l.CardHours()), numberCell},
-		{"cost_per_gb_hour", weightCell(r.Weights.PerGBHour), numberCell},
-		{"cost_per_card_hour", weightCell(r.Weights.PerCardHour), numberCell},
-		{"price_from", rfc3339(r.Weights.From), timeCell},
+		{"cost_per_gb_hour", perGB, numberCell},
+		{"cost_per_card_hour", perCard, numberCell},
+		{"price_from", rfc3339(w.From), timeCell},
 		{"cost_units", decimal(r.Cost), numberCell},
 		{"used_gpu_hours", decimal(usedHours), numberCell},
 		{"close_reason", string(r.CloseReason), textCell},
@@ -164,7 +182,7 @@ func (e Export) rowCells(r Row) []cell {
 		{"flag", flag, textCell},
 		{"recorded_hours", decimal(recorded), numberCell},
 		{"possible_hours", decimal(possible), numberCell},
-	}, e.money(r.Weights.Currency, r.Amount)...))
+	}, last...))
 }
 
 // The values of the flag column: more hours than the reservation can have
@@ -287,7 +305,15 @@ func weightCell(w *Weight) string {
 	if w == nil {
 		return ""
 	}
-	return decimal(new(big.Rat).SetFrac64(int64(*w), weightScale))
+	return decimal(w.rat())
+}
+
+// effectiveCell is what a list price of w costs, all included.
+func (w Weights) effectiveCell(list *Weight) string {
+	if list == nil {
+		return ""
+	}
+	return decimal(w.effective(list.rat()))
 }
 
 // Decimal writes r as the files do, for a page: 6 decimals, rounded half to

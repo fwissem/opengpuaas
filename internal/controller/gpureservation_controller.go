@@ -357,6 +357,7 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	p := NewSizesPublisher(mgr.GetCache(), r.client, r.cfg)
 	p.newPoolsDefault = tp.NewPoolsDefault
 	p.currency = tp.Currency
+	p.levels = func() teams.Levels { return tp.Settings().Levels }
 	p.migMode = func() inventory.Mode { return tp.Settings().MIGMode }
 	p.gpuStackOn = func() bool { return tp.Settings().SwitchGPUStack }
 	tp.settingChanged = p.Notify
