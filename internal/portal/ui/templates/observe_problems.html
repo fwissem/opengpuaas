@@ -12,7 +12,7 @@
 {{with .Missing}}<div class="alert alert-warning" role="status">{{range .}}<div>{{.}}</div>{{end}}</div>{{end}}
 <section class="card" id="problems">
   {{if .Rows}}
-  <div class="card-title"><h2>{{if lt (len .Rows) .Total}}The first {{len .Rows}} of {{.Total}} problems{{else}}{{.Total}} problem{{if ne .Total 1}}s{{end}}{{end}}</h2><span class="muted">worst first; what only an event of a team says comes last</span>{{template "csvlink" $file}}</div>
+  <div class="card-title"><h2>{{if lt (len .Rows) .Total}}The first {{len .Rows}} of {{.Total}} problems{{else}}{{.Total}} problem{{if ne .Total 1}}s{{end}}{{end}}</h2>{{if gt .Total 1}}<span class="muted">worst first; what only an event of a team says comes last</span>{{end}}{{template "csvlink" $file}}</div>
   <div class="table-scroll">
   <table class="table table-compact observe-cards">
     <thead><tr><th scope="col">Problem</th><th scope="col">Where</th><th scope="col">Since</th><th scope="col">What to do</th></tr></thead>

@@ -394,6 +394,7 @@ func renderObservePages(t *testing.T, pages map[string]string) {
 	pages["root observe cards"] = s.do(http.MethodGet, "/admin/observe/cards", "root").Body.String()
 	pages["root observe no match"] = s.do(http.MethodGet, "/admin/observe/cards?team=team-z", "root").Body.String()
 
+	putFigures(t, s, "pool-a", 1, 3*time.Minute, 0, 0, 60, 30)
 	pages["root observe problems none"] = s.do(http.MethodGet, problemsPath, "root").Body.String()
 	p := problemsServer(t)
 	p.kube.nodes = append(p.kube.nodes, wholeNode("gpu-node-with-a-long-name-17", corev1.ConditionTrue, now))
