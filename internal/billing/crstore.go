@@ -1,11 +1,11 @@
 package billing
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -94,7 +94,7 @@ func (s *CRStore) Put(ctx context.Context, r Record) (Record, error) {
 func lastWrite(obj *v1alpha1.GPUUsageRecord) time.Time {
 	var last time.Time
 	for _, f := range obj.ManagedFields {
-		if f.Time != nil && f.FieldsV1 != nil && f.Time.After(last) && bytes.Contains(f.FieldsV1.Raw, []byte(`"f:intervals"`)) {
+		if f.Time != nil && f.FieldsV1 != nil && f.Time.After(last) && strings.Contains(f.FieldsV1.GetRawString(), `"f:intervals"`) {
 			last = f.Time.UTC()
 		}
 	}
