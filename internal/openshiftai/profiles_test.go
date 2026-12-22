@@ -50,6 +50,15 @@ func TestControllerProfiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// The scripts' removal (TestScriptsRemoveOnlyOurs) looks at every profile
+	// with the product's label that is offered.
+	t.Cleanup(func() {
+		all := &unstructured.Unstructured{}
+		all.SetGroupVersionKind(hwprofile.GroupVersionKind)
+		if err := kube.DeleteAllOf(context.Background(), all, client.InNamespace("profiles")); err != nil {
+			t.Error(err)
+		}
+	})
 	reserved := func(name string) *v1alpha1.GPUReservation {
 		r := &v1alpha1.GPUReservation{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "profiles"},
